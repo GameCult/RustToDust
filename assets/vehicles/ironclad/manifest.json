@@ -1,0 +1,126 @@
+{
+  "schema": "rtd.vehicle.manifest.v1",
+  "id": "ironclad",
+  "name": "Ironclad",
+  "class": "Medium Tracked Battle Tank",
+  "plane": "Dorsal",
+  "gridWidth": 4,
+  "gridHeight": 5,
+  "mask": [
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true
+  ],
+  "hardpoints": [
+    {
+      "id": "hp.armor.front",
+      "kind": "armor",
+      "x": 0,
+      "y": 0,
+      "w": 4,
+      "h": 1,
+      "modelNodeId": "hp.armor.front"
+    },
+    {
+      "id": "hp.weapon.coax",
+      "kind": "weapon",
+      "x": 0,
+      "y": 1,
+      "w": 1,
+      "h": 1,
+      "modelNodeId": "hp.weapon.coax"
+    },
+    {
+      "id": "hp.weapon.main",
+      "kind": "weapon",
+      "x": 1,
+      "y": 1,
+      "w": 2,
+      "h": 2,
+      "modelNodeId": "hp.weapon.main"
+    },
+    {
+      "id": "hp.armor.skirts",
+      "kind": "armor",
+      "x": 3,
+      "y": 1,
+      "w": 1,
+      "h": 2,
+      "modelNodeId": "hp.armor.skirts"
+    },
+    {
+      "id": "hp.radiator.l",
+      "kind": "radiator",
+      "x": 0,
+      "y": 3,
+      "w": 1,
+      "h": 2,
+      "modelNodeId": "hp.radiator.l"
+    },
+    {
+      "id": "hp.engine.rear",
+      "kind": "engine",
+      "x": 1,
+      "y": 3,
+      "w": 2,
+      "h": 2,
+      "modelNodeId": "hp.engine.rear"
+    },
+    {
+      "id": "hp.radiator.r",
+      "kind": "radiator",
+      "x": 3,
+      "y": 3,
+      "w": 1,
+      "h": 2,
+      "modelNodeId": "hp.radiator.r"
+    }
+  ],
+  "joints": [
+    {
+      "id": "joint.turret_yaw",
+      "axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "min": -180.0,
+      "max": 180.0
+    }
+  ],
+  "bounds": {
+    "min": [
+      -1.5272,
+      0.0,
+      -2.4115
+    ],
+    "max": [
+      1.4934,
+      1.792,
+      2.3554
+    ],
+    "size": [
+      3.0206,
+      1.792,
+      4.7669
+    ]
+  },
+  "triCount": 16828
+}
