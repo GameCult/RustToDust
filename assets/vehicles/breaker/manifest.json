@@ -1,0 +1,943 @@
+{
+  "schema": "rtd.vehicle.manifest.v1",
+  "id": "breaker",
+  "name": "Breaker",
+  "class": "Heavy Assault Biped",
+  "plane": "Coronal",
+  "gridWidth": 5,
+  "gridHeight": 6,
+  "mask": [
+    false,
+    true,
+    true,
+    true,
+    false,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    false,
+    true,
+    false,
+    true,
+    false,
+    false,
+    true,
+    false,
+    true,
+    false
+  ],
+  "hardpoints": [
+    {
+      "id": "hp.weapon.arm_l",
+      "kind": "weapon",
+      "x": 0,
+      "y": 1,
+      "w": 1,
+      "h": 2,
+      "modelNodeId": "hp.weapon.arm_l"
+    },
+    {
+      "id": "hp.weapon.arm_r",
+      "kind": "weapon",
+      "x": 4,
+      "y": 1,
+      "w": 1,
+      "h": 2,
+      "modelNodeId": "hp.weapon.arm_r"
+    },
+    {
+      "id": "hp.weapon.shoulder_l",
+      "kind": "weapon",
+      "x": 1,
+      "y": 0,
+      "w": 1,
+      "h": 1,
+      "modelNodeId": "hp.weapon.shoulder_l"
+    },
+    {
+      "id": "hp.armor.torso",
+      "kind": "armor",
+      "x": 2,
+      "y": 1,
+      "w": 1,
+      "h": 1,
+      "modelNodeId": "hp.armor.torso"
+    },
+    {
+      "id": "hp.engine.chest",
+      "kind": "engine",
+      "x": 2,
+      "y": 2,
+      "w": 1,
+      "h": 2,
+      "modelNodeId": "hp.engine.chest"
+    },
+    {
+      "id": "hp.radiator.back_l",
+      "kind": "radiator",
+      "x": 1,
+      "y": 1,
+      "w": 1,
+      "h": 1,
+      "modelNodeId": "hp.radiator.back_l"
+    },
+    {
+      "id": "hp.radiator.back_r",
+      "kind": "radiator",
+      "x": 3,
+      "y": 1,
+      "w": 1,
+      "h": 1,
+      "modelNodeId": "hp.radiator.back_r"
+    }
+  ],
+  "joints": [
+    {
+      "id": "joint.torso_yaw",
+      "axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "min": -90.0,
+      "max": 90.0
+    },
+    {
+      "id": "joint.arm_l_pitch",
+      "axis": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "min": -45.0,
+      "max": 60.0
+    },
+    {
+      "id": "joint.arm_r_pitch",
+      "axis": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "min": -45.0,
+      "max": 60.0
+    }
+  ],
+  "bounds": {
+    "min": [
+      -2.3356,
+      -0.0,
+      -1.274
+    ],
+    "max": [
+      2.3808,
+      6.2567,
+      1.8859
+    ],
+    "size": [
+      4.7164,
+      6.2567,
+      3.1599
+    ]
+  },
+  "triCount": 39196,
+  "mechanisms": {
+    "frame": "gltf (+Y up, +Z forward, +X left, meters)",
+    "rootOrigin": [
+      -0.0,
+      3.362557,
+      0.0
+    ],
+    "dofs": [
+      {
+        "name": "LegL.Hip",
+        "parent": -1,
+        "kind": "slew",
+        "mechanism": "hip",
+        "side": "L",
+        "origin": [
+          0.6209,
+          3.362557,
+          0.0
+        ],
+        "axis": [
+          1.0,
+          -0.0,
+          0.0
+        ],
+        "lo": -1.0471975511965976,
+        "hi": 1.0471975511965976,
+        "depth": 0
+      },
+      {
+        "name": "LegL.Thigh",
+        "parent": 0,
+        "kind": "slew",
+        "mechanism": "hip yaw",
+        "side": "L",
+        "origin": [
+          1.0809,
+          2.71148,
+          0.173509
+        ],
+        "axis": [
+          -0.0,
+          -0.966276,
+          0.257508
+        ],
+        "lo": -0.6108652381980153,
+        "hi": 0.6108652381980153,
+        "depth": 1
+      },
+      {
+        "name": "LegL.Shin",
+        "parent": 1,
+        "kind": "hinge",
+        "mechanism": "knee",
+        "side": "L",
+        "origin": [
+          1.0809,
+          2.086744,
+          0.339999
+        ],
+        "axis": [
+          -0.0,
+          -0.970991,
+          -0.239116
+        ],
+        "lo": -1.7453292519943295,
+        "hi": 1.7453292519943295,
+        "depth": 2
+      },
+      {
+        "name": "LegL.Oleo",
+        "parent": 2,
+        "kind": "slide",
+        "mechanism": "oleo",
+        "side": "L",
+        "origin": [
+          1.0809,
+          1.021033,
+          0.077557
+        ],
+        "axis": [
+          -0.0,
+          -0.970991,
+          -0.239116
+        ],
+        "lo": -0.2,
+        "hi": 0.0,
+        "depth": 3,
+        "compliance": {
+          "damping_ratio": 0.45,
+          "hertz": 1.6
+        }
+      },
+      {
+        "name": "LegL.Foot",
+        "parent": 3,
+        "kind": "hinge",
+        "mechanism": "ankle",
+        "side": "L",
+        "origin": [
+          1.0809,
+          0.624869,
+          -0.020002
+        ],
+        "axis": [
+          -0.0,
+          -1.0,
+          0.0
+        ],
+        "lo": -0.6981317007977318,
+        "hi": 0.6981317007977318,
+        "depth": 4,
+        "stopped_by": "ram"
+      },
+      {
+        "name": "LegL.Foot.Toe0.Seg0",
+        "parent": 4,
+        "kind": "hinge",
+        "mechanism": "toe pitch",
+        "side": "L",
+        "origin": [
+          0.753334,
+          0.252079,
+          0.237904
+        ],
+        "axis": [
+          -0.08495,
+          -0.223571,
+          0.970979
+        ],
+        "lo": -0.1745329183221527,
+        "hi": 0.5235987824755791,
+        "depth": 5
+      },
+      {
+        "name": "LegL.Foot.Toe0.Seg1",
+        "parent": 5,
+        "kind": "hinge",
+        "mechanism": "toe pitch",
+        "side": "L",
+        "origin": [
+          0.719354,
+          0.162651,
+          0.626296
+        ],
+        "axis": [
+          -0.087156,
+          0.0,
+          0.996195
+        ],
+        "lo": -0.2094395171165998,
+        "hi": 0.8377580340799979,
+        "depth": 6
+      },
+      {
+        "name": "LegL.Foot.Toe1.Seg0",
+        "parent": 4,
+        "kind": "hinge",
+        "mechanism": "toe pitch",
+        "side": "L",
+        "origin": [
+          1.408466,
+          0.252079,
+          0.237904
+        ],
+        "axis": [
+          0.08495,
+          -0.223571,
+          0.970979
+        ],
+        "lo": -0.1745329183221527,
+        "hi": 0.5235987824755791,
+        "depth": 5
+      },
+      {
+        "name": "LegL.Foot.Toe1.Seg1",
+        "parent": 7,
+        "kind": "hinge",
+        "mechanism": "toe pitch",
+        "side": "L",
+        "origin": [
+          1.442446,
+          0.162651,
+          0.626296
+        ],
+        "axis": [
+          0.087156,
+          0.0,
+          0.996195
+        ],
+        "lo": -0.2094395171165998,
+        "hi": 0.8377580340799979,
+        "depth": 6
+      },
+      {
+        "name": "LegL.Foot.Toe2.Seg0",
+        "parent": 4,
+        "kind": "hinge",
+        "mechanism": "toe pitch",
+        "side": "L",
+        "origin": [
+          0.353393,
+          0.252079,
+          0.057444
+        ],
+        "axis": [
+          -0.58406,
+          -0.316267,
+          0.747562
+        ],
+        "lo": -0.17453293312755827,
+        "hi": 0.5235987676701735,
+        "depth": 5
+      },
+      {
+        "name": "LegL.Foot.Toe3.Seg0",
+        "parent": 4,
+        "kind": "hinge",
+        "mechanism": "toe pitch",
+        "side": "L",
+        "origin": [
+          1.808407,
+          0.252079,
+          0.057444
+        ],
+        "axis": [
+          0.58406,
+          -0.316267,
+          0.747562
+        ],
+        "lo": -0.17453293312755827,
+        "hi": 0.5235987676701735,
+        "depth": 5
+      },
+      {
+        "name": "LegL.Foot.Toe4.Seg0",
+        "parent": 4,
+        "kind": "hinge",
+        "mechanism": "toe pitch",
+        "side": "L",
+        "origin": [
+          0.694624,
+          0.252079,
+          -0.387362
+        ],
+        "axis": [
+          -0.225859,
+          -0.358307,
+          -0.905872
+        ],
+        "lo": -0.20943950039479836,
+        "hi": 0.4188790303231602,
+        "depth": 5
+      },
+      {
+        "name": "LegL.Foot.Toe5.Seg0",
+        "parent": 4,
+        "kind": "hinge",
+        "mechanism": "toe pitch",
+        "side": "L",
+        "origin": [
+          1.467176,
+          0.252079,
+          -0.387362
+        ],
+        "axis": [
+          0.225859,
+          -0.358307,
+          -0.905872
+        ],
+        "lo": -0.20943950039479836,
+        "hi": 0.4188790303231602,
+        "depth": 5
+      },
+      {
+        "name": "LegR.Hip",
+        "parent": -1,
+        "kind": "slew",
+        "mechanism": "hip",
+        "side": "R",
+        "origin": [
+          -0.6209,
+          3.362557,
+          0.0
+        ],
+        "axis": [
+          -1.0,
+          -0.0,
+          -0.0
+        ],
+        "lo": -1.0471975511965976,
+        "hi": 1.0471975511965976,
+        "depth": 0
+      },
+      {
+        "name": "LegR.Thigh",
+        "parent": 13,
+        "kind": "slew",
+        "mechanism": "hip yaw",
+        "side": "R",
+        "origin": [
+          -1.0809,
+          2.690817,
+          0.052652
+        ],
+        "axis": [
+          0.0,
+          -0.996942,
+          0.078142
+        ],
+        "lo": -0.6108652381980153,
+        "hi": 0.6108652381980153,
+        "depth": 1
+      },
+      {
+        "name": "LegR.Shin",
+        "parent": 14,
+        "kind": "hinge",
+        "mechanism": "knee",
+        "side": "R",
+        "origin": [
+          -1.0809,
+          2.046254,
+          0.103173
+        ],
+        "axis": [
+          0.0,
+          -0.944097,
+          -0.329667
+        ],
+        "lo": -1.7453292519943295,
+        "hi": 1.7453292519943295,
+        "depth": 2
+      },
+      {
+        "name": "LegR.Oleo",
+        "parent": 15,
+        "kind": "slide",
+        "mechanism": "oleo",
+        "side": "R",
+        "origin": [
+          -1.0809,
+          1.01006,
+          -0.258652
+        ],
+        "axis": [
+          0.0,
+          -0.944097,
+          -0.329667
+        ],
+        "lo": -0.2,
+        "hi": 0.0,
+        "depth": 3,
+        "compliance": {
+          "damping_ratio": 0.45,
+          "hertz": 1.6
+        }
+      },
+      {
+        "name": "LegR.Foot",
+        "parent": 16,
+        "kind": "hinge",
+        "mechanism": "ankle",
+        "side": "R",
+        "origin": [
+          -1.0809,
+          0.624868,
+          -0.393156
+        ],
+        "axis": [
+          0.0,
+          -1.0,
+          0.0
+        ],
+        "lo": -0.6981317007977318,
+        "hi": 0.6981317007977318,
+        "depth": 4,
+        "stopped_by": "ram"
+      },
+      {
+        "name": "LegR.Foot.Toe0.Seg0",
+        "parent": 17,
+        "kind": "hinge",
+        "mechanism": "toe pitch",
+        "side": "R",
+        "origin": [
+          -1.408466,
+          0.252079,
+          -0.13525
+        ],
+        "axis": [
+          -0.08495,
+          -0.223571,
+          0.970979
+        ],
+        "lo": -0.1745329183221527,
+        "hi": 0.5235987824755791,
+        "depth": 5
+      },
+      {
+        "name": "LegR.Foot.Toe0.Seg1",
+        "parent": 18,
+        "kind": "hinge",
+        "mechanism": "toe pitch",
+        "side": "R",
+        "origin": [
+          -1.442446,
+          0.16265,
+          0.253141
+        ],
+        "axis": [
+          -0.087156,
+          0.0,
+          0.996195
+        ],
+        "lo": -0.2094395171165998,
+        "hi": 0.8377580340799979,
+        "depth": 6
+      },
+      {
+        "name": "LegR.Foot.Toe1.Seg0",
+        "parent": 17,
+        "kind": "hinge",
+        "mechanism": "toe pitch",
+        "side": "R",
+        "origin": [
+          -0.753334,
+          0.252079,
+          -0.135251
+        ],
+        "axis": [
+          0.08495,
+          -0.223571,
+          0.970979
+        ],
+        "lo": -0.1745329183221527,
+        "hi": 0.5235987824755791,
+        "depth": 5
+      },
+      {
+        "name": "LegR.Foot.Toe1.Seg1",
+        "parent": 20,
+        "kind": "hinge",
+        "mechanism": "toe pitch",
+        "side": "R",
+        "origin": [
+          -0.719354,
+          0.16265,
+          0.253141
+        ],
+        "axis": [
+          0.087156,
+          0.0,
+          0.996195
+        ],
+        "lo": -0.2094395171165998,
+        "hi": 0.8377580340799979,
+        "depth": 6
+      },
+      {
+        "name": "LegR.Foot.Toe2.Seg0",
+        "parent": 17,
+        "kind": "hinge",
+        "mechanism": "toe pitch",
+        "side": "R",
+        "origin": [
+          -1.808407,
+          0.252079,
+          -0.315711
+        ],
+        "axis": [
+          -0.58406,
+          -0.316267,
+          0.747562
+        ],
+        "lo": -0.17453293312755827,
+        "hi": 0.5235987676701735,
+        "depth": 5
+      },
+      {
+        "name": "LegR.Foot.Toe3.Seg0",
+        "parent": 17,
+        "kind": "hinge",
+        "mechanism": "toe pitch",
+        "side": "R",
+        "origin": [
+          -0.353393,
+          0.252079,
+          -0.315711
+        ],
+        "axis": [
+          0.58406,
+          -0.316267,
+          0.747562
+        ],
+        "lo": -0.17453293312755827,
+        "hi": 0.5235987676701735,
+        "depth": 5
+      },
+      {
+        "name": "LegR.Foot.Toe4.Seg0",
+        "parent": 17,
+        "kind": "hinge",
+        "mechanism": "toe pitch",
+        "side": "R",
+        "origin": [
+          -1.467176,
+          0.252079,
+          -0.760517
+        ],
+        "axis": [
+          -0.225859,
+          -0.358307,
+          -0.905872
+        ],
+        "lo": -0.20943950039479836,
+        "hi": 0.4188790303231602,
+        "depth": 5
+      },
+      {
+        "name": "LegR.Foot.Toe5.Seg0",
+        "parent": 17,
+        "kind": "hinge",
+        "mechanism": "toe pitch",
+        "side": "R",
+        "origin": [
+          -0.694624,
+          0.252079,
+          -0.760517
+        ],
+        "axis": [
+          0.225859,
+          -0.358307,
+          -0.905872
+        ],
+        "lo": -0.20943950039479836,
+        "hi": 0.4188790303231602,
+        "depth": 5
+      },
+      {
+        "name": "Core",
+        "parent": -1,
+        "kind": "slew",
+        "mechanism": "waist",
+        "side": "",
+        "origin": [
+          -0.0,
+          3.721381,
+          0.0
+        ],
+        "axis": [
+          -0.0,
+          1.0,
+          0.0
+        ],
+        "lo": -1.9198621771937625,
+        "hi": 1.9198621771937625,
+        "depth": 0
+      },
+      {
+        "name": "ShoulderYokeL",
+        "parent": 26,
+        "kind": "slew",
+        "mechanism": "shoulder slew",
+        "side": "L",
+        "origin": [
+          0.819255,
+          4.983909,
+          0.0
+        ],
+        "axis": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "lo": -1.7453292519943295,
+        "hi": 1.7453292519943295,
+        "depth": 1
+      },
+      {
+        "name": "UpperArmL",
+        "parent": 27,
+        "kind": "hinge",
+        "mechanism": "shoulder hinge",
+        "side": "L",
+        "origin": [
+          1.488455,
+          4.983909,
+          0.0
+        ],
+        "axis": [
+          0.087165,
+          -0.991212,
+          0.0995
+        ],
+        "lo": -0.7853981633974483,
+        "hi": 0.7853981633974483,
+        "depth": 2
+      },
+      {
+        "name": "ElbowYokeL",
+        "parent": 28,
+        "kind": "slew",
+        "mechanism": "arm twist",
+        "side": "L",
+        "origin": [
+          1.556551,
+          4.209545,
+          0.077732
+        ],
+        "axis": [
+          0.087165,
+          -0.991212,
+          0.0995
+        ],
+        "lo": -1.5707963267948966,
+        "hi": 1.5707963267948966,
+        "depth": 3
+      },
+      {
+        "name": "ForearmL",
+        "parent": 29,
+        "kind": "hinge",
+        "mechanism": "elbow",
+        "side": "L",
+        "origin": [
+          1.601947,
+          3.693322,
+          0.129552
+        ],
+        "axis": [
+          0.1199,
+          -0.441691,
+          0.889119
+        ],
+        "lo": -1.7453292519943295,
+        "hi": 1.7453292519943295,
+        "depth": 4
+      },
+      {
+        "name": "ShoulderYokeR",
+        "parent": 26,
+        "kind": "slew",
+        "mechanism": "shoulder slew",
+        "side": "R",
+        "origin": [
+          -0.819255,
+          4.983909,
+          0.0
+        ],
+        "axis": [
+          -1.0,
+          -0.0,
+          -0.0
+        ],
+        "lo": -1.7453292519943295,
+        "hi": 1.7453292519943295,
+        "depth": 1
+      },
+      {
+        "name": "UpperArmR",
+        "parent": 31,
+        "kind": "hinge",
+        "mechanism": "shoulder hinge",
+        "side": "R",
+        "origin": [
+          -1.488455,
+          4.983909,
+          -0.0
+        ],
+        "axis": [
+          -0.061315,
+          -0.978592,
+          0.196466
+        ],
+        "lo": -0.7853981633974483,
+        "hi": 0.7853981633974483,
+        "depth": 2
+      },
+      {
+        "name": "ElbowYokeR",
+        "parent": 32,
+        "kind": "slew",
+        "mechanism": "arm twist",
+        "side": "R",
+        "origin": [
+          -1.536356,
+          4.219404,
+          0.153485
+        ],
+        "axis": [
+          -0.061315,
+          -0.978592,
+          0.196466
+        ],
+        "lo": -1.5707963267948966,
+        "hi": 1.5707963267948966,
+        "depth": 3
+      },
+      {
+        "name": "ForearmR",
+        "parent": 33,
+        "kind": "hinge",
+        "mechanism": "elbow",
+        "side": "R",
+        "origin": [
+          -1.56829,
+          3.709754,
+          0.255804
+        ],
+        "axis": [
+          0.03822,
+          -0.374104,
+          0.926599
+        ],
+        "lo": -1.7453292519943295,
+        "hi": 1.7453292519943295,
+        "depth": 4
+      }
+    ],
+    "rams": [],
+    "scissors": [
+      {
+        "name": "LegL.Torque",
+        "upper_bone": "LegL.Torque.upper",
+        "lower_bone": "LegL.Torque.lower",
+        "arm": 0.3087611656677239,
+        "a_parent_dof": 2,
+        "a_pos": [
+          1.0809,
+          1.240598,
+          0.44059
+        ],
+        "b_parent_dof": 3,
+        "b_pos": [
+          1.0809,
+          0.757042,
+          0.32151
+        ],
+        "out_dir": [
+          0.0,
+          -0.239116,
+          0.970991
+        ]
+      },
+      {
+        "name": "LegR.Torque",
+        "upper_bone": "LegR.Torque.upper",
+        "lower_bone": "LegR.Torque.lower",
+        "arm": 0.30876125639651403,
+        "a_parent_dof": 15,
+        "a_pos": [
+          -1.0809,
+          1.194391,
+          0.123477
+        ],
+        "b_parent_dof": 16,
+        "b_pos": [
+          -1.0809,
+          0.724229,
+          -0.040697
+        ],
+        "out_dir": [
+          0.0,
+          -0.329667,
+          0.944097
+        ]
+      }
+    ],
+    "struts": [
+      {
+        "name": "LegL.Oleo",
+        "side": "L",
+        "dof": "LegL.Oleo",
+        "travel": 0.2,
+        "hertz": 1.6,
+        "damping_ratio": 0.45
+      },
+      {
+        "name": "LegR.Oleo",
+        "side": "R",
+        "dof": "LegR.Oleo",
+        "travel": 0.2,
+        "hertz": 1.6,
+        "damping_ratio": 0.45
+      }
+    ]
+  }
+}
