@@ -1,4 +1,5 @@
 using System;
+using System.Numerics;
 
 namespace RustToDust.Core
 {
@@ -6,13 +7,40 @@ namespace RustToDust.Core
 
     public static class MatchRules
     {
+        public const float VtolMinClearanceAgl = 2.5f;
+
         public static float GetObserverEyeY(float y, float halfHeight) => y + halfHeight * 1.4f;
-        public static float GetTargetAimY(float y, float halfHeight) => y + halfHeight * 1.1f;
+        public static float GetTargetAimY(float y, float halfHeight) => y + halfHeight * 0.35f;
+
+        public static (float MinPitchDeg, float MaxPitchDeg) GetEffectivePitchArc(HardpointSpec hp, ModuleSpec? mod)
+        {
+            if (mod is not null && mod.IsWideArc)
+            {
+                return (MathF.Min(hp.MinPitchDeg, mod.MinPitchDeg), MathF.Max(hp.MaxPitchDeg, mod.MaxPitchDeg));
+            }
+            if (hp.IsWideArc)
+            {
+                return (MathF.Min(hp.MinPitchDeg, -10f), MathF.Max(hp.MaxPitchDeg, 85f));
+            }
+            return (hp.MinPitchDeg, hp.MaxPitchDeg);
+        }
+
+        public static float ComputeLocalPitchDeg(Vector3 aimDelta, Quaternion chassisQuat)
+        {
+            Vector3 local = Vector3.Transform(aimDelta, Quaternion.Conjugate(chassisQuat));
+            float horiz = MathF.Sqrt(local.X * local.X + local.Z * local.Z);
+            return MathF.Atan2(local.Y, horiz) * (180f / MathF.PI);
+        }
 
         public static float NormalizeAngle(float rad)
         {
-            while (rad > MathF.PI) rad -= MathF.Tau;
-            while (rad < -MathF.PI) rad += MathF.Tau;
+            if (!float.IsFinite(rad))
+            {
+                return 0f;
+            }
+            rad = MathF.IEEERemainder(rad, MathF.Tau);
+            if (rad > MathF.PI) rad -= MathF.Tau;
+            if (rad < -MathF.PI) rad += MathF.Tau;
             return rad;
         }
 
@@ -23,6 +51,7 @@ namespace RustToDust.Core
             {
                 player.ThrottleCmd = 0f;
                 player.SteerCmd = 0f;
+                player.VerticalThrottleCmd = 0f;
                 player.FireCmd = false;
                 player.BrakeCmd = true;
                 return;
@@ -30,6 +59,7 @@ namespace RustToDust.Core
 
             player.ThrottleCmd = Math.Clamp(input.Throttle, -1f, 1f);
             player.SteerCmd = Math.Clamp(input.Steer, -1f, 1f);
+            player.VerticalThrottleCmd = Math.Clamp(input.VerticalThrottle, -1f, 1f);
             player.AimX = input.AimWorldX;
             player.AimY = input.AimWorldY;
             player.AimZ = input.AimWorldZ;
@@ -209,6 +239,19 @@ namespace RustToDust.Core
                 ai.SteerCmd = Math.Clamp(yawError * 1.8f, -1f, 1f);
                 ai.ThrottleCmd = MathF.Abs(yawError) > 1.25f ? 0.35f : 0.85f;
                 ai.BrakeCmd = false;
+                if (ai.Grid.Spec.IsVtol)
+                {
+                    float groundH = state.Terrain.SampleHeight(ai.X, ai.Z);
+                    float currentAgl = ai.Y - ai.Grid.Spec.HalfHeight - groundH;
+                    float desiredAgl = target is null
+                        ? MathF.Min(ai.Grid.Spec.HoverMaxAltitudeM * 0.6f, 22f)
+                        : MathF.Min(ai.Grid.Spec.HoverMaxAltitudeM * 0.45f, 14f + 4f * MathF.Sin(state.Time * 0.9f + ai.Id));
+                    ai.VerticalThrottleCmd = Math.Clamp((desiredAgl - currentAgl) * 0.25f, -1f, 1f);
+                }
+                else
+                {
+                    ai.VerticalThrottleCmd = 0f;
+                }
                 ai.AimX = aimX;
                 ai.AimY = target is not null ? GetTargetAimY(target.Y, target.Grid.Spec.HalfHeight) : float.NaN;
                 ai.AimZ = aimZ;

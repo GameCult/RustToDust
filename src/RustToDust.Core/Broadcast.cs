@@ -9,6 +9,7 @@ namespace RustToDust.Core
         ExemplarWakeup,
         PatronClearance,
         ChassisSwap,
+        QuickBolt,
         Overheat,
         Elimination,
         Victory
@@ -54,6 +55,10 @@ namespace RustToDust.Core
         public void EmitChassisSwap(float timestamp, int contenderId, string chassisName) =>
             Emit(timestamp, BroadcastKind.ChassisSwap,
                 $"Contender {contenderId + 1:00} sheds a ruin and mounts a {chassisName}. Vulgar improvisation, yet watchable.");
+
+        public void EmitQuickBolt(float timestamp, int contenderId, string moduleName, string hardpointId) =>
+            Emit(timestamp, BroadcastKind.QuickBolt,
+                $"Contender {contenderId + 1:00} quick-bolts {moduleName} onto {hardpointId} mid-run. Crude fieldcraft, live fire ready.");
 
         public void EmitOverheat(float timestamp, int contenderId) =>
             Emit(timestamp, BroadcastKind.Overheat,

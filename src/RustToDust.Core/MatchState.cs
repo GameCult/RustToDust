@@ -18,7 +18,8 @@ namespace RustToDust.Core
         bool Fire,
         bool InteractPickup,
         bool Brake,
-        float AimWorldY = float.NaN);
+        float AimWorldY = float.NaN,
+        float VerticalThrottle = 0f);
 
     public readonly record struct TracerEvent(
         float StartX,
@@ -102,9 +103,14 @@ namespace RustToDust.Core
 
         public float ThrottleCmd { get; set; }
         public float SteerCmd { get; set; }
+        public float VerticalThrottleCmd { get; set; }
+        public float TargetHoverAltAgl { get; set; } = 3.0f;
         public bool FireCmd { get; set; }
         public bool BrakeCmd { get; set; }
         public float AiScavengeCooldown { get; set; }
+        public bool AllWeaponsOutOfArc { get; set; }
+        public int OutOfArcWeaponCount { get; set; }
+        public int InArcWeaponCount { get; set; }
 
         public bool Alive => !Grid.IsDestroyed;
     }
@@ -273,12 +279,16 @@ namespace RustToDust.Core
                 return false;
             }
 
-            if (!contender.Grid.TryAddCargo(nearest.Module))
+            if (!contender.Grid.TryQuickBoltOrCargo(nearest.Module, out string? boltedHardpointId))
             {
                 return false;
             }
 
             nearest.PickedUp = true;
+            if (boltedHardpointId is not null)
+            {
+                Broadcast.EmitQuickBolt(Time, contenderId, nearest.Module.Name, boltedHardpointId);
+            }
             return true;
         }
 
@@ -331,7 +341,9 @@ namespace RustToDust.Core
                 SpawnModuleDrop(contender.X + 1.5f + i * 0.7f, contender.Z - 1.5f, overflow[i]);
             }
 
-            contender.Y = Terrain.SampleHeight(contender.X, contender.Z) + contender.Grid.Spec.HalfHeight + 0.15f;
+            contender.Y = Terrain.SampleHeight(contender.X, contender.Z) + contender.Grid.Spec.HalfHeight +
+                          (contender.Grid.Spec.IsVtol ? contender.TargetHoverAltAgl : 0.15f);
+            contender.AiScavengeCooldown = 4.0f;
             Broadcast.EmitChassisSwap(Time, contender.Id, contender.Grid.Spec.Name);
             ChassisSwapped?.Invoke(contender);
             return true;
@@ -339,6 +351,13 @@ namespace RustToDust.Core
 
         private void SpawnContenders()
         {
+            var aiRoster = new List<ChassisSpec>(Catalog.AllChassis);
+            for (int k = aiRoster.Count - 1; k > 0; k--)
+            {
+                int j = Rng.Next(k + 1);
+                (aiRoster[k], aiRoster[j]) = (aiRoster[j], aiRoster[k]);
+            }
+
             // Spawn 12 contenders (player + 11 AI) spread across r ~ 240..460m (well inside SafeRadius = 560m)
             for (int i = 0; i < ContenderCount; i++)
             {
@@ -362,8 +381,16 @@ namespace RustToDust.Core
 
                 float yaw = MathF.Atan2(-x, -z);
                 string name = i == 0 ? "Contender 01 (You)" : $"Contender {i + 1:00}";
-                var contender = new ContenderState(i, name, i == 0, Catalog.CreateStarterBuggy(), x, z, yaw);
-                contender.Y = Terrain.SampleHeight(x, z) + contender.Grid.Spec.HalfHeight + 0.15f;
+                var grid = i == 0
+                    ? Catalog.CreateStarterBuggy()
+                    : Catalog.CreateWithDefaultLoadout(aiRoster[(i - 1) % aiRoster.Count]);
+                var contender = new ContenderState(i, name, i == 0, grid, x, z, yaw);
+                if (grid.Spec.IsVtol)
+                {
+                    contender.TargetHoverAltAgl = 10f;
+                }
+                contender.Y = Terrain.SampleHeight(x, z) + contender.Grid.Spec.HalfHeight +
+                              (grid.Spec.IsVtol ? contender.TargetHoverAltAgl : 0.15f);
                 contender.AimY = contender.Y;
                 Contenders.Add(contender);
                 if (i > 0)
@@ -380,32 +407,34 @@ namespace RustToDust.Core
 
         private void ScatterInitialLoot()
         {
-            // 10 deterministic salvageable chassis wrecks scattered across canyons, passes, and salvage pads
-            ChassisSpec[] chassisPool =
+            // 14 deterministic salvageable chassis wrecks covering all non-starter vehicles in the 15-vehicle roster
+            var chassisPool = new List<ChassisSpec>(Catalog.AllChassis.Count);
+            for (int i = 0; i < Catalog.AllChassis.Count; i++)
             {
-                Catalog.Technical, Catalog.Technical,
-                Catalog.Tank, Catalog.Tank,
-                Catalog.Manticore, Catalog.Manticore,
-                Catalog.Raptor, Catalog.Raptor,
-                Catalog.Paladin, Catalog.Paladin
-            };
+                var c = Catalog.AllChassis[i];
+                if (!string.Equals(c.Id, Catalog.Jackal.Id, StringComparison.OrdinalIgnoreCase))
+                {
+                    chassisPool.Add(c);
+                }
+            }
 
-            for (int i = 0; i < chassisPool.Length; i++)
+            for (int i = 0; i < chassisPool.Count; i++)
             {
-                float angle = (i / (float)chassisPool.Length) * MathF.Tau + 0.35f;
-                float r = i >= 8 ? (55f + i * 10f) : (145f + (i % 4) * 90f);
+                float angle = (i / (float)chassisPool.Count) * MathF.Tau + 0.35f;
+                float r = i >= chassisPool.Count - 3 ? (55f + (i % 3) * 18f) : (135f + (i % 4) * 85f);
                 SpawnChassisDrop(MathF.Cos(angle) * r, MathF.Sin(angle) * r, chassisPool[i]);
             }
 
-            // 24 ground salvage module drops spread across canyons, passes, and ruins
+            // 26 ground salvage module drops spread across canyons, passes, and ruins (including 1x1 Wide-Arc PD!)
             ModuleSpec[] salvagePool =
             {
-                Catalog.Autocannon, Catalog.Flak, Catalog.Recoilless, Catalog.TurboCore,
-                Catalog.CopperRad, Catalog.WeldedPlate, Catalog.Mg762, Catalog.DieselCore,
-                Catalog.Autocannon, Catalog.Flak, Catalog.Recoilless, Catalog.TurboCore,
-                Catalog.CopperRad, Catalog.WeldedPlate, Catalog.Autocannon, Catalog.Recoilless,
-                Catalog.Flak, Catalog.TurboCore, Catalog.CopperRad, Catalog.WeldedPlate,
-                Catalog.Mg762, Catalog.Autocannon, Catalog.DieselCore, Catalog.CopperRad
+                Catalog.Autocannon, Catalog.Flak, Catalog.PointDefenseFlak, Catalog.Recoilless,
+                Catalog.TurboCore, Catalog.CopperRad, Catalog.WeldedPlate, Catalog.Mg762,
+                Catalog.DieselCore, Catalog.PointDefenseFlak, Catalog.Autocannon, Catalog.Flak,
+                Catalog.Recoilless, Catalog.TurboCore, Catalog.CopperRad, Catalog.WeldedPlate,
+                Catalog.Autocannon, Catalog.PointDefenseFlak, Catalog.Recoilless, Catalog.Flak,
+                Catalog.TurboCore, Catalog.CopperRad, Catalog.WeldedPlate, Catalog.Mg762,
+                Catalog.Autocannon, Catalog.ImperialAegisPd
             };
 
             for (int i = 0; i < salvagePool.Length; i++)

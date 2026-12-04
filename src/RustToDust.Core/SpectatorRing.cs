@@ -759,11 +759,12 @@ namespace RustToDust.Core
                 case SpectatorTier.Tourist:
                 {
                     var grid = new ChassisGrid(Catalog.Paladin);
-                    MountRequired(grid, Catalog.GildedLance, "wpn_larm");
-                    MountRequired(grid, Catalog.TouringPlasma, "wpn_lsh");
-                    MountRequired(grid, Catalog.NobleCore, "eng_core");
-                    MountRequired(grid, Catalog.GoldRadiator, "rad_l");
-                    MountRequired(grid, Catalog.GildedPlate, "arm_collar");
+                    MountRequired(grid, Catalog.GildedLance, "hp.weapon.arm_l");
+                    MountRequired(grid, Catalog.ImperialAegisPd, "hp.weapon.sh_l");
+                    MountRequired(grid, Catalog.TouringPlasma, "hp.weapon.sh_r");
+                    MountRequired(grid, Catalog.NobleCore, "hp.engine.chest");
+                    MountRequired(grid, Catalog.GoldRadiator, "hp.radiator.back_l");
+                    MountRequired(grid, Catalog.GildedPlate, "hp.armor.torso");
                     return new SpectatorState(
                         id, tier, grid, angle, ringOffset,
                         radarSignature: 1.0f,
@@ -774,10 +775,10 @@ namespace RustToDust.Core
                 case SpectatorTier.Patron:
                 {
                     var grid = new ChassisGrid(Catalog.Raptor);
-                    MountRequired(grid, Catalog.Autocannon, "wpn_larm");
-                    MountRequired(grid, Catalog.Flak, "wpn_rarm");
-                    MountRequired(grid, Catalog.TurboCore, "eng_chest");
-                    MountRequired(grid, Catalog.CopperRad, "rad_lsh");
+                    MountRequired(grid, Catalog.Autocannon, "hp.weapon.arm_l");
+                    MountRequired(grid, Catalog.Flak, "hp.weapon.arm_r");
+                    MountRequired(grid, Catalog.TurboCore, "hp.engine.chest");
+                    MountRequired(grid, Catalog.CopperRad, "hp.radiator.sh_l");
                     return new SpectatorState(
                         id, tier, grid, angle, ringOffset,
                         radarSignature: 0.6f,
@@ -801,11 +802,11 @@ namespace RustToDust.Core
                         HalfLength = 0.8f
                     };
                     var grid = new ChassisGrid(exemplarSpec);
-                    MountRequired(grid, Catalog.GildedLance, "wpn_rarm");
-                    MountRequired(grid, Catalog.TouringPlasma, "wpn_larm");
-                    MountRequired(grid, Catalog.NobleCore, "eng_chest");
-                    MountRequired(grid, Catalog.GoldRadiator, "rad_lsh");
-                    MountRequired(grid, Catalog.GoldRadiator, "rad_rsh");
+                    MountRequired(grid, Catalog.GildedLance, "hp.weapon.arm_r");
+                    MountRequired(grid, Catalog.TouringPlasma, "hp.weapon.arm_l");
+                    MountRequired(grid, Catalog.NobleCore, "hp.engine.chest");
+                    MountRequired(grid, Catalog.GoldRadiator, "hp.radiator.sh_l");
+                    MountRequired(grid, Catalog.GoldRadiator, "hp.radiator.sh_r");
                     return new SpectatorState(
                         id, tier, grid, angle, ringOffset,
                         radarSignature: 0.18f,

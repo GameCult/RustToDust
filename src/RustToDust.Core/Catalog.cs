@@ -1,232 +1,68 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace RustToDust.Core
 {
     public static class Catalog
     {
-        private static bool[] ParseMask(params string[] rows)
+        private static readonly Dictionary<string, VehiclePackage> _packagesById;
+        private static readonly Dictionary<string, ChassisSpec> _chassisById;
+        private static readonly IReadOnlyList<ChassisSpec> _allChassis;
+
+        static Catalog()
         {
-            int h = rows.Length;
-            int w = rows[0].Length;
-            var mask = new bool[w * h];
-            for (int y = 0; y < h; y++)
+            var loaded = VehicleCatalogLoader.LoadAll();
+            _packagesById = new Dictionary<string, VehiclePackage>(StringComparer.OrdinalIgnoreCase);
+            _chassisById = new Dictionary<string, ChassisSpec>(StringComparer.OrdinalIgnoreCase);
+            var list = new List<ChassisSpec>(loaded.Count);
+
+            foreach (var (pkg, spec) in loaded)
             {
-                for (int x = 0; x < w; x++)
-                {
-                    mask[y * w + x] = rows[y][x] == '#';
-                }
+                _packagesById[pkg.Id] = pkg;
+                _chassisById[spec.Id] = spec;
+                list.Add(spec);
             }
-            return mask;
+
+            _allChassis = list.AsReadOnly();
         }
 
-        // ---------------- CHASSIS (6 PLAYABLE) ----------------
+        private static ChassisSpec RequireChassis(string id) =>
+            _chassisById.TryGetValue(id, out var spec)
+                ? spec
+                : throw new KeyNotFoundException($"Missing chassis '{id}' in loaded vehicle.cc catalog.");
 
-        public static readonly ChassisSpec Buggy = new(
-            Id: "buggy",
-            Name: "Dune Buggy",
-            Plane: GridPlane.Dorsal,
-            Width: 3,
-            Height: 4,
-            Mask: ParseMask(
-                "###",
-                "###",
-                "###",
-                "###"),
-            Hardpoints: new[]
-            {
-                new HardpointSpec("wpn_roof", HardpointKind.Weapon, 1, 0, 1, 1, 5f),
-                new HardpointSpec("eng_mid", HardpointKind.Engine, 1, 2, 1, 1, 5f),
-                new HardpointSpec("rad_rear", HardpointKind.Radiator, 1, 3, 1, 1, 0f)
-            },
-            HullConductivity: 8f,
-            BaseCellThermalMass: 10f,
-            BaseCellArmor: 24f,
-            MassKg: 950f,
-            BaseThrust: 14500f,
-            BaseTurnRate: 4.2f,
-            MaxSpeed: 34f,
-            HalfWidth: 1.05f,
-            HalfHeight: 0.75f,
-            HalfLength: 1.65f,
-            CargoCapacity: 4);
+        // ---------------- CHASSIS (15 BROKKR PACKAGES LOADED FROM .CC) ----------------
 
-        public static readonly ChassisSpec Technical = new(
-            Id: "technical",
-            Name: "Gun Truck",
-            Plane: GridPlane.Dorsal,
-            Width: 3,
-            Height: 5,
-            Mask: ParseMask(
-                "###",
-                "###",
-                "###",
-                "###",
-                "###"),
-            Hardpoints: new[]
-            {
-                new HardpointSpec("wpn_cab", HardpointKind.Weapon, 1, 0, 1, 1, 6f),
-                new HardpointSpec("eng_hood", HardpointKind.Engine, 1, 1, 1, 1, 6f),
-                new HardpointSpec("wpn_bed", HardpointKind.Weapon, 1, 2, 1, 2, 8f),
-                new HardpointSpec("rad_tail", HardpointKind.Radiator, 2, 4, 1, 1, 0f),
-                new HardpointSpec("arm_bumper", HardpointKind.Armor, 0, 0, 1, 1, 10f)
-            },
-            HullConductivity: 8.5f,
-            BaseCellThermalMass: 13f,
-            BaseCellArmor: 34f,
-            MassKg: 1850f,
-            BaseThrust: 23500f,
-            BaseTurnRate: 3.3f,
-            MaxSpeed: 29f,
-            HalfWidth: 1.25f,
-            HalfHeight: 0.95f,
-            HalfLength: 2.3f,
-            CargoCapacity: 6);
+        public static ChassisSpec Jackal => RequireChassis("jackal");
+        public static ChassisSpec Mule => RequireChassis("mule");
+        public static ChassisSpec Ferret => RequireChassis("ferret");
+        public static ChassisSpec Hornet => RequireChassis("hornet");
+        public static ChassisSpec Mammoth => RequireChassis("mammoth");
+        public static ChassisSpec Ironclad => RequireChassis("ironclad");
+        public static ChassisSpec Anvil => RequireChassis("anvil");
+        public static ChassisSpec Condor => RequireChassis("condor");
+        public static ChassisSpec Breaker => RequireChassis("breaker");
+        public static ChassisSpec Paladin => RequireChassis("paladin");
+        public static ChassisSpec Raptor => RequireChassis("raptor");
+        public static ChassisSpec Manticore => RequireChassis("manticore");
+        public static ChassisSpec Bastion => RequireChassis("bastion");
+        public static ChassisSpec Spectre => RequireChassis("spectre");
+        public static ChassisSpec Kestrel => RequireChassis("kestrel");
 
-        public static readonly ChassisSpec Tank = new(
-            Id: "tank",
-            Name: "Ironclad Tank",
-            Plane: GridPlane.Dorsal,
-            Width: 4,
-            Height: 5,
-            Mask: ParseMask(
-                "####",
-                "####",
-                "####",
-                "####",
-                "####"),
-            Hardpoints: new[]
-            {
-                new HardpointSpec("arm_glacis", HardpointKind.Armor, 1, 0, 2, 1, 24f),
-                new HardpointSpec("wpn_coax", HardpointKind.Weapon, 0, 1, 1, 1, 10f),
-                new HardpointSpec("wpn_turret", HardpointKind.Weapon, 1, 1, 2, 2, 18f),
-                new HardpointSpec("arm_skirt", HardpointKind.Armor, 0, 2, 1, 1, 16f),
-                new HardpointSpec("eng_rear", HardpointKind.Engine, 1, 3, 2, 2, 10f),
-                new HardpointSpec("rad_deck", HardpointKind.Radiator, 3, 3, 1, 1, 0f)
-            },
-            HullConductivity: 9.5f,
-            BaseCellThermalMass: 18f,
-            BaseCellArmor: 62f,
-            MassKg: 4200f,
-            BaseThrust: 38000f,
-            BaseTurnRate: 2.1f,
-            MaxSpeed: 20f,
-            HalfWidth: 1.65f,
-            HalfHeight: 1.1f,
-            HalfLength: 2.65f,
-            CargoCapacity: 8);
+        // Backward-compatible aliases for legacy Cut 1/2 call sites
+        public static ChassisSpec Buggy => Jackal;
+        public static ChassisSpec Technical => Mule;
+        public static ChassisSpec Tank => Anvil;
 
-        public static readonly ChassisSpec Manticore = new(
-            Id: "manticore",
-            Name: "Manticore Quadruped",
-            Plane: GridPlane.Dorsal,
-            Width: 5,
-            Height: 5,
-            Mask: ParseMask(
-                "#####",
-                ".###.",
-                "#####",
-                ".###.",
-                "#.#.#"),
-            Hardpoints: new[]
-            {
-                new HardpointSpec("wpn_chin", HardpointKind.Weapon, 2, 0, 1, 1, 10f),
-                new HardpointSpec("wpn_left", HardpointKind.Weapon, 0, 2, 1, 1, 8f),
-                new HardpointSpec("wpn_right", HardpointKind.Weapon, 4, 2, 1, 1, 8f),
-                new HardpointSpec("eng_core", HardpointKind.Engine, 2, 1, 1, 2, 12f),
-                new HardpointSpec("rad_left", HardpointKind.Radiator, 1, 1, 1, 1, 4f),
-                new HardpointSpec("rad_right", HardpointKind.Radiator, 3, 1, 1, 1, 4f),
-                new HardpointSpec("arm_back", HardpointKind.Armor, 2, 3, 1, 1, 18f)
-            },
-            HullConductivity: 11f,
-            BaseCellThermalMass: 15f,
-            BaseCellArmor: 46f,
-            MassKg: 2800f,
-            BaseThrust: 34500f,
-            BaseTurnRate: 3.6f,
-            MaxSpeed: 26f,
-            HalfWidth: 1.6f,
-            HalfHeight: 1.35f,
-            HalfLength: 2.1f,
-            CargoCapacity: 7);
+        public static IReadOnlyList<ChassisSpec> AllChassis => _allChassis;
+        public static IReadOnlyDictionary<string, ChassisSpec> ChassisById => _chassisById;
+        public static IReadOnlyDictionary<string, VehiclePackage> PackagesById => _packagesById;
 
-        public static readonly ChassisSpec Raptor = new(
-            Id: "raptor",
-            Name: "Raptor Biped",
-            Plane: GridPlane.Coronal,
-            Width: 5,
-            Height: 6,
-            Mask: ParseMask(
-                "..#..",
-                ".###.",
-                "#####",
-                "#.#.#",
-                ".#.#.",
-                ".#.#."),
-            Hardpoints: new[]
-            {
-                new HardpointSpec("rad_lsh", HardpointKind.Radiator, 1, 1, 1, 1, 4f),
-                new HardpointSpec("rad_rsh", HardpointKind.Radiator, 3, 1, 1, 1, 4f),
-                new HardpointSpec("wpn_larm", HardpointKind.Weapon, 0, 2, 1, 2, 8f),
-                new HardpointSpec("eng_chest", HardpointKind.Engine, 2, 2, 1, 2, 12f),
-                new HardpointSpec("wpn_rarm", HardpointKind.Weapon, 4, 2, 1, 2, 8f)
-            },
-            HullConductivity: 10.5f,
-            BaseCellThermalMass: 14f,
-            BaseCellArmor: 42f,
-            MassKg: 2300f,
-            BaseThrust: 33000f,
-            BaseTurnRate: 4.1f,
-            MaxSpeed: 30f,
-            HalfWidth: 1.35f,
-            HalfHeight: 1.95f,
-            HalfLength: 1.15f,
-            CargoCapacity: 6);
+        public static VehiclePackage? TryGetPackage(string id) =>
+            _packagesById.TryGetValue(id, out var pkg) ? pkg : null;
 
-        public static readonly ChassisSpec Paladin = new(
-            Id: "paladin",
-            Name: "Paladin Heavy Biped",
-            Plane: GridPlane.Coronal,
-            Width: 6,
-            Height: 7,
-            Mask: ParseMask(
-                "..##..",
-                ".####.",
-                "######",
-                "######",
-                ".####.",
-                ".#..#.",
-                ".#..#."),
-            Hardpoints: new[]
-            {
-                new HardpointSpec("wpn_lsh", HardpointKind.Weapon, 1, 1, 1, 1, 12f),
-                new HardpointSpec("arm_collar", HardpointKind.Armor, 2, 1, 2, 1, 22f),
-                new HardpointSpec("wpn_rsh", HardpointKind.Weapon, 4, 1, 1, 1, 12f),
-                new HardpointSpec("wpn_larm", HardpointKind.Weapon, 0, 2, 1, 2, 12f),
-                new HardpointSpec("eng_core", HardpointKind.Engine, 2, 2, 2, 2, 16f),
-                new HardpointSpec("wpn_rarm", HardpointKind.Weapon, 5, 2, 1, 2, 12f),
-                new HardpointSpec("rad_l", HardpointKind.Radiator, 1, 4, 1, 1, 6f),
-                new HardpointSpec("arm_waist", HardpointKind.Armor, 2, 4, 2, 1, 20f),
-                new HardpointSpec("rad_r", HardpointKind.Radiator, 4, 4, 1, 1, 6f)
-            },
-            HullConductivity: 11.5f,
-            BaseCellThermalMass: 18f,
-            BaseCellArmor: 58f,
-            MassKg: 4100f,
-            BaseThrust: 43000f,
-            BaseTurnRate: 2.7f,
-            MaxSpeed: 22f,
-            HalfWidth: 1.75f,
-            HalfHeight: 2.35f,
-            HalfLength: 1.4f,
-            CargoCapacity: 9);
-
-        public static readonly IReadOnlyList<ChassisSpec> AllChassis = new[]
-        {
-            Buggy, Technical, Tank, Manticore, Raptor, Paladin
-        };
-
-        // ---------------- HUMAN SALVAGE MODULES (8) ----------------
+        // ---------------- HUMAN SALVAGE MODULES (9) ----------------
 
         public static readonly ModuleSpec Mg762 = new(
             Id: "mg_762",
@@ -302,6 +138,34 @@ namespace RustToDust.Core
             ProjectileSpeed: 185f,
             SpreadRad: 0.14f,
             BurstCount: 5);
+
+        public static readonly ModuleSpec PointDefenseFlak = new(
+            Id: "pd_flak",
+            Name: "Flak Point-Defense",
+            Kind: HardpointKind.Weapon,
+            Width: 1,
+            Height: 1,
+            IsImperial: false,
+            ThermalMass: 6f,
+            Conductivity: 10f,
+            OptimalTemp: 65f,
+            PlateauWidth: 80f,
+            MinTemp: 0f,
+            MaxTemp: 165f,
+            HeatOutput: 24f,
+            CoolingPower: 0f,
+            ThrustBonus: 0f,
+            TurnBonus: 0f,
+            ArmorBonus: 0f,
+            WeaponDamage: 11f,
+            WeaponRange: 175f,
+            FireCooldown: 0.24f,
+            ProjectileSpeed: 340f,
+            SpreadRad: 0.045f,
+            BurstCount: 3,
+            IsWideArc: true,
+            MinPitchDeg: -10f,
+            MaxPitchDeg: 85f);
 
         public static readonly ModuleSpec Recoilless = new(
             Id: "recoilless",
@@ -428,7 +292,7 @@ namespace RustToDust.Core
             SpreadRad: 0f,
             BurstCount: 0);
 
-        // ---------------- IMPERIAL TOURIST HIGH-END MODULES (5) ----------------
+        // ---------------- IMPERIAL TOURIST HIGH-END MODULES (6) ----------------
 
         public static readonly ModuleSpec GildedLance = new(
             Id: "gilded_lance",
@@ -479,6 +343,34 @@ namespace RustToDust.Core
             ProjectileSpeed: 310f,
             SpreadRad: 0.02f,
             BurstCount: 1);
+
+        public static readonly ModuleSpec ImperialAegisPd = new(
+            Id: "aegis_pd",
+            Name: "Aegis Imperial PD",
+            Kind: HardpointKind.Weapon,
+            Width: 1,
+            Height: 1,
+            IsImperial: true,
+            ThermalMass: 8f,
+            Conductivity: 16f,
+            OptimalTemp: 90f,
+            PlateauWidth: 90f,
+            MinTemp: 0f,
+            MaxTemp: 215f,
+            HeatOutput: 26f,
+            CoolingPower: 0f,
+            ThrustBonus: 0f,
+            TurnBonus: 0f,
+            ArmorBonus: 0f,
+            WeaponDamage: 16f,
+            WeaponRange: 215f,
+            FireCooldown: 0.16f,
+            ProjectileSpeed: 420f,
+            SpreadRad: 0.015f,
+            BurstCount: 2,
+            IsWideArc: true,
+            MinPitchDeg: -10f,
+            MaxPitchDeg: 85f);
 
         public static readonly ModuleSpec GoldRadiator = new(
             Id: "gold_radiator",
@@ -557,26 +449,45 @@ namespace RustToDust.Core
 
         public static readonly IReadOnlyList<ModuleSpec> HumanModules = new[]
         {
-            Mg762, Autocannon, Flak, Recoilless, DieselCore, TurboCore, CopperRad, WeldedPlate
+            Mg762, Autocannon, Flak, PointDefenseFlak, Recoilless, DieselCore, TurboCore, CopperRad, WeldedPlate
         };
 
         public static readonly IReadOnlyList<ModuleSpec> ImperialModules = new[]
         {
-            GildedLance, TouringPlasma, GoldRadiator, NobleCore, GildedPlate
+            GildedLance, TouringPlasma, ImperialAegisPd, GoldRadiator, NobleCore, GildedPlate
         };
 
         public static readonly IReadOnlyList<ModuleSpec> AllModules = new[]
         {
-            Mg762, Autocannon, Flak, Recoilless, DieselCore, TurboCore, CopperRad, WeldedPlate,
-            GildedLance, TouringPlasma, GoldRadiator, NobleCore, GildedPlate
+            Mg762, Autocannon, Flak, PointDefenseFlak, Recoilless, DieselCore, TurboCore, CopperRad, WeldedPlate,
+            GildedLance, TouringPlasma, ImperialAegisPd, GoldRadiator, NobleCore, GildedPlate
         };
+
+        public static readonly IReadOnlyDictionary<string, ModuleSpec> ModulesById =
+            AllModules.ToDictionary(m => m.Id, StringComparer.OrdinalIgnoreCase);
 
         public static ChassisGrid CreateStarterBuggy()
         {
-            var grid = new ChassisGrid(Buggy);
-            grid.TryMount(Mg762, "wpn_roof");
-            grid.TryMount(DieselCore, "eng_mid");
-            grid.TryMount(CopperRad, "rad_rear");
+            var grid = new ChassisGrid(Jackal);
+            grid.TryMount(Mg762, "hp.weapon.roof");
+            grid.TryMount(DieselCore, "hp.engine.rear");
+            grid.TryMount(CopperRad, "hp.radiator.rear");
+            return grid;
+        }
+
+        public static ChassisGrid CreateWithDefaultLoadout(ChassisSpec spec)
+        {
+            var grid = new ChassisGrid(spec);
+            if (_packagesById.TryGetValue(spec.Id, out var pkg))
+            {
+                foreach (var kvp in pkg.DefaultLoadout)
+                {
+                    if (ModulesById.TryGetValue(kvp.Value, out var mod))
+                    {
+                        grid.TryMount(mod, kvp.Key);
+                    }
+                }
+            }
             return grid;
         }
     }
