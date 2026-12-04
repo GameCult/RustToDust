@@ -44,12 +44,16 @@ uniform float wet_top : hint_range(0.1, 6.0) = 2.80;
 uniform float scorch : hint_range(0.0, 1.0) = 0.0;
 uniform float heat_glow : hint_range(0.0, 1.0) = 0.0;
 uniform float heat_emission_energy : hint_range(0.0, 8.0) = 2.6;
+uniform bool use_vertex_material = false;
 
 varying vec3 v_local_pos;
 varying vec3 v_local_nrm;
 varying vec4 v_color;
+varying vec4 v_mat_data;
 varying float v_scorch;
 varying float v_heat;
+varying float v_role;
+varying float v_alpha;
 
 // Safe remapping helper supporting inverted bounds (lo > hi) without GLSL smoothstep UB.
 float map_range(float v, float lo, float hi, float out_lo, float out_hi) {
@@ -120,11 +124,80 @@ void vertex() {
 	v_local_pos = VERTEX;
 	v_local_nrm = NORMAL;
 	v_color = COLOR;
+	v_mat_data = vec4(UV.x, UV.y, UV2.x, UV2.y);
 	v_scorch = clamp(max(INSTANCE_CUSTOM.x, scorch), 0.0, 1.0);
 	v_heat = clamp(max(INSTANCE_CUSTOM.y, heat_glow), 0.0, 1.0);
+	v_role = INSTANCE_CUSTOM.z;
+	v_alpha = use_vertex_material ? clamp(INSTANCE_CUSTOM.w, 0.0, 1.0) : 1.0;
+}
+
+void resolve_role_armor(int role, out vec3 col, out float met, out float rgh) {
+	if (role == 1) {
+		col = vec3(0.109, 0.074, 0.054); met = 0.26; rgh = 0.58; // Rival (#5d4d42)
+	} else if (role == 2) {
+		col = vec3(0.791, 0.479, 0.039); met = 0.72; rgh = 0.30; // SpectatorTourist (#e6b838)
+	} else if (role == 3) {
+		col = vec3(0.026, 0.195, 0.188); met = 0.32; rgh = 0.50; // SpectatorPatron (#2d7a78)
+	} else if (role == 4) {
+		col = vec3(0.011, 0.011, 0.016); met = 0.45; rgh = 0.42; // SpectatorExemplar (#1b1b22)
+	} else if (role == 5) {
+		col = vec3(0.089, 0.105, 0.107); met = 0.55; rgh = 0.48; // SalvageDrop (#545b5c)
+	} else {
+		col = vec3(0.076, 0.095, 0.051); met = 0.28; rgh = 0.58; // Player (#4e5740)
+	}
+}
+
+void resolve_role_accent(int role, out vec3 col, out float met, out float rgh, out float emit_e) {
+	emit_e = 0.0;
+	if (role == 1) {
+		col = vec3(0.468, 0.068, 0.032); met = 0.20; rgh = 0.46; // Rival (#b64a32)
+	} else if (role == 2) {
+		col = vec3(0.896, 0.823, 0.687); met = 0.16; rgh = 0.38; // SpectatorTourist (#f2ead8)
+	} else if (role == 3) {
+		col = vec3(0.392, 0.147, 0.037); met = 0.65; rgh = 0.36; // SpectatorPatron (#a86c36)
+	} else if (role == 4) {
+		col = vec3(0.584, 0.023, 0.023); met = 0.25; rgh = 0.36; emit_e = 0.65; // SpectatorExemplar (#c92a2a)
+	} else if (role == 5) {
+		col = vec3(0.058, 0.694, 0.807); met = 0.22; rgh = 0.34; emit_e = 0.45; // SalvageDrop (#44d9e8)
+	} else {
+		col = vec3(0.694, 0.150, 0.020); met = 0.18; rgh = 0.44; // Player (#d96c27)
+	}
 }
 
 void fragment() {
+	vec3 mat_base_col = base_color.rgb;
+	float mat_rough = roughness;
+	float mat_metal = metallic;
+	float mat_wear = wear;
+	float mat_mud = mud;
+	float mat_static_emit = 0.0;
+	if (use_vertex_material) {
+		int band = int(floor((v_mat_data.w + 0.5) * 0.5));
+		mat_rough = clamp(v_mat_data.w - float(band) * 2.0, 0.08, 0.95);
+		mat_base_col = clamp(v_mat_data.rgb, vec3(0.0), vec3(1.0));
+		int role = int(floor(v_role + 0.5));
+		if (band == 0) {
+			mat_metal = 0.12;
+		} else if (band == 1) {
+			mat_metal = 0.55;
+		} else if (band == 2) {
+			mat_metal = 0.85;
+		} else if (band == 3) {
+			resolve_role_armor(role, mat_base_col, mat_metal, mat_rough);
+		} else if (band == 4) {
+			resolve_role_accent(role, mat_base_col, mat_metal, mat_rough, mat_static_emit);
+		} else if (band == 5) {
+			mat_metal = 0.15;
+			mat_static_emit = 1.85;
+			mat_wear = 0.0;
+			mat_mud = 0.0;
+		} else if (band == 6) {
+			mat_metal = 0.26;
+		} else {
+			mat_metal = 0.65;
+		}
+	}
+
 	vec3 pos = v_local_pos * noise_scale;
 	vec3 nrm = normalize(v_local_nrm);
 	float up = nrm.y;
@@ -134,85 +207,97 @@ void fragment() {
 	float island_rand = clamp(v_color.b, 0.0, 1.0);
 	float height_m = clamp(v_color.a, 0.0, 1.0) * 6.0;
 
-	// Layer 1: Base paint + per-island tone variation + 2-octave 3D object-space mottle
+	// Shared rotated multi-scale 3D noise basis (5 lookups total vs 352 hashes across 6 layers)
+	const mat3 rot = mat3(
+		vec3(0.80, -0.48, 0.36),
+		vec3(0.60, 0.64, -0.48),
+		vec3(0.00, 0.60, 0.80)
+	);
+	vec3 rpos = rot * pos;
+	float n_macro = noise3d(pos * 0.85);
+	float n_mid = noise3d(rpos * 3.8 + vec3(17.3, 9.1, 23.7));
+	float n_fine = noise3d(pos * 10.5 + vec3(5.7, 31.4, 11.2));
+	float n_speck = noise3d(rpos * 27.0 + vec3(11.1, 3.7, 19.4));
+	float n_streak = noise3d(pos * vec3(13.0, 0.5, 13.0));
+
+	// Layer 1: Base paint + per-island tone variation + multi-octave mottle
 	float rand2 = fract(island_rand * 7.31 + 0.37);
-	vec3 hsv = rgb_to_hsv(base_color.rgb);
+	vec3 hsv = rgb_to_hsv(mat_base_col);
 	hsv.x = fract(hsv.x + (rand2 - 0.5) * tone_variation * 0.14);
 	hsv.y = clamp(hsv.y * (1.0 + (rand2 - 0.5) * tone_variation * 0.75), 0.0, 1.0);
 	hsv.z = clamp(hsv.z * (1.0 + (island_rand * 2.0 - 1.0) * tone_variation * 0.65), 0.01, 2.0);
 	vec3 col = hsv_to_rgb(hsv);
 
-	float blotch = fbm2(pos * 0.75);
-	float speck = fbm2(pos * 26.0);
-	float mid_n = fbm2(pos * 4.5);
+	float blotch = n_macro * 0.70 + n_mid * 0.30;
+	float mid_n = n_mid * 0.68 + n_fine * 0.32;
 	float shade = map_range(blotch, 0.25, 0.75, -0.14, 0.14)
-		+ map_range(speck, 0.25, 0.75, -0.07, 0.07)
+		+ map_range(n_speck, 0.25, 0.75, -0.07, 0.07)
 		+ map_range(mid_n, 0.25, 0.75, -0.09, 0.09);
 	col *= clamp(1.0 + shade * mottle, 0.55, 1.35);
 
 	// Layer 2: Cavity grime darkening + roughness boost from (1 - AO)
-	float cavity = clamp(map_range(occ, 0.90, 0.42, 0.0, 1.0) * map_range(fbm2(pos * 5.0), 0.30, 0.65, 0.45, 1.0) * grime, 0.0, 1.0);
-	float film = clamp(map_range(fbm2(pos * 2.1), 0.54, 0.72, 0.0, 1.0) * 0.30 * grime, 0.0, 1.0);
+	float cavity = clamp(map_range(occ, 0.90, 0.42, 0.0, 1.0) * map_range(mid_n, 0.30, 0.65, 0.45, 1.0) * grime, 0.0, 1.0);
+	float film = clamp(map_range(n_macro * 0.5 + n_mid * 0.5, 0.54, 0.72, 0.0, 1.0) * 0.30 * grime, 0.0, 1.0);
 	float grime_amt = max(cavity, film);
 	col = mix(col, grime_color.rgb, min(grime_amt, 0.85));
 
 	// Layer 3: Vertical rain/oil streaks on upright surfaces boosted by cavity
-	vec3 stretch = pos * vec3(13.0, 0.5, 13.0);
 	float upright = map_range(abs(up), 0.80, 0.35, 0.0, 1.0);
 	float under = map_range(occ, 0.96, 0.65, 0.40, 1.0);
-	float broken = map_range(noise3d(pos * 1.4), 0.35, 0.55, 0.15, 1.0);
-	float dark_run = clamp(map_range(fbm2(stretch), 0.52, 0.68, 0.0, 1.0) * upright * under * broken * streaks, 0.0, 1.0);
-	float pale_run = clamp(map_range(fbm2(stretch + vec3(31.0, 5.0, 17.0)), 0.62, 0.76, 0.0, 1.0) * upright * 0.28 * streaks, 0.0, 1.0);
+	float broken = map_range(n_macro, 0.35, 0.55, 0.15, 1.0);
+	float streak_mix = n_streak * 0.72 + n_fine * 0.28;
+	float dark_run = clamp(map_range(streak_mix, 0.52, 0.68, 0.0, 1.0) * upright * under * broken * streaks, 0.0, 1.0);
+	float pale_run = clamp(map_range(1.0 - streak_mix, 0.62, 0.76, 0.0, 1.0) * upright * 0.28 * streaks, 0.0, 1.0);
 	col = mix(col, dust_color.rgb, pale_run);
 	col = mix(col, grime_color.rgb, dark_run * 0.85);
 
 	// Layer 4: Pale dust on upward-facing normals (v_local_nrm.y)
-	float dust_amt = clamp(map_range(up, 0.45, 0.95, 0.0, 1.0) * map_range(fbm2(pos * 3.0), 0.25, 0.70, 0.25, 1.0) * dust * 0.55, 0.0, 1.0);
+	float dust_amt = clamp(map_range(up, 0.45, 0.95, 0.0, 1.0) * map_range(mid_n, 0.25, 0.70, 0.25, 1.0) * dust * 0.55, 0.0, 1.0);
 	col = mix(col, dust_color.rgb, dust_amt);
 
 	// Layer 5: Metallic edge chipping + thin primer_color halo from edge_curvature * noise
 	float exposed = map_range(occ, 0.42, 0.88, 0.0, 1.0);
 	float edge_sharp = pow(edge, 1.85);
-	float chip_n = map_range(fbm2(pos * 6.5), 0.30, 0.72, 0.0, 0.44)
-		+ map_range(noise3d(pos * 46.0), 0.30, 0.70, -0.06, 0.06);
-	float wear_level = chip_n + edge_sharp * exposed * wear * 0.56;
-	float scuff = map_range(fbm2(pos * 4.5), 0.68, 0.72, 0.0, 1.0) * clamp(wear / 1.8, 0.0, 1.0) * 0.55;
+	float chip_n = map_range(n_mid * 0.6 + n_fine * 0.4, 0.30, 0.72, 0.0, 0.44)
+		+ map_range(n_speck, 0.30, 0.70, -0.06, 0.06);
+	float wear_level = chip_n + edge_sharp * exposed * mat_wear * 0.56;
+	float scuff = map_range(mid_n, 0.68, 0.72, 0.0, 1.0) * clamp(mat_wear / 1.8, 0.0, 1.0) * 0.55;
 	float chip_metal_mask = clamp(max(map_range(wear_level, 0.76, 0.80, 0.0, 1.0), scuff * 0.85), 0.0, 1.0);
 	float primer_mask = clamp(max(map_range(wear_level, 0.71, 0.75, 0.0, 1.0), scuff), 0.0, 1.0);
 	col = mix(col, primer_color.rgb, primer_mask * 0.75);
 	col = mix(col, chip_color.rgb, chip_metal_mask);
 
 	// Layer 6: Lower-hull/foot mud & wet gloss driven by rest_height (COLOR.a)
-	float wet_amt = clamp(map_range(height_m, wet_top, 0.0, 0.0, 1.0) * wet, 0.0, 1.0);
+	float wet_amt = clamp(map_range(height_m, wet_top, 0.0, 0.0, 1.0) * wet * clamp(mat_mud, 0.0, 1.0), 0.0, 1.0);
 	col *= (1.0 - 0.50 * wet_amt);
-	float mud_n = fbm2(pos * 3.2);
+	float mud_n = n_macro * 0.35 + n_mid * 0.65;
 	float thick = map_range(height_m, mud_top, 0.0, 0.0, 1.0)
 		* map_range(mud_n, 0.35, 0.62, 0.1, 1.5)
-		* map_range(occ, 0.95, 0.50, 0.7, 1.6) * mud;
-	float splash = map_range(fbm2(pos * 11.0), 0.62, 0.66, 0.0, 1.0)
-		* map_range(height_m, mud_top * 2.2, mud_top * 0.4, 0.0, 1.0) * mud * 0.85;
+		* map_range(occ, 0.95, 0.50, 0.7, 1.6) * mat_mud;
+	float splash = map_range(n_fine, 0.62, 0.66, 0.0, 1.0)
+		* map_range(height_m, mud_top * 2.2, mud_top * 0.4, 0.0, 1.0) * mat_mud * 0.85;
 	float mud_amt = clamp(max(map_range(thick, 0.20, 0.50, 0.0, 1.0), splash), 0.0, 1.0);
 	col = mix(col, mud_color.rgb * map_range(mud_n, 0.30, 0.70, 0.70, 1.30), mud_amt);
 
 	// PBR metallic & roughness synthesis
-	float out_metallic = mix(metallic, chip_metallic, chip_metal_mask);
+	float out_metallic = mix(mat_metal, chip_metallic, chip_metal_mask);
 	out_metallic *= (1.0 - mud_amt) * (1.0 - grime_amt * 0.70);
 
-	float out_rough = roughness + grime_amt * 0.22 + (1.0 - occ) * 0.12 * clamp(grime, 0.0, 1.0);
+	float out_rough = mat_rough + grime_amt * 0.22 + (1.0 - occ) * 0.12 * clamp(grime, 0.0, 1.0);
 	out_rough = mix(out_rough, chip_roughness, chip_metal_mask);
 	out_rough -= wet_amt * 0.18;
 	out_rough += mud_amt * 0.18;
 	out_rough = clamp(out_rough, 0.12, 0.98);
 
 	// Live combat channel 1: scorch (char/soot darkening + matte roughness)
-	float soot_pat = mix(0.65, 1.0, fbm2(pos * 4.5));
+	float soot_pat = mix(0.65, 1.0, mid_n);
 	float scorch_mask = clamp(v_scorch * soot_pat, 0.0, 1.0);
 	col = mix(col, vec3(0.022, 0.018, 0.016), scorch_mask * 0.88);
 	out_metallic *= (1.0 - scorch_mask * 0.75);
 	out_rough = mix(out_rough, 0.94, scorch_mask);
 
 	// Live combat channel 2: heat_glow (incandescent orange-red emission without cloning material)
-	float heat_mod = mix(0.25, 1.15, pow(edge, 1.4) * 0.6 + fbm2(pos * 3.8) * 0.4);
+	float heat_mod = mix(0.25, 1.15, pow(edge, 1.4) * 0.6 + mid_n * 0.4);
 	float h_val = clamp(v_heat * heat_mod, 0.0, 1.0);
 	vec3 heat_col = mix(vec3(0.85, 0.12, 0.01), vec3(1.0, 0.52, 0.10), smoothstep(0.25, 0.95, h_val));
 
@@ -221,5 +306,5 @@ void fragment() {
 	ROUGHNESS = out_rough;
 	AO = mix(1.0, occ, 0.65);
 	AO_LIGHT_AFFECT = 0.65;
-	EMISSION = heat_col * (pow(v_heat, 1.35) * heat_mod * heat_emission_energy);
+	EMISSION = mat_base_col * mat_static_emit + heat_col * (pow(v_heat, 1.35) * heat_mod * heat_emission_energy);
 }

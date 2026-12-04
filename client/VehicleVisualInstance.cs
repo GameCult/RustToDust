@@ -16,12 +16,9 @@ public enum VehicleVisualRole
 }
 
 /// <summary>
-/// Live Godot 3D instance of a Brokkr vehicle/mech GLB, managing:
-/// - grounded model alignment (<c>minY = 0</c> at physics chassis bottom <c>-HalfHeight</c>),
-/// - exterior hardpoint anchor bindings and snap-on modular gear GLBs,
-/// - joint pivot bindings with rest transforms and vehicle-space axes,
-/// - part-by-cell armor/shroud detachment and hardpoint gear shearing into <see cref="DebrisSystem"/>,
-/// - per-cell scorch/damage darkening and thermal heat glow.
+/// Lightweight Node3D rig hierarchy for a Brokkr vehicle/mech GLB, submitting all
+/// rigid limbs, detachable armor chunks, and mounted gear into <see cref="MultiMeshPartPool"/>
+/// (zero rendering MeshInstance3D children on rigs, zero per-hit material clones).
 /// </summary>
 public sealed class VehicleVisualInstance
 {
@@ -35,6 +32,12 @@ public sealed class VehicleVisualInstance
         public required float MaxRad;
     }
 
+    public sealed class StaticPartBinding
+    {
+        public required Node3D Pivot;
+        public required ArrayMesh Mesh;
+    }
+
     private sealed class BoundHardpoint
     {
         public required HardpointSpec Spec;
@@ -42,15 +45,18 @@ public sealed class VehicleVisualInstance
         public required Node3D AnchorNode;
         public string? MountedModuleId;
         public Node3D? GearNode;
-        public readonly List<StandardMaterial3D> GearHeatMaterials = new();
+        public ArrayMesh? GearMesh;
+        public VehicleAssetCache.GearTemplate? GearTemplate;
+        public float HeatGlow;
     }
 
     private sealed class CellPartBinding
     {
-        public required MeshInstance3D Node;
-        public readonly List<(StandardMaterial3D Mat, Color BaseColor, float BaseRoughness)> Materials = new();
+        public required Node3D Pivot;
+        public required ArrayMesh Mesh;
         public bool Detached;
-        public float LastTintScore = -1f;
+        public float Scorch;
+        public float HeatGlow;
     }
 
     private readonly record struct GearVisualRecipe(
@@ -59,16 +65,8 @@ public sealed class VehicleVisualInstance
         Color? PaintTint,
         Color? AccentTint);
 
-    private static readonly Color RivalArmorColor = Color.FromHtml("#5d4d42");
-    private static readonly Color RivalAccentColor = Color.FromHtml("#b64a32");
     private static readonly Color TouristGold = Color.FromHtml("#e6b838");
     private static readonly Color TouristIvory = Color.FromHtml("#f2ead8");
-    private static readonly Color PatronTeal = Color.FromHtml("#2d7a78");
-    private static readonly Color PatronBronze = Color.FromHtml("#a86c36");
-    private static readonly Color ExemplarObsidian = Color.FromHtml("#1b1b22");
-    private static readonly Color ExemplarCrimson = Color.FromHtml("#c92a2a");
-    private static readonly Color SalvageSteel = Color.FromHtml("#545b5c");
-    private static readonly Color SalvageCyan = Color.FromHtml("#44d9e8");
 
     private readonly VehicleAssetCache _cache;
     private readonly VehicleAssetCache.VehicleTemplate _template;
@@ -80,17 +78,21 @@ public sealed class VehicleVisualInstance
     private readonly Dictionary<string, Transform3D> _restLocalByName = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Transform3D> _restModelByName = new(StringComparer.Ordinal);
     private readonly Dictionary<Node3D, Transform3D> _restModelByNode = new();
+    private readonly List<StaticPartBinding> _staticParts = new();
     private readonly List<CellPartBinding>[,] _cellParts;
+    private readonly List<CellPartBinding> _allCellParts = new();
     private readonly bool[,] _strippedCells;
     private readonly HashSet<string> _shearedHardpoints = new(StringComparer.Ordinal);
     private readonly VehicleRigAnimator.RigState _rigState = new();
 
     private readonly VehicleVisualRole _role;
+    private readonly float _roleIndex;
     private readonly string _chassisId;
-    private MeshInstance3D? _lodStaticMesh;
     private bool _isStaticLod;
     private bool _castShadows = true;
     private bool _hasAnyStrippedCell;
+    private float _hullScorch;
+    private float _hullHeatGlow;
 
     public static double PerfDamageHeatMs;
     public static int PerfMaterialDupCount;
@@ -109,6 +111,15 @@ public sealed class VehicleVisualInstance
         ModelRoot = modelRoot;
         _chassisId = chassisId;
         _role = role;
+        _roleIndex = role switch
+        {
+            VehicleVisualRole.Rival => 1f,
+            VehicleVisualRole.SpectatorTourist => 2f,
+            VehicleVisualRole.SpectatorPatron => 3f,
+            VehicleVisualRole.SpectatorExemplar => 4f,
+            VehicleVisualRole.SalvageDrop => 5f,
+            _ => 0f
+        };
 
         int w = template.Package.GridWidth;
         int h = template.Package.GridHeight;
@@ -131,31 +142,21 @@ public sealed class VehicleVisualInstance
     public string ModelId => _template.Package.Id;
     public VehicleRigAnimator.RigState RigState => _rigState;
     public IReadOnlyDictionary<string, BoundJoint> Joints => _joints;
+    public IReadOnlyList<StaticPartBinding> StaticParts => _staticParts;
     public int BoundHardpointCount => _hardpoints.Count;
     public bool IsStaticLod => _isStaticLod;
     public bool HasAnyStrippedCell => _hasAnyStrippedCell;
+    public float RoleIndex => _roleIndex;
 
     public void SetLodState(bool useStaticLod, bool castShadows)
     {
-        if (_lodStaticMesh is null)
+        if (_role == VehicleVisualRole.SalvageDrop)
         {
-            if (ModelRoot is MeshInstance3D dropMi)
-            {
-                if (_isStaticLod != useStaticLod)
-                {
-                    _isStaticLod = useStaticLod;
-                    dropMi.Mesh = useStaticLod ? _template.BakedLodFarMesh : _template.BakedStaticMesh;
-                }
-                if (_castShadows != castShadows)
-                {
-                    _castShadows = castShadows;
-                    dropMi.CastShadow = castShadows
-                        ? GeometryInstance3D.ShadowCastingSetting.On
-                        : GeometryInstance3D.ShadowCastingSetting.Off;
-                }
-            }
+            _isStaticLod = useStaticLod;
+            _castShadows = castShadows;
             return;
         }
+
         if (_hasAnyStrippedCell)
         {
             useStaticLod = false;
@@ -170,15 +171,8 @@ public sealed class VehicleVisualInstance
             ModelRoot.ProcessMode = useStaticLod
                 ? Node.ProcessModeEnum.Disabled
                 : Node.ProcessModeEnum.Inherit;
-            _lodStaticMesh.Visible = useStaticLod;
         }
-        if (_castShadows != castShadows)
-        {
-            _castShadows = castShadows;
-            _lodStaticMesh.CastShadow = castShadows
-                ? GeometryInstance3D.ShadowCastingSetting.On
-                : GeometryInstance3D.ShadowCastingSetting.Off;
-        }
+        _castShadows = castShadows;
     }
 
     public static VehicleVisualInstance Create(
@@ -202,16 +196,14 @@ public sealed class VehicleVisualInstance
 
         if (role == VehicleVisualRole.SalvageDrop)
         {
-            var dropMesh = new MeshInstance3D
+            var dropPivot = new Node3D
             {
                 Name = $"Model_{pkg.Id}",
-                Mesh = template.BakedStaticMesh,
                 Scale = modelScale,
                 Position = modelPos
             };
-            ApplyRoleTint(dropMesh, role);
-            root.AddChild(dropMesh);
-            return new VehicleVisualInstance(cache, template, root, dropMesh, chassisId, role);
+            root.AddChild(dropPivot);
+            return new VehicleVisualInstance(cache, template, root, dropPivot, chassisId, role);
         }
 
         if (template.SceneTemplate.Duplicate() is not Node3D modelRoot)
@@ -223,29 +215,12 @@ public sealed class VehicleVisualInstance
         modelRoot.Position = modelPos;
         root.AddChild(modelRoot);
 
-        var lodMesh = new MeshInstance3D
-        {
-            Name = $"LodStatic_{pkg.Id}",
-            Mesh = template.BakedLodFarMesh,
-            Scale = modelScale,
-            Position = modelPos,
-            Visible = false
-        };
-        if (role != VehicleVisualRole.Player)
-        {
-            ApplyRoleTint(lodMesh, role);
-        }
-        root.AddChild(lodMesh);
-
-        var instance = new VehicleVisualInstance(cache, template, root, modelRoot, chassisId, role)
-        {
-            _lodStaticMesh = lodMesh
-        };
-        instance.BindAll(role);
+        var instance = new VehicleVisualInstance(cache, template, root, modelRoot, chassisId, role);
+        instance.BindAll();
         return instance;
     }
 
-    private void BindAll(VehicleVisualRole role)
+    private void BindAll()
     {
         var pkg = _template.Package;
 
@@ -339,13 +314,15 @@ public sealed class VehicleVisualInstance
             _hardpointList.Add(bh);
         }
 
-        // Apply role palette tinting to painted hull meshes before binding per-cell damage clones
-        if (role != VehicleVisualRole.Player)
+        // Bind rigid static parts & detachable per-cell armor parts to their live Node3D pivots
+        foreach (var sp in _template.StaticRigidParts)
         {
-            ApplyRoleTint(ModelRoot, role);
+            if (ResolveRelative(ModelRoot, sp.PivotPath) is { } pivot)
+            {
+                _staticParts.Add(new StaticPartBinding { Pivot = pivot, Mesh = sp.Mesh });
+            }
         }
 
-        // Bind detachable exterior armor/shroud parts to their (CellX, CellY)
         int w = pkg.GridWidth;
         int h = pkg.GridHeight;
         for (int y = 0; y < h; y++)
@@ -358,15 +335,17 @@ public sealed class VehicleVisualInstance
                 }
             }
         }
-        foreach (var dp in _template.DetachableParts)
+        foreach (var dp in _template.DetachableRigidParts)
         {
             if (dp.CellX < 0 || dp.CellX >= w || dp.CellY < 0 || dp.CellY >= h)
             {
                 continue;
             }
-            if (ResolveRelative(ModelRoot, dp.RelativePath) is MeshInstance3D mi)
+            if (ResolveRelative(ModelRoot, dp.PivotPath) is { } pivot)
             {
-                _cellParts[dp.CellX, dp.CellY].Add(new CellPartBinding { Node = mi });
+                var binding = new CellPartBinding { Pivot = pivot, Mesh = dp.Mesh };
+                _cellParts[dp.CellX, dp.CellY].Add(binding);
+                _allCellParts.Add(binding);
             }
         }
     }
@@ -394,8 +373,50 @@ public sealed class VehicleVisualInstance
             ? _cellParts[x, y].Count
             : 0;
 
+    public bool TryGetMountedWeaponCentroidsInModel(
+        string hardpointId,
+        string frontPartName,
+        string rearPartName,
+        out Vector3 frontInModel,
+        out Vector3 rearInModel)
+    {
+        frontInModel = Vector3.Zero;
+        rearInModel = Vector3.Zero;
+        if (!_hardpoints.TryGetValue(hardpointId, out var bh) ||
+            bh.GearNode is null ||
+            !GodotObject.IsInstanceValid(bh.GearNode) ||
+            bh.GearTemplate is null)
+        {
+            return false;
+        }
+        if (!bh.GearTemplate.PartCentroidsLocal.TryGetValue(frontPartName, out Vector3 fLocal) ||
+            !bh.GearTemplate.PartCentroidsLocal.TryGetValue(rearPartName, out Vector3 rLocal))
+        {
+            return false;
+        }
+
+        Transform3D gearToModel = ComputeRelativeTransform(bh.GearNode, ModelRoot);
+        frontInModel = gearToModel * fLocal;
+        rearInModel = gearToModel * rLocal;
+        return true;
+    }
+
+    public static void ResolveDropGearVisual(
+        VehicleAssetCache cache,
+        ModuleSpec mod,
+        out ArrayMesh mesh,
+        out Vector3 scale,
+        out float yOffset)
+    {
+        GearVisualRecipe recipe = ResolveGearRecipe(mod);
+        var template = cache.GetOrLoadGear(recipe.GearGlbId);
+        mesh = cache.GetOrBuildGearVariantMesh(mod.Id, recipe.GearGlbId, recipe.PaintTint, recipe.AccentTint);
+        scale = recipe.VariantScale;
+        yOffset = -template.MinY * recipe.VariantScale.Y;
+    }
+
     /// <summary>
-    /// Synchronizes visible exterior gear GLBs on all hardpoint anchors with <paramref name="grid"/>.
+    /// Synchronizes exterior gear transform anchors on all hardpoints with <paramref name="grid"/>.
     /// </summary>
     public void SyncMountedGear(ChassisGrid grid)
     {
@@ -414,14 +435,15 @@ public sealed class VehicleVisualInstance
                 continue;
             }
 
-            // Clear old gear visual if unmounted or swapped
             if (bh.GearNode is not null && GodotObject.IsInstanceValid(bh.GearNode))
             {
                 bh.GearNode.GetParent()?.RemoveChild(bh.GearNode);
                 bh.GearNode.QueueFree();
             }
             bh.GearNode = null;
-            bh.GearHeatMaterials.Clear();
+            bh.GearMesh = null;
+            bh.GearTemplate = null;
+            bh.HeatGlow = 0f;
             bh.MountedModuleId = desiredId;
 
             if (mounted is null)
@@ -429,26 +451,46 @@ public sealed class VehicleVisualInstance
                 continue;
             }
 
-            Node3D gearNode = InstantiateGearForHardpoint(mounted.Spec, bh.Spec, bh.AnchorInfo, bh.GearHeatMaterials);
+            Node3D gearNode = CreateGearPivotForHardpoint(
+                mounted.Spec,
+                bh.Spec,
+                bh.AnchorInfo,
+                out ArrayMesh gearMesh,
+                out VehicleAssetCache.GearTemplate gearTemplate);
             bh.AnchorNode.AddChild(gearNode);
             bh.GearNode = gearNode;
+            bh.GearMesh = gearMesh;
+            bh.GearTemplate = gearTemplate;
         }
     }
 
     /// <summary>
     /// Detaches exterior armor/shroud plates when <c>Armor[x, y] &lt;= 0.01f</c>,
-    /// shears mounted gear off non-operational hardpoints, and applies scorch/heat glow.
+    /// shears mounted gear off non-operational hardpoints into <see cref="DebrisSystem"/>,
+    /// and updates per-part scorch/heat channels for <see cref="MultiMeshPartPool"/>.
     /// </summary>
     public void SyncDamageAndHeat(ChassisGrid grid, DebrisSystem debris, Vector3 vehicleVelocity)
     {
         long t0 = RustToDust.Ymir.ArenaSession.PerfEnabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         Vector3 blastOrigin = Root.IsInsideTree() ? Root.GlobalPosition : Root.Position;
 
-        // 1. Part-by-cell detachment & cell scorch/heat tinting
-        for (int c = 0; c < _activeCells.Count; c++)
+        float scorchSum = 0f;
+        float maxHeat = 0f;
+        int cellCount = _activeCells.Count;
+
+        // 1. Part-by-cell detachment & cell scorch/heat channels
+        for (int c = 0; c < cellCount; c++)
         {
             var (x, y) = _activeCells[c];
             float armor = grid.Armor[x, y];
+            float maxArmor = MathF.Max(1f, grid.MaxArmor[x, y]);
+            float temp = grid.Temperature[x, y];
+            float dmgFrac = 1f - Math.Clamp(armor / maxArmor, 0f, 1f);
+            float cellScorch = Math.Clamp((dmgFrac - 0.18f) / 0.82f, 0f, 1f);
+            float cellHeat = Math.Clamp((temp - 65f) / 110f, 0f, 1f);
+            scorchSum += cellScorch;
+            if (cellHeat > maxHeat) maxHeat = cellHeat;
+
             var parts = _cellParts[x, y];
             if (!_strippedCells[x, y] && armor <= 0.01f)
             {
@@ -457,52 +499,31 @@ public sealed class VehicleVisualInstance
                 for (int i = 0; i < parts.Count; i++)
                 {
                     var pb = parts[i];
-                    if (!pb.Detached && GodotObject.IsInstanceValid(pb.Node))
+                    if (!pb.Detached && GodotObject.IsInstanceValid(pb.Pivot))
                     {
                         pb.Detached = true;
-                        pb.Node.Visible = true;
-                        debris.SpawnDetachedPart(pb.Node, blastOrigin, vehicleVelocity, impulseScale: 1.0f, applyScorch: true);
+                        Transform3D worldXf = pb.Pivot.IsInsideTree()
+                            ? pb.Pivot.GlobalTransform
+                            : ComputeWorldTransformFallback(pb.Pivot);
+                        debris.SpawnDetachedPart(pb.Mesh, worldXf, blastOrigin, vehicleVelocity, _roleIndex, impulseScale: 1.0f, applyScorch: true);
                     }
                 }
-                continue;
-            }
-
-            if (parts.Count == 0)
-            {
-                continue;
-            }
-
-            float maxArmor = MathF.Max(1f, grid.MaxArmor[x, y]);
-            float temp = grid.Temperature[x, y];
-            if (armor > maxArmor * 0.75f && temp < 70.5f)
-            {
-                continue;
-            }
-
-            float dmgFrac = 1f - Math.Clamp(armor / maxArmor, 0f, 1f);
-            float heatGlow = Math.Clamp((temp - 65f) / 110f, 0f, 1f);
-            float tintScore = MathF.Round(dmgFrac * 20f) + MathF.Round(heatGlow * 20f) * 32f;
-
-            if (dmgFrac < 0.25f && heatGlow < 0.05f)
-            {
                 continue;
             }
 
             for (int i = 0; i < parts.Count; i++)
             {
                 var pb = parts[i];
-                if (pb.Detached || !GodotObject.IsInstanceValid(pb.Node))
+                if (!pb.Detached)
                 {
-                    continue;
+                    pb.Scorch = cellScorch;
+                    pb.HeatGlow = cellHeat;
                 }
-                if (MathF.Abs(pb.LastTintScore - tintScore) < 0.5f)
-                {
-                    continue;
-                }
-                pb.LastTintScore = tintScore;
-                ApplyCellDamageAndHeat(pb, dmgFrac, heatGlow);
             }
         }
+
+        _hullScorch = cellCount > 0 ? Math.Clamp((scorchSum / cellCount) * 0.85f, 0f, 0.85f) : 0f;
+        _hullHeatGlow = maxHeat * 0.72f;
 
         // 2. Hardpoint shear & mounted gear heat glow
         for (int i = 0; i < _hardpointList.Count; i++)
@@ -512,94 +533,187 @@ public sealed class VehicleVisualInstance
             {
                 _shearedHardpoints.Add(bh.Spec.Id);
                 _hasAnyStrippedCell = true;
-                if (bh.GearNode is not null && GodotObject.IsInstanceValid(bh.GearNode))
+                if (bh.GearNode is not null && GodotObject.IsInstanceValid(bh.GearNode) && bh.GearMesh is not null)
                 {
+                    Transform3D worldXf = bh.GearNode.IsInsideTree()
+                        ? bh.GearNode.GlobalTransform
+                        : ComputeWorldTransformFallback(bh.GearNode);
+                    ArrayMesh gearMesh = bh.GearMesh;
                     Node3D sheared = bh.GearNode;
                     bh.GearNode = null;
+                    bh.GearMesh = null;
+                    bh.GearTemplate = null;
                     bh.MountedModuleId = null;
-                    bh.GearHeatMaterials.Clear();
-                    sheared.Visible = true;
-                    debris.SpawnDetachedPart(sheared, blastOrigin, vehicleVelocity, impulseScale: 1.15f, applyScorch: true);
+                    bh.HeatGlow = 0f;
+                    sheared.GetParent()?.RemoveChild(sheared);
+                    sheared.QueueFree();
+                    debris.SpawnDetachedPart(gearMesh, worldXf, blastOrigin, vehicleVelocity, _roleIndex, impulseScale: 1.15f, applyScorch: true);
                 }
                 continue;
             }
 
-            if (bh.GearNode is null || bh.GearHeatMaterials.Count == 0)
+            if (bh.GearNode is null)
             {
                 continue;
             }
 
             MountedModule? mounted = grid.GetMountedOn(bh.Spec.Id);
-            if (mounted is null)
-            {
-                continue;
-            }
-
-            float heatFrac = Math.Clamp((mounted.CurrentTemp - 65f) / 115f, 0f, 1f);
-            for (int m = 0; m < bh.GearHeatMaterials.Count; m++)
-            {
-                StandardMaterial3D gm = bh.GearHeatMaterials[m];
-                bool wantEmit = heatFrac > 0.02f;
-                if (gm.EmissionEnabled != wantEmit || wantEmit)
-                {
-                    gm.EmissionEnabled = wantEmit;
-                    if (wantEmit)
-                    {
-                        gm.Emission = new Color(1.0f, 0.34f, 0.08f);
-                        gm.EmissionEnergyMultiplier = heatFrac * 2.2f;
-                    }
-                }
-            }
+            bh.HeatGlow = mounted is not null
+                ? Math.Clamp((mounted.CurrentTemp - 65f) / 115f, 0f, 1f)
+                : 0f;
         }
+
         if (t0 != 0)
         {
             PerfDamageHeatMs += (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
         }
     }
 
-    public static Node3D CreateStandaloneGearVisual(VehicleAssetCache cache, ModuleSpec mod)
+    public void SubmitToPool(MultiMeshPartPool pool)
     {
-        var list = new List<StandardMaterial3D>();
-        GearVisualRecipe recipe = ResolveGearRecipe(mod);
-        var template = cache.GetOrLoadGear(recipe.GearGlbId);
-        var node = new MeshInstance3D
+        if (!Root.Visible)
         {
-            Name = $"GearDrop_{mod.Id}",
-            Mesh = template.BakedDropMesh,
-            Scale = recipe.VariantScale,
-            Position = new Vector3(0f, -template.MinY * recipe.VariantScale.Y, 0f)
-        };
-        if (recipe.PaintTint.HasValue || recipe.AccentTint.HasValue)
-        {
-            ApplyGearVariantTint(node, recipe.PaintTint, recipe.AccentTint, list);
+            return;
         }
-        return node;
+
+        Transform3D modelWorld = ModelRoot.IsInsideTree() ? ModelRoot.GlobalTransform : Root.Transform * ModelRoot.Transform;
+
+        if (_role == VehicleVisualRole.SalvageDrop)
+        {
+            ArrayMesh dropMesh = _isStaticLod ? _template.SingleSurfaceLodFarMesh : _template.SingleSurfaceStaticMesh;
+            pool.Submit(dropMesh, in modelWorld, new Color(0f, 0f, _roleIndex, 1f), _castShadows);
+            return;
+        }
+
+        if (_isStaticLod)
+        {
+            pool.Submit(_template.SingleSurfaceLodFarMesh, in modelWorld, new Color(_hullScorch, _hullHeatGlow, _roleIndex, 1f), _castShadows);
+            return;
+        }
+
+        for (int i = 0; i < _staticParts.Count; i++)
+        {
+            var sp = _staticParts[i];
+            if (!GodotObject.IsInstanceValid(sp.Pivot))
+            {
+                continue;
+            }
+            Transform3D xf = ReferenceEquals(sp.Pivot, ModelRoot)
+                ? modelWorld
+                : (sp.Pivot.IsInsideTree() ? sp.Pivot.GlobalTransform : ComputeWorldTransformFallback(sp.Pivot));
+            pool.Submit(sp.Mesh, in xf, new Color(_hullScorch, _hullHeatGlow, _roleIndex, 1f), _castShadows);
+        }
+
+        for (int i = 0; i < _allCellParts.Count; i++)
+        {
+            var pb = _allCellParts[i];
+            if (pb.Detached || !GodotObject.IsInstanceValid(pb.Pivot))
+            {
+                continue;
+            }
+            Transform3D xf = ReferenceEquals(pb.Pivot, ModelRoot)
+                ? modelWorld
+                : (pb.Pivot.IsInsideTree() ? pb.Pivot.GlobalTransform : ComputeWorldTransformFallback(pb.Pivot));
+            pool.Submit(pb.Mesh, in xf, new Color(pb.Scorch, pb.HeatGlow, _roleIndex, 1f), wantsShadow: false);
+        }
+
+        for (int i = 0; i < _hardpointList.Count; i++)
+        {
+            var bh = _hardpointList[i];
+            if (bh.GearNode is null || bh.GearMesh is null || !GodotObject.IsInstanceValid(bh.GearNode))
+            {
+                continue;
+            }
+            Transform3D xf = bh.GearNode.IsInsideTree() ? bh.GearNode.GlobalTransform : ComputeWorldTransformFallback(bh.GearNode);
+            pool.Submit(bh.GearMesh, in xf, new Color(0f, bh.HeatGlow, _roleIndex, 1f), wantsShadow: false);
+        }
     }
 
-    private Node3D InstantiateGearForHardpoint(
+    /// <summary>
+    /// Fast zero-allocation ray intersection against cached far-LOD triangles in <see cref="ModelRoot"/> space
+    /// so POM impact decals sit flush on sculpted armor surfaces without per-hit GPU mesh readbacks.
+    /// </summary>
+    public bool TryRayHitAttachedPart(
+        Vector3 rayOriginWorld,
+        Vector3 rayDirWorld,
+        out Node3D? hitPivot,
+        out Transform3D decalLocalToPivot,
+        float decalSize)
+    {
+        hitPivot = null;
+        decalLocalToPivot = Transform3D.Identity;
+        if (!Root.IsInsideTree() || !ModelRoot.IsInsideTree() || _template.FarRayTris.Length < 3)
+        {
+            return false;
+        }
+
+        Transform3D modelXf = ModelRoot.GlobalTransform;
+        Transform3D inv = modelXf.AffineInverse();
+        Vector3 locOrig = inv * rayOriginWorld;
+        Vector3 locDir = inv.Basis * rayDirWorld;
+        float dirLen = locDir.Length();
+        if (dirLen < 1e-6f)
+        {
+            return false;
+        }
+        locDir /= dirLen;
+
+        if (!RayIntersectsAabb(_template.FarRayAabb, locOrig, locDir))
+        {
+            return false;
+        }
+
+        Vector3[] tris = _template.FarRayTris;
+        float bestT = float.PositiveInfinity;
+        Vector3 bestLocalN = Vector3.Back;
+
+        for (int t = 0; t + 2 < tris.Length; t += 3)
+        {
+            Vector3 v0 = tris[t];
+            Vector3 v1 = tris[t + 1];
+            Vector3 v2 = tris[t + 2];
+            if (RayTriangle(locOrig, locDir, v0, v1, v2, out float hitT) && hitT < bestT)
+            {
+                Vector3 fn = (v1 - v0).Cross(v2 - v0);
+                if (fn.LengthSquared() > 1e-10f)
+                {
+                    fn = fn.Normalized();
+                    if (fn.Dot(-locDir) < 0f) fn = -fn;
+                    bestT = hitT;
+                    bestLocalN = fn;
+                }
+            }
+        }
+
+        if (!float.IsFinite(bestT))
+        {
+            return false;
+        }
+
+        Vector3 hitWorld = modelXf * (locOrig + locDir * bestT);
+        Vector3 normalWorld = (modelXf.Basis.Inverse().Transposed() * bestLocalN).Normalized();
+        Vector3 upRef = MathF.Abs(normalWorld.Y) > 0.92f ? Vector3.Forward : Vector3.Up;
+        Vector3 right = upRef.Cross(normalWorld).Normalized();
+        Vector3 up = normalWorld.Cross(right).Normalized();
+        Transform3D worldDecalXf = new(new Basis(right * decalSize, up * decalSize, normalWorld), hitWorld);
+
+        hitPivot = ModelRoot;
+        decalLocalToPivot = inv * worldDecalXf;
+        return true;
+    }
+
+    private Node3D CreateGearPivotForHardpoint(
         ModuleSpec mod,
         HardpointSpec hp,
         VehicleAssetCache.GlbAnchorInfo anchorInfo,
-        List<StandardMaterial3D> heatMaterialsOut)
+        out ArrayMesh gearMesh,
+        out VehicleAssetCache.GearTemplate gearTemplate)
     {
         GearVisualRecipe recipe = ResolveGearRecipe(mod);
-        VehicleAssetCache.GearTemplate gearTemplate = _cache.GetOrLoadGear(recipe.GearGlbId);
-        Node3D gearNode;
-        if (_role == VehicleVisualRole.Player)
-        {
-            if (gearTemplate.SceneTemplate.Duplicate() is not Node3D dup)
-            {
-                throw new InvalidOperationException($"Failed to duplicate gear GLB '{recipe.GearGlbId}'.");
-            }
-            gearNode = dup;
-        }
-        else
-        {
-            gearNode = new MeshInstance3D { Mesh = gearTemplate.BakedDropMesh };
-        }
-        gearNode.Name = $"Mounted_{mod.Id}_{hp.Id}";
+        gearTemplate = _cache.GetOrLoadGear(recipe.GearGlbId);
+        gearMesh = _cache.GetOrBuildGearVariantMesh(mod.Id, recipe.GearGlbId, recipe.PaintTint, recipe.AccentTint);
+        var gearNode = new Node3D { Name = $"Mounted_{mod.Id}_{hp.Id}" };
 
-        // Compute outward socket normal & desired gear forward direction in vehicle/model space
         Basis anchorModelBasis = anchorInfo.ModelSpaceTransform.Basis.Orthonormalized();
         Vector3 upOut = anchorModelBasis.Y.Normalized();
         if (upOut.LengthSquared() < 1e-6f) upOut = Vector3.Up;
@@ -609,8 +723,6 @@ public sealed class VehicleVisualInstance
 
         if (hp.Kind == HardpointKind.Weapon)
         {
-            // Special guard for forward-facing chin mounts (e.g. manticore hp.weapon.chin):
-            // drop the turret base under the chin (-Y) so the barrel points straight forward (+Z) instead of up into the nose.
             if (upOut.Z > 0.72f)
             {
                 upOut = upOut.Y <= 0.1f ? new Vector3(0f, -1f, 0f) : new Vector3(0f, 1f, 0f);
@@ -626,7 +738,6 @@ public sealed class VehicleVisualInstance
         }
         else
         {
-            // Non-weapon modules (radiator / engine / armor): align neatly to hull tangent plane
             if (MathF.Abs(upOut.Z) > 0.78f)
             {
                 Vector3 upProj = Vector3.Up - upOut * Vector3.Up.Dot(upOut);
@@ -639,20 +750,11 @@ public sealed class VehicleVisualInstance
             }
         }
 
-        // Right-handed basis: Y = upOut, Z = desiredGearFwd, X = Y x Z
         Vector3 rightX = upOut.Cross(desiredGearFwd);
-        if (rightX.LengthSquared() < 1e-5f)
-        {
-            rightX = Vector3.Right;
-        }
-        else
-        {
-            rightX = rightX.Normalized();
-        }
+        rightX = rightX.LengthSquared() < 1e-5f ? Vector3.Right : rightX.Normalized();
         desiredGearFwd = rightX.Cross(upOut).Normalized();
         var desiredModelBasis = new Basis(rightX, upOut, desiredGearFwd);
 
-        // If the gear GLB's own forward points along -Z, rotate 180 deg around Y
         if (gearTemplate.LocalModelForward.Z < 0f)
         {
             desiredModelBasis *= new Basis(Vector3.Up, MathF.PI);
@@ -660,7 +762,6 @@ public sealed class VehicleVisualInstance
 
         Basis localBasis = anchorModelBasis.Inverse() * desiredModelBasis;
 
-        // Fit cleanly to the socket's physical rtd.size
         float sx = MathF.Max(0.25f, anchorInfo.Size.X);
         float sy = MathF.Max(0.25f, anchorInfo.Size.Y);
         Vector3 fitScale;
@@ -681,11 +782,8 @@ public sealed class VehicleVisualInstance
         }
 
         gearNode.Basis = localBasis * Basis.FromScale(fitScale);
-        // Seat gear minY right on the anchor collar origin (with slight downward offset if chin flipped)
         float ySeat = -gearTemplate.MinY * fitScale.Y;
         gearNode.Position = (anchorModelBasis.Inverse() * upOut) * ySeat;
-
-        ApplyGearVariantTint(gearNode, recipe.PaintTint, recipe.AccentTint, heatMaterialsOut);
         return gearNode;
     }
 
@@ -700,7 +798,6 @@ public sealed class VehicleVisualInstance
             "gilded_lance" => new("gilded_lance", Vector3.One, null, null),
             "gold_radiator" => new("gold_radiator", Vector3.One, null, null),
 
-            // Clean tint/scale variants from the 6 real gear GLBs
             "flak" => new("autocannon", new Vector3(1.12f, 0.92f, 0.68f), Color.FromHtml("#5a4a3f"), Color.FromHtml("#d96c27")),
             "pd_flak" => new("mg_762", new Vector3(1.22f, 1.10f, 0.85f), Color.FromHtml("#3d4440"), Color.FromHtml("#e08a4a")),
             "touring_plasma" => new("gilded_lance", new Vector3(1.05f, 0.96f, 0.72f), TouristIvory, Color.FromHtml("#38c9d8")),
@@ -712,152 +809,6 @@ public sealed class VehicleVisualInstance
             "gilded_plate" => new("gold_radiator", new Vector3(1.30f, 0.34f, 0.95f), TouristIvory, TouristGold),
             _ => new(mod.IsImperial ? "gilded_lance" : "mg_762", Vector3.One, null, null)
         };
-    }
-
-    private static void ApplyGearVariantTint(
-        Node cur,
-        Color? paintTint,
-        Color? accentTint,
-        List<StandardMaterial3D> trackMaterials)
-    {
-        if (cur is MeshInstance3D mi && mi.Mesh is not null)
-        {
-            int surfCount = mi.Mesh.GetSurfaceCount();
-            for (int s = 0; s < surfCount; s++)
-            {
-                Material? src = mi.GetActiveMaterial(s);
-                if (src is not StandardMaterial3D sm)
-                {
-                    continue;
-                }
-
-                var copy = (StandardMaterial3D)sm.Duplicate();
-                string matName = (sm.ResourceName ?? string.Empty).ToLowerInvariant();
-                if (accentTint.HasValue && (matName.Contains("copper") || matName.Contains("signal") || matName.Contains("cyan") || matName.Contains("gold")))
-                {
-                    copy.AlbedoColor = accentTint.Value;
-                }
-                else if (paintTint.HasValue && (matName.Contains("olive") || matName.Contains("ivory") || matName.Contains("armor")))
-                {
-                    copy.AlbedoColor = paintTint.Value;
-                }
-
-                mi.SetSurfaceOverrideMaterial(s, copy);
-                if (!matName.Contains("rubber") && !matName.Contains("glass"))
-                {
-                    trackMaterials.Add(copy);
-                }
-            }
-        }
-
-        int count = cur.GetChildCount();
-        for (int i = 0; i < count; i++)
-        {
-            ApplyGearVariantTint(cur.GetChild(i), paintTint, accentTint, trackMaterials);
-        }
-    }
-
-    private static void ApplyRoleTint(Node root, VehicleVisualRole role)
-    {
-        var (armorColor, accentColor) = role switch
-        {
-            VehicleVisualRole.Rival => (RivalArmorColor, RivalAccentColor),
-            VehicleVisualRole.SpectatorTourist => (TouristGold, TouristIvory),
-            VehicleVisualRole.SpectatorPatron => (PatronTeal, PatronBronze),
-            VehicleVisualRole.SpectatorExemplar => (ExemplarObsidian, ExemplarCrimson),
-            VehicleVisualRole.SalvageDrop => (SalvageSteel, SalvageCyan),
-            _ => (RivalArmorColor, RivalAccentColor)
-        };
-
-        var clonedCache = new Dictionary<StandardMaterial3D, StandardMaterial3D>();
-        TintSubtreeRecursive(root, armorColor, accentColor, role, clonedCache);
-    }
-
-    private static void TintSubtreeRecursive(
-        Node cur,
-        Color armorColor,
-        Color accentColor,
-        VehicleVisualRole role,
-        Dictionary<StandardMaterial3D, StandardMaterial3D> clonedCache)
-    {
-        if (cur is MeshInstance3D mi && mi.Mesh is not null)
-        {
-            int surfCount = mi.Mesh.GetSurfaceCount();
-            for (int s = 0; s < surfCount; s++)
-            {
-                if (mi.GetActiveMaterial(s) is not StandardMaterial3D sm)
-                {
-                    continue;
-                }
-
-                string mName = (sm.ResourceName ?? string.Empty).ToLowerInvariant();
-                bool isPrimaryPaint = mName.Contains("olive") || mName.Contains("khaki");
-                bool isAccentPaint = mName.Contains("signal") || mName.Contains("orange");
-                if (!isPrimaryPaint && !isAccentPaint)
-                {
-                    continue;
-                }
-
-                if (!clonedCache.TryGetValue(sm, out var copy))
-                {
-                    copy = (StandardMaterial3D)sm.Duplicate();
-                    copy.AlbedoColor = isPrimaryPaint ? armorColor : accentColor;
-                    if (role == VehicleVisualRole.SpectatorTourist && isPrimaryPaint)
-                    {
-                        copy.Metallic = 0.72f;
-                        copy.Roughness = 0.30f;
-                    }
-                    else if (role == VehicleVisualRole.SpectatorExemplar && isAccentPaint)
-                    {
-                        copy.EmissionEnabled = true;
-                        copy.Emission = ExemplarCrimson;
-                        copy.EmissionEnergyMultiplier = 0.65f;
-                    }
-                    clonedCache[sm] = copy;
-                }
-
-                mi.SetSurfaceOverrideMaterial(s, copy);
-            }
-        }
-
-        int count = cur.GetChildCount();
-        for (int i = 0; i < count; i++)
-        {
-            TintSubtreeRecursive(cur.GetChild(i), armorColor, accentColor, role, clonedCache);
-        }
-    }
-
-    private static void ApplyCellDamageAndHeat(CellPartBinding binding, float dmgFrac, float heatGlow)
-    {
-        if (binding.Materials.Count == 0 && binding.Node.Mesh is not null)
-        {
-            int surfCount = binding.Node.Mesh.GetSurfaceCount();
-            for (int s = 0; s < surfCount; s++)
-            {
-                Material? src = binding.Node.GetActiveMaterial(s);
-                StandardMaterial3D copy = src is StandardMaterial3D sm
-                    ? (StandardMaterial3D)sm.Duplicate()
-                    : new StandardMaterial3D { AlbedoColor = new Color(0.32f, 0.34f, 0.30f), Roughness = 0.6f, Metallic = 0.35f };
-                PerfMaterialDupCount++;
-                binding.Node.SetSurfaceOverrideMaterial(s, copy);
-                binding.Materials.Add((copy, copy.AlbedoColor, copy.Roughness));
-            }
-        }
-
-        float scorch = Math.Clamp((dmgFrac - 0.25f) / 0.75f, 0f, 1f) * 0.65f;
-        for (int i = 0; i < binding.Materials.Count; i++)
-        {
-            var (mat, baseCol, baseRough) = binding.Materials[i];
-            mat.AlbedoColor = new Color(
-                baseCol.R * (1f - scorch) + 0.05f * scorch,
-                baseCol.G * (1f - scorch) + 0.035f * scorch,
-                baseCol.B * (1f - scorch) + 0.03f * scorch,
-                baseCol.A);
-            mat.Roughness = MathF.Min(0.95f, baseRough + scorch * 0.35f);
-            mat.EmissionEnabled = heatGlow > 0.05f;
-            mat.Emission = new Color(1.0f, 0.32f, 0.08f);
-            mat.EmissionEnergyMultiplier = heatGlow * 1.4f;
-        }
     }
 
     private static Node3D? ResolveRelative(Node3D root, NodePath relPath)
@@ -880,77 +831,179 @@ public sealed class VehicleVisualInstance
         }
     }
 
+    private Transform3D ComputeWorldTransformFallback(Node3D node)
+    {
+        Transform3D xf = Transform3D.Identity;
+        for (Node? cur = node; cur is Node3D n3d; cur = cur.GetParent())
+        {
+            xf = n3d.Transform * xf;
+            if (ReferenceEquals(cur, Root))
+            {
+                break;
+            }
+        }
+        return xf;
+    }
+
+    private static Transform3D ComputeRelativeTransform(Node3D node, Node3D ancestor)
+    {
+        Transform3D xf = Transform3D.Identity;
+        for (Node? cur = node; cur is Node3D n3d && !ReferenceEquals(cur, ancestor); cur = cur.GetParent())
+        {
+            xf = n3d.Transform * xf;
+        }
+        return xf;
+    }
+
     /// <summary>
-    /// Computes the highest rendered vertex Y in <see cref="Root"/> local space across the hull
+    /// Computes the highest rendered vertex Y in <see cref="Root"/> local space across active rigid parts
     /// and all currently mounted gear meshes.
     /// </summary>
     public float ComputeMountedMaxY()
     {
         float maxY = float.NegativeInfinity;
-        AccumulateMaxYRecursive(ModelRoot, Transform3D.Identity, ref maxY, isRoot: true);
-        if (!float.IsFinite(maxY))
+        if (_role == VehicleVisualRole.SalvageDrop)
         {
-            return ModelRoot.Position.Y + _template.MaxY * ModelRoot.Scale.Y;
+            ArrayMesh m = _isStaticLod ? _template.SingleSurfaceLodFarMesh : _template.SingleSurfaceStaticMesh;
+            AccumulateMeshMinMaxY(m, ModelRoot.Transform, out _, out maxY);
+            return float.IsFinite(maxY) ? maxY : ModelRoot.Position.Y + _template.MaxY * ModelRoot.Scale.Y;
         }
-        return maxY;
+
+        for (int i = 0; i < _staticParts.Count; i++)
+        {
+            AccumulateMeshMinMaxY(_staticParts[i].Mesh, ComputeRelativeTransform(_staticParts[i].Pivot, Root), out _, out float pyMax);
+            if (pyMax > maxY) maxY = pyMax;
+        }
+        for (int i = 0; i < _allCellParts.Count; i++)
+        {
+            var pb = _allCellParts[i];
+            if (!pb.Detached)
+            {
+                AccumulateMeshMinMaxY(pb.Mesh, ComputeRelativeTransform(pb.Pivot, Root), out _, out float cyMax);
+                if (cyMax > maxY) maxY = cyMax;
+            }
+        }
+        for (int i = 0; i < _hardpointList.Count; i++)
+        {
+            var bh = _hardpointList[i];
+            if (bh.GearNode is not null && bh.GearMesh is not null && GodotObject.IsInstanceValid(bh.GearNode))
+            {
+                AccumulateMeshMinMaxY(bh.GearMesh, ComputeRelativeTransform(bh.GearNode, Root), out _, out float gyMax);
+                if (gyMax > maxY) maxY = gyMax;
+            }
+        }
+
+        return float.IsFinite(maxY) ? maxY : ModelRoot.Position.Y + _template.MaxY * ModelRoot.Scale.Y;
     }
 
-    private static void AccumulateMaxYRecursive(Node cur, Transform3D parentToRoot, ref float maxY, bool isRoot = false)
+    /// <summary>
+    /// Computes the lowest rendered vertex Y in world/parent space (or <see cref="ModelRoot"/> space if <paramref name="relativeToModelRoot"/>).
+    /// </summary>
+    public float ComputeMinVertexY(float baseWorldY = 0f, bool relativeToModelRoot = false)
     {
-        Transform3D toRoot = parentToRoot;
-        if (cur is Node3D n3d)
+        float minY = float.PositiveInfinity;
+        Transform3D rootBase = relativeToModelRoot
+            ? Transform3D.Identity
+            : new Transform3D(Basis.Identity, new Vector3(0f, baseWorldY, 0f)) * Root.Transform;
+
+        if (_role == VehicleVisualRole.SalvageDrop)
         {
-            if (!isRoot && !n3d.Visible)
-            {
-                return;
-            }
-            toRoot = parentToRoot * n3d.Transform;
+            ArrayMesh m = _isStaticLod ? _template.SingleSurfaceLodFarMesh : _template.SingleSurfaceStaticMesh;
+            Transform3D xf = relativeToModelRoot ? Transform3D.Identity : rootBase * ModelRoot.Transform;
+            AccumulateMeshMinMaxY(m, xf, out minY, out _);
+            return minY;
         }
 
-        if (cur is MeshInstance3D mi && mi.Mesh is { } mesh)
-        {
-            int surfCount = mesh.GetSurfaceCount();
-            bool foundVerts = false;
-            for (int s = 0; s < surfCount; s++)
-            {
-                var arrays = mesh.SurfaceGetArrays(s);
-                if (arrays.Count > (int)Mesh.ArrayType.Vertex &&
-                    arrays[(int)Mesh.ArrayType.Vertex].VariantType == Variant.Type.PackedVector3Array)
-                {
-                    Vector3[] verts = arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
-                    for (int v = 0; v < verts.Length; v++)
-                    {
-                        float wy = (toRoot * verts[v]).Y;
-                        if (wy > maxY)
-                        {
-                            maxY = wy;
-                        }
-                    }
-                    foundVerts = true;
-                }
-            }
-            if (!foundVerts)
-            {
-                Aabb aabb = mesh.GetAabb();
-                for (int c = 0; c < 8; c++)
-                {
-                    Vector3 corner = aabb.Position + new Vector3(
-                        (c & 1) != 0 ? aabb.Size.X : 0f,
-                        (c & 2) != 0 ? aabb.Size.Y : 0f,
-                        (c & 4) != 0 ? aabb.Size.Z : 0f);
-                    float wy = (toRoot * corner).Y;
-                    if (wy > maxY)
-                    {
-                        maxY = wy;
-                    }
-                }
-            }
-        }
+        Node3D relTarget = relativeToModelRoot ? ModelRoot : Root;
+        Transform3D baseXf = relativeToModelRoot ? Transform3D.Identity : rootBase;
 
-        int childCount = cur.GetChildCount();
-        for (int i = 0; i < childCount; i++)
+        for (int i = 0; i < _staticParts.Count; i++)
         {
-            AccumulateMaxYRecursive(cur.GetChild(i), toRoot, ref maxY);
+            Transform3D xf = baseXf * ComputeRelativeTransform(_staticParts[i].Pivot, relTarget);
+            AccumulateMeshMinMaxY(_staticParts[i].Mesh, xf, out float pyMin, out _);
+            if (pyMin < minY) minY = pyMin;
         }
+        for (int i = 0; i < _allCellParts.Count; i++)
+        {
+            var pb = _allCellParts[i];
+            if (!pb.Detached)
+            {
+                Transform3D xf = baseXf * ComputeRelativeTransform(pb.Pivot, relTarget);
+                AccumulateMeshMinMaxY(pb.Mesh, xf, out float cyMin, out _);
+                if (cyMin < minY) minY = cyMin;
+            }
+        }
+        return minY;
+    }
+
+    private static void AccumulateMeshMinMaxY(ArrayMesh mesh, Transform3D xform, out float minY, out float maxY)
+    {
+        minY = float.PositiveInfinity;
+        maxY = float.NegativeInfinity;
+        int surfCount = mesh.GetSurfaceCount();
+        for (int s = 0; s < surfCount; s++)
+        {
+            var arrays = mesh.SurfaceGetArrays(s);
+            if (arrays.Count <= (int)Mesh.ArrayType.Vertex ||
+                arrays[(int)Mesh.ArrayType.Vertex].VariantType != Variant.Type.PackedVector3Array)
+            {
+                continue;
+            }
+            Vector3[] verts = arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+            for (int v = 0; v < verts.Length; v++)
+            {
+                float wy = (xform * verts[v]).Y;
+                if (wy < minY) minY = wy;
+                if (wy > maxY) maxY = wy;
+            }
+        }
+    }
+
+    private static bool RayIntersectsAabb(Aabb aabb, Vector3 orig, Vector3 dir)
+    {
+        Vector3 min = aabb.Position;
+        Vector3 max = aabb.End;
+        float tmin = float.NegativeInfinity;
+        float tmax = float.PositiveInfinity;
+
+        for (int axis = 0; axis < 3; axis++)
+        {
+            float o = orig[axis];
+            float d = dir[axis];
+            if (MathF.Abs(d) < 1e-7f)
+            {
+                if (o < min[axis] || o > max[axis]) return false;
+            }
+            else
+            {
+                float inv = 1f / d;
+                float t1 = (min[axis] - o) * inv;
+                float t2 = (max[axis] - o) * inv;
+                if (t1 > t2) (t1, t2) = (t2, t1);
+                tmin = MathF.Max(tmin, t1);
+                tmax = MathF.Min(tmax, t2);
+                if (tmin > tmax) return false;
+            }
+        }
+        return tmax >= 0f;
+    }
+
+    private static bool RayTriangle(Vector3 orig, Vector3 dir, Vector3 v0, Vector3 v1, Vector3 v2, out float t)
+    {
+        t = 0f;
+        Vector3 e1 = v1 - v0;
+        Vector3 e2 = v2 - v0;
+        Vector3 pvec = dir.Cross(e2);
+        float det = e1.Dot(pvec);
+        if (MathF.Abs(det) < 1e-7f) return false;
+        float invDet = 1f / det;
+        Vector3 tvec = orig - v0;
+        float u = tvec.Dot(pvec) * invDet;
+        if (u < 0f || u > 1f) return false;
+        Vector3 qvec = tvec.Cross(e1);
+        float v = dir.Dot(qvec) * invDet;
+        if (v < 0f || u + v > 1f) return false;
+        t = e2.Dot(qvec) * invDet;
+        return t > 0.01f;
     }
 }

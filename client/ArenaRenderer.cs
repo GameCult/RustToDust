@@ -8,9 +8,9 @@ namespace RustToDust.Client;
 
 /// <summary>
 /// Renders the 3D arena entities from <see cref="ArenaSession"/>:
-/// cover ruins, shrinking Safe Circle ring, real Brokkr vehicle/mech GLBs with hardpoint snap-on gear,
-/// live secondary mechanism animations, part-by-cell debris detachment, 3 alien spectator tiers + status halos/lock lasers,
-/// real gear/chassis salvage drops, and weapon tracers.
+/// cover ruins, shrinking Safe Circle ring, unified <see cref="MultiMeshPartPool"/> for all
+/// 15 Brokkr vehicles/mechs, mounted gear, salvage drops, and tumbling debris,
+/// live 1-draw-call <see cref="PomDecalPool"/> combat scars, and pooled multi-class weapon VFX.
 /// </summary>
 public partial class ArenaRenderer : Node3D
 {
@@ -34,39 +34,85 @@ public partial class ArenaRenderer : Node3D
 
     private sealed class DropVisualEntry
     {
-        public required Node3D Node;
         public VehicleVisualInstance? ChassisVisual;
+        public ArrayMesh? GearMesh;
+        public Vector3 GearScale;
+        public float GearYOffset;
+        public bool IsModule;
+        public bool IsImperial;
         public float BaseY;
         public int TileX;
         public int TileZ;
         public int TileVersion;
     }
 
+    private enum VfxShape
+    {
+        Beam,
+        Sphere,
+        Ring
+    }
+
+    private struct TransientVfx
+    {
+        public VfxShape Shape;
+        public Vector3 Position;
+        public Vector3 Velocity;
+        public Basis BaseRotation;
+        public Vector3 StartScale;
+        public Vector3 EndScale;
+        public Color ColorStart;
+        public Color ColorEnd;
+        public float Age;
+        public float Lifetime;
+    }
+
+    private const int MaxVfxBeams = 512;
+    private const int MaxVfxSpheres = 512;
+    private const int MaxVfxRings = 128;
+
     private VehicleAssetCache _assetCache = null!;
     private Node3D _staticGroup = null!;
     private Node3D _actorsGroup = null!;
-    private Node3D _dropsGroup = null!;
-    private Node3D _tracersGroup = null!;
+    private MultiMeshPartPool _partPool = null!;
+    private PomDecalPool _pomDecals = null!;
     private DebrisSystem _debris = null!;
     private MeshInstance3D _safeRingMesh = null!;
     private ImmediateMesh _safeRingImm = null!;
 
+    // Pooled GroundDrop beacons & pillars
+    private MultiMesh _dropDiscMm = null!;
+    private MultiMeshInstance3D _dropDiscMmi = null!;
+    private MultiMesh _dropPillarMm = null!;
+    private MultiMeshInstance3D _dropPillarMmi = null!;
+
+    // Pooled weapon VFX MultiMeshes
+    private ShaderMaterial _vfxMat = null!;
+    private MultiMesh _vfxBeamMm = null!;
+    private MultiMeshInstance3D _vfxBeamMmi = null!;
+    private MultiMesh _vfxSphereMm = null!;
+    private MultiMeshInstance3D _vfxSphereMmi = null!;
+    private MultiMesh _vfxRingMm = null!;
+    private MultiMeshInstance3D _vfxRingMmi = null!;
+    private readonly List<TransientVfx> _transientVfx = new(256);
+    private long _lastVfxHitId;
+    private uint _vfxRng = 0x51F15A3Du;
+
     private readonly Dictionary<int, ActorVisual> _contenderVisuals = new();
     private readonly Dictionary<int, ActorVisual> _spectatorVisuals = new();
     private readonly Dictionary<int, DropVisualEntry> _dropVisuals = new();
-    private readonly List<MeshInstance3D> _tracerPool = new();
 
     private StandardMaterial3D _safeRingMat = null!;
     private StandardMaterial3D _coverMat = null!;
     private StandardMaterial3D _bermMat = null!;
-    private StandardMaterial3D _humanBeaconMat = null!;
     private StandardMaterial3D _imperialBeaconMat = null!;
-    private StandardMaterial3D _cyanBeaconMat = null!;
     private MatchState? _builtForState;
     private float _lastSafeRingRadius = -1f;
 
     public VehicleAssetCache AssetCache => _assetCache;
     public DebrisSystem Debris => _debris;
+    internal MultiMeshPartPool PartPool => _partPool;
+    internal PomDecalPool PomDecals => _pomDecals;
 
     public VehicleVisualInstance? GetContenderVisual(int contenderId) =>
         _contenderVisuals.TryGetValue(contenderId, out var vis) ? vis.Visual : null;
@@ -80,7 +126,19 @@ public partial class ArenaRenderer : Node3D
             : null;
 
     internal int ActiveDropVisualCount => _dropVisuals.Count;
-    internal int DropGroupChildCount => _dropsGroup.GetChildCount();
+
+    internal bool TryGetChassisDropVisual(int dropId, out VehicleVisualInstance? visual, out float baseY)
+    {
+        if (_dropVisuals.TryGetValue(dropId, out var entry) && entry.ChassisVisual is not null)
+        {
+            visual = entry.ChassisVisual;
+            baseY = entry.BaseY;
+            return true;
+        }
+        visual = null;
+        baseY = 0f;
+        return false;
+    }
 
     public override void _Ready()
     {
@@ -88,27 +146,17 @@ public partial class ArenaRenderer : Node3D
 
         _staticGroup = new Node3D { Name = "StaticArena" };
         _actorsGroup = new Node3D { Name = "Actors" };
-        _dropsGroup = new Node3D { Name = "GroundDrops" };
-        _tracersGroup = new Node3D { Name = "Tracers" };
+        _partPool = new MultiMeshPartPool { Name = "PartPool" };
+        _pomDecals = new PomDecalPool { Name = "PomDecals" };
         _debris = new DebrisSystem { Name = "Debris" };
         AddChild(_staticGroup);
         AddChild(_actorsGroup);
-        AddChild(_dropsGroup);
-        AddChild(_tracersGroup);
+        AddChild(_partPool);
+        AddChild(_pomDecals);
         AddChild(_debris);
 
         _coverMat = new StandardMaterial3D { AlbedoColor = CoverRust, Roughness = 0.88f, Metallic = 0.25f };
         _bermMat = new StandardMaterial3D { AlbedoColor = BermDark, Roughness = 0.94f, Metallic = 0.1f };
-        _humanBeaconMat = new StandardMaterial3D
-        {
-            AlbedoColor = new Color(OlivePaint.R, OlivePaint.G, OlivePaint.B, 0.72f),
-            Roughness = 0.55f,
-            Metallic = 0.35f,
-            EmissionEnabled = true,
-            Emission = OlivePaint,
-            EmissionEnergyMultiplier = 0.6f,
-            Transparency = BaseMaterial3D.TransparencyEnum.Alpha
-        };
         _imperialBeaconMat = new StandardMaterial3D
         {
             AlbedoColor = new Color(TouristGold.R, TouristGold.G, TouristGold.B, 0.82f),
@@ -117,14 +165,6 @@ public partial class ArenaRenderer : Node3D
             EmissionEnabled = true,
             Emission = TouristGold,
             EmissionEnergyMultiplier = 1.4f,
-            Transparency = BaseMaterial3D.TransparencyEnum.Alpha
-        };
-        _cyanBeaconMat = new StandardMaterial3D
-        {
-            AlbedoColor = new Color(CyanSalvage.R, CyanSalvage.G, CyanSalvage.B, 0.72f),
-            EmissionEnabled = true,
-            Emission = CyanSalvage,
-            EmissionEnergyMultiplier = 1.5f,
             Transparency = BaseMaterial3D.TransparencyEnum.Alpha
         };
 
@@ -147,6 +187,128 @@ public partial class ArenaRenderer : Node3D
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
         };
         AddChild(_safeRingMesh);
+
+        InitPooledVfxAndBeacons();
+    }
+
+    private void InitPooledVfxAndBeacons()
+    {
+        var vfxShader = new Shader
+        {
+            Code = """
+                   shader_type spatial;
+                   render_mode unshaded, cull_back, blend_mix, depth_draw_never;
+                   varying vec4 v_inst;
+                   void vertex() {
+                       v_inst = INSTANCE_CUSTOM;
+                   }
+                   void fragment() {
+                       ALBEDO = max(v_inst.rgb, vec3(0.0));
+                       ALPHA = clamp(v_inst.a, 0.0, 1.0);
+                   }
+                   """
+        };
+        _vfxMat = new ShaderMaterial { Shader = vfxShader };
+
+        _vfxBeamMm = new MultiMesh
+        {
+            TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
+            UseCustomData = true,
+            Mesh = new BoxMesh { Size = Vector3.One },
+            InstanceCount = MaxVfxBeams,
+            VisibleInstanceCount = 0
+        };
+        _vfxBeamMmi = new MultiMeshInstance3D
+        {
+            Name = "VfxBeams",
+            Multimesh = _vfxBeamMm,
+            MaterialOverride = _vfxMat,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            CustomAabb = new Aabb(new Vector3(-900f, -60f, -900f), new Vector3(1800f, 220f, 1800f)),
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
+            Visible = false
+        };
+        AddChild(_vfxBeamMmi);
+
+        _vfxSphereMm = new MultiMesh
+        {
+            TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
+            UseCustomData = true,
+            Mesh = new SphereMesh { Radius = 0.5f, Height = 1.0f, RadialSegments = 10, Rings = 5 },
+            InstanceCount = MaxVfxSpheres,
+            VisibleInstanceCount = 0
+        };
+        _vfxSphereMmi = new MultiMeshInstance3D
+        {
+            Name = "VfxSpheres",
+            Multimesh = _vfxSphereMm,
+            MaterialOverride = _vfxMat,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            CustomAabb = new Aabb(new Vector3(-900f, -60f, -900f), new Vector3(1800f, 220f, 1800f)),
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
+            Visible = false
+        };
+        AddChild(_vfxSphereMmi);
+
+        _vfxRingMm = new MultiMesh
+        {
+            TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
+            UseCustomData = true,
+            Mesh = new TorusMesh { InnerRadius = 0.38f, OuterRadius = 0.50f, Rings = 16, RingSegments = 6 },
+            InstanceCount = MaxVfxRings,
+            VisibleInstanceCount = 0
+        };
+        _vfxRingMmi = new MultiMeshInstance3D
+        {
+            Name = "VfxRings",
+            Multimesh = _vfxRingMm,
+            MaterialOverride = _vfxMat,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            CustomAabb = new Aabb(new Vector3(-900f, -60f, -900f), new Vector3(1800f, 220f, 1800f)),
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
+            Visible = false
+        };
+        AddChild(_vfxRingMmi);
+
+        _dropDiscMm = new MultiMesh
+        {
+            TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
+            UseCustomData = true,
+            Mesh = new CylinderMesh { TopRadius = 0.72f, BottomRadius = 0.85f, Height = 0.14f, RadialSegments = 14 },
+            InstanceCount = 128,
+            VisibleInstanceCount = 0
+        };
+        _dropDiscMmi = new MultiMeshInstance3D
+        {
+            Name = "DropBeaconDiscs",
+            Multimesh = _dropDiscMm,
+            MaterialOverride = _vfxMat,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            CustomAabb = new Aabb(new Vector3(-900f, -60f, -900f), new Vector3(1800f, 180f, 1800f)),
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
+            Visible = false
+        };
+        AddChild(_dropDiscMmi);
+
+        _dropPillarMm = new MultiMesh
+        {
+            TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
+            UseCustomData = false,
+            Mesh = new CylinderMesh { TopRadius = 0.06f, BottomRadius = 0.22f, Height = 5.5f, RadialSegments = 8 },
+            InstanceCount = 64,
+            VisibleInstanceCount = 0
+        };
+        _dropPillarMmi = new MultiMeshInstance3D
+        {
+            Name = "ImperialDropPillars",
+            Multimesh = _dropPillarMm,
+            MaterialOverride = _imperialBeaconMat,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            CustomAabb = new Aabb(new Vector3(-900f, -60f, -900f), new Vector3(1800f, 180f, 1800f)),
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
+            Visible = false
+        };
+        AddChild(_dropPillarMmi);
     }
 
     public override void _ExitTree()
@@ -168,20 +330,26 @@ public partial class ArenaRenderer : Node3D
         bool hasCam = cam is not null && cam.IsInsideTree();
         Vector3 camPos = hasCam ? cam!.GlobalPosition : Vector3.Zero;
 
+        _partPool.BeginFrame(hasCam ? cam : null);
         UpdateSafeCircleRing(state.Terrain, state.Spectators.SafeRadius);
         SyncContenders(session, dt, hasCam, camPos);
         SyncSpectators(session, elapsedSeconds, dt, hasCam, camPos);
         SyncGroundDrops(state, elapsedSeconds, hasCam, camPos);
-        SyncTracers(state.Tracers);
         _debris.Step(dt, state.Terrain);
+        _debris.SubmitToPool(_partPool);
+        _partPool.EndFrame();
+
+        _pomDecals.Sync(session, dt, ResolveEntityVisual);
+        SyncWeaponVfx(state, dt);
     }
+
+    private VehicleVisualInstance? ResolveEntityVisual(bool isContender, int id) =>
+        isContender ? GetContenderVisual(id) : GetSpectatorVisual(id);
 
     private void RebuildStaticArena(MatchState state)
     {
         ClearChildren(_staticGroup);
 
-        // Bucket cover ruins into 4 world quadrants so frustum culling still culls off-screen quadrants
-        // while collapsing 36 individual MeshInstance3D draw calls down to <= 4.
         var quadArrays = new SurfaceTool[4];
         for (int i = 0; i < state.ArenaCoverBoxes.Count; i++)
         {
@@ -241,7 +409,6 @@ public partial class ArenaRenderer : Node3D
         Vector3 p111 = center + new Vector3( h.X,  h.Y,  h.Z);
         Vector3 p011 = center + new Vector3(-h.X,  h.Y,  h.Z);
 
-        // +Z, -Z, +X, -X, +Y, -Y (outward CCW in Godot right-handed coords)
         AddQuad(st, p001, p101, p111, p011);
         AddQuad(st, p100, p000, p010, p110);
         AddQuad(st, p101, p100, p110, p111);
@@ -259,10 +426,20 @@ public partial class ArenaRenderer : Node3D
     private void ClearDynamicVisuals()
     {
         ClearChildren(_actorsGroup);
-        ClearChildren(_dropsGroup);
+        _partPool.ClearAll();
+        _pomDecals.ClearAll();
         _debris.ClearAll();
+        _transientVfx.Clear();
+        _lastVfxHitId = 0;
         _contenderVisuals.Clear();
         _spectatorVisuals.Clear();
+        foreach (var kv in _dropVisuals)
+        {
+            if (kv.Value.ChassisVisual is { } cv && GodotObject.IsInstanceValid(cv.Root))
+            {
+                cv.Root.QueueFree();
+            }
+        }
         _dropVisuals.Clear();
         _lastSafeRingRadius = -1f;
     }
@@ -327,7 +504,6 @@ public partial class ArenaRenderer : Node3D
             {
                 if (_contenderVisuals.TryGetValue(c.Id, out var deadVis))
                 {
-                    // Flush any final stripped plates/gear into debris before hiding wreck
                     deadVis.Visual.SyncDamageAndHeat(c.Grid, _debris, Vector3.Zero);
                     deadVis.Visual.Root.Visible = false;
                 }
@@ -371,28 +547,34 @@ public partial class ArenaRenderer : Node3D
             }
 
             float distSq = hasCam ? pos.DistanceSquaredTo(camPos) : 0f;
-            bool castShadows = !hasCam || c.IsPlayer || distSq <= 115f * 115f;
-            vis.Visual.SetLodState(useStaticLod: false, castShadows);
+            bool castShadows = !hasCam || c.IsPlayer || distSq <= 75f * 75f;
+            bool useStaticLod = hasCam && !c.IsPlayer && !vis.Visual.HasAnyStrippedCell &&
+                (vis.Visual.IsStaticLod ? distSq > 64f * 64f : distSq > 68f * 68f);
+            vis.Visual.SetLodState(useStaticLod, castShadows);
 
             vis.Visual.SyncMountedGear(c.Grid);
-            if (!hasCam || c.IsPlayer || distSq <= 130f * 130f)
+            if (!useStaticLod)
             {
-                vis.RigDtAccum = 0f;
-                vis.RigSkipFrames = 0;
-                VehicleRigAnimator.Update(vis.Visual, c, vel, vis.Visual.Root.Basis, dt);
-            }
-            else
-            {
-                vis.RigDtAccum += dt;
-                vis.RigSkipFrames++;
-                if (vis.RigSkipFrames >= 3)
+                if (!hasCam || c.IsPlayer || distSq <= 55f * 55f)
                 {
-                    VehicleRigAnimator.Update(vis.Visual, c, vel, vis.Visual.Root.Basis, vis.RigDtAccum);
                     vis.RigDtAccum = 0f;
                     vis.RigSkipFrames = 0;
+                    VehicleRigAnimator.Update(vis.Visual, c, vel, vis.Visual.Root.Basis, dt);
+                }
+                else
+                {
+                    vis.RigDtAccum += dt;
+                    vis.RigSkipFrames++;
+                    if (vis.RigSkipFrames >= 2)
+                    {
+                        VehicleRigAnimator.Update(vis.Visual, c, vel, vis.Visual.Root.Basis, vis.RigDtAccum);
+                        vis.RigDtAccum = 0f;
+                        vis.RigSkipFrames = 0;
+                    }
                 }
             }
             vis.Visual.SyncDamageAndHeat(c.Grid, _debris, vel);
+            vis.Visual.SubmitToPool(_partPool);
         }
     }
 
@@ -465,10 +647,10 @@ public partial class ArenaRenderer : Node3D
             if (hasCam)
             {
                 float distSq = specPos.DistanceSquaredTo(camPos);
-                castShadows = distSq <= 115f * 115f;
-                if (s.Stance == SpectatorStance.Neutral && !vis.Visual.HasAnyStrippedCell)
+                castShadows = distSq <= 70f * 70f;
+                if (!vis.Visual.HasAnyStrippedCell)
                 {
-                    useStaticLod = vis.Visual.IsStaticLod ? distSq > 126f * 126f : distSq > 130f * 130f;
+                    useStaticLod = vis.Visual.IsStaticLod ? distSq > 50f * 50f : distSq > 55f * 55f;
                 }
             }
             vis.Visual.SetLodState(useStaticLod, castShadows);
@@ -512,6 +694,8 @@ public partial class ArenaRenderer : Node3D
                 vis.Visual.SyncMountedGear(s.Grid);
                 VehicleRigAnimator.Update(vis.Visual, in rigInput, vis.Visual.Root.Basis);
             }
+
+            vis.Visual.SubmitToPool(_partPool);
 
             // Status halo
             if (vis.HaloMat is not null && vis.HaloMesh is not null &&
@@ -622,6 +806,9 @@ public partial class ArenaRenderer : Node3D
 
     private void SyncGroundDrops(MatchState state, float elapsedSeconds, bool hasCam, Vector3 camPos)
     {
+        int discCount = 0;
+        int pillarCount = 0;
+
         for (int i = 0; i < state.GroundDrops.Count; i++)
         {
             var d = state.GroundDrops[i];
@@ -629,33 +816,57 @@ public partial class ArenaRenderer : Node3D
             {
                 if (_dropVisuals.TryGetValue(d.Id, out var pickedEntry))
                 {
-                    if (GodotObject.IsInstanceValid(pickedEntry.Node))
+                    if (pickedEntry.ChassisVisual is { } cv && GodotObject.IsInstanceValid(cv.Root))
                     {
-                        pickedEntry.Node.GetParent()?.RemoveChild(pickedEntry.Node);
-                        pickedEntry.Node.QueueFree();
+                        cv.Root.GetParent()?.RemoveChild(cv.Root);
+                        cv.Root.QueueFree();
                     }
                     _dropVisuals.Remove(d.Id);
                 }
                 continue;
             }
 
-            bool isNew = false;
             if (!_dropVisuals.TryGetValue(d.Id, out var entry))
             {
-                Node3D node = BuildGroundDropVisual(d, out var chassisVis);
-                _dropsGroup.AddChild(node);
                 TerrainField.WorldToTile(d.X, d.Z, out int tx, out int tz);
-                entry = new DropVisualEntry
+                float baseY = state.Terrain.SampleHeight(d.X, d.Z);
+                if (d.Module is { } mod)
                 {
-                    Node = node,
-                    ChassisVisual = chassisVis,
-                    BaseY = state.Terrain.SampleHeight(d.X, d.Z),
-                    TileX = tx,
-                    TileZ = tz,
-                    TileVersion = state.Terrain.TileVersions[tx, tz]
-                };
+                    VehicleVisualInstance.ResolveDropGearVisual(_assetCache, mod, out ArrayMesh gMesh, out Vector3 gScale, out float gYOff);
+                    entry = new DropVisualEntry
+                    {
+                        IsModule = true,
+                        IsImperial = mod.IsImperial,
+                        GearMesh = gMesh,
+                        GearScale = gScale * 1.45f,
+                        GearYOffset = gYOff * 1.45f + 0.35f,
+                        BaseY = baseY,
+                        TileX = tx,
+                        TileZ = tz,
+                        TileVersion = state.Terrain.TileVersions[tx, tz]
+                    };
+                }
+                else
+                {
+                    var spec = d.Chassis!;
+                    var vis = VehicleVisualInstance.Create(
+                        _assetCache,
+                        spec.Id,
+                        VehicleVisualRole.SalvageDrop,
+                        visualScale: 0.72f);
+                    vis.Root.Position = new Vector3(d.X, baseY + spec.HalfHeight * 0.72f, d.Z);
+                    _actorsGroup.AddChild(vis.Root);
+                    entry = new DropVisualEntry
+                    {
+                        IsModule = false,
+                        ChassisVisual = vis,
+                        BaseY = baseY,
+                        TileX = tx,
+                        TileZ = tz,
+                        TileVersion = state.Terrain.TileVersions[tx, tz]
+                    };
+                }
                 _dropVisuals[d.Id] = entry;
-                isNew = true;
             }
             else
             {
@@ -664,169 +875,435 @@ public partial class ArenaRenderer : Node3D
                 {
                     entry.TileVersion = ver;
                     entry.BaseY = state.Terrain.SampleHeight(d.X, d.Z);
-                    isNew = true;
+                    if (entry.ChassisVisual is { } cv)
+                    {
+                        cv.Root.Position = new Vector3(d.X, entry.BaseY + d.Chassis!.HalfHeight * 0.72f, d.Z);
+                    }
                 }
             }
 
-            if (isNew)
+            float distSq = hasCam ? new Vector3(d.X, entry.BaseY, d.Z).DistanceSquaredTo(camPos) : 0f;
+            if (entry.IsModule)
             {
-                entry.Node.Visible = true;
+                if (hasCam && distSq > 240f * 240f)
+                {
+                    continue;
+                }
+
+                float bob = MathF.Sin(elapsedSeconds * 2.5f + d.Id) * 0.12f;
+                float yaw = elapsedSeconds * 0.9f + d.Id;
+
+                if (entry.GearMesh is not null)
+                {
+                    var gearXf = new Transform3D(
+                        new Basis(Vector3.Up, yaw) * Basis.FromScale(entry.GearScale),
+                        new Vector3(d.X, entry.BaseY + bob + entry.GearYOffset, d.Z));
+                    _partPool.Submit(entry.GearMesh, in gearXf, new Color(0f, 0f, 5f, 1f), wantsShadow: false);
+                }
+
+                if (discCount < _dropDiscMm.InstanceCount)
+                {
+                    _dropDiscMm.SetInstanceTransform(discCount, new Transform3D(Basis.Identity, new Vector3(d.X, entry.BaseY + bob + 0.08f, d.Z)));
+                    Color dCol = entry.IsImperial
+                        ? new Color(TouristGold.R * 2.2f, TouristGold.G * 2.2f, TouristGold.B * 2.2f, 0.82f)
+                        : new Color(OlivePaint.R * 1.5f, OlivePaint.G * 1.5f, OlivePaint.B * 1.5f, 0.72f);
+                    _dropDiscMm.SetInstanceCustomData(discCount, dCol);
+                    discCount++;
+                }
+
+                if (entry.IsImperial && pillarCount < _dropPillarMm.InstanceCount)
+                {
+                    _dropPillarMm.SetInstanceTransform(pillarCount, new Transform3D(Basis.Identity, new Vector3(d.X, entry.BaseY + bob + 2.9f, d.Z)));
+                    pillarCount++;
+                }
             }
-            if (d.Module is not null)
+            else if (entry.ChassisVisual is { } cv)
             {
-                bool visDrop = !hasCam || new Vector3(d.X, entry.BaseY, d.Z).DistanceSquaredTo(camPos) <= 240f * 240f;
-                if (entry.Node.Visible != visDrop)
+                bool useFarLod = false;
+                bool castShadows = true;
+                if (hasCam)
                 {
-                    entry.Node.Visible = visDrop;
+                    useFarLod = cv.IsStaticLod ? distSq > 50f * 50f : distSq > 55f * 55f;
+                    castShadows = distSq <= 70f * 70f;
                 }
-                if (visDrop)
+                cv.SetLodState(useFarLod, castShadows);
+                cv.SubmitToPool(_partPool);
+
+                if (discCount < _dropDiscMm.InstanceCount)
                 {
-                    float bob = MathF.Sin(elapsedSeconds * 2.5f + d.Id) * 0.12f;
-                    entry.Node.Position = new Vector3(d.X, entry.BaseY + bob, d.Z);
-                    entry.Node.Rotation = new Vector3(0f, elapsedSeconds * 0.9f + d.Id, 0f);
-                }
-            }
-            else
-            {
-                if (isNew)
-                {
-                    entry.Node.Position = new Vector3(d.X, entry.BaseY, d.Z);
-                }
-                if (entry.ChassisVisual is { } cv)
-                {
-                    bool useFarLod = false;
-                    bool castShadows = true;
-                    if (hasCam)
-                    {
-                        float d2 = new Vector3(d.X, entry.BaseY, d.Z).DistanceSquaredTo(camPos);
-                        useFarLod = cv.IsStaticLod ? d2 > 126f * 126f : d2 > 130f * 130f;
-                        castShadows = d2 <= 95f * 95f;
-                    }
-                    cv.SetLodState(useFarLod, castShadows);
+                    _dropDiscMm.SetInstanceTransform(discCount, new Transform3D(Basis.FromScale(new Vector3(2.4f, 1f, 2.4f)), new Vector3(d.X, entry.BaseY + 0.06f, d.Z)));
+                    _dropDiscMm.SetInstanceCustomData(discCount, new Color(CyanSalvage.R * 1.8f, CyanSalvage.G * 1.8f, CyanSalvage.B * 1.8f, 0.65f));
+                    discCount++;
                 }
             }
         }
+
+        _dropDiscMm.VisibleInstanceCount = discCount;
+        _dropDiscMmi.Visible = discCount > 0;
+        _dropPillarMm.VisibleInstanceCount = pillarCount;
+        _dropPillarMmi.Visible = pillarCount > 0;
     }
 
-    private void SyncTracers(IReadOnlyList<TracerEvent> tracers)
+    private void SyncWeaponVfx(MatchState state, float dt)
     {
-        while (_tracerPool.Count < tracers.Count)
-        {
-            var mat = new StandardMaterial3D
-            {
-                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-                EmissionEnabled = true
-            };
-            var mesh = new MeshInstance3D
-            {
-                Mesh = new BoxMesh { Size = new Vector3(0.14f, 0.14f, 1.0f) },
-                MaterialOverride = mat,
-                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
-            };
-            _tracersGroup.AddChild(mesh);
-            _tracerPool.Add(mesh);
-        }
+        float stepDt = float.IsFinite(dt) && dt > 0f ? Math.Clamp(dt, 0f, 0.05f) : 0f;
 
-        for (int i = 0; i < _tracerPool.Count; i++)
+        // 1. Advance existing transient bursts (sparks, muzzle flashes, flak puffs, detonations, shockwaves)
+        for (int i = _transientVfx.Count - 1; i >= 0; i--)
         {
-            var m = _tracerPool[i];
-            if (i >= tracers.Count)
+            TransientVfx v = _transientVfx[i];
+            v.Age += stepDt;
+            if (v.Age >= v.Lifetime)
             {
-                m.Visible = false;
+                _transientVfx.RemoveAt(i);
                 continue;
             }
+            v.Position += v.Velocity * stepDt;
+            _transientVfx[i] = v;
+        }
 
+        // 2. Spawn impact VFX once per HitFeedbackEvent
+        var hits = state.HitEvents;
+        for (int i = 0; i < hits.Count; i++)
+        {
+            var ev = hits[i];
+            if (ev.EventId <= _lastVfxHitId)
+            {
+                continue;
+            }
+            _lastVfxHitId = ev.EventId;
+            SpawnHitVfx(in ev);
+        }
+
+        // 3. Emit pooled beams/tracers + new-shot muzzle/smoke puffs from active TracerEvents
+        int beamIdx = 0;
+        int sphereIdx = 0;
+        int ringIdx = 0;
+
+        var tracers = state.Tracers;
+        for (int i = 0; i < tracers.Count; i++)
+        {
             var t = tracers[i];
-            var start = new Vector3(t.StartX, t.StartY, t.StartZ);
-            var end = new Vector3(t.EndX, t.EndY, t.EndZ);
-            float dist = start.DistanceTo(end);
+            Vector3 start = new(t.StartX, t.StartY, t.StartZ);
+            Vector3 end = new(t.EndX, t.EndY, t.EndZ);
+            Vector3 delta = end - start;
+            float dist = delta.Length();
             if (dist < 0.1f)
             {
-                m.Visible = false;
                 continue;
             }
 
-            m.Visible = true;
-            m.Position = (start + end) * 0.5f;
-            Vector3 dir = (end - start).Normalized();
+            Vector3 dir = delta / dist;
             Vector3 up = MathF.Abs(dir.Dot(Vector3.Up)) > 0.95f ? Vector3.Right : Vector3.Up;
-            m.LookAt(end, up);
-            m.Scale = new Vector3(1f, 1f, dist);
+            Basis lookBasis = Basis.LookingAt(dir, up);
+            Vector3 mid = (start + end) * 0.5f;
 
-            var col = new Color(
-                ((t.ColorRgba >> 24) & 0xFF) / 255f,
-                ((t.ColorRgba >> 16) & 0xFF) / 255f,
-                ((t.ColorRgba >> 8) & 0xFF) / 255f,
-                1f);
-            if (m.MaterialOverride is StandardMaterial3D sm)
+            switch (t.WeaponClass)
             {
-                sm.AlbedoColor = col;
-                sm.Emission = col;
-                sm.EmissionEnergyMultiplier = 2.5f;
-            }
-        }
-    }
-
-    private Node3D BuildGroundDropVisual(GroundDrop drop, out VehicleVisualInstance? chassisVisual)
-    {
-        chassisVisual = null;
-        var root = new Node3D { Name = $"Drop_{drop.Id}" };
-        if (drop.Module is { } mod)
-        {
-            var beaconMat = mod.IsImperial ? _imperialBeaconMat : _humanBeaconMat;
-            root.AddChild(new MeshInstance3D
-            {
-                Mesh = new CylinderMesh { TopRadius = 0.72f, BottomRadius = 0.85f, Height = 0.14f, RadialSegments = 14 },
-                MaterialOverride = beaconMat,
-                Position = new Vector3(0f, 0.08f, 0f),
-                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
-            });
-
-            // Real Brokkr gear GLB hovering cleanly above the salvage beacon disc
-            Node3D gear = VehicleVisualInstance.CreateStandaloneGearVisual(_assetCache, mod);
-            gear.Scale *= 1.45f;
-            gear.Position += new Vector3(0f, 0.35f, 0f);
-            root.AddChild(gear);
-
-            if (mod.IsImperial)
-            {
-                root.AddChild(new MeshInstance3D
+                case WeaponVisualClass.KineticLight:
                 {
-                    Mesh = new CylinderMesh { TopRadius = 0.06f, BottomRadius = 0.22f, Height = 5.5f, RadialSegments = 8 },
-                    MaterialOverride = _imperialBeaconMat,
-                    Position = new Vector3(0f, 2.9f, 0f),
-                    CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
-                });
+                    bool isPd = string.Equals(t.WeaponId, "pd_flak", StringComparison.Ordinal);
+                    Color col = isPd
+                        ? new Color(2.8f, 1.35f, 0.35f, 0.94f)
+                        : new Color(2.6f, 2.35f, 1.15f, 0.92f);
+                    EmitBeam(ref beamIdx, lookBasis, mid, new Vector3(isPd ? 0.09f : 0.06f, isPd ? 0.09f : 0.06f, dist), col);
+                    if (t.Ttl > 0.068f)
+                    {
+                        EmitMuzzleFlash(start, 0.32f, new Color(2.8f, 2.0f, 0.7f, 0.95f));
+                    }
+                    break;
+                }
+
+                case WeaponVisualClass.Autocannon:
+                {
+                    // Thick dual-tone amber-orange heavy bolt (outer jacket + bright core)
+                    EmitBeam(ref beamIdx, lookBasis, mid, new Vector3(0.20f, 0.20f, dist), new Color(2.5f, 0.85f, 0.14f, 0.72f));
+                    EmitBeam(ref beamIdx, lookBasis, mid, new Vector3(0.08f, 0.08f, dist), new Color(3.6f, 2.7f, 1.3f, 0.98f));
+                    if (t.Ttl > 0.078f)
+                    {
+                        EmitMuzzleFlash(start, 0.68f, new Color(3.2f, 1.65f, 0.35f, 0.98f));
+                    }
+                    break;
+                }
+
+                case WeaponVisualClass.Explosive:
+                {
+                    bool isRecoilless = string.Equals(t.WeaponId, "recoilless", StringComparison.Ordinal);
+                    float w = isRecoilless ? 0.22f : 0.12f;
+                    EmitBeam(ref beamIdx, lookBasis, mid, new Vector3(w, w, dist), new Color(3.2f, 1.25f, 0.25f, 0.96f));
+                    if (t.Ttl > 0.085f)
+                    {
+                        EmitMuzzleFlash(start, isRecoilless ? 1.15f : 0.58f, new Color(3.4f, 1.55f, 0.35f, 0.98f));
+                        int puffs = isRecoilless ? 4 : 2;
+                        for (int p = 1; p <= puffs; p++)
+                        {
+                            float frac = p / (float)(puffs + 1);
+                            Vector3 smokePos = start.Lerp(end, frac);
+                            AddTransient(new TransientVfx
+                            {
+                                Shape = VfxShape.Sphere,
+                                Position = smokePos,
+                                Velocity = new Vector3(0f, 1.4f, 0f),
+                                BaseRotation = Basis.Identity,
+                                StartScale = Vector3.One * (isRecoilless ? 0.45f : 0.28f),
+                                EndScale = Vector3.One * (isRecoilless ? 1.55f : 0.85f),
+                                ColorStart = new Color(0.62f, 0.56f, 0.48f, 0.65f),
+                                ColorEnd = new Color(0.45f, 0.40f, 0.36f, 0.0f),
+                                Age = 0f,
+                                Lifetime = isRecoilless ? 0.48f : 0.32f
+                            });
+                        }
+                    }
+                    break;
+                }
+
+                case WeaponVisualClass.ThermalBeam:
+                {
+                    bool isLance = string.Equals(t.WeaponId, "gilded_lance", StringComparison.Ordinal);
+                    float outerW = isLance ? 0.34f : 0.20f;
+                    float coreW = isLance ? 0.13f : 0.08f;
+                    Color outerCol = isLance
+                        ? new Color(2.8f, 1.95f, 0.45f, 0.62f)
+                        : new Color(0.45f, 2.35f, 2.95f, 0.65f);
+                    Color coreCol = isLance
+                        ? new Color(1.6f, 3.6f, 3.8f, 0.98f)
+                        : new Color(2.4f, 3.4f, 3.8f, 0.98f);
+                    EmitBeam(ref beamIdx, lookBasis, mid, new Vector3(outerW, outerW, dist), outerCol);
+                    EmitBeam(ref beamIdx, lookBasis, mid, new Vector3(coreW, coreW, dist), coreCol);
+                    if (t.Ttl > 0.095f)
+                    {
+                        EmitMuzzleFlash(start, isLance ? 0.85f : 0.52f, outerCol with { A = 0.95f });
+                    }
+                    break;
+                }
             }
         }
-        else if (drop.Chassis is { } ch)
-        {
-            const float dropScale = 0.85f;
-            var hull = VehicleVisualInstance.Create(_assetCache, ch.Id, VehicleVisualRole.SalvageDrop, dropScale);
-            chassisVisual = hull;
-            // ModelRoot sits at -HalfHeight*dropScale inside hull.Root, so lifting hull.Root by +HalfHeight*dropScale grounds minY=0 on terrain
-            hull.Root.Position = new Vector3(0f, ch.HalfHeight * dropScale, 0f);
-            root.AddChild(hull.Root);
 
-            var ring = new MeshInstance3D
+        // 4. Write active transient VFX into MultiMesh buffers
+        for (int i = 0; i < _transientVfx.Count; i++)
+        {
+            TransientVfx v = _transientVfx[i];
+            float frac = Math.Clamp(v.Age / MathF.Max(0.01f, v.Lifetime), 0f, 1f);
+            Vector3 sc = v.StartScale.Lerp(v.EndScale, frac);
+            Color col = v.ColorStart.Lerp(v.ColorEnd, frac);
+            Transform3D xf = new(v.BaseRotation * Basis.FromScale(sc), v.Position);
+
+            if (v.Shape == VfxShape.Beam && beamIdx < MaxVfxBeams)
             {
-                Mesh = new CylinderMesh { TopRadius = 2.6f, BottomRadius = 2.8f, Height = 0.14f, RadialSegments = 18 },
-                MaterialOverride = _cyanBeaconMat,
-                Position = new Vector3(0f, 0.12f, 0f),
-                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
-            };
-            root.AddChild(ring);
+                _vfxBeamMm.SetInstanceTransform(beamIdx, xf);
+                _vfxBeamMm.SetInstanceCustomData(beamIdx, col);
+                beamIdx++;
+            }
+            else if (v.Shape == VfxShape.Sphere && sphereIdx < MaxVfxSpheres)
+            {
+                _vfxSphereMm.SetInstanceTransform(sphereIdx, xf);
+                _vfxSphereMm.SetInstanceCustomData(sphereIdx, col);
+                sphereIdx++;
+            }
+            else if (v.Shape == VfxShape.Ring && ringIdx < MaxVfxRings)
+            {
+                _vfxRingMm.SetInstanceTransform(ringIdx, xf);
+                _vfxRingMm.SetInstanceCustomData(ringIdx, col);
+                ringIdx++;
+            }
         }
-        return root;
+
+        _vfxBeamMm.VisibleInstanceCount = beamIdx;
+        _vfxBeamMmi.Visible = beamIdx > 0;
+        _vfxSphereMm.VisibleInstanceCount = sphereIdx;
+        _vfxSphereMmi.Visible = sphereIdx > 0;
+        _vfxRingMm.VisibleInstanceCount = ringIdx;
+        _vfxRingMmi.Visible = ringIdx > 0;
     }
+
+    private void SpawnHitVfx(in HitFeedbackEvent ev)
+    {
+        Vector3 pos = new(ev.HitX, ev.HitY, ev.HitZ);
+        Vector3 normal = new(ev.NormalX, ev.NormalY, ev.NormalZ);
+        if (normal.LengthSquared() < 1e-4f) normal = Vector3.Up;
+        normal = normal.Normalized();
+
+        if (ev.IsAirburst || (ev.WeaponClass == WeaponVisualClass.KineticLight && string.Equals(ev.WeaponId, "pd_flak", StringComparison.Ordinal)))
+        {
+            // Crisp dark-orange flak airburst puff + ember sparks
+            AddTransient(new TransientVfx
+            {
+                Shape = VfxShape.Sphere,
+                Position = pos,
+                Velocity = Vector3.Zero,
+                BaseRotation = Basis.Identity,
+                StartScale = Vector3.One * 0.4f,
+                EndScale = Vector3.One * 2.3f,
+                ColorStart = new Color(2.4f, 0.72f, 0.14f, 0.92f),
+                ColorEnd = new Color(0.28f, 0.14f, 0.08f, 0.0f),
+                Age = 0f,
+                Lifetime = 0.28f
+            });
+            SpawnSparkBurst(pos, normal, 4, new Color(3.0f, 1.5f, 0.35f, 0.98f), 11f);
+            return;
+        }
+
+        switch (ev.WeaponClass)
+        {
+            case WeaponVisualClass.KineticLight:
+                SpawnSparkBurst(pos, normal, 3, new Color(3.2f, 2.6f, 1.1f, 0.98f), 9f);
+                break;
+
+            case WeaponVisualClass.Autocannon:
+                AddTransient(new TransientVfx
+                {
+                    Shape = VfxShape.Sphere,
+                    Position = pos + normal * 0.15f,
+                    Velocity = normal * 2.2f,
+                    BaseRotation = Basis.Identity,
+                    StartScale = Vector3.One * 0.45f,
+                    EndScale = Vector3.One * 1.55f,
+                    ColorStart = new Color(1.5f, 0.95f, 0.55f, 0.85f),
+                    ColorEnd = new Color(0.55f, 0.48f, 0.38f, 0.0f),
+                    Age = 0f,
+                    Lifetime = 0.26f
+                });
+                SpawnSparkBurst(pos, normal, 4, new Color(3.2f, 1.85f, 0.55f, 0.98f), 12f);
+                break;
+
+            case WeaponVisualClass.Explosive:
+            {
+                bool isRecoilless = string.Equals(ev.WeaponId, "recoilless", StringComparison.Ordinal);
+                float detSize = isRecoilless ? 4.4f : 2.1f;
+                float ringSize = isRecoilless ? 6.2f : 2.9f;
+                AddTransient(new TransientVfx
+                {
+                    Shape = VfxShape.Sphere,
+                    Position = pos + normal * 0.25f,
+                    Velocity = normal * 1.6f,
+                    BaseRotation = Basis.Identity,
+                    StartScale = Vector3.One * 0.6f,
+                    EndScale = Vector3.One * detSize,
+                    ColorStart = new Color(3.8f, 2.1f, 0.65f, 0.98f),
+                    ColorEnd = new Color(0.85f, 0.28f, 0.08f, 0.0f),
+                    Age = 0f,
+                    Lifetime = isRecoilless ? 0.34f : 0.24f
+                });
+
+                Vector3 upRef = MathF.Abs(normal.Y) > 0.92f ? Vector3.Forward : Vector3.Up;
+                Vector3 right = upRef.Cross(normal).Normalized();
+                Vector3 fwd = normal.Cross(right).Normalized();
+                Basis ringBasis = new(right, normal, fwd);
+                AddTransient(new TransientVfx
+                {
+                    Shape = VfxShape.Ring,
+                    Position = pos + normal * 0.18f,
+                    Velocity = Vector3.Zero,
+                    BaseRotation = ringBasis,
+                    StartScale = new Vector3(0.7f, 1.0f, 0.7f),
+                    EndScale = new Vector3(ringSize, 0.4f, ringSize),
+                    ColorStart = new Color(3.2f, 1.65f, 0.45f, 0.92f),
+                    ColorEnd = new Color(1.4f, 0.55f, 0.20f, 0.0f),
+                    Age = 0f,
+                    Lifetime = isRecoilless ? 0.32f : 0.22f
+                });
+                SpawnSparkBurst(pos, normal, isRecoilless ? 6 : 4, new Color(3.4f, 1.6f, 0.35f, 0.98f), 15f);
+                break;
+            }
+
+            case WeaponVisualClass.ThermalBeam:
+                AddTransient(new TransientVfx
+                {
+                    Shape = VfxShape.Sphere,
+                    Position = pos,
+                    Velocity = Vector3.Zero,
+                    BaseRotation = Basis.Identity,
+                    StartScale = Vector3.One * 0.45f,
+                    EndScale = Vector3.One * 1.65f,
+                    ColorStart = new Color(1.6f, 3.4f, 3.8f, 0.95f),
+                    ColorEnd = new Color(2.6f, 1.5f, 0.3f, 0.0f),
+                    Age = 0f,
+                    Lifetime = 0.22f
+                });
+                SpawnSparkBurst(pos, normal, 5, new Color(2.0f, 3.2f, 3.6f, 0.98f), 13f);
+                break;
+        }
+    }
+
+    private void SpawnSparkBurst(Vector3 pos, Vector3 normal, int count, Color color, float speed)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            Vector3 rand = new(NextVfxSigned(), MathF.Abs(NextVfxSigned()) + 0.35f, NextVfxSigned());
+            Vector3 dir = (normal * 0.8f + rand).Normalized();
+            Vector3 up = MathF.Abs(dir.Dot(Vector3.Up)) > 0.95f ? Vector3.Right : Vector3.Up;
+            AddTransient(new TransientVfx
+            {
+                Shape = VfxShape.Beam,
+                Position = pos,
+                Velocity = dir * (speed * (0.65f + 0.7f * NextVfxFloat())),
+                BaseRotation = Basis.LookingAt(dir, up),
+                StartScale = new Vector3(0.05f, 0.05f, 0.55f),
+                EndScale = new Vector3(0.02f, 0.02f, 0.12f),
+                ColorStart = color,
+                ColorEnd = color with { A = 0f },
+                Age = 0f,
+                Lifetime = 0.16f + 0.08f * NextVfxFloat()
+            });
+        }
+    }
+
+    private void EmitMuzzleFlash(Vector3 pos, float size, Color color)
+    {
+        AddTransient(new TransientVfx
+        {
+            Shape = VfxShape.Sphere,
+            Position = pos,
+            Velocity = Vector3.Zero,
+            BaseRotation = Basis.Identity,
+            StartScale = Vector3.One * size,
+            EndScale = Vector3.One * (size * 0.25f),
+            ColorStart = color,
+            ColorEnd = color with { A = 0f },
+            Age = 0f,
+            Lifetime = 0.065f
+        });
+    }
+
+    private void EmitBeam(ref int beamIdx, Basis lookBasis, Vector3 mid, Vector3 scale, Color color)
+    {
+        if (beamIdx >= MaxVfxBeams)
+        {
+            return;
+        }
+        _vfxBeamMm.SetInstanceTransform(beamIdx, new Transform3D(lookBasis * Basis.FromScale(scale), mid));
+        _vfxBeamMm.SetInstanceCustomData(beamIdx, color);
+        beamIdx++;
+    }
+
+    private void AddTransient(in TransientVfx vfx)
+    {
+        if (_transientVfx.Count >= 512)
+        {
+            _transientVfx.RemoveAt(0);
+        }
+        _transientVfx.Add(vfx);
+    }
+
+    private float NextVfxFloat()
+    {
+        uint x = _vfxRng;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        _vfxRng = x;
+        return (x & 0x00FFFFFFu) / 16777216f;
+    }
+
+    private float NextVfxSigned() => NextVfxFloat() * 2f - 1f;
 
     private static void ClearChildren(Node parent)
     {
         for (int i = parent.GetChildCount() - 1; i >= 0; i--)
         {
-            var child = parent.GetChild(i);
-            parent.RemoveChild(child);
-            child.QueueFree();
+            Node ch = parent.GetChild(i);
+            parent.RemoveChild(ch);
+            ch.QueueFree();
         }
     }
 }
