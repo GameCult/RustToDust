@@ -129,6 +129,9 @@ public partial class Main : Node3D
                             : Input.MouseModeEnum.Captured;
                     }
                     break;
+                case Key.T:
+                    _hud.ToggleThermal();
+                    break;
                 case Key.R:
                     Reset(_seed + 1);
                     break;
