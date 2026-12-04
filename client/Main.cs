@@ -88,8 +88,59 @@ public partial class Main : Node3D
         }
 
         Reset(_seed);
+        if (_perfTargetFrames > 0 && System.Environment.GetEnvironmentVariable("RTD_PERF_COMBAT") == "1" && _session is not null)
+        {
+            SetupPerfCombatScenario(_session);
+        }
         _perfLastFrameTick = Stopwatch.GetTimestamp();
         _perfLastDirtyRebakes = _terrain.DirtyRebakes;
+        TerrainRenderer.PerfBakeTileMs = 0;
+        TerrainRenderer.PerfBakeTileCalls = 0;
+        VehicleVisualInstance.PerfDamageHeatMs = 0;
+        VehicleVisualInstance.PerfMaterialDupCount = 0;
+    }
+
+    private void SetupPerfCombatScenario(ArenaSession session)
+    {
+        var p = session.State.Player;
+        float fwdX = MathF.Sin(p.Yaw);
+        float fwdZ = MathF.Cos(p.Yaw);
+        float rightX = -fwdZ;
+        float rightZ = fwdX;
+
+        for (int i = 1; i <= 8 && i < session.State.Contenders.Count; i++)
+        {
+            float dist = 65f + (i % 4) * 11f;
+            float lat = (i - 4.5f) * 11f;
+            float tx = p.X + fwdX * dist + rightX * lat;
+            float tz = p.Z + fwdZ * dist + rightZ * lat;
+            session.SetContenderPose(session.State.Contenders[i].Id, tx, tz, p.Yaw + MathF.PI);
+        }
+
+        for (int i = 0; i < 6 && i < session.State.Spectators.Spectators.Count; i++)
+        {
+            var s = session.State.Spectators.Spectators[i];
+            float dist = 78f + (i % 3) * 12f;
+            float lat = (i - 2.5f) * 16f;
+            float sx = p.X + fwdX * dist + rightX * lat;
+            float sz = p.Z + fwdZ * dist + rightZ * lat;
+            session.SetSpectatorPose(s.Id, sx, sz, p.Yaw + MathF.PI);
+            session.State.Spectators.OnSpectatorDamaged(s, p.Id);
+        }
+
+        var aimTarget = session.State.Contenders[1];
+        _scriptedInput = new PlayerInput(
+            Throttle: 0.4f,
+            Steer: 0f,
+            AimWorldX: aimTarget.X,
+            AimWorldZ: aimTarget.Z,
+            Fire: true,
+            InteractPickup: false,
+            Brake: false);
+
+        _arena.Sync(session, _elapsedSeconds, 0f);
+        UpdateCamera(1f);
+        _hud.Sync(session);
     }
 
     public override void _ExitTree()
@@ -343,6 +394,7 @@ public partial class Main : Node3D
         GD.Print($"TimePhysicsProcessMs: avg={Avg(_perfTimePhysicsProcess):F2}");
         GD.Print($"UpdateCameraMs/frame: avg={_perfCamMsSum / _perfFrameMs.Count:F2}");
         GD.Print($"StepBreakdownMs/tick: ring={ArenaSession.PerfRingMs / _perfPhysicsTicks:F2} ai={ArenaSession.PerfAiMs / _perfPhysicsTicks:F2} drive={ArenaSession.PerfDriveMs / _perfPhysicsTicks:F2} world={ArenaSession.PerfWorldMs / _perfPhysicsTicks:F2} sync={ArenaSession.PerfBodySyncMs / _perfPhysicsTicks:F2} detect={ArenaSession.PerfDetectMs / _perfPhysicsTicks:F2} weapons={ArenaSession.PerfWeaponsMs / _perfPhysicsTicks:F2}");
+        GD.Print($"CombatProbes: syncDamageHeatMsTotal={VehicleVisualInstance.PerfDamageHeatMs:F2} matDups={VehicleVisualInstance.PerfMaterialDupCount} bakeTileMsTotal={TerrainRenderer.PerfBakeTileMs:F2} bakeTileCalls={TerrainRenderer.PerfBakeTileCalls} debrisActive={_arena.Debris.ActiveCount} tracers={_session?.State.Tracers.Count ?? 0}");
         foreach (var kv in _arena.AssetCache.Vehicles)
         {
             int tris = 0;

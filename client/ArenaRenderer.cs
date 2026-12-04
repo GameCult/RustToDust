@@ -28,6 +28,8 @@ public partial class ArenaRenderer : Node3D
         public MeshInstance3D? LaserMesh;
         public SpectatorStance? LastHaloStance;
         public bool LastLaserVisible;
+        public float RigDtAccum;
+        public int RigSkipFrames;
     }
 
     private sealed class DropVisualEntry
@@ -178,30 +180,80 @@ public partial class ArenaRenderer : Node3D
     {
         ClearChildren(_staticGroup);
 
+        // Bucket cover ruins into 4 world quadrants so frustum culling still culls off-screen quadrants
+        // while collapsing 36 individual MeshInstance3D draw calls down to <= 4.
+        var quadArrays = new SurfaceTool[4];
         for (int i = 0; i < state.ArenaCoverBoxes.Count; i++)
         {
             var b = state.ArenaCoverBoxes[i];
-            var mesh = new MeshInstance3D
+            int qIdx = (b.X >= 0f ? 1 : 0) | (b.Z >= 0f ? 2 : 0);
+            var st = quadArrays[qIdx];
+            if (st is null)
             {
-                Mesh = new BoxMesh { Size = new Vector3(b.HalfX * 2f, b.HalfY * 2f, b.HalfZ * 2f) },
-                MaterialOverride = _coverMat,
-                Position = new Vector3(b.X, b.Y, b.Z)
-            };
-            _staticGroup.AddChild(mesh);
+                st = new SurfaceTool();
+                st.Begin(Mesh.PrimitiveType.Triangles);
+                quadArrays[qIdx] = st;
+            }
+            AppendBoxToSurfaceTool(st, new Vector3(b.X, b.Y, b.Z), new Vector3(b.HalfX * 2f, b.HalfY * 2f, b.HalfZ * 2f));
         }
 
-        for (int i = 0; i < state.ArenaBoundaryBoxes.Count; i++)
+        for (int q = 0; q < 4; q++)
         {
-            var b = state.ArenaBoundaryBoxes[i];
-            var mesh = new MeshInstance3D
+            if (quadArrays[q] is null) continue;
+            quadArrays[q].GenerateNormals();
+            _staticGroup.AddChild(new MeshInstance3D
             {
-                Mesh = new BoxMesh { Size = new Vector3(b.HalfX * 2f, b.HalfY * 2f, b.HalfZ * 2f) },
-                MaterialOverride = _bermMat,
-                Position = new Vector3(b.X, b.Y, b.Z),
-                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
-            };
-            _staticGroup.AddChild(mesh);
+                Name = $"CoverQuad_{q}",
+                Mesh = quadArrays[q].Commit(),
+                MaterialOverride = _coverMat
+            });
         }
+
+        if (state.ArenaBoundaryBoxes.Count > 0)
+        {
+            var bermSt = new SurfaceTool();
+            bermSt.Begin(Mesh.PrimitiveType.Triangles);
+            for (int i = 0; i < state.ArenaBoundaryBoxes.Count; i++)
+            {
+                var b = state.ArenaBoundaryBoxes[i];
+                AppendBoxToSurfaceTool(bermSt, new Vector3(b.X, b.Y, b.Z), new Vector3(b.HalfX * 2f, b.HalfY * 2f, b.HalfZ * 2f));
+            }
+            bermSt.GenerateNormals();
+            _staticGroup.AddChild(new MeshInstance3D
+            {
+                Name = "BoundaryBerms",
+                Mesh = bermSt.Commit(),
+                MaterialOverride = _bermMat,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+            });
+        }
+    }
+
+    private static void AppendBoxToSurfaceTool(SurfaceTool st, Vector3 center, Vector3 size)
+    {
+        Vector3 h = size * 0.5f;
+        Vector3 p000 = center + new Vector3(-h.X, -h.Y, -h.Z);
+        Vector3 p100 = center + new Vector3( h.X, -h.Y, -h.Z);
+        Vector3 p110 = center + new Vector3( h.X,  h.Y, -h.Z);
+        Vector3 p010 = center + new Vector3(-h.X,  h.Y, -h.Z);
+        Vector3 p001 = center + new Vector3(-h.X, -h.Y,  h.Z);
+        Vector3 p101 = center + new Vector3( h.X, -h.Y,  h.Z);
+        Vector3 p111 = center + new Vector3( h.X,  h.Y,  h.Z);
+        Vector3 p011 = center + new Vector3(-h.X,  h.Y,  h.Z);
+
+        // +Z, -Z, +X, -X, +Y, -Y (outward CCW in Godot right-handed coords)
+        AddQuad(st, p001, p101, p111, p011);
+        AddQuad(st, p100, p000, p010, p110);
+        AddQuad(st, p101, p100, p110, p111);
+        AddQuad(st, p000, p001, p011, p010);
+        AddQuad(st, p011, p111, p110, p010);
+        AddQuad(st, p000, p100, p101, p001);
+    }
+
+    private static void AddQuad(SurfaceTool st, Vector3 a, Vector3 b, Vector3 c, Vector3 d)
+    {
+        st.AddVertex(a); st.AddVertex(b); st.AddVertex(c);
+        st.AddVertex(a); st.AddVertex(c); st.AddVertex(d);
     }
 
     private void ClearDynamicVisuals()
@@ -318,22 +370,29 @@ public partial class ArenaRenderer : Node3D
                 vis.Visual.Root.Rotation = new Vector3(0f, c.Yaw, 0f);
             }
 
-            bool useStaticLod = false;
-            bool castShadows = true;
-            if (hasCam && !c.IsPlayer)
-            {
-                float distSq = pos.DistanceSquaredTo(camPos);
-                useStaticLod = vis.Visual.IsStaticLod ? distSq > 126f * 126f : distSq > 130f * 130f;
-                castShadows = distSq <= 150f * 150f;
-            }
-            vis.Visual.SetLodState(useStaticLod, castShadows);
+            float distSq = hasCam ? pos.DistanceSquaredTo(camPos) : 0f;
+            bool castShadows = !hasCam || c.IsPlayer || distSq <= 115f * 115f;
+            vis.Visual.SetLodState(useStaticLod: false, castShadows);
 
-            if (!useStaticLod)
+            vis.Visual.SyncMountedGear(c.Grid);
+            if (!hasCam || c.IsPlayer || distSq <= 130f * 130f)
             {
-                vis.Visual.SyncMountedGear(c.Grid);
+                vis.RigDtAccum = 0f;
+                vis.RigSkipFrames = 0;
                 VehicleRigAnimator.Update(vis.Visual, c, vel, vis.Visual.Root.Basis, dt);
-                vis.Visual.SyncDamageAndHeat(c.Grid, _debris, vel);
             }
+            else
+            {
+                vis.RigDtAccum += dt;
+                vis.RigSkipFrames++;
+                if (vis.RigSkipFrames >= 3)
+                {
+                    VehicleRigAnimator.Update(vis.Visual, c, vel, vis.Visual.Root.Basis, vis.RigDtAccum);
+                    vis.RigDtAccum = 0f;
+                    vis.RigSkipFrames = 0;
+                }
+            }
+            vis.Visual.SyncDamageAndHeat(c.Grid, _debris, vel);
         }
     }
 
@@ -399,13 +458,18 @@ public partial class ArenaRenderer : Node3D
                 vis.Visual.Root.Rotation = new Vector3(0f, s.Yaw, 0f);
             }
 
+            vis.Visual.SyncDamageAndHeat(s.Grid, _debris, vel);
+
             bool useStaticLod = false;
             bool castShadows = true;
             if (hasCam)
             {
                 float distSq = specPos.DistanceSquaredTo(camPos);
-                useStaticLod = vis.Visual.IsStaticLod ? distSq > 126f * 126f : distSq > 130f * 130f;
-                castShadows = distSq <= 150f * 150f;
+                castShadows = distSq <= 115f * 115f;
+                if (s.Stance == SpectatorStance.Neutral && !vis.Visual.HasAnyStrippedCell)
+                {
+                    useStaticLod = vis.Visual.IsStaticLod ? distSq > 126f * 126f : distSq > 130f * 130f;
+                }
             }
             vis.Visual.SetLodState(useStaticLod, castShadows);
 
@@ -447,7 +511,6 @@ public partial class ArenaRenderer : Node3D
 
                 vis.Visual.SyncMountedGear(s.Grid);
                 VehicleRigAnimator.Update(vis.Visual, in rigInput, vis.Visual.Root.Basis);
-                vis.Visual.SyncDamageAndHeat(s.Grid, _debris, vel);
             }
 
             // Status halo
@@ -611,9 +674,17 @@ public partial class ArenaRenderer : Node3D
             }
             if (d.Module is not null)
             {
-                float bob = MathF.Sin(elapsedSeconds * 2.5f + d.Id) * 0.12f;
-                entry.Node.Position = new Vector3(d.X, entry.BaseY + bob, d.Z);
-                entry.Node.Rotation = new Vector3(0f, elapsedSeconds * 0.9f + d.Id, 0f);
+                bool visDrop = !hasCam || new Vector3(d.X, entry.BaseY, d.Z).DistanceSquaredTo(camPos) <= 240f * 240f;
+                if (entry.Node.Visible != visDrop)
+                {
+                    entry.Node.Visible = visDrop;
+                }
+                if (visDrop)
+                {
+                    float bob = MathF.Sin(elapsedSeconds * 2.5f + d.Id) * 0.12f;
+                    entry.Node.Position = new Vector3(d.X, entry.BaseY + bob, d.Z);
+                    entry.Node.Rotation = new Vector3(0f, elapsedSeconds * 0.9f + d.Id, 0f);
+                }
             }
             else
             {
@@ -629,7 +700,7 @@ public partial class ArenaRenderer : Node3D
                     {
                         float d2 = new Vector3(d.X, entry.BaseY, d.Z).DistanceSquaredTo(camPos);
                         useFarLod = cv.IsStaticLod ? d2 > 126f * 126f : d2 > 130f * 130f;
-                        castShadows = d2 <= 150f * 150f;
+                        castShadows = d2 <= 95f * 95f;
                     }
                     cv.SetLodState(useFarLod, castShadows);
                 }

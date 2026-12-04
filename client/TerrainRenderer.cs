@@ -54,6 +54,8 @@ public partial class TerrainRenderer : Node3D
 
     public int BakedTileCount { get; private set; }
     public int DirtyRebakes { get; private set; }
+    public static double PerfBakeTileMs;
+    public static int PerfBakeTileCalls;
 
     public override void _Ready()
     {
@@ -117,28 +119,41 @@ public partial class TerrainRenderer : Node3D
 
         const int totalTiles = TerrainField.TileGridCount * TerrainField.TileGridCount;
 
-        // 1. Always bake uninitialized tiles immediately
+        // 1. Always bake uninitialized tiles and structural/crater dirty tiles immediately
+        ulong structuralMask = terrain.StructuralDirtyTileMask;
         for (int tz = 0; tz < TerrainField.TileGridCount; tz++)
         {
             for (int tx = 0; tx < TerrainField.TileGridCount; tx++)
             {
                 var tile = _tiles[tx, tz];
                 int version = terrain.TileVersions[tx, tz];
-                if (tile.BakedVersion < 0 && tile.BakedVersion != version)
+                bool isUninitialized = tile.BakedVersion < 0 && tile.BakedVersion != version;
+                ulong bit = 1UL << (tz * TerrainField.TileGridCount + tx);
+                bool isStructuralDirty = (structuralMask & bit) != 0UL && tile.BakedVersion != version;
+                if (isUninitialized || isStructuralDirty)
                 {
                     BakeTile(tx, tz, tile, terrain);
-                    BakedTileCount++;
+                    if (isUninitialized)
+                    {
+                        BakedTileCount++;
+                    }
+                    else
+                    {
+                        DirtyRebakes++;
+                    }
                     tile.BakedVersion = version;
+                    terrain.ClearStructuralDirtyTile(tx, tz);
                 }
             }
         }
 
-        // 2. Budget dynamic tile rebakes (tracks/craters) to <= 2 per Sync in round-robin order
+        // 2. Budget remaining passive dynamic tile rebakes (tracks/scorch) to <= 2 per Sync in round-robin order
         int rebakedThisSync = 0;
         bool anyRemainingDirty = false;
+        int startCursor = _rebakeCursor;
         for (int step = 0; step < totalTiles; step++)
         {
-            int idx = (_rebakeCursor + step) % totalTiles;
+            int idx = (startCursor + step) % totalTiles;
             int tx = idx % TerrainField.TileGridCount;
             int tz = idx / TerrainField.TileGridCount;
             var tile = _tiles[tx, tz];
@@ -169,7 +184,7 @@ public partial class TerrainRenderer : Node3D
     public void UpdateTileLod(Vector3 camPos)
     {
         const float nearRadiusSq = 240f * 240f;
-        const float shadowRadiusSq = 220f * 220f;
+        const float shadowRadiusSq = 155f * 155f;
         for (int tz = 0; tz < TerrainField.TileGridCount; tz++)
         {
             for (int tx = 0; tx < TerrainField.TileGridCount; tx++)
@@ -334,6 +349,7 @@ public partial class TerrainRenderer : Node3D
 
     private void BakeTile(int tx, int tz, TileNode tile, TerrainField terrain)
     {
+        long t0 = RustToDust.Ymir.ArenaSession.PerfEnabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         ClearCanvasChildren(tile.HeightCanvas);
         ClearCanvasChildren(tile.AlbedoCanvas);
 
@@ -393,6 +409,11 @@ public partial class TerrainRenderer : Node3D
 
         tile.HeightViewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
         tile.AlbedoViewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
+        if (t0 != 0)
+        {
+            PerfBakeTileMs += (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            PerfBakeTileCalls++;
+        }
     }
 
     private static Polygon2D CreateClearQuad(Color color, Shader clearShader, ImageTexture whiteTex)

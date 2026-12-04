@@ -103,63 +103,36 @@ namespace RustToDust.Core
                     hasGoal = true;
                 }
 
-                // 2. Find nearest hostile contender with actual line-of-sight (staggered every 3 ticks when tickIndex >= 0)
+                // 2. Find nearest hostile contender with actual live line-of-sight every tick
                 ContenderState? target = null;
                 float bestEnemyDistSq = 215f * 215f;
-                bool refreshLos = tickIndex < 0 || ((ai.Id + tickIndex) % 3 == 0);
-                if (refreshLos)
+                float aiEyeY = GetObserverEyeY(ai.Y, ai.Grid.Spec.HalfHeight);
+                for (int j = 0; j < state.Contenders.Count; j++)
                 {
-                    float aiEyeY = GetObserverEyeY(ai.Y, ai.Grid.Spec.HalfHeight);
-                    for (int j = 0; j < state.Contenders.Count; j++)
+                    var other = state.Contenders[j];
+                    if (other.Id == ai.Id || !other.Alive)
                     {
-                        var other = state.Contenders[j];
-                        if (other.Id == ai.Id || !other.Alive)
-                        {
-                            continue;
-                        }
-
-                        float dx = other.X - ai.X;
-                        float dz = other.Z - ai.Z;
-                        float d2 = dx * dx + dz * dz;
-                        if (d2 >= bestEnemyDistSq)
-                        {
-                            continue;
-                        }
-
-                        if (hasLos is not null &&
-                            !hasLos(ai.X, aiEyeY, ai.Z, other.X, GetTargetAimY(other.Y, other.Grid.Spec.HalfHeight), other.Z))
-                        {
-                            continue;
-                        }
-
-                        bestEnemyDistSq = d2;
-                        target = other;
+                        continue;
                     }
-                    ai.AiTargetContenderId = target?.Id;
+
+                    float dx = other.X - ai.X;
+                    float dz = other.Z - ai.Z;
+                    float d2 = dx * dx + dz * dz;
+                    if (d2 >= bestEnemyDistSq)
+                    {
+                        continue;
+                    }
+
+                    if (hasLos is not null &&
+                        !hasLos(ai.X, aiEyeY, ai.Z, other.X, GetTargetAimY(other.Y, other.Grid.Spec.HalfHeight), other.Z))
+                    {
+                        continue;
+                    }
+
+                    bestEnemyDistSq = d2;
+                    target = other;
                 }
-                else if (ai.AiTargetContenderId is { } tid && tid >= 0 && tid < state.Contenders.Count)
-                {
-                    var cached = state.Contenders[tid];
-                    if (cached.Alive && cached.Id != ai.Id)
-                    {
-                        float dx = cached.X - ai.X;
-                        float dz = cached.Z - ai.Z;
-                        float d2 = dx * dx + dz * dz;
-                        if (d2 < bestEnemyDistSq)
-                        {
-                            bestEnemyDistSq = d2;
-                            target = cached;
-                        }
-                        else
-                        {
-                            ai.AiTargetContenderId = null;
-                        }
-                    }
-                    else
-                    {
-                        ai.AiTargetContenderId = null;
-                    }
-                }
+                ai.AiTargetContenderId = target?.Id;
 
                 // 3. Scavenge nearby upgrades when safe
                 if (!hasGoal && ai.AiScavengeCooldown <= 0f)

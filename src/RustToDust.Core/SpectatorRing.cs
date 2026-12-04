@@ -154,10 +154,6 @@ namespace RustToDust.Core
                     {
                         continue;
                     }
-                    if (tickIndex >= 0 && spec.Stance == SpectatorStance.Neutral && ((spec.Id + tickIndex) % 6 != 0))
-                    {
-                        continue;
-                    }
 
                     if (hasLos is null || hasLos(spec, contender))
                     {
@@ -245,7 +241,7 @@ namespace RustToDust.Core
                 }
 
                 // If full with a stale expired no-LOS watcher while a Neutral watcher has live LOS, rotate one slot.
-                if (currentCleared == allowedCleared && hasLos is not null && AnyNeutralHasLos(contender, hasLos, tickIndex))
+                if (currentCleared == allowedCleared && hasLos is not null && AnyNeutralHasLos(contender, hasLos))
                 {
                     int staleIdx = FindStaleNoLosCleared(contender.Id);
                     if (staleIdx >= 0)
@@ -255,7 +251,7 @@ namespace RustToDust.Core
                     }
                 }
 
-                // Pass 1: Spectators with direct live LOS to the offender.
+                // Pass 1: Spectators with direct live LOS to the offender (nearest open-LOS watcher first).
                 while (currentCleared < allowedCleared)
                 {
                     int bestIdx = -1;
@@ -268,7 +264,11 @@ namespace RustToDust.Core
                         {
                             continue;
                         }
-                        if (tickIndex >= 0 && ((spec.Id + tickIndex) % 6 != 0))
+
+                        float dx = spec.X - contender.X;
+                        float dz = spec.Z - contender.Z;
+                        float d2 = dx * dx + dz * dz;
+                        if (d2 >= bestDistSq)
                         {
                             continue;
                         }
@@ -278,14 +278,8 @@ namespace RustToDust.Core
                             continue;
                         }
 
-                        float dx = spec.X - contender.X;
-                        float dz = spec.Z - contender.Z;
-                        float d2 = dx * dx + dz * dz;
-                        if (d2 < bestDistSq)
-                        {
-                            bestDistSq = d2;
-                            bestIdx = i;
-                        }
+                        bestDistSq = d2;
+                        bestIdx = i;
                     }
 
                     if (bestIdx < 0)
@@ -503,13 +497,12 @@ namespace RustToDust.Core
             return bestIdx;
         }
 
-        private bool AnyNeutralHasLos(in RingContact contender, Func<SpectatorState, RingContact, bool> hasLos, int tickIndex)
+        private bool AnyNeutralHasLos(in RingContact contender, Func<SpectatorState, RingContact, bool> hasLos)
         {
             for (int i = 0; i < _spectators.Count; i++)
             {
                 var spec = _spectators[i];
                 if (spec.Alive && spec.Stance == SpectatorStance.Neutral &&
-                    (tickIndex < 0 || ((spec.Id + tickIndex) % 6 == 0)) &&
                     hasLos(spec, contender))
                 {
                     return true;
