@@ -104,6 +104,10 @@ namespace RustToDust.Core
         float HalfLength,
         int CargoCapacity)
     {
+        public bool IsWalker =>
+            Plane == GridPlane.Coronal ||
+            string.Equals(Id, "manticore", StringComparison.OrdinalIgnoreCase);
+
         public bool IsActive(int x, int y) =>
             x >= 0 && x < Width && y >= 0 && y < Height && Mask[y * Width + x];
     }

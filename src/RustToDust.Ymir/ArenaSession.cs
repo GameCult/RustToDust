@@ -554,20 +554,21 @@ namespace RustToDust.Ymir
             Vector3 supportTorque,
             float terrainBlend)
         {
-            bool isTallRig = spec.Plane == GridPlane.Coronal || spec.Id == "manticore";
-            float blend = isTallRig ? MathF.Min(terrainBlend, 0.45f) : terrainBlend;
+            bool isWalker = spec.IsWalker;
+            float blend = isWalker ? MathF.Min(terrainBlend, 0.30f) : terrainBlend;
             Vector3 desiredUp = Vector3.Normalize(Vector3.Lerp(Vector3.UnitY, terrainNormal, blend));
 
-            if (isTallRig)
+            float maxDesiredTiltRad = isWalker
+                ? MathF.PI / 15f           // 12 degrees target cap so dynamic overshoot stays <= 15-20 deg
+                : MathF.PI * 38f / 180f;   // 38 degrees max slope alignment so cliff walls don't back-flip vehicles
             {
-                const float maxTiltRad = MathF.PI / 12f; // 15 degrees max tilt for bipeds/quadrupeds
                 float dotY = Math.Clamp(desiredUp.Y, -1f, 1f);
-                if (MathF.Acos(dotY) > maxTiltRad)
+                if (MathF.Acos(dotY) > maxDesiredTiltRad)
                 {
                     Vector3 horiz = new Vector3(desiredUp.X, 0f, desiredUp.Z);
                     float hLen = horiz.Length();
                     desiredUp = hLen > 1e-4f
-                        ? Vector3.UnitY * MathF.Cos(maxTiltRad) + (horiz / hLen) * MathF.Sin(maxTiltRad)
+                        ? Vector3.UnitY * MathF.Cos(maxDesiredTiltRad) + (horiz / hLen) * MathF.Sin(maxDesiredTiltRad)
                         : Vector3.UnitY;
                 }
             }
@@ -587,8 +588,37 @@ namespace RustToDust.Ymir
                 tiltAxis = recoveryDir * MathF.Max(axisLen, 1.0f);
             }
 
-            float rightingGain = isTallRig ? 28f : 16f;
-            return supportTorque + tiltAxis * (mass * rightingGain) - new Vector3(angVel.X, 0f, angVel.Z) * (mass * 6.5f);
+            float maxFoot = MathF.Max(spec.HalfWidth, spec.HalfLength);
+            float iTilt = MathF.Max(1f, (spec.HalfHeight * spec.HalfHeight + maxFoot * maxFoot) / 3f);
+            float rightingGain = (isWalker ? 48f : 28f) * iTilt;
+            float dampingGain = (isWalker ? 11f : 8.5f) * iTilt;
+
+            float tiltLimitRad = isWalker ? MathF.PI / 12f : MathF.PI * 48f / 180f;
+            float worldTiltRad = MathF.Acos(Math.Clamp(up.Y, -1f, 1f));
+            Vector3 arrestTorque = Vector3.Zero;
+            if (worldTiltRad > tiltLimitRad)
+            {
+                Vector3 toUpright = Vector3.Cross(up, Vector3.UnitY);
+                if (toUpright.LengthSquared() > 1e-6f)
+                {
+                    Vector3 uprightDir = Vector3.Normalize(toUpright);
+                    float supOut = Vector3.Dot(supportTorque, uprightDir);
+                    if (supOut < 0f)
+                    {
+                        supportTorque -= uprightDir * supOut;
+                    }
+
+                    float angOut = Vector3.Dot(new Vector3(angVel.X, 0f, angVel.Z), uprightDir);
+                    if (angOut < 0f)
+                    {
+                        arrestTorque = uprightDir * (-angOut * mass * iTilt * (isWalker ? 28f : 18f));
+                    }
+                }
+
+                rightingGain *= 1f + (worldTiltRad - tiltLimitRad) * (isWalker ? 6f : 4f);
+            }
+
+            return supportTorque + arrestTorque + tiltAxis * (mass * rightingGain) - new Vector3(angVel.X, 0f, angVel.Z) * (mass * dampingGain);
         }
 
         private void ComputeTerrainSupport(
@@ -621,7 +651,7 @@ namespace RustToDust.Ymir
             const float restTravel = 0.20f;
             float kSpring = mass * 85f;
             float cDamp = mass * 10.5f;
-            float torqueScale = spec.HalfHeight > spec.HalfLength ? 0.18f : 1.0f;
+            float torqueScale = spec.IsWalker ? 0.12f : 1.0f;
             float maxPen = 0f;
 
             Span<Vector3> corners = stackalloc Vector3[4]
@@ -664,30 +694,22 @@ namespace RustToDust.Ymir
                 supportForce += supportDir * fCenter;
             }
 
-            // Cap total spring + bump-stop vertical acceleration at <= 65 m/s^2 (and stop adding upward lift once vel.Y > 3.5 m/s)
-            float maxSpringY = vel.Y > 3.5f ? mass * 20f : mass * 65f;
+            // Base lift attenuation on normal separation velocity vDotN rather than world vel.Y so steep uphill
+            // climbs (vDotN <= 0) retain full support while separating crests (vDotN > 2.0) don't sky-launch.
+            float vDotN = Vector3.Dot(vel, terrainNormal);
+            float sepScale = vDotN > 2.0f ? Math.Clamp(1f - (vDotN - 2.0f) / 2.0f, 0f, 1f) : 1f;
+            float maxSpringY = vDotN > 2.0f ? mass * 20f * sepScale : mass * 75f;
             if (supportForce.Y > maxSpringY && supportForce.Y > 1e-4f)
             {
                 supportForce *= maxSpringY / supportForce.Y;
             }
 
-            // Steep-slope velocity projection / deflection: when contacting terrain and moving into the surface,
-            // damp inward normal velocity cleanly while never converting horizontal speed into an upward sky launch.
-            if (maxPen > 0f)
+            // Steep-slope normal velocity projection: when contacting terrain and moving inward (vDotN < 0),
+            // arrest inward normal velocity up to vDotN = 0 regardless of upward world vel.Y.
+            if (maxPen > 0f && vDotN < 0f)
             {
-                float vn = Vector3.Dot(vel, terrainNormal);
-                if (vn < 0f)
-                {
-                    float deflectMag = MathF.Min(-vn * mass * 42f, -vn * mass / FixedDt);
-                    Vector3 deflectForce = terrainNormal * deflectMag;
-                    // Allow vertical deflection above 65 m/s^2 ONLY to arrest actual downward velocity (vel.Y < 0).
-                    float maxDeflectY = MathF.Max(0f, maxSpringY - supportForce.Y) + MathF.Max(0f, (-vel.Y * mass) / FixedDt);
-                    if (deflectForce.Y > maxDeflectY)
-                    {
-                        deflectForce.Y = maxDeflectY;
-                    }
-                    supportForce += deflectForce;
-                }
+                float deflectMag = MathF.Min(-vDotN * mass * 42f, -vDotN * mass / FixedDt);
+                supportForce += terrainNormal * deflectMag;
             }
         }
 
@@ -1146,7 +1168,13 @@ namespace RustToDust.Ymir
 
                 if (shooterContender is not null)
                 {
-                    bool newlyProvoked = State.Spectators.OnSpectatorDamaged(spec, shooterContender.Id);
+                    float inDx = shooterContender.X - hitPoint.X;
+                    float inDz = shooterContender.Z - hitPoint.Z;
+                    float inLen = MathF.Sqrt(inDx * inDx + inDz * inDz);
+                    float? inDirX = inLen > 1e-3f ? inDx / inLen : null;
+                    float? inDirZ = inLen > 1e-3f ? inDz / inLen : null;
+
+                    bool newlyProvoked = State.Spectators.OnSpectatorDamaged(spec, shooterContender.Id, inDirX, inDirZ);
                     if (newlyProvoked)
                     {
                         spec.BroadcastWakeupEmitted = true;
