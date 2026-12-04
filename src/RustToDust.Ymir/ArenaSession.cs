@@ -671,25 +671,15 @@ namespace RustToDust.Ymir
                 supportForce *= maxSpringY / supportForce.Y;
             }
 
-            // Steep-slope velocity projection / deflection: damp inward velocity when contacting terrain
+            // Steep-slope velocity projection / deflection: when contacting terrain and moving into the surface,
+            // damp inward normal velocity cleanly (capped at cancelling vn to 0 so it never adds upward launch velocity).
             if (maxPen > 0f)
             {
                 float vn = Vector3.Dot(vel, terrainNormal);
                 if (vn < 0f)
                 {
-                    float deflectMag = MathF.Min(-vn * mass * 48f, -vn * mass / FixedDt);
-                    Vector3 deflectForce = terrainNormal * deflectMag;
-                    float maxAllowableY = MathF.Max(0f, maxSpringY - supportForce.Y);
-                    if (deflectForce.Y > maxAllowableY)
-                    {
-                        deflectForce.Y = maxAllowableY;
-                    }
-                    supportForce += deflectForce;
-                }
-
-                if (maxPen > 0.28f && terrainNormal.Y < 0.88f)
-                {
-                    supportForce += new Vector3(terrainNormal.X, 0f, terrainNormal.Z) * (mass * 55f * MathF.Min(maxPen, 1.5f));
+                    float deflectMag = MathF.Min(-vn * mass * 42f, -vn * mass / FixedDt);
+                    supportForce += terrainNormal * deflectMag;
                 }
             }
         }
