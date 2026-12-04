@@ -416,10 +416,7 @@ public sealed class VehicleAssetCache : IDisposable
         }
 
         ComputeSceneMeshBounds(sceneRoot, out Vector3 bMin, out Vector3 bMax);
-        // recoilless.glb has its 0.82m barrel extending along -Z in the exported GLB; mg_762, autocannon, gilded_lance extend along +Z.
-        Vector3 localFwd = string.Equals(gearId, "recoilless", StringComparison.OrdinalIgnoreCase)
-            ? new Vector3(0f, 0f, -1f)
-            : new Vector3(0f, 0f, 1f);
+        Vector3 localFwd = new Vector3(0f, 0f, 1f);
 
         return new GearTemplate
         {

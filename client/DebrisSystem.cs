@@ -14,7 +14,7 @@ public partial class DebrisSystem : Node3D
     private const float Gravity = -20f;
     private const float DefaultLifetime = 8.0f;
     private const float FadeDuration = 2.0f;
-    private const int MaxActiveDebris = 160;
+    private const int MaxActiveDebris = 256;
 
     private sealed class DebrisPiece
     {
