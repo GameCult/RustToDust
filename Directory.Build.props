@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup>
+    <YmirRoot Condition="'$(YmirRoot)' == '' and '$(YMIR_ROOT)' != ''">$(YMIR_ROOT)</YmirRoot>
+    <YmirRoot Condition="'$(YmirRoot)' == ''">$(MSBuildThisFileDirectory)..\Ymir</YmirRoot>
+  </PropertyGroup>
+</Project>

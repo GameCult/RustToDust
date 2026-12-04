@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/RustToDust.Core/RustToDust.Core.csproj" />
+    <Project Path="src/RustToDust.Ymir/RustToDust.Ymir.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/RustToDust.Tests/RustToDust.Tests.csproj" />
+  </Folder>
+</Solution>

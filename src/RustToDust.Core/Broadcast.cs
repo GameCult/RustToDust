@@ -1,0 +1,72 @@
+using System.Collections.Generic;
+
+namespace RustToDust.Core
+{
+    public enum BroadcastKind
+    {
+        MatchStart,
+        TouristPull,
+        ExemplarWakeup,
+        PatronClearance,
+        ChassisSwap,
+        Overheat,
+        Elimination,
+        Victory
+    }
+
+    public readonly record struct BroadcastLine(float Timestamp, BroadcastKind Kind, string Text);
+
+    public sealed class BroadcastFeed
+    {
+        private const int MaxLines = 32;
+        private readonly List<BroadcastLine> _lines = new();
+
+        public IReadOnlyList<BroadcastLine> Lines => _lines;
+        public BroadcastLine? Latest => _lines.Count > 0 ? _lines[_lines.Count - 1] : null;
+
+        public void Emit(float timestamp, BroadcastKind kind, string text)
+        {
+            if (_lines.Count >= MaxLines)
+            {
+                _lines.RemoveAt(0);
+            }
+            _lines.Add(new BroadcastLine(timestamp, kind, text));
+        }
+
+        public void EmitMatchStart(float timestamp) =>
+            Emit(timestamp, BroadcastKind.MatchStart,
+                "Imperial Broadcast opens the desert ring. Eight unvarnished rigs enter for the gallery's amusement.");
+
+        public void EmitTouristPull(float timestamp, int contenderId) =>
+            Emit(timestamp, BroadcastKind.TouristPull,
+                $"Contender {contenderId + 1:00} fires on a gilded tourist — crude, lucrative, and deeply impolite.");
+
+        public void EmitExemplarWakeup(float timestamp, int contenderId) =>
+            Emit(timestamp, BroadcastKind.ExemplarWakeup,
+                $"An ornate exemplar accepts the provocation of Contender {contenderId + 1:00}. The gallery hushes.");
+
+        public void EmitPatronClearance(float timestamp, int contenderId) =>
+            Emit(timestamp, BroadcastKind.PatronClearance,
+                $"Contender {contenderId + 1:00} breaches the perimeter line; ring patrons take clearance to correct their posture.");
+
+        public void EmitChassisSwap(float timestamp, int contenderId, string chassisName) =>
+            Emit(timestamp, BroadcastKind.ChassisSwap,
+                $"Contender {contenderId + 1:00} sheds a ruin and mounts a {chassisName}. Vulgar improvisation, yet watchable.");
+
+        public void EmitOverheat(float timestamp, int contenderId) =>
+            Emit(timestamp, BroadcastKind.Overheat,
+                $"Contender {contenderId + 1:00} glows past the thermal plateau — the crowd admires the smoke.");
+
+        public void EmitElimination(float timestamp, string killerLabel, string victimLabel, bool bySpectator)
+        {
+            string line = bySpectator
+                ? $"{killerLabel} restores boundary decorum over {victimLabel}. Order keeps its shine."
+                : $"{killerLabel} performs a decisive eviction on {victimLabel}. The gallery notes the sincerity.";
+            Emit(timestamp, BroadcastKind.Elimination, line);
+        }
+
+        public void EmitVictory(float timestamp, int winnerId) =>
+            Emit(timestamp, BroadcastKind.Victory,
+                $"Contender {winnerId + 1:00} outlasts the dust and the gallery's patience. Broadcast closes with reluctant applause.");
+    }
+}
