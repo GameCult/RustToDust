@@ -93,5 +93,40 @@ namespace RustToDust.Tests
             var clearHit = session.World.CastRayClosest((28f, 5.0f, 10f), (0f, 0f, 15f));
             Assert.False(clearHit.Hit);
         }
+
+        [Fact]
+        public void BroadsideFire_UsesDirectionalSupportRadiusNotMaxExtent()
+        {
+            using var session = new ArenaSession(seed: 19);
+            var player = session.State.Player;
+
+            // Swap to Tank (HalfWidth = 1.65m, HalfLength = 2.65m) where broadside vs forward differs by 1.0m.
+            session.State.SpawnChassisDrop(player.X + 0.5f, player.Z + 0.5f, Catalog.Tank);
+            Assert.True(session.TrySwapNearbyChassis());
+            Assert.Equal("tank", player.Grid.Spec.Id);
+
+            // Step once to settle body, then aim strictly perpendicular (broadside) to player's Yaw.
+            session.Step(new PlayerInput(0f, 0f, player.X, player.Z, false, false, false));
+            float broadsideX = MathF.Cos(player.Yaw);
+            float broadsideZ = -MathF.Sin(player.Yaw);
+
+            session.Step(new PlayerInput(
+                Throttle: 0f,
+                Steer: 0f,
+                AimWorldX: player.X + broadsideX * 30f,
+                AimWorldZ: player.Z + broadsideZ * 30f,
+                Fire: true,
+                InteractPickup: false,
+                Brake: true));
+
+            Assert.NotEmpty(session.State.Tracers);
+            var tracer = session.State.Tracers[^1];
+            float dx = tracer.StartX - player.X;
+            float dz = tracer.StartZ - player.Z;
+            float muzzleHorizDist = MathF.Sqrt(dx * dx + dz * dz);
+
+            // Expected broadside clearance = HalfWidth (1.65) + 0.35 = 2.00m (well below HalfLength + 0.55 = 3.20m)
+            Assert.InRange(muzzleHorizDist, player.Grid.Spec.HalfWidth + 0.25f, player.Grid.Spec.HalfWidth + 0.50f);
+        }
     }
 }

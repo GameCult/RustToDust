@@ -568,6 +568,7 @@ namespace RustToDust.Ymir
                     isSpectatorShooter: false,
                     shooterGrid: c.Grid,
                     shooterPos: new Vector3(c.X, c.Y, c.Z),
+                    shooterYaw: c.Yaw,
                     aimX: c.AimX,
                     aimZ: c.AimZ,
                     extraSpread: 0f,
@@ -596,6 +597,7 @@ namespace RustToDust.Ymir
                     isSpectatorShooter: true,
                     shooterGrid: s.Grid,
                     shooterPos: new Vector3(s.X, s.Y, s.Z),
+                    shooterYaw: s.Yaw,
                     aimX: aimX,
                     aimZ: aimZ,
                     extraSpread: s.AimSpreadRad,
@@ -610,6 +612,7 @@ namespace RustToDust.Ymir
             bool isSpectatorShooter,
             ChassisGrid shooterGrid,
             Vector3 shooterPos,
+            float shooterYaw,
             float aimX,
             float aimZ,
             float extraSpread,
@@ -635,7 +638,14 @@ namespace RustToDust.Ymir
                     horizDir = Vector3.Normalize(horizDir);
                 }
 
-                float clearance = MathF.Max(shooterGrid.Spec.HalfWidth, shooterGrid.Spec.HalfLength) + 0.55f;
+                float cosYaw = MathF.Cos(shooterYaw);
+                float sinYaw = MathF.Sin(shooterYaw);
+                float localDirX = horizDir.X * cosYaw - horizDir.Z * sinYaw;
+                float localDirZ = horizDir.X * sinYaw + horizDir.Z * cosYaw;
+                float clearance =
+                    MathF.Abs(localDirX) * shooterGrid.Spec.HalfWidth +
+                    MathF.Abs(localDirZ) * shooterGrid.Spec.HalfLength +
+                    0.35f;
                 Vector3 muzzle = new Vector3(
                     shooterPos.X + horizDir.X * clearance,
                     shooterPos.Y + shooterGrid.Spec.HalfHeight * 0.25f,

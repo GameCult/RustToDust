@@ -168,7 +168,7 @@ namespace RustToDust.Core
                 new HardpointSpec("rad_lsh", HardpointKind.Radiator, 1, 1, 1, 1, 4f),
                 new HardpointSpec("rad_rsh", HardpointKind.Radiator, 3, 1, 1, 1, 4f),
                 new HardpointSpec("wpn_larm", HardpointKind.Weapon, 0, 2, 1, 2, 8f),
-                new HardpointSpec("eng_chest", HardpointKind.Engine, 2, 2, 1, 1, 12f),
+                new HardpointSpec("eng_chest", HardpointKind.Engine, 2, 2, 1, 2, 12f),
                 new HardpointSpec("wpn_rarm", HardpointKind.Weapon, 4, 2, 1, 2, 8f)
             },
             HullConductivity: 10.5f,

@@ -90,5 +90,44 @@ namespace RustToDust.Tests
                 Assert.DoesNotContain(drops, d => d.IsImperial);
             }
         }
+
+        [Fact]
+        public void SpawnedSpectators_EveryTierMountsEngineAndWeapon()
+        {
+            var ring = new SpectatorRing(seed: 42);
+
+            Assert.Contains(ring.Spectators, s => s.Tier == SpectatorTier.Tourist);
+            Assert.Contains(ring.Spectators, s => s.Tier == SpectatorTier.Patron);
+            Assert.Contains(ring.Spectators, s => s.Tier == SpectatorTier.Exemplar);
+
+            foreach (var spec in ring.Spectators)
+            {
+                Assert.Contains(spec.Grid.Mounted, m => m.Spec.Kind == HardpointKind.Engine);
+                Assert.Contains(spec.Grid.Mounted, m => m.Spec.Kind == HardpointKind.Weapon);
+            }
+        }
+
+        [Fact]
+        public void Provocation_AttackingClearedSpectatorSwitchesToProvokedAndPersistsInsideSafeCircle()
+        {
+            var ring = new SpectatorRing(seed: 505);
+            float outsideR = ring.SafeRadius + 15f;
+
+            // Contender 0 steps outside safe circle -> clears at least 1 spectator
+            ring.UpdateClearance(new[] { new RingContact(0, outsideR, 0f, true) });
+            var clearedSpec = ring.Spectators.FirstOrDefault(s => s.Stance == SpectatorStance.Cleared);
+            Assert.NotNull(clearedSpec);
+
+            // Contender 0 fights back against the Cleared spectator
+            bool provoked = ring.OnSpectatorDamaged(clearedSpec!, attackerContenderId: 0);
+            Assert.True(provoked);
+            Assert.Equal(SpectatorStance.Provoked, clearedSpec!.Stance);
+            Assert.Equal(0, clearedSpec.TargetContenderId);
+
+            // Returning inside the safe circle must NOT clear the Provoked lock
+            ring.UpdateClearance(new[] { new RingContact(0, 0f, 0f, true) });
+            Assert.Equal(SpectatorStance.Provoked, clearedSpec.Stance);
+            Assert.Equal(1, ring.CountProvokedFor(0));
+        }
     }
 }

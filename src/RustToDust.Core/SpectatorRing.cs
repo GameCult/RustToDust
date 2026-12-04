@@ -191,7 +191,7 @@ namespace RustToDust.Core
                 return false;
             }
 
-            if (spectator.Stance == SpectatorStance.Neutral)
+            if (spectator.Stance == SpectatorStance.Neutral || spectator.Stance == SpectatorStance.Cleared)
             {
                 spectator.Stance = SpectatorStance.Provoked;
                 spectator.TargetContenderId = attackerContenderId;
@@ -328,6 +328,15 @@ namespace RustToDust.Core
             }
         }
 
+        private static void MountRequired(ChassisGrid grid, ModuleSpec mod, string hardpointId)
+        {
+            if (!grid.TryMount(mod, hardpointId))
+            {
+                throw new InvalidOperationException(
+                    $"Failed to mount '{mod.Id}' onto '{grid.Spec.Id}.{hardpointId}'.");
+            }
+        }
+
         private static SpectatorState CreateSpectator(int id, SpectatorTier tier, float angle, float ringOffset)
         {
             switch (tier)
@@ -335,11 +344,11 @@ namespace RustToDust.Core
                 case SpectatorTier.Tourist:
                 {
                     var grid = new ChassisGrid(Catalog.Paladin);
-                    grid.TryMount(Catalog.GildedLance, "wpn_larm");
-                    grid.TryMount(Catalog.TouringPlasma, "wpn_lsh");
-                    grid.TryMount(Catalog.NobleCore, "eng_core");
-                    grid.TryMount(Catalog.GoldRadiator, "rad_l");
-                    grid.TryMount(Catalog.GildedPlate, "arm_collar");
+                    MountRequired(grid, Catalog.GildedLance, "wpn_larm");
+                    MountRequired(grid, Catalog.TouringPlasma, "wpn_lsh");
+                    MountRequired(grid, Catalog.NobleCore, "eng_core");
+                    MountRequired(grid, Catalog.GoldRadiator, "rad_l");
+                    MountRequired(grid, Catalog.GildedPlate, "arm_collar");
                     return new SpectatorState(
                         id, tier, grid, angle, ringOffset,
                         radarSignature: 1.0f,
@@ -350,10 +359,10 @@ namespace RustToDust.Core
                 case SpectatorTier.Patron:
                 {
                     var grid = new ChassisGrid(Catalog.Raptor);
-                    grid.TryMount(Catalog.Autocannon, "wpn_larm");
-                    grid.TryMount(Catalog.Flak, "wpn_rarm");
-                    grid.TryMount(Catalog.TurboCore, "eng_chest");
-                    grid.TryMount(Catalog.CopperRad, "rad_lsh");
+                    MountRequired(grid, Catalog.Autocannon, "wpn_larm");
+                    MountRequired(grid, Catalog.Flak, "wpn_rarm");
+                    MountRequired(grid, Catalog.TurboCore, "eng_chest");
+                    MountRequired(grid, Catalog.CopperRad, "rad_lsh");
                     return new SpectatorState(
                         id, tier, grid, angle, ringOffset,
                         radarSignature: 0.6f,
@@ -378,11 +387,11 @@ namespace RustToDust.Core
                         HalfLength = 0.8f
                     };
                     var grid = new ChassisGrid(exemplarSpec);
-                    grid.TryMount(Catalog.GildedLance, "wpn_rarm");
-                    grid.TryMount(Catalog.TouringPlasma, "wpn_larm");
-                    grid.TryMount(Catalog.NobleCore, "eng_chest");
-                    grid.TryMount(Catalog.GoldRadiator, "rad_lsh");
-                    grid.TryMount(Catalog.GoldRadiator, "rad_rsh");
+                    MountRequired(grid, Catalog.GildedLance, "wpn_rarm");
+                    MountRequired(grid, Catalog.TouringPlasma, "wpn_larm");
+                    MountRequired(grid, Catalog.NobleCore, "eng_chest");
+                    MountRequired(grid, Catalog.GoldRadiator, "rad_lsh");
+                    MountRequired(grid, Catalog.GoldRadiator, "rad_rsh");
                     return new SpectatorState(
                         id, tier, grid, angle, ringOffset,
                         radarSignature: 0.22f,

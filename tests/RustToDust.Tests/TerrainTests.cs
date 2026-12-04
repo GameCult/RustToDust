@@ -138,5 +138,74 @@ namespace RustToDust.Tests
             Assert.True(maxGround - minGround > 0.25f,
                 $"Expected buggy to traverse non-flat terrain (span {maxGround - minGround:F2}m)");
         }
+
+        [Theory]
+        [InlineData(42)]
+        [InlineData(101)]
+        [InlineData(999)]
+        public void CoverBoxes_HaveFlatFootprintWithinHalfMeterAcrossAllCorners(int seed)
+        {
+            var state = new MatchState(seed);
+            float maxCoverCornerDelta = 0f;
+
+            foreach (var box in state.ArenaCoverBoxes)
+            {
+                float[] heights =
+                {
+                    state.Terrain.SampleHeight(box.X, box.Z),
+                    state.Terrain.SampleHeight(box.X - box.HalfX, box.Z - box.HalfZ),
+                    state.Terrain.SampleHeight(box.X + box.HalfX, box.Z - box.HalfZ),
+                    state.Terrain.SampleHeight(box.X - box.HalfX, box.Z + box.HalfZ),
+                    state.Terrain.SampleHeight(box.X + box.HalfX, box.Z + box.HalfZ)
+                };
+
+                float minH = float.PositiveInfinity;
+                float maxH = float.NegativeInfinity;
+                for (int i = 0; i < heights.Length; i++)
+                {
+                    minH = MathF.Min(minH, heights[i]);
+                    maxH = MathF.Max(maxH, heights[i]);
+                }
+
+                maxCoverCornerDelta = MathF.Max(maxCoverCornerDelta, maxH - minH);
+                float boxBottom = box.Y - box.HalfY;
+                Assert.True(boxBottom <= minH + 0.01f,
+                    $"Cover box at ({box.X}, {box.Z}) bottom {boxBottom:F2}m floats above corner height {minH:F2}m");
+            }
+
+            Assert.True(maxCoverCornerDelta <= 0.5f,
+                $"Expected MaxCoverCornerDelta <= 0.5m for seed {seed}, got {maxCoverCornerDelta:F3}m");
+        }
+
+        [Fact]
+        public void RoadBrushes_MajorAxisRunsTangentiallyToFormRingLoop()
+        {
+            var terrain = TerrainField.Generate(42UL, Array.Empty<ArenaBoxSpec>());
+            var roads = new List<TerrainBrush>();
+            for (int i = 0; i < terrain.Brushes.Count; i++)
+            {
+                if (terrain.Brushes[i].Kind == TerrainBrushKind.Road)
+                {
+                    roads.Add(terrain.Brushes[i]);
+                }
+            }
+
+            Assert.Equal(8, roads.Count);
+            foreach (var road in roads)
+            {
+                Assert.True(road.RadiusX > road.RadiusZ,
+                    $"Expected Road RadiusX ({road.RadiusX}) > RadiusZ ({road.RadiusZ}) so major axis follows tangential u");
+
+                float rLen = MathF.Sqrt(road.X * road.X + road.Z * road.Z);
+                float radX = road.X / rLen;
+                float radZ = road.Z / rLen;
+                float axisX = MathF.Cos(road.RotationRad);
+                float axisZ = MathF.Sin(road.RotationRad);
+                float radialDot = MathF.Abs(radX * axisX + radZ * axisZ);
+
+                Assert.True(radialDot < 1e-4f,
+                    $"Expected Road major axis to be tangential (dot ~ 0), got {radialDot:F4}");
+            }
+        }
     }
 }

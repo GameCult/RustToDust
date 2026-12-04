@@ -125,8 +125,8 @@ namespace RustToDust.Core
                     X: rx,
                     Z: rz,
                     RotationRad: tangentRot,
-                    RadiusX: 9f,
-                    RadiusZ: 34f,
+                    RadiusX: 34f,
+                    RadiusZ: 9f,
                     HeightDelta: -0.18f,
                     Roughness: 0.94f,
                     Metallic: 0.02f,
@@ -529,7 +529,8 @@ namespace RustToDust.Core
 
         private static void GetBrushTileBounds(in TerrainBrush brush, out int minTx, out int maxTx, out int minTz, out int maxTz)
         {
-            float extent = MathF.Sqrt(brush.RadiusX * brush.RadiusX + brush.RadiusZ * brush.RadiusZ);
+            const float gutterPaddingMeters = 1.0f;
+            float extent = MathF.Sqrt(brush.RadiusX * brush.RadiusX + brush.RadiusZ * brush.RadiusZ) + gutterPaddingMeters;
             float minX = brush.X - extent;
             float maxX = brush.X + extent;
             float minZ = brush.Z - extent;
@@ -554,10 +555,18 @@ namespace RustToDust.Core
                 return false;
             }
 
+            const float margin = 1.5f;
             for (int i = 0; i < coverBoxes.Count; i++)
             {
                 var c = coverBoxes[i];
-                if (MathF.Abs(EvaluateBrushHeight(in candidate, c.X, c.Z)) > 0.35f)
+                float hx = c.HalfX + margin;
+                float hz = c.HalfZ + margin;
+
+                if (MathF.Abs(EvaluateBrushHeight(in candidate, c.X, c.Z)) > 0.35f ||
+                    MathF.Abs(EvaluateBrushHeight(in candidate, c.X - hx, c.Z - hz)) > 0.35f ||
+                    MathF.Abs(EvaluateBrushHeight(in candidate, c.X + hx, c.Z - hz)) > 0.35f ||
+                    MathF.Abs(EvaluateBrushHeight(in candidate, c.X - hx, c.Z + hz)) > 0.35f ||
+                    MathF.Abs(EvaluateBrushHeight(in candidate, c.X + hx, c.Z + hz)) > 0.35f)
                 {
                     return false;
                 }

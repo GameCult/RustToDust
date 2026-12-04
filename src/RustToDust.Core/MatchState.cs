@@ -372,8 +372,12 @@ namespace RustToDust.Core
             for (int i = 0; i < raw.Count; i++)
             {
                 var b = raw[i];
-                float groundY = terrain.SampleHeight(b.X, b.Z);
-                seated[i] = b with { Y = groundY + b.HalfY };
+                float minY = terrain.SampleHeight(b.X, b.Z);
+                minY = MathF.Min(minY, terrain.SampleHeight(b.X - b.HalfX, b.Z - b.HalfZ));
+                minY = MathF.Min(minY, terrain.SampleHeight(b.X + b.HalfX, b.Z - b.HalfZ));
+                minY = MathF.Min(minY, terrain.SampleHeight(b.X - b.HalfX, b.Z + b.HalfZ));
+                minY = MathF.Min(minY, terrain.SampleHeight(b.X + b.HalfX, b.Z + b.HalfZ));
+                seated[i] = b with { Y = minY + b.HalfY };
             }
             return seated;
         }
