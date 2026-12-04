@@ -1,0 +1,36 @@
+{
+  "name": "Sion, Valais, Switzerland",
+  "attribution": "Federal Office of Topography swisstopo",
+  "sources": [
+    "ch.swisstopo.swissalti3d (2m DTM, Open Government Data)",
+    "ch.swisstopo.swissbuildings3d_3_0 (LOD2 3D Buildings, Open Government Data)"
+  ],
+  "stacItems": [
+    "swissalti3d_2024_2593-1119",
+    "swissalti3d_2024_2593-1120",
+    "swissalti3d_2024_2594-1119",
+    "swissalti3d_2024_2594-1120",
+    "swissbuildings3d_3_0_2020_1306-12",
+    "swissbuildings3d_3_0_2020_1306-21"
+  ],
+  "crs": "EPSG:2056",
+  "originE": 2593432.0,
+  "originN": 1119412.0,
+  "centerE": 2594200.0,
+  "centerN": 1120180.0,
+  "baseElevationM": 486.51,
+  "minY": -4.206,
+  "maxY": 171.843,
+  "reliefM": 176.05,
+  "sizeMeters": 1536.0,
+  "gridRes": 513,
+  "cellSizeMeters": 3.0,
+  "heightmapFormat": "float32_le_row_major",
+  "rowOrder": "north_to_south_z_neg_to_pos",
+  "colOrder": "west_to_east_x_neg_to_pos",
+  "coordinateTransform": {
+    "X": "E - centerE (East = +X)",
+    "Y": "Z_asl - baseElevationM (Up = +Y)",
+    "Z": "-(N - centerN) (North = -Z)"
+  }
+}
