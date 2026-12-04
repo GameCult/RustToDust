@@ -19,8 +19,8 @@ royale, aliens, language design). This repo holds no lore.
   - Shrinking `SpectatorRing` perimeter (`Tourist`, `Patron`, and `Exemplar`
     tiers with `Neutral` / `Cleared` / `Provoked` stances and Weksa-voiced
     `BroadcastFeed` commentary).
-  - `TerrainField`: deterministic `384m x 384m` desert terrain divided into a
-    `4x4` (`96m x 96m`) tile grid with procedural dunes, mesas, salvage pads,
+  - `TerrainField`: deterministic `1536m x 1536m` desert terrain divided into an
+    `8x8` (`192m x 192m`) tile grid with procedural dunes, mesas, salvage pads,
     dirt roads, and runtime crater / tire-track / thermal-scorch stamping.
 - **`RustToDust.Ymir`**:
   - `ArenaSession` bridging `MatchState` onto Ymir's `Box3DSoaWorld` with
