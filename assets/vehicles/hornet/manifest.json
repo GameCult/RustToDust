@@ -1,0 +1,143 @@
+{
+  "schema": "rtd.vehicle.manifest.v1",
+  "id": "hornet",
+  "name": "Hornet",
+  "class": "Light Ducted-Fan VTOL Gunship",
+  "plane": "Dorsal",
+  "gridWidth": 4,
+  "gridHeight": 4,
+  "mask": [
+    false,
+    true,
+    true,
+    false,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    false,
+    true,
+    true,
+    false
+  ],
+  "hardpoints": [
+    {
+      "id": "hp.weapon.chin",
+      "kind": "weapon",
+      "x": 1,
+      "y": 0,
+      "w": 1,
+      "h": 2,
+      "modelNodeId": "hp.weapon.chin"
+    },
+    {
+      "id": "hp.radiator.nacelle_l",
+      "kind": "radiator",
+      "x": 0,
+      "y": 1,
+      "w": 1,
+      "h": 1,
+      "modelNodeId": "hp.radiator.nacelle_l"
+    },
+    {
+      "id": "hp.radiator.nacelle_r",
+      "kind": "radiator",
+      "x": 3,
+      "y": 1,
+      "w": 1,
+      "h": 1,
+      "modelNodeId": "hp.radiator.nacelle_r"
+    },
+    {
+      "id": "hp.weapon.wing_l",
+      "kind": "weapon",
+      "x": 0,
+      "y": 2,
+      "w": 1,
+      "h": 1,
+      "modelNodeId": "hp.weapon.wing_l"
+    },
+    {
+      "id": "hp.engine.core",
+      "kind": "engine",
+      "x": 1,
+      "y": 2,
+      "w": 2,
+      "h": 2,
+      "modelNodeId": "hp.engine.core"
+    },
+    {
+      "id": "hp.weapon.wing_r",
+      "kind": "weapon",
+      "x": 3,
+      "y": 2,
+      "w": 1,
+      "h": 1,
+      "modelNodeId": "hp.weapon.wing_r"
+    }
+  ],
+  "joints": [
+    {
+      "id": "joint.nacelle_l",
+      "axis": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "min": -45.0,
+      "max": 75.0
+    },
+    {
+      "id": "joint.rotor_l",
+      "axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "min": -360.0,
+      "max": 360.0
+    },
+    {
+      "id": "joint.nacelle_r",
+      "axis": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "min": -45.0,
+      "max": 75.0
+    },
+    {
+      "id": "joint.rotor_r",
+      "axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "min": -360.0,
+      "max": 360.0
+    }
+  ],
+  "bounds": {
+    "min": [
+      -1.65,
+      -0.0,
+      -2.6715
+    ],
+    "max": [
+      1.65,
+      1.8235,
+      2.0
+    ],
+    "size": [
+      3.3,
+      1.8235,
+      4.6715
+    ]
+  },
+  "triCount": 7184
+}
