@@ -9,6 +9,14 @@ namespace RustToDust.Core
         Coronal
     }
 
+    public enum MobilityKind
+    {
+        Wheeled,
+        Tracked,
+        Vtol,
+        Walker
+    }
+
     public enum HardpointKind
     {
         Weapon,
@@ -25,7 +33,10 @@ namespace RustToDust.Core
         int Y,
         int Width,
         int Height,
-        float ArmorBonus);
+        float ArmorBonus,
+        float MinPitchDeg = -15f,
+        float MaxPitchDeg = 45f,
+        bool IsWideArc = false);
 
     public sealed record ModuleSpec(
         string Id,
@@ -50,7 +61,10 @@ namespace RustToDust.Core
         float FireCooldown,
         float ProjectileSpeed,
         float SpreadRad,
-        int BurstCount)
+        int BurstCount,
+        bool IsWideArc = false,
+        float MinPitchDeg = -15f,
+        float MaxPitchDeg = 45f)
     {
         /// <summary>
         /// Exact Aetheria trapezoidal plateau curve:
@@ -102,11 +116,18 @@ namespace RustToDust.Core
         float HalfWidth,
         float HalfHeight,
         float HalfLength,
-        int CargoCapacity)
+        int CargoCapacity,
+        MobilityKind Mobility = MobilityKind.Wheeled,
+        float HoverMaxAltitudeM = 0f,
+        string VehicleClass = "")
     {
         public bool IsWalker =>
+            Mobility == MobilityKind.Walker ||
             Plane == GridPlane.Coronal ||
-            string.Equals(Id, "manticore", StringComparison.OrdinalIgnoreCase);
+            string.Equals(Id, "manticore", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(Id, "bastion", StringComparison.OrdinalIgnoreCase);
+
+        public bool IsVtol => Mobility == MobilityKind.Vtol;
 
         public bool IsActive(int x, int y) =>
             x >= 0 && x < Width && y >= 0 && y < Height && Mask[y * Width + x];
@@ -265,6 +286,32 @@ namespace RustToDust.Core
             }
             Cargo.Add(mod);
             return true;
+        }
+
+        public HardpointSpec? FindFirstEmptyCompatibleHardpoint(ModuleSpec mod)
+        {
+            for (int i = 0; i < Spec.Hardpoints.Length; i++)
+            {
+                var hp = Spec.Hardpoints[i];
+                if (GetMountedOn(hp.Id) is null && CanFit(hp, mod))
+                {
+                    return hp;
+                }
+            }
+            return null;
+        }
+
+        public bool TryQuickBoltOrCargo(ModuleSpec mod, out string? boltedHardpointId)
+        {
+            var freeHp = FindFirstEmptyCompatibleHardpoint(mod);
+            if (freeHp is not null && TryMount(mod, freeHp.Id))
+            {
+                boltedHardpointId = freeHp.Id;
+                return true;
+            }
+
+            boltedHardpointId = null;
+            return TryAddCargo(mod);
         }
 
         public void InjectHeat(int x, int y, float heat)

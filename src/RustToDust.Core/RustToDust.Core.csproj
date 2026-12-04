@@ -6,4 +6,9 @@
     <ImplicitUsings>disable</ImplicitUsings>
   </PropertyGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="$(CultLibRoot)/src/GameCult.Caching/GameCult.Caching.csproj" />
+    <ProjectReference Include="$(CultLibRoot)/src/GameCult.Caching.MessagePack/GameCult.Caching.MessagePack.csproj" />
+  </ItemGroup>
+
 </Project>
