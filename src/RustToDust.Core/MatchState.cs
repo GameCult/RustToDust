@@ -21,6 +21,22 @@ namespace RustToDust.Core
         float AimWorldY = float.NaN,
         float VerticalThrottle = 0f);
 
+    public enum WeaponVisualClass
+    {
+        KineticLight,
+        Autocannon,
+        Explosive,
+        ThermalBeam
+    }
+
+    public enum HitTargetKind
+    {
+        Terrain,
+        StaticCover,
+        Contender,
+        Spectator
+    }
+
     public readonly record struct TracerEvent(
         float StartX,
         float StartY,
@@ -29,6 +45,28 @@ namespace RustToDust.Core
         float EndY,
         float EndZ,
         uint ColorRgba,
+        float Ttl,
+        WeaponVisualClass WeaponClass = WeaponVisualClass.KineticLight,
+        string WeaponId = "");
+
+    public readonly record struct HitFeedbackEvent(
+        long EventId,
+        float HitX,
+        float HitY,
+        float HitZ,
+        float NormalX,
+        float NormalY,
+        float NormalZ,
+        float SourceX,
+        float SourceY,
+        float SourceZ,
+        HitTargetKind TargetKind,
+        int TargetId,
+        int CellX,
+        int CellY,
+        WeaponVisualClass WeaponClass,
+        string WeaponId,
+        bool IsAirburst,
         float Ttl);
 
     public readonly record struct ArenaBoxSpec(
@@ -126,6 +164,7 @@ namespace RustToDust.Core
         public const float TouristHorizonMaxRange = 420f;
 
         private int _nextDropId = 1;
+        private long _nextHitEventId = 1;
 
         public MatchState(int seed = 42)
         {
@@ -153,6 +192,7 @@ namespace RustToDust.Core
         public SpectatorRing Spectators { get; }
         public List<GroundDrop> GroundDrops { get; } = new();
         public List<TracerEvent> Tracers { get; } = new();
+        public List<HitFeedbackEvent> HitEvents { get; } = new();
         public BroadcastFeed Broadcast { get; }
         public IReadOnlyList<ArenaBoxSpec> ArenaCoverBoxes { get; }
         public IReadOnlyList<ArenaBoxSpec> ArenaBoundaryBoxes { get; }
@@ -168,6 +208,16 @@ namespace RustToDust.Core
         public ContenderState Player => Contenders[0];
 
         public event Action<ContenderState>? ChassisSwapped;
+
+        public long AllocateHitEventId() => _nextHitEventId++;
+
+        public static WeaponVisualClass ClassifyWeaponVisual(string weaponId) => weaponId switch
+        {
+            "autocannon" => WeaponVisualClass.Autocannon,
+            "flak" or "recoilless" => WeaponVisualClass.Explosive,
+            "gilded_lance" or "touring_plasma" or "aegis_pd" => WeaponVisualClass.ThermalBeam,
+            _ => WeaponVisualClass.KineticLight
+        };
 
         public static bool IsContactOnRadar(PlayerContactMemory? mem)
         {

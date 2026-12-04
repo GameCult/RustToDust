@@ -427,6 +427,23 @@ namespace RustToDust.Core
             }
         }
 
+        public static void AdvanceHitEvents(MatchState state, float dt)
+        {
+            for (int i = state.HitEvents.Count - 1; i >= 0; i--)
+            {
+                var h = state.HitEvents[i];
+                float nextTtl = h.Ttl - dt;
+                if (nextTtl <= 0f)
+                {
+                    state.HitEvents.RemoveAt(i);
+                }
+                else
+                {
+                    state.HitEvents[i] = h with { Ttl = nextTtl };
+                }
+            }
+        }
+
         public static void UpdateMatchOutcome(MatchState state)
         {
             if (state.Phase != MatchPhase.Active)
