@@ -42,7 +42,7 @@ namespace RustToDust.Tests
             Assert.True(displacement > 10f, $"Expected >10m displacement, got {displacement:F2}m");
             Assert.True(yawDelta > 0.2f, $"Expected yaw change >0.2 rad, got {yawDelta:F2} rad");
 
-            var weapon = player.Grid.GetMountedOn("wpn_roof");
+            var weapon = player.Grid.GetMountedOn("hp.weapon.roof");
             Assert.NotNull(weapon);
             Assert.True(weapon!.CurrentTemp > ChassisGrid.AmbientTemp + 5f);
             Assert.True(tracerTicks > 0);
@@ -103,10 +103,10 @@ namespace RustToDust.Tests
             using var session = new ArenaSession(seed: 19);
             var player = session.State.Player;
 
-            // Swap to Tank (HalfWidth = 1.65m, HalfLength = 2.65m) where broadside vs forward differs by 1.0m.
+            // Swap to Tank / Anvil (HalfWidth = 1.93m, HalfLength = 2.83m) where broadside vs forward differs by ~0.9m.
             session.State.SpawnChassisDrop(player.X + 0.5f, player.Z + 0.5f, Catalog.Tank);
             Assert.True(session.TrySwapNearbyChassis());
-            Assert.Equal("tank", player.Grid.Spec.Id);
+            Assert.Equal(Catalog.Tank.Id, player.Grid.Spec.Id);
 
             // Step once to settle body, then aim strictly perpendicular (broadside) to player's Yaw.
             session.Step(new PlayerInput(0f, 0f, player.X, player.Z, false, false, false));
