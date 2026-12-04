@@ -75,6 +75,8 @@ public partial class Hud : CanvasLayer
     public bool GarageExpanded => _garageExpanded;
     public bool ThermalMode => _schematic.ThermalEnabled;
     public InventoryGridControl Schematic => _schematic;
+    internal Rect2 BottomLeftPanelRect => _bottomLeftPanel.GetGlobalRect();
+    internal Rect2 ChyronPanelRect => _chyronPanel.GetGlobalRect();
 
     public IEnumerable<ShaderMaterial> GetChromeMaterials()
     {
@@ -89,7 +91,7 @@ public partial class Hud : CanvasLayer
     {
         _garageExpanded = !_garageExpanded;
         _garageDetails.Visible = _garageExpanded;
-        _schematic.CustomMinimumSize = _garageExpanded ? new Vector2(228f, 232f) : new Vector2(180f, 188f);
+        _schematic.CustomMinimumSize = _garageExpanded ? new Vector2(198f, 208f) : new Vector2(180f, 188f);
         _schematic.QueueRedraw();
     }
 
@@ -370,7 +372,7 @@ public partial class Hud : CanvasLayer
         AddChild(_bottomLeftPanel);
 
         var hbox = new HBoxContainer();
-        hbox.AddThemeConstantOverride("separation", 10);
+        hbox.AddThemeConstantOverride("separation", 8);
         _bottomLeftPanel.AddChild(hbox);
 
         var leftCol = new VBoxContainer();
@@ -419,23 +421,23 @@ public partial class Hud : CanvasLayer
         _hoverLabel.AddThemeFontSizeOverride("font_size", 10);
         leftCol.AddChild(_hoverLabel);
 
-        var rightCol = new VBoxContainer { CustomMinimumSize = new Vector2(176f, 0f) };
-        rightCol.AddThemeConstantOverride("separation", 4);
+        var rightCol = new VBoxContainer { CustomMinimumSize = new Vector2(156f, 0f) };
+        rightCol.AddThemeConstantOverride("separation", 3);
         hbox.AddChild(rightCol);
 
         _cargoHeader = new Label { Text = "SALVAGE CARGO (0/4)" };
         _cargoHeader.AddThemeColorOverride("font_color", OliveCol);
-        _cargoHeader.AddThemeFontSizeOverride("font_size", 12);
+        _cargoHeader.AddThemeFontSizeOverride("font_size", 11);
         rightCol.AddChild(_cargoHeader);
 
         _cargoList = new VBoxContainer();
-        _cargoList.AddThemeConstantOverride("separation", 3);
+        _cargoList.AddThemeConstantOverride("separation", 2);
         rightCol.AddChild(_cargoList);
 
         _garageDetails = new Label { Visible = false, AutowrapMode = TextServer.AutowrapMode.Word };
         _garageDetails.AddThemeColorOverride("font_color", TextMuted);
-        _garageDetails.AddThemeFontSizeOverride("font_size", 11);
-        _garageDetails.CustomMinimumSize = new Vector2(204f, 0f);
+        _garageDetails.AddThemeFontSizeOverride("font_size", 10);
+        _garageDetails.CustomMinimumSize = new Vector2(178f, 0f);
         hbox.AddChild(_garageDetails);
     }
 
@@ -588,9 +590,11 @@ public partial class Hud : CanvasLayer
                 Text = $"{(mod.IsImperial ? "★ " : "")}{mod.Name}",
                 SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
                 Alignment = HorizontalAlignment.Left,
-                FocusMode = Control.FocusModeEnum.None
+                FocusMode = Control.FocusModeEnum.None,
+                ClipText = true,
+                CustomMinimumSize = new Vector2(114f, 0f)
             };
-            selectBtn.AddThemeFontSizeOverride("font_size", 11);
+            selectBtn.AddThemeFontSizeOverride("font_size", 10);
             if (_selectedCargoIndex == idx)
             {
                 selectBtn.Modulate = OrangeCol;
@@ -607,7 +611,7 @@ public partial class Hud : CanvasLayer
             row.AddChild(selectBtn);
 
             var fitBtn = new Button { Text = "FIT", FocusMode = Control.FocusModeEnum.None };
-            fitBtn.AddThemeFontSizeOverride("font_size", 11);
+            fitBtn.AddThemeFontSizeOverride("font_size", 10);
             fitBtn.Pressed += () => AutoFitCargo(grid, idx);
             row.AddChild(fitBtn);
 
@@ -700,13 +704,13 @@ public partial class Hud : CanvasLayer
     {
         var lines = new List<string>
         {
-            $"CONDUCTIVITY {grid.Spec.HullConductivity:F1}  |  THRUST {grid.ComputeDriveThrust():F0} N",
+            $"COND {grid.Spec.HullConductivity:F1} | THRUST {grid.ComputeDriveThrust():F0} N",
             "MOUNTED:"
         };
         for (int i = 0; i < grid.Mounted.Count; i++)
         {
             var m = grid.Mounted[i];
-            lines.Add($"• {m.HardpointId}: {m.Spec.Name} ({m.CurrentTemp:F0}°C, {(m.CurrentPerformance * 100f):F0}%)");
+            lines.Add($"• {m.HardpointId}: {m.Spec.Name} {m.CurrentTemp:F0}°C ({(m.CurrentPerformance * 100f):F0}%)");
         }
         return string.Join("\n", lines);
     }

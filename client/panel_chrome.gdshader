@@ -32,7 +32,7 @@ float box_profile(float x, float lo, float hi, float soft) {
 void fragment() {
 	vec2 size = max(rect_size, vec2(4.0));
 	vec2 p = UV * size;
-	float aa = clamp(fwidth(UV.x) * size.x, 0.2, 2.0);
+	float aa = clamp(max(fwidth(UV.x) * size.x, fwidth(UV.y) * size.y), 0.2, 2.0);
 
 	// Fold into nearest corner quadrant (1x1 cell, all 4 cardinal edges active)
 	bool left = p.x < size.x * 0.5;
@@ -45,11 +45,11 @@ void fragment() {
 	float fy = box_profile(y, fill_inset, FAR, aa);
 	float fill_mask = fx * fy;
 
-	// Hairline border and corner L-brackets
+	// Hairline border and corner L-brackets (logical thickness stays fixed in rect_size units)
 	float ri = rule_inset;
 	float half_w = max(border_px - 1.0, 0.0) * 0.5;
-	float rlo = ri - half_w * aa;
-	float rhi = ri + half_w * aa;
+	float rlo = ri - half_w;
+	float rhi = ri + half_w;
 	float rx = box_profile(x, rlo, rhi, aa);
 	float ry = box_profile(y, rlo, rhi, aa);
 

@@ -161,6 +161,10 @@ void fragment() {
 	vec2 origin = (rect_size - grid_px) * 0.5;
 	vec2 local_px = UV * rect_size - origin;
 
+	// Hoist derivatives and implicit-LOD texture lookup above non-uniform branches (GLSL 330 helper quads)
+	float aa_px = clamp(max(fwidth(UV.x) * rect_size.x, fwidth(UV.y) * rect_size.y), 0.2, 2.0);
+	vec4 temp_sample = texture(temp_tex, clamp(local_px / max(grid_px, vec2(1.0)), vec2(0.0), vec2(1.0)));
+
 	vec2 cellf = floor(local_px / S);
 	if (cellf.x < 0.0 || cellf.y < 0.0 || cellf.x >= safe_grid.x || cellf.y >= safe_grid.y) {
 		COLOR = vec4(0.0);
@@ -188,9 +192,6 @@ void fragment() {
 			bool is_damaged = (flags & 8u) != 0u;
 			bool is_compatible = (flags & 16u) != 0u;
 
-			float aa_px = clamp(fwidth(UV.x) * rect_size.x, 0.2, 2.0);
-
-			vec4 temp_sample = texture(temp_tex, local_px / grid_px);
 			float norm_temp = temp_sample.r;
 			float plateau_stress = temp_sample.g;
 			vec3 heat_col = thermal_ramp(norm_temp);
@@ -212,6 +213,7 @@ void fragment() {
 			// Thermal plateau glow over hot cells
 			float overheat_glow = max(plateau_stress - 0.5, 0.0) * 2.0;
 			base_rgb += heat_col * (0.12 * norm_temp + 0.22 * overheat_glow);
+			base_rgb = clamp(base_rgb, vec3(0.0), vec3(1.0));
 
 			if (is_hover) {
 				base_rgb = mix(base_rgb, vec3(0.95, 0.94, 0.88), 0.16);
@@ -219,7 +221,7 @@ void fragment() {
 
 			// Active hit-pulse impact flash
 			vec3 flash_col = vec3(1.0, 0.76, 0.38);
-			base_rgb = mix(base_rgb, flash_col, hit_pulse * 0.85);
+			base_rgb = clamp(mix(base_rgb, flash_col, hit_pulse * 0.85), vec3(0.0), vec3(1.0));
 
 			vec3 accent_rgb = border_accent.rgb;
 			if (is_damaged) {
@@ -234,14 +236,15 @@ void fragment() {
 				accent_rgb = mix(accent_rgb, vec3(1.0), 0.35);
 				a_rules = clamp(a_rules * 1.25, 0.0, 1.0);
 			}
-			accent_rgb = mix(accent_rgb, flash_col, hit_pulse * 0.90);
+			accent_rgb = clamp(mix(accent_rgb, flash_col, hit_pulse * 0.90), vec3(0.0), vec3(1.0));
 
-			float icon_alpha = mix(a_rules * border_accent.a, max(a_rules * 0.26, a_pipes), thermal_mode);
-			vec3 pipe_rgb = mix(accent_rgb, heat_col * 1.2 + vec3(0.14), 0.72);
-			vec3 icon_rgb = mix(accent_rgb, pipe_rgb, thermal_mode * clamp(a_pipes * 1.2, 0.0, 1.0));
+			float icon_alpha = clamp(mix(a_rules * border_accent.a, max(a_rules * 0.26, a_pipes), thermal_mode), 0.0, 1.0);
+			vec3 pipe_rgb = clamp(mix(accent_rgb, heat_col * 1.2 + vec3(0.14), 0.72), vec3(0.0), vec3(1.0));
+			vec3 icon_rgb = clamp(mix(accent_rgb, pipe_rgb, thermal_mode * clamp(a_pipes * 1.2, 0.0, 1.0)), vec3(0.0), vec3(1.0));
 
-			vec3 out_rgb = icon_rgb * icon_alpha + base_rgb * a_bg * (1.0 - icon_alpha);
 			float out_a = clamp(icon_alpha + a_bg * (1.0 - icon_alpha), 0.0, 1.0);
+			vec3 out_rgb = min(icon_rgb * icon_alpha + base_rgb * a_bg * (1.0 - icon_alpha), vec3(out_a));
+			out_rgb = max(out_rgb, vec3(0.0));
 			COLOR = vec4(out_rgb, out_a);
 		}
 	}
