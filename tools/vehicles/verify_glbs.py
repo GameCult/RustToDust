@@ -16,9 +16,9 @@ GEAR_DIR = REPO_ROOT / "assets" / "gear"
 
 EXPECTED_VEHICLES = (
     "jackal", "mule", "ferret", "hornet", "mammoth", "ironclad", "anvil", "condor",
-    "breaker", "paladin", "raptor", "manticore",
+    "breaker", "paladin", "raptor", "manticore", "bastion", "spectre", "kestrel",
 )
-RETROFIT_MECHS = frozenset({"breaker", "paladin", "raptor", "manticore"})
+RETROFIT_MECHS = frozenset({"breaker", "paladin", "raptor", "manticore", "bastion", "spectre", "kestrel"})
 EXPECTED_GEAR = ("mg_762", "autocannon", "recoilless", "copper_rad", "gilded_lance", "gold_radiator")
 
 
@@ -395,7 +395,7 @@ def validate_vehicle(vid: str) -> dict[str, Any]:
         raise AssertionError(f"{vid}: GLB not grounded at minY=0 (got minY={g_min[1]:.4f})")
     size = g_max - g_min
     if vid in RETROFIT_MECHS:
-        if not (2.5 <= size[0] <= 10.0 and 5.0 <= size[1] <= 12.5 and 2.5 <= size[2] <= 10.0):
+        if not (2.5 <= size[0] <= 14.0 and 5.0 <= size[1] <= 12.5 and 2.5 <= size[2] <= 16.0):
             raise AssertionError(f"{vid}: implausible mech bounds size {size.tolist()}")
     elif not (1.2 <= size[0] <= 5.0 and 1.0 <= size[1] <= 3.5 and 2.5 <= size[2] <= 6.5):
         raise AssertionError(f"{vid}: implausible bounds size {size.tolist()}")

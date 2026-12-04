@@ -1,0 +1,156 @@
+{
+  "schema": "rtd.vehicle.manifest.v1",
+  "id": "spectre",
+  "name": "Spectre",
+  "class": "Medium Recon/Skirmisher Biped",
+  "plane": "Coronal",
+  "gridWidth": 5,
+  "gridHeight": 6,
+  "mask": [
+    false,
+    true,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    true,
+    false,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    false,
+    true,
+    false,
+    true,
+    false,
+    false,
+    true,
+    false,
+    true,
+    false
+  ],
+  "hardpoints": [
+    {
+      "id": "hp.weapon.shoulder_l",
+      "kind": "weapon",
+      "x": 1,
+      "y": 0,
+      "w": 1,
+      "h": 1,
+      "modelNodeId": "hp.weapon.shoulder_l"
+    },
+    {
+      "id": "hp.armor.torso",
+      "kind": "armor",
+      "x": 2,
+      "y": 1,
+      "w": 1,
+      "h": 1,
+      "modelNodeId": "hp.armor.torso"
+    },
+    {
+      "id": "hp.weapon.arm_l",
+      "kind": "weapon",
+      "x": 0,
+      "y": 2,
+      "w": 1,
+      "h": 2,
+      "modelNodeId": "hp.weapon.arm_l"
+    },
+    {
+      "id": "hp.radiator.back_l",
+      "kind": "radiator",
+      "x": 1,
+      "y": 2,
+      "w": 1,
+      "h": 1,
+      "modelNodeId": "hp.radiator.back_l"
+    },
+    {
+      "id": "hp.engine.core",
+      "kind": "engine",
+      "x": 2,
+      "y": 2,
+      "w": 1,
+      "h": 2,
+      "modelNodeId": "hp.engine.core"
+    },
+    {
+      "id": "hp.radiator.back_r",
+      "kind": "radiator",
+      "x": 3,
+      "y": 2,
+      "w": 1,
+      "h": 1,
+      "modelNodeId": "hp.radiator.back_r"
+    },
+    {
+      "id": "hp.weapon.arm_r",
+      "kind": "weapon",
+      "x": 4,
+      "y": 2,
+      "w": 1,
+      "h": 2,
+      "modelNodeId": "hp.weapon.arm_r"
+    }
+  ],
+  "joints": [
+    {
+      "id": "joint.torso_yaw",
+      "axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "min": -90.0,
+      "max": 90.0
+    },
+    {
+      "id": "joint.arm_l_pitch",
+      "axis": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "min": -45.0,
+      "max": 60.0
+    },
+    {
+      "id": "joint.arm_r_pitch",
+      "axis": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "min": -45.0,
+      "max": 60.0
+    }
+  ],
+  "bounds": {
+    "min": [
+      -3.4467,
+      -0.0,
+      -2.442
+    ],
+    "max": [
+      3.8332,
+      8.9891,
+      3.6426
+    ],
+    "size": [
+      7.2799,
+      8.9891,
+      6.0846
+    ]
+  },
+  "triCount": 39288
+}
