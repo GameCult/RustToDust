@@ -452,7 +452,7 @@ public partial class ArenaRenderer : Node3D
 
     private ActorVisual CreateSpectatorVisualWrapper(VehicleVisualInstance instance)
     {
-        float haloY = MathF.Max(2.2f, instance.ComputeMountedMaxY() + 0.85f);
+        float haloY = MathF.Max(2.4f, instance.ComputeMountedMaxY() + 1.15f);
         var haloMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,

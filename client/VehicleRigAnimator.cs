@@ -522,7 +522,7 @@ public static class VehicleRigAnimator
         if (isFront)
         {
             thAng = -MathF.Sin(phase) * 0.16f * amp;
-            shAng = -SwingLift(phase) * 0.14f * amp;
+            shAng = SwingLift(phase) * 0.14f * amp;
         }
         else
         {
