@@ -1,0 +1,13 @@
+<Project Sdk="Godot.NET.Sdk/4.7.2">
+  <!-- The Godot client: presentation and input over ArenaSession. Building it builds Ymir (cmake and a C compiler) and RustToDust into .godot/mono/temp/bin/Debug. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <Nullable>enable</Nullable>
+    <AssemblyName>RustToDust.Client</AssemblyName>
+    <RootNamespace>RustToDust.Client</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\src\RustToDust.Ymir\RustToDust.Ymir.csproj" />
+  </ItemGroup>
+</Project>

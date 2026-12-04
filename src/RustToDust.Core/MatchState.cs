@@ -110,7 +110,9 @@ namespace RustToDust.Core
             Rng = new Random(seed);
             Spectators = new SpectatorRing(seed + 101);
             Broadcast = new BroadcastFeed();
-            ArenaCoverBoxes = BuildCoverBoxes();
+            var rawCover = BuildCoverBoxes();
+            Terrain = TerrainField.Generate((ulong)seed, rawCover);
+            ArenaCoverBoxes = SeatBoxesOnTerrain(rawCover, Terrain);
             ArenaBoundaryBoxes = BuildBoundaryBoxes();
 
             SpawnContenders();
@@ -123,6 +125,7 @@ namespace RustToDust.Core
         public float Time { get; set; }
         public MatchPhase Phase { get; set; } = MatchPhase.Active;
 
+        public TerrainField Terrain { get; }
         public List<ContenderState> Contenders { get; } = new();
         public SpectatorRing Spectators { get; }
         public List<GroundDrop> GroundDrops { get; } = new();
@@ -281,7 +284,7 @@ namespace RustToDust.Core
                 SpawnModuleDrop(contender.X + 1.5f + i * 0.7f, contender.Z - 1.5f, overflow[i]);
             }
 
-            contender.Y = contender.Grid.Spec.HalfHeight + 0.1f;
+            contender.Y = Terrain.SampleHeight(contender.X, contender.Z) + contender.Grid.Spec.HalfHeight + 0.15f;
             Broadcast.EmitChassisSwap(Time, contender.Id, contender.Grid.Spec.Name);
             ChassisSwapped?.Invoke(contender);
             return true;
@@ -298,7 +301,9 @@ namespace RustToDust.Core
                 float z = MathF.Sin(angle) * spawnRadius;
                 float yaw = MathF.Atan2(-x, -z);
                 string name = i == 0 ? "Contender 01 (You)" : $"Contender {i + 1:00}";
-                Contenders.Add(new ContenderState(i, name, i == 0, Catalog.CreateStarterBuggy(), x, z, yaw));
+                var contender = new ContenderState(i, name, i == 0, Catalog.CreateStarterBuggy(), x, z, yaw);
+                contender.Y = Terrain.SampleHeight(x, z) + contender.Grid.Spec.HalfHeight + 0.15f;
+                Contenders.Add(contender);
             }
         }
 
@@ -361,10 +366,22 @@ namespace RustToDust.Core
             };
         }
 
+        private static IReadOnlyList<ArenaBoxSpec> SeatBoxesOnTerrain(IReadOnlyList<ArenaBoxSpec> raw, TerrainField terrain)
+        {
+            var seated = new ArenaBoxSpec[raw.Count];
+            for (int i = 0; i < raw.Count; i++)
+            {
+                var b = raw[i];
+                float groundY = terrain.SampleHeight(b.X, b.Z);
+                seated[i] = b with { Y = groundY + b.HalfY };
+            }
+            return seated;
+        }
+
         private static IReadOnlyList<ArenaBoxSpec> BuildBoundaryBoxes()
         {
-            const float wallY = 4f;
-            const float wallHalfH = 4f;
+            const float wallY = 2f;
+            const float wallHalfH = 10f;
             const float wallHalfThick = 2f;
             const float span = ArenaHalfExtent + wallHalfThick;
             return new ArenaBoxSpec[]

@@ -2,3 +2,7 @@
 __pycache__/
 /out/
 /scratch/
+bin/
+obj/
+.godot/
+.vs/

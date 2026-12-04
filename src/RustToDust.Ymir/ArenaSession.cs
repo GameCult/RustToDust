@@ -21,6 +21,7 @@ namespace RustToDust.Ymir
         private readonly Dictionary<int, Box3DSoaBodyHandle> _contenderBodies = new();
         private readonly Dictionary<int, Box3DSoaBodyHandle> _spectatorBodies = new();
         private readonly Dictionary<ulong, (bool IsContender, int Index)> _entityByStableId = new();
+        private readonly float[] _trackDistAccum = new float[MatchState.ContenderCount];
         private bool _disposed;
 
         public ArenaSession(int seed = 42)
@@ -78,10 +79,11 @@ namespace RustToDust.Ymir
 
         private void BuildStaticArena()
         {
-            // Large 420m x 420m ground slab with top surface at y = 0
+            // Safety floor slab at y = -12m below the lowest possible terrain valley;
+            // primary terrain support comes from 4-corner spring-damper sampling of State.Terrain.
             _world.AddStaticBox(
                 GroundStableId,
-                (0f, -1f, 0f),
+                (0f, -13f, 0f),
                 (210f, 1f, 210f),
                 friction: 0.25f,
                 restitution: 0.05f);
@@ -126,10 +128,12 @@ namespace RustToDust.Ymir
             float density = spec.MassKg / MathF.Max(0.1f, volume);
             var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, c.Yaw);
             ulong stableId = ContenderStableIdBase + (ulong)c.Id;
+            float spawnY = State.Terrain.SampleHeight(c.X, c.Z) + spec.HalfHeight + 0.15f;
+            c.Y = spawnY;
 
             var handle = _world.AddBox(
                 stableId,
-                (c.X, spec.HalfHeight + 0.1f, c.Z),
+                (c.X, spawnY, c.Z),
                 (spec.HalfWidth, spec.HalfHeight, spec.HalfLength),
                 density,
                 (q.X, q.Y, q.Z, q.W),
@@ -163,10 +167,12 @@ namespace RustToDust.Ymir
                 float density = spec.MassKg / MathF.Max(0.1f, volume);
                 var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, s.Yaw);
                 ulong stableId = SpectatorStableIdBase + (ulong)s.Id;
+                float spawnY = State.Terrain.SampleHeight(s.X, s.Z) + spec.HalfHeight + 0.15f;
+                s.Y = spawnY;
 
                 var handle = _world.AddBox(
                     stableId,
-                    (s.X, spec.HalfHeight + 0.1f, s.Z),
+                    (s.X, spawnY, s.Z),
                     (spec.HalfWidth, spec.HalfHeight, spec.HalfLength),
                     density,
                     (q.X, q.Y, q.Z, q.W),
@@ -237,9 +243,17 @@ namespace RustToDust.Ymir
                     continue;
                 }
 
+                var pos = new Vector3(view.PositionX[lane], view.PositionY[lane], view.PositionZ[lane]);
                 var q = new Quaternion(view.RotationX[lane], view.RotationY[lane], view.RotationZ[lane], view.RotationW[lane]);
                 var vel = new Vector3(view.VelocityX[lane], view.VelocityY[lane], view.VelocityZ[lane]);
                 var angVel = new Vector3(view.AngularVelocityX[lane], view.AngularVelocityY[lane], view.AngularVelocityZ[lane]);
+
+                ComputeTerrainSupport(
+                    pos, q, vel, angVel, mass, c.Grid.Spec,
+                    out Vector3 supportForce,
+                    out Vector3 supportTorque,
+                    out Vector3 terrainNormal,
+                    out int groundedCorners);
 
                 var forward = Vector3.Transform(Vector3.UnitZ, q);
                 forward.Y = 0f;
@@ -249,18 +263,29 @@ namespace RustToDust.Ymir
                 var right = Vector3.Cross(forward, Vector3.UnitY);
                 var up = Vector3.Transform(Vector3.UnitY, q);
 
+                Vector3 driveForward = forward;
+                Vector3 driveRight = right;
+                if (groundedCorners > 0)
+                {
+                    Vector3 fSlope = forward - terrainNormal * Vector3.Dot(forward, terrainNormal);
+                    if (fSlope.LengthSquared() > 1e-4f) driveForward = Vector3.Normalize(fSlope);
+                    Vector3 rSlope = right - terrainNormal * Vector3.Dot(right, terrainNormal);
+                    if (rSlope.LengthSquared() > 1e-4f) driveRight = Vector3.Normalize(rSlope);
+                }
+
                 float thrust = c.Grid.ComputeDriveThrust();
                 float maxSpeed = MathF.Max(4f, c.Grid.Spec.MaxSpeed);
-                float forwardSpeed = Vector3.Dot(vel, forward);
-                float lateralSpeed = Vector3.Dot(vel, right);
+                float forwardSpeed = Vector3.Dot(vel, driveForward);
+                float lateralSpeed = Vector3.Dot(vel, driveRight);
+                float gripScale = groundedCorners > 0 ? (0.4f + 0.6f * (groundedCorners / 4f)) : 0.12f;
 
-                Vector3 force = Vector3.Zero;
-                // Drive thrust with smooth terminal velocity drag at MaxSpeed
-                force += forward * (c.ThrottleCmd * thrust - (thrust / maxSpeed) * forwardSpeed);
+                Vector3 force = supportForce;
+                // Drive thrust along slope-aligned forward with smooth terminal velocity drag at MaxSpeed
+                force += driveForward * (c.ThrottleCmd * thrust - (thrust / maxSpeed) * forwardSpeed) * gripScale;
                 // Lateral tire / stride grip
-                force -= right * (lateralSpeed * mass * 8.5f);
+                force -= driveRight * (lateralSpeed * mass * 8.5f * gripScale);
 
-                if (c.BrakeCmd)
+                if (c.BrakeCmd && groundedCorners > 0)
                 {
                     var horizVel = new Vector3(vel.X, 0f, vel.Z);
                     force -= horizVel * (mass * 7f);
@@ -286,8 +311,9 @@ namespace RustToDust.Ymir
                 float hz = view.Size2[lane];
                 float iy = mass * (hx * hx + hz * hz) / 3f;
 
-                Vector3 tiltAxis = Vector3.Cross(up, Vector3.UnitY);
-                Vector3 torque = tiltAxis * (mass * 28f) - new Vector3(angVel.X, 0f, angVel.Z) * (mass * 6f);
+                Vector3 targetUp = Vector3.Normalize(Vector3.Lerp(Vector3.UnitY, terrainNormal, 0.85f));
+                Vector3 tiltAxis = Vector3.Cross(up, targetUp);
+                Vector3 torque = supportTorque + tiltAxis * (mass * 16f) - new Vector3(angVel.X, 0f, angVel.Z) * (mass * 6f);
                 torque.Y = iy * (targetYawVel - angVel.Y) * 8f;
 
                 view.ForceX[lane] = force.X;
@@ -322,11 +348,18 @@ namespace RustToDust.Ymir
                 var angVel = new Vector3(view.AngularVelocityX[lane], view.AngularVelocityY[lane], view.AngularVelocityZ[lane]);
                 var up = Vector3.Transform(Vector3.UnitY, q);
 
+                ComputeTerrainSupport(
+                    pos, q, vel, angVel, mass, s.Grid.Spec,
+                    out Vector3 supportForce,
+                    out Vector3 supportTorque,
+                    out Vector3 terrainNormal,
+                    out _);
+
                 Vector3 toGoal = new Vector3(goalX - pos.X, 0f, goalZ - pos.Z);
                 float dist = toGoal.Length();
                 Vector3 desiredVel = dist > 0.5f ? Vector3.Normalize(toGoal) * MathF.Min(s.MaxSpeed, dist * 1.5f) : Vector3.Zero;
                 Vector3 horizVel = new Vector3(vel.X, 0f, vel.Z);
-                Vector3 force = (desiredVel - horizVel) * (mass * 4.5f);
+                Vector3 force = supportForce + (desiredVel - horizVel) * (mass * 4.5f);
 
                 float desiredYaw = s.Stance == SpectatorStance.Neutral
                     ? MathF.Atan2(-pos.X, -pos.Z)
@@ -339,8 +372,9 @@ namespace RustToDust.Ymir
                 float hz = view.Size2[lane];
                 float iy = mass * (hx * hx + hz * hz) / 3f;
 
-                Vector3 tiltAxis = Vector3.Cross(up, Vector3.UnitY);
-                Vector3 torque = tiltAxis * (mass * 26f) - new Vector3(angVel.X, 0f, angVel.Z) * (mass * 6f);
+                Vector3 targetUp = Vector3.Normalize(Vector3.Lerp(Vector3.UnitY, terrainNormal, 0.7f));
+                Vector3 tiltAxis = Vector3.Cross(up, targetUp);
+                Vector3 torque = supportTorque + tiltAxis * (mass * 16f) - new Vector3(angVel.X, 0f, angVel.Z) * (mass * 6f);
                 torque.Y = iy * (Math.Clamp(yawErr * 3f, -5f, 5f) - angVel.Y) * 8f;
 
                 view.ForceX[lane] = force.X;
@@ -350,6 +384,57 @@ namespace RustToDust.Ymir
                 view.TorqueY[lane] = torque.Y;
                 view.TorqueZ[lane] = torque.Z;
             }
+        }
+
+        private void ComputeTerrainSupport(
+            Vector3 pos,
+            Quaternion q,
+            Vector3 vel,
+            Vector3 angVel,
+            float mass,
+            ChassisSpec spec,
+            out Vector3 supportForce,
+            out Vector3 supportTorque,
+            out Vector3 terrainNormal,
+            out int groundedCorners)
+        {
+            supportForce = Vector3.Zero;
+            supportTorque = Vector3.Zero;
+            groundedCorners = 0;
+
+            float hx = spec.HalfWidth * 0.9f;
+            float hz = spec.HalfLength * 0.9f;
+            float bottomY = -spec.HalfHeight;
+            const float restTravel = 0.12f;
+            float kSpring = mass * 50f;
+            float cDamp = mass * 7.0f;
+
+            Span<Vector3> corners = stackalloc Vector3[4]
+            {
+                new Vector3(-hx, bottomY, -hz),
+                new Vector3( hx, bottomY, -hz),
+                new Vector3(-hx, bottomY,  hz),
+                new Vector3( hx, bottomY,  hz)
+            };
+
+            for (int k = 0; k < 4; k++)
+            {
+                Vector3 r = Vector3.Transform(corners[k], q);
+                Vector3 wp = pos + r;
+                float gh = State.Terrain.SampleHeight(wp.X, wp.Z);
+                float pen = (gh + restTravel) - wp.Y;
+                if (pen > 0f)
+                {
+                    groundedCorners++;
+                    float vCornerY = vel.Y + Vector3.Cross(angVel, r).Y;
+                    float fY = Math.Clamp(kSpring * pen - cDamp * vCornerY, 0f, mass * 120f);
+                    supportForce.Y += fY;
+                    supportTorque += Vector3.Cross(r, new Vector3(0f, fY, 0f));
+                }
+            }
+
+            var (nx, ny, nz) = State.Terrain.SampleNormal(pos.X, pos.Z);
+            terrainNormal = new Vector3(nx, ny, nz);
         }
 
         private void SyncBodiesFromWorld()
@@ -365,6 +450,8 @@ namespace RustToDust.Ymir
                 }
 
                 int lane = handle.Lane;
+                float prevX = c.X;
+                float prevZ = c.Z;
                 c.X = view.PositionX[lane];
                 c.Y = view.PositionY[lane];
                 c.Z = view.PositionZ[lane];
@@ -374,6 +461,18 @@ namespace RustToDust.Ymir
                 float vx = view.VelocityX[lane];
                 float vz = view.VelocityZ[lane];
                 c.Speed = MathF.Sqrt(vx * vx + vz * vz);
+
+                float stepDist = MathF.Sqrt((c.X - prevX) * (c.X - prevX) + (c.Z - prevZ) * (c.Z - prevZ));
+                float groundY = State.Terrain.SampleHeight(c.X, c.Z);
+                if (c.Speed > 2.0f && c.Y - c.Grid.Spec.HalfHeight <= groundY + 0.65f)
+                {
+                    _trackDistAccum[i] += stepDist;
+                    if (_trackDistAccum[i] >= 2.2f)
+                    {
+                        _trackDistAccum[i] = 0f;
+                        State.Terrain.StampTrack(c.X, c.Z, c.Yaw, c.Grid.Spec.HalfWidth * 1.4f, 2.5f);
+                    }
+                }
             }
 
             for (int i = 0; i < State.Spectators.Spectators.Count; i++)
@@ -567,28 +666,47 @@ namespace RustToDust.Ymir
                         (muzzle.X, muzzle.Y, muzzle.Z),
                         (dir.X * range, dir.Y * range, dir.Z * range));
 
-                    Vector3 endPt = hit.Hit
-                        ? new Vector3(hit.Point.X, hit.Point.Y, hit.Point.Z)
-                        : muzzle + dir * range;
+                    float boxDist = hit.Hit
+                        ? Vector3.Distance(muzzle, new Vector3(hit.Point.X, hit.Point.Y, hit.Point.Z))
+                        : range;
+
+                    bool hitTerrain = State.Terrain.Raycast(
+                        muzzle.X, muzzle.Y, muzzle.Z,
+                        dir.X, dir.Y, dir.Z,
+                        boxDist,
+                        out float tx, out float ty, out float tz, out float terrainDist);
+
+                    Vector3 endPt;
+                    if (hitTerrain && terrainDist < boxDist)
+                    {
+                        endPt = new Vector3(tx, ty, tz);
+                        StampTerrainWeaponImpact(mod.Spec.Id, tx, tz, burstIndex: b);
+                    }
+                    else
+                    {
+                        endPt = hit.Hit
+                            ? new Vector3(hit.Point.X, hit.Point.Y, hit.Point.Z)
+                            : muzzle + dir * range;
+
+                        if (hit.Hit && hit.StableId != shooterStableId && _entityByStableId.TryGetValue(hit.StableId, out var targetRef))
+                        {
+                            ApplyHitToTarget(
+                                targetRef,
+                                hit.Point,
+                                mod.Spec.WeaponDamage * mod.CurrentPerformance,
+                                mod.Spec.HeatOutput * 0.25f,
+                                shooterContender,
+                                shooterLabel,
+                                isSpectatorShooter,
+                                view);
+                        }
+                    }
 
                     State.Tracers.Add(new TracerEvent(
                         muzzle.X, muzzle.Y, muzzle.Z,
                         endPt.X, endPt.Y, endPt.Z,
                         tracerColor,
                         0.09f));
-
-                    if (hit.Hit && hit.StableId != shooterStableId && _entityByStableId.TryGetValue(hit.StableId, out var targetRef))
-                    {
-                        ApplyHitToTarget(
-                            targetRef,
-                            hit.Point,
-                            mod.Spec.WeaponDamage * mod.CurrentPerformance,
-                            mod.Spec.HeatOutput * 0.25f,
-                            shooterContender,
-                            shooterLabel,
-                            isSpectatorShooter,
-                            view);
-                    }
                 }
 
                 shooterGrid.InjectHardpointHeat(mod.HardpointId, mod.Spec.HeatOutput);
@@ -685,6 +803,8 @@ namespace RustToDust.Ymir
                 State.SpawnModuleDrop(victim.X + (i - 1) * 0.9f, victim.Z + 1.2f, victim.Grid.Mounted[i].Spec);
             }
 
+            State.Terrain.StampCrater(victim.X, victim.Z, radius: 5.2f, depth: 1.3f);
+            State.Terrain.StampScorch(victim.X, victim.Z, radius: 6.2f);
             State.Broadcast.EmitElimination(State.Time, shooterLabel, victim.Name, isSpectatorShooter);
         }
 
@@ -707,7 +827,33 @@ namespace RustToDust.Ymir
                 State.SpawnModuleDrop(spec.X + (i - 0.5f) * 1.1f, spec.Z, drops[i]);
             }
 
+            State.Terrain.StampCrater(spec.X, spec.Z, radius: 4.5f, depth: 1.1f);
+            State.Terrain.StampScorch(spec.X, spec.Z, radius: 5.4f);
             State.Broadcast.EmitElimination(State.Time, shooterLabel, $"{spec.Tier} Spectator", false);
+        }
+
+        private void StampTerrainWeaponImpact(string weaponId, float x, float z, int burstIndex)
+        {
+            switch (weaponId)
+            {
+                case "recoilless":
+                    State.Terrain.StampCrater(x, z, radius: 4.2f, depth: 1.05f);
+                    State.Terrain.StampScorch(x, z, radius: 4.5f);
+                    break;
+                case "gilded_lance":
+                    State.Terrain.StampCrater(x, z, radius: 3.0f, depth: 0.70f);
+                    State.Terrain.StampScorch(x, z, radius: 3.6f);
+                    break;
+                case "flak":
+                    if (burstIndex == 0)
+                    {
+                        State.Terrain.StampCrater(x, z, radius: 2.0f, depth: 0.35f);
+                    }
+                    break;
+                case "touring_plasma":
+                    State.Terrain.StampScorch(x, z, radius: 1.3f);
+                    break;
+            }
         }
 
         private static (float LocalRight, float LocalForward, float LocalHeightNorm) ComputeLocalHitCoords(
@@ -729,7 +875,7 @@ namespace RustToDust.Ymir
         private float ResolveAimTargetY(float aimX, float aimZ, ulong shooterStableId)
         {
             float bestDistSq = 9f * 9f;
-            float bestY = 0.9f;
+            float bestY = State.Terrain.SampleHeight(aimX, aimZ) + 0.9f;
 
             for (int i = 0; i < State.Contenders.Count; i++)
             {

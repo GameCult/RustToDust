@@ -1,0 +1,286 @@
+using System;
+using System.Collections.Generic;
+using Godot;
+using RustToDust.Core;
+
+namespace RustToDust.Client;
+
+/// <summary>
+/// Top-down orthographic SubViewport brush-to-tile PBR + displacement terrain baker.
+/// Maintains a 4x4 grid of 96m x 96m terrain tiles covering [-192, +192] in X and Z.
+/// Only tiles whose <see cref="TerrainField.TileVersions"/> changed are re-baked.
+/// </summary>
+public partial class TerrainRenderer : Node3D
+{
+    private const int ViewportSize = 256;
+    private const float PixelsPerMeter = ViewportSize / TerrainField.TileSize;
+    private const float HeightSpan = TerrainField.MaxWorldHeight - TerrainField.MinWorldHeight;
+    private const float BaseHeightNorm = (0f - TerrainField.MinWorldHeight) / HeightSpan;
+
+    private static readonly Color HeightClearColor = new(BaseHeightNorm, 0.88f, 0.02f, 0.0f);
+    private static readonly Color AlbedoClearColor = new(0.69f, 0.50f, 0.31f, 1.0f);
+
+    private sealed class TileNode
+    {
+        public SubViewport HeightViewport = null!;
+        public Node2D HeightCanvas = null!;
+        public SubViewport AlbedoViewport = null!;
+        public Node2D AlbedoCanvas = null!;
+        public MeshInstance3D SurfaceMesh = null!;
+        public int BakedVersion = -1;
+    }
+
+    private readonly TileNode[,] _tiles = new TileNode[TerrainField.TileGridCount, TerrainField.TileGridCount];
+    private Shader _brushAddShader = null!;
+    private Shader _brushSubShader = null!;
+    private Shader _brushAlbedoShader = null!;
+    private Shader _surfaceShader = null!;
+    private TerrainField? _lastTerrain;
+
+    public int BakedTileCount { get; private set; }
+    public int DirtyRebakes { get; private set; }
+
+    public override void _Ready()
+    {
+        _brushAddShader = GD.Load<Shader>("res://terrain_brush.gdshader");
+        _brushSubShader = GD.Load<Shader>("res://terrain_brush_sub.gdshader");
+        _brushAlbedoShader = GD.Load<Shader>("res://terrain_brush_albedo.gdshader");
+        _surfaceShader = GD.Load<Shader>("res://terrain_surface.gdshader");
+
+        BuildTileGrid();
+    }
+
+    public void InvalidateAll()
+    {
+        for (int tz = 0; tz < TerrainField.TileGridCount; tz++)
+        {
+            for (int tx = 0; tx < TerrainField.TileGridCount; tx++)
+            {
+                _tiles[tx, tz].BakedVersion = -1;
+            }
+        }
+        BakedTileCount = 0;
+        DirtyRebakes = 0;
+        _lastTerrain = null;
+    }
+
+    public void Sync(TerrainField terrain)
+    {
+        if (!ReferenceEquals(_lastTerrain, terrain))
+        {
+            InvalidateAll();
+            _lastTerrain = terrain;
+        }
+
+        for (int tz = 0; tz < TerrainField.TileGridCount; tz++)
+        {
+            for (int tx = 0; tx < TerrainField.TileGridCount; tx++)
+            {
+                var tile = _tiles[tx, tz];
+                int version = terrain.TileVersions[tx, tz];
+                if (tile.BakedVersion != version)
+                {
+                    BakeTile(tx, tz, tile, terrain);
+                    if (tile.BakedVersion < 0)
+                    {
+                        BakedTileCount++;
+                    }
+                    else
+                    {
+                        DirtyRebakes++;
+                    }
+                    tile.BakedVersion = version;
+                }
+            }
+        }
+        terrain.ClearDirtyMask();
+    }
+
+    private void BuildTileGrid()
+    {
+        for (int tz = 0; tz < TerrainField.TileGridCount; tz++)
+        {
+            for (int tx = 0; tx < TerrainField.TileGridCount; tx++)
+            {
+                var tile = new TileNode();
+
+                tile.HeightViewport = CreateOrthoViewport($"Tile_{tx}_{tz}_Height", useHdr: true, out var heightCanvas);
+                tile.HeightCanvas = heightCanvas;
+                AddChild(tile.HeightViewport);
+
+                tile.AlbedoViewport = CreateOrthoViewport($"Tile_{tx}_{tz}_Albedo", useHdr: false, out var albedoCanvas);
+                tile.AlbedoCanvas = albedoCanvas;
+                AddChild(tile.AlbedoViewport);
+
+                var plane = new PlaneMesh
+                {
+                    Size = new Vector2(TerrainField.TileSize, TerrainField.TileSize),
+                    SubdivideWidth = 48,
+                    SubdivideDepth = 48
+                };
+
+                var mat = new ShaderMaterial { Shader = _surfaceShader };
+                mat.SetShaderParameter("height_tex", tile.HeightViewport.GetTexture());
+                mat.SetShaderParameter("albedo_tex", tile.AlbedoViewport.GetTexture());
+                mat.SetShaderParameter("height_min", TerrainField.MinWorldHeight);
+                mat.SetShaderParameter("height_max", TerrainField.MaxWorldHeight);
+                mat.SetShaderParameter("tile_size", TerrainField.TileSize);
+
+                float centerX = -TerrainField.HalfExtent + (tx + 0.5f) * TerrainField.TileSize;
+                float centerZ = -TerrainField.HalfExtent + (tz + 0.5f) * TerrainField.TileSize;
+
+                tile.SurfaceMesh = new MeshInstance3D
+                {
+                    Name = $"Tile_{tx}_{tz}_Mesh",
+                    Mesh = plane,
+                    MaterialOverride = mat,
+                    Position = new Vector3(centerX, 0f, centerZ),
+                    CustomAabb = new Aabb(
+                        new Vector3(-TerrainField.TileSize * 0.5f, TerrainField.MinWorldHeight - 2f, -TerrainField.TileSize * 0.5f),
+                        new Vector3(TerrainField.TileSize, HeightSpan + 4f, TerrainField.TileSize))
+                };
+                AddChild(tile.SurfaceMesh);
+
+                _tiles[tx, tz] = tile;
+            }
+        }
+    }
+
+    private static SubViewport CreateOrthoViewport(string name, bool useHdr, out Node2D canvas)
+    {
+        var vp = new SubViewport
+        {
+            Name = name,
+            Size = new Vector2I(ViewportSize, ViewportSize),
+            Disable3D = true,
+            UseHdr2D = useHdr,
+            TransparentBg = false,
+            RenderTargetClearMode = SubViewport.ClearMode.Always,
+            RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled
+        };
+
+        var cam = new Camera2D
+        {
+            AnchorMode = Camera2D.AnchorModeEnum.FixedTopLeft,
+            Position = Vector2.Zero,
+            Enabled = true
+        };
+        vp.AddChild(cam);
+
+        canvas = new Node2D { Name = "Canvas" };
+        vp.AddChild(canvas);
+        return vp;
+    }
+
+    private void BakeTile(int tx, int tz, TileNode tile, TerrainField terrain)
+    {
+        ClearCanvasChildren(tile.HeightCanvas);
+        ClearCanvasChildren(tile.AlbedoCanvas);
+
+        // Full-tile base clear quads
+        tile.HeightCanvas.AddChild(new ColorRect
+        {
+            Position = Vector2.Zero,
+            Size = new Vector2(ViewportSize, ViewportSize),
+            Color = HeightClearColor
+        });
+        tile.AlbedoCanvas.AddChild(new ColorRect
+        {
+            Position = Vector2.Zero,
+            Size = new Vector2(ViewportSize, ViewportSize),
+            Color = AlbedoClearColor
+        });
+
+        float tileMinX = -TerrainField.HalfExtent + tx * TerrainField.TileSize;
+        float tileMinZ = -TerrainField.HalfExtent + tz * TerrainField.TileSize;
+        IReadOnlyList<int> indices = terrain.GetTileBrushIndices(tx, tz);
+        var brushes = terrain.Brushes;
+
+        for (int i = 0; i < indices.Count; i++)
+        {
+            var b = brushes[indices[i]];
+            if (b.RadiusX <= 0.05f || b.RadiusZ <= 0.05f)
+            {
+                continue;
+            }
+
+            float px = (b.X - tileMinX) * PixelsPerMeter;
+            float py = (b.Z - tileMinZ) * PixelsPerMeter;
+            float rxPx = b.RadiusX * PixelsPerMeter;
+            float rzPx = b.RadiusZ * PixelsPerMeter;
+            int kindInt = (int)b.Kind;
+
+            // 1. Height+Material brush pass(es)
+            if (b.Kind == TerrainBrushKind.Crater)
+            {
+                // Crater uses subtractive pit + additive ejecta rim/scorch
+                tile.HeightCanvas.AddChild(CreateBrushQuad(px, py, rxPx, rzPx, b.RotationRad, _brushSubShader, kindInt, b.HeightDelta));
+                tile.HeightCanvas.AddChild(CreateBrushQuad(px, py, rxPx, rzPx, b.RotationRad, _brushAddShader, kindInt, b.HeightDelta));
+            }
+            else if (b.Kind == TerrainBrushKind.Track)
+            {
+                tile.HeightCanvas.AddChild(CreateBrushQuad(px, py, rxPx, rzPx, b.RotationRad, _brushSubShader, kindInt, b.HeightDelta));
+                tile.HeightCanvas.AddChild(CreateBrushQuad(px, py, rxPx, rzPx, b.RotationRad, _brushAddShader, kindInt, b.HeightDelta));
+            }
+            else if (b.Kind == TerrainBrushKind.Road || b.HeightDelta < 0f)
+            {
+                tile.HeightCanvas.AddChild(CreateBrushQuad(px, py, rxPx, rzPx, b.RotationRad, _brushSubShader, kindInt, b.HeightDelta));
+            }
+            else
+            {
+                tile.HeightCanvas.AddChild(CreateBrushQuad(px, py, rxPx, rzPx, b.RotationRad, _brushAddShader, kindInt, b.HeightDelta));
+            }
+
+            // 2. Albedo brush pass
+            var albedoQuad = new ColorRect
+            {
+                Position = new Vector2(px - rxPx, py - rzPx),
+                Size = new Vector2(rxPx * 2f, rzPx * 2f),
+                PivotOffset = new Vector2(rxPx, rzPx),
+                Rotation = b.RotationRad
+            };
+            var albedoMat = new ShaderMaterial { Shader = _brushAlbedoShader };
+            albedoMat.SetShaderParameter("brush_kind", kindInt);
+            albedoMat.SetShaderParameter("brush_albedo", new Vector3(b.AlbedoR, b.AlbedoG, b.AlbedoB));
+            albedoMat.SetShaderParameter("height_delta", b.HeightDelta);
+            albedoQuad.Material = albedoMat;
+            tile.AlbedoCanvas.AddChild(albedoQuad);
+        }
+
+        tile.HeightViewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
+        tile.AlbedoViewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
+    }
+
+    private static ColorRect CreateBrushQuad(
+        float px, float py,
+        float rxPx, float rzPx,
+        float rotationRad,
+        Shader shader,
+        int kindInt,
+        float heightDelta)
+    {
+        var quad = new ColorRect
+        {
+            Position = new Vector2(px - rxPx, py - rzPx),
+            Size = new Vector2(rxPx * 2f, rzPx * 2f),
+            PivotOffset = new Vector2(rxPx, rzPx),
+            Rotation = rotationRad
+        };
+        var mat = new ShaderMaterial { Shader = shader };
+        mat.SetShaderParameter("brush_kind", kindInt);
+        mat.SetShaderParameter("height_delta", heightDelta);
+        mat.SetShaderParameter("height_span", HeightSpan);
+        quad.Material = mat;
+        return quad;
+    }
+
+    private static void ClearCanvasChildren(Node2D canvas)
+    {
+        for (int i = canvas.GetChildCount() - 1; i >= 0; i--)
+        {
+            var child = canvas.GetChild(i);
+            canvas.RemoveChild(child);
+            child.QueueFree();
+        }
+    }
+}
