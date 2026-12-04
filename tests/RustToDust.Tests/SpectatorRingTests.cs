@@ -129,5 +129,21 @@ namespace RustToDust.Tests
             Assert.Equal(SpectatorStance.Provoked, clearedSpec.Stance);
             Assert.Equal(1, ring.CountProvokedFor(0));
         }
+
+        [Fact]
+        public void BroadcastFeed_VersionAdvancesPastRingBufferCap()
+        {
+            var feed = new BroadcastFeed();
+            for (int i = 0; i < 40; i++)
+            {
+                long prev = feed.Version;
+                feed.Emit(i, BroadcastKind.TouristPull, $"line-{i}");
+                Assert.Equal(prev + 1, feed.Version);
+            }
+
+            Assert.Equal(32, feed.Lines.Count);
+            Assert.Equal(40, feed.Version);
+            Assert.Equal("line-39", feed.Latest?.Text);
+        }
     }
 }

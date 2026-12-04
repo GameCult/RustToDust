@@ -23,6 +23,7 @@ namespace RustToDust.Core
 
         public IReadOnlyList<BroadcastLine> Lines => _lines;
         public BroadcastLine? Latest => _lines.Count > 0 ? _lines[_lines.Count - 1] : null;
+        public long Version { get; private set; }
 
         public void Emit(float timestamp, BroadcastKind kind, string text)
         {
@@ -31,6 +32,7 @@ namespace RustToDust.Core
                 _lines.RemoveAt(0);
             }
             _lines.Add(new BroadcastLine(timestamp, kind, text));
+            Version++;
         }
 
         public void EmitMatchStart(float timestamp) =>

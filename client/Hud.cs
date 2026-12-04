@@ -48,7 +48,7 @@ public partial class Hud : CanvasLayer
     private VBoxContainer _chyronBox = null!;
     private readonly Label[] _chyronLabels = new Label[3];
     private BroadcastFeed? _lastBroadcastFeed;
-    private int _lastChyronCount = -1;
+    private long _lastChyronVersion = -1;
     private PanelContainer _outcomeBanner = null!;
     private Label _outcomeLabel = null!;
 
@@ -472,13 +472,13 @@ public partial class Hud : CanvasLayer
     private void SyncBroadcastChyron(BroadcastFeed broadcast)
     {
         var lines = broadcast.Lines;
-        if (ReferenceEquals(_lastBroadcastFeed, broadcast) && lines.Count == _lastChyronCount)
+        if (ReferenceEquals(_lastBroadcastFeed, broadcast) && broadcast.Version == _lastChyronVersion)
         {
             return;
         }
 
         _lastBroadcastFeed = broadcast;
-        _lastChyronCount = lines.Count;
+        _lastChyronVersion = broadcast.Version;
 
         int start = Math.Max(0, lines.Count - _chyronLabels.Length);
         int visibleCount = lines.Count - start;
