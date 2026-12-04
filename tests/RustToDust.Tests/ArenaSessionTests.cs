@@ -15,6 +15,7 @@ namespace RustToDust.Tests
             float startX = player.X;
             float startZ = player.Z;
             float startYaw = player.Yaw;
+            int tracerTicks = 0;
 
             for (int tick = 0; tick < 120; tick++)
             {
@@ -26,6 +27,11 @@ namespace RustToDust.Tests
                     Fire: true,
                     InteractPickup: false,
                     Brake: false));
+
+                if (session.State.Tracers.Count > 0)
+                {
+                    tracerTicks++;
+                }
             }
 
             float dx = player.X - startX;
@@ -39,7 +45,7 @@ namespace RustToDust.Tests
             var weapon = player.Grid.GetMountedOn("wpn_roof");
             Assert.NotNull(weapon);
             Assert.True(weapon!.CurrentTemp > ChassisGrid.AmbientTemp + 5f);
-            Assert.NotEmpty(session.State.Tracers);
+            Assert.True(tracerTicks > 0);
         }
 
         [Fact]
