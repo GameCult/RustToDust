@@ -1,0 +1,128 @@
+{
+  "schema": "rtd.vehicle.manifest.v1",
+  "id": "raptor",
+  "name": "Raptor",
+  "class": "Medium Theropod Biped",
+  "plane": "Coronal",
+  "gridWidth": 5,
+  "gridHeight": 6,
+  "mask": [
+    false,
+    false,
+    true,
+    false,
+    false,
+    false,
+    true,
+    true,
+    true,
+    false,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    false,
+    true,
+    false,
+    true,
+    false,
+    true,
+    false,
+    true,
+    false,
+    false,
+    true,
+    false,
+    true,
+    false
+  ],
+  "hardpoints": [
+    {
+      "id": "hp.radiator.sh_l",
+      "kind": "radiator",
+      "x": 1,
+      "y": 1,
+      "w": 1,
+      "h": 1,
+      "modelNodeId": "hp.radiator.sh_l"
+    },
+    {
+      "id": "hp.radiator.sh_r",
+      "kind": "radiator",
+      "x": 3,
+      "y": 1,
+      "w": 1,
+      "h": 1,
+      "modelNodeId": "hp.radiator.sh_r"
+    },
+    {
+      "id": "hp.weapon.arm_l",
+      "kind": "weapon",
+      "x": 0,
+      "y": 2,
+      "w": 1,
+      "h": 2,
+      "modelNodeId": "hp.weapon.arm_l"
+    },
+    {
+      "id": "hp.engine.chest",
+      "kind": "engine",
+      "x": 2,
+      "y": 2,
+      "w": 1,
+      "h": 2,
+      "modelNodeId": "hp.engine.chest"
+    },
+    {
+      "id": "hp.weapon.arm_r",
+      "kind": "weapon",
+      "x": 4,
+      "y": 2,
+      "w": 1,
+      "h": 2,
+      "modelNodeId": "hp.weapon.arm_r"
+    }
+  ],
+  "joints": [
+    {
+      "id": "joint.arm_l_pitch",
+      "axis": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "min": -45.0,
+      "max": 45.0
+    },
+    {
+      "id": "joint.arm_r_pitch",
+      "axis": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "min": -45.0,
+      "max": 45.0
+    }
+  ],
+  "bounds": {
+    "min": [
+      -2.3822,
+      0.0,
+      -4.4307
+    ],
+    "max": [
+      2.3822,
+      6.9383,
+      4.5553
+    ],
+    "size": [
+      4.7644,
+      6.9383,
+      8.986
+    ]
+  },
+  "triCount": 35698
+}

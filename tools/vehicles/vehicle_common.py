@@ -956,6 +956,7 @@ def write_manifest(
     bounds: dict[str, list[float]],
     tri_count: int,
     plane: str = "Dorsal",
+    mechanisms: dict[str, Any] | None = None,
 ) -> None:
     if len(mask) == grid_height and isinstance(mask[0], str):
         mask_bools = [ch == "#" for row in mask for ch in row]
@@ -975,6 +976,8 @@ def write_manifest(
         "bounds": bounds,
         "triCount": int(tri_count),
     }
+    if mechanisms is not None:
+        doc["mechanisms"] = mechanisms
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
 

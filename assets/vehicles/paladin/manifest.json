@@ -1,0 +1,186 @@
+{
+  "schema": "rtd.vehicle.manifest.v1",
+  "id": "paladin",
+  "name": "Paladin",
+  "class": "Heavy Assault Biped",
+  "plane": "Coronal",
+  "gridWidth": 6,
+  "gridHeight": 7,
+  "mask": [
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    true,
+    true,
+    true,
+    true,
+    false,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    false,
+    true,
+    true,
+    true,
+    true,
+    false,
+    false,
+    true,
+    false,
+    false,
+    true,
+    false,
+    false,
+    true,
+    false,
+    false,
+    true,
+    false
+  ],
+  "hardpoints": [
+    {
+      "id": "hp.weapon.sh_l",
+      "kind": "weapon",
+      "x": 1,
+      "y": 1,
+      "w": 1,
+      "h": 1,
+      "modelNodeId": "hp.weapon.sh_l"
+    },
+    {
+      "id": "hp.armor.torso",
+      "kind": "armor",
+      "x": 2,
+      "y": 1,
+      "w": 2,
+      "h": 1,
+      "modelNodeId": "hp.armor.torso"
+    },
+    {
+      "id": "hp.weapon.sh_r",
+      "kind": "weapon",
+      "x": 4,
+      "y": 1,
+      "w": 1,
+      "h": 1,
+      "modelNodeId": "hp.weapon.sh_r"
+    },
+    {
+      "id": "hp.weapon.arm_l",
+      "kind": "weapon",
+      "x": 0,
+      "y": 2,
+      "w": 1,
+      "h": 2,
+      "modelNodeId": "hp.weapon.arm_l"
+    },
+    {
+      "id": "hp.engine.chest",
+      "kind": "engine",
+      "x": 2,
+      "y": 2,
+      "w": 2,
+      "h": 2,
+      "modelNodeId": "hp.engine.chest"
+    },
+    {
+      "id": "hp.weapon.arm_r",
+      "kind": "weapon",
+      "x": 5,
+      "y": 2,
+      "w": 1,
+      "h": 2,
+      "modelNodeId": "hp.weapon.arm_r"
+    },
+    {
+      "id": "hp.radiator.back_l",
+      "kind": "radiator",
+      "x": 1,
+      "y": 4,
+      "w": 1,
+      "h": 1,
+      "modelNodeId": "hp.radiator.back_l"
+    },
+    {
+      "id": "hp.armor.legs",
+      "kind": "armor",
+      "x": 2,
+      "y": 4,
+      "w": 2,
+      "h": 1,
+      "modelNodeId": "hp.armor.legs"
+    },
+    {
+      "id": "hp.radiator.back_r",
+      "kind": "radiator",
+      "x": 4,
+      "y": 4,
+      "w": 1,
+      "h": 1,
+      "modelNodeId": "hp.radiator.back_r"
+    }
+  ],
+  "joints": [
+    {
+      "id": "joint.torso_yaw",
+      "axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "min": -90.0,
+      "max": 90.0
+    },
+    {
+      "id": "joint.arm_l_pitch",
+      "axis": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "min": -40.0,
+      "max": 70.0
+    },
+    {
+      "id": "joint.arm_r_pitch",
+      "axis": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "min": -40.0,
+      "max": 70.0
+    }
+  ],
+  "bounds": {
+    "min": [
+      -4.4388,
+      -0.0,
+      -1.5938
+    ],
+    "max": [
+      4.4387,
+      11.3161,
+      2.365
+    ],
+    "size": [
+      8.8775,
+      11.3161,
+      3.9588
+    ]
+  },
+  "triCount": 38556
+}

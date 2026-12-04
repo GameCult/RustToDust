@@ -14,11 +14,15 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 VEHICLES_DIR = REPO_ROOT / "assets" / "vehicles"
 GEAR_DIR = REPO_ROOT / "assets" / "gear"
 
-EXPECTED_VEHICLES = ("jackal", "mule", "ferret", "hornet", "mammoth", "ironclad", "anvil", "condor")
+EXPECTED_VEHICLES = (
+    "jackal", "mule", "ferret", "hornet", "mammoth", "ironclad", "anvil", "condor",
+    "breaker", "paladin", "raptor", "manticore",
+)
+RETROFIT_MECHS = frozenset({"breaker", "paladin", "raptor", "manticore"})
 EXPECTED_GEAR = ("mg_762", "autocannon", "recoilless", "copper_rad", "gilded_lance", "gold_radiator")
 
 
-def parse_glb_json(glb_path: Path) -> dict[str, Any]:
+def parse_glb(glb_path: Path) -> tuple[dict[str, Any], bytes]:
     data = glb_path.read_bytes()
     if len(data) < 20:
         raise AssertionError(f"{glb_path}: file too small ({len(data)} bytes)")
@@ -30,7 +34,18 @@ def parse_glb_json(glb_path: Path) -> dict[str, Any]:
     chunk_len, chunk_type = struct.unpack_from("<II", data, 12)
     if chunk_type != 0x4E4F534A:
         raise AssertionError(f"{glb_path}: first chunk is not JSON ({hex(chunk_type)})")
-    return json.loads(data[20 : 20 + chunk_len].decode("utf-8"))
+    gltf = json.loads(data[20 : 20 + chunk_len].decode("utf-8"))
+    bin_off = 20 + chunk_len
+    bin_blob = b""
+    if bin_off + 8 <= len(data):
+        b_len, b_type = struct.unpack_from("<II", data, bin_off)
+        if b_type == 0x004E4942:
+            bin_blob = data[bin_off + 8 : bin_off + 8 + b_len]
+    return gltf, bin_blob
+
+
+def parse_glb_json(glb_path: Path) -> dict[str, Any]:
+    return parse_glb(glb_path)[0]
 
 
 def _node_local_matrix(node: dict[str, Any]) -> np.ndarray:
@@ -58,10 +73,11 @@ def _node_local_matrix(node: dict[str, Any]) -> np.ndarray:
     return m
 
 
-def compute_glb_stats(gltf: dict[str, Any]) -> tuple[int, np.ndarray, np.ndarray]:
+def compute_glb_stats(gltf: dict[str, Any], bin_blob: bytes = b"") -> tuple[int, np.ndarray, np.ndarray]:
     nodes = gltf.get("nodes", [])
     meshes = gltf.get("meshes", [])
     accessors = gltf.get("accessors", [])
+    buffer_views = gltf.get("bufferViews", [])
     scenes = gltf.get("scenes", [])
     root_indices = scenes[gltf.get("scene", 0)]["nodes"] if scenes else list(range(len(nodes)))
 
@@ -85,15 +101,27 @@ def compute_glb_stats(gltf: dict[str, Any]) -> tuple[int, np.ndarray, np.ndarray
                 pos_acc_idx = prim.get("attributes", {}).get("POSITION")
                 if pos_acc_idx is not None:
                     acc = accessors[pos_acc_idx]
-                    pmin = np.array(acc["min"], dtype=np.float64)
-                    pmax = np.array(acc["max"], dtype=np.float64)
-                    corners = np.array([
-                        [x, y, z, 1.0]
-                        for x in (pmin[0], pmax[0])
-                        for y in (pmin[1], pmax[1])
-                        for z in (pmin[2], pmax[2])
-                    ], dtype=np.float64)
-                    wc = (world @ corners.T).T[:, :3]
+                    if bin_blob and "bufferView" in acc and acc.get("componentType") == 5126 and acc.get("type") == "VEC3":
+                        bv = buffer_views[acc["bufferView"]]
+                        off = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
+                        stride = bv.get("byteStride", 12)
+                        count = acc["count"]
+                        if stride == 12:
+                            pts = np.frombuffer(bin_blob, dtype="<f4", count=count * 3, offset=off).reshape(count, 3)
+                        else:
+                            raw = np.frombuffer(bin_blob, dtype=np.uint8, count=count * stride, offset=off).reshape(count, stride)
+                            pts = raw[:, :12].view("<f4").reshape(count, 3)
+                        wc = pts @ world[:3, :3].T + world[:3, 3]
+                    else:
+                        pmin = np.array(acc["min"], dtype=np.float64)
+                        pmax = np.array(acc["max"], dtype=np.float64)
+                        corners = np.array([
+                            [x, y, z, 1.0]
+                            for x in (pmin[0], pmax[0])
+                            for y in (pmin[1], pmax[1])
+                            for z in (pmin[2], pmax[2])
+                        ], dtype=np.float64)
+                        wc = (world @ corners.T).T[:, :3]
                     g_min = np.minimum(g_min, wc.min(axis=0))
                     g_max = np.maximum(g_max, wc.max(axis=0))
         for child_idx in node.get("children", []):
@@ -116,7 +144,7 @@ def validate_vehicle(vid: str) -> dict[str, Any]:
         raise AssertionError(f"Missing manifest: {manifest_path}")
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    gltf = parse_glb_json(glb_path)
+    gltf, bin_blob = parse_glb(glb_path)
     nodes = gltf.get("nodes", [])
 
     # 1. Check hardpoint grid bounds, mask activity, and zero overlaps
@@ -171,24 +199,35 @@ def validate_vehicle(vid: str) -> dict[str, Any]:
             if key not in extras:
                 raise AssertionError(f"{vid}: joint {jid!r} missing {key} in GLB extras")
 
+    plane = manifest.get("plane")
+    if plane not in ("Dorsal", "Coronal"):
+        raise AssertionError(f"{vid}: invalid plane {plane!r}")
+
     # 4. Check GLB triangle count & grounded +Y-up / +Z-forward bounds
-    tri_total, g_min, g_max = compute_glb_stats(gltf)
-    if not (1500 <= tri_total <= 35000):
-        raise AssertionError(f"{vid}: tri count {tri_total} outside [1500, 35000]")
+    tri_total, g_min, g_max = compute_glb_stats(gltf, bin_blob)
+    max_tris = 50000 if vid in RETROFIT_MECHS else 35000
+    min_tris = 15000 if vid in RETROFIT_MECHS else 1500
+    if not (min_tris <= tri_total <= max_tris):
+        raise AssertionError(f"{vid}: tri count {tri_total} outside [{min_tris}, {max_tris}]")
     if abs(tri_total - manifest["triCount"]) > 0:
         raise AssertionError(f"{vid}: GLB tri count {tri_total} != manifest triCount {manifest['triCount']}")
     if abs(float(g_min[1])) > 0.02:
         raise AssertionError(f"{vid}: GLB not grounded at minY=0 (got minY={g_min[1]:.4f})")
     size = g_max - g_min
-    if not (1.2 <= size[0] <= 5.0 and 1.0 <= size[1] <= 3.5 and 2.5 <= size[2] <= 6.5):
+    if vid in RETROFIT_MECHS:
+        if not (2.5 <= size[0] <= 10.0 and 5.0 <= size[1] <= 12.5 and 2.5 <= size[2] <= 10.0):
+            raise AssertionError(f"{vid}: implausible mech bounds size {size.tolist()}")
+    elif not (1.2 <= size[0] <= 5.0 and 1.0 <= size[1] <= 3.5 and 2.5 <= size[2] <= 6.5):
         raise AssertionError(f"{vid}: implausible bounds size {size.tolist()}")
 
     return {
         "id": vid,
+        "plane": plane,
         "tris": tri_total,
         "bytes": glb_path.stat().st_size,
         "hardpoints": len(manifest["hardpoints"]),
         "joints": len(manifest["joints"]),
+        "mechanisms": len((manifest.get("mechanisms") or {}).get("dofs", [])),
         "minY": round(float(g_min[1]), 4),
         "size": [round(float(v), 3) for v in size],
     }
@@ -198,8 +237,8 @@ def validate_gear(gid: str) -> dict[str, Any]:
     glb_path = GEAR_DIR / f"{gid}.glb"
     if not glb_path.is_file():
         raise AssertionError(f"Missing gear GLB: {glb_path}")
-    gltf = parse_glb_json(glb_path)
-    tri_total, g_min, g_max = compute_glb_stats(gltf)
+    gltf, bin_blob = parse_glb(glb_path)
+    tri_total, g_min, g_max = compute_glb_stats(gltf, bin_blob)
     if tri_total <= 0 or tri_total > 10000:
         raise AssertionError(f"gear/{gid}: unexpected tri count {tri_total}")
     if abs(float(g_min[1])) > 0.02:
@@ -217,7 +256,8 @@ def main() -> int:
     g_reports = [validate_gear(g) for g in EXPECTED_GEAR]
     print("=== VEHICLE GLB VALIDATION PASSED ===")
     for r in v_reports:
-        print(f"  {r['id']:8s} | tris={r['tris']:5d} | size={r['size']} | minY={r['minY']} | hps={r['hardpoints']} | joints={r['joints']} | {r['bytes']/1024:.1f} KiB")
+        mech_tag = f" | dofs={r['mechanisms']}" if r["mechanisms"] else ""
+        print(f"  {r['id']:10s} | {r['plane']:7s} | tris={r['tris']:5d} | size={r['size']} | minY={r['minY']} | hps={r['hardpoints']} | joints={r['joints']}{mech_tag} | {r['bytes']/1024:.1f} KiB")
     print("=== GEAR GLB VALIDATION PASSED ===")
     for r in g_reports:
         print(f"  {r['id']:14s} | tris={r['tris']:4d} | size={r['size']} | {r['bytes']/1024:.1f} KiB")
