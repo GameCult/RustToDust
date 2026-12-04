@@ -14,7 +14,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 VEHICLES_DIR = REPO_ROOT / "assets" / "vehicles"
 GEAR_DIR = REPO_ROOT / "assets" / "gear"
 
-EXPECTED_VEHICLES = ("jackal", "mule", "ferret", "hornet")
+EXPECTED_VEHICLES = ("jackal", "mule", "ferret", "hornet", "mammoth", "ironclad", "anvil", "condor")
 EXPECTED_GEAR = ("mg_762", "autocannon", "recoilless", "copper_rad", "gilded_lance", "gold_radiator")
 
 
