@@ -3,14 +3,14 @@ render_mode blend_premul_alpha;
 
 // Port of Aetheria's UI/Inventory Grid shader to Godot 4 gl_compatibility (OpenGL 3.3).
 // Evaluates analytical corner-folded texel boxes for hull/hardpoint silhouettes, L-brackets,
-// hairline rules, and 2D Euclidean SDF thermal conduits with RoundUnion fillets.
+// hairline rules, direct bilinear heat glow, hit-pulse flash, and 45-degree fracture hatching.
 //
 // data_tex (3W x H, filter_nearest):
 //   3x + 0 : cell/item fill & armor tint (RGBA)
-//   3x + 1 : border/bracket/pipe accent color (RGBA)
+//   3x + 1 : border/bracket accent color (RGBA)
 //   3x + 2 : R = 8-bit neighbor mismatch mask (N,E,S,W,NE,SE,SW,NW)
 //            G = flags (bit0=present, bit1=item, bit2=hover, bit3=damaged/stripped, bit4=compatible, bit5=border_radiator)
-//            B = 4-bit N/E/S/W thermal conductivity pipe mask
+//            B = reserved (0)
 //            A = hit-pulse flash intensity (0..1)
 // temp_tex (W x H, filter_linear):
 //   R = normalized temperature [20C..200C -> 0..1]
@@ -22,7 +22,6 @@ uniform sampler2D temp_tex : filter_linear, repeat_disable;
 
 uniform vec2 grid_size = vec2(4.0, 5.0);
 uniform vec2 rect_size = vec2(180.0, 225.0);
-uniform float thermal_mode : hint_range(0.0, 1.0) = 0.0;
 
 // Look parameters in Aetheria texel units
 uniform float icon_texel = 1.51515;
@@ -35,12 +34,6 @@ uniform float softness = 1.0;
 uniform float rule_alpha = 0.34;
 uniform float bracket_alpha = 1.0;
 uniform float fill_alpha = 0.14;
-
-// Thermal pipe SDF parameters (in cell fractions, edge ramp in pixels)
-uniform float blob_radius = 0.1272;
-uniform float pipe_half_width = 0.1261;
-uniform float fillet = 0.1172;
-uniform float pipe_soft = 1.212;
 
 const float FAR = 1000.0;
 
@@ -108,39 +101,6 @@ float eval_layer(vec2 p, float cell_px, float texel, uint mask, bool is_item, bo
 	return clamp(a, 0.0, 1.0);
 }
 
-float round_union(float a, float b, float r) {
-	vec2 u = max(vec2(r - a, r - b), vec2(0.0));
-	return max(r, min(a, b)) - length(u);
-}
-
-float eval_pipes(vec2 p, float cell_px, uint cond, float aa_px) {
-	vec2 q = p / cell_px - 0.5;
-	float d = length(q) - blob_radius;
-	vec2 dirs[4];
-	dirs[0] = vec2(0.0, 1.0);
-	dirs[1] = vec2(1.0, 0.0);
-	dirs[2] = vec2(0.0, -1.0);
-	dirs[3] = vec2(-1.0, 0.0);
-
-	float bars[4];
-	for (int b = 0; b < 4; b++) {
-		float along = dot(q, dirs[b]);
-		float perp = abs(dot(q, vec2(dirs[b].y, -dirs[b].x)));
-		bool connected = ((cond >> uint(b)) & 1u) != 0u;
-		bars[b] = !connected
-			? FAR
-			: (along >= 0.0 ? perp - pipe_half_width : length(vec2(perp, along)) - pipe_half_width);
-		d = min(d, bars[b]);
-	}
-	for (int c = 0; c < 4; c++) {
-		int n = (c + 1) % 4;
-		if (bars[c] < FAR && bars[n] < FAR && dot(q, dirs[c] + dirs[n]) > 0.0) {
-			d = min(d, round_union(bars[c], bars[n], fillet));
-		}
-	}
-	return clamp(0.5 - d * cell_px / max(pipe_soft * aa_px, 0.25), 0.0, 1.0);
-}
-
 vec3 thermal_ramp(float t) {
 	vec3 c0 = vec3(0.11, 0.18, 0.24); // ambient cool slate
 	vec3 c1 = vec3(0.24, 0.48, 0.34); // warm olive
@@ -181,7 +141,6 @@ void fragment() {
 
 		uint mask = uint(round(meta.r * 255.0));
 		uint flags = uint(round(meta.g * 255.0));
-		uint cond = uint(round(meta.b * 255.0));
 		float hit_pulse = meta.a;
 
 		if ((flags & 1u) == 0u) {
@@ -198,10 +157,10 @@ void fragment() {
 
 			float a_bg = eval_layer(p, S, bg_texel, mask, false, false, aa_px) * cell_fill.a;
 			float a_rules = eval_layer(p, S, icon_texel, mask, is_item, true, aa_px);
-			float a_pipes = eval_pipes(p, S, cond, aa_px);
 
-			// Intact vs stripped (Armor == 0) interior fill
-			vec3 base_rgb = mix(cell_fill.rgb, heat_col, mix(0.24, 0.84, thermal_mode));
+			// Intact vs stripped (Armor == 0) interior fill with always-active subtle bilinear heat glow on hot cells
+			float hot_blend = smoothstep(0.05, 0.65, norm_temp) * 0.56;
+			vec3 base_rgb = mix(cell_fill.rgb, heat_col, hot_blend);
 			if (is_damaged) {
 				// Diagonal fracture/exposed-core hatching at 45 deg
 				float hatch_coord = (p_godot.x + p_godot.y) / max(S * 0.22, 4.0);
@@ -210,9 +169,9 @@ void fragment() {
 				base_rgb = mix(base_rgb * 0.55, vec3(0.82, 0.20, 0.14), hatch * 0.65);
 			}
 
-			// Thermal plateau glow over hot cells
+			// Direct bilinear thermal plateau glow over hot cells
 			float overheat_glow = max(plateau_stress - 0.5, 0.0) * 2.0;
-			base_rgb += heat_col * (0.12 * norm_temp + 0.22 * overheat_glow);
+			base_rgb += heat_col * (0.20 * norm_temp + 0.30 * overheat_glow);
 			base_rgb = clamp(base_rgb, vec3(0.0), vec3(1.0));
 
 			if (is_hover) {
@@ -238,9 +197,8 @@ void fragment() {
 			}
 			accent_rgb = clamp(mix(accent_rgb, flash_col, hit_pulse * 0.90), vec3(0.0), vec3(1.0));
 
-			float icon_alpha = clamp(mix(a_rules * border_accent.a, max(a_rules * 0.26, a_pipes), thermal_mode), 0.0, 1.0);
-			vec3 pipe_rgb = clamp(mix(accent_rgb, heat_col * 1.2 + vec3(0.14), 0.72), vec3(0.0), vec3(1.0));
-			vec3 icon_rgb = clamp(mix(accent_rgb, pipe_rgb, thermal_mode * clamp(a_pipes * 1.2, 0.0, 1.0)), vec3(0.0), vec3(1.0));
+			float icon_alpha = clamp(a_rules * border_accent.a, 0.0, 1.0);
+			vec3 icon_rgb = clamp(accent_rgb, vec3(0.0), vec3(1.0));
 
 			float out_a = clamp(icon_alpha + a_bg * (1.0 - icon_alpha), 0.0, 1.0);
 			vec3 out_rgb = min(icon_rgb * icon_alpha + base_rgb * a_bg * (1.0 - icon_alpha), vec3(out_a));
