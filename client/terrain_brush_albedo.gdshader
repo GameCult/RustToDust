@@ -40,10 +40,10 @@ void fragment() {
 		col = mix(brush_albedo, vec3(0.32, 0.28, 0.24), border * 0.45);
 		alpha = clamp(env * 1.15, 0.0, 0.88);
 	} else if (brush_kind == 3) {
-		// Road: twin packed dirt ruts
+		// Road: twin packed dirt ruts running longitudinally along u (cross-track offset abs(v))
 		float env = 1.0 - r2;
 		env *= env;
-		float rut = smoothstep(0.15, 0.45, abs(u)) * (1.0 - smoothstep(0.60, 0.92, abs(u)));
+		float rut = smoothstep(0.15, 0.45, abs(v)) * (1.0 - smoothstep(0.60, 0.92, abs(v)));
 		col = mix(brush_albedo, brush_albedo * 0.76, rut);
 		alpha = env * (0.45 + 0.35 * rut);
 	} else if (brush_kind == 4) {

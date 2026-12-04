@@ -16,6 +16,7 @@ void fragment() {
 	}
 
 	float neg_dh = 0.0;
+	float neg_dg = 0.0;
 	if (brush_kind == 0) {
 		// Dry wash (negative DuneRidge)
 		float env = 1.0 - r2;
@@ -36,5 +37,5 @@ void fragment() {
 		neg_dh = depth * pit_t * pit_t * (3.0 - 2.0 * pit_t);
 	}
 
-	COLOR = vec4(neg_dh / height_span, 0.0, 0.0, 0.0);
+	COLOR = vec4(neg_dh / height_span, neg_dg, 0.0, 1.0);
 }
