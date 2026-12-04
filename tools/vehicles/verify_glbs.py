@@ -134,6 +134,186 @@ def compute_glb_stats(gltf: dict[str, Any], bin_blob: bytes = b"") -> tuple[int,
     return tri_total, g_min, g_max
 
 
+def _read_accessor(
+    accessors: list[dict[str, Any]],
+    buffer_views: list[dict[str, Any]],
+    bin_blob: bytes,
+    acc_idx: int,
+) -> np.ndarray:
+    acc = accessors[acc_idx]
+    bv = buffer_views[acc["bufferView"]]
+    off = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
+    count = acc["count"]
+    ct = acc["componentType"]
+    typ = acc["type"]
+    if typ == "VEC3" and ct == 5126:
+        stride = bv.get("byteStride", 12)
+        if stride == 12:
+            return np.frombuffer(bin_blob, dtype="<f4", count=count * 3, offset=off).reshape(count, 3).astype(np.float64)
+        raw = np.frombuffer(bin_blob, dtype=np.uint8, count=count * stride, offset=off).reshape(count, stride)
+        return raw[:, :12].view("<f4").reshape(count, 3).astype(np.float64)
+    if typ == "SCALAR":
+        dtype = {5121: np.uint8, 5123: "<u2", 5125: "<u4"}[ct]
+        return np.frombuffer(bin_blob, dtype=dtype, count=count, offset=off).astype(np.int64)
+    raise ValueError(f"Unsupported accessor type={typ} componentType={ct}")
+
+
+def _pt_tri_dist2(p: np.ndarray, a: np.ndarray, b: np.ndarray, c: np.ndarray) -> float:
+    ab = b - a
+    ac = c - a
+    ap = p - a
+    d1 = float(np.dot(ab, ap))
+    d2 = float(np.dot(ac, ap))
+    if d1 <= 0.0 and d2 <= 0.0:
+        return float(np.dot(ap, ap))
+    bp = p - b
+    d3 = float(np.dot(ab, bp))
+    d4 = float(np.dot(ac, bp))
+    if d3 >= 0.0 and d4 <= d3:
+        return float(np.dot(bp, bp))
+    vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 and d1 >= 0.0 and d3 <= 0.0:
+        denom = d1 - d3
+        v = d1 / denom if denom > 1e-18 else 0.0
+        q = a + v * ab
+        return float(np.dot(p - q, p - q))
+    cp = p - c
+    d5 = float(np.dot(ab, cp))
+    d6 = float(np.dot(ac, cp))
+    if d6 >= 0.0 and d5 <= d6:
+        return float(np.dot(cp, cp))
+    vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 and d2 >= 0.0 and d6 <= 0.0:
+        denom = d2 - d6
+        w = d2 / denom if denom > 1e-18 else 0.0
+        q = a + w * ac
+        return float(np.dot(p - q, p - q))
+    va = d3 * d6 - d5 * d4
+    if va <= 0.0 and (d4 - d3) >= 0.0 and (d5 - d6) >= 0.0:
+        denom = (d4 - d3) + (d5 - d6)
+        w = (d4 - d3) / denom if denom > 1e-18 else 0.0
+        q = b + w * (c - b)
+        return float(np.dot(p - q, p - q))
+    s = va + vb + vc
+    if s <= 1e-18:
+        return min(float(np.dot(ap, ap)), float(np.dot(bp, bp)), float(np.dot(cp, cp)))
+    denom = 1.0 / s
+    q = a + ab * (vb * denom) + ac * (vc * denom)
+    return float(np.dot(p - q, p - q))
+
+
+def _min_dist_to_tris(
+    pt: np.ndarray,
+    tris: np.ndarray,
+    tri_mins: np.ndarray,
+    tri_maxs: np.ndarray,
+) -> float:
+    d_box = np.maximum(0.0, np.maximum(tri_mins - pt, pt - tri_maxs))
+    d2_box = np.sum(d_box * d_box, axis=1)
+    order = np.argsort(d2_box)
+    min_d2 = math.inf
+    for idx in order:
+        if d2_box[idx] > min_d2:
+            break
+        t = tris[idx]
+        d2 = _pt_tri_dist2(pt, t[0], t[1], t[2])
+        if d2 < min_d2:
+            min_d2 = d2
+    return math.sqrt(min_d2)
+
+
+def measure_hardpoint_gaps(gltf: dict[str, Any], bin_blob: bytes) -> dict[str, tuple[float, float]]:
+    """Return {hp_id: (center_to_hull_m, min_slot_vert_to_hull_m)} for all hardpoints in GLB."""
+    nodes = gltf.get("nodes", [])
+    meshes = gltf.get("meshes", [])
+    accessors = gltf.get("accessors", [])
+    buffer_views = gltf.get("bufferViews", [])
+    scenes = gltf.get("scenes", [])
+    root_indices = scenes[gltf.get("scene", 0)]["nodes"] if scenes else list(range(len(nodes)))
+
+    parent_of: dict[int, int] = {}
+    for idx, n in enumerate(nodes):
+        for c in n.get("children", []):
+            parent_of[c] = idx
+
+    hp_roots: dict[int, str] = {}
+    hp_anchors: dict[str, int] = {}
+    for idx, n in enumerate(nodes):
+        extras = n.get("extras") or {}
+        if "rtd.id" in extras:
+            hp_id = str(extras["rtd.id"])
+            hp_anchors[hp_id] = idx
+            p = parent_of.get(idx)
+            if p is not None and str(nodes[p].get("name", "")).startswith("slot_frame."):
+                hp_roots[p] = hp_id
+
+    hp_node_set: dict[int, str] = {}
+    def mark_hp(idx: int, hp_id: str) -> None:
+        hp_node_set[idx] = hp_id
+        for c in nodes[idx].get("children", []):
+            mark_hp(c, hp_id)
+    for r_idx, hp_id in hp_roots.items():
+        mark_hp(r_idx, hp_id)
+
+    hull_tris: list[np.ndarray] = []
+    hp_pts: dict[str, list[np.ndarray]] = {}
+    node_world: dict[int, np.ndarray] = {}
+
+    def walk(idx: int, pmat: np.ndarray) -> None:
+        n = nodes[idx]
+        w = pmat @ _node_local_matrix(n)
+        node_world[idx] = w
+        if "mesh" in n:
+            for prim in meshes[n["mesh"]].get("primitives", []):
+                if prim.get("mode", 4) != 4:
+                    continue
+                pos = _read_accessor(accessors, buffer_views, bin_blob, prim["attributes"]["POSITION"])
+                wpos = pos @ w[:3, :3].T + w[:3, 3]
+                if idx in hp_node_set:
+                    hp_pts.setdefault(hp_node_set[idx], []).append(wpos)
+                else:
+                    if "indices" in prim:
+                        ind = _read_accessor(accessors, buffer_views, bin_blob, prim["indices"]).reshape(-1, 3)
+                    else:
+                        ind = np.arange(len(pos), dtype=np.int64).reshape(-1, 3)
+                    hull_tris.append(wpos[ind])
+        for c in n.get("children", []):
+            walk(c, w)
+
+    ident = np.eye(4, dtype=np.float64)
+    for r_idx in root_indices:
+        walk(r_idx, ident)
+
+    if not hull_tris:
+        return {}
+    tris = np.concatenate(hull_tris, axis=0)
+    tri_mins = tris.min(axis=1)
+    tri_maxs = tris.max(axis=1)
+
+    gaps: dict[str, tuple[float, float]] = {}
+    for r_idx, hp_id in hp_roots.items():
+        p_slot = node_world[r_idx][:3, 3]
+        p_anchor = node_world[hp_anchors[hp_id]][:3, 3]
+        out_vec = p_anchor - p_slot
+        out_len = float(np.linalg.norm(out_vec))
+        n_out = out_vec / out_len if out_len > 1e-6 else np.array([0.0, 1.0, 0.0])
+
+        d_center = _min_dist_to_tris(p_slot, tris, tri_mins, tri_maxs)
+        pts = np.concatenate(hp_pts.get(hp_id, []), axis=0) if hp_id in hp_pts else np.empty((0, 3))
+        if len(pts) > 0:
+            proj = (pts - p_slot) @ n_out
+            base_pts = pts[proj <= 0.03]
+            if len(base_pts) == 0:
+                base_pts = pts
+            if len(base_pts) > 256:
+                base_pts = base_pts[np.linspace(0, len(base_pts) - 1, 256, dtype=int)]
+            d_vert = min(_min_dist_to_tris(p, tris, tri_mins, tri_maxs) for p in base_pts)
+        else:
+            d_vert = d_center
+        gaps[hp_id] = (d_center, d_vert)
+    return gaps
+
+
 def validate_vehicle(vid: str) -> dict[str, Any]:
     vdir = VEHICLES_DIR / vid
     glb_path = vdir / f"{vid}.glb"
@@ -220,6 +400,20 @@ def validate_vehicle(vid: str) -> dict[str, Any]:
     elif not (1.2 <= size[0] <= 5.0 and 1.0 <= size[1] <= 3.5 and 2.5 <= size[2] <= 6.5):
         raise AssertionError(f"{vid}: implausible bounds size {size.tolist()}")
 
+    # 5. Flush-seating check: every hardpoint slot center and base vertices must sit <= 0.025m from hull geometry
+    hp_gaps = measure_hardpoint_gaps(gltf, bin_blob)
+    if len(hp_gaps) != len(manifest["hardpoints"]):
+        raise AssertionError(f"{vid}: measured {len(hp_gaps)} hardpoint slots != manifest {len(manifest['hardpoints'])}")
+    max_gap = 0.0
+    for hp in manifest["hardpoints"]:
+        hid = hp["modelNodeId"]
+        d_center, d_vert = hp_gaps[hid]
+        if d_center > 0.025 or d_vert > 0.025:
+            raise AssertionError(
+                f"{vid}: floating/buried hardpoint {hid!r} (center_to_hull={d_center:.4f}m, base_to_hull={d_vert:.4f}m > 0.025m)"
+            )
+        max_gap = max(max_gap, d_center, d_vert)
+
     return {
         "id": vid,
         "plane": plane,
@@ -229,6 +423,7 @@ def validate_vehicle(vid: str) -> dict[str, Any]:
         "joints": len(manifest["joints"]),
         "mechanisms": len((manifest.get("mechanisms") or {}).get("dofs", [])),
         "minY": round(float(g_min[1]), 4),
+        "maxHpGap": round(max_gap, 4),
         "size": [round(float(v), 3) for v in size],
     }
 
@@ -257,7 +452,7 @@ def main() -> int:
     print("=== VEHICLE GLB VALIDATION PASSED ===")
     for r in v_reports:
         mech_tag = f" | dofs={r['mechanisms']}" if r["mechanisms"] else ""
-        print(f"  {r['id']:10s} | {r['plane']:7s} | tris={r['tris']:5d} | size={r['size']} | minY={r['minY']} | hps={r['hardpoints']} | joints={r['joints']}{mech_tag} | {r['bytes']/1024:.1f} KiB")
+        print(f"  {r['id']:10s} | {r['plane']:7s} | tris={r['tris']:5d} | size={r['size']} | minY={r['minY']} | hpGap={r['maxHpGap']:.4f}m | hps={r['hardpoints']} | joints={r['joints']}{mech_tag} | {r['bytes']/1024:.1f} KiB")
     print("=== GEAR GLB VALIDATION PASSED ===")
     for r in g_reports:
         print(f"  {r['id']:14s} | tris={r['tris']:4d} | size={r['size']} | {r['bytes']/1024:.1f} KiB")

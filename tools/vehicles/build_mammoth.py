@@ -349,8 +349,9 @@ def build_mammoth() -> dict:
         "armor",
         parent=chassis,
         location=(0.0, -2.20, 1.36),
-        rotation_deg=(-53.0, 0.0, 0.0),
+        rotation_deg=(53.0, 0.0, 0.0),
         size=(1.54, 0.38, 0.10),
+        plinth_depth=0.03,
     )
     # 2) hp.weapon.bow (0,1, 1x1) on front-left bow deck
     vc.make_box("bow_weapon_plinth", (0.48, 0.50, 0.12), "gunmetal", parent=chassis, location=(0.88, -1.48, 1.62), bevel=0.008)

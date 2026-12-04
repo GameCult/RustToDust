@@ -347,8 +347,9 @@ def build_anvil() -> dict:
         "armor",
         parent=chassis,
         location=(0.0, -1.48, 1.46),
-        rotation_deg=(-62.0, 0.0, 0.0),
+        rotation_deg=(62.0, 0.0, 0.0),
         size=(1.88, 0.42, 0.10),
+        plinth_depth=0.04,
     )
     # 2 & 3) hp.weapon.sponson_l (0,1, 1x2) & hp.weapon.sponson_r (4,1, 1x2)
     vc.add_hardpoint_slot(
@@ -389,18 +390,20 @@ def build_anvil() -> dict:
         "hp.armor.sides",
         "armor",
         parent=chassis,
-        location=(-1.26, 0.42, 1.54),
+        location=(-1.20, 0.42, 1.54),
         rotation_deg=(90.0, 0.0, -90.0),
         size=(1.12, 0.34, 0.10),
+        plinth_depth=0.03,
     )
-    # 7) hp.engine.rear (1,3, 3x2)
+    # 7) hp.engine.rear (1,3, 3x2) on sloped rear engine deck (y=1.98 -> hull surface z=1.825)
     vc.add_hardpoint_slot(
         "hp.engine.rear",
         "engine",
         parent=chassis,
-        location=(0.0, 1.98, 1.70),
-        rotation_deg=(0.0, 0.0, 0.0),
+        location=(0.0, 1.98, 1.815),
+        rotation_deg=(-12.5, 0.0, 0.0),
         size=(1.42, 0.96, 0.15),
+        plinth_depth=0.04,
     )
     # 8 & 9) hp.radiator.l (0,4, 1x2) & hp.radiator.r (4,4, 1x2)
     vc.add_hardpoint_slot(

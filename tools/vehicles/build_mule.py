@@ -208,9 +208,10 @@ def build_mule() -> dict:
         "hp.armor.front",
         "armor",
         parent=chassis,
-        location=(0.0, -2.28, 1.00),
-        rotation_deg=(-90.0, 0.0, 0.0),
+        location=(0.0, -2.18, 1.00),
+        rotation_deg=(90.0, 0.0, 0.0),
         size=(1.32, 0.36, 0.09),
+        plinth_depth=0.03,
     )
     # Hood engine bay frame
     vc.add_hardpoint_slot(

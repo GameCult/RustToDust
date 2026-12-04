@@ -333,12 +333,13 @@ def build_jackal() -> dict:
         rotation_deg=(0.0, 0.0, 0.0),
         size=(0.62, 0.62, 0.10),
     )
-    # 2) Open rear engine bay frame + twin exhaust sweeps
+    # 2) Open rear engine bay frame + mounting tray + twin exhaust sweeps
+    vc.make_box("rear_engine_tray", (0.64, 0.74, 0.06), "gunmetal", parent=chassis, location=(0.0, 0.90, 0.51), bevel=0.006)
     vc.add_hardpoint_slot(
         "hp.engine.rear",
         "engine",
         parent=chassis,
-        location=(0.0, 0.90, 0.62),
+        location=(0.0, 0.90, 0.53),
         rotation_deg=(0.0, 0.0, 0.0),
         size=(0.62, 0.72, 0.16),
     )
@@ -355,16 +356,17 @@ def build_jackal() -> dict:
             mat_name="copper_rad",
             parent=chassis,
         )
-    # 3) Upright rear copper radiator louver bay (tilted -58 deg so fins & copper header read in hero + dorsal)
+    # 3) Upright rear copper radiator louver bay seated on rear cage shroud
+    vc.make_box("rear_rad_shroud", (0.60, 0.06, 0.36), "gunmetal", parent=chassis, location=(0.0, 1.36, 0.74), rotation_deg=(28.0, 0.0, 0.0), bevel=0.006)
     vc.add_hardpoint_slot(
         "hp.radiator.rear",
         "radiator",
         parent=chassis,
-        location=(0.0, 1.38, 0.96),
-        rotation_deg=(-58.0, 0.0, 0.0),
+        location=(0.0, 1.34, 0.75),
+        rotation_deg=(-62.0, 0.0, 0.0),
         size=(0.58, 0.44, 0.11),
     )
-    vc.make_box("rad_header_tank", (0.58, 0.09, 0.08), "copper_rad", parent=chassis, location=(0.0, 1.46, 1.15), bevel=0.008)
+    vc.make_box("rad_header_tank", (0.58, 0.09, 0.08), "copper_rad", parent=chassis, location=(0.0, 1.44, 0.95), bevel=0.008)
 
     # --- 7. Export GLB, Manifest & 4-Panel Preview ---
     glb_path = vc.ASSETS_VEHICLES_DIR / "jackal" / "jackal.glb"

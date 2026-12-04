@@ -323,8 +323,9 @@ def build_ironclad() -> dict:
         "armor",
         parent=chassis,
         location=(0.0, -1.72, 0.94),
-        rotation_deg=(-68.0, 0.0, 0.0),
+        rotation_deg=(68.0, 0.0, 0.0),
         size=(1.46, 0.36, 0.09),
+        plinth_depth=0.04,
     )
     # 2) hp.weapon.main (1,1, 2x2)
     vc.add_hardpoint_slot(

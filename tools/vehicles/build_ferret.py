@@ -262,8 +262,9 @@ def build_ferret() -> dict:
         "armor",
         parent=chassis,
         location=(0.0, -1.24, 0.85),
-        rotation_deg=(-66.0, 0.0, 0.0),
+        rotation_deg=(66.0, 0.0, 0.0),
         size=(1.12, 0.34, 0.08),
+        plinth_depth=0.03,
     )
     # 2) Main turret weapon collar
     vc.add_hardpoint_slot(
@@ -283,23 +284,25 @@ def build_ferret() -> dict:
         rotation_deg=(0.0, 0.0, 0.0),
         size=(0.34, 0.34, 0.07),
     )
-    # 4) Rear engine bay frame
+    # 4) Rear engine bay frame (sloped deck surface at y=0.82 is z=1.00)
     vc.add_hardpoint_slot(
         "hp.engine.rear",
         "engine",
         parent=chassis,
-        location=(0.0, 0.82, 0.94),
-        rotation_deg=(-12.0, 0.0, 0.0),
+        location=(0.0, 0.82, 0.99),
+        rotation_deg=(-13.5, 0.0, 0.0),
         size=(0.86, 0.66, 0.13),
+        plinth_depth=0.04,
     )
-    # 5) Rear deck copper radiator louver bay
+    # 5) Rear deck copper radiator louver bay (sloped deck surface at y=1.42 is z=0.858)
     vc.add_hardpoint_slot(
         "hp.radiator.deck",
         "radiator",
         parent=chassis,
-        location=(0.0, 1.42, 0.81),
-        rotation_deg=(-14.0, 0.0, 0.0),
+        location=(0.0, 1.42, 0.845),
+        rotation_deg=(-13.5, 0.0, 0.0),
         size=(0.88, 0.44, 0.09),
+        plinth_depth=0.04,
     )
 
     # --- 5. Export GLB, Manifest & Preview ---

@@ -309,9 +309,10 @@ def build_hornet() -> dict:
         "hp.weapon.chin",
         "weapon",
         parent=chassis,
-        location=(0.0, -1.46, 0.48),
-        rotation_deg=(0.0, 180.0, 0.0),
+        location=(0.0, -1.46, 0.525),
+        rotation_deg=(5.7, 180.0, 0.0),
         size=(0.42, 0.42, 0.08),
+        plinth_depth=0.04,
     )
     # 2 & 3) Stub-wing weapon pylons (under left/right wings)
     vc.add_hardpoint_slot(
@@ -344,17 +345,19 @@ def build_hornet() -> dict:
         "hp.radiator.nacelle_l",
         "radiator",
         parent=chassis,
-        location=(0.58, -0.32, 1.24),
+        location=(0.54, -0.32, 1.23),
         rotation_deg=(72.0, 0.0, 34.0),
         size=(0.36, 0.32, 0.09),
+        plinth_depth=0.04,
     )
     vc.add_hardpoint_slot(
         "hp.radiator.nacelle_r",
         "radiator",
         parent=chassis,
-        location=(-0.58, -0.32, 1.24),
+        location=(-0.54, -0.32, 1.23),
         rotation_deg=(72.0, 0.0, -34.0),
         size=(0.36, 0.32, 0.09),
+        plinth_depth=0.04,
     )
 
     # --- 6. Export GLB, Manifest & Preview ---

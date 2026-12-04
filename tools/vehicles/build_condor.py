@@ -406,8 +406,9 @@ def build_condor() -> dict:
         "armor",
         parent=chassis,
         location=(0.0, -2.56, 1.13),
-        rotation_deg=(-69.0, 0.0, 0.0),
+        rotation_deg=(69.0, 0.0, 0.0),
         size=(0.64, 0.26, 0.09),
+        plinth_depth=0.04,
     )
     # 3 & 4) hp.weapon.sponson_l (0,1, 1x2) & hp.weapon.sponson_r (4,1, 1x2) on cheek weapon sponsons
     vc.add_hardpoint_slot(
@@ -435,14 +436,15 @@ def build_condor() -> dict:
         rotation_deg=(0.0, 0.0, 0.0),
         size=(0.54, 0.54, 0.09),
     )
-    # 6) hp.engine.core (1,2, 3x2) central dorsal turbine bay
+    # 6) hp.engine.core (1,2, 3x2) central dorsal turbine bay (dorsal_spine_core width 0.78, cap top at z=1.91)
     vc.add_hardpoint_slot(
         "hp.engine.core",
         "engine",
         parent=chassis,
-        location=(0.0, 0.36, 1.88),
+        location=(0.0, 0.36, 1.89),
         rotation_deg=(0.0, 0.0, 0.0),
-        size=(0.98, 1.18, 0.14),
+        size=(0.74, 1.14, 0.14),
+        plinth_depth=0.05,
     )
     # 7 & 8) hp.radiator.spine_l (0,3, 1x2) & hp.radiator.spine_r (4,3, 1x2) along canted dorsal spine flanks
     vc.add_hardpoint_slot(

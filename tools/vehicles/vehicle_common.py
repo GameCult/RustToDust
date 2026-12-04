@@ -673,16 +673,20 @@ def add_hardpoint_slot(
     location: Sequence[float],
     rotation_deg: Sequence[float] = (0.0, 0.0, 0.0),
     size: Sequence[float] = (0.55, 0.55, 0.12),
+    plinth_depth: float = 0.0,
 ) -> bpy.types.Object:
     """Create standardized VISIBLE exterior hardpoint socket geometry + tagged rtd.id anchor Empty.
 
     The anchor Empty is named `hp_id`, carries custom properties `rtd.id` and `rtd.kind`,
     and sits at the mounting plane origin with local +Z normal (+Y in glTF) pointing outward.
+    When `plinth_depth > 0`, a solid recessed base flange extends down to `z = -plinth_depth`
+    so sloped/curved armor corners physically intersect the hull with zero air gap.
     """
     if kind not in ("weapon", "radiator", "engine", "armor"):
         raise ValueError(f"Unsupported hardpoint kind {kind!r}")
 
     sx, sy, sz = (float(v) for v in size)
+    p_depth = max(0.0, float(plinth_depth))
     # Visual frame parented alongside the anchor
     bay_root = make_empty(f"slot_frame.{hp_id}", parent=parent, location=location, rotation_deg=rotation_deg)
 
@@ -690,6 +694,18 @@ def add_hardpoint_slot(
         r_outer = min(sx, sy) * 0.48
         r_inner = r_outer * 0.72
         collar_h = max(0.055, sz * 0.65)
+        if p_depth > 0.0:
+            make_tube_part(
+                f"{hp_id}.plinth",
+                r_outer * 0.96,
+                r_outer * 0.96,
+                p_depth + 0.025,
+                segments=12,
+                smooth=False,
+                mat_name="gunmetal",
+                parent=bay_root,
+                location=(0.0, 0.0, -p_depth),
+            )
         # Octagonal bolted collar ring via Brokkr lathe
         collar_prof = [
             [r_inner, 0.0],
@@ -743,6 +759,15 @@ def add_hardpoint_slot(
     elif kind == "radiator":
         frame_t = max(0.035, min(sx, sy) * 0.09)
         depth = max(0.07, sz)
+        if p_depth > 0.0:
+            make_box(
+                f"{hp_id}.plinth",
+                (sx * 0.98, sy * 0.98, p_depth + 0.025),
+                "gunmetal",
+                parent=bay_root,
+                location=(0.0, 0.0, (-p_depth + 0.025) * 0.5),
+                bevel=0.0,
+            )
         # Recessed dark bay floor
         make_box(f"{hp_id}.well", (sx * 0.92, sy * 0.92, depth * 0.4), "socket_bay", parent=bay_root, location=(0.0, 0.0, depth * 0.2), bevel=0.0)
         # Outer armored louver frame (4 bars)
@@ -778,6 +803,15 @@ def add_hardpoint_slot(
     elif kind == "engine":
         wall_t = max(0.045, min(sx, sy) * 0.10)
         depth = max(0.11, sz)
+        if p_depth > 0.0:
+            make_box(
+                f"{hp_id}.plinth",
+                (sx * 0.98, sy * 0.98, p_depth + 0.025),
+                "gunmetal",
+                parent=bay_root,
+                location=(0.0, 0.0, (-p_depth + 0.025) * 0.5),
+                bevel=0.0,
+            )
         # Deep dark engine bay recess
         make_box(f"{hp_id}.well", (sx * 0.90, sy * 0.90, depth * 0.35), "socket_bay", parent=bay_root, location=(0.0, 0.0, depth * 0.18), bevel=0.0)
         # Armored coaming rails
@@ -813,6 +847,15 @@ def add_hardpoint_slot(
 
     else:  # "armor"
         rail_h = max(0.05, sz)
+        if p_depth > 0.0:
+            make_box(
+                f"{hp_id}.plinth",
+                (sx * 0.90, sy * 0.44, p_depth + 0.025),
+                "gunmetal",
+                parent=bay_root,
+                location=(0.0, 0.0, (-p_depth + 0.025) * 0.5),
+                bevel=0.0,
+            )
         # Backing plate & stud rails across the glacis / flank
         make_box(f"{hp_id}.rail", (sx * 0.92, sy * 0.32, rail_h * 0.55), "gunmetal", parent=bay_root, location=(0.0, 0.0, rail_h * 0.28), bevel=0.006)
         n_boss = max(3, min(5, int(sx / 0.32) + 1))
