@@ -426,9 +426,9 @@ namespace RustToDust.Ymir
                 float gripScale = groundedCorners > 0 ? (0.4f + 0.6f * (groundedCorners / 4f)) : 0.12f;
 
                 Vector3 force = supportForce;
-                // On steep cliffs (ny < 0.74), strip inward horizontal thrust so vehicles slide along the slope instead of burrowing
+                // On steep cliffs (ny < 0.78), strip inward horizontal thrust so vehicles slide along the slope instead of burrowing
                 Vector3 effectiveDriveFwd = driveForward;
-                if (groundedCorners > 0 && terrainNormal.Y < 0.74f)
+                if (groundedCorners > 0 && terrainNormal.Y < 0.78f)
                 {
                     Vector3 cliffHoriz = new Vector3(terrainNormal.X, 0f, terrainNormal.Z);
                     if (cliffHoriz.LengthSquared() > 1e-4f)
@@ -643,7 +643,9 @@ namespace RustToDust.Ymir
                     groundedCorners++;
                     maxPen = MathF.Max(maxPen, pen);
                     float vCornerN = Vector3.Dot(vel + Vector3.Cross(angVel, r), supportDir);
-                    float fN = Math.Clamp(kSpring * (pen * orthoScale) - cDamp * vCornerN, 0f, mass * 45f);
+                    float penEff = pen * orthoScale;
+                    float bumpExtra = pen > 0.20f ? mass * 220f * (pen - 0.20f) : 0f;
+                    float fN = Math.Clamp(kSpring * penEff + bumpExtra - cDamp * vCornerN, 0f, mass * 65f);
                     Vector3 cornerForce = supportDir * fN;
                     supportForce += cornerForce;
                     supportTorque += Vector3.Cross(r, cornerForce) * torqueScale;
@@ -657,7 +659,8 @@ namespace RustToDust.Ymir
                 groundedCorners = Math.Max(groundedCorners, 1);
                 maxPen = MathF.Max(maxPen, centerPen);
                 float vCenterN = Vector3.Dot(vel, supportDir);
-                float fCenter = Math.Clamp(mass * 120f * (centerPen * orthoScale) - mass * 10f * vCenterN, 0f, mass * 55f);
+                float centerExtra = centerPen > 0.20f ? mass * 220f * (centerPen - 0.20f) : 0f;
+                float fCenter = Math.Clamp(mass * 120f * (centerPen * orthoScale) + centerExtra - mass * 10f * vCenterN, 0f, mass * 65f);
                 supportForce += supportDir * fCenter;
             }
 
@@ -674,7 +677,7 @@ namespace RustToDust.Ymir
                 float vn = Vector3.Dot(vel, terrainNormal);
                 if (vn < 0f)
                 {
-                    float deflectMag = MathF.Min(-vn * mass * 30f, -vn * mass / FixedDt);
+                    float deflectMag = MathF.Min(-vn * mass * 48f, -vn * mass / FixedDt);
                     Vector3 deflectForce = terrainNormal * deflectMag;
                     float maxAllowableY = MathF.Max(0f, maxSpringY - supportForce.Y);
                     if (deflectForce.Y > maxAllowableY)
@@ -684,9 +687,9 @@ namespace RustToDust.Ymir
                     supportForce += deflectForce;
                 }
 
-                if (maxPen > 0.35f && terrainNormal.Y < 0.85f)
+                if (maxPen > 0.28f && terrainNormal.Y < 0.88f)
                 {
-                    supportForce += new Vector3(terrainNormal.X, 0f, terrainNormal.Z) * (mass * 45f * MathF.Min(maxPen, 1.5f));
+                    supportForce += new Vector3(terrainNormal.X, 0f, terrainNormal.Z) * (mass * 55f * MathF.Min(maxPen, 1.5f));
                 }
             }
         }

@@ -325,7 +325,7 @@ public partial class TerrainRenderer : Node3D
                 new Vector2(rxPx, rzPx),
                 new Vector2(-rxPx, rzPx)
             },
-            Uv = BrushUv
+            UV = BrushUv
         };
     }
 
