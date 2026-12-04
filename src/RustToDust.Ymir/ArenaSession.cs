@@ -664,8 +664,8 @@ namespace RustToDust.Ymir
                 supportForce += supportDir * fCenter;
             }
 
-            // Cap total spring + bump-stop vertical acceleration at <= 65 m/s^2 so ridge impacts never catapult vehicles skyward
-            float maxSpringY = mass * 65f;
+            // Cap total spring + bump-stop vertical acceleration at <= 65 m/s^2 (and stop adding upward lift once vel.Y > 3.5 m/s)
+            float maxSpringY = vel.Y > 3.5f ? mass * 20f : mass * 65f;
             if (supportForce.Y > maxSpringY && supportForce.Y > 1e-4f)
             {
                 supportForce *= maxSpringY / supportForce.Y;
