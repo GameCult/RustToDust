@@ -40,6 +40,8 @@ public partial class TerrainRenderer : Node3D
     }
 
     private readonly TileNode[,] _tiles = new TileNode[TerrainField.TileGridCount, TerrainField.TileGridCount];
+    private ImageTexture _white1x1 = null!;
+    private Shader _clearShader = null!;
     private Shader _brushAddShader = null!;
     private Shader _brushSubShader = null!;
     private Shader _brushAlbedoShader = null!;
@@ -51,6 +53,21 @@ public partial class TerrainRenderer : Node3D
 
     public override void _Ready()
     {
+        var whiteImg = Image.CreateEmpty(1, 1, false, Image.Format.Rgba8);
+        whiteImg.SetPixel(0, 0, Colors.White);
+        _white1x1 = ImageTexture.CreateFromImage(whiteImg);
+
+        _clearShader = new Shader
+        {
+            Code = """
+                   shader_type canvas_item;
+                   render_mode blend_disabled;
+                   uniform vec4 clear_color = vec4(0.0, 0.0, 0.0, 1.0);
+                   void fragment() {
+                       COLOR = clear_color;
+                   }
+                   """
+        };
         _brushAddShader = GD.Load<Shader>("res://terrain_brush.gdshader");
         _brushSubShader = GD.Load<Shader>("res://terrain_brush_sub.gdshader");
         _brushAlbedoShader = GD.Load<Shader>("res://terrain_brush_albedo.gdshader");
@@ -103,6 +120,18 @@ public partial class TerrainRenderer : Node3D
             }
         }
         terrain.ClearDirtyMask();
+    }
+
+    public bool TryGetHeightImageFormat(out Image.Format format)
+    {
+        format = Image.Format.Max;
+        var img = _tiles[0, 0]?.HeightViewport?.GetTexture()?.GetImage();
+        if (img is null || img.IsEmpty())
+        {
+            return false;
+        }
+        format = img.GetFormat();
+        return true;
     }
 
     public bool TrySampleBakedHeight(float wx, float wz, out float bakedHeight)
@@ -222,7 +251,9 @@ public partial class TerrainRenderer : Node3D
         {
             AnchorMode = Camera2D.AnchorModeEnum.FixedTopLeft,
             Position = Vector2.Zero,
-            Enabled = true
+            Enabled = true,
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
+            ProcessCallback = Camera2D.Camera2DProcessCallback.Physics
         };
         vp.AddChild(cam);
 
@@ -237,8 +268,8 @@ public partial class TerrainRenderer : Node3D
         ClearCanvasChildren(tile.AlbedoCanvas);
 
         // Full-tile base clear quads (Polygon2D avoids GUI pixel snapping)
-        tile.HeightCanvas.AddChild(CreateClearQuad(HeightClearColor));
-        tile.AlbedoCanvas.AddChild(CreateClearQuad(AlbedoClearColor));
+        tile.HeightCanvas.AddChild(CreateClearQuad(HeightClearColor, _clearShader, _white1x1));
+        tile.AlbedoCanvas.AddChild(CreateClearQuad(AlbedoClearColor, _clearShader, _white1x1));
 
         float tileMinX = -TerrainField.HalfExtent + tx * TerrainField.TileSize;
         float tileMinZ = -TerrainField.HalfExtent + tz * TerrainField.TileSize;
@@ -263,25 +294,25 @@ public partial class TerrainRenderer : Node3D
             if (b.Kind == TerrainBrushKind.Crater)
             {
                 // Crater uses subtractive pit + additive ejecta rim/scorch
-                tile.HeightCanvas.AddChild(CreateBrushQuad(px, py, rxPx, rzPx, b.RotationRad, _brushSubShader, kindInt, b.HeightDelta));
-                tile.HeightCanvas.AddChild(CreateBrushQuad(px, py, rxPx, rzPx, b.RotationRad, _brushAddShader, kindInt, b.HeightDelta));
+                tile.HeightCanvas.AddChild(CreateBrushQuad(px, py, rxPx, rzPx, b.RotationRad, _brushSubShader, kindInt, b.HeightDelta, _white1x1));
+                tile.HeightCanvas.AddChild(CreateBrushQuad(px, py, rxPx, rzPx, b.RotationRad, _brushAddShader, kindInt, b.HeightDelta, _white1x1));
             }
             else if (b.Kind == TerrainBrushKind.Track)
             {
-                tile.HeightCanvas.AddChild(CreateBrushQuad(px, py, rxPx, rzPx, b.RotationRad, _brushSubShader, kindInt, b.HeightDelta));
-                tile.HeightCanvas.AddChild(CreateBrushQuad(px, py, rxPx, rzPx, b.RotationRad, _brushAddShader, kindInt, b.HeightDelta));
+                tile.HeightCanvas.AddChild(CreateBrushQuad(px, py, rxPx, rzPx, b.RotationRad, _brushSubShader, kindInt, b.HeightDelta, _white1x1));
+                tile.HeightCanvas.AddChild(CreateBrushQuad(px, py, rxPx, rzPx, b.RotationRad, _brushAddShader, kindInt, b.HeightDelta, _white1x1));
             }
             else if (b.Kind == TerrainBrushKind.Road || b.HeightDelta < 0f)
             {
-                tile.HeightCanvas.AddChild(CreateBrushQuad(px, py, rxPx, rzPx, b.RotationRad, _brushSubShader, kindInt, b.HeightDelta));
+                tile.HeightCanvas.AddChild(CreateBrushQuad(px, py, rxPx, rzPx, b.RotationRad, _brushSubShader, kindInt, b.HeightDelta, _white1x1));
             }
             else
             {
-                tile.HeightCanvas.AddChild(CreateBrushQuad(px, py, rxPx, rzPx, b.RotationRad, _brushAddShader, kindInt, b.HeightDelta));
+                tile.HeightCanvas.AddChild(CreateBrushQuad(px, py, rxPx, rzPx, b.RotationRad, _brushAddShader, kindInt, b.HeightDelta, _white1x1));
             }
 
             // 2. Albedo brush pass
-            var albedoQuad = CreateOrientedQuad(px, py, rxPx, rzPx, b.RotationRad);
+            var albedoQuad = CreateOrientedQuad(px, py, rxPx, rzPx, b.RotationRad, _white1x1);
             var albedoMat = new ShaderMaterial { Shader = _brushAlbedoShader };
             albedoMat.SetShaderParameter("brush_kind", kindInt);
             albedoMat.SetShaderParameter("brush_albedo", new Vector3(b.AlbedoR, b.AlbedoG, b.AlbedoB));
@@ -294,8 +325,10 @@ public partial class TerrainRenderer : Node3D
         tile.AlbedoViewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
     }
 
-    private static Polygon2D CreateClearQuad(Color color)
+    private static Polygon2D CreateClearQuad(Color color, Shader clearShader, ImageTexture whiteTex)
     {
+        var mat = new ShaderMaterial { Shader = clearShader };
+        mat.SetShaderParameter("clear_color", color);
         return new Polygon2D
         {
             Polygon = new[]
@@ -305,14 +338,17 @@ public partial class TerrainRenderer : Node3D
                 new Vector2(ViewportSize, ViewportSize),
                 new Vector2(0f, ViewportSize)
             },
-            Color = color
+            UV = BrushUv,
+            Texture = whiteTex,
+            Material = mat
         };
     }
 
     private static Polygon2D CreateOrientedQuad(
         float px, float py,
         float rxPx, float rzPx,
-        float rotationRad)
+        float rotationRad,
+        ImageTexture whiteTex)
     {
         return new Polygon2D
         {
@@ -325,7 +361,8 @@ public partial class TerrainRenderer : Node3D
                 new Vector2(rxPx, rzPx),
                 new Vector2(-rxPx, rzPx)
             },
-            UV = BrushUv
+            UV = BrushUv,
+            Texture = whiteTex
         };
     }
 
@@ -335,9 +372,10 @@ public partial class TerrainRenderer : Node3D
         float rotationRad,
         Shader shader,
         int kindInt,
-        float heightDelta)
+        float heightDelta,
+        ImageTexture whiteTex)
     {
-        var quad = CreateOrientedQuad(px, py, rxPx, rzPx, rotationRad);
+        var quad = CreateOrientedQuad(px, py, rxPx, rzPx, rotationRad, whiteTex);
         var mat = new ShaderMaterial { Shader = shader };
         mat.SetShaderParameter("brush_kind", kindInt);
         mat.SetShaderParameter("height_delta", heightDelta);
