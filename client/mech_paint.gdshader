@@ -165,6 +165,13 @@ void resolve_role_accent(int role, out vec3 col, out float met, out float rgh, o
 }
 
 void fragment() {
+	if (v_alpha < 0.99) {
+		float dither = fract(sin(dot(floor(FRAGCOORD.xy), vec2(12.9898, 78.233))) * 43758.5453);
+		if (v_alpha < dither) {
+			discard;
+		}
+	}
+
 	vec3 mat_base_col = base_color.rgb;
 	float mat_rough = roughness;
 	float mat_metal = metallic;

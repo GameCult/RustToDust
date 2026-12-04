@@ -1714,7 +1714,8 @@ namespace RustToDust.Ymir
                     tracerColor,
                     tracerTtl,
                     weaponClass,
-                    mod.Spec.Id));
+                    mod.Spec.Id,
+                    State.AllocateTracerId()));
             }
 
             shooterGrid.InjectHardpointHeat(mod.HardpointId, mod.Spec.HeatOutput);

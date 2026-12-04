@@ -47,7 +47,8 @@ namespace RustToDust.Core
         uint ColorRgba,
         float Ttl,
         WeaponVisualClass WeaponClass = WeaponVisualClass.KineticLight,
-        string WeaponId = "");
+        string WeaponId = "",
+        int Id = 0);
 
     public readonly record struct HitFeedbackEvent(
         long EventId,
@@ -165,6 +166,7 @@ namespace RustToDust.Core
 
         private int _nextDropId = 1;
         private long _nextHitEventId = 1;
+        private int _nextTracerId = 1;
 
         public MatchState(int seed = 42)
         {
@@ -210,6 +212,7 @@ namespace RustToDust.Core
         public event Action<ContenderState>? ChassisSwapped;
 
         public long AllocateHitEventId() => _nextHitEventId++;
+        public int AllocateTracerId() => _nextTracerId++;
 
         public static WeaponVisualClass ClassifyWeaponVisual(string weaponId) => weaponId switch
         {

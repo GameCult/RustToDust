@@ -383,6 +383,22 @@ def validate_vehicle(vid: str) -> dict[str, Any]:
     if plane not in ("Dorsal", "Coronal"):
         raise AssertionError(f"{vid}: invalid plane {plane!r}")
 
+    # 3b. Check every mesh primitive carries baked COLOR_0 attributes (AO, Edge, Island, RestHeight)
+    meshes = gltf.get("meshes", [])
+    if not meshes:
+        raise AssertionError(f"{vid}: GLB contains no meshes")
+    prim_count = 0
+    for m_idx, mesh in enumerate(meshes):
+        for p_idx, prim in enumerate(mesh.get("primitives", [])):
+            attrs = prim.get("attributes") or {}
+            if "COLOR_0" not in attrs:
+                raise AssertionError(
+                    f"{vid}: mesh[{m_idx}] ({mesh.get('name', '?')}) primitive[{p_idx}] missing COLOR_0 attribute"
+                )
+            prim_count += 1
+    if prim_count == 0:
+        raise AssertionError(f"{vid}: GLB contains zero mesh primitives")
+
     # 4. Check GLB triangle count & grounded +Y-up / +Z-forward bounds
     tri_total, g_min, g_max = compute_glb_stats(gltf, bin_blob)
     max_tris = 50000 if vid in RETROFIT_MECHS else 35000
