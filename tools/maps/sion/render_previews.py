@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Blender 5.3.0 headless preview renderer for Sion, Switzerland map assets.
+Blender 5.3.0 headless preview renderer for Sion, Switzerland 3km tiled map assets.
 Produces:
-  - tools/maps/sion/previews/sion_overview.png
+  - tools/maps/sion/previews/sion_3km_overview.png
   - tools/maps/sion/previews/sion_lod1_closeup.png
 """
 
@@ -10,12 +10,12 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import struct
 import sys
 from pathlib import Path
 
 import bpy
+import numpy as np
 from mathutils import Vector
 
 
@@ -33,39 +33,51 @@ def create_terrain_mesh(hm_path: Path, meta: dict) -> bpy.types.Object:
     expected = grid_res * grid_res * 4
     if len(raw) != expected:
         raise RuntimeError(f"heightmap.f32 size mismatch: {len(raw)} != {expected}")
-    heights = struct.unpack(f"<{grid_res * grid_res}f", raw)
+    heights = np.frombuffer(raw, dtype="<f4").reshape(grid_res, grid_res)
 
     # Map RustToDust (X, Y_up, Z_south) -> Blender (X_east, Y_north = -Z_south, Z_up = Y_up)
-    verts = []
-    for iz in range(grid_res):
-        z_rtd = -half + iz * step
-        y_bl = -z_rtd  # North (+768) -> South (-768)
-        row_off = iz * grid_res
-        for ix in range(grid_res):
-            x_bl = -half + ix * step
-            z_bl = heights[row_off + ix]
-            verts.append((x_bl, y_bl, z_bl))
+    xs = -half + np.arange(grid_res, dtype=np.float32) * step
+    zs = -half + np.arange(grid_res, dtype=np.float32) * step
+    gx, gz = np.meshgrid(xs, zs)  # (grid_res, grid_res), row iz=0..N-1 (North->South)
+    verts_np = np.column_stack([gx.ravel(), (-gz).ravel(), heights.ravel()]).astype(np.float32)
 
-    faces = []
-    for iz in range(grid_res - 1):
-        r0 = iz * grid_res
-        r1 = (iz + 1) * grid_res
-        for ix in range(grid_res - 1):
-            # iz increases southward (-Y_bl), ix increases eastward (+X_bl)
-            # CCW looking from +Z_bl: (r1+ix) -> (r1+ix+1) -> (r0+ix+1) -> (r0+ix)
-            faces.append((r1 + ix, r1 + ix + 1, r0 + ix + 1, r0 + ix))
+    # Quad indices: iz increases southward (-Y_bl), ix increases eastward (+X_bl)
+    # CCW looking from +Z_bl: (r1+ix) -> (r1+ix+1) -> (r0+ix+1) -> (r0+ix)
+    ix = np.arange(grid_res - 1, dtype=np.int32)
+    iz = np.arange(grid_res - 1, dtype=np.int32)
+    ixg, izg = np.meshgrid(ix, iz)
+    r0 = izg * grid_res + ixg
+    r1 = (izg + 1) * grid_res + ixg
+    quads = np.stack([r1, r1 + 1, r0 + 1, r0], axis=-1).reshape(-1, 4)
 
     mesh = bpy.data.meshes.new("SionTerrainMesh")
-    mesh.from_pydata(verts, [], faces)
-    mesh.polygons.foreach_set("use_smooth", [True] * len(mesh.polygons))
-    mesh.update()
+    n_verts = len(verts_np)
+    n_faces = len(quads)
+    mesh.vertices.add(n_verts)
+    mesh.vertices.foreach_set("co", verts_np.ravel())
+    mesh.loops.add(n_faces * 4)
+    mesh.loops.foreach_set("vertex_index", quads.ravel())
+    mesh.polygons.add(n_faces)
+    mesh.polygons.foreach_set("loop_start", np.arange(0, n_faces * 4, 4, dtype=np.int32))
+    mesh.polygons.foreach_set("loop_total", np.full(n_faces, 4, dtype=np.int32))
+    mesh.polygons.foreach_set("use_smooth", [True] * n_faces)
 
+    # UV coordinates matching terrain_surface.png (row 0 = North -> v=1.0, row H-1 = South -> v=0.0)
+    u_vert = (gx.ravel() + half) / size_m
+    v_vert = 1.0 - (gz.ravel() + half) / size_m
+    uv_vert = np.column_stack([u_vert, v_vert]).astype(np.float32)
+    loop_vidx = quads.ravel()
+    uv_loops = uv_vert[loop_vidx]
+    uv_layer = mesh.uv_layers.new(name="UVMap")
+    uv_layer.data.foreach_set("uv", uv_loops.ravel())
+
+    mesh.update()
     obj = bpy.data.objects.new("SionTerrain", mesh)
     bpy.context.collection.objects.link(obj)
     return obj
 
 
-def build_terrain_material(meta: dict) -> bpy.types.Material:
+def build_terrain_material(assets_dir: Path, meta: dict) -> bpy.types.Material:
     mat = bpy.data.materials.new("SionTerrainMat")
     mat.use_nodes = True
     nt = mat.node_tree
@@ -73,67 +85,22 @@ def build_terrain_material(meta: dict) -> bpy.types.Material:
 
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
-    bsdf.inputs["Roughness"].default_value = 0.88
+    bsdf.inputs["Roughness"].default_value = 0.86
     nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
 
+    surf_name = meta.get("surfaceTexture", "terrain_surface.png")
+    surf_path = assets_dir / surf_name
+    if not surf_path.exists():
+        raise FileNotFoundError(f"Missing terrain surface texture: {surf_path}")
+
     tex_coord = nt.nodes.new("ShaderNodeTexCoord")
-    geom = nt.nodes.new("ShaderNodeNewGeometry")
-
-    # Separate Z position (elevation) & Z normal (flatness)
-    sep_pos = nt.nodes.new("ShaderNodeSeparateXYZ")
-    nt.links.new(geom.outputs["Position"], sep_pos.inputs["Vector"])
-
-    sep_nrm = nt.nodes.new("ShaderNodeSeparateXYZ")
-    nt.links.new(geom.outputs["Normal"], sep_nrm.inputs["Vector"])
-
-    # Procedural noise for alpine rock / grass variation
-    noise = nt.nodes.new("ShaderNodeTexNoise")
-    noise.inputs["Scale"].default_value = 0.035
-    noise.inputs["Detail"].default_value = 6.0
-    noise.inputs["Roughness"].default_value = 0.65
-    nt.links.new(tex_coord.outputs["Object"], noise.inputs["Vector"])
-
-    # Elevation ramp: valley floor -> mid-slope -> upper hill
-    max_y = max(120.0, float(meta.get("maxY", 180.0)))
-    map_elev = nt.nodes.new("ShaderNodeMapRange")
-    map_elev.inputs["From Min"].default_value = -2.0
-    map_elev.inputs["From Max"].default_value = max_y * 0.75
-    nt.links.new(sep_pos.outputs["Z"], map_elev.inputs["Value"])
-
-    # Valley floor urban/gravel vs hillside vineyard/alpine grass
-    mix_elev = nt.nodes.new("ShaderNodeMix")
-    mix_elev.data_type = "RGBA"
-    mix_elev.inputs["A"].default_value = (0.28, 0.27, 0.24, 1.0)  # valley floor stone/asphalt
-    mix_elev.inputs["B"].default_value = (0.19, 0.27, 0.13, 1.0)  # alpine grass & vineyard slope
-    nt.links.new(map_elev.outputs["Result"], mix_elev.inputs["Factor"])
-
-    # Subtle noise modulation on grass/ground
-    mix_noise = nt.nodes.new("ShaderNodeMix")
-    mix_noise.data_type = "RGBA"
-    mix_noise.inputs["B"].default_value = (0.31, 0.34, 0.21, 1.0)
-    map_n = nt.nodes.new("ShaderNodeMapRange")
-    map_n.inputs["From Min"].default_value = 0.3
-    map_n.inputs["From Max"].default_value = 0.75
-    map_n.inputs["To Max"].default_value = 0.45
-    nt.links.new(noise.outputs["Fac"], map_n.inputs["Value"])
-    nt.links.new(map_n.outputs["Result"], mix_noise.inputs["Factor"])
-    nt.links.new(mix_elev.outputs["Result"], mix_noise.inputs["A"])
-
-    # Steep cliff rock mask (Normal.Z < 0.80 -> exposed Sion limestone/slate rock)
-    slope_ramp = nt.nodes.new("ShaderNodeMapRange")
-    slope_ramp.inputs["From Min"].default_value = 0.70
-    slope_ramp.inputs["From Max"].default_value = 0.86
-    slope_ramp.inputs["To Min"].default_value = 1.0
-    slope_ramp.inputs["To Max"].default_value = 0.0
-    nt.links.new(sep_nrm.outputs["Z"], slope_ramp.inputs["Value"])
-
-    mix_cliff = nt.nodes.new("ShaderNodeMix")
-    mix_cliff.data_type = "RGBA"
-    mix_cliff.inputs["B"].default_value = (0.34, 0.31, 0.28, 1.0)  # cliff rock
-    nt.links.new(slope_ramp.outputs["Result"], mix_cliff.inputs["Factor"])
-    nt.links.new(mix_noise.outputs["Result"], mix_cliff.inputs["A"])
-
-    nt.links.new(mix_cliff.outputs["Result"], bsdf.inputs["Base Color"])
+    tex_img = nt.nodes.new("ShaderNodeTexImage")
+    img = bpy.data.images.load(str(surf_path))
+    img.colorspace_settings.name = "sRGB"
+    tex_img.image = img
+    tex_img.extension = "EXTEND"
+    nt.links.new(tex_coord.outputs["UV"], tex_img.inputs["Vector"])
+    nt.links.new(tex_img.outputs["Color"], bsdf.inputs["Base Color"])
     return mat
 
 
@@ -230,28 +197,41 @@ def main() -> None:
     setup_lighting_and_world()
 
     terrain_obj = create_terrain_mesh(assets_dir / "heightmap.f32", meta)
-    terrain_obj.data.materials.append(build_terrain_material(meta))
+    terrain_obj.data.materials.append(build_terrain_material(assets_dir, meta))
 
-    # Import LOD1 glTF city
-    bpy.ops.import_scene.gltf(filepath=str(assets_dir / "sion_lod1.glb"))
+    # Load all tiled buildings (LOD1 for central core tiles, LOD2 for outer ring tiles)
+    tiles = meta.get("tiles", [])
+    if not tiles:
+        raise RuntimeError("No tiles found in metadata.json")
+    for t in tiles:
+        tx, tz = int(t["tx"]), int(t["tz"])
+        use_lod1 = (1 <= tx <= 4 and 1 <= tz <= 4)
+        rel = t["lod1"] if use_lod1 else t["lod2"]
+        bpy.ops.import_scene.gltf(filepath=str(assets_dir / rel))
 
     scene = bpy.context.scene
     configure_renderer(scene, 1600, 1000)
 
     cam_data = bpy.data.cameras.new("PreviewCam")
-    cam_data.clip_start = 0.5
-    cam_data.clip_end = 6000.0
+    cam_data.clip_start = 1.0
+    cam_data.clip_end = 10000.0
     cam_obj = bpy.data.objects.new("PreviewCam", cam_data)
     bpy.context.collection.objects.link(cam_obj)
     scene.camera = cam_obj
 
-    # 1. Overview render: high WSW oblique aerial separating Valere & Tourbillon twin hills above Old Town & valley
-    cam_data.lens = 30.0
-    cam_obj.location = Vector((-920.0, -560.0, 560.0))
-    point_camera_at(cam_obj, Vector((95.0, 125.0, 48.0)))
-    scene.render.filepath = str(preview_dir / "sion_overview.png")
+    # 1. 3km Overview render: WSW elevated aerial framing Valere, Tourbillon, Old Town,
+    #    railway/industrial yards, Rhone river + bridges, and terraced northern hillsides
+    cam_data.lens = 25.0
+    cam_obj.location = Vector((-1620.0, -1380.0, 960.0))
+    point_camera_at(cam_obj, Vector((110.0, 90.0, 40.0)))
+    scene.render.filepath = str(preview_dir / "sion_3km_overview.png")
     bpy.ops.render.render(write_still=True)
     print(f"[Render] Saved {scene.render.filepath}")
+
+    # Remove obsolete 1.5km overview if present
+    old_overview = preview_dir / "sion_overview.png"
+    if old_overview.exists():
+        old_overview.unlink()
 
     # 2. Low hero close-up: locate Valere from manifest and frame Old Town slope + Valere citadel + Tourbillon
     valere = None

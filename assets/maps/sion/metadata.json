@@ -6,31 +6,1141 @@
     "ch.swisstopo.swissbuildings3d_3_0 (LOD2 3D Buildings, Open Government Data)"
   ],
   "stacItems": [
+    "swissalti3d_2024_2592-1118",
+    "swissalti3d_2024_2592-1119",
+    "swissalti3d_2024_2592-1120",
+    "swissalti3d_2024_2592-1121",
+    "swissalti3d_2024_2593-1118",
     "swissalti3d_2024_2593-1119",
     "swissalti3d_2024_2593-1120",
+    "swissalti3d_2024_2593-1121",
+    "swissalti3d_2024_2594-1118",
     "swissalti3d_2024_2594-1119",
     "swissalti3d_2024_2594-1120",
+    "swissalti3d_2024_2594-1121",
+    "swissalti3d_2024_2595-1118",
+    "swissalti3d_2024_2595-1119",
+    "swissalti3d_2024_2595-1120",
+    "swissalti3d_2024_2595-1121",
     "swissbuildings3d_3_0_2020_1306-12",
-    "swissbuildings3d_3_0_2020_1306-21"
+    "swissbuildings3d_3_0_2020_1306-14",
+    "swissbuildings3d_3_0_2020_1306-21",
+    "swissbuildings3d_3_0_2020_1306-23"
   ],
   "crs": "EPSG:2056",
-  "originE": 2593432.0,
-  "originN": 1119412.0,
-  "centerE": 2594200.0,
-  "centerN": 1120180.0,
-  "baseElevationM": 486.51,
-  "minY": -4.206,
-  "maxY": 171.843,
-  "reliefM": 176.05,
-  "sizeMeters": 1536.0,
-  "gridRes": 513,
+  "originE": 2592614.0,
+  "originN": 1118514.0,
+  "centerE": 2594150.0,
+  "centerN": 1120050.0,
+  "baseElevationM": 483.41,
+  "minY": -5.863,
+  "maxY": 304.92,
+  "reliefM": 310.783,
+  "sizeMeters": 3072.0,
+  "tileGrid": 6,
+  "tileSizeMeters": 512.0,
+  "gridRes": 1025,
   "cellSizeMeters": 3.0,
   "heightmapFormat": "float32_le_row_major",
+  "surfaceTexture": "terrain_surface.png",
+  "surfaceTextureSize": 2048,
+  "surfaceTextureFormat": "png_rgb_north_to_south_west_to_east",
+  "collisionFormat": {
+    "magic": "RCOL",
+    "version": 1,
+    "headerBytes": 48,
+    "headerLayout": "magic[4], uint32 version, int32 tx, int32 tz, uint32 vertexCount, uint32 indexCount, float32[3] boundsMin, float32[3] boundsMax",
+    "vertexLayout": "float32[vertexCount * 3] (X, Y, Z in arena glTF space)",
+    "indexLayout": "int32[indexCount] (CCW outward triangles)"
+  },
   "rowOrder": "north_to_south_z_neg_to_pos",
   "colOrder": "west_to_east_x_neg_to_pos",
   "coordinateTransform": {
     "X": "E - centerE (East = +X)",
     "Y": "Z_asl - baseElevationM (Up = +Y)",
     "Z": "-(N - centerN) (North = -Z)"
-  }
+  },
+  "tileCount": 36,
+  "tiles": [
+    {
+      "tx": 0,
+      "tz": 0,
+      "lod2": "tiles/lod2_0_0.glb",
+      "lod1": "tiles/lod1_0_0.glb",
+      "collision": "tiles/col_0_0.bin",
+      "buildingCount": 166,
+      "lod2Tris": 11394,
+      "lod2Bytes": 588932,
+      "colVerts": 14880,
+      "colTris": 11268,
+      "colBytes": 313824,
+      "center": [
+        -1280.0,
+        0.0,
+        -1280.0
+      ],
+      "boundsMin": [
+        -1546.056,
+        260.242,
+        -1542.931
+      ],
+      "boundsMax": [
+        -1010.277,
+        305.043,
+        -1010.118
+      ],
+      "lod1Tris": 13480,
+      "lod1Bytes": 688656
+    },
+    {
+      "tx": 0,
+      "tz": 1,
+      "lod2": "tiles/lod2_0_1.glb",
+      "lod1": "tiles/lod1_0_1.glb",
+      "collision": "tiles/col_0_1.bin",
+      "buildingCount": 144,
+      "lod2Tris": 8665,
+      "lod2Bytes": 440804,
+      "colVerts": 11107,
+      "colTris": 8559,
+      "colBytes": 236040,
+      "center": [
+        -1280.0,
+        0.0,
+        -768.0
+      ],
+      "boundsMin": [
+        -1547.395,
+        164.126,
+        -1030.299
+      ],
+      "boundsMax": [
+        -1031.902,
+        282.001,
+        -506.363
+      ],
+      "lod1Tris": 9756,
+      "lod1Bytes": 492256
+    },
+    {
+      "tx": 0,
+      "tz": 2,
+      "lod2": "tiles/lod2_0_2.glb",
+      "lod1": "tiles/lod1_0_2.glb",
+      "collision": "tiles/col_0_2.bin",
+      "buildingCount": 88,
+      "lod2Tris": 6119,
+      "lod2Bytes": 321308,
+      "colVerts": 7885,
+      "colTris": 5710,
+      "colBytes": 163188,
+      "center": [
+        -1280.0,
+        0.0,
+        -256.0
+      ],
+      "boundsMin": [
+        -1539.297,
+        12.895,
+        -512.019
+      ],
+      "boundsMax": [
+        -1011.797,
+        207.918,
+        16.535
+      ],
+      "lod1Tris": 7246,
+      "lod1Bytes": 375504
+    },
+    {
+      "tx": 0,
+      "tz": 3,
+      "lod2": "tiles/lod2_0_3.glb",
+      "lod1": "tiles/lod1_0_3.glb",
+      "collision": "tiles/col_0_3.bin",
+      "buildingCount": 113,
+      "lod2Tris": 9586,
+      "lod2Bytes": 500104,
+      "colVerts": 12640,
+      "colTris": 9120,
+      "colBytes": 261168,
+      "center": [
+        -1280.0,
+        0.0,
+        256.0
+      ],
+      "boundsMin": [
+        -1545.137,
+        -4.677,
+        -20.359
+      ],
+      "boundsMax": [
+        -1012.152,
+        98.628,
+        522.141
+      ],
+      "lod1Tris": 11660,
+      "lod1Bytes": 598628
+    },
+    {
+      "tx": 0,
+      "tz": 4,
+      "lod2": "tiles/lod2_0_4.glb",
+      "lod1": "tiles/lod1_0_4.glb",
+      "collision": "tiles/col_0_4.bin",
+      "buildingCount": 55,
+      "lod2Tris": 3285,
+      "lod2Bytes": 165796,
+      "colVerts": 4232,
+      "colTris": 3277,
+      "colBytes": 90156,
+      "center": [
+        -1280.0,
+        0.0,
+        768.0
+      ],
+      "boundsMin": [
+        -1542.234,
+        -5.68,
+        491.398
+      ],
+      "boundsMax": [
+        -1035.621,
+        42.218,
+        1047.621
+      ],
+      "lod1Tris": 3720,
+      "lod1Bytes": 184348
+    },
+    {
+      "tx": 0,
+      "tz": 5,
+      "lod2": "tiles/lod2_0_5.glb",
+      "lod1": "tiles/lod1_0_5.glb",
+      "collision": "tiles/col_0_5.bin",
+      "buildingCount": 34,
+      "lod2Tris": 1641,
+      "lod2Bytes": 84044,
+      "colVerts": 1976,
+      "colTris": 1641,
+      "colBytes": 43452,
+      "center": [
+        -1280.0,
+        0.0,
+        1280.0
+      ],
+      "boundsMin": [
+        -1566.132,
+        -3.427,
+        1073.149
+      ],
+      "boundsMax": [
+        -1023.434,
+        23.29,
+        1529.117
+      ],
+      "lod1Tris": 2381,
+      "lod1Bytes": 122052
+    },
+    {
+      "tx": 1,
+      "tz": 0,
+      "lod2": "tiles/lod2_1_0.glb",
+      "lod1": "tiles/lod1_1_0.glb",
+      "collision": "tiles/col_1_0.bin",
+      "buildingCount": 50,
+      "lod2Tris": 2626,
+      "lod2Bytes": 137832,
+      "colVerts": 3543,
+      "colTris": 2626,
+      "colBytes": 74076,
+      "center": [
+        -768.0,
+        0.0,
+        -1280.0
+      ],
+      "boundsMin": [
+        -1032.996,
+        280.451,
+        -1540.333
+      ],
+      "boundsMax": [
+        -564.015,
+        305.354,
+        -1187.799
+      ],
+      "lod1Tris": 3376,
+      "lod1Bytes": 172152
+    },
+    {
+      "tx": 1,
+      "tz": 1,
+      "lod2": "tiles/lod2_1_1.glb",
+      "lod1": "tiles/lod1_1_1.glb",
+      "collision": "tiles/col_1_1.bin",
+      "buildingCount": 41,
+      "lod2Tris": 2085,
+      "lod2Bytes": 112644,
+      "colVerts": 2718,
+      "colTris": 1965,
+      "colBytes": 56244,
+      "center": [
+        -768.0,
+        0.0,
+        -768.0
+      ],
+      "boundsMin": [
+        -1021.371,
+        49.525,
+        -898.786
+      ],
+      "boundsMax": [
+        -501.414,
+        208.412,
+        -503.779
+      ],
+      "lod1Tris": 2652,
+      "lod1Bytes": 139388
+    },
+    {
+      "tx": 1,
+      "tz": 2,
+      "lod2": "tiles/lod2_1_2.glb",
+      "lod1": "tiles/lod1_1_2.glb",
+      "collision": "tiles/col_1_2.bin",
+      "buildingCount": 164,
+      "lod2Tris": 11715,
+      "lod2Bytes": 614372,
+      "colVerts": 15712,
+      "colTris": 11068,
+      "colBytes": 321408,
+      "center": [
+        -768.0,
+        0.0,
+        -256.0
+      ],
+      "boundsMin": [
+        -1034.941,
+        11.698,
+        -526.488
+      ],
+      "boundsMax": [
+        -504.941,
+        125.997,
+        17.166
+      ],
+      "lod1Tris": 16285,
+      "lod1Bytes": 846908
+    },
+    {
+      "tx": 1,
+      "tz": 3,
+      "lod2": "tiles/lod2_1_3.glb",
+      "lod1": "tiles/lod1_1_3.glb",
+      "collision": "tiles/col_1_3.bin",
+      "buildingCount": 138,
+      "lod2Tris": 10546,
+      "lod2Bytes": 543092,
+      "colVerts": 14382,
+      "colTris": 10509,
+      "colBytes": 298740,
+      "center": [
+        -768.0,
+        0.0,
+        256.0
+      ],
+      "boundsMin": [
+        -1037.914,
+        -4.639,
+        -37.108
+      ],
+      "boundsMax": [
+        -443.449,
+        40.721,
+        537.126
+      ],
+      "lod1Tris": 15651,
+      "lod1Bytes": 803884
+    },
+    {
+      "tx": 1,
+      "tz": 4,
+      "lod2": "tiles/lod2_1_4.glb",
+      "lod1": "tiles/lod1_1_4.glb",
+      "collision": "tiles/col_1_4.bin",
+      "buildingCount": 38,
+      "lod2Tris": 2524,
+      "lod2Bytes": 128996,
+      "colVerts": 3296,
+      "colTris": 2502,
+      "colBytes": 69624,
+      "center": [
+        -768.0,
+        0.0,
+        768.0
+      ],
+      "boundsMin": [
+        -1099.73,
+        -2.707,
+        479.377
+      ],
+      "boundsMax": [
+        -525.465,
+        23.422,
+        1055.034
+      ],
+      "lod1Tris": 2974,
+      "lod1Bytes": 147548
+    },
+    {
+      "tx": 1,
+      "tz": 5,
+      "lod2": "tiles/lod2_1_5.glb",
+      "lod1": "tiles/lod1_1_5.glb",
+      "collision": "tiles/col_1_5.bin",
+      "buildingCount": 42,
+      "lod2Tris": 1912,
+      "lod2Bytes": 99916,
+      "colVerts": 2530,
+      "colTris": 1912,
+      "colBytes": 53352,
+      "center": [
+        -768.0,
+        0.0,
+        1280.0
+      ],
+      "boundsMin": [
+        -1024.523,
+        -2.51,
+        1013.78
+      ],
+      "boundsMax": [
+        -488.918,
+        26.437,
+        1530.035
+      ],
+      "lod1Tris": 2617,
+      "lod1Bytes": 127840
+    },
+    {
+      "tx": 2,
+      "tz": 0,
+      "lod2": "tiles/lod2_2_0.glb",
+      "lod1": "tiles/lod1_2_0.glb",
+      "collision": "tiles/col_2_0.bin",
+      "buildingCount": 16,
+      "lod2Tris": 847,
+      "lod2Bytes": 48024,
+      "colVerts": 1191,
+      "colTris": 835,
+      "colBytes": 24360,
+      "center": [
+        -256.0,
+        0.0,
+        -1280.0
+      ],
+      "boundsMin": [
+        -500.015,
+        78.33,
+        -1531.718
+      ],
+      "boundsMax": [
+        7.269,
+        279.265,
+        -1024.065
+      ],
+      "lod1Tris": 1102,
+      "lod1Bytes": 60608
+    },
+    {
+      "tx": 2,
+      "tz": 1,
+      "lod2": "tiles/lod2_2_1.glb",
+      "lod1": "tiles/lod1_2_1.glb",
+      "collision": "tiles/col_2_1.bin",
+      "buildingCount": 121,
+      "lod2Tris": 10933,
+      "lod2Bytes": 587944,
+      "colVerts": 15353,
+      "colTris": 10700,
+      "colBytes": 312684,
+      "center": [
+        -256.0,
+        0.0,
+        -768.0
+      ],
+      "boundsMin": [
+        -526.844,
+        41.641,
+        -1045.61
+      ],
+      "boundsMax": [
+        6.731,
+        108.915,
+        -494.241
+      ],
+      "lod1Tris": 14860,
+      "lod1Bytes": 791384
+    },
+    {
+      "tx": 2,
+      "tz": 2,
+      "lod2": "tiles/lod2_2_2.glb",
+      "lod1": "tiles/lod1_2_2.glb",
+      "collision": "tiles/col_2_2.bin",
+      "buildingCount": 130,
+      "lod2Tris": 18764,
+      "lod2Bytes": 1056476,
+      "colVerts": 27755,
+      "colTris": 18493,
+      "colBytes": 555024,
+      "center": [
+        -256.0,
+        0.0,
+        -256.0
+      ],
+      "boundsMin": [
+        -580.315,
+        18.195,
+        -528.981
+      ],
+      "boundsMax": [
+        17.887,
+        96.714,
+        47.924
+      ],
+      "lod1Tris": 36633,
+      "lod1Bytes": 1962212
+    },
+    {
+      "tx": 2,
+      "tz": 3,
+      "lod2": "tiles/lod2_2_3.glb",
+      "lod1": "tiles/lod1_2_3.glb",
+      "collision": "tiles/col_2_3.bin",
+      "buildingCount": 81,
+      "lod2Tris": 9035,
+      "lod2Bytes": 493852,
+      "colVerts": 13240,
+      "colTris": 8851,
+      "colBytes": 265140,
+      "center": [
+        -256.0,
+        0.0,
+        256.0
+      ],
+      "boundsMin": [
+        -539.387,
+        0.845,
+        -12.595
+      ],
+      "boundsMax": [
+        38.391,
+        48.016,
+        522.511
+      ],
+      "lod1Tris": 24340,
+      "lod1Bytes": 1303228
+    },
+    {
+      "tx": 2,
+      "tz": 4,
+      "lod2": "tiles/lod2_2_4.glb",
+      "lod1": "tiles/lod1_2_4.glb",
+      "collision": "tiles/col_2_4.bin",
+      "buildingCount": 44,
+      "lod2Tris": 3315,
+      "lod2Bytes": 172488,
+      "colVerts": 4388,
+      "colTris": 3293,
+      "colBytes": 92220,
+      "center": [
+        -256.0,
+        0.0,
+        768.0
+      ],
+      "boundsMin": [
+        -558.116,
+        -2.247,
+        485.877
+      ],
+      "boundsMax": [
+        23.758,
+        43.921,
+        1009.472
+      ],
+      "lod1Tris": 4691,
+      "lod1Bytes": 242564
+    },
+    {
+      "tx": 2,
+      "tz": 5,
+      "lod2": "tiles/lod2_2_5.glb",
+      "lod1": "tiles/lod1_2_5.glb",
+      "collision": "tiles/col_2_5.bin",
+      "buildingCount": 50,
+      "lod2Tris": 2651,
+      "lod2Bytes": 143948,
+      "colVerts": 3700,
+      "colTris": 2571,
+      "colBytes": 75300,
+      "center": [
+        -256.0,
+        0.0,
+        1280.0
+      ],
+      "boundsMin": [
+        -499.758,
+        -0.287,
+        1021.871
+      ],
+      "boundsMax": [
+        -3.859,
+        129.895,
+        1541.812
+      ],
+      "lod1Tris": 4289,
+      "lod1Bytes": 224972
+    },
+    {
+      "tx": 3,
+      "tz": 0,
+      "lod2": "tiles/lod2_3_0.glb",
+      "lod1": "tiles/lod1_3_0.glb",
+      "collision": "tiles/col_3_0.bin",
+      "buildingCount": 72,
+      "lod2Tris": 4455,
+      "lod2Bytes": 230360,
+      "colVerts": 5687,
+      "colTris": 4307,
+      "colBytes": 119976,
+      "center": [
+        256.0,
+        0.0,
+        -1280.0
+      ],
+      "boundsMin": [
+        -9.106,
+        79.363,
+        -1549.693
+      ],
+      "boundsMax": [
+        516.293,
+        233.751,
+        -1013.705
+      ],
+      "lod1Tris": 5251,
+      "lod1Bytes": 268936
+    },
+    {
+      "tx": 3,
+      "tz": 1,
+      "lod2": "tiles/lod2_3_1.glb",
+      "lod1": "tiles/lod1_3_1.glb",
+      "collision": "tiles/col_3_1.bin",
+      "buildingCount": 118,
+      "lod2Tris": 6833,
+      "lod2Bytes": 349856,
+      "colVerts": 9021,
+      "colTris": 6677,
+      "colBytes": 188424,
+      "center": [
+        256.0,
+        0.0,
+        -768.0
+      ],
+      "boundsMin": [
+        -8.379,
+        48.924,
+        -1027.13
+      ],
+      "boundsMax": [
+        520.473,
+        169.722,
+        -521.475
+      ],
+      "lod1Tris": 9073,
+      "lod1Bytes": 450952
+    },
+    {
+      "tx": 3,
+      "tz": 2,
+      "lod2": "tiles/lod2_3_2.glb",
+      "lod1": "tiles/lod1_3_2.glb",
+      "collision": "tiles/col_3_2.bin",
+      "buildingCount": 50,
+      "lod2Tris": 7192,
+      "lod2Bytes": 393472,
+      "colVerts": 7102,
+      "colTris": 5960,
+      "colBytes": 156792,
+      "center": [
+        256.0,
+        0.0,
+        -256.0
+      ],
+      "boundsMin": [
+        -25.629,
+        2.473,
+        -532.988
+      ],
+      "boundsMax": [
+        502.961,
+        189.352,
+        16.267
+      ],
+      "lod1Tris": 21458,
+      "lod1Bytes": 1157012
+    },
+    {
+      "tx": 3,
+      "tz": 3,
+      "lod2": "tiles/lod2_3_3.glb",
+      "lod1": "tiles/lod1_3_3.glb",
+      "collision": "tiles/col_3_3.bin",
+      "buildingCount": 82,
+      "lod2Tris": 6359,
+      "lod2Bytes": 339760,
+      "colVerts": 9108,
+      "colTris": 6253,
+      "colBytes": 184380,
+      "center": [
+        256.0,
+        0.0,
+        256.0
+      ],
+      "boundsMin": [
+        -35.797,
+        1.157,
+        -34.311
+      ],
+      "boundsMax": [
+        492.52,
+        54.532,
+        526.016
+      ],
+      "lod1Tris": 15755,
+      "lod1Bytes": 822616
+    },
+    {
+      "tx": 3,
+      "tz": 4,
+      "lod2": "tiles/lod2_3_4.glb",
+      "lod1": "tiles/lod1_3_4.glb",
+      "collision": "tiles/col_3_4.bin",
+      "buildingCount": 65,
+      "lod2Tris": 3002,
+      "lod2Bytes": 157176,
+      "colVerts": 3991,
+      "colTris": 2894,
+      "colBytes": 82668,
+      "center": [
+        256.0,
+        0.0,
+        768.0
+      ],
+      "boundsMin": [
+        -1.326,
+        0.35,
+        487.22
+      ],
+      "boundsMax": [
+        537.785,
+        25.822,
+        1027.025
+      ],
+      "lod1Tris": 4296,
+      "lod1Bytes": 212216
+    },
+    {
+      "tx": 3,
+      "tz": 5,
+      "lod2": "tiles/lod2_3_5.glb",
+      "lod1": "tiles/lod1_3_5.glb",
+      "collision": "tiles/col_3_5.bin",
+      "buildingCount": 53,
+      "lod2Tris": 3123,
+      "lod2Bytes": 163036,
+      "colVerts": 4126,
+      "colTris": 3078,
+      "colBytes": 86496,
+      "center": [
+        256.0,
+        0.0,
+        1280.0
+      ],
+      "boundsMin": [
+        8.019,
+        0.877,
+        987.364
+      ],
+      "boundsMax": [
+        495.488,
+        159.415,
+        1519.15
+      ],
+      "lod1Tris": 4109,
+      "lod1Bytes": 205840
+    },
+    {
+      "tx": 4,
+      "tz": 0,
+      "lod2": "tiles/lod2_4_0.glb",
+      "lod1": "tiles/lod1_4_0.glb",
+      "collision": "tiles/col_4_0.bin",
+      "buildingCount": 18,
+      "lod2Tris": 1113,
+      "lod2Bytes": 58452,
+      "colVerts": 1496,
+      "colTris": 1113,
+      "colBytes": 31356,
+      "center": [
+        768.0,
+        0.0,
+        -1280.0
+      ],
+      "boundsMin": [
+        505.684,
+        67.229,
+        -1537.321
+      ],
+      "boundsMax": [
+        877.363,
+        274.295,
+        -1086.908
+      ],
+      "lod1Tris": 1444,
+      "lod1Bytes": 74984
+    },
+    {
+      "tx": 4,
+      "tz": 1,
+      "lod2": "tiles/lod2_4_1.glb",
+      "lod1": "tiles/lod1_4_1.glb",
+      "collision": "tiles/col_4_1.bin",
+      "buildingCount": 14,
+      "lod2Tris": 1018,
+      "lod2Bytes": 58300,
+      "colVerts": 1210,
+      "colTris": 942,
+      "colBytes": 25872,
+      "center": [
+        768.0,
+        0.0,
+        -768.0
+      ],
+      "boundsMin": [
+        495.027,
+        3.558,
+        -978.398
+      ],
+      "boundsMax": [
+        976.672,
+        157.446,
+        -504.037
+      ],
+      "lod1Tris": 1365,
+      "lod1Bytes": 75608
+    },
+    {
+      "tx": 4,
+      "tz": 2,
+      "lod2": "tiles/lod2_4_2.glb",
+      "lod1": "tiles/lod1_4_2.glb",
+      "collision": "tiles/col_4_2.bin",
+      "buildingCount": 42,
+      "lod2Tris": 4425,
+      "lod2Bytes": 233824,
+      "colVerts": 5522,
+      "colTris": 4386,
+      "colBytes": 118944,
+      "center": [
+        768.0,
+        0.0,
+        -256.0
+      ],
+      "boundsMin": [
+        499.328,
+        2.184,
+        -502.85
+      ],
+      "boundsMax": [
+        1033.969,
+        89.448,
+        2.281
+      ],
+      "lod1Tris": 5054,
+      "lod1Bytes": 263828
+    },
+    {
+      "tx": 4,
+      "tz": 3,
+      "lod2": "tiles/lod2_4_3.glb",
+      "lod1": "tiles/lod1_4_3.glb",
+      "collision": "tiles/col_4_3.bin",
+      "buildingCount": 65,
+      "lod2Tris": 4567,
+      "lod2Bytes": 236272,
+      "colVerts": 5959,
+      "colTris": 4556,
+      "colBytes": 126228,
+      "center": [
+        768.0,
+        0.0,
+        256.0
+      ],
+      "boundsMin": [
+        522.107,
+        1.139,
+        -14.4
+      ],
+      "boundsMax": [
+        1041.492,
+        36.96,
+        522.428
+      ],
+      "lod1Tris": 5382,
+      "lod1Bytes": 278840
+    },
+    {
+      "tx": 4,
+      "tz": 4,
+      "lod2": "tiles/lod2_4_4.glb",
+      "lod1": "tiles/lod1_4_4.glb",
+      "collision": "tiles/col_4_4.bin",
+      "buildingCount": 52,
+      "lod2Tris": 3923,
+      "lod2Bytes": 210284,
+      "colVerts": 5094,
+      "colTris": 3903,
+      "colBytes": 108012,
+      "center": [
+        768.0,
+        0.0,
+        768.0
+      ],
+      "boundsMin": [
+        476.82,
+        0.435,
+        471.31
+      ],
+      "boundsMax": [
+        1004.543,
+        27.116,
+        1056.785
+      ],
+      "lod1Tris": 4688,
+      "lod1Bytes": 241548
+    },
+    {
+      "tx": 4,
+      "tz": 5,
+      "lod2": "tiles/lod2_4_5.glb",
+      "lod1": "tiles/lod1_4_5.glb",
+      "collision": "tiles/col_4_5.bin",
+      "buildingCount": 16,
+      "lod2Tris": 1067,
+      "lod2Bytes": 57904,
+      "colVerts": 1363,
+      "colTris": 1015,
+      "colBytes": 28584,
+      "center": [
+        768.0,
+        0.0,
+        1280.0
+      ],
+      "boundsMin": [
+        506.594,
+        4.145,
+        1049.851
+      ],
+      "boundsMax": [
+        995.574,
+        124.069,
+        1422.036
+      ],
+      "lod1Tris": 1264,
+      "lod1Bytes": 67056
+    },
+    {
+      "tx": 5,
+      "tz": 0,
+      "lod2": "tiles/lod2_5_0.glb",
+      "lod1": "tiles/lod1_5_0.glb",
+      "collision": "tiles/col_5_0.bin",
+      "buildingCount": 7,
+      "lod2Tris": 345,
+      "lod2Bytes": 22080,
+      "colVerts": 471,
+      "colTris": 345,
+      "colBytes": 9840,
+      "center": [
+        1280.0,
+        0.0,
+        -1280.0
+      ],
+      "boundsMin": [
+        1046.164,
+        5.103,
+        -1524.624
+      ],
+      "boundsMax": [
+        1502.379,
+        137.053,
+        -1026.293
+      ],
+      "lod1Tris": 511,
+      "lod1Bytes": 29780
+    },
+    {
+      "tx": 5,
+      "tz": 1,
+      "lod2": "tiles/lod2_5_1.glb",
+      "lod1": "tiles/lod1_5_1.glb",
+      "collision": "tiles/col_5_1.bin",
+      "buildingCount": 7,
+      "lod2Tris": 406,
+      "lod2Bytes": 24384,
+      "colVerts": 557,
+      "colTris": 398,
+      "colBytes": 11508,
+      "center": [
+        1280.0,
+        0.0,
+        -768.0
+      ],
+      "boundsMin": [
+        1013.32,
+        4.526,
+        -946.625
+      ],
+      "boundsMax": [
+        1502.84,
+        18.437,
+        -613.109
+      ],
+      "lod1Tris": 692,
+      "lod1Bytes": 37412
+    },
+    {
+      "tx": 5,
+      "tz": 2,
+      "lod2": "tiles/lod2_5_2.glb",
+      "lod1": "tiles/lod1_5_2.glb",
+      "collision": "tiles/col_5_2.bin",
+      "buildingCount": 19,
+      "lod2Tris": 1832,
+      "lod2Bytes": 108660,
+      "colVerts": 2431,
+      "colTris": 1832,
+      "colBytes": 51204,
+      "center": [
+        1280.0,
+        0.0,
+        -256.0
+      ],
+      "boundsMin": [
+        990.258,
+        2.669,
+        -327.278
+      ],
+      "boundsMax": [
+        1545.097,
+        24.902,
+        5.311
+      ],
+      "lod1Tris": 2096,
+      "lod1Bytes": 119508
+    },
+    {
+      "tx": 5,
+      "tz": 3,
+      "lod2": "tiles/lod2_5_3.glb",
+      "lod1": "tiles/lod1_5_3.glb",
+      "collision": "tiles/col_5_3.bin",
+      "buildingCount": 82,
+      "lod2Tris": 6318,
+      "lod2Bytes": 321316,
+      "colVerts": 8411,
+      "colTris": 6278,
+      "colBytes": 176316,
+      "center": [
+        1280.0,
+        0.0,
+        256.0
+      ],
+      "boundsMin": [
+        1011.734,
+        3.263,
+        -10.193
+      ],
+      "boundsMax": [
+        1555.777,
+        42.438,
+        511.41
+      ],
+      "lod1Tris": 8052,
+      "lod1Bytes": 398600
+    },
+    {
+      "tx": 5,
+      "tz": 4,
+      "lod2": "tiles/lod2_5_4.glb",
+      "lod1": "tiles/lod1_5_4.glb",
+      "collision": "tiles/col_5_4.bin",
+      "buildingCount": 21,
+      "lod2Tris": 903,
+      "lod2Bytes": 47420,
+      "colVerts": 1177,
+      "colTris": 901,
+      "colBytes": 24984,
+      "center": [
+        1280.0,
+        0.0,
+        768.0
+      ],
+      "boundsMin": [
+        1021.43,
+        4.992,
+        499.811
+      ],
+      "boundsMax": [
+        1462.379,
+        29.764,
+        949.481
+      ],
+      "lod1Tris": 1504,
+      "lod1Bytes": 73524
+    },
+    {
+      "tx": 5,
+      "tz": 5,
+      "lod2": "tiles/lod2_5_5.glb",
+      "lod1": "tiles/lod1_5_5.glb",
+      "collision": "tiles/col_5_5.bin",
+      "buildingCount": 21,
+      "lod2Tris": 1363,
+      "lod2Bytes": 72584,
+      "colVerts": 1767,
+      "colTris": 1335,
+      "colBytes": 37272,
+      "center": [
+        1280.0,
+        0.0,
+        1280.0
+      ],
+      "boundsMin": [
+        1028.355,
+        14.941,
+        1041.767
+      ],
+      "boundsMax": [
+        1523.641,
+        239.532,
+        1482.03
+      ],
+      "lod1Tris": 1523,
+      "lod1Bytes": 81284
+    }
+  ]
 }

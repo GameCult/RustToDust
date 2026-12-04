@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """
 Offline Sion, Switzerland real-world map baker for RustToDust.
-Fetches swissALTI3D DEM + swissBUILDINGS3D 3.0 LOD2 from Swisstopo STAC,
-caches raw downloads in $TEMP/sion-cache, and bakes:
-  - assets/maps/sion/heightmap.f32 (513x513 float32, 3.0m grid, 1536m x 1536m)
+Fetches swissALTI3D DEM + swissBUILDINGS3D 3.0 LOD2 from Swisstopo STAC
+(plus Swisstopo TLM WMS surface masks), caches raw downloads in $TEMP/sion-cache,
+and bakes a 3072m x 3072m (6x6 grid of 512m tiles) playable arena:
+  - assets/maps/sion/heightmap.f32 (1025x1025 float32, 3.0m grid, 3072m x 3072m)
+  - assets/maps/sion/terrain_surface.png (2048x2048 RGB surface albedo)
   - assets/maps/sion/metadata.json
   - assets/maps/sion/buildings_manifest.json
-  - assets/maps/sion/sion_lod2.glb
-  - assets/maps/sion/sion_lod1.glb (procedural LOD1 derived from semantic LOD2)
+  - assets/maps/sion/tiles/lod2_<tx>_<tz>.glb (semantic LOD2 per non-empty tile)
+  - assets/maps/sion/tiles/lod1_<tx>_<tz>.glb (procedural LOD1 per non-empty tile)
+  - assets/maps/sion/tiles/col_<tx>_<tz>.bin  (packed RCOL v1 collision trimesh)
 """
 
 from __future__ import annotations
@@ -27,12 +30,21 @@ import zipfile
 from collections import Counter, defaultdict
 from pathlib import Path
 
+import imagecodecs
 import numpy as np
 import pygltflib
 import pyogrio
 import pyproj
 import shapely
-from scipy.ndimage import map_coordinates
+from scipy.ndimage import (
+    binary_closing,
+    binary_dilation,
+    binary_opening,
+    gaussian_filter,
+    map_coordinates,
+    maximum_filter1d,
+    zoom,
+)
 from shapely.geometry import Polygon, box
 from shapely.ops import unary_union
 import tifffile
@@ -40,22 +52,33 @@ import tifffile
 # ---------------------------------------------------------------------------
 # Arena & Swisstopo constants
 # ---------------------------------------------------------------------------
-ARENA_SIZE_M = 1536.0
-HALF_EXTENT_M = 768.0
-GRID_RES = 513
+ARENA_SIZE_M = 3072.0
+HALF_EXTENT_M = 1536.0
+GRID_RES = 1025
 CELL_SIZE_M = ARENA_SIZE_M / (GRID_RES - 1)  # 3.0m exact
+TILE_GRID = 6
+TILE_SIZE_M = ARENA_SIZE_M / TILE_GRID  # 512.0m exact
 
-# Centered to frame Basilique de Valere (2594286, 1120260), Chateau de Tourbillon (2594455, 1120561),
-# Sion Old Town (west/southwest), and Rhone valley floor / industrial flats (south/east).
-DEFAULT_CENTER_E = 2594200.0
-DEFAULT_CENTER_N = 1120180.0
+SURFACE_TEX_RES = 2048
+
+# Centered around Valere & Tourbillon twin citadels to frame:
+#   - Valere & Tourbillon fortress hills
+#   - Full Sion Old Town
+#   - Railway & industrial yards (south-west / central)
+#   - Rhone river corridor + highway bridges (south/east-to-west)
+#   - Terraced alpine hillsides & vineyards (north/east/south)
+DEFAULT_CENTER_E = 2594150.0
+DEFAULT_CENTER_N = 1120050.0
 
 STAC_ALTI_URL = "https://data.geo.admin.ch/api/stac/v0.9/collections/ch.swisstopo.swissalti3d/items"
 STAC_BLDG_URL = "https://data.geo.admin.ch/api/stac/v0.9/collections/ch.swisstopo.swissbuildings3d_3_0/items"
+WMS_BASE_URL = "https://wms.geo.admin.ch/"
 
 SKIRT_DEPTH_M = 4.0
-MAX_LOD1_TRIS = 280_000
-MAX_LOD1_BYTES = 18 * 1024 * 1024
+MAX_LOD1_TRIS = 275_000
+MAX_TILES_GLB_BYTES = 28_000_000
+MAX_SURFACE_PNG_BYTES = 3_000_000
+MAX_TOTAL_ASSETS_BYTES = 40_000_000
 
 
 # ---------------------------------------------------------------------------
@@ -292,15 +315,29 @@ def acquire_swisstopo_data(
 
 
 # ---------------------------------------------------------------------------
-# DEM stitching & heightmap resampling
+# DEM stitching, heightmap resampling & surface albedo synthesis
 # ---------------------------------------------------------------------------
+def sample_mosaic_grid(
+    mosaic: np.ndarray, e_origin: float, n_top: float, center_e: float, center_n: float, res: int
+) -> np.ndarray:
+    pixel_m = 2.0
+    step_m = ARENA_SIZE_M / (res - 1)
+    xs = -HALF_EXTENT_M + np.arange(res, dtype=np.float64) * step_m
+    zs = -HALF_EXTENT_M + np.arange(res, dtype=np.float64) * step_m
+    e_grid = center_e + xs
+    n_grid = center_n - zs
+    col_1d = (e_grid - e_origin) / pixel_m - 0.5
+    row_1d = (n_top - n_grid) / pixel_m - 0.5
+    row_coords, col_coords = np.meshgrid(row_1d, col_1d, indexing="ij")
+    return map_coordinates(mosaic, [row_coords, col_coords], order=1, mode="nearest").astype(np.float32)
+
+
 def build_heightmap(
     tif_paths: dict[tuple[int, int], Path], center_e: float, center_n: float
-) -> tuple[np.ndarray, float, float, float]:
+) -> tuple[np.ndarray, np.ndarray, float, float, float]:
     ekms = sorted({k[0] for k in tif_paths})
     nkms = sorted({k[1] for k in tif_paths}, reverse=True)  # north-to-south rows
     tile_px = 500
-    pixel_m = 2.0
     mosaic = np.zeros((len(nkms) * tile_px, len(ekms) * tile_px), dtype=np.float32)
 
     for ni, nk in enumerate(nkms):
@@ -314,24 +351,256 @@ def build_heightmap(
     n_top = (nkms[0] + 1) * 1000.0
 
     # Grid coordinates in RustToDust:
-    # row iz (0..512): Z = -768 + iz * 3.0 (North -> South), N = center_n - Z
-    # col ix (0..512): X = -768 + ix * 3.0 (West -> East),   E = center_e + X
-    xs = -HALF_EXTENT_M + np.arange(GRID_RES, dtype=np.float64) * CELL_SIZE_M
-    zs = -HALF_EXTENT_M + np.arange(GRID_RES, dtype=np.float64) * CELL_SIZE_M
-    e_grid = center_e + xs
-    n_grid = center_n - zs
-
-    # Pixel (r, c) center in swissALTI3D RasterPixelIsArea: E0 + (c+0.5)*2, N_top - (r+0.5)*2
-    col_1d = (e_grid - e_origin) / pixel_m - 0.5
-    row_1d = (n_top - n_grid) / pixel_m - 0.5
-    row_coords, col_coords = np.meshgrid(row_1d, col_1d, indexing="ij")
-
-    hm_asl = map_coordinates(mosaic, [row_coords, col_coords], order=1, mode="nearest").astype(np.float32)
+    # row iz (0..1024): Z = -1536 + iz * 3.0 (North -> South), N = center_n - Z
+    # col ix (0..1024): X = -1536 + ix * 3.0 (West -> East),   E = center_e + X
+    hm_asl = sample_mosaic_grid(mosaic, e_origin, n_top, center_e, center_n, GRID_RES)
+    surf_dem_asl = sample_mosaic_grid(mosaic, e_origin, n_top, center_e, center_n, SURFACE_TEX_RES)
 
     # Anchor valley floor near y = 0m using 5th percentile
     base_elev = round(float(np.percentile(hm_asl, 5.0)), 2)
     hm_rel = (hm_asl - base_elev).astype(np.float32)
-    return hm_rel, base_elev, float(hm_rel.min()), float(hm_rel.max())
+    return hm_rel, surf_dem_asl, base_elev, float(hm_rel.min()), float(hm_rel.max())
+
+
+def acquire_wms_masks(
+    cache_dir: Path, e0: float, n0: float, e1: float, n1: float, res: int = SURFACE_TEX_RES
+) -> dict[str, np.ndarray]:
+    """Fetch and cache Swisstopo label-free TLM WMS layers for water, roads, rail, and forest."""
+    bbox_key = f"{int(round(e0))}_{int(round(n0))}_{int(round(e1))}_{int(round(n1))}_{res}"
+    specs = {
+        "tlm_color": ("ch.swisstopo.swisstlm3d-karte-farbe", "FALSE"),
+        "roads": ("ch.swisstopo.swisstlm3d-strassen", "TRUE"),
+        "rail": ("ch.swisstopo.swisstlm3d-eisenbahnnetz", "TRUE"),
+        "forest": ("ch.swisstopo.swisstlm3d-wald", "TRUE"),
+    }
+    out: dict[str, np.ndarray] = {}
+    for key, (layer, transparent) in specs.items():
+        dest = cache_dir / f"wms_{key}_{bbox_key}.png"
+        if not (dest.exists() and dest.stat().st_size > 0):
+            url = (
+                f"{WMS_BASE_URL}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap"
+                f"&LAYERS={layer}&STYLES=default&CRS=EPSG:2056"
+                f"&BBOX={e0:.1f},{n0:.1f},{e1:.1f},{n1:.1f}"
+                f"&WIDTH={res}&HEIGHT={res}&FORMAT=image/png&TRANSPARENT={transparent}"
+            )
+            print(f"  [WMS fetch] {layer} -> {dest.name}")
+            req = urllib.request.Request(url, headers={"User-Agent": "RustToDust-SionBaker/1.0"})
+            tmp = dest.with_suffix(".png.part")
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                tmp.write_bytes(resp.read())
+            tmp.replace(dest)
+        out[key] = imagecodecs.png_decode(dest.read_bytes())
+    return out
+
+
+def rasterize_triangles_xz(tris_list: list[np.ndarray], res: int) -> np.ndarray:
+    """Rasterize 3D (N, 3, 3) triangles projected to (X, Z) onto a (res, res) boolean mask."""
+    mask = np.zeros((res, res), dtype=bool)
+    if not tris_list:
+        return mask
+    tris = np.asarray(tris_list, dtype=np.float64)
+    scale = (res - 1) / ARENA_SIZE_M
+    px = (tris[:, :, 0] + HALF_EXTENT_M) * scale
+    pz = (tris[:, :, 2] + HALF_EXTENT_M) * scale
+
+    for i in range(len(tris)):
+        x0, x1, x2 = px[i, 0], px[i, 1], px[i, 2]
+        y0, y1, y2 = pz[i, 0], pz[i, 1], pz[i, 2]
+        area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+        if abs(area) < 0.25:
+            continue
+        if area < 0.0:
+            x1, x2 = x2, x1
+            y1, y2 = y2, y1
+        ix0 = max(0, int(math.floor(min(x0, x1, x2))))
+        ix1 = min(res - 1, int(math.ceil(max(x0, x1, x2))))
+        iy0 = max(0, int(math.floor(min(y0, y1, y2))))
+        iy1 = min(res - 1, int(math.ceil(max(y0, y1, y2))))
+        if ix1 < ix0 or iy1 < iy0:
+            continue
+        gx = np.arange(ix0, ix1 + 1, dtype=np.float64)[None, :] + 0.5
+        gy = np.arange(iy0, iy1 + 1, dtype=np.float64)[:, None] + 0.5
+        e0 = (x1 - x0) * (gy - y0) - (y1 - y0) * (gx - x0)
+        e1 = (x2 - x1) * (gy - y1) - (y2 - y1) * (gx - x1)
+        e2 = (x0 - x2) * (gy - y2) - (y0 - y2) * (gx - x2)
+        inside = (e0 >= -0.05) & (e1 >= -0.05) & (e2 >= -0.05)
+        mask[iy0 : iy1 + 1, ix0 : ix1 + 1] |= inside
+    return mask
+
+
+def smooth_fbm_2d(res: int, seed: int = 42) -> np.ndarray:
+    """Deterministic multi-octave smooth value noise in [0, 1] without high-frequency PNG-bloating grain."""
+    rng = np.random.default_rng(seed)
+    acc = np.zeros((res, res), dtype=np.float32)
+    weights = [(16, 0.45), (48, 0.30), (128, 0.17), (320, 0.08)]
+    for grid_n, w in weights:
+        coarse = rng.random((grid_n, grid_n), dtype=np.float32)
+        up = zoom(coarse, res / grid_n, order=1)[:res, :res]
+        if up.shape != (res, res):
+            pad = np.zeros((res, res), dtype=np.float32)
+            pad[: up.shape[0], : up.shape[1]] = up
+            up = pad
+        acc += up * w
+    acc = (acc - acc.min()) / max(1e-6, float(acc.max() - acc.min()))
+    return acc
+
+
+def build_terrain_surface_texture(
+    dem_asl: np.ndarray,
+    base_elev: float,
+    wms_masks: dict[str, np.ndarray] | None,
+    fp_res_tris: list[np.ndarray],
+    fp_ind_tris: list[np.ndarray],
+    fp_fort_tris: list[np.ndarray],
+) -> bytes:
+    """
+    Synthesize 2048x2048 RGB surface albedo PNG (< 3 MB) combining:
+      - Grey alpine limestone cliffs (steep Valere / Tourbillon / hillside slopes)
+      - Valley meadows, terraced vineyards & alpine forest slopes
+      - Old Town stone plazas, industrial yards, rail ballast & road/bridge network
+      - Rhone river & canal glacial teal-blue water tint
+    """
+    res = dem_asl.shape[0]
+    px_m = ARENA_SIZE_M / (res - 1)  # 1.5m/px
+    elev_rel = dem_asl - base_elev
+
+    # DEM slope & aspect (row increases South, col increases East)
+    dem_smooth = gaussian_filter(dem_asl, sigma=0.75)
+    gy, gx = np.gradient(dem_smooth, px_m)
+    slope = np.hypot(gx, gy)
+    normal_y = 1.0 / np.sqrt(1.0 + slope * slope)
+
+    fbm = smooth_fbm_2d(res, seed=2056)
+    fbm2 = smooth_fbm_2d(res, seed=1120)
+
+    # 1. Base valley meadow & hillside terraced vineyards
+    # Valley grass -> warm terraced hillside olive/sage
+    hill_t = np.clip((elev_rel - 10.0) / 85.0, 0.0, 1.0)
+    valley_col = np.array([0.31, 0.36, 0.22], dtype=np.float32)
+    hill_col = np.array([0.25, 0.32, 0.17], dtype=np.float32)
+    rgb = valley_col * (1.0 - hill_t[..., None]) + hill_col * hill_t[..., None]
+
+    # Subtle meadow & hillside variation
+    rgb += (fbm[..., None] - 0.5) * np.array([0.07, 0.08, 0.05], dtype=np.float32)
+
+    # Sunny south-facing vineyard terrace contours (gy < 0 means elevation drops going South)
+    south_facing = np.clip((-gy - 0.05) / 0.35, 0.0, 1.0)
+    vine_band = np.clip((elev_rel - 14.0) / 18.0, 0.0, 1.0) * np.clip((260.0 - elev_rel) / 60.0, 0.0, 1.0)
+    vine_slope = np.clip((slope - 0.10) / 0.18, 0.0, 1.0) * np.clip((0.68 - slope) / 0.25, 0.0, 1.0)
+    terrace_wave = 0.5 + 0.5 * np.sin(dem_asl * 1.15 + fbm2 * 2.0)
+    vine_w = south_facing * vine_band * vine_slope * (0.25 + 0.55 * terrace_wave)
+    vine_col = np.array([0.33, 0.36, 0.20], dtype=np.float32)
+    rgb = rgb * (1.0 - vine_w[..., None] * 0.65) + vine_col * (vine_w[..., None] * 0.65)
+
+    # Forest canopy tint from Swisstopo Wald mask (darker alpine pine/oak green)
+    if wms_masks and "forest" in wms_masks:
+        f_rgba = wms_masks["forest"]
+        forest_mask = f_rgba[..., 3] > 60
+        forest_soft = gaussian_filter(forest_mask.astype(np.float32), sigma=2.2)
+        forest_col = np.array([0.16, 0.23, 0.13], dtype=np.float32) + (fbm2[..., None] - 0.5) * 0.04
+        rgb = rgb * (1.0 - forest_soft[..., None] * 0.72) + forest_col * (forest_soft[..., None] * 0.72)
+
+    # 2. Urban building footprint plazas & yards
+    mask_res = rasterize_triangles_xz(fp_res_tris, res)
+    mask_ind = rasterize_triangles_xz(fp_ind_tris, res)
+    mask_fort = rasterize_triangles_xz(fp_fort_tris, res)
+
+    # Local building density distinguishes dense Old Town stone plazas from suburban lawns
+    bldg_density = gaussian_filter((mask_res | mask_fort).astype(np.float32), sigma=22.0)
+    urban_core = np.clip(bldg_density * 5.5, 0.0, 1.0)
+
+    res_plaza = binary_dilation(mask_res, iterations=7) & (normal_y > 0.87)
+    res_soft = gaussian_filter(res_plaza.astype(np.float32), sigma=2.0) * (0.35 + 0.65 * urban_core)
+    plaza_col = np.array([0.45, 0.42, 0.37], dtype=np.float32) + (fbm[..., None] - 0.5) * 0.05
+    rgb = rgb * (1.0 - res_soft[..., None] * 0.88) + plaza_col * (res_soft[..., None] * 0.88)
+
+    ind_yard = binary_dilation(mask_ind, iterations=10) & (normal_y > 0.90)
+    ind_soft = gaussian_filter(ind_yard.astype(np.float32), sigma=2.0)
+    ind_col = np.array([0.36, 0.36, 0.35], dtype=np.float32) + (fbm2[..., None] - 0.5) * 0.04
+    rgb = rgb * (1.0 - ind_soft[..., None] * 0.88) + ind_col * (ind_soft[..., None] * 0.88)
+
+    fort_court = binary_dilation(mask_fort, iterations=5) & (normal_y > 0.82)
+    fort_soft = gaussian_filter(fort_court.astype(np.float32), sigma=1.8)
+    fort_col = np.array([0.43, 0.40, 0.35], dtype=np.float32)
+    rgb = rgb * (1.0 - fort_soft[..., None] * 0.82) + fort_col * (fort_soft[..., None] * 0.82)
+
+    # 3. Railway yard ballast corridor
+    if wms_masks and "rail" in wms_masks:
+        rail_alpha = wms_masks["rail"][..., 3] > 50
+        rail_corridor = binary_dilation(rail_alpha, iterations=4)
+        rail_soft = gaussian_filter(rail_corridor.astype(np.float32), sigma=1.2)
+        rail_col = np.array([0.33, 0.30, 0.27], dtype=np.float32)
+        rgb = rgb * (1.0 - rail_soft[..., None] * 0.85) + rail_col * (rail_soft[..., None] * 0.85)
+
+    # 4. Steep alpine limestone cliff faces (Valere / Tourbillon / escarpments)
+    # Applied after ground lawns/plazas so sheer cliffs always expose limestone rock!
+    cliff_t = np.clip((0.88 - normal_y) / (0.88 - 0.72), 0.0, 1.0)
+    strata = 0.5 + 0.5 * np.sin(dem_asl * 0.85 + fbm * 3.0)
+    cliff_col = (
+        np.array([0.48, 0.46, 0.42], dtype=np.float32)
+        + (strata[..., None] - 0.5) * np.array([0.07, 0.07, 0.06], dtype=np.float32)
+        + (fbm2[..., None] - 0.5) * 0.05
+    )
+    rgb = rgb * (1.0 - cliff_t[..., None]) + cliff_col * cliff_t[..., None]
+
+    # 5. Rhone river, Borgne tributary & canals (gravel banks + glacial teal water)
+    water_mask = np.zeros((res, res), dtype=bool)
+    if wms_masks and "tlm_color" in wms_masks:
+        c_rgb = wms_masks["tlm_color"][..., :3].astype(np.int16)
+        cyan = (c_rgb[..., 2] - c_rgb[..., 0] > 55) & (c_rgb[..., 2] > 200) & (c_rgb[..., 1] > 170) & (c_rgb[..., 0] < 180)
+        # Heal blue river name text gaps inside the river polygon
+        water_mask = binary_closing(cyan, structure=np.ones((9, 9)))
+        water_mask &= elev_rel < 25.0
+    else:
+        # Pure-DEM fallback for leveed river channels
+        r_px = 60
+        n_max = maximum_filter1d(dem_asl, size=r_px, axis=0, origin=-(r_px // 2))
+        s_max = maximum_filter1d(dem_asl, size=r_px, axis=0, origin=(r_px // 2))
+        w_max = maximum_filter1d(dem_asl, size=r_px, axis=1, origin=-(r_px // 2))
+        e_max = maximum_filter1d(dem_asl, size=r_px, axis=1, origin=(r_px // 2))
+        trough = np.maximum(np.minimum(n_max, s_max) - dem_asl, np.minimum(w_max, e_max) - dem_asl)
+        water_mask = (trough > 3.2) & (slope < 0.03) & (elev_rel < 10.0)
+        water_mask = binary_closing(binary_opening(water_mask, structure=np.ones((3, 3))), structure=np.ones((7, 7)))
+
+    if np.any(water_mask):
+        bank_mask = binary_dilation(water_mask, iterations=4) & (~water_mask)
+        bank_soft = gaussian_filter(bank_mask.astype(np.float32), sigma=1.2)
+        bank_col = np.array([0.44, 0.42, 0.37], dtype=np.float32)
+        rgb = rgb * (1.0 - bank_soft[..., None] * 0.80) + bank_col * (bank_soft[..., None] * 0.80)
+
+        water_soft = gaussian_filter(water_mask.astype(np.float32), sigma=1.0)
+        water_col = np.array([0.13, 0.27, 0.34], dtype=np.float32) + (fbm[..., None] - 0.5) * 0.03
+        rgb = rgb * (1.0 - water_soft[..., None] * 0.96) + water_col * (water_soft[..., None] * 0.96)
+
+    # 6. Roads, highway A9 & bridges (drawn after water so bridges span the Rhone!)
+    if wms_masks and "roads" in wms_masks:
+        r_rgba = wms_masks["roads"]
+        r_rgb = r_rgba[..., :3].astype(np.int16)
+        r_alpha = r_rgba[..., 3] > 80
+        # Major arterial / highway (orange/red/yellow in TLM roads) vs local streets
+        is_major = r_alpha & ((r_rgb[..., 0] - r_rgb[..., 2]) > 45)
+        is_minor = r_alpha & (~is_major)
+        minor_soft = gaussian_filter(is_minor.astype(np.float32), sigma=0.6)
+        major_soft = gaussian_filter(binary_dilation(is_major, iterations=1).astype(np.float32), sigma=0.7)
+        street_col = np.array([0.35, 0.34, 0.32], dtype=np.float32)
+        highway_col = np.array([0.25, 0.25, 0.26], dtype=np.float32)
+        rgb = rgb * (1.0 - minor_soft[..., None] * 0.72) + street_col * (minor_soft[..., None] * 0.72)
+        rgb = rgb * (1.0 - major_soft[..., None] * 0.88) + highway_col * (major_soft[..., None] * 0.88)
+
+    # Darken slightly under exact building footprints for subtle ambient grounding
+    bldg_under = (mask_res | mask_ind | mask_fort) & (normal_y > 0.75)
+    rgb[bldg_under] *= 0.88
+
+    rgb_u8 = np.clip(np.round(rgb * 255.0), 0, 255).astype(np.uint8)
+    png_bytes = imagecodecs.png_encode(rgb_u8, level=9)
+    if len(png_bytes) >= MAX_SURFACE_PNG_BYTES:
+        # Mild bit-depth quantization (7-bit per channel) preserves smooth gradients while halving PNG size
+        rgb_u8 = (rgb_u8 & 0xFE)
+        png_bytes = imagecodecs.png_encode(rgb_u8, level=9)
+    if len(png_bytes) >= MAX_SURFACE_PNG_BYTES:
+        rgb_u8 = (rgb_u8 & 0xFC)
+        png_bytes = imagecodecs.png_encode(rgb_u8, level=9)
+    return png_bytes
 
 
 def sample_heightmap(hm: np.ndarray, x: np.ndarray | float, z: np.ndarray | float) -> np.ndarray | float:
@@ -507,7 +776,7 @@ def classify_building(
     objektart: str, name: str, pts_enz: np.ndarray, roof_faces_rtd: list[np.ndarray]
 ) -> str:
     nl = name.lower()
-    if objektart in ("Sakrales Gebaeude", "Kapelle", "Mauer gross"):
+    if objektart in ("Sakrales Gebaeude", "Kapelle", "Sakraler Turm", "Mauer gross"):
         return "fortress"
     if any(k in nl for k in ("valère", "valere", "tourbillon", "basilique", "château", "chateau", "cathédral")):
         return "fortress"
@@ -518,7 +787,7 @@ def classify_building(
     if 2594180.0 <= ce <= 2594650.0 and 1120180.0 <= cn <= 1120660.0 and min_z > 545.0:
         return "fortress"
 
-    if objektart in ("Hochhaus", "Offenes Gebaeude", "Flugdach", "Unterirdisches Gebaeude", "Im Bau"):
+    if objektart in ("Hochhaus", "Offenes Gebaeude", "Flugdach", "Unterirdisches Gebaeude", "Im Bau", "Lagertank", "Treibhaus"):
         return "industrial"
 
     # Large flat-roofed industrial/commercial blocks in the valley flats
@@ -602,7 +871,12 @@ def build_foundation_skirt_tris(
     gx = np.linspace(x0, x1, 5)
     gz = np.linspace(z0, z1, 5)
     mx, mz = np.meshgrid(gx, gz)
-    terrain_min_y = float(np.min(sample_heightmap(hm, mx, mz)))
+    terrain_vals = sample_heightmap(hm, mx, mz)
+    terrain_min_y = float(np.min(terrain_vals))
+    # If building base already sits >= 0.45m below the lowest terrain sample across its footprint,
+    # no downward skirt is needed.
+    if min_y <= terrain_min_y - 0.45:
+        return np.zeros((0, 3, 3), dtype=np.float64)
     skirt_bottom_y = min(min_y, terrain_min_y) - SKIRT_DEPTH_M
 
     skirt_tris: list[np.ndarray] = []
@@ -774,7 +1048,9 @@ def append_quad_outward(
     out_tris.append(np.stack([p00, p11, p01], axis=0))
 
 
-def merge_coplanar_faces(faces: list[np.ndarray]) -> list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Polygon]]:
+def merge_coplanar_faces(
+    faces: list[np.ndarray], n_quant: float = 40.0, d_quant: float = 5.0, min_area: float = 0.2
+) -> list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Polygon]]:
     """
     Merge coplanar connected faces into clean planar 2D shapely polygons with local (origin, u_axis, v_axis, n_axis).
     Returns list of (origin, u_axis, v_axis, n_axis, poly_2d).
@@ -786,7 +1062,12 @@ def merge_coplanar_faces(faces: list[np.ndarray]) -> list[tuple[np.ndarray, np.n
     for f in faces:
         n = newell_normal(f)
         d = float(np.dot(n, f[0]))
-        key = (int(round(n[0] * 40)), int(round(n[1] * 40)), int(round(n[2] * 40)), int(round(d * 5)))
+        key = (
+            int(round(n[0] * n_quant)),
+            int(round(n[1] * n_quant)),
+            int(round(n[2] * n_quant)),
+            int(round(d * d_quant)),
+        )
         groups[key].append((f, n))
 
     merged_planes = []
@@ -821,7 +1102,7 @@ def merge_coplanar_faces(faces: list[np.ndarray]) -> list[tuple[np.ndarray, np.n
         u = unary_union(polys)
         geoms = list(u.geoms) if hasattr(u, "geoms") else [u]
         for g in geoms:
-            if isinstance(g, Polygon) and g.area > 0.2:
+            if isinstance(g, Polygon) and g.area > min_area:
                 merged_planes.append((origin, u_axis, v_axis, n_axis, g))
     return merged_planes
 
@@ -834,7 +1115,7 @@ def triangulate_planar_polygon(
     simplify_tol: float = 0.08,
 ) -> list[np.ndarray]:
     """Triangulate a 2D shapely Polygon (with holes) in (u, v) and lift to 3D with +n_axis winding."""
-    use_tol = simplify_tol if (simplify_tol > 0.0 and poly.area >= 4.0 and len(poly.exterior.coords) > 8) else 0.0
+    use_tol = simplify_tol if (simplify_tol > 0.0 and poly.area >= 1.0 and len(poly.exterior.coords) > 4) else 0.0
     p = poly.simplify(use_tol, preserve_topology=True) if use_tol > 0.0 else poly
     if p.is_empty or p.area < 0.05:
         p = poly
@@ -862,40 +1143,154 @@ def prepare_lod1_building(
     bldg_uuid: str,
     arch_style: str,
     objektart: str,
+    in_core: bool,
     wall_faces: list[np.ndarray],
     roof_faces: list[np.ndarray],
     wall_tris_raw: np.ndarray,
     roof_tris_raw: np.ndarray,
     skirt_tris_simp: np.ndarray,
 ) -> tuple:
-    """Precompute simplified coplanar planes & base LOD1 shell once per building."""
-    wall_planes = merge_coplanar_faces(wall_faces)
-    roof_planes = merge_coplanar_faces(roof_faces)
+    """Precompute simplified coplanar planes, clean LOD2/COL & LOD1 shells, and roof trim once per building."""
+    if arch_style == "fortress":
+        wall_planes = merge_coplanar_faces(wall_faces, n_quant=40.0, d_quant=5.0, min_area=0.2)
+        roof_planes = merge_coplanar_faces(roof_faces, n_quant=40.0, d_quant=5.0, min_area=0.2)
+        l1_wtol, l1_rtol = 0.08, 0.06
+        l2_wtol, l2_rtol, l2_min = 0.08, 0.06, 0.2
+    else:
+        wall_planes = merge_coplanar_faces(wall_faces, n_quant=14.0, d_quant=2.0, min_area=0.8)
+        roof_planes = merge_coplanar_faces(roof_faces, n_quant=20.0, d_quant=3.0, min_area=0.6)
+        l1_wtol, l1_rtol = 0.38, 0.28
+        l2_wtol, l2_rtol, l2_min = 0.78, 0.58, 1.6
 
-    # Simplify wall & roof base geometry via constrained Delaunay of merged coplanar polygons
     lod1_wall_tris: list[np.ndarray] = []
+    lod2_wall_tris: list[np.ndarray] = []
     if wall_planes:
         for origin, u_axis, v_axis, _, poly in wall_planes:
-            lod1_wall_tris.extend(triangulate_planar_polygon(origin, u_axis, v_axis, poly, simplify_tol=0.16))
+            lod1_wall_tris.extend(triangulate_planar_polygon(origin, u_axis, v_axis, poly, simplify_tol=l1_wtol))
+            if poly.area >= l2_min:
+                lod2_wall_tris.extend(triangulate_planar_polygon(origin, u_axis, v_axis, poly, simplify_tol=l2_wtol))
     if not lod1_wall_tris and len(wall_tris_raw) > 0:
         lod1_wall_tris = list(wall_tris_raw)
+    if not lod2_wall_tris:
+        lod2_wall_tris = lod1_wall_tris
 
     lod1_roof_tris: list[np.ndarray] = []
+    lod2_roof_tris: list[np.ndarray] = []
     if roof_planes:
         for origin, u_axis, v_axis, _, poly in roof_planes:
-            lod1_roof_tris.extend(triangulate_planar_polygon(origin, u_axis, v_axis, poly, simplify_tol=0.08))
+            lod1_roof_tris.extend(triangulate_planar_polygon(origin, u_axis, v_axis, poly, simplify_tol=l1_rtol))
+            if poly.area >= l2_min:
+                lod2_roof_tris.extend(triangulate_planar_polygon(origin, u_axis, v_axis, poly, simplify_tol=l2_rtol))
     if not lod1_roof_tris and len(roof_tris_raw) > 0:
         lod1_roof_tris = list(roof_tris_raw)
+    if not lod2_roof_tris:
+        lod2_roof_tris = lod1_roof_tris
+
+    # Precompute roof eaves overhang (~0.35m), ridge caps, and chimneys once
+    roof_mat = {"fortress": "roof_fortress", "industrial": "roof_industrial", "residential": "roof_terracotta"}[arch_style]
+    roof_detail_mats: dict[str, list[np.ndarray]] = defaultdict(list)
+    if roof_planes:
+        all_roof_xz = []
+        for origin, u_axis, v_axis, n_axis, poly in roof_planes:
+            pts2 = np.array(poly.exterior.coords)
+            pts3 = origin + pts2[:, 0:1] * u_axis + pts2[:, 1:2] * v_axis
+            pxz = Polygon(pts3[:, [0, 2]])
+            if not pxz.is_valid:
+                pxz = pxz.buffer(0)
+            if not pxz.is_empty:
+                all_roof_xz.append(pxz)
+        roof_union_xz = unary_union(all_roof_xz) if all_roof_xz else None
+        ext_boundary = roof_union_xz.boundary if roof_union_xz is not None else None
+
+        ridge_edges: list[tuple[np.ndarray, np.ndarray]] = []
+        pitched_planes: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Polygon]] = []
+        min_roof_area = 12.0 if arch_style == "fortress" else (24.0 if in_core else 42.0)
+
+        for origin, u_axis, v_axis, n_axis, poly in roof_planes:
+            slope_cos = float(abs(n_axis[1]))
+            if 0.15 < slope_cos < 0.993 and ext_boundary is not None and poly.area > min_roof_area:
+                pitched_planes.append((origin, u_axis, v_axis, n_axis, poly))
+                simp = shapely.geometry.polygon.orient(poly, sign=1.0).simplify(0.45, preserve_topology=True)
+                if isinstance(simp, Polygon) and not simp.is_empty:
+                    c2 = np.array(simp.exterior.coords)
+                    c3 = origin + c2[:, 0:1] * u_axis + c2[:, 1:2] * v_axis
+                    for k in range(len(c2) - 1):
+                        p0_3, p1_3 = c3[k], c3[k + 1]
+                        elen = float(np.linalg.norm(p1_3 - p0_3))
+                        if elen < 2.4:
+                            continue
+                        mid_xz = shapely.geometry.Point(0.5 * (p0_3[0] + p1_3[0]), 0.5 * (p0_3[2] + p1_3[2]))
+                        if ext_boundary.distance(mid_xz) < 0.30:
+                            du, dv = c2[k + 1, 0] - c2[k, 0], c2[k + 1, 1] - c2[k, 1]
+                            out2 = np.array([dv, -du], dtype=np.float64)
+                            ln2 = float(np.linalg.norm(out2))
+                            if ln2 < 1e-6:
+                                continue
+                            out2 /= ln2
+                            out3 = out2[0] * u_axis + out2[1] * v_axis
+                            if out3[1] <= 0.15:
+                                e0 = p0_3 + out3 * 0.35
+                                e1 = p1_3 + out3 * 0.35
+                                roof_detail_mats[roof_mat].append(np.stack([p0_3, e0, e1], axis=0))
+                                roof_detail_mats[roof_mat].append(np.stack([p0_3, e1, p1_3], axis=0))
+                        elif 0.5 * (p0_3[1] + p1_3[1]) > float(c3[:, 1].mean()) + 0.4 and elen > 3.2:
+                            ridge_edges.append((p0_3, p1_3))
+
+        seen_ridges: list[tuple[np.ndarray, np.ndarray]] = []
+        for a, b in ridge_edges:
+            mid = 0.5 * (a + b)
+            if any(np.linalg.norm(mid - 0.5 * (sa + sb)) < 0.8 for sa, sb in seen_ridges):
+                continue
+            seen_ridges.append((a, b))
+            d_ab = b - a
+            rlen = float(np.linalg.norm(d_ab))
+            ru = d_ab / rlen
+            rn = np.cross(np.array([0.0, 1.0, 0.0]), ru)
+            ln = float(np.linalg.norm(rn))
+            if ln < 1e-4:
+                continue
+            rn /= ln
+            peak = np.array([0.0, 0.15, 0.0])
+            a_l, a_r = a - rn * 0.15, a + rn * 0.15
+            b_l, b_r = b - rn * 0.15, b + rn * 0.15
+            a_p, b_p = a + peak, b + peak
+            roof_detail_mats[roof_mat].append(np.stack([a_l, b_l, b_p], axis=0))
+            roof_detail_mats[roof_mat].append(np.stack([a_l, b_p, a_p], axis=0))
+            roof_detail_mats[roof_mat].append(np.stack([a_r, a_p, b_p], axis=0))
+            roof_detail_mats[roof_mat].append(np.stack([a_r, b_p, b_r], axis=0))
+
+        if arch_style == "residential" and pitched_planes:
+            h_byte = hashlib.blake2b(bldg_uuid.encode("utf-8"), digest_size=1).digest()[0]
+            if h_byte % 4 == 0:
+                origin, u_axis, v_axis, n_axis, poly = max(pitched_planes, key=lambda it: it[4].area)
+                if poly.area > 55.0:
+                    rp = poly.representative_point()
+                    c3 = origin + rp.x * u_axis + rp.y * v_axis
+                    cy = float(c3[1])
+                    up_v = np.array([0.0, 1.0, 0.0])
+                    cu = np.array([1.0, 0.0, 0.0])
+                    cz = np.array([0.0, 0.0, 1.0])
+                    append_box_face_outward(
+                        roof_detail_mats["stone_trim"], np.array([c3[0], cy - 0.4, c3[2]]),
+                        cu, up_v, cz, -0.32, 0.32, 0.0, 1.45, -0.32, 0.32, include_back=False,
+                    )
+                    append_box_face_outward(
+                        roof_detail_mats["stone_trim"], np.array([c3[0], cy + 1.05, c3[2]]),
+                        cu, up_v, cz, -0.40, 0.40, 0.0, 0.14, -0.40, 0.40, include_back=False,
+                    )
 
     return (
         bldg_uuid,
         arch_style,
         objektart,
+        in_core,
         wall_planes,
-        roof_planes,
         lod1_wall_tris,
         lod1_roof_tris,
+        lod2_wall_tris,
+        lod2_roof_tris,
         list(skirt_tris_simp) if len(skirt_tris_simp) > 0 else [],
+        dict(roof_detail_mats),
     )
 
 
@@ -906,10 +1301,22 @@ def generate_lod1_building(
     """
     Derive procedural LOD1 architectural geometry from precomputed semantic Wall & Roof planes:
       - Subdivides vertical walls (>3.5m tall, >3.0m wide) into realistic floor bays & architectural openings
-      - Adds pitched roof eaves overhang (~0.35m), ridge caps, and occasional chimneys
+      - Attaches precomputed pitched roof eaves overhang (~0.35m), ridge caps, and chimneys
     Returns dict mapping material key -> list of (3,3) triangle arrays.
     """
-    bldg_uuid, arch_style, objektart, wall_planes, roof_planes, lod1_wall_tris, lod1_roof_tris, skirt_tris = prepared
+    (
+        _bldg_uuid,
+        arch_style,
+        objektart,
+        in_core,
+        wall_planes,
+        lod1_wall_tris,
+        lod1_roof_tris,
+        _lod2_wall_tris,
+        _lod2_roof_tris,
+        skirt_tris,
+        roof_detail_mats,
+    ) = prepared
     out: dict[str, list[np.ndarray]] = defaultdict(list)
 
     wall_mat = {
@@ -930,8 +1337,10 @@ def generate_lod1_building(
         out["foundation_stone"].extend(skirt_tris)
 
     # 1. Procedural facade detailing from merged vertical semantic Wall panels
-    area_thresh = 16.0 * (bay_scale ** 1.35)
-    eff_bay_scale = min(bay_scale, 1.45)
+    # Prioritize Old Town core & fortress landmarks with rich window bays, while scaling outer suburbs cleanly
+    local_scale = (bay_scale * 0.72) if in_core else (bay_scale * 1.65)
+    area_thresh = (14.0 * (local_scale ** 1.15)) if in_core else (34.0 * (bay_scale ** 1.55))
+    eff_bay_scale = min(max(1.0, local_scale), 2.4)
     for origin, u_axis, v_axis, n_axis, poly in wall_planes:
         if abs(n_axis[1]) > 0.25:
             continue  # non-vertical wall slope
@@ -1051,7 +1460,7 @@ def generate_lod1_building(
 
             win_w = min(1.15, step_u * 0.48)
             win_h = min(1.48, step_v * 0.52)
-            has_lintel = w >= 7.0
+            has_lintel = w >= 7.0 and bay_scale <= 1.25
             for iy in range(ny):
                 vc = vmin + 0.25 + (iy + 0.52) * step_v
                 for ix in range(nx):
@@ -1073,97 +1482,12 @@ def generate_lod1_building(
                                 uc - win_w * 0.56, uc + win_w * 0.56, vc + win_h * 0.5, vc + win_h * 0.5 + 0.11, 0.09,
                             )
 
-    # 2. Procedural Roof detailing: eaves overhang (~0.35m), ridge caps, chimneys
+    # 2. Precomputed Roof detailing: eaves overhang (~0.35m), ridge caps, chimneys
     if lod1_roof_tris:
         out[roof_mat].extend(lod1_roof_tris)
-
-    if roof_planes:
-        all_roof_xz = []
-        for origin, u_axis, v_axis, n_axis, poly in roof_planes:
-            pts2 = np.array(poly.exterior.coords)
-            pts3 = origin + pts2[:, 0:1] * u_axis + pts2[:, 1:2] * v_axis
-            pxz = Polygon(pts3[:, [0, 2]])
-            if not pxz.is_valid:
-                pxz = pxz.buffer(0)
-            if not pxz.is_empty:
-                all_roof_xz.append(pxz)
-        roof_union_xz = unary_union(all_roof_xz) if all_roof_xz else None
-        ext_boundary = roof_union_xz.boundary if roof_union_xz is not None else None
-
-        ridge_edges: list[tuple[np.ndarray, np.ndarray]] = []
-        pitched_planes: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Polygon]] = []
-
-        for origin, u_axis, v_axis, n_axis, poly in roof_planes:
-            slope_cos = float(abs(n_axis[1]))
-            if 0.15 < slope_cos < 0.993 and ext_boundary is not None and poly.area > 12.0:
-                pitched_planes.append((origin, u_axis, v_axis, n_axis, poly))
-                simp = shapely.geometry.polygon.orient(poly, sign=1.0).simplify(0.35, preserve_topology=True)
-                if isinstance(simp, Polygon) and not simp.is_empty:
-                    c2 = np.array(simp.exterior.coords)
-                    c3 = origin + c2[:, 0:1] * u_axis + c2[:, 1:2] * v_axis
-                    for k in range(len(c2) - 1):
-                        p0_3, p1_3 = c3[k], c3[k + 1]
-                        elen = float(np.linalg.norm(p1_3 - p0_3))
-                        if elen < 1.8:
-                            continue
-                        mid_xz = shapely.geometry.Point(0.5 * (p0_3[0] + p1_3[0]), 0.5 * (p0_3[2] + p1_3[2]))
-                        if ext_boundary.distance(mid_xz) < 0.30:
-                            du, dv = c2[k + 1, 0] - c2[k, 0], c2[k + 1, 1] - c2[k, 1]
-                            out2 = np.array([dv, -du], dtype=np.float64)
-                            out2 /= np.linalg.norm(out2)
-                            out3 = out2[0] * u_axis + out2[1] * v_axis
-                            if out3[1] <= 0.15:
-                                e0 = p0_3 + out3 * 0.35
-                                e1 = p1_3 + out3 * 0.35
-                                out[roof_mat].append(np.stack([p0_3, e0, e1], axis=0))
-                                out[roof_mat].append(np.stack([p0_3, e1, p1_3], axis=0))
-                        elif 0.5 * (p0_3[1] + p1_3[1]) > float(c3[:, 1].mean()) + 0.4 and elen > 2.8:
-                            ridge_edges.append((p0_3, p1_3))
-
-        # Lean triangular ridge caps (4 tris per ridge segment)
-        seen_ridges: list[tuple[np.ndarray, np.ndarray]] = []
-        for a, b in ridge_edges:
-            mid = 0.5 * (a + b)
-            if any(np.linalg.norm(mid - 0.5 * (sa + sb)) < 0.8 for sa, sb in seen_ridges):
-                continue
-            seen_ridges.append((a, b))
-            d_ab = b - a
-            rlen = float(np.linalg.norm(d_ab))
-            ru = d_ab / rlen
-            rn = np.cross(np.array([0.0, 1.0, 0.0]), ru)
-            ln = float(np.linalg.norm(rn))
-            if ln < 1e-4:
-                continue
-            rn /= ln
-            peak = np.array([0.0, 0.15, 0.0])
-            a_l, a_r = a - rn * 0.15, a + rn * 0.15
-            b_l, b_r = b - rn * 0.15, b + rn * 0.15
-            a_p, b_p = a + peak, b + peak
-            out[roof_mat].append(np.stack([a_l, b_l, b_p], axis=0))
-            out[roof_mat].append(np.stack([a_l, b_p, a_p], axis=0))
-            out[roof_mat].append(np.stack([a_r, a_p, b_p], axis=0))
-            out[roof_mat].append(np.stack([a_r, b_p, b_r], axis=0))
-
-        # Occasional residential chimney stacks (deterministic by UUID hash)
-        if arch_style == "residential" and pitched_planes:
-            h_byte = hashlib.blake2b(bldg_uuid.encode("utf-8"), digest_size=1).digest()[0]
-            if h_byte % 3 == 0:
-                origin, u_axis, v_axis, n_axis, poly = max(pitched_planes, key=lambda it: it[4].area)
-                if poly.area > 45.0:
-                    rp = poly.representative_point()
-                    c3 = origin + rp.x * u_axis + rp.y * v_axis
-                    cy = float(c3[1])
-                    up_v = np.array([0.0, 1.0, 0.0])
-                    cu = np.array([1.0, 0.0, 0.0])
-                    cz = np.array([0.0, 0.0, 1.0])
-                    append_box_face_outward(
-                        out["stone_trim"], np.array([c3[0], cy - 0.4, c3[2]]),
-                        cu, up_v, cz, -0.32, 0.32, 0.0, 1.45, -0.32, 0.32, include_back=False,
-                    )
-                    append_box_face_outward(
-                        out["stone_trim"], np.array([c3[0], cy + 1.05, c3[2]]),
-                        cu, up_v, cz, -0.40, 0.40, 0.0, 0.14, -0.40, 0.40, include_back=False,
-                    )
+    for mk, tlist in roof_detail_mats.items():
+        if tlist:
+            out[mk].extend(tlist)
 
     return out
 
@@ -1324,11 +1648,69 @@ def export_glb(mat_tris: dict[str, list[np.ndarray]], out_path: Path, mesh_name:
     return total_tris, out_path.stat().st_size
 
 
+def export_collision_bin(
+    tris_list: list[np.ndarray], out_path: Path, tx: int, tz: int
+) -> tuple[int, int, int, list[float], list[float]]:
+    """
+    Export compact RCOL v1 binary static collision trimesh for Ymir.AddStaticMesh:
+      Header (48 bytes LE):
+        magic[4] = b"RCOL", uint32 version = 1, int32 tx, int32 tz,
+        uint32 vertexCount, uint32 indexCount,
+        float32[3] boundsMin, float32[3] boundsMax
+      Payload:
+        float32[vertexCount * 3] positions (X, Y, Z in arena glTF space)
+        int32[indexCount] triangle indices (CCW outward)
+    """
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if not tris_list:
+        raise RuntimeError(f"Cannot export empty collision bin for tile ({tx}, {tz})")
+
+    tris = np.asarray(tris_list, dtype=np.float32)
+    e1 = tris[:, 1] - tris[:, 0]
+    e2 = tris[:, 2] - tris[:, 0]
+    cross = np.cross(e1, e2)
+    valid = np.linalg.norm(cross, axis=1) > 1e-5
+    tris = tris[valid]
+    if len(tris) == 0:
+        raise RuntimeError(f"All collision triangles degenerate for tile ({tx}, {tz})")
+
+    raw_verts = tris.reshape(-1, 3)
+    # Position-only deduplication at 2mm grid (collision has no per-face normals)
+    q_pos = np.round(raw_verts * 500.0).astype(np.int64)
+    keys = np.ascontiguousarray(q_pos).view(np.dtype((np.void, 3 * 8))).ravel()
+    _, uniq_idx, inv_idx = np.unique(keys, return_index=True, return_inverse=True)
+    verts = np.ascontiguousarray(raw_verts[uniq_idx], dtype="<f4")
+    indices = np.ascontiguousarray(inv_idx, dtype="<i4")
+
+    # Drop degenerate indexed triangles after vertex snapping
+    tri_idx = indices.reshape(-1, 3)
+    non_deg = (tri_idx[:, 0] != tri_idx[:, 1]) & (tri_idx[:, 1] != tri_idx[:, 2]) & (tri_idx[:, 0] != tri_idx[:, 2])
+    indices = np.ascontiguousarray(tri_idx[non_deg].ravel(), dtype="<i4")
+
+    bmin = verts.min(axis=0).astype(float).tolist()
+    bmax = verts.max(axis=0).astype(float).tolist()
+    v_count = int(len(verts))
+    i_count = int(len(indices))
+    header = struct.pack(
+        "<4sIiiII3f3f",
+        b"RCOL",
+        1,
+        tx,
+        tz,
+        v_count,
+        i_count,
+        bmin[0], bmin[1], bmin[2],
+        bmax[0], bmax[1], bmax[2],
+    )
+    out_path.write_bytes(header + verts.tobytes() + indices.tobytes())
+    return v_count, i_count // 3, out_path.stat().st_size, [round(v, 3) for v in bmin], [round(v, 3) for v in bmax]
+
+
 # ---------------------------------------------------------------------------
 # Main pipeline
 # ---------------------------------------------------------------------------
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Bake Sion, Switzerland map assets for RustToDust.")
+    parser = argparse.ArgumentParser(description="Bake Sion, Switzerland 3km tiled map assets for RustToDust.")
     parser.add_argument("--repo-root", default=str(Path(__file__).resolve().parents[3]))
     parser.add_argument("--cache-dir", default=os.path.join(os.environ.get("TEMP", "/tmp"), "sion-cache"))
     parser.add_argument("--center-e", type=float, default=DEFAULT_CENTER_E)
@@ -1337,55 +1719,45 @@ def main() -> None:
 
     repo_root = Path(args.repo_root).resolve()
     out_dir = repo_root / "assets" / "maps" / "sion"
+    tiles_dir = out_dir / "tiles"
     out_dir.mkdir(parents=True, exist_ok=True)
+    tiles_dir.mkdir(parents=True, exist_ok=True)
     cache_dir = Path(args.cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
+
+    # Cut obsolete single-monolith GLBs & any stale tile files before baking
+    for obsolete in ("sion_lod2.glb", "sion_lod1.glb"):
+        obs_path = out_dir / obsolete
+        if obs_path.exists():
+            obs_path.unlink()
+            print(f"[Sion Baker] Removed obsolete monolith {obs_path.name}")
+    for stale in tiles_dir.iterdir():
+        if stale.is_file():
+            stale.unlink()
 
     cE, cN = args.center_e, args.center_n
     e0, n0, e1, n1 = cE - HALF_EXTENT_M, cN - HALF_EXTENT_M, cE + HALF_EXTENT_M, cN + HALF_EXTENT_M
 
-    print(f"[Sion Baker] Arena EPSG:2056 center=({cE:.1f}, {cN:.1f}) bbox=[{e0:.1f}..{e1:.1f}, {n0:.1f}..{n1:.1f}]")
+    print(
+        f"[Sion Baker] Arena {ARENA_SIZE_M:.0f}m x {ARENA_SIZE_M:.0f}m ({TILE_GRID}x{TILE_GRID} tiles of {TILE_SIZE_M:.0f}m) "
+        f"EPSG:2056 center=({cE:.1f}, {cN:.1f}) bbox=[{e0:.1f}..{e1:.1f}, {n0:.1f}..{n1:.1f}]"
+    )
     tif_paths, gdb_paths, stac_ids = acquire_swisstopo_data(cache_dir, e0, n0, e1, n1)
 
-    print("[Sion Baker] Stitching & resampling swissALTI3D to 513x513 float32...")
-    hm, base_elev, min_y, max_y = build_heightmap(tif_paths, cE, cN)
+    wms_masks: dict[str, np.ndarray] | None = None
+    try:
+        wms_masks = acquire_wms_masks(cache_dir, e0, n0, e1, n1, SURFACE_TEX_RES)
+    except Exception as exc:
+        print(f"  [WMS warning] Falling back to DEM-only river/road synthesis ({exc})")
+
+    print(f"[Sion Baker] Stitching & resampling swissALTI3D to {GRID_RES}x{GRID_RES} float32...")
+    hm, surf_dem_asl, base_elev, min_y, max_y = build_heightmap(tif_paths, cE, cN)
     hm_path = out_dir / "heightmap.f32"
     hm.astype("<f4").tofile(str(hm_path))
     print(
         f"  heightmap.f32: {hm.shape}, {hm_path.stat().st_size:,} bytes, "
         f"baseElevationM={base_elev:.2f}m, Y=[{min_y:.2f}, {max_y:.2f}]m (relief={max_y - min_y:.2f}m)"
     )
-
-    meta = {
-        "name": "Sion, Valais, Switzerland",
-        "attribution": "Federal Office of Topography swisstopo",
-        "sources": [
-            "ch.swisstopo.swissalti3d (2m DTM, Open Government Data)",
-            "ch.swisstopo.swissbuildings3d_3_0 (LOD2 3D Buildings, Open Government Data)",
-        ],
-        "stacItems": stac_ids,
-        "crs": "EPSG:2056",
-        "originE": e0,
-        "originN": n0,
-        "centerE": cE,
-        "centerN": cN,
-        "baseElevationM": base_elev,
-        "minY": round(min_y, 3),
-        "maxY": round(max_y, 3),
-        "reliefM": round(max_y - min_y, 3),
-        "sizeMeters": ARENA_SIZE_M,
-        "gridRes": GRID_RES,
-        "cellSizeMeters": CELL_SIZE_M,
-        "heightmapFormat": "float32_le_row_major",
-        "rowOrder": "north_to_south_z_neg_to_pos",
-        "colOrder": "west_to_east_x_neg_to_pos",
-        "coordinateTransform": {
-            "X": "E - centerE (East = +X)",
-            "Y": "Z_asl - baseElevationM (Up = +Y)",
-            "Z": "-(N - centerN) (North = -Z)",
-        },
-    }
-    (out_dir / "metadata.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
     # Read semantic layers across intersecting GDB tiles
     print("[Sion Baker] Reading swissBUILDINGS3D 3.0 layers (Building_solid, Wall, Roof, Floor)...")
@@ -1441,7 +1813,6 @@ def main() -> None:
         if egid and egid in bldg_egids:
             roofs_by_uuid[bldg_egids[egid]].append(faces)
             continue
-        # Spatial center containment against building AABB
         rx, ry = float(pts[:, 0].mean()), float(pts[:, 1].mean())
         matched_u = None
         for bu, bx0, by0, bx1, by1 in bldg_boxes:
@@ -1458,9 +1829,16 @@ def main() -> None:
         f"{len(roofs_by_uuid)} matched roofs, {len(standalone_roofs)} roof-only structures"
     )
 
-    # Process every building into LOD2, manifest, and LOD1
-    lod2_mats: dict[str, list[np.ndarray]] = defaultdict(list)
-    lod1_prepared: list[tuple] = []
+    # Spatial 6x6 tile buckets
+    tile_lod2_mats: dict[tuple[int, int], dict[str, list[np.ndarray]]] = defaultdict(lambda: defaultdict(list))
+    tile_col_tris: dict[tuple[int, int], list[np.ndarray]] = defaultdict(list)
+    tile_lod1_prepared: dict[tuple[int, int], list[tuple]] = defaultdict(list)
+    tile_bldg_counts: Counter[tuple[int, int]] = Counter()
+
+    fp_res_tris: list[np.ndarray] = []
+    fp_ind_tris: list[np.ndarray] = []
+    fp_fort_tris: list[np.ndarray] = []
+
     manifest_entries: list[dict] = []
     class_counts: Counter[str] = Counter()
 
@@ -1477,7 +1855,7 @@ def main() -> None:
     for u, attrs, w_faces_enz, r_faces_enz, fl_faces_enz, s_faces_enz in all_records:
         all_enz = np.vstack(w_faces_enz + r_faces_enz + fl_faces_enz)
         cx_enz, cy_enz = float(all_enz[:, 0].mean()), float(all_enz[:, 1].mean())
-        # Keep buildings whose centroid falls inside the 1536x1536 arena (with 2m edge margin)
+        # Keep buildings whose centroid falls inside the 3072x3072 arena (with 2m edge margin)
         if not (e0 + 2.0 <= cx_enz <= e1 - 2.0 and n0 + 2.0 <= cy_enz <= n1 - 2.0):
             continue
 
@@ -1495,6 +1873,14 @@ def main() -> None:
         solid_tris = np.concatenate([triangulate_polygon_3d(f) for f in s_rtd], axis=0) if s_rtd else None
         all_rtd_pts = np.vstack(w_rtd + r_rtd + fl_rtd)
         bldg_center = all_rtd_pts.mean(axis=0)
+        bmin = all_rtd_pts.min(axis=0)
+        bmax = all_rtd_pts.max(axis=0)
+        box_center = (bmin + bmax) * 0.5
+
+        tx = max(0, min(TILE_GRID - 1, int(math.floor((float(box_center[0]) + HALF_EXTENT_M) / TILE_SIZE_M))))
+        tz = max(0, min(TILE_GRID - 1, int(math.floor((float(box_center[2]) + HALF_EXTENT_M) / TILE_SIZE_M))))
+        tkey = (tx, tz)
+        tile_bldg_counts[tkey] += 1
 
         w_oriented = orient_faces_outward(w_rtd, solid_tris, "Wall", bldg_center)
         r_oriented = orient_faces_outward(r_rtd, solid_tris, "Roof", bldg_center)
@@ -1506,28 +1892,39 @@ def main() -> None:
 
         wall_tris = np.concatenate([triangulate_polygon_3d(f) for f in w_oriented], axis=0) if w_oriented else np.zeros((0, 3, 3))
         roof_tris = np.concatenate([triangulate_polygon_3d(f) for f in r_oriented], axis=0) if r_oriented else np.zeros((0, 3, 3))
-        floor_tris = np.concatenate([triangulate_polygon_3d(f) for f in fl_oriented], axis=0) if fl_oriented else np.zeros((0, 3, 3))
 
         min_bldg_y = float(all_rtd_pts[:, 1].min())
         max_bldg_y = float(all_rtd_pts[:, 1].max())
-        skirt_tris = build_foundation_skirt_tris(wall_tris, fl_oriented, hm, min_bldg_y, simplify_tol=0.0)
-        skirt_tris_simp = build_foundation_skirt_tris(wall_tris, fl_oriented, hm, min_bldg_y, simplify_tol=0.30)
+        skirt_tol = 0.35 if arch_style == "fortress" else 0.85
+        skirt_tris_simp = build_foundation_skirt_tris(wall_tris, fl_oriented, hm, min_bldg_y, simplify_tol=skirt_tol)
+        in_core = (arch_style == "fortress") or (math.hypot(float(box_center[0]), float(box_center[2])) < 680.0)
 
-        if len(wall_tris) > 0:
-            lod2_mats[wall_mat].extend(list(wall_tris))
-        if len(roof_tris) > 0:
-            lod2_mats[roof_mat].extend(list(roof_tris))
-        if len(floor_tris) > 0:
-            lod2_mats["foundation_stone"].extend(list(floor_tris))
-        if len(skirt_tris) > 0:
-            lod2_mats["foundation_stone"].extend(list(skirt_tris))
+        prep = prepare_lod1_building(u, arch_style, objektart, in_core, w_oriented, r_oriented, wall_tris, roof_tris, skirt_tris_simp)
+        tile_lod1_prepared[tkey].append(prep)
 
-        lod1_prepared.append(
-            prepare_lod1_building(u, arch_style, objektart, w_oriented, r_oriented, wall_tris, roof_tris, skirt_tris_simp)
-        )
+        # Clean coplanar LOD2 hull (walls + roofs + simplified foundation skirt; omits buried downward floor caps)
+        clean_walls = prep[7]
+        clean_roofs = prep[8]
+        clean_skirts = prep[9]
 
-        bmin = all_rtd_pts.min(axis=0)
-        bmax = all_rtd_pts.max(axis=0)
+        # Footprint triangles for terrain_surface.png plaza masks
+        if clean_roofs:
+            if arch_style == "fortress":
+                fp_fort_tris.extend(clean_roofs)
+            elif arch_style == "industrial":
+                fp_ind_tris.extend(clean_roofs)
+            else:
+                fp_res_tris.extend(clean_roofs)
+
+        if clean_walls:
+            tile_lod2_mats[tkey][wall_mat].extend(clean_walls)
+            tile_col_tris[tkey].extend(clean_walls)
+        if clean_roofs:
+            tile_lod2_mats[tkey][roof_mat].extend(clean_roofs)
+            tile_col_tris[tkey].extend(clean_roofs)
+        if clean_skirts:
+            tile_lod2_mats[tkey]["foundation_stone"].extend(clean_skirts)
+
         manifest_entries.append(
             {
                 "id": bid,
@@ -1535,48 +1932,176 @@ def main() -> None:
                 "name": name,
                 "class": objektart,
                 "archStyle": arch_style,
-                "center": [round(float(v), 3) for v in ((bmin + bmax) * 0.5)],
+                "tile": [tx, tz],
+                "center": [round(float(v), 3) for v in box_center],
                 "size": [round(float(v), 3) for v in (bmax - bmin)],
                 "groundY": round(min_bldg_y, 3),
                 "roofY": round(max_bldg_y, 3),
-                "wallCount": int(len(wall_tris)),
-                "roofCount": int(len(roof_tris)),
+                "wallCount": int(len(clean_walls)),
+                "roofCount": int(len(clean_roofs)),
             }
         )
+
+    # Bake 2048x2048 terrain_surface.png albedo
+    print(f"[Sion Baker] Synthesizing {SURFACE_TEX_RES}x{SURFACE_TEX_RES} terrain_surface.png...")
+    surf_png = build_terrain_surface_texture(
+        surf_dem_asl, base_elev, wms_masks, fp_res_tris, fp_ind_tris, fp_fort_tris
+    )
+    surf_path = out_dir / "terrain_surface.png"
+    surf_path.write_bytes(surf_png)
+    print(f"  terrain_surface.png: {len(surf_png):,} bytes ({len(surf_png)/1e6:.2f} MB)")
+    if len(surf_png) >= MAX_SURFACE_PNG_BYTES:
+        raise RuntimeError(f"terrain_surface.png exceeded 3 MB budget: {len(surf_png)} bytes")
+
+    # Export per-tile LOD2 GLBs & RCOL v1 collision bins
+    non_empty_tiles = sorted(tile_bldg_counts.keys())
+    tile_stats: dict[tuple[int, int], dict] = {}
+    total_lod2_tris = 0
+    total_lod2_bytes = 0
+    total_col_tris = 0
+    total_col_bytes = 0
+
+    for tkey in non_empty_tiles:
+        tx, tz = tkey
+        lod2_path = tiles_dir / f"lod2_{tx}_{tz}.glb"
+        col_path = tiles_dir / f"col_{tx}_{tz}.bin"
+        l2_tris, l2_bytes = export_glb(tile_lod2_mats[tkey], lod2_path, f"Sion_LOD2_{tx}_{tz}")
+        c_verts, c_tris, c_bytes, bmin, bmax = export_collision_bin(tile_col_tris[tkey], col_path, tx, tz)
+        total_lod2_tris += l2_tris
+        total_lod2_bytes += l2_bytes
+        total_col_tris += c_tris
+        total_col_bytes += c_bytes
+        tile_cx = -HALF_EXTENT_M + (tx + 0.5) * TILE_SIZE_M
+        tile_cz = -HALF_EXTENT_M + (tz + 0.5) * TILE_SIZE_M
+        tile_stats[tkey] = {
+            "tx": tx,
+            "tz": tz,
+            "lod2": f"tiles/lod2_{tx}_{tz}.glb",
+            "lod1": f"tiles/lod1_{tx}_{tz}.glb",
+            "collision": f"tiles/col_{tx}_{tz}.bin",
+            "buildingCount": int(tile_bldg_counts[tkey]),
+            "lod2Tris": int(l2_tris),
+            "lod2Bytes": int(l2_bytes),
+            "colVerts": int(c_verts),
+            "colTris": int(c_tris),
+            "colBytes": int(c_bytes),
+            "center": [round(tile_cx, 2), 0.0, round(tile_cz, 2)],
+            "boundsMin": bmin,
+            "boundsMax": bmax,
+        }
+
+    print(
+        f"[Sion Baker] Exported {len(non_empty_tiles)}/{TILE_GRID*TILE_GRID} non-empty LOD2+COL tiles: "
+        f"LOD2={total_lod2_tris:,} tris ({total_lod2_bytes/1e6:.2f} MB), "
+        f"COL={total_col_tris:,} tris ({total_col_bytes/1e6:.2f} MB)"
+    )
+
+    # Adaptive procedural LOD1 across all tiles so combined GLB footprint stays strictly < 28 MB
+    bay_scale = 1.0
+    all_preps = [p for tkey in non_empty_tiles for p in tile_lod1_prepared[tkey]]
+    for attempt in range(16):
+        est_tris = 0
+        for prep in all_preps:
+            per_mat = generate_lod1_building(prep, bay_scale=bay_scale)
+            est_tris += sum(len(v) for v in per_mat.values())
+        print(f"  LOD1 global pass (bay_scale={bay_scale:.2f}): {est_tris:,} raw tris")
+        if est_tris <= MAX_LOD1_TRIS:
+            break
+        bay_scale *= max(1.16, math.sqrt(est_tris / (MAX_LOD1_TRIS * 0.90)))
+
+    total_lod1_tris = 0
+    total_lod1_bytes = 0
+    for tkey in non_empty_tiles:
+        tx, tz = tkey
+        t_mats: dict[str, list[np.ndarray]] = defaultdict(list)
+        for prep in tile_lod1_prepared[tkey]:
+            per_mat = generate_lod1_building(prep, bay_scale=bay_scale)
+            for mk, tlist in per_mat.items():
+                t_mats[mk].extend(tlist)
+        lod1_path = tiles_dir / f"lod1_{tx}_{tz}.glb"
+        l1_tris, l1_bytes = export_glb(t_mats, lod1_path, f"Sion_LOD1_{tx}_{tz}")
+        total_lod1_tris += l1_tris
+        total_lod1_bytes += l1_bytes
+        tile_stats[tkey]["lod1Tris"] = int(l1_tris)
+        tile_stats[tkey]["lod1Bytes"] = int(l1_bytes)
+
+    print(
+        f"[Sion Baker] Exported {len(non_empty_tiles)} LOD1 tiles (bay_scale={bay_scale:.2f}): "
+        f"{total_lod1_tris:,} tris ({total_lod1_bytes/1e6:.2f} MB)"
+    )
 
     manifest = {
         "map": "sion",
         "coordinateSystem": "rusttodust_arena_gltf",
         "attribution": "Federal Office of Topography swisstopo",
+        "sizeMeters": ARENA_SIZE_M,
+        "tileGrid": TILE_GRID,
+        "tileSizeMeters": TILE_SIZE_M,
         "count": len(manifest_entries),
         "classes": dict(class_counts.most_common()),
         "buildings": manifest_entries,
     }
-    (out_dir / "buildings_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    manifest_path = out_dir / "buildings_manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
-    lod2_tris, lod2_bytes = export_glb(lod2_mats, out_dir / "sion_lod2.glb", "Sion_LOD2")
-    print(f"[Sion Baker] Exported sion_lod2.glb: {len(manifest_entries)} buildings, {lod2_tris:,} tris, {lod2_bytes/1e6:.2f} MB")
+    meta = {
+        "name": "Sion, Valais, Switzerland",
+        "attribution": "Federal Office of Topography swisstopo",
+        "sources": [
+            "ch.swisstopo.swissalti3d (2m DTM, Open Government Data)",
+            "ch.swisstopo.swissbuildings3d_3_0 (LOD2 3D Buildings, Open Government Data)",
+        ],
+        "stacItems": stac_ids,
+        "crs": "EPSG:2056",
+        "originE": e0,
+        "originN": n0,
+        "centerE": cE,
+        "centerN": cN,
+        "baseElevationM": base_elev,
+        "minY": round(min_y, 3),
+        "maxY": round(max_y, 3),
+        "reliefM": round(max_y - min_y, 3),
+        "sizeMeters": ARENA_SIZE_M,
+        "tileGrid": TILE_GRID,
+        "tileSizeMeters": TILE_SIZE_M,
+        "gridRes": GRID_RES,
+        "cellSizeMeters": CELL_SIZE_M,
+        "heightmapFormat": "float32_le_row_major",
+        "surfaceTexture": "terrain_surface.png",
+        "surfaceTextureSize": SURFACE_TEX_RES,
+        "surfaceTextureFormat": "png_rgb_north_to_south_west_to_east",
+        "collisionFormat": {
+            "magic": "RCOL",
+            "version": 1,
+            "headerBytes": 48,
+            "headerLayout": "magic[4], uint32 version, int32 tx, int32 tz, uint32 vertexCount, uint32 indexCount, float32[3] boundsMin, float32[3] boundsMax",
+            "vertexLayout": "float32[vertexCount * 3] (X, Y, Z in arena glTF space)",
+            "indexLayout": "int32[indexCount] (CCW outward triangles)",
+        },
+        "rowOrder": "north_to_south_z_neg_to_pos",
+        "colOrder": "west_to_east_x_neg_to_pos",
+        "coordinateTransform": {
+            "X": "E - centerE (East = +X)",
+            "Y": "Z_asl - baseElevationM (Up = +Y)",
+            "Z": "-(N - centerN) (North = -Z)",
+        },
+        "tileCount": len(non_empty_tiles),
+        "tiles": [tile_stats[k] for k in non_empty_tiles],
+    }
+    meta_path = out_dir / "metadata.json"
+    meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
-    # Build procedural LOD1 with adaptive budget guard to stay strictly <= 280k tris & < 18 MB
-    bay_scale = 1.0
-    lod1_mats: dict[str, list[np.ndarray]] = defaultdict(list)
-    lod1_tris = 0
-    for attempt in range(12):
-        lod1_mats.clear()
-        for prep in lod1_prepared:
-            per_mat = generate_lod1_building(prep, bay_scale=bay_scale)
-            for mk, tlist in per_mat.items():
-                lod1_mats[mk].extend(tlist)
-        est_tris = sum(len(v) for v in lod1_mats.values())
-        print(f"  LOD1 pass (bay_scale={bay_scale:.2f}): {est_tris:,} raw tris")
-        if est_tris <= MAX_LOD1_TRIS:
-            break
-        bay_scale *= max(1.18, math.sqrt(est_tris / (MAX_LOD1_TRIS * 0.90)))
-
-    lod1_tris, lod1_bytes = export_glb(lod1_mats, out_dir / "sion_lod1.glb", "Sion_LOD1")
-    print(f"[Sion Baker] Exported sion_lod1.glb: {lod1_tris:,} tris, {lod1_bytes/1e6:.2f} MB")
-    if lod1_tris > MAX_LOD1_TRIS or lod1_bytes >= MAX_LOD1_BYTES:
-        raise RuntimeError(f"LOD1 budget exceeded: {lod1_tris} tris, {lod1_bytes} bytes")
+    combined_glb_bytes = total_lod1_bytes + total_lod2_bytes
+    total_assets_bytes = sum(p.stat().st_size for p in out_dir.rglob("*") if p.is_file())
+    print(
+        f"[Sion Baker] Summary: {len(manifest_entries)} buildings across {len(non_empty_tiles)} tiles | "
+        f"LOD1+LOD2 GLBs = {combined_glb_bytes/1e6:.2f} MB (< 28 MB limit) | "
+        f"Total assets/maps/sion = {total_assets_bytes/1e6:.2f} MB (< 40 MB limit)"
+    )
+    if combined_glb_bytes >= MAX_TILES_GLB_BYTES:
+        raise RuntimeError(f"Combined tile GLB budget exceeded: {combined_glb_bytes} bytes >= {MAX_TILES_GLB_BYTES}")
+    if total_assets_bytes >= MAX_TOTAL_ASSETS_BYTES:
+        raise RuntimeError(f"Total asset budget exceeded: {total_assets_bytes} bytes >= {MAX_TOTAL_ASSETS_BYTES}")
 
 
 if __name__ == "__main__":
