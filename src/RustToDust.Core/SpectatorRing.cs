@@ -126,17 +126,22 @@ namespace RustToDust.Core
             Span<int> prevTargets = _spectators.Count <= 256
                 ? stackalloc int[_spectators.Count]
                 : new int[_spectators.Count];
+            Span<float> prevTimesSinceSeen = _spectators.Count <= 256
+                ? stackalloc float[_spectators.Count]
+                : new float[_spectators.Count];
 
             // Keep Provoked lock while target is alive; reset Cleared to Neutral for clean re-evaluation.
             for (int i = 0; i < _spectators.Count; i++)
             {
                 var spec = _spectators[i];
                 prevTargets[i] = spec.TargetContenderId ?? -1;
+                prevTimesSinceSeen[i] = spec.TimeSinceLastSeen;
 
                 if (!spec.Alive)
                 {
                     spec.TargetContenderId = null;
                     spec.HasTargetLos = false;
+                    spec.TimeSinceLastSeen = TargetMemoryDuration + 1f;
                     continue;
                 }
 
@@ -149,7 +154,7 @@ namespace RustToDust.Core
                         spec.Stance = SpectatorStance.Neutral;
                         spec.TargetContenderId = null;
                         spec.HasTargetLos = false;
-                        spec.TimeSinceLastSeen = float.PositiveInfinity;
+                        spec.TimeSinceLastSeen = TargetMemoryDuration + 1f;
                     }
                     else
                     {
@@ -175,6 +180,7 @@ namespace RustToDust.Core
                     spec.Stance = SpectatorStance.Neutral;
                     spec.TargetContenderId = null;
                     spec.HasTargetLos = false;
+                    spec.TimeSinceLastSeen = TargetMemoryDuration + 1f;
                 }
             }
 
@@ -260,8 +266,9 @@ namespace RustToDust.Core
                         float dx = spec.X - contender.X;
                         float dz = spec.Z - contender.Z;
                         float d2 = dx * dx + dz * dz;
-                        bool hasMemory = prevTargets[i] == contender.Id && spec.TimeSinceLastSeen < TargetMemoryDuration;
-                        float score = hasMemory ? d2 * 0.25f : d2;
+                        bool hadTarget = prevTargets[i] == contender.Id;
+                        bool hasMemory = hadTarget && prevTimesSinceSeen[i] < TargetMemoryDuration;
+                        float score = hasMemory ? d2 * 0.2f : (hadTarget ? d2 * 0.35f : d2);
                         if (score < bestScore)
                         {
                             bestScore = score;
@@ -278,16 +285,19 @@ namespace RustToDust.Core
                     chosen.Stance = SpectatorStance.Cleared;
                     chosen.TargetContenderId = contender.Id;
                     chosen.HasTargetLos = false;
-                    if (prevTargets[bestIdx] == contender.Id && chosen.TimeSinceLastSeen < TargetMemoryDuration)
+                    if (prevTargets[bestIdx] == contender.Id)
                     {
-                        chosen.TimeSinceLastSeen += dt;
+                        chosen.TimeSinceLastSeen = prevTimesSinceSeen[bestIdx] + dt;
                     }
                     else
                     {
-                        chosen.LastKnownTargetX = contender.X;
-                        chosen.LastKnownTargetY = contender.Y;
-                        chosen.LastKnownTargetZ = contender.Z;
-                        chosen.TimeSinceLastSeen = 0f;
+                        float dirX = distFromCenter > 1e-3f ? contender.X / distFromCenter : 1f;
+                        float dirZ = distFromCenter > 1e-3f ? contender.Z / distFromCenter : 0f;
+                        float boundaryRadius = SafeRadius + 6f;
+                        chosen.LastKnownTargetX = dirX * boundaryRadius;
+                        chosen.LastKnownTargetY = chosen.Y;
+                        chosen.LastKnownTargetZ = dirZ * boundaryRadius;
+                        chosen.TimeSinceLastSeen = TargetMemoryDuration;
                     }
                     assigned++;
                 }

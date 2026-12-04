@@ -46,6 +46,8 @@ public partial class Hud : CanvasLayer
     private VBoxContainer _cargoList = null!;
     private Label _cargoHeader = null!;
     private Label _garageDetails = null!;
+    private PanelContainer _topLeftPanel = null!;
+    private PanelContainer _topRightPanel = null!;
     private PanelContainer _bottomLeftPanel = null!;
 
     private VBoxContainer _chyronBox = null!;
@@ -89,7 +91,9 @@ public partial class Hud : CanvasLayer
 
     public bool IsPointerOverInteractiveHud(Vector2 screenPos)
     {
-        return _bottomLeftPanel.GetGlobalRect().HasPoint(screenPos);
+        return (_topLeftPanel.Visible && _topLeftPanel.GetGlobalRect().HasPoint(screenPos))
+            || (_topRightPanel.Visible && _topRightPanel.GetGlobalRect().HasPoint(screenPos))
+            || (_bottomLeftPanel.Visible && _bottomLeftPanel.GetGlobalRect().HasPoint(screenPos));
     }
 
     public void Sync(ArenaSession session)
@@ -195,6 +199,7 @@ public partial class Hud : CanvasLayer
     private void BuildTopLeft()
     {
         var panel = CreateStyledPanel();
+        _topLeftPanel = panel;
         panel.AnchorLeft = 0f;
         panel.AnchorTop = 0f;
         panel.OffsetLeft = 14f;
@@ -268,6 +273,7 @@ public partial class Hud : CanvasLayer
     private void BuildTopRightRadar()
     {
         var panel = CreateStyledPanel();
+        _topRightPanel = panel;
         panel.AnchorLeft = 1f;
         panel.AnchorRight = 1f;
         panel.AnchorTop = 0f;
@@ -679,10 +685,22 @@ public partial class Hud : CanvasLayer
             return center + new Vector2(rx, -fy) * scale;
         }
 
+        private static Vector2 ClampToRadarDisc(Vector2 center, float maxRadius, Vector2 pt)
+        {
+            Vector2 delta = pt - center;
+            float dist = delta.Length();
+            if (dist > maxRadius && dist > 1e-4f)
+            {
+                return center + delta * (maxRadius / dist);
+            }
+            return pt;
+        }
+
         public override void _Draw()
         {
             Vector2 center = Size * 0.5f;
             float radius = MathF.Min(Size.X, Size.Y) * 0.47f;
+            float maxBlipRadius = MathF.Max(4f, radius - 3f);
             float scale = radius / MatchState.ArenaHalfExtent;
 
             DrawCircle(center, radius, BgInner);
@@ -693,7 +711,7 @@ public partial class Hud : CanvasLayer
             if (_state is null) return;
 
             // Safe Circle
-            float safePx = _state.Spectators.SafeRadius * scale;
+            float safePx = MathF.Min(_state.Spectators.SafeRadius * scale, maxBlipRadius);
             DrawArc(center, safePx, 0f, MathF.Tau, 64, OrangeCol, 1.6f);
 
             // Ground drops
@@ -701,7 +719,7 @@ public partial class Hud : CanvasLayer
             {
                 var d = _state.GroundDrops[i];
                 if (d.PickedUp) continue;
-                var p = WorldToRadar(center, scale, d.X, d.Z, _cameraYaw);
+                var p = ClampToRadarDisc(center, maxBlipRadius, WorldToRadar(center, scale, d.X, d.Z, _cameraYaw));
                 if (d.Chassis is not null)
                 {
                     DrawRect(new Rect2(p - new Vector2(2.5f, 2.5f), new Vector2(5f, 5f)), CyanCol);
@@ -728,7 +746,7 @@ public partial class Hud : CanvasLayer
                 bool live = mem!.VisibleToPlayer;
                 float drawX = live || mem.FaintHorizonPing ? s.X : mem.LastSeenX;
                 float drawZ = live || mem.FaintHorizonPing ? s.Z : mem.LastSeenZ;
-                var p = WorldToRadar(center, scale, drawX, drawZ, _cameraYaw);
+                var p = ClampToRadarDisc(center, maxBlipRadius, WorldToRadar(center, scale, drawX, drawZ, _cameraYaw));
                 float blipR = 1.6f + s.RadarSignature * 3.1f;
 
                 Color col = s.Tier switch
@@ -744,7 +762,7 @@ public partial class Hud : CanvasLayer
                     if (tid >= 0 && tid < _state.Contenders.Count && _state.Contenders[tid].Alive)
                     {
                         var tgt = _state.Contenders[tid];
-                        var tp = WorldToRadar(center, scale, tgt.X, tgt.Z, _cameraYaw);
+                        var tp = ClampToRadarDisc(center, maxBlipRadius, WorldToRadar(center, scale, tgt.X, tgt.Z, _cameraYaw));
                         DrawLine(p, tp, new Color(RedCol.R, RedCol.G, RedCol.B, 0.65f), 1.3f);
                     }
                     col = RedCol;
@@ -774,7 +792,7 @@ public partial class Hud : CanvasLayer
 
                 if (c.IsPlayer)
                 {
-                    var p = WorldToRadar(center, scale, c.X, c.Z, _cameraYaw);
+                    var p = ClampToRadarDisc(center, maxBlipRadius, WorldToRadar(center, scale, c.X, c.Z, _cameraYaw));
                     var dir = new Vector2(
                         -MathF.Sin(c.Yaw) * cosY + MathF.Cos(c.Yaw) * sinY,
                         -(MathF.Sin(c.Yaw) * sinY + MathF.Cos(c.Yaw) * cosY));
@@ -797,12 +815,12 @@ public partial class Hud : CanvasLayer
 
                 if (mem!.VisibleToPlayer)
                 {
-                    var p = WorldToRadar(center, scale, c.X, c.Z, _cameraYaw);
+                    var p = ClampToRadarDisc(center, maxBlipRadius, WorldToRadar(center, scale, c.X, c.Z, _cameraYaw));
                     DrawCircle(p, 3.3f, OrangeCol);
                 }
                 else
                 {
-                    var p = WorldToRadar(center, scale, mem.LastSeenX, mem.LastSeenZ, _cameraYaw);
+                    var p = ClampToRadarDisc(center, maxBlipRadius, WorldToRadar(center, scale, mem.LastSeenX, mem.LastSeenZ, _cameraYaw));
                     float alpha = Math.Clamp((1f - mem.LastSeenAge / MatchState.ContactGhostDuration) * 0.48f, 0.08f, 0.48f);
                     DrawCircle(p, 2.8f, new Color(OrangeCol.R, OrangeCol.G, OrangeCol.B, alpha));
                 }

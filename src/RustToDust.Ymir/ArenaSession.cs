@@ -426,8 +426,24 @@ namespace RustToDust.Ymir
                 float gripScale = groundedCorners > 0 ? (0.4f + 0.6f * (groundedCorners / 4f)) : 0.12f;
 
                 Vector3 force = supportForce;
+                // On steep cliffs (ny < 0.74), strip inward horizontal thrust so vehicles slide along the slope instead of burrowing
+                Vector3 effectiveDriveFwd = driveForward;
+                if (groundedCorners > 0 && terrainNormal.Y < 0.74f)
+                {
+                    Vector3 cliffHoriz = new Vector3(terrainNormal.X, 0f, terrainNormal.Z);
+                    if (cliffHoriz.LengthSquared() > 1e-4f)
+                    {
+                        cliffHoriz = Vector3.Normalize(cliffHoriz);
+                        float intoCliff = Vector3.Dot(effectiveDriveFwd, cliffHoriz);
+                        if (intoCliff < 0f)
+                        {
+                            effectiveDriveFwd -= cliffHoriz * intoCliff;
+                            effectiveDriveFwd.Y = MathF.Min(effectiveDriveFwd.Y, 0.25f);
+                        }
+                    }
+                }
                 // Drive thrust along slope-aligned forward with smooth terminal velocity drag at MaxSpeed
-                force += driveForward * (c.ThrottleCmd * thrust - (thrust / maxSpeed) * forwardSpeed) * gripScale;
+                force += effectiveDriveFwd * (c.ThrottleCmd * thrust - (thrust / maxSpeed) * forwardSpeed) * gripScale;
                 // Lateral tire / stride grip
                 force -= driveRight * (lateralSpeed * mass * 8.5f * gripScale);
 
@@ -457,9 +473,7 @@ namespace RustToDust.Ymir
                 float hz = view.Size2[lane];
                 float iy = mass * (hx * hx + hz * hz) / 3f;
 
-                Vector3 targetUp = Vector3.Normalize(Vector3.Lerp(Vector3.UnitY, terrainNormal, 0.85f));
-                Vector3 tiltAxis = Vector3.Cross(up, targetUp);
-                Vector3 torque = supportTorque + tiltAxis * (mass * 16f) - new Vector3(angVel.X, 0f, angVel.Z) * (mass * 6f);
+                Vector3 torque = ComputeRightingTorque(c.Grid.Spec, q, up, angVel, mass, terrainNormal, supportTorque, terrainBlend: 0.85f);
                 torque.Y = iy * (targetYawVel - angVel.Y) * 8f;
 
                 view.ForceX[lane] = force.X;
@@ -518,9 +532,7 @@ namespace RustToDust.Ymir
                 float hz = view.Size2[lane];
                 float iy = mass * (hx * hx + hz * hz) / 3f;
 
-                Vector3 targetUp = Vector3.Normalize(Vector3.Lerp(Vector3.UnitY, terrainNormal, 0.7f));
-                Vector3 tiltAxis = Vector3.Cross(up, targetUp);
-                Vector3 torque = supportTorque + tiltAxis * (mass * 16f) - new Vector3(angVel.X, 0f, angVel.Z) * (mass * 6f);
+                Vector3 torque = ComputeRightingTorque(s.Grid.Spec, q, up, angVel, mass, terrainNormal, supportTorque, terrainBlend: 0.7f);
                 torque.Y = iy * (Math.Clamp(yawErr * 3f, -5f, 5f) - angVel.Y) * 8f;
 
                 view.ForceX[lane] = force.X;
@@ -530,6 +542,53 @@ namespace RustToDust.Ymir
                 view.TorqueY[lane] = torque.Y;
                 view.TorqueZ[lane] = torque.Z;
             }
+        }
+
+        private static Vector3 ComputeRightingTorque(
+            ChassisSpec spec,
+            Quaternion q,
+            Vector3 up,
+            Vector3 angVel,
+            float mass,
+            Vector3 terrainNormal,
+            Vector3 supportTorque,
+            float terrainBlend)
+        {
+            bool isTallRig = spec.Plane == GridPlane.Coronal || spec.Id == "manticore";
+            float blend = isTallRig ? MathF.Min(terrainBlend, 0.45f) : terrainBlend;
+            Vector3 desiredUp = Vector3.Normalize(Vector3.Lerp(Vector3.UnitY, terrainNormal, blend));
+
+            if (isTallRig)
+            {
+                const float maxTiltRad = MathF.PI / 12f; // 15 degrees max tilt for bipeds/quadrupeds
+                float dotY = Math.Clamp(desiredUp.Y, -1f, 1f);
+                if (MathF.Acos(dotY) > maxTiltRad)
+                {
+                    Vector3 horiz = new Vector3(desiredUp.X, 0f, desiredUp.Z);
+                    float hLen = horiz.Length();
+                    desiredUp = hLen > 1e-4f
+                        ? Vector3.UnitY * MathF.Cos(maxTiltRad) + (horiz / hLen) * MathF.Sin(maxTiltRad)
+                        : Vector3.UnitY;
+                }
+            }
+
+            float upDot = Vector3.Dot(up, desiredUp);
+            Vector3 tiltAxis = Vector3.Cross(up, desiredUp);
+            if (upDot < 0.2f)
+            {
+                Vector3 fallbackAxis = Vector3.Transform(Vector3.UnitZ, q);
+                fallbackAxis.Y = 0f;
+                fallbackAxis = fallbackAxis.LengthSquared() > 1e-4f
+                    ? Vector3.Normalize(fallbackAxis)
+                    : Vector3.UnitX;
+
+                float axisLen = tiltAxis.Length();
+                Vector3 recoveryDir = axisLen > 0.15f ? tiltAxis / axisLen : fallbackAxis;
+                tiltAxis = recoveryDir * MathF.Max(axisLen, 1.0f);
+            }
+
+            float rightingGain = isTallRig ? 28f : 16f;
+            return supportTorque + tiltAxis * (mass * rightingGain) - new Vector3(angVel.X, 0f, angVel.Z) * (mass * 6.5f);
         }
 
         private void ComputeTerrainSupport(
@@ -548,12 +607,22 @@ namespace RustToDust.Ymir
             supportTorque = Vector3.Zero;
             groundedCorners = 0;
 
+            var (nx, ny, nz) = State.Terrain.SampleNormal(pos.X, pos.Z);
+            terrainNormal = new Vector3(nx, ny, nz);
+
+            // Blend smoothly from pure vertical on flat ground to surface normal on steep mesa/dune slopes
+            float slopeBlend = Math.Clamp((0.985f - terrainNormal.Y) / 0.18f, 0f, 1f);
+            Vector3 supportDir = Vector3.Normalize(Vector3.Lerp(Vector3.UnitY, terrainNormal, slopeBlend));
+            float orthoScale = MathF.Max(0.35f, terrainNormal.Y);
+
             float hx = spec.HalfWidth * 0.9f;
             float hz = spec.HalfLength * 0.9f;
             float bottomY = -spec.HalfHeight;
             const float restTravel = 0.20f;
             float kSpring = mass * 85f;
             float cDamp = mass * 10.5f;
+            float torqueScale = spec.HalfHeight > spec.HalfLength ? 0.18f : 1.0f;
+            float maxPen = 0f;
 
             Span<Vector3> corners = stackalloc Vector3[4]
             {
@@ -572,10 +641,12 @@ namespace RustToDust.Ymir
                 if (pen > 0f)
                 {
                     groundedCorners++;
-                    float vCornerY = vel.Y + Vector3.Cross(angVel, r).Y;
-                    float fY = Math.Clamp(kSpring * pen - cDamp * vCornerY, 0f, mass * 160f);
-                    supportForce.Y += fY;
-                    supportTorque += Vector3.Cross(r, new Vector3(0f, fY, 0f));
+                    maxPen = MathF.Max(maxPen, pen);
+                    float vCornerN = Vector3.Dot(vel + Vector3.Cross(angVel, r), supportDir);
+                    float fN = Math.Clamp(kSpring * (pen * orthoScale) - cDamp * vCornerN, 0f, mass * 45f);
+                    Vector3 cornerForce = supportDir * fN;
+                    supportForce += cornerForce;
+                    supportTorque += Vector3.Cross(r, cornerForce) * torqueScale;
                 }
             }
 
@@ -584,11 +655,40 @@ namespace RustToDust.Ymir
             if (centerPen > 0f)
             {
                 groundedCorners = Math.Max(groundedCorners, 1);
-                supportForce.Y += Math.Clamp(mass * 160f * centerPen - mass * 12f * vel.Y, 0f, mass * 140f);
+                maxPen = MathF.Max(maxPen, centerPen);
+                float vCenterN = Vector3.Dot(vel, supportDir);
+                float fCenter = Math.Clamp(mass * 120f * (centerPen * orthoScale) - mass * 10f * vCenterN, 0f, mass * 55f);
+                supportForce += supportDir * fCenter;
             }
 
-            var (nx, ny, nz) = State.Terrain.SampleNormal(pos.X, pos.Z);
-            terrainNormal = new Vector3(nx, ny, nz);
+            // Cap total spring + bump-stop vertical acceleration at <= 65 m/s^2 so ridge impacts never catapult vehicles skyward
+            float maxSpringY = mass * 65f;
+            if (supportForce.Y > maxSpringY && supportForce.Y > 1e-4f)
+            {
+                supportForce *= maxSpringY / supportForce.Y;
+            }
+
+            // Steep-slope velocity projection / deflection: damp inward velocity when contacting terrain
+            if (maxPen > 0f)
+            {
+                float vn = Vector3.Dot(vel, terrainNormal);
+                if (vn < 0f)
+                {
+                    float deflectMag = MathF.Min(-vn * mass * 30f, -vn * mass / FixedDt);
+                    Vector3 deflectForce = terrainNormal * deflectMag;
+                    float maxAllowableY = MathF.Max(0f, maxSpringY - supportForce.Y);
+                    if (deflectForce.Y > maxAllowableY)
+                    {
+                        deflectForce.Y = maxAllowableY;
+                    }
+                    supportForce += deflectForce;
+                }
+
+                if (maxPen > 0.35f && terrainNormal.Y < 0.85f)
+                {
+                    supportForce += new Vector3(terrainNormal.X, 0f, terrainNormal.Z) * (mass * 45f * MathF.Min(maxPen, 1.5f));
+                }
+            }
         }
 
         private void SyncBodiesFromWorld()

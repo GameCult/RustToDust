@@ -6,8 +6,8 @@ uniform sampler2D albedo_tex : filter_linear, repeat_disable;
 uniform float height_min = -18.0;
 uniform float height_max = 52.0;
 uniform float tile_size = 192.0;
-uniform float inner_span = 125.0;
-uniform float tex_size = 128.0;
+uniform float inner_span = 253.0;
+uniform float tex_size = 256.0;
 uniform float gutter_offset = 1.5;
 
 float decode_height(float h_norm) {

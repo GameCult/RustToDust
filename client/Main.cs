@@ -133,7 +133,15 @@ public partial class Main : Node3D
                     Reset(_seed + 1);
                     break;
                 case Key.Escape:
-                    if (DisplayServer.GetName() != "headless")
+                    if (_hud.GarageExpanded)
+                    {
+                        _hud.ToggleGarage();
+                        if (DisplayServer.GetName() != "headless")
+                        {
+                            Input.MouseMode = Input.MouseModeEnum.Visible;
+                        }
+                    }
+                    else if (DisplayServer.GetName() != "headless")
                     {
                         Input.MouseMode = Input.MouseMode == Input.MouseModeEnum.Captured
                             ? Input.MouseModeEnum.Visible

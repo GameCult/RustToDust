@@ -250,15 +250,48 @@ namespace RustToDust.Core
                 return;
             }
 
-            // Occluded behind terrain/cover: never shoot through rock! Maneuver around ridge / to higher ground.
+            // Occluded behind terrain/cover: never shoot through rock! Never fall back to live target.X/Z while occluded.
             if (!spec.HasTargetLos)
             {
                 shouldFire = false;
                 bool hasMemory = spec.TimeSinceLastSeen < SpectatorRing.TargetMemoryDuration;
-                float focusX = hasMemory ? spec.LastKnownTargetX : target.X;
-                float focusZ = hasMemory ? spec.LastKnownTargetZ : target.Z;
+                float focusX = spec.LastKnownTargetX;
+                float focusZ = spec.LastKnownTargetZ;
                 aimX = focusX;
                 aimZ = focusZ;
+
+                if (!hasMemory)
+                {
+                    var (anchorX, anchorZ) = state.Spectators.GetNeutralGoal(spec, state.Terrain, state.ArenaCoverBoxes);
+                    float toFocusX = focusX - spec.X;
+                    float toFocusZ = focusZ - spec.Z;
+                    float toFocusLen = MathF.Sqrt(toFocusX * toFocusX + toFocusZ * toFocusZ);
+                    bool hasValidFocus = (focusX != 0f || focusZ != 0f) && toFocusLen > 12f && toFocusLen < 240f;
+                    float centerX = hasValidFocus ? focusX : anchorX;
+                    float centerZ = hasValidFocus ? focusZ : anchorZ;
+
+                    float bestX = centerX;
+                    float bestZ = centerZ;
+                    float bestH = state.Terrain.SampleHeight(bestX, bestZ);
+                    float maxBound = TerrainField.HalfExtent - 18f;
+                    for (int k = 0; k < 4; k++)
+                    {
+                        float ang = spec.Id * 0.7f + k * (MathF.PI * 0.5f);
+                        float cx = Math.Clamp(centerX + MathF.Cos(ang) * 26f, -maxBound, maxBound);
+                        float cz = Math.Clamp(centerZ + MathF.Sin(ang) * 26f, -maxBound, maxBound);
+                        float h = state.Terrain.SampleHeight(cx, cz);
+                        if (h > bestH)
+                        {
+                            bestH = h;
+                            bestX = cx;
+                            bestZ = cz;
+                        }
+                    }
+
+                    goalX = bestX;
+                    goalZ = bestZ;
+                    return;
+                }
 
                 float fdx = focusX - spec.X;
                 float fdz = focusZ - spec.Z;
