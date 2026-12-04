@@ -175,6 +175,9 @@ namespace RustToDust.Core
         public float CoreHp { get; private set; }
         public float MaxCoreHp { get; private set; }
         public bool IsDestroyed => CoreHp <= 0f;
+        public int HitSequence { get; private set; }
+        public int LastHitX { get; private set; }
+        public int LastHitY { get; private set; }
 
         public static bool CanFit(HardpointSpec hp, ModuleSpec mod) =>
             mod.Kind == hp.Kind && mod.Width <= hp.Width && mod.Height <= hp.Height;
@@ -450,6 +453,10 @@ namespace RustToDust.Core
             {
                 CoreHp = MathF.Max(0f, CoreHp - spill);
             }
+
+            HitSequence++;
+            LastHitX = cx;
+            LastHitY = cy;
 
             return new HitResult(cx, cy, absorbed, spill, IsDestroyed);
         }
