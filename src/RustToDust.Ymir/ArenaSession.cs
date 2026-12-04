@@ -567,6 +567,7 @@ namespace RustToDust.Ymir
             float minAlt = MatchRules.VtolMinClearanceAgl;
             float maxAlt = MathF.Max(minAlt, spec.HoverMaxAltitudeM);
             const float verticalSpeed = 14f;
+            float enginePerf = c.Grid.ComputeEngineThermalPerformance();
             c.TargetHoverAltAgl = Math.Clamp(c.TargetHoverAltAgl + c.VerticalThrottleCmd * verticalSpeed * FixedDt, minAlt, maxAlt);
 
             var forward = Vector3.Transform(Vector3.UnitZ, q);
@@ -576,56 +577,144 @@ namespace RustToDust.Ymir
             var right = Vector3.Cross(forward, Vector3.UnitY);
             var up = Vector3.Transform(Vector3.UnitY, q);
 
-            // Sample terrain below craft and immediately ahead so VTOL tracks contours cleanly without bouncing
+            Vector3 horizVel = new Vector3(vel.X, 0f, vel.Z);
+            float perimDist = MathF.Max(spec.HalfWidth, spec.HalfLength) + 2.5f;
+
+            // Sample terrain at center, 4-point perimeter (HalfLength + 2.5m), and horizontal velocity lookahead (0.20s, 0.35s)
             float ghCenter = State.Terrain.SampleHeight(pos.X, pos.Z);
-            float ghNear = State.Terrain.SampleHeight(pos.X + forward.X * 2.5f, pos.Z + forward.Z * 2.5f);
+            float ghFront = State.Terrain.SampleHeight(pos.X + forward.X * perimDist, pos.Z + forward.Z * perimDist);
+            float ghBack  = State.Terrain.SampleHeight(pos.X - forward.X * perimDist, pos.Z - forward.Z * perimDist);
+            float ghRight = State.Terrain.SampleHeight(pos.X + right.X * perimDist,   pos.Z + right.Z * perimDist);
+            float ghLeft  = State.Terrain.SampleHeight(pos.X - right.X * perimDist,   pos.Z - right.Z * perimDist);
+            float ghLook1 = State.Terrain.SampleHeight(pos.X + horizVel.X * 0.20f,    pos.Z + horizVel.Z * 0.20f);
+            float ghLook2 = State.Terrain.SampleHeight(pos.X + horizVel.X * 0.35f,    pos.Z + horizVel.Z * 0.35f);
+            float ghSafe = MathF.Max(
+                ghCenter,
+                MathF.Max(
+                    MathF.Max(ghFront, ghBack),
+                    MathF.Max(MathF.Max(ghRight, ghLeft), MathF.Max(ghLook1, ghLook2))));
+
+            float ghHullMax = MathF.Max(
+                ghCenter,
+                MathF.Max(
+                    MathF.Max(
+                        State.Terrain.SampleHeight(pos.X + forward.X * spec.HalfLength, pos.Z + forward.Z * spec.HalfLength),
+                        State.Terrain.SampleHeight(pos.X - forward.X * spec.HalfLength, pos.Z - forward.Z * spec.HalfLength)),
+                    MathF.Max(
+                        State.Terrain.SampleHeight(pos.X + right.X * spec.HalfWidth, pos.Z + right.Z * spec.HalfWidth),
+                        State.Terrain.SampleHeight(pos.X - right.X * spec.HalfWidth, pos.Z - right.Z * spec.HalfWidth))));
+
             var (tnx, tny, tnz) = State.Terrain.SampleNormal(pos.X, pos.Z);
             var terrainNormal = new Vector3(tnx, tny, tnz);
 
-            float bottomAgl = (pos.Y - spec.HalfHeight) - ghCenter;
-            float localGround = ghNear > ghCenter && MathF.Abs(c.ThrottleCmd) > 0.1f
-                ? ghCenter * 0.70f + ghNear * 0.30f
-                : (bottomAgl > c.TargetHoverAltAgl && MathF.Abs(c.ThrottleCmd) > 0.1f ? ghCenter * 0.75f + ghNear * 0.25f : ghCenter);
-            float targetCenterY = localGround + spec.HalfHeight + c.TargetHoverAltAgl;
-
+            float bottomY = pos.Y - spec.HalfHeight;
+            float bottomAgl = bottomY - ghHullMax;
+            float targetCenterY = ghSafe + spec.HalfHeight + c.TargetHoverAltAgl;
             float altErr = targetCenterY - pos.Y;
-            float hoverForceY = mass * (20f + altErr * 32f - vel.Y * 14f);
-            if (bottomAgl < 0.8f)
+
+            // Hover lift authority scales with engine thermal performance (overheated 0.00 -> loses climb authority and sinks gently)
+            float hoverSupportFrac = Math.Clamp(enginePerf / 0.25f, 0f, 1f);
+            float baseHoverAccel = 20f * (0.85f + 0.15f * hoverSupportFrac);
+            float altGain = 32f * enginePerf;
+            float maxEngineLift = mass * (17.5f + 30.5f * enginePerf);
+            float headroom = MathF.Max(0f, maxAlt - bottomAgl);
+            float maxSafeClimbVel = MathF.Sqrt(2f * 16f * headroom);
+            float desiredVelY = 0f;
+            if (c.VerticalThrottleCmd > 0f && c.TargetHoverAltAgl < maxAlt - 0.05f)
             {
-                hoverForceY += mass * (0.8f - bottomAgl) * 65f;
+                desiredVelY = MathF.Min(c.VerticalThrottleCmd * verticalSpeed * enginePerf, maxSafeClimbVel);
             }
-            if (bottomAgl < 0.2f)
+            else if (c.VerticalThrottleCmd < 0f && c.TargetHoverAltAgl > minAlt + 0.05f)
             {
-                hoverForceY += mass * (0.2f - bottomAgl) * 160f;
+                desiredVelY = c.VerticalThrottleCmd * verticalSpeed;
             }
-            hoverForceY = Math.Clamp(hoverForceY, -mass * 38f, mass * 48f);
+            // Clamp downward hover thrust >= 0 (gravity-only descent — never slam down when flying off a cliff)
+            float rawHover = mass * (baseHoverAccel + altErr * altGain - (vel.Y - desiredVelY) * 14f);
+            if (c.VerticalThrottleCmd > 0f && vel.Y > maxSafeClimbVel && bottomAgl > minAlt)
+            {
+                rawHover = MathF.Min(rawHover, mass * 16f);
+            }
+            float hoverForceY = Math.Clamp(rawHover, 0f, maxEngineLift);
+
+            // Ground-proximity cushion + hard arrest whenever bottom clearance drops below VtolMinClearanceAgl (2.5m)
+            if (bottomAgl < minAlt)
+            {
+                hoverForceY += mass * (minAlt - bottomAgl) * 35f;
+                if (bottomAgl < 1.2f)
+                {
+                    hoverForceY += mass * (1.2f - bottomAgl) * 140f;
+                }
+                if (vel.Y < 0f)
+                {
+                    float availDist = MathF.Max(0.15f, bottomAgl - 0.65f);
+                    float reqDecel = (vel.Y * vel.Y) / (2f * availDist) + 20f;
+                    float arrestAccel = MathF.Min(reqDecel, (-vel.Y / FixedDt) + 20f);
+                    hoverForceY += mass * arrestAccel;
+                }
+            }
 
             float thrust = c.Grid.ComputeDriveThrust();
             float maxSpeed = MathF.Max(6f, spec.MaxSpeed);
-            Vector3 horizVel = new Vector3(vel.X, 0f, vel.Z);
             float forwardSpeed = Vector3.Dot(horizVel, forward);
             float lateralSpeed = Vector3.Dot(horizVel, right);
 
             Vector3 force = Vector3.UnitY * hoverForceY;
 
-            // Steep-cliff deflection & flare airbrake: never fly nose-first through solid terrain walls
+            // Steep-cliff deflection: never fly through solid terrain walls
             float vDotN = Vector3.Dot(vel, terrainNormal);
-            if (bottomAgl < 0.4f && vDotN < 0f)
+            if (bottomAgl < minAlt && vDotN < 0f)
             {
-                float deflectMag = MathF.Min(-vDotN * mass * 24f, -vDotN * mass / FixedDt);
+                float deflectMag = MathF.Min(-vDotN * mass * 28f, -vDotN * mass / FixedDt);
                 force += terrainNormal * deflectMag;
             }
 
-            Vector3 effectiveFwd = forward;
-            float slopeAhead = ghNear - ghCenter;
-            if (slopeAhead > 1.2f && bottomAgl < c.TargetHoverAltAgl + 1.2f)
+            // Direction-agnostic cliff-approach braking (protects forward, reverse, and strafing into steep mesas)
+            float ghLookMax = MathF.Max(ghLook1, ghLook2);
+            float lookClearance = bottomY - ghLookMax;
+            Vector3 driveForce = forward * (c.ThrottleCmd * thrust) - forward * ((thrust / maxSpeed) * forwardSpeed);
+
+            if (ghLookMax > ghCenter + 0.8f && lookClearance < minAlt + 2.0f)
             {
-                float climbBrake = Math.Clamp(1f - (slopeAhead - 1.2f) / 3.5f, 0.15f, 1f);
-                effectiveFwd *= climbBrake;
-                force -= horizVel * (mass * 9f * (1f - climbBrake));
+                float brakeFrac = Math.Clamp(((minAlt + 2.0f) - lookClearance) / 4.0f, 0f, 1f);
+                float horizSpeed = horizVel.Length();
+                if (horizSpeed > 0.1f)
+                {
+                    Vector3 horizDir = horizVel / horizSpeed;
+                    float intoLook = Vector3.Dot(driveForce, horizDir);
+                    if (intoLook > 0f)
+                    {
+                        driveForce -= horizDir * (intoLook * brakeFrac * 0.95f);
+                    }
+                    float maxBrake = (horizSpeed * mass) / FixedDt;
+                    float desiredBrake = horizSpeed * mass * 16f * brakeFrac;
+                    force -= horizDir * MathF.Min(desiredBrake, maxBrake);
+                }
             }
 
-            force += effectiveFwd * (c.ThrottleCmd * thrust) - forward * ((thrust / maxSpeed) * forwardSpeed);
+            Vector3 cliffPush = Vector3.Zero;
+            if (ghFront > bottomY - minAlt) cliffPush -= forward * Math.Clamp((ghFront - (bottomY - minAlt)) / 2f, 0f, 1f);
+            if (ghBack  > bottomY - minAlt) cliffPush += forward * Math.Clamp((ghBack  - (bottomY - minAlt)) / 2f, 0f, 1f);
+            if (ghRight > bottomY - minAlt) cliffPush -= right   * Math.Clamp((ghRight - (bottomY - minAlt)) / 2f, 0f, 1f);
+            if (ghLeft  > bottomY - minAlt) cliffPush += right   * Math.Clamp((ghLeft  - (bottomY - minAlt)) / 2f, 0f, 1f);
+
+            if (cliffPush.LengthSquared() > 1e-4f)
+            {
+                Vector3 cliffDir = Vector3.Normalize(cliffPush);
+                float driveIntoCliff = Vector3.Dot(driveForce, cliffDir);
+                if (driveIntoCliff < 0f)
+                {
+                    driveForce -= cliffDir * driveIntoCliff;
+                }
+                float velIntoCliff = Vector3.Dot(horizVel, cliffDir);
+                if (velIntoCliff < 0f)
+                {
+                    float stopMag = MathF.Min(-velIntoCliff * mass * 24f, -velIntoCliff * mass / FixedDt);
+                    force += cliffDir * stopMag;
+                }
+                force += cliffDir * (mass * 12f * Math.Clamp(cliffPush.Length(), 0f, 1f));
+            }
+
+            force += driveForce;
             force -= right * (lateralSpeed * mass * 3.8f);
             if (c.BrakeCmd)
             {
@@ -1173,6 +1262,7 @@ namespace RustToDust.Ymir
             var shooterPos = new Vector3(c.X, c.Y, c.Z);
             int inArc = 0;
             int outArc = 0;
+            int disabled = 0;
 
             for (int m = 0; m < c.Grid.Mounted.Count; m++)
             {
@@ -1185,6 +1275,12 @@ namespace RustToDust.Ymir
                 var hp = c.Grid.FindHardpoint(mod.HardpointId);
                 if (hp is null)
                 {
+                    continue;
+                }
+
+                if (!c.Grid.IsHardpointOperational(hp))
+                {
+                    disabled++;
                     continue;
                 }
 
@@ -1204,6 +1300,7 @@ namespace RustToDust.Ymir
 
             c.InArcWeaponCount = inArc;
             c.OutOfArcWeaponCount = outArc;
+            c.DisabledWeaponCount = disabled;
             c.AllWeaponsOutOfArc = outArc > 0 && inArc == 0;
         }
 
@@ -1234,7 +1331,7 @@ namespace RustToDust.Ymir
                 }
 
                 var hp = shooter.Grid.FindHardpoint(mod.HardpointId);
-                if (hp is null)
+                if (hp is null || !shooter.Grid.IsHardpointOperational(hp))
                 {
                     continue;
                 }
@@ -1329,7 +1426,12 @@ namespace RustToDust.Ymir
             for (int m = 0; m < shooterGrid.Mounted.Count; m++)
             {
                 var mod = shooterGrid.Mounted[m];
-                if (mod.Spec.Kind != HardpointKind.Weapon || mod.Cooldown > 0f || mod.CurrentPerformance <= 0.05f)
+                var hp = shooterGrid.FindHardpoint(mod.HardpointId);
+                if (mod.Spec.Kind != HardpointKind.Weapon ||
+                    mod.Cooldown > 0f ||
+                    mod.CurrentPerformance <= 0.05f ||
+                    hp is null ||
+                    !shooterGrid.IsHardpointOperational(hp))
                 {
                     continue;
                 }

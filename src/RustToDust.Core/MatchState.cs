@@ -111,6 +111,7 @@ namespace RustToDust.Core
         public bool AllWeaponsOutOfArc { get; set; }
         public int OutOfArcWeaponCount { get; set; }
         public int InArcWeaponCount { get; set; }
+        public int DisabledWeaponCount { get; set; }
 
         public bool Alive => !Grid.IsDestroyed;
     }
@@ -240,6 +241,63 @@ namespace RustToDust.Core
             return true;
         }
 
+        public GroundDrop? FindNearestInteractableDrop(int contenderId = 0)
+        {
+            if (contenderId < 0 || contenderId >= Contenders.Count)
+            {
+                return null;
+            }
+
+            var contender = Contenders[contenderId];
+            if (!contender.Alive)
+            {
+                return null;
+            }
+
+            GroundDrop? nearest = null;
+            float bestDistSq = PickupRadius * PickupRadius;
+
+            for (int i = 0; i < GroundDrops.Count; i++)
+            {
+                var d = GroundDrops[i];
+                if (d.PickedUp || (d.Module is null && d.Chassis is null))
+                {
+                    continue;
+                }
+
+                float dx = d.X - contender.X;
+                float dz = d.Z - contender.Z;
+                float d2 = dx * dx + dz * dz;
+                if (d2 <= bestDistSq)
+                {
+                    bestDistSq = d2;
+                    nearest = d;
+                }
+            }
+
+            return nearest;
+        }
+
+        public bool TryInteractNearestDrop(int contenderId = 0)
+        {
+            var nearest = FindNearestInteractableDrop(contenderId);
+            if (nearest is null)
+            {
+                return false;
+            }
+
+            var contender = Contenders[contenderId];
+            if (nearest.Module is not null)
+            {
+                return ExecuteModuleDropPickup(contenderId, contender, nearest);
+            }
+            if (nearest.Chassis is not null)
+            {
+                return ExecuteChassisDropSwap(contender, nearest);
+            }
+            return false;
+        }
+
         public bool TryPickupNearbyModule(int contenderId = 0)
         {
             if (contenderId < 0 || contenderId >= Contenders.Count)
@@ -274,22 +332,7 @@ namespace RustToDust.Core
                 }
             }
 
-            if (nearest is null || nearest.Module is null)
-            {
-                return false;
-            }
-
-            if (!contender.Grid.TryQuickBoltOrCargo(nearest.Module, out string? boltedHardpointId))
-            {
-                return false;
-            }
-
-            nearest.PickedUp = true;
-            if (boltedHardpointId is not null)
-            {
-                Broadcast.EmitQuickBolt(Time, contenderId, nearest.Module.Name, boltedHardpointId);
-            }
-            return true;
+            return nearest is not null && ExecuteModuleDropPickup(contenderId, contender, nearest);
         }
 
         public bool TrySwapNearbyChassis(int contenderId = 0)
@@ -326,14 +369,39 @@ namespace RustToDust.Core
                 }
             }
 
-            if (nearest is null || nearest.Chassis is null)
+            return nearest is not null && ExecuteChassisDropSwap(contender, nearest);
+        }
+
+        private bool ExecuteModuleDropPickup(int contenderId, ContenderState contender, GroundDrop drop)
+        {
+            if (drop.Module is null)
+            {
+                return false;
+            }
+
+            if (!contender.Grid.TryQuickBoltOrCargo(drop.Module, out string? boltedHardpointId))
+            {
+                return false;
+            }
+
+            drop.PickedUp = true;
+            if (boltedHardpointId is not null)
+            {
+                Broadcast.EmitQuickBolt(Time, contenderId, drop.Module.Name, boltedHardpointId);
+            }
+            return true;
+        }
+
+        private bool ExecuteChassisDropSwap(ContenderState contender, GroundDrop drop)
+        {
+            if (drop.Chassis is null)
             {
                 return false;
             }
 
             var oldChassis = contender.Grid.Spec;
-            var overflow = contender.Grid.SwapChassis(nearest.Chassis);
-            nearest.PickedUp = true;
+            var overflow = contender.Grid.SwapChassis(drop.Chassis);
+            drop.PickedUp = true;
 
             SpawnChassisDrop(contender.X - 2.2f, contender.Z - 2.2f, oldChassis);
             for (int i = 0; i < overflow.Count; i++)
@@ -341,6 +409,8 @@ namespace RustToDust.Core
                 SpawnModuleDrop(contender.X + 1.5f + i * 0.7f, contender.Z - 1.5f, overflow[i]);
             }
 
+            contender.TargetHoverAltAgl = contender.Grid.Spec.IsVtol ? 10.0f : 3.0f;
+            contender.VerticalThrottleCmd = 0f;
             contender.Y = Terrain.SampleHeight(contender.X, contender.Z) + contender.Grid.Spec.HalfHeight +
                           (contender.Grid.Spec.IsVtol ? contender.TargetHoverAltAgl : 0.15f);
             contender.AiScavengeCooldown = 4.0f;

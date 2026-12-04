@@ -1154,7 +1154,14 @@ def _extract_mechanisms_from_blend_raw(root_name: str = "Pelvis") -> dict[str, A
     for obj in sorted(bpy.data.objects, key=lambda o: o.name):
         if obj.get("kit_part") != "ram" or obj.parent is None:
             continue
-        close_to = bpy.data.objects.get(str(obj.get("kit_close_to", "")))
+        raw_close = obj.get("kit_close_to")
+        if raw_close is None:
+            continue
+        close_to = (
+            raw_close
+            if isinstance(raw_close, bpy.types.Object)
+            else bpy.data.objects.get(raw_close.name if hasattr(raw_close, "name") else str(raw_close))
+        )
         if close_to is None:
             continue
         params = json.loads(str(obj.get("kit_params", "{}")))

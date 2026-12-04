@@ -68,10 +68,7 @@ namespace RustToDust.Core
 
             if (input.InteractPickup)
             {
-                if (!state.TryPickupNearbyModule(0))
-                {
-                    state.TrySwapNearbyChassis(0);
-                }
+                state.TryInteractNearestDrop(0);
             }
         }
 

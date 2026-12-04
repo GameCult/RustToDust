@@ -86,10 +86,14 @@ namespace RustToDust.Tests
             Assert.Equal(mechJson.GetProperty("dofs").GetArrayLength(), breaker.Mechanisms!.Dofs.Count);
             Assert.Equal(35, breaker.Mechanisms.Dofs.Count);
             Assert.Equal(mechJson.GetProperty("rams").GetArrayLength(), breaker.Mechanisms.Rams.Count);
+            Assert.Equal(4, breaker.Mechanisms.Rams.Count);
             Assert.Equal(2, breaker.Mechanisms.Scissors.Count);
             Assert.Equal(2, breaker.Mechanisms.Struts.Count);
 
             Assert.Equal("LegL.Hip", breaker.Mechanisms.Dofs[0].Name);
+            Assert.Equal(
+                new[] { "LegL.RecessRam0", "LegL.RecessRam1", "LegR.RecessRam0", "LegR.RecessRam1" },
+                breaker.Mechanisms.Rams.Select(r => r.Name).ToArray());
             Assert.Equal("LegL.Torque", breaker.Mechanisms.Scissors[0].Name);
             Assert.Equal("LegL.Oleo", breaker.Mechanisms.Struts[0].Name);
             Assert.Equal(0.2f, breaker.Mechanisms.Struts[0].Travel, precision: 4);

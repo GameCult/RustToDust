@@ -254,5 +254,250 @@ namespace RustToDust.Tests
             Assert.Equal(cargoBefore + 1, player.Grid.Cargo.Count);
             Assert.Equal(Catalog.Flak.Id, player.Grid.Cargo[^1].Id);
         }
+
+        [Fact]
+        public void Vtol_ReverseIntoTallMesaAndCliffDrop_ZeroUndergroundTicks()
+        {
+            using var session = new ArenaSession(seed: 42);
+            var player = session.State.Player;
+            IsolateContenders(session, player.Id);
+
+            // Pick the tallest Mesa in generated terrain
+            TerrainBrush tallMesa = default;
+            float bestHeight = -1f;
+            for (int i = 0; i < session.State.Terrain.Brushes.Count; i++)
+            {
+                var b = session.State.Terrain.Brushes[i];
+                if (b.Kind == TerrainBrushKind.Mesa && b.HeightDelta > bestHeight)
+                {
+                    bestHeight = b.HeightDelta;
+                    tallMesa = b;
+                }
+            }
+            Assert.True(bestHeight >= 22f, "Expected a tall Mesa in seed 42");
+
+            session.State.SpawnChassisDrop(player.X, player.Z, Catalog.Hornet);
+            Assert.True(session.TrySwapNearbyChassis());
+            Assert.Equal("hornet", player.Grid.Spec.Id);
+
+            // 1. Reverse (-Z/+X away from yaw) straight into the tall Mesa cliff face
+            float startX = tallMesa.X - tallMesa.RadiusX - 24f;
+            session.SetContenderPose(player.Id, startX, tallMesa.Z, -MathF.PI * 0.5f); // facing -X so Throttle=-1 reverses into +X Mesa
+            player.TargetHoverAltAgl = 10f;
+
+            float minReverseAgl = float.PositiveInfinity;
+            int undergroundReverseTicks = 0;
+            for (int t = 0; t < 240; t++)
+            {
+                session.Step(new PlayerInput(-1f, 0f, player.X - 30f, player.Z, false, false, false));
+                float gh = session.State.Terrain.SampleHeight(player.X, player.Z);
+                float agl = (player.Y - player.Grid.Spec.HalfHeight) - gh;
+                if (agl < minReverseAgl) minReverseAgl = agl;
+                if (agl < 0f) undergroundReverseTicks++;
+            }
+
+            Assert.Equal(0, undergroundReverseTicks);
+            Assert.True(minReverseAgl >= 0.5f, $"Reverse into +{bestHeight:F1}m mesa dipped too low: minAgl={minReverseAgl:F2}m");
+
+            // 2. Drive off the Mesa cliff edge onto the surrounding plain (must never slam underground)
+            session.SetContenderPose(player.Id, tallMesa.X + tallMesa.RadiusX * 0.15f, tallMesa.Z, MathF.PI * 0.5f); // facing +X off edge
+            player.TargetHoverAltAgl = 10f;
+            // Re-seat on plateau top
+            float plateauGh = session.State.Terrain.SampleHeight(player.X, player.Z);
+            session.SetContenderPose(player.Id, player.X, player.Z, MathF.PI * 0.5f);
+            Assert.True(plateauGh > 15f, $"Expected plateau height > 15m, got {plateauGh:F2}m");
+
+            float minDropAgl = float.PositiveInfinity;
+            int undergroundDropTicks = 0;
+            for (int t = 0; t < 240; t++)
+            {
+                session.Step(new PlayerInput(1f, 0f, player.X + 30f, player.Z, false, false, false));
+                float gh = session.State.Terrain.SampleHeight(player.X, player.Z);
+                float agl = (player.Y - player.Grid.Spec.HalfHeight) - gh;
+                if (agl < minDropAgl) minDropAgl = agl;
+                if (agl < 0f) undergroundDropTicks++;
+            }
+
+            Assert.Equal(0, undergroundDropTicks);
+            Assert.True(minDropAgl >= 0.5f, $"Cliff drop off +{bestHeight:F1}m mesa dipped too low: minAgl={minDropAgl:F2}m");
+        }
+
+        [Fact]
+        public void Vtol_OverheatedEngineToZeroPerf_LosesClimbAuthorityAndSinksTowardMinClearance()
+        {
+            using var session = new ArenaSession(seed: 42);
+            var player = session.State.Player;
+            IsolateContenders(session, player.Id);
+
+            session.SetContenderPose(player.Id, 0f, 0f, 0f);
+            session.State.SpawnChassisDrop(0f, 0f, Catalog.Hornet);
+            Assert.True(session.TrySwapNearbyChassis());
+
+            // Establish steady 20m hover
+            player.TargetHoverAltAgl = 20f;
+            session.SetContenderPose(player.Id, 0f, 0f, 0f);
+            for (int t = 0; t < 45; t++)
+            {
+                session.Step(new PlayerInput(0f, 0f, 0f, 30f, false, false, false));
+            }
+            float hoverAglBefore = (player.Y - player.Grid.Spec.HalfHeight) - session.State.Terrain.SampleHeight(player.X, player.Z);
+            Assert.InRange(hoverAglBefore, 17.5f, 22.5f);
+
+            // Overheat engine to Performance == 0.00 continuously during sink check
+            for (int t = 0; t < 150; t++)
+            {
+                player.Grid.InjectHardpointHeat("hp.engine.core", 15000f);
+                session.Step(new PlayerInput(0f, 0f, 0f, 30f, false, false, false, VerticalThrottle: 1f));
+            }
+
+            float hoverAglAfter = (player.Y - player.Grid.Spec.HalfHeight) - session.State.Terrain.SampleHeight(player.X, player.Z);
+            Assert.Equal(0f, player.Grid.ComputeEngineThermalPerformance(), precision: 2);
+            Assert.True(hoverAglAfter < hoverAglBefore - 5f,
+                $"Expected overheated VTOL (enginePerf=0.00) to sink from {hoverAglBefore:F2}m, got {hoverAglAfter:F2}m");
+            Assert.True(hoverAglAfter >= 0.5f, $"Overheated sink went underground: {hoverAglAfter:F2}m");
+        }
+
+        [Fact]
+        public void StrippedZeroArmorHardpoint_DisablesManualFireAndAutoPointDefense()
+        {
+            // 1. Manual FireMountedWeapons disabled when hardpoint armor == 0
+            using (var session = new ArenaSession(seed: 42))
+            {
+                var player = session.State.Player;
+                var target = session.State.Contenders[1];
+                IsolateContenders(session, player.Id, target.Id);
+
+                session.SetContenderPose(player.Id, 0f, 0f, 0f);
+                session.SetContenderPose(target.Id, 0f, 30f, MathF.PI);
+                target.Grid.Mounted.RemoveAll(m => m.Spec.Kind == HardpointKind.Weapon);
+                float targetArmorBefore = target.Grid.TotalArmorRatio();
+
+                var roofHp = player.Grid.FindHardpoint("hp.weapon.roof");
+                Assert.NotNull(roofHp);
+                Assert.True(player.Grid.IsHardpointOperational(roofHp!));
+
+                // Strip all armor cells under hp.weapon.roof to 0
+                for (int dy = 0; dy < roofHp!.Height; dy++)
+                {
+                    for (int dx = 0; dx < roofHp.Width; dx++)
+                    {
+                        player.Grid.Armor[roofHp.X + dx, roofHp.Y + dy] = 0f;
+                    }
+                }
+                Assert.False(player.Grid.IsHardpointOperational(roofHp));
+
+                int tracersFired = 0;
+                for (int t = 0; t < 20; t++)
+                {
+                    session.Step(new PlayerInput(0f, 0f, target.X, target.Z, Fire: true, InteractPickup: false, Brake: true, AimWorldY: target.Y));
+                    tracersFired += session.State.Tracers.Count(tr =>
+                        MathF.Abs(tr.StartX - player.X) < 10f && MathF.Abs(tr.StartZ - player.Z) < 10f);
+                }
+
+                Assert.Equal(0, tracersFired);
+                Assert.Equal(targetArmorBefore, target.Grid.TotalArmorRatio());
+                Assert.True(player.DisabledWeaponCount > 0);
+                Assert.All(player.Grid.Mounted.Where(m => m.Spec.Kind == HardpointKind.Weapon), w => Assert.Equal(0f, w.Cooldown));
+            }
+
+            // 2. Auto-PD TryAutoPointDefenseFire disabled when PD hardpoint armor == 0
+            using (var session = new ArenaSession(seed: 42))
+            {
+                var player = session.State.Player;
+                var overheadVtol = session.State.Contenders[1];
+                IsolateContenders(session, player.Id, overheadVtol.Id);
+
+                session.SetContenderPose(player.Id, 0f, 0f, 0f);
+                Assert.True(player.Grid.TryMount(Catalog.PointDefenseFlak, "hp.weapon.roof"));
+                var roofHp = player.Grid.FindHardpoint("hp.weapon.roof")!;
+                for (int dy = 0; dy < roofHp.Height; dy++)
+                {
+                    for (int dx = 0; dx < roofHp.Width; dx++)
+                    {
+                        player.Grid.Armor[roofHp.X + dx, roofHp.Y + dy] = 0f;
+                    }
+                }
+                Assert.False(player.Grid.IsHardpointOperational(roofHp));
+
+                session.SetContenderPose(overheadVtol.Id, 20f, 25f, 0f);
+                session.State.SpawnChassisDrop(20f, 25f, Catalog.Hornet);
+                Assert.True(session.State.TrySwapNearbyChassis(overheadVtol.Id));
+                overheadVtol.Grid.Mounted.RemoveAll(m => m.Spec.Kind == HardpointKind.Weapon);
+                overheadVtol.AiScavengeCooldown = 999f;
+                overheadVtol.TargetHoverAltAgl = 28f;
+                session.SetContenderPose(overheadVtol.Id, 20f, 25f, 0f);
+
+                float vtolArmorBefore = overheadVtol.Grid.TotalArmorRatio();
+                int pdTracers = 0;
+                for (int t = 0; t < 45; t++)
+                {
+                    overheadVtol.TargetHoverAltAgl = 28f;
+                    session.SetContenderPose(overheadVtol.Id, 20f, 25f, 0f);
+                    session.Step(new PlayerInput(0f, 0f, 0f, -50f, Fire: false, InteractPickup: false, Brake: true));
+                    pdTracers += session.State.Tracers.Count(tr =>
+                        MathF.Abs(tr.StartX - player.X) < 10f && MathF.Abs(tr.StartZ - player.Z) < 10f);
+                }
+
+                Assert.Equal(0, pdTracers);
+                Assert.Equal(vtolArmorBefore, overheadVtol.Grid.TotalArmorRatio());
+            }
+        }
+
+        [Fact]
+        public void SwapChassis_VtolToGroundToVtol_ResetsTargetHoverAltAgl()
+        {
+            using var session = new ArenaSession(seed: 42);
+            var player = session.State.Player;
+            IsolateContenders(session, player.Id);
+
+            session.SetContenderPose(player.Id, 0f, 0f, 0f);
+            session.State.SpawnChassisDrop(0f, 0f, Catalog.Hornet);
+            Assert.True(session.TrySwapNearbyChassis());
+            Assert.Equal(10f, player.TargetHoverAltAgl);
+
+            player.TargetHoverAltAgl = 42f;
+            player.VerticalThrottleCmd = 1f;
+
+            // Swap to ground rig
+            session.State.SpawnChassisDrop(player.X, player.Z, Catalog.Jackal);
+            Assert.True(session.TrySwapNearbyChassis());
+            Assert.Equal(3.0f, player.TargetHoverAltAgl);
+            Assert.Equal(0f, player.VerticalThrottleCmd);
+
+            // Swap back to VTOL -> must spawn cleanly at 10m hover, NOT stale 42m
+            session.State.SpawnChassisDrop(player.X, player.Z, Catalog.Condor);
+            Assert.True(session.TrySwapNearbyChassis());
+            Assert.Equal(10.0f, player.TargetHoverAltAgl);
+            Assert.Equal(0f, player.VerticalThrottleCmd);
+            float gh = session.State.Terrain.SampleHeight(player.X, player.Z);
+            float agl = (player.Y - player.Grid.Spec.HalfHeight) - gh;
+            Assert.InRange(agl, 9.5f, 10.5f);
+        }
+
+        [Fact]
+        public void InteractPickup_UsesUnifiedNearestDropPriority_ChassisCloserThanModule()
+        {
+            var state = new MatchState(seed: 42);
+            var player = state.Player;
+
+            // Remove pre-scattered drops near player to keep test deterministic
+            state.GroundDrops.Clear();
+
+            var modDrop = state.SpawnModuleDrop(player.X + 3.0f, player.Z, Catalog.Flak);
+            var chassisDrop = state.SpawnChassisDrop(player.X + 0.5f, player.Z, Catalog.Anvil);
+
+            var nearest = state.FindNearestInteractableDrop(0);
+            Assert.Same(chassisDrop, nearest);
+
+            MatchRules.ApplyPlayerInput(state, new PlayerInput(
+                0f, 0f, player.X, player.Z + 10f,
+                Fire: false,
+                InteractPickup: true,
+                Brake: false));
+
+            Assert.Equal(Catalog.Anvil.Id, player.Grid.Spec.Id);
+            Assert.True(chassisDrop.PickedUp);
+            Assert.False(modDrop.PickedUp);
+        }
     }
 }

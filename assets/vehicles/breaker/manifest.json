@@ -143,16 +143,16 @@
     ],
     "max": [
       2.3808,
-      6.2567,
+      6.2911,
       1.8859
     ],
     "size": [
       4.7164,
-      6.2567,
+      6.2911,
       3.1599
     ]
   },
-  "triCount": 39196,
+  "triCount": 35967,
   "mechanisms": {
     "frame": "gltf (+Y up, +Z forward, +X left, meters)",
     "rootOrigin": [
@@ -872,7 +872,148 @@
         "depth": 4
       }
     ],
-    "rams": [],
+    "rams": [
+      {
+        "name": "LegL.RecessRam0",
+        "barrel_bone": "LegL.RecessRam0.barrel",
+        "rod_bone": "LegL.RecessRam0.rod",
+        "spans": [
+          "LegL.Oleo",
+          "LegL.Foot"
+        ],
+        "bore": 0.09,
+        "body": 0.664775,
+        "inner": 0.8131586697281079,
+        "extension": 0.407443,
+        "rest": 1.3782174197281079,
+        "stroke": [
+          -0.407443,
+          0.514775
+        ],
+        "a_parent_dof": 2,
+        "a_pos": [
+          0.9109,
+          2.117333,
+          -0.202422
+        ],
+        "b_parent_dof": 4,
+        "b_pos": [
+          0.9109,
+          0.745732,
+          -0.337304
+        ],
+        "pin_dir": [
+          1.0,
+          -0.0,
+          -0.0
+        ]
+      },
+      {
+        "name": "LegL.RecessRam1",
+        "barrel_bone": "LegL.RecessRam1.barrel",
+        "rod_bone": "LegL.RecessRam1.rod",
+        "spans": [
+          "LegL.Oleo",
+          "LegL.Foot"
+        ],
+        "bore": 0.09,
+        "body": 0.664775,
+        "inner": 0.8131586697281079,
+        "extension": 0.407443,
+        "rest": 1.3782174197281079,
+        "stroke": [
+          -0.407443,
+          0.514775
+        ],
+        "a_parent_dof": 2,
+        "a_pos": [
+          1.2509,
+          2.117333,
+          -0.202422
+        ],
+        "b_parent_dof": 4,
+        "b_pos": [
+          1.2509,
+          0.745732,
+          -0.337304
+        ],
+        "pin_dir": [
+          1.0,
+          -0.0,
+          -0.0
+        ]
+      },
+      {
+        "name": "LegR.RecessRam0",
+        "barrel_bone": "LegR.RecessRam0.barrel",
+        "rod_bone": "LegR.RecessRam0.rod",
+        "spans": [
+          "LegR.Oleo",
+          "LegR.Foot"
+        ],
+        "bore": 0.09,
+        "body": 0.684197,
+        "inner": 0.8279768098379127,
+        "extension": 0.419347,
+        "rest": 1.4095442598379126,
+        "stroke": [
+          -0.419347,
+          0.534197
+        ],
+        "a_parent_dof": 15,
+        "a_pos": [
+          -1.2509,
+          2.127887,
+          -0.433941
+        ],
+        "b_parent_dof": 17,
+        "b_pos": [
+          -1.2509,
+          0.745731,
+          -0.710458
+        ],
+        "pin_dir": [
+          1.0,
+          0.0,
+          -0.0
+        ]
+      },
+      {
+        "name": "LegR.RecessRam1",
+        "barrel_bone": "LegR.RecessRam1.barrel",
+        "rod_bone": "LegR.RecessRam1.rod",
+        "spans": [
+          "LegR.Oleo",
+          "LegR.Foot"
+        ],
+        "bore": 0.09,
+        "body": 0.684197,
+        "inner": 0.8279768098379127,
+        "extension": 0.419347,
+        "rest": 1.4095442598379126,
+        "stroke": [
+          -0.419347,
+          0.534197
+        ],
+        "a_parent_dof": 15,
+        "a_pos": [
+          -0.9109,
+          2.127887,
+          -0.433941
+        ],
+        "b_parent_dof": 17,
+        "b_pos": [
+          -0.9109,
+          0.745731,
+          -0.710458
+        ],
+        "pin_dir": [
+          1.0,
+          0.0,
+          -0.0
+        ]
+      }
+    ],
     "scissors": [
       {
         "name": "LegL.Torque",

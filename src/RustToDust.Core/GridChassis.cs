@@ -215,6 +215,26 @@ namespace RustToDust.Core
             return null;
         }
 
+        public bool IsHardpointOperational(HardpointSpec hp)
+        {
+            for (int dy = 0; dy < hp.Height; dy++)
+            {
+                for (int dx = 0; dx < hp.Width; dx++)
+                {
+                    int x = hp.X + dx;
+                    int y = hp.Y + dy;
+                    if (Spec.IsActive(x, y) && Armor[x, y] > 0.01f)
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        public bool IsHardpointOperational(string hardpointId) =>
+            FindHardpoint(hardpointId) is { } hp && IsHardpointOperational(hp);
+
         public MountedModule? GetMountedOn(string hardpointId)
         {
             for (int i = 0; i < Mounted.Count; i++)
@@ -617,6 +637,22 @@ namespace RustToDust.Core
                 float ratio = Math.Clamp(cur / max, 0f, 1f);
                 return 0.25f + 0.75f * ratio;
             }
+        }
+
+        public float ComputeEngineThermalPerformance()
+        {
+            float sum = 0f;
+            int count = 0;
+            for (int i = 0; i < Mounted.Count; i++)
+            {
+                var m = Mounted[i];
+                if (m.Spec.Kind == HardpointKind.Engine)
+                {
+                    sum += m.CurrentPerformance;
+                    count++;
+                }
+            }
+            return count > 0 ? Math.Clamp(sum / count, 0f, 1f) : 0.4f;
         }
 
         public float ComputeDriveThrust()

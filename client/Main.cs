@@ -109,7 +109,7 @@ public partial class Main : Node3D
             _cameraPitch = Math.Clamp(
                 _cameraPitch + mm.Relative.Y * 0.0024f,
                 Mathf.DegToRad(-78f),
-                Mathf.DegToRad(45f));
+                Mathf.DegToRad(62f));
             return;
         }
 
