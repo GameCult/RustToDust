@@ -551,9 +551,9 @@ namespace RustToDust.Ymir
             float hx = spec.HalfWidth * 0.9f;
             float hz = spec.HalfLength * 0.9f;
             float bottomY = -spec.HalfHeight;
-            const float restTravel = 0.12f;
-            float kSpring = mass * 50f;
-            float cDamp = mass * 7.0f;
+            const float restTravel = 0.18f;
+            float kSpring = mass * 75f;
+            float cDamp = mass * 9.5f;
 
             Span<Vector3> corners = stackalloc Vector3[4]
             {
@@ -573,7 +573,7 @@ namespace RustToDust.Ymir
                 {
                     groundedCorners++;
                     float vCornerY = vel.Y + Vector3.Cross(angVel, r).Y;
-                    float fY = Math.Clamp(kSpring * pen - cDamp * vCornerY, 0f, mass * 120f);
+                    float fY = Math.Clamp(kSpring * pen - cDamp * vCornerY, 0f, mass * 160f);
                     supportForce.Y += fY;
                     supportTorque += Vector3.Cross(r, new Vector3(0f, fY, 0f));
                 }
