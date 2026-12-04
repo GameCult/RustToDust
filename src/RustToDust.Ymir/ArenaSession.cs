@@ -10,11 +10,11 @@ namespace RustToDust.Ymir
     {
         public const float FixedDt = 1f / 60f;
         public const int SubStepCount = 4;
-        public const int WorldBodyCapacity = 256;
+        public const int WorldBodyCapacity = 384;
 
         private const ulong GroundStableId = 1;
         private const ulong StaticBoxStableIdBase = 10;
-        private const ulong ContenderStableIdBase = 1000;
+        public const ulong ContenderStableIdBase = 1000;
         private const ulong SpectatorStableIdBase = 3000;
 
         private readonly Box3DSoaWorld _world;
@@ -38,6 +38,7 @@ namespace RustToDust.Ymir
             BuildStaticArena();
             SpawnContenderBodies();
             SpawnSpectatorBodies();
+            UpdatePlayerDetectionMemory();
         }
 
         public MatchState State { get; }
@@ -55,6 +56,161 @@ namespace RustToDust.Ymir
         public Box3DSoaBodyHandle? GetSpectatorBody(int spectatorId) =>
             _spectatorBodies.TryGetValue(spectatorId, out var h) ? h : null;
 
+        public void SetContenderPose(int contenderId, float x, float z, float? yaw = null)
+        {
+            if (contenderId < 0 || contenderId >= State.Contenders.Count)
+            {
+                return;
+            }
+            var c = State.Contenders[contenderId];
+            float y = State.Terrain.SampleHeight(x, z) + c.Grid.Spec.HalfHeight + 0.15f;
+            c.X = x;
+            c.Y = y;
+            c.Z = z;
+            if (yaw.HasValue) c.Yaw = yaw.Value;
+
+            if (_contenderBodies.TryGetValue(contenderId, out var handle))
+            {
+                var view = _world.View;
+                int lane = handle.Lane;
+                view.PositionX[lane] = x;
+                view.PositionY[lane] = y;
+                view.PositionZ[lane] = z;
+                view.VelocityX[lane] = 0f;
+                view.VelocityY[lane] = 0f;
+                view.VelocityZ[lane] = 0f;
+                if (yaw.HasValue)
+                {
+                    var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw.Value);
+                    view.RotationX[lane] = q.X;
+                    view.RotationY[lane] = q.Y;
+                    view.RotationZ[lane] = q.Z;
+                    view.RotationW[lane] = q.W;
+                }
+            }
+        }
+
+        public void SetSpectatorPose(int spectatorId, float x, float z, float? yaw = null)
+        {
+            SpectatorState? spec = null;
+            for (int i = 0; i < State.Spectators.Spectators.Count; i++)
+            {
+                if (State.Spectators.Spectators[i].Id == spectatorId)
+                {
+                    spec = State.Spectators.Spectators[i];
+                    break;
+                }
+            }
+            if (spec is null)
+            {
+                return;
+            }
+
+            float y = State.Terrain.SampleHeight(x, z) + spec.Grid.Spec.HalfHeight + 0.15f;
+            spec.X = x;
+            spec.Y = y;
+            spec.Z = z;
+            if (yaw.HasValue) spec.Yaw = yaw.Value;
+
+            if (_spectatorBodies.TryGetValue(spectatorId, out var handle))
+            {
+                var view = _world.View;
+                int lane = handle.Lane;
+                view.PositionX[lane] = x;
+                view.PositionY[lane] = y;
+                view.PositionZ[lane] = z;
+                view.VelocityX[lane] = 0f;
+                view.VelocityY[lane] = 0f;
+                view.VelocityZ[lane] = 0f;
+                if (yaw.HasValue)
+                {
+                    var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw.Value);
+                    view.RotationX[lane] = q.X;
+                    view.RotationY[lane] = q.Y;
+                    view.RotationZ[lane] = q.Z;
+                    view.RotationW[lane] = q.W;
+                }
+            }
+        }
+
+        public bool HasLineOfSight(float ax, float ay, float az, float bx, float by, float bz)
+        {
+            var delta = new Vector3(bx - ax, by - ay, bz - az);
+            float dist = delta.Length();
+            if (dist <= 0.25f)
+            {
+                return true;
+            }
+
+            Vector3 dir = delta / dist;
+            if (State.Terrain.Raycast(
+                    ax, ay, az,
+                    dir.X, dir.Y, dir.Z,
+                    MathF.Max(0.1f, dist - 0.5f),
+                    out _, out _, out _, out _))
+            {
+                return false;
+            }
+
+            var hit = _world.CastRayClosest((ax, ay, az), (delta.X, delta.Y, delta.Z));
+            if (!hit.Hit)
+            {
+                return true;
+            }
+
+            if (hit.StableId >= StaticBoxStableIdBase && hit.StableId < ContenderStableIdBase)
+            {
+                return false;
+            }
+
+            // If a dynamic body caught the single closest ray, verify no static cover wall lies along the segment.
+            return !IntersectsAnyCoverBox(ax, ay, az, dir.X, dir.Y, dir.Z, dist);
+        }
+
+        private bool IntersectsAnyCoverBox(float ox, float oy, float oz, float dx, float dy, float dz, float maxDist)
+        {
+            var boxes = State.ArenaCoverBoxes;
+            for (int i = 0; i < boxes.Count; i++)
+            {
+                var b = boxes[i];
+                if (RayIntersectsAabb(ox, oy, oz, dx, dy, dz, maxDist, b))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool RayIntersectsAabb(
+            float ox, float oy, float oz,
+            float dx, float dy, float dz,
+            float maxDist,
+            in ArenaBoxSpec box)
+        {
+            float tMin = 0f;
+            float tMax = maxDist;
+
+            if (!SlabTest(ox, dx, box.X - box.HalfX, box.X + box.HalfX, ref tMin, ref tMax)) return false;
+            if (!SlabTest(oy, dy, box.Y - box.HalfY, box.Y + box.HalfY, ref tMin, ref tMax)) return false;
+            if (!SlabTest(oz, dz, box.Z - box.HalfZ, box.Z + box.HalfZ, ref tMin, ref tMax)) return false;
+            return tMax >= tMin;
+        }
+
+        private static bool SlabTest(float o, float d, float minB, float maxB, ref float tMin, ref float tMax)
+        {
+            if (MathF.Abs(d) < 1e-6f)
+            {
+                return o >= minB && o <= maxB;
+            }
+            float invD = 1f / d;
+            float t1 = (minB - o) * invD;
+            float t2 = (maxB - o) * invD;
+            if (t1 > t2) (t1, t2) = (t2, t1);
+            tMin = MathF.Max(tMin, t1);
+            tMax = MathF.Min(tMax, t2);
+            return tMax >= tMin;
+        }
+
         public void Step(PlayerInput input)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -66,12 +222,13 @@ namespace RustToDust.Ymir
 
             UpdateRingClearance();
             MatchRules.ApplyPlayerInput(State, input);
-            MatchRules.UpdateAiContenders(State, FixedDt);
+            MatchRules.UpdateAiContenders(State, FixedDt, HasLineOfSight);
 
             ApplyPhysicsDrives();
             _world.Step(FixedDt, SubStepCount);
             SyncBodiesFromWorld();
 
+            UpdatePlayerDetectionMemory();
             StepThermalAndCooldowns();
             ProcessWeapons();
             MatchRules.UpdateMatchOutcome(State);
@@ -79,12 +236,12 @@ namespace RustToDust.Ymir
 
         private void BuildStaticArena()
         {
-            // Safety floor slab at y = -12m below the lowest possible terrain valley;
+            // Safety floor slab at y = -20m below the lowest possible terrain valley (-18m);
             // primary terrain support comes from 4-corner spring-damper sampling of State.Terrain.
             _world.AddStaticBox(
                 GroundStableId,
-                (0f, -13f, 0f),
-                (210f, 1f, 210f),
+                (0f, -20f, 0f),
+                (800f, 1f, 800f),
                 friction: 0.25f,
                 restitution: 0.05f);
 
@@ -190,9 +347,9 @@ namespace RustToDust.Ymir
             for (int i = 0; i < State.Contenders.Count; i++)
             {
                 var c = State.Contenders[i];
-                contacts[i] = new RingContact(c.Id, c.X, c.Z, c.Alive);
+                contacts[i] = new RingContact(c.Id, c.X, c.Z, c.Alive, c.Y, c.Grid.Spec.HalfHeight);
             }
-            State.Spectators.UpdateClearance(contacts);
+            State.Spectators.UpdateClearance(contacts, FixedDt, HasSpectatorLos);
 
             for (int i = 0; i < State.Spectators.Spectators.Count; i++)
             {
@@ -221,6 +378,13 @@ namespace RustToDust.Ymir
                     s.BroadcastWakeupEmitted = false;
                 }
             }
+        }
+
+        private bool HasSpectatorLos(SpectatorState spec, RingContact target)
+        {
+            return HasLineOfSight(
+                spec.X, MatchRules.GetObserverEyeY(spec.Y, spec.Grid.Spec.HalfHeight), spec.Z,
+                target.X, MatchRules.GetTargetAimY(target.Y, target.HalfHeight), target.Z);
         }
 
         private void ApplyPhysicsDrives()
@@ -493,6 +657,129 @@ namespace RustToDust.Ymir
             }
         }
 
+        private void UpdatePlayerDetectionMemory()
+        {
+            var p = State.Player;
+            if (!p.Alive)
+            {
+                State.PlayerDetectedByCount = 0;
+                return;
+            }
+
+            float pEyeY = MatchRules.GetObserverEyeY(p.Y, p.Grid.Spec.HalfHeight);
+            float pTargetY = MatchRules.GetTargetAimY(p.Y, p.Grid.Spec.HalfHeight);
+            int detectedBy = 0;
+
+            for (int i = 0; i < State.Contenders.Count; i++)
+            {
+                var c = State.Contenders[i];
+                if (c.IsPlayer)
+                {
+                    continue;
+                }
+
+                var mem = State.GetOrCreateContenderContact(c.Id);
+                if (!c.Alive)
+                {
+                    mem.VisibleToPlayer = false;
+                    mem.FaintHorizonPing = false;
+                    mem.LastSeenAge = float.PositiveInfinity;
+                    continue;
+                }
+
+                bool playerSees = HasLineOfSight(
+                    p.X, pEyeY, p.Z,
+                    c.X, MatchRules.GetTargetAimY(c.Y, c.Grid.Spec.HalfHeight), c.Z);
+
+                if (playerSees)
+                {
+                    mem.VisibleToPlayer = true;
+                    mem.FaintHorizonPing = false;
+                    mem.LastSeenAge = 0f;
+                    mem.LastSeenX = c.X;
+                    mem.LastSeenZ = c.Z;
+                    mem.HasEverBeenSeen = true;
+
+                    float dx = c.X - p.X;
+                    float dz = c.Z - p.Z;
+                    if (dx * dx + dz * dz <= 240f * 240f &&
+                        HasLineOfSight(c.X, MatchRules.GetObserverEyeY(c.Y, c.Grid.Spec.HalfHeight), c.Z, p.X, pTargetY, p.Z))
+                    {
+                        detectedBy++;
+                    }
+                }
+                else
+                {
+                    mem.VisibleToPlayer = false;
+                    mem.FaintHorizonPing = false;
+                    if (mem.HasEverBeenSeen)
+                    {
+                        mem.LastSeenAge += FixedDt;
+                    }
+                }
+            }
+
+            for (int i = 0; i < State.Spectators.Spectators.Count; i++)
+            {
+                var s = State.Spectators.Spectators[i];
+                var mem = State.GetOrCreateSpectatorContact(s.Id);
+                if (!s.Alive)
+                {
+                    mem.VisibleToPlayer = false;
+                    mem.FaintHorizonPing = false;
+                    mem.LastSeenAge = float.PositiveInfinity;
+                    continue;
+                }
+
+                bool playerSees = HasLineOfSight(
+                    p.X, pEyeY, p.Z,
+                    s.X, MatchRules.GetTargetAimY(s.Y, s.Grid.Spec.HalfHeight), s.Z);
+
+                if (playerSees)
+                {
+                    mem.VisibleToPlayer = true;
+                    mem.FaintHorizonPing = false;
+                    mem.LastSeenAge = 0f;
+                    mem.LastSeenX = s.X;
+                    mem.LastSeenZ = s.Z;
+                    mem.HasEverBeenSeen = true;
+                }
+                else
+                {
+                    mem.VisibleToPlayer = false;
+                    if (mem.HasEverBeenSeen)
+                    {
+                        mem.LastSeenAge += FixedDt;
+                    }
+
+                    // Spectator wall horizon rule: gaudy Tourists (RadarSignature >= 0.9) ping faintly over moderate crests at medium range;
+                    // low-signature Exemplars vanish completely when terrain-occluded.
+                    bool horizonPing = false;
+                    if (s.RadarSignature >= 0.9f)
+                    {
+                        float dx = s.X - p.X;
+                        float dz = s.Z - p.Z;
+                        if (dx * dx + dz * dz <= MatchState.TouristHorizonMaxRange * MatchState.TouristHorizonMaxRange)
+                        {
+                            horizonPing = HasLineOfSight(
+                                p.X, pEyeY + 14f, p.Z,
+                                s.X, MatchRules.GetTargetAimY(s.Y, s.Grid.Spec.HalfHeight) + 14f, s.Z);
+                        }
+                    }
+                    mem.FaintHorizonPing = horizonPing;
+                }
+
+                if (s.Stance != SpectatorStance.Neutral &&
+                    s.TargetContenderId == p.Id &&
+                    s.HasTargetLos)
+                {
+                    detectedBy++;
+                }
+            }
+
+            State.PlayerDetectedByCount = detectedBy;
+        }
+
         private void StepThermalAndCooldowns()
         {
             for (int i = 0; i < State.Contenders.Count; i++)
@@ -570,6 +857,7 @@ namespace RustToDust.Ymir
                     shooterPos: new Vector3(c.X, c.Y, c.Z),
                     shooterYaw: c.Yaw,
                     aimX: c.AimX,
+                    aimY: c.AimY,
                     aimZ: c.AimZ,
                     extraSpread: 0f,
                     view: view);
@@ -599,6 +887,7 @@ namespace RustToDust.Ymir
                     shooterPos: new Vector3(s.X, s.Y, s.Z),
                     shooterYaw: s.Yaw,
                     aimX: aimX,
+                    aimY: float.NaN,
                     aimZ: aimZ,
                     extraSpread: s.AimSpreadRad,
                     view: view);
@@ -614,11 +903,12 @@ namespace RustToDust.Ymir
             Vector3 shooterPos,
             float shooterYaw,
             float aimX,
+            float aimY,
             float aimZ,
             float extraSpread,
             Box3DSoaView view)
         {
-            float targetY = ResolveAimTargetY(aimX, aimZ, shooterStableId);
+            float targetY = !float.IsNaN(aimY) ? aimY : ResolveAimTargetY(aimX, aimZ, shooterStableId);
 
             for (int m = 0; m < shooterGrid.Mounted.Count; m++)
             {

@@ -37,7 +37,7 @@ namespace RustToDust.Core
 
         public void EmitMatchStart(float timestamp) =>
             Emit(timestamp, BroadcastKind.MatchStart,
-                "Imperial Broadcast opens the desert ring. Eight unvarnished rigs enter for the gallery's amusement.");
+                "Imperial Broadcast opens the desert ring. Twelve unvarnished rigs enter for the gallery's amusement.");
 
         public void EmitTouristPull(float timestamp, int contenderId) =>
             Emit(timestamp, BroadcastKind.TouristPull,

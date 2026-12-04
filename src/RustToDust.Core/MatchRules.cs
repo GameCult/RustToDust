@@ -2,8 +2,13 @@ using System;
 
 namespace RustToDust.Core
 {
+    public delegate bool LineOfSightCheck(float ax, float ay, float az, float bx, float by, float bz);
+
     public static class MatchRules
     {
+        public static float GetObserverEyeY(float y, float halfHeight) => y + halfHeight * 1.4f;
+        public static float GetTargetAimY(float y, float halfHeight) => y + halfHeight * 1.1f;
+
         public static float NormalizeAngle(float rad)
         {
             while (rad > MathF.PI) rad -= MathF.Tau;
@@ -26,6 +31,7 @@ namespace RustToDust.Core
             player.ThrottleCmd = Math.Clamp(input.Throttle, -1f, 1f);
             player.SteerCmd = Math.Clamp(input.Steer, -1f, 1f);
             player.AimX = input.AimWorldX;
+            player.AimY = input.AimWorldY;
             player.AimZ = input.AimWorldZ;
             player.FireCmd = input.Fire;
             player.BrakeCmd = input.Brake;
@@ -39,9 +45,9 @@ namespace RustToDust.Core
             }
         }
 
-        public static void UpdateAiContenders(MatchState state, float dt)
+        public static void UpdateAiContenders(MatchState state, float dt, LineOfSightCheck? hasLos = null)
         {
-            float safeLimit = MathF.Max(15f, state.Spectators.SafeRadius - 10f);
+            float safeLimit = MathF.Max(30f, state.Spectators.SafeRadius - 25f);
 
             for (int i = 0; i < state.Contenders.Count; i++)
             {
@@ -59,8 +65,8 @@ namespace RustToDust.Core
                 float goalZ = 0f;
                 bool hasGoal = false;
                 bool wantFire = false;
-                float aimX = ai.X + MathF.Sin(ai.Yaw) * 20f;
-                float aimZ = ai.Z + MathF.Cos(ai.Yaw) * 20f;
+                float aimX = ai.X + MathF.Sin(ai.Yaw) * 25f;
+                float aimZ = ai.Z + MathF.Cos(ai.Yaw) * 25f;
 
                 // 1. Stay inside the shrinking Safe Circle
                 if (distFromCenter > safeLimit)
@@ -70,9 +76,10 @@ namespace RustToDust.Core
                     hasGoal = true;
                 }
 
-                // 2. Find nearest hostile contender
+                // 2. Find nearest hostile contender with actual line-of-sight
                 ContenderState? target = null;
-                float bestEnemyDistSq = 90f * 90f;
+                float bestEnemyDistSq = 215f * 215f;
+                float aiEyeY = GetObserverEyeY(ai.Y, ai.Grid.Spec.HalfHeight);
                 for (int j = 0; j < state.Contenders.Count; j++)
                 {
                     var other = state.Contenders[j];
@@ -84,18 +91,26 @@ namespace RustToDust.Core
                     float dx = other.X - ai.X;
                     float dz = other.Z - ai.Z;
                     float d2 = dx * dx + dz * dz;
-                    if (d2 < bestEnemyDistSq)
+                    if (d2 >= bestEnemyDistSq)
                     {
-                        bestEnemyDistSq = d2;
-                        target = other;
+                        continue;
                     }
+
+                    if (hasLos is not null &&
+                        !hasLos(ai.X, aiEyeY, ai.Z, other.X, GetTargetAimY(other.Y, other.Grid.Spec.HalfHeight), other.Z))
+                    {
+                        continue;
+                    }
+
+                    bestEnemyDistSq = d2;
+                    target = other;
                 }
 
                 // 3. Scavenge nearby upgrades when safe
                 if (!hasGoal && ai.AiScavengeCooldown <= 0f)
                 {
                     GroundDrop? bestDrop = null;
-                    float bestDropDistSq = 34f * 34f;
+                    float bestDropDistSq = 85f * 85f;
                     for (int d = 0; d < state.GroundDrops.Count; d++)
                     {
                         var drop = state.GroundDrops[d];
@@ -146,11 +161,11 @@ namespace RustToDust.Core
                     aimX = target.X;
                     aimZ = target.Z;
                     float dist = MathF.Sqrt(bestEnemyDistSq);
-                    wantFire = dist <= 72f;
+                    wantFire = dist <= 165f;
 
                     if (!hasGoal)
                     {
-                        if (dist > 34f)
+                        if (dist > 75f)
                         {
                             goalX = target.X;
                             goalZ = target.Z;
@@ -159,23 +174,29 @@ namespace RustToDust.Core
                         {
                             // Orbit target instead of ramming headlong
                             float tangentAngle = MathF.Atan2(ai.Z - target.Z, ai.X - target.X) + 0.7f;
-                            goalX = target.X + MathF.Cos(tangentAngle) * 26f;
-                            goalZ = target.Z + MathF.Sin(tangentAngle) * 26f;
+                            goalX = target.X + MathF.Cos(tangentAngle) * 52f;
+                            goalZ = target.Z + MathF.Sin(tangentAngle) * 52f;
                         }
                         hasGoal = true;
                     }
                 }
                 else if (!hasGoal && state.LastGunfireX.HasValue && state.LastGunfireZ.HasValue &&
-                         state.Time - state.LastGunfireTime < 8f)
+                         state.Time - state.LastGunfireTime < 12f)
                 {
-                    goalX = state.LastGunfireX.Value;
-                    goalZ = state.LastGunfireZ.Value;
-                    hasGoal = true;
+                    float gdx = state.LastGunfireX.Value - ai.X;
+                    float gdz = state.LastGunfireZ.Value - ai.Z;
+                    if (gdx * gdx + gdz * gdz <= 340f * 340f)
+                    {
+                        goalX = state.LastGunfireX.Value;
+                        goalZ = state.LastGunfireZ.Value;
+                        hasGoal = true;
+                    }
                 }
-                else if (!hasGoal)
+
+                if (!hasGoal)
                 {
-                    float patrolAngle = ai.Id * 0.9f + state.Time * 0.15f;
-                    float r = MathF.Min(safeLimit * 0.65f, 45f);
+                    float patrolAngle = ai.Id * 0.9f + state.Time * 0.12f;
+                    float r = MathF.Min(safeLimit * 0.65f, 190f);
                     goalX = MathF.Cos(patrolAngle) * r;
                     goalZ = MathF.Sin(patrolAngle) * r;
                 }
@@ -189,6 +210,7 @@ namespace RustToDust.Core
                 ai.ThrottleCmd = MathF.Abs(yawError) > 1.25f ? 0.35f : 0.85f;
                 ai.BrakeCmd = false;
                 ai.AimX = aimX;
+                ai.AimY = target is not null ? GetTargetAimY(target.Y, target.Grid.Spec.HalfHeight) : float.NaN;
                 ai.AimZ = aimZ;
                 ai.FireCmd = wantFire;
             }
@@ -205,7 +227,7 @@ namespace RustToDust.Core
         {
             if (spec.Stance == SpectatorStance.Neutral || !spec.TargetContenderId.HasValue)
             {
-                (goalX, goalZ) = state.Spectators.GetPerimeterSlot(spec);
+                (goalX, goalZ) = state.Spectators.GetNeutralGoal(spec, state.Terrain, state.ArenaCoverBoxes);
                 aimX = 0f;
                 aimZ = 0f;
                 shouldFire = false;
@@ -221,10 +243,59 @@ namespace RustToDust.Core
 
             if (target is null || !target.Alive)
             {
-                (goalX, goalZ) = state.Spectators.GetPerimeterSlot(spec);
+                (goalX, goalZ) = state.Spectators.GetNeutralGoal(spec, state.Terrain, state.ArenaCoverBoxes);
                 aimX = 0f;
                 aimZ = 0f;
                 shouldFire = false;
+                return;
+            }
+
+            // Occluded behind terrain/cover: never shoot through rock! Maneuver around ridge / to higher ground.
+            if (!spec.HasTargetLos)
+            {
+                shouldFire = false;
+                bool hasMemory = spec.TimeSinceLastSeen < SpectatorRing.TargetMemoryDuration;
+                float focusX = hasMemory ? spec.LastKnownTargetX : target.X;
+                float focusZ = hasMemory ? spec.LastKnownTargetZ : target.Z;
+                aimX = focusX;
+                aimZ = focusZ;
+
+                float fdx = focusX - spec.X;
+                float fdz = focusZ - spec.Z;
+                float fLen = MathF.Sqrt(fdx * fdx + fdz * fdz);
+                if (fLen < 1f)
+                {
+                    (goalX, goalZ) = state.Spectators.GetNeutralGoal(spec, state.Terrain, state.ArenaCoverBoxes);
+                    return;
+                }
+
+                float dirX = fdx / fLen;
+                float dirZ = fdz / fLen;
+                float perpX = -dirZ;
+                float perpZ = dirX;
+                float sideSign = (spec.Id & 1) == 0 ? 1f : -1f;
+
+                // Evaluate flanking steps (left flank, right flank, crest-climb toward last-known position)
+                float step = MathF.Min(42f, fLen * 0.65f);
+                float cand1X = spec.X + (dirX * 0.65f + perpX * 0.76f * sideSign) * step;
+                float cand1Z = spec.Z + (dirZ * 0.65f + perpZ * 0.76f * sideSign) * step;
+                float cand2X = spec.X + (dirX * 0.65f - perpX * 0.76f * sideSign) * step;
+                float cand2Z = spec.Z + (dirZ * 0.65f - perpZ * 0.76f * sideSign) * step;
+
+                float h1 = state.Terrain.SampleHeight(cand1X, cand1Z);
+                float h2 = state.Terrain.SampleHeight(cand2X, cand2Z);
+
+                // Prefer the flanking shoulder that gets higher ground (sightline over ridge) unless it is a steep cliff
+                if (h1 >= h2)
+                {
+                    goalX = cand1X;
+                    goalZ = cand1Z;
+                }
+                else
+                {
+                    goalX = cand2X;
+                    goalZ = cand2Z;
+                }
                 return;
             }
 
@@ -247,7 +318,7 @@ namespace RustToDust.Core
                 goalZ = target.Z + MathF.Sin(angle) * (spec.PreferredRange * 0.85f);
             }
 
-            shouldFire = dist <= 115f;
+            shouldFire = dist <= 255f;
 
             // Tourists self-throttle when their Imperial weapons run hot
             if (shouldFire && spec.Tier == SpectatorTier.Tourist)

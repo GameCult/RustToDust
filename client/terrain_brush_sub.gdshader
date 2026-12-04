@@ -4,7 +4,7 @@ render_mode blend_sub;
 // Encodes negative height deltas (crater pits, dry washes, road ruts, tire ruts) into R.
 uniform int brush_kind = 0;
 uniform float height_delta = 0.0;
-uniform float height_span = 28.0;
+uniform float height_span = 70.0;
 
 void fragment() {
 	vec2 uv_local = UV * 2.0 - 1.0;

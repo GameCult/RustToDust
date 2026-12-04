@@ -32,12 +32,13 @@ namespace RustToDust.Core
 
     public sealed class TerrainField
     {
-        public const float ArenaSize = 384f;
-        public const float HalfExtent = 192f;
-        public const int TileGridCount = 4;
-        public const float TileSize = ArenaSize / TileGridCount; // 96m
-        public const float MinWorldHeight = -12f;
-        public const float MaxWorldHeight = 16f;
+        public const float ArenaSize = 1536f;
+        public const float HalfExtent = 768f;
+        public const int TileGridCount = 8;
+        public const float TileSize = ArenaSize / TileGridCount; // 192m
+        public const float MinWorldHeight = -18f;
+        public const float MaxWorldHeight = 52f;
+        public const float HeightSpan = MaxWorldHeight - MinWorldHeight; // 70m
         public const int MaxDynamicDecals = 256;
 
         private readonly List<TerrainBrush> _brushes = new();
@@ -53,7 +54,7 @@ namespace RustToDust.Core
             {
                 for (int tx = 0; tx < TileGridCount; tx++)
                 {
-                    _tileBrushIndices[tx, tz] = new List<int>(24);
+                    _tileBrushIndices[tx, tz] = new List<int>(32);
                 }
             }
         }
@@ -61,9 +62,9 @@ namespace RustToDust.Core
         public ulong Seed { get; }
         public IReadOnlyList<TerrainBrush> Brushes => _brushes;
         public int[,] TileVersions { get; }
-        public uint DirtyTileMask { get; private set; }
+        public ulong DirtyTileMask { get; private set; }
 
-        public void ClearDirtyMask() => DirtyTileMask = 0u;
+        public void ClearDirtyMask() => DirtyTileMask = 0UL;
 
         public IReadOnlyList<int> GetTileBrushIndices(int tx, int tz) => _tileBrushIndices[tx, tz];
 
@@ -79,9 +80,9 @@ namespace RustToDust.Core
                 X: 0f,
                 Z: 0f,
                 RotationRad: 0f,
-                RadiusX: 16f,
-                RadiusZ: 16f,
-                HeightDelta: 0.15f,
+                RadiusX: 28f,
+                RadiusZ: 28f,
+                HeightDelta: 0.20f,
                 Roughness: 0.90f,
                 Metallic: 0.05f,
                 AlbedoR: 0.44f,
@@ -92,7 +93,7 @@ namespace RustToDust.Core
             for (int i = 0; i < coverBoxes.Count; i++)
             {
                 var box = coverBoxes[i];
-                float padR = MathF.Max(box.HalfX, box.HalfZ) + 7.5f;
+                float padR = MathF.Max(box.HalfX, box.HalfZ) + 12f;
                 field.AddBrush(new TerrainBrush(
                     Id: 0,
                     Kind: TerrainBrushKind.SalvagePad,
@@ -101,7 +102,7 @@ namespace RustToDust.Core
                     RotationRad: 0f,
                     RadiusX: padR,
                     RadiusZ: padR,
-                    HeightDelta: 0.1f + (float)rng.NextDouble() * 0.25f,
+                    HeightDelta: 0.10f + (float)rng.NextDouble() * 0.25f,
                     Roughness: 0.92f,
                     Metallic: 0.04f,
                     AlbedoR: 0.42f,
@@ -110,12 +111,12 @@ namespace RustToDust.Core
                     Dynamic: false));
             }
 
-            // 2. Dirt track ring segments around the mid-arena loop (r ~ 76..92m)
-            const int roadCount = 8;
+            // 2. Dirt track ring segments around the mid-valley loop (r ~ 260..290m)
+            const int roadCount = 16;
             for (int i = 0; i < roadCount; i++)
             {
-                float angle = (i / (float)roadCount) * MathF.Tau + 0.18f;
-                float r = 82f + (float)(rng.NextDouble() * 8.0 - 4.0);
+                float angle = (i / (float)roadCount) * MathF.Tau + 0.14f;
+                float r = 275f + (float)(rng.NextDouble() * 20.0 - 10.0);
                 float rx = MathF.Cos(angle) * r;
                 float rz = MathF.Sin(angle) * r;
                 float tangentRot = angle + MathF.PI * 0.5f;
@@ -125,9 +126,9 @@ namespace RustToDust.Core
                     X: rx,
                     Z: rz,
                     RotationRad: tangentRot,
-                    RadiusX: 34f,
-                    RadiusZ: 9f,
-                    HeightDelta: -0.18f,
+                    RadiusX: 64f,
+                    RadiusZ: 11f,
+                    HeightDelta: -0.22f,
                     Roughness: 0.94f,
                     Metallic: 0.02f,
                     AlbedoR: 0.56f,
@@ -136,68 +137,20 @@ namespace RustToDust.Core
                     Dynamic: false));
             }
 
-            // 3. Sweeping desert dune ridges (~20 ridges + 2 dry-wash troughs), kept clear of cover box pads
-            int duneCount = 0;
-            int attempts = 0;
-            while (duneCount < 20 && attempts < 360)
-            {
-                attempts++;
-                float x = (float)(rng.NextDouble() * 300.0 - 150.0);
-                float z = (float)(rng.NextDouble() * 300.0 - 150.0);
-                float radiusX = 12f + (float)rng.NextDouble() * 11f;
-                float radiusZ = 24f + (float)rng.NextDouble() * 22f;
-
-                if (MathF.Abs(field.SampleHeight(x, z)) > 1.8f)
-                {
-                    continue;
-                }
-
-                bool dryWash = duneCount is 5 or 13;
-                float heightDelta = dryWash
-                    ? -(1.2f + (float)rng.NextDouble() * 0.9f)
-                    : 1.6f + (float)rng.NextDouble() * 2.0f;
-
-                float rot = (float)(rng.NextDouble() * MathF.PI);
-                var candidate = new TerrainBrush(
-                    Id: 0,
-                    Kind: TerrainBrushKind.DuneRidge,
-                    X: x,
-                    Z: z,
-                    RotationRad: rot,
-                    RadiusX: radiusX,
-                    RadiusZ: radiusZ,
-                    HeightDelta: heightDelta,
-                    Roughness: dryWash ? 0.96f : 0.89f,
-                    Metallic: 0.02f,
-                    AlbedoR: dryWash ? 0.58f : 0.78f,
-                    AlbedoG: dryWash ? 0.41f : 0.56f,
-                    AlbedoB: dryWash ? 0.27f : 0.34f,
-                    Dynamic: false);
-
-                if (!IsBrushClearOfCover(in candidate, coverBoxes))
-                {
-                    continue;
-                }
-
-                field.AddBrush(candidate);
-                duneCount++;
-            }
-
-            // 4. Terraced rust-mesa hills (~7 mesas), mainly mid/outer desert away from spawns & cover
+            // 3. Tall flat-topped rust mesas & buttes (+22m..+44m, radius 45..110m) for huge landmarks and full hull-down cover
             int mesaCount = 0;
-            attempts = 0;
-            while (mesaCount < 7 && attempts < 200)
+            int attempts = 0;
+            while (mesaCount < 14 && attempts < 500)
             {
                 attempts++;
                 float angle = (float)(rng.NextDouble() * MathF.Tau);
-                float dist = 54f + (float)rng.NextDouble() * 116f;
+                float dist = 125f + (float)rng.NextDouble() * 520f;
                 float x = MathF.Cos(angle) * dist;
                 float z = MathF.Sin(angle) * dist;
-                float rx = 14f + (float)rng.NextDouble() * 10f;
-                float rz = 13f + (float)rng.NextDouble() * 10f;
+                float rx = 45f + (float)rng.NextDouble() * 65f;
+                float rz = 45f + (float)rng.NextDouble() * 65f;
 
-                if (OverlapsSpawnRing(x, z, MathF.Max(rx, rz) + 5f) ||
-                    MathF.Abs(field.SampleHeight(x, z)) > 1.6f)
+                if (MathF.Abs(field.SampleHeight(x, z)) > 4.0f)
                 {
                     continue;
                 }
@@ -210,7 +163,7 @@ namespace RustToDust.Core
                     RotationRad: (float)(rng.NextDouble() * MathF.PI),
                     RadiusX: rx,
                     RadiusZ: rz,
-                    HeightDelta: 3.1f + (float)rng.NextDouble() * 2.4f,
+                    HeightDelta: 22f + (float)rng.NextDouble() * 22f,
                     Roughness: 0.86f,
                     Metallic: 0.08f,
                     AlbedoR: 0.48f,
@@ -227,13 +180,100 @@ namespace RustToDust.Core
                 mesaCount++;
             }
 
+            // 4. Sweeping high sand dune ridges (+10m..+26m, RadiusX 90..180m, RadiusZ 30..65m) forming blind crests
+            int duneCount = 0;
+            attempts = 0;
+            while (duneCount < 30 && attempts < 700)
+            {
+                attempts++;
+                float x = (float)(rng.NextDouble() * 1280.0 - 640.0);
+                float z = (float)(rng.NextDouble() * 1280.0 - 640.0);
+                float radiusX = 90f + (float)rng.NextDouble() * 90f;
+                float radiusZ = 30f + (float)rng.NextDouble() * 35f;
+
+                if (field.SampleHeight(x, z) > 15f)
+                {
+                    continue;
+                }
+
+                float heightDelta = 10f + (float)rng.NextDouble() * 16f;
+                float rot = (float)(rng.NextDouble() * MathF.PI);
+                var candidate = new TerrainBrush(
+                    Id: 0,
+                    Kind: TerrainBrushKind.DuneRidge,
+                    X: x,
+                    Z: z,
+                    RotationRad: rot,
+                    RadiusX: radiusX,
+                    RadiusZ: radiusZ,
+                    HeightDelta: heightDelta,
+                    Roughness: 0.89f,
+                    Metallic: 0.02f,
+                    AlbedoR: 0.78f,
+                    AlbedoG: 0.56f,
+                    AlbedoB: 0.34f,
+                    Dynamic: false);
+
+                if (!IsBrushClearOfCover(in candidate, coverBoxes))
+                {
+                    continue;
+                }
+
+                field.AddBrush(candidate);
+                duneCount++;
+            }
+
+            // 5. Deep dry canyons / arroyos (-8m..-16m carved washes) letting buggies run concealed below the skyline
+            int canyonCount = 0;
+            attempts = 0;
+            while (canyonCount < 12 && attempts < 450)
+            {
+                attempts++;
+                float x = (float)(rng.NextDouble() * 1160.0 - 580.0);
+                float z = (float)(rng.NextDouble() * 1160.0 - 580.0);
+                float radiusX = 42f + (float)rng.NextDouble() * 34f;
+                float radiusZ = 115f + (float)rng.NextDouble() * 85f;
+
+                float curH = field.SampleHeight(x, z);
+                if (curH < -2.5f || curH > 12f)
+                {
+                    continue;
+                }
+
+                float heightDelta = -(8f + (float)rng.NextDouble() * 7.5f);
+                float rot = (float)(rng.NextDouble() * MathF.PI);
+                var candidate = new TerrainBrush(
+                    Id: 0,
+                    Kind: TerrainBrushKind.DuneRidge,
+                    X: x,
+                    Z: z,
+                    RotationRad: rot,
+                    RadiusX: radiusX,
+                    RadiusZ: radiusZ,
+                    HeightDelta: heightDelta,
+                    Roughness: 0.96f,
+                    Metallic: 0.02f,
+                    AlbedoR: 0.54f,
+                    AlbedoG: 0.38f,
+                    AlbedoB: 0.25f,
+                    Dynamic: false);
+
+                if (!IsBrushClearOfCover(in candidate, coverBoxes))
+                {
+                    continue;
+                }
+
+                field.AddBrush(candidate);
+                canyonCount++;
+            }
+
             // Bump all initial tile versions to 1 so clients detect initial bake needed
             for (int tz = 0; tz < TileGridCount; tz++)
             {
                 for (int tx = 0; tx < TileGridCount; tx++)
                 {
                     field.TileVersions[tx, tz] = 1;
-                    field.DirtyTileMask |= 1u << (tz * TileGridCount + tx);
+                    field.DirtyTileMask |= 1UL << (tz * TileGridCount + tx);
                 }
             }
 
@@ -263,7 +303,7 @@ namespace RustToDust.Core
 
         public void StampTrack(float x, float z, float yaw, float width, float length)
         {
-            var brush = SetDynamicDecal(new TerrainBrush(
+            SetDynamicDecal(new TerrainBrush(
                 Id: 0,
                 Kind: TerrainBrushKind.Track,
                 X: x,
@@ -278,7 +318,6 @@ namespace RustToDust.Core
                 AlbedoG: 0.29f,
                 AlbedoB: 0.18f,
                 Dynamic: true));
-            _ = brush;
         }
 
         public void StampScorch(float x, float z, float radius)
@@ -347,7 +386,6 @@ namespace RustToDust.Core
             float maxDistance,
             out float hitX, out float hitY, out float hitZ, out float hitDist)
         {
-            const float stepSize = 1.5f;
             float prevT = 0f;
             float prevDiff = oy - SampleHeight(ox, oz);
             if (prevDiff <= 0f)
@@ -359,7 +397,8 @@ namespace RustToDust.Core
                 return true;
             }
 
-            for (float t = stepSize; t <= maxDistance + stepSize; t += stepSize)
+            float t = 1.5f;
+            while (prevT < maxDistance)
             {
                 float ct = MathF.Min(t, maxDistance);
                 float px = ox + dx * ct;
@@ -401,6 +440,8 @@ namespace RustToDust.Core
                 {
                     break;
                 }
+
+                t = ct + (ct < 160f ? 1.5f : 2.5f);
             }
 
             hitX = 0f;
@@ -507,7 +548,7 @@ namespace RustToDust.Core
                     if (incrementTileVersion)
                     {
                         TileVersions[tx, tz]++;
-                        DirtyTileMask |= 1u << (tz * TileGridCount + tx);
+                        DirtyTileMask |= 1UL << (tz * TileGridCount + tx);
                     }
                 }
             }
@@ -522,14 +563,14 @@ namespace RustToDust.Core
                 {
                     _tileBrushIndices[tx, tz].Remove(index);
                     TileVersions[tx, tz]++;
-                    DirtyTileMask |= 1u << (tz * TileGridCount + tx);
+                    DirtyTileMask |= 1UL << (tz * TileGridCount + tx);
                 }
             }
         }
 
         private static void GetBrushTileBounds(in TerrainBrush brush, out int minTx, out int maxTx, out int minTz, out int maxTz)
         {
-            const float gutterPaddingMeters = 1.0f;
+            const float gutterPaddingMeters = 3.5f;
             float extent = MathF.Sqrt(brush.RadiusX * brush.RadiusX + brush.RadiusZ * brush.RadiusZ) + gutterPaddingMeters;
             float minX = brush.X - extent;
             float maxX = brush.X + extent;
@@ -550,34 +591,28 @@ namespace RustToDust.Core
 
         private static bool IsBrushClearOfCover(in TerrainBrush candidate, IReadOnlyList<ArenaBoxSpec> coverBoxes)
         {
-            if (MathF.Abs(EvaluateBrushHeight(in candidate, 0f, 0f)) > 0.35f)
+            if (MathF.Abs(EvaluateBrushHeight(in candidate, 0f, 0f)) > 0.25f)
             {
                 return false;
             }
 
-            const float margin = 1.5f;
+            const float margin = 2.0f;
             for (int i = 0; i < coverBoxes.Count; i++)
             {
                 var c = coverBoxes[i];
                 float hx = c.HalfX + margin;
                 float hz = c.HalfZ + margin;
 
-                if (MathF.Abs(EvaluateBrushHeight(in candidate, c.X, c.Z)) > 0.35f ||
-                    MathF.Abs(EvaluateBrushHeight(in candidate, c.X - hx, c.Z - hz)) > 0.35f ||
-                    MathF.Abs(EvaluateBrushHeight(in candidate, c.X + hx, c.Z - hz)) > 0.35f ||
-                    MathF.Abs(EvaluateBrushHeight(in candidate, c.X - hx, c.Z + hz)) > 0.35f ||
-                    MathF.Abs(EvaluateBrushHeight(in candidate, c.X + hx, c.Z + hz)) > 0.35f)
+                if (MathF.Abs(EvaluateBrushHeight(in candidate, c.X, c.Z)) > 0.25f ||
+                    MathF.Abs(EvaluateBrushHeight(in candidate, c.X - hx, c.Z - hz)) > 0.25f ||
+                    MathF.Abs(EvaluateBrushHeight(in candidate, c.X + hx, c.Z - hz)) > 0.25f ||
+                    MathF.Abs(EvaluateBrushHeight(in candidate, c.X - hx, c.Z + hz)) > 0.25f ||
+                    MathF.Abs(EvaluateBrushHeight(in candidate, c.X + hx, c.Z + hz)) > 0.25f)
                 {
                     return false;
                 }
             }
             return true;
-        }
-
-        private static bool OverlapsSpawnRing(float x, float z, float radius)
-        {
-            float dist = MathF.Sqrt(x * x + z * z);
-            return MathF.Abs(dist - 95f) < radius + 6f;
         }
     }
 }

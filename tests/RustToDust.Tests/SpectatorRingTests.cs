@@ -11,7 +11,8 @@ namespace RustToDust.Tests
         public void Clearance_ZeroInsideSafeCircle_MonotonicOutside()
         {
             var ring = new SpectatorRing(seed: 101);
-            float r = ring.SafeRadius; // 150f
+            float r = ring.SafeRadius; // 560f
+            Assert.Equal(56, ring.Spectators.Count);
 
             // Inside safe circle -> 0 cleared
             ring.UpdateClearance(new[] { new RingContact(0, r - 20f, 0f, true) });

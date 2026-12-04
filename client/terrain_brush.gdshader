@@ -1,12 +1,12 @@
 shader_type canvas_item;
 render_mode blend_add;
 
-// Encodes positive height deltas into R ([-12m, +16m] => span 28m),
+// Encodes positive height deltas into R ([-18m, +52m] => span 70m),
 // roughness delta into G, scorch/track wear into B, and ALWAYS A = 1.0
 // (required for gl_compatibility TransparentBg=false blend equations).
 uniform int brush_kind = 0;
 uniform float height_delta = 0.0;
-uniform float height_span = 28.0;
+uniform float height_span = 70.0;
 
 void fragment() {
 	vec2 uv_local = UV * 2.0 - 1.0;

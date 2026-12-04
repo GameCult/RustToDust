@@ -11,6 +11,12 @@ namespace RustToDust.Tests
         [Fact]
         public void Generate_ProducesDeterministicNonFlatReliefWithinBounds()
         {
+            Assert.Equal(1536f, TerrainField.ArenaSize);
+            Assert.Equal(8, TerrainField.TileGridCount);
+            Assert.Equal(192f, TerrainField.TileSize);
+            Assert.Equal(-18f, TerrainField.MinWorldHeight);
+            Assert.Equal(52f, TerrainField.MaxWorldHeight);
+
             var emptyCover = Array.Empty<ArenaBoxSpec>();
             var a = TerrainField.Generate(42UL, emptyCover);
             var b = TerrainField.Generate(42UL, emptyCover);
@@ -20,9 +26,9 @@ namespace RustToDust.Tests
             float maxH = float.NegativeInfinity;
             bool anyDifferentSeed = false;
 
-            for (int gx = -160; gx <= 160; gx += 16)
+            for (int gx = -700; gx <= 700; gx += 50)
             {
-                for (int gz = -160; gz <= 160; gz += 16)
+                for (int gz = -700; gz <= 700; gz += 50)
                 {
                     float ha = a.SampleHeight(gx, gz);
                     float hb = b.SampleHeight(gx, gz);
@@ -39,9 +45,9 @@ namespace RustToDust.Tests
                 }
             }
 
-            Assert.True(maxH - minH > 2.5f, $"Expected non-flat dune/mesa relief > 2.5m span, got [{minH:F2}, {maxH:F2}]");
-            Assert.InRange(minH, -4.5f, 1.0f);
-            Assert.InRange(maxH, 2.0f, 9.5f);
+            Assert.True(maxH - minH >= 25f, $"Expected dramatic mesa/dune/canyon relief >= 25m span, got [{minH:F2}, {maxH:F2}]");
+            Assert.InRange(minH, TerrainField.MinWorldHeight, -3.0f);
+            Assert.InRange(maxH, 18.0f, TerrainField.MaxWorldHeight);
             Assert.True(anyDifferentSeed, "Different seeds should generate distinct desert relief");
         }
 
@@ -51,10 +57,10 @@ namespace RustToDust.Tests
             var terrain = TerrainField.Generate(42UL, Array.Empty<ArenaBoxSpec>());
             terrain.ClearDirtyMask();
 
-            // Tile (1, 1) spans X in [-96, 0), Z in [-96, 0).
-            // Point (-48, -48) with radius 6m is strictly inside tile (1, 1) and nowhere else.
-            const float cx = -48f;
-            const float cz = -48f;
+            // Tile (3, 3) spans X in [-192, 0), Z in [-192, 0).
+            // Point (-96, -96) with radius 6m is strictly inside tile (3, 3) and nowhere else.
+            const float cx = -96f;
+            const float cz = -96f;
             const float radius = 6f;
             const float depth = 1.6f;
 
@@ -71,16 +77,58 @@ namespace RustToDust.Tests
             Assert.True(afterRim > beforeRim + 0.2f,
                 $"Expected crater ejecta rim to rise >0.2m (before {beforeRim:F2}, after {afterRim:F2})");
 
-            // Only tile (1, 1) should have incremented from version 1 to 2
+            // Only tile (3, 3) should have incremented from version 1 to 2
             for (int tz = 0; tz < TerrainField.TileGridCount; tz++)
             {
                 for (int tx = 0; tx < TerrainField.TileGridCount; tx++)
                 {
-                    int expected = (tx == 1 && tz == 1) ? 2 : 1;
+                    int expected = (tx == 3 && tz == 3) ? 2 : 1;
                     Assert.Equal(expected, terrain.TileVersions[tx, tz]);
                 }
             }
-            Assert.Equal(1u << (1 * TerrainField.TileGridCount + 1), terrain.DirtyTileMask);
+            Assert.Equal(1UL << (3 * TerrainField.TileGridCount + 3), terrain.DirtyTileMask);
+        }
+
+        [Fact]
+        public void Raycast_DetectsBlockingMesaAndClearsAboveCrest()
+        {
+            var terrain = TerrainField.Generate(42UL, Array.Empty<ArenaBoxSpec>());
+            TerrainBrush? tallMesa = null;
+            for (int i = 0; i < terrain.Brushes.Count; i++)
+            {
+                var b = terrain.Brushes[i];
+                if (b.Kind == TerrainBrushKind.Mesa && b.HeightDelta >= 22f)
+                {
+                    tallMesa = b;
+                    break;
+                }
+            }
+
+            Assert.NotNull(tallMesa);
+            var mesa = tallMesa!.Value;
+
+            float startX = mesa.X - mesa.RadiusX - 25f;
+            float endX = mesa.X + mesa.RadiusX + 25f;
+            float span = endX - startX;
+            float lowY = terrain.SampleHeight(startX, mesa.Z) + 4f;
+
+            bool blocked = terrain.Raycast(
+                startX, lowY, mesa.Z,
+                1f, 0f, 0f,
+                span,
+                out float hx, out _, out _, out _);
+
+            Assert.True(blocked, "Expected low ray across tall mesa to be blocked by terrain");
+            Assert.InRange(hx, startX, endX);
+
+            float highY = terrain.SampleHeight(mesa.X, mesa.Z) + 6f;
+            bool clear = terrain.Raycast(
+                startX, highY, mesa.Z,
+                1f, 0f, 0f,
+                span,
+                out _, out _, out _, out _);
+
+            Assert.False(clear, "Expected ray above mesa plateau to pass unobstructed");
         }
 
         [Fact]
@@ -173,8 +221,9 @@ namespace RustToDust.Tests
                     $"Cover box at ({box.X}, {box.Z}) bottom {boxBottom:F2}m floats above corner height {minH:F2}m");
             }
 
-            Assert.True(maxCoverCornerDelta <= 0.5f,
-                $"Expected MaxCoverCornerDelta <= 0.5m for seed {seed}, got {maxCoverCornerDelta:F3}m");
+            Assert.Equal(36, state.ArenaCoverBoxes.Count);
+            Assert.True(maxCoverCornerDelta <= 0.6f,
+                $"Expected MaxCoverCornerDelta <= 0.6m for seed {seed}, got {maxCoverCornerDelta:F3}m");
         }
 
         [Fact]
@@ -190,7 +239,7 @@ namespace RustToDust.Tests
                 }
             }
 
-            Assert.Equal(8, roads.Count);
+            Assert.Equal(16, roads.Count);
             foreach (var road in roads)
             {
                 Assert.True(road.RadiusX > road.RadiusZ,

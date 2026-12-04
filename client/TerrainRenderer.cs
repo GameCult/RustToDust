@@ -7,13 +7,13 @@ namespace RustToDust.Client;
 
 /// <summary>
 /// Top-down orthographic SubViewport brush-to-tile PBR + displacement terrain baker.
-/// Maintains a 4x4 grid of 96m x 96m terrain tiles covering [-192, +192] in X and Z.
+/// Maintains an 8x8 grid of 192m x 192m terrain tiles covering [-768, +768] in X and Z.
 /// Only tiles whose <see cref="TerrainField.TileVersions"/> changed are re-baked.
 /// </summary>
 public partial class TerrainRenderer : Node3D
 {
-    private const int ViewportSize = 256;
-    private const float InnerTexelSpan = 253.0f; // texel 1 center (1.5) .. texel 254 center (254.5)
+    private const int ViewportSize = 128;
+    private const float InnerTexelSpan = 125.0f; // texel 1 center (1.5) .. texel 126 center (126.5)
     private const float GutterCenterOffset = 1.5f;
     private const float PixelsPerMeter = InnerTexelSpan / TerrainField.TileSize;
     private const float HeightSpan = TerrainField.MaxWorldHeight - TerrainField.MinWorldHeight;
@@ -162,8 +162,8 @@ public partial class TerrainRenderer : Node3D
                 var plane = new PlaneMesh
                 {
                     Size = new Vector2(TerrainField.TileSize, TerrainField.TileSize),
-                    SubdivideWidth = 48,
-                    SubdivideDepth = 48
+                    SubdivideWidth = 40,
+                    SubdivideDepth = 40
                 };
 
                 var mat = new ShaderMaterial { Shader = _surfaceShader };
@@ -172,6 +172,9 @@ public partial class TerrainRenderer : Node3D
                 mat.SetShaderParameter("height_min", TerrainField.MinWorldHeight);
                 mat.SetShaderParameter("height_max", TerrainField.MaxWorldHeight);
                 mat.SetShaderParameter("tile_size", TerrainField.TileSize);
+                mat.SetShaderParameter("inner_span", InnerTexelSpan);
+                mat.SetShaderParameter("tex_size", (float)ViewportSize);
+                mat.SetShaderParameter("gutter_offset", GutterCenterOffset);
 
                 float centerX = -TerrainField.HalfExtent + (tx + 0.5f) * TerrainField.TileSize;
                 float centerZ = -TerrainField.HalfExtent + (tz + 0.5f) * TerrainField.TileSize;

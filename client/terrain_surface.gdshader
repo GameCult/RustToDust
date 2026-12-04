@@ -3,9 +3,12 @@ render_mode cull_back, depth_draw_opaque;
 
 uniform sampler2D height_tex : filter_linear, repeat_disable;
 uniform sampler2D albedo_tex : filter_linear, repeat_disable;
-uniform float height_min = -12.0;
-uniform float height_max = 16.0;
-uniform float tile_size = 96.0;
+uniform float height_min = -18.0;
+uniform float height_max = 52.0;
+uniform float tile_size = 192.0;
+uniform float inner_span = 125.0;
+uniform float tex_size = 128.0;
+uniform float gutter_offset = 1.5;
 
 float decode_height(float h_norm) {
 	return mix(height_min, height_max, clamp(h_norm, 0.0, 1.0));
@@ -18,7 +21,7 @@ float hash21(vec2 p) {
 }
 
 vec2 to_baked_uv(vec2 mesh_uv) {
-	return (mesh_uv * 253.0 + 1.5) / 256.0;
+	return (mesh_uv * inner_span + gutter_offset) / tex_size;
 }
 
 void vertex() {
@@ -28,8 +31,8 @@ void vertex() {
 
 void fragment() {
 	vec2 uv_baked = to_baked_uv(UV);
-	const float texel_step = 1.0 / 256.0;
-	float world_step = tile_size / 253.0;
+	float texel_step = 1.0 / tex_size;
+	float world_step = tile_size / inner_span;
 
 	float hL = decode_height(texture(height_tex, uv_baked - vec2(texel_step, 0.0)).r);
 	float hR = decode_height(texture(height_tex, uv_baked + vec2(texel_step, 0.0)).r);

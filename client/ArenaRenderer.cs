@@ -173,8 +173,8 @@ public partial class ArenaRenderer : Node3D
         _safeRingImm.ClearSurfaces();
         _safeRingImm.SurfaceBegin(Mesh.PrimitiveType.Triangles);
 
-        const int segments = 96;
-        const float halfThick = 0.65f;
+        const int segments = 160;
+        const float halfThick = 1.1f;
         float rInner = MathF.Max(2f, safeRadius - halfThick);
         float rOuter = safeRadius + halfThick;
 
@@ -353,7 +353,7 @@ public partial class ArenaRenderer : Node3D
                     ? session.State.Contenders[s.TargetContenderId.Value]
                     : null;
 
-                if (s.Stance != SpectatorStance.Neutral && target is { Alive: true })
+                if (s.Stance != SpectatorStance.Neutral && s.HasTargetLos && target is { Alive: true })
                 {
                     Vector3 start = specPos + new Vector3(0f, s.Grid.Spec.HalfHeight * 0.7f, 0f);
                     Vector3 end = new Vector3(target.X, target.Y + target.Grid.Spec.HalfHeight * 0.3f, target.Z);

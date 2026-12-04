@@ -17,7 +17,7 @@ namespace RustToDust.Core
         Provoked
     }
 
-    public readonly record struct RingContact(int Id, float X, float Z, bool Alive);
+    public readonly record struct RingContact(int Id, float X, float Z, bool Alive, float Y = 0f, float HalfHeight = 1f);
 
     public sealed class SpectatorState
     {
@@ -57,6 +57,17 @@ namespace RustToDust.Core
         public int? TargetContenderId { get; set; }
         public bool BroadcastWakeupEmitted { get; set; }
 
+        public bool HasTargetLos { get; set; }
+        public float LastKnownTargetX { get; set; }
+        public float LastKnownTargetY { get; set; }
+        public float LastKnownTargetZ { get; set; }
+        public float TimeSinceLastSeen { get; set; } = float.PositiveInfinity;
+
+        public bool HasNeutralAnchor { get; set; }
+        public float NeutralAnchorX { get; set; }
+        public float NeutralAnchorZ { get; set; }
+        public float NeutralAnchorSafeRadius { get; set; }
+
         public float X { get; set; }
         public float Y { get; set; }
         public float Z { get; set; }
@@ -66,11 +77,12 @@ namespace RustToDust.Core
 
     public sealed class SpectatorRing
     {
-        public const float InitialRadius = 150f;
-        public const float MinRadius = 35f;
-        public const float GraceDuration = 20f;
-        public const float ShrinkDuration = 240f;
-        public const int DefaultSpectatorCount = 40;
+        public const float InitialRadius = 560f;
+        public const float MinRadius = 85f;
+        public const float GraceDuration = 30f;
+        public const float ShrinkDuration = 360f;
+        public const int DefaultSpectatorCount = 56;
+        public const float TargetMemoryDuration = 4.0f;
 
         private readonly List<SpectatorState> _spectators = new();
         private readonly Dictionary<int, bool> _aliveById = new();
@@ -97,7 +109,13 @@ namespace RustToDust.Core
             SafeRadius = InitialRadius + (MinRadius - InitialRadius) * t;
         }
 
-        public void UpdateClearance(ReadOnlySpan<RingContact> contenders)
+        public void UpdateClearance(ReadOnlySpan<RingContact> contenders) =>
+            UpdateClearance(contenders, 0f, null);
+
+        public void UpdateClearance(
+            ReadOnlySpan<RingContact> contenders,
+            float dt,
+            Func<SpectatorState, RingContact, bool>? hasLos)
         {
             _aliveById.Clear();
             for (int i = 0; i < contenders.Length; i++)
@@ -105,13 +123,20 @@ namespace RustToDust.Core
                 _aliveById[contenders[i].Id] = contenders[i].Alive;
             }
 
+            Span<int> prevTargets = _spectators.Count <= 256
+                ? stackalloc int[_spectators.Count]
+                : new int[_spectators.Count];
+
             // Keep Provoked lock while target is alive; reset Cleared to Neutral for clean re-evaluation.
             for (int i = 0; i < _spectators.Count; i++)
             {
                 var spec = _spectators[i];
+                prevTargets[i] = spec.TargetContenderId ?? -1;
+
                 if (!spec.Alive)
                 {
                     spec.TargetContenderId = null;
+                    spec.HasTargetLos = false;
                     continue;
                 }
 
@@ -123,16 +148,37 @@ namespace RustToDust.Core
                     {
                         spec.Stance = SpectatorStance.Neutral;
                         spec.TargetContenderId = null;
+                        spec.HasTargetLos = false;
+                        spec.TimeSinceLastSeen = float.PositiveInfinity;
+                    }
+                    else
+                    {
+                        var contact = FindContact(contenders, spec.TargetContenderId.Value);
+                        bool los = hasLos is null || hasLos(spec, contact);
+                        if (los)
+                        {
+                            spec.HasTargetLos = true;
+                            spec.LastKnownTargetX = contact.X;
+                            spec.LastKnownTargetY = contact.Y;
+                            spec.LastKnownTargetZ = contact.Z;
+                            spec.TimeSinceLastSeen = 0f;
+                        }
+                        else
+                        {
+                            spec.HasTargetLos = false;
+                            spec.TimeSinceLastSeen += dt;
+                        }
                     }
                 }
                 else
                 {
                     spec.Stance = SpectatorStance.Neutral;
                     spec.TargetContenderId = null;
+                    spec.HasTargetLos = false;
                 }
             }
 
-            // Assign Cleared spectators to contenders outside the Safe Circle.
+            // Assign Cleared spectators to contenders outside the Safe Circle, prioritizing spectators with LOS.
             for (int c = 0; c < contenders.Length; c++)
             {
                 var contender = contenders[c];
@@ -149,11 +195,59 @@ namespace RustToDust.Core
                 }
 
                 int allowedCleared = Math.Min(8, 1 + (int)(outsideDist / 12f));
+                int assigned = 0;
 
-                for (int k = 0; k < allowedCleared; k++)
+                // Pass 1: Spectators with direct LOS to the offender.
+                while (assigned < allowedCleared)
                 {
-                    SpectatorState? nearest = null;
+                    int bestIdx = -1;
                     float bestDistSq = float.PositiveInfinity;
+
+                    for (int i = 0; i < _spectators.Count; i++)
+                    {
+                        var spec = _spectators[i];
+                        if (!spec.Alive || spec.Stance != SpectatorStance.Neutral)
+                        {
+                            continue;
+                        }
+
+                        if (hasLos is not null && !hasLos(spec, contender))
+                        {
+                            continue;
+                        }
+
+                        float dx = spec.X - contender.X;
+                        float dz = spec.Z - contender.Z;
+                        float d2 = dx * dx + dz * dz;
+                        if (d2 < bestDistSq)
+                        {
+                            bestDistSq = d2;
+                            bestIdx = i;
+                        }
+                    }
+
+                    if (bestIdx < 0)
+                    {
+                        break;
+                    }
+
+                    var chosen = _spectators[bestIdx];
+                    chosen.Stance = SpectatorStance.Cleared;
+                    chosen.TargetContenderId = contender.Id;
+                    chosen.HasTargetLos = true;
+                    chosen.LastKnownTargetX = contender.X;
+                    chosen.LastKnownTargetY = contender.Y;
+                    chosen.LastKnownTargetZ = contender.Z;
+                    chosen.TimeSinceLastSeen = 0f;
+                    assigned++;
+                }
+
+                // Pass 2: If fewer than allowedCleared have LOS (e.g. offender ducked behind a ridge),
+                // clear nearby spectators with recent memory or closest flanking interceptors so they maneuver over the ridge.
+                while (assigned < allowedCleared && hasLos is not null)
+                {
+                    int bestIdx = -1;
+                    float bestScore = float.PositiveInfinity;
 
                     for (int i = 0; i < _spectators.Count; i++)
                     {
@@ -166,20 +260,36 @@ namespace RustToDust.Core
                         float dx = spec.X - contender.X;
                         float dz = spec.Z - contender.Z;
                         float d2 = dx * dx + dz * dz;
-                        if (d2 < bestDistSq)
+                        bool hasMemory = prevTargets[i] == contender.Id && spec.TimeSinceLastSeen < TargetMemoryDuration;
+                        float score = hasMemory ? d2 * 0.25f : d2;
+                        if (score < bestScore)
                         {
-                            bestDistSq = d2;
-                            nearest = spec;
+                            bestScore = score;
+                            bestIdx = i;
                         }
                     }
 
-                    if (nearest is null)
+                    if (bestIdx < 0)
                     {
                         break;
                     }
 
-                    nearest.Stance = SpectatorStance.Cleared;
-                    nearest.TargetContenderId = contender.Id;
+                    var chosen = _spectators[bestIdx];
+                    chosen.Stance = SpectatorStance.Cleared;
+                    chosen.TargetContenderId = contender.Id;
+                    chosen.HasTargetLos = false;
+                    if (prevTargets[bestIdx] == contender.Id && chosen.TimeSinceLastSeen < TargetMemoryDuration)
+                    {
+                        chosen.TimeSinceLastSeen += dt;
+                    }
+                    else
+                    {
+                        chosen.LastKnownTargetX = contender.X;
+                        chosen.LastKnownTargetY = contender.Y;
+                        chosen.LastKnownTargetZ = contender.Z;
+                        chosen.TimeSinceLastSeen = 0f;
+                    }
+                    assigned++;
                 }
             }
         }
@@ -211,8 +321,12 @@ namespace RustToDust.Core
                     continue;
                 }
 
-                float angularSpeed = spec.Tier == SpectatorTier.Exemplar ? 0.045f : 0.02f;
-                spec.RingAngle += angularSpeed * dt;
+                // Only ostentatious Tourists orbit continuously in plain sight;
+                // Patrons and Exemplars hold their chosen high-ground / ambush positions.
+                if (spec.Tier == SpectatorTier.Tourist)
+                {
+                    spec.RingAngle += 0.02f * dt;
+                }
             }
         }
 
@@ -220,6 +334,96 @@ namespace RustToDust.Core
         {
             float r = SafeRadius + spec.RingOffset;
             return (MathF.Cos(spec.RingAngle) * r, MathF.Sin(spec.RingAngle) * r);
+        }
+
+        public (float X, float Z) GetNeutralGoal(
+            SpectatorState spec,
+            TerrainField? terrain,
+            IReadOnlyList<ArenaBoxSpec>? coverBoxes)
+        {
+            if (spec.Tier == SpectatorTier.Tourist || terrain is null)
+            {
+                return GetPerimeterSlot(spec);
+            }
+
+            if (spec.HasNeutralAnchor && MathF.Abs(SafeRadius - spec.NeutralAnchorSafeRadius) < 8f)
+            {
+                return (spec.NeutralAnchorX, spec.NeutralAnchorZ);
+            }
+
+            float bestX = MathF.Cos(spec.RingAngle) * (SafeRadius + spec.RingOffset);
+            float bestZ = MathF.Sin(spec.RingAngle) * (SafeRadius + spec.RingOffset);
+            float bestScore = float.NegativeInfinity;
+            float maxBound = TerrainField.HalfExtent - 18f;
+
+            for (int ai = -3; ai <= 3; ai++)
+            {
+                float angle = spec.RingAngle + ai * 0.075f;
+                float cosA = MathF.Cos(angle);
+                float sinA = MathF.Sin(angle);
+
+                for (int ri = 0; ri < 3; ri++)
+                {
+                    float r = SafeRadius + 18f + ri * 26f;
+                    float cx = Math.Clamp(cosA * r, -maxBound, maxBound);
+                    float cz = Math.Clamp(sinA * r, -maxBound, maxBound);
+
+                    float distLen = MathF.Sqrt(cx * cx + cz * cz);
+                    float inX = distLen > 1f ? -cx / distLen : 0f;
+                    float inZ = distLen > 1f ? -cz / distLen : -1f;
+
+                    float hHere = terrain.SampleHeight(cx, cz);
+                    float hInward = terrain.SampleHeight(cx + inX * 26f, cz + inZ * 26f);
+
+                    float score;
+                    if (spec.Tier == SpectatorTier.Patron)
+                    {
+                        // Patrons claim elevated vantage points overlooking the arena interior
+                        score = hHere * 2.0f + MathF.Max(0f, hHere - hInward) * 1.1f;
+                    }
+                    else
+                    {
+                        // Exemplars seek reverse-slope / low-profile / cover-adjacent ambush spots
+                        float reverseSlope = MathF.Max(0f, hInward - hHere) * 3.0f;
+                        float lowProfile = -hHere * 0.8f;
+                        float coverBonus = 0f;
+                        if (coverBoxes is not null)
+                        {
+                            for (int b = 0; b < coverBoxes.Count; b++)
+                            {
+                                var box = coverBoxes[b];
+                                float bx = box.X - cx;
+                                float bz = box.Z - cz;
+                                float bDist2 = bx * bx + bz * bz;
+                                if (bDist2 < 28f * 28f && bDist2 > 4f * 4f)
+                                {
+                                    // Prefer cover standing between the exemplar and the interior
+                                    float forwardDot = bx * inX + bz * inZ;
+                                    if (forwardDot > 2f)
+                                    {
+                                        coverBonus = 14f;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        score = reverseSlope + lowProfile + coverBonus;
+                    }
+
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        bestX = cx;
+                        bestZ = cz;
+                    }
+                }
+            }
+
+            spec.NeutralAnchorX = bestX;
+            spec.NeutralAnchorZ = bestZ;
+            spec.NeutralAnchorSafeRadius = SafeRadius;
+            spec.HasNeutralAnchor = true;
+            return (bestX, bestZ);
         }
 
         public int CountClearedFor(int contenderId)
@@ -257,7 +461,6 @@ namespace RustToDust.Core
             {
                 case SpectatorTier.Tourist:
                 {
-                    // Guaranteed 1-2 Imperial high-end modules
                     int count = rng.Next(1, 3);
                     for (int i = 0; i < count; i++)
                     {
@@ -267,7 +470,6 @@ namespace RustToDust.Core
                 }
                 case SpectatorTier.Patron:
                 {
-                    // Mixed salvage: 1 module (50% imperial, 50% human upgraded)
                     if (rng.NextDouble() < 0.5)
                     {
                         drops.Add(Catalog.ImperialModules[rng.Next(Catalog.ImperialModules.Count)]);
@@ -280,7 +482,6 @@ namespace RustToDust.Core
                 }
                 case SpectatorTier.Exemplar:
                 {
-                    // Minimal/no high-end loot: only an occasional modest scrap trophy (never IsImperial)
                     if (rng.NextDouble() < 0.4)
                     {
                         drops.Add(Catalog.WeldedPlate);
@@ -291,9 +492,20 @@ namespace RustToDust.Core
             return drops;
         }
 
+        private static RingContact FindContact(ReadOnlySpan<RingContact> contenders, int id)
+        {
+            for (int i = 0; i < contenders.Length; i++)
+            {
+                if (contenders[i].Id == id)
+                {
+                    return contenders[i];
+                }
+            }
+            return default;
+        }
+
         private void SpawnRing(Random rng, int count)
         {
-            // ~45% Tourists, ~35% Patrons, ~20% Exemplars
             int touristCount = (int)MathF.Round(count * 0.45f);
             int patronCount = (int)MathF.Round(count * 0.35f);
 
@@ -305,7 +517,6 @@ namespace RustToDust.Core
                 else tiers.Add(SpectatorTier.Exemplar);
             }
 
-            // Deterministic shuffle so tiers are evenly distributed around the perimeter
             for (int i = tiers.Count - 1; i > 0; i--)
             {
                 int j = rng.Next(i + 1);
@@ -315,7 +526,7 @@ namespace RustToDust.Core
             for (int i = 0; i < count; i++)
             {
                 float angle = (i / (float)count) * MathF.Tau;
-                float ringOffset = 10f + (float)rng.NextDouble() * 16f;
+                float ringOffset = 25f + (float)rng.NextDouble() * 50f;
                 var tier = tiers[i];
 
                 var spec = CreateSpectator(1000 + i, tier, angle, ringOffset);
@@ -353,8 +564,8 @@ namespace RustToDust.Core
                         id, tier, grid, angle, ringOffset,
                         radarSignature: 1.0f,
                         aimSpreadRad: 0.14f,
-                        maxSpeed: 16f,
-                        preferredRange: 42f);
+                        maxSpeed: 18f,
+                        preferredRange: 95f);
                 }
                 case SpectatorTier.Patron:
                 {
@@ -367,12 +578,11 @@ namespace RustToDust.Core
                         id, tier, grid, angle, ringOffset,
                         radarSignature: 0.6f,
                         aimSpreadRad: 0.055f,
-                        maxSpeed: 24f,
-                        preferredRange: 36f);
+                        maxSpeed: 26f,
+                        preferredRange: 82f);
                 }
                 default: // Exemplar
                 {
-                    // Lightly armored, lethal precision, blazing speed
                     var exemplarSpec = Catalog.Raptor with
                     {
                         Id = "exemplar_frame",
@@ -381,7 +591,7 @@ namespace RustToDust.Core
                         MassKg = 1150f,
                         BaseThrust = 26000f,
                         BaseTurnRate = 6.2f,
-                        MaxSpeed = 38f,
+                        MaxSpeed = 40f,
                         HalfWidth = 0.8f,
                         HalfHeight = 1.55f,
                         HalfLength = 0.8f
@@ -394,10 +604,10 @@ namespace RustToDust.Core
                     MountRequired(grid, Catalog.GoldRadiator, "rad_rsh");
                     return new SpectatorState(
                         id, tier, grid, angle, ringOffset,
-                        radarSignature: 0.22f,
+                        radarSignature: 0.18f,
                         aimSpreadRad: 0.006f,
-                        maxSpeed: 38f,
-                        preferredRange: 24f);
+                        maxSpeed: 40f,
+                        preferredRange: 58f);
                 }
             }
         }
