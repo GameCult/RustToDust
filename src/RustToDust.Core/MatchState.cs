@@ -108,6 +108,7 @@ namespace RustToDust.Core
         public bool FireCmd { get; set; }
         public bool BrakeCmd { get; set; }
         public float AiScavengeCooldown { get; set; }
+        public int? AiTargetContenderId { get; set; }
         public bool AllWeaponsOutOfArc { get; set; }
         public int OutOfArcWeaponCount { get; set; }
         public int InArcWeaponCount { get; set; }

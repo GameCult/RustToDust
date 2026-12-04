@@ -40,13 +40,17 @@ public partial class TerrainRenderer : Node3D
     }
 
     private readonly TileNode[,] _tiles = new TileNode[TerrainField.TileGridCount, TerrainField.TileGridCount];
+    private PlaneMesh _nearPlaneMesh = null!;
+    private PlaneMesh _farPlaneMesh = null!;
     private ImageTexture _white1x1 = null!;
     private Shader _clearShader = null!;
     private Shader _brushAddShader = null!;
     private Shader _brushSubShader = null!;
     private Shader _brushAlbedoShader = null!;
     private Shader _surfaceShader = null!;
+    private const int MaxDirtyRebakesPerSync = 2;
     private TerrainField? _lastTerrain;
+    private int _rebakeCursor;
 
     public int BakedTileCount { get; private set; }
     public int DirtyRebakes { get; private set; }
@@ -56,6 +60,19 @@ public partial class TerrainRenderer : Node3D
         var whiteImg = Image.CreateEmpty(1, 1, false, Image.Format.Rgba8);
         whiteImg.SetPixel(0, 0, Colors.White);
         _white1x1 = ImageTexture.CreateFromImage(whiteImg);
+
+        _nearPlaneMesh = new PlaneMesh
+        {
+            Size = new Vector2(TerrainField.TileSize, TerrainField.TileSize),
+            SubdivideWidth = 64,
+            SubdivideDepth = 64
+        };
+        _farPlaneMesh = new PlaneMesh
+        {
+            Size = new Vector2(TerrainField.TileSize, TerrainField.TileSize),
+            SubdivideWidth = 16,
+            SubdivideDepth = 16
+        };
 
         _clearShader = new Shader
         {
@@ -98,28 +115,88 @@ public partial class TerrainRenderer : Node3D
             _lastTerrain = terrain;
         }
 
+        const int totalTiles = TerrainField.TileGridCount * TerrainField.TileGridCount;
+
+        // 1. Always bake uninitialized tiles immediately
         for (int tz = 0; tz < TerrainField.TileGridCount; tz++)
         {
             for (int tx = 0; tx < TerrainField.TileGridCount; tx++)
             {
                 var tile = _tiles[tx, tz];
                 int version = terrain.TileVersions[tx, tz];
-                if (tile.BakedVersion != version)
+                if (tile.BakedVersion < 0 && tile.BakedVersion != version)
                 {
                     BakeTile(tx, tz, tile, terrain);
-                    if (tile.BakedVersion < 0)
-                    {
-                        BakedTileCount++;
-                    }
-                    else
-                    {
-                        DirtyRebakes++;
-                    }
+                    BakedTileCount++;
                     tile.BakedVersion = version;
                 }
             }
         }
-        terrain.ClearDirtyMask();
+
+        // 2. Budget dynamic tile rebakes (tracks/craters) to <= 2 per Sync in round-robin order
+        int rebakedThisSync = 0;
+        bool anyRemainingDirty = false;
+        for (int step = 0; step < totalTiles; step++)
+        {
+            int idx = (_rebakeCursor + step) % totalTiles;
+            int tx = idx % TerrainField.TileGridCount;
+            int tz = idx / TerrainField.TileGridCount;
+            var tile = _tiles[tx, tz];
+            int version = terrain.TileVersions[tx, tz];
+            if (tile.BakedVersion != version)
+            {
+                if (rebakedThisSync < MaxDirtyRebakesPerSync)
+                {
+                    BakeTile(tx, tz, tile, terrain);
+                    DirtyRebakes++;
+                    tile.BakedVersion = version;
+                    rebakedThisSync++;
+                    _rebakeCursor = (idx + 1) % totalTiles;
+                }
+                else
+                {
+                    anyRemainingDirty = true;
+                }
+            }
+        }
+
+        if (!anyRemainingDirty)
+        {
+            terrain.ClearDirtyMask();
+        }
+    }
+
+    public void UpdateTileLod(Vector3 camPos)
+    {
+        const float nearRadiusSq = 240f * 240f;
+        const float shadowRadiusSq = 220f * 220f;
+        for (int tz = 0; tz < TerrainField.TileGridCount; tz++)
+        {
+            for (int tx = 0; tx < TerrainField.TileGridCount; tx++)
+            {
+                var tile = _tiles[tx, tz];
+                if (tile?.SurfaceMesh is null)
+                {
+                    continue;
+                }
+                Vector3 pos = tile.SurfaceMesh.Position;
+                float dx = pos.X - camPos.X;
+                float dz = pos.Z - camPos.Z;
+                float d2 = dx * dx + dz * dz;
+                PlaneMesh desired = d2 <= nearRadiusSq ? _nearPlaneMesh : _farPlaneMesh;
+                if (!ReferenceEquals(tile.SurfaceMesh.Mesh, desired))
+                {
+                    tile.SurfaceMesh.Mesh = desired;
+                }
+                var desiredShadow = d2 <= shadowRadiusSq
+                    ? GeometryInstance3D.ShadowCastingSetting.On
+                    : GeometryInstance3D.ShadowCastingSetting.Off;
+                if (tile.SurfaceMesh.CastShadow != desiredShadow)
+                {
+                    tile.SurfaceMesh.CastShadow = desiredShadow;
+                }
+            }
+        }
     }
 
     public bool TryGetHeightImageFormat(out Image.Format format)
@@ -195,13 +272,6 @@ public partial class TerrainRenderer : Node3D
                 tile.AlbedoCanvas = albedoCanvas;
                 AddChild(tile.AlbedoViewport);
 
-                var plane = new PlaneMesh
-                {
-                    Size = new Vector2(TerrainField.TileSize, TerrainField.TileSize),
-                    SubdivideWidth = 64,
-                    SubdivideDepth = 64
-                };
-
                 var mat = new ShaderMaterial { Shader = _surfaceShader };
                 mat.SetShaderParameter("height_tex", tile.HeightViewport.GetTexture());
                 mat.SetShaderParameter("albedo_tex", tile.AlbedoViewport.GetTexture());
@@ -218,7 +288,7 @@ public partial class TerrainRenderer : Node3D
                 tile.SurfaceMesh = new MeshInstance3D
                 {
                     Name = $"Tile_{tx}_{tz}_Mesh",
-                    Mesh = plane,
+                    Mesh = _nearPlaneMesh,
                     MaterialOverride = mat,
                     Position = new Vector3(centerX, 0f, centerZ),
                     CustomAabb = new Aabb(

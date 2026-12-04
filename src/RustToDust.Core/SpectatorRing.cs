@@ -125,7 +125,8 @@ namespace RustToDust.Core
         public void UpdateClearance(
             ReadOnlySpan<RingContact> contenders,
             float dt,
-            Func<SpectatorState, RingContact, bool>? hasLos)
+            Func<SpectatorState, RingContact, bool>? hasLos,
+            int tickIndex = -1)
         {
             _aliveById.Clear();
             for (int i = 0; i < contenders.Length; i++)
@@ -150,6 +151,10 @@ namespace RustToDust.Core
                 {
                     var spec = _spectators[i];
                     if (!spec.Alive)
+                    {
+                        continue;
+                    }
+                    if (tickIndex >= 0 && spec.Stance == SpectatorStance.Neutral && ((spec.Id + tickIndex) % 6 != 0))
                     {
                         continue;
                     }
@@ -240,7 +245,7 @@ namespace RustToDust.Core
                 }
 
                 // If full with a stale expired no-LOS watcher while a Neutral watcher has live LOS, rotate one slot.
-                if (currentCleared == allowedCleared && hasLos is not null && AnyNeutralHasLos(contender, hasLos))
+                if (currentCleared == allowedCleared && hasLos is not null && AnyNeutralHasLos(contender, hasLos, tickIndex))
                 {
                     int staleIdx = FindStaleNoLosCleared(contender.Id);
                     if (staleIdx >= 0)
@@ -260,6 +265,10 @@ namespace RustToDust.Core
                     {
                         var spec = _spectators[i];
                         if (!spec.Alive || spec.Stance != SpectatorStance.Neutral)
+                        {
+                            continue;
+                        }
+                        if (tickIndex >= 0 && ((spec.Id + tickIndex) % 6 != 0))
                         {
                             continue;
                         }
@@ -494,12 +503,14 @@ namespace RustToDust.Core
             return bestIdx;
         }
 
-        private bool AnyNeutralHasLos(in RingContact contender, Func<SpectatorState, RingContact, bool> hasLos)
+        private bool AnyNeutralHasLos(in RingContact contender, Func<SpectatorState, RingContact, bool> hasLos, int tickIndex)
         {
             for (int i = 0; i < _spectators.Count; i++)
             {
                 var spec = _spectators[i];
-                if (spec.Alive && spec.Stance == SpectatorStance.Neutral && hasLos(spec, contender))
+                if (spec.Alive && spec.Stance == SpectatorStance.Neutral &&
+                    (tickIndex < 0 || ((spec.Id + tickIndex) % 6 == 0)) &&
+                    hasLos(spec, contender))
                 {
                     return true;
                 }

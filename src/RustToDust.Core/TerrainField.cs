@@ -41,8 +41,29 @@ namespace RustToDust.Core
         public const float HeightSpan = MaxWorldHeight - MinWorldHeight; // 70m
         public const int MaxDynamicDecals = 256;
 
+        private readonly record struct BrushPrecomp(
+            float CosR,
+            float SinR,
+            float InvRx,
+            float InvRz,
+            float MaxRadiusSq)
+        {
+            public static BrushPrecomp From(in TerrainBrush b)
+            {
+                float maxR = MathF.Max(0.1f, MathF.Max(b.RadiusX, b.RadiusZ));
+                return new BrushPrecomp(
+                    MathF.Cos(b.RotationRad),
+                    MathF.Sin(b.RotationRad),
+                    1f / MathF.Max(0.1f, b.RadiusX),
+                    1f / MathF.Max(0.1f, b.RadiusZ),
+                    maxR * maxR);
+            }
+        }
+
         private readonly List<TerrainBrush> _brushes = new();
+        private readonly List<BrushPrecomp> _brushPrecomps = new();
         private readonly List<int>[,] _tileBrushIndices = new List<int>[TileGridCount, TileGridCount];
+        private readonly float[,] _tileMaxHeight = new float[TileGridCount, TileGridCount];
         private readonly Queue<int> _dynamicDecalSlots = new();
         private int _nextBrushId = 1;
 
@@ -350,12 +371,13 @@ namespace RustToDust.Core
             var indices = _tileBrushIndices[tx, tz];
             for (int i = 0; i < indices.Count; i++)
             {
-                var b = _brushes[indices[i]];
+                int idx = indices[i];
+                var b = _brushes[idx];
                 if (b.Kind == TerrainBrushKind.Scorch)
                 {
                     continue;
                 }
-                h += EvaluateBrushHeight(in b, cx, cz);
+                h += EvaluateBrushHeightFast(in b, _brushPrecomps[idx], cx, cz);
             }
 
             return Math.Clamp(h, MinWorldHeight, MaxWorldHeight);
@@ -404,44 +426,62 @@ namespace RustToDust.Core
                 float px = ox + dx * ct;
                 float py = oy + dy * ct;
                 float pz = oz + dz * ct;
-                float diff = py - SampleHeight(px, pz);
 
-                if (diff <= 0f)
+                float cx = Math.Clamp(px, -HalfExtent, HalfExtent);
+                float cz = Math.Clamp(pz, -HalfExtent, HalfExtent);
+                WorldToTile(cx, cz, out int tx, out int tz);
+                if (py <= _tileMaxHeight[tx, tz])
                 {
-                    // Binary refine between prevT and ct
-                    float lo = prevT;
-                    float hi = ct;
-                    for (int iter = 0; iter < 5; iter++)
+                    float diff = py - SampleHeight(px, pz);
+                    if (diff <= 0f)
                     {
-                        float mid = 0.5f * (lo + hi);
-                        float mx = ox + dx * mid;
-                        float my = oy + dy * mid;
-                        float mz = oz + dz * mid;
-                        if (my - SampleHeight(mx, mz) > 0f)
+                        // Binary refine between prevT and ct
+                        float lo = prevT;
+                        float hi = ct;
+                        for (int iter = 0; iter < 5; iter++)
                         {
-                            lo = mid;
+                            float mid = 0.5f * (lo + hi);
+                            float mx = ox + dx * mid;
+                            float my = oy + dy * mid;
+                            float mz = oz + dz * mid;
+                            if (my - SampleHeight(mx, mz) > 0f)
+                            {
+                                lo = mid;
+                            }
+                            else
+                            {
+                                hi = mid;
+                            }
                         }
-                        else
-                        {
-                            hi = mid;
-                        }
-                    }
 
-                    hitDist = 0.5f * (lo + hi);
-                    hitX = ox + dx * hitDist;
-                    hitZ = oz + dz * hitDist;
-                    hitY = SampleHeight(hitX, hitZ);
-                    return true;
+                        hitDist = 0.5f * (lo + hi);
+                        hitX = ox + dx * hitDist;
+                        hitZ = oz + dz * hitDist;
+                        hitY = SampleHeight(hitX, hitZ);
+                        return true;
+                    }
                 }
 
                 prevT = ct;
-                prevDiff = diff;
                 if (ct >= maxDistance)
                 {
                     break;
                 }
 
-                t = ct + (ct < 160f ? 1.5f : 2.5f);
+                float step = ct < 160f ? 1.5f : 2.5f;
+                if (py > _tileMaxHeight[tx, tz] + 1.5f)
+                {
+                    float farT = MathF.Min(ct + 14f, maxDistance);
+                    float fx = Math.Clamp(ox + dx * farT, -HalfExtent, HalfExtent);
+                    float fz = Math.Clamp(oz + dz * farT, -HalfExtent, HalfExtent);
+                    WorldToTile(fx, fz, out int ftx, out int ftz);
+                    float fy = oy + dy * farT;
+                    if (ftx == tx && ftz == tz && fy > _tileMaxHeight[tx, tz] + 0.5f)
+                    {
+                        step = MathF.Max(step, farT - ct);
+                    }
+                }
+                t = ct + step;
             }
 
             hitX = 0f;
@@ -449,6 +489,29 @@ namespace RustToDust.Core
             hitZ = 0f;
             hitDist = maxDistance;
             return false;
+        }
+
+        private static float EvaluateBrushHeightFast(in TerrainBrush b, in BrushPrecomp p, float worldX, float worldZ)
+        {
+            float dx = worldX - b.X;
+            float dz = worldZ - b.Z;
+            if (dx * dx + dz * dz >= p.MaxRadiusSq)
+            {
+                return 0f;
+            }
+
+            float lx = dx * p.CosR + dz * p.SinR;
+            float lz = -dx * p.SinR + dz * p.CosR;
+
+            float u = lx * p.InvRx;
+            float v = lz * p.InvRz;
+            float r2 = u * u + v * v;
+            if (r2 >= 1f)
+            {
+                return 0f;
+            }
+
+            return EvaluateBrushKernel(in b, u, r2);
         }
 
         public static float EvaluateBrushHeight(in TerrainBrush b, float worldX, float worldZ)
@@ -468,6 +531,11 @@ namespace RustToDust.Core
                 return 0f;
             }
 
+            return EvaluateBrushKernel(in b, u, r2);
+        }
+
+        private static float EvaluateBrushKernel(in TerrainBrush b, float u, float r2)
+        {
             switch (b.Kind)
             {
                 case TerrainBrushKind.DuneRidge:
@@ -512,6 +580,7 @@ namespace RustToDust.Core
             var brush = template with { Id = _nextBrushId++ };
             int index = _brushes.Count;
             _brushes.Add(brush);
+            _brushPrecomps.Add(BrushPrecomp.From(in brush));
             RegisterBrushInTiles(index, in brush, incrementTileVersion: true);
             return brush;
         }
@@ -525,6 +594,7 @@ namespace RustToDust.Core
                 var prev = _brushes[slot];
                 UnregisterBrushFromTiles(slot, in prev);
                 _brushes[slot] = brush;
+                _brushPrecomps[slot] = BrushPrecomp.From(in brush);
                 RegisterBrushInTiles(slot, in brush, incrementTileVersion: true);
                 _dynamicDecalSlots.Enqueue(slot);
                 return brush;
@@ -532,19 +602,42 @@ namespace RustToDust.Core
 
             int index = _brushes.Count;
             _brushes.Add(brush);
+            _brushPrecomps.Add(BrushPrecomp.From(in brush));
             RegisterBrushInTiles(index, in brush, incrementTileVersion: true);
             _dynamicDecalSlots.Enqueue(index);
             return brush;
         }
 
+        private static float GetBrushMaxPositiveHeight(in TerrainBrush b) => b.Kind switch
+        {
+            TerrainBrushKind.DuneRidge => b.HeightDelta > 0f ? b.HeightDelta * 1.33f : 0f,
+            TerrainBrushKind.Mesa => b.HeightDelta > 0f ? b.HeightDelta : 0f,
+            TerrainBrushKind.SalvagePad or TerrainBrushKind.Road or TerrainBrushKind.Track => b.HeightDelta > 0f ? b.HeightDelta : 0f,
+            TerrainBrushKind.Crater => 0.33f * MathF.Abs(b.HeightDelta),
+            _ => 0f
+        };
+
+        private void RecomputeTileMaxHeight(int tx, int tz)
+        {
+            float sum = 0f;
+            var indices = _tileBrushIndices[tx, tz];
+            for (int i = 0; i < indices.Count; i++)
+            {
+                sum += GetBrushMaxPositiveHeight(_brushes[indices[i]]);
+            }
+            _tileMaxHeight[tx, tz] = Math.Min(MaxWorldHeight, sum + 0.05f);
+        }
+
         private void RegisterBrushInTiles(int index, in TerrainBrush brush, bool incrementTileVersion)
         {
+            float maxPos = GetBrushMaxPositiveHeight(in brush);
             GetBrushTileBounds(in brush, out int minTx, out int maxTx, out int minTz, out int maxTz);
             for (int tz = minTz; tz <= maxTz; tz++)
             {
                 for (int tx = minTx; tx <= maxTx; tx++)
                 {
                     _tileBrushIndices[tx, tz].Add(index);
+                    _tileMaxHeight[tx, tz] = Math.Min(MaxWorldHeight, _tileMaxHeight[tx, tz] + maxPos + 0.05f);
                     if (incrementTileVersion)
                     {
                         TileVersions[tx, tz]++;
@@ -562,6 +655,7 @@ namespace RustToDust.Core
                 for (int tx = minTx; tx <= maxTx; tx++)
                 {
                     _tileBrushIndices[tx, tz].Remove(index);
+                    RecomputeTileMaxHeight(tx, tz);
                     TileVersions[tx, tz]++;
                     DirtyTileMask |= 1UL << (tz * TileGridCount + tx);
                 }

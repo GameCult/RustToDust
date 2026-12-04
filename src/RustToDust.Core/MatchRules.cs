@@ -72,7 +72,7 @@ namespace RustToDust.Core
             }
         }
 
-        public static void UpdateAiContenders(MatchState state, float dt, LineOfSightCheck? hasLos = null)
+        public static void UpdateAiContenders(MatchState state, float dt, LineOfSightCheck? hasLos = null, int tickIndex = -1)
         {
             float safeLimit = MathF.Max(30f, state.Spectators.SafeRadius - 25f);
 
@@ -103,34 +103,62 @@ namespace RustToDust.Core
                     hasGoal = true;
                 }
 
-                // 2. Find nearest hostile contender with actual line-of-sight
+                // 2. Find nearest hostile contender with actual line-of-sight (staggered every 3 ticks when tickIndex >= 0)
                 ContenderState? target = null;
                 float bestEnemyDistSq = 215f * 215f;
-                float aiEyeY = GetObserverEyeY(ai.Y, ai.Grid.Spec.HalfHeight);
-                for (int j = 0; j < state.Contenders.Count; j++)
+                bool refreshLos = tickIndex < 0 || ((ai.Id + tickIndex) % 3 == 0);
+                if (refreshLos)
                 {
-                    var other = state.Contenders[j];
-                    if (other.Id == ai.Id || !other.Alive)
+                    float aiEyeY = GetObserverEyeY(ai.Y, ai.Grid.Spec.HalfHeight);
+                    for (int j = 0; j < state.Contenders.Count; j++)
                     {
-                        continue;
-                    }
+                        var other = state.Contenders[j];
+                        if (other.Id == ai.Id || !other.Alive)
+                        {
+                            continue;
+                        }
 
-                    float dx = other.X - ai.X;
-                    float dz = other.Z - ai.Z;
-                    float d2 = dx * dx + dz * dz;
-                    if (d2 >= bestEnemyDistSq)
+                        float dx = other.X - ai.X;
+                        float dz = other.Z - ai.Z;
+                        float d2 = dx * dx + dz * dz;
+                        if (d2 >= bestEnemyDistSq)
+                        {
+                            continue;
+                        }
+
+                        if (hasLos is not null &&
+                            !hasLos(ai.X, aiEyeY, ai.Z, other.X, GetTargetAimY(other.Y, other.Grid.Spec.HalfHeight), other.Z))
+                        {
+                            continue;
+                        }
+
+                        bestEnemyDistSq = d2;
+                        target = other;
+                    }
+                    ai.AiTargetContenderId = target?.Id;
+                }
+                else if (ai.AiTargetContenderId is { } tid && tid >= 0 && tid < state.Contenders.Count)
+                {
+                    var cached = state.Contenders[tid];
+                    if (cached.Alive && cached.Id != ai.Id)
                     {
-                        continue;
+                        float dx = cached.X - ai.X;
+                        float dz = cached.Z - ai.Z;
+                        float d2 = dx * dx + dz * dz;
+                        if (d2 < bestEnemyDistSq)
+                        {
+                            bestEnemyDistSq = d2;
+                            target = cached;
+                        }
+                        else
+                        {
+                            ai.AiTargetContenderId = null;
+                        }
                     }
-
-                    if (hasLos is not null &&
-                        !hasLos(ai.X, aiEyeY, ai.Z, other.X, GetTargetAimY(other.Y, other.Grid.Spec.HalfHeight), other.Z))
+                    else
                     {
-                        continue;
+                        ai.AiTargetContenderId = null;
                     }
-
-                    bestEnemyDistSq = d2;
-                    target = other;
                 }
 
                 // 3. Scavenge nearby upgrades when safe
