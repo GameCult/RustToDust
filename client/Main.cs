@@ -83,7 +83,7 @@ public partial class Main : Node3D
 
             _terrain.InvalidateAll();
             _terrain.Sync(_session.State.Terrain);
-            _arena.Sync(_session, _elapsedSeconds);
+            _arena.Sync(_session, _elapsedSeconds, 0f);
             UpdateCamera(1f);
             _hud.Sync(_session);
 
@@ -187,7 +187,7 @@ public partial class Main : Node3D
 
         _session.Step(input);
         _terrain.Sync(_session.State.Terrain);
-        _arena.Sync(_session, _elapsedSeconds);
+        _arena.Sync(_session, _elapsedSeconds, (float)delta);
     }
 
     public override void _Process(double delta)
