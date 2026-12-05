@@ -927,5 +927,57 @@ namespace RustToDust.Tests
             Assert.Equal(0f, scrubbedTerminal.PosZ);
             Assert.Equal(-1, scrubbedTerminal.TargetEntityId);
         }
+
+        [Fact]
+        public void Validator_CombinesWhileAliveAndTriggerBudgetsAdditively()
+        {
+            var mine = new OrdnanceNodeDef
+            {
+                Motion = OrdnanceMotion.StationaryMine,
+                MaxLifetime = 6f,
+                DirectDamage = 10f
+            };
+            var pulseBeam = new OrdnanceNodeDef
+            {
+                Motion = OrdnanceMotion.HitscanBeam,
+                Range = 80f,
+                DirectDamage = 5f,
+                Triggers = new[]
+                {
+                    new OrdnanceTriggerRule
+                    {
+                        Kind = OrdnanceTriggerKind.Impact,
+                        Action = OrdnanceTriggerAction.Split,
+                        SplitCount = 1,
+                        ChildNode = mine
+                    }
+                }
+            };
+            var combined = new OrdnanceNodeDef
+            {
+                Motion = OrdnanceMotion.LoiterOrbit,
+                MaxLifetime = 5f,
+                WhileAlive = new OrdnanceWhileAliveDef
+                {
+                    Interval = 0.25f,
+                    MaxPulses = 10,
+                    ChildNode = pulseBeam
+                },
+                Triggers = new[]
+                {
+                    new OrdnanceTriggerRule
+                    {
+                        Kind = OrdnanceTriggerKind.Timeout,
+                        Threshold = 5f,
+                        Action = OrdnanceTriggerAction.Split,
+                        SplitCount = 10,
+                        ChildNode = mine
+                    }
+                }
+            };
+
+            var ex = Assert.Throws<InvalidOperationException>(() => OrdnanceGraphValidator.ValidateAndFlatten(combined));
+            Assert.Contains("sub-spawn budget", ex.Message, StringComparison.OrdinalIgnoreCase);
+        }
     }
 }

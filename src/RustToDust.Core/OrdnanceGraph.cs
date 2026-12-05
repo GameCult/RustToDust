@@ -231,7 +231,9 @@ namespace RustToDust.Core
                 visitedSet[node] = (byte)depth;
             }
 
-            int maxChildSubSpawns = 0;
+            int whileAliveSubSpawns = 0;
+            int maxTriggerSubSpawns = 0;
+            const long BudgetCapSentinel = OrdnanceNodeDef.MaxShotSubSpawnBudget + 1L;
 
             if (node.WhileAlive is { } wa)
             {
@@ -252,7 +254,7 @@ namespace RustToDust.Core
                     if (childBudget > 0)
                     {
                         int pulses = Math.Clamp(wa.MaxPulses, 1, 32);
-                        maxChildSubSpawns = Math.Max(maxChildSubSpawns, pulses * childBudget);
+                        whileAliveSubSpawns = (int)Math.Min(BudgetCapSentinel, (long)pulses * childBudget);
                     }
                 }
             }
@@ -281,7 +283,8 @@ namespace RustToDust.Core
                             throw new InvalidOperationException("Split trigger requires non-null ChildNode.");
                         }
                         int childBudget = ValidateNode(tr.ChildNode, depth + 1, activeStack, visited, visitedSet);
-                        maxChildSubSpawns = Math.Max(maxChildSubSpawns, tr.SplitCount * Math.Max(1, childBudget));
+                        long branchBudget = (long)tr.SplitCount * Math.Max(1, childBudget);
+                        maxTriggerSubSpawns = Math.Max(maxTriggerSubSpawns, (int)Math.Min(BudgetCapSentinel, branchBudget));
                     }
                     else if (tr.Action == OrdnanceTriggerAction.Transition)
                     {
@@ -290,15 +293,17 @@ namespace RustToDust.Core
                             throw new InvalidOperationException("Transition trigger requires non-null ChildNode.");
                         }
                         int childBudget = ValidateNode(tr.ChildNode, depth + 1, activeStack, visited, visitedSet);
-                        maxChildSubSpawns = Math.Max(maxChildSubSpawns, Math.Max(1, childBudget));
+                        maxTriggerSubSpawns = Math.Max(maxTriggerSubSpawns, (int)Math.Min(BudgetCapSentinel, (long)Math.Max(1, childBudget)));
                     }
                 }
             }
 
+            int totalSubSpawns = (int)Math.Min(BudgetCapSentinel, (long)whileAliveSubSpawns + maxTriggerSubSpawns);
+
             activeStack.Remove(node);
             return node.Motion == OrdnanceMotion.HitscanBeam
-                ? maxChildSubSpawns
-                : Math.Max(1, maxChildSubSpawns);
+                ? totalSubSpawns
+                : Math.Max(1, totalSubSpawns);
         }
 
         private static void ValidateFiniteFields(OrdnanceNodeDef n)
