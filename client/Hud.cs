@@ -41,6 +41,8 @@ public partial class Hud : CanvasLayer
     private Label _controlsHint = null!;
 
     private RadarWidget _radar = null!;
+    private Label _radarTitle = null!;
+    private Label _mapAttribLabel = null!;
     private CrosshairOverlay _crosshair = null!;
     private InventoryGridControl _schematic = null!;
     private Label _hoverLabel = null!;
@@ -169,13 +171,20 @@ public partial class Hud : CanvasLayer
         {
             float agl = MathF.Max(0f, player.Y - player.Grid.Spec.HalfHeight - state.Terrain.SampleHeight(player.X, player.Z));
             _statsLabel.Text = $"SPD {player.Speed:F1} m/s   |   ALT {agl:F1}m   |   ALIVE {aliveCount} / {state.Contenders.Count}   |   KILLS {player.Kills}";
-            _controlsHint.Text = "WASD Fly | Space/C Climb/Descend | Mouse Aim | LMB Fire | E Bolt/Swap | Tab Garage";
+            _controlsHint.Text = "WASD Fly | Space/C Alt | Mouse Aim | LMB Fire | E Bolt/Swap | Tab Garage | M Map";
         }
         else
         {
             _statsLabel.Text = $"SPD {player.Speed:F1} m/s   |   ALIVE {aliveCount} / {state.Contenders.Count}   |   KILLS {player.Kills}";
-            _controlsHint.Text = "WASD Drive | Mouse Aim | LMB Fire | E Bolt/Swap | Tab Garage | Wheel Zoom";
+            _controlsHint.Text = "WASD Drive | Mouse Aim | LMB Fire | E Bolt/Swap | Tab Garage | M Map | Wheel Zoom";
         }
+
+        _radarTitle.Text = state.MapKind == ArenaMapKind.Sion
+            ? "SION 3KM  •  RADAR"
+            : "DESERT RING  •  RADAR";
+        _mapAttribLabel.Text = state.MapKind == ArenaMapKind.Sion
+            ? "Data: swisstopo  |  [M] Switch Map"
+            : "[M] Switch to Sion 3 km";
 
         float distCenter = MathF.Sqrt(player.X * player.X + player.Z * player.Z);
         float outside = distCenter - state.Spectators.SafeRadius;
@@ -346,16 +355,21 @@ public partial class Hud : CanvasLayer
         vbox.AddThemeConstantOverride("separation", 4);
         panel.AddChild(vbox);
 
-        var title = new Label { Text = "GALLERY & ARENA RADAR", HorizontalAlignment = HorizontalAlignment.Center };
-        title.AddThemeColorOverride("font_color", OrangeCol);
-        title.AddThemeFontSizeOverride("font_size", 12);
-        vbox.AddChild(title);
+        _radarTitle = new Label { Text = "SION 3KM  •  RADAR", HorizontalAlignment = HorizontalAlignment.Center };
+        _radarTitle.AddThemeColorOverride("font_color", OrangeCol);
+        _radarTitle.AddThemeFontSizeOverride("font_size", 12);
+        vbox.AddChild(_radarTitle);
 
         _radar = new RadarWidget
         {
             CustomMinimumSize = new Vector2(214f, 214f)
         };
         vbox.AddChild(_radar);
+
+        _mapAttribLabel = new Label { Text = "Data: swisstopo  |  [M] Switch Map", HorizontalAlignment = HorizontalAlignment.Center };
+        _mapAttribLabel.AddThemeColorOverride("font_color", TextMuted);
+        _mapAttribLabel.AddThemeFontSizeOverride("font_size", 10);
+        vbox.AddChild(_mapAttribLabel);
     }
 
     private void BuildBottomLeftSchematic()
@@ -1023,7 +1037,8 @@ public partial class Hud : CanvasLayer
             Vector2 center = Size * 0.5f;
             float radius = MathF.Min(Size.X, Size.Y) * 0.47f;
             float maxBlipRadius = MathF.Max(4f, radius - 3f);
-            float scale = radius / MatchState.ArenaHalfExtent;
+            float arenaHalf = MathF.Max(1f, _state?.Terrain.MapHalfExtent ?? MatchState.ArenaHalfExtent);
+            float scale = radius / arenaHalf;
 
             DrawCircle(center, radius, BgInner);
             DrawArc(center, radius, 0f, MathF.Tau, 48, BorderCol, 1.5f);

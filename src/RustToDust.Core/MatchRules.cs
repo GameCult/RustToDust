@@ -103,36 +103,60 @@ namespace RustToDust.Core
                     hasGoal = true;
                 }
 
-                // 2. Find nearest hostile contender with actual live line-of-sight every tick
+                // 2. Find nearest hostile contender with actual live line-of-sight (staggered on Sion when tickIndex >= 0)
                 ContenderState? target = null;
                 float bestEnemyDistSq = 215f * 215f;
                 float aiEyeY = GetObserverEyeY(ai.Y, ai.Grid.Spec.HalfHeight);
-                for (int j = 0; j < state.Contenders.Count; j++)
+                bool reusePriorTarget = state.MapKind == ArenaMapKind.Sion &&
+                    tickIndex >= 0 &&
+                    ((tickIndex + i) & 1) != 0 &&
+                    ai.AiTargetContenderId.HasValue;
+                if (reusePriorTarget)
                 {
-                    var other = state.Contenders[j];
-                    if (other.Id == ai.Id || !other.Alive)
+                    int tid = ai.AiTargetContenderId!.Value;
+                    if (tid >= 0 && tid < state.Contenders.Count && state.Contenders[tid].Alive)
                     {
-                        continue;
+                        var prior = state.Contenders[tid];
+                        float dx = prior.X - ai.X;
+                        float dz = prior.Z - ai.Z;
+                        float d2 = dx * dx + dz * dz;
+                        if (d2 < bestEnemyDistSq &&
+                            (hasLos is null || hasLos(ai.X, aiEyeY, ai.Z, prior.X, GetTargetAimY(prior.Y, prior.Grid.Spec.HalfHeight), prior.Z)))
+                        {
+                            bestEnemyDistSq = d2;
+                            target = prior;
+                        }
                     }
-
-                    float dx = other.X - ai.X;
-                    float dz = other.Z - ai.Z;
-                    float d2 = dx * dx + dz * dz;
-                    if (d2 >= bestEnemyDistSq)
-                    {
-                        continue;
-                    }
-
-                    if (hasLos is not null &&
-                        !hasLos(ai.X, aiEyeY, ai.Z, other.X, GetTargetAimY(other.Y, other.Grid.Spec.HalfHeight), other.Z))
-                    {
-                        continue;
-                    }
-
-                    bestEnemyDistSq = d2;
-                    target = other;
                 }
-                ai.AiTargetContenderId = target?.Id;
+                else
+                {
+                    for (int j = 0; j < state.Contenders.Count; j++)
+                    {
+                        var other = state.Contenders[j];
+                        if (other.Id == ai.Id || !other.Alive)
+                        {
+                            continue;
+                        }
+
+                        float dx = other.X - ai.X;
+                        float dz = other.Z - ai.Z;
+                        float d2 = dx * dx + dz * dz;
+                        if (d2 >= bestEnemyDistSq)
+                        {
+                            continue;
+                        }
+
+                        if (hasLos is not null &&
+                            !hasLos(ai.X, aiEyeY, ai.Z, other.X, GetTargetAimY(other.Y, other.Grid.Spec.HalfHeight), other.Z))
+                        {
+                            continue;
+                        }
+
+                        bestEnemyDistSq = d2;
+                        target = other;
+                    }
+                    ai.AiTargetContenderId = target?.Id;
+                }
 
                 // 3. Scavenge nearby upgrades when safe
                 if (!hasGoal && ai.AiScavengeCooldown <= 0f)
@@ -224,7 +248,7 @@ namespace RustToDust.Core
                 if (!hasGoal)
                 {
                     float patrolAngle = ai.Id * 0.9f + state.Time * 0.12f;
-                    float r = MathF.Min(safeLimit * 0.65f, 190f);
+                    float r = MathF.Min(safeLimit * 0.65f, state.MapKind == ArenaMapKind.Sion ? 480f : 190f);
                     goalX = MathF.Cos(patrolAngle) * r;
                     goalZ = MathF.Sin(patrolAngle) * r;
                 }
@@ -268,7 +292,7 @@ namespace RustToDust.Core
         {
             if (spec.Stance == SpectatorStance.Neutral || !spec.TargetContenderId.HasValue)
             {
-                (goalX, goalZ) = state.Spectators.GetNeutralGoal(spec, state.Terrain, state.ArenaCoverBoxes);
+                (goalX, goalZ) = state.Spectators.GetNeutralGoal(spec, state.Terrain, state.ArenaCoverBoxes, state.SionMap);
                 aimX = 0f;
                 aimZ = 0f;
                 shouldFire = false;
@@ -284,7 +308,7 @@ namespace RustToDust.Core
 
             if (target is null || !target.Alive)
             {
-                (goalX, goalZ) = state.Spectators.GetNeutralGoal(spec, state.Terrain, state.ArenaCoverBoxes);
+                (goalX, goalZ) = state.Spectators.GetNeutralGoal(spec, state.Terrain, state.ArenaCoverBoxes, state.SionMap);
                 aimX = 0f;
                 aimZ = 0f;
                 shouldFire = false;
@@ -303,7 +327,7 @@ namespace RustToDust.Core
 
                 if (!hasMemory)
                 {
-                    var (anchorX, anchorZ) = state.Spectators.GetNeutralGoal(spec, state.Terrain, state.ArenaCoverBoxes);
+                    var (anchorX, anchorZ) = state.Spectators.GetNeutralGoal(spec, state.Terrain, state.ArenaCoverBoxes, state.SionMap);
                     float toFocusX = focusX - spec.X;
                     float toFocusZ = focusZ - spec.Z;
                     float toFocusLen = MathF.Sqrt(toFocusX * toFocusX + toFocusZ * toFocusZ);
@@ -314,12 +338,16 @@ namespace RustToDust.Core
                     float bestX = centerX;
                     float bestZ = centerZ;
                     float bestH = state.Terrain.SampleHeight(bestX, bestZ);
-                    float maxBound = TerrainField.HalfExtent - 18f;
+                    float maxBound = state.Terrain.MapHalfExtent - 18f;
                     for (int k = 0; k < 4; k++)
                     {
                         float ang = spec.Id * 0.7f + k * (MathF.PI * 0.5f);
                         float cx = Math.Clamp(centerX + MathF.Cos(ang) * 26f, -maxBound, maxBound);
                         float cz = Math.Clamp(centerZ + MathF.Sin(ang) * 26f, -maxBound, maxBound);
+                        if (state.SionMap is not null && state.SionMap.IsInsideAnyBuildingXz(cx, cz, 3.5f))
+                        {
+                            continue;
+                        }
                         float h = state.Terrain.SampleHeight(cx, cz);
                         if (h > bestH)
                         {
@@ -339,7 +367,7 @@ namespace RustToDust.Core
                 float fLen = MathF.Sqrt(fdx * fdx + fdz * fdz);
                 if (fLen < 1f)
                 {
-                    (goalX, goalZ) = state.Spectators.GetNeutralGoal(spec, state.Terrain, state.ArenaCoverBoxes);
+                    (goalX, goalZ) = state.Spectators.GetNeutralGoal(spec, state.Terrain, state.ArenaCoverBoxes, state.SionMap);
                     return;
                 }
 

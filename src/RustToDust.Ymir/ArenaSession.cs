@@ -15,6 +15,7 @@ namespace RustToDust.Ymir
 
         private const ulong GroundStableId = 1;
         private const ulong StaticBoxStableIdBase = 10;
+        private const ulong StaticMeshStableIdBase = 100;
         public const ulong ContenderStableIdBase = 1000;
         private const ulong SpectatorStableIdBase = 3000;
 
@@ -23,11 +24,12 @@ namespace RustToDust.Ymir
         private readonly Dictionary<int, Box3DSoaBodyHandle> _spectatorBodies = new();
         private readonly Dictionary<ulong, (bool IsContender, int Index)> _entityByStableId = new();
         private readonly float[] _trackDistAccum = new float[MatchState.ContenderCount];
+        private int _tickCount;
         private bool _disposed;
 
-        public ArenaSession(int seed = 42)
+        public ArenaSession(int seed = 42, ArenaMapKind mapKind = ArenaMapKind.Desert)
         {
-            State = new MatchState(seed);
+            State = new MatchState(seed, mapKind);
             State.ChassisSwapped += OnContenderChassisSwapped;
 
             _world = new Box3DSoaWorld(
@@ -131,17 +133,48 @@ namespace RustToDust.Ymir
             }
 
             Vector3 dir = delta / dist;
-            // Only static cover/boundary boxes and terrain block LOS; check fast static AABBs first.
+            // Only static cover/boundary boxes, terrain, and Sion building meshes block LOS.
             if (IntersectsAnyStaticBox(ax, ay, az, dir.X, dir.Y, dir.Z, dist))
             {
                 return false;
             }
 
-            return !State.Terrain.Raycast(
+            if (State.Terrain.Raycast(
                 ax, ay, az,
                 dir.X, dir.Y, dir.Z,
                 MathF.Max(0.1f, dist - 0.5f),
-                out _, out _, out _, out _);
+                out _, out _, out _, out _))
+            {
+                return false;
+            }
+
+            if (State.SionMap is { } sionMap &&
+                sionMap.IntersectsAnyBuildingAabb(ax, ay, az, dir.X, dir.Y, dir.Z, dist))
+            {
+                Vector3 castOrigin = new(ax, ay, az);
+                float remaining = dist;
+                for (int hop = 0; hop < 4 && remaining > 0.25f; hop++)
+                {
+                    var hit = _world.CastRayClosest(
+                        (castOrigin.X, castOrigin.Y, castOrigin.Z),
+                        (dir.X * remaining, dir.Y * remaining, dir.Z * remaining));
+                    if (!hit.Hit)
+                    {
+                        break;
+                    }
+                    if (hit.StableId < ContenderStableIdBase)
+                    {
+                        return false;
+                    }
+
+                    var hitPt = new Vector3(hit.Point.X, hit.Point.Y, hit.Point.Z);
+                    float step = Vector3.Distance(castOrigin, hitPt) + 0.25f;
+                    castOrigin += dir * step;
+                    remaining -= step;
+                }
+            }
+
+            return true;
         }
 
         private bool IntersectsAnyStaticBox(float ox, float oy, float oz, float dx, float dy, float dz, float maxDist)
@@ -202,19 +235,22 @@ namespace RustToDust.Ymir
             ObjectDisposedException.ThrowIf(_disposed, this);
 
             State.Time += FixedDt;
+            _tickCount++;
             MatchRules.AdvanceTracers(State, FixedDt);
             MatchRules.AdvanceHitEvents(State, FixedDt);
             State.Spectators.UpdateSafeRadius(State.Time);
             State.Spectators.AdvancePerimeterOrbits(FixedDt);
 
+            int subSteps = State.MapKind == ArenaMapKind.Sion ? 1 : SubStepCount;
+
             if (!PerfEnabled)
             {
                 UpdateRingClearance();
                 MatchRules.ApplyPlayerInput(State, input);
-                MatchRules.UpdateAiContenders(State, FixedDt, HasLineOfSight);
+                MatchRules.UpdateAiContenders(State, FixedDt, HasLineOfSight, _tickCount);
 
                 ApplyPhysicsDrives();
-                _world.Step(FixedDt, SubStepCount);
+                _world.Step(FixedDt, subSteps);
                 SyncBodiesFromWorld();
 
                 UpdatePlayerDetectionMemory();
@@ -229,11 +265,11 @@ namespace RustToDust.Ymir
             UpdateRingClearance();
             long t1 = Stopwatch.GetTimestamp();
             MatchRules.ApplyPlayerInput(State, input);
-            MatchRules.UpdateAiContenders(State, FixedDt, HasLineOfSight);
+            MatchRules.UpdateAiContenders(State, FixedDt, HasLineOfSight, _tickCount);
             long t2 = Stopwatch.GetTimestamp();
             ApplyPhysicsDrives();
             long t3 = Stopwatch.GetTimestamp();
-            _world.Step(FixedDt, SubStepCount);
+            _world.Step(FixedDt, subSteps);
             long t4 = Stopwatch.GetTimestamp();
             SyncBodiesFromWorld();
             long t5 = Stopwatch.GetTimestamp();
@@ -255,7 +291,49 @@ namespace RustToDust.Ymir
 
         private void BuildStaticArena()
         {
-            // Safety floor slab at y = -20m below the lowest possible terrain valley (-18m);
+            if (State.MapKind == ArenaMapKind.Sion && State.SionMap is { } sion)
+            {
+                var meta = sion.Metadata;
+                float half = State.Terrain.MapHalfExtent;
+                _world.AddStaticHeightField(
+                    GroundStableId,
+                    (-half, 0f, -half),
+                    sion.Heights,
+                    meta.GridRes,
+                    meta.GridRes,
+                    (meta.CellSizeMeters, 1.0f, meta.CellSizeMeters),
+                    meta.MinY - 2f,
+                    meta.MaxY + 2f,
+                    friction: 0.15f,
+                    restitution: 0.0f);
+
+                ulong boxId = StaticBoxStableIdBase;
+                for (int i = 0; i < State.ArenaBoundaryBoxes.Count; i++)
+                {
+                    var b = State.ArenaBoundaryBoxes[i];
+                    _world.AddStaticBox(
+                        boxId++,
+                        (b.X, b.Y, b.Z),
+                        (b.HalfX, b.HalfY, b.HalfZ),
+                        friction: 0.35f,
+                        restitution: 0.1f);
+                }
+
+                for (int i = 0; i < sion.CollisionMeshes.Count; i++)
+                {
+                    var col = sion.CollisionMeshes[i];
+                    _world.AddStaticMesh(
+                        StaticMeshStableIdBase + (ulong)i,
+                        (0f, 0f, 0f),
+                        col.Vertices,
+                        col.Indices,
+                        friction: 0.5f,
+                        restitution: 0.05f);
+                }
+                return;
+            }
+
+            // Desert safety floor slab at y = -20m below the lowest possible terrain valley (-18m);
             // primary terrain support comes from 4-corner spring-damper sampling of State.Terrain.
             _world.AddStaticBox(
                 GroundStableId,
@@ -558,6 +636,27 @@ namespace RustToDust.Ymir
                 var angVel = new Vector3(view.AngularVelocityX[lane], view.AngularVelocityY[lane], view.AngularVelocityZ[lane]);
                 var up = Vector3.Transform(Vector3.UnitY, q);
 
+                Vector3 toGoal = new Vector3(goalX - pos.X, 0f, goalZ - pos.Z);
+                float dist = toGoal.Length();
+
+                // On Sion, StaticHeightField supports settled Neutral Patrons/Exemplars directly so Box3D can sleep them.
+                if (State.MapKind == ArenaMapKind.Sion &&
+                    s.Stance == SpectatorStance.Neutral &&
+                    s.Tier != SpectatorTier.Tourist &&
+                    dist < 0.9f &&
+                    vel.LengthSquared() < 0.16f &&
+                    angVel.LengthSquared() < 0.09f &&
+                    up.Y > 0.90f)
+                {
+                    view.ForceX[lane] = 0f;
+                    view.ForceY[lane] = 0f;
+                    view.ForceZ[lane] = 0f;
+                    view.TorqueX[lane] = 0f;
+                    view.TorqueY[lane] = 0f;
+                    view.TorqueZ[lane] = 0f;
+                    continue;
+                }
+
                 ComputeTerrainSupport(
                     pos, q, vel, angVel, mass, s.Grid.Spec,
                     out Vector3 supportForce,
@@ -565,8 +664,6 @@ namespace RustToDust.Ymir
                     out Vector3 terrainNormal,
                     out _);
 
-                Vector3 toGoal = new Vector3(goalX - pos.X, 0f, goalZ - pos.Z);
-                float dist = toGoal.Length();
                 Vector3 desiredVel = dist > 0.5f ? Vector3.Normalize(toGoal) * MathF.Min(s.MaxSpeed, dist * 1.5f) : Vector3.Zero;
                 Vector3 horizVel = new Vector3(vel.X, 0f, vel.Z);
                 Vector3 force = supportForce + (desiredVel - horizVel) * (mass * 4.5f);
@@ -901,12 +998,13 @@ namespace RustToDust.Ymir
             Vector3 supportDir = Vector3.Normalize(Vector3.Lerp(Vector3.UnitY, terrainNormal, slopeBlend));
             float orthoScale = MathF.Max(0.35f, terrainNormal.Y);
 
+            bool isSion = State.MapKind == ArenaMapKind.Sion;
             float hx = MathF.Min(spec.HalfWidth * 0.9f, 2.4f);
             float hz = MathF.Min(spec.HalfLength * 0.9f, 2.8f);
             float bottomY = -spec.HalfHeight;
-            const float restTravel = 0.20f;
-            float kSpring = mass * 85f;
-            float cDamp = mass * 10.5f;
+            float restTravel = isSion ? 0.22f : 0.20f;
+            float kSpring = mass * (isSion ? 95f : 85f);
+            float cDamp = mass * (isSion ? 12.0f : 10.5f);
             float torqueScale = spec.IsWalker ? 0.12f : 1.0f;
             float maxPen = 0f;
 
@@ -930,8 +1028,8 @@ namespace RustToDust.Ymir
                     maxPen = MathF.Max(maxPen, pen);
                     float vCornerN = Vector3.Dot(vel + Vector3.Cross(angVel, r), supportDir);
                     float penEff = pen * orthoScale;
-                    float bumpExtra = pen > 0.20f ? mass * 220f * (pen - 0.20f) : 0f;
-                    float fN = Math.Clamp(kSpring * penEff + bumpExtra - cDamp * vCornerN, 0f, mass * 65f);
+                    float bumpExtra = (!isSion && pen > 0.20f) ? mass * 220f * (pen - 0.20f) : 0f;
+                    float fN = Math.Clamp(kSpring * penEff + bumpExtra - cDamp * vCornerN, 0f, mass * (isSion ? 42f : 65f));
                     Vector3 cornerForce = supportDir * fN;
                     supportForce += cornerForce;
                     supportTorque += Vector3.Cross(r, cornerForce) * torqueScale;
@@ -942,7 +1040,7 @@ namespace RustToDust.Ymir
             float ghCenter = State.Terrain.SampleHeight(pos.X, pos.Z);
             float centerGap = (pos.Y - spec.HalfHeight) - ghCenter;
             float centerPen = (ghCenter + 0.08f) - (pos.Y - spec.HalfHeight);
-            if (centerPen > 0f)
+            if (!isSion && centerPen > 0f)
             {
                 groundedCorners = Math.Max(groundedCorners, 1);
                 maxPen = MathF.Max(maxPen, centerPen);
@@ -950,6 +1048,10 @@ namespace RustToDust.Ymir
                 float centerExtra = centerPen > 0.20f ? mass * 220f * (centerPen - 0.20f) : 0f;
                 float fCenter = Math.Clamp(mass * 120f * (centerPen * orthoScale) + centerExtra - mass * 10f * vCenterN, 0f, mass * 65f);
                 supportForce += supportDir * fCenter;
+            }
+            else if (isSion && centerPen > 0f)
+            {
+                groundedCorners = Math.Max(groundedCorners, 1);
             }
 
             // Prevent large overhangs from catapulting the chassis when the belly center is already well above ground
@@ -964,15 +1066,15 @@ namespace RustToDust.Ymir
             // climbs (vDotN <= 0) retain full support while separating crests (vDotN > 2.0) don't sky-launch.
             float vDotN = Vector3.Dot(vel, terrainNormal);
             float sepScale = vDotN > 2.0f ? Math.Clamp(1f - (vDotN - 2.0f) / 2.0f, 0f, 1f) : 1f;
-            float maxSpringY = vDotN > 2.0f ? mass * 20f * sepScale : mass * 75f;
+            float maxSpringY = vDotN > 2.0f ? mass * 20f * sepScale : mass * (isSion ? 48f : 75f);
             if (supportForce.Y > maxSpringY && supportForce.Y > 1e-4f)
             {
                 supportForce *= maxSpringY / supportForce.Y;
             }
 
-            // Steep-slope normal velocity projection: when contacting terrain and moving inward (vDotN < 0),
-            // arrest inward normal velocity up to vDotN = 0 regardless of upward world vel.Y.
-            if (maxPen > 0f && vDotN < 0f)
+            // On Desert (flat safety slab only), arrest inward velocity into sloped terrain.
+            // On Sion, Ymir's StaticHeightField handles rigid normal contact directly without double-bouncing.
+            if (!isSion && maxPen > 0f && vDotN < 0f)
             {
                 float deflectMag = MathF.Min(-vDotN * mass * 42f, -vDotN * mass / FixedDt);
                 supportForce += terrainNormal * deflectMag;
@@ -1048,6 +1150,7 @@ namespace RustToDust.Ymir
             float pTargetY = MatchRules.GetTargetAimY(p.Y, p.Grid.Spec.HalfHeight);
             int detectedBy = 0;
 
+            bool isSion = State.MapKind == ArenaMapKind.Sion;
             for (int i = 0; i < State.Contenders.Count; i++)
             {
                 var c = State.Contenders[i];
@@ -1069,27 +1172,35 @@ namespace RustToDust.Ymir
                 float dzC = c.Z - p.Z;
                 float distSqC = dxC * dxC + dzC * dzC;
 
-                bool playerSees = HasLineOfSight(
-                    p.X, pEyeY, p.Z,
-                    c.X, MatchRules.GetTargetAimY(c.Y, c.Grid.Spec.HalfHeight), c.Z);
+                bool checkPlayerSees = !isSion || distSqC <= 350f * 350f || (((_tickCount + i) & 3) == 0);
+                if (checkPlayerSees)
+                {
+                    bool playerSees = HasLineOfSight(
+                        p.X, pEyeY, p.Z,
+                        c.X, MatchRules.GetTargetAimY(c.Y, c.Grid.Spec.HalfHeight), c.Z);
 
-                if (playerSees)
-                {
-                    mem.VisibleToPlayer = true;
-                    mem.FaintHorizonPing = false;
-                    mem.LastSeenAge = 0f;
-                    mem.LastSeenX = c.X;
-                    mem.LastSeenZ = c.Z;
-                    mem.HasEverBeenSeen = true;
-                }
-                else
-                {
-                    mem.VisibleToPlayer = false;
-                    mem.FaintHorizonPing = false;
-                    if (mem.HasEverBeenSeen)
+                    if (playerSees)
                     {
-                        mem.LastSeenAge += FixedDt;
+                        mem.VisibleToPlayer = true;
+                        mem.FaintHorizonPing = false;
+                        mem.LastSeenAge = 0f;
+                        mem.LastSeenX = c.X;
+                        mem.LastSeenZ = c.Z;
+                        mem.HasEverBeenSeen = true;
                     }
+                    else
+                    {
+                        mem.VisibleToPlayer = false;
+                        mem.FaintHorizonPing = false;
+                        if (mem.HasEverBeenSeen)
+                        {
+                            mem.LastSeenAge += FixedDt;
+                        }
+                    }
+                }
+                else if (!mem.VisibleToPlayer && mem.HasEverBeenSeen)
+                {
+                    mem.LastSeenAge += FixedDt;
                 }
 
                 if (distSqC <= 240f * 240f &&
@@ -1111,42 +1222,57 @@ namespace RustToDust.Ymir
                     continue;
                 }
 
-                bool playerSees = HasLineOfSight(
-                    p.X, pEyeY, p.Z,
-                    s.X, MatchRules.GetTargetAimY(s.Y, s.Grid.Spec.HalfHeight), s.Z);
+                float sdx = s.X - p.X;
+                float sdz = s.Z - p.Z;
+                float sDistSq = sdx * sdx + sdz * sdz;
 
-                if (playerSees)
-                {
-                    mem.VisibleToPlayer = true;
-                    mem.FaintHorizonPing = false;
-                    mem.LastSeenAge = 0f;
-                    mem.LastSeenX = s.X;
-                    mem.LastSeenZ = s.Z;
-                    mem.HasEverBeenSeen = true;
-                }
-                else
+                if (isSion && sDistSq > 950f * 950f)
                 {
                     mem.VisibleToPlayer = false;
+                    mem.FaintHorizonPing = false;
                     if (mem.HasEverBeenSeen)
                     {
                         mem.LastSeenAge += FixedDt;
                     }
+                }
+                else if (!isSion || (sDistSq <= 450f * 450f ? (((_tickCount + i) & 3) == 0) : (((_tickCount + i) & 7) == 0)))
+                {
+                    bool playerSees = HasLineOfSight(
+                        p.X, pEyeY, p.Z,
+                        s.X, MatchRules.GetTargetAimY(s.Y, s.Grid.Spec.HalfHeight), s.Z);
 
-                    // Spectator wall horizon rule: gaudy Tourists (RadarSignature >= 0.9) ping faintly over moderate crests at medium range;
-                    // low-signature Exemplars vanish completely when terrain-occluded.
-                    bool horizonPing = false;
-                    if (s.RadarSignature >= 0.9f)
+                    if (playerSees)
                     {
-                        float dx = s.X - p.X;
-                        float dz = s.Z - p.Z;
-                        if (dx * dx + dz * dz <= MatchState.TouristHorizonMaxRange * MatchState.TouristHorizonMaxRange)
+                        mem.VisibleToPlayer = true;
+                        mem.FaintHorizonPing = false;
+                        mem.LastSeenAge = 0f;
+                        mem.LastSeenX = s.X;
+                        mem.LastSeenZ = s.Z;
+                        mem.HasEverBeenSeen = true;
+                    }
+                    else
+                    {
+                        mem.VisibleToPlayer = false;
+                        if (mem.HasEverBeenSeen)
+                        {
+                            mem.LastSeenAge += FixedDt;
+                        }
+
+                        // Spectator wall horizon rule: gaudy Tourists (RadarSignature >= 0.9) ping faintly over moderate crests at medium range;
+                        // low-signature Exemplars vanish completely when terrain-occluded.
+                        bool horizonPing = false;
+                        if (s.RadarSignature >= 0.9f && sDistSq <= MatchState.TouristHorizonMaxRange * MatchState.TouristHorizonMaxRange)
                         {
                             horizonPing = HasLineOfSight(
                                 p.X, pEyeY + 14f, p.Z,
                                 s.X, MatchRules.GetTargetAimY(s.Y, s.Grid.Spec.HalfHeight) + 14f, s.Z);
                         }
+                        mem.FaintHorizonPing = horizonPing;
                     }
-                    mem.FaintHorizonPing = horizonPing;
+                }
+                else if (!mem.VisibleToPlayer && mem.HasEverBeenSeen)
+                {
+                    mem.LastSeenAge += FixedDt;
                 }
 
                 if (s.Stance != SpectatorStance.Neutral &&

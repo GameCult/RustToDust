@@ -92,7 +92,7 @@ public partial class PomDecalPool : Node3D
             Multimesh = _multiMesh,
             MaterialOverride = _material,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            CustomAabb = new Aabb(new Vector3(-900f, -60f, -900f), new Vector3(1800f, 180f, 1800f)),
+            CustomAabb = new Aabb(new Vector3(-1600f, -60f, -1600f), new Vector3(3200f, 450f, 3200f)),
             PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
             Visible = false
         };

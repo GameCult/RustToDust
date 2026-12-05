@@ -97,13 +97,24 @@ namespace RustToDust.Core
         private readonly Dictionary<int, bool> _aliveById = new();
         private readonly Dictionary<int, ContenderAwareness> _awarenessByContender = new();
 
-        public SpectatorRing(int seed = 1337, int count = DefaultSpectatorCount)
+        public SpectatorRing(
+            int seed = 1337,
+            int count = DefaultSpectatorCount,
+            float initialRadius = InitialRadius,
+            float minRadius = MinRadius,
+            float arenaHalfExtent = TerrainField.HalfExtent)
         {
             var rng = new Random(seed);
-            SafeRadius = InitialRadius;
+            StartRadius = initialRadius;
+            EndRadius = minRadius;
+            ArenaHalfExtent = arenaHalfExtent;
+            SafeRadius = StartRadius;
             SpawnRing(rng, count);
         }
 
+        public float StartRadius { get; }
+        public float EndRadius { get; }
+        public float ArenaHalfExtent { get; }
         public float SafeRadius { get; private set; }
         public IReadOnlyList<SpectatorState> Spectators => _spectators;
 
@@ -111,12 +122,12 @@ namespace RustToDust.Core
         {
             if (matchTime <= GraceDuration)
             {
-                SafeRadius = InitialRadius;
+                SafeRadius = StartRadius;
                 return;
             }
 
             float t = Math.Clamp((matchTime - GraceDuration) / ShrinkDuration, 0f, 1f);
-            SafeRadius = InitialRadius + (MinRadius - InitialRadius) * t;
+            SafeRadius = StartRadius + (EndRadius - StartRadius) * t;
         }
 
         public void UpdateClearance(ReadOnlySpan<RingContact> contenders) =>
@@ -559,11 +570,44 @@ namespace RustToDust.Core
         public (float X, float Z) GetNeutralGoal(
             SpectatorState spec,
             TerrainField? terrain,
-            IReadOnlyList<ArenaBoxSpec>? coverBoxes)
+            IReadOnlyList<ArenaBoxSpec>? coverBoxes,
+            SionMapData? sionMap = null)
         {
-            if (spec.Tier == SpectatorTier.Tourist || terrain is null)
+            if (spec.Tier == SpectatorTier.Tourist && sionMap is null)
             {
                 return GetPerimeterSlot(spec);
+            }
+            if (terrain is null)
+            {
+                return GetPerimeterSlot(spec);
+            }
+
+            if (spec.Tier == SpectatorTier.Tourist)
+            {
+                // On Sion, keep Tourist perimeter slots clear of buildings as the ring moves
+                var (px, pz) = GetPerimeterSlot(spec);
+                float maxB = ArenaHalfExtent - 18f;
+                px = Math.Clamp(px, -maxB, maxB);
+                pz = Math.Clamp(pz, -maxB, maxB);
+                if (!sionMap!.IsInsideAnyBuildingXz(px, pz, 4.0f))
+                {
+                    return (px, pz);
+                }
+                for (int rStep = 0; rStep <= 4; rStep++)
+                {
+                    float rr = SafeRadius + spec.RingOffset + rStep * 12f;
+                    for (int aSign = -1; aSign <= 1; aSign += 2)
+                    {
+                        float ang = spec.RingAngle + aSign * (rStep + 1) * 0.03f;
+                        float cx = Math.Clamp(MathF.Cos(ang) * rr, -maxB, maxB);
+                        float cz = Math.Clamp(MathF.Sin(ang) * rr, -maxB, maxB);
+                        if (!sionMap.IsInsideAnyBuildingXz(cx, cz, 4.0f))
+                        {
+                            return (cx, cz);
+                        }
+                    }
+                }
+                return (px, pz);
             }
 
             if (spec.HasNeutralAnchor && MathF.Abs(SafeRadius - spec.NeutralAnchorSafeRadius) < 8f)
@@ -574,7 +618,7 @@ namespace RustToDust.Core
             float bestX = MathF.Cos(spec.RingAngle) * (SafeRadius + spec.RingOffset);
             float bestZ = MathF.Sin(spec.RingAngle) * (SafeRadius + spec.RingOffset);
             float bestScore = float.NegativeInfinity;
-            float maxBound = TerrainField.HalfExtent - 18f;
+            float maxBound = ArenaHalfExtent - 18f;
 
             for (int ai = -3; ai <= 3; ai++)
             {
@@ -587,6 +631,18 @@ namespace RustToDust.Core
                     float r = SafeRadius + 18f + ri * 26f;
                     float cx = Math.Clamp(cosA * r, -maxBound, maxBound);
                     float cz = Math.Clamp(sinA * r, -maxBound, maxBound);
+
+                    if (sionMap is not null)
+                    {
+                        if (sionMap.IsInsideAnyBuildingXz(cx, cz, 3.8f))
+                        {
+                            continue;
+                        }
+                        if (terrain.SampleNormal(cx, cz).Ny < 0.78f)
+                        {
+                            continue;
+                        }
+                    }
 
                     float distLen = MathF.Sqrt(cx * cx + cz * cz);
                     float inX = distLen > 1f ? -cx / distLen : 0f;

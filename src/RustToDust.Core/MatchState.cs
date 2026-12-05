@@ -164,27 +164,62 @@ namespace RustToDust.Core
         public const float ContactGhostDuration = 5.0f;
         public const float TouristHorizonMaxRange = 420f;
 
+        public const float SionInitialSafeRadius = 1150f;
+        public const float SionMinSafeRadius = 120f;
+
         private int _nextDropId = 1;
         private long _nextHitEventId = 1;
         private int _nextTracerId = 1;
 
-        public MatchState(int seed = 42)
+        public MatchState(int seed = 42, ArenaMapKind mapKind = ArenaMapKind.Desert)
         {
             Seed = seed;
+            MapKind = mapKind;
             Rng = new Random(seed);
-            Spectators = new SpectatorRing(seed + 101);
             Broadcast = new BroadcastFeed();
-            var rawCover = BuildCoverBoxes();
-            Terrain = TerrainField.Generate((ulong)seed, rawCover);
-            ArenaCoverBoxes = SeatBoxesOnTerrain(rawCover, Terrain);
-            ArenaBoundaryBoxes = BuildBoundaryBoxes();
 
-            SpawnContenders();
-            ScatterInitialLoot();
+            if (mapKind == ArenaMapKind.Sion)
+            {
+                SionMap = SionMapLoader.Load();
+                Terrain = TerrainField.LoadHeightmap(
+                    SionMap.Metadata.SizeMeters,
+                    SionMap.Metadata.GridRes,
+                    SionMap.Heights,
+                    SionMap.Metadata.MinY,
+                    SionMap.Metadata.MaxY,
+                    (ulong)seed);
+                Spectators = new SpectatorRing(
+                    seed + 101,
+                    SpectatorRing.DefaultSpectatorCount,
+                    initialRadius: SionInitialSafeRadius,
+                    minRadius: SionMinSafeRadius,
+                    arenaHalfExtent: Terrain.MapHalfExtent);
+                ArenaCoverBoxes = Array.Empty<ArenaBoxSpec>();
+                ArenaBoundaryBoxes = BuildBoundaryBoxes(
+                    Terrain.MapHalfExtent + 4f,
+                    SionMap.Metadata.MinY - 12f,
+                    SionMap.Metadata.MaxY + 140f);
+                SeatSpectatorsOnSion();
+                SpawnContendersSion();
+                ScatterInitialLootSion();
+            }
+            else
+            {
+                Spectators = new SpectatorRing(seed + 101);
+                var rawCover = BuildCoverBoxes();
+                Terrain = TerrainField.Generate((ulong)seed, rawCover);
+                ArenaCoverBoxes = SeatBoxesOnTerrain(rawCover, Terrain);
+                ArenaBoundaryBoxes = BuildBoundaryBoxes(ArenaHalfExtent, -48f, 72f);
+                SpawnContenders();
+                ScatterInitialLoot();
+            }
+
             Broadcast.EmitMatchStart(0f);
         }
 
         public int Seed { get; }
+        public ArenaMapKind MapKind { get; }
+        public SionMapData? SionMap { get; }
         public Random Rng { get; }
         public float Time { get; set; }
         public MatchPhase Phase { get; set; } = MatchPhase.Active;
@@ -636,18 +671,240 @@ namespace RustToDust.Core
             return seated;
         }
 
-        private static IReadOnlyList<ArenaBoxSpec> BuildBoundaryBoxes()
+        private void SeatSpectatorsOnSion()
         {
-            const float wallY = 12f;
-            const float wallHalfH = 60f;
+            for (int i = 0; i < Spectators.Spectators.Count; i++)
+            {
+                var spec = Spectators.Spectators[i];
+                float pad = MathF.Max(spec.Grid.Spec.HalfWidth, spec.Grid.Spec.HalfLength) + 2.0f;
+                (float sx, float sz) = FindClearSionPoint(spec.X, spec.Z, pad, minNy: 0.76f, maxSearchRadius: 220f);
+                spec.X = sx;
+                spec.Z = sz;
+                spec.Y = Terrain.SampleHeight(sx, sz) + spec.Grid.Spec.HalfHeight + 0.15f;
+                spec.Yaw = MathF.Atan2(-sx, -sz);
+            }
+        }
+
+        private void SpawnContendersSion()
+        {
+            var aiRoster = new List<ChassisSpec>(Catalog.AllChassis);
+            for (int k = aiRoster.Count - 1; k > 0; k--)
+            {
+                int j = Rng.Next(k + 1);
+                (aiRoster[k], aiRoster[j]) = (aiRoster[j], aiRoster[k]);
+            }
+
+            // Player starts in the open Sion Old Town / Rhone plaza facing Basilique de Valere & Chateau de Tourbillon.
+            var playerGrid = Catalog.CreateStarterBuggy();
+            float playerPad = MathF.Max(playerGrid.Spec.HalfWidth, playerGrid.Spec.HalfLength) + 2.0f;
+            (float px, float pz) = FindClearSionPoint(-60f, 360f, playerPad, minNy: 0.84f, maxSearchRadius: 120f);
+            float pYaw = MathF.Atan2(150f - px, -260f - pz);
+            var player = new ContenderState(0, "Contender 01 (You)", true, playerGrid, px, pz, pYaw);
+            player.Y = Terrain.SampleHeight(px, pz) + playerGrid.Spec.HalfHeight + 0.15f;
+            player.AimY = player.Y;
+            Contenders.Add(player);
+
+            for (int i = 1; i < ContenderCount; i++)
+            {
+                var spec = aiRoster[(i - 1) % aiRoster.Count];
+                var grid = Catalog.CreateWithDefaultLoadout(spec);
+                float pad = MathF.Max(spec.HalfWidth, spec.HalfLength) + 2.0f;
+                float minNy = spec.IsVtol ? 0f : 0.84f;
+
+                float candX;
+                float candZ;
+                if (i <= 2)
+                {
+                    // Put two visible rivals along the Old Town avenue ahead of the player so action is immediate.
+                    float fwdX = MathF.Sin(pYaw);
+                    float fwdZ = MathF.Cos(pYaw);
+                    float rightX = -fwdZ;
+                    float rightZ = fwdX;
+                    float dist = i == 1 ? 105f : 175f;
+                    float lat = i == 1 ? -18f : 28f;
+                    candX = px + fwdX * dist + rightX * lat;
+                    candZ = pz + fwdZ * dist + rightZ * lat;
+                }
+                else
+                {
+                    float angle = ((i - 3) / (float)(ContenderCount - 3)) * MathF.Tau + (float)(Rng.NextDouble() - 0.5) * 0.25f;
+                    float r = 240f + (float)Rng.NextDouble() * 680f;
+                    candX = MathF.Cos(angle) * r;
+                    candZ = MathF.Sin(angle) * r;
+                }
+
+                (float x, float z) = FindClearSionPoint(candX, candZ, pad, minNy, maxSearchRadius: 280f, avoidContenders: true);
+                float yaw = MathF.Atan2(-x, -z);
+                var contender = new ContenderState(i, $"Contender {i + 1:00}", false, grid, x, z, yaw);
+                if (spec.IsVtol)
+                {
+                    contender.TargetHoverAltAgl = 10f;
+                }
+                contender.Y = Terrain.SampleHeight(x, z) + spec.HalfHeight +
+                              (spec.IsVtol ? contender.TargetHoverAltAgl : 0.15f);
+                contender.AimY = contender.Y;
+                Contenders.Add(contender);
+                ContenderContacts[i] = new PlayerContactMemory();
+            }
+
+            for (int i = 0; i < Spectators.Spectators.Count; i++)
+            {
+                SpectatorContacts[Spectators.Spectators[i].Id] = new PlayerContactMemory();
+            }
+        }
+
+        private void ScatterInitialLootSion()
+        {
+            var chassisPool = new List<ChassisSpec>(Catalog.AllChassis.Count);
+            for (int i = 0; i < Catalog.AllChassis.Count; i++)
+            {
+                var c = Catalog.AllChassis[i];
+                if (!string.Equals(c.Id, Catalog.Jackal.Id, StringComparison.OrdinalIgnoreCase))
+                {
+                    chassisPool.Add(c);
+                }
+            }
+
+            var p = Player;
+            float pYaw = p.Yaw;
+            for (int i = 0; i < chassisPool.Count; i++)
+            {
+                float pad = MathF.Max(chassisPool[i].HalfWidth, chassisPool[i].HalfLength) + 3.5f;
+                float candX;
+                float candZ;
+                if (i >= chassisPool.Count - 3)
+                {
+                    int localIdx = i - (chassisPool.Count - 3);
+                    float localAng = pYaw + (localIdx - 1) * 0.65f;
+                    float localR = 26f + localIdx * 10f;
+                    candX = p.X + MathF.Sin(localAng) * localR;
+                    candZ = p.Z + MathF.Cos(localAng) * localR;
+                }
+                else
+                {
+                    float angle = (i / (float)(chassisPool.Count - 3)) * MathF.Tau + 0.35f;
+                    float r = 180f + (i % 4) * 190f;
+                    candX = MathF.Cos(angle) * r;
+                    candZ = MathF.Sin(angle) * r;
+                }
+                (float dx, float dz) = FindClearSionPoint(candX, candZ, pad, minNy: 0.84f, maxSearchRadius: 240f);
+                SpawnChassisDrop(dx, dz, chassisPool[i]);
+            }
+
+            ModuleSpec[] salvagePool =
+            {
+                Catalog.Autocannon, Catalog.Flak, Catalog.PointDefenseFlak, Catalog.Recoilless,
+                Catalog.TurboCore, Catalog.CopperRad, Catalog.WeldedPlate, Catalog.Mg762,
+                Catalog.DieselCore, Catalog.PointDefenseFlak, Catalog.Autocannon, Catalog.Flak,
+                Catalog.Recoilless, Catalog.TurboCore, Catalog.CopperRad, Catalog.WeldedPlate,
+                Catalog.Autocannon, Catalog.PointDefenseFlak, Catalog.Recoilless, Catalog.Flak,
+                Catalog.TurboCore, Catalog.CopperRad, Catalog.WeldedPlate, Catalog.Mg762,
+                Catalog.Autocannon, Catalog.ImperialAegisPd
+            };
+
+            for (int i = 0; i < salvagePool.Length; i++)
+            {
+                float candX;
+                float candZ;
+                if (i < 2)
+                {
+                    float ang = pYaw + (i == 0 ? -0.4f : 0.4f);
+                    candX = p.X + MathF.Sin(ang) * 20f;
+                    candZ = p.Z + MathF.Cos(ang) * 20f;
+                }
+                else
+                {
+                    float angle = (i / (float)salvagePool.Length) * MathF.Tau + 0.19f;
+                    float r = 130f + (i % 5) * 180f;
+                    candX = MathF.Cos(angle) * r;
+                    candZ = MathF.Sin(angle) * r;
+                }
+                (float mx, float mz) = FindClearSionPoint(candX, candZ, pad: 2.5f, minNy: 0.84f, maxSearchRadius: 220f);
+                SpawnModuleDrop(mx, mz, salvagePool[i]);
+            }
+        }
+
+        private (float X, float Z) FindClearSionPoint(
+            float targetX,
+            float targetZ,
+            float pad,
+            float minNy,
+            float maxSearchRadius = 240f,
+            bool avoidContenders = false)
+        {
+            float maxB = Terrain.MapHalfExtent - 28f;
+            float baseX = Math.Clamp(targetX, -maxB, maxB);
+            float baseZ = Math.Clamp(targetZ, -maxB, maxB);
+
+            bool IsValid(float cx, float cz)
+            {
+                if (MathF.Abs(cx) > maxB || MathF.Abs(cz) > maxB)
+                {
+                    return false;
+                }
+                if (SionMap is not null && SionMap.IsInsideAnyBuildingXz(cx, cz, pad))
+                {
+                    return false;
+                }
+                if (minNy > 0f && Terrain.SampleNormal(cx, cz).Ny < minNy)
+                {
+                    return false;
+                }
+                if (avoidContenders)
+                {
+                    for (int k = 0; k < Contenders.Count; k++)
+                    {
+                        float dx = cx - Contenders[k].X;
+                        float dz = cz - Contenders[k].Z;
+                        if (dx * dx + dz * dz < 22f * 22f)
+                        {
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            }
+
+            if (IsValid(baseX, baseZ))
+            {
+                return (baseX, baseZ);
+            }
+
+            for (float r = 8f; r <= maxSearchRadius; r += 8f)
+            {
+                for (int a = 0; a < 16; a++)
+                {
+                    float ang = (a / 16f) * MathF.Tau;
+                    float cx = Math.Clamp(baseX + MathF.Cos(ang) * r, -maxB, maxB);
+                    float cz = Math.Clamp(baseZ + MathF.Sin(ang) * r, -maxB, maxB);
+                    if (IsValid(cx, cz))
+                    {
+                        return (cx, cz);
+                    }
+                }
+            }
+
+            // Fallback without minNy slope filter if tightly boxed in
+            if (minNy > 0f)
+            {
+                return FindClearSionPoint(baseX, baseZ, pad, minNy: 0f, maxSearchRadius: maxSearchRadius + 160f, avoidContenders: false);
+            }
+
+            return (baseX, baseZ);
+        }
+
+        private static IReadOnlyList<ArenaBoxSpec> BuildBoundaryBoxes(float halfExtent, float minY, float maxY)
+        {
+            float wallY = 0.5f * (minY + maxY);
+            float wallHalfH = MathF.Max(60f, 0.5f * (maxY - minY));
             const float wallHalfThick = 4f;
-            const float span = ArenaHalfExtent + wallHalfThick;
+            float span = halfExtent + wallHalfThick;
             return new ArenaBoxSpec[]
             {
-                new(0f, wallY, ArenaHalfExtent, span, wallHalfH, wallHalfThick, true),
-                new(0f, wallY, -ArenaHalfExtent, span, wallHalfH, wallHalfThick, true),
-                new(ArenaHalfExtent, wallY, 0f, wallHalfThick, wallHalfH, span, true),
-                new(-ArenaHalfExtent, wallY, 0f, wallHalfThick, wallHalfH, span, true)
+                new(0f, wallY, halfExtent, span, wallHalfH, wallHalfThick, true),
+                new(0f, wallY, -halfExtent, span, wallHalfH, wallHalfThick, true),
+                new(halfExtent, wallY, 0f, wallHalfThick, wallHalfH, span, true),
+                new(-halfExtent, wallY, 0f, wallHalfThick, wallHalfH, span, true)
             };
         }
     }

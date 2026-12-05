@@ -37,7 +37,6 @@ namespace RustToDust.Core
         public const int TileGridCount = 8;
         public const float TileSize = ArenaSize / TileGridCount; // 192m
         private const int AccelGridCount = 64;
-        private const float AccelCellSize = ArenaSize / AccelGridCount; // 24m
         private const int AccelCellCount = AccelGridCount * AccelGridCount;
         public const float MinWorldHeight = -18f;
         public const float MaxWorldHeight = 52f;
@@ -68,7 +67,9 @@ namespace RustToDust.Core
         private readonly List<int>[,] _tileBrushIndices = new List<int>[TileGridCount, TileGridCount];
         private readonly List<int>[] _cellBrushIndices = new List<int>[AccelCellCount];
         private readonly float[] _cellMaxHeight = new float[AccelCellCount];
+        private readonly float[] _cellBaseMaxHeight = new float[AccelCellCount];
         private readonly Queue<int> _dynamicDecalSlots = new();
+        private float[]? _heightmap;
         private int _nextBrushId = 1;
 
         public TerrainField(ulong seed)
@@ -89,10 +90,104 @@ namespace RustToDust.Core
         }
 
         public ulong Seed { get; }
+        public bool IsHeightmapMode { get; private set; }
+        public float MapSize { get; private set; } = ArenaSize;
+        public float MapHalfExtent { get; private set; } = HalfExtent;
+        public float MapTileSize { get; private set; } = TileSize;
+        public float MapMinHeight { get; private set; } = MinWorldHeight;
+        public float MapMaxHeight { get; private set; } = MaxWorldHeight;
+        public int HeightmapRes { get; private set; }
+        public float HeightmapCellSize { get; private set; }
+        private float AccelCellSize => MapSize / AccelGridCount;
         public IReadOnlyList<TerrainBrush> Brushes => _brushes;
         public int[,] TileVersions { get; }
         public ulong DirtyTileMask { get; private set; }
         public ulong StructuralDirtyTileMask { get; private set; }
+
+        public static TerrainField LoadHeightmap(
+            float sizeMeters,
+            int gridRes,
+            ReadOnlySpan<float> heights,
+            float minY,
+            float maxY,
+            ulong seed = 0UL)
+        {
+            if (sizeMeters <= 0f || !float.IsFinite(sizeMeters))
+            {
+                throw new ArgumentOutOfRangeException(nameof(sizeMeters));
+            }
+            if (gridRes < 2)
+            {
+                throw new ArgumentOutOfRangeException(nameof(gridRes));
+            }
+            if (heights.Length != gridRes * gridRes)
+            {
+                throw new ArgumentException($"Expected {gridRes * gridRes} height samples, got {heights.Length}.", nameof(heights));
+            }
+
+            var field = new TerrainField(seed)
+            {
+                IsHeightmapMode = true,
+                MapSize = sizeMeters,
+                MapHalfExtent = sizeMeters * 0.5f,
+                MapTileSize = sizeMeters / TileGridCount,
+                MapMinHeight = minY - 8f,
+                MapMaxHeight = maxY + 4f,
+                HeightmapRes = gridRes,
+                HeightmapCellSize = sizeMeters / (gridRes - 1),
+                _heightmap = heights.ToArray()
+            };
+
+            float half = field.MapHalfExtent;
+            float cellSize = field.AccelCellSize;
+            float invDemStep = 1f / field.HeightmapCellSize;
+
+            for (int cz = 0; cz < AccelGridCount; cz++)
+            {
+                float minZ = -half + cz * cellSize;
+                float maxZ = minZ + cellSize;
+                int iz0 = Math.Clamp((int)MathF.Floor((minZ + half) * invDemStep) - 1, 0, gridRes - 1);
+                int iz1 = Math.Clamp((int)MathF.Ceiling((maxZ + half) * invDemStep) + 1, 0, gridRes - 1);
+
+                for (int cx = 0; cx < AccelGridCount; cx++)
+                {
+                    float minX = -half + cx * cellSize;
+                    float maxX = minX + cellSize;
+                    int ix0 = Math.Clamp((int)MathF.Floor((minX + half) * invDemStep) - 1, 0, gridRes - 1);
+                    int ix1 = Math.Clamp((int)MathF.Ceiling((maxX + half) * invDemStep) + 1, 0, gridRes - 1);
+
+                    float cellMax = float.NegativeInfinity;
+                    for (int iz = iz0; iz <= iz1; iz++)
+                    {
+                        int row = iz * gridRes;
+                        for (int ix = ix0; ix <= ix1; ix++)
+                        {
+                            float h = field._heightmap[row + ix];
+                            if (h > cellMax)
+                            {
+                                cellMax = h;
+                            }
+                        }
+                    }
+
+                    int cellIdx = cz * AccelGridCount + cx;
+                    float boundedMax = float.IsNegativeInfinity(cellMax) ? 0f : cellMax + 0.05f;
+                    field._cellBaseMaxHeight[cellIdx] = boundedMax;
+                    field._cellMaxHeight[cellIdx] = boundedMax;
+                }
+            }
+
+            for (int tz = 0; tz < TileGridCount; tz++)
+            {
+                for (int tx = 0; tx < TileGridCount; tx++)
+                {
+                    field.TileVersions[tx, tz] = 1;
+                    field.DirtyTileMask |= 1UL << (tz * TileGridCount + tx);
+                }
+            }
+
+            return field;
+        }
 
         public void ClearDirtyMask()
         {
@@ -379,17 +474,31 @@ namespace RustToDust.Core
 
         public float SampleHeight(float x, float z)
         {
-            float cx = Math.Clamp(x, -HalfExtent, HalfExtent);
-            float cz = Math.Clamp(z, -HalfExtent, HalfExtent);
-            WorldToAccelCell(cx, cz, out int acx, out int acz);
-
-            var indices = _cellBrushIndices[acz * AccelGridCount + acx];
-            if (indices.Count == 0)
-            {
-                return 0f;
-            }
+            float half = MapHalfExtent;
+            float cx = Math.Clamp(x, -half, half);
+            float cz = Math.Clamp(z, -half, half);
 
             float h = 0f;
+            if (_heightmap is not null)
+            {
+                int res = HeightmapRes;
+                float fx = Math.Clamp((cx + half) / HeightmapCellSize, 0f, res - 1f);
+                float fz = Math.Clamp((cz + half) / HeightmapCellSize, 0f, res - 1f);
+                int ix = Math.Clamp((int)fx, 0, res - 2);
+                int iz = Math.Clamp((int)fz, 0, res - 2);
+                float tx = Math.Clamp(fx - ix, 0f, 1f);
+                float tz = Math.Clamp(fz - iz, 0f, 1f);
+                int row0 = iz * res;
+                int row1 = row0 + res;
+                float h00 = _heightmap[row0 + ix];
+                float h10 = _heightmap[row0 + ix + 1];
+                float h01 = _heightmap[row1 + ix];
+                float h11 = _heightmap[row1 + ix + 1];
+                h = (h00 * (1f - tx) + h10 * tx) * (1f - tz) + (h01 * (1f - tx) + h11 * tx) * tz;
+            }
+
+            WorldToAccelCell(cx, cz, out int acx, out int acz);
+            var indices = _cellBrushIndices[acz * AccelGridCount + acx];
             for (int i = 0; i < indices.Count; i++)
             {
                 int idx = indices[i];
@@ -397,7 +506,7 @@ namespace RustToDust.Core
                 h += EvaluateBrushHeightFast(in b, _brushPrecomps[idx], cx, cz);
             }
 
-            return Math.Clamp(h, MinWorldHeight, MaxWorldHeight);
+            return Math.Clamp(h, MapMinHeight, MapMaxHeight);
         }
 
         public (float Nx, float Ny, float Nz) SampleNormal(float x, float z)
@@ -425,6 +534,9 @@ namespace RustToDust.Core
             float maxDistance,
             out float hitX, out float hitY, out float hitZ, out float hitDist)
         {
+            float half = MapHalfExtent;
+            float accelSize = AccelCellSize;
+
             float prevT = 0f;
             float prevDiff = oy - SampleHeight(ox, oz);
             if (prevDiff <= 0f)
@@ -444,21 +556,21 @@ namespace RustToDust.Core
                 float py = oy + dy * ct;
                 float pz = oz + dz * ct;
 
-                float cx = Math.Clamp(px, -HalfExtent, HalfExtent);
-                float cz = Math.Clamp(pz, -HalfExtent, HalfExtent);
+                float cx = Math.Clamp(px, -half, half);
+                float cz = Math.Clamp(pz, -half, half);
                 WorldToAccelCell(cx, cz, out int acx, out int acz);
                 float cellMax = _cellMaxHeight[acz * AccelGridCount + acx] + 0.02f;
 
                 // Fast-skip consecutive cells strictly below the ray without sampling brushes
                 while (py > cellMax + 0.02f &&
                        ct < maxDistance &&
-                       px >= -HalfExtent && px <= HalfExtent &&
-                       pz >= -HalfExtent && pz <= HalfExtent)
+                       px >= -half && px <= half &&
+                       pz >= -half && pz <= half)
                 {
-                    float cellMinX = -HalfExtent + acx * AccelCellSize;
-                    float cellMaxX = cellMinX + AccelCellSize;
-                    float cellMinZ = -HalfExtent + acz * AccelCellSize;
-                    float cellMaxZ = cellMinZ + AccelCellSize;
+                    float cellMinX = -half + acx * accelSize;
+                    float cellMaxX = cellMinX + accelSize;
+                    float cellMinZ = -half + acz * accelSize;
+                    float cellMaxZ = cellMinZ + accelSize;
                     float txExit = dx > 1e-6f ? (cellMaxX - px) / dx : (dx < -1e-6f ? (cellMinX - px) / dx : float.PositiveInfinity);
                     float tzExit = dz > 1e-6f ? (cellMaxZ - pz) / dz : (dz < -1e-6f ? (cellMinZ - pz) / dz : float.PositiveInfinity);
                     float tExit = MathF.Min(txExit, tzExit);
@@ -477,8 +589,8 @@ namespace RustToDust.Core
                     px = ox + dx * ct;
                     py = oy + dy * ct;
                     pz = oz + dz * ct;
-                    cx = Math.Clamp(px, -HalfExtent, HalfExtent);
-                    cz = Math.Clamp(pz, -HalfExtent, HalfExtent);
+                    cx = Math.Clamp(px, -half, half);
+                    cz = Math.Clamp(pz, -half, half);
                     WorldToAccelCell(cx, cz, out acx, out acz);
                     cellMax = _cellMaxHeight[acz * AccelGridCount + acx] + 0.02f;
                 }
@@ -649,16 +761,18 @@ namespace RustToDust.Core
             return brush;
         }
 
-        private static bool TryGetBrushCellBounds(
+        private bool TryGetBrushCellBounds(
             in TerrainBrush b,
             in BrushPrecomp p,
             int cx, int cz,
             out float cellMaxPositiveHeight)
         {
-            float minX = -HalfExtent + cx * AccelCellSize;
-            float maxX = minX + AccelCellSize;
-            float minZ = -HalfExtent + cz * AccelCellSize;
-            float maxZ = minZ + AccelCellSize;
+            float half = MapHalfExtent;
+            float accelSize = AccelCellSize;
+            float minX = -half + cx * accelSize;
+            float maxX = minX + accelSize;
+            float minZ = -half + cz * accelSize;
+            float maxZ = minZ + accelSize;
 
             // Project all 4 cell corners into brush local (lx, lz)
             float dx0 = minX - b.X, dx1 = maxX - b.X;
@@ -750,8 +864,8 @@ namespace RustToDust.Core
 
         private void RecomputeCellMaxHeight(int cx, int cz)
         {
-            float sum = 0f;
             int cellIdx = cz * AccelGridCount + cx;
+            float sum = _cellBaseMaxHeight[cellIdx];
             var indices = _cellBrushIndices[cellIdx];
             for (int i = 0; i < indices.Count; i++)
             {
@@ -761,7 +875,7 @@ namespace RustToDust.Core
                     sum += h;
                 }
             }
-            _cellMaxHeight[cellIdx] = Math.Min(MaxWorldHeight, sum);
+            _cellMaxHeight[cellIdx] = Math.Min(MapMaxHeight, sum);
         }
 
         private void RegisterBrushInTiles(int index, in TerrainBrush brush, bool incrementTileVersion)
@@ -798,7 +912,7 @@ namespace RustToDust.Core
                         {
                             int cellIdx = cz * AccelGridCount + cx;
                             _cellBrushIndices[cellIdx].Add(index);
-                            _cellMaxHeight[cellIdx] = Math.Min(MaxWorldHeight, _cellMaxHeight[cellIdx] + cellMaxPos);
+                            _cellMaxHeight[cellIdx] = Math.Min(MapMaxHeight, _cellMaxHeight[cellIdx] + cellMaxPos);
                         }
                     }
                 }
@@ -839,32 +953,44 @@ namespace RustToDust.Core
             }
         }
 
-        private static void GetBrushAccelBounds(in TerrainBrush brush, out int minCx, out int maxCx, out int minCz, out int maxCz)
+        private void GetBrushAccelBounds(in TerrainBrush brush, out int minCx, out int maxCx, out int minCz, out int maxCz)
         {
+            float half = MapHalfExtent;
             float extent = MathF.Max(0.1f, MathF.Max(brush.RadiusX, brush.RadiusZ)) + 0.1f;
-            WorldToAccelCell(Math.Clamp(brush.X - extent, -HalfExtent, HalfExtent), Math.Clamp(brush.Z - extent, -HalfExtent, HalfExtent), out minCx, out minCz);
-            WorldToAccelCell(Math.Clamp(brush.X + extent, -HalfExtent, HalfExtent), Math.Clamp(brush.Z + extent, -HalfExtent, HalfExtent), out maxCx, out maxCz);
+            WorldToAccelCell(Math.Clamp(brush.X - extent, -half, half), Math.Clamp(brush.Z - extent, -half, half), out minCx, out minCz);
+            WorldToAccelCell(Math.Clamp(brush.X + extent, -half, half), Math.Clamp(brush.Z + extent, -half, half), out maxCx, out maxCz);
         }
 
-        private static void WorldToAccelCell(float x, float z, out int cx, out int cz)
+        private void WorldToAccelCell(float x, float z, out int cx, out int cz)
         {
-            float nx = (x + HalfExtent) / AccelCellSize;
-            float nz = (z + HalfExtent) / AccelCellSize;
+            float half = MapHalfExtent;
+            float accelSize = AccelCellSize;
+            float nx = (x + half) / accelSize;
+            float nz = (z + half) / accelSize;
             cx = Math.Clamp((int)MathF.Floor(nx), 0, AccelGridCount - 1);
             cz = Math.Clamp((int)MathF.Floor(nz), 0, AccelGridCount - 1);
         }
 
-        private static void GetBrushTileBounds(in TerrainBrush brush, out int minTx, out int maxTx, out int minTz, out int maxTz)
+        private void GetBrushTileBounds(in TerrainBrush brush, out int minTx, out int maxTx, out int minTz, out int maxTz)
         {
             const float gutterPaddingMeters = 3.5f;
+            float half = MapHalfExtent;
             float extent = MathF.Sqrt(brush.RadiusX * brush.RadiusX + brush.RadiusZ * brush.RadiusZ) + gutterPaddingMeters;
             float minX = brush.X - extent;
             float maxX = brush.X + extent;
             float minZ = brush.Z - extent;
             float maxZ = brush.Z + extent;
 
-            WorldToTile(Math.Clamp(minX, -HalfExtent, HalfExtent), Math.Clamp(minZ, -HalfExtent, HalfExtent), out minTx, out minTz);
-            WorldToTile(Math.Clamp(maxX, -HalfExtent, HalfExtent), Math.Clamp(maxZ, -HalfExtent, HalfExtent), out maxTx, out maxTz);
+            MapWorldToTile(Math.Clamp(minX, -half, half), Math.Clamp(minZ, -half, half), out minTx, out minTz);
+            MapWorldToTile(Math.Clamp(maxX, -half, half), Math.Clamp(maxZ, -half, half), out maxTx, out maxTz);
+        }
+
+        public void MapWorldToTile(float x, float z, out int tx, out int tz)
+        {
+            float nx = (x + MapHalfExtent) / MapTileSize;
+            float nz = (z + MapHalfExtent) / MapTileSize;
+            tx = Math.Clamp((int)MathF.Floor(nx), 0, TileGridCount - 1);
+            tz = Math.Clamp((int)MathF.Floor(nz), 0, TileGridCount - 1);
         }
 
         public static void WorldToTile(float x, float z, out int tx, out int tz)
