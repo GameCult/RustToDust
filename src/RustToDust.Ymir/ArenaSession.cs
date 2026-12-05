@@ -73,6 +73,7 @@ namespace RustToDust.Ymir
 
         public MatchState State { get; }
         public Box3DSoaWorld World => _world;
+        public bool EnableNetworkPvs { get; set; } = true;
 
         public void SetHumanSlot(int contenderId, bool isHuman, string? callsign = null)
         {
@@ -1744,7 +1745,7 @@ namespace RustToDust.Ymir
                         }
                     }
 
-                    _contenderPvs[obs.Id, i] = obsSees || ComputeConservativePvs(obs, pEyeY, c.X, c.Y, c.Z, c.Grid.Spec);
+                    _contenderPvs[obs.Id, i] = !EnableNetworkPvs || obsSees || ComputeConservativePvs(obs, pEyeY, c.X, c.Y, c.Z, c.Grid.Spec);
 
                     if (distSqC <= 240f * 240f &&
                         HasLineOfSight(c.X, MatchRules.GetObserverEyeY(c.Y, c.Grid.Spec.HalfHeight), c.Z, obs.X, pTargetY, obs.Z))
@@ -1801,7 +1802,10 @@ namespace RustToDust.Ymir
                         mem.FaintHorizonPing = horizonPing;
                     }
 
-                    _spectatorPvs[obs.Id, i] = obsSees || ComputeConservativePvs(obs, pEyeY, s.X, s.Y, s.Z, s.Grid.Spec);
+                    _spectatorPvs[obs.Id, i] = !EnableNetworkPvs ||
+                        obsSees ||
+                        ((s.Stance != SpectatorStance.Neutral || sDistSq <= 260f * 260f) &&
+                         ComputeConservativePvs(obs, pEyeY, s.X, s.Y, s.Z, s.Grid.Spec));
 
                     if (s.Stance != SpectatorStance.Neutral &&
                         s.TargetContenderId == obs.Id &&

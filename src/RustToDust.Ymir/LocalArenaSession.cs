@@ -11,7 +11,10 @@ namespace RustToDust.Ymir
 
         public LocalArenaSession(int seed = 42, ArenaMapKind mapKind = ArenaMapKind.Desert, string? callsign = null)
         {
-            Inner = new ArenaSession(seed, mapKind, slot0Human: true);
+            Inner = new ArenaSession(seed, mapKind, slot0Human: true)
+            {
+                EnableNetworkPvs = false
+            };
             if (!string.IsNullOrWhiteSpace(callsign))
             {
                 Inner.SetHumanSlot(0, true, callsign);
@@ -87,7 +90,10 @@ namespace RustToDust.Ymir
             string? name = LocalContender.Name;
             _pendingEvents.Clear();
             Inner.Dispose();
-            Inner = new ArenaSession(seed, mapKind, slot0Human: true);
+            Inner = new ArenaSession(seed, mapKind, slot0Human: true)
+            {
+                EnableNetworkPvs = false
+            };
             if (!string.IsNullOrWhiteSpace(name))
             {
                 Inner.SetHumanSlot(0, true, name);
