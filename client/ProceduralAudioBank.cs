@@ -56,9 +56,7 @@ public sealed class ProceduralAudioBank
 
     public static string LocateHavenAudioDirectory()
     {
-        string vehiclesDir = VehicleCatalogLoader.LocateVehiclesDirectory();
-        string assetsDir = Directory.GetParent(vehiclesDir)?.FullName
-            ?? throw new DirectoryNotFoundException("Could not locate assets directory.");
+        string assetsDir = ClientAssets.LocateAssetsDirectory();
         string havenDir = Path.Combine(assetsDir, "audio", "haven");
         if (!Directory.Exists(havenDir))
         {
