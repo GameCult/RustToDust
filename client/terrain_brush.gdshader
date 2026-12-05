@@ -3,7 +3,7 @@ render_mode blend_add;
 
 // Encodes positive height deltas into R ([-18m, +52m] => span 70m),
 // roughness delta into G, scorch/track wear into B, and ALWAYS A = 1.0
-// (required for gl_compatibility TransparentBg=false blend equations).
+// (required for TransparentBg=false UseHdr2D=true blend equations in forward_plus).
 uniform int brush_kind = 0;
 uniform float height_delta = 0.0;
 uniform float height_span = 70.0;

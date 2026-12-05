@@ -1,7 +1,7 @@
 shader_type spatial;
 render_mode blend_mix, depth_draw_never, cull_back;
 
-// OpenGL 3.3 (gl_compatibility) Parallax Occlusion Mapping (POM) decal shader for MultiMeshInstance3D.
+// Forward+ Vulkan Parallax Occlusion Mapping (POM) decal shader for MultiMeshInstance3D.
 // Renders hundreds of hard-surface vents, hatches, stencils, and live combat hits in 1 draw call.
 //
 // INSTANCE_CUSTOM layout:

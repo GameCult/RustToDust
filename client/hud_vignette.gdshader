@@ -1,7 +1,7 @@
 shader_type canvas_item;
 render_mode blend_mix;
 
-// OpenGL 3.3 (gl_compatibility) fullscreen combat vignette for damage impact, low core HP, and thermal overheat.
+// Forward+ Vulkan fullscreen combat vignette for damage impact, low core HP, and thermal overheat.
 uniform float damage_pulse : hint_range(0.0, 1.0) = 0.0;
 uniform float low_core_ratio : hint_range(0.0, 1.0) = 0.0;
 uniform float overheat_pulse : hint_range(0.0, 1.0) = 0.0;
