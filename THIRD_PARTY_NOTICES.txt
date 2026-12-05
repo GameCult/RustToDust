@@ -1,0 +1,15 @@
+THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
+
+This product incorporates or bundles the following third-party software and
+font assets under their respective licenses:
+
+1. Monaspace Krypton (Krypton.ttf — Monaspace Krypton Var.ttf v1.400)
+   Copyright (c) 2023, GitHub (https://github.com/githubnext/monaspace)
+   Reserved Font Names: 'Monaspace', 'Argon', 'Neon', 'Xenon', 'Radon', 'Krypton'
+   License: SIL Open Font License, Version 1.1
+   Full license text: assets/fonts/OFL-1.1.txt
+
+2. HarfBuzz (15.2.0) — shaping and hb-gpu shader/curve encoder (rtd_hbgpu)
+   Copyright (C) HarfBuzz Authors (Behdad Esfahbod, Google Inc., Red Hat Inc., et al.)
+   License: HarfBuzz "Old MIT" License
+   Full license text: assets/fonts/HARFBUZZ-COPYING.txt
