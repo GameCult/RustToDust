@@ -71,9 +71,11 @@ public partial class AtmosphereSystem : Node
             // Option 1 (Low-Gamma): SDFGI multi-bounce + occlusion with zero flat ambient
             SdfgiEnabled = true,
             SdfgiUseOcclusion = true,
+            SdfgiReadSkyLight = true,
             SdfgiBounceFeedback = 0.60f,
-            SdfgiCascades = 4,
-            SdfgiMinCellSize = 0.4f,
+            SdfgiCascades = 3,
+            SdfgiMinCellSize = 0.8f,
+            SdfgiYScale = Godot.Environment.SdfgiyScale.Scale75Percent,
             SdfgiEnergy = 0.85f,
 
             // AgX tonemapping preserves orange/amber combat hues while rolling off HDR emitters smoothly
@@ -147,6 +149,10 @@ public partial class AtmosphereSystem : Node
 
         if (RenderingServer.GetRenderingDevice() is not null)
         {
+            RenderingServer.GISetUseHalfResolution(true);
+            RenderingServer.EnvironmentSetSdfgiRayCount(RenderingServer.EnvironmentSdfgiRayCount.Count4);
+            RenderingServer.EnvironmentSetSdfgiFramesToConverge(RenderingServer.EnvironmentSdfgiFramesToConverge.In10Frames);
+            RenderingServer.EnvironmentSetSdfgiFramesToUpdateLight(RenderingServer.EnvironmentSdfgiFramesToUpdateLight.In8Frames);
             _flowTexRd = new Texture3Drd();
             RegisterGlobalParamIfMissing("rtd_flow_field", RenderingServer.GlobalShaderParameterType.Sampler3D, _flowTexRd);
             _volumetricEffect = new VolumetricCompositorEffect(_flowTexRd, _emitterPool);
