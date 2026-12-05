@@ -352,7 +352,8 @@ namespace RustToDust.Core
             ArenaMapKind mapKind = ArenaMapKind.Desert,
             bool skipInitialDrop = false,
             bool startInLobby = false,
-            byte squadSize = 1)
+            byte squadSize = 1,
+            ArenaScarLedgerSnapshot? initialScars = null)
         {
             Seed = seed;
             MapKind = mapKind;
@@ -367,13 +368,21 @@ namespace RustToDust.Core
             if (mapKind == ArenaMapKind.Sion)
             {
                 SionMap = SionMapLoader.Load();
-                Terrain = TerrainField.LoadHeightmap(
+                Terrain = TerrainField.LoadSharedHeightmap(
                     SionMap.Metadata.SizeMeters,
                     SionMap.Metadata.GridRes,
-                    SionMap.Heights,
+                    SionMap.Metadata.TileGrid,
+                    SionMap.BaseDem,
+                    SionMap.BaseDemMinY,
+                    SionMap.BaseDemScale,
                     SionMap.Metadata.MinY,
                     SionMap.Metadata.MaxY,
                     (ulong)seed);
+                ScarLedger = new ArenaScarLedger(SionMap.AssetFingerprint);
+                if (initialScars is not null)
+                {
+                    ApplyPersistentScars(initialScars);
+                }
                 Spectators = new SpectatorRing(
                     seed + 101,
                     SpectatorRing.DefaultSpectatorCount,
@@ -396,6 +405,11 @@ namespace RustToDust.Core
                 Spectators = new SpectatorRing(seed + 101);
                 var rawCover = BuildCoverBoxes();
                 Terrain = TerrainField.Generate((ulong)seed, rawCover);
+                ScarLedger = new ArenaScarLedger($"desert:{seed}");
+                if (initialScars is not null)
+                {
+                    ApplyPersistentScars(initialScars);
+                }
                 ArenaCoverBoxes = SeatBoxesOnTerrain(rawCover, Terrain);
                 ArenaBoundaryBoxes = BuildBoundaryBoxes(ArenaHalfExtent, -48f, 72f);
                 SpawnContenders();
@@ -531,7 +545,46 @@ namespace RustToDust.Core
         public int? WinnerContenderId { get; set; }
 
         public TerrainField Terrain { get; }
+        public ArenaScarLedger ScarLedger { get; }
         public List<ContenderState> Contenders { get; } = new();
+
+        public void ApplyPersistentScars(ArenaScarLedgerSnapshot snapshot)
+        {
+            ScarLedger.LoadFromSnapshot(snapshot);
+            ScarLedger.ApplyToTerrain(Terrain);
+        }
+
+        public void ApplyTerrainStamp(TerrainStampEvent stamp, bool recordInLedger = true)
+        {
+            switch ((TerrainStampKind)stamp.Kind)
+            {
+                case TerrainStampKind.Crater:
+                    Terrain.StampCrater(stamp.X, stamp.Z, stamp.Radius, stamp.Depth);
+                    break;
+                case TerrainStampKind.Scorch:
+                    Terrain.StampScorch(stamp.X, stamp.Z, stamp.Radius);
+                    break;
+                case TerrainStampKind.Track:
+                    Terrain.StampTrack(stamp.X, stamp.Z, stamp.Yaw, stamp.Radius, stamp.Length);
+                    return;
+                case TerrainStampKind.Rubble:
+                    Terrain.StampRubble(stamp.X, stamp.Z, stamp.Radius, stamp.Depth, stamp.Yaw);
+                    break;
+            }
+            if (recordInLedger)
+            {
+                ScarLedger.RecordTerrainStamp(stamp);
+            }
+        }
+
+        public void RepairArenaScars()
+        {
+            Terrain.ClearDynamicScars();
+            ScarLedger.Clear();
+        }
+
+        public bool IsSolidBuildingAtXz(float x, float z, float padding = 0f) =>
+            SionMap is not null && SionMap.IsInsideAnyBuildingXz(x, z, padding);
         public SpectatorRing Spectators { get; }
         public List<GroundDrop> GroundDrops { get; } = new();
         public List<TracerEvent> Tracers { get; } = new();

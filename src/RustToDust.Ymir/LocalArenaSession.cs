@@ -126,7 +126,7 @@ namespace RustToDust.Ymir
 
         public ClientRayHit CastWorldRayClosest(Vector3 origin, Vector3 translation)
         {
-            var hit = Inner.World.CastRayClosest((origin.X, origin.Y, origin.Z), (translation.X, translation.Y, translation.Z));
+            var hit = Inner.CastWorldRayClosest(origin, translation);
             return new ClientRayHit(
                 hit.Hit,
                 hit.StableId,

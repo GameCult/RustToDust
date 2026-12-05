@@ -114,7 +114,7 @@ namespace RustToDust.Net
 
         public ClientRayHit CastWorldRayClosest(Vector3 origin, Vector3 translation)
         {
-            var hit = _host.Session.World.CastRayClosest((origin.X, origin.Y, origin.Z), (translation.X, translation.Y, translation.Z));
+            var hit = _host.Session.CastWorldRayClosest(origin, translation);
             return new ClientRayHit(
                 hit.Hit,
                 hit.StableId,

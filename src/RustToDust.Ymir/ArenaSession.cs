@@ -11,7 +11,7 @@ namespace RustToDust.Ymir
     {
         public const float FixedDt = 1f / 60f;
         public const int SubStepCount = 4;
-        public const int WorldBodyCapacity = 384;
+        public const int WorldBodyCapacity = 1024;
 
         private const ulong GroundStableId = 1;
         private const ulong StaticBoxStableIdBase = 10;
@@ -20,6 +20,7 @@ namespace RustToDust.Ymir
         private const ulong SpectatorStableIdBase = 3000;
 
         private readonly Box3DSoaWorld _world;
+        private readonly Box3DPhysicsTileSync _tileSync = new();
         private readonly Dictionary<int, Box3DSoaBodyHandle> _contenderBodies = new();
         private readonly Dictionary<int, Box3DSoaBodyHandle> _spectatorBodies = new();
         private readonly Dictionary<int, WalkerState> _contenderWalkers = new();
@@ -35,9 +36,9 @@ namespace RustToDust.Ymir
         private long _forwardedPodEventId;
         private bool _disposed;
 
-        public ArenaSession(int seed = 42, ArenaMapKind mapKind = ArenaMapKind.Desert, bool slot0Human = false, bool skipInitialDrop = false, bool startInLobby = false, byte squadSize = 1)
+        public ArenaSession(int seed = 42, ArenaMapKind mapKind = ArenaMapKind.Desert, bool slot0Human = false, bool skipInitialDrop = false, bool startInLobby = false, byte squadSize = 1, ArenaScarLedgerSnapshot? initialScars = null)
         {
-            State = new MatchState(seed, mapKind, skipInitialDrop, startInLobby, squadSize);
+            State = new MatchState(seed, mapKind, skipInitialDrop, startInLobby, squadSize, initialScars);
             Ordnance = new OrdnanceRuntime(this);
             _spectatorPvs = new bool[MatchState.ContenderCount, State.Spectators.Spectators.Count];
             _forwardedPodEventId = State.PodEvents.Count > 0 ? State.PodEvents[^1].EventId : 0;
@@ -73,7 +74,7 @@ namespace RustToDust.Ymir
                 gravityY: -20f,
                 gravityZ: 0f);
 
-            BuildStaticArena(_world, State);
+            BuildStaticArena(_world, State, _tileSync, warmAllActors: true);
             SpawnContenderBodies();
             SpawnSpectatorBodies();
             UpdateObserverDetectionMemories();
@@ -91,7 +92,32 @@ namespace RustToDust.Ymir
         public MatchState State { get; }
         public OrdnanceRuntime Ordnance { get; }
         public Box3DSoaWorld World => _world;
+        public Box3DPhysicsTileSync TileSync => _tileSync;
         public bool EnableNetworkPvs { get; set; } = true;
+
+        public void RepairArenaScars()
+        {
+            State.RepairArenaScars();
+            _tileSync.FlushDirtyHeightfields(_world, State.Terrain, maxTilesPerTick: Box3DPhysicsTileSync.MaxTiles);
+        }
+
+        public static bool IsStaticWorldStableId(ulong stableId) =>
+            stableId < ContenderStableIdBase || stableId >= Box3DPhysicsTileSync.HeightfieldTileStableIdBase;
+
+        public static bool IsStaticBuildingOrCoverStableId(ulong stableId) =>
+            (stableId >= StaticMeshStableIdBase && stableId < ContenderStableIdBase) ||
+            (stableId >= Box3DPhysicsTileSync.BuildingTileStableIdBase && stableId < Box3DPhysicsTileSync.TreeTileStableIdBase);
+
+        public Box3DSoaRayHit CastWorldRayClosest(Vector3 origin, Vector3 translation)
+        {
+            float len = translation.Length();
+            if (len > 1e-4f && State.Terrain.IsHeightmapMode)
+            {
+                Vector3 dir = translation / len;
+                _tileSync.EnsureTilesAlongRay(_world, State.Terrain, origin.X, origin.Z, dir.X, dir.Z, len);
+            }
+            return _world.CastRayClosest((origin.X, origin.Y, origin.Z), (translation.X, translation.Y, translation.Z));
+        }
 
         public void SetHumanSlot(int contenderId, bool isHuman, string? callsign = null)
         {
@@ -322,6 +348,10 @@ namespace RustToDust.Ymir
                 _contenderBodies.Remove(contenderId);
             }
             _contenderWalkers.Remove(contenderId);
+            if (State.Terrain.IsHeightmapMode)
+            {
+                _tileSync.EnsureTileRegion(_world, State.Terrain, x, z, halfTileRadius: 1);
+            }
             if (c.IsGroundedActive)
             {
                 SpawnContenderBody(c);
@@ -508,6 +538,7 @@ namespace RustToDust.Ymir
             if (State.SionMap is { } sionMap &&
                 sionMap.IntersectsAnyBuildingAabb(ax, ay, az, dir.X, dir.Y, dir.Z, dist))
             {
+                _tileSync.EnsureTilesAlongRay(_world, State.Terrain, ax, az, dir.X, dir.Z, dist);
                 Vector3 castOrigin = new(ax, ay, az);
                 float remaining = dist;
                 for (int hop = 0; hop < 4 && remaining > 0.25f; hop++)
@@ -519,7 +550,7 @@ namespace RustToDust.Ymir
                     {
                         break;
                     }
-                    if (hit.StableId < ContenderStableIdBase)
+                    if (IsStaticWorldStableId(hit.StableId))
                     {
                         return false;
                     }
@@ -659,6 +690,7 @@ namespace RustToDust.Ymir
                 MatchRules.UpdateAiContenders(State, FixedDt, HasLineOfSight);
                 State.OrbitalDrop.Step(FixedDt, QueryDropSurface, OnPodTouchedDown);
 
+                EnsureActivePhysicsTilesAndFlush();
                 ApplyPhysicsDrives();
                 _world.Step(FixedDt, subSteps);
                 SyncBodiesFromWorld();
@@ -679,6 +711,7 @@ namespace RustToDust.Ymir
             MatchRules.UpdateAiContenders(State, FixedDt, HasLineOfSight);
             State.OrbitalDrop.Step(FixedDt, QueryDropSurface, OnPodTouchedDown);
             long t2 = Stopwatch.GetTimestamp();
+            EnsureActivePhysicsTilesAndFlush();
             ApplyPhysicsDrives();
             long t3 = Stopwatch.GetTimestamp();
             _world.Step(FixedDt, subSteps);
@@ -734,23 +767,28 @@ namespace RustToDust.Ymir
             return true;
         }
 
-        public static void BuildStaticArena(Box3DSoaWorld world, MatchState state)
+        public static void BuildStaticArena(Box3DSoaWorld world, MatchState state, Box3DPhysicsTileSync? tileSync = null, bool warmAllActors = true)
         {
             if (state.MapKind == ArenaMapKind.Sion && state.SionMap is { } sion)
             {
-                var meta = sion.Metadata;
-                float half = state.Terrain.MapHalfExtent;
-                world.AddStaticHeightField(
-                    GroundStableId,
-                    (-half, 0f, -half),
-                    sion.Heights,
-                    meta.GridRes,
-                    meta.GridRes,
-                    (meta.CellSizeMeters, 1.0f, meta.CellSizeMeters),
-                    meta.MinY - 2f,
-                    meta.MaxY + 2f,
-                    friction: 0.15f,
-                    restitution: 0.0f);
+                if (tileSync is not null && warmAllActors && state.Terrain.IsHeightmapMode)
+                {
+                    for (int i = 0; i < state.Contenders.Count; i++)
+                    {
+                        var c = state.Contenders[i];
+                        tileSync.EnsureTileRegion(world, state.Terrain, c.X, c.Z, halfTileRadius: 1);
+                    }
+                    for (int i = 0; i < state.Spectators.Spectators.Count; i++)
+                    {
+                        var s = state.Spectators.Spectators[i];
+                        tileSync.EnsureTileRegion(world, state.Terrain, s.X, s.Z, halfTileRadius: 1);
+                    }
+                    for (int i = 0; i < state.OrbitalDrop.ActivePods.Count; i++)
+                    {
+                        var pod = state.OrbitalDrop.ActivePods[i];
+                        tileSync.EnsureTileRegion(world, state.Terrain, pod.X, pod.Z, halfTileRadius: 0);
+                    }
+                }
 
                 ulong boxId = StaticBoxStableIdBase;
                 for (int i = 0; i < state.ArenaBoundaryBoxes.Count; i++)
@@ -886,8 +924,44 @@ namespace RustToDust.Ymir
             }
         }
 
-        public DropSurfaceSample QueryDropSurface(float x, float z, float footRadius, float referenceMaxY) =>
-            QueryDropSurface(State, _world, x, z, footRadius, referenceMaxY);
+        private void EnsureActivePhysicsTilesAndFlush()
+        {
+            if (!State.Terrain.IsHeightmapMode)
+            {
+                return;
+            }
+            for (int i = 0; i < State.Contenders.Count; i++)
+            {
+                var c = State.Contenders[i];
+                if (c.Alive)
+                {
+                    _tileSync.EnsureTileRegion(_world, State.Terrain, c.X, c.Z, halfTileRadius: 1);
+                }
+            }
+            for (int i = 0; i < State.Spectators.Spectators.Count; i++)
+            {
+                var s = State.Spectators.Spectators[i];
+                if (s.Alive)
+                {
+                    _tileSync.EnsureTileRegion(_world, State.Terrain, s.X, s.Z, halfTileRadius: 1);
+                }
+            }
+            for (int i = 0; i < State.OrbitalDrop.ActivePods.Count; i++)
+            {
+                var pod = State.OrbitalDrop.ActivePods[i];
+                _tileSync.EnsureTileRegion(_world, State.Terrain, pod.X, pod.Z, halfTileRadius: 0);
+            }
+            _tileSync.FlushDirtyHeightfields(_world, State.Terrain, maxTilesPerTick: 4);
+        }
+
+        public DropSurfaceSample QueryDropSurface(float x, float z, float footRadius, float referenceMaxY)
+        {
+            if (State.Terrain.IsHeightmapMode)
+            {
+                _tileSync.EnsureTileRegion(_world, State.Terrain, x, z, halfTileRadius: 0);
+            }
+            return QueryDropSurface(State, _world, x, z, footRadius, referenceMaxY);
+        }
 
         public static DropSurfaceSample QueryDropSurface(
             MatchState state,
@@ -2996,11 +3070,13 @@ namespace RustToDust.Ymir
                 State.SpawnModuleDrop(victim.X + (i - 1) * 0.9f, victim.Z + 1.2f, victim.Grid.Mounted[i].Spec);
             }
 
-            State.Terrain.StampCrater(victim.X, victim.Z, radius: 5.2f, depth: 1.3f);
-            State.Terrain.StampScorch(victim.X, victim.Z, radius: 6.2f);
+            var craterEv = new TerrainStampEvent { Kind = (byte)TerrainStampKind.Crater, X = victim.X, Z = victim.Z, Radius = 5.2f, Depth = 1.3f };
+            var scorchEv = new TerrainStampEvent { Kind = (byte)TerrainStampKind.Scorch, X = victim.X, Z = victim.Z, Radius = 6.2f };
+            State.ApplyTerrainStamp(craterEv, recordInLedger: true);
+            State.ApplyTerrainStamp(scorchEv, recordInLedger: true);
             State.OrbitalDrop.OnContenderEliminated(victim);
-            _stepEvents.Add(new TerrainStampEvent { Kind = (byte)TerrainStampKind.Crater, X = victim.X, Z = victim.Z, Radius = 5.2f, Depth = 1.3f });
-            _stepEvents.Add(new TerrainStampEvent { Kind = (byte)TerrainStampKind.Scorch, X = victim.X, Z = victim.Z, Radius = 6.2f });
+            _stepEvents.Add(craterEv);
+            _stepEvents.Add(scorchEv);
             _stepEvents.Add(new ContenderEliminatedEvent
             {
                 VictimId = victim.Id,
@@ -3032,10 +3108,12 @@ namespace RustToDust.Ymir
                 State.SpawnModuleDrop(spec.X + (i - 0.5f) * 1.1f, spec.Z, drops[i]);
             }
 
-            State.Terrain.StampCrater(spec.X, spec.Z, radius: 4.5f, depth: 1.1f);
-            State.Terrain.StampScorch(spec.X, spec.Z, radius: 5.4f);
-            _stepEvents.Add(new TerrainStampEvent { Kind = (byte)TerrainStampKind.Crater, X = spec.X, Z = spec.Z, Radius = 4.5f, Depth = 1.1f });
-            _stepEvents.Add(new TerrainStampEvent { Kind = (byte)TerrainStampKind.Scorch, X = spec.X, Z = spec.Z, Radius = 5.4f });
+            var specCraterEv = new TerrainStampEvent { Kind = (byte)TerrainStampKind.Crater, X = spec.X, Z = spec.Z, Radius = 4.5f, Depth = 1.1f };
+            var specScorchEv = new TerrainStampEvent { Kind = (byte)TerrainStampKind.Scorch, X = spec.X, Z = spec.Z, Radius = 5.4f };
+            State.ApplyTerrainStamp(specCraterEv, recordInLedger: true);
+            State.ApplyTerrainStamp(specScorchEv, recordInLedger: true);
+            _stepEvents.Add(specCraterEv);
+            _stepEvents.Add(specScorchEv);
             _stepEvents.Add(new SpectatorDestroyedEvent
             {
                 SpectatorId = spec.Id,
@@ -3299,26 +3377,36 @@ namespace RustToDust.Ymir
         {
             if (craterRadius > 0f && craterDepth > 0f)
             {
-                State.Terrain.StampCrater(x, z, radius: craterRadius, depth: craterDepth);
-                _stepEvents.Add(new TerrainStampEvent
+                var ev = new TerrainStampEvent
                 {
                     Kind = (byte)TerrainStampKind.Crater,
                     X = x,
                     Z = z,
                     Radius = craterRadius,
                     Depth = craterDepth
-                });
+                };
+                State.ApplyTerrainStamp(ev, recordInLedger: true);
+                _stepEvents.Add(ev);
             }
             if (scorchRadius > 0f)
             {
-                State.Terrain.StampScorch(x, z, radius: scorchRadius);
-                _stepEvents.Add(new TerrainStampEvent
+                var ev = new TerrainStampEvent
                 {
                     Kind = (byte)TerrainStampKind.Scorch,
                     X = x,
                     Z = z,
                     Radius = scorchRadius
-                });
+                };
+                State.ApplyTerrainStamp(ev, recordInLedger: true);
+                _stepEvents.Add(ev);
+            }
+        }
+
+        void IOrdnanceTargetSink.EnsurePhysicsTilesAlongRay(Vector3 origin, Vector3 dir, float distance)
+        {
+            if (State.Terrain.IsHeightmapMode)
+            {
+                _tileSync.EnsureTilesAlongRay(_world, State.Terrain, origin.X, origin.Z, dir.X, dir.Z, distance);
             }
         }
 

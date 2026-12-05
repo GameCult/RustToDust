@@ -508,22 +508,27 @@ public partial class Main : Node3D
     private void EnsureMenuSionBackdrop()
     {
         _menuSionData ??= SionMapLoader.Load();
-        _menuSionTerrain ??= TerrainField.LoadHeightmap(
+        _menuSionTerrain ??= TerrainField.LoadSharedHeightmap(
             _menuSionData.Metadata.SizeMeters,
             _menuSionData.Metadata.GridRes,
-            _menuSionData.Heights,
+            _menuSionData.Metadata.TileGrid,
+            _menuSionData.BaseDem,
+            _menuSionData.BaseDemMinY,
+            _menuSionData.BaseDemScale,
             _menuSionData.Metadata.MinY,
             _menuSionData.Metadata.MaxY,
             42UL);
 
-        _terrain.Visible = false;
+        _terrain.Visible = true;
+        _terrain.Sync(_menuSionTerrain, _menuSionData);
         _sionMap.Visible = true;
         _arena.Visible = false;
         _dropReticleMesh.Visible = false;
         _camera.Far = 4200f;
         _atmosphere.ApplyMap(ArenaMapKind.Sion);
-        _sionMap.EnsureBuilt(_menuSionData, _menuSionTerrain);
+        _sionMap.EnsureBuilt(_menuSionData);
         UpdateLobbyOrMenuOrbitCamera(ArenaMapKind.Sion, _menuSionTerrain);
+        _terrain.UpdateTileLod(_camera.GlobalPosition);
         _sionMap.UpdateLod(_camera.GlobalPosition);
     }
 
@@ -870,11 +875,14 @@ public partial class Main : Node3D
 
         bool inLobby = _screenMode == ClientScreenMode.Lobby || state.Phase == MatchPhase.Lobby;
 
+        _terrain.Visible = true;
+        _terrain.InvalidateAll();
+        _terrain.Sync(state.Terrain, state.SionMap);
+
         if (_mapKind == ArenaMapKind.Sion && state.SionMap is not null)
         {
-            _terrain.Visible = false;
             _sionMap.Visible = true;
-            _sionMap.EnsureBuilt(state.SionMap, state.Terrain);
+            _sionMap.EnsureBuilt(state.SionMap);
             if (!inLobby)
             {
                 _arena.Sync(_session, _elapsedSeconds, 0f, 1f);
@@ -884,14 +892,12 @@ public partial class Main : Node3D
             {
                 UpdateLobbyOrMenuOrbitCamera(_mapKind, state.Terrain);
             }
+            _terrain.UpdateTileLod(_camera.GlobalPosition);
             _sionMap.UpdateLod(_camera.GlobalPosition);
         }
         else
         {
             _sionMap.Visible = false;
-            _terrain.Visible = true;
-            _terrain.InvalidateAll();
-            _terrain.Sync(state.Terrain);
             if (!inLobby)
             {
                 _arena.Sync(_session, _elapsedSeconds, 0f, 1f);
@@ -1334,18 +1340,12 @@ public partial class Main : Node3D
         {
             _frameEvents.Clear();
             _session.DrainSimEvents(_frameEvents);
-            if (_mapKind == ArenaMapKind.Desert)
-            {
-                _terrain.Sync(_session.ViewState.Terrain);
-            }
+            _terrain.Sync(_session.ViewState.Terrain, _session.ViewState.SionMap);
             UpdateLobbyOrMenuOrbitCamera(_mapKind, _session.ViewState.Terrain);
+            _terrain.UpdateTileLod(_camera.GlobalPosition);
             if (_mapKind == ArenaMapKind.Sion)
             {
                 _sionMap.UpdateLod(_camera.GlobalPosition);
-            }
-            else
-            {
-                _terrain.UpdateTileLod(_camera.GlobalPosition);
             }
             _lobbyScreen.Sync(_session);
             return;
@@ -1361,10 +1361,7 @@ public partial class Main : Node3D
             }
             double toMs = 1000.0 / Stopwatch.Frequency;
             long tt0 = Stopwatch.GetTimestamp();
-            if (_mapKind == ArenaMapKind.Desert)
-            {
-                _terrain.Sync(_session.ViewState.Terrain);
-            }
+            _terrain.Sync(_session.ViewState.Terrain, _session.ViewState.SionMap);
             long tt1 = Stopwatch.GetTimestamp();
             _arena.Sync(_session, _elapsedSeconds, (float)delta, alpha);
             DrainAndFanSimEvents((float)delta, alpha);
@@ -1375,13 +1372,10 @@ public partial class Main : Node3D
             long tc0 = Stopwatch.GetTimestamp();
             UpdateCamera((float)delta, alpha);
             _audio.UpdateFrame(_session, _frameEvents, _frameFootsteps, _camera.GlobalPosition, (float)delta, alpha);
+            _terrain.UpdateTileLod(_camera.GlobalPosition);
             if (_mapKind == ArenaMapKind.Sion)
             {
                 _sionMap.UpdateLod(_camera.GlobalPosition);
-            }
-            else
-            {
-                _terrain.UpdateTileLod(_camera.GlobalPosition);
             }
             long th0 = Stopwatch.GetTimestamp();
             var localP = _session.LocalContender;
@@ -1424,21 +1418,15 @@ public partial class Main : Node3D
         }
         else
         {
-            if (_mapKind == ArenaMapKind.Desert)
-            {
-                _terrain.Sync(_session.ViewState.Terrain);
-            }
+            _terrain.Sync(_session.ViewState.Terrain, _session.ViewState.SionMap);
             _arena.Sync(_session, _elapsedSeconds, (float)delta, alpha);
             DrainAndFanSimEvents((float)delta, alpha);
             UpdateCamera((float)delta, alpha);
             _audio.UpdateFrame(_session, _frameEvents, _frameFootsteps, _camera.GlobalPosition, (float)delta, alpha);
+            _terrain.UpdateTileLod(_camera.GlobalPosition);
             if (_mapKind == ArenaMapKind.Sion)
             {
                 _sionMap.UpdateLod(_camera.GlobalPosition);
-            }
-            else
-            {
-                _terrain.UpdateTileLod(_camera.GlobalPosition);
             }
             var localP = _session.LocalContender;
             float coreRatio = localP.Grid.MaxCoreHp > 0f ? localP.Grid.CoreHp / localP.Grid.MaxCoreHp : 1f;
@@ -1513,7 +1501,7 @@ public partial class Main : Node3D
 
     internal Color SampleCurrentMapGroundTint(float worldX, float worldZ) =>
         _mapKind == ArenaMapKind.Sion
-            ? _sionMap.SampleGroundTint(worldX, worldZ)
+            ? _terrain.SampleGroundTint(worldX, worldZ)
             : DesertDustTint;
 
     private System.Numerics.Vector3? ResolveLiveWalkerFootWorld(bool isContender, int id, int legIndex)
@@ -1601,7 +1589,7 @@ public partial class Main : Node3D
         }
         if (_mapKind == ArenaMapKind.Sion)
         {
-            GD.Print($"SionMap: chunks={_sionMap.TerrainChunkCount} tiles={_sionMap.BuildingTileCount} lod1={_sionMap.ActiveLod1TileCount} lod2={_sionMap.ActiveLod2TileCount} culled={_sionMap.CulledTileCount}");
+            GD.Print($"SionMap: terrainTiles={_terrain.BakedTileCount} gpuScarSlots={_terrain.ActiveGpuScarSlots} bldgTiles={_sionMap.BuildingTileCount} lod1={_sionMap.ActiveLod1TileCount} lod2={_sionMap.ActiveLod2TileCount} culled={_sionMap.CulledTileCount}");
         }
         foreach (var kv in _arena.AssetCache.Vehicles)
         {
@@ -2076,7 +2064,7 @@ public partial class Main : Node3D
 
             var pt = new Vector3(hit.Point.X, hit.Point.Y, hit.Point.Z);
             float distFromOrigin = origin.DistanceTo(pt);
-            if (hit.StableId < ContenderStableIdBase)
+            if (ArenaSession.IsStaticWorldStableId(hit.StableId))
             {
                 if (distFromOrigin < hitDist)
                 {

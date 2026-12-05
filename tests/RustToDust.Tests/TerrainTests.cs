@@ -13,7 +13,7 @@ namespace RustToDust.Tests
         public void Generate_ProducesDeterministicNonFlatReliefWithinBounds()
         {
             Assert.Equal(1536f, TerrainField.ArenaSize);
-            Assert.Equal(8, TerrainField.TileGridCount);
+            Assert.Equal(8, TerrainField.DesertTileGridCount);
             Assert.Equal(192f, TerrainField.TileSize);
             Assert.Equal(-18f, TerrainField.MinWorldHeight);
             Assert.Equal(52f, TerrainField.MaxWorldHeight);
@@ -56,7 +56,6 @@ namespace RustToDust.Tests
         public void StampCrater_LowersCenterRaisesRimAndDirtyOnlyOverlappingTiles()
         {
             var terrain = TerrainField.Generate(42UL, Array.Empty<ArenaBoxSpec>());
-            terrain.ClearDirtyMask();
 
             // Tile (3, 3) spans X in [-192, 0), Z in [-192, 0).
             // Point (-96, -96) with radius 6m is strictly inside tile (3, 3) and nowhere else.
@@ -79,15 +78,15 @@ namespace RustToDust.Tests
                 $"Expected crater ejecta rim to rise >0.2m (before {beforeRim:F2}, after {afterRim:F2})");
 
             // Only tile (3, 3) should have incremented from version 1 to 2
-            for (int tz = 0; tz < TerrainField.TileGridCount; tz++)
+            for (int tz = 0; tz < terrain.TileGridCount; tz++)
             {
-                for (int tx = 0; tx < TerrainField.TileGridCount; tx++)
+                for (int tx = 0; tx < terrain.TileGridCount; tx++)
                 {
                     int expected = (tx == 3 && tz == 3) ? 2 : 1;
-                    Assert.Equal(expected, terrain.TileVersions[tx, tz]);
+                    Assert.Equal(expected, terrain.StructuralTileVersions[tx, tz]);
+                    Assert.Equal(expected, terrain.VisualTileVersions[tx, tz]);
                 }
             }
-            Assert.Equal(1UL << (3 * TerrainField.TileGridCount + 3), terrain.DirtyTileMask);
         }
 
         [Fact]

@@ -477,10 +477,10 @@ namespace RustToDust.Ymir
             float rrX = x + right.X * w - fwd.X * l, rrZ = z + right.Z * w - fwd.Z * l;
 
             float hCenter = terrain.SampleHeight(x, z);
-            if (terrain.SampleNormal(flX, flZ).Ny < 0.72f ||
-                terrain.SampleNormal(frX, frZ).Ny < 0.72f ||
-                terrain.SampleNormal(rlX, rlZ).Ny < 0.72f ||
-                terrain.SampleNormal(rrX, rrZ).Ny < 0.72f)
+            if (terrain.SampleNormal(flX, flZ).Ny < 0.58f ||
+                terrain.SampleNormal(frX, frZ).Ny < 0.58f ||
+                terrain.SampleNormal(rlX, rlZ).Ny < 0.58f ||
+                terrain.SampleNormal(rrX, rrZ).Ny < 0.58f)
             {
                 planeCenterY = hCenter;
                 return centerNormal.Y >= 0.78f ? centerNormal : Vector3.UnitY;
@@ -1004,6 +1004,27 @@ namespace RustToDust.Ymir
                         if (neededGroundY > effectiveGroundY)
                         {
                             effectiveGroundY = MathF.Min(comGroundY + 1.15f * scale, neededGroundY);
+                        }
+                    }
+                }
+                else if (n == 4 && view.Size2[lane] > 2.4f && terrainNormal.Y >= 0.78f)
+                {
+                    float fz = view.Size2[lane] * 0.98f;
+                    float fw = view.Size0[lane] * 0.95f;
+                    for (int ci = -1; ci <= 1; ci++)
+                    {
+                        float sx = fw * ci;
+                        float cx = comPos.X + right.X * sx + fwd.X * fz;
+                        float cz = comPos.Z + right.Z * sx + fwd.Z * fz;
+                        if (WalkerState.SampleTerrainNormal(terrain, cx, cz).Y >= 0.58f)
+                        {
+                            float ch = terrain.SampleHeight(cx, cz);
+                            Vector3 cornerRel = right * sx + fwd * fz - up * view.Size1[lane];
+                            float neededGroundY = (ch + 0.22f * scale - cornerRel.Y) - rideHeight;
+                            if (neededGroundY > effectiveGroundY)
+                            {
+                                effectiveGroundY = MathF.Min(comGroundY + 1.15f * scale, neededGroundY);
+                            }
                         }
                     }
                 }

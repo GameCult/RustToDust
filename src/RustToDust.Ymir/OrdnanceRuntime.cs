@@ -103,6 +103,7 @@ namespace RustToDust.Ymir
             bool isSpectatorShooter,
             int shooterEntityId);
         void StampTerrainImpact(float x, float z, float craterRadius, float craterDepth, float scorchRadius);
+        void EnsurePhysicsTilesAlongRay(Vector3 origin, Vector3 dir, float distance);
     }
 
     public struct LiveOrdnanceInstance
@@ -763,6 +764,7 @@ namespace RustToDust.Ymir
 
             for (int hop = 0; hop < 4 && remaining > 1e-4f; hop++)
             {
+                _sink.EnsurePhysicsTilesAlongRay(castOrigin, dir, remaining);
                 var rayHit = _sink.World.CastRayClosest(
                     (castOrigin.X, castOrigin.Y, castOrigin.Z),
                     (dir.X * remaining, dir.Y * remaining, dir.Z * remaining));
@@ -1290,6 +1292,7 @@ namespace RustToDust.Ymir
 
             for (int hop = 0; hop < 6 && remainingRange > 0.2f; hop++)
             {
+                _sink.EnsurePhysicsTilesAlongRay(castOrigin, dir, remainingRange);
                 var rayHit = _sink.World.CastRayClosest(
                     (castOrigin.X, castOrigin.Y, castOrigin.Z),
                     (dir.X * remainingRange, dir.Y * remainingRange, dir.Z * remainingRange));

@@ -1475,8 +1475,21 @@ namespace RustToDust.Core
         {
             if (emitEvents && !touchSample.IsBuildingRoof)
             {
-                _state.Terrain.StampCrater(pod.X, pod.Z, pod.PodKind == OrbitalPodKind.Contender ? 3.4f : 2.1f, 0.32f);
-                _state.Terrain.StampScorch(pod.X, pod.Z, pod.PodKind == OrbitalPodKind.Contender ? 4.2f : 2.6f);
+                _state.ApplyTerrainStamp(new TerrainStampEvent
+                {
+                    Kind = (byte)TerrainStampKind.Crater,
+                    X = pod.X,
+                    Z = pod.Z,
+                    Radius = pod.PodKind == OrbitalPodKind.Contender ? 3.4f : 2.1f,
+                    Depth = 0.32f
+                });
+                _state.ApplyTerrainStamp(new TerrainStampEvent
+                {
+                    Kind = (byte)TerrainStampKind.Scorch,
+                    X = pod.X,
+                    Z = pod.Z,
+                    Radius = pod.PodKind == OrbitalPodKind.Contender ? 4.2f : 2.6f
+                });
             }
 
             // Re-sample ground height after crater stamp

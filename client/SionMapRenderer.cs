@@ -7,17 +7,15 @@ using RustToDust.Core;
 namespace RustToDust.Client;
 
 /// <summary>
-/// Renders the 3072m x 3072m Sion, Switzerland arena:
-/// - 6x6 (512m) seam-free chunked terrain ArrayMeshes from heightmap.f32 textured with terrain_surface.png + micro-grain shader.
-/// - 36 spatial building tiles swapping cleanly between LOD1 (&lt;= 650m), LOD2 (650m..2200m), and culled (&gt; 2200m),
-///   with shadow casting restricted to &lt;= 450m and shared PBR materials across all tiles.
+/// Renders Sion, Switzerland legacy building tiles (swapping cleanly between LOD1 &lt;= 520m, LOD2 520..2200m,
+/// and culled &gt; 2200m). Terrain rendering is unified in <see cref="TerrainRenderer"/>.
+/// (This class is scheduled for deletion in Cut 13c when <c>WorldCityRenderer</c> lands.)
 /// </summary>
 public partial class SionMapRenderer : Node3D
 {
     public const float Lod1DistanceM = 520f;
     public const float CullDistanceM = 2200f;
     public const float ShadowDistanceM = 360f;
-    private const int ChunkGridVerts = 129; // 128 quads per 512m chunk (4m spacing)
 
     private sealed class BuildingTileEntry
     {
@@ -30,26 +28,17 @@ public partial class SionMapRenderer : Node3D
         public required MeshInstance3D Instance;
     }
 
-    private const int GroundTintGridSize = 128;
-    private static readonly Color NeutralAlpineDustTint = new(0.56f, 0.53f, 0.46f, 1.0f);
-
-    private readonly List<MeshInstance3D> _terrainChunks = new(36);
     private readonly List<BuildingTileEntry> _buildingTiles = new(36);
     private readonly Dictionary<string, StandardMaterial3D> _sharedBuildingMaterials = new(StringComparer.Ordinal);
     private string? _builtForDir;
-    private ShaderMaterial? _terrainMat;
-    private ImageTexture? _surfaceTex;
-    private Color[]? _groundTintGrid;
-    private float _groundTintSizeM;
 
     public bool IsBuilt { get; private set; }
-    public int TerrainChunkCount => _terrainChunks.Count;
     public int BuildingTileCount => _buildingTiles.Count;
     public int ActiveLod1TileCount { get; private set; }
     public int ActiveLod2TileCount { get; private set; }
     public int CulledTileCount { get; private set; }
 
-    public void EnsureBuilt(SionMapData sion, TerrainField terrain)
+    public void EnsureBuilt(SionMapData sion)
     {
         if (IsBuilt && string.Equals(_builtForDir, sion.DirectoryPath, StringComparison.OrdinalIgnoreCase))
         {
@@ -58,9 +47,6 @@ public partial class SionMapRenderer : Node3D
 
         ClearBuilt();
         _builtForDir = sion.DirectoryPath;
-
-        BuildTerrainMaterial(sion);
-        BuildTerrainChunks(sion, terrain);
         BuildBuildingTiles(sion);
         IsBuilt = true;
     }
@@ -122,186 +108,6 @@ public partial class SionMapRenderer : Node3D
         ActiveLod1TileCount = lod1Count;
         ActiveLod2TileCount = lod2Count;
         CulledTileCount = culledCount;
-    }
-
-    private void BuildTerrainMaterial(SionMapData sion)
-    {
-        string surfPath = Path.Combine(sion.DirectoryPath, sion.Metadata.SurfaceTexture);
-        if (!File.Exists(surfPath))
-        {
-            throw new FileNotFoundException($"Missing Sion terrain surface texture: {surfPath}", surfPath);
-        }
-
-        var img = Image.LoadFromFile(surfPath);
-        if (img is null || img.IsEmpty())
-        {
-            throw new InvalidOperationException($"Failed to decode Sion terrain surface texture: {surfPath}");
-        }
-
-        // Downsample CPU copy once for zero-readback terrain-tinted dust & impact plumes
-        var tintImg = (Image)img.Duplicate();
-        tintImg.Resize(GroundTintGridSize, GroundTintGridSize, Image.Interpolation.Bilinear);
-        var grid = new Color[GroundTintGridSize * GroundTintGridSize];
-        for (int y = 0; y < GroundTintGridSize; y++)
-        {
-            for (int x = 0; x < GroundTintGridSize; x++)
-            {
-                Color c = tintImg.GetPixel(x, y);
-                grid[y * GroundTintGridSize + x] = new Color(
-                    Math.Clamp(c.R + 0.11f, 0.20f, 0.90f),
-                    Math.Clamp(c.G + 0.11f, 0.20f, 0.88f),
-                    Math.Clamp(c.B + 0.10f, 0.18f, 0.84f),
-                    1.0f);
-            }
-        }
-        _groundTintGrid = grid;
-        _groundTintSizeM = sion.Metadata.SizeMeters;
-
-        img.GenerateMipmaps();
-        _surfaceTex = ImageTexture.CreateFromImage(img);
-
-        var shader = new Shader
-        {
-            Code = """
-                   shader_type spatial;
-                   render_mode cull_back, depth_draw_opaque;
-
-                   uniform sampler2D surface_tex : source_color, filter_linear_mipmap, repeat_disable;
-
-                   varying vec3 v_world_pos;
-                   varying vec3 v_world_normal;
-
-                   float hash21(vec2 p) {
-                       p = fract(p * vec2(123.34, 456.21));
-                       p += dot(p, p + 45.32);
-                       return fract(p.x * p.y);
-                   }
-
-                   float value_noise(vec2 p) {
-                       vec2 i = floor(p);
-                       vec2 f = fract(p);
-                       vec2 u = f * f * (3.0 - 2.0 * f);
-                       float a = hash21(i);
-                       float b = hash21(i + vec2(1.0, 0.0));
-                       float c = hash21(i + vec2(0.0, 1.0));
-                       float d = hash21(i + vec2(1.0, 1.0));
-                       return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-                   }
-
-                   void vertex() {
-                       v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-                       v_world_normal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
-                   }
-
-                   void fragment() {
-                       vec3 base_col = texture(surface_tex, UV).rgb;
-
-                       // Crisp world-space micro-grain for up-close ground readability
-                       float dist = length((INV_VIEW_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz - v_world_pos);
-                       float near_fade = clamp(1.0 - smoothstep(140.0, 480.0, dist), 0.12, 1.0);
-                       float macro = (value_noise(v_world_pos.xz * 0.28) - 0.5) * 0.07;
-                       float grit = (hash21(floor(v_world_pos.xz * 8.0)) - 0.5) * 0.045;
-
-                       float slope = 1.0 - clamp(v_world_normal.y, 0.0, 1.0);
-                       vec3 col = clamp(base_col * (1.0 + macro * 1.4 + grit * 1.6 * near_fade), vec3(0.0), vec3(1.0));
-                       ALBEDO = col;
-                       ROUGHNESS = mix(0.88, 0.96, slope);
-                       METALLIC = 0.02;
-                   }
-                   """
-        };
-
-        _terrainMat = new ShaderMaterial { Shader = shader };
-        _terrainMat.SetShaderParameter("surface_tex", _surfaceTex);
-    }
-
-    private void BuildTerrainChunks(SionMapData sion, TerrainField terrain)
-    {
-        int grid = sion.Metadata.TileGrid;
-        float sizeM = sion.Metadata.SizeMeters;
-        float tileSize = sion.Metadata.TileSizeMeters;
-        float half = sizeM * 0.5f;
-        int n = ChunkGridVerts;
-        float step = tileSize / (n - 1);
-
-        // Precompute shared index buffer for every terrain chunk (Godot ArrayMesh cull_back uses CW front-facing winding)
-        int quadCount = (n - 1) * (n - 1);
-        var indices = new int[quadCount * 6];
-        int ii = 0;
-        for (int gz = 0; gz < n - 1; gz++)
-        {
-            for (int gx = 0; gx < n - 1; gx++)
-            {
-                int i00 = gz * n + gx;
-                int i10 = i00 + 1;
-                int i01 = i00 + n;
-                int i11 = i01 + 1;
-
-                indices[ii++] = i00;
-                indices[ii++] = i10;
-                indices[ii++] = i01;
-                indices[ii++] = i10;
-                indices[ii++] = i11;
-                indices[ii++] = i01;
-            }
-        }
-
-        int vertCount = n * n;
-        for (int tz = 0; tz < grid; tz++)
-        {
-            for (int tx = 0; tx < grid; tx++)
-            {
-                float x0 = -half + tx * tileSize;
-                float z0 = -half + tz * tileSize;
-                float cx = x0 + tileSize * 0.5f;
-                float cz = z0 + tileSize * 0.5f;
-
-                var verts = new Vector3[vertCount];
-                var normals = new Vector3[vertCount];
-                var uvs = new Vector2[vertCount];
-
-                for (int gz = 0; gz < n; gz++)
-                {
-                    float wz = z0 + gz * step;
-                    float lx = 0f;
-                    float lz = wz - cz;
-                    float v = (wz + half) / sizeM;
-                    for (int gx = 0; gx < n; gx++)
-                    {
-                        float wx = x0 + gx * step;
-                        lx = wx - cx;
-                        float h = terrain.SampleHeight(wx, wz);
-                        var (nx, ny, nz) = terrain.SampleNormal(wx, wz);
-
-                        int idx = gz * n + gx;
-                        verts[idx] = new Vector3(lx, h, lz);
-                        normals[idx] = new Vector3(nx, ny, nz);
-                        uvs[idx] = new Vector2((wx + half) / sizeM, v);
-                    }
-                }
-
-                var arrays = new Godot.Collections.Array();
-                arrays.Resize((int)Mesh.ArrayType.Max);
-                arrays[(int)Mesh.ArrayType.Vertex] = verts;
-                arrays[(int)Mesh.ArrayType.Normal] = normals;
-                arrays[(int)Mesh.ArrayType.TexUV] = uvs;
-                arrays[(int)Mesh.ArrayType.Index] = indices;
-
-                var mesh = new ArrayMesh();
-                mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
-
-                var chunkNode = new MeshInstance3D
-                {
-                    Name = $"SionTerrain_{tx}_{tz}",
-                    Mesh = mesh,
-                    MaterialOverride = _terrainMat,
-                    Position = new Vector3(cx, 0f, cz),
-                    CastShadow = GeometryInstance3D.ShadowCastingSetting.On
-                };
-                AddChild(chunkNode);
-                _terrainChunks.Add(chunkNode);
-            }
-        }
     }
 
     private void BuildBuildingTiles(SionMapData sion)
@@ -498,47 +304,8 @@ public partial class SionMapRenderer : Node3D
         return (defaultKey, defMat);
     }
 
-    public Color SampleGroundTint(float worldX, float worldZ)
-    {
-        Color[]? grid = _groundTintGrid;
-        float sizeM = _groundTintSizeM;
-        if (grid is null || sizeM <= 1f || !float.IsFinite(worldX) || !float.IsFinite(worldZ))
-        {
-            return NeutralAlpineDustTint;
-        }
-
-        float half = sizeM * 0.5f;
-        float u = (worldX + half) / sizeM;
-        float v = (worldZ + half) / sizeM;
-        if (u < 0f || u > 1f || v < 0f || v > 1f)
-        {
-            return NeutralAlpineDustTint;
-        }
-
-        float fx = u * (GroundTintGridSize - 1);
-        float fy = v * (GroundTintGridSize - 1);
-        int x0 = Math.Clamp((int)MathF.Floor(fx), 0, GroundTintGridSize - 1);
-        int y0 = Math.Clamp((int)MathF.Floor(fy), 0, GroundTintGridSize - 1);
-        int x1 = Math.Min(x0 + 1, GroundTintGridSize - 1);
-        int y1 = Math.Min(y0 + 1, GroundTintGridSize - 1);
-        float tx = fx - x0;
-        float ty = fy - y0;
-
-        Color c00 = grid[y0 * GroundTintGridSize + x0];
-        Color c10 = grid[y0 * GroundTintGridSize + x1];
-        Color c01 = grid[y1 * GroundTintGridSize + x0];
-        Color c11 = grid[y1 * GroundTintGridSize + x1];
-        return c00.Lerp(c10, tx).Lerp(c01.Lerp(c11, tx), ty);
-    }
-
     private void ClearBuilt()
     {
-        for (int i = 0; i < _terrainChunks.Count; i++)
-        {
-            _terrainChunks[i].QueueFree();
-        }
-        _terrainChunks.Clear();
-
         for (int i = 0; i < _buildingTiles.Count; i++)
         {
             _buildingTiles[i].Instance.QueueFree();
@@ -546,10 +313,6 @@ public partial class SionMapRenderer : Node3D
         _buildingTiles.Clear();
 
         _sharedBuildingMaterials.Clear();
-        _terrainMat = null;
-        _surfaceTex = null;
-        _groundTintGrid = null;
-        _groundTintSizeM = 0f;
         _builtForDir = null;
         IsBuilt = false;
         ActiveLod1TileCount = 0;
