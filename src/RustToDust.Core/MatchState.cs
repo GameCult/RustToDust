@@ -1304,15 +1304,21 @@ namespace RustToDust.Core
                         Vector3.UnitY,
                         IsBuildingRoof: true,
                         IsFlatRoofValid: flat,
-                        IsInsideBuildingFootprint: true);
+                        IsInsideBuildingFootprint: true,
+                        IsInsideSolidBuilding: centerBldg.RoofY > referenceMaxY - 0.5f);
                 }
+
+                bool isInsideSolid = centerOverBuilding
+                    && centerBldg.RoofY > terrainY + 0.25f
+                    && centerBldg.RoofY > referenceMaxY - 0.5f;
 
                 return new DropSurfaceSample(
                     terrainY,
                     normal,
                     IsBuildingRoof: false,
                     IsFlatRoofValid: false,
-                    IsInsideBuildingFootprint: lateralWallOverlap);
+                    IsInsideBuildingFootprint: lateralWallOverlap,
+                    IsInsideSolidBuilding: isInsideSolid);
             }
 
             if (ArenaCoverBoxes.Count > 0)

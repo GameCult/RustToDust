@@ -31,7 +31,8 @@ namespace RustToDust.Core
         Vector3 Normal,
         bool IsBuildingRoof,
         bool IsFlatRoofValid,
-        bool IsInsideBuildingFootprint);
+        bool IsInsideBuildingFootprint,
+        bool IsInsideSolidBuilding = false);
 
     public delegate DropSurfaceSample DropSurfaceQuery(float x, float z, float footRadius, float referenceMaxY);
 
@@ -408,8 +409,8 @@ namespace RustToDust.Core
             {
                 // Guarantee 0 building-interior / invalid-roof touchdowns
                 bool touchInvalidBuilding =
-                    (sampleNext.IsInsideBuildingFootprint || sampleNext.IsBuildingRoof) &&
-                    !(pod.AllowFlatRoofLanding && sampleNext.IsFlatRoofValid);
+                    sampleNext.IsInsideSolidBuilding ||
+                    (sampleNext.IsBuildingRoof && !(pod.AllowFlatRoofLanding && sampleNext.IsFlatRoofValid));
                 if (touchInvalidBuilding)
                 {
                     var (clearX, clearZ) = findClearPoint(pod.X, pod.Z, preset.PodFootRadius + 1.5f);
@@ -417,7 +418,7 @@ namespace RustToDust.Core
                     pod.Z = Math.Clamp(clearZ, -maxBound, maxBound);
                     sampleNext = surfaceQuery(pod.X, pod.Z, preset.PodFootRadius, pod.Y + 60f);
                     terrainNext = terrain.SampleHeight(pod.X, pod.Z);
-                    if (!sampleNext.IsBuildingRoof && !sampleNext.IsInsideBuildingFootprint)
+                    if (!sampleNext.IsBuildingRoof && !sampleNext.IsInsideSolidBuilding)
                     {
                         surfaceNext = terrainNext;
                     }
@@ -433,7 +434,8 @@ namespace RustToDust.Core
                             ToNormalVec(terrain.SampleNormal(pod.X, pod.Z)),
                             IsBuildingRoof: false,
                             IsFlatRoofValid: false,
-                            IsInsideBuildingFootprint: false);
+                            IsInsideBuildingFootprint: false,
+                            IsInsideSolidBuilding: false);
                     }
                 }
 
@@ -472,6 +474,11 @@ namespace RustToDust.Core
         {
             if (sampleNext.SurfaceY > pod.Y - (hStop + 1.5f) &&
                 (sampleNext.SurfaceY > surfaceNow + 0.25f || sampleNext.SurfaceY > pod.Y - 0.5f))
+            {
+                return true;
+            }
+
+            if (!sampleNow.IsInsideSolidBuilding && sampleNext.IsInsideSolidBuilding)
             {
                 return true;
             }

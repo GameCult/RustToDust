@@ -854,82 +854,91 @@ namespace RustToDust.Ymir
             if (state.MapKind == ArenaMapKind.Sion && state.SionMap is { } sionMap)
             {
                 bool centerOverBuilding = sionMap.TryGetBuildingAt(x, z, 0f, out var centerBldg);
-                bool lateralWallOverlap = centerOverBuilding || sionMap.TryGetBuildingAt(x, z, footRadius, out _);
+                SionBuildingAabb nearBldg = default;
+                bool lateralWallOverlap = centerOverBuilding || sionMap.TryGetBuildingAt(x, z, footRadius, out nearBldg);
+                var queryBldg = centerOverBuilding ? centerBldg : nearBldg;
 
-                if (!centerOverBuilding)
+                if (!lateralWallOverlap)
                 {
                     return new DropSurfaceSample(
                         terrainY,
                         terrainNorm,
                         IsBuildingRoof: false,
                         IsFlatRoofValid: false,
-                        IsInsideBuildingFootprint: lateralWallOverlap);
+                        IsInsideBuildingFootprint: false,
+                        IsInsideSolidBuilding: false);
                 }
 
                 if (world is not null)
                 {
-                    float castStartY = MathF.Max(referenceMaxY, centerBldg.RoofY + 6f);
-                    float castSpan = MathF.Max(20f, castStartY - (terrainY - 12f));
-                    var centerHit = world.CastRayClosest((x, castStartY, z), (0f, -castSpan, 0f));
-                    if (centerHit.Hit &&
-                        centerHit.StableId >= StaticMeshStableIdBase &&
-                        centerHit.StableId < ContenderStableIdBase)
+                    if (centerOverBuilding || referenceMaxY < queryBldg.RoofY + 2.0f)
                     {
-                        float roofY = centerHit.Point.Y;
-                        if (roofY > referenceMaxY || roofY <= terrainY + 0.1f)
+                        float castStartY = MathF.Max(referenceMaxY, queryBldg.RoofY + 6f);
+                        float castSpan = MathF.Max(20f, castStartY - (terrainY - 12f));
+                        var centerHit = world.CastRayClosest((x, castStartY, z), (0f, -castSpan, 0f));
+                        if (centerHit.Hit &&
+                            centerHit.StableId >= StaticMeshStableIdBase &&
+                            centerHit.StableId < ContenderStableIdBase)
                         {
-                            return new DropSurfaceSample(
-                                terrainY,
-                                terrainNorm,
-                                IsBuildingRoof: false,
-                                IsFlatRoofValid: false,
-                                IsInsideBuildingFootprint: true);
-                        }
-
-                        Vector3 roofNorm = new(centerHit.Normal.X, centerHit.Normal.Y, centerHit.Normal.Z);
-                        if (roofNorm.LengthSquared() < 1e-4f) roofNorm = Vector3.UnitY;
-                        else roofNorm = Vector3.Normalize(roofNorm);
-
-                        bool flatValid = false;
-                        if (roofNorm.Y >= 0.90f)
-                        {
-                            flatValid = true;
-                            float r = MathF.Max(0.8f, footRadius);
-                            ReadOnlySpan<(float Ox, float Oz)> offsets = stackalloc (float, float)[]
+                            float roofY = centerHit.Point.Y;
+                            bool isInsideSolid = roofY > terrainY + 0.1f && roofY > referenceMaxY - 0.5f;
+                            if (roofY > referenceMaxY || roofY <= terrainY + 0.1f)
                             {
-                                (-r, -r), (r, -r), (-r, r), (r, r)
-                            };
-                            for (int k = 0; k < 4; k++)
+                                return new DropSurfaceSample(
+                                    terrainY,
+                                    terrainNorm,
+                                    IsBuildingRoof: false,
+                                    IsFlatRoofValid: false,
+                                    IsInsideBuildingFootprint: true,
+                                    IsInsideSolidBuilding: isInsideSolid);
+                            }
+
+                            Vector3 roofNorm = new(centerHit.Normal.X, centerHit.Normal.Y, centerHit.Normal.Z);
+                            if (roofNorm.LengthSquared() < 1e-4f) roofNorm = Vector3.UnitY;
+                            else roofNorm = Vector3.Normalize(roofNorm);
+
+                            bool flatValid = false;
+                            if (roofNorm.Y >= 0.90f)
                             {
-                                float cx = x + offsets[k].Ox;
-                                float cz = z + offsets[k].Oz;
-                                var cornerHit = world.CastRayClosest((cx, roofY + 2.5f, cz), (0f, -5.0f, 0f));
-                                if (!cornerHit.Hit ||
-                                    cornerHit.StableId < StaticMeshStableIdBase ||
-                                    cornerHit.StableId >= ContenderStableIdBase ||
-                                    MathF.Abs(cornerHit.Point.Y - roofY) > 0.45f)
+                                flatValid = true;
+                                float r = MathF.Max(0.8f, footRadius);
+                                ReadOnlySpan<(float Ox, float Oz)> offsets = stackalloc (float, float)[]
                                 {
-                                    flatValid = false;
-                                    break;
-                                }
-                                var aboveHit = world.CastRayClosest((cx, roofY + 60f, cz), (0f, -58f, 0f));
-                                if (aboveHit.Hit &&
-                                    aboveHit.StableId >= StaticMeshStableIdBase &&
-                                    aboveHit.StableId < ContenderStableIdBase &&
-                                    aboveHit.Point.Y > roofY + 0.6f)
+                                    (-r, -r), (r, -r), (-r, r), (r, r)
+                                };
+                                for (int k = 0; k < 4; k++)
                                 {
-                                    flatValid = false;
-                                    break;
+                                    float cx = x + offsets[k].Ox;
+                                    float cz = z + offsets[k].Oz;
+                                    var cornerHit = world.CastRayClosest((cx, roofY + 2.5f, cz), (0f, -5.0f, 0f));
+                                    if (!cornerHit.Hit ||
+                                        cornerHit.StableId < StaticMeshStableIdBase ||
+                                        cornerHit.StableId >= ContenderStableIdBase ||
+                                        MathF.Abs(cornerHit.Point.Y - roofY) > 0.45f)
+                                    {
+                                        flatValid = false;
+                                        break;
+                                    }
+                                    var aboveHit = world.CastRayClosest((cx, roofY + 60f, cz), (0f, -58f, 0f));
+                                    if (aboveHit.Hit &&
+                                        aboveHit.StableId >= StaticMeshStableIdBase &&
+                                        aboveHit.StableId < ContenderStableIdBase &&
+                                        aboveHit.Point.Y > roofY + 0.6f)
+                                    {
+                                        flatValid = false;
+                                        break;
+                                    }
                                 }
                             }
-                        }
 
-                        return new DropSurfaceSample(
-                            MathF.Max(terrainY, roofY),
-                            roofNorm,
-                            IsBuildingRoof: true,
-                            IsFlatRoofValid: flatValid,
-                            IsInsideBuildingFootprint: true);
+                            return new DropSurfaceSample(
+                                MathF.Max(terrainY, roofY),
+                                roofNorm,
+                                IsBuildingRoof: true,
+                                IsFlatRoofValid: flatValid,
+                                IsInsideBuildingFootprint: true,
+                                IsInsideSolidBuilding: isInsideSolid);
+                        }
                     }
 
                     return new DropSurfaceSample(
@@ -937,7 +946,8 @@ namespace RustToDust.Ymir
                         terrainNorm,
                         IsBuildingRoof: false,
                         IsFlatRoofValid: false,
-                        IsInsideBuildingFootprint: lateralWallOverlap);
+                        IsInsideBuildingFootprint: lateralWallOverlap,
+                        IsInsideSolidBuilding: false);
                 }
             }
 
