@@ -6,6 +6,14 @@ using RustToDust.Core;
 
 namespace RustToDust.Client;
 
+public enum HitMarkerKind
+{
+    None = 0,
+    Armor = 1,
+    Core = 2,
+    Kill = 3
+}
+
 /// <summary>
 /// Rust to Dust industrial HUD:
 /// - Top-Left: Chassis badge (DORSAL/CORONAL), Core HP, Speed, Contenders Alive, Safe Circle status, Pickup prompt.
@@ -44,7 +52,13 @@ public partial class Hud : CanvasLayer
     private RadarWidget _radar = null!;
     private Label _radarTitle = null!;
     private Label _mapAttribLabel = null!;
+    private ColorRect _vignetteRect = null!;
+    private ShaderMaterial _vignetteMat = null!;
     private CrosshairOverlay _crosshair = null!;
+    private float _damagePulse;
+    private float _lowCoreRatio;
+    private float _overheatPulse;
+    private float _vignetteTime;
     private InventoryGridControl _schematic = null!;
     private Label _hoverLabel = null!;
     private VBoxContainer _cargoList = null!;
@@ -91,8 +105,23 @@ public partial class Hud : CanvasLayer
     public bool IsUiTextInputFocused => _netPanel.Visible && (_callsignEdit.HasFocus() || _endpointEdit.HasFocus());
     public InventoryGridControl Schematic => _schematic;
     internal int ActiveHitArcCount => _crosshair.ActiveHitArcCount;
+    internal bool HasActiveHitMarker => _crosshair.HasActiveHitMarker;
+    internal HitMarkerKind ActiveHitMarkerKind => _crosshair.ActiveHitMarkerKind;
+    internal bool IsVignetteVisible => _vignetteRect is not null && _vignetteRect.Visible;
     internal void PushTestHitArc(float sourceX, float sourceZ, WeaponVisualClass weaponClass) =>
         _crosshair.PushTestHitArc(sourceX, sourceZ, weaponClass);
+    internal void ResetFeedback()
+    {
+        _damagePulse = 0f;
+        _lowCoreRatio = 0f;
+        _overheatPulse = 0f;
+        _vignetteTime = 0f;
+        if (_vignetteRect is not null)
+        {
+            _vignetteRect.Visible = false;
+        }
+        _crosshair?.ResetFeedback();
+    }
     internal Rect2 BottomLeftPanelRect => _bottomLeftPanel.GetGlobalRect();
     internal Rect2 ChyronPanelRect => _chyronPanel.GetGlobalRect();
 
@@ -147,7 +176,77 @@ public partial class Hud : CanvasLayer
 
     public override void _Process(double delta)
     {
-        _crosshair?.Advance((float)delta);
+        float dt = (float)delta;
+        _crosshair?.Advance(dt);
+
+        if (_vignetteRect is not null)
+        {
+            if (_damagePulse > 0f && dt > 0f)
+            {
+                _damagePulse = MathF.Max(0f, _damagePulse - dt * 2.4f);
+                if (_damagePulse < 0.005f) _damagePulse = 0f;
+            }
+            bool active = _damagePulse >= 0.01f || _lowCoreRatio >= 0.01f || _overheatPulse >= 0.01f;
+            _vignetteRect.Visible = active;
+            if (active)
+            {
+                _vignetteTime += MathF.Max(0f, dt);
+                _vignetteMat.SetShaderParameter("damage_pulse", _damagePulse);
+                _vignetteMat.SetShaderParameter("low_core_ratio", _lowCoreRatio);
+                _vignetteMat.SetShaderParameter("overheat_pulse", _overheatPulse);
+                _vignetteMat.SetShaderParameter("time_sec", _vignetteTime);
+            }
+        }
+    }
+
+    public void ConsumeEvents(
+        IReadOnlyList<ISimEvent> events,
+        int localContenderId,
+        float localCoreHpRatio,
+        float localMaxThermalRatio)
+    {
+        for (int i = 0; i < events.Count; i++)
+        {
+            switch (events[i])
+            {
+                case MatchResetEvent:
+                    ResetFeedback();
+                    break;
+
+                case HitImpactEvent hit:
+                    if (hit.TargetKind == (byte)HitTargetKind.Contender && hit.TargetId == localContenderId)
+                    {
+                        _crosshair?.PushTestHitArc(hit.SourceX, hit.SourceZ, (WeaponVisualClass)hit.WeaponClass);
+                        float pulse = (WeaponVisualClass)hit.WeaponClass == WeaponVisualClass.Explosive ? 0.95f : 0.62f;
+                        _damagePulse = MathF.Max(_damagePulse, pulse);
+                    }
+                    if (hit.IsContenderShooter && hit.ShooterId == localContenderId)
+                    {
+                        _crosshair?.TriggerHitMarker(hit.CoreDamage > 0.001f, hit.Killed);
+                    }
+                    break;
+            }
+        }
+
+        _lowCoreRatio = localCoreHpRatio < 0.35f
+            ? Math.Clamp((0.35f - localCoreHpRatio) / 0.35f, 0f, 1f)
+            : 0f;
+        _overheatPulse = localMaxThermalRatio >= 0.85f
+            ? Math.Clamp((localMaxThermalRatio - 0.85f) / 0.25f, 0.35f, 1.0f)
+            : 0f;
+
+        if (_vignetteRect is not null)
+        {
+            bool active = _damagePulse >= 0.01f || _lowCoreRatio >= 0.01f || _overheatPulse >= 0.01f;
+            _vignetteRect.Visible = active;
+            if (active)
+            {
+                _vignetteMat.SetShaderParameter("damage_pulse", _damagePulse);
+                _vignetteMat.SetShaderParameter("low_core_ratio", _lowCoreRatio);
+                _vignetteMat.SetShaderParameter("overheat_pulse", _overheatPulse);
+                _vignetteMat.SetShaderParameter("time_sec", _vignetteTime);
+            }
+        }
     }
 
     public override void _Ready()
@@ -346,6 +445,19 @@ public partial class Hud : CanvasLayer
 
     private void BuildCrosshair()
     {
+        Shader vigShader = GD.Load<Shader>("res://hud_vignette.gdshader")
+            ?? throw new InvalidOperationException("Failed to load res://hud_vignette.gdshader");
+        _vignetteMat = new ShaderMaterial { Shader = vigShader };
+        _vignetteRect = new ColorRect
+        {
+            Name = "HudVignette",
+            Material = _vignetteMat,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Visible = false
+        };
+        _vignetteRect.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+        AddChild(_vignetteRect);
+
         _crosshair = new CrosshairOverlay { Name = "Crosshair" };
         _crosshair.SetAnchorsPreset(Control.LayoutPreset.FullRect);
         _crosshair.MouseFilter = Control.MouseFilterEnum.Ignore;
@@ -1051,63 +1163,84 @@ public partial class Hud : CanvasLayer
         private ContenderState? _player;
         private float _cameraYaw;
         private MatchState? _lastState;
-        private long _lastProcessedHitId;
         private readonly List<IncomingHitArc> _incomingArcs = new();
+        private HitMarkerKind _hitMarkerKind;
+        private float _hitMarkerRemaining;
+        private float _hitMarkerDuration;
 
         public void SetState(MatchState state, ContenderState player, float cameraYaw)
         {
             if (!ReferenceEquals(_lastState, state))
             {
                 _lastState = state;
-                _lastProcessedHitId = 0;
-                _incomingArcs.Clear();
+                ResetFeedback();
             }
 
             _player = player;
             _cameraYaw = cameraYaw;
+        }
 
-            var hits = state.HitEvents;
-            for (int i = 0; i < hits.Count; i++)
+        public void ResetFeedback()
+        {
+            _incomingArcs.Clear();
+            _hitMarkerKind = HitMarkerKind.None;
+            _hitMarkerRemaining = 0f;
+            _hitMarkerDuration = 0f;
+            QueueRedraw();
+        }
+
+        public void TriggerHitMarker(bool coreHit, bool killed)
+        {
+            HitMarkerKind nextKind = killed
+                ? HitMarkerKind.Kill
+                : (coreHit ? HitMarkerKind.Core : HitMarkerKind.Armor);
+            // Preserve stronger hit-marker kind while active (Kill > Core > Armor)
+            if (_hitMarkerRemaining > 0f && (int)nextKind < (int)_hitMarkerKind)
             {
-                var ev = hits[i];
-                if (ev.EventId <= _lastProcessedHitId)
-                {
-                    continue;
-                }
-                _lastProcessedHitId = ev.EventId;
-
-                if (ev.TargetKind == HitTargetKind.Contender && ev.TargetId == player.Id)
-                {
-                    if (_incomingArcs.Count >= 8)
-                    {
-                        _incomingArcs.RemoveAt(0);
-                    }
-                    _incomingArcs.Add(new IncomingHitArc
-                    {
-                        SourceX = ev.SourceX,
-                        SourceZ = ev.SourceZ,
-                        WeaponClass = ev.WeaponClass,
-                        Age = 0f
-                    });
-                }
+                nextKind = _hitMarkerKind;
             }
+            _hitMarkerKind = nextKind;
+            _hitMarkerDuration = nextKind switch
+            {
+                HitMarkerKind.Kill => 0.38f,
+                HitMarkerKind.Core => 0.26f,
+                _ => 0.18f
+            };
+            _hitMarkerRemaining = _hitMarkerDuration;
+            QueueRedraw();
         }
 
         public void Advance(float dt)
         {
-            if (_incomingArcs.Count == 0 || dt <= 0f)
+            bool dirty = false;
+            if (_incomingArcs.Count > 0 && dt > 0f)
             {
-                return;
-            }
-            for (int i = _incomingArcs.Count - 1; i >= 0; i--)
-            {
-                _incomingArcs[i].Age += dt;
-                if (_incomingArcs[i].Age >= HitArcDuration)
+                for (int i = _incomingArcs.Count - 1; i >= 0; i--)
                 {
-                    _incomingArcs.RemoveAt(i);
+                    _incomingArcs[i].Age += dt;
+                    if (_incomingArcs[i].Age >= HitArcDuration)
+                    {
+                        _incomingArcs.RemoveAt(i);
+                    }
                 }
+                dirty = true;
             }
-            QueueRedraw();
+
+            if (_hitMarkerRemaining > 0f && dt > 0f)
+            {
+                _hitMarkerRemaining = MathF.Max(0f, _hitMarkerRemaining - dt);
+                if (_hitMarkerRemaining <= 0.001f)
+                {
+                    _hitMarkerRemaining = 0f;
+                    _hitMarkerKind = HitMarkerKind.None;
+                }
+                dirty = true;
+            }
+
+            if (dirty)
+            {
+                QueueRedraw();
+            }
         }
 
         public void PushTestHitArc(float sourceX, float sourceZ, WeaponVisualClass weaponClass)
@@ -1124,6 +1257,8 @@ public partial class Hud : CanvasLayer
         }
 
         public int ActiveHitArcCount => _incomingArcs.Count;
+        public bool HasActiveHitMarker => _hitMarkerRemaining > 0f && _hitMarkerKind != HitMarkerKind.None;
+        public HitMarkerKind ActiveHitMarkerKind => HasActiveHitMarker ? _hitMarkerKind : HitMarkerKind.None;
 
         public override void _Draw()
         {
@@ -1143,6 +1278,34 @@ public partial class Hud : CanvasLayer
             DrawLine(center + new Vector2(gap, 0f), center + new Vector2(gap + tick, 0f), retCol, 1.6f);
             DrawLine(center + new Vector2(0f, -gap - tick), center + new Vector2(0f, -gap), retCol, 1.6f);
             DrawLine(center + new Vector2(0f, gap), center + new Vector2(0f, gap + tick), retCol, 1.6f);
+
+            // Outgoing reticle hit-marker X-flash (white/gold armor, crimson core, crimson double-X kill)
+            if (_hitMarkerRemaining > 0f && _hitMarkerDuration > 0.001f && _hitMarkerKind != HitMarkerKind.None)
+            {
+                float frac = Math.Clamp(_hitMarkerRemaining / _hitMarkerDuration, 0f, 1f);
+                float pop = 1.0f + (1.0f - frac) * 0.25f;
+                Color xCol = _hitMarkerKind switch
+                {
+                    HitMarkerKind.Kill => new Color(RedCol.R, RedCol.G, RedCol.B, frac * 0.98f),
+                    HitMarkerKind.Core => new Color(1.0f, 0.28f, 0.16f, frac * 0.95f),
+                    _ => new Color(1.0f, 0.95f, 0.78f, frac * 0.92f)
+                };
+                float xWidth = _hitMarkerKind == HitMarkerKind.Armor ? 2.0f : 2.8f;
+                float rIn = 6.5f * pop;
+                float rOut = (_hitMarkerKind == HitMarkerKind.Armor ? 13.5f : 15.5f) * pop;
+                const float diag = 0.70710678f;
+                for (int q = 0; q < 4; q++)
+                {
+                    float sx = (q & 1) == 0 ? 1f : -1f;
+                    float sy = (q & 2) == 0 ? 1f : -1f;
+                    Vector2 dir = new(sx * diag, sy * diag);
+                    DrawLine(center + dir * rIn, center + dir * rOut, xCol, xWidth);
+                    if (_hitMarkerKind == HitMarkerKind.Kill)
+                    {
+                        DrawLine(center + dir * (rOut + 4f), center + dir * (rOut + 10.5f), new Color(GoldCol.R, GoldCol.G, GoldCol.B, frac * 0.95f), 2.2f);
+                    }
+                }
+            }
 
             if (allDisabled)
             {
