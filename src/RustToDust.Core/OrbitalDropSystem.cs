@@ -485,14 +485,17 @@ namespace RustToDust.Core
 
             if (!sampleNow.IsInsideBuildingFootprint &&
                 sampleNext.IsInsideBuildingFootprint &&
-                (!sampleNext.IsBuildingRoof || !pod.AllowFlatRoofLanding))
+                !sampleNext.IsBuildingRoof)
             {
                 return true;
             }
 
-            if (!pod.AllowFlatRoofLanding &&
+            bool lowOverNextRoof = pod.Phase == OrbitalPodPhase.RetroBurn || pod.Y - sampleNext.SurfaceY < hStop + 6.0f;
+
+            if (lowOverNextRoof &&
+                !pod.AllowFlatRoofLanding &&
                 sampleNext.IsBuildingRoof &&
-                (!sampleNow.IsBuildingRoof || sampleNext.SurfaceY > surfaceNow + 0.25f))
+                !sampleNow.IsBuildingRoof)
             {
                 return true;
             }
