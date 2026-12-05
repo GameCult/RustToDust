@@ -225,7 +225,7 @@ namespace RustToDust.Tests
                 }
                 finally
                 {
-                    reporter.Dispose();
+                    await reporter.DisposeAsync();
                 }
 
                 var afterDispose = await DirectoryBrowserClient.FetchServersAsync(baseUrl);

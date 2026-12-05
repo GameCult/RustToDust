@@ -79,7 +79,7 @@ namespace RustToDust.Net
         }
     }
 
-    public sealed class DirectoryReporter : IDisposable
+    public sealed class DirectoryReporter : IDisposable, IAsyncDisposable
     {
         private sealed record HeartbeatBody(
             Guid? ServerId,
@@ -115,6 +115,7 @@ namespace RustToDust.Net
         private readonly bool _ownsHttp;
         private readonly CancellationTokenSource _cts = new();
         private readonly SemaphoreSlim _wakeSignal = new(0, 1);
+        private readonly object _leaseGate = new();
         private readonly Task _loopTask;
 
         private Guid? _serverId;
@@ -141,14 +142,24 @@ namespace RustToDust.Net
             }
             else
             {
-                _http = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
+                _http = new HttpClient { Timeout = TimeSpan.FromSeconds(6) };
                 _ownsHttp = true;
             }
 
             _loopTask = Task.Run(RunLoopAsync);
         }
 
-        public Guid? CurrentServerId => _serverId;
+        public Guid? CurrentServerId
+        {
+            get
+            {
+                lock (_leaseGate)
+                {
+                    return _serverId;
+                }
+            }
+        }
+
         public string? LastError { get; private set; }
 
         public void NotifyChanged()
@@ -199,9 +210,17 @@ namespace RustToDust.Net
             try
             {
                 var snap = _snapshotProvider();
+                Guid? curServerId;
+                string? curLeaseToken;
+                lock (_leaseGate)
+                {
+                    curServerId = _serverId;
+                    curLeaseToken = _leaseToken;
+                }
+
                 var body = new HeartbeatBody(
-                    _serverId,
-                    _leaseToken,
+                    curServerId,
+                    curLeaseToken,
                     snap.Name,
                     snap.PublicHost,
                     snap.UdpPort,
@@ -217,8 +236,11 @@ namespace RustToDust.Net
                 using var resp = await _http.PostAsJsonAsync($"{_baseUrl}/api/v1/servers/heartbeat", body, ct).ConfigureAwait(false);
                 if (resp.StatusCode == HttpStatusCode.Conflict || resp.StatusCode == HttpStatusCode.NotFound)
                 {
-                    _serverId = null;
-                    _leaseToken = null;
+                    lock (_leaseGate)
+                    {
+                        _serverId = null;
+                        _leaseToken = null;
+                    }
                     LastError = $"Directory returned {(int)resp.StatusCode}; resetting lease.";
                     return;
                 }
@@ -232,8 +254,11 @@ namespace RustToDust.Net
                 var ack = await resp.Content.ReadFromJsonAsync<HeartbeatAck>(JsonOptions, ct).ConfigureAwait(false);
                 if (ack is not null && ack.ServerId != Guid.Empty && !string.IsNullOrEmpty(ack.LeaseToken))
                 {
-                    _serverId = ack.ServerId;
-                    _leaseToken = ack.LeaseToken;
+                    lock (_leaseGate)
+                    {
+                        _serverId = ack.ServerId;
+                        _leaseToken = ack.LeaseToken;
+                    }
                     LastError = null;
                 }
             }
@@ -246,6 +271,38 @@ namespace RustToDust.Net
             }
         }
 
+        private (Guid? ServerId, string? LeaseToken) ReadLeaseSnapshot()
+        {
+            lock (_leaseGate)
+            {
+                return (_serverId, _leaseToken);
+            }
+        }
+
+        private async Task SendDeleteOnceAsync(Guid serverId, string leaseToken)
+        {
+            try
+            {
+                using var deleteCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                using var req = new HttpRequestMessage(HttpMethod.Delete, $"{_baseUrl}/api/v1/servers/{serverId}");
+                req.Headers.TryAddWithoutValidation("X-Lease-Token", leaseToken);
+                using var _ = await _http.SendAsync(req, deleteCts.Token).ConfigureAwait(false);
+            }
+            catch
+            {
+            }
+        }
+
+        private void DisposeResources()
+        {
+            _cts.Dispose();
+            _wakeSignal.Dispose();
+            if (_ownsHttp)
+            {
+                _http.Dispose();
+            }
+        }
+
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
@@ -253,32 +310,41 @@ namespace RustToDust.Net
             _cts.Cancel();
             try
             {
-                _loopTask.Wait(TimeSpan.FromMilliseconds(500));
+                _loopTask.Wait(TimeSpan.FromSeconds(5));
             }
             catch
             {
             }
 
-            if (_serverId is { } serverId && !string.IsNullOrEmpty(_leaseToken))
+            var (serverId, leaseToken) = ReadLeaseSnapshot();
+            if (serverId is { } sid && !string.IsNullOrEmpty(leaseToken))
             {
-                try
-                {
-                    using var deleteCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(1500));
-                    using var req = new HttpRequestMessage(HttpMethod.Delete, $"{_baseUrl}/api/v1/servers/{serverId}");
-                    req.Headers.TryAddWithoutValidation("X-Lease-Token", _leaseToken);
-                    _http.SendAsync(req, deleteCts.Token).GetAwaiter().GetResult();
-                }
-                catch
-                {
-                }
+                SendDeleteOnceAsync(sid, leaseToken).GetAwaiter().GetResult();
             }
 
-            _cts.Dispose();
-            _wakeSignal.Dispose();
-            if (_ownsHttp)
+            DisposeResources();
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+
+            _cts.Cancel();
+            try
             {
-                _http.Dispose();
+                await _loopTask.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
             }
+            catch
+            {
+            }
+
+            var (serverId, leaseToken) = ReadLeaseSnapshot();
+            if (serverId is { } sid && !string.IsNullOrEmpty(leaseToken))
+            {
+                await SendDeleteOnceAsync(sid, leaseToken).ConfigureAwait(false);
+            }
+
+            DisposeResources();
         }
     }
 }

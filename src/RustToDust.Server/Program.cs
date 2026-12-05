@@ -136,6 +136,7 @@ namespace RustToDust.Server
                 MatchPhase lastReportedPhase = host.Session.State.Phase;
                 ArenaMapKind lastReportedMap = host.Session.State.MapKind;
                 int lastReportedSeed = host.Session.State.Seed;
+                int lastReportedWave = host.Session.State.OrbitalDrop.CurrentWaveIndex;
 
                 while (!cts.IsCancellationRequested && sw.Elapsed.TotalSeconds < endSec)
                 {
@@ -147,15 +148,18 @@ namespace RustToDust.Server
                         {
                             var state = host.Session.State;
                             int curHumans = host.ConnectedHumanCount;
+                            int curWave = state.OrbitalDrop.CurrentWaveIndex;
                             if (curHumans != lastReportedHumans ||
                                 state.Phase != lastReportedPhase ||
                                 state.MapKind != lastReportedMap ||
-                                state.Seed != lastReportedSeed)
+                                state.Seed != lastReportedSeed ||
+                                curWave != lastReportedWave)
                             {
                                 lastReportedHumans = curHumans;
                                 lastReportedPhase = state.Phase;
                                 lastReportedMap = state.MapKind;
                                 lastReportedSeed = state.Seed;
+                                lastReportedWave = curWave;
                                 DirectoryHeartbeatSnapshot updated = BuildSnapshot(host, publicHost);
                                 lock (dirSnapGate)
                                 {
