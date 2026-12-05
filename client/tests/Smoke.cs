@@ -2010,7 +2010,7 @@ public partial class Smoke : Node
     private void VerifyForwardPlusAtmosphere()
     {
         string method = RenderingServer.GetCurrentRenderingMethod();
-        var cmdArgs = OS.GetCmdlineArgs();
+        var cmdArgs = System.Environment.GetCommandLineArgs();
         bool requestedDummy = false;
         for (int i = 0; i < cmdArgs.Length; i++)
         {
@@ -2038,6 +2038,8 @@ public partial class Smoke : Node
             $"Expected Sion zenith transmittance ({sionBaked.ZenithTransmittanceMean:F4}) > Desert ({desertBaked.ZenithTransmittanceMean:F4})");
         Check(desertBaked.HazeColor.R > desertBaked.HazeColor.G && desertBaked.HazeColor.G > desertBaked.HazeColor.B,
             $"Expected warm golden Desert haze chromaticity R > G > B, got ({desertBaked.HazeColor.R:F3}, {desertBaked.HazeColor.G:F3}, {desertBaked.HazeColor.B:F3})");
+        Check(sionBaked.HazeColor.B > sionBaked.HazeColor.R,
+            $"Expected cool alpine Sion haze chromaticity B > R, got ({sionBaked.HazeColor.R:F3}, {sionBaked.HazeColor.G:F3}, {sionBaked.HazeColor.B:F3})");
         CheckSkyViewHorizonContinuity("Sion", sionBaked.SkyViewImage);
         CheckSkyViewHorizonContinuity("Desert", desertBaked.SkyViewImage);
 

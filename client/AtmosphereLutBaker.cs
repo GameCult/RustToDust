@@ -478,7 +478,6 @@ public static class AtmosphereLutBaker
                     float cosTheta = rayDir.Dot(sunDir);
                     float phaseR = RayleighPhase(cosTheta);
                     float phaseM = CornetteShanksPhase(cosTheta, preset.MieG);
-                    const float phaseIso = 1f / (4f * MathF.PI);
 
                     float dt = maxDist / steps;
                     Vector3 throughput = Vector3.One;
@@ -507,7 +506,7 @@ public static class AtmosphereLutBaker
 
                         Vector3 sigS = sigR + sigM;
                         Vector3 phaseS = sigR * phaseR + sigM * phaseM;
-                        Vector3 inScatter = sunVis * phaseS + multiScatter * sigS * phaseIso;
+                        Vector3 inScatter = sunVis * phaseS + multiScatter * sigS;
                         luminance += throughput * SafeScatterIntegral(inScatter, stepT, sigE, dt);
                         throughput *= stepT;
                     }
