@@ -45,6 +45,7 @@ public partial class Hud : CanvasLayer
     private Label _statsLabel = null!;
     private Label _safeLabel = null!;
     private Label _detectionLabel = null!;
+    private Label _waveLabel = null!;
     private Label _netStatusLabel = null!;
     private Label _promptLabel = null!;
     private Label _controlsHint = null!;
@@ -304,31 +305,62 @@ public partial class Hud : CanvasLayer
         var net = session.ConnectionStatus;
 
         // Top-Left Status
-        _chassisHeader.Text = player.Grid.Spec.Name.ToUpperInvariant();
-        bool isCoronal = player.Grid.Spec.Plane == GridPlane.Coronal;
-        _planeBadge.Text = isCoronal ? "CORONAL" : "DORSAL";
-        _planeBadge.Modulate = isCoronal ? CyanCol : OliveCol;
-
-        _coreHpBar.MaxValue = Math.Max(1f, player.Grid.MaxCoreHp);
-        _coreHpBar.Value = Math.Max(0f, player.Grid.CoreHp);
-        _coreHpLabel.Text = $"CORE {player.Grid.CoreHp:F0} / {player.Grid.MaxCoreHp:F0}";
+        OrbitalPod? localPod = null;
+        if (player.IsInDropPod)
+        {
+            var pods = session.ActivePods;
+            for (int i = 0; i < pods.Count; i++)
+            {
+                if (pods[i].PodKind == OrbitalPodKind.Contender && pods[i].ContenderId == player.Id)
+                {
+                    localPod = pods[i];
+                    break;
+                }
+            }
+        }
 
         int aliveCount = 0;
         for (int i = 0; i < state.Contenders.Count; i++)
         {
             if (state.Contenders[i].Alive) aliveCount++;
         }
-        if (player.Grid.Spec.IsVtol)
+
+        if (player.IsInDropPod)
         {
-            float agl = MathF.Max(0f, player.Y - player.Grid.Spec.HalfHeight - state.Terrain.SampleHeight(player.X, player.Z));
-            _statsLabel.Text = $"SPD {player.Speed:F1} m/s   |   ALT {agl:F1}m   |   ALIVE {aliveCount} / {state.Contenders.Count}   |   KILLS {player.Kills}";
-            _controlsHint.Text = "WASD Fly | Space/C Alt | Mouse Aim | LMB Fire | E Bolt | Tab Garage | M Map | F9 Net";
+            float agl = localPod is not null
+                ? MathF.Max(0f, localPod.LastAgl)
+                : MathF.Max(0f, player.Y - state.Terrain.SampleHeight(player.X, player.Z));
+            float velDown = localPod is not null ? MathF.Max(0f, -localPod.VelY) : MathF.Max(0f, -player.VelY);
+            bool burning = localPod?.Phase == OrbitalPodPhase.RetroBurn;
+            _chassisHeader.Text = "ORBITAL DROP POD";
+            _planeBadge.Text = burning ? "RETRO BURN" : "FREEFALL";
+            _planeBadge.Modulate = burning ? OrangeCol : CyanCol;
+            _statsLabel.Text = $"ALT {agl:F0}m   |   VEL {velDown:F0} m/s   |   ALIVE {aliveCount} / {state.Contenders.Count}";
+            _controlsHint.Text = "WASD Steer Pod | Mouse Look | Retro-Burn Auto | Wheel Zoom";
         }
         else
         {
-            _statsLabel.Text = $"SPD {player.Speed:F1} m/s   |   ALIVE {aliveCount} / {state.Contenders.Count}   |   KILLS {player.Kills}";
-            _controlsHint.Text = "WASD Drive | Mouse Aim | LMB Fire | E Bolt | Tab Garage | M Map | F9 Net | Wheel Zoom";
+            _chassisHeader.Text = player.Grid.Spec.Name.ToUpperInvariant();
+            bool isCoronal = player.Grid.Spec.Plane == GridPlane.Coronal;
+            _planeBadge.Text = isCoronal ? "CORONAL" : "DORSAL";
+            _planeBadge.Modulate = isCoronal ? CyanCol : OliveCol;
+
+            if (player.Grid.Spec.IsVtol)
+            {
+                float agl = MathF.Max(0f, player.Y - player.Grid.Spec.HalfHeight - state.Terrain.SampleHeight(player.X, player.Z));
+                _statsLabel.Text = $"SPD {player.Speed:F1} m/s   |   ALT {agl:F1}m   |   ALIVE {aliveCount} / {state.Contenders.Count}   |   KILLS {player.Kills}";
+                _controlsHint.Text = "WASD Fly | Space/C Alt | Mouse Aim | LMB Fire | E Bolt | Tab Garage | M Map | F9 Net";
+            }
+            else
+            {
+                _statsLabel.Text = $"SPD {player.Speed:F1} m/s   |   ALIVE {aliveCount} / {state.Contenders.Count}   |   KILLS {player.Kills}";
+                _controlsHint.Text = "WASD Drive | Mouse Aim | LMB Fire | E Bolt | Tab Garage | M Map | F9 Net | Wheel Zoom";
+            }
         }
+
+        _coreHpBar.MaxValue = Math.Max(1f, player.Grid.MaxCoreHp);
+        _coreHpBar.Value = Math.Max(0f, player.Grid.CoreHp);
+        _coreHpLabel.Text = $"CORE {player.Grid.CoreHp:F0} / {player.Grid.MaxCoreHp:F0}";
 
         _radarTitle.Text = state.MapKind == ArenaMapKind.Sion
             ? "SION 3KM  •  RADAR"
@@ -365,6 +397,24 @@ public partial class Hud : CanvasLayer
             _detectionLabel.Modulate = OliveCol;
         }
 
+        var wave = session.DropWaveState;
+        if (wave.RespawnCutoffReached)
+        {
+            _waveLabel.Text = "FINAL RING — RESPAWNS CLOSED";
+            _waveLabel.Modulate = RedCol;
+        }
+        else if (wave.NextWaveAtSec is float nextWaveAt)
+        {
+            float eta = MathF.Max(0f, nextWaveAt - state.Time);
+            _waveLabel.Text = $"PATRON WAVE {wave.NextWaveIndex} IN {eta:F0}s  •  RESP {player.RespawnsRemaining}";
+            _waveLabel.Modulate = eta <= 10f ? GoldCol : CyanCol;
+        }
+        else
+        {
+            _waveLabel.Text = $"WAVE {wave.CurrentWaveIndex} ACTIVE  •  RESP {player.RespawnsRemaining}";
+            _waveLabel.Modulate = OliveCol;
+        }
+
         if (net.Mode == NetworkMode.Solo)
         {
             _netStatusLabel.Visible = false;
@@ -394,11 +444,24 @@ public partial class Hud : CanvasLayer
             SyncNetworkPanel(net);
         }
 
-        _promptLabel.Text = BuildInteractionPrompt(state, player);
-        _promptLabel.Visible = !string.IsNullOrEmpty(_promptLabel.Text);
+        if (player.IsInDropPod)
+        {
+            float agl = localPod is not null
+                ? MathF.Max(0f, localPod.LastAgl)
+                : MathF.Max(0f, player.Y - state.Terrain.SampleHeight(player.X, player.Z));
+            float velDown = localPod is not null ? MathF.Max(0f, -localPod.VelY) : MathF.Max(0f, -player.VelY);
+            _promptLabel.Text = $"ORBITAL INSERTION — ALT {agl:F0}m | VEL {velDown:F0}m/s | [WASD] STEER"
+                + (localPod?.Phase == OrbitalPodPhase.RetroBurn ? "  [RETRO BURN]" : "");
+            _promptLabel.Visible = true;
+        }
+        else
+        {
+            _promptLabel.Text = BuildInteractionPrompt(state, player);
+            _promptLabel.Visible = !string.IsNullOrEmpty(_promptLabel.Text);
+        }
 
-        // Crosshair + Heat Arc + Directional Incoming Hit Arcs
-        _crosshair.SetState(state, player, _getCameraYaw());
+        // Crosshair + Heat Arc / Orbital Altimeter + Directional Incoming Hit Arcs
+        _crosshair.SetState(state, player, _getCameraYaw(), localPod);
         _crosshair.QueueRedraw();
 
         // Radar (heading-up with camera yaw)
@@ -417,7 +480,7 @@ public partial class Hud : CanvasLayer
         // Broadcast Chyron
         SyncBroadcastChyron(state.Broadcast);
 
-        // Outcome
+        // Outcome / WaitingForRespawnWave Banner
         var outcome = session.LocalOutcome;
         if (outcome == ClientMatchOutcome.Victory)
         {
@@ -438,6 +501,14 @@ public partial class Hud : CanvasLayer
                 : "[R] Redeploy";
             _outcomeLabel.Text = $"{title}\n{sub}";
             _outcomeLabel.Modulate = RedCol;
+        }
+        else if (player.WaitingForRespawn)
+        {
+            _outcomeBanner.Visible = true;
+            _outcomeBanner.ChromeMaterial.SetShaderParameter("accent_color", CyanCol);
+            float eta = wave.NextWaveAtSec is float nxt ? MathF.Max(0f, nxt - state.Time) : 0f;
+            _outcomeLabel.Text = $"AWAITING PATRON WAVE {wave.NextWaveIndex}\nRESPAWN IN {eta:F1}s  (RESP: {player.RespawnsRemaining} LEFT)";
+            _outcomeLabel.Modulate = CyanCol;
         }
         else
         {
@@ -528,6 +599,11 @@ public partial class Hud : CanvasLayer
         _detectionLabel = new Label { Text = "CONCEALED (TERRAIN)" };
         _detectionLabel.AddThemeFontSizeOverride("font_size", 13);
         vbox.AddChild(_detectionLabel);
+
+        _waveLabel = new Label { Text = "WAVE 0" };
+        _waveLabel.AddThemeFontSizeOverride("font_size", 12);
+        _waveLabel.AddThemeColorOverride("font_color", CyanCol);
+        vbox.AddChild(_waveLabel);
 
         _netStatusLabel = new Label { Text = "", Visible = false };
         _netStatusLabel.AddThemeFontSizeOverride("font_size", 12);
@@ -1163,6 +1239,7 @@ public partial class Hud : CanvasLayer
         }
 
         private ContenderState? _player;
+        private OrbitalPod? _localPod;
         private float _cameraYaw;
         private MatchState? _lastState;
         private readonly List<IncomingHitArc> _incomingArcs = new();
@@ -1170,7 +1247,7 @@ public partial class Hud : CanvasLayer
         private float _hitMarkerRemaining;
         private float _hitMarkerDuration;
 
-        public void SetState(MatchState state, ContenderState player, float cameraYaw)
+        public void SetState(MatchState state, ContenderState player, float cameraYaw, OrbitalPod? localPod = null)
         {
             if (!ReferenceEquals(_lastState, state))
             {
@@ -1179,6 +1256,7 @@ public partial class Hud : CanvasLayer
             }
 
             _player = player;
+            _localPod = localPod;
             _cameraYaw = cameraYaw;
         }
 
@@ -1334,6 +1412,47 @@ public partial class Hud : CanvasLayer
 
             if (_player is null || !_player.Alive)
             {
+                return;
+            }
+
+            if (_player.IsInDropPod)
+            {
+                float agl = _localPod is not null ? MathF.Max(0f, _localPod.LastAgl) : 0f;
+                float vel = _localPod is not null ? MathF.Max(0f, -_localPod.VelY) : 0f;
+                bool burning = _localPod?.Phase == OrbitalPodPhase.RetroBurn;
+                Color bracketCol = burning ? OrangeCol : CyanCol;
+
+                float altFrac = Math.Clamp(agl / 410f, 0f, 1f);
+                const float barX = 72f;
+                const float barH = 76f;
+                Vector2 topL = center + new Vector2(-barX, -barH * 0.5f);
+                Vector2 topR = center + new Vector2(barX, -barH * 0.5f);
+                DrawLine(topL, topL + new Vector2(0f, barH), new Color(BorderCol.R, BorderCol.G, BorderCol.B, 0.55f), 2.0f);
+                DrawLine(topR, topR + new Vector2(0f, barH), new Color(BorderCol.R, BorderCol.G, BorderCol.B, 0.55f), 2.0f);
+
+                float fillH = barH * altFrac;
+                DrawLine(topL + new Vector2(0f, barH - fillH), topL + new Vector2(0f, barH), bracketCol, 3.0f);
+                DrawLine(topR + new Vector2(0f, barH - fillH), topR + new Vector2(0f, barH), bracketCol, 3.0f);
+
+                DrawString(
+                    ThemeDB.FallbackFont,
+                    center + new Vector2(-46f, 54f),
+                    $"ALT {agl:F0}m  |  {vel:F0}m/s",
+                    HorizontalAlignment.Left,
+                    -1,
+                    11,
+                    bracketCol);
+                if (burning)
+                {
+                    DrawString(
+                        ThemeDB.FallbackFont,
+                        center + new Vector2(-46f, -52f),
+                        "RETRO BURN ACTIVE",
+                        HorizontalAlignment.Left,
+                        -1,
+                        11,
+                        OrangeCol);
+                }
                 return;
             }
 
@@ -1505,6 +1624,42 @@ public partial class Hud : CanvasLayer
                 }
             }
 
+            // Active descending Orbital Pods (cyan/gold diamonds for gear, chevrons for contenders)
+            var pods = _session.ActivePods;
+            for (int i = 0; i < pods.Count; i++)
+            {
+                var pod = pods[i];
+                if (pod.Phase == OrbitalPodPhase.Popped) continue;
+                var pp = ClampToRadarDisc(center, MathF.Max(4f, radius - 5f), WorldToRadar(center, scale, pod.X, pod.Z, _cameraYaw));
+                if (pod.PodKind == OrbitalPodKind.Contender)
+                {
+                    bool isLocalPod = pod.ContenderId == localId;
+                    Color pCol = isLocalPod ? OliveCol : OrangeCol;
+                    float sz = isLocalPod ? 5.5f : 3.6f;
+                    var pts = new[]
+                    {
+                        pp + new Vector2(0f, -sz),
+                        pp + new Vector2(-sz * 0.8f, sz * 0.7f),
+                        pp + new Vector2(sz * 0.8f, sz * 0.7f)
+                    };
+                    DrawColoredPolygon(pts, pCol);
+                }
+                else
+                {
+                    bool isImp = pod.WaveIndex > 0 || pod.Module?.IsImperial == true;
+                    Color gCol = isImp ? GoldCol : CyanCol;
+                    const float d = 3.2f;
+                    var pts = new[]
+                    {
+                        pp + new Vector2(0f, -d),
+                        pp + new Vector2(d, 0f),
+                        pp + new Vector2(0f, d),
+                        pp + new Vector2(-d, 0f)
+                    };
+                    DrawColoredPolygon(pts, gCol);
+                }
+            }
+
             // Spectator Wall (LOS / Tourist horizon rule / 5s ghost memory; hidden Exemplars vanish!)
             var contenderContacts = _session.LocalContenderContacts;
             var spectatorContacts = _session.LocalSpectatorContacts;
@@ -1577,7 +1732,7 @@ public partial class Hud : CanvasLayer
             for (int i = 0; i < state.Contenders.Count; i++)
             {
                 var c = state.Contenders[i];
-                if (!c.Alive) continue;
+                if (!c.IsGroundedActive) continue;
 
                 if (c.Id == localId)
                 {

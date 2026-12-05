@@ -255,6 +255,28 @@ public partial class ParticlePool : Node3D
                     }
                     break;
                 }
+
+                case DropPodEvent dpe:
+                    if ((DropPodEventKind)dpe.Kind == DropPodEventKind.PodTouchdownBlowPetals)
+                    {
+                        bool isLocal = dpe.ContenderId == session.LocalContenderId;
+                        bool isContender = dpe.PodKind == (byte)OrbitalPodKind.Contender;
+                        Vector3 pos = new(dpe.X, dpe.Y, dpe.Z);
+                        Vector3 nrm = new(dpe.NormalX, dpe.NormalY, dpe.NormalZ);
+                        if (nrm.LengthSquared() < 1e-4f) nrm = Vector3.Up;
+                        nrm = nrm.Normalized();
+                        EmitPodTouchdownBurst(pos, nrm, sampleGroundTint(pos.X, pos.Z), isContender, isLocal, camPos, hasCam);
+                    }
+                    else if ((DropPodEventKind)dpe.Kind == DropPodEventKind.PodRetroBurnStart)
+                    {
+                        bool isLocal = dpe.ContenderId == session.LocalContenderId;
+                        Vector3 pos = new(dpe.X, dpe.Y, dpe.Z);
+                        if (isLocal || !hasCam || pos.DistanceSquaredTo(camPos) <= 220f * 220f)
+                        {
+                            SpawnFlashLight(pos - new Vector3(0f, 0.8f, 0f), new Color(1.0f, 0.62f, 0.22f), 4.5f, 15f, 0.14f, priority: isLocal ? 9 : 4);
+                        }
+                    }
+                    break;
             }
         }
     }
@@ -917,6 +939,190 @@ public partial class ParticlePool : Node3D
         if (!hasCam || pos.DistanceSquaredTo(camPos) <= 95f * 95f)
         {
             SpawnFlashLight(pos + new Vector3(0f, 1.2f, 0f), new Color(1.0f, 0.56f, 0.14f), 6.2f, 16f, 0.18f, priority: 10);
+        }
+    }
+
+    public void EmitPodReentryStreak(Vector3 podPos, Vector3 podVel, float heatGlow, bool isContender, Vector3 camPos, bool hasCam)
+    {
+        EnsureInitialized();
+        if (hasCam && podPos.DistanceSquaredTo(camPos) > 650f * 650f)
+        {
+            return;
+        }
+
+        float scale = isContender ? 1.25f : 0.85f;
+        Vector3 upTrail = (-podVel.Normalized()) * (3.5f + NextFloat() * 3.0f);
+        SpawnParticle(new ParticleSlot
+        {
+            Active = true,
+            Mode = ModeSteamFire,
+            Position = podPos + new Vector3(NextSigned() * 0.55f, 0.6f, NextSigned() * 0.55f),
+            Velocity = upTrail + new Vector3(NextSigned() * 1.1f, 1.8f, NextSigned() * 1.1f),
+            Gravity = -1.5f,
+            Drag = 2.2f,
+            StartSize = 0.85f * scale,
+            EndSize = 0.28f * scale,
+            AspectY = 2.0f,
+            Rotation = NextFloat() * MathF.Tau,
+            AngularVel = NextSigned() * 2.5f,
+            Emissive = 2.4f + heatGlow * 1.4f,
+            ColorStart = new Color(1.0f, 0.64f, 0.20f, 0.88f),
+            ColorEnd = new Color(0.75f, 0.22f, 0.06f, 0.0f),
+            Lifetime = 0.20f + NextFloat() * 0.10f
+        });
+    }
+
+    public void EmitPodRetroBurn(
+        Vector3 podBasePos,
+        float agl,
+        Color groundTint,
+        bool isContender,
+        bool isLocal,
+        Vector3 camPos,
+        bool hasCam)
+    {
+        EnsureInitialized();
+        float distSq = hasCam ? podBasePos.DistanceSquaredTo(camPos) : 0f;
+        if (hasCam && distSq > 480f * 480f)
+        {
+            return;
+        }
+
+        float scale = isContender ? 1.20f : 0.85f;
+        // Downward fiery retro plume
+        for (int i = 0; i < 2; i++)
+        {
+            SpawnParticle(new ParticleSlot
+            {
+                Active = true,
+                Mode = ModeSteamFire,
+                Position = podBasePos + new Vector3(NextSigned() * 0.65f, 0.05f, NextSigned() * 0.65f),
+                Velocity = new Vector3(NextSigned() * 2.2f, -(14f + NextFloat() * 9f), NextSigned() * 2.2f),
+                Gravity = -2.0f,
+                Drag = 2.4f,
+                StartSize = 0.72f * scale,
+                EndSize = 1.65f * scale,
+                AspectY = 1.45f,
+                Rotation = NextFloat() * MathF.Tau,
+                AngularVel = NextSigned() * 3.0f,
+                Emissive = 3.1f,
+                ColorStart = new Color(1.0f, 0.72f, 0.26f, 0.94f),
+                ColorEnd = new Color(0.85f, 0.24f, 0.05f, 0.0f),
+                Lifetime = 0.16f + NextFloat() * 0.08f
+            });
+        }
+
+        // Hot retro ember spark
+        if (NextFloat() < 0.7f)
+        {
+            SpawnParticle(new ParticleSlot
+            {
+                Active = true,
+                Mode = ModeSparkStreak,
+                Position = podBasePos + new Vector3(NextSigned() * 0.7f, 0.1f, NextSigned() * 0.7f),
+                Velocity = new Vector3(NextSigned() * 6.5f, -(9f + NextFloat() * 6f), NextSigned() * 6.5f),
+                Gravity = 6.0f,
+                Drag = 1.2f,
+                StartSize = 0.26f,
+                EndSize = 0.10f,
+                AspectY = 1.6f,
+                Rotation = NextFloat() * MathF.Tau,
+                AngularVel = 0f,
+                Emissive = 3.2f,
+                ColorStart = new Color(1.0f, 0.78f, 0.30f, 0.96f),
+                ColorEnd = new Color(0.95f, 0.28f, 0.06f, 0.0f),
+                Lifetime = 0.18f + NextFloat() * 0.08f
+            });
+        }
+
+        // Ground dust wash when < 55m AGL
+        if (agl < 55f && (!hasCam || distSq <= 240f * 240f))
+        {
+            float washT = Math.Clamp(1f - agl / 55f, 0.15f, 1f);
+            Vector3 groundPos = podBasePos - new Vector3(0f, MathF.Max(0f, agl), 0f) + new Vector3(0f, 0.25f, 0f);
+            Color dustStart = new(groundTint.R, groundTint.G, groundTint.B, 0.56f * washT);
+            Color dustEnd = new(groundTint.R * 0.9f, groundTint.G * 0.9f, groundTint.B * 0.9f, 0.0f);
+            int dustCount = isContender ? 2 : 1;
+            for (int d = 0; d < dustCount; d++)
+            {
+                float ang = NextFloat() * MathF.Tau;
+                float spd = (6.5f + NextFloat() * 7.0f) * washT * scale;
+                SpawnParticle(new ParticleSlot
+                {
+                    Active = true,
+                    Mode = ModeDustSmoke,
+                    Position = groundPos + new Vector3(MathF.Cos(ang) * 0.9f, 0f, MathF.Sin(ang) * 0.9f),
+                    Velocity = new Vector3(MathF.Cos(ang) * spd, 1.2f + NextFloat() * 1.4f, MathF.Sin(ang) * spd),
+                    Gravity = 0.35f,
+                    Drag = 2.6f,
+                    StartSize = 0.85f * scale,
+                    EndSize = 2.35f * scale,
+                    AspectY = 1.0f,
+                    Rotation = NextFloat() * MathF.Tau,
+                    AngularVel = NextSigned() * 1.8f,
+                    Emissive = 0f,
+                    ColorStart = dustStart,
+                    ColorEnd = dustEnd,
+                    Lifetime = 0.42f + NextFloat() * 0.18f
+                });
+            }
+        }
+
+        if (isLocal || !hasCam || distSq <= 95f * 95f)
+        {
+            SpawnFlashLight(podBasePos - new Vector3(0f, 0.6f, 0f), new Color(1.0f, 0.60f, 0.18f), 3.8f, 14f, 0.09f, priority: isLocal ? 8 : 3);
+        }
+    }
+
+    public void EmitPodTouchdownBurst(
+        Vector3 pos,
+        Vector3 normal,
+        Color groundTint,
+        bool isContender,
+        bool isLocal,
+        Vector3 camPos,
+        bool hasCam)
+    {
+        EnsureInitialized();
+        float distSq = hasCam ? pos.DistanceSquaredTo(camPos) : 0f;
+        if (!isLocal && hasCam && distSq > 360f * 360f)
+        {
+            return;
+        }
+
+        float scale = isContender ? 1.35f : 0.95f;
+        int dustCount = isContender ? 7 : 4;
+        Color dustStart = new(groundTint.R, groundTint.G, groundTint.B, 0.68f);
+        Color dustEnd = new(groundTint.R * 0.88f, groundTint.G * 0.88f, groundTint.B * 0.88f, 0.0f);
+        for (int i = 0; i < dustCount; i++)
+        {
+            float ang = (i / (float)dustCount) * MathF.Tau + NextFloat() * 0.4f;
+            float spd = (7.5f + NextFloat() * 6.5f) * scale;
+            SpawnParticle(new ParticleSlot
+            {
+                Active = true,
+                Mode = ModeDustSmoke,
+                Position = pos + normal * 0.35f + new Vector3(MathF.Cos(ang) * 1.1f, 0f, MathF.Sin(ang) * 1.1f),
+                Velocity = new Vector3(MathF.Cos(ang) * spd, 1.8f + NextFloat() * 2.2f, MathF.Sin(ang) * spd),
+                Gravity = 0.45f,
+                Drag = 2.2f,
+                StartSize = 0.95f * scale,
+                EndSize = 2.55f * scale,
+                AspectY = 1.0f,
+                Rotation = NextFloat() * MathF.Tau,
+                AngularVel = NextSigned() * 1.6f,
+                Emissive = 0f,
+                ColorStart = dustStart,
+                ColorEnd = dustEnd,
+                Lifetime = 0.55f + NextFloat() * 0.25f
+            });
+        }
+
+        SpawnSparkBurst(pos + normal * 0.5f, normal, isContender ? 8 : 4, new Color(1.0f, 0.68f, 0.20f, 0.98f), 16f * scale);
+
+        if (isLocal || !hasCam || distSq <= 140f * 140f)
+        {
+            SpawnFlashLight(pos + normal * 1.2f, new Color(1.0f, 0.58f, 0.16f), 5.8f, 18f, 0.18f, priority: isLocal ? 10 : 6);
         }
     }
 

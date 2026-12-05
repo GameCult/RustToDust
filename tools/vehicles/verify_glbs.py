@@ -462,9 +462,71 @@ def validate_gear(gid: str) -> dict[str, Any]:
     }
 
 
+def validate_drop_pod() -> dict[str, Any]:
+    glb_path = VEHICLES_DIR / "drop_pod" / "drop_pod.glb"
+    if not glb_path.is_file():
+        raise AssertionError(f"Missing drop_pod GLB: {glb_path}")
+    gltf, bin_blob = parse_glb(glb_path)
+    tri_total, g_min, g_max = compute_glb_stats(gltf, bin_blob)
+    if tri_total < 400 or tri_total > 12000:
+        raise AssertionError(f"drop_pod: unexpected tri count {tri_total}")
+    if abs(float(g_min[1])) > 0.02:
+        raise AssertionError(f"drop_pod: not grounded at minY=0 (got {g_min[1]:.4f})")
+
+    size = g_max - g_min
+    if size[1] < 4.0 or size[1] > 5.2 or size[0] < 2.2 or size[0] > 3.4:
+        raise AssertionError(f"drop_pod: unexpected dimensions {size}")
+
+    nodes = gltf.get("nodes", [])
+    meshes = gltf.get("meshes", [])
+    accessors = gltf.get("accessors", [])
+    buffer_views = gltf.get("bufferViews", [])
+    node_names = {n.get("name", ""): n for n in nodes}
+
+    for req in ("DropPodRoot", "CoreBody", "RetroNozzle"):
+        if req not in node_names:
+            raise AssertionError(f"drop_pod: missing required node {req!r}")
+
+    petal_centroids = []
+    for i in range(4):
+        pname = f"Petal_{i}"
+        if pname not in node_names or "mesh" not in node_names[pname]:
+            raise AssertionError(f"drop_pod: missing mesh node {pname!r}")
+        p_mesh = meshes[node_names[pname]["mesh"]]
+        p_min = np.array([math.inf, math.inf, math.inf], dtype=np.float64)
+        p_max = np.array([-math.inf, -math.inf, -math.inf], dtype=np.float64)
+        for prim in p_mesh.get("primitives", []):
+            attrs = prim.get("attributes", {})
+            if "COLOR_0" not in attrs:
+                raise AssertionError(f"drop_pod: {pname} primitive missing COLOR_0 weathering")
+            pts = _read_accessor(accessors, buffer_views, bin_blob, attrs["POSITION"])
+            p_min = np.minimum(p_min, pts.min(axis=0))
+            p_max = np.maximum(p_max, pts.max(axis=0))
+        local_center = (p_min + p_max) * 0.5
+        offset = float(np.linalg.norm(local_center))
+        if offset > 0.03:
+            raise AssertionError(f"drop_pod: {pname} local origin not at centroid (offset={offset:.4f}m)")
+        petal_centroids.append(round(offset, 5))
+
+    for m_idx, mesh in enumerate(meshes):
+        for prim in mesh.get("primitives", []):
+            if "COLOR_0" not in prim.get("attributes", {}):
+                raise AssertionError(f"drop_pod: mesh[{m_idx}] missing COLOR_0 weathering")
+
+    return {
+        "id": "drop_pod",
+        "tris": tri_total,
+        "bytes": glb_path.stat().st_size,
+        "minY": round(float(g_min[1]), 4),
+        "size": [round(float(v), 3) for v in size],
+        "petalOffsets": petal_centroids,
+    }
+
+
 def main() -> int:
     v_reports = [validate_vehicle(v) for v in EXPECTED_VEHICLES]
     g_reports = [validate_gear(g) for g in EXPECTED_GEAR]
+    pod_report = validate_drop_pod()
     print("=== VEHICLE GLB VALIDATION PASSED ===")
     for r in v_reports:
         mech_tag = f" | dofs={r['mechanisms']}" if r["mechanisms"] else ""
@@ -472,6 +534,8 @@ def main() -> int:
     print("=== GEAR GLB VALIDATION PASSED ===")
     for r in g_reports:
         print(f"  {r['id']:14s} | tris={r['tris']:4d} | size={r['size']} | {r['bytes']/1024:.1f} KiB")
+    print("=== DROP POD GLB VALIDATION PASSED ===")
+    print(f"  {pod_report['id']:10s} | tris={pod_report['tris']:5d} | size={pod_report['size']} | minY={pod_report['minY']} | petalPivotOffsets={pod_report['petalOffsets']} | {pod_report['bytes']/1024:.1f} KiB")
     return 0
 
 

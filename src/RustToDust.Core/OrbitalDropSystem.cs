@@ -312,10 +312,10 @@ namespace RustToDust.Core
                 ? MathF.Max(terrainNext, sampleNext.SurfaceY)
                 : terrainNext;
 
-            // 3. Closing speed & burn trigger (accounts for both terrain slope and surface step)
+            // 3. Closing speed & burn trigger (use continuous terrain slope so vertical building edges never spike vClose to ~800 m/s)
             float vDown = MathF.Max(0f, -pod.VelY);
-            float surfaceRiseRate = MathF.Max(0f, (surfaceNext - surfaceNow) / dt);
-            float vClose = vDown + surfaceRiseRate;
+            float slopeRiseRate = MathF.Max(0f, (terrainNext - terrainNow) / dt);
+            float vClose = vDown + slopeRiseRate;
             float hBurn = MathF.Max(
                 8.0f,
                 MathF.Max(0f, vClose * vClose - vTouch * vTouch) / (2f * aNetNom) + preset.SafetyMarginM);

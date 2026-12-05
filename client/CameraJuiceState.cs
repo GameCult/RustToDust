@@ -146,6 +146,47 @@ public sealed class CameraJuiceState
                 case SpectatorDestroyedEvent sdet:
                     ApplyDeathTrauma(isContender: false, sdet.SpectatorId, localPos, resolveActor);
                     break;
+
+                case DropPodEvent dpe:
+                {
+                    var kind = (DropPodEventKind)dpe.Kind;
+                    if (dpe.ContenderId == localContenderId)
+                    {
+                        if (kind == DropPodEventKind.PodRetroBurnStart)
+                        {
+                            AddTrauma(0.18f);
+                        }
+                        else if (kind == DropPodEventKind.PodTouchdownBlowPetals)
+                        {
+                            AddTrauma(0.36f);
+                        }
+                    }
+                    else if (kind == DropPodEventKind.PodTouchdownBlowPetals)
+                    {
+                        float dx = dpe.X - localPos.X;
+                        float dy = dpe.Y - localPos.Y;
+                        float dz = dpe.Z - localPos.Z;
+                        float distSq = dx * dx + dy * dy + dz * dz;
+                        if (distSq < 48f * 48f)
+                        {
+                            float falloff = 1f - MathF.Sqrt(distSq) / 48f;
+                            AddTrauma(0.18f * falloff);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    public void ApplyOrbitalBurnRumble(float burnIntensity)
+    {
+        if (float.IsFinite(burnIntensity) && burnIntensity > 0f)
+        {
+            float target = Math.Clamp(burnIntensity, 0f, 1f) * 0.20f;
+            if (Trauma < target)
+            {
+                Trauma = target;
             }
         }
     }

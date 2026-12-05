@@ -24,7 +24,11 @@ namespace RustToDust.Core.Audio
         UiHitKill,
         UiOverheatAlarm,
         UiPickupModule,
-        UiPickupImperial
+        UiPickupImperial,
+        PodRetroBurnLoop,
+        PodSlamImpact,
+        PodPetalBlow,
+        UiDropWaveKlaxon
     }
 
     public sealed record PcmClipData(
@@ -154,7 +158,11 @@ namespace RustToDust.Core.Audio
             (ProceduralCueId.UiHitKill, "ui_hit_kill"),
             (ProceduralCueId.UiOverheatAlarm, "ui_overheat_alarm"),
             (ProceduralCueId.UiPickupModule, "ui_pickup_module"),
-            (ProceduralCueId.UiPickupImperial, "ui_pickup_imperial")
+            (ProceduralCueId.UiPickupImperial, "ui_pickup_imperial"),
+            (ProceduralCueId.PodRetroBurnLoop, "pod_retro_burn"),
+            (ProceduralCueId.PodSlamImpact, "pod_slam"),
+            (ProceduralCueId.PodPetalBlow, "pod_petal_pop"),
+            (ProceduralCueId.UiDropWaveKlaxon, "ui_drop_wave")
         };
 
         public static IReadOnlyList<(ProceduralCueId Cue, string Key)> CueRegistry => AllCues;
@@ -404,6 +412,26 @@ namespace RustToDust.Core.Audio
                     key = "ui_pickup_imperial";
                     isLoop = false;
                     buf = GenUiPickupImperial();
+                    break;
+                case ProceduralCueId.PodRetroBurnLoop:
+                    key = "pod_retro_burn";
+                    isLoop = true;
+                    buf = GenPodRetroBurnLoop();
+                    break;
+                case ProceduralCueId.PodSlamImpact:
+                    key = "pod_slam";
+                    isLoop = false;
+                    buf = GenPodSlamImpact();
+                    break;
+                case ProceduralCueId.PodPetalBlow:
+                    key = "pod_petal_pop";
+                    isLoop = false;
+                    buf = GenPodPetalBlow();
+                    break;
+                case ProceduralCueId.UiDropWaveKlaxon:
+                    key = "ui_drop_wave";
+                    isLoop = false;
+                    buf = GenUiDropWaveKlaxon();
                     break;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(cue), cue, null);
@@ -770,6 +798,90 @@ namespace RustToDust.Core.Audio
                 float c2 = t2 >= 0f ? (MathF.Sin(MathF.Tau * 1320f * t2) + 0.35f * MathF.Sin(MathF.Tau * 2640f * t2)) : 0f;
                 float fadeOut = u > 0.86f ? (1f - (u - 0.86f) / 0.14f) : 1f;
                 s[i] = (c1 * e1 * 0.48f + c2 * e2 * 0.56f) * fadeOut;
+            }
+            NormalizePeak(s, 0.82f);
+            return s;
+        }
+
+        private static float[] GenPodRetroBurnLoop()
+        {
+            int n = SampleRate;
+            float[] rumbleNoise = GeneratePeriodicFilteredNoise(n, 0xA17C9311u, lpAlpha: 0.08f);
+            float[] jetRoar = GeneratePeriodicFilteredNoise(n, 0x55E2B409u, lpAlpha: 0.12f);
+            var s = new float[n];
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float pulse = 1f + 0.14f * MathF.Sin(MathF.Tau * 19f * t);
+                float sub = 0.34f * MathF.Sin(MathF.Tau * 46f * t) + 0.22f * MathF.Sin(MathF.Tau * 73f * t);
+                float turbine = 0.10f * MathF.Sin(MathF.Tau * 184f * t);
+                s[i] = (sub + turbine + rumbleNoise[i] * 1.85f + jetRoar[i] * 1.35f) * pulse;
+            }
+            NormalizePeak(s, 0.84f);
+            return s;
+        }
+
+        private static float[] GenPodSlamImpact()
+        {
+            int n = (int)(0.62f * SampleRate);
+            var s = new float[n];
+            uint rng = 0x3D18A275u;
+            float lp = 0f;
+            float phase = 0f;
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float u = i / (float)(n - 1);
+                float freq = 26f + 98f * MathF.Exp(-t * 28f);
+                phase += MathF.Tau * freq / SampleRate;
+                float sub = MathF.Sin(phase) * MathF.Exp(-t * 6.8f);
+                float white = NextSignedNoise(ref rng);
+                lp = lp * 0.84f + white * 0.16f;
+                float crunch = (white * 0.25f + lp * 1.4f) * MathF.Exp(-t * 9.5f);
+                float bell = (MathF.Sin(MathF.Tau * 210f * t) + 0.45f * MathF.Sin(MathF.Tau * 335f * t)) * MathF.Exp(-t * 14f);
+                float attack = MathF.Min(1f, t / 0.002f);
+                float fadeOut = u > 0.84f ? (1f - (u - 0.84f) / 0.16f) : 1f;
+                s[i] = (sub * 0.85f + crunch * 0.55f + bell * 0.26f) * attack * fadeOut;
+            }
+            NormalizePeak(s, 0.88f);
+            return s;
+        }
+
+        private static float[] GenPodPetalBlow()
+        {
+            int n = (int)(0.42f * SampleRate);
+            var s = new float[n];
+            uint rng = 0x71B4C20Eu;
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float u = i / (float)(n - 1);
+                float boltSnap = MathF.Sin(MathF.Tau * (940f - 520f * MathF.Min(1f, t * 14f)) * t) * MathF.Exp(-t * 36f);
+                float clang = (MathF.Sin(MathF.Tau * 412f * t) + 0.6f * MathF.Sin(MathF.Tau * 685f * t)) * MathF.Exp(-t * 16f);
+                float hiss = NextSignedNoise(ref rng) * MathF.Exp(-t * 12f);
+                float attack = MathF.Min(1f, t / 0.0015f);
+                float fadeOut = u > 0.82f ? (1f - (u - 0.82f) / 0.18f) : 1f;
+                s[i] = (boltSnap * 0.55f + clang * 0.45f + hiss * 0.48f) * attack * fadeOut;
+            }
+            NormalizePeak(s, 0.84f);
+            return s;
+        }
+
+        private static float[] GenUiDropWaveKlaxon()
+        {
+            int n = (int)(0.54f * SampleRate);
+            var s = new float[n];
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float u = i / (float)(n - 1);
+                float e1 = MathF.Min(1f, t / 0.006f) * MathF.Exp(-t * 8.5f);
+                float t2 = t - 0.18f;
+                float e2 = t2 >= 0f ? MathF.Min(1f, t2 / 0.006f) * MathF.Exp(-t2 * 7.5f) : 0f;
+                float horn1 = MathF.Sin(MathF.Tau * 392f * t) + 0.42f * MathF.Sin(MathF.Tau * 588f * t);
+                float horn2 = t2 >= 0f ? (MathF.Sin(MathF.Tau * 523.25f * t2) + 0.42f * MathF.Sin(MathF.Tau * 784.88f * t2)) : 0f;
+                float fadeOut = u > 0.86f ? (1f - (u - 0.86f) / 0.14f) : 1f;
+                s[i] = (horn1 * e1 * 0.48f + horn2 * e2 * 0.54f) * fadeOut;
             }
             NormalizePeak(s, 0.82f);
             return s;

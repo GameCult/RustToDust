@@ -101,6 +101,9 @@ public partial class ArenaRenderer : Node3D
     private readonly Dictionary<(bool IsContender, int Id), float> _tireDustNextTime = new();
     private readonly Dictionary<(bool IsContender, int Id), float> _thermalVentNextTime = new();
     private readonly Dictionary<(bool IsContender, int Id), float> _damageSmokeNextTime = new();
+    private readonly Dictionary<int, float> _podStreakNextTime = new();
+    private readonly Dictionary<int, float> _podRetroNextTime = new();
+    private long _lastPodEventId;
     private float _vfxClock;
 
     private readonly Dictionary<int, ActorVisual> _contenderVisuals = new();
@@ -344,6 +347,7 @@ public partial class ArenaRenderer : Node3D
         SyncContenders(session, dt, alpha, hasCam, camPos);
         SyncSpectators(session, elapsedSeconds, dt, alpha, hasCam, camPos);
         SyncGroundDrops(state, elapsedSeconds, hasCam, camPos);
+        SyncOrbitalPods(session, alpha, hasCam, camPos);
         _debris.Step(dt, state.Terrain);
         _debris.SubmitToPool(_partPool);
         _partPool.EndFrame();
@@ -377,6 +381,7 @@ public partial class ArenaRenderer : Node3D
         }
 
         EmitContinuousActorParticles(session, hasCam, camPos, sampleGroundTint);
+        ConsumeDropPodEvents(session, events, camPos, hasCam);
         UpdateExplosiveRingsAndCores(events, stepDt);
         _particles.AdvanceAndCommit(stepDt);
     }
@@ -472,6 +477,9 @@ public partial class ArenaRenderer : Node3D
         _tireDustNextTime.Clear();
         _thermalVentNextTime.Clear();
         _damageSmokeNextTime.Clear();
+        _podStreakNextTime.Clear();
+        _podRetroNextTime.Clear();
+        _lastPodEventId = 0;
         _vfxClock = 0f;
         _activeBeamCount = 0;
         if (_vfxBeamMm is not null)
@@ -558,11 +566,11 @@ public partial class ArenaRenderer : Node3D
         for (int i = 0; i < contenders.Count; i++)
         {
             var c = contenders[i];
-            if (!c.Alive || !session.IsContenderVisible(c.Id))
+            if (!c.IsGroundedActive || !session.IsContenderVisible(c.Id))
             {
                 if (_contenderVisuals.TryGetValue(c.Id, out var hiddenVis))
                 {
-                    if (!c.Alive)
+                    if (!c.IsGroundedActive)
                     {
                         hiddenVis.Visual.SyncDamageAndHeat(c.Grid, _debris, Vector3.Zero);
                     }
@@ -1005,6 +1013,201 @@ public partial class ArenaRenderer : Node3D
         _dropPillarMmi.Visible = pillarCount > 0;
     }
 
+    private void SyncOrbitalPods(IClientArenaSession session, float alpha, bool hasCam, Vector3 camPos)
+    {
+        var pods = session.ActivePods;
+        if (pods.Count == 0)
+        {
+            return;
+        }
+
+        var podTpl = _assetCache.GetOrLoadDropPod();
+        int localId = session.LocalContenderId;
+
+        for (int i = 0; i < pods.Count; i++)
+        {
+            var pod = pods[i];
+            if (pod.Phase == OrbitalPodPhase.Popped)
+            {
+                continue;
+            }
+
+            Vector3 pos = new Vector3(
+                Mathf.Lerp(pod.PrevX, pod.X, alpha),
+                Mathf.Lerp(pod.PrevY, pod.Y, alpha),
+                Mathf.Lerp(pod.PrevZ, pod.Z, alpha));
+
+            var qPrev = new Quaternion(pod.PrevRotX, pod.PrevRotY, pod.PrevRotZ, pod.PrevRotW).Normalized();
+            var qCurr = new Quaternion(pod.CurrRotX, pod.CurrRotY, pod.CurrRotZ, pod.CurrRotW).Normalized();
+            Quaternion q = qPrev.Slerp(qCurr, alpha);
+
+            Transform3D podXf = BuildPodTransform(pos, q, pod.VelX, pod.VelZ, pod.PodKind);
+            float roleIdx = ResolvePodRoleIndex(pod.PodKind, pod.ContenderId, localId, pod.WaveIndex, pod.Module?.IsImperial == true);
+            float heat = pod.Phase == OrbitalPodPhase.RetroBurn
+                ? 0.28f
+                : Math.Clamp(pod.HeatGlow * 0.16f, 0f, 0.18f);
+            float scorch = Math.Clamp(pod.Scorch * 0.7f, 0f, 0.55f);
+            Color custom = new(scorch, heat, roleIdx, 1f);
+
+            bool wantsShadow = !hasCam || pos.DistanceSquaredTo(camPos) <= 65f * 65f;
+            _partPool.Submit(podTpl.CoreMesh, in podXf, in custom, wantsShadow);
+
+            for (int p = 0; p < 4; p++)
+            {
+                Transform3D petalXf = podXf * podTpl.PetalLocalTransforms[p];
+                _partPool.Submit(podTpl.PetalMesh, in petalXf, in custom, wantsShadow: false);
+            }
+        }
+    }
+
+    private static Transform3D BuildPodTransform(
+        Vector3 pos,
+        Quaternion baseRot,
+        float velX,
+        float velZ,
+        OrbitalPodKind podKind)
+    {
+        Basis basis = new(baseRot);
+        float horizSpeed = MathF.Sqrt(velX * velX + velZ * velZ);
+        if (horizSpeed > 0.5f)
+        {
+            Vector3 horizDir = new Vector3(velX / horizSpeed, 0f, velZ / horizSpeed);
+            Vector3 tiltAxis = Vector3.Up.Cross(horizDir);
+            if (tiltAxis.LengthSquared() > 1e-4f)
+            {
+                float tiltRad = Math.Clamp(horizSpeed * 0.0085f, 0f, Mathf.DegToRad(14f));
+                basis = new Basis(tiltAxis.Normalized(), tiltRad) * basis;
+            }
+        }
+        float scale = podKind == OrbitalPodKind.Contender ? 1.0f : 0.72f;
+        if (MathF.Abs(scale - 1.0f) > 1e-3f)
+        {
+            basis *= Basis.FromScale(Vector3.One * scale);
+        }
+        return new Transform3D(basis, pos);
+    }
+
+    private static float ResolvePodRoleIndex(
+        OrbitalPodKind podKind,
+        int contenderId,
+        int localId,
+        int waveIndex,
+        bool isImperialGear)
+    {
+        if (podKind == OrbitalPodKind.Contender)
+        {
+            return contenderId == localId ? 0f : 1f;
+        }
+        return (waveIndex > 0 || isImperialGear) ? 2f : 5f;
+    }
+
+    private void ConsumeDropPodEvents(
+        IClientArenaSession session,
+        IReadOnlyList<ISimEvent> events,
+        Vector3 camPos,
+        bool hasCam)
+    {
+        var state = session.ViewState;
+        int localId = session.LocalContenderId;
+        VehicleAssetCache.DropPodTemplate? podTpl = null;
+
+        for (int i = 0; i < events.Count; i++)
+        {
+            if (events[i] is not DropPodEvent dpe)
+            {
+                continue;
+            }
+            if (dpe.EventId <= _lastPodEventId)
+            {
+                continue;
+            }
+            _lastPodEventId = dpe.EventId;
+
+            if ((DropPodEventKind)dpe.Kind != DropPodEventKind.PodTouchdownBlowPetals)
+            {
+                continue;
+            }
+
+            bool isContender = dpe.PodKind == (byte)OrbitalPodKind.Contender;
+            bool isLocal = isContender && dpe.ContenderId == localId;
+            if (isContender && !isLocal && !session.IsContenderVisible(dpe.ContenderId))
+            {
+                continue;
+            }
+
+            Vector3 pos = new(dpe.X, dpe.Y, dpe.Z);
+            if (!isLocal && hasCam && pos.DistanceSquaredTo(camPos) > 420f * 420f)
+            {
+                continue;
+            }
+
+            Vector3 normal = new(dpe.NormalX, dpe.NormalY, dpe.NormalZ);
+            if (normal.LengthSquared() < 1e-4f) normal = Vector3.Up;
+            normal = normal.Normalized();
+
+            podTpl ??= _assetCache.GetOrLoadDropPod();
+            float yaw = isContender && dpe.ContenderId >= 0 && dpe.ContenderId < state.Contenders.Count
+                ? state.Contenders[dpe.ContenderId].Yaw
+                : (dpe.PodId * 1.17f);
+            Quaternion q = Quaternion.FromEuler(new Vector3(0f, yaw, 0f));
+            Transform3D podXf = BuildPodTransform(pos, q, 0f, 0f, (OrbitalPodKind)dpe.PodKind);
+
+            bool isImperial = dpe.WaveIndex > 0
+                || (dpe.ModuleId is not null && Catalog.ModulesById.TryGetValue(dpe.ModuleId, out var ms) && ms.IsImperial);
+            float roleIdx = ResolvePodRoleIndex((OrbitalPodKind)dpe.PodKind, dpe.ContenderId, localId, dpe.WaveIndex, isImperial);
+
+            Vector3 blastOrigin = pos + normal * (isContender ? 1.4f : 1.0f);
+            float impulseScale = isContender ? 2.15f : 1.65f;
+            float petalLife = isContender ? 8.0f : 4.5f;
+
+            for (int p = 0; p < 4; p++)
+            {
+                Transform3D petalXf = podXf * podTpl.PetalLocalTransforms[p];
+                _debris.SpawnDetachedPart(
+                    podTpl.PetalMesh,
+                    petalXf,
+                    blastOrigin,
+                    Vector3.Zero,
+                    roleIdx,
+                    impulseScale: impulseScale,
+                    applyScorch: true,
+                    lifetime: petalLife);
+            }
+
+            // Touchdown retro shockwave ring + brief detonation core
+            Vector3 upRef = MathF.Abs(normal.Y) > 0.92f ? Vector3.Forward : Vector3.Up;
+            Vector3 right = upRef.Cross(normal).Normalized();
+            Vector3 fwd = normal.Cross(right).Normalized();
+            Basis ringBasis = new(right, normal, fwd);
+            AddTransient(new TransientVfx
+            {
+                Shape = VfxShape.Ring,
+                Position = pos + normal * 0.22f,
+                Velocity = Vector3.Zero,
+                BaseRotation = ringBasis,
+                StartScale = new Vector3(1.4f, 1.0f, 1.4f),
+                EndScale = new Vector3(isContender ? 11.5f : 6.8f, 0.5f, isContender ? 11.5f : 6.8f),
+                ColorStart = new Color(3.4f, 1.85f, 0.55f, 0.94f),
+                ColorEnd = new Color(1.1f, 0.45f, 0.16f, 0.0f),
+                Age = 0f,
+                Lifetime = isContender ? 0.42f : 0.30f
+            });
+            AddTransient(new TransientVfx
+            {
+                Shape = VfxShape.Sphere,
+                Position = pos + normal * 0.65f,
+                Velocity = normal * 1.8f,
+                BaseRotation = Basis.Identity,
+                StartScale = Vector3.One * (isContender ? 1.2f : 0.7f),
+                EndScale = Vector3.One * (isContender ? 4.4f : 2.6f),
+                ColorStart = new Color(3.8f, 2.2f, 0.65f, 0.90f),
+                ColorEnd = new Color(0.85f, 0.25f, 0.06f, 0.0f),
+                Age = 0f,
+                Lifetime = isContender ? 0.28f : 0.20f
+            });
+        }
+    }
+
     private void SyncTracerBeams(MatchState state)
     {
         int beamIdx = 0;
@@ -1184,7 +1387,7 @@ public partial class ArenaRenderer : Node3D
         for (int i = 0; i < contenders.Count; i++)
         {
             var c = contenders[i];
-            if (!c.Alive || !session.IsContenderVisible(c.Id))
+            if (!c.IsGroundedActive || !session.IsContenderVisible(c.Id))
             {
                 continue;
             }
@@ -1286,6 +1489,46 @@ public partial class ArenaRenderer : Node3D
                     _damageSmokeNextTime[key] = _vfxClock + 0.11f;
                     Vector3 dmgPos = pos + new Vector3(0f, s.Grid.Spec.HalfHeight * 0.6f, 0f);
                     _particles.EmitDamageSmokeAndFire(dmgPos, coreHpRatio, camPos, hasCam);
+                }
+            }
+        }
+
+        var pods = session.ActivePods;
+        int localId = session.LocalContenderId;
+        for (int i = 0; i < pods.Count; i++)
+        {
+            var pod = pods[i];
+            if (pod.Phase == OrbitalPodPhase.Popped)
+            {
+                continue;
+            }
+            bool isContender = pod.PodKind == OrbitalPodKind.Contender;
+            bool isLocal = isContender && pod.ContenderId == localId;
+            Vector3 podPos = new(pod.X, pod.Y, pod.Z);
+            if (pod.Phase == OrbitalPodPhase.RetroBurn)
+            {
+                float nextBurn = _podRetroNextTime.GetValueOrDefault(pod.PodId);
+                if (_vfxClock >= nextBurn)
+                {
+                    _podRetroNextTime[pod.PodId] = _vfxClock + (isLocal ? 0.045f : 0.065f);
+                    _particles.EmitPodRetroBurn(
+                        podPos,
+                        pod.LastAgl,
+                        sampleGroundTint(pod.X, pod.Z),
+                        isContender,
+                        isLocal,
+                        camPos,
+                        hasCam);
+                }
+            }
+            else if (pod.HeatGlow > 0.12f)
+            {
+                float nextStreak = _podStreakNextTime.GetValueOrDefault(pod.PodId);
+                if (_vfxClock >= nextStreak)
+                {
+                    _podStreakNextTime[pod.PodId] = _vfxClock + 0.085f;
+                    Vector3 podVel = new(pod.VelX, pod.VelY, pod.VelZ);
+                    _particles.EmitPodReentryStreak(podPos, podVel, pod.HeatGlow, isContender, camPos, hasCam);
                 }
             }
         }
