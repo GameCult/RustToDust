@@ -1079,7 +1079,7 @@ namespace RustToDust.Core
         private void LaunchScheduledWave(int waveIndex, DropSurfaceQuery surfaceQuery)
         {
             _currentWaveIndex = waveIndex;
-            var gearSpecs = BuildEscalatingWaveGear(waveIndex);
+            var gearSpecs = BuildEscalatingWaveGear(waveIndex, _state.Seed);
             var gearTargets = new List<(float X, float Z, ChassisSpec? Chassis, ModuleSpec? Module)>(gearSpecs.Count);
             float safeR = MathF.Max(65f, _state.Spectators.SafeRadius * 0.68f);
 
@@ -1150,16 +1150,17 @@ namespace RustToDust.Core
             }
         }
 
-        private static List<(ChassisSpec? Chassis, ModuleSpec? Module)> BuildEscalatingWaveGear(int waveIndex)
+        private static List<(ChassisSpec? Chassis, ModuleSpec? Module)> BuildEscalatingWaveGear(int waveIndex, int matchSeed)
         {
             var list = new List<(ChassisSpec?, ModuleSpec?)>(8);
+            ulong seed = (ulong)(uint)matchSeed;
             switch (waveIndex)
             {
                 case 1:
                     list.Add((Catalog.Hornet, null));
                     list.Add((Catalog.Condor, null));
-                    list.Add((null, Catalog.Autocannon));
-                    list.Add((null, Catalog.Recoilless));
+                    list.Add((null, ProceduralWeaponGenerator.RollForWave(1, seed, 10).Module));
+                    list.Add((null, ProceduralWeaponGenerator.RollForWave(1, seed, 11).Module));
                     list.Add((null, Catalog.Flak));
                     list.Add((null, Catalog.TurboCore));
                     list.Add((null, Catalog.CopperRad));
@@ -1168,8 +1169,8 @@ namespace RustToDust.Core
                 case 2:
                     list.Add((Catalog.Paladin, null));
                     list.Add((Catalog.Manticore, null));
-                    list.Add((null, Catalog.GildedLance));
-                    list.Add((null, Catalog.TouringPlasma));
+                    list.Add((null, ProceduralWeaponGenerator.RollForWave(2, seed, 20).Module));
+                    list.Add((null, ProceduralWeaponGenerator.RollForWave(2, seed, 21).Module));
                     list.Add((null, Catalog.ImperialAegisPd));
                     list.Add((null, Catalog.NobleCore));
                     list.Add((null, Catalog.GoldRadiator));
@@ -1178,8 +1179,8 @@ namespace RustToDust.Core
                 default:
                     list.Add((Catalog.Bastion, null));
                     list.Add((Catalog.Kestrel, null));
-                    list.Add((null, Catalog.GildedLance));
-                    list.Add((null, Catalog.TouringPlasma));
+                    list.Add((null, ProceduralWeaponGenerator.RollForWave(3, seed, 30).Module));
+                    list.Add((null, ProceduralWeaponGenerator.RollForWave(3, seed, 31).Module));
                     list.Add((null, Catalog.ImperialAegisPd));
                     list.Add((null, Catalog.NobleCore));
                     break;
@@ -1477,7 +1478,7 @@ namespace RustToDust.Core
                     WaveIndex = dto.WaveIndex,
                     ContenderId = dto.ContenderId,
                     Chassis = dto.ChassisId is not null && Catalog.ChassisById.TryGetValue(dto.ChassisId, out var cs) ? cs : null,
-                    Module = dto.ModuleId is not null && Catalog.ModulesById.TryGetValue(dto.ModuleId, out var ms) ? ms : null,
+                    Module = Catalog.TryGetModule(dto.ModuleId, out var ms) ? ms : null,
                     AllowFlatRoofLanding = allowFlatRoof,
                     TargetX = dto.X,
                     TargetZ = dto.Z,
@@ -1558,7 +1559,7 @@ namespace RustToDust.Core
                             WaveIndex = ev.WaveIndex,
                             ContenderId = ev.ContenderId,
                             Chassis = ev.ChassisId is not null && Catalog.ChassisById.TryGetValue(ev.ChassisId, out var cs) ? cs : null,
-                            Module = ev.ModuleId is not null && Catalog.ModulesById.TryGetValue(ev.ModuleId, out var ms) ? ms : null,
+                            Module = Catalog.TryGetModule(ev.ModuleId, out var ms) ? ms : null,
                             AllowFlatRoofLanding = allowFlatRoof,
                             TargetX = ev.X,
                             TargetZ = ev.Z,

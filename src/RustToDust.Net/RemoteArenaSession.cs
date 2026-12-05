@@ -752,7 +752,7 @@ namespace RustToDust.Net
                     gd.X,
                     gd.Z,
                     gd.ChassisId is not null && Catalog.ChassisById.TryGetValue(gd.ChassisId, out var cs) ? cs : null,
-                    gd.ModuleId is not null && Catalog.ModulesById.TryGetValue(gd.ModuleId, out var ms) ? ms : null);
+                    Catalog.TryGetModule(gd.ModuleId, out var ms) ? ms : null);
                 d.PickedUp = gd.PickedUp;
             }
 
@@ -814,7 +814,7 @@ namespace RustToDust.Net
                 for (int m = 0; m < sd.Mounted.Count; m++) mounted.Add((sd.Mounted[m].ModuleId, sd.Mounted[m].HardpointId));
                 if (Catalog.TryGetChassisSpecOrExemplar(sd.ChassisId, out var spec))
                 {
-                    s.Grid.ApplyReplicatedLoadout(spec, sd.CoreHp, sd.MaxCoreHp, sd.ArmorBytes, mounted, null, id => Catalog.ModulesById.TryGetValue(id, out var ms) ? ms : null);
+                    s.Grid.ApplyReplicatedLoadout(spec, sd.CoreHp, sd.MaxCoreHp, sd.ArmorBytes, mounted, null, id => Catalog.TryGetModule(id, out var ms) ? ms : null);
                 }
                 _spectatorTimeline[sIdx].Clear();
                 _spectatorVisible[sIdx] = true;
@@ -1514,7 +1514,7 @@ namespace RustToDust.Net
                         _viewState.ApplyReplicatedDropSpawned(
                             ds.DropId, ds.X, ds.Z,
                             ds.ChassisId is not null && Catalog.ChassisById.TryGetValue(ds.ChassisId, out var cs) ? cs : null,
-                            ds.ModuleId is not null && Catalog.ModulesById.TryGetValue(ds.ModuleId, out var ms) ? ms : null);
+                            Catalog.TryGetModule(ds.ModuleId, out var ms) ? ms : null);
                         break;
                     case DropPickedUpEvent dp:
                         _viewState.ApplyReplicatedDropPickedUp(dp.DropId);
@@ -1577,6 +1577,9 @@ namespace RustToDust.Net
                         break;
                     case DropPodEvent dpe:
                         _viewState.OrbitalDrop.ApplyReplicatedDropPodEvent(dpe, QueryLocalDropSurface);
+                        break;
+                    case OrdnanceNodeEvent:
+                        // Forwarded to _pendingClientEvents; ClientOrdnanceMirror attaches in Cut 7b
                         break;
                     case SpectatorDestroyedEvent sdet:
                     {
@@ -1691,7 +1694,7 @@ namespace RustToDust.Net
                 cl.ArmorBytes,
                 mounted,
                 cl.CargoIds,
-                id => Catalog.ModulesById.TryGetValue(id, out var ms) ? ms : null);
+                id => Catalog.TryGetModule(id, out var ms) ? ms : null);
         }
 
         private static void PushPoseSample(List<PoseSample> timeline, float simTime, Vector3 pos, Quaternion rot, Vector3 vel)

@@ -481,6 +481,26 @@ namespace RustToDust.Core
         public static readonly IReadOnlyDictionary<string, ModuleSpec> ModulesById =
             AllModules.ToDictionary(m => m.Id, StringComparer.OrdinalIgnoreCase);
 
+        public static bool TryGetModule(string? id, out ModuleSpec spec)
+        {
+            if (string.IsNullOrEmpty(id))
+            {
+                spec = null!;
+                return false;
+            }
+            if (ModulesById.TryGetValue(id, out spec!))
+            {
+                return true;
+            }
+            if (ProceduralWeaponGenerator.TryParseId(id, out var key))
+            {
+                spec = ProceduralWeaponGenerator.Generate(key).Module;
+                return true;
+            }
+            spec = null!;
+            return false;
+        }
+
         public static ChassisGrid CreateStarterBuggy()
         {
             var grid = new ChassisGrid(Jackal);

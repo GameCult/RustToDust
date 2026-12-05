@@ -23,10 +23,14 @@ namespace RustToDust.Core
 
     public enum WeaponVisualClass
     {
-        KineticLight,
-        Autocannon,
-        Explosive,
-        ThermalBeam
+        KineticLight = 0,
+        Autocannon = 1,
+        Explosive = 2,
+        ThermalBeam = 3,
+        GaussRail = 4,
+        PlasmaPpc = 5,
+        RocketSalvo = 6,
+        SwarmSmart = 7
     }
 
     public enum HitTargetKind
@@ -402,11 +406,15 @@ namespace RustToDust.Core
         public long AllocateHitEventId() => _nextHitEventId++;
         public int AllocateTracerId() => _nextTracerId++;
 
+        public static WeaponVisualClass ClassifyWeaponVisual(ModuleSpec mod) =>
+            mod.VisualClassOverride ?? ClassifyWeaponVisual(mod.Id);
+
         public static WeaponVisualClass ClassifyWeaponVisual(string weaponId) => weaponId switch
         {
             "autocannon" => WeaponVisualClass.Autocannon,
             "flak" or "recoilless" => WeaponVisualClass.Explosive,
             "gilded_lance" or "touring_plasma" or "aegis_pd" => WeaponVisualClass.ThermalBeam,
+            _ when ProceduralWeaponGenerator.TryParseId(weaponId, out var key) => ProceduralWeaponGenerator.Generate(key).VisualClass,
             _ => WeaponVisualClass.KineticLight
         };
 
@@ -953,16 +961,24 @@ namespace RustToDust.Core
                 targets.Add((dx, dz, chassisPool[i], null));
             }
 
-            // 26 ground salvage module drops spread across canyons, passes, and ruins (including 1x1 Wide-Arc PD!)
+            // 26 ground salvage module drops spread across canyons, passes, and ruins (including 1x1 Wide-Arc PD + 10 deterministic procedural weapons!)
             ModuleSpec[] salvagePool =
             {
                 Catalog.Autocannon, Catalog.Flak, Catalog.PointDefenseFlak, Catalog.Recoilless,
                 Catalog.TurboCore, Catalog.CopperRad, Catalog.WeldedPlate, Catalog.Mg762,
-                Catalog.DieselCore, Catalog.PointDefenseFlak, Catalog.Autocannon, Catalog.Flak,
-                Catalog.Recoilless, Catalog.TurboCore, Catalog.CopperRad, Catalog.WeldedPlate,
-                Catalog.Autocannon, Catalog.PointDefenseFlak, Catalog.Recoilless, Catalog.Flak,
-                Catalog.TurboCore, Catalog.CopperRad, Catalog.WeldedPlate, Catalog.Mg762,
-                Catalog.Autocannon, Catalog.ImperialAegisPd
+                Catalog.DieselCore, Catalog.PointDefenseFlak,
+                ProceduralWeaponGenerator.RollForWave(0, (ulong)Seed, 0).Module,
+                ProceduralWeaponGenerator.RollForWave(0, (ulong)Seed, 1).Module,
+                ProceduralWeaponGenerator.RollForWave(0, (ulong)Seed, 2).Module,
+                Catalog.TurboCore, Catalog.CopperRad, Catalog.WeldedPlate,
+                ProceduralWeaponGenerator.RollForWave(0, (ulong)Seed, 3).Module,
+                ProceduralWeaponGenerator.RollForWave(0, (ulong)Seed, 4).Module,
+                ProceduralWeaponGenerator.RollForWave(1, (ulong)Seed, 5).Module,
+                ProceduralWeaponGenerator.RollForWave(1, (ulong)Seed, 6).Module,
+                Catalog.TurboCore, Catalog.CopperRad, Catalog.WeldedPlate,
+                ProceduralWeaponGenerator.RollForWave(1, (ulong)Seed, 7).Module,
+                ProceduralWeaponGenerator.RollForWave(1, (ulong)Seed, 8).Module,
+                ProceduralWeaponGenerator.RollForWave(1, (ulong)Seed, 9).Module
             };
 
             for (int i = 0; i < salvagePool.Length; i++)
@@ -1241,11 +1257,19 @@ namespace RustToDust.Core
             {
                 Catalog.Autocannon, Catalog.Flak, Catalog.PointDefenseFlak, Catalog.Recoilless,
                 Catalog.TurboCore, Catalog.CopperRad, Catalog.WeldedPlate, Catalog.Mg762,
-                Catalog.DieselCore, Catalog.PointDefenseFlak, Catalog.Autocannon, Catalog.Flak,
-                Catalog.Recoilless, Catalog.TurboCore, Catalog.CopperRad, Catalog.WeldedPlate,
-                Catalog.Autocannon, Catalog.PointDefenseFlak, Catalog.Recoilless, Catalog.Flak,
-                Catalog.TurboCore, Catalog.CopperRad, Catalog.WeldedPlate, Catalog.Mg762,
-                Catalog.Autocannon, Catalog.ImperialAegisPd
+                Catalog.DieselCore, Catalog.PointDefenseFlak,
+                ProceduralWeaponGenerator.RollForWave(0, (ulong)Seed, 0).Module,
+                ProceduralWeaponGenerator.RollForWave(0, (ulong)Seed, 1).Module,
+                ProceduralWeaponGenerator.RollForWave(0, (ulong)Seed, 2).Module,
+                Catalog.TurboCore, Catalog.CopperRad, Catalog.WeldedPlate,
+                ProceduralWeaponGenerator.RollForWave(0, (ulong)Seed, 3).Module,
+                ProceduralWeaponGenerator.RollForWave(0, (ulong)Seed, 4).Module,
+                ProceduralWeaponGenerator.RollForWave(1, (ulong)Seed, 5).Module,
+                ProceduralWeaponGenerator.RollForWave(1, (ulong)Seed, 6).Module,
+                Catalog.TurboCore, Catalog.CopperRad, Catalog.WeldedPlate,
+                ProceduralWeaponGenerator.RollForWave(1, (ulong)Seed, 7).Module,
+                ProceduralWeaponGenerator.RollForWave(1, (ulong)Seed, 8).Module,
+                ProceduralWeaponGenerator.RollForWave(1, (ulong)Seed, 9).Module
             };
 
             for (int i = 0; i < salvagePool.Length; i++)

@@ -32,9 +32,32 @@ namespace RustToDust.Core
     [Union(10, typeof(OverheatAlertEvent))]
     [Union(11, typeof(MatchResetEvent))]
     [Union(12, typeof(DropPodEvent))]
-    // Reserved [Union(13)] OrdnanceNodeEvent (Cut 7)
+    [Union(13, typeof(OrdnanceNodeEvent))]
     public interface ISimEvent
     {
+    }
+
+    [MessagePackObject]
+    public sealed class OrdnanceNodeEvent : ISimEvent
+    {
+        [Key(0)] public int OrdnanceId { get; set; }
+        [Key(1)] public int ParentOrdnanceId { get; set; }
+        [Key(2)] public byte Kind { get; set; }
+        [Key(3)] public bool IsSpectatorShooter { get; set; }
+        [Key(4)] public int ShooterId { get; set; }
+        [Key(5)] public ProceduralWeaponKey? WeaponKey { get; set; }
+        [Key(6)] public byte NodeDefIndex { get; set; }
+        [Key(7)] public float PosX { get; set; }
+        [Key(8)] public float PosY { get; set; }
+        [Key(9)] public float PosZ { get; set; }
+        [Key(10)] public float VelX { get; set; }
+        [Key(11)] public float VelY { get; set; }
+        [Key(12)] public float VelZ { get; set; }
+        [Key(13)] public int TargetEntityId { get; set; } = -1;
+        [Key(14)] public bool TargetIsSpectator { get; set; }
+        [Key(15)] public float SimTime { get; set; }
+        [Key(16)] public byte VisualShape { get; set; }
+        [Key(17)] public uint ColorRgba { get; set; }
     }
 
     public enum DropPodEventKind : byte

@@ -900,8 +900,18 @@ namespace RustToDust.Core
             }
         }
 
+        public static float GetModulePowerScore(ModuleSpec mod) =>
+            mod.EffectivePowerScore > 0f
+                ? mod.EffectivePowerScore
+                : mod.WeaponDamage * MathF.Max(1, mod.BurstCount);
+
         private static bool IsBetterModule(ModuleSpec candidate, ModuleSpec current)
         {
+            if (candidate.Kind == HardpointKind.Weapon && current.Kind == HardpointKind.Weapon)
+            {
+                return GetModulePowerScore(candidate) > GetModulePowerScore(current);
+            }
+
             if (candidate.IsImperial && !current.IsImperial)
             {
                 return true;
@@ -909,8 +919,6 @@ namespace RustToDust.Core
 
             return candidate.Kind switch
             {
-                HardpointKind.Weapon => candidate.WeaponDamage * MathF.Max(1, candidate.BurstCount) >
-                                        current.WeaponDamage * MathF.Max(1, current.BurstCount),
                 HardpointKind.Engine => candidate.ThrustBonus > current.ThrustBonus,
                 HardpointKind.Radiator => candidate.CoolingPower > current.CoolingPower,
                 HardpointKind.Armor => candidate.ArmorBonus > current.ArmorBonus,

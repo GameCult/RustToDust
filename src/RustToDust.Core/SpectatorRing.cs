@@ -787,13 +787,36 @@ namespace RustToDust.Core
                     int count = rng.Next(1, 3);
                     for (int i = 0; i < count; i++)
                     {
-                        drops.Add(Catalog.ImperialModules[rng.Next(Catalog.ImperialModules.Count)]);
+                        if (rng.NextDouble() < 0.55)
+                        {
+                            ManufacturerId mfg = (rng.Next(3)) switch
+                            {
+                                0 => ManufacturerId.AuralianOptics,
+                                1 => ManufacturerId.ThalassanForge,
+                                _ => ManufacturerId.VexNineCollective
+                            };
+                            ulong seed = ((ulong)(uint)spec.Id << 32) ^ (uint)rng.Next();
+                            drops.Add(ProceduralWeaponGenerator.RollForManufacturer(mfg, tier: rng.Next(2, 4), seed).Module);
+                        }
+                        else
+                        {
+                            drops.Add(Catalog.ImperialModules[rng.Next(Catalog.ImperialModules.Count)]);
+                        }
                     }
                     break;
                 }
                 case SpectatorTier.Patron:
                 {
-                    if (rng.NextDouble() < 0.5)
+                    double roll = rng.NextDouble();
+                    if (roll < 0.4)
+                    {
+                        ManufacturerId mfg = rng.Next(2) == 0
+                            ? ManufacturerId.KorrathiIronworks
+                            : ManufacturerId.VexNineCollective;
+                        ulong seed = ((ulong)(uint)spec.Id << 32) ^ (uint)rng.Next();
+                        drops.Add(ProceduralWeaponGenerator.RollForManufacturer(mfg, tier: rng.Next(1, 3), seed).Module);
+                    }
+                    else if (roll < 0.65)
                     {
                         drops.Add(Catalog.ImperialModules[rng.Next(Catalog.ImperialModules.Count)]);
                     }

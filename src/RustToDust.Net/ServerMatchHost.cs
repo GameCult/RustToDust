@@ -31,6 +31,7 @@ namespace RustToDust.Net
             public readonly EntityPvsTracker[] SpectatorTrackers = new EntityPvsTracker[SpectatorRing.DefaultSpectatorCount];
             public readonly HashSet<int> SentDropIds = new();
             public readonly HashSet<int> SentPodIds = new();
+            public readonly HashSet<int> SentOrdnanceIds = new();
         }
 
         private struct EntityPvsTracker
@@ -573,6 +574,7 @@ namespace RustToDust.Net
                 }
             }
             peer.SentPodIds.Clear();
+            peer.SentOrdnanceIds.Clear();
             var activePods = _session.State.OrbitalDrop.ActivePods;
             for (int i = 0; i < activePods.Count; i++)
             {
@@ -825,6 +827,29 @@ namespace RustToDust.Net
                             else if (inPvs)
                             {
                                 filtered.Add(dpe);
+                            }
+                            break;
+                        }
+                        case OrdnanceNodeEvent ord:
+                        {
+                            bool shooterInPvs = ord.IsSpectatorShooter
+                                ? (ord.ShooterId >= 0 && _session.IsEntityInPeerPvs(obsId, false, ord.ShooterId))
+                                : (ord.ShooterId == obsId || (ord.ShooterId >= 0 && _session.IsEntityInPeerPvs(obsId, true, ord.ShooterId)));
+                            bool pointInPvs = _session.IsPointInPeerPvs(obsId, ord.PosX, ord.PosY + 0.35f, ord.PosZ);
+                            byte kind = ord.Kind;
+                            bool isTerminal = kind is 3 or 4 or 5; // Detonated, Intercepted, Expired
+                            if (isTerminal)
+                            {
+                                bool wasSent = peer.SentOrdnanceIds.Remove(ord.OrdnanceId);
+                                if (wasSent || shooterInPvs || pointInPvs)
+                                {
+                                    filtered.Add(ord);
+                                }
+                            }
+                            else if (shooterInPvs || pointInPvs)
+                            {
+                                peer.SentOrdnanceIds.Add(ord.OrdnanceId);
+                                filtered.Add(ord);
                             }
                             break;
                         }

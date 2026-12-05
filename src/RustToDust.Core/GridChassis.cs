@@ -64,7 +64,10 @@ namespace RustToDust.Core
         int BurstCount,
         bool IsWideArc = false,
         float MinPitchDeg = -15f,
-        float MaxPitchDeg = 45f)
+        float MaxPitchDeg = 45f,
+        WeaponVisualClass? VisualClassOverride = null,
+        float EffectivePowerScore = 0f,
+        ProceduralWeaponSpec? Procedural = null)
     {
         /// <summary>
         /// Exact Aetheria trapezoidal plateau curve:

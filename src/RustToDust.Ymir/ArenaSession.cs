@@ -7,7 +7,7 @@ using Ymir.Box3D;
 
 namespace RustToDust.Ymir
 {
-    public sealed class ArenaSession : IDisposable
+    public sealed class ArenaSession : IDisposable, IOrdnanceTargetSink
     {
         public const float FixedDt = 1f / 60f;
         public const int SubStepCount = 4;
@@ -31,12 +31,14 @@ namespace RustToDust.Ymir
         private readonly bool[,] _contenderPvs = new bool[MatchState.ContenderCount, MatchState.ContenderCount];
         private readonly bool[,] _spectatorPvs;
         private readonly List<ISimEvent> _stepEvents = new();
+        private readonly List<OrdnanceNetEvent> _ordnanceNetScratch = new(64);
         private long _forwardedPodEventId;
         private bool _disposed;
 
         public ArenaSession(int seed = 42, ArenaMapKind mapKind = ArenaMapKind.Desert, bool slot0Human = false, bool skipInitialDrop = false)
         {
             State = new MatchState(seed, mapKind, skipInitialDrop);
+            Ordnance = new OrdnanceRuntime(this);
             _spectatorPvs = new bool[MatchState.ContenderCount, State.Spectators.Spectators.Count];
             _forwardedPodEventId = State.PodEvents.Count > 0 ? State.PodEvents[^1].EventId : 0;
 
@@ -87,6 +89,7 @@ namespace RustToDust.Ymir
         public static double PerfWeaponsMs;
 
         public MatchState State { get; }
+        public OrdnanceRuntime Ordnance { get; }
         public Box3DSoaWorld World => _world;
         public bool EnableNetworkPvs { get; set; } = true;
 
@@ -2274,6 +2277,35 @@ namespace RustToDust.Ymir
                     extraSpread: s.AimSpreadRad + s.DynamicAimSpreadRad,
                     view: view);
             }
+
+            Ordnance.Step(FixedDt);
+            _ordnanceNetScratch.Clear();
+            Ordnance.DrainNetEvents(_ordnanceNetScratch);
+            for (int i = 0; i < _ordnanceNetScratch.Count; i++)
+            {
+                var ev = _ordnanceNetScratch[i];
+                _stepEvents.Add(new OrdnanceNodeEvent
+                {
+                    OrdnanceId = ev.OrdnanceId,
+                    ParentOrdnanceId = ev.ParentOrdnanceId,
+                    Kind = (byte)ev.Kind,
+                    IsSpectatorShooter = ev.IsSpectatorShooter,
+                    ShooterId = ev.ShooterEntityId,
+                    WeaponKey = ev.WeaponKey,
+                    NodeDefIndex = ev.NodeDefIndex,
+                    PosX = ev.Pos.X,
+                    PosY = ev.Pos.Y,
+                    PosZ = ev.Pos.Z,
+                    VelX = ev.Vel.X,
+                    VelY = ev.Vel.Y,
+                    VelZ = ev.Vel.Z,
+                    TargetEntityId = ev.TargetEntityId,
+                    TargetIsSpectator = ev.TargetIsSpectator,
+                    SimTime = ev.SimTime,
+                    VisualShape = ev.VisualShape,
+                    ColorRgba = ev.ColorRgba
+                });
+            }
         }
 
         private void UpdateWeaponArcTelemetry(ContenderState c, Quaternion shooterQuat, ulong shooterStableId)
@@ -2402,27 +2434,55 @@ namespace RustToDust.Ymir
                     bestVtol = other;
                 }
 
-                if (bestVtol is null)
+                if (bestVtol is not null)
                 {
-                    continue;
+                    float aimY = MatchRules.GetTargetAimY(bestVtol.Y, bestVtol.Grid.Spec.HalfHeight);
+                    FireSingleWeapon(
+                        mod,
+                        shooterStableId,
+                        shooter,
+                        shooter.Name,
+                        isSpectatorShooter: false,
+                        shooter.Grid,
+                        shooterPos,
+                        shooter.Yaw,
+                        shooterQuat,
+                        bestVtol.X,
+                        aimY,
+                        bestVtol.Z,
+                        extraSpread: 0f,
+                        view: view);
                 }
-
-                float aimY = MatchRules.GetTargetAimY(bestVtol.Y, bestVtol.Grid.Spec.HalfHeight);
-                FireSingleWeapon(
-                    mod,
-                    shooterStableId,
-                    shooter,
-                    shooter.Name,
-                    isSpectatorShooter: false,
-                    shooter.Grid,
-                    shooterPos,
-                    shooter.Yaw,
-                    shooterQuat,
-                    bestVtol.X,
-                    aimY,
-                    bestVtol.Z,
-                    extraSpread: 0f,
-                    view: view);
+                else
+                {
+                    Vector3 pdMuzzle = ComputeWeaponMuzzle(shooterPos, shooter.Yaw, shooter.Grid.Spec, shooterPos.X, shooterPos.Z + 10f);
+                    if (Ordnance.TryFindBestHostileAirborneOrdnance(
+                            pdMuzzle,
+                            shooterStableId,
+                            shooterQuat,
+                            minPitch,
+                            maxPitch,
+                            range,
+                            out _,
+                            out Vector3 ordPos))
+                    {
+                        FireSingleWeapon(
+                            mod,
+                            shooterStableId,
+                            shooter,
+                            shooter.Name,
+                            isSpectatorShooter: false,
+                            shooter.Grid,
+                            shooterPos,
+                            shooter.Yaw,
+                            shooterQuat,
+                            ordPos.X,
+                            ordPos.Y,
+                            ordPos.Z,
+                            extraSpread: 0f,
+                            view: view);
+                    }
+                }
             }
         }
 
@@ -2539,246 +2599,29 @@ namespace RustToDust.Ymir
                 ? Vector3.UnitZ
                 : Vector3.Normalize(aimDelta);
 
-            int burst = Math.Max(1, mod.Spec.BurstCount);
             float totalSpread = mod.Spec.SpreadRad + extraSpread;
-            float range = MathF.Max(5f, mod.Spec.WeaponRange);
-            WeaponVisualClass weaponClass = MatchState.ClassifyWeaponVisual(mod.Spec.Id);
-            uint tracerColor = weaponClass switch
-            {
-                WeaponVisualClass.ThermalBeam => string.Equals(mod.Spec.Id, "gilded_lance", StringComparison.Ordinal)
-                    ? 0xFFD966FFu
-                    : 0x5CE6FFFFu,
-                WeaponVisualClass.Explosive => 0xFF6622FFu,
-                WeaponVisualClass.Autocannon => 0xFF9933FFu,
-                _ => string.Equals(mod.Spec.Id, "pd_flak", StringComparison.Ordinal)
-                    ? 0xFF8833FFu
-                    : 0xFFE888FFu
-            };
-            float tracerTtl = weaponClass switch
-            {
-                WeaponVisualClass.ThermalBeam => 0.13f,
-                WeaponVisualClass.Explosive => 0.12f,
-                WeaponVisualClass.Autocannon => 0.10f,
-                _ => 0.09f
-            };
-            bool isPdFlak = string.Equals(mod.Spec.Id, "pd_flak", StringComparison.Ordinal);
+            float aimDist = aimDelta.Length();
+            OrdnanceNodeDef rootDef = OrdnanceCatalogMapper.ResolveRoot(mod.Spec);
+            ulong targetStableId = ResolveTargetEntityStableId(aimX, targetY, aimZ, shooterStableId);
+            int shooterEntityId = isSpectatorShooter
+                ? (int)(shooterStableId - SpectatorStableIdBase)
+                : (shooterContender?.Id ?? -1);
 
-            for (int b = 0; b < burst; b++)
-            {
-                float yawJitter = ((float)State.Rng.NextDouble() * 2f - 1f) * totalSpread;
-                float pitchJitter = ((float)State.Rng.NextDouble() * 2f - 1f) * (totalSpread * 0.35f);
-                var dir = ApplyAimSpread(baseAim, yawJitter, pitchJitter);
-
-                Vector3 castOrigin = muzzle;
-                float remainingRange = range;
-                bool hitAny = false;
-                ulong hitStableId = 0;
-                (float X, float Y, float Z) hitPoint = default;
-                for (int hop = 0; hop < 4 && remainingRange > 0.2f; hop++)
-                {
-                    var rayHit = _world.CastRayClosest(
-                        (castOrigin.X, castOrigin.Y, castOrigin.Z),
-                        (dir.X * remainingRange, dir.Y * remainingRange, dir.Z * remainingRange));
-                    if (!rayHit.Hit)
-                    {
-                        break;
-                    }
-                    if (rayHit.StableId != shooterStableId)
-                    {
-                        hitAny = true;
-                        hitStableId = rayHit.StableId;
-                        hitPoint = rayHit.Point;
-                        break;
-                    }
-
-                    var selfPt = new Vector3(rayHit.Point.X, rayHit.Point.Y, rayHit.Point.Z);
-                    float skip = MathF.Max(0.15f, Vector3.Distance(castOrigin, selfPt) + 0.08f);
-                    castOrigin += dir * skip;
-                    remainingRange = MathF.Max(0f, remainingRange - skip);
-                }
-
-                float boxDist = hitAny
-                    ? Vector3.Distance(muzzle, new Vector3(hitPoint.X, hitPoint.Y, hitPoint.Z))
-                    : range;
-
-                bool hitTerrain = State.Terrain.Raycast(
-                    muzzle.X, muzzle.Y, muzzle.Z,
-                    dir.X, dir.Y, dir.Z,
-                    boxDist,
-                    out float tx, out float ty, out float tz, out float terrainDist);
-
-                Vector3 endPt;
-                int shooterEntityId = isSpectatorShooter
-                    ? (int)(shooterStableId - SpectatorStableIdBase)
-                    : (shooterContender?.Id ?? -1);
-                if (hitTerrain && terrainDist < boxDist)
-                {
-                    endPt = new Vector3(tx, ty, tz);
-                    StampTerrainWeaponImpact(mod.Spec.Id, tx, tz, burstIndex: b);
-                    var (tnx, tny, tnz) = State.Terrain.SampleNormal(tx, tz);
-                    long hitId = State.AllocateHitEventId();
-                    State.HitEvents.Add(new HitFeedbackEvent(
-                        EventId: hitId,
-                        HitX: tx,
-                        HitY: ty,
-                        HitZ: tz,
-                        NormalX: tnx,
-                        NormalY: tny,
-                        NormalZ: tnz,
-                        SourceX: shooterPos.X,
-                        SourceY: shooterPos.Y,
-                        SourceZ: shooterPos.Z,
-                        TargetKind: HitTargetKind.Terrain,
-                        TargetId: -1,
-                        CellX: 0,
-                        CellY: 0,
-                        WeaponClass: weaponClass,
-                        WeaponId: mod.Spec.Id,
-                        IsAirburst: false,
-                        Ttl: 0.35f));
-                    _stepEvents.Add(new HitImpactEvent
-                    {
-                        EventId = hitId,
-                        HitX = tx, HitY = ty, HitZ = tz,
-                        NormalX = tnx, NormalY = tny, NormalZ = tnz,
-                        SourceX = shooterPos.X, SourceY = shooterPos.Y, SourceZ = shooterPos.Z,
-                        TargetKind = (byte)HitTargetKind.Terrain,
-                        TargetId = -1,
-                        WeaponClass = (byte)weaponClass,
-                        WeaponId = mod.Spec.Id,
-                        Ttl = 0.35f,
-                        ShooterId = shooterEntityId,
-                        IsContenderShooter = !isSpectatorShooter
-                    });
-                }
-                else
-                {
-                    endPt = hitAny
-                        ? new Vector3(hitPoint.X, hitPoint.Y, hitPoint.Z)
-                        : muzzle + dir * range;
-
-                    if (hitAny && hitStableId != shooterStableId && _entityByStableId.TryGetValue(hitStableId, out var targetRef))
-                    {
-                        ApplyHitToTarget(
-                            targetRef,
-                            hitPoint,
-                            dir,
-                            shooterPos,
-                            weaponClass,
-                            mod.Spec.Id,
-                            isPdFlak,
-                            mod.Spec.WeaponDamage * mod.CurrentPerformance,
-                            mod.Spec.HeatOutput * 0.25f,
-                            shooterContender,
-                            shooterLabel,
-                            isSpectatorShooter,
-                            shooterEntityId,
-                            view);
-                    }
-                    else if (hitAny && hitStableId != shooterStableId)
-                    {
-                        // Static cover box hit
-                        Vector3 rev = -dir;
-                        long hitId = State.AllocateHitEventId();
-                        State.HitEvents.Add(new HitFeedbackEvent(
-                            EventId: hitId,
-                            HitX: endPt.X,
-                            HitY: endPt.Y,
-                            HitZ: endPt.Z,
-                            NormalX: rev.X,
-                            NormalY: rev.Y,
-                            NormalZ: rev.Z,
-                            SourceX: shooterPos.X,
-                            SourceY: shooterPos.Y,
-                            SourceZ: shooterPos.Z,
-                            TargetKind: HitTargetKind.StaticCover,
-                            TargetId: (int)hitStableId,
-                            CellX: 0,
-                            CellY: 0,
-                            WeaponClass: weaponClass,
-                            WeaponId: mod.Spec.Id,
-                            IsAirburst: isPdFlak,
-                            Ttl: 0.35f));
-                        _stepEvents.Add(new HitImpactEvent
-                        {
-                            EventId = hitId,
-                            HitX = endPt.X, HitY = endPt.Y, HitZ = endPt.Z,
-                            NormalX = rev.X, NormalY = rev.Y, NormalZ = rev.Z,
-                            SourceX = shooterPos.X, SourceY = shooterPos.Y, SourceZ = shooterPos.Z,
-                            TargetKind = (byte)HitTargetKind.StaticCover,
-                            TargetId = (int)hitStableId,
-                            WeaponClass = (byte)weaponClass,
-                            WeaponId = mod.Spec.Id,
-                            IsAirburst = isPdFlak,
-                            Ttl = 0.35f,
-                            ShooterId = shooterEntityId,
-                            IsContenderShooter = !isSpectatorShooter
-                        });
-                    }
-                    else if (isPdFlak && b == 0)
-                    {
-                        Vector3 airPt = muzzle + dir * MathF.Min(range, MathF.Max(20f, aimDelta.Length()));
-                        Vector3 rev = -dir;
-                        long hitId = State.AllocateHitEventId();
-                        State.HitEvents.Add(new HitFeedbackEvent(
-                            EventId: hitId,
-                            HitX: airPt.X,
-                            HitY: airPt.Y,
-                            HitZ: airPt.Z,
-                            NormalX: rev.X,
-                            NormalY: rev.Y,
-                            NormalZ: rev.Z,
-                            SourceX: shooterPos.X,
-                            SourceY: shooterPos.Y,
-                            SourceZ: shooterPos.Z,
-                            TargetKind: HitTargetKind.StaticCover,
-                            TargetId: -1,
-                            CellX: 0,
-                            CellY: 0,
-                            WeaponClass: weaponClass,
-                            WeaponId: mod.Spec.Id,
-                            IsAirburst: true,
-                            Ttl: 0.35f));
-                        _stepEvents.Add(new HitImpactEvent
-                        {
-                            EventId = hitId,
-                            HitX = airPt.X, HitY = airPt.Y, HitZ = airPt.Z,
-                            NormalX = rev.X, NormalY = rev.Y, NormalZ = rev.Z,
-                            SourceX = shooterPos.X, SourceY = shooterPos.Y, SourceZ = shooterPos.Z,
-                            TargetKind = (byte)HitTargetKind.StaticCover,
-                            TargetId = -1,
-                            WeaponClass = (byte)weaponClass,
-                            WeaponId = mod.Spec.Id,
-                            IsAirburst = true,
-                            Ttl = 0.35f,
-                            ShooterId = shooterEntityId,
-                            IsContenderShooter = !isSpectatorShooter
-                        });
-                    }
-                }
-
-                int tracerId = State.AllocateTracerId();
-                State.Tracers.Add(new TracerEvent(
-                    muzzle.X, muzzle.Y, muzzle.Z,
-                    endPt.X, endPt.Y, endPt.Z,
-                    tracerColor,
-                    tracerTtl,
-                    weaponClass,
-                    mod.Spec.Id,
-                    tracerId));
-                _stepEvents.Add(new ShotFiredEvent
-                {
-                    TracerId = tracerId,
-                    IsSpectatorShooter = isSpectatorShooter,
-                    ShooterId = shooterEntityId,
-                    StartX = muzzle.X, StartY = muzzle.Y, StartZ = muzzle.Z,
-                    EndX = endPt.X, EndY = endPt.Y, EndZ = endPt.Z,
-                    ColorRgba = tracerColor,
-                    Ttl = tracerTtl,
-                    WeaponClass = (byte)weaponClass,
-                    WeaponId = mod.Spec.Id
-                });
-            }
+            Ordnance.FireWeapon(new OrdnanceFireRequest(
+                Module: mod,
+                ShooterStableId: shooterStableId,
+                ShooterContender: shooterContender,
+                ShooterLabel: shooterLabel,
+                IsSpectatorShooter: isSpectatorShooter,
+                ShooterEntityId: shooterEntityId,
+                ShooterPos: shooterPos,
+                MuzzlePos: muzzle,
+                AimDir: baseAim,
+                AimDist: aimDist,
+                SpreadRad: totalSpread,
+                TargetEntityStableId: targetStableId,
+                RootDef: rootDef,
+                WeaponKey: mod.Spec.Procedural?.Key));
 
             shooterGrid.InjectHardpointHeat(mod.HardpointId, mod.Spec.HeatOutput);
             mod.Cooldown = mod.Spec.FireCooldown;
@@ -2787,7 +2630,8 @@ namespace RustToDust.Ymir
             {
                 bool isContenderShooter = !isSpectatorShooter;
                 int entityId = (int)(shooterStableId - (isContenderShooter ? ContenderStableIdBase : SpectatorStableIdBase));
-                AddWalkerRecoilImpulse(isContenderShooter, entityId, baseAim, mod.Spec.WeaponDamage);
+                float recoilScale = mod.Spec.Procedural?.RecoilMultiplier ?? 1f;
+                AddWalkerRecoilImpulse(isContenderShooter, entityId, baseAim, mod.Spec.WeaponDamage * recoilScale);
             }
 
             if (shooterContender is not null)
@@ -2796,6 +2640,61 @@ namespace RustToDust.Ymir
                 State.LastGunfireZ = shooterPos.Z;
                 State.LastGunfireTime = State.Time;
             }
+        }
+
+        private ulong ResolveTargetEntityStableId(float aimX, float aimY, float aimZ, ulong shooterStableId)
+        {
+            const float maxLockRadiusSq = 10f * 10f;
+            float bestDistSq = maxLockRadiusSq;
+            ulong bestId = 0;
+
+            for (int i = 0; i < State.Contenders.Count; i++)
+            {
+                var c = State.Contenders[i];
+                if (!c.IsGroundedActive)
+                {
+                    continue;
+                }
+                ulong stable = ContenderStableIdBase + (ulong)c.Id;
+                if (stable == shooterStableId)
+                {
+                    continue;
+                }
+                float dx = c.X - aimX;
+                float dy = c.Y - aimY;
+                float dz = c.Z - aimZ;
+                float d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 < bestDistSq)
+                {
+                    bestDistSq = d2;
+                    bestId = stable;
+                }
+            }
+
+            for (int i = 0; i < State.Spectators.Spectators.Count; i++)
+            {
+                var s = State.Spectators.Spectators[i];
+                if (!s.Alive || s.Stance == SpectatorStance.Neutral)
+                {
+                    continue;
+                }
+                ulong stable = SpectatorStableIdBase + (ulong)s.Id;
+                if (stable == shooterStableId)
+                {
+                    continue;
+                }
+                float dx = s.X - aimX;
+                float dy = s.Y - aimY;
+                float dz = s.Z - aimZ;
+                float d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 < bestDistSq)
+                {
+                    bestDistSq = d2;
+                    bestId = stable;
+                }
+            }
+
+            return bestId;
         }
 
         private void ApplyHitToTarget(
@@ -3058,23 +2957,276 @@ namespace RustToDust.Ymir
             State.Broadcast.EmitElimination(State.Time, shooterLabel, $"{spec.Tier} Spectator", false);
         }
 
-        private void StampTerrainWeaponImpact(string weaponId, float x, float z, int burstIndex)
+        bool IOrdnanceTargetSink.TryResolveActor(ulong stableId, out bool isContender, out int index)
         {
-            switch (weaponId)
+            if (_entityByStableId.TryGetValue(stableId, out var entry))
             {
-                case "recoilless":
-                    State.Terrain.StampCrater(x, z, radius: 4.2f, depth: 1.05f);
-                    State.Terrain.StampScorch(x, z, radius: 4.5f);
-                    _stepEvents.Add(new TerrainStampEvent { Kind = (byte)TerrainStampKind.Crater, X = x, Z = z, Radius = 4.2f, Depth = 1.05f });
-                    _stepEvents.Add(new TerrainStampEvent { Kind = (byte)TerrainStampKind.Scorch, X = x, Z = z, Radius = 4.5f });
-                    break;
-                case "flak":
-                    if (burstIndex == 0)
-                    {
-                        State.Terrain.StampCrater(x, z, radius: 2.0f, depth: 0.35f);
-                        _stepEvents.Add(new TerrainStampEvent { Kind = (byte)TerrainStampKind.Crater, X = x, Z = z, Radius = 2.0f, Depth = 0.35f });
-                    }
-                    break;
+                isContender = entry.IsContender;
+                index = entry.Index;
+                return true;
+            }
+            isContender = false;
+            index = -1;
+            return false;
+        }
+
+        Vector3 IOrdnanceTargetSink.GetActorAimPosition(bool isContender, int index)
+        {
+            if (isContender)
+            {
+                var c = State.Contenders[index];
+                return new Vector3(c.X, MatchRules.GetTargetAimY(c.Y, c.Grid.Spec.HalfHeight), c.Z);
+            }
+            var s = State.Spectators.Spectators[index];
+            return new Vector3(s.X, MatchRules.GetTargetAimY(s.Y, s.Grid.Spec.HalfHeight), s.Z);
+        }
+
+        void IOrdnanceTargetSink.ApplyDirectHit(
+            ulong targetStableId,
+            (float X, float Y, float Z) hitPoint,
+            Vector3 shotDir,
+            Vector3 shooterPos,
+            WeaponVisualClass weaponClass,
+            string weaponId,
+            bool isAirburst,
+            float damage,
+            float heatTransfer,
+            ContenderState? shooterContender,
+            string shooterLabel,
+            bool isSpectatorShooter,
+            int shooterEntityId)
+        {
+            if (!_entityByStableId.TryGetValue(targetStableId, out var targetRef))
+            {
+                return;
+            }
+            ApplyHitToTarget(
+                targetRef,
+                hitPoint,
+                shotDir,
+                shooterPos,
+                weaponClass,
+                weaponId,
+                isAirburst,
+                damage,
+                heatTransfer,
+                shooterContender,
+                shooterLabel,
+                isSpectatorShooter,
+                shooterEntityId,
+                _world.View);
+        }
+
+        void IOrdnanceTargetSink.ApplySplashDamage(
+            Vector3 center,
+            float radius,
+            float splashDamage,
+            float heatTransfer,
+            WeaponVisualClass weaponClass,
+            string weaponId,
+            ContenderState? shooterContender,
+            string shooterLabel,
+            bool isSpectatorShooter,
+            int shooterEntityId,
+            ulong ignoreStableId)
+        {
+            if (radius <= 0.1f || (splashDamage <= 0f && heatTransfer <= 0f))
+            {
+                return;
+            }
+
+            var view = _world.View;
+            for (int i = 0; i < State.Contenders.Count; i++)
+            {
+                var c = State.Contenders[i];
+                if (!c.IsGroundedActive)
+                {
+                    continue;
+                }
+                ulong cStable = ContenderStableIdBase + (ulong)c.Id;
+                if (cStable == ignoreStableId)
+                {
+                    continue;
+                }
+
+                Vector3 cPos = new(c.X, c.Y, c.Z);
+                float bodyPad = MathF.Max(c.Grid.Spec.HalfWidth, c.Grid.Spec.HalfLength);
+                float rawDist = Vector3.Distance(center, cPos);
+                float effDist = MathF.Max(0f, rawDist - bodyPad);
+                if (effDist > radius)
+                {
+                    continue;
+                }
+
+                float atten = 1f - 0.55f * Math.Clamp(effDist / radius, 0f, 1f);
+                Vector3 shotDir = rawDist > 1e-4f ? Vector3.Normalize(cPos - center) : Vector3.UnitY;
+                Vector3 hitPt = cPos - shotDir * MathF.Min(rawDist, bodyPad * 0.7f);
+                ApplyHitToTarget(
+                    (true, i),
+                    (hitPt.X, hitPt.Y, hitPt.Z),
+                    shotDir,
+                    center,
+                    weaponClass,
+                    weaponId,
+                    isPdFlak: false,
+                    splashDamage * atten,
+                    heatTransfer * atten,
+                    shooterContender,
+                    shooterLabel,
+                    isSpectatorShooter,
+                    shooterEntityId,
+                    view);
+            }
+
+            for (int i = 0; i < State.Spectators.Spectators.Count; i++)
+            {
+                var s = State.Spectators.Spectators[i];
+                if (!s.Alive)
+                {
+                    continue;
+                }
+                ulong sStable = SpectatorStableIdBase + (ulong)s.Id;
+                if (sStable == ignoreStableId)
+                {
+                    continue;
+                }
+
+                Vector3 sPos = new(s.X, s.Y, s.Z);
+                float bodyPad = MathF.Max(s.Grid.Spec.HalfWidth, s.Grid.Spec.HalfLength);
+                float rawDist = Vector3.Distance(center, sPos);
+                float effDist = MathF.Max(0f, rawDist - bodyPad);
+                if (effDist > radius)
+                {
+                    continue;
+                }
+
+                float atten = 1f - 0.55f * Math.Clamp(effDist / radius, 0f, 1f);
+                Vector3 shotDir = rawDist > 1e-4f ? Vector3.Normalize(sPos - center) : Vector3.UnitY;
+                Vector3 hitPt = sPos - shotDir * MathF.Min(rawDist, bodyPad * 0.7f);
+                ApplyHitToTarget(
+                    (false, i),
+                    (hitPt.X, hitPt.Y, hitPt.Z),
+                    shotDir,
+                    center,
+                    weaponClass,
+                    weaponId,
+                    isPdFlak: false,
+                    splashDamage * atten,
+                    heatTransfer * atten,
+                    shooterContender,
+                    shooterLabel,
+                    isSpectatorShooter,
+                    shooterEntityId,
+                    view);
+            }
+        }
+
+        void IOrdnanceTargetSink.EmitTracer(
+            Vector3 start,
+            Vector3 end,
+            uint colorRgba,
+            float ttl,
+            WeaponVisualClass weaponClass,
+            string weaponId,
+            bool isSpectatorShooter,
+            int shooterEntityId)
+        {
+            int tracerId = State.AllocateTracerId();
+            State.Tracers.Add(new TracerEvent(
+                start.X, start.Y, start.Z,
+                end.X, end.Y, end.Z,
+                colorRgba,
+                ttl,
+                weaponClass,
+                weaponId,
+                tracerId));
+            _stepEvents.Add(new ShotFiredEvent
+            {
+                TracerId = tracerId,
+                IsSpectatorShooter = isSpectatorShooter,
+                ShooterId = shooterEntityId,
+                StartX = start.X, StartY = start.Y, StartZ = start.Z,
+                EndX = end.X, EndY = end.Y, EndZ = end.Z,
+                ColorRgba = colorRgba,
+                Ttl = ttl,
+                WeaponClass = (byte)weaponClass,
+                WeaponId = weaponId
+            });
+        }
+
+        void IOrdnanceTargetSink.EmitNonActorHit(
+            HitTargetKind targetKind,
+            int targetId,
+            Vector3 hitPoint,
+            Vector3 normal,
+            Vector3 shooterPos,
+            WeaponVisualClass weaponClass,
+            string weaponId,
+            bool isAirburst,
+            bool isSpectatorShooter,
+            int shooterEntityId)
+        {
+            long hitId = State.AllocateHitEventId();
+            State.HitEvents.Add(new HitFeedbackEvent(
+                EventId: hitId,
+                HitX: hitPoint.X,
+                HitY: hitPoint.Y,
+                HitZ: hitPoint.Z,
+                NormalX: normal.X,
+                NormalY: normal.Y,
+                NormalZ: normal.Z,
+                SourceX: shooterPos.X,
+                SourceY: shooterPos.Y,
+                SourceZ: shooterPos.Z,
+                TargetKind: targetKind,
+                TargetId: targetId,
+                CellX: 0,
+                CellY: 0,
+                WeaponClass: weaponClass,
+                WeaponId: weaponId,
+                IsAirburst: isAirburst,
+                Ttl: 0.35f));
+            _stepEvents.Add(new HitImpactEvent
+            {
+                EventId = hitId,
+                HitX = hitPoint.X, HitY = hitPoint.Y, HitZ = hitPoint.Z,
+                NormalX = normal.X, NormalY = normal.Y, NormalZ = normal.Z,
+                SourceX = shooterPos.X, SourceY = shooterPos.Y, SourceZ = shooterPos.Z,
+                TargetKind = (byte)targetKind,
+                TargetId = targetId,
+                WeaponClass = (byte)weaponClass,
+                WeaponId = weaponId,
+                IsAirburst = isAirburst,
+                Ttl = 0.35f,
+                ShooterId = shooterEntityId,
+                IsContenderShooter = !isSpectatorShooter
+            });
+        }
+
+        void IOrdnanceTargetSink.StampTerrainImpact(float x, float z, float craterRadius, float craterDepth, float scorchRadius)
+        {
+            if (craterRadius > 0f && craterDepth > 0f)
+            {
+                State.Terrain.StampCrater(x, z, radius: craterRadius, depth: craterDepth);
+                _stepEvents.Add(new TerrainStampEvent
+                {
+                    Kind = (byte)TerrainStampKind.Crater,
+                    X = x,
+                    Z = z,
+                    Radius = craterRadius,
+                    Depth = craterDepth
+                });
+            }
+            if (scorchRadius > 0f)
+            {
+                State.Terrain.StampScorch(x, z, radius: scorchRadius);
+                _stepEvents.Add(new TerrainStampEvent
+                {
+                    Kind = (byte)TerrainStampKind.Scorch,
+                    X = x,
+                    Z = z,
+                    Radius = scorchRadius
+                });
             }
         }
 
@@ -3161,19 +3313,6 @@ namespace RustToDust.Ymir
             }
 
             return bestY;
-        }
-
-        private static Vector3 ApplyAimSpread(Vector3 baseDir, float yawOffset, float pitchOffset)
-        {
-            var yawQ = Quaternion.CreateFromAxisAngle(Vector3.UnitY, yawOffset);
-            var rotated = Vector3.Transform(baseDir, yawQ);
-            var right = Vector3.Cross(rotated, Vector3.UnitY);
-            if (right.LengthSquared() > 1e-4f)
-            {
-                var pitchQ = Quaternion.CreateFromAxisAngle(Vector3.Normalize(right), pitchOffset);
-                rotated = Vector3.Transform(rotated, pitchQ);
-            }
-            return Vector3.Normalize(rotated);
         }
 
         public void Dispose()
