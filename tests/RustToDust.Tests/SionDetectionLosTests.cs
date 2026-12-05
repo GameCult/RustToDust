@@ -121,9 +121,9 @@ namespace RustToDust.Tests
         [Fact]
         public void Sion_Contenders_ZeroOccludedRadarLeaks_UnderAndOver350m_EveryTick()
         {
-            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion);
+            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true);
             var sion = session.State.SionMap!;
-            var player = session.State.Player;
+            var player = session.State.Contenders[0];
             var nearRival = session.State.Contenders[1];
             var farRival = session.State.Contenders[2];
 
@@ -145,7 +145,8 @@ namespace RustToDust.Tests
             var (tempFarX, tempFarZ) = FindClearBuildingAdjacentSpot(sion, -1300f, 1300f);
             SwapToChassis(session, farRival, Catalog.Jackal, tempFarX, tempFarZ);
 
-            session.State.ContenderContacts[nearRival.Id] = new PlayerContactMemory();
+            var obs0 = session.State.GetOrCreateObserverState(0);
+            obs0.ContenderContacts[nearRival.Id] = new PlayerContactMemory();
             for (int tick = 0; tick < 8; tick++)
             {
                 session.SetContenderPose(player.Id, bldg.CenterX, z1);
@@ -154,9 +155,10 @@ namespace RustToDust.Tests
                     player.X, MatchRules.GetObserverEyeY(player.Y, player.Grid.Spec.HalfHeight), player.Z,
                     nearRival.X, MatchRules.GetTargetAimY(nearRival.Y, nearRival.Grid.Spec.HalfHeight), nearRival.Z));
 
-                session.Step(new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
+                session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
+                session.Step();
 
-                var mem = session.State.ContenderContacts[nearRival.Id];
+                var mem = obs0.ContenderContacts[nearRival.Id];
                 Assert.False(mem.VisibleToPlayer, $"Occluded <350m Sion contender leaked VisibleToPlayer on tick {tick}");
                 Assert.False(mem.HasEverBeenSeen, $"Occluded <350m Sion contender leaked HasEverBeenSeen on tick {tick}");
                 Assert.False(MatchState.IsContactOnRadar(mem), $"Occluded <350m Sion contender leaked onto radar on tick {tick}");
@@ -170,7 +172,7 @@ namespace RustToDust.Tests
 
             session.SetContenderPose(player.Id, northX, northZ);
             session.SetContenderPose(farRival.Id, southX, southZ);
-            session.State.ContenderContacts[farRival.Id] = new PlayerContactMemory();
+            obs0.ContenderContacts[farRival.Id] = new PlayerContactMemory();
 
             for (int tick = 0; tick < 8; tick++)
             {
@@ -180,9 +182,10 @@ namespace RustToDust.Tests
                     player.X, MatchRules.GetObserverEyeY(player.Y, player.Grid.Spec.HalfHeight), player.Z,
                     farRival.X, MatchRules.GetTargetAimY(farRival.Y, farRival.Grid.Spec.HalfHeight), farRival.Z));
 
-                session.Step(new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
+                session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
+                session.Step();
 
-                var mem = session.State.ContenderContacts[farRival.Id];
+                var mem = obs0.ContenderContacts[farRival.Id];
                 Assert.False(mem.VisibleToPlayer, $"Occluded >350m Sion contender leaked VisibleToPlayer on tick {tick}");
                 Assert.False(mem.HasEverBeenSeen, $"Occluded >350m Sion contender leaked HasEverBeenSeen on tick {tick}");
                 Assert.False(MatchState.IsContactOnRadar(mem), $"Occluded >350m Sion contender leaked onto radar on tick {tick}");
@@ -193,9 +196,9 @@ namespace RustToDust.Tests
         public void Sion_Contenders_Over350m_OpenLosDetectedImmediatelyOnEveryTickPhase()
         {
             // Verify >350m contenders with open LOS are never delayed by mod-4 staggering across contenders 1..4 on tick 0.
-            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion);
+            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true);
             var sion = session.State.SionMap!;
-            var player = session.State.Player;
+            var player = session.State.Contenders[0];
 
             var (px, pz) = FindClearBuildingAdjacentSpot(sion, 113f, -211f);
             SwapToChassis(session, player, Catalog.Condor, px, pz);
@@ -226,15 +229,18 @@ namespace RustToDust.Tests
                     c.X, MatchRules.GetTargetAimY(c.Y, c.Grid.Spec.HalfHeight), c.Z),
                     $"Expected clear elevated LOS to contender {c.Id}");
 
-                session.State.ContenderContacts[c.Id] = new PlayerContactMemory();
+                var obs0 = session.State.GetOrCreateObserverState(0);
+                obs0.ContenderContacts[c.Id] = new PlayerContactMemory();
                 tested.Add(c);
             }
 
-            session.Step(new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
+            session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
+            session.Step();
 
+            var obs0After = session.State.GetOrCreateObserverState(0);
             foreach (var c in tested)
             {
-                var mem = session.State.ContenderContacts[c.Id];
+                var mem = obs0After.ContenderContacts[c.Id];
                 Assert.True(mem.VisibleToPlayer, $"Contender {c.Id} >350m with open LOS missed tick-0 detection (staggering leak)");
                 Assert.True(MatchState.IsContactOnRadar(mem));
             }
@@ -243,9 +249,9 @@ namespace RustToDust.Tests
         [Fact]
         public void Sion_Spectators_ZeroOccludedLeaks_ZeroTick0Blindspots_AndNo950mHardCull()
         {
-            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion);
+            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true);
             var sion = session.State.SionMap!;
-            var player = session.State.Player;
+            var player = session.State.Contenders[0];
 
             // Part 1: Occluded low-signature Exemplar across Valere hill (>450m) never leaks on any tick (0..9)
             var exemplar = session.State.Spectators.Spectators.First(s => s.Tier == SpectatorTier.Exemplar);
@@ -256,7 +262,8 @@ namespace RustToDust.Tests
 
             SwapToChassis(session, player, Catalog.Jackal, northX, northZ);
             session.SetSpectatorPose(exemplar.Id, southX, southZ);
-            session.State.SpectatorContacts[exemplar.Id] = new PlayerContactMemory();
+            var obs0 = session.State.GetOrCreateObserverState(0);
+            obs0.SpectatorContacts[exemplar.Id] = new PlayerContactMemory();
 
             for (int tick = 0; tick < 10; tick++)
             {
@@ -266,9 +273,10 @@ namespace RustToDust.Tests
                     player.X, MatchRules.GetObserverEyeY(player.Y, player.Grid.Spec.HalfHeight), player.Z,
                     exemplar.X, MatchRules.GetTargetAimY(exemplar.Y, exemplar.Grid.Spec.HalfHeight), exemplar.Z));
 
-                session.Step(new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
+                session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
+                session.Step();
 
-                var mem = session.State.SpectatorContacts[exemplar.Id];
+                var mem = obs0.SpectatorContacts[exemplar.Id];
                 Assert.False(mem.VisibleToPlayer, $"Occluded Sion Exemplar leaked VisibleToPlayer on tick {tick}");
                 Assert.False(mem.FaintHorizonPing, $"Occluded Sion Exemplar leaked FaintHorizonPing on tick {tick}");
                 Assert.False(MatchState.IsContactOnRadar(mem), $"Occluded Sion Exemplar leaked onto radar on tick {tick}");
@@ -309,16 +317,17 @@ namespace RustToDust.Tests
                     s.X, MatchRules.GetTargetAimY(s.Y, s.Grid.Spec.HalfHeight), s.Z),
                     $"Expected open elevated LOS to spectator {s.Id} at dist={actualDist:F1}m");
 
-                session.State.SpectatorContacts[s.Id] = new PlayerContactMemory();
+                obs0.SpectatorContacts[s.Id] = new PlayerContactMemory();
                 openSpecs.Add(s);
             }
 
             // Step ONE tick: all 8 spectators (covering all %4 and %8 phases and >950m) must be visible immediately.
-            session.Step(new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
+            session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
+            session.Step();
 
             foreach (var s in openSpecs)
             {
-                var mem = session.State.SpectatorContacts[s.Id];
+                var mem = obs0.SpectatorContacts[s.Id];
                 float d = MathF.Sqrt((s.X - player.X) * (s.X - player.X) + (s.Z - player.Z) * (s.Z - player.Z));
                 Assert.True(mem.VisibleToPlayer,
                     $"Open-LOS Sion spectator {s.Id} at {d:F1}m missed tick-0 detection (blindspot or >950m hard cull)");
@@ -329,9 +338,9 @@ namespace RustToDust.Tests
         [Fact]
         public void Sion_AiContender_NoOddTickTargetDropOrTunnelVision()
         {
-            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion);
+            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true);
             var sion = session.State.SionMap!;
-            var player = session.State.Player;
+            var player = session.State.Contenders[0];
             var ai = session.State.Contenders[1];
             var closerRival = session.State.Contenders[2];
 
@@ -357,7 +366,8 @@ namespace RustToDust.Tests
                 player.X, MatchRules.GetTargetAimY(player.Y, player.Grid.Spec.HalfHeight), player.Z));
 
             // Advance 1 tick so ai locks onto player on tick 1
-            session.Step(new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
+            session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
+            session.Step();
             Assert.Equal(player.Id, ai.AiTargetContenderId);
 
             // On the next tick (even/odd opposite phase), bring closerRival into open LOS closer than player
@@ -368,7 +378,8 @@ namespace RustToDust.Tests
                 ai.X, MatchRules.GetObserverEyeY(ai.Y, ai.Grid.Spec.HalfHeight), ai.Z,
                 closerRival.X, MatchRules.GetTargetAimY(closerRival.Y, closerRival.Grid.Spec.HalfHeight), closerRival.Z));
 
-            session.Step(new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
+            session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
+            session.Step();
             Assert.Equal(closerRival.Id, ai.AiTargetContenderId);
 
             // 2. Immediate target drop and FireCmd=false across consecutive ticks when LOS breaks behind a Sion building
@@ -392,7 +403,8 @@ namespace RustToDust.Tests
 
                 for (int t = 0; t <= phase; t++)
                 {
-                    session.Step(new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
+                    session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
+                    session.Step();
                     Assert.Equal(player.Id, ai.AiTargetContenderId);
                     Assert.True(ai.FireCmd, $"Expected AI to acquire and fire immediately on Sion (phase={phase}, t={t})");
                 }
@@ -404,7 +416,8 @@ namespace RustToDust.Tests
                 {
                     session.SetContenderPose(ai.Id, bldg.CenterX, z1, yaw: 0f);
                     session.SetContenderPose(player.Id, bldg.CenterX, z2, yaw: 0f);
-                    session.Step(new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
+                    session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
+                    session.Step();
 
                     Assert.Null(ai.AiTargetContenderId);
                     Assert.False(ai.FireCmd, $"AI leaked FireCmd through Sion building on occluded tick {occTick} (phase={phase})");

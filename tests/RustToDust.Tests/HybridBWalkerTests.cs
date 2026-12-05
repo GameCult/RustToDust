@@ -50,7 +50,7 @@ namespace RustToDust.Tests
             // 1. Walk, turn, and climb slopes across all 7 mechs + exemplar_frame
             foreach (var spec in specs)
             {
-                using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert);
+                using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: true);
                 for (int i = 1; i < session.State.Contenders.Count; i++)
                 {
                     session.SetContenderPose(i, 500f + i * 16f, 500f);
@@ -59,8 +59,8 @@ namespace RustToDust.Tests
                 // Phase A: start on flat/gentle ground near origin (60 ticks) to verify honest walk slip < 8cm
                 session.SetContenderPose(0, 0f, 0f, 0f);
                 session.State.SpawnChassisDrop(0f, 0f, spec);
-                Assert.True(session.TrySwapNearbyChassis(), $"Failed swap to {spec.Id}");
-                var player = session.State.Player;
+                Assert.True(session.TrySwapNearbyChassis(0), $"Failed swap to {spec.Id}");
+                var player = session.State.Contenders[0];
                 Assert.Equal(spec.Id, player.Grid.Spec.Id);
 
                 var ws = session.GetWalkerState(true, player.Id);
@@ -70,7 +70,7 @@ namespace RustToDust.Tests
 
                 for (int t = 0; t < 60; t++)
                 {
-                    session.Step(new PlayerInput(
+                    session.SetHumanInput(0, new PlayerInput(
                         Throttle: 0.45f,
                         Steer: 0f,
                         AimWorldX: player.X,
@@ -78,6 +78,7 @@ namespace RustToDust.Tests
                         Fire: false,
                         InteractPickup: false,
                         Brake: false));
+                    session.Step();
                 }
                 Assert.True(ws.MaxFootSlipM < 0.08f,
                     $"{spec.Id}: normal walk foot slip {ws.MaxFootSlipM:F4}m >= 0.08m (maxSpd={spec.MaxSpeed:F1})");
@@ -123,7 +124,7 @@ namespace RustToDust.Tests
                 for (int t = 0; t < 180; t++)
                 {
                     float steer = MathF.Sin(t * 0.06f) * 0.65f;
-                    session.Step(new PlayerInput(
+                    session.SetHumanInput(0, new PlayerInput(
                         Throttle: 0.85f,
                         Steer: steer,
                         AimWorldX: player.X + 40f * MathF.Sin(player.Yaw),
@@ -131,6 +132,7 @@ namespace RustToDust.Tests
                         Fire: false,
                         InteractPickup: false,
                         Brake: false));
+                    session.Step();
 
                     Assert.True(float.IsFinite(player.X) && float.IsFinite(player.Y) && float.IsFinite(player.Z),
                         $"{spec.Id}: non-finite pose at tick {t}");
@@ -199,7 +201,7 @@ namespace RustToDust.Tests
 
             // 2. Benchmark 12 simultaneous mechs CPU < 1.5 ms/tick
             {
-                using var benchSession = new ArenaSession(seed: 99, mapKind: ArenaMapKind.Desert);
+                using var benchSession = new ArenaSession(seed: 99, mapKind: ArenaMapKind.Desert, slot0Human: true);
                 for (int i = 0; i < benchSession.State.Contenders.Count; i++)
                 {
                     var spec = specs[i % 7];
@@ -225,7 +227,8 @@ namespace RustToDust.Tests
                 // Warmup JIT
                 for (int w = 0; w < 20; w++)
                 {
-                    benchSession.Step(new PlayerInput(0.8f, 0.2f, 0f, 100f, false, false, false));
+                    benchSession.SetHumanInput(0, new PlayerInput(0.8f, 0.2f, 0f, 100f, false, false, false));
+                    benchSession.Step();
                 }
 
                 var view = benchSession.World.View;
@@ -261,16 +264,16 @@ namespace RustToDust.Tests
             Span<float> legIntegrities = stackalloc float[4];
             foreach (var spec in new[] { Catalog.Breaker, Catalog.Bastion })
             {
-                using var session = new ArenaSession(seed: 17, mapKind: ArenaMapKind.Desert);
+                using var session = new ArenaSession(seed: 17, mapKind: ArenaMapKind.Desert, slot0Human: true);
                 for (int i = 1; i < session.State.Contenders.Count; i++)
                 {
                     session.SetContenderPose(i, 450f + i * 16f, 450f);
                 }
                 session.SetContenderPose(0, 0f, 0f, 0f);
                 session.State.SpawnChassisDrop(0f, 0f, spec);
-                Assert.True(session.TrySwapNearbyChassis());
+                Assert.True(session.TrySwapNearbyChassis(0));
 
-                var player = session.State.Player;
+                var player = session.State.Contenders[0];
                 var grid = player.Grid;
 
                 // Strip all left-leg cells (Breaker Coronal L: y>=H-2, x<W/2; Bastion Dorsal FL: y<H/2, x<W/2)
@@ -310,7 +313,7 @@ namespace RustToDust.Tests
 
                 for (int t = 0; t < 180; t++)
                 {
-                    session.Step(new PlayerInput(
+                    session.SetHumanInput(0, new PlayerInput(
                         Throttle: 0.9f,
                         Steer: 0f,
                         AimWorldX: player.X,
@@ -318,6 +321,7 @@ namespace RustToDust.Tests
                         Fire: false,
                         InteractPickup: false,
                         Brake: false));
+                    session.Step();
 
                     Assert.True(float.IsFinite(player.X) && float.IsFinite(player.Y) && float.IsFinite(player.Z));
                     peakLeftGrf = MathF.Max(peakLeftGrf, ws.LastGrfY[0]);
@@ -346,12 +350,12 @@ namespace RustToDust.Tests
         {
             foreach (var spec in new[] { Catalog.Breaker, Catalog.Manticore })
             {
-                using var session = new ArenaSession(seed: 7, mapKind: ArenaMapKind.Desert);
+                using var session = new ArenaSession(seed: 7, mapKind: ArenaMapKind.Desert, slot0Human: true);
                 session.SetContenderPose(0, 0f, 0f, 0f);
                 session.State.SpawnChassisDrop(0f, 0f, spec);
-                Assert.True(session.TrySwapNearbyChassis());
+                Assert.True(session.TrySwapNearbyChassis(0));
 
-                var player = session.State.Player;
+                var player = session.State.Contenders[0];
                 var body = session.GetContenderBody(player.Id)!.Value;
                 var view = session.World.View;
                 int lane = body.Lane;
@@ -395,7 +399,8 @@ namespace RustToDust.Tests
                 bool sawAirborneTick = false;
                 for (int t = 0; t < 20; t++)
                 {
-                    session.Step(new PlayerInput(1f, 0f, 0f, 50f, false, false, false));
+                    session.SetHumanInput(0, new PlayerInput(1f, 0f, 0f, 50f, false, false, false));
+                    session.Step();
                     if (ws.IsAirborne)
                     {
                         sawAirborneTick = true;
@@ -427,7 +432,7 @@ namespace RustToDust.Tests
                 foreach (float yawDeg in yawsDeg)
                 {
                     float yawRad = yawDeg * MathF.PI / 180f;
-                    using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert);
+                    using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: true);
                     for (int i = 1; i < session.State.Contenders.Count; i++)
                     {
                         session.SetContenderPose(i, 500f + i * 16f, 500f);
@@ -435,14 +440,15 @@ namespace RustToDust.Tests
 
                     session.SetContenderPose(0, 0f, 0f, yawRad);
                     session.State.SpawnChassisDrop(0f, 0f, spec);
-                    Assert.True(session.TrySwapNearbyChassis(), $"Failed swap to {spec.Id}");
+                    Assert.True(session.TrySwapNearbyChassis(0), $"Failed swap to {spec.Id}");
                     session.SetContenderPose(0, 0f, 0f, yawRad);
-                    var player = session.State.Player;
+                    var player = session.State.Contenders[0];
 
                     // Lettle -> Wait 5 idle ticks to verify zero rest creep from dead stop
                     for (int t = 0; t < 5; t++)
                     {
-                        session.Step(new PlayerInput(0f, 0f, player.X, player.Z + 50f, false, false, false));
+                        session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z + 50f, false, false, false));
+                        session.Step();
                     }
 
                     Vector2 cmdFwd = new(MathF.Sin(yawRad), MathF.Cos(yawRad));
@@ -452,7 +458,7 @@ namespace RustToDust.Tests
                     Vector2 wStart = new(player.X, player.Z);
                     for (int t = 0; t < 120; t++)
                     {
-                        session.Step(new PlayerInput(
+                        session.SetHumanInput(0, new PlayerInput(
                             Throttle: 1f,
                             Steer: 0f,
                             AimWorldX: player.X + cmdFwd.X * 50f,
@@ -460,6 +466,7 @@ namespace RustToDust.Tests
                             Fire: false,
                             InteractPickup: false,
                             Brake: false));
+                        session.Step();
                     }
                     float endWSpeed = player.Speed;
                     Vector2 wDelta = new Vector2(player.X, player.Z) - wStart;
@@ -477,7 +484,7 @@ namespace RustToDust.Tests
                     Vector2 finalWindowStart = Vector2.Zero;
                     for (int t = 0; t < 180; t++)
                     {
-                        session.Step(new PlayerInput(
+                        session.SetHumanInput(0, new PlayerInput(
                             Throttle: 0f,
                             Steer: 0f,
                             AimWorldX: player.X + cmdFwd.X * 50f,
@@ -485,6 +492,7 @@ namespace RustToDust.Tests
                             Fire: false,
                             InteractPickup: false,
                             Brake: false));
+                        session.Step();
 
                         if (timeToStop < 0f && player.Speed < 0.30f)
                         {
@@ -515,7 +523,7 @@ namespace RustToDust.Tests
                     Vector2 revDir = new(MathF.Sin(player.Yaw), MathF.Cos(player.Yaw));
                     for (int t = 0; t < 90; t++)
                     {
-                        session.Step(new PlayerInput(
+                        session.SetHumanInput(0, new PlayerInput(
                             Throttle: -1f,
                             Steer: 0f,
                             AimWorldX: player.X + revDir.X * 50f,
@@ -523,6 +531,7 @@ namespace RustToDust.Tests
                             Fire: false,
                             InteractPickup: false,
                             Brake: false));
+                        session.Step();
                     }
                     float revDisp = Vector2.Dot(new Vector2(player.X, player.Z) - sStart, -revDir);
                     Assert.True(revDisp >= 3.0f,
@@ -531,7 +540,8 @@ namespace RustToDust.Tests
                     // Settle until stopped before turning test
                     for (int t = 0; t < 180 && (t < 20 || player.Speed > 0.05f); t++)
                     {
-                        session.Step(new PlayerInput(0f, 0f, player.X, player.Z + 50f, false, false, false));
+                        session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z + 50f, false, false, false));
+                        session.Step();
                     }
 
                     // 4. Hold D (Steer = +1, Throttle = 0) for 1.5s (90 ticks)
@@ -540,7 +550,7 @@ namespace RustToDust.Tests
                     float accumYaw = 0f;
                     for (int t = 0; t < 90; t++)
                     {
-                        session.Step(new PlayerInput(
+                        session.SetHumanInput(0, new PlayerInput(
                             Throttle: 0f,
                             Steer: 1f,
                             AimWorldX: player.X,
@@ -548,6 +558,7 @@ namespace RustToDust.Tests
                             Fire: false,
                             InteractPickup: false,
                             Brake: false));
+                        session.Step();
                         accumYaw += MatchRules.NormalizeAngle(player.Yaw - prevYaw);
                         prevYaw = player.Yaw;
                     }
@@ -573,7 +584,7 @@ namespace RustToDust.Tests
         {
             foreach (var spec in new[] { Catalog.Breaker, Catalog.Bastion })
             {
-                using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Sion);
+                using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Sion, slot0Human: true);
                 for (int i = 1; i < session.State.Contenders.Count; i++)
                 {
                     session.SetContenderPose(i, 900f + i * 16f, 900f);
@@ -581,8 +592,8 @@ namespace RustToDust.Tests
 
                 var sion = session.State.SionMap!;
                 // Find a clear sloped hillside on Sion (slope ~7-18 deg, free of buildings and low wall meshes along a +/-7m corridor)
-                float slopeX = session.State.Player.X;
-                float slopeZ = session.State.Player.Z;
+                float slopeX = session.State.Contenders[0].X;
+                float slopeZ = session.State.Contenders[0].Z;
                 float slopeYaw = 0f;
                 bool foundSlope = false;
                 for (float r = 40f; r <= 560f && !foundSlope; r += 20f)
@@ -642,9 +653,9 @@ namespace RustToDust.Tests
 
                 session.SetContenderPose(0, slopeX, slopeZ, slopeYaw);
                 session.State.SpawnChassisDrop(slopeX, slopeZ, spec);
-                Assert.True(session.TrySwapNearbyChassis(), $"Failed swap to {spec.Id} on Sion");
+                Assert.True(session.TrySwapNearbyChassis(0), $"Failed swap to {spec.Id} on Sion");
                 session.SetContenderPose(0, slopeX, slopeZ, slopeYaw);
-                var player = session.State.Player;
+                var player = session.State.Contenders[0];
 
                 // 1. Drive forward up/along slope (2.0s)
                 Vector2 startPos = new(player.X, player.Z);
@@ -654,7 +665,7 @@ namespace RustToDust.Tests
                 float startY = player.Y;
                 for (int t = 0; t < 120; t++)
                 {
-                    session.Step(new PlayerInput(
+                    session.SetHumanInput(0, new PlayerInput(
                         Throttle: 1f,
                         Steer: 0f,
                         AimWorldX: player.X + fwdDir.X * 50f,
@@ -662,6 +673,7 @@ namespace RustToDust.Tests
                         Fire: false,
                         InteractPickup: false,
                         Brake: false));
+                    session.Step();
                 }
                 float gEnd = session.State.Terrain.SampleHeight(player.X, player.Z);
                 float fwdDisp = Vector2.Dot(new Vector2(player.X, player.Z) - startPos, fwdDir);
@@ -685,7 +697,8 @@ namespace RustToDust.Tests
                 float accumYaw = 0f;
                 for (int t = 0; t < 90; t++)
                 {
-                    session.Step(new PlayerInput(0f, 1f, player.X, player.Z + 50f, false, false, false));
+                    session.SetHumanInput(0, new PlayerInput(0f, 1f, player.X, player.Z + 50f, false, false, false));
+                    session.Step();
                     accumYaw += MatchRules.NormalizeAngle(player.Yaw - prevYaw);
                     prevYaw = player.Yaw;
                 }
@@ -697,7 +710,8 @@ namespace RustToDust.Tests
                 Vector2 finalWinStart = Vector2.Zero;
                 for (int t = 0; t < 180; t++)
                 {
-                    session.Step(new PlayerInput(0f, 0f, player.X, player.Z + 50f, false, false, false));
+                    session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z + 50f, false, false, false));
+                    session.Step();
                     if (timeToStop < 0f && player.Speed < 0.35f) timeToStop = (t + 1) * ArenaSession.FixedDt;
                     if (t == 71) speedAt1_2s = player.Speed;
                     if (t == 119) finalWinStart = new Vector2(player.X, player.Z);
@@ -714,7 +728,7 @@ namespace RustToDust.Tests
         [Fact]
         public void HybridB_Bastion_SteepSionHills_15To22Deg_ClimbsWithoutBeaching()
         {
-            using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Sion);
+            using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Sion, slot0Human: true);
             for (int i = 1; i < session.State.Contenders.Count; i++)
             {
                 session.SetContenderPose(i, 900f + i * 16f, 900f);
@@ -775,8 +789,8 @@ namespace RustToDust.Tests
 
             session.SetContenderPose(0, sites[0].X, sites[0].Z, sites[0].Yaw);
             session.State.SpawnChassisDrop(sites[0].X, sites[0].Z, Catalog.Bastion);
-            Assert.True(session.TrySwapNearbyChassis(), "Failed swap to Bastion on Sion");
-            var player = session.State.Player;
+            Assert.True(session.TrySwapNearbyChassis(0), "Failed swap to Bastion on Sion");
+            var player = session.State.Contenders[0];
 
             foreach (var site in sites)
             {
@@ -787,7 +801,7 @@ namespace RustToDust.Tests
 
                 for (int t = 0; t < 120; t++)
                 {
-                    session.Step(new PlayerInput(
+                    session.SetHumanInput(0, new PlayerInput(
                         Throttle: 1f,
                         Steer: 0f,
                         AimWorldX: player.X + fwdDir.X * 50f,
@@ -795,6 +809,7 @@ namespace RustToDust.Tests
                         Fire: false,
                         InteractPickup: false,
                         Brake: false));
+                    session.Step();
                 }
 
                 float disp2s = Vector2.Dot(new Vector2(player.X, player.Z) - startPos, fwdDir);
@@ -845,7 +860,7 @@ namespace RustToDust.Tests
         {
             foreach (var spec in new[] { Catalog.Bastion, Catalog.Manticore })
             {
-                using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert);
+                using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: true);
                 for (int i = 2; i < session.State.Contenders.Count; i++)
                 {
                     session.SetContenderPose(i, 900f + i * 16f, 900f);
@@ -860,7 +875,8 @@ namespace RustToDust.Tests
                 session.SetContenderPose(0, 0f, 0f, 0f);
                 for (int t = 0; t < 45; t++)
                 {
-                    session.Step(new PlayerInput(0f, 0f, 0f, 80f, false, false, false));
+                    session.SetHumanInput(0, new PlayerInput(0f, 0f, 0f, 80f, false, false, false));
+                    session.Step();
                 }
 
                 var target = session.State.Contenders[1];
@@ -925,7 +941,7 @@ namespace RustToDust.Tests
 
             foreach (var spec in new[] { Catalog.Bastion, Catalog.Manticore })
             {
-                using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Sion);
+                using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Sion, slot0Human: true);
                 for (int i = 1; i < session.State.Contenders.Count; i++)
                 {
                     session.SetContenderPose(i, 900f + i * 16f, 900f);
@@ -933,8 +949,8 @@ namespace RustToDust.Tests
 
                 session.SetContenderPose(0, failingSites[0].X, failingSites[0].Z, 0f);
                 session.State.SpawnChassisDrop(failingSites[0].X, failingSites[0].Z, spec);
-                Assert.True(session.TrySwapNearbyChassis(), $"Failed swap to {spec.Id}");
-                var player = session.State.Player;
+                Assert.True(session.TrySwapNearbyChassis(0), $"Failed swap to {spec.Id}");
+                var player = session.State.Contenders[0];
 
                 foreach (var site in failingSites)
                 {
@@ -948,7 +964,7 @@ namespace RustToDust.Tests
 
                     for (int t = 0; t < 120; t++)
                     {
-                        session.Step(new PlayerInput(
+                        session.SetHumanInput(0, new PlayerInput(
                             Throttle: 1f,
                             Steer: 0f,
                             AimWorldX: player.X + fwdDir.X * 50f,
@@ -956,6 +972,7 @@ namespace RustToDust.Tests
                             Fire: false,
                             InteractPickup: false,
                             Brake: false));
+                        session.Step();
                     }
 
                     float disp2s = Vector2.Dot(new Vector2(player.X, player.Z) - startPos, fwdDir);
@@ -973,7 +990,7 @@ namespace RustToDust.Tests
         [Fact]
         public void HybridB_Bastion_StationaryFacingHill_DoesNotHyperExtendLegs()
         {
-            using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Sion);
+            using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Sion, slot0Human: true);
             for (int i = 1; i < session.State.Contenders.Count; i++)
             {
                 session.SetContenderPose(i, 900f + i * 16f, 900f);
@@ -986,10 +1003,10 @@ namespace RustToDust.Tests
 
             session.SetContenderPose(0, siteX, siteZ, uphillYaw);
             session.State.SpawnChassisDrop(siteX, siteZ, Catalog.Bastion);
-            Assert.True(session.TrySwapNearbyChassis(), "Failed swap to Bastion at Site#0");
+            Assert.True(session.TrySwapNearbyChassis(0), "Failed swap to Bastion at Site#0");
             session.SetContenderPose(0, siteX, siteZ, uphillYaw);
 
-            var player = session.State.Player;
+            var player = session.State.Contenders[0];
             var ws = session.GetWalkerState(true, player.Id)!;
             float modelRide = WalkerLocomotion.GetRideHeight(Catalog.Bastion);
             float maxRelCom = 0f;
@@ -997,7 +1014,7 @@ namespace RustToDust.Tests
 
             for (int t = 0; t < 120; t++)
             {
-                session.Step(new PlayerInput(
+                session.SetHumanInput(0, new PlayerInput(
                     Throttle: 0f,
                     Steer: 0f,
                     AimWorldX: player.X + MathF.Sin(uphillYaw) * 50f,
@@ -1005,6 +1022,7 @@ namespace RustToDust.Tests
                     Fire: false,
                     InteractPickup: false,
                     Brake: false));
+                session.Step();
 
                 float groundY = session.State.Terrain.SampleHeight(player.X, player.Z);
                 float relCom = player.Y - groundY;

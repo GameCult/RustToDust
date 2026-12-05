@@ -1,0 +1,1341 @@
+using System;
+using System.Collections.Generic;
+using System.Net;
+using System.Net.Sockets;
+using System.Numerics;
+using System.Threading;
+using GameCult.Mesh;
+using GameCult.Networking;
+using RustToDust.Core;
+using RustToDust.Ymir;
+using Ymir.Box3D;
+
+namespace RustToDust.Net
+{
+    public sealed class RemoteArenaSession : IClientArenaSession
+    {
+        private const int MaxUnackedInputs = 32;
+        private const float InterpDelaySec = 0.050f;
+        private const float HardSnapThresholdM = 4.0f;
+        private const float ErrorDecayTauSec = 0.10f;
+
+        private readonly record struct BufferedInput(uint Seq, PlayerInput Input);
+
+        private struct PoseSample
+        {
+            public float SimTime;
+            public Vector3 Pos;
+            public Quaternion Rot;
+            public Vector3 Vel;
+        }
+
+        private struct WalkerSample
+        {
+            public float SimTime;
+            public WalkerVisualSnapshot Snap;
+        }
+
+        private readonly Socket _socket;
+        private readonly CultNetRudpSocketTransportConnection _conn;
+        private readonly string _callsign;
+        private readonly List<BufferedInput> _unackedInputs = new(MaxUnackedInputs);
+        private readonly bool[] _contenderVisible = new bool[MatchState.ContenderCount];
+        private readonly bool[] _spectatorVisible = new bool[SpectatorRing.DefaultSpectatorCount];
+        private readonly List<PoseSample>[] _contenderTimeline = new List<PoseSample>[MatchState.ContenderCount];
+        private readonly List<PoseSample>[] _spectatorTimeline = new List<PoseSample>[SpectatorRing.DefaultSpectatorCount];
+        private readonly Dictionary<int, List<WalkerSample>> _contenderWalkerTimelines = new();
+        private readonly Dictionary<int, List<WalkerSample>> _spectatorWalkerTimelines = new();
+        private readonly Dictionary<int, float> _pingSamples = new();
+
+        private MatchState _viewState;
+        private Box3DSoaWorld? _predWorld;
+        private Box3DSoaBodyHandle? _predBody;
+        private WalkerState? _predWalker;
+        private string _predChassisId = string.Empty;
+
+        private Vector3 _predErrorPos;
+        private Quaternion _predErrorRot = Quaternion.Identity;
+
+        private Guid _reconnectToken;
+        private uint _matchGeneration;
+        private uint _nextInputSeq = 1;
+        private uint _nextCmdSeq = 1;
+        private long _outLatestSeq = 1;
+        private long _outSchemaSeq = 1;
+        private uint _lastSnapshotSeq;
+        private uint _lastOrbitSeq;
+        private uint _lastRadarSeq;
+        private int _localContenderId;
+        private int _localDetectedByCount;
+        private float _latestServerSimTime;
+        private float _renderTime;
+        private int _pingMs;
+        private int _connectedHumans = 1;
+        private bool _joinSent;
+        private bool _joined;
+        private string? _lastError;
+        private bool _disposed;
+
+        public RemoteArenaSession(
+            IPEndPoint serverEndPoint,
+            string callsign = "Pilot",
+            Guid reconnectToken = default)
+        {
+            _callsign = string.IsNullOrWhiteSpace(callsign) ? "Pilot" : callsign.Trim();
+            _reconnectToken = reconnectToken;
+
+            for (int i = 0; i < _contenderTimeline.Length; i++) _contenderTimeline[i] = new List<PoseSample>(16);
+            for (int i = 0; i < _spectatorTimeline.Length; i++) _spectatorTimeline[i] = new List<PoseSample>(16);
+
+            _viewState = new MatchState(42, ArenaMapKind.Desert);
+            for (int i = 0; i < _contenderVisible.Length; i++) _contenderVisible[i] = i == 0;
+
+            _socket = new Socket(serverEndPoint.AddressFamily, SocketType.Dgram, ProtocolType.Udp)
+            {
+                Blocking = false
+            };
+            _socket.Bind(new IPEndPoint(
+                serverEndPoint.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any,
+                0));
+
+            _conn = new CultNetRudpSocketTransportConnection(new CultNetRudpSocketTransportOptions
+            {
+                Mode = CultNetRudpSocketMode.Client,
+                RuntimeId = "rtd-client",
+                Socket = _socket,
+                RemoteEndPoint = serverEndPoint,
+                ConnectionId = 0x52544431,
+                ResendDelayMs = 100,
+                MaxFragmentBytes = SnapshotCodec.MaxLatestDatagramBytes,
+                MaxPayloadBytes = 256 * 1024,
+                MaxPendingReliablePackets = 2048
+            });
+            _conn.Connect();
+        }
+
+        public Func<byte[], bool>? DebugInboundLatestDropFilter { get; set; }
+        public Guid ReconnectToken => _reconnectToken;
+        public bool IsJoined => _joined;
+        public uint LastSnapshotSeq => _lastSnapshotSeq;
+        public int UnackedInputCount => _unackedInputs.Count;
+        public Vector3 CurrentPredictionError => _predErrorPos;
+
+        public MatchState ViewState => _viewState;
+        public int LocalContenderId => _localContenderId;
+        public ContenderState LocalContender => _viewState.Contenders[_localContenderId];
+
+        public ClientMatchOutcome LocalOutcome =>
+            _viewState.Phase == MatchPhase.Active
+                ? (LocalContender.Alive ? ClientMatchOutcome.Active : ClientMatchOutcome.Defeat)
+                : (_viewState.WinnerContenderId == _localContenderId ? ClientMatchOutcome.Victory : ClientMatchOutcome.Defeat);
+
+        public int LocalDetectedByCount => _localDetectedByCount;
+
+        public IReadOnlyDictionary<int, PlayerContactMemory> LocalContenderContacts =>
+            _viewState.ObserverStates.TryGetValue(_localContenderId, out var obs) ? obs.ContenderContacts : _viewState.EmptyContacts;
+
+        public IReadOnlyDictionary<int, PlayerContactMemory> LocalSpectatorContacts =>
+            _viewState.ObserverStates.TryGetValue(_localContenderId, out var obs) ? obs.SpectatorContacts : _viewState.EmptyContacts;
+
+        public NetworkStatusSnapshot ConnectionStatus =>
+            new(
+                NetworkMode.RemoteClient,
+                Connected: _joined && _conn.Connected,
+                PingMs: _pingMs,
+                ConnectedHumans: _connectedHumans,
+                MaxHumans: MatchState.ContenderCount,
+                StateLabel: _joined ? $"ONLINE ({_pingMs} ms)" : (_lastError ?? "CONNECTING"),
+                LastError: _lastError);
+
+        public bool IsContenderVisible(int contenderId) =>
+            contenderId >= 0 && contenderId < _contenderVisible.Length && _contenderVisible[contenderId];
+
+        public bool IsSpectatorVisible(int spectatorId)
+        {
+            int idx = spectatorId >= 1000 ? spectatorId - 1000 : spectatorId;
+            return idx >= 0 && idx < _spectatorVisible.Length && _spectatorVisible[idx];
+        }
+
+        public bool WaitUntilJoined(TimeSpan timeout)
+        {
+            var deadline = DateTimeOffset.UtcNow + timeout;
+            while (DateTimeOffset.UtcNow < deadline)
+            {
+                PumpNetwork();
+                if (_joined) return true;
+                if (_lastError is not null) return false;
+                Thread.Sleep(2);
+            }
+            return _joined;
+        }
+
+        public void DisconnectGracefully(string reason = "Leave")
+        {
+            if (_disposed) return;
+            try
+            {
+                if (_conn.Connected)
+                {
+                    SendSchemaMessage(new LeaveMsg { Reason = reason });
+                    _conn.PollResends();
+                    _conn.Disconnect();
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        public void BeginRenderFrame(double dt, float physicsAlpha)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
+            PumpNetwork();
+
+            float fdt = (float)Math.Max(0.0, dt);
+            MatchRules.AdvanceTracers(_viewState, fdt);
+            MatchRules.AdvanceHitEvents(_viewState, fdt);
+
+            if (_joined)
+            {
+                _renderTime += fdt;
+                float minRender = _latestServerSimTime - 0.16f;
+                float maxRender = _latestServerSimTime - 0.015f;
+                if (_renderTime < minRender || _renderTime > _latestServerSimTime + 0.05f)
+                {
+                    _renderTime = Math.Max(0f, _latestServerSimTime - InterpDelaySec);
+                }
+                else if (_renderTime > maxRender && maxRender > 0f)
+                {
+                    _renderTime = maxRender;
+                }
+            }
+
+            if (fdt > 0f)
+            {
+                float decay = MathF.Exp(-fdt / ErrorDecayTauSec);
+                _predErrorPos *= decay;
+                if (_predErrorPos.LengthSquared() < 1e-8f)
+                {
+                    _predErrorPos = Vector3.Zero;
+                }
+                _predErrorRot = Quaternion.Slerp(_predErrorRot, Quaternion.Identity, 1f - decay);
+                if (MathF.Abs(_predErrorRot.W) > 0.999999f)
+                {
+                    _predErrorRot = Quaternion.Identity;
+                }
+            }
+        }
+
+        public void SubmitLocalInput(in PlayerInput input, bool isPhysicsTick)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!isPhysicsTick || !_joined)
+            {
+                return;
+            }
+
+            uint seq = _nextInputSeq++;
+            uint nowMs = unchecked((uint)Environment.TickCount64);
+            var pkt = new ClientInputPacket(_matchGeneration, seq, nowMs, input);
+            byte[] payload = SnapshotCodec.EncodeClientInput(pkt);
+            byte[] wire = SnapshotCodec.WrapLatest(payload, _matchGeneration, _outLatestSeq++, SnapshotCodec.SchemaInputId);
+            _conn.SendLatest(wire);
+
+            if (_unackedInputs.Count >= MaxUnackedInputs)
+            {
+                _unackedInputs.RemoveAt(0);
+            }
+            _unackedInputs.Add(new BufferedInput(seq, input));
+
+            StepLocalPredictionTick(input, updatePreviousPose: true);
+        }
+
+        public bool RequestEquipCargo(int cargoIndex, string hardpointId)
+        {
+            if (!_joined) return false;
+            SendSchemaMessage(new EquipCargoCmdMsg
+            {
+                ReqSeq = _nextCmdSeq++,
+                CargoIndex = cargoIndex,
+                HardpointId = hardpointId
+            });
+            return true;
+        }
+
+        public void RequestNewMatch(int seed, ArenaMapKind mapKind)
+        {
+            if (!_joined) return;
+            SendSchemaMessage(new NewMatchCmdMsg
+            {
+                ReqSeq = _nextCmdSeq++,
+                Seed = seed,
+                MapKind = (byte)mapKind
+            });
+        }
+
+        public (Vector3 Pos, Quaternion Rot, Vector3 Vel) GetInterpolatedContenderPose(int contenderId, float alpha)
+        {
+            if (contenderId < 0 || contenderId >= _viewState.Contenders.Count)
+            {
+                return (Vector3.Zero, Quaternion.Identity, Vector3.Zero);
+            }
+
+            if (contenderId == _localContenderId)
+            {
+                var c = _viewState.Contenders[contenderId];
+                float t = Math.Clamp(alpha, 0f, 1f);
+                var prevPos = new Vector3(c.PrevX, c.PrevY, c.PrevZ);
+                var currPos = new Vector3(c.X, c.Y, c.Z);
+                var prevQ = NormalizeQuat(new Quaternion(c.PrevRotX, c.PrevRotY, c.PrevRotZ, c.PrevRotW));
+                var currQ = NormalizeQuat(new Quaternion(c.CurrRotX, c.CurrRotY, c.CurrRotZ, c.CurrRotW));
+                if (Quaternion.Dot(prevQ, currQ) < 0f) currQ = -currQ;
+
+                Vector3 basePos = Vector3.Lerp(prevPos, currPos, t);
+                Quaternion baseRot = Quaternion.Slerp(prevQ, currQ, t);
+                return (
+                    basePos + _predErrorPos,
+                    NormalizeQuat(_predErrorRot * baseRot),
+                    new Vector3(c.VelX, c.VelY, c.VelZ));
+            }
+
+            return SamplePoseTimeline(_contenderTimeline[contenderId], _viewState.Contenders[contenderId]);
+        }
+
+        public (Vector3 Pos, Quaternion Rot, Vector3 Vel) GetInterpolatedSpectatorPose(int spectatorId, float alpha)
+        {
+            var list = _viewState.Spectators.Spectators;
+            SpectatorState? spec = null;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i].Id == spectatorId)
+                {
+                    spec = list[i];
+                    break;
+                }
+            }
+            int idx = spectatorId >= 1000 ? spectatorId - 1000 : spectatorId;
+            if (spec is null || idx < 0 || idx >= _spectatorTimeline.Length)
+            {
+                return (Vector3.Zero, Quaternion.Identity, Vector3.Zero);
+            }
+
+            var timeline = _spectatorTimeline[idx];
+            if (timeline.Count == 0)
+            {
+                return (
+                    new Vector3(spec.X, spec.Y, spec.Z),
+                    NormalizeQuat(new Quaternion(spec.CurrRotX, spec.CurrRotY, spec.CurrRotZ, spec.CurrRotW)),
+                    new Vector3(spec.VelX, spec.VelY, spec.VelZ));
+            }
+            return SampleTimelineSamples(timeline);
+        }
+
+        public bool TrySampleInterpolatedWalkerPose(bool isContender, int id, float alpha, out WalkerVisualSnapshot snap)
+        {
+            if (isContender && id == _localContenderId)
+            {
+                if (_predWalker is not null && _predWalker.Initialized)
+                {
+                    snap = WalkerVisualSnapshot.Interpolate(in _predWalker.PrevSnap, in _predWalker.CurrSnap, alpha);
+                    snap.ComPos += _predErrorPos;
+                    snap.ComRot = NormalizeQuat(_predErrorRot * snap.ComRot);
+                    return true;
+                }
+                snap = default;
+                return false;
+            }
+
+            int key = !isContender && id >= 1000 ? id - 1000 : id;
+            var map = isContender ? _contenderWalkerTimelines : _spectatorWalkerTimelines;
+            if (!map.TryGetValue(key, out var list) || list.Count == 0)
+            {
+                snap = default;
+                return false;
+            }
+
+            if (list.Count == 1 || _renderTime <= list[0].SimTime)
+            {
+                snap = list[0].Snap;
+                return true;
+            }
+
+            int last = list.Count - 1;
+            if (_renderTime >= list[last].SimTime)
+            {
+                snap = list[last].Snap;
+                return true;
+            }
+
+            for (int i = 0; i < last; i++)
+            {
+                var a = list[i];
+                var b = list[i + 1];
+                if (_renderTime >= a.SimTime && _renderTime <= b.SimTime)
+                {
+                    float span = MathF.Max(1e-5f, b.SimTime - a.SimTime);
+                    float u = Math.Clamp((_renderTime - a.SimTime) / span, 0f, 1f);
+                    snap = WalkerVisualSnapshot.Interpolate(in a.Snap, in b.Snap, u);
+                    return true;
+                }
+            }
+
+            snap = list[last].Snap;
+            return true;
+        }
+
+        public ClientRayHit CastWorldRayClosest(Vector3 origin, Vector3 translation)
+        {
+            float bestFrac = 1.00001f;
+            ClientRayHit best = default;
+
+            if (_predWorld is not null)
+            {
+                var staticHit = _predWorld.CastRayClosest(
+                    (origin.X, origin.Y, origin.Z),
+                    (translation.X, translation.Y, translation.Z));
+                if (staticHit.Hit && staticHit.StableId < ArenaSession.ContenderStableIdBase)
+                {
+                    bestFrac = staticHit.Fraction;
+                    best = new ClientRayHit(
+                        true,
+                        staticHit.StableId,
+                        new Vector3(staticHit.Point.X, staticHit.Point.Y, staticHit.Point.Z),
+                        new Vector3(staticHit.Normal.X, staticHit.Normal.Y, staticHit.Normal.Z),
+                        staticHit.Fraction);
+                }
+            }
+
+            float len = translation.Length();
+            if (len > 1e-5f)
+            {
+                Vector3 dir = translation / len;
+                for (int i = 0; i < _viewState.Contenders.Count; i++)
+                {
+                    var c = _viewState.Contenders[i];
+                    if (!c.Alive || c.Id == _localContenderId || !IsContenderVisible(c.Id))
+                    {
+                        continue;
+                    }
+                    var (pos, rot, _) = GetInterpolatedContenderPose(c.Id, 1f);
+                    var half = new Vector3(c.Grid.Spec.HalfWidth, ArenaSession.GetPhysicsHalfHeight(c.Grid.Spec), c.Grid.Spec.HalfLength);
+                    if (RayIntersectsObb(origin, dir, len, pos, rot, half, out float frac, out Vector3 normal) && frac < bestFrac)
+                    {
+                        bestFrac = frac;
+                        best = new ClientRayHit(true, ArenaSession.ContenderStableIdBase + (ulong)c.Id, origin + translation * frac, normal, frac);
+                    }
+                }
+
+                for (int i = 0; i < _viewState.Spectators.Spectators.Count; i++)
+                {
+                    var s = _viewState.Spectators.Spectators[i];
+                    if (!s.Alive || !IsSpectatorVisible(s.Id))
+                    {
+                        continue;
+                    }
+                    var (pos, rot, _) = GetInterpolatedSpectatorPose(s.Id, 1f);
+                    var half = new Vector3(s.Grid.Spec.HalfWidth, ArenaSession.GetPhysicsHalfHeight(s.Grid.Spec), s.Grid.Spec.HalfLength);
+                    if (RayIntersectsObb(origin, dir, len, pos, rot, half, out float frac, out Vector3 normal) && frac < bestFrac)
+                    {
+                        bestFrac = frac;
+                        best = new ClientRayHit(true, 3000UL + (ulong)s.Id, origin + translation * frac, normal, frac);
+                    }
+                }
+            }
+
+            return best;
+        }
+
+        public void PumpNetwork()
+        {
+            if (_disposed) return;
+
+            if (_conn.Connected && !_joinSent)
+            {
+                _joinSent = true;
+                SendSchemaMessage(new JoinReqMsg
+                {
+                    Callsign = _callsign,
+                    ReconnectToken = _reconnectToken
+                });
+            }
+
+            int loops = 0;
+            while (loops < 256 && _conn.TryReceiveOnce(out var frame))
+            {
+                loops++;
+                if (frame is null) continue;
+
+                CultMeshRealtimeFrame rt;
+                try
+                {
+                    rt = SnapshotCodec.Unwrap(frame.Payload);
+                }
+                catch
+                {
+                    continue;
+                }
+
+                if (string.Equals(frame.ChannelId, SnapshotCodec.ChannelSchema, StringComparison.Ordinal))
+                {
+                    HandleSchemaFrame(rt.Payload);
+                }
+                else if (string.Equals(frame.ChannelId, SnapshotCodec.ChannelLatest, StringComparison.Ordinal))
+                {
+                    if (DebugInboundLatestDropFilter is not null && DebugInboundLatestDropFilter(rt.Payload.ToArray()))
+                    {
+                        continue;
+                    }
+                    HandleLatestFrame(rt.Payload.Span);
+                }
+            }
+
+            _conn.PollResends();
+        }
+
+        private void HandleSchemaFrame(ReadOnlyMemory<byte> payload)
+        {
+            ISchemaWireMessage msg;
+            try
+            {
+                msg = SnapshotCodec.DeserializeSchemaMessage(payload);
+            }
+            catch
+            {
+                return;
+            }
+
+            switch (msg)
+            {
+                case JoinAcceptedMsg accepted:
+                    _reconnectToken = accepted.ReconnectToken;
+                    _localContenderId = accepted.AssignedContenderId;
+                    _matchGeneration = accepted.MatchGeneration;
+                    ApplyInitialMatchState(accepted.InitialState, accepted.AssignedContenderId);
+                    _joined = true;
+                    break;
+                case JoinRejectedMsg rejected:
+                    _lastError = rejected.Reason;
+                    break;
+                case SimEventBatchMsg batch:
+                    if (batch.MatchGeneration == _matchGeneration || ContainsMatchReset(batch.Events))
+                    {
+                        ApplyEventBatch(batch);
+                    }
+                    break;
+                case EntitySyncSnapshotMsg sync:
+                    ApplyEntitySync(sync);
+                    break;
+            }
+        }
+
+        private static bool ContainsMatchReset(List<ISimEvent> events)
+        {
+            for (int i = 0; i < events.Count; i++)
+            {
+                if (events[i] is MatchResetEvent) return true;
+            }
+            return false;
+        }
+
+        private void HandleLatestFrame(ReadOnlySpan<byte> span)
+        {
+            if (!_joined || span.IsEmpty) return;
+
+            var kind = (LatestPacketKind)span[0];
+            switch (kind)
+            {
+                case LatestPacketKind.CorePvs:
+                    var core = SnapshotCodec.DecodeCorePvs(span);
+                    if (core.MatchGeneration != _matchGeneration || core.SnapshotSeq <= _lastSnapshotSeq) return;
+                    _lastSnapshotSeq = core.SnapshotSeq;
+                    ApplyCorePvsSnapshot(core);
+                    break;
+                case LatestPacketKind.SpectatorOrbitHalf:
+                    var orbit = SnapshotCodec.DecodeSpectatorOrbitHalf(span);
+                    if (orbit.MatchGeneration != _matchGeneration || orbit.SnapshotSeq < _lastOrbitSeq) return;
+                    _lastOrbitSeq = orbit.SnapshotSeq;
+                    ApplySpectatorOrbit(orbit);
+                    break;
+                case LatestPacketKind.RadarContacts:
+                    var radar = SnapshotCodec.DecodeRadarContacts(span);
+                    if (radar.MatchGeneration != _matchGeneration || radar.SnapshotSeq < _lastRadarSeq) return;
+                    _lastRadarSeq = radar.SnapshotSeq;
+                    ApplyRadarContacts(radar);
+                    break;
+            }
+        }
+
+        private void ApplyInitialMatchState(InitialMatchStateDto dto, int localContenderId)
+        {
+            _localContenderId = localContenderId;
+            _matchGeneration = dto.MatchGeneration;
+            _lastSnapshotSeq = 0;
+            _lastOrbitSeq = 0;
+            _lastRadarSeq = 0;
+            _unackedInputs.Clear();
+            _predErrorPos = Vector3.Zero;
+            _predErrorRot = Quaternion.Identity;
+
+            _viewState = new MatchState(dto.Seed, (ArenaMapKind)dto.MapKind)
+            {
+                Time = dto.SimTime,
+                Phase = dto.Phase == 1 ? MatchPhase.Completed : MatchPhase.Active,
+                WinnerContenderId = dto.WinnerContenderId
+            };
+            _viewState.Spectators.SetReplicatedSafeRadius(dto.SafeRadius);
+            _latestServerSimTime = dto.SimTime;
+            _renderTime = Math.Max(0f, dto.SimTime - InterpDelaySec);
+
+            for (int i = 0; i < dto.TerrainStamps.Count; i++)
+            {
+                ApplyTerrainStamp(dto.TerrainStamps[i]);
+            }
+
+            _viewState.GroundDrops.Clear();
+            for (int i = 0; i < dto.GroundDrops.Count; i++)
+            {
+                var gd = dto.GroundDrops[i];
+                var d = _viewState.ApplyReplicatedDropSpawned(
+                    gd.Id,
+                    gd.X,
+                    gd.Z,
+                    gd.ChassisId is not null && Catalog.ChassisById.TryGetValue(gd.ChassisId, out var cs) ? cs : null,
+                    gd.ModuleId is not null && Catalog.ModulesById.TryGetValue(gd.ModuleId, out var ms) ? ms : null);
+                d.PickedUp = gd.PickedUp;
+            }
+
+            int humans = 0;
+            for (int i = 0; i < dto.Contenders.Count && i < _viewState.Contenders.Count; i++)
+            {
+                var cd = dto.Contenders[i];
+                var c = _viewState.Contenders[cd.Id];
+                c.Name = cd.Name;
+                c.IsHuman = cd.IsHuman;
+                if (cd.IsHuman) humans++;
+                c.X = cd.X; c.Y = cd.Y; c.Z = cd.Z; c.Yaw = cd.Yaw;
+                c.Kills = cd.Kills;
+                var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, cd.Yaw);
+                c.CurrRotX = q.X; c.CurrRotY = q.Y; c.CurrRotZ = q.Z; c.CurrRotW = q.W;
+                c.SnapPreviousPose();
+                ApplyLoadoutToContender(c, cd.Loadout);
+                _contenderTimeline[cd.Id].Clear();
+                _contenderVisible[cd.Id] = cd.Id == _localContenderId;
+            }
+            _connectedHumans = Math.Max(1, humans);
+
+            for (int i = 0; i < dto.Spectators.Count && i < _viewState.Spectators.Spectators.Count; i++)
+            {
+                var sd = dto.Spectators[i];
+                var s = _viewState.Spectators.Spectators[i];
+                s.Stance = (SpectatorStance)sd.Stance;
+                s.X = sd.X; s.Y = sd.Y; s.Z = sd.Z; s.Yaw = sd.Yaw;
+                var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, sd.Yaw);
+                s.CurrRotX = q.X; s.CurrRotY = q.Y; s.CurrRotZ = q.Z; s.CurrRotW = q.W;
+                s.SnapPreviousPose();
+                var mounted = new List<(string, string)>(sd.Mounted.Count);
+                for (int m = 0; m < sd.Mounted.Count; m++) mounted.Add((sd.Mounted[m].ModuleId, sd.Mounted[m].HardpointId));
+                if (Catalog.ChassisById.TryGetValue(sd.ChassisId, out var spec))
+                {
+                    s.Grid.ApplyReplicatedLoadout(spec, sd.CoreHp, sd.MaxCoreHp, sd.ArmorBytes, mounted, null, id => Catalog.ModulesById.TryGetValue(id, out var ms) ? ms : null);
+                }
+                _spectatorTimeline[i].Clear();
+                _spectatorVisible[i] = false;
+            }
+
+            _contenderWalkerTimelines.Clear();
+            _spectatorWalkerTimelines.Clear();
+
+            RebuildPredictionWorld();
+        }
+
+        private void RebuildPredictionWorld()
+        {
+            _predWorld?.Dispose();
+            _predWorld = new Box3DSoaWorld(capacity: 256, gravityX: 0f, gravityY: -20f, gravityZ: 0f);
+            ArenaSession.BuildStaticArena(_predWorld, _viewState);
+            _predBody = null;
+            _predWalker = null;
+            _predChassisId = string.Empty;
+
+            var local = LocalContender;
+            var q = NormalizeQuat(new Quaternion(local.CurrRotX, local.CurrRotY, local.CurrRotZ, local.CurrRotW));
+            SpawnLocalPredictionBody(new Vector3(local.X, local.Y, local.Z), q, Vector3.Zero, Vector3.Zero);
+        }
+
+        private void SpawnLocalPredictionBody(Vector3 pos, Quaternion rot, Vector3 vel, Vector3 angVel)
+        {
+            if (_predWorld is null) return;
+            var local = LocalContender;
+            if (!local.Alive)
+            {
+                if (_predBody.HasValue)
+                {
+                    _predWorld.RemoveBody(_predBody.Value);
+                    _predBody = null;
+                }
+                _predWalker = null;
+                _predChassisId = local.Grid.Spec.Id;
+                return;
+            }
+
+            if (_predBody.HasValue)
+            {
+                _predWorld.RemoveBody(_predBody.Value);
+                _predBody = null;
+            }
+            if (_predWorld.FreeBodySlots < 8)
+            {
+                _predWorld.Step(1e-5f, 1);
+            }
+
+            var spec = local.Grid.Spec;
+            float physHalfH = ArenaSession.GetPhysicsHalfHeight(spec);
+            float volume = 8f * spec.HalfWidth * physHalfH * spec.HalfLength;
+            float density = spec.MassKg / MathF.Max(0.1f, volume);
+
+            var handle = _predWorld.AddBox(
+                ArenaSession.ContenderStableIdBase + (ulong)local.Id,
+                (pos.X, pos.Y, pos.Z),
+                (spec.HalfWidth, physHalfH, spec.HalfLength),
+                density,
+                (rot.X, rot.Y, rot.Z, rot.W),
+                friction: 0.2f,
+                restitution: 0.1f);
+            _predBody = handle;
+
+            var v = _predWorld.View;
+            float mass = v.Mass[handle.Lane];
+            if (mass > 0f)
+            {
+                if (vel.LengthSquared() > 1e-8f)
+                {
+                    _predWorld.ApplyImpulse(handle.Lane, (vel.X * mass, vel.Y * mass, vel.Z * mass), (pos.X, pos.Y, pos.Z));
+                }
+                if (angVel.LengthSquared() > 1e-6f)
+                {
+                    float ix = mass * (physHalfH * physHalfH + spec.HalfLength * spec.HalfLength) / 3f;
+                    float iy = mass * (spec.HalfWidth * spec.HalfWidth + spec.HalfLength * spec.HalfLength) / 3f;
+                    float iz = mass * (spec.HalfWidth * spec.HalfWidth + physHalfH * physHalfH) / 3f;
+                    Vector3 wLocal = Vector3.Transform(angVel, Quaternion.Conjugate(rot));
+                    Vector3 lLocal = new(wLocal.X * ix, wLocal.Y * iy, wLocal.Z * iz);
+                    Vector3 L = Vector3.Transform(lLocal, rot);
+                    Vector3 ortho = MathF.Abs(L.Y) < 0.9f * L.Length() ? Vector3.UnitY : Vector3.UnitX;
+                    Vector3 r = Vector3.Cross(L, ortho);
+                    if (r.LengthSquared() > 1e-8f)
+                    {
+                        r = Vector3.Normalize(r);
+                        Vector3 j = Vector3.Cross(L, r) * 0.5f;
+                        _predWorld.ApplyImpulse(handle.Lane, (j.X, j.Y, j.Z), (pos.X + r.X, pos.Y + r.Y, pos.Z + r.Z));
+                        _predWorld.ApplyImpulse(handle.Lane, (-j.X, -j.Y, -j.Z), (pos.X - r.X, pos.Y - r.Y, pos.Z - r.Z));
+                    }
+                }
+            }
+
+            if (spec.IsWalker)
+            {
+                if (_predWalker is null || !string.Equals(_predChassisId, spec.Id, StringComparison.Ordinal))
+                {
+                    _predWalker = new WalkerState(spec);
+                    _predWalker.InitializePose(pos, rot, spec.MassKg, _viewState.Terrain);
+                }
+                else
+                {
+                    _predWalker.SyncBodyPoseOnly(pos, rot, spec.MassKg);
+                }
+            }
+            else
+            {
+                _predWalker = null;
+            }
+            _predChassisId = spec.Id;
+        }
+
+        private void StepLocalPredictionTick(in PlayerInput input, bool updatePreviousPose)
+        {
+            var local = LocalContender;
+            if (updatePreviousPose)
+            {
+                local.SnapPreviousPose();
+                if (_predWalker is { Initialized: true })
+                {
+                    _predWalker.SnapshotPrev();
+                }
+            }
+
+            if (_predWorld is null || !_predBody.HasValue || !local.Alive)
+            {
+                return;
+            }
+
+            MatchRules.ApplyHumanInput(_viewState, _localContenderId, input with { InteractPickup = false });
+            int subSteps = _viewState.MapKind == ArenaMapKind.Sion ? 1 : ArenaSession.SubStepCount;
+            ArenaSession.StepContenderPhysicsDrive(
+                local,
+                _predWorld.View,
+                _predBody.Value.Lane,
+                _viewState.Terrain,
+                _viewState.MapKind,
+                _predWalker,
+                ArenaSession.FixedDt,
+                injectEngineHeat: false);
+            _predWorld.Step(ArenaSession.FixedDt, subSteps);
+            ArenaSession.SyncContenderPoseFromLane(local, _predWorld.View, _predBody.Value.Lane, _predWalker);
+        }
+
+        private void ApplyCorePvsSnapshot(DecodedCorePvsSnapshot pkt)
+        {
+            _viewState.Time = pkt.SimTime;
+            _viewState.Phase = pkt.Phase;
+            _viewState.WinnerContenderId = pkt.WinnerContenderId;
+            _viewState.Spectators.SetReplicatedSafeRadius(pkt.SafeRadius);
+            _localDetectedByCount = pkt.DetectedByCount;
+            _latestServerSimTime = MathF.Max(_latestServerSimTime, pkt.SimTime);
+
+            if (pkt.EchoSendMs != 0)
+            {
+                uint nowMs = unchecked((uint)Environment.TickCount64);
+                int rtt = (int)unchecked(nowMs - pkt.EchoSendMs);
+                if (rtt >= 0 && rtt < 5000)
+                {
+                    _pingMs = _pingMs == 0 ? rtt : (int)(_pingMs * 0.7f + rtt * 0.3f);
+                }
+            }
+
+            var local = LocalContender;
+            local.InArcWeaponCount = pkt.InArcWeapons;
+            local.OutOfArcWeaponCount = pkt.OutOfArcWeapons;
+            local.DisabledWeaponCount = pkt.DisabledWeapons;
+            local.AllWeaponsOutOfArc = pkt.AllWeaponsOutOfArc;
+            local.MaxThermalRatio = pkt.LocalMaxThermalRatio;
+            if (!pkt.LocalAlive && local.Alive)
+            {
+                local.Grid.ApplyReplicatedDamage(0, 0, 0f, local.Grid.Temperature[0, 0], 0f, local.Grid.HitSequence + 1);
+            }
+            else if (pkt.LocalAlive && local.Grid.CoreHp <= 0f)
+            {
+                local.Grid.ApplyReplicatedDamage(0, 0, local.Grid.Armor[0, 0], local.Grid.Temperature[0, 0], pkt.LocalCoreHp, local.Grid.HitSequence);
+            }
+            local.Grid.ApplyReplicatedThermal(pkt.LocalCellTempsQuantized, pkt.LocalMountedTemps, pkt.LocalMountedCooldowns);
+
+            // Option M Reconciliation for local contender
+            Vector3 prevVisPos = new Vector3(local.X, local.Y, local.Z) + _predErrorPos;
+            Quaternion currQ = NormalizeQuat(new Quaternion(local.CurrRotX, local.CurrRotY, local.CurrRotZ, local.CurrRotW));
+            Quaternion prevVisRot = NormalizeQuat(_predErrorRot * currQ);
+
+            bool chassisChanged = !string.Equals(_predChassisId, local.Grid.Spec.Id, StringComparison.Ordinal);
+
+            // Discard acked inputs
+            int removeCount = 0;
+            while (removeCount < _unackedInputs.Count && _unackedInputs[removeCount].Seq <= pkt.AckedInputSeq)
+            {
+                removeCount++;
+            }
+            if (removeCount > 0)
+            {
+                _unackedInputs.RemoveRange(0, removeCount);
+            }
+
+            // Snap single-body physics state to authoritative snapshot
+            local.X = pkt.LocalPos.X;
+            local.Y = pkt.LocalPos.Y;
+            local.Z = pkt.LocalPos.Z;
+            local.CurrRotX = pkt.LocalRot.X;
+            local.CurrRotY = pkt.LocalRot.Y;
+            local.CurrRotZ = pkt.LocalRot.Z;
+            local.CurrRotW = pkt.LocalRot.W;
+            local.VelX = pkt.LocalVel.X;
+            local.VelY = pkt.LocalVel.Y;
+            local.VelZ = pkt.LocalVel.Z;
+            SpawnLocalPredictionBody(pkt.LocalPos, pkt.LocalRot, pkt.LocalVel, pkt.LocalAngVel);
+
+            // Replay unacked inputs
+            for (int i = 0; i < _unackedInputs.Count; i++)
+            {
+                StepLocalPredictionTick(_unackedInputs[i].Input, updatePreviousPose: false);
+            }
+            local.SnapPreviousPose();
+            if (_predWalker is { Initialized: true })
+            {
+                _predWalker.SnapshotPrev();
+            }
+
+            Vector3 newPredPos = new(local.X, local.Y, local.Z);
+            Quaternion newPredRot = NormalizeQuat(new Quaternion(local.CurrRotX, local.CurrRotY, local.CurrRotZ, local.CurrRotW));
+
+            Vector3 deltaPos = prevVisPos - newPredPos;
+            Quaternion deltaRot = NormalizeQuat(prevVisRot * Quaternion.Inverse(newPredRot));
+            if (deltaRot.W < 0f) deltaRot = -deltaRot;
+
+            if (!pkt.LocalAlive || chassisChanged || deltaPos.Length() > HardSnapThresholdM)
+            {
+                _predErrorPos = Vector3.Zero;
+                _predErrorRot = Quaternion.Identity;
+            }
+            else
+            {
+                _predErrorPos = deltaPos;
+                _predErrorRot = deltaRot;
+            }
+
+            // Remote contenders in PVS
+            int humans = local.IsHuman ? 1 : 0;
+            for (int i = 0; i < MatchState.ContenderCount; i++)
+            {
+                if (i == _localContenderId)
+                {
+                    _contenderVisible[i] = true;
+                    continue;
+                }
+                bool inPvs = (pkt.ContenderPvsMask & (1 << i)) != 0;
+                _contenderVisible[i] = inPvs;
+                if (!inPvs)
+                {
+                    _contenderTimeline[i].Clear();
+                }
+            }
+
+            for (int i = 0; i < pkt.Contenders.Count; i++)
+            {
+                var nc = pkt.Contenders[i];
+                if (nc.SlotId == _localContenderId || nc.SlotId >= _viewState.Contenders.Count) continue;
+                var c = _viewState.Contenders[nc.SlotId];
+                c.IsHuman = nc.IsHuman;
+                if (nc.IsHuman) humans++;
+                c.FireCmd = nc.Fire;
+                c.BrakeCmd = nc.Brake;
+                c.ThrottleCmd = nc.Throttle;
+                c.SteerCmd = nc.Steer;
+                c.MaxThermalRatio = nc.MaxThermalRatio;
+                c.X = nc.Pos.X; c.Y = nc.Pos.Y; c.Z = nc.Pos.Z;
+                c.CurrRotX = nc.Rot.X; c.CurrRotY = nc.Rot.Y; c.CurrRotZ = nc.Rot.Z; c.CurrRotW = nc.Rot.W;
+                c.VelX = nc.Vel.X; c.VelY = nc.Vel.Y; c.VelZ = nc.Vel.Z;
+                c.AimX = nc.Pos.X + MathF.Sin(nc.AimYaw) * 25f;
+                c.AimZ = nc.Pos.Z + MathF.Cos(nc.AimYaw) * 25f;
+                c.AimY = nc.Pos.Y + MathF.Tan(nc.AimPitchDeg * (MathF.PI / 180f)) * 25f;
+                if (nc.Snap)
+                {
+                    _contenderTimeline[nc.SlotId].Clear();
+                }
+                PushPoseSample(_contenderTimeline[nc.SlotId], pkt.SimTime, nc.Pos, nc.Rot, nc.Vel);
+            }
+            _connectedHumans = Math.Max(1, humans);
+
+            // Walkers in PVS
+            for (int i = 0; i < pkt.Walkers.Count; i++)
+            {
+                var nw = pkt.Walkers[i];
+                if (nw.IsContender && nw.EntityId == _localContenderId)
+                {
+                    continue;
+                }
+                var map = nw.IsContender ? _contenderWalkerTimelines : _spectatorWalkerTimelines;
+                if (!map.TryGetValue(nw.EntityId, out var list))
+                {
+                    list = new List<WalkerSample>(16);
+                    map[nw.EntityId] = list;
+                }
+                if (list.Count >= 16) list.RemoveAt(0);
+                var snap = nw.Snapshot;
+                if (nw.IsContender && nw.EntityId < _viewState.Contenders.Count)
+                {
+                    var c = _viewState.Contenders[nw.EntityId];
+                    var g = WalkerGeometrySpec.GetForChassis(c.Grid.Spec.Id);
+                    snap.GeomScale = g.ModelHalfHeight > 1e-4f ? c.Grid.Spec.HalfHeight / g.ModelHalfHeight : 1f;
+                    snap.IsDigitigrade = g.IsDigitigrade;
+                    snap.IsArachnidUp = g.IsArachnidUp;
+                    snap.ComPos = new Vector3(c.X, c.Y, c.Z);
+                    snap.ComRot = new Quaternion(c.CurrRotX, c.CurrRotY, c.CurrRotZ, c.CurrRotW);
+                }
+                list.Add(new WalkerSample { SimTime = pkt.SimTime, Snap = snap });
+            }
+
+            // Combat spectators in PVS
+            for (int i = 0; i < pkt.CombatSpectators.Count; i++)
+            {
+                ApplySpectatorSnapshot(pkt.CombatSpectators[i], pkt.SimTime);
+            }
+        }
+
+        private void ApplySpectatorOrbit(DecodedSpectatorOrbitSnapshot orbit)
+        {
+            // Clear visibility for spectators in this half before re-marking PVS ones
+            var specs = _viewState.Spectators.Spectators;
+            for (int i = orbit.HalfIndex; i < specs.Count; i += 2)
+            {
+                if (specs[i].Stance == SpectatorStance.Neutral)
+                {
+                    _spectatorVisible[i] = false;
+                }
+            }
+            for (int i = 0; i < orbit.Spectators.Count; i++)
+            {
+                ApplySpectatorSnapshot(orbit.Spectators[i], _latestServerSimTime);
+            }
+        }
+
+        private void ApplySpectatorSnapshot(in NetSpectatorState ns, float simTime)
+        {
+            if (ns.Id >= _spectatorVisible.Length || ns.Id >= _viewState.Spectators.Spectators.Count) return;
+            _spectatorVisible[ns.Id] = true;
+            var s = _viewState.Spectators.Spectators[ns.Id];
+            s.Stance = ns.Stance;
+            s.TargetContenderId = ns.TargetContenderId >= 0 ? ns.TargetContenderId : null;
+            s.X = ns.Pos.X; s.Y = ns.Pos.Y; s.Z = ns.Pos.Z;
+            s.CurrRotX = ns.Rot.X; s.CurrRotY = ns.Rot.Y; s.CurrRotZ = ns.Rot.Z; s.CurrRotW = ns.Rot.W;
+            s.VelX = ns.Vel.X; s.VelY = ns.Vel.Y; s.VelZ = ns.Vel.Z;
+            if (ns.Snap) _spectatorTimeline[ns.Id].Clear();
+            PushPoseSample(_spectatorTimeline[ns.Id], simTime, ns.Pos, ns.Rot, ns.Vel);
+        }
+
+        private void ApplyRadarContacts(DecodedRadarContactsSnapshot radar)
+        {
+            var obs = _viewState.GetOrCreateObserverState(_localContenderId);
+            obs.ContenderContacts.Clear();
+            for (int i = 0; i < radar.Contenders.Count; i++)
+            {
+                var rc = radar.Contenders[i];
+                obs.ContenderContacts[rc.EntityId] = new PlayerContactMemory
+                {
+                    VisibleToPlayer = rc.Visible,
+                    FaintHorizonPing = rc.FaintHorizon,
+                    HasEverBeenSeen = rc.HasEverBeenSeen,
+                    LastSeenAge = rc.LastSeenAge,
+                    LastSeenX = rc.LastSeenX,
+                    LastSeenZ = rc.LastSeenZ
+                };
+            }
+
+            obs.SpectatorContacts.Clear();
+            for (int i = 0; i < radar.Spectators.Count; i++)
+            {
+                var rs = radar.Spectators[i];
+                if (rs.EntityId >= _viewState.Spectators.Spectators.Count) continue;
+                int sId = _viewState.Spectators.Spectators[rs.EntityId].Id;
+                obs.SpectatorContacts[sId] = new PlayerContactMemory
+                {
+                    VisibleToPlayer = rs.Visible,
+                    FaintHorizonPing = rs.FaintHorizon,
+                    HasEverBeenSeen = rs.HasEverBeenSeen,
+                    LastSeenAge = rs.LastSeenAge,
+                    LastSeenX = rs.LastSeenX,
+                    LastSeenZ = rs.LastSeenZ
+                };
+            }
+        }
+
+        private void ApplyEventBatch(SimEventBatchMsg batch)
+        {
+            for (int i = 0; i < batch.Events.Count; i++)
+            {
+                switch (batch.Events[i])
+                {
+                    case ShotFiredEvent shot:
+                        _viewState.Tracers.Add(new TracerEvent(
+                            shot.StartX, shot.StartY, shot.StartZ,
+                            shot.EndX, shot.EndY, shot.EndZ,
+                            shot.ColorRgba,
+                            shot.Ttl,
+                            (WeaponVisualClass)shot.WeaponClass,
+                            shot.WeaponId,
+                            shot.TracerId));
+                        break;
+                    case HitImpactEvent hit:
+                        _viewState.HitEvents.Add(new HitFeedbackEvent(
+                            hit.EventId,
+                            hit.HitX, hit.HitY, hit.HitZ,
+                            hit.NormalX, hit.NormalY, hit.NormalZ,
+                            hit.SourceX, hit.SourceY, hit.SourceZ,
+                            (HitTargetKind)hit.TargetKind,
+                            hit.TargetId,
+                            hit.CellX, hit.CellY,
+                            (WeaponVisualClass)hit.WeaponClass,
+                            hit.WeaponId,
+                            hit.IsAirburst,
+                            hit.Ttl));
+                        if (hit.TargetKind == (byte)HitTargetKind.Contender && hit.TargetId >= 0 && hit.TargetId < _viewState.Contenders.Count)
+                        {
+                            _viewState.Contenders[hit.TargetId].Grid.ApplyReplicatedDamage(
+                                hit.CellX, hit.CellY, hit.NewCellArmor, hit.NewCellTemp, hit.NewCoreHp, hit.HitSequence);
+                        }
+                        else if (hit.TargetKind == (byte)HitTargetKind.Spectator)
+                        {
+                            int sIdx = hit.TargetId >= 1000 ? hit.TargetId - 1000 : hit.TargetId;
+                            if (sIdx >= 0 && sIdx < _viewState.Spectators.Spectators.Count)
+                            {
+                                _viewState.Spectators.Spectators[sIdx].Grid.ApplyReplicatedDamage(
+                                    hit.CellX, hit.CellY, hit.NewCellArmor, hit.NewCellTemp, hit.NewCoreHp, hit.HitSequence);
+                            }
+                        }
+                        break;
+                    case TerrainStampEvent stamp:
+                        ApplyTerrainStamp(stamp);
+                        break;
+                    case DropSpawnedEvent ds:
+                        _viewState.ApplyReplicatedDropSpawned(
+                            ds.DropId, ds.X, ds.Z,
+                            ds.ChassisId is not null && Catalog.ChassisById.TryGetValue(ds.ChassisId, out var cs) ? cs : null,
+                            ds.ModuleId is not null && Catalog.ModulesById.TryGetValue(ds.ModuleId, out var ms) ? ms : null);
+                        break;
+                    case DropPickedUpEvent dp:
+                        _viewState.ApplyReplicatedDropPickedUp(dp.DropId);
+                        break;
+                    case ContenderLoadoutEvent cl:
+                        if (cl.ContenderId >= 0 && cl.ContenderId < _viewState.Contenders.Count)
+                        {
+                            ApplyLoadoutToContender(_viewState.Contenders[cl.ContenderId], cl);
+                            if (cl.ContenderId == _localContenderId)
+                            {
+                                var l = LocalContender;
+                                SpawnLocalPredictionBody(
+                                    new Vector3(l.X, l.Y, l.Z),
+                                    NormalizeQuat(new Quaternion(l.CurrRotX, l.CurrRotY, l.CurrRotZ, l.CurrRotW)),
+                                    new Vector3(l.VelX, l.VelY, l.VelZ),
+                                    Vector3.Zero);
+                            }
+                        }
+                        break;
+                    case EntitySlotControlEvent slotCtrl:
+                        if (slotCtrl.ContenderId >= 0 && slotCtrl.ContenderId < _viewState.Contenders.Count)
+                        {
+                            var c = _viewState.Contenders[slotCtrl.ContenderId];
+                            c.IsHuman = slotCtrl.IsHuman;
+                            c.Name = slotCtrl.Name;
+                        }
+                        break;
+                    case BroadcastLineEvent bl:
+                        _viewState.Broadcast.Emit(bl.Timestamp, (BroadcastKind)bl.Kind, bl.Text);
+                        break;
+                    case ContenderEliminatedEvent elim:
+                        if (elim.VictimId >= 0 && elim.VictimId < _viewState.Contenders.Count)
+                        {
+                            var v = _viewState.Contenders[elim.VictimId];
+                            v.Grid.ApplyReplicatedDamage(0, 0, 0f, v.Grid.Temperature[0, 0], 0f, v.Grid.HitSequence + 1);
+                        }
+                        if (!elim.IsSpectatorKiller && elim.KillerId >= 0 && elim.KillerId < _viewState.Contenders.Count)
+                        {
+                            _viewState.Contenders[elim.KillerId].Kills = elim.KillerKills;
+                        }
+                        break;
+                    case SpectatorDestroyedEvent sdet:
+                    {
+                        int sIdx = sdet.SpectatorId >= 1000 ? sdet.SpectatorId - 1000 : sdet.SpectatorId;
+                        if (sIdx >= 0 && sIdx < _viewState.Spectators.Spectators.Count)
+                        {
+                            var s = _viewState.Spectators.Spectators[sIdx];
+                            s.Grid.ApplyReplicatedDamage(0, 0, 0f, s.Grid.Temperature[0, 0], 0f, s.Grid.HitSequence + 1);
+                        }
+                        if (sdet.KillerContenderId >= 0 && sdet.KillerContenderId < _viewState.Contenders.Count)
+                        {
+                            _viewState.Contenders[sdet.KillerContenderId].Kills = sdet.KillerKills;
+                        }
+                        break;
+                    }
+                    case MatchResetEvent reset:
+                        ApplyInitialMatchState(reset.FullInitialState, reset.AssignedContenderId);
+                        break;
+                }
+            }
+        }
+
+        private void ApplyEntitySync(EntitySyncSnapshotMsg sync)
+        {
+            if (sync.IsContender && sync.EntityId >= 0 && sync.EntityId < _viewState.Contenders.Count)
+            {
+                var c = _viewState.Contenders[sync.EntityId];
+                c.X = sync.PosX; c.Y = sync.PosY; c.Z = sync.PosZ; c.Yaw = sync.Yaw;
+                var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, sync.Yaw);
+                c.CurrRotX = q.X; c.CurrRotY = q.Y; c.CurrRotZ = q.Z; c.CurrRotW = q.W;
+                c.SnapPreviousPose();
+                if (sync.ContenderLoadout is not null)
+                {
+                    ApplyLoadoutToContender(c, sync.ContenderLoadout);
+                }
+                c.Grid.ApplyReplicatedArmorBytes(sync.ArmorBytes);
+                c.Grid.ApplyReplicatedDamage(0, 0, c.Grid.Armor[0, 0], c.Grid.Temperature[0, 0], sync.Alive ? sync.CoreHp : 0f, c.Grid.HitSequence);
+                _contenderTimeline[c.Id].Clear();
+                PushPoseSample(_contenderTimeline[c.Id], _latestServerSimTime, new Vector3(c.X, c.Y, c.Z), q, Vector3.Zero);
+            }
+            else if (!sync.IsContender)
+            {
+                int sIdx = sync.EntityId >= 1000 ? sync.EntityId - 1000 : sync.EntityId;
+                if (sIdx >= 0 && sIdx < _viewState.Spectators.Spectators.Count)
+                {
+                    var s = _viewState.Spectators.Spectators[sIdx];
+                    s.X = sync.PosX; s.Y = sync.PosY; s.Z = sync.PosZ; s.Yaw = sync.Yaw;
+                    var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, sync.Yaw);
+                    s.CurrRotX = q.X; s.CurrRotY = q.Y; s.CurrRotZ = q.Z; s.CurrRotW = q.W;
+                    s.SnapPreviousPose();
+                    s.Grid.ApplyReplicatedArmorBytes(sync.ArmorBytes);
+                    s.Grid.ApplyReplicatedDamage(0, 0, s.Grid.Armor[0, 0], s.Grid.Temperature[0, 0], sync.Alive ? sync.CoreHp : 0f, s.Grid.HitSequence);
+                    _spectatorTimeline[sIdx].Clear();
+                    PushPoseSample(_spectatorTimeline[sIdx], _latestServerSimTime, new Vector3(s.X, s.Y, s.Z), q, Vector3.Zero);
+                }
+            }
+        }
+
+        private void ApplyTerrainStamp(TerrainStampEvent stamp)
+        {
+            switch ((TerrainStampKind)stamp.Kind)
+            {
+                case TerrainStampKind.Crater:
+                    _viewState.Terrain.StampCrater(stamp.X, stamp.Z, stamp.Radius, stamp.Depth);
+                    break;
+                case TerrainStampKind.Scorch:
+                    _viewState.Terrain.StampScorch(stamp.X, stamp.Z, stamp.Radius);
+                    break;
+                case TerrainStampKind.Track:
+                    _viewState.Terrain.StampTrack(stamp.X, stamp.Z, stamp.Yaw, stamp.Radius, stamp.Length);
+                    break;
+            }
+        }
+
+        private static void ApplyLoadoutToContender(ContenderState c, ContenderLoadoutEvent cl)
+        {
+            if (!Catalog.ChassisById.TryGetValue(cl.ChassisId, out var spec)) return;
+            var mounted = new List<(string, string)>(cl.Mounted.Count);
+            for (int i = 0; i < cl.Mounted.Count; i++)
+            {
+                mounted.Add((cl.Mounted[i].ModuleId, cl.Mounted[i].HardpointId));
+            }
+            c.LoadoutVersion = cl.LoadoutVersion;
+            c.Grid.ApplyReplicatedLoadout(
+                spec,
+                cl.CoreHp,
+                cl.MaxCoreHp,
+                cl.ArmorBytes,
+                mounted,
+                cl.CargoIds,
+                id => Catalog.ModulesById.TryGetValue(id, out var ms) ? ms : null);
+        }
+
+        private static void PushPoseSample(List<PoseSample> timeline, float simTime, Vector3 pos, Quaternion rot, Vector3 vel)
+        {
+            if (timeline.Count >= 16) timeline.RemoveAt(0);
+            timeline.Add(new PoseSample { SimTime = simTime, Pos = pos, Rot = NormalizeQuat(rot), Vel = vel });
+        }
+
+        private (Vector3 Pos, Quaternion Rot, Vector3 Vel) SamplePoseTimeline(List<PoseSample> timeline, ContenderState fallback)
+        {
+            if (timeline.Count == 0)
+            {
+                return (
+                    new Vector3(fallback.X, fallback.Y, fallback.Z),
+                    NormalizeQuat(new Quaternion(fallback.CurrRotX, fallback.CurrRotY, fallback.CurrRotZ, fallback.CurrRotW)),
+                    new Vector3(fallback.VelX, fallback.VelY, fallback.VelZ));
+            }
+            return SampleTimelineSamples(timeline);
+        }
+
+        private (Vector3 Pos, Quaternion Rot, Vector3 Vel) SampleTimelineSamples(List<PoseSample> timeline)
+        {
+            if (timeline.Count == 1 || _renderTime <= timeline[0].SimTime)
+            {
+                var p = timeline[0];
+                return (p.Pos, p.Rot, p.Vel);
+            }
+            int last = timeline.Count - 1;
+            if (_renderTime >= timeline[last].SimTime)
+            {
+                var p = timeline[last];
+                return (p.Pos, p.Rot, p.Vel);
+            }
+            for (int i = 0; i < last; i++)
+            {
+                var a = timeline[i];
+                var b = timeline[i + 1];
+                if (_renderTime >= a.SimTime && _renderTime <= b.SimTime)
+                {
+                    float span = MathF.Max(1e-5f, b.SimTime - a.SimTime);
+                    float u = Math.Clamp((_renderTime - a.SimTime) / span, 0f, 1f);
+                    Quaternion qa = a.Rot;
+                    Quaternion qb = b.Rot;
+                    if (Quaternion.Dot(qa, qb) < 0f) qb = -qb;
+                    return (
+                        Vector3.Lerp(a.Pos, b.Pos, u),
+                        Quaternion.Slerp(qa, qb, u),
+                        Vector3.Lerp(a.Vel, b.Vel, u));
+                }
+            }
+            var tail = timeline[last];
+            return (tail.Pos, tail.Rot, tail.Vel);
+        }
+
+        private static bool RayIntersectsObb(
+            Vector3 origin,
+            Vector3 dir,
+            float maxDist,
+            Vector3 boxPos,
+            Quaternion boxRot,
+            Vector3 halfExtents,
+            out float frac,
+            out Vector3 worldNormal)
+        {
+            Quaternion inv = Quaternion.Conjugate(NormalizeQuat(boxRot));
+            Vector3 lo = Vector3.Transform(origin - boxPos, inv);
+            Vector3 ld = Vector3.Transform(dir, inv);
+
+            float tMin = 0f;
+            float tMax = maxDist;
+            Vector3 localNormal = Vector3.UnitY;
+
+            if (!Slab(lo.X, ld.X, -halfExtents.X, halfExtents.X, new Vector3(1, 0, 0), ref tMin, ref tMax, ref localNormal)) { frac = 1f; worldNormal = Vector3.UnitY; return false; }
+            if (!Slab(lo.Y, ld.Y, -halfExtents.Y, halfExtents.Y, new Vector3(0, 1, 0), ref tMin, ref tMax, ref localNormal)) { frac = 1f; worldNormal = Vector3.UnitY; return false; }
+            if (!Slab(lo.Z, ld.Z, -halfExtents.Z, halfExtents.Z, new Vector3(0, 0, 1), ref tMin, ref tMax, ref localNormal)) { frac = 1f; worldNormal = Vector3.UnitY; return false; }
+
+            if (tMax < tMin || tMin < 0f || tMin > maxDist)
+            {
+                frac = 1f;
+                worldNormal = Vector3.UnitY;
+                return false;
+            }
+
+            frac = tMin / maxDist;
+            worldNormal = Vector3.Normalize(Vector3.Transform(localNormal, boxRot));
+            return true;
+        }
+
+        private static bool Slab(float o, float d, float minB, float maxB, Vector3 axis, ref float tMin, ref float tMax, ref Vector3 hitNormal)
+        {
+            if (MathF.Abs(d) < 1e-6f)
+            {
+                return o >= minB && o <= maxB;
+            }
+            float invD = 1f / d;
+            float t1 = (minB - o) * invD;
+            float t2 = (maxB - o) * invD;
+            Vector3 n = -MathF.Sign(d) * axis;
+            if (t1 > t2)
+            {
+                (t1, t2) = (t2, t1);
+            }
+            if (t1 > tMin)
+            {
+                tMin = t1;
+                hitNormal = n;
+            }
+            tMax = MathF.Min(tMax, t2);
+            return tMax >= tMin;
+        }
+
+        private void SendSchemaMessage(ISchemaWireMessage msg)
+        {
+            byte[] payload = SnapshotCodec.SerializeSchemaMessage(msg);
+            byte[] wire = SnapshotCodec.WrapSchema(payload, _matchGeneration, _outSchemaSeq++);
+            _conn.SendSchema(wire);
+        }
+
+        private static Quaternion NormalizeQuat(Quaternion q) =>
+            q.LengthSquared() < 1e-6f ? Quaternion.Identity : Quaternion.Normalize(q);
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            DisconnectGracefully("Disposed");
+            _predWorld?.Dispose();
+            _conn.Dispose();
+            _socket.Dispose();
+        }
+    }
+}

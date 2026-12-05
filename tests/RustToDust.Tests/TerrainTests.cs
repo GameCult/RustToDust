@@ -151,8 +151,8 @@ namespace RustToDust.Tests
         [Fact]
         public void ArenaSession_BuggyDrivesAcrossDunesWithoutNanAndTracksElevation()
         {
-            using var session = new ArenaSession(seed: 42);
-            var player = session.State.Player;
+            using var session = new ArenaSession(seed: 42, slot0Human: true);
+            var player = session.State.Contenders[0];
             int initialBrushes = session.State.Terrain.Brushes.Count;
 
             float minGround = float.PositiveInfinity;
@@ -161,7 +161,7 @@ namespace RustToDust.Tests
             for (int tick = 0; tick < 360; tick++)
             {
                 float steer = MathF.Sin(tick * 0.025f) * 0.45f;
-                session.Step(new PlayerInput(
+                session.SetHumanInput(0, new PlayerInput(
                     Throttle: 1f,
                     Steer: steer,
                     AimWorldX: player.X + 30f,
@@ -169,6 +169,7 @@ namespace RustToDust.Tests
                     Fire: false,
                     InteractPickup: false,
                     Brake: false));
+                session.Step();
 
                 Assert.False(float.IsNaN(player.X) || float.IsNaN(player.Y) || float.IsNaN(player.Z),
                     $"NaN pose at tick {tick}");
@@ -272,8 +273,8 @@ namespace RustToDust.Tests
 
         private static void RunSteepTerrainStress(int seed, ChassisSpec chassis, bool testDune)
         {
-            using var session = new ArenaSession(seed);
-            var player = session.State.Player;
+            using var session = new ArenaSession(seed, slot0Human: true);
+            var player = session.State.Contenders[0];
 
             TerrainBrush targetBrush = default;
             float startX = 0f;
@@ -335,7 +336,7 @@ namespace RustToDust.Tests
             if (chassis.Id != player.Grid.Spec.Id)
             {
                 session.State.SpawnChassisDrop(player.X, player.Z, chassis);
-                Assert.True(session.TrySwapNearbyChassis(), $"Expected swap to {chassis.Id} to succeed");
+                Assert.True(session.TrySwapNearbyChassis(0), $"Expected swap to {chassis.Id} to succeed");
                 Assert.Equal(chassis.Id, player.Grid.Spec.Id);
             }
 
@@ -348,7 +349,7 @@ namespace RustToDust.Tests
             for (int tick = 0; tick < 600; tick++)
             {
                 float steer = MathF.Sin(tick * 0.03f) * 0.15f;
-                session.Step(new PlayerInput(
+                session.SetHumanInput(0, new PlayerInput(
                     Throttle: 1f,
                     Steer: steer,
                     AimWorldX: targetBrush.X,
@@ -356,6 +357,7 @@ namespace RustToDust.Tests
                     Fire: false,
                     InteractPickup: false,
                     Brake: false));
+                session.Step();
 
                 Assert.False(
                     float.IsNaN(player.X) || float.IsNaN(player.Y) || float.IsNaN(player.Z),

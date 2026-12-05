@@ -1,0 +1,101 @@
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+using RustToDust.Core;
+
+namespace RustToDust.Ymir
+{
+    public sealed class LocalArenaSession : IClientArenaSession
+    {
+        private readonly List<ISimEvent> _discardEvents = new();
+
+        public LocalArenaSession(int seed = 42, ArenaMapKind mapKind = ArenaMapKind.Desert, string? callsign = null)
+        {
+            Inner = new ArenaSession(seed, mapKind, slot0Human: true);
+            if (!string.IsNullOrWhiteSpace(callsign))
+            {
+                Inner.SetHumanSlot(0, true, callsign);
+            }
+        }
+
+        public ArenaSession Inner { get; private set; }
+        public MatchState ViewState => Inner.State;
+        public int LocalContenderId => 0;
+        public ContenderState LocalContender => Inner.State.Contenders[0];
+
+        public ClientMatchOutcome LocalOutcome =>
+            Inner.State.Phase == MatchPhase.Active
+                ? (LocalContender.Alive ? ClientMatchOutcome.Active : ClientMatchOutcome.Defeat)
+                : (Inner.State.WinnerContenderId == LocalContenderId ? ClientMatchOutcome.Victory : ClientMatchOutcome.Defeat);
+
+        public int LocalDetectedByCount =>
+            Inner.State.ObserverStates.TryGetValue(LocalContenderId, out var obs) ? obs.DetectedByCount : 0;
+
+        public IReadOnlyDictionary<int, PlayerContactMemory> LocalContenderContacts =>
+            Inner.State.ObserverStates.TryGetValue(LocalContenderId, out var obs) ? obs.ContenderContacts : Inner.State.EmptyContacts;
+
+        public IReadOnlyDictionary<int, PlayerContactMemory> LocalSpectatorContacts =>
+            Inner.State.ObserverStates.TryGetValue(LocalContenderId, out var obs) ? obs.SpectatorContacts : Inner.State.EmptyContacts;
+
+        public NetworkStatusSnapshot ConnectionStatus =>
+            new(NetworkMode.Solo, Connected: true, PingMs: 0, ConnectedHumans: 1, MaxHumans: 1, StateLabel: "SOLO");
+
+        public bool IsContenderVisible(int contenderId) => true;
+        public bool IsSpectatorVisible(int spectatorId) => true;
+
+        public void BeginRenderFrame(double dt, float physicsAlpha)
+        {
+        }
+
+        public void SubmitLocalInput(in PlayerInput input, bool isPhysicsTick)
+        {
+            if (!isPhysicsTick)
+            {
+                return;
+            }
+            Inner.SetHumanInput(0, input);
+            Inner.Step();
+            _discardEvents.Clear();
+            Inner.DrainStepEvents(_discardEvents);
+        }
+
+        public bool RequestEquipCargo(int cargoIndex, string hardpointId) =>
+            Inner.TryEquipCargo(0, cargoIndex, hardpointId);
+
+        public void RequestNewMatch(int seed, ArenaMapKind mapKind)
+        {
+            string? name = LocalContender.Name;
+            Inner.Dispose();
+            Inner = new ArenaSession(seed, mapKind, slot0Human: true);
+            if (!string.IsNullOrWhiteSpace(name))
+            {
+                Inner.SetHumanSlot(0, true, name);
+            }
+        }
+
+        public (Vector3 Pos, Quaternion Rot, Vector3 Vel) GetInterpolatedContenderPose(int contenderId, float alpha) =>
+            Inner.GetInterpolatedContenderPose(contenderId, alpha);
+
+        public (Vector3 Pos, Quaternion Rot, Vector3 Vel) GetInterpolatedSpectatorPose(int spectatorId, float alpha) =>
+            Inner.GetInterpolatedSpectatorPose(spectatorId, alpha);
+
+        public bool TrySampleInterpolatedWalkerPose(bool isContender, int id, float alpha, out WalkerVisualSnapshot snap) =>
+            Inner.TrySampleInterpolatedWalkerPose(isContender, id, alpha, out snap);
+
+        public ClientRayHit CastWorldRayClosest(Vector3 origin, Vector3 translation)
+        {
+            var hit = Inner.World.CastRayClosest((origin.X, origin.Y, origin.Z), (translation.X, translation.Y, translation.Z));
+            return new ClientRayHit(
+                hit.Hit,
+                hit.StableId,
+                new Vector3(hit.Point.X, hit.Point.Y, hit.Point.Z),
+                new Vector3(hit.Normal.X, hit.Normal.Y, hit.Normal.Z),
+                hit.Fraction);
+        }
+
+        public void Dispose()
+        {
+            Inner.Dispose();
+        }
+    }
+}

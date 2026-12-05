@@ -150,7 +150,7 @@ public partial class Hud : CanvasLayer
     public void Sync(ArenaSession session)
     {
         var state = session.State;
-        var player = state.Player;
+        var player = state.Contenders[0];
 
         // Top-Left Status
         _chassisHeader.Text = player.Grid.Spec.Name.ToUpperInvariant();
@@ -202,9 +202,10 @@ public partial class Hud : CanvasLayer
             _safeLabel.Modulate = RedCol;
         }
 
-        if (state.PlayerDetectedByCount > 0)
+        int detectedBy = state.ObserverStates.TryGetValue(0, out var obs0) ? obs0.DetectedByCount : 0;
+        if (detectedBy > 0)
         {
-            _detectionLabel.Text = $"DETECTED BY {state.PlayerDetectedByCount}";
+            _detectionLabel.Text = $"DETECTED BY {detectedBy}";
             _detectionLabel.Modulate = RedCol;
         }
         else
@@ -237,14 +238,14 @@ public partial class Hud : CanvasLayer
         SyncBroadcastChyron(state.Broadcast);
 
         // Outcome
-        if (state.Phase == MatchPhase.Victory)
+        if (state.Phase == MatchPhase.Completed && state.WinnerContenderId == 0)
         {
             _outcomeBanner.Visible = true;
             _outcomeBanner.ChromeMaterial.SetShaderParameter("accent_color", OliveCol);
             _outcomeLabel.Text = "VICTORY — LAST RIG STANDING\n[R] New Drop";
             _outcomeLabel.Modulate = OliveCol;
         }
-        else if (state.Phase == MatchPhase.Defeat)
+        else if (!player.Alive || state.Phase == MatchPhase.Completed)
         {
             _outcomeBanner.Visible = true;
             _outcomeBanner.ChromeMaterial.SetShaderParameter("accent_color", RedCol);
@@ -513,7 +514,7 @@ public partial class Hud : CanvasLayer
     {
         var session = _getSession();
         if (session is null) return;
-        var cargo = session.State.Player.Grid.Cargo;
+        var cargo = session.State.Contenders[0].Grid.Cargo;
         if (_selectedCargoIndex >= 0 && _selectedCargoIndex < cargo.Count)
         {
             _onEquipCargo(_selectedCargoIndex, hardpointId);
@@ -1068,13 +1069,14 @@ public partial class Hud : CanvasLayer
             }
 
             // Spectator Wall (LOS / Tourist horizon rule / 5s ghost memory; hidden Exemplars vanish!)
+            var obs0 = _state.GetOrCreateObserverState(0);
             var specs = _state.Spectators.Spectators;
             for (int i = 0; i < specs.Count; i++)
             {
                 var s = specs[i];
                 if (!s.Alive) continue;
 
-                _state.SpectatorContacts.TryGetValue(s.Id, out var mem);
+                obs0.SpectatorContacts.TryGetValue(s.Id, out var mem);
                 if (!MatchState.IsContactOnRadar(mem))
                 {
                     continue;
@@ -1100,11 +1102,11 @@ public partial class Hud : CanvasLayer
                     if (tid >= 0 && tid < _state.Contenders.Count && _state.Contenders[tid].Alive)
                     {
                         var tgt = _state.Contenders[tid];
-                        bool targetVisible = tgt.IsPlayer ||
-                            (_state.ContenderContacts.TryGetValue(tgt.Id, out var tgtMem) && tgtMem.VisibleToPlayer);
+                        bool targetVisible = tgt.Id == 0 ||
+                            (obs0.ContenderContacts.TryGetValue(tgt.Id, out var tgtMem) && tgtMem.VisibleToPlayer);
                         if (targetVisible)
                         {
-                            float tgtClampR = MathF.Max(4f, radius - (tgt.IsPlayer ? 7.5f : 4.3f));
+                            float tgtClampR = MathF.Max(4f, radius - (tgt.Id == 0 ? 7.5f : 4.3f));
                             var tp = ClampToRadarDisc(center, tgtClampR, WorldToRadar(center, scale, tgt.X, tgt.Z, _cameraYaw));
                             DrawLine(p, tp, new Color(RedCol.R, RedCol.G, RedCol.B, 0.65f), 1.3f);
                         }
@@ -1134,7 +1136,7 @@ public partial class Hud : CanvasLayer
                 var c = _state.Contenders[i];
                 if (!c.Alive) continue;
 
-                if (c.IsPlayer)
+                if (c.Id == 0)
                 {
                     float playerClampR = MathF.Max(4f, radius - 6.5f - 1f);
                     var p = ClampToRadarDisc(center, playerClampR, WorldToRadar(center, scale, c.X, c.Z, _cameraYaw));
@@ -1152,7 +1154,7 @@ public partial class Hud : CanvasLayer
                     continue;
                 }
 
-                _state.ContenderContacts.TryGetValue(c.Id, out var mem);
+                obs0.ContenderContacts.TryGetValue(c.Id, out var mem);
                 if (!MatchState.IsContactOnRadar(mem))
                 {
                     continue;

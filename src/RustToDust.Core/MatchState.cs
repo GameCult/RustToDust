@@ -7,8 +7,7 @@ namespace RustToDust.Core
     public enum MatchPhase
     {
         Active,
-        Victory,
-        Defeat
+        Completed
     }
 
     public readonly record struct PlayerInput(
@@ -90,6 +89,33 @@ namespace RustToDust.Core
         public bool FaintHorizonPing { get; set; }
     }
 
+    public sealed class ObserverDetectionState
+    {
+        public Dictionary<int, PlayerContactMemory> ContenderContacts { get; } = new();
+        public Dictionary<int, PlayerContactMemory> SpectatorContacts { get; } = new();
+        public int DetectedByCount { get; set; }
+
+        public PlayerContactMemory GetOrCreateContenderContact(int contenderId)
+        {
+            if (!ContenderContacts.TryGetValue(contenderId, out var mem))
+            {
+                mem = new PlayerContactMemory();
+                ContenderContacts[contenderId] = mem;
+            }
+            return mem;
+        }
+
+        public PlayerContactMemory GetOrCreateSpectatorContact(int spectatorId)
+        {
+            if (!SpectatorContacts.TryGetValue(spectatorId, out var mem))
+            {
+                mem = new PlayerContactMemory();
+                SpectatorContacts[spectatorId] = mem;
+            }
+            return mem;
+        }
+    }
+
     public sealed class GroundDrop
     {
         public GroundDrop(int id, float x, float z, ChassisSpec? chassis, ModuleSpec? module)
@@ -111,11 +137,11 @@ namespace RustToDust.Core
 
     public sealed class ContenderState
     {
-        public ContenderState(int id, string name, bool isPlayer, ChassisGrid grid, float x, float z, float yaw)
+        public ContenderState(int id, string name, bool isHuman, ChassisGrid grid, float x, float z, float yaw)
         {
             Id = id;
             Name = name;
-            IsPlayer = isPlayer;
+            IsHuman = isHuman;
             Grid = grid;
             X = x;
             Y = grid.Spec.HalfHeight + 0.1f;
@@ -134,9 +160,12 @@ namespace RustToDust.Core
         }
 
         public int Id { get; }
-        public string Name { get; }
-        public bool IsPlayer { get; }
+        public string Name { get; set; }
+        public bool IsHuman { get; set; }
         public ChassisGrid Grid { get; }
+        public int LoadoutVersion { get; set; } = 1;
+        public int DamageVersion { get; set; } = 1;
+        public float MaxThermalRatio { get; set; }
         public float X { get; set; }
         public float Y { get; set; }
         public float Z { get; set; }
@@ -268,6 +297,7 @@ namespace RustToDust.Core
         public Random Rng { get; }
         public float Time { get; set; }
         public MatchPhase Phase { get; set; } = MatchPhase.Active;
+        public int? WinnerContenderId { get; set; }
 
         public TerrainField Terrain { get; }
         public List<ContenderState> Contenders { get; } = new();
@@ -279,17 +309,17 @@ namespace RustToDust.Core
         public IReadOnlyList<ArenaBoxSpec> ArenaCoverBoxes { get; }
         public IReadOnlyList<ArenaBoxSpec> ArenaBoundaryBoxes { get; }
 
-        public Dictionary<int, PlayerContactMemory> ContenderContacts { get; } = new();
-        public Dictionary<int, PlayerContactMemory> SpectatorContacts { get; } = new();
-        public int PlayerDetectedByCount { get; set; }
+        public Dictionary<int, ObserverDetectionState> ObserverStates { get; } = new();
+        public IReadOnlyDictionary<int, PlayerContactMemory> EmptyContacts { get; } = new Dictionary<int, PlayerContactMemory>();
 
         public float? LastGunfireX { get; set; }
         public float? LastGunfireZ { get; set; }
         public float LastGunfireTime { get; set; } = -100f;
 
-        public ContenderState Player => Contenders[0];
-
         public event Action<ContenderState>? ChassisSwapped;
+        public event Action<ContenderState>? LoadoutChanged;
+        public event Action<GroundDrop>? DropSpawned;
+        public event Action<int, int>? DropPickedUp;
 
         public long AllocateHitEventId() => _nextHitEventId++;
         public int AllocateTracerId() => _nextTracerId++;
@@ -311,30 +341,21 @@ namespace RustToDust.Core
             return mem.VisibleToPlayer || mem.FaintHorizonPing || (mem.HasEverBeenSeen && mem.LastSeenAge <= ContactGhostDuration);
         }
 
-        public PlayerContactMemory GetOrCreateContenderContact(int contenderId)
+        public ObserverDetectionState GetOrCreateObserverState(int observerId)
         {
-            if (!ContenderContacts.TryGetValue(contenderId, out var mem))
+            if (!ObserverStates.TryGetValue(observerId, out var obs))
             {
-                mem = new PlayerContactMemory();
-                ContenderContacts[contenderId] = mem;
+                obs = new ObserverDetectionState();
+                ObserverStates[observerId] = obs;
             }
-            return mem;
-        }
-
-        public PlayerContactMemory GetOrCreateSpectatorContact(int spectatorId)
-        {
-            if (!SpectatorContacts.TryGetValue(spectatorId, out var mem))
-            {
-                mem = new PlayerContactMemory();
-                SpectatorContacts[spectatorId] = mem;
-            }
-            return mem;
+            return obs;
         }
 
         public GroundDrop SpawnModuleDrop(float x, float z, ModuleSpec module)
         {
             var drop = new GroundDrop(_nextDropId++, x, z, null, module);
             GroundDrops.Add(drop);
+            DropSpawned?.Invoke(drop);
             return drop;
         }
 
@@ -342,11 +363,36 @@ namespace RustToDust.Core
         {
             var drop = new GroundDrop(_nextDropId++, x, z, chassis, null);
             GroundDrops.Add(drop);
+            DropSpawned?.Invoke(drop);
             return drop;
         }
 
-        public bool TryEquipCargo(int cargoIndex, string hardpointId) =>
-            TryEquipCargo(0, cargoIndex, hardpointId);
+        public GroundDrop ApplyReplicatedDropSpawned(int dropId, float x, float z, ChassisSpec? chassis, ModuleSpec? module)
+        {
+            for (int i = 0; i < GroundDrops.Count; i++)
+            {
+                if (GroundDrops[i].Id == dropId)
+                {
+                    return GroundDrops[i];
+                }
+            }
+            if (dropId >= _nextDropId) _nextDropId = dropId + 1;
+            var drop = new GroundDrop(dropId, x, z, chassis, module);
+            GroundDrops.Add(drop);
+            return drop;
+        }
+
+        public void ApplyReplicatedDropPickedUp(int dropId)
+        {
+            for (int i = 0; i < GroundDrops.Count; i++)
+            {
+                if (GroundDrops[i].Id == dropId)
+                {
+                    GroundDrops[i].PickedUp = true;
+                    return;
+                }
+            }
+        }
 
         public bool TryEquipCargo(int contenderId, int cargoIndex, string hardpointId)
         {
@@ -372,10 +418,12 @@ namespace RustToDust.Core
             {
                 SpawnModuleDrop(contender.X + 1.5f, contender.Z + 1.5f, displaced[i]);
             }
+            contender.LoadoutVersion++;
+            LoadoutChanged?.Invoke(contender);
             return true;
         }
 
-        public GroundDrop? FindNearestInteractableDrop(int contenderId = 0)
+        public GroundDrop? FindNearestInteractableDrop(int contenderId)
         {
             if (contenderId < 0 || contenderId >= Contenders.Count)
             {
@@ -412,7 +460,7 @@ namespace RustToDust.Core
             return nearest;
         }
 
-        public bool TryInteractNearestDrop(int contenderId = 0)
+        public bool TryInteractNearestDrop(int contenderId)
         {
             var nearest = FindNearestInteractableDrop(contenderId);
             if (nearest is null)
@@ -432,7 +480,7 @@ namespace RustToDust.Core
             return false;
         }
 
-        public bool TryPickupNearbyModule(int contenderId = 0)
+        public bool TryPickupNearbyModule(int contenderId)
         {
             if (contenderId < 0 || contenderId >= Contenders.Count)
             {
@@ -469,7 +517,7 @@ namespace RustToDust.Core
             return nearest is not null && ExecuteModuleDropPickup(contenderId, contender, nearest);
         }
 
-        public bool TrySwapNearbyChassis(int contenderId = 0, int? preferredDropId = null)
+        public bool TrySwapNearbyChassis(int contenderId, int? preferredDropId = null)
         {
             if (contenderId < 0 || contenderId >= Contenders.Count)
             {
@@ -527,10 +575,13 @@ namespace RustToDust.Core
             }
 
             drop.PickedUp = true;
+            DropPickedUp?.Invoke(drop.Id, contenderId);
             if (boltedHardpointId is not null)
             {
                 Broadcast.EmitQuickBolt(Time, contenderId, drop.Module.Name, boltedHardpointId);
             }
+            contender.LoadoutVersion++;
+            LoadoutChanged?.Invoke(contender);
             return true;
         }
 
@@ -544,6 +595,7 @@ namespace RustToDust.Core
             var oldChassis = contender.Grid.Spec;
             var overflow = contender.Grid.SwapChassis(drop.Chassis);
             drop.PickedUp = true;
+            DropPickedUp?.Invoke(drop.Id, contender.Id);
 
             SpawnChassisDrop(contender.X - 2.2f, contender.Z - 2.2f, oldChassis);
             for (int i = 0; i < overflow.Count; i++)
@@ -558,8 +610,10 @@ namespace RustToDust.Core
             contender.SnapPreviousPose();
             contender.ResetAimTracker(contender.Yaw);
             contender.AiScavengeCooldown = 4.0f;
+            contender.LoadoutVersion++;
             Broadcast.EmitChassisSwap(Time, contender.Id, contender.Grid.Spec.Name);
             ChassisSwapped?.Invoke(contender);
+            LoadoutChanged?.Invoke(contender);
             return true;
         }
 
@@ -788,23 +842,14 @@ namespace RustToDust.Core
                 float z = coords[i].Z;
 
                 float yaw = MathF.Atan2(-x, -z);
-                string name = i == 0 ? "Contender 01 (You)" : $"Contender {i + 1:00}";
+                string name = $"Contender {i + 1:00}";
                 var grid = Catalog.CreateStarterBuggy();
-                var contender = new ContenderState(i, name, i == 0, grid, x, z, yaw);
+                var contender = new ContenderState(i, name, isHuman: false, grid, x, z, yaw);
                 contender.Y = Terrain.SampleHeight(x, z) + contender.Grid.Spec.HalfHeight + 0.15f;
                 contender.AimY = contender.Y;
                 contender.SnapPreviousPose();
                 contender.ResetAimTracker(yaw);
                 Contenders.Add(contender);
-                if (i > 0)
-                {
-                    ContenderContacts[i] = new PlayerContactMemory();
-                }
-            }
-
-            for (int i = 0; i < Spectators.Spectators.Count; i++)
-            {
-                SpectatorContacts[Spectators.Spectators[i].Id] = new PlayerContactMemory();
             }
         }
 
@@ -941,17 +986,17 @@ namespace RustToDust.Core
             const float minSepSq = 220f * 220f;
             const float preferOccludedDistSq = 380f * 380f;
 
-            // Player starts in the open Sion Old Town / Rhone plaza facing Basilique de Valere & Chateau de Tourbillon.
-            var playerGrid = Catalog.CreateStarterBuggy();
-            float playerPad = MathF.Max(playerGrid.Spec.HalfWidth, playerGrid.Spec.HalfLength) + 2.0f;
-            (float px, float pz) = FindClearSionPoint(-60f, 360f, playerPad, minNy: 0.84f, maxSearchRadius: 120f);
+            // Slot 0 starts in the open Sion Old Town / Rhone plaza facing Basilique de Valere & Chateau de Tourbillon.
+            var anchorGrid = Catalog.CreateStarterBuggy();
+            float anchorPad = MathF.Max(anchorGrid.Spec.HalfWidth, anchorGrid.Spec.HalfLength) + 2.0f;
+            (float px, float pz) = FindClearSionPoint(-60f, 360f, anchorPad, minNy: 0.84f, maxSearchRadius: 120f);
             float pYaw = MathF.Atan2(150f - px, -260f - pz);
-            var player = new ContenderState(0, "Contender 01 (You)", true, playerGrid, px, pz, pYaw);
-            player.Y = Terrain.SampleHeight(px, pz) + playerGrid.Spec.HalfHeight + 0.15f;
-            player.AimY = player.Y;
-            player.SnapPreviousPose();
-            player.ResetAimTracker(pYaw);
-            Contenders.Add(player);
+            var anchor = new ContenderState(0, "Contender 01", isHuman: false, anchorGrid, px, pz, pYaw);
+            anchor.Y = Terrain.SampleHeight(px, pz) + anchorGrid.Spec.HalfHeight + 0.15f;
+            anchor.AimY = anchor.Y;
+            anchor.SnapPreviousPose();
+            anchor.ResetAimTracker(pYaw);
+            Contenders.Add(anchor);
 
             for (int i = 1; i < ContenderCount; i++)
             {
@@ -993,7 +1038,7 @@ namespace RustToDust.Core
                     }
 
                     float playerDistSq = (cx - px) * (cx - px) + (cz - pz) * (cz - pz);
-                    if (playerDistSq >= preferOccludedDistSq || IsSionSpawnOccludedFromPlayer(player, cx, cz, grid.Spec))
+                    if (playerDistSq >= preferOccludedDistSq || IsSionSpawnOccludedFromPlayer(anchor, cx, cz, grid.Spec))
                     {
                         x = cx;
                         z = cz;
@@ -1052,18 +1097,12 @@ namespace RustToDust.Core
                 }
 
                 float yaw = MathF.Atan2(-x, -z);
-                var contender = new ContenderState(i, $"Contender {i + 1:00}", false, grid, x, z, yaw);
+                var contender = new ContenderState(i, $"Contender {i + 1:00}", isHuman: false, grid, x, z, yaw);
                 contender.Y = Terrain.SampleHeight(x, z) + grid.Spec.HalfHeight + 0.15f;
                 contender.AimY = contender.Y;
                 contender.SnapPreviousPose();
                 contender.ResetAimTracker(yaw);
                 Contenders.Add(contender);
-                ContenderContacts[i] = new PlayerContactMemory();
-            }
-
-            for (int i = 0; i < Spectators.Spectators.Count; i++)
-            {
-                SpectatorContacts[Spectators.Spectators[i].Id] = new PlayerContactMemory();
             }
         }
 
@@ -1079,7 +1118,7 @@ namespace RustToDust.Core
                 }
             }
 
-            var p = Player;
+            var p = Contenders[0];
             float pYaw = p.Yaw;
             for (int i = 0; i < chassisPool.Count; i++)
             {

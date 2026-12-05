@@ -2,6 +2,8 @@
   <Folder Name="/src/">
     <Project Path="src/RustToDust.Core/RustToDust.Core.csproj" />
     <Project Path="src/RustToDust.Ymir/RustToDust.Ymir.csproj" />
+    <Project Path="src/RustToDust.Net/RustToDust.Net.csproj" />
+    <Project Path="src/RustToDust.Server/RustToDust.Server.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/RustToDust.Tests/RustToDust.Tests.csproj" />

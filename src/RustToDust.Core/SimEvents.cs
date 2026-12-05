@@ -1,0 +1,332 @@
+using System;
+using System.Collections.Generic;
+using MessagePack;
+
+namespace RustToDust.Core
+{
+    public enum TerrainStampKind : byte
+    {
+        Crater = 0,
+        Scorch = 1,
+        Track = 2
+    }
+
+    public enum SlotControlReason : byte
+    {
+        Joined = 0,
+        HandedToAi = 1,
+        Reclaimed = 2,
+        Eliminated = 3
+    }
+
+    [Union(0, typeof(ShotFiredEvent))]
+    [Union(1, typeof(HitImpactEvent))]
+    [Union(2, typeof(TerrainStampEvent))]
+    [Union(3, typeof(DropSpawnedEvent))]
+    [Union(4, typeof(DropPickedUpEvent))]
+    [Union(5, typeof(ContenderLoadoutEvent))]
+    [Union(6, typeof(EntitySlotControlEvent))]
+    [Union(7, typeof(BroadcastLineEvent))]
+    [Union(8, typeof(ContenderEliminatedEvent))]
+    [Union(9, typeof(SpectatorDestroyedEvent))]
+    [Union(10, typeof(OverheatAlertEvent))]
+    [Union(11, typeof(MatchResetEvent))]
+    // Reserved [Union(12)] DropPodEvent (Cut 6)
+    // Reserved [Union(13)] OrdnanceNodeEvent (Cut 7)
+    public interface ISimEvent
+    {
+    }
+
+    [MessagePackObject]
+    public sealed class ShotFiredEvent : ISimEvent
+    {
+        [Key(0)] public int TracerId { get; set; }
+        [Key(1)] public bool IsSpectatorShooter { get; set; }
+        [Key(2)] public int ShooterId { get; set; }
+        [Key(3)] public float StartX { get; set; }
+        [Key(4)] public float StartY { get; set; }
+        [Key(5)] public float StartZ { get; set; }
+        [Key(6)] public float EndX { get; set; }
+        [Key(7)] public float EndY { get; set; }
+        [Key(8)] public float EndZ { get; set; }
+        [Key(9)] public uint ColorRgba { get; set; }
+        [Key(10)] public float Ttl { get; set; }
+        [Key(11)] public byte WeaponClass { get; set; }
+        [Key(12)] public string WeaponId { get; set; } = string.Empty;
+    }
+
+    [MessagePackObject]
+    public sealed class HitImpactEvent : ISimEvent
+    {
+        [Key(0)] public long EventId { get; set; }
+        [Key(1)] public float HitX { get; set; }
+        [Key(2)] public float HitY { get; set; }
+        [Key(3)] public float HitZ { get; set; }
+        [Key(4)] public float NormalX { get; set; }
+        [Key(5)] public float NormalY { get; set; }
+        [Key(6)] public float NormalZ { get; set; }
+        [Key(7)] public float SourceX { get; set; }
+        [Key(8)] public float SourceY { get; set; }
+        [Key(9)] public float SourceZ { get; set; }
+        [Key(10)] public byte TargetKind { get; set; }
+        [Key(11)] public int TargetId { get; set; }
+        [Key(12)] public int CellX { get; set; }
+        [Key(13)] public int CellY { get; set; }
+        [Key(14)] public byte WeaponClass { get; set; }
+        [Key(15)] public string WeaponId { get; set; } = string.Empty;
+        [Key(16)] public bool IsAirburst { get; set; }
+        [Key(17)] public float Ttl { get; set; }
+        [Key(18)] public float NewCellArmor { get; set; }
+        [Key(19)] public float NewCellTemp { get; set; }
+        [Key(20)] public float NewCoreHp { get; set; }
+        [Key(21)] public int HitSequence { get; set; }
+        // Cut 5d/6/7 forward contract fields (Ruling 4)
+        [Key(22)] public int ShooterId { get; set; }
+        [Key(23)] public bool IsContenderShooter { get; set; }
+        [Key(24)] public float ArmorDamage { get; set; }
+        [Key(25)] public float CoreDamage { get; set; }
+        [Key(26)] public bool Killed { get; set; }
+    }
+
+    [MessagePackObject]
+    public sealed class TerrainStampEvent : ISimEvent
+    {
+        [Key(0)] public byte Kind { get; set; }
+        [Key(1)] public float X { get; set; }
+        [Key(2)] public float Z { get; set; }
+        [Key(3)] public float Radius { get; set; }
+        [Key(4)] public float Depth { get; set; }
+        [Key(5)] public float Yaw { get; set; }
+        [Key(6)] public float Length { get; set; }
+    }
+
+    [MessagePackObject]
+    public sealed class DropSpawnedEvent : ISimEvent
+    {
+        [Key(0)] public int DropId { get; set; }
+        [Key(1)] public float X { get; set; }
+        [Key(2)] public float Z { get; set; }
+        [Key(3)] public string? ChassisId { get; set; }
+        [Key(4)] public string? ModuleId { get; set; }
+    }
+
+    [MessagePackObject]
+    public sealed class DropPickedUpEvent : ISimEvent
+    {
+        [Key(0)] public int DropId { get; set; }
+        [Key(1)] public int ContenderId { get; set; }
+    }
+
+    [MessagePackObject]
+    public sealed class MountedSlotDto
+    {
+        [Key(0)] public string ModuleId { get; set; } = string.Empty;
+        [Key(1)] public string HardpointId { get; set; } = string.Empty;
+    }
+
+    [MessagePackObject]
+    public sealed class ContenderLoadoutEvent : ISimEvent
+    {
+        [Key(0)] public int ContenderId { get; set; }
+        [Key(1)] public int LoadoutVersion { get; set; }
+        [Key(2)] public string ChassisId { get; set; } = string.Empty;
+        [Key(3)] public float CoreHp { get; set; }
+        [Key(4)] public float MaxCoreHp { get; set; }
+        [Key(5)] public byte[] ArmorBytes { get; set; } = Array.Empty<byte>();
+        [Key(6)] public List<MountedSlotDto> Mounted { get; set; } = new();
+        [Key(7)] public List<string>? CargoIds { get; set; }
+    }
+
+    [MessagePackObject]
+    public sealed class EntitySlotControlEvent : ISimEvent
+    {
+        [Key(0)] public int ContenderId { get; set; }
+        [Key(1)] public bool IsHuman { get; set; }
+        [Key(2)] public string Name { get; set; } = string.Empty;
+        [Key(3)] public byte Reason { get; set; }
+    }
+
+    [MessagePackObject]
+    public sealed class BroadcastLineEvent : ISimEvent
+    {
+        [Key(0)] public float Timestamp { get; set; }
+        [Key(1)] public byte Kind { get; set; }
+        [Key(2)] public string Text { get; set; } = string.Empty;
+    }
+
+    [MessagePackObject]
+    public sealed class ContenderEliminatedEvent : ISimEvent
+    {
+        [Key(0)] public int VictimId { get; set; }
+        [Key(1)] public int KillerId { get; set; }
+        [Key(2)] public bool IsSpectatorKiller { get; set; }
+        [Key(3)] public int KillerKills { get; set; }
+    }
+
+    [MessagePackObject]
+    public sealed class SpectatorDestroyedEvent : ISimEvent
+    {
+        [Key(0)] public int SpectatorId { get; set; }
+        [Key(1)] public int KillerContenderId { get; set; }
+        [Key(2)] public int KillerKills { get; set; }
+    }
+
+    [MessagePackObject]
+    public sealed class OverheatAlertEvent : ISimEvent
+    {
+        [Key(0)] public int ContenderId { get; set; }
+        [Key(1)] public bool IsOverheating { get; set; }
+    }
+
+    [MessagePackObject]
+    public sealed class ContenderInitialDto
+    {
+        [Key(0)] public int Id { get; set; }
+        [Key(1)] public string Name { get; set; } = string.Empty;
+        [Key(2)] public bool IsHuman { get; set; }
+        [Key(3)] public float X { get; set; }
+        [Key(4)] public float Y { get; set; }
+        [Key(5)] public float Z { get; set; }
+        [Key(6)] public float Yaw { get; set; }
+        [Key(7)] public int Kills { get; set; }
+        [Key(8)] public ContenderLoadoutEvent Loadout { get; set; } = new();
+    }
+
+    [MessagePackObject]
+    public sealed class SpectatorInitialDto
+    {
+        [Key(0)] public int Id { get; set; }
+        [Key(1)] public byte Tier { get; set; }
+        [Key(2)] public byte Stance { get; set; }
+        [Key(3)] public float X { get; set; }
+        [Key(4)] public float Y { get; set; }
+        [Key(5)] public float Z { get; set; }
+        [Key(6)] public float Yaw { get; set; }
+        [Key(7)] public string ChassisId { get; set; } = string.Empty;
+        [Key(8)] public float CoreHp { get; set; }
+        [Key(9)] public float MaxCoreHp { get; set; }
+        [Key(10)] public byte[] ArmorBytes { get; set; } = Array.Empty<byte>();
+        [Key(11)] public List<MountedSlotDto> Mounted { get; set; } = new();
+    }
+
+    [MessagePackObject]
+    public sealed class GroundDropDto
+    {
+        [Key(0)] public int Id { get; set; }
+        [Key(1)] public float X { get; set; }
+        [Key(2)] public float Z { get; set; }
+        [Key(3)] public string? ChassisId { get; set; }
+        [Key(4)] public string? ModuleId { get; set; }
+        [Key(5)] public bool PickedUp { get; set; }
+    }
+
+    [MessagePackObject]
+    public sealed class InitialMatchStateDto
+    {
+        [Key(0)] public uint MatchGeneration { get; set; }
+        [Key(1)] public int Seed { get; set; }
+        [Key(2)] public byte MapKind { get; set; }
+        [Key(3)] public float SimTime { get; set; }
+        [Key(4)] public float SafeRadius { get; set; }
+        [Key(5)] public byte Phase { get; set; }
+        [Key(6)] public int? WinnerContenderId { get; set; }
+        [Key(7)] public List<ContenderInitialDto> Contenders { get; set; } = new();
+        [Key(8)] public List<SpectatorInitialDto> Spectators { get; set; } = new();
+        [Key(9)] public List<GroundDropDto> GroundDrops { get; set; } = new();
+        [Key(10)] public List<TerrainStampEvent> TerrainStamps { get; set; } = new();
+    }
+
+    [MessagePackObject]
+    public sealed class MatchResetEvent : ISimEvent
+    {
+        [Key(0)] public uint MatchGeneration { get; set; }
+        [Key(1)] public int Seed { get; set; }
+        [Key(2)] public byte MapKind { get; set; }
+        [Key(3)] public int AssignedContenderId { get; set; }
+        [Key(4)] public InitialMatchStateDto FullInitialState { get; set; } = new();
+    }
+
+    [Union(0, typeof(JoinReqMsg))]
+    [Union(1, typeof(JoinAcceptedMsg))]
+    [Union(2, typeof(JoinRejectedMsg))]
+    [Union(3, typeof(LeaveMsg))]
+    [Union(4, typeof(EquipCargoCmdMsg))]
+    [Union(5, typeof(NewMatchCmdMsg))]
+    [Union(6, typeof(SimEventBatchMsg))]
+    [Union(7, typeof(EntitySyncSnapshotMsg))]
+    public interface ISchemaWireMessage
+    {
+    }
+
+    [MessagePackObject]
+    public sealed class JoinReqMsg : ISchemaWireMessage
+    {
+        [Key(0)] public string Callsign { get; set; } = string.Empty;
+        [Key(1)] public Guid ReconnectToken { get; set; }
+        [Key(2)] public string ClientVersion { get; set; } = "rtd-5c";
+    }
+
+    [MessagePackObject]
+    public sealed class JoinAcceptedMsg : ISchemaWireMessage
+    {
+        [Key(0)] public uint PeerId { get; set; }
+        [Key(1)] public Guid ReconnectToken { get; set; }
+        [Key(2)] public int AssignedContenderId { get; set; }
+        [Key(3)] public uint MatchGeneration { get; set; }
+        [Key(4)] public InitialMatchStateDto InitialState { get; set; } = new();
+    }
+
+    [MessagePackObject]
+    public sealed class JoinRejectedMsg : ISchemaWireMessage
+    {
+        [Key(0)] public string Reason { get; set; } = string.Empty;
+    }
+
+    [MessagePackObject]
+    public sealed class LeaveMsg : ISchemaWireMessage
+    {
+        [Key(0)] public string Reason { get; set; } = string.Empty;
+    }
+
+    [MessagePackObject]
+    public sealed class EquipCargoCmdMsg : ISchemaWireMessage
+    {
+        [Key(0)] public uint ReqSeq { get; set; }
+        [Key(1)] public int CargoIndex { get; set; }
+        [Key(2)] public string HardpointId { get; set; } = string.Empty;
+    }
+
+    [MessagePackObject]
+    public sealed class NewMatchCmdMsg : ISchemaWireMessage
+    {
+        [Key(0)] public uint ReqSeq { get; set; }
+        [Key(1)] public int Seed { get; set; }
+        [Key(2)] public byte MapKind { get; set; }
+    }
+
+    [MessagePackObject]
+    public sealed class SimEventBatchMsg : ISchemaWireMessage
+    {
+        [Key(0)] public ulong BatchSeq { get; set; }
+        [Key(1)] public uint SimTick { get; set; }
+        [Key(2)] public float SimTime { get; set; }
+        [Key(3)] public uint MatchGeneration { get; set; }
+        [Key(4)] public List<ISimEvent> Events { get; set; } = new();
+    }
+
+    [MessagePackObject]
+    public sealed class EntitySyncSnapshotMsg : ISchemaWireMessage
+    {
+        [Key(0)] public bool IsContender { get; set; }
+        [Key(1)] public int EntityId { get; set; }
+        [Key(2)] public bool Alive { get; set; }
+        [Key(3)] public float PosX { get; set; }
+        [Key(4)] public float PosY { get; set; }
+        [Key(5)] public float PosZ { get; set; }
+        [Key(6)] public float Yaw { get; set; }
+        [Key(7)] public float CoreHp { get; set; }
+        [Key(8)] public float MaxCoreHp { get; set; }
+        [Key(9)] public byte[] ArmorBytes { get; set; } = Array.Empty<byte>();
+        [Key(10)] public ContenderLoadoutEvent? ContenderLoadout { get; set; }
+    }
+}

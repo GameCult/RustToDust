@@ -31,13 +31,13 @@ namespace RustToDust.Tests
         {
             foreach (var vtolSpec in new[] { Catalog.Hornet, Catalog.Condor })
             {
-                using var session = new ArenaSession(seed: 42);
+                using var session = new ArenaSession(seed: 42, slot0Human: true);
                 IsolateContenders(session, 0);
-                var player = session.State.Player;
+                var player = session.State.Contenders[0];
                 session.SetContenderPose(player.Id, 0f, 0f, 0f);
 
                 session.State.SpawnChassisDrop(player.X, player.Z, vtolSpec);
-                Assert.True(session.TrySwapNearbyChassis());
+                Assert.True(session.TrySwapNearbyChassis(0));
                 Assert.Equal(vtolSpec.Id, player.Grid.Spec.Id);
                 Assert.True(player.Grid.Spec.IsVtol);
 
@@ -47,7 +47,8 @@ namespace RustToDust.Tests
                 // Climb with VerticalThrottle = +1 for 2.5s (150 ticks)
                 for (int t = 0; t < 150; t++)
                 {
-                    session.Step(new PlayerInput(0.4f, 0.1f, player.X, player.Z + 30f, false, false, false, VerticalThrottle: 1f));
+                    session.SetHumanInput(0, new PlayerInput(0.4f, 0.1f, player.X, player.Z + 30f, false, false, false, VerticalThrottle: 1f));
+                    session.Step();
                 }
 
                 float ghClimbed = session.State.Terrain.SampleHeight(player.X, player.Z);
@@ -60,13 +61,15 @@ namespace RustToDust.Tests
                 // Hold hover with VerticalThrottle = 0 for 2.0s (120 ticks) -> settles to TargetHoverAltAgl and holds steady
                 for (int t = 0; t < 60; t++)
                 {
-                    session.Step(new PlayerInput(0f, 0f, player.X, player.Z + 30f, false, false, false, VerticalThrottle: 0f));
+                    session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z + 30f, false, false, false, VerticalThrottle: 0f));
+                    session.Step();
                 }
                 float ghSettled = session.State.Terrain.SampleHeight(player.X, player.Z);
                 float settledAgl = player.Y - vtolSpec.HalfHeight - ghSettled;
                 for (int t = 0; t < 60; t++)
                 {
-                    session.Step(new PlayerInput(0f, 0f, player.X, player.Z + 30f, false, false, false, VerticalThrottle: 0f));
+                    session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z + 30f, false, false, false, VerticalThrottle: 0f));
+                    session.Step();
                 }
                 float ghHeld = session.State.Terrain.SampleHeight(player.X, player.Z);
                 float heldAgl = player.Y - vtolSpec.HalfHeight - ghHeld;
@@ -76,7 +79,8 @@ namespace RustToDust.Tests
                 // Descend with VerticalThrottle = -1 for 3s (180 ticks) - should settle smoothly near 2.5m clearance
                 for (int t = 0; t < 180; t++)
                 {
-                    session.Step(new PlayerInput(0f, 0f, player.X, player.Z + 30f, false, false, false, VerticalThrottle: -1f));
+                    session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z + 30f, false, false, false, VerticalThrottle: -1f));
+                    session.Step();
                 }
                 float ghDesc = session.State.Terrain.SampleHeight(player.X, player.Z);
                 float descAgl = player.Y - vtolSpec.HalfHeight - ghDesc;
@@ -88,8 +92,8 @@ namespace RustToDust.Tests
         [Fact]
         public void MwllTriangle_ZenithBlindSpot_MainCannonBlocked_WideArcPdAndDistantGroundRigHit()
         {
-            using var session = new ArenaSession(seed: 42);
-            var player = session.State.Player;
+            using var session = new ArenaSession(seed: 42, slot0Human: true);
+            var player = session.State.Contenders[0];
             var overheadVtol = session.State.Contenders[1];
             var distantGroundRig = session.State.Contenders[2];
             IsolateContenders(session, player.Id, overheadVtol.Id);
@@ -97,7 +101,7 @@ namespace RustToDust.Tests
             // Swap player to Anvil (heavy tracked tank, weapons capped at +30 deg pitch)
             session.SetContenderPose(player.Id, 0f, 0f, 0f);
             session.State.SpawnChassisDrop(0f, 0f, Catalog.Anvil);
-            Assert.True(session.TrySwapNearbyChassis());
+            Assert.True(session.TrySwapNearbyChassis(0));
             Assert.Equal("anvil", player.Grid.Spec.Id);
 
             // Swap contender 1 to Hornet and position it high overhead (~14m horizontal, ~38m above player => ~+69 deg pitch!)
@@ -109,7 +113,8 @@ namespace RustToDust.Tests
             overheadVtol.TargetHoverAltAgl = 38f;
             session.SetContenderPose(overheadVtol.Id, 0f, 14f, 0f);
             // Step once to seat bodies cleanly
-            session.Step(new PlayerInput(0f, 0f, overheadVtol.X, overheadVtol.Z, false, false, true, AimWorldY: overheadVtol.Y));
+            session.SetHumanInput(0, new PlayerInput(0f, 0f, overheadVtol.X, overheadVtol.Z, false, false, true, AimWorldY: overheadVtol.Y));
+            session.Step();
 
             float vtolArmorBefore = overheadVtol.Grid.TotalArmorRatio();
 
@@ -118,13 +123,14 @@ namespace RustToDust.Tests
             {
                 overheadVtol.TargetHoverAltAgl = 38f;
                 session.SetContenderPose(overheadVtol.Id, 0f, 14f, 0f);
-                session.Step(new PlayerInput(
+                session.SetHumanInput(0, new PlayerInput(
                     0f, 0f,
                     overheadVtol.X, overheadVtol.Z,
                     Fire: true,
                     InteractPickup: false,
                     Brake: true,
                     AimWorldY: overheadVtol.Y));
+                session.Step();
             }
             Assert.True(player.AllWeaponsOutOfArc,
                 $"Expected Anvil main cannons to report AllWeaponsOutOfArc (in={player.InArcWeaponCount}, out={player.OutOfArcWeaponCount}, pY={player.Y:F1}, vY={overheadVtol.Y:F1}, vSpec={overheadVtol.Grid.Spec.Id}, vAlt={overheadVtol.TargetHoverAltAgl:F1}, vAlive={overheadVtol.Alive}, vPos=({overheadVtol.X:F1},{overheadVtol.Z:F1}))");
@@ -138,13 +144,14 @@ namespace RustToDust.Tests
             {
                 overheadVtol.TargetHoverAltAgl = 38f;
                 session.SetContenderPose(overheadVtol.Id, 0f, 14f, 0f);
-                session.Step(new PlayerInput(
+                session.SetHumanInput(0, new PlayerInput(
                     0f, 0f,
                     overheadVtol.X, overheadVtol.Z,
                     Fire: true,
                     InteractPickup: false,
                     Brake: true,
                     AimWorldY: overheadVtol.Y));
+                session.Step();
                 pdTracers += session.State.Tracers.Count;
             }
             Assert.False(player.AllWeaponsOutOfArc, "Expected Wide-Arc PD module to clear overhead out-of-arc block");
@@ -164,7 +171,8 @@ namespace RustToDust.Tests
             float vtolArmorBeforeDistant = overheadVtol.Grid.TotalArmorRatio();
             for (int t = 0; t < 90; t++)
             {
-                session.Step(new PlayerInput(0f, 0f, 0f, -20f, false, false, true));
+                session.SetHumanInput(0, new PlayerInput(0f, 0f, 0f, -20f, false, false, true));
+                session.Step();
             }
             Assert.True(overheadVtol.Grid.TotalArmorRatio() < vtolArmorBeforeDistant,
                 "Expected distant ground rig 140m away (~15 deg pitch) to hit the hovering Hornet inside its 30 deg cannon arc");
@@ -173,8 +181,8 @@ namespace RustToDust.Tests
         [Fact]
         public void GroundRigWithWideArcPd_AutoTracksNearbyAirborneVtolWithoutManualFire()
         {
-            using var session = new ArenaSession(seed: 42);
-            var player = session.State.Player;
+            using var session = new ArenaSession(seed: 42, slot0Human: true);
+            var player = session.State.Contenders[0];
             var overheadVtol = session.State.Contenders[1];
             IsolateContenders(session, player.Id, overheadVtol.Id);
 
@@ -196,7 +204,7 @@ namespace RustToDust.Tests
             {
                 overheadVtol.TargetHoverAltAgl = 28f;
                 session.SetContenderPose(overheadVtol.Id, 20f, 25f, 0f);
-                session.Step(new PlayerInput(
+                session.SetHumanInput(0, new PlayerInput(
                     Throttle: 0f,
                     Steer: 0f,
                     AimWorldX: 0f,
@@ -204,6 +212,7 @@ namespace RustToDust.Tests
                     Fire: false,
                     InteractPickup: false,
                     Brake: true));
+                session.Step();
                 if (session.State.Tracers.Count > 0)
                 {
                     sawAutoTracer = true;
@@ -219,17 +228,18 @@ namespace RustToDust.Tests
         public void QuickBolt_MountsScavengedModuleIntoEmptyMatchingHardpointBeforeCargo()
         {
             var state = new MatchState(seed: 42);
-            var player = state.Player;
+            var player = state.Contenders[0];
+            player.IsHuman = true;
 
             // Swap to Anvil (starter Jackal transfers 1 weapon into hp.weapon.sponson_l, leaving hp.weapon.siege_l, hp.weapon.siege_r, hp.weapon.sponson_r empty!)
             state.SpawnChassisDrop(player.X, player.Z, Catalog.Anvil);
-            Assert.True(state.TrySwapNearbyChassis());
+            Assert.True(state.TrySwapNearbyChassis(0));
             Assert.Null(player.Grid.GetMountedOn("hp.weapon.siege_l"));
             int cargoBefore = player.Grid.Cargo.Count;
 
             // Drop 1x1 PointDefenseFlak right at player and press [E]
             state.SpawnModuleDrop(player.X + 0.5f, player.Z, Catalog.PointDefenseFlak);
-            MatchRules.ApplyPlayerInput(state, new PlayerInput(
+            MatchRules.ApplyHumanInput(state, 0, new PlayerInput(
                 0f, 0f, player.X, player.Z + 10f,
                 Fire: false,
                 InteractPickup: true,
@@ -246,7 +256,7 @@ namespace RustToDust.Tests
             Assert.True(player.Grid.TryMount(Catalog.Autocannon, "hp.weapon.siege_r"));
             Assert.True(player.Grid.TryMount(Catalog.Mg762, "hp.weapon.sponson_r"));
             state.SpawnModuleDrop(player.X + 0.5f, player.Z, Catalog.Flak);
-            MatchRules.ApplyPlayerInput(state, new PlayerInput(
+            MatchRules.ApplyHumanInput(state, 0, new PlayerInput(
                 0f, 0f, player.X, player.Z + 10f,
                 Fire: false,
                 InteractPickup: true,
@@ -259,8 +269,8 @@ namespace RustToDust.Tests
         [Fact]
         public void Vtol_ReverseIntoTallMesaAndCliffDrop_ZeroUndergroundTicks()
         {
-            using var session = new ArenaSession(seed: 42);
-            var player = session.State.Player;
+            using var session = new ArenaSession(seed: 42, slot0Human: true);
+            var player = session.State.Contenders[0];
             IsolateContenders(session, player.Id);
 
             // Pick the tallest Mesa in generated terrain
@@ -278,7 +288,7 @@ namespace RustToDust.Tests
             Assert.True(bestHeight >= 22f, "Expected a tall Mesa in seed 42");
 
             session.State.SpawnChassisDrop(player.X, player.Z, Catalog.Hornet);
-            Assert.True(session.TrySwapNearbyChassis());
+            Assert.True(session.TrySwapNearbyChassis(0));
             Assert.Equal("hornet", player.Grid.Spec.Id);
 
             // 1. Reverse (-Z/+X away from yaw) straight into the tall Mesa cliff face
@@ -290,7 +300,8 @@ namespace RustToDust.Tests
             int undergroundReverseTicks = 0;
             for (int t = 0; t < 240; t++)
             {
-                session.Step(new PlayerInput(-1f, 0f, player.X - 30f, player.Z, false, false, false));
+                session.SetHumanInput(0, new PlayerInput(-1f, 0f, player.X - 30f, player.Z, false, false, false));
+                session.Step();
                 float gh = session.State.Terrain.SampleHeight(player.X, player.Z);
                 float agl = (player.Y - player.Grid.Spec.HalfHeight) - gh;
                 if (agl < minReverseAgl) minReverseAgl = agl;
@@ -312,7 +323,8 @@ namespace RustToDust.Tests
             int undergroundDropTicks = 0;
             for (int t = 0; t < 240; t++)
             {
-                session.Step(new PlayerInput(1f, 0f, player.X + 30f, player.Z, false, false, false));
+                session.SetHumanInput(0, new PlayerInput(1f, 0f, player.X + 30f, player.Z, false, false, false));
+                session.Step();
                 float gh = session.State.Terrain.SampleHeight(player.X, player.Z);
                 float agl = (player.Y - player.Grid.Spec.HalfHeight) - gh;
                 if (agl < minDropAgl) minDropAgl = agl;
@@ -326,20 +338,21 @@ namespace RustToDust.Tests
         [Fact]
         public void Vtol_OverheatedEngineToZeroPerf_LosesClimbAuthorityAndSinksTowardMinClearance()
         {
-            using var session = new ArenaSession(seed: 42);
-            var player = session.State.Player;
+            using var session = new ArenaSession(seed: 42, slot0Human: true);
+            var player = session.State.Contenders[0];
             IsolateContenders(session, player.Id);
 
             session.SetContenderPose(player.Id, 0f, 0f, 0f);
             session.State.SpawnChassisDrop(0f, 0f, Catalog.Hornet);
-            Assert.True(session.TrySwapNearbyChassis());
+            Assert.True(session.TrySwapNearbyChassis(0));
 
             // Establish steady 20m hover
             player.TargetHoverAltAgl = 20f;
             session.SetContenderPose(player.Id, 0f, 0f, 0f);
             for (int t = 0; t < 45; t++)
             {
-                session.Step(new PlayerInput(0f, 0f, 0f, 30f, false, false, false));
+                session.SetHumanInput(0, new PlayerInput(0f, 0f, 0f, 30f, false, false, false));
+                session.Step();
             }
             float hoverAglBefore = (player.Y - player.Grid.Spec.HalfHeight) - session.State.Terrain.SampleHeight(player.X, player.Z);
             Assert.InRange(hoverAglBefore, 17.5f, 22.5f);
@@ -348,7 +361,8 @@ namespace RustToDust.Tests
             for (int t = 0; t < 150; t++)
             {
                 player.Grid.InjectHardpointHeat("hp.engine.core", 15000f);
-                session.Step(new PlayerInput(0f, 0f, 0f, 30f, false, false, false, VerticalThrottle: 1f));
+                session.SetHumanInput(0, new PlayerInput(0f, 0f, 0f, 30f, false, false, false, VerticalThrottle: 1f));
+                session.Step();
             }
 
             float hoverAglAfter = (player.Y - player.Grid.Spec.HalfHeight) - session.State.Terrain.SampleHeight(player.X, player.Z);
@@ -362,9 +376,9 @@ namespace RustToDust.Tests
         public void StrippedZeroArmorHardpoint_DisablesManualFireAndAutoPointDefense()
         {
             // 1. Manual FireMountedWeapons disabled when hardpoint armor == 0
-            using (var session = new ArenaSession(seed: 42))
+            using (var session = new ArenaSession(seed: 42, slot0Human: true))
             {
-                var player = session.State.Player;
+                var player = session.State.Contenders[0];
                 var target = session.State.Contenders[1];
                 IsolateContenders(session, player.Id, target.Id);
 
@@ -390,7 +404,8 @@ namespace RustToDust.Tests
                 int tracersFired = 0;
                 for (int t = 0; t < 20; t++)
                 {
-                    session.Step(new PlayerInput(0f, 0f, target.X, target.Z, Fire: true, InteractPickup: false, Brake: true, AimWorldY: target.Y));
+                    session.SetHumanInput(0, new PlayerInput(0f, 0f, target.X, target.Z, Fire: true, InteractPickup: false, Brake: true, AimWorldY: target.Y));
+                    session.Step();
                     tracersFired += session.State.Tracers.Count(tr =>
                         MathF.Abs(tr.StartX - player.X) < 10f && MathF.Abs(tr.StartZ - player.Z) < 10f);
                 }
@@ -402,9 +417,9 @@ namespace RustToDust.Tests
             }
 
             // 2. Auto-PD TryAutoPointDefenseFire disabled when PD hardpoint armor == 0
-            using (var session = new ArenaSession(seed: 42))
+            using (var session = new ArenaSession(seed: 42, slot0Human: true))
             {
-                var player = session.State.Player;
+                var player = session.State.Contenders[0];
                 var overheadVtol = session.State.Contenders[1];
                 IsolateContenders(session, player.Id, overheadVtol.Id);
 
@@ -434,7 +449,8 @@ namespace RustToDust.Tests
                 {
                     overheadVtol.TargetHoverAltAgl = 28f;
                     session.SetContenderPose(overheadVtol.Id, 20f, 25f, 0f);
-                    session.Step(new PlayerInput(0f, 0f, 0f, -50f, Fire: false, InteractPickup: false, Brake: true));
+                    session.SetHumanInput(0, new PlayerInput(0f, 0f, 0f, -50f, Fire: false, InteractPickup: false, Brake: true));
+                    session.Step();
                     pdTracers += session.State.Tracers.Count(tr =>
                         MathF.Abs(tr.StartX - player.X) < 10f && MathF.Abs(tr.StartZ - player.Z) < 10f);
                 }
@@ -447,13 +463,13 @@ namespace RustToDust.Tests
         [Fact]
         public void SwapChassis_VtolToGroundToVtol_ResetsTargetHoverAltAgl()
         {
-            using var session = new ArenaSession(seed: 42);
-            var player = session.State.Player;
+            using var session = new ArenaSession(seed: 42, slot0Human: true);
+            var player = session.State.Contenders[0];
             IsolateContenders(session, player.Id);
 
             session.SetContenderPose(player.Id, 0f, 0f, 0f);
             session.State.SpawnChassisDrop(0f, 0f, Catalog.Hornet);
-            Assert.True(session.TrySwapNearbyChassis());
+            Assert.True(session.TrySwapNearbyChassis(0));
             Assert.Equal(10f, player.TargetHoverAltAgl);
 
             player.TargetHoverAltAgl = 42f;
@@ -461,13 +477,13 @@ namespace RustToDust.Tests
 
             // Swap to ground rig
             session.State.SpawnChassisDrop(player.X, player.Z, Catalog.Jackal);
-            Assert.True(session.TrySwapNearbyChassis());
+            Assert.True(session.TrySwapNearbyChassis(0));
             Assert.Equal(3.0f, player.TargetHoverAltAgl);
             Assert.Equal(0f, player.VerticalThrottleCmd);
 
             // Swap back to VTOL -> must spawn cleanly at 10m hover, NOT stale 42m
             session.State.SpawnChassisDrop(player.X, player.Z, Catalog.Condor);
-            Assert.True(session.TrySwapNearbyChassis());
+            Assert.True(session.TrySwapNearbyChassis(0));
             Assert.Equal(10.0f, player.TargetHoverAltAgl);
             Assert.Equal(0f, player.VerticalThrottleCmd);
             float gh = session.State.Terrain.SampleHeight(player.X, player.Z);
@@ -479,7 +495,8 @@ namespace RustToDust.Tests
         public void InteractPickup_UsesUnifiedNearestDropPriority_ChassisCloserThanModule()
         {
             var state = new MatchState(seed: 42);
-            var player = state.Player;
+            var player = state.Contenders[0];
+            player.IsHuman = true;
 
             // Remove pre-scattered drops near player to keep test deterministic
             state.GroundDrops.Clear();
@@ -490,7 +507,7 @@ namespace RustToDust.Tests
             var nearest = state.FindNearestInteractableDrop(0);
             Assert.Same(chassisDrop, nearest);
 
-            MatchRules.ApplyPlayerInput(state, new PlayerInput(
+            MatchRules.ApplyHumanInput(state, 0, new PlayerInput(
                 0f, 0f, player.X, player.Z + 10f,
                 Fire: false,
                 InteractPickup: true,

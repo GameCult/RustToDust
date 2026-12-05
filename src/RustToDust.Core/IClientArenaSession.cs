@@ -1,0 +1,61 @@
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+
+namespace RustToDust.Core
+{
+    public enum ClientMatchOutcome
+    {
+        Active,
+        Victory,
+        Defeat
+    }
+
+    public enum NetworkMode
+    {
+        Solo,
+        ListenHost,
+        RemoteClient
+    }
+
+    public readonly record struct NetworkStatusSnapshot(
+        NetworkMode Mode,
+        bool Connected,
+        int PingMs,
+        int ConnectedHumans,
+        int MaxHumans,
+        string StateLabel,
+        string? LastError = null);
+
+    public readonly record struct ClientRayHit(
+        bool Hit,
+        ulong StableId,
+        Vector3 Point,
+        Vector3 Normal,
+        float Fraction);
+
+    public interface IClientArenaSession : IDisposable
+    {
+        MatchState ViewState { get; }
+        int LocalContenderId { get; }
+        ContenderState LocalContender { get; }
+        ClientMatchOutcome LocalOutcome { get; }
+        int LocalDetectedByCount { get; }
+        IReadOnlyDictionary<int, PlayerContactMemory> LocalContenderContacts { get; }
+        IReadOnlyDictionary<int, PlayerContactMemory> LocalSpectatorContacts { get; }
+        NetworkStatusSnapshot ConnectionStatus { get; }
+
+        bool IsContenderVisible(int contenderId);
+        bool IsSpectatorVisible(int spectatorId);
+
+        void BeginRenderFrame(double dt, float physicsAlpha);
+        void SubmitLocalInput(in PlayerInput input, bool isPhysicsTick);
+        bool RequestEquipCargo(int cargoIndex, string hardpointId);
+        void RequestNewMatch(int seed, ArenaMapKind mapKind);
+
+        (Vector3 Pos, Quaternion Rot, Vector3 Vel) GetInterpolatedContenderPose(int contenderId, float alpha);
+        (Vector3 Pos, Quaternion Rot, Vector3 Vel) GetInterpolatedSpectatorPose(int spectatorId, float alpha);
+        bool TrySampleInterpolatedWalkerPose(bool isContender, int id, float alpha, out WalkerVisualSnapshot snap);
+        ClientRayHit CastWorldRayClosest(Vector3 origin, Vector3 translation);
+    }
+}

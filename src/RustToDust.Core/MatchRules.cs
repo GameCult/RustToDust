@@ -252,31 +252,36 @@ namespace RustToDust.Core
             return rad;
         }
 
-        public static void ApplyPlayerInput(MatchState state, PlayerInput input)
+        public static void ApplyHumanInput(MatchState state, int contenderId, in PlayerInput input)
         {
-            var player = state.Player;
-            if (!player.Alive)
+            if (contenderId < 0 || contenderId >= state.Contenders.Count)
             {
-                player.ThrottleCmd = 0f;
-                player.SteerCmd = 0f;
-                player.VerticalThrottleCmd = 0f;
-                player.FireCmd = false;
-                player.BrakeCmd = true;
                 return;
             }
 
-            player.ThrottleCmd = Math.Clamp(input.Throttle, -1f, 1f);
-            player.SteerCmd = Math.Clamp(input.Steer, -1f, 1f);
-            player.VerticalThrottleCmd = Math.Clamp(input.VerticalThrottle, -1f, 1f);
-            player.AimX = input.AimWorldX;
-            player.AimY = input.AimWorldY;
-            player.AimZ = input.AimWorldZ;
-            player.FireCmd = input.Fire;
-            player.BrakeCmd = input.Brake;
+            var human = state.Contenders[contenderId];
+            if (!human.Alive)
+            {
+                human.ThrottleCmd = 0f;
+                human.SteerCmd = 0f;
+                human.VerticalThrottleCmd = 0f;
+                human.FireCmd = false;
+                human.BrakeCmd = true;
+                return;
+            }
+
+            human.ThrottleCmd = Math.Clamp(input.Throttle, -1f, 1f);
+            human.SteerCmd = Math.Clamp(input.Steer, -1f, 1f);
+            human.VerticalThrottleCmd = Math.Clamp(input.VerticalThrottle, -1f, 1f);
+            human.AimX = float.IsFinite(input.AimWorldX) ? input.AimWorldX : human.AimX;
+            human.AimY = float.IsFinite(input.AimWorldY) ? input.AimWorldY : float.NaN;
+            human.AimZ = float.IsFinite(input.AimWorldZ) ? input.AimWorldZ : human.AimZ;
+            human.FireCmd = input.Fire;
+            human.BrakeCmd = input.Brake;
 
             if (input.InteractPickup)
             {
-                state.TryInteractNearestDrop(0);
+                state.TryInteractNearestDrop(contenderId);
             }
         }
 
@@ -287,7 +292,7 @@ namespace RustToDust.Core
             for (int i = 0; i < state.Contenders.Count; i++)
             {
                 var ai = state.Contenders[i];
-                if (ai.IsPlayer || !ai.Alive)
+                if (ai.IsHuman || !ai.Alive)
                 {
                     continue;
                 }
@@ -811,25 +816,25 @@ namespace RustToDust.Core
                 return;
             }
 
-            if (!state.Player.Alive)
-            {
-                state.Phase = MatchPhase.Defeat;
-                return;
-            }
-
             int aliveCount = 0;
+            ContenderState? survivor = null;
             for (int i = 0; i < state.Contenders.Count; i++)
             {
                 if (state.Contenders[i].Alive)
                 {
                     aliveCount++;
+                    survivor = state.Contenders[i];
                 }
             }
 
-            if (aliveCount <= 1 && state.Player.Alive)
+            if (aliveCount <= 1)
             {
-                state.Phase = MatchPhase.Victory;
-                state.Broadcast.EmitVictory(state.Time, state.Player.Id, state.MapKind);
+                state.Phase = MatchPhase.Completed;
+                state.WinnerContenderId = survivor?.Id;
+                if (survivor is not null)
+                {
+                    state.Broadcast.EmitVictory(state.Time, survivor.Id, state.MapKind);
+                }
             }
         }
 

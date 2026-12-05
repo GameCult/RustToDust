@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 namespace RustToDust.Core
@@ -25,6 +26,7 @@ namespace RustToDust.Core
         public IReadOnlyList<BroadcastLine> Lines => _lines;
         public BroadcastLine? Latest => _lines.Count > 0 ? _lines[_lines.Count - 1] : null;
         public long Version { get; private set; }
+        public event Action<BroadcastLine>? LineEmitted;
 
         public void Emit(float timestamp, BroadcastKind kind, string text)
         {
@@ -32,8 +34,10 @@ namespace RustToDust.Core
             {
                 _lines.RemoveAt(0);
             }
-            _lines.Add(new BroadcastLine(timestamp, kind, text));
+            var line = new BroadcastLine(timestamp, kind, text);
+            _lines.Add(line);
             Version++;
+            LineEmitted?.Invoke(line);
         }
 
         public void EmitMatchStart(float timestamp, ArenaMapKind mapKind = ArenaMapKind.Desert) =>

@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RollForward>LatestMajor</RollForward>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\RustToDust.Core\RustToDust.Core.csproj" />
+    <ProjectReference Include="..\RustToDust.Ymir\RustToDust.Ymir.csproj" />
+    <ProjectReference Include="..\RustToDust.Net\RustToDust.Net.csproj" />
+    <ProjectReference Include="$(YmirRoot)/src/Ymir.Box3D/Ymir.Box3D.csproj" AdditionalProperties="YmirNativeConfiguration=$(YmirNativeConfiguration)" />
+  </ItemGroup>
+
+</Project>

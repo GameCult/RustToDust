@@ -163,6 +163,8 @@ namespace RustToDust.Core
         public float SafeRadius { get; private set; }
         public IReadOnlyList<SpectatorState> Spectators => _spectators;
 
+        public void SetReplicatedSafeRadius(float radius) => SafeRadius = radius;
+
         public void UpdateSafeRadius(float matchTime)
         {
             if (matchTime <= GraceDuration)

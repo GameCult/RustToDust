@@ -808,6 +808,167 @@ namespace RustToDust.Core
             return max > 0f ? cur / max : 0f;
         }
 
+        public float ComputeMaxThermalRatio()
+        {
+            float worst = 0f;
+            for (int i = 0; i < Mounted.Count; i++)
+            {
+                var m = Mounted[i];
+                float span = MathF.Max(1f, m.Spec.MaxTemp - AmbientTemp);
+                float ratio = Math.Clamp((m.CurrentTemp - AmbientTemp) / span, 0f, 1.5f);
+                if (ratio > worst) worst = ratio;
+            }
+            for (int y = 0; y < Spec.Height; y++)
+            {
+                for (int x = 0; x < Spec.Width; x++)
+                {
+                    if (!Spec.IsActive(x, y)) continue;
+                    float ratio = Math.Clamp((Temperature[x, y] - AmbientTemp) / 380f, 0f, 1.5f);
+                    if (ratio > worst) worst = ratio;
+                }
+            }
+            return worst;
+        }
+
+        public byte[] QuantizeArmorBytes()
+        {
+            int count = 0;
+            for (int y = 0; y < Spec.Height; y++)
+                for (int x = 0; x < Spec.Width; x++)
+                    if (Spec.IsActive(x, y)) count++;
+
+            var bytes = new byte[count];
+            int idx = 0;
+            for (int y = 0; y < Spec.Height; y++)
+            {
+                for (int x = 0; x < Spec.Width; x++)
+                {
+                    if (!Spec.IsActive(x, y)) continue;
+                    float max = MathF.Max(0.01f, MaxArmor[x, y]);
+                    float ratio = Math.Clamp(Armor[x, y] / max, 0f, 1f);
+                    bytes[idx++] = (byte)Math.Clamp((int)MathF.Round(ratio * 255f), 0, 255);
+                }
+            }
+            return bytes;
+        }
+
+        public void ApplyReplicatedArmorBytes(ReadOnlySpan<byte> armorBytes)
+        {
+            int idx = 0;
+            for (int y = 0; y < Spec.Height; y++)
+            {
+                for (int x = 0; x < Spec.Width; x++)
+                {
+                    if (!Spec.IsActive(x, y)) continue;
+                    if (idx >= armorBytes.Length) return;
+                    Armor[x, y] = MaxArmor[x, y] * (armorBytes[idx++] / 255f);
+                }
+            }
+        }
+
+        public void ApplyReplicatedDamage(int cellX, int cellY, float cellArmor, float cellTemp, float coreHp, int hitSequence)
+        {
+            if (Spec.IsActive(cellX, cellY))
+            {
+                Armor[cellX, cellY] = MathF.Max(0f, cellArmor);
+                Temperature[cellX, cellY] = MathF.Max(AmbientTemp, cellTemp);
+                LastHitX = cellX;
+                LastHitY = cellY;
+            }
+            CoreHp = MathF.Max(0f, coreHp);
+            if (hitSequence > HitSequence)
+            {
+                HitSequence = hitSequence;
+            }
+            else
+            {
+                HitSequence++;
+            }
+            UpdateMountedTelemetry();
+        }
+
+        public void ApplyReplicatedThermal(ReadOnlySpan<byte> quantizedCellTemps, ReadOnlySpan<float> mountedTemps, ReadOnlySpan<float> mountedCooldowns)
+        {
+            int idx = 0;
+            for (int y = 0; y < Spec.Height; y++)
+            {
+                for (int x = 0; x < Spec.Width; x++)
+                {
+                    if (!Spec.IsActive(x, y)) continue;
+                    if (idx < quantizedCellTemps.Length)
+                    {
+                        Temperature[x, y] = AmbientTemp + quantizedCellTemps[idx++] * 2.0f;
+                    }
+                }
+            }
+
+            for (int i = 0; i < Mounted.Count; i++)
+            {
+                if (i < mountedTemps.Length)
+                {
+                    Mounted[i].CurrentTemp = mountedTemps[i];
+                    Mounted[i].CurrentPerformance = Mounted[i].Spec.Performance(mountedTemps[i]);
+                }
+                if (i < mountedCooldowns.Length)
+                {
+                    Mounted[i].Cooldown = mountedCooldowns[i];
+                }
+            }
+        }
+
+        public void ApplyReplicatedLoadout(
+            ChassisSpec spec,
+            float coreHp,
+            float maxCoreHp,
+            ReadOnlySpan<byte> armorBytes,
+            IReadOnlyList<(string ModuleId, string HardpointId)> mounted,
+            IReadOnlyList<string>? cargoIds,
+            Func<string, ModuleSpec?> moduleResolver)
+        {
+            if (!string.Equals(Spec.Id, spec.Id, StringComparison.Ordinal))
+            {
+                Spec = spec;
+                Temperature = new float[spec.Width, spec.Height];
+                Armor = new float[spec.Width, spec.Height];
+                MaxArmor = new float[spec.Width, spec.Height];
+                BorderCells = new bool[spec.Width, spec.Height];
+                _netHeat = new float[spec.Width, spec.Height];
+                _cellThermalMass = new float[spec.Width, spec.Height];
+                _cellConductivity = new float[spec.Width, spec.Height];
+                InitializeGridState(spec, preserveCoreRatio: false, previousRatio: 1f);
+            }
+
+            Mounted.Clear();
+            for (int i = 0; i < mounted.Count; i++)
+            {
+                var (modId, hpId) = mounted[i];
+                var modSpec = moduleResolver(modId);
+                if (modSpec is not null)
+                {
+                    Mounted.Add(new MountedModule(modSpec, hpId, AmbientTemp));
+                }
+            }
+
+            if (cargoIds is not null)
+            {
+                Cargo.Clear();
+                for (int i = 0; i < cargoIds.Count; i++)
+                {
+                    var modSpec = moduleResolver(cargoIds[i]);
+                    if (modSpec is not null)
+                    {
+                        Cargo.Add(modSpec);
+                    }
+                }
+            }
+
+            RecalculateArmorAndThermal(grantNewArmorDelta: false);
+            MaxCoreHp = maxCoreHp > 0f ? maxCoreHp : MaxCoreHp;
+            CoreHp = Math.Clamp(coreHp, 0f, MaxCoreHp);
+            ApplyReplicatedArmorBytes(armorBytes);
+            UpdateMountedTelemetry();
+        }
+
         private (int X, int Y) ResolveHitCell(float localRight, float localForward, float localHeightNorm)
         {
             int w = Spec.Width;
