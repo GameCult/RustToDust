@@ -162,7 +162,12 @@ namespace RustToDust.Core
         public int Id { get; }
         public string Name { get; set; }
         public bool IsHuman { get; set; }
-        public ChassisGrid Grid { get; }
+        public ChassisGrid Grid { get; set; }
+        public ContenderLifecycle Lifecycle { get; set; } = ContenderLifecycle.Active;
+        public int RespawnsRemaining { get; set; } = 1;
+        public int? ActivePodId { get; set; }
+        public bool HasTouchdownPose { get; set; }
+        public bool TouchdownOnRoof { get; set; }
         public int LoadoutVersion { get; set; } = 1;
         public int DamageVersion { get; set; } = 1;
         public float MaxThermalRatio { get; set; }
@@ -206,7 +211,47 @@ namespace RustToDust.Core
         public int InArcWeaponCount { get; set; }
         public int DisabledWeaponCount { get; set; }
 
-        public bool Alive => !Grid.IsDestroyed;
+        public bool IsInDropPod => Lifecycle == ContenderLifecycle.Deploying;
+        public bool IsGroundedActive => Lifecycle == ContenderLifecycle.Active && !Grid.IsDestroyed;
+        public bool WaitingForRespawn => Lifecycle == ContenderLifecycle.WaitingForRespawnWave;
+        public bool Alive => !Grid.IsDestroyed && (Lifecycle == ContenderLifecycle.Active || Lifecycle == ContenderLifecycle.Deploying);
+
+        public void ResetForRedrop(ChassisGrid grid, float x, float y, float z, float yaw)
+        {
+            Grid = grid;
+            X = x;
+            Y = y;
+            Z = z;
+            Yaw = yaw;
+            VelX = 0f;
+            VelY = 0f;
+            VelZ = 0f;
+            Speed = 0f;
+            ThrottleCmd = 0f;
+            SteerCmd = 0f;
+            VerticalThrottleCmd = 0f;
+            TargetHoverAltAgl = grid.Spec.IsVtol ? 10.0f : 3.0f;
+            FireCmd = false;
+            BrakeCmd = false;
+            OverheatWarned = false;
+            MaxThermalRatio = 0f;
+            AllWeaponsOutOfArc = false;
+            OutOfArcWeaponCount = 0;
+            InArcWeaponCount = 0;
+            DisabledWeaponCount = 0;
+            HasTouchdownPose = false;
+            TouchdownOnRoof = false;
+            Lifecycle = ContenderLifecycle.Deploying;
+            LoadoutVersion++;
+            DamageVersion++;
+            var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw);
+            CurrRotX = q.X;
+            CurrRotY = q.Y;
+            CurrRotZ = q.Z;
+            CurrRotW = q.W;
+            SnapPreviousPose();
+            ResetAimTracker(yaw);
+        }
 
         public void SnapPreviousPose()
         {
@@ -245,13 +290,15 @@ namespace RustToDust.Core
         private long _nextHitEventId = 1;
         private int _nextTracerId = 1;
 
-        public MatchState(int seed = 42, ArenaMapKind mapKind = ArenaMapKind.Desert)
+        public MatchState(int seed = 42, ArenaMapKind mapKind = ArenaMapKind.Desert, bool skipInitialDrop = false)
         {
             Seed = seed;
             MapKind = mapKind;
             Rng = new Random(seed);
             Broadcast = new BroadcastFeed();
+            OrbitalDrop = new OrbitalDropSystem(this);
 
+            List<(float X, float Z, ChassisSpec? Chassis, ModuleSpec? Module)> lootTargets;
             if (mapKind == ArenaMapKind.Sion)
             {
                 SionMap = SionMapLoader.Load();
@@ -275,7 +322,7 @@ namespace RustToDust.Core
                     SionMap.Metadata.MaxY + 140f);
                 SeatSpectatorsOnSion();
                 SpawnContendersSion();
-                ScatterInitialLootSion();
+                lootTargets = BuildInitialLootTargetsSion();
             }
             else
             {
@@ -285,7 +332,31 @@ namespace RustToDust.Core
                 ArenaCoverBoxes = SeatBoxesOnTerrain(rawCover, Terrain);
                 ArenaBoundaryBoxes = BuildBoundaryBoxes(ArenaHalfExtent, -48f, 72f);
                 SpawnContenders();
-                ScatterInitialLoot();
+                lootTargets = BuildInitialLootTargetsDesert();
+            }
+
+            if (skipInitialDrop)
+            {
+                for (int i = 0; i < Contenders.Count; i++)
+                {
+                    Contenders[i].Lifecycle = ContenderLifecycle.Active;
+                }
+                for (int i = 0; i < lootTargets.Count; i++)
+                {
+                    var t = lootTargets[i];
+                    if (t.Chassis is not null) SpawnChassisDrop(t.X, t.Z, t.Chassis);
+                    else if (t.Module is not null) SpawnModuleDrop(t.X, t.Z, t.Module);
+                }
+            }
+            else
+            {
+                var contenderTargets = new List<(int ContenderId, float X, float Z, float Yaw)>(Contenders.Count);
+                for (int i = 0; i < Contenders.Count; i++)
+                {
+                    var c = Contenders[i];
+                    contenderTargets.Add((c.Id, c.X, c.Z, c.Yaw));
+                }
+                OrbitalDrop.BeginWave0(contenderTargets, lootTargets, DefaultDropSurfaceQuery);
             }
 
             Broadcast.EmitMatchStart(0f, mapKind);
@@ -306,6 +377,8 @@ namespace RustToDust.Core
         public List<TracerEvent> Tracers { get; } = new();
         public List<HitFeedbackEvent> HitEvents { get; } = new();
         public BroadcastFeed Broadcast { get; }
+        public OrbitalDropSystem OrbitalDrop { get; }
+        public List<DropPodLifecycleEvent> PodEvents { get; } = new();
         public IReadOnlyList<ArenaBoxSpec> ArenaCoverBoxes { get; }
         public IReadOnlyList<ArenaBoxSpec> ArenaBoundaryBoxes { get; }
 
@@ -320,6 +393,11 @@ namespace RustToDust.Core
         public event Action<ContenderState>? LoadoutChanged;
         public event Action<GroundDrop>? DropSpawned;
         public event Action<int, int>? DropPickedUp;
+        public event Action<ContenderState>? ContenderPodTouchedDown;
+        public event Action<ContenderState>? ContenderRespawned;
+
+        internal void NotifyContenderPodTouchedDown(ContenderState c) => ContenderPodTouchedDown?.Invoke(c);
+        internal void NotifyContenderRespawned(ContenderState c) => ContenderRespawned?.Invoke(c);
 
         public long AllocateHitEventId() => _nextHitEventId++;
         public int AllocateTracerId() => _nextTracerId++;
@@ -402,7 +480,7 @@ namespace RustToDust.Core
             }
 
             var contender = Contenders[contenderId];
-            if (!contender.Alive)
+            if (!contender.IsGroundedActive)
             {
                 return false;
             }
@@ -431,7 +509,7 @@ namespace RustToDust.Core
             }
 
             var contender = Contenders[contenderId];
-            if (!contender.Alive)
+            if (!contender.IsGroundedActive)
             {
                 return null;
             }
@@ -488,7 +566,7 @@ namespace RustToDust.Core
             }
 
             var contender = Contenders[contenderId];
-            if (!contender.Alive)
+            if (!contender.IsGroundedActive)
             {
                 return false;
             }
@@ -525,7 +603,7 @@ namespace RustToDust.Core
             }
 
             var contender = Contenders[contenderId];
-            if (!contender.Alive)
+            if (!contender.IsGroundedActive)
             {
                 return false;
             }
@@ -853,8 +931,9 @@ namespace RustToDust.Core
             }
         }
 
-        private void ScatterInitialLoot()
+        private List<(float X, float Z, ChassisSpec? Chassis, ModuleSpec? Module)> BuildInitialLootTargetsDesert()
         {
+            var targets = new List<(float X, float Z, ChassisSpec? Chassis, ModuleSpec? Module)>(40);
             // 14 deterministic salvageable chassis wrecks covering all non-starter vehicles in the 15-vehicle roster
             var chassisPool = new List<ChassisSpec>(Catalog.AllChassis.Count);
             for (int i = 0; i < Catalog.AllChassis.Count; i++)
@@ -870,7 +949,8 @@ namespace RustToDust.Core
             {
                 float angle = (i / (float)chassisPool.Count) * MathF.Tau + 0.35f;
                 float r = i >= chassisPool.Count - 3 ? (55f + (i % 3) * 18f) : (135f + (i % 4) * 85f);
-                SpawnChassisDrop(MathF.Cos(angle) * r, MathF.Sin(angle) * r, chassisPool[i]);
+                var (dx, dz) = FindClearDropPoint(MathF.Cos(angle) * r, MathF.Sin(angle) * r, 3.5f);
+                targets.Add((dx, dz, chassisPool[i], null));
             }
 
             // 26 ground salvage module drops spread across canyons, passes, and ruins (including 1x1 Wide-Arc PD!)
@@ -889,8 +969,10 @@ namespace RustToDust.Core
             {
                 float angle = (i / (float)salvagePool.Length) * MathF.Tau + 0.19f;
                 float r = 75f + (i % 5) * 95f;
-                SpawnModuleDrop(MathF.Cos(angle) * r, MathF.Sin(angle) * r, salvagePool[i]);
+                var (mx, mz) = FindClearDropPoint(MathF.Cos(angle) * r, MathF.Sin(angle) * r, 2.5f);
+                targets.Add((mx, mz, null, salvagePool[i]));
             }
+            return targets;
         }
 
         private static IReadOnlyList<ArenaBoxSpec> BuildCoverBoxes()
@@ -1106,8 +1188,9 @@ namespace RustToDust.Core
             }
         }
 
-        private void ScatterInitialLootSion()
+        private List<(float X, float Z, ChassisSpec? Chassis, ModuleSpec? Module)> BuildInitialLootTargetsSion()
         {
+            var targets = new List<(float X, float Z, ChassisSpec? Chassis, ModuleSpec? Module)>(40);
             var chassisPool = new List<ChassisSpec>(Catalog.AllChassis.Count);
             for (int i = 0; i < Catalog.AllChassis.Count; i++)
             {
@@ -1151,7 +1234,7 @@ namespace RustToDust.Core
                     candZ = MathF.Sin(angle) * r;
                 }
                 (float dx, float dz) = FindClearSionPoint(candX, candZ, pad, minNy: 0.84f, maxSearchRadius: 240f);
-                SpawnChassisDrop(dx, dz, chassisPool[i]);
+                targets.Add((dx, dz, chassisPool[i], null));
             }
 
             ModuleSpec[] salvagePool =
@@ -1193,8 +1276,101 @@ namespace RustToDust.Core
                     candZ = MathF.Sin(angle) * r;
                 }
                 (float mx, float mz) = FindClearSionPoint(candX, candZ, pad: 2.5f, minNy: 0.84f, maxSearchRadius: 220f);
-                SpawnModuleDrop(mx, mz, salvagePool[i]);
+                targets.Add((mx, mz, null, salvagePool[i]));
             }
+            return targets;
+        }
+
+        public DropSurfaceSample DefaultDropSurfaceQuery(float x, float z, float footRadius, float referenceMaxY)
+        {
+            float terrainY = Terrain.SampleHeight(x, z);
+            var (nx, ny, nz) = Terrain.SampleNormal(x, z);
+            Vector3 normal = new(nx, ny, nz);
+            if (normal.LengthSquared() < 1e-4f) normal = Vector3.UnitY;
+            else normal = Vector3.Normalize(normal);
+
+            if (SionMap is not null && SionMap.TryGetBuildingAt(x, z, footRadius, out var bldg))
+            {
+                bool insideExact = SionMap.TryGetBuildingAt(x, z, 0f, out var exactBldg);
+                float roofY = insideExact ? exactBldg.RoofY : bldg.RoofY;
+                if (roofY <= referenceMaxY && roofY > terrainY + 0.25f)
+                {
+                    bool flat = bldg.Class == "Gebaeude Einzelhaus"
+                        ? (bldg.HalfX >= footRadius + 2.2f && bldg.HalfZ >= footRadius + 2.2f)
+                        : false;
+                    return new DropSurfaceSample(
+                        roofY,
+                        Vector3.UnitY,
+                        IsBuildingRoof: true,
+                        IsFlatRoofValid: flat,
+                        IsInsideBuildingFootprint: true);
+                }
+                return new DropSurfaceSample(
+                    MathF.Max(terrainY, bldg.RoofY),
+                    normal,
+                    IsBuildingRoof: true,
+                    IsFlatRoofValid: false,
+                    IsInsideBuildingFootprint: true);
+            }
+
+            if (ArenaCoverBoxes.Count > 0)
+            {
+                for (int i = 0; i < ArenaCoverBoxes.Count; i++)
+                {
+                    var box = ArenaCoverBoxes[i];
+                    if (MathF.Abs(x - box.X) <= box.HalfX + footRadius &&
+                        MathF.Abs(z - box.Z) <= box.HalfZ + footRadius)
+                    {
+                        float topY = box.Y + box.HalfY;
+                        if (topY <= referenceMaxY)
+                        {
+                            return new DropSurfaceSample(
+                                MathF.Max(terrainY, topY),
+                                Vector3.UnitY,
+                                IsBuildingRoof: false,
+                                IsFlatRoofValid: false,
+                                IsInsideBuildingFootprint: true);
+                        }
+                    }
+                }
+            }
+
+            return new DropSurfaceSample(
+                terrainY,
+                normal,
+                IsBuildingRoof: false,
+                IsFlatRoofValid: false,
+                IsInsideBuildingFootprint: false);
+        }
+
+        public (float X, float Z) FindClearDropPoint(float targetX, float targetZ, float pad)
+        {
+            if (MapKind == ArenaMapKind.Sion && SionMap is not null)
+            {
+                return FindClearSionPoint(targetX, targetZ, pad, minNy: 0.72f, maxSearchRadius: 260f);
+            }
+
+            float maxB = Terrain.MapHalfExtent - 28f;
+            float bx = Math.Clamp(targetX, -maxB, maxB);
+            float bz = Math.Clamp(targetZ, -maxB, maxB);
+            if (!IsNearCoverBox(bx, bz, pad))
+            {
+                return (bx, bz);
+            }
+            for (float r = 6f; r <= 60f; r += 6f)
+            {
+                for (int a = 0; a < 12; a++)
+                {
+                    float ang = (a / 12f) * MathF.Tau;
+                    float cx = Math.Clamp(bx + MathF.Cos(ang) * r, -maxB, maxB);
+                    float cz = Math.Clamp(bz + MathF.Sin(ang) * r, -maxB, maxB);
+                    if (!IsNearCoverBox(cx, cz, pad))
+                    {
+                        return (cx, cz);
+                    }
+                }
+            }
+            return (bx, bz);
         }
 
         private (float X, float Z) FindClearSionPoint(

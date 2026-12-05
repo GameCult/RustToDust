@@ -151,7 +151,7 @@ namespace RustToDust.Tests
         [Fact]
         public void ArenaSession_BuggyDrivesAcrossDunesWithoutNanAndTracksElevation()
         {
-            using var session = new ArenaSession(seed: 42, slot0Human: true);
+            using var session = new ArenaSession(seed: 42, slot0Human: true, skipInitialDrop: true);
             var player = session.State.Contenders[0];
             int initialBrushes = session.State.Terrain.Brushes.Count;
 

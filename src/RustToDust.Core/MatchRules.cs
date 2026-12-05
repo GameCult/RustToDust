@@ -270,6 +270,20 @@ namespace RustToDust.Core
                 return;
             }
 
+            if (human.IsInDropPod)
+            {
+                human.ThrottleCmd = Math.Clamp(input.Throttle, -1f, 1f);
+                human.SteerCmd = Math.Clamp(input.Steer, -1f, 1f);
+                human.VerticalThrottleCmd = 0f;
+                human.AimX = float.IsFinite(input.AimWorldX) ? input.AimWorldX : human.AimX;
+                human.AimY = float.IsFinite(input.AimWorldY) ? input.AimWorldY : float.NaN;
+                human.AimZ = float.IsFinite(input.AimWorldZ) ? input.AimWorldZ : human.AimZ;
+                human.FireCmd = false;
+                human.BrakeCmd = false;
+                state.OrbitalDrop.ApplyPlayerSteerInput(human);
+                return;
+            }
+
             human.ThrottleCmd = Math.Clamp(input.Throttle, -1f, 1f);
             human.SteerCmd = Math.Clamp(input.Steer, -1f, 1f);
             human.VerticalThrottleCmd = Math.Clamp(input.VerticalThrottle, -1f, 1f);
@@ -292,7 +306,17 @@ namespace RustToDust.Core
             for (int i = 0; i < state.Contenders.Count; i++)
             {
                 var ai = state.Contenders[i];
-                if (ai.IsHuman || !ai.Alive)
+                if (ai.IsHuman)
+                {
+                    continue;
+                }
+                if (ai.IsInDropPod)
+                {
+                    ai.FireCmd = false;
+                    state.OrbitalDrop.UpdateAiPodSteering(ai);
+                    continue;
+                }
+                if (!ai.IsGroundedActive)
                 {
                     continue;
                 }
@@ -320,7 +344,7 @@ namespace RustToDust.Core
                 for (int j = 0; j < state.Contenders.Count; j++)
                 {
                     var other = state.Contenders[j];
-                    if (other.Id == ai.Id || !other.Alive)
+                    if (other.Id == ai.Id || !other.IsGroundedActive)
                     {
                         continue;
                     }
@@ -816,18 +840,28 @@ namespace RustToDust.Core
                 return;
             }
 
+            state.OrbitalDrop.CheckFinalRingCutoff();
+
+            bool canRespawn = state.OrbitalDrop.CanAnyWaitingContenderRespawn();
             int aliveCount = 0;
+            int waitingCount = 0;
             ContenderState? survivor = null;
+
             for (int i = 0; i < state.Contenders.Count; i++)
             {
-                if (state.Contenders[i].Alive)
+                var c = state.Contenders[i];
+                if (c.Alive)
                 {
                     aliveCount++;
-                    survivor = state.Contenders[i];
+                    survivor = c;
+                }
+                else if (c.WaitingForRespawn && canRespawn)
+                {
+                    waitingCount++;
                 }
             }
 
-            if (aliveCount <= 1)
+            if (aliveCount + waitingCount <= 1)
             {
                 state.Phase = MatchPhase.Completed;
                 state.WinnerContenderId = survivor?.Id;

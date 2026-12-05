@@ -44,6 +44,9 @@ namespace RustToDust.Core
         IReadOnlyDictionary<int, PlayerContactMemory> LocalContenderContacts { get; }
         IReadOnlyDictionary<int, PlayerContactMemory> LocalSpectatorContacts { get; }
         NetworkStatusSnapshot ConnectionStatus { get; }
+        IReadOnlyList<OrbitalPod> ActivePods { get; }
+        DropWaveState DropWaveState { get; }
+        IReadOnlyList<DropPodLifecycleEvent> PodEvents { get; }
 
         bool IsContenderVisible(int contenderId);
         bool IsSpectatorVisible(int spectatorId);

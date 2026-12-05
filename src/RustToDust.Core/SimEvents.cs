@@ -31,10 +31,44 @@ namespace RustToDust.Core
     [Union(9, typeof(SpectatorDestroyedEvent))]
     [Union(10, typeof(OverheatAlertEvent))]
     [Union(11, typeof(MatchResetEvent))]
-    // Reserved [Union(12)] DropPodEvent (Cut 6)
+    [Union(12, typeof(DropPodEvent))]
     // Reserved [Union(13)] OrdnanceNodeEvent (Cut 7)
     public interface ISimEvent
     {
+    }
+
+    public enum DropPodEventKind : byte
+    {
+        WaveAnnounced = 0,
+        PodLaunched = 1,
+        PodRetroBurnStart = 2,
+        PodTouchdownBlowPetals = 3
+    }
+
+    [MessagePackObject]
+    public sealed class DropPodEvent : ISimEvent
+    {
+        [Key(0)] public long EventId { get; set; }
+        [Key(1)] public byte Kind { get; set; }
+        [Key(2)] public int WaveIndex { get; set; }
+        [Key(3)] public int PodId { get; set; }
+        [Key(4)] public byte PodKind { get; set; }
+        [Key(5)] public int ContenderId { get; set; } = -1;
+        [Key(6)] public float X { get; set; }
+        [Key(7)] public float Y { get; set; }
+        [Key(8)] public float Z { get; set; }
+        [Key(9)] public float VelX { get; set; }
+        [Key(10)] public float VelY { get; set; }
+        [Key(11)] public float VelZ { get; set; }
+        [Key(12)] public float NormalX { get; set; }
+        [Key(13)] public float NormalY { get; set; }
+        [Key(14)] public float NormalZ { get; set; }
+        [Key(15)] public string? ChassisId { get; set; }
+        [Key(16)] public string? ModuleId { get; set; }
+        [Key(17)] public int DropId { get; set; }
+        [Key(18)] public bool RespawnsClosed { get; set; }
+        [Key(19)] public int GearCount { get; set; }
+        [Key(20)] public int RespawnCount { get; set; }
     }
 
     [MessagePackObject]
@@ -161,6 +195,7 @@ namespace RustToDust.Core
         [Key(1)] public int KillerId { get; set; }
         [Key(2)] public bool IsSpectatorKiller { get; set; }
         [Key(3)] public int KillerKills { get; set; }
+        [Key(4)] public byte VictimLifecycleByte { get; set; }
     }
 
     [MessagePackObject]
@@ -190,6 +225,27 @@ namespace RustToDust.Core
         [Key(6)] public float Yaw { get; set; }
         [Key(7)] public int Kills { get; set; }
         [Key(8)] public ContenderLoadoutEvent Loadout { get; set; } = new();
+        [Key(9)] public byte LifecycleByte { get; set; }
+        [Key(10)] public byte RespawnsRemaining { get; set; }
+    }
+
+    [MessagePackObject]
+    public sealed class OrbitalPodDto
+    {
+        [Key(0)] public int PodId { get; set; }
+        [Key(1)] public byte PodKind { get; set; }
+        [Key(2)] public byte Phase { get; set; }
+        [Key(3)] public int WaveIndex { get; set; }
+        [Key(4)] public int ContenderId { get; set; } = -1;
+        [Key(5)] public float X { get; set; }
+        [Key(6)] public float Y { get; set; }
+        [Key(7)] public float Z { get; set; }
+        [Key(8)] public float VelX { get; set; }
+        [Key(9)] public float VelY { get; set; }
+        [Key(10)] public float VelZ { get; set; }
+        [Key(11)] public float Yaw { get; set; }
+        [Key(12)] public string? ChassisId { get; set; }
+        [Key(13)] public string? ModuleId { get; set; }
     }
 
     [MessagePackObject]
@@ -235,6 +291,9 @@ namespace RustToDust.Core
         [Key(9)] public List<GroundDropDto> GroundDrops { get; set; } = new();
         [Key(10)] public List<TerrainStampEvent> TerrainStamps { get; set; } = new();
         [Key(11)] public int ConnectedHumans { get; set; }
+        [Key(12)] public int CurrentWaveIndex { get; set; }
+        [Key(13)] public bool RespawnCutoffReached { get; set; }
+        [Key(14)] public List<OrbitalPodDto> ActivePods { get; set; } = new();
     }
 
     [MessagePackObject]

@@ -192,6 +192,7 @@ public partial class PomDecalPool : Node3D
             WorldXform = xf,
             DetachedFadeRemaining = -1f
         });
+        UpdateAndCommit(0f);
     }
 
     private void StampHit(

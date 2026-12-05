@@ -227,7 +227,7 @@ public sealed class AudioSynthTests
     [Fact]
     public void ClientArenaSession_DrainSimEvents_WorksInSoloAndLoopbackRemote()
     {
-        using var local = new LocalArenaSession(seed: 42, ArenaMapKind.Desert, "AudioTester");
+        using var local = new LocalArenaSession(seed: 42, ArenaMapKind.Desert, "AudioTester", skipInitialDrop: true);
         IClientArenaSession localIface = local;
         var events = new List<ISimEvent>();
 
@@ -264,6 +264,12 @@ public sealed class AudioSynthTests
             remoteIface.BeginRenderFrame(1.0 / 60.0, 1.0f);
         }
         Assert.True(remote.IsJoined);
+        host.Session.SetContenderPose(remote.LocalContenderId, 0f, 0f, 0f);
+        for (int s = 0; s < 4; s++)
+        {
+            host.StepOnce(nowMs + 240 + s * 16);
+            remoteIface.BeginRenderFrame(1.0 / 60.0, 1.0f);
+        }
 
         var rLocal = remoteIface.LocalContender;
         var fireInput = new PlayerInput(0f, 0f, rLocal.X + 30f, rLocal.Z, true, false, false);

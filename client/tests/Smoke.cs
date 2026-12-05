@@ -1967,6 +1967,9 @@ public partial class Smoke : Node
         public IReadOnlyDictionary<int, PlayerContactMemory> LocalContenderContacts => _inner.LocalContenderContacts;
         public IReadOnlyDictionary<int, PlayerContactMemory> LocalSpectatorContacts => _inner.LocalSpectatorContacts;
         public NetworkStatusSnapshot ConnectionStatus => _inner.ConnectionStatus;
+        public IReadOnlyList<OrbitalPod> ActivePods => _inner.ActivePods;
+        public DropWaveState DropWaveState => _inner.DropWaveState;
+        public IReadOnlyList<DropPodLifecycleEvent> PodEvents => _inner.PodEvents;
         public bool IsContenderVisible(int contenderId) => contenderId == _inner.LocalContenderId;
         public bool IsSpectatorVisible(int spectatorId) => false;
         public void BeginRenderFrame(double dt, float physicsAlpha) => _inner.BeginRenderFrame(dt, physicsAlpha);

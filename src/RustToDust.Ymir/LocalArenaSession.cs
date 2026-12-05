@@ -9,9 +9,9 @@ namespace RustToDust.Ymir
     {
         private readonly List<ISimEvent> _pendingEvents = new();
 
-        public LocalArenaSession(int seed = 42, ArenaMapKind mapKind = ArenaMapKind.Desert, string? callsign = null)
+        public LocalArenaSession(int seed = 42, ArenaMapKind mapKind = ArenaMapKind.Desert, string? callsign = null, bool skipInitialDrop = false)
         {
-            Inner = new ArenaSession(seed, mapKind, slot0Human: true)
+            Inner = new ArenaSession(seed, mapKind, slot0Human: true, skipInitialDrop: skipInitialDrop)
             {
                 EnableNetworkPvs = false
             };
@@ -28,7 +28,7 @@ namespace RustToDust.Ymir
 
         public ClientMatchOutcome LocalOutcome =>
             Inner.State.Phase == MatchPhase.Active
-                ? (LocalContender.Alive ? ClientMatchOutcome.Active : ClientMatchOutcome.Defeat)
+                ? ((LocalContender.Alive || LocalContender.WaitingForRespawn) ? ClientMatchOutcome.Active : ClientMatchOutcome.Defeat)
                 : (Inner.State.WinnerContenderId == LocalContenderId ? ClientMatchOutcome.Victory : ClientMatchOutcome.Defeat);
 
         public int LocalDetectedByCount =>
@@ -42,6 +42,10 @@ namespace RustToDust.Ymir
 
         public NetworkStatusSnapshot ConnectionStatus =>
             new(NetworkMode.Solo, Connected: true, PingMs: 0, ConnectedHumans: 1, MaxHumans: 1, StateLabel: "SOLO");
+
+        public IReadOnlyList<OrbitalPod> ActivePods => Inner.State.OrbitalDrop.ActivePods;
+        public DropWaveState DropWaveState => Inner.State.OrbitalDrop.WaveState;
+        public IReadOnlyList<DropPodLifecycleEvent> PodEvents => Inner.State.PodEvents;
 
         public bool IsContenderVisible(int contenderId) => true;
         public bool IsSpectatorVisible(int spectatorId) => true;

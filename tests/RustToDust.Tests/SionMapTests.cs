@@ -118,7 +118,7 @@ namespace RustToDust.Tests
         [Fact]
         public void ArenaSession_SionLoadsHeightfieldAndMeshesSpawnsClearBlocksLosAndStepsCleanly()
         {
-            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true);
+            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true);
             var state = session.State;
             var sion = state.SionMap!;
 

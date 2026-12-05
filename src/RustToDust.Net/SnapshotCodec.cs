@@ -31,6 +31,8 @@ namespace RustToDust.Net
         public bool Fire;
         public bool Brake;
         public bool Snap;
+        public ContenderLifecycle Lifecycle;
+        public bool PodRetroBurn;
         public Vector3 Pos;
         public Quaternion Rot;
         public Vector3 Vel;
@@ -89,8 +91,13 @@ namespace RustToDust.Net
         public int DisabledWeapons;
         public bool AllWeaponsOutOfArc;
         public ushort ContenderPvsMask;
+        public byte CurrentWaveIndex;
+        public ushort NextWaveAtTick;
+        public bool RespawnCutoffReached;
 
         public bool LocalAlive;
+        public ContenderLifecycle LocalLifecycle;
+        public OrbitalPodPhase LocalPodPhase;
         public Vector3 LocalPos;
         public Quaternion LocalRot;
         public Vector3 LocalVel;
@@ -308,7 +315,11 @@ namespace RustToDust.Net
             IReadOnlyList<NetContenderState> pvsContenders,
             IReadOnlyList<NetWalkerEntry> pvsWalkers,
             IReadOnlyList<NetSpectatorState> combatSpectators,
-            out int combatSpecsWritten)
+            out int combatSpecsWritten,
+            byte currentWaveIndex = 0,
+            ushort nextWaveAtTick = ushort.MaxValue,
+            bool respawnCutoffReached = false,
+            OrbitalPodPhase localPodPhase = OrbitalPodPhase.Freefall)
         {
             Span<byte> buf = stackalloc byte[MaxLatestPayloadBytes];
             int offset = 0;
@@ -335,9 +346,15 @@ namespace RustToDust.Net
                 (localContender.AllWeaponsOutOfArc ? (1 << 12) : 0));
             BinaryPrimitives.WriteUInt16LittleEndian(buf.Slice(offset), arc); offset += 2;
             BinaryPrimitives.WriteUInt16LittleEndian(buf.Slice(offset), contenderPvsMask); offset += 2;
+            buf[offset++] = (byte)((currentWaveIndex & 0x07) | (respawnCutoffReached ? 0x80 : 0));
+            BinaryPrimitives.WriteUInt16LittleEndian(buf.Slice(offset), nextWaveAtTick); offset += 2;
 
             // Local prediction + telemetry block
-            buf[offset++] = (byte)(localContender.Alive ? 1 : 0);
+            byte localFlags = (byte)(
+                (localContender.Alive ? 1 : 0) |
+                (((byte)localContender.Lifecycle & 0x03) << 1) |
+                (((byte)localPodPhase & 0x03) << 3));
+            buf[offset++] = localFlags;
             BinaryPrimitives.WriteSingleLittleEndian(buf.Slice(offset), localContender.X); offset += 4;
             BinaryPrimitives.WriteSingleLittleEndian(buf.Slice(offset), localContender.Y); offset += 4;
             BinaryPrimitives.WriteSingleLittleEndian(buf.Slice(offset), localContender.Z); offset += 4;
@@ -397,6 +414,8 @@ namespace RustToDust.Net
                 if (c.Fire) flags |= 4;
                 if (c.Brake) flags |= 8;
                 if (c.Snap) flags |= 16;
+                flags |= (byte)(((byte)c.Lifecycle & 0x03) << 5);
+                if (c.PodRetroBurn) flags |= 128;
                 buf[offset++] = flags;
                 BinaryPrimitives.WriteSingleLittleEndian(buf.Slice(offset), c.Pos.X); offset += 4;
                 BinaryPrimitives.WriteSingleLittleEndian(buf.Slice(offset), c.Pos.Y); offset += 4;
@@ -464,7 +483,7 @@ namespace RustToDust.Net
         public static bool TryDecodeCorePvs(ReadOnlySpan<byte> span, out DecodedCorePvsSnapshot res)
         {
             res = null!;
-            if (span.Length < 89 || span[0] != (byte)LatestPacketKind.CorePvs)
+            if (span.Length < 92 || span[0] != (byte)LatestPacketKind.CorePvs)
             {
                 return false;
             }
@@ -493,8 +512,15 @@ namespace RustToDust.Net
             decoded.DisabledWeapons = (arc >> 8) & 0xF;
             decoded.AllWeaponsOutOfArc = (arc & (1 << 12)) != 0;
             decoded.ContenderPvsMask = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(offset)); offset += 2;
+            byte waveByte = span[offset++];
+            decoded.CurrentWaveIndex = (byte)(waveByte & 0x07);
+            decoded.RespawnCutoffReached = (waveByte & 0x80) != 0;
+            decoded.NextWaveAtTick = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(offset)); offset += 2;
 
-            decoded.LocalAlive = (span[offset++] & 1) != 0;
+            byte localFlags = span[offset++];
+            decoded.LocalAlive = (localFlags & 1) != 0;
+            decoded.LocalLifecycle = (ContenderLifecycle)((localFlags >> 1) & 0x03);
+            decoded.LocalPodPhase = (OrbitalPodPhase)((localFlags >> 3) & 0x03);
             decoded.LocalPos = new Vector3(
                 BinaryPrimitives.ReadSingleLittleEndian(span.Slice(offset)),
                 BinaryPrimitives.ReadSingleLittleEndian(span.Slice(offset + 4)),
@@ -559,6 +585,8 @@ namespace RustToDust.Net
                     Fire = (flags & 4) != 0,
                     Brake = (flags & 8) != 0,
                     Snap = (flags & 16) != 0,
+                    Lifecycle = (ContenderLifecycle)((flags >> 5) & 0x03),
+                    PodRetroBurn = (flags & 128) != 0,
                     Pos = pos,
                     Rot = rot,
                     Vel = vel,

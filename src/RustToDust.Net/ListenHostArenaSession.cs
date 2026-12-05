@@ -35,7 +35,7 @@ namespace RustToDust.Net
 
         public ClientMatchOutcome LocalOutcome =>
             _host.Session.State.Phase == MatchPhase.Active
-                ? (LocalContender.Alive ? ClientMatchOutcome.Active : ClientMatchOutcome.Defeat)
+                ? ((LocalContender.Alive || LocalContender.WaitingForRespawn) ? ClientMatchOutcome.Active : ClientMatchOutcome.Defeat)
                 : (_host.Session.State.WinnerContenderId == 0 ? ClientMatchOutcome.Victory : ClientMatchOutcome.Defeat);
 
         public int LocalDetectedByCount =>
@@ -55,6 +55,10 @@ namespace RustToDust.Net
                 ConnectedHumans: _host.ConnectedHumanCount,
                 MaxHumans: MatchState.ContenderCount,
                 StateLabel: $"HOST :{_host.BoundPort} ({_host.ConnectedHumanCount}/12)");
+
+        public IReadOnlyList<OrbitalPod> ActivePods => _host.Session.State.OrbitalDrop.ActivePods;
+        public DropWaveState DropWaveState => _host.Session.State.OrbitalDrop.WaveState;
+        public IReadOnlyList<DropPodLifecycleEvent> PodEvents => _host.Session.State.PodEvents;
 
         public bool IsContenderVisible(int contenderId) => true;
         public bool IsSpectatorVisible(int spectatorId) => true;

@@ -67,7 +67,7 @@ namespace RustToDust.Tests
         [Fact]
         public void PerObserverDetectionIsolation_Human0SeesRivalWhileOccludedHuman5DoesNot()
         {
-            using var session = new ArenaSession(seed: 12, mapKind: ArenaMapKind.Desert, slot0Human: false);
+            using var session = new ArenaSession(seed: 12, mapKind: ArenaMapKind.Desert, slot0Human: false, skipInitialDrop: true);
             session.SetHumanSlot(0, true, "Alpha");
             session.SetHumanSlot(5, true, "Bravo");
 

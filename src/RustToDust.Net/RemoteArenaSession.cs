@@ -95,7 +95,7 @@ namespace RustToDust.Net
             for (int i = 0; i < _contenderTimeline.Length; i++) _contenderTimeline[i] = new List<PoseSample>(16);
             for (int i = 0; i < _spectatorTimeline.Length; i++) _spectatorTimeline[i] = new List<PoseSample>(16);
 
-            _viewState = new MatchState(42, ArenaMapKind.Desert);
+            _viewState = new MatchState(42, ArenaMapKind.Desert, skipInitialDrop: true);
             for (int i = 0; i < _contenderVisible.Length; i++) _contenderVisible[i] = i == 0;
 
             _socket = new Socket(serverEndPoint.AddressFamily, SocketType.Dgram, ProtocolType.Udp)
@@ -136,7 +136,7 @@ namespace RustToDust.Net
 
         public ClientMatchOutcome LocalOutcome =>
             _viewState.Phase == MatchPhase.Active
-                ? (LocalContender.Alive ? ClientMatchOutcome.Active : ClientMatchOutcome.Defeat)
+                ? ((LocalContender.Alive || LocalContender.WaitingForRespawn) ? ClientMatchOutcome.Active : ClientMatchOutcome.Defeat)
                 : (_viewState.WinnerContenderId == _localContenderId ? ClientMatchOutcome.Victory : ClientMatchOutcome.Defeat);
 
         public int LocalDetectedByCount => _localDetectedByCount;
@@ -158,6 +158,10 @@ namespace RustToDust.Net
                     ? $"ONLINE ({_pingMs} ms)"
                     : (_lastError is not null ? $"DISCONNECTED ({_lastError})" : (_everJoined ? "DISCONNECTED" : "CONNECTING")),
                 LastError: _lastError);
+
+        public IReadOnlyList<OrbitalPod> ActivePods => _viewState.OrbitalDrop.ActivePods;
+        public DropWaveState DropWaveState => _viewState.OrbitalDrop.WaveState;
+        public IReadOnlyList<DropPodLifecycleEvent> PodEvents => _viewState.PodEvents;
 
         public bool IsContenderVisible(int contenderId) =>
             contenderId >= 0 && contenderId < _contenderVisible.Length && _contenderVisible[contenderId];
@@ -692,13 +696,18 @@ namespace RustToDust.Net
             _predErrorRot = Quaternion.Identity;
             Array.Clear(_lastCombatSpecSeenSeq);
 
-            _viewState = new MatchState(dto.Seed, (ArenaMapKind)dto.MapKind)
+            _viewState = new MatchState(dto.Seed, (ArenaMapKind)dto.MapKind, skipInitialDrop: true)
             {
                 Time = dto.SimTime,
                 Phase = dto.Phase == 1 ? MatchPhase.Completed : MatchPhase.Active,
                 WinnerContenderId = dto.WinnerContenderId
             };
             _viewState.Spectators.SetReplicatedSafeRadius(dto.SafeRadius);
+            _viewState.OrbitalDrop.ApplyReplicatedWaveState(
+                dto.CurrentWaveIndex,
+                Math.Min(DropWaveConfig.WaveTimes.Length, dto.CurrentWaveIndex + 1),
+                dto.RespawnCutoffReached);
+            _viewState.OrbitalDrop.ApplyReplicatedActivePods(dto.ActivePods);
             _latestServerSimTime = dto.SimTime;
             _renderTime = Math.Max(0f, dto.SimTime - InterpDelaySec);
 
@@ -744,6 +753,8 @@ namespace RustToDust.Net
                 c.Name = cd.Name;
                 c.IsHuman = cd.IsHuman;
                 if (cd.IsHuman) humans++;
+                c.Lifecycle = (ContenderLifecycle)cd.LifecycleByte;
+                c.RespawnsRemaining = cd.RespawnsRemaining;
                 c.X = cd.X; c.Y = cd.Y; c.Z = cd.Z; c.Yaw = cd.Yaw;
                 c.Kills = cd.Kills;
                 var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, cd.Yaw);
@@ -806,7 +817,7 @@ namespace RustToDust.Net
         {
             if (_predWorld is null) return;
             var local = LocalContender;
-            if (!local.Alive)
+            if (!local.IsGroundedActive)
             {
                 if (_predBody.HasValue)
                 {
@@ -902,7 +913,7 @@ namespace RustToDust.Net
                 }
             }
 
-            if (_predWorld is null || !_predBody.HasValue || !local.Alive)
+            if (_predWorld is null || !_predBody.HasValue || !local.IsGroundedActive)
             {
                 return;
             }
@@ -917,7 +928,8 @@ namespace RustToDust.Net
                 _viewState.MapKind,
                 _predWalker,
                 ArenaSession.FixedDt,
-                injectEngineHeat: false);
+                injectEngineHeat: false,
+                world: _predWorld);
             _predWorld.Step(ArenaSession.FixedDt, subSteps);
             ArenaSession.SyncContenderPoseFromLane(local, _predWorld.View, _predBody.Value.Lane, _predWalker);
         }
@@ -942,12 +954,22 @@ namespace RustToDust.Net
             }
 
             var local = LocalContender;
+            var prevLocalLifecycle = local.Lifecycle;
+            local.Lifecycle = pkt.LocalLifecycle;
+            int nextWaveIdx = pkt.RespawnCutoffReached
+                ? DropWaveConfig.WaveTimes.Length
+                : Math.Min(DropWaveConfig.WaveTimes.Length, pkt.CurrentWaveIndex + 1);
+            _viewState.OrbitalDrop.ApplyReplicatedWaveState(pkt.CurrentWaveIndex, nextWaveIdx, pkt.RespawnCutoffReached);
+            if (local.Lifecycle != ContenderLifecycle.Deploying)
+            {
+                _viewState.OrbitalDrop.CancelContenderPod(local.Id);
+            }
             local.InArcWeaponCount = pkt.InArcWeapons;
             local.OutOfArcWeaponCount = pkt.OutOfArcWeapons;
             local.DisabledWeaponCount = pkt.DisabledWeapons;
             local.AllWeaponsOutOfArc = pkt.AllWeaponsOutOfArc;
             local.MaxThermalRatio = pkt.LocalMaxThermalRatio;
-            if (!pkt.LocalAlive && local.Alive)
+            if (!pkt.LocalAlive && local.Grid.CoreHp > 0f)
             {
                 local.Grid.ApplyReplicatedDamage(0, 0, 0f, local.Grid.Temperature[0, 0], 0f, local.Grid.HitSequence + 1);
             }
@@ -1017,7 +1039,7 @@ namespace RustToDust.Net
             Quaternion deltaRot = NormalizeQuat(prevVisRot * Quaternion.Inverse(newPredRot));
             if (deltaRot.W < 0f) deltaRot = -deltaRot;
 
-            bool hardSnap = !pkt.LocalAlive || chassisChanged || _pendingChassisSwapSnap || deltaPos.Length() > HardSnapThresholdM;
+            bool hardSnap = !pkt.LocalAlive || prevLocalLifecycle != local.Lifecycle || !local.IsGroundedActive || chassisChanged || _pendingChassisSwapSnap || deltaPos.Length() > HardSnapThresholdM;
             if (hardSnap)
             {
                 _predErrorPos = Vector3.Zero;
@@ -1061,6 +1083,30 @@ namespace RustToDust.Net
                 if (nc.SlotId == _localContenderId || nc.SlotId >= _viewState.Contenders.Count) continue;
                 var c = _viewState.Contenders[nc.SlotId];
                 c.IsHuman = nc.IsHuman;
+                c.Lifecycle = nc.Lifecycle;
+                if (nc.Lifecycle != ContenderLifecycle.Deploying)
+                {
+                    _viewState.OrbitalDrop.CancelContenderPod(c.Id);
+                }
+                else
+                {
+                    var pods = _viewState.OrbitalDrop.ActivePods;
+                    for (int p = 0; p < pods.Count; p++)
+                    {
+                        if (pods[p].PodKind == OrbitalPodKind.Contender && pods[p].ContenderId == c.Id)
+                        {
+                            pods[p].SnapPreviousPose();
+                            pods[p].X = nc.Pos.X;
+                            pods[p].Y = nc.Pos.Y - c.Grid.Spec.HalfHeight;
+                            pods[p].Z = nc.Pos.Z;
+                            pods[p].VelX = nc.Vel.X;
+                            pods[p].VelY = nc.Vel.Y;
+                            pods[p].VelZ = nc.Vel.Z;
+                            pods[p].Phase = nc.PodRetroBurn ? OrbitalPodPhase.RetroBurn : OrbitalPodPhase.Freefall;
+                            break;
+                        }
+                    }
+                }
                 c.FireCmd = nc.Fire;
                 c.BrakeCmd = nc.Brake;
                 c.ThrottleCmd = nc.Throttle;
@@ -1286,8 +1332,11 @@ namespace RustToDust.Net
                                     _pendingChassisSwapSnap = true;
                                     _predErrorPos = Vector3.Zero;
                                     _predErrorRot = Quaternion.Identity;
-                                    float groundY = _viewState.Terrain.SampleHeight(l.X, l.Z);
-                                    l.Y = MathF.Max(l.Y, groundY + l.Grid.Spec.HalfHeight + 0.1f);
+                                    if (l.IsGroundedActive)
+                                    {
+                                        float groundY = _viewState.Terrain.SampleHeight(l.X, l.Z);
+                                        l.Y = MathF.Max(l.Y, groundY + l.Grid.Spec.HalfHeight + 0.1f);
+                                    }
                                     l.SnapPreviousPose();
                                 }
                                 SpawnLocalPredictionBody(
@@ -1314,12 +1363,16 @@ namespace RustToDust.Net
                         if (elim.VictimId >= 0 && elim.VictimId < _viewState.Contenders.Count)
                         {
                             var v = _viewState.Contenders[elim.VictimId];
+                            v.Lifecycle = (ContenderLifecycle)elim.VictimLifecycleByte;
                             v.Grid.ApplyReplicatedDamage(0, 0, 0f, v.Grid.Temperature[0, 0], 0f, v.Grid.HitSequence + 1);
                         }
                         if (!elim.IsSpectatorKiller && elim.KillerId >= 0 && elim.KillerId < _viewState.Contenders.Count)
                         {
                             _viewState.Contenders[elim.KillerId].Kills = elim.KillerKills;
                         }
+                        break;
+                    case DropPodEvent dpe:
+                        _viewState.OrbitalDrop.ApplyReplicatedDropPodEvent(dpe);
                         break;
                     case SpectatorDestroyedEvent sdet:
                     {

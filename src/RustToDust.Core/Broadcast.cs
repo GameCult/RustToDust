@@ -13,7 +13,8 @@ namespace RustToDust.Core
         QuickBolt,
         Overheat,
         Elimination,
-        Victory
+        Victory,
+        DropWave
     }
 
     public readonly record struct BroadcastLine(float Timestamp, BroadcastKind Kind, string Text);
@@ -81,5 +82,15 @@ namespace RustToDust.Core
         public void EmitVictory(float timestamp, int winnerId, ArenaMapKind mapKind = ArenaMapKind.Desert) =>
             Emit(timestamp, BroadcastKind.Victory,
                 $"Contender {winnerId + 1:00} {(mapKind == ArenaMapKind.Sion ? "outlasts the alpine ring" : "outlasts the dust")} and the gallery's patience. Broadcast closes with reluctant applause.");
+
+        public void EmitDropWave(float timestamp, int waveIndex, int gearCount, int respawnCount, bool respawnsClosed)
+        {
+            string line = waveIndex == 0
+                ? $"Orbital insertion underway: {gearCount} Imperial salvage pods and 12 contender drop capsules inbound."
+                : respawnsClosed
+                    ? $"Patron Drop Wave {waveIndex}: {gearCount} high-tier salvage pods inbound. Final-ring cutoff reached — redeployments closed."
+                    : $"Patron Drop Wave {waveIndex}: {gearCount} Imperial salvage pods and {respawnCount} redeployed contender(s) inbound.";
+            Emit(timestamp, BroadcastKind.DropWave, line);
+        }
     }
 }

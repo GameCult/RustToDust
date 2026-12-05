@@ -227,7 +227,7 @@ namespace RustToDust.Tests
         [Fact]
         public void QuickBolt_MountsScavengedModuleIntoEmptyMatchingHardpointBeforeCargo()
         {
-            var state = new MatchState(seed: 42);
+            var state = new MatchState(seed: 42, skipInitialDrop: true);
             var player = state.Contenders[0];
             player.IsHuman = true;
 
@@ -269,7 +269,7 @@ namespace RustToDust.Tests
         [Fact]
         public void Vtol_ReverseIntoTallMesaAndCliffDrop_ZeroUndergroundTicks()
         {
-            using var session = new ArenaSession(seed: 42, slot0Human: true);
+            using var session = new ArenaSession(seed: 42, slot0Human: true, skipInitialDrop: true);
             var player = session.State.Contenders[0];
             IsolateContenders(session, player.Id);
 
@@ -494,7 +494,7 @@ namespace RustToDust.Tests
         [Fact]
         public void InteractPickup_UsesUnifiedNearestDropPriority_ChassisCloserThanModule()
         {
-            var state = new MatchState(seed: 42);
+            var state = new MatchState(seed: 42, skipInitialDrop: true);
             var player = state.Contenders[0];
             player.IsHuman = true;
 

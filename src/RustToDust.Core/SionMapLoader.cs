@@ -158,6 +158,36 @@ namespace RustToDust.Core
             return false;
         }
 
+        public bool TryGetBuildingAt(float x, float z, float padding, out SionBuildingAabb building)
+        {
+            float pad = MathF.Max(0f, padding);
+            WorldToCell(x - pad, z - pad, out int minCx, out int minCz);
+            WorldToCell(x + pad, z + pad, out int maxCx, out int maxCz);
+
+            bool found = false;
+            building = default;
+            float bestRoofY = float.NegativeInfinity;
+
+            for (int cz = minCz; cz <= maxCz; cz++)
+            {
+                for (int cx = minCx; cx <= maxCx; cx++)
+                {
+                    var list = _cellBuildings[cz * SpatialGridRes + cx];
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        ref readonly var b = ref _buildings[list[i]];
+                        if (b.ContainsXz(x, z, pad) && b.RoofY > bestRoofY)
+                        {
+                            bestRoofY = b.RoofY;
+                            building = b;
+                            found = true;
+                        }
+                    }
+                }
+            }
+            return found;
+        }
+
         public bool IntersectsAnyBuildingAabb(
             float ox, float oy, float oz,
             float dx, float dy, float dz,

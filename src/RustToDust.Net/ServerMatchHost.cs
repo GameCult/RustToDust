@@ -38,6 +38,7 @@ namespace RustToDust.Net
             public bool SnapNext;
             public int AckedLoadoutVersion;
             public int AckedDamageVersion;
+            public ContenderLifecycle LastLifecycle;
         }
 
         private readonly Socket _socket;
@@ -545,7 +546,8 @@ namespace RustToDust.Net
                     InPvs = inPvs,
                     SnapNext = false,
                     AckedLoadoutVersion = inPvs ? c.LoadoutVersion : -1,
-                    AckedDamageVersion = inPvs ? c.DamageVersion : -1
+                    AckedDamageVersion = inPvs ? c.DamageVersion : -1,
+                    LastLifecycle = c.Lifecycle
                 };
             }
             for (int i = 0; i < _session.State.Spectators.Spectators.Count; i++)
@@ -586,6 +588,11 @@ namespace RustToDust.Net
                     var c = _session.State.Contenders[i];
                     bool inPvs = _session.IsEntityInPeerPvs(obsId, true, c.Id);
                     ref var tracker = ref peer.ContenderTrackers[i];
+                    if (c.Lifecycle != tracker.LastLifecycle)
+                    {
+                        tracker.SnapNext = true;
+                        tracker.LastLifecycle = c.Lifecycle;
+                    }
                     if (inPvs && !tracker.InPvs)
                     {
                         tracker.SnapNext = true;
@@ -757,6 +764,20 @@ namespace RustToDust.Net
                                 filtered.Add(oh);
                             }
                             break;
+                        case DropPodEvent dpe:
+                        {
+                            var kind = (DropPodEventKind)dpe.Kind;
+                            bool deliver = kind == DropPodEventKind.WaveAnnounced ||
+                                           (dpe.ContenderId == obsId) ||
+                                           (dpe.PodKind == (byte)OrbitalPodKind.Contender && dpe.ContenderId >= 0 &&
+                                            _session.IsEntityInPeerPvs(obsId, true, dpe.ContenderId)) ||
+                                           _session.IsPointInPeerPvs(obsId, dpe.X, dpe.Y + 2.0f, dpe.Z);
+                            if (deliver)
+                            {
+                                filtered.Add(dpe);
+                            }
+                            break;
+                        }
                         default:
                             filtered.Add(ev);
                             break;
@@ -867,6 +888,20 @@ namespace RustToDust.Net
                     new Vector3(c.AimX - c.X, (float.IsNaN(c.AimY) ? c.Y : c.AimY) - c.Y, c.AimZ - c.Z),
                     new Quaternion(c.CurrRotX, c.CurrRotY, c.CurrRotZ, c.CurrRotW));
 
+                bool isRetroBurn = false;
+                if (c.IsInDropPod && c.ActivePodId is { } podId)
+                {
+                    var pods = _session.State.OrbitalDrop.ActivePods;
+                    for (int p = 0; p < pods.Count; p++)
+                    {
+                        if (pods[p].PodId == podId)
+                        {
+                            isRetroBurn = pods[p].Phase == OrbitalPodPhase.RetroBurn;
+                            break;
+                        }
+                    }
+                }
+
                 pvsContenders.Add(new NetContenderState
                 {
                     SlotId = (byte)c.Id,
@@ -875,6 +910,8 @@ namespace RustToDust.Net
                     Fire = c.FireCmd,
                     Brake = c.BrakeCmd,
                     Snap = snap,
+                    Lifecycle = c.Lifecycle,
+                    PodRetroBurn = isRetroBurn,
                     Pos = new Vector3(c.X, c.Y, c.Z),
                     Rot = new Quaternion(c.CurrRotX, c.CurrRotY, c.CurrRotZ, c.CurrRotW),
                     Vel = new Vector3(c.VelX, c.VelY, c.VelZ),
@@ -887,7 +924,7 @@ namespace RustToDust.Net
                 });
 
                 float d2 = (c.X - local.X) * (c.X - local.X) + (c.Z - local.Z) * (c.Z - local.Z);
-                if (c.Alive && c.Grid.Spec.IsWalker && d2 <= 220f * 220f &&
+                if (c.IsGroundedActive && c.Grid.Spec.IsWalker && d2 <= 220f * 220f &&
                     _session.TrySampleInterpolatedWalkerPose(true, c.Id, 1f, out var ws))
                 {
                     walkerCandidates.Add((d2, new NetWalkerEntry { IsContender = true, EntityId = (byte)c.Id, Snapshot = ws }));
@@ -954,6 +991,25 @@ namespace RustToDust.Net
                 ? (byte)Math.Clamp(obsState.DetectedByCount, 0, 255)
                 : (byte)0;
 
+            OrbitalPodPhase localPodPhase = OrbitalPodPhase.Freefall;
+            if (local.IsInDropPod && local.ActivePodId is { } localPodId)
+            {
+                var pods = _session.State.OrbitalDrop.ActivePods;
+                for (int p = 0; p < pods.Count; p++)
+                {
+                    if (pods[p].PodId == localPodId)
+                    {
+                        localPodPhase = pods[p].Phase;
+                        break;
+                    }
+                }
+            }
+
+            var wave = _session.State.OrbitalDrop.WaveState;
+            ushort nextWaveAtTick = wave.NextWaveAtSec.HasValue
+                ? (ushort)Math.Clamp((int)MathF.Round(wave.NextWaveAtSec.Value / ArenaSession.FixedDt), 0, ushort.MaxValue - 1)
+                : ushort.MaxValue;
+
             byte[] corePayload = SnapshotCodec.EncodeCorePvs(
                 _matchGeneration,
                 _snapshotSeq,
@@ -971,7 +1027,11 @@ namespace RustToDust.Net
                 pvsContenders,
                 walkers,
                 combatSpecs,
-                out int combatSpecsWritten);
+                out int combatSpecsWritten,
+                (byte)wave.CurrentWaveIndex,
+                nextWaveAtTick,
+                wave.RespawnCutoffReached,
+                localPodPhase);
 
             SendLatestToPeer(peer, corePayload);
 
@@ -1061,8 +1121,44 @@ namespace RustToDust.Net
                 SafeRadius = _session.State.Spectators.SafeRadius,
                 Phase = (byte)(_session.State.Phase == MatchPhase.Completed ? 1 : 0),
                 WinnerContenderId = _session.State.WinnerContenderId,
-                ConnectedHumans = ConnectedHumanCount
+                ConnectedHumans = ConnectedHumanCount,
+                CurrentWaveIndex = _session.State.OrbitalDrop.CurrentWaveIndex,
+                RespawnCutoffReached = _session.State.OrbitalDrop.RespawnCutoffReached
             };
+
+            var activePods = _session.State.OrbitalDrop.ActivePods;
+            for (int i = 0; i < activePods.Count; i++)
+            {
+                var pod = activePods[i];
+                if (pod.PodKind == OrbitalPodKind.Contender &&
+                    pod.ContenderId != forContenderId &&
+                    !_session.IsEntityInPeerPvs(forContenderId, true, pod.ContenderId))
+                {
+                    continue;
+                }
+                if (pod.PodKind != OrbitalPodKind.Contender &&
+                    !_session.IsPointInPeerPvs(forContenderId, pod.X, pod.Y + 2.0f, pod.Z))
+                {
+                    continue;
+                }
+                dto.ActivePods.Add(new OrbitalPodDto
+                {
+                    PodId = pod.PodId,
+                    PodKind = (byte)pod.PodKind,
+                    Phase = (byte)pod.Phase,
+                    WaveIndex = pod.WaveIndex,
+                    ContenderId = pod.ContenderId,
+                    X = pod.X,
+                    Y = pod.Y,
+                    Z = pod.Z,
+                    VelX = pod.VelX,
+                    VelY = pod.VelY,
+                    VelZ = pod.VelZ,
+                    Yaw = pod.Yaw,
+                    ChassisId = pod.Chassis?.Id,
+                    ModuleId = pod.Module?.Id
+                });
+            }
 
             for (int i = 0; i < _terrainStampHistory.Count; i++)
             {
@@ -1087,7 +1183,9 @@ namespace RustToDust.Net
                     IsHuman = c.IsHuman,
                     X = c.X, Y = c.Y, Z = c.Z, Yaw = c.Yaw,
                     Kills = c.Kills,
-                    Loadout = ArenaSession.BuildContenderLoadoutEvent(c, includeCargo: c.Id == forContenderId)
+                    Loadout = ArenaSession.BuildContenderLoadoutEvent(c, includeCargo: c.Id == forContenderId),
+                    LifecycleByte = (byte)c.Lifecycle,
+                    RespawnsRemaining = (byte)Math.Clamp(c.RespawnsRemaining, 0, 255)
                 });
             }
 

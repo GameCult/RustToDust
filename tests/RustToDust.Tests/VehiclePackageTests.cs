@@ -123,8 +123,13 @@ namespace RustToDust.Tests
             Assert.True(Catalog.Condor.BaseCellArmor < Catalog.Anvil.BaseCellArmor,
                 $"Condor armor ({Catalog.Condor.BaseCellArmor}) must be lighter than Anvil ({Catalog.Anvil.BaseCellArmor})");
 
-            // All 14 non-starter chassis spawn as salvageable drops in MatchState
+            // All 14 non-starter chassis launch in Wave 0 orbital gear pods and touch down into GroundDrops
             var state = new MatchState(seed: 42);
+            for (int t = 0; t < 300; t++)
+            {
+                state.Time += 1f / 60f;
+                state.OrbitalDrop.Step(1f / 60f);
+            }
             var droppedChassisIds = state.GroundDrops
                 .Where(d => d.Chassis is not null)
                 .Select(d => d.Chassis!.Id)
