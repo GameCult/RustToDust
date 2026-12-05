@@ -973,7 +973,7 @@ namespace RustToDust.Net
                 var pod = pods[i];
                 if (pod.PodKind == OrbitalPodKind.Contender && pod.ContenderId == _localContenderId)
                 {
-                    if (pod.FlightTime > 12f)
+                    if (pod.FlightTime > 25f)
                     {
                         _viewState.OrbitalDrop.RemoveActivePodAt(i);
                     }
@@ -990,7 +990,7 @@ namespace RustToDust.Net
                     _viewState.FindClearDropPoint,
                     out _,
                     out _);
-                if (touched || pod.FlightTime > 12f)
+                if (touched || pod.FlightTime > 25f)
                 {
                     _viewState.OrbitalDrop.RemoveActivePodAt(i);
                 }
@@ -1255,39 +1255,55 @@ namespace RustToDust.Net
                 }
                 else
                 {
+                    OrbitalPod? pod = null;
                     var pods = _viewState.OrbitalDrop.ActivePods;
                     for (int p = 0; p < pods.Count; p++)
                     {
                         if (pods[p].PodKind == OrbitalPodKind.Contender && pods[p].ContenderId == c.Id)
                         {
-                            var pod = pods[p];
-                            float targetY = nc.Pos.Y - c.Grid.Spec.HalfHeight;
-                            float errSq = (pod.X - nc.Pos.X) * (pod.X - nc.Pos.X)
-                                        + (pod.Y - targetY) * (pod.Y - targetY)
-                                        + (pod.Z - nc.Pos.Z) * (pod.Z - nc.Pos.Z);
-                            var qRemote = NormalizeQuat(nc.Rot);
-                            var fwdRemote = Vector3.Transform(Vector3.UnitZ, qRemote);
-                            pod.X = nc.Pos.X;
-                            pod.Y = targetY;
-                            pod.Z = nc.Pos.Z;
-                            pod.VelX = nc.Vel.X;
-                            pod.VelY = nc.Vel.Y;
-                            pod.VelZ = nc.Vel.Z;
-                            pod.CurrRotX = qRemote.X;
-                            pod.CurrRotY = qRemote.Y;
-                            pod.CurrRotZ = qRemote.Z;
-                            pod.CurrRotW = qRemote.W;
-                            pod.Yaw = MathF.Atan2(fwdRemote.X, fwdRemote.Z);
-                            pod.Phase = nc.PodRetroBurn ? OrbitalPodPhase.RetroBurn : OrbitalPodPhase.Freefall;
-                            var surf = QueryLocalDropSurface(pod.X, pod.Z, OrbitalPodPreset.Contender.PodFootRadius, pod.Y + 1.0f);
-                            float ty = _viewState.Terrain.SampleHeight(pod.X, pod.Z);
-                            float sy = surf.IsBuildingRoof ? MathF.Max(ty, surf.SurfaceY) : ty;
-                            pod.LastAgl = MathF.Max(0f, pod.Y - sy);
-                            if (nc.Snap || errSq > HardSnapThresholdM * HardSnapThresholdM)
-                            {
-                                pod.SnapPreviousPose();
-                            }
+                            pod = pods[p];
                             break;
+                        }
+                    }
+
+                    float targetY = nc.Pos.Y - c.Grid.Spec.HalfHeight;
+                    var qRemote = NormalizeQuat(nc.Rot);
+                    var fwdRemote = Vector3.Transform(Vector3.UnitZ, qRemote);
+                    float yaw = MathF.Atan2(fwdRemote.X, fwdRemote.Z);
+                    var phase = nc.PodRetroBurn ? OrbitalPodPhase.RetroBurn : OrbitalPodPhase.Freefall;
+                    var surf = QueryLocalDropSurface(nc.Pos.X, nc.Pos.Z, OrbitalPodPreset.Contender.PodFootRadius, targetY + 1.0f);
+                    float ty = _viewState.Terrain.SampleHeight(nc.Pos.X, nc.Pos.Z);
+                    float sy = surf.IsBuildingRoof ? MathF.Max(ty, surf.SurfaceY) : ty;
+                    float agl = MathF.Max(0f, targetY - sy);
+
+                    if (pod is null)
+                    {
+                        _viewState.OrbitalDrop.SynthesizeReplicatedContenderPod(
+                            c.Id, nc.Pos.X, targetY, nc.Pos.Z,
+                            nc.Vel.X, nc.Vel.Y, nc.Vel.Z,
+                            qRemote, yaw, phase, agl);
+                    }
+                    else
+                    {
+                        float errSq = (pod.X - nc.Pos.X) * (pod.X - nc.Pos.X)
+                                    + (pod.Y - targetY) * (pod.Y - targetY)
+                                    + (pod.Z - nc.Pos.Z) * (pod.Z - nc.Pos.Z);
+                        pod.X = nc.Pos.X;
+                        pod.Y = targetY;
+                        pod.Z = nc.Pos.Z;
+                        pod.VelX = nc.Vel.X;
+                        pod.VelY = nc.Vel.Y;
+                        pod.VelZ = nc.Vel.Z;
+                        pod.CurrRotX = qRemote.X;
+                        pod.CurrRotY = qRemote.Y;
+                        pod.CurrRotZ = qRemote.Z;
+                        pod.CurrRotW = qRemote.W;
+                        pod.Yaw = yaw;
+                        pod.Phase = phase;
+                        pod.LastAgl = agl;
+                        if (nc.Snap || errSq > HardSnapThresholdM * HardSnapThresholdM)
+                        {
+                            pod.SnapPreviousPose();
                         }
                     }
                 }

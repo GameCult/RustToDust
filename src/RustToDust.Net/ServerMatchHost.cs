@@ -603,6 +603,7 @@ namespace RustToDust.Net
                 int obsId = peer.AssignedContenderId;
 
                 // Track PVS transitions & lifecycle snaps
+                uint enteredPvsMask = 0;
                 for (int i = 0; i < _session.State.Contenders.Count; i++)
                 {
                     var c = _session.State.Contenders[i];
@@ -616,6 +617,10 @@ namespace RustToDust.Net
                     if (inPvs && !tracker.InPvs)
                     {
                         tracker.SnapNext = true;
+                        if (c.Lifecycle == ContenderLifecycle.Deploying && i < 32)
+                        {
+                            enteredPvsMask |= (1u << i);
+                        }
                     }
                     tracker.InPvs = inPvs;
                 }
@@ -826,6 +831,51 @@ namespace RustToDust.Net
                         default:
                             filtered.Add(ev);
                             break;
+                    }
+                }
+
+                if (enteredPvsMask != 0)
+                {
+                    var activePods = _session.State.OrbitalDrop.ActivePods;
+                    for (int i = 0; i < _session.State.Contenders.Count && i < 32; i++)
+                    {
+                        if ((enteredPvsMask & (1u << i)) == 0) continue;
+                        var c = _session.State.Contenders[i];
+                        if (c.Lifecycle != ContenderLifecycle.Deploying) continue;
+                        for (int p = 0; p < activePods.Count; p++)
+                        {
+                            var pod = activePods[p];
+                            if (pod.PodKind == OrbitalPodKind.Contender &&
+                                pod.ContenderId == c.Id &&
+                                peer.SentPodIds.Add(pod.PodId))
+                            {
+                                filtered.Add(new DropPodEvent
+                                {
+                                    EventId = _session.State.OrbitalDrop.AllocatePodEventId(),
+                                    Kind = (byte)(pod.Phase == OrbitalPodPhase.RetroBurn
+                                        ? DropPodEventKind.PodRetroBurnStart
+                                        : DropPodEventKind.PodLaunched),
+                                    WaveIndex = pod.WaveIndex,
+                                    PodId = pod.PodId,
+                                    PodKind = (byte)pod.PodKind,
+                                    ContenderId = pod.ContenderId,
+                                    X = pod.X,
+                                    Y = pod.Y,
+                                    Z = pod.Z,
+                                    VelX = pod.VelX,
+                                    VelY = pod.VelY,
+                                    VelZ = pod.VelZ,
+                                    NormalX = 0f,
+                                    NormalY = 1f,
+                                    NormalZ = 0f,
+                                    ChassisId = pod.Chassis?.Id,
+                                    ModuleId = pod.Module?.Id,
+                                    DropId = pod.GroundDropId,
+                                    RespawnsClosed = _session.State.OrbitalDrop.RespawnCutoffReached
+                                });
+                                break;
+                            }
+                        }
                     }
                 }
 

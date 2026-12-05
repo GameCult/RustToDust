@@ -336,7 +336,9 @@ namespace RustToDust.Core
             float surfSlopeRise = (sampleNow.IsBuildingRoof && sampleNext.IsBuildingRoof && MathF.Abs(surfaceNext - surfaceNow) <= 1.0f)
                 ? MathF.Max(0f, (surfaceNext - surfaceNow) / dt)
                 : 0f;
-            float slopeRiseRate = MathF.Max(MathF.Max(0f, (terrainNext - terrainNow) / dt), surfSlopeRise);
+            float horizSpeed = MathF.Sqrt(pod.VelX * pod.VelX + pod.VelZ * pod.VelZ);
+            float maxPhysicalRise = MathF.Min(32f, MathF.Max(4.0f, horizSpeed * 1.15f));
+            float slopeRiseRate = MathF.Min(maxPhysicalRise, MathF.Max(MathF.Max(0f, (terrainNext - terrainNow) / dt), surfSlopeRise));
             float vClose = vDown + slopeRiseRate;
             float hBurn = MathF.Max(
                 8.0f,
@@ -470,6 +472,13 @@ namespace RustToDust.Core
         {
             if (sampleNext.SurfaceY > pod.Y - (hStop + 1.5f) &&
                 (sampleNext.SurfaceY > surfaceNow + 0.25f || sampleNext.SurfaceY > pod.Y - 0.5f))
+            {
+                return true;
+            }
+
+            if (!sampleNow.IsInsideBuildingFootprint &&
+                sampleNext.IsInsideBuildingFootprint &&
+                (!sampleNext.IsBuildingRoof || !pod.AllowFlatRoofLanding))
             {
                 return true;
             }
@@ -1317,6 +1326,72 @@ namespace RustToDust.Core
             return null;
         }
 
+        private OrbitalPod? FindContenderPod(int contenderId)
+        {
+            for (int i = 0; i < _activePods.Count; i++)
+            {
+                if (_activePods[i].PodKind == OrbitalPodKind.Contender && _activePods[i].ContenderId == contenderId)
+                {
+                    return _activePods[i];
+                }
+            }
+            return null;
+        }
+
+        public OrbitalPod SynthesizeReplicatedContenderPod(
+            int contenderId,
+            float x,
+            float y,
+            float z,
+            float velX,
+            float velY,
+            float velZ,
+            Quaternion rot,
+            float yaw,
+            OrbitalPodPhase phase,
+            float lastAgl)
+        {
+            var existing = FindContenderPod(contenderId);
+            if (existing is not null)
+            {
+                return existing;
+            }
+
+            int podId = _nextPodId++;
+            var pod = new OrbitalPod
+            {
+                PodId = podId,
+                PodKind = OrbitalPodKind.Contender,
+                Phase = phase,
+                WaveIndex = _currentWaveIndex,
+                ContenderId = contenderId,
+                AllowFlatRoofLanding = false,
+                TargetX = x,
+                TargetZ = z,
+                X = x,
+                Y = y,
+                Z = z,
+                VelX = velX,
+                VelY = velY,
+                VelZ = velZ,
+                Yaw = yaw,
+                CurrRotX = rot.X,
+                CurrRotY = rot.Y,
+                CurrRotZ = rot.Z,
+                CurrRotW = rot.W,
+                LookForwardX = MathF.Sin(yaw),
+                LookForwardZ = MathF.Cos(yaw),
+                LastAgl = lastAgl
+            };
+            pod.SnapPreviousPose();
+            _activePods.Add(pod);
+            if (contenderId >= 0 && contenderId < _state.Contenders.Count)
+            {
+                _state.Contenders[contenderId].ActivePodId = podId;
+            }
+            return pod;
+        }
+
         private void EmitLifecycleEvent(
             DropPodEventKind kind,
             int waveIndex,
@@ -1450,6 +1525,19 @@ namespace RustToDust.Core
                     var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw);
 
                     var existing = FindPodById(ev.PodId);
+                    if (existing is null && podKind == OrbitalPodKind.Contender && ev.ContenderId >= 0)
+                    {
+                        existing = FindContenderPod(ev.ContenderId);
+                        if (existing is not null)
+                        {
+                            existing.PodId = ev.PodId;
+                            if (ev.PodId >= _nextPodId) _nextPodId = ev.PodId + 1;
+                            if (ev.ContenderId < _state.Contenders.Count)
+                            {
+                                _state.Contenders[ev.ContenderId].ActivePodId = ev.PodId;
+                            }
+                        }
+                    }
                     if (existing is null)
                     {
                         var pod = new OrbitalPod
@@ -1497,6 +1585,19 @@ namespace RustToDust.Core
                 case DropPodEventKind.PodRetroBurnStart:
                 {
                     var pod = FindPodById(ev.PodId);
+                    if (pod is null && (OrbitalPodKind)ev.PodKind == OrbitalPodKind.Contender && ev.ContenderId >= 0)
+                    {
+                        pod = FindContenderPod(ev.ContenderId);
+                        if (pod is not null)
+                        {
+                            pod.PodId = ev.PodId;
+                            if (ev.PodId >= _nextPodId) _nextPodId = ev.PodId + 1;
+                            if (ev.ContenderId < _state.Contenders.Count)
+                            {
+                                _state.Contenders[ev.ContenderId].ActivePodId = ev.PodId;
+                            }
+                        }
+                    }
                     if (pod is not null)
                     {
                         var preset = OrbitalDropKinematics.GetPreset(pod.PodKind);
