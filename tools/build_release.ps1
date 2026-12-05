@@ -323,6 +323,12 @@ Write-Host "`n[3/5] Staging Release ymir_box3d.dll and runtime assets/..."
 Copy-Item -Path $ymirDllPath -Destination (Join-Path $StageDir "ymir_box3d.dll") -Force
 Copy-Item -Path $ymirDllPath -Destination (Join-Path $stagedDataDir "ymir_box3d.dll") -Force
 
+$fontLicenseSrc = Join-Path $ClientDir "fonts\MONASPACE_LICENSE.txt"
+if (-not (Test-Path $fontLicenseSrc)) {
+    throw "Required font license notice missing: '$fontLicenseSrc'."
+}
+Copy-Item -Path $fontLicenseSrc -Destination (Join-Path $StageDir "MONASPACE_LICENSE.txt") -Force
+
 $stagedAssetsDir = Join-Path $StageDir "assets"
 $vCount = Copy-FilteredTree -SourceDir (Join-Path $AssetsSrcDir "vehicles") -DestDir (Join-Path $stagedAssetsDir "vehicles") -IncludeExtensions @(".glb", ".cc", ".json")
 $gCount = Copy-FilteredTree -SourceDir (Join-Path $AssetsSrcDir "gear") -DestDir (Join-Path $stagedAssetsDir "gear") -IncludeExtensions @(".glb")

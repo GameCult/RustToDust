@@ -2104,15 +2104,32 @@ public partial class Main : Node3D
         _session?.RequestEquipCargo(cargoIndex, hardpointId);
     }
 
-    private (bool Visible, bool Behind, Vector2 ScreenPos) ProjectWorldToHud(System.Numerics.Vector3 worldPos)
+    private (bool Valid, bool InFront, Vector2 ScreenPos, System.Numerics.Vector3 CamLocal) ProjectWorldToHud(System.Numerics.Vector3 worldPos)
     {
         if (_camera is null || !GodotObject.IsInstanceValid(_camera) || !_camera.IsInsideTree())
         {
-            return (false, false, Vector2.Zero);
+            return (false, false, Vector2.Zero, System.Numerics.Vector3.Zero);
         }
         var wp = new Vector3(worldPos.X, worldPos.Y, worldPos.Z);
-        bool behind = _camera.IsPositionBehind(wp);
+        Transform3D camXform = _camera.GlobalTransform;
+        Vector3 rel = wp - camXform.Origin;
+        Basis b = camXform.Basis;
+        // Godot Camera3D local axes: +X = right, +Y = up, -Z = forward
+        float localRight = rel.Dot(b.X);
+        float localUp = rel.Dot(b.Y);
+        float localForward = -rel.Dot(b.Z);
+        var camLocal = new System.Numerics.Vector3(localRight, localUp, localForward);
+
+        if (localForward <= 0.1f)
+        {
+            return (true, false, Vector2.Zero, camLocal);
+        }
+
         Vector2 sp = _camera.UnprojectPosition(wp);
-        return (true, behind, sp);
+        if (!float.IsFinite(sp.X) || !float.IsFinite(sp.Y))
+        {
+            return (true, false, Vector2.Zero, camLocal);
+        }
+        return (true, true, sp, camLocal);
     }
 }

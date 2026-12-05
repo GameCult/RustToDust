@@ -38,7 +38,7 @@ public partial class Hud : CanvasLayer
     private readonly Func<IClientArenaSession?> _getSession;
     private readonly Action<int, string> _onEquipCargo;
     private readonly Func<float> _getCameraYaw;
-    private readonly Func<System.Numerics.Vector3, (bool Visible, bool Behind, Vector2 ScreenPos)>? _projectWorld;
+    private readonly Func<System.Numerics.Vector3, (bool Valid, bool InFront, Vector2 ScreenPos, System.Numerics.Vector3 CamLocal)>? _projectWorld;
 
     private Label _chassisHeader = null!;
     private Label _planeBadge = null!;
@@ -101,7 +101,7 @@ public partial class Hud : CanvasLayer
         Func<IClientArenaSession?> getSession,
         Action<int, string> onEquipCargo,
         Func<float>? getCameraYaw = null,
-        Func<System.Numerics.Vector3, (bool Visible, bool Behind, Vector2 ScreenPos)>? projectWorld = null)
+        Func<System.Numerics.Vector3, (bool Valid, bool InFront, Vector2 ScreenPos, System.Numerics.Vector3 CamLocal)>? projectWorld = null)
     {
         _getSession = getSession;
         _onEquipCargo = onEquipCargo;
@@ -300,6 +300,7 @@ public partial class Hud : CanvasLayer
         BuildBottomCenterChyron();
         BuildOutcomeBanner();
         BuildNetworkPanel();
+        _worldMarkers.SetAvoidPanels(_topLeftPanel, _topRightPanel, _bottomLeftPanel, _chyronPanel);
     }
 
     public bool IsPointerOverInteractiveHud(Vector2 screenPos)
@@ -1959,21 +1960,20 @@ public partial class Hud : CanvasLayer
     private sealed partial class WorldMarkerOverlay : Control
     {
         private const float BorderPad = 36f;
+        private const float PanelAvoidPad = 18f;
         private const float OffscreenHostileMaxDistance = 220f;
         private const int MaxOffscreenHostileArrows = 6;
 
         private readonly struct OffscreenMarker
         {
-            public readonly Vector2 ScreenPos;
-            public readonly bool Behind;
+            public readonly System.Numerics.Vector3 CamLocal;
             public readonly float Distance;
             public readonly Color Color;
             public readonly bool IsLockedOnLocal;
 
-            public OffscreenMarker(Vector2 screenPos, bool behind, float distance, Color color, bool isLockedOnLocal)
+            public OffscreenMarker(System.Numerics.Vector3 camLocal, float distance, Color color, bool isLockedOnLocal)
             {
-                ScreenPos = screenPos;
-                Behind = behind;
+                CamLocal = camLocal;
                 Distance = distance;
                 Color = color;
                 IsLockedOnLocal = isLockedOnLocal;
@@ -1981,15 +1981,21 @@ public partial class Hud : CanvasLayer
         }
 
         private IClientArenaSession? _session;
-        private Func<System.Numerics.Vector3, (bool Visible, bool Behind, Vector2 ScreenPos)>? _projectWorld;
+        private Func<System.Numerics.Vector3, (bool Valid, bool InFront, Vector2 ScreenPos, System.Numerics.Vector3 CamLocal)>? _projectWorld;
+        private Control?[] _avoidPanels = Array.Empty<Control?>();
         private readonly List<OffscreenMarker> _offscreenHostiles = new(16);
         private readonly Vector2[] _cornerBuf = new Vector2[3];
         private readonly Vector2[] _triBuf = new Vector2[3];
         private readonly Vector2[] _shadowTriBuf = new Vector2[3];
 
+        public void SetAvoidPanels(params Control?[] panels)
+        {
+            _avoidPanels = panels ?? Array.Empty<Control?>();
+        }
+
         public void SetState(
             IClientArenaSession session,
-            Func<System.Numerics.Vector3, (bool Visible, bool Behind, Vector2 ScreenPos)>? projectWorld)
+            Func<System.Numerics.Vector3, (bool Valid, bool InFront, Vector2 ScreenPos, System.Numerics.Vector3 CamLocal)>? projectWorld)
         {
             _session = session;
             _projectWorld = projectWorld;
@@ -2002,6 +2008,7 @@ public partial class Hud : CanvasLayer
 
             int localId = _session.LocalContenderId;
             if (localId < 0 || localId >= state.Contenders.Count) return;
+            if (!state.Contenders[localId].Alive) return;
 
             Vector2 viewSize = Size;
             if (viewSize.X < 64f || viewSize.Y < 64f) return;
@@ -2024,10 +2031,10 @@ public partial class Hud : CanvasLayer
                     float dist = (allyPos - localPos).Length();
                     float headOffset = c.IsInDropPod ? 3.4f : (c.Grid.Spec.HalfHeight + 1.9f);
                     var worldHead = new System.Numerics.Vector3(allyPos.X, allyPos.Y + headOffset, allyPos.Z);
-                    var (visible, behind, sp) = _projectWorld(worldHead);
-                    if (!visible) continue;
+                    var (valid, inFront, sp, camLocal) = _projectWorld(worldHead);
+                    if (!valid) continue;
 
-                    bool inFrame = !behind &&
+                    bool inFrame = inFront &&
                         sp.X >= BorderPad && sp.X <= viewSize.X - BorderPad &&
                         sp.Y >= BorderPad && sp.Y <= viewSize.Y - BorderPad;
 
@@ -2049,22 +2056,15 @@ public partial class Hud : CanvasLayer
                     }
                     else
                     {
-                        Vector2 dir = behind ? (center - sp) : (sp - center);
-                        if (dir.LengthSquared() < 1e-4f) dir = Vector2.Up;
-                        else dir = dir.Normalized();
-
-                        float tx = MathF.Abs(dir.X) > 1e-4f ? halfW / MathF.Abs(dir.X) : float.PositiveInfinity;
-                        float ty = MathF.Abs(dir.Y) > 1e-4f ? halfH / MathF.Abs(dir.Y) : float.PositiveInfinity;
-                        Vector2 edge = center + dir * MathF.Min(tx, ty);
+                        Vector2 dir = ComputeOffscreenDirection(camLocal);
+                        Vector2 edge = ComputeSafeEdgePos(center, halfW, halfH, dir);
                         Vector2 perp = new(-dir.Y, dir.X);
 
                         _triBuf[0] = edge + dir * 7f;
                         _triBuf[1] = edge - dir * 5f + perp * 5f;
                         _triBuf[2] = edge - dir * 5f - perp * 5f;
                         DrawColoredPolygon(_triBuf, new Color(AlliedCol.R, AlliedCol.G, AlliedCol.B, 0.88f));
-                        Vector2 textPos = new(
-                            Math.Clamp(edge.X - 32f, 10f, viewSize.X - 110f),
-                            Math.Clamp(edge.Y + (dir.Y > 0f ? -12f : 18f), 16f, viewSize.Y - 12f));
+                        Vector2 textPos = ComputeInwardLabelPos(edge, dir, viewSize, font, label);
                         DrawString(
                             font,
                             textPos,
@@ -2116,7 +2116,7 @@ public partial class Hud : CanvasLayer
 
                 var (pos, rot, _) = _session.GetInterpolatedSpectatorPose(s.Id, 1f);
                 float dist = (pos - localPos).Length();
-                bool lockedOnLocal = s.TargetContenderId == localId && s.HasTargetLos;
+                bool lockedOnLocal = s.TargetContenderId == localId;
                 float hpRatio = s.Grid.MaxCoreHp > 0f ? s.Grid.CoreHp / s.Grid.MaxCoreHp : 1f;
 
                 ProcessHostileTarget(
@@ -2155,10 +2155,10 @@ public partial class Hud : CanvasLayer
             Vector2 viewSize,
             Font font)
         {
-            var (cVis, cBehind, cSp) = _projectWorld!(worldCenter);
-            if (!cVis) return;
+            var (cValid, cInFront, cSp, cCamLocal) = _projectWorld!(worldCenter);
+            if (!cValid) return;
 
-            bool inFrame = !cBehind &&
+            bool inFrame = cInFront &&
                 cSp.X >= BorderPad && cSp.X <= viewSize.X - BorderPad &&
                 cSp.Y >= BorderPad && cSp.Y <= viewSize.Y - BorderPad;
 
@@ -2166,7 +2166,7 @@ public partial class Hud : CanvasLayer
             {
                 if (isLockedOnLocal || dist <= OffscreenHostileMaxDistance)
                 {
-                    _offscreenHostiles.Add(new OffscreenMarker(cSp, cBehind, dist, col, isLockedOnLocal));
+                    _offscreenHostiles.Add(new OffscreenMarker(cCamLocal, dist, col, isLockedOnLocal));
                 }
                 return;
             }
@@ -2183,8 +2183,8 @@ public partial class Hud : CanvasLayer
                     {
                         var localCorner = new System.Numerics.Vector3(sx * halfBoundW, sy * halfBoundH, sz * halfBoundL);
                         var worldCorner = worldCenter + System.Numerics.Vector3.Transform(localCorner, rot);
-                        var (vis, beh, sp) = _projectWorld(worldCorner);
-                        if (!vis || beh)
+                        var (valid, inFront, sp, _) = _projectWorld(worldCorner);
+                        if (!valid || !inFront)
                         {
                             allCornersInFront = false;
                             break;
@@ -2201,9 +2201,9 @@ public partial class Hud : CanvasLayer
 
             if (!allCornersInFront)
             {
-                var (topVis, topBeh, topSp) = _projectWorld(worldCenter + new System.Numerics.Vector3(0f, halfBoundH, 0f));
-                var (botVis, botBeh, botSp) = _projectWorld(worldCenter - new System.Numerics.Vector3(0f, halfBoundH, 0f));
-                float rawH = (topVis && !topBeh && botVis && !botBeh)
+                var (topValid, topFront, topSp, _) = _projectWorld(worldCenter + new System.Numerics.Vector3(0f, halfBoundH, 0f));
+                var (botValid, botFront, botSp, _) = _projectWorld(worldCenter - new System.Numerics.Vector3(0f, halfBoundH, 0f));
+                float rawH = (topValid && topFront && botValid && botFront)
                     ? MathF.Abs(botSp.Y - topSp.Y) + 8f
                     : 44f;
                 float horizRadius = MathF.Max(halfBoundW, halfBoundL);
@@ -2286,13 +2286,8 @@ public partial class Hud : CanvasLayer
 
         private void DrawOffscreenArrow(OffscreenMarker m, Vector2 viewSize, Vector2 center, float halfW, float halfH, Font font)
         {
-            Vector2 dir = m.Behind ? (center - m.ScreenPos) : (m.ScreenPos - center);
-            if (dir.LengthSquared() < 1e-4f) dir = Vector2.Up;
-            else dir = dir.Normalized();
-
-            float tx = MathF.Abs(dir.X) > 1e-4f ? halfW / MathF.Abs(dir.X) : float.PositiveInfinity;
-            float ty = MathF.Abs(dir.Y) > 1e-4f ? halfH / MathF.Abs(dir.Y) : float.PositiveInfinity;
-            Vector2 edge = center + dir * MathF.Min(tx, ty);
+            Vector2 dir = ComputeOffscreenDirection(m.CamLocal);
+            Vector2 edge = ComputeSafeEdgePos(center, halfW, halfH, dir);
             Vector2 perp = new(-dir.Y, dir.X);
 
             _shadowTriBuf[0] = edge + dir * 10f;
@@ -2307,13 +2302,146 @@ public partial class Hud : CanvasLayer
             DrawColoredPolygon(_triBuf, arrowCol);
 
             string label = m.IsLockedOnLocal ? $"{m.Distance:F0}m !" : $"{m.Distance:F0}m";
-            Vector2 sz = font.GetStringSize(label, HorizontalAlignment.Left, -1, 10);
-            Vector2 inward = edge - dir * 17f;
-            Vector2 textPos = new(
-                Math.Clamp(inward.X - sz.X * 0.5f, 10f, viewSize.X - sz.X - 10f),
-                Math.Clamp(inward.Y + sz.Y * 0.35f, 16f, viewSize.Y - 10f));
+            Vector2 textPos = ComputeInwardLabelPos(edge, dir, viewSize, font, label);
             DrawString(font, textPos + new Vector2(1f, 1f), label, HorizontalAlignment.Left, -1, 10, new Color(0.04f, 0.05f, 0.04f, 0.90f));
             DrawString(font, textPos, label, HorizontalAlignment.Left, -1, 10, arrowCol);
+        }
+
+        private static Vector2 ComputeOffscreenDirection(System.Numerics.Vector3 camLocal)
+        {
+            if (!float.IsFinite(camLocal.X) || !float.IsFinite(camLocal.Y) || !float.IsFinite(camLocal.Z))
+            {
+                return Vector2.Down;
+            }
+
+            Vector2 dir;
+            if (camLocal.Z >= 0f)
+            {
+                dir = new Vector2(camLocal.X, -camLocal.Y);
+            }
+            else
+            {
+                float horiz = MathF.Sqrt(camLocal.X * camLocal.X + camLocal.Z * camLocal.Z);
+                float t = Math.Clamp(-camLocal.Z / MathF.Max(1e-4f, horiz * 0.35f), 0f, 1f);
+                Vector2 sideDir = new(camLocal.X, -camLocal.Y);
+                Vector2 behindArcDir = new(camLocal.X, MathF.Max(-camLocal.Z, 0.35f * horiz));
+                dir = sideDir.Lerp(behindArcDir, t);
+                if (MathF.Abs(camLocal.X) < 0.35f * horiz)
+                {
+                    float minDown = 0.25f * dir.Length();
+                    if (dir.Y < minDown)
+                    {
+                        dir.Y = MathF.Max(minDown, 0.25f);
+                    }
+                }
+            }
+
+            float lenSq = dir.LengthSquared();
+            if (!float.IsFinite(lenSq) || lenSq < 1e-6f)
+            {
+                return camLocal.Z < 0f ? Vector2.Down : Vector2.Up;
+            }
+            return dir / MathF.Sqrt(lenSq);
+        }
+
+        private Vector2 ComputeSafeEdgePos(Vector2 center, float halfW, float halfH, Vector2 dir)
+        {
+            float tx = MathF.Abs(dir.X) > 1e-4f ? halfW / MathF.Abs(dir.X) : float.PositiveInfinity;
+            float ty = MathF.Abs(dir.Y) > 1e-4f ? halfH / MathF.Abs(dir.Y) : float.PositiveInfinity;
+            float tBest = MathF.Min(tx, ty);
+
+            for (int i = 0; i < _avoidPanels.Length; i++)
+            {
+                var panel = _avoidPanels[i];
+                if (panel is null || !panel.Visible) continue;
+                Rect2 r = panel.GetGlobalRect().Grow(PanelAvoidPad);
+                if (r.HasPoint(center)) continue;
+                if (TryRayEnterRect(center, dir, r, out float tEnter) && tEnter > 24f && tEnter < tBest)
+                {
+                    tBest = tEnter;
+                }
+            }
+
+            tBest = MathF.Max(24f, tBest);
+            return center + dir * tBest;
+        }
+
+        private static bool TryRayEnterRect(Vector2 origin, Vector2 dir, Rect2 r, out float tEnter)
+        {
+            float tMin = 0f;
+            float tMax = float.PositiveInfinity;
+
+            if (MathF.Abs(dir.X) < 1e-5f)
+            {
+                if (origin.X < r.Position.X || origin.X > r.End.X)
+                {
+                    tEnter = 0f;
+                    return false;
+                }
+            }
+            else
+            {
+                float invX = 1f / dir.X;
+                float t1 = (r.Position.X - origin.X) * invX;
+                float t2 = (r.End.X - origin.X) * invX;
+                if (t1 > t2) (t1, t2) = (t2, t1);
+                tMin = MathF.Max(tMin, t1);
+                tMax = MathF.Min(tMax, t2);
+                if (tMin > tMax)
+                {
+                    tEnter = 0f;
+                    return false;
+                }
+            }
+
+            if (MathF.Abs(dir.Y) < 1e-5f)
+            {
+                if (origin.Y < r.Position.Y || origin.Y > r.End.Y)
+                {
+                    tEnter = 0f;
+                    return false;
+                }
+            }
+            else
+            {
+                float invY = 1f / dir.Y;
+                float t1 = (r.Position.Y - origin.Y) * invY;
+                float t2 = (r.End.Y - origin.Y) * invY;
+                if (t1 > t2) (t1, t2) = (t2, t1);
+                tMin = MathF.Max(tMin, t1);
+                tMax = MathF.Min(tMax, t2);
+                if (tMin > tMax)
+                {
+                    tEnter = 0f;
+                    return false;
+                }
+            }
+
+            tEnter = tMin;
+            return true;
+        }
+
+        private static Vector2 ComputeInwardLabelPos(Vector2 edge, Vector2 dir, Vector2 viewSize, Font font, string label)
+        {
+            Vector2 sz = font.GetStringSize(label, HorizontalAlignment.Left, -1, 10);
+            Vector2 inward = edge - dir * 14f;
+            float textX;
+            float textY;
+
+            if (MathF.Abs(dir.X) >= MathF.Abs(dir.Y))
+            {
+                textX = dir.X > 0f ? (inward.X - sz.X - 4f) : (inward.X + 6f);
+                textY = inward.Y + sz.Y * 0.3f;
+            }
+            else
+            {
+                textX = inward.X - sz.X * 0.5f;
+                textY = dir.Y > 0f ? (inward.Y - 4f) : (inward.Y + sz.Y + 4f);
+            }
+
+            return new Vector2(
+                Math.Clamp(textX, 10f, MathF.Max(10f, viewSize.X - sz.X - 10f)),
+                Math.Clamp(textY, 16f, MathF.Max(16f, viewSize.Y - 10f)));
         }
     }
 }
