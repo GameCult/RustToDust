@@ -209,7 +209,7 @@ public partial class TerrainRenderer : Node3D
     public void UpdateTileLod(Vector3 camPos)
     {
         const float nearRadiusSq = 240f * 240f;
-        const float shadowRadiusSq = 220f * 220f;
+        const float shadowRadiusSq = 340f * 340f;
         for (int tz = 0; tz < TerrainField.TileGridCount; tz++)
         {
             for (int tx = 0; tx < TerrainField.TileGridCount; tx++)

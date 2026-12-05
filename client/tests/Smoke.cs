@@ -2010,7 +2010,20 @@ public partial class Smoke : Node
     private void VerifyForwardPlusAtmosphere()
     {
         string method = RenderingServer.GetCurrentRenderingMethod();
-        Check(method == "forward_plus", $"Expected RenderingMethod 'forward_plus', got '{method}'");
+        var cmdArgs = OS.GetCmdlineArgs();
+        bool requestedDummy = false;
+        for (int i = 0; i < cmdArgs.Length; i++)
+        {
+            if (cmdArgs[i] == "--rendering-driver=dummy" ||
+                (cmdArgs[i] == "--rendering-driver" && i + 1 < cmdArgs.Length && cmdArgs[i + 1] == "dummy"))
+            {
+                requestedDummy = true;
+                break;
+            }
+        }
+        bool isHeadlessDummy = DisplayServer.GetName() == "headless" && requestedDummy;
+        Check(method == "forward_plus" || (isHeadlessDummy && method == "dummy"),
+            $"Expected RenderingMethod 'forward_plus' (or 'dummy' with --rendering-driver dummy), got '{method}'");
 
         var sionBaked = AtmosphereLutBaker.GetOrBake(ArenaMapKind.Sion);
         var desertBaked = AtmosphereLutBaker.GetOrBake(ArenaMapKind.Desert);
@@ -2023,6 +2036,10 @@ public partial class Smoke : Node
 
         Check(sionBaked.ZenithTransmittanceMean > desertBaked.ZenithTransmittanceMean,
             $"Expected Sion zenith transmittance ({sionBaked.ZenithTransmittanceMean:F4}) > Desert ({desertBaked.ZenithTransmittanceMean:F4})");
+        Check(desertBaked.HazeColor.R > desertBaked.HazeColor.G && desertBaked.HazeColor.G > desertBaked.HazeColor.B,
+            $"Expected warm golden Desert haze chromaticity R > G > B, got ({desertBaked.HazeColor.R:F3}, {desertBaked.HazeColor.G:F3}, {desertBaked.HazeColor.B:F3})");
+        CheckSkyViewHorizonContinuity("Sion", sionBaked.SkyViewImage);
+        CheckSkyViewHorizonContinuity("Desert", desertBaked.SkyViewImage);
 
         var atmo = _main.Atmosphere;
         var env = atmo.Environment;
@@ -2033,8 +2050,10 @@ public partial class Smoke : Node
         Check(env.SsaoEnabled, "Expected SsaoEnabled == true");
         Check(env.VolumetricFogEnabled && env.VolumetricFogTemporalReprojectionEnabled,
             $"Expected VolumetricFogEnabled && TemporalReprojection, got vf={env.VolumetricFogEnabled} tr={env.VolumetricFogTemporalReprojectionEnabled}");
-        Check(env.FogEnabled && env.FogAerialPerspective > 0.7f,
-            $"Expected FogEnabled && FogAerialPerspective > 0.7f, got fog={env.FogEnabled} ap={env.FogAerialPerspective:F2}");
+        Check(env.FogEnabled && env.FogAerialPerspective >= 0.20f,
+            $"Expected FogEnabled && FogAerialPerspective >= 0.20f, got fog={env.FogEnabled} ap={env.FogAerialPerspective:F2}");
+        Check(sionBaked.Preset.DepthFogAerialPerspective > 0.7f,
+            $"Expected Sion DepthFogAerialPerspective > 0.7f, got {sionBaked.Preset.DepthFogAerialPerspective:F2}");
 
         var sun = atmo.Sun;
         Check(sun.DirectionalShadowMode == DirectionalLight3D.ShadowMode.Parallel4Splits && sun.DirectionalShadowMaxDistance >= 280f,
@@ -2057,7 +2076,7 @@ public partial class Smoke : Node
         Check(atmo.FilmGrainLayer.Layer == 5 && atmo.FilmGrainLayer.Layer < _main.Hud.Layer,
             $"Expected FilmGrainLayer.Layer == 5 < Hud.Layer ({_main.Hud.Layer}), got {atmo.FilmGrainLayer.Layer}");
 
-        GD.Print($"SMOKE INFO: Cut 8 Forward+ verified (method={method}, sionZenithT={sionBaked.ZenithTransmittanceMean:F4}, desertZenithT={desertBaked.ZenithTransmittanceMean:F4}, grainLayer={atmo.FilmGrainLayer.Layer})");
+        GD.Print($"SMOKE INFO: Cut 8 Forward+ verified (method={method}, sionZenithT={sionBaked.ZenithTransmittanceMean:F4}, desertZenithT={desertBaked.ZenithTransmittanceMean:F4}, desertHaze=({desertBaked.HazeColor.R:F3},{desertBaked.HazeColor.G:F3},{desertBaked.HazeColor.B:F3}), sionHaze=({sionBaked.HazeColor.R:F3},{sionBaked.HazeColor.G:F3},{sionBaked.HazeColor.B:F3}), grainLayer={atmo.FilmGrainLayer.Layer})");
     }
 
     private void CheckFinitePositiveLut(string label, Image img, int expectedW, int expectedH)
@@ -2083,6 +2102,24 @@ public partial class Smoke : Node
             }
         }
         Check(allValid && maxSum > 0f, $"Expected finite positive values in {label} LUT (valid={allValid}, maxSum={maxSum:F4})");
+    }
+
+    private void CheckSkyViewHorizonContinuity(string label, Image skyView)
+    {
+        int yBelow = AtmosphereLutBaker.SkyViewHeight / 2 - 1;
+        int yAbove = AtmosphereLutBaker.SkyViewHeight / 2;
+        float worstRelJump = 0f;
+        for (int x = 0; x < skyView.GetWidth(); x += 8)
+        {
+            Color cBelow = skyView.GetPixel(x, yBelow);
+            Color cAbove = skyView.GetPixel(x, yAbove);
+            float lBelow = cBelow.R * 0.2126f + cBelow.G * 0.7152f + cBelow.B * 0.0722f;
+            float lAbove = cAbove.R * 0.2126f + cAbove.G * 0.7152f + cAbove.B * 0.0722f;
+            float rel = MathF.Abs(lAbove - lBelow) / MathF.Max(1e-4f, lAbove);
+            if (rel > worstRelJump) worstRelJump = rel;
+        }
+        Check(worstRelJump <= 0.05f,
+            $"Expected smooth below-horizon SkyView seam <= 5% on {label} (y={yBelow}->y={yAbove}), got {worstRelJump * 100f:F2}%");
     }
 
     private static int CountPremulViolations(Image img, float tolerance)
