@@ -841,9 +841,33 @@ namespace RustToDust.Net
                             if (isTerminal)
                             {
                                 bool wasSent = peer.SentOrdnanceIds.Remove(ord.OrdnanceId);
-                                if (wasSent || shooterInPvs || pointInPvs)
+                                if (pointInPvs)
                                 {
                                     filtered.Add(ord);
+                                }
+                                else if (wasSent)
+                                {
+                                    filtered.Add(new OrdnanceNodeEvent
+                                    {
+                                        OrdnanceId = ord.OrdnanceId,
+                                        ParentOrdnanceId = ord.ParentOrdnanceId,
+                                        Kind = (byte)OrdnanceEventKind.Expired,
+                                        IsSpectatorShooter = ord.IsSpectatorShooter,
+                                        ShooterId = shooterInPvs ? ord.ShooterId : -1,
+                                        WeaponKey = ord.WeaponKey,
+                                        NodeDefIndex = ord.NodeDefIndex,
+                                        PosX = 0f,
+                                        PosY = 0f,
+                                        PosZ = 0f,
+                                        VelX = 0f,
+                                        VelY = 0f,
+                                        VelZ = 0f,
+                                        TargetEntityId = -1,
+                                        TargetIsSpectator = false,
+                                        SimTime = ord.SimTime,
+                                        VisualShape = ord.VisualShape,
+                                        ColorRgba = ord.ColorRgba
+                                    });
                                 }
                             }
                             else if (shooterInPvs || pointInPvs)

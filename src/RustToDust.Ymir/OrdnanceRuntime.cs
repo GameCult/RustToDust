@@ -1268,6 +1268,8 @@ namespace RustToDust.Ymir
             float currDmgScale = damageScale;
 
             bool hitAny = false;
+            bool hitTerrain = false;
+            float terrainHitX = 0f, terrainHitY = 0f, terrainHitZ = 0f;
             ulong hitStableId = 0;
             (float X, float Y, float Z) hitPoint = default;
             Vector3 hitNormal = -dir;
@@ -1278,13 +1280,60 @@ namespace RustToDust.Ymir
                     (castOrigin.X, castOrigin.Y, castOrigin.Z),
                     (dir.X * remainingRange, dir.Y * remainingRange, dir.Z * remainingRange));
 
-                // Also check interceptable airborne ordnance along [castOrigin .. castOrigin + dir * maxDist]
-                float rayDist = rayHit.Hit
+                float boxSegDist = rayHit.Hit
                     ? Vector3.Distance(castOrigin, new Vector3(rayHit.Point.X, rayHit.Point.Y, rayHit.Point.Z))
                     : remainingRange;
-                if (TryHitInterceptableOrdnance(castOrigin, dir, rayDist, shooterStableId, out int ordSlot, out float ordDist, out Vector3 ordHitPt))
+
+                bool isSelfOrPenetrated = rayHit.Hit &&
+                    (rayHit.StableId == shooterStableId || (lastPenetratedId != 0 && rayHit.StableId == lastPenetratedId));
+                if (isSelfOrPenetrated)
                 {
-                    if (ordDist < rayDist)
+                    float skip = MathF.Max(0.15f, boxSegDist + 0.08f);
+                    float skipCheckDist = MathF.Min(remainingRange, skip);
+                    if (_sink.State.Terrain.Raycast(
+                            castOrigin.X, castOrigin.Y, castOrigin.Z,
+                            dir.X, dir.Y, dir.Z,
+                            skipCheckDist,
+                            out float sTx, out float sTy, out float sTz, out float sTDist))
+                    {
+                        if (!TryHitInterceptableOrdnance(castOrigin, dir, sTDist, shooterStableId, out int ordSlotPre, out float ordDistPre, out Vector3 ordHitPre) ||
+                            ordDistPre >= sTDist)
+                        {
+                            hitTerrain = true;
+                            terrainHitX = sTx;
+                            terrainHitY = sTy;
+                            terrainHitZ = sTz;
+                            hitAny = false;
+                            break;
+                        }
+                        ref var targetOrdPre = ref _pool[ordSlotPre];
+                        targetOrdPre.Hp -= def.DirectDamage * currDmgScale;
+                        if (targetOrdPre.Hp <= 0f)
+                        {
+                            EmitNetEvent(in targetOrdPre, OrdnanceEventKind.Intercepted);
+                            FreeSlot(ordSlotPre);
+                        }
+                        _sink.EmitNonActorHit(HitTargetKind.StaticCover, -1, ordHitPre, -dir, shooterPos, def.VisualClass, weaponId, isAirburst: true, isSpectatorShooter, shooterEntityId);
+                        _sink.EmitTracer(muzzle, ordHitPre, def.ColorRgba, def.TracerTtl, def.VisualClass, weaponId, isSpectatorShooter, shooterEntityId);
+                        return;
+                    }
+
+                    castOrigin += dir * skip;
+                    remainingRange = MathF.Max(0f, remainingRange - skip);
+                    continue;
+                }
+
+                bool hitTerrainSeg = _sink.State.Terrain.Raycast(
+                    castOrigin.X, castOrigin.Y, castOrigin.Z,
+                    dir.X, dir.Y, dir.Z,
+                    boxSegDist,
+                    out float stx, out float sty, out float stz, out float terrainSegDist);
+                float solidSegDist = (hitTerrainSeg && terrainSegDist <= boxSegDist) ? terrainSegDist : boxSegDist;
+
+                // Also check interceptable airborne ordnance strictly before any solid terrain/Box3D hit
+                if (TryHitInterceptableOrdnance(castOrigin, dir, solidSegDist, shooterStableId, out int ordSlot, out float ordDist, out Vector3 ordHitPt))
+                {
+                    if (ordDist < solidSegDist)
                     {
                         ref var targetOrd = ref _pool[ordSlot];
                         targetOrd.Hp -= def.DirectDamage * currDmgScale;
@@ -1309,20 +1358,22 @@ namespace RustToDust.Ymir
                     }
                 }
 
+                if (hitTerrainSeg && (!rayHit.Hit || terrainSegDist <= boxSegDist))
+                {
+                    hitTerrain = true;
+                    terrainHitX = stx;
+                    terrainHitY = sty;
+                    terrainHitZ = stz;
+                    hitAny = false;
+                    break;
+                }
+
                 if (!rayHit.Hit)
                 {
                     break;
                 }
 
                 var ptVec = new Vector3(rayHit.Point.X, rayHit.Point.Y, rayHit.Point.Z);
-                if (rayHit.StableId == shooterStableId || (lastPenetratedId != 0 && rayHit.StableId == lastPenetratedId))
-                {
-                    float skip = MathF.Max(0.15f, Vector3.Distance(castOrigin, ptVec) + 0.08f);
-                    castOrigin += dir * skip;
-                    remainingRange = MathF.Max(0f, remainingRange - skip);
-                    continue;
-                }
-
                 if (_sink.TryResolveActor(rayHit.StableId, out _, out _) && penetrations < def.MaxPenetrations)
                 {
                     _sink.ApplyDirectHit(
@@ -1359,19 +1410,12 @@ namespace RustToDust.Ymir
                 break;
             }
 
-            float boxDist = hitAny
-                ? Vector3.Distance(muzzle, new Vector3(hitPoint.X, hitPoint.Y, hitPoint.Z))
-                : range;
-
-            bool hitTerrain = _sink.State.Terrain.Raycast(
-                muzzle.X, muzzle.Y, muzzle.Z,
-                dir.X, dir.Y, dir.Z,
-                boxDist,
-                out float tx, out float ty, out float tz, out float terrainDist);
-
             Vector3 endPt;
-            if (hitTerrain && terrainDist < boxDist)
+            if (hitTerrain)
             {
+                float tx = terrainHitX;
+                float ty = terrainHitY;
+                float tz = terrainHitZ;
                 endPt = new Vector3(tx, ty, tz);
                 bool allowCrater = !def.CraterFirstBurstOnly || burstIndex == 0;
                 if (allowCrater && (def.CraterRadius > 0f || def.ScorchRadius > 0f))

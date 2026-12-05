@@ -231,27 +231,28 @@ namespace RustToDust.Core
                 visitedSet[node] = (byte)depth;
             }
 
-            int maxBranchMultiplier = 1;
+            int maxChildSubSpawns = 0;
 
             if (node.WhileAlive is { } wa)
             {
                 if (!float.IsFinite(wa.Interval) || wa.Interval <= 0f ||
-                    !float.IsFinite(wa.TriggerScanRadius) ||
-                    !float.IsFinite(wa.TargetConeDeg) ||
-                    !float.IsFinite(wa.RadialDamage) ||
-                    !float.IsFinite(wa.RadialHeat) ||
-                    !float.IsFinite(wa.RadialRadius))
+                    !float.IsFinite(wa.TriggerScanRadius) || wa.TriggerScanRadius < 0f ||
+                    !float.IsFinite(wa.TargetConeDeg) || wa.TargetConeDeg < 0f ||
+                    !float.IsFinite(wa.RadialDamage) || wa.RadialDamage < 0f ||
+                    !float.IsFinite(wa.RadialHeat) || wa.RadialHeat < 0f ||
+                    !float.IsFinite(wa.RadialRadius) || wa.RadialRadius < 0f ||
+                    wa.MaxPulses < 0)
                 {
-                    throw new InvalidOperationException("OrdnanceWhileAliveDef contains invalid non-finite or non-positive values.");
+                    throw new InvalidOperationException("OrdnanceWhileAliveDef contains invalid non-finite or negative values.");
                 }
 
                 if (wa.ChildNode is not null)
                 {
                     int childBudget = ValidateNode(wa.ChildNode, depth + 1, activeStack, visited, visitedSet);
-                    if (wa.ChildNode.Motion != OrdnanceMotion.HitscanBeam)
+                    if (childBudget > 0)
                     {
                         int pulses = Math.Clamp(wa.MaxPulses, 1, 32);
-                        maxBranchMultiplier = Math.Max(maxBranchMultiplier, pulses * childBudget);
+                        maxChildSubSpawns = Math.Max(maxChildSubSpawns, pulses * childBudget);
                     }
                 }
             }
@@ -261,9 +262,11 @@ namespace RustToDust.Core
                 for (int i = 0; i < node.Triggers.Length; i++)
                 {
                     var tr = node.Triggers[i];
-                    if (!float.IsFinite(tr.Threshold) || !float.IsFinite(tr.MinAge) || !float.IsFinite(tr.SplitConeDeg))
+                    if (!float.IsFinite(tr.Threshold) || tr.Threshold < 0f ||
+                        !float.IsFinite(tr.MinAge) || tr.MinAge < 0f ||
+                        !float.IsFinite(tr.SplitConeDeg) || tr.SplitConeDeg < 0f)
                     {
-                        throw new InvalidOperationException("OrdnanceTriggerRule contains non-finite values.");
+                        throw new InvalidOperationException("OrdnanceTriggerRule contains non-finite or negative values.");
                     }
 
                     if (tr.Action == OrdnanceTriggerAction.Split)
@@ -278,7 +281,7 @@ namespace RustToDust.Core
                             throw new InvalidOperationException("Split trigger requires non-null ChildNode.");
                         }
                         int childBudget = ValidateNode(tr.ChildNode, depth + 1, activeStack, visited, visitedSet);
-                        maxBranchMultiplier = Math.Max(maxBranchMultiplier, tr.SplitCount * childBudget);
+                        maxChildSubSpawns = Math.Max(maxChildSubSpawns, tr.SplitCount * Math.Max(1, childBudget));
                     }
                     else if (tr.Action == OrdnanceTriggerAction.Transition)
                     {
@@ -287,13 +290,15 @@ namespace RustToDust.Core
                             throw new InvalidOperationException("Transition trigger requires non-null ChildNode.");
                         }
                         int childBudget = ValidateNode(tr.ChildNode, depth + 1, activeStack, visited, visitedSet);
-                        maxBranchMultiplier = Math.Max(maxBranchMultiplier, childBudget);
+                        maxChildSubSpawns = Math.Max(maxChildSubSpawns, Math.Max(1, childBudget));
                     }
                 }
             }
 
             activeStack.Remove(node);
-            return maxBranchMultiplier;
+            return node.Motion == OrdnanceMotion.HitscanBeam
+                ? maxChildSubSpawns
+                : Math.Max(1, maxChildSubSpawns);
         }
 
         private static void ValidateFiniteFields(OrdnanceNodeDef n)
@@ -308,7 +313,7 @@ namespace RustToDust.Core
                 float.IsFinite(n.TurnRateRad) && n.TurnRateRad >= 0f &&
                 float.IsFinite(n.SeekerConeDeg) &&
                 float.IsFinite(n.SeekerRange) && n.SeekerRange >= 0f &&
-                float.IsFinite(n.LoiterAltitudeAgl) &&
+                float.IsFinite(n.LoiterAltitudeAgl) && n.LoiterAltitudeAgl >= 0f &&
                 float.IsFinite(n.LoiterOrbitRadius) && n.LoiterOrbitRadius >= 0f &&
                 float.IsFinite(n.LoiterOrbitSpeedRad) &&
                 float.IsFinite(n.ArmDelay) && n.ArmDelay >= 0f &&
@@ -323,7 +328,7 @@ namespace RustToDust.Core
                 float.IsFinite(n.CraterRadius) && n.CraterRadius >= 0f &&
                 float.IsFinite(n.CraterDepth) && n.CraterDepth >= 0f &&
                 float.IsFinite(n.ScorchRadius) && n.ScorchRadius >= 0f &&
-                float.IsFinite(n.PenetrationDamageDecay) &&
+                float.IsFinite(n.PenetrationDamageDecay) && n.PenetrationDamageDecay >= 0f &&
                 float.IsFinite(n.TracerTtl) && n.TracerTtl >= 0f;
 
             if (!valid)
