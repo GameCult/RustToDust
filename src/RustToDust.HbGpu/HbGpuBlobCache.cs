@@ -16,6 +16,7 @@ public sealed unsafe class HbGpuBlobCache
     private readonly Dictionary<GlyphBlobKey, CachedBlob> _glyphBlobs = new(512);
     private readonly Dictionary<VectorBlobKey, CachedBlob> _vectorBlobs = new(64);
     private readonly short[] _scratchShorts = new short[ScratchShortsCapacity];
+    private bool _persistentOverflowPending;
 
     public HbGpuBlobCache(HbGpuAtlasAllocator atlas)
     {
@@ -28,9 +29,11 @@ public sealed unsafe class HbGpuBlobCache
 
     public int CachedVectorCount => _vectorBlobs.Count;
 
+    public bool IsPersistentOverflowPending => _persistentOverflowPending;
+
     public bool EnsureBudgetOrReset()
     {
-        if (!_atlas.NeedsPersistentReset)
+        if (!_atlas.NeedsPersistentReset && !_persistentOverflowPending)
         {
             return false;
         }
@@ -38,6 +41,7 @@ public sealed unsafe class HbGpuBlobCache
         _atlas.ResetPersistent();
         _glyphBlobs.Clear();
         _vectorBlobs.Clear();
+        _persistentOverflowPending = false;
         return true;
     }
 
@@ -77,9 +81,10 @@ public sealed unsafe class HbGpuBlobCache
         {
             if (_atlas.PersistentCursor + (uint)texelCount > HbGpuAtlasAllocator.PersistentCapacity)
             {
-                _atlas.ResetPersistent();
-                _glyphBlobs.Clear();
-                _vectorBlobs.Clear();
+                // Never wipe persistent atlas mid-frame while earlier quads reference pre-reset offsets.
+                // Flag for reset at next BeginFrame() and skip overflow glyphs cleanly for this frame.
+                _persistentOverflowPending = true;
+                return new CachedBlob(0, 0, 0, 0, 0, 0, IsEmpty: true);
             }
 
             uint offset = _atlas.AllocatePersistent(_scratchShorts.AsSpan(0, texelCount * 4));
@@ -96,6 +101,9 @@ public sealed unsafe class HbGpuBlobCache
         _glyphBlobs[key] = blob;
         return blob;
     }
+
+    public bool TryGetStaticPath(VectorBlobKey key, out CachedBlob cached) =>
+        _vectorBlobs.TryGetValue(key, out cached);
 
     public CachedBlob GetOrEncodeStaticPath(
         VectorBlobKey key,
@@ -118,9 +126,9 @@ public sealed unsafe class HbGpuBlobCache
         {
             if (_atlas.PersistentCursor + (uint)texelCount > HbGpuAtlasAllocator.PersistentCapacity)
             {
-                _atlas.ResetPersistent();
-                _glyphBlobs.Clear();
-                _vectorBlobs.Clear();
+                // Never wipe persistent atlas mid-frame while earlier quads reference pre-reset offsets.
+                _persistentOverflowPending = true;
+                return new CachedBlob(0, 0, 0, 0, 0, 0, IsEmpty: true);
             }
 
             uint offset = _atlas.AllocatePersistent(_scratchShorts.AsSpan(0, texelCount * 4));

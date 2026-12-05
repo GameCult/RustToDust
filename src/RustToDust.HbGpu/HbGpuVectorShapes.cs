@@ -80,31 +80,37 @@ public static class HbGpuVectorShapes
 
     public static CachedBlob GetUnitRingStroke(HbGpuBlobCache cache, ushort strokeUnits = 24)
     {
-        Span<float> args = stackalloc float[] { 0f, 0f, 500f, strokeUnits };
-        return cache.GetOrEncodeStaticPath(
-            new VectorBlobKey(VectorShapeKind.UnitRingStroke, strokeUnits, 0),
-            DesignUpem,
-            CircleVerbs,
-            args);
+        var key = new VectorBlobKey(VectorShapeKind.UnitRingStroke, strokeUnits, 0);
+        if (cache.TryGetStaticPath(key, out CachedBlob cached))
+        {
+            return cached;
+        }
+
+        Span<float> args = stackalloc float[4];
+        args[0] = 0f;
+        args[1] = 0f;
+        args[2] = 500f;
+        args[3] = strokeUnits;
+        return cache.GetOrEncodeStaticPath(key, DesignUpem, CircleVerbs, args);
     }
 
     public static CachedBlob GetTargetBracketCorner(HbGpuBlobCache cache, ushort thicknessUnits = 120)
     {
-        float t = Math.Clamp((float)thicknessUnits, 10f, 450f);
-        Span<float> args = stackalloc float[]
+        var key = new VectorBlobKey(VectorShapeKind.TargetBracketCorner, thicknessUnits, 0);
+        if (cache.TryGetStaticPath(key, out CachedBlob cached))
         {
-            0f, 0f,
-            1000f, 0f,
-            1000f, -t,
-            t, -t,
-            t, -1000f,
-            0f, -1000f
-        };
-        return cache.GetOrEncodeStaticPath(
-            new VectorBlobKey(VectorShapeKind.TargetBracketCorner, thicknessUnits, 0),
-            DesignUpem,
-            CornerBracketVerbs,
-            args);
+            return cached;
+        }
+
+        float t = Math.Clamp((float)thicknessUnits, 10f, 450f);
+        Span<float> args = stackalloc float[12];
+        args[0] = 0f; args[1] = 0f;
+        args[2] = 1000f; args[3] = 0f;
+        args[4] = 1000f; args[5] = -t;
+        args[6] = t; args[7] = -t;
+        args[8] = t; args[9] = -1000f;
+        args[10] = 0f; args[11] = -1000f;
+        return cache.GetOrEncodeStaticPath(key, DesignUpem, CornerBracketVerbs, args);
     }
 
     public static CachedBlob GetChevronTriangle(HbGpuBlobCache cache) =>

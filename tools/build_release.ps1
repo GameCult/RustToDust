@@ -23,6 +23,8 @@ catch {
 
 $MinReleaseYmirDllBytes = 400000L
 $MaxReleaseYmirDllBytes = 2000000L # Release is ~750-900 KB; Debug (with BOX3D_VALIDATE) is > 4 MB
+$MinReleaseHbGpuDllBytes = 100000L
+$MaxReleaseHbGpuDllBytes = 2621440L # < 2.5 MiB HarfBuzz 15.2.0 hb-gpu DLL budget
 
 function Resolve-RepoPath {
     param([string]$PathValue, [string]$BaseDir)
@@ -259,6 +261,23 @@ if ($ymirDllLen -lt $MinReleaseYmirDllBytes -or $ymirDllLen -gt $MaxReleaseYmirD
 }
 Write-Host "Verified Release ymir_box3d.dll ($ymirDllLen B)."
 
+Write-Host "`n[1b/5] Building Release rtd_hbgpu.dll..."
+$hbGpuProj = Join-Path $RepoRoot "src\RustToDust.HbGpu\RustToDust.HbGpu.csproj"
+& dotnet build $hbGpuProj -c Release -p:HbGpuNativeConfiguration=Release --disable-build-servers -p:UseSharedCompilation=false -nr:false
+if ($LASTEXITCODE -ne 0) {
+    throw "dotnet build RustToDust.HbGpu failed with exit code $LASTEXITCODE."
+}
+
+$hbGpuDllPath = Join-Path $RepoRoot "artifacts\hbgpu-native\Release\bin\Release\rtd_hbgpu.dll"
+if (-not (Test-Path $hbGpuDllPath)) {
+    throw "Release rtd_hbgpu.dll not found at '$hbGpuDllPath'."
+}
+$hbGpuDllLen = (Get-Item $hbGpuDllPath).Length
+if ($hbGpuDllLen -lt $MinReleaseHbGpuDllBytes -or $hbGpuDllLen -gt $MaxReleaseHbGpuDllBytes) {
+    throw "rtd_hbgpu.dll size outside Release range ($MinReleaseHbGpuDllBytes..$MaxReleaseHbGpuDllBytes B): got $hbGpuDllLen bytes at '$hbGpuDllPath'."
+}
+Write-Host "Verified Release rtd_hbgpu.dll ($hbGpuDllLen B)."
+
 # Step 2: Export Windows Desktop Release via Godot
 Write-Host "`n[2/5] Exporting Windows Desktop Release..."
 if (Test-Path $StageDir) {
@@ -318,10 +337,12 @@ if (-not $stagedDataDir) {
 # Remove PDBs if any slipped through
 Get-ChildItem -Path $StageDir -Recurse -Filter "*.pdb" -File | Remove-Item -Force
 
-# Step 3: Stage Release ymir_box3d.dll & runtime assets/
-Write-Host "`n[3/5] Staging Release ymir_box3d.dll and runtime assets/..."
+# Step 3: Stage Release ymir_box3d.dll, rtd_hbgpu.dll, licenses & runtime assets/
+Write-Host "`n[3/5] Staging Release native DLLs, licenses, and runtime assets/..."
 Copy-Item -Path $ymirDllPath -Destination (Join-Path $StageDir "ymir_box3d.dll") -Force
 Copy-Item -Path $ymirDllPath -Destination (Join-Path $stagedDataDir "ymir_box3d.dll") -Force
+Copy-Item -Path $hbGpuDllPath -Destination (Join-Path $StageDir "rtd_hbgpu.dll") -Force
+Copy-Item -Path $hbGpuDllPath -Destination (Join-Path $stagedDataDir "rtd_hbgpu.dll") -Force
 
 $fontLicenseSrc = Join-Path $ClientDir "fonts\MONASPACE_LICENSE.txt"
 if (-not (Test-Path $fontLicenseSrc)) {
@@ -329,13 +350,26 @@ if (-not (Test-Path $fontLicenseSrc)) {
 }
 Copy-Item -Path $fontLicenseSrc -Destination (Join-Path $StageDir "MONASPACE_LICENSE.txt") -Force
 
+$thirdPartySrc = Join-Path $RepoRoot "THIRD_PARTY_NOTICES.txt"
+if (-not (Test-Path $thirdPartySrc)) {
+    throw "Required third-party notices missing: '$thirdPartySrc'."
+}
+Copy-Item -Path $thirdPartySrc -Destination (Join-Path $StageDir "THIRD_PARTY_NOTICES.txt") -Force
+
 $stagedAssetsDir = Join-Path $StageDir "assets"
 $vCount = Copy-FilteredTree -SourceDir (Join-Path $AssetsSrcDir "vehicles") -DestDir (Join-Path $stagedAssetsDir "vehicles") -IncludeExtensions @(".glb", ".cc", ".json")
 $gCount = Copy-FilteredTree -SourceDir (Join-Path $AssetsSrcDir "gear") -DestDir (Join-Path $stagedAssetsDir "gear") -IncludeExtensions @(".glb")
 $dCount = Copy-FilteredTree -SourceDir (Join-Path $AssetsSrcDir "decals") -DestDir (Join-Path $stagedAssetsDir "decals") -IncludeExtensions @(".png")
 $aCount = Copy-FilteredTree -SourceDir (Join-Path $AssetsSrcDir "audio") -DestDir (Join-Path $stagedAssetsDir "audio") -IncludeExtensions @(".wav", ".md")
+$fCount = Copy-FilteredTree -SourceDir (Join-Path $AssetsSrcDir "fonts") -DestDir (Join-Path $stagedAssetsDir "fonts") -IncludeExtensions @(".ttf", ".txt", ".md")
 $mCount = Copy-FilteredTree -SourceDir (Join-Path $AssetsSrcDir "maps\sion") -DestDir (Join-Path $stagedAssetsDir "maps\sion") -IncludeExtensions @(".json", ".f32", ".png", ".bin", ".glb")
-Write-Host "Staged runtime assets: vehicles=$vCount gear=$gCount decals=$dCount audio=$aCount sion=$mCount"
+foreach ($reqFontFile in @("Krypton.ttf", "OFL-1.1.txt", "HARFBUZZ-COPYING.txt")) {
+    $reqPath = Join-Path (Join-Path $stagedAssetsDir "fonts") $reqFontFile
+    if (-not (Test-Path $reqPath)) {
+        throw "Required staged font/license file missing: '$reqPath'."
+    }
+}
+Write-Host "Staged runtime assets: vehicles=$vCount gear=$gCount decals=$dCount audio=$aCount fonts=$fCount sion=$mCount"
 
 # Step 4: Create ZIP and SHA256SUMS.txt
 Write-Host "`n[4/5] Packaging $ZipName..."

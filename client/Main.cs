@@ -311,6 +311,10 @@ public partial class Main : Node3D
             {
                 _atmosphere.VolumetricEffect.ProfilingEnabled = true;
             }
+            if (_hud?.HbCanvas is not null)
+            {
+                _hud.HbCanvas.ProfilingEnabled = true;
+            }
         }
         else if (int.TryParse(System.Environment.GetEnvironmentVariable("RTD_AUTO_EXIT_FRAMES"), out int autoExitFrames) && autoExitFrames > 0)
         {
@@ -1599,6 +1603,10 @@ public partial class Main : Node3D
             double vpGpuMs = RenderingServer.ViewportGetMeasuredRenderTimeGpu(vpRid);
             double vpCpuMs = RenderingServer.ViewportGetMeasuredRenderTimeCpu(vpRid);
             GD.Print($"Cut10bGpuMs: total={volFx.LastTotalGpuMs:F3} flow={volFx.LastFlowGpuMs:F3} cull={volFx.LastCullGpuMs:F3} march={volFx.LastMarchGpuMs:F3} comp={volFx.LastCompGpuMs:F3} viewportGpuMs={vpGpuMs:F2} viewportCpuMs={vpCpuMs:F2}");
+        }
+        if (_hud?.HbCanvas is { } hb)
+        {
+            GD.Print($"HbGpuHud: drawCalls={hb.LastDrawCallCount} quads={hb.LastQuadCount} gpuMs={hb.LastHbGpuMs:F4}");
         }
         if (_session is not null)
         {

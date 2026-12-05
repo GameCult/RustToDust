@@ -2,12 +2,13 @@ shader_type canvas_item;
 render_mode blend_premul_alpha;
 
 // Port of Aetheria's UI/Inventory Grid shader to Godot 4 Forward+ Vulkan.
-// Evaluates analytical corner-folded texel boxes for hull/hardpoint silhouettes, L-brackets,
-// hairline rules, direct bilinear heat glow, hit-pulse flash, and 45-degree fracture hatching.
+// Evaluates stateless interior cell fill: corner-folded texel masks, bilinear heat glow,
+// hit-pulse flash, and 45-degree fracture hatching. Crisp vector frames, L-brackets,
+// stripped X-marks, and Krypton labels are rendered by HbGpuCanvas on top.
 //
 // data_tex (3W x H, filter_nearest):
 //   3x + 0 : cell/item fill & armor tint (RGBA)
-//   3x + 1 : border/bracket accent color (RGBA)
+//   3x + 1 : reserved / accent tint
 //   3x + 2 : R = 8-bit neighbor mismatch mask (N,E,S,W,NE,SE,SW,NW)
 //            G = flags (bit0=present, bit1=item, bit2=hover, bit3=damaged/stripped, bit4=compatible, bit5=border_radiator)
 //            B = reserved (0)
@@ -23,17 +24,9 @@ uniform sampler2D temp_tex : filter_linear, repeat_disable;
 uniform vec2 grid_size = vec2(4.0, 5.0);
 uniform vec2 rect_size = vec2(180.0, 225.0);
 
-// Look parameters in Aetheria texel units
-uniform float icon_texel = 1.51515;
 uniform float bg_texel = 1.0;
-uniform float rule_inset = 1.5;
-uniform float rule_width = 1.0;
-uniform float arm_texels = 1.25;
 uniform float fill_inset = 2.6;
 uniform float softness = 1.0;
-uniform float rule_alpha = 0.34;
-uniform float bracket_alpha = 1.0;
-uniform float fill_alpha = 0.14;
 
 const float FAR = 1000.0;
 
@@ -45,7 +38,7 @@ float box_profile(float x, float lo, float hi, float soft) {
 	return clamp(1.0 - outside / soft, 0.0, 1.0);
 }
 
-float eval_layer(vec2 p, float cell_px, float texel, uint mask, bool is_item, bool is_icon, float aa_px) {
+float eval_bg_mask(vec2 p, float cell_px, float texel, uint mask, float aa_px) {
 	float t = min(texel, cell_px / 8.0);
 	bool left = p.x < cell_px * 0.5;
 	bool top = p.y >= cell_px * 0.5;
@@ -69,36 +62,7 @@ float eval_layer(vec2 p, float cell_px, float texel, uint mask, bool is_item, bo
 	if (concave) {
 		f -= box_profile(x, -FAR, fill_inset - 0.5, soft) * box_profile(y, -FAR, fill_inset - 0.5, soft);
 	}
-	f = clamp(f, 0.0, 1.0);
-	if (!is_icon) {
-		return f;
-	}
-
-	float a = is_item ? fill_alpha * f : 0.0;
-	float ri = rule_inset;
-	float rlo = ri - (rule_width - 1.0) * 0.5;
-	float rhi = ri + (rule_width - 1.0) * 0.5;
-	float rx = box_profile(x, rlo, rhi, soft);
-	float ry = box_profile(y, rlo, rhi, soft);
-	float arms = arm_texels >= 1.0 ? 1.0 : 0.0;
-
-	if (v) {
-		a += rule_alpha * ry * (h ? box_profile(x, ri, FAR, soft) : 1.0);
-	}
-	if (h) {
-		a += rule_alpha * rx * (v ? box_profile(y, ri + 1.0, FAR, soft) : 1.0);
-	}
-	if (v && h) {
-		a += (bracket_alpha - rule_alpha) * (ry * box_profile(x, ri, ri + arm_texels, soft) + arms * rx * box_profile(y, ri + 1.0, ri + arm_texels, soft));
-	} else if (concave) {
-		a += bracket_alpha * (ry * box_profile(x, ri - arm_texels, ri, soft) + arms * rx * box_profile(y, ri - arm_texels, ri - 1.0, soft));
-	} else if (!v && !h) {
-		// Faint cell subdivision hairline across matched internal cell boundaries
-		float sub_x = box_profile(x, 0.0, 0.65, soft);
-		float sub_y = box_profile(y, 0.0, 0.65, soft);
-		a += 0.14 * max(sub_x, sub_y);
-	}
-	return clamp(a, 0.0, 1.0);
+	return clamp(f, 0.0, 1.0);
 }
 
 vec3 thermal_ramp(float t) {
@@ -136,7 +100,6 @@ void fragment() {
 		float tex_w = safe_grid.x * 3.0;
 		float ty = (cellf.y + 0.5) / safe_grid.y;
 		vec4 cell_fill = textureLod(data_tex, vec2((cellf.x * 3.0 + 0.5) / tex_w, ty), 0.0);
-		vec4 border_accent = textureLod(data_tex, vec2((cellf.x * 3.0 + 1.5) / tex_w, ty), 0.0);
 		vec4 meta = textureLod(data_tex, vec2((cellf.x * 3.0 + 2.5) / tex_w, ty), 0.0);
 
 		uint mask = uint(round(meta.r * 255.0));
@@ -146,7 +109,6 @@ void fragment() {
 		if ((flags & 1u) == 0u) {
 			COLOR = vec4(0.0);
 		} else {
-			bool is_item = (flags & 2u) != 0u;
 			bool is_hover = (flags & 4u) != 0u;
 			bool is_damaged = (flags & 8u) != 0u;
 			bool is_compatible = (flags & 16u) != 0u;
@@ -155,8 +117,7 @@ void fragment() {
 			float plateau_stress = temp_sample.g;
 			vec3 heat_col = thermal_ramp(norm_temp);
 
-			float a_bg = eval_layer(p, S, bg_texel, mask, false, false, aa_px) * cell_fill.a;
-			float a_rules = eval_layer(p, S, icon_texel, mask, is_item, true, aa_px);
+			float a_bg = eval_bg_mask(p, S, bg_texel, mask, aa_px) * cell_fill.a;
 
 			// Intact vs stripped (Armor == 0) interior fill with always-active subtle bilinear heat glow on hot cells
 			float hot_blend = smoothstep(0.05, 0.65, norm_temp) * 0.56;
@@ -174,6 +135,10 @@ void fragment() {
 			base_rgb += heat_col * (0.20 * norm_temp + 0.30 * overheat_glow);
 			base_rgb = clamp(base_rgb, vec3(0.0), vec3(1.0));
 
+			if (is_compatible) {
+				float pulse = 0.72 + 0.28 * sin(TIME * 6.5);
+				base_rgb = mix(base_rgb, vec3(0.96, 0.82, 0.30), 0.16 * pulse);
+			}
 			if (is_hover) {
 				base_rgb = mix(base_rgb, vec3(0.95, 0.94, 0.88), 0.16);
 			}
@@ -182,27 +147,8 @@ void fragment() {
 			vec3 flash_col = vec3(1.0, 0.76, 0.38);
 			base_rgb = clamp(mix(base_rgb, flash_col, hit_pulse * 0.85), vec3(0.0), vec3(1.0));
 
-			vec3 accent_rgb = border_accent.rgb;
-			if (is_damaged) {
-				accent_rgb = mix(accent_rgb, vec3(0.92, 0.26, 0.18), 0.70);
-			}
-			if (is_compatible) {
-				float pulse = 0.72 + 0.28 * sin(TIME * 6.5);
-				accent_rgb = mix(accent_rgb, vec3(0.96, 0.82, 0.30), pulse);
-				a_rules = clamp(a_rules * 1.35, 0.0, 1.0);
-			}
-			if (is_hover) {
-				accent_rgb = mix(accent_rgb, vec3(1.0), 0.35);
-				a_rules = clamp(a_rules * 1.25, 0.0, 1.0);
-			}
-			accent_rgb = clamp(mix(accent_rgb, flash_col, hit_pulse * 0.90), vec3(0.0), vec3(1.0));
-
-			float icon_alpha = clamp(a_rules * border_accent.a, 0.0, 1.0);
-			vec3 icon_rgb = clamp(accent_rgb, vec3(0.0), vec3(1.0));
-
-			float out_a = clamp(icon_alpha + a_bg * (1.0 - icon_alpha), 0.0, 1.0);
-			vec3 out_rgb = min(icon_rgb * icon_alpha + base_rgb * a_bg * (1.0 - icon_alpha), vec3(out_a));
-			out_rgb = max(out_rgb, vec3(0.0));
+			float out_a = clamp(a_bg, 0.0, 1.0);
+			vec3 out_rgb = clamp(base_rgb, vec3(0.0), vec3(1.0)) * out_a;
 			COLOR = vec4(out_rgb, out_a);
 		}
 	}

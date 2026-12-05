@@ -287,15 +287,23 @@ public partial class Smoke : Node
         var invShader = _main.Hud.Schematic.ShaderMaterial.Shader;
         Check(invShader is not null && !string.IsNullOrWhiteSpace(invShader.Code),
             "inventory_grid.gdshader failed to load");
+        Check(_main.Hud.HbCanvas is not null, "Expected Hud.HbCanvas to be initialized");
 
-        int chromeCount = 0;
-        foreach (var mat in _main.Hud.GetChromeMaterials())
+        // Warm up HUD HbGpuCanvas and verify steady-state Sync allocates zero managed bytes
+        _main.Hud.Sync(_main.Session);
+        _main.Hud.Sync(_main.Session);
+        _main.Hud.Sync(_main.Session);
+        Check(_main.Hud.HbCanvas!.LastQuadCount > 50,
+            $"Expected Hud.HbCanvas.LastQuadCount > 50 after Sync, got {_main.Hud.HbCanvas.LastQuadCount}");
+        long gcBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 16; i++)
         {
-            chromeCount++;
-            Check(mat.Shader is not null && !string.IsNullOrWhiteSpace(mat.Shader.Code),
-                $"panel_chrome.gdshader failed to load on HUD panel #{chromeCount}");
+            _main.Hud.Sync(_main.Session);
         }
-        Check(chromeCount == 6, $"Expected 6 ChromePanel materials on HUD, got {chromeCount}");
+        long gcAfter = GC.GetAllocatedBytesForCurrentThread();
+        long gcDelta = gcAfter - gcBefore;
+        GD.Print($"SMOKE INFO: Steady-state Hud.Sync x16 managed allocs={gcDelta} B");
+        Check(gcDelta == 0, $"Expected 0 B managed allocations across steady-state Hud.Sync x16, got {gcDelta} B");
 
         // Pack a real Ironclad chassis with mounted modules, thermal gradient, stripped cell, and active hit-pulse
         var testGrid = new ChassisGrid(Catalog.Ironclad);
@@ -488,7 +496,7 @@ public partial class Smoke : Node
         Check(raptorHoleScanned > 1000, $"Expected > 1000 inactive hole pixels scanned on Raptor, got {raptorHoleScanned}");
         Check(raptorHoleLit == 0, $"Expected 0 lit/opaque pixels in inactive Raptor cell holes, got {raptorHoleLit}");
 
-        // Finding 5 GPU check: LabelsOverlay redraws on temp-only change & compatibility highlights update when Cargo[0] swaps at unchanged index 0
+        // Cut 14b GPU check: HbGpuCanvas overlay re-emits on temp-only change & compatibility highlights update when Cargo[0] swaps at unchanged index 0
         {
             raptorGrid.Cargo.Clear();
             Check(raptorGrid.TryAddCargo(Catalog.Autocannon), "Expected Autocannon in Raptor Cargo[0]");
@@ -496,8 +504,8 @@ public partial class Smoke : Node
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
 
-            int drawCountBeforeTemp = vpGrid.LabelsDrawCount;
-            string? tagBeforeTemp = vpGrid.GetLastDrawnLabel("hp.engine.chest");
+            int emitCountBeforeTemp = vpGrid.OverlayEmitCount;
+            string? tagBeforeTemp = vpGrid.GetLastEmittedLabel("hp.engine.chest");
             var cargoImgWeapon = gridVp.GetTexture().GetImage();
 
             // Temp-only change (no armor hit, no mount change)
@@ -507,10 +515,10 @@ public partial class Smoke : Node
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
 
-            int drawCountAfterTemp = vpGrid.LabelsDrawCount;
-            string? tagAfterTemp = vpGrid.GetLastDrawnLabel("hp.engine.chest");
-            Check(drawCountAfterTemp > drawCountBeforeTemp,
-                $"Expected LabelsOverlay to redraw on temp-only change ({drawCountBeforeTemp} -> {drawCountAfterTemp})");
+            int emitCountAfterTemp = vpGrid.OverlayEmitCount;
+            string? tagAfterTemp = vpGrid.GetLastEmittedLabel("hp.engine.chest");
+            Check(emitCountAfterTemp > emitCountBeforeTemp,
+                $"Expected InventoryGridControl HbGpu overlay to re-emit on temp-only change ({emitCountBeforeTemp} -> {emitCountAfterTemp})");
             Check(!string.Equals(tagBeforeTemp, tagAfterTemp, StringComparison.Ordinal),
                 $"Expected engine temp label text to update on temp-only change ('{tagBeforeTemp}' -> '{tagAfterTemp}')");
 
@@ -525,47 +533,31 @@ public partial class Smoke : Node
             GD.Print($"SMOKE INFO: InventoryGrid Cargo[0] swap diff pixels={cargoDiff}, label '{tagBeforeTemp}'->'{tagAfterTemp}'");
             Check(cargoDiff > 50,
                 $"Expected Cargo[0] replacement at unchanged index 0 to update compatibility highlight pixels (>50), got {cargoDiff}");
+            Check(vpGrid.StandaloneCanvas is { LastDrawCallCount: 1 },
+                $"Expected standalone InventoryGridControl HbGpuCanvas to render in 1 draw call, got {vpGrid.StandaloneCanvas?.LastDrawCallCount ?? -1}");
         }
 
         gridVp.QueueFree();
 
-        // GPU verification for panel_chrome.gdshader
-        var chromeVp = new SubViewport
-        {
-            Size = new Vector2I(240, 120),
-            TransparentBg = true,
-            RenderTargetUpdateMode = SubViewport.UpdateMode.Always
-        };
-        var chromeShader = GD.Load<Shader>("res://panel_chrome.gdshader");
-        var chromeMat = new ShaderMaterial { Shader = chromeShader };
-        chromeMat.SetShaderParameter("rect_size", new Vector2(240f, 120f));
-        chromeMat.SetShaderParameter("accent_color", Color.FromHtml("#e08a4a"));
-        var chromeImgTex = Image.CreateEmpty(1, 1, false, Image.Format.Rgba8);
-        chromeImgTex.SetPixel(0, 0, Colors.White);
-        var chromeRect = new TextureRect
-        {
-            Texture = ImageTexture.CreateFromImage(chromeImgTex),
-            Size = new Vector2(240f, 120f),
-            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
-            StretchMode = TextureRect.StretchModeEnum.Scale,
-            Material = chromeMat
-        };
-        chromeVp.AddChild(chromeRect);
-        AddChild(chromeVp);
-
+        // Cut 14b Vulkan single-draw-call verification on live Hud.HbCanvas
+        _main.Hud.Sync(_main.Session);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-
-        var chromeImg = chromeVp.GetTexture().GetImage();
-        int chromeOpaque = CountNonZeroAlphaPixels(chromeImg, 0.08f);
-        Color cornerPx = chromeImg.GetPixel(2, 2);
-        Color centerPx = chromeImg.GetPixel(120, 60);
-        GD.Print($"SMOKE INFO: panel_chrome GPU opaque={chromeOpaque}, corner={cornerPx}, center={centerPx}");
-        Check(chromeOpaque > 10000, $"Expected > 10000 rendered pixels from panel_chrome.gdshader, got {chromeOpaque}");
-        Check(cornerPx.R > centerPx.R + 0.25f,
-            $"Expected L-bracket corner pixel ({cornerPx}) to be accented brighter than panel center ({centerPx})");
-
-        chromeVp.QueueFree();
+        var hudHb = _main.Hud.HbCanvas;
+        Check(hudHb.LastDrawCallCount == 1, $"Expected Hud.HbCanvas LastDrawCallCount == 1, got {hudHb.LastDrawCallCount}");
+        Check(hudHb.TryReadbackRgba8(out byte[] hudRgba, out int hudW, out int hudH),
+            "Expected Hud.HbCanvas.TryReadbackRgba8 to succeed on Vulkan");
+        int hudNonZero = 0;
+        int hudPremulViol = 0;
+        for (int i = 0; i + 3 < hudRgba.Length; i += 4)
+        {
+            byte r = hudRgba[i], g = hudRgba[i + 1], b = hudRgba[i + 2], a = hudRgba[i + 3];
+            if (a > 0) hudNonZero++;
+            if (r > a || g > a || b > a) hudPremulViol++;
+        }
+        GD.Print($"SMOKE INFO: Hud.HbCanvas Vulkan {hudW}x{hudH} quads={hudHb.LastQuadCount}, drawCalls={hudHb.LastDrawCallCount}, nonZeroPx={hudNonZero}, premulViol={hudPremulViol}");
+        Check(hudNonZero > 4000, $"Expected > 4000 rendered pixels in Hud.HbCanvas, got {hudNonZero}");
+        Check(hudPremulViol == 0, $"Expected 0 premul violations in Hud.HbCanvas, got {hudPremulViol}");
     }
 
     private async Task MaybeCapturePreviewAsync(bool isHeadless)
@@ -2216,9 +2208,8 @@ public partial class Smoke : Node
             _main.Hud.SimulateCellHover(new Vector2I(pWeaponHpSpec.X, pWeaponHpSpec.Y), pWeaponHpSpec);
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
 
-            int chromeCount = 0;
-            foreach (var _ in _main.Hud.GetChromeMaterials()) chromeCount++;
-            Check(chromeCount == 6, $"Expected 6 HUD chrome panels, got {chromeCount}");
+            Check(_main.Hud.HbCanvas.LastQuadCount > 50,
+                $"Expected Hud.HbCanvas.LastQuadCount > 50 in Garage mode, got {_main.Hud.HbCanvas.LastQuadCount}");
             Check(_main.Hud.HoverLabelText.Contains(sabotDream.ManufacturerLabel) && _main.Hud.HoverLabelText.Contains('\n'),
                 $"Expected 2-line Borderlands hover tooltip with manufacturer badge, got: {_main.Hud.HoverLabelText}");
             Check(_main.Hud.GarageDetailsText.Contains(sabotDream.SummaryLine1) && _main.Hud.GarageDetailsText.Contains(sabotDream.SummaryLine2),

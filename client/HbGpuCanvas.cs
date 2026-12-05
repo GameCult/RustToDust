@@ -14,6 +14,8 @@ public partial class HbGpuCanvas : Control
 {
     public const byte DefaultFontId = 0;
     private const int PushConstantBytes = 80; // mat4 (64) + vec2 viewport (8) + vec2 logicalSize (8)
+    private const int AtlasTexWidth = 1024;
+    private const int AtlasTexHeight = 256; // 1024 * 256 = 262,144 == HbGpuAtlasAllocator.TotalTexels
 
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
     private struct PushConstants
@@ -34,6 +36,8 @@ public partial class HbGpuCanvas : Control
 
     private readonly object _syncLock = new();
     private readonly HbGpuQuadInstance[] _stagedQuads = new HbGpuQuadInstance[HbGpuCommandWriter.MaxQuads];
+    private readonly byte[] _stagedAtlasMirror = new byte[HbGpuAtlasAllocator.TotalBytes];
+    private bool _stagedAtlasDirty;
     private int _stagedQuadCount;
     private float _stagedLogicalW = 1280f;
     private float _stagedLogicalH = 720f;
@@ -89,7 +93,7 @@ public partial class HbGpuCanvas : Control
             AddChild(_outputRect);
             _outputRect.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
 
-            _backend = new HbGpuVulkanBackend(_outputTexRd, _atlas);
+            _backend = new HbGpuVulkanBackend(_outputTexRd);
             _renderCallable = Callable.From(RenderOnRenderThread);
             _disposeCallable = Callable.From(DisposeOnRenderThread);
         }
@@ -277,6 +281,72 @@ public partial class HbGpuCanvas : Control
             color.R, color.G, color.B, color.A);
     }
 
+    public void DrawChevron(float cx, float cy, float sizePx, float angleRad, Color color)
+    {
+        CachedBlob blob = HbGpuVectorShapes.GetChevronTriangle(_blobCache);
+        float s = sizePx * 0.001f;
+        float cos = MathF.Cos(angleRad);
+        float sin = MathF.Sin(angleRad);
+        _writer.DrawBlob(
+            blob, cx, cy,
+            -sin * s, cos * s,
+            cos * s, sin * s,
+            0f, 0f,
+            color.R, color.G, color.B, color.A);
+    }
+
+    public void DrawDiamond(float cx, float cy, float radiusPx, Color color,
+        uint clipMinPacked = 0, uint clipMaxPacked = HbGpuQuadInstance.Unclipped)
+    {
+        CachedBlob blob = HbGpuVectorShapes.GetDiamondBlip(_blobCache);
+        float s = radiusPx * 0.002f;
+        _writer.DrawBlob(
+            blob, cx, cy,
+            s, 0f, 0f, -s,
+            0f, 0f,
+            color.R, color.G, color.B, color.A,
+            stemDarken: false, clipMinPacked, clipMaxPacked);
+    }
+
+    public void DrawRectOutline(float x, float y, float w, float h, float thicknessPx, Color color,
+        uint clipMinPacked = 0, uint clipMaxPacked = HbGpuQuadInstance.Unclipped)
+    {
+        if (w <= 0f || h <= 0f || thicknessPx <= 0f)
+        {
+            return;
+        }
+        float t = thicknessPx;
+        DrawRectFilled(x, y, w, t, color, clipMinPacked, clipMaxPacked);
+        DrawRectFilled(x, y + h - t, w, t, color, clipMinPacked, clipMaxPacked);
+        DrawRectFilled(x, y + t, t, MathF.Max(0f, h - 2f * t), color, clipMinPacked, clipMaxPacked);
+        DrawRectFilled(x + w - t, y + t, t, MathF.Max(0f, h - 2f * t), color, clipMinPacked, clipMaxPacked);
+    }
+
+    public void DrawPanelFrame(Rect2 rect, Color bgCol, Color borderCol, Color accentCol,
+        float cornerLen = 12f, float borderPx = 1.5f, bool drawBg = true)
+    {
+        float x = rect.Position.X;
+        float y = rect.Position.Y;
+        float w = rect.Size.X;
+        float h = rect.Size.Y;
+        if (w < 2f || h < 2f)
+        {
+            return;
+        }
+        if (drawBg)
+        {
+            DrawRectFilled(x, y, w, h, bgCol);
+        }
+        DrawRectOutline(x, y, w, h, borderPx, borderCol);
+
+        float arm = MathF.Min(cornerLen, MathF.Min(w, h) * 0.4f);
+        float cThick = MathF.Max(borderPx + 0.5f, 2.0f);
+        DrawTargetBracketCorner(x, y, arm, cThick, 0, accentCol);
+        DrawTargetBracketCorner(x + w, y, arm, cThick, 1, accentCol);
+        DrawTargetBracketCorner(x + w, y + h, arm, cThick, 2, accentCol);
+        DrawTargetBracketCorner(x, y + h, arm, cThick, 3, accentCol);
+    }
+
     public void DrawArcStrokeDynamic(float cx, float cy, float radiusPx, float strokePx, float startRadScreen, float endRadScreen, Color color)
     {
         if (radiusPx <= 0f || strokePx <= 0f)
@@ -313,6 +383,11 @@ public partial class HbGpuCanvas : Control
             if (count > 0)
             {
                 Array.Copy(_writer.RawBuffer, 0, _stagedQuads, 0, count);
+            }
+            if (_atlas.PendingChunkCount > 0)
+            {
+                _atlas.DrainToMirror(_stagedAtlasMirror);
+                _stagedAtlasDirty = true;
             }
             _stagedQuadCount = count;
             _stagedLogicalW = logicalW;
@@ -367,9 +442,6 @@ public partial class HbGpuCanvas : Control
             return;
         }
 
-        int quadCount;
-        float logicalW, logicalH;
-        int physW, physH;
         lock (_syncLock)
         {
             if (!_hasStagedFrame)
@@ -377,12 +449,17 @@ public partial class HbGpuCanvas : Control
                 return;
             }
             _hasStagedFrame = false;
-            quadCount = _stagedQuadCount;
-            logicalW = _stagedLogicalW;
-            logicalH = _stagedLogicalH;
-            physW = _stagedPhysW;
-            physH = _stagedPhysH;
-            _backend.RenderFrame(_stagedQuads, quadCount, logicalW, logicalH, physW, physH);
+            bool atlasDirty = _stagedAtlasDirty;
+            _stagedAtlasDirty = false;
+            _backend.RenderFrame(
+                _stagedQuads,
+                _stagedQuadCount,
+                _stagedAtlasMirror,
+                atlasDirty,
+                _stagedLogicalW,
+                _stagedLogicalH,
+                _stagedPhysW,
+                _stagedPhysH);
         }
     }
 
@@ -430,21 +507,35 @@ public partial class HbGpuCanvas : Control
 
     public override void _ExitTree()
     {
+        ReleaseResources(disposing: true);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        ReleaseResources(disposing);
+        base.Dispose(disposing);
+    }
+
+    private void ReleaseResources(bool disposing)
+    {
         if (_disposed)
         {
             return;
         }
         _disposed = true;
 
-        if (_outputTexRd is not null)
+        if (disposing)
         {
-            _outputTexRd.TextureRdRid = new Rid();
-        }
+            if (_outputTexRd is not null)
+            {
+                _outputTexRd.TextureRdRid = new Rid();
+            }
 
-        if (_backend is not null && RenderingServer.GetRenderingDevice() is not null)
-        {
-            RenderingServer.CallOnRenderThread(_disposeCallable);
-            RenderingServer.ForceSync();
+            if (_backend is not null && RenderingServer.GetRenderingDevice() is not null)
+            {
+                RenderingServer.CallOnRenderThread(_disposeCallable);
+                RenderingServer.ForceSync();
+            }
         }
 
         _fontCache.Dispose();
@@ -453,9 +544,7 @@ public partial class HbGpuCanvas : Control
     private sealed class HbGpuVulkanBackend
     {
         private readonly Texture2Drd _outputTexRd;
-        private readonly HbGpuAtlasAllocator _atlas;
 
-        private readonly byte[] _atlasMirrorBytes = new byte[HbGpuAtlasAllocator.TotalBytes];
         private readonly byte[] _quadUploadBytes = new byte[HbGpuCommandWriter.MaxQuads * 80];
         private readonly byte[] _pushConstantBytes = new byte[PushConstantBytes];
         private static readonly Color[] ClearColors = { new Color(0f, 0f, 0f, 0f) };
@@ -466,7 +555,8 @@ public partial class HbGpuCanvas : Control
 
         private Rid _shaderRid;
         private Rid _pipelineRid;
-        private Rid _atlasBufRid;
+        private Rid _nearestSamplerRid;
+        private Rid _atlasTexRid;
         private Rid _quadSsboRid;
         private Rid _uniformSetRid;
         private Rid _colorTexRid;
@@ -481,15 +571,16 @@ public partial class HbGpuCanvas : Control
         public double LastHbGpuMs { get; private set; }
         public int LastDrawCallCount { get; private set; }
 
-        public HbGpuVulkanBackend(Texture2Drd outputTexRd, HbGpuAtlasAllocator atlas)
+        public HbGpuVulkanBackend(Texture2Drd outputTexRd)
         {
             _outputTexRd = outputTexRd;
-            _atlas = atlas;
         }
 
         public void RenderFrame(
             HbGpuQuadInstance[] quads,
             int quadCount,
+            byte[] atlasMirrorBytes,
+            bool atlasDirty,
             float logicalW,
             float logicalH,
             int physW,
@@ -506,15 +597,9 @@ public partial class HbGpuCanvas : Control
                 return;
             }
 
-            bool atlasDirty = _atlas.PendingChunkCount > 0;
-            if (atlasDirty)
-            {
-                _atlas.DrainToMirror(_atlasMirrorBytes);
-            }
-
             if (!_initialized)
             {
-                if (!TryInitialize(rd, physW, physH))
+                if (!TryInitialize(rd, atlasMirrorBytes, physW, physH))
                 {
                     _failed = true;
                     return;
@@ -524,7 +609,7 @@ public partial class HbGpuCanvas : Control
             {
                 if (atlasDirty)
                 {
-                    RebuildAtlasBufferAndUniformSet(rd);
+                    rd.TextureUpdate(_atlasTexRid, 0, atlasMirrorBytes);
                 }
                 if (physW != _fbWidth || physH != _fbHeight)
                 {
@@ -590,30 +675,43 @@ public partial class HbGpuCanvas : Control
             }
         }
 
-        private void RebuildAtlasBufferAndUniformSet(RenderingDevice rd)
+        private void CreateAtlasAndUniformSet(RenderingDevice rd, byte[] initialAtlasBytes)
         {
-            if (_uniformSetRid.IsValid)
+            var nearestState = new RDSamplerState
             {
-                rd.FreeRid(_uniformSetRid);
-                _uniformSetRid = new Rid();
-            }
-            if (_atlasBufRid.IsValid)
-            {
-                rd.FreeRid(_atlasBufRid);
-                _atlasBufRid = new Rid();
-            }
+                MinFilter = RenderingDevice.SamplerFilter.Nearest,
+                MagFilter = RenderingDevice.SamplerFilter.Nearest,
+                RepeatU = RenderingDevice.SamplerRepeatMode.ClampToEdge,
+                RepeatV = RenderingDevice.SamplerRepeatMode.ClampToEdge,
+                RepeatW = RenderingDevice.SamplerRepeatMode.ClampToEdge
+            };
+            _nearestSamplerRid = rd.SamplerCreate(nearestState);
 
-            _atlasBufRid = rd.TextureBufferCreate(
-                HbGpuAtlasAllocator.TotalTexels,
-                RenderingDevice.DataFormat.R16G16B16A16Sint,
-                _atlasMirrorBytes);
+            var atlasFmt = new RDTextureFormat
+            {
+                TextureType = RenderingDevice.TextureType.Type2D,
+                Format = RenderingDevice.DataFormat.R16G16B16A16Sint,
+                Width = AtlasTexWidth,
+                Height = AtlasTexHeight,
+                Depth = 1,
+                ArrayLayers = 1,
+                Mipmaps = 1,
+                Samples = RenderingDevice.TextureSamples.Samples1,
+                UsageBits = RenderingDevice.TextureUsageBits.SamplingBit
+                          | RenderingDevice.TextureUsageBits.CanUpdateBit
+            };
+            _atlasTexRid = rd.TextureCreate(
+                atlasFmt,
+                new RDTextureView(),
+                new Godot.Collections.Array<byte[]> { initialAtlasBytes });
 
             var u0 = new RDUniform
             {
-                UniformType = RenderingDevice.UniformType.TextureBuffer,
+                UniformType = RenderingDevice.UniformType.SamplerWithTexture,
                 Binding = 0
             };
-            u0.AddId(_atlasBufRid);
+            u0.AddId(_nearestSamplerRid);
+            u0.AddId(_atlasTexRid);
 
             var u1 = new RDUniform
             {
@@ -660,7 +758,7 @@ public partial class HbGpuCanvas : Control
             }
         }
 
-        private bool TryInitialize(RenderingDevice rd, int physW, int physH)
+        private bool TryInitialize(RenderingDevice rd, byte[] initialAtlasBytes, int physW, int physH)
         {
             _rd = rd;
 
@@ -694,7 +792,7 @@ public partial class HbGpuCanvas : Control
             }
 
             _quadSsboRid = rd.StorageBufferCreate((uint)(HbGpuCommandWriter.MaxQuads * 80));
-            RebuildAtlasBufferAndUniformSet(rd);
+            CreateAtlasAndUniformSet(rd, initialAtlasBytes);
 
             RecreateRenderTarget(rd, physW, physH);
 
@@ -805,7 +903,8 @@ public partial class HbGpuCanvas : Control
             if (_colorTexRid.IsValid) { _rd.FreeRid(_colorTexRid); _colorTexRid = new Rid(); }
             if (_uniformSetRid.IsValid) { _rd.FreeRid(_uniformSetRid); _uniformSetRid = new Rid(); }
             if (_quadSsboRid.IsValid) { _rd.FreeRid(_quadSsboRid); _quadSsboRid = new Rid(); }
-            if (_atlasBufRid.IsValid) { _rd.FreeRid(_atlasBufRid); _atlasBufRid = new Rid(); }
+            if (_atlasTexRid.IsValid) { _rd.FreeRid(_atlasTexRid); _atlasTexRid = new Rid(); }
+            if (_nearestSamplerRid.IsValid) { _rd.FreeRid(_nearestSamplerRid); _nearestSamplerRid = new Rid(); }
             if (_pipelineRid.IsValid) { _rd.FreeRid(_pipelineRid); _pipelineRid = new Rid(); }
             if (_shaderRid.IsValid) { _rd.FreeRid(_shaderRid); _shaderRid = new Rid(); }
 
@@ -886,10 +985,20 @@ void main() {{
         {
             string sharedFrag = HbGpuNative.GetShaderSource(HbGpuShaderStage.Fragment, HbGpuShaderKind.Shared);
             string drawFrag = HbGpuNative.GetShaderSource(HbGpuShaderStage.Fragment, HbGpuShaderKind.Draw);
+            const string oldAtlasDecl = "uniform highp isampler2D hb_gpu_atlas;";
+            const string oldWidthDecl = "uniform int hb_gpu_atlas_width;";
+            if (!sharedFrag.Contains(oldAtlasDecl, StringComparison.Ordinal) ||
+                !sharedFrag.Contains(oldWidthDecl, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("Unexpected hb-gpu-fragment.glsl HB_GPU_ATLAS_2D uniform layout.");
+            }
+            sharedFrag = sharedFrag
+                .Replace(oldAtlasDecl, "layout(set = 0, binding = 0) uniform highp isampler2D hb_gpu_atlas;", StringComparison.Ordinal)
+                .Replace(oldWidthDecl, $"const int hb_gpu_atlas_width = {AtlasTexWidth};", StringComparison.Ordinal);
+
             return $@"#version 450
-#define uniform layout(set = 0, binding = 0) uniform
+#define HB_GPU_ATLAS_2D
 {sharedFrag}
-#undef uniform
 {drawFrag}
 
 layout(push_constant, std430) uniform Push {{
