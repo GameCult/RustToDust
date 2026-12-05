@@ -1,7 +1,7 @@
 shader_type spatial;
 render_mode cull_back, depth_draw_opaque;
 
-// Real-time GLSL 330 (gl_compatibility) port of Brokkr's 6-layer MechPaint.
+// Real-time Forward+ Vulkan port of Brokkr's 6-layer MechPaint.
 // Samples 3D procedural noise in rest-pose object space (v_local_pos, v_local_nrm)
 // so weathering never swims during skeletal/joint animation or chassis motion.
 //
@@ -177,6 +177,7 @@ void fragment() {
 	float mat_metal = metallic;
 	float mat_wear = wear;
 	float mat_mud = mud;
+	float mat_grime = grime;
 	float mat_static_emit = 0.0;
 	if (use_vertex_material) {
 		int band = int(floor((v_mat_data.w + 0.5) * 0.5));
@@ -200,6 +201,11 @@ void fragment() {
 			mat_mud = 0.0;
 		} else if (band == 6) {
 			mat_metal = 0.26;
+		} else if (band == 8) {
+			mat_metal = 0.35;
+			mat_wear = 0.0;
+			mat_mud = 0.0;
+			mat_grime = 0.15;
 		} else {
 			mat_metal = 0.65;
 		}
@@ -243,8 +249,8 @@ void fragment() {
 	col *= clamp(1.0 + shade * mottle, 0.55, 1.35);
 
 	// Layer 2: Cavity grime darkening + roughness boost from (1 - AO)
-	float cavity = clamp(map_range(occ, 0.90, 0.42, 0.0, 1.0) * map_range(mid_n, 0.30, 0.65, 0.45, 1.0) * grime, 0.0, 1.0);
-	float film = clamp(map_range(n_macro * 0.5 + n_mid * 0.5, 0.54, 0.72, 0.0, 1.0) * 0.30 * grime, 0.0, 1.0);
+	float cavity = clamp(map_range(occ, 0.90, 0.42, 0.0, 1.0) * map_range(mid_n, 0.30, 0.65, 0.45, 1.0) * mat_grime, 0.0, 1.0);
+	float film = clamp(map_range(n_macro * 0.5 + n_mid * 0.5, 0.54, 0.72, 0.0, 1.0) * 0.30 * mat_grime, 0.0, 1.0);
 	float grime_amt = max(cavity, film);
 	col = mix(col, grime_color.rgb, min(grime_amt, 0.85));
 
@@ -290,11 +296,11 @@ void fragment() {
 	float out_metallic = mix(mat_metal, chip_metallic, chip_metal_mask);
 	out_metallic *= (1.0 - mud_amt) * (1.0 - grime_amt * 0.70);
 
-	float out_rough = mat_rough + grime_amt * 0.22 + (1.0 - occ) * 0.12 * clamp(grime, 0.0, 1.0);
+	float out_rough = mat_rough + grime_amt * 0.22 + (1.0 - occ) * 0.12 * clamp(mat_grime, 0.0, 1.0);
 	out_rough = mix(out_rough, chip_roughness, chip_metal_mask);
 	out_rough -= wet_amt * 0.18;
 	out_rough += mud_amt * 0.18;
-	out_rough = clamp(out_rough, 0.12, 0.98);
+	out_rough = clamp(out_rough, 0.08, 0.98);
 
 	// Live combat channel 1: scorch (char/soot darkening + matte roughness)
 	float soot_pat = mix(0.65, 1.0, mid_n);

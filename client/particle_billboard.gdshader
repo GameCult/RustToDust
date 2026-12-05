@@ -1,9 +1,9 @@
 shader_type spatial;
 render_mode unshaded, cull_disabled, blend_mix, depth_draw_never;
 
-// OpenGL 3.3 (gl_compatibility) single-draw-call billboard particle shader for MultiMeshInstance3D.
+// Forward+ Vulkan single-draw-call billboard particle shader for MultiMeshInstance3D.
 // Zero texture binds; packs shape mode, normalized age, HDR emissive, and 2D rotation into INSTANCE_CUSTOM,
-// and RGB tint + alpha fade into COLOR.
+// and sRGB RGB tint (converted to linear in vertex()) + alpha fade into COLOR.
 //
 // INSTANCE_CUSTOM layout:
 //   x = mode     (0.0 = soft wisp dust/smoke, 1.0 = 4-point HDR muzzle starburst, 2.0 = spark/ember streak, 3.0 = steam/fireball puff)
@@ -24,8 +24,14 @@ float soft_noise(vec2 p) {
 	return 0.5 + 0.25 * sin(p.x * 2.7 + p.y * 1.9) + 0.25 * cos(p.y * 2.3 - p.x * 1.7);
 }
 
+vec3 srgb_to_linear(vec3 c) {
+	vec3 lo = c / 12.92;
+	vec3 hi = pow((c + vec3(0.055)) / 1.055, vec3(2.4));
+	return mix(lo, hi, step(vec3(0.04045), c));
+}
+
 void vertex() {
-	v_color = COLOR;
+	v_color = vec4(srgb_to_linear(max(COLOR.rgb, vec3(0.0))), COLOR.a);
 	v_custom = INSTANCE_CUSTOM;
 
 	float rot = INSTANCE_CUSTOM.w;

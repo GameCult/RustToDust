@@ -2,7 +2,7 @@ shader_type spatial;
 render_mode cull_back, depth_draw_opaque;
 
 uniform sampler2D height_tex : filter_linear, repeat_disable;
-uniform sampler2D albedo_tex : filter_linear, repeat_disable;
+uniform sampler2D albedo_tex : source_color, filter_linear, repeat_disable;
 uniform float height_min = -18.0;
 uniform float height_max = 52.0;
 uniform float tile_size = 192.0;
@@ -45,12 +45,12 @@ void fragment() {
 	vec4 mat = texture(height_tex, uv_baked);
 	vec3 alb = texture(albedo_tex, uv_baked).rgb;
 
-	// Subtle desert sand grain so dunes read crisply under sunlight
+	// Subtle desert sand grain so dunes read crisply under sunlight (multiplicative in linear HDR)
 	float grain = (hash21(floor(UV * 768.0)) - 0.5) * 0.045;
 	float scorch = clamp(mat.b, 0.0, 1.0);
-	alb = clamp(alb + vec3(grain), 0.0, 1.0) * (1.0 - 0.30 * scorch);
+	alb = clamp(alb * (1.0 + grain * 1.4), 0.0, 1.0) * (1.0 - 0.30 * scorch);
 
 	ALBEDO = alb;
-	ROUGHNESS = clamp(mat.g, 0.25, 1.0);
-	METALLIC = 0.05;
+	ROUGHNESS = clamp(mat.g, 0.35, 1.0);
+	METALLIC = 0.02;
 }

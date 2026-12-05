@@ -1,7 +1,7 @@
 shader_type canvas_item;
 render_mode blend_premul_alpha;
 
-// Port of Aetheria's UI/Inventory Grid shader to Godot 4 gl_compatibility (OpenGL 3.3).
+// Port of Aetheria's UI/Inventory Grid shader to Godot 4 Forward+ Vulkan.
 // Evaluates analytical corner-folded texel boxes for hull/hardpoint silhouettes, L-brackets,
 // hairline rules, direct bilinear heat glow, hit-pulse flash, and 45-degree fracture hatching.
 //

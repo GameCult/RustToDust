@@ -29,5 +29,12 @@ common/physics_interpolation=true
 
 [rendering]
 
-renderer/rendering_method="gl_compatibility"
-renderer/rendering_method.mobile="gl_compatibility"
+renderer/rendering_method="forward_plus"
+renderer/rendering_method.mobile="forward_plus"
+anti_aliasing/quality/use_taa=true
+anti_aliasing/screen_space_roughness_limiter/enabled=true
+lights_and_shadows/directional_shadow/size=2048
+lights_and_shadows/directional_shadow/soft_shadow_filter_quality=2
+environment/volumetric_fog/volume_size=64
+environment/volumetric_fog/volume_depth=96
+environment/screen_space_reflection/half_size=true
