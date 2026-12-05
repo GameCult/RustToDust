@@ -50,6 +50,7 @@ namespace RustToDust.Core
 
         void BeginRenderFrame(double dt, float physicsAlpha);
         void SubmitLocalInput(in PlayerInput input, bool isPhysicsTick);
+        void DrainSimEvents(List<ISimEvent> dest);
         bool RequestEquipCargo(int cargoIndex, string hardpointId);
         void RequestNewMatch(int seed, ArenaMapKind mapKind);
 

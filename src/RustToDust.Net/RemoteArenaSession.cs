@@ -48,6 +48,7 @@ namespace RustToDust.Net
         private readonly Dictionary<int, List<WalkerSample>> _contenderWalkerTimelines = new();
         private readonly Dictionary<int, List<WalkerSample>> _spectatorWalkerTimelines = new();
         private readonly Dictionary<int, float> _pingSamples = new();
+        private readonly List<ISimEvent> _pendingClientEvents = new();
 
         private MatchState _viewState;
         private Box3DSoaWorld? _predWorld;
@@ -236,6 +237,16 @@ namespace RustToDust.Net
                     _predErrorRot = Quaternion.Identity;
                 }
             }
+        }
+
+        public void DrainSimEvents(List<ISimEvent> dest)
+        {
+            if (_pendingClientEvents.Count == 0)
+            {
+                return;
+            }
+            dest.AddRange(_pendingClientEvents);
+            _pendingClientEvents.Clear();
         }
 
         public void SubmitLocalInput(in PlayerInput input, bool isPhysicsTick)
@@ -676,6 +687,7 @@ namespace RustToDust.Net
             _prevInteractPressed = false;
             _pendingChassisSwapSnap = false;
             _unackedInputs.Clear();
+            _pendingClientEvents.Clear();
             _predErrorPos = Vector3.Zero;
             _predErrorRot = Quaternion.Identity;
             Array.Clear(_lastCombatSpecSeenSeq);
@@ -1324,6 +1336,11 @@ namespace RustToDust.Net
                         ApplyInitialMatchState(reset.FullInitialState, reset.AssignedContenderId);
                         break;
                 }
+                _pendingClientEvents.Add(batch.Events[i]);
+            }
+            if (_pendingClientEvents.Count > 4096)
+            {
+                _pendingClientEvents.RemoveRange(0, _pendingClientEvents.Count - 4096);
             }
         }
 

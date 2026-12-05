@@ -15,6 +15,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\..\client\WalkerFootstepTracker.cs" Link="Client\WalkerFootstepTracker.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\RustToDust.Core\RustToDust.Core.csproj" />
     <ProjectReference Include="..\..\src\RustToDust.Ymir\RustToDust.Ymir.csproj" />
     <ProjectReference Include="..\..\src\RustToDust.Net\RustToDust.Net.csproj" />

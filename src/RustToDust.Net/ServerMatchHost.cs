@@ -46,6 +46,7 @@ namespace RustToDust.Net
         private readonly HashSet<CultNetRudpSocketServerPeer> _retiredTransportPeers = new();
         private readonly Dictionary<Guid, (int SlotId, string Callsign)> _reconnectTokens = new();
         private readonly List<ISimEvent> _stepEvents = new();
+        private readonly List<ISimEvent> _hostPendingEvents = new();
         private readonly List<TerrainStampEvent> _terrainStampHistory = new();
         private readonly int _maxHumans;
         private readonly double _autoRestartSec;
@@ -120,6 +121,27 @@ namespace RustToDust.Net
             }
         }
 
+        public void DrainHostEvents(List<ISimEvent> dest)
+        {
+            if (_hostPendingEvents.Count == 0)
+            {
+                return;
+            }
+            dest.AddRange(_hostPendingEvents);
+            _hostPendingEvents.Clear();
+        }
+
+        public bool TryEquipHostCargo(int cargoIndex, string hardpointId)
+        {
+            if (!_hostContenderId.HasValue) return false;
+            bool ok = _session.TryEquipCargo(_hostContenderId.Value, cargoIndex, hardpointId);
+            if (ok)
+            {
+                _session.DrainStepEvents(_hostPendingEvents);
+            }
+            return ok;
+        }
+
         public void ResetMatch(int seed, ArenaMapKind mapKind)
         {
             if (_hostContenderId.HasValue && _hostContenderId.Value >= 0 && _hostContenderId.Value < _session.State.Contenders.Count)
@@ -133,6 +155,7 @@ namespace RustToDust.Net
             _roundCompletedElapsed = 0f;
             _terrainStampHistory.Clear();
             _stepEvents.Clear();
+            _hostPendingEvents.Clear();
             _reconnectTokens.Clear();
 
             if (_hostContenderId.HasValue)
@@ -180,6 +203,14 @@ namespace RustToDust.Net
             _simTick++;
 
             _session.DrainStepEvents(_stepEvents);
+            if (_hostContenderId.HasValue && _stepEvents.Count > 0)
+            {
+                _hostPendingEvents.AddRange(_stepEvents);
+                if (_hostPendingEvents.Count > 4096)
+                {
+                    _hostPendingEvents.RemoveRange(0, _hostPendingEvents.Count - 4096);
+                }
+            }
             for (int i = 0; i < _stepEvents.Count; i++)
             {
                 if (_stepEvents[i] is TerrainStampEvent ts)

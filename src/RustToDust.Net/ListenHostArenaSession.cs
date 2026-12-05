@@ -70,8 +70,10 @@ namespace RustToDust.Net
             _host.StepOnce(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         }
 
+        public void DrainSimEvents(List<ISimEvent> dest) => _host.DrainHostEvents(dest);
+
         public bool RequestEquipCargo(int cargoIndex, string hardpointId) =>
-            _host.Session.TryEquipCargo(0, cargoIndex, hardpointId);
+            _host.TryEquipHostCargo(cargoIndex, hardpointId);
 
         public void RequestNewMatch(int seed, ArenaMapKind mapKind) =>
             _host.ResetMatch(seed, mapKind);

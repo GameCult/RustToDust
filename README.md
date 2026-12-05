@@ -40,6 +40,11 @@ royale, aliens, language design). This repo holds no lore.
     `mech_paint.gdshader`, `PomDecalPool` combat scars, tactical radar,
     clickable Aetheria Hardpoint & Heat schematic, and Imperial Broadcast chyron.
   - Sion terrain and building data attribution: `"Federal Office of Topography swisstopo"`.
+  - Hybrid 3D combat audio (`ArenaAudioSystem` + `ProceduralAudioBank` + `WalkerFootstepTracker`):
+    curated weapon/mechanical WAVs by **Haven Kendrick** (`assets/audio/haven/`,
+    see [`assets/audio/ATTRIBUTION.md`](assets/audio/ATTRIBUTION.md)) paired with
+    deterministic `PcmSynth` GRF-synced footsteps, vehicle/servo loops, impacts,
+    and 2D UI cues behind a separable `WetMixMode` room stage.
 
 ## Build, test, and run
 
@@ -59,7 +64,3 @@ godot --path client
 # Run the headless Godot smoke test
 godot --headless --path client res://tests/Smoke.tscn
 ```
-
-## Planned, not live yet
-
-- Multiplayer networking and audio synthesis.

@@ -7,7 +7,7 @@ namespace RustToDust.Ymir
 {
     public sealed class LocalArenaSession : IClientArenaSession
     {
-        private readonly List<ISimEvent> _discardEvents = new();
+        private readonly List<ISimEvent> _pendingEvents = new();
 
         public LocalArenaSession(int seed = 42, ArenaMapKind mapKind = ArenaMapKind.Desert, string? callsign = null)
         {
@@ -55,16 +55,37 @@ namespace RustToDust.Ymir
             }
             Inner.SetHumanInput(0, input);
             Inner.Step();
-            _discardEvents.Clear();
-            Inner.DrainStepEvents(_discardEvents);
+            Inner.DrainStepEvents(_pendingEvents);
+            if (_pendingEvents.Count > 4096)
+            {
+                _pendingEvents.RemoveRange(0, _pendingEvents.Count - 4096);
+            }
         }
 
-        public bool RequestEquipCargo(int cargoIndex, string hardpointId) =>
-            Inner.TryEquipCargo(0, cargoIndex, hardpointId);
+        public void DrainSimEvents(List<ISimEvent> dest)
+        {
+            if (_pendingEvents.Count == 0)
+            {
+                return;
+            }
+            dest.AddRange(_pendingEvents);
+            _pendingEvents.Clear();
+        }
+
+        public bool RequestEquipCargo(int cargoIndex, string hardpointId)
+        {
+            bool ok = Inner.TryEquipCargo(0, cargoIndex, hardpointId);
+            if (ok)
+            {
+                Inner.DrainStepEvents(_pendingEvents);
+            }
+            return ok;
+        }
 
         public void RequestNewMatch(int seed, ArenaMapKind mapKind)
         {
             string? name = LocalContender.Name;
+            _pendingEvents.Clear();
             Inner.Dispose();
             Inner = new ArenaSession(seed, mapKind, slot0Human: true);
             if (!string.IsNullOrWhiteSpace(name))

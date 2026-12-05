@@ -1,0 +1,860 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+
+namespace RustToDust.Core.Audio
+{
+    public enum ProceduralCueId
+    {
+        FootstepHeavyThud,
+        FootstepMedStep,
+        FootstepLightStep,
+        LoopEngineWheeled,
+        LoopEngineTracked,
+        LoopEngineHover,
+        LoopRotorVtol,
+        LoopMechServo,
+        ImpactRicochet,
+        ImpactArmorCrunch,
+        ImpactCore,
+        ImpactExplosion,
+        UiHitArmor,
+        UiHitCore,
+        UiHitKill,
+        UiOverheatAlarm,
+        UiPickupModule,
+        UiPickupImperial
+    }
+
+    public sealed record PcmClipData(
+        string Key,
+        ProceduralCueId CueId,
+        bool IsLoop,
+        int SampleRate,
+        float[] Samples,
+        byte[] Pcm16Bytes,
+        int DrySampleCount);
+
+    public readonly record struct WavPcmInfo(
+        int SampleRate,
+        int Channels,
+        int BitsPerSample,
+        byte[] PcmBytes,
+        float[] FloatSamples);
+
+    public static class WavFileReader
+    {
+        public static WavPcmInfo ReadMonoOrStereo16(string path)
+        {
+            byte[] raw = File.ReadAllBytes(path);
+            return Parse(raw, path);
+        }
+
+        public static WavPcmInfo Parse(ReadOnlySpan<byte> raw, string sourceLabel = "<memory>")
+        {
+            if (raw.Length < 44)
+            {
+                throw new InvalidDataException($"WAV '{sourceLabel}' too short ({raw.Length} bytes).");
+            }
+            if (Encoding.ASCII.GetString(raw[0..4]) != "RIFF" ||
+                Encoding.ASCII.GetString(raw[8..12]) != "WAVE")
+            {
+                throw new InvalidDataException($"WAV '{sourceLabel}' missing RIFF/WAVE header.");
+            }
+
+            int offset = 12;
+            bool hasFmt = false;
+            bool hasData = false;
+            int audioFormat = 0;
+            int channels = 0;
+            int sampleRate = 0;
+            int bitsPerSample = 0;
+            byte[] pcmBytes = Array.Empty<byte>();
+
+            while (offset + 8 <= raw.Length)
+            {
+                string chunkId = Encoding.ASCII.GetString(raw.Slice(offset, 4));
+                int chunkSize = BitConverter.ToInt32(raw.Slice(offset + 4, 4));
+                int dataStart = offset + 8;
+                if (chunkSize < 0 || dataStart + chunkSize > raw.Length)
+                {
+                    throw new InvalidDataException($"WAV '{sourceLabel}' has invalid chunk '{chunkId}' size {chunkSize}.");
+                }
+
+                if (chunkId == "fmt ")
+                {
+                    if (chunkSize < 16)
+                    {
+                        throw new InvalidDataException($"WAV '{sourceLabel}' fmt chunk too small ({chunkSize}).");
+                    }
+                    audioFormat = BitConverter.ToUInt16(raw.Slice(dataStart, 2));
+                    channels = BitConverter.ToUInt16(raw.Slice(dataStart + 2, 2));
+                    sampleRate = BitConverter.ToInt32(raw.Slice(dataStart + 4, 4));
+                    bitsPerSample = BitConverter.ToUInt16(raw.Slice(dataStart + 14, 2));
+                    hasFmt = true;
+                }
+                else if (chunkId == "data")
+                {
+                    pcmBytes = raw.Slice(dataStart, chunkSize).ToArray();
+                    hasData = true;
+                }
+
+                int paddedSize = chunkSize + (chunkSize & 1);
+                offset = dataStart + paddedSize;
+            }
+
+            if (!hasFmt || !hasData)
+            {
+                throw new InvalidDataException($"WAV '{sourceLabel}' missing fmt or data chunk.");
+            }
+            if (audioFormat != 1 || bitsPerSample != 16)
+            {
+                throw new InvalidDataException($"WAV '{sourceLabel}' must be 16-bit PCM (got fmt={audioFormat}, bits={bitsPerSample}).");
+            }
+
+            int sampleCount = pcmBytes.Length / 2;
+            var floats = new float[sampleCount];
+            for (int i = 0; i < sampleCount; i++)
+            {
+                short s = BitConverter.ToInt16(pcmBytes, i * 2);
+                floats[i] = s / 32768f;
+            }
+
+            return new WavPcmInfo(sampleRate, channels, bitsPerSample, pcmBytes, floats);
+        }
+    }
+
+    /// <summary>
+    /// Pure-C# deterministic 44.1 kHz mono PCM synthesizer with a cleanly separable
+    /// <c>wetMixMode</c> room/saturation post-stage. Zero Godot dependency so xUnit
+    /// and headless client tests validate the exact same waveforms.
+    /// </summary>
+    public static class PcmSynth
+    {
+        public const int SampleRate = 44100;
+        private const float MaxSafePeak = 0.92f;
+
+        private static readonly (ProceduralCueId Cue, string Key)[] AllCues =
+        {
+            (ProceduralCueId.FootstepHeavyThud, "footstep_heavy_thud"),
+            (ProceduralCueId.FootstepMedStep, "footstep_med_step"),
+            (ProceduralCueId.FootstepLightStep, "footstep_light_step"),
+            (ProceduralCueId.LoopEngineWheeled, "loop_engine_wheeled"),
+            (ProceduralCueId.LoopEngineTracked, "loop_engine_tracked"),
+            (ProceduralCueId.LoopEngineHover, "loop_engine_hover"),
+            (ProceduralCueId.LoopRotorVtol, "loop_rotor_vtol"),
+            (ProceduralCueId.LoopMechServo, "loop_mech_servo"),
+            (ProceduralCueId.ImpactRicochet, "impact_ricochet"),
+            (ProceduralCueId.ImpactArmorCrunch, "impact_armor_crunch"),
+            (ProceduralCueId.ImpactCore, "impact_core"),
+            (ProceduralCueId.ImpactExplosion, "impact_explosion"),
+            (ProceduralCueId.UiHitArmor, "ui_hit_armor"),
+            (ProceduralCueId.UiHitCore, "ui_hit_core"),
+            (ProceduralCueId.UiHitKill, "ui_hit_kill"),
+            (ProceduralCueId.UiOverheatAlarm, "ui_overheat_alarm"),
+            (ProceduralCueId.UiPickupModule, "ui_pickup_module"),
+            (ProceduralCueId.UiPickupImperial, "ui_pickup_imperial")
+        };
+
+        public static IReadOnlyList<(ProceduralCueId Cue, string Key)> CueRegistry => AllCues;
+
+        public static Dictionary<string, PcmClipData> SynthesizeAll(bool wetMixMode = true)
+        {
+            var dict = new Dictionary<string, PcmClipData>(AllCues.Length, StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < AllCues.Length; i++)
+            {
+                var clip = Synthesize(AllCues[i].Cue, wetMixMode);
+                dict[clip.Key] = clip;
+            }
+            return dict;
+        }
+
+        public static PcmClipData Synthesize(ProceduralCueId cue, bool wetMixMode = true)
+        {
+            GenerateDry(cue, out float[] dry, out bool isLoop, out string key);
+            int dryLen = dry.Length;
+
+            float[] finalSamples;
+            if (wetMixMode)
+            {
+                finalSamples = ApplyWetRoomStage(dry, isLoop);
+            }
+            else
+            {
+                finalSamples = dry;
+                ClampNormalizePeak(finalSamples, MaxSafePeak);
+            }
+
+            byte[] pcmBytes = FloatToPcm16(finalSamples);
+            return new PcmClipData(key, cue, isLoop, SampleRate, finalSamples, pcmBytes, dryLen);
+        }
+
+        public static float[] ApplyWetRoomStage(ReadOnlySpan<float> dry, bool isLoop)
+        {
+            if (isLoop)
+            {
+                return ApplyWetRoomLoop(dry);
+            }
+
+            const int tailSamples = (int)(0.20f * SampleRate);
+            int outLen = dry.Length + tailSamples;
+            var wet = new float[outLen];
+
+            // Early reflections (11ms, 19ms, 29ms, 43ms)
+            ReadOnlySpan<int> tapDelays = stackalloc int[] { 485, 838, 1279, 1896 };
+            ReadOnlySpan<float> tapGains = stackalloc float[] { 0.30f, -0.24f, 0.19f, -0.14f };
+
+            // 4-comb Schroeder/Moorer diffused room tail with one-pole damping
+            ReadOnlySpan<int> combDelays = stackalloc int[] { 1327, 1621, 1949, 2269 };
+            ReadOnlySpan<float> combGains = stackalloc float[] { 0.72f, 0.69f, 0.66f, 0.63f };
+
+            var combBuf0 = new float[combDelays[0]];
+            var combBuf1 = new float[combDelays[1]];
+            var combBuf2 = new float[combDelays[2]];
+            var combBuf3 = new float[combDelays[3]];
+            int idx0 = 0, idx1 = 0, idx2 = 0, idx3 = 0;
+            float lp0 = 0f, lp1 = 0f, lp2 = 0f, lp3 = 0f;
+
+            const int apDelay = 347;
+            var apBuf = new float[apDelay];
+            int apIdx = 0;
+
+            for (int i = 0; i < outLen; i++)
+            {
+                float d = i < dry.Length ? dry[i] : 0f;
+
+                float early = 0f;
+                for (int t = 0; t < tapDelays.Length; t++)
+                {
+                    int srcIdx = i - tapDelays[t];
+                    if (srcIdx >= 0 && srcIdx < dry.Length)
+                    {
+                        early += dry[srcIdx] * tapGains[t];
+                    }
+                }
+
+                float c0 = combBuf0[idx0];
+                lp0 = lp0 * 0.42f + c0 * 0.58f;
+                combBuf0[idx0] = d + lp0 * combGains[0];
+                idx0 = (idx0 + 1) % combDelays[0];
+
+                float c1 = combBuf1[idx1];
+                lp1 = lp1 * 0.42f + c1 * 0.58f;
+                combBuf1[idx1] = d + lp1 * combGains[1];
+                idx1 = (idx1 + 1) % combDelays[1];
+
+                float c2 = combBuf2[idx2];
+                lp2 = lp2 * 0.42f + c2 * 0.58f;
+                combBuf2[idx2] = d + lp2 * combGains[2];
+                idx2 = (idx2 + 1) % combDelays[2];
+
+                float c3 = combBuf3[idx3];
+                lp3 = lp3 * 0.42f + c3 * 0.58f;
+                combBuf3[idx3] = d + lp3 * combGains[3];
+                idx3 = (idx3 + 1) % combDelays[3];
+
+                float combSum = (c0 + c1 + c2 + c3) * 0.25f;
+
+                // Allpass diffusion
+                float apOut = apBuf[apIdx];
+                float apIn = combSum + apOut * 0.45f;
+                apBuf[apIdx] = apIn;
+                float diffused = apOut - apIn * 0.45f;
+                apIdx = (apIdx + 1) % apDelay;
+
+                float mixed = d * 0.92f + early * 0.46f + diffused * 0.44f;
+                wet[i] = MathF.Tanh(mixed * 1.12f);
+            }
+
+            // Smooth 16ms cosine fade on very end of tail so no abrupt cut
+            int fadeLen = Math.Min(tailSamples, (int)(0.016f * SampleRate));
+            int fadeStart = outLen - fadeLen;
+            for (int i = 0; i < fadeLen; i++)
+            {
+                float g = 0.5f * (1f + MathF.Cos(MathF.PI * (i + 1) / fadeLen));
+                wet[fadeStart + i] *= g;
+            }
+
+            ClampNormalizePeak(wet, MaxSafePeak);
+            return wet;
+        }
+
+        private static float[] ApplyWetRoomLoop(ReadOnlySpan<float> dry)
+        {
+            int len = dry.Length;
+            var wet = new float[len];
+
+            // Circular early reflections + 2-tap circular diffusion preserve exact periodicity at wrap (sample N-1 -> 0)
+            ReadOnlySpan<int> taps = stackalloc int[] { 331, 617, 1019, 1511 };
+            ReadOnlySpan<float> gains = stackalloc float[] { 0.16f, -0.12f, 0.09f, -0.06f };
+
+            float lp = 0f;
+            for (int pass = 0; pass < 2; pass++)
+            {
+                for (int i = 0; i < len; i++)
+                {
+                    float d = dry[i];
+                    float room = 0f;
+                    for (int t = 0; t < taps.Length; t++)
+                    {
+                        int src = (i - taps[t] + len) % len;
+                        room += dry[src] * gains[t];
+                    }
+                    lp = lp * 0.65f + room * 0.35f;
+                    float mixed = d * 0.90f + room * 0.55f + lp * 0.40f;
+                    wet[i] = MathF.Tanh(mixed * 1.08f);
+                }
+            }
+
+            ClampNormalizePeak(wet, MaxSafePeak);
+            return wet;
+        }
+
+        private static void GenerateDry(ProceduralCueId cue, out float[] buf, out bool isLoop, out string key)
+        {
+            switch (cue)
+            {
+                case ProceduralCueId.FootstepHeavyThud:
+                    key = "footstep_heavy_thud";
+                    isLoop = false;
+                    buf = GenFootstep(durSec: 0.38f, fStart: 88f, fEnd: 32f, clackFreq: 380f, clackMix: 0.22f, gravelMix: 0.34f, seed: 101u);
+                    break;
+                case ProceduralCueId.FootstepMedStep:
+                    key = "footstep_med_step";
+                    isLoop = false;
+                    buf = GenFootstep(durSec: 0.30f, fStart: 112f, fEnd: 40f, clackFreq: 520f, clackMix: 0.28f, gravelMix: 0.28f, seed: 102u);
+                    break;
+                case ProceduralCueId.FootstepLightStep:
+                    key = "footstep_light_step";
+                    isLoop = false;
+                    buf = GenFootstep(durSec: 0.24f, fStart: 135f, fEnd: 48f, clackFreq: 690f, clackMix: 0.36f, gravelMix: 0.22f, seed: 103u);
+                    break;
+                case ProceduralCueId.LoopEngineWheeled:
+                    key = "loop_engine_wheeled";
+                    isLoop = true;
+                    buf = GenLoopWheeled();
+                    break;
+                case ProceduralCueId.LoopEngineTracked:
+                    key = "loop_engine_tracked";
+                    isLoop = true;
+                    buf = GenLoopTracked();
+                    break;
+                case ProceduralCueId.LoopEngineHover:
+                    key = "loop_engine_hover";
+                    isLoop = true;
+                    buf = GenLoopHover();
+                    break;
+                case ProceduralCueId.LoopRotorVtol:
+                    key = "loop_rotor_vtol";
+                    isLoop = true;
+                    buf = GenLoopVtol();
+                    break;
+                case ProceduralCueId.LoopMechServo:
+                    key = "loop_mech_servo";
+                    isLoop = true;
+                    buf = GenLoopServo();
+                    break;
+                case ProceduralCueId.ImpactRicochet:
+                    key = "impact_ricochet";
+                    isLoop = false;
+                    buf = GenRicochet();
+                    break;
+                case ProceduralCueId.ImpactArmorCrunch:
+                    key = "impact_armor_crunch";
+                    isLoop = false;
+                    buf = GenArmorCrunch();
+                    break;
+                case ProceduralCueId.ImpactCore:
+                    key = "impact_core";
+                    isLoop = false;
+                    buf = GenCoreImpact();
+                    break;
+                case ProceduralCueId.ImpactExplosion:
+                    key = "impact_explosion";
+                    isLoop = false;
+                    buf = GenExplosion();
+                    break;
+                case ProceduralCueId.UiHitArmor:
+                    key = "ui_hit_armor";
+                    isLoop = false;
+                    buf = GenUiHitArmor();
+                    break;
+                case ProceduralCueId.UiHitCore:
+                    key = "ui_hit_core";
+                    isLoop = false;
+                    buf = GenUiHitCore();
+                    break;
+                case ProceduralCueId.UiHitKill:
+                    key = "ui_hit_kill";
+                    isLoop = false;
+                    buf = GenUiHitKill();
+                    break;
+                case ProceduralCueId.UiOverheatAlarm:
+                    key = "ui_overheat_alarm";
+                    isLoop = false;
+                    buf = GenUiOverheatAlarm();
+                    break;
+                case ProceduralCueId.UiPickupModule:
+                    key = "ui_pickup_module";
+                    isLoop = false;
+                    buf = GenUiPickupModule();
+                    break;
+                case ProceduralCueId.UiPickupImperial:
+                    key = "ui_pickup_imperial";
+                    isLoop = false;
+                    buf = GenUiPickupImperial();
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(cue), cue, null);
+            }
+        }
+
+        private static float[] GenFootstep(
+            float durSec,
+            float fStart,
+            float fEnd,
+            float clackFreq,
+            float clackMix,
+            float gravelMix,
+            uint seed)
+        {
+            int n = (int)(durSec * SampleRate);
+            var s = new float[n];
+            uint rng = seed;
+            float phase = 0f;
+            float lp = 0f;
+            float hpPrev = 0f;
+            float hpOut = 0f;
+
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float u = i / (float)(n - 1);
+                float envAttack = MathF.Min(1f, t / 0.004f);
+                float subEnv = envAttack * MathF.Exp(-t * (10.5f / durSec * 0.38f));
+                float freq = fEnd + (fStart - fEnd) * MathF.Exp(-t * 28f);
+                phase += MathF.Tau * freq / SampleRate;
+                float sub = MathF.Sin(phase) * subEnv;
+
+                float clackEnv = envAttack * MathF.Exp(-t * 48f);
+                float clack = (MathF.Sin(MathF.Tau * clackFreq * t) + 0.5f * MathF.Sin(MathF.Tau * clackFreq * 1.47f * t)) * clackEnv;
+
+                float white = NextSignedNoise(ref rng);
+                lp = lp * 0.84f + white * 0.16f;
+                hpOut = 0.90f * (hpOut + lp - hpPrev);
+                hpPrev = lp;
+                float gravelEnv = envAttack * MathF.Exp(-t * 16f);
+                float damperHiss = white * 0.12f * MathF.Exp(-t * 11f);
+
+                float fadeOut = u > 0.85f ? (1f - (u - 0.85f) / 0.15f) : 1f;
+                s[i] = (sub * 0.82f + clack * clackMix + hpOut * gravelMix + damperHiss) * fadeOut;
+            }
+            NormalizePeak(s, 0.86f);
+            return s;
+        }
+
+        private static float[] GenLoopWheeled()
+        {
+            int n = SampleRate;
+            var s = new float[n];
+            float[] noise = GeneratePeriodicFilteredNoise(n, 0x201u, lpAlpha: 0.06f);
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)n;
+                // Integer harmonic cosines -> exact 1.000s periodicity with zero-slope wrap
+                float baseOsc =
+                    MathF.Cos(MathF.Tau * 42f * t) * 0.48f +
+                    MathF.Cos(MathF.Tau * 84f * t) * 0.30f +
+                    MathF.Cos(MathF.Tau * 126f * t) * 0.18f +
+                    MathF.Cos(MathF.Tau * 168f * t) * 0.10f;
+                float lfo = 0.82f + 0.18f * MathF.Cos(MathF.Tau * 14f * t);
+                s[i] = baseOsc * lfo + noise[i] * 0.22f;
+            }
+            NormalizePeak(s, 0.78f);
+            return s;
+        }
+
+        private static float[] GenLoopTracked()
+        {
+            int n = SampleRate;
+            var s = new float[n];
+            float[] noise = GeneratePeriodicFilteredNoise(n, 0x202u, lpAlpha: 0.10f);
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)n;
+                float diesel =
+                    MathF.Cos(MathF.Tau * 32f * t) * 0.52f +
+                    MathF.Cos(MathF.Tau * 64f * t) * 0.34f +
+                    MathF.Cos(MathF.Tau * 96f * t) * 0.20f +
+                    MathF.Cos(MathF.Tau * 160f * t) * 0.10f;
+                float treadMod = 0.5f + 0.5f * MathF.Cos(MathF.Tau * 18f * t);
+                float treadClick = MathF.Pow(treadMod, 4f) * MathF.Cos(MathF.Tau * 240f * t) * 0.22f;
+                s[i] = diesel * (0.85f + 0.15f * treadMod) + treadClick + noise[i] * 0.25f;
+            }
+            NormalizePeak(s, 0.80f);
+            return s;
+        }
+
+        private static float[] GenLoopHover()
+        {
+            int n = SampleRate;
+            var s = new float[n];
+            float[] noise = GeneratePeriodicFilteredNoise(n, 0x203u, lpAlpha: 0.20f);
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)n;
+                float turbine =
+                    MathF.Cos(MathF.Tau * 55f * t) * 0.36f +
+                    MathF.Cos(MathF.Tau * 110f * t) * 0.26f +
+                    MathF.Cos(MathF.Tau * 220f * t) * 0.14f;
+                s[i] = turbine + noise[i] * 0.28f;
+            }
+            NormalizePeak(s, 0.72f);
+            return s;
+        }
+
+        private static float[] GenLoopVtol()
+        {
+            int n = SampleRate;
+            var s = new float[n];
+            float[] noise = GeneratePeriodicFilteredNoise(n, 0x204u, lpAlpha: 0.15f);
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)n;
+                float chop = 0.55f + 0.45f * MathF.Cos(MathF.Tau * 16f * t);
+                float thump = MathF.Cos(MathF.Tau * 32f * t) * 0.40f + MathF.Cos(MathF.Tau * 64f * t) * 0.24f;
+                float whine = MathF.Cos(MathF.Tau * 210f * t) * 0.24f + MathF.Cos(MathF.Tau * 420f * t) * 0.10f;
+                s[i] = (thump + noise[i] * 0.42f) * chop + whine;
+            }
+            NormalizePeak(s, 0.80f);
+            return s;
+        }
+
+        private static float[] GenLoopServo()
+        {
+            int n = SampleRate;
+            var s = new float[n];
+            float[] noise = GeneratePeriodicFilteredNoise(n, 0x205u, lpAlpha: 0.28f);
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)n;
+                float hum =
+                    MathF.Cos(MathF.Tau * 140f * t) * 0.34f +
+                    MathF.Cos(MathF.Tau * 280f * t) * 0.26f +
+                    MathF.Cos(MathF.Tau * 420f * t) * 0.10f;
+                float pulse = 0.88f + 0.12f * MathF.Cos(MathF.Tau * 6f * t);
+                s[i] = hum * pulse + noise[i] * 0.24f;
+            }
+            NormalizePeak(s, 0.74f);
+            return s;
+        }
+
+        private static float[] GenRicochet()
+        {
+            int n = (int)(0.22f * SampleRate);
+            var s = new float[n];
+            float p1 = 0f;
+            float p2 = 0f;
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float u = i / (float)(n - 1);
+                float attack = MathF.Min(1f, t / 0.002f);
+                float env = attack * MathF.Exp(-t * 18f);
+                float f1 = 1650f + 420f * MathF.Exp(-t * 32f);
+                float f2 = 2480f + 580f * MathF.Exp(-t * 28f);
+                float fm = MathF.Sin(MathF.Tau * 410f * t) * 0.35f * MathF.Exp(-t * 20f);
+                p1 += MathF.Tau * f1 / SampleRate;
+                p2 += MathF.Tau * f2 / SampleRate;
+                float fadeOut = u > 0.82f ? (1f - (u - 0.82f) / 0.18f) : 1f;
+                s[i] = (MathF.Sin(p1 + fm) * 0.58f + MathF.Sin(p2) * 0.42f) * env * fadeOut;
+            }
+            NormalizePeak(s, 0.82f);
+            return s;
+        }
+
+        private static float[] GenArmorCrunch()
+        {
+            int n = (int)(0.30f * SampleRate);
+            var s = new float[n];
+            uint rng = 0x302u;
+            float phase = 0f;
+            float lp = 0f;
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float u = i / (float)(n - 1);
+                float attack = MathF.Min(1f, t / 0.003f);
+                float freq = 52f + 88f * MathF.Exp(-t * 30f);
+                phase += MathF.Tau * freq / SampleRate;
+                float body = MathF.Sin(phase) * MathF.Exp(-t * 14f);
+                float clang = (MathF.Sin(MathF.Tau * 610f * t) + 0.6f * MathF.Sin(MathF.Tau * 945f * t)) * MathF.Exp(-t * 26f);
+                float white = NextSignedNoise(ref rng);
+                lp = lp * 0.78f + white * 0.22f;
+                float crunch = lp * MathF.Exp(-t * 17f);
+                float fadeOut = u > 0.84f ? (1f - (u - 0.84f) / 0.16f) : 1f;
+                s[i] = attack * (body * 0.68f + clang * 0.28f + crunch * 0.55f) * fadeOut;
+            }
+            NormalizePeak(s, 0.86f);
+            return s;
+        }
+
+        private static float[] GenCoreImpact()
+        {
+            int n = (int)(0.34f * SampleRate);
+            var s = new float[n];
+            uint rng = 0x303u;
+            float phase = 0f;
+            float lp = 0f;
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float u = i / (float)(n - 1);
+                float attack = MathF.Min(1f, t / 0.0025f);
+                float freq = 38f + 72f * MathF.Exp(-t * 24f);
+                phase += MathF.Tau * freq / SampleRate;
+                float punch = MathF.Sin(phase) * MathF.Exp(-t * 11f);
+                float snap = MathF.Sin(MathF.Tau * 1180f * t) * MathF.Exp(-t * 34f);
+                float white = NextSignedNoise(ref rng);
+                lp = lp * 0.82f + white * 0.18f;
+                float fadeOut = u > 0.84f ? (1f - (u - 0.84f) / 0.16f) : 1f;
+                s[i] = attack * (punch * 0.76f + snap * 0.34f + lp * 0.45f * MathF.Exp(-t * 14f)) * fadeOut;
+            }
+            NormalizePeak(s, 0.88f);
+            return s;
+        }
+
+        private static float[] GenExplosion()
+        {
+            int n = (int)(1.15f * SampleRate);
+            var s = new float[n];
+            uint rng = 0x304u;
+            float phase = 0f;
+            float lp = 0f;
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float u = i / (float)(n - 1);
+                float attack = MathF.Min(1f, t / 0.006f);
+                float freq = 22f + 43f * MathF.Exp(-t * 9f);
+                phase += MathF.Tau * freq / SampleRate;
+                float sub = MathF.Sin(phase) * MathF.Exp(-t * 3.8f);
+                float white = NextSignedNoise(ref rng);
+                lp = lp * 0.88f + white * 0.12f;
+                float roar = lp * MathF.Exp(-t * 3.1f);
+                float crackle = white * 0.25f * MathF.Exp(-t * 9.5f);
+                float fadeOut = u > 0.84f ? (1f - (u - 0.84f) / 0.16f) : 1f;
+                s[i] = attack * (sub * 0.70f + roar * 0.78f + crackle) * fadeOut;
+            }
+            NormalizePeak(s, 0.88f);
+            return s;
+        }
+
+        private static float[] GenUiHitArmor()
+        {
+            int n = (int)(0.07f * SampleRate);
+            var s = new float[n];
+            uint rng = 0x401u;
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float u = i / (float)(n - 1);
+                float env = MathF.Min(1f, t / 0.0015f) * MathF.Exp(-t * 58f);
+                float tone = MathF.Sin(MathF.Tau * 1380f * t) * 0.65f + MathF.Sin(MathF.Tau * 2240f * t) * 0.35f;
+                float tick = NextSignedNoise(ref rng) * 0.30f * MathF.Exp(-t * 90f);
+                float fadeOut = u > 0.78f ? (1f - (u - 0.78f) / 0.22f) : 1f;
+                s[i] = (tone * env + tick) * fadeOut;
+            }
+            NormalizePeak(s, 0.80f);
+            return s;
+        }
+
+        private static float[] GenUiHitCore()
+        {
+            int n = (int)(0.11f * SampleRate);
+            var s = new float[n];
+            uint rng = 0x402u;
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float u = i / (float)(n - 1);
+                float env = MathF.Min(1f, t / 0.0015f) * MathF.Exp(-t * 36f);
+                float tone =
+                    MathF.Sin(MathF.Tau * 420f * t) * 0.50f +
+                    MathF.Sin(MathF.Tau * 1080f * t) * 0.45f +
+                    MathF.Sin(MathF.Tau * 1760f * t) * 0.25f;
+                float crunch = NextSignedNoise(ref rng) * 0.25f * MathF.Exp(-t * 60f);
+                float fadeOut = u > 0.80f ? (1f - (u - 0.80f) / 0.20f) : 1f;
+                s[i] = (tone * env + crunch) * fadeOut;
+            }
+            NormalizePeak(s, 0.84f);
+            return s;
+        }
+
+        private static float[] GenUiHitKill()
+        {
+            int n = (int)(0.22f * SampleRate);
+            var s = new float[n];
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float u = i / (float)(n - 1);
+                float g1 = MathF.Min(1f, t / 0.002f) * MathF.Exp(-t * 24f);
+                float t2 = t - 0.075f;
+                float g2 = t2 >= 0f ? MathF.Min(1f, t2 / 0.002f) * MathF.Exp(-t2 * 18f) : 0f;
+                float tone1 = MathF.Sin(MathF.Tau * 740f * t) + 0.35f * MathF.Sin(MathF.Tau * 1480f * t);
+                float tone2 = t2 >= 0f ? (MathF.Sin(MathF.Tau * 1110f * t2) + 0.35f * MathF.Sin(MathF.Tau * 2220f * t2)) : 0f;
+                float fadeOut = u > 0.84f ? (1f - (u - 0.84f) / 0.16f) : 1f;
+                s[i] = (tone1 * g1 * 0.55f + tone2 * g2 * 0.65f) * fadeOut;
+            }
+            NormalizePeak(s, 0.85f);
+            return s;
+        }
+
+        private static float[] GenUiOverheatAlarm()
+        {
+            int n = (int)(0.42f * SampleRate);
+            var s = new float[n];
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float u = i / (float)(n - 1);
+                // Dual-pulse cockpit buzzer
+                float pulseA = (t < 0.16f) ? MathF.Sin(MathF.PI * (t / 0.16f)) : 0f;
+                float tB = t - 0.21f;
+                float pulseB = (tB >= 0f && tB < 0.17f) ? MathF.Sin(MathF.PI * (tB / 0.17f)) : 0f;
+                float env = pulseA + pulseB;
+                float wave =
+                    MathF.Sin(MathF.Tau * 880f * t) * 0.55f +
+                    MathF.Sin(MathF.Tau * 1175f * t) * 0.45f;
+                float fadeOut = u > 0.90f ? (1f - (u - 0.90f) / 0.10f) : 1f;
+                s[i] = wave * env * fadeOut;
+            }
+            NormalizePeak(s, 0.78f);
+            return s;
+        }
+
+        private static float[] GenUiPickupModule()
+        {
+            int n = (int)(0.18f * SampleRate);
+            var s = new float[n];
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float u = i / (float)(n - 1);
+                float clunk = MathF.Sin(MathF.Tau * 240f * t) * MathF.Min(1f, t / 0.002f) * MathF.Exp(-t * 32f);
+                float t2 = t - 0.055f;
+                float latch = t2 >= 0f
+                    ? (MathF.Sin(MathF.Tau * 580f * t2) + 0.4f * MathF.Sin(MathF.Tau * 870f * t2)) * MathF.Min(1f, t2 / 0.002f) * MathF.Exp(-t2 * 26f)
+                    : 0f;
+                float fadeOut = u > 0.84f ? (1f - (u - 0.84f) / 0.16f) : 1f;
+                s[i] = (clunk * 0.65f + latch * 0.55f) * fadeOut;
+            }
+            NormalizePeak(s, 0.82f);
+            return s;
+        }
+
+        private static float[] GenUiPickupImperial()
+        {
+            int n = (int)(0.28f * SampleRate);
+            var s = new float[n];
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float u = i / (float)(n - 1);
+                float e1 = MathF.Min(1f, t / 0.003f) * MathF.Exp(-t * 13f);
+                float t2 = t - 0.055f;
+                float e2 = t2 >= 0f ? MathF.Min(1f, t2 / 0.003f) * MathF.Exp(-t2 * 12f) : 0f;
+                float c1 = MathF.Sin(MathF.Tau * 880f * t) + 0.3f * MathF.Sin(MathF.Tau * 1760f * t);
+                float c2 = t2 >= 0f ? (MathF.Sin(MathF.Tau * 1320f * t2) + 0.35f * MathF.Sin(MathF.Tau * 2640f * t2)) : 0f;
+                float fadeOut = u > 0.86f ? (1f - (u - 0.86f) / 0.14f) : 1f;
+                s[i] = (c1 * e1 * 0.48f + c2 * e2 * 0.56f) * fadeOut;
+            }
+            NormalizePeak(s, 0.82f);
+            return s;
+        }
+
+        private static float[] GeneratePeriodicFilteredNoise(int n, uint seed, float lpAlpha)
+        {
+            int fade = Math.Min(2048, n / 4);
+            var raw = new float[n + fade];
+            uint rng = seed;
+            float lp = 0f;
+            float lp2 = 0f;
+            float smooth = Math.Clamp(lpAlpha, 0.02f, 0.12f);
+            for (int i = 0; i < raw.Length; i++)
+            {
+                float white = NextSignedNoise(ref rng);
+                lp = lp * (1f - smooth) + white * smooth;
+                lp2 = lp2 * 0.90f + lp * 0.10f;
+                raw[i] = lp2;
+            }
+            var result = new float[n];
+            Array.Copy(raw, result, n);
+            for (int i = 0; i < fade; i++)
+            {
+                float w = i / (float)fade;
+                result[i] = raw[i] * w + raw[n + i] * (1f - w);
+            }
+            return result;
+        }
+
+        private static float NextSignedNoise(ref uint state)
+        {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            return ((state & 0xFFFFu) / 32767.5f) - 1f;
+        }
+
+        private static void NormalizePeak(float[] samples, float targetPeak)
+        {
+            float peak = 0f;
+            for (int i = 0; i < samples.Length; i++)
+            {
+                float a = MathF.Abs(samples[i]);
+                if (a > peak) peak = a;
+            }
+            if (peak > 1e-6f)
+            {
+                float scale = targetPeak / peak;
+                for (int i = 0; i < samples.Length; i++)
+                {
+                    samples[i] *= scale;
+                }
+            }
+        }
+
+        private static void ClampNormalizePeak(float[] samples, float maxPeak)
+        {
+            float peak = 0f;
+            for (int i = 0; i < samples.Length; i++)
+            {
+                float a = MathF.Abs(samples[i]);
+                if (a > peak) peak = a;
+            }
+            if (peak > maxPeak && peak > 1e-6f)
+            {
+                float scale = maxPeak / peak;
+                for (int i = 0; i < samples.Length; i++)
+                {
+                    samples[i] *= scale;
+                }
+            }
+        }
+
+        private static byte[] FloatToPcm16(ReadOnlySpan<float> samples)
+        {
+            var bytes = new byte[samples.Length * 2];
+            for (int i = 0; i < samples.Length; i++)
+            {
+                float clamped = Math.Clamp(samples[i], -1f, 1f);
+                short val = (short)MathF.Round(clamped * 32767f);
+                bytes[i * 2] = (byte)(val & 0xFF);
+                bytes[i * 2 + 1] = (byte)((val >> 8) & 0xFF);
+            }
+            return bytes;
+        }
+    }
+}
