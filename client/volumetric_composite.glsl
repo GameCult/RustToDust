@@ -2,6 +2,16 @@
 
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
+#define MAX_TILE_EMITTERS 24u
+
+struct TileData {
+    uint count;
+    float minDepth;
+    float maxDepth;
+    uint _pad;
+    uint packedKeys[MAX_TILE_EMITTERS];
+};
+
 layout(set = 0, binding = 0, std140) uniform VolumetricFrame {
     mat4 invProj;
     vec4 camPosTime;
@@ -21,6 +31,9 @@ layout(set = 0, binding = 0, std140) uniform VolumetricFrame {
 layout(set = 0, binding = 1) uniform sampler2D u_depthTex;
 layout(set = 0, binding = 2) uniform sampler2D u_halfVolTex;
 layout(set = 0, binding = 3, rgba16f) uniform image2D u_colorImg;
+layout(set = 0, binding = 4, std430) readonly buffer TileBuffer {
+    TileData tiles[];
+} u_tiles;
 
 float linearizeReverseZ(float rawDepth) {
     if (rawDepth <= 0.0) {
@@ -50,6 +63,13 @@ void main() {
         return;
     }
 
+    // Empty-tile fast exit: coherent across the 16x16 workgroup (32x32 full-res tile)
+    ivec2 tileCoord = px / 32;
+    uint tileIdx = uint(tileCoord.y) * u_frame.tileGridParams.z + uint(tileCoord.x);
+    if (u_tiles.tiles[tileIdx].count == 0u) {
+        return;
+    }
+
     ivec2 halfRes = ivec2(u_frame.tileGridParams.xy);
     float dFull = linearizeReverseZ(texelFetch(u_depthTex, px, 0).r);
 
@@ -61,6 +81,8 @@ void main() {
     float depthScale = max(0.45, 0.055 * dFull);
     vec4 volSum = vec4(0.0);
     float wSum = 0.0;
+    float wRawSum = 0.0;
+    float minHalfDepth = 1e9;
 
     ivec2 offsets[4] = ivec2[4](ivec2(0, 0), ivec2(1, 0), ivec2(0, 1), ivec2(1, 1));
     float spatialW[4] = float[4](
@@ -74,10 +96,19 @@ void main() {
         ivec2 hp = min(h0 + offsets[i], halfRes - ivec2(1));
         vec4 vSample = texelFetch(u_halfVolTex, hp, 0);
         float dHalf = halfQuadMaxDepth(hp, fullRes);
+        minHalfDepth = min(minHalfDepth, dHalf);
         float wDepth = exp(-abs(dFull - dHalf) / depthScale);
-        float w = max(1e-5, spatialW[i] * wDepth);
+        float wRaw = spatialW[i] * wDepth;
+        wRawSum += wRaw;
+        float w = max(1e-5, wRaw);
         volSum += vSample * w;
         wSum += w;
+    }
+
+    // Thin foreground occluder (spark/edge strictly in front of ALL 4 half-res background depth taps):
+    // do not smear background smoke over it
+    if (wRawSum < 1e-3 && dFull < minHalfDepth * 0.92) {
+        return;
     }
 
     vec4 vol = volSum / max(1e-5, wSum);

@@ -618,7 +618,9 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         u2.AddId(_halfVolRid);
         var u3 = new RDUniform { UniformType = RenderingDevice.UniformType.Image, Binding = 3 };
         u3.AddId(colorLayer);
-        return UniformSetCacheRD.GetCache(_compShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3 });
+        var u4 = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 4 };
+        u4.AddId(_tileSsboRid);
+        return UniformSetCacheRD.GetCache(_compShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4 });
     }
 
     public void DisposeRdResources()

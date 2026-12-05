@@ -918,8 +918,8 @@ public sealed class VolumetricEmitterPool
 
     public void EmitFootstepOrTirePuff(Vector3 pos, Color groundTint, float scale)
     {
-        // Strictly gated under 104 active emitters so combat explosions never drop slots
-        if (ActiveEmitterCount >= 104)
+        // Strictly gated under 72 active emitters so combat explosions never drop slots and desert stays punchy
+        if (ActiveEmitterCount >= 72)
         {
             return;
         }
@@ -940,7 +940,7 @@ public sealed class VolumetricEmitterPool
             temp1: 0f,
             tint0: gLin * 1.1f,
             tint1: gLin * 0.75f,
-            lifetime: 0.52f,
+            lifetime: 0.44f,
             flowSpeed: 0.45f,
             softness: 0.50f,
             drag: 2.0f,

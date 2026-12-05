@@ -6,6 +6,7 @@ varying vec2 v_uvCentered;
 varying vec2 v_kite;
 varying float v_ageNorm;
 varying float v_type;
+varying float v_camFade;
 
 void vertex() {
 	vec3 worldPos = MODEL_MATRIX[3].xyz;
@@ -30,49 +31,59 @@ void vertex() {
 	vec3 camUp = INV_VIEW_MATRIX[1].xyz;
 	vec3 toCamVec = CAMERA_POSITION_WORLD - worldPos;
 	float toCamLen2 = dot(toCamVec, toCamVec);
-	vec3 toCam = toCamLen2 > 1e-6 ? toCamVec * inversesqrt(toCamLen2) : INV_VIEW_MATRIX[2].xyz;
-
-	if (pType > 2.5) {
-		// Type 3: Stationary 4-point HDR muzzle starburst
-		float pulse = sin(ageNorm * 3.14159265);
-		float sz = widthM * (0.65 + 0.45 * pulse);
-		vec3 displacedWorld = worldPos + camRight * (v_uvCentered.x * sz) + camUp * (v_uvCentered.y * sz);
+	float distToCam = sqrt(toCamLen2);
+	v_camFade = smoothstep(0.9, 1.8, distToCam);
+	if (distToCam < 0.9) {
 		MODELVIEW_MATRIX = VIEW_MATRIX;
-		VERTEX = displacedWorld;
+		VERTEX = worldPos;
 	} else {
-		float speed = length(velWorld);
-		vec3 vProj = velWorld - toCam * dot(velWorld, toCam);
-		float vProjLen2 = dot(vProj, vProj);
-		vec3 axisWorld = vProjLen2 > 1e-4 ? vProj * inversesqrt(vProjLen2) : camRight;
-		vec3 rawPerp = cross(toCam, axisWorld);
-		float rawPerpLen2 = dot(rawPerp, rawPerp);
-		vec3 perpWorld = rawPerpLen2 > 1e-6 ? rawPerp * inversesqrt(rawPerpLen2) : camUp;
+		vec3 toCam = toCamLen2 > 1e-6 ? toCamVec * inversesqrt(toCamLen2) : INV_VIEW_MATRIX[2].xyz;
 
-		float dist = sqrt(toCamLen2);
-		float halfWidth;
-		float halfLen;
-
-		if (pType > 1.5) {
-			// Type 2: Tiny flow-blown grit / dust mote
-			float minGritPx = dist * 0.0010;
-			halfWidth = max(clamp(widthM * (0.75 + 0.30 * ageNorm), 0.020, 0.055), minGritPx);
-			halfLen = halfWidth + clamp(speed * 0.006, 0.01, 0.09);
+		if (pType > 2.5) {
+			// Type 3: Stationary 4-point HDR muzzle starburst
+			float pulse = sin(ageNorm * 3.14159265);
+			float sz = widthM * (0.65 + 0.45 * pulse);
+			vec3 displacedWorld = worldPos + camRight * (v_uvCentered.x * sz) + camUp * (v_uvCentered.y * sz);
+			MODELVIEW_MATRIX = VIEW_MATRIX;
+			VERTEX = displacedWorld;
 		} else {
-			// Type 0 (VelocitySpark) & Type 1 (BuoyantEmber): crisp short punchy streaks (halfLen capped 0.04..0.16m)
-			float minSparkPx = dist * 0.0012;
-			halfWidth = max(clamp(widthM * mix(0.82, 0.38, ageNorm), 0.012, 0.030), minSparkPx);
-			float baseLen = clamp(halfWidth * 1.6 + speed * 0.008, 0.04, 0.16);
-			halfLen = max(halfWidth * 1.8, min(0.16, max(baseLen, minSparkPx * 2.6)));
-		}
+			float speed = length(velWorld);
+			vec3 vProj = velWorld - toCam * dot(velWorld, toCam);
+			float vProjLen2 = dot(vProj, vProj);
+			vec3 axisWorld = vProjLen2 > 1e-4 ? vProj * inversesqrt(vProjLen2) : camRight;
+			vec3 rawPerp = cross(toCam, axisWorld);
+			float rawPerpLen2 = dot(rawPerp, rawPerp);
+			vec3 perpWorld = rawPerpLen2 > 1e-6 ? rawPerp * inversesqrt(rawPerpLen2) : camUp;
 
-		vec3 displacedWorld = worldPos + axisWorld * (uKite * halfLen) + perpWorld * (vKite * halfWidth);
-		MODELVIEW_MATRIX = VIEW_MATRIX;
-		VERTEX = displacedWorld;
+			float dist = distToCam;
+			float halfWidth;
+			float halfLen;
+
+			if (pType > 1.5) {
+				// Type 2: Tiny flow-blown grit / dust mote
+				float minGritPx = dist * 0.0010;
+				halfWidth = max(clamp(widthM * (0.75 + 0.30 * ageNorm), 0.020, 0.055), minGritPx);
+				halfLen = halfWidth + clamp(speed * 0.006, 0.01, 0.09);
+			} else {
+				// Type 0 (VelocitySpark) & Type 1 (BuoyantEmber): crisp short punchy streaks (halfLen capped 0.04..0.16m)
+				float minSparkPx = dist * 0.0012;
+				halfWidth = max(clamp(widthM * mix(0.82, 0.38, ageNorm), 0.012, 0.030), minSparkPx);
+				float baseLen = clamp(halfWidth * 1.6 + speed * 0.008, 0.04, 0.16);
+				halfLen = max(halfWidth * 1.8, min(0.16, max(baseLen, minSparkPx * 2.6)));
+			}
+
+			vec3 displacedWorld = worldPos + axisWorld * (uKite * halfLen) + perpWorld * (vKite * halfWidth);
+			MODELVIEW_MATRIX = VIEW_MATRIX;
+			VERTEX = displacedWorld;
+		}
 	}
 }
 
 void fragment() {
-	float fade = (1.0 - v_ageNorm * v_ageNorm) * clamp(v_color.a, 0.0, 1.0);
+	if (v_camFade < 0.02) {
+		discard;
+	}
+	float fade = (1.0 - v_ageNorm * v_ageNorm) * clamp(v_color.a, 0.0, 1.0) * v_camFade;
 	if (fade < 0.02) {
 		discard;
 	}
