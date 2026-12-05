@@ -6,7 +6,10 @@ global uniform vec3 rtd_flow_origin;
 global uniform vec3 rtd_flow_inv_extent;
 
 void start() {
-	ACTIVE = false;
+	ACTIVE = true;
+	TRANSFORM[0].xyz = VELOCITY;
+	TRANSFORM[1].xyz = vec3(0.0, 1.0, 0.0);
+	TRANSFORM[2].xyz = vec3(0.0, 0.0, 1.0);
 }
 
 void process() {

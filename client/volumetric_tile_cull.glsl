@@ -48,7 +48,7 @@ layout(set = 0, binding = 3) uniform sampler2D u_depthTex;
 shared uint sMinDepthBits;
 shared uint sMaxDepthBits;
 shared uint sTileCount;
-shared uint sKeys[32];
+shared uint sKeys[128];
 
 float linearizeReverseZ(float rawDepth) {
     if (rawDepth <= 0.0) {
@@ -70,7 +70,7 @@ void main() {
         sMaxDepthBits = 0u;
         sTileCount = 0u;
     }
-    if (tid < 32u) {
+    if (tid < 128u) {
         sKeys[tid] = 0xFFFFFFFFu;
     }
     memoryBarrierShared();
@@ -161,7 +161,7 @@ void main() {
             float tMinConservative = max(0.0, length(closest) - rBound);
             uint packedKey = (floatBitsToUint(tMinConservative) & 0xFFFFFF80u) | (tid & 0x7Fu);
             uint slot = atomicAdd(sTileCount, 1u);
-            if (slot < 32u) {
+            if (slot < 128u) {
                 sKeys[slot] = packedKey;
             }
         }
@@ -169,10 +169,10 @@ void main() {
     memoryBarrierShared();
     barrier();
 
-    // 1-warp 32-element Bitonic sort (barriers kept in uniform workgroup control flow)
-    for (uint k = 2u; k <= 32u; k <<= 1u) {
+    // 128-element Bitonic sort across 128 threads (7 stages, barriers kept in uniform workgroup control flow)
+    for (uint k = 2u; k <= 128u; k <<= 1u) {
         for (uint j = k >> 1u; j > 0u; j >>= 1u) {
-            if (tid < 32u) {
+            if (tid < 128u) {
                 uint ixj = tid ^ j;
                 if (ixj > tid) {
                     bool ascending = ((tid & k) == 0u);

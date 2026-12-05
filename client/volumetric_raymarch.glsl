@@ -260,9 +260,10 @@ void main() {
     vec3 ro = u_frame.camPosTime.xyz;
     float tSceneMax = dMax * invCosView;
 
-    // Exact per-pixel capsule bounds & hit bitmask
-    uint pBounds[MAX_TILE_EMITTERS];
-    uint pendingMask = 0u;
+    // Exact per-pixel capsule intersections sorted ascending by t0 for monotonic sweep-line
+    uint hitPack[MAX_TILE_EMITTERS];
+    float hitT1[MAX_TILE_EMITTERS];
+    uint hitCount = 0u;
     float tEndMax = 0.0;
 
     for (uint k = 0u; k < sTileCount; k++) {
@@ -272,16 +273,23 @@ void main() {
         if (intersectCapsule(ro, rd, em.posRadius.xyz, em.endRadiusTemp.xyz, rBound, t0, t1)) {
             t0 = max(0.0, t0);
             t1 = min(tSceneMax, t1);
-            if (t1 > t0) {
-                pendingMask |= (1u << k);
-                // Conservative 0.5m pad before fp16 pack so distant emitters never clip
-                pBounds[k] = packHalf2x16(vec2(max(0.0, t0 - 0.5), t1 + 0.5));
+            if (t1 > t0 + 1e-3) {
+                uint key = (floatBitsToUint(t0) & 0xFFFFFFE0u) | (k & 0x1Fu);
+                uint ins = hitCount;
+                while (ins > 0u && hitPack[ins - 1u] > key) {
+                    hitPack[ins] = hitPack[ins - 1u];
+                    hitT1[ins] = hitT1[ins - 1u];
+                    ins--;
+                }
+                hitPack[ins] = key;
+                hitT1[ins] = t1;
+                hitCount++;
                 tEndMax = max(tEndMax, t1);
             }
         }
     }
 
-    if (pendingMask == 0u) {
+    if (hitCount == 0u) {
         imageStore(u_halfVol, px, vec4(0.0, 0.0, 0.0, 1.0));
         return;
     }
@@ -299,43 +307,40 @@ void main() {
 
     vec3 L = vec3(0.0);
     float T = 1.0;
+    uint nextIdx = 0u;
     uint activeMask = 0u;
     float t = 0.0;
     int steps = 0;
-    const int MaxSteps = 22;
+    const int MaxSteps = 16;
 
-    while ((pendingMask != 0u || activeMask != 0u) && t < tEndMax && T >= 0.01 && steps < MaxSteps) {
-        // Empty-space jump whenever no emitter is currently active
+    while ((nextIdx < hitCount || activeMask != 0u) && t < tEndMax && T >= 0.015 && steps < MaxSteps) {
+        // Empty-space jump directly to nextIdx's t0 whenever no emitter is currently active
         if (activeMask == 0u) {
-            float minNext = tEndMax;
-            uint m = pendingMask;
-            while (m != 0u) {
-                int bit = findLSB(m);
-                m &= m - 1u;
-                float nT = unpackHalf2x16(pBounds[bit]).x;
-                minNext = min(minNext, nT);
-            }
+            float minNext = uintBitsToFloat(hitPack[nextIdx] & 0xFFFFFFE0u);
+            float nextT1 = hitT1[nextIdx];
+            float chord = max(0.0, nextT1 - minNext);
             float dsLeap = max(0.36, 0.26 + 0.011 * minNext);
-            t = max(t, minNext) + ign * dsLeap;
+            float jitter = ign * min(dsLeap, max(0.05, chord * 0.45));
+            t = min(max(t, minNext) + jitter, tEndMax - 1e-4);
             if (t >= tEndMax) {
                 break;
             }
         }
 
         float ds = max(0.36, 0.26 + 0.011 * t);
+        float tLo = t - 0.5 * ds;
+        float tHi = t + 0.5 * ds;
 
-        // Admit emitters whose entry bound has arrived
-        uint pm = pendingMask;
-        while (pm != 0u) {
-            int bit = findLSB(pm);
-            pm &= pm - 1u;
-            vec2 b = unpackHalf2x16(pBounds[bit]);
-            if (b.x <= t + 0.5 * ds) {
-                pendingMask &= ~(1u << uint(bit));
-                if (b.y >= t - 0.5 * ds) {
-                    activeMask |= (1u << uint(bit));
-                }
+        // Monotonic sweep-line admission: advance nextIdx forward, never re-scanning earlier entries
+        while (nextIdx < hitCount) {
+            float b0 = uintBitsToFloat(hitPack[nextIdx] & 0xFFFFFFE0u);
+            if (b0 > tHi) {
+                break;
             }
+            if (hitT1[nextIdx] >= tLo) {
+                activeMask |= (1u << nextIdx);
+            }
+            nextIdx++;
         }
 
         // Retire emitters already exited
@@ -343,8 +348,7 @@ void main() {
         while (amCheck != 0u) {
             int bit = findLSB(amCheck);
             amCheck &= amCheck - 1u;
-            vec2 b = unpackHalf2x16(pBounds[bit]);
-            if (t - 0.5 * ds > b.y) {
+            if (hitT1[bit] < tLo) {
                 activeMask &= ~(1u << uint(bit));
             }
         }
@@ -366,8 +370,9 @@ void main() {
 
         uint am = activeMask;
         while (am != 0u) {
-            int k = findLSB(am);
+            int hitSlot = findLSB(am);
             am &= am - 1u;
+            uint k = hitPack[hitSlot] & 0x1Fu;
             VolumetricEmitter em = sEmitters[k];
 
             uint flags = floatBitsToUint(em.params.w);
@@ -428,9 +433,9 @@ void main() {
         }
 
         if (rhoSum > 0.002) {
-            // 2 tile-local directional sun shadow taps along sunDir (closest 8 tile emitters)
+            // 2 tile-local directional sun shadow taps along sunDir (closest 6 tile emitters)
             float tauSun = 0.0;
-            uint shadowCount = min(sTileCount, 8u);
+            uint shadowCount = min(sTileCount, 6u);
             for (int st = 0; st < 2; st++) {
                 float sDist = st == 0 ? 1.2 : 3.4;
                 vec3 sPos = worldPos + sunDir * sDist;
@@ -457,7 +462,7 @@ void main() {
             vec3 stepLight = (scatter * sigmaT + emissionSum) * (sigmaT > 1e-4 ? (1.0 - stepTrans) / sigmaT : ds);
             L += T * stepLight;
             T *= stepTrans;
-            if (T < 0.01) {
+            if (T < 0.015) {
                 T = 0.0;
                 break;
             }

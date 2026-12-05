@@ -7,8 +7,8 @@ namespace RustToDust.Client;
 /// <summary>
 /// 4-pass Forward+ Vulkan compute pipeline (<c>PostOpaque</c>) owning:
 /// Pass 0: <c>flow_field_step.glsl</c> (camera-snapped 3m 64x24x64 RGBA16F ping-pong -> <see cref="Texture3Drd"/>)
-/// Pass 1: <c>volumetric_tile_cull.glsl</c> (16x16 half-res tiles + 1-warp 32-element Bitonic sort)
-/// Pass 2: <c>volumetric_raymarch.glsl</c> (sorted sweep-line + Aetheria curl/triNoise + shock cavity + 2 shadow taps)
+/// Pass 1: <c>volumetric_tile_cull.glsl</c> (16x16 half-res tiles + 128-element Bitonic sort)
+/// Pass 2: <c>volumetric_raymarch.glsl</c> (sorted monotonic sweep-line + Aetheria curl/triNoise + shock cavity + 2 shadow taps)
 /// Pass 3: <c>volumetric_composite.glsl</c> (2x2 bilateral depth upsample pre-tonemap)
 /// </summary>
 public sealed partial class VolumetricCompositorEffect : CompositorEffect
@@ -84,6 +84,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
 
     // Lightweight RD timestamp telemetry (populated when ProfilingEnabled == true)
     public bool ProfilingEnabled { get; set; }
+    private ulong _lastSampledTimestampFrame = ulong.MaxValue;
     public double LastFlowGpuMs { get; private set; }
     public double LastCullGpuMs { get; private set; }
     public double LastMarchGpuMs { get; private set; }
@@ -275,8 +276,8 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         Rid prevFlowRid = _flowTexRids[_flowReadIdx];
         Rid nextFlowRid = _flowTexRids[writeIdx];
 
-        bool captureThisFrame = ProfilingEnabled && (_frameCounter & 7u) == 0u && _frameCounter >= 32u && rd.GetCapturedTimestampsCount() < 180;
-        if (ProfilingEnabled && (_frameCounter & 7u) == 1u && _frameCounter >= 32u)
+        bool captureThisFrame = ProfilingEnabled && (_frameCounter & 7u) == 0u && _frameCounter >= 24u && rd.GetCapturedTimestampsCount() < 180;
+        if (ProfilingEnabled)
         {
             SamplePreviousFrameTimestamps(rd);
         }
@@ -373,6 +374,13 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
             return;
         }
 
+        ulong tsFrame = rd.GetCapturedTimestampsFrame();
+        if (tsFrame == _lastSampledTimestampFrame)
+        {
+            return;
+        }
+        _lastSampledTimestampFrame = tsFrame;
+
         ulong tFlow = 0, tCull = 0, tMarch = 0, tComp = 0, tEnd = 0;
         for (uint i = 0; i < count; i++)
         {
@@ -387,11 +395,9 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
             }
         }
 
+        // Godot 4.7 Vulkan GetCapturedTimestampGpuTime empirically returns nanoseconds (confirmed vs --gpu-profile; GodotSharp.xml's "microseconds" doc is stale)
         if (tFlow > 0 && tEnd >= tFlow)
         {
-            // Godot RD timestamps are in nanoseconds -> convert to ms (Wait: docs say microseconds or nanoseconds; let's check magnitude!)
-            // Godot 4 RenderingDevice.GetCapturedTimestampGpuTime returns nanoseconds in Vulkan (Wait: XML says microseconds, let's check both or measure delta!).
-            // Wait: in Godot 4 Vulkan `get_captured_timestamp_gpu_time` actually returns nanoseconds in 4.2+ or microseconds? Let's check in live Vulkan run!
             if (tCull > tFlow && tMarch > tCull && tComp > tMarch && tEnd >= tComp)
             {
                 LastFlowGpuMs = (tCull - tFlow) / 1_000_000.0;
@@ -399,7 +405,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
                 LastMarchGpuMs = (tComp - tMarch) / 1_000_000.0;
                 LastCompGpuMs = (tEnd - tComp) / 1_000_000.0;
             }
-            else if (tEnd >= tFlow)
+            else
             {
                 LastFlowGpuMs = (tEnd - tFlow) / 1_000_000.0;
                 LastCullGpuMs = 0.0;

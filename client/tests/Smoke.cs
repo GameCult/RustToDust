@@ -279,6 +279,7 @@ public partial class Smoke : Node
         await VerifyOrbitalDropSequenceAsync();
         await VerifyCut7bModularOrdnanceAsync();
         VerifyForwardPlusAtmosphere();
+        await VerifyGpuSparksRenderAsync(isHeadless);
     }
 
     private async Task VerifyHudAndShadersAsync(bool isHeadless)
@@ -2384,6 +2385,74 @@ public partial class Smoke : Node
             $"Expected FilmGrainLayer.Layer == 5 < Hud.Layer ({_main.Hud.Layer}), got {atmo.FilmGrainLayer.Layer}");
 
         GD.Print($"SMOKE INFO: Cut 8 Forward+ verified (method={method}, sionZenithT={sionBaked.ZenithTransmittanceMean:F4}, desertZenithT={desertBaked.ZenithTransmittanceMean:F4}, desertHaze=({desertBaked.HazeColor.R:F3},{desertBaked.HazeColor.G:F3},{desertBaked.HazeColor.B:F3}), sionHaze=({sionBaked.HazeColor.R:F3},{sionBaked.HazeColor.G:F3},{sionBaked.HazeColor.B:F3}), grainLayer={atmo.FilmGrainLayer.Layer})");
+    }
+
+    private async Task VerifyGpuSparksRenderAsync(bool isHeadless)
+    {
+        if (isHeadless)
+        {
+            return;
+        }
+
+        var sparkVp = new SubViewport
+        {
+            Size = new Vector2I(128, 128),
+            OwnWorld3D = true,
+            TransparentBg = true,
+            RenderTargetUpdateMode = SubViewport.UpdateMode.Always
+        };
+        var env = new Godot.Environment
+        {
+            BackgroundMode = Godot.Environment.BGMode.Color,
+            BackgroundColor = new Color(0f, 0f, 0f, 0f)
+        };
+        sparkVp.AddChild(new WorldEnvironment { Environment = env });
+        var cam = new Camera3D
+        {
+            Position = new Vector3(0f, 0f, 5.5f),
+            Current = true
+        };
+        sparkVp.AddChild(cam);
+        var sparks = new GpuSparksSystem { Name = "SmokeSparkProbe" };
+        sparkVp.AddChild(sparks);
+        AddChild(sparkVp);
+        cam.LookAt(Vector3.Zero, Vector3.Up);
+        sparks.EnsureInitialized();
+
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        var idleImg = sparkVp.GetTexture().GetImage();
+        int idleLit = CountNonZeroAlphaPixels(idleImg, 0.05f);
+        Check(idleLit == 0, $"Expected 0 rendered spark pixels with AmountRatio=0.0f before EmitParticle, got {idleLit}");
+
+        sparks.EmitSparkBurst(Vector3.Zero, Vector3.Up, 128, new Color(4.5f, 2.5f, 0.75f, 1.0f), 8.0f, 0.05f);
+        sparks.EmitMuzzleStarburst(Vector3.Zero, new Color(5.0f, 3.0f, 1.0f, 1.0f), 0.75f, 0.14f);
+
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        var activeImg = sparkVp.GetTexture().GetImage();
+        int brightPixels = 0;
+        int w = activeImg.GetWidth();
+        int h = activeImg.GetHeight();
+        for (int y = 0; y < h; y++)
+        {
+            for (int x = 0; x < w; x++)
+            {
+                Color c = activeImg.GetPixel(x, y);
+                float lum = c.R * 0.2126f + c.G * 0.7152f + c.B * 0.0722f;
+                if (c.A > 0.05f && lum > 0.35f)
+                {
+                    brightPixels++;
+                }
+            }
+        }
+        GD.Print($"SMOKE INFO: GpuSparksSystem Vulkan render probe idleLit={idleLit} brightPixels={brightPixels}");
+        Check(brightPixels > 25, $"Expected > 25 bright HDR spark pixels after EmitSparkBurst (start() ACTIVE=true), got {brightPixels}");
+
+        sparkVp.QueueFree();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
     }
 
     private void CheckFinitePositiveLut(string label, Image img, int expectedW, int expectedH)
