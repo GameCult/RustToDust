@@ -525,7 +525,7 @@ namespace RustToDust.Tests
 
             // Medium-tall player (Breaker) right next to the 5.6m bunker sees over it onto a low rival (Jackal) 40m on the far side,
             // while the low rival's eye cannot see the Breaker's lower target center behind the bunker.
-            session.SetContenderPose(player.Id, box.X, box.Z - box.HalfZ - 4f);
+            session.SetContenderPose(player.Id, box.X, box.Z - box.HalfZ - 2.8f);
             session.State.SpawnChassisDrop(player.X, player.Z, Catalog.Breaker);
             Assert.True(session.State.TrySwapNearbyChassis(player.Id));
 
@@ -544,7 +544,7 @@ namespace RustToDust.Tests
             for (int tick = 0; tick < 18; tick++)
             {
                 // Re-pin poses each tick so drift never alters cover geometry
-                session.SetContenderPose(player.Id, box.X, box.Z - box.HalfZ - 4f);
+                session.SetContenderPose(player.Id, box.X, box.Z - box.HalfZ - 2.8f);
                 session.SetContenderPose(rival.Id, box.X, box.Z + box.HalfZ + 40f);
                 session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
                 session.Step();
