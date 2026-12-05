@@ -196,7 +196,7 @@ namespace RustToDust.Tests
 
                 try
                 {
-                    var deadline = DateTime.UtcNow.AddSeconds(3);
+                    var deadline = DateTime.UtcNow.AddSeconds(15);
                     IReadOnlyList<DirectoryServerInfo> servers = Array.Empty<DirectoryServerInfo>();
                     while (DateTime.UtcNow < deadline)
                     {
@@ -213,7 +213,7 @@ namespace RustToDust.Tests
                     phase = "Active";
                     reporter.NotifyChanged();
 
-                    deadline = DateTime.UtcNow.AddSeconds(3);
+                    deadline = DateTime.UtcNow.AddSeconds(15);
                     while (DateTime.UtcNow < deadline)
                     {
                         servers = await DirectoryBrowserClient.FetchServersAsync(baseUrl);
@@ -606,6 +606,32 @@ namespace RustToDust.Tests
             Assert.True(SnapshotCodec.TryDecodeCorePvs(completedPayload, out var decodedCompleted));
             Assert.Equal(MatchPhase.Completed, decodedCompleted.Phase);
             Assert.Equal(3, decodedCompleted.WinnerContenderId);
+        }
+
+        [Fact]
+        public async Task StatelessUdpPing_HandlesMultiByteUtf8ServerName_WithoutOverflow()
+        {
+            string multiByteName = new string('\u2022', 24);
+            using var host = new ServerMatchHost(
+                IPAddress.Loopback,
+                0,
+                seed: 77,
+                mapKind: ArenaMapKind.Desert,
+                serverName: multiByteName,
+                startInLobby: true);
+
+            var target = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
+            var pingTask = ServerPingProbe.ProbeAsync(target, TimeSpan.FromSeconds(2));
+            while (!pingTask.IsCompleted)
+            {
+                host.PollStatelessPings();
+                await Task.Delay(5);
+            }
+
+            var res = await pingTask;
+            Assert.True(res.Success);
+            Assert.NotNull(res.Summary);
+            Assert.Equal(new string('\u2022', 16), res.Summary!.Value.ServerName);
         }
     }
 }

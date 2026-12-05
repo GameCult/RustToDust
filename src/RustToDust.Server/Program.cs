@@ -98,20 +98,32 @@ namespace RustToDust.Server
                     restartToLobby: restartToLobby);
                 host.LogMessage += msg => Console.WriteLine(msg);
 
+                static DirectoryHeartbeatSnapshot BuildSnapshot(ServerMatchHost h, string hostAddr) =>
+                    new(
+                        h.ServerName,
+                        hostAddr,
+                        h.BoundPort,
+                        h.Session.State.MapKind == ArenaMapKind.Sion ? "sion" : "desert",
+                        h.Session.State.Seed,
+                        h.ConnectedHumanCount,
+                        h.MaxHumans,
+                        h.Session.State.Phase.ToString(),
+                        h.Session.State.OrbitalDrop.CurrentWaveIndex);
+
+                object dirSnapGate = new();
+                DirectoryHeartbeatSnapshot cachedDirSnap = BuildSnapshot(host, publicHost);
+
                 if (!string.IsNullOrWhiteSpace(directoryUrl))
                 {
                     reporter = new DirectoryReporter(
                         directoryUrl,
-                        () => new DirectoryHeartbeatSnapshot(
-                            host.ServerName,
-                            publicHost,
-                            host.BoundPort,
-                            host.Session.State.MapKind == ArenaMapKind.Sion ? "sion" : "desert",
-                            host.Session.State.Seed,
-                            host.ConnectedHumanCount,
-                            host.MaxHumans,
-                            host.Session.State.Phase.ToString(),
-                            host.Session.State.OrbitalDrop.CurrentWaveIndex));
+                        () =>
+                        {
+                            lock (dirSnapGate)
+                            {
+                                return cachedDirSnap;
+                            }
+                        });
                 }
 
                 Console.WriteLine($"RustToDust.Server listening on {bindIp}:{host.BoundPort} (name=\"{host.ServerName}\", map={mapKind}, seed={seed}, maxHumans={maxHumans}, lobby={startInLobby})");
@@ -122,6 +134,8 @@ namespace RustToDust.Server
                 double endSec = durationSec > 0.0 ? durationSec : double.PositiveInfinity;
                 int lastReportedHumans = host.ConnectedHumanCount;
                 MatchPhase lastReportedPhase = host.Session.State.Phase;
+                ArenaMapKind lastReportedMap = host.Session.State.MapKind;
+                int lastReportedSeed = host.Session.State.Seed;
 
                 while (!cts.IsCancellationRequested && sw.Elapsed.TotalSeconds < endSec)
                 {
@@ -129,12 +143,26 @@ namespace RustToDust.Server
                     if (nowSec >= nextTickSec)
                     {
                         host.StepOnce(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-                        if (reporter is not null &&
-                            (host.ConnectedHumanCount != lastReportedHumans || host.Session.State.Phase != lastReportedPhase))
+                        if (reporter is not null)
                         {
-                            lastReportedHumans = host.ConnectedHumanCount;
-                            lastReportedPhase = host.Session.State.Phase;
-                            reporter.NotifyChanged();
+                            var state = host.Session.State;
+                            int curHumans = host.ConnectedHumanCount;
+                            if (curHumans != lastReportedHumans ||
+                                state.Phase != lastReportedPhase ||
+                                state.MapKind != lastReportedMap ||
+                                state.Seed != lastReportedSeed)
+                            {
+                                lastReportedHumans = curHumans;
+                                lastReportedPhase = state.Phase;
+                                lastReportedMap = state.MapKind;
+                                lastReportedSeed = state.Seed;
+                                DirectoryHeartbeatSnapshot updated = BuildSnapshot(host, publicHost);
+                                lock (dirSnapGate)
+                                {
+                                    cachedDirSnap = updated;
+                                }
+                                reporter.NotifyChanged();
+                            }
                         }
 
                         nextTickSec += tickSec;

@@ -1038,21 +1038,8 @@ namespace RustToDust.Net
         public static byte[] EncodePong(in ServerPingSummary summary)
         {
             string rawName = string.IsNullOrWhiteSpace(summary.ServerName) ? "Rust to Dust" : summary.ServerName.Trim();
-            Span<byte> utf8Buf = stackalloc byte[64];
-            int maxUtf8 = Math.Min(48, utf8Buf.Length);
-            int nameBytes = Encoding.UTF8.GetBytes(rawName.AsSpan(0, Math.Min(rawName.Length, maxUtf8)), utf8Buf);
-            if (nameBytes > maxUtf8)
-            {
-                nameBytes = maxUtf8;
-                while (nameBytes > 0 && (utf8Buf[nameBytes - 1] & 0xC0) == 0x80)
-                {
-                    nameBytes--;
-                }
-                if (nameBytes > 0 && (utf8Buf[nameBytes - 1] & 0x80) != 0)
-                {
-                    nameBytes--;
-                }
-            }
+            Span<byte> utf8Buf = stackalloc byte[48];
+            Encoding.UTF8.GetEncoder().Convert(rawName.AsSpan(), utf8Buf, flush: true, out _, out int nameBytes, out _);
 
             byte[] buf = new byte[27 + nameBytes];
             var span = buf.AsSpan();
