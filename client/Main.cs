@@ -330,6 +330,10 @@ public partial class Main : Node3D
         {
             DisplayServer.WindowSetMode(DisplayServer.WindowMode.Fullscreen);
         }
+        else if (IsAutomatedRun && DisplayServer.GetName() != "headless")
+        {
+            DisplayServer.WindowSetFlag(DisplayServer.WindowFlags.NoFocus, true);
+        }
 
         bool perfCombat = _perfTargetFrames > 0 && System.Environment.GetEnvironmentVariable("RTD_PERF_COMBAT") == "1";
         bool skipInitialDrop = InitialSkipDropOverride || perfCombat;
@@ -928,6 +932,9 @@ public partial class Main : Node3D
         || InitialSkipMenuOverride
         || _perfTargetFrames > 0
         || _menuPreviewTargetFrames > 0
+        || string.Equals(GetCliArg("--audio-driver"), "Dummy", StringComparison.OrdinalIgnoreCase)
+        || GetCliArg("--script", allowBareFlag: true) is not null
+        || !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_NO_CAPTURE"))
         || !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_PERF_FRAMES"))
         || !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_AUTO_EXIT_FRAMES"))
         || !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_MENU_EXIT_FRAMES"));
