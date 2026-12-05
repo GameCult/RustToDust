@@ -20,7 +20,8 @@ namespace RustToDust.Net
         uint MatchGeneration,
         uint InputSeq,
         uint ClientSendMs,
-        PlayerInput Input);
+        PlayerInput Input,
+        ushort InteractSeq = 0);
 
     public struct NetContenderState
     {
@@ -96,6 +97,7 @@ namespace RustToDust.Net
         public Vector3 LocalAngVel;
         public float LocalCoreHp;
         public float LocalMaxThermalRatio;
+        public float LocalTargetHoverAltAgl;
         public byte[] LocalCellTempsQuantized = Array.Empty<byte>();
         public float[] LocalMountedTemps = Array.Empty<float>();
         public float[] LocalMountedCooldowns = Array.Empty<float>();
@@ -199,14 +201,16 @@ namespace RustToDust.Net
             if (pkt.Input.Brake) flags |= 2;
             if (pkt.Input.InteractPickup) flags |= 4;
             span[31] = flags;
-            return buf; // 32-36 B
+            BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(32), pkt.InteractSeq);
+            return buf; // 36 B
         }
 
-        public static ClientInputPacket DecodeClientInput(ReadOnlySpan<byte> span)
+        public static bool TryDecodeClientInput(ReadOnlySpan<byte> span, out ClientInputPacket pkt)
         {
             if (span.Length < 32 || span[0] != (byte)LatestPacketKind.ClientInput)
             {
-                throw new InvalidOperationException("Invalid ClientInput packet.");
+                pkt = default;
+                return false;
             }
             uint gen = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(1));
             uint seq = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(5));
@@ -218,7 +222,10 @@ namespace RustToDust.Net
             float steer = DecodeSnorm16(BinaryPrimitives.ReadInt16LittleEndian(span.Slice(27)));
             float vert = DecodeSnorm16(BinaryPrimitives.ReadInt16LittleEndian(span.Slice(29)));
             byte flags = span[31];
-            return new ClientInputPacket(
+            ushort interactSeq = span.Length >= 34
+                ? BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(32))
+                : (ushort)0;
+            pkt = new ClientInputPacket(
                 gen,
                 seq,
                 sendMs,
@@ -231,7 +238,18 @@ namespace RustToDust.Net
                     (flags & 4) != 0,
                     (flags & 2) != 0,
                     ay,
-                    vert));
+                    vert),
+                interactSeq);
+            return true;
+        }
+
+        public static ClientInputPacket DecodeClientInput(ReadOnlySpan<byte> span)
+        {
+            if (!TryDecodeClientInput(span, out var pkt))
+            {
+                throw new InvalidOperationException("Invalid ClientInput packet.");
+            }
+            return pkt;
         }
 
         public static byte[] EncodeCorePvs(
@@ -250,7 +268,44 @@ namespace RustToDust.Net
             Vector3 localAngVel,
             IReadOnlyList<NetContenderState> pvsContenders,
             IReadOnlyList<NetWalkerEntry> pvsWalkers,
-            IReadOnlyList<NetSpectatorState> combatSpectators)
+            IReadOnlyList<NetSpectatorState> combatSpectators) =>
+            EncodeCorePvs(
+                matchGeneration,
+                snapshotSeq,
+                simTick,
+                simTime,
+                ackedInputSeq,
+                echoSendMs,
+                safeRadius,
+                phase,
+                winnerContenderId,
+                detectedByCount,
+                contenderPvsMask,
+                localContender,
+                localAngVel,
+                pvsContenders,
+                pvsWalkers,
+                combatSpectators,
+                out _);
+
+        public static byte[] EncodeCorePvs(
+            uint matchGeneration,
+            uint snapshotSeq,
+            uint simTick,
+            float simTime,
+            uint ackedInputSeq,
+            uint echoSendMs,
+            float safeRadius,
+            MatchPhase phase,
+            int? winnerContenderId,
+            byte detectedByCount,
+            ushort contenderPvsMask,
+            ContenderState localContender,
+            Vector3 localAngVel,
+            IReadOnlyList<NetContenderState> pvsContenders,
+            IReadOnlyList<NetWalkerEntry> pvsWalkers,
+            IReadOnlyList<NetSpectatorState> combatSpectators,
+            out int combatSpecsWritten)
         {
             Span<byte> buf = stackalloc byte[MaxLatestPayloadBytes];
             int offset = 0;
@@ -293,6 +348,8 @@ namespace RustToDust.Net
             BinaryPrimitives.WriteSingleLittleEndian(buf.Slice(offset), localAngVel.Z); offset += 4;
             BinaryPrimitives.WriteSingleLittleEndian(buf.Slice(offset), localContender.Grid.CoreHp); offset += 4;
             buf[offset++] = EncodeRatioByte(localContender.MaxThermalRatio, maxVal: 1.5f);
+            ushort qHoverAlt = (ushort)Math.Clamp((int)MathF.Round(MathF.Max(0f, localContender.TargetHoverAltAgl) * 100f), 0, ushort.MaxValue);
+            BinaryPrimitives.WriteUInt16LittleEndian(buf.Slice(offset), qHoverAlt); offset += 2;
 
             int cellCountPos = offset++;
             int cellCount = 0;
@@ -396,76 +453,83 @@ namespace RustToDust.Net
                 specsWritten++;
             }
             buf[combatSpecCountPos] = (byte)specsWritten;
+            combatSpecsWritten = specsWritten;
 
             return buf.Slice(0, offset).ToArray();
         }
 
-        public static DecodedCorePvsSnapshot DecodeCorePvs(ReadOnlySpan<byte> span)
+        public static bool TryDecodeCorePvs(ReadOnlySpan<byte> span, out DecodedCorePvsSnapshot res)
         {
-            if (span.Length < 40 || span[0] != (byte)LatestPacketKind.CorePvs)
+            res = null!;
+            if (span.Length < 89 || span[0] != (byte)LatestPacketKind.CorePvs)
             {
-                throw new InvalidOperationException("Invalid CorePvs snapshot packet.");
+                return false;
             }
             int offset = 1;
-            var res = new DecodedCorePvsSnapshot
+            var decoded = new DecodedCorePvsSnapshot
             {
                 MatchGeneration = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(offset)),
             };
             offset += 4;
-            res.SnapshotSeq = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(offset)); offset += 4;
-            res.SimTick = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(offset)); offset += 4;
-            res.SimTime = BinaryPrimitives.ReadSingleLittleEndian(span.Slice(offset)); offset += 4;
-            res.AckedInputSeq = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(offset)); offset += 4;
-            res.EchoSendMs = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(offset)); offset += 4;
-            res.SafeRadius = BinaryPrimitives.ReadSingleLittleEndian(span.Slice(offset)); offset += 4;
+            decoded.SnapshotSeq = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(offset)); offset += 4;
+            decoded.SimTick = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(offset)); offset += 4;
+            decoded.SimTime = BinaryPrimitives.ReadSingleLittleEndian(span.Slice(offset)); offset += 4;
+            decoded.AckedInputSeq = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(offset)); offset += 4;
+            decoded.EchoSendMs = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(offset)); offset += 4;
+            decoded.SafeRadius = BinaryPrimitives.ReadSingleLittleEndian(span.Slice(offset)); offset += 4;
 
             byte phaseByte = span[offset++];
-            res.Phase = (phaseByte & 1) != 0 ? MatchPhase.Completed : MatchPhase.Active;
+            decoded.Phase = (phaseByte & 1) != 0 ? MatchPhase.Completed : MatchPhase.Active;
             sbyte winnerRaw = (sbyte)span[offset++];
-            res.WinnerContenderId = (phaseByte & 2) != 0 ? winnerRaw : null;
-            res.DetectedByCount = span[offset++];
+            decoded.WinnerContenderId = (phaseByte & 2) != 0 ? winnerRaw : null;
+            decoded.DetectedByCount = span[offset++];
 
             ushort arc = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(offset)); offset += 2;
-            res.InArcWeapons = arc & 0xF;
-            res.OutOfArcWeapons = (arc >> 4) & 0xF;
-            res.DisabledWeapons = (arc >> 8) & 0xF;
-            res.AllWeaponsOutOfArc = (arc & (1 << 12)) != 0;
-            res.ContenderPvsMask = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(offset)); offset += 2;
+            decoded.InArcWeapons = arc & 0xF;
+            decoded.OutOfArcWeapons = (arc >> 4) & 0xF;
+            decoded.DisabledWeapons = (arc >> 8) & 0xF;
+            decoded.AllWeaponsOutOfArc = (arc & (1 << 12)) != 0;
+            decoded.ContenderPvsMask = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(offset)); offset += 2;
 
-            res.LocalAlive = (span[offset++] & 1) != 0;
-            res.LocalPos = new Vector3(
+            decoded.LocalAlive = (span[offset++] & 1) != 0;
+            decoded.LocalPos = new Vector3(
                 BinaryPrimitives.ReadSingleLittleEndian(span.Slice(offset)),
                 BinaryPrimitives.ReadSingleLittleEndian(span.Slice(offset + 4)),
                 BinaryPrimitives.ReadSingleLittleEndian(span.Slice(offset + 8)));
             offset += 12;
-            res.LocalRot = ReadQuatSnorm16(span.Slice(offset)); offset += 8;
-            res.LocalVel = new Vector3(
+            decoded.LocalRot = ReadQuatSnorm16(span.Slice(offset)); offset += 8;
+            decoded.LocalVel = new Vector3(
                 BinaryPrimitives.ReadSingleLittleEndian(span.Slice(offset)),
                 BinaryPrimitives.ReadSingleLittleEndian(span.Slice(offset + 4)),
                 BinaryPrimitives.ReadSingleLittleEndian(span.Slice(offset + 8)));
             offset += 12;
-            res.LocalAngVel = new Vector3(
+            decoded.LocalAngVel = new Vector3(
                 BinaryPrimitives.ReadSingleLittleEndian(span.Slice(offset)),
                 BinaryPrimitives.ReadSingleLittleEndian(span.Slice(offset + 4)),
                 BinaryPrimitives.ReadSingleLittleEndian(span.Slice(offset + 8)));
             offset += 12;
-            res.LocalCoreHp = BinaryPrimitives.ReadSingleLittleEndian(span.Slice(offset)); offset += 4;
-            res.LocalMaxThermalRatio = span[offset++] / 255f * 1.5f;
+            decoded.LocalCoreHp = BinaryPrimitives.ReadSingleLittleEndian(span.Slice(offset)); offset += 4;
+            decoded.LocalMaxThermalRatio = span[offset++] / 255f * 1.5f;
+            decoded.LocalTargetHoverAltAgl = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(offset)) / 100f; offset += 2;
 
+            if (offset >= span.Length) return false;
             int cellCount = span[offset++];
-            res.LocalCellTempsQuantized = span.Slice(offset, cellCount).ToArray();
+            if (cellCount > 64 || offset + cellCount >= span.Length) return false;
+            decoded.LocalCellTempsQuantized = span.Slice(offset, cellCount).ToArray();
             offset += cellCount;
 
             int mountedCount = span[offset++];
-            res.LocalMountedTemps = new float[mountedCount];
-            res.LocalMountedCooldowns = new float[mountedCount];
+            if (mountedCount > 16 || offset + mountedCount * 2 >= span.Length) return false;
+            decoded.LocalMountedTemps = new float[mountedCount];
+            decoded.LocalMountedCooldowns = new float[mountedCount];
             for (int i = 0; i < mountedCount; i++)
             {
-                res.LocalMountedTemps[i] = ChassisGrid.AmbientTemp + span[offset++] * 2.0f;
-                res.LocalMountedCooldowns[i] = span[offset++] / 25f;
+                decoded.LocalMountedTemps[i] = ChassisGrid.AmbientTemp + span[offset++] * 2.0f;
+                decoded.LocalMountedCooldowns[i] = span[offset++] / 25f;
             }
 
             int contenderCount = span[offset++];
+            if (contenderCount > MatchState.ContenderCount || offset + contenderCount * 35 >= span.Length) return false;
             for (int i = 0; i < contenderCount; i++)
             {
                 byte slotId = span[offset++];
@@ -484,7 +548,7 @@ namespace RustToDust.Net
                 float coreRatio = span[offset++] / 255f;
                 float thermalRatio = span[offset++] / 255f * 1.5f;
 
-                res.Contenders.Add(new NetContenderState
+                decoded.Contenders.Add(new NetContenderState
                 {
                     SlotId = slotId,
                     Alive = (flags & 1) != 0,
@@ -507,10 +571,12 @@ namespace RustToDust.Net
             int walkerCount = span[offset++];
             for (int i = 0; i < walkerCount; i++)
             {
+                if (offset + 2 > span.Length) return false;
                 byte tag = span[offset++];
                 bool isContender = (tag & 0x80) != 0;
                 byte entityId = (byte)(tag & 0x7F);
                 int legCount = span[offset++];
+                if (legCount > 4 || offset + legCount * 13 > span.Length) return false;
                 var snap = new WalkerVisualSnapshot { LegCount = legCount };
                 for (int l = 0; l < legCount; l++)
                 {
@@ -526,7 +592,7 @@ namespace RustToDust.Net
                     snap.FootNormal[l] = ReadOctNormal(span.Slice(offset)); offset += 2;
                     snap.LoadG[l] = span[offset++] / 50f;
                 }
-                res.Walkers.Add(new NetWalkerEntry
+                decoded.Walkers.Add(new NetWalkerEntry
                 {
                     IsContender = isContender,
                     EntityId = entityId,
@@ -534,13 +600,25 @@ namespace RustToDust.Net
                 });
             }
 
+            if (offset >= span.Length) return false;
             int specCount = span[offset++];
+            if (offset + specCount * 26 > span.Length) return false;
             for (int i = 0; i < specCount; i++)
             {
-                res.CombatSpectators.Add(ReadCompactSpectator(span.Slice(offset)));
+                decoded.CombatSpectators.Add(ReadCompactSpectator(span.Slice(offset)));
                 offset += 26;
             }
 
+            res = decoded;
+            return true;
+        }
+
+        public static DecodedCorePvsSnapshot DecodeCorePvs(ReadOnlySpan<byte> span)
+        {
+            if (!TryDecodeCorePvs(span, out var res))
+            {
+                throw new InvalidOperationException("Invalid CorePvs snapshot packet.");
+            }
             return res;
         }
 
@@ -572,25 +650,40 @@ namespace RustToDust.Net
             return buf.Slice(0, offset).ToArray();
         }
 
-        public static DecodedSpectatorOrbitSnapshot DecodeSpectatorOrbitHalf(ReadOnlySpan<byte> span)
+        public static bool TryDecodeSpectatorOrbitHalf(ReadOnlySpan<byte> span, out DecodedSpectatorOrbitSnapshot res)
         {
+            res = null!;
             if (span.Length < 11 || span[0] != (byte)LatestPacketKind.SpectatorOrbitHalf)
             {
-                throw new InvalidOperationException("Invalid SpectatorOrbitHalf packet.");
+                return false;
             }
             int offset = 1;
-            var res = new DecodedSpectatorOrbitSnapshot
+            var decoded = new DecodedSpectatorOrbitSnapshot
             {
                 MatchGeneration = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(offset)),
             };
             offset += 4;
-            res.SnapshotSeq = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(offset)); offset += 4;
-            res.HalfIndex = span[offset++];
+            decoded.SnapshotSeq = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(offset)); offset += 4;
+            decoded.HalfIndex = span[offset++];
             int count = span[offset++];
+            if (offset + count * 26 > span.Length)
+            {
+                return false;
+            }
             for (int i = 0; i < count; i++)
             {
-                res.Spectators.Add(ReadCompactSpectator(span.Slice(offset)));
+                decoded.Spectators.Add(ReadCompactSpectator(span.Slice(offset)));
                 offset += 26;
+            }
+            res = decoded;
+            return true;
+        }
+
+        public static DecodedSpectatorOrbitSnapshot DecodeSpectatorOrbitHalf(ReadOnlySpan<byte> span)
+        {
+            if (!TryDecodeSpectatorOrbitHalf(span, out var res))
+            {
+                throw new InvalidOperationException("Invalid SpectatorOrbitHalf packet.");
             }
             return res;
         }
@@ -631,30 +724,49 @@ namespace RustToDust.Net
             return buf.Slice(0, offset).ToArray();
         }
 
-        public static DecodedRadarContactsSnapshot DecodeRadarContacts(ReadOnlySpan<byte> span)
+        public static bool TryDecodeRadarContacts(ReadOnlySpan<byte> span, out DecodedRadarContactsSnapshot res)
         {
+            res = null!;
             if (span.Length < 11 || span[0] != (byte)LatestPacketKind.RadarContacts)
             {
-                throw new InvalidOperationException("Invalid RadarContacts packet.");
+                return false;
             }
             int offset = 1;
-            var res = new DecodedRadarContactsSnapshot
+            var decoded = new DecodedRadarContactsSnapshot
             {
                 MatchGeneration = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(offset)),
             };
             offset += 4;
-            res.SnapshotSeq = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(offset)); offset += 4;
+            decoded.SnapshotSeq = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(offset)); offset += 4;
             int cCount = span[offset++];
+            if (offset + cCount * 11 >= span.Length)
+            {
+                return false;
+            }
             for (int i = 0; i < cCount; i++)
             {
-                res.Contenders.Add(ReadRadarContact(span.Slice(offset)));
+                decoded.Contenders.Add(ReadRadarContact(span.Slice(offset)));
                 offset += 11;
             }
             int sCount = span[offset++];
+            if (offset + sCount * 11 > span.Length)
+            {
+                return false;
+            }
             for (int i = 0; i < sCount; i++)
             {
-                res.Spectators.Add(ReadRadarContact(span.Slice(offset)));
+                decoded.Spectators.Add(ReadRadarContact(span.Slice(offset)));
                 offset += 11;
+            }
+            res = decoded;
+            return true;
+        }
+
+        public static DecodedRadarContactsSnapshot DecodeRadarContacts(ReadOnlySpan<byte> span)
+        {
+            if (!TryDecodeRadarContacts(span, out var res))
+            {
+                throw new InvalidOperationException("Invalid RadarContacts packet.");
             }
             return res;
         }

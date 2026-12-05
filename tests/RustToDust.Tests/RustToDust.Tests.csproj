@@ -5,6 +5,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <IsPackable>false</IsPackable>
+    <YmirNativeConfiguration Condition="'$(YmirNativeConfiguration)' == ''">Release</YmirNativeConfiguration>
   </PropertyGroup>
 
   <ItemGroup>

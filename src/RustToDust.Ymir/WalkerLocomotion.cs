@@ -195,6 +195,33 @@ namespace RustToDust.Ymir
         public float RecoilKneeImpulse;
     }
 
+    public struct WalkerCheckpoint
+    {
+        public int GeomLegCount;
+        public float GeomScale;
+        public bool Initialized;
+        public int StanceGroup;
+        public float SwingTime;
+        public float SwingPhase;
+        public float SimTime;
+        public bool IsAirborne;
+        public bool WasAirborne;
+        public float MaxFootSlipM;
+        public Vector3 LastTotalForce;
+        public Vector3 LastTotalTorque;
+        public LegArray4<bool> Planted;
+        public LegArray4<Vector3> FootSole;
+        public LegArray4<Vector3> SwingStartSole;
+        public LegArray4<Vector3> SwingTargetSole;
+        public LegArray4<Vector3> FootNormal;
+        public LegArray4<Vector3> SwingStartNormal;
+        public LegArray4<Vector3> SwingTargetNormal;
+        public LegArray4<float> LastGrfY;
+        public LegArray4<WalkerJointActuator> Actuators;
+        public WalkerVisualSnapshot PrevSnap;
+        public WalkerVisualSnapshot CurrSnap;
+    }
+
     public sealed class WalkerState
     {
         public const float ArenaGravity = 20f;
@@ -303,6 +330,58 @@ namespace RustToDust.Ymir
         public void SnapshotPrev()
         {
             PrevSnap = CurrSnap;
+        }
+
+        public WalkerCheckpoint CaptureCheckpoint() => new()
+        {
+            GeomLegCount = Geom.LegCount,
+            GeomScale = GeomScale,
+            Initialized = Initialized,
+            StanceGroup = StanceGroup,
+            SwingTime = SwingTime,
+            SwingPhase = SwingPhase,
+            SimTime = SimTime,
+            IsAirborne = IsAirborne,
+            WasAirborne = WasAirborne,
+            MaxFootSlipM = MaxFootSlipM,
+            LastTotalForce = LastTotalForce,
+            LastTotalTorque = LastTotalTorque,
+            Planted = Planted,
+            FootSole = FootSole,
+            SwingStartSole = SwingStartSole,
+            SwingTargetSole = SwingTargetSole,
+            FootNormal = FootNormal,
+            SwingStartNormal = SwingStartNormal,
+            SwingTargetNormal = SwingTargetNormal,
+            LastGrfY = LastGrfY,
+            Actuators = Actuators,
+            PrevSnap = PrevSnap,
+            CurrSnap = CurrSnap
+        };
+
+        public void RestoreCheckpoint(in WalkerCheckpoint cp)
+        {
+            Initialized = cp.Initialized;
+            StanceGroup = cp.StanceGroup;
+            SwingTime = cp.SwingTime;
+            SwingPhase = cp.SwingPhase;
+            SimTime = cp.SimTime;
+            IsAirborne = cp.IsAirborne;
+            WasAirborne = cp.WasAirborne;
+            MaxFootSlipM = cp.MaxFootSlipM;
+            LastTotalForce = cp.LastTotalForce;
+            LastTotalTorque = cp.LastTotalTorque;
+            Planted = cp.Planted;
+            FootSole = cp.FootSole;
+            SwingStartSole = cp.SwingStartSole;
+            SwingTargetSole = cp.SwingTargetSole;
+            FootNormal = cp.FootNormal;
+            SwingStartNormal = cp.SwingStartNormal;
+            SwingTargetNormal = cp.SwingTargetNormal;
+            LastGrfY = cp.LastGrfY;
+            Actuators = cp.Actuators;
+            PrevSnap = cp.PrevSnap;
+            CurrSnap = cp.CurrSnap;
         }
 
         public void SyncBodyPoseOnly(Vector3 comPos, Quaternion qBody, float mass)

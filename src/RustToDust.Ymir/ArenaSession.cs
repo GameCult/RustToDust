@@ -125,6 +125,20 @@ namespace RustToDust.Ymir
             }
         }
 
+        public void TriggerHumanInteract(int contenderId)
+        {
+            if (contenderId >= 0 && contenderId < _pendingInteract.Length)
+            {
+                _pendingInteract[contenderId] = true;
+            }
+        }
+
+        public float? GetWalkerSimTime(bool isContender, int id)
+        {
+            var dict = isContender ? _contenderWalkers : _spectatorWalkers;
+            return dict.TryGetValue(id, out var ws) && ws.Initialized ? ws.SimTime : null;
+        }
+
         public void DrainStepEvents(List<ISimEvent> dest)
         {
             if (_stepEvents.Count == 0)
@@ -147,6 +161,22 @@ namespace RustToDust.Ymir
             }
             int specIdx = entityId >= 1000 ? entityId - 1000 : entityId;
             return specIdx >= 0 && specIdx < _spectatorPvs.GetLength(1) && _spectatorPvs[observerContenderId, specIdx];
+        }
+
+        public bool IsPointInPeerPvs(int observerContenderId, float tx, float ty, float tz)
+        {
+            if (observerContenderId < 0 || observerContenderId >= State.Contenders.Count)
+            {
+                return false;
+            }
+            var obs = State.Contenders[observerContenderId];
+            if (!obs.Alive)
+            {
+                return false;
+            }
+            float obsEyeY = MatchRules.GetObserverEyeY(obs.Y, obs.Grid.Spec.HalfHeight);
+            return HasLineOfSight(obs.X, obsEyeY, obs.Z, tx, ty, tz) ||
+                   HasLineOfSight(obs.X, obsEyeY + 1.0f, obs.Z, tx, ty + 0.5f, tz);
         }
 
         public bool TryEquipCargo(int contenderId, int cargoIndex, string hardpointId) =>
@@ -1714,7 +1744,7 @@ namespace RustToDust.Ymir
                         }
                     }
 
-                    _contenderPvs[obs.Id, i] = obsSees || ComputeConservativePvs(obs, pEyeY, c.X, c.Y, c.Z, c.Grid.Spec, distSqC);
+                    _contenderPvs[obs.Id, i] = obsSees || ComputeConservativePvs(obs, pEyeY, c.X, c.Y, c.Z, c.Grid.Spec);
 
                     if (distSqC <= 240f * 240f &&
                         HasLineOfSight(c.X, MatchRules.GetObserverEyeY(c.Y, c.Grid.Spec.HalfHeight), c.Z, obs.X, pTargetY, obs.Z))
@@ -1771,7 +1801,7 @@ namespace RustToDust.Ymir
                         mem.FaintHorizonPing = horizonPing;
                     }
 
-                    _spectatorPvs[obs.Id, i] = obsSees || ComputeConservativePvs(obs, pEyeY, s.X, s.Y, s.Z, s.Grid.Spec, sDistSq);
+                    _spectatorPvs[obs.Id, i] = obsSees || ComputeConservativePvs(obs, pEyeY, s.X, s.Y, s.Z, s.Grid.Spec);
 
                     if (s.Stance != SpectatorStance.Neutral &&
                         s.TargetContenderId == obs.Id &&
@@ -1791,14 +1821,8 @@ namespace RustToDust.Ymir
             float tx,
             float ty,
             float tz,
-            ChassisSpec targetSpec,
-            float distSq)
+            ChassisSpec targetSpec)
         {
-            if (distSq <= 65f * 65f)
-            {
-                return true;
-            }
-
             float aimY = MatchRules.GetTargetAimY(ty, targetSpec.HalfHeight);
             if (HasLineOfSight(obs.X, obsEyeY + 1.0f, obs.Z, tx, aimY, tz))
             {

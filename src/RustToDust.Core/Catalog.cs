@@ -62,6 +62,21 @@ namespace RustToDust.Core
         public static VehiclePackage? TryGetPackage(string id) =>
             _packagesById.TryGetValue(id, out var pkg) ? pkg : null;
 
+        public static bool TryGetChassisSpecOrExemplar(string id, out ChassisSpec spec)
+        {
+            if (_chassisById.TryGetValue(id, out spec!))
+            {
+                return true;
+            }
+            if (string.Equals(id, "exemplar_frame", StringComparison.OrdinalIgnoreCase))
+            {
+                spec = SpectatorRing.ExemplarSpec;
+                return true;
+            }
+            spec = null!;
+            return false;
+        }
+
         // ---------------- HUMAN SALVAGE MODULES (9) ----------------
 
         public static readonly ModuleSpec Mg762 = new(

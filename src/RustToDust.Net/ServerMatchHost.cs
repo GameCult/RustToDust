@@ -25,9 +25,11 @@ namespace RustToDust.Net
             public long LastHeardUtcMs;
             public uint LastAcceptedInputSeq;
             public uint LastEchoSendMs;
+            public ushort LastInteractSeq;
             public bool Active = true;
             public readonly EntityPvsTracker[] ContenderTrackers = new EntityPvsTracker[MatchState.ContenderCount];
             public readonly EntityPvsTracker[] SpectatorTrackers = new EntityPvsTracker[SpectatorRing.DefaultSpectatorCount];
+            public readonly HashSet<int> SentDropIds = new();
         }
 
         private struct EntityPvsTracker
@@ -51,6 +53,7 @@ namespace RustToDust.Net
         private readonly int? _hostContenderId;
 
         private ArenaSession _session;
+        private string _hostCallsign = "Host";
         private uint _matchGeneration = 1;
         private uint _simTick;
         private uint _snapshotSeq;
@@ -119,6 +122,10 @@ namespace RustToDust.Net
 
         public void ResetMatch(int seed, ArenaMapKind mapKind)
         {
+            if (_hostContenderId.HasValue && _hostContenderId.Value >= 0 && _hostContenderId.Value < _session.State.Contenders.Count)
+            {
+                _hostCallsign = _session.State.Contenders[_hostContenderId.Value].Name;
+            }
             _session.Dispose();
             _session = new ArenaSession(seed, mapKind, slot0Human: _hostContenderId == 0);
             _matchGeneration++;
@@ -130,13 +137,15 @@ namespace RustToDust.Net
 
             if (_hostContenderId.HasValue)
             {
-                _session.SetHumanSlot(_hostContenderId.Value, true, "Host");
+                _session.SetHumanSlot(_hostContenderId.Value, true, _hostCallsign);
             }
 
             foreach (var peer in _peersByEndpoint.Values)
             {
                 if (!peer.Active) continue;
                 int slot = peer.AssignedContenderId;
+                peer.LastAcceptedInputSeq = 0;
+                peer.LastInteractSeq = 0;
                 _session.SetHumanSlot(slot, true, peer.Callsign);
                 _reconnectTokens[peer.ReconnectToken] = (slot, peer.Callsign);
                 InitPeerTrackers(peer);
@@ -181,7 +190,13 @@ namespace RustToDust.Net
 
             FlushEventsAndPvsEnter();
             BroadcastSnapshots();
-            _server.PollResends();
+            try
+            {
+                _server.PollResends();
+            }
+            catch (SocketException)
+            {
+            }
 
             if (_autoRestartSec > 0 && _session.State.Phase == MatchPhase.Completed)
             {
@@ -196,8 +211,20 @@ namespace RustToDust.Net
         private void PollIncoming(long nowUtcMs)
         {
             int processed = 0;
-            while (processed < 256 && _server.TryReceiveOnce(out var serverFrame))
+            while (processed < 256)
             {
+                CultNetRudpSocketServerFrame? serverFrame;
+                try
+                {
+                    if (!_server.TryReceiveOnce(out serverFrame))
+                    {
+                        break;
+                    }
+                }
+                catch (SocketException)
+                {
+                    break;
+                }
                 processed++;
                 if (serverFrame is null || _retiredTransportPeers.Contains(serverFrame.Peer))
                 {
@@ -267,6 +294,17 @@ namespace RustToDust.Net
                         }
                     }
                     break;
+                case InteractCmdMsg interactCmd:
+                    if (_peersByEndpoint.TryGetValue(epKey, out var intPeer) && intPeer.Active && ReferenceEquals(intPeer.TransportPeer, transportPeer))
+                    {
+                        intPeer.LastHeardUtcMs = nowUtcMs;
+                        if (interactCmd.ReqSeq != 0 && interactCmd.ReqSeq != intPeer.LastInteractSeq)
+                        {
+                            intPeer.LastInteractSeq = interactCmd.ReqSeq;
+                            _session.TriggerHumanInteract(intPeer.AssignedContenderId);
+                        }
+                    }
+                    break;
             }
         }
 
@@ -283,6 +321,12 @@ namespace RustToDust.Net
                 RetirePeer(existing, SlotControlReason.HandedToAi);
             }
 
+            if (ConnectedHumanCount >= _maxHumans)
+            {
+                SendSchemaRaw(transportPeer, new JoinRejectedMsg { Reason = "Server human capacity reached." });
+                return;
+            }
+
             string callsign = string.IsNullOrWhiteSpace(join.Callsign) ? $"Pilot-{_nextPeerId}" : join.Callsign.Trim();
             if (callsign.Length > 24) callsign = callsign.Substring(0, 24);
 
@@ -294,22 +338,23 @@ namespace RustToDust.Net
                 if (saved.SlotId >= 0 && saved.SlotId < _session.State.Contenders.Count)
                 {
                     var cand = _session.State.Contenders[saved.SlotId];
-                    if (cand.Alive && !cand.IsHuman && saved.SlotId != _hostContenderId)
+                    if (!cand.Alive)
                     {
-                        slotId = saved.SlotId;
-                        reason = SlotControlReason.Reclaimed;
+                        SendSchemaRaw(transportPeer, new JoinRejectedMsg { Reason = "Chassis destroyed." });
+                        return;
                     }
+                    if (cand.IsHuman || saved.SlotId == _hostContenderId)
+                    {
+                        SendSchemaRaw(transportPeer, new JoinRejectedMsg { Reason = "Slot already occupied." });
+                        return;
+                    }
+                    slotId = saved.SlotId;
+                    reason = SlotControlReason.Reclaimed;
                 }
             }
 
             if (slotId < 0)
             {
-                if (ConnectedHumanCount >= _maxHumans)
-                {
-                    SendSchemaRaw(transportPeer, new JoinRejectedMsg { Reason = "Server human capacity reached." });
-                    return;
-                }
-
                 for (int i = 0; i < _session.State.Contenders.Count; i++)
                 {
                     if (i == _hostContenderId) continue;
@@ -368,7 +413,10 @@ namespace RustToDust.Net
             ClientInputPacket pkt;
             try
             {
-                pkt = SnapshotCodec.DecodeClientInput(rtFrame.Payload.Span);
+                if (!SnapshotCodec.TryDecodeClientInput(rtFrame.Payload.Span, out pkt))
+                {
+                    return;
+                }
             }
             catch
             {
@@ -382,7 +430,20 @@ namespace RustToDust.Net
 
             peer.LastAcceptedInputSeq = pkt.InputSeq;
             peer.LastEchoSendMs = pkt.ClientSendMs;
-            _session.SetHumanInput(peer.AssignedContenderId, pkt.Input);
+            bool triggerInteract = pkt.Input.InteractPickup;
+            if (pkt.InteractSeq != 0)
+            {
+                if (pkt.InteractSeq != peer.LastInteractSeq)
+                {
+                    peer.LastInteractSeq = pkt.InteractSeq;
+                    triggerInteract = true;
+                }
+                else
+                {
+                    triggerInteract = false;
+                }
+            }
+            _session.SetHumanInput(peer.AssignedContenderId, pkt.Input with { InteractPickup = triggerInteract });
         }
 
         private void SweepTimeouts(long nowUtcMs)
@@ -415,6 +476,13 @@ namespace RustToDust.Net
         private void RetirePeer(ConnectedPeer peer, SlotControlReason reason)
         {
             if (!peer.Active) return;
+            if (!_retiredTransportPeers.Contains(peer.TransportPeer))
+            {
+                SendSchemaRaw(peer.TransportPeer, new LeaveMsg
+                {
+                    Reason = reason == SlotControlReason.HandedToAi ? "Connection timed out" : "Disconnected"
+                });
+            }
             peer.Active = false;
             _peersByEndpoint.Remove(peer.EndpointKey);
             _retiredTransportPeers.Add(peer.TransportPeer);
@@ -440,13 +508,13 @@ namespace RustToDust.Net
             for (int i = 0; i < _session.State.Contenders.Count; i++)
             {
                 var c = _session.State.Contenders[i];
-                bool inPvs = _session.IsEntityInPeerPvs(peer.AssignedContenderId, true, c.Id);
+                bool inPvs = c.Id == peer.AssignedContenderId || _session.IsEntityInPeerPvs(peer.AssignedContenderId, true, c.Id);
                 peer.ContenderTrackers[i] = new EntityPvsTracker
                 {
                     InPvs = inPvs,
                     SnapNext = false,
-                    AckedLoadoutVersion = c.LoadoutVersion,
-                    AckedDamageVersion = c.DamageVersion
+                    AckedLoadoutVersion = inPvs ? c.LoadoutVersion : -1,
+                    AckedDamageVersion = inPvs ? c.DamageVersion : -1
                 };
             }
             for (int i = 0; i < _session.State.Spectators.Spectators.Count; i++)
@@ -457,9 +525,18 @@ namespace RustToDust.Net
                 {
                     InPvs = inPvs,
                     SnapNext = false,
-                    AckedLoadoutVersion = 1,
-                    AckedDamageVersion = s.Grid.HitSequence
+                    AckedLoadoutVersion = inPvs ? 1 : -1,
+                    AckedDamageVersion = inPvs ? s.Grid.HitSequence : -1
                 };
+            }
+            peer.SentDropIds.Clear();
+            for (int i = 0; i < _session.State.GroundDrops.Count; i++)
+            {
+                var d = _session.State.GroundDrops[i];
+                if (!d.PickedUp && _session.IsPointInPeerPvs(peer.AssignedContenderId, d.X, _session.State.Terrain.SampleHeight(d.X, d.Z) + 0.5f, d.Z))
+                {
+                    peer.SentDropIds.Add(d.Id);
+                }
             }
         }
 
@@ -509,8 +586,9 @@ namespace RustToDust.Net
                     if (inPvs && !tracker.InPvs)
                     {
                         tracker.SnapNext = true;
-                        if (tracker.AckedDamageVersion != s.Grid.HitSequence)
+                        if (tracker.AckedLoadoutVersion != 1 || tracker.AckedDamageVersion != s.Grid.HitSequence)
                         {
+                            tracker.AckedLoadoutVersion = 1;
                             tracker.AckedDamageVersion = s.Grid.HitSequence;
                             SendSchemaToPeer(peer, new EntitySyncSnapshotMsg
                             {
@@ -527,10 +605,25 @@ namespace RustToDust.Net
                     tracker.InPvs = inPvs;
                 }
 
-                if (_stepEvents.Count == 0) continue;
-
-                var obs = _session.State.Contenders[obsId];
                 var filtered = new List<ISimEvent>(_stepEvents.Count);
+                for (int i = 0; i < _session.State.GroundDrops.Count; i++)
+                {
+                    var d = _session.State.GroundDrops[i];
+                    if (d.PickedUp || peer.SentDropIds.Contains(d.Id)) continue;
+                    if (_session.IsPointInPeerPvs(obsId, d.X, _session.State.Terrain.SampleHeight(d.X, d.Z) + 0.5f, d.Z))
+                    {
+                        peer.SentDropIds.Add(d.Id);
+                        filtered.Add(new DropSpawnedEvent
+                        {
+                            DropId = d.Id,
+                            X = d.X,
+                            Z = d.Z,
+                            ChassisId = d.Chassis?.Id,
+                            ModuleId = d.Module?.Id
+                        });
+                    }
+                }
+
                 for (int e = 0; e < _stepEvents.Count; e++)
                 {
                     var ev = _stepEvents[e];
@@ -547,36 +640,88 @@ namespace RustToDust.Net
                             }
                             break;
                         case ShotFiredEvent shot:
-                            bool shooterVisible = _session.IsEntityInPeerPvs(obsId, !shot.IsSpectatorShooter, shot.ShooterId);
-                            float dxEnd = shot.EndX - obs.X;
-                            float dzEnd = shot.EndZ - obs.Z;
-                            if (shooterVisible || (dxEnd * dxEnd + dzEnd * dzEnd) <= 85f * 85f)
+                        {
+                            bool shooterVisible = shot.IsSpectatorShooter
+                                ? _session.IsEntityInPeerPvs(obsId, false, shot.ShooterId)
+                                : (shot.ShooterId == obsId || _session.IsEntityInPeerPvs(obsId, true, shot.ShooterId));
+                            if (shooterVisible)
                             {
                                 filtered.Add(shot);
                             }
                             break;
+                        }
                         case HitImpactEvent hit:
+                        {
+                            bool shooterInPvs = (hit.IsContenderShooter && hit.ShooterId == obsId) ||
+                                                (hit.ShooterId >= 0 && _session.IsEntityInPeerPvs(obsId, hit.IsContenderShooter, hit.ShooterId));
+                            bool deliver = false;
                             if (hit.TargetKind == (byte)HitTargetKind.Contender && hit.TargetId >= 0 && hit.TargetId < peer.ContenderTrackers.Length)
                             {
-                                if (hit.TargetId == obsId || _session.IsEntityInPeerPvs(obsId, true, hit.TargetId))
+                                bool targetInPvs = hit.TargetId == obsId || _session.IsEntityInPeerPvs(obsId, true, hit.TargetId);
+                                if (targetInPvs)
                                 {
                                     peer.ContenderTrackers[hit.TargetId].AckedDamageVersion = _session.State.Contenders[hit.TargetId].DamageVersion;
-                                    filtered.Add(hit);
+                                    deliver = true;
+                                }
+                                else if (shooterInPvs && _session.IsPointInPeerPvs(obsId, hit.HitX, hit.HitY + 0.35f, hit.HitZ))
+                                {
+                                    deliver = true;
                                 }
                             }
                             else if (hit.TargetKind == (byte)HitTargetKind.Spectator)
                             {
                                 int specIdx = hit.TargetId >= 1000 ? hit.TargetId - 1000 : hit.TargetId;
-                                if (specIdx >= 0 && specIdx < peer.SpectatorTrackers.Length &&
-                                    _session.IsEntityInPeerPvs(obsId, false, specIdx))
+                                bool targetInPvs = specIdx >= 0 && specIdx < peer.SpectatorTrackers.Length &&
+                                                   _session.IsEntityInPeerPvs(obsId, false, specIdx);
+                                if (targetInPvs)
                                 {
                                     peer.SpectatorTrackers[specIdx].AckedDamageVersion = _session.State.Spectators.Spectators[specIdx].Grid.HitSequence;
-                                    filtered.Add(hit);
+                                    deliver = true;
+                                }
+                                else if (shooterInPvs && _session.IsPointInPeerPvs(obsId, hit.HitX, hit.HitY + 0.35f, hit.HitZ))
+                                {
+                                    deliver = true;
                                 }
                             }
                             else
                             {
-                                filtered.Add(hit);
+                                deliver = shooterInPvs || _session.IsPointInPeerPvs(obsId, hit.HitX, hit.HitY + 0.35f, hit.HitZ);
+                            }
+
+                            if (deliver)
+                            {
+                                filtered.Add(shooterInPvs ? hit : ScrubHitShooter(hit));
+                            }
+                            break;
+                        }
+                        case DropSpawnedEvent ds:
+                            if (_session.IsPointInPeerPvs(obsId, ds.X, _session.State.Terrain.SampleHeight(ds.X, ds.Z) + 0.5f, ds.Z))
+                            {
+                                if (peer.SentDropIds.Add(ds.DropId))
+                                {
+                                    filtered.Add(ds);
+                                }
+                            }
+                            break;
+                        case DropPickedUpEvent dp:
+                            if (dp.ContenderId == obsId ||
+                                _session.IsEntityInPeerPvs(obsId, true, dp.ContenderId) ||
+                                peer.SentDropIds.Contains(dp.DropId))
+                            {
+                                peer.SentDropIds.Remove(dp.DropId);
+                                filtered.Add(dp);
+                            }
+                            break;
+                        case TerrainStampEvent stamp:
+                            if (_session.IsPointInPeerPvs(obsId, stamp.X, _session.State.Terrain.SampleHeight(stamp.X, stamp.Z) + 0.5f, stamp.Z))
+                            {
+                                filtered.Add(stamp);
+                            }
+                            break;
+                        case OverheatAlertEvent oh:
+                            if (oh.ContenderId == obsId)
+                            {
+                                filtered.Add(oh);
                             }
                             break;
                         default:
@@ -598,6 +743,37 @@ namespace RustToDust.Net
                 }
             }
         }
+
+        private static HitImpactEvent ScrubHitShooter(HitImpactEvent hit) => new()
+        {
+            EventId = hit.EventId,
+            HitX = hit.HitX,
+            HitY = hit.HitY,
+            HitZ = hit.HitZ,
+            NormalX = hit.NormalX,
+            NormalY = hit.NormalY,
+            NormalZ = hit.NormalZ,
+            SourceX = hit.HitX,
+            SourceY = hit.HitY,
+            SourceZ = hit.HitZ,
+            TargetKind = hit.TargetKind,
+            TargetId = hit.TargetId,
+            CellX = hit.CellX,
+            CellY = hit.CellY,
+            WeaponClass = hit.WeaponClass,
+            WeaponId = hit.WeaponId,
+            IsAirburst = hit.IsAirburst,
+            Ttl = hit.Ttl,
+            NewCellArmor = hit.NewCellArmor,
+            NewCellTemp = hit.NewCellTemp,
+            NewCoreHp = hit.NewCoreHp,
+            HitSequence = hit.HitSequence,
+            ShooterId = -1,
+            IsContenderShooter = false,
+            ArmorDamage = hit.ArmorDamage,
+            CoreDamage = hit.CoreDamage,
+            Killed = hit.Killed
+        };
 
         private void BroadcastSnapshots()
         {
@@ -765,17 +941,24 @@ namespace RustToDust.Net
                 localAngVel,
                 pvsContenders,
                 walkers,
-                combatSpecs);
+                combatSpecs,
+                out int combatSpecsWritten);
 
             SendLatestToPeer(peer, corePayload);
 
-            if (neutralSpecsHalf.Count > 0)
+            if (combatSpecsWritten < combatSpecs.Count || neutralSpecsHalf.Count > 0)
             {
+                var packet2Specs = new List<NetSpectatorState>((combatSpecs.Count - combatSpecsWritten) + neutralSpecsHalf.Count);
+                for (int i = combatSpecsWritten; i < combatSpecs.Count; i++)
+                {
+                    packet2Specs.Add(combatSpecs[i]);
+                }
+                packet2Specs.AddRange(neutralSpecsHalf);
                 byte[] orbitPayload = SnapshotCodec.EncodeSpectatorOrbitHalf(
                     _matchGeneration,
                     _snapshotSeq,
                     halfIndex,
-                    neutralSpecsHalf);
+                    packet2Specs);
                 SendLatestToPeer(peer, orbitPayload);
             }
         }
@@ -849,12 +1032,25 @@ namespace RustToDust.Net
                 SafeRadius = _session.State.Spectators.SafeRadius,
                 Phase = (byte)(_session.State.Phase == MatchPhase.Completed ? 1 : 0),
                 WinnerContenderId = _session.State.WinnerContenderId,
-                TerrainStamps = new List<TerrainStampEvent>(_terrainStampHistory)
+                ConnectedHumans = ConnectedHumanCount
             };
+
+            for (int i = 0; i < _terrainStampHistory.Count; i++)
+            {
+                var ts = _terrainStampHistory[i];
+                if (_session.IsPointInPeerPvs(forContenderId, ts.X, _session.State.Terrain.SampleHeight(ts.X, ts.Z) + 0.5f, ts.Z))
+                {
+                    dto.TerrainStamps.Add(ts);
+                }
+            }
 
             for (int i = 0; i < _session.State.Contenders.Count; i++)
             {
                 var c = _session.State.Contenders[i];
+                if (c.Id != forContenderId && !_session.IsEntityInPeerPvs(forContenderId, true, c.Id))
+                {
+                    continue;
+                }
                 dto.Contenders.Add(new ContenderInitialDto
                 {
                     Id = c.Id,
@@ -869,6 +1065,10 @@ namespace RustToDust.Net
             for (int i = 0; i < _session.State.Spectators.Spectators.Count; i++)
             {
                 var s = _session.State.Spectators.Spectators[i];
+                if (!_session.IsEntityInPeerPvs(forContenderId, false, s.Id))
+                {
+                    continue;
+                }
                 var mounted = new List<MountedSlotDto>(s.Grid.Mounted.Count);
                 for (int m = 0; m < s.Grid.Mounted.Count; m++)
                 {
@@ -891,6 +1091,10 @@ namespace RustToDust.Net
             for (int i = 0; i < _session.State.GroundDrops.Count; i++)
             {
                 var d = _session.State.GroundDrops[i];
+                if (d.PickedUp || !_session.IsPointInPeerPvs(forContenderId, d.X, _session.State.Terrain.SampleHeight(d.X, d.Z) + 0.5f, d.Z))
+                {
+                    continue;
+                }
                 dto.GroundDrops.Add(new GroundDropDto
                 {
                     Id = d.Id,

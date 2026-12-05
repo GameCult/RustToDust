@@ -902,20 +902,7 @@ namespace RustToDust.Core
                 }
                 default: // Exemplar
                 {
-                    var exemplarSpec = Catalog.Raptor with
-                    {
-                        Id = "exemplar_frame",
-                        Name = "Exemplar Frame",
-                        BaseCellArmor = 22f,
-                        MassKg = 1150f,
-                        BaseThrust = 26000f,
-                        BaseTurnRate = 6.2f,
-                        MaxSpeed = 40f,
-                        HalfWidth = 0.8f,
-                        HalfHeight = 1.55f,
-                        HalfLength = 0.8f
-                    };
-                    var grid = new ChassisGrid(exemplarSpec);
+                    var grid = new ChassisGrid(ExemplarSpec);
                     MountRequired(grid, Catalog.GildedLance, "hp.weapon.arm_r");
                     MountRequired(grid, Catalog.TouringPlasma, "hp.weapon.arm_l");
                     MountRequired(grid, Catalog.NobleCore, "hp.engine.chest");
@@ -930,5 +917,19 @@ namespace RustToDust.Core
                 }
             }
         }
+
+        public static readonly ChassisSpec ExemplarSpec = Catalog.Raptor with
+        {
+            Id = "exemplar_frame",
+            Name = "Exemplar Frame",
+            BaseCellArmor = 22f,
+            MassKg = 1150f,
+            BaseThrust = 26000f,
+            BaseTurnRate = 6.2f,
+            MaxSpeed = 40f,
+            HalfWidth = 0.8f,
+            HalfHeight = 1.55f,
+            HalfLength = 0.8f
+        };
     }
 }

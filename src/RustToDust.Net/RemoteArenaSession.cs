@@ -18,8 +18,9 @@ namespace RustToDust.Net
         private const float InterpDelaySec = 0.050f;
         private const float HardSnapThresholdM = 4.0f;
         private const float ErrorDecayTauSec = 0.10f;
+        private const long ClientDisconnectTimeoutMs = 6000;
 
-        private readonly record struct BufferedInput(uint Seq, PlayerInput Input);
+        private readonly record struct BufferedInput(uint Seq, PlayerInput Input, WalkerCheckpoint? PreWalker);
 
         private struct PoseSample
         {
@@ -41,6 +42,7 @@ namespace RustToDust.Net
         private readonly List<BufferedInput> _unackedInputs = new(MaxUnackedInputs);
         private readonly bool[] _contenderVisible = new bool[MatchState.ContenderCount];
         private readonly bool[] _spectatorVisible = new bool[SpectatorRing.DefaultSpectatorCount];
+        private readonly uint[] _lastCombatSpecSeenSeq = new uint[SpectatorRing.DefaultSpectatorCount];
         private readonly List<PoseSample>[] _contenderTimeline = new List<PoseSample>[MatchState.ContenderCount];
         private readonly List<PoseSample>[] _spectatorTimeline = new List<PoseSample>[SpectatorRing.DefaultSpectatorCount];
         private readonly Dictionary<int, List<WalkerSample>> _contenderWalkerTimelines = new();
@@ -55,11 +57,14 @@ namespace RustToDust.Net
 
         private Vector3 _predErrorPos;
         private Quaternion _predErrorRot = Quaternion.Identity;
+        private bool _pendingChassisSwapSnap;
 
         private Guid _reconnectToken;
         private uint _matchGeneration;
         private uint _nextInputSeq = 1;
         private uint _nextCmdSeq = 1;
+        private ushort _interactSeq;
+        private bool _prevInteractPressed;
         private long _outLatestSeq = 1;
         private long _outSchemaSeq = 1;
         private uint _lastSnapshotSeq;
@@ -71,8 +76,10 @@ namespace RustToDust.Net
         private float _renderTime;
         private int _pingMs;
         private int _connectedHumans = 1;
+        private long _lastServerPacketUtcMs;
         private bool _joinSent;
         private bool _joined;
+        private bool _everJoined;
         private string? _lastError;
         private bool _disposed;
 
@@ -111,6 +118,7 @@ namespace RustToDust.Net
                 MaxPendingReliablePackets = 2048
             });
             _conn.Connect();
+            _lastServerPacketUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         }
 
         public Func<byte[], bool>? DebugInboundLatestDropFilter { get; set; }
@@ -119,6 +127,7 @@ namespace RustToDust.Net
         public uint LastSnapshotSeq => _lastSnapshotSeq;
         public int UnackedInputCount => _unackedInputs.Count;
         public Vector3 CurrentPredictionError => _predErrorPos;
+        public float? PredictedWalkerSimTime => _predWalker is { Initialized: true } ? _predWalker.SimTime : null;
 
         public MatchState ViewState => _viewState;
         public int LocalContenderId => _localContenderId;
@@ -144,7 +153,9 @@ namespace RustToDust.Net
                 PingMs: _pingMs,
                 ConnectedHumans: _connectedHumans,
                 MaxHumans: MatchState.ContenderCount,
-                StateLabel: _joined ? $"ONLINE ({_pingMs} ms)" : (_lastError ?? "CONNECTING"),
+                StateLabel: (_joined && _conn.Connected)
+                    ? $"ONLINE ({_pingMs} ms)"
+                    : (_lastError is not null ? $"DISCONNECTED ({_lastError})" : (_everJoined ? "DISCONNECTED" : "CONNECTING")),
                 LastError: _lastError);
 
         public bool IsContenderVisible(int contenderId) =>
@@ -235,18 +246,35 @@ namespace RustToDust.Net
                 return;
             }
 
+            if (input.InteractPickup && !_prevInteractPressed)
+            {
+                _interactSeq = _interactSeq == ushort.MaxValue ? (ushort)1 : (ushort)(_interactSeq + 1);
+                SendSchemaMessage(new InteractCmdMsg { ReqSeq = _interactSeq });
+            }
+            _prevInteractPressed = input.InteractPickup;
+
             uint seq = _nextInputSeq++;
             uint nowMs = unchecked((uint)Environment.TickCount64);
-            var pkt = new ClientInputPacket(_matchGeneration, seq, nowMs, input);
+            var pkt = new ClientInputPacket(_matchGeneration, seq, nowMs, input, _interactSeq);
             byte[] payload = SnapshotCodec.EncodeClientInput(pkt);
             byte[] wire = SnapshotCodec.WrapLatest(payload, _matchGeneration, _outLatestSeq++, SnapshotCodec.SchemaInputId);
-            _conn.SendLatest(wire);
+            try
+            {
+                _conn.SendLatest(wire);
+            }
+            catch (SocketException)
+            {
+            }
+
+            WalkerCheckpoint? preWalker = _predWalker is { Initialized: true }
+                ? _predWalker.CaptureCheckpoint()
+                : null;
 
             if (_unackedInputs.Count >= MaxUnackedInputs)
             {
                 _unackedInputs.RemoveAt(0);
             }
-            _unackedInputs.Add(new BufferedInput(seq, input));
+            _unackedInputs.Add(new BufferedInput(seq, input, preWalker));
 
             StepLocalPredictionTick(input, updatePreviousPose: true);
         }
@@ -446,7 +474,10 @@ namespace RustToDust.Net
             return best;
         }
 
-        public void PumpNetwork()
+        public void PumpNetwork() =>
+            PumpNetwork(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+
+        public void PumpNetwork(long nowUtcMs)
         {
             if (_disposed) return;
 
@@ -461,10 +492,23 @@ namespace RustToDust.Net
             }
 
             int loops = 0;
-            while (loops < 256 && _conn.TryReceiveOnce(out var frame))
+            while (loops < 256)
             {
+                CultNetTransportFrame? frame;
+                try
+                {
+                    if (!_conn.TryReceiveOnce(out frame))
+                    {
+                        break;
+                    }
+                }
+                catch (SocketException)
+                {
+                    break;
+                }
                 loops++;
                 if (frame is null) continue;
+                _lastServerPacketUtcMs = nowUtcMs;
 
                 CultMeshRealtimeFrame rt;
                 try
@@ -490,7 +534,38 @@ namespace RustToDust.Net
                 }
             }
 
-            _conn.PollResends();
+            try
+            {
+                _conn.PollResends();
+            }
+            catch (SocketException)
+            {
+            }
+
+            bool transportTimedOut = false;
+            try
+            {
+                transportTimedOut = _conn.CheckTimeout(ClientDisconnectTimeoutMs);
+            }
+            catch
+            {
+            }
+
+            if (_joined && (!_conn.Connected || transportTimedOut || (nowUtcMs - _lastServerPacketUtcMs) > ClientDisconnectTimeoutMs))
+            {
+                _joined = false;
+                _lastError ??= "Connection timed out";
+                try
+                {
+                    if (_conn.Connected)
+                    {
+                        _conn.Disconnect();
+                    }
+                }
+                catch
+                {
+                }
+            }
         }
 
         private void HandleSchemaFrame(ReadOnlyMemory<byte> payload)
@@ -512,10 +587,28 @@ namespace RustToDust.Net
                     _localContenderId = accepted.AssignedContenderId;
                     _matchGeneration = accepted.MatchGeneration;
                     ApplyInitialMatchState(accepted.InitialState, accepted.AssignedContenderId);
+                    _lastServerPacketUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    _lastError = null;
                     _joined = true;
+                    _everJoined = true;
                     break;
                 case JoinRejectedMsg rejected:
+                    _joined = false;
                     _lastError = rejected.Reason;
+                    break;
+                case LeaveMsg leave:
+                    _joined = false;
+                    _lastError = string.IsNullOrWhiteSpace(leave.Reason) ? "Disconnected by server" : leave.Reason;
+                    try
+                    {
+                        if (_conn.Connected)
+                        {
+                            _conn.Disconnect();
+                        }
+                    }
+                    catch
+                    {
+                    }
                     break;
                 case SimEventBatchMsg batch:
                     if (batch.MatchGeneration == _matchGeneration || ContainsMatchReset(batch.Events))
@@ -542,27 +635,33 @@ namespace RustToDust.Net
         {
             if (!_joined || span.IsEmpty) return;
 
-            var kind = (LatestPacketKind)span[0];
-            switch (kind)
+            try
             {
-                case LatestPacketKind.CorePvs:
-                    var core = SnapshotCodec.DecodeCorePvs(span);
-                    if (core.MatchGeneration != _matchGeneration || core.SnapshotSeq <= _lastSnapshotSeq) return;
-                    _lastSnapshotSeq = core.SnapshotSeq;
-                    ApplyCorePvsSnapshot(core);
-                    break;
-                case LatestPacketKind.SpectatorOrbitHalf:
-                    var orbit = SnapshotCodec.DecodeSpectatorOrbitHalf(span);
-                    if (orbit.MatchGeneration != _matchGeneration || orbit.SnapshotSeq < _lastOrbitSeq) return;
-                    _lastOrbitSeq = orbit.SnapshotSeq;
-                    ApplySpectatorOrbit(orbit);
-                    break;
-                case LatestPacketKind.RadarContacts:
-                    var radar = SnapshotCodec.DecodeRadarContacts(span);
-                    if (radar.MatchGeneration != _matchGeneration || radar.SnapshotSeq < _lastRadarSeq) return;
-                    _lastRadarSeq = radar.SnapshotSeq;
-                    ApplyRadarContacts(radar);
-                    break;
+                var kind = (LatestPacketKind)span[0];
+                switch (kind)
+                {
+                    case LatestPacketKind.CorePvs:
+                        if (!SnapshotCodec.TryDecodeCorePvs(span, out var core)) return;
+                        if (core.MatchGeneration != _matchGeneration || core.SnapshotSeq <= _lastSnapshotSeq) return;
+                        _lastSnapshotSeq = core.SnapshotSeq;
+                        ApplyCorePvsSnapshot(core);
+                        break;
+                    case LatestPacketKind.SpectatorOrbitHalf:
+                        if (!SnapshotCodec.TryDecodeSpectatorOrbitHalf(span, out var orbit)) return;
+                        if (orbit.MatchGeneration != _matchGeneration || orbit.SnapshotSeq < _lastOrbitSeq) return;
+                        _lastOrbitSeq = orbit.SnapshotSeq;
+                        ApplySpectatorOrbit(orbit);
+                        break;
+                    case LatestPacketKind.RadarContacts:
+                        if (!SnapshotCodec.TryDecodeRadarContacts(span, out var radar)) return;
+                        if (radar.MatchGeneration != _matchGeneration || radar.SnapshotSeq < _lastRadarSeq) return;
+                        _lastRadarSeq = radar.SnapshotSeq;
+                        ApplyRadarContacts(radar);
+                        break;
+                }
+            }
+            catch
+            {
             }
         }
 
@@ -573,9 +672,13 @@ namespace RustToDust.Net
             _lastSnapshotSeq = 0;
             _lastOrbitSeq = 0;
             _lastRadarSeq = 0;
+            _interactSeq = 0;
+            _prevInteractPressed = false;
+            _pendingChassisSwapSnap = false;
             _unackedInputs.Clear();
             _predErrorPos = Vector3.Zero;
             _predErrorRot = Quaternion.Identity;
+            Array.Clear(_lastCombatSpecSeenSeq);
 
             _viewState = new MatchState(dto.Seed, (ArenaMapKind)dto.MapKind)
             {
@@ -605,10 +708,26 @@ namespace RustToDust.Net
                 d.PickedUp = gd.PickedUp;
             }
 
+            for (int i = 0; i < _viewState.Contenders.Count; i++)
+            {
+                _contenderTimeline[i].Clear();
+                _contenderVisible[i] = i == _localContenderId;
+                if (i != _localContenderId)
+                {
+                    var hidden = _viewState.Contenders[i];
+                    hidden.X = 0f;
+                    hidden.Y = 0f;
+                    hidden.Z = 0f;
+                    hidden.Kills = 0;
+                    hidden.SnapPreviousPose();
+                }
+            }
+
             int humans = 0;
-            for (int i = 0; i < dto.Contenders.Count && i < _viewState.Contenders.Count; i++)
+            for (int i = 0; i < dto.Contenders.Count; i++)
             {
                 var cd = dto.Contenders[i];
+                if (cd.Id < 0 || cd.Id >= _viewState.Contenders.Count) continue;
                 var c = _viewState.Contenders[cd.Id];
                 c.Name = cd.Name;
                 c.IsHuman = cd.IsHuman;
@@ -620,14 +739,22 @@ namespace RustToDust.Net
                 c.SnapPreviousPose();
                 ApplyLoadoutToContender(c, cd.Loadout);
                 _contenderTimeline[cd.Id].Clear();
-                _contenderVisible[cd.Id] = cd.Id == _localContenderId;
+                _contenderVisible[cd.Id] = true;
             }
-            _connectedHumans = Math.Max(1, humans);
+            _connectedHumans = dto.ConnectedHumans > 0 ? dto.ConnectedHumans : Math.Max(1, humans);
 
-            for (int i = 0; i < dto.Spectators.Count && i < _viewState.Spectators.Spectators.Count; i++)
+            for (int i = 0; i < _viewState.Spectators.Spectators.Count; i++)
+            {
+                _spectatorTimeline[i].Clear();
+                _spectatorVisible[i] = false;
+            }
+
+            for (int i = 0; i < dto.Spectators.Count; i++)
             {
                 var sd = dto.Spectators[i];
-                var s = _viewState.Spectators.Spectators[i];
+                int sIdx = sd.Id >= 1000 ? sd.Id - 1000 : sd.Id;
+                if (sIdx < 0 || sIdx >= _viewState.Spectators.Spectators.Count) continue;
+                var s = _viewState.Spectators.Spectators[sIdx];
                 s.Stance = (SpectatorStance)sd.Stance;
                 s.X = sd.X; s.Y = sd.Y; s.Z = sd.Z; s.Yaw = sd.Yaw;
                 var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, sd.Yaw);
@@ -635,12 +762,12 @@ namespace RustToDust.Net
                 s.SnapPreviousPose();
                 var mounted = new List<(string, string)>(sd.Mounted.Count);
                 for (int m = 0; m < sd.Mounted.Count; m++) mounted.Add((sd.Mounted[m].ModuleId, sd.Mounted[m].HardpointId));
-                if (Catalog.ChassisById.TryGetValue(sd.ChassisId, out var spec))
+                if (Catalog.TryGetChassisSpecOrExemplar(sd.ChassisId, out var spec))
                 {
                     s.Grid.ApplyReplicatedLoadout(spec, sd.CoreHp, sd.MaxCoreHp, sd.ArmorBytes, mounted, null, id => Catalog.ModulesById.TryGetValue(id, out var ms) ? ms : null);
                 }
-                _spectatorTimeline[i].Clear();
-                _spectatorVisible[i] = false;
+                _spectatorTimeline[sIdx].Clear();
+                _spectatorVisible[sIdx] = true;
             }
 
             _contenderWalkerTimelines.Clear();
@@ -824,6 +951,8 @@ namespace RustToDust.Net
             Quaternion prevVisRot = NormalizeQuat(_predErrorRot * currQ);
 
             bool chassisChanged = !string.Equals(_predChassisId, local.Grid.Spec.Id, StringComparison.Ordinal);
+            bool hadSavedPrevSnap = _predWalker is { Initialized: true };
+            WalkerVisualSnapshot savedPrevSnap = hadSavedPrevSnap ? _predWalker!.PrevSnap : default;
 
             // Discard acked inputs
             int removeCount = 0;
@@ -836,6 +965,10 @@ namespace RustToDust.Net
                 _unackedInputs.RemoveRange(0, removeCount);
             }
 
+            WalkerCheckpoint? replayBaseWalker = (!chassisChanged && !_pendingChassisSwapSnap && _unackedInputs.Count > 0)
+                ? _unackedInputs[0].PreWalker
+                : null;
+
             // Snap single-body physics state to authoritative snapshot
             local.X = pkt.LocalPos.X;
             local.Y = pkt.LocalPos.Y;
@@ -847,17 +980,22 @@ namespace RustToDust.Net
             local.VelX = pkt.LocalVel.X;
             local.VelY = pkt.LocalVel.Y;
             local.VelZ = pkt.LocalVel.Z;
+            local.TargetHoverAltAgl = pkt.LocalTargetHoverAltAgl;
             SpawnLocalPredictionBody(pkt.LocalPos, pkt.LocalRot, pkt.LocalVel, pkt.LocalAngVel);
+
+            if (replayBaseWalker is { } baseCp &&
+                _predWalker is { Initialized: true } &&
+                baseCp.GeomLegCount == _predWalker.Geom.LegCount &&
+                MathF.Abs(baseCp.GeomScale - _predWalker.GeomScale) < 1e-4f)
+            {
+                _predWalker.RestoreCheckpoint(in baseCp);
+                _predWalker.SyncBodyPoseOnly(pkt.LocalPos, pkt.LocalRot, local.Grid.Spec.MassKg);
+            }
 
             // Replay unacked inputs
             for (int i = 0; i < _unackedInputs.Count; i++)
             {
                 StepLocalPredictionTick(_unackedInputs[i].Input, updatePreviousPose: false);
-            }
-            local.SnapPreviousPose();
-            if (_predWalker is { Initialized: true })
-            {
-                _predWalker.SnapshotPrev();
             }
 
             Vector3 newPredPos = new(local.X, local.Y, local.Z);
@@ -867,15 +1005,26 @@ namespace RustToDust.Net
             Quaternion deltaRot = NormalizeQuat(prevVisRot * Quaternion.Inverse(newPredRot));
             if (deltaRot.W < 0f) deltaRot = -deltaRot;
 
-            if (!pkt.LocalAlive || chassisChanged || deltaPos.Length() > HardSnapThresholdM)
+            bool hardSnap = !pkt.LocalAlive || chassisChanged || _pendingChassisSwapSnap || deltaPos.Length() > HardSnapThresholdM;
+            if (hardSnap)
             {
                 _predErrorPos = Vector3.Zero;
                 _predErrorRot = Quaternion.Identity;
+                _pendingChassisSwapSnap = false;
+                local.SnapPreviousPose();
+                if (_predWalker is { Initialized: true })
+                {
+                    _predWalker.SnapshotPrev();
+                }
             }
             else
             {
                 _predErrorPos = deltaPos;
                 _predErrorRot = deltaRot;
+                if (_predWalker is { Initialized: true } && hadSavedPrevSnap)
+                {
+                    _predWalker.PrevSnap = savedPrevSnap;
+                }
             }
 
             // Remote contenders in PVS
@@ -919,6 +1068,28 @@ namespace RustToDust.Net
             }
             _connectedHumans = CountHumanContenders();
 
+            // Combat spectators in PVS (must apply BEFORE walkers so spectator poses are current for walker ComPos/ComRot!)
+            for (int i = 0; i < pkt.CombatSpectators.Count; i++)
+            {
+                var cs = pkt.CombatSpectators[i];
+                if (cs.Id < _lastCombatSpecSeenSeq.Length)
+                {
+                    _lastCombatSpecSeenSeq[cs.Id] = pkt.SnapshotSeq;
+                }
+                ApplySpectatorSnapshot(cs, pkt.SimTime);
+            }
+
+            var allSpecs = _viewState.Spectators.Spectators;
+            for (int i = 0; i < allSpecs.Count && i < _spectatorVisible.Length; i++)
+            {
+                if (_spectatorVisible[i] &&
+                    allSpecs[i].Stance != SpectatorStance.Neutral &&
+                    pkt.SnapshotSeq > _lastCombatSpecSeenSeq[i] + 2)
+                {
+                    _spectatorVisible[i] = false;
+                }
+            }
+
             // Walkers in PVS
             for (int i = 0; i < pkt.Walkers.Count; i++)
             {
@@ -943,21 +1114,25 @@ namespace RustToDust.Net
                     snap.IsDigitigrade = g.IsDigitigrade;
                     snap.IsArachnidUp = g.IsArachnidUp;
                     snap.ComPos = new Vector3(c.X, c.Y, c.Z);
-                    snap.ComRot = new Quaternion(c.CurrRotX, c.CurrRotY, c.CurrRotZ, c.CurrRotW);
+                    snap.ComRot = NormalizeQuat(new Quaternion(c.CurrRotX, c.CurrRotY, c.CurrRotZ, c.CurrRotW));
+                }
+                else if (!nw.IsContender && nw.EntityId < allSpecs.Count)
+                {
+                    var s = allSpecs[nw.EntityId];
+                    var g = WalkerGeometrySpec.GetForChassis(s.Grid.Spec.Id);
+                    snap.GeomScale = g.ModelHalfHeight > 1e-4f ? s.Grid.Spec.HalfHeight / g.ModelHalfHeight : 1f;
+                    snap.IsDigitigrade = g.IsDigitigrade;
+                    snap.IsArachnidUp = g.IsArachnidUp;
+                    snap.ComPos = new Vector3(s.X, s.Y, s.Z);
+                    snap.ComRot = NormalizeQuat(new Quaternion(s.CurrRotX, s.CurrRotY, s.CurrRotZ, s.CurrRotW));
                 }
                 list.Add(new WalkerSample { SimTime = pkt.SimTime, Snap = snap });
-            }
-
-            // Combat spectators in PVS
-            for (int i = 0; i < pkt.CombatSpectators.Count; i++)
-            {
-                ApplySpectatorSnapshot(pkt.CombatSpectators[i], pkt.SimTime);
             }
         }
 
         private void ApplySpectatorOrbit(DecodedSpectatorOrbitSnapshot orbit)
         {
-            // Clear visibility for spectators in this half before re-marking PVS ones
+            // Clear visibility for neutral spectators in this half before re-marking PVS ones
             var specs = _viewState.Spectators.Spectators;
             for (int i = orbit.HalfIndex; i < specs.Count; i += 2)
             {
@@ -968,7 +1143,12 @@ namespace RustToDust.Net
             }
             for (int i = 0; i < orbit.Spectators.Count; i++)
             {
-                ApplySpectatorSnapshot(orbit.Spectators[i], _latestServerSimTime);
+                var ns = orbit.Spectators[i];
+                if (ns.Stance != SpectatorStance.Neutral && ns.Id < _lastCombatSpecSeenSeq.Length)
+                {
+                    _lastCombatSpecSeenSeq[ns.Id] = orbit.SnapshotSeq;
+                }
+                ApplySpectatorSnapshot(ns, _latestServerSimTime);
             }
         }
 
@@ -1081,10 +1261,20 @@ namespace RustToDust.Net
                     case ContenderLoadoutEvent cl:
                         if (cl.ContenderId >= 0 && cl.ContenderId < _viewState.Contenders.Count)
                         {
+                            string prevChassisId = _viewState.Contenders[cl.ContenderId].Grid.Spec.Id;
                             ApplyLoadoutToContender(_viewState.Contenders[cl.ContenderId], cl);
                             if (cl.ContenderId == _localContenderId)
                             {
                                 var l = LocalContender;
+                                if (!string.Equals(prevChassisId, cl.ChassisId, StringComparison.Ordinal))
+                                {
+                                    _pendingChassisSwapSnap = true;
+                                    _predErrorPos = Vector3.Zero;
+                                    _predErrorRot = Quaternion.Identity;
+                                    float groundY = _viewState.Terrain.SampleHeight(l.X, l.Z);
+                                    l.Y = MathF.Max(l.Y, groundY + l.Grid.Spec.HalfHeight + 0.1f);
+                                    l.SnapPreviousPose();
+                                }
                                 SpawnLocalPredictionBody(
                                     new Vector3(l.X, l.Y, l.Z),
                                     NormalizeQuat(new Quaternion(l.CurrRotX, l.CurrRotY, l.CurrRotZ, l.CurrRotW)),
@@ -1321,7 +1511,13 @@ namespace RustToDust.Net
         {
             byte[] payload = SnapshotCodec.SerializeSchemaMessage(msg);
             byte[] wire = SnapshotCodec.WrapSchema(payload, _matchGeneration, _outSchemaSeq++);
-            _conn.SendSchema(wire);
+            try
+            {
+                _conn.SendSchema(wire);
+            }
+            catch (SocketException)
+            {
+            }
         }
 
         private int CountHumanContenders()

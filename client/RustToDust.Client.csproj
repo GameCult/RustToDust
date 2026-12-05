@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>RustToDust.Client</AssemblyName>
     <RootNamespace>RustToDust.Client</RootNamespace>
+    <YmirNativeConfiguration Condition="'$(YmirNativeConfiguration)' == ''">Release</YmirNativeConfiguration>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\src\RustToDust.Ymir\RustToDust.Ymir.csproj" />

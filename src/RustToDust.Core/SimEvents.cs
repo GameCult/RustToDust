@@ -234,6 +234,7 @@ namespace RustToDust.Core
         [Key(8)] public List<SpectatorInitialDto> Spectators { get; set; } = new();
         [Key(9)] public List<GroundDropDto> GroundDrops { get; set; } = new();
         [Key(10)] public List<TerrainStampEvent> TerrainStamps { get; set; } = new();
+        [Key(11)] public int ConnectedHumans { get; set; }
     }
 
     [MessagePackObject]
@@ -254,6 +255,7 @@ namespace RustToDust.Core
     [Union(5, typeof(NewMatchCmdMsg))]
     [Union(6, typeof(SimEventBatchMsg))]
     [Union(7, typeof(EntitySyncSnapshotMsg))]
+    [Union(8, typeof(InteractCmdMsg))]
     public interface ISchemaWireMessage
     {
     }
@@ -302,6 +304,12 @@ namespace RustToDust.Core
         [Key(0)] public uint ReqSeq { get; set; }
         [Key(1)] public int Seed { get; set; }
         [Key(2)] public byte MapKind { get; set; }
+    }
+
+    [MessagePackObject]
+    public sealed class InteractCmdMsg : ISchemaWireMessage
+    {
+        [Key(0)] public ushort ReqSeq { get; set; }
     }
 
     [MessagePackObject]
