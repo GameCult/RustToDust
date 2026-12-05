@@ -42,7 +42,8 @@ namespace RustToDust.Core
         WaveAnnounced = 0,
         PodLaunched = 1,
         PodRetroBurnStart = 2,
-        PodTouchdownBlowPetals = 3
+        PodTouchdownBlowPetals = 3,
+        PodCancelled = 4
     }
 
     [MessagePackObject]

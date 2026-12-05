@@ -182,6 +182,8 @@ namespace RustToDust.Core
 
     public static class OrbitalDropKinematics
     {
+        private const float MaxRetroAccel = 380f;
+
         public static OrbitalPodPreset GetPreset(OrbitalPodKind kind) =>
             kind == OrbitalPodKind.Contender ? OrbitalPodPreset.Contender : OrbitalPodPreset.Gear;
 
@@ -206,6 +208,7 @@ namespace RustToDust.Core
             float maxBound = MathF.Max(16f, terrain.MapHalfExtent - 10f);
             float g = DropWaveConfig.Gravity;
             float aNetNom = MathF.Max(10f, preset.NominalRetroAccel - g);
+            float aMax = MathF.Max(aNetNom, MaxRetroAccel - g);
             float vTouch = preset.TargetTouchdownSpeed;
 
             pod.FlightTime += dt;
@@ -213,17 +216,15 @@ namespace RustToDust.Core
             // 1. Surface & slope query
             DropSurfaceSample sampleNow = surfaceQuery(pod.X, pod.Z, preset.PodFootRadius, pod.Y + 1.0f);
             float terrainNow = terrain.SampleHeight(pod.X, pod.Z);
-            float terrainAhead = MathF.Max(
-                terrainNow,
-                terrain.SampleHeight(pod.X + pod.VelX * 0.28f, pod.Z + pod.VelZ * 0.28f));
-
             float surfaceNow = sampleNow.IsBuildingRoof
                 ? MathF.Max(terrainNow, sampleNow.SurfaceY)
                 : terrainNow;
 
             float hAgl = pod.Y - surfaceNow;
-            float hEff = pod.Y - MathF.Max(surfaceNow, terrainAhead);
             pod.LastAgl = MathF.Max(0f, hAgl);
+
+            float vyDown = MathF.Max(0f, -pod.VelY);
+            float hStop = vyDown > vTouch ? (vyDown * vyDown - vTouch * vTouch) / (2f * aMax) : 0f;
 
             // 2. Horizontal steering & building wall/roof safety (computed first so surfaceRiseRate sees horizontal motion)
             float vxNext = pod.VelX;
@@ -279,19 +280,19 @@ namespace RustToDust.Core
             float xCand = Math.Clamp(pod.X + vxNext * dt, -maxBound, maxBound);
             float zCand = Math.Clamp(pod.Z + vzNext * dt, -maxBound, maxBound);
 
-            // Lateral Building Wall Guard: prevent horizontal entry into building walls during descent
+            // Lateral Building Wall & Stepped-Roof Guard: reject/slide horizontal moves that violate stopping altitude or disallowed roof entry
             DropSurfaceSample sampleNext = surfaceQuery(xCand, zCand, preset.PodFootRadius, pod.Y + 1.0f);
-            if (sampleNext.SurfaceY > pod.Y - 0.5f && sampleNow.SurfaceY <= pod.Y - 0.5f)
+            if (IsBlockedHorizontalMove(pod, sampleNow, sampleNext, surfaceNow, hStop))
             {
                 DropSurfaceSample slideX = surfaceQuery(xCand, pod.Z, preset.PodFootRadius, pod.Y + 1.0f);
                 DropSurfaceSample slideZ = surfaceQuery(pod.X, zCand, preset.PodFootRadius, pod.Y + 1.0f);
-                if (slideX.SurfaceY <= pod.Y - 0.5f)
+                if (!IsBlockedHorizontalMove(pod, sampleNow, slideX, surfaceNow, hStop))
                 {
                     zCand = pod.Z;
                     vzNext = 0f;
                     sampleNext = slideX;
                 }
-                else if (slideZ.SurfaceY <= pod.Y - 0.5f)
+                else if (!IsBlockedHorizontalMove(pod, sampleNow, slideZ, surfaceNow, hStop))
                 {
                     xCand = pod.X;
                     vxNext = 0f;
@@ -312,9 +313,30 @@ namespace RustToDust.Core
                 ? MathF.Max(terrainNext, sampleNext.SurfaceY)
                 : terrainNext;
 
-            // 3. Closing speed & burn trigger (use continuous terrain slope so vertical building edges never spike vClose to ~800 m/s)
+            float terrainAhead = MathF.Max(
+                terrainNext,
+                terrain.SampleHeight(xCand + vxNext * 0.28f, zCand + vzNext * 0.28f));
+            float surfaceAhead = terrainAhead;
+            if (pod.AllowFlatRoofLanding && (vxNext * vxNext + vzNext * vzNext) > 0.25f)
+            {
+                DropSurfaceSample aheadSample = surfaceQuery(
+                    xCand + vxNext * 0.28f,
+                    zCand + vzNext * 0.28f,
+                    preset.PodFootRadius,
+                    pod.Y + 1.0f);
+                if (aheadSample.IsBuildingRoof && aheadSample.IsFlatRoofValid && aheadSample.SurfaceY <= pod.Y - (hStop + 1.5f))
+                {
+                    surfaceAhead = MathF.Max(surfaceAhead, aheadSample.SurfaceY);
+                }
+            }
+            float hEff = pod.Y - MathF.Max(surfaceNext, surfaceAhead);
+
+            // 3. Closing speed & burn trigger (continuous terrain/same-roof slope so vertical building edges never spike vClose)
             float vDown = MathF.Max(0f, -pod.VelY);
-            float slopeRiseRate = MathF.Max(0f, (terrainNext - terrainNow) / dt);
+            float surfSlopeRise = (sampleNow.IsBuildingRoof && sampleNext.IsBuildingRoof && MathF.Abs(surfaceNext - surfaceNow) <= 1.0f)
+                ? MathF.Max(0f, (surfaceNext - surfaceNow) / dt)
+                : 0f;
+            float slopeRiseRate = MathF.Max(MathF.Max(0f, (terrainNext - terrainNow) / dt), surfSlopeRise);
             float vClose = vDown + slopeRiseRate;
             float hBurn = MathF.Max(
                 8.0f,
@@ -436,6 +458,38 @@ namespace RustToDust.Core
             pod.Y = yCand;
             pod.VelY = vyNext;
             pod.LastAgl = MathF.Max(0f, pod.Y - surfaceNext);
+            return false;
+        }
+
+        private static bool IsBlockedHorizontalMove(
+            OrbitalPod pod,
+            in DropSurfaceSample sampleNow,
+            in DropSurfaceSample sampleNext,
+            float surfaceNow,
+            float hStop)
+        {
+            if (sampleNext.SurfaceY > pod.Y - (hStop + 1.5f) &&
+                (sampleNext.SurfaceY > surfaceNow + 0.25f || sampleNext.SurfaceY > pod.Y - 0.5f))
+            {
+                return true;
+            }
+
+            if (!pod.AllowFlatRoofLanding &&
+                sampleNext.IsBuildingRoof &&
+                (!sampleNow.IsBuildingRoof || sampleNext.SurfaceY > surfaceNow + 0.25f))
+            {
+                return true;
+            }
+
+            if (pod.AllowFlatRoofLanding &&
+                sampleNext.IsBuildingRoof &&
+                !sampleNext.IsFlatRoofValid &&
+                !sampleNow.IsBuildingRoof &&
+                (pod.Phase == OrbitalPodPhase.RetroBurn || pod.Y - sampleNext.SurfaceY < 8f))
+            {
+                return true;
+            }
+
             return false;
         }
 
@@ -689,18 +743,45 @@ namespace RustToDust.Core
             return pod;
         }
 
-        public void CancelContenderPod(int contenderId)
+        public void CancelContenderPod(int contenderId, bool emitEvent = true)
         {
             for (int i = _activePods.Count - 1; i >= 0; i--)
             {
-                if (_activePods[i].PodKind == OrbitalPodKind.Contender && _activePods[i].ContenderId == contenderId)
+                var pod = _activePods[i];
+                if (pod.PodKind == OrbitalPodKind.Contender && pod.ContenderId == contenderId)
                 {
                     _activePods.RemoveAt(i);
+                    if (emitEvent)
+                    {
+                        EmitLifecycleEvent(
+                            DropPodEventKind.PodCancelled,
+                            pod.WaveIndex,
+                            pod.PodId,
+                            pod.PodKind,
+                            pod.ContenderId,
+                            pod.X, pod.Y, pod.Z,
+                            0f, 0f, 0f,
+                            Vector3.UnitY,
+                            pod.Chassis?.Id,
+                            pod.Module?.Id,
+                            dropId: 0,
+                            _respawnCutoffReached,
+                            gearCount: 0,
+                            respawnCount: 0);
+                    }
                 }
             }
             if (contenderId >= 0 && contenderId < _state.Contenders.Count)
             {
                 _state.Contenders[contenderId].ActivePodId = null;
+            }
+        }
+
+        public void RemoveActivePodAt(int index)
+        {
+            if (index >= 0 && index < _activePods.Count)
+            {
+                _activePods.RemoveAt(index);
             }
         }
 
@@ -1286,21 +1367,35 @@ namespace RustToDust.Core
             _respawnCutoffReached = respawnCutoffReached;
         }
 
-        public void ApplyReplicatedActivePods(IEnumerable<OrbitalPodDto> pods)
+        public void ApplyReplicatedActivePods(IEnumerable<OrbitalPodDto> pods, DropSurfaceQuery? surfaceQuery = null)
         {
+            surfaceQuery ??= _state.DefaultDropSurfaceQuery;
             _activePods.Clear();
             foreach (var dto in pods)
             {
+                var podKind = (OrbitalPodKind)dto.PodKind;
+                var preset = OrbitalDropKinematics.GetPreset(podKind);
+                float surfY = ResolveSurfaceUnderPod(dto.X, dto.Y, dto.Z, preset.PodFootRadius, surfaceQuery);
                 var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, dto.Yaw);
+                bool allowFlatRoof = false;
+                if (podKind == OrbitalPodKind.Contender && dto.ContenderId >= 0 && dto.ContenderId < _state.Contenders.Count)
+                {
+                    var c = _state.Contenders[dto.ContenderId];
+                    c.ActivePodId = dto.PodId;
+                    allowFlatRoof = c.IsHuman && _state.MapKind == ArenaMapKind.Sion;
+                }
                 var pod = new OrbitalPod
                 {
                     PodId = dto.PodId,
-                    PodKind = (OrbitalPodKind)dto.PodKind,
+                    PodKind = podKind,
                     Phase = (OrbitalPodPhase)dto.Phase,
                     WaveIndex = dto.WaveIndex,
                     ContenderId = dto.ContenderId,
                     Chassis = dto.ChassisId is not null && Catalog.ChassisById.TryGetValue(dto.ChassisId, out var cs) ? cs : null,
                     Module = dto.ModuleId is not null && Catalog.ModulesById.TryGetValue(dto.ModuleId, out var ms) ? ms : null,
+                    AllowFlatRoofLanding = allowFlatRoof,
+                    TargetX = dto.X,
+                    TargetZ = dto.Z,
                     X = dto.X,
                     Y = dto.Y,
                     Z = dto.Z,
@@ -1311,7 +1406,10 @@ namespace RustToDust.Core
                     CurrRotX = q.X,
                     CurrRotY = q.Y,
                     CurrRotZ = q.Z,
-                    CurrRotW = q.W
+                    CurrRotW = q.W,
+                    LookForwardX = MathF.Sin(dto.Yaw),
+                    LookForwardZ = MathF.Cos(dto.Yaw),
+                    LastAgl = MathF.Max(0f, dto.Y - surfY)
                 };
                 pod.SnapPreviousPose();
                 _activePods.Add(pod);
@@ -1319,8 +1417,9 @@ namespace RustToDust.Core
             }
         }
 
-        public void ApplyReplicatedDropPodEvent(DropPodEvent ev)
+        public void ApplyReplicatedDropPodEvent(DropPodEvent ev, DropSurfaceQuery? surfaceQuery = null)
         {
+            surfaceQuery ??= _state.DefaultDropSurfaceQuery;
             var kind = (DropPodEventKind)ev.Kind;
             switch (kind)
             {
@@ -1331,33 +1430,67 @@ namespace RustToDust.Core
                     break;
                 case DropPodEventKind.PodLaunched:
                 {
+                    var podKind = (OrbitalPodKind)ev.PodKind;
+                    var preset = OrbitalDropKinematics.GetPreset(podKind);
+                    float surfY = ResolveSurfaceUnderPod(ev.X, ev.Y, ev.Z, preset.PodFootRadius, surfaceQuery);
+                    float yaw = 0f;
+                    bool allowFlatRoof = false;
+                    if (ev.ContenderId >= 0 && ev.ContenderId < _state.Contenders.Count)
+                    {
+                        var c = _state.Contenders[ev.ContenderId];
+                        c.Lifecycle = ContenderLifecycle.Deploying;
+                        c.ActivePodId = ev.PodId;
+                        yaw = c.Yaw;
+                        allowFlatRoof = c.IsHuman && _state.MapKind == ArenaMapKind.Sion;
+                    }
+                    else
+                    {
+                        yaw = (float)((ev.PodId * 1.17f) % MathF.Tau);
+                    }
+                    var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw);
+
                     var existing = FindPodById(ev.PodId);
                     if (existing is null)
                     {
                         var pod = new OrbitalPod
                         {
                             PodId = ev.PodId,
-                            PodKind = (OrbitalPodKind)ev.PodKind,
+                            PodKind = podKind,
                             Phase = OrbitalPodPhase.Freefall,
                             WaveIndex = ev.WaveIndex,
                             ContenderId = ev.ContenderId,
                             Chassis = ev.ChassisId is not null && Catalog.ChassisById.TryGetValue(ev.ChassisId, out var cs) ? cs : null,
                             Module = ev.ModuleId is not null && Catalog.ModulesById.TryGetValue(ev.ModuleId, out var ms) ? ms : null,
+                            AllowFlatRoofLanding = allowFlatRoof,
+                            TargetX = ev.X,
+                            TargetZ = ev.Z,
                             X = ev.X,
                             Y = ev.Y,
                             Z = ev.Z,
                             VelX = ev.VelX,
                             VelY = ev.VelY,
-                            VelZ = ev.VelZ
+                            VelZ = ev.VelZ,
+                            Yaw = yaw,
+                            CurrRotX = q.X,
+                            CurrRotY = q.Y,
+                            CurrRotZ = q.Z,
+                            CurrRotW = q.W,
+                            LookForwardX = MathF.Sin(yaw),
+                            LookForwardZ = MathF.Cos(yaw),
+                            LastAgl = MathF.Max(0f, ev.Y - surfY)
                         };
                         pod.SnapPreviousPose();
                         _activePods.Add(pod);
                     }
-                    if (ev.ContenderId >= 0 && ev.ContenderId < _state.Contenders.Count)
+                    else
                     {
-                        var c = _state.Contenders[ev.ContenderId];
-                        c.Lifecycle = ContenderLifecycle.Deploying;
-                        c.ActivePodId = ev.PodId;
+                        existing.X = ev.X;
+                        existing.Y = ev.Y;
+                        existing.Z = ev.Z;
+                        existing.VelX = ev.VelX;
+                        existing.VelY = ev.VelY;
+                        existing.VelZ = ev.VelZ;
+                        existing.LastAgl = MathF.Max(0f, ev.Y - surfY);
                     }
                     break;
                 }
@@ -1366,6 +1499,8 @@ namespace RustToDust.Core
                     var pod = FindPodById(ev.PodId);
                     if (pod is not null)
                     {
+                        var preset = OrbitalDropKinematics.GetPreset(pod.PodKind);
+                        float surfY = ResolveSurfaceUnderPod(ev.X, ev.Y, ev.Z, preset.PodFootRadius, surfaceQuery);
                         pod.Phase = OrbitalPodPhase.RetroBurn;
                         pod.X = ev.X;
                         pod.Y = ev.Y;
@@ -1373,6 +1508,7 @@ namespace RustToDust.Core
                         pod.VelX = ev.VelX;
                         pod.VelY = ev.VelY;
                         pod.VelZ = ev.VelZ;
+                        pod.LastAgl = MathF.Max(0f, ev.Y - surfY);
                     }
                     break;
                 }
@@ -1390,6 +1526,25 @@ namespace RustToDust.Core
                         var c = _state.Contenders[ev.ContenderId];
                         c.Lifecycle = ContenderLifecycle.Active;
                         c.ActivePodId = null;
+                    }
+                    break;
+                }
+                case DropPodEventKind.PodCancelled:
+                {
+                    for (int i = _activePods.Count - 1; i >= 0; i--)
+                    {
+                        if (_activePods[i].PodId == ev.PodId)
+                        {
+                            _activePods.RemoveAt(i);
+                        }
+                    }
+                    if (ev.ContenderId >= 0 && ev.ContenderId < _state.Contenders.Count)
+                    {
+                        var c = _state.Contenders[ev.ContenderId];
+                        if (c.ActivePodId == ev.PodId)
+                        {
+                            c.ActivePodId = null;
+                        }
                     }
                     break;
                 }
@@ -1415,6 +1570,13 @@ namespace RustToDust.Core
             {
                 _state.PodEvents.RemoveRange(0, _state.PodEvents.Count - 2048);
             }
+        }
+
+        private float ResolveSurfaceUnderPod(float x, float y, float z, float radius, DropSurfaceQuery surfaceQuery)
+        {
+            float terrainY = _state.Terrain.SampleHeight(x, z);
+            var sample = surfaceQuery(x, z, radius, y + 1.0f);
+            return sample.IsBuildingRoof ? MathF.Max(terrainY, sample.SurfaceY) : terrainY;
         }
 
         private static Quaternion AlignUp(Quaternion baseYawQ, Vector3 targetUp)

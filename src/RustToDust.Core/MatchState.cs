@@ -1289,28 +1289,30 @@ namespace RustToDust.Core
             if (normal.LengthSquared() < 1e-4f) normal = Vector3.UnitY;
             else normal = Vector3.Normalize(normal);
 
-            if (SionMap is not null && SionMap.TryGetBuildingAt(x, z, footRadius, out var bldg))
+            if (SionMap is not null)
             {
-                bool insideExact = SionMap.TryGetBuildingAt(x, z, 0f, out var exactBldg);
-                float roofY = insideExact ? exactBldg.RoofY : bldg.RoofY;
-                if (roofY <= referenceMaxY && roofY > terrainY + 0.25f)
+                bool centerOverBuilding = SionMap.TryGetBuildingAt(x, z, 0f, out var centerBldg);
+                bool lateralWallOverlap = centerOverBuilding || SionMap.TryGetBuildingAt(x, z, footRadius, out _);
+
+                if (centerOverBuilding && centerBldg.RoofY > terrainY + 0.25f && centerBldg.RoofY <= referenceMaxY)
                 {
-                    bool flat = bldg.Class == "Gebaeude Einzelhaus"
-                        ? (bldg.HalfX >= footRadius + 2.2f && bldg.HalfZ >= footRadius + 2.2f)
-                        : false;
+                    bool flat = centerBldg.Class == "Gebaeude Einzelhaus"
+                        && centerBldg.HalfX >= footRadius + 2.2f
+                        && centerBldg.HalfZ >= footRadius + 2.2f;
                     return new DropSurfaceSample(
-                        roofY,
+                        centerBldg.RoofY,
                         Vector3.UnitY,
                         IsBuildingRoof: true,
                         IsFlatRoofValid: flat,
                         IsInsideBuildingFootprint: true);
                 }
+
                 return new DropSurfaceSample(
-                    MathF.Max(terrainY, bldg.RoofY),
+                    terrainY,
                     normal,
-                    IsBuildingRoof: true,
+                    IsBuildingRoof: false,
                     IsFlatRoofValid: false,
-                    IsInsideBuildingFootprint: true);
+                    IsInsideBuildingFootprint: lateralWallOverlap);
             }
 
             if (ArenaCoverBoxes.Count > 0)

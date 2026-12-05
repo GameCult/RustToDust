@@ -30,6 +30,7 @@ namespace RustToDust.Net
             public readonly EntityPvsTracker[] ContenderTrackers = new EntityPvsTracker[MatchState.ContenderCount];
             public readonly EntityPvsTracker[] SpectatorTrackers = new EntityPvsTracker[SpectatorRing.DefaultSpectatorCount];
             public readonly HashSet<int> SentDropIds = new();
+            public readonly HashSet<int> SentPodIds = new();
         }
 
         private struct EntityPvsTracker
@@ -571,6 +572,25 @@ namespace RustToDust.Net
                     peer.SentDropIds.Add(d.Id);
                 }
             }
+            peer.SentPodIds.Clear();
+            var activePods = _session.State.OrbitalDrop.ActivePods;
+            for (int i = 0; i < activePods.Count; i++)
+            {
+                var pod = activePods[i];
+                if (IsPodVisibleToPeer(peer.AssignedContenderId, pod))
+                {
+                    peer.SentPodIds.Add(pod.PodId);
+                }
+            }
+        }
+
+        private bool IsPodVisibleToPeer(int obsId, OrbitalPod pod)
+        {
+            if (pod.PodKind == OrbitalPodKind.Contender)
+            {
+                return pod.ContenderId == obsId || _session.IsEntityInPeerPvs(obsId, true, pod.ContenderId);
+            }
+            return _session.IsPointInPeerPvs(obsId, pod.X, pod.Y + 2.0f, pod.Z);
         }
 
         private void FlushEventsAndPvsEnter()
@@ -582,11 +602,11 @@ namespace RustToDust.Net
                 if (!peer.Active) continue;
                 int obsId = peer.AssignedContenderId;
 
-                // Check PVS-enter resyncs
+                // Track PVS transitions & lifecycle snaps
                 for (int i = 0; i < _session.State.Contenders.Count; i++)
                 {
                     var c = _session.State.Contenders[i];
-                    bool inPvs = _session.IsEntityInPeerPvs(obsId, true, c.Id);
+                    bool inPvs = c.Id == obsId || _session.IsEntityInPeerPvs(obsId, true, c.Id);
                     ref var tracker = ref peer.ContenderTrackers[i];
                     if (c.Lifecycle != tracker.LastLifecycle)
                     {
@@ -596,22 +616,6 @@ namespace RustToDust.Net
                     if (inPvs && !tracker.InPvs)
                     {
                         tracker.SnapNext = true;
-                        if (tracker.AckedLoadoutVersion != c.LoadoutVersion || tracker.AckedDamageVersion != c.DamageVersion)
-                        {
-                            tracker.AckedLoadoutVersion = c.LoadoutVersion;
-                            tracker.AckedDamageVersion = c.DamageVersion;
-                            SendSchemaToPeer(peer, new EntitySyncSnapshotMsg
-                            {
-                                IsContender = true,
-                                EntityId = c.Id,
-                                Alive = c.Alive,
-                                PosX = c.X, PosY = c.Y, PosZ = c.Z, Yaw = c.Yaw,
-                                CoreHp = c.Grid.CoreHp,
-                                MaxCoreHp = c.Grid.MaxCoreHp,
-                                ArmorBytes = c.Grid.QuantizeArmorBytes(),
-                                ContenderLoadout = ArenaSession.BuildContenderLoadoutEvent(c, includeCargo: c.Id == obsId)
-                            });
-                        }
                     }
                     tracker.InPvs = inPvs;
                 }
@@ -672,6 +676,7 @@ namespace RustToDust.Net
                             {
                                 var c = _session.State.Contenders[loadout.ContenderId];
                                 peer.ContenderTrackers[loadout.ContenderId].AckedLoadoutVersion = c.LoadoutVersion;
+                                peer.ContenderTrackers[loadout.ContenderId].AckedDamageVersion = c.DamageVersion;
                                 filtered.Add(loadout.ContenderId == obsId
                                     ? loadout
                                     : ArenaSession.BuildContenderLoadoutEvent(c, includeCargo: false));
@@ -767,12 +772,52 @@ namespace RustToDust.Net
                         case DropPodEvent dpe:
                         {
                             var kind = (DropPodEventKind)dpe.Kind;
-                            bool deliver = kind == DropPodEventKind.WaveAnnounced ||
+                            bool inPvs = kind == DropPodEventKind.WaveAnnounced ||
                                            (dpe.ContenderId == obsId) ||
                                            (dpe.PodKind == (byte)OrbitalPodKind.Contender && dpe.ContenderId >= 0 &&
                                             _session.IsEntityInPeerPvs(obsId, true, dpe.ContenderId)) ||
                                            _session.IsPointInPeerPvs(obsId, dpe.X, dpe.Y + 2.0f, dpe.Z);
-                            if (deliver)
+
+                            if (kind == DropPodEventKind.PodLaunched)
+                            {
+                                if (inPvs)
+                                {
+                                    peer.SentPodIds.Add(dpe.PodId);
+                                    filtered.Add(dpe);
+                                }
+                            }
+                            else if (kind == DropPodEventKind.PodTouchdownBlowPetals || kind == DropPodEventKind.PodCancelled)
+                            {
+                                bool wasSent = peer.SentPodIds.Remove(dpe.PodId);
+                                if (inPvs && kind == DropPodEventKind.PodTouchdownBlowPetals)
+                                {
+                                    filtered.Add(dpe);
+                                }
+                                else if (wasSent)
+                                {
+                                    filtered.Add(new DropPodEvent
+                                    {
+                                        EventId = dpe.EventId,
+                                        Kind = (byte)DropPodEventKind.PodCancelled,
+                                        WaveIndex = dpe.WaveIndex,
+                                        PodId = dpe.PodId,
+                                        PodKind = dpe.PodKind,
+                                        ContenderId = dpe.ContenderId == obsId ? obsId : -1,
+                                        X = 0f,
+                                        Y = 0f,
+                                        Z = 0f,
+                                        VelX = 0f,
+                                        VelY = 0f,
+                                        VelZ = 0f,
+                                        NormalX = 0f,
+                                        NormalY = 1f,
+                                        NormalZ = 0f,
+                                        DropId = 0,
+                                        RespawnsClosed = dpe.RespawnsClosed
+                                    });
+                                }
+                            }
+                            else if (inPvs)
                             {
                                 filtered.Add(dpe);
                             }
@@ -781,6 +826,30 @@ namespace RustToDust.Net
                         default:
                             filtered.Add(ev);
                             break;
+                    }
+                }
+
+                // Sync any PVS-visible contender (including local player!) whose loadout/damage version still differs
+                for (int i = 0; i < _session.State.Contenders.Count; i++)
+                {
+                    ref var tracker = ref peer.ContenderTrackers[i];
+                    if (!tracker.InPvs) continue;
+                    var c = _session.State.Contenders[i];
+                    if (tracker.AckedLoadoutVersion != c.LoadoutVersion || tracker.AckedDamageVersion != c.DamageVersion)
+                    {
+                        tracker.AckedLoadoutVersion = c.LoadoutVersion;
+                        tracker.AckedDamageVersion = c.DamageVersion;
+                        SendSchemaToPeer(peer, new EntitySyncSnapshotMsg
+                        {
+                            IsContender = true,
+                            EntityId = c.Id,
+                            Alive = c.Alive,
+                            PosX = c.X, PosY = c.Y, PosZ = c.Z, Yaw = c.Yaw,
+                            CoreHp = c.Grid.CoreHp,
+                            MaxCoreHp = c.Grid.MaxCoreHp,
+                            ArmorBytes = c.Grid.QuantizeArmorBytes(),
+                            ContenderLoadout = ArenaSession.BuildContenderLoadoutEvent(c, includeCargo: c.Id == obsId)
+                        });
                     }
                 }
 
@@ -1130,14 +1199,7 @@ namespace RustToDust.Net
             for (int i = 0; i < activePods.Count; i++)
             {
                 var pod = activePods[i];
-                if (pod.PodKind == OrbitalPodKind.Contender &&
-                    pod.ContenderId != forContenderId &&
-                    !_session.IsEntityInPeerPvs(forContenderId, true, pod.ContenderId))
-                {
-                    continue;
-                }
-                if (pod.PodKind != OrbitalPodKind.Contender &&
-                    !_session.IsPointInPeerPvs(forContenderId, pod.X, pod.Y + 2.0f, pod.Z))
+                if (!IsPodVisibleToPeer(forContenderId, pod))
                 {
                     continue;
                 }

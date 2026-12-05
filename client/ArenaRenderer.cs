@@ -1157,7 +1157,7 @@ public partial class ArenaRenderer : Node3D
             float roleIdx = ResolvePodRoleIndex((OrbitalPodKind)dpe.PodKind, dpe.ContenderId, localId, dpe.WaveIndex, isImperial);
 
             Vector3 blastOrigin = pos + normal * (isContender ? 1.4f : 1.0f);
-            float impulseScale = isContender ? 2.15f : 1.65f;
+            float impulseScale = isContender ? 1.15f : 1.65f;
             float petalLife = isContender ? 8.0f : 4.5f;
 
             for (int p = 0; p < 4; p++)
