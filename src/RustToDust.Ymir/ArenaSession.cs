@@ -35,9 +35,9 @@ namespace RustToDust.Ymir
         private long _forwardedPodEventId;
         private bool _disposed;
 
-        public ArenaSession(int seed = 42, ArenaMapKind mapKind = ArenaMapKind.Desert, bool slot0Human = false, bool skipInitialDrop = false)
+        public ArenaSession(int seed = 42, ArenaMapKind mapKind = ArenaMapKind.Desert, bool slot0Human = false, bool skipInitialDrop = false, bool startInLobby = false)
         {
-            State = new MatchState(seed, mapKind, skipInitialDrop);
+            State = new MatchState(seed, mapKind, skipInitialDrop, startInLobby);
             Ordnance = new OrdnanceRuntime(this);
             _spectatorPvs = new bool[MatchState.ContenderCount, State.Spectators.Spectators.Count];
             _forwardedPodEventId = State.PodEvents.Count > 0 ? State.PodEvents[^1].EventId : 0;
@@ -123,6 +123,15 @@ namespace RustToDust.Ymir
             if (isHuman)
             {
                 State.GetOrCreateObserverState(contenderId);
+            }
+            if (State.Lobby is { } lobby && contenderId >= 0 && contenderId < lobby.Slots.Length)
+            {
+                lobby.Slots[contenderId].IsHuman = isHuman;
+                lobby.Slots[contenderId].Callsign = c.Name;
+                if (!isHuman)
+                {
+                    lobby.Slots[contenderId].IsReady = false;
+                }
             }
             if (c.ActivePodId is { } activePodId)
             {
@@ -611,6 +620,14 @@ namespace RustToDust.Ymir
 
             SnapshotPreviousPoses();
 
+            if (State.Phase == MatchPhase.Lobby)
+            {
+                MatchRules.AdvanceTracers(State, FixedDt);
+                MatchRules.AdvanceHitEvents(State, FixedDt);
+                FlushPodEventsToStepEvents();
+                return;
+            }
+
             State.Time += FixedDt;
             MatchRules.AdvanceTracers(State, FixedDt);
             MatchRules.AdvanceHitEvents(State, FixedDt);
@@ -683,6 +700,38 @@ namespace RustToDust.Ymir
             PerfBodySyncMs += (t5 - t4) * toMs;
             PerfDetectMs += (t6 - t5) * toMs;
             PerfWeaponsMs += (t7 - t6) * toMs;
+        }
+
+        public bool StartFromLobby(uint matchGeneration = 1)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (State.Phase != MatchPhase.Lobby)
+            {
+                return false;
+            }
+
+            foreach (var kv in _contenderBodies)
+            {
+                _world.RemoveBody(kv.Value);
+            }
+            _contenderBodies.Clear();
+            _contenderWalkers.Clear();
+
+            if (!State.StartFromLobby(QueryDropSurface))
+            {
+                return false;
+            }
+
+            SpawnContenderBodies();
+            FlushPodEventsToStepEvents();
+            _stepEvents.Add(new MatchStartedEvent
+            {
+                MatchGeneration = matchGeneration,
+                MapKind = (byte)State.MapKind,
+                Seed = State.Seed
+            });
+            UpdateObserverDetectionMemories();
+            return true;
         }
 
         public static void BuildStaticArena(Box3DSoaWorld world, MatchState state)

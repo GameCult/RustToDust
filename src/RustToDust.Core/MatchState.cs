@@ -6,8 +6,47 @@ namespace RustToDust.Core
 {
     public enum MatchPhase
     {
-        Active,
-        Completed
+        Active = 0,
+        Completed = 1,
+        Lobby = 2
+    }
+
+    public sealed class LobbySlotState
+    {
+        public int SlotId { get; init; }
+        public string Callsign { get; set; } = string.Empty;
+        public bool IsHuman { get; set; }
+        public bool IsReady { get; set; }
+    }
+
+    public sealed class LobbyState
+    {
+        public const float DefaultCountdownSeconds = 5.0f;
+
+        public LobbyState(int contenderCount, ArenaMapKind mapKind, int seed, int? hostSlotId = null, int minHumansToAutoStart = 1)
+        {
+            SelectedMap = mapKind;
+            SelectedSeed = seed;
+            HostSlotId = hostSlotId;
+            MinHumansToAutoStart = Math.Max(1, minHumansToAutoStart);
+            Slots = new LobbySlotState[contenderCount];
+            for (int i = 0; i < contenderCount; i++)
+            {
+                Slots[i] = new LobbySlotState
+                {
+                    SlotId = i,
+                    Callsign = $"Contender {i + 1:00}"
+                };
+            }
+        }
+
+        public int? HostSlotId { get; set; }
+        public int MinHumansToAutoStart { get; set; } = 1;
+        public float? CountdownSeconds { get; set; }
+        public bool ForceLaunched { get; set; }
+        public ArenaMapKind SelectedMap { get; set; }
+        public int SelectedSeed { get; set; }
+        public LobbySlotState[] Slots { get; }
     }
 
     public readonly record struct PlayerInput(
@@ -293,11 +332,15 @@ namespace RustToDust.Core
         private int _nextDropId = 1;
         private long _nextHitEventId = 1;
         private int _nextTracerId = 1;
+        private readonly bool _pendingSkipInitialDrop;
+        private readonly List<(float X, float Z, ChassisSpec? Chassis, ModuleSpec? Module)> _pendingLootTargets;
+        private readonly List<(int ContenderId, float X, float Z, float Yaw)> _pendingContenderTargets;
 
-        public MatchState(int seed = 42, ArenaMapKind mapKind = ArenaMapKind.Desert, bool skipInitialDrop = false)
+        public MatchState(int seed = 42, ArenaMapKind mapKind = ArenaMapKind.Desert, bool skipInitialDrop = false, bool startInLobby = false)
         {
             Seed = seed;
             MapKind = mapKind;
+            _pendingSkipInitialDrop = skipInitialDrop;
             Rng = new Random(seed);
             Broadcast = new BroadcastFeed();
             OrbitalDrop = new OrbitalDropSystem(this);
@@ -339,7 +382,24 @@ namespace RustToDust.Core
                 lootTargets = BuildInitialLootTargetsDesert();
             }
 
-            if (skipInitialDrop)
+            _pendingLootTargets = lootTargets;
+            _pendingContenderTargets = new List<(int ContenderId, float X, float Z, float Yaw)>(Contenders.Count);
+            for (int i = 0; i < Contenders.Count; i++)
+            {
+                var c = Contenders[i];
+                _pendingContenderTargets.Add((c.Id, c.X, c.Z, c.Yaw));
+            }
+
+            if (startInLobby)
+            {
+                Phase = MatchPhase.Lobby;
+                Lobby = new LobbyState(ContenderCount, mapKind, seed);
+                for (int i = 0; i < Contenders.Count; i++)
+                {
+                    Contenders[i].Lifecycle = ContenderLifecycle.Deploying;
+                }
+            }
+            else if (skipInitialDrop)
             {
                 for (int i = 0; i < Contenders.Count; i++)
                 {
@@ -351,19 +411,51 @@ namespace RustToDust.Core
                     if (t.Chassis is not null) SpawnChassisDrop(t.X, t.Z, t.Chassis);
                     else if (t.Module is not null) SpawnModuleDrop(t.X, t.Z, t.Module);
                 }
+                Broadcast.EmitMatchStart(0f, mapKind);
             }
             else
             {
-                var contenderTargets = new List<(int ContenderId, float X, float Z, float Yaw)>(Contenders.Count);
-                for (int i = 0; i < Contenders.Count; i++)
-                {
-                    var c = Contenders[i];
-                    contenderTargets.Add((c.Id, c.X, c.Z, c.Yaw));
-                }
-                OrbitalDrop.BeginWave0(contenderTargets, lootTargets, DefaultDropSurfaceQuery);
+                OrbitalDrop.BeginWave0(_pendingContenderTargets, _pendingLootTargets, DefaultDropSurfaceQuery);
+                Broadcast.EmitMatchStart(0f, mapKind);
+            }
+        }
+
+        public bool StartFromLobby(DropSurfaceQuery? surfaceQuery = null)
+        {
+            if (Phase != MatchPhase.Lobby)
+            {
+                return false;
             }
 
-            Broadcast.EmitMatchStart(0f, mapKind);
+            Phase = MatchPhase.Active;
+            Time = 0f;
+            WinnerContenderId = null;
+            if (Lobby is not null)
+            {
+                Lobby.CountdownSeconds = null;
+                Lobby.ForceLaunched = false;
+            }
+
+            if (_pendingSkipInitialDrop)
+            {
+                for (int i = 0; i < Contenders.Count; i++)
+                {
+                    Contenders[i].Lifecycle = ContenderLifecycle.Active;
+                }
+                for (int i = 0; i < _pendingLootTargets.Count; i++)
+                {
+                    var t = _pendingLootTargets[i];
+                    if (t.Chassis is not null) SpawnChassisDrop(t.X, t.Z, t.Chassis);
+                    else if (t.Module is not null) SpawnModuleDrop(t.X, t.Z, t.Module);
+                }
+            }
+            else
+            {
+                OrbitalDrop.BeginWave0(_pendingContenderTargets, _pendingLootTargets, surfaceQuery ?? DefaultDropSurfaceQuery);
+            }
+
+            Broadcast.EmitMatchStart(0f, MapKind);
+            return true;
         }
 
         public int Seed { get; }
@@ -372,6 +464,7 @@ namespace RustToDust.Core
         public Random Rng { get; }
         public float Time { get; set; }
         public MatchPhase Phase { get; set; } = MatchPhase.Active;
+        public LobbyState? Lobby { get; set; }
         public int? WinnerContenderId { get; set; }
 
         public TerrainField Terrain { get; }

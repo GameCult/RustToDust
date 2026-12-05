@@ -2,6 +2,7 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Text;
 using GameCult.Mesh;
 using MessagePack;
 using RustToDust.Core;
@@ -130,9 +131,26 @@ namespace RustToDust.Net
         public List<NetRadarContact> Spectators = new();
     }
 
+    public readonly record struct ServerPingSummary(
+        ulong ClientNonce,
+        ushort ProtocolVersion,
+        ArenaMapKind MapKind,
+        MatchPhase Phase,
+        byte Humans,
+        byte MaxHumans,
+        byte WaveIndex,
+        bool AcceptingJoin,
+        bool HasPassword,
+        int Seed,
+        string ServerName);
+
     public static class SnapshotCodec
     {
         public const int MaxLatestDatagramBytes = 1152;
+        public const int PingPacketBytes = 32;
+        public const byte PingWireVersion = 1;
+        public const byte PingKindRequest = 1;
+        public const byte PingKindResponse = 2;
         public const string ChannelLatest = "latest";
         public const string ChannelSchema = "schema";
         public const string SchemaLatestId = "rtd.snap";
@@ -333,8 +351,13 @@ namespace RustToDust.Net
             BinaryPrimitives.WriteUInt32LittleEndian(buf.Slice(offset), echoSendMs); offset += 4;
             BinaryPrimitives.WriteSingleLittleEndian(buf.Slice(offset), safeRadius); offset += 4;
 
-            byte phaseByte = (byte)(phase == MatchPhase.Completed ? 1 : 0);
-            if (winnerContenderId.HasValue) phaseByte |= 2;
+            byte phaseByte = phase switch
+            {
+                MatchPhase.Completed => 1,
+                MatchPhase.Lobby => 2,
+                _ => 0
+            };
+            if (winnerContenderId.HasValue) phaseByte |= 0x04;
             buf[offset++] = phaseByte;
             buf[offset++] = (byte)(sbyte)(winnerContenderId ?? -1);
             buf[offset++] = detectedByCount;
@@ -501,9 +524,14 @@ namespace RustToDust.Net
             decoded.SafeRadius = BinaryPrimitives.ReadSingleLittleEndian(span.Slice(offset)); offset += 4;
 
             byte phaseByte = span[offset++];
-            decoded.Phase = (phaseByte & 1) != 0 ? MatchPhase.Completed : MatchPhase.Active;
+            decoded.Phase = (phaseByte & 0x03) switch
+            {
+                1 => MatchPhase.Completed,
+                2 => MatchPhase.Lobby,
+                _ => MatchPhase.Active
+            };
             sbyte winnerRaw = (sbyte)span[offset++];
-            decoded.WinnerContenderId = (phaseByte & 2) != 0 ? winnerRaw : null;
+            decoded.WinnerContenderId = (phaseByte & 0x04) != 0 ? winnerRaw : null;
             decoded.DetectedByCount = span[offset++];
 
             ushort arc = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(offset)); offset += 2;
@@ -971,6 +999,128 @@ namespace RustToDust.Net
             }
             var v = new Vector3(ox, ny, oy);
             return v.LengthSquared() < 1e-6f ? Vector3.UnitY : Vector3.Normalize(v);
+        }
+
+        public static bool HasPingMagic(ReadOnlySpan<byte> buf) =>
+            buf.Length >= 4 &&
+            buf[0] == (byte)'R' &&
+            buf[1] == (byte)'T' &&
+            buf[2] == (byte)'D' &&
+            buf[3] == (byte)'P';
+
+        public static byte[] EncodePing(ulong clientNonce)
+        {
+            byte[] buf = new byte[PingPacketBytes];
+            buf[0] = (byte)'R';
+            buf[1] = (byte)'T';
+            buf[2] = (byte)'D';
+            buf[3] = (byte)'P';
+            buf[4] = PingWireVersion;
+            buf[5] = PingKindRequest;
+            BinaryPrimitives.WriteUInt64LittleEndian(buf.AsSpan(8, 8), clientNonce);
+            return buf;
+        }
+
+        public static bool TryDecodePing(ReadOnlySpan<byte> buf, out ulong clientNonce)
+        {
+            if (buf.Length < 16 ||
+                !HasPingMagic(buf) ||
+                buf[4] != PingWireVersion ||
+                buf[5] != PingKindRequest)
+            {
+                clientNonce = 0;
+                return false;
+            }
+            clientNonce = BinaryPrimitives.ReadUInt64LittleEndian(buf.Slice(8, 8));
+            return true;
+        }
+
+        public static byte[] EncodePong(in ServerPingSummary summary)
+        {
+            string rawName = string.IsNullOrWhiteSpace(summary.ServerName) ? "Rust to Dust" : summary.ServerName.Trim();
+            Span<byte> utf8Buf = stackalloc byte[48];
+            Encoding.UTF8.GetEncoder().Convert(rawName.AsSpan(), utf8Buf, flush: true, out _, out int nameBytes, out _);
+
+            byte[] buf = new byte[27 + nameBytes];
+            var span = buf.AsSpan();
+            span[0] = (byte)'R';
+            span[1] = (byte)'T';
+            span[2] = (byte)'D';
+            span[3] = (byte)'P';
+            span[4] = PingWireVersion;
+            span[5] = PingKindResponse;
+            BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(6, 2), summary.ProtocolVersion);
+            BinaryPrimitives.WriteUInt64LittleEndian(span.Slice(8, 8), summary.ClientNonce);
+            span[16] = (byte)summary.MapKind;
+            span[17] = summary.Phase switch
+            {
+                MatchPhase.Completed => 1,
+                MatchPhase.Lobby => 2,
+                _ => 0
+            };
+            span[18] = summary.Humans;
+            span[19] = summary.MaxHumans;
+            span[20] = summary.WaveIndex;
+            byte flags = 0;
+            if (summary.AcceptingJoin) flags |= 1;
+            if (summary.HasPassword) flags |= 2;
+            span[21] = flags;
+            BinaryPrimitives.WriteInt32LittleEndian(span.Slice(22, 4), summary.Seed);
+            span[26] = (byte)nameBytes;
+            if (nameBytes > 0)
+            {
+                utf8Buf.Slice(0, nameBytes).CopyTo(span.Slice(27));
+            }
+            return buf;
+        }
+
+        public static bool TryDecodePong(ReadOnlySpan<byte> buf, out ServerPingSummary summary)
+        {
+            if (buf.Length < 27 ||
+                !HasPingMagic(buf) ||
+                buf[4] != PingWireVersion ||
+                buf[5] != PingKindResponse)
+            {
+                summary = default;
+                return false;
+            }
+
+            int nameLen = buf[26];
+            if (nameLen > 64 || 27 + nameLen > buf.Length)
+            {
+                summary = default;
+                return false;
+            }
+
+            ushort proto = BinaryPrimitives.ReadUInt16LittleEndian(buf.Slice(6, 2));
+            ulong nonce = BinaryPrimitives.ReadUInt64LittleEndian(buf.Slice(8, 8));
+            ArenaMapKind mapKind = (ArenaMapKind)buf[16];
+            MatchPhase phase = buf[17] switch
+            {
+                1 => MatchPhase.Completed,
+                2 => MatchPhase.Lobby,
+                _ => MatchPhase.Active
+            };
+            byte humans = buf[18];
+            byte maxHumans = buf[19];
+            byte waveIndex = buf[20];
+            byte flags = buf[21];
+            int seed = BinaryPrimitives.ReadInt32LittleEndian(buf.Slice(22, 4));
+            string name = nameLen > 0 ? Encoding.UTF8.GetString(buf.Slice(27, nameLen)) : "Rust to Dust";
+
+            summary = new ServerPingSummary(
+                nonce,
+                proto,
+                mapKind,
+                phase,
+                humans,
+                maxHumans,
+                waveIndex,
+                AcceptingJoin: (flags & 1) != 0,
+                HasPassword: (flags & 2) != 0,
+                seed,
+                name);
+            return true;
         }
     }
 }

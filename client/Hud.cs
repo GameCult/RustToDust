@@ -180,8 +180,31 @@ public partial class Hud : CanvasLayer
         _schematic.QueueRedraw();
     }
 
+    public void SetMatchHudActive(bool active)
+    {
+        Visible = active;
+        if (!active)
+        {
+            if (_netPanel.Visible)
+            {
+                _netPanel.Visible = false;
+                _callsignEdit.ReleaseFocus();
+                _endpointEdit.ReleaseFocus();
+            }
+            if (_garageExpanded)
+            {
+                ToggleGarage();
+            }
+            ResetFeedback();
+        }
+    }
+
     public override void _Process(double delta)
     {
+        if (!Visible)
+        {
+            return;
+        }
         float dt = (float)delta;
         _crosshair?.Advance(dt);
 

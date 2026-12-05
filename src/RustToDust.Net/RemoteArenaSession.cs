@@ -78,6 +78,8 @@ namespace RustToDust.Net
         private int _pingMs;
         private int _connectedHumans = 1;
         private long _lastServerPacketUtcMs;
+        private long _lastKeepaliveUtcMs;
+        private LobbySnapshotDto? _lobbyState;
         private float _podStepAccum;
         private float _timeSinceLastPhysicsPodStep;
         private bool _physicsPodSteppingActive;
@@ -138,9 +140,11 @@ namespace RustToDust.Net
         public ContenderState LocalContender => _viewState.Contenders[_localContenderId];
 
         public ClientMatchOutcome LocalOutcome =>
-            _viewState.Phase == MatchPhase.Active
-                ? ((LocalContender.Alive || LocalContender.WaitingForRespawn) ? ClientMatchOutcome.Active : ClientMatchOutcome.Defeat)
-                : (_viewState.WinnerContenderId == _localContenderId ? ClientMatchOutcome.Victory : ClientMatchOutcome.Defeat);
+            _viewState.Phase == MatchPhase.Lobby
+                ? ClientMatchOutcome.Active
+                : _viewState.Phase == MatchPhase.Active
+                    ? ((LocalContender.Alive || LocalContender.WaitingForRespawn) ? ClientMatchOutcome.Active : ClientMatchOutcome.Defeat)
+                    : (_viewState.WinnerContenderId == _localContenderId ? ClientMatchOutcome.Victory : ClientMatchOutcome.Defeat);
 
         public int LocalDetectedByCount => _localDetectedByCount;
 
@@ -165,6 +169,7 @@ namespace RustToDust.Net
         public IReadOnlyList<OrbitalPod> ActivePods => _viewState.OrbitalDrop.ActivePods;
         public DropWaveState DropWaveState => _viewState.OrbitalDrop.WaveState;
         public IReadOnlyList<DropPodLifecycleEvent> PodEvents => _viewState.PodEvents;
+        public LobbySnapshotDto? LobbyState => _viewState.Phase == MatchPhase.Lobby ? _lobbyState : null;
 
         public bool IsContenderVisible(int contenderId) =>
             contenderId >= 0 && contenderId < _contenderVisible.Length && _contenderVisible[contenderId];
@@ -340,6 +345,39 @@ namespace RustToDust.Net
                 Seed = seed,
                 MapKind = (byte)mapKind
             });
+        }
+
+        public bool SetLobbyReady(bool ready)
+        {
+            if (!_joined || _viewState.Phase != MatchPhase.Lobby) return false;
+            SendSchemaMessage(new LobbyReadyCmdMsg
+            {
+                ReqSeq = _nextCmdSeq++,
+                IsReady = ready
+            });
+            return true;
+        }
+
+        public bool RequestLobbyConfig(int seed, ArenaMapKind mapKind)
+        {
+            if (!_joined || _viewState.Phase != MatchPhase.Lobby) return false;
+            SendSchemaMessage(new LobbyConfigCmdMsg
+            {
+                ReqSeq = _nextCmdSeq++,
+                Seed = seed,
+                MapKind = (byte)mapKind
+            });
+            return true;
+        }
+
+        public bool RequestLobbyStart()
+        {
+            if (!_joined || _viewState.Phase != MatchPhase.Lobby) return false;
+            SendSchemaMessage(new LobbyStartCmdMsg
+            {
+                ReqSeq = _nextCmdSeq++
+            });
+            return true;
         }
 
         public (Vector3 Pos, Quaternion Rot, Vector3 Vel) GetInterpolatedContenderPose(int contenderId, float alpha)
@@ -574,6 +612,12 @@ namespace RustToDust.Net
                 }
             }
 
+            if (_joined && _conn.Connected && _viewState.Phase == MatchPhase.Lobby && (nowUtcMs - _lastKeepaliveUtcMs) >= 1000)
+            {
+                _lastKeepaliveUtcMs = nowUtcMs;
+                SendSchemaMessage(new ClientKeepaliveMsg { ClientSendMs = unchecked((uint)nowUtcMs) });
+            }
+
             try
             {
                 _conn.PollResends();
@@ -659,7 +703,33 @@ namespace RustToDust.Net
                 case EntitySyncSnapshotMsg sync:
                     ApplyEntitySync(sync);
                     break;
+                case LobbySnapshotMsg lobbySnap:
+                    if (lobbySnap.MatchGeneration == _matchGeneration)
+                    {
+                        ApplyLobbySnapshot(lobbySnap.Snapshot);
+                    }
+                    break;
             }
+        }
+
+        private void ApplyLobbySnapshot(LobbySnapshotDto? snapshot)
+        {
+            _lobbyState = snapshot;
+            if (snapshot is null) return;
+            for (int i = 0; i < snapshot.Slots.Count && i < _viewState.Contenders.Count; i++)
+            {
+                var slot = snapshot.Slots[i];
+                if (slot.SlotId >= 0 && slot.SlotId < _viewState.Contenders.Count)
+                {
+                    var c = _viewState.Contenders[slot.SlotId];
+                    c.IsHuman = slot.IsHuman;
+                    if (!string.IsNullOrWhiteSpace(slot.Callsign))
+                    {
+                        c.Name = slot.Callsign;
+                    }
+                }
+            }
+            _connectedHumans = CountHumanContenders();
         }
 
         private static bool ContainsMatchReset(List<ISimEvent> events)
@@ -724,9 +794,16 @@ namespace RustToDust.Net
             _viewState = new MatchState(dto.Seed, (ArenaMapKind)dto.MapKind, skipInitialDrop: true)
             {
                 Time = dto.SimTime,
-                Phase = dto.Phase == 1 ? MatchPhase.Completed : MatchPhase.Active,
+                Phase = dto.Phase switch
+                {
+                    1 => MatchPhase.Completed,
+                    2 => MatchPhase.Lobby,
+                    _ => MatchPhase.Active
+                },
                 WinnerContenderId = dto.WinnerContenderId
             };
+            _lobbyState = _viewState.Phase == MatchPhase.Lobby ? dto.Lobby : null;
+            _lastKeepaliveUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             _viewState.Spectators.SetReplicatedSafeRadius(dto.SafeRadius);
             _viewState.OrbitalDrop.ApplyReplicatedWaveState(
                 dto.CurrentWaveIndex,
@@ -1074,6 +1151,10 @@ namespace RustToDust.Net
         private void ApplyCorePvsSnapshot(DecodedCorePvsSnapshot pkt)
         {
             _viewState.Time = pkt.SimTime;
+            if (_viewState.Phase == MatchPhase.Lobby && pkt.Phase != MatchPhase.Lobby)
+            {
+                _lobbyState = null;
+            }
             _viewState.Phase = pkt.Phase;
             _viewState.WinnerContenderId = pkt.WinnerContenderId;
             _viewState.Spectators.SetReplicatedSafeRadius(pkt.SafeRadius);
@@ -1597,6 +1678,13 @@ namespace RustToDust.Net
                     }
                     case MatchResetEvent reset:
                         ApplyInitialMatchState(reset.FullInitialState, reset.AssignedContenderId);
+                        break;
+                    case MatchStartedEvent started:
+                        if (started.MatchGeneration == _matchGeneration || started.MatchGeneration == 0)
+                        {
+                            _viewState.Phase = MatchPhase.Active;
+                            _lobbyState = null;
+                        }
                         break;
                 }
                 _pendingClientEvents.Add(batch.Events[i]);

@@ -27,9 +27,11 @@ namespace RustToDust.Ymir
         public ContenderState LocalContender => Inner.State.Contenders[0];
 
         public ClientMatchOutcome LocalOutcome =>
-            Inner.State.Phase == MatchPhase.Active
-                ? ((LocalContender.Alive || LocalContender.WaitingForRespawn) ? ClientMatchOutcome.Active : ClientMatchOutcome.Defeat)
-                : (Inner.State.WinnerContenderId == LocalContenderId ? ClientMatchOutcome.Victory : ClientMatchOutcome.Defeat);
+            Inner.State.Phase == MatchPhase.Lobby
+                ? ClientMatchOutcome.Active
+                : Inner.State.Phase == MatchPhase.Active
+                    ? ((LocalContender.Alive || LocalContender.WaitingForRespawn) ? ClientMatchOutcome.Active : ClientMatchOutcome.Defeat)
+                    : (Inner.State.WinnerContenderId == LocalContenderId ? ClientMatchOutcome.Victory : ClientMatchOutcome.Defeat);
 
         public int LocalDetectedByCount =>
             Inner.State.ObserverStates.TryGetValue(LocalContenderId, out var obs) ? obs.DetectedByCount : 0;
@@ -46,6 +48,7 @@ namespace RustToDust.Ymir
         public IReadOnlyList<OrbitalPod> ActivePods => Inner.State.OrbitalDrop.ActivePods;
         public DropWaveState DropWaveState => Inner.State.OrbitalDrop.WaveState;
         public IReadOnlyList<DropPodLifecycleEvent> PodEvents => Inner.State.PodEvents;
+        public LobbySnapshotDto? LobbyState => null;
 
         public bool IsContenderVisible(int contenderId) => true;
         public bool IsSpectatorVisible(int spectatorId) => true;
@@ -103,6 +106,10 @@ namespace RustToDust.Ymir
                 Inner.SetHumanSlot(0, true, name);
             }
         }
+
+        public bool SetLobbyReady(bool ready) => false;
+        public bool RequestLobbyConfig(int seed, ArenaMapKind mapKind) => false;
+        public bool RequestLobbyStart() => false;
 
         public (Vector3 Pos, Quaternion Rot, Vector3 Vel) GetInterpolatedContenderPose(int contenderId, float alpha) =>
             Inner.GetInterpolatedContenderPose(contenderId, alpha);

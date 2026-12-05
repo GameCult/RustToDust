@@ -55,6 +55,10 @@ namespace RustToDust.Net
         private readonly double _autoRestartSec;
         private readonly bool _allowClientReset;
         private readonly int? _hostContenderId;
+        private readonly string _serverName;
+        private readonly int _minHumansToStart;
+        private readonly bool _restartToLobby;
+        private readonly byte[] _udpPeekBuf = new byte[65535];
 
         private ArenaSession _session;
         private string _hostCallsign = "Host";
@@ -66,6 +70,7 @@ namespace RustToDust.Net
         private long _latestOutSeq = 1;
         private uint _nextPeerId = 1;
         private float _roundCompletedElapsed;
+        private int _lastBroadcastCountdownSec = -1;
         private bool _disposed;
 
         public ServerMatchHost(
@@ -76,12 +81,19 @@ namespace RustToDust.Net
             int maxHumans = MatchState.ContenderCount,
             double autoRestartSec = 8.0,
             bool allowClientReset = false,
-            int? hostContenderId = null)
+            int? hostContenderId = null,
+            bool startInLobby = false,
+            string serverName = "Rust to Dust",
+            int minHumansToStart = 1,
+            bool restartToLobby = false)
         {
             _maxHumans = Math.Clamp(maxHumans, 1, MatchState.ContenderCount);
             _autoRestartSec = autoRestartSec;
             _allowClientReset = allowClientReset;
             _hostContenderId = hostContenderId;
+            _serverName = string.IsNullOrWhiteSpace(serverName) ? "Rust to Dust" : serverName.Trim();
+            _minHumansToStart = Math.Clamp(minHumansToStart, 1, _maxHumans);
+            _restartToLobby = restartToLobby;
 
             _socket = new Socket(bindAddress.AddressFamily, SocketType.Dgram, ProtocolType.Udp)
             {
@@ -102,18 +114,25 @@ namespace RustToDust.Net
             });
             _server.PeerDisconnected += OnTransportPeerDisconnected;
 
-            _session = new ArenaSession(seed, mapKind, slot0Human: hostContenderId == 0);
+            _session = new ArenaSession(seed, mapKind, slot0Human: hostContenderId == 0, startInLobby: startInLobby);
             if (hostContenderId.HasValue)
             {
                 _session.SetHumanSlot(hostContenderId.Value, true, "Host");
             }
+            InitLobbyMetadata(_session);
         }
 
         public int BoundPort { get; }
         public ArenaSession Session => _session;
         public uint MatchGeneration => _matchGeneration;
         public uint SimTick => _simTick;
+        public string ServerName => _serverName;
+        public int MaxHumans => _maxHumans;
         public int ConnectedHumanCount => _peersByEndpoint.Count + (_hostContenderId.HasValue ? 1 : 0);
+        public bool AcceptingJoin => ConnectedHumanCount < _maxHumans && (_session.State.Phase == MatchPhase.Lobby || _session.State.Phase == MatchPhase.Active);
+        public long TransportPacketsDropped => _server.Stats.PacketsDropped;
+        public CultNetTransportStats TransportStats => _server.Stats;
+        public LobbyState? Lobby => _session.State.Lobby;
         public event Action<string>? LogMessage;
 
         public void SetHostInput(in PlayerInput input)
@@ -145,17 +164,21 @@ namespace RustToDust.Net
             return ok;
         }
 
-        public void ResetMatch(int seed, ArenaMapKind mapKind)
+        public void ResetMatch(int seed, ArenaMapKind mapKind) =>
+            ResetMatch(seed, mapKind, startInLobby: false);
+
+        public void ResetMatch(int seed, ArenaMapKind mapKind, bool startInLobby)
         {
             if (_hostContenderId.HasValue && _hostContenderId.Value >= 0 && _hostContenderId.Value < _session.State.Contenders.Count)
             {
                 _hostCallsign = _session.State.Contenders[_hostContenderId.Value].Name;
             }
             _session.Dispose();
-            _session = new ArenaSession(seed, mapKind, slot0Human: _hostContenderId == 0);
+            _session = new ArenaSession(seed, mapKind, slot0Human: _hostContenderId == 0, startInLobby: startInLobby);
             _matchGeneration++;
             _simTick = 0;
             _roundCompletedElapsed = 0f;
+            _lastBroadcastCountdownSec = -1;
             _terrainStampHistory.Clear();
             _stepEvents.Clear();
             _hostPendingEvents.Clear();
@@ -165,6 +188,7 @@ namespace RustToDust.Net
             {
                 _session.SetHumanSlot(_hostContenderId.Value, true, _hostCallsign);
             }
+            InitLobbyMetadata(_session);
 
             foreach (var peer in _peersByEndpoint.Values)
             {
@@ -174,6 +198,12 @@ namespace RustToDust.Net
                 peer.LastInteractSeq = 0;
                 _session.SetHumanSlot(slot, true, peer.Callsign);
                 _reconnectTokens[peer.ReconnectToken] = (slot, peer.Callsign);
+            }
+
+            foreach (var peer in _peersByEndpoint.Values)
+            {
+                if (!peer.Active) continue;
+                int slot = peer.AssignedContenderId;
                 InitPeerTrackers(peer);
                 var reset = new MatchResetEvent
                 {
@@ -194,6 +224,246 @@ namespace RustToDust.Net
             }
         }
 
+        public bool SetLobbyReady(int contenderId, bool ready)
+        {
+            if (_session.State.Phase != MatchPhase.Lobby || _session.State.Lobby is not { } lobby)
+            {
+                return false;
+            }
+            if (contenderId < 0 || contenderId >= lobby.Slots.Length || !lobby.Slots[contenderId].IsHuman)
+            {
+                return false;
+            }
+
+            lobby.Slots[contenderId].IsReady = ready;
+            ReevaluateLobbyCountdown(lobby);
+            BroadcastLobbySnapshot();
+            return true;
+        }
+
+        public bool ConfigureLobby(int requesterContenderId, int seed, ArenaMapKind mapKind)
+        {
+            if (_session.State.Phase != MatchPhase.Lobby)
+            {
+                return false;
+            }
+            if (!IsLobbyAuthority(requesterContenderId))
+            {
+                return false;
+            }
+
+            ResetMatch(seed, mapKind, startInLobby: true);
+            return true;
+        }
+
+        public bool LaunchFromLobby(int requesterContenderId)
+        {
+            if (_session.State.Phase != MatchPhase.Lobby || _session.State.Lobby is not { } lobby)
+            {
+                return false;
+            }
+            if (!IsLobbyAuthority(requesterContenderId))
+            {
+                return false;
+            }
+
+            if (lobby.ForceLaunched)
+            {
+                lobby.CountdownSeconds = 0f;
+            }
+            else
+            {
+                lobby.ForceLaunched = true;
+                lobby.CountdownSeconds ??= LobbyState.DefaultCountdownSeconds;
+                _lastBroadcastCountdownSec = (int)MathF.Ceiling(lobby.CountdownSeconds.Value);
+                BroadcastLobbySnapshot();
+            }
+            return true;
+        }
+
+        private bool IsLobbyAuthority(int requesterContenderId) =>
+            _hostContenderId.HasValue
+                ? requesterContenderId == _hostContenderId.Value
+                : _allowClientReset;
+
+        private void InitLobbyMetadata(ArenaSession session)
+        {
+            if (session.State.Lobby is not { } lobby) return;
+            lobby.HostSlotId = _hostContenderId;
+            lobby.MinHumansToAutoStart = _minHumansToStart;
+            lobby.SelectedMap = session.State.MapKind;
+            lobby.SelectedSeed = session.State.Seed;
+            lobby.CountdownSeconds = null;
+            lobby.ForceLaunched = false;
+            for (int i = 0; i < session.State.Contenders.Count && i < lobby.Slots.Length; i++)
+            {
+                var c = session.State.Contenders[i];
+                lobby.Slots[i].IsHuman = c.IsHuman;
+                lobby.Slots[i].Callsign = c.Name;
+                lobby.Slots[i].IsReady = false;
+            }
+        }
+
+        private void ReevaluateLobbyCountdown(LobbyState lobby)
+        {
+            if (lobby.ForceLaunched)
+            {
+                lobby.CountdownSeconds ??= LobbyState.DefaultCountdownSeconds;
+                return;
+            }
+
+            int humanCount = 0;
+            bool allReady = true;
+            for (int i = 0; i < lobby.Slots.Length; i++)
+            {
+                if (!lobby.Slots[i].IsHuman) continue;
+                humanCount++;
+                if (!lobby.Slots[i].IsReady)
+                {
+                    allReady = false;
+                }
+            }
+
+            if (humanCount >= lobby.MinHumansToAutoStart && allReady)
+            {
+                if (!lobby.CountdownSeconds.HasValue)
+                {
+                    lobby.CountdownSeconds = LobbyState.DefaultCountdownSeconds;
+                    _lastBroadcastCountdownSec = -1;
+                }
+            }
+            else
+            {
+                lobby.CountdownSeconds = null;
+                _lastBroadcastCountdownSec = -1;
+            }
+        }
+
+        public LobbySnapshotDto? BuildLobbySnapshotDto()
+        {
+            if (_session.State.Phase != MatchPhase.Lobby || _session.State.Lobby is not { } lobby)
+            {
+                return null;
+            }
+
+            var dto = new LobbySnapshotDto
+            {
+                HostSlotId = lobby.HostSlotId,
+                MinHumansToAutoStart = lobby.MinHumansToAutoStart,
+                CountdownSeconds = lobby.CountdownSeconds,
+                ForceLaunched = lobby.ForceLaunched,
+                SelectedMap = (byte)lobby.SelectedMap,
+                SelectedSeed = lobby.SelectedSeed,
+                Slots = new List<LobbySlotDto>(lobby.Slots.Length)
+            };
+            for (int i = 0; i < lobby.Slots.Length; i++)
+            {
+                var s = lobby.Slots[i];
+                dto.Slots.Add(new LobbySlotDto
+                {
+                    SlotId = s.SlotId,
+                    Callsign = s.Callsign,
+                    IsHuman = s.IsHuman,
+                    IsReady = s.IsReady
+                });
+            }
+            return dto;
+        }
+
+        private void BroadcastLobbySnapshot()
+        {
+            var dto = BuildLobbySnapshotDto();
+            if (dto is null || _peersByEndpoint.Count == 0) return;
+
+            var msg = new LobbySnapshotMsg
+            {
+                MatchGeneration = _matchGeneration,
+                Snapshot = dto
+            };
+            foreach (var peer in _peersByEndpoint.Values)
+            {
+                if (peer.Active)
+                {
+                    SendSchemaToPeer(peer, msg);
+                }
+            }
+        }
+
+        public void PollStatelessPings()
+        {
+            if (_disposed) return;
+
+            for (int i = 0; i < 64; i++)
+            {
+                try
+                {
+                    if (!_socket.Poll(0, SelectMode.SelectRead))
+                    {
+                        break;
+                    }
+
+                    // Note: Use Socket.Receive(..., SocketFlags.Peek) rather than ReceiveFrom(byte[], ..., Peek, ref EndPoint);
+                    // on .NET 8/10 Windows, ReceiveFrom(byte[], ..., Peek, ref EndPoint) consumes the datagram instead of peeking.
+                    int peeked = _socket.Receive(_udpPeekBuf, 0, _udpPeekBuf.Length, SocketFlags.Peek);
+                    if (peeked <= 0)
+                    {
+                        break;
+                    }
+
+                    if (!SnapshotCodec.HasPingMagic(_udpPeekBuf.AsSpan(0, peeked)))
+                    {
+                        // Leave CultNet RUDP / other traffic untouched for _server.TryReceiveOnce.
+                        break;
+                    }
+
+                    EndPoint consumeRemote = _socket.AddressFamily == AddressFamily.InterNetworkV6
+                        ? new IPEndPoint(IPAddress.IPv6Any, 0)
+                        : new IPEndPoint(IPAddress.Any, 0);
+                    int received = _socket.ReceiveFrom(_udpPeekBuf, 0, _udpPeekBuf.Length, SocketFlags.None, ref consumeRemote);
+                    if (received > 0 && SnapshotCodec.TryDecodePing(_udpPeekBuf.AsSpan(0, received), out ulong clientNonce))
+                    {
+                        var summary = new ServerPingSummary(
+                            clientNonce,
+                            ProtocolVersion: 1,
+                            MapKind: _session.State.MapKind,
+                            Phase: _session.State.Phase,
+                            Humans: (byte)Math.Clamp(ConnectedHumanCount, 0, byte.MaxValue),
+                            MaxHumans: (byte)Math.Clamp(_maxHumans, 1, byte.MaxValue),
+                            WaveIndex: (byte)Math.Clamp(_session.State.OrbitalDrop.CurrentWaveIndex, 0, byte.MaxValue),
+                            AcceptingJoin: AcceptingJoin,
+                            HasPassword: false,
+                            Seed: _session.State.Seed,
+                            ServerName: _serverName);
+                        byte[] pong = SnapshotCodec.EncodePong(in summary);
+                        _socket.SendTo(pong, consumeRemote);
+                    }
+                }
+                catch (SocketException ex) when (
+                    ex.SocketErrorCode == SocketError.WouldBlock ||
+                    ex.SocketErrorCode == SocketError.TimedOut)
+                {
+                    break;
+                }
+                catch (SocketException ex) when (
+                    ex.SocketErrorCode == SocketError.ConnectionReset ||
+                    ex.SocketErrorCode == SocketError.ConnectionAborted ||
+                    ex.SocketErrorCode == SocketError.Shutdown)
+                {
+                    try
+                    {
+                        EndPoint drainRemote = _socket.AddressFamily == AddressFamily.InterNetworkV6
+                            ? new IPEndPoint(IPAddress.IPv6Any, 0)
+                            : new IPEndPoint(IPAddress.Any, 0);
+                        _socket.ReceiveFrom(_udpPeekBuf, 0, _udpPeekBuf.Length, SocketFlags.None, ref drainRemote);
+                    }
+                    catch
+                    {
+                    }
+                    break;
+                }
+            }
+        }
+
         public void StepOnce(long nowUtcMs)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -201,6 +471,27 @@ namespace RustToDust.Net
             _stepEvents.Clear();
             PollIncoming(nowUtcMs);
             SweepTimeouts(nowUtcMs);
+
+            if (_session.State.Phase == MatchPhase.Lobby &&
+                _session.State.Lobby is { } lobby &&
+                lobby.CountdownSeconds.HasValue)
+            {
+                lobby.CountdownSeconds = MathF.Max(0f, lobby.CountdownSeconds.Value - ArenaSession.FixedDt);
+                if (lobby.CountdownSeconds.Value <= 0f)
+                {
+                    _lastBroadcastCountdownSec = -1;
+                    _session.StartFromLobby(_matchGeneration);
+                }
+                else
+                {
+                    int wholeSec = (int)MathF.Ceiling(lobby.CountdownSeconds.Value);
+                    if (wholeSec != _lastBroadcastCountdownSec)
+                    {
+                        _lastBroadcastCountdownSec = wholeSec;
+                        BroadcastLobbySnapshot();
+                    }
+                }
+            }
 
             _session.Step();
             _simTick++;
@@ -237,7 +528,7 @@ namespace RustToDust.Net
                 _roundCompletedElapsed += ArenaSession.FixedDt;
                 if (_roundCompletedElapsed >= _autoRestartSec)
                 {
-                    ResetMatch(_session.State.Seed + 1, _session.State.MapKind);
+                    ResetMatch(_session.State.Seed + 1, _session.State.MapKind, startInLobby: _restartToLobby);
                 }
             }
         }
@@ -247,6 +538,8 @@ namespace RustToDust.Net
             int processed = 0;
             while (processed < 256)
             {
+                PollStatelessPings();
+
                 CultNetRudpSocketServerFrame? serverFrame;
                 try
                 {
@@ -339,6 +632,33 @@ namespace RustToDust.Net
                         }
                     }
                     break;
+                case LobbyReadyCmdMsg readyCmd:
+                    if (_peersByEndpoint.TryGetValue(epKey, out var readyPeer) && readyPeer.Active && ReferenceEquals(readyPeer.TransportPeer, transportPeer))
+                    {
+                        readyPeer.LastHeardUtcMs = nowUtcMs;
+                        SetLobbyReady(readyPeer.AssignedContenderId, readyCmd.IsReady);
+                    }
+                    break;
+                case LobbyConfigCmdMsg cfgCmd:
+                    if (_peersByEndpoint.TryGetValue(epKey, out var cfgPeer) && cfgPeer.Active && ReferenceEquals(cfgPeer.TransportPeer, transportPeer))
+                    {
+                        cfgPeer.LastHeardUtcMs = nowUtcMs;
+                        ConfigureLobby(cfgPeer.AssignedContenderId, cfgCmd.Seed, (ArenaMapKind)cfgCmd.MapKind);
+                    }
+                    break;
+                case LobbyStartCmdMsg:
+                    if (_peersByEndpoint.TryGetValue(epKey, out var startPeer) && startPeer.Active && ReferenceEquals(startPeer.TransportPeer, transportPeer))
+                    {
+                        startPeer.LastHeardUtcMs = nowUtcMs;
+                        LaunchFromLobby(startPeer.AssignedContenderId);
+                    }
+                    break;
+                case ClientKeepaliveMsg:
+                    if (_peersByEndpoint.TryGetValue(epKey, out var keepPeer) && keepPeer.Active && ReferenceEquals(keepPeer.TransportPeer, transportPeer))
+                    {
+                        keepPeer.LastHeardUtcMs = nowUtcMs;
+                    }
+                    break;
             }
         }
 
@@ -425,6 +745,15 @@ namespace RustToDust.Net
             _peersByEndpoint[epKey] = peer;
 
             SendJoinAccepted(peer);
+            if (_session.State.Phase == MatchPhase.Lobby && _session.State.Lobby is { } lobby)
+            {
+                if (!lobby.ForceLaunched)
+                {
+                    lobby.CountdownSeconds = null;
+                    _lastBroadcastCountdownSec = -1;
+                }
+                BroadcastLobbySnapshot();
+            }
             LogMessage?.Invoke($"[tick {_simTick}] Peer #{peer.PeerId} '{callsign}' joined slot {slotId} ({epKey}), humans={ConnectedHumanCount}/{_maxHumans}");
 
             _stepEvents.Add(new EntitySlotControlEvent
@@ -533,6 +862,11 @@ namespace RustToDust.Net
                     Name = c.Name,
                     Reason = (byte)reason
                 });
+            }
+            if (_session.State.Phase == MatchPhase.Lobby && _session.State.Lobby is { } lobby)
+            {
+                ReevaluateLobbyCountdown(lobby);
+                BroadcastLobbySnapshot();
             }
             LogMessage?.Invoke($"[tick {_simTick}] Peer #{peer.PeerId} '{peer.Callsign}' disconnected from slot {slot} ({reason}), humans={ConnectedHumanCount}/{_maxHumans}");
         }
@@ -1287,11 +1621,12 @@ namespace RustToDust.Net
                 MapKind = (byte)_session.State.MapKind,
                 SimTime = _session.State.Time,
                 SafeRadius = _session.State.Spectators.SafeRadius,
-                Phase = (byte)(_session.State.Phase == MatchPhase.Completed ? 1 : 0),
+                Phase = (byte)(_session.State.Phase == MatchPhase.Completed ? 1 : _session.State.Phase == MatchPhase.Lobby ? 2 : 0),
                 WinnerContenderId = _session.State.WinnerContenderId,
                 ConnectedHumans = ConnectedHumanCount,
                 CurrentWaveIndex = _session.State.OrbitalDrop.CurrentWaveIndex,
-                RespawnCutoffReached = _session.State.OrbitalDrop.RespawnCutoffReached
+                RespawnCutoffReached = _session.State.OrbitalDrop.RespawnCutoffReached,
+                Lobby = BuildLobbySnapshotDto()
             };
 
             var activePods = _session.State.OrbitalDrop.ActivePods;
