@@ -87,6 +87,7 @@ public partial class Hud : CanvasLayer
     private int _selectedCargoIndex = -1;
     private int _lastCargoHash = -1;
     private bool _garageExpanded;
+    private Vector2I? _lastHoveredCell;
 
     public event Action<string, string>? JoinRequested;
     public event Action<int, string>? HostRequested;
@@ -125,6 +126,10 @@ public partial class Hud : CanvasLayer
     }
     internal Rect2 BottomLeftPanelRect => _bottomLeftPanel.GetGlobalRect();
     internal Rect2 ChyronPanelRect => _chyronPanel.GetGlobalRect();
+    internal string HoverLabelText => _hoverLabel.Text;
+    internal string PromptLabelText => _promptLabel.Text;
+    internal string GarageDetailsText => _garageDetails.Text;
+    internal void SimulateCellHover(Vector2I? cell, HardpointSpec? hp) => OnSchematicHoverChanged(cell, hp);
 
     public IEnumerable<ShaderMaterial> GetChromeMaterials()
     {
@@ -217,8 +222,11 @@ public partial class Hud : CanvasLayer
                 case HitImpactEvent hit:
                     if (hit.TargetKind == (byte)HitTargetKind.Contender && hit.TargetId == localContenderId)
                     {
-                        _crosshair?.PushTestHitArc(hit.SourceX, hit.SourceZ, (WeaponVisualClass)hit.WeaponClass);
-                        float pulse = (WeaponVisualClass)hit.WeaponClass == WeaponVisualClass.Explosive ? 0.95f : 0.62f;
+                        var wc = (WeaponVisualClass)hit.WeaponClass;
+                        _crosshair?.PushTestHitArc(hit.SourceX, hit.SourceZ, wc);
+                        float pulse = wc is WeaponVisualClass.Explosive or WeaponVisualClass.RocketSalvo or WeaponVisualClass.GaussRail
+                            ? 0.95f
+                            : 0.62f;
                         _damagePulse = MathF.Max(_damagePulse, pulse);
                     }
                     bool targetIsVehicle = hit.TargetKind == (byte)HitTargetKind.Contender
@@ -472,9 +480,14 @@ public partial class Hud : CanvasLayer
         _schematic.SetGrid(player.Grid, _selectedCargoIndex);
         SyncCargoButtons(player.Grid);
 
+        if (_lastHoveredCell is null)
+        {
+            UpdateCargoSelectionTooltip(player.Grid);
+        }
+
         if (_garageExpanded)
         {
-            _garageDetails.Text = BuildGarageDetails(player.Grid);
+            _garageDetails.Text = BuildGarageDetails(player.Grid, _selectedCargoIndex);
         }
 
         // Broadcast Chyron
@@ -609,9 +622,15 @@ public partial class Hud : CanvasLayer
         _netStatusLabel.AddThemeFontSizeOverride("font_size", 12);
         vbox.AddChild(_netStatusLabel);
 
-        _promptLabel = new Label { Text = "", Visible = false };
+        _promptLabel = new Label
+        {
+            Text = "",
+            Visible = false,
+            AutowrapMode = TextServer.AutowrapMode.Word,
+            CustomMinimumSize = new Vector2(336f, 0f)
+        };
         _promptLabel.AddThemeColorOverride("font_color", CyanCol);
-        _promptLabel.AddThemeFontSizeOverride("font_size", 14);
+        _promptLabel.AddThemeFontSizeOverride("font_size", 13);
         vbox.AddChild(_promptLabel);
 
         _controlsHint = new Label { Text = "WASD Drive | Mouse Aim | LMB Fire | E Loot/Swap | Tab Garage | Wheel Zoom" };
@@ -697,8 +716,8 @@ public partial class Hud : CanvasLayer
         _hoverLabel = new Label
         {
             Text = "HOVER CELL FOR TELEMETRY",
-            ClipText = true,
-            CustomMinimumSize = new Vector2(180f, 15f)
+            AutowrapMode = TextServer.AutowrapMode.Word,
+            CustomMinimumSize = new Vector2(180f, 28f)
         };
         _hoverLabel.AddThemeColorOverride("font_color", TextMuted);
         _hoverLabel.AddThemeFontSizeOverride("font_size", 10);
@@ -984,11 +1003,15 @@ public partial class Hud : CanvasLayer
 
     private void OnSchematicHoverChanged(Vector2I? cell, HardpointSpec? hp)
     {
+        _lastHoveredCell = cell;
         var grid = _schematic.Grid;
         if (cell is null || grid is null)
         {
-            _hoverLabel.Text = "HOVER CELL FOR TELEMETRY";
-            _hoverLabel.AddThemeColorOverride("font_color", TextMuted);
+            if (!UpdateCargoSelectionTooltip(grid))
+            {
+                _hoverLabel.Text = "HOVER CELL FOR TELEMETRY";
+                _hoverLabel.AddThemeColorOverride("font_color", TextMuted);
+            }
             return;
         }
 
@@ -1001,10 +1024,19 @@ public partial class Hud : CanvasLayer
             var mounted = grid.GetMountedOn(hp.Id);
             bool strippedHp = !grid.IsHardpointOperational(hp);
             string hpStatus = strippedHp ? " [STRIPPED]" : "";
-            _hoverLabel.Text = mounted is not null
-                ? $"{hp.Kind.ToString().ToUpperInvariant()}: {mounted.Spec.Name} {mounted.CurrentTemp:F0}°C ({mounted.CurrentPerformance * 100f:F0}%){hpStatus}"
-                : $"{hp.Kind.ToString().ToUpperInvariant()} SLOT [{hp.Width}x{hp.Height}] EMPTY{hpStatus}";
-            _hoverLabel.AddThemeColorOverride("font_color", (arm <= 0.01f || strippedHp) ? RedCol : TextLight);
+            if (mounted is not null && mounted.Spec.Procedural is { } proc)
+            {
+                _hoverLabel.Text = $"[{proc.ManufacturerLabel}] {proc.SummaryLine1}{hpStatus}\n{proc.SummaryLine2}";
+                _hoverLabel.AddThemeColorOverride("font_color",
+                    (arm <= 0.01f || strippedHp) ? RedCol : ResolveManufacturerHudColor(proc.Manufacturer));
+            }
+            else
+            {
+                _hoverLabel.Text = mounted is not null
+                    ? $"{hp.Kind.ToString().ToUpperInvariant()}: {mounted.Spec.Name} {mounted.CurrentTemp:F0}°C ({mounted.CurrentPerformance * 100f:F0}%){hpStatus}"
+                    : $"{hp.Kind.ToString().ToUpperInvariant()} SLOT [{hp.Width}x{hp.Height}] EMPTY{hpStatus}";
+                _hoverLabel.AddThemeColorOverride("font_color", (arm <= 0.01f || strippedHp) ? RedCol : TextLight);
+            }
         }
         else
         {
@@ -1014,6 +1046,36 @@ public partial class Hud : CanvasLayer
             _hoverLabel.AddThemeColorOverride("font_color", arm <= 0.01f ? RedCol : TextMuted);
         }
     }
+
+    private bool UpdateCargoSelectionTooltip(ChassisGrid? grid)
+    {
+        if (grid is null || _selectedCargoIndex < 0 || _selectedCargoIndex >= grid.Cargo.Count)
+        {
+            return false;
+        }
+        var mod = grid.Cargo[_selectedCargoIndex];
+        if (mod.Procedural is { } proc)
+        {
+            _hoverLabel.Text = $"[{proc.ManufacturerLabel}] {proc.SummaryLine1}\n{proc.SummaryLine2}";
+            _hoverLabel.AddThemeColorOverride("font_color", ResolveManufacturerHudColor(proc.Manufacturer));
+        }
+        else
+        {
+            _hoverLabel.Text = $"CARGO: {mod.Name} [{mod.Width}x{mod.Height}]";
+            _hoverLabel.AddThemeColorOverride("font_color", mod.IsImperial ? GoldCol : TextLight);
+        }
+        return true;
+    }
+
+    private static Color ResolveManufacturerHudColor(ManufacturerId mfg) => mfg switch
+    {
+        ManufacturerId.ScrapFrontier => Color.FromHtml("#ffaa33"),
+        ManufacturerId.KorrathiIronworks => Color.FromHtml("#f2c422"),
+        ManufacturerId.AuralianOptics => Color.FromHtml("#38e8ff"),
+        ManufacturerId.VexNineCollective => Color.FromHtml("#7cf230"),
+        ManufacturerId.ThalassanForge => Color.FromHtml("#2cb8ff"),
+        _ => GoldCol
+    };
 
     private void SyncCargoButtons(ChassisGrid grid)
     {
@@ -1141,6 +1203,13 @@ public partial class Hud : CanvasLayer
         if (nearest.Module is { } mod)
         {
             var freeHp = player.Grid.FindFirstEmptyCompatibleHardpoint(mod);
+            if (mod.Procedural is { } proc)
+            {
+                string action = freeHp is not null
+                    ? $"[E] Bolt [{proc.ManufacturerLabel}] {mod.Name} -> {freeHp.Id}"
+                    : $"[E] Loot [{proc.ManufacturerLabel}] {mod.Name}";
+                return $"{action}\n{proc.SummaryLine1} | {proc.SummaryLine2}";
+            }
             return freeHp is not null
                 ? $"[E] Bolt {(mod.IsImperial ? "IMPERIAL " : "")}{mod.Name} -> {freeHp.Id}"
                 : $"[E] Loot {(mod.IsImperial ? "IMPERIAL " : "")}{mod.Name}";
@@ -1152,7 +1221,7 @@ public partial class Hud : CanvasLayer
         return "";
     }
 
-    private static string BuildGarageDetails(ChassisGrid grid)
+    private static string BuildGarageDetails(ChassisGrid grid, int selectedCargoIndex = -1)
     {
         var lines = new List<string>
         {
@@ -1163,7 +1232,23 @@ public partial class Hud : CanvasLayer
         {
             var m = grid.Mounted[i];
             string stateTag = grid.IsHardpointOperational(m.HardpointId) ? "" : " [STRIPPED]";
-            lines.Add($"• {m.HardpointId}: {m.Spec.Name} {m.CurrentTemp:F0}°C ({(m.CurrentPerformance * 100f):F0}%){stateTag}");
+            if (m.Spec.Procedural is { } proc)
+            {
+                lines.Add($"• [{proc.ManufacturerLabel}] {m.Spec.Name} {m.CurrentTemp:F0}°C{stateTag}");
+                lines.Add($"  {proc.SummaryLine1}");
+                lines.Add($"  {proc.SummaryLine2}");
+            }
+            else
+            {
+                lines.Add($"• {m.HardpointId}: {m.Spec.Name} {m.CurrentTemp:F0}°C ({(m.CurrentPerformance * 100f):F0}%){stateTag}");
+            }
+        }
+        if (selectedCargoIndex >= 0 && selectedCargoIndex < grid.Cargo.Count &&
+            grid.Cargo[selectedCargoIndex].Procedural is { } cargoProc)
+        {
+            lines.Add($"SEL [{cargoProc.ManufacturerLabel}]:");
+            lines.Add($"  {cargoProc.SummaryLine1}");
+            lines.Add($"  {cargoProc.SummaryLine2}");
         }
         return string.Join("\n", lines);
     }
@@ -1512,14 +1597,18 @@ public partial class Hud : CanvasLayer
                     Color arcCol = arc.WeaponClass switch
                     {
                         WeaponVisualClass.Explosive => new Color(1.0f, 0.36f, 0.12f, alpha * 0.96f),
+                        WeaponVisualClass.RocketSalvo => new Color(1.0f, 0.56f, 0.14f, alpha * 0.96f),
                         WeaponVisualClass.ThermalBeam => new Color(0.30f, 0.90f, 1.0f, alpha * 0.96f),
+                        WeaponVisualClass.GaussRail => new Color(0.24f, 0.78f, 1.0f, alpha * 0.98f),
+                        WeaponVisualClass.PlasmaPpc => new Color(0.18f, 0.92f, 0.96f, alpha * 0.96f),
+                        WeaponVisualClass.SwarmSmart => new Color(0.56f, 0.96f, 0.28f, alpha * 0.96f),
                         _ => new Color(0.96f, 0.72f, 0.22f, alpha * 0.94f)
                     };
 
                     const float hitR = 39f;
                     const float halfSpan = 0.34f;
                     DrawArc(center, hitR, angle - halfSpan, angle + halfSpan, 14, arcCol, 4.2f);
-                    if (arc.WeaponClass == WeaponVisualClass.ThermalBeam)
+                    if (arc.WeaponClass is WeaponVisualClass.ThermalBeam or WeaponVisualClass.GaussRail or WeaponVisualClass.PlasmaPpc)
                     {
                         DrawArc(center, hitR - 3.5f, angle - halfSpan * 0.75f, angle + halfSpan * 0.75f, 10,
                             new Color(GoldCol.R, GoldCol.G, GoldCol.B, alpha * 0.90f), 2.0f);
@@ -1539,7 +1628,11 @@ public partial class Hud : CanvasLayer
                 {
                     WeaponVisualClass.Autocannon => ("20MM IMPACT", new Color(0.98f, 0.70f, 0.20f, tagAlpha)),
                     WeaponVisualClass.Explosive => ("BLAST IMPACT", new Color(1.0f, 0.38f, 0.14f, tagAlpha)),
+                    WeaponVisualClass.RocketSalvo => ("ROCKET HIT", new Color(1.0f, 0.58f, 0.18f, tagAlpha)),
                     WeaponVisualClass.ThermalBeam => ("THERMAL HIT", new Color(0.36f, 0.92f, 1.0f, tagAlpha)),
+                    WeaponVisualClass.GaussRail => ("GAUSS RAIL", new Color(0.28f, 0.84f, 1.0f, tagAlpha)),
+                    WeaponVisualClass.PlasmaPpc => ("PLASMA BURN", new Color(0.24f, 0.94f, 0.98f, tagAlpha)),
+                    WeaponVisualClass.SwarmSmart => ("SWARM HIT", new Color(0.58f, 0.96f, 0.30f, tagAlpha)),
                     _ => ("KINETIC HIT", new Color(0.96f, 0.78f, 0.28f, tagAlpha))
                 };
                 DrawString(

@@ -142,6 +142,16 @@ void resolve_role_armor(int role, out vec3 col, out float met, out float rgh) {
 		col = vec3(0.011, 0.011, 0.016); met = 0.45; rgh = 0.42; // SpectatorExemplar (#1b1b22)
 	} else if (role == 5) {
 		col = vec3(0.089, 0.105, 0.107); met = 0.55; rgh = 0.48; // SalvageDrop (#545b5c)
+	} else if (role == 10) {
+		col = vec3(0.076, 0.095, 0.051); met = 0.30; rgh = 0.58; // ScrapFrontier (#4e5740)
+	} else if (role == 11) {
+		col = vec3(0.017, 0.019, 0.022); met = 0.72; rgh = 0.40; // KorrathiIronworks (#232629)
+	} else if (role == 12) {
+		col = vec3(0.888, 0.823, 0.687); met = 0.18; rgh = 0.34; // AuralianOptics (#f2ead8)
+	} else if (role == 13) {
+		col = vec3(0.023, 0.028, 0.039); met = 0.50; rgh = 0.38; // VexNineCollective (#2a2f38)
+	} else if (role == 14) {
+		col = vec3(0.013, 0.127, 0.138); met = 0.56; rgh = 0.36; // ThalassanForge (#1e6468)
 	} else {
 		col = vec3(0.076, 0.095, 0.051); met = 0.28; rgh = 0.58; // Player (#4e5740)
 	}
@@ -159,8 +169,32 @@ void resolve_role_accent(int role, out vec3 col, out float met, out float rgh, o
 		col = vec3(0.584, 0.023, 0.023); met = 0.25; rgh = 0.36; emit_e = 0.65; // SpectatorExemplar (#c92a2a)
 	} else if (role == 5) {
 		col = vec3(0.058, 0.694, 0.807); met = 0.22; rgh = 0.34; emit_e = 0.45; // SalvageDrop (#44d9e8)
+	} else if (role == 10) {
+		col = vec3(0.258, 0.068, 0.024); met = 0.34; rgh = 0.52; // ScrapFrontier rust (#8b4a2b)
+	} else if (role == 11) {
+		col = vec3(0.753, 0.048, 0.010); met = 0.22; rgh = 0.42; // KorrathiIronworks hazard-red (#e13e1a)
+	} else if (role == 12) {
+		col = vec3(0.791, 0.479, 0.039); met = 0.88; rgh = 0.26; // AuralianOptics gold (#e6b838)
+	} else if (role == 13) {
+		col = vec3(0.258, 0.061, 0.658); met = 0.32; rgh = 0.36; emit_e = 0.15; // VexNineCollective violet (#8b46d4)
+	} else if (role == 14) {
+		col = vec3(0.578, 0.168, 0.039); met = 0.86; rgh = 0.30; // ThalassanForge copper-brass (#c87238)
 	} else {
 		col = vec3(0.694, 0.150, 0.020); met = 0.18; rgh = 0.44; // Player (#d96c27)
+	}
+}
+
+void resolve_role_glow(int role, inout vec3 col) {
+	if (role == 10) {
+		col = vec3(1.000, 0.402, 0.033); // ScrapFrontier amber (#ffaa33)
+	} else if (role == 11) {
+		col = vec3(0.888, 0.552, 0.016); // KorrathiIronworks hazard-yellow (#f2c422)
+	} else if (role == 12) {
+		col = vec3(0.039, 0.807, 1.000); // AuralianOptics cyan (#38e8ff)
+	} else if (role == 13) {
+		col = vec3(0.201, 0.888, 0.030); // VexNineCollective lime-optic (#7cf230)
+	} else if (role == 14) {
+		col = vec3(0.025, 0.479, 1.000); // ThalassanForge electric-blue (#2cb8ff)
 	}
 }
 
@@ -194,6 +228,9 @@ void fragment() {
 		} else if (band == 4) {
 			resolve_role_accent(role, mat_base_col, mat_metal, mat_rough, mat_static_emit);
 		} else if (band == 5) {
+			if (role >= 10 && role <= 14) {
+				resolve_role_glow(role, mat_base_col);
+			}
 			mat_metal = 0.15;
 			mat_static_emit = 1.85;
 			mat_wear = 0.0;

@@ -38,6 +38,11 @@ public sealed class VehicleVisualInstance
         public required ArrayMesh Mesh;
     }
 
+    public readonly record struct ModularWeaponPartBinding(
+        ArrayMesh Mesh,
+        Transform3D LocalToGearPivot,
+        string Slot);
+
     private sealed class BoundHardpoint
     {
         public required HardpointSpec Spec;
@@ -47,6 +52,10 @@ public sealed class VehicleVisualInstance
         public Node3D? GearNode;
         public ArrayMesh? GearMesh;
         public VehicleAssetCache.GearTemplate? GearTemplate;
+        public ModularWeaponPartBinding[]? ModularParts;
+        public float ManufacturerRoleIndex;
+        public Vector3 ModularMuzzleTipLocal;
+        public Vector3 ModularReceiverCenterLocal;
         public float HeatGlow;
     }
 
@@ -384,8 +393,20 @@ public sealed class VehicleVisualInstance
         rearInModel = Vector3.Zero;
         if (!_hardpoints.TryGetValue(hardpointId, out var bh) ||
             bh.GearNode is null ||
-            !GodotObject.IsInstanceValid(bh.GearNode) ||
-            bh.GearTemplate is null)
+            !GodotObject.IsInstanceValid(bh.GearNode))
+        {
+            return false;
+        }
+
+        Transform3D gearToModel = ComputeRelativeTransform(bh.GearNode, ModelRoot);
+        if (bh.ModularParts is not null)
+        {
+            frontInModel = gearToModel * bh.ModularMuzzleTipLocal;
+            rearInModel = gearToModel * bh.ModularReceiverCenterLocal;
+            return true;
+        }
+
+        if (bh.GearTemplate is null)
         {
             return false;
         }
@@ -395,10 +416,50 @@ public sealed class VehicleVisualInstance
             return false;
         }
 
-        Transform3D gearToModel = ComputeRelativeTransform(bh.GearNode, ModelRoot);
         frontInModel = gearToModel * fLocal;
         rearInModel = gearToModel * rLocal;
         return true;
+    }
+
+    public static void BuildModularWeaponAssembly(
+        VehicleAssetCache cache,
+        ModularWeaponAssembly assembly,
+        out ModularWeaponPartBinding[] parts,
+        out Vector3 muzzleTipLocal,
+        out Vector3 receiverCenterLocal,
+        out float minY)
+    {
+        var rxTpl = cache.GetOrLoadWeaponPart(assembly.ReceiverPartName);
+        var brlTpl = cache.GetOrLoadWeaponPart(assembly.BarrelPartName);
+        var fdTpl = cache.GetOrLoadWeaponPart(assembly.FeedPartName);
+        var mzTpl = cache.GetOrLoadWeaponPart(assembly.MuzzlePartName);
+
+        Transform3D rxXf = Transform3D.Identity;
+        Transform3D brlXf = rxTpl.SocketsLocal.TryGetValue("barrel", out var bx)
+            ? bx
+            : new Transform3D(Basis.Identity, new Vector3(0f, 0.20f, 0.24f));
+        Transform3D fdXf = rxTpl.SocketsLocal.TryGetValue("feed", out var fx)
+            ? fx
+            : new Transform3D(Basis.Identity, new Vector3(0.14f, 0.20f, 0f));
+        Transform3D brlMuzzle = brlTpl.SocketsLocal.TryGetValue("muzzle", out var mx)
+            ? mx
+            : new Transform3D(Basis.Identity, new Vector3(0f, 0f, 0.55f));
+        Transform3D mzXf = brlXf * brlMuzzle;
+        Transform3D mzTip = mzTpl.SocketsLocal.TryGetValue("muzzle_tip", out var tx)
+            ? tx
+            : new Transform3D(Basis.Identity, new Vector3(0f, 0f, 0.22f));
+
+        muzzleTipLocal = (mzXf * mzTip).Origin;
+        receiverCenterLocal = new Vector3(0f, rxTpl.Size.Y * 0.5f, 0f);
+        minY = rxTpl.MinY;
+
+        parts = new[]
+        {
+            new ModularWeaponPartBinding(rxTpl.SingleSurfaceMesh, rxXf, "receiver"),
+            new ModularWeaponPartBinding(brlTpl.SingleSurfaceMesh, brlXf, "barrel"),
+            new ModularWeaponPartBinding(fdTpl.SingleSurfaceMesh, fdXf, "feed"),
+            new ModularWeaponPartBinding(mzTpl.SingleSurfaceMesh, mzXf, "muzzle")
+        };
     }
 
     public static void ResolveDropGearVisual(
@@ -443,6 +504,8 @@ public sealed class VehicleVisualInstance
             bh.GearNode = null;
             bh.GearMesh = null;
             bh.GearTemplate = null;
+            bh.ModularParts = null;
+            bh.ManufacturerRoleIndex = 0f;
             bh.HeatGlow = 0f;
             bh.MountedModuleId = desiredId;
 
@@ -451,16 +514,46 @@ public sealed class VehicleVisualInstance
                 continue;
             }
 
-            Node3D gearNode = CreateGearPivotForHardpoint(
-                mounted.Spec,
-                bh.Spec,
-                bh.AnchorInfo,
-                out ArrayMesh gearMesh,
-                out VehicleAssetCache.GearTemplate gearTemplate);
-            bh.AnchorNode.AddChild(gearNode);
-            bh.GearNode = gearNode;
-            bh.GearMesh = gearMesh;
-            bh.GearTemplate = gearTemplate;
+            if (mounted.Spec.Procedural is { } proc)
+            {
+                BuildModularWeaponAssembly(
+                    _cache,
+                    proc.Assembly,
+                    out var modParts,
+                    out Vector3 muzzleTipLocal,
+                    out Vector3 receiverCenterLocal,
+                    out float minY);
+                Transform3D mountXf = ComputeHardpointMountTransform(
+                    bh.Spec,
+                    bh.AnchorInfo,
+                    Vector3.One * proc.Assembly.VisualScale,
+                    localModelForwardZ: 1f,
+                    minY);
+                var gearNode = new Node3D
+                {
+                    Name = $"Mounted_{mounted.Spec.Id}_{bh.Spec.Id}",
+                    Transform = mountXf
+                };
+                bh.AnchorNode.AddChild(gearNode);
+                bh.GearNode = gearNode;
+                bh.ModularParts = modParts;
+                bh.ManufacturerRoleIndex = 10f + (float)proc.Manufacturer;
+                bh.ModularMuzzleTipLocal = muzzleTipLocal;
+                bh.ModularReceiverCenterLocal = receiverCenterLocal;
+            }
+            else
+            {
+                Node3D gearNode = CreateGearPivotForHardpoint(
+                    mounted.Spec,
+                    bh.Spec,
+                    bh.AnchorInfo,
+                    out ArrayMesh gearMesh,
+                    out VehicleAssetCache.GearTemplate gearTemplate);
+                bh.AnchorNode.AddChild(gearNode);
+                bh.GearNode = gearNode;
+                bh.GearMesh = gearMesh;
+                bh.GearTemplate = gearTemplate;
+            }
         }
     }
 
@@ -533,21 +626,43 @@ public sealed class VehicleVisualInstance
             {
                 _shearedHardpoints.Add(bh.Spec.Id);
                 _hasAnyStrippedCell = true;
-                if (bh.GearNode is not null && GodotObject.IsInstanceValid(bh.GearNode) && bh.GearMesh is not null)
+                if (bh.GearNode is not null && GodotObject.IsInstanceValid(bh.GearNode))
                 {
                     Transform3D worldXf = bh.GearNode.IsInsideTree()
                         ? bh.GearNode.GlobalTransform
                         : ComputeWorldTransformFallback(bh.GearNode);
-                    ArrayMesh gearMesh = bh.GearMesh;
+                    ModularWeaponPartBinding[]? modParts = bh.ModularParts;
+                    float mfgRole = bh.ManufacturerRoleIndex;
+                    ArrayMesh? gearMesh = bh.GearMesh;
                     Node3D sheared = bh.GearNode;
                     bh.GearNode = null;
                     bh.GearMesh = null;
                     bh.GearTemplate = null;
+                    bh.ModularParts = null;
+                    bh.ManufacturerRoleIndex = 0f;
                     bh.MountedModuleId = null;
                     bh.HeatGlow = 0f;
                     sheared.GetParent()?.RemoveChild(sheared);
                     sheared.QueueFree();
-                    debris.SpawnDetachedPart(gearMesh, worldXf, blastOrigin, vehicleVelocity, _roleIndex, impulseScale: 1.15f, applyScorch: true);
+
+                    if (modParts is not null)
+                    {
+                        for (int p = 0; p < modParts.Length; p++)
+                        {
+                            debris.SpawnDetachedPart(
+                                modParts[p].Mesh,
+                                worldXf * modParts[p].LocalToGearPivot,
+                                blastOrigin,
+                                vehicleVelocity,
+                                mfgRole,
+                                impulseScale: 1.15f,
+                                applyScorch: true);
+                        }
+                    }
+                    else if (gearMesh is not null)
+                    {
+                        debris.SpawnDetachedPart(gearMesh, worldXf, blastOrigin, vehicleVelocity, _roleIndex, impulseScale: 1.15f, applyScorch: true);
+                    }
                 }
                 continue;
             }
@@ -620,12 +735,24 @@ public sealed class VehicleVisualInstance
         for (int i = 0; i < _hardpointList.Count; i++)
         {
             var bh = _hardpointList[i];
-            if (bh.GearNode is null || bh.GearMesh is null || !GodotObject.IsInstanceValid(bh.GearNode))
+            if (bh.GearNode is null || !GodotObject.IsInstanceValid(bh.GearNode))
             {
                 continue;
             }
             Transform3D xf = bh.GearNode.IsInsideTree() ? bh.GearNode.GlobalTransform : ComputeWorldTransformFallback(bh.GearNode);
-            pool.Submit(bh.GearMesh, in xf, new Color(0f, bh.HeatGlow, _roleIndex, 1f), wantsShadow: false);
+            if (bh.ModularParts is { } modParts)
+            {
+                Color custom = new(0f, bh.HeatGlow, bh.ManufacturerRoleIndex, 1f);
+                for (int p = 0; p < modParts.Length; p++)
+                {
+                    Transform3D partXf = xf * modParts[p].LocalToGearPivot;
+                    pool.Submit(modParts[p].Mesh, in partXf, in custom, wantsShadow: false);
+                }
+            }
+            else if (bh.GearMesh is not null)
+            {
+                pool.Submit(bh.GearMesh, in xf, new Color(0f, bh.HeatGlow, _roleIndex, 1f), wantsShadow: false);
+            }
         }
     }
 
@@ -712,8 +839,26 @@ public sealed class VehicleVisualInstance
         GearVisualRecipe recipe = ResolveGearRecipe(mod);
         gearTemplate = _cache.GetOrLoadGear(recipe.GearGlbId);
         gearMesh = _cache.GetOrBuildGearVariantMesh(mod.Id, recipe.GearGlbId, recipe.PaintTint, recipe.AccentTint);
-        var gearNode = new Node3D { Name = $"Mounted_{mod.Id}_{hp.Id}" };
+        Transform3D xf = ComputeHardpointMountTransform(
+            hp,
+            anchorInfo,
+            recipe.VariantScale,
+            gearTemplate.LocalModelForward.Z,
+            gearTemplate.MinY);
+        return new Node3D
+        {
+            Name = $"Mounted_{mod.Id}_{hp.Id}",
+            Transform = xf
+        };
+    }
 
+    private static Transform3D ComputeHardpointMountTransform(
+        HardpointSpec hp,
+        VehicleAssetCache.GlbAnchorInfo anchorInfo,
+        Vector3 variantScale,
+        float localModelForwardZ,
+        float minY)
+    {
         Basis anchorModelBasis = anchorInfo.ModelSpaceTransform.Basis.Orthonormalized();
         Vector3 upOut = anchorModelBasis.Y.Normalized();
         if (upOut.LengthSquared() < 1e-6f) upOut = Vector3.Up;
@@ -755,7 +900,7 @@ public sealed class VehicleVisualInstance
         desiredGearFwd = rightX.Cross(upOut).Normalized();
         var desiredModelBasis = new Basis(rightX, upOut, desiredGearFwd);
 
-        if (gearTemplate.LocalModelForward.Z < 0f)
+        if (localModelForwardZ < 0f)
         {
             desiredModelBasis *= new Basis(Vector3.Up, MathF.PI);
         }
@@ -768,7 +913,7 @@ public sealed class VehicleVisualInstance
         if (hp.Kind == HardpointKind.Weapon)
         {
             float baseScale = Math.Clamp(MathF.Min(sx, sy) / 0.56f, 0.72f, 1.75f);
-            fitScale = recipe.VariantScale * baseScale;
+            fitScale = variantScale * baseScale;
         }
         else
         {
@@ -776,15 +921,15 @@ public sealed class VehicleVisualInstance
             float scaleZ = Math.Clamp(sy / 0.45f, 0.72f, 2.15f);
             float scaleY = Math.Clamp(0.5f * (scaleX + scaleZ), 0.72f, 1.85f);
             fitScale = new Vector3(
-                recipe.VariantScale.X * scaleX,
-                recipe.VariantScale.Y * scaleY,
-                recipe.VariantScale.Z * scaleZ);
+                variantScale.X * scaleX,
+                variantScale.Y * scaleY,
+                variantScale.Z * scaleZ);
         }
 
-        gearNode.Basis = localBasis * Basis.FromScale(fitScale);
-        float ySeat = -gearTemplate.MinY * fitScale.Y;
-        gearNode.Position = (anchorModelBasis.Inverse() * upOut) * ySeat;
-        return gearNode;
+        Basis finalBasis = localBasis * Basis.FromScale(fitScale);
+        float ySeat = -minY * fitScale.Y;
+        Vector3 pos = (anchorModelBasis.Inverse() * upOut) * ySeat;
+        return new Transform3D(finalBasis, pos);
     }
 
     private static GearVisualRecipe ResolveGearRecipe(ModuleSpec mod)
@@ -886,9 +1031,22 @@ public sealed class VehicleVisualInstance
         for (int i = 0; i < _hardpointList.Count; i++)
         {
             var bh = _hardpointList[i];
-            if (bh.GearNode is not null && bh.GearMesh is not null && GodotObject.IsInstanceValid(bh.GearNode))
+            if (bh.GearNode is null || !GodotObject.IsInstanceValid(bh.GearNode))
             {
-                AccumulateMeshMinMaxY(bh.GearMesh, ComputeRelativeTransform(bh.GearNode, Root), out _, out float gyMax);
+                continue;
+            }
+            Transform3D gearRel = ComputeRelativeTransform(bh.GearNode, Root);
+            if (bh.ModularParts is { } modParts)
+            {
+                for (int p = 0; p < modParts.Length; p++)
+                {
+                    AccumulateMeshMinMaxY(modParts[p].Mesh, gearRel * modParts[p].LocalToGearPivot, out _, out float pyMax);
+                    if (pyMax > maxY) maxY = pyMax;
+                }
+            }
+            else if (bh.GearMesh is not null)
+            {
+                AccumulateMeshMinMaxY(bh.GearMesh, gearRel, out _, out float gyMax);
                 if (gyMax > maxY) maxY = gyMax;
             }
         }

@@ -13,6 +13,7 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parents[2]
 VEHICLES_DIR = REPO_ROOT / "assets" / "vehicles"
 GEAR_DIR = REPO_ROOT / "assets" / "gear"
+WEAPON_PARTS_DIR = GEAR_DIR / "parts"
 
 EXPECTED_VEHICLES = (
     "jackal", "mule", "ferret", "hornet", "mammoth", "ironclad", "anvil", "condor",
@@ -20,6 +21,12 @@ EXPECTED_VEHICLES = (
 )
 RETROFIT_MECHS = frozenset({"breaker", "paladin", "raptor", "manticore", "bastion", "spectre", "kestrel"})
 EXPECTED_GEAR = ("mg_762", "autocannon", "recoilless", "copper_rad", "gilded_lance", "gold_radiator")
+EXPECTED_WEAPON_PARTS = {
+    "receiver": ("rx_salvage_frame", "rx_korrathi_cradle", "rx_auralian_prism", "rx_vex_pod_rack"),
+    "barrel": ("brl_autocannon", "brl_sabot_rail", "brl_prism_lance", "brl_missile_tube"),
+    "feed": ("fd_belt_drum", "fd_rotary_loader", "fd_capacitor_bank", "fd_swarm_magazine"),
+    "muzzle": ("mz_slotted_brake", "mz_mirv_warhead", "mz_loiter_aero_fin", "mz_plasma_diffuser"),
+}
 
 
 def parse_glb(glb_path: Path) -> tuple[dict[str, Any], bytes]:
@@ -523,10 +530,94 @@ def validate_drop_pod() -> dict[str, Any]:
     }
 
 
+def validate_weapon_part(slot: str, pid: str) -> dict[str, Any]:
+    glb_path = WEAPON_PARTS_DIR / f"{pid}.glb"
+    if not glb_path.is_file():
+        raise AssertionError(f"Missing weapon part GLB: {glb_path}")
+    gltf, bin_blob = parse_glb(glb_path)
+    nodes = gltf.get("nodes", [])
+    meshes = gltf.get("meshes", [])
+    if not meshes:
+        raise AssertionError(f"gear/parts/{pid}: GLB contains no meshes")
+
+    for m_idx, mesh in enumerate(meshes):
+        for p_idx, prim in enumerate(mesh.get("primitives", [])):
+            attrs = prim.get("attributes") or {}
+            if "COLOR_0" not in attrs:
+                raise AssertionError(f"gear/parts/{pid}: mesh[{m_idx}] prim[{p_idx}] missing COLOR_0 weathering")
+
+    tri_total, g_min, g_max = compute_glb_stats(gltf, bin_blob)
+    if tri_total < 24 or tri_total > 4000:
+        raise AssertionError(f"gear/parts/{pid}: unexpected tri count {tri_total}")
+    if not np.all(np.isfinite(g_min)) or not np.all(np.isfinite(g_max)):
+        raise AssertionError(f"gear/parts/{pid}: non-finite bounds")
+    size = g_max - g_min
+    if np.any(size <= 0.01):
+        raise AssertionError(f"gear/parts/{pid}: degenerate bounds size={size.tolist()}")
+
+    # Compute world positions of rtd.socket nodes
+    scenes = gltf.get("scenes", [])
+    root_indices = scenes[gltf.get("scene", 0)]["nodes"] if scenes else list(range(len(nodes)))
+    sockets: dict[str, np.ndarray] = {}
+    found_slot: str | None = None
+
+    def walk_sockets(idx: int, parent_mat: np.ndarray) -> None:
+        nonlocal found_slot
+        node = nodes[idx]
+        world = parent_mat @ _node_local_matrix(node)
+        extras = node.get("extras") or {}
+        if "rtd.part_slot" in extras:
+            found_slot = str(extras["rtd.part_slot"])
+        if "rtd.socket" in extras:
+            sockets[str(extras["rtd.socket"])] = world[:3, 3]
+        for child_idx in node.get("children", []):
+            walk_sockets(child_idx, world)
+
+    ident = np.eye(4, dtype=np.float64)
+    for r_idx in root_indices:
+        walk_sockets(r_idx, ident)
+
+    if found_slot != slot:
+        raise AssertionError(f"gear/parts/{pid}: rtd.part_slot={found_slot!r} != expected {slot!r}")
+
+    if slot == "receiver":
+        if abs(float(g_min[1])) > 0.02:
+            raise AssertionError(f"gear/parts/{pid}: receiver not grounded at minY=0 (got {g_min[1]:.4f})")
+        for req_sock in ("barrel", "feed"):
+            if req_sock not in sockets:
+                raise AssertionError(f"gear/parts/{pid}: missing socket {req_sock!r}")
+        if sockets["barrel"][2] <= 0.05:
+            raise AssertionError(f"gear/parts/{pid}: barrel socket not forward (+Z), got z={sockets['barrel'][2]:.4f}")
+    elif slot == "barrel":
+        if "muzzle" not in sockets:
+            raise AssertionError(f"gear/parts/{pid}: missing socket 'muzzle'")
+        if sockets["muzzle"][2] <= 0.25 or float(g_max[2]) < 0.25:
+            raise AssertionError(f"gear/parts/{pid}: barrel does not extend forward (+Z), maxZ={g_max[2]:.4f}, muzzle={sockets['muzzle'].tolist()}")
+    elif slot == "muzzle":
+        if "muzzle_tip" not in sockets:
+            raise AssertionError(f"gear/parts/{pid}: missing socket 'muzzle_tip'")
+        if sockets["muzzle_tip"][2] <= 0.05 or float(g_max[2]) < 0.08:
+            raise AssertionError(f"gear/parts/{pid}: muzzle does not extend forward (+Z), maxZ={g_max[2]:.4f}, tip={sockets['muzzle_tip'].tolist()}")
+
+    return {
+        "id": pid,
+        "slot": slot,
+        "tris": tri_total,
+        "bytes": glb_path.stat().st_size,
+        "size": [round(float(v), 3) for v in size],
+        "sockets": sorted(sockets.keys()),
+    }
+
+
 def main() -> int:
     v_reports = [validate_vehicle(v) for v in EXPECTED_VEHICLES]
     g_reports = [validate_gear(g) for g in EXPECTED_GEAR]
     pod_report = validate_drop_pod()
+    part_reports = [
+        validate_weapon_part(slot, pid)
+        for slot, pids in EXPECTED_WEAPON_PARTS.items()
+        for pid in pids
+    ]
     print("=== VEHICLE GLB VALIDATION PASSED ===")
     for r in v_reports:
         mech_tag = f" | dofs={r['mechanisms']}" if r["mechanisms"] else ""
@@ -536,6 +627,9 @@ def main() -> int:
         print(f"  {r['id']:14s} | tris={r['tris']:4d} | size={r['size']} | {r['bytes']/1024:.1f} KiB")
     print("=== DROP POD GLB VALIDATION PASSED ===")
     print(f"  {pod_report['id']:10s} | tris={pod_report['tris']:5d} | size={pod_report['size']} | minY={pod_report['minY']} | petalPivotOffsets={pod_report['petalOffsets']} | {pod_report['bytes']/1024:.1f} KiB")
+    print(f"=== MODULAR WEAPON PARTS VALIDATION PASSED ({len(part_reports)} PARTS) ===")
+    for r in part_reports:
+        print(f"  {r['slot']:8s} | {r['id']:20s} | tris={r['tris']:4d} | size={r['size']} | sockets={r['sockets']} | {r['bytes']/1024:.1f} KiB")
     return 0
 
 
