@@ -1,0 +1,471 @@
+#version 450
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+#define MAX_TILE_EMITTERS 24u
+
+struct VolumetricEmitter {
+    vec4 posRadius;
+    vec4 endRadiusTemp;
+    vec4 params;
+    vec4 tintSoftness;
+};
+
+struct TileData {
+    uint count;
+    float minDepth;
+    float maxDepth;
+    uint _pad;
+    uint packedKeys[MAX_TILE_EMITTERS];
+};
+
+layout(set = 0, binding = 0, std140) uniform VolumetricFrame {
+    mat4 invProj;
+    vec4 camPosTime;
+    vec4 camRightAspect;
+    vec4 camUpTanHalfFov;
+    vec4 camFwdNearFar;
+    vec4 sunDirIntensity;
+    vec4 sunColorExt;
+    vec4 ambientColorFog;
+    vec4 viewportInfo;
+    uvec4 tileGridParams;
+    vec4 flowOriginVoxel;
+    vec4 flowInvExtentDt;
+    ivec4 flowDeltaImpulse;
+} u_frame;
+
+layout(set = 0, binding = 1, std430) readonly buffer EmitterBuffer {
+    VolumetricEmitter emitters[];
+} u_emitters;
+
+layout(set = 0, binding = 2, std430) readonly buffer TileBuffer {
+    TileData tiles[];
+} u_tiles;
+
+layout(set = 0, binding = 3) uniform sampler2D u_depthTex;
+layout(set = 0, binding = 4) uniform sampler3D u_flowField;
+layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D u_halfVol;
+
+shared uint sTileCount;
+shared VolumetricEmitter sEmitters[MAX_TILE_EMITTERS];
+
+float linearizeReverseZ(float rawDepth) {
+    if (rawDepth <= 0.0) {
+        return u_frame.viewportInfo.z;
+    }
+    float zN = u_frame.ambientColorFog.w;
+    float zF = u_frame.viewportInfo.z;
+    return (zN * zF) / max(1e-5, zN + rawDepth * (zF - zN));
+}
+
+vec3 computeRayDirWorld(vec2 fullUv, out float invCosView) {
+    vec2 ndcXY = fullUv * 2.0 - 1.0;
+    float tanY = u_frame.camUpTanHalfFov.w;
+    float aspect = u_frame.camRightAspect.w;
+    vec3 viewVec = vec3(ndcXY.x * aspect * tanY, (1.0 - 2.0 * fullUv.y) * tanY, -1.0);
+    invCosView = length(viewVec);
+    return normalize(u_frame.camRightAspect.xyz * viewVec.x
+                   + u_frame.camUpTanHalfFov.xyz * viewVec.y
+                   + u_frame.camFwdNearFar.xyz);
+}
+
+// --- Aetheria Volumetric.cginc math (ported cleanly with NaN-safe normalize) ---
+float tri(float x) {
+    return abs(fract(x) - 0.5);
+}
+
+vec3 tri3(vec3 p) {
+    return vec3(
+        tri(p.z + tri(p.y)),
+        tri(p.z + tri(p.x)),
+        tri(p.y + tri(p.x))
+    );
+}
+
+vec3 safeNorm(vec3 v) {
+    float l2 = dot(v, v);
+    return l2 > 1e-8 ? v * inversesqrt(l2) : vec3(0.0, 1.0, 0.0);
+}
+
+vec3 Tri3D(vec3 P, vec3 PGolden) {
+    vec3 t1 = safeNorm(tri3(P));
+    vec3 t2 = safeNorm(tri3(PGolden));
+    return cross(t1, t2);
+}
+
+float triNoise3d(vec3 p, float flowTime) {
+    float z = 1.4;
+    float rz = 0.001;
+    vec3 bp = p;
+    for (int i = 0; i < 2; i++) {
+        vec3 dg = tri3(bp * 2.0);
+        p += dg + flowTime;
+        bp *= 1.8;
+        z *= 1.5;
+        p *= 1.2;
+        rz += tri(p.z + tri(p.x + tri(p.y))) / z;
+        bp += 0.14;
+    }
+    return rz;
+}
+
+vec3 aetheriaFlow(vec3 pos, float flowScale, float scrollSpeed, float time) {
+    vec3 field = pos / max(0.5, flowScale);
+    float s1 = time * scrollSpeed;
+    float s2 = time * scrollSpeed * 1.61803398875;
+    vec3 fl = Tri3D(field - vec3(0.0, s1, 0.0), field * 1.61803398875 - vec3(0.0, s2, 0.0));
+    fl.y *= 0.5;
+    return fl;
+}
+
+bool intersectSphere(vec3 oc, vec3 rd, float r2, out float t0, out float t1) {
+    float b = dot(oc, rd);
+    float c = dot(oc, oc) - r2;
+    float disc = b * b - c;
+    if (disc <= 0.0) {
+        return false;
+    }
+    float sq = sqrt(disc);
+    t0 = -b - sq;
+    t1 = -b + sq;
+    return true;
+}
+
+bool intersectCapsule(vec3 ro, vec3 rd, vec3 A, vec3 B, float R, out float outNear, out float outFar) {
+    float r2 = R * R;
+    vec3 ba = B - A;
+    float baba = dot(ba, ba);
+    if (baba < 0.0025) {
+        return intersectSphere(ro - A, rd, r2, outNear, outFar);
+    }
+
+    outNear = 1e9;
+    outFar = -1e9;
+    bool hit = false;
+
+    float s0, s1;
+    if (intersectSphere(ro - A, rd, r2, s0, s1)) {
+        outNear = min(outNear, s0);
+        outFar = max(outFar, s1);
+        hit = true;
+    }
+    if (intersectSphere(ro - B, rd, r2, s0, s1)) {
+        outNear = min(outNear, s0);
+        outFar = max(outFar, s1);
+        hit = true;
+    }
+
+    vec3 oa = ro - A;
+    float bard = dot(ba, rd);
+    float baoa = dot(ba, oa);
+    float rdoa = dot(rd, oa);
+    float oaoa = dot(oa, oa);
+    float a = baba - bard * bard;
+    float b = baba * rdoa - baoa * bard;
+    float c = baba * oaoa - baoa * baoa - r2 * baba;
+    float h = b * b - a * c;
+    if (h >= 0.0 && a > 1e-6) {
+        float sq = sqrt(h);
+        float ct0 = (-b - sq) / a;
+        float ct1 = (-b + sq) / a;
+        if (abs(bard) > 1e-6) {
+            float tEnd0 = -baoa / bard;
+            float tEnd1 = (baba - baoa) / bard;
+            float tCapMin = min(tEnd0, tEnd1);
+            float tCapMax = max(tEnd0, tEnd1);
+            ct0 = max(ct0, tCapMin);
+            ct1 = min(ct1, tCapMax);
+            if (ct1 > ct0) {
+                outNear = min(outNear, ct0);
+                outFar = max(outFar, ct1);
+                hit = true;
+            }
+        } else if (baoa >= 0.0 && baoa <= baba) {
+            outNear = min(outNear, ct0);
+            outFar = max(outFar, ct1);
+            hit = true;
+        }
+    }
+    return hit && (outFar > outNear);
+}
+
+vec3 blackbodyRamp(float temp) {
+    // Tuned for AgX (TonemapAgxWhite=6.0) + GlowHdrThreshold=1.0: preserves rich orange-amber fire without clipping to white
+    vec3 c0 = vec3(0.40, 0.03, 0.002);
+    vec3 c1 = vec3(1.45, 0.20, 0.012);
+    vec3 c2 = vec3(2.85, 0.68, 0.055);
+    vec3 c3 = vec3(4.20, 1.65, 0.24);
+    vec3 c4 = vec3(5.60, 3.10, 0.85);
+    if (temp < 0.35) return mix(c0, c1, smoothstep(0.12, 0.35, temp));
+    if (temp < 0.70) return mix(c1, c2, (temp - 0.35) / 0.35);
+    if (temp < 1.05) return mix(c2, c3, (temp - 0.70) / 0.35);
+    return mix(c3, c4, clamp((temp - 1.05) / 0.45, 0.0, 1.0));
+}
+
+float hgPhase(float cosTheta, float g) {
+    float g2 = g * g;
+    float denom = max(0.05, 1.0 + g2 - 2.0 * g * cosTheta);
+    return (1.0 - g2) / (12.5663706 * pow(denom, 1.5));
+}
+
+void main() {
+    uint tid = gl_LocalInvocationIndex;
+    ivec2 tileCoord = ivec2(gl_WorkGroupID.xy);
+    uint tilesX = u_frame.tileGridParams.z;
+    uint tileIdx = uint(tileCoord.y) * tilesX + uint(tileCoord.x);
+
+    if (tid == 0u) {
+        sTileCount = min(u_tiles.tiles[tileIdx].count, MAX_TILE_EMITTERS);
+    }
+    memoryBarrierShared();
+    barrier();
+
+    ivec2 halfRes = ivec2(u_frame.tileGridParams.xy);
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+
+    // Empty-tile fast exit (uniform across workgroup)
+    if (sTileCount == 0u) {
+        if (all(lessThan(px, halfRes))) {
+            imageStore(u_halfVol, px, vec4(0.0, 0.0, 0.0, 1.0));
+        }
+        return;
+    }
+
+    if (tid < sTileCount) {
+        uint eIdx = u_tiles.tiles[tileIdx].packedKeys[tid] & 0x7Fu;
+        sEmitters[tid] = u_emitters.emitters[eIdx];
+    }
+    memoryBarrierShared();
+    barrier();
+
+    if (any(greaterThanEqual(px, halfRes))) {
+        return;
+    }
+
+    ivec2 fullRes = ivec2(u_frame.viewportInfo.xy);
+    ivec2 basePx = px * 2;
+    float dMax = 0.0;
+    for (int dy = 0; dy < 2; dy++) {
+        for (int dx = 0; dx < 2; dx++) {
+            ivec2 sp = min(basePx + ivec2(dx, dy), fullRes - ivec2(1));
+            float linD = linearizeReverseZ(texelFetch(u_depthTex, sp, 0).r);
+            dMax = max(dMax, linD);
+        }
+    }
+
+    vec2 fullUv = (vec2(px) * 2.0 + vec2(1.0)) / vec2(fullRes);
+    float invCosView;
+    vec3 rd = computeRayDirWorld(fullUv, invCosView);
+    vec3 ro = u_frame.camPosTime.xyz;
+    float tSceneMax = dMax * invCosView;
+
+    // Exact per-pixel capsule bounds & hit bitmask
+    uint pBounds[MAX_TILE_EMITTERS];
+    uint pendingMask = 0u;
+    float tEndMax = 0.0;
+
+    for (uint k = 0u; k < sTileCount; k++) {
+        VolumetricEmitter em = sEmitters[k];
+        float rBound = max(em.posRadius.w, em.params.y) * 1.85;
+        float t0, t1;
+        if (intersectCapsule(ro, rd, em.posRadius.xyz, em.endRadiusTemp.xyz, rBound, t0, t1)) {
+            t0 = max(0.0, t0);
+            t1 = min(tSceneMax, t1);
+            if (t1 > t0) {
+                pendingMask |= (1u << k);
+                // Conservative 0.5m pad before fp16 pack so distant emitters never clip
+                pBounds[k] = packHalf2x16(vec2(max(0.0, t0 - 0.5), t1 + 0.5));
+                tEndMax = max(tEndMax, t1);
+            }
+        }
+    }
+
+    if (pendingMask == 0u) {
+        imageStore(u_halfVol, px, vec4(0.0, 0.0, 0.0, 1.0));
+        return;
+    }
+
+    // Interleaved Gradient Noise temporal jitter
+    float frameF = float(u_frame.tileGridParams.w & 63u);
+    float ign = fract(52.9829189 * fract(dot(vec2(px) + 5.588238 * frameF, vec2(0.06711056, 0.00583715))));
+
+    float elapsed = u_frame.camPosTime.w;
+    vec3 sunDir = u_frame.sunDirIntensity.xyz;
+    float phase = hgPhase(dot(rd, sunDir), 0.56);
+    vec3 sunRad = u_frame.sunColorExt.rgb * u_frame.sunDirIntensity.w;
+    vec3 ambRad = u_frame.ambientColorFog.rgb;
+    float extScale = u_frame.sunColorExt.w;
+
+    vec3 L = vec3(0.0);
+    float T = 1.0;
+    uint activeMask = 0u;
+    float t = 0.0;
+    int steps = 0;
+    const int MaxSteps = 22;
+
+    while ((pendingMask != 0u || activeMask != 0u) && t < tEndMax && T >= 0.01 && steps < MaxSteps) {
+        // Empty-space jump whenever no emitter is currently active
+        if (activeMask == 0u) {
+            float minNext = tEndMax;
+            uint m = pendingMask;
+            while (m != 0u) {
+                int bit = findLSB(m);
+                m &= m - 1u;
+                float nT = unpackHalf2x16(pBounds[bit]).x;
+                minNext = min(minNext, nT);
+            }
+            float dsLeap = max(0.36, 0.26 + 0.011 * minNext);
+            t = max(t, minNext) + ign * dsLeap;
+            if (t >= tEndMax) {
+                break;
+            }
+        }
+
+        float ds = max(0.36, 0.26 + 0.011 * t);
+
+        // Admit emitters whose entry bound has arrived
+        uint pm = pendingMask;
+        while (pm != 0u) {
+            int bit = findLSB(pm);
+            pm &= pm - 1u;
+            vec2 b = unpackHalf2x16(pBounds[bit]);
+            if (b.x <= t + 0.5 * ds) {
+                pendingMask &= ~(1u << uint(bit));
+                if (b.y >= t - 0.5 * ds) {
+                    activeMask |= (1u << uint(bit));
+                }
+            }
+        }
+
+        // Retire emitters already exited
+        uint amCheck = activeMask;
+        while (amCheck != 0u) {
+            int bit = findLSB(amCheck);
+            amCheck &= amCheck - 1u;
+            vec2 b = unpackHalf2x16(pBounds[bit]);
+            if (t - 0.5 * ds > b.y) {
+                activeMask &= ~(1u << uint(bit));
+            }
+        }
+
+        if (activeMask == 0u) {
+            continue;
+        }
+
+        vec3 worldPos = ro + rd * t;
+        vec3 flowUv = (worldPos - u_frame.flowOriginVoxel.xyz) * u_frame.flowInvExtentDt.xyz;
+        vec4 flowSample = (all(greaterThanEqual(flowUv, vec3(0.0))) && all(lessThanEqual(flowUv, vec3(1.0))))
+            ? textureLod(u_flowField, flowUv, 0.0)
+            : vec4(0.0);
+        float shock = clamp(flowSample.a, 0.0, 1.5);
+
+        float rhoSum = 0.0;
+        vec3 albedoSum = vec3(0.0);
+        vec3 emissionSum = vec3(0.0);
+
+        uint am = activeMask;
+        while (am != 0u) {
+            int k = findLSB(am);
+            am &= am - 1u;
+            VolumetricEmitter em = sEmitters[k];
+
+            uint flags = floatBitsToUint(em.params.w);
+            uint emType = flags & 0xFu;
+            float ageNorm = float((flags >> 4u) & 0xFFu) / 255.0;
+            float seed = float((flags >> 12u) & 0xFFu) * 0.371;
+
+            float rA = em.posRadius.w;
+            float rB = em.params.y;
+            float radAvg = max(0.35, 0.5 * (rA + rB));
+
+            // Bound flow + curl displacement strictly inside rBound (1.85 * rad) so zero spherical/tile clipping occurs
+            vec3 flowOffset = flowSample.rgb * (0.16 + 0.12 * ageNorm);
+            float fOffLen = length(flowOffset);
+            if (fOffLen > 0.42 * radAvg) {
+                flowOffset *= (0.42 * radAvg) / fOffLen;
+            }
+            vec3 advectedPos = worldPos - flowOffset;
+
+            vec3 curl = aetheriaFlow(advectedPos + vec3(seed * 13.7), max(1.8, radAvg * 1.45), abs(em.params.z), elapsed);
+            vec3 evalPos = advectedPos + curl * (0.34 * radAvg);
+
+            vec3 A = em.posRadius.xyz;
+            vec3 B = em.endRadiusTemp.xyz;
+            vec3 ab = B - A;
+            float ab2 = dot(ab, ab);
+            float segT = ab2 > 1e-5 ? clamp(dot(evalPos - A, ab) / ab2, 0.0, 1.0) : 0.0;
+            vec3 closest = A + ab * segT;
+            float rad = mix(rA, rB, segT);
+            float distNorm = length(evalPos - closest) / max(0.15, rad);
+
+            if (distNorm < 1.05) {
+                float softness = clamp(em.tintSoftness.a, 0.18, 0.75);
+                float baseFall = 1.0 - smoothstep(1.0 - softness, 1.04, distNorm);
+                // Sample triNoise3d at Nyquist-safe wavelength (>= 2.0m billows) to eliminate stipple aliasing
+                float billow = clamp(triNoise3d(evalPos / max(1.55, rad * 1.15) + vec3(seed), elapsed * 0.30) * 1.68, 0.0, 1.0);
+                float eroded = smoothstep(0.08 + 0.34 * distNorm, 0.82, billow * 0.65 + baseFall * 0.72);
+                float rho_k = baseFall * eroded * em.params.x;
+
+                // Shock-front cavity carving + adiabatic compression rim
+                rho_k *= clamp(1.0 - shock * 0.45, 0.30, 1.0) * (1.0 + 0.40 * smoothstep(0.2, 0.9, shock));
+
+                if (rho_k > 1e-4) {
+                    rhoSum += rho_k;
+                    albedoSum += em.tintSoftness.rgb * rho_k;
+
+                    float localTemp = max(em.endRadiusTemp.w * (1.0 - 0.62 * distNorm) * (0.62 + 0.58 * billow), shock * 0.24);
+                    if (localTemp > 0.16) {
+                        vec3 bb = blackbodyRamp(localTemp);
+                        if (emType == 3u || emType == 4u) {
+                            // Plasma / thermal pool accent-tinted HDR emission
+                            bb = mix(bb, em.tintSoftness.rgb * (1.35 + 1.85 * localTemp), 0.80);
+                        }
+                        emissionSum += bb * rho_k * (0.65 + 0.55 * localTemp);
+                    }
+                }
+            }
+        }
+
+        if (rhoSum > 0.002) {
+            // 2 tile-local directional sun shadow taps along sunDir (closest 8 tile emitters)
+            float tauSun = 0.0;
+            uint shadowCount = min(sTileCount, 8u);
+            for (int st = 0; st < 2; st++) {
+                float sDist = st == 0 ? 1.2 : 3.4;
+                vec3 sPos = worldPos + sunDir * sDist;
+                for (uint j = 0u; j < shadowCount; j++) {
+                    VolumetricEmitter se = sEmitters[j];
+                    vec3 sA = se.posRadius.xyz;
+                    vec3 sB = se.endRadiusTemp.xyz;
+                    vec3 sAB = sB - sA;
+                    float sAB2 = dot(sAB, sAB);
+                    float sSegT = sAB2 > 1e-5 ? clamp(dot(sPos - sA, sAB) / sAB2, 0.0, 1.0) : 0.0;
+                    float sRad = mix(se.posRadius.w, se.params.y, sSegT);
+                    float dN = length(sPos - (sA + sAB * sSegT)) / max(0.2, sRad);
+                    if (dN < 1.05) {
+                        tauSun += (1.0 - smoothstep(0.25, 1.05, dN)) * se.params.x * 0.85;
+                    }
+                }
+            }
+            float sunTrans = exp(-tauSun * extScale * 2.2);
+
+            vec3 albedo = albedoSum / rhoSum;
+            vec3 scatter = albedo * (sunRad * sunTrans * phase * 1.25 + ambRad * 0.42);
+            float sigmaT = rhoSum * extScale;
+            float stepTrans = exp(-sigmaT * ds);
+            vec3 stepLight = (scatter * sigmaT + emissionSum) * (sigmaT > 1e-4 ? (1.0 - stepTrans) / sigmaT : ds);
+            L += T * stepLight;
+            T *= stepTrans;
+            if (T < 0.01) {
+                T = 0.0;
+                break;
+            }
+        }
+
+        t += ds;
+        steps++;
+    }
+
+    imageStore(u_halfVol, px, vec4(min(L, vec3(24.0)), clamp(T, 0.0, 1.0)));
+}

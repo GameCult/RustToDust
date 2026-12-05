@@ -149,6 +149,7 @@ public partial class Main : Node3D
         _arena = new ArenaRenderer { Name = "Arena" };
         AddChild(_arena);
         _arena.AssetCache.PreloadAll();
+        _atmosphere.BindEmitterPool(_arena.Volumetrics);
 
         _audio = new ArenaAudioSystem { Name = "ArenaAudio" };
         AddChild(_audio);
@@ -298,6 +299,11 @@ public partial class Main : Node3D
         {
             _perfTargetFrames = perfFrames;
             ArenaSession.PerfEnabled = true;
+            RenderingServer.ViewportSetMeasureRenderTime(GetViewport().GetViewportRid(), true);
+            if (_atmosphere.VolumetricEffect is not null)
+            {
+                _atmosphere.VolumetricEffect.ProfilingEnabled = true;
+            }
         }
         else if (int.TryParse(System.Environment.GetEnvironmentVariable("RTD_AUTO_EXIT_FRAMES"), out int autoExitFrames) && autoExitFrames > 0)
         {
@@ -878,6 +884,7 @@ public partial class Main : Node3D
             Vector3 startVec = new(localStart.X, localStart.Y, localStart.Z);
             Vector3 startFwd = new(MathF.Sin(localStart.Yaw), 0f, MathF.Cos(localStart.Yaw));
             _arena.Particles.PrewarmFlashLights(startVec, startFwd);
+            _arena.GpuSparks.Prewarm(startVec);
             _arena.PomDecals.PrewarmShader(startVec);
             _hud.Sync(_session);
         }
@@ -1482,7 +1489,14 @@ public partial class Main : Node3D
         GD.Print($"UpdateCameraMs/frame: avg={_perfCamMsSum / _perfFrameMs.Count:F2}");
         int ticks = Math.Max(1, _perfPhysicsTicks);
         GD.Print($"StepBreakdownMs/tick: ring={ArenaSession.PerfRingMs / ticks:F2} ai={ArenaSession.PerfAiMs / ticks:F2} drive={ArenaSession.PerfDriveMs / ticks:F2} world={ArenaSession.PerfWorldMs / ticks:F2} sync={ArenaSession.PerfBodySyncMs / ticks:F2} detect={ArenaSession.PerfDetectMs / ticks:F2} weapons={ArenaSession.PerfWeaponsMs / ticks:F2}");
-        GD.Print($"CombatProbes: syncDamageHeatMsTotal={VehicleVisualInstance.PerfDamageHeatMs:F2} matDups={VehicleVisualInstance.PerfMaterialDupCount} bakeTileMsTotal={TerrainRenderer.PerfBakeTileMs:F2} bakeTileCalls={TerrainRenderer.PerfBakeTileCalls} debrisActive={_arena.Debris.ActiveCount} particlesActive={_arena.Particles.ActiveParticleCount} flashLightsPeak={_arena.Particles.PeakFlashLightCount} tracers={_session?.ViewState.Tracers.Count ?? 0}");
+        GD.Print($"CombatProbes: syncDamageHeatMsTotal={VehicleVisualInstance.PerfDamageHeatMs:F2} matDups={VehicleVisualInstance.PerfMaterialDupCount} bakeTileMsTotal={TerrainRenderer.PerfBakeTileMs:F2} bakeTileCalls={TerrainRenderer.PerfBakeTileCalls} debrisActive={_arena.Debris.ActiveCount} gpuSparksEmitted={_arena.GpuSparks.TotalEmittedCount} volEmitters={_arena.Volumetrics.ActiveEmitterCount} volImpulses={_arena.Volumetrics.ActiveImpulseCount} flashLightsPeak={_arena.Particles.PeakFlashLightCount} tracers={_session?.ViewState.Tracers.Count ?? 0}");
+        if (_atmosphere.VolumetricEffect is { } volFx)
+        {
+            Rid vpRid = GetViewport().GetViewportRid();
+            double vpGpuMs = RenderingServer.ViewportGetMeasuredRenderTimeGpu(vpRid);
+            double vpCpuMs = RenderingServer.ViewportGetMeasuredRenderTimeCpu(vpRid);
+            GD.Print($"Cut10bGpuMs: total={volFx.LastTotalGpuMs:F3} flow={volFx.LastFlowGpuMs:F3} cull={volFx.LastCullGpuMs:F3} march={volFx.LastMarchGpuMs:F3} comp={volFx.LastCompGpuMs:F3} viewportGpuMs={vpGpuMs:F2} viewportCpuMs={vpCpuMs:F2}");
+        }
         if (_session is not null)
         {
             var net = _session.ConnectionStatus;
