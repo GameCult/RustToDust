@@ -9,5 +9,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\src\RustToDust.Ymir\RustToDust.Ymir.csproj" />
+    <ProjectReference Include="$(LodurRoot)\src\Lodur.Core\Lodur.Core.csproj" />
+    <ProjectReference Include="$(LodurRoot)\src\Lodur.Body.Ymir\Lodur.Body.Ymir.csproj" />
   </ItemGroup>
 </Project>

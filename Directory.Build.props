@@ -1,8 +1,16 @@
 <Project>
   <PropertyGroup>
     <YmirRoot Condition="'$(YmirRoot)' == '' and '$(YMIR_ROOT)' != ''">$(YMIR_ROOT)</YmirRoot>
+    <YmirRoot Condition="'$(YmirRoot)' == '' and Exists('$(MSBuildThisFileDirectory)..\Ymir')">$(MSBuildThisFileDirectory)..\Ymir</YmirRoot>
+    <YmirRoot Condition="'$(YmirRoot)' == '' and Exists('$(MSBuildThisFileDirectory)..\..\Projects\Ymir')">$(MSBuildThisFileDirectory)..\..\Projects\Ymir</YmirRoot>
     <YmirRoot Condition="'$(YmirRoot)' == ''">$(MSBuildThisFileDirectory)..\Ymir</YmirRoot>
     <CultLibRoot Condition="'$(CultLibRoot)' == '' and '$(CULTLIB_ROOT)' != ''">$(CULTLIB_ROOT)</CultLibRoot>
+    <CultLibRoot Condition="'$(CultLibRoot)' == '' and Exists('$(MSBuildThisFileDirectory)..\CultLib')">$(MSBuildThisFileDirectory)..\CultLib</CultLibRoot>
+    <CultLibRoot Condition="'$(CultLibRoot)' == '' and Exists('$(MSBuildThisFileDirectory)..\..\Projects\CultLib')">$(MSBuildThisFileDirectory)..\..\Projects\CultLib</CultLibRoot>
     <CultLibRoot Condition="'$(CultLibRoot)' == ''">$(MSBuildThisFileDirectory)..\CultLib</CultLibRoot>
+    <LodurRoot Condition="'$(LodurRoot)' == '' and '$(LODUR_ROOT)' != ''">$(LODUR_ROOT)</LodurRoot>
+    <LodurRoot Condition="'$(LodurRoot)' == '' and Exists('$(MSBuildThisFileDirectory)..\Lodur')">$(MSBuildThisFileDirectory)..\Lodur</LodurRoot>
+    <LodurRoot Condition="'$(LodurRoot)' == '' and Exists('$(MSBuildThisFileDirectory)..\..\Projects\Lodur')">$(MSBuildThisFileDirectory)..\..\Projects\Lodur</LodurRoot>
+    <LodurRoot Condition="'$(LodurRoot)' == ''">$(MSBuildThisFileDirectory)..\Lodur</LodurRoot>
   </PropertyGroup>
 </Project>

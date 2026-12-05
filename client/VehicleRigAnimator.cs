@@ -599,21 +599,37 @@ public static class VehicleRigAnimator
         float velY,
         float dt)
     {
+        float accelY = dt > 1e-4f ? Math.Clamp((velY - st.PrevVelY) / dt, -25f, 25f) : 0f;
+        float strideLoadL = 1.0f + 0.42f * MathF.Sin(phiL) * st.StrideAmp + MathF.Max(-0.6f, accelY * 0.05f);
+        float strideLoadR = 1.0f + 0.42f * MathF.Sin(phiR) * st.StrideAmp + MathF.Max(-0.6f, accelY * 0.05f);
+        StepBreakerLinkages(visual, strideLoadL, strideLoadR, dt);
+    }
+
+    /// <summary>
+    /// Steps Breaker's real oleo gas-spring struts, 2-link scissor torque knees, and telescoping recess rams
+    /// from caller-supplied per-leg vertical load factors (in G, e.g. 1.0 = static weight, 0.0 = swing).
+    /// </summary>
+    public static void StepBreakerLinkages(
+        VehicleVisualInstance visual,
+        float leftLoadG,
+        float rightLoadG,
+        float dt)
+    {
         VehicleMechanismsRecord? mech = visual.Package.Mechanisms;
         if (mech is null || mech.Struts.Count == 0)
         {
             return;
         }
 
+        RigState st = visual.RigState;
         BreakerMechRig rig = st.BreakerRig ??= InitBreakerRig(visual, mech);
         if (!rig.Initialized)
         {
             return;
         }
 
-        float accelY = dt > 1e-4f ? Math.Clamp((velY - st.PrevVelY) / dt, -25f, 25f) : 0f;
-        float strideLoadL = 1.0f + 0.42f * MathF.Sin(phiL) * st.StrideAmp + MathF.Max(-0.6f, accelY * 0.05f);
-        float strideLoadR = 1.0f + 0.42f * MathF.Sin(phiR) * st.StrideAmp + MathF.Max(-0.6f, accelY * 0.05f);
+        float strideLoadL = Math.Clamp(leftLoadG, 0f, 3.5f);
+        float strideLoadR = Math.Clamp(rightLoadG, 0f, 3.5f);
 
         // 1. Oleo gas-spring + asymmetric orifice damping (Brokkr mechrig.Model.strut_step)
         if (dt > 0f)
