@@ -13,9 +13,9 @@ namespace RustToDust.Client;
 public partial class DebrisSystem : Node3D
 {
     private const float Gravity = -20f;
-    private const float DefaultLifetime = 8.0f;
-    private const float FadeDuration = 2.0f;
-    private const int MaxActiveDebris = 256;
+    private const float DefaultLifetime = 4.5f;
+    private const float FadeDuration = 1.2f;
+    private const int MaxActiveDebris = 96;
 
     private sealed class DebrisPiece
     {

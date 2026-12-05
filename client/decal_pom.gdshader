@@ -40,7 +40,7 @@ void vertex() {
 }
 
 void fragment() {
-	const int POM_STEPS = 10;
+	const int POM_STEPS = 6;
 	const float CELL_SIZE = 0.25;
 
 	float tile_idx = floor(clamp(v_custom.x + 0.5, 0.0, 15.0));

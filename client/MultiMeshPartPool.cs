@@ -110,10 +110,10 @@ public partial class MultiMeshPartPool : Node3D
             return;
         }
 
-        bool castShadow = wantsShadow && bucket.LocalRadius >= 0.55f;
+        bool castShadow = wantsShadow && bucket.LocalRadius >= 1.15f;
         if (castShadow && _hasFrustum)
         {
-            float maxShadowDist = 85f + scaledRadius;
+            float maxShadowDist = 45f + scaledRadius;
             if (worldCenter.DistanceSquaredTo(_camPos) > maxShadowDist * maxShadowDist)
             {
                 castShadow = false;

@@ -220,7 +220,9 @@ public partial class Hud : CanvasLayer
                         float pulse = (WeaponVisualClass)hit.WeaponClass == WeaponVisualClass.Explosive ? 0.95f : 0.62f;
                         _damagePulse = MathF.Max(_damagePulse, pulse);
                     }
-                    if (hit.IsContenderShooter && hit.ShooterId == localContenderId)
+                    bool targetIsVehicle = hit.TargetKind == (byte)HitTargetKind.Contender
+                        || hit.TargetKind == (byte)HitTargetKind.Spectator;
+                    if (targetIsVehicle && hit.IsContenderShooter && hit.ShooterId == localContenderId)
                     {
                         _crosshair?.TriggerHitMarker(hit.CoreDamage > 0.001f, hit.Killed);
                     }

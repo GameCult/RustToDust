@@ -278,6 +278,52 @@ public sealed class AudioSynthTests
         Assert.Contains(events, e => e is ShotFiredEvent);
     }
 
+    [Fact]
+    public void RemoteArenaSession_UpdatesRemoteContenderSpeedAndYawFromSnapshot()
+    {
+        using var host = new ServerMatchHost(IPAddress.Loopback, port: 0, seed: 42, mapKind: ArenaMapKind.Desert);
+        using var remoteA = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "Observer");
+        using var remoteB = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "Driver");
+        IClientArenaSession ifaceA = remoteA;
+        IClientArenaSession ifaceB = remoteB;
+
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        for (int t = 0; t < 20 && (!remoteA.IsJoined || !remoteB.IsJoined); t++)
+        {
+            host.StepOnce(nowMs + t * 16);
+            ifaceA.BeginRenderFrame(1.0 / 60.0, 1.0f);
+            ifaceB.BeginRenderFrame(1.0 / 60.0, 1.0f);
+        }
+        Assert.True(remoteA.IsJoined && remoteB.IsJoined);
+
+        int idA = ifaceA.LocalContenderId;
+        int idB = ifaceB.LocalContenderId;
+        var hostA = host.Session.State.Contenders[idA];
+        var hostB = host.Session.State.Contenders[idB];
+        hostB.Grid.SwapChassis(Catalog.Jackal);
+        host.Session.SetContenderPose(idB, hostA.X + 20f, hostA.Z + 20f, 0.75f);
+
+        for (int t = 0; t < 25; t++)
+        {
+            ifaceA.SubmitLocalInput(new PlayerInput(0f, 0f, hostA.X, hostA.Z + 20f, false, false, false), isPhysicsTick: true);
+            ifaceB.SubmitLocalInput(new PlayerInput(1.0f, 0.25f, hostB.X + 30f, hostB.Z + 30f, false, false, false), isPhysicsTick: true);
+            host.StepOnce(nowMs + 350 + t * 16);
+            ifaceA.BeginRenderFrame(1.0 / 60.0, 1.0f);
+            ifaceB.BeginRenderFrame(1.0 / 60.0, 1.0f);
+        }
+
+        Assert.True(ifaceA.IsContenderVisible(idB));
+        var rivalOnA = ifaceA.ViewState.Contenders[idB];
+        float expectedSpeed = MathF.Sqrt(rivalOnA.VelX * rivalOnA.VelX + rivalOnA.VelZ * rivalOnA.VelZ);
+        Assert.True(rivalOnA.Speed > 2.0f, $"Expected remote moving Jackal Speed > 2.0, got {rivalOnA.Speed}");
+        Assert.InRange(MathF.Abs(rivalOnA.Speed - expectedSpeed), 0f, 0.01f);
+
+        var q = Quaternion.Normalize(new Quaternion(rivalOnA.CurrRotX, rivalOnA.CurrRotY, rivalOnA.CurrRotZ, rivalOnA.CurrRotW));
+        var fwd = Vector3.Transform(Vector3.UnitZ, q);
+        float expectedYaw = MathF.Atan2(fwd.X, fwd.Z);
+        Assert.InRange(MathF.Abs(MatchRules.NormalizeAngle(rivalOnA.Yaw - expectedYaw)), 0f, 0.01f);
+    }
+
     private static void AssertValidPcmBounds(PcmClipData clip, string label)
     {
         Assert.True(clip.Samples.Length > 0, $"{label} empty");

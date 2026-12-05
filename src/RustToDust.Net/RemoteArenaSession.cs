@@ -1069,6 +1069,9 @@ namespace RustToDust.Net
                 c.X = nc.Pos.X; c.Y = nc.Pos.Y; c.Z = nc.Pos.Z;
                 c.CurrRotX = nc.Rot.X; c.CurrRotY = nc.Rot.Y; c.CurrRotZ = nc.Rot.Z; c.CurrRotW = nc.Rot.W;
                 c.VelX = nc.Vel.X; c.VelY = nc.Vel.Y; c.VelZ = nc.Vel.Z;
+                c.Speed = MathF.Sqrt(c.VelX * c.VelX + c.VelZ * c.VelZ);
+                var forward = Vector3.Transform(Vector3.UnitZ, NormalizeQuat(nc.Rot));
+                c.Yaw = MathF.Atan2(forward.X, forward.Z);
                 c.AimX = nc.Pos.X + MathF.Sin(nc.AimYaw) * 25f;
                 c.AimZ = nc.Pos.Z + MathF.Cos(nc.AimYaw) * 25f;
                 c.AimY = nc.Pos.Y + MathF.Tan(nc.AimPitchDeg * (MathF.PI / 180f)) * 25f;

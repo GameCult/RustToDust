@@ -114,4 +114,32 @@ public sealed class CameraJuiceTests
         Assert.Equal(0f, juice.FootstepBumpY);
         Assert.Equal(0f, juice.FovOffsetDeg);
     }
+
+    [Fact]
+    public void CameraJuiceState_DeathTrauma_RequiresVisibleAndWithin90m()
+    {
+        var juice = new CameraJuiceState();
+        var localPos = Vector3.Zero;
+
+        // 1. Out-of-PVS (not visible) contender death even nearby -> 0.0f trauma
+        var hiddenDeath = new ISimEvent[]
+        {
+            new ContenderEliminatedEvent { VictimId = 3, KillerId = 1, IsSpectatorKiller = false }
+        };
+        juice.ConsumeEvents(hiddenDeath, localContenderId: 0, localPos, (_, _) => (false, new Vector3(15f, 0f, 0f)));
+        Assert.Equal(0.0f, juice.Trauma);
+
+        // 2. Visible but distant (>= 90m) contender death -> 0.0f trauma
+        juice.ConsumeEvents(hiddenDeath, localContenderId: 0, localPos, (_, _) => (true, new Vector3(120f, 0f, 0f)));
+        Assert.Equal(0.0f, juice.Trauma);
+
+        // 3. No resolver/session -> 0.0f trauma (never global)
+        juice.ConsumeEvents(hiddenDeath, localContenderId: 0, localPos);
+        Assert.Equal(0.0f, juice.Trauma);
+
+        // 4. Nearby visible death (20m) -> positive scaled trauma: 0.14 * (1 - 20 / 90)
+        juice.ConsumeEvents(hiddenDeath, localContenderId: 0, localPos, (_, _) => (true, new Vector3(20f, 0f, 0f)));
+        float expected = 0.14f * (1f - 20f / 90f);
+        Assert.InRange(juice.Trauma, expected - 1e-4f, expected + 1e-4f);
+    }
 }
