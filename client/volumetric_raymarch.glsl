@@ -1,0 +1,509 @@
+#version 450
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+#define MAX_TILE_EMITTERS 24u
+
+struct VolumetricEmitter {
+    vec4 posRadius;
+    vec4 endRadiusTemp;
+    vec4 params;
+    vec4 tintSoftness;
+};
+
+struct TileData {
+    uint count;
+    float minDepth;
+    float maxDepth;
+    uint _pad;
+    uint packedKeys[MAX_TILE_EMITTERS];
+};
+
+layout(set = 0, binding = 0, std140) uniform VolumetricFrame {
+    mat4 invProj;
+    vec4 camPosTime;
+    vec4 camRightAspect;
+    vec4 camUpTanHalfFov;
+    vec4 camFwdNearFar;
+    vec4 sunDirIntensity;
+    vec4 sunColorExt;
+    vec4 ambientColorFog;
+    vec4 viewportInfo;
+    uvec4 tileGridParams;
+    vec4 flowOriginVoxel;
+    vec4 flowInvExtentDt;
+    ivec4 flowDeltaImpulse;
+} u_frame;
+
+layout(set = 0, binding = 1, std430) readonly buffer EmitterBuffer {
+    VolumetricEmitter emitters[];
+} u_emitters;
+
+layout(set = 0, binding = 2, std430) readonly buffer TileBuffer {
+    TileData tiles[];
+} u_tiles;
+
+layout(set = 0, binding = 3) uniform sampler2D u_depthTex;
+layout(set = 0, binding = 4) uniform sampler3D u_flowField;
+layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D u_halfVol;
+
+shared uint sTileCount;
+shared VolumetricEmitter sEmitters[MAX_TILE_EMITTERS];
+
+float linearizeReverseZ(float rawDepth) {
+    if (rawDepth <= 0.0) {
+        return u_frame.viewportInfo.z;
+    }
+    float zN = u_frame.ambientColorFog.w;
+    float zF = u_frame.viewportInfo.z;
+    return (zN * zF) / max(1e-5, zN + rawDepth * (zF - zN));
+}
+
+vec3 computeRayDirWorld(vec2 fullUv, out float invCosView) {
+    vec2 ndcXY = fullUv * 2.0 - 1.0;
+    float tanY = u_frame.camUpTanHalfFov.w;
+    float aspect = u_frame.camRightAspect.w;
+    vec3 viewVec = vec3(ndcXY.x * aspect * tanY, (1.0 - 2.0 * fullUv.y) * tanY, -1.0);
+    invCosView = length(viewVec);
+    return normalize(u_frame.camRightAspect.xyz * viewVec.x
+                   + u_frame.camUpTanHalfFov.xyz * viewVec.y
+                   + u_frame.camFwdNearFar.xyz);
+}
+
+// --- Aetheria Volumetric.cginc math (ported cleanly with NaN-safe normalize) ---
+float tri(float x) {
+    return abs(fract(x) - 0.5);
+}
+
+vec3 tri3(vec3 p) {
+    return vec3(
+        tri(p.z + tri(p.y)),
+        tri(p.z + tri(p.x)),
+        tri(p.y + tri(p.x))
+    );
+}
+
+vec3 safeNorm(vec3 v) {
+    float l2 = dot(v, v);
+    return l2 > 1e-8 ? v * inversesqrt(l2) : vec3(0.0, 1.0, 0.0);
+}
+
+vec3 Tri3D(vec3 P, vec3 PGolden) {
+    vec3 t1 = safeNorm(tri3(P));
+    vec3 t2 = safeNorm(tri3(PGolden));
+    return cross(t1, t2);
+}
+
+float triNoise3d(vec3 p, float flowTime) {
+    float z = 1.4;
+    float rz = 0.001;
+    vec3 bp = p;
+    for (int i = 0; i < 2; i++) {
+        vec3 dg = tri3(bp * 2.0);
+        p += dg + flowTime;
+        bp *= 1.8;
+        z *= 1.5;
+        p *= 1.2;
+        rz += tri(p.z + tri(p.x + tri(p.y))) / z;
+        bp += 0.14;
+    }
+    return rz;
+}
+
+vec3 aetheriaFlow(vec3 pos, float flowScale, float scrollSpeed, float time) {
+    vec3 field = pos / max(0.5, flowScale);
+    float s1 = time * scrollSpeed;
+    float s2 = time * scrollSpeed * 1.61803398875;
+    vec3 fl = Tri3D(field - vec3(0.0, s1, 0.0), field * 1.61803398875 - vec3(0.0, s2, 0.0));
+    fl.y *= 0.5;
+    return fl;
+}
+
+bool intersectSphere(vec3 oc, vec3 rd, float r2, out float t0, out float t1) {
+    float b = dot(oc, rd);
+    float c = dot(oc, oc) - r2;
+    float disc = b * b - c;
+    if (disc <= 0.0) {
+        return false;
+    }
+    float sq = sqrt(disc);
+    t0 = -b - sq;
+    t1 = -b + sq;
+    return true;
+}
+
+bool intersectCapsule(vec3 ro, vec3 rd, vec3 A, vec3 B, float R, out float outNear, out float outFar) {
+    float r2 = R * R;
+    vec3 ba = B - A;
+    float baba = dot(ba, ba);
+    if (baba < 0.0025) {
+        return intersectSphere(ro - A, rd, r2, outNear, outFar);
+    }
+
+    outNear = 1e9;
+    outFar = -1e9;
+    bool hit = false;
+
+    float s0, s1;
+    if (intersectSphere(ro - A, rd, r2, s0, s1)) {
+        outNear = min(outNear, s0);
+        outFar = max(outFar, s1);
+        hit = true;
+    }
+    if (intersectSphere(ro - B, rd, r2, s0, s1)) {
+        outNear = min(outNear, s0);
+        outFar = max(outFar, s1);
+        hit = true;
+    }
+
+    vec3 oa = ro - A;
+    float bard = dot(ba, rd);
+    float baoa = dot(ba, oa);
+    float rdoa = dot(rd, oa);
+    float oaoa = dot(oa, oa);
+    float a = baba - bard * bard;
+    float b = baba * rdoa - baoa * bard;
+    float c = baba * oaoa - baoa * baoa - r2 * baba;
+    float h = b * b - a * c;
+    if (h >= 0.0 && a > 1e-6) {
+        float sq = sqrt(h);
+        float ct0 = (-b - sq) / a;
+        float ct1 = (-b + sq) / a;
+        if (abs(bard) > 1e-6) {
+            float tEnd0 = -baoa / bard;
+            float tEnd1 = (baba - baoa) / bard;
+            float tCapMin = min(tEnd0, tEnd1);
+            float tCapMax = max(tEnd0, tEnd1);
+            ct0 = max(ct0, tCapMin);
+            ct1 = min(ct1, tCapMax);
+            if (ct1 > ct0) {
+                outNear = min(outNear, ct0);
+                outFar = max(outFar, ct1);
+                hit = true;
+            }
+        } else if (baoa >= 0.0 && baoa <= baba) {
+            outNear = min(outNear, ct0);
+            outFar = max(outFar, ct1);
+            hit = true;
+        }
+    }
+    return hit && (outFar > outNear);
+}
+
+vec3 blackbodyRamp(float temp) {
+    // Tuned for AgX (TonemapAgxWhite=6.0) + GlowHdrThreshold=1.0: blazing white-gold cores -> molten orange-red edges
+    vec3 c0 = vec3(0.55, 0.04, 0.003);
+    vec3 c1 = vec3(1.85, 0.28, 0.015);
+    vec3 c2 = vec3(3.60, 0.92, 0.075);
+    vec3 c3 = vec3(5.60, 2.35, 0.34);
+    vec3 c4 = vec3(7.60, 4.45, 1.35);
+    if (temp < 0.35) return mix(c0, c1, smoothstep(0.10, 0.35, temp));
+    if (temp < 0.72) return mix(c1, c2, (temp - 0.35) / 0.37);
+    if (temp < 1.10) return mix(c2, c3, (temp - 0.72) / 0.38);
+    return mix(c3, c4, clamp((temp - 1.10) / 0.50, 0.0, 1.0));
+}
+
+float hgPhase(float cosTheta, float g) {
+    float g2 = g * g;
+    float denom = max(0.05, 1.0 + g2 - 2.0 * g * cosTheta);
+    return (1.0 - g2) / (12.5663706 * pow(denom, 1.5));
+}
+
+void main() {
+    uint tid = gl_LocalInvocationIndex;
+    ivec2 tileCoord = ivec2(gl_WorkGroupID.xy);
+    uint tilesX = u_frame.tileGridParams.z;
+    uint tileIdx = uint(tileCoord.y) * tilesX + uint(tileCoord.x);
+
+    if (tid == 0u) {
+        sTileCount = min(u_tiles.tiles[tileIdx].count, MAX_TILE_EMITTERS);
+    }
+    memoryBarrierShared();
+    barrier();
+
+    ivec2 halfRes = ivec2(u_frame.tileGridParams.xy);
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+
+    // Empty-tile fast exit (uniform across workgroup)
+    if (sTileCount == 0u) {
+        if (all(lessThan(px, halfRes))) {
+            imageStore(u_halfVol, px, vec4(0.0, 0.0, 0.0, 1.0));
+        }
+        return;
+    }
+
+    if (tid < sTileCount) {
+        uint eIdx = u_tiles.tiles[tileIdx].packedKeys[tid] & 0x7Fu;
+        sEmitters[tid] = u_emitters.emitters[eIdx];
+    }
+    memoryBarrierShared();
+    barrier();
+
+    if (any(greaterThanEqual(px, halfRes))) {
+        return;
+    }
+
+    ivec2 fullRes = ivec2(u_frame.viewportInfo.xy);
+    ivec2 basePx = px * 2;
+    float dMax = 0.0;
+    for (int dy = 0; dy < 2; dy++) {
+        for (int dx = 0; dx < 2; dx++) {
+            ivec2 sp = min(basePx + ivec2(dx, dy), fullRes - ivec2(1));
+            float linD = linearizeReverseZ(texelFetch(u_depthTex, sp, 0).r);
+            dMax = max(dMax, linD);
+        }
+    }
+
+    vec2 fullUv = (vec2(px) * 2.0 + vec2(1.0)) / vec2(fullRes);
+    float invCosView;
+    vec3 rd = computeRayDirWorld(fullUv, invCosView);
+    vec3 ro = u_frame.camPosTime.xyz;
+    float tSceneMax = dMax * invCosView;
+
+    // Exact per-pixel capsule intersections sorted ascending by t0 for monotonic sweep-line
+    uint hitPack[MAX_TILE_EMITTERS];
+    float hitT1[MAX_TILE_EMITTERS];
+    uint hitCount = 0u;
+    float tEndMax = 0.0;
+
+    for (uint k = 0u; k < sTileCount; k++) {
+        VolumetricEmitter em = sEmitters[k];
+        float rBound = max(em.posRadius.w, em.params.y) * 1.85;
+        float t0, t1;
+        if (intersectCapsule(ro, rd, em.posRadius.xyz, em.endRadiusTemp.xyz, rBound, t0, t1)) {
+            t0 = max(2.0, t0);
+            t1 = min(tSceneMax, t1);
+            if (t1 > t0 + 1e-3) {
+                uint key = (floatBitsToUint(t0) & 0xFFFFFFE0u) | (k & 0x1Fu);
+                uint ins = hitCount;
+                while (ins > 0u && hitPack[ins - 1u] > key) {
+                    hitPack[ins] = hitPack[ins - 1u];
+                    hitT1[ins] = hitT1[ins - 1u];
+                    ins--;
+                }
+                hitPack[ins] = key;
+                hitT1[ins] = t1;
+                hitCount++;
+                tEndMax = max(tEndMax, t1);
+            }
+        }
+    }
+
+    if (hitCount == 0u) {
+        imageStore(u_halfVol, px, vec4(0.0, 0.0, 0.0, 1.0));
+        return;
+    }
+
+    // Interleaved Gradient Noise temporal jitter
+    float frameF = float(u_frame.tileGridParams.w & 63u);
+    float ign = fract(52.9829189 * fract(dot(vec2(px) + 5.588238 * frameF, vec2(0.06711056, 0.00583715))));
+
+    float elapsed = u_frame.camPosTime.w;
+    vec3 sunDir = u_frame.sunDirIntensity.xyz;
+    float cosTheta = dot(rd, sunDir);
+    float phase = mix(hgPhase(cosTheta, 0.68), hgPhase(cosTheta, -0.25), 0.22);
+    vec3 sunRad = u_frame.sunColorExt.rgb * u_frame.sunDirIntensity.w;
+    vec3 ambRad = u_frame.ambientColorFog.rgb;
+    float extScale = u_frame.sunColorExt.w;
+
+    vec3 L = vec3(0.0);
+    float T = 1.0;
+    uint nextIdx = 0u;
+    uint activeMask = 0u;
+    float t = 0.0;
+    int steps = 0;
+    const int MaxSteps = 16;
+
+    while ((nextIdx < hitCount || activeMask != 0u) && t < tEndMax && T >= 0.015 && steps < MaxSteps) {
+        // Empty-space jump directly to nextIdx's t0 whenever no emitter is currently active
+        if (activeMask == 0u) {
+            float minNext = uintBitsToFloat(hitPack[nextIdx] & 0xFFFFFFE0u);
+            float nextT1 = hitT1[nextIdx];
+            float chord = max(0.0, nextT1 - minNext);
+            float dsLeap = max(0.36, 0.26 + 0.011 * minNext);
+            float jitter = ign * min(dsLeap, max(0.05, chord * 0.45));
+            t = min(max(t, minNext) + jitter, tEndMax - 1e-4);
+            if (t >= tEndMax) {
+                break;
+            }
+        }
+
+        float ds = max(0.36, 0.26 + 0.011 * t);
+        float tLo = t - 0.5 * ds;
+        float tHi = t + 0.5 * ds;
+
+        // Monotonic sweep-line admission: advance nextIdx forward, never re-scanning earlier entries
+        while (nextIdx < hitCount) {
+            float b0 = uintBitsToFloat(hitPack[nextIdx] & 0xFFFFFFE0u);
+            if (b0 > tHi) {
+                break;
+            }
+            if (hitT1[nextIdx] >= tLo) {
+                activeMask |= (1u << nextIdx);
+            }
+            nextIdx++;
+        }
+
+        // Retire emitters already exited
+        uint amCheck = activeMask;
+        while (amCheck != 0u) {
+            int bit = findLSB(amCheck);
+            amCheck &= amCheck - 1u;
+            if (hitT1[bit] < tLo) {
+                activeMask &= ~(1u << uint(bit));
+            }
+        }
+
+        if (activeMask == 0u) {
+            continue;
+        }
+
+        // Near-camera fade (2.0..6.8m) so lens-adjacent plumes never blind the viewport or stall raymarching
+        if (t >= 2.0) {
+            float nearFade = smoothstep(2.0, 6.8, t);
+            float emitNearFade = smoothstep(2.5, 8.5, t);
+            if (nearFade > 0.001) {
+                vec3 worldPos = ro + rd * t;
+                vec3 flowUv = (worldPos - u_frame.flowOriginVoxel.xyz) * u_frame.flowInvExtentDt.xyz;
+                vec4 flowSample = (all(greaterThanEqual(flowUv, vec3(0.0))) && all(lessThanEqual(flowUv, vec3(1.0))))
+                    ? textureLod(u_flowField, flowUv, 0.0)
+                    : vec4(0.0);
+                float shock = clamp(flowSample.a, 0.0, 1.5);
+
+                float rhoSum = 0.0;
+                vec3 albedoSum = vec3(0.0);
+                vec3 radialSum = vec3(0.0);
+                float tempSum = 0.0;
+                float noiseSum = 0.0;
+                float plasmaSum = 0.0;
+                vec3 stepCurl = aetheriaFlow(worldPos - flowSample.rgb * 0.20, 3.0, 0.68, elapsed);
+
+                uint am = activeMask;
+                while (am != 0u) {
+                    int hitSlot = findLSB(am);
+                    am &= am - 1u;
+                    uint k = hitPack[hitSlot] & 0x1Fu;
+                    VolumetricEmitter em = sEmitters[k];
+
+                    uint flags = floatBitsToUint(em.params.w);
+                    uint emType = flags & 0xFu;
+                    float ageNorm = float((flags >> 4u) & 0xFFu) / 255.0;
+                    float seed = float((flags >> 12u) & 0xFFu) * 0.371;
+
+                    float rA = em.posRadius.w;
+                    float rB = em.params.y;
+                    float radAvg = max(0.35, 0.5 * (rA + rB));
+
+                    vec3 A = em.posRadius.xyz;
+                    vec3 B = em.endRadiusTemp.xyz;
+                    vec3 ab = B - A;
+                    float ab2 = dot(ab, ab);
+
+                    // Conservative un-displaced distance guard before running triNoise3d
+                    float preSegT = ab2 > 1e-5 ? clamp(dot(worldPos - A, ab) / ab2, 0.0, 1.0) : 0.0;
+                    float preRad = mix(rA, rB, preSegT);
+                    if (length(worldPos - (A + ab * preSegT)) > 1.05 * preRad + 0.80 * radAvg) {
+                        continue;
+                    }
+
+                    // Bound flow + curl displacement strictly inside rBound (1.85 * rad) so zero spherical/tile clipping occurs
+                    vec3 flowOffset = flowSample.rgb * (0.16 + 0.12 * ageNorm);
+                    float fOffLen = length(flowOffset);
+                    if (fOffLen > 0.30 * radAvg) {
+                        flowOffset *= (0.30 * radAvg) / fOffLen;
+                    }
+                    vec3 advectedPos = worldPos - flowOffset;
+
+                    float curlScale = 0.48 * radAvg * clamp(0.65 + 0.45 * abs(em.params.z), 0.55, 1.10);
+                    vec3 evalPos = advectedPos + stepCurl * curlScale;
+
+                    float segT = ab2 > 1e-5 ? clamp(dot(evalPos - A, ab) / ab2, 0.0, 1.0) : 0.0;
+                    vec3 closest = A + ab * segT;
+                    float taper = ab2 > 0.15 ? mix(1.02, 0.72, segT) : 1.0;
+                    float rad = mix(rA, rB, segT) * taper * (0.86 + 0.18 * clamp(stepCurl.x + stepCurl.y, -0.8, 0.8));
+                    vec3 radialVec = evalPos - closest;
+                    float distNorm = length(radialVec) / max(0.15, rad);
+
+                    if (distNorm < 1.04) {
+                        float softness = clamp(em.tintSoftness.a, 0.18, 0.75);
+                        float baseFall = 1.0 - smoothstep(1.0 - softness, 1.04, distNorm);
+                        if (baseFall > 0.04) {
+                            // Aetheria Volumetric.cginc:201-212 sculpted pocket carving (macro triNoise3d - 0.5 * high-freq triNoise3d)
+                            vec3 nCoord = evalPos / max(1.35, rad * 0.95) + vec3(seed);
+                            float noise1 = triNoise3d(nCoord, elapsed * 0.36);
+                            float noise2 = triNoise3d(nCoord * 5.5, elapsed * 0.56);
+                            float billow = clamp((noise1 - 0.5 * noise2) * 2.55, 0.0, 1.0);
+                            float rawDensity = billow * 0.66 + baseFall * 0.76 - 0.30 * distNorm;
+                            float eroded = smoothstep(0.18, 0.74, rawDensity);
+                            float rho_k = baseFall * eroded * em.params.x * nearFade;
+
+                            // Shock-front cavity carving + adiabatic compression rim
+                            rho_k *= clamp(1.0 - shock * 0.42, 0.32, 1.0) * (1.0 + 0.45 * smoothstep(0.2, 0.9, shock));
+
+                            if (rho_k > 1e-4) {
+                                rhoSum += rho_k;
+                                albedoSum += em.tintSoftness.rgb * rho_k;
+                                radialSum += safeNorm(radialVec + vec3(0.0, 0.28 * rad, 0.0)) * rho_k;
+
+                                // Tight radial temperature falloff: outer 65-75% cools to un-emissive rolling soot
+                                float coreRadial = pow(clamp(1.0 - distNorm, 0.0, 1.0), 1.65);
+                                float localTemp = max(em.endRadiusTemp.w * coreRadial, shock * 0.22);
+                                tempSum += localTemp * rho_k;
+                                noiseSum += clamp(noise1 * 2.5, 0.0, 1.0) * rho_k;
+                                if (emType == 3u || emType == 4u) {
+                                    plasmaSum += rho_k;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (rhoSum > 0.002) {
+                    float rawDens = rhoSum;
+                    float coreTemp = tempSum / rhoSum;
+                    float stepNoise = noiseSum / rhoSum;
+                    vec3 albedo = albedoSum / rhoSum;
+                    vec3 localUpOrRadial = safeNorm(radialSum);
+
+                    // Layer 1 & 2: Aetheria inverse-density charcoal soot contour (CloudShader.shader:96-97)
+                    // Thin wispy outer rims stay bright sunlit vapor (~0.85-1.0); dense mid-body folds plunge into velvety charcoal soot (~0.10-0.22)
+                    float sootContour = 1.0 / (1.0 + 3.2 * rawDens);
+                    float rimBias = 0.65 + 0.45 * clamp(dot(localUpOrRadial, sunDir), -1.0, 1.0);
+                    vec3 vaporAlbedo = mix(albedo, max(albedo, vec3(0.24, 0.23, 0.22)), 0.35 * sootContour);
+                    float vaporEdgeFade = smoothstep(0.0, 0.10, rawDens);
+                    vec3 scatterLum = vaporAlbedo * (sootContour * vaporEdgeFade) * (sunRad * (rimBias + phase * 2.4) + ambRad * 0.48);
+
+                    // Layer 3: Sharp turbulent core-only combustion (ignites only in hottest dense inner core pockets)
+                    vec3 plasmaEmit = vec3(0.0);
+                    float coreGate = smoothstep(0.68, 0.96, coreTemp * (0.72 + 0.55 * stepNoise));
+                    if (coreGate > 0.001) {
+                        float coreGlow = pow(clamp(rawDens, 0.0, 1.5), 2.3) * coreGate;
+                        vec3 bb = blackbodyRamp(coreTemp);
+                        float plasmaMix = plasmaSum / rhoSum;
+                        if (plasmaMix > 0.01) {
+                            bb = mix(bb, albedo * (1.55 + 2.05 * coreTemp), 0.75 * plasmaMix);
+                        }
+                        plasmaEmit = bb * (coreGlow * 7.2) * emitNearFade;
+                    }
+
+                    float sigmaT = rawDens * extScale;
+                    float stepTrans = exp(-sigmaT * ds);
+                    // CloudShader.shader:96-97: do NOT multiply scatterLum by sigmaT before dividing by sigmaT
+                    float integDivExt = sigmaT > 1e-4 ? (1.0 - stepTrans) / sigmaT : ds;
+                    vec3 stepLight = (scatterLum + plasmaEmit) * integDivExt * nearFade;
+                    L += T * stepLight;
+                    T *= stepTrans;
+                    if (T < 0.015) {
+                        T = 0.0;
+                        break;
+                    }
+                }
+            }
+        }
+
+        t += ds;
+        steps++;
+    }
+
+    imageStore(u_halfVol, px, vec4(min(L, vec3(24.0)), clamp(T, 0.0, 1.0)));
+}

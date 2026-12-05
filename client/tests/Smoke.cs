@@ -279,6 +279,7 @@ public partial class Smoke : Node
         await VerifyOrbitalDropSequenceAsync();
         await VerifyCut7bModularOrdnanceAsync();
         VerifyForwardPlusAtmosphere();
+        await VerifyGpuSparksRenderAsync(isHeadless);
     }
 
     private async Task VerifyHudAndShadersAsync(bool isHeadless)
@@ -1231,11 +1232,34 @@ public partial class Smoke : Node
                 $"Expected zero StandardMaterial3D duplicates, got {VehicleVisualInstance.PerfMaterialDupCount}");
         }
 
-        // 12. Cut 5d-2: Unified SimEvent -> ParticlePool idempotency + OmniLight3D[4] cap + CameraJuice zero-idle-jitter + Hud X-flash & vignette
+        // 12. Cut 5d-2 + Cut 10b: Unified SimEvent -> GpuSparksSystem + VolumetricEmitterPool idempotency + OmniLight3D[2] cap + global rtd_flow_field + CameraJuice + Hud X-flash
         {
             var particles = _main.Arena.Particles;
+            var volumetrics = _main.Arena.Volumetrics;
+            var gpuSparks = _main.Arena.GpuSparks;
             particles.ClearAll();
-            int beforeCount = particles.ActiveParticleCount;
+            volumetrics.ClearAll();
+            gpuSparks.ClearAll();
+
+            // Verify Cut 10b structural subtraction & GPUParticles3D / global shader param wiring
+            Check(!FileAccess.FileExists("res://particle_billboard.gdshader"),
+                "Expected obsolete particle_billboard.gdshader to be deleted");
+            int particleMmiCount = 0;
+            foreach (Node ch in particles.GetChildren())
+            {
+                if (ch is MultiMeshInstance3D) particleMmiCount++;
+            }
+            Check(particleMmiCount == 0,
+                $"Expected zero MultiMeshInstance3D nodes inside collapsed ParticlePool, found {particleMmiCount}");
+            Check(gpuSparks.ParticlesNode.Amount == GpuSparksSystem.Capacity && gpuSparks.ParticlesNode.AmountRatio == 0.0f,
+                $"Expected GpuSparksSystem Amount={GpuSparksSystem.Capacity} AmountRatio=0.0f, got {gpuSparks.ParticlesNode.Amount} ratio={gpuSparks.ParticlesNode.AmountRatio}");
+
+            Check(AtmosphereSystem.AreFlowGlobalsRegistered,
+                "Expected global rtd_flow_* shader parameters registered in AtmosphereSystem");
+
+            int beforeSparks = gpuSparks.TotalEmittedCount;
+            int beforeVol = volumetrics.ActiveEmitterCount;
+            int beforeImp = volumetrics.ActiveImpulseCount;
 
             int tracerId = _main.Session.ViewState.AllocateTracerId();
             var localC = _main.Session.LocalContender;
@@ -1260,15 +1284,17 @@ public partial class Smoke : Node
             var simBatch = new List<ISimEvent> { shotEvent };
             var emptyFootsteps = new List<FootstepPulse>();
             _main.Arena.ConsumeEvents(_main.Session, simBatch, emptyFootsteps, 0f, _main.SampleCurrentMapGroundTint);
-            int afterFirst = particles.ActiveParticleCount;
-            Check(afterFirst == beforeCount + 5,
-                $"Expected recoilless ShotFiredEvent #{tracerId} to spawn 1 muzzle starburst + 4 smoke puffs (+5 particles), got +{afterFirst - beforeCount}");
+            int afterSparks = gpuSparks.TotalEmittedCount;
+            int afterVol = volumetrics.ActiveEmitterCount;
+            int afterImp = volumetrics.ActiveImpulseCount;
+            Check(afterSparks >= beforeSparks + 1 && afterVol >= beforeVol + 1 && afterImp >= beforeImp + 1,
+                $"Expected recoilless ShotFiredEvent #{tracerId} to emit GPU muzzle flash/sparks (+{afterSparks - beforeSparks}), volumetric breech puff (+{afterVol - beforeVol}), and flow impulse (+{afterImp - beforeImp})");
 
             // Re-consume with dt=0: idempotent TracerId dedupe must NOT double-emit
             _main.Arena.ConsumeEvents(_main.Session, simBatch, emptyFootsteps, 0f, _main.SampleCurrentMapGroundTint);
             _main.Arena.ConsumeEvents(_main.Session, simBatch, emptyFootsteps, 0f, _main.SampleCurrentMapGroundTint);
-            Check(particles.ActiveParticleCount == afterFirst,
-                $"Expected duplicate ShotFiredEvent #{tracerId} across dt=0 frames to spawn once, got {afterFirst} -> {particles.ActiveParticleCount}");
+            Check(gpuSparks.TotalEmittedCount == afterSparks && volumetrics.ActiveEmitterCount == afterVol && volumetrics.ActiveImpulseCount == afterImp,
+                $"Expected duplicate ShotFiredEvent #{tracerId} across dt=0 frames to spawn once, got sparks {afterSparks}->{gpuSparks.TotalEmittedCount}, vol {afterVol}->{volumetrics.ActiveEmitterCount}");
 
             // OmniLight3D[2] pool strictly capped at <= 2 active lights even under 12 simultaneous flashes
             particles.ClearAll();
@@ -1286,8 +1312,10 @@ public partial class Smoke : Node
             Check(particles.FlashLightPoolSize == 2 && particles.ActiveFlashLightCount <= 2 && particles.PeakFlashLightCount <= 2,
                 $"Expected OmniLight3D pool capped at <= 2, got active={particles.ActiveFlashLightCount} peak={particles.PeakFlashLightCount}");
 
-            // Far walker footstep pulse (>70m static LOD, <=110m) still emits terrain-tinted dust in ParticlePool
+            // Far walker footstep pulse (>70m static LOD, <=110m) emits GPU dust motes + optional volumetric puff
             particles.ClearAll();
+            volumetrics.ClearAll();
+            gpuSparks.ClearAll();
             var farStep = new FootstepPulse(
                 IsContender: true,
                 EntityId: 99,
@@ -1297,9 +1325,11 @@ public partial class Smoke : Node
                 LoadG: 1.25f,
                 WorldPos: new System.Numerics.Vector3(pPos.X + 85f, pPos.Y, pPos.Z));
             _main.Arena.ConsumeEvents(_main.Session, Array.Empty<ISimEvent>(), new[] { farStep }, 0f, _main.SampleCurrentMapGroundTint);
-            Check(particles.ActiveParticleCount >= 3,
-                $"Expected far walker (85m > 70m static LOD) footstep to emit dust puffs, got {particles.ActiveParticleCount}");
+            Check(gpuSparks.TotalEmittedCount >= 4 && volumetrics.ActiveEmitterCount >= 1,
+                $"Expected far walker (85m > 70m static LOD) footstep to emit GPU dust motes ({gpuSparks.TotalEmittedCount}) + volumetric puff ({volumetrics.ActiveEmitterCount})");
             particles.ClearAll();
+            volumetrics.ClearAll();
+            gpuSparks.ClearAll();
 
             // CameraJuiceState zero-idle-jitter & ComputeCenterScreenAim invariance under trauma
             var juice = _main.CameraJuice;
@@ -1593,10 +1623,14 @@ public partial class Smoke : Node
             Check(audio.CountActiveUiVoicesForClip("mech_quick_bolt") == 1,
                 $"Expected first ContenderLoadoutEvent (1 -> 2) after ResetForSession to play mech_quick_bolt, got {audio.CountActiveUiVoicesForClip("mech_quick_bolt")}");
 
-            // Finding 3: Out-of-PVS deaths spawn zero phantom particles, lights, or audio
+            // Finding 3: Out-of-PVS deaths spawn zero phantom volumetric emitters, GPU sparks, lights, or audio
             audio.ResetForSession(_main.Session);
             var particles3 = _main.Arena.Particles;
+            var volumetrics3 = _main.Arena.Volumetrics;
+            var gpuSparks3 = _main.Arena.GpuSparks;
             particles3.ClearAll();
+            volumetrics3.ClearAll();
+            gpuSparks3.ClearAll();
             var hiddenSession = new HiddenRemoteDeathsSession(_main.Session);
             var spec0 = _main.Session.ViewState.Spectators.Spectators[0];
             var hiddenDeaths = new ISimEvent[]
@@ -1607,9 +1641,11 @@ public partial class Smoke : Node
             particles3.ConsumeEvents(hiddenSession, hiddenDeaths, listener, hasCam: true, _main.SampleCurrentMapGroundTint);
             particles3.AdvanceAndCommit(0f);
             audio.ConsumeSimEvents(hiddenSession, hiddenDeaths, listener);
-            Check(particles3.ActiveParticleCount == 0 && particles3.ActiveFlashLightCount == 0 && audio.ActiveOneShotVoiceCount == 0,
-                $"Expected out-of-PVS deaths to spawn 0 VFX/SFX, got particles={particles3.ActiveParticleCount} lights={particles3.ActiveFlashLightCount} voices={audio.ActiveOneShotVoiceCount}");
+            Check(gpuSparks3.TotalEmittedCount == 0 && volumetrics3.ActiveEmitterCount == 0 && particles3.ActiveFlashLightCount == 0 && audio.ActiveOneShotVoiceCount == 0,
+                $"Expected out-of-PVS deaths to spawn 0 VFX/SFX, got sparks={gpuSparks3.TotalEmittedCount} vol={volumetrics3.ActiveEmitterCount} lights={particles3.ActiveFlashLightCount} voices={audio.ActiveOneShotVoiceCount}");
             particles3.ClearAll();
+            volumetrics3.ClearAll();
+            gpuSparks3.ClearAll();
 
             GD.Print($"SMOKE INFO: Audio verified (haven={audio.Bank.HavenClipCount}, proc={audio.Bank.ProceduralClipCount}, dummy={audio.IsDummyAudio}, kestrelPitch={kestrelPitch:F3}, bastionPitch={bastionPitch:F3})");
         }
@@ -2368,6 +2404,74 @@ public partial class Smoke : Node
             $"Expected FilmGrainLayer.Layer == 5 < Hud.Layer ({_main.Hud.Layer}), got {atmo.FilmGrainLayer.Layer}");
 
         GD.Print($"SMOKE INFO: Cut 8 Forward+ verified (method={method}, sionZenithT={sionBaked.ZenithTransmittanceMean:F4}, desertZenithT={desertBaked.ZenithTransmittanceMean:F4}, desertHaze=({desertBaked.HazeColor.R:F3},{desertBaked.HazeColor.G:F3},{desertBaked.HazeColor.B:F3}), sionHaze=({sionBaked.HazeColor.R:F3},{sionBaked.HazeColor.G:F3},{sionBaked.HazeColor.B:F3}), grainLayer={atmo.FilmGrainLayer.Layer})");
+    }
+
+    private async Task VerifyGpuSparksRenderAsync(bool isHeadless)
+    {
+        if (isHeadless)
+        {
+            return;
+        }
+
+        var sparkVp = new SubViewport
+        {
+            Size = new Vector2I(128, 128),
+            OwnWorld3D = true,
+            TransparentBg = true,
+            RenderTargetUpdateMode = SubViewport.UpdateMode.Always
+        };
+        var env = new Godot.Environment
+        {
+            BackgroundMode = Godot.Environment.BGMode.Color,
+            BackgroundColor = new Color(0f, 0f, 0f, 0f)
+        };
+        sparkVp.AddChild(new WorldEnvironment { Environment = env });
+        var cam = new Camera3D
+        {
+            Position = new Vector3(0f, 0f, 5.5f),
+            Current = true
+        };
+        sparkVp.AddChild(cam);
+        var sparks = new GpuSparksSystem { Name = "SmokeSparkProbe" };
+        sparkVp.AddChild(sparks);
+        AddChild(sparkVp);
+        cam.LookAt(Vector3.Zero, Vector3.Up);
+        sparks.EnsureInitialized();
+
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        var idleImg = sparkVp.GetTexture().GetImage();
+        int idleLit = CountNonZeroAlphaPixels(idleImg, 0.05f);
+        Check(idleLit == 0, $"Expected 0 rendered spark pixels with AmountRatio=0.0f before EmitParticle, got {idleLit}");
+
+        sparks.EmitSparkBurst(Vector3.Zero, Vector3.Up, 128, new Color(4.5f, 2.5f, 0.75f, 1.0f), 8.0f, 0.05f);
+        sparks.EmitMuzzleStarburst(Vector3.Zero, new Color(5.0f, 3.0f, 1.0f, 1.0f), 0.75f, 0.14f);
+
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        var activeImg = sparkVp.GetTexture().GetImage();
+        int brightPixels = 0;
+        int w = activeImg.GetWidth();
+        int h = activeImg.GetHeight();
+        for (int y = 0; y < h; y++)
+        {
+            for (int x = 0; x < w; x++)
+            {
+                Color c = activeImg.GetPixel(x, y);
+                float lum = c.R * 0.2126f + c.G * 0.7152f + c.B * 0.0722f;
+                if (c.A > 0.05f && lum > 0.35f)
+                {
+                    brightPixels++;
+                }
+            }
+        }
+        GD.Print($"SMOKE INFO: GpuSparksSystem Vulkan render probe idleLit={idleLit} brightPixels={brightPixels}");
+        Check(brightPixels > 25, $"Expected > 25 bright HDR spark pixels after EmitSparkBurst (start() ACTIVE=true), got {brightPixels}");
+
+        sparkVp.QueueFree();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
     }
 
     private void CheckFinitePositiveLut(string label, Image img, int expectedW, int expectedH)
