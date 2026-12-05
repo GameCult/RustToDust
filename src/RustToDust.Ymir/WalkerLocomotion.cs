@@ -445,6 +445,81 @@ namespace RustToDust.Ymir
             return geom.ModelRideHeight * scale;
         }
 
+        internal static Vector3 ComputeHullSlopeNormal(
+            TerrainField terrain,
+            float x,
+            float z,
+            Vector3 fwd,
+            Vector3 right,
+            float halfW,
+            float halfL,
+            Vector3 centerNormal,
+            out float planeCenterY)
+        {
+            float w = MathF.Max(1.0f, halfW * 0.90f);
+            float l = MathF.Max(1.0f, halfL * 0.90f);
+
+            float flX = x - right.X * w + fwd.X * l, flZ = z - right.Z * w + fwd.Z * l;
+            float frX = x + right.X * w + fwd.X * l, frZ = z + right.Z * w + fwd.Z * l;
+            float rlX = x - right.X * w - fwd.X * l, rlZ = z - right.Z * w - fwd.Z * l;
+            float rrX = x + right.X * w - fwd.X * l, rrZ = z + right.Z * w - fwd.Z * l;
+
+            float hCenter = terrain.SampleHeight(x, z);
+            if (terrain.SampleNormal(flX, flZ).Ny < 0.72f ||
+                terrain.SampleNormal(frX, frZ).Ny < 0.72f ||
+                terrain.SampleNormal(rlX, rlZ).Ny < 0.72f ||
+                terrain.SampleNormal(rrX, rrZ).Ny < 0.72f)
+            {
+                planeCenterY = hCenter;
+                return centerNormal.Y >= 0.78f ? centerNormal : Vector3.UnitY;
+            }
+
+            float hFL = terrain.SampleHeight(flX, flZ);
+            float hFR = terrain.SampleHeight(frX, frZ);
+            float hRL = terrain.SampleHeight(rlX, rlZ);
+            float hRR = terrain.SampleHeight(rrX, rrZ);
+            planeCenterY = 0.25f * (hFL + hFR + hRL + hRR);
+
+            float gf = ((hFR + hFL) - (hRR + hRL)) / (4f * l);
+            float gr = ((hFR + hRR) - (hFL + hRL)) / (4f * w);
+            Vector3 nPlane = Vector3.Normalize(Vector3.UnitY - fwd * gf - right * gr);
+            if (nPlane.Y < 0.75f)
+            {
+                return centerNormal.Y >= 0.78f ? centerNormal : Vector3.UnitY;
+            }
+            return centerNormal.Y >= 0.78f
+                ? Vector3.Normalize(centerNormal * 0.30f + nPlane * 0.70f)
+                : nPlane;
+        }
+
+        internal static Quaternion AlignUpToSlope(Quaternion yawQuat, Vector3 slopeNormal, float alignFraction, float maxTiltRad)
+        {
+            Vector3 fwd = Vector3.Transform(Vector3.UnitZ, yawQuat);
+            fwd.Y = 0f;
+            fwd = fwd.LengthSquared() > 1e-5f ? Vector3.Normalize(fwd) : Vector3.UnitZ;
+            Vector3 right = Vector3.Cross(fwd, Vector3.UnitY);
+
+            float slopePitch = MathF.Asin(Math.Clamp(Vector3.Dot(fwd, slopeNormal), -0.45f, 0.45f)) * alignFraction;
+            float slopeRoll = MathF.Asin(Math.Clamp(Vector3.Dot(right, slopeNormal), -0.40f, 0.40f)) * alignFraction;
+            Vector3 desUp = Vector3.Normalize(Vector3.UnitY + fwd * MathF.Sin(slopePitch) + right * MathF.Sin(slopeRoll));
+            if (MathF.Acos(Math.Clamp(desUp.Y, -1f, 1f)) > maxTiltRad)
+            {
+                Vector3 h = new(desUp.X, 0f, desUp.Z);
+                float hLen = h.Length();
+                desUp = hLen > 1e-4f
+                    ? Vector3.UnitY * MathF.Cos(maxTiltRad) + (h / hLen) * MathF.Sin(maxTiltRad)
+                    : Vector3.UnitY;
+            }
+            Vector3 axis = Vector3.Cross(Vector3.UnitY, desUp);
+            float axisLen = axis.Length();
+            if (axisLen <= 1e-5f)
+            {
+                return yawQuat;
+            }
+            float ang = MathF.Acos(Math.Clamp(desUp.Y, -1f, 1f));
+            return Quaternion.Normalize(Quaternion.CreateFromAxisAngle(axis / axisLen, ang) * yawQuat);
+        }
+
         public static void StepWalker(
             WalkerState ws,
             ChassisGrid grid,
@@ -859,32 +934,71 @@ namespace RustToDust.Ymir
             float supportGroundY = plantedYCount > 0
                 ? Math.Clamp(plantedYSum / plantedYCount, comGroundY - 0.03f * scale, comGroundY + 0.18f * scale)
                 : comGroundY;
-            // Track rising traversable slopes (aheadNormal.Y >= 0.78) from planted uphill feet and forward probe so wide/heavy hulls raise cleanly over hills
+            // Track rising traversable slopes (aheadNormal.Y >= 0.78) from planted uphill feet and forward probe ONLY during active movement
             float effectiveGroundY = MathF.Max(supportGroundY, comGroundY);
-            float slopeGroundY = uphillFootGroundY;
-            Vector2 probeVec = horizSpeed > 1.0f
-                ? new Vector2(vel.X / horizSpeed, vel.Z / horizSpeed)
-                : (desiredSpeed > 0.1f
-                    ? new Vector2(desiredHorizVel.X / desiredSpeed, desiredHorizVel.Z / desiredSpeed)
-                    : new Vector2(fwd.X, fwd.Z));
-            float leadDist = Math.Clamp(MathF.Max(horizSpeed * 0.08f, view.Size2[lane] * 0.65f), 1.5f, 5.5f);
-            float ax = comPos.X + probeVec.X * leadDist;
-            float az = comPos.Z + probeVec.Y * leadDist;
-            Vector3 aheadNorm = WalkerState.SampleTerrainNormal(terrain, ax, az);
-            if (aheadNorm.Y >= 0.78f)
+            float maxSpd = MathF.Max(4f, grid.Spec.MaxSpeed);
+            bool activeMove = horizSpeed > 1.5f || desiredSpeed > 0.05f * maxSpd;
+            float hullPlaneCenterY = comGroundY;
+            Vector3 hullSlopeNormal = n == 4
+                ? ComputeHullSlopeNormal(terrain, comPos.X, comPos.Z, fwd, right, view.Size0[lane], view.Size2[lane], terrainNormal, out hullPlaneCenterY)
+                : terrainNormal;
+            if (activeMove)
             {
-                float aheadH = terrain.SampleHeight(ax, az);
-                if (aheadH > slopeGroundY)
+                float slopeGroundY = uphillFootGroundY;
+                if (n == 4 && hullPlaneCenterY > slopeGroundY)
                 {
-                    slopeGroundY = aheadH;
+                    slopeGroundY = hullPlaneCenterY;
+                }
+                Vector2 probeVec = horizSpeed > 1.0f
+                    ? new Vector2(vel.X / horizSpeed, vel.Z / horizSpeed)
+                    : new Vector2(desiredHorizVel.X / desiredSpeed, desiredHorizVel.Z / desiredSpeed);
+                float leadDist = Math.Clamp(MathF.Max(horizSpeed * 0.08f, view.Size2[lane] * 0.65f), 1.5f, 5.5f);
+                float ax = comPos.X + probeVec.X * leadDist;
+                float az = comPos.Z + probeVec.Y * leadDist;
+                Vector3 aheadNorm = WalkerState.SampleTerrainNormal(terrain, ax, az);
+                if (aheadNorm.Y >= 0.78f)
+                {
+                    float aheadH = terrain.SampleHeight(ax, az);
+                    if (aheadH > slopeGroundY)
+                    {
+                        slopeGroundY = aheadH;
+                    }
+                }
+                if (slopeGroundY > comGroundY)
+                {
+                    float maxLift = n == 4 ? 0.35f * scale : 0.75f * scale;
+                    float climbLift = MathF.Min(maxLift, (slopeGroundY - comGroundY) * 0.40f);
+                    effectiveGroundY = MathF.Max(effectiveGroundY, comGroundY + climbLift);
                 }
             }
-            if (slopeGroundY > comGroundY)
-            {
-                float climbLift = MathF.Min(0.75f * scale, (slopeGroundY - comGroundY) * 0.45f);
-                effectiveGroundY = MathF.Max(effectiveGroundY, comGroundY + climbLift);
-            }
             float targetY = effectiveGroundY + rideHeight;
+            if (!activeMove && !ws.IsAirborne)
+            {
+                float maxLegComY = float.PositiveInfinity;
+                for (int i = 0; i < n; i++)
+                {
+                    if (!ws.Planted[i])
+                    {
+                        continue;
+                    }
+                    Vector3 ankle = ws.FootSole[i] + ws.FootNormal[i] * (geom.Legs[i].AnkleH * scale);
+                    Vector3 hipOff = Vector3.Transform(geom.Legs[i].HipInCom * scale, qBody);
+                    float dx = (comPos.X + hipOff.X) - ankle.X;
+                    float dz = (comPos.Z + hipOff.Z) - ankle.Z;
+                    float horizSq = dx * dx + dz * dz;
+                    float maxReach = geom.Legs[i].MaxLegReach * scale * 0.99f;
+                    float remSq = MathF.Max(0f, maxReach * maxReach - horizSq);
+                    float maxComY = ankle.Y - hipOff.Y + MathF.Sqrt(remSq);
+                    if (maxComY < maxLegComY)
+                    {
+                        maxLegComY = maxComY;
+                    }
+                }
+                if (!float.IsPositiveInfinity(maxLegComY))
+                {
+                    targetY = MathF.Min(targetY, MathF.Max(comGroundY + geom.ModelHalfHeight * scale * 0.72f, maxLegComY));
+                }
+            }
 
             float fyDes = MathF.Max(0f,
                 mass * Gravity +
@@ -892,7 +1006,8 @@ namespace RustToDust.Ymir
                 mass * 10.5f * (terrainRateY - vel.Y));
             float penThresh = MathF.Min(geom.ModelHalfHeight * scale, rideHeight) - 0.01f * scale;
             float hullBottomPen = (comGroundY + penThresh) - comPos.Y;
-            if (!ws.IsAirborne && terrainNormal.Y < 0.975f && (vel.Y - terrainRateY) < 0.4f && comPos.Y <= targetY + 0.45f * scale)
+            float slopeMargin = activeMove ? 0.45f * scale : 0.02f * scale;
+            if (!ws.IsAirborne && terrainNormal.Y < 0.975f && (vel.Y - terrainRateY) < 0.4f && comPos.Y <= targetY + slopeMargin)
             {
                 fyDes = MathF.Max(fyDes, mass * Gravity);
             }
@@ -952,7 +1067,6 @@ namespace RustToDust.Ymir
             }
 
             float thrust = grid.ComputeDriveThrust();
-            float maxSpd = MathF.Max(4f, grid.Spec.MaxSpeed);
             float driveGain = MathF.Max(mass * 5.2f, (thrust / maxSpd) * 2.0f) * avgIntegrity;
             float latGain = mass * 8.5f * avgIntegrity;
             if (idleCmd)
@@ -1008,9 +1122,22 @@ namespace RustToDust.Ymir
             float fxDes = horizDriveForce.X;
             float fzDes = horizDriveForce.Z;
 
-            // Inertial attitude PD torque + subtle accel pitch lean + turn bank + crippled-leg limp sag + yaw PD torque
-            Vector3 desiredUp = Vector3.Normalize(Vector3.Lerp(Vector3.UnitY, terrainNormal, 0.22f));
-            float accelPitch = Math.Clamp((fwdDes - fwdVel) * 0.008f + fwdDes * 0.003f, -0.04f, 0.06f);
+            // Inertial attitude PD torque + Dorsal quadruped terrain-slope alignment + subtle accel pitch lean + turn bank + crippled-leg limp sag + yaw PD torque
+            Vector3 desiredUp;
+            if (n == 4)
+            {
+                float slopePitch = MathF.Asin(Math.Clamp(Vector3.Dot(fwd, hullSlopeNormal), -0.45f, 0.45f)) * 0.85f;
+                float slopeRoll = MathF.Asin(Math.Clamp(Vector3.Dot(right, hullSlopeNormal), -0.40f, 0.40f)) * 0.85f;
+                desiredUp = Vector3.Normalize(Vector3.UnitY + fwd * MathF.Sin(slopePitch) + right * MathF.Sin(slopeRoll));
+            }
+            else
+            {
+                desiredUp = Vector3.Normalize(Vector3.Lerp(Vector3.UnitY, terrainNormal, 0.22f));
+            }
+            // Do not lean quadruped nose down into an uphill slope when accelerating
+            float accelPitch = (n == 4 && hullSlopeNormal.Y < 0.985f)
+                ? 0f
+                : Math.Clamp((fwdDes - fwdVel) * 0.008f + fwdDes * 0.003f, -0.04f, 0.06f);
             float limpLatLean = 0f;
             float limpFwdLean = 0f;
             if (n == 2)
@@ -1028,10 +1155,15 @@ namespace RustToDust.Ymir
                 limpFwdLean = (rearInt - frontInt) * 0.065f;
             }
             Vector3 driveBank = new Vector3(fxDes, 0f, fzDes) / MathF.Max(1f, mass * Gravity) * 0.08f;
+            if (n == 4 && hullSlopeNormal.Y < 0.985f)
+            {
+                // Preserve lateral turn bank only on sloped quadrupeds so uphill drive never pitches nose into hillside
+                driveBank = right * Vector3.Dot(driveBank, right);
+            }
             desiredUp = Vector3.Normalize(desiredUp + fwd * (accelPitch + limpFwdLean) - right * limpLatLean + driveBank);
 
-            // Cap desiredUp tilt to <= 8.6 deg so free-fall off Mesa cliffs stays well within 22 deg upright margin
-            const float maxDesiredTiltRad = 0.150f;
+            // Cap desiredUp tilt: bipeds <= 8.6 deg, quadrupeds <= 20.1 deg (matches 15-22 deg slopes while staying inside 22 deg Mesa upright margin)
+            float maxDesiredTiltRad = n == 4 ? 0.350f : 0.150f;
             float dotUp = Math.Clamp(desiredUp.Y, -1f, 1f);
             if (MathF.Acos(dotUp) > maxDesiredTiltRad)
             {

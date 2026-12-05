@@ -710,6 +710,12 @@ public partial class Main : Node3D
 
         Vector3 camPos = shoulderPos - lookDir * effectiveBack;
 
+        float minTerrainY = Session.State.Terrain.SampleHeight(camPos.X, camPos.Z) + 1.2f;
+        if (camPos.Y < minTerrainY)
+        {
+            camPos.Y = minTerrainY;
+        }
+
         // Segment 3: verify direct pivot -> camPos LOS against static terrain/buildings so stepped wings cannot occlude player
         Vector3 pivotToCam = camPos - pivot;
         float pivotToCamDist = pivotToCam.Length();
@@ -722,18 +728,12 @@ public partial class Main : Node3D
             }
         }
 
-        float minTerrainY = Session.State.Terrain.SampleHeight(camPos.X, camPos.Z) + 1.2f;
-        if (camPos.Y < minTerrainY)
-        {
-            camPos.Y = minTerrainY;
-        }
-
         _camera.GlobalPosition = camPos;
         _camera.LookAt(camPos + lookDir * 60f, Vector3.Up);
     }
 
     private static float SafeCameraPullbackDist(float rawDist) =>
-        MathF.Max(MathF.Min(0.05f, rawDist * 0.85f), MathF.Min(rawDist - 0.35f, rawDist * 0.85f));
+        MathF.Max(0.0f, rawDist - MathF.Min(0.35f, MathF.Max(0.08f, rawDist * 0.25f)));
 
     private bool CastStaticCameraRay(Vector3 origin, Vector3 dir, float maxDist, out float hitDist)
     {

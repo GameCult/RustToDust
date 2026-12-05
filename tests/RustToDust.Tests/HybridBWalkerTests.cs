@@ -839,5 +839,199 @@ namespace RustToDust.Tests
             grid.GetLegIntegrities(legs);
             Assert.True(legs[1] < 1.0f, $"Expected right leg integrity < 1.0 after (3,4) destroyed, got {legs[1]:F3}");
         }
+
+        [Fact]
+        public void DorsalWalkers_AimedShotsWithSpreadAt80m_DoNotSailOverTop()
+        {
+            foreach (var spec in new[] { Catalog.Bastion, Catalog.Manticore })
+            {
+                using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert);
+                for (int i = 2; i < session.State.Contenders.Count; i++)
+                {
+                    session.SetContenderPose(i, 900f + i * 16f, 900f);
+                }
+
+                // Target contender 1 on flat ground facing perpendicular so silhouette is clean
+                session.SetContenderPose(1, 0f, 80f, MathF.PI * 0.5f);
+                session.State.Contenders[1].Grid.SwapChassis(spec);
+                session.SetContenderPose(1, 0f, 80f, MathF.PI * 0.5f);
+
+                // Shooter contender 0 at 80m away
+                session.SetContenderPose(0, 0f, 0f, 0f);
+                for (int t = 0; t < 45; t++)
+                {
+                    session.Step(new PlayerInput(0f, 0f, 0f, 80f, false, false, false));
+                }
+
+                var target = session.State.Contenders[1];
+                var shooter = session.State.Contenders[0];
+                ulong targetStableId = ArenaSession.ContenderStableIdBase + (ulong)target.Id;
+
+                float aimY = MatchRules.GetTargetAimY(target.Y, target.Grid.Spec.HalfHeight);
+                Vector3 muzzle = new(shooter.X, shooter.Y + shooter.Grid.Spec.HalfHeight * 0.25f, shooter.Z + shooter.Grid.Spec.HalfLength + 0.35f);
+                Vector3 baseDir = Vector3.Normalize(new Vector3(target.X - muzzle.X, aimY - muzzle.Y, target.Z - muzzle.Z));
+
+                var rng = new Random(12345);
+                const int shotCount = 250;
+                const float totalSpread = 0.015f;
+                int overTopMisses = 0;
+                int hits = 0;
+
+                for (int s = 0; s < shotCount; s++)
+                {
+                    float yawJitter = ((float)rng.NextDouble() * 2f - 1f) * totalSpread;
+                    float pitchJitter = ((float)rng.NextDouble() * 2f - 1f) * (totalSpread * 0.35f);
+                    var yawQ = Quaternion.CreateFromAxisAngle(Vector3.UnitY, yawJitter);
+                    var rotated = Vector3.Transform(baseDir, yawQ);
+                    var right = Vector3.Cross(rotated, Vector3.UnitY);
+                    if (right.LengthSquared() > 1e-4f)
+                    {
+                        rotated = Vector3.Transform(rotated, Quaternion.CreateFromAxisAngle(Vector3.Normalize(right), pitchJitter));
+                    }
+                    var dir = Vector3.Normalize(rotated);
+
+                    var hit = session.World.CastRayClosest((muzzle.X, muzzle.Y, muzzle.Z), (dir.X * 160f, dir.Y * 160f, dir.Z * 160f));
+                    if (hit.Hit && hit.StableId == targetStableId)
+                    {
+                        hits++;
+                    }
+                    else
+                    {
+                        float tPlane = (target.Z - muzzle.Z) / MathF.Max(1e-4f, dir.Z);
+                        float yAtTarget = muzzle.Y + dir.Y * tPlane;
+                        if (yAtTarget > target.Y)
+                        {
+                            overTopMisses++;
+                        }
+                    }
+                }
+
+                float overTopRate = (float)overTopMisses / shotCount;
+                _output.WriteLine($"{spec.Id}: 80m hits={hits}/{shotCount}, overTopMisses={overTopMisses} ({overTopRate * 100f:F2}%)");
+                Assert.True(overTopRate < 0.02f, $"{spec.Id}: over-top miss rate {overTopRate * 100f:F2}% >= 2%");
+            }
+        }
+
+        [Fact]
+        public void HybridB_BastionAndManticore_ExactSionSteepHills_ClimbWithoutBeaching()
+        {
+            var failingSites = new (string Name, float X, float Z)[]
+            {
+                ("Site#9", 459.6f, -385.7f),
+                ("Site#12", 413.0f, 589.8f),
+                ("Site#7", 0.0f, -580.0f),
+                ("Site#2", 360.4f, -252.4f),
+            };
+
+            foreach (var spec in new[] { Catalog.Bastion, Catalog.Manticore })
+            {
+                using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Sion);
+                for (int i = 1; i < session.State.Contenders.Count; i++)
+                {
+                    session.SetContenderPose(i, 900f + i * 16f, 900f);
+                }
+
+                session.SetContenderPose(0, failingSites[0].X, failingSites[0].Z, 0f);
+                session.State.SpawnChassisDrop(failingSites[0].X, failingSites[0].Z, spec);
+                Assert.True(session.TrySwapNearbyChassis(), $"Failed swap to {spec.Id}");
+                var player = session.State.Player;
+
+                foreach (var site in failingSites)
+                {
+                    var (nx, ny, nz) = session.State.Terrain.SampleNormal(site.X, site.Z);
+                    float uphillYaw = MathF.Atan2(-nx, -nz);
+                    session.SetContenderPose(0, site.X, site.Z, uphillYaw);
+
+                    Vector2 startPos = new(player.X, player.Z);
+                    Vector2 fwdDir = new(MathF.Sin(uphillYaw), MathF.Cos(uphillYaw));
+                    float gStart = session.State.Terrain.SampleHeight(player.X, player.Z);
+
+                    for (int t = 0; t < 120; t++)
+                    {
+                        session.Step(new PlayerInput(
+                            Throttle: 1f,
+                            Steer: 0f,
+                            AimWorldX: player.X + fwdDir.X * 50f,
+                            AimWorldZ: player.Z + fwdDir.Y * 50f,
+                            Fire: false,
+                            InteractPickup: false,
+                            Brake: false));
+                    }
+
+                    float disp2s = Vector2.Dot(new Vector2(player.X, player.Z) - startPos, fwdDir);
+                    float endSpd = player.Speed;
+                    float gEnd = session.State.Terrain.SampleHeight(player.X, player.Z);
+                    _output.WriteLine(
+                        $"{spec.Id} {site.Name} ({site.X:F1},{site.Z:F1}) ny={ny:F3}: disp2s={disp2s:F2}m endSpd={endSpd:F2}m/s climb={(gEnd - gStart):F2}m");
+
+                    Assert.True(disp2s >= 8.0f, $"{spec.Id} beached at {site.Name} ({site.X:F1},{site.Z:F1}) ny={ny:F3}: disp2s={disp2s:F2}m < 8.0m");
+                    Assert.True(endSpd >= 4.0f, $"{spec.Id} stalled at {site.Name} ({site.X:F1},{site.Z:F1}) ny={ny:F3}: endSpd={endSpd:F2}m/s < 4.0m/s");
+                }
+            }
+        }
+
+        [Fact]
+        public void HybridB_Bastion_StationaryFacingHill_DoesNotHyperExtendLegs()
+        {
+            using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Sion);
+            for (int i = 1; i < session.State.Contenders.Count; i++)
+            {
+                session.SetContenderPose(i, 900f + i * 16f, 900f);
+            }
+
+            const float siteX = 0f;
+            const float siteZ = -180f;
+            var (nx, _, nz) = session.State.Terrain.SampleNormal(siteX, siteZ);
+            float uphillYaw = (nx * nx + nz * nz) > 1e-5f ? MathF.Atan2(-nx, -nz) : 0f;
+
+            session.SetContenderPose(0, siteX, siteZ, uphillYaw);
+            session.State.SpawnChassisDrop(siteX, siteZ, Catalog.Bastion);
+            Assert.True(session.TrySwapNearbyChassis(), "Failed swap to Bastion at Site#0");
+            session.SetContenderPose(0, siteX, siteZ, uphillYaw);
+
+            var player = session.State.Player;
+            var ws = session.GetWalkerState(true, player.Id)!;
+            float modelRide = WalkerLocomotion.GetRideHeight(Catalog.Bastion);
+            float maxRelCom = 0f;
+            float maxReachOverflow = 0f;
+
+            for (int t = 0; t < 120; t++)
+            {
+                session.Step(new PlayerInput(
+                    Throttle: 0f,
+                    Steer: 0f,
+                    AimWorldX: player.X + MathF.Sin(uphillYaw) * 50f,
+                    AimWorldZ: player.Z + MathF.Cos(uphillYaw) * 50f,
+                    Fire: false,
+                    InteractPickup: false,
+                    Brake: false));
+
+                float groundY = session.State.Terrain.SampleHeight(player.X, player.Z);
+                float relCom = player.Y - groundY;
+                if (relCom > maxRelCom)
+                {
+                    maxRelCom = relCom;
+                }
+
+                Vector3 comPos = new(player.X, player.Y, player.Z);
+                Quaternion qBody = new(player.CurrRotX, player.CurrRotY, player.CurrRotZ, player.CurrRotW);
+                for (int leg = 0; leg < ws.Geom.LegCount; leg++)
+                {
+                    Vector3 hipW = comPos + Vector3.Transform(ws.Geom.Legs[leg].HipInCom * ws.GeomScale, qBody);
+                    Vector3 ankleW = ws.FootSole[leg] + ws.FootNormal[leg] * (ws.Geom.Legs[leg].AnkleH * ws.GeomScale);
+                    float dist = Vector3.Distance(hipW, ankleW);
+                    float maxReach = ws.Geom.Legs[leg].MaxLegReach * ws.GeomScale;
+                    float overflow = dist - maxReach;
+                    if (overflow > maxReachOverflow)
+                    {
+                        maxReachOverflow = overflow;
+                    }
+                }
+            }
+
+            _output.WriteLine($"Bastion idle Site#0: maxRelCom={maxRelCom:F3}m (ride={modelRide:F3}m) maxReachOverflow={maxReachOverflow:F4}m");
+            Assert.True(maxRelCom <= modelRide + 0.25f, $"Bastion idle COM floated too high: {maxRelCom:F3}m > {modelRide + 0.25f:F3}m");
+            Assert.True(maxReachOverflow <= 0.05f, $"Bastion idle leg hyper-extended past MaxLegReach by {maxReachOverflow:F4}m > 0.05m");
+        }
     }
 }

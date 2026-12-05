@@ -525,7 +525,7 @@ namespace RustToDust.Ymir
 
         private static float GetPhysicsHalfHeight(ChassisSpec spec) =>
             spec.IsWalker
-                ? spec.HalfHeight * (spec.Plane == GridPlane.Dorsal ? 0.42f : 0.72f)
+                ? spec.HalfHeight * (spec.Plane == GridPlane.Dorsal ? 0.62f : 0.72f)
                 : spec.HalfHeight;
 
         private void SpawnContenderBody(ContenderState c)
@@ -540,6 +540,33 @@ namespace RustToDust.Ymir
                 ? Math.Clamp(c.TargetHoverAltAgl, MatchRules.VtolMinClearanceAgl, MathF.Max(MatchRules.VtolMinClearanceAgl, spec.HoverMaxAltitudeM))
                 : 0.15f;
             float spawnY = State.Terrain.SampleHeight(c.X, c.Z) + spec.HalfHeight + clearance;
+            if (spec.IsWalker && spec.Plane == GridPlane.Dorsal)
+            {
+                var (nx, ny, nz) = State.Terrain.SampleNormal(c.X, c.Z);
+                Vector3 centerNorm = new Vector3(nx, ny, nz);
+                centerNorm = centerNorm.LengthSquared() > 1e-6f ? Vector3.Normalize(centerNorm) : Vector3.UnitY;
+                Vector3 fwd = Vector3.Transform(Vector3.UnitZ, q);
+                fwd.Y = 0f;
+                fwd = fwd.LengthSquared() > 1e-5f ? Vector3.Normalize(fwd) : Vector3.UnitZ;
+                Vector3 right = Vector3.Cross(fwd, Vector3.UnitY);
+                Vector3 hullSlope = WalkerLocomotion.ComputeHullSlopeNormal(State.Terrain, c.X, c.Z, fwd, right, spec.HalfWidth, spec.HalfLength, centerNorm, out _);
+                q = WalkerLocomotion.AlignUpToSlope(q, hullSlope, 0.90f, 0.350f);
+
+                float minCornerClr = float.PositiveInfinity;
+                foreach (float sx in new[] { -spec.HalfWidth, spec.HalfWidth })
+                {
+                    foreach (float sz in new[] { -spec.HalfLength, spec.HalfLength })
+                    {
+                        Vector3 corner = new Vector3(c.X, spawnY, c.Z) + Vector3.Transform(new Vector3(sx, -physHalfH, sz), q);
+                        float clr = corner.Y - State.Terrain.SampleHeight(corner.X, corner.Z);
+                        if (clr < minCornerClr) minCornerClr = clr;
+                    }
+                }
+                if (minCornerClr < 0.25f)
+                {
+                    spawnY += MathF.Min(1.2f, 0.25f - minCornerClr);
+                }
+            }
             c.Y = spawnY;
 
             var handle = _world.AddBox(
