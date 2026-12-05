@@ -13,9 +13,9 @@ namespace RustToDust.Client;
 /// </summary>
 public partial class SionMapRenderer : Node3D
 {
-    public const float Lod1DistanceM = 520f;
-    public const float CullDistanceM = 2200f;
-    public const float ShadowDistanceM = 360f;
+    public const float Lod1DistanceM = 400f;
+    public const float CullDistanceM = 1750f;
+    public const float ShadowDistanceM = 280f;
 
     private sealed class BuildingTileEntry
     {

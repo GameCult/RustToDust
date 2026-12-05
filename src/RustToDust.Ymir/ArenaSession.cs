@@ -98,7 +98,6 @@ namespace RustToDust.Ymir
         public void RepairArenaScars()
         {
             State.RepairArenaScars();
-            _tileSync.FlushDirtyHeightfields(_world, State.Terrain, maxTilesPerTick: Box3DPhysicsTileSync.MaxTiles);
         }
 
         public static bool IsStaticWorldStableId(ulong stableId) =>
@@ -110,12 +109,6 @@ namespace RustToDust.Ymir
 
         public Box3DSoaRayHit CastWorldRayClosest(Vector3 origin, Vector3 translation)
         {
-            float len = translation.Length();
-            if (len > 1e-4f && State.Terrain.IsHeightmapMode)
-            {
-                Vector3 dir = translation / len;
-                _tileSync.EnsureTilesAlongRay(_world, State.Terrain, origin.X, origin.Z, dir.X, dir.Z, len);
-            }
             return _world.CastRayClosest((origin.X, origin.Y, origin.Z), (translation.X, translation.Y, translation.Z));
         }
 
@@ -538,7 +531,6 @@ namespace RustToDust.Ymir
             if (State.SionMap is { } sionMap &&
                 sionMap.IntersectsAnyBuildingAabb(ax, ay, az, dir.X, dir.Y, dir.Z, dist))
             {
-                _tileSync.EnsureTilesAlongRay(_world, State.Terrain, ax, az, dir.X, dir.Z, dist);
                 Vector3 castOrigin = new(ax, ay, az);
                 float remaining = dist;
                 for (int hop = 0; hop < 4 && remaining > 0.25f; hop++)
@@ -773,21 +765,9 @@ namespace RustToDust.Ymir
             {
                 if (tileSync is not null && warmAllActors && state.Terrain.IsHeightmapMode)
                 {
-                    for (int i = 0; i < state.Contenders.Count; i++)
-                    {
-                        var c = state.Contenders[i];
-                        tileSync.EnsureTileRegion(world, state.Terrain, c.X, c.Z, halfTileRadius: 1);
-                    }
-                    for (int i = 0; i < state.Spectators.Spectators.Count; i++)
-                    {
-                        var s = state.Spectators.Spectators[i];
-                        tileSync.EnsureTileRegion(world, state.Terrain, s.X, s.Z, halfTileRadius: 1);
-                    }
-                    for (int i = 0; i < state.OrbitalDrop.ActivePods.Count; i++)
-                    {
-                        var pod = state.OrbitalDrop.ActivePods[i];
-                        tileSync.EnsureTileRegion(world, state.Terrain, pod.X, pod.Z, halfTileRadius: 0);
-                    }
+                    Span<bool> needed = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
+                    MarkPhysicsOccupancyTiles(state, needed);
+                    tileSync.SyncNeededTiles(world, state.Terrain, needed);
                 }
 
                 ulong boxId = StaticBoxStableIdBase;
@@ -871,6 +851,17 @@ namespace RustToDust.Ymir
             _contenderWalkers.Remove(c.Id);
             if (c.IsGroundedActive)
             {
+                if (State.Terrain.IsHeightmapMode)
+                {
+                    if (c.IsHuman)
+                    {
+                        _tileSync.EnsureTileRegion(_world, State.Terrain, c.X, c.Z, halfTileRadius: 1);
+                    }
+                    else
+                    {
+                        _tileSync.EnsureTileRegion(_world, State.Terrain, c.X, c.Z, halfTileRadius: 0);
+                    }
+                }
                 SpawnContenderBody(c);
             }
         }
@@ -924,42 +915,58 @@ namespace RustToDust.Ymir
             }
         }
 
+        private static void MarkPhysicsOccupancyTiles(MatchState state, Span<bool> needed)
+        {
+            needed.Clear();
+            var terrain = state.Terrain;
+            for (int i = 0; i < state.Contenders.Count; i++)
+            {
+                var c = state.Contenders[i];
+                if (!c.IsGroundedActive)
+                {
+                    continue;
+                }
+                if (c.IsHuman)
+                {
+                    Box3DPhysicsTileSync.MarkTileFootprint(terrain, needed, c.X, c.Z, marginMeters: 28f);
+                }
+                else
+                {
+                    Box3DPhysicsTileSync.MarkTileFootprint(terrain, needed, c.X, c.Z, marginMeters: 16f);
+                }
+            }
+            for (int i = 0; i < state.Spectators.Spectators.Count; i++)
+            {
+                var s = state.Spectators.Spectators[i];
+                if (s.Alive && s.Stance != SpectatorStance.Neutral)
+                {
+                    Box3DPhysicsTileSync.MarkTileFootprint(terrain, needed, s.X, s.Z, marginMeters: 8f);
+                }
+            }
+            for (int i = 0; i < state.OrbitalDrop.ActivePods.Count; i++)
+            {
+                var pod = state.OrbitalDrop.ActivePods[i];
+                if (pod.Y - terrain.SampleHeight(pod.X, pod.Z) <= 80f)
+                {
+                    Box3DPhysicsTileSync.MarkTileRegion(terrain, needed, pod.X, pod.Z, halfTileRadius: 0);
+                }
+            }
+        }
+
         private void EnsureActivePhysicsTilesAndFlush()
         {
             if (!State.Terrain.IsHeightmapMode)
             {
                 return;
             }
-            for (int i = 0; i < State.Contenders.Count; i++)
-            {
-                var c = State.Contenders[i];
-                if (c.Alive)
-                {
-                    _tileSync.EnsureTileRegion(_world, State.Terrain, c.X, c.Z, halfTileRadius: 1);
-                }
-            }
-            for (int i = 0; i < State.Spectators.Spectators.Count; i++)
-            {
-                var s = State.Spectators.Spectators[i];
-                if (s.Alive)
-                {
-                    _tileSync.EnsureTileRegion(_world, State.Terrain, s.X, s.Z, halfTileRadius: 1);
-                }
-            }
-            for (int i = 0; i < State.OrbitalDrop.ActivePods.Count; i++)
-            {
-                var pod = State.OrbitalDrop.ActivePods[i];
-                _tileSync.EnsureTileRegion(_world, State.Terrain, pod.X, pod.Z, halfTileRadius: 0);
-            }
+            Span<bool> needed = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
+            MarkPhysicsOccupancyTiles(State, needed);
+            _tileSync.SyncNeededTiles(_world, State.Terrain, needed);
             _tileSync.FlushDirtyHeightfields(_world, State.Terrain, maxTilesPerTick: 4);
         }
 
         public DropSurfaceSample QueryDropSurface(float x, float z, float footRadius, float referenceMaxY)
         {
-            if (State.Terrain.IsHeightmapMode)
-            {
-                _tileSync.EnsureTileRegion(_world, State.Terrain, x, z, halfTileRadius: 0);
-            }
             return QueryDropSurface(State, _world, x, z, footRadius, referenceMaxY);
         }
 
@@ -1504,7 +1511,8 @@ namespace RustToDust.Ymir
                 Vector3 toGoal = new Vector3(goalX - pos.X, 0f, goalZ - pos.Z);
                 float dist = toGoal.Length();
 
-                // On Sion, StaticHeightField supports settled Neutral Patrons/Exemplars directly so Box3D can sleep them.
+                // On Sion, StaticHeightField supports settled Neutral Patrons/Exemplars directly so Box3D can sleep them,
+                // provided the underlying heightfield tile is currently resident.
                 if (State.MapKind == ArenaMapKind.Sion &&
                     s.Stance == SpectatorStance.Neutral &&
                     s.Tier != SpectatorTier.Tourist &&
@@ -1513,13 +1521,17 @@ namespace RustToDust.Ymir
                     angVel.LengthSquared() < 0.09f &&
                     up.Y > 0.90f)
                 {
-                    view.ForceX[lane] = 0f;
-                    view.ForceY[lane] = 0f;
-                    view.ForceZ[lane] = 0f;
-                    view.TorqueX[lane] = 0f;
-                    view.TorqueY[lane] = 0f;
-                    view.TorqueZ[lane] = 0f;
-                    continue;
+                    State.Terrain.MapWorldToTile(pos.X, pos.Z, out int stx, out int stz);
+                    if (_tileSync.TryGetResidentHandle(stx, stz, State.Terrain.TileGridCount, out _))
+                    {
+                        view.ForceX[lane] = 0f;
+                        view.ForceY[lane] = 0f;
+                        view.ForceZ[lane] = 0f;
+                        view.TorqueX[lane] = 0f;
+                        view.TorqueY[lane] = 0f;
+                        view.TorqueZ[lane] = 0f;
+                        continue;
+                    }
                 }
 
                 Vector3 desiredVel = dist > 0.5f ? Vector3.Normalize(toGoal) * MathF.Min(s.MaxSpeed, dist * 1.5f) : Vector3.Zero;
@@ -3399,14 +3411,6 @@ namespace RustToDust.Ymir
                 };
                 State.ApplyTerrainStamp(ev, recordInLedger: true);
                 _stepEvents.Add(ev);
-            }
-        }
-
-        void IOrdnanceTargetSink.EnsurePhysicsTilesAlongRay(Vector3 origin, Vector3 dir, float distance)
-        {
-            if (State.Terrain.IsHeightmapMode)
-            {
-                _tileSync.EnsureTilesAlongRay(_world, State.Terrain, origin.X, origin.Z, dir.X, dir.Z, distance);
             }
         }
 

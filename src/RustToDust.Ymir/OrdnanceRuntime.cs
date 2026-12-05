@@ -103,7 +103,6 @@ namespace RustToDust.Ymir
             bool isSpectatorShooter,
             int shooterEntityId);
         void StampTerrainImpact(float x, float z, float craterRadius, float craterDepth, float scorchRadius);
-        void EnsurePhysicsTilesAlongRay(Vector3 origin, Vector3 dir, float distance);
     }
 
     public struct LiveOrdnanceInstance
@@ -764,7 +763,6 @@ namespace RustToDust.Ymir
 
             for (int hop = 0; hop < 4 && remaining > 1e-4f; hop++)
             {
-                _sink.EnsurePhysicsTilesAlongRay(castOrigin, dir, remaining);
                 var rayHit = _sink.World.CastRayClosest(
                     (castOrigin.X, castOrigin.Y, castOrigin.Z),
                     (dir.X * remaining, dir.Y * remaining, dir.Z * remaining));
@@ -845,12 +843,13 @@ namespace RustToDust.Ymir
                         return !inst.Active;
                     }
 
+                    bool isTerrainTile = Box3DPhysicsTileSync.IsHeightfieldTileStableId(hitStableId);
                     inst.Pos = boxPoint;
                     HandleProjectileImpact(
                         slotIndex,
-                        HitTargetKind.StaticCover,
-                        (int)hitStableId,
-                        hitStableId,
+                        isTerrainTile ? HitTargetKind.Terrain : HitTargetKind.StaticCover,
+                        isTerrainTile ? -1 : (int)hitStableId,
+                        isTerrainTile ? 0UL : hitStableId,
                         boxPoint,
                         boxNormal,
                         dir);
@@ -1292,7 +1291,6 @@ namespace RustToDust.Ymir
 
             for (int hop = 0; hop < 6 && remainingRange > 0.2f; hop++)
             {
-                _sink.EnsurePhysicsTilesAlongRay(castOrigin, dir, remainingRange);
                 var rayHit = _sink.World.CastRayClosest(
                     (castOrigin.X, castOrigin.Y, castOrigin.Z),
                     (dir.X * remainingRange, dir.Y * remainingRange, dir.Z * remainingRange));
@@ -1414,6 +1412,16 @@ namespace RustToDust.Ymir
                     castOrigin += dir * skip;
                     remainingRange = MathF.Max(0f, remainingRange - skip);
                     continue;
+                }
+
+                if (Box3DPhysicsTileSync.IsHeightfieldTileStableId(rayHit.StableId))
+                {
+                    hitTerrain = true;
+                    terrainHitX = rayHit.Point.X;
+                    terrainHitY = rayHit.Point.Y;
+                    terrainHitZ = rayHit.Point.Z;
+                    hitAny = false;
+                    break;
                 }
 
                 hitAny = true;

@@ -16,6 +16,9 @@ namespace RustToDust.Ymir
         private readonly int[] _syncedStructuralVersions = new int[MaxTiles];
         private float[]? _scratchHeights;
 
+        public static bool IsHeightfieldTileStableId(ulong stableId) =>
+            stableId >= HeightfieldTileStableIdBase && stableId < HeightfieldTileStableIdBase + MaxTiles;
+
         public int ResidentTileCount { get; private set; }
 
         public bool TryGetResidentHandle(int tx, int tz, int tileGridCount, out Box3DSoaBodyHandle handle)
@@ -123,6 +126,88 @@ namespace RustToDust.Ymir
             }
         }
 
+        public static void MarkTileRegion(TerrainField terrain, Span<bool> needed, float worldX, float worldZ, int halfTileRadius)
+        {
+            if (!terrain.IsHeightmapMode)
+            {
+                return;
+            }
+
+            terrain.MapWorldToTile(worldX, worldZ, out int cx, out int cz);
+            int grid = terrain.TileGridCount;
+            int minTx = Math.Max(0, cx - halfTileRadius);
+            int maxTx = Math.Min(grid - 1, cx + halfTileRadius);
+            int minTz = Math.Max(0, cz - halfTileRadius);
+            int maxTz = Math.Min(grid - 1, cz + halfTileRadius);
+
+            for (int tz = minTz; tz <= maxTz; tz++)
+            {
+                for (int tx = minTx; tx <= maxTx; tx++)
+                {
+                    needed[tz * grid + tx] = true;
+                }
+            }
+        }
+
+        public static void MarkTileFootprint(TerrainField terrain, Span<bool> needed, float worldX, float worldZ, float marginMeters)
+        {
+            if (!terrain.IsHeightmapMode)
+            {
+                return;
+            }
+
+            float half = terrain.MapHalfExtent;
+            float r = MathF.Max(0f, marginMeters);
+            terrain.MapWorldToTile(Math.Clamp(worldX - r, -half, half), Math.Clamp(worldZ - r, -half, half), out int minTx, out int minTz);
+            terrain.MapWorldToTile(Math.Clamp(worldX + r, -half, half), Math.Clamp(worldZ + r, -half, half), out int maxTx, out int maxTz);
+            int grid = terrain.TileGridCount;
+
+            for (int tz = minTz; tz <= maxTz; tz++)
+            {
+                for (int tx = minTx; tx <= maxTx; tx++)
+                {
+                    needed[tz * grid + tx] = true;
+                }
+            }
+        }
+
+        public void SyncNeededTiles(Box3DSoaWorld world, TerrainField terrain, ReadOnlySpan<bool> needed)
+        {
+            if (!terrain.IsHeightmapMode)
+            {
+                return;
+            }
+
+            int grid = terrain.TileGridCount;
+            for (int tz = 0; tz < grid; tz++)
+            {
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    int idx = tz * grid + tx;
+                    if (_residentFlags[idx] && !needed[idx])
+                    {
+                        world.RemoveBody(_residentHandles[idx]);
+                        _residentHandles[idx] = default;
+                        _residentFlags[idx] = false;
+                        _syncedStructuralVersions[idx] = 0;
+                        ResidentTileCount--;
+                    }
+                }
+            }
+
+            for (int tz = 0; tz < grid; tz++)
+            {
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    int idx = tz * grid + tx;
+                    if (needed[idx] && !_residentFlags[idx])
+                    {
+                        EnsureTileResident(world, terrain, tx, tz);
+                    }
+                }
+            }
+        }
+
         public void EnsureTilesAlongRay(
             Box3DSoaWorld world,
             TerrainField terrain,
@@ -152,8 +237,8 @@ namespace RustToDust.Ymir
             float ez = oz + dz * tMax;
             terrain.MapWorldToTile(ex, ez, out int endTx, out int endTz);
 
-            int stepX = dx > 1e-6f ? 1 : (dx < -1e-6f ? -1 : 0);
-            int stepZ = dz > 1e-6f ? 1 : (dz < -1e-6f ? -1 : 0);
+            int stepX = dx > 1e-9f ? 1 : (dx < -1e-9f ? -1 : 0);
+            int stepZ = dz > 1e-9f ? 1 : (dz < -1e-9f ? -1 : 0);
             float tDeltaX = stepX != 0 ? tileSize / MathF.Abs(dx) : float.PositiveInfinity;
             float tDeltaZ = stepZ != 0 ? tileSize / MathF.Abs(dz) : float.PositiveInfinity;
 
@@ -190,6 +275,11 @@ namespace RustToDust.Ymir
                     break;
                 }
             }
+
+            if ((uint)endTx < (uint)grid && (uint)endTz < (uint)grid)
+            {
+                EnsureTileResident(world, terrain, endTx, endTz);
+            }
         }
 
         public int FlushDirtyHeightfields(Box3DSoaWorld world, TerrainField terrain, int maxTilesPerTick = 4)
@@ -201,6 +291,7 @@ namespace RustToDust.Ymir
 
             int grid = terrain.TileGridCount;
             int rebuilt = 0;
+            var view = world.View;
             for (int tz = 0; tz < grid; tz++)
             {
                 for (int tx = 0; tx < grid; tx++)
@@ -212,6 +303,10 @@ namespace RustToDust.Ymir
                     }
                     if (terrain.StructuralTileVersions[tx, tz] != _syncedStructuralVersions[idx])
                     {
+                        if (view.Count >= view.Capacity - 8)
+                        {
+                            return rebuilt;
+                        }
                         if (EnsureTileResident(world, terrain, tx, tz))
                         {
                             rebuilt++;
@@ -267,7 +362,7 @@ namespace RustToDust.Ymir
 
         private static bool SlabClip(float o, float d, float minB, float maxB, ref float tMin, ref float tMax)
         {
-            if (MathF.Abs(d) < 1e-6f)
+            if (MathF.Abs(d) < 1e-9f)
             {
                 return o >= minB && o <= maxB;
             }

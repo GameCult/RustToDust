@@ -55,8 +55,10 @@ namespace RustToDust.Net
         private readonly List<ISimEvent> _hostPendingEvents = new();
         private readonly List<TerrainStampEvent> _terrainStampHistory = new();
         private readonly List<int>[,] _tileStampHistory = new List<int>[16, 16];
-        private readonly string? _scarFilePath;
+        private readonly string? _configuredScarPath;
+        private readonly ArenaMapKind _initialMapKind;
         private readonly bool _persistScars;
+        private readonly Dictionary<ArenaMapKind, ArenaScarLedgerSnapshot> _inMemoryScarsByMap = new();
         private readonly int _maxHumans;
         private readonly double _autoRestartSec;
         private readonly bool _allowClientReset;
@@ -108,9 +110,8 @@ namespace RustToDust.Net
             _restartToLobby = restartToLobby;
             _squadSize = (byte)Math.Clamp((int)squadSize, 1, 4);
             _persistScars = persistScars;
-            _scarFilePath = persistScars
-                ? (string.IsNullOrWhiteSpace(scarFilePath) ? ArenaScarLedgerStore.GetDefaultPath(mapKind) : scarFilePath)
-                : null;
+            _configuredScarPath = scarFilePath;
+            _initialMapKind = mapKind;
             for (int tz = 0; tz < 16; tz++)
             {
                 for (int tx = 0; tx < 16; tx++)
@@ -139,20 +140,18 @@ namespace RustToDust.Net
             _server.PeerDisconnected += OnTransportPeerDisconnected;
 
             ArenaScarLedgerSnapshot? initialScars = null;
-            if (_persistScars && _scarFilePath is not null)
+            string? initScarPath = _persistScars ? ResolveScarFilePath(_configuredScarPath, _initialMapKind, mapKind) : null;
+            if (_persistScars && initScarPath is not null)
             {
+                string fp = GetAssetFingerprint(seed, mapKind);
                 if (repairScarsOnStart)
                 {
-                    var emptySnap = new ArenaScarLedgerSnapshot
-                    {
-                        AssetFingerprint = mapKind == ArenaMapKind.Sion ? SionMapLoader.Load().AssetFingerprint : $"desert:{seed}"
-                    };
-                    ArenaScarLedgerStore.Save(_scarFilePath, emptySnap);
+                    var emptySnap = new ArenaScarLedgerSnapshot { AssetFingerprint = fp };
+                    ArenaScarLedgerStore.Save(initScarPath, emptySnap);
                 }
                 else
                 {
-                    string fp = mapKind == ArenaMapKind.Sion ? SionMapLoader.Load().AssetFingerprint : $"desert:{seed}";
-                    initialScars = ArenaScarLedgerStore.Load(_scarFilePath, fp);
+                    initialScars = ArenaScarLedgerStore.Load(initScarPath, fp);
                 }
             }
 
@@ -218,16 +217,35 @@ namespace RustToDust.Net
             {
                 _hostCallsign = _session.State.Contenders[_hostContenderId.Value].Name;
             }
-            ArenaScarLedgerSnapshot? preservedScars = null;
-            if (mapKind == _session.State.MapKind)
+            if (repairScars)
             {
-                if (repairScars)
-                {
-                    _session.State.RepairArenaScars();
-                }
+                _session.State.RepairArenaScars();
+                _inMemoryScarsByMap.Remove(mapKind);
+            }
+            ArenaMapKind prevMapKind = _session.State.MapKind;
+            _inMemoryScarsByMap[prevMapKind] = _session.State.ScarLedger.ToSnapshot();
+            FlushScarLedgerIfDirty();
+
+            ArenaScarLedgerSnapshot? preservedScars = null;
+            if (mapKind == prevMapKind)
+            {
                 preservedScars = _session.State.ScarLedger.ToSnapshot();
             }
-            FlushScarLedgerIfDirty();
+            else if (!repairScars)
+            {
+                string expectedFp = GetAssetFingerprint(seed, mapKind);
+                if (_inMemoryScarsByMap.TryGetValue(mapKind, out var memScars) &&
+                    string.Equals(memScars.AssetFingerprint, expectedFp, StringComparison.Ordinal))
+                {
+                    preservedScars = memScars;
+                }
+                else if (_persistScars)
+                {
+                    string targetPath = ResolveScarFilePath(_configuredScarPath, _initialMapKind, mapKind);
+                    preservedScars = ArenaScarLedgerStore.Load(targetPath, expectedFp);
+                }
+            }
+
             _session.Dispose();
             _session = new ArenaSession(seed, mapKind, slot0Human: _hostContenderId == 0, startInLobby: startInLobby, squadSize: _squadSize, initialScars: preservedScars);
             _matchGeneration++;
@@ -1949,6 +1967,7 @@ namespace RustToDust.Net
         public void RepairArenaScars()
         {
             _session.RepairArenaScars();
+            _inMemoryScarsByMap.Remove(_session.State.MapKind);
             _terrainStampHistory.Clear();
             ClearTileStampHistory();
             FlushScarLedgerIfDirty();
@@ -2044,17 +2063,58 @@ namespace RustToDust.Net
             }
         }
 
+        public static string ResolveScarFilePath(string? configuredPath, ArenaMapKind initialMapKind, ArenaMapKind targetMapKind)
+        {
+            if (string.IsNullOrWhiteSpace(configuredPath))
+            {
+                return ArenaScarLedgerStore.GetDefaultPath(targetMapKind);
+            }
+
+            string mapTag = targetMapKind == ArenaMapKind.Sion ? "sion" : "desert";
+            if (configuredPath.EndsWith(Path.DirectorySeparatorChar) ||
+                configuredPath.EndsWith(Path.AltDirectorySeparatorChar) ||
+                Directory.Exists(configuredPath))
+            {
+                return Path.Combine(configuredPath, $"{mapTag}_scars_default.cultcache");
+            }
+
+            if (targetMapKind == initialMapKind)
+            {
+                return configuredPath;
+            }
+
+            string dir = Path.GetDirectoryName(configuredPath) ?? ".";
+            string fileName = Path.GetFileName(configuredPath);
+            string initTag = initialMapKind == ArenaMapKind.Sion ? "sion" : "desert";
+            if (fileName.StartsWith(initTag + "_", StringComparison.OrdinalIgnoreCase))
+            {
+                return Path.Combine(dir, mapTag + fileName.Substring(initTag.Length));
+            }
+
+            string stem = Path.GetFileNameWithoutExtension(fileName);
+            string ext = Path.GetExtension(fileName);
+            return Path.Combine(dir, $"{stem}.{mapTag}{ext}");
+        }
+
+        private static string GetAssetFingerprint(int seed, ArenaMapKind mapKind) =>
+            mapKind == ArenaMapKind.Sion ? SionMapLoader.Load().AssetFingerprint : $"desert:{seed}";
+
         private void FlushScarLedgerIfDirty()
         {
-            if (!_persistScars || string.IsNullOrWhiteSpace(_scarFilePath))
+            if (!_persistScars)
             {
                 return;
             }
-            if (!_session.State.ScarLedger.IsDirty && File.Exists(_scarFilePath))
+            string scarPath = ResolveScarFilePath(_configuredScarPath, _initialMapKind, _session.State.MapKind);
+            if (string.IsNullOrWhiteSpace(scarPath))
             {
                 return;
             }
-            ArenaScarLedgerStore.Save(_scarFilePath, _session.State.ScarLedger.ToSnapshot());
+            if (!_session.State.ScarLedger.IsDirty && File.Exists(scarPath))
+            {
+                return;
+            }
+            ArenaScarLedgerStore.Save(scarPath, _session.State.ScarLedger.ToSnapshot());
             _session.State.ScarLedger.IsDirty = false;
             _lastScarSaveTick = _simTick;
         }

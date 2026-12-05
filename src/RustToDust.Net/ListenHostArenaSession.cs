@@ -94,6 +94,8 @@ namespace RustToDust.Net
         public bool RequestEquipCargo(int cargoIndex, string hardpointId) =>
             _host.TryEquipHostCargo(cargoIndex, hardpointId);
 
+        public void RepairArenaScars() => _host.RepairArenaScars();
+
         public void RequestNewMatch(int seed, ArenaMapKind mapKind) =>
             _host.ResetMatch(seed, mapKind);
 

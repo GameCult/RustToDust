@@ -52,7 +52,7 @@ namespace RustToDust.Core
     public sealed class ArenaScarLedger
     {
         public const int MaxPersistentTerrainScars = 4096;
-        public const float CraterCoalesceRadiusMeters = 0.75f;
+        public const float CraterCoalesceRadiusMeters = TerrainField.CraterCoalesceRadiusMeters;
 
         private readonly List<TerrainScarEntry> _terrain = new();
         private readonly Dictionary<ushort, BuildingScarEntry> _buildings = new();
@@ -79,6 +79,12 @@ namespace RustToDust.Core
             if (stampKind == TerrainStampKind.Track)
             {
                 return;
+            }
+
+            if (stampKind == TerrainStampKind.Crater)
+            {
+                radius = Math.Clamp(radius, 1.2f, 16f);
+                depth = Math.Clamp(MathF.Abs(depth), 0.15f, 4.5f);
             }
 
             float coalesceSq = CraterCoalesceRadiusMeters * CraterCoalesceRadiusMeters;

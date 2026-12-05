@@ -2260,7 +2260,7 @@ def main() -> None:
     print(
         f"[Sion Baker] Summary: {len(manifest_entries)} buildings across {len(non_empty_tiles)} tiles | "
         f"LOD1+LOD2 GLBs = {combined_glb_bytes/1e6:.2f} MB (< 28 MB limit) | "
-        f"Total assets/maps/sion = {total_assets_bytes/1e6:.2f} MB (< 40 MB limit)"
+        f"Total assets/maps/sion = {total_assets_bytes/1e6:.2f} MB (< 85 MB limit)"
     )
     if combined_glb_bytes >= MAX_TILES_GLB_BYTES:
         raise RuntimeError(f"Combined tile GLB budget exceeded: {combined_glb_bytes} bytes >= {MAX_TILES_GLB_BYTES}")

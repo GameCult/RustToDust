@@ -43,6 +43,7 @@ namespace RustToDust.Core
         public const float MaxWorldHeight = 52f;
         public const float HeightSpan = MaxWorldHeight - MinWorldHeight; // 70m
         public const int MaxDynamicDecals = 256;
+        public const float CraterCoalesceRadiusMeters = 0.75f;
 
         private readonly record struct BrushPrecomp(
             float CosR,
@@ -475,6 +476,40 @@ namespace RustToDust.Core
         {
             float clampedR = Math.Clamp(radius, 1.2f, 16f);
             float clampedDepth = Math.Clamp(MathF.Abs(depth), 0.15f, 4.5f);
+
+            const float coalesceSq = CraterCoalesceRadiusMeters * CraterCoalesceRadiusMeters;
+            for (int i = _brushes.Count - 1; i >= 0; i--)
+            {
+                var existing = _brushes[i];
+                if (existing.Kind != TerrainBrushKind.Crater || !existing.Dynamic)
+                {
+                    continue;
+                }
+
+                float dx = existing.X - x;
+                float dz = existing.Z - z;
+                if (dx * dx + dz * dz < coalesceSq)
+                {
+                    float newR = MathF.Max(existing.RadiusX, clampedR);
+                    float existingDepth = MathF.Abs(existing.HeightDelta);
+                    float newDepth = MathF.Max(existingDepth, clampedDepth);
+                    if (newR > existing.RadiusX || newDepth > existingDepth)
+                    {
+                        UnregisterBrushFromTiles(i, in existing);
+                        var updated = existing with
+                        {
+                            RadiusX = newR,
+                            RadiusZ = newR,
+                            HeightDelta = -newDepth
+                        };
+                        _brushes[i] = updated;
+                        _brushPrecomps[i] = BrushPrecomp.From(in updated);
+                        RegisterBrushInTiles(i, in updated, incrementTileVersion: true);
+                    }
+                    return;
+                }
+            }
+
             AddBrush(new TerrainBrush(
                 Id: 0,
                 Kind: TerrainBrushKind.Crater,
@@ -605,13 +640,16 @@ namespace RustToDust.Core
 
             float h = SampleBaseHeight(cx, cz);
 
-            WorldToAccelCell(cx, cz, out int acx, out int acz);
-            var indices = _cellBrushIndices[acz * AccelGridCount + acx];
-            for (int i = 0; i < indices.Count; i++)
+            if (_brushes.Count > 0)
             {
-                int idx = indices[i];
-                var b = _brushes[idx];
-                h += EvaluateBrushHeightFast(in b, _brushPrecomps[idx], cx, cz);
+                WorldToAccelCell(cx, cz, out int acx, out int acz);
+                var indices = _cellBrushIndices[acz * AccelGridCount + acx];
+                for (int i = 0; i < indices.Count; i++)
+                {
+                    int idx = indices[i];
+                    var b = _brushes[idx];
+                    h += EvaluateBrushHeightFast(in b, _brushPrecomps[idx], cx, cz);
+                }
             }
 
             return Math.Clamp(h, MapMinHeight, MapMaxHeight);

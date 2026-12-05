@@ -61,6 +61,8 @@ public partial class TerrainRenderer : Node3D
         public int BakedVisualVersion = -1;
         public int LruSlotIndex = -1;
         public float TileQuads = 192f;
+        public float SentTileQuads = -1f;
+        public Vector4 SentNeighborQuads = new(-1f, -1f, -1f, -1f);
     }
 
     private sealed class LruSlot
@@ -119,7 +121,10 @@ public partial class TerrainRenderer : Node3D
 
     private TerrainField? _lastTerrain;
     private SionMapData? _lastSionMap;
+    private Vector3 _lastCamPos;
     private int _rebakeCursor;
+    private readonly List<(int Idx, float DistSq)> _scarCandidateScratch = new(256);
+    private readonly List<(int Slot, float DistSq)> _lodResidentScratch = new(MaxGpuScarTiles);
 
     // Render-thread compute state
     private readonly object _jobLock = new();
@@ -219,6 +224,14 @@ public partial class TerrainRenderer : Node3D
                 }
             }
         }
+        for (int i = 0; i < _lruPool.Length; i++)
+        {
+            if (_lruPool[i] is not null)
+            {
+                _lruPool[i].AssignedTileIndex = -1;
+                _lruPool[i].LastUsedSeq = 0;
+            }
+        }
         BakedTileCount = 0;
         DirtyRebakes = 0;
         _rebakeCursor = 0;
@@ -230,8 +243,8 @@ public partial class TerrainRenderer : Node3D
         bool mapChanged = !ReferenceEquals(_lastTerrain, terrain) || !ReferenceEquals(_lastSionMap, sionMap);
         if (mapChanged)
         {
-            EnsureGridAllocated(terrain, sionMap);
             InvalidateAll();
+            EnsureGridAllocated(terrain, sionMap);
             _lastTerrain = terrain;
             _lastSionMap = sionMap;
         }
@@ -244,19 +257,92 @@ public partial class TerrainRenderer : Node3D
         int grid = terrain.TileGridCount;
         int totalTiles = grid * grid;
         bool isSion = sionMap is not null;
+        float halfTile = _tileSize * 0.5f;
 
-        // 1. Structural dirty tiles and uninitialized tiles bake immediately (never throttled)
+        Span<bool> wantSlot = stackalloc bool[totalTiles];
+        if (!isSion)
+        {
+            wantSlot.Fill(true);
+        }
+        else
+        {
+            _scarCandidateScratch.Clear();
+            for (int tz = 0; tz < grid; tz++)
+            {
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    if (terrain.GetTileBrushIndices(tx, tz).Count > 0)
+                    {
+                        var tile = _tiles[tx, tz];
+                        float dx = (tile.OriginX + halfTile) - _lastCamPos.X;
+                        float dz = (tile.OriginZ + halfTile) - _lastCamPos.Z;
+                        _scarCandidateScratch.Add((tz * grid + tx, dx * dx + dz * dz));
+                    }
+                }
+            }
+
+            if (_scarCandidateScratch.Count <= MaxGpuScarTiles)
+            {
+                for (int i = 0; i < _scarCandidateScratch.Count; i++)
+                {
+                    wantSlot[_scarCandidateScratch[i].Idx] = true;
+                }
+            }
+            else
+            {
+                _scarCandidateScratch.Sort((a, b) => a.DistSq.CompareTo(b.DistSq));
+                for (int i = 0; i < MaxGpuScarTiles; i++)
+                {
+                    wantSlot[_scarCandidateScratch[i].Idx] = true;
+                }
+            }
+        }
+
+        // 0. Release LRU slots on tiles outside the active top-96 scarred set (graceful Layer-0 DEM fallback)
         for (int tz = 0; tz < grid; tz++)
         {
             for (int tx = 0; tx < grid; tx++)
             {
+                int idx = tz * grid + tx;
+                if (!wantSlot[idx])
+                {
+                    var tile = _tiles[tx, tz];
+                    if (tile.LruSlotIndex >= 0)
+                    {
+                        ReleaseTileSlot(tile);
+                        tile.SurfaceMat.SetShaderParameter("delta_height_tex", _neutralDeltaHeightTex);
+                        tile.SurfaceMat.SetShaderParameter("delta_albedo_tex", _neutralDeltaAlbedoTex);
+                    }
+                }
+            }
+        }
+
+        // 1. Structural dirty tiles, uninitialized tiles, and newly promoted top-96 tiles bake immediately (never throttled)
+        for (int tz = 0; tz < grid; tz++)
+        {
+            for (int tx = 0; tx < grid; tx++)
+            {
+                int idx = tz * grid + tx;
                 var tile = _tiles[tx, tz];
                 int structVer = terrain.StructuralTileVersions[tx, tz];
                 int visVer = terrain.VisualTileVersions[tx, tz];
                 bool isUninit = tile.BakedVisualVersion < 0;
-                bool isStructDirty = tile.BakedStructuralVersion != structVer;
 
-                if (isUninit || isStructDirty)
+                if (!wantSlot[idx])
+                {
+                    if (isUninit)
+                    {
+                        BakedTileCount++;
+                    }
+                    tile.BakedStructuralVersion = structVer;
+                    tile.BakedVisualVersion = visVer;
+                    continue;
+                }
+
+                bool isStructDirty = tile.BakedStructuralVersion != structVer;
+                bool needsSlotReacquire = tile.LruSlotIndex < 0;
+
+                if (isUninit || isStructDirty || needsSlotReacquire)
                 {
                     EnqueueTileBake(tx, tz, tile, terrain, isSion);
                     if (isUninit)
@@ -273,12 +359,16 @@ public partial class TerrainRenderer : Node3D
             }
         }
 
-        // 2. Remaining passive visual dirty tiles (Tracks / Scorch) throttled to <= MaxDirtyRebakesPerSync (4)
+        // 2. Remaining passive visual dirty tiles (Tracks / Scorch) inside top-96 throttled to <= MaxDirtyRebakesPerSync (4)
         int rebakedThisSync = 0;
         int startCursor = _rebakeCursor;
         for (int step = 0; step < totalTiles; step++)
         {
             int idx = (startCursor + step) % totalTiles;
+            if (!wantSlot[idx])
+            {
+                continue;
+            }
             int tx = idx % grid;
             int tz = idx / grid;
             var tile = _tiles[tx, tz];
@@ -327,6 +417,7 @@ public partial class TerrainRenderer : Node3D
 
     public void UpdateTileLod(Vector3 camPos)
     {
+        _lastCamPos = camPos;
         if (_tiles is null)
         {
             return;
@@ -336,6 +427,7 @@ public partial class TerrainRenderer : Node3D
         const float midRadiusSq = 780f * 780f;
         const float shadowRadiusSq = 360f * 360f;
         float halfTile = _tileSize * 0.5f;
+        _lodResidentScratch.Clear();
 
         for (int tz = 0; tz < _gridCount; tz++)
         {
@@ -347,6 +439,11 @@ public partial class TerrainRenderer : Node3D
                 float dx = cx - camPos.X;
                 float dz = cz - camPos.Z;
                 float d2 = dx * dx + dz * dz;
+
+                if (tile.LruSlotIndex >= 0)
+                {
+                    _lodResidentScratch.Add((tile.LruSlotIndex, d2));
+                }
 
                 PlaneMesh desiredMesh;
                 float quads;
@@ -391,9 +488,27 @@ public partial class TerrainRenderer : Node3D
                 float qRight = tx < _gridCount - 1 ? _tiles[tx + 1, tz].TileQuads : qSelf;
                 float qTop = tz > 0 ? _tiles[tx, tz - 1].TileQuads : qSelf;
                 float qBottom = tz < _gridCount - 1 ? _tiles[tx, tz + 1].TileQuads : qSelf;
+                var nq = new Vector4(qLeft, qRight, qTop, qBottom);
 
-                tile.SurfaceMat.SetShaderParameter("tile_quads", qSelf);
-                tile.SurfaceMat.SetShaderParameter("neighbor_quads", new Vector4(qLeft, qRight, qTop, qBottom));
+                if (tile.SentTileQuads != qSelf)
+                {
+                    tile.SurfaceMat.SetShaderParameter("tile_quads", qSelf);
+                    tile.SentTileQuads = qSelf;
+                }
+                if (tile.SentNeighborQuads != nq)
+                {
+                    tile.SurfaceMat.SetShaderParameter("neighbor_quads", nq);
+                    tile.SentNeighborQuads = nq;
+                }
+            }
+        }
+
+        if (_lodResidentScratch.Count > 0)
+        {
+            _lodResidentScratch.Sort((a, b) => b.DistSq.CompareTo(a.DistSq));
+            for (int i = 0; i < _lodResidentScratch.Count; i++)
+            {
+                _lruPool[_lodResidentScratch[i].Slot].LastUsedSeq = ++_lruClock;
             }
         }
     }
