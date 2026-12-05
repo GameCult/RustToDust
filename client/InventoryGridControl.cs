@@ -724,7 +724,7 @@ public partial class InventoryGridControl : Control
 
                 // Dark shadow for crisp legibility over bright thermal glow
                 DrawString(
-                    ThemeDB.FallbackFont,
+                    UiFonts.Regular,
                     pos + new Vector2(7f, fontSize + 6f),
                     tag,
                     HorizontalAlignment.Left,
@@ -733,7 +733,7 @@ public partial class InventoryGridControl : Control
                     new Color(0.04f, 0.05f, 0.04f, alpha * 0.9f));
 
                 DrawString(
-                    ThemeDB.FallbackFont,
+                    UiFonts.Regular,
                     pos + new Vector2(6f, fontSize + 5f),
                     tag,
                     HorizontalAlignment.Left,

@@ -24,9 +24,7 @@ public partial class ArenaRenderer : Node3D
         public required VehicleVisualInstance Visual;
         public MeshInstance3D? HaloMesh;
         public StandardMaterial3D? HaloMat;
-        public MeshInstance3D? LaserMesh;
         public SpectatorStance? LastHaloStance;
-        public bool LastLaserVisible;
         public float RigDtAccum;
         public int RigSkipFrames;
     }
@@ -728,10 +726,6 @@ public partial class ArenaRenderer : Node3D
                         hiddenVis.Visual.SyncDamageAndHeat(s.Grid, _debris, Vector3.Zero);
                     }
                     hiddenVis.Visual.Root.Visible = false;
-                    if (hiddenVis.LaserMesh is not null)
-                    {
-                        hiddenVis.LaserMesh.Visible = false;
-                    }
                 }
                 continue;
             }
@@ -853,42 +847,6 @@ public partial class ArenaRenderer : Node3D
                     vis.HaloMat.EmissionEnergyMultiplier = pulse;
                 }
             }
-
-            // Lock-on laser beam when Cleared or Provoked
-            if (vis.LaserMesh is not null)
-            {
-                if (s.Stance != SpectatorStance.Neutral && s.HasTargetLos && target is { Alive: true } &&
-                    (target.Id == session.LocalContenderId || session.IsContenderVisible(target.Id)))
-                {
-                    Vector3 start = specPos + new Vector3(0f, s.Grid.Spec.HalfHeight * 0.7f, 0f);
-                    var (targetPos, _, _) = session.GetInterpolatedContenderPose(target.Id, alpha);
-                    Vector3 end = new Vector3(targetPos.X, targetPos.Y + target.Grid.Spec.HalfHeight * 0.3f, targetPos.Z);
-                    float dist = start.DistanceTo(end);
-                    if (dist > 0.5f)
-                    {
-                        if (!vis.LastLaserVisible)
-                        {
-                            vis.LastLaserVisible = true;
-                            vis.LaserMesh.Visible = true;
-                        }
-                        vis.LaserMesh.GlobalPosition = (start + end) * 0.5f;
-                        Vector3 dir = (end - start).Normalized();
-                        Vector3 up = MathF.Abs(dir.Dot(Vector3.Up)) > 0.99f ? Vector3.Right : Vector3.Up;
-                        vis.LaserMesh.LookAt(end, up);
-                        vis.LaserMesh.Scale = new Vector3(1f, 1f, dist);
-                    }
-                    else if (vis.LastLaserVisible)
-                    {
-                        vis.LastLaserVisible = false;
-                        vis.LaserMesh.Visible = false;
-                    }
-                }
-                else if (vis.LastLaserVisible)
-                {
-                    vis.LastLaserVisible = false;
-                    vis.LaserMesh.Visible = false;
-                }
-            }
         }
     }
 
@@ -910,30 +868,11 @@ public partial class ArenaRenderer : Node3D
         };
         instance.Root.AddChild(halo);
 
-        var laserMat = new StandardMaterial3D
-        {
-            AlbedoColor = new Color(2.2f, 0.24f, 0.20f, 0.85f),
-            EmissionEnabled = true,
-            Emission = new Color(1f, 0.12f, 0.1f),
-            EmissionEnergyMultiplier = 2.2f,
-            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-            Transparency = BaseMaterial3D.TransparencyEnum.Alpha
-        };
-        var laser = new MeshInstance3D
-        {
-            Mesh = new BoxMesh { Size = new Vector3(0.08f, 0.08f, 1.0f) },
-            MaterialOverride = laserMat,
-            Visible = false,
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
-        };
-        _actorsGroup.AddChild(laser);
-
         return new ActorVisual
         {
             Visual = instance,
             HaloMesh = halo,
-            HaloMat = haloMat,
-            LaserMesh = laser
+            HaloMat = haloMat
         };
     }
 

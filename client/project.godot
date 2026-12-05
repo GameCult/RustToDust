@@ -20,6 +20,10 @@ window/stretch/mode="canvas_items"
 
 project/assembly_name="RustToDust.Client"
 
+[gui]
+
+theme/custom_font="res://fonts/MonaspaceKrypton-Regular.otf"
+
 [physics]
 
 ; Godot's physics is switched off: Ymir is the only physics world. ArenaSession ticks at 60 Hz.
