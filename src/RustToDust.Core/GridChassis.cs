@@ -890,10 +890,12 @@ namespace RustToDust.Core
             UpdateMountedTelemetry();
         }
 
-        public void ApplyReplicatedCoreHpRatio(float coreHpRatio)
+        public void ApplyReplicatedCoreHpRatio(float coreHpRatio, bool alive)
         {
             if (MaxCoreHp <= 0f) return;
-            CoreHp = Math.Clamp(coreHpRatio, 0f, 1f) * MaxCoreHp;
+            CoreHp = alive
+                ? MathF.Max(0.01f, Math.Clamp(coreHpRatio, 0f, 1f) * MaxCoreHp)
+                : 0f;
         }
 
         public void ApplyReplicatedThermal(ReadOnlySpan<byte> quantizedCellTemps, ReadOnlySpan<float> mountedTemps, ReadOnlySpan<float> mountedCooldowns)
