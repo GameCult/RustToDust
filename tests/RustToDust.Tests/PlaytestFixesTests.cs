@@ -452,5 +452,65 @@ namespace RustToDust.Tests
                     $"Ultra-close 2.2m muzzle overshot target Z! startZ={tracer.StartZ:F2}, targetZ={target.Z:F2}");
             }
         }
+
+        [Fact]
+        public void EqualStart_50Seeds_DesertAndSion_AllPairsAtLeast220m()
+        {
+            foreach (var map in new[] { ArenaMapKind.Desert, ArenaMapKind.Sion })
+            {
+                for (int seed = 1; seed <= 50; seed++)
+                {
+                    var state = new MatchState(seed, map);
+                    Assert.Equal(MatchState.ContenderCount, state.Contenders.Count);
+
+                    float minDist = float.PositiveInfinity;
+                    int minA = -1, minB = -1;
+                    for (int i = 0; i < state.Contenders.Count; i++)
+                    {
+                        for (int j = i + 1; j < state.Contenders.Count; j++)
+                        {
+                            float dx = state.Contenders[i].X - state.Contenders[j].X;
+                            float dz = state.Contenders[i].Z - state.Contenders[j].Z;
+                            float d = MathF.Sqrt(dx * dx + dz * dz);
+                            if (d < minDist)
+                            {
+                                minDist = d;
+                                minA = i;
+                                minB = j;
+                            }
+                        }
+                    }
+
+                    Assert.True(minDist >= 220.0f,
+                        $"Map={map}, Seed={seed}: Contenders {minA} and {minB} pairwise separation {minDist:F2}m < 220.0m");
+                }
+            }
+        }
+
+        [Fact]
+        public void AiScavenge_PrefersBetterUpgradeInPickupRange_OverCloserInferiorWreck()
+        {
+            using var session = new ArenaSession(seed: 42, ArenaMapKind.Desert);
+            IsolateContenders(session, 0, 1);
+            var player = session.State.Player;
+            var ai = session.State.Contenders[1];
+
+            foreach (var d in session.State.GroundDrops)
+            {
+                d.PickedUp = true;
+            }
+
+            session.SetContenderPose(player.Id, -450f, -450f, yaw: 0f);
+            session.SetContenderPose(ai.Id, 0f, 0f, yaw: 0f);
+            ai.AiScavengeCooldown = 0f;
+
+            // Closer abandoned Jackal wreck at 1.5m vs superior Hornet at 5.5m (both within PickupRadius = 7.0m)
+            session.State.SpawnChassisDrop(0f, 1.5f, Catalog.Jackal);
+            session.State.SpawnChassisDrop(0f, 5.5f, Catalog.Hornet);
+
+            session.Step(new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
+
+            Assert.Equal(Catalog.Hornet.Id, ai.Grid.Spec.Id);
+        }
     }
 }

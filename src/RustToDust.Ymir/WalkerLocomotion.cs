@@ -842,35 +842,47 @@ namespace RustToDust.Ymir
             float terrainRateY = Math.Clamp(rawTerrainRateY, -12f, 11f);
             float plantedYSum = 0f;
             int plantedYCount = 0;
+            float uphillFootGroundY = comGroundY;
             for (int i = 0; i < n; i++)
             {
                 if (ws.Planted[i])
                 {
                     plantedYSum += ws.FootSole[i].Y;
                     plantedYCount++;
+                    Vector3 footNorm = WalkerState.SampleTerrainNormal(terrain, ws.FootSole[i].X, ws.FootSole[i].Z);
+                    if (footNorm.Y >= 0.78f && ws.FootSole[i].Y > uphillFootGroundY)
+                    {
+                        uphillFootGroundY = ws.FootSole[i].Y;
+                    }
                 }
             }
             float supportGroundY = plantedYCount > 0
                 ? Math.Clamp(plantedYSum / plantedYCount, comGroundY - 0.03f * scale, comGroundY + 0.18f * scale)
                 : comGroundY;
-            // When sprinting uphill on traversable slopes (aheadNormal.Y >= 0.78), track rising terrain ahead so tall fast bipeds don't sink into steep dunes
+            // Track rising traversable slopes (aheadNormal.Y >= 0.78) from planted uphill feet and forward probe so wide/heavy hulls raise cleanly over hills
             float effectiveGroundY = MathF.Max(supportGroundY, comGroundY);
-            if (horizSpeed > 2.0f)
+            float slopeGroundY = uphillFootGroundY;
+            Vector2 probeVec = horizSpeed > 1.0f
+                ? new Vector2(vel.X / horizSpeed, vel.Z / horizSpeed)
+                : (desiredSpeed > 0.1f
+                    ? new Vector2(desiredHorizVel.X / desiredSpeed, desiredHorizVel.Z / desiredSpeed)
+                    : new Vector2(fwd.X, fwd.Z));
+            float leadDist = Math.Clamp(MathF.Max(horizSpeed * 0.08f, view.Size2[lane] * 0.65f), 1.5f, 5.5f);
+            float ax = comPos.X + probeVec.X * leadDist;
+            float az = comPos.Z + probeVec.Y * leadDist;
+            Vector3 aheadNorm = WalkerState.SampleTerrainNormal(terrain, ax, az);
+            if (aheadNorm.Y >= 0.78f)
             {
-                float vxDir = vel.X / horizSpeed;
-                float vzDir = vel.Z / horizSpeed;
-                float leadDist = MathF.Min(horizSpeed * 0.06f, 2.2f);
-                float ax = comPos.X + vxDir * leadDist;
-                float az = comPos.Z + vzDir * leadDist;
-                Vector3 aheadNorm = WalkerState.SampleTerrainNormal(terrain, ax, az);
-                if (aheadNorm.Y >= 0.78f)
+                float aheadH = terrain.SampleHeight(ax, az);
+                if (aheadH > slopeGroundY)
                 {
-                    float aheadH = terrain.SampleHeight(ax, az);
-                    if (aheadH > comGroundY)
-                    {
-                        effectiveGroundY = MathF.Max(effectiveGroundY, (comGroundY + aheadH) * 0.5f);
-                    }
+                    slopeGroundY = aheadH;
                 }
+            }
+            if (slopeGroundY > comGroundY)
+            {
+                float climbLift = MathF.Min(0.75f * scale, (slopeGroundY - comGroundY) * 0.45f);
+                effectiveGroundY = MathF.Max(effectiveGroundY, comGroundY + climbLift);
             }
             float targetY = effectiveGroundY + rideHeight;
 
@@ -880,7 +892,7 @@ namespace RustToDust.Ymir
                 mass * 10.5f * (terrainRateY - vel.Y));
             float penThresh = MathF.Min(geom.ModelHalfHeight * scale, rideHeight) - 0.01f * scale;
             float hullBottomPen = (comGroundY + penThresh) - comPos.Y;
-            if (!ws.IsAirborne && terrainNormal.Y < 0.975f && (vel.Y - terrainRateY) < 0.4f && comPos.Y <= comGroundY + geom.ModelHalfHeight * scale + 0.45f * scale)
+            if (!ws.IsAirborne && terrainNormal.Y < 0.975f && (vel.Y - terrainRateY) < 0.4f && comPos.Y <= targetY + 0.45f * scale)
             {
                 fyDes = MathF.Max(fyDes, mass * Gravity);
             }

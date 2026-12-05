@@ -710,5 +710,134 @@ namespace RustToDust.Tests
                 Assert.True(finalSlide < 0.18f, $"{spec.Id} Sion slope release: 1.0s slide={finalSlide:F4}m >= 0.18m");
             }
         }
+
+        [Fact]
+        public void HybridB_Bastion_SteepSionHills_15To22Deg_ClimbsWithoutBeaching()
+        {
+            using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Sion);
+            for (int i = 1; i < session.State.Contenders.Count; i++)
+            {
+                session.SetContenderPose(i, 900f + i * 16f, 900f);
+            }
+
+            var sion = session.State.SionMap!;
+            var sites = new System.Collections.Generic.List<(float X, float Z, float Yaw, float Ny)>();
+            for (float r = 60f; r <= 720f && sites.Count < 3; r += 25f)
+            {
+                for (int a = 0; a < 48 && sites.Count < 3; a++)
+                {
+                    float ang = a * (MathF.Tau / 48f);
+                    float x = MathF.Cos(ang) * r;
+                    float z = MathF.Sin(ang) * r;
+                    if (sion.IsInsideAnyBuildingXz(x, z, 14f)) continue;
+                    var (nx, ny, nz) = session.State.Terrain.SampleNormal(x, z);
+                    if (ny < 0.925f || ny > 0.966f) continue;
+
+                    float yaw = MathF.Atan2(-nx, -nz);
+                    float fx = MathF.Sin(yaw);
+                    float fz = MathF.Cos(yaw);
+                    float rx = -fz;
+                    float rz = fx;
+                    bool clear = true;
+                    foreach (float lat in new[] { -7.5f, 0f, 7.5f })
+                    {
+                        float sx = x + rx * lat;
+                        float sz = z + rz * lat;
+                        for (float d = 0f; d < 28f; d += 4f)
+                        {
+                            float ax = sx + fx * d;
+                            float az = sz + fz * d;
+                            float bx = sx + fx * (d + 4f);
+                            float bz = sz + fz * (d + 4f);
+                            if (sion.IsInsideAnyBuildingXz(ax, az, 4f) ||
+                                session.State.Terrain.SampleNormal(ax, az).Ny < 0.88f)
+                            {
+                                clear = false;
+                                break;
+                            }
+                            float gyA = session.State.Terrain.SampleHeight(ax, az);
+                            float gyB = session.State.Terrain.SampleHeight(bx, bz);
+                            if (!session.HasLineOfSight(ax, gyA + 2.5f, az, bx, gyB + 2.5f, bz))
+                            {
+                                clear = false;
+                                break;
+                            }
+                        }
+                        if (!clear) break;
+                    }
+                    if (clear && sites.TrueForAll(s => (s.X - x) * (s.X - x) + (s.Z - z) * (s.Z - z) > 60f * 60f))
+                    {
+                        sites.Add((x, z, yaw, ny));
+                    }
+                }
+            }
+            Assert.NotEmpty(sites);
+
+            session.SetContenderPose(0, sites[0].X, sites[0].Z, sites[0].Yaw);
+            session.State.SpawnChassisDrop(sites[0].X, sites[0].Z, Catalog.Bastion);
+            Assert.True(session.TrySwapNearbyChassis(), "Failed swap to Bastion on Sion");
+            var player = session.State.Player;
+
+            foreach (var site in sites)
+            {
+                session.SetContenderPose(0, site.X, site.Z, site.Yaw);
+                Vector2 startPos = new(player.X, player.Z);
+                Vector2 fwdDir = new(MathF.Sin(site.Yaw), MathF.Cos(site.Yaw));
+                float gStart = session.State.Terrain.SampleHeight(player.X, player.Z);
+
+                for (int t = 0; t < 120; t++)
+                {
+                    session.Step(new PlayerInput(
+                        Throttle: 1f,
+                        Steer: 0f,
+                        AimWorldX: player.X + fwdDir.X * 50f,
+                        AimWorldZ: player.Z + fwdDir.Y * 50f,
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: false));
+                }
+
+                float disp2s = Vector2.Dot(new Vector2(player.X, player.Z) - startPos, fwdDir);
+                float endSpd = player.Speed;
+                float gEnd = session.State.Terrain.SampleHeight(player.X, player.Z);
+                var ws = session.GetWalkerState(true, player.Id)!;
+                _output.WriteLine(
+                    $"Bastion Sion 15-22deg site ({site.X:F1},{site.Z:F1}) ny={site.Ny:F3}: " +
+                    $"disp2s={disp2s:F2}m endSpd={endSpd:F2}m/s climb={(gEnd - gStart):F2}m force={ws.LastTotalForce}");
+
+                Assert.True(disp2s >= 10.0f, $"Bastion beached on Sion hill ny={site.Ny:F3}: disp2s={disp2s:F2}m < 10.0m");
+                Assert.True(endSpd >= 6.0f, $"Bastion stalled on Sion hill ny={site.Ny:F3}: endSpd={endSpd:F2}m/s < 6.0m/s");
+            }
+        }
+
+        [Fact]
+        public void Kestrel_5x5Coronal_ArmAndEngineDamage_DoesNotCrippleLegs()
+        {
+            var grid = new ChassisGrid(Catalog.Kestrel);
+            Span<float> legs = stackalloc float[4];
+
+            // Destroy right weapon arm (4,2),(4,3) and engine core (2,2),(2,3)
+            grid.Armor[4, 2] = 0f;
+            grid.Armor[4, 3] = 0f;
+            grid.Armor[2, 2] = 0f;
+            grid.Armor[2, 3] = 0f;
+
+            grid.GetLegIntegrities(legs);
+            Assert.Equal(1.0f, legs[0], precision: 3);
+            Assert.Equal(1.0f, legs[1], precision: 3);
+            Assert.Equal(1.0f, grid.LegIntegrity, precision: 3);
+
+            // Destroy left leg (1,4) -> only legs[0] drops
+            grid.Armor[1, 4] = 0f;
+            grid.GetLegIntegrities(legs);
+            Assert.True(legs[0] < 1.0f, $"Expected left leg integrity < 1.0 after (1,4) destroyed, got {legs[0]:F3}");
+            Assert.Equal(1.0f, legs[1], precision: 3);
+            Assert.True(grid.LegIntegrity < 1.0f);
+
+            // Destroy right leg (3,4) -> legs[1] also drops
+            grid.Armor[3, 4] = 0f;
+            grid.GetLegIntegrities(legs);
+            Assert.True(legs[1] < 1.0f, $"Expected right leg integrity < 1.0 after (3,4) destroyed, got {legs[1]:F3}");
+        }
     }
 }

@@ -726,7 +726,8 @@ public partial class ArenaRenderer : Node3D
                 if (s.Stance != SpectatorStance.Neutral && s.HasTargetLos && target is { Alive: true })
                 {
                     Vector3 start = specPos + new Vector3(0f, s.Grid.Spec.HalfHeight * 0.7f, 0f);
-                    Vector3 end = new Vector3(target.X, target.Y + target.Grid.Spec.HalfHeight * 0.3f, target.Z);
+                    var (targetPos, _, _) = session.GetInterpolatedContenderPose(target.Id, alpha);
+                    Vector3 end = new Vector3(targetPos.X, targetPos.Y + target.Grid.Spec.HalfHeight * 0.3f, targetPos.Z);
                     float dist = start.DistanceTo(end);
                     if (dist > 0.5f)
                     {

@@ -604,11 +604,26 @@ namespace RustToDust.Core
             return dropped;
         }
 
+        private bool IsOccupiedByHardpoint(int x, int y)
+        {
+            for (int i = 0; i < Spec.Hardpoints.Length; i++)
+            {
+                var hp = Spec.Hardpoints[i];
+                if (x >= hp.X && x < hp.X + hp.Width && y >= hp.Y && y < hp.Y + hp.Height)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         public void GetLegIntegrities(Span<float> outLegs)
         {
             if (Spec.Plane == GridPlane.Coronal)
             {
-                int legStartY = Math.Max(0, Spec.Height - 2);
+                int legStartY = Spec.Height <= 5
+                    ? Math.Max(0, Spec.Height - 1)
+                    : Math.Max(0, Spec.Height - 2);
                 int leftMaxX = Spec.Width / 2;
                 int rightMinX = (Spec.Width + 1) / 2;
                 float curL = 0f, maxL = 0f, curR = 0f, maxR = 0f;
@@ -617,7 +632,7 @@ namespace RustToDust.Core
                 {
                     for (int x = 0; x < Spec.Width; x++)
                     {
-                        if (!Spec.IsActive(x, y))
+                        if (!Spec.IsActive(x, y) || IsOccupiedByHardpoint(x, y))
                         {
                             continue;
                         }
@@ -708,36 +723,11 @@ namespace RustToDust.Core
                     return 1f;
                 }
 
-                if (Spec.Plane == GridPlane.Dorsal)
-                {
-                    Span<float> legs = stackalloc float[4];
-                    GetLegIntegrities(legs);
-                    return (legs[0] + legs[1] + legs[2] + legs[3]) * 0.25f;
-                }
-
-                int legStartY = Math.Max(0, Spec.Height - 2);
-                float cur = 0f;
-                float max = 0f;
-                for (int y = legStartY; y < Spec.Height; y++)
-                {
-                    for (int x = 0; x < Spec.Width; x++)
-                    {
-                        if (!Spec.IsActive(x, y))
-                        {
-                            continue;
-                        }
-                        cur += Armor[x, y];
-                        max += MaxArmor[x, y];
-                    }
-                }
-
-                if (max <= 0f)
-                {
-                    return 1f;
-                }
-
-                float ratio = Math.Clamp(cur / max, 0f, 1f);
-                return 0.25f + 0.75f * ratio;
+                Span<float> legs = stackalloc float[4];
+                GetLegIntegrities(legs);
+                return Spec.Plane == GridPlane.Dorsal
+                    ? (legs[0] + legs[1] + legs[2] + legs[3]) * 0.25f
+                    : (legs[0] + legs[1]) * 0.5f;
             }
         }
 

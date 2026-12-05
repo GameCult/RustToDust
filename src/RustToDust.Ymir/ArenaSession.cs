@@ -523,12 +523,15 @@ namespace RustToDust.Ymir
             }
         }
 
+        private static float GetPhysicsHalfHeight(ChassisSpec spec) =>
+            spec.IsWalker
+                ? spec.HalfHeight * (spec.Plane == GridPlane.Dorsal ? 0.42f : 0.72f)
+                : spec.HalfHeight;
+
         private void SpawnContenderBody(ContenderState c)
         {
             var spec = c.Grid.Spec;
-            float physHalfH = spec.IsWalker
-                ? spec.HalfHeight * (spec.Plane == GridPlane.Dorsal ? 0.58f : 0.72f)
-                : spec.HalfHeight;
+            float physHalfH = GetPhysicsHalfHeight(spec);
             float volume = 8f * spec.HalfWidth * physHalfH * spec.HalfLength;
             float density = spec.MassKg / MathF.Max(0.1f, volume);
             var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, c.Yaw);
@@ -602,9 +605,7 @@ namespace RustToDust.Ymir
         private void SpawnSpectatorBody(int index, SpectatorState s)
         {
             var spec = s.Grid.Spec;
-            float physHalfH = spec.IsWalker
-                ? spec.HalfHeight * (spec.Plane == GridPlane.Dorsal ? 0.58f : 0.72f)
-                : spec.HalfHeight;
+            float physHalfH = GetPhysicsHalfHeight(spec);
             float volume = 8f * spec.HalfWidth * physHalfH * spec.HalfLength;
             float density = spec.MassKg / MathF.Max(0.1f, volume);
             var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, s.Yaw);

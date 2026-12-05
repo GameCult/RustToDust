@@ -469,7 +469,7 @@ namespace RustToDust.Core
             return nearest is not null && ExecuteModuleDropPickup(contenderId, contender, nearest);
         }
 
-        public bool TrySwapNearbyChassis(int contenderId = 0)
+        public bool TrySwapNearbyChassis(int contenderId = 0, int? preferredDropId = null)
         {
             if (contenderId < 0 || contenderId >= Contenders.Count)
             {
@@ -482,13 +482,17 @@ namespace RustToDust.Core
                 return false;
             }
 
-            GroundDrop? nearest = null;
+            GroundDrop? chosen = null;
             float bestDistSq = PickupRadius * PickupRadius;
 
             for (int i = 0; i < GroundDrops.Count; i++)
             {
                 var d = GroundDrops[i];
                 if (d.PickedUp || d.Chassis is null)
+                {
+                    continue;
+                }
+                if (preferredDropId.HasValue && d.Id != preferredDropId.Value)
                 {
                     continue;
                 }
@@ -499,11 +503,15 @@ namespace RustToDust.Core
                 if (d2 <= bestDistSq)
                 {
                     bestDistSq = d2;
-                    nearest = d;
+                    chosen = d;
+                    if (preferredDropId.HasValue)
+                    {
+                        break;
+                    }
                 }
             }
 
-            return nearest is not null && ExecuteChassisDropSwap(contender, nearest);
+            return chosen is not null && ExecuteChassisDropSwap(contender, chosen);
         }
 
         private bool ExecuteModuleDropPickup(int contenderId, ContenderState contender, GroundDrop drop)
@@ -611,105 +619,173 @@ namespace RustToDust.Core
         private void SpawnContenders()
         {
             const float minSepSq = 220f * 220f;
+            const float minR = 210f;
+            const float maxR = 540f;
+            const float ringSpan = maxR - minR;
 
-            // Equal-start: all 12 contenders (player + 11 AI) spawn in stock Jackals with >= 220m pairwise separation
-            for (int i = 0; i < ContenderCount; i++)
+            static float MinDistSqTo(ReadOnlySpan<(float X, float Z)> placed, int count, float x, float z)
             {
-                float x = 0f;
-                float z = 0f;
-                float bestX = 0f;
-                float bestZ = 0f;
-                float bestMinDistSq = -1f;
-                bool found = false;
-                float sectorAngle = (i / (float)ContenderCount) * MathF.Tau;
-
-                for (int attempt = 0; attempt < 48; attempt++)
+                float minSq = float.PositiveInfinity;
+                for (int k = 0; k < count; k++)
                 {
-                    float angle = attempt < 8
-                        ? sectorAngle + (float)(Rng.NextDouble() - 0.5) * (attempt == 0 ? 0.16f : 0.45f)
-                        : (float)(Rng.NextDouble() * MathF.Tau);
-                    float baseR = attempt < 24
-                        ? (245f + (float)Rng.NextDouble() * 250f)
-                        : (380f + (float)Rng.NextDouble() * 115f);
-                    float cx = MathF.Cos(angle) * baseR;
-                    float cz = MathF.Sin(angle) * baseR;
-
-                    // Nudge radially inside [245, 495] if landing on a slope, dune wall, or cover box
-                    for (int step = 0; step < 8; step++)
+                    float dx = x - placed[k].X;
+                    float dz = z - placed[k].Z;
+                    float d2 = dx * dx + dz * dz;
+                    if (d2 < minSq)
                     {
-                        var (_, ny, _) = Terrain.SampleNormal(cx, cz);
-                        bool flatPatch = ny >= 0.96f &&
-                            Terrain.SampleNormal(cx + 10f, cz).Ny >= 0.93f &&
-                            Terrain.SampleNormal(cx - 10f, cz).Ny >= 0.93f &&
-                            Terrain.SampleNormal(cx, cz + 10f).Ny >= 0.93f &&
-                            Terrain.SampleNormal(cx, cz - 10f).Ny >= 0.93f;
-                        if (flatPatch && !IsNearCoverBox(cx, cz, 8f))
-                        {
-                            break;
-                        }
-                        float r = 245f + ((baseR - 245f + step * 31f) % 250f);
-                        cx = MathF.Cos(angle) * r;
-                        cz = MathF.Sin(angle) * r;
-                    }
-
-                    if (IsNearCoverBox(cx, cz, 4f))
-                    {
-                        continue;
-                    }
-
-                    float minDistSq = MinDistSqToPlacedContenders(cx, cz);
-                    if (minDistSq > bestMinDistSq)
-                    {
-                        bestMinDistSq = minDistSq;
-                        bestX = cx;
-                        bestZ = cz;
-                    }
-                    if (minDistSq >= minSepSq)
-                    {
-                        x = cx;
-                        z = cz;
-                        found = true;
-                        break;
+                        minSq = d2;
                     }
                 }
+                return minSq;
+            }
 
-                if (!found)
+            Span<(float X, float Z)> coords = stackalloc (float X, float Z)[ContenderCount];
+            bool allSatisfied = false;
+
+            // Equal-start: all 12 contenders (player + 11 AI) spawn in stock Jackals with >= 220m pairwise separation.
+            // Retry up to 4 passes (increasing outer-ring bias) before falling back to deterministic outer dodecagon.
+            for (int retry = 0; retry < 4 && !allSatisfied; retry++)
+            {
+                allSatisfied = true;
+                float innerBiasR = retry == 0 ? 350f : 430f;
+                float innerSpanR = maxR - innerBiasR;
+
+                for (int i = 0; i < ContenderCount; i++)
                 {
-                    for (int pass = 0; pass < 2 && !found; pass++)
+                    float x = 0f;
+                    float z = 0f;
+                    float bestX = 0f;
+                    float bestZ = 0f;
+                    float bestMinDistSq = -1f;
+                    bool found = false;
+                    float sectorAngle = (i / (float)ContenderCount) * MathF.Tau;
+
+                    for (int attempt = 0; attempt < 64; attempt++)
                     {
-                        float minNy = pass == 0 ? 0.88f : 0f;
-                        for (float r = 495f; r >= 245f && !found; r -= 15f)
+                        float angle = attempt < 12
+                            ? sectorAngle + (float)(Rng.NextDouble() - 0.5) * (attempt == 0 ? 0.16f : 0.42f)
+                            : (float)(Rng.NextDouble() * MathF.Tau);
+                        float baseR = attempt < 32
+                            ? (innerBiasR + (float)Rng.NextDouble() * innerSpanR)
+                            : (minR + (float)Rng.NextDouble() * ringSpan);
+                        float cx = MathF.Cos(angle) * baseR;
+                        float cz = MathF.Sin(angle) * baseR;
+
+                        // Nudge radially inside [minR, maxR] if landing on a slope, dune wall, or cover box
+                        for (int step = 0; step < 8; step++)
                         {
-                            for (int a = 0; a < 72; a++)
+                            var (_, ny, _) = Terrain.SampleNormal(cx, cz);
+                            bool flatPatch = ny >= 0.96f &&
+                                Terrain.SampleNormal(cx + 10f, cz).Ny >= 0.93f &&
+                                Terrain.SampleNormal(cx - 10f, cz).Ny >= 0.93f &&
+                                Terrain.SampleNormal(cx, cz + 10f).Ny >= 0.93f &&
+                                Terrain.SampleNormal(cx, cz - 10f).Ny >= 0.93f;
+                            if (flatPatch && !IsNearCoverBox(cx, cz, 8f))
                             {
-                                float ang = sectorAngle + (a / 72f) * MathF.Tau;
-                                float cx = MathF.Cos(ang) * r;
-                                float cz = MathF.Sin(ang) * r;
-                                if (minNy > 0f && Terrain.SampleNormal(cx, cz).Ny < minNy)
+                                break;
+                            }
+                            float r = minR + ((baseR - minR + step * 37f) % ringSpan);
+                            cx = MathF.Cos(angle) * r;
+                            cz = MathF.Sin(angle) * r;
+                        }
+
+                        if (IsNearCoverBox(cx, cz, 4f))
+                        {
+                            continue;
+                        }
+
+                        float minDistSq = MinDistSqTo(coords, i, cx, cz);
+                        if (minDistSq > bestMinDistSq)
+                        {
+                            bestMinDistSq = minDistSq;
+                            bestX = cx;
+                            bestZ = cz;
+                        }
+                        if (minDistSq >= minSepSq)
+                        {
+                            x = cx;
+                            z = cz;
+                            found = true;
+                            break;
+                        }
+                    }
+
+                    if (!found)
+                    {
+                        for (int pass = 0; pass < 2 && !found; pass++)
+                        {
+                            float minNy = pass == 0 ? 0.88f : 0f;
+                            for (float r = maxR; r >= 180f && !found; r -= 12f)
+                            {
+                                for (int a = 0; a < 96; a++)
                                 {
-                                    continue;
-                                }
-                                if (IsNearCoverBox(cx, cz, 4f))
-                                {
-                                    continue;
-                                }
-                                if (MinDistSqToPlacedContenders(cx, cz) >= minSepSq)
-                                {
-                                    x = cx;
-                                    z = cz;
-                                    found = true;
-                                    break;
+                                    float ang = sectorAngle + (a / 96f) * MathF.Tau;
+                                    float cx = MathF.Cos(ang) * r;
+                                    float cz = MathF.Sin(ang) * r;
+                                    if (minNy > 0f && Terrain.SampleNormal(cx, cz).Ny < minNy)
+                                    {
+                                        continue;
+                                    }
+                                    if (IsNearCoverBox(cx, cz, 4f))
+                                    {
+                                        continue;
+                                    }
+                                    if (MinDistSqTo(coords, i, cx, cz) >= minSepSq)
+                                    {
+                                        x = cx;
+                                        z = cz;
+                                        found = true;
+                                        break;
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                if (!found)
-                {
-                    x = bestX;
-                    z = bestZ;
+                    if (!found)
+                    {
+                        allSatisfied = false;
+                        x = bestX;
+                        z = bestZ;
+                        break;
+                    }
+
+                    coords[i] = (x, z);
                 }
+            }
+
+            if (!allSatisfied)
+            {
+                // Deterministic outer dodecagon fallback: chord at r=500m is 258.8m (> 220m)
+                for (int i = 0; i < ContenderCount; i++)
+                {
+                    float sectorAngle = (i / (float)ContenderCount) * MathF.Tau;
+                    float chosenX = MathF.Cos(sectorAngle) * 500f;
+                    float chosenZ = MathF.Sin(sectorAngle) * 500f;
+                    bool placed = false;
+                    for (float r = 510f; r >= 460f && !placed; r -= 10f)
+                    {
+                        for (int da = 0; da < 5 && !placed; da++)
+                        {
+                            float ang = sectorAngle + (da - 2) * 0.02f;
+                            float cx = MathF.Cos(ang) * r;
+                            float cz = MathF.Sin(ang) * r;
+                            if (!IsNearCoverBox(cx, cz, 4f) && MinDistSqTo(coords, i, cx, cz) >= minSepSq)
+                            {
+                                chosenX = cx;
+                                chosenZ = cz;
+                                placed = true;
+                            }
+                        }
+                    }
+                    coords[i] = (chosenX, chosenZ);
+                }
+            }
+
+            for (int i = 0; i < ContenderCount; i++)
+            {
+                float x = coords[i].X;
+                float z = coords[i].Z;
 
                 float yaw = MathF.Atan2(-x, -z);
                 string name = i == 0 ? "Contender 01 (You)" : $"Contender {i + 1:00}";

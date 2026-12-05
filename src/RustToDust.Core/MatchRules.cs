@@ -427,7 +427,7 @@ namespace RustToDust.Core
                             }
                             else if (bestDrop.Chassis is not null)
                             {
-                                state.TrySwapNearbyChassis(ai.Id);
+                                state.TrySwapNearbyChassis(ai.Id, bestDrop.Id);
                             }
                             ai.AiScavengeCooldown = MathF.Max(ai.AiScavengeCooldown, 2.5f);
                         }
