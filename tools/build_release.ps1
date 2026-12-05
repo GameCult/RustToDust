@@ -21,7 +21,8 @@ catch {
     # Ignore on runtimes where SecurityProtocol is managed by OS
 }
 
-$ExpectedYmirDllBytes = 776192L
+$MinReleaseYmirDllBytes = 400000L
+$MaxReleaseYmirDllBytes = 2000000L # Release is ~750-900 KB; Debug (with BOX3D_VALIDATE) is > 4 MB
 
 function Resolve-RepoPath {
     param([string]$PathValue, [string]$BaseDir)
@@ -253,8 +254,8 @@ if (-not (Test-Path $ymirDllPath)) {
     throw "Release ymir_box3d.dll not found at '$ymirDllPath'."
 }
 $ymirDllLen = (Get-Item $ymirDllPath).Length
-if ($ymirDllLen -ne $ExpectedYmirDllBytes) {
-    throw "ymir_box3d.dll size mismatch: expected $ExpectedYmirDllBytes bytes (Release), got $ymirDllLen bytes at '$ymirDllPath'."
+if ($ymirDllLen -lt $MinReleaseYmirDllBytes -or $ymirDllLen -gt $MaxReleaseYmirDllBytes) {
+    throw "ymir_box3d.dll size outside Release range ($MinReleaseYmirDllBytes..$MaxReleaseYmirDllBytes B; Debug is >4 MB): got $ymirDllLen bytes at '$ymirDllPath'."
 }
 Write-Host "Verified Release ymir_box3d.dll ($ymirDllLen B)."
 
