@@ -36,6 +36,9 @@ namespace RustToDust.Core
         public bool IsArachnidUp;
         public Vector3 ComPos;
         public Quaternion ComRot;
+        public Vector3 PelvisOffset;
+        public float LeanPitch;
+        public float LeanRoll;
         public LegArray4<WalkerLegAngles> LegAngles;
         public LegArray4<Vector3> FootNormal;
         public LegArray4<float> LoadG;
@@ -57,7 +60,10 @@ namespace RustToDust.Core
                 IsDigitigrade = curr.IsDigitigrade,
                 IsArachnidUp = curr.IsArachnidUp,
                 ComPos = Vector3.Lerp(prev.ComPos, curr.ComPos, t),
-                ComRot = Quaternion.Slerp(q0, q1, t)
+                ComRot = Quaternion.Slerp(q0, q1, t),
+                PelvisOffset = Vector3.Lerp(prev.PelvisOffset, curr.PelvisOffset, t),
+                LeanPitch = prev.LeanPitch + (curr.LeanPitch - prev.LeanPitch) * t,
+                LeanRoll = prev.LeanRoll + (curr.LeanRoll - prev.LeanRoll) * t
             };
 
             for (int i = 0; i < curr.LegCount; i++)

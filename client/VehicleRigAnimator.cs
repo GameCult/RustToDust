@@ -96,6 +96,7 @@ public static class VehicleRigAnimator
     {
         public required WalkerGeometrySpec Geom;
         public required WalkerLegBinding[] Legs;
+        public required Transform3D RestModelTransform;
     }
 
     public sealed class RigState
@@ -440,11 +441,22 @@ public static class VehicleRigAnimator
             return;
         }
 
+        float leanPitch = float.IsFinite(snap.LeanPitch) ? snap.LeanPitch : 0f;
+        float leanRoll = float.IsFinite(snap.LeanRoll) ? snap.LeanRoll : 0f;
+        var pelvisOffset = float.IsFinite(snap.PelvisOffset.X) && float.IsFinite(snap.PelvisOffset.Y) && float.IsFinite(snap.PelvisOffset.Z)
+            ? snap.PelvisOffset
+            : System.Numerics.Vector3.Zero;
+
+        var qLean = System.Numerics.Quaternion.CreateFromYawPitchRoll(0f, leanPitch, leanRoll);
+        Basis leanBasis = new Basis(new Quaternion(qLean.X, qLean.Y, qLean.Z, qLean.W));
+        visual.ModelRoot.Transform = new Transform3D(leanBasis, ToGodot(pelvisOffset)) * rig.RestModelTransform;
+
         var geom = rig.Geom;
         var bodyRotSys = snap.ComRot.LengthSquared() < 1e-6f
             ? System.Numerics.Quaternion.Identity
             : System.Numerics.Quaternion.Normalize(snap.ComRot);
-        var bodyRotInv = System.Numerics.Quaternion.Conjugate(bodyRotSys);
+        var qTotal = System.Numerics.Quaternion.Normalize(bodyRotSys * qLean);
+        var bodyRotInv = System.Numerics.Quaternion.Conjugate(qTotal);
 
         int count = Math.Min(rig.Legs.Length, snap.LegCount);
         for (int i = 0; i < count; i++)
@@ -740,7 +752,8 @@ public static class VehicleRigAnimator
         return new WalkerVisualRig
         {
             Geom = geom,
-            Legs = legs
+            Legs = legs,
+            RestModelTransform = visual.ModelRoot.Transform
         };
     }
 

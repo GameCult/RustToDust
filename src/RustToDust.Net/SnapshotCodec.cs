@@ -164,6 +164,8 @@ namespace RustToDust.Net
         public const int CultMeshLatestOverheadBytes = 52;
         public const int MaxLatestFrameBytes = MaxLatestDatagramBytes - CultNetRudpLatestOverheadBytes; // 1110 bytes
         public const int MaxLatestPayloadBytes = MaxLatestFrameBytes - CultMeshLatestOverheadBytes; // 1058 bytes
+        private const float MaxWirePelvisOffsetM = 1.27f;
+        private const float MaxWireLeanRad = 15f * (MathF.PI / 180f);
 
         public static byte[] WrapLatest(ReadOnlySpan<byte> payload, long producerEpoch, long sequence, string schemaId = SchemaLatestId)
         {
@@ -462,13 +464,18 @@ namespace RustToDust.Net
             {
                 var w = pvsWalkers[i];
                 int legCount = Math.Clamp(w.Snapshot.LegCount, 0, 4);
-                int bytesNeeded = 2 + legCount * 13;
+                int bytesNeeded = 7 + legCount * 13;
                 if (offset + bytesNeeded > MaxLatestPayloadBytes - 1)
                 {
                     break;
                 }
                 buf[offset++] = (byte)((w.IsContender ? 0x80 : 0x00) | (w.EntityId & 0x7F));
                 buf[offset++] = (byte)legCount;
+                buf[offset++] = EncodeSnorm8(w.Snapshot.PelvisOffset.X / MaxWirePelvisOffsetM);
+                buf[offset++] = EncodeSnorm8(w.Snapshot.PelvisOffset.Y / MaxWirePelvisOffsetM);
+                buf[offset++] = EncodeSnorm8(w.Snapshot.PelvisOffset.Z / MaxWirePelvisOffsetM);
+                buf[offset++] = EncodeSnorm8(w.Snapshot.LeanPitch / MaxWireLeanRad);
+                buf[offset++] = EncodeSnorm8(w.Snapshot.LeanRoll / MaxWireLeanRad);
                 for (int l = 0; l < legCount; l++)
                 {
                     var ang = w.Snapshot.LegAngles[l];
@@ -635,8 +642,18 @@ namespace RustToDust.Net
                 bool isContender = (tag & 0x80) != 0;
                 byte entityId = (byte)(tag & 0x7F);
                 int legCount = span[offset++];
-                if (legCount > 4 || offset + legCount * 13 > span.Length) return false;
-                var snap = new WalkerVisualSnapshot { LegCount = legCount };
+                if (legCount > 4 || offset + 5 + legCount * 13 > span.Length) return false;
+                var snap = new WalkerVisualSnapshot
+                {
+                    LegCount = legCount,
+                    PelvisOffset = new Vector3(
+                        DecodeSnorm8(span[offset]) * MaxWirePelvisOffsetM,
+                        DecodeSnorm8(span[offset + 1]) * MaxWirePelvisOffsetM,
+                        DecodeSnorm8(span[offset + 2]) * MaxWirePelvisOffsetM),
+                    LeanPitch = DecodeSnorm8(span[offset + 3]) * MaxWireLeanRad,
+                    LeanRoll = DecodeSnorm8(span[offset + 4]) * MaxWireLeanRad
+                };
+                offset += 5;
                 for (int l = 0; l < legCount; l++)
                 {
                     snap.LegAngles[l] = new WalkerLegAngles

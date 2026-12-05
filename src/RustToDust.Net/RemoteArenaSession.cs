@@ -945,27 +945,68 @@ namespace RustToDust.Net
             }
 
             var spec = local.Grid.Spec;
+            if (spec.IsWalker)
+            {
+                var qNorm = NormalizeQuat(rot);
+                var fwdYaw = Vector3.Transform(Vector3.UnitZ, qNorm);
+                float yaw = (fwdYaw.X * fwdYaw.X + fwdYaw.Z * fwdYaw.Z) > 1e-6f ? MathF.Atan2(fwdYaw.X, fwdYaw.Z) : local.Yaw;
+                var qYaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw);
+
+                WalkerLocomotion.GetWalkerCapsuleParams(spec, out float capR, out float capHalfL);
+                float density = WalkerLocomotion.GetWalkerCapsuleDensity(spec, capR, capHalfL);
+                var handle = _predWorld.AddCapsule(
+                    ArenaSession.ContenderStableIdBase + (ulong)local.Id,
+                    (pos.X, pos.Y, pos.Z),
+                    capR,
+                    capHalfL,
+                    density,
+                    (qYaw.X, qYaw.Y, qYaw.Z, qYaw.W),
+                    friction: 0.0f,
+                    restitution: 0.0f,
+                    flags: Box3DSoaBodyFlags.LockAngularX
+                         | Box3DSoaBodyFlags.LockAngularZ
+                         | Box3DSoaBodyFlags.DisableContactRecycling);
+                _predBody = handle;
+
+                _predWorld.SetBodyMotion(
+                    handle,
+                    linearVelocity: (vel.X, vel.Y, vel.Z),
+                    angularVelocity: (0f, angVel.Y, 0f));
+
+                if (_predWalker is null || !string.Equals(_predChassisId, spec.Id, StringComparison.Ordinal))
+                {
+                    _predWalker = new WalkerState(spec);
+                    _predWalker.InitializePose(pos, qYaw, spec.MassKg, _viewState.Terrain, _predWorld, handle.Lane);
+                }
+                else
+                {
+                    _predWalker.SyncBodyPoseOnly(pos, qYaw, spec.MassKg);
+                }
+                _predChassisId = spec.Id;
+                return;
+            }
+
             float physHalfH = ArenaSession.GetPhysicsHalfHeight(spec);
             float volume = 8f * spec.HalfWidth * physHalfH * spec.HalfLength;
-            float density = spec.MassKg / MathF.Max(0.1f, volume);
+            float boxDensity = spec.MassKg / MathF.Max(0.1f, volume);
 
-            var handle = _predWorld.AddBox(
+            var boxHandle = _predWorld.AddBox(
                 ArenaSession.ContenderStableIdBase + (ulong)local.Id,
                 (pos.X, pos.Y, pos.Z),
                 (spec.HalfWidth, physHalfH, spec.HalfLength),
-                density,
+                boxDensity,
                 (rot.X, rot.Y, rot.Z, rot.W),
                 friction: 0.2f,
                 restitution: 0.1f);
-            _predBody = handle;
+            _predBody = boxHandle;
 
             var v = _predWorld.View;
-            float mass = v.Mass[handle.Lane];
+            float mass = v.Mass[boxHandle.Lane];
             if (mass > 0f)
             {
                 if (vel.LengthSquared() > 1e-8f)
                 {
-                    _predWorld.ApplyImpulse(handle.Lane, (vel.X * mass, vel.Y * mass, vel.Z * mass), (pos.X, pos.Y, pos.Z));
+                    _predWorld.ApplyImpulse(boxHandle.Lane, (vel.X * mass, vel.Y * mass, vel.Z * mass), (pos.X, pos.Y, pos.Z));
                 }
                 if (angVel.LengthSquared() > 1e-6f)
                 {
@@ -981,28 +1022,13 @@ namespace RustToDust.Net
                     {
                         r = Vector3.Normalize(r);
                         Vector3 j = Vector3.Cross(L, r) * 0.5f;
-                        _predWorld.ApplyImpulse(handle.Lane, (j.X, j.Y, j.Z), (pos.X + r.X, pos.Y + r.Y, pos.Z + r.Z));
-                        _predWorld.ApplyImpulse(handle.Lane, (-j.X, -j.Y, -j.Z), (pos.X - r.X, pos.Y - r.Y, pos.Z - r.Z));
+                        _predWorld.ApplyImpulse(boxHandle.Lane, (j.X, j.Y, j.Z), (pos.X + r.X, pos.Y + r.Y, pos.Z + r.Z));
+                        _predWorld.ApplyImpulse(boxHandle.Lane, (-j.X, -j.Y, -j.Z), (pos.X - r.X, pos.Y - r.Y, pos.Z - r.Z));
                     }
                 }
             }
 
-            if (spec.IsWalker)
-            {
-                if (_predWalker is null || !string.Equals(_predChassisId, spec.Id, StringComparison.Ordinal))
-                {
-                    _predWalker = new WalkerState(spec);
-                    _predWalker.InitializePose(pos, rot, spec.MassKg, _viewState.Terrain);
-                }
-                else
-                {
-                    _predWalker.SyncBodyPoseOnly(pos, rot, spec.MassKg);
-                }
-            }
-            else
-            {
-                _predWalker = null;
-            }
+            _predWalker = null;
             _predChassisId = spec.Id;
         }
 
@@ -1136,15 +1162,29 @@ namespace RustToDust.Net
             int subSteps = _viewState.MapKind == ArenaMapKind.Sion ? 1 : ArenaSession.SubStepCount;
             ArenaSession.StepContenderPhysicsDrive(
                 local,
-                _predWorld.View,
-                _predBody.Value.Lane,
+                _predWorld,
+                _predBody.Value,
                 _viewState.Terrain,
                 _viewState.MapKind,
                 _predWalker,
                 ArenaSession.FixedDt,
-                injectEngineHeat: false,
-                world: _predWorld);
+                injectEngineHeat: false);
             _predWorld.Step(ArenaSession.FixedDt, subSteps);
+            if (local.Grid.Spec.IsWalker && _predWalker is not null)
+            {
+                float predMass = _predWorld.View.Mass[_predBody.Value.Lane];
+                if (predMass > 0f)
+                {
+                    WalkerLocomotion.PostStepWalker(
+                        _predWalker,
+                        local.Grid,
+                        _viewState.Terrain,
+                        _predWorld,
+                        _predBody.Value,
+                        predMass,
+                        ArenaSession.FixedDt);
+                }
+            }
             ArenaSession.SyncContenderPoseFromLane(local, _predWorld.View, _predBody.Value.Lane, _predWalker);
         }
 

@@ -168,7 +168,7 @@ public sealed class WalkerFootstepTracker
                 Vector3 footWorld;
                 if (liveFoot.HasValue)
                 {
-                    float fy = terrain.SampleHeight(liveFoot.Value.X, liveFoot.Value.Z);
+                    float fy = MathF.Max(liveFoot.Value.Y, terrain.SampleHeight(liveFoot.Value.X, liveFoot.Value.Z));
                     footWorld = new Vector3(liveFoot.Value.X, fy, liveFoot.Value.Z);
                 }
                 else
