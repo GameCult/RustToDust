@@ -280,7 +280,7 @@ public partial class AtmosphereSystem : Node
                 baked.SunLightEnergy,
                 baked.SunLightColor,
                 ambCol,
-                extinctionScale: mapKind == ArenaMapKind.Sion ? 0.58f : 0.52f);
+                extinctionScale: mapKind == ArenaMapKind.Sion ? 1.85f : 1.70f);
         }
     }
 

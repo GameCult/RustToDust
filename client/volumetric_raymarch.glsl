@@ -191,16 +191,16 @@ bool intersectCapsule(vec3 ro, vec3 rd, vec3 A, vec3 B, float R, out float outNe
 }
 
 vec3 blackbodyRamp(float temp) {
-    // Tuned for AgX (TonemapAgxWhite=6.0) + GlowHdrThreshold=1.0: preserves rich orange-amber fire without clipping to white
-    vec3 c0 = vec3(0.40, 0.03, 0.002);
-    vec3 c1 = vec3(1.45, 0.20, 0.012);
-    vec3 c2 = vec3(2.85, 0.68, 0.055);
-    vec3 c3 = vec3(4.20, 1.65, 0.24);
-    vec3 c4 = vec3(5.60, 3.10, 0.85);
-    if (temp < 0.35) return mix(c0, c1, smoothstep(0.12, 0.35, temp));
-    if (temp < 0.70) return mix(c1, c2, (temp - 0.35) / 0.35);
-    if (temp < 1.05) return mix(c2, c3, (temp - 0.70) / 0.35);
-    return mix(c3, c4, clamp((temp - 1.05) / 0.45, 0.0, 1.0));
+    // Tuned for AgX (TonemapAgxWhite=6.0) + GlowHdrThreshold=1.0: blazing white-gold cores -> molten orange-red edges
+    vec3 c0 = vec3(0.55, 0.04, 0.003);
+    vec3 c1 = vec3(1.85, 0.28, 0.015);
+    vec3 c2 = vec3(3.60, 0.92, 0.075);
+    vec3 c3 = vec3(5.60, 2.35, 0.34);
+    vec3 c4 = vec3(7.60, 4.45, 1.35);
+    if (temp < 0.35) return mix(c0, c1, smoothstep(0.10, 0.35, temp));
+    if (temp < 0.72) return mix(c1, c2, (temp - 0.35) / 0.37);
+    if (temp < 1.10) return mix(c2, c3, (temp - 0.72) / 0.38);
+    return mix(c3, c4, clamp((temp - 1.10) / 0.50, 0.0, 1.0));
 }
 
 float hgPhase(float cosTheta, float g) {
@@ -300,7 +300,8 @@ void main() {
 
     float elapsed = u_frame.camPosTime.w;
     vec3 sunDir = u_frame.sunDirIntensity.xyz;
-    float phase = hgPhase(dot(rd, sunDir), 0.56);
+    float cosTheta = dot(rd, sunDir);
+    float phase = mix(hgPhase(cosTheta, 0.68), hgPhase(cosTheta, -0.25), 0.22);
     vec3 sunRad = u_frame.sunColorExt.rgb * u_frame.sunDirIntensity.w;
     vec3 ambRad = u_frame.ambientColorFog.rgb;
     float extScale = u_frame.sunColorExt.w;
@@ -357,114 +358,122 @@ void main() {
             continue;
         }
 
-        vec3 worldPos = ro + rd * t;
-        vec3 flowUv = (worldPos - u_frame.flowOriginVoxel.xyz) * u_frame.flowInvExtentDt.xyz;
-        vec4 flowSample = (all(greaterThanEqual(flowUv, vec3(0.0))) && all(lessThanEqual(flowUv, vec3(1.0))))
-            ? textureLod(u_flowField, flowUv, 0.0)
-            : vec4(0.0);
-        float shock = clamp(flowSample.a, 0.0, 1.5);
+        // Near-camera fade (0.8..3.0m) so lens-adjacent plumes never whiteout the viewport or stall raymarching
+        float nearFade = smoothstep(0.8, 3.0, t);
+        if (nearFade > 0.001) {
+            vec3 worldPos = ro + rd * t;
+            vec3 flowUv = (worldPos - u_frame.flowOriginVoxel.xyz) * u_frame.flowInvExtentDt.xyz;
+            vec4 flowSample = (all(greaterThanEqual(flowUv, vec3(0.0))) && all(lessThanEqual(flowUv, vec3(1.0))))
+                ? textureLod(u_flowField, flowUv, 0.0)
+                : vec4(0.0);
+            float shock = clamp(flowSample.a, 0.0, 1.5);
 
-        float rhoSum = 0.0;
-        vec3 albedoSum = vec3(0.0);
-        vec3 emissionSum = vec3(0.0);
+            float rhoSum = 0.0;
+            vec3 albedoSum = vec3(0.0);
+            vec3 emissionSum = vec3(0.0);
 
-        uint am = activeMask;
-        while (am != 0u) {
-            int hitSlot = findLSB(am);
-            am &= am - 1u;
-            uint k = hitPack[hitSlot] & 0x1Fu;
-            VolumetricEmitter em = sEmitters[k];
+            uint am = activeMask;
+            while (am != 0u) {
+                int hitSlot = findLSB(am);
+                am &= am - 1u;
+                uint k = hitPack[hitSlot] & 0x1Fu;
+                VolumetricEmitter em = sEmitters[k];
 
-            uint flags = floatBitsToUint(em.params.w);
-            uint emType = flags & 0xFu;
-            float ageNorm = float((flags >> 4u) & 0xFFu) / 255.0;
-            float seed = float((flags >> 12u) & 0xFFu) * 0.371;
+                uint flags = floatBitsToUint(em.params.w);
+                uint emType = flags & 0xFu;
+                float ageNorm = float((flags >> 4u) & 0xFFu) / 255.0;
+                float seed = float((flags >> 12u) & 0xFFu) * 0.371;
 
-            float rA = em.posRadius.w;
-            float rB = em.params.y;
-            float radAvg = max(0.35, 0.5 * (rA + rB));
+                float rA = em.posRadius.w;
+                float rB = em.params.y;
+                float radAvg = max(0.35, 0.5 * (rA + rB));
 
-            // Bound flow + curl displacement strictly inside rBound (1.85 * rad) so zero spherical/tile clipping occurs
-            vec3 flowOffset = flowSample.rgb * (0.16 + 0.12 * ageNorm);
-            float fOffLen = length(flowOffset);
-            if (fOffLen > 0.42 * radAvg) {
-                flowOffset *= (0.42 * radAvg) / fOffLen;
-            }
-            vec3 advectedPos = worldPos - flowOffset;
+                // Bound flow + curl displacement strictly inside rBound (1.85 * rad) so zero spherical/tile clipping occurs
+                vec3 flowOffset = flowSample.rgb * (0.16 + 0.12 * ageNorm);
+                float fOffLen = length(flowOffset);
+                if (fOffLen > 0.38 * radAvg) {
+                    flowOffset *= (0.38 * radAvg) / fOffLen;
+                }
+                vec3 advectedPos = worldPos - flowOffset;
 
-            vec3 curl = aetheriaFlow(advectedPos + vec3(seed * 13.7), max(1.8, radAvg * 1.45), abs(em.params.z), elapsed);
-            vec3 evalPos = advectedPos + curl * (0.34 * radAvg);
+                vec3 curl = aetheriaFlow(advectedPos + vec3(seed * 13.7), max(1.5, radAvg * 1.30), abs(em.params.z), elapsed);
+                vec3 evalPos = advectedPos + curl * (0.42 * radAvg);
 
-            vec3 A = em.posRadius.xyz;
-            vec3 B = em.endRadiusTemp.xyz;
-            vec3 ab = B - A;
-            float ab2 = dot(ab, ab);
-            float segT = ab2 > 1e-5 ? clamp(dot(evalPos - A, ab) / ab2, 0.0, 1.0) : 0.0;
-            vec3 closest = A + ab * segT;
-            float rad = mix(rA, rB, segT);
-            float distNorm = length(evalPos - closest) / max(0.15, rad);
+                vec3 A = em.posRadius.xyz;
+                vec3 B = em.endRadiusTemp.xyz;
+                vec3 ab = B - A;
+                float ab2 = dot(ab, ab);
+                float segT = ab2 > 1e-5 ? clamp(dot(evalPos - A, ab) / ab2, 0.0, 1.0) : 0.0;
+                vec3 closest = A + ab * segT;
+                float rad = mix(rA, rB, segT);
+                float distNorm = length(evalPos - closest) / max(0.15, rad);
 
-            if (distNorm < 1.05) {
-                float softness = clamp(em.tintSoftness.a, 0.18, 0.75);
-                float baseFall = 1.0 - smoothstep(1.0 - softness, 1.04, distNorm);
-                // Sample triNoise3d at Nyquist-safe wavelength (>= 2.0m billows) to eliminate stipple aliasing
-                float billow = clamp(triNoise3d(evalPos / max(1.55, rad * 1.15) + vec3(seed), elapsed * 0.30) * 1.68, 0.0, 1.0);
-                float eroded = smoothstep(0.08 + 0.34 * distNorm, 0.82, billow * 0.65 + baseFall * 0.72);
-                float rho_k = baseFall * eroded * em.params.x;
+                if (distNorm < 1.05) {
+                    float softness = clamp(em.tintSoftness.a, 0.18, 0.75);
+                    float baseFall = 1.0 - smoothstep(1.0 - softness, 1.04, distNorm);
+                    // High-contrast Aetheria cauliflower billowing folds
+                    float billow = clamp(triNoise3d(evalPos / max(1.35, rad * 0.95) + vec3(seed), elapsed * 0.36) * 1.85, 0.0, 1.0);
+                    float rawDensity = billow * 0.62 + baseFall * 0.78 - 0.30 * distNorm;
+                    float eroded = smoothstep(0.18, 0.72, rawDensity);
+                    float rho_k = baseFall * eroded * em.params.x * nearFade;
 
-                // Shock-front cavity carving + adiabatic compression rim
-                rho_k *= clamp(1.0 - shock * 0.45, 0.30, 1.0) * (1.0 + 0.40 * smoothstep(0.2, 0.9, shock));
+                    // Shock-front cavity carving + adiabatic compression rim
+                    rho_k *= clamp(1.0 - shock * 0.42, 0.32, 1.0) * (1.0 + 0.45 * smoothstep(0.2, 0.9, shock));
 
-                if (rho_k > 1e-4) {
-                    rhoSum += rho_k;
-                    albedoSum += em.tintSoftness.rgb * rho_k;
+                    if (rho_k > 1e-4) {
+                        rhoSum += rho_k;
+                        albedoSum += em.tintSoftness.rgb * rho_k;
 
-                    float localTemp = max(em.endRadiusTemp.w * (1.0 - 0.62 * distNorm) * (0.62 + 0.58 * billow), shock * 0.24);
-                    if (localTemp > 0.16) {
-                        vec3 bb = blackbodyRamp(localTemp);
-                        if (emType == 3u || emType == 4u) {
-                            // Plasma / thermal pool accent-tinted HDR emission
-                            bb = mix(bb, em.tintSoftness.rgb * (1.35 + 1.85 * localTemp), 0.80);
+                        float coreBoost = smoothstep(0.85, 0.15, distNorm);
+                        float localTemp = max(em.endRadiusTemp.w * (0.45 + 0.85 * coreBoost) * (0.65 + 0.55 * billow), shock * 0.28);
+                        if (localTemp > 0.16) {
+                            vec3 bb = blackbodyRamp(localTemp);
+                            if (emType == 3u || emType == 4u) {
+                                // Plasma / thermal pool accent-tinted HDR emission
+                                bb = mix(bb, em.tintSoftness.rgb * (1.55 + 2.05 * localTemp), 0.75);
+                            }
+                            emissionSum += bb * rho_k * (0.85 + 0.75 * localTemp);
                         }
-                        emissionSum += bb * rho_k * (0.65 + 0.55 * localTemp);
                     }
                 }
             }
-        }
 
-        if (rhoSum > 0.002) {
-            // 2 tile-local directional sun shadow taps along sunDir (closest 6 tile emitters)
-            float tauSun = 0.0;
-            uint shadowCount = min(sTileCount, 6u);
-            for (int st = 0; st < 2; st++) {
-                float sDist = st == 0 ? 1.2 : 3.4;
-                vec3 sPos = worldPos + sunDir * sDist;
-                for (uint j = 0u; j < shadowCount; j++) {
-                    VolumetricEmitter se = sEmitters[j];
-                    vec3 sA = se.posRadius.xyz;
-                    vec3 sB = se.endRadiusTemp.xyz;
-                    vec3 sAB = sB - sA;
-                    float sAB2 = dot(sAB, sAB);
-                    float sSegT = sAB2 > 1e-5 ? clamp(dot(sPos - sA, sAB) / sAB2, 0.0, 1.0) : 0.0;
-                    float sRad = mix(se.posRadius.w, se.params.y, sSegT);
-                    float dN = length(sPos - (sA + sAB * sSegT)) / max(0.2, sRad);
-                    if (dN < 1.05) {
-                        tauSun += (1.0 - smoothstep(0.25, 1.05, dN)) * se.params.x * 0.85;
+            if (rhoSum > 0.002) {
+                // 2 tile-local directional sun shadow taps along sunDir (closest 6 tile emitters)
+                float tauSun = 0.0;
+                uint shadowCount = min(sTileCount, 6u);
+                for (int st = 0; st < 2; st++) {
+                    float sDist = st == 0 ? 1.2 : 3.4;
+                    vec3 sPos = worldPos + sunDir * sDist;
+                    for (uint j = 0u; j < shadowCount; j++) {
+                        VolumetricEmitter se = sEmitters[j];
+                        vec3 sA = se.posRadius.xyz;
+                        vec3 sB = se.endRadiusTemp.xyz;
+                        vec3 sAB = sB - sA;
+                        float sAB2 = dot(sAB, sAB);
+                        float sSegT = sAB2 > 1e-5 ? clamp(dot(sPos - sA, sAB) / sAB2, 0.0, 1.0) : 0.0;
+                        float sRad = mix(se.posRadius.w, se.params.y, sSegT);
+                        float dN = length(sPos - (sA + sAB * sSegT)) / max(0.2, sRad);
+                        if (dN < 1.05) {
+                            tauSun += (1.0 - smoothstep(0.25, 1.05, dN)) * se.params.x * 0.90;
+                        }
                     }
                 }
-            }
-            float sunTrans = exp(-tauSun * extScale * 2.2);
+                float sunTrans = exp(-tauSun * extScale * 1.45);
+                float powder = 1.0 - exp(-rhoSum * extScale * 2.2);
+                float lightTerm = mix(sunTrans, sunTrans * (0.45 + 1.35 * powder), 0.75);
 
-            vec3 albedo = albedoSum / rhoSum;
-            vec3 scatter = albedo * (sunRad * sunTrans * phase * 1.25 + ambRad * 0.42);
-            float sigmaT = rhoSum * extScale;
-            float stepTrans = exp(-sigmaT * ds);
-            vec3 stepLight = (scatter * sigmaT + emissionSum) * (sigmaT > 1e-4 ? (1.0 - stepTrans) / sigmaT : ds);
-            L += T * stepLight;
-            T *= stepTrans;
-            if (T < 0.015) {
-                T = 0.0;
-                break;
+                vec3 albedo = albedoSum / rhoSum;
+                vec3 scatter = albedo * (sunRad * lightTerm * (0.42 + phase * 3.4) + ambRad * mix(0.28, 0.55, exp(-tauSun * 0.45)));
+                float sigmaT = rhoSum * extScale;
+                float stepTrans = exp(-sigmaT * ds);
+                vec3 stepLight = (scatter * sigmaT + emissionSum) * (sigmaT > 1e-4 ? (1.0 - stepTrans) / sigmaT : ds);
+                L += T * stepLight;
+                T *= stepTrans;
+                if (T < 0.015) {
+                    T = 0.0;
+                    break;
+                }
             }
         }
 

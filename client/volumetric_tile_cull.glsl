@@ -169,23 +169,27 @@ void main() {
     memoryBarrierShared();
     barrier();
 
-    // 128-element Bitonic sort across 128 threads (7 stages, barriers kept in uniform workgroup control flow)
-    for (uint k = 2u; k <= 128u; k <<= 1u) {
-        for (uint j = k >> 1u; j > 0u; j >>= 1u) {
-            if (tid < 128u) {
-                uint ixj = tid ^ j;
-                if (ixj > tid) {
-                    bool ascending = ((tid & k) == 0u);
-                    uint a = sKeys[tid];
-                    uint b = sKeys[ixj];
-                    if ((a > b) == ascending) {
-                        sKeys[tid] = b;
-                        sKeys[ixj] = a;
+    // Adaptive Bitonic sort (skip when <= 1; sort smallest power-of-2 >= count up to 128)
+    uint count = sTileCount;
+    if (count > 1u) {
+        uint sortN = count <= 16u ? 16u : (count <= 32u ? 32u : (count <= 64u ? 64u : 128u));
+        for (uint k = 2u; k <= sortN; k <<= 1u) {
+            for (uint j = k >> 1u; j > 0u; j >>= 1u) {
+                if (tid < sortN) {
+                    uint ixj = tid ^ j;
+                    if (ixj > tid) {
+                        bool ascending = ((tid & k) == 0u);
+                        uint a = sKeys[tid];
+                        uint b = sKeys[ixj];
+                        if ((a > b) == ascending) {
+                            sKeys[tid] = b;
+                            sKeys[ixj] = a;
+                        }
                     }
                 }
+                memoryBarrierShared();
+                barrier();
             }
-            memoryBarrierShared();
-            barrier();
         }
     }
 
