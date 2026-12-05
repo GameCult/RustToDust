@@ -531,8 +531,8 @@ namespace RustToDust.Tests
             Assert.Equal(0, session.TileSync.CountDirtyResidentTiles(terrain));
 
             var (spotX, spotZ, spotBaseH) = spots[0];
-            float rayStartY = sion.Metadata.MaxY + 25f;
-            float raySpanY = -(sion.Metadata.MaxY - sion.Metadata.MinY + 60f);
+            float rayStartY = terrain.Metadata.MaxY + 25f;
+            float raySpanY = -(terrain.Metadata.MaxY - terrain.Metadata.MinY + 60f);
             var hitTick0 = session.CastWorldRayClosest(new Vector3(spotX, rayStartY, spotZ), new Vector3(0f, raySpanY, 0f));
             Assert.True(hitTick0.Hit);
             Assert.True(MathF.Abs(hitTick0.Point.Y - spotBaseH) < 0.05f,
