@@ -320,40 +320,11 @@ namespace RustToDust.Core
         private static readonly object CacheLock = new();
         private static readonly Dictionary<string, SionMapData> Cache = new(StringComparer.OrdinalIgnoreCase);
 
-        public static string LocateSionDirectory()
-        {
-            string? envRoot = Environment.GetEnvironmentVariable("RTD_ASSETS_DIR");
-            if (!string.IsNullOrWhiteSpace(envRoot))
-            {
-                string envSion = Path.Combine(envRoot, "maps", "sion");
-                if (IsValidSionDirectory(envSion))
-                {
-                    return Path.GetFullPath(envSion);
-                }
-            }
-
-            foreach (string start in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
-            {
-                if (string.IsNullOrWhiteSpace(start) || !Directory.Exists(start))
-                {
-                    continue;
-                }
-
-                var dir = new DirectoryInfo(Path.GetFullPath(start));
-                while (dir is not null)
-                {
-                    string candidate = Path.Combine(dir.FullName, "assets", "maps", "sion");
-                    if (IsValidSionDirectory(candidate))
-                    {
-                        return Path.GetFullPath(candidate);
-                    }
-                    dir = dir.Parent;
-                }
-            }
-
-            throw new DirectoryNotFoundException(
-                $"Could not locate 'assets/maps/sion' containing metadata.json and heightmap.f32 from BaseDirectory '{AppContext.BaseDirectory}' or CurrentDirectory '{Directory.GetCurrentDirectory()}'.");
-        }
+        public static string LocateSionDirectory() =>
+            AssetPathResolver.LocateSubdirectory(
+                Path.Combine("maps", "sion"),
+                IsValidSionDirectory,
+                "containing metadata.json and heightmap.f32");
 
         private static bool IsValidSionDirectory(string dir) =>
             Directory.Exists(dir) &&

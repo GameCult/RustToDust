@@ -136,6 +136,7 @@ public partial class Main : Node3D
 
     public override void _Ready()
     {
+        ClientAssets.EnsureAssetsRootRegistered();
         GetViewport().UseTaa = true;
         _atmosphere = new AtmosphereSystem { Name = "AtmosphereSystem" };
         AddChild(_atmosphere);
@@ -321,6 +322,14 @@ public partial class Main : Node3D
             _menuPreviewTargetFrames = menuExitFrames;
         }
         _menuPreviewOut = System.Environment.GetEnvironmentVariable("RTD_MENU_PREVIEW_OUT");
+
+        bool hasWindowOverride = GetCliArg("--windowed", allowBareFlag: true) is not null
+            || GetCliArg("--resolution", allowBareFlag: true) is not null
+            || GetCliArg("-w", allowBareFlag: true) is not null;
+        if (!IsAutomatedRun && !hasWindowOverride)
+        {
+            DisplayServer.WindowSetMode(DisplayServer.WindowMode.Fullscreen);
+        }
 
         bool perfCombat = _perfTargetFrames > 0 && System.Environment.GetEnvironmentVariable("RTD_PERF_COMBAT") == "1";
         bool skipInitialDrop = InitialSkipDropOverride || perfCombat;
@@ -912,10 +921,59 @@ public partial class Main : Node3D
         SyncMouseMode();
     }
 
+    private bool IsAutomatedRun =>
+        DisplayServer.GetName() == "headless"
+        || InitialMapKindOverride.HasValue
+        || InitialSkipDropOverride
+        || InitialSkipMenuOverride
+        || _perfTargetFrames > 0
+        || _menuPreviewTargetFrames > 0
+        || !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_PERF_FRAMES"))
+        || !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_AUTO_EXIT_FRAMES"))
+        || !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_MENU_EXIT_FRAMES"));
+
+    public override void _Notification(int what)
+    {
+        if (what == NotificationApplicationFocusOut || what == NotificationWMWindowFocusOut)
+        {
+            Input.MouseMode = Input.MouseModeEnum.Visible;
+        }
+        else if (what == NotificationApplicationFocusIn || what == NotificationWMWindowFocusIn)
+        {
+            if (IsInsideTree())
+            {
+                SyncMouseMode();
+            }
+        }
+    }
+
+    private void ToggleBorderlessFullscreen()
+    {
+        if (DisplayServer.GetName() == "headless")
+        {
+            return;
+        }
+        var mode = DisplayServer.WindowGetMode();
+        if (mode == DisplayServer.WindowMode.Fullscreen || mode == DisplayServer.WindowMode.ExclusiveFullscreen)
+        {
+            DisplayServer.WindowSetMode(DisplayServer.WindowMode.Windowed);
+        }
+        else
+        {
+            DisplayServer.WindowSetMode(DisplayServer.WindowMode.Fullscreen);
+        }
+    }
+
     private void SyncMouseMode()
     {
-        if (DisplayServer.GetName() == "headless" || _perfTargetFrames > 0)
+        if (IsAutomatedRun)
         {
+            Input.MouseMode = Input.MouseModeEnum.Visible;
+            return;
+        }
+        if (!IsInsideTree() || GetWindow() is not { } win || !win.HasFocus())
+        {
+            Input.MouseMode = Input.MouseModeEnum.Visible;
             return;
         }
         if (_screenMode != ClientScreenMode.InMatch)
@@ -929,10 +987,10 @@ public partial class Main : Node3D
 
     private static string? GetCliArg(string flag, bool allowBareFlag = false)
     {
-        static string? SearchArgs(string[] args, string flagName, bool bare)
+        static string? SearchArgs(string[] args, string flagName, bool bare, int startIndex = 0)
         {
             string prefix = flagName + "=";
-            for (int i = 0; i < args.Length; i++)
+            for (int i = startIndex; i < args.Length; i++)
             {
                 string a = args[i];
                 if (a.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
@@ -955,7 +1013,8 @@ public partial class Main : Node3D
         }
 
         return SearchArgs(OS.GetCmdlineUserArgs(), flag, allowBareFlag)
-            ?? SearchArgs(OS.GetCmdlineArgs(), flag, allowBareFlag);
+            ?? SearchArgs(OS.GetCmdlineArgs(), flag, allowBareFlag)
+            ?? SearchArgs(System.Environment.GetCommandLineArgs(), flag, allowBareFlag, startIndex: 1);
     }
 
     private static void ParseBindAndPort(string? raw, IPAddress defaultIp, int defaultPort, out IPAddress bindIp, out int port)
@@ -1036,6 +1095,21 @@ public partial class Main : Node3D
     }
 
     public void SetScriptedInput(PlayerInput? input) => _scriptedInput = input;
+
+    public override void _Input(InputEvent @event)
+    {
+        if (@event is InputEventKey key && key.Pressed && !key.Echo)
+        {
+            bool isAltEnter = (key.Keycode == Key.Enter || key.Keycode == Key.KpEnter)
+                && key.AltPressed && !key.CtrlPressed && !key.ShiftPressed;
+            bool isF11 = key.Keycode == Key.F11 && !key.AltPressed && !key.CtrlPressed && !key.ShiftPressed;
+            if (isAltEnter || isF11)
+            {
+                ToggleBorderlessFullscreen();
+                GetViewport().SetInputAsHandled();
+            }
+        }
+    }
 
     public override void _UnhandledInput(InputEvent @event)
     {
@@ -1149,10 +1223,9 @@ public partial class Main : Node3D
                      Input.MouseMode == Input.MouseModeEnum.Visible &&
                      !_hud.GarageExpanded &&
                      !_hud.NetworkPanelOpen &&
-                     !_hud.IsPointerOverInteractiveHud(mb.Position) &&
-                     DisplayServer.GetName() != "headless")
+                     !_hud.IsPointerOverInteractiveHud(mb.Position))
             {
-                Input.MouseMode = Input.MouseModeEnum.Captured;
+                SyncMouseMode();
             }
         }
     }

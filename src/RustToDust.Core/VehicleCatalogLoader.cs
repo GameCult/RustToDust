@@ -7,40 +7,11 @@ namespace RustToDust.Core
 {
     public static class VehicleCatalogLoader
     {
-        public static string LocateVehiclesDirectory()
-        {
-            string? envRoot = Environment.GetEnvironmentVariable("RTD_ASSETS_DIR");
-            if (!string.IsNullOrWhiteSpace(envRoot))
-            {
-                string envVehicles = Path.Combine(envRoot, "vehicles");
-                if (HasVehiclePackages(envVehicles))
-                {
-                    return Path.GetFullPath(envVehicles);
-                }
-            }
-
-            foreach (string start in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
-            {
-                if (string.IsNullOrWhiteSpace(start) || !Directory.Exists(start))
-                {
-                    continue;
-                }
-
-                var dir = new DirectoryInfo(Path.GetFullPath(start));
-                while (dir is not null)
-                {
-                    string candidate = Path.Combine(dir.FullName, "assets", "vehicles");
-                    if (HasVehiclePackages(candidate))
-                    {
-                        return candidate;
-                    }
-                    dir = dir.Parent;
-                }
-            }
-
-            throw new DirectoryNotFoundException(
-                $"Could not locate 'assets/vehicles' containing vehicle.cc packages from BaseDirectory '{AppContext.BaseDirectory}' or CurrentDirectory '{Directory.GetCurrentDirectory()}'.");
-        }
+        public static string LocateVehiclesDirectory() =>
+            AssetPathResolver.LocateSubdirectory(
+                "vehicles",
+                HasVehiclePackages,
+                "containing vehicle.cc packages");
 
         private static bool HasVehiclePackages(string vehiclesDir)
         {
