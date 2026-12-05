@@ -486,11 +486,12 @@ void main() {
                     // Dense interiors stay deep velvety charcoal soot; rimBoost (1.65) applies strictly to thin outer sunlit vapor edges
                     float sootContour = 1.0 / (1.0 + 4.6 * rawDens);
                     float sunAlignment = clamp(dot(localUpOrRadial, sunDir), -1.0, 1.0);
-                    float rimBias = 0.36 + 0.64 * max(0.0, sunAlignment) + 0.14 * (0.5 + 0.5 * sunAlignment);
+                    float rimBias = max(0.0, sunAlignment);
                     float rimFactor = 1.0 + 0.65 * smoothstep(0.25, 0.72, sootContour);
                     vec3 sunlitEdgeTint = mix(albedo, albedo * 1.35 + vec3(0.045, 0.040, 0.036), sootContour * smoothstep(0.10, 0.78, max(0.0, sunAlignment) + phase));
                     float vaporEdgeFade = smoothstep(0.0, 0.08, rawDens);
-                    vec3 scatterLum = sunlitEdgeTint * (sootContour * vaporEdgeFade * rimFactor) * (sunRad * (rimBias + phase * 2.6) + ambRad * 0.25);
+                    vec3 skyBounce = max(0.0, localUpOrRadial.y) * 0.08 * ambRad;
+                    vec3 scatterLum = sunlitEdgeTint * (sootContour * vaporEdgeFade * rimFactor) * (sunRad * (rimBias + phase * 2.6) + skyBounce);
 
                     // Layer 3: Sharp turbulent core-only combustion peeking through dark soot crevices
                     vec3 plasmaEmit = vec3(0.0);
