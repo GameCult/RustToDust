@@ -170,7 +170,8 @@ public sealed class VolumetricEmitterPool
 
             float rA = MathF.Max(0.25f, Mathf.Lerp(s.RadiusA0, s.RadiusA1, t));
             float rB = MathF.Max(0.25f, Mathf.Lerp(s.RadiusB0, s.RadiusB1, t));
-            float temp = MathF.Max(0f, Mathf.Lerp(s.Temp0, s.Temp1, t));
+            float tempT = MathF.Pow(t, 1.45f);
+            float temp = MathF.Max(0f, Mathf.Lerp(s.Temp0, s.Temp1, tempT));
             Color tint = s.Tint0.Lerp(s.Tint1, t);
 
             uint ageByte = (uint)Math.Clamp((int)(t * 255f), 0, 255);
@@ -483,10 +484,10 @@ public sealed class VolumetricEmitterPool
                 ? new Color(0.24f, 0.62f, 0.14f)
                 : isThermal
                     ? new Color(0.12f, 0.22f, 0.28f)
-                    : gLin * 0.48f + new Color(0.06f, 0.045f, 0.04f);
-        Color tint1 = new(0.06f, 0.055f, 0.05f);
+                    : gLin * 0.30f + new Color(0.05f, 0.045f, 0.04f);
+        Color tint1 = new(0.05f, 0.048f, 0.045f);
 
-        float temp0 = (isPlasma || isThermal) ? 1.25f : (isAirburst || isRecoilless || wClass == WeaponVisualClass.RocketSalvo ? 1.65f : 1.15f);
+        float temp0 = (isPlasma || isThermal) ? 1.65f : (isAirburst || isRecoilless || wClass == WeaponVisualClass.RocketSalvo ? 2.10f : 1.70f);
         float life = (isRecoilless || wClass == WeaponVisualClass.RocketSalvo) ? 1.55f : (isThermal ? 0.50f : 0.95f);
 
         SpawnEmitter(
@@ -502,7 +503,7 @@ public sealed class VolumetricEmitterPool
             density0: 1.85f,
             density1: 0.26f,
             temp0: temp0,
-            temp1: -0.35f,
+            temp1: 0.0f,
             tint0: tint0,
             tint1: tint1,
             lifetime: life,
@@ -597,10 +598,10 @@ public sealed class VolumetricEmitterPool
             radiusB1: 4.5f * scale,
             density0: 2.15f,
             density1: 0.42f,
-            temp0: 1.65f,
-            temp1: 0.08f,
-            tint0: accentCol * 0.45f + new Color(0.14f, 0.11f, 0.09f),
-            tint1: new Color(0.08f, 0.075f, 0.07f),
+            temp0: 2.05f,
+            temp1: 0.10f,
+            tint0: accentCol * 0.32f + new Color(0.07f, 0.06f, 0.055f),
+            tint1: new Color(0.055f, 0.05f, 0.048f),
             lifetime: 2.1f,
             flowSpeed: 0.8f,
             softness: 0.40f,
@@ -918,8 +919,8 @@ public sealed class VolumetricEmitterPool
 
     public void EmitFootstepOrTirePuff(Vector3 pos, Color groundTint, float scale)
     {
-        // Strictly gated under 72 active emitters so combat explosions never drop slots and desert stays punchy
-        if (ActiveEmitterCount >= 72)
+        // Strictly gated under 48 active emitters so combat explosions never drop slots and desert stays within GPU budget
+        if (ActiveEmitterCount >= 48)
         {
             return;
         }
@@ -934,8 +935,8 @@ public sealed class VolumetricEmitterPool
             radiusA1: 1.55f * scale,
             radiusB0: 0.58f * scale,
             radiusB1: 1.75f * scale,
-            density0: 0.90f,
-            density1: 0.10f,
+            density0: 0.38f,
+            density1: 0.04f,
             temp0: 0f,
             temp1: 0f,
             tint0: gLin * 1.1f,
