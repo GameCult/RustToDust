@@ -69,7 +69,7 @@ namespace RustToDust.Core
 
     public static class DropWaveConfig
     {
-        public static readonly float[] WaveTimes = { 0f, 75f, 155f, 235f };
+        public static readonly float[] WaveTimes = { 0f, 85f, 165f, 245f };
         public const int MaxRespawnWave = 2;
         public const float SionCutoffRadius = 580f;
         public const float DesertCutoffRadius = 260f;
@@ -91,29 +91,35 @@ namespace RustToDust.Core
         float PodFootRadius,
         float SafetyMarginM)
     {
-        public static readonly OrbitalPodPreset Contender = new(
-            StartAltAgl: 410f,
-            InitialVelY: -28.0f,
-            TerminalSpeed: 78.0f,
-            NominalRetroAccel: 105.0f,
-            TargetTouchdownSpeed: 2.2f,
-            SteerAccel: 28.0f,
-            FreefallHorizDrag: 0.90f,
+        public static OrbitalPodPreset GetContender(ArenaMapKind mapKind) => new(
+            StartAltAgl: mapKind == ArenaMapKind.Sion ? 1620.0f : 840.0f,
+            InitialVelY: -24.0f,
+            TerminalSpeed: 62.0f,
+            NominalRetroAccel: 125.0f,
+            TargetTouchdownSpeed: 2.1f,
+            SteerAccel: 118.0f,
+            FreefallHorizDrag: 0.95f,
             BurnHorizDrag: 4.5f,
             PodFootRadius: 1.65f,
             SafetyMarginM: 4.0f);
 
-        public static readonly OrbitalPodPreset Gear = new(
-            StartAltAgl: 260f,
-            InitialVelY: -52.0f,
-            TerminalSpeed: 90.0f,
+        public static OrbitalPodPreset GetGear(ArenaMapKind mapKind) => new(
+            StartAltAgl: mapKind == ArenaMapKind.Sion ? 1580.0f : 740.0f,
+            InitialVelY: -44.0f,
+            TerminalSpeed: 68.0f,
             NominalRetroAccel: 140.0f,
-            TargetTouchdownSpeed: 2.2f,
-            SteerAccel: 0f,
-            FreefallHorizDrag: 0.90f,
+            TargetTouchdownSpeed: 2.1f,
+            SteerAccel: 0.0f,
+            FreefallHorizDrag: 0.95f,
             BurnHorizDrag: 4.5f,
             PodFootRadius: 1.1f,
             SafetyMarginM: 3.5f);
+
+        public static float GetStartAltAgl(OrbitalPodKind kind, ArenaMapKind mapKind) =>
+            kind == OrbitalPodKind.Contender ? GetContender(mapKind).StartAltAgl : GetGear(mapKind).StartAltAgl;
+
+        public static readonly OrbitalPodPreset Contender = GetContender(ArenaMapKind.Desert);
+        public static readonly OrbitalPodPreset Gear = GetGear(ArenaMapKind.Desert);
     }
 
     public sealed class OrbitalPod
@@ -278,36 +284,64 @@ namespace RustToDust.Core
                 }
             }
 
-            float xCand = Math.Clamp(pod.X + vxNext * dt, -maxBound, maxBound);
-            float zCand = Math.Clamp(pod.Z + vzNext * dt, -maxBound, maxBound);
+            float targetX = Math.Clamp(pod.X + vxNext * dt, -maxBound, maxBound);
+            float targetZ = Math.Clamp(pod.Z + vzNext * dt, -maxBound, maxBound);
+            float candDx = targetX - pod.X;
+            float candDz = targetZ - pod.Z;
+            float candDist = MathF.Sqrt(candDx * candDx + candDz * candDz);
+            int subSteps = Math.Clamp((int)MathF.Ceiling(candDist / 0.75f), 1, 4);
 
-            // Lateral Building Wall & Stepped-Roof Guard: reject/slide horizontal moves that violate stopping altitude or disallowed roof entry
-            DropSurfaceSample sampleNext = surfaceQuery(xCand, zCand, preset.PodFootRadius, pod.Y + 1.0f);
-            if (IsBlockedHorizontalMove(pod, sampleNow, sampleNext, surfaceNow, hStop))
+            // Lateral Building Wall & Stepped-Roof Guard: swept <= 0.75m horizontal sub-steps reject/slide before wall entry
+            float curX = pod.X;
+            float curZ = pod.Z;
+            DropSurfaceSample curSample = sampleNow;
+            float curSurfaceY = surfaceNow;
+            float subDt = dt / subSteps;
+
+            for (int s = 0; s < subSteps; s++)
             {
-                DropSurfaceSample slideX = surfaceQuery(xCand, pod.Z, preset.PodFootRadius, pod.Y + 1.0f);
-                DropSurfaceSample slideZ = surfaceQuery(pod.X, zCand, preset.PodFootRadius, pod.Y + 1.0f);
-                if (!IsBlockedHorizontalMove(pod, sampleNow, slideX, surfaceNow, hStop))
+                float stepX = Math.Clamp(curX + vxNext * subDt, -maxBound, maxBound);
+                float stepZ = Math.Clamp(curZ + vzNext * subDt, -maxBound, maxBound);
+                DropSurfaceSample stepSample = surfaceQuery(stepX, stepZ, preset.PodFootRadius, pod.Y + 1.0f);
+                if (IsBlockedHorizontalMove(pod, curSample, stepSample, curSurfaceY, hStop))
                 {
-                    zCand = pod.Z;
-                    vzNext = 0f;
-                    sampleNext = slideX;
-                }
-                else if (!IsBlockedHorizontalMove(pod, sampleNow, slideZ, surfaceNow, hStop))
-                {
-                    xCand = pod.X;
-                    vxNext = 0f;
-                    sampleNext = slideZ;
+                    DropSurfaceSample slideX = surfaceQuery(stepX, curZ, preset.PodFootRadius, pod.Y + 1.0f);
+                    DropSurfaceSample slideZ = surfaceQuery(curX, stepZ, preset.PodFootRadius, pod.Y + 1.0f);
+                    if (!IsBlockedHorizontalMove(pod, curSample, slideX, curSurfaceY, hStop))
+                    {
+                        curX = stepX;
+                        vzNext = 0f;
+                        curSample = slideX;
+                    }
+                    else if (!IsBlockedHorizontalMove(pod, curSample, slideZ, curSurfaceY, hStop))
+                    {
+                        curZ = stepZ;
+                        vxNext = 0f;
+                        curSample = slideZ;
+                    }
+                    else
+                    {
+                        vxNext = 0f;
+                        vzNext = 0f;
+                        break;
+                    }
                 }
                 else
                 {
-                    xCand = pod.X;
-                    zCand = pod.Z;
-                    vxNext = 0f;
-                    vzNext = 0f;
-                    sampleNext = sampleNow;
+                    curX = stepX;
+                    curZ = stepZ;
+                    curSample = stepSample;
                 }
+
+                float subTerrain = terrain.SampleHeight(curX, curZ);
+                curSurfaceY = curSample.IsBuildingRoof
+                    ? MathF.Max(subTerrain, curSample.SurfaceY)
+                    : subTerrain;
             }
+
+            float xCand = curX;
+            float zCand = curZ;
+            DropSurfaceSample sampleNext = curSample;
 
             float terrainNext = terrain.SampleHeight(xCand, zCand);
             float surfaceNext = sampleNext.IsBuildingRoof
@@ -623,9 +657,17 @@ namespace RustToDust.Core
         {
             CancelContenderPod(c.Id);
 
-            var preset = OrbitalPodPreset.Contender;
+            var preset = OrbitalPodPreset.GetContender(_state.MapKind);
             float groundY = ResolveGroundSurfaceY(targetX, targetZ, preset.PodFootRadius, surfaceQuery);
-            float stagger = ((c.Id % 3) - 1) * 6f;
+            float stagger;
+            if (_state.SquadSize > 1)
+            {
+                (_, _, stagger) = MatchState.GetSquadFormationOffset(_state.GetSquadMemberRank(c.Id));
+            }
+            else
+            {
+                stagger = ((c.Id % 3) - 1) * 6f;
+            }
             float startY = groundY + preset.StartAltAgl + stagger;
 
             var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw);
@@ -708,7 +750,7 @@ namespace RustToDust.Core
             ModuleSpec? module,
             DropSurfaceQuery surfaceQuery)
         {
-            var preset = OrbitalPodPreset.Gear;
+            var preset = OrbitalPodPreset.GetGear(_state.MapKind);
             float groundY = ResolveGroundSurfaceY(targetX, targetZ, preset.PodFootRadius, surfaceQuery);
             float startY = groundY + preset.StartAltAgl;
             float yaw = (float)((_nextPodId * 1.17f) % MathF.Tau);
@@ -849,23 +891,98 @@ namespace RustToDust.Core
                 return;
             }
 
-            // AI steers gently toward nearest unpicked GroundDrop within 180m or inward away from ring perimeter
+            // Squad V-chevron formation-follow above 140m AGL
+            if (_state.SquadSize > 1 && pod.LastAgl > 140f)
+            {
+                var leader = _state.GetSquadLeader(ai.SquadId);
+                if (leader is not null && leader.Id != ai.Id && leader.IsInDropPod && leader.ActivePodId.HasValue)
+                {
+                    var leaderPod = FindPodById(leader.ActivePodId.Value);
+                    if (leaderPod is not null && leaderPod.Phase == OrbitalPodPhase.Freefall)
+                    {
+                        Vector2 fwd = new(leaderPod.LookForwardX, leaderPod.LookForwardZ);
+                        if (fwd.LengthSquared() < 1e-4f)
+                        {
+                            fwd = new Vector2(MathF.Sin(leaderPod.Yaw), MathF.Cos(leaderPod.Yaw));
+                        }
+                        else
+                        {
+                            fwd = Vector2.Normalize(fwd);
+                        }
+                        Vector2 right = new(-fwd.Y, fwd.X);
+                        int rank = _state.GetSquadMemberRank(ai.Id);
+                        var (fwdOff, sideOff, _) = MatchState.GetSquadFormationOffset(rank);
+                        float relFwd = fwdOff - 8f;
+                        float formWorldX = fwd.X * relFwd + right.X * sideOff;
+                        float formWorldZ = fwd.Y * relFwd + right.Y * sideOff;
+
+                        float fdx = (leaderPod.X + formWorldX) - pod.X;
+                        float fdz = (leaderPod.Z + formWorldZ) - pod.Z;
+                        float fDist = MathF.Sqrt(fdx * fdx + fdz * fdz);
+                        if (fDist > 1.5f)
+                        {
+                            pod.LookForwardX = fdx / fDist;
+                            pod.LookForwardZ = fdz / fDist;
+                            pod.Yaw = MathF.Atan2(pod.LookForwardX, pod.LookForwardZ);
+                            pod.SteerForwardCmd = Math.Clamp(fDist * 0.08f, 0f, 1f);
+                            pod.SteerRightCmd = 0f;
+                        }
+                        else
+                        {
+                            pod.SteerForwardCmd = 0f;
+                            pod.SteerRightCmd = 0f;
+                        }
+                        return;
+                    }
+                }
+            }
+
+            // Below 140m AGL (or FFA): split cleanly onto clear ground >= 12m from squadmates
             float goalX = 0f;
             float goalZ = 0f;
             bool hasGoal = false;
             float safeLimit = MathF.Max(40f, _state.Spectators.SafeRadius - 35f);
             float distFromCenter = MathF.Sqrt(pod.X * pod.X + pod.Z * pod.Z);
-            if (distFromCenter > safeLimit)
+
+            if (_state.SquadSize > 1)
+            {
+                bool tooCloseToAlly = IsTooCloseToSquadmatePod(ai, pod.X, pod.Z, 12.5f, out float repulseX, out float repulseZ);
+                var surfNow = _state.DefaultDropSurfaceQuery(pod.X, pod.Z, OrbitalPodPreset.GetContender(_state.MapKind).PodFootRadius, pod.Y + 1.0f);
+                bool overInvalidBuilding = surfNow.IsInsideBuildingFootprint || (surfNow.IsBuildingRoof && !pod.AllowFlatRoofLanding);
+                if (tooCloseToAlly || overInvalidBuilding)
+                {
+                    float seekX = tooCloseToAlly ? repulseX : pod.X;
+                    float seekZ = tooCloseToAlly ? repulseZ : pod.Z;
+                    var (cx, cz) = _state.FindClearDropPoint(seekX, seekZ, 4.5f);
+                    if (!IsTooCloseToSquadmatePod(ai, cx, cz, 12.0f, out _, out _))
+                    {
+                        goalX = cx;
+                        goalZ = cz;
+                    }
+                    else
+                    {
+                        goalX = seekX;
+                        goalZ = seekZ;
+                    }
+                    hasGoal = true;
+                }
+            }
+
+            if (!hasGoal && distFromCenter > safeLimit)
             {
                 hasGoal = true;
             }
-            else
+            else if (!hasGoal)
             {
                 float bestSq = 180f * 180f;
                 for (int i = 0; i < _state.GroundDrops.Count; i++)
                 {
                     var d = _state.GroundDrops[i];
                     if (d.PickedUp) continue;
+                    if (_state.SquadSize > 1 && IsTooCloseToSquadmatePod(ai, d.X, d.Z, 12.0f, out _, out _))
+                    {
+                        continue;
+                    }
                     float dx = d.X - pod.X;
                     float dz = d.Z - pod.Z;
                     float d2 = dx * dx + dz * dz;
@@ -896,6 +1013,32 @@ namespace RustToDust.Core
 
             pod.SteerForwardCmd = 0f;
             pod.SteerRightCmd = 0f;
+        }
+
+        private bool IsTooCloseToSquadmatePod(ContenderState self, float x, float z, float minSepM, out float escapeX, out float escapeZ)
+        {
+            escapeX = x;
+            escapeZ = z;
+            float minSepSq = minSepM * minSepM;
+            for (int i = 0; i < _activePods.Count; i++)
+            {
+                var otherPod = _activePods[i];
+                if (otherPod.PodKind != OrbitalPodKind.Contender || otherPod.ContenderId == self.Id) continue;
+                if (!_state.AreAllies(self.Id, otherPod.ContenderId)) continue;
+                float dx = x - otherPod.X;
+                float dz = z - otherPod.Z;
+                float d2 = dx * dx + dz * dz;
+                if (d2 < minSepSq)
+                {
+                    float dist = MathF.Sqrt(d2);
+                    float nx = dist > 0.1f ? dx / dist : MathF.Cos(self.Id * 2.1f);
+                    float nz = dist > 0.1f ? dz / dist : MathF.Sin(self.Id * 2.1f);
+                    escapeX = otherPod.X + nx * (minSepM + 4f);
+                    escapeZ = otherPod.Z + nz * (minSepM + 4f);
+                    return true;
+                }
+            }
+            return false;
         }
 
         public void ApplyPlayerSteerInput(ContenderState human, DropSurfaceQuery? surfaceQuery = null)

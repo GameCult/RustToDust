@@ -27,6 +27,7 @@ namespace RustToDust.Server
             bool startInLobby = TryParseBool(Environment.GetEnvironmentVariable("RTD_LOBBY"), false);
             int minHumansToStart = TryParseInt(Environment.GetEnvironmentVariable("RTD_MIN_HUMANS"), 1);
             bool restartToLobby = TryParseBool(Environment.GetEnvironmentVariable("RTD_RESTART_TO_LOBBY"), false);
+            int squadSize = Math.Clamp(TryParseInt(Environment.GetEnvironmentVariable("RTD_SQUAD_SIZE"), 3), 1, 4);
 
             for (int i = 0; i < args.Length; i++)
             {
@@ -58,6 +59,8 @@ namespace RustToDust.Server
                 else if (a == "--min-humans" && i + 1 < args.Length) minHumansToStart = TryParseInt(args[++i], minHumansToStart);
                 else if (a.StartsWith("--min-humans=", StringComparison.Ordinal)) minHumansToStart = TryParseInt(a.Substring("--min-humans=".Length), minHumansToStart);
                 else if (a == "--restart-to-lobby") restartToLobby = true;
+                else if (a == "--squad-size" && i + 1 < args.Length) squadSize = Math.Clamp(TryParseInt(args[++i], squadSize), 1, 4);
+                else if (a.StartsWith("--squad-size=", StringComparison.Ordinal)) squadSize = Math.Clamp(TryParseInt(a.Substring("--squad-size=".Length), squadSize), 1, 4);
             }
 
             if (!IPAddress.TryParse(bindStr, out var bindIp))
@@ -95,7 +98,8 @@ namespace RustToDust.Server
                     startInLobby: startInLobby,
                     serverName: serverName,
                     minHumansToStart: minHumansToStart,
-                    restartToLobby: restartToLobby);
+                    restartToLobby: restartToLobby,
+                    squadSize: (byte)squadSize);
                 host.LogMessage += msg => Console.WriteLine(msg);
 
                 static DirectoryHeartbeatSnapshot BuildSnapshot(ServerMatchHost h, string hostAddr) =>

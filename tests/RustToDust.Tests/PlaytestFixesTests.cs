@@ -67,8 +67,9 @@ namespace RustToDust.Tests
                         }
                     }
 
-                    // 3. Step 4.5s (270 ticks) so Wave 0 gear pods touch down into GroundDrops; all 14 non-Jackal chassis exist
-                    for (int t = 0; t < 270; t++)
+                    // 3. Step Wave 0 gear drop duration so Wave 0 gear pods touch down into GroundDrops; all 14 non-Jackal chassis exist
+                    int gearDropTicks = map == ArenaMapKind.Sion ? 1600 : 900;
+                    for (int t = 0; t < gearDropTicks; t++)
                     {
                         session.Step();
                     }

@@ -1930,8 +1930,11 @@ public partial class Smoke : Node
 
         bool sawRetroBurn = false;
         bool sawGearEarlyTouchdown = false;
+        bool sawWideDropFov = false;
         int touchdownTick = -1;
         int debrisAtTouchdown = 0;
+
+        Check(session.ViewState.SquadSize == 3, $"Expected Solo Sion default SquadSize == 3, got {session.ViewState.SquadSize}");
 
         _main.SetScriptedInput(new PlayerInput(
             Throttle: 1f,
@@ -1942,7 +1945,7 @@ public partial class Smoke : Node
             InteractPickup: false,
             Brake: false));
 
-        for (int tick = 0; tick < 620; tick++)
+        for (int tick = 0; tick < 2000; tick++)
         {
             var tickInp = _main.Session.LocalContender.IsInDropPod
                 ? new PlayerInput(1f, 0f, player.X, player.Z + 120f, false, false, false)
@@ -1955,26 +1958,40 @@ public partial class Smoke : Node
             session.DrainSimEvents(evs);
             _main.Arena.ConsumeEvents(session, evs, Array.Empty<FootstepPulse>(), 1f / 60f, _main.SampleCurrentMapGroundTint);
             _main.CameraJuice.ConsumeEvents(evs, session.LocalContenderId, new System.Numerics.Vector3(player.X, player.Y, player.Z), session);
-            _main.Audio.UpdateFrame(session, evs, Array.Empty<FootstepPulse>(), _main.Camera.GlobalPosition, 1f / 60f, 1f);
-            _main.Hud.Sync(session);
 
-            if (tick == 270) // t = 4.5s: gear pods should have landed while player is still falling
-            {
-                sawGearEarlyTouchdown = session.ViewState.GroundDrops.Count >= 35 && player.IsInDropPod;
-            }
-
+            OrbitalPodPhase podPhase = OrbitalPodPhase.Freefall;
+            float dropHorizSpeed = player.Speed;
             if (player.IsInDropPod)
             {
                 foreach (var pod in session.ActivePods)
                 {
-                    if (pod.PodKind == OrbitalPodKind.Contender && pod.ContenderId == player.Id && pod.Phase == OrbitalPodPhase.RetroBurn)
+                    if (pod.PodKind == OrbitalPodKind.Contender && pod.ContenderId == player.Id)
                     {
-                        sawRetroBurn = true;
+                        podPhase = pod.Phase;
+                        dropHorizSpeed = MathF.Sqrt(pod.VelX * pod.VelX + pod.VelZ * pod.VelZ);
+                        if (pod.Phase == OrbitalPodPhase.RetroBurn)
+                        {
+                            sawRetroBurn = true;
+                        }
                         break;
                     }
                 }
             }
-            else if (touchdownTick < 0 && player.IsGroundedActive)
+            _main.CameraJuice.Update(1f / 60f, dropHorizSpeed, player.Grid.Spec.IsVtol, player.IsInDropPod, podPhase);
+            if (player.IsInDropPod && (CameraJuiceState.BaseFovDeg + _main.CameraJuice.FovOffsetDeg) >= 80f)
+            {
+                sawWideDropFov = true;
+            }
+
+            _main.Audio.UpdateFrame(session, evs, Array.Empty<FootstepPulse>(), _main.Camera.GlobalPosition, 1f / 60f, 1f);
+            _main.Hud.Sync(session);
+
+            if (!sawGearEarlyTouchdown && session.ViewState.GroundDrops.Count >= 35 && player.IsInDropPod)
+            {
+                sawGearEarlyTouchdown = true;
+            }
+
+            if (!player.IsInDropPod && touchdownTick < 0 && player.IsGroundedActive)
             {
                 touchdownTick = tick;
                 debrisAtTouchdown = _main.Arena.Debris.ActiveCount;
@@ -1982,9 +1999,10 @@ public partial class Smoke : Node
             }
         }
 
-        Check(sawGearEarlyTouchdown, $"Expected >= 35 Wave 0 gear drops on ground at t=4.5s while player still in pod (drops={session.ViewState.GroundDrops.Count}, inPod={player.IsInDropPod})");
+        Check(sawGearEarlyTouchdown, $"Expected >= 35 Wave 0 gear drops on ground while player still in pod (drops={session.ViewState.GroundDrops.Count}, inPod={player.IsInDropPod})");
         Check(sawRetroBurn, "Expected local player pod to enter RetroBurn phase");
-        Check(touchdownTick > 240 && touchdownTick < 620, $"Expected player pod touchdown in (240, 620) ticks, got {touchdownTick}");
+        Check(sawWideDropFov, $"Expected wide drop-camera FOV >= 80 deg during Freefall, peak offset={_main.CameraJuice.FovOffsetDeg:F2}");
+        Check(touchdownTick > 1000 && touchdownTick < 2000, $"Expected Sion 1620m player pod touchdown in (1000, 2000) ticks, got {touchdownTick}");
         Check(debrisAtTouchdown >= 4, $"Expected >= 4 blown-off petals in DebrisSystem on touchdown, got {debrisAtTouchdown}");
         Check(VehicleVisualInstance.PerfMaterialDupCount == 0, $"Expected 0 material duplicates during orbital drop, got {VehicleVisualInstance.PerfMaterialDupCount}");
 
@@ -2197,8 +2215,9 @@ public partial class Smoke : Node
         {
             sim.SetContenderPose(cIdx, 480f + cIdx * 12f, 480f);
         }
+        int enemyIdx = sim.State.SquadSize > 1 ? sim.State.SquadSize : 1;
         sim.SetContenderPose(0, 0f, 0f, 0f);
-        sim.SetContenderPose(1, 0f, 125f, MathF.PI); // target Anvil/rival 125m ahead
+        sim.SetContenderPose(enemyIdx, 0f, 125f, MathF.PI); // target Anvil/rival 125m ahead (non-ally)
 
         int audioShotsBefore = _main.Audio.Total3DPlaysRequested;
         bool sawMirrorRocket = false;

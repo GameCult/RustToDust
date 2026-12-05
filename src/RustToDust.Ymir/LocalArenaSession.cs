@@ -9,9 +9,9 @@ namespace RustToDust.Ymir
     {
         private readonly List<ISimEvent> _pendingEvents = new();
 
-        public LocalArenaSession(int seed = 42, ArenaMapKind mapKind = ArenaMapKind.Desert, string? callsign = null, bool skipInitialDrop = false)
+        public LocalArenaSession(int seed = 42, ArenaMapKind mapKind = ArenaMapKind.Desert, string? callsign = null, bool skipInitialDrop = false, byte squadSize = 1)
         {
-            Inner = new ArenaSession(seed, mapKind, slot0Human: true, skipInitialDrop: skipInitialDrop)
+            Inner = new ArenaSession(seed, mapKind, slot0Human: true, skipInitialDrop: skipInitialDrop, squadSize: squadSize)
             {
                 EnableNetworkPvs = false
             };
@@ -31,7 +31,10 @@ namespace RustToDust.Ymir
                 ? ClientMatchOutcome.Active
                 : Inner.State.Phase == MatchPhase.Active
                     ? ((LocalContender.Alive || LocalContender.WaitingForRespawn) ? ClientMatchOutcome.Active : ClientMatchOutcome.Defeat)
-                    : (Inner.State.WinnerContenderId == LocalContenderId ? ClientMatchOutcome.Victory : ClientMatchOutcome.Defeat);
+                    : ((Inner.State.WinnerContenderId == LocalContenderId ||
+                        (Inner.State.WinnerContenderId.HasValue && Inner.State.AreAllies(LocalContenderId, Inner.State.WinnerContenderId.Value)))
+                        ? ClientMatchOutcome.Victory
+                        : ClientMatchOutcome.Defeat);
 
         public int LocalDetectedByCount =>
             Inner.State.ObserverStates.TryGetValue(LocalContenderId, out var obs) ? obs.DetectedByCount : 0;
@@ -95,9 +98,10 @@ namespace RustToDust.Ymir
         public void RequestNewMatch(int seed, ArenaMapKind mapKind)
         {
             string? name = LocalContender.Name;
+            byte squadSize = Inner.State.SquadSize;
             _pendingEvents.Clear();
             Inner.Dispose();
-            Inner = new ArenaSession(seed, mapKind, slot0Human: true)
+            Inner = new ArenaSession(seed, mapKind, slot0Human: true, squadSize: squadSize)
             {
                 EnableNetworkPvs = false
             };

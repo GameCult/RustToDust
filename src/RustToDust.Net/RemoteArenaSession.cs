@@ -144,7 +144,10 @@ namespace RustToDust.Net
                 ? ClientMatchOutcome.Active
                 : _viewState.Phase == MatchPhase.Active
                     ? ((LocalContender.Alive || LocalContender.WaitingForRespawn) ? ClientMatchOutcome.Active : ClientMatchOutcome.Defeat)
-                    : (_viewState.WinnerContenderId == _localContenderId ? ClientMatchOutcome.Victory : ClientMatchOutcome.Defeat);
+                    : ((_viewState.WinnerContenderId == _localContenderId ||
+                        (_viewState.WinnerContenderId.HasValue && _viewState.AreAllies(_localContenderId, _viewState.WinnerContenderId.Value)))
+                        ? ClientMatchOutcome.Victory
+                        : ClientMatchOutcome.Defeat);
 
         public int LocalDetectedByCount => _localDetectedByCount;
 
@@ -358,14 +361,29 @@ namespace RustToDust.Net
             return true;
         }
 
-        public bool RequestLobbyConfig(int seed, ArenaMapKind mapKind)
+        public bool RequestLobbyConfig(int seed, ArenaMapKind mapKind) =>
+            RequestLobbyConfig(seed, mapKind, _lobbyState?.SquadSize ?? 0);
+
+        public bool RequestLobbyConfig(int seed, ArenaMapKind mapKind, byte squadSize)
         {
             if (!_joined || _viewState.Phase != MatchPhase.Lobby) return false;
             SendSchemaMessage(new LobbyConfigCmdMsg
             {
                 ReqSeq = _nextCmdSeq++,
                 Seed = seed,
-                MapKind = (byte)mapKind
+                MapKind = (byte)mapKind,
+                SquadSize = squadSize
+            });
+            return true;
+        }
+
+        public bool RequestLobbySquad(byte targetSquadId)
+        {
+            if (!_joined || _viewState.Phase != MatchPhase.Lobby) return false;
+            SendSchemaMessage(new LobbySquadCmdMsg
+            {
+                ReqSeq = _nextCmdSeq++,
+                TargetSquadId = targetSquadId
             });
             return true;
         }
@@ -723,6 +741,7 @@ namespace RustToDust.Net
                 {
                     var c = _viewState.Contenders[slot.SlotId];
                     c.IsHuman = slot.IsHuman;
+                    c.SquadId = slot.SquadId;
                     if (!string.IsNullOrWhiteSpace(slot.Callsign))
                     {
                         c.Name = slot.Callsign;
@@ -791,7 +810,8 @@ namespace RustToDust.Net
             _predErrorRot = Quaternion.Identity;
             Array.Clear(_lastCombatSpecSeenSeq);
 
-            _viewState = new MatchState(dto.Seed, (ArenaMapKind)dto.MapKind, skipInitialDrop: true)
+            byte initSquadSize = (byte)Math.Clamp((int)dto.SquadSize, 1, 4);
+            _viewState = new MatchState(dto.Seed, (ArenaMapKind)dto.MapKind, skipInitialDrop: true, squadSize: initSquadSize)
             {
                 Time = dto.SimTime,
                 Phase = dto.Phase switch
@@ -803,6 +823,17 @@ namespace RustToDust.Net
                 WinnerContenderId = dto.WinnerContenderId
             };
             _lobbyState = _viewState.Phase == MatchPhase.Lobby ? dto.Lobby : null;
+            if (_lobbyState is not null)
+            {
+                for (int i = 0; i < _lobbyState.Slots.Count; i++)
+                {
+                    var slot = _lobbyState.Slots[i];
+                    if (slot.SlotId >= 0 && slot.SlotId < _viewState.Contenders.Count)
+                    {
+                        _viewState.Contenders[slot.SlotId].SquadId = slot.SquadId;
+                    }
+                }
+            }
             _lastKeepaliveUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             _viewState.Spectators.SetReplicatedSafeRadius(dto.SafeRadius);
             _viewState.OrbitalDrop.ApplyReplicatedWaveState(
@@ -856,6 +887,7 @@ namespace RustToDust.Net
                 var c = _viewState.Contenders[cd.Id];
                 c.Name = cd.Name;
                 c.IsHuman = cd.IsHuman;
+                c.SquadId = cd.SquadId;
                 if (cd.IsHuman) humans++;
                 c.Lifecycle = (ContenderLifecycle)cd.LifecycleByte;
                 c.RespawnsRemaining = cd.RespawnsRemaining;
@@ -1050,7 +1082,7 @@ namespace RustToDust.Net
                 var pod = pods[i];
                 if (pod.PodKind == OrbitalPodKind.Contender && pod.ContenderId == _localContenderId)
                 {
-                    if (pod.FlightTime > 25f)
+                    if (pod.FlightTime > 75f)
                     {
                         _viewState.OrbitalDrop.RemoveActivePodAt(i);
                     }
@@ -1067,7 +1099,7 @@ namespace RustToDust.Net
                     _viewState.FindClearDropPoint,
                     out _,
                     out _);
-                if (touched || pod.FlightTime > 25f)
+                if (touched || pod.FlightTime > 75f)
                 {
                     _viewState.OrbitalDrop.RemoveActivePodAt(i);
                 }

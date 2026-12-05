@@ -35,9 +35,9 @@ namespace RustToDust.Ymir
         private long _forwardedPodEventId;
         private bool _disposed;
 
-        public ArenaSession(int seed = 42, ArenaMapKind mapKind = ArenaMapKind.Desert, bool slot0Human = false, bool skipInitialDrop = false, bool startInLobby = false)
+        public ArenaSession(int seed = 42, ArenaMapKind mapKind = ArenaMapKind.Desert, bool slot0Human = false, bool skipInitialDrop = false, bool startInLobby = false, byte squadSize = 1)
         {
-            State = new MatchState(seed, mapKind, skipInitialDrop, startInLobby);
+            State = new MatchState(seed, mapKind, skipInitialDrop, startInLobby, squadSize);
             Ordnance = new OrdnanceRuntime(this);
             _spectatorPvs = new bool[MatchState.ContenderCount, State.Spectators.Spectators.Count];
             _forwardedPodEventId = State.PodEvents.Count > 0 ? State.PodEvents[^1].EventId : 0;
@@ -2047,6 +2047,28 @@ namespace RustToDust.Ymir
                     }
 
                     var mem = memState.GetOrCreateContenderContact(c.Id);
+                    if (State.AreAllies(obs.Id, c.Id))
+                    {
+                        bool allyAlive = c.Alive || c.IsInDropPod;
+                        _contenderPvs[obs.Id, i] = allyAlive;
+                        if (allyAlive)
+                        {
+                            mem.VisibleToPlayer = true;
+                            mem.FaintHorizonPing = false;
+                            mem.LastSeenAge = 0f;
+                            mem.LastSeenX = c.X;
+                            mem.LastSeenZ = c.Z;
+                            mem.HasEverBeenSeen = true;
+                        }
+                        else
+                        {
+                            mem.VisibleToPlayer = false;
+                            mem.FaintHorizonPing = false;
+                            mem.LastSeenAge = float.PositiveInfinity;
+                        }
+                        continue;
+                    }
+
                     if (!c.Alive)
                     {
                         mem.VisibleToPlayer = false;
@@ -2447,7 +2469,7 @@ namespace RustToDust.Ymir
                 for (int j = 0; j < State.Contenders.Count; j++)
                 {
                     var other = State.Contenders[j];
-                    if (other.Id == shooter.Id || !other.IsGroundedActive || !other.Grid.Spec.IsVtol)
+                    if (other.Id == shooter.Id || State.AreAllies(shooter.Id, other.Id) || !other.IsGroundedActive || !other.Grid.Spec.IsVtol)
                     {
                         continue;
                     }
@@ -2709,6 +2731,14 @@ namespace RustToDust.Ymir
                 {
                     continue;
                 }
+                if (shooterStableId >= ContenderStableIdBase && shooterStableId < SpectatorStableIdBase)
+                {
+                    int shooterCid = (int)(shooterStableId - ContenderStableIdBase);
+                    if (State.AreAllies(shooterCid, c.Id))
+                    {
+                        continue;
+                    }
+                }
                 float dx = c.X - aimX;
                 float dy = c.Y - aimY;
                 float dz = c.Z - aimZ;
@@ -2765,6 +2795,10 @@ namespace RustToDust.Ymir
             if (targetRef.IsContender)
             {
                 var target = State.Contenders[targetRef.Index];
+                if (shooterContender is not null && shooterContender.Id != target.Id && State.AreAllies(shooterContender.Id, target.Id))
+                {
+                    return;
+                }
                 if (!target.IsGroundedActive || !_contenderBodies.TryGetValue(target.Id, out var body))
                 {
                     return;
@@ -3089,6 +3123,10 @@ namespace RustToDust.Ymir
             {
                 var c = State.Contenders[i];
                 if (!c.IsGroundedActive)
+                {
+                    continue;
+                }
+                if (shooterContender is not null && shooterContender.Id != c.Id && State.AreAllies(shooterContender.Id, c.Id))
                 {
                     continue;
                 }

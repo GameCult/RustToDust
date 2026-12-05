@@ -344,7 +344,7 @@ namespace RustToDust.Core
                 for (int j = 0; j < state.Contenders.Count; j++)
                 {
                     var other = state.Contenders[j];
-                    if (other.Id == ai.Id || !other.IsGroundedActive)
+                    if (other.Id == ai.Id || state.AreAllies(ai.Id, other.Id) || !other.IsGroundedActive)
                     {
                         continue;
                     }
@@ -843,6 +843,52 @@ namespace RustToDust.Core
             state.OrbitalDrop.CheckFinalRingCutoff();
 
             bool canRespawn = state.OrbitalDrop.CanAnyWaitingContenderRespawn();
+            if (state.SquadSize > 1)
+            {
+                uint aliveSquadMask = 0;
+                ContenderState? lowestActive = null;
+                ContenderState? lowestWaiting = null;
+                for (int i = 0; i < state.Contenders.Count; i++)
+                {
+                    var c = state.Contenders[i];
+                    if (c.Alive)
+                    {
+                        if (c.SquadId < 32)
+                        {
+                            aliveSquadMask |= 1u << c.SquadId;
+                        }
+                        if (lowestActive is null || c.Id < lowestActive.Id)
+                        {
+                            lowestActive = c;
+                        }
+                    }
+                    else if (c.WaitingForRespawn && canRespawn)
+                    {
+                        if (c.SquadId < 32)
+                        {
+                            aliveSquadMask |= 1u << c.SquadId;
+                        }
+                        if (lowestWaiting is null || c.Id < lowestWaiting.Id)
+                        {
+                            lowestWaiting = c;
+                        }
+                    }
+                }
+
+                int survivingSquads = BitOperations.PopCount(aliveSquadMask);
+                if (survivingSquads <= 1)
+                {
+                    var winner = lowestActive ?? lowestWaiting;
+                    state.Phase = MatchPhase.Completed;
+                    state.WinnerContenderId = winner?.Id;
+                    if (winner is not null)
+                    {
+                        state.Broadcast.EmitVictory(state.Time, winner.Id, state.MapKind);
+                    }
+                }
+                return;
+            }
+
             int aliveCount = 0;
             int waitingCount = 0;
             ContenderState? survivor = null;

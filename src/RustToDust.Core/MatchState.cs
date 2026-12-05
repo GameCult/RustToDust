@@ -17,25 +17,34 @@ namespace RustToDust.Core
         public string Callsign { get; set; } = string.Empty;
         public bool IsHuman { get; set; }
         public bool IsReady { get; set; }
+        public byte SquadId { get; set; }
     }
 
     public sealed class LobbyState
     {
         public const float DefaultCountdownSeconds = 5.0f;
 
-        public LobbyState(int contenderCount, ArenaMapKind mapKind, int seed, int? hostSlotId = null, int minHumansToAutoStart = 1)
+        public LobbyState(
+            int contenderCount,
+            ArenaMapKind mapKind,
+            int seed,
+            int? hostSlotId = null,
+            int minHumansToAutoStart = 1,
+            byte squadSize = 3)
         {
             SelectedMap = mapKind;
             SelectedSeed = seed;
             HostSlotId = hostSlotId;
             MinHumansToAutoStart = Math.Max(1, minHumansToAutoStart);
+            SquadSize = (byte)Math.Clamp((int)squadSize, 1, 4);
             Slots = new LobbySlotState[contenderCount];
             for (int i = 0; i < contenderCount; i++)
             {
                 Slots[i] = new LobbySlotState
                 {
                     SlotId = i,
-                    Callsign = $"Contender {i + 1:00}"
+                    Callsign = $"Contender {i + 1:00}",
+                    SquadId = SquadSize > 1 ? (byte)(i / SquadSize) : (byte)i
                 };
             }
         }
@@ -46,6 +55,7 @@ namespace RustToDust.Core
         public bool ForceLaunched { get; set; }
         public ArenaMapKind SelectedMap { get; set; }
         public int SelectedSeed { get; set; }
+        public byte SquadSize { get; set; } = 3;
         public LobbySlotState[] Slots { get; }
     }
 
@@ -205,6 +215,7 @@ namespace RustToDust.Core
         public int Id { get; }
         public string Name { get; set; }
         public bool IsHuman { get; set; }
+        public byte SquadId { get; set; }
         public ChassisGrid Grid { get; set; }
         public ContenderLifecycle Lifecycle { get; set; } = ContenderLifecycle.Active;
         public int RespawnsRemaining { get; set; } = 1;
@@ -336,14 +347,21 @@ namespace RustToDust.Core
         private readonly List<(float X, float Z, ChassisSpec? Chassis, ModuleSpec? Module)> _pendingLootTargets;
         private readonly List<(int ContenderId, float X, float Z, float Yaw)> _pendingContenderTargets;
 
-        public MatchState(int seed = 42, ArenaMapKind mapKind = ArenaMapKind.Desert, bool skipInitialDrop = false, bool startInLobby = false)
+        public MatchState(
+            int seed = 42,
+            ArenaMapKind mapKind = ArenaMapKind.Desert,
+            bool skipInitialDrop = false,
+            bool startInLobby = false,
+            byte squadSize = 1)
         {
             Seed = seed;
             MapKind = mapKind;
+            SquadSize = (byte)Math.Clamp((int)squadSize, 1, 4);
             _pendingSkipInitialDrop = skipInitialDrop;
             Rng = new Random(seed);
             Broadcast = new BroadcastFeed();
             OrbitalDrop = new OrbitalDropSystem(this);
+            _pendingContenderTargets = new List<(int ContenderId, float X, float Z, float Yaw)>(ContenderCount);
 
             List<(float X, float Z, ChassisSpec? Chassis, ModuleSpec? Module)> lootTargets;
             if (mapKind == ArenaMapKind.Sion)
@@ -369,6 +387,8 @@ namespace RustToDust.Core
                     SionMap.Metadata.MaxY + 140f);
                 SeatSpectatorsOnSion();
                 SpawnContendersSion();
+                AssignDefaultSquadIds();
+                ApplySquadFormationTargets();
                 lootTargets = BuildInitialLootTargetsSion();
             }
             else
@@ -379,21 +399,17 @@ namespace RustToDust.Core
                 ArenaCoverBoxes = SeatBoxesOnTerrain(rawCover, Terrain);
                 ArenaBoundaryBoxes = BuildBoundaryBoxes(ArenaHalfExtent, -48f, 72f);
                 SpawnContenders();
+                AssignDefaultSquadIds();
+                ApplySquadFormationTargets();
                 lootTargets = BuildInitialLootTargetsDesert();
             }
 
             _pendingLootTargets = lootTargets;
-            _pendingContenderTargets = new List<(int ContenderId, float X, float Z, float Yaw)>(Contenders.Count);
-            for (int i = 0; i < Contenders.Count; i++)
-            {
-                var c = Contenders[i];
-                _pendingContenderTargets.Add((c.Id, c.X, c.Z, c.Yaw));
-            }
 
             if (startInLobby)
             {
                 Phase = MatchPhase.Lobby;
-                Lobby = new LobbyState(ContenderCount, mapKind, seed);
+                Lobby = new LobbyState(ContenderCount, mapKind, seed, squadSize: SquadSize);
                 for (int i = 0; i < Contenders.Count; i++)
                 {
                     Contenders[i].Lifecycle = ContenderLifecycle.Deploying;
@@ -434,7 +450,12 @@ namespace RustToDust.Core
             {
                 Lobby.CountdownSeconds = null;
                 Lobby.ForceLaunched = false;
+                for (int i = 0; i < Contenders.Count && i < Lobby.Slots.Length; i++)
+                {
+                    Contenders[i].SquadId = SquadSize > 1 ? Lobby.Slots[i].SquadId : (byte)i;
+                }
             }
+            ApplySquadFormationTargets();
 
             if (_pendingSkipInitialDrop)
             {
@@ -460,7 +481,49 @@ namespace RustToDust.Core
 
         public int Seed { get; }
         public ArenaMapKind MapKind { get; }
+        public byte SquadSize { get; }
         public SionMapData? SionMap { get; }
+
+        public bool AreAllies(int contenderA, int contenderB) =>
+            SquadSize > 1 &&
+            contenderA >= 0 && contenderA < Contenders.Count &&
+            contenderB >= 0 && contenderB < Contenders.Count &&
+            Contenders[contenderA].SquadId == Contenders[contenderB].SquadId;
+
+        public ContenderState? GetSquadLeader(byte squadId)
+        {
+            ContenderState? best = null;
+            for (int i = 0; i < Contenders.Count; i++)
+            {
+                var c = Contenders[i];
+                if (c.SquadId != squadId) continue;
+                if (best is null || (c.IsHuman && !best.IsHuman) || (c.IsHuman == best.IsHuman && c.Id < best.Id))
+                {
+                    best = c;
+                }
+            }
+            return best;
+        }
+
+        public int GetSquadMemberRank(int contenderId)
+        {
+            if (contenderId < 0 || contenderId >= Contenders.Count || SquadSize <= 1)
+            {
+                return 0;
+            }
+            var target = Contenders[contenderId];
+            int rank = 0;
+            for (int i = 0; i < Contenders.Count; i++)
+            {
+                var c = Contenders[i];
+                if (c.Id == target.Id || c.SquadId != target.SquadId) continue;
+                if ((c.IsHuman && !target.IsHuman) || (c.IsHuman == target.IsHuman && c.Id < target.Id))
+                {
+                    rank++;
+                }
+            }
+            return rank;
+        }
         public Random Rng { get; }
         public float Time { get; set; }
         public MatchPhase Phase { get; set; } = MatchPhase.Active;
@@ -1295,6 +1358,354 @@ namespace RustToDust.Core
                 contender.ResetAimTracker(yaw);
                 Contenders.Add(contender);
             }
+        }
+
+        public static (float FwdOffset, float SideOffset, float AltStagger) GetSquadFormationOffset(int rank) => rank switch
+        {
+            0 => (8f, 0f, 0f),
+            1 => (-6f, -16f, 6f),
+            2 => (-6f, 16f, 6f),
+            3 => (-20f, 0f, 12f),
+            _ => (-20f - (rank - 3) * 14f, 0f, 12f + (rank - 3) * 6f)
+        };
+
+        private void AssignDefaultSquadIds()
+        {
+            for (int i = 0; i < Contenders.Count; i++)
+            {
+                Contenders[i].SquadId = SquadSize > 1 ? (byte)(i / SquadSize) : (byte)i;
+            }
+        }
+
+        public void ApplySquadFormationTargets()
+        {
+            _pendingContenderTargets.Clear();
+            if (SquadSize <= 1)
+            {
+                for (int i = 0; i < Contenders.Count; i++)
+                {
+                    var c = Contenders[i];
+                    c.SquadId = (byte)i;
+                    _pendingContenderTargets.Add((c.Id, c.X, c.Z, c.Yaw));
+                }
+                return;
+            }
+
+            var squadsById = new Dictionary<byte, List<ContenderState>>();
+            for (int i = 0; i < Contenders.Count; i++)
+            {
+                var c = Contenders[i];
+                if (!squadsById.TryGetValue(c.SquadId, out var list))
+                {
+                    list = new List<ContenderState>(SquadSize);
+                    squadsById[c.SquadId] = list;
+                }
+                list.Add(c);
+            }
+
+            byte slot0Squad = Contenders.Count > 0 ? Contenders[0].SquadId : (byte)0;
+            var squadGroups = new List<(byte SquadId, List<ContenderState> Members)>(squadsById.Count);
+            foreach (var kv in squadsById)
+            {
+                kv.Value.Sort(static (a, b) =>
+                {
+                    int humanCmp = (b.IsHuman ? 1 : 0).CompareTo(a.IsHuman ? 1 : 0);
+                    return humanCmp != 0 ? humanCmp : a.Id.CompareTo(b.Id);
+                });
+                squadGroups.Add((kv.Key, kv.Value));
+            }
+            squadGroups.Sort((a, b) =>
+            {
+                if (a.SquadId == slot0Squad && b.SquadId != slot0Squad) return -1;
+                if (b.SquadId == slot0Squad && a.SquadId != slot0Squad) return 1;
+                return a.SquadId.CompareTo(b.SquadId);
+            });
+
+            int squadCount = squadGroups.Count;
+            Span<(float X, float Z, float Yaw)> anchors = stackalloc (float X, float Z, float Yaw)[squadCount];
+            var squadRng = new Random(Seed ^ (SquadSize * 7919));
+            const float minAnchorSepSq = 220f * 220f;
+
+            static float MinAnchorDistSq(ReadOnlySpan<(float X, float Z, float Yaw)> placed, int count, float x, float z)
+            {
+                float minSq = float.PositiveInfinity;
+                for (int k = 0; k < count; k++)
+                {
+                    float dx = x - placed[k].X;
+                    float dz = z - placed[k].Z;
+                    float d2 = dx * dx + dz * dz;
+                    if (d2 < minSq) minSq = d2;
+                }
+                return minSq;
+            }
+
+            if (MapKind == ArenaMapKind.Sion && SionMap is not null)
+            {
+                var leader0 = squadGroups[0].Members[0];
+                float pad0 = MathF.Max(leader0.Grid.Spec.HalfWidth, leader0.Grid.Spec.HalfLength) + 2.0f;
+                (float px, float pz) = FindClearSionPoint(-60f, 360f, pad0, minNy: 0.84f, maxSearchRadius: 120f);
+                float pYaw = MathF.Atan2(150f - px, -260f - pz);
+                anchors[0] = (px, pz, pYaw);
+
+                for (int s = 1; s < squadCount; s++)
+                {
+                    var leader = squadGroups[s].Members[0];
+                    float pad = MathF.Max(leader.Grid.Spec.HalfWidth, leader.Grid.Spec.HalfLength) + 2.0f;
+                    float ax = 0f, az = 0f;
+                    bool found = false;
+                    float bestX = 0f, bestZ = 0f, bestMinDistSq = -1f;
+
+                    for (int attempt = 0; attempt < 48; attempt++)
+                    {
+                        float angle = attempt == 0
+                            ? ((s - 1) / (float)Math.Max(1, squadCount - 1)) * MathF.Tau + (float)(squadRng.NextDouble() - 0.5) * 0.25f
+                            : (float)(squadRng.NextDouble() * MathF.Tau);
+                        float r = attempt < 24
+                            ? (260f + (float)squadRng.NextDouble() * 640f)
+                            : (440f + (float)squadRng.NextDouble() * 480f);
+                        (float cx, float cz) = FindClearSionPoint(
+                            MathF.Cos(angle) * r,
+                            MathF.Sin(angle) * r,
+                            pad,
+                            minNy: 0.84f,
+                            maxSearchRadius: 280f,
+                            avoidContenders: false);
+                        float d2 = MinAnchorDistSq(anchors, s, cx, cz);
+                        if (d2 > bestMinDistSq)
+                        {
+                            bestMinDistSq = d2;
+                            bestX = cx;
+                            bestZ = cz;
+                        }
+                        if (d2 >= minAnchorSepSq)
+                        {
+                            ax = cx;
+                            az = cz;
+                            found = true;
+                            break;
+                        }
+                    }
+
+                    if (!found)
+                    {
+                        float[] scanRadii = { 900f, 780f, 640f, 500f };
+                        for (int rIdx = 0; rIdx < scanRadii.Length && !found; rIdx++)
+                        {
+                            float r = scanRadii[rIdx];
+                            for (int a = 0; a < 36; a++)
+                            {
+                                float ang = (a / 36f) * MathF.Tau;
+                                (float cx, float cz) = FindClearSionPoint(
+                                    MathF.Cos(ang) * r,
+                                    MathF.Sin(ang) * r,
+                                    pad,
+                                    minNy: 0.84f,
+                                    maxSearchRadius: 240f,
+                                    avoidContenders: false);
+                                if (MinAnchorDistSq(anchors, s, cx, cz) >= minAnchorSepSq)
+                                {
+                                    ax = cx;
+                                    az = cz;
+                                    found = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    if (!found)
+                    {
+                        ax = bestX;
+                        az = bestZ;
+                    }
+                    anchors[s] = (ax, az, MathF.Atan2(-ax, -az));
+                }
+            }
+            else
+            {
+                const float minR = 210f;
+                const float maxR = 540f;
+                const float ringSpan = maxR - minR;
+
+                for (int s = 0; s < squadCount; s++)
+                {
+                    float ax = 0f, az = 0f;
+                    bool found = false;
+                    float bestX = 0f, bestZ = 0f, bestMinDistSq = -1f;
+                    float sectorAngle = (s / (float)Math.Max(1, squadCount)) * MathF.Tau;
+
+                    for (int attempt = 0; attempt < 64; attempt++)
+                    {
+                        float angle = attempt < 12
+                            ? sectorAngle + (float)(squadRng.NextDouble() - 0.5) * (attempt == 0 ? 0.16f : 0.42f)
+                            : (float)(squadRng.NextDouble() * MathF.Tau);
+                        float baseR = attempt < 32
+                            ? (350f + (float)squadRng.NextDouble() * (maxR - 350f))
+                            : (minR + (float)squadRng.NextDouble() * ringSpan);
+                        float cx = MathF.Cos(angle) * baseR;
+                        float cz = MathF.Sin(angle) * baseR;
+
+                        for (int step = 0; step < 8; step++)
+                        {
+                            var (_, ny, _) = Terrain.SampleNormal(cx, cz);
+                            if (ny >= 0.94f && !IsNearCoverBox(cx, cz, 8f))
+                            {
+                                break;
+                            }
+                            float r = minR + ((baseR - minR + step * 37f) % ringSpan);
+                            cx = MathF.Cos(angle) * r;
+                            cz = MathF.Sin(angle) * r;
+                        }
+
+                        if (IsNearCoverBox(cx, cz, 4f)) continue;
+
+                        float d2 = MinAnchorDistSq(anchors, s, cx, cz);
+                        if (d2 > bestMinDistSq)
+                        {
+                            bestMinDistSq = d2;
+                            bestX = cx;
+                            bestZ = cz;
+                        }
+                        if (d2 >= minAnchorSepSq)
+                        {
+                            ax = cx;
+                            az = cz;
+                            found = true;
+                            break;
+                        }
+                    }
+
+                    if (!found)
+                    {
+                        for (float r = maxR; r >= 200f && !found; r -= 20f)
+                        {
+                            for (int a = 0; a < 48; a++)
+                            {
+                                float ang = sectorAngle + (a / 48f) * MathF.Tau;
+                                float cx = MathF.Cos(ang) * r;
+                                float cz = MathF.Sin(ang) * r;
+                                if (!IsNearCoverBox(cx, cz, 4f) && MinAnchorDistSq(anchors, s, cx, cz) >= minAnchorSepSq)
+                                {
+                                    ax = cx;
+                                    az = cz;
+                                    found = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    if (!found)
+                    {
+                        ax = bestX;
+                        az = bestZ;
+                    }
+                    anchors[s] = (ax, az, MathF.Atan2(-ax, -az));
+                }
+            }
+
+            Span<(float X, float Z)> placed = stackalloc (float X, float Z)[Contenders.Count];
+            int placedCount = 0;
+
+            for (int s = 0; s < squadCount; s++)
+            {
+                var (ax, az, aYaw) = anchors[s];
+                float sinY = MathF.Sin(aYaw);
+                float cosY = MathF.Cos(aYaw);
+                var members = squadGroups[s].Members;
+
+                for (int k = 0; k < members.Count; k++)
+                {
+                    var c = members[k];
+                    var (fwdOff, sideOff, _) = GetSquadFormationOffset(k);
+                    float rawX = ax + sinY * fwdOff - cosY * sideOff;
+                    float rawZ = az + cosY * fwdOff + sinY * sideOff;
+                    float pad = MathF.Max(c.Grid.Spec.HalfWidth, c.Grid.Spec.HalfLength) + 2.0f;
+
+                    var (tx, tz) = FindClearSquadMemberPoint(rawX, rawZ, pad, placed, placedCount);
+                    placed[placedCount++] = (tx, tz);
+
+                    c.X = tx;
+                    c.Z = tz;
+                    c.Yaw = aYaw;
+                    c.Y = Terrain.SampleHeight(tx, tz) + c.Grid.Spec.HalfHeight + 0.15f;
+                    c.AimY = c.Y;
+                    c.SnapPreviousPose();
+                    c.ResetAimTracker(aYaw);
+                }
+            }
+
+            for (int i = 0; i < Contenders.Count; i++)
+            {
+                var c = Contenders[i];
+                _pendingContenderTargets.Add((c.Id, c.X, c.Z, c.Yaw));
+            }
+        }
+
+        private (float X, float Z) FindClearSquadMemberPoint(
+            float rawX,
+            float rawZ,
+            float pad,
+            ReadOnlySpan<(float X, float Z)> placed,
+            int placedCount)
+        {
+            float maxB = Terrain.MapHalfExtent - 28f;
+            float baseX = Math.Clamp(rawX, -maxB, maxB);
+            float baseZ = Math.Clamp(rawZ, -maxB, maxB);
+
+            if (IsClearSquadMemberCandidate(baseX, baseZ, pad, maxB, minNy: 0.76f, placed, placedCount))
+            {
+                return (baseX, baseZ);
+            }
+
+            for (int pass = 0; pass < 2; pass++)
+            {
+                float minNy = pass == 0 ? 0.76f : 0f;
+                for (float r = 4f; r <= 120f; r += 4f)
+                {
+                    for (int a = 0; a < 16; a++)
+                    {
+                        float ang = (a / 16f) * MathF.Tau;
+                        float cx = Math.Clamp(baseX + MathF.Cos(ang) * r, -maxB, maxB);
+                        float cz = Math.Clamp(baseZ + MathF.Sin(ang) * r, -maxB, maxB);
+                        if (IsClearSquadMemberCandidate(cx, cz, pad, maxB, minNy, placed, placedCount))
+                        {
+                            return (cx, cz);
+                        }
+                    }
+                }
+            }
+
+            return FindClearDropPoint(baseX, baseZ, pad);
+        }
+
+        private bool IsClearSquadMemberCandidate(
+            float cx,
+            float cz,
+            float pad,
+            float maxB,
+            float minNy,
+            ReadOnlySpan<(float X, float Z)> placed,
+            int placedCount)
+        {
+            const float minMemberSepSq = 14.5f * 14.5f;
+            if (MathF.Abs(cx) > maxB || MathF.Abs(cz) > maxB) return false;
+            if (MapKind == ArenaMapKind.Sion && SionMap is not null)
+            {
+                if (SionMap.IsInsideAnyBuildingXz(cx, cz, pad)) return false;
+                if (minNy > 0f && Terrain.SampleNormal(cx, cz).Ny < minNy) return false;
+            }
+            else if (IsNearCoverBox(cx, cz, pad))
+            {
+                return false;
+            }
+            for (int k = 0; k < placedCount; k++)
+            {
+                float dx = cx - placed[k].X;
+                float dz = cz - placed[k].Z;
+                if (dx * dx + dz * dz < minMemberSepSq) return false;
+            }
+            return true;
         }
 
         private List<(float X, float Z, ChassisSpec? Chassis, ModuleSpec? Module)> BuildInitialLootTargetsSion()

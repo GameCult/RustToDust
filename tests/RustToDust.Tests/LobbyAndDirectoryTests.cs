@@ -633,5 +633,80 @@ namespace RustToDust.Tests
             Assert.NotNull(res.Summary);
             Assert.Equal(new string('\u2022', 16), res.Summary!.Value.ServerName);
         }
+
+        [Fact]
+        public void LobbySquadSwap_ReliableRoundTrip()
+        {
+            using var listenHost = new ListenHostArenaSession(
+                IPAddress.Loopback,
+                0,
+                seed: 42,
+                mapKind: ArenaMapKind.Desert,
+                startInLobby: true,
+                minHumansToStart: 2,
+                squadSize: 3);
+            using var remote = new RemoteArenaSession(
+                new IPEndPoint(IPAddress.Loopback, listenHost.Host.BoundPort),
+                "WingBuddy");
+
+            var deadline = DateTime.UtcNow.AddSeconds(3);
+            while (!remote.IsJoined && DateTime.UtcNow < deadline)
+            {
+                PumpListenHostAndClient(listenHost, remote);
+            }
+            Assert.True(remote.IsJoined);
+            int remoteId = remote.LocalContenderId;
+
+            Assert.Equal((byte)3, listenHost.LobbyState?.SquadSize);
+            Assert.Equal((byte)3, remote.LobbyState?.SquadSize);
+            Assert.Equal((byte)0, remote.LobbyState!.Slots[remoteId].SquadId);
+
+            // 1. Remote client swaps to Squad 2 -> swaps cleanly with an AI in Squad 2
+            Assert.True(remote.RequestLobbySquad(2));
+            PumpListenHostAndClient(listenHost, remote, ticks: 15);
+            Assert.Equal((byte)2, listenHost.LobbyState!.Slots[remoteId].SquadId);
+            Assert.Equal((byte)2, remote.LobbyState!.Slots[remoteId].SquadId);
+
+            // 2. Host switches SquadMode to Duos (2) -> slots regroup cleanly to 2-player squads
+            Assert.True(listenHost.RequestLobbyConfig(77, ArenaMapKind.Desert, 2));
+            PumpListenHostAndClient(listenHost, remote, ticks: 15);
+            Assert.Equal((byte)2, listenHost.LobbyState!.SquadSize);
+            Assert.Equal((byte)2, remote.LobbyState!.SquadSize);
+            Assert.Equal((byte)0, remote.LobbyState!.Slots[remoteId].SquadId);
+
+            // 3. Remote swaps to Squad 3, then back to Squad 0 (Host's Duo), both ready up & launch!
+            Assert.True(remote.RequestLobbySquad(3));
+            PumpListenHostAndClient(listenHost, remote, ticks: 15);
+            Assert.Equal((byte)3, remote.LobbyState!.Slots[remoteId].SquadId);
+
+            Assert.True(remote.RequestLobbySquad(0));
+            PumpListenHostAndClient(listenHost, remote, ticks: 15);
+            Assert.Equal((byte)0, remote.LobbyState!.Slots[remoteId].SquadId);
+
+            Assert.True(listenHost.SetLobbyReady(true));
+            Assert.True(remote.SetLobbyReady(true));
+            for (int tick = 0; tick < 340; tick++)
+            {
+                listenHost.SubmitLocalInput(default, isPhysicsTick: true);
+                remote.PumpNetwork();
+                if (listenHost.ViewState.Phase == MatchPhase.Active &&
+                    remote.ViewState.Phase == MatchPhase.Active &&
+                    remote.ActivePods.Count > 0)
+                {
+                    break;
+                }
+                Thread.Sleep(1);
+            }
+            PumpListenHostAndClient(listenHost, remote, ticks: 10);
+
+            Assert.Equal(MatchPhase.Active, listenHost.ViewState.Phase);
+            Assert.Equal(MatchPhase.Active, remote.ViewState.Phase);
+            Assert.Equal((byte)2, listenHost.ViewState.SquadSize);
+            Assert.Equal((byte)2, remote.ViewState.SquadSize);
+            Assert.Equal(0, listenHost.ViewState.Contenders[remoteId].SquadId);
+            Assert.Equal(0, remote.ViewState.Contenders[remoteId].SquadId);
+            Assert.True(listenHost.ViewState.AreAllies(0, remoteId));
+            Assert.True(remote.ViewState.AreAllies(0, remoteId));
+        }
     }
 }

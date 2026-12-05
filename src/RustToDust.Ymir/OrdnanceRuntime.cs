@@ -434,6 +434,10 @@ namespace RustToDust.Ymir
                 {
                     continue;
                 }
+                if (!inst.IsSpectatorShooter && inst.ShooterContenderId >= 0 && state.AreAllies(inst.ShooterContenderId, c.Id))
+                {
+                    continue;
+                }
 
                 Vector3 targetPt = _sink.GetActorAimPosition(true, i);
                 Vector3 delta = targetPt - inst.Pos;
@@ -599,7 +603,8 @@ namespace RustToDust.Ymir
                 if (isContender)
                 {
                     var c = _sink.State.Contenders[idx];
-                    if (c.IsGroundedActive)
+                    bool isAlly = !inst.IsSpectatorShooter && inst.ShooterContenderId >= 0 && _sink.State.AreAllies(inst.ShooterContenderId, c.Id);
+                    if (c.IsGroundedActive && !isAlly)
                     {
                         targetPos = _sink.GetActorAimPosition(true, idx);
                         return true;
@@ -631,6 +636,10 @@ namespace RustToDust.Ymir
                 }
                 ulong cStable = ArenaSession.ContenderStableIdBase + (ulong)c.Id;
                 if (cStable == inst.ShooterStableId)
+                {
+                    continue;
+                }
+                if (!inst.IsSpectatorShooter && inst.ShooterContenderId >= 0 && state.AreAllies(inst.ShooterContenderId, c.Id))
                 {
                     continue;
                 }
@@ -683,6 +692,10 @@ namespace RustToDust.Ymir
                     continue;
                 }
                 if (cStable == inst.ShooterStableId && inst.Age < 0.3f)
+                {
+                    continue;
+                }
+                if (!inst.IsSpectatorShooter && inst.ShooterContenderId >= 0 && inst.ShooterContenderId != c.Id && state.AreAllies(inst.ShooterContenderId, c.Id))
                 {
                     continue;
                 }

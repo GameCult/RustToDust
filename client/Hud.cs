@@ -31,12 +31,14 @@ public partial class Hud : CanvasLayer
     private static readonly Color TextLight = Color.FromHtml("#e4dfd2");
     private static readonly Color TextMuted = Color.FromHtml("#989487");
     private static readonly Color CyanCol = Color.FromHtml("#44d9e8");
+    private static readonly Color AlliedCol = Color.FromHtml("#52e3a8");
     private static readonly Color GoldCol = Color.FromHtml("#e6b838");
     private static readonly Color RedCol = Color.FromHtml("#d93829");
 
     private readonly Func<IClientArenaSession?> _getSession;
     private readonly Action<int, string> _onEquipCargo;
     private readonly Func<float> _getCameraYaw;
+    private readonly Func<System.Numerics.Vector3, (bool Visible, bool Behind, Vector2 ScreenPos)>? _projectWorld;
 
     private Label _chassisHeader = null!;
     private Label _planeBadge = null!;
@@ -55,6 +57,7 @@ public partial class Hud : CanvasLayer
     private Label _mapAttribLabel = null!;
     private ColorRect _vignetteRect = null!;
     private ShaderMaterial _vignetteMat = null!;
+    private SquadChevronOverlay _squadOverlay = null!;
     private CrosshairOverlay _crosshair = null!;
     private float _damagePulse;
     private float _lowCoreRatio;
@@ -94,11 +97,16 @@ public partial class Hud : CanvasLayer
     public event Action? SoloRequested;
     public event Action<bool>? NetworkPanelToggled;
 
-    public Hud(Func<IClientArenaSession?> getSession, Action<int, string> onEquipCargo, Func<float>? getCameraYaw = null)
+    public Hud(
+        Func<IClientArenaSession?> getSession,
+        Action<int, string> onEquipCargo,
+        Func<float>? getCameraYaw = null,
+        Func<System.Numerics.Vector3, (bool Visible, bool Behind, Vector2 ScreenPos)>? projectWorld = null)
     {
         _getSession = getSession;
         _onEquipCargo = onEquipCargo;
         _getCameraYaw = getCameraYaw ?? (() => 0f);
+        _projectWorld = projectWorld;
         Layer = 10;
     }
 
@@ -362,11 +370,14 @@ public partial class Hud : CanvasLayer
                 ? MathF.Max(0f, localPod.LastAgl)
                 : MathF.Max(0f, player.Y - state.Terrain.SampleHeight(player.X, player.Z));
             float velDown = localPod is not null ? MathF.Max(0f, -localPod.VelY) : MathF.Max(0f, -player.VelY);
+            float horizSpeed = localPod is not null
+                ? MathF.Sqrt(localPod.VelX * localPod.VelX + localPod.VelZ * localPod.VelZ)
+                : player.Speed;
             bool burning = localPod?.Phase == OrbitalPodPhase.RetroBurn;
             _chassisHeader.Text = "ORBITAL DROP POD";
             _planeBadge.Text = burning ? "RETRO BURN" : "FREEFALL";
             _planeBadge.Modulate = burning ? OrangeCol : CyanCol;
-            _statsLabel.Text = $"ALT {agl:F0}m   |   VEL {velDown:F0} m/s   |   ALIVE {aliveCount} / {state.Contenders.Count}";
+            _statsLabel.Text = $"ALT {agl:F0}m  |  HORIZ {horizSpeed:F0} m/s  |  VERT {velDown:F0} m/s  |  ALIVE {aliveCount} / {state.Contenders.Count}";
             _controlsHint.Text = "WASD Steer Pod | Mouse Look | Retro-Burn Auto | Wheel Zoom";
         }
         else
@@ -481,7 +492,10 @@ public partial class Hud : CanvasLayer
                 ? MathF.Max(0f, localPod.LastAgl)
                 : MathF.Max(0f, player.Y - state.Terrain.SampleHeight(player.X, player.Z));
             float velDown = localPod is not null ? MathF.Max(0f, -localPod.VelY) : MathF.Max(0f, -player.VelY);
-            _promptLabel.Text = $"ORBITAL INSERTION — ALT {agl:F0}m | VEL {velDown:F0}m/s | [WASD] STEER"
+            float horizSpeed = localPod is not null
+                ? MathF.Sqrt(localPod.VelX * localPod.VelX + localPod.VelZ * localPod.VelZ)
+                : player.Speed;
+            _promptLabel.Text = $"ORBITAL INSERTION — ALT {agl:F0}m | HORIZ {horizSpeed:F0} m/s | VERT {velDown:F0} m/s | [WASD] STEER"
                 + (localPod?.Phase == OrbitalPodPhase.RetroBurn ? "  [RETRO BURN]" : "");
             _promptLabel.Visible = true;
         }
@@ -490,6 +504,10 @@ public partial class Hud : CanvasLayer
             _promptLabel.Text = BuildInteractionPrompt(state, player);
             _promptLabel.Visible = !string.IsNullOrEmpty(_promptLabel.Text);
         }
+
+        // Squad 3D projected chevrons
+        _squadOverlay.SetState(session, _projectWorld);
+        _squadOverlay.QueueRedraw();
 
         // Crosshair + Heat Arc / Orbital Altimeter + Directional Incoming Hit Arcs
         _crosshair.SetState(state, player, _getCameraYaw(), localPod);
@@ -566,6 +584,11 @@ public partial class Hud : CanvasLayer
         };
         _vignetteRect.SetAnchorsPreset(Control.LayoutPreset.FullRect);
         AddChild(_vignetteRect);
+
+        _squadOverlay = new SquadChevronOverlay { Name = "SquadChevrons" };
+        _squadOverlay.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+        _squadOverlay.MouseFilter = Control.MouseFilterEnum.Ignore;
+        AddChild(_squadOverlay);
 
         _crosshair = new CrosshairOverlay { Name = "Crosshair" };
         _crosshair.SetAnchorsPreset(Control.LayoutPreset.FullRect);
@@ -1527,10 +1550,14 @@ public partial class Hud : CanvasLayer
             {
                 float agl = _localPod is not null ? MathF.Max(0f, _localPod.LastAgl) : 0f;
                 float vel = _localPod is not null ? MathF.Max(0f, -_localPod.VelY) : 0f;
+                float horizSpeed = _localPod is not null
+                    ? MathF.Sqrt(_localPod.VelX * _localPod.VelX + _localPod.VelZ * _localPod.VelZ)
+                    : _player.Speed;
                 bool burning = _localPod?.Phase == OrbitalPodPhase.RetroBurn;
                 Color bracketCol = burning ? OrangeCol : CyanCol;
 
-                float altFrac = Math.Clamp(agl / 410f, 0f, 1f);
+                float startAlt = OrbitalPodPreset.GetStartAltAgl(OrbitalPodKind.Contender, _lastState?.MapKind ?? ArenaMapKind.Desert);
+                float altFrac = Math.Clamp(agl / MathF.Max(1f, startAlt), 0f, 1f);
                 const float barX = 72f;
                 const float barH = 76f;
                 Vector2 topL = center + new Vector2(-barX, -barH * 0.5f);
@@ -1544,8 +1571,8 @@ public partial class Hud : CanvasLayer
 
                 DrawString(
                     ThemeDB.FallbackFont,
-                    center + new Vector2(-46f, 54f),
-                    $"ALT {agl:F0}m  |  {vel:F0}m/s",
+                    center + new Vector2(-88f, 54f),
+                    $"ALT {agl:F0}m | HORIZ {horizSpeed:F0} m/s | VERT {vel:F0} m/s",
                     HorizontalAlignment.Left,
                     -1,
                     11,
@@ -1750,15 +1777,31 @@ public partial class Hud : CanvasLayer
                 if (pod.PodKind == OrbitalPodKind.Contender)
                 {
                     bool isLocalPod = pod.ContenderId == localId;
-                    Color pCol = isLocalPod ? OliveCol : OrangeCol;
-                    float sz = isLocalPod ? 5.5f : 3.6f;
-                    var pts = new[]
+                    bool isAllyPod = !isLocalPod && state.AreAllies(localId, pod.ContenderId);
+                    if (isAllyPod)
                     {
-                        pp + new Vector2(0f, -sz),
-                        pp + new Vector2(-sz * 0.8f, sz * 0.7f),
-                        pp + new Vector2(sz * 0.8f, sz * 0.7f)
-                    };
-                    DrawColoredPolygon(pts, pCol);
+                        const float d = 4.6f;
+                        var pts = new[]
+                        {
+                            pp + new Vector2(0f, -d),
+                            pp + new Vector2(d, 0f),
+                            pp + new Vector2(0f, d),
+                            pp + new Vector2(-d, 0f)
+                        };
+                        DrawColoredPolygon(pts, AlliedCol);
+                    }
+                    else
+                    {
+                        Color pCol = isLocalPod ? OliveCol : OrangeCol;
+                        float sz = isLocalPod ? 5.5f : 3.6f;
+                        var pts = new[]
+                        {
+                            pp + new Vector2(0f, -sz),
+                            pp + new Vector2(-sz * 0.8f, sz * 0.7f),
+                            pp + new Vector2(sz * 0.8f, sz * 0.7f)
+                        };
+                        DrawColoredPolygon(pts, pCol);
+                    }
                 }
                 else
                 {
@@ -1869,6 +1912,23 @@ public partial class Hud : CanvasLayer
                     continue;
                 }
 
+                if (state.AreAllies(localId, c.Id))
+                {
+                    float allyClampR = MathF.Max(4f, radius - 4.6f - 1f);
+                    var (aPos, _, _) = _session.GetInterpolatedContenderPose(c.Id, 1f);
+                    var p = ClampToRadarDisc(center, allyClampR, WorldToRadar(center, scale, aPos.X, aPos.Z, _cameraYaw));
+                    const float d = 4.6f;
+                    var pts = new[]
+                    {
+                        p + new Vector2(0f, -d),
+                        p + new Vector2(d, 0f),
+                        p + new Vector2(0f, d),
+                        p + new Vector2(-d, 0f)
+                    };
+                    DrawColoredPolygon(pts, AlliedCol);
+                    continue;
+                }
+
                 contenderContacts.TryGetValue(c.Id, out var mem);
                 if (!MatchState.IsContactOnRadar(mem))
                 {
@@ -1894,5 +1954,103 @@ public partial class Hud : CanvasLayer
         }
 
         private static readonly Color PatronColor = Color.FromHtml("#4ba8a5");
+    }
+
+    private sealed partial class SquadChevronOverlay : Control
+    {
+        private IClientArenaSession? _session;
+        private Func<System.Numerics.Vector3, (bool Visible, bool Behind, Vector2 ScreenPos)>? _projectWorld;
+
+        public void SetState(
+            IClientArenaSession session,
+            Func<System.Numerics.Vector3, (bool Visible, bool Behind, Vector2 ScreenPos)>? projectWorld)
+        {
+            _session = session;
+            _projectWorld = projectWorld;
+        }
+
+        public override void _Draw()
+        {
+            if (_session is null || _projectWorld is null) return;
+            var state = _session.ViewState;
+            if (state.SquadSize <= 1) return;
+
+            int localId = _session.LocalContenderId;
+            Vector2 viewSize = Size;
+            if (viewSize.X < 64f || viewSize.Y < 64f) return;
+
+            var (localPos, _, _) = _session.GetInterpolatedContenderPose(localId, 1f);
+            const float borderPad = 36f;
+            Vector2 center = viewSize * 0.5f;
+            float halfW = MathF.Max(16f, center.X - borderPad);
+            float halfH = MathF.Max(16f, center.Y - borderPad);
+
+            for (int i = 0; i < state.Contenders.Count; i++)
+            {
+                var c = state.Contenders[i];
+                if (c.Id == localId || !c.Alive || !state.AreAllies(localId, c.Id)) continue;
+
+                var (allyPos, _, _) = _session.GetInterpolatedContenderPose(c.Id, 1f);
+                float dist = (allyPos - localPos).Length();
+                float headOffset = c.IsInDropPod ? 3.4f : (c.Grid.Spec.HalfHeight + 1.9f);
+                var worldHead = new System.Numerics.Vector3(allyPos.X, allyPos.Y + headOffset, allyPos.Z);
+                var (visible, behind, sp) = _projectWorld(worldHead);
+                if (!visible) continue;
+
+                bool inFrame = !behind &&
+                    sp.X >= borderPad && sp.X <= viewSize.X - borderPad &&
+                    sp.Y >= borderPad && sp.Y <= viewSize.Y - borderPad;
+
+                string label = $"{c.Name} {dist:F0}m";
+                if (inFrame)
+                {
+                    var pts = new[]
+                    {
+                        sp + new Vector2(0f, 5f),
+                        sp + new Vector2(-6f, -5f),
+                        sp + new Vector2(6f, -5f)
+                    };
+                    DrawColoredPolygon(pts, AlliedCol);
+                    DrawString(
+                        ThemeDB.FallbackFont,
+                        sp + new Vector2(-28f, -11f),
+                        label,
+                        HorizontalAlignment.Left,
+                        -1,
+                        10,
+                        AlliedCol);
+                }
+                else
+                {
+                    Vector2 dir = behind ? (center - sp) : (sp - center);
+                    if (dir.LengthSquared() < 1e-4f) dir = Vector2.Up;
+                    else dir = dir.Normalized();
+
+                    float tx = MathF.Abs(dir.X) > 1e-4f ? halfW / MathF.Abs(dir.X) : float.PositiveInfinity;
+                    float ty = MathF.Abs(dir.Y) > 1e-4f ? halfH / MathF.Abs(dir.Y) : float.PositiveInfinity;
+                    Vector2 edge = center + dir * MathF.Min(tx, ty);
+                    Vector2 perp = new(-dir.Y, dir.X);
+
+                    var pts = new[]
+                    {
+                        edge + dir * 7f,
+                        edge - dir * 5f + perp * 5f,
+                        edge - dir * 5f - perp * 5f
+                    };
+                    DrawColoredPolygon(pts, new Color(AlliedCol.R, AlliedCol.G, AlliedCol.B, 0.88f));
+                    Vector2 textPos = new(
+                        Math.Clamp(edge.X - 32f, 10f, viewSize.X - 110f),
+                        Math.Clamp(edge.Y + (dir.Y > 0f ? -12f : 18f), 16f, viewSize.Y - 12f));
+                    DrawString(
+                        ThemeDB.FallbackFont,
+                        textPos,
+                        label,
+                        HorizontalAlignment.Left,
+                        -1,
+                        10,
+                        new Color(AlliedCol.R, AlliedCol.G, AlliedCol.B, 0.90f));
+                }
+            }
+        }
     }
 }

@@ -142,4 +142,39 @@ public sealed class CameraJuiceTests
         float expected = 0.14f * (1f - 20f / 90f);
         Assert.InRange(juice.Trauma, expected - 1e-4f, expected + 1e-4f);
     }
+
+    [Fact]
+    public void DropPodFov_WidensTo82DegAndEasesTo58DegOnTouchdown()
+    {
+        var juice = new CameraJuiceState();
+        const float dt = 1f / 60f;
+
+        // 1. Freefall at max cross-zone glide speed (124 m/s) -> widens to 82..84 deg smoothly
+        for (int i = 0; i < 120; i++)
+        {
+            juice.Update(dt, localSpeedMps: 124f, isVtol: false, isInDropPod: true, podPhase: OrbitalPodPhase.Freefall);
+        }
+        float freefallFov = CameraJuiceState.BaseFovDeg + juice.FovOffsetDeg;
+        Assert.InRange(freefallFov, 80.0f, 85.0f);
+
+        // 2. RetroBurn -> tightens to ~76 deg
+        for (int i = 0; i < 90; i++)
+        {
+            juice.Update(dt, localSpeedMps: 15f, isVtol: false, isInDropPod: true, podPhase: OrbitalPodPhase.RetroBurn);
+        }
+        float retroFov = CameraJuiceState.BaseFovDeg + juice.FovOffsetDeg;
+        Assert.InRange(retroFov, 74.5f, 77.5f);
+
+        // 3. Touchdown ground release -> eases monotonically back toward 58 deg within ~1.5s
+        float prevFov = retroFov;
+        for (int i = 0; i < 90; i++)
+        {
+            juice.Update(dt, localSpeedMps: 0f, isVtol: false, isInDropPod: false);
+            float curFov = CameraJuiceState.BaseFovDeg + juice.FovOffsetDeg;
+            Assert.True(curFov <= prevFov + 1e-4f, $"Expected monotonic FOV release, jumped {prevFov:F3} -> {curFov:F3}");
+            Assert.True(prevFov - curFov < 2.0f, $"Expected smooth FOV release without discontinuity: delta={prevFov - curFov:F2}");
+            prevFov = curFov;
+        }
+        Assert.InRange(prevFov, 57.9f, 59.0f);
+    }
 }

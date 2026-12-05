@@ -64,6 +64,7 @@ public partial class Main : Node3D
     private readonly List<ISimEvent> _frameEvents = new(128);
     private readonly List<FootstepPulse> _frameFootsteps = new(32);
     private ArenaMapKind _mapKind = ArenaMapKind.Sion;
+    private byte _squadSize = 3;
     private string _callsign = "Pilot";
     private string _lastEndpoint = $"127.0.0.1:{DefaultNetPort}";
 
@@ -158,11 +159,11 @@ public partial class Main : Node3D
             Name = "ShoulderCamera",
             Current = true,
             Fov = 58f,
-            Far = 4200f
+            Far = 4800f
         };
         AddChild(_camera);
 
-        _hud = new Hud(() => _session, OnEquipCargo, () => _cameraYaw) { Name = "Hud" };
+        _hud = new Hud(() => _session, OnEquipCargo, () => _cameraYaw, ProjectWorldToHud) { Name = "Hud" };
         _hud.JoinRequested += OnJoinRequested;
         _hud.HostRequested += OnHostRequested;
         _hud.SoloRequested += OnSoloRequested;
@@ -226,6 +227,11 @@ public partial class Main : Node3D
         string? cliName = GetCliArg("--name");
         string? cliMap = GetCliArg("--map");
         string? cliSeed = GetCliArg("--seed");
+        string? cliSquadSize = GetCliArg("--squad-size");
+        if (int.TryParse(cliSquadSize ?? System.Environment.GetEnvironmentVariable("RTD_SQUAD_SIZE"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedSquad))
+        {
+            _squadSize = (byte)Math.Clamp(parsedSquad, 1, 4);
+        }
         bool cliSolo = GetCliArg("--solo", allowBareFlag: true) is not null
             || System.Environment.GetEnvironmentVariable("RTD_SOLO") == "1";
         bool cliLobby = GetCliArg("--lobby", allowBareFlag: true) is not null
@@ -291,7 +297,7 @@ public partial class Main : Node3D
                 : $"127.0.0.1:{hostTarget.Trim()}";
         }
         _hud.SetNetworkDefaults(_lastEndpoint, _callsign);
-        _mainMenu.SetDefaults(_callsign, _directoryUrl, _mapKind, DefaultNetPort);
+        _mainMenu.SetDefaults(_callsign, _directoryUrl, _mapKind, DefaultNetPort, _squadSize);
         _serverBrowser.Configure(_directoryUrl, _callsign, _lastEndpoint);
 
         if (int.TryParse(System.Environment.GetEnvironmentVariable("RTD_PERF_FRAMES"), out int perfFrames) && perfFrames > 0)
@@ -419,12 +425,16 @@ public partial class Main : Node3D
         DisposeSessionAndDirectory();
     }
 
-    public void Reset(int seed, ArenaMapKind? mapKind = null, bool skipInitialDrop = false)
+    public void Reset(int seed, ArenaMapKind? mapKind = null, bool skipInitialDrop = false, byte? squadSize = null)
     {
         _seed = seed;
         if (mapKind.HasValue)
         {
             _mapKind = mapKind.Value;
+        }
+        if (squadSize.HasValue)
+        {
+            _squadSize = (byte)Math.Clamp((int)squadSize.Value, 1, 4);
         }
 
         DisposeSessionAndDirectory();
@@ -433,7 +443,7 @@ public partial class Main : Node3D
 
         try
         {
-            _session = new LocalArenaSession(seed, _mapKind, _callsign, skipInitialDrop);
+            _session = new LocalArenaSession(seed, _mapKind, _callsign, skipInitialDrop, squadSize: _squadSize);
             SetScreenMode(ClientScreenMode.InMatch);
             BindSessionPresentation(resetCamera: true);
         }
@@ -450,7 +460,7 @@ public partial class Main : Node3D
         Failure = null;
         _hud.SetNetworkError(null);
         EnsureMenuSionBackdrop();
-        _mainMenu.SetDefaults(_callsign, _directoryUrl, _mapKind, DefaultNetPort);
+        _mainMenu.SetDefaults(_callsign, _directoryUrl, _mapKind, DefaultNetPort, _squadSize);
         _mainMenu.SetHostPanelOpen(false);
         SetScreenMode(ClientScreenMode.MainMenu);
     }
@@ -593,10 +603,13 @@ public partial class Main : Node3D
         string serverName,
         bool startInLobby,
         bool listOnPublicDirectory,
-        bool fallbackToLocalOnFailure)
+        bool fallbackToLocalOnFailure,
+        byte? squadSize = null)
     {
         string nextCallsign = string.IsNullOrWhiteSpace(callsign) ? "Host" : callsign.Trim();
         string cleanServerName = string.IsNullOrWhiteSpace(serverName) ? "Rust to Dust" : serverName.Trim();
+        byte activeSquadSize = (byte)Math.Clamp((int)(squadSize ?? _squadSize), 1, 4);
+        _squadSize = activeSquadSize;
         Failure = null;
         _hud.SetNetworkError(null);
         _mainMenu.SetHostError(null);
@@ -612,7 +625,8 @@ public partial class Main : Node3D
                 mapKind,
                 startInLobby: startInLobby,
                 serverName: cleanServerName,
-                minHumansToStart: 1);
+                minHumansToStart: 1,
+                squadSize: activeSquadSize);
             hostSession.Host.Session.SetHumanSlot(0, true, nextCallsign);
 
             DisposeSessionAndDirectory();
@@ -641,7 +655,7 @@ public partial class Main : Node3D
             Failure = ex.Message;
             if (fallbackToLocalOnFailure && _session is null)
             {
-                _session = new LocalArenaSession(_seed, _mapKind, _callsign);
+                _session = new LocalArenaSession(_seed, _mapKind, _callsign, squadSize: _squadSize);
                 SetScreenMode(ClientScreenMode.InMatch);
                 BindSessionPresentation(resetCamera: false);
             }
@@ -677,7 +691,7 @@ public partial class Main : Node3D
             Failure = ex.Message;
             if (!fromBrowser && _session is null && _screenMode == ClientScreenMode.InMatch)
             {
-                _session = new LocalArenaSession(_seed, _mapKind, _callsign);
+                _session = new LocalArenaSession(_seed, _mapKind, _callsign, squadSize: _squadSize);
                 SetScreenMode(ClientScreenMode.InMatch);
                 BindSessionPresentation(resetCamera: false);
             }
@@ -737,11 +751,12 @@ public partial class Main : Node3D
         }
     }
 
-    private void OnMainMenuPlaySolo(ArenaMapKind mapKind, string callsign)
+    private void OnMainMenuPlaySolo(ArenaMapKind mapKind, string callsign, byte squadSize)
     {
         _callsign = string.IsNullOrWhiteSpace(callsign) ? "Pilot" : callsign.Trim();
+        _squadSize = (byte)Math.Clamp((int)squadSize, 1, 4);
         _hud.SetNetworkDefaults(_lastEndpoint, _callsign);
-        Reset(_seed, mapKind, skipInitialDrop: false);
+        Reset(_seed, mapKind, skipInitialDrop: false, squadSize: _squadSize);
     }
 
     private void OnMainMenuServerBrowser(string callsign)
@@ -751,10 +766,11 @@ public partial class Main : Node3D
         SetScreenMode(ClientScreenMode.ServerBrowser);
     }
 
-    private void OnMainMenuHostLobby(int port, string serverName, ArenaMapKind mapKind, bool listOnPublicDirectory, string callsign)
+    private void OnMainMenuHostLobby(int port, string serverName, ArenaMapKind mapKind, bool listOnPublicDirectory, string callsign, byte squadSize)
     {
         string? envBind = System.Environment.GetEnvironmentVariable("RTD_BIND");
         string hostArg = !string.IsNullOrWhiteSpace(envBind) ? $"{envBind.Trim()}:{port}" : port.ToString(CultureInfo.InvariantCulture);
+        _squadSize = (byte)Math.Clamp((int)squadSize, 1, 4);
         StartListenHostSession(
             hostArg,
             callsign,
@@ -762,7 +778,8 @@ public partial class Main : Node3D
             serverName,
             startInLobby: true,
             listOnPublicDirectory: listOnPublicDirectory,
-            fallbackToLocalOnFailure: false);
+            fallbackToLocalOnFailure: false,
+            squadSize: _squadSize);
     }
 
     private void OnBrowserJoinRequested(string endpointText, string callsign)
@@ -810,7 +827,7 @@ public partial class Main : Node3D
             _prevLocalLifecycle = p.Lifecycle;
             if (p.IsInDropPod)
             {
-                _cameraPitch = Mathf.DegToRad(36f);
+                _cameraPitch = Mathf.DegToRad(34f);
                 _orbitalPodCamBlend = 1.0f;
             }
             else
@@ -833,7 +850,7 @@ public partial class Main : Node3D
             _audio.ResetForSession(_session);
         }
 
-        _camera.Far = _mapKind == ArenaMapKind.Sion ? 4200f : 1800f;
+        _camera.Far = _mapKind == ArenaMapKind.Sion ? 4800f : 2600f;
         _atmosphere.ApplyMap(_mapKind);
 
         bool inLobby = _screenMode == ClientScreenMode.Lobby || state.Phase == MatchPhase.Lobby;
@@ -1381,7 +1398,7 @@ public partial class Main : Node3D
         var local = _session.LocalContender;
         if (local.Lifecycle == ContenderLifecycle.Deploying && _prevLocalLifecycle != ContenderLifecycle.Deploying)
         {
-            _cameraPitch = Mathf.DegToRad(36f);
+            _cameraPitch = Mathf.DegToRad(34f);
             _orbitalPodCamBlend = 1.0f;
         }
         _prevLocalLifecycle = local.Lifecycle;
@@ -1389,21 +1406,27 @@ public partial class Main : Node3D
         var localPos = new System.Numerics.Vector3(local.X, local.Y, local.Z);
         _camJuice.ConsumeEvents(_frameEvents, _session.LocalContenderId, localPos, _session);
         _camJuice.ConsumeFootsteps(_frameFootsteps, _session.LocalContenderId);
+        OrbitalPodPhase localPodPhase = OrbitalPodPhase.Freefall;
+        float camHorizSpeed = local.Speed;
         if (local.IsInDropPod)
         {
             var pods = _session.ActivePods;
             for (int i = 0; i < pods.Count; i++)
             {
                 if (pods[i].PodKind == OrbitalPodKind.Contender &&
-                    pods[i].ContenderId == _session.LocalContenderId &&
-                    pods[i].Phase == OrbitalPodPhase.RetroBurn)
+                    pods[i].ContenderId == _session.LocalContenderId)
                 {
-                    _camJuice.ApplyOrbitalBurnRumble(1.0f);
+                    localPodPhase = pods[i].Phase;
+                    camHorizSpeed = MathF.Sqrt(pods[i].VelX * pods[i].VelX + pods[i].VelZ * pods[i].VelZ);
+                    if (pods[i].Phase == OrbitalPodPhase.RetroBurn)
+                    {
+                        _camJuice.ApplyOrbitalBurnRumble(1.0f);
+                    }
                     break;
                 }
             }
         }
-        _camJuice.Update(dt, local.Speed, local.Grid.Spec.IsVtol);
+        _camJuice.Update(dt, camHorizSpeed, local.Grid.Spec.IsVtol, local.IsInDropPod, localPodPhase);
     }
 
     private static readonly Color DesertDustTint = new(0.76f, 0.59f, 0.40f, 1.0f);
@@ -1768,11 +1791,11 @@ public partial class Main : Node3D
                 new Vector3(posInterp.X, surfY + 0.35f, posInterp.Z));
 
             _orbitalPodCamBlend = 1.0f;
-            float backDist = 23.0f * _cameraZoom;
-            Vector3 pivot = new(posInterp.X, posInterp.Y + 3.2f, posInterp.Z);
+            float backDist = 28.0f * _cameraZoom;
+            Vector3 pivot = new(posInterp.X, posInterp.Y + 4.0f, posInterp.Z);
             lookDir = (camFwdHoriz * MathF.Cos(_cameraPitch) - Vector3.Up * MathF.Sin(_cameraPitch)).Normalized();
 
-            float effectiveRight = 2.6f;
+            float effectiveRight = 1.6f;
             if (CastStaticCameraRay(pivot, camRight, effectiveRight, out float rightHitDist))
             {
                 effectiveRight = MathF.Min(effectiveRight, SafeCameraPullbackDist(rightHitDist));
@@ -1992,5 +2015,17 @@ public partial class Main : Node3D
     private void OnEquipCargo(int cargoIndex, string hardpointId)
     {
         _session?.RequestEquipCargo(cargoIndex, hardpointId);
+    }
+
+    private (bool Visible, bool Behind, Vector2 ScreenPos) ProjectWorldToHud(System.Numerics.Vector3 worldPos)
+    {
+        if (_camera is null || !GodotObject.IsInstanceValid(_camera) || !_camera.IsInsideTree())
+        {
+            return (false, false, Vector2.Zero);
+        }
+        var wp = new Vector3(worldPos.X, worldPos.Y, worldPos.Z);
+        bool behind = _camera.IsPositionBehind(wp);
+        Vector2 sp = _camera.UnprojectPosition(wp);
+        return (true, behind, sp);
     }
 }

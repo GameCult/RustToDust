@@ -61,6 +61,7 @@ namespace RustToDust.Net
         private readonly byte[] _udpPeekBuf = new byte[65535];
 
         private ArenaSession _session;
+        private byte _squadSize;
         private string _hostCallsign = "Host";
         private uint _matchGeneration = 1;
         private uint _simTick;
@@ -85,7 +86,8 @@ namespace RustToDust.Net
             bool startInLobby = false,
             string serverName = "Rust to Dust",
             int minHumansToStart = 1,
-            bool restartToLobby = false)
+            bool restartToLobby = false,
+            byte squadSize = 1)
         {
             _maxHumans = Math.Clamp(maxHumans, 1, MatchState.ContenderCount);
             _autoRestartSec = autoRestartSec;
@@ -94,6 +96,7 @@ namespace RustToDust.Net
             _serverName = string.IsNullOrWhiteSpace(serverName) ? "Rust to Dust" : serverName.Trim();
             _minHumansToStart = Math.Clamp(minHumansToStart, 1, _maxHumans);
             _restartToLobby = restartToLobby;
+            _squadSize = (byte)Math.Clamp((int)squadSize, 1, 4);
 
             _socket = new Socket(bindAddress.AddressFamily, SocketType.Dgram, ProtocolType.Udp)
             {
@@ -114,7 +117,7 @@ namespace RustToDust.Net
             });
             _server.PeerDisconnected += OnTransportPeerDisconnected;
 
-            _session = new ArenaSession(seed, mapKind, slot0Human: hostContenderId == 0, startInLobby: startInLobby);
+            _session = new ArenaSession(seed, mapKind, slot0Human: hostContenderId == 0, startInLobby: startInLobby, squadSize: _squadSize);
             if (hostContenderId.HasValue)
             {
                 _session.SetHumanSlot(hostContenderId.Value, true, "Host");
@@ -174,7 +177,7 @@ namespace RustToDust.Net
                 _hostCallsign = _session.State.Contenders[_hostContenderId.Value].Name;
             }
             _session.Dispose();
-            _session = new ArenaSession(seed, mapKind, slot0Human: _hostContenderId == 0, startInLobby: startInLobby);
+            _session = new ArenaSession(seed, mapKind, slot0Human: _hostContenderId == 0, startInLobby: startInLobby, squadSize: _squadSize);
             _matchGeneration++;
             _simTick = 0;
             _roundCompletedElapsed = 0f;
@@ -241,7 +244,10 @@ namespace RustToDust.Net
             return true;
         }
 
-        public bool ConfigureLobby(int requesterContenderId, int seed, ArenaMapKind mapKind)
+        public bool ConfigureLobby(int requesterContenderId, int seed, ArenaMapKind mapKind) =>
+            ConfigureLobby(requesterContenderId, seed, mapKind, squadSize: null);
+
+        public bool ConfigureLobby(int requesterContenderId, int seed, ArenaMapKind mapKind, byte? squadSize)
         {
             if (_session.State.Phase != MatchPhase.Lobby)
             {
@@ -252,7 +258,72 @@ namespace RustToDust.Net
                 return false;
             }
 
+            if (squadSize.HasValue && squadSize.Value >= 1 && squadSize.Value <= 4)
+            {
+                _squadSize = squadSize.Value;
+            }
             ResetMatch(seed, mapKind, startInLobby: true);
+            return true;
+        }
+
+        public bool MovePeerToSquad(int contenderId, byte targetSquadId)
+        {
+            if (_session.State.Phase != MatchPhase.Lobby || _session.State.Lobby is not { } lobby)
+            {
+                return false;
+            }
+            if (contenderId < 0 || contenderId >= lobby.Slots.Length)
+            {
+                return false;
+            }
+            byte squadSize = (byte)Math.Clamp((int)lobby.SquadSize, 1, 4);
+            if (squadSize <= 1)
+            {
+                return false;
+            }
+
+            int maxSquads = (MatchState.ContenderCount + squadSize - 1) / squadSize;
+            byte targetSq = (byte)Math.Clamp((int)targetSquadId, 0, Math.Max(0, maxSquads - 1));
+            var srcSlot = lobby.Slots[contenderId];
+            byte srcSq = srcSlot.SquadId;
+            if (srcSq == targetSq)
+            {
+                return true;
+            }
+
+            int targetCount = 0;
+            LobbySlotState? swapAi = null;
+            for (int i = 0; i < lobby.Slots.Length; i++)
+            {
+                var s = lobby.Slots[i];
+                if (s.SquadId == targetSq)
+                {
+                    targetCount++;
+                    if (!s.IsHuman && swapAi is null)
+                    {
+                        swapAi = s;
+                    }
+                }
+            }
+
+            if (targetCount < squadSize)
+            {
+                srcSlot.SquadId = targetSq;
+                _session.State.Contenders[contenderId].SquadId = targetSq;
+            }
+            else if (swapAi is not null)
+            {
+                swapAi.SquadId = srcSq;
+                _session.State.Contenders[swapAi.SlotId].SquadId = srcSq;
+                srcSlot.SquadId = targetSq;
+                _session.State.Contenders[contenderId].SquadId = targetSq;
+            }
+            else
+            {
+                return false;
+            }
+
+            BroadcastLobbySnapshot();
             return true;
         }
 
@@ -293,6 +364,7 @@ namespace RustToDust.Net
             lobby.MinHumansToAutoStart = _minHumansToStart;
             lobby.SelectedMap = session.State.MapKind;
             lobby.SelectedSeed = session.State.Seed;
+            lobby.SquadSize = session.State.SquadSize;
             lobby.CountdownSeconds = null;
             lobby.ForceLaunched = false;
             for (int i = 0; i < session.State.Contenders.Count && i < lobby.Slots.Length; i++)
@@ -301,6 +373,7 @@ namespace RustToDust.Net
                 lobby.Slots[i].IsHuman = c.IsHuman;
                 lobby.Slots[i].Callsign = c.Name;
                 lobby.Slots[i].IsReady = false;
+                lobby.Slots[i].SquadId = c.SquadId;
             }
         }
 
@@ -354,6 +427,7 @@ namespace RustToDust.Net
                 ForceLaunched = lobby.ForceLaunched,
                 SelectedMap = (byte)lobby.SelectedMap,
                 SelectedSeed = lobby.SelectedSeed,
+                SquadSize = lobby.SquadSize,
                 Slots = new List<LobbySlotDto>(lobby.Slots.Length)
             };
             for (int i = 0; i < lobby.Slots.Length; i++)
@@ -364,7 +438,8 @@ namespace RustToDust.Net
                     SlotId = s.SlotId,
                     Callsign = s.Callsign,
                     IsHuman = s.IsHuman,
-                    IsReady = s.IsReady
+                    IsReady = s.IsReady,
+                    SquadId = s.SquadId
                 });
             }
             return dto;
@@ -643,7 +718,15 @@ namespace RustToDust.Net
                     if (_peersByEndpoint.TryGetValue(epKey, out var cfgPeer) && cfgPeer.Active && ReferenceEquals(cfgPeer.TransportPeer, transportPeer))
                     {
                         cfgPeer.LastHeardUtcMs = nowUtcMs;
-                        ConfigureLobby(cfgPeer.AssignedContenderId, cfgCmd.Seed, (ArenaMapKind)cfgCmd.MapKind);
+                        byte? reqSquadSize = cfgCmd.SquadSize >= 1 && cfgCmd.SquadSize <= 4 ? cfgCmd.SquadSize : null;
+                        ConfigureLobby(cfgPeer.AssignedContenderId, cfgCmd.Seed, (ArenaMapKind)cfgCmd.MapKind, reqSquadSize);
+                    }
+                    break;
+                case LobbySquadCmdMsg sqCmd:
+                    if (_peersByEndpoint.TryGetValue(epKey, out var sqPeer) && sqPeer.Active && ReferenceEquals(sqPeer.TransportPeer, transportPeer))
+                    {
+                        sqPeer.LastHeardUtcMs = nowUtcMs;
+                        MovePeerToSquad(sqPeer.AssignedContenderId, sqCmd.TargetSquadId);
                     }
                     break;
                 case LobbyStartCmdMsg:
@@ -924,7 +1007,9 @@ namespace RustToDust.Net
         {
             if (pod.PodKind == OrbitalPodKind.Contender)
             {
-                return pod.ContenderId == obsId || _session.IsEntityInPeerPvs(obsId, true, pod.ContenderId);
+                return pod.ContenderId == obsId ||
+                    _session.State.AreAllies(obsId, pod.ContenderId) ||
+                    _session.IsEntityInPeerPvs(obsId, true, pod.ContenderId);
             }
             return _session.IsPointInPeerPvs(obsId, pod.X, pod.Y + 2.0f, pod.Z);
         }
@@ -1619,6 +1704,7 @@ namespace RustToDust.Net
                 MatchGeneration = _matchGeneration,
                 Seed = _session.State.Seed,
                 MapKind = (byte)_session.State.MapKind,
+                SquadSize = _session.State.SquadSize,
                 SimTime = _session.State.Time,
                 SafeRadius = _session.State.Spectators.SafeRadius,
                 Phase = (byte)(_session.State.Phase == MatchPhase.Completed ? 1 : _session.State.Phase == MatchPhase.Lobby ? 2 : 0),
@@ -1668,7 +1754,9 @@ namespace RustToDust.Net
             for (int i = 0; i < _session.State.Contenders.Count; i++)
             {
                 var c = _session.State.Contenders[i];
-                if (c.Id != forContenderId && !_session.IsEntityInPeerPvs(forContenderId, true, c.Id))
+                if (c.Id != forContenderId &&
+                    !_session.State.AreAllies(forContenderId, c.Id) &&
+                    !_session.IsEntityInPeerPvs(forContenderId, true, c.Id))
                 {
                     continue;
                 }
@@ -1681,7 +1769,8 @@ namespace RustToDust.Net
                     Kills = c.Kills,
                     Loadout = ArenaSession.BuildContenderLoadoutEvent(c, includeCargo: c.Id == forContenderId),
                     LifecycleByte = (byte)c.Lifecycle,
-                    RespawnsRemaining = (byte)Math.Clamp(c.RespawnsRemaining, 0, 255)
+                    RespawnsRemaining = (byte)Math.Clamp(c.RespawnsRemaining, 0, 255),
+                    SquadId = c.SquadId
                 });
             }
 

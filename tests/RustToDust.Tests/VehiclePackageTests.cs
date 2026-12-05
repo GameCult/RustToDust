@@ -125,7 +125,7 @@ namespace RustToDust.Tests
 
             // All 14 non-starter chassis launch in Wave 0 orbital gear pods and touch down into GroundDrops
             var state = new MatchState(seed: 42);
-            for (int t = 0; t < 300; t++)
+            for (int t = 0; t < 900; t++)
             {
                 state.Time += 1f / 60f;
                 state.OrbitalDrop.Step(1f / 60f);

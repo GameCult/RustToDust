@@ -252,6 +252,7 @@ namespace RustToDust.Core
         [Key(8)] public ContenderLoadoutEvent Loadout { get; set; } = new();
         [Key(9)] public byte LifecycleByte { get; set; }
         [Key(10)] public byte RespawnsRemaining { get; set; }
+        [Key(11)] public byte SquadId { get; set; }
     }
 
     [MessagePackObject]
@@ -320,6 +321,7 @@ namespace RustToDust.Core
         [Key(13)] public bool RespawnCutoffReached { get; set; }
         [Key(14)] public List<OrbitalPodDto> ActivePods { get; set; } = new();
         [Key(15)] public LobbySnapshotDto? Lobby { get; set; }
+        [Key(16)] public byte SquadSize { get; set; } = 1;
     }
 
     [MessagePackObject]
@@ -329,6 +331,7 @@ namespace RustToDust.Core
         [Key(1)] public string Callsign { get; set; } = string.Empty;
         [Key(2)] public bool IsHuman { get; set; }
         [Key(3)] public bool IsReady { get; set; }
+        [Key(4)] public byte SquadId { get; set; }
     }
 
     [MessagePackObject]
@@ -341,6 +344,7 @@ namespace RustToDust.Core
         [Key(4)] public byte SelectedMap { get; set; }
         [Key(5)] public int SelectedSeed { get; set; }
         [Key(6)] public List<LobbySlotDto> Slots { get; set; } = new();
+        [Key(7)] public byte SquadSize { get; set; } = 3;
     }
 
     [MessagePackObject]
@@ -375,6 +379,7 @@ namespace RustToDust.Core
     [Union(11, typeof(LobbyStartCmdMsg))]
     [Union(12, typeof(LobbySnapshotMsg))]
     [Union(13, typeof(ClientKeepaliveMsg))]
+    [Union(14, typeof(LobbySquadCmdMsg))]
     public interface ISchemaWireMessage
     {
     }
@@ -470,6 +475,14 @@ namespace RustToDust.Core
         [Key(0)] public uint ReqSeq { get; set; }
         [Key(1)] public int Seed { get; set; }
         [Key(2)] public byte MapKind { get; set; }
+        [Key(3)] public byte SquadSize { get; set; } = 3;
+    }
+
+    [MessagePackObject]
+    public sealed class LobbySquadCmdMsg : ISchemaWireMessage
+    {
+        [Key(0)] public uint ReqSeq { get; set; }
+        [Key(1)] public byte TargetSquadId { get; set; }
     }
 
     [MessagePackObject]
