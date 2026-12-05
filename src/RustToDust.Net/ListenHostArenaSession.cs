@@ -15,7 +15,10 @@ namespace RustToDust.Net
             int port,
             int seed = 42,
             ArenaMapKind mapKind = ArenaMapKind.Desert,
-            int maxHumans = MatchState.ContenderCount)
+            int maxHumans = MatchState.ContenderCount,
+            bool startInLobby = false,
+            string serverName = "Rust to Dust",
+            int minHumansToStart = 1)
         {
             _host = new ServerMatchHost(
                 bindAddress,
@@ -25,7 +28,10 @@ namespace RustToDust.Net
                 maxHumans: maxHumans,
                 autoRestartSec: 0,
                 allowClientReset: false,
-                hostContenderId: 0);
+                hostContenderId: 0,
+                startInLobby: startInLobby,
+                serverName: serverName,
+                minHumansToStart: minHumansToStart);
         }
 
         public ServerMatchHost Host => _host;
@@ -34,9 +40,11 @@ namespace RustToDust.Net
         public ContenderState LocalContender => _host.Session.State.Contenders[0];
 
         public ClientMatchOutcome LocalOutcome =>
-            _host.Session.State.Phase == MatchPhase.Active
-                ? ((LocalContender.Alive || LocalContender.WaitingForRespawn) ? ClientMatchOutcome.Active : ClientMatchOutcome.Defeat)
-                : (_host.Session.State.WinnerContenderId == 0 ? ClientMatchOutcome.Victory : ClientMatchOutcome.Defeat);
+            _host.Session.State.Phase == MatchPhase.Lobby
+                ? ClientMatchOutcome.Active
+                : _host.Session.State.Phase == MatchPhase.Active
+                    ? ((LocalContender.Alive || LocalContender.WaitingForRespawn) ? ClientMatchOutcome.Active : ClientMatchOutcome.Defeat)
+                    : (_host.Session.State.WinnerContenderId == 0 ? ClientMatchOutcome.Victory : ClientMatchOutcome.Defeat);
 
         public int LocalDetectedByCount =>
             _host.Session.State.ObserverStates.TryGetValue(0, out var obs) ? obs.DetectedByCount : 0;
@@ -59,12 +67,14 @@ namespace RustToDust.Net
         public IReadOnlyList<OrbitalPod> ActivePods => _host.Session.State.OrbitalDrop.ActivePods;
         public DropWaveState DropWaveState => _host.Session.State.OrbitalDrop.WaveState;
         public IReadOnlyList<DropPodLifecycleEvent> PodEvents => _host.Session.State.PodEvents;
+        public LobbySnapshotDto? LobbyState => _host.BuildLobbySnapshotDto();
 
         public bool IsContenderVisible(int contenderId) => true;
         public bool IsSpectatorVisible(int spectatorId) => true;
 
         public void BeginRenderFrame(double dt, float physicsAlpha)
         {
+            _host.PollStatelessPings();
         }
 
         public void SubmitLocalInput(in PlayerInput input, bool isPhysicsTick)
@@ -81,6 +91,10 @@ namespace RustToDust.Net
 
         public void RequestNewMatch(int seed, ArenaMapKind mapKind) =>
             _host.ResetMatch(seed, mapKind);
+
+        public bool SetLobbyReady(bool ready) => _host.SetLobbyReady(0, ready);
+        public bool RequestLobbyConfig(int seed, ArenaMapKind mapKind) => _host.ConfigureLobby(0, seed, mapKind);
+        public bool RequestLobbyStart() => _host.LaunchFromLobby(0);
 
         public (Vector3 Pos, Quaternion Rot, Vector3 Vel) GetInterpolatedContenderPose(int contenderId, float alpha) =>
             _host.Session.GetInterpolatedContenderPose(contenderId, alpha);

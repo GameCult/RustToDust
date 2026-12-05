@@ -21,6 +21,12 @@ namespace RustToDust.Server
             double autoRestartSec = 8.0;
             double durationSec = 0.0;
             bool allowClientReset = false;
+            string? directoryUrl = Environment.GetEnvironmentVariable("RTD_DIRECTORY_URL");
+            string serverName = Environment.GetEnvironmentVariable("RTD_SERVER_NAME") ?? "Rust to Dust";
+            string publicHost = Environment.GetEnvironmentVariable("RTD_PUBLIC_HOST") ?? "auto";
+            bool startInLobby = TryParseBool(Environment.GetEnvironmentVariable("RTD_LOBBY"), false);
+            int minHumansToStart = TryParseInt(Environment.GetEnvironmentVariable("RTD_MIN_HUMANS"), 1);
+            bool restartToLobby = TryParseBool(Environment.GetEnvironmentVariable("RTD_RESTART_TO_LOBBY"), false);
 
             for (int i = 0; i < args.Length; i++)
             {
@@ -42,6 +48,16 @@ namespace RustToDust.Server
                 else if (a == "--allow-client-reset") allowClientReset = true;
                 else if (a == "--assets-dir" && i + 1 < args.Length) Environment.SetEnvironmentVariable("RTD_ASSETS_DIR", args[++i]);
                 else if (a.StartsWith("--assets-dir=", StringComparison.Ordinal)) Environment.SetEnvironmentVariable("RTD_ASSETS_DIR", a.Substring("--assets-dir=".Length));
+                else if (a == "--directory-url" && i + 1 < args.Length) directoryUrl = args[++i];
+                else if (a.StartsWith("--directory-url=", StringComparison.Ordinal)) directoryUrl = a.Substring("--directory-url=".Length);
+                else if (a == "--server-name" && i + 1 < args.Length) serverName = args[++i];
+                else if (a.StartsWith("--server-name=", StringComparison.Ordinal)) serverName = a.Substring("--server-name=".Length);
+                else if (a == "--public-host" && i + 1 < args.Length) publicHost = args[++i];
+                else if (a.StartsWith("--public-host=", StringComparison.Ordinal)) publicHost = a.Substring("--public-host=".Length);
+                else if (a == "--lobby") startInLobby = true;
+                else if (a == "--min-humans" && i + 1 < args.Length) minHumansToStart = TryParseInt(args[++i], minHumansToStart);
+                else if (a.StartsWith("--min-humans=", StringComparison.Ordinal)) minHumansToStart = TryParseInt(a.Substring("--min-humans=".Length), minHumansToStart);
+                else if (a == "--restart-to-lobby") restartToLobby = true;
             }
 
             if (!IPAddress.TryParse(bindStr, out var bindIp))
@@ -64,6 +80,7 @@ namespace RustToDust.Server
             Console.CancelKeyPress += cancelHandler;
             AppDomain.CurrentDomain.ProcessExit += exitHandler;
 
+            DirectoryReporter? reporter = null;
             try
             {
                 using var host = new ServerMatchHost(
@@ -73,15 +90,38 @@ namespace RustToDust.Server
                     mapKind,
                     maxHumans,
                     autoRestartSec,
-                    allowClientReset);
+                    allowClientReset,
+                    hostContenderId: null,
+                    startInLobby: startInLobby,
+                    serverName: serverName,
+                    minHumansToStart: minHumansToStart,
+                    restartToLobby: restartToLobby);
                 host.LogMessage += msg => Console.WriteLine(msg);
 
-                Console.WriteLine($"RustToDust.Server listening on {bindIp}:{host.BoundPort} (map={mapKind}, seed={seed}, maxHumans={maxHumans})");
+                if (!string.IsNullOrWhiteSpace(directoryUrl))
+                {
+                    reporter = new DirectoryReporter(
+                        directoryUrl,
+                        () => new DirectoryHeartbeatSnapshot(
+                            host.ServerName,
+                            publicHost,
+                            host.BoundPort,
+                            host.Session.State.MapKind == ArenaMapKind.Sion ? "sion" : "desert",
+                            host.Session.State.Seed,
+                            host.ConnectedHumanCount,
+                            host.MaxHumans,
+                            host.Session.State.Phase.ToString(),
+                            host.Session.State.OrbitalDrop.CurrentWaveIndex));
+                }
+
+                Console.WriteLine($"RustToDust.Server listening on {bindIp}:{host.BoundPort} (name=\"{host.ServerName}\", map={mapKind}, seed={seed}, maxHumans={maxHumans}, lobby={startInLobby})");
 
                 double tickSec = ArenaSession.FixedDt;
                 var sw = Stopwatch.StartNew();
                 double nextTickSec = sw.Elapsed.TotalSeconds;
                 double endSec = durationSec > 0.0 ? durationSec : double.PositiveInfinity;
+                int lastReportedHumans = host.ConnectedHumanCount;
+                MatchPhase lastReportedPhase = host.Session.State.Phase;
 
                 while (!cts.IsCancellationRequested && sw.Elapsed.TotalSeconds < endSec)
                 {
@@ -89,6 +129,14 @@ namespace RustToDust.Server
                     if (nowSec >= nextTickSec)
                     {
                         host.StepOnce(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                        if (reporter is not null &&
+                            (host.ConnectedHumanCount != lastReportedHumans || host.Session.State.Phase != lastReportedPhase))
+                        {
+                            lastReportedHumans = host.ConnectedHumanCount;
+                            lastReportedPhase = host.Session.State.Phase;
+                            reporter.NotifyChanged();
+                        }
+
                         nextTickSec += tickSec;
                         if (nowSec - nextTickSec > 0.25)
                         {
@@ -97,6 +145,7 @@ namespace RustToDust.Server
                     }
                     else
                     {
+                        host.PollStatelessPings();
                         double remainingMs = (nextTickSec - nowSec) * 1000.0;
                         if (remainingMs > 2.0)
                         {
@@ -119,6 +168,7 @@ namespace RustToDust.Server
             }
             finally
             {
+                reporter?.Dispose();
                 Console.CancelKeyPress -= cancelHandler;
                 AppDomain.CurrentDomain.ProcessExit -= exitHandler;
             }
@@ -129,5 +179,13 @@ namespace RustToDust.Server
 
         private static double TryParseDouble(string? s, double fallback) =>
             double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double v) ? v : fallback;
+
+        private static bool TryParseBool(string? s, bool fallback)
+        {
+            if (string.IsNullOrWhiteSpace(s)) return fallback;
+            if (s == "1") return true;
+            if (s == "0") return false;
+            return bool.TryParse(s, out bool v) ? v : fallback;
+        }
     }
 }

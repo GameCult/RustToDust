@@ -47,6 +47,7 @@ namespace RustToDust.Core
         IReadOnlyList<OrbitalPod> ActivePods { get; }
         DropWaveState DropWaveState { get; }
         IReadOnlyList<DropPodLifecycleEvent> PodEvents { get; }
+        LobbySnapshotDto? LobbyState => null;
 
         bool IsContenderVisible(int contenderId);
         bool IsSpectatorVisible(int spectatorId);
@@ -56,6 +57,9 @@ namespace RustToDust.Core
         void DrainSimEvents(List<ISimEvent> dest);
         bool RequestEquipCargo(int cargoIndex, string hardpointId);
         void RequestNewMatch(int seed, ArenaMapKind mapKind);
+        bool SetLobbyReady(bool ready) => false;
+        bool RequestLobbyConfig(int seed, ArenaMapKind mapKind) => false;
+        bool RequestLobbyStart() => false;
 
         (Vector3 Pos, Quaternion Rot, Vector3 Vel) GetInterpolatedContenderPose(int contenderId, float alpha);
         (Vector3 Pos, Quaternion Rot, Vector3 Vel) GetInterpolatedSpectatorPose(int spectatorId, float alpha);
