@@ -36,9 +36,11 @@ namespace RustToDust.Core
             Version++;
         }
 
-        public void EmitMatchStart(float timestamp) =>
+        public void EmitMatchStart(float timestamp, ArenaMapKind mapKind = ArenaMapKind.Desert) =>
             Emit(timestamp, BroadcastKind.MatchStart,
-                "Imperial Broadcast opens the desert ring. Twelve unvarnished rigs enter for the gallery's amusement.");
+                mapKind == ArenaMapKind.Sion
+                    ? "Imperial Broadcast opens the alpine ring over Sion. Twelve unvarnished rigs enter for the gallery's amusement."
+                    : "Imperial Broadcast opens the desert ring. Twelve unvarnished rigs enter for the gallery's amusement.");
 
         public void EmitTouristPull(float timestamp, int contenderId) =>
             Emit(timestamp, BroadcastKind.TouristPull,

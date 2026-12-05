@@ -24,7 +24,6 @@ namespace RustToDust.Ymir
         private readonly Dictionary<int, Box3DSoaBodyHandle> _spectatorBodies = new();
         private readonly Dictionary<ulong, (bool IsContender, int Index)> _entityByStableId = new();
         private readonly float[] _trackDistAccum = new float[MatchState.ContenderCount];
-        private int _tickCount;
         private bool _disposed;
 
         public ArenaSession(int seed = 42, ArenaMapKind mapKind = ArenaMapKind.Desert)
@@ -235,7 +234,6 @@ namespace RustToDust.Ymir
             ObjectDisposedException.ThrowIf(_disposed, this);
 
             State.Time += FixedDt;
-            _tickCount++;
             MatchRules.AdvanceTracers(State, FixedDt);
             MatchRules.AdvanceHitEvents(State, FixedDt);
             State.Spectators.UpdateSafeRadius(State.Time);
@@ -247,7 +245,7 @@ namespace RustToDust.Ymir
             {
                 UpdateRingClearance();
                 MatchRules.ApplyPlayerInput(State, input);
-                MatchRules.UpdateAiContenders(State, FixedDt, HasLineOfSight, _tickCount);
+                MatchRules.UpdateAiContenders(State, FixedDt, HasLineOfSight);
 
                 ApplyPhysicsDrives();
                 _world.Step(FixedDt, subSteps);
@@ -265,7 +263,7 @@ namespace RustToDust.Ymir
             UpdateRingClearance();
             long t1 = Stopwatch.GetTimestamp();
             MatchRules.ApplyPlayerInput(State, input);
-            MatchRules.UpdateAiContenders(State, FixedDt, HasLineOfSight, _tickCount);
+            MatchRules.UpdateAiContenders(State, FixedDt, HasLineOfSight);
             long t2 = Stopwatch.GetTimestamp();
             ApplyPhysicsDrives();
             long t3 = Stopwatch.GetTimestamp();
@@ -1150,7 +1148,6 @@ namespace RustToDust.Ymir
             float pTargetY = MatchRules.GetTargetAimY(p.Y, p.Grid.Spec.HalfHeight);
             int detectedBy = 0;
 
-            bool isSion = State.MapKind == ArenaMapKind.Sion;
             for (int i = 0; i < State.Contenders.Count; i++)
             {
                 var c = State.Contenders[i];
@@ -1172,35 +1169,27 @@ namespace RustToDust.Ymir
                 float dzC = c.Z - p.Z;
                 float distSqC = dxC * dxC + dzC * dzC;
 
-                bool checkPlayerSees = !isSion || distSqC <= 350f * 350f || (((_tickCount + i) & 3) == 0);
-                if (checkPlayerSees)
-                {
-                    bool playerSees = HasLineOfSight(
-                        p.X, pEyeY, p.Z,
-                        c.X, MatchRules.GetTargetAimY(c.Y, c.Grid.Spec.HalfHeight), c.Z);
+                bool playerSees = HasLineOfSight(
+                    p.X, pEyeY, p.Z,
+                    c.X, MatchRules.GetTargetAimY(c.Y, c.Grid.Spec.HalfHeight), c.Z);
 
-                    if (playerSees)
-                    {
-                        mem.VisibleToPlayer = true;
-                        mem.FaintHorizonPing = false;
-                        mem.LastSeenAge = 0f;
-                        mem.LastSeenX = c.X;
-                        mem.LastSeenZ = c.Z;
-                        mem.HasEverBeenSeen = true;
-                    }
-                    else
-                    {
-                        mem.VisibleToPlayer = false;
-                        mem.FaintHorizonPing = false;
-                        if (mem.HasEverBeenSeen)
-                        {
-                            mem.LastSeenAge += FixedDt;
-                        }
-                    }
-                }
-                else if (!mem.VisibleToPlayer && mem.HasEverBeenSeen)
+                if (playerSees)
                 {
-                    mem.LastSeenAge += FixedDt;
+                    mem.VisibleToPlayer = true;
+                    mem.FaintHorizonPing = false;
+                    mem.LastSeenAge = 0f;
+                    mem.LastSeenX = c.X;
+                    mem.LastSeenZ = c.Z;
+                    mem.HasEverBeenSeen = true;
+                }
+                else
+                {
+                    mem.VisibleToPlayer = false;
+                    mem.FaintHorizonPing = false;
+                    if (mem.HasEverBeenSeen)
+                    {
+                        mem.LastSeenAge += FixedDt;
+                    }
                 }
 
                 if (distSqC <= 240f * 240f &&
@@ -1226,53 +1215,37 @@ namespace RustToDust.Ymir
                 float sdz = s.Z - p.Z;
                 float sDistSq = sdx * sdx + sdz * sdz;
 
-                if (isSion && sDistSq > 950f * 950f)
+                bool playerSees = HasLineOfSight(
+                    p.X, pEyeY, p.Z,
+                    s.X, MatchRules.GetTargetAimY(s.Y, s.Grid.Spec.HalfHeight), s.Z);
+
+                if (playerSees)
+                {
+                    mem.VisibleToPlayer = true;
+                    mem.FaintHorizonPing = false;
+                    mem.LastSeenAge = 0f;
+                    mem.LastSeenX = s.X;
+                    mem.LastSeenZ = s.Z;
+                    mem.HasEverBeenSeen = true;
+                }
+                else
                 {
                     mem.VisibleToPlayer = false;
-                    mem.FaintHorizonPing = false;
                     if (mem.HasEverBeenSeen)
                     {
                         mem.LastSeenAge += FixedDt;
                     }
-                }
-                else if (!isSion || (sDistSq <= 450f * 450f ? (((_tickCount + i) & 3) == 0) : (((_tickCount + i) & 7) == 0)))
-                {
-                    bool playerSees = HasLineOfSight(
-                        p.X, pEyeY, p.Z,
-                        s.X, MatchRules.GetTargetAimY(s.Y, s.Grid.Spec.HalfHeight), s.Z);
 
-                    if (playerSees)
+                    // Spectator wall horizon rule: gaudy Tourists (RadarSignature >= 0.9) ping faintly over moderate crests at medium range;
+                    // low-signature Exemplars vanish completely when terrain-occluded.
+                    bool horizonPing = false;
+                    if (s.RadarSignature >= 0.9f && sDistSq <= MatchState.TouristHorizonMaxRange * MatchState.TouristHorizonMaxRange)
                     {
-                        mem.VisibleToPlayer = true;
-                        mem.FaintHorizonPing = false;
-                        mem.LastSeenAge = 0f;
-                        mem.LastSeenX = s.X;
-                        mem.LastSeenZ = s.Z;
-                        mem.HasEverBeenSeen = true;
+                        horizonPing = HasLineOfSight(
+                            p.X, pEyeY + 14f, p.Z,
+                            s.X, MatchRules.GetTargetAimY(s.Y, s.Grid.Spec.HalfHeight) + 14f, s.Z);
                     }
-                    else
-                    {
-                        mem.VisibleToPlayer = false;
-                        if (mem.HasEverBeenSeen)
-                        {
-                            mem.LastSeenAge += FixedDt;
-                        }
-
-                        // Spectator wall horizon rule: gaudy Tourists (RadarSignature >= 0.9) ping faintly over moderate crests at medium range;
-                        // low-signature Exemplars vanish completely when terrain-occluded.
-                        bool horizonPing = false;
-                        if (s.RadarSignature >= 0.9f && sDistSq <= MatchState.TouristHorizonMaxRange * MatchState.TouristHorizonMaxRange)
-                        {
-                            horizonPing = HasLineOfSight(
-                                p.X, pEyeY + 14f, p.Z,
-                                s.X, MatchRules.GetTargetAimY(s.Y, s.Grid.Spec.HalfHeight) + 14f, s.Z);
-                        }
-                        mem.FaintHorizonPing = horizonPing;
-                    }
-                }
-                else if (!mem.VisibleToPlayer && mem.HasEverBeenSeen)
-                {
-                    mem.LastSeenAge += FixedDt;
+                    mem.FaintHorizonPing = horizonPing;
                 }
 
                 if (s.Stance != SpectatorStance.Neutral &&

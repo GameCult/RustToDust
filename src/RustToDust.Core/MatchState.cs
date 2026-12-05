@@ -214,7 +214,7 @@ namespace RustToDust.Core
                 ScatterInitialLoot();
             }
 
-            Broadcast.EmitMatchStart(0f);
+            Broadcast.EmitMatchStart(0f, mapKind);
         }
 
         public int Seed { get; }

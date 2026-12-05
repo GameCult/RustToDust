@@ -19,21 +19,27 @@ royale, aliens, language design). This repo holds no lore.
   - Shrinking `SpectatorRing` perimeter (`Tourist`, `Patron`, and `Exemplar`
     tiers with `Neutral` / `Cleared` / `Provoked` stances and Weksa-voiced
     `BroadcastFeed` commentary).
-  - `TerrainField`: deterministic `1536m x 1536m` desert terrain divided into an
-    `8x8` (`192m x 192m`) tile grid with procedural dunes, mesas, salvage pads,
-    dirt roads, and runtime crater / tire-track / thermal-scorch stamping.
+  - `TerrainField`: deterministic `1536m x 1536m` desert terrain (`8x8`,
+    `192m x 192m` tile grid) and a `3072m x 3072m` Sion, Switzerland alpine
+    arena (`1025x1025` `3m` DEM heightmap, `6x6` spatial building tiles, `2319`
+    buildings with RCOL collision), plus runtime crater / tire-track /
+    thermal-scorch stamping.
 - **`RustToDust.Ymir`**:
   - `ArenaSession` bridging `MatchState` onto Ymir's `Box3DSoaWorld` with
-    4-corner spring-damper terrain support, raycast weapons, terrain crater/scorch
-    impacts, and AI contenders + perimeter spectators.
+    4-corner spring-damper terrain support, Sion `StaticHeightField` + `StaticMesh`
+    building physics, raycast weapons, terrain crater/scorch impacts, and AI
+    contenders + perimeter spectators.
 - **`tests/RustToDust.Tests`**:
   - Behavioral xUnit suite covering Aetheria grid heat, spectator ring clearance,
-    Ymir vehicle driving/combat/swapping, and procedural/dynamic terrain relief.
+    Ymir vehicle driving/combat/swapping, procedural/dynamic terrain relief, and
+    Sion map parity + LOS.
 - **`client/` (Godot 4.7.2 Mono)**:
-  - 3D desert client with a top-down orthographic `SubViewport` brush-to-tile PBR
-    + height displacement baker, procedural 3D chassis/spectator silhouettes,
-    tactical radar, clickable Aetheria Hardpoint & Heat schematic, and Imperial
-    Broadcast chyron.
+  - Dual-arena 3D client (`[M]` switcher or `RTD_MAP=sion`) supporting the
+    procedural desert bake and the `3072m` Sion map (LOD1/LOD2 building tiles),
+    Brokkr mechanical rigs rendered via `MultiMeshPartPool` +
+    `mech_paint.gdshader`, `PomDecalPool` combat scars, tactical radar,
+    clickable Aetheria Hardpoint & Heat schematic, and Imperial Broadcast chyron.
+  - Sion terrain and building data attribution: `"Federal Office of Topography swisstopo"`.
 
 ## Build, test, and run
 
@@ -47,7 +53,7 @@ dotnet test tests/RustToDust.Tests/RustToDust.Tests.csproj -c Release
 # Build the Godot 4.7.2 Mono client assembly (also builds Ymir native Box3D)
 dotnet build client/RustToDust.Client.csproj -c Debug
 
-# Run the playable 3D client
+# Run the playable 3D client (press [M] in-game or set RTD_MAP=sion for Sion)
 godot --path client
 
 # Run the headless Godot smoke test
@@ -56,6 +62,4 @@ godot --headless --path client res://tests/Smoke.tscn
 
 ## Planned, not live yet
 
-- Kitbashed Brokkr mechanical rigs and goal-space walk/combat retargeting
-  replacing the procedural box/cylinder silhouettes.
 - Multiplayer networking and audio synthesis.
