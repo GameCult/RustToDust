@@ -32,8 +32,8 @@ void vertex() {
 	vec3 toCamVec = CAMERA_POSITION_WORLD - worldPos;
 	float toCamLen2 = dot(toCamVec, toCamVec);
 	float distToCam = sqrt(toCamLen2);
-	v_camFade = smoothstep(0.9, 1.8, distToCam);
-	if (distToCam < 0.9) {
+	v_camFade = smoothstep(1.2, 2.8, distToCam);
+	if (distToCam < 1.2) {
 		MODELVIEW_MATRIX = VIEW_MATRIX;
 		VERTEX = worldPos;
 	} else {
@@ -42,7 +42,7 @@ void vertex() {
 		if (pType > 2.5) {
 			// Type 3: Stationary 4-point HDR muzzle starburst
 			float pulse = sin(ageNorm * 3.14159265);
-			float sz = widthM * (0.65 + 0.45 * pulse);
+			float sz = min(widthM * (0.65 + 0.45 * pulse), distToCam * 0.032);
 			vec3 displacedWorld = worldPos + camRight * (v_uvCentered.x * sz) + camUp * (v_uvCentered.y * sz);
 			MODELVIEW_MATRIX = VIEW_MATRIX;
 			VERTEX = displacedWorld;
@@ -71,6 +71,11 @@ void vertex() {
 				float baseLen = clamp(halfWidth * 1.6 + speed * 0.008, 0.04, 0.16);
 				halfLen = max(halfWidth * 1.8, min(0.16, max(baseLen, minSparkPx * 2.6)));
 			}
+
+			// Near-camera angular cap so sparks & dust motes at 1.8-2.5m never blow up into giant halftone spears
+			float maxAngLen = dist * 0.022;
+			halfLen = min(halfLen, maxAngLen);
+			halfWidth = min(halfWidth, maxAngLen * 0.32);
 
 			vec3 displacedWorld = worldPos + axisWorld * (uKite * halfLen) + perpWorld * (vKite * halfWidth);
 			MODELVIEW_MATRIX = VIEW_MATRIX;

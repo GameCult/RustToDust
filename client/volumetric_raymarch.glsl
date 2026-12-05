@@ -271,7 +271,7 @@ void main() {
         float rBound = max(em.posRadius.w, em.params.y) * 1.85;
         float t0, t1;
         if (intersectCapsule(ro, rd, em.posRadius.xyz, em.endRadiusTemp.xyz, rBound, t0, t1)) {
-            t0 = max(0.0, t0);
+            t0 = max(2.0, t0);
             t1 = min(tSceneMax, t1);
             if (t1 > t0 + 1e-3) {
                 uint key = (floatBitsToUint(t0) & 0xFFFFFFE0u) | (k & 0x1Fu);
@@ -361,6 +361,7 @@ void main() {
         // Near-camera fade (2.0..6.8m) so lens-adjacent plumes never blind the viewport or stall raymarching
         if (t >= 2.0) {
             float nearFade = smoothstep(2.0, 6.8, t);
+            float emitNearFade = smoothstep(2.5, 8.5, t);
             if (nearFade > 0.001) {
                 vec3 worldPos = ro + rd * t;
                 vec3 flowUv = (worldPos - u_frame.flowOriginVoxel.xyz) * u_frame.flowInvExtentDt.xyz;
@@ -373,8 +374,9 @@ void main() {
                 vec3 albedoSum = vec3(0.0);
                 vec3 radialSum = vec3(0.0);
                 float tempSum = 0.0;
+                float noiseSum = 0.0;
                 float plasmaSum = 0.0;
-                vec3 stepCurl = aetheriaFlow(worldPos - flowSample.rgb * 0.20, 3.2, 0.65, elapsed);
+                vec3 stepCurl = aetheriaFlow(worldPos - flowSample.rgb * 0.20, 3.0, 0.68, elapsed);
 
                 uint am = activeMask;
                 while (am != 0u) {
@@ -407,17 +409,18 @@ void main() {
                     // Bound flow + curl displacement strictly inside rBound (1.85 * rad) so zero spherical/tile clipping occurs
                     vec3 flowOffset = flowSample.rgb * (0.16 + 0.12 * ageNorm);
                     float fOffLen = length(flowOffset);
-                    if (fOffLen > 0.36 * radAvg) {
-                        flowOffset *= (0.36 * radAvg) / fOffLen;
+                    if (fOffLen > 0.30 * radAvg) {
+                        flowOffset *= (0.30 * radAvg) / fOffLen;
                     }
                     vec3 advectedPos = worldPos - flowOffset;
 
-                    float curlScale = 0.38 * radAvg * clamp(0.65 + 0.45 * abs(em.params.z), 0.5, 1.1);
+                    float curlScale = 0.48 * radAvg * clamp(0.65 + 0.45 * abs(em.params.z), 0.55, 1.10);
                     vec3 evalPos = advectedPos + stepCurl * curlScale;
 
                     float segT = ab2 > 1e-5 ? clamp(dot(evalPos - A, ab) / ab2, 0.0, 1.0) : 0.0;
                     vec3 closest = A + ab * segT;
-                    float rad = mix(rA, rB, segT);
+                    float taper = ab2 > 0.15 ? mix(1.02, 0.72, segT) : 1.0;
+                    float rad = mix(rA, rB, segT) * taper * (0.86 + 0.18 * clamp(stepCurl.x + stepCurl.y, -0.8, 0.8));
                     vec3 radialVec = evalPos - closest;
                     float distNorm = length(radialVec) / max(0.15, rad);
 
@@ -431,7 +434,7 @@ void main() {
                             float noise2 = triNoise3d(nCoord * 5.5, elapsed * 0.56);
                             float billow = clamp((noise1 - 0.5 * noise2) * 2.55, 0.0, 1.0);
                             float rawDensity = billow * 0.66 + baseFall * 0.76 - 0.30 * distNorm;
-                            float eroded = smoothstep(0.16, 0.72, rawDensity);
+                            float eroded = smoothstep(0.18, 0.74, rawDensity);
                             float rho_k = baseFall * eroded * em.params.x * nearFade;
 
                             // Shock-front cavity carving + adiabatic compression rim
@@ -442,9 +445,11 @@ void main() {
                                 albedoSum += em.tintSoftness.rgb * rho_k;
                                 radialSum += safeNorm(radialVec + vec3(0.0, 0.28 * rad, 0.0)) * rho_k;
 
-                                float coreBoost = smoothstep(0.85, 0.15, distNorm);
-                                float localTemp = max(em.endRadiusTemp.w * (0.45 + 0.85 * coreBoost) * (0.65 + 0.55 * billow), shock * 0.28);
+                                // Tight radial temperature falloff: outer 65-75% cools to un-emissive rolling soot
+                                float coreRadial = pow(clamp(1.0 - distNorm, 0.0, 1.0), 1.65);
+                                float localTemp = max(em.endRadiusTemp.w * coreRadial, shock * 0.22);
                                 tempSum += localTemp * rho_k;
+                                noiseSum += clamp(noise1 * 2.5, 0.0, 1.0) * rho_k;
                                 if (emType == 3u || emType == 4u) {
                                     plasmaSum += rho_k;
                                 }
@@ -455,7 +460,8 @@ void main() {
 
                 if (rhoSum > 0.002) {
                     float rawDens = rhoSum;
-                    float temp = tempSum / rhoSum;
+                    float coreTemp = tempSum / rhoSum;
+                    float stepNoise = noiseSum / rhoSum;
                     vec3 albedo = albedoSum / rhoSum;
                     vec3 localUpOrRadial = safeNorm(radialSum);
 
@@ -467,16 +473,17 @@ void main() {
                     float vaporEdgeFade = smoothstep(0.0, 0.10, rawDens);
                     vec3 scatterLum = vaporAlbedo * (sootContour * vaporEdgeFade) * (sunRad * (rimBias + phase * 2.4) + ambRad * 0.48);
 
-                    // Layer 3: Opposing Dense-Core HDR Plasma / Fire Emission (peaks where density AND temperature peak together)
+                    // Layer 3: Sharp turbulent core-only combustion (ignites only in hottest dense inner core pockets)
                     vec3 plasmaEmit = vec3(0.0);
-                    if (temp > 0.20) {
-                        float coreGlow = pow(clamp(rawDens, 0.0, 1.5), 2.1) * smoothstep(0.25, 1.0, temp);
-                        vec3 bb = blackbodyRamp(temp);
+                    float coreGate = smoothstep(0.68, 0.96, coreTemp * (0.72 + 0.55 * stepNoise));
+                    if (coreGate > 0.001) {
+                        float coreGlow = pow(clamp(rawDens, 0.0, 1.5), 2.3) * coreGate;
+                        vec3 bb = blackbodyRamp(coreTemp);
                         float plasmaMix = plasmaSum / rhoSum;
                         if (plasmaMix > 0.01) {
-                            bb = mix(bb, albedo * (1.55 + 2.05 * temp), 0.75 * plasmaMix);
+                            bb = mix(bb, albedo * (1.55 + 2.05 * coreTemp), 0.75 * plasmaMix);
                         }
-                        plasmaEmit = bb * (coreGlow * 6.5);
+                        plasmaEmit = bb * (coreGlow * 7.2) * emitNearFade;
                     }
 
                     float sigmaT = rawDens * extScale;
