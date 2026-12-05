@@ -2,7 +2,6 @@ using System;
 using System.IO;
 using Godot;
 using RustToDust.Core;
-using RustToDust.Ymir;
 
 namespace RustToDust.Client;
 
@@ -121,12 +120,12 @@ public partial class PomDecalPool : Node3D
     }
 
     public void Sync(
-        ArenaSession session,
+        IClientArenaSession session,
         float dt,
         Func<bool, int, VehicleVisualInstance?> getVisual)
     {
         EnsureInitialized();
-        var state = session.State;
+        var state = session.ViewState;
         if (!ReferenceEquals(_boundState, state))
         {
             _boundState = state;

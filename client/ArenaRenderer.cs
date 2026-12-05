@@ -2,12 +2,11 @@ using System;
 using System.Collections.Generic;
 using Godot;
 using RustToDust.Core;
-using RustToDust.Ymir;
 
 namespace RustToDust.Client;
 
 /// <summary>
-/// Renders the 3D arena entities from <see cref="ArenaSession"/>:
+/// Renders the 3D arena entities from <see cref="IClientArenaSession"/>:
 /// cover ruins, shrinking Safe Circle ring, unified <see cref="MultiMeshPartPool"/> for all
 /// 15 Brokkr vehicles/mechs, mounted gear, salvage drops, and tumbling debris,
 /// live 1-draw-call <see cref="PomDecalPool"/> combat scars, and pooled multi-class weapon VFX.
@@ -319,9 +318,9 @@ public partial class ArenaRenderer : Node3D
         _assetCache?.Dispose();
     }
 
-    public void Sync(ArenaSession session, float elapsedSeconds, float dt = 1f / 60f, float alpha = 1f)
+    public void Sync(IClientArenaSession session, float elapsedSeconds, float dt = 1f / 60f, float alpha = 1f)
     {
-        var state = session.State;
+        var state = session.ViewState;
         if (!ReferenceEquals(_builtForState, state))
         {
             RebuildStaticArena(state);
@@ -496,19 +495,23 @@ public partial class ArenaRenderer : Node3D
         _safeRingImm.SurfaceEnd();
     }
 
-    private void SyncContenders(ArenaSession session, float dt, float alpha, bool hasCam, Vector3 camPos)
+    private void SyncContenders(IClientArenaSession session, float dt, float alpha, bool hasCam, Vector3 camPos)
     {
-        var contenders = session.State.Contenders;
+        var contenders = session.ViewState.Contenders;
+        int localId = session.LocalContenderId;
 
         for (int i = 0; i < contenders.Count; i++)
         {
             var c = contenders[i];
-            if (!c.Alive)
+            if (!c.Alive || !session.IsContenderVisible(c.Id))
             {
-                if (_contenderVisuals.TryGetValue(c.Id, out var deadVis))
+                if (_contenderVisuals.TryGetValue(c.Id, out var hiddenVis))
                 {
-                    deadVis.Visual.SyncDamageAndHeat(c.Grid, _debris, Vector3.Zero);
-                    deadVis.Visual.Root.Visible = false;
+                    if (!c.Alive)
+                    {
+                        hiddenVis.Visual.SyncDamageAndHeat(c.Grid, _debris, Vector3.Zero);
+                    }
+                    hiddenVis.Visual.Root.Visible = false;
                 }
                 continue;
             }
@@ -520,7 +523,7 @@ public partial class ArenaRenderer : Node3D
                     vis.Visual.Root.QueueFree();
                 }
 
-                var role = c.Id == 0 ? VehicleVisualRole.Player : VehicleVisualRole.Rival;
+                var role = c.Id == localId ? VehicleVisualRole.Player : VehicleVisualRole.Rival;
                 var instance = VehicleVisualInstance.Create(_assetCache, c.Grid.Spec.Id, role);
                 instance.SyncMountedGear(c.Grid);
                 _actorsGroup.AddChild(instance.Root);
@@ -537,15 +540,15 @@ public partial class ArenaRenderer : Node3D
             vis.Visual.Root.Transform = new Transform3D(new Basis(q), pos);
 
             float distSq = hasCam ? pos.DistanceSquaredTo(camPos) : 0f;
-            bool castShadows = !hasCam || c.Id == 0 || distSq <= 75f * 75f;
-            bool useStaticLod = hasCam && c.Id != 0 && !vis.Visual.HasAnyStrippedCell &&
+            bool castShadows = !hasCam || c.Id == localId || distSq <= 75f * 75f;
+            bool useStaticLod = hasCam && c.Id != localId && !vis.Visual.HasAnyStrippedCell &&
                 (vis.Visual.IsStaticLod ? distSq > 64f * 64f : distSq > 68f * 68f);
             vis.Visual.SetLodState(useStaticLod, castShadows);
 
             vis.Visual.SyncMountedGear(c.Grid);
             if (!useStaticLod)
             {
-                if (!hasCam || c.Id == 0 || distSq <= 55f * 55f)
+                if (!hasCam || c.Id == localId || distSq <= 55f * 55f)
                 {
                     vis.RigDtAccum = 0f;
                     vis.RigSkipFrames = 0;
@@ -582,22 +585,25 @@ public partial class ArenaRenderer : Node3D
         }
     }
 
-    private void SyncSpectators(ArenaSession session, float elapsedSeconds, float dt, float alpha, bool hasCam, Vector3 camPos)
+    private void SyncSpectators(IClientArenaSession session, float elapsedSeconds, float dt, float alpha, bool hasCam, Vector3 camPos)
     {
-        var specs = session.State.Spectators.Spectators;
+        var specs = session.ViewState.Spectators.Spectators;
 
         for (int i = 0; i < specs.Count; i++)
         {
             var s = specs[i];
-            if (!s.Alive)
+            if (!s.Alive || !session.IsSpectatorVisible(s.Id))
             {
-                if (_spectatorVisuals.TryGetValue(s.Id, out var deadVis))
+                if (_spectatorVisuals.TryGetValue(s.Id, out var hiddenVis))
                 {
-                    deadVis.Visual.SyncDamageAndHeat(s.Grid, _debris, Vector3.Zero);
-                    deadVis.Visual.Root.Visible = false;
-                    if (deadVis.LaserMesh is not null)
+                    if (!s.Alive)
                     {
-                        deadVis.LaserMesh.Visible = false;
+                        hiddenVis.Visual.SyncDamageAndHeat(s.Grid, _debris, Vector3.Zero);
+                    }
+                    hiddenVis.Visual.Root.Visible = false;
+                    if (hiddenVis.LaserMesh is not null)
+                    {
+                        hiddenVis.LaserMesh.Visible = false;
                     }
                 }
                 continue;
@@ -647,15 +653,16 @@ public partial class ArenaRenderer : Node3D
 
             ContenderState? target = s.TargetContenderId.HasValue &&
                                     s.TargetContenderId.Value >= 0 &&
-                                    s.TargetContenderId.Value < session.State.Contenders.Count
-                ? session.State.Contenders[s.TargetContenderId.Value]
+                                    s.TargetContenderId.Value < session.ViewState.Contenders.Count
+                ? session.ViewState.Contenders[s.TargetContenderId.Value]
                 : null;
 
             if (!useStaticLod)
             {
                 float aimYawWorld = s.Yaw;
                 float aimPitchDeg = 0f;
-                if (s.Stance != SpectatorStance.Neutral && target is { Alive: true })
+                if (s.Stance != SpectatorStance.Neutral && target is { Alive: true } &&
+                    (target.Id == session.LocalContenderId || session.IsContenderVisible(target.Id)))
                 {
                     float tdx = target.X - s.X;
                     float tdz = target.Z - s.Z;
@@ -723,7 +730,8 @@ public partial class ArenaRenderer : Node3D
             // Lock-on laser beam when Cleared or Provoked
             if (vis.LaserMesh is not null)
             {
-                if (s.Stance != SpectatorStance.Neutral && s.HasTargetLos && target is { Alive: true })
+                if (s.Stance != SpectatorStance.Neutral && s.HasTargetLos && target is { Alive: true } &&
+                    (target.Id == session.LocalContenderId || session.IsContenderVisible(target.Id)))
                 {
                     Vector3 start = specPos + new Vector3(0f, s.Grid.Spec.HalfHeight * 0.7f, 0f);
                     var (targetPos, _, _) = session.GetInterpolatedContenderPose(target.Id, alpha);

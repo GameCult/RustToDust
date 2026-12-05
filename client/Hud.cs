@@ -1,8 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using Godot;
 using RustToDust.Core;
-using RustToDust.Ymir;
 
 namespace RustToDust.Client;
 
@@ -26,7 +26,7 @@ public partial class Hud : CanvasLayer
     private static readonly Color GoldCol = Color.FromHtml("#e6b838");
     private static readonly Color RedCol = Color.FromHtml("#d93829");
 
-    private readonly Func<ArenaSession?> _getSession;
+    private readonly Func<IClientArenaSession?> _getSession;
     private readonly Action<int, string> _onEquipCargo;
     private readonly Func<float> _getCameraYaw;
 
@@ -37,6 +37,7 @@ public partial class Hud : CanvasLayer
     private Label _statsLabel = null!;
     private Label _safeLabel = null!;
     private Label _detectionLabel = null!;
+    private Label _netStatusLabel = null!;
     private Label _promptLabel = null!;
     private Label _controlsHint = null!;
 
@@ -54,6 +55,13 @@ public partial class Hud : CanvasLayer
     private ChromePanel _bottomLeftPanel = null!;
     private ChromePanel _chyronPanel = null!;
 
+    private ChromePanel _netPanel = null!;
+    private Label _netModeBadge = null!;
+    private Label _netPanelStatus = null!;
+    private LineEdit _callsignEdit = null!;
+    private LineEdit _endpointEdit = null!;
+    private string? _uiNetError;
+
     private VBoxContainer _chyronBox = null!;
     private readonly Label[] _chyronLabels = new Label[3];
     private BroadcastFeed? _lastBroadcastFeed;
@@ -65,7 +73,12 @@ public partial class Hud : CanvasLayer
     private int _lastCargoHash = -1;
     private bool _garageExpanded;
 
-    public Hud(Func<ArenaSession?> getSession, Action<int, string> onEquipCargo, Func<float>? getCameraYaw = null)
+    public event Action<string, string>? JoinRequested;
+    public event Action<int, string>? HostRequested;
+    public event Action? SoloRequested;
+    public event Action<bool>? NetworkPanelToggled;
+
+    public Hud(Func<IClientArenaSession?> getSession, Action<int, string> onEquipCargo, Func<float>? getCameraYaw = null)
     {
         _getSession = getSession;
         _onEquipCargo = onEquipCargo;
@@ -74,6 +87,8 @@ public partial class Hud : CanvasLayer
     }
 
     public bool GarageExpanded => _garageExpanded;
+    public bool NetworkPanelOpen => _netPanel.Visible;
+    public bool IsUiTextInputFocused => _netPanel.Visible && (_callsignEdit.HasFocus() || _endpointEdit.HasFocus());
     public InventoryGridControl Schematic => _schematic;
     internal int ActiveHitArcCount => _crosshair.ActiveHitArcCount;
     internal void PushTestHitArc(float sourceX, float sourceZ, WeaponVisualClass weaponClass) =>
@@ -88,6 +103,38 @@ public partial class Hud : CanvasLayer
         yield return _bottomLeftPanel.ChromeMaterial;
         yield return _chyronPanel.ChromeMaterial;
         yield return _outcomeBanner.ChromeMaterial;
+        yield return _netPanel.ChromeMaterial;
+    }
+
+    public void ToggleNetworkPanel() => SetNetworkPanelOpen(!_netPanel.Visible);
+
+    public void SetNetworkPanelOpen(bool open)
+    {
+        if (_netPanel.Visible == open) return;
+        _netPanel.Visible = open;
+        if (!open)
+        {
+            _callsignEdit.ReleaseFocus();
+            _endpointEdit.ReleaseFocus();
+        }
+        NetworkPanelToggled?.Invoke(open);
+    }
+
+    public void SetNetworkDefaults(string endpoint, string callsign)
+    {
+        if (!string.IsNullOrWhiteSpace(endpoint))
+        {
+            _endpointEdit.Text = endpoint.Trim();
+        }
+        if (!string.IsNullOrWhiteSpace(callsign))
+        {
+            _callsignEdit.Text = callsign.Trim();
+        }
+    }
+
+    public void SetNetworkError(string? err)
+    {
+        _uiNetError = string.IsNullOrWhiteSpace(err) ? null : err;
     }
 
     public void ToggleGarage()
@@ -111,6 +158,7 @@ public partial class Hud : CanvasLayer
         BuildBottomLeftSchematic();
         BuildBottomCenterChyron();
         BuildOutcomeBanner();
+        BuildNetworkPanel();
     }
 
     public bool IsPointerOverInteractiveHud(Vector2 screenPos)
@@ -120,12 +168,13 @@ public partial class Hud : CanvasLayer
             || (_bottomLeftPanel.Visible && _bottomLeftPanel.GetGlobalRect().HasPoint(screenPos))
             || (_chyronPanel.Visible && _chyronPanel.GetGlobalRect().HasPoint(screenPos))
             || (_chyronBox.Visible && _chyronBox.GetGlobalRect().HasPoint(screenPos))
-            || (_outcomeBanner.Visible && _outcomeBanner.GetGlobalRect().HasPoint(screenPos));
+            || (_outcomeBanner.Visible && _outcomeBanner.GetGlobalRect().HasPoint(screenPos))
+            || (_netPanel.Visible && _netPanel.GetGlobalRect().HasPoint(screenPos));
     }
 
     public bool HasPanelOverlapOrClip(Vector2 viewportSize)
     {
-        var panels = new[] { _topLeftPanel, _topRightPanel, _bottomLeftPanel, _chyronPanel };
+        var panels = new[] { _topLeftPanel, _topRightPanel, _bottomLeftPanel, _chyronPanel, _netPanel };
         var bounds = new Rect2(Vector2.Zero, viewportSize + new Vector2(1f, 1f));
         for (int i = 0; i < panels.Length; i++)
         {
@@ -147,10 +196,11 @@ public partial class Hud : CanvasLayer
         return false;
     }
 
-    public void Sync(ArenaSession session)
+    public void Sync(IClientArenaSession session)
     {
-        var state = session.State;
-        var player = state.Contenders[0];
+        var state = session.ViewState;
+        var player = session.LocalContender;
+        var net = session.ConnectionStatus;
 
         // Top-Left Status
         _chassisHeader.Text = player.Grid.Spec.Name.ToUpperInvariant();
@@ -171,12 +221,12 @@ public partial class Hud : CanvasLayer
         {
             float agl = MathF.Max(0f, player.Y - player.Grid.Spec.HalfHeight - state.Terrain.SampleHeight(player.X, player.Z));
             _statsLabel.Text = $"SPD {player.Speed:F1} m/s   |   ALT {agl:F1}m   |   ALIVE {aliveCount} / {state.Contenders.Count}   |   KILLS {player.Kills}";
-            _controlsHint.Text = "WASD Fly | Space/C Alt | Mouse Aim | LMB Fire | E Bolt/Swap | Tab Garage | M Map";
+            _controlsHint.Text = "WASD Fly | Space/C Alt | Mouse Aim | LMB Fire | E Bolt | Tab Garage | M Map | F9 Net";
         }
         else
         {
             _statsLabel.Text = $"SPD {player.Speed:F1} m/s   |   ALIVE {aliveCount} / {state.Contenders.Count}   |   KILLS {player.Kills}";
-            _controlsHint.Text = "WASD Drive | Mouse Aim | LMB Fire | E Bolt/Swap | Tab Garage | M Map | Wheel Zoom";
+            _controlsHint.Text = "WASD Drive | Mouse Aim | LMB Fire | E Bolt | Tab Garage | M Map | F9 Net | Wheel Zoom";
         }
 
         _radarTitle.Text = state.MapKind == ArenaMapKind.Sion
@@ -202,7 +252,7 @@ public partial class Hud : CanvasLayer
             _safeLabel.Modulate = RedCol;
         }
 
-        int detectedBy = state.ObserverStates.TryGetValue(0, out var obs0) ? obs0.DetectedByCount : 0;
+        int detectedBy = session.LocalDetectedByCount;
         if (detectedBy > 0)
         {
             _detectionLabel.Text = $"DETECTED BY {detectedBy}";
@@ -214,6 +264,35 @@ public partial class Hud : CanvasLayer
             _detectionLabel.Modulate = OliveCol;
         }
 
+        if (net.Mode == NetworkMode.Solo)
+        {
+            _netStatusLabel.Visible = false;
+        }
+        else
+        {
+            _netStatusLabel.Visible = true;
+            if (net.Mode == NetworkMode.ListenHost)
+            {
+                _netStatusLabel.Text = $"{net.StateLabel}  •  HUMANS {net.ConnectedHumans}/{net.MaxHumans}  •  [F9] NET";
+                _netStatusLabel.Modulate = CyanCol;
+            }
+            else if (net.Connected)
+            {
+                _netStatusLabel.Text = $"PING {net.PingMs} ms  •  HUMANS {net.ConnectedHumans}/{net.MaxHumans}  •  [F9] NET";
+                _netStatusLabel.Modulate = net.PingMs > 120 ? OrangeCol : CyanCol;
+            }
+            else
+            {
+                _netStatusLabel.Text = $"{net.StateLabel}  •  [F9] NET";
+                _netStatusLabel.Modulate = net.LastError is not null ? RedCol : OrangeCol;
+            }
+        }
+
+        if (_netPanel.Visible)
+        {
+            SyncNetworkPanel(net);
+        }
+
         _promptLabel.Text = BuildInteractionPrompt(state, player);
         _promptLabel.Visible = !string.IsNullOrEmpty(_promptLabel.Text);
 
@@ -222,7 +301,7 @@ public partial class Hud : CanvasLayer
         _crosshair.QueueRedraw();
 
         // Radar (heading-up with camera yaw)
-        _radar.SetState(state, _getCameraYaw());
+        _radar.SetState(session, _getCameraYaw());
         _radar.QueueRedraw();
 
         // Schematic + Cargo
@@ -238,18 +317,25 @@ public partial class Hud : CanvasLayer
         SyncBroadcastChyron(state.Broadcast);
 
         // Outcome
-        if (state.Phase == MatchPhase.Completed && state.WinnerContenderId == 0)
+        var outcome = session.LocalOutcome;
+        if (outcome == ClientMatchOutcome.Victory)
         {
             _outcomeBanner.Visible = true;
             _outcomeBanner.ChromeMaterial.SetShaderParameter("accent_color", OliveCol);
-            _outcomeLabel.Text = "VICTORY — LAST RIG STANDING\n[R] New Drop";
+            _outcomeLabel.Text = net.Mode == NetworkMode.RemoteClient
+                ? "VICTORY — LAST RIG STANDING\nNext round starting soon..."
+                : "VICTORY — LAST RIG STANDING\n[R] New Drop";
             _outcomeLabel.Modulate = OliveCol;
         }
-        else if (!player.Alive || state.Phase == MatchPhase.Completed)
+        else if (outcome == ClientMatchOutcome.Defeat)
         {
             _outcomeBanner.Visible = true;
             _outcomeBanner.ChromeMaterial.SetShaderParameter("accent_color", RedCol);
-            _outcomeLabel.Text = "CHASSIS DESTROYED\n[R] Redeploy";
+            string title = !player.Alive ? "CHASSIS DESTROYED" : "MATCH COMPLETED — DEFEAT";
+            string sub = net.Mode == NetworkMode.RemoteClient
+                ? (state.Phase == MatchPhase.Completed ? "Waiting for server next round..." : "Spectating live match...")
+                : "[R] Redeploy";
+            _outcomeLabel.Text = $"{title}\n{sub}";
             _outcomeLabel.Modulate = RedCol;
         }
         else
@@ -328,6 +414,10 @@ public partial class Hud : CanvasLayer
         _detectionLabel = new Label { Text = "CONCEALED (TERRAIN)" };
         _detectionLabel.AddThemeFontSizeOverride("font_size", 13);
         vbox.AddChild(_detectionLabel);
+
+        _netStatusLabel = new Label { Text = "", Visible = false };
+        _netStatusLabel.AddThemeFontSizeOverride("font_size", 12);
+        vbox.AddChild(_netStatusLabel);
 
         _promptLabel = new Label { Text = "", Visible = false };
         _promptLabel.AddThemeColorOverride("font_color", CyanCol);
@@ -510,11 +600,190 @@ public partial class Hud : CanvasLayer
         _outcomeBanner.AddChild(_outcomeLabel);
     }
 
+    private void BuildNetworkPanel()
+    {
+        _netPanel = CreateStyledPanel(CyanCol, cornerLen: 14f, borderPx: 1.5f);
+        _netPanel.AnchorLeft = 0.5f;
+        _netPanel.AnchorRight = 0.5f;
+        _netPanel.AnchorTop = 0.32f;
+        _netPanel.AnchorBottom = 0.32f;
+        _netPanel.OffsetLeft = -188f;
+        _netPanel.OffsetRight = 188f;
+        _netPanel.OffsetTop = 0f;
+        _netPanel.OffsetBottom = 0f;
+        _netPanel.Visible = false;
+        AddChild(_netPanel);
+
+        var vbox = new VBoxContainer();
+        vbox.AddThemeConstantOverride("separation", 6);
+        _netPanel.AddChild(vbox);
+
+        var headRow = new HBoxContainer();
+        headRow.AddThemeConstantOverride("separation", 8);
+        vbox.AddChild(headRow);
+
+        var title = new Label
+        {
+            Text = "MULTIPLAYER LINK  [F9]",
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
+        };
+        title.AddThemeColorOverride("font_color", CyanCol);
+        title.AddThemeFontSizeOverride("font_size", 13);
+        headRow.AddChild(title);
+
+        _netModeBadge = new Label { Text = "SOLO" };
+        _netModeBadge.AddThemeColorOverride("font_color", OliveCol);
+        _netModeBadge.AddThemeFontSizeOverride("font_size", 12);
+        headRow.AddChild(_netModeBadge);
+
+        _netPanelStatus = new Label
+        {
+            Text = "LOCAL SOLO SESSION",
+            AutowrapMode = TextServer.AutowrapMode.Word
+        };
+        _netPanelStatus.AddThemeColorOverride("font_color", TextMuted);
+        _netPanelStatus.AddThemeFontSizeOverride("font_size", 11);
+        vbox.AddChild(_netPanelStatus);
+
+        var nameRow = new HBoxContainer();
+        nameRow.AddThemeConstantOverride("separation", 6);
+        vbox.AddChild(nameRow);
+
+        var nameLbl = new Label { Text = "CALLSIGN", CustomMinimumSize = new Vector2(74f, 0f) };
+        nameLbl.AddThemeColorOverride("font_color", TextMuted);
+        nameLbl.AddThemeFontSizeOverride("font_size", 11);
+        nameRow.AddChild(nameLbl);
+
+        _callsignEdit = new LineEdit
+        {
+            Text = "Pilot",
+            MaxLength = 24,
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            PlaceholderText = "Callsign"
+        };
+        _callsignEdit.AddThemeFontSizeOverride("font_size", 12);
+        nameRow.AddChild(_callsignEdit);
+
+        var epRow = new HBoxContainer();
+        epRow.AddThemeConstantOverride("separation", 6);
+        vbox.AddChild(epRow);
+
+        var epLbl = new Label { Text = "HOST:PORT", CustomMinimumSize = new Vector2(74f, 0f) };
+        epLbl.AddThemeColorOverride("font_color", TextMuted);
+        epLbl.AddThemeFontSizeOverride("font_size", 11);
+        epRow.AddChild(epLbl);
+
+        _endpointEdit = new LineEdit
+        {
+            Text = "127.0.0.1:3076",
+            MaxLength = 96,
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            PlaceholderText = "127.0.0.1:3076"
+        };
+        _endpointEdit.AddThemeFontSizeOverride("font_size", 12);
+        epRow.AddChild(_endpointEdit);
+
+        var btnRow = new HBoxContainer();
+        btnRow.AddThemeConstantOverride("separation", 6);
+        vbox.AddChild(btnRow);
+
+        var hostBtn = new Button { Text = "Host", SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, FocusMode = Control.FocusModeEnum.None };
+        hostBtn.AddThemeFontSizeOverride("font_size", 12);
+        hostBtn.Pressed += () =>
+        {
+            _uiNetError = null;
+            int port = ParsePort(_endpointEdit.Text, 3076);
+            HostRequested?.Invoke(port, _callsignEdit.Text);
+        };
+        btnRow.AddChild(hostBtn);
+
+        var joinBtn = new Button { Text = "Join", SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, FocusMode = Control.FocusModeEnum.None };
+        joinBtn.AddThemeFontSizeOverride("font_size", 12);
+        joinBtn.Pressed += () =>
+        {
+            _uiNetError = null;
+            JoinRequested?.Invoke(_endpointEdit.Text, _callsignEdit.Text);
+        };
+        btnRow.AddChild(joinBtn);
+
+        var soloBtn = new Button { Text = "Solo", SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, FocusMode = Control.FocusModeEnum.None };
+        soloBtn.AddThemeFontSizeOverride("font_size", 12);
+        soloBtn.Pressed += () =>
+        {
+            _uiNetError = null;
+            SoloRequested?.Invoke();
+        };
+        btnRow.AddChild(soloBtn);
+
+        var closeBtn = new Button { Text = "Close", FocusMode = Control.FocusModeEnum.None };
+        closeBtn.AddThemeFontSizeOverride("font_size", 12);
+        closeBtn.Pressed += () => SetNetworkPanelOpen(false);
+        btnRow.AddChild(closeBtn);
+    }
+
+    private void SyncNetworkPanel(NetworkStatusSnapshot net)
+    {
+        _netModeBadge.Text = net.Mode switch
+        {
+            NetworkMode.ListenHost => "HOST",
+            NetworkMode.RemoteClient => "CLIENT",
+            _ => "SOLO"
+        };
+        _netModeBadge.Modulate = net.Mode == NetworkMode.Solo ? OliveCol : CyanCol;
+
+        string? err = _uiNetError ?? net.LastError;
+        if (!string.IsNullOrWhiteSpace(err))
+        {
+            _netPanelStatus.Text = $"ERROR: {err}";
+            _netPanelStatus.AddThemeColorOverride("font_color", RedCol);
+            return;
+        }
+
+        if (net.Mode == NetworkMode.Solo)
+        {
+            _netPanelStatus.Text = "OFFLINE SOLO — ZERO NETWORK LATENCY";
+            _netPanelStatus.AddThemeColorOverride("font_color", TextMuted);
+        }
+        else if (net.Mode == NetworkMode.ListenHost)
+        {
+            _netPanelStatus.Text = $"{net.StateLabel}  •  {net.ConnectedHumans}/{net.MaxHumans} HUMANS";
+            _netPanelStatus.AddThemeColorOverride("font_color", CyanCol);
+        }
+        else if (net.Connected)
+        {
+            _netPanelStatus.Text = $"CONNECTED  •  PING {net.PingMs} ms  •  {net.ConnectedHumans}/{net.MaxHumans} HUMANS";
+            _netPanelStatus.AddThemeColorOverride("font_color", OliveCol);
+        }
+        else
+        {
+            _netPanelStatus.Text = $"STATE: {net.StateLabel}...";
+            _netPanelStatus.AddThemeColorOverride("font_color", OrangeCol);
+        }
+    }
+
+    private static int ParsePort(string text, int fallback)
+    {
+        string trimmed = (text ?? string.Empty).Trim();
+        int colon = trimmed.LastIndexOf(':');
+        if (colon >= 0 && colon + 1 < trimmed.Length &&
+            int.TryParse(trimmed[(colon + 1)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out int p) &&
+            p is > 0 and <= 65535)
+        {
+            return p;
+        }
+        if (int.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out int direct) &&
+            direct is > 0 and <= 65535)
+        {
+            return direct;
+        }
+        return fallback;
+    }
+
     private void OnHardpointClicked(string hardpointId)
     {
         var session = _getSession();
         if (session is null) return;
-        var cargo = session.State.Contenders[0].Grid.Cargo;
+        var cargo = session.LocalContender.Grid.Cargo;
         if (_selectedCargoIndex >= 0 && _selectedCargoIndex < cargo.Count)
         {
             _onEquipCargo(_selectedCargoIndex, hardpointId);
@@ -1003,12 +1272,12 @@ public partial class Hud : CanvasLayer
 
     private sealed partial class RadarWidget : Control
     {
-        private MatchState? _state;
+        private IClientArenaSession? _session;
         private float _cameraYaw;
 
-        public void SetState(MatchState state, float cameraYaw)
+        public void SetState(IClientArenaSession session, float cameraYaw)
         {
-            _state = state;
+            _session = session;
             _cameraYaw = cameraYaw;
         }
 
@@ -1038,7 +1307,8 @@ public partial class Hud : CanvasLayer
             Vector2 center = Size * 0.5f;
             float radius = MathF.Min(Size.X, Size.Y) * 0.47f;
             float maxBlipRadius = MathF.Max(4f, radius - 3f);
-            float arenaHalf = MathF.Max(1f, _state?.Terrain.MapHalfExtent ?? MatchState.ArenaHalfExtent);
+            var state = _session?.ViewState;
+            float arenaHalf = MathF.Max(1f, state?.Terrain.MapHalfExtent ?? MatchState.ArenaHalfExtent);
             float scale = radius / arenaHalf;
 
             DrawCircle(center, radius, BgInner);
@@ -1046,16 +1316,18 @@ public partial class Hud : CanvasLayer
             // Forward-up indicator tick at top of radar
             DrawLine(center + new Vector2(0f, -radius), center + new Vector2(0f, -radius + 6f), CyanCol, 2.0f);
 
-            if (_state is null) return;
+            if (_session is null || state is null) return;
+
+            int localId = _session.LocalContenderId;
 
             // Safe Circle
-            float safePx = MathF.Min(_state.Spectators.SafeRadius * scale, maxBlipRadius);
+            float safePx = MathF.Min(state.Spectators.SafeRadius * scale, maxBlipRadius);
             DrawArc(center, safePx, 0f, MathF.Tau, 64, OrangeCol, 1.6f);
 
             // Ground drops
-            for (int i = 0; i < _state.GroundDrops.Count; i++)
+            for (int i = 0; i < state.GroundDrops.Count; i++)
             {
-                var d = _state.GroundDrops[i];
+                var d = state.GroundDrops[i];
                 if (d.PickedUp) continue;
                 var p = ClampToRadarDisc(center, MathF.Max(4f, radius - 4f), WorldToRadar(center, scale, d.X, d.Z, _cameraYaw));
                 if (d.Chassis is not null)
@@ -1069,22 +1341,28 @@ public partial class Hud : CanvasLayer
             }
 
             // Spectator Wall (LOS / Tourist horizon rule / 5s ghost memory; hidden Exemplars vanish!)
-            var obs0 = _state.GetOrCreateObserverState(0);
-            var specs = _state.Spectators.Spectators;
+            var contenderContacts = _session.LocalContenderContacts;
+            var spectatorContacts = _session.LocalSpectatorContacts;
+            var specs = state.Spectators.Spectators;
             for (int i = 0; i < specs.Count; i++)
             {
                 var s = specs[i];
                 if (!s.Alive) continue;
 
-                obs0.SpectatorContacts.TryGetValue(s.Id, out var mem);
+                spectatorContacts.TryGetValue(s.Id, out var mem);
                 if (!MatchState.IsContactOnRadar(mem))
                 {
                     continue;
                 }
 
                 bool live = mem!.VisibleToPlayer;
-                float drawX = live || mem.FaintHorizonPing ? s.X : mem.LastSeenX;
-                float drawZ = live || mem.FaintHorizonPing ? s.Z : mem.LastSeenZ;
+                bool hasLivePos = _session.IsSpectatorVisible(s.Id) && (live || mem.FaintHorizonPing);
+                if (!hasLivePos && !mem.HasEverBeenSeen)
+                {
+                    continue;
+                }
+                float drawX = hasLivePos ? s.X : mem.LastSeenX;
+                float drawZ = hasLivePos ? s.Z : mem.LastSeenZ;
                 float blipR = 1.6f + s.RadarSignature * 3.1f;
                 float specClampR = MathF.Max(4f, radius - blipR - 1f);
                 var p = ClampToRadarDisc(center, specClampR, WorldToRadar(center, scale, drawX, drawZ, _cameraYaw));
@@ -1099,14 +1377,14 @@ public partial class Hud : CanvasLayer
                 if (live && s.Stance != SpectatorStance.Neutral && s.HasTargetLos && s.TargetContenderId.HasValue)
                 {
                     int tid = s.TargetContenderId.Value;
-                    if (tid >= 0 && tid < _state.Contenders.Count && _state.Contenders[tid].Alive)
+                    if (tid >= 0 && tid < state.Contenders.Count && state.Contenders[tid].Alive)
                     {
-                        var tgt = _state.Contenders[tid];
-                        bool targetVisible = tgt.Id == 0 ||
-                            (obs0.ContenderContacts.TryGetValue(tgt.Id, out var tgtMem) && tgtMem.VisibleToPlayer);
+                        var tgt = state.Contenders[tid];
+                        bool targetVisible = tgt.Id == localId ||
+                            (_session.IsContenderVisible(tgt.Id) && contenderContacts.TryGetValue(tgt.Id, out var tgtMem) && tgtMem.VisibleToPlayer);
                         if (targetVisible)
                         {
-                            float tgtClampR = MathF.Max(4f, radius - (tgt.Id == 0 ? 7.5f : 4.3f));
+                            float tgtClampR = MathF.Max(4f, radius - (tgt.Id == localId ? 7.5f : 4.3f));
                             var tp = ClampToRadarDisc(center, tgtClampR, WorldToRadar(center, scale, tgt.X, tgt.Z, _cameraYaw));
                             DrawLine(p, tp, new Color(RedCol.R, RedCol.G, RedCol.B, 0.65f), 1.3f);
                         }
@@ -1131,15 +1409,16 @@ public partial class Hud : CanvasLayer
             // Contenders (player always live; rivals obey LOS + 5s ghost memory)
             float sinY = MathF.Sin(_cameraYaw);
             float cosY = MathF.Cos(_cameraYaw);
-            for (int i = 0; i < _state.Contenders.Count; i++)
+            for (int i = 0; i < state.Contenders.Count; i++)
             {
-                var c = _state.Contenders[i];
+                var c = state.Contenders[i];
                 if (!c.Alive) continue;
 
-                if (c.Id == 0)
+                if (c.Id == localId)
                 {
                     float playerClampR = MathF.Max(4f, radius - 6.5f - 1f);
-                    var p = ClampToRadarDisc(center, playerClampR, WorldToRadar(center, scale, c.X, c.Z, _cameraYaw));
+                    var (lPos, _, _) = _session.GetInterpolatedContenderPose(localId, 1f);
+                    var p = ClampToRadarDisc(center, playerClampR, WorldToRadar(center, scale, lPos.X, lPos.Z, _cameraYaw));
                     var dir = new Vector2(
                         -MathF.Sin(c.Yaw) * cosY + MathF.Cos(c.Yaw) * sinY,
                         -(MathF.Sin(c.Yaw) * sinY + MathF.Cos(c.Yaw) * cosY));
@@ -1154,7 +1433,7 @@ public partial class Hud : CanvasLayer
                     continue;
                 }
 
-                obs0.ContenderContacts.TryGetValue(c.Id, out var mem);
+                contenderContacts.TryGetValue(c.Id, out var mem);
                 if (!MatchState.IsContactOnRadar(mem))
                 {
                     continue;
@@ -1163,7 +1442,9 @@ public partial class Hud : CanvasLayer
                 if (mem!.VisibleToPlayer)
                 {
                     float rivalClampR = MathF.Max(4f, radius - 3.3f - 1f);
-                    var p = ClampToRadarDisc(center, rivalClampR, WorldToRadar(center, scale, c.X, c.Z, _cameraYaw));
+                    float rx = _session.IsContenderVisible(c.Id) ? c.X : mem.LastSeenX;
+                    float rz = _session.IsContenderVisible(c.Id) ? c.Z : mem.LastSeenZ;
+                    var p = ClampToRadarDisc(center, rivalClampR, WorldToRadar(center, scale, rx, rz, _cameraYaw));
                     DrawCircle(p, 3.3f, OrangeCol);
                 }
                 else

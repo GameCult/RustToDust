@@ -1,18 +1,26 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 using Godot;
 using RustToDust.Core;
+using RustToDust.Net;
 using RustToDust.Ymir;
 
 namespace RustToDust.Client;
 
 /// <summary>
 /// Root Godot node for Rust to Dust.
-/// Godot physics is Dummy; <see cref="ArenaSession"/> owns 100% of vehicle, thermal, spectator, and terrain physics at 60 Hz.
+/// Godot physics is Dummy; <see cref="IClientArenaSession"/> drives Solo (<see cref="LocalArenaSession"/>),
+/// Listen-Host (<see cref="ListenHostArenaSession"/>), or Remote (<see cref="RemoteArenaSession"/>) play.
 /// </summary>
 public partial class Main : Node3D
 {
+    private const ulong ContenderStableIdBase = 1000UL;
+    private const int DefaultNetPort = 3076;
+
     private TerrainRenderer _terrain = null!;
     private SionMapRenderer _sionMap = null!;
     private ArenaRenderer _arena = null!;
@@ -21,8 +29,12 @@ public partial class Main : Node3D
     private DirectionalLight3D _sun = null!;
     private ProceduralSkyMaterial _skyMat = null!;
     private Godot.Environment _env = null!;
-    private ArenaSession? _session;
+    private IClientArenaSession? _session;
+    private MatchState? _boundViewState;
+    private bool _wasNetConnected;
     private ArenaMapKind _mapKind = ArenaMapKind.Sion;
+    private string _callsign = "Pilot";
+    private string _lastEndpoint = $"127.0.0.1:{DefaultNetPort}";
 
     private PlayerInput? _scriptedInput;
     private float _cameraYaw;
@@ -37,6 +49,7 @@ public partial class Main : Node3D
     // Temporary Step 1/Step 3 perf probe (enabled only when RTD_PERF_FRAMES is set)
     private int _perfTargetFrames;
     private int _perfFrameCount;
+    private int _perfWaitConnectFrames;
     private int _perfPhysicsTicks;
     private long _perfLastFrameTick;
     private int _perfLastDirtyRebakes;
@@ -57,7 +70,7 @@ public partial class Main : Node3D
     private double _perfPendingArenaMs;
     private double _perfCamMsSum;
 
-    public ArenaSession Session => _session ?? throw new InvalidOperationException($"No active ArenaSession ({Failure ?? "uninitialized"})");
+    public IClientArenaSession Session => _session ?? throw new InvalidOperationException($"No active IClientArenaSession ({Failure ?? "uninitialized"})");
     public TerrainRenderer Terrain => _terrain;
     public SionMapRenderer SionMap => _sionMap;
     public ArenaRenderer Arena => _arena;
@@ -91,7 +104,31 @@ public partial class Main : Node3D
         AddChild(_camera);
 
         _hud = new Hud(() => _session, OnEquipCargo, () => _cameraYaw) { Name = "Hud" };
+        _hud.JoinRequested += OnJoinRequested;
+        _hud.HostRequested += OnHostRequested;
+        _hud.SoloRequested += OnSoloRequested;
+        _hud.NetworkPanelToggled += _ => SyncMouseMode();
         AddChild(_hud);
+
+        string? cliConnect = GetCliArg("--connect");
+        string? cliHost = GetCliArg("--host", allowBareFlag: true);
+        string? cliName = GetCliArg("--name");
+        string? cliMap = GetCliArg("--map");
+        string? cliSeed = GetCliArg("--seed");
+
+        if (!string.IsNullOrWhiteSpace(cliName))
+        {
+            _callsign = cliName.Trim();
+        }
+        else if (System.Environment.GetEnvironmentVariable("RTD_NAME") is { Length: > 0 } envName)
+        {
+            _callsign = envName.Trim();
+        }
+
+        if (int.TryParse(cliSeed ?? System.Environment.GetEnvironmentVariable("RTD_SEED"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedSeed))
+        {
+            _seed = parsedSeed;
+        }
 
         if (InitialMapKindOverride.HasValue)
         {
@@ -99,19 +136,55 @@ public partial class Main : Node3D
         }
         else
         {
-            string? envMap = System.Environment.GetEnvironmentVariable("RTD_MAP");
-            _mapKind = string.Equals(envMap, "desert", StringComparison.OrdinalIgnoreCase)
+            string? mapVal = cliMap ?? System.Environment.GetEnvironmentVariable("RTD_MAP");
+            _mapKind = string.Equals(mapVal, "desert", StringComparison.OrdinalIgnoreCase)
                 ? ArenaMapKind.Desert
                 : ArenaMapKind.Sion;
         }
+
+        string? connectTarget = !string.IsNullOrWhiteSpace(cliConnect)
+            ? cliConnect
+            : System.Environment.GetEnvironmentVariable("RTD_CONNECT");
+
+        string? hostTarget = cliHost is not null
+            ? cliHost
+            : (System.Environment.GetEnvironmentVariable("RTD_HOST_PORT") ?? System.Environment.GetEnvironmentVariable("RTD_HOST"));
+
+        if (!string.IsNullOrWhiteSpace(connectTarget))
+        {
+            _lastEndpoint = connectTarget.Trim();
+        }
+        else if (!string.IsNullOrWhiteSpace(hostTarget))
+        {
+            _lastEndpoint = hostTarget.Contains(':', StringComparison.Ordinal)
+                ? hostTarget.Trim()
+                : $"127.0.0.1:{hostTarget.Trim()}";
+        }
+        _hud.SetNetworkDefaults(_lastEndpoint, _callsign);
 
         if (int.TryParse(System.Environment.GetEnvironmentVariable("RTD_PERF_FRAMES"), out int perfFrames) && perfFrames > 0)
         {
             _perfTargetFrames = perfFrames;
             ArenaSession.PerfEnabled = true;
         }
+        else if (int.TryParse(System.Environment.GetEnvironmentVariable("RTD_AUTO_EXIT_FRAMES"), out int autoExitFrames) && autoExitFrames > 0)
+        {
+            _perfTargetFrames = autoExitFrames;
+        }
 
-        Reset(_seed, _mapKind);
+        if (!string.IsNullOrWhiteSpace(connectTarget))
+        {
+            StartRemoteSession(connectTarget, _callsign);
+        }
+        else if (hostTarget is not null)
+        {
+            StartListenHostSession(hostTarget, _callsign);
+        }
+        else
+        {
+            Reset(_seed, _mapKind);
+        }
+
         if (_perfTargetFrames > 0 && System.Environment.GetEnvironmentVariable("RTD_PERF_COMBAT") == "1" && _session is not null)
         {
             SetupPerfCombatScenario(_session);
@@ -124,53 +197,69 @@ public partial class Main : Node3D
         VehicleVisualInstance.PerfMaterialDupCount = 0;
     }
 
-    private void SetupPerfCombatScenario(ArenaSession session)
+    private void SetupPerfCombatScenario(IClientArenaSession session)
     {
-        var p = session.State.Contenders[0];
-        float fwdX = MathF.Sin(p.Yaw);
-        float fwdZ = MathF.Cos(p.Yaw);
-        float rightX = -fwdZ;
-        float rightZ = fwdX;
-
-        for (int i = 1; i <= 8 && i < session.State.Contenders.Count; i++)
+        if (session is LocalArenaSession local)
         {
-            float dist = 65f + (i % 4) * 11f;
-            float lat = (i - 4.5f) * 11f;
-            float tx = p.X + fwdX * dist + rightX * lat;
-            float tz = p.Z + fwdZ * dist + rightZ * lat;
-            session.SetContenderPose(session.State.Contenders[i].Id, tx, tz, p.Yaw + MathF.PI);
+            var inner = local.Inner;
+            var p = inner.State.Contenders[0];
+            float fwdX = MathF.Sin(p.Yaw);
+            float fwdZ = MathF.Cos(p.Yaw);
+            float rightX = -fwdZ;
+            float rightZ = fwdX;
+
+            for (int i = 1; i <= 8 && i < inner.State.Contenders.Count; i++)
+            {
+                float dist = 65f + (i % 4) * 11f;
+                float lat = (i - 4.5f) * 11f;
+                float tx = p.X + fwdX * dist + rightX * lat;
+                float tz = p.Z + fwdZ * dist + rightZ * lat;
+                inner.SetContenderPose(inner.State.Contenders[i].Id, tx, tz, p.Yaw + MathF.PI);
+            }
+
+            for (int i = 0; i < 6 && i < inner.State.Spectators.Spectators.Count; i++)
+            {
+                var s = inner.State.Spectators.Spectators[i];
+                float dist = 78f + (i % 3) * 12f;
+                float lat = (i - 2.5f) * 16f;
+                float sx = p.X + fwdX * dist + rightX * lat;
+                float sz = p.Z + fwdZ * dist + rightZ * lat;
+                inner.SetSpectatorPose(s.Id, sx, sz, p.Yaw + MathF.PI);
+                inner.State.Spectators.OnSpectatorDamaged(s, p.Id);
+            }
+
+            var aimTarget = inner.State.Contenders[1];
+            _scriptedInput = new PlayerInput(
+                Throttle: 0.4f,
+                Steer: 0f,
+                AimWorldX: aimTarget.X,
+                AimWorldZ: aimTarget.Z,
+                Fire: true,
+                InteractPickup: false,
+                Brake: false);
+
+            _arena.Sync(session, _elapsedSeconds, 0f, 1f);
+            UpdateCamera(1f, 1f);
+            _hud.Sync(session);
+            return;
         }
 
-        for (int i = 0; i < 6 && i < session.State.Spectators.Spectators.Count; i++)
-        {
-            var s = session.State.Spectators.Spectators[i];
-            float dist = 78f + (i % 3) * 12f;
-            float lat = (i - 2.5f) * 16f;
-            float sx = p.X + fwdX * dist + rightX * lat;
-            float sz = p.Z + fwdZ * dist + rightZ * lat;
-            session.SetSpectatorPose(s.Id, sx, sz, p.Yaw + MathF.PI);
-            session.State.Spectators.OnSpectatorDamaged(s, p.Id);
-        }
-
-        var aimTarget = session.State.Contenders[1];
+        var localC = session.LocalContender;
         _scriptedInput = new PlayerInput(
             Throttle: 0.4f,
-            Steer: 0f,
-            AimWorldX: aimTarget.X,
-            AimWorldZ: aimTarget.Z,
+            Steer: 0.12f,
+            AimWorldX: localC.X + MathF.Sin(localC.Yaw) * 60f,
+            AimWorldZ: localC.Z + MathF.Cos(localC.Yaw) * 60f,
             Fire: true,
             InteractPickup: false,
             Brake: false);
-
-        _arena.Sync(session, _elapsedSeconds, 0f, 1f);
-        UpdateCamera(1f, 1f);
-        _hud.Sync(session);
     }
 
     public override void _ExitTree()
     {
         _session?.Dispose();
         _session = null;
+        _boundViewState = null;
     }
 
     public void Reset(int seed, ArenaMapKind? mapKind = null)
@@ -183,51 +272,257 @@ public partial class Main : Node3D
 
         _session?.Dispose();
         _session = null;
+        _boundViewState = null;
+        _wasNetConnected = false;
         Failure = null;
+        _hud.SetNetworkError(null);
 
         try
         {
-            _session = new ArenaSession(seed, _mapKind, slot0Human: true);
-            var p = _session.State.Contenders[0];
-            _cameraYaw = p.Yaw;
-            _cameraPitch = _mapKind == ArenaMapKind.Sion ? Mathf.DegToRad(5f) : Mathf.DegToRad(12f);
-            _cameraZoom = 1.0f;
-            _lastCamChassisId = null;
-            _camera.Far = _mapKind == ArenaMapKind.Sion ? 4200f : 1800f;
-            ApplyEnvironmentForMap(_mapKind);
-
-            if (_mapKind == ArenaMapKind.Sion)
-            {
-                _terrain.Visible = false;
-                _sionMap.Visible = true;
-                _sionMap.EnsureBuilt(_session.State.SionMap!, _session.State.Terrain);
-                _arena.Sync(_session, _elapsedSeconds, 0f, 1f);
-                UpdateCamera(1f, 1f);
-                _sionMap.UpdateLod(_camera.GlobalPosition);
-            }
-            else
-            {
-                _sionMap.Visible = false;
-                _terrain.Visible = true;
-                _terrain.InvalidateAll();
-                _terrain.Sync(_session.State.Terrain);
-                _arena.Sync(_session, _elapsedSeconds, 0f, 1f);
-                UpdateCamera(1f, 1f);
-                _terrain.UpdateTileLod(_camera.GlobalPosition);
-            }
-
-            _hud.Sync(_session);
-
-            if (DisplayServer.GetName() != "headless" && !_hud.GarageExpanded && _perfTargetFrames == 0)
-            {
-                Input.MouseMode = Input.MouseModeEnum.Captured;
-            }
+            _session = new LocalArenaSession(seed, _mapKind, _callsign);
+            BindSessionPresentation(resetCamera: true);
         }
         catch (Exception ex)
         {
             Failure = ex.Message;
-            GD.PushError("ArenaSession startup failed: " + ex);
+            GD.PushError("LocalArenaSession startup failed: " + ex);
         }
+    }
+
+    private void StartListenHostSession(string hostArg, string callsign)
+    {
+        _callsign = string.IsNullOrWhiteSpace(callsign) ? "Host" : callsign.Trim();
+        _session?.Dispose();
+        _session = null;
+        _boundViewState = null;
+        _wasNetConnected = false;
+        Failure = null;
+        _hud.SetNetworkError(null);
+
+        try
+        {
+            ParseBindAndPort(hostArg, IPAddress.Loopback, DefaultNetPort, out IPAddress bindIp, out int port);
+            var hostSession = new ListenHostArenaSession(bindIp, port, _seed, _mapKind);
+            hostSession.Host.Session.SetHumanSlot(0, true, _callsign);
+            _session = hostSession;
+            _lastEndpoint = $"{bindIp}:{hostSession.Host.BoundPort}";
+            _hud.SetNetworkDefaults(_lastEndpoint, _callsign);
+            BindSessionPresentation(resetCamera: true);
+        }
+        catch (Exception ex)
+        {
+            Failure = ex.Message;
+            _hud.SetNetworkError(ex.Message);
+            GD.PushError("ListenHostArenaSession startup failed: " + ex);
+        }
+    }
+
+    private void StartRemoteSession(string endpointText, string callsign)
+    {
+        _callsign = string.IsNullOrWhiteSpace(callsign) ? "Pilot" : callsign.Trim();
+        _session?.Dispose();
+        _session = null;
+        _boundViewState = null;
+        _wasNetConnected = false;
+        Failure = null;
+        _hud.SetNetworkError(null);
+
+        try
+        {
+            IPEndPoint ep = ResolveEndPoint(endpointText, DefaultNetPort);
+            var remote = new RemoteArenaSession(ep, _callsign);
+            remote.PumpNetwork();
+            _session = remote;
+            _lastEndpoint = endpointText.Trim();
+            _hud.SetNetworkDefaults(_lastEndpoint, _callsign);
+            BindSessionPresentation(resetCamera: true);
+        }
+        catch (Exception ex)
+        {
+            Failure = ex.Message;
+            _hud.SetNetworkError(ex.Message);
+            GD.PushError("RemoteArenaSession startup failed: " + ex);
+        }
+    }
+
+    private void OnSoloRequested()
+    {
+        Reset(_seed, _mapKind);
+    }
+
+    private void OnHostRequested(int port, string callsign)
+    {
+        string? envBind = System.Environment.GetEnvironmentVariable("RTD_BIND");
+        string hostArg = !string.IsNullOrWhiteSpace(envBind) ? $"{envBind.Trim()}:{port}" : port.ToString(CultureInfo.InvariantCulture);
+        StartListenHostSession(hostArg, callsign);
+    }
+
+    private void OnJoinRequested(string endpointText, string callsign)
+    {
+        StartRemoteSession(endpointText, callsign);
+    }
+
+    private void BindSessionPresentation(bool resetCamera)
+    {
+        if (_session is null) return;
+        var state = _session.ViewState;
+        _boundViewState = state;
+        _mapKind = state.MapKind;
+        _seed = state.Seed;
+        _wasNetConnected = _session.ConnectionStatus.Connected;
+
+        if (resetCamera)
+        {
+            var p = _session.LocalContender;
+            _cameraYaw = p.Yaw;
+            _cameraPitch = _mapKind == ArenaMapKind.Sion ? Mathf.DegToRad(5f) : Mathf.DegToRad(12f);
+            _cameraZoom = 1.0f;
+            _lastCamChassisId = null;
+        }
+
+        _camera.Far = _mapKind == ArenaMapKind.Sion ? 4200f : 1800f;
+        ApplyEnvironmentForMap(_mapKind);
+
+        if (_mapKind == ArenaMapKind.Sion && state.SionMap is not null)
+        {
+            _terrain.Visible = false;
+            _sionMap.Visible = true;
+            _sionMap.EnsureBuilt(state.SionMap, state.Terrain);
+            _arena.Sync(_session, _elapsedSeconds, 0f, 1f);
+            UpdateCamera(1f, 1f);
+            _sionMap.UpdateLod(_camera.GlobalPosition);
+        }
+        else
+        {
+            _sionMap.Visible = false;
+            _terrain.Visible = true;
+            _terrain.InvalidateAll();
+            _terrain.Sync(state.Terrain);
+            _arena.Sync(_session, _elapsedSeconds, 0f, 1f);
+            UpdateCamera(1f, 1f);
+            _terrain.UpdateTileLod(_camera.GlobalPosition);
+        }
+
+        _hud.Sync(_session);
+        SyncMouseMode();
+    }
+
+    private void SyncMouseMode()
+    {
+        if (DisplayServer.GetName() == "headless" || _perfTargetFrames > 0)
+        {
+            return;
+        }
+        bool uiOpen = _hud.GarageExpanded || _hud.NetworkPanelOpen;
+        Input.MouseMode = uiOpen ? Input.MouseModeEnum.Visible : Input.MouseModeEnum.Captured;
+    }
+
+    private static string? GetCliArg(string flag, bool allowBareFlag = false)
+    {
+        static string? SearchArgs(string[] args, string flagName, bool bare)
+        {
+            string prefix = flagName + "=";
+            for (int i = 0; i < args.Length; i++)
+            {
+                string a = args[i];
+                if (a.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    return a[prefix.Length..];
+                }
+                if (a.Equals(flagName, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (i + 1 < args.Length && !args[i + 1].StartsWith("-", StringComparison.Ordinal))
+                    {
+                        return args[i + 1];
+                    }
+                    if (bare)
+                    {
+                        return string.Empty;
+                    }
+                }
+            }
+            return null;
+        }
+
+        return SearchArgs(OS.GetCmdlineUserArgs(), flag, allowBareFlag)
+            ?? SearchArgs(OS.GetCmdlineArgs(), flag, allowBareFlag);
+    }
+
+    private static void ParseBindAndPort(string? raw, IPAddress defaultIp, int defaultPort, out IPAddress bindIp, out int port)
+    {
+        bindIp = defaultIp;
+        port = defaultPort;
+        string trimmed = (raw ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return;
+        }
+
+        int colon = trimmed.LastIndexOf(':');
+        if (colon >= 0)
+        {
+            string ipPart = trimmed[..colon].Trim();
+            string portPart = trimmed[(colon + 1)..].Trim();
+            if (!string.IsNullOrEmpty(ipPart) && IPAddress.TryParse(ipPart, out var parsedIp))
+            {
+                bindIp = parsedIp;
+            }
+            if (int.TryParse(portPart, NumberStyles.Integer, CultureInfo.InvariantCulture, out int p) && p is > 0 and <= 65535)
+            {
+                port = p;
+            }
+            return;
+        }
+
+        if (int.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out int onlyPort) && onlyPort is > 0 and <= 65535)
+        {
+            port = onlyPort;
+        }
+        else if (IPAddress.TryParse(trimmed, out var onlyIp))
+        {
+            bindIp = onlyIp;
+        }
+    }
+
+    private static IPEndPoint ResolveEndPoint(string endpointText, int defaultPort)
+    {
+        string trimmed = (endpointText ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            throw new ArgumentException("Server endpoint cannot be empty.");
+        }
+
+        string host = trimmed;
+        int port = defaultPort;
+        int colon = trimmed.LastIndexOf(':');
+        if (colon > 0 && trimmed[..colon].IndexOf(':') < 0)
+        {
+            host = trimmed[..colon].Trim();
+            string portStr = trimmed[(colon + 1)..].Trim();
+            if (!int.TryParse(portStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out port) || port is <= 0 or > 65535)
+            {
+                throw new FormatException($"Invalid port in endpoint '{endpointText}'.");
+            }
+        }
+
+        if (IPAddress.TryParse(host, out var ip))
+        {
+            return new IPEndPoint(ip, port);
+        }
+
+        var addrs = Dns.GetHostAddresses(host);
+        for (int i = 0; i < addrs.Length; i++)
+        {
+            if (addrs[i].AddressFamily == AddressFamily.InterNetwork)
+            {
+                return new IPEndPoint(addrs[i], port);
+            }
+        }
+        if (addrs.Length > 0)
+        {
+            return new IPEndPoint(addrs[0], port);
+        }
+        throw new SocketException((int)SocketError.HostNotFound);
     }
 
     public void SetScriptedInput(PlayerInput? input) => _scriptedInput = input;
@@ -246,6 +541,39 @@ public partial class Main : Node3D
 
         if (@event is InputEventKey key && key.Pressed && !key.Echo)
         {
+            if (key.Keycode == Key.F9)
+            {
+                _hud.ToggleNetworkPanel();
+                SyncMouseMode();
+                return;
+            }
+
+            if (key.Keycode == Key.Escape)
+            {
+                if (_hud.NetworkPanelOpen)
+                {
+                    _hud.SetNetworkPanelOpen(false);
+                    SyncMouseMode();
+                }
+                else if (_hud.GarageExpanded)
+                {
+                    _hud.ToggleGarage();
+                    SyncMouseMode();
+                }
+                else if (DisplayServer.GetName() != "headless")
+                {
+                    Input.MouseMode = Input.MouseMode == Input.MouseModeEnum.Captured
+                        ? Input.MouseModeEnum.Visible
+                        : Input.MouseModeEnum.Captured;
+                }
+                return;
+            }
+
+            if (_hud.IsUiTextInputFocused)
+            {
+                return;
+            }
+
             switch (key.Keycode)
             {
                 case Key.E:
@@ -253,34 +581,13 @@ public partial class Main : Node3D
                     break;
                 case Key.Tab:
                     _hud.ToggleGarage();
-                    if (DisplayServer.GetName() != "headless")
-                    {
-                        Input.MouseMode = _hud.GarageExpanded
-                            ? Input.MouseModeEnum.Visible
-                            : Input.MouseModeEnum.Captured;
-                    }
+                    SyncMouseMode();
                     break;
                 case Key.R:
-                    Reset(_seed + 1, _mapKind);
+                    _session?.RequestNewMatch(_seed + 1, _mapKind);
                     break;
                 case Key.M:
-                    Reset(_seed, _mapKind == ArenaMapKind.Sion ? ArenaMapKind.Desert : ArenaMapKind.Sion);
-                    break;
-                case Key.Escape:
-                    if (_hud.GarageExpanded)
-                    {
-                        _hud.ToggleGarage();
-                        if (DisplayServer.GetName() != "headless")
-                        {
-                            Input.MouseMode = Input.MouseModeEnum.Visible;
-                        }
-                    }
-                    else if (DisplayServer.GetName() != "headless")
-                    {
-                        Input.MouseMode = Input.MouseMode == Input.MouseModeEnum.Captured
-                            ? Input.MouseModeEnum.Visible
-                            : Input.MouseModeEnum.Captured;
-                    }
+                    _session?.RequestNewMatch(_seed, _mapKind == ArenaMapKind.Sion ? ArenaMapKind.Desert : ArenaMapKind.Sion);
                     break;
             }
         }
@@ -297,6 +604,7 @@ public partial class Main : Node3D
             else if (mb.ButtonIndex == MouseButton.Left &&
                      Input.MouseMode == Input.MouseModeEnum.Visible &&
                      !_hud.GarageExpanded &&
+                     !_hud.NetworkPanelOpen &&
                      !_hud.IsPointerOverInteractiveHud(mb.Position) &&
                      DisplayServer.GetName() != "headless")
             {
@@ -319,8 +627,7 @@ public partial class Main : Node3D
         if (_perfTargetFrames > 0)
         {
             long t0 = Stopwatch.GetTimestamp();
-            _session.SetHumanInput(0, input);
-            _session.Step();
+            _session.SubmitLocalInput(in input, isPhysicsTick: true);
             long t1 = Stopwatch.GetTimestamp();
             double toMs = 1000.0 / Stopwatch.Frequency;
             _perfPendingStepMs += (t1 - t0) * toMs;
@@ -328,8 +635,7 @@ public partial class Main : Node3D
         }
         else
         {
-            _session.SetHumanInput(0, input);
-            _session.Step();
+            _session.SubmitLocalInput(in input, isPhysicsTick: true);
         }
     }
 
@@ -341,14 +647,47 @@ public partial class Main : Node3D
         }
 
         float alpha = Math.Clamp((float)Engine.GetPhysicsInterpolationFraction(), 0f, 1f);
+        _session.BeginRenderFrame(delta, alpha);
+
+        bool nowConnected = _session.ConnectionStatus.Connected;
+        if (!ReferenceEquals(_boundViewState, _session.ViewState) || (!_wasNetConnected && nowConnected))
+        {
+            BindSessionPresentation(resetCamera: true);
+            if (_perfTargetFrames > 0 && !_wasNetConnected && nowConnected)
+            {
+                _perfFrameCount = 0;
+                _perfPhysicsTicks = 0;
+                _perfFrameMs.Clear();
+                _perfPhysicsStepMs.Clear();
+                _perfTerrainSyncMs.Clear();
+                _perfArenaSyncMs.Clear();
+                _perfHudMs.Clear();
+                _perfDirtyRebakeDelta.Clear();
+                _perfDrawCalls.Clear();
+                _perfPrimitives.Clear();
+                _perfObjects.Clear();
+                _perfNodeCount.Clear();
+                _perfTimeProcess.Clear();
+                _perfTimePhysicsProcess.Clear();
+                _perfCamMsSum = 0;
+                _perfLastFrameTick = Stopwatch.GetTimestamp();
+            }
+        }
+        _wasNetConnected = nowConnected;
 
         if (_perfTargetFrames > 0)
         {
+            if (_session.ConnectionStatus.Mode == NetworkMode.RemoteClient && !nowConnected && _perfWaitConnectFrames < 300)
+            {
+                _perfWaitConnectFrames++;
+                _perfLastFrameTick = Stopwatch.GetTimestamp();
+                return;
+            }
             double toMs = 1000.0 / Stopwatch.Frequency;
             long tt0 = Stopwatch.GetTimestamp();
             if (_mapKind == ArenaMapKind.Desert)
             {
-                _terrain.Sync(_session.State.Terrain);
+                _terrain.Sync(_session.ViewState.Terrain);
             }
             long tt1 = Stopwatch.GetTimestamp();
             _arena.Sync(_session, _elapsedSeconds, (float)delta, alpha);
@@ -406,7 +745,7 @@ public partial class Main : Node3D
         {
             if (_mapKind == ArenaMapKind.Desert)
             {
-                _terrain.Sync(_session.State.Terrain);
+                _terrain.Sync(_session.ViewState.Terrain);
             }
             _arena.Sync(_session, _elapsedSeconds, (float)delta, alpha);
             UpdateCamera((float)delta, alpha);
@@ -467,8 +806,15 @@ public partial class Main : Node3D
         GD.Print($"TimeProcessMs: avg={Avg(_perfTimeProcess):F2}");
         GD.Print($"TimePhysicsProcessMs: avg={Avg(_perfTimePhysicsProcess):F2}");
         GD.Print($"UpdateCameraMs/frame: avg={_perfCamMsSum / _perfFrameMs.Count:F2}");
-        GD.Print($"StepBreakdownMs/tick: ring={ArenaSession.PerfRingMs / _perfPhysicsTicks:F2} ai={ArenaSession.PerfAiMs / _perfPhysicsTicks:F2} drive={ArenaSession.PerfDriveMs / _perfPhysicsTicks:F2} world={ArenaSession.PerfWorldMs / _perfPhysicsTicks:F2} sync={ArenaSession.PerfBodySyncMs / _perfPhysicsTicks:F2} detect={ArenaSession.PerfDetectMs / _perfPhysicsTicks:F2} weapons={ArenaSession.PerfWeaponsMs / _perfPhysicsTicks:F2}");
-        GD.Print($"CombatProbes: syncDamageHeatMsTotal={VehicleVisualInstance.PerfDamageHeatMs:F2} matDups={VehicleVisualInstance.PerfMaterialDupCount} bakeTileMsTotal={TerrainRenderer.PerfBakeTileMs:F2} bakeTileCalls={TerrainRenderer.PerfBakeTileCalls} debrisActive={_arena.Debris.ActiveCount} tracers={_session?.State.Tracers.Count ?? 0}");
+        int ticks = Math.Max(1, _perfPhysicsTicks);
+        GD.Print($"StepBreakdownMs/tick: ring={ArenaSession.PerfRingMs / ticks:F2} ai={ArenaSession.PerfAiMs / ticks:F2} drive={ArenaSession.PerfDriveMs / ticks:F2} world={ArenaSession.PerfWorldMs / ticks:F2} sync={ArenaSession.PerfBodySyncMs / ticks:F2} detect={ArenaSession.PerfDetectMs / ticks:F2} weapons={ArenaSession.PerfWeaponsMs / ticks:F2}");
+        GD.Print($"CombatProbes: syncDamageHeatMsTotal={VehicleVisualInstance.PerfDamageHeatMs:F2} matDups={VehicleVisualInstance.PerfMaterialDupCount} bakeTileMsTotal={TerrainRenderer.PerfBakeTileMs:F2} bakeTileCalls={TerrainRenderer.PerfBakeTileCalls} debrisActive={_arena.Debris.ActiveCount} tracers={_session?.ViewState.Tracers.Count ?? 0}");
+        if (_session is not null)
+        {
+            var net = _session.ConnectionStatus;
+            uint snapSeq = _session is RemoteArenaSession remote ? remote.LastSnapshotSeq : 0u;
+            GD.Print($"NetStatus: mode={net.Mode} connected={net.Connected} localSlot={_session.LocalContenderId} pingMs={net.PingMs} humans={net.ConnectedHumans}/{net.MaxHumans} snapshotSeq={snapSeq} label='{net.StateLabel}'");
+        }
         if (_mapKind == ArenaMapKind.Sion)
         {
             GD.Print($"SionMap: chunks={_sionMap.TerrainChunkCount} tiles={_sionMap.BuildingTileCount} lod1={_sionMap.ActiveLod1TileCount} lod2={_sionMap.ActiveLod2TileCount} culled={_sionMap.CulledTileCount}");
@@ -501,7 +847,11 @@ public partial class Main : Node3D
             GD.Print($"  Paladin sample nodes: {string.Join(", ", names)}");
         }
         GD.Print("=== END PERF BENCHMARK ===");
-        string? previewOut = System.Environment.GetEnvironmentVariable("RTD_CAPTURE_PREVIEW");
+        string? previewOut = System.Environment.GetEnvironmentVariable("RTD_PREVIEW_OUT");
+        if (string.IsNullOrWhiteSpace(previewOut))
+        {
+            previewOut = System.Environment.GetEnvironmentVariable("RTD_CAPTURE_PREVIEW");
+        }
         if (!string.IsNullOrWhiteSpace(previewOut) && DisplayServer.GetName() != "headless")
         {
             var img = GetViewport().GetTexture()?.GetImage();
@@ -530,6 +880,21 @@ public partial class Main : Node3D
 
     private PlayerInput GatherPlayerInput()
     {
+        var (aimX, aimY, aimZ) = ComputeCenterScreenAim();
+        if (_hud.IsUiTextInputFocused)
+        {
+            return new PlayerInput(
+                Throttle: 0f,
+                Steer: 0f,
+                AimWorldX: aimX,
+                AimWorldZ: aimZ,
+                Fire: false,
+                InteractPickup: false,
+                Brake: false,
+                AimWorldY: aimY,
+                VerticalThrottle: 0f);
+        }
+
         float throttle = 0f;
         if (Input.IsKeyPressed(Key.W) || Input.IsKeyPressed(Key.Up)) throttle += 1f;
         if (Input.IsKeyPressed(Key.S) || Input.IsKeyPressed(Key.Down)) throttle -= 1f;
@@ -538,17 +903,16 @@ public partial class Main : Node3D
         if (Input.IsKeyPressed(Key.D) || Input.IsKeyPressed(Key.Right)) steer += 1f;
         if (Input.IsKeyPressed(Key.A) || Input.IsKeyPressed(Key.Left)) steer -= 1f;
 
-        bool isVtol = Session.State.Contenders[0].Grid.Spec.IsVtol;
+        bool isVtol = Session.LocalContender.Grid.Spec.IsVtol;
         float verticalThrottle = 0f;
         if (Input.IsKeyPressed(Key.Space)) verticalThrottle += 1f;
         if (Input.IsKeyPressed(Key.C) || Input.IsKeyPressed(Key.Ctrl)) verticalThrottle -= 1f;
 
         bool brake = isVtol ? Input.IsKeyPressed(Key.Shift) : Input.IsKeyPressed(Key.Space);
         bool pointerOnHud = Input.MouseMode != Input.MouseModeEnum.Captured &&
-                            _hud.IsPointerOverInteractiveHud(GetViewport().GetMousePosition());
+                            (_hud.NetworkPanelOpen || _hud.IsPointerOverInteractiveHud(GetViewport().GetMousePosition()));
         bool fire = !pointerOnHud && Input.IsMouseButtonPressed(MouseButton.Left);
 
-        var (aimX, aimY, aimZ) = ComputeCenterScreenAim();
         return new PlayerInput(
             Throttle: throttle,
             Steer: steer,
@@ -563,7 +927,7 @@ public partial class Main : Node3D
 
     private (float AimX, float AimY, float AimZ) ComputeCenterScreenAim()
     {
-        var player = Session.State.Contenders[0];
+        var player = Session.LocalContender;
         var spec = player.Grid.Spec;
         Vector2 screenSize = GetViewport().GetVisibleRect().Size;
         if (screenSize.X < 2f || screenSize.Y < 2f)
@@ -579,8 +943,9 @@ public partial class Main : Node3D
         Vector3 rayDir = _camera.ProjectRayNormal(center);
 
         const float maxAimDist = 450f;
-        ulong playerStableId = ArenaSession.ContenderStableIdBase + (ulong)player.Id;
-        Vector3 playerCenter = new Vector3(player.X, player.Y, player.Z);
+        ulong playerStableId = ContenderStableIdBase + (ulong)player.Id;
+        var (pPos, _, _) = Session.GetInterpolatedContenderPose(player.Id, 1f);
+        Vector3 playerCenter = new Vector3(pPos.X, pPos.Y, pPos.Z);
         float camToCenterProj = (playerCenter - rayOrigin).Dot(rayDir);
         float minForwardDot = -MathF.Max(spec.HalfWidth, spec.HalfLength) * 0.35f;
 
@@ -594,12 +959,12 @@ public partial class Main : Node3D
         Vector3 boxHitPt = Vector3.Zero;
         bool hasBoxHit = false;
 
-        // Cast against Ymir world, skipping the player's own chassis and any surface behind the vehicle's forward plane.
+        // Cast against session world, skipping the player's own chassis and any surface behind the vehicle's forward plane.
         for (int attempt = 0; attempt < 4 && remainingDist > 1f; attempt++)
         {
-            var hit = Session.World.CastRayClosest(
-                (castOrigin.X, castOrigin.Y, castOrigin.Z),
-                (rayDir.X * remainingDist, rayDir.Y * remainingDist, rayDir.Z * remainingDist));
+            var hit = Session.CastWorldRayClosest(
+                new System.Numerics.Vector3(castOrigin.X, castOrigin.Y, castOrigin.Z),
+                new System.Numerics.Vector3(rayDir.X * remainingDist, rayDir.Y * remainingDist, rayDir.Z * remainingDist));
             if (!hit.Hit)
             {
                 break;
@@ -628,7 +993,7 @@ public partial class Main : Node3D
         {
             Vector3 tOrigin = rayOrigin + rayDir * terrainStartDist;
             float tMaxDist = boxDist - terrainStartDist;
-            if (!Session.State.Terrain.Raycast(
+            if (!Session.ViewState.Terrain.Raycast(
                     tOrigin.X, tOrigin.Y, tOrigin.Z,
                     rayDir.X, rayDir.Y, rayDir.Z,
                     maxDistance: tMaxDist,
@@ -669,7 +1034,7 @@ public partial class Main : Node3D
 
     private void UpdateCamera(float dt, float alpha)
     {
-        var p = Session.State.Contenders[0];
+        var p = Session.LocalContender;
         var spec = p.Grid.Spec;
         var (posInterp, _, _) = Session.GetInterpolatedContenderPose(p.Id, alpha);
 
@@ -699,7 +1064,7 @@ public partial class Main : Node3D
         float effectiveRight = rightOffset;
         if (CastStaticCameraRay(pivot, camRight, rightOffset, out float rightHitDist))
         {
-            effectiveRight = MathF.Min(effectiveRight, MathF.Max(0f, MathF.Min(rightHitDist - 0.35f, rightHitDist * 0.85f)));
+            effectiveRight = MathF.Min(effectiveRight, SafeCameraPullbackDist(rightHitDist));
         }
         Vector3 shoulderPos = pivot + camRight * effectiveRight;
 
@@ -712,7 +1077,7 @@ public partial class Main : Node3D
 
         Vector3 camPos = shoulderPos - lookDir * effectiveBack;
 
-        float minTerrainY = Session.State.Terrain.SampleHeight(camPos.X, camPos.Z) + 1.2f;
+        float minTerrainY = Session.ViewState.Terrain.SampleHeight(camPos.X, camPos.Z) + 1.2f;
         if (camPos.Y < minTerrainY)
         {
             camPos.Y = minTerrainY;
@@ -746,7 +1111,7 @@ public partial class Main : Node3D
         }
 
         bool hasHit = false;
-        if (Session.State.Terrain.Raycast(
+        if (Session.ViewState.Terrain.Raycast(
                 origin.X, origin.Y, origin.Z,
                 dir.X, dir.Y, dir.Z,
                 maxDist,
@@ -761,9 +1126,9 @@ public partial class Main : Node3D
         float remaining = hitDist;
         for (int attempt = 0; attempt < 16 && remaining > 0.05f; attempt++)
         {
-            var hit = Session.World.CastRayClosest(
-                (castOrigin.X, castOrigin.Y, castOrigin.Z),
-                (dir.X * remaining, dir.Y * remaining, dir.Z * remaining));
+            var hit = Session.CastWorldRayClosest(
+                new System.Numerics.Vector3(castOrigin.X, castOrigin.Y, castOrigin.Z),
+                new System.Numerics.Vector3(dir.X * remaining, dir.Y * remaining, dir.Z * remaining));
             if (!hit.Hit)
             {
                 break;
@@ -771,7 +1136,7 @@ public partial class Main : Node3D
 
             var pt = new Vector3(hit.Point.X, hit.Point.Y, hit.Point.Z);
             float distFromOrigin = origin.DistanceTo(pt);
-            if (hit.StableId < ArenaSession.ContenderStableIdBase)
+            if (hit.StableId < ContenderStableIdBase)
             {
                 if (distFromOrigin < hitDist)
                 {
@@ -796,7 +1161,7 @@ public partial class Main : Node3D
 
     private void OnEquipCargo(int cargoIndex, string hardpointId)
     {
-        _session?.TryEquipCargo(0, cargoIndex, hardpointId);
+        _session?.RequestEquipCargo(cargoIndex, hardpointId);
     }
 
     private void SetupLightingAndSky()

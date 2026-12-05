@@ -74,6 +74,7 @@ namespace RustToDust.Server
                     maxHumans,
                     autoRestartSec,
                     allowClientReset);
+                host.LogMessage += msg => Console.WriteLine(msg);
 
                 Console.WriteLine($"RustToDust.Server listening on {bindIp}:{host.BoundPort} (map={mapKind}, seed={seed}, maxHumans={maxHumans})");
 

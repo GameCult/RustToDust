@@ -879,7 +879,6 @@ namespace RustToDust.Net
             }
 
             // Remote contenders in PVS
-            int humans = local.IsHuman ? 1 : 0;
             for (int i = 0; i < MatchState.ContenderCount; i++)
             {
                 if (i == _localContenderId)
@@ -901,7 +900,6 @@ namespace RustToDust.Net
                 if (nc.SlotId == _localContenderId || nc.SlotId >= _viewState.Contenders.Count) continue;
                 var c = _viewState.Contenders[nc.SlotId];
                 c.IsHuman = nc.IsHuman;
-                if (nc.IsHuman) humans++;
                 c.FireCmd = nc.Fire;
                 c.BrakeCmd = nc.Brake;
                 c.ThrottleCmd = nc.Throttle;
@@ -919,7 +917,7 @@ namespace RustToDust.Net
                 }
                 PushPoseSample(_contenderTimeline[nc.SlotId], pkt.SimTime, nc.Pos, nc.Rot, nc.Vel);
             }
-            _connectedHumans = Math.Max(1, humans);
+            _connectedHumans = CountHumanContenders();
 
             // Walkers in PVS
             for (int i = 0; i < pkt.Walkers.Count; i++)
@@ -1101,6 +1099,7 @@ namespace RustToDust.Net
                             var c = _viewState.Contenders[slotCtrl.ContenderId];
                             c.IsHuman = slotCtrl.IsHuman;
                             c.Name = slotCtrl.Name;
+                            _connectedHumans = CountHumanContenders();
                         }
                         break;
                     case BroadcastLineEvent bl:
@@ -1325,14 +1324,24 @@ namespace RustToDust.Net
             _conn.SendSchema(wire);
         }
 
+        private int CountHumanContenders()
+        {
+            int humans = 0;
+            for (int i = 0; i < _viewState.Contenders.Count; i++)
+            {
+                if (_viewState.Contenders[i].IsHuman) humans++;
+            }
+            return Math.Max(1, humans);
+        }
+
         private static Quaternion NormalizeQuat(Quaternion q) =>
             q.LengthSquared() < 1e-6f ? Quaternion.Identity : Quaternion.Normalize(q);
 
         public void Dispose()
         {
             if (_disposed) return;
-            _disposed = true;
             DisconnectGracefully("Disposed");
+            _disposed = true;
             _predWorld?.Dispose();
             _conn.Dispose();
             _socket.Dispose();

@@ -107,6 +107,7 @@ namespace RustToDust.Net
         public uint MatchGeneration => _matchGeneration;
         public uint SimTick => _simTick;
         public int ConnectedHumanCount => _peersByEndpoint.Count + (_hostContenderId.HasValue ? 1 : 0);
+        public event Action<string>? LogMessage;
 
         public void SetHostInput(in PlayerInput input)
         {
@@ -162,13 +163,13 @@ namespace RustToDust.Net
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
+            _stepEvents.Clear();
             PollIncoming(nowUtcMs);
             SweepTimeouts(nowUtcMs);
 
             _session.Step();
             _simTick++;
 
-            _stepEvents.Clear();
             _session.DrainStepEvents(_stepEvents);
             for (int i = 0; i < _stepEvents.Count; i++)
             {
@@ -345,6 +346,7 @@ namespace RustToDust.Net
             _peersByEndpoint[epKey] = peer;
 
             SendJoinAccepted(peer);
+            LogMessage?.Invoke($"[tick {_simTick}] Peer #{peer.PeerId} '{callsign}' joined slot {slotId} ({epKey}), humans={ConnectedHumanCount}/{_maxHumans}");
 
             _stepEvents.Add(new EntitySlotControlEvent
             {
@@ -430,6 +432,7 @@ namespace RustToDust.Net
                     Reason = (byte)reason
                 });
             }
+            LogMessage?.Invoke($"[tick {_simTick}] Peer #{peer.PeerId} '{peer.Callsign}' disconnected from slot {slot} ({reason}), humans={ConnectedHumanCount}/{_maxHumans}");
         }
 
         private void InitPeerTrackers(ConnectedPeer peer)
