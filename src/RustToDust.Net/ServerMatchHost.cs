@@ -217,12 +217,12 @@ namespace RustToDust.Net
             {
                 _hostCallsign = _session.State.Contenders[_hostContenderId.Value].Name;
             }
-            if (repairScars)
+            ArenaMapKind prevMapKind = _session.State.MapKind;
+            if (repairScars && mapKind == prevMapKind)
             {
                 _session.State.RepairArenaScars();
                 _inMemoryScarsByMap.Remove(mapKind);
             }
-            ArenaMapKind prevMapKind = _session.State.MapKind;
             _inMemoryScarsByMap[prevMapKind] = _session.State.ScarLedger.ToSnapshot();
             FlushScarLedgerIfDirty();
 
@@ -231,7 +231,20 @@ namespace RustToDust.Net
             {
                 preservedScars = _session.State.ScarLedger.ToSnapshot();
             }
-            else if (!repairScars)
+            else if (repairScars)
+            {
+                _inMemoryScarsByMap.Remove(mapKind);
+                if (_persistScars)
+                {
+                    string targetPath = ResolveScarFilePath(_configuredScarPath, _initialMapKind, mapKind);
+                    if (!string.IsNullOrWhiteSpace(targetPath))
+                    {
+                        var emptySnap = new ArenaScarLedgerSnapshot { AssetFingerprint = GetAssetFingerprint(seed, mapKind) };
+                        ArenaScarLedgerStore.Save(targetPath, emptySnap);
+                    }
+                }
+            }
+            else
             {
                 string expectedFp = GetAssetFingerprint(seed, mapKind);
                 if (_inMemoryScarsByMap.TryGetValue(mapKind, out var memScars) &&

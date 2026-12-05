@@ -98,6 +98,17 @@ namespace RustToDust.Ymir
         public void RepairArenaScars()
         {
             State.RepairArenaScars();
+            if (State.Terrain.IsHeightmapMode)
+            {
+                int dirtyResidentCount = _tileSync.CountDirtyResidentTiles(State.Terrain);
+                if (dirtyResidentCount > 0)
+                {
+                    int budget = _world.FreeBodySlots >= dirtyResidentCount + 32
+                        ? dirtyResidentCount
+                        : 4;
+                    _tileSync.FlushDirtyHeightfields(_world, State.Terrain, maxTilesPerTick: budget);
+                }
+            }
         }
 
         public static bool IsStaticWorldStableId(ulong stableId) =>
@@ -766,8 +777,9 @@ namespace RustToDust.Ymir
                 if (tileSync is not null && warmAllActors && state.Terrain.IsHeightmapMode)
                 {
                     Span<bool> needed = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
-                    MarkPhysicsOccupancyTiles(state, needed);
-                    tileSync.SyncNeededTiles(world, state.Terrain, needed);
+                    Span<bool> immediate = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
+                    MarkPhysicsOccupancyTiles(state, needed, immediate);
+                    tileSync.SyncNeededTiles(world, state.Terrain, needed, immediate);
                 }
 
                 ulong boxId = StaticBoxStableIdBase;
@@ -915,9 +927,13 @@ namespace RustToDust.Ymir
             }
         }
 
-        private static void MarkPhysicsOccupancyTiles(MatchState state, Span<bool> needed)
+        private static void MarkPhysicsOccupancyTiles(MatchState state, Span<bool> needed, Span<bool> immediate = default)
         {
             needed.Clear();
+            if (!immediate.IsEmpty)
+            {
+                immediate.Clear();
+            }
             var terrain = state.Terrain;
             for (int i = 0; i < state.Contenders.Count; i++)
             {
@@ -925,6 +941,10 @@ namespace RustToDust.Ymir
                 if (!c.IsGroundedActive)
                 {
                     continue;
+                }
+                if (!immediate.IsEmpty)
+                {
+                    Box3DPhysicsTileSync.MarkTileFootprint(terrain, immediate, c.X, c.Z, marginMeters: 0f);
                 }
                 if (c.IsHuman)
                 {
@@ -940,6 +960,10 @@ namespace RustToDust.Ymir
                 var s = state.Spectators.Spectators[i];
                 if (s.Alive && s.Stance != SpectatorStance.Neutral)
                 {
+                    if (!immediate.IsEmpty)
+                    {
+                        Box3DPhysicsTileSync.MarkTileFootprint(terrain, immediate, s.X, s.Z, marginMeters: 0f);
+                    }
                     Box3DPhysicsTileSync.MarkTileFootprint(terrain, needed, s.X, s.Z, marginMeters: 8f);
                 }
             }
@@ -948,6 +972,10 @@ namespace RustToDust.Ymir
                 var pod = state.OrbitalDrop.ActivePods[i];
                 if (pod.Y - terrain.SampleHeight(pod.X, pod.Z) <= 80f)
                 {
+                    if (!immediate.IsEmpty)
+                    {
+                        Box3DPhysicsTileSync.MarkTileRegion(terrain, immediate, pod.X, pod.Z, halfTileRadius: 0);
+                    }
                     Box3DPhysicsTileSync.MarkTileRegion(terrain, needed, pod.X, pod.Z, halfTileRadius: 0);
                 }
             }
@@ -960,8 +988,9 @@ namespace RustToDust.Ymir
                 return;
             }
             Span<bool> needed = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
-            MarkPhysicsOccupancyTiles(State, needed);
-            _tileSync.SyncNeededTiles(_world, State.Terrain, needed);
+            Span<bool> immediate = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
+            MarkPhysicsOccupancyTiles(State, needed, immediate);
+            _tileSync.SyncNeededTiles(_world, State.Terrain, needed, immediate, maxNewPrefetchPerTick: 1);
             _tileSync.FlushDirtyHeightfields(_world, State.Terrain, maxTilesPerTick: 4);
         }
 

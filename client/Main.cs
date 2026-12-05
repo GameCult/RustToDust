@@ -520,7 +520,6 @@ public partial class Main : Node3D
             42UL);
 
         _terrain.Visible = true;
-        _terrain.Sync(_menuSionTerrain, _menuSionData);
         _sionMap.Visible = true;
         _arena.Visible = false;
         _dropReticleMesh.Visible = false;
@@ -529,6 +528,7 @@ public partial class Main : Node3D
         _sionMap.EnsureBuilt(_menuSionData);
         UpdateLobbyOrMenuOrbitCamera(ArenaMapKind.Sion, _menuSionTerrain);
         _terrain.UpdateTileLod(_camera.GlobalPosition);
+        _terrain.Sync(_menuSionTerrain, _menuSionData);
         _sionMap.UpdateLod(_camera.GlobalPosition);
     }
 
@@ -877,6 +877,7 @@ public partial class Main : Node3D
 
         _terrain.Visible = true;
         _terrain.InvalidateAll();
+        _terrain.UpdateTileLod(_camera.GlobalPosition);
         _terrain.Sync(state.Terrain, state.SionMap);
 
         if (_mapKind == ArenaMapKind.Sion && state.SionMap is not null)
@@ -1340,9 +1341,9 @@ public partial class Main : Node3D
         {
             _frameEvents.Clear();
             _session.DrainSimEvents(_frameEvents);
-            _terrain.Sync(_session.ViewState.Terrain, _session.ViewState.SionMap);
             UpdateLobbyOrMenuOrbitCamera(_mapKind, _session.ViewState.Terrain);
             _terrain.UpdateTileLod(_camera.GlobalPosition);
+            _terrain.Sync(_session.ViewState.Terrain, _session.ViewState.SionMap);
             if (_mapKind == ArenaMapKind.Sion)
             {
                 _sionMap.UpdateLod(_camera.GlobalPosition);
@@ -1361,6 +1362,7 @@ public partial class Main : Node3D
             }
             double toMs = 1000.0 / Stopwatch.Frequency;
             long tt0 = Stopwatch.GetTimestamp();
+            _terrain.UpdateTileLod(_camera.GlobalPosition);
             _terrain.Sync(_session.ViewState.Terrain, _session.ViewState.SionMap);
             long tt1 = Stopwatch.GetTimestamp();
             _arena.Sync(_session, _elapsedSeconds, (float)delta, alpha);
@@ -1418,6 +1420,7 @@ public partial class Main : Node3D
         }
         else
         {
+            _terrain.UpdateTileLod(_camera.GlobalPosition);
             _terrain.Sync(_session.ViewState.Terrain, _session.ViewState.SionMap);
             _arena.Sync(_session, _elapsedSeconds, (float)delta, alpha);
             DrainAndFanSimEvents((float)delta, alpha);

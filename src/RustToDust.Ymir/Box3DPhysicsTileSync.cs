@@ -171,7 +171,12 @@ namespace RustToDust.Ymir
             }
         }
 
-        public void SyncNeededTiles(Box3DSoaWorld world, TerrainField terrain, ReadOnlySpan<bool> needed)
+        public void SyncNeededTiles(
+            Box3DSoaWorld world,
+            TerrainField terrain,
+            ReadOnlySpan<bool> needed,
+            ReadOnlySpan<bool> immediate = default,
+            int maxNewPrefetchPerTick = int.MaxValue)
         {
             if (!terrain.IsHeightmapMode)
             {
@@ -184,7 +189,8 @@ namespace RustToDust.Ymir
                 for (int tx = 0; tx < grid; tx++)
                 {
                     int idx = tz * grid + tx;
-                    if (_residentFlags[idx] && !needed[idx])
+                    bool keep = needed[idx] || (!immediate.IsEmpty && immediate[idx]);
+                    if (_residentFlags[idx] && !keep)
                     {
                         world.RemoveBody(_residentHandles[idx]);
                         _residentHandles[idx] = default;
@@ -195,14 +201,37 @@ namespace RustToDust.Ymir
                 }
             }
 
+            if (!immediate.IsEmpty)
+            {
+                for (int tz = 0; tz < grid; tz++)
+                {
+                    for (int tx = 0; tx < grid; tx++)
+                    {
+                        int idx = tz * grid + tx;
+                        if (immediate[idx] && !_residentFlags[idx])
+                        {
+                            EnsureTileResident(world, terrain, tx, tz);
+                        }
+                    }
+                }
+            }
+
+            int newPrefetch = 0;
             for (int tz = 0; tz < grid; tz++)
             {
                 for (int tx = 0; tx < grid; tx++)
                 {
+                    if (newPrefetch >= maxNewPrefetchPerTick)
+                    {
+                        return;
+                    }
                     int idx = tz * grid + tx;
                     if (needed[idx] && !_residentFlags[idx])
                     {
-                        EnsureTileResident(world, terrain, tx, tz);
+                        if (EnsureTileResident(world, terrain, tx, tz))
+                        {
+                            newPrefetch++;
+                        }
                     }
                 }
             }
@@ -282,6 +311,29 @@ namespace RustToDust.Ymir
             }
         }
 
+        public int CountDirtyResidentTiles(TerrainField terrain)
+        {
+            if (!terrain.IsHeightmapMode)
+            {
+                return 0;
+            }
+
+            int grid = terrain.TileGridCount;
+            int count = 0;
+            for (int tz = 0; tz < grid; tz++)
+            {
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    int idx = tz * grid + tx;
+                    if (_residentFlags[idx] && terrain.StructuralTileVersions[tx, tz] != _syncedStructuralVersions[idx])
+                    {
+                        count++;
+                    }
+                }
+            }
+            return count;
+        }
+
         public int FlushDirtyHeightfields(Box3DSoaWorld world, TerrainField terrain, int maxTilesPerTick = 4)
         {
             if (!terrain.IsHeightmapMode || maxTilesPerTick <= 0)
@@ -291,7 +343,6 @@ namespace RustToDust.Ymir
 
             int grid = terrain.TileGridCount;
             int rebuilt = 0;
-            var view = world.View;
             for (int tz = 0; tz < grid; tz++)
             {
                 for (int tx = 0; tx < grid; tx++)
@@ -303,7 +354,7 @@ namespace RustToDust.Ymir
                     }
                     if (terrain.StructuralTileVersions[tx, tz] != _syncedStructuralVersions[idx])
                     {
-                        if (view.Count >= view.Capacity - 8)
+                        if (world.FreeBodySlots < 8)
                         {
                             return rebuilt;
                         }
