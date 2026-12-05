@@ -1309,7 +1309,8 @@ namespace RustToDust.Ymir
             float iy = mass * (hx * hx + hz * hz) / 3f;
 
             Vector3 torque = ComputeRightingTorque(c.Grid.Spec, q, up, angVel, mass, terrainNormal, supportTorque, terrainBlend: 0.85f);
-            torque.Y = iy * (targetYawVel - angVel.Y) * 8f;
+            float yawGain = MathF.Abs(targetYawVel) < 1e-3f ? 26f : 16f;
+            torque.Y = iy * (targetYawVel - angVel.Y) * yawGain;
 
             view.ForceX[lane] = force.X;
             view.ForceY[lane] = force.Y;
@@ -1647,7 +1648,8 @@ namespace RustToDust.Ymir
             float hx = view.Size0[lane];
             float hz = view.Size2[lane];
             float iy = mass * (hx * hx + hz * hz) / 3f;
-            torque.Y = iy * (targetYawVel - angVel.Y) * 8f;
+            float yawGain = MathF.Abs(targetYawVel) < 1e-3f ? 26f : 16f;
+            torque.Y = iy * (targetYawVel - angVel.Y) * yawGain;
 
             view.ForceX[lane] = force.X;
             view.ForceY[lane] = force.Y;

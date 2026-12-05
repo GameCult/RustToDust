@@ -373,11 +373,15 @@ namespace RustToDust.Tests
                 Assert.False(float.IsNaN(up.Y), $"NaN orientation at tick {tick}");
 
                 float gh = session.State.Terrain.SampleHeight(player.X, player.Z);
-                float bottomRel = (player.Y - player.Grid.Spec.HalfHeight) - gh;
+                float hullHalfH = player.Grid.Spec.IsWalker
+                    ? ArenaSession.GetPhysicsHalfHeight(player.Grid.Spec)
+                    : player.Grid.Spec.HalfHeight;
+                float bottomRel = (player.Y - hullHalfH) - gh;
+                float airGapRel = (player.Y - player.Grid.Spec.HalfHeight) - gh;
 
                 maxGroundY = MathF.Max(maxGroundY, gh);
                 minBottomRel = MathF.Min(minBottomRel, bottomRel);
-                maxAirGap = MathF.Max(maxAirGap, bottomRel);
+                maxAirGap = MathF.Max(maxAirGap, airGapRel);
                 minUpDot = MathF.Min(minUpDot, up.Y);
             }
 
