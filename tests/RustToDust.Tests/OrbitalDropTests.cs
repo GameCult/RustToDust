@@ -1539,6 +1539,68 @@ namespace RustToDust.Tests
                 $"CorePvs wire frame {wire.Length}B > {SnapshotCodec.MaxLatestDatagramBytes}B");
         }
 
+        [Fact]
+        public void SquadTrioDrop_AllSeedsAndMaps_AllLandedSquadmatesSeparatedAtLeast12Meters()
+        {
+            int[] seeds = { 1, 7, 42, 1337 };
+            ArenaMapKind[] maps = { ArenaMapKind.Sion, ArenaMapKind.Desert };
+
+            foreach (var mapKind in maps)
+            {
+                foreach (int seed in seeds)
+                {
+                    using var session = new ArenaSession(seed: seed, mapKind: mapKind, slot0Human: false, squadSize: 3);
+                    var state = session.State;
+
+                    var tdPos = new (float X, float Z, int Tick)[MatchState.ContenderCount];
+                    var landed = new bool[MatchState.ContenderCount];
+                    for (int t = 0; t < 2400; t++)
+                    {
+                        session.Step();
+                        for (int i = 0; i < state.Contenders.Count; i++)
+                        {
+                            var c = state.Contenders[i];
+                            if (!landed[i] && c.IsGroundedActive)
+                            {
+                                landed[i] = true;
+                                tdPos[i] = (c.X, c.Z, t);
+                            }
+                        }
+                        if (state.Contenders.All(c => c.IsGroundedActive))
+                        {
+                            break;
+                        }
+                    }
+
+                    Assert.All(state.Contenders, c => Assert.True(c.IsGroundedActive,
+                        $"Map={mapKind} Seed={seed} contender {c.Id} failed to land"));
+
+                    foreach (var grp in state.Contenders.GroupBy(c => c.SquadId))
+                    {
+                        var members = grp.ToList();
+                        for (int a = 0; a < members.Count; a++)
+                        {
+                            for (int b = a + 1; b < members.Count; b++)
+                            {
+                                var ma = members[a];
+                                var mb = members[b];
+                                float tdDx = tdPos[ma.Id].X - tdPos[mb.Id].X;
+                                float tdDz = tdPos[ma.Id].Z - tdPos[mb.Id].Z;
+                                float tdDist = MathF.Sqrt(tdDx * tdDx + tdDz * tdDz);
+                                float dx = ma.X - mb.X;
+                                float dz = ma.Z - mb.Z;
+                                float d = MathF.Sqrt(dx * dx + dz * dz);
+                                Assert.True(tdDist >= 12.0f,
+                                    $"Map={mapKind} Seed={seed} Squad={grp.Key} pair ({ma.Id}@t{tdPos[ma.Id].Tick},{mb.Id}@t{tdPos[mb.Id].Tick}) touchdown too close: td={tdDist:F2}m (now={d:F2}m)");
+                                Assert.True(d >= 12.0f,
+                                    $"Map={mapKind} Seed={seed} Squad={grp.Key} pair ({ma.Id}@t{tdPos[ma.Id].Tick},{mb.Id}@t{tdPos[mb.Id].Tick}) landed too close: now={d:F2}m (td={tdDist:F2}m)");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         private static void AssertZeroChassisPenetration(MatchState state, ContenderState c)
         {
             var spec = c.Grid.Spec;

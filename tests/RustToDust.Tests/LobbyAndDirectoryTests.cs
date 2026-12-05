@@ -708,5 +708,129 @@ namespace RustToDust.Tests
             Assert.True(listenHost.ViewState.AreAllies(0, remoteId));
             Assert.True(remote.ViewState.AreAllies(0, remoteId));
         }
+
+        [Fact]
+        public void LobbySquadSwap_MidMatchReconnectAndLateJoin_PreservesAll12SquadIdsOutsidePvs()
+        {
+            using var host = new ServerMatchHost(
+                IPAddress.Loopback,
+                0,
+                seed: 42,
+                mapKind: ArenaMapKind.Desert,
+                startInLobby: true,
+                minHumansToStart: 1,
+                squadSize: 3);
+            var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
+
+            using var clientA = new RemoteArenaSession(ep, "LeaderSwap");
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var deadline = DateTime.UtcNow.AddSeconds(3);
+            while (!clientA.IsJoined && DateTime.UtcNow < deadline)
+            {
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                clientA.PumpNetwork();
+                Thread.Sleep(2);
+            }
+            Assert.True(clientA.IsJoined);
+            int slotA = clientA.LocalContenderId;
+            Assert.Equal(0, slotA);
+
+            // Polish check: out-of-range TargetSquadId >= maxSquads (4 for SquadSize=3) must be rejected, not clamped
+            Assert.False(host.MovePeerToSquad(slotA, 4));
+            Assert.Equal((byte)0, host.Session.State.Contenders[slotA].SquadId);
+
+            // Swap Slot 0 (0 -> 2) and Slot 6 (2 -> 0) in Lobby (SquadSize = 3)
+            Assert.True(clientA.RequestLobbySquad(2));
+            for (int t = 0; t < 20; t++)
+            {
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                clientA.PumpNetwork();
+                Thread.Sleep(2);
+            }
+            Assert.Equal((byte)2, host.Session.State.Contenders[0].SquadId);
+            Assert.Equal((byte)0, host.Session.State.Contenders[6].SquadId);
+
+            // Launch to MatchPhase.Active
+            Assert.True(host.SetLobbyReady(slotA, true));
+            for (int tick = 0; tick < 340; tick++)
+            {
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                clientA.PumpNetwork();
+                if (host.Session.State.Phase == MatchPhase.Active && clientA.ViewState.Phase == MatchPhase.Active)
+                {
+                    break;
+                }
+                Thread.Sleep(1);
+            }
+            Assert.Equal(MatchPhase.Active, host.Session.State.Phase);
+
+            // Position contenders far apart across Desert so non-allies (including Slot 6) are outside PVS
+            host.Session.SetContenderPose(0, -320f, -320f, 0f);
+            for (int i = 1; i < MatchState.ContenderCount; i++)
+            {
+                if (host.Session.State.AreAllies(0, i))
+                {
+                    host.Session.SetContenderPose(i, -310f + i * 3f, -320f, 0f);
+                }
+                else
+                {
+                    host.Session.SetContenderPose(i, 320f, 320f - i * 8f, MathF.PI);
+                }
+            }
+            nowMs += 16;
+            host.StepOnce(nowMs);
+            Assert.False(host.Session.IsEntityInPeerPvs(0, true, 6));
+
+            // 1. Reconnect clientA mid-match and assert ALL 12 SquadIds and AreAllies match server 12/12
+            Guid tokenA = clientA.ReconnectToken;
+            clientA.DisconnectGracefully("ReconnectSquadTest");
+            clientA.Dispose();
+            for (int t = 0; t < 20; t++)
+            {
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                Thread.Sleep(1);
+            }
+
+            using var clientARejoin = new RemoteArenaSession(ep, "LeaderSwap", tokenA);
+            deadline = DateTime.UtcNow.AddSeconds(3);
+            while (!clientARejoin.IsJoined && DateTime.UtcNow < deadline)
+            {
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                clientARejoin.PumpNetwork();
+                Thread.Sleep(2);
+            }
+            Assert.True(clientARejoin.IsJoined);
+            Assert.Equal(0, clientARejoin.LocalContenderId);
+
+            // 2. Late-join a fresh clientB mid-match while non-allies are outside PVS
+            using var clientB = new RemoteArenaSession(ep, "LateJoiner");
+            deadline = DateTime.UtcNow.AddSeconds(3);
+            while (!clientB.IsJoined && DateTime.UtcNow < deadline)
+            {
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                clientARejoin.PumpNetwork();
+                clientB.PumpNetwork();
+                Thread.Sleep(2);
+            }
+            Assert.True(clientB.IsJoined);
+
+            var serverState = host.Session.State;
+            for (int i = 0; i < MatchState.ContenderCount; i++)
+            {
+                Assert.Equal(serverState.Contenders[i].SquadId, clientARejoin.ViewState.Contenders[i].SquadId);
+                Assert.Equal(serverState.Contenders[i].SquadId, clientB.ViewState.Contenders[i].SquadId);
+                for (int j = 0; j < MatchState.ContenderCount; j++)
+                {
+                    Assert.Equal(serverState.AreAllies(i, j), clientARejoin.ViewState.AreAllies(i, j));
+                    Assert.Equal(serverState.AreAllies(i, j), clientB.ViewState.AreAllies(i, j));
+                }
+            }
+        }
     }
 }

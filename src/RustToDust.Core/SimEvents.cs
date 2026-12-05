@@ -322,6 +322,7 @@ namespace RustToDust.Core
         [Key(14)] public List<OrbitalPodDto> ActivePods { get; set; } = new();
         [Key(15)] public LobbySnapshotDto? Lobby { get; set; }
         [Key(16)] public byte SquadSize { get; set; } = 1;
+        [Key(17)] public byte[]? ContenderSquadIds { get; set; }
     }
 
     [MessagePackObject]

@@ -2025,6 +2025,11 @@ namespace RustToDust.Ymir
                     for (int i = 0; i < State.Contenders.Count; i++)
                     {
                         _contenderPvs[obs.Id, i] = i == obs.Id;
+                        if (memState.ContenderContacts.TryGetValue(State.Contenders[i].Id, out var mem))
+                        {
+                            mem.VisibleToPlayer = false;
+                            mem.FaintHorizonPing = false;
+                        }
                     }
                     for (int i = 0; i < State.Spectators.Spectators.Count; i++)
                     {

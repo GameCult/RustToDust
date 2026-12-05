@@ -283,7 +283,11 @@ namespace RustToDust.Net
             }
 
             int maxSquads = (MatchState.ContenderCount + squadSize - 1) / squadSize;
-            byte targetSq = (byte)Math.Clamp((int)targetSquadId, 0, Math.Max(0, maxSquads - 1));
+            if (targetSquadId >= maxSquads)
+            {
+                return false;
+            }
+            byte targetSq = targetSquadId;
             var srcSlot = lobby.Slots[contenderId];
             byte srcSq = srcSlot.SquadId;
             if (srcSq == targetSq)
@@ -1699,12 +1703,19 @@ namespace RustToDust.Net
 
         private InitialMatchStateDto BuildInitialMatchStateDto(int forContenderId)
         {
+            var squadIds = new byte[_session.State.Contenders.Count];
+            for (int i = 0; i < squadIds.Length; i++)
+            {
+                squadIds[i] = _session.State.Contenders[i].SquadId;
+            }
+
             var dto = new InitialMatchStateDto
             {
                 MatchGeneration = _matchGeneration,
                 Seed = _session.State.Seed,
                 MapKind = (byte)_session.State.MapKind,
                 SquadSize = _session.State.SquadSize,
+                ContenderSquadIds = squadIds,
                 SimTime = _session.State.Time,
                 SafeRadius = _session.State.Spectators.SafeRadius,
                 Phase = (byte)(_session.State.Phase == MatchPhase.Completed ? 1 : _session.State.Phase == MatchPhase.Lobby ? 2 : 0),

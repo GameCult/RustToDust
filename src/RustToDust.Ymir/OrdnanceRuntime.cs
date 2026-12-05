@@ -301,6 +301,7 @@ namespace RustToDust.Ymir
             targetPos = Vector3.Zero;
             float bestDistSq = maxRange * maxRange;
             bool found = false;
+            bool shooterIsContender = _sink.TryResolveActor(shooterStableId, out bool sIsC, out int shooterContenderId) && sIsC;
 
             for (int i = 0; i < PoolCapacity; i++)
             {
@@ -309,7 +310,7 @@ namespace RustToDust.Ymir
                     continue;
                 }
                 ref readonly var inst = ref _pool[i];
-                if (inst.ShooterStableId == shooterStableId || inst.Def.InterceptHp <= 0f)
+                if (inst.Def.InterceptHp <= 0f || IsFriendlyOrdnance(shooterStableId, shooterIsContender, shooterContenderId, in inst))
                 {
                     continue;
                 }
@@ -1582,6 +1583,33 @@ namespace RustToDust.Ymir
             }
         }
 
+        private bool IsFriendlyOrdnance(
+            ulong shooterStableId,
+            bool shooterIsContender,
+            int shooterContenderId,
+            in LiveOrdnanceInstance inst)
+        {
+            if (inst.ShooterStableId == shooterStableId)
+            {
+                return true;
+            }
+            if (!shooterIsContender || shooterContenderId < 0)
+            {
+                return false;
+            }
+            if (!inst.IsSpectatorShooter && inst.ShooterContenderId >= 0)
+            {
+                return _sink.State.AreAllies(shooterContenderId, inst.ShooterContenderId);
+            }
+            if (_sink.TryResolveActor(inst.ShooterStableId, out bool instIsContender, out int instContenderId) &&
+                instIsContender &&
+                instContenderId >= 0)
+            {
+                return _sink.State.AreAllies(shooterContenderId, instContenderId);
+            }
+            return false;
+        }
+
         private bool TryHitInterceptableOrdnance(
             Vector3 origin,
             Vector3 dir,
@@ -1594,6 +1622,7 @@ namespace RustToDust.Ymir
             bestSlot = -1;
             bestDist = maxDist;
             hitPt = Vector3.Zero;
+            bool shooterIsContender = _sink.TryResolveActor(shooterStableId, out bool sIsC, out int shooterContenderId) && sIsC;
 
             for (int i = 0; i < PoolCapacity; i++)
             {
@@ -1602,7 +1631,7 @@ namespace RustToDust.Ymir
                     continue;
                 }
                 ref readonly var inst = ref _pool[i];
-                if (inst.ShooterStableId == shooterStableId || inst.Def.InterceptHp <= 0f)
+                if (inst.Def.InterceptHp <= 0f || IsFriendlyOrdnance(shooterStableId, shooterIsContender, shooterContenderId, in inst))
                 {
                     continue;
                 }

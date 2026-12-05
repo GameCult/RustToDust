@@ -822,6 +822,14 @@ namespace RustToDust.Net
                 },
                 WinnerContenderId = dto.WinnerContenderId
             };
+            if (dto.ContenderSquadIds is { Length: > 0 } squadIds)
+            {
+                int count = Math.Min(squadIds.Length, _viewState.Contenders.Count);
+                for (int i = 0; i < count; i++)
+                {
+                    _viewState.Contenders[i].SquadId = squadIds[i];
+                }
+            }
             _lobbyState = _viewState.Phase == MatchPhase.Lobby ? dto.Lobby : null;
             if (_lobbyState is not null)
             {
