@@ -604,13 +604,115 @@ namespace RustToDust.Core
             return dropped;
         }
 
+        public void GetLegIntegrities(Span<float> outLegs)
+        {
+            if (Spec.Plane == GridPlane.Coronal)
+            {
+                int legStartY = Math.Max(0, Spec.Height - 2);
+                int leftMaxX = Spec.Width / 2;
+                int rightMinX = (Spec.Width + 1) / 2;
+                float curL = 0f, maxL = 0f, curR = 0f, maxR = 0f;
+
+                for (int y = legStartY; y < Spec.Height; y++)
+                {
+                    for (int x = 0; x < Spec.Width; x++)
+                    {
+                        if (!Spec.IsActive(x, y))
+                        {
+                            continue;
+                        }
+                        if (x < leftMaxX)
+                        {
+                            curL += Armor[x, y];
+                            maxL += MaxArmor[x, y];
+                        }
+                        else if (x >= rightMinX)
+                        {
+                            curR += Armor[x, y];
+                            maxR += MaxArmor[x, y];
+                        }
+                    }
+                }
+
+                if (outLegs.Length > 0)
+                {
+                    outLegs[0] = maxL > 0f ? 0.25f + 0.75f * Math.Clamp(curL / maxL, 0f, 1f) : 1f;
+                }
+                if (outLegs.Length > 1)
+                {
+                    outLegs[1] = maxR > 0f ? 0.25f + 0.75f * Math.Clamp(curR / maxR, 0f, 1f) : 1f;
+                }
+                for (int i = 2; i < outLegs.Length; i++)
+                {
+                    outLegs[i] = 1f;
+                }
+                return;
+            }
+
+            if (Spec.IsWalker)
+            {
+                int midXLeft = Spec.Width / 2;
+                int midXRight = (Spec.Width + 1) / 2;
+                int midY = Spec.Height / 2;
+                Span<float> cur = stackalloc float[4];
+                Span<float> max = stackalloc float[4];
+
+                for (int y = 0; y < Spec.Height; y++)
+                {
+                    int rowBase = y < midY ? 0 : 2;
+                    for (int x = 0; x < Spec.Width; x++)
+                    {
+                        if (!Spec.IsActive(x, y))
+                        {
+                            continue;
+                        }
+                        int legIdx;
+                        if (x < midXLeft)
+                        {
+                            legIdx = rowBase;
+                        }
+                        else if (x >= midXRight)
+                        {
+                            legIdx = rowBase + 1;
+                        }
+                        else
+                        {
+                            continue;
+                        }
+                        cur[legIdx] += Armor[x, y];
+                        max[legIdx] += MaxArmor[x, y];
+                    }
+                }
+
+                int count = Math.Min(4, outLegs.Length);
+                for (int i = 0; i < count; i++)
+                {
+                    outLegs[i] = max[i] > 0f ? 0.25f + 0.75f * Math.Clamp(cur[i] / max[i], 0f, 1f) : 1f;
+                }
+                for (int i = 4; i < outLegs.Length; i++)
+                {
+                    outLegs[i] = 1f;
+                }
+                return;
+            }
+
+            outLegs.Fill(1f);
+        }
+
         public float LegIntegrity
         {
             get
             {
-                if (Spec.Plane != GridPlane.Coronal)
+                if (!Spec.IsWalker)
                 {
                     return 1f;
+                }
+
+                if (Spec.Plane == GridPlane.Dorsal)
+                {
+                    Span<float> legs = stackalloc float[4];
+                    GetLegIntegrities(legs);
+                    return (legs[0] + legs[1] + legs[2] + legs[3]) * 0.25f;
                 }
 
                 int legStartY = Math.Max(0, Spec.Height - 2);

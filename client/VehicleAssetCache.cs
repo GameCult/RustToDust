@@ -567,20 +567,25 @@ public sealed class VehicleAssetCache : IDisposable
 
     private static readonly HashSet<string> ExactStructuralNodeNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "chassis", "hull", "pelvis", "core", "trunk", "waist", "torso.pose", "aim.turret", "hull.pose",
-        "legl.hip", "legr.hip", "legl.shin", "legr.shin", "legl.foot", "legr.foot",
+        "chassis", "hull", "pelvis", "core", "trunk", "waist", "waistlug", "torso.pose", "aim.turret", "hull.pose",
+        "legl.hipslew", "legr.hipslew", "legl.hip", "legr.hip", "legl.hipyaw", "legr.hipyaw",
+        "legl.cross", "legr.cross",
+        "legl.shin", "legr.shin", "legl.foot", "legr.foot", "footl", "footr",
         "legl.upper", "legr.upper", "legl.lower", "legr.lower", "legl.ankle", "legr.ankle",
         "legl.thigh", "legr.thigh", "legl.cannon", "legr.cannon",
         "legl.oleo", "legr.oleo", "legl.oleofork", "legr.oleofork",
         "legl.torqueup", "legr.torqueup", "legl.torquelow", "legr.torquelow",
         "legl.lug", "legr.lug", "legl.ramluga0", "legl.ramluga1", "legr.ramluga0", "legr.ramluga1",
         "legl.recessram0", "legl.recessram1", "legr.recessram0", "legr.recessram1",
+        "legfl.coxa", "legfr.coxa", "legbl.coxa", "legbr.coxa",
         "legfl.s1", "legfr.s1", "legbl.s1", "legbr.s1",
         "legfl.s2", "legfr.s2", "legbl.s2", "legbr.s2",
         "footfl", "footfr", "footbl", "footbr",
+        "bone.hip_splay.fl", "bone.hip_splay.fr", "bone.hip_splay.rl", "bone.hip_splay.rr",
         "thigh.fl", "thigh.fr", "thigh.rl", "thigh.rr",
         "shin.fl", "shin.fr", "shin.rl", "shin.rr",
-        "ankle.fl", "ankle.fr", "ankle.rl", "ankle.rr"
+        "ankle.fl", "ankle.fr", "ankle.rl", "ankle.rr",
+        "foot.fl", "foot.fr", "foot.rl", "foot.rr"
     };
 
     private static bool IsStructuralNodeName(string name) =>

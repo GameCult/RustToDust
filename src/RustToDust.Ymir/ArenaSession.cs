@@ -22,6 +22,8 @@ namespace RustToDust.Ymir
         private readonly Box3DSoaWorld _world;
         private readonly Dictionary<int, Box3DSoaBodyHandle> _contenderBodies = new();
         private readonly Dictionary<int, Box3DSoaBodyHandle> _spectatorBodies = new();
+        private readonly Dictionary<int, WalkerState> _contenderWalkers = new();
+        private readonly Dictionary<int, WalkerState> _spectatorWalkers = new();
         private readonly Dictionary<ulong, (bool IsContender, int Index)> _entityByStableId = new();
         private readonly float[] _trackDistAccum = new float[MatchState.ContenderCount];
         private bool _disposed;
@@ -83,6 +85,7 @@ namespace RustToDust.Ymir
                 _world.RemoveBody(oldHandle);
                 _contenderBodies.Remove(contenderId);
             }
+            _contenderWalkers.Remove(contenderId);
             if (c.Alive)
             {
                 SpawnContenderBody(c);
@@ -121,6 +124,7 @@ namespace RustToDust.Ymir
                 _world.RemoveBody(oldHandle);
                 _spectatorBodies.Remove(spectatorId);
             }
+            _spectatorWalkers.Remove(spectatorId);
             if (spec.Alive)
             {
                 SpawnSpectatorBody(index, spec);
@@ -191,6 +195,53 @@ namespace RustToDust.Ymir
                 Vector3.Lerp(prevPos, currPos, t),
                 Quaternion.Slerp(prevQ, currQ, t),
                 new Vector3(spec.VelX, spec.VelY, spec.VelZ));
+        }
+
+        public WalkerState? GetWalkerState(bool isContender, int id) =>
+            isContender
+                ? (_contenderWalkers.TryGetValue(id, out var cw) ? cw : null)
+                : (_spectatorWalkers.TryGetValue(id, out var sw) ? sw : null);
+
+        public bool TrySampleInterpolatedWalkerPose(bool isContender, int id, float alpha, out WalkerVisualSnapshot snap)
+        {
+            var dict = isContender ? _contenderWalkers : _spectatorWalkers;
+            if (!dict.TryGetValue(id, out var ws) || !ws.Initialized)
+            {
+                snap = default;
+                return false;
+            }
+            snap = WalkerVisualSnapshot.Interpolate(in ws.PrevSnap, in ws.CurrSnap, alpha);
+            return true;
+        }
+
+        public void AddWalkerRecoilImpulse(bool isContender, int id, Vector3 shotDirWorld, float weaponDamage)
+        {
+            var dict = isContender ? _contenderWalkers : _spectatorWalkers;
+            if (!dict.TryGetValue(id, out var ws))
+            {
+                return;
+            }
+            Quaternion qBody = Quaternion.Identity;
+            if (isContender && id >= 0 && id < State.Contenders.Count)
+            {
+                var c = State.Contenders[id];
+                qBody = new Quaternion(c.CurrRotX, c.CurrRotY, c.CurrRotZ, c.CurrRotW);
+            }
+            else if (!isContender && _spectatorBodies.TryGetValue(id, out var handle))
+            {
+                var v = _world.View;
+                int lane = handle.Lane;
+                qBody = new Quaternion(v.RotationX[lane], v.RotationY[lane], v.RotationZ[lane], v.RotationW[lane]);
+            }
+            if (qBody.LengthSquared() < 1e-6f)
+            {
+                qBody = Quaternion.Identity;
+            }
+            else
+            {
+                qBody = Quaternion.Normalize(qBody);
+            }
+            ws.AddRecoilImpulse(shotDirWorld, qBody, weaponDamage);
         }
 
         public bool HasLineOfSight(float ax, float ay, float az, float bx, float by, float bz)
@@ -309,6 +360,20 @@ namespace RustToDust.Ymir
             for (int i = 0; i < State.Spectators.Spectators.Count; i++)
             {
                 State.Spectators.Spectators[i].SnapPreviousPose();
+            }
+            foreach (var ws in _contenderWalkers.Values)
+            {
+                if (ws.Initialized)
+                {
+                    ws.SnapshotPrev();
+                }
+            }
+            foreach (var ws in _spectatorWalkers.Values)
+            {
+                if (ws.Initialized)
+                {
+                    ws.SnapshotPrev();
+                }
             }
         }
 
@@ -461,7 +526,10 @@ namespace RustToDust.Ymir
         private void SpawnContenderBody(ContenderState c)
         {
             var spec = c.Grid.Spec;
-            float volume = 8f * spec.HalfWidth * spec.HalfHeight * spec.HalfLength;
+            float physHalfH = spec.IsWalker
+                ? spec.HalfHeight * (spec.Plane == GridPlane.Dorsal ? 0.58f : 0.72f)
+                : spec.HalfHeight;
+            float volume = 8f * spec.HalfWidth * physHalfH * spec.HalfLength;
             float density = spec.MassKg / MathF.Max(0.1f, volume);
             var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, c.Yaw);
             ulong stableId = ContenderStableIdBase + (ulong)c.Id;
@@ -474,7 +542,7 @@ namespace RustToDust.Ymir
             var handle = _world.AddBox(
                 stableId,
                 (c.X, spawnY, c.Z),
-                (spec.HalfWidth, spec.HalfHeight, spec.HalfLength),
+                (spec.HalfWidth, physHalfH, spec.HalfLength),
                 density,
                 (q.X, q.Y, q.Z, q.W),
                 friction: 0.2f,
@@ -491,6 +559,17 @@ namespace RustToDust.Ymir
             c.VelZ = 0f;
             c.SnapPreviousPose();
             c.ResetAimTracker(c.Yaw);
+
+            if (spec.IsWalker)
+            {
+                var ws = new WalkerState(spec);
+                ws.InitializePose(new Vector3(c.X, spawnY, c.Z), q, spec.MassKg, State.Terrain);
+                _contenderWalkers[c.Id] = ws;
+            }
+            else
+            {
+                _contenderWalkers.Remove(c.Id);
+            }
         }
 
         private void OnContenderChassisSwapped(ContenderState c)
@@ -500,6 +579,7 @@ namespace RustToDust.Ymir
                 _world.RemoveBody(oldHandle);
                 _contenderBodies.Remove(c.Id);
             }
+            _contenderWalkers.Remove(c.Id);
             if (c.Alive)
             {
                 SpawnContenderBody(c);
@@ -522,7 +602,10 @@ namespace RustToDust.Ymir
         private void SpawnSpectatorBody(int index, SpectatorState s)
         {
             var spec = s.Grid.Spec;
-            float volume = 8f * spec.HalfWidth * spec.HalfHeight * spec.HalfLength;
+            float physHalfH = spec.IsWalker
+                ? spec.HalfHeight * (spec.Plane == GridPlane.Dorsal ? 0.58f : 0.72f)
+                : spec.HalfHeight;
+            float volume = 8f * spec.HalfWidth * physHalfH * spec.HalfLength;
             float density = spec.MassKg / MathF.Max(0.1f, volume);
             var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, s.Yaw);
             ulong stableId = SpectatorStableIdBase + (ulong)s.Id;
@@ -532,7 +615,7 @@ namespace RustToDust.Ymir
             var handle = _world.AddBox(
                 stableId,
                 (s.X, spawnY, s.Z),
-                (spec.HalfWidth, spec.HalfHeight, spec.HalfLength),
+                (spec.HalfWidth, physHalfH, spec.HalfLength),
                 density,
                 (q.X, q.Y, q.Z, q.W),
                 friction: 0.2f,
@@ -549,6 +632,17 @@ namespace RustToDust.Ymir
             s.VelZ = 0f;
             s.SnapPreviousPose();
             s.ResetAimTracker(s.Yaw);
+
+            if (spec.IsWalker)
+            {
+                var ws = new WalkerState(spec);
+                ws.InitializePose(new Vector3(s.X, spawnY, s.Z), q, spec.MassKg, State.Terrain);
+                _spectatorWalkers[s.Id] = ws;
+            }
+            else
+            {
+                _spectatorWalkers.Remove(s.Id);
+            }
         }
 
         private void UpdateRingClearance()
@@ -625,6 +719,40 @@ namespace RustToDust.Ymir
                 if (c.Grid.Spec.IsVtol)
                 {
                     ApplyVtolFlightDrive(c, lane, mass, pos, q, vel, angVel, view);
+                    continue;
+                }
+
+                if (c.Grid.Spec.IsWalker)
+                {
+                    if (!_contenderWalkers.TryGetValue(c.Id, out var ws))
+                    {
+                        ws = new WalkerState(c.Grid.Spec);
+                        ws.InitializePose(pos, q, mass, State.Terrain);
+                        _contenderWalkers[c.Id] = ws;
+                    }
+
+                    var wFwd = Vector3.Transform(Vector3.UnitZ, q);
+                    wFwd.Y = 0f;
+                    wFwd = wFwd.LengthSquared() < 1e-4f ? Vector3.UnitZ : Vector3.Normalize(wFwd);
+                    float wMaxSpeed = MathF.Max(4f, c.Grid.Spec.MaxSpeed) * c.Grid.LegIntegrity;
+                    Vector3 desiredHorizVel = wFwd * (c.ThrottleCmd * wMaxSpeed);
+                    float wTargetYawVel = -c.SteerCmd * c.Grid.ComputeTurnRate();
+
+                    if (MathF.Abs(c.ThrottleCmd) > 0.05f)
+                    {
+                        for (int m = 0; m < c.Grid.Mounted.Count; m++)
+                        {
+                            var mod = c.Grid.Mounted[m];
+                            if (mod.Spec.Kind == HardpointKind.Engine && mod.Spec.HeatOutput > 0f)
+                            {
+                                c.Grid.InjectHardpointHeat(mod.HardpointId, mod.Spec.HeatOutput * MathF.Abs(c.ThrottleCmd) * FixedDt);
+                            }
+                        }
+                    }
+
+                    WalkerLocomotion.StepWalker(
+                        ws, c.Grid, State.Terrain, view, lane, mass,
+                        pos, q, vel, angVel, desiredHorizVel, wTargetYawVel, c.BrakeCmd, FixedDt);
                     continue;
                 }
 
@@ -763,6 +891,30 @@ namespace RustToDust.Ymir
                     continue;
                 }
 
+                Vector3 desiredVel = dist > 0.5f ? Vector3.Normalize(toGoal) * MathF.Min(s.MaxSpeed, dist * 1.5f) : Vector3.Zero;
+                float desiredYaw = s.Stance == SpectatorStance.Neutral
+                    ? MathF.Atan2(-pos.X, -pos.Z)
+                    : MathF.Atan2(aimX - pos.X, aimZ - pos.Z);
+                var forward = Vector3.Transform(Vector3.UnitZ, q);
+                float currentYaw = MathF.Atan2(forward.X, forward.Z);
+                float yawErr = MatchRules.NormalizeAngle(desiredYaw - currentYaw);
+                float targetSpecYawVel = Math.Clamp(yawErr * 3f, -5f, 5f);
+
+                if (s.Grid.Spec.IsWalker)
+                {
+                    if (!_spectatorWalkers.TryGetValue(s.Id, out var ws))
+                    {
+                        ws = new WalkerState(s.Grid.Spec);
+                        ws.InitializePose(pos, q, mass, State.Terrain);
+                        _spectatorWalkers[s.Id] = ws;
+                    }
+
+                    WalkerLocomotion.StepWalker(
+                        ws, s.Grid, State.Terrain, view, lane, mass,
+                        pos, q, vel, angVel, desiredVel, targetSpecYawVel, brakeCmd: false, FixedDt);
+                    continue;
+                }
+
                 ComputeTerrainSupport(
                     pos, q, vel, angVel, mass, s.Grid.Spec,
                     out Vector3 supportForce,
@@ -770,23 +922,15 @@ namespace RustToDust.Ymir
                     out Vector3 terrainNormal,
                     out _);
 
-                Vector3 desiredVel = dist > 0.5f ? Vector3.Normalize(toGoal) * MathF.Min(s.MaxSpeed, dist * 1.5f) : Vector3.Zero;
                 Vector3 horizVel = new Vector3(vel.X, 0f, vel.Z);
                 Vector3 force = supportForce + (desiredVel - horizVel) * (mass * 4.5f);
-
-                float desiredYaw = s.Stance == SpectatorStance.Neutral
-                    ? MathF.Atan2(-pos.X, -pos.Z)
-                    : MathF.Atan2(aimX - pos.X, aimZ - pos.Z);
-                var forward = Vector3.Transform(Vector3.UnitZ, q);
-                float currentYaw = MathF.Atan2(forward.X, forward.Z);
-                float yawErr = MatchRules.NormalizeAngle(desiredYaw - currentYaw);
 
                 float hx = view.Size0[lane];
                 float hz = view.Size2[lane];
                 float iy = mass * (hx * hx + hz * hz) / 3f;
 
                 Vector3 torque = ComputeRightingTorque(s.Grid.Spec, q, up, angVel, mass, terrainNormal, supportTorque, terrainBlend: 0.7f);
-                torque.Y = iy * (Math.Clamp(yawErr * 3f, -5f, 5f) - angVel.Y) * 8f;
+                torque.Y = iy * (targetSpecYawVel - angVel.Y) * 8f;
 
                 view.ForceX[lane] = force.X;
                 view.ForceY[lane] = force.Y;
@@ -1013,13 +1157,9 @@ namespace RustToDust.Ymir
             Vector3 supportTorque,
             float terrainBlend)
         {
-            bool isWalker = spec.IsWalker;
-            float blend = isWalker ? MathF.Min(terrainBlend, 0.30f) : terrainBlend;
-            Vector3 desiredUp = Vector3.Normalize(Vector3.Lerp(Vector3.UnitY, terrainNormal, blend));
+            Vector3 desiredUp = Vector3.Normalize(Vector3.Lerp(Vector3.UnitY, terrainNormal, terrainBlend));
 
-            float maxDesiredTiltRad = isWalker
-                ? MathF.PI / 15f           // 12 degrees target cap so dynamic overshoot stays <= 15-20 deg
-                : MathF.PI * 38f / 180f;   // 38 degrees max slope alignment so cliff walls don't back-flip vehicles
+            const float maxDesiredTiltRad = MathF.PI * 38f / 180f;   // 38 degrees max slope alignment so cliff walls don't back-flip vehicles
             {
                 float dotY = Math.Clamp(desiredUp.Y, -1f, 1f);
                 if (MathF.Acos(dotY) > maxDesiredTiltRad)
@@ -1049,10 +1189,10 @@ namespace RustToDust.Ymir
 
             float maxFoot = MathF.Max(spec.HalfWidth, spec.HalfLength);
             float iTilt = MathF.Max(1f, (spec.HalfHeight * spec.HalfHeight + maxFoot * maxFoot) / 3f);
-            float rightingGain = (isWalker ? 48f : 28f) * iTilt;
-            float dampingGain = (isWalker ? 11f : 8.5f) * iTilt;
+            float rightingGain = 28f * iTilt;
+            float dampingGain = 8.5f * iTilt;
 
-            float tiltLimitRad = isWalker ? MathF.PI / 12f : MathF.PI * 48f / 180f;
+            const float tiltLimitRad = MathF.PI * 48f / 180f;
             float worldTiltRad = MathF.Acos(Math.Clamp(up.Y, -1f, 1f));
             Vector3 arrestTorque = Vector3.Zero;
             if (worldTiltRad > tiltLimitRad)
@@ -1070,11 +1210,11 @@ namespace RustToDust.Ymir
                     float angOut = Vector3.Dot(new Vector3(angVel.X, 0f, angVel.Z), uprightDir);
                     if (angOut < 0f)
                     {
-                        arrestTorque = uprightDir * (-angOut * mass * iTilt * (isWalker ? 28f : 18f));
+                        arrestTorque = uprightDir * (-angOut * mass * iTilt * 18f);
                     }
                 }
 
-                rightingGain *= 1f + (worldTiltRad - tiltLimitRad) * (isWalker ? 6f : 4f);
+                rightingGain *= 1f + (worldTiltRad - tiltLimitRad) * 4f;
             }
 
             return supportTorque + arrestTorque + tiltAxis * (mass * rightingGain) - new Vector3(angVel.X, 0f, angVel.Z) * (mass * dampingGain);
@@ -1111,7 +1251,6 @@ namespace RustToDust.Ymir
             float restTravel = isSion ? 0.22f : 0.20f;
             float kSpring = mass * (isSion ? 95f : 85f);
             float cDamp = mass * (isSion ? 12.0f : 10.5f);
-            float torqueScale = spec.IsWalker ? 0.12f : 1.0f;
             float maxPen = 0f;
 
             Span<Vector3> corners = stackalloc Vector3[4]
@@ -1138,7 +1277,7 @@ namespace RustToDust.Ymir
                     float fN = Math.Clamp(kSpring * penEff + bumpExtra - cDamp * vCornerN, 0f, mass * (isSion ? 42f : 65f));
                     Vector3 cornerForce = supportDir * fN;
                     supportForce += cornerForce;
-                    supportTorque += Vector3.Cross(r, cornerForce) * torqueScale;
+                    supportTorque += Vector3.Cross(r, cornerForce);
                 }
             }
 
@@ -1219,6 +1358,10 @@ namespace RustToDust.Ymir
                 c.VelY = vy;
                 c.VelZ = vz;
                 c.Speed = MathF.Sqrt(vx * vx + vz * vz);
+                if (_contenderWalkers.TryGetValue(c.Id, out var ws))
+                {
+                    ws.SyncBodyPoseOnly(new Vector3(c.X, c.Y, c.Z), Quaternion.Normalize(q), view.Mass[lane]);
+                }
 
                 float stepDist = MathF.Sqrt((c.X - prevX) * (c.X - prevX) + (c.Z - prevZ) * (c.Z - prevZ));
                 float groundY = State.Terrain.SampleHeight(c.X, c.Z);
@@ -1255,6 +1398,10 @@ namespace RustToDust.Ymir
                 var q = new Quaternion(s.CurrRotX, s.CurrRotY, s.CurrRotZ, s.CurrRotW);
                 var forward = Vector3.Transform(Vector3.UnitZ, q);
                 s.Yaw = MathF.Atan2(forward.X, forward.Z);
+                if (_spectatorWalkers.TryGetValue(s.Id, out var ws))
+                {
+                    ws.SyncBodyPoseOnly(new Vector3(s.X, s.Y, s.Z), Quaternion.Normalize(q), view.Mass[lane]);
+                }
             }
         }
 
@@ -1961,6 +2108,13 @@ namespace RustToDust.Ymir
             shooterGrid.InjectHardpointHeat(mod.HardpointId, mod.Spec.HeatOutput);
             mod.Cooldown = mod.Spec.FireCooldown;
 
+            if (shooterGrid.Spec.IsWalker)
+            {
+                bool isContenderShooter = !isSpectatorShooter;
+                int entityId = (int)(shooterStableId - (isContenderShooter ? ContenderStableIdBase : SpectatorStableIdBase));
+                AddWalkerRecoilImpulse(isContenderShooter, entityId, baseAim, mod.Spec.WeaponDamage);
+            }
+
             if (shooterContender is not null)
             {
                 State.LastGunfireX = shooterPos.X;
@@ -2092,6 +2246,7 @@ namespace RustToDust.Ymir
                 _world.RemoveBody(handle);
                 _contenderBodies.Remove(victim.Id);
             }
+            _contenderWalkers.Remove(victim.Id);
 
             if (shooterContender is not null)
             {
@@ -2116,6 +2271,7 @@ namespace RustToDust.Ymir
                 _world.RemoveBody(handle);
                 _spectatorBodies.Remove(spec.Id);
             }
+            _spectatorWalkers.Remove(spec.Id);
 
             if (shooterContender is not null)
             {

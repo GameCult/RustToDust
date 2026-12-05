@@ -549,7 +549,14 @@ public partial class ArenaRenderer : Node3D
                 {
                     vis.RigDtAccum = 0f;
                     vis.RigSkipFrames = 0;
-                    VehicleRigAnimator.Update(vis.Visual, c, vel, vis.Visual.Root.Basis, dt);
+                    if (c.Grid.Spec.IsWalker && session.TrySampleInterpolatedWalkerPose(true, c.Id, alpha, out var walkerSnap))
+                    {
+                        VehicleRigAnimator.Update(vis.Visual, c, vel, vis.Visual.Root.Basis, dt, in walkerSnap);
+                    }
+                    else
+                    {
+                        VehicleRigAnimator.Update(vis.Visual, c, vel, vis.Visual.Root.Basis, dt);
+                    }
                 }
                 else
                 {
@@ -557,7 +564,14 @@ public partial class ArenaRenderer : Node3D
                     vis.RigSkipFrames++;
                     if (vis.RigSkipFrames >= 2)
                     {
-                        VehicleRigAnimator.Update(vis.Visual, c, vel, vis.Visual.Root.Basis, vis.RigDtAccum);
+                        if (c.Grid.Spec.IsWalker && session.TrySampleInterpolatedWalkerPose(true, c.Id, alpha, out var walkerSnap))
+                        {
+                            VehicleRigAnimator.Update(vis.Visual, c, vel, vis.Visual.Root.Basis, vis.RigDtAccum, in walkerSnap);
+                        }
+                        else
+                        {
+                            VehicleRigAnimator.Update(vis.Visual, c, vel, vis.Visual.Root.Basis, vis.RigDtAccum);
+                        }
                         vis.RigDtAccum = 0f;
                         vis.RigSkipFrames = 0;
                     }
@@ -668,7 +682,14 @@ public partial class ArenaRenderer : Node3D
                     IsGrounded: !s.Grid.Spec.IsVtol);
 
                 vis.Visual.SyncMountedGear(s.Grid);
-                VehicleRigAnimator.Update(vis.Visual, in rigInput, vis.Visual.Root.Basis);
+                if (s.Grid.Spec.IsWalker && session.TrySampleInterpolatedWalkerPose(false, s.Id, alpha, out var walkerSnap))
+                {
+                    VehicleRigAnimator.Update(vis.Visual, in rigInput, vis.Visual.Root.Basis, in walkerSnap);
+                }
+                else
+                {
+                    VehicleRigAnimator.Update(vis.Visual, in rigInput, vis.Visual.Root.Basis);
+                }
             }
 
             vis.Visual.SubmitToPool(_partPool);
