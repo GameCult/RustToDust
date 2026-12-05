@@ -33,6 +33,7 @@ layout(set = 0, binding = 0, std140) uniform VolumetricFrame {
     vec4 flowOriginVoxel;
     vec4 flowInvExtentDt;
     ivec4 flowDeltaImpulse;
+    uvec4 qualityParams;
 } u_frame;
 
 layout(set = 0, binding = 1, std430) readonly buffer EmitterBuffer {
@@ -221,12 +222,12 @@ void main() {
     memoryBarrierShared();
     barrier();
 
-    ivec2 halfRes = ivec2(u_frame.tileGridParams.xy);
+    ivec2 marchRes = ivec2(u_frame.tileGridParams.xy);
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
 
     // Empty-tile fast exit (uniform across workgroup)
     if (sTileCount == 0u) {
-        if (all(lessThan(px, halfRes))) {
+        if (all(lessThan(px, marchRes))) {
             imageStore(u_halfVol, px, vec4(0.0, 0.0, 0.0, 1.0));
         }
         return;
@@ -239,22 +240,29 @@ void main() {
     memoryBarrierShared();
     barrier();
 
-    if (any(greaterThanEqual(px, halfRes))) {
+    if (any(greaterThanEqual(px, marchRes))) {
         return;
     }
 
     ivec2 fullRes = ivec2(u_frame.viewportInfo.xy);
-    ivec2 basePx = px * 2;
+    bool isFullRes = u_frame.qualityParams.z != 0u;
     float dMax = 0.0;
-    for (int dy = 0; dy < 2; dy++) {
-        for (int dx = 0; dx < 2; dx++) {
-            ivec2 sp = min(basePx + ivec2(dx, dy), fullRes - ivec2(1));
-            float linD = linearizeReverseZ(texelFetch(u_depthTex, sp, 0).r);
-            dMax = max(dMax, linD);
+    if (isFullRes) {
+        ivec2 sp = min(px, fullRes - ivec2(1));
+        dMax = linearizeReverseZ(texelFetch(u_depthTex, sp, 0).r);
+    } else {
+        vec2 ratio = vec2(fullRes) / vec2(marchRes);
+        ivec2 px0 = clamp(ivec2(floor(vec2(px) * ratio)), ivec2(0), fullRes - ivec2(1));
+        ivec2 px1 = clamp(ivec2(ceil(vec2(px + ivec2(1)) * ratio)) - ivec2(1), px0, fullRes - ivec2(1));
+        for (int sy = px0.y; sy <= px1.y; sy++) {
+            for (int sx = px0.x; sx <= px1.x; sx++) {
+                float linD = linearizeReverseZ(texelFetch(u_depthTex, ivec2(sx, sy), 0).r);
+                dMax = max(dMax, linD);
+            }
         }
     }
 
-    vec2 fullUv = (vec2(px) * 2.0 + vec2(1.0)) / vec2(fullRes);
+    vec2 fullUv = (vec2(px) + vec2(0.5)) / vec2(marchRes);
     float invCosView;
     vec3 rd = computeRayDirWorld(fullUv, invCosView);
     vec3 ro = u_frame.camPosTime.xyz;
@@ -313,10 +321,10 @@ void main() {
     float t = 0.0;
     int steps = 0;
     int iter = 0;
-    const int MaxSteps = 10;
-    const int MaxIter = 15;
+    int maxSteps = clamp(int(u_frame.qualityParams.x), 1, 64);
+    int maxIter = clamp(int(u_frame.qualityParams.y), 1, 96);
 
-    while ((nextIdx < hitCount || activeMask != 0u) && t < tEndMax && T >= 0.03 && steps < MaxSteps && iter < MaxIter) {
+    while ((nextIdx < hitCount || activeMask != 0u) && t < tEndMax && T >= 0.03 && steps < maxSteps && iter < maxIter) {
         // Empty-space jump directly to nextIdx's t0 whenever no emitter is currently active
         if (activeMask == 0u) {
             float minNext = uintBitsToFloat(hitPack[nextIdx] & 0xFFFFFFE0u);

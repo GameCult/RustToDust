@@ -17,7 +17,8 @@ public enum ClientScreenMode
     ServerBrowser,
     Lobby,
     InMatch,
-    PauseOverlay
+    PauseOverlay,
+    Settings
 }
 
 /// <summary>
@@ -38,12 +39,16 @@ public partial class Main : Node3D
     private Hud _hud = null!;
     private AtmosphereSystem _atmosphere = null!;
     private MainMenu _mainMenu = null!;
+    private SettingsOverlay _settingsOverlay = null!;
     private ServerBrowser _serverBrowser = null!;
     private LobbyScreen _lobbyScreen = null!;
+    private GraphicsSettings _graphicsSettings = new();
     private IClientArenaSession? _session;
     private MatchState? _boundViewState;
     private bool _wasNetConnected;
     private ClientScreenMode _screenMode = ClientScreenMode.MainMenu;
+    private ClientScreenMode _settingsReturnMode = ClientScreenMode.MainMenu;
+    private bool _hasWindowOverride;
     private DirectoryReporter? _directoryReporter;
     private string _directoryUrl = ServerBrowser.DefaultDirectoryUrl;
     private string _publicHostOverride = "auto";
@@ -122,6 +127,8 @@ public partial class Main : Node3D
     public Hud Hud => _hud;
     public AtmosphereSystem Atmosphere => _atmosphere;
     public MainMenu MainMenuOverlay => _mainMenu;
+    public SettingsOverlay SettingsOverlay => _settingsOverlay;
+    public GraphicsSettings GraphicsSettings => _graphicsSettings;
     public ServerBrowser ServerBrowserOverlay => _serverBrowser;
     public LobbyScreen LobbyOverlay => _lobbyScreen;
     public ArenaMapKind MapKind => _mapKind;
@@ -139,9 +146,14 @@ public partial class Main : Node3D
     {
         ClientAssets.EnsureAssetsRootRegistered();
         GetViewport().UseTaa = true;
+        _graphicsSettings = GraphicsSettings.Load(ResolveGraphicsSettingsPath());
+        ApplyGraphicsEnvOverrides(_graphicsSettings);
+        _graphicsSettings.Changed += OnGraphicsSettingsChanged;
+
         _atmosphere = new AtmosphereSystem { Name = "AtmosphereSystem" };
         AddChild(_atmosphere);
         _atmosphere.EnsureInitialized();
+        _atmosphere.ApplyGraphicsSettings(_graphicsSettings);
 
         _terrain = new TerrainRenderer { Name = "Terrain" };
         AddChild(_terrain);
@@ -191,7 +203,21 @@ public partial class Main : Node3D
             }
         };
         _mainMenu.ReturnToMainMenuRequested += ReturnToMainMenu;
+        _mainMenu.SettingsRequested += OpenSettingsFromCurrentScreen;
         AddChild(_mainMenu);
+
+        _settingsOverlay = new SettingsOverlay { Name = "SettingsOverlay" };
+        _settingsOverlay.SetGraphicsValues(
+            _graphicsSettings.VfxResolution,
+            _graphicsSettings.VolumetricSamples,
+            _graphicsSettings.SdfgiQuality,
+            _graphicsSettings.BorderlessFullscreen);
+        _settingsOverlay.GraphicsChanged += (res, samples, sdfgi, fullscreen) =>
+            _graphicsSettings.Apply(res, samples, sdfgi, fullscreen, persist: !IsAutomatedRun);
+        _settingsOverlay.ResetDefaultsRequested += () =>
+            _graphicsSettings.ResetToDefaults(persist: !IsAutomatedRun);
+        _settingsOverlay.BackRequested += CloseSettings;
+        AddChild(_settingsOverlay);
 
         _serverBrowser = new ServerBrowser { Name = "ServerBrowser" };
         _serverBrowser.JoinRequested += OnBrowserJoinRequested;
@@ -324,12 +350,12 @@ public partial class Main : Node3D
         }
         _menuPreviewOut = System.Environment.GetEnvironmentVariable("RTD_MENU_PREVIEW_OUT");
 
-        bool hasWindowOverride = GetCliArg("--windowed", allowBareFlag: true) is not null
+        _hasWindowOverride = GetCliArg("--windowed", allowBareFlag: true) is not null
             || GetCliArg("--resolution", allowBareFlag: true) is not null
             || GetCliArg("-w", allowBareFlag: true) is not null;
-        if (!IsAutomatedRun && !hasWindowOverride)
+        if (!IsAutomatedRun && !_hasWindowOverride)
         {
-            DisplayServer.WindowSetMode(DisplayServer.WindowMode.Fullscreen);
+            ApplyWindowMode(_graphicsSettings.BorderlessFullscreen);
         }
         else if (IsAutomatedRun && DisplayServer.GetName() != "headless")
         {
@@ -368,6 +394,10 @@ public partial class Main : Node3D
         else
         {
             EnterMainMenuBackdrop();
+            if (System.Environment.GetEnvironmentVariable("RTD_OPEN_SETTINGS") == "1")
+            {
+                OpenSettingsFromCurrentScreen();
+            }
         }
 
         if (perfCombat && _session is not null)
@@ -557,6 +587,7 @@ public partial class Main : Node3D
         {
             case ClientScreenMode.MainMenu:
                 _hud.SetMatchHudActive(false);
+                _settingsOverlay.SetSettingsVisible(false);
                 _serverBrowser.SetBrowserVisible(false);
                 _lobbyScreen.SetLobbyVisible(false);
                 _mainMenu.SetOverlayKind(MainMenu.OverlayKind.MainMenu);
@@ -566,6 +597,7 @@ public partial class Main : Node3D
 
             case ClientScreenMode.ServerBrowser:
                 _hud.SetMatchHudActive(false);
+                _settingsOverlay.SetSettingsVisible(false);
                 _mainMenu.SetOverlayKind(MainMenu.OverlayKind.Hidden);
                 _lobbyScreen.SetLobbyVisible(false);
                 _serverBrowser.Configure(_directoryUrl, _callsign, _lastEndpoint);
@@ -576,6 +608,7 @@ public partial class Main : Node3D
 
             case ClientScreenMode.Lobby:
                 _hud.SetMatchHudActive(false);
+                _settingsOverlay.SetSettingsVisible(false);
                 _mainMenu.SetOverlayKind(MainMenu.OverlayKind.Hidden);
                 _serverBrowser.SetBrowserVisible(false);
                 _lobbyScreen.SetLobbyVisible(true);
@@ -584,6 +617,7 @@ public partial class Main : Node3D
                 break;
 
             case ClientScreenMode.InMatch:
+                _settingsOverlay.SetSettingsVisible(false);
                 _mainMenu.SetOverlayKind(MainMenu.OverlayKind.Hidden);
                 _serverBrowser.SetBrowserVisible(false);
                 _lobbyScreen.SetLobbyVisible(false);
@@ -592,12 +626,32 @@ public partial class Main : Node3D
                 break;
 
             case ClientScreenMode.PauseOverlay:
+                _settingsOverlay.SetSettingsVisible(false);
                 _serverBrowser.SetBrowserVisible(false);
                 _lobbyScreen.SetLobbyVisible(false);
                 _arena.Visible = true;
                 _hud.SetMatchHudActive(true);
                 _mainMenu.SetPauseContext(BuildPauseContextLine());
                 _mainMenu.SetOverlayKind(MainMenu.OverlayKind.PauseOverlay);
+                break;
+
+            case ClientScreenMode.Settings:
+                _mainMenu.SetOverlayKind(MainMenu.OverlayKind.Hidden);
+                _serverBrowser.SetBrowserVisible(false);
+                _lobbyScreen.SetLobbyVisible(false);
+                bool showMatchBehind = _settingsReturnMode == ClientScreenMode.PauseOverlay;
+                _arena.Visible = showMatchBehind;
+                _hud.SetMatchHudActive(showMatchBehind);
+                if (!showMatchBehind)
+                {
+                    _dropReticleMesh.Visible = false;
+                }
+                _settingsOverlay.SetGraphicsValues(
+                    _graphicsSettings.VfxResolution,
+                    _graphicsSettings.VolumetricSamples,
+                    _graphicsSettings.SdfgiQuality,
+                    _graphicsSettings.BorderlessFullscreen);
+                _settingsOverlay.SetSettingsVisible(true);
                 break;
         }
         SyncMouseMode();
@@ -955,6 +1009,115 @@ public partial class Main : Node3D
         }
     }
 
+    private void OpenSettingsFromCurrentScreen()
+    {
+        if (_screenMode == ClientScreenMode.PauseOverlay || _screenMode == ClientScreenMode.MainMenu)
+        {
+            _settingsReturnMode = _screenMode;
+        }
+        SetScreenMode(ClientScreenMode.Settings);
+    }
+
+    private void CloseSettings()
+    {
+        if (_screenMode == ClientScreenMode.Settings)
+        {
+            SetScreenMode(_settingsReturnMode);
+        }
+    }
+
+    private void OnGraphicsSettingsChanged(GraphicsSettings settings)
+    {
+        _atmosphere.ApplyGraphicsSettings(settings);
+        _settingsOverlay?.SetGraphicsValues(
+            settings.VfxResolution,
+            settings.VolumetricSamples,
+            settings.SdfgiQuality,
+            settings.BorderlessFullscreen);
+        if (!IsAutomatedRun && DisplayServer.GetName() != "headless")
+        {
+            ApplyWindowMode(settings.BorderlessFullscreen);
+        }
+    }
+
+    private static string? ResolveGraphicsSettingsPath()
+    {
+        try
+        {
+            return ProjectSettings.GlobalizePath("user://" + GraphicsSettings.DefaultFileName);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static void ApplyGraphicsEnvOverrides(GraphicsSettings settings)
+    {
+        string? resEnv = System.Environment.GetEnvironmentVariable("RTD_VFX_RES");
+        if (!string.IsNullOrWhiteSpace(resEnv))
+        {
+            VfxResolutionScale? parsed = resEnv.Trim().ToLowerInvariant() switch
+            {
+                "half" or "0.5" or "0.5x" => VfxResolutionScale.Half,
+                "threequarter" or "three_quarter" or "high" or "0.75" or "0.75x" => VfxResolutionScale.ThreeQuarter,
+                "full" or "1.0" or "1.0x" or "native" => VfxResolutionScale.Full,
+                _ => null
+            };
+            if (parsed.HasValue)
+            {
+                settings.SetVfxResolution(parsed.Value, persist: false);
+            }
+        }
+
+        string? samplesEnv = System.Environment.GetEnvironmentVariable("RTD_VFX_SAMPLES");
+        if (!string.IsNullOrWhiteSpace(samplesEnv))
+        {
+            VolumetricSamples? parsed = samplesEnv.Trim().ToLowerInvariant() switch
+            {
+                "low" or "8" => VolumetricSamples.Low,
+                "medium" or "10" => VolumetricSamples.Medium,
+                "high" or "16" => VolumetricSamples.High,
+                "ultra" or "24" => VolumetricSamples.Ultra,
+                _ => null
+            };
+            if (parsed.HasValue)
+            {
+                settings.SetVolumetricSamples(parsed.Value, persist: false);
+            }
+        }
+
+        string? sdfgiEnv = System.Environment.GetEnvironmentVariable("RTD_SDFGI_QUALITY");
+        if (!string.IsNullOrWhiteSpace(sdfgiEnv))
+        {
+            SdfgiQuality? parsed = sdfgiEnv.Trim().ToLowerInvariant() switch
+            {
+                "off" => SdfgiQuality.Off,
+                "balanced" => SdfgiQuality.Balanced,
+                "high" => SdfgiQuality.High,
+                _ => null
+            };
+            if (parsed.HasValue)
+            {
+                settings.SetSdfgiQuality(parsed.Value, persist: false);
+            }
+        }
+    }
+
+    private static void ApplyWindowMode(bool borderlessFullscreen)
+    {
+        if (DisplayServer.GetName() == "headless")
+        {
+            return;
+        }
+        var current = DisplayServer.WindowGetMode();
+        bool isFullscreen = current == DisplayServer.WindowMode.Fullscreen || current == DisplayServer.WindowMode.ExclusiveFullscreen;
+        if (isFullscreen != borderlessFullscreen)
+        {
+            DisplayServer.WindowSetMode(borderlessFullscreen ? DisplayServer.WindowMode.Fullscreen : DisplayServer.WindowMode.Windowed);
+        }
+    }
+
     private void ToggleBorderlessFullscreen()
     {
         if (DisplayServer.GetName() == "headless")
@@ -962,14 +1125,9 @@ public partial class Main : Node3D
             return;
         }
         var mode = DisplayServer.WindowGetMode();
-        if (mode == DisplayServer.WindowMode.Fullscreen || mode == DisplayServer.WindowMode.ExclusiveFullscreen)
-        {
-            DisplayServer.WindowSetMode(DisplayServer.WindowMode.Windowed);
-        }
-        else
-        {
-            DisplayServer.WindowSetMode(DisplayServer.WindowMode.Fullscreen);
-        }
+        bool nextFullscreen = !(mode == DisplayServer.WindowMode.Fullscreen || mode == DisplayServer.WindowMode.ExclusiveFullscreen);
+        DisplayServer.WindowSetMode(nextFullscreen ? DisplayServer.WindowMode.Fullscreen : DisplayServer.WindowMode.Windowed);
+        _graphicsSettings.SetBorderlessFullscreen(nextFullscreen, persist: !IsAutomatedRun);
     }
 
     private void SyncMouseMode()
@@ -1148,6 +1306,14 @@ public partial class Main : Node3D
                 if (key.Keycode == Key.Escape)
                 {
                     SetScreenMode(ClientScreenMode.InMatch);
+                }
+                return;
+            }
+            if (_screenMode == ClientScreenMode.Settings)
+            {
+                if (key.Keycode == Key.Escape)
+                {
+                    CloseSettings();
                 }
                 return;
             }
@@ -1603,7 +1769,7 @@ public partial class Main : Node3D
             Rid vpRid = GetViewport().GetViewportRid();
             double vpGpuMs = RenderingServer.ViewportGetMeasuredRenderTimeGpu(vpRid);
             double vpCpuMs = RenderingServer.ViewportGetMeasuredRenderTimeCpu(vpRid);
-            GD.Print($"Cut10bGpuMs: total={volFx.LastTotalGpuMs:F3} flow={volFx.LastFlowGpuMs:F3} cull={volFx.LastCullGpuMs:F3} march={volFx.LastMarchGpuMs:F3} comp={volFx.LastCompGpuMs:F3} viewportGpuMs={vpGpuMs:F2} viewportCpuMs={vpCpuMs:F2}");
+            GD.Print($"Cut10bGpuMs: total={volFx.LastTotalGpuMs:F3} flow={volFx.LastFlowGpuMs:F3} cull={volFx.LastCullGpuMs:F3} march={volFx.LastMarchGpuMs:F3} comp={volFx.LastCompGpuMs:F3} marchSize={volFx.LastMarchSize.X}x{volFx.LastMarchSize.Y} maxSteps={volFx.CurrentMaxSteps} maxIter={volFx.CurrentMaxIter} vfxRes={_graphicsSettings.VfxResolution} volSamples={_graphicsSettings.VolumetricSamples} sdfgi={_graphicsSettings.SdfgiQuality} viewportGpuMs={vpGpuMs:F2} viewportCpuMs={vpCpuMs:F2}");
             if (_perfViewportGpuMs.Count > 10)
             {
                 var steadyGpu = new List<double>(_perfViewportGpuMs.Count - 10);

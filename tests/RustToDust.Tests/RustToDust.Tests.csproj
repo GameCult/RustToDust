@@ -18,6 +18,7 @@
   <ItemGroup>
     <Compile Include="..\..\client\WalkerFootstepTracker.cs" Link="Client\WalkerFootstepTracker.cs" />
     <Compile Include="..\..\client\CameraJuiceState.cs" Link="Client\CameraJuiceState.cs" />
+    <Compile Include="..\..\client\GraphicsSettings.cs" Link="Client\GraphicsSettings.cs" />
   </ItemGroup>
 
   <ItemGroup>
