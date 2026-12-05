@@ -113,7 +113,7 @@ namespace RustToDust.Net
                 RemoteEndPoint = serverEndPoint,
                 ConnectionId = 0x52544431,
                 ResendDelayMs = 100,
-                MaxFragmentBytes = SnapshotCodec.MaxLatestDatagramBytes,
+                MaxFragmentBytes = SnapshotCodec.MaxLatestFrameBytes,
                 MaxPayloadBytes = 256 * 1024,
                 MaxPendingReliablePackets = 2048
             });

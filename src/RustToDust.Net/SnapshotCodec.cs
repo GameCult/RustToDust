@@ -133,9 +133,12 @@ namespace RustToDust.Net
         public const string SchemaEventsId = "rtd.evt";
         public const string BodyMatchId = "m";
 
+        // CultNetRudpPacketCodec fixed header (36) + "latest" (6) = 42 bytes
+        public const int CultNetRudpLatestOverheadBytes = 42;
         // CultMeshRealtimeWireProtocol fixed header (37) + "latest" (6) + "rtd.snap" (8) + "m" (1) = 52 bytes
         public const int CultMeshLatestOverheadBytes = 52;
-        public const int MaxLatestPayloadBytes = MaxLatestDatagramBytes - CultMeshLatestOverheadBytes; // 1100 bytes
+        public const int MaxLatestFrameBytes = MaxLatestDatagramBytes - CultNetRudpLatestOverheadBytes; // 1110 bytes
+        public const int MaxLatestPayloadBytes = MaxLatestFrameBytes - CultMeshLatestOverheadBytes; // 1058 bytes
 
         public static byte[] WrapLatest(ReadOnlySpan<byte> payload, long producerEpoch, long sequence, string schemaId = SchemaLatestId)
         {
@@ -150,10 +153,10 @@ namespace RustToDust.Net
                 Payload = payload.ToArray()
             };
             byte[] encoded = CultMeshRealtimeWireProtocol.EncodeFrame(frame);
-            if (encoded.Length > MaxLatestDatagramBytes)
+            if (encoded.Length > MaxLatestFrameBytes)
             {
                 throw new InvalidOperationException(
-                    $"Latest packet exceeded {MaxLatestDatagramBytes}B MTU cap ({encoded.Length}B).");
+                    $"Latest frame exceeded {MaxLatestFrameBytes}B cap ({encoded.Length}B; UDP wire cap {MaxLatestDatagramBytes}B).");
             }
             return encoded;
         }

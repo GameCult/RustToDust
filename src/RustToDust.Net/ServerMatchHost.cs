@@ -92,7 +92,7 @@ namespace RustToDust.Net
                 Socket = _socket,
                 ConnectionId = 0x52544431,
                 ResendDelayMs = 100,
-                MaxFragmentBytes = SnapshotCodec.MaxLatestDatagramBytes,
+                MaxFragmentBytes = SnapshotCodec.MaxLatestFrameBytes,
                 MaxPayloadBytes = 256 * 1024,
                 MaxPendingReliablePackets = 2048
             });
@@ -704,12 +704,14 @@ namespace RustToDust.Net
                             }
                             break;
                         case DropPickedUpEvent dp:
-                            if (dp.ContenderId == obsId ||
-                                _session.IsEntityInPeerPvs(obsId, true, dp.ContenderId) ||
-                                peer.SentDropIds.Contains(dp.DropId))
+                            bool pickerInPvs = dp.ContenderId == obsId ||
+                                _session.IsEntityInPeerPvs(obsId, true, dp.ContenderId);
+                            if (pickerInPvs || peer.SentDropIds.Contains(dp.DropId))
                             {
                                 peer.SentDropIds.Remove(dp.DropId);
-                                filtered.Add(dp);
+                                filtered.Add(pickerInPvs
+                                    ? dp
+                                    : new DropPickedUpEvent { DropId = dp.DropId, ContenderId = -1 });
                             }
                             break;
                         case TerrainStampEvent stamp:
@@ -818,10 +820,6 @@ namespace RustToDust.Net
                 if (c.Id == obsId)
                 {
                     pvsMask |= (ushort)(1 << c.Id);
-                    if (c.Grid.Spec.IsWalker && _session.TrySampleInterpolatedWalkerPose(true, c.Id, 1f, out var lw))
-                    {
-                        walkerCandidates.Add((0f, new NetWalkerEntry { IsContender = true, EntityId = (byte)c.Id, Snapshot = lw }));
-                    }
                     continue;
                 }
 
