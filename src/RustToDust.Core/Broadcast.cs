@@ -74,8 +74,8 @@ namespace RustToDust.Core
             Emit(timestamp, BroadcastKind.Elimination, line);
         }
 
-        public void EmitVictory(float timestamp, int winnerId) =>
+        public void EmitVictory(float timestamp, int winnerId, ArenaMapKind mapKind = ArenaMapKind.Desert) =>
             Emit(timestamp, BroadcastKind.Victory,
-                $"Contender {winnerId + 1:00} outlasts the dust and the gallery's patience. Broadcast closes with reluctant applause.");
+                $"Contender {winnerId + 1:00} {(mapKind == ArenaMapKind.Sion ? "outlasts the alpine ring" : "outlasts the dust")} and the gallery's patience. Broadcast closes with reluctant applause.");
     }
 }

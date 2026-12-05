@@ -5,6 +5,214 @@ namespace RustToDust.Core
 {
     public delegate bool LineOfSightCheck(float ax, float ay, float az, float bx, float by, float bz);
 
+    public struct PhysicalAimTracker
+    {
+        public float AimYawWorld;
+        public float AimPitchRad;
+        public bool HasTarget;
+        public int TargetId;
+        public float EstPosX;
+        public float EstPosY;
+        public float EstPosZ;
+        public float EstVelX;
+        public float EstVelY;
+        public float EstVelZ;
+        public float PrevSampleX;
+        public float PrevSampleY;
+        public float PrevSampleZ;
+        public bool HasPrevSample;
+        public float DynamicSpreadRad;
+
+        public void Reset(float yaw)
+        {
+            AimYawWorld = MatchRules.NormalizeAngle(yaw);
+            AimPitchRad = 0f;
+            HasTarget = false;
+            TargetId = -1;
+            EstPosX = 0f;
+            EstPosY = 0f;
+            EstPosZ = 0f;
+            EstVelX = 0f;
+            EstVelY = 0f;
+            EstVelZ = 0f;
+            PrevSampleX = 0f;
+            PrevSampleY = 0f;
+            PrevSampleZ = 0f;
+            HasPrevSample = false;
+            DynamicSpreadRad = 0.012f;
+        }
+    }
+
+    public static class AimTrackerHelper
+    {
+        private const float TauVel = 0.38f;
+        private const float TauPos = 0.16f;
+
+        public static void StepTrackedAim(
+            ref PhysicalAimTracker tracker,
+            ChassisGrid shooterGrid,
+            Vector3 shooterEyePos,
+            float shooterYaw,
+            float shooterSpeed,
+            float shooterYawRate,
+            ContenderState? target,
+            float dt,
+            out float aimX,
+            out float aimY,
+            out float aimZ,
+            out bool wantFire,
+            float maxFireRange = 165f)
+        {
+            float coreRatio = shooterGrid.MaxCoreHp > 0f
+                ? Math.Clamp(shooterGrid.CoreHp / shooterGrid.MaxCoreHp, 0f, 1f)
+                : 1f;
+            float healthRatio = 0.5f + 0.5f * coreRatio;
+            var spec = shooterGrid.Spec;
+            float yawDegS = Math.Clamp(185f - spec.MassKg * 0.022f, 65f, 165f) * healthRatio;
+            float pitchDegS = Math.Clamp(135f - spec.MassKg * 0.015f, 52f, 120f) * healthRatio;
+            const float degToRad = MathF.PI / 180f;
+            float yawRadS = yawDegS * degToRad;
+            float pitchRadS = pitchDegS * degToRad;
+            float safeDt = MathF.Max(1e-4f, dt);
+
+            if (target is null)
+            {
+                tracker.HasTarget = false;
+                tracker.TargetId = -1;
+                tracker.HasPrevSample = false;
+                tracker.EstVelX = 0f;
+                tracker.EstVelY = 0f;
+                tracker.EstVelZ = 0f;
+                tracker.DynamicSpreadRad = 0.012f;
+
+                float yawDiff = MatchRules.NormalizeAngle(shooterYaw - tracker.AimYawWorld);
+                float maxYawStep = yawRadS * 0.45f * safeDt;
+                tracker.AimYawWorld = MatchRules.NormalizeAngle(
+                    tracker.AimYawWorld + Math.Clamp(yawDiff, -maxYawStep, maxYawStep));
+
+                float pitchDiff = 0f - tracker.AimPitchRad;
+                float maxPitchStep = pitchRadS * 0.45f * safeDt;
+                tracker.AimPitchRad = Math.Clamp(
+                    tracker.AimPitchRad + Math.Clamp(pitchDiff, -maxPitchStep, maxPitchStep),
+                    -1.25f,
+                    1.35f);
+
+                float cosP = MathF.Cos(tracker.AimPitchRad);
+                Vector3 idleDir = new Vector3(
+                    MathF.Sin(tracker.AimYawWorld) * cosP,
+                    MathF.Sin(tracker.AimPitchRad),
+                    MathF.Cos(tracker.AimYawWorld) * cosP);
+                Vector3 idlePt = shooterEyePos + idleDir * 25f;
+                aimX = idlePt.X;
+                aimY = idlePt.Y;
+                aimZ = idlePt.Z;
+                wantFire = false;
+                return;
+            }
+
+            Vector3 targetPos = new Vector3(
+                target.X,
+                MatchRules.GetTargetAimY(target.Y, target.Grid.Spec.HalfHeight),
+                target.Z);
+
+            if (!tracker.HasTarget || tracker.TargetId != target.Id || !tracker.HasPrevSample)
+            {
+                tracker.HasTarget = true;
+                tracker.TargetId = target.Id;
+                tracker.EstPosX = targetPos.X;
+                tracker.EstPosY = targetPos.Y;
+                tracker.EstPosZ = targetPos.Z;
+                tracker.EstVelX = 0f;
+                tracker.EstVelY = 0f;
+                tracker.EstVelZ = 0f;
+                tracker.PrevSampleX = targetPos.X;
+                tracker.PrevSampleY = targetPos.Y;
+                tracker.PrevSampleZ = targetPos.Z;
+                tracker.HasPrevSample = true;
+            }
+            else
+            {
+                float alphaVel = 1f - MathF.Exp(-safeDt / TauVel);
+                float alphaPos = 1f - MathF.Exp(-safeDt / TauPos);
+                Vector3 prevSample = new Vector3(tracker.PrevSampleX, tracker.PrevSampleY, tracker.PrevSampleZ);
+                Vector3 rawObsVel = (targetPos - prevSample) / safeDt;
+                Vector3 obsVel = new Vector3(
+                    Math.Clamp(rawObsVel.X, -70f, 70f),
+                    Math.Clamp(rawObsVel.Y, -70f, 70f),
+                    Math.Clamp(rawObsVel.Z, -70f, 70f));
+                tracker.PrevSampleX = targetPos.X;
+                tracker.PrevSampleY = targetPos.Y;
+                tracker.PrevSampleZ = targetPos.Z;
+
+                Vector3 estVel = new Vector3(tracker.EstVelX, tracker.EstVelY, tracker.EstVelZ);
+                estVel += (obsVel - estVel) * alphaVel;
+                Vector3 estPos = new Vector3(tracker.EstPosX, tracker.EstPosY, tracker.EstPosZ);
+                estPos = Vector3.Lerp(estPos + estVel * safeDt, targetPos, alphaPos);
+
+                tracker.EstVelX = estVel.X;
+                tracker.EstVelY = estVel.Y;
+                tracker.EstVelZ = estVel.Z;
+                tracker.EstPosX = estPos.X;
+                tracker.EstPosY = estPos.Y;
+                tracker.EstPosZ = estPos.Z;
+            }
+
+            Vector3 toActual = targetPos - shooterEyePos;
+            float dist = toActual.Length();
+            float leadTime = 0.22f * Math.Clamp(dist / 120f, 0f, 1f);
+            Vector3 leadPos = new Vector3(tracker.EstPosX, tracker.EstPosY, tracker.EstPosZ) +
+                              new Vector3(tracker.EstVelX, tracker.EstVelY, tracker.EstVelZ) * leadTime;
+
+            Vector3 toLead = leadPos - shooterEyePos;
+            float leadHoriz = MathF.Sqrt(toLead.X * toLead.X + toLead.Z * toLead.Z);
+            float desiredYaw = leadHoriz > 1e-4f ? MathF.Atan2(toLead.X, toLead.Z) : tracker.AimYawWorld;
+            float desiredPitch = Math.Clamp(MathF.Atan2(toLead.Y, MathF.Max(1e-3f, leadHoriz)), -1.25f, 1.35f);
+
+            float yawStep = yawRadS * safeDt;
+            float yawErr = MatchRules.NormalizeAngle(desiredYaw - tracker.AimYawWorld);
+            tracker.AimYawWorld = MatchRules.NormalizeAngle(
+                tracker.AimYawWorld + Math.Clamp(yawErr, -yawStep, yawStep));
+
+            float pitchStep = pitchRadS * safeDt;
+            float pitchErr = desiredPitch - tracker.AimPitchRad;
+            tracker.AimPitchRad = Math.Clamp(
+                tracker.AimPitchRad + Math.Clamp(pitchErr, -pitchStep, pitchStep),
+                -1.25f,
+                1.35f);
+
+            float cosPitch = MathF.Cos(tracker.AimPitchRad);
+            Vector3 slewedDir = new Vector3(
+                MathF.Sin(tracker.AimYawWorld) * cosPitch,
+                MathF.Sin(tracker.AimPitchRad),
+                MathF.Cos(tracker.AimYawWorld) * cosPitch);
+
+            float rayDist = MathF.Max(10f, dist);
+            Vector3 aimPt = shooterEyePos + slewedDir * rayDist;
+            aimX = aimPt.X;
+            aimY = aimPt.Y;
+            aimZ = aimPt.Z;
+
+            Vector3 actualDir = dist > 1e-4f ? toActual / dist : slewedDir;
+            float angErr = MathF.Acos(Math.Clamp(Vector3.Dot(slewedDir, actualDir), -1f, 1f));
+
+            Vector3 targetVel = new Vector3(target.VelX, target.VelY, target.VelZ);
+            if (targetVel.LengthSquared() < 1e-4f)
+            {
+                targetVel = new Vector3(tracker.EstVelX, tracker.EstVelY, tracker.EstVelZ);
+            }
+            Vector3 perpVel = targetVel - actualDir * Vector3.Dot(targetVel, actualDir);
+            float vPerp = perpVel.Length();
+            float crossOmega = vPerp / MathF.Max(8f, dist);
+
+            tracker.DynamicSpreadRad = Math.Clamp(
+                0.012f + crossOmega * 0.18f + shooterSpeed * 0.0012f + MathF.Abs(shooterYawRate) * 0.032f,
+                0.010f,
+                0.145f);
+
+            wantFire = dist <= maxFireRange && angErr <= 0.24f;
+        }
+    }
+
     public static class MatchRules
     {
         public const float VtolMinClearanceAgl = 2.5f;
@@ -91,9 +299,6 @@ namespace RustToDust.Core
                 float goalX = 0f;
                 float goalZ = 0f;
                 bool hasGoal = false;
-                bool wantFire = false;
-                float aimX = ai.X + MathF.Sin(ai.Yaw) * 25f;
-                float aimZ = ai.Z + MathF.Cos(ai.Yaw) * 25f;
 
                 // 1. Stay inside the shrinking Safe Circle
                 if (distFromCenter > safeLimit)
@@ -134,11 +339,19 @@ namespace RustToDust.Core
                 }
                 ai.AiTargetContenderId = target?.Id;
 
-                // 3. Scavenge nearby upgrades when safe
+                // 3. Scavenge nearby chassis & module upgrades
+                bool inStarter = string.Equals(ai.Grid.Spec.Id, "jackal", StringComparison.OrdinalIgnoreCase);
                 if (!hasGoal && ai.AiScavengeCooldown <= 0f)
                 {
+                    float scavengeRadius = (inStarter || CountMountedWeapons(ai.Grid) < 2)
+                        ? (state.MapKind == ArenaMapKind.Sion ? 340f : 260f)
+                        : 140f;
+                    float scavengeRadiusSq = scavengeRadius * scavengeRadius;
+                    int currentUpgradeScore = Catalog.GetChassisUpgradeScore(ai.Grid.Spec);
+
                     GroundDrop? bestDrop = null;
-                    float bestDropDistSq = 85f * 85f;
+                    float bestDropScore = float.PositiveInfinity;
+                    float bestDropDistSq = float.PositiveInfinity;
                     for (int d = 0; d < state.GroundDrops.Count; d++)
                     {
                         var drop = state.GroundDrops[d];
@@ -147,7 +360,8 @@ namespace RustToDust.Core
                             continue;
                         }
 
-                        if (drop.Chassis is not null && drop.Chassis.MassKg <= ai.Grid.Spec.MassKg)
+                        if (drop.Chassis is not null &&
+                            Catalog.GetChassisUpgradeScore(drop.Chassis) <= currentUpgradeScore)
                         {
                             continue;
                         }
@@ -155,8 +369,16 @@ namespace RustToDust.Core
                         float dx = drop.X - ai.X;
                         float dz = drop.Z - ai.Z;
                         float d2 = dx * dx + dz * dz;
-                        if (d2 < bestDropDistSq)
+                        if (d2 > scavengeRadiusSq)
                         {
+                            continue;
+                        }
+
+                        float dist = MathF.Sqrt(d2);
+                        float score = (inStarter && drop.Chassis is not null) ? dist * 0.45f : dist;
+                        if (score < bestDropScore)
+                        {
+                            bestDropScore = score;
                             bestDropDistSq = d2;
                             bestDrop = drop;
                         }
@@ -164,9 +386,38 @@ namespace RustToDust.Core
 
                     if (bestDrop is not null)
                     {
-                        goalX = bestDrop.X;
-                        goalZ = bestDrop.Z;
-                        hasGoal = true;
+                        bool pushScavenge;
+                        if (target is null)
+                        {
+                            pushScavenge = true;
+                        }
+                        else
+                        {
+                            float enemyDist = MathF.Sqrt(bestEnemyDistSq);
+                            if (inStarter)
+                            {
+                                if (bestDrop.Chassis is not null)
+                                {
+                                    float dropDist = MathF.Sqrt(bestDropDistSq);
+                                    pushScavenge = dropDist < enemyDist * 0.85f || enemyDist > 65f;
+                                }
+                                else
+                                {
+                                    pushScavenge = enemyDist > 65f;
+                                }
+                            }
+                            else
+                            {
+                                pushScavenge = enemyDist > 65f;
+                            }
+                        }
+
+                        if (pushScavenge)
+                        {
+                            goalX = bestDrop.X;
+                            goalZ = bestDrop.Z;
+                            hasGoal = true;
+                        }
 
                         if (bestDropDistSq <= MatchState.PickupRadius * MatchState.PickupRadius)
                         {
@@ -178,7 +429,7 @@ namespace RustToDust.Core
                             {
                                 state.TrySwapNearbyChassis(ai.Id);
                             }
-                            ai.AiScavengeCooldown = 2.5f;
+                            ai.AiScavengeCooldown = MathF.Max(ai.AiScavengeCooldown, 2.5f);
                         }
                     }
                 }
@@ -186,11 +437,7 @@ namespace RustToDust.Core
                 // 4. Combat or third-party gunfire investigation
                 if (target is not null)
                 {
-                    aimX = target.X;
-                    aimZ = target.Z;
                     float dist = MathF.Sqrt(bestEnemyDistSq);
-                    wantFire = dist <= 165f;
-
                     if (!hasGoal)
                     {
                         if (dist > 75f)
@@ -250,11 +497,42 @@ namespace RustToDust.Core
                 {
                     ai.VerticalThrottleCmd = 0f;
                 }
+
+                float shooterYawRate = ai.SteerCmd * ai.Grid.ComputeTurnRate();
+                AimTrackerHelper.StepTrackedAim(
+                    ref ai.AimTracker,
+                    ai.Grid,
+                    new Vector3(ai.X, aiEyeY, ai.Z),
+                    ai.Yaw,
+                    ai.Speed,
+                    shooterYawRate,
+                    target,
+                    dt,
+                    out float aimX,
+                    out float aimY,
+                    out float aimZ,
+                    out bool wantFire,
+                    maxFireRange: 165f);
+
                 ai.AimX = aimX;
-                ai.AimY = target is not null ? GetTargetAimY(target.Y, target.Grid.Spec.HalfHeight) : float.NaN;
+                ai.AimY = aimY;
                 ai.AimZ = aimZ;
+                ai.AiAimSpreadRad = ai.AimTracker.DynamicSpreadRad;
                 ai.FireCmd = wantFire;
             }
+        }
+
+        private static int CountMountedWeapons(ChassisGrid grid)
+        {
+            int count = 0;
+            for (int i = 0; i < grid.Mounted.Count; i++)
+            {
+                if (grid.Mounted[i].Spec.Kind == HardpointKind.Weapon)
+                {
+                    count++;
+                }
+            }
+            return count;
         }
 
         public static void ComputeSpectatorBehavior(
@@ -264,11 +542,31 @@ namespace RustToDust.Core
             out float goalZ,
             out float aimX,
             out float aimZ,
-            out bool shouldFire)
+            out bool shouldFire,
+            float dt = 1f / 60f)
         {
+            float specEyeY = GetObserverEyeY(spec.Y, spec.Grid.Spec.HalfHeight);
             if (spec.Stance == SpectatorStance.Neutral || !spec.TargetContenderId.HasValue)
             {
                 (goalX, goalZ) = state.Spectators.GetNeutralGoal(spec, state.Terrain, state.ArenaCoverBoxes, state.SionMap);
+                AimTrackerHelper.StepTrackedAim(
+                    ref spec.AimTracker,
+                    spec.Grid,
+                    new Vector3(spec.X, specEyeY, spec.Z),
+                    spec.Yaw,
+                    0f,
+                    0f,
+                    target: null,
+                    dt,
+                    out float idleAimX,
+                    out float idleAimY,
+                    out float idleAimZ,
+                    out _);
+                spec.AimX = idleAimX;
+                spec.AimY = idleAimY;
+                spec.AimZ = idleAimZ;
+                spec.DynamicAimSpreadRad = spec.AimTracker.DynamicSpreadRad;
+                spec.FireCmd = false;
                 aimX = 0f;
                 aimZ = 0f;
                 shouldFire = false;
@@ -285,6 +583,24 @@ namespace RustToDust.Core
             if (target is null || !target.Alive)
             {
                 (goalX, goalZ) = state.Spectators.GetNeutralGoal(spec, state.Terrain, state.ArenaCoverBoxes, state.SionMap);
+                AimTrackerHelper.StepTrackedAim(
+                    ref spec.AimTracker,
+                    spec.Grid,
+                    new Vector3(spec.X, specEyeY, spec.Z),
+                    spec.Yaw,
+                    0f,
+                    0f,
+                    target: null,
+                    dt,
+                    out float idleAimX,
+                    out float idleAimY,
+                    out float idleAimZ,
+                    out _);
+                spec.AimX = idleAimX;
+                spec.AimY = idleAimY;
+                spec.AimZ = idleAimZ;
+                spec.DynamicAimSpreadRad = spec.AimTracker.DynamicSpreadRad;
+                spec.FireCmd = false;
                 aimX = 0f;
                 aimZ = 0f;
                 shouldFire = false;
@@ -298,8 +614,26 @@ namespace RustToDust.Core
                 bool hasMemory = spec.TimeSinceLastSeen < SpectatorRing.TargetMemoryDuration;
                 float focusX = spec.LastKnownTargetX;
                 float focusZ = spec.LastKnownTargetZ;
+                AimTrackerHelper.StepTrackedAim(
+                    ref spec.AimTracker,
+                    spec.Grid,
+                    new Vector3(spec.X, specEyeY, spec.Z),
+                    spec.Yaw,
+                    0f,
+                    0f,
+                    target: null,
+                    dt,
+                    out _,
+                    out float occAimY,
+                    out _,
+                    out _);
+                spec.DynamicAimSpreadRad = spec.AimTracker.DynamicSpreadRad;
+                spec.FireCmd = false;
                 aimX = focusX;
                 aimZ = focusZ;
+                spec.AimX = aimX;
+                spec.AimY = occAimY;
+                spec.AimZ = aimZ;
 
                 if (!hasMemory)
                 {
@@ -377,9 +711,6 @@ namespace RustToDust.Core
                 return;
             }
 
-            aimX = target.X;
-            aimZ = target.Z;
-
             float dx = target.X - spec.X;
             float dz = target.Z - spec.Z;
             float dist = MathF.Sqrt(dx * dx + dz * dz);
@@ -396,7 +727,30 @@ namespace RustToDust.Core
                 goalZ = target.Z + MathF.Sin(angle) * (spec.PreferredRange * 0.85f);
             }
 
-            shouldFire = dist <= 255f;
+            float specSpeed = MathF.Sqrt(spec.VelX * spec.VelX + spec.VelZ * spec.VelZ);
+            float desiredYaw = dist > 1e-3f ? MathF.Atan2(dx, dz) : spec.Yaw;
+            float yawErr = NormalizeAngle(desiredYaw - spec.Yaw);
+            float yawRate = Math.Clamp(yawErr * 3f, -5f, 5f);
+
+            AimTrackerHelper.StepTrackedAim(
+                ref spec.AimTracker,
+                spec.Grid,
+                new Vector3(spec.X, specEyeY, spec.Z),
+                spec.Yaw,
+                specSpeed,
+                yawRate,
+                target,
+                dt,
+                out aimX,
+                out float aimY,
+                out aimZ,
+                out shouldFire,
+                maxFireRange: 255f);
+
+            spec.AimX = aimX;
+            spec.AimY = aimY;
+            spec.AimZ = aimZ;
+            spec.DynamicAimSpreadRad = spec.AimTracker.DynamicSpreadRad;
 
             // Tourists self-throttle when their Imperial weapons run hot
             if (shouldFire && spec.Tier == SpectatorTier.Tourist)
@@ -412,6 +766,8 @@ namespace RustToDust.Core
                     }
                 }
             }
+
+            spec.FireCmd = shouldFire;
         }
 
         public static void AdvanceTracers(MatchState state, float dt)
@@ -473,7 +829,7 @@ namespace RustToDust.Core
             if (aliveCount <= 1 && state.Player.Alive)
             {
                 state.Phase = MatchPhase.Victory;
-                state.Broadcast.EmitVictory(state.Time, state.Player.Id);
+                state.Broadcast.EmitVictory(state.Time, state.Player.Id, state.MapKind);
             }
         }
 

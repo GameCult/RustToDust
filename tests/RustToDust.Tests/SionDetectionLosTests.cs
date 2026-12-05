@@ -387,6 +387,8 @@ namespace RustToDust.Tests
                     var (openPx, openPz) = FindClearBuildingAdjacentSpot(sion, bldg.CenterX + 10f, z1);
                     session.SetContenderPose(player.Id, openPx, openPz, yaw: 0f);
                 }
+                float facePlayerYaw = MathF.Atan2(player.X - ai.X, player.Z - ai.Z);
+                session.SetContenderPose(ai.Id, bldg.CenterX, z1, yaw: facePlayerYaw);
 
                 for (int t = 0; t <= phase; t++)
                 {

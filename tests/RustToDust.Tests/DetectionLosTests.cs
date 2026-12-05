@@ -452,9 +452,14 @@ namespace RustToDust.Tests
             // Test breaking LOS across multiple step-tick phases (would catch any % 3 stagger!)
             for (int phase = 0; phase < 3; phase++)
             {
-                // Place both on the same open side of the cover box within firing range (< 165m)
-                session.SetContenderPose(ai.Id, box.X, box.Z - box.HalfZ - 14f, yaw: 0f);
-                session.SetContenderPose(player.Id, box.X + 18f, box.Z - box.HalfZ - 14f, yaw: 0f);
+                // Place both on the same open side of the cover box within firing range (< 165m), AI facing player
+                float openAiX = box.X;
+                float openAiZ = box.Z - box.HalfZ - 14f;
+                float openPlayerX = box.X + 18f;
+                float openPlayerZ = box.Z - box.HalfZ - 14f;
+                float facePlayerYaw = MathF.Atan2(openPlayerX - openAiX, openPlayerZ - openAiZ);
+                session.SetContenderPose(ai.Id, openAiX, openAiZ, yaw: facePlayerYaw);
+                session.SetContenderPose(player.Id, openPlayerX, openPlayerZ, yaw: 0f);
 
                 // Advance `phase` ticks in open LOS; open-LOS acquisition must be immediate on tick 0!
                 for (int t = 0; t <= phase; t++)

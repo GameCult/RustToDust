@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Numerics;
 
 namespace RustToDust.Core
 {
@@ -72,7 +73,51 @@ namespace RustToDust.Core
         public float Y { get; set; }
         public float Z { get; set; }
         public float Yaw { get; set; }
+
+        public float PrevX { get; set; }
+        public float PrevY { get; set; }
+        public float PrevZ { get; set; }
+        public float PrevRotX { get; set; }
+        public float PrevRotY { get; set; }
+        public float PrevRotZ { get; set; }
+        public float PrevRotW { get; set; } = 1f;
+        public float CurrRotX { get; set; }
+        public float CurrRotY { get; set; }
+        public float CurrRotZ { get; set; }
+        public float CurrRotW { get; set; } = 1f;
+        public float VelX { get; set; }
+        public float VelY { get; set; }
+        public float VelZ { get; set; }
+
+        public PhysicalAimTracker AimTracker;
+        public float DynamicAimSpreadRad { get; set; } = 0.012f;
+        public float AimX { get; set; }
+        public float AimY { get; set; }
+        public float AimZ { get; set; }
+        public bool FireCmd { get; set; }
+
         public bool Alive => !Grid.IsDestroyed;
+
+        public void SnapPreviousPose()
+        {
+            PrevX = X;
+            PrevY = Y;
+            PrevZ = Z;
+            PrevRotX = CurrRotX;
+            PrevRotY = CurrRotY;
+            PrevRotZ = CurrRotZ;
+            PrevRotW = CurrRotW;
+        }
+
+        public void ResetAimTracker(float yaw)
+        {
+            AimTracker.Reset(yaw);
+            DynamicAimSpreadRad = AimTracker.DynamicSpreadRad;
+            AimX = X + MathF.Sin(yaw) * 25f;
+            AimY = Y;
+            AimZ = Z + MathF.Cos(yaw) * 25f;
+            FireCmd = false;
+        }
     }
 
     public sealed class SpectatorRing
@@ -799,6 +844,13 @@ namespace RustToDust.Core
                 spec.Y = spec.Grid.Spec.HalfHeight + 0.1f;
                 spec.Z = pz;
                 spec.Yaw = MathF.Atan2(-px, -pz);
+                var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, spec.Yaw);
+                spec.CurrRotX = q.X;
+                spec.CurrRotY = q.Y;
+                spec.CurrRotZ = q.Z;
+                spec.CurrRotW = q.W;
+                spec.SnapPreviousPose();
+                spec.ResetAimTracker(spec.Yaw);
                 _spectators.Add(spec);
             }
         }

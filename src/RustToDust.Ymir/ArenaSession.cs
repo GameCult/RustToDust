@@ -87,6 +87,11 @@ namespace RustToDust.Ymir
             {
                 SpawnContenderBody(c);
             }
+            else
+            {
+                c.SnapPreviousPose();
+                c.ResetAimTracker(c.Yaw);
+            }
         }
 
         public void SetSpectatorPose(int spectatorId, float x, float z, float? yaw = null)
@@ -120,6 +125,72 @@ namespace RustToDust.Ymir
             {
                 SpawnSpectatorBody(index, spec);
             }
+            else
+            {
+                spec.SnapPreviousPose();
+                spec.ResetAimTracker(spec.Yaw);
+            }
+        }
+
+        public (Vector3 Pos, Quaternion Rot, Vector3 Vel) GetInterpolatedContenderPose(int contenderId, float alpha)
+        {
+            float t = Math.Clamp(alpha, 0f, 1f);
+            if (contenderId < 0 || contenderId >= State.Contenders.Count)
+            {
+                return (Vector3.Zero, Quaternion.Identity, Vector3.Zero);
+            }
+
+            var c = State.Contenders[contenderId];
+            var prevPos = new Vector3(c.PrevX, c.PrevY, c.PrevZ);
+            var currPos = new Vector3(c.X, c.Y, c.Z);
+            var prevQ = new Quaternion(c.PrevRotX, c.PrevRotY, c.PrevRotZ, c.PrevRotW);
+            var currQ = new Quaternion(c.CurrRotX, c.CurrRotY, c.CurrRotZ, c.CurrRotW);
+            prevQ = prevQ.LengthSquared() < 1e-6f ? Quaternion.Identity : Quaternion.Normalize(prevQ);
+            currQ = currQ.LengthSquared() < 1e-6f ? Quaternion.Identity : Quaternion.Normalize(currQ);
+            if (Quaternion.Dot(prevQ, currQ) < 0f)
+            {
+                currQ = -currQ;
+            }
+
+            return (
+                Vector3.Lerp(prevPos, currPos, t),
+                Quaternion.Slerp(prevQ, currQ, t),
+                new Vector3(c.VelX, c.VelY, c.VelZ));
+        }
+
+        public (Vector3 Pos, Quaternion Rot, Vector3 Vel) GetInterpolatedSpectatorPose(int spectatorId, float alpha)
+        {
+            float t = Math.Clamp(alpha, 0f, 1f);
+            SpectatorState? spec = null;
+            var list = State.Spectators.Spectators;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i].Id == spectatorId)
+                {
+                    spec = list[i];
+                    break;
+                }
+            }
+            if (spec is null)
+            {
+                return (Vector3.Zero, Quaternion.Identity, Vector3.Zero);
+            }
+
+            var prevPos = new Vector3(spec.PrevX, spec.PrevY, spec.PrevZ);
+            var currPos = new Vector3(spec.X, spec.Y, spec.Z);
+            var prevQ = new Quaternion(spec.PrevRotX, spec.PrevRotY, spec.PrevRotZ, spec.PrevRotW);
+            var currQ = new Quaternion(spec.CurrRotX, spec.CurrRotY, spec.CurrRotZ, spec.CurrRotW);
+            prevQ = prevQ.LengthSquared() < 1e-6f ? Quaternion.Identity : Quaternion.Normalize(prevQ);
+            currQ = currQ.LengthSquared() < 1e-6f ? Quaternion.Identity : Quaternion.Normalize(currQ);
+            if (Quaternion.Dot(prevQ, currQ) < 0f)
+            {
+                currQ = -currQ;
+            }
+
+            return (
+                Vector3.Lerp(prevPos, currPos, t),
+                Quaternion.Slerp(prevQ, currQ, t),
+                new Vector3(spec.VelX, spec.VelY, spec.VelZ));
         }
 
         public bool HasLineOfSight(float ax, float ay, float az, float bx, float by, float bz)
@@ -229,9 +300,23 @@ namespace RustToDust.Ymir
             return tMax >= tMin;
         }
 
+        private void SnapshotPreviousPoses()
+        {
+            for (int i = 0; i < State.Contenders.Count; i++)
+            {
+                State.Contenders[i].SnapPreviousPose();
+            }
+            for (int i = 0; i < State.Spectators.Spectators.Count; i++)
+            {
+                State.Spectators.Spectators[i].SnapPreviousPose();
+            }
+        }
+
         public void Step(PlayerInput input)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+
+            SnapshotPreviousPoses();
 
             State.Time += FixedDt;
             MatchRules.AdvanceTracers(State, FixedDt);
@@ -397,6 +482,15 @@ namespace RustToDust.Ymir
 
             _contenderBodies[c.Id] = handle;
             _entityByStableId[stableId] = (true, c.Id);
+            c.CurrRotX = q.X;
+            c.CurrRotY = q.Y;
+            c.CurrRotZ = q.Z;
+            c.CurrRotW = q.W;
+            c.VelX = 0f;
+            c.VelY = 0f;
+            c.VelZ = 0f;
+            c.SnapPreviousPose();
+            c.ResetAimTracker(c.Yaw);
         }
 
         private void OnContenderChassisSwapped(ContenderState c)
@@ -409,6 +503,11 @@ namespace RustToDust.Ymir
             if (c.Alive)
             {
                 SpawnContenderBody(c);
+            }
+            else
+            {
+                c.SnapPreviousPose();
+                c.ResetAimTracker(c.Yaw);
             }
         }
 
@@ -441,6 +540,15 @@ namespace RustToDust.Ymir
 
             _spectatorBodies[s.Id] = handle;
             _entityByStableId[stableId] = (false, index);
+            s.CurrRotX = q.X;
+            s.CurrRotY = q.Y;
+            s.CurrRotZ = q.Z;
+            s.CurrRotW = q.W;
+            s.VelX = 0f;
+            s.VelY = 0f;
+            s.VelZ = 0f;
+            s.SnapPreviousPose();
+            s.ResetAimTracker(s.Yaw);
         }
 
         private void UpdateRingClearance()
@@ -626,7 +734,7 @@ namespace RustToDust.Ymir
                     continue;
                 }
 
-                MatchRules.ComputeSpectatorBehavior(s, State, out float goalX, out float goalZ, out float aimX, out float aimZ, out _);
+                MatchRules.ComputeSpectatorBehavior(s, State, out float goalX, out float goalZ, out float aimX, out float aimZ, out _, FixedDt);
 
                 var pos = new Vector3(view.PositionX[lane], view.PositionY[lane], view.PositionZ[lane]);
                 var q = new Quaternion(view.RotationX[lane], view.RotationY[lane], view.RotationZ[lane], view.RotationW[lane]);
@@ -1097,11 +1205,19 @@ namespace RustToDust.Ymir
                 c.X = view.PositionX[lane];
                 c.Y = view.PositionY[lane];
                 c.Z = view.PositionZ[lane];
-                var q = new Quaternion(view.RotationX[lane], view.RotationY[lane], view.RotationZ[lane], view.RotationW[lane]);
+                c.CurrRotX = view.RotationX[lane];
+                c.CurrRotY = view.RotationY[lane];
+                c.CurrRotZ = view.RotationZ[lane];
+                c.CurrRotW = view.RotationW[lane];
+                var q = new Quaternion(c.CurrRotX, c.CurrRotY, c.CurrRotZ, c.CurrRotW);
                 var forward = Vector3.Transform(Vector3.UnitZ, q);
                 c.Yaw = MathF.Atan2(forward.X, forward.Z);
                 float vx = view.VelocityX[lane];
+                float vy = view.VelocityY[lane];
                 float vz = view.VelocityZ[lane];
+                c.VelX = vx;
+                c.VelY = vy;
+                c.VelZ = vz;
                 c.Speed = MathF.Sqrt(vx * vx + vz * vz);
 
                 float stepDist = MathF.Sqrt((c.X - prevX) * (c.X - prevX) + (c.Z - prevZ) * (c.Z - prevZ));
@@ -1129,7 +1245,14 @@ namespace RustToDust.Ymir
                 s.X = view.PositionX[lane];
                 s.Y = view.PositionY[lane];
                 s.Z = view.PositionZ[lane];
-                var q = new Quaternion(view.RotationX[lane], view.RotationY[lane], view.RotationZ[lane], view.RotationW[lane]);
+                s.CurrRotX = view.RotationX[lane];
+                s.CurrRotY = view.RotationY[lane];
+                s.CurrRotZ = view.RotationZ[lane];
+                s.CurrRotW = view.RotationW[lane];
+                s.VelX = view.VelocityX[lane];
+                s.VelY = view.VelocityY[lane];
+                s.VelZ = view.VelocityZ[lane];
+                var q = new Quaternion(s.CurrRotX, s.CurrRotY, s.CurrRotZ, s.CurrRotW);
                 var forward = Vector3.Transform(Vector3.UnitZ, q);
                 s.Yaw = MathF.Atan2(forward.X, forward.Z);
             }
@@ -1353,7 +1476,7 @@ namespace RustToDust.Ymir
                         aimX: c.AimX,
                         aimY: c.AimY,
                         aimZ: c.AimZ,
-                        extraSpread: 0f,
+                        extraSpread: c.IsPlayer ? 0f : c.AiAimSpreadRad,
                         view: view);
                 }
 
@@ -1366,13 +1489,7 @@ namespace RustToDust.Ymir
             for (int i = 0; i < State.Spectators.Spectators.Count; i++)
             {
                 var s = State.Spectators.Spectators[i];
-                if (!s.Alive || s.Stance == SpectatorStance.Neutral || !_spectatorBodies.TryGetValue(s.Id, out var specHandle))
-                {
-                    continue;
-                }
-
-                MatchRules.ComputeSpectatorBehavior(s, State, out _, out _, out float aimX, out float aimZ, out bool shouldFire);
-                if (!shouldFire)
+                if (!s.Alive || s.Stance == SpectatorStance.Neutral || !s.FireCmd || !_spectatorBodies.TryGetValue(s.Id, out var specHandle))
                 {
                     continue;
                 }
@@ -1393,10 +1510,10 @@ namespace RustToDust.Ymir
                     shooterPos: new Vector3(s.X, s.Y, s.Z),
                     shooterYaw: s.Yaw,
                     shooterQuat: specQuat,
-                    aimX: aimX,
-                    aimY: float.NaN,
-                    aimZ: aimZ,
-                    extraSpread: s.AimSpreadRad,
+                    aimX: s.AimX,
+                    aimY: s.AimY,
+                    aimZ: s.AimZ,
+                    extraSpread: s.AimSpreadRad + s.DynamicAimSpreadRad,
                     view: view);
             }
         }
@@ -1606,15 +1723,11 @@ namespace RustToDust.Ymir
             float aimX,
             float aimZ)
         {
-            Vector3 horizDir = new Vector3(aimX - shooterPos.X, 0f, aimZ - shooterPos.Z);
-            if (horizDir.LengthSquared() < 1e-3f)
-            {
-                horizDir = Vector3.UnitZ;
-            }
-            else
-            {
-                horizDir = Vector3.Normalize(horizDir);
-            }
+            Vector3 aimFromCenter = new Vector3(aimX - shooterPos.X, 0f, aimZ - shooterPos.Z);
+            float aimLen = aimFromCenter.Length();
+            Vector3 horizDir = aimLen < 1e-3f
+                ? new Vector3(MathF.Sin(shooterYaw), 0f, MathF.Cos(shooterYaw))
+                : aimFromCenter / aimLen;
 
             float cosYaw = MathF.Cos(shooterYaw);
             float sinYaw = MathF.Sin(shooterYaw);
@@ -1625,10 +1738,14 @@ namespace RustToDust.Ymir
                 MathF.Abs(localDirZ) * spec.HalfLength +
                 0.35f;
 
+            float muzzleClearance = aimLen < clearance + 0.45f
+                ? MathF.Min(clearance, MathF.Max(0.25f, aimLen - 0.45f))
+                : clearance;
+
             return new Vector3(
-                shooterPos.X + horizDir.X * clearance,
+                shooterPos.X + horizDir.X * muzzleClearance,
                 shooterPos.Y + spec.HalfHeight * 0.25f,
-                shooterPos.Z + horizDir.Z * clearance);
+                shooterPos.Z + horizDir.Z * muzzleClearance);
         }
 
         private void FireSingleWeapon(
@@ -1694,12 +1811,36 @@ namespace RustToDust.Ymir
                 float pitchJitter = ((float)State.Rng.NextDouble() * 2f - 1f) * (totalSpread * 0.35f);
                 var dir = ApplyAimSpread(baseAim, yawJitter, pitchJitter);
 
-                var hit = _world.CastRayClosest(
-                    (muzzle.X, muzzle.Y, muzzle.Z),
-                    (dir.X * range, dir.Y * range, dir.Z * range));
+                Vector3 castOrigin = muzzle;
+                float remainingRange = range;
+                bool hitAny = false;
+                ulong hitStableId = 0;
+                (float X, float Y, float Z) hitPoint = default;
+                for (int hop = 0; hop < 4 && remainingRange > 0.2f; hop++)
+                {
+                    var rayHit = _world.CastRayClosest(
+                        (castOrigin.X, castOrigin.Y, castOrigin.Z),
+                        (dir.X * remainingRange, dir.Y * remainingRange, dir.Z * remainingRange));
+                    if (!rayHit.Hit)
+                    {
+                        break;
+                    }
+                    if (rayHit.StableId != shooterStableId)
+                    {
+                        hitAny = true;
+                        hitStableId = rayHit.StableId;
+                        hitPoint = rayHit.Point;
+                        break;
+                    }
 
-                float boxDist = hit.Hit
-                    ? Vector3.Distance(muzzle, new Vector3(hit.Point.X, hit.Point.Y, hit.Point.Z))
+                    var selfPt = new Vector3(rayHit.Point.X, rayHit.Point.Y, rayHit.Point.Z);
+                    float skip = MathF.Max(0.15f, Vector3.Distance(castOrigin, selfPt) + 0.08f);
+                    castOrigin += dir * skip;
+                    remainingRange = MathF.Max(0f, remainingRange - skip);
+                }
+
+                float boxDist = hitAny
+                    ? Vector3.Distance(muzzle, new Vector3(hitPoint.X, hitPoint.Y, hitPoint.Z))
                     : range;
 
                 bool hitTerrain = State.Terrain.Raycast(
@@ -1736,15 +1877,15 @@ namespace RustToDust.Ymir
                 }
                 else
                 {
-                    endPt = hit.Hit
-                        ? new Vector3(hit.Point.X, hit.Point.Y, hit.Point.Z)
+                    endPt = hitAny
+                        ? new Vector3(hitPoint.X, hitPoint.Y, hitPoint.Z)
                         : muzzle + dir * range;
 
-                    if (hit.Hit && hit.StableId != shooterStableId && _entityByStableId.TryGetValue(hit.StableId, out var targetRef))
+                    if (hitAny && hitStableId != shooterStableId && _entityByStableId.TryGetValue(hitStableId, out var targetRef))
                     {
                         ApplyHitToTarget(
                             targetRef,
-                            hit.Point,
+                            hitPoint,
                             dir,
                             shooterPos,
                             weaponClass,
@@ -1757,7 +1898,7 @@ namespace RustToDust.Ymir
                             isSpectatorShooter,
                             view);
                     }
-                    else if (hit.Hit && hit.StableId != shooterStableId)
+                    else if (hitAny && hitStableId != shooterStableId)
                     {
                         // Static cover box hit
                         Vector3 rev = -dir;
@@ -1773,7 +1914,7 @@ namespace RustToDust.Ymir
                             SourceY: shooterPos.Y,
                             SourceZ: shooterPos.Z,
                             TargetKind: HitTargetKind.StaticCover,
-                            TargetId: (int)hit.StableId,
+                            TargetId: (int)hitStableId,
                             CellX: 0,
                             CellY: 0,
                             WeaponClass: weaponClass,

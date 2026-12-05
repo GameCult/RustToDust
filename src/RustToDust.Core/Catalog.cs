@@ -475,6 +475,26 @@ namespace RustToDust.Core
             return grid;
         }
 
+        public static int GetChassisUpgradeScore(ChassisSpec spec) => spec.Id.ToLowerInvariant() switch
+        {
+            "jackal" => 0,
+            "hornet" => 1,
+            "ferret" => 2,
+            "kestrel" => 3,
+            "mule" => 4,
+            "condor" => 5,
+            "raptor" => 6,
+            "spectre" => 7,
+            "manticore" => 8,
+            "ironclad" => 9,
+            "breaker" => 10,
+            "mammoth" => 11,
+            "paladin" => 12,
+            "bastion" => 13,
+            "anvil" => 14,
+            _ => 0
+        };
+
         public static ChassisGrid CreateWithDefaultLoadout(ChassisSpec spec)
         {
             var grid = new ChassisGrid(spec);

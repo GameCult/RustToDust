@@ -156,6 +156,7 @@ namespace RustToDust.Tests
             session.SetContenderPose(distantGroundRig.Id, 0f, 154f, MathF.PI);
             session.State.SpawnChassisDrop(0f, 154f, Catalog.Anvil);
             Assert.True(session.State.TrySwapNearbyChassis(distantGroundRig.Id));
+            Assert.True(distantGroundRig.Grid.TryMount(Catalog.Autocannon, "hp.weapon.siege_l"));
             session.SetContenderPose(distantGroundRig.Id, 0f, 154f, MathF.PI);
             // Unmount player's PD so only distant rig shoots now
             player.Grid.TryMount(Catalog.Mg762, "hp.weapon.sponson_r");
