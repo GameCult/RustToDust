@@ -350,6 +350,7 @@ namespace RustToDust.Ymir
 
         private void OnContenderLoadoutChanged(ContenderState c)
         {
+            _detectionMemoriesDirty = true;
             if (!RecordStepEvents) return;
             _stepEvents.Add(BuildContenderLoadoutEvent(c, includeCargo: true));
         }
@@ -1450,13 +1451,6 @@ namespace RustToDust.Ymir
                 c.ResetAimTracker(c.Yaw);
             }
             _detectionMemoriesDirty = true;
-        }
-
-        private void OnContenderLoadoutChanged(ContenderState c)
-        {
-            _detectionMemoriesDirty = true;
-            if (!RecordStepEvents) return;
-            _stepEvents.Add(BuildContenderLoadoutEvent(c, includeCargo: true));
         }
 
         private void SpawnSpectatorBodies()
