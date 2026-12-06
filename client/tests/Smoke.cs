@@ -3041,6 +3041,9 @@ public partial class Smoke : Node
         probeVolFx.Enabled = false;
         probeVp.QueueFree();
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
         RenderingServer.CallOnRenderThread(Callable.From(probeVolFx.DisposeRdResources));
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         GC.KeepAlive(probeVolFx);
@@ -3292,6 +3295,9 @@ public partial class Smoke : Node
         probeVolFx.Enabled = false;
         probeVp.QueueFree();
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
         RenderingServer.CallOnRenderThread(Callable.From(probeVolFx.DisposeRdResources));
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         GC.KeepAlive(probeVolFx);

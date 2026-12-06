@@ -166,12 +166,13 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
             return;
         }
 
-        if (renderData.GetRenderSceneBuffers() is not RenderSceneBuffersRD sceneBuffers)
+        using RenderSceneBuffers? rawBuffers = renderData.GetRenderSceneBuffers();
+        if (rawBuffers is not RenderSceneBuffersRD sceneBuffers)
         {
             return;
         }
 
-        RenderSceneData sceneData = renderData.GetRenderSceneData();
+        using RenderSceneData? sceneData = renderData.GetRenderSceneData();
         if (sceneData is null)
         {
             return;
