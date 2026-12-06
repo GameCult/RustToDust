@@ -35,6 +35,12 @@ namespace RustToDust.Core
         private readonly bool[] _tileHasCollapsed = new bool[SionCityCatalog.TileCount];
         private readonly Vector3[] _tileBoundsMin = new Vector3[SionCityCatalog.TileCount];
         private readonly Vector3[] _tileBoundsMax = new Vector3[SionCityCatalog.TileCount];
+        private readonly Vector3[] _bldgBoundsMin;
+        private readonly Vector3[] _bldgBoundsMax;
+        private readonly byte[] _bldgTx;
+        private readonly byte[] _bldgTz;
+        private readonly byte[] _bldgLocalSlot;
+        private readonly RcgaTileGeometry?[] _tileCacheFast = new RcgaTileGeometry?[SionCityCatalog.TileCount];
 
         public SionCityDestructionState(SionCityCatalog catalog)
         {
@@ -52,9 +58,22 @@ namespace RustToDust.Core
             }
 
             var bldgs = _catalog.Buildings;
-            for (int i = 0; i < bldgs.Count; i++)
+            int bCount = bldgs.Count;
+            _bldgBoundsMin = new Vector3[bCount];
+            _bldgBoundsMax = new Vector3[bCount];
+            _bldgTx = new byte[bCount];
+            _bldgTz = new byte[bCount];
+            _bldgLocalSlot = new byte[bCount];
+
+            for (int i = 0; i < bCount; i++)
             {
                 var b = bldgs[i];
+                _bldgBoundsMin[i] = b.BoundsMin;
+                _bldgBoundsMax[i] = b.BoundsMax;
+                _bldgTx[i] = b.Tx;
+                _bldgTz[i] = b.Tz;
+                _bldgLocalSlot[i] = b.LocalSlot;
+
                 int tIdx = b.Tz * SionCityCatalog.TileGrid + b.Tx;
                 _tileBoundsMin[tIdx] = Vector3.Min(_tileBoundsMin[tIdx], b.BoundsMin);
                 _tileBoundsMax[tIdx] = Vector3.Max(_tileBoundsMax[tIdx], b.BoundsMax);
@@ -651,6 +670,8 @@ namespace RustToDust.Core
             float tMaxZ = stepZ != 0 ? tMin + MathF.Max(0f, (nextBz - sz) / dz) : float.PositiveInfinity;
 
             var pad = new Vector3(0.05f, 0.05f, 0.05f);
+            ushort last0 = ushort.MaxValue;
+            ushort last1 = ushort.MaxValue;
             const int maxSteps = SpatialGridRes * 2 + 4;
             for (int iter = 0; iter < maxSteps; iter++)
             {
@@ -658,20 +679,34 @@ namespace RustToDust.Core
                 for (int i = 0; i < list.Length; i++)
                 {
                     ushort bId = list[i];
+                    if (bId == last0 || bId == last1)
+                    {
+                        continue;
+                    }
+                    last1 = last0;
+                    last0 = bId;
+
                     if (IsBuildingFullyCollapsed(bId))
                     {
                         continue;
                     }
-                    var b = _catalog.Buildings[bId];
-                    if (!RayIntersectsAabb(ox, oy, oz, dx, dy, dz, maxDistance, b.BoundsMin - pad, b.BoundsMax + pad))
+                    if (!RayIntersectsAabb(ox, oy, oz, dx, dy, dz, maxDistance, _bldgBoundsMin[bId] - pad, _bldgBoundsMax[bId] + pad))
                     {
                         continue;
                     }
-                    if (!_catalog.TryGetTileGeometry(b.Tx, b.Tz, out var tile) || tile is null)
+                    int tx = _bldgTx[bId];
+                    int tz = _bldgTz[bId];
+                    int tIdx = tz * SionCityCatalog.TileGrid + tx;
+                    var tile = _tileCacheFast[tIdx];
+                    if (tile is null)
                     {
-                        continue;
+                        if (!_catalog.TryGetTileGeometry(tx, tz, out tile) || tile is null)
+                        {
+                            continue;
+                        }
+                        _tileCacheFast[tIdx] = tile;
                     }
-                    ref readonly var bh = ref tile.Buildings[b.LocalSlot];
+                    ref readonly var bh = ref tile.Buildings[_bldgLocalSlot[bId]];
                     ulong collapsed = GetCollapsedMask(bId);
                     var zones = _catalog.GetZonesForBuilding(bId);
                     var slices = tile.Slices;
@@ -693,11 +728,16 @@ namespace RustToDust.Core
                         int idxOff = sl.ColIndexOffset;
                         int idxCnt = sl.ColIndexCount;
                         int vertOff = sl.ColVertOffset;
+                        Vector3 pOrig = bh.PosOrigin;
+                        Vector3 pScale = bh.PosScale;
                         for (int ii = 0; ii + 2 < idxCnt; ii += 3)
                         {
-                            var v0 = tile.DecodePosition(in bh, in verts[vertOff + indices[idxOff + ii]]);
-                            var v1 = tile.DecodePosition(in bh, in verts[vertOff + indices[idxOff + ii + 1]]);
-                            var v2 = tile.DecodePosition(in bh, in verts[vertOff + indices[idxOff + ii + 2]]);
+                            ref readonly var pv0 = ref verts[vertOff + indices[idxOff + ii]];
+                            ref readonly var pv1 = ref verts[vertOff + indices[idxOff + ii + 1]];
+                            ref readonly var pv2 = ref verts[vertOff + indices[idxOff + ii + 2]];
+                            var v0 = new Vector3(pOrig.X + pv0.Qx * pScale.X, pOrig.Y + pv0.Qy * pScale.Y, pOrig.Z + pv0.Qz * pScale.Z);
+                            var v1 = new Vector3(pOrig.X + pv1.Qx * pScale.X, pOrig.Y + pv1.Qy * pScale.Y, pOrig.Z + pv1.Qz * pScale.Z);
+                            var v2 = new Vector3(pOrig.X + pv2.Qx * pScale.X, pOrig.Y + pv2.Qy * pScale.Y, pOrig.Z + pv2.Qz * pScale.Z);
                             if (RayIntersectsTriangle(ox, oy, oz, dx, dy, dz, maxDistance, in v0, in v1, in v2))
                             {
                                 return true;
@@ -803,6 +843,36 @@ namespace RustToDust.Core
         /// Once a building (or the ground-supported zones overlapping (x, z)) collapses, the
         /// footprint becomes walkable rubble cover for spawns, drop pods, salvage, and AI.
         /// </summary>
+        public bool HasBuildingNear(float x, float z, float radius)
+        {
+            float pad = MathF.Max(0f, radius);
+            WorldToCell(x - pad, z - pad, out int minCx, out int minCz);
+            WorldToCell(x + pad, z + pad, out int maxCx, out int maxCz);
+            for (int cz = minCz; cz <= maxCz; cz++)
+            {
+                for (int cx = minCx; cx <= maxCx; cx++)
+                {
+                    ushort[] cellList = _cellBuildings[cz * SpatialGridRes + cx];
+                    for (int ci = 0; ci < cellList.Length; ci++)
+                    {
+                        ushort bId = cellList[ci];
+                        if (IsBuildingFullyCollapsed(bId))
+                        {
+                            continue;
+                        }
+                        ref readonly var bMin = ref _bldgBoundsMin[bId];
+                        ref readonly var bMax = ref _bldgBoundsMax[bId];
+                        if (x >= bMin.X - pad && x <= bMax.X + pad &&
+                            z >= bMin.Z - pad && z <= bMax.Z + pad)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
         public bool IsSolidBuildingAtXz(float x, float z, float padding = 0f)
         {
             float pad = MathF.Max(0f, padding);

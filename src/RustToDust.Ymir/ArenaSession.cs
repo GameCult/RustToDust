@@ -545,6 +545,13 @@ namespace RustToDust.Ymir
                 return false;
             }
 
+            if (State.SionCity is { } sionCity)
+            {
+                if (sionCity.IsRayBlockedByBuildings(ax, ay, az, dir.X, dir.Y, dir.Z, dist))
+                {
+                    return false;
+                }
+            }
             if (State.Terrain.Raycast(
                 ax, ay, az,
                 dir.X, dir.Y, dir.Z,
@@ -553,13 +560,9 @@ namespace RustToDust.Ymir
             {
                 return false;
             }
-
-            if (State.SionCity is { } sionCity)
-            {
-                return !sionCity.IsRayBlockedByBuildings(ax, ay, az, dir.X, dir.Y, dir.Z, dist);
-            }
-            else if (State.SionMap is { } sionMap &&
-                     sionMap.IntersectsAnyBuildingAabb(ax, ay, az, dir.X, dir.Y, dir.Z, dist))
+            if (State.SionCity is null &&
+                State.SionMap is { } sionMap &&
+                sionMap.IntersectsAnyBuildingAabb(ax, ay, az, dir.X, dir.Y, dir.Z, dist))
             {
                 if (CastWorldRayStaticBlocked(ax, ay, az, dir, dist, out _))
                 {
@@ -1723,6 +1726,10 @@ namespace RustToDust.Ymir
         private void PostStepWalkers()
         {
             var view = _world.View;
+            bool isHeightmap = State.Terrain.IsHeightmapMode;
+            float nearEdge = State.Terrain.MapHalfExtent - 16f;
+            var sionCity = State.SionCity;
+
             for (int i = 0; i < State.Contenders.Count; i++)
             {
                 var c = State.Contenders[i];
@@ -1734,7 +1741,13 @@ namespace RustToDust.Ymir
                 }
                 float mass = view.Mass[handle.Lane];
                 if (mass <= 0f) continue;
-                WalkerLocomotion.PostStepWalker(ws, c.Grid, State.Terrain, _world, handle, mass, FixedDt);
+                float px = view.PositionX[handle.Lane];
+                float pz = view.PositionZ[handle.Lane];
+                bool allowGaitSweep = !isHeightmap ||
+                                      MathF.Abs(px) >= nearEdge ||
+                                      MathF.Abs(pz) >= nearEdge ||
+                                      (sionCity is not null && sionCity.HasBuildingNear(px, pz, 4.5f));
+                WalkerLocomotion.PostStepWalker(ws, c.Grid, State.Terrain, _world, handle, mass, FixedDt, allowStaticWorldSweep: true, allowGaitStaticSweep: allowGaitSweep);
             }
 
             for (int i = 0; i < State.Spectators.Spectators.Count; i++)
@@ -1748,7 +1761,15 @@ namespace RustToDust.Ymir
                 }
                 float mass = view.Mass[handle.Lane];
                 if (mass <= 0f) continue;
-                WalkerLocomotion.PostStepWalker(ws, s.Grid, State.Terrain, _world, handle, mass, FixedDt);
+                float px = view.PositionX[handle.Lane];
+                float pz = view.PositionZ[handle.Lane];
+                bool allowSweep = _tileSync.HasResidentFloorOrBuildingNear(State.Terrain, px, pz);
+                bool allowGaitSweep = allowSweep && (
+                    !isHeightmap ||
+                    MathF.Abs(px) >= nearEdge ||
+                    MathF.Abs(pz) >= nearEdge ||
+                    (sionCity is not null && sionCity.HasBuildingNear(px, pz, 4.5f)));
+                WalkerLocomotion.PostStepWalker(ws, s.Grid, State.Terrain, _world, handle, mass, FixedDt, allowSweep, allowGaitSweep);
             }
         }
 

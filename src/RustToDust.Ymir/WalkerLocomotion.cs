@@ -1110,7 +1110,9 @@ namespace RustToDust.Ymir
             Box3DSoaWorld world,
             Box3DSoaBodyHandle body,
             float mass,
-            float dt)
+            float dt,
+            bool allowStaticWorldSweep = true,
+            bool allowGaitStaticSweep = true)
         {
             int lane = body.Lane;
             var view = world.View;
@@ -1143,73 +1145,110 @@ namespace RustToDust.Ymir
 
             // 2. Reground (step-down <= 0.75 m across curbs/dunes without launching)
             float groundMinNy = ws.WasGrounded ? 0.642788f : WalkerState.MaxCliffGuardNormalY;
+            bool downSweepRan = false;
+            Box3DSoaShapeCastHit downHit = default;
+            Vector3 downCastStart = default;
+            float downCastSpan = 0f;
+            bool snappedOnStatic = false;
+            bool snappedOnTerrain = false;
+
             if (!steppedThisTick && ws.WasGrounded && !ws.PreStepHadUpwardImpulse)
             {
-                const float castLift = 0.25f;
-                float castSpan = castLift + WalkerState.MaxStepDownM;
-                Vector3 castStart = new(pos.X, pos.Y + castLift, pos.Z);
-                float castR = MathF.Max(0.25f, radius - 0.01f);
-                var downHit = world.CastCapsuleClosest(
-                    (castStart.X, castStart.Y, castStart.Z),
-                    castR,
-                    halfLength,
-                    (0f, -castSpan, 0f),
-                    ignoreLane: lane,
-                    Box3DSoaQueryMask.Static);
-                if (downHit.StartedSolid && !downHit.Hit)
+                if (allowStaticWorldSweep)
                 {
-                    const float regroundHighLift = 0.90f;
-                    float retrySpan = regroundHighLift + WalkerState.MaxStepDownM;
-                    var retryDown = world.CastCapsuleClosest(
-                        (pos.X, pos.Y + regroundHighLift, pos.Z),
+                    const float castLift = 0.25f;
+                    float castSpan = castLift + WalkerState.MaxStepDownM;
+                    Vector3 castStart = new(pos.X, pos.Y + castLift, pos.Z);
+                    float castR = MathF.Max(0.25f, radius - 0.01f);
+                    downHit = world.CastCapsuleClosest(
+                        (castStart.X, castStart.Y, castStart.Z),
                         castR,
                         halfLength,
-                        (0f, -retrySpan, 0f),
+                        (0f, -castSpan, 0f),
                         ignoreLane: lane,
                         Box3DSoaQueryMask.Static);
-                    if (retryDown.Hit || !retryDown.StartedSolid)
+                    if (downHit.StartedSolid && !downHit.Hit)
                     {
-                        downHit = retryDown;
-                        castStart = new Vector3(pos.X, pos.Y + regroundHighLift, pos.Z);
-                        castSpan = retrySpan;
+                        const float regroundHighLift = 0.90f;
+                        float retrySpan = regroundHighLift + WalkerState.MaxStepDownM;
+                        var retryDown = world.CastCapsuleClosest(
+                            (pos.X, pos.Y + regroundHighLift, pos.Z),
+                            castR,
+                            halfLength,
+                            (0f, -retrySpan, 0f),
+                            ignoreLane: lane,
+                            Box3DSoaQueryMask.Static);
+                        if (retryDown.Hit || !retryDown.StartedSolid)
+                        {
+                            downHit = retryDown;
+                            castStart = new Vector3(pos.X, pos.Y + regroundHighLift, pos.Z);
+                            castSpan = retrySpan;
+                        }
+                    }
+                    downSweepRan = true;
+                    downCastStart = castStart;
+                    downCastSpan = castSpan;
+
+                    if (!downHit.StartedSolid)
+                    {
+                        float terrY = terrain.SampleHeight(pos.X, pos.Z);
+                        Vector3 terrN = WalkerState.SampleTerrainNormal(terrain, pos.X, pos.Z);
+                        float terrCenterY = terrY + halfLength + radius * Math.Clamp(1f / MathF.Max(0.45f, terrN.Y), 1f, 1.25f);
+
+                        bool hasStatic = downHit.Hit &&
+                                         !IsDesertFloorSlab(terrain, downHit.StableId) &&
+                                         !Box3DPhysicsTileSync.IsTreeTileStableId(downHit.StableId) &&
+                                         (downHit.Normal.Y >= WalkerState.MaxWalkableNormalY ||
+                                          (IsHeightfieldStableId(downHit.StableId) && terrN.Y >= groundMinNy));
+                        float staticCenterY = hasStatic
+                            ? castStart.Y - castSpan * downHit.Fraction + 0.005f
+                            : float.NegativeInfinity;
+                        if (hasStatic && IsHeightfieldStableId(downHit.StableId) && terrY < staticCenterY - physHalfH - 0.05f)
+                        {
+                            hasStatic = false;
+                        }
+
+                        float targetY = float.NegativeInfinity;
+                        bool pickedStatic = false;
+                        if (hasStatic && (terrain.IsHeightmapMode || staticCenterY >= terrCenterY - 0.05f))
+                        {
+                            targetY = staticCenterY;
+                            pickedStatic = true;
+                        }
+                        else if (terrN.Y >= groundMinNy)
+                        {
+                            targetY = terrCenterY;
+                        }
+
+                        if (float.IsFinite(targetY) &&
+                            targetY <= pos.Y + 0.15f &&
+                            pos.Y - targetY <= WalkerState.MaxStepDownM)
+                        {
+                            pos.Y = targetY;
+                            vel.Y = 0f;
+                            snappedOnStatic = pickedStatic;
+                            snappedOnTerrain = !pickedStatic;
+                            world.SetBodyMotion(
+                                body,
+                                position: (pos.X, pos.Y, pos.Z),
+                                rotation: (qYaw.X, qYaw.Y, qYaw.Z, qYaw.W),
+                                linearVelocity: (vel.X, 0f, vel.Z),
+                                angularVelocity: (0f, yawRate, 0f));
+                        }
                     }
                 }
-
-                if (!downHit.StartedSolid)
+                else
                 {
                     float terrY = terrain.SampleHeight(pos.X, pos.Z);
                     Vector3 terrN = WalkerState.SampleTerrainNormal(terrain, pos.X, pos.Z);
                     float terrCenterY = terrY + halfLength + radius * Math.Clamp(1f / MathF.Max(0.45f, terrN.Y), 1f, 1.25f);
-
-                    bool hasStatic = downHit.Hit &&
-                                     !IsDesertFloorSlab(terrain, downHit.StableId) &&
-                                     !Box3DPhysicsTileSync.IsTreeTileStableId(downHit.StableId) &&
-                                     (downHit.Normal.Y >= WalkerState.MaxWalkableNormalY ||
-                                      (IsHeightfieldStableId(downHit.StableId) && terrN.Y >= groundMinNy));
-                    float staticCenterY = hasStatic
-                        ? castStart.Y - castSpan * downHit.Fraction + 0.005f
-                        : float.NegativeInfinity;
-                    if (hasStatic && IsHeightfieldStableId(downHit.StableId) && terrY < staticCenterY - physHalfH - 0.05f)
+                    if (terrN.Y >= groundMinNy &&
+                        terrCenterY <= pos.Y + 0.15f &&
+                        pos.Y - terrCenterY <= WalkerState.MaxStepDownM)
                     {
-                        hasStatic = false;
-                    }
-
-                    float targetY = float.NegativeInfinity;
-                    if (hasStatic && (terrain.IsHeightmapMode || staticCenterY >= terrCenterY - 0.05f))
-                    {
-                        targetY = staticCenterY;
-                    }
-                    else if (terrN.Y >= groundMinNy)
-                    {
-                        targetY = terrCenterY;
-                    }
-
-                    if (float.IsFinite(targetY) &&
-                        targetY <= pos.Y + 0.15f &&
-                        pos.Y - targetY <= WalkerState.MaxStepDownM)
-                    {
-                        pos.Y = targetY;
+                        pos.Y = terrCenterY;
                         vel.Y = 0f;
+                        snappedOnTerrain = true;
                         world.SetBodyMotion(
                             body,
                             position: (pos.X, pos.Y, pos.Z),
@@ -1246,27 +1285,74 @@ namespace RustToDust.Ymir
             // 4. CategorizeGround & Landing Impact Detection
             const float catLift = 0.22f;
             float catSpan = catLift + 0.18f;
-            float catR = MathF.Max(0.25f, radius - 0.01f);
-            var catHit = world.CastCapsuleClosest(
-                (pos.X, pos.Y + catLift, pos.Z),
-                catR,
-                halfLength,
-                (0f, -catSpan, 0f),
-                ignoreLane: lane,
-                Box3DSoaQueryMask.Static);
-            if (catHit.StartedSolid && !catHit.Hit)
+            Box3DSoaShapeCastHit catHit = default;
+            if (allowStaticWorldSweep)
             {
-                const float highLift = 0.90f;
-                var retryHit = world.CastCapsuleClosest(
-                    (pos.X, pos.Y + highLift, pos.Z),
-                    catR,
-                    halfLength,
-                    (0f, -(highLift + 0.18f), 0f),
-                    ignoreLane: lane,
-                    Box3DSoaQueryMask.Static);
-                if (retryHit.Hit || !retryHit.StartedSolid)
+                bool reused = false;
+                if (downSweepRan)
                 {
-                    catHit = retryHit;
+                    if (snappedOnStatic)
+                    {
+                        catHit = downHit;
+                        reused = true;
+                    }
+                    else if (snappedOnTerrain)
+                    {
+                        catHit = default;
+                        reused = true;
+                    }
+                    else if (downHit.StartedSolid && !downHit.Hit)
+                    {
+                        catHit = downHit;
+                        reused = true;
+                    }
+                    else if (!downHit.Hit)
+                    {
+                        catHit = default;
+                        reused = true;
+                    }
+                    else
+                    {
+                        float hitSurfaceY = downCastStart.Y - downCastSpan * downHit.Fraction;
+                        float dCat = (pos.Y + catLift) - hitSurfaceY;
+                        if (dCat >= -0.02f && dCat <= catSpan)
+                        {
+                            catHit = downHit;
+                            reused = true;
+                        }
+                        else if (dCat > catSpan)
+                        {
+                            catHit = default;
+                            reused = true;
+                        }
+                    }
+                }
+
+                if (!reused)
+                {
+                    float catR = MathF.Max(0.25f, radius - 0.01f);
+                    catHit = world.CastCapsuleClosest(
+                        (pos.X, pos.Y + catLift, pos.Z),
+                        catR,
+                        halfLength,
+                        (0f, -catSpan, 0f),
+                        ignoreLane: lane,
+                        Box3DSoaQueryMask.Static);
+                    if (catHit.StartedSolid && !catHit.Hit)
+                    {
+                        const float highLift = 0.90f;
+                        var retryHit = world.CastCapsuleClosest(
+                            (pos.X, pos.Y + highLift, pos.Z),
+                            catR,
+                            halfLength,
+                            (0f, -(highLift + 0.18f), 0f),
+                            ignoreLane: lane,
+                            Box3DSoaQueryMask.Static);
+                        if (retryHit.Hit || !retryHit.StartedSolid)
+                        {
+                            catHit = retryHit;
+                        }
+                    }
                 }
             }
 
@@ -1368,7 +1454,7 @@ namespace RustToDust.Ymir
             }
 
             // 5. CoM/ZMP Pelvis, Foot-Locked Gait, Secondary Torso Spring & IK
-            UpdateWalkerGaitAndRig(ws, grid, terrain, world, mass, pos, qYaw, vel, yawRate, dt);
+            UpdateWalkerGaitAndRig(ws, grid, terrain, (allowStaticWorldSweep && allowGaitStaticSweep) ? world : null, mass, pos, qYaw, vel, yawRate, dt);
         }
 
         private static void UpdateWalkerGaitAndRig(

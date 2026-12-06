@@ -686,13 +686,11 @@ namespace RustToDust.Core
                 return false;
             }
 
-            lock (_tileLock)
+            var cached = System.Threading.Volatile.Read(ref _tileCache[idx]);
+            if (cached is not null)
             {
-                tile = _tileCache[idx];
-                if (tile is not null)
-                {
-                    return true;
-                }
+                tile = cached;
+                return true;
             }
 
             string path = Path.Combine(_sionDirectory, "tiles", $"city_{tx}_{tz}.rcga");
@@ -705,8 +703,13 @@ namespace RustToDust.Core
             var loaded = LoadRcgaTile(path, tx, tz);
             lock (_tileLock)
             {
-                _tileCache[idx] ??= loaded;
-                tile = _tileCache[idx];
+                var existing = _tileCache[idx];
+                if (existing is null)
+                {
+                    System.Threading.Volatile.Write(ref _tileCache[idx], loaded);
+                    existing = loaded;
+                }
+                tile = existing;
             }
             return tile is not null;
         }

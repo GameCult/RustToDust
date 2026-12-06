@@ -95,6 +95,34 @@ namespace RustToDust.Ymir
             return false;
         }
 
+        public bool HasResidentFloorOrBuildingNear(TerrainField terrain, float worldX, float worldZ, float marginMeters = 6f)
+        {
+            if (!terrain.IsHeightmapMode)
+            {
+                return true;
+            }
+            float half = terrain.MapHalfExtent;
+            if (MathF.Abs(worldX) >= half - 16f || MathF.Abs(worldZ) >= half - 16f)
+            {
+                return true;
+            }
+            terrain.MapWorldToTile(Math.Clamp(worldX - marginMeters, -half, half), Math.Clamp(worldZ - marginMeters, -half, half), out int minTx, out int minTz);
+            terrain.MapWorldToTile(Math.Clamp(worldX + marginMeters, -half, half), Math.Clamp(worldZ + marginMeters, -half, half), out int maxTx, out int maxTz);
+            int grid = terrain.TileGridCount;
+            for (int tz = minTz; tz <= maxTz; tz++)
+            {
+                for (int tx = minTx; tx <= maxTx; tx++)
+                {
+                    int idx = tz * grid + tx;
+                    if (_residentFlags[idx] || _buildingResidentFlags[idx])
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
         public void Reset()
         {
             Array.Clear(_residentHandles);
