@@ -33,6 +33,7 @@ namespace RustToDust.Ymir
         public bool PendingExternalImpulse;
         public bool PreStepHadUpwardImpulse;
         public bool InExternalBlastArc;
+        public float BlastArcMaxVy;
         public Vector3 PrevHorizVel;
         public float MaxFootSlipM;
         public Vector3 PelvisOffset;
@@ -90,6 +91,7 @@ namespace RustToDust.Ymir
         public bool PendingExternalImpulse;
         public bool PreStepHadUpwardImpulse;
         public bool InExternalBlastArc;
+        public float BlastArcMaxVy;
         public Vector3 PrevHorizVel;
         public float MaxFootSlipM;
         public Vector3 PelvisOffset;
@@ -265,6 +267,7 @@ namespace RustToDust.Ymir
             CurrSnap = BuildSnapshot(comPos, qYaw, mass);
             PrevSnap = CurrSnap;
             InExternalBlastArc = false;
+            BlastArcMaxVy = 0f;
             HasPrevTarget = true;
             Initialized = true;
         }
@@ -295,6 +298,7 @@ namespace RustToDust.Ymir
             PendingExternalImpulse = PendingExternalImpulse,
             PreStepHadUpwardImpulse = PreStepHadUpwardImpulse,
             InExternalBlastArc = InExternalBlastArc,
+            BlastArcMaxVy = BlastArcMaxVy,
             PrevHorizVel = PrevHorizVel,
             MaxFootSlipM = MaxFootSlipM,
             PelvisOffset = PelvisOffset,
@@ -342,6 +346,7 @@ namespace RustToDust.Ymir
             PendingExternalImpulse = cp.PendingExternalImpulse;
             PreStepHadUpwardImpulse = cp.PreStepHadUpwardImpulse;
             InExternalBlastArc = cp.InExternalBlastArc;
+            BlastArcMaxVy = cp.BlastArcMaxVy;
             PrevHorizVel = cp.PrevHorizVel;
             MaxFootSlipM = cp.MaxFootSlipM;
             PelvisOffset = cp.PelvisOffset;
@@ -401,6 +406,7 @@ namespace RustToDust.Ymir
             {
                 PendingExternalImpulse = true;
                 PreStepHadUpwardImpulse = true;
+                BlastArcMaxVy = InExternalBlastArc ? MathF.Max(BlastArcMaxVy, vel.Y) : vel.Y;
                 InExternalBlastArc = true;
             }
 
@@ -422,6 +428,7 @@ namespace RustToDust.Ymir
                     IsAirborne = true;
                     PendingExternalImpulse = hasUpwardBlast;
                     PreStepHadUpwardImpulse = hasUpwardBlast;
+                    BlastArcMaxVy = hasUpwardBlast ? vel.Y : 0f;
                     InExternalBlastArc = hasUpwardBlast;
                 }
                 return;
@@ -689,11 +696,15 @@ namespace RustToDust.Ymir
             ws.PreStepHadUpwardImpulse = externalImpulse;
             if (externalImpulse)
             {
+                ws.BlastArcMaxVy = ws.InExternalBlastArc
+                    ? MathF.Max(ws.BlastArcMaxVy, vel.Y)
+                    : vel.Y;
                 ws.InExternalBlastArc = true;
             }
             else if (ws.Grounded)
             {
                 ws.InExternalBlastArc = false;
+                ws.BlastArcMaxVy = 0f;
             }
             ws.PendingExternalImpulse = false;
             ws.PrevHorizVel = new Vector3(vel.X, 0f, vel.Z);
@@ -824,9 +835,13 @@ namespace RustToDust.Ymir
             }
             else
             {
-                if (!airborneImpulse && !ws.InExternalBlastArc && targetVy > 9.45f)
+                if (!airborneImpulse)
                 {
-                    targetVy = 9.45f;
+                    float maxCapVy = ws.InExternalBlastArc ? MathF.Max(ws.BlastArcMaxVy, 9.45f) : 9.45f;
+                    if (targetVy > maxCapVy)
+                    {
+                        targetVy = maxCapVy;
+                    }
                 }
                 view.ForceX[lane] = 0f;
                 view.ForceY[lane] = 0f;
@@ -1110,29 +1125,6 @@ namespace RustToDust.Ymir
                 ws.DidStepUp = false;
             }
 
-            // 1b. Suppress spurious Box3D curb/corner solver launch when not on an explicit external blast
-            if (!ws.PreStepHadUpwardImpulse && !ws.InExternalBlastArc && vel.Y > 0.25f)
-            {
-                Vector3 curTerrN = WalkerState.SampleTerrainNormal(terrain, pos.X, pos.Z);
-                Vector3 slopeN = ws.GroundNormal.Y >= 0.45f ? ws.GroundNormal : curTerrN;
-                float rawSlopeVy = slopeN.Y >= 0.45f ? -(vel.X * slopeN.X + vel.Z * slopeN.Z) / slopeN.Y : 0f;
-                float curTerrY = terrain.SampleHeight(pos.X, pos.Z);
-                float curCenterY = curTerrY + halfLength + radius * Math.Clamp(1f / MathF.Max(0.45f, curTerrN.Y), 1f, 1.25f);
-                float maxSlopeVy = (ws.WasGrounded || ws.Grounded)
-                    ? Math.Clamp(rawSlopeVy + 0.45f, 0.25f, 9.45f)
-                    : 0.25f;
-                if (vel.Y > maxSlopeVy)
-                {
-                    vel.Y = maxSlopeVy;
-                    world.SetBodyMotion(
-                        body,
-                        position: (pos.X, pos.Y, pos.Z),
-                        rotation: (qYaw.X, qYaw.Y, qYaw.Z, qYaw.W),
-                        linearVelocity: (vel.X, vel.Y, vel.Z),
-                        angularVelocity: (0f, yawRate, 0f));
-                }
-            }
-
             // 2. Reground (step-down <= 0.75 m across curbs/dunes without launching)
             float groundMinNy = ws.WasGrounded ? 0.642788f : WalkerState.MaxCliffGuardNormalY;
             if (!steppedThisTick && ws.WasGrounded && !ws.PreStepHadUpwardImpulse)
@@ -1266,37 +1258,24 @@ namespace RustToDust.Ymir
                 terrGround = gTerrN.Y >= groundMinNy && pos.Y <= gTerrCenterY + 0.18f;
             }
 
-            ws.Grounded = (steppedThisTick || staticGround || terrGround) &&
-                          !(ws.PreStepHadUpwardImpulse && vel.Y > 0.25f) &&
-                          (ws.WasGrounded || vel.Y <= 0.25f || (!ws.PreStepHadUpwardImpulse && !ws.InExternalBlastArc));
-            if (staticGround)
+            bool onGroundContact = steppedThisTick || staticGround || terrGround;
+            Vector3 slopeN = staticGround ? staticNorm : gTerrN;
+            if (slopeN.Y < 0.45f)
             {
-                ws.GroundNormal = staticNorm;
+                slopeN = gTerrN;
             }
-            else if (terrGround)
-            {
-                ws.GroundNormal = gTerrN;
-            }
-            else
-            {
-                ws.GroundNormal = gTerrN;
-            }
+            float rawSlopeVy = slopeN.Y >= 0.45f ? -(vel.X * slopeN.X + vel.Z * slopeN.Z) / slopeN.Y : 0f;
+            float maxAllowedSlopeVy = (onGroundContact || ws.WasGrounded)
+                ? Math.Clamp(rawSlopeVy + 0.45f, 0.25f, 9.45f)
+                : 0.25f;
 
-            if (ws.Grounded && !ws.PreStepHadUpwardImpulse)
+            if (ws.InExternalBlastArc)
             {
-                ws.InExternalBlastArc = false;
-            }
-
-            if (!ws.PreStepHadUpwardImpulse && !ws.InExternalBlastArc && vel.Y > 0.25f)
-            {
-                Vector3 slopeN = ws.GroundNormal.Y >= 0.45f ? ws.GroundNormal : gTerrN;
-                float rawSlopeVy = slopeN.Y >= 0.45f ? -(vel.X * slopeN.X + vel.Z * slopeN.Z) / slopeN.Y : 0f;
-                float maxSlopeVy = (ws.Grounded || ws.WasGrounded)
-                    ? Math.Clamp(rawSlopeVy + 0.45f, 0.25f, 9.45f)
-                    : 0.25f;
-                if (vel.Y > maxSlopeVy)
+                ws.BlastArcMaxVy -= WalkerState.ArenaGravity * dt;
+                float blastCapVy = MathF.Max(ws.BlastArcMaxVy, maxAllowedSlopeVy);
+                if (vel.Y > blastCapVy)
                 {
-                    vel.Y = maxSlopeVy;
+                    vel.Y = blastCapVy;
                     world.SetBodyMotion(
                         body,
                         position: (pos.X, pos.Y, pos.Z),
@@ -1304,6 +1283,32 @@ namespace RustToDust.Ymir
                         linearVelocity: (vel.X, vel.Y, vel.Z),
                         angularVelocity: (0f, yawRate, 0f));
                 }
+                if (!ws.PreStepHadUpwardImpulse && vel.Y <= maxAllowedSlopeVy + 0.5f)
+                {
+                    ws.InExternalBlastArc = false;
+                    ws.BlastArcMaxVy = 0f;
+                }
+            }
+            else if (!ws.PreStepHadUpwardImpulse && vel.Y > maxAllowedSlopeVy)
+            {
+                vel.Y = maxAllowedSlopeVy;
+                world.SetBodyMotion(
+                    body,
+                    position: (pos.X, pos.Y, pos.Z),
+                    rotation: (qYaw.X, qYaw.Y, qYaw.Z, qYaw.W),
+                    linearVelocity: (vel.X, vel.Y, vel.Z),
+                    angularVelocity: (0f, yawRate, 0f));
+            }
+
+            ws.Grounded = onGroundContact &&
+                          !(ws.PreStepHadUpwardImpulse && vel.Y > 0.25f) &&
+                          (ws.WasGrounded || vel.Y <= 0.25f || (!ws.PreStepHadUpwardImpulse && !ws.InExternalBlastArc));
+            ws.GroundNormal = staticGround ? staticNorm : gTerrN;
+
+            if (ws.Grounded && !ws.PreStepHadUpwardImpulse)
+            {
+                ws.InExternalBlastArc = false;
+                ws.BlastArcMaxVy = 0f;
             }
 
             ws.PostStepVelY = vel.Y;
@@ -1493,7 +1498,7 @@ namespace RustToDust.Ymir
                         ? carriedFoot + diff * (maxLocalRetract / diffLen)
                         : targetAirSole;
 
-                    ProjectSoleAboveGroundWithinReach(hipAirW, ankleH, maxAirReach * 1.045f, terrain, world, comPos.Y + 0.8f, airClearance, ref nextSole, out Vector3 clampedAirN);
+                    ProjectSoleAboveGroundWithinReach(hipAirW, comPos, ankleH, maxAirReach * 1.045f, terrain, world, comPos.Y + 0.8f, airClearance, ref nextSole, out Vector3 clampedAirN);
                     Vector3 nextAnk = nextSole + clampedAirN * ankleH;
                     Vector3 airD = nextAnk - hipAirW;
                     float airDLen = airD.Length();
@@ -1501,9 +1506,22 @@ namespace RustToDust.Ymir
                     if (airDLen > hardAirReach && airDLen > 1e-5f)
                     {
                         nextSole = (hipAirW + airD * (hardAirReach / airDLen)) - clampedAirN * ankleH;
-                        ProjectSoleAboveGroundWithinReach(hipAirW, ankleH, hardAirReach, terrain, world, comPos.Y + 0.8f, airClearance, ref nextSole, out clampedAirN);
+                        ProjectSoleAboveGroundWithinReach(hipAirW, comPos, ankleH, hardAirReach, terrain, world, comPos.Y + 0.8f, airClearance, ref nextSole, out clampedAirN);
                     }
                     Vector3 nextNorm = clampedAirN;
+                    Vector3 preAirSole = i switch { 0 => preTickSole0, 1 => preTickSole1, 2 => preTickSole2, _ => preTickSole3 };
+                    Vector3 airStepDelta = nextSole - preAirSole;
+                    float maxAirTickStep = 1.56f * MathF.Max(1f, scale);
+                    if (airStepDelta.Length() > maxAirTickStep && airStepDelta.LengthSquared() > 1e-10f)
+                    {
+                        nextSole = preAirSole + Vector3.Normalize(airStepDelta) * maxAirTickStep;
+                        Vector3 cappedAnk = nextSole + nextNorm * ankleH;
+                        float cappedDist = (cappedAnk - hipAirW).Length();
+                        if (cappedDist > hardAirReach && cappedDist > 1e-5f)
+                        {
+                            nextSole = (hipAirW + (cappedAnk - hipAirW) * (hardAirReach / cappedDist)) - nextNorm * ankleH;
+                        }
+                    }
 
                     ws.FootSole[i] = nextSole;
                     ws.FootNormal[i] = Vector3.Normalize(Vector3.Lerp(ws.FootNormal[i], nextNorm, Math.Clamp(dt * 8f, 0f, 1f)));
@@ -1840,6 +1858,25 @@ namespace RustToDust.Ymir
                     float tx = nominal.X + stepOffset.X;
                     float tz = nominal.Z + stepOffset.Y;
 
+                    if (geom.IsArachnidUp)
+                    {
+                        Vector3 hipPredA = predCom + Vector3.Transform(geom.Legs[i].HipInCom * scale, predYaw);
+                        float hdx = tx - hipPredA.X;
+                        float hdz = tz - hipPredA.Z;
+                        float hDist = MathF.Sqrt(hdx * hdx + hdz * hdz);
+                        float minRadial = 0.58f * scale;
+                        if (hDist < minRadial)
+                        {
+                            Vector3 f0W = Vector3.Transform(geom.Legs[i].LegFwd0, predYaw);
+                            f0W.Y = 0f;
+                            Vector2 outDir = hDist > 1e-4f
+                                ? new Vector2(hdx / hDist, hdz / hDist)
+                                : (f0W.LengthSquared() > 1e-5f ? Vector2.Normalize(new Vector2(f0W.X, f0W.Z)) : Vector2.UnitY);
+                            tx = hipPredA.X + outDir.X * minRadial;
+                            tz = hipPredA.Z + outDir.Y * minRadial;
+                        }
+                    }
+
                     if (n == 2)
                     {
                         float minLat = 0.22f * scale;
@@ -1935,6 +1972,23 @@ namespace RustToDust.Ymir
                     float clampedUnderY = MathF.Min(underHit.SurfaceY, ws.FootSole[i].Y + maxSwingStep * 0.90f);
                     float minGround = clampedUnderY + 0.10f * scale * legEnv;
                     Vector3 desiredSole = new(sx, MathF.Max(syBase + arcLift, minGround), sz);
+                    if (geom.IsArachnidUp)
+                    {
+                        float hdx = desiredSole.X - curHip.X;
+                        float hdz = desiredSole.Z - curHip.Z;
+                        float hDist = MathF.Sqrt(hdx * hdx + hdz * hdz);
+                        float minSwingRadial = 0.58f * scale;
+                        if (hDist < minSwingRadial)
+                        {
+                            Vector3 f0W = Vector3.Transform(geom.Legs[i].LegFwd0, qYaw);
+                            f0W.Y = 0f;
+                            Vector2 outDir = hDist > 1e-4f
+                                ? new Vector2(hdx / hDist, hdz / hDist)
+                                : (f0W.LengthSquared() > 1e-5f ? Vector2.Normalize(new Vector2(f0W.X, f0W.Z)) : Vector2.UnitY);
+                            desiredSole.X = curHip.X + outDir.X * minSwingRadial;
+                            desiredSole.Z = curHip.Z + outDir.Y * minSwingRadial;
+                        }
+                    }
                     Vector3 swingStep = desiredSole - ws.FootSole[i];
                     float swingStepLen = swingStep.Length();
                     if (swingStepLen > maxSwingStep && swingStepLen > 1e-5f)
@@ -2223,17 +2277,18 @@ namespace RustToDust.Ymir
                             var gStep = SampleGroundAt(terrain, world, nextSole.X, nextSole.Z, comPos.Y + 0.8f);
                             if (gStep.SurfaceY <= oldSole.Y + maxUnplantStep * 0.90f && nextSole.Y < gStep.SurfaceY)
                             {
-                                ProjectSoleAboveGroundWithinReach(hipTotalW, ankleH, maxReach, terrain, world, comPos.Y + 0.8f, 0f, ref nextSole, out Vector3 pNorm);
+                                ProjectSoleAboveGroundWithinReach(hipTotalW, comPos, ankleH, maxReach, terrain, world, comPos.Y + 0.8f, 0f, ref nextSole, out Vector3 pNorm);
                                 ws.FootNormal[i] = pNorm;
                             }
                             Vector3 nextDelta = (nextSole + ws.FootNormal[i] * ankleH) - hipTotalW;
                             float nextDist = nextDelta.Length();
-                            float unplantMaxR = maxReach * 1.055f;
+                            float unplantMaxR = maxReach * 1.025f + 0.029f;
                             if (nextDist > unplantMaxR && nextDist > 1e-5f)
                             {
                                 Vector3 uAnk = hipTotalW + nextDelta * (unplantMaxR / nextDist);
                                 nextSole = uAnk - ws.FootNormal[i] * ankleH;
-                                ProjectSoleAboveGroundWithinReach(hipTotalW, ankleH, unplantMaxR, terrain, world, comPos.Y + 0.8f, 0f, ref nextSole, out _);
+                                ProjectSoleAboveGroundWithinReach(hipTotalW, comPos, ankleH, unplantMaxR, terrain, world, comPos.Y + 0.8f, 0f, ref nextSole, out Vector3 pNorm2);
+                                ws.FootNormal[i] = pNorm2;
                             }
                             ws.FootSole[i] = nextSole;
                         }
@@ -2249,33 +2304,60 @@ namespace RustToDust.Ymir
                         bool justLifted = ws.Grounded && (i switch { 0 => jl0, 1 => jl1, 2 => jl2, _ => jl3 });
                         float maxRetract = 0.22f * MathF.Max(1f, scale);
                         float targetDist = justLifted
-                            ? MathF.Min(maxReach * 1.06f, MathF.Max(maxReach, dist - maxRetract))
+                            ? MathF.Min(maxReach * 1.025f + 0.029f, MathF.Max(maxReach, dist - maxRetract))
                             : maxReach;
                         Vector3 clampedAnkle = hipTotalW + delta * (targetDist / dist);
                         Vector3 clampedSole = clampedAnkle - ws.FootNormal[i] * ankleH;
-                        ProjectSoleAboveGroundWithinReach(hipTotalW, ankleH, targetDist, terrain, world, comPos.Y + 0.8f, 0f, ref clampedSole, out _);
+                        ProjectSoleAboveGroundWithinReach(hipTotalW, comPos, ankleH, targetDist, terrain, world, comPos.Y + 0.8f, 0f, ref clampedSole, out Vector3 pNorm3);
+                        ws.FootNormal[i] = pNorm3;
                         ws.FootSole[i] = clampedSole;
                     }
                 }
 
-                if (ws.Grounded && !ws.WasAirborne)
+                if ((comPos - ws.CurrSnap.ComPos).LengthSquared() <= 16f)
                 {
-                    bool wasPlanted = i switch { 0 => preTickPlanted0, 1 => preTickPlanted1, 2 => preTickPlanted2, _ => preTickPlanted3 };
-                    if (wasPlanted && !ws.Planted[i])
+                    Vector3 startS = i switch { 0 => preTickSole0, 1 => preTickSole1, 2 => preTickSole2, _ => preTickSole3 };
+                    if (ws.Grounded && !ws.WasAirborne)
                     {
-                        Vector3 startS = i switch { 0 => preTickSole0, 1 => preTickSole1, 2 => preTickSole2, _ => preTickSole3 };
-                        Vector3 liftDelta = ws.FootSole[i] - startS;
-                        float liftLen = liftDelta.Length();
-                        float maxLiftoffMove = 0.31f * MathF.Max(1f, scale);
-                        if (liftLen > maxLiftoffMove && liftLen > 1e-5f)
+                        bool wasPlanted = i switch { 0 => preTickPlanted0, 1 => preTickPlanted1, 2 => preTickPlanted2, _ => preTickPlanted3 };
+                        if (wasPlanted && !ws.Planted[i])
                         {
-                            Vector3 cappedLift = startS + liftDelta * (maxLiftoffMove / liftLen);
-                            Vector3 liftAnk = cappedLift + ws.FootNormal[i] * ankleH;
-                            if ((liftAnk - hipTotalW).Length() <= maxReach * 1.06f)
+                            Vector3 liftDelta = ws.FootSole[i] - startS;
+                            float liftLen = liftDelta.Length();
+                            float maxLiftoffMove = 0.34f * MathF.Max(1f, scale);
+                            if (liftLen > maxLiftoffMove && liftLen > 1e-5f)
                             {
-                                ws.FootSole[i] = cappedLift;
+                                Vector3 cappedLift = startS + liftDelta * (maxLiftoffMove / liftLen);
+                                Vector3 liftDeltaHip = (cappedLift + ws.FootNormal[i] * ankleH) - hipTotalW;
+                                float liftHipDist = liftDeltaHip.Length();
+                                float liftMaxR = maxReach * 1.025f + 0.029f;
+                                if (liftHipDist > liftMaxR && liftHipDist > 1e-5f)
+                                {
+                                    cappedLift = (hipTotalW + liftDeltaHip * (liftMaxR / liftHipDist)) - ws.FootNormal[i] * ankleH;
+                                    ProjectSoleAboveGroundWithinReach(hipTotalW, comPos, ankleH, liftMaxR, terrain, world, comPos.Y + 0.8f, 0f, ref cappedLift, out Vector3 liftNorm);
+                                    ws.FootNormal[i] = liftNorm;
+                                }
+                                if ((cappedLift - startS).Length() < liftLen)
+                                {
+                                    ws.FootSole[i] = cappedLift;
+                                }
                             }
                         }
+                    }
+
+                    Vector3 tickDelta = ws.FootSole[i] - startS;
+                    float tickLen = tickDelta.Length();
+                    float maxTickDisp = 1.56f * MathF.Max(1f, scale);
+                    if (tickLen > maxTickDisp && tickLen > 1e-5f)
+                    {
+                        Vector3 capped = startS + tickDelta * (maxTickDisp / tickLen);
+                        Vector3 cappedAnk = capped + ws.FootNormal[i] * ankleH;
+                        float cappedDist = (cappedAnk - hipTotalW).Length();
+                        if (cappedDist > maxReach * 1.025f + 0.029f && cappedDist > 1e-5f)
+                        {
+                            capped = (hipTotalW + (cappedAnk - hipTotalW) * (maxReach / cappedDist)) - ws.FootNormal[i] * ankleH;
+                        }
+                        ws.FootSole[i] = capped;
                     }
                 }
             }
@@ -2305,7 +2387,9 @@ namespace RustToDust.Ymir
                 Vector3 hipWorld = comPos + pelvisWorldShift + Vector3.Transform(geom.Legs[i].HipInCom * scale, qTotal);
                 Vector3 ankleWorld = ws.FootSole[i] + ws.FootNormal[i] * (geom.Legs[i].AnkleH * scale);
                 float legToePitch = ws.Planted[i] ? 0f : swingToePitch;
-                WalkerLegAngles target = SolveLegTargetAngles(geom, scale, i, hipWorld, qTotal, ankleWorld, ws.FootNormal[i], legToePitch);
+                WalkerLegAngles target = SolveLegTargetAngles(
+                    geom, scale, i, hipWorld, qTotal, ankleWorld, ws.FootNormal[i], legToePitch,
+                    ws.Actuators[i].Theta.HipRoll, hasPrevCoxaYaw: true);
 
                 bool planted = ws.Planted[i];
                 bool wasPlanted = i switch { 0 => preTickPlanted0, 1 => preTickPlanted1, 2 => preTickPlanted2, _ => preTickPlanted3 };
@@ -2337,7 +2421,7 @@ namespace RustToDust.Ymir
                 for (int sub = 0; sub < 4; sub++)
                 {
                     StepDof(ref act.Theta.HipPitch, ref act.Omega.HipPitch, target.HipPitch, refHipPitch, kp, kd, tauHipMax, limbI, 0f, subDt);
-                    StepDof(ref act.Theta.HipRoll, ref act.Omega.HipRoll, target.HipRoll, refHipRoll, kp, kd, tauMax, limbI, 0f, subDt);
+                    StepDof(ref act.Theta.HipRoll, ref act.Omega.HipRoll, target.HipRoll, refHipRoll, kp, kd, tauMax, limbI, 0f, subDt, geom.IsArachnidUp ? float.PositiveInfinity : 3.08f);
                     StepDof(ref act.Theta.KneeFlex, ref act.Omega.KneeFlex, target.KneeFlex, refKnee, kpKnee, kdKnee, tauKnee, limbI, 0f, subDt);
                     if (geom.IsDigitigrade)
                     {
@@ -2349,6 +2433,11 @@ namespace RustToDust.Ymir
                         act.Omega.HockFlex = 0f;
                     }
                     StepDof(ref act.Theta.AnklePitch, ref act.Omega.AnklePitch, target.AnklePitch, refAnkle, kp * 1.35f, kd * 1.16f, tauAnkleMax, limbI, 0f, subDt);
+                }
+                if (geom.IsArachnidUp)
+                {
+                    while (act.Theta.HipRoll > MathF.PI) act.Theta.HipRoll -= MathF.Tau;
+                    while (act.Theta.HipRoll <= -MathF.PI) act.Theta.HipRoll += MathF.Tau;
                 }
                 ws.PrevTargetAngles[i] = target;
 
@@ -2380,12 +2469,14 @@ namespace RustToDust.Ymir
             float tauMax,
             float inertia,
             float recoilTorque,
-            float dt)
+            float dt,
+            float maxAbsAngle = 3.08f)
         {
             float err = target - theta;
             float tau = Math.Clamp(kp * err + kd * (targetOmega - omega), -tauMax, tauMax) + recoilTorque;
             omega += (tau / inertia) * dt;
-            theta = Math.Clamp(theta + omega * dt, -3.08f, 3.08f);
+            float next = theta + omega * dt;
+            theta = float.IsFinite(maxAbsAngle) ? Math.Clamp(next, -maxAbsAngle, maxAbsAngle) : next;
         }
 
         private static bool IsInGroup(int legCount, int legIdx, int group)
@@ -2534,13 +2625,14 @@ namespace RustToDust.Ymir
                 : hipWorld - new Vector3(0f, maxReach, 0f);
             var underSphere = SampleGroundAt(terrain, world, clampedAnkle.X, clampedAnkle.Z, referenceMaxY);
             Vector3 sphereSole = clampedAnkle - underSphere.Normal * ankleH;
-            ProjectSoleAboveGroundWithinReach(hipWorld, ankleH, maxReach, terrain, world, referenceMaxY, 0f, ref sphereSole, out normal);
+            ProjectSoleAboveGroundWithinReach(hipWorld, chassisCenterWorld, ankleH, maxReach, terrain, world, referenceMaxY, 0f, ref sphereSole, out normal);
             sole = sphereSole;
             return true;
         }
 
         private static void ProjectSoleAboveGroundWithinReach(
             Vector3 hipWorld,
+            Vector3 chassisCenterWorld,
             float ankleH,
             float maxReach,
             TerrainField terrain,
@@ -2550,79 +2642,276 @@ namespace RustToDust.Ymir
             ref Vector3 sole,
             out Vector3 normal)
         {
+            Vector3 origSole = sole;
             var under = SampleGroundAt(terrain, world, sole.X, sole.Z, referenceMaxY);
             float minY = under.SurfaceY + clearance;
-            if (sole.Y >= minY)
+            float candY = MathF.Max(origSole.Y, minY);
+            Vector3 candAnk = new Vector3(origSole.X, candY, origSole.Z) + under.Normal * ankleH;
+            if (MathF.Abs(candAnk.Y - hipWorld.Y) < maxReach * 0.98f && (candAnk - hipWorld).Length() <= maxReach)
             {
+                sole.Y = candY;
                 normal = under.Normal;
                 return;
             }
 
-            sole.Y = minY;
-            for (int iter = 0; iter < 6; iter++)
+            if (MathF.Abs((minY + under.Normal.Y * ankleH) - hipWorld.Y) < maxReach * 0.98f)
             {
-                Vector3 ank = sole + under.Normal * ankleH;
-                Vector3 d = ank - hipWorld;
-                if (d.Length() <= maxReach)
+                Vector3 workSole = new(origSole.X, candY, origSole.Z);
+                WalkableSurfaceHit workHit = under;
+                bool hitWall = false;
+                for (int iter = 0; iter < 6; iter++)
                 {
-                    break;
-                }
+                    Vector3 ank = workSole + workHit.Normal * ankleH;
+                    if ((ank - hipWorld).Length() <= maxReach)
+                    {
+                        sole = workSole;
+                        normal = workHit.Normal;
+                        return;
+                    }
 
-                float dy = ank.Y - hipWorld.Y;
-                if (MathF.Abs(dy) < maxReach * 0.995f)
-                {
-                    float maxHoriz = MathF.Sqrt(MathF.Max(0.0004f, maxReach * maxReach - dy * dy)) * 0.995f;
+                    float dy = ank.Y - hipWorld.Y;
+                    if (MathF.Abs(dy) >= maxReach * 0.98f)
+                    {
+                        hitWall = true;
+                        break;
+                    }
+
+                    float maxHoriz = MathF.Sqrt(MathF.Max(0.0004f, maxReach * maxReach - dy * dy)) * 0.992f;
                     float dx = ank.X - hipWorld.X;
                     float dz = ank.Z - hipWorld.Z;
                     float hDist = MathF.Sqrt(dx * dx + dz * dz);
-                    if (hDist > maxHoriz && hDist > 1e-4f)
+                    if (hDist <= maxHoriz || hDist < 1e-4f)
                     {
-                        float k = maxHoriz / hDist;
-                        sole.X = hipWorld.X + dx * k - under.Normal.X * ankleH;
-                        sole.Z = hipWorld.Z + dz * k - under.Normal.Z * ankleH;
-                        under = SampleGroundAt(terrain, world, sole.X, sole.Z, referenceMaxY);
-                        sole.Y = MathF.Max(sole.Y, under.SurfaceY + clearance);
-                        continue;
+                        break;
                     }
-                    break;
+
+                    float k = maxHoriz / hDist;
+                    workSole.X = hipWorld.X + dx * k - workHit.Normal.X * ankleH;
+                    workSole.Z = hipWorld.Z + dz * k - workHit.Normal.Z * ankleH;
+                    workHit = SampleGroundAt(terrain, world, workSole.X, workSole.Z, referenceMaxY);
+                    float wMinY = workHit.SurfaceY + clearance;
+                    float wCandY = MathF.Max(origSole.Y, wMinY);
+                    if (MathF.Abs((wCandY + workHit.Normal.Y * ankleH) - hipWorld.Y) >= maxReach * 0.98f)
+                    {
+                        hitWall = true;
+                        break;
+                    }
+                    workSole.Y = wCandY;
                 }
-                else
+
+                Vector3 checkAnk = workSole + workHit.Normal * ankleH;
+                if (!hitWall && workSole.Y >= workHit.SurfaceY + clearance && (checkAnk - hipWorld).Length() <= maxReach)
                 {
-                    // Ground at sole XZ lies above hip upper sphere: step horizontally inward toward hipWorld
-                    sole.X += (hipWorld.X - sole.X) * 0.45f;
-                    sole.Z += (hipWorld.Z - sole.Z) * 0.45f;
-                    under = SampleGroundAt(terrain, world, sole.X, sole.Z, referenceMaxY);
-                    sole.Y = under.SurfaceY + clearance;
+                    sole = workSole;
+                    normal = workHit.Normal;
+                    return;
                 }
             }
 
-            under = SampleGroundAt(terrain, world, sole.X, sole.Z, referenceMaxY);
-            if (sole.Y < under.SurfaceY + clearance)
+            // Cliff / building wall beside hip or horizontal overrun: pull radially inward toward hipWorld, then chassisCenterWorld.
+            Vector3 bestFallbackAnk = candAnk;
+            float bestFallbackDist = MathF.Abs(candAnk.Y - hipWorld.Y) < maxReach * 0.98f
+                ? (candAnk - hipWorld).Length()
+                : float.PositiveInfinity;
+            if (TryPullSoleInward(origSole, hipWorld, hipWorld, ankleH, maxReach, terrain, world, referenceMaxY, clearance, 8, ref bestFallbackAnk, ref bestFallbackDist, out Vector3 foundSole, out Vector3 foundNorm) ||
+                TryPullSoleInward(origSole, chassisCenterWorld, hipWorld, ankleH, maxReach, terrain, world, referenceMaxY, clearance, 10, ref bestFallbackAnk, ref bestFallbackDist, out foundSole, out foundNorm))
             {
-                sole.Y = under.SurfaceY + clearance;
+                sole = foundSole;
+                normal = foundNorm;
+                return;
             }
-            Vector3 finalAnk = sole + under.Normal * ankleH;
-            if ((finalAnk - hipWorld).Length() > maxReach)
+
+            // Sheer overhang/airborne fallback: clamp on 3D reach sphere without snapping up unreachable walls.
+            Vector3 sphDelta = (float.IsFinite(bestFallbackDist) ? bestFallbackAnk : candAnk) - hipWorld;
+            float sphDist = sphDelta.Length();
+            Vector3 sphAnk = sphDist > 1e-5f
+                ? hipWorld + sphDelta * ((maxReach * 0.995f) / sphDist)
+                : hipWorld - new Vector3(0f, maxReach * 0.995f, 0f);
+            var postUnder = SampleGroundAt(terrain, world, sphAnk.X, sphAnk.Z, referenceMaxY);
+            Vector3 sphSole = sphAnk - postUnder.Normal * ankleH;
+            float postMinY = postUnder.SurfaceY + clearance;
+            if (sphSole.Y < postMinY)
             {
-                float dy = finalAnk.Y - hipWorld.Y;
-                if (MathF.Abs(dy) < maxReach * 0.995f)
+                Vector3 raisedAnk = new Vector3(sphSole.X, postMinY, sphSole.Z) + postUnder.Normal * ankleH;
+                if ((raisedAnk - hipWorld).Length() <= maxReach)
                 {
-                    float maxHoriz = MathF.Sqrt(MathF.Max(0.0004f, maxReach * maxReach - dy * dy)) * 0.995f;
-                    float dx = finalAnk.X - hipWorld.X;
-                    float dz = finalAnk.Z - hipWorld.Z;
-                    float hDist = MathF.Sqrt(dx * dx + dz * dz);
-                    if (hDist > maxHoriz && hDist > 1e-4f)
+                    sphSole.Y = postMinY;
+                }
+            }
+            sole = sphSole;
+            normal = postUnder.Normal;
+        }
+
+        private static bool TryPullSoleInward(
+            Vector3 origSole,
+            Vector3 pullTargetXz,
+            Vector3 hipWorld,
+            float ankleH,
+            float maxReach,
+            TerrainField terrain,
+            Box3DSoaWorld? world,
+            float referenceMaxY,
+            float clearance,
+            int steps,
+            ref Vector3 bestFallbackAnk,
+            ref float bestFallbackDist,
+            out Vector3 outSole,
+            out Vector3 outNorm)
+        {
+            float spanX = pullTargetXz.X - origSole.X;
+            float spanZ = pullTargetXz.Z - origSole.Z;
+            if (spanX * spanX + spanZ * spanZ < 1e-6f)
+            {
+                outSole = origSole;
+                outNorm = Vector3.UnitY;
+                return false;
+            }
+
+            float prevT = 0f;
+            for (int s = 1; s <= steps; s++)
+            {
+                float t = s / (float)steps;
+                float sx = origSole.X + spanX * t;
+                float sz = origSole.Z + spanZ * t;
+                if (TryEvaluateGroundPointInReach(origSole.Y, sx, sz, hipWorld, ankleH, maxReach, terrain, world, referenceMaxY, clearance, out Vector3 candSole, out Vector3 candNorm, out Vector3 candAnk, out float candDist))
+                {
+                    float lo = prevT;
+                    float hi = t;
+                    Vector3 bestSole = candSole;
+                    Vector3 bestNorm = candNorm;
+                    for (int b = 0; b < 3; b++)
                     {
-                        float k = maxHoriz / hDist;
-                        sole.X = hipWorld.X + dx * k - under.Normal.X * ankleH;
-                        sole.Z = hipWorld.Z + dz * k - under.Normal.Z * ankleH;
-                        var postUnder = SampleGroundAt(terrain, world, sole.X, sole.Z, referenceMaxY);
-                        sole.Y = MathF.Max(sole.Y, postUnder.SurfaceY + clearance);
-                        under = postUnder;
+                        float mid = 0.5f * (lo + hi);
+                        float mx = origSole.X + spanX * mid;
+                        float mz = origSole.Z + spanZ * mid;
+                        if (TryEvaluateGroundPointInReach(origSole.Y, mx, mz, hipWorld, ankleH, maxReach, terrain, world, referenceMaxY, clearance, out Vector3 mSole, out Vector3 mNorm, out _, out _))
+                        {
+                            hi = mid;
+                            bestSole = mSole;
+                            bestNorm = mNorm;
+                        }
+                        else
+                        {
+                            lo = mid;
+                        }
+                    }
+                    outSole = bestSole;
+                    outNorm = bestNorm;
+                    return true;
+                }
+                if (candDist < bestFallbackDist)
+                {
+                    bestFallbackDist = candDist;
+                    bestFallbackAnk = candAnk;
+                }
+                prevT = t;
+            }
+
+            outSole = origSole;
+            outNorm = Vector3.UnitY;
+            return false;
+        }
+
+        private static bool TryEvaluateGroundPointInReach(
+            float origSoleY,
+            float sx,
+            float sz,
+            Vector3 hipWorld,
+            float ankleH,
+            float maxReach,
+            TerrainField terrain,
+            Box3DSoaWorld? world,
+            float referenceMaxY,
+            float clearance,
+            out Vector3 outSole,
+            out Vector3 outNorm,
+            out Vector3 outAnk,
+            out float outDist)
+        {
+            var sh = SampleGroundAt(terrain, world, sx, sz, referenceMaxY);
+            float sMinY = sh.SurfaceY + clearance;
+            float sY = MathF.Max(origSoleY, sMinY);
+            Vector3 sAnk = new Vector3(sx, sY, sz) + sh.Normal * ankleH;
+            float dist = (sAnk - hipWorld).Length();
+            outSole = new Vector3(sx, sY, sz);
+            outNorm = sh.Normal;
+            outAnk = sAnk;
+            outDist = dist;
+
+            if (MathF.Abs(sAnk.Y - hipWorld.Y) >= maxReach * 0.98f)
+            {
+                if (sMinY < sY && MathF.Abs((sMinY + sh.Normal.Y * ankleH) - hipWorld.Y) < maxReach * 0.98f)
+                {
+                    float hSq = (sAnk.X - hipWorld.X) * (sAnk.X - hipWorld.X) + (sAnk.Z - hipWorld.Z) * (sAnk.Z - hipWorld.Z);
+                    if (hSq < maxReach * maxReach)
+                    {
+                        float remY = MathF.Sqrt(maxReach * maxReach - hSq) * 0.995f;
+                        sY = MathF.Max(sMinY, MathF.Min(sY, hipWorld.Y + remY - sh.Normal.Y * ankleH));
+                        sAnk = new Vector3(sx, sY, sz) + sh.Normal * ankleH;
+                        dist = (sAnk - hipWorld).Length();
+                        outSole = new Vector3(sx, sY, sz);
+                        outAnk = sAnk;
+                        outDist = dist;
+                    }
+                }
+                else
+                {
+                    return false;
+                }
+            }
+
+            if (dist > maxReach && sY > sMinY)
+            {
+                float hSq = (sAnk.X - hipWorld.X) * (sAnk.X - hipWorld.X) + (sAnk.Z - hipWorld.Z) * (sAnk.Z - hipWorld.Z);
+                if (hSq < maxReach * maxReach)
+                {
+                    float remY = MathF.Sqrt(maxReach * maxReach - hSq) * 0.995f;
+                    sY = MathF.Max(sMinY, MathF.Min(sY, hipWorld.Y + remY - sh.Normal.Y * ankleH));
+                    sAnk = new Vector3(sx, sY, sz) + sh.Normal * ankleH;
+                    dist = (sAnk - hipWorld).Length();
+                    outSole = new Vector3(sx, sY, sz);
+                    outAnk = sAnk;
+                    outDist = dist;
+                }
+            }
+
+            if (dist <= maxReach)
+            {
+                return true;
+            }
+
+            float dy = sAnk.Y - hipWorld.Y;
+            if (MathF.Abs(dy) < maxReach * 0.98f)
+            {
+                float maxHoriz = MathF.Sqrt(MathF.Max(0.0004f, maxReach * maxReach - dy * dy)) * 0.992f;
+                float dx = sAnk.X - hipWorld.X;
+                float dz = sAnk.Z - hipWorld.Z;
+                float hDist = MathF.Sqrt(dx * dx + dz * dz);
+                if (hDist > maxHoriz && hDist > 1e-4f)
+                {
+                    float hk = maxHoriz / hDist;
+                    float hx = hipWorld.X + dx * hk - sh.Normal.X * ankleH;
+                    float hz = hipWorld.Z + dz * hk - sh.Normal.Z * ankleH;
+                    var hh = SampleGroundAt(terrain, world, hx, hz, referenceMaxY);
+                    float hMinY = hh.SurfaceY + clearance;
+                    float hy = MathF.Max(origSoleY, hMinY);
+                    if (MathF.Abs((hMinY + hh.Normal.Y * ankleH) - hipWorld.Y) < maxReach * 0.98f)
+                    {
+                        Vector3 hAnk = new Vector3(hx, hy, hz) + hh.Normal * ankleH;
+                        float hCandDist = (hAnk - hipWorld).Length();
+                        if (hCandDist <= maxReach)
+                        {
+                            outSole = new Vector3(hx, hy, hz);
+                            outNorm = hh.Normal;
+                            outAnk = hAnk;
+                            outDist = hCandDist;
+                            return true;
+                        }
                     }
                 }
             }
-            normal = under.Normal;
+
+            return false;
         }
 
         public static WalkerLegAngles SolveLegTargetAngles(
@@ -2633,7 +2922,9 @@ namespace RustToDust.Ymir
             Quaternion qBody,
             Vector3 ankleWorld,
             Vector3 footNormalWorld,
-            float swingToePitch)
+            float swingToePitch,
+            float prevCoxaYaw = 0f,
+            bool hasPrevCoxaYaw = false)
         {
             var leg = geom.Legs[legIdx];
             Quaternion qInv = Quaternion.Conjugate(qBody);
@@ -2650,8 +2941,16 @@ namespace RustToDust.Ymir
 
             if (geom.IsArachnidUp)
             {
-                float coxaYaw = MathF.Atan2(dx, MathF.Max(0.20f * scale, dz));
-                float planarOut = MathF.Sqrt(dx * dx + dz * dz);
+                float planarLenSq = dx * dx + dz * dz;
+                float coxaYaw = planarLenSq > 1e-6f
+                    ? MathF.Atan2(dx, dz)
+                    : (hasPrevCoxaYaw ? prevCoxaYaw : 0f);
+                if (hasPrevCoxaYaw)
+                {
+                    while (coxaYaw - prevCoxaYaw > MathF.PI) coxaYaw -= MathF.Tau;
+                    while (coxaYaw - prevCoxaYaw < -MathF.PI) coxaYaw += MathF.Tau;
+                }
+                float planarOut = MathF.Max(0.02f * scale, dx * MathF.Sin(coxaYaw) + dz * MathF.Cos(coxaYaw));
                 float planarUp = dy;
                 float d = Math.Clamp(
                     MathF.Sqrt(planarOut * planarOut + planarUp * planarUp),
@@ -2659,7 +2958,7 @@ namespace RustToDust.Ymir
                     leg.MaxLegReach * scale);
                 float l1 = leg.L1 * scale;
                 float l2 = leg.L2 * scale;
-                float baseElev = MathF.Atan2(planarUp, MathF.Max(0.05f * scale, planarOut));
+                float baseElev = MathF.Atan2(planarUp, MathF.Max(0.02f * scale, planarOut));
                 float cosAlpha = Math.Clamp((l1 * l1 + d * d - l2 * l2) / (2f * l1 * d), -1f, 1f);
                 float alpha = MathF.Acos(cosAlpha);
                 float cosKnee = Math.Clamp((l1 * l1 + l2 * l2 - d * d) / (2f * l1 * l2), -1f, 1f);

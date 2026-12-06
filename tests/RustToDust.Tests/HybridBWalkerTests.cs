@@ -2017,7 +2017,7 @@ namespace RustToDust.Tests
                             Vector3 ankleWorld = ws.FootSole[i] + ws.FootNormal[i] * (ws.Geom.Legs[i].AnkleH * ws.GeomScale);
                             float dist3D = Vector3.Distance(ankleWorld, hipWorld);
                             float maxReach = ws.Geom.Legs[i].MaxLegReach * ws.GeomScale;
-                            float reachLimit = ws.Planted[i] ? maxReach + 0.05f : maxReach * 1.07f + 0.05f;
+                            float reachLimit = ws.Planted[i] ? maxReach + 0.05f : maxReach * 1.02f + 0.03f;
                             Assert.True(dist3D <= reachLimit,
                                 $"{spec.Id} Sion steep slope tick {t} leg {i}: 3D reach overflow {dist3D:F3} > {reachLimit:F3}");
 
@@ -2035,13 +2035,12 @@ namespace RustToDust.Tests
                     }
                 }
 
-                // 2. Kestrel + Spectre + ExemplarFrame sprinting across Sion curbs/hills must stay grounded with zero non-blast launches & < 1.65m foot deltas
+                // 2. Kestrel + Spectre + ExemplarFrame sprinting uphill at steepSite must stay grounded with zero non-blast launches & < 1.65m foot deltas
                 foreach (var sprintSpec in new[] { Catalog.Kestrel, Catalog.Spectre, MakeExemplarSpec() })
                 {
-                    bool isSteepTest = sprintSpec.Id == "kestrel";
-                    float startX = isSteepTest ? steepSite.X : 0f;
-                    float startZ = isSteepTest ? steepSite.Z : -15f;
-                    float startYaw = isSteepTest ? steepSite.Yaw : 0f;
+                    float startX = steepSite.X;
+                    float startZ = steepSite.Z;
+                    float startYaw = steepSite.Yaw;
                     sionSession.SetContenderPose(0, startX, startZ, startYaw);
                     if (sprintSpec.Id != "exemplar_frame")
                     {
@@ -2070,18 +2069,11 @@ namespace RustToDust.Tests
                     for (int t = 0; t < 120; t++)
                     {
                         float aimYaw = startYaw;
-                        if (isSteepTest)
-                        {
-                            var (nx, ny, nz) = sionSession.State.Terrain.SampleNormal(contender.X, contender.Z);
-                            if (ny < 0.995f) aimYaw = MathF.Atan2(-nx, -nz);
-                        }
-                        else
-                        {
-                            aimYaw = MathF.Sin(t * 0.05f) * 0.45f;
-                        }
+                        var (nx, ny, nz) = sionSession.State.Terrain.SampleNormal(contender.X, contender.Z);
+                        if (ny < 0.995f) aimYaw = MathF.Atan2(-nx, -nz);
                         sionSession.SetHumanInput(0, new PlayerInput(
                             1.0f,
-                            isSteepTest ? 0f : MathF.Sin(t * 0.07f) * 0.45f,
+                            0f,
                             contender.X + 40f * MathF.Sin(aimYaw),
                             contender.Z + 40f * MathF.Cos(aimYaw),
                             false, false, false));
@@ -2212,6 +2204,328 @@ namespace RustToDust.Tests
                         $"{spec.Id} roof walk tick {t}: sank into roof ({player.Y:F3} < {fr.RoofY + expectedRideH - 0.30f:F3})");
                 }
             }
+        }
+
+        [Fact]
+        public void SoulPass3_KestrelSionUphillLowSplash_NoSlopeContactPumping_LandsCleanly()
+        {
+            using var sionSession = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Sion, slot0Human: true);
+            for (int i = 1; i < sionSession.State.Contenders.Count; i++)
+            {
+                sionSession.SetContenderPose(i, 900f + i * 16f, 900f);
+            }
+
+            var sion = sionSession.State.SionMap!;
+            (float X, float Z, float Yaw) steepSite = default;
+            float bestMinNy = 1f;
+            for (float r = 40f; r <= 950f; r += 20f)
+            {
+                for (int a = 0; a < 72; a++)
+                {
+                    float ang = a * (MathF.Tau / 72f);
+                    float x = MathF.Cos(ang) * r;
+                    float z = MathF.Sin(ang) * r;
+                    if (sion.IsInsideAnyBuildingXz(x, z, 14f)) continue;
+                    var (nx, ny, nz) = sionSession.State.Terrain.SampleNormal(x, z);
+                    if (ny >= 0.78f && ny <= 0.88f && ny < bestMinNy)
+                    {
+                        bestMinNy = ny;
+                        steepSite = (x, z, MathF.Atan2(-nx, -nz));
+                    }
+                }
+            }
+
+            sionSession.SetContenderPose(0, steepSite.X, steepSite.Z, steepSite.Yaw);
+            sionSession.State.SpawnChassisDrop(steepSite.X, steepSite.Z, Catalog.Kestrel);
+            Assert.True(sionSession.TrySwapNearbyChassis(0));
+            sionSession.SetContenderPose(0, steepSite.X, steepSite.Z, steepSite.Yaw);
+
+            var player = sionSession.State.Contenders[0];
+            var body = sionSession.GetContenderBody(player.Id)!.Value;
+            var ws = sionSession.GetWalkerState(true, player.Id)!;
+            var view = sionSession.World.View;
+            int lane = body.Lane;
+
+            for (int t = 0; t < 25; t++)
+            {
+                var (nx, ny, nz) = sionSession.State.Terrain.SampleNormal(player.X, player.Z);
+                float aimYaw = ny < 0.995f ? MathF.Atan2(-nx, -nz) : steepSite.Yaw;
+                sionSession.SetHumanInput(0, new PlayerInput(
+                    1.0f, 0f,
+                    player.X + 40f * MathF.Sin(aimYaw),
+                    player.Z + 40f * MathF.Cos(aimYaw),
+                    false, false, false));
+                sionSession.Step();
+            }
+
+            float preBlastVy = view.VelocityY[lane];
+            float mass = view.Mass[lane];
+            const float splashVy = 2.25f;
+            ws.NotifyExternalUpwardImpulse(splashVy);
+            sionSession.World.ApplyImpulse(lane, (0f, mass * splashVy, 0f), (view.PositionX[lane], view.PositionY[lane], view.PositionZ[lane]));
+
+            float maxVyAfterBlast = float.NegativeInfinity;
+            float tick1Vy = 0f;
+            bool regroundedAfterBlast = false;
+            float maxAboveSlope = 0f;
+            float rideH = MatchRules.GetRideHeight(Catalog.Kestrel);
+            for (int t = 0; t < 60; t++)
+            {
+                var (nx, ny, nz) = sionSession.State.Terrain.SampleNormal(player.X, player.Z);
+                float aimYaw = ny < 0.995f ? MathF.Atan2(-nx, -nz) : steepSite.Yaw;
+                sionSession.SetHumanInput(0, new PlayerInput(
+                    1.0f, 0f,
+                    player.X + 40f * MathF.Sin(aimYaw),
+                    player.Z + 40f * MathF.Cos(aimYaw),
+                    false, false, false));
+                sionSession.Step();
+
+                float vy = view.VelocityY[lane];
+                if (t == 0) tick1Vy = vy;
+                maxVyAfterBlast = MathF.Max(maxVyAfterBlast, vy);
+                float surfY = sionSession.QueryDropSurface(player.X, player.Z, 0f, player.Y + 1.0f).SurfaceY;
+                maxAboveSlope = MathF.Max(maxAboveSlope, player.Y - (surfY + rideH));
+                if (t > 0 && ws.Grounded) regroundedAfterBlast = true;
+            }
+
+            _output.WriteLine($"Kestrel Sion uphill 2.25m/s splash: preVy={preBlastVy:F2}, tick1Vy={tick1Vy:F2}, maxVy={maxVyAfterBlast:F2}, maxAboveSlope={maxAboveSlope:F2}m, landed={regroundedAfterBlast}");
+            Assert.True(tick1Vy > preBlastVy + 0.5f, $"Kestrel uphill 2.25 m/s blast was suppressed on tick 1 (pre={preBlastVy:F2}, tick1={tick1Vy:F2})");
+            Assert.True(maxVyAfterBlast <= MathF.Max(preBlastVy + splashVy, 9.45f) + 0.15f,
+                $"Kestrel uphill blast pumped vel.Y to {maxVyAfterBlast:F2} m/s (pre={preBlastVy:F2}, splash={splashVy:F2})");
+            Assert.True(maxVyAfterBlast < 12.5f, $"Kestrel uphill blast pumped to {maxVyAfterBlast:F2} m/s");
+            Assert.True(maxAboveSlope < 0.85f, $"Kestrel uphill blast launched {maxAboveSlope:F2}m above slope");
+            Assert.True(regroundedAfterBlast, "Kestrel failed to land cleanly within 60 ticks after 2.25 m/s uphill splash");
+        }
+
+        [Fact]
+        public void SoulPass3_VerticalCliffAndWall_NoWallSnapTeleport_ReachClamped()
+        {
+            // 1. Desert Bastion approaching vertical MesaWall
+            using (var desert = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: true))
+            {
+                for (int i = 1; i < desert.State.Contenders.Count; i++)
+                {
+                    desert.SetContenderPose(i, 900f + i * 16f, 900f);
+                }
+
+                TerrainBrush? mesa = null;
+                foreach (var b in desert.State.Terrain.Brushes)
+                {
+                    if (b.Kind == TerrainBrushKind.Mesa && b.HeightDelta >= 6f)
+                    {
+                        mesa = b;
+                        break;
+                    }
+                }
+                Assert.True(mesa.HasValue, "Expected a Mesa brush on Desert seed 42");
+                var m = mesa!.Value;
+                float startX = m.X;
+                float startZ = m.Z - m.RadiusZ - 14f;
+                desert.SetContenderPose(0, startX, startZ, 0f);
+                desert.State.SpawnChassisDrop(startX, startZ, Catalog.Bastion);
+                Assert.True(desert.TrySwapNearbyChassis(0));
+                desert.SetContenderPose(0, startX, startZ, 0f);
+
+                var player = desert.State.Contenders[0];
+                var body = desert.GetContenderBody(player.Id)!.Value;
+                var ws = desert.GetWalkerState(true, player.Id)!;
+                var view = desert.World.View;
+                int lane = body.Lane;
+                Vector3[] prevSoles = new Vector3[ws.Geom.LegCount];
+                for (int i = 0; i < ws.Geom.LegCount; i++) prevSoles[i] = ws.FootSole[i];
+
+                float maxJump = 0f;
+                float maxSwOver = 0f;
+                float maxPOver = 0f;
+                for (int t = 0; t < 180; t++)
+                {
+                    desert.SetHumanInput(0, new PlayerInput(1.0f, 0f, m.X, m.Z, false, false, false));
+                    desert.Step();
+                    var comPos = new Vector3(view.PositionX[lane], view.PositionY[lane], view.PositionZ[lane]);
+                    var qYaw = new Quaternion(player.CurrRotX, player.CurrRotY, player.CurrRotZ, player.CurrRotW);
+                    var qTotal = Quaternion.Normalize(qYaw * Quaternion.CreateFromYawPitchRoll(0f, ws.LeanPitch, ws.LeanRoll));
+                    Vector3 pelvisW = Vector3.Transform(ws.PelvisOffset, qYaw);
+                    for (int i = 0; i < ws.Geom.LegCount; i++)
+                    {
+                        float jump = Vector3.Distance(ws.FootSole[i], prevSoles[i]);
+                        if (jump > maxJump) maxJump = jump;
+
+                        Vector3 hipW = comPos + pelvisW + Vector3.Transform(ws.Geom.Legs[i].HipInCom * ws.GeomScale, qTotal);
+                        Vector3 ankW = ws.FootSole[i] + ws.FootNormal[i] * (ws.Geom.Legs[i].AnkleH * ws.GeomScale);
+                        float dist3D = Vector3.Distance(ankW, hipW);
+                        float maxR = ws.Geom.Legs[i].MaxLegReach * ws.GeomScale;
+                        if (ws.Planted[i]) maxPOver = MathF.Max(maxPOver, dist3D - maxR);
+                        else maxSwOver = MathF.Max(maxSwOver, dist3D - maxR);
+
+                        float limit = ws.Planted[i] ? maxR + 0.05f : maxR * 1.02f + 0.03f;
+                        Assert.True(dist3D <= limit, $"Desert Bastion MesaWall tick {t} leg {i}: reach {dist3D:F3} > {limit:F3}");
+                        Assert.True(jump < 1.60f, $"Desert Bastion MesaWall tick {t} leg {i}: wall snap teleport {jump:F3}m >= 1.60m");
+                        prevSoles[i] = ws.FootSole[i];
+                    }
+                }
+                _output.WriteLine($"Desert Bastion MesaWall: maxJump={maxJump:F3}m, maxPOver={maxPOver:F3}m, maxSwOver={maxSwOver:F3}m");
+            }
+
+            // 2. Sion Paladin walking alongside tall building wall
+            using (var sion = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Sion, slot0Human: true))
+            {
+                for (int i = 1; i < sion.State.Contenders.Count; i++)
+                {
+                    sion.SetContenderPose(i, 900f + i * 16f, 900f);
+                }
+                var bldg = sion.State.SionMap!.Buildings.First(b => (b.RoofY - b.GroundY) >= 6f && MathF.Abs(b.CenterX) < 500f && MathF.Abs(b.CenterZ) < 500f);
+                float startX = bldg.CenterX - bldg.HalfX - 4.5f;
+                float startZ = bldg.CenterZ - bldg.HalfZ - 12f;
+                sion.SetContenderPose(0, startX, startZ, 0f);
+                sion.State.SpawnChassisDrop(startX, startZ, Catalog.Paladin);
+                Assert.True(sion.TrySwapNearbyChassis(0));
+                sion.SetContenderPose(0, startX, startZ, 0f);
+
+                var player = sion.State.Contenders[0];
+                var body = sion.GetContenderBody(player.Id)!.Value;
+                var ws = sion.GetWalkerState(true, player.Id)!;
+                var view = sion.World.View;
+                int lane = body.Lane;
+                Vector3[] prevSoles = new Vector3[ws.Geom.LegCount];
+                for (int i = 0; i < ws.Geom.LegCount; i++) prevSoles[i] = ws.FootSole[i];
+
+                float maxJump = 0f;
+                for (int t = 0; t < 150; t++)
+                {
+                    sion.SetHumanInput(0, new PlayerInput(0.8f, 0.08f, startX + 2f, bldg.CenterZ + bldg.HalfZ + 20f, false, false, false));
+                    sion.Step();
+                    var comPos = new Vector3(view.PositionX[lane], view.PositionY[lane], view.PositionZ[lane]);
+                    var qYaw = new Quaternion(player.CurrRotX, player.CurrRotY, player.CurrRotZ, player.CurrRotW);
+                    var qTotal = Quaternion.Normalize(qYaw * Quaternion.CreateFromYawPitchRoll(0f, ws.LeanPitch, ws.LeanRoll));
+                    Vector3 pelvisW = Vector3.Transform(ws.PelvisOffset, qYaw);
+                    for (int i = 0; i < ws.Geom.LegCount; i++)
+                    {
+                        float jump = Vector3.Distance(ws.FootSole[i], prevSoles[i]);
+                        if (jump > maxJump) maxJump = jump;
+
+                        Vector3 hipW = comPos + pelvisW + Vector3.Transform(ws.Geom.Legs[i].HipInCom * ws.GeomScale, qTotal);
+                        Vector3 ankW = ws.FootSole[i] + ws.FootNormal[i] * (ws.Geom.Legs[i].AnkleH * ws.GeomScale);
+                        float dist3D = Vector3.Distance(ankW, hipW);
+                        float maxR = ws.Geom.Legs[i].MaxLegReach * ws.GeomScale;
+                        float limit = ws.Planted[i] ? maxR + 0.05f : maxR * 1.02f + 0.03f;
+                        Assert.True(dist3D <= limit, $"Sion Paladin wall tick {t} leg {i}: reach {dist3D:F3} > {limit:F3}");
+                        Assert.True(jump < 1.60f, $"Sion Paladin wall tick {t} leg {i}: wall snap teleport {jump:F3}m >= 1.60m");
+                        prevSoles[i] = ws.FootSole[i];
+                    }
+                }
+                _output.WriteLine($"Sion Paladin wall: maxJump={maxJump:F3}m");
+            }
+        }
+
+        [Fact]
+        public void SoulPass3_ManticoreArachnid_IkFkParity_ZeroKneeSaturation()
+        {
+            static Vector3 ComputeArachnidFkAnkleLocal(WalkerLegSpec leg, float scale, in WalkerLegAngles ang)
+            {
+                Vector3 r0 = leg.LegRight0;
+                Vector3 f0 = leg.LegFwd0;
+                float coxaYaw = ang.HipRoll;
+                Vector3 legOut = f0 * MathF.Cos(coxaYaw) + r0 * MathF.Sin(coxaYaw);
+                Vector3 s1Dir = legOut * MathF.Cos(ang.HipPitch) + Vector3.UnitY * MathF.Sin(ang.HipPitch);
+                float s2Elev = ang.HipPitch - ang.KneeFlex;
+                Vector3 s2Dir = legOut * MathF.Cos(s2Elev) + Vector3.UnitY * MathF.Sin(s2Elev);
+                return s1Dir * (leg.L1 * scale) + s2Dir * (leg.L2 * scale);
+            }
+
+            // 1. Direct IK -> FK parity across full 360-degree coxa sweep including dz < 0 behind LegFwd0
+            var mGeom = WalkerGeometrySpec.Manticore;
+            for (int legIdx = 0; legIdx < mGeom.LegCount; legIdx++)
+            {
+                var leg = mGeom.Legs[legIdx];
+                for (int deg = -165; deg <= 165; deg += 15)
+                {
+                    float rad = deg * (MathF.PI / 180f);
+                    float r = 1.45f;
+                    Vector3 deltaLocal = (leg.LegFwd0 * MathF.Cos(rad) + leg.LegRight0 * MathF.Sin(rad)) * r + new Vector3(0f, -0.45f, 0f);
+                    WalkerLegAngles ang = WalkerLocomotion.SolveLegTargetAngles(
+                        mGeom, 1f, legIdx, Vector3.Zero, Quaternion.Identity, deltaLocal, Vector3.UnitY, 0f);
+                    Vector3 fk = ComputeArachnidFkAnkleLocal(leg, 1f, ang);
+                    float err = Vector3.Distance(fk, deltaLocal);
+                    Assert.True(err < 0.01f, $"Manticore leg {legIdx} angle {deg}deg: IK/FK mismatch {err:F4}m (coxaYaw={ang.HipRoll:F3})");
+                    Assert.True(ang.KneeFlex < 2.95f, $"Manticore leg {legIdx} angle {deg}deg: knee saturated {ang.KneeFlex:F3}");
+                }
+            }
+
+            // 2. Live flat Desert walk + sharp turns: verify actuator FK parity & zero knee saturation
+            using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: true);
+            for (int i = 1; i < session.State.Contenders.Count; i++)
+            {
+                session.SetContenderPose(i, 900f + i * 16f, 900f);
+            }
+            session.SetContenderPose(0, 0f, 0f, 0f);
+            session.State.SpawnChassisDrop(0f, 0f, Catalog.Manticore);
+            Assert.True(session.TrySwapNearbyChassis(0));
+            session.SetContenderPose(0, 0f, 0f, 0f);
+
+            var player = session.State.Contenders[0];
+            var body = session.GetContenderBody(player.Id)!.Value;
+            var ws = session.GetWalkerState(true, player.Id)!;
+            var view = session.World.View;
+            int lane = body.Lane;
+
+            float maxFkErr = 0f;
+            float maxTargetFkErr = 0f;
+            float maxFlatTargetFkErr = 0f;
+            float maxAngularFkErr = 0f;
+            float maxKneeFlex = 0f;
+            float maxFlatKneeFlex = 0f;
+            for (int t = 0; t < 180; t++)
+            {
+                float steer = t < 60 ? 0f : (t < 120 ? 0.45f : -0.45f);
+                float aimYaw = player.Yaw + steer * 0.45f;
+                session.SetHumanInput(0, new PlayerInput(
+                    1.0f, steer,
+                    player.X + 40f * MathF.Sin(aimYaw),
+                    player.Z + 40f * MathF.Cos(aimYaw),
+                    false, false, false));
+                session.Step();
+
+                var comPos = new Vector3(view.PositionX[lane], view.PositionY[lane], view.PositionZ[lane]);
+                var qYaw = new Quaternion(player.CurrRotX, player.CurrRotY, player.CurrRotZ, player.CurrRotW);
+                var qTotal = Quaternion.Normalize(qYaw * Quaternion.CreateFromYawPitchRoll(0f, ws.LeanPitch, ws.LeanRoll));
+                Quaternion qInv = Quaternion.Conjugate(qTotal);
+                Vector3 pelvisW = Vector3.Transform(ws.PelvisOffset, qYaw);
+
+                for (int i = 0; i < ws.Geom.LegCount; i++)
+                {
+                    var leg = ws.Geom.Legs[i];
+                    Vector3 hipW = comPos + pelvisW + Vector3.Transform(leg.HipInCom * ws.GeomScale, qTotal);
+                    Vector3 ankW = ws.FootSole[i] + ws.FootNormal[i] * (leg.AnkleH * ws.GeomScale);
+                    Vector3 targetLocal = Vector3.Transform(ankW - hipW, qInv);
+
+                    var tgtAng = WalkerLocomotion.SolveLegTargetAngles(
+                        ws.Geom, ws.GeomScale, i, hipW, qTotal, ankW, ws.FootNormal[i], 0f,
+                        ws.Actuators[i].Theta.HipRoll, hasPrevCoxaYaw: true);
+                    Vector3 tgtFk = ComputeArachnidFkAnkleLocal(leg, ws.GeomScale, tgtAng);
+                    float tErr = Vector3.Distance(tgtFk, targetLocal);
+                    float tLen = targetLocal.Length();
+                    float clampedLen = Math.Clamp(tLen, leg.MinLegReach * ws.GeomScale, leg.MaxLegReach * ws.GeomScale);
+                    Vector3 reachableTarget = tLen > 1e-5f ? targetLocal * (clampedLen / tLen) : targetLocal;
+                    float angErr = Vector3.Distance(tgtFk, reachableTarget);
+                    maxAngularFkErr = MathF.Max(maxAngularFkErr, angErr);
+                    maxTargetFkErr = MathF.Max(maxTargetFkErr, tErr);
+                    if (t < 60) maxFlatTargetFkErr = MathF.Max(maxFlatTargetFkErr, tErr);
+
+                    var actAng = ws.Actuators[i].Theta;
+                    Vector3 actFk = ComputeArachnidFkAnkleLocal(leg, ws.GeomScale, actAng);
+                    float aErr = Vector3.Distance(actFk, targetLocal);
+                    maxFkErr = MathF.Max(maxFkErr, aErr);
+                    maxKneeFlex = MathF.Max(maxKneeFlex, actAng.KneeFlex);
+                    if (t < 60) maxFlatKneeFlex = MathF.Max(maxFlatKneeFlex, actAng.KneeFlex);
+                }
+            }
+
+            _output.WriteLine($"Manticore Desert walk/turn: flatMaxTargetFkErr={maxFlatTargetFkErr:F4}m, maxTargetFkErr={maxTargetFkErr:F4}m, maxAngularFkErr={maxAngularFkErr:F4}m, maxActFkErr={maxFkErr:F4}m, flatMaxKnee={maxFlatKneeFlex:F3}rad, maxKneeFlex={maxKneeFlex:F3}rad");
+            Assert.True(maxAngularFkErr < 0.01f, $"Manticore IK/FK angular mismatch {maxAngularFkErr:F4}m >= 0.01m");
+            Assert.True(maxFlatTargetFkErr < 0.10f, $"Manticore flat Desert IK/FK mismatch {maxFlatTargetFkErr:F4}m >= 0.10m");
+            Assert.True(maxTargetFkErr < 0.10f, $"Manticore IK/FK target mismatch {maxTargetFkErr:F4}m >= 0.10m");
+            Assert.True(maxFlatKneeFlex < 2.90f, $"Manticore flat knee near saturation {maxFlatKneeFlex:F3} rad");
+            Assert.True(maxKneeFlex < 3.05f, $"Manticore knee saturated at {maxKneeFlex:F3} rad");
         }
     }
 }
