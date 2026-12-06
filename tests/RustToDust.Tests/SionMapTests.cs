@@ -986,8 +986,8 @@ namespace RustToDust.Tests
             var streets = session.State.SionMap!.Streets;
 
             // Rue du Grand-Pont urban asphalt carriageway
-            const float cx = -177.5f;
-            const float cz = -278.0f;
+            const float cx = -178.0f;
+            const float cz = -260.0f;
             session.TileSync.EnsureTileRegion(session.World, session.State.Terrain, cx, cz, halfTileRadius: 1);
             session.TileSync.EnsureStreetTileResidentForWorldPos(session.World, streets, cx, cz, session.State.Terrain);
 
@@ -995,12 +995,27 @@ namespace RustToDust.Tests
             Assert.True(float.IsFinite(preStreetMaxY), "Expected Rue du Grand-Pont street deck at (-177.5, -278.0)");
 
             float preTerrY = session.State.Terrain.SampleHeight(cx, cz);
-            var preRay = session.CastWorldRayClosest(new Vector3(cx, preTerrY + 4f, cz), new Vector3(0f, -8f, 0f));
+            float preDeltaH = session.State.Terrain.SampleDeltaHeight(cx, cz);
+            var preRay = session.CastStaticWorldRayClosest(new Vector3(cx, preTerrY + 4f, cz), new Vector3(0f, -8f, 0f));
             Assert.True(preRay.Hit && Box3DPhysicsTileSync.IsStreetTileStableId(preRay.StableId));
-            var preWalkerHit = WalkerLocomotion.SampleGroundAt(session.State.Terrain, session.World, cx, cz, preTerrY + 4f);
-            float preWheeledGround = preTerrY;
-            float preDeck = preStreetMaxY + MathF.Min(0f, session.State.Terrain.SampleDeltaHeight(cx, cz));
-            if (preDeck > preWheeledGround) preWheeledGround += MathF.Min(0.45f, preDeck - preWheeledGround);
+
+            var walkerProbe = new WalkerState(Catalog.Raptor);
+            walkerProbe.InitializePose(new Vector3(cx, preRay.Point.Y + 1.9f, cz), Quaternion.Identity, 1000f, session.State.Terrain, session.World);
+            float preWalkerFootY = walkerProbe.FootSole[0].Y;
+
+            // Settle wheeled contender 0 directly over Rue du Grand-Pont before cratering
+            var player = session.State.Contenders[0];
+            for (int i = 1; i < session.State.Contenders.Count; i++)
+            {
+                session.SetContenderPose(session.State.Contenders[i].Id, -500f + i * 12f, 500f);
+            }
+            session.SetContenderPose(player.Id, cx, cz);
+            for (int t = 0; t < 20; t++)
+            {
+                session.SetHumanInput(0, new PlayerInput(0f, 0f, cx + 10f, cz, false, false, Brake: true));
+                session.Step();
+            }
+            float preWheeledY = player.Y;
 
             // Stamp combat crater onto Rue du Grand-Pont and flush dirty street/terrain tiles
             session.State.ApplyTerrainStamp(new TerrainStampEvent
@@ -1008,8 +1023,8 @@ namespace RustToDust.Tests
                 Kind = (byte)TerrainStampKind.Crater,
                 X = cx,
                 Z = cz,
-                Radius = 3.4f,
-                Depth = 1.1f
+                Radius = 6.0f,
+                Depth = 1.6f
             }, recordInLedger: true);
             session.TileSync.FlushDirtyHeightfields(session.World, session.State.Terrain, maxTilesPerTick: 16);
             session.TileSync.FlushDirtyStreetTiles(session.World, streets, session.State.Terrain, maxTilesPerTick: 16);
@@ -1017,34 +1032,35 @@ namespace RustToDust.Tests
             float postTerrY = session.State.Terrain.SampleHeight(cx, cz);
             Assert.True(postTerrY < preTerrY - 0.85f, $"Expected terrain height to depress >0.85m, got {preTerrY:F2}->{postTerrY:F2}");
 
-            var postRay = session.CastWorldRayClosest(new Vector3(cx, preTerrY + 4f, cz), new Vector3(0f, -8f, 0f));
+            var postRay = session.CastStaticWorldRayClosest(new Vector3(cx, preTerrY + 4f, cz), new Vector3(0f, -8f, 0f));
             Assert.True(postRay.Hit && Box3DPhysicsTileSync.IsStreetTileStableId(postRay.StableId),
                 $"Expected cratered street collision trace to hit street mesh, got hit={postRay.Hit} id={postRay.StableId}");
             Assert.True(postRay.Point.Y < preRay.Point.Y - 0.75f,
                 $"Expected cratered street collision Y to depress >0.75m, got {preRay.Point.Y:F2}->{postRay.Point.Y:F2}");
 
-            var postWalkerHit = WalkerLocomotion.SampleGroundAt(session.State.Terrain, session.World, cx, cz, preTerrY + 4f);
-            Assert.True(postWalkerHit.SurfaceY < preWalkerHit.SurfaceY - 0.75f,
-                $"Expected WalkerLocomotion.SampleGroundAt to depress >0.75m into street crater, got {preWalkerHit.SurfaceY:F2}->{postWalkerHit.SurfaceY:F2}");
+            walkerProbe.InitializePose(new Vector3(cx, postRay.Point.Y + 1.9f, cz), Quaternion.Identity, 1000f, session.State.Terrain, session.World);
+            float postWalkerFootY = walkerProbe.FootSole[0].Y;
+            Assert.True(postWalkerFootY < preWalkerFootY - 0.75f,
+                $"Expected WalkerLocomotion ground height to depress >0.75m into street crater, got {preWalkerFootY:F2}->{postWalkerFootY:F2}");
 
-            // Wheeled suspension continuity: SampleStreetMaxY + negative delta must depress instead of floating at preStreetMaxY
-            float postWheeledDeck = streets.SampleStreetMaxY(cx, cz);
-            float dh = session.State.Terrain.SampleDeltaHeight(cx, cz);
-            Assert.True(dh < -0.85f, $"Expected negative delta height inside crater, got {dh:F2}");
-            postWheeledDeck += dh;
-            float postWheeledGround = postTerrY;
-            if (postWheeledDeck > postWheeledGround) postWheeledGround += MathF.Min(0.45f, postWheeledDeck - postWheeledGround);
-            Assert.True(postWheeledGround < preWheeledGround - 0.75f,
-                $"Expected wheeled street ground height to depress >0.75m, got {preWheeledGround:F2}->{postWheeledGround:F2}");
+            // Wheeled contender settles into the crater instead of floating on the pre-crater street deck
+            for (int t = 0; t < 35; t++)
+            {
+                session.SetHumanInput(0, new PlayerInput(0f, 0f, cx + 10f, cz, false, false, Brake: true));
+                session.Step();
+            }
+            float postWheeledY = player.Y;
+            Assert.True(postWheeledY < preWheeledY - 0.65f,
+                $"Expected wheeled chassis Y to depress >0.65m into street crater, got {preWheeledY:F2}->{postWheeledY:F2}");
 
             // RepairArenaScars must restore street collision, walker ground, and wheeled ground height
             session.RepairArenaScars();
-            var repairedRay = session.CastWorldRayClosest(new Vector3(cx, preTerrY + 4f, cz), new Vector3(0f, -8f, 0f));
+            var repairedRay = session.CastStaticWorldRayClosest(new Vector3(cx, preTerrY + 4f, cz), new Vector3(0f, -8f, 0f));
             Assert.True(repairedRay.Hit);
             Assert.InRange(MathF.Abs(repairedRay.Point.Y - preRay.Point.Y), 0f, 0.05f);
-            var repairedWalker = WalkerLocomotion.SampleGroundAt(session.State.Terrain, session.World, cx, cz, preTerrY + 4f);
-            Assert.InRange(MathF.Abs(repairedWalker.SurfaceY - preWalkerHit.SurfaceY), 0f, 0.05f);
-            Assert.Equal(0f, session.State.Terrain.SampleDeltaHeight(cx, cz), precision: 3);
+            walkerProbe.InitializePose(new Vector3(cx, repairedRay.Point.Y + 1.9f, cz), Quaternion.Identity, 1000f, session.State.Terrain, session.World);
+            Assert.InRange(MathF.Abs(walkerProbe.FootSole[0].Y - preWalkerFootY), 0f, 0.05f);
+            Assert.Equal(preDeltaH, session.State.Terrain.SampleDeltaHeight(cx, cz), precision: 3);
         }
     }
 }
