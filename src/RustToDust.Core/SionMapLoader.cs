@@ -48,7 +48,14 @@ namespace RustToDust.Core
         string SurfaceMaskTexture = "terrain_surface_mask.png",
         int BuildingTileGrid = 6,
         float BuildingTileSizeMeters = 512f,
-        IReadOnlyList<SionCgaTileMeta>? CgaTiles = null);
+        IReadOnlyList<SionCgaTileMeta>? CgaTiles = null,
+        float OuterSizeMeters = 0f,
+        int OuterGridRes = 0,
+        float OuterCellSizeMeters = 0f,
+        string OuterHeightmapFile = "",
+        float OuterHeightmapMinY = 0f,
+        float OuterHeightmapScale = 1f,
+        string OuterMaskTexture = "");
 
     public readonly record struct SionBuildingAabb(
         string Id,
@@ -76,6 +83,7 @@ namespace RustToDust.Core
         private const int SpatialGridRes = 64;
 
         private readonly ushort[] _baseDem;
+        private readonly ushort[]? _outerDem;
         private readonly SionBuildingAabb[] _buildings;
         private readonly List<int>[] _cellBuildings;
         private readonly float[] _cellMinGroundY;
@@ -94,13 +102,21 @@ namespace RustToDust.Core
             SionTreeCatalog? trees = null,
             SionStreetCatalog? streets = null,
             SionTrackCatalog? tracks = null,
-            SionPropCatalog? props = null)
+            SionPropCatalog? props = null,
+            ushort[]? outerDem = null,
+            float outerDemMinY = 0f,
+            float outerDemScale = 1f,
+            string? outerMaskPath = null)
         {
             DirectoryPath = directoryPath;
             Metadata = metadata;
             _baseDem = baseDem;
             BaseDemMinY = baseDemMinY;
             BaseDemScale = baseDemScale;
+            _outerDem = outerDem;
+            OuterDemMinY = outerDemMinY;
+            OuterDemScale = outerDemScale;
+            OuterMaskPath = outerMaskPath;
             _buildings = buildings;
             CityCatalog = cityCatalog;
             Trees = trees ?? SionTreeCatalog.Empty;
@@ -169,8 +185,37 @@ namespace RustToDust.Core
         public ushort[] BaseDem => _baseDem;
         public float BaseDemMinY { get; }
         public float BaseDemScale { get; }
+        public ushort[]? OuterDem => _outerDem;
+        public float OuterDemMinY { get; }
+        public float OuterDemScale { get; }
+        public string? OuterMaskPath { get; }
+        public bool HasOuterTerrain => _outerDem is not null && Metadata.OuterGridRes > 1 && Metadata.OuterSizeMeters > Metadata.SizeMeters;
         public string AssetFingerprint { get; }
         public float SampleBaseDemAtIndex(int index) => BaseDemMinY + _baseDem[index] * BaseDemScale;
+
+        public float SampleOuterHeight(float wx, float wz)
+        {
+            if (_outerDem is null || Metadata.OuterGridRes <= 1 || Metadata.OuterSizeMeters <= 1f)
+            {
+                return 0f;
+            }
+            int res = Metadata.OuterGridRes;
+            float half = Metadata.OuterSizeMeters * 0.5f;
+            float step = Metadata.OuterSizeMeters / (res - 1);
+            float fx = Math.Clamp((wx + half) / step, 0f, res - 1.0001f);
+            float fz = Math.Clamp((wz + half) / step, 0f, res - 1.0001f);
+            int x0 = (int)MathF.Floor(fx);
+            int z0 = (int)MathF.Floor(fz);
+            int x1 = Math.Min(x0 + 1, res - 1);
+            int z1 = Math.Min(z0 + 1, res - 1);
+            float tx = fx - x0;
+            float tz = fz - z0;
+            float h00 = OuterDemMinY + _outerDem[z0 * res + x0] * OuterDemScale;
+            float h10 = OuterDemMinY + _outerDem[z0 * res + x1] * OuterDemScale;
+            float h01 = OuterDemMinY + _outerDem[z1 * res + x0] * OuterDemScale;
+            float h11 = OuterDemMinY + _outerDem[z1 * res + x1] * OuterDemScale;
+            return (h00 * (1f - tx) + h10 * tx) * (1f - tz) + (h01 * (1f - tx) + h11 * tx) * tz;
+        }
         public IReadOnlyList<SionBuildingAabb> Buildings => _buildings;
         public SionCityCatalog? CityCatalog { get; }
         public SionTreeCatalog Trees { get; }
@@ -430,7 +475,28 @@ namespace RustToDust.Core
                     ? SionPropCatalog.LoadBinary(propsPath)
                     : SionPropCatalog.Empty;
 
-                var data = new SionMapData(root, meta, baseDem, demMinY, demScale, buildings, cityCatalog, trees, streets, tracks, props);
+                ushort[]? outerDem = null;
+                float outerDemMinY = 0f;
+                float outerDemScale = 1f;
+                if (!string.IsNullOrWhiteSpace(meta.OuterHeightmapFile) && meta.OuterGridRes > 1)
+                {
+                    string outerHmPath = Path.Combine(root, meta.OuterHeightmapFile);
+                    if (File.Exists(outerHmPath))
+                    {
+                        outerDem = LoadHeightmapU16z(outerHmPath, meta.OuterGridRes, out outerDemMinY, out outerDemScale);
+                    }
+                }
+
+                string outerMaskName = string.IsNullOrWhiteSpace(meta.OuterMaskTexture)
+                    ? "terrain_outer_mask.png"
+                    : meta.OuterMaskTexture;
+                string candidateOuterMask = Path.Combine(root, outerMaskName);
+                string? outerMaskPath = File.Exists(candidateOuterMask) ? candidateOuterMask : null;
+
+                var data = new SionMapData(
+                    root, meta, baseDem, demMinY, demScale, buildings,
+                    cityCatalog, trees, streets, tracks, props,
+                    outerDem, outerDemMinY, outerDemScale, outerMaskPath);
                 lock (CacheLock)
                 {
                     Cache[root] = data;
@@ -501,7 +567,14 @@ namespace RustToDust.Core
                 SurfaceMaskTexture: r.TryGetProperty("surfaceMaskTexture", out var sm) ? (sm.GetString() ?? "terrain_surface_mask.png") : "terrain_surface_mask.png",
                 BuildingTileGrid: r.TryGetProperty("buildingTileGrid", out var btg) ? btg.GetInt32() : 16,
                 BuildingTileSizeMeters: r.TryGetProperty("buildingTileSizeMeters", out var bts) ? bts.GetSingle() : 192f,
-                CgaTiles: cgaTiles);
+                CgaTiles: cgaTiles,
+                OuterSizeMeters: r.TryGetProperty("outerSizeMeters", out var osz) ? osz.GetSingle() : 0f,
+                OuterGridRes: r.TryGetProperty("outerGridRes", out var ogr) ? ogr.GetInt32() : 0,
+                OuterCellSizeMeters: r.TryGetProperty("outerCellSizeMeters", out var ocs) ? ocs.GetSingle() : 0f,
+                OuterHeightmapFile: r.TryGetProperty("outerHeightmapFile", out var ohf) ? (ohf.GetString() ?? "") : "",
+                OuterHeightmapMinY: r.TryGetProperty("outerHeightmapMinY", out var ohmin) ? ohmin.GetSingle() : 0f,
+                OuterHeightmapScale: r.TryGetProperty("outerHeightmapScale", out var ohsc) ? ohsc.GetSingle() : 1f,
+                OuterMaskTexture: r.TryGetProperty("outerMaskTexture", out var omt) ? (omt.GetString() ?? "") : "");
         }
 
         private static ushort[] LoadHeightmapU16z(string path, int expectedGridRes, out float minY, out float scale)

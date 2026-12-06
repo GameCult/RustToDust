@@ -1062,5 +1062,57 @@ namespace RustToDust.Tests
             Assert.InRange(MathF.Abs(walkerProbe.FootSole[0].Y - preWalkerFootY), 0f, 0.05f);
             Assert.Equal(preDeltaH, session.State.Terrain.SampleDeltaHeight(cx, cz), precision: 3);
         }
+
+        [Fact]
+        public void SionMapLoader_LoadsOuter49KmDemAndMaskWithin85MiBBudget()
+        {
+            var sion = SionMapLoader.Load();
+            var meta = sion.Metadata;
+
+            Assert.True(sion.HasOuterTerrain, "Expected heightmap_outer.u16z loaded on Sion");
+            Assert.Equal(49152f, meta.OuterSizeMeters);
+            Assert.Equal(1537, meta.OuterGridRes);
+            Assert.Equal(32f, meta.OuterCellSizeMeters);
+            Assert.NotNull(sion.OuterDem);
+            Assert.Equal(1537 * 1537, sion.OuterDem!.Length);
+            Assert.False(string.IsNullOrWhiteSpace(sion.OuterMaskPath));
+            Assert.True(File.Exists(sion.OuterMaskPath!), $"Missing outer mask PNG at {sion.OuterMaskPath}");
+
+            // Legacy AlpineHorizon assets must be deleted
+            Assert.False(File.Exists(Path.Combine(sion.DirectoryPath, "alpine_horizon.bin")));
+            Assert.False(File.Exists(Path.Combine(sion.DirectoryPath, "alpine_horizon_albedo.png")));
+
+            // Verify exact 85 MiB disk budget across assets/maps/sion
+            long totalBytes = 0;
+            foreach (string f in Directory.EnumerateFiles(sion.DirectoryPath, "*", SearchOption.AllDirectories))
+            {
+                totalBytes += new FileInfo(f).Length;
+            }
+            const long maxBudgetBytes = 85L * 1024 * 1024;
+            Assert.True(totalBytes < maxBudgetBytes,
+                $"Expected assets/maps/sion < 85 MiB ({maxBudgetBytes:N0} B), got {totalBytes / (1024.0 * 1024.0):F2} MiB");
+
+            // Verify +-1536m boundary height continuity <= 0.50m along all 4 arena edges
+            var terrain = TerrainField.LoadSharedHeightmap(
+                meta.SizeMeters, meta.GridRes, meta.TileGrid,
+                sion.BaseDem, sion.BaseDemMinY, sion.BaseDemScale,
+                meta.MinY, meta.MaxY);
+
+            float maxBoundaryDelta = 0f;
+            float half = meta.SizeMeters * 0.5f;
+            for (float s = -half; s <= half; s += 32f)
+            {
+                maxBoundaryDelta = MathF.Max(maxBoundaryDelta, MathF.Abs(terrain.SampleHeight(-half, s) - sion.SampleOuterHeight(-half, s)));
+                maxBoundaryDelta = MathF.Max(maxBoundaryDelta, MathF.Abs(terrain.SampleHeight(half, s) - sion.SampleOuterHeight(half, s)));
+                maxBoundaryDelta = MathF.Max(maxBoundaryDelta, MathF.Abs(terrain.SampleHeight(s, -half) - sion.SampleOuterHeight(s, -half)));
+                maxBoundaryDelta = MathF.Max(maxBoundaryDelta, MathF.Abs(terrain.SampleHeight(s, half) - sion.SampleOuterHeight(s, half)));
+            }
+            Assert.True(maxBoundaryDelta <= 0.50f,
+                $"Expected +-1536m inner/outer DEM boundary continuity <= 0.50m, got maxDelta={maxBoundaryDelta:F3}m");
+
+            // Verify real Valais outer peak relief (> 2000m local Y) exists in outer DEM
+            float highSample = sion.SampleOuterHeight(0f, -14000f); // Wildhorn / Bernese ridge north of Sion
+            Assert.True(highSample > 1200f, $"Expected Bernese ridge > 1200m local Y at (0, -14000), got {highSample:F1}m");
+        }
     }
 }

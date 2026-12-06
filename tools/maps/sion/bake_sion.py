@@ -17,16 +17,19 @@ from __future__ import annotations
 
 import argparse
 import base64
+import concurrent.futures
 import ctypes
 import ctypes.util
 import glob
 import hashlib
+import io
 import json
 import math
 import os
 import re
 import struct
 import sys
+import time
 import urllib.parse
 import urllib.request
 import zipfile
@@ -67,6 +70,15 @@ BUILDING_TILE_SIZE_M = ARENA_SIZE_M / BUILDING_TILE_GRID  # 512.0m legacy until 
 
 SURFACE_TEX_RES = 4096
 SURFACE_MASK_RES = 2048
+
+OUTER_SIZE_M = 49152.0
+OUTER_HALF_M = 24576.0
+OUTER_GRID_RES = 1537
+OUTER_CELL_SIZE_M = OUTER_SIZE_M / (OUTER_GRID_RES - 1)  # 32.0m exact
+OUTER_MASK_RES = 1536
+OUTER_OVERVIEW_RES_M = 4.0
+OUTER_TILE_OVERVIEW_PX = 250
+OUTER_HEIGHTMAP_SCALE = 0.25
 
 # Centered around Valere & Tourbillon twin citadels to frame:
 #   - Valere & Tourbillon fortress hills
@@ -399,18 +411,30 @@ def build_heightmap(
     return hm_rel, surf_dem_asl, base_elev, float(hm_rel.min()), float(hm_rel.max())
 
 
-def export_heightmap_u16z(hm: np.ndarray, out_path: Path) -> tuple[float, float, str]:
+def export_heightmap_u16z(
+    hm: np.ndarray,
+    out_path: Path,
+    fixed_scale: float | None = None,
+    zlib_level: int = 6,
+) -> tuple[float, float, str]:
     """
-    Export 0.5m quantized heightmap as heightmap_05m.u16z:
+    Export quantized heightmap as rdhm_v2 (.u16z):
       Header (24 bytes LE):
-        magic="RDHM", uint32 version=2, uint32 gridRes=6145,
+        magic="RDHM", uint32 version=2, uint32 gridRes,
         float32 minY, float32 scale, uint32 rawByteCount
       Payload:
         zlib-compressed row-wise zig-zag int16 spatial prediction residuals of uint16[gridRes*gridRes].
     """
     min_y = float(np.float32(hm.min()))
     max_y = float(np.float32(hm.max()))
-    scale = float(np.float32(max(1e-6, (max_y - min_y) / 65535.0)))
+    if fixed_scale is not None:
+        scale = float(np.float32(fixed_scale))
+        if (max_y - min_y) / scale > 65535.0:
+            raise RuntimeError(
+                f"Height range [{min_y:.2f}, {max_y:.2f}] exceeds uint16 capacity at fixed_scale={scale}"
+            )
+    else:
+        scale = float(np.float32(max(1e-6, (max_y - min_y) / 65535.0)))
     q = np.clip(np.round((hm.astype(np.float64) - min_y) / scale), 0, 65535).astype(np.uint16)
 
     pred = np.empty_like(q)
@@ -422,7 +446,7 @@ def export_heightmap_u16z(hm: np.ndarray, out_path: Path) -> tuple[float, float,
     d32 = diff.astype(np.int32)
     zz = (((d32 << 1) ^ (d32 >> 15)) & 0xFFFF).astype(np.uint16)
     raw_bytes = np.ascontiguousarray(zz, dtype="<u2").tobytes()
-    compressed = zlib.compress(raw_bytes, level=6)
+    compressed = zlib.compress(raw_bytes, level=zlib_level)
     header = struct.pack("<4sIIffI", b"RDHM", 2, int(hm.shape[0]), min_y, scale, len(raw_bytes))
     payload = header + compressed
     out_path.write_bytes(payload)
@@ -431,22 +455,490 @@ def export_heightmap_u16z(hm: np.ndarray, out_path: Path) -> tuple[float, float,
 
 
 def load_heightmap_u16z(in_path: Path) -> np.ndarray:
-    """Decode heightmap_05m.u16z back into float32 (gridRes, gridRes) array."""
+    """Decode rdhm_v2 (.u16z) back into float32 (gridRes, gridRes) array."""
     raw = in_path.read_bytes()
-    magic, ver, grid_res, min_y, scale, raw_len = struct.unpack_from("<4sIIffI", raw, 0)
+    magic, ver, grid_res, min_y, scale, _raw_len = struct.unpack_from("<4sIIffI", raw, 0)
     if magic != b"RDHM" or ver != 2:
         raise RuntimeError(f"Unsupported heightmap format in {in_path}")
     payload = zlib.decompress(raw[24:])
     zz = np.frombuffer(payload, dtype="<u2").reshape(grid_res, grid_res)
-    diff = ((zz.astype(np.int32) >> 1) ^ -(zz.astype(np.int32) & 1)).astype(np.int32)
-    q = np.empty((grid_res, grid_res), dtype=np.uint16)
-    for r in range(grid_res):
-        pred = int(q[r - 1, 0]) if r > 0 else 0
-        row_d = diff[r]
-        for c in range(grid_res):
-            pred = (pred + int(row_d[c])) & 0xFFFF
-            q[r, c] = pred
-    return min_y + q.astype(np.float32) * scale
+    diff = ((zz.astype(np.int32) >> 1) ^ -(zz.astype(np.int32) & 1)).astype(np.int64)
+    col0 = np.cumsum(diff[:, 0]) & 0xFFFF
+    q = np.empty((grid_res, grid_res), dtype=np.int64)
+    q[:, 0] = col0
+    q[:, 1:] = (col0[:, None] + np.cumsum(diff[:, 1:], axis=1)) & 0xFFFF
+    return (min_y + q.astype(np.float32) * scale).astype(np.float32)
+
+
+class _HttpRangeFile(io.RawIOBase):
+    def __init__(self, url: str) -> None:
+        self.url = url
+        for attempt in range(4):
+            try:
+                req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "RustToDust-SionBaker/1.0"})
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    self.length = int(r.headers["Content-Length"])
+                break
+            except Exception:
+                if attempt == 3:
+                    raise
+                time.sleep(0.5 * (attempt + 1))
+        self.pos = 0
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        if whence == io.SEEK_SET:
+            self.pos = offset
+        elif whence == io.SEEK_CUR:
+            self.pos += offset
+        elif whence == io.SEEK_END:
+            self.pos = self.length + offset
+        return self.pos
+
+    def tell(self) -> int:
+        return self.pos
+
+    def read(self, size: int = -1) -> bytes:
+        if size is None or size < 0:
+            size = self.length - self.pos
+        if size <= 0 or self.pos >= self.length:
+            return b""
+        end = min(self.length - 1, self.pos + size - 1)
+        for attempt in range(4):
+            try:
+                req = urllib.request.Request(
+                    self.url,
+                    headers={"Range": f"bytes={self.pos}-{end}", "User-Agent": "RustToDust-SionBaker/1.0"},
+                )
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    data = r.read()
+                self.pos += len(data)
+                return data
+            except Exception:
+                if attempt == 3:
+                    raise
+                time.sleep(0.5 * (attempt + 1))
+        return b""
+
+
+def _fetch_stac_alti_4m_catalog(wgs_bbox: tuple[float, float, float, float]) -> dict[tuple[int, int], str]:
+    bbox_str = f"{wgs_bbox[0]:.6f},{wgs_bbox[1]:.6f},{wgs_bbox[2]:.6f},{wgs_bbox[3]:.6f}"
+    url: str | None = f"{STAC_ALTI_URL}?bbox={urllib.parse.quote(bbox_str)}&limit=100"
+    best: dict[tuple[int, int], tuple[int, str]] = {}
+    pages = 0
+    while url:
+        req = urllib.request.Request(url, headers={"User-Agent": "RustToDust-SionBaker/1.0"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        for item in data.get("features", []):
+            m = re.match(r"swissalti3d_(\d{4})_(\d{4})-(\d{4})$", item["id"])
+            if not m:
+                continue
+            yr, ek, nk = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            for asset_name, asset in item.get("assets", {}).items():
+                if "_2_2056_5728.tif" in asset_name:
+                    prev = best.get((ek, nk))
+                    if prev is None or yr > prev[0]:
+                        best[(ek, nk)] = (yr, asset["href"])
+        next_url = None
+        for link in data.get("links", []):
+            if link.get("rel") == "next":
+                next_url = link.get("href")
+                break
+        url = next_url
+        pages += 1
+        if pages > 80:
+            break
+    return {k: v[1] for k, v in best.items()}
+
+
+def _fetch_tile_page1(ek: int, nk: int, href: str, tile_cache_dir: Path) -> None:
+    npy_path = tile_cache_dir / f"{ek}_{nk}_4m.npy"
+    if npy_path.exists():
+        arr = np.load(npy_path)
+        if arr.shape == (OUTER_TILE_OVERVIEW_PX, OUTER_TILE_OVERVIEW_PX):
+            return
+    for attempt in range(4):
+        try:
+            with _HttpRangeFile(href) as f:
+                with tifffile.TiffFile(f) as tif:
+                    idx = 1 if len(tif.pages) > 1 else 0
+                    arr = tif.pages[idx].asarray().astype(np.float32)
+            break
+        except Exception:
+            if attempt == 3:
+                raise
+            time.sleep(0.5 * (attempt + 1))
+    if arr.shape != (OUTER_TILE_OVERVIEW_PX, OUTER_TILE_OVERVIEW_PX):
+        arr = zoom(arr, (OUTER_TILE_OVERVIEW_PX / arr.shape[0], OUTER_TILE_OVERVIEW_PX / arr.shape[1]), order=1).astype(np.float32)
+    tmp_path = tile_cache_dir / f".tmp_{ek}_{nk}.npy"
+    np.save(tmp_path, arr)
+    tmp_path.replace(npy_path)
+
+
+def acquire_outer_dem_mosaic(
+    cache_dir: Path, center_e: float, center_n: float
+) -> tuple[np.ndarray, float, float]:
+    e0 = center_e - OUTER_HALF_M - 200.0
+    e1 = center_e + OUTER_HALF_M + 200.0
+    n0 = center_n - OUTER_HALF_M - 200.0
+    n1 = center_n + OUTER_HALF_M + 200.0
+
+    ek_min = int(math.floor(e0 / 1000.0))
+    ek_max = int(math.floor((e1 - 1e-6) / 1000.0))
+    nk_min = int(math.floor(n0 / 1000.0))
+    nk_max = int(math.floor((n1 - 1e-6) / 1000.0))
+
+    needed = [(ek, nk) for ek in range(ek_min, ek_max + 1) for nk in range(nk_min, nk_max + 1)]
+    tile_cache_dir = cache_dir / "alpine_4m"
+    tile_cache_dir.mkdir(parents=True, exist_ok=True)
+
+    missing = [(ek, nk) for (ek, nk) in needed if not (tile_cache_dir / f"{ek}_{nk}_4m.npy").exists()]
+    if missing:
+        tr = pyproj.Transformer.from_crs("EPSG:2056", "EPSG:4326", always_xy=True)
+        lon0, lat0 = tr.transform(e0, n0)
+        lon1, lat1 = tr.transform(e1, n1)
+        print(f"[Sion Outer] Querying swissALTI3D STAC for {len(needed)} 1km tiles ({len(missing)} uncached)...")
+        catalog = _fetch_stac_alti_4m_catalog((lon0, lat0, lon1, lat1))
+        tasks = [(ek, nk, catalog[(ek, nk)]) for (ek, nk) in missing if (ek, nk) in catalog]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            futs = [pool.submit(_fetch_tile_page1, ek, nk, href, tile_cache_dir) for (ek, nk, href) in tasks]
+            done = 0
+            for fut in concurrent.futures.as_completed(futs):
+                fut.result()
+                done += 1
+                if done % 200 == 0 or done == len(futs):
+                    print(f"  fetched {done}/{len(futs)} 4m DEM overviews")
+
+    cols = ek_max - ek_min + 1
+    rows = nk_max - nk_min + 1
+    mosaic = np.full((rows * OUTER_TILE_OVERVIEW_PX, cols * OUTER_TILE_OVERVIEW_PX), np.nan, dtype=np.float32)
+
+    valid_count = 0
+    for ek in range(ek_min, ek_max + 1):
+        for nk in range(nk_min, nk_max + 1):
+            p = tile_cache_dir / f"{ek}_{nk}_4m.npy"
+            if p.exists():
+                arr = np.load(p)
+                r0 = (nk_max - nk) * OUTER_TILE_OVERVIEW_PX
+                c0 = (ek - ek_min) * OUTER_TILE_OVERVIEW_PX
+                mosaic[r0 : r0 + OUTER_TILE_OVERVIEW_PX, c0 : c0 + OUTER_TILE_OVERVIEW_PX] = arr
+                valid_count += 1
+
+    print(f"[Sion Outer] Loaded {valid_count}/{len(needed)} 4m tiles into {mosaic.shape[1]}x{mosaic.shape[0]} mosaic")
+    if np.isnan(mosaic).any():
+        from scipy.ndimage import distance_transform_edt
+        mask = np.isnan(mosaic)
+        _, idx = distance_transform_edt(mask, return_indices=True)
+        mosaic[mask] = mosaic[idx[0][mask], idx[1][mask]]
+
+    e_origin = ek_min * 1000.0
+    n_top = (nk_max + 1) * 1000.0
+    return mosaic, e_origin, n_top
+
+
+def _rasterize_polygons_into(
+    geoms_wkb,
+    values,
+    target: np.ndarray,
+    center_e: float,
+    center_n: float,
+    half_m: float,
+    res: int,
+    px_m: float,
+    value_map: dict[int, float],
+    mode: str = "max",
+) -> None:
+    import shapely.wkb
+    grid_e = center_e - half_m + (np.arange(res, dtype=np.float64) + 0.5) * px_m
+    grid_n = center_n + half_m - (np.arange(res, dtype=np.float64) + 0.5) * px_m
+    e_min = center_e - half_m
+    n_max = center_n + half_m
+    min_small_area = px_m * px_m * 0.25
+
+    for g_bytes, raw_val in zip(geoms_wkb, values):
+        code = int(raw_val)
+        w = value_map.get(code)
+        if w is None:
+            continue
+        geom = shapely.wkb.loads(g_bytes)
+        parts = list(geom.geoms) if hasattr(geom, "geoms") else [geom]
+        for p in parts:
+            if p.is_empty:
+                continue
+            minx, miny, maxx, maxy = p.bounds
+            ix0 = max(0, int((minx - e_min) / px_m))
+            ix1 = min(res - 1, int((maxx - e_min) / px_m))
+            iz0 = max(0, int((n_max - maxy) / px_m))
+            iz1 = min(res - 1, int((n_max - miny) / px_m))
+            if ix1 < ix0 or iz1 < iz0:
+                continue
+            if ix0 == ix1 and iz0 == iz1:
+                if p.area >= min_small_area:
+                    if mode == "max":
+                        if w > target[iz0, ix0]:
+                            target[iz0, ix0] = w
+                    else:
+                        target[iz0, ix0] = w
+            else:
+                xs = grid_e[ix0 : ix1 + 1]
+                zs = grid_n[iz0 : iz1 + 1]
+                gx, gz = np.meshgrid(xs, zs)
+                hit = shapely.contains_xy(p, gx.ravel(), gz.ravel()).reshape(gz.shape)
+                sub = target[iz0 : iz1 + 1, ix0 : ix1 + 1]
+                if mode == "max":
+                    sub[hit] = np.maximum(sub[hit], w)
+                else:
+                    sub[hit] = w
+
+
+def _rasterize_lines_into(
+    geoms_wkb,
+    values,
+    target: np.ndarray,
+    center_e: float,
+    center_n: float,
+    half_m: float,
+    res: int,
+    px_m: float,
+    value_map: dict[int, float],
+    step_m: float = 16.0,
+) -> None:
+    import shapely.wkb
+    e_min = center_e - half_m
+    n_max = center_n + half_m
+    inv_px = 1.0 / px_m
+
+    for g_bytes, raw_val in zip(geoms_wkb, values):
+        w = value_map.get(int(raw_val))
+        if w is None:
+            continue
+        geom = shapely.wkb.loads(g_bytes)
+        parts = list(geom.geoms) if hasattr(geom, "geoms") else [geom]
+        for ls in parts:
+            coords = np.asarray(ls.coords, dtype=np.float64)
+            if len(coords) < 2:
+                continue
+            p0 = coords[:-1, :2]
+            p1 = coords[1:, :2]
+            segs = p1 - p0
+            lens = np.hypot(segs[:, 0], segs[:, 1])
+            for k in range(len(lens)):
+                seg_len = float(lens[k])
+                n_pts = max(2, int(math.ceil(seg_len / step_m)) + 1)
+                ts = np.linspace(0.0, 1.0, n_pts, dtype=np.float64)
+                es = p0[k, 0] + ts * segs[k, 0]
+                ns = p0[k, 1] + ts * segs[k, 1]
+                ixs = np.floor((es - e_min) * inv_px).astype(np.int32)
+                izs = np.floor((n_max - ns) * inv_px).astype(np.int32)
+                valid = (ixs >= 0) & (ixs < res) & (izs >= 0) & (izs < res)
+                if np.any(valid):
+                    target[izs[valid], ixs[valid]] = np.maximum(target[izs[valid], ixs[valid]], w)
+
+
+def bake_outer_terrain(
+    out_dir: Path,
+    cache_dir: Path,
+    center_e: float,
+    center_n: float,
+    base_elev: float,
+    hm_inner: np.ndarray,
+) -> dict:
+    """
+    Bake 49.152 km x 49.152 km outer DEM (heightmap_outer.u16z, 1537x1537 @ 32m/px, 0.25m step)
+    and swissTLM3D landcover mask (terrain_outer_mask.png, 1536x1536 RGBA8), feathering the
+    central +-1536m seamlessly onto hm_inner and terrain_surface_mask.png.
+    """
+    import pyogrio.raw
+
+    mosaic, e_origin, n_top = acquire_outer_dem_mosaic(cache_dir, center_e, center_n)
+
+    coords = -OUTER_HALF_M + np.arange(OUTER_GRID_RES, dtype=np.float64) * OUTER_CELL_SIZE_M
+    xs, zs = np.meshgrid(coords, coords)
+    e_pts = center_e + xs
+    n_pts = center_n - zs
+    col_coords = (e_pts - e_origin) / OUTER_OVERVIEW_RES_M - 0.5
+    row_coords = (n_top - n_pts) / OUTER_OVERVIEW_RES_M - 0.5
+    outer_dem_asl = map_coordinates(mosaic, [row_coords, col_coords], order=1, mode="nearest").astype(np.float32)
+    outer_hm_rel = (outer_dem_asl - base_elev).astype(np.float32)
+
+    # Feather central +-1536m cleanly onto hm_05m (which shares exact 32m multiples on grid!)
+    in_res = hm_inner.shape[0]
+    in_step = ARENA_SIZE_M / (in_res - 1)
+    in_cx = np.clip((xs + HALF_EXTENT_M) / in_step, 0.0, float(in_res - 1))
+    in_cz = np.clip((zs + HALF_EXTENT_M) / in_step, 0.0, float(in_res - 1))
+    inner_sampled = map_coordinates(hm_inner, [in_cz, in_cx], order=1, mode="nearest").astype(np.float32)
+
+    cheb = np.maximum(np.abs(xs), np.abs(zs))
+    feather_w = np.clip((cheb - HALF_EXTENT_M) / 128.0, 0.0, 1.0).astype(np.float32)
+    feather_w = feather_w * feather_w * (3.0 - 2.0 * feather_w)
+    blended_hm = (inner_sampled * (1.0 - feather_w) + outer_hm_rel * feather_w).astype(np.float32)
+
+    outer_hm_path = out_dir / "heightmap_outer.u16z"
+    outer_min_y, outer_scale, outer_hash = export_heightmap_u16z(
+        blended_hm, outer_hm_path, fixed_scale=OUTER_HEIGHTMAP_SCALE, zlib_level=9
+    )
+    print(
+        f"[Sion Outer] Wrote {outer_hm_path.name}: {blended_hm.shape}, {outer_hm_path.stat().st_size:,} B "
+        f"({outer_hm_path.stat().st_size / (1024 * 1024):.2f} MiB), "
+        f"Y=[{blended_hm.min():.2f}, {blended_hm.max():.2f}]m (scale={outer_scale:.3f}m, sha={outer_hash[:12]}...)"
+    )
+
+    # Build 1536x1536 RGBA8 outer mask from swissTLM3D across 49.152 km
+    tlm_gdb = cache_dir / "swissTLM3D_2026_LV95_LN02.gdb"
+    if not tlm_gdb.exists():
+        zip_path = cache_dir / "swisstlm3d_2026-02_2056_5728.gdb.zip"
+        if zip_path.exists():
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                zf.extractall(cache_dir)
+    if not tlm_gdb.exists():
+        raise RuntimeError(f"swissTLM3D GDB missing at {tlm_gdb}; run Sion baker cache setup first.")
+
+    px_m = OUTER_SIZE_M / OUTER_MASK_RES  # 32.0m
+    m_coords = -OUTER_HALF_M + (np.arange(OUTER_MASK_RES, dtype=np.float64) + 0.5) * px_m
+    mxs, mzs = np.meshgrid(m_coords, m_coords)
+    me_pts = center_e + mxs
+    mn_pts = center_n - mzs
+    m_col = (me_pts - e_origin) / OUTER_OVERVIEW_RES_M - 0.5
+    m_row = (n_top - mn_pts) / OUTER_OVERVIEW_RES_M - 0.5
+    mask_dem_asl = map_coordinates(mosaic, [m_row, m_col], order=1, mode="nearest").astype(np.float32)
+
+    dem_smooth = gaussian_filter(mask_dem_asl, sigma=0.65)
+    gy, gx = np.gradient(dem_smooth, px_m)
+    slope = np.hypot(gx, gy)
+    normal_y = 1.0 / np.sqrt(1.0 + slope * slope)
+
+    rock = np.zeros((OUTER_MASK_RES, OUTER_MASK_RES), dtype=np.float32)
+    veg = np.zeros((OUTER_MASK_RES, OUTER_MASK_RES), dtype=np.float32)
+    urban = np.zeros((OUTER_MASK_RES, OUTER_MASK_RES), dtype=np.float32)
+    water = np.zeros((OUTER_MASK_RES, OUTER_MASK_RES), dtype=np.float32)
+    snow = np.zeros((OUTER_MASK_RES, OUTER_MASK_RES), dtype=np.float32)
+
+    bbox = (center_e - OUTER_HALF_M, center_n - OUTER_HALF_M, center_e + OUTER_HALF_M, center_n + OUTER_HALF_M)
+
+    print("[Sion Outer] Rasterizing swissTLM3D 49.152km layers into 1536x1536 outer mask...")
+    _, _, bb_geoms, bb_flds = pyogrio.raw.read(str(tlm_gdb), layer="TLM_BODENBEDECKUNG", bbox=bbox, columns=["OBJEKTART"])
+    _rasterize_polygons_into(
+        bb_geoms, bb_flds[0], rock, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
+        {1: 1.0, 2: 0.88, 3: 0.80, 7: 0.55, 8: 0.55}, mode="max"
+    )
+    _rasterize_polygons_into(
+        bb_geoms, bb_flds[0], veg, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
+        {12: 1.0, 13: 0.78, 6: 0.85, 14: 0.85}, mode="max"
+    )
+    _rasterize_polygons_into(
+        bb_geoms, bb_flds[0], water, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
+        {5: 1.0, 10: 1.0}, mode="max"
+    )
+    _rasterize_polygons_into(
+        bb_geoms, bb_flds[0], snow, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
+        {9: 1.0, 15: 0.95}, mode="max"
+    )
+
+    _, _, na_geoms, na_flds = pyogrio.raw.read(str(tlm_gdb), layer="TLM_NUTZUNGSAREAL", bbox=bbox, columns=["OBJEKTART"])
+    _rasterize_polygons_into(
+        na_geoms, na_flds[0], veg, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
+        {17: 0.68, 15: 0.65, 16: 0.55, 18: 0.55}, mode="max"
+    )
+    _rasterize_polygons_into(
+        na_geoms, na_flds[0], urban, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
+        {0: 0.75, 4: 0.75, 5: 0.75, 9: 0.75, 10: 0.75, 14: 0.75, 19: 0.75, 21: 0.75, 23: 0.75, 25: 0.75}, mode="max"
+    )
+
+    _, _, sn_geoms, sn_flds = pyogrio.raw.read(str(tlm_gdb), layer="TLM_SIEDLUNGSNAME", bbox=bbox, columns=["OBJEKTART"])
+    _rasterize_polygons_into(
+        sn_geoms, sn_flds[0], urban, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
+        {0: 0.55, 1: 0.55, 2: 0.55, 3: 0.55}, mode="max"
+    )
+
+    _, _, vk_geoms, vk_flds = pyogrio.raw.read(str(tlm_gdb), layer="TLM_VERKEHRSAREAL", bbox=bbox, columns=["OBJEKTART"])
+    _rasterize_polygons_into(
+        vk_geoms, vk_flds[0], urban, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
+        {1: 0.95, 5: 0.90, 6: 0.90, 7: 0.90, 8: 0.90, 10: 0.85}, mode="max"
+    )
+
+    _, _, st_geoms, st_flds = pyogrio.raw.read(str(tlm_gdb), layer="TLM_STRASSE", bbox=bbox, columns=["OBJEKTART"])
+    _rasterize_lines_into(
+        st_geoms, st_flds[0], urban, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
+        {0: 0.85, 1: 0.90, 2: 0.95, 3: 0.85, 4: 0.80, 6: 0.75, 8: 0.85, 9: 0.75, 10: 0.70, 11: 0.65, 20: 0.88},
+        step_m=16.0,
+    )
+
+    # Steep rock cliff boost & residual alpine pasture below treeline (~1950m ASL)
+    slope_rock = np.clip((0.90 - normal_y) / 0.18, 0.0, 1.0)
+    rock = np.clip(np.maximum(rock, slope_rock * 0.92), 0.0, 1.0)
+
+    pasture_alt = np.clip((1980.0 - mask_dem_asl) / 260.0, 0.0, 1.0)
+    pasture = pasture_alt * np.clip(1.0 - rock * 1.1, 0.0, 1.0) * np.clip(1.0 - urban, 0.0, 1.0) * np.clip(1.0 - water, 0.0, 1.0)
+    veg = np.clip(np.maximum(veg, pasture * 0.36), 0.0, 1.0)
+    veg = np.clip(veg * (1.0 - water * 0.95) * (1.0 - np.clip(snow, 0.0, 1.0) * 0.90), 0.0, 1.0)
+
+    # Natural snowline & north-facing couloirs above 2100m ASL combined with TLM glaciers/snowfields
+    fbm_snow = smooth_fbm_2d(OUTER_MASK_RES, seed=2100)
+    north_aspect = np.clip(gy * 0.55, -0.25, 0.40)
+    alt_snow = np.clip((mask_dem_asl + north_aspect * 320.0 - 2080.0 + (fbm_snow - 0.5) * 220.0) / 260.0, 0.0, 1.0)
+    snow_hold = np.clip((normal_y - 0.55) / 0.22, 0.0, 1.0)
+    snow = np.clip(np.maximum(snow, alt_snow * snow_hold), 0.0, 1.0)
+
+    # Pack A: 128 neutral; < 128 water (down to 0); > 128 snow/glacier (up to 255). Prevents bilinear snow-water bleed!
+    a_float = np.full((OUTER_MASK_RES, OUTER_MASK_RES), 128.0, dtype=np.float32)
+    a_float -= np.clip(water, 0.0, 1.0) * 128.0
+    a_float += np.clip(snow, 0.0, 1.0) * 127.0 * np.clip(1.0 - water, 0.0, 1.0)
+
+    # Feather central +-1536m against terrain_surface_mask.png if present
+    inner_mask_path = out_dir / "terrain_surface_mask.png"
+    if inner_mask_path.exists():
+        in_m = imagecodecs.png_decode(inner_mask_path.read_bytes()).astype(np.float32) / 255.0
+        ih, iw = in_m.shape[:2]
+        ix_in = np.clip((mxs + HALF_EXTENT_M) / ARENA_SIZE_M * (iw - 1), 0.0, iw - 1.0)
+        iz_in = np.clip((mzs + HALF_EXTENT_M) / ARENA_SIZE_M * (ih - 1), 0.0, ih - 1.0)
+        in_r = map_coordinates(in_m[..., 0], [iz_in, ix_in], order=1, mode="nearest")
+        in_g = map_coordinates(in_m[..., 1], [iz_in, ix_in], order=1, mode="nearest")
+        in_b = map_coordinates(in_m[..., 2], [iz_in, ix_in], order=1, mode="nearest")
+        in_a_wat = map_coordinates(in_m[..., 3], [iz_in, ix_in], order=1, mode="nearest")
+        in_a_packed = 128.0 - np.clip(in_a_wat, 0.0, 1.0) * 128.0
+
+        m_cheb = np.maximum(np.abs(mxs), np.abs(mzs))
+        m_w = np.clip(1.0 - (m_cheb - HALF_EXTENT_M) / 160.0, 0.0, 1.0)
+        rock = rock * (1.0 - m_w) + in_r * m_w
+        veg = veg * (1.0 - m_w) + in_g * m_w
+        urban = urban * (1.0 - m_w) + in_b * m_w
+        a_float = a_float * (1.0 - m_w) + in_a_packed * m_w
+
+    rgba = np.stack(
+        [
+            np.clip(np.round(rock * 63.0) * 4, 0, 252),
+            np.clip(np.round(veg * 63.0) * 4, 0, 252),
+            np.clip(np.round(urban * 63.0) * 4, 0, 252),
+            np.clip(np.round(a_float / 4.0) * 4, 0, 252),
+        ],
+        axis=-1,
+    ).astype(np.uint8)
+    outer_mask_path = out_dir / "terrain_outer_mask.png"
+    outer_mask_bytes = imagecodecs.png_encode(rgba, level=9)
+    outer_mask_path.write_bytes(outer_mask_bytes)
+    print(
+        f"[Sion Outer] Wrote {outer_mask_path.name}: {OUTER_MASK_RES}x{OUTER_MASK_RES} RGBA8, "
+        f"{len(outer_mask_bytes):,} B ({len(outer_mask_bytes) / (1024 * 1024):.2f} MiB)"
+    )
+
+    return {
+        "outerSizeMeters": OUTER_SIZE_M,
+        "outerGridRes": OUTER_GRID_RES,
+        "outerCellSizeMeters": OUTER_CELL_SIZE_M,
+        "outerHeightmapFile": "heightmap_outer.u16z",
+        "outerHeightmapFormat": "rdhm_v2_u16_zigzag_zlib",
+        "outerHeightmapMinY": outer_min_y,
+        "outerHeightmapScale": outer_scale,
+        "outerMaskTexture": "terrain_outer_mask.png",
+        "outerMaskTextureSize": OUTER_MASK_RES,
+        "outerMaskFormat": "png_rgba_rock_veg_urban_watersnow128",
+    }
 
 
 def acquire_wms_masks(
@@ -2207,7 +2699,8 @@ def main() -> None:
     parser.add_argument("--cache-dir", default=os.path.join(os.environ.get("TEMP", "/tmp"), "sion-cache"))
     parser.add_argument("--center-e", type=float, default=DEFAULT_CENTER_E)
     parser.add_argument("--center-n", type=float, default=DEFAULT_CENTER_N)
-    parser.add_argument("--terrain-only", action="store_true", help="Re-bake 0.5m DEM, surface, mask & metadata.json while preserving existing tiles/ & buildings_manifest.json")
+    parser.add_argument("--terrain-only", action="store_true", help="Re-bake 0.5m DEM, outer 49km DEM/mask, surface, mask & metadata.json while preserving existing tiles/ & buildings_manifest.json")
+    parser.add_argument("--outer-only", action="store_true", help="Bake 49.152km outer DEM (heightmap_outer.u16z), terrain_outer_mask.png & outer* metadata fields only")
     parser.add_argument("--cga-only", action="store_true", help="Re-bake Cut 13b CGA city (buildings_cga.bin, city_*.rcga, city_lod2_*.glb) preserving existing DEM & legacy tiles")
     parser.add_argument("--verify-rcga", action="store_true", help="Mechanically verify buildings_cga.bin + city_*.rcga + city_lod2_*.glb and exit")
     parser.add_argument("--clean-legacy", action="store_true", help="Remove legacy lod1/lod2/col tiles (Cut 13c+)")
@@ -2228,6 +2721,23 @@ def main() -> None:
 
     cE, cN = args.center_e, args.center_n
     e0, n0, e1, n1 = cE - HALF_EXTENT_M, cN - HALF_EXTENT_M, cE + HALF_EXTENT_M, cN + HALF_EXTENT_M
+
+    if args.outer_only:
+        meta_path = out_dir / "metadata.json"
+        existing_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        base_elev = float(existing_meta["baseElevationM"])
+        hm = load_heightmap_u16z(out_dir / existing_meta.get("heightmapFile", "heightmap_05m.u16z"))
+        outer_meta = bake_outer_terrain(out_dir, cache_dir, cE, cN, base_elev, hm)
+        existing_meta.update(outer_meta)
+        meta_path.write_text(json.dumps(existing_meta, indent=2), encoding="utf-8")
+        total_assets_bytes = sum(p.stat().st_size for p in out_dir.rglob("*") if p.is_file())
+        print(
+            f"[Sion Baker] Outer-only complete | Total assets/maps/sion = {total_assets_bytes / (1024 * 1024):.2f} MiB "
+            f"({total_assets_bytes:,} B / {MAX_TOTAL_ASSETS_BYTES / (1024 * 1024):.0f} MiB limit)"
+        )
+        if total_assets_bytes >= MAX_TOTAL_ASSETS_BYTES:
+            raise RuntimeError(f"Total asset budget exceeded: {total_assets_bytes} bytes >= {MAX_TOTAL_ASSETS_BYTES}")
+        return
 
     if args.cga_only:
         meta_path = out_dir / "metadata.json"
@@ -2377,9 +2887,11 @@ def main() -> None:
             "tileCount": existing_meta.get("tileCount", len(existing_meta.get("tiles", []))),
             "tiles": existing_meta.get("tiles", []),
         }
+        outer_meta = bake_outer_terrain(out_dir, cache_dir, cE, cN, base_elev, hm)
+        meta.update(outer_meta)
         meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
         total_assets_bytes = sum(p.stat().st_size for p in out_dir.rglob("*") if p.is_file())
-        print(f"[Sion Baker] Terrain-only complete | Total assets/maps/sion = {total_assets_bytes/1e6:.2f} MB (< {MAX_TOTAL_ASSETS_BYTES/1e6:.0f} MB limit)")
+        print(f"[Sion Baker] Terrain-only complete | Total assets/maps/sion = {total_assets_bytes/(1024*1024):.2f} MiB (< {MAX_TOTAL_ASSETS_BYTES/(1024*1024):.0f} MiB limit)")
         if total_assets_bytes >= MAX_TOTAL_ASSETS_BYTES:
             raise RuntimeError(f"Total asset budget exceeded: {total_assets_bytes} bytes >= {MAX_TOTAL_ASSETS_BYTES}")
         return
@@ -2664,6 +3176,8 @@ def main() -> None:
         "cgaTileCount": len(cga_tiles),
         "cgaTiles": cga_tiles,
     }
+    outer_meta = bake_outer_terrain(out_dir, cache_dir, cE, cN, base_elev, hm)
+    meta.update(outer_meta)
     meta_path = out_dir / "metadata.json"
     meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
 

@@ -32,7 +32,6 @@ public partial class Main : Node3D
     private const int DefaultNetPort = 3076;
 
     private TerrainRenderer _terrain = null!;
-    private AlpineHorizonRenderer _alpineHorizon = null!;
     private WorldCityRenderer _worldCity = null!;
     private StreetRenderer _streets = null!;
     private FoliageRenderer _foliage = null!;
@@ -139,7 +138,6 @@ public partial class Main : Node3D
     public bool HasActiveSession => _session is not null;
     public ClientScreenMode ScreenMode => _screenMode;
     public TerrainRenderer Terrain => _terrain;
-    public AlpineHorizonRenderer AlpineHorizon => _alpineHorizon;
     public WorldCityRenderer WorldCity => _worldCity;
     public StreetRenderer Streets => _streets;
     public FoliageRenderer Foliage => _foliage;
@@ -187,9 +185,6 @@ public partial class Main : Node3D
         _terrain = new TerrainRenderer { Name = "Terrain" };
         AddChild(_terrain);
 
-        _alpineHorizon = new AlpineHorizonRenderer { Name = "AlpineHorizon" };
-        AddChild(_alpineHorizon);
-
         _worldCity = new WorldCityRenderer { Name = "WorldCity" };
         AddChild(_worldCity);
 
@@ -219,7 +214,7 @@ public partial class Main : Node3D
             Current = true,
             Fov = 58f,
             Near = 0.55f,
-            Far = 28000f
+            Far = 42000f
         };
         AddChild(_camera);
 
@@ -364,7 +359,9 @@ public partial class Main : Node3D
         _showcaseShot = System.Environment.GetEnvironmentVariable("RTD_SHOWCASE_SHOT")?.Trim().ToLowerInvariant();
         if (!string.IsNullOrEmpty(_showcaseShot))
         {
-            _mapKind = ArenaMapKind.Sion;
+            _mapKind = _showcaseShot.StartsWith("desert", StringComparison.Ordinal)
+                ? ArenaMapKind.Desert
+                : ArenaMapKind.Sion;
         }
         else if (InitialMapKindOverride.HasValue)
         {
@@ -789,6 +786,14 @@ public partial class Main : Node3D
             _showcaseCamPos = new Vector3(camX, camY, camZ);
             _showcaseLookPt = new Vector3(192f, lookY, 800f);
         }
+        else if (shotName == "desert_outer")
+        {
+            float camX = 540f;
+            float camZ = 540f;
+            float camY = MathF.Max(terrain.SampleHeight(camX, camZ) + 46f, 65f);
+            _showcaseCamPos = new Vector3(camX, camY, camZ);
+            _showcaseLookPt = new Vector3(1400f, 12f, 1400f);
+        }
         else // "clavau_terraces", "alpine_skyline", or default
         {
             // Open green Clavau hillside terraces + dry-stone wall segment + GPU grass groundcover ring
@@ -834,10 +839,13 @@ public partial class Main : Node3D
         _camera.LookAt(_showcaseLookPt, Vector3.Up);
         _terrain.UpdateTileLod(_camera.GlobalPosition);
         _terrain.Sync(state.Terrain, state.SionMap);
-        _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
-        _worldCity.Sync(state, _camera.GlobalPosition);
-        _foliage.Sync(state, _camera.GlobalPosition);
-        _groundCover.Sync(_terrain, state.SionMap, _camera.GlobalPosition, -_camera.GlobalBasis.Z);
+        if (_mapKind == ArenaMapKind.Sion && state.SionMap is not null)
+        {
+            _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
+            _worldCity.Sync(state, _camera.GlobalPosition);
+            _foliage.Sync(state, _camera.GlobalPosition);
+            _groundCover.Sync(_terrain, state.SionMap, _camera.GlobalPosition, -_camera.GlobalBasis.Z);
+        }
     }
 
     private void SaveShowcasePreviewAndQuit()
@@ -969,9 +977,8 @@ public partial class Main : Node3D
         _arena.Visible = false;
         _dropReticleMesh.Visible = false;
         _camera.Near = 0.55f;
-        _camera.Far = 28000f;
+        _camera.Far = 42000f;
         _atmosphere.ApplyMap(ArenaMapKind.Sion);
-        _alpineHorizon.Sync(ArenaMapKind.Sion, _atmosphere.CurrentBaked);
         UpdateLobbyOrMenuOrbitCamera(ArenaMapKind.Sion, _menuSionTerrain);
         _terrain.UpdateTileLod(_camera.GlobalPosition);
         _terrain.Sync(_menuSionTerrain, _menuSionData);
@@ -1362,9 +1369,8 @@ public partial class Main : Node3D
         }
 
         _camera.Near = 0.55f;
-        _camera.Far = _mapKind == ArenaMapKind.Sion ? 28000f : 2600f;
+        _camera.Far = _mapKind == ArenaMapKind.Sion ? 42000f : 22000f;
         _atmosphere.ApplyMap(_mapKind);
-        _alpineHorizon.Sync(_mapKind, _atmosphere.CurrentBaked);
 
         bool inLobby = _screenMode == ClientScreenMode.Lobby || state.Phase == MatchPhase.Lobby;
 

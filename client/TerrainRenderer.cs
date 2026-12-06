@@ -8,11 +8,12 @@ using RustToDust.Core;
 namespace RustToDust.Client;
 
 /// <summary>
-/// Unified Layer-0 + live GPU brush compute terrain renderer for both Desert (8x8) and Sion (16x16).
-/// Replaces permanent SubViewports and CanvasItem brush shaders with one compute shader
-/// (<c>terrain_tile_bake.glsl</c>) writing sparse 388x388 <see cref="Texture2Drd"/> delta slots
-/// in an LRU pool (max 96 active scarred tiles; untouched tiles bind a 1x1 neutral fallback),
-/// rendered via 3 exact-ratio shared PlaneMeshes (192/48/12) with zero T-junction edge morphing.
+/// Unified Power-of-2 CDLOD Quadtree terrain renderer for both Desert (24.576 km root,
+/// +-768 m playable) and Sion (49.152 km root, +-1536 m playable).
+/// Owns both playable arena tiles (with 96-slot 388x388 GPU scar LRU pool) and outer
+/// horizon relief through one unified <c>terrain_surface.gdshader</c> and 4 shared
+/// power-of-2-divisible <see cref="PlaneMesh"/> grids (192, 48, 24, 12) with 2:1
+/// edge-snap and geomorphing via <c>INSTANCE_CUSTOM</c>.
 /// </summary>
 public partial class TerrainRenderer : Node3D
 {
@@ -22,10 +23,12 @@ public partial class TerrainRenderer : Node3D
     public const float GutterCenterOffset = 2.5f;
     public const int MaxGpuScarTiles = 96;
     public const int MaxDirtyRebakesPerSync = 4;
+    public const float DesertRootSizeMeters = 24_576f;
     private const int BrushStrideBytes = 48;
     private const int PushConstantBytes = 64;
     private const int MaxSsboBrushes = 8192;
     private const int GroundTintGridSize = 128;
+    private const int DesertEdgeDemRes = 257;
 
     private static readonly Color DesertAlbedoClear = new(0.69f, 0.50f, 0.31f, 1.0f);
     private static readonly Color NeutralAlpineDustTint = new(0.56f, 0.53f, 0.46f, 1.0f);
@@ -64,6 +67,27 @@ public partial class TerrainRenderer : Node3D
         public float TileQuads = 192f;
         public float SentTileQuads = -1f;
         public Vector4 SentNeighborQuads = new(-1f, -1f, -1f, -1f);
+        public bool MarkedVisible;
+    }
+
+    private sealed class QuadNode
+    {
+        public float OriginX;
+        public float OriginZ;
+        public float Size;
+        public int Depth;
+        public bool IsInPlayableArena;
+        public bool IsLeaf;
+        public float TileQuads;
+        public float MorphStart;
+        public float MorphInvRange;
+        public int EdgeSnapCode;
+        public Vector4 NeighborQuads;
+        public bool Visible;
+        public QuadNode? C00;
+        public QuadNode? C10;
+        public QuadNode? C01;
+        public QuadNode? C11;
     }
 
     private sealed class LruSlot
@@ -89,31 +113,71 @@ public partial class TerrainRenderer : Node3D
         public GpuBrush[] Brushes = Array.Empty<GpuBrush>();
     }
 
+    private struct BatchItem
+    {
+        public Transform3D Xform;
+        public Color Custom;
+    }
+
     private TileNode[,]? _tiles;
     private int _gridCount;
     private float _tileSize = TerrainField.TileSize;
     private float _mapSize = TerrainField.ArenaSize;
+    private float _arenaHalfExtent = TerrainField.ArenaSize * 0.5f;
+    private float _rootSizeMeters = DesertRootSizeMeters;
+    private int _maxDepth = 7;
 
     private readonly LruSlot[] _lruPool = new LruSlot[MaxGpuScarTiles];
     private ulong _lruClock;
 
-    private PlaneMesh _nearPlaneMesh = null!;
-    private PlaneMesh _midPlaneMesh = null!;
-    private PlaneMesh _farPlaneMesh = null!;
+    // 4 power-of-2-divisible shared Unit PlaneMeshes (Size = 1x1, scaled per node)
+    private PlaneMesh _mesh192 = null!;
+    private PlaneMesh _mesh48 = null!;
+    private PlaneMesh _mesh24 = null!;
+    private PlaneMesh _mesh12 = null!;
     private Shader _surfaceShader = null!;
+    private ShaderMaterial _sharedNeutralMat = null!;
+
+    private MultiMeshInstance3D _mmInst192 = null!;
+    private MultiMeshInstance3D _mmInst48 = null!;
+    private MultiMeshInstance3D _mmInst24 = null!;
+    private MultiMeshInstance3D _mmInst12 = null!;
+    private readonly List<BatchItem> _batch192 = new(64);
+    private readonly List<BatchItem> _batch48 = new(192);
+    private readonly List<BatchItem> _batch24 = new(256);
+    private readonly List<BatchItem> _batch12 = new(256);
+
+    // Quadtree scratch pools (zero per-frame heap allocations)
+    private readonly List<QuadNode> _nodePool = new(1024);
+    private int _nodePoolCursor;
+    private QuadNode? _quadRoot;
+    private readonly List<QuadNode> _leaves = new(512);
+    private readonly List<QuadNode> _balanceScratch = new(256);
+    private readonly (Godot.Vector3 N, float D)[] _frustumPlanes = new (Godot.Vector3, float)[6];
 
     private ImageTexture _neutralDeltaHeightTex = null!;
     private ImageTexture _neutralDeltaAlbedoTex = null!;
     private ImageTexture _zeroDem1x1Tex = null!;
     private ImageTexture _whiteSurface1x1Tex = null!;
     private ImageTexture _zeroMask1x1Tex = null!;
+    private ImageTexture _neutralOuterMask1x1Tex = null!;
 
     private Texture2Drd? _sionDemTexRd;
     private Rid _sionDemRid;
     private byte[]? _pendingSionDemUpload;
     private int _pendingSionDemRes;
+
+    private Texture2Drd? _sionOuterDemTexRd;
+    private Rid _sionOuterDemRid;
+    private byte[]? _pendingSionOuterDemUpload;
+    private int _pendingSionOuterDemRes;
+
     private ImageTexture? _sionSurfaceTex;
     private ImageTexture? _sionMaskTex;
+    private ImageTexture? _sionOuterMaskTex;
+    private ImageTexture? _desertEdgeDemTex;
+    private TerrainField? _desertEdgeForTerrain;
+
     private Color[]? _groundTintGrid;
     private float _groundTintSizeM;
     private string? _loadedSionDir;
@@ -121,9 +185,17 @@ public partial class TerrainRenderer : Node3D
     private float _sionDemScaleSpan;
     private float _sionDemGridRes = 1f;
 
+    private float _outerDemMinY;
+    private float _outerDemScaleSpan;
+    private int _outerDemGridRes;
+    private float _outerSizeMeters;
+    private float _outerMinY = -50f;
+    private float _outerMaxY = 4000f;
+    private bool _hasSionOuterDem;
+
     private TerrainField? _lastTerrain;
     private SionMapData? _lastSionMap;
-    private Vector3 _lastCamPos;
+    private Godot.Vector3 _lastCamPos;
     private int _rebakeCursor;
     private readonly List<(int Idx, float DistSq)> _scarCandidateScratch = new(256);
     private readonly List<(int Slot, float DistSq)> _lodResidentScratch = new(MaxGpuScarTiles);
@@ -142,12 +214,16 @@ public partial class TerrainRenderer : Node3D
     private Rid _demSamplerRid;
     private Rid _fallbackDem1x1Rid;
 
-    // Synchronous test readback state (main thread calls ForceSync + readback via CallOnRenderThread)
+    // Synchronous test readback state
     private Rid _readbackTargetRid;
     private byte[]? _readbackResult;
 
     public int BakedTileCount { get; private set; }
     public int DirtyRebakes { get; private set; }
+    public int ActiveLeafCount { get; private set; }
+    public int VisibleLeafCount { get; private set; }
+    public float RootSizeMeters => _rootSizeMeters;
+    public bool OuterLoaded => _lastSionMap is not null ? _lastSionMap.HasOuterTerrain : _lastTerrain is not null;
     public Texture? SionDemTex => _sionDemTexRd;
     public Texture? SionSurfaceTex => _sionSurfaceTex;
     public Texture? SionMaskTex => _sionMaskTex;
@@ -158,6 +234,28 @@ public partial class TerrainRenderer : Node3D
     public float MapSizeMeters => _mapSize;
     public float MapMinHeight => _lastTerrain?.MapMinHeight ?? -18f;
     public float MapMaxHeight => _lastTerrain?.MapMaxHeight ?? 52f;
+
+    /// <summary>
+    /// Counts active GPU scar slots whose assigned tile index falls outside the playable arena.
+    /// Must always be 0 (strict IsInPlayableArena guard).
+    /// </summary>
+    public int OuterGpuScarSlots
+    {
+        get
+        {
+            int outer = 0;
+            int maxPlayable = _gridCount * _gridCount;
+            for (int i = 0; i < _lruPool.Length; i++)
+            {
+                var slot = _lruPool[i];
+                if (slot is not null && slot.AssignedTileIndex >= maxPlayable)
+                {
+                    outer++;
+                }
+            }
+            return outer;
+        }
+    }
 
     public bool TryGetTileDeltaHeight(float worldX, float worldZ, out Texture tex, out float originX, out float originZ, out float tileSize)
     {
@@ -183,6 +281,7 @@ public partial class TerrainRenderer : Node3D
         tileSize = _tileSize;
         return false;
     }
+
     public int ActiveGpuScarSlots
     {
         get
@@ -198,6 +297,7 @@ public partial class TerrainRenderer : Node3D
             return count;
         }
     }
+
     public static double PerfBakeTileMs;
     public static int PerfBakeTileCalls;
 
@@ -223,8 +323,24 @@ public partial class TerrainRenderer : Node3D
         mask1x1Img.SetPixel(0, 0, new Color(0f, 0f, 0f, 0f));
         _zeroMask1x1Tex = ImageTexture.CreateFromImage(mask1x1Img);
 
+        var outerMask1x1Img = Image.CreateEmpty(1, 1, false, Image.Format.Rgba8);
+        outerMask1x1Img.SetPixel(0, 0, new Color(0f, 0f, 0f, 128f / 255f));
+        _neutralOuterMask1x1Tex = ImageTexture.CreateFromImage(outerMask1x1Img);
+
         _surfaceShader = GD.Load<Shader>("res://terrain_surface.gdshader")
             ?? throw new InvalidOperationException("Failed to load res://terrain_surface.gdshader");
+        _sharedNeutralMat = new ShaderMaterial { Shader = _surfaceShader };
+
+        // 4 shared power-of-2-divisible PlaneMeshes (Size = 1x1, scaled per instance)
+        _mesh192 = new PlaneMesh { Size = new Godot.Vector2(1f, 1f), SubdivideWidth = 191, SubdivideDepth = 191 };
+        _mesh48 = new PlaneMesh { Size = new Godot.Vector2(1f, 1f), SubdivideWidth = 47, SubdivideDepth = 47 };
+        _mesh24 = new PlaneMesh { Size = new Godot.Vector2(1f, 1f), SubdivideWidth = 23, SubdivideDepth = 23 };
+        _mesh12 = new PlaneMesh { Size = new Godot.Vector2(1f, 1f), SubdivideWidth = 11, SubdivideDepth = 11 };
+
+        _mmInst192 = CreateQuadtreeBatch("QuadtreeBatch192", _mesh192, GeometryInstance3D.ShadowCastingSetting.Off, GeometryInstance3D.GIModeEnum.Disabled);
+        _mmInst48 = CreateQuadtreeBatch("QuadtreeBatch48", _mesh48, GeometryInstance3D.ShadowCastingSetting.Off, GeometryInstance3D.GIModeEnum.Disabled);
+        _mmInst24 = CreateQuadtreeBatch("QuadtreeBatch24", _mesh24, GeometryInstance3D.ShadowCastingSetting.Off, GeometryInstance3D.GIModeEnum.Disabled);
+        _mmInst12 = CreateQuadtreeBatch("QuadtreeBatch12", _mesh12, GeometryInstance3D.ShadowCastingSetting.Off, GeometryInstance3D.GIModeEnum.Disabled);
 
         for (int i = 0; i < MaxGpuScarTiles; i++)
         {
@@ -235,6 +351,35 @@ public partial class TerrainRenderer : Node3D
                 DeltaAlbedoTex = new Texture2Drd()
             };
         }
+    }
+
+    private MultiMeshInstance3D CreateQuadtreeBatch(
+        string name,
+        PlaneMesh mesh,
+        GeometryInstance3D.ShadowCastingSetting shadowMode,
+        GeometryInstance3D.GIModeEnum giMode)
+    {
+        var mm = new MultiMesh
+        {
+            Mesh = mesh,
+            TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
+            UseColors = false,
+            UseCustomData = true,
+            InstanceCount = 32,
+            VisibleInstanceCount = 0
+        };
+        var mmi = new MultiMeshInstance3D
+        {
+            Name = name,
+            Multimesh = mm,
+            MaterialOverride = _sharedNeutralMat,
+            CastShadow = shadowMode,
+            GIMode = giMode,
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
+            Visible = false
+        };
+        AddChild(mmi);
+        return mmi;
     }
 
     public override void _ExitTree()
@@ -260,6 +405,10 @@ public partial class TerrainRenderer : Node3D
                     t.BakedStructuralVersion = -1;
                     t.BakedVisualVersion = -1;
                     ReleaseTileSlot(t);
+                    if (t.SurfaceMesh is not null && IsInstanceValid(t.SurfaceMesh))
+                    {
+                        t.SurfaceMesh.Visible = false;
+                    }
                 }
             }
         }
@@ -301,6 +450,7 @@ public partial class TerrainRenderer : Node3D
         Span<bool> wantSlot = stackalloc bool[totalTiles];
         if (!isSion)
         {
+            // Desert 8x8 = 64 playable tiles <= MaxGpuScarTiles (96); outer desert tiles never allocate slots.
             wantSlot.Fill(true);
         }
         else
@@ -337,7 +487,7 @@ public partial class TerrainRenderer : Node3D
             }
         }
 
-        // 0. Release LRU slots on tiles outside the active top-96 scarred set (graceful Layer-0 DEM fallback)
+        // 0. Release LRU slots on playable tiles outside the active top-96 scarred set
         for (int tz = 0; tz < grid; tz++)
         {
             for (int tx = 0; tx < grid; tx++)
@@ -356,7 +506,7 @@ public partial class TerrainRenderer : Node3D
             }
         }
 
-        // 1. Structural dirty tiles, uninitialized tiles, and newly promoted top-96 tiles bake immediately (never throttled)
+        // 1. Structural dirty tiles, uninitialized tiles, and newly promoted top-96 tiles bake immediately
         for (int tz = 0; tz < grid; tz++)
         {
             for (int tx = 0; tx < grid; tx++)
@@ -398,7 +548,7 @@ public partial class TerrainRenderer : Node3D
             }
         }
 
-        // 2. Remaining passive visual dirty tiles (Tracks / Scorch) inside top-96 throttled to <= MaxDirtyRebakesPerSync (4)
+        // 2. Remaining passive visual dirty tiles inside top-96 throttled to <= MaxDirtyRebakesPerSync (4)
         int rebakedThisSync = 0;
         int startCursor = _rebakeCursor;
         for (int step = 0; step < totalTiles; step++)
@@ -431,6 +581,11 @@ public partial class TerrainRenderer : Node3D
         }
 
         DispatchPendingJobsIfNeeded();
+
+        if (mapChanged)
+        {
+            RebuildQuadtreeAndBatches(_lastCamPos);
+        }
     }
 
     public int CountPendingDirtyVisualTiles(TerrainField terrain)
@@ -454,7 +609,7 @@ public partial class TerrainRenderer : Node3D
         return count;
     }
 
-    public void UpdateTileLod(Vector3 camPos)
+    public void UpdateTileLod(Godot.Vector3 camPos)
     {
         _lastCamPos = camPos;
         if (_tiles is null)
@@ -462,123 +617,18 @@ public partial class TerrainRenderer : Node3D
             return;
         }
 
-        const float nearRadiusSq = 220f * 220f;
-        const float midRadiusSq = 780f * 780f;
-        const float shadowRadiusSq = 180f * 180f;
-        const float frustumCullMinDistSq = 150f * 150f;
-        const float frustumShadowMinDistSq = 64f * 64f;
-        const float frustumRearConeCosSq = 0.22f * 0.22f;
-
-        Vector2 camFwdXz = new(0f, 1f);
-        bool useCamCone = false;
-        var cam = GetViewport()?.GetCamera3D();
-        if (cam is not null)
-        {
-            Vector3 fwd = -cam.GlobalTransform.Basis.Z;
-            if (MathF.Abs(fwd.Y) <= 0.50f)
-            {
-                float lenSq = fwd.X * fwd.X + fwd.Z * fwd.Z;
-                if (lenSq > 1e-4f)
-                {
-                    float inv = 1f / MathF.Sqrt(lenSq);
-                    camFwdXz = new Vector2(fwd.X * inv, fwd.Z * inv);
-                    useCamCone = true;
-                }
-            }
-        }
-
         float halfTile = _tileSize * 0.5f;
         _lodResidentScratch.Clear();
-
         for (int tz = 0; tz < _gridCount; tz++)
         {
             for (int tx = 0; tx < _gridCount; tx++)
             {
                 var tile = _tiles[tx, tz];
-                float cx = tile.OriginX + halfTile;
-                float cz = tile.OriginZ + halfTile;
-                float dx = cx - camPos.X;
-                float dz = cz - camPos.Z;
-                float d2 = dx * dx + dz * dz;
-
                 if (tile.LruSlotIndex >= 0)
                 {
-                    _lodResidentScratch.Add((tile.LruSlotIndex, d2));
-                }
-
-                bool rearShadowCulled = false;
-                bool rearVisCulled = false;
-                if (useCamCone && d2 > frustumShadowMinDistSq)
-                {
-                    float dot = dx * camFwdXz.X + dz * camFwdXz.Y;
-                    if (dot < 0f && dot * dot > d2 * frustumRearConeCosSq)
-                    {
-                        rearShadowCulled = true;
-                        if (d2 > frustumCullMinDistSq)
-                        {
-                            rearVisCulled = true;
-                        }
-                    }
-                }
-                if (tile.SurfaceMesh.Visible == rearVisCulled)
-                {
-                    tile.SurfaceMesh.Visible = !rearVisCulled;
-                }
-
-                PlaneMesh desiredMesh;
-                float quads;
-                if (d2 <= nearRadiusSq)
-                {
-                    desiredMesh = _nearPlaneMesh;
-                    quads = 192f;
-                }
-                else if (d2 <= midRadiusSq)
-                {
-                    desiredMesh = _midPlaneMesh;
-                    quads = 48f;
-                }
-                else
-                {
-                    desiredMesh = _farPlaneMesh;
-                    quads = 12f;
-                }
-
-                tile.TileQuads = quads;
-                if (!ReferenceEquals(tile.SurfaceMesh.Mesh, desiredMesh))
-                {
-                    tile.SurfaceMesh.Mesh = desiredMesh;
-                }
-                var desiredShadow = (d2 <= shadowRadiusSq && !rearShadowCulled)
-                    ? GeometryInstance3D.ShadowCastingSetting.On
-                    : GeometryInstance3D.ShadowCastingSetting.Off;
-                if (tile.SurfaceMesh.CastShadow != desiredShadow)
-                {
-                    tile.SurfaceMesh.CastShadow = desiredShadow;
-                }
-            }
-        }
-
-        for (int tz = 0; tz < _gridCount; tz++)
-        {
-            for (int tx = 0; tx < _gridCount; tx++)
-            {
-                var tile = _tiles[tx, tz];
-                float qSelf = tile.TileQuads;
-                float qLeft = tx > 0 ? _tiles[tx - 1, tz].TileQuads : qSelf;
-                float qRight = tx < _gridCount - 1 ? _tiles[tx + 1, tz].TileQuads : qSelf;
-                float qTop = tz > 0 ? _tiles[tx, tz - 1].TileQuads : qSelf;
-                float qBottom = tz < _gridCount - 1 ? _tiles[tx, tz + 1].TileQuads : qSelf;
-                var nq = new Vector4(qLeft, qRight, qTop, qBottom);
-
-                if (tile.SentTileQuads != qSelf)
-                {
-                    tile.SurfaceMat.SetShaderParameter("tile_quads", qSelf);
-                    tile.SentTileQuads = qSelf;
-                }
-                if (tile.SentNeighborQuads != nq)
-                {
-                    tile.SurfaceMat.SetShaderParameter("neighbor_quads", nq);
-                    tile.SentNeighborQuads = nq;
+                    float dx = (tile.OriginX + halfTile) - camPos.X;
+                    float dz = (tile.OriginZ + halfTile) - camPos.Z;
+                    _lodResidentScratch.Add((tile.LruSlotIndex, dx * dx + dz * dz));
                 }
             }
         }
@@ -591,6 +641,541 @@ public partial class TerrainRenderer : Node3D
                 _lruPool[_lodResidentScratch[i].Slot].LastUsedSeq = ++_lruClock;
             }
         }
+
+        RebuildQuadtreeAndBatches(camPos);
+    }
+
+    private QuadNode AllocNode(float ox, float oz, float size, int depth)
+    {
+        QuadNode n;
+        if (_nodePoolCursor < _nodePool.Count)
+        {
+            n = _nodePool[_nodePoolCursor];
+        }
+        else
+        {
+            n = new QuadNode();
+            _nodePool.Add(n);
+        }
+        _nodePoolCursor++;
+        n.OriginX = ox;
+        n.OriginZ = oz;
+        n.Size = size;
+        n.Depth = depth;
+        n.IsInPlayableArena =
+            ox >= -_arenaHalfExtent - 0.1f &&
+            ox + size <= _arenaHalfExtent + 0.1f &&
+            oz >= -_arenaHalfExtent - 0.1f &&
+            oz + size <= _arenaHalfExtent + 0.1f;
+        n.IsLeaf = true;
+        n.TileQuads = 24f;
+        n.MorphStart = 0f;
+        n.MorphInvRange = 0f;
+        n.EdgeSnapCode = 0;
+        n.NeighborQuads = new Godot.Vector4(24f, 24f, 24f, 24f);
+        n.Visible = true;
+        n.C00 = n.C10 = n.C01 = n.C11 = null;
+        return n;
+    }
+
+    private static float DistanceToBoxXz(float px, float pz, float ox, float oz, float size)
+    {
+        float cx = Math.Clamp(px, ox, ox + size);
+        float cz = Math.Clamp(pz, oz, oz + size);
+        float dx = px - cx;
+        float dz = pz - cz;
+        return MathF.Sqrt(dx * dx + dz * dz);
+    }
+
+    private static float DistanceOutsideArena(float ox, float oz, float size, float arenaHalf)
+    {
+        float gx = ox + size <= -arenaHalf ? -arenaHalf - (ox + size) : (ox >= arenaHalf ? ox - arenaHalf : 0f);
+        float gz = oz + size <= -arenaHalf ? -arenaHalf - (oz + size) : (oz >= arenaHalf ? oz - arenaHalf : 0f);
+        return MathF.Max(gx, gz);
+    }
+
+    private bool ShouldSubdivide(QuadNode node, Godot.Vector3 camPos)
+    {
+        float size = node.Size;
+        if (node.Depth >= _maxDepth || size <= _tileSize + 0.1f)
+        {
+            return false;
+        }
+
+        // Any node overlapping the playable arena must split until every leaf is strictly inside (192m) or strictly outside
+        bool overlapsPlayable =
+            node.OriginX < _arenaHalfExtent - 0.1f &&
+            node.OriginX + size > -_arenaHalfExtent + 0.1f &&
+            node.OriginZ < _arenaHalfExtent - 0.1f &&
+            node.OriginZ + size > -_arenaHalfExtent + 0.1f;
+
+        if (overlapsPlayable)
+        {
+            return true;
+        }
+
+        // Strictly outer node: NEVER subdivide down to LOD0 (192m) outside playable arena!
+        float borderDist = DistanceOutsideArena(node.OriginX, node.OriginZ, size, _arenaHalfExtent);
+        float minOuterSize;
+        if (borderDist < 1536f)
+        {
+            minOuterSize = 384f;
+        }
+        else if (borderDist < 4608f)
+        {
+            minOuterSize = 768f;
+        }
+        else if (borderDist < 10752f)
+        {
+            minOuterSize = 1536f;
+        }
+        else
+        {
+            minOuterSize = 3072f;
+        }
+
+        if (size <= minOuterSize + 0.1f)
+        {
+            return false;
+        }
+
+        // Ensure outer nodes touching the +-1536m / +-768m playable boundary are <= 384m (2:1 balance with 192m inner tiles)
+        if (borderDist < 0.5f && size > 384.1f)
+        {
+            return true;
+        }
+
+        float dist = DistanceToBoxXz(camPos.X, camPos.Z, node.OriginX, node.OriginZ, size);
+        return dist < size * 1.90f;
+    }
+
+    private void SplitNode(QuadNode node)
+    {
+        float half = node.Size * 0.5f;
+        int nextDepth = node.Depth + 1;
+        node.IsLeaf = false;
+        node.C00 = AllocNode(node.OriginX, node.OriginZ, half, nextDepth);
+        node.C10 = AllocNode(node.OriginX + half, node.OriginZ, half, nextDepth);
+        node.C01 = AllocNode(node.OriginX, node.OriginZ + half, half, nextDepth);
+        node.C11 = AllocNode(node.OriginX + half, node.OriginZ + half, half, nextDepth);
+    }
+
+    private void SubdivideRecursive(QuadNode node, Godot.Vector3 camPos)
+    {
+        if (ShouldSubdivide(node, camPos))
+        {
+            SplitNode(node);
+            SubdivideRecursive(node.C00!, camPos);
+            SubdivideRecursive(node.C10!, camPos);
+            SubdivideRecursive(node.C01!, camPos);
+            SubdivideRecursive(node.C11!, camPos);
+        }
+    }
+
+    private QuadNode? FindLeafAt(float x, float z)
+    {
+        float halfRoot = _rootSizeMeters * 0.5f;
+        if (x < -halfRoot || x >= halfRoot || z < -halfRoot || z >= halfRoot)
+        {
+            return null;
+        }
+        QuadNode? cur = _quadRoot;
+        while (cur is not null && !cur.IsLeaf)
+        {
+            float midX = cur.OriginX + cur.Size * 0.5f;
+            float midZ = cur.OriginZ + cur.Size * 0.5f;
+            bool east = x >= midX;
+            bool south = z >= midZ;
+            cur = (east, south) switch
+            {
+                (false, false) => cur.C00,
+                (true, false) => cur.C10,
+                (false, true) => cur.C01,
+                (true, true) => cur.C11
+            };
+        }
+        return cur;
+    }
+
+    private void CollectLeaves(QuadNode? node)
+    {
+        if (node is null) return;
+        if (node.IsLeaf)
+        {
+            _leaves.Add(node);
+            return;
+        }
+        CollectLeaves(node.C00);
+        CollectLeaves(node.C10);
+        CollectLeaves(node.C01);
+        CollectLeaves(node.C11);
+    }
+
+    private void BalanceQuadtree2To1()
+    {
+        for (int pass = 0; pass < 4; pass++)
+        {
+            _balanceScratch.Clear();
+            for (int i = 0; i < _leaves.Count; i++)
+            {
+                var n = _leaves[i];
+                if (n.IsInPlayableArena || n.Size <= 384.1f)
+                {
+                    continue;
+                }
+
+                float q1 = n.Size * 0.25f;
+                float q3 = n.Size * 0.75f;
+                float minAllow = n.Size * 0.45f;
+                bool needsSplit = false;
+
+                // Probe 2 quarter-points per edge so any smaller neighbor at 2:1+ triggers split
+                if ((FindLeafAt(n.OriginX - 1f, n.OriginZ + q1)?.Size ?? n.Size) < minAllow ||
+                    (FindLeafAt(n.OriginX - 1f, n.OriginZ + q3)?.Size ?? n.Size) < minAllow ||
+                    (FindLeafAt(n.OriginX + n.Size + 1f, n.OriginZ + q1)?.Size ?? n.Size) < minAllow ||
+                    (FindLeafAt(n.OriginX + n.Size + 1f, n.OriginZ + q3)?.Size ?? n.Size) < minAllow ||
+                    (FindLeafAt(n.OriginX + q1, n.OriginZ - 1f)?.Size ?? n.Size) < minAllow ||
+                    (FindLeafAt(n.OriginX + q3, n.OriginZ - 1f)?.Size ?? n.Size) < minAllow ||
+                    (FindLeafAt(n.OriginX + q1, n.OriginZ + n.Size + 1f)?.Size ?? n.Size) < minAllow ||
+                    (FindLeafAt(n.OriginX + q3, n.OriginZ + n.Size + 1f)?.Size ?? n.Size) < minAllow)
+                {
+                    needsSplit = true;
+                }
+
+                if (needsSplit)
+                {
+                    _balanceScratch.Add(n);
+                }
+            }
+
+            if (_balanceScratch.Count == 0)
+            {
+                break;
+            }
+
+            for (int i = 0; i < _balanceScratch.Count; i++)
+            {
+                SplitNode(_balanceScratch[i]);
+            }
+
+            _leaves.Clear();
+            CollectLeaves(_quadRoot);
+        }
+    }
+
+    private void RebuildQuadtreeAndBatches(Godot.Vector3 camPos)
+    {
+        if (_tiles is null)
+        {
+            return;
+        }
+
+        _nodePoolCursor = 0;
+        float halfRoot = _rootSizeMeters * 0.5f;
+        _quadRoot = AllocNode(-halfRoot, -halfRoot, _rootSizeMeters, 0);
+        SubdivideRecursive(_quadRoot, camPos);
+
+        _leaves.Clear();
+        CollectLeaves(_quadRoot);
+        BalanceQuadtree2To1();
+
+        ActiveLeafCount = _leaves.Count;
+
+        // 1. Assign per-leaf mesh quad resolution & geomorph parameters
+        for (int i = 0; i < _leaves.Count; i++)
+        {
+            var leaf = _leaves[i];
+            float d = DistanceToBoxXz(camPos.X, camPos.Z, leaf.OriginX, leaf.OriginZ, leaf.Size);
+            if (leaf.IsInPlayableArena)
+            {
+                if (d <= 45f)
+                {
+                    leaf.TileQuads = 192f;
+                    leaf.MorphStart = 0f;
+                    leaf.MorphInvRange = 0f;
+                }
+                else if (d <= 300f)
+                {
+                    leaf.TileQuads = 48f;
+                    leaf.MorphStart = 220f;
+                    leaf.MorphInvRange = 1f / 80f;
+                }
+                else if (d <= 850f)
+                {
+                    leaf.TileQuads = 24f;
+                    leaf.MorphStart = 680f;
+                    leaf.MorphInvRange = 1f / 170f;
+                }
+                else
+                {
+                    leaf.TileQuads = 12f;
+                    leaf.MorphStart = 0f;
+                    leaf.MorphInvRange = 0f;
+                }
+            }
+            else if (leaf.Size <= 384.1f)
+            {
+                if (d <= 280f)
+                {
+                    leaf.TileQuads = 48f;
+                    leaf.MorphStart = 200f;
+                    leaf.MorphInvRange = 1f / 80f;
+                }
+                else if (d <= 1200f)
+                {
+                    leaf.TileQuads = 24f;
+                    leaf.MorphStart = 960f;
+                    leaf.MorphInvRange = 1f / 240f;
+                }
+                else
+                {
+                    leaf.TileQuads = 12f;
+                    leaf.MorphStart = 0f;
+                    leaf.MorphInvRange = 0f;
+                }
+            }
+            else
+            {
+                float splitEnd = leaf.Size * 1.85f;
+                if (d <= splitEnd)
+                {
+                    leaf.TileQuads = 24f;
+                    leaf.MorphStart = splitEnd * 0.78f;
+                    leaf.MorphInvRange = 1f / MathF.Max(1f, splitEnd * 0.22f);
+                }
+                else
+                {
+                    leaf.TileQuads = 12f;
+                    leaf.MorphStart = 0f;
+                    leaf.MorphInvRange = 0f;
+                }
+            }
+        }
+
+        // 2. Compute 2:1 edge-snap codes across all leaves (both same-size and 2x size transitions)
+        for (int i = 0; i < _leaves.Count; i++)
+        {
+            var leaf = _leaves[i];
+            float midX = leaf.OriginX + leaf.Size * 0.5f;
+            float midZ = leaf.OriginZ + leaf.Size * 0.5f;
+            float selfStep = leaf.Size / leaf.TileQuads;
+
+            int kLeft = ComputeEdgeSnapShift(leaf.TileQuads, selfStep, FindLeafAt(leaf.OriginX - 1f, midZ), out float nqLeft);
+            int kRight = ComputeEdgeSnapShift(leaf.TileQuads, selfStep, FindLeafAt(leaf.OriginX + leaf.Size + 1f, midZ), out float nqRight);
+            int kTop = ComputeEdgeSnapShift(leaf.TileQuads, selfStep, FindLeafAt(midX, leaf.OriginZ - 1f), out float nqTop);
+            int kBottom = ComputeEdgeSnapShift(leaf.TileQuads, selfStep, FindLeafAt(midX, leaf.OriginZ + leaf.Size + 1f), out float nqBottom);
+
+            leaf.EdgeSnapCode = kLeft | (kRight << 4) | (kTop << 8) | (kBottom << 12);
+            leaf.NeighborQuads = new Godot.Vector4(nqLeft, nqRight, nqTop, nqBottom);
+        }
+
+        // 3. Extract 6 camera frustum planes (if active camera exists) and cull off-screen leaves > 220m
+        bool useFrustum = false;
+        var cam = IsInsideTree() ? GetViewport()?.GetCamera3D() : null;
+        if (cam is not null && cam.IsInsideTree())
+        {
+            var planes = cam.GetFrustum();
+            if (planes.Count == 6)
+            {
+                Godot.Vector3 insidePt = cam.GlobalPosition - cam.GlobalBasis.Z * 50f;
+                for (int p = 0; p < 6; p++)
+                {
+                    Plane pl = planes[p];
+                    float sign = pl.DistanceTo(insidePt) >= 0f ? 1f : -1f;
+                    _frustumPlanes[p] = (pl.Normal * sign, pl.D * sign);
+                }
+                useFrustum = true;
+            }
+        }
+
+        float minY = _lastTerrain?.MapMinHeight ?? -20f;
+        float maxY = _lastTerrain?.MapMaxHeight ?? 60f;
+        float oMinY = _lastSionMap is { HasOuterTerrain: true } ? _outerMinY : MathF.Min(minY, -35f);
+        float oMaxY = _lastSionMap is { HasOuterTerrain: true } ? _outerMaxY : MathF.Max(maxY, 95f);
+
+        _batch192.Clear();
+        _batch48.Clear();
+        _batch24.Clear();
+        _batch12.Clear();
+
+        // Track which scarred SurfaceMeshes stay visible without flipping Visible false->true in one frame
+        for (int tz = 0; tz < _gridCount; tz++)
+        {
+            for (int tx = 0; tx < _gridCount; tx++)
+            {
+                _tiles[tx, tz].MarkedVisible = false;
+            }
+        }
+
+        int visibleLeaves = 0;
+        for (int i = 0; i < _leaves.Count; i++)
+        {
+            var leaf = _leaves[i];
+            float boxMinY = leaf.IsInPlayableArena ? (minY - 4f) : (oMinY - 12f);
+            float boxMaxY = leaf.IsInPlayableArena ? (maxY + 4f) : (oMaxY + 12f);
+            float d = DistanceToBoxXz(camPos.X, camPos.Z, leaf.OriginX, leaf.OriginZ, leaf.Size);
+
+            bool vis = true;
+            if (useFrustum && d > 12f)
+            {
+                vis = IsAabbInFrustum(
+                    leaf.OriginX - 8f, boxMinY, leaf.OriginZ - 8f,
+                    leaf.OriginX + leaf.Size + 8f, boxMaxY, leaf.OriginZ + leaf.Size + 8f);
+            }
+            leaf.Visible = vis;
+            if (!vis)
+            {
+                continue;
+            }
+            visibleLeaves++;
+
+            if (leaf.IsInPlayableArena)
+            {
+                int tx = Math.Clamp((int)MathF.Floor((leaf.OriginX + _arenaHalfExtent + 1f) / _tileSize), 0, _gridCount - 1);
+                int tz = Math.Clamp((int)MathF.Floor((leaf.OriginZ + _arenaHalfExtent + 1f) / _tileSize), 0, _gridCount - 1);
+                var tile = _tiles[tx, tz];
+                tile.TileQuads = leaf.TileQuads;
+
+                if (tile.LruSlotIndex >= 0)
+                {
+                    PlaneMesh desiredMesh = GetPlaneMeshForQuads(leaf.TileQuads);
+                    if (!ReferenceEquals(tile.SurfaceMesh.Mesh, desiredMesh))
+                    {
+                        tile.SurfaceMesh.Mesh = desiredMesh;
+                    }
+                    tile.MarkedVisible = true;
+                    if (!tile.SurfaceMesh.Visible)
+                    {
+                        tile.SurfaceMesh.Visible = true;
+                    }
+
+                    if (tile.SentTileQuads != leaf.TileQuads)
+                    {
+                        tile.SurfaceMat.SetShaderParameter("tile_quads", leaf.TileQuads);
+                        tile.SentTileQuads = leaf.TileQuads;
+                    }
+                    if (tile.SentNeighborQuads != leaf.NeighborQuads)
+                    {
+                        tile.SurfaceMat.SetShaderParameter("neighbor_quads", leaf.NeighborQuads);
+                        tile.SentNeighborQuads = leaf.NeighborQuads;
+                    }
+                    continue;
+                }
+            }
+
+            // Unscarred playable tile OR outer quadtree leaf -> shared MultiMesh batch
+            var item = new BatchItem
+            {
+                Xform = new Transform3D(
+                    Basis.FromScale(new Godot.Vector3(leaf.Size, 1f, leaf.Size)),
+                    new Godot.Vector3(leaf.OriginX + leaf.Size * 0.5f, 0f, leaf.OriginZ + leaf.Size * 0.5f)),
+                Custom = new Color(leaf.MorphStart, leaf.MorphInvRange, leaf.EdgeSnapCode, leaf.TileQuads)
+            };
+            if (leaf.TileQuads >= 191f) _batch192.Add(item);
+            else if (leaf.TileQuads >= 47f) _batch48.Add(item);
+            else if (leaf.TileQuads >= 23f) _batch24.Add(item);
+            else _batch12.Add(item);
+        }
+
+        VisibleLeafCount = visibleLeaves;
+
+        for (int tz = 0; tz < _gridCount; tz++)
+        {
+            for (int tx = 0; tx < _gridCount; tx++)
+            {
+                var t = _tiles[tx, tz];
+                if (!t.MarkedVisible && t.SurfaceMesh.Visible)
+                {
+                    t.SurfaceMesh.Visible = false;
+                }
+            }
+        }
+
+        float minBatchY = MathF.Min(minY - 4f, oMinY - 12f);
+        float maxBatchY = MathF.Max(maxY + 4f, oMaxY + 12f);
+
+        FlushBatch(_mmInst192, _batch192, minBatchY, maxBatchY);
+        FlushBatch(_mmInst48, _batch48, minBatchY, maxBatchY);
+        FlushBatch(_mmInst24, _batch24, minBatchY, maxBatchY);
+        FlushBatch(_mmInst12, _batch12, minBatchY, maxBatchY);
+    }
+
+    private static int ComputeEdgeSnapShift(float selfQuads, float selfStep, QuadNode? nb, out float effNq)
+    {
+        if (nb is null)
+        {
+            effNq = selfQuads;
+            return 0;
+        }
+        float nbStep = nb.Size / nb.TileQuads;
+        if (nbStep <= selfStep + 0.01f)
+        {
+            effNq = selfQuads;
+            return 0;
+        }
+        int ratio = Math.Clamp((int)MathF.Round(nbStep / selfStep), 1, 16);
+        int k = Math.Clamp(System.Numerics.BitOperations.TrailingZeroCount((uint)ratio), 0, 7);
+        effNq = MathF.Max(1f, selfQuads / (1 << k));
+        return k;
+    }
+
+    private bool IsAabbInFrustum(float minX, float minY, float minZ, float maxX, float maxY, float maxZ)
+    {
+        for (int p = 0; p < 6; p++)
+        {
+            var (n, d) = _frustumPlanes[p];
+            float px = n.X >= 0f ? maxX : minX;
+            float py = n.Y >= 0f ? maxY : minY;
+            float pz = n.Z >= 0f ? maxZ : minZ;
+            if (n.X * px + n.Y * py + n.Z * pz - d < 0f)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private PlaneMesh GetPlaneMeshForQuads(float quads) =>
+        quads >= 191f ? _mesh192 : (quads >= 47f ? _mesh48 : (quads >= 23f ? _mesh24 : _mesh12));
+
+    private static void FlushBatch(MultiMeshInstance3D mmi, List<BatchItem> items, float minY, float maxY)
+    {
+        var mm = mmi.Multimesh;
+        int count = items.Count;
+        if (count == 0)
+        {
+            mm.VisibleInstanceCount = 0;
+            mmi.Visible = false;
+            return;
+        }
+        if (mm.InstanceCount < count)
+        {
+            int nextCap = Math.Max(32, (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)count));
+            mm.InstanceCount = nextCap;
+        }
+        mm.VisibleInstanceCount = count;
+        float minX = float.MaxValue;
+        float minZ = float.MaxValue;
+        float maxX = float.MinValue;
+        float maxZ = float.MinValue;
+        for (int i = 0; i < count; i++)
+        {
+            Transform3D xf = items[i].Xform;
+            mm.SetInstanceTransform(i, xf);
+            mm.SetInstanceCustomData(i, items[i].Custom);
+            float half = MathF.Abs(xf.Basis.X.X) * 0.5f + 2f;
+            float cx = xf.Origin.X;
+            float cz = xf.Origin.Z;
+            if (cx - half < minX) minX = cx - half;
+            if (cx + half > maxX) maxX = cx + half;
+            if (cz - half < minZ) minZ = cz - half;
+            if (cz + half > maxZ) maxZ = cz + half;
+        }
+        float spanY = MathF.Max(10f, maxY - minY);
+        mmi.CustomAabb = new Aabb(
+            new Godot.Vector3(minX, minY, minZ),
+            new Godot.Vector3(MathF.Max(1f, maxX - minX), spanY, MathF.Max(1f, maxZ - minZ)));
+        mmi.Visible = true;
     }
 
     public Color SampleGroundTint(float worldX, float worldZ)
@@ -758,7 +1343,17 @@ public partial class TerrainRenderer : Node3D
         if (sionMap is not null)
         {
             EnsureSionLayer0Resources(sionMap);
+            _rootSizeMeters = sionMap.HasOuterTerrain ? sionMap.Metadata.OuterSizeMeters : terrain.MapSize;
         }
+        else
+        {
+            EnsureDesertEdgeResources(terrain);
+            _rootSizeMeters = DesertRootSizeMeters;
+        }
+
+        _arenaHalfExtent = terrain.MapHalfExtent;
+        int ratio = Math.Max(1, (int)MathF.Round(_rootSizeMeters / terrain.MapTileSize));
+        _maxDepth = System.Numerics.BitOperations.TrailingZeroCount((uint)ratio);
 
         if (needsRebuild)
         {
@@ -781,25 +1376,6 @@ public partial class TerrainRenderer : Node3D
             _tileSize = terrain.MapTileSize;
             _mapSize = terrain.MapSize;
 
-            _nearPlaneMesh = new PlaneMesh
-            {
-                Size = new Vector2(_tileSize, _tileSize),
-                SubdivideWidth = 191,
-                SubdivideDepth = 191
-            };
-            _midPlaneMesh = new PlaneMesh
-            {
-                Size = new Vector2(_tileSize, _tileSize),
-                SubdivideWidth = 47,
-                SubdivideDepth = 47
-            };
-            _farPlaneMesh = new PlaneMesh
-            {
-                Size = new Vector2(_tileSize, _tileSize),
-                SubdivideWidth = 11,
-                SubdivideDepth = 11
-            };
-
             _tiles = new TileNode[_gridCount, _gridCount];
             for (int tz = 0; tz < _gridCount; tz++)
             {
@@ -811,9 +1387,14 @@ public partial class TerrainRenderer : Node3D
                     var mi = new MeshInstance3D
                     {
                         Name = $"Tile_{tx}_{tz}_Mesh",
-                        Mesh = _nearPlaneMesh,
+                        Mesh = _mesh192,
                         MaterialOverride = mat,
-                        Position = new Vector3(originX + _tileSize * 0.5f, 0f, originZ + _tileSize * 0.5f)
+                        CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+                        GIMode = GeometryInstance3D.GIModeEnum.Disabled,
+                        PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
+                        Position = new Godot.Vector3(originX + _tileSize * 0.5f, 0f, originZ + _tileSize * 0.5f),
+                        Scale = new Godot.Vector3(_tileSize, 1f, _tileSize),
+                        Visible = false
                     };
                     AddChild(mi);
 
@@ -835,36 +1416,102 @@ public partial class TerrainRenderer : Node3D
         float maxY = terrain.MapMaxHeight;
         float span = MathF.Max(1f, maxY - minY);
 
+        ApplySharedUniforms(_sharedNeutralMat, isSion, minY, maxY, useInstanceData: true);
+
         for (int tz = 0; tz < _gridCount; tz++)
         {
             for (int tx = 0; tx < _gridCount; tx++)
             {
                 var tile = _tiles![tx, tz];
                 var mat = tile.SurfaceMat;
-                mat.SetShaderParameter("base_dem_tex", isSion && _sionDemTexRd is not null ? _sionDemTexRd : _zeroDem1x1Tex);
-                mat.SetShaderParameter("base_surface_tex", isSion && _sionSurfaceTex is not null ? _sionSurfaceTex : _whiteSurface1x1Tex);
-                mat.SetShaderParameter("base_mask_tex", isSion && _sionMaskTex is not null ? _sionMaskTex : _zeroMask1x1Tex);
+                ApplySharedUniforms(mat, isSion, minY, maxY, useInstanceData: false);
                 mat.SetShaderParameter("delta_height_tex", _neutralDeltaHeightTex);
                 mat.SetShaderParameter("delta_albedo_tex", _neutralDeltaAlbedoTex);
-                mat.SetShaderParameter("dem_min_y", isSion ? _sionDemMinY : 0f);
-                mat.SetShaderParameter("dem_scale_span", isSion ? _sionDemScaleSpan : 0f);
-                mat.SetShaderParameter("dem_grid_res", isSion ? (float)sionMap!.Metadata.GridRes : 1f);
-                mat.SetShaderParameter("height_min", minY);
-                mat.SetShaderParameter("height_max", maxY);
-                mat.SetShaderParameter("map_size", _mapSize);
                 mat.SetShaderParameter("tile_origin_x", tile.OriginX);
                 mat.SetShaderParameter("tile_origin_z", tile.OriginZ);
                 mat.SetShaderParameter("tile_size", _tileSize);
-                mat.SetShaderParameter("inner_span", InnerTexelSpan);
-                mat.SetShaderParameter("tex_size", (float)DeltaTexSize);
-                mat.SetShaderParameter("gutter_center", GutterCenterOffset);
-                mat.SetShaderParameter("is_sion", isSion ? 1f : 0f);
 
                 tile.SurfaceMesh.CustomAabb = new Aabb(
-                    new Vector3(-_tileSize * 0.5f, minY - 2f, -_tileSize * 0.5f),
-                    new Vector3(_tileSize, span + 4f, _tileSize));
+                    new Godot.Vector3(-0.5f, minY - 2f, -0.5f),
+                    new Godot.Vector3(1f, span + 4f, 1f));
             }
         }
+    }
+
+    private void ApplySharedUniforms(ShaderMaterial mat, bool isSion, float minY, float maxY, bool useInstanceData)
+    {
+        mat.SetShaderParameter("base_dem_tex", isSion && _sionDemTexRd is not null ? _sionDemTexRd : _zeroDem1x1Tex);
+        mat.SetShaderParameter("base_surface_tex", isSion && _sionSurfaceTex is not null ? _sionSurfaceTex : _whiteSurface1x1Tex);
+        mat.SetShaderParameter("base_mask_tex", isSion && _sionMaskTex is not null ? _sionMaskTex : _zeroMask1x1Tex);
+
+        if (isSion)
+        {
+            mat.SetShaderParameter("outer_dem_tex", _hasSionOuterDem && _sionOuterDemTexRd is not null ? _sionOuterDemTexRd : _zeroDem1x1Tex);
+            mat.SetShaderParameter("outer_mask_tex", _sionOuterMaskTex is not null ? _sionOuterMaskTex : _neutralOuterMask1x1Tex);
+            mat.SetShaderParameter("outer_dem_min_y", _outerDemMinY);
+            mat.SetShaderParameter("outer_dem_scale_span", _outerDemScaleSpan);
+            mat.SetShaderParameter("outer_dem_grid_res", _outerDemGridRes > 1 ? (float)_outerDemGridRes : 1f);
+            mat.SetShaderParameter("outer_size", _outerSizeMeters > 1f ? _outerSizeMeters : _mapSize);
+            mat.SetShaderParameter("has_outer_dem", _hasSionOuterDem ? 1f : 0f);
+            mat.SetShaderParameter("outer_height_min", _outerMinY);
+            mat.SetShaderParameter("outer_height_max", _outerMaxY);
+        }
+        else
+        {
+            mat.SetShaderParameter("outer_dem_tex", _desertEdgeDemTex is not null ? _desertEdgeDemTex : _zeroDem1x1Tex);
+            mat.SetShaderParameter("outer_mask_tex", _neutralOuterMask1x1Tex);
+            mat.SetShaderParameter("outer_dem_min_y", 0f);
+            mat.SetShaderParameter("outer_dem_scale_span", 0f);
+            mat.SetShaderParameter("outer_dem_grid_res", (float)DesertEdgeDemRes);
+            mat.SetShaderParameter("outer_size", _mapSize);
+            mat.SetShaderParameter("has_outer_dem", _desertEdgeDemTex is not null ? 1f : 0f);
+            mat.SetShaderParameter("outer_height_min", -35f);
+            mat.SetShaderParameter("outer_height_max", 110f);
+        }
+
+        if (useInstanceData)
+        {
+            mat.SetShaderParameter("delta_height_tex", _neutralDeltaHeightTex);
+            mat.SetShaderParameter("delta_albedo_tex", _neutralDeltaAlbedoTex);
+        }
+
+        mat.SetShaderParameter("dem_min_y", isSion ? _sionDemMinY : 0f);
+        mat.SetShaderParameter("dem_scale_span", isSion ? _sionDemScaleSpan : 0f);
+        mat.SetShaderParameter("dem_grid_res", isSion ? _sionDemGridRes : 1f);
+        mat.SetShaderParameter("height_min", minY);
+        mat.SetShaderParameter("height_max", maxY);
+        mat.SetShaderParameter("map_size", _mapSize);
+        mat.SetShaderParameter("inner_span", InnerTexelSpan);
+        mat.SetShaderParameter("tex_size", (float)DeltaTexSize);
+        mat.SetShaderParameter("gutter_center", GutterCenterOffset);
+        mat.SetShaderParameter("is_sion", isSion ? 1f : 0f);
+        mat.SetShaderParameter("use_instance_data", useInstanceData ? 1f : 0f);
+    }
+
+    private void EnsureDesertEdgeResources(TerrainField terrain)
+    {
+        if (ReferenceEquals(_desertEdgeForTerrain, terrain) && _desertEdgeDemTex is not null)
+        {
+            return;
+        }
+        _desertEdgeForTerrain = terrain;
+        float size = terrain.MapSize;
+        float half = terrain.MapHalfExtent;
+        float step = size / (DesertEdgeDemRes - 1);
+        byte[] bytes = new byte[DesertEdgeDemRes * DesertEdgeDemRes * 4];
+        for (int z = 0; z < DesertEdgeDemRes; z++)
+        {
+            float wz = -half + z * step;
+            for (int x = 0; x < DesertEdgeDemRes; x++)
+            {
+                float wx = -half + x * step;
+                float h = terrain.SampleHeight(wx, wz);
+                int off = (z * DesertEdgeDemRes + x) * 4;
+                MemoryMarshal.Write(bytes.AsSpan(off, 4), in h);
+            }
+        }
+        var img = Image.CreateFromData(DesertEdgeDemRes, DesertEdgeDemRes, false, Image.Format.Rf, bytes);
+        _desertEdgeDemTex = ImageTexture.CreateFromImage(img);
     }
 
     private void EnsureSionLayer0Resources(SionMapData sionMap)
@@ -921,6 +1568,33 @@ public partial class TerrainRenderer : Node3D
             }
         }
 
+        _hasSionOuterDem = sionMap.HasOuterTerrain;
+        if (sionMap.HasOuterTerrain && sionMap.OuterDem is { } outerDem)
+        {
+            _outerDemMinY = sionMap.OuterDemMinY;
+            _outerDemScaleSpan = 65535.0f * sionMap.OuterDemScale;
+            _outerDemGridRes = sionMap.Metadata.OuterGridRes;
+            _outerSizeMeters = sionMap.Metadata.OuterSizeMeters;
+
+            ushort maxQ = 0;
+            for (int i = 0; i < outerDem.Length; i++)
+            {
+                if (outerDem[i] > maxQ) maxQ = outerDem[i];
+            }
+            _outerMinY = _outerDemMinY - 10f;
+            _outerMaxY = _outerDemMinY + maxQ * sionMap.OuterDemScale + 10f;
+
+            if (!string.IsNullOrWhiteSpace(sionMap.OuterMaskPath) && File.Exists(sionMap.OuterMaskPath))
+            {
+                var oMaskImg = Image.LoadFromFile(sionMap.OuterMaskPath);
+                if (oMaskImg is not null && !oMaskImg.IsEmpty())
+                {
+                    oMaskImg.GenerateMipmaps();
+                    _sionOuterMaskTex = ImageTexture.CreateFromImage(oMaskImg);
+                }
+            }
+        }
+
         if (RenderingServer.GetRenderingDevice() is not null)
         {
             _sionDemTexRd ??= new Texture2Drd();
@@ -929,17 +1603,32 @@ public partial class TerrainRenderer : Node3D
             _pendingSionDemUpload = demBytes;
             _pendingSionDemRes = sionMap.Metadata.GridRes;
             RenderingServer.CallOnRenderThread(Callable.From(UploadSionDemOnRenderThread));
+
+            if (sionMap.HasOuterTerrain && sionMap.OuterDem is { } od)
+            {
+                _sionOuterDemTexRd ??= new Texture2Drd();
+                byte[] outerBytes = new byte[od.Length * 2];
+                Buffer.BlockCopy(od, 0, outerBytes, 0, outerBytes.Length);
+                _pendingSionOuterDemUpload = outerBytes;
+                _pendingSionOuterDemRes = sionMap.Metadata.OuterGridRes;
+                RenderingServer.CallOnRenderThread(Callable.From(UploadSionOuterDemOnRenderThread));
+            }
         }
     }
 
     private void EnqueueTileBake(int tx, int tz, TileNode tile, TerrainField terrain, bool isSion)
     {
+        // Strict IsInPlayableArena guard: outer quadtree nodes can never allocate _deltaPool slots.
+        if ((uint)tx >= (uint)_gridCount || (uint)tz >= (uint)_gridCount)
+        {
+            return;
+        }
+
         long t0 = RustToDust.Ymir.ArenaSession.PerfEnabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
 
         IReadOnlyList<int> indices = terrain.GetTileBrushIndices(tx, tz);
         if (indices.Count == 0 && isSion)
         {
-            // Untouched Sion tile: release LRU slot and bind shared 1x1 neutral delta texture
             ReleaseTileSlot(tile);
             tile.SurfaceMat.SetShaderParameter("delta_height_tex", _neutralDeltaHeightTex);
             tile.SurfaceMat.SetShaderParameter("delta_albedo_tex", _neutralDeltaAlbedoTex);
@@ -1000,6 +1689,11 @@ public partial class TerrainRenderer : Node3D
 
     private LruSlot AcquireLruSlot(int tileIdx, TileNode tile)
     {
+        if ((uint)tileIdx >= (uint)(_gridCount * _gridCount))
+        {
+            throw new InvalidOperationException($"Refusing to allocate GPU scar slot outside playable arena (tileIdx={tileIdx}).");
+        }
+
         _lruClock++;
         if (tile.LruSlotIndex >= 0)
         {
@@ -1129,7 +1823,6 @@ public partial class TerrainRenderer : Node3D
             _sionDemTexRd.TextureRdRid = _sionDemRid;
         }
 
-        // Rebind any already-allocated compute uniform sets so binding=3 picks up the newly uploaded DEM
         if (_rdInitialized && _sionDemRid.IsValid)
         {
             for (int i = 0; i < _lruPool.Length; i++)
@@ -1144,6 +1837,47 @@ public partial class TerrainRenderer : Node3D
                     slot.UniformSetRid = BuildSlotUniformSet(rd, slot);
                 }
             }
+        }
+    }
+
+    private void UploadSionOuterDemOnRenderThread()
+    {
+        RenderingDevice? rd = RenderingServer.GetRenderingDevice();
+        byte[]? demBytes = _pendingSionOuterDemUpload;
+        int res = _pendingSionOuterDemRes;
+        _pendingSionOuterDemUpload = null;
+        if (rd is null || demBytes is null || res <= 1)
+        {
+            return;
+        }
+
+        if (_sionOuterDemRid.IsValid)
+        {
+            if (_sionOuterDemTexRd is not null)
+            {
+                _sionOuterDemTexRd.TextureRdRid = new Rid();
+            }
+            rd.FreeRid(_sionOuterDemRid);
+            _sionOuterDemRid = new Rid();
+        }
+
+        var fmt = new RDTextureFormat
+        {
+            TextureType = RenderingDevice.TextureType.Type2D,
+            Format = RenderingDevice.DataFormat.R16Unorm,
+            Width = (uint)res,
+            Height = (uint)res,
+            Depth = 1,
+            Mipmaps = 1,
+            ArrayLayers = 1,
+            Samples = RenderingDevice.TextureSamples.Samples1,
+            UsageBits = RenderingDevice.TextureUsageBits.SamplingBit | RenderingDevice.TextureUsageBits.CanUpdateBit
+        };
+        var dataArr = new Godot.Collections.Array<byte[]> { demBytes };
+        _sionOuterDemRid = rd.TextureCreate(fmt, new RDTextureView(), dataArr);
+        if (_sionOuterDemTexRd is not null && _sionOuterDemRid.IsValid)
+        {
+            _sionOuterDemTexRd.TextureRdRid = _sionOuterDemRid;
         }
     }
 
@@ -1420,6 +2154,15 @@ public partial class TerrainRenderer : Node3D
         {
             rd.FreeRid(_sionDemRid);
             _sionDemRid = new Rid();
+        }
+        if (_sionOuterDemTexRd is not null)
+        {
+            _sionOuterDemTexRd.TextureRdRid = new Rid();
+        }
+        if (_sionOuterDemRid.IsValid)
+        {
+            rd.FreeRid(_sionOuterDemRid);
+            _sionOuterDemRid = new Rid();
         }
         if (_fallbackDem1x1Rid.IsValid)
         {

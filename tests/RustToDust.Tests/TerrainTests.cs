@@ -534,5 +534,37 @@ namespace RustToDust.Tests
                     $"GradedTrack centerline at t={t:F2} diverged from exact DEM: expected={expected:F3}, actual={actual:F3}");
             }
         }
+
+        [Fact]
+        public void DesertBoundary_OuterQuadtreeRootAndPlayableTilesAlignOn768m()
+        {
+            const float desertRoot = 24_576f;
+            Assert.Equal(TerrainField.ArenaSize * 0.5f, desertRoot / 32f);
+            Assert.Equal(TerrainField.TileSize, desertRoot / 128f);
+
+            var terrain = TerrainField.Generate(42UL, Array.Empty<ArenaBoxSpec>());
+            float half = terrain.MapHalfExtent;
+            Assert.Equal(768f, half);
+
+            for (float s = -half; s <= half; s += 32f)
+            {
+                float hNegX = terrain.SampleHeight(-half, s);
+                float hOutNegX = terrain.SampleHeight(-half - 64f, s);
+                Assert.Equal(hNegX, hOutNegX);
+                Assert.InRange(hNegX, terrain.MapMinHeight, terrain.MapMaxHeight);
+
+                float hPosX = terrain.SampleHeight(half, s);
+                float hOutPosX = terrain.SampleHeight(half + 64f, s);
+                Assert.Equal(hPosX, hOutPosX);
+
+                float hNegZ = terrain.SampleHeight(s, -half);
+                float hOutNegZ = terrain.SampleHeight(s, -half - 64f);
+                Assert.Equal(hNegZ, hOutNegZ);
+
+                float hPosZ = terrain.SampleHeight(s, half);
+                float hOutPosZ = terrain.SampleHeight(s, half + 64f);
+                Assert.Equal(hPosZ, hOutPosZ);
+            }
+        }
     }
 }

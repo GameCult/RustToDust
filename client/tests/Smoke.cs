@@ -66,6 +66,9 @@ public partial class Smoke : Node
         Check((string)ProjectSettings.GetSetting("physics/3d/physics_engine") == "Dummy", "Godot 3D physics_engine is not Dummy");
         Check(!_main.GetWorld3D().Space.IsValid, "Godot should have no active 3D physics space");
         Check(_main.Terrain.BakedTileCount == 64, $"Expected 64 baked terrain tiles, got {_main.Terrain.BakedTileCount}");
+        Check(_main.Terrain.OuterLoaded && _main.Terrain.RootSizeMeters >= 24576f && _main.Terrain.ActiveLeafCount > 64,
+            $"Expected 24.576km Desert outer quadtree loaded, got outer={_main.Terrain.OuterLoaded} root={_main.Terrain.RootSizeMeters} leaves={_main.Terrain.ActiveLeafCount}");
+        Check(_main.Terrain.OuterGpuScarSlots == 0, $"Expected 0 outer GPU scar slots on Desert, got {_main.Terrain.OuterGpuScarSlots}");
 
         var player = _main.Session.ViewState.Contenders[0];
         float startX = player.X;
@@ -2261,12 +2264,22 @@ public partial class Smoke : Node
         var sionState = _main.Session.ViewState;
         Check(_main.MapKind == ArenaMapKind.Sion && sionState.MapKind == ArenaMapKind.Sion, "Expected Sion map kind after Reset");
         Check(_main.Terrain.Visible && _main.WorldCity.Visible, "Expected unified TerrainRenderer and WorldCityRenderer buildings visible on Sion");
-        Check(_main.AlpineHorizon.IsLoaded && _main.AlpineHorizon.Visible && _main.AlpineHorizon.TriangleCount > 10000,
-            $"Expected 36km AlpineHorizon loaded & visible on Sion, got loaded={_main.AlpineHorizon.IsLoaded} vis={_main.AlpineHorizon.Visible} tris={_main.AlpineHorizon.TriangleCount}");
+        Check(_main.Terrain.OuterLoaded && _main.Terrain.ActiveLeafCount > 256,
+            $"Expected 49.152km unified quadtree terrain loaded on Sion, got outer={_main.Terrain.OuterLoaded} leaves={_main.Terrain.ActiveLeafCount}");
         Check(_main.Terrain.BakedTileCount == 256, $"Expected 256 unified Sion terrain tiles (16x16), got {_main.Terrain.BakedTileCount}");
         Check(sionState.Terrain.CombatScarCount == 0, $"Expected 0 combat scars on clean Sion start, got {sionState.Terrain.CombatScarCount}");
         Check(_main.Terrain.ActiveGpuScarSlots <= TerrainRenderer.MaxGpuScarTiles,
             $"Expected ActiveGpuScarSlots <= {TerrainRenderer.MaxGpuScarTiles}, got {_main.Terrain.ActiveGpuScarSlots}");
+        Check(_main.Terrain.OuterGpuScarSlots == 0,
+            $"Expected 0 outer GPU scar slots on Sion, got {_main.Terrain.OuterGpuScarSlots}");
+
+        var prevCamPos = _main.Camera.GlobalPosition;
+        int slotsBefore = _main.Terrain.ActiveGpuScarSlots;
+        _main.Terrain.UpdateTileLod(new Vector3(5200f, 950f, -6400f));
+        _main.Terrain.Sync(sionState.Terrain, sionState.SionMap);
+        Check(_main.Terrain.OuterGpuScarSlots == 0 && _main.Terrain.ActiveGpuScarSlots == slotsBefore,
+            $"Expected 0 outer GPU scar slots when overlooking outer terrain, got total={_main.Terrain.ActiveGpuScarSlots} (before={slotsBefore}) outer={_main.Terrain.OuterGpuScarSlots}");
+        _main.Terrain.UpdateTileLod(prevCamPos);
         Check(_main.Streets.IsBuilt && _main.Streets.StreetTileCount >= 200,
             $"Expected StreetRenderer built with >= 200 tiles, got built={_main.Streets.IsBuilt} count={_main.Streets.StreetTileCount}");
         Check(_main.Streets.ActiveTileCount > 0, $"Expected > 0 visible street tiles near spawn, got {_main.Streets.ActiveTileCount}");
