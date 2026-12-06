@@ -617,6 +617,158 @@ namespace RustToDust.Core
             return false;
         }
 
+        public bool IsRayBlockedByBuildings(
+            float ox, float oy, float oz,
+            float dx, float dy, float dz,
+            float maxDistance)
+        {
+            if (_catalog.Buildings.Count == 0 || maxDistance <= 0f)
+            {
+                return false;
+            }
+
+            float tMin = 0f;
+            float tMax = maxDistance;
+            if (!SlabClip1D(ox, dx, -ArenaHalfExtent, ArenaHalfExtent, ref tMin, ref tMax)) return false;
+            if (!SlabClip1D(oz, dz, -ArenaHalfExtent, ArenaHalfExtent, ref tMin, ref tMax)) return false;
+
+            float sx = ox + dx * tMin;
+            float sz = oz + dz * tMin;
+            WorldToCell(sx, sz, out int cx, out int cz);
+
+            float ex = ox + dx * tMax;
+            float ez = oz + dz * tMax;
+            WorldToCell(ex, ez, out int endCx, out int endCz);
+
+            int stepX = dx > 1e-9f ? 1 : (dx < -1e-9f ? -1 : 0);
+            int stepZ = dz > 1e-9f ? 1 : (dz < -1e-9f ? -1 : 0);
+            float tDeltaX = stepX != 0 ? SpatialCellSize / MathF.Abs(dx) : float.PositiveInfinity;
+            float tDeltaZ = stepZ != 0 ? SpatialCellSize / MathF.Abs(dz) : float.PositiveInfinity;
+
+            float nextBx = -ArenaHalfExtent + (cx + (stepX > 0 ? 1 : 0)) * SpatialCellSize;
+            float nextBz = -ArenaHalfExtent + (cz + (stepZ > 0 ? 1 : 0)) * SpatialCellSize;
+            float tMaxX = stepX != 0 ? tMin + MathF.Max(0f, (nextBx - sx) / dx) : float.PositiveInfinity;
+            float tMaxZ = stepZ != 0 ? tMin + MathF.Max(0f, (nextBz - sz) / dz) : float.PositiveInfinity;
+
+            var pad = new Vector3(0.05f, 0.05f, 0.05f);
+            const int maxSteps = SpatialGridRes * 2 + 4;
+            for (int iter = 0; iter < maxSteps; iter++)
+            {
+                ushort[] list = _cellBuildings[cz * SpatialGridRes + cx];
+                for (int i = 0; i < list.Length; i++)
+                {
+                    ushort bId = list[i];
+                    if (IsBuildingFullyCollapsed(bId))
+                    {
+                        continue;
+                    }
+                    var b = _catalog.Buildings[bId];
+                    if (!RayIntersectsAabb(ox, oy, oz, dx, dy, dz, maxDistance, b.BoundsMin - pad, b.BoundsMax + pad))
+                    {
+                        continue;
+                    }
+                    if (!_catalog.TryGetTileGeometry(b.Tx, b.Tz, out var tile) || tile is null)
+                    {
+                        continue;
+                    }
+                    ref readonly var bh = ref tile.Buildings[b.LocalSlot];
+                    ulong collapsed = GetCollapsedMask(bId);
+                    var zones = _catalog.GetZonesForBuilding(bId);
+                    var slices = tile.Slices;
+                    var verts = tile.Vertices;
+                    var indices = tile.Indices;
+
+                    for (int zi = 0; zi < zones.Length; zi++)
+                    {
+                        if ((collapsed & (1UL << zi)) != 0UL)
+                        {
+                            continue;
+                        }
+                        ref readonly var zm = ref zones[zi];
+                        if (!RayIntersectsAabb(ox, oy, oz, dx, dy, dz, maxDistance, zm.BoundsMin - pad, zm.BoundsMax + pad))
+                        {
+                            continue;
+                        }
+                        ref readonly var sl = ref slices[bh.FirstZoneSliceIndex + zi];
+                        int idxOff = sl.ColIndexOffset;
+                        int idxCnt = sl.ColIndexCount;
+                        int vertOff = sl.ColVertOffset;
+                        for (int ii = 0; ii + 2 < idxCnt; ii += 3)
+                        {
+                            var v0 = tile.DecodePosition(in bh, in verts[vertOff + indices[idxOff + ii]]);
+                            var v1 = tile.DecodePosition(in bh, in verts[vertOff + indices[idxOff + ii + 1]]);
+                            var v2 = tile.DecodePosition(in bh, in verts[vertOff + indices[idxOff + ii + 2]]);
+                            if (RayIntersectsTriangle(ox, oy, oz, dx, dy, dz, maxDistance, in v0, in v1, in v2))
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                }
+
+                if (cx == endCx && cz == endCz)
+                {
+                    break;
+                }
+
+                float curT;
+                if (tMaxX <= tMaxZ)
+                {
+                    curT = tMaxX;
+                    tMaxX += tDeltaX;
+                    cx += stepX;
+                }
+                else
+                {
+                    curT = tMaxZ;
+                    tMaxZ += tDeltaZ;
+                    cz += stepZ;
+                }
+
+                if ((uint)cx >= SpatialGridRes || (uint)cz >= SpatialGridRes || curT > tMax)
+                {
+                    break;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool RayIntersectsTriangle(
+            float ox, float oy, float oz,
+            float dx, float dy, float dz,
+            float maxDistance,
+            in Vector3 v0, in Vector3 v1, in Vector3 v2)
+        {
+            float e1x = v1.X - v0.X, e1y = v1.Y - v0.Y, e1z = v1.Z - v0.Z;
+            float e2x = v2.X - v0.X, e2y = v2.Y - v0.Y, e2z = v2.Z - v0.Z;
+            float px = dy * e2z - dz * e2y;
+            float py = dz * e2x - dx * e2z;
+            float pz = dx * e2y - dy * e2x;
+            float det = e1x * px + e1y * py + e1z * pz;
+            if (det > -1e-7f && det < 1e-7f)
+            {
+                return false;
+            }
+            float invDet = 1f / det;
+            float tx = ox - v0.X, ty = oy - v0.Y, tz = oz - v0.Z;
+            float u = (tx * px + ty * py + tz * pz) * invDet;
+            if (u < -1e-5f || u > 1.00001f)
+            {
+                return false;
+            }
+            float qx = ty * e1z - tz * e1y;
+            float qy = tz * e1x - tx * e1z;
+            float qz = tx * e1y - ty * e1x;
+            float v = (dx * qx + dy * qy + dz * qz) * invDet;
+            if (v < -1e-5f || u + v > 1.00001f)
+            {
+                return false;
+            }
+            float t = (e2x * qx + e2y * qy + e2z * qz) * invDet;
+            return t > 1e-4f && t <= maxDistance;
+        }
+
         public static bool RayIntersectsAabb(
             float ox, float oy, float oz,
             float dx, float dy, float dz,

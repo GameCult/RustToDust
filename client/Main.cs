@@ -470,6 +470,11 @@ public partial class Main : Node3D
 
             _arena.Sync(session, _elapsedSeconds, 0f, 1f);
             UpdateCamera(1f, 1f);
+            if (_mapKind == ArenaMapKind.Sion)
+            {
+                _worldCity.Sync(session.ViewState, _camera.GlobalPosition);
+                _foliage.Sync(session.ViewState, _camera.GlobalPosition);
+            }
             _hud.Sync(session);
             return;
         }
