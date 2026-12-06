@@ -601,14 +601,14 @@ namespace RustToDust.Tests
                 float slopeZ = session.State.Contenders[0].Z;
                 float slopeYaw = 0f;
                 bool foundSlope = false;
-                for (float r = 40f; r <= 560f && !foundSlope; r += 20f)
+                for (float r = 40f; r <= 900f && !foundSlope; r += 20f)
                 {
                     for (int a = 0; a < 36 && !foundSlope; a++)
                     {
                         float ang = a * (MathF.Tau / 36f);
                         float x = MathF.Cos(ang) * r;
                         float z = MathF.Sin(ang) * r;
-                        if (sion.IsInsideAnyBuildingXz(x, z, 14f)) continue;
+                        if (sion.IsInsideAnyBuildingXz(x, z, 14f) || session.State.IsSolidBuildingAtXz(x, z, 14f)) continue;
                         var (nx, ny, nz) = session.State.Terrain.SampleNormal(x, z);
                         if (ny <= 0.992f && ny >= 0.950f)
                         {

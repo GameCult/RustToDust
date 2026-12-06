@@ -2024,8 +2024,9 @@ namespace RustToDust.Core
             {
                 CgaBuildingMeta activeCenterBldg = default;
                 float activeRoofY = float.NegativeInfinity;
+                bool isOverpassDeck = false;
                 bool centerOverBuilding = SionCity is not null
-                    ? SionCity.TryGetActiveRoofAt(x, z, 0f, out activeCenterBldg, out activeRoofY)
+                    ? SionCity.TryGetActiveRoofAt(x, z, 0f, out activeCenterBldg, out activeRoofY, out isOverpassDeck)
                     : SionMap.TryGetBuildingAt(x, z, 0f, out _);
                 bool lateralWallOverlap = centerOverBuilding || IsSolidBuildingAtXz(x, z, footRadius);
 
@@ -2051,9 +2052,8 @@ namespace RustToDust.Core
 
                 if (centerOverBuilding && refRoofY > terrainY + 0.25f && refRoofY <= referenceMaxY)
                 {
-                    bool flat = isSingleHouse
-                        && bHalfX >= footRadius + 2.2f
-                        && bHalfZ >= footRadius + 2.2f;
+                    bool flat = isOverpassDeck ||
+                        (isSingleHouse && bHalfX >= footRadius + 2.2f && bHalfZ >= footRadius + 2.2f);
                     return new DropSurfaceSample(
                         refRoofY,
                         Vector3.UnitY,

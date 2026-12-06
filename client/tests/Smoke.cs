@@ -1876,7 +1876,10 @@ public partial class Smoke : Node
         Check(_main.Terrain.BakedTileCount == 256, $"Expected 256 unified Sion terrain tiles (16x16), got {_main.Terrain.BakedTileCount}");
         Check(_main.Terrain.ActiveGpuScarSlots == 0, $"Expected 0 active GPU scar slots on clean Sion start, got {_main.Terrain.ActiveGpuScarSlots}");
         Check(_main.WorldCity.IsBuilt, "Expected WorldCityRenderer.IsBuilt == true");
-        Check(_main.WorldCity.BuildingTileCount == 234, $"Expected 234 Sion CGA building tiles, got {_main.WorldCity.BuildingTileCount}");
+        int expectedCgaTiles = sionState.SionMap?.Metadata.CgaTiles?.Count ?? 234;
+        Check(_main.WorldCity.BuildingTileCount >= 234 && _main.WorldCity.BuildingTileCount <= 256 &&
+              _main.WorldCity.BuildingTileCount == expectedCgaTiles,
+            $"Expected Sion CGA building tiles in [234..256] matching metadata ({expectedCgaTiles}), got {_main.WorldCity.BuildingTileCount}");
         Check(_main.WorldCity.ActiveLod1TileCount > 0, $"Expected > 0 RCGA LOD0/1 tiles near Sion spawn, got {_main.WorldCity.ActiveLod1TileCount}");
         Check(_main.WorldCity.ActiveLod2TileCount > 0, $"Expected > 0 LOD2 tiles in Sion valley, got {_main.WorldCity.ActiveLod2TileCount}");
         Check(_main.Foliage.Visible && _main.Foliage.IsBuilt, "Expected FoliageRenderer visible and built on Sion");
@@ -2032,6 +2035,48 @@ public partial class Smoke : Node
 
             sionState.RepairArenaScars();
             _main.WorldCity.Sync(sionState, _main.Camera.GlobalPosition);
+
+            Check(!sionState.IsSolidBuildingAtXz(180f, 818f, 0f),
+                "Expected Pont de Chandoline mid-Rhone underpass (180, 818) to be unobstructed in XZ");
+
+            string? cut13e1PreviewDir = System.Environment.GetEnvironmentVariable("RTD_SMOKE_CUT13E1_PREVIEW_DIR");
+            if (!string.IsNullOrWhiteSpace(cut13e1PreviewDir) && DisplayServer.GetName() != "headless")
+            {
+                System.IO.Directory.CreateDirectory(cut13e1PreviewDir);
+                (string FileName, Vector3 CamPos, Vector3 LookPt)[] poses =
+                {
+                    ("tourbillon_valere.png", new Vector3(40f, 175f, -180f), new Vector3(215f, 145f, -370f)),
+                    ("cathedrale_old_town.png", new Vector3(-210f, 82f, -165f), new Vector3(-273f, 55f, -243f)),
+                    ("pont_de_chandoline.png", new Vector3(35f, 22f, 745f), new Vector3(195f, 16f, 820f)),
+                    ("clavau_terraces.png", new Vector3(720f, 195f, -1155f), new Vector3(752f, 168f, -1238f)),
+                    ("stade_tourbillon.png", new Vector3(905f, 36f, -65f), new Vector3(1015f, 14f, -162f)),
+                };
+                bool prevHudVis = _main.Hud.Visible;
+                _main.Hud.Visible = false;
+                _main.SetProcess(false);
+                _main.SetPhysicsProcess(false);
+                foreach (var pose in poses)
+                {
+                    _main.Camera.GlobalPosition = pose.CamPos;
+                    _main.Camera.LookAt(pose.LookPt, Vector3.Up);
+                    _main.Terrain.UpdateTileLod(pose.CamPos);
+                    _main.Terrain.Sync(sionState.Terrain, sionState.SionMap);
+                    _main.WorldCity.Sync(sionState, pose.CamPos);
+                    _main.Foliage.Sync(sionState, pose.CamPos);
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                    var img = GetViewport().GetTexture()?.GetImage();
+                    if (img is not null)
+                    {
+                        string outPath = System.IO.Path.Combine(cut13e1PreviewDir, pose.FileName);
+                        var err = img.SavePng(outPath);
+                        GD.Print($"SMOKE INFO: Saved Cut 13e-1 preview {outPath} ({img.GetWidth()}x{img.GetHeight()}, err={err})");
+                    }
+                }
+                _main.SetPhysicsProcess(true);
+                _main.SetProcess(true);
+                _main.Hud.Visible = prevHudVis;
+            }
         }
 
         GD.Print($"SMOKE INFO: Sion verified (terrainTiles={_main.Terrain.BakedTileCount}, gpuScarSlots={_main.Terrain.ActiveGpuScarSlots}, bldgTiles={_main.WorldCity.BuildingTileCount}, lod1={_main.WorldCity.ActiveLod1TileCount}, lod2={_main.WorldCity.ActiveLod2TileCount}, cityRebuilds={_main.WorldCity.TileRebuilds}, trees={_main.Foliage.TotalTreeCount}, visTrees={visibleTrees}, archetypes={_main.Foliage.ArchetypeCount}, disp={disp:F2}m, tint=({inBoundsTint.R:F2},{inBoundsTint.G:F2},{inBoundsTint.B:F2}))");

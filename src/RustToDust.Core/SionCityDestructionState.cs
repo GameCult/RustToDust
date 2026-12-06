@@ -40,6 +40,8 @@ namespace RustToDust.Core
         private readonly byte[] _bldgTx;
         private readonly byte[] _bldgTz;
         private readonly byte[] _bldgLocalSlot;
+        private readonly bool[] _bldgUseZoneBounds;
+        private readonly bool[] _bldgDeferPlinthToWalls;
         private readonly RcgaTileGeometry?[] _tileCacheFast = new RcgaTileGeometry?[SionCityCatalog.TileCount];
 
         public SionCityDestructionState(SionCityCatalog catalog)
@@ -64,6 +66,8 @@ namespace RustToDust.Core
             _bldgTx = new byte[bCount];
             _bldgTz = new byte[bCount];
             _bldgLocalSlot = new byte[bCount];
+            _bldgUseZoneBounds = new bool[bCount];
+            _bldgDeferPlinthToWalls = new bool[bCount];
 
             for (int i = 0; i < bCount; i++)
             {
@@ -73,6 +77,25 @@ namespace RustToDust.Core
                 _bldgTx[i] = b.Tx;
                 _bldgTz[i] = b.Tz;
                 _bldgLocalSlot[i] = b.LocalSlot;
+
+                bool hasElevatedOrOverpass = false;
+                var zones = _catalog.GetZonesForBuilding(b.BuildingId);
+                for (int zi = 0; zi < zones.Length; zi++)
+                {
+                    if (zones[zi].IsElevatedSpan || zones[zi].IsOverpassDeck)
+                    {
+                        hasElevatedOrOverpass = true;
+                        break;
+                    }
+                }
+                bool isHollowOrChain =
+                    b.Name.StartsWith("Mur en pierres", StringComparison.OrdinalIgnoreCase) ||
+                    (b.MicroZone == CgaMicroZone.Fortress && (b.BoundsMax.X - b.BoundsMin.X) > 40f);
+                _bldgDeferPlinthToWalls[i] = isHollowOrChain;
+                _bldgUseZoneBounds[i] =
+                    hasElevatedOrOverpass ||
+                    isHollowOrChain ||
+                    b.Name.StartsWith("SBB Catenary", StringComparison.OrdinalIgnoreCase);
 
                 int tIdx = b.Tz * SionCityCatalog.TileGrid + b.Tx;
                 _tileBoundsMin[tIdx] = Vector3.Min(_tileBoundsMin[tIdx], b.BoundsMin);
@@ -1105,7 +1128,7 @@ namespace RustToDust.Core
                             }
 
                             ulong collapsed = GetCollapsedMask(bId);
-                            if (collapsed == 0UL)
+                            if (collapsed == 0UL && !_bldgUseZoneBounds[bId])
                             {
                                 PushOutOfRect(ref curX, ref curZ, bMin.X - pad, bMax.X + pad, bMin.Z - pad, bMax.Z + pad, ref pushNormal);
                                 moved = true;
@@ -1128,7 +1151,12 @@ namespace RustToDust.Core
                                     continue;
                                 }
                                 ref readonly var zm = ref zones[zi];
-                                if (zm.Kind == CgaZoneKind.Plinth && !hasUpperStanding && zm.BoundsMax.Y <= b.GroundY + 0.65f)
+                                if (zm.IsElevatedSpan || zm.IsOverpassDeck)
+                                {
+                                    continue;
+                                }
+                                if (zm.Kind == CgaZoneKind.Plinth &&
+                                    (_bldgDeferPlinthToWalls[bId] || (!hasUpperStanding && zm.BoundsMax.Y <= b.GroundY + 0.65f)))
                                 {
                                     continue;
                                 }
@@ -1237,7 +1265,7 @@ namespace RustToDust.Core
                         }
 
                         ulong collapsed = GetCollapsedMask(bId);
-                        if (collapsed == 0UL)
+                        if (collapsed == 0UL && !_bldgUseZoneBounds[bId])
                         {
                             return true;
                         }
@@ -1257,7 +1285,12 @@ namespace RustToDust.Core
                                 continue;
                             }
                             ref readonly var zm = ref zones[zi];
-                            if (zm.Kind == CgaZoneKind.Plinth && !hasUpperStanding && zm.BoundsMax.Y <= b.GroundY + 0.65f)
+                            if (zm.IsElevatedSpan || zm.IsOverpassDeck)
+                            {
+                                continue;
+                            }
+                            if (zm.Kind == CgaZoneKind.Plinth &&
+                                (_bldgDeferPlinthToWalls[bId] || (!hasUpperStanding && zm.BoundsMax.Y <= b.GroundY + 0.65f)))
                             {
                                 continue;
                             }
@@ -1275,6 +1308,9 @@ namespace RustToDust.Core
         }
 
         public bool TryGetActiveRoofAt(float x, float z, float padding, out CgaBuildingMeta building, out float activeRoofY)
+            => TryGetActiveRoofAt(x, z, padding, out building, out activeRoofY, out _);
+
+        public bool TryGetActiveRoofAt(float x, float z, float padding, out CgaBuildingMeta building, out float activeRoofY, out bool isOverpassDeck)
         {
             float pad = MathF.Max(0f, padding);
             WorldToCell(x - pad, z - pad, out int minCx, out int minCz);
@@ -1283,6 +1319,7 @@ namespace RustToDust.Core
             bool found = false;
             building = default;
             activeRoofY = float.NegativeInfinity;
+            isOverpassDeck = false;
 
             for (int cz = minCz; cz <= maxCz; cz++)
             {
@@ -1314,12 +1351,17 @@ namespace RustToDust.Core
                                 continue;
                             }
                             ref readonly var zm = ref zones[zi];
+                            if (zm.IsElevatedSpan && !zm.IsOverpassDeck)
+                            {
+                                continue;
+                            }
                             if (x >= zm.BoundsMin.X - pad && x <= zm.BoundsMax.X + pad &&
                                 z >= zm.BoundsMin.Z - pad && z <= zm.BoundsMax.Z + pad &&
                                 zm.BoundsMax.Y > activeRoofY)
                             {
                                 activeRoofY = zm.BoundsMax.Y;
                                 building = b;
+                                isOverpassDeck = zm.IsOverpassDeck;
                                 found = true;
                             }
                         }

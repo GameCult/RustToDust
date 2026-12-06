@@ -494,6 +494,51 @@ namespace RustToDust.Tests
         }
 
         [Fact]
+        public void EnsureTileResident_StarvationWithoutStep_DoesNotCannibalizeAndReclaimsAfterStep()
+        {
+            var sion = SionMapLoader.Load();
+            var meta = sion.Metadata;
+            var terrain = TerrainField.LoadSharedHeightmap(
+                meta.SizeMeters, meta.GridRes, meta.TileGrid,
+                sion.BaseDem, sion.BaseDemMinY, sion.BaseDemScale,
+                meta.MinY, meta.MaxY);
+
+            using var world = new Box3DSoaWorld(capacity: 30, gravityX: 0f, gravityY: -20f, gravityZ: 0f);
+            var sync = new Box3DPhysicsTileSync();
+
+            for (int i = 0; i < 27; i++)
+            {
+                Assert.True(sync.EnsureTileResident(world, terrain, i % meta.TileGrid, i / meta.TileGrid));
+            }
+            Assert.Equal(27, sync.ResidentTileCount);
+            Assert.Equal(3, world.FreeBodySlots);
+
+            // Occupy 2 more slots so FreeBodySlots == 1 with 27 live resident tiles and 0 pending tombstones.
+            world.AddSphere(990_001, (0f, 100f, 0f), 0.5f, 1.0f);
+            world.AddSphere(990_002, (2f, 100f, 0f), 0.5f, 1.0f);
+            Assert.Equal(1, world.FreeBodySlots);
+
+            // Repeated calls during the same un-stepped tick must queue at most ONE bounded eviction,
+            // never cannibalizing remaining resident tiles on every call.
+            Assert.False(sync.EnsureTileResident(world, terrain, 15, 15));
+            int afterFirstStarvedCall = sync.ResidentTileCount;
+            Assert.InRange(afterFirstStarvedCall, 23, 26);
+
+            for (int k = 0; k < 10; k++)
+            {
+                Assert.False(sync.EnsureTileResident(world, terrain, 15, 15));
+                Assert.Equal(afterFirstStarvedCall, sync.ResidentTileCount);
+            }
+
+            // Stepping the world once reclaims the queued tombstones so the next request succeeds.
+            world.Step(1f / 60f);
+            Assert.True(world.FreeBodySlots >= 2, $"Expected reclaimed slots after Step, got {world.FreeBodySlots}");
+            Assert.True(sync.EnsureTileResident(world, terrain, 15, 15));
+            Assert.True(sync.TryGetResidentHandle(15, 15, terrain.TileGridCount, out _));
+            Assert.Equal(afterFirstStarvedCall + 1, sync.ResidentTileCount);
+        }
+
+        [Fact]
         public void HeavyTile_RebuildFilteredRenderArrays_UnderBudgetMs()
         {
             var sion = SionMapLoader.Load();

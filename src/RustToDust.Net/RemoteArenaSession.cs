@@ -1758,6 +1758,7 @@ namespace RustToDust.Net
                         if (_viewState.ApplyBuildingFracture(bldgEv.BuildingId, bldgEv.CollapsedMask, bldgEv.DamagedMask, recordInLedger: true) &&
                             _predWorld is not null && _viewState.SionCity is not null)
                         {
+                            ReclaimPredWorldTombstones();
                             _predTileSync.FlushDirtyBuildingTiles(_predWorld, _viewState.SionCity, maxTilesPerTick: 16);
                         }
                         break;
@@ -1765,23 +1766,28 @@ namespace RustToDust.Net
                         if (_viewState.ApplyTreeState(treeEv.TreeId, (SionTreeState)treeEv.State, recordInLedger: true) &&
                             _predWorld is not null && _viewState.SionTrees is not null)
                         {
+                            ReclaimPredWorldTombstones();
                             _predTileSync.FlushDirtyTreeTiles(_predWorld, _viewState.SionTrees, maxTilesPerTick: 16);
                         }
                         break;
                     case ArenaRepairEvent:
                         _viewState.RepairArenaScars();
+                        ReclaimPredWorldTombstones();
                         if (_predWorld is not null && _viewState.Terrain.IsHeightmapMode)
                         {
                             _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, LocalContender.X, LocalContender.Z, halfTileRadius: 1);
                         }
+                        ReclaimPredWorldTombstones();
                         if (_predWorld is not null && _viewState.SionCity is not null)
                         {
                             _predTileSync.FlushDirtyBuildingTiles(_predWorld, _viewState.SionCity, maxTilesPerTick: 16);
                         }
+                        ReclaimPredWorldTombstones();
                         if (_predWorld is not null && _viewState.SionTrees is not null)
                         {
                             _predTileSync.FlushDirtyTreeTiles(_predWorld, _viewState.SionTrees, maxTilesPerTick: 16);
                         }
+                        ReclaimPredWorldTombstones();
                         break;
                     case DropSpawnedEvent ds:
                         _viewState.ApplyReplicatedDropSpawned(
@@ -1949,11 +1955,34 @@ namespace RustToDust.Net
             }
         }
 
+        private void ReclaimPredWorldTombstones(int minFreeSlots = 64)
+        {
+            if (_predWorld is null || _predWorld.FreeBodySlots >= minFreeSlots)
+            {
+                return;
+            }
+            if (!_predBody.HasValue)
+            {
+                _predWorld.Step(1e-5f, 1);
+                return;
+            }
+            var body = _predBody.Value;
+            var view = _predWorld.View;
+            int lane = body.Lane;
+            var savedPos = (view.PositionX[lane], view.PositionY[lane], view.PositionZ[lane]);
+            var savedRot = (view.RotationX[lane], view.RotationY[lane], view.RotationZ[lane], view.RotationW[lane]);
+            var savedLin = (view.VelocityX[lane], view.VelocityY[lane], view.VelocityZ[lane]);
+            var savedAng = (view.AngularVelocityX[lane], view.AngularVelocityY[lane], view.AngularVelocityZ[lane]);
+            _predWorld.Step(1e-5f, 1);
+            _predWorld.SetBodyMotion(body, savedPos, savedRot, savedLin, savedAng);
+        }
+
         private void ApplyTerrainStamp(TerrainStampEvent stamp)
         {
             _viewState.ApplyTerrainStamp(stamp, recordInLedger: true);
             if (_predWorld is not null && _viewState.Terrain.IsHeightmapMode)
             {
+                ReclaimPredWorldTombstones();
                 _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, LocalContender.X, LocalContender.Z, halfTileRadius: 1);
             }
         }

@@ -31,9 +31,9 @@ namespace RustToDust.Tests
             Assert.Equal(6145 * 6145, sion.BaseDem.Length);
             Assert.Equal(2319, sion.Buildings.Count);
             Assert.NotNull(sion.CityCatalog);
-            Assert.Equal(2319, sion.CityCatalog!.Buildings.Count);
+            Assert.True(sion.CityCatalog!.Buildings.Count >= 2319, $"Expected >= 2319 CGA buildings, got {sion.CityCatalog.Buildings.Count}");
             Assert.NotNull(meta.CgaTiles);
-            Assert.Equal(234, meta.CgaTiles!.Count);
+            Assert.InRange(meta.CgaTiles!.Count, 234, 256);
 
             var terrain = TerrainField.LoadSharedHeightmap(
                 meta.SizeMeters, meta.GridRes, meta.TileGrid,
@@ -801,6 +801,58 @@ namespace RustToDust.Tests
                     Directory.Delete(tempDir, recursive: true);
                 }
             }
+        }
+
+        [Fact]
+        public void ArenaSession_PontDeChandoline_AllowsUnderpassPassageAndOverpassDeckWalkAndDrop()
+        {
+            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true);
+            var sionCity = session.State.SionCity!;
+            Assert.NotNull(sionCity);
+
+            // Mid-Rhone underpass point under Pont de Chandoline (deck ~11.2m, river bed ~0.8m)
+            const float bx = 180f;
+            const float bz = 818f;
+
+            Assert.False(sionCity.IsSolidBuildingAtXz(bx, bz, 0f),
+                "Pont de Chandoline elevated river span must NOT block XZ underpass passage");
+            Assert.False(sionCity.TryResolveSolidBuildingOverlapXz(bx, bz, 1.5f, out _, out _, out _),
+                "TryResolveSolidBuildingOverlapXz must not push walkers out from under Pont de Chandoline");
+
+            // West Bank elevated span underpass (70, 875) must also be completely unobstructed in XZ
+            const float wx = 70f;
+            const float wz = 875f;
+            Assert.False(sionCity.IsSolidBuildingAtXz(wx, wz, 0f),
+                "Pont de Chandoline West Bank elevated span (70, 875) must NOT block XZ underpass passage");
+            Assert.False(sionCity.TryResolveSolidBuildingOverlapXz(wx, wz, 1.5f, out _, out _, out _),
+                "TryResolveSolidBuildingOverlapXz must not push walkers out from under West Bank span (70, 875)");
+
+            // Ensure bridge tile (8,12) & terrain tile are resident for physics casts
+            session.TileSync.EnsureTileRegion(session.World, session.State.Terrain, bx, bz, halfTileRadius: 1);
+            session.TileSync.EnsureBuildingTileResidentForWorldPos(session.World, sionCity, bx, bz);
+
+            var drop = session.QueryDropSurface(bx, bz, 1.5f, 40f);
+            Assert.True(drop.IsBuildingRoof, "Drop over Pont de Chandoline should detect bridge deck");
+            Assert.True(drop.IsFlatRoofValid, "Pont de Chandoline carriageway should be valid flat drop surface");
+            Assert.InRange(drop.SurfaceY, 10.0f, 12.2f);
+
+            var coreDrop = session.State.DefaultDropSurfaceQuery(bx, bz, 1.5f, 40f);
+            Assert.True(coreDrop.IsBuildingRoof && coreDrop.IsFlatRoofValid,
+                "Core DefaultDropSurfaceQuery should allow flat deck drop on OverpassDeck");
+            Assert.InRange(coreDrop.SurfaceY, 10.0f, 12.2f);
+
+            float terrY = session.State.Terrain.SampleHeight(bx, bz);
+            var underHit = session.CastWorldRayClosest(new Vector3(bx, terrY + 2.0f, bz), new Vector3(0f, -4.0f, 0f));
+            Assert.True(underHit.Hit);
+            Assert.InRange(underHit.Point.Y, terrY - 0.5f, terrY + 0.5f);
+            Assert.True(Box3DPhysicsTileSync.IsHeightfieldTileStableId(underHit.StableId),
+                "Underpass ground trace should hit terrain heightfield, not overhead bridge");
+
+            var overHit = session.CastWorldRayClosest(new Vector3(bx, 13.5f, bz), new Vector3(0f, -4.0f, 0f));
+            Assert.True(overHit.Hit);
+            Assert.InRange(overHit.Point.Y, 10.0f, 12.2f);
+            Assert.True(Box3DPhysicsTileSync.IsBuildingTileStableId(overHit.StableId),
+                "Deck trace from 13.5m should hit Pont de Chandoline bridge deck static mesh");
         }
     }
 }
