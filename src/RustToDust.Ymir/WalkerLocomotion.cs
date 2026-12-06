@@ -1521,7 +1521,7 @@ namespace RustToDust.Ymir
                         if (!IsInGroup(n, i, ws.StanceGroup))
                         {
                             Vector3 plantSource = ws.SwingTargetSole[i];
-                            float maxPlantStep = MathF.Max(0.65f * scale, horizSpeed * dt * 2.2f);
+                            float maxPlantStep = MathF.Max(0.85f * scale, horizSpeed * dt * 2.2f);
                             bool earlyQuadClamp = earlyBreak && !(n == 2 && scale >= 0.70f);
                             if (earlyBreak)
                             {
@@ -1908,9 +1908,9 @@ namespace RustToDust.Ymir
                 float clampedPelvisY = Math.Clamp(ws.PelvisOffset.Y, minAllowedPelvisY, maxAllowedPelvisY);
                 if (clampedPelvisY < ws.PelvisOffset.Y)
                 {
-                    if (n == 4)
+                    if (n == 4 && geom.IsArachnidUp)
                     {
-                        float maxDropPerTick = (geom.IsArachnidUp ? 2.8f : 8.0f) * scale * dt;
+                        float maxDropPerTick = 2.8f * scale * dt;
                         ws.PelvisOffset.Y = MathF.Max(clampedPelvisY, ws.PelvisOffset.Y - maxDropPerTick);
                     }
                     else
