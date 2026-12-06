@@ -853,6 +853,8 @@ namespace RustToDust.Tests
                 else if (i == rivalId) host.Session.SetContenderPose(i, 16f, 0f, 0f);
                 else host.Session.SetContenderPose(i, 900f + i * 20f, 900f);
             }
+            host.Session.State.SpawnChassisDrop(0f, 0f, Catalog.Breaker);
+            Assert.True(host.Session.TrySwapNearbyChassis(slot));
             host.Session.State.SpawnChassisDrop(16f, 0f, Catalog.Breaker);
             Assert.True(host.Session.TrySwapNearbyChassis(rivalId));
 

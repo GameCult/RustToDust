@@ -1483,7 +1483,7 @@ namespace RustToDust.Ymir
                 {
                     Vector3 curPelvisShift = Vector3.Transform(ws.PelvisOffset, qYaw);
                     Quaternion curQTotal = Quaternion.Normalize(qYaw * Quaternion.CreateFromYawPitchRoll(0f, ws.LeanPitch, ws.LeanRoll));
-                    float breakFrac = n == 4 ? 0.940f : 0.945f;
+                    float breakFrac = n == 4 ? 0.945f : 0.955f;
                     for (int i = 0; i < n; i++)
                     {
                         if (!ws.Planted[i]) continue;
