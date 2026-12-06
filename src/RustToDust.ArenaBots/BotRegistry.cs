@@ -150,7 +150,7 @@ namespace RustToDust.ArenaBots
             return string.Join(", ", ids);
         }
 
-        internal static IReadOnlyList<BotRegistryEntry> BuildValidatedEntries(
+        public static IReadOnlyList<BotRegistryEntry> BuildValidatedEntries(
             IEnumerable<(Type Type, Func<IBotBrain> Factory)> sources)
         {
             var entries = new List<BotRegistryEntry>();

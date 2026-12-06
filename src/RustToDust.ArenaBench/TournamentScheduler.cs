@@ -127,7 +127,6 @@ namespace RustToDust.ArenaBench
             int mirrors)
         {
             const int squadCount = 4;
-            const byte squadSize = 3;
             int b = botIds.Count;
             var fixtures = new List<MatchFixture>(seeds.Count * mirrors);
             int fixtureIdx = 0;
