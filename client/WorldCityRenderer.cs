@@ -39,7 +39,16 @@ public partial class WorldCityRenderer : Node3D
         ["roof_terracotta"] = 15,
         ["roof_lauzes"] = 16,
         ["roof_industrial"] = 17,
-        ["interior_plaster"] = 18
+        ["interior_plaster"] = 18,
+        ["scorched_stone"] = 19,
+        ["galvanized_steel"] = 20,
+        ["emissive_lamp"] = 21,
+        ["stadium_turf"] = 22,
+        ["cable_stay_steel"] = 23,
+        ["bridge_asphalt"] = 24,
+        ["dry_stone_wall"] = 25,
+        ["sandstone_civic"] = 26,
+        ["swiss_accent_yellow"] = 27
     };
 
     private sealed class CityTileEntry

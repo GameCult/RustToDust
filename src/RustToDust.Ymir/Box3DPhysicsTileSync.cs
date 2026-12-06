@@ -201,6 +201,10 @@ namespace RustToDust.Ymir
             {
                 return false;
             }
+            if (world.FreeBodySlots < 2)
+            {
+                return false;
+            }
 
             int samplesPerTile = (terrain.HeightmapRes - 1) / grid;
             int side = samplesPerTile + 1;

@@ -1758,6 +1758,7 @@ namespace RustToDust.Net
                         if (_viewState.ApplyBuildingFracture(bldgEv.BuildingId, bldgEv.CollapsedMask, bldgEv.DamagedMask, recordInLedger: true) &&
                             _predWorld is not null && _viewState.SionCity is not null)
                         {
+                            ReclaimPredWorldTombstonesIfUnbodied();
                             _predTileSync.FlushDirtyBuildingTiles(_predWorld, _viewState.SionCity, maxTilesPerTick: 16);
                         }
                         break;
@@ -1765,19 +1766,23 @@ namespace RustToDust.Net
                         if (_viewState.ApplyTreeState(treeEv.TreeId, (SionTreeState)treeEv.State, recordInLedger: true) &&
                             _predWorld is not null && _viewState.SionTrees is not null)
                         {
+                            ReclaimPredWorldTombstonesIfUnbodied();
                             _predTileSync.FlushDirtyTreeTiles(_predWorld, _viewState.SionTrees, maxTilesPerTick: 16);
                         }
                         break;
                     case ArenaRepairEvent:
                         _viewState.RepairArenaScars();
+                        ReclaimPredWorldTombstonesIfUnbodied();
                         if (_predWorld is not null && _viewState.Terrain.IsHeightmapMode)
                         {
                             _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, LocalContender.X, LocalContender.Z, halfTileRadius: 1);
                         }
+                        ReclaimPredWorldTombstonesIfUnbodied();
                         if (_predWorld is not null && _viewState.SionCity is not null)
                         {
                             _predTileSync.FlushDirtyBuildingTiles(_predWorld, _viewState.SionCity, maxTilesPerTick: 16);
                         }
+                        ReclaimPredWorldTombstonesIfUnbodied();
                         if (_predWorld is not null && _viewState.SionTrees is not null)
                         {
                             _predTileSync.FlushDirtyTreeTiles(_predWorld, _viewState.SionTrees, maxTilesPerTick: 16);
@@ -1949,11 +1954,20 @@ namespace RustToDust.Net
             }
         }
 
+        private void ReclaimPredWorldTombstonesIfUnbodied()
+        {
+            if (_predWorld is not null && !_predBody.HasValue && _predWorld.FreeBodySlots < 32)
+            {
+                _predWorld.Step(1e-5f, 1);
+            }
+        }
+
         private void ApplyTerrainStamp(TerrainStampEvent stamp)
         {
             _viewState.ApplyTerrainStamp(stamp, recordInLedger: true);
             if (_predWorld is not null && _viewState.Terrain.IsHeightmapMode)
             {
+                ReclaimPredWorldTombstonesIfUnbodied();
                 _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, LocalContender.X, LocalContender.Z, halfTileRadius: 1);
             }
         }

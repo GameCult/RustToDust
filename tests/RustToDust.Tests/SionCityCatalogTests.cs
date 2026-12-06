@@ -14,18 +14,24 @@ namespace RustToDust.Tests
     public sealed class SionCityCatalogTests
     {
         [Fact]
-        public void SionCityCatalog_LoadsAll2319BuildingsAndValidatesSupportDags()
+        public void SionCityCatalog_LoadsAllBuildingsAndValidatesSupportDags()
         {
             var sion = SionMapLoader.Load();
             var catalog = sion.CityCatalog;
             Assert.NotNull(catalog);
             Assert.StartsWith("rcga:", catalog!.AssetFingerprint, StringComparison.Ordinal);
             Assert.Contains(catalog.AssetFingerprint, sion.AssetFingerprint, StringComparison.Ordinal);
-            Assert.Equal(2319, catalog.Buildings.Count);
-            Assert.True(catalog.Zones.Count >= 2319, $"Expected >= 2319 total zones, got {catalog.Zones.Count}");
+            Assert.True(catalog.Buildings.Count >= 2319, $"Expected >= 2319 buildings, got {catalog.Buildings.Count}");
+            Assert.True(catalog.Zones.Count >= catalog.Buildings.Count, $"Expected >= {catalog.Buildings.Count} total zones, got {catalog.Zones.Count}");
 
             bool foundValere = false;
             bool foundStadeTourbillon = false;
+            int chandolineModules = 0;
+            bool chandolineHasOverpassAndElevated = false;
+            bool foundTourbillonKeepNoRoofs = false;
+            int stadeFloodlights = 0;
+            bool foundStadePitch = false;
+            int clavauWalls = 0;
             var microZoneCounts = new int[7];
             int multiZoneBuildings = 0;
 
@@ -35,6 +41,7 @@ namespace RustToDust.Tests
                 Assert.Equal(i, b.BuildingId);
                 Assert.InRange(b.Tx, 0, SionCityCatalog.TileGrid - 1);
                 Assert.InRange(b.Tz, 0, SionCityCatalog.TileGrid - 1);
+                Assert.InRange(b.LocalSlot, (byte)0, (byte)63);
                 Assert.InRange(b.ZoneCount, 1, 64);
                 Assert.NotEqual(0UL, b.GroundAnchoredMask);
                 Assert.True(b.RoofY >= b.GroundY, $"Building {b.BuildingId} invalid Y span [{b.GroundY}, {b.RoofY}]");
@@ -81,6 +88,46 @@ namespace RustToDust.Tests
                     Assert.Equal(CgaMicroZone.Civic, b.MicroZone);
                     Assert.NotEqual(CgaMicroZone.Fortress, b.MicroZone);
                 }
+                if (b.Name.Contains("Floodlight", StringComparison.OrdinalIgnoreCase))
+                {
+                    stadeFloodlights++;
+                }
+                if (b.Name.Contains("Tourbillon Pitch", StringComparison.OrdinalIgnoreCase))
+                {
+                    foundStadePitch = true;
+                }
+                if (b.Name.StartsWith("Pont de Chandoline", StringComparison.OrdinalIgnoreCase))
+                {
+                    chandolineModules++;
+                    bool hasDeck = false;
+                    bool hasElev = false;
+                    for (int z = 0; z < zones.Length; z++)
+                    {
+                        if (zones[z].IsOverpassDeck) hasDeck = true;
+                        if (zones[z].IsElevatedSpan) hasElev = true;
+                    }
+                    if (hasDeck && hasElev)
+                    {
+                        chandolineHasOverpassAndElevated = true;
+                    }
+                }
+                if (b.MicroZone == CgaMicroZone.Fortress &&
+                    b.BoundsMin.X > 490f && b.BoundsMax.X < 570f &&
+                    b.BoundsMin.Z > -500f && b.BoundsMax.Z < -400f &&
+                    (b.BoundsMax.Z - b.BoundsMin.Z) > 70f)
+                {
+                    int roofCount = 0;
+                    for (int z = 0; z < zones.Length; z++)
+                    {
+                        if (zones[z].Kind == CgaZoneKind.RoofSegment) roofCount++;
+                    }
+                    Assert.Equal(0, roofCount);
+                    foundTourbillonKeepNoRoofs = true;
+                }
+                if (b.Name.StartsWith("Mur en pierres", StringComparison.OrdinalIgnoreCase))
+                {
+                    clavauWalls++;
+                }
 
                 bool valid = catalog.ValidateSupportDag(b.BuildingId, out bool hasCycle, out bool allReachGround);
                 Assert.False(hasCycle, $"Building {b.BuildingId} ({b.Name}) has a SupportMask cycle");
@@ -95,6 +142,12 @@ namespace RustToDust.Tests
 
             Assert.True(foundValere, "Expected Basilique de Valère in CGA catalog");
             Assert.True(foundStadeTourbillon, "Expected Stade de Tourbillon in CGA catalog");
+            Assert.Equal(3, chandolineModules);
+            Assert.True(chandolineHasOverpassAndElevated, "Expected Pont de Chandoline OverpassDeck & ElevatedSpan flags");
+            Assert.True(foundTourbillonKeepNoRoofs, "Expected Chateau de Tourbillon fire ruins with zero RoofSegments");
+            Assert.Equal(4, stadeFloodlights);
+            Assert.True(foundStadePitch, "Expected Stade de Tourbillon marked turf pitch");
+            Assert.True(clavauWalls >= 10, $"Expected >= 10 Clavau dry-stone wall chains, got {clavauWalls}");
             Assert.True(multiZoneBuildings > 2000, $"Expected > 2000 multi-zone buildings, got {multiZoneBuildings}");
             Assert.True(microZoneCounts[(int)CgaMicroZone.OldTown] > 50, "Expected OldTown buildings");
             Assert.True(microZoneCounts[(int)CgaMicroZone.Ronquoz] > 50, "Expected Ronquoz/Industrial buildings");

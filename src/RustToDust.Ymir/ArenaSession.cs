@@ -1101,10 +1101,11 @@ namespace RustToDust.Ymir
             if (state.MapKind == ArenaMapKind.Sion && state.SionMap is { } sionMap)
             {
                 bool centerOverBuilding;
+                bool isOverpassDeck = false;
                 float queryRoofY;
                 if (state.SionCity is { } sionCity)
                 {
-                    centerOverBuilding = sionCity.TryGetActiveRoofAt(x, z, 0f, out _, out queryRoofY);
+                    centerOverBuilding = sionCity.TryGetActiveRoofAt(x, z, 0f, out _, out queryRoofY, out isOverpassDeck);
                 }
                 else
                 {
@@ -1113,9 +1114,10 @@ namespace RustToDust.Ymir
                 }
                 bool lateralWallOverlap = centerOverBuilding || state.IsSolidBuildingAtXz(x, z, footRadius);
                 if (!centerOverBuilding && lateralWallOverlap && state.SionCity is { } sc &&
-                    sc.TryGetActiveRoofAt(x, z, footRadius, out _, out float nearRoofY))
+                    sc.TryGetActiveRoofAt(x, z, footRadius, out _, out float nearRoofY, out bool nearOverpass))
                 {
                     queryRoofY = nearRoofY;
+                    isOverpassDeck |= nearOverpass;
                 }
 
                 if (!lateralWallOverlap)
