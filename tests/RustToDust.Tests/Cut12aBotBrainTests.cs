@@ -404,7 +404,7 @@ namespace RustToDust.Tests
                         victim.Grid.Armor[x, y] = 0f;
                     }
                 }
-                victim.Grid.ApplyReplicatedDamage(0, 0, 0f, 18f, 0f, victim.Grid.HitSequence + 1);
+                victim.Grid.ApplyReplicatedDamage(0, 0, 0f, 20f, 18f, victim.Grid.HitSequence + 1);
                 Assert.True(victim.Alive);
 
                 int upgradesBefore = attacker.UpgradesCompleted;
