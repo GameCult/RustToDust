@@ -9,6 +9,8 @@ namespace RustToDust.Core.Bots
         private PhysicalAimTracker _aimTracker;
         private float _scavengeCooldown;
         private string? _lastChassisId;
+        private Vector3 _lastPos;
+        private float _lastYaw;
         private bool _aimInitialized;
 
         public BaselineBotBrain(bool disableScavenging = false)
@@ -23,12 +25,18 @@ namespace RustToDust.Core.Bots
             _aimTracker.Reset(0f);
             _scavengeCooldown = 0f;
             _lastChassisId = null;
+            _lastPos = Vector3.Zero;
+            _lastYaw = 0f;
             _aimInitialized = false;
         }
 
         public BotDecision Decide(in BotObservation obs)
         {
-            if (!_aimInitialized || obs.Self.InDropPod)
+            bool poseDiscontinuity = _aimInitialized &&
+                (Vector3.DistanceSquared(obs.Self.Position, _lastPos) > 2.5f * 2.5f ||
+                 MathF.Abs(MatchRules.NormalizeAngle(obs.Self.Yaw - _lastYaw)) > 0.25f);
+
+            if (!_aimInitialized || obs.Self.InDropPod || poseDiscontinuity)
             {
                 _aimTracker.Reset(obs.Self.Yaw);
                 _aimInitialized = true;
@@ -40,6 +48,8 @@ namespace RustToDust.Core.Bots
                 _scavengeCooldown = 4.0f;
                 _lastChassisId = obs.Self.Chassis.Id;
             }
+            _lastPos = obs.Self.Position;
+            _lastYaw = obs.Self.Yaw;
 
             if (obs.Self.InDropPod)
             {

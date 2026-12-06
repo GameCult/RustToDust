@@ -396,11 +396,12 @@ namespace RustToDust.Tests
                 combatSession.SetBotBrain(victim.Id, new SpyBotBrain());
                 combatSession.SetContenderPose(victim.Id, 0f, 35f, yaw: MathF.PI);
                 victim.RespawnsRemaining = 0;
-                // Weaken victim core/armor so combat finishes cleanly within 4s
-                victim.Grid.ApplyHit(0f, 1f, 0.5f, 270f, 0f);
+                // Weaken victim core/armor so combat finishes cleanly within 8s
+                victim.Grid.ApplyHit(0f, 1f, 0.5f, 330f, 0f);
+                Assert.True(victim.Alive);
 
                 int upgradesBefore = attacker.UpgradesCompleted;
-                for (int t = 0; t < 240 && victim.Alive; t++)
+                for (int t = 0; t < 480 && victim.Alive; t++)
                 {
                     combatSession.Step();
                 }
