@@ -500,5 +500,39 @@ namespace RustToDust.Tests
                     $"Overlapping GradedTrack joint double-added height at z={oz:F2}: single={hSingle:F3}, overlap={hOverlap:F3}");
             }
         }
+
+        [Fact]
+        public void GradedTrack_CurvedHillside_MatchesExactBaseDemAtIntermediateOffsets()
+        {
+            const float sizeM = 1536f;
+            const int res = 385; // 4m grid
+            var heights = new float[res * res];
+            float step = sizeM / (res - 1);
+            for (int iz = 0; iz < res; iz++)
+            {
+                float wz = -sizeM * 0.5f + iz * step;
+                for (int ix = 0; ix < res; ix++)
+                {
+                    float wx = -sizeM * 0.5f + ix * step;
+                    // Sharp curved ridge/valley along X so 3-point linear (start/mid/end) would deviate by >2m at t=+-0.5
+                    heights[iz * res + ix] = 8f * MathF.Cos(wx * (MathF.PI / 8f)) + 0.25f * wz;
+                }
+            }
+
+            var terrain = TerrainField.LoadHeightmap(sizeM, res, heights, minY: -500f, maxY: 500f);
+            terrain.InitializeStaticBrushes(new[]
+            {
+                new TerrainBrush(0, TerrainBrushKind.GradedTrack, 0f, 0f, 0f, 16f, 2.5f, 0.04f, 0.94f, 1.0f, 0.5f, 0.4f, 0.3f, false)
+            });
+
+            foreach (float t in new[] { -0.5f, -0.25f, 0.25f, 0.5f })
+            {
+                float px = t * 16f;
+                float expected = terrain.SampleBaseHeight(px, 0f) + 0.04f;
+                float actual = terrain.SampleHeight(px, 0f);
+                Assert.True(MathF.Abs(actual - expected) <= 0.02f,
+                    $"GradedTrack centerline at t={t:F2} diverged from exact DEM: expected={expected:F3}, actual={actual:F3}");
+            }
+        }
     }
 }
