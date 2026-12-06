@@ -70,7 +70,7 @@ void fragment() {
 	vec4 tex = textureLod(albedo_texture, UV, clamp(mip, 0.0, log2(min(tex_size.x, tex_size.y)) - 3.0));
 
 	float crown_ao = mix(0.42, 1.25, clamp(v_norm_h, 0.0, 1.0));
-	vec3 warmth = mix(vec3(0.92, 0.98, 0.88), vec3(1.10, 1.02, 0.82), fract(v_inst_phase * 7.31));
+	vec3 warmth = mix(vec3(0.76, 1.04, 0.68), vec3(0.92, 1.12, 0.64), fract(v_inst_phase * 7.31));
 	ALBEDO = clamp(albedo.rgb * tex.rgb * leaf_albedo_gain * crown_ao * warmth, vec3(0.0), vec3(0.85));
 	ALPHA = albedo.a * tex.a;
 	ALPHA_SCISSOR_THRESHOLD = alpha_scissor_threshold;

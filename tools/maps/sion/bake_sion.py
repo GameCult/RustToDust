@@ -741,6 +741,82 @@ def _rasterize_lines_into(
                     target[izs[valid], ixs[valid]] = np.maximum(target[izs[valid], ixs[valid]], w)
 
 
+def _rasterize_road_lines_into(
+    geoms_wkb,
+    obj_vals,
+    kun_vals,
+    bel_vals,
+    road_mask: np.ndarray,
+    sidewalk_mask: np.ndarray,
+    center_e: float,
+    center_n: float,
+    half_m: float,
+    res: int,
+    px_m: float,
+) -> None:
+    """Rasterize swissTLM3D TLM_STRASSE paved carriageways & sidewalk aprons aligned with RSTR."""
+    import shapely.wkb
+
+    road_specs = {
+        2: (5.5, 0.0),
+        0: (4.6, 0.0),
+        1: (4.6, 0.0),
+        6: (4.2, 0.0),
+        8: (5.0, 1.65),
+        20: (4.0, 1.45),
+        9: (3.0, 1.25),
+        10: (2.2, 0.90),
+        11: (1.6, 0.0),
+        12: (5.2, 1.40),
+        4: (1.8, 0.0),
+    }
+    e_min = center_e - half_m
+    n_max = center_n + half_m
+    inv_px = 1.0 / px_m
+
+    for g_bytes, obj_raw, kun_raw, bel_raw in zip(geoms_wkb, obj_vals, kun_vals, bel_vals):
+        obj = int(obj_raw)
+        kun = int(kun_raw)
+        bel = int(bel_raw)
+        if kun == 1000 or (200 <= kun <= 600) or bel == 200:
+            continue
+        spec = road_specs.get(obj)
+        if spec is None:
+            continue
+        hw_m, sw_m = spec
+        total_sw_m = hw_m + sw_m + (0.65 if sw_m > 0.0 else 0.0)
+        geom = shapely.wkb.loads(g_bytes)
+        parts = list(geom.geoms) if hasattr(geom, "geoms") else [geom]
+        for ls in parts:
+            coords = np.asarray(ls.coords, dtype=np.float64)
+            if len(coords) < 2:
+                continue
+            for k in range(len(coords) - 1):
+                ax, az = float(coords[k, 0] - e_min), float(n_max - coords[k, 1])
+                bx, bz = float(coords[k + 1, 0] - e_min), float(n_max - coords[k + 1, 1])
+                pad_m = total_sw_m + px_m
+                ix0 = max(0, int(math.floor((min(ax, bx) - pad_m) * inv_px)))
+                ix1 = min(res - 1, int(math.ceil((max(ax, bx) + pad_m) * inv_px)))
+                iz0 = max(0, int(math.floor((min(az, bz) - pad_m) * inv_px)))
+                iz1 = min(res - 1, int(math.ceil((max(az, bz) + pad_m) * inv_px)))
+                if ix1 < ix0 or iz1 < iz0:
+                    continue
+                gx = (np.arange(ix0, ix1 + 1, dtype=np.float64)[None, :] + 0.5) * px_m
+                gz = (np.arange(iz0, iz1 + 1, dtype=np.float64)[:, None] + 0.5) * px_m
+                dx, dz = bx - ax, bz - az
+                len2 = dx * dx + dz * dz
+                if len2 < 1e-8:
+                    dist2 = (gx - ax) ** 2 + (gz - az) ** 2
+                else:
+                    t = np.clip(((gx - ax) * dx + (gz - az) * dz) / len2, 0.0, 1.0)
+                    px_c = ax + t * dx
+                    pz_c = az + t * dz
+                    dist2 = (gx - px_c) ** 2 + (gz - pz_c) ** 2
+                road_mask[iz0 : iz1 + 1, ix0 : ix1 + 1] |= dist2 <= (hw_m + 0.35) ** 2
+                if sw_m > 0.0:
+                    sidewalk_mask[iz0 : iz1 + 1, ix0 : ix1 + 1] |= dist2 <= (total_sw_m) ** 2
+
+
 def bake_outer_terrain(
     out_dir: Path,
     cache_dir: Path,
@@ -831,6 +907,7 @@ def bake_outer_terrain(
         bb_geoms, bb_flds[0], veg, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
         {12: 1.0, 13: 0.86, 6: 0.88, 14: 0.85}, mode="max"
     )
+    wald_outer = veg.copy()
     _rasterize_polygons_into(
         bb_geoms, bb_flds[0], water, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
         {5: 1.0, 10: 1.0}, mode="max"
@@ -845,27 +922,39 @@ def bake_outer_terrain(
         na_geoms, na_flds[0], veg, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
         {17: 0.45, 15: 0.42, 16: 0.34, 18: 0.30}, mode="max"
     )
+    na_urban = np.zeros((OUTER_MASK_RES, OUTER_MASK_RES), dtype=np.float32)
     _rasterize_polygons_into(
-        na_geoms, na_flds[0], urban, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
+        na_geoms, na_flds[0], na_urban, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
         {0: 0.75, 4: 0.75, 5: 0.75, 9: 0.75, 10: 0.75, 14: 0.75, 19: 0.75, 21: 0.75, 23: 0.75, 25: 0.75}, mode="max"
     )
 
     _, _, sn_geoms, sn_flds = pyogrio.raw.read(str(tlm_gdb), layer="TLM_SIEDLUNGSNAME", bbox=bbox, columns=["OBJEKTART"])
+    sn_urban = np.zeros((OUTER_MASK_RES, OUTER_MASK_RES), dtype=np.float32)
     _rasterize_polygons_into(
-        sn_geoms, sn_flds[0], urban, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
+        sn_geoms, sn_flds[0], sn_urban, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
         {0: 0.55, 1: 0.55, 2: 0.55, 3: 0.55}, mode="max"
     )
+    # Gate TLM_SIEDLUNGSNAME and broad TLM_NUTZUNGSAREAL settlement blocks out of forest/vegetated zones
+    # and the inner-border meadow skirt so suburban lawns/meadows around +-1536m are never washed town-grey.
+    m_cheb_outer = np.maximum(np.abs(mxs), np.abs(mzs))
+    sn_gate = (veg < 0.18) & (wald_outer < 0.25) & (water < 0.15) & (m_cheb_outer >= HALF_EXTENT_M + 320.0)
+    urban = np.maximum(urban, np.where(sn_gate, np.maximum(na_urban, sn_urban), 0.0))
 
     _, _, vk_geoms, vk_flds = pyogrio.raw.read(str(tlm_gdb), layer="TLM_VERKEHRSAREAL", bbox=bbox, columns=["OBJEKTART"])
     _rasterize_polygons_into(
         vk_geoms, vk_flds[0], urban, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
-        {1: 0.95, 5: 0.90, 6: 0.90, 7: 0.90, 8: 0.90, 10: 0.85}, mode="max"
+        {5: 0.90, 6: 0.90, 7: 0.90, 8: 0.90, 10: 0.85}, mode="max"
+    )
+    _, _, vkb_geoms, vkb_flds = pyogrio.raw.read(str(tlm_gdb), layer="TLM_VERKEHRSBAUTE_PLY", bbox=bbox, columns=["OBJEKTART"])
+    _rasterize_polygons_into(
+        vkb_geoms, vkb_flds[0], urban, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
+        {4: 0.90, 6: 0.92}, mode="max"
     )
 
     _, _, st_geoms, st_flds = pyogrio.raw.read(str(tlm_gdb), layer="TLM_STRASSE", bbox=bbox, columns=["OBJEKTART"])
     _rasterize_lines_into(
         st_geoms, st_flds[0], urban, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
-        {0: 0.85, 1: 0.90, 2: 0.95, 3: 0.85, 4: 0.80, 6: 0.75, 8: 0.85, 9: 0.75, 10: 0.70, 11: 0.65, 20: 0.88},
+        {0: 0.85, 1: 0.90, 2: 0.95, 3: 0.85, 4: 0.80, 8: 0.85, 20: 0.88},
         step_m=16.0,
     )
 
@@ -898,7 +987,11 @@ def bake_outer_terrain(
         ix_in = np.clip((mxs + HALF_EXTENT_M) / ARENA_SIZE_M * (iw - 1), 0.0, iw - 1.0)
         iz_in = np.clip((mzs + HALF_EXTENT_M) / ARENA_SIZE_M * (ih - 1), 0.0, ih - 1.0)
         in_r = map_coordinates(in_m[..., 0], [iz_in, ix_in], order=1, mode="nearest")
-        in_g = map_coordinates(in_m[..., 1], [iz_in, ix_in], order=1, mode="nearest") * 0.45
+        in_g_raw = map_coordinates(in_m[..., 1], [iz_in, ix_in], order=1, mode="nearest")
+        # Preserve dense forest (Wald) G >= 0.85 across the +-1536m border so dense_forest never drops out;
+        # only cap non-forest meadow/vineyard G at 0.45 so open pasture stays out of the conifer band.
+        is_forest_px = (wald_outer >= 0.68) & (in_g_raw >= 0.35)
+        in_g = np.where(is_forest_px, np.maximum(wald_outer, in_g_raw), in_g_raw * 0.45)
         in_b = map_coordinates(in_m[..., 2], [iz_in, ix_in], order=1, mode="nearest")
         in_a_wat = map_coordinates(in_m[..., 3], [iz_in, ix_in], order=1, mode="nearest")
         in_a_packed = 128.0 - np.clip(in_a_wat, 0.0, 1.0) * 128.0
@@ -1040,13 +1133,16 @@ def build_terrain_surface_texture(
     fp_res_tris: list[np.ndarray],
     fp_ind_tris: list[np.ndarray],
     fp_fort_tris: list[np.ndarray],
+    tlm_gdb: Path | None = None,
+    center_e: float = DEFAULT_CENTER_E,
+    center_n: float = DEFAULT_CENTER_N,
 ) -> tuple[bytes, bytes]:
     """
     Synthesize 4096x4096 RGB surface albedo PNG and 2048x2048 RGBA8 surface class mask PNG
-    (R=rock_cliff, G=grass_vineyard, B=asphalt_gravel, A=water_channel).
+    (R=rock_cliff, G=grass_vineyard, B=urban_paving/asphalt, A=water_channel).
     """
     res = dem_asl.shape[0]
-    px_m = ARENA_SIZE_M / (res - 1)  # 1.5m/px
+    px_m = ARENA_SIZE_M / (res - 1)  # 0.75m/px @ 4096
     elev_rel = dem_asl - base_elev
 
     # DEM slope & aspect (row increases South, col increases East)
@@ -1058,73 +1154,173 @@ def build_terrain_surface_texture(
     fbm = smooth_fbm_2d(res, seed=2056)
     fbm2 = smooth_fbm_2d(res, seed=1120)
 
-    # 1. Base valley meadow & hillside terraced vineyards
-    # Valley grass -> warm terraced hillside olive/sage
+    # 1. Vibrant Section 6.5 Valais meadow / hillside emerald & terraced vineyards
     hill_t = np.clip((elev_rel - 10.0) / 85.0, 0.0, 1.0)
-    valley_col = np.array([0.31, 0.36, 0.22], dtype=np.float32)
-    hill_col = np.array([0.25, 0.32, 0.17], dtype=np.float32)
+    valley_col = np.array([0.18, 0.38, 0.11], dtype=np.float32)
+    hill_col = np.array([0.14, 0.32, 0.09], dtype=np.float32)
     rgb = valley_col * (1.0 - hill_t[..., None]) + hill_col * hill_t[..., None]
+    rgb += (fbm[..., None] - 0.5) * np.array([0.05, 0.07, 0.03], dtype=np.float32)
 
-    # Subtle meadow & hillside variation
-    rgb += (fbm[..., None] - 0.5) * np.array([0.07, 0.08, 0.05], dtype=np.float32)
+    # Load swissTLM3D urban, green, vineyard & road layers inside the 3km arena
+    parking_mask = np.zeros((res, res), dtype=bool)
+    plaza_mask = np.zeros((res, res), dtype=bool)
+    civic_yard_mask = np.zeros((res, res), dtype=bool)
+    fort_yard_mask = np.zeros((res, res), dtype=bool)
+    urban_green_mask = np.zeros((res, res), dtype=bool)
+    reben_mask = np.zeros((res, res), dtype=bool)
+    siedlung_mask = np.zeros((res, res), dtype=bool)
+    tlm_forest_mask = np.zeros((res, res), dtype=bool)
+    tlm_road_mask = np.zeros((res, res), dtype=bool)
+    tlm_road_sw_mask = np.zeros((res, res), dtype=bool)
+    runway_mask = np.zeros((res, res), dtype=bool)
 
-    # Sunny south-facing vineyard terrace contours (gy < 0 means elevation drops going South)
-    south_facing = np.clip((-gy - 0.05) / 0.35, 0.0, 1.0)
-    vine_band = np.clip((elev_rel - 14.0) / 18.0, 0.0, 1.0) * np.clip((260.0 - elev_rel) / 60.0, 0.0, 1.0)
-    vine_slope = np.clip((slope - 0.10) / 0.18, 0.0, 1.0) * np.clip((0.68 - slope) / 0.25, 0.0, 1.0)
-    terrace_wave = 0.5 + 0.5 * np.sin(dem_asl * 1.15 + fbm2 * 2.0)
-    vine_w = south_facing * vine_band * vine_slope * (0.25 + 0.55 * terrace_wave)
-    vine_col = np.array([0.33, 0.36, 0.20], dtype=np.float32)
-    rgb = rgb * (1.0 - vine_w[..., None] * 0.65) + vine_col * (vine_w[..., None] * 0.65)
+    if tlm_gdb is not None and tlm_gdb.exists():
+        import pyogrio.raw
+        bbox = (center_e - HALF_EXTENT_M, center_n - HALF_EXTENT_M, center_e + HALF_EXTENT_M, center_n + HALF_EXTENT_M)
 
-    # Forest canopy tint from Swisstopo Wald mask (darker alpine pine/oak green)
+        def _poly_bool(geoms, vals, codes: set[int]) -> np.ndarray:
+            arr = np.zeros((res, res), dtype=np.float32)
+            _rasterize_polygons_into(
+                geoms, vals, arr, center_e, center_n, HALF_EXTENT_M, res, px_m,
+                {c: 1.0 for c in codes}, mode="max",
+            )
+            return arr > 0.5
+
+        _, _, vk_g, vk_f = pyogrio.raw.read(str(tlm_gdb), layer="TLM_VERKEHRSAREAL", bbox=bbox, columns=["OBJEKTART"])
+        parking_mask = _poly_bool(vk_g, vk_f[0], {5, 6, 7, 10})
+        plaza_mask = _poly_bool(vk_g, vk_f[0], {8})
+
+        _, _, vkb_g, vkb_f = pyogrio.raw.read(str(tlm_gdb), layer="TLM_VERKEHRSBAUTE_PLY", bbox=bbox, columns=["OBJEKTART"])
+        runway_mask = _poly_bool(vkb_g, vkb_f[0], {6})
+        plaza_mask |= _poly_bool(vkb_g, vkb_f[0], {4})
+
+        _, _, na_g, na_f = pyogrio.raw.read(str(tlm_gdb), layer="TLM_NUTZUNGSAREAL", bbox=bbox, columns=["OBJEKTART"])
+        civic_yard_mask = _poly_bool(na_g, na_f[0], {0, 4, 5, 9, 10, 14, 19, 21, 23, 25})
+        fort_yard_mask = _poly_bool(na_g, na_f[0], {7, 11})
+        urban_green_mask = _poly_bool(na_g, na_f[0], {6, 15, 16, 17, 18})
+        reben_mask = _poly_bool(na_g, na_f[0], {17})
+
+        _, _, sp_g, sp_f = pyogrio.raw.read(str(tlm_gdb), layer="TLM_SPORTBAUTE_PLY", bbox=bbox, columns=["OBJEKTART"])
+        sports_turf = _poly_bool(sp_g, sp_f[0], {0})
+        urban_green_mask |= sports_turf
+
+        _, _, sn_g, sn_f = pyogrio.raw.read(str(tlm_gdb), layer="TLM_SIEDLUNGSNAME", bbox=bbox, columns=["OBJEKTART"])
+        siedlung_mask = _poly_bool(sn_g, sn_f[0], {2, 3})
+
+        _, _, bb_g, bb_f = pyogrio.raw.read(str(tlm_gdb), layer="TLM_BODENBEDECKUNG", bbox=bbox, columns=["OBJEKTART"])
+        tlm_forest_mask = _poly_bool(bb_g, bb_f[0], {6, 12, 13, 14})
+        urban_green_mask |= tlm_forest_mask
+
+        _, _, st_g, st_f = pyogrio.raw.read(
+            str(tlm_gdb), layer="TLM_STRASSE", bbox=bbox, columns=["OBJEKTART", "KUNSTBAUTE", "BELAGSART"]
+        )
+        _rasterize_road_lines_into(
+            st_g, st_f[0], st_f[1], st_f[2], tlm_road_mask, tlm_road_sw_mask,
+            center_e, center_n, HALF_EXTENT_M, res, px_m,
+        )
+
+    # Terraced Vineyard Ground Enhancement (TLM_NUTZUNGSAREAL == 17 Reben)
+    terrace_wave = 0.5 + 0.5 * np.sin(dem_asl * 1.45 + fbm2 * 1.6)
+    vine_loam = np.array([0.12, 0.21, 0.08], dtype=np.float32)
+    vine_strip = np.array([0.25, 0.45, 0.12], dtype=np.float32)
+    if np.any(reben_mask):
+        reben_soft = gaussian_filter(reben_mask.astype(np.float32), sigma=1.2)
+        vine_tex = vine_loam * (1.0 - terrace_wave[..., None]) + vine_strip * terrace_wave[..., None]
+        vine_tex += (fbm[..., None] - 0.5) * 0.035
+        rgb = rgb * (1.0 - reben_soft[..., None] * 0.92) + vine_tex * (reben_soft[..., None] * 0.92)
+    else:
+        south_facing = np.clip((-gy - 0.05) / 0.35, 0.0, 1.0)
+        vine_band = np.clip((elev_rel - 14.0) / 18.0, 0.0, 1.0) * np.clip((260.0 - elev_rel) / 60.0, 0.0, 1.0)
+        vine_slope = np.clip((slope - 0.10) / 0.18, 0.0, 1.0) * np.clip((0.68 - slope) / 0.25, 0.0, 1.0)
+        vine_w = south_facing * vine_band * vine_slope * (0.30 + 0.60 * terrace_wave)
+        vine_tex = vine_loam * (1.0 - terrace_wave[..., None]) + vine_strip * terrace_wave[..., None]
+        rgb = rgb * (1.0 - vine_w[..., None] * 0.80) + vine_tex * (vine_w[..., None] * 0.80)
+
+    # Forest floor tint from TLM Wald + WMS Wald (Section 6.5 deep emerald)
+    forest_mask = tlm_forest_mask.copy()
     if wms_masks and "forest" in wms_masks:
-        f_rgba = wms_masks["forest"]
-        forest_mask = f_rgba[..., 3] > 60
-        forest_soft = gaussian_filter(forest_mask.astype(np.float32), sigma=2.2)
-        forest_col = np.array([0.16, 0.23, 0.13], dtype=np.float32) + (fbm2[..., None] - 0.5) * 0.04
-        rgb = rgb * (1.0 - forest_soft[..., None] * 0.72) + forest_col * (forest_soft[..., None] * 0.72)
+        forest_mask |= wms_masks["forest"][..., 3] > 60
+    if np.any(forest_mask):
+        forest_soft = gaussian_filter(forest_mask.astype(np.float32), sigma=2.0)
+        forest_col = np.array([0.06, 0.19, 0.06], dtype=np.float32) + (fbm2[..., None] - 0.5) * 0.03
+        rgb = rgb * (1.0 - forest_soft[..., None] * 0.84) + forest_col * (forest_soft[..., None] * 0.84)
 
-    # 2. Urban building footprint plazas & yards
+    # 2. Constructed Sion Urban Ground Plane (yards, plazas, parking, sidewalks & courtyards)
     mask_res = rasterize_triangles_xz(fp_res_tris, res)
     mask_ind = rasterize_triangles_xz(fp_ind_tris, res)
     mask_fort = rasterize_triangles_xz(fp_fort_tris, res)
+    all_bldg_mask = mask_res | mask_ind | mask_fort
 
-    # Local building density distinguishes dense Old Town stone plazas from suburban lawns
-    bldg_density = gaussian_filter((mask_res | mask_fort).astype(np.float32), sigma=22.0)
-    urban_core = np.clip(bldg_density * 5.5, 0.0, 1.0)
+    # Widened concrete sidewalk aprons (10-14 px inside urban quarters, tighter outside)
+    in_urban = siedlung_mask & (~urban_green_mask)
+    apron_urban = binary_dilation(mask_res | mask_fort, iterations=11) | binary_dilation(mask_ind, iterations=13)
+    apron_rural = binary_dilation(all_bldg_mask, iterations=5)
+    apron_mask = ((apron_urban & in_urban) | (apron_rural & (~urban_green_mask))) & (normal_y > 0.85)
 
-    res_plaza = binary_dilation(mask_res, iterations=7) & (normal_y > 0.87)
-    res_soft = gaussian_filter(res_plaza.astype(np.float32), sigma=2.0) * (0.35 + 0.65 * urban_core)
-    plaza_col = np.array([0.45, 0.42, 0.37], dtype=np.float32) + (fbm[..., None] - 0.5) * 0.05
-    rgb = rgb * (1.0 - res_soft[..., None] * 0.88) + plaza_col * (res_soft[..., None] * 0.88)
+    # Enclosed courtyard infill inside non-park urban blocks between streets & buildings
+    courtyard_seed = (apron_mask | tlm_road_sw_mask | tlm_road_mask) & in_urban
+    courtyard_mask = binary_closing(courtyard_seed, structure=np.ones((21, 21))) & in_urban & (normal_y > 0.86)
 
-    ind_yard = binary_dilation(mask_ind, iterations=10) & (normal_y > 0.90)
-    ind_soft = gaussian_filter(ind_yard.astype(np.float32), sigma=2.0)
-    ind_col = np.array([0.36, 0.36, 0.35], dtype=np.float32) + (fbm2[..., None] - 0.5) * 0.04
-    rgb = rgb * (1.0 - ind_soft[..., None] * 0.88) + ind_col * (ind_soft[..., None] * 0.88)
+    # Paved concrete/stone urban yards (schools, barracks, commercial/civic, plazas, courtyards)
+    sidewalk_courtyard_bool = (
+        apron_mask | courtyard_mask | tlm_road_sw_mask | plaza_mask | (civic_yard_mask & (~urban_green_mask))
+    ) & (normal_y > 0.82)
+    sidewalk_soft = gaussian_filter(sidewalk_courtyard_bool.astype(np.float32), sigma=1.1)
 
-    fort_court = binary_dilation(mask_fort, iterations=5) & (normal_y > 0.82)
-    fort_soft = gaussian_filter(fort_court.astype(np.float32), sigma=1.8)
-    fort_col = np.array([0.43, 0.40, 0.35], dtype=np.float32)
-    rgb = rgb * (1.0 - fort_soft[..., None] * 0.82) + fort_col * (fort_soft[..., None] * 0.82)
+    # Concrete sidewalk / light granite plaza ~(138, 135, 130) sRGB; civic yards ~(124, 123, 120)
+    sidewalk_col = np.array([0.541, 0.529, 0.510], dtype=np.float32) + (fbm[..., None] - 0.5) * 0.035
+    civic_col = np.array([0.486, 0.482, 0.471], dtype=np.float32) + (fbm2[..., None] - 0.5) * 0.03
+    yard_t = gaussian_filter((civic_yard_mask & (~apron_mask) & (~plaza_mask)).astype(np.float32), sigma=1.2)
+    paver_col = sidewalk_col * (1.0 - yard_t[..., None]) + civic_col * yard_t[..., None]
+    rgb = rgb * (1.0 - sidewalk_soft[..., None] * 0.94) + paver_col * (sidewalk_soft[..., None] * 0.94)
+
+    # Stone-paver plazas (TLM_VERKEHRSAREAL == 8, e.g. Planta / Midi) ~(136, 134, 128) sRGB
+    if np.any(plaza_mask):
+        plaza_soft = gaussian_filter(plaza_mask.astype(np.float32), sigma=0.9)
+        plaza_col = np.array([0.533, 0.525, 0.502], dtype=np.float32) + (fbm[..., None] - 0.5) * 0.025
+        rgb = rgb * (1.0 - plaza_soft[..., None] * 0.95) + plaza_col * (plaza_soft[..., None] * 0.95)
+
+    # Historic fortress courtyards (Valere / Tourbillon TLM_NUTZUNGSAREAL == 7, 11)
+    if np.any(fort_yard_mask):
+        fort_y_soft = gaussian_filter((fort_yard_mask & (normal_y > 0.78)).astype(np.float32), sigma=1.2)
+        fort_col = np.array([0.44, 0.41, 0.36], dtype=np.float32) + (fbm[..., None] - 0.5) * 0.03
+        rgb = rgb * (1.0 - fort_y_soft[..., None] * 0.85) + fort_col * (fort_y_soft[..., None] * 0.85)
+
+    # Paved airport runways & taxiways (TLM_VERKEHRSBAUTE_PLY == 6)
+    runway_soft = np.zeros((res, res), dtype=np.float32)
+    if np.any(runway_mask):
+        runway_soft = gaussian_filter(runway_mask.astype(np.float32), sigma=0.7)
+        runway_col = np.array([0.30, 0.31, 0.33], dtype=np.float32) + (fbm2[..., None] - 0.5) * 0.025
+        rgb = rgb * (1.0 - runway_soft[..., None] * 0.95) + runway_col * (runway_soft[..., None] * 0.95)
+
+    # Parking bays (TLM_VERKEHRSAREAL 5, 6, 7, 10) ~(84, 86, 90) sRGB + subtle bay line modulation
+    parking_soft = np.zeros((res, res), dtype=np.float32)
+    if np.any(parking_mask):
+        parking_soft = gaussian_filter(parking_mask.astype(np.float32), sigma=0.8)
+        coord_m = np.arange(res, dtype=np.float32) * px_m
+        bay_x = (np.abs(np.sin(coord_m * (math.pi / 2.5))) > 0.94).astype(np.float32)[None, :]
+        bay_z = (np.abs(np.sin(coord_m * (math.pi / 5.0))) > 0.96).astype(np.float32)[:, None]
+        bay_lines = np.clip(np.maximum(bay_x, bay_z), 0.0, 1.0) * 0.045
+        park_col = np.array([0.329, 0.337, 0.353], dtype=np.float32) + bay_lines[..., None]
+        rgb = rgb * (1.0 - parking_soft[..., None] * 0.95) + park_col * (parking_soft[..., None] * 0.95)
 
     # 3. Railway yard ballast corridor
+    rail_ch = np.zeros((res, res), dtype=np.float32)
     if wms_masks and "rail" in wms_masks:
         rail_alpha = wms_masks["rail"][..., 3] > 50
         rail_corridor = binary_dilation(rail_alpha, iterations=4)
-        rail_soft = gaussian_filter(rail_corridor.astype(np.float32), sigma=1.2)
-        rail_col = np.array([0.33, 0.30, 0.27], dtype=np.float32)
-        rgb = rgb * (1.0 - rail_soft[..., None] * 0.85) + rail_col * (rail_soft[..., None] * 0.85)
+        rail_ch = gaussian_filter(rail_corridor.astype(np.float32), sigma=1.2)
+        rail_col = np.array([0.31, 0.29, 0.27], dtype=np.float32)
+        rgb = rgb * (1.0 - rail_ch[..., None] * 0.85) + rail_col * (rail_ch[..., None] * 0.85)
 
-    # 4. Steep alpine limestone cliff faces (Valere / Tourbillon / escarpments)
-    # Applied after ground lawns/plazas so sheer cliffs always expose limestone rock!
-    cliff_t = np.clip((0.88 - normal_y) / (0.88 - 0.72), 0.0, 1.0)
+    # 4. Steep alpine limestone cliff faces (Valere / Tourbillon / escarpments; shielded under forest polygons matching outer shader)
+    forest_shield = forest_soft if np.any(forest_mask) else 0.0
+    cliff_t = np.clip((0.88 - normal_y) / (0.88 - 0.72), 0.0, 1.0) * (1.0 - forest_shield * 0.85)
     strata = 0.5 + 0.5 * np.sin(dem_asl * 0.85 + fbm * 3.0)
     cliff_col = (
-        np.array([0.48, 0.46, 0.42], dtype=np.float32)
+        np.array([0.46, 0.45, 0.43], dtype=np.float32)
         + (strata[..., None] - 0.5) * np.array([0.07, 0.07, 0.06], dtype=np.float32)
-        + (fbm2[..., None] - 0.5) * 0.05
+        + (fbm2[..., None] - 0.5) * 0.04
     )
     rgb = rgb * (1.0 - cliff_t[..., None]) + cliff_col * cliff_t[..., None]
 
@@ -1133,11 +1329,9 @@ def build_terrain_surface_texture(
     if wms_masks and "tlm_color" in wms_masks:
         c_rgb = wms_masks["tlm_color"][..., :3].astype(np.int16)
         cyan = (c_rgb[..., 2] - c_rgb[..., 0] > 55) & (c_rgb[..., 2] > 200) & (c_rgb[..., 1] > 170) & (c_rgb[..., 0] < 180)
-        # Heal blue river name text gaps inside the river polygon
         water_mask = binary_closing(cyan, structure=np.ones((9, 9)))
         water_mask &= elev_rel < 25.0
     else:
-        # Pure-DEM fallback for leveed river channels
         r_px = 60
         n_max = maximum_filter1d(dem_asl, size=r_px, axis=0, origin=-(r_px // 2))
         s_max = maximum_filter1d(dem_asl, size=r_px, axis=0, origin=(r_px // 2))
@@ -1157,43 +1351,58 @@ def build_terrain_surface_texture(
         water_col = np.array([0.13, 0.27, 0.34], dtype=np.float32) + (fbm[..., None] - 0.5) * 0.03
         rgb = rgb * (1.0 - water_soft[..., None] * 0.96) + water_col * (water_soft[..., None] * 0.96)
 
+    # 6. Crisp RSTR-aligned cool dark charcoal roadways ~(52, 54, 58) sRGB with zero grass bleed
     road_total = np.zeros((res, res), dtype=np.float32)
-    # 6. Roads, highway A9 & bridges (drawn after water so bridges span the Rhone!)
+    if np.any(tlm_road_mask):
+        road_total = np.maximum(road_total, gaussian_filter(tlm_road_mask.astype(np.float32), sigma=0.35))
     if wms_masks and "roads" in wms_masks:
         r_rgba = wms_masks["roads"]
-        r_rgb = r_rgba[..., :3].astype(np.int16)
         r_alpha = r_rgba[..., 3] > 80
-        # Major arterial / highway (orange/red/yellow in TLM roads) vs local streets
-        is_major = r_alpha & ((r_rgb[..., 0] - r_rgb[..., 2]) > 45)
-        is_minor = r_alpha & (~is_major)
-        minor_soft = gaussian_filter(is_minor.astype(np.float32), sigma=0.6)
-        major_soft = gaussian_filter(binary_dilation(is_major, iterations=1).astype(np.float32), sigma=0.7)
-        street_col = np.array([0.35, 0.34, 0.32], dtype=np.float32)
-        highway_col = np.array([0.25, 0.25, 0.26], dtype=np.float32)
-        rgb = rgb * (1.0 - minor_soft[..., None] * 0.72) + street_col * (minor_soft[..., None] * 0.72)
-        rgb = rgb * (1.0 - major_soft[..., None] * 0.88) + highway_col * (major_soft[..., None] * 0.88)
-        road_total = np.clip(np.maximum(minor_soft, major_soft), 0.0, 1.0)
+        wms_road_soft = gaussian_filter(r_alpha.astype(np.float32), sigma=0.45)
+        road_total = np.maximum(road_total, wms_road_soft)
+    road_total = np.clip(road_total, 0.0, 1.0)
+    road_charcoal = np.array([0.204, 0.212, 0.227], dtype=np.float32)
+    rgb = rgb * (1.0 - road_total[..., None] * 0.96) + road_charcoal * (road_total[..., None] * 0.96)
 
     # Darken slightly under exact building footprints for subtle ambient grounding
-    bldg_under = (mask_res | mask_ind | mask_fort) & (normal_y > 0.75)
+    bldg_under = all_bldg_mask & (normal_y > 0.75)
     rgb[bldg_under] *= 0.88
 
     # Build 2048x2048 RGBA8 surface class mask:
-    # R = rock_cliff, G = grass_vineyard, B = asphalt_gravel, A = water_channel
-    bldg_excl = binary_dilation((mask_res | mask_ind | mask_fort) & (normal_y > 0.72), iterations=1).astype(np.float32)
+    # R = rock_cliff
+    # G = vegetated green (grass / park / forest / vineyard; 0 on urban paving / road / bldg / water)
+    # B = urban paving vs road asphalt:
+    #     [0.34..0.60] (~0.48) = concrete sidewalks / courtyards / stone-paver plazas / civic yards
+    #     [0.80..0.94]         = road asphalt / parking asphalt / rail ballast / building footprints
+    #     < 0.25               = rural shoulders (never classified as urban concrete paver)
+    # A = water_channel
+    bldg_excl = binary_dilation(all_bldg_mask & (normal_y > 0.72), iterations=1).astype(np.float32)
     water_ch = gaussian_filter(water_mask.astype(np.float32), sigma=1.0) if np.any(water_mask) else np.zeros((res, res), dtype=np.float32)
-    rail_ch = gaussian_filter(binary_dilation(wms_masks["rail"][..., 3] > 50, iterations=4).astype(np.float32), sigma=1.2) if (wms_masks and "rail" in wms_masks) else np.zeros((res, res), dtype=np.float32)
-    asphalt_gravel = np.clip(np.maximum(bldg_excl, np.maximum(road_total, np.maximum(rail_ch, np.maximum(res_soft, np.maximum(ind_soft, fort_soft))))), 0.0, 1.0)
+    asphalt_road = np.clip(np.maximum(bldg_excl, np.maximum(road_total, np.maximum(parking_soft, np.maximum(runway_soft, rail_ch)))), 0.0, 1.0)
+    urban_paving = np.clip(np.maximum(sidewalk_soft, fort_y_soft if np.any(fort_yard_mask) else 0.0) * (1.0 - asphalt_road), 0.0, 1.0)
     rock_cliff = np.clip(cliff_t, 0.0, 1.0)
-    grass_vineyard = np.clip((1.0 - rock_cliff) * (1.0 - water_ch) * (1.0 - asphalt_gravel) * (1.0 - bldg_excl), 0.0, 1.0)
-    mask_full = np.stack([rock_cliff, grass_vineyard, asphalt_gravel, np.clip(water_ch, 0.0, 1.0)], axis=-1)
+    water_ch = np.clip(water_ch, 0.0, 1.0)
     step = max(1, res // SURFACE_MASK_RES)
-    if step > 1:
-        mask_ds = mask_full.reshape(SURFACE_MASK_RES, step, SURFACE_MASK_RES, step, 4).mean(axis=(1, 3))
-    else:
-        mask_ds = mask_full
+    def _ds(arr: np.ndarray) -> np.ndarray:
+        return arr.reshape(SURFACE_MASK_RES, step, SURFACE_MASK_RES, step).mean(axis=(1, 3)) if step > 1 else arr
+    rock_ds = _ds(rock_cliff)
+    water_ds = _ds(water_ch)
+    asph_ds = _ds(asphalt_road)
+    pav_ds = _ds(urban_paving)
+    bldg_ds = _ds(bldg_excl)
+    is_asph_ds = asph_ds >= 0.45
+    is_pav_ds = (pav_ds >= 0.45) & (~is_asph_ds)
+    asph_b_ds = np.where(is_asph_ds, np.clip(0.80 + 0.14 * asph_ds, 0.80, 0.94), asph_ds * 0.40)
+    pav_b_ds = np.where(is_pav_ds, np.clip(pav_ds * 0.48, 0.34, 0.48), pav_ds * 0.30)
+    b_ds = np.clip(np.maximum(asph_b_ds, pav_b_ds), 0.0, 1.0)
+    g_ds = np.clip((1.0 - rock_ds) * (1.0 - water_ds) * (1.0 - np.maximum(asph_ds, pav_ds)) * (1.0 - bldg_ds), 0.0, 1.0)
+    g_ds[is_asph_ds | is_pav_ds] = 0.0
+    mask_ds = np.stack([rock_ds, g_ds, b_ds, water_ds], axis=-1)
     mask_u8 = np.clip(np.round(mask_ds * 255.0), 0, 255).astype(np.uint8)
     mask_png_bytes = imagecodecs.png_encode(mask_u8, level=9)
+    if len(mask_png_bytes) > 2_500_000:
+        mask_u8 = (mask_u8 & 0xFC)
+        mask_png_bytes = imagecodecs.png_encode(mask_u8, level=9)
 
     rgb_u8 = np.clip(np.round(rgb * 255.0), 0, 255).astype(np.uint8)
     png_bytes = imagecodecs.png_encode(rgb_u8, level=9)
@@ -2700,6 +2909,7 @@ def main() -> None:
     parser.add_argument("--center-e", type=float, default=DEFAULT_CENTER_E)
     parser.add_argument("--center-n", type=float, default=DEFAULT_CENTER_N)
     parser.add_argument("--terrain-only", action="store_true", help="Re-bake 0.5m DEM, outer 49km DEM/mask, surface, mask & metadata.json while preserving existing tiles/ & buildings_manifest.json")
+    parser.add_argument("--surface-only", action="store_true", help="Re-bake terrain_surface.png, terrain_surface_mask.png & terrain_outer_mask.png from existing heightmap_05m.u16z + swissTLM3D")
     parser.add_argument("--outer-only", action="store_true", help="Bake 49.152km outer DEM (heightmap_outer.u16z), terrain_outer_mask.png & outer* metadata fields only")
     parser.add_argument("--cga-only", action="store_true", help="Re-bake Cut 13b CGA city (buildings_cga.bin, city_*.rcga, city_lod2_*.glb) preserving existing DEM & legacy tiles")
     parser.add_argument("--verify-rcga", action="store_true", help="Mechanically verify buildings_cga.bin + city_*.rcga + city_lod2_*.glb and exit")
@@ -2721,6 +2931,66 @@ def main() -> None:
 
     cE, cN = args.center_e, args.center_n
     e0, n0, e1, n1 = cE - HALF_EXTENT_M, cN - HALF_EXTENT_M, cE + HALF_EXTENT_M, cN + HALF_EXTENT_M
+
+    if args.surface_only:
+        meta_path = out_dir / "metadata.json"
+        existing_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        base_elev = float(existing_meta["baseElevationM"])
+        hm = load_heightmap_u16z(out_dir / existing_meta.get("heightmapFile", "heightmap_05m.u16z"))
+        hm_res = hm.shape[0]
+        step_s = (hm_res - 1) / float(SURFACE_TEX_RES - 1)
+        s_idx = np.arange(SURFACE_TEX_RES, dtype=np.float64) * step_s
+        rs, cs = np.meshgrid(s_idx, s_idx, indexing="ij")
+        surf_dem_asl = (map_coordinates(hm, [rs, cs], order=1, mode="nearest") + base_elev).astype(np.float32)
+
+        wms_masks = None
+        try:
+            wms_masks = acquire_wms_masks(cache_dir, e0, n0, e1, n1, SURFACE_TEX_RES)
+        except Exception as exc:
+            print(f"  [WMS warning] Falling back without WMS ({exc})")
+
+        fp_res_tris: list[np.ndarray] = []
+        fp_ind_tris: list[np.ndarray] = []
+        fp_fort_tris: list[np.ndarray] = []
+        gdb_paths, _ = acquire_swisstopo_buildings(cache_dir, e0, n0, e1, n1)
+        all_records = _read_swissbuildings_records(gdb_paths, e0, n0, e1, n1)
+        for _u, attrs, w_faces_enz, r_faces_enz, fl_faces_enz, _s_faces_enz in all_records:
+            all_enz = np.vstack(w_faces_enz + r_faces_enz + fl_faces_enz)
+            cx_enz, cy_enz = float(all_enz[:, 0].mean()), float(all_enz[:, 1].mean())
+            if not (e0 + 2.0 <= cx_enz <= e1 - 2.0 and n0 + 2.0 <= cy_enz <= n1 - 2.0):
+                continue
+            objektart = str(attrs.get("OBJEKTART", "") or "Gebaeude Einzelhaus")
+            name = str(attrs.get("NAME_KOMPLETT", "") or "")
+            r_rtd = [enz_to_rtd(f, cE, cN, base_elev) for f in r_faces_enz]
+            arch_style = classify_building(objektart, name, all_enz, r_rtd)
+            for rf in r_rtd:
+                if len(rf) >= 3:
+                    tris = triangulate_polygon_3d(rf)
+                    if arch_style == "fortress":
+                        fp_fort_tris.extend(tris)
+                    elif arch_style == "industrial":
+                        fp_ind_tris.extend(tris)
+                    else:
+                        fp_res_tris.extend(tris)
+
+        tlm_gdb = cache_dir / "swissTLM3D_2026_LV95_LN02.gdb"
+        print(f"[Sion Baker] Re-baking {SURFACE_TEX_RES}x{SURFACE_TEX_RES} terrain_surface.png + {SURFACE_MASK_RES}x{SURFACE_MASK_RES} terrain_surface_mask.png...")
+        surf_png, mask_png = build_terrain_surface_texture(
+            surf_dem_asl, base_elev, wms_masks, fp_res_tris, fp_ind_tris, fp_fort_tris,
+            tlm_gdb=tlm_gdb, center_e=cE, center_n=cN,
+        )
+        (out_dir / "terrain_surface.png").write_bytes(surf_png)
+        (out_dir / "terrain_surface_mask.png").write_bytes(mask_png)
+        print(f"  terrain_surface.png: {len(surf_png):,} B ({len(surf_png)/1e6:.2f} MB)")
+        print(f"  terrain_surface_mask.png: {len(mask_png):,} B ({len(mask_png)/1e6:.2f} MB)")
+        outer_meta = bake_outer_terrain(out_dir, cache_dir, cE, cN, base_elev, hm)
+        existing_meta.update(outer_meta)
+        meta_path.write_text(json.dumps(existing_meta, indent=2), encoding="utf-8")
+        total_assets_bytes = sum(p.stat().st_size for p in out_dir.rglob("*") if p.is_file())
+        print(f"[Sion Baker] Surface-only complete | Total assets/maps/sion = {total_assets_bytes/(1024*1024):.2f} MiB ({total_assets_bytes:,} B)")
+        if total_assets_bytes >= MAX_TOTAL_ASSETS_BYTES:
+            raise RuntimeError(f"Total asset budget exceeded: {total_assets_bytes} bytes >= {MAX_TOTAL_ASSETS_BYTES}")
+        return
 
     if args.outer_only:
         meta_path = out_dir / "metadata.json"
@@ -2830,9 +3100,11 @@ def main() -> None:
             else:
                 fp_res_tris.extend((t1, t2))
 
+        tlm_gdb = cache_dir / "swissTLM3D_2026_LV95_LN02.gdb"
         print(f"[Sion Baker] Synthesizing {SURFACE_TEX_RES}x{SURFACE_TEX_RES} terrain_surface.png + {SURFACE_MASK_RES}x{SURFACE_MASK_RES} terrain_surface_mask.png...")
         surf_png, mask_png = build_terrain_surface_texture(
-            surf_dem_asl, base_elev, wms_masks, fp_res_tris, fp_ind_tris, fp_fort_tris
+            surf_dem_asl, base_elev, wms_masks, fp_res_tris, fp_ind_tris, fp_fort_tris,
+            tlm_gdb=tlm_gdb, center_e=cE, center_n=cN,
         )
         surf_path = out_dir / "terrain_surface.png"
         surf_path.write_bytes(surf_png)
@@ -3004,8 +3276,10 @@ def main() -> None:
 
     # Bake 4096x4096 terrain_surface.png albedo + 2048x2048 terrain_surface_mask.png
     print(f"[Sion Baker] Synthesizing {SURFACE_TEX_RES}x{SURFACE_TEX_RES} terrain_surface.png + {SURFACE_MASK_RES}x{SURFACE_MASK_RES} terrain_surface_mask.png...")
+    tlm_gdb = cache_dir / "swissTLM3D_2026_LV95_LN02.gdb"
     surf_png, mask_png = build_terrain_surface_texture(
-        surf_dem_asl, base_elev, wms_masks, fp_res_tris, fp_ind_tris, fp_fort_tris
+        surf_dem_asl, base_elev, wms_masks, fp_res_tris, fp_ind_tris, fp_fort_tris,
+        tlm_gdb=tlm_gdb, center_e=cE, center_n=cN,
     )
     surf_path = out_dir / "terrain_surface.png"
     surf_path.write_bytes(surf_png)

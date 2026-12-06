@@ -93,6 +93,7 @@ public partial class WorldCityRenderer : Node3D
         return arr;
     }
     private ShaderMaterial? _intactMaterial;
+    private ShaderMaterial? _lod2Material;
     private ImageTexture? _neutralDamageTex;
     private ImageTexture? _neutralDemTex;
     private Texture? _demTex;
@@ -151,6 +152,10 @@ public partial class WorldCityRenderer : Node3D
         {
             ApplyDemParams(_intactMaterial);
         }
+        if (_lod2Material is not null)
+        {
+            ApplyDemParams(_lod2Material);
+        }
         for (int i = 0; i < _tiles.Count; i++)
         {
             if (_tiles[i].TileMaterial is { } mat)
@@ -192,7 +197,12 @@ public partial class WorldCityRenderer : Node3D
         _neutralDemTex = ImageTexture.CreateFromImage(neutralDemImg);
 
         _intactMaterial = new ShaderMaterial { Shader = _intactShader };
+        _intactMaterial.SetShaderParameter("is_lod2", false);
         ApplyDemParams(_intactMaterial);
+
+        _lod2Material = new ShaderMaterial { Shader = _intactShader };
+        _lod2Material.SetShaderParameter("is_lod2", true);
+        ApplyDemParams(_lod2Material);
     }
 
     private void SyncInternal(SionMapData sionMap, SionCityDestructionState? destruction, Vector3 camPos)
@@ -332,6 +342,11 @@ public partial class WorldCityRenderer : Node3D
                     t.SyncedDamageVer = curDamageVer;
                     t.UsingNearMaterial = true;
                 }
+                else if (destruction is null && !ReferenceEquals(t.Instance.MaterialOverride, _intactMaterial))
+                {
+                    t.Instance.MaterialOverride = _intactMaterial;
+                    t.UsingNearMaterial = false;
+                }
             }
             else
             {
@@ -346,9 +361,9 @@ public partial class WorldCityRenderer : Node3D
                 {
                     t.Instance.Mesh = t.Lod2Mesh;
                 }
-                if (t.UsingNearMaterial || !ReferenceEquals(t.Instance.MaterialOverride, _intactMaterial))
+                if (t.UsingNearMaterial || !ReferenceEquals(t.Instance.MaterialOverride, _lod2Material))
                 {
-                    t.Instance.MaterialOverride = _intactMaterial;
+                    t.Instance.MaterialOverride = _lod2Material;
                     t.UsingNearMaterial = false;
                 }
                 lod2Count++;
@@ -488,6 +503,7 @@ public partial class WorldCityRenderer : Node3D
             t.TileMaterial = new ShaderMaterial { Shader = _shader };
             t.TileMaterial.SetShaderParameter("damage_tex", t.DamageTex);
             t.TileMaterial.SetShaderParameter("has_damage_tex", 1f);
+            t.TileMaterial.SetShaderParameter("is_lod2", false);
             ApplyDemParams(t.TileMaterial);
         }
 
@@ -853,7 +869,7 @@ public partial class WorldCityRenderer : Node3D
                 arrays[(int)Mesh.ArrayType.Index] = idx.ToArray();
 
                 outMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
-                outMesh.SurfaceSetMaterial(0, _intactMaterial);
+                outMesh.SurfaceSetMaterial(0, _lod2Material);
             }
             return outMesh;
         }

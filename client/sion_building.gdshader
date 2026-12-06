@@ -20,6 +20,7 @@ uniform float dem_min_y = 0.0;
 uniform float dem_scale_span = 0.0;
 uniform float dem_grid_res = 6145.0;
 uniform float map_size = 3072.0;
+uniform bool is_lod2 = false;
 
 varying vec3 v_world_pos;
 varying vec3 v_world_normal;
@@ -187,6 +188,7 @@ void fragment() {
 	vec3 wp = v_world_pos;
 	vec3 cam_d = wp - CAMERA_POSITION_WORLD;
 	float cam_d2 = dot(cam_d, cam_d);
+	float cam_dist = sqrt(cam_d2);
 
 	float dmg = 0.0;
 	int strat_id = infer_stratigraphy_from_palette(v_pal_id);
@@ -210,7 +212,6 @@ void fragment() {
 
 	if (mid_detail) {
 		vec3 wn = normalize(v_world_normal);
-		float cam_dist = sqrt(cam_d2);
 		bool ultra_near = cam_d2 <= 1225.0; // 35m: sub-10cm stipple & fine stone grain
 		t_u = (abs(wn.y) > 0.85)
 			? vec3(1.0, 0.0, 0.0)
@@ -621,17 +622,106 @@ void fragment() {
 			NORMAL = normalize((VIEW_MATRIX * vec4(perturbed_wn, 0.0)).xyz);
 		}
 	} else {
-		// Distant LOD2 (> 100m): crisp cheap window grid + road lines + soot tint (zero procedural noise/Voronoi/fBm)
-		if ((v_pal_id >= 2 && v_pal_id <= 6) && is_wall && v_win_cols > 0 && v_edge_ao > 0.78) {
-			float col_u = fract(v_uv.x * float(v_win_cols));
-			float story_v = fract(v_uv.y / 3.1);
-			if (col_u > 0.26 && col_u < 0.74 && story_v > 0.28 && story_v < 0.78) {
-				albedo = vec3(0.036, 0.056, 0.088);
-				rough = 0.14;
-				metal = 0.08;
-				spec = 0.85;
+		// Distant LOD1/LOD2 (> 100m): AA UV-driven CGA windows out to Lod1DistanceM (450m) on RcgaMesh,
+		// or world-metric LOD2 facades when is_lod2 is true (never on RcgaMesh v_win_cols==0 piers).
+		if (!is_lod2 && v_win_cols > 0) {
+			if ((v_pal_id >= 2 && v_pal_id <= 6) && is_wall && v_edge_ao > 0.78) {
+				float uv_win_fade = 1.0 - smoothstep(350.0, 450.0, cam_dist);
+				if (uv_win_fade > 0.01) {
+					float u_phase = v_uv.x * float(v_win_cols);
+					float y_phase = v_uv.y / 3.1;
+					float aa_u = clamp(fwidth(u_phase) * 1.1, 0.012, 0.24);
+					float aa_y = clamp(fwidth(y_phase) * 1.1, 0.012, 0.24);
+					float nyq = 1.0 - smoothstep(0.35, 0.72, max(fwidth(u_phase), fwidth(y_phase)));
+					float col_u = fract(u_phase);
+					float story_v = fract(y_phase);
+					float win_u = smoothstep(0.26 - aa_u, 0.26 + aa_u, col_u) * (1.0 - smoothstep(0.74 - aa_u, 0.74 + aa_u, col_u));
+					float win_y = smoothstep(0.28 - aa_y, 0.28 + aa_y, story_v) * (1.0 - smoothstep(0.78 - aa_y, 0.78 + aa_y, story_v));
+					float win_m = win_u * win_y * nyq * uv_win_fade;
+					albedo = mix(albedo, vec3(0.036, 0.056, 0.088), win_m);
+					rough = mix(rough, 0.18, win_m);
+					metal = mix(metal, 0.08, win_m);
+					spec = mix(spec, 0.85, win_m);
+				}
 			}
-		} else if (v_pal_id == 11) {
+		} else if (is_lod2 && is_wall) {
+			vec3 wn = normalize(v_world_normal);
+			vec2 wall_t = normalize(vec2(-wn.z, wn.x));
+			float u_m = dot(wp.xz, wall_t);
+			float y_m = wp.y;
+			float b_seed = hash21(floor(wp.xz * 0.08) + vec2(float(v_pal_id) * 3.17, 1.3));
+
+			if (v_pal_id == 1 || v_pal_id == 19 || v_pal_id == 25 || v_pal_id == 0) {
+				// Fortress / stone masonry exemption: coarse ashlar modulation, no apartment grid
+				float s_u = u_m * 0.45 + b_seed * 0.7;
+				float s_y = y_m * 1.10;
+				float s_nyq = 1.0 - smoothstep(0.35, 0.75, max(fwidth(s_u), fwidth(s_y)));
+				float course_n = hash21(vec2(floor(s_u), floor(s_y)));
+				albedo *= mix(1.0, mix(0.86, 1.12, course_n), s_nyq * 0.75);
+			} else if (v_pal_id == 9) {
+				// Corrugated steel warehouse exemption: vertical ribbing + sparse clerestory band
+				float rib_phase = u_m * 2.5;
+				float rib_nyq = 1.0 - smoothstep(0.25, 0.65, fwidth(rib_phase));
+				float rib = 0.5 + 0.5 * sin(rib_phase * 6.28318);
+				albedo *= mix(1.0, mix(0.88, 1.10, rib), rib_nyq * 0.7);
+				float cl_y = fract(y_m / 6.0);
+				float aa_cl = clamp(fwidth(y_m / 6.0) * 1.1, 0.015, 0.22);
+				float cl_nyq = 1.0 - smoothstep(0.35, 0.72, fwidth(y_m / 6.0));
+				float cl_win = smoothstep(0.72 - aa_cl, 0.72 + aa_cl, cl_y) * (1.0 - smoothstep(0.88 - aa_cl, 0.88 + aa_cl, cl_y)) * cl_nyq;
+				albedo = mix(albedo, vec3(0.05, 0.08, 0.11), cl_win * 0.85);
+				rough = mix(rough, 0.28, cl_win);
+			} else if ((v_pal_id >= 2 && v_pal_id <= 8) || v_pal_id == 10 || v_pal_id == 26) {
+				// World-metric LOD2 Swiss facades (3.15m stories x 2.70m bays, fwidth AA)
+				float plinth_clear = 1.0;
+				if (has_dem_tex > 0.5) {
+					float max_idx = dem_grid_res - 1.0;
+					vec2 dem_uv = ((wp.xz + map_size * 0.5) / map_size * max_idx + 0.5) / dem_grid_res;
+					float terrain_y = dem_min_y + textureLod(base_dem_tex, clamp(dem_uv, vec2(0.0), vec2(1.0)), 0.0).r * dem_scale_span;
+					float h_local = max(0.0, wp.y - terrain_y);
+					float plinth_m = 1.0 - smoothstep(0.65, 1.05, h_local);
+					albedo *= mix(1.0, 0.68, plinth_m);
+					rough = mix(rough, 0.92, plinth_m);
+					plinth_clear = smoothstep(0.75, 1.05, h_local);
+				}
+
+				float u_phase = u_m / 2.70 + b_seed * 1.37;
+				float y_phase = y_m / 3.15 + b_seed * 0.27;
+				float fw_u = fwidth(u_phase);
+				float fw_y = fwidth(y_phase);
+				float aa_u = clamp(fw_u * 1.1, 0.015, 0.24);
+				float aa_y = clamp(fw_y * 1.1, 0.015, 0.24);
+				float nyq = 1.0 - smoothstep(0.32, 0.72, max(fw_u, fw_y));
+
+				float fu = fract(u_phase);
+				float fy = fract(y_phase);
+				float band_w = (1.0 - smoothstep(0.18 - aa_y, 0.18 + aa_y, fy)) * smoothstep(0.0, aa_y, fy);
+				albedo = mix(albedo, albedo + vec3(0.06), band_w * nyq * plinth_clear);
+
+				float win_u = smoothstep(0.22 - aa_u, 0.22 + aa_u, fu) * (1.0 - smoothstep(0.78 - aa_u, 0.78 + aa_u, fu));
+				float win_y = smoothstep(0.34 - aa_y, 0.34 + aa_y, fy) * (1.0 - smoothstep(0.82 - aa_y, 0.82 + aa_y, fy));
+				float win_m = win_u * win_y * nyq * plinth_clear;
+
+				vec3 view_dir_w = normalize(CAMERA_POSITION_WORLD - wp);
+				float ndotv = clamp(dot(wn, view_dir_w), 0.0, 1.0);
+				float fresnel = pow(1.0 - ndotv, 3.0);
+				float top_reveal = smoothstep(0.68, 0.82, fy);
+				vec3 glass_col = mix(vec3(0.05, 0.08, 0.11), vec3(0.025, 0.04, 0.06), top_reveal * 0.60);
+				glass_col = mix(glass_col, vec3(0.16, 0.24, 0.36), fresnel * 0.35);
+
+				albedo = mix(albedo, glass_col, win_m);
+				rough = mix(rough, 0.28, win_m);
+				metal = mix(metal, 0.06, win_m);
+				spec = mix(spec, 0.75, win_m);
+			}
+		} else if (v_world_normal.y >= 0.35 && (v_pal_id == 15 || v_pal_id == 16 || v_pal_id == 17)) {
+			// Roof parapet / ridge contrast at drone distance
+			float tile_p = dot(wp.xz, vec2(0.7071, 0.7071)) * 1.4;
+			float tile_nyq = 1.0 - smoothstep(0.30, 0.70, fwidth(tile_p));
+			float ridge_shade = mix(0.86, 1.08, clamp(v_world_normal.y, 0.35, 1.0));
+			float course = 0.5 + 0.5 * cos(tile_p * 6.28318);
+			albedo *= ridge_shade * mix(1.0, mix(0.90, 1.08, course), tile_nyq * 0.55);
+		}
+		if (v_pal_id == 11) {
 			albedo = vec3(0.036, 0.056, 0.088);
 			rough = 0.14;
 			metal = 0.08;

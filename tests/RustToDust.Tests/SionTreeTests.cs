@@ -34,6 +34,44 @@ namespace RustToDust.Tests
             }
             Assert.True(totalBytes <= 13_000_000L, $"Expected Sion tree assets + bin <= 12.4 MiB, got {totalBytes:N0} B");
 
+            long totalSionBytes = 0;
+            foreach (var f in Directory.EnumerateFiles(sion.DirectoryPath, "*", SearchOption.AllDirectories))
+            {
+                totalSionBytes += new FileInfo(f).Length;
+            }
+            Assert.True(totalSionBytes < 85L * 1024L * 1024L,
+                $"Expected assets/maps/sion total < 85 MiB (89,128,960 B), got {totalSionBytes:N0} B");
+
+            string catJson = File.ReadAllText(Path.Combine(treesDir, "trees_catalog.json"));
+            using var catDoc = JsonDocument.Parse(catJson);
+            var copseSlugs = new HashSet<string>(StringComparer.Ordinal);
+            int archCount = 0;
+            foreach (var arch in catDoc.RootElement.GetProperty("archetypes").EnumerateArray())
+            {
+                archCount++;
+                string glbRel = arch.GetProperty("glb").GetString() ?? "";
+                string impAlbRel = arch.GetProperty("impostorAlbedo").GetString() ?? "";
+                string impNrmRel = arch.GetProperty("impostorNormal").GetString() ?? "";
+                string glbPath = Path.Combine(treesDir, glbRel);
+                string impAlbPath = Path.Combine(treesDir, impAlbRel);
+                string impNrmPath = Path.Combine(treesDir, impNrmRel);
+                Assert.True(File.Exists(glbPath) && new FileInfo(glbPath).Length > 1024, $"Missing/empty archetype GLB: {glbRel}");
+                Assert.True(File.Exists(impAlbPath) && new FileInfo(impAlbPath).Length > 1024, $"Missing/empty impostor albedo: {impAlbRel}");
+                Assert.True(File.Exists(impNrmPath) && new FileInfo(impNrmPath).Length > 1024, $"Missing/empty impostor normal: {impNrmRel}");
+                if (arch.GetProperty("variant").GetInt32() == 2)
+                {
+                    copseSlugs.Add(arch.GetProperty("slug").GetString() ?? "");
+                    Assert.InRange(arch.GetProperty("canonicalHeightM").GetSingle(), 10.0f, 16.5f);
+                }
+            }
+            Assert.Equal(21, archCount);
+            Assert.Contains("pinus_copse_v2", copseSlugs);
+            Assert.Contains("picea_copse_v2", copseSlugs);
+            Assert.Contains("quercus_copse_v2", copseSlugs);
+            Assert.Contains("populus_copse_v2", copseSlugs);
+
+            int copseVariantCount = 0;
+
             bool hasSequoia = false;
             bool hasCedrus = false;
             bool hasMonumentalPlane = false;
@@ -63,6 +101,15 @@ namespace RustToDust.Tests
 
                 Assert.InRange(t.HeightM, 4.0f, 38.0f);
                 Assert.InRange(t.TrunkRadiusM, 0.10f, 1.20f);
+                Assert.InRange(t.Variant, (byte)0, (byte)2);
+                if (t.Variant == 2)
+                {
+                    copseVariantCount++;
+                    Assert.True(t.Species is SionTreeSpecies.PinusSylvestris or SionTreeSpecies.QuercusPubescens
+                        or SionTreeSpecies.PopulusNigra or SionTreeSpecies.PiceaAbies,
+                        $"Unexpected Variant=2 species {t.Species} on tree {t.TreeId}");
+                    Assert.True(t.HeightM >= 8.5f, $"Expected Variant=2 copse HeightM >= 8.5m, got {t.HeightM:F2}m on tree {t.TreeId}");
+                }
 
                 if (t.Species == SionTreeSpecies.Sequoiadendron &&
                     MathF.Sqrt((t.X - seqWx) * (t.X - seqWx) + (t.Z - seqWz) * (t.Z - seqWz)) < 0.25f)
@@ -80,6 +127,8 @@ namespace RustToDust.Tests
                     hasMonumentalPlane = true;
                 }
             }
+
+            Assert.True(copseVariantCount >= 1000, $"Expected >= 1000 Variant=2 MW5 copse slots, got {copseVariantCount}");
 
             Assert.True(hasSequoia, "Expected Planta d'en Haut Sequoiadendron at exact Sion coordinates");
             Assert.True(hasCedrus, "Expected Lebanon Cedrus at exact Sion coordinates");

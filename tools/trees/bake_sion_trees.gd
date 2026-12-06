@@ -81,7 +81,7 @@ func _copy_shared_textures() -> void:
 	var copies := {
 		"res://addons/cosmo_tree_gen/textures/bark.png": "bark.png",
 		"res://addons/cosmo_tree_gen/textures/branchlet_01.png": "branchlet_broadleaf.png",
-		"res://demo/textures/branchlet_02.png": "branchlet_oak.png",
+		"res://demo/textures/branchlet_05.png": "branchlet_oak.png",
 		"res://addons/cosmo_tree_gen/textures/branchlet_03.png": "branchlet_orchard.png",
 		"res://demo/textures/branchlet_04.png": "branchlet_birch.png",
 		"res://demo/textures/branchlet_06.png": "branchlet_spruce.png",
@@ -192,8 +192,8 @@ func _build_species_specs() -> Array[Dictionary]:
 			"speciesId": 0, "speciesName": "PinusSylvestris", "variant": v,
 			"slug": "pinus_sylvestris_v%d" % v, "seed": 1100 + v * 37,
 			"trunk": t, "levels": [b0, b1], "foliage": f,
-			"leafTex": "pine", "barkTint": Color(0.76, 0.54, 0.40), "leafTint": Color(0.56, 0.68, 0.44),
-			"backlight": Color(0.32, 0.42, 0.18), "stumpH": 2.2 + v * 0.3,
+			"leafTex": "pine", "barkTint": Color(0.76, 0.54, 0.40), "leafTint": Color(0.24, 0.56, 0.22),
+			"backlight": Color(0.28, 0.48, 0.22), "stumpH": 2.2 + v * 0.3,
 		})
 
 	# 1: QuercusPubescens (Downy Oak - Valere / Tourbillon limestone cliffs)
@@ -224,8 +224,8 @@ func _build_species_specs() -> Array[Dictionary]:
 			"speciesId": 1, "speciesName": "QuercusPubescens", "variant": v,
 			"slug": "quercus_pubescens_v%d" % v, "seed": 2200 + v * 41,
 			"trunk": t, "levels": [b0, b1], "foliage": f,
-			"leafTex": "oak", "barkTint": Color(0.56, 0.50, 0.44), "leafTint": Color(0.62, 0.70, 0.40),
-			"backlight": Color(0.38, 0.46, 0.20), "stumpH": 1.9 + v * 0.4,
+			"leafTex": "oak", "barkTint": Color(0.56, 0.50, 0.44), "leafTint": Color(0.36, 0.68, 0.22),
+			"backlight": Color(0.46, 0.66, 0.20), "stumpH": 1.9 + v * 0.4,
 		})
 
 	# 2: PopulusNigra (Black Poplar - Rhone levees & valley floor)
@@ -257,8 +257,8 @@ func _build_species_specs() -> Array[Dictionary]:
 			"speciesId": 2, "speciesName": "PopulusNigra", "variant": v,
 			"slug": "populus_nigra_v%d" % v, "seed": 3300 + v * 53,
 			"trunk": t, "levels": [b0, b1], "foliage": f,
-			"leafTex": "broadleaf", "barkTint": Color(0.68, 0.65, 0.58), "leafTint": Color(0.66, 0.78, 0.46),
-			"backlight": Color(0.45, 0.55, 0.25), "stumpH": 2.4 + v * 0.3,
+			"leafTex": "broadleaf", "barkTint": Color(0.68, 0.65, 0.58), "leafTint": Color(0.39, 0.73, 0.25),
+			"backlight": Color(0.48, 0.68, 0.22), "stumpH": 2.4 + v * 0.3,
 		})
 
 	# 3: PlatanusAcerifolia (London Plane - urban avenues & parks)
@@ -289,8 +289,8 @@ func _build_species_specs() -> Array[Dictionary]:
 			"speciesId": 3, "speciesName": "PlatanusAcerifolia", "variant": v,
 			"slug": "platanus_acerifolia_v%d" % v, "seed": 4400 + v * 61,
 			"trunk": t, "levels": [b0, b1], "foliage": f,
-			"leafTex": "broadleaf", "barkTint": Color(0.76, 0.72, 0.62), "leafTint": Color(0.64, 0.76, 0.42),
-			"backlight": Color(0.45, 0.52, 0.24), "stumpH": 2.3 + v * 0.4,
+			"leafTex": "broadleaf", "barkTint": Color(0.76, 0.72, 0.62), "leafTint": Color(0.38, 0.72, 0.24),
+			"backlight": Color(0.48, 0.66, 0.20), "stumpH": 2.3 + v * 0.4,
 		})
 
 	# 4: BetulaPendula (Silver Birch - slender white trunk, weeping crown)
@@ -322,8 +322,8 @@ func _build_species_specs() -> Array[Dictionary]:
 			"speciesId": 4, "speciesName": "BetulaPendula", "variant": v,
 			"slug": "betula_pendula_v%d" % v, "seed": 5500 + v * 67,
 			"trunk": t, "levels": [b0, b1], "foliage": f,
-			"leafTex": "birch", "barkTint": Color(0.92, 0.90, 0.86), "leafTint": Color(0.70, 0.82, 0.46),
-			"backlight": Color(0.48, 0.56, 0.26), "stumpH": 1.8 + v * 0.3,
+			"leafTex": "birch", "barkTint": Color(0.92, 0.90, 0.86), "leafTint": Color(0.42, 0.75, 0.26),
+			"backlight": Color(0.50, 0.68, 0.24), "stumpH": 1.8 + v * 0.3,
 		})
 
 	# 5: PiceaAbies (Norway Spruce - ravines / higher slopes)
@@ -354,8 +354,8 @@ func _build_species_specs() -> Array[Dictionary]:
 			"speciesId": 5, "speciesName": "PiceaAbies", "variant": v,
 			"slug": "picea_abies_v%d" % v, "seed": 6600 + v * 71,
 			"trunk": t, "levels": [b0], "foliage": f,
-			"leafTex": "spruce", "barkTint": Color(0.54, 0.42, 0.34), "leafTint": Color(0.42, 0.56, 0.36),
-			"backlight": Color(0.24, 0.34, 0.16), "stumpH": 2.0 + v * 0.4,
+			"leafTex": "spruce", "barkTint": Color(0.54, 0.42, 0.34), "leafTint": Color(0.22, 0.54, 0.21),
+			"backlight": Color(0.26, 0.46, 0.20), "stumpH": 2.0 + v * 0.4,
 		})
 
 	# 6: MalusOrchard (Orchard Apple / Apricot - valley orchards)
@@ -386,8 +386,8 @@ func _build_species_specs() -> Array[Dictionary]:
 			"speciesId": 6, "speciesName": "MalusOrchard", "variant": v,
 			"slug": "malus_orchard_v%d" % v, "seed": 7700 + v * 79,
 			"trunk": t, "levels": [b0, b1], "foliage": f,
-			"leafTex": "orchard", "barkTint": Color(0.62, 0.54, 0.46), "leafTint": Color(0.68, 0.78, 0.44),
-			"backlight": Color(0.45, 0.52, 0.24), "stumpH": 1.6 + v * 0.2,
+			"leafTex": "orchard", "barkTint": Color(0.62, 0.54, 0.46), "leafTint": Color(0.40, 0.74, 0.24),
+			"backlight": Color(0.48, 0.66, 0.22), "stumpH": 1.6 + v * 0.2,
 		})
 
 	# 7: Sequoiadendron (Arbre Remarquable - Planta d'en Haut Giant Sequoia)
@@ -418,8 +418,8 @@ func _build_species_specs() -> Array[Dictionary]:
 		"speciesId": 7, "speciesName": "Sequoiadendron", "variant": 0,
 		"slug": "sequoiadendron_v0", "seed": 8801,
 		"trunk": seq_t, "levels": [seq_b0], "foliage": seq_f,
-		"leafTex": "spruce", "barkTint": Color(0.72, 0.42, 0.30), "leafTint": Color(0.46, 0.60, 0.38),
-		"backlight": Color(0.28, 0.38, 0.18), "stumpH": 2.8,
+		"leafTex": "spruce", "barkTint": Color(0.72, 0.42, 0.30), "leafTint": Color(0.24, 0.56, 0.22),
+		"backlight": Color(0.28, 0.48, 0.22), "stumpH": 2.8,
 	})
 
 	# 8: Cedrus (Arbre Remarquable - Cimetiere Saint-Francois / Pratifori Lebanon Cedar)
@@ -450,8 +450,8 @@ func _build_species_specs() -> Array[Dictionary]:
 		"speciesId": 8, "speciesName": "Cedrus", "variant": 0,
 		"slug": "cedrus_v0", "seed": 8901,
 		"trunk": ced_t, "levels": [ced_b0, ced_b1], "foliage": ced_f,
-		"leafTex": "spruce", "barkTint": Color(0.58, 0.52, 0.46), "leafTint": Color(0.48, 0.64, 0.46),
-		"backlight": Color(0.30, 0.42, 0.24), "stumpH": 2.6,
+		"leafTex": "spruce", "barkTint": Color(0.58, 0.52, 0.46), "leafTint": Color(0.26, 0.58, 0.25),
+		"backlight": Color(0.30, 0.50, 0.24), "stumpH": 2.6,
 	})
 
 	# 9: PlatanusMonumental (Arbre Remarquable - En Ville / Planta Monumental Plane)
@@ -481,8 +481,155 @@ func _build_species_specs() -> Array[Dictionary]:
 		"speciesId": 9, "speciesName": "PlatanusMonumental", "variant": 0,
 		"slug": "platanus_monumental_v0", "seed": 9001,
 		"trunk": pm_t, "levels": [pm_b0, pm_b1], "foliage": pm_f,
-		"leafTex": "broadleaf", "barkTint": Color(0.78, 0.74, 0.64), "leafTint": Color(0.64, 0.76, 0.42),
-		"backlight": Color(0.45, 0.52, 0.24), "stumpH": 2.7,
+		"leafTex": "broadleaf", "barkTint": Color(0.78, 0.74, 0.64), "leafTint": Color(0.38, 0.72, 0.24),
+		"backlight": Color(0.48, 0.66, 0.20), "stumpH": 2.7,
+	})
+
+	# MW5-style Multi-Tree Forest Copses (variant = 2, 3-4 clustered stems spanning 8-12m merged crown, -1.45m slope root sink)
+	# 0v2: pinus_copse_v2 (4 clustered Scots pines, canonicalHeightM ~14.5m)
+	var cp0_t := CosmoTrunkParams.new()
+	cp0_t.quality = 1
+	cp0_t.height = 10.8
+	cp0_t.radius_bottom = 0.30
+	cp0_t.radius_top = 0.04
+	cp0_t.lean = 0.95
+	cp0_t.wobble = 0.24
+	cp0_t.flare = 0.32
+	cp0_t.sink_depth = 1.45
+	var cp0_b0 := _branch_level(6, 0.46, 0.97, 70.0, 0.38, 0.54, 1, 0.34, 0.16, true, 0.08,
+		_make_curve([Vector2(0.0, 1.0), Vector2(0.5, 0.88), Vector2(1.0, 0.35)]))
+	var cp0_f := CosmoFoliageParams.new()
+	cp0_f.type = CosmoFoliageParams.Type.LEAVES
+	cp0_f.leaf_count = 3
+	cp0_f.leaf_tip = true
+	cp0_f.leaf_size = 2.05
+	cp0_f.leaf_length_influence = 0.35
+	cp0_f.leaf_start = 0.12
+	cp0_f.leaf_angle = 36.0
+	cp0_f.leaf_double = true
+	cp0_f.leaf_canopy_normals = 0.68
+	cp0_f.leaf_inner_ao = 0.40
+	specs.append({
+		"speciesId": 0, "speciesName": "PinusSylvestris", "variant": 2,
+		"slug": "pinus_copse_v2", "seed": 12100,
+		"trunk": cp0_t, "levels": [cp0_b0], "foliage": cp0_f,
+		"leafTex": "pine", "barkTint": Color(0.76, 0.54, 0.40), "leafTint": Color(0.24, 0.56, 0.22),
+		"backlight": Color(0.28, 0.48, 0.22), "stumpH": 2.1,
+		"copseStems": [
+			Vector4(0.0, 0.0, 0.0, 1.02),
+			Vector4(1.85, 0.0, 1.05, 0.94),
+			Vector4(-1.75, 0.0, 1.15, 0.90),
+			Vector4(0.10, 0.0, -1.95, 0.96),
+		],
+	})
+
+	# 1v2: quercus_copse_v2 (4 clustered Downy Oaks, canonicalHeightM ~13.5m)
+	var cp1_t := CosmoTrunkParams.new()
+	cp1_t.quality = 1
+	cp1_t.height = 7.6
+	cp1_t.radius_bottom = 0.31
+	cp1_t.radius_top = 0.05
+	cp1_t.lean = 1.05
+	cp1_t.wobble = 0.32
+	cp1_t.flare = 0.45
+	cp1_t.sink_depth = 1.45
+	var cp1_b0 := _branch_level(5, 0.26, 0.94, 56.0, 0.52, 0.60, 1, 0.48, 0.28, true, 0.05)
+	var cp1_f := CosmoFoliageParams.new()
+	cp1_f.type = CosmoFoliageParams.Type.LEAVES
+	cp1_f.leaf_count = 3
+	cp1_f.leaf_tip = true
+	cp1_f.leaf_size = 1.95
+	cp1_f.leaf_length_influence = 0.32
+	cp1_f.leaf_start = 0.08
+	cp1_f.leaf_angle = 40.0
+	cp1_f.leaf_double = true
+	cp1_f.leaf_canopy_normals = 0.72
+	cp1_f.leaf_inner_ao = 0.38
+	specs.append({
+		"speciesId": 1, "speciesName": "QuercusPubescens", "variant": 2,
+		"slug": "quercus_copse_v2", "seed": 12200,
+		"trunk": cp1_t, "levels": [cp1_b0], "foliage": cp1_f,
+		"leafTex": "oak", "barkTint": Color(0.56, 0.50, 0.44), "leafTint": Color(0.36, 0.68, 0.22),
+		"backlight": Color(0.46, 0.66, 0.20), "stumpH": 1.9,
+		"copseStems": [
+			Vector4(0.0, 0.0, 0.0, 1.02),
+			Vector4(1.70, 0.0, 0.95, 0.92),
+			Vector4(-1.60, 0.0, 0.95, 0.90),
+			Vector4(-0.10, 0.0, -1.75, 0.95),
+		],
+	})
+
+	# 2v2: populus_copse_v2 (3 clustered Black Poplars / riparian curtain, canonicalHeightM ~15m)
+	var cp2_t := CosmoTrunkParams.new()
+	cp2_t.quality = 1
+	cp2_t.height = 11.2
+	cp2_t.radius_bottom = 0.34
+	cp2_t.radius_top = 0.04
+	cp2_t.lean = 0.55
+	cp2_t.wobble = 0.16
+	cp2_t.flare = 0.36
+	cp2_t.sink_depth = 1.45
+	var cp2_b0 := _branch_level(8, 0.22, 0.95, 34.0, 0.36, 0.48, 1, 0.22, 0.78, true, 0.0,
+		_make_curve([Vector2(0.0, 0.70), Vector2(0.5, 1.0), Vector2(1.0, 0.38)]))
+	var cp2_f := CosmoFoliageParams.new()
+	cp2_f.type = CosmoFoliageParams.Type.LEAVES
+	cp2_f.leaf_count = 4
+	cp2_f.leaf_tip = true
+	cp2_f.leaf_size = 1.95
+	cp2_f.leaf_length_influence = 0.28
+	cp2_f.leaf_start = 0.08
+	cp2_f.leaf_angle = 34.0
+	cp2_f.leaf_double = true
+	cp2_f.leaf_canopy_normals = 0.64
+	cp2_f.leaf_inner_ao = 0.42
+	specs.append({
+		"speciesId": 2, "speciesName": "PopulusNigra", "variant": 2,
+		"slug": "populus_copse_v2", "seed": 12300,
+		"trunk": cp2_t, "levels": [cp2_b0], "foliage": cp2_f,
+		"leafTex": "broadleaf", "barkTint": Color(0.68, 0.65, 0.58), "leafTint": Color(0.39, 0.73, 0.25),
+		"backlight": Color(0.48, 0.68, 0.22), "stumpH": 2.3,
+		"copseStems": [
+			Vector4(0.0, 0.0, 0.0, 1.04),
+			Vector4(2.55, 0.0, 1.45, 0.95),
+			Vector4(-2.45, 0.0, -1.55, 0.91),
+		],
+	})
+
+	# 5v2: picea_copse_v2 (4 clustered Alpine Spruces, canonicalHeightM ~14.2m)
+	var cp5_t := CosmoTrunkParams.new()
+	cp5_t.quality = 1
+	cp5_t.height = 13.5
+	cp5_t.radius_bottom = 0.29
+	cp5_t.radius_top = 0.02
+	cp5_t.lean = 0.22
+	cp5_t.wobble = 0.10
+	cp5_t.flare = 0.34
+	cp5_t.sink_depth = 1.45
+	var cp5_b0 := _branch_level(9, 0.18, 0.96, 84.0, 0.32, 0.48, 1, 0.12, -0.50, false, 0.0,
+		_make_curve([Vector2(0.0, 0.95), Vector2(0.55, 0.58), Vector2(1.0, 0.10)]))
+	var cp5_f := CosmoFoliageParams.new()
+	cp5_f.type = CosmoFoliageParams.Type.LEAVES
+	cp5_f.leaf_count = 3
+	cp5_f.leaf_tip = true
+	cp5_f.leaf_size = 1.95
+	cp5_f.leaf_length_influence = 0.35
+	cp5_f.leaf_start = 0.06
+	cp5_f.leaf_angle = 28.0
+	cp5_f.leaf_double = true
+	cp5_f.leaf_canopy_normals = 0.58
+	cp5_f.leaf_inner_ao = 0.42
+	specs.append({
+		"speciesId": 5, "speciesName": "PiceaAbies", "variant": 2,
+		"slug": "picea_copse_v2", "seed": 12400,
+		"trunk": cp5_t, "levels": [cp5_b0], "foliage": cp5_f,
+		"leafTex": "spruce", "barkTint": Color(0.54, 0.42, 0.34), "leafTint": Color(0.22, 0.54, 0.21),
+		"backlight": Color(0.26, 0.46, 0.20), "stumpH": 2.0,
+		"copseStems": [
+			Vector4(0.0, 0.0, 0.0, 1.02),
+			Vector4(1.80, 0.0, 1.00, 0.92),
+			Vector4(-1.70, 0.0, 1.05, 0.88),
+			Vector4(0.08, 0.0, -1.85, 0.95),
+		],
 	})
 
 	return specs
@@ -612,56 +759,227 @@ func _verify_mesh_colors(mesh: ArrayMesh, label: String) -> void:
 		quit(4)
 
 
+func _merge_stem_meshes(meshes: Array[ArrayMesh], stems: Array) -> ArrayMesh:
+	var surf_buckets: Dictionary = {}
+	var surf_order: Array[String] = []
+	var surf_mats: Dictionary = {}
+
+	for k in meshes.size():
+		var src := meshes[k]
+		var stem: Vector4 = stems[k]
+		var offset := Vector3(stem.x, stem.y, stem.z)
+		var sc := stem.w
+		var yaw := float(k) * 2.0943951
+		var rot := Basis(Vector3.UP, yaw)
+		var xform := Transform3D(rot.scaled(Vector3(sc, sc, sc)), offset)
+		var n_rot := rot
+
+		for s in src.get_surface_count():
+			var sname := src.surface_get_name(s)
+			if sname.is_empty():
+				sname = "surface_%d" % s
+			if not surf_buckets.has(sname):
+				surf_buckets[sname] = {
+					"verts": PackedVector3Array(),
+					"norms": PackedVector3Array(),
+					"uvs": PackedVector2Array(),
+					"colors": PackedColorArray(),
+					"indices": PackedInt32Array(),
+				}
+				surf_order.append(sname)
+				surf_mats[sname] = src.surface_get_material(s)
+
+			var b: Dictionary = surf_buckets[sname]
+			var arrays := src.surface_get_arrays(s)
+			var v_arr: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+			var n_arr: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+			var uv_arr: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV]
+			var c_arr: PackedColorArray = arrays[Mesh.ARRAY_COLOR]
+			var i_arr: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+
+			var base_v := (b["verts"] as PackedVector3Array).size()
+			var dst_v: PackedVector3Array = b["verts"]
+			var dst_n: PackedVector3Array = b["norms"]
+			var dst_uv: PackedVector2Array = b["uvs"]
+			var dst_c: PackedColorArray = b["colors"]
+			var dst_i: PackedInt32Array = b["indices"]
+
+			for vi in v_arr.size():
+				dst_v.push_back(xform * v_arr[vi])
+				dst_n.push_back((n_rot * n_arr[vi]).normalized())
+				if vi < uv_arr.size():
+					dst_uv.push_back(uv_arr[vi])
+				if vi < c_arr.size():
+					dst_c.push_back(c_arr[vi])
+			for ii in i_arr.size():
+				dst_i.push_back(base_v + i_arr[ii])
+
+	var out := ArrayMesh.new()
+	for sname: String in surf_order:
+		var b: Dictionary = surf_buckets[sname]
+		var arr := []
+		arr.resize(Mesh.ARRAY_MAX)
+		arr[Mesh.ARRAY_VERTEX] = b["verts"]
+		arr[Mesh.ARRAY_NORMAL] = b["norms"]
+		if not (b["uvs"] as PackedVector2Array).is_empty():
+			arr[Mesh.ARRAY_TEX_UV] = b["uvs"]
+		if not (b["colors"] as PackedColorArray).is_empty():
+			arr[Mesh.ARRAY_COLOR] = b["colors"]
+		arr[Mesh.ARRAY_INDEX] = b["indices"]
+		out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+		var si := out.get_surface_count() - 1
+		out.surface_set_name(si, sname)
+		if surf_mats[sname] != null:
+			out.surface_set_material(si, surf_mats[sname])
+	return out
+
+
+func _compute_octahedral_bounds(mesh: ArrayMesh) -> Dictionary:
+	var bounds := mesh.get_aabb()
+	var center := Vector3(0.0, bounds.get_center().y, 0.0)
+	var radius := 0.0
+	for s in mesh.get_surface_count():
+		var verts: PackedVector3Array = mesh.surface_get_arrays(s)[Mesh.ARRAY_VERTEX]
+		for v: Vector3 in verts:
+			radius = maxf(radius, v.distance_squared_to(center))
+	radius = sqrt(radius)
+	var frame_pixels := floori(float(IMPOSTOR_RES) / IMPOSTOR_FRAMES / 4.0) * 4.0
+	var imp_scale := radius * frame_pixels / maxf(1.0, frame_pixels - 4.0)
+	return {"scale": imp_scale, "offsetY": center.y}
+
+
 func _bake_archetype(spec: Dictionary, capture_impostors: bool) -> Dictionary:
 	var slug: String = spec["slug"]
+	var is_copse: bool = spec.has("copseStems")
 
-	var intact_tree := CosmoTree.new()
-	_configure_tree(intact_tree, spec, true, true)
-	get_root().add_child(intact_tree)
-	intact_tree.generate()
+	var lod0: ArrayMesh
+	var lod1: ArrayMesh
+	var lod2: ArrayMesh
+	var charred_lod: ArrayMesh
+	var stump_mesh: ArrayMesh
 
-	var lod0 := intact_tree.get_meshes(0)[0].mesh as ArrayMesh
-	var lod1 := intact_tree.get_meshes(1)[0].mesh as ArrayMesh
-	var lod2 := intact_tree.get_meshes(2)[0].mesh as ArrayMesh
-	_verify_mesh_colors(lod0, slug + "_LOD0")
-	_verify_mesh_colors(lod1, slug + "_LOD1")
-	_verify_mesh_colors(lod2, slug + "_LOD2")
+	var imp_scale := 0.0
+	var imp_offset_y := 0.0
+
+	if not is_copse:
+		var intact_tree := CosmoTree.new()
+		_configure_tree(intact_tree, spec, true, true)
+		get_root().add_child(intact_tree)
+		intact_tree.generate()
+
+		lod0 = intact_tree.get_meshes(0)[0].mesh as ArrayMesh
+		lod1 = intact_tree.get_meshes(1)[0].mesh as ArrayMesh
+		lod2 = intact_tree.get_meshes(2)[0].mesh as ArrayMesh
+		_verify_mesh_colors(lod0, slug + "_LOD0")
+		_verify_mesh_colors(lod1, slug + "_LOD1")
+		_verify_mesh_colors(lod2, slug + "_LOD2")
+
+		var ob := _compute_octahedral_bounds(lod0)
+		imp_scale = float(ob["scale"])
+		imp_offset_y = float(ob["offsetY"])
+		if capture_impostors:
+			var imp := await ImpostorGen.bake_octahedral_images(intact_tree, IMPOSTOR_FRAMES, IMPOSTOR_RES)
+			var alb_img: Image = imp["albedo"]
+			var nrm_img: Image = imp["normal"]
+			alb_img.save_png(_out_dir.path_join(slug + "_impostor_albedo.png"))
+			nrm_img.save_png(_out_dir.path_join(slug + "_impostor_normal.png"))
+			imp_scale = float(imp["scale"])
+			imp_offset_y = float((imp["position_offset"] as Vector3).y)
+
+		intact_tree.queue_free()
+
+		var charred_spec := spec.duplicate(false)
+		var charred_levels: Array[CosmoBranchLevel] = []
+		for l: CosmoBranchLevel in spec["levels"]:
+			var cl := l.duplicate(true) as CosmoBranchLevel
+			cl.broken_chance = maxf(cl.broken_chance, 0.35)
+			charred_levels.append(cl)
+		charred_spec["levels"] = charred_levels
+		var charred_tree := CosmoTree.new()
+		_configure_tree(charred_tree, charred_spec, true, false)
+		get_root().add_child(charred_tree)
+		charred_tree.generate()
+		charred_lod = _darken_charred_mesh(charred_tree.get_meshes(2)[0].mesh as ArrayMesh)
+		_verify_mesh_colors(charred_lod, slug + "_CharredSkeleton")
+		charred_tree.queue_free()
+
+		stump_mesh = _build_snapped_stump_mesh(spec)
+		_verify_mesh_colors(stump_mesh, slug + "_SnappedStump")
+	else:
+		var stems: Array = spec["copseStems"]
+		var lod0_parts: Array[ArrayMesh] = []
+		var lod1_parts: Array[ArrayMesh] = []
+		var lod2_parts: Array[ArrayMesh] = []
+		var charred_parts: Array[ArrayMesh] = []
+		var stump_parts: Array[ArrayMesh] = []
+
+		for k in stems.size():
+			var stem_spec := spec.duplicate(false)
+			stem_spec["seed"] = int(spec["seed"]) + k * 137
+			var st_tree := CosmoTree.new()
+			_configure_tree(st_tree, stem_spec, true, true)
+			get_root().add_child(st_tree)
+			st_tree.generate()
+			lod0_parts.append(st_tree.get_meshes(0)[0].mesh as ArrayMesh)
+			lod1_parts.append(st_tree.get_meshes(1)[0].mesh as ArrayMesh)
+			lod2_parts.append(st_tree.get_meshes(2)[0].mesh as ArrayMesh)
+			st_tree.queue_free()
+
+			var c_spec := stem_spec.duplicate(false)
+			var c_levels: Array[CosmoBranchLevel] = []
+			for l: CosmoBranchLevel in stem_spec["levels"]:
+				var cl := l.duplicate(true) as CosmoBranchLevel
+				cl.broken_chance = maxf(cl.broken_chance, 0.35)
+				c_levels.append(cl)
+			c_spec["levels"] = c_levels
+			var ch_tree := CosmoTree.new()
+			_configure_tree(ch_tree, c_spec, true, false)
+			get_root().add_child(ch_tree)
+			ch_tree.generate()
+			charred_parts.append(_darken_charred_mesh(ch_tree.get_meshes(2)[0].mesh as ArrayMesh))
+			ch_tree.queue_free()
+
+			stump_parts.append(_build_snapped_stump_mesh(stem_spec))
+
+		lod0 = _merge_stem_meshes(lod0_parts, stems)
+		lod1 = _merge_stem_meshes(lod1_parts, stems)
+		lod2 = _merge_stem_meshes(lod2_parts, stems)
+		charred_lod = _merge_stem_meshes(charred_parts, stems)
+		stump_mesh = _merge_stem_meshes(stump_parts, stems)
+
+		_verify_mesh_colors(lod0, slug + "_LOD0")
+		_verify_mesh_colors(lod1, slug + "_LOD1")
+		_verify_mesh_colors(lod2, slug + "_LOD2")
+		_verify_mesh_colors(charred_lod, slug + "_CharredSkeleton")
+		_verify_mesh_colors(stump_mesh, slug + "_SnappedStump")
+
+		var ob := _compute_octahedral_bounds(lod0)
+		imp_scale = float(ob["scale"])
+		imp_offset_y = float(ob["offsetY"])
+		if capture_impostors:
+			var copse_host := CosmoTree.new()
+			copse_host.auto_generate = false
+			get_root().add_child(copse_host)
+			# CosmoTree._ready() unconditionally invokes generate() once; replace its placeholder nodes with merged lod0.
+			for child in copse_host.get_children():
+				copse_host.remove_child(child)
+				child.free()
+			var copse_mi := MeshInstance3D.new()
+			copse_mi.name = CosmoTree.COMBINED_NODE_NAME
+			copse_mi.mesh = lod0
+			copse_host.add_child(copse_mi)
+			var imp := await ImpostorGen.bake_octahedral_images(copse_host, IMPOSTOR_FRAMES, IMPOSTOR_RES)
+			var alb_img: Image = imp["albedo"]
+			var nrm_img: Image = imp["normal"]
+			alb_img.save_png(_out_dir.path_join(slug + "_impostor_albedo.png"))
+			nrm_img.save_png(_out_dir.path_join(slug + "_impostor_normal.png"))
+			imp_scale = float(imp["scale"])
+			imp_offset_y = float((imp["position_offset"] as Vector3).y)
+			copse_host.queue_free()
 
 	var bounds := lod0.get_aabb()
 	var canon_h := maxf(bounds.end.y, (spec["trunk"] as CosmoTrunkParams).height)
 	var canon_r := (spec["trunk"] as CosmoTrunkParams).radius_bottom
-
-	var imp_scale := canon_h * 0.65
-	var imp_offset_y := canon_h * 0.5
-	if capture_impostors:
-		var imp := await ImpostorGen.bake_octahedral_images(intact_tree, IMPOSTOR_FRAMES, IMPOSTOR_RES)
-		var alb_img: Image = imp["albedo"]
-		var nrm_img: Image = imp["normal"]
-		alb_img.save_png(_out_dir.path_join(slug + "_impostor_albedo.png"))
-		nrm_img.save_png(_out_dir.path_join(slug + "_impostor_normal.png"))
-		imp_scale = float(imp["scale"])
-		imp_offset_y = float((imp["position_offset"] as Vector3).y)
-
-	intact_tree.queue_free()
-
-	# Charred skeleton: leafless, broken limbs, darkened COLOR.r
-	var charred_spec := spec.duplicate(false)
-	var charred_levels: Array[CosmoBranchLevel] = []
-	for l: CosmoBranchLevel in spec["levels"]:
-		var cl := l.duplicate(true) as CosmoBranchLevel
-		cl.broken_chance = maxf(cl.broken_chance, 0.35)
-		charred_levels.append(cl)
-	charred_spec["levels"] = charred_levels
-	var charred_tree := CosmoTree.new()
-	_configure_tree(charred_tree, charred_spec, true, false)
-	get_root().add_child(charred_tree)
-	charred_tree.generate()
-	var charred_lod := _darken_charred_mesh(charred_tree.get_meshes(2)[0].mesh as ArrayMesh)
-	_verify_mesh_colors(charred_lod, slug + "_CharredSkeleton")
-	charred_tree.queue_free()
-
-	var stump_mesh := _build_snapped_stump_mesh(spec)
-	_verify_mesh_colors(stump_mesh, slug + "_SnappedStump")
 
 	# Export single GLB containing all 5 named MeshInstance3D states (no embedded textures)
 	var export_root := Node3D.new()
