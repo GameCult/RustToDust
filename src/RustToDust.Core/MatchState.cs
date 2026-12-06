@@ -1917,8 +1917,10 @@ namespace RustToDust.Core
 
             if (SionMap is not null)
             {
+                CgaBuildingMeta activeCenterBldg = default;
+                float activeRoofY = float.NegativeInfinity;
                 bool centerOverBuilding = SionCity is not null
-                    ? SionCity.TryGetActiveRoofAt(x, z, 0f, out var activeCenterBldg, out float activeRoofY)
+                    ? SionCity.TryGetActiveRoofAt(x, z, 0f, out activeCenterBldg, out activeRoofY)
                     : SionMap.TryGetBuildingAt(x, z, 0f, out _);
                 bool lateralWallOverlap = centerOverBuilding || IsSolidBuildingAtXz(x, z, footRadius);
 
