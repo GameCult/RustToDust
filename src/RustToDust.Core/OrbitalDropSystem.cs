@@ -1005,17 +1005,17 @@ namespace RustToDust.Core
                 return;
             }
             pod.AllowFlatRoofLanding = human.IsHuman && _state.MapKind == ArenaMapKind.Sion;
-            pod.SteerForwardCmd = Math.Clamp(human.ThrottleCmd, -1f, 1f);
-            pod.SteerRightCmd = Math.Clamp(human.SteerCmd, -1f, 1f);
+            pod.SteerForwardCmd = MatchRules.SanitizeFiniteClamp(human.ThrottleCmd, -1f, 1f);
+            pod.SteerRightCmd = MatchRules.SanitizeFiniteClamp(human.SteerCmd, -1f, 1f);
 
-            float dx = human.AimX - pod.X;
-            float dz = human.AimZ - pod.Z;
-            float d2 = dx * dx + dz * dz;
-            if (float.IsFinite(d2) && d2 > 0.25f)
+            double dx = (double)human.AimX - pod.X;
+            double dz = (double)human.AimZ - pod.Z;
+            double d2 = dx * dx + dz * dz;
+            if (double.IsFinite(d2) && d2 > 0.25)
             {
-                float inv = 1f / MathF.Sqrt(d2);
-                pod.LookForwardX = dx * inv;
-                pod.LookForwardZ = dz * inv;
+                double inv = 1.0 / Math.Sqrt(d2);
+                pod.LookForwardX = (float)(dx * inv);
+                pod.LookForwardZ = (float)(dz * inv);
                 pod.Yaw = MathF.Atan2(pod.LookForwardX, pod.LookForwardZ);
             }
         }

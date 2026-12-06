@@ -336,6 +336,24 @@ namespace RustToDust.Core
             return rad;
         }
 
+        public const float MaxAimWorldCoord = 10_000f;
+
+        public static float SanitizeFiniteClamp(float value, float min, float max, float fallback = 0f) =>
+            float.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
+
+        private static float SanitizeAimCoord(float candidate, float current, float defaultCoord)
+        {
+            if (float.IsFinite(candidate))
+            {
+                return Math.Clamp(candidate, -MaxAimWorldCoord, MaxAimWorldCoord);
+            }
+            if (float.IsFinite(current))
+            {
+                return Math.Clamp(current, -MaxAimWorldCoord, MaxAimWorldCoord);
+            }
+            return float.IsFinite(defaultCoord) ? Math.Clamp(defaultCoord, -MaxAimWorldCoord, MaxAimWorldCoord) : 0f;
+        }
+
         private static void ApplyContenderMotionAndFire(
             MatchState state,
             ContenderState c,
@@ -350,24 +368,24 @@ namespace RustToDust.Core
         {
             if (c.IsInDropPod)
             {
-                c.ThrottleCmd = Math.Clamp(throttle, -1f, 1f);
-                c.SteerCmd = Math.Clamp(steer, -1f, 1f);
+                c.ThrottleCmd = SanitizeFiniteClamp(throttle, -1f, 1f);
+                c.SteerCmd = SanitizeFiniteClamp(steer, -1f, 1f);
                 c.VerticalThrottleCmd = 0f;
-                c.AimX = float.IsFinite(aimWorldX) ? aimWorldX : c.AimX;
-                c.AimY = float.IsFinite(aimWorldY) ? aimWorldY : float.NaN;
-                c.AimZ = float.IsFinite(aimWorldZ) ? aimWorldZ : c.AimZ;
+                c.AimX = SanitizeAimCoord(aimWorldX, c.AimX, c.X);
+                c.AimY = float.IsFinite(aimWorldY) ? Math.Clamp(aimWorldY, -MaxAimWorldCoord, MaxAimWorldCoord) : float.NaN;
+                c.AimZ = SanitizeAimCoord(aimWorldZ, c.AimZ, c.Z);
                 c.FireCmd = false;
                 c.BrakeCmd = false;
                 state.OrbitalDrop.ApplyPlayerSteerInput(c);
                 return;
             }
 
-            c.ThrottleCmd = Math.Clamp(throttle, -1f, 1f);
-            c.SteerCmd = Math.Clamp(steer, -1f, 1f);
-            c.VerticalThrottleCmd = Math.Clamp(verticalThrottle, -1f, 1f);
-            c.AimX = float.IsFinite(aimWorldX) ? aimWorldX : c.AimX;
-            c.AimY = float.IsFinite(aimWorldY) ? aimWorldY : float.NaN;
-            c.AimZ = float.IsFinite(aimWorldZ) ? aimWorldZ : c.AimZ;
+            c.ThrottleCmd = SanitizeFiniteClamp(throttle, -1f, 1f);
+            c.SteerCmd = SanitizeFiniteClamp(steer, -1f, 1f);
+            c.VerticalThrottleCmd = SanitizeFiniteClamp(verticalThrottle, -1f, 1f);
+            c.AimX = SanitizeAimCoord(aimWorldX, c.AimX, c.X);
+            c.AimY = float.IsFinite(aimWorldY) ? Math.Clamp(aimWorldY, -MaxAimWorldCoord, MaxAimWorldCoord) : float.NaN;
+            c.AimZ = SanitizeAimCoord(aimWorldZ, c.AimZ, c.Z);
             c.FireCmd = fire;
             c.BrakeCmd = brake;
         }

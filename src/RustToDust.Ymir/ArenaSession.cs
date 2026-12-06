@@ -219,7 +219,12 @@ namespace RustToDust.Ymir
             c.BrakeCmd = false;
             c.ResetAimTracker(c.Yaw);
 
-            if (isHuman)
+            if (!isHuman)
+            {
+                _botBrains[contenderId]?.Reset(State.Seed, contenderId, c.SquadId, State.MapKind);
+                _botTelemetry[contenderId] = default;
+            }
+            else
             {
                 State.GetOrCreateObserverState(contenderId);
             }
@@ -1035,6 +1040,34 @@ namespace RustToDust.Ymir
                 _contenderBodies.Remove(c.Id);
             }
             _contenderWalkers.Remove(c.Id);
+            if (State.ObserverStates.TryGetValue(c.Id, out var ownObs))
+            {
+                ownObs.DetectedByCount = 0;
+                foreach (var mem in ownObs.ContenderContacts.Values)
+                {
+                    mem.VisibleToPlayer = false;
+                    mem.FaintHorizonPing = false;
+                    mem.HasEverBeenSeen = false;
+                    mem.LastSeenAge = float.PositiveInfinity;
+                }
+                foreach (var mem in ownObs.SpectatorContacts.Values)
+                {
+                    mem.VisibleToPlayer = false;
+                    mem.FaintHorizonPing = false;
+                    mem.HasEverBeenSeen = false;
+                    mem.LastSeenAge = float.PositiveInfinity;
+                }
+            }
+            foreach (var otherObs in State.ObserverStates.Values)
+            {
+                if (otherObs.ContenderContacts.TryGetValue(c.Id, out var cMem))
+                {
+                    cMem.VisibleToPlayer = false;
+                    cMem.FaintHorizonPing = false;
+                    cMem.HasEverBeenSeen = false;
+                    cMem.LastSeenAge = float.PositiveInfinity;
+                }
+            }
             if (c.IsGroundedActive)
             {
                 if (State.Terrain.IsHeightmapMode)
@@ -1573,6 +1606,12 @@ namespace RustToDust.Ymir
 
         private bool HasSpectatorLos(SpectatorState spec, RingContact target)
         {
+            float dx = target.X - spec.X;
+            float dz = target.Z - spec.Z;
+            if (dx * dx + dz * dz > 550f * 550f)
+            {
+                return false;
+            }
             return HasLineOfSight(
                 spec.X, MatchRules.GetObserverEyeY(spec.Y, spec.Grid.Spec), spec.Z,
                 target.X, MatchRules.GetTargetAimY(target.Y, target.HalfHeight, target.RideHeight), target.Z);
@@ -2458,7 +2497,7 @@ namespace RustToDust.Ymir
                 c.AiTargetContenderId = decision.DiagnosticTargetContenderId;
                 c.AimTracker.HasTarget = decision.DiagnosticTargetContenderId.HasValue;
                 c.AimTracker.TargetId = decision.DiagnosticTargetContenderId ?? -1;
-                c.AiAimSpreadRad = MathF.Max(0f, decision.ExtraSpreadRad);
+                c.AiAimSpreadRad = MatchRules.SanitizeFiniteClamp(decision.ExtraSpreadRad, 0f, MathF.PI);
             }
         }
 
@@ -2685,8 +2724,9 @@ namespace RustToDust.Ymir
             }
 
             int visDropCount = 0;
-            float maxDropRange = self.IsInDropPod ? 600f : 400f;
+            float maxDropRange = self.IsInDropPod ? 260f : 345f;
             float maxDropRangeSq = maxDropRange * maxDropRange;
+            float selfEyeY = MatchRules.GetObserverEyeY(self.Y, self.Grid.Spec);
             var drops = State.GroundDrops;
             if (drops.Count > _obsDropsScratch.Length)
             {
@@ -2706,7 +2746,7 @@ namespace RustToDust.Ymir
                     continue;
                 }
                 float groundY = State.Terrain.SampleHeight(drop.X, drop.Z);
-                if (!IsPointInPeerPvs(self.Id, drop.X, groundY + 1.0f, drop.Z))
+                if (!HasLineOfSight(self.X, selfEyeY + 0.5f, self.Z, drop.X, groundY + 1.25f, drop.Z))
                 {
                     continue;
                 }
@@ -2722,41 +2762,45 @@ namespace RustToDust.Ymir
             }
 
             int visOrdCount = 0;
-            const float maxOrdRangeSq = 300f * 300f;
-            ulong selfStableId = ContenderStableIdBase + (ulong)self.Id;
-            var pool = Ordnance.PoolSpan;
-            for (int i = 0; i < pool.Length && visOrdCount < _obsOrdnanceScratch.Length; i++)
+            if (Ordnance.ActiveCount > 0)
             {
-                ref readonly var inst = ref pool[i];
-                if (!inst.Active)
+                const float maxOrdRangeSq = 300f * 300f;
+                ulong selfStableId = ContenderStableIdBase + (ulong)self.Id;
+                var pool = Ordnance.PoolSpan;
+                for (int i = 0; i < pool.Length && visOrdCount < _obsOrdnanceScratch.Length; i++)
                 {
-                    continue;
-                }
-                float dx = inst.Pos.X - self.X;
-                float dz = inst.Pos.Z - self.Z;
-                if (dx * dx + dz * dz > maxOrdRangeSq)
-                {
-                    continue;
-                }
-                if (!IsPointInPeerPvs(self.Id, inst.Pos.X, inst.Pos.Y, inst.Pos.Z))
-                {
-                    continue;
-                }
+                    ref readonly var inst = ref pool[i];
+                    if (!inst.Active)
+                    {
+                        continue;
+                    }
+                    float dx = inst.Pos.X - self.X;
+                    float dz = inst.Pos.Z - self.Z;
+                    if (dx * dx + dz * dz > maxOrdRangeSq)
+                    {
+                        continue;
+                    }
+                    if (!IsPointInPeerPvs(self.Id, inst.Pos.X, inst.Pos.Y, inst.Pos.Z))
+                    {
+                        continue;
+                    }
 
-                bool isHostile = inst.IsSpectatorShooter ||
-                                 (inst.ShooterContenderId != self.Id && !State.AreAllies(self.Id, inst.ShooterContenderId));
-                _obsOrdnanceScratch[visOrdCount++] = new BotVisibleOrdnance(
-                    OrdnanceId: inst.OrdnanceId,
-                    Motion: inst.Def.Motion,
-                    VisualShape: inst.Def.VisualShape,
-                    Position: inst.Pos,
-                    Velocity: inst.Vel,
-                    ThreatRadius: MathF.Max(inst.Def.SplashRadius, inst.Def.ProximityRadius),
-                    IsHostile: isHostile,
-                    IsTargetingSelf: inst.TargetStableId == selfStableId);
+                    bool isHostile = inst.IsSpectatorShooter ||
+                                     (inst.ShooterContenderId != self.Id && !State.AreAllies(self.Id, inst.ShooterContenderId));
+                    _obsOrdnanceScratch[visOrdCount++] = new BotVisibleOrdnance(
+                        OrdnanceId: inst.OrdnanceId,
+                        Motion: inst.Def.Motion,
+                        VisualShape: inst.Def.VisualShape,
+                        Position: inst.Pos,
+                        Velocity: inst.Vel,
+                        ThreatRadius: MathF.Max(inst.Def.SplashRadius, inst.Def.ProximityRadius),
+                        IsHostile: isHostile,
+                        IsTargetingSelf: inst.TargetStableId == selfStableId);
+                }
             }
 
             int visPodCount = 0;
+            const float maxPodSensorSq = BotWorldQueryAdapter.SensorLimitMeters * BotWorldQueryAdapter.SensorLimitMeters;
             var activePods = State.OrbitalDrop.ActivePods;
             if (activePods.Count > _obsPodsScratch.Length)
             {
@@ -2769,10 +2813,11 @@ namespace RustToDust.Ymir
                                    (pod.ContenderId == self.Id || State.AreAllies(self.Id, pod.ContenderId));
                 if (!isOwnOrAlly)
                 {
-                    bool inPvs = pod.PodKind == OrbitalPodKind.Contender
-                        ? IsEntityInPeerPvs(self.Id, true, pod.ContenderId)
-                        : IsPointInPeerPvs(self.Id, pod.X, pod.Y, pod.Z);
-                    if (!inPvs)
+                    float pdx = pod.X - self.X;
+                    float pdy = pod.Y - self.Y;
+                    float pdz = pod.Z - self.Z;
+                    if (pdx * pdx + pdy * pdy + pdz * pdz > maxPodSensorSq ||
+                        !IsPointInPeerPvs(self.Id, pod.X, pod.Y + 1.5f, pod.Z))
                     {
                         continue;
                     }
@@ -2838,11 +2883,11 @@ namespace RustToDust.Ymir
 
         private void UpdateObserverDetectionMemories(bool advanceAge = true)
         {
-            // Pass 1: compute directed contender-to-contender LOS once per alive non-ally pair (reused for both VisibleToPlayer and DetectedByCount).
+            // Pass 1: compute directed contender-to-contender LOS once per grounded alive non-ally pair (reused for both VisibleToPlayer and DetectedByCount).
             for (int h = 0; h < State.Contenders.Count; h++)
             {
                 var obs = State.Contenders[h];
-                if (!obs.Alive)
+                if (!obs.IsGroundedActive)
                 {
                     for (int i = 0; i < State.Contenders.Count; i++)
                     {
@@ -2855,7 +2900,7 @@ namespace RustToDust.Ymir
                 for (int i = 0; i < State.Contenders.Count; i++)
                 {
                     var c = State.Contenders[i];
-                    if (c.Id == obs.Id || !c.Alive || State.AreAllies(obs.Id, c.Id))
+                    if (c.Id == obs.Id || !c.IsGroundedActive || State.AreAllies(obs.Id, c.Id))
                     {
                         _directContenderLos[obs.Id, c.Id] = false;
                         continue;
@@ -2899,6 +2944,7 @@ namespace RustToDust.Ymir
                 float pEyeY = MatchRules.GetObserverEyeY(obs.Y, obs.Grid.Spec);
                 int detectedBy = 0;
                 bool fullPvsObserver = obs.IsHuman;
+                bool obsInDropPod = obs.IsInDropPod;
 
                 for (int i = 0; i < State.Contenders.Count; i++)
                 {
@@ -2941,6 +2987,21 @@ namespace RustToDust.Ymir
                         continue;
                     }
 
+                    // Drop-pod freefall/landing never records ground radar ghosts across the map;
+                    // network PVS for human observers still runs via ComputeConservativePvs.
+                    if (obsInDropPod || c.IsInDropPod)
+                    {
+                        mem.VisibleToPlayer = false;
+                        mem.FaintHorizonPing = false;
+                        if (advanceAge && mem.HasEverBeenSeen)
+                        {
+                            mem.LastSeenAge += FixedDt;
+                        }
+                        _contenderPvs[obs.Id, i] = !EnableNetworkPvs ||
+                            (fullPvsObserver && ComputeConservativePvs(obs, pEyeY, c.X, c.Y, c.Z, c.Grid.Spec));
+                        continue;
+                    }
+
                     float dxC = c.X - obs.X;
                     float dzC = c.Z - obs.Z;
                     float distSqC = dxC * dxC + dzC * dzC;
@@ -2976,6 +3037,7 @@ namespace RustToDust.Ymir
                 }
 
                 const float maxHorizonSq = MatchState.TouristHorizonMaxRange * MatchState.TouristHorizonMaxRange;
+                const float botNeutralSpecRangeSq = 320f * 320f;
                 for (int i = 0; i < State.Spectators.Spectators.Count; i++)
                 {
                     var s = State.Spectators.Spectators[i];
@@ -2993,7 +3055,22 @@ namespace RustToDust.Ymir
                     float sdz = s.Z - obs.Z;
                     float sDistSq = sdx * sdx + sdz * sdz;
 
-                    if (!fullPvsObserver && s.Stance == SpectatorStance.Neutral && sDistSq > maxHorizonSq)
+                    if (obsInDropPod)
+                    {
+                        mem.VisibleToPlayer = false;
+                        mem.FaintHorizonPing = false;
+                        if (advanceAge && mem.HasEverBeenSeen)
+                        {
+                            mem.LastSeenAge += FixedDt;
+                        }
+                        _spectatorPvs[obs.Id, i] = !EnableNetworkPvs ||
+                            (fullPvsObserver &&
+                             (s.Stance != SpectatorStance.Neutral || sDistSq <= 260f * 260f) &&
+                             ComputeConservativePvs(obs, pEyeY, s.X, s.Y, s.Z, s.Grid.Spec));
+                        continue;
+                    }
+
+                    if (!fullPvsObserver && s.Stance == SpectatorStance.Neutral && sDistSq > botNeutralSpecRangeSq)
                     {
                         mem.VisibleToPlayer = false;
                         mem.FaintHorizonPing = false;
@@ -3027,7 +3104,7 @@ namespace RustToDust.Ymir
                         }
 
                         bool horizonPing = false;
-                        if (s.RadarSignature >= 0.9f && sDistSq <= maxHorizonSq)
+                        if (fullPvsObserver && s.RadarSignature >= 0.9f && sDistSq <= maxHorizonSq)
                         {
                             horizonPing = HasLineOfSight(
                                 obs.X, pEyeY + 14f, obs.Z,
@@ -3488,11 +3565,13 @@ namespace RustToDust.Ymir
             float aimX,
             float aimZ)
         {
-            Vector3 aimFromCenter = new Vector3(aimX - shooterPos.X, 0f, aimZ - shooterPos.Z);
-            float aimLen = aimFromCenter.Length();
-            Vector3 horizDir = aimLen < 1e-3f
+            double dx = (double)aimX - shooterPos.X;
+            double dz = (double)aimZ - shooterPos.Z;
+            double aimLenD = Math.Sqrt(dx * dx + dz * dz);
+            float aimLen = double.IsFinite(aimLenD) ? (float)aimLenD : 0f;
+            Vector3 horizDir = !double.IsFinite(aimLenD) || aimLenD < 1e-3
                 ? new Vector3(MathF.Sin(shooterYaw), 0f, MathF.Cos(shooterYaw))
-                : aimFromCenter / aimLen;
+                : new Vector3((float)(dx / aimLenD), 0f, (float)(dz / aimLenD));
 
             float cosYaw = MathF.Cos(shooterYaw);
             float sinYaw = MathF.Sin(shooterYaw);
@@ -3542,12 +3621,13 @@ namespace RustToDust.Ymir
                 }
             }
 
-            Vector3 baseAim = aimDelta.LengthSquared() < 1e-4f
-                ? Vector3.UnitZ
-                : Vector3.Normalize(aimDelta);
+            float aimDistSq = aimDelta.LengthSquared();
+            Vector3 baseAim = !float.IsFinite(aimDistSq) || aimDistSq < 1e-4f
+                ? new Vector3(MathF.Sin(shooterYaw), 0f, MathF.Cos(shooterYaw))
+                : aimDelta / MathF.Sqrt(aimDistSq);
 
-            float totalSpread = mod.Spec.SpreadRad + extraSpread;
-            float aimDist = aimDelta.Length();
+            float totalSpread = MatchRules.SanitizeFiniteClamp(mod.Spec.SpreadRad + extraSpread, 0f, MathF.PI);
+            float aimDist = float.IsFinite(aimDistSq) ? MathF.Sqrt(aimDistSq) : 100f;
             OrdnanceNodeDef rootDef = OrdnanceCatalogMapper.ResolveRoot(mod.Spec);
             ulong targetStableId = ResolveTargetEntityStableId(aimX, targetY, aimZ, shooterStableId);
             int shooterEntityId = isSpectatorShooter
@@ -4431,13 +4511,20 @@ namespace RustToDust.Ymir
                     return (self.X, self.Z);
                 }
 
-                float dx = x - self.X;
-                float dz = z - self.Z;
-                float d2 = dx * dx + dz * dz;
-                if (d2 > SensorLimitMeters * SensorLimitMeters)
+                double dx = (double)x - self.X;
+                double dz = (double)z - self.Z;
+                double maxAbs = Math.Max(Math.Abs(dx), Math.Abs(dz));
+                if (maxAbs <= 0.0)
                 {
-                    float scale = SensorLimitMeters / MathF.Sqrt(d2);
-                    return (self.X + dx * scale, self.Z + dz * scale);
+                    return (self.X, self.Z);
+                }
+                double nx = dx / maxAbs;
+                double nz = dz / maxAbs;
+                double dist = maxAbs * Math.Sqrt(nx * nx + nz * nz);
+                if (dist > SensorLimitMeters)
+                {
+                    double scale = SensorLimitMeters / dist;
+                    return ((float)(self.X + dx * scale), (float)(self.Z + dz * scale));
                 }
                 return (x, z);
             }
@@ -4486,21 +4573,43 @@ namespace RustToDust.Ymir
                     return false;
                 }
 
-                float dirLenSq = direction.LengthSquared();
-                if (dirLenSq < 1e-8f)
+                double ddx = direction.X;
+                double ddy = direction.Y;
+                double ddz = direction.Z;
+                double dirLenSq = ddx * ddx + ddy * ddy + ddz * ddz;
+                if (!double.IsFinite(dirLenSq) || dirLenSq < 1e-12)
                 {
                     return false;
                 }
 
                 var self = _session.State.Contenders[_slotId];
-                var selfPos = new Vector3(self.X, self.Y, self.Z);
-                if (Vector3.DistanceSquared(selfPos, origin) > SensorLimitMeters * SensorLimitMeters)
+                double rx = (double)origin.X - self.X;
+                double ry = (double)origin.Y - self.Y;
+                double rz = (double)origin.Z - self.Z;
+                double rSq = rx * rx + ry * ry + rz * rz;
+                const double maxR = SensorLimitMeters;
+                if (!double.IsFinite(rSq) || rSq > maxR * maxR)
                 {
                     return false;
                 }
 
-                float clampedMax = MathF.Min(maxDistance, SensorLimitMeters);
-                Vector3 dir = direction / MathF.Sqrt(dirLenSq);
+                double invLen = 1.0 / Math.Sqrt(dirLenSq);
+                ddx *= invLen;
+                ddy *= invLen;
+                ddz *= invLen;
+
+                // Analytically cap maxDistance to the exit intersection with the SensorLimitMeters sphere around self.
+                double b = rx * ddx + ry * ddy + rz * ddz;
+                double c = rSq - maxR * maxR;
+                double disc = Math.Max(0.0, b * b - c);
+                double tExit = Math.Max(0.0, -b + Math.Sqrt(disc));
+                float clampedMax = (float)Math.Min((double)maxDistance, tExit);
+                if (clampedMax <= 1e-4f)
+                {
+                    return false;
+                }
+
+                Vector3 dir = new((float)ddx, (float)ddy, (float)ddz);
                 return _session.RaycastStaticWorld(origin, dir, clampedMax, out hitDistance);
             }
 

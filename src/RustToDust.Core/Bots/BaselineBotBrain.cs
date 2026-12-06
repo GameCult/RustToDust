@@ -13,6 +13,21 @@ namespace RustToDust.Core.Bots
         private float _lastYaw;
         private bool _aimInitialized;
 
+        private float _progressAnchorX;
+        private float _progressAnchorZ;
+        private float _progressTimer;
+        private float _stuckTimer;
+        private int _consecutiveStucks;
+        private float _unstuckTimer;
+        private float _unstuckTurnSign = 1f;
+        private float _avoidTurnSign = 1f;
+        private float _detourYaw;
+        private float _detourTimer;
+        private int? _chasedDropId;
+        private float _dropChaseTimer;
+        private int? _ignoredDropId;
+        private float _ignoredDropTimer;
+
         public BaselineBotBrain(bool disableScavenging = false)
         {
             _disableScavenging = disableScavenging;
@@ -28,6 +43,20 @@ namespace RustToDust.Core.Bots
             _lastPos = Vector3.Zero;
             _lastYaw = 0f;
             _aimInitialized = false;
+            _progressAnchorX = 0f;
+            _progressAnchorZ = 0f;
+            _progressTimer = 0f;
+            _stuckTimer = 0f;
+            _consecutiveStucks = 0;
+            _unstuckTimer = 0f;
+            _unstuckTurnSign = (slotId & 1) == 0 ? 1f : -1f;
+            _avoidTurnSign = (slotId & 1) == 0 ? 1f : -1f;
+            _detourYaw = 0f;
+            _detourTimer = 0f;
+            _chasedDropId = null;
+            _dropChaseTimer = 0f;
+            _ignoredDropId = null;
+            _ignoredDropTimer = 0f;
         }
 
         public BotDecision Decide(in BotObservation obs)
@@ -41,6 +70,11 @@ namespace RustToDust.Core.Bots
                 _aimTracker.Reset(obs.Self.Yaw);
                 _aimInitialized = true;
                 _lastChassisId = obs.Self.Chassis.Id;
+                _progressAnchorX = obs.Self.Position.X;
+                _progressAnchorZ = obs.Self.Position.Z;
+                _progressTimer = 0f;
+                _stuckTimer = 0f;
+                _unstuckTimer = 0f;
             }
             else if (!string.Equals(_lastChassisId, obs.Self.Chassis.Id, StringComparison.Ordinal))
             {
@@ -56,7 +90,20 @@ namespace RustToDust.Core.Bots
                 return DecideDropPod(in obs);
             }
 
-            _scavengeCooldown = MathF.Max(0f, _scavengeCooldown - obs.Match.Dt);
+            float dt = obs.Match.Dt;
+            _scavengeCooldown = MathF.Max(0f, _scavengeCooldown - dt);
+            if (_detourTimer > 0f)
+            {
+                _detourTimer = MathF.Max(0f, _detourTimer - dt);
+            }
+            if (_ignoredDropTimer > 0f)
+            {
+                _ignoredDropTimer = MathF.Max(0f, _ignoredDropTimer - dt);
+                if (_ignoredDropTimer <= 0f)
+                {
+                    _ignoredDropId = null;
+                }
+            }
 
             int? equipCargoIndex = null;
             string? equipHardpointId = null;
@@ -94,7 +141,7 @@ namespace RustToDust.Core.Bots
             bool hasGoal = distFromCenter > safeLimit;
 
             BotVisibleContender? target = null;
-            float bestEnemyDistSq = 215f * 215f;
+            float bestEnemyDistSq = 320f * 320f;
             for (int i = 0; i < obs.VisibleContenders.Length; i++)
             {
                 ref readonly var other = ref obs.VisibleContenders[i];
@@ -110,6 +157,7 @@ namespace RustToDust.Core.Bots
 
             bool interactPickup = false;
             int? preferredSwapDropId = null;
+            int? chasedDropId = null;
             bool inStarter = string.Equals(obs.Self.Chassis.Id, "jackal", StringComparison.OrdinalIgnoreCase);
 
             if (!hasGoal && !_disableScavenging && _scavengeCooldown <= 0f)
@@ -127,9 +175,26 @@ namespace RustToDust.Core.Bots
                 for (int d = 0; d < obs.VisibleDrops.Length; d++)
                 {
                     ref readonly var drop = ref obs.VisibleDrops[d];
+                    if (_ignoredDropId == drop.DropId && _ignoredDropTimer > 0f)
+                    {
+                        continue;
+                    }
                     if (drop.Chassis is not null && drop.ChassisUpgradeScore <= currentUpgradeScore)
                     {
                         continue;
+                    }
+                    if (obs.Match.MapKind == ArenaMapKind.Sion)
+                    {
+                        if (obs.World.IsPointBlocked(drop.X, drop.Z, 1.0f))
+                        {
+                            continue;
+                        }
+                        // Funnel inward on Sion: avoid chasing far-out perimeter drops when already outside central district
+                        float dropR2 = drop.X * drop.X + drop.Z * drop.Z;
+                        if (distFromCenter > 300f && dropR2 > (distFromCenter + 25f) * (distFromCenter + 25f))
+                        {
+                            continue;
+                        }
                     }
 
                     float dx = drop.X - selfX;
@@ -177,6 +242,7 @@ namespace RustToDust.Core.Bots
                         goalX = dropVal.X;
                         goalZ = dropVal.Z;
                         hasGoal = true;
+                        chasedDropId = dropVal.DropId;
                     }
 
                     if (bestDropDistSq <= MatchState.PickupRadius * MatchState.PickupRadius)
@@ -201,9 +267,19 @@ namespace RustToDust.Core.Bots
                     }
                     else
                     {
-                        float tangentAngle = MathF.Atan2(selfZ - tgt.Position.Z, selfX - tgt.Position.X) + 0.7f;
-                        goalX = tgt.Position.X + MathF.Cos(tangentAngle) * 52f;
-                        goalZ = tgt.Position.Z + MathF.Sin(tangentAngle) * 52f;
+                        float baseTangent = MathF.Atan2(selfZ - tgt.Position.Z, selfX - tgt.Position.X);
+                        float tangentAngle = baseTangent + 0.7f * _avoidTurnSign;
+                        float candX = tgt.Position.X + MathF.Cos(tangentAngle) * 52f;
+                        float candZ = tgt.Position.Z + MathF.Sin(tangentAngle) * 52f;
+                        if (obs.World.IsPointBlocked(candX, candZ, 2.5f) ||
+                            obs.World.SampleTerrainNormal(candX, candZ).Ny < 0.72f)
+                        {
+                            tangentAngle = baseTangent - 0.7f * _avoidTurnSign;
+                            candX = tgt.Position.X + MathF.Cos(tangentAngle) * 52f;
+                            candZ = tgt.Position.Z + MathF.Sin(tangentAngle) * 52f;
+                        }
+                        goalX = candX;
+                        goalZ = candZ;
                     }
                     hasGoal = true;
                 }
@@ -214,24 +290,223 @@ namespace RustToDust.Core.Bots
                 goalZ = obs.GunfirePings[0].Z;
                 hasGoal = true;
             }
+            else if (!hasGoal && obs.RadarGhosts.Length > 0)
+            {
+                float bestGhostSq = 420f * 420f;
+                for (int g = 0; g < obs.RadarGhosts.Length; g++)
+                {
+                    ref readonly var ghost = ref obs.RadarGhosts[g];
+                    if (ghost.IsSpectator || ghost.LastSeenAge > 5.0f)
+                    {
+                        continue;
+                    }
+                    float gdx = ghost.LastSeenX - selfX;
+                    float gdz = ghost.LastSeenZ - selfZ;
+                    float gd2 = gdx * gdx + gdz * gdz;
+                    if (gd2 < bestGhostSq && gd2 > 10f * 10f)
+                    {
+                        bestGhostSq = gd2;
+                        goalX = ghost.LastSeenX;
+                        goalZ = ghost.LastSeenZ;
+                        hasGoal = true;
+                    }
+                }
+            }
 
             if (!hasGoal)
             {
-                float patrolAngle = obs.Self.SlotId * 0.9f + obs.Match.MatchTime * 0.12f;
-                float r = MathF.Min(safeLimit * 0.65f, obs.Match.MapKind == ArenaMapKind.Sion ? 480f : 190f);
-                goalX = MathF.Cos(patrolAngle) * r;
-                goalZ = MathF.Sin(patrolAngle) * r;
+                if (obs.Match.MapKind == ArenaMapKind.Sion)
+                {
+                    if (distFromCenter > 240f)
+                    {
+                        goalX = obs.Match.SafeRingCenterX;
+                        goalZ = obs.Match.SafeRingCenterZ;
+                    }
+                    else
+                    {
+                        float maxPatrolR = MathF.Min(safeLimit * 0.45f, 180f);
+                        float r = maxPatrolR * (0.4f + 0.6f * (0.5f + 0.5f * MathF.Sin(obs.Match.MatchTime * 0.11f + obs.Self.SlotId * 1.3f)));
+                        float patrolAngle = obs.Self.SlotId * 1.05f + obs.Match.MatchTime * 0.14f;
+                        for (int k = 0; k < 4; k++)
+                        {
+                            float ang = patrolAngle + k * 0.45f;
+                            goalX = obs.Match.SafeRingCenterX + MathF.Cos(ang) * r;
+                            goalZ = obs.Match.SafeRingCenterZ + MathF.Sin(ang) * r;
+                            if (!obs.World.IsPointBlocked(goalX, goalZ, 5f))
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    float patrolAngle = obs.Self.SlotId * 0.9f + obs.Match.MatchTime * 0.12f;
+                    float r = MathF.Min(safeLimit * 0.65f, 190f);
+                    goalX = obs.Match.SafeRingCenterX + MathF.Cos(patrolAngle) * r;
+                    goalZ = obs.Match.SafeRingCenterZ + MathF.Sin(patrolAngle) * r;
+                }
+            }
+
+            if (chasedDropId.HasValue && chasedDropId == _chasedDropId)
+            {
+                _dropChaseTimer += dt;
+                if (_dropChaseTimer >= 5.5f)
+                {
+                    _ignoredDropId = chasedDropId.Value;
+                    _ignoredDropTimer = 15.0f;
+                    _chasedDropId = null;
+                    _dropChaseTimer = 0f;
+                    hasGoal = false;
+                }
+            }
+            else
+            {
+                _chasedDropId = chasedDropId;
+                _dropChaseTimer = 0f;
             }
 
             float toGoalX = goalX - selfX;
             float toGoalZ = goalZ - selfZ;
+            float goalDistSq = toGoalX * toGoalX + toGoalZ * toGoalZ;
             float desiredYaw = MathF.Atan2(toGoalX, toGoalZ);
+            float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 1.2f;
+
+            if (!obs.Self.Chassis.IsVtol && goalDistSq > 4f * 4f)
+            {
+                if (_detourTimer > 0f && !target.HasValue)
+                {
+                    desiredYaw = IsHeadingPassable(obs.World, selfX, selfZ, _detourYaw, pad)
+                        ? _detourYaw
+                        : SteerAroundStaticObstacles(obs.World, selfX, selfZ, _detourYaw, pad, ref _avoidTurnSign);
+                    _detourYaw = desiredYaw;
+                }
+                else
+                {
+                    desiredYaw = SteerAroundStaticObstacles(obs.World, selfX, selfZ, desiredYaw, pad, ref _avoidTurnSign);
+                }
+            }
+
             float yawError = MatchRules.NormalizeAngle(desiredYaw - obs.Self.Yaw);
+            float steer = -Math.Clamp(yawError * 1.8f, -1f, 1f);
+            float throttle = obs.Self.Speed < 3.0f
+                ? (MathF.Abs(yawError) > 1.5f ? 0.55f : 0.95f)
+                : (MathF.Abs(yawError) > 1.25f ? 0.35f : 0.85f);
 
-            float steer = Math.Clamp(yawError * 1.8f, -1f, 1f);
-            float throttle = MathF.Abs(yawError) > 1.25f ? 0.35f : 0.85f;
+            // Prevent high-speed orbiting around nearby GroundDrops or waypoints
+            if ((chasedDropId.HasValue || !target.HasValue) && goalDistSq < 22f * 22f)
+            {
+                float goalDist = MathF.Sqrt(goalDistSq);
+                if (MathF.Abs(yawError) > 0.65f)
+                {
+                    throttle = 0.22f;
+                }
+                else
+                {
+                    throttle = MathF.Min(throttle, Math.Clamp(goalDist * 0.045f, 0.28f, 0.75f));
+                }
+            }
+
+            if (!obs.Self.Chassis.IsVtol)
+            {
+                if (_unstuckTimer > 0f)
+                {
+                    _unstuckTimer = MathF.Max(0f, _unstuckTimer - dt);
+                    if (_unstuckTimer > 0.45f)
+                    {
+                        throttle = -0.90f;
+                        steer = _unstuckTurnSign;
+                    }
+                    else
+                    {
+                        throttle = 0.90f;
+                        steer = -_unstuckTurnSign;
+                    }
+                }
+                else if (goalDistSq > 10f * 10f)
+                {
+                    _progressTimer += dt;
+                    if (obs.Self.Speed < 1.35f)
+                    {
+                        _stuckTimer += dt;
+                    }
+                    else if (_progressTimer >= 0.80f)
+                    {
+                        float pdx = selfX - _progressAnchorX;
+                        float pdz = selfZ - _progressAnchorZ;
+                        if (pdx * pdx + pdz * pdz < 1.6f * 1.6f)
+                        {
+                            _stuckTimer += _progressTimer;
+                        }
+                        else
+                        {
+                            _stuckTimer = MathF.Max(0f, _stuckTimer - 0.5f);
+                            _consecutiveStucks = 0;
+                        }
+                        _progressAnchorX = selfX;
+                        _progressAnchorZ = selfZ;
+                        _progressTimer = 0f;
+                    }
+                    else
+                    {
+                        _stuckTimer = MathF.Max(0f, _stuckTimer - dt * 1.5f);
+                    }
+
+                    if (_stuckTimer >= 0.75f)
+                    {
+                        _stuckTimer = 0f;
+                        _progressTimer = 0f;
+                        _progressAnchorX = selfX;
+                        _progressAnchorZ = selfZ;
+                        _consecutiveStucks++;
+                        _unstuckTimer = 1.25f;
+                        // Keep wall-following direction consistent on first snag; flip only on repeated snag
+                        if (_consecutiveStucks >= 2)
+                        {
+                            _unstuckTurnSign = -_unstuckTurnSign;
+                            _avoidTurnSign = _unstuckTurnSign;
+                            _consecutiveStucks = 0;
+                        }
+                        // Scan clear corridor with short RaycastStatic only on the stuck-recovery tick (catches trees/meshes)
+                        float bestDetour = MatchRules.NormalizeAngle(obs.Self.Yaw + _unstuckTurnSign * 1.35f);
+                        float eyeY = MatchRules.GetObserverEyeY(obs.Self.Position.Y, obs.Self.Chassis);
+                        ReadOnlySpan<float> scanAngles = stackalloc float[] { 0.95f, 1.85f, -0.95f, -1.85f };
+                        for (int sIdx = 0; sIdx < scanAngles.Length; sIdx++)
+                        {
+                            float cand = MatchRules.NormalizeAngle(obs.Self.Yaw + _unstuckTurnSign * scanAngles[sIdx]);
+                            if (!IsHeadingPassable(obs.World, selfX, selfZ, cand, pad))
+                            {
+                                continue;
+                            }
+                            if (!obs.World.RaycastStatic(
+                                new Vector3(selfX, eyeY, selfZ),
+                                new Vector3(MathF.Sin(cand), 0f, MathF.Cos(cand)),
+                                14f,
+                                out _))
+                            {
+                                bestDetour = cand;
+                                break;
+                            }
+                        }
+                        _detourYaw = bestDetour;
+                        _detourTimer = 2.6f;
+                        if (chasedDropId.HasValue)
+                        {
+                            _ignoredDropId = chasedDropId.Value;
+                            _ignoredDropTimer = 15.0f;
+                        }
+                        throttle = -0.90f;
+                        steer = _unstuckTurnSign;
+                    }
+                }
+                else
+                {
+                    _stuckTimer = 0f;
+                    _progressTimer = 0f;
+                }
+            }
+
             float verticalThrottle = 0f;
-
             if (obs.Self.Chassis.IsVtol)
             {
                 float groundH = obs.World.SampleTerrainHeight(selfX, selfZ);
@@ -242,8 +517,9 @@ namespace RustToDust.Core.Bots
                 verticalThrottle = Math.Clamp((desiredAgl - currentAgl) * 0.25f, -1f, 1f);
             }
 
-            float shooterYawRate = steer * ComputeTurnRate(obs.Self.Chassis, obs.Self.LegIntegrity, obs.Mounted);
+            float shooterYawRate = -steer * ComputeTurnRate(obs.Self.Chassis, obs.Self.LegIntegrity, obs.Mounted);
             float aiEyeY = MatchRules.GetObserverEyeY(obs.Self.Position.Y, obs.Self.Chassis);
+            float maxFireRange = ComputeMaxWeaponRange(obs.Mounted);
 
             AimTrackerHelper.StepTrackedAim(
                 ref _aimTracker,
@@ -257,12 +533,12 @@ namespace RustToDust.Core.Bots
                 target?.SlotId ?? -1,
                 target?.AimPosition,
                 target?.Velocity ?? Vector3.Zero,
-                obs.Match.Dt,
+                dt,
                 out float aimX,
                 out float aimY,
                 out float aimZ,
                 out bool wantFire,
-                maxFireRange: 165f);
+                maxFireRange: maxFireRange);
 
             return new BotDecision(
                 Throttle: throttle,
@@ -279,6 +555,87 @@ namespace RustToDust.Core.Bots
                 EquipHardpointId: equipHardpointId,
                 ExtraSpreadRad: _aimTracker.DynamicSpreadRad,
                 DiagnosticTargetContenderId: target?.SlotId);
+        }
+
+        private static bool IsHeadingPassable(
+            IBotWorldQuery world,
+            float selfX,
+            float selfZ,
+            float yaw,
+            float pad)
+        {
+            float sinY = MathF.Sin(yaw);
+            float cosY = MathF.Cos(yaw);
+
+            float p0x = selfX + sinY * 4.5f;
+            float p0z = selfZ + cosY * 4.5f;
+            if (world.IsPointBlocked(p0x, p0z, pad) || world.SampleTerrainNormal(p0x, p0z).Ny < 0.75f)
+            {
+                return false;
+            }
+
+            float p1x = selfX + sinY * 9.5f;
+            float p1z = selfZ + cosY * 9.5f;
+            if (world.IsPointBlocked(p1x, p1z, pad) || world.SampleTerrainNormal(p1x, p1z).Ny < 0.75f)
+            {
+                return false;
+            }
+
+            float p2x = selfX + sinY * 16.5f;
+            float p2z = selfZ + cosY * 16.5f;
+            if (world.IsPointBlocked(p2x, p2z, pad) || world.SampleTerrainNormal(p2x, p2z).Ny < 0.74f)
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        private static float SteerAroundStaticObstacles(
+            IBotWorldQuery world,
+            float selfX,
+            float selfZ,
+            float desiredYaw,
+            float pad,
+            ref float avoidTurnSign)
+        {
+            if (IsHeadingPassable(world, selfX, selfZ, desiredYaw, pad))
+            {
+                return desiredYaw;
+            }
+
+            ReadOnlySpan<float> offsets = stackalloc float[] { 0.45f, 0.90f, 1.35f, 1.85f, 2.35f };
+            float preferred = avoidTurnSign;
+            for (int i = 0; i < offsets.Length; i++)
+            {
+                float off = offsets[i];
+                float candA = MatchRules.NormalizeAngle(desiredYaw + preferred * off);
+                if (IsHeadingPassable(world, selfX, selfZ, candA, pad))
+                {
+                    return candA;
+                }
+                float candB = MatchRules.NormalizeAngle(desiredYaw - preferred * off);
+                if (IsHeadingPassable(world, selfX, selfZ, candB, pad))
+                {
+                    avoidTurnSign = -preferred;
+                    return candB;
+                }
+            }
+            return MatchRules.NormalizeAngle(desiredYaw + preferred * 1.45f);
+        }
+
+        private static float ComputeMaxWeaponRange(ReadOnlySpan<BotMountedSlot> mounted)
+        {
+            float best = 165f;
+            for (int i = 0; i < mounted.Length; i++)
+            {
+                ref readonly var m = ref mounted[i];
+                if (m.IsOperational && m.Spec.Kind == HardpointKind.Weapon && m.Spec.WeaponRange > best)
+                {
+                    best = m.Spec.WeaponRange;
+                }
+            }
+            return best;
         }
 
         private static BotDecision DecideDropPod(in BotObservation obs)

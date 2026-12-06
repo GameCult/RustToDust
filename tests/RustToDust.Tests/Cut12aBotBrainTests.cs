@@ -32,6 +32,11 @@ namespace RustToDust.Tests
             public float LastObservedGunfireX { get; private set; }
             public float LastObservedGunfireZ { get; private set; }
 
+            public BotVisiblePod[] LastVisiblePods { get; private set; } = Array.Empty<BotVisiblePod>();
+            public float? ExtremeTerrainSampleY { get; private set; }
+            public float? ClampedTerrainSampleY { get; private set; }
+            public Vector3? ExtremeTerrainProbeOffset { get; set; }
+
             public bool ProbeLosOver450 { get; private set; }
             public bool ProbeRaycastHitStatic { get; private set; }
             public float ProbeRaycastHitDist { get; private set; }
@@ -50,6 +55,15 @@ namespace RustToDust.Tests
                 VisibleOrdnanceCount = obs.VisibleOrdnance.Length;
                 RadarGhostCount = obs.RadarGhosts.Length;
                 LastRadarGhosts = obs.RadarGhosts.ToArray();
+                LastVisiblePods = obs.VisiblePods.ToArray();
+
+                if (ExtremeTerrainProbeOffset is { } off)
+                {
+                    ExtremeTerrainSampleY = obs.World.SampleTerrainHeight(off.X, off.Z);
+                    ClampedTerrainSampleY = obs.World.SampleTerrainHeight(
+                        obs.Self.Position.X + obs.World.MaxSensorRangeMeters,
+                        obs.Self.Position.Z);
+                }
 
                 GunfirePingCount = obs.GunfirePings.Length;
                 if (obs.GunfirePings.Length > 0)
@@ -437,6 +451,222 @@ namespace RustToDust.Tests
             Assert.Null(typeof(MatchState).GetProperty("LastGunfireX", binding));
             Assert.Null(typeof(MatchState).GetProperty("LastGunfireZ", binding));
             Assert.Null(typeof(MatchState).GetProperty("LastGunfireTime", binding));
+        }
+
+        private sealed class AdversarialDecisionBrain : IBotBrain
+        {
+            private int _step;
+            public string Id => "adversarial_nan";
+            public void Reset(int matchSeed, int slotId, int squadId, ArenaMapKind mapKind) { _step = 0; }
+
+            public BotDecision Decide(in BotObservation obs)
+            {
+                int k = _step++;
+                return (k % 5) switch
+                {
+                    0 => new BotDecision(float.NaN, float.NaN, float.NaN, float.NaN, Fire: true, AimWorldY: float.NaN, VerticalThrottle: float.NaN, ExtraSpreadRad: float.NaN),
+                    1 => new BotDecision(float.PositiveInfinity, float.NegativeInfinity, float.PositiveInfinity, float.NegativeInfinity, Fire: true, AimWorldY: float.PositiveInfinity, VerticalThrottle: float.PositiveInfinity, ExtraSpreadRad: float.PositiveInfinity),
+                    2 => new BotDecision(float.NegativeInfinity, float.PositiveInfinity, float.MaxValue, float.MaxValue, Fire: true, AimWorldY: float.MaxValue, VerticalThrottle: float.NegativeInfinity, ExtraSpreadRad: float.NegativeInfinity),
+                    3 => new BotDecision(1e9f, -1e9f, -float.MaxValue, -float.MaxValue, Fire: true, AimWorldY: -float.MaxValue, VerticalThrottle: 1e9f, ExtraSpreadRad: 1e9f),
+                    _ => new BotDecision(0.5f, -0.5f, float.MaxValue, -float.MaxValue, Fire: true, AimWorldY: float.NaN, VerticalThrottle: 0.5f, ExtraSpreadRad: float.NaN)
+                };
+            }
+        }
+
+        [Fact]
+        public void AdversarialBotDecision_NaNInfinityAndMaxValue_NeverCrashesBox3DOrCorruptsDropPods()
+        {
+            static void AssertAllPosesAndPodsFinite(ArenaSession s)
+            {
+                foreach (var c in s.State.Contenders)
+                {
+                    Assert.True(float.IsFinite(c.X) && float.IsFinite(c.Y) && float.IsFinite(c.Z),
+                        $"Contender {c.Id} ({c.Grid.Spec.Id}) non-finite pos ({c.X},{c.Y},{c.Z})");
+                    Assert.True(float.IsFinite(c.VelX) && float.IsFinite(c.VelY) && float.IsFinite(c.VelZ),
+                        $"Contender {c.Id} non-finite vel");
+                    Assert.True(float.IsFinite(c.Yaw) && float.IsFinite(c.AimX) && float.IsFinite(c.AimZ),
+                        $"Contender {c.Id} non-finite yaw/aim");
+                }
+                foreach (var pod in s.State.OrbitalDrop.ActivePods)
+                {
+                    Assert.True(float.IsFinite(pod.X) && float.IsFinite(pod.Y) && float.IsFinite(pod.Z),
+                        $"Pod {pod.PodId} non-finite pos ({pod.X},{pod.Y},{pod.Z})");
+                    Assert.True(float.IsFinite(pod.VelX) && float.IsFinite(pod.VelY) && float.IsFinite(pod.VelZ),
+                        $"Pod {pod.PodId} non-finite vel");
+                    Assert.True(float.IsFinite(pod.Yaw), $"Pod {pod.PodId} non-finite yaw");
+                }
+            }
+
+            // 1. DropPod adversarial NaN/Inf/MaxValue across multiple ticks
+            using (var podSession = new ArenaSession(seed: 19, ArenaMapKind.Desert, slot0Human: false, skipInitialDrop: false, recordStepEvents: false))
+            {
+                podSession.SetBotBrain(0, new AdversarialDecisionBrain());
+                for (int t = 0; t < 20; t++)
+                {
+                    podSession.Step();
+                    AssertAllPosesAndPodsFinite(podSession);
+                }
+            }
+
+            // 2. Grounded chassis: Jackal, Anvil, Hornet, Raptor
+            var chassisList = new[] { Catalog.Jackal, Catalog.Anvil, Catalog.Hornet, Catalog.Raptor };
+            foreach (var spec in chassisList)
+            {
+                using var session = new ArenaSession(seed: 19, ArenaMapKind.Desert, slot0Human: false, skipInitialDrop: true, recordStepEvents: false);
+                var c = session.State.Contenders[0];
+                session.SetContenderPose(0, 0f, 0f, yaw: 0f);
+                if (spec.Id != Catalog.Jackal.Id)
+                {
+                    session.State.SpawnChassisDrop(0f, 0f, spec);
+                    Assert.True(session.TrySwapNearbyChassis(0), $"Failed to swap to {spec.Id}");
+                }
+                session.SetBotBrain(0, new AdversarialDecisionBrain());
+                for (int t = 0; t < 15; t++)
+                {
+                    session.Step();
+                    AssertAllPosesAndPodsFinite(session);
+                }
+            }
+        }
+
+        [Fact]
+        public void FogOfWar_VisiblePods_Wave0Ghosts_RaycastSphere_AndExtremeTerrainClamp_NeverLeak()
+        {
+            // (2a) Solo mode (EnableNetworkPvs = false) must NOT leak occluded enemy drop pods in VisiblePods
+            using (var podLeakSession = new ArenaSession(seed: 12, ArenaMapKind.Desert, slot0Human: false, skipInitialDrop: false, recordStepEvents: false))
+            {
+                podLeakSession.EnableNetworkPvs = false;
+                var box = podLeakSession.State.ArenaCoverBoxes.First(b => b.HalfY >= 2.8f);
+                var spy = new SpyBotBrain();
+                podLeakSession.SetBotBrain(0, spy);
+                // Ground slot 0 on north side of bunker; place enemy contender 1's drop pod low on south side behind bunker
+                podLeakSession.SetContenderPose(0, box.X, box.Z - box.HalfZ - 10f, yaw: 0f);
+                var enemyPod = podLeakSession.State.OrbitalDrop.ActivePods.First(p => p.PodKind == OrbitalPodKind.Contender && p.ContenderId == 1);
+                enemyPod.X = box.X;
+                enemyPod.Z = box.Z + box.HalfZ + 10f;
+                enemyPod.Y = podLeakSession.State.Terrain.SampleHeight(enemyPod.X, enemyPod.Z) + 0.5f;
+                podLeakSession.State.Contenders[1].X = enemyPod.X;
+                podLeakSession.State.Contenders[1].Y = enemyPod.Y + podLeakSession.State.Contenders[1].Grid.Spec.HalfHeight;
+                podLeakSession.State.Contenders[1].Z = enemyPod.Z;
+
+                podLeakSession.Step();
+                Assert.DoesNotContain(spy.LastVisiblePods, p => p.PodKind == OrbitalPodKind.Contender && p.ContenderId == 1);
+            }
+
+            // (2b) Wave-0 Orbital Drop on Sion: zero cross-map enemy drop ghosts on first post-landing tick
+            using (var sionDropSession = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: false, skipInitialDrop: false, recordStepEvents: false))
+            {
+                var spy = new SpyBotBrain();
+                sionDropSession.SetBotBrain(0, spy);
+                var self = sionDropSession.State.Contenders[0];
+
+                bool landed = false;
+                for (int t = 0; t < 2400; t++)
+                {
+                    sionDropSession.Step();
+                    if (self.IsGroundedActive)
+                    {
+                        landed = true;
+                        break;
+                    }
+                }
+                Assert.True(landed, "Slot 0 did not land within 2400 ticks");
+                // Step one post-landing tick so SpyBotBrain observes the first grounded BotObservation
+                sionDropSession.Step();
+                int crossMapEnemyGhosts = spy.LastRadarGhosts.Count(g =>
+                    !g.IsSpectator &&
+                    ((g.LastSeenX - self.X) * (g.LastSeenX - self.X) + (g.LastSeenZ - self.Z) * (g.LastSeenZ - self.Z)) > 200f * 200f);
+                Assert.Equal(0, crossMapEnemyGhosts);
+            }
+
+            // (2c & 2d) RaycastStatic analytical 450m sphere cap & ClampHorizontal extreme coordinate (1e20f)
+            using (var worldSession = new ArenaSession(seed: 12, ArenaMapKind.Desert, slot0Human: false, skipInitialDrop: true, recordStepEvents: false))
+            {
+                var spy = new SpyBotBrain();
+                worldSession.SetBotBrain(0, spy);
+                worldSession.SetContenderPose(0, 0f, 0f, yaw: 0f);
+                for (int i = 1; i < worldSession.State.Contenders.Count; i++)
+                {
+                    worldSession.SetContenderPose(i, -650f + i * 8f, -650f);
+                }
+
+                float eyeY = MatchRules.GetObserverEyeY(worldSession.State.Contenders[0].Y, worldSession.State.Contenders[0].Grid.Spec);
+                spy.RaycastProbeOrigin = new Vector3(448f, eyeY, 0f);
+                spy.RaycastProbeDir = Vector3.UnitX;
+                spy.RaycastProbeMaxDist = 450f; // would reach +898m (past +772m boundary) without sphere cap!
+                spy.ExtremeTerrainProbeOffset = new Vector3(1e20f, 0f, 0f);
+
+                worldSession.Step();
+
+                Assert.False(spy.ProbeRaycastHitStatic,
+                    $"RaycastStatic from +448m along +X hit static geometry at +{448f + spy.ProbeRaycastHitDist:F1}m outside 450m sphere");
+                Assert.NotNull(spy.ExtremeTerrainSampleY);
+                Assert.NotNull(spy.ClampedTerrainSampleY);
+                Assert.Equal(spy.ClampedTerrainSampleY!.Value, spy.ExtremeTerrainSampleY!.Value, precision: 3);
+            }
+        }
+
+        [Fact]
+        public void SetHumanSlot_DisconnectReclaim_ResetsStaleBotBrainState()
+        {
+            using var session = new ArenaSession(seed: 12, ArenaMapKind.Desert, slot0Human: false, skipInitialDrop: true, recordStepEvents: false);
+            var bot = session.State.Contenders[0];
+            session.SetContenderPose(0, 0f, 0f, yaw: 0f);
+            for (int i = 1; i < session.State.Contenders.Count; i++)
+            {
+                session.SetContenderPose(i, -650f + i * 10f, -650f);
+            }
+            foreach (var d in session.State.GroundDrops)
+            {
+                d.PickedUp = true;
+            }
+
+            // Bot scavenges Hornet, arming BaselineBotBrain._scavengeCooldown = 4.0s
+            session.State.SpawnChassisDrop(0f, 2f, Catalog.Hornet);
+            for (int t = 0; t < 20 && bot.Grid.Spec.Id != Catalog.Hornet.Id; t++)
+            {
+                session.Step();
+            }
+            Assert.Equal(Catalog.Hornet.Id, bot.Grid.Spec.Id);
+
+            // Human takes slot 0 briefly and disconnects; resumed bot must reset cooldown and pick up better Anvil 2m away immediately
+            session.SetHumanSlot(0, true, "HumanPilot");
+            session.Step();
+            session.SetHumanSlot(0, false);
+
+            session.State.SpawnChassisDrop(bot.X, bot.Z + 2f, Catalog.Anvil);
+            for (int t = 0; t < 30 && bot.Grid.Spec.Id != Catalog.Anvil.Id; t++)
+            {
+                session.Step();
+            }
+            Assert.Equal(Catalog.Anvil.Id, bot.Grid.Spec.Id);
+        }
+
+        [Fact]
+        public void Sion_BaselineBotBrains_NavigateEngageAndDealRealDamage()
+        {
+            using var session = new ArenaSession(
+                seed: 107,
+                ArenaMapKind.Sion,
+                slot0Human: false,
+                skipInitialDrop: true,
+                recordStepEvents: false);
+
+            for (int t = 0; t < 6000; t++)
+            {
+                session.Step();
+                if (session.State.Phase == MatchPhase.Completed)
+                {
+                    break;
+                }
+            }
+
+            float totalDmg = session.State.Contenders.Sum(c => c.DamageDealt);
+            int totalKills = session.State.Contenders.Sum(c => c.ContenderKills);
+            int totalUpgrades = session.State.Contenders.Sum(c => c.UpgradesCompleted);
+            _output.WriteLine($"Sion 6000-tick combat: dmg={totalDmg:F1}, kills={totalKills}, upgrades={totalUpgrades}");
+            Assert.True(totalDmg >= 500f, $"Expected >= 500 total damage on Sion within 6000 ticks, got {totalDmg:F1}");
+            Assert.True(totalUpgrades >= 4, $"Expected >= 4 upgrades on Sion within 6000 ticks, got {totalUpgrades}");
         }
     }
 }
