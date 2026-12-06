@@ -73,6 +73,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
     private Rid _frameUboRid;
     private Rid _emitterSsboRid;
     private Rid _impulseSsboRid;
+    private Rid _vortexSsboRid;
     private Rid _tileSsboRid;
     private int _tileSsboCapacityTiles;
 
@@ -84,6 +85,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
     private readonly byte[] _uboBytes = new byte[FrameUboBytes];
     private readonly byte[] _emitterUploadBytes = new byte[VolumetricEmitterPool.MaxEmitters * VolumetricEmitterPool.EmitterStrideBytes];
     private readonly byte[] _impulseUploadBytes = new byte[VolumetricEmitterPool.MaxFlowImpulses * VolumetricEmitterPool.ImpulseStrideBytes];
+    private readonly byte[] _vortexUploadBytes = new byte[VolumetricEmitterPool.MaxVortexBrushes * VolumetricEmitterPool.VortexStrideBytes];
 
     // Lightweight RD timestamp telemetry (populated when ProfilingEnabled == true)
     public bool ProfilingEnabled { get; set; }
@@ -240,8 +242,10 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         _emitterPool.CopyRenderSnapshot(
             _emitterUploadBytes,
             _impulseUploadBytes,
+            _vortexUploadBytes,
             out int emitterCount,
             out int impulseCount,
+            out int vortexCount,
             out float elapsedTime,
             out float dt);
 
@@ -290,7 +294,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
             MaxSteps = (uint)maxSteps,
             MaxIter = (uint)maxIter,
             IsFullRes = isFullRes ? 1u : 0u,
-            QualityPad = 0u
+            QualityPad = (uint)Math.Clamp(vortexCount, 0, VolumetricEmitterPool.MaxVortexBrushes)
         };
 
         MemoryMarshal.Write(_uboBytes, in ubo);
@@ -305,6 +309,11 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         {
             uint impBytes = (uint)(impulseCount * VolumetricEmitterPool.ImpulseStrideBytes);
             rd.BufferUpdate(_impulseSsboRid, 0, impBytes, _impulseUploadBytes);
+        }
+        if (vortexCount > 0)
+        {
+            uint vtxBytes = (uint)(vortexCount * VolumetricEmitterPool.VortexStrideBytes);
+            rd.BufferUpdate(_vortexSsboRid, 0, vtxBytes, _vortexUploadBytes);
         }
 
         int writeIdx = 1 - _flowReadIdx;
@@ -508,6 +517,9 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         _impulseSsboRid = rd.StorageBufferCreate(
             (uint)(VolumetricEmitterPool.MaxFlowImpulses * VolumetricEmitterPool.ImpulseStrideBytes),
             new byte[VolumetricEmitterPool.MaxFlowImpulses * VolumetricEmitterPool.ImpulseStrideBytes]);
+        _vortexSsboRid = rd.StorageBufferCreate(
+            (uint)(VolumetricEmitterPool.MaxVortexBrushes * VolumetricEmitterPool.VortexStrideBytes),
+            new byte[VolumetricEmitterPool.MaxVortexBrushes * VolumetricEmitterPool.VortexStrideBytes]);
 
         _rdInitialized = true;
         return true;
@@ -605,7 +617,9 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         u2.AddId(prevFlowRid);
         var u3 = new RDUniform { UniformType = RenderingDevice.UniformType.Image, Binding = 3 };
         u3.AddId(nextFlowRid);
-        return UniformSetCacheRD.GetCache(_flowShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3 });
+        var u4 = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 4 };
+        u4.AddId(_vortexSsboRid);
+        return UniformSetCacheRD.GetCache(_flowShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4 });
     }
 
     private Rid GetPass1UniformSet(Rid depthLayer)
@@ -638,7 +652,9 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         u4.AddId(flowTexRid);
         var u5 = new RDUniform { UniformType = RenderingDevice.UniformType.Image, Binding = 5 };
         u5.AddId(_halfVolRid);
-        return UniformSetCacheRD.GetCache(_marchShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5 });
+        var u6 = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 6 };
+        u6.AddId(_vortexSsboRid);
+        return UniformSetCacheRD.GetCache(_marchShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5, u6 });
     }
 
     private Rid GetPass3UniformSet(Rid depthLayer, Rid colorLayer)
@@ -678,6 +694,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         FreeIfValid(_rd, ref _frameUboRid);
         FreeIfValid(_rd, ref _emitterSsboRid);
         FreeIfValid(_rd, ref _impulseSsboRid);
+        FreeIfValid(_rd, ref _vortexSsboRid);
         FreeIfValid(_rd, ref _tileSsboRid);
         FreeIfValid(_rd, ref _nearestSamplerRid);
         FreeIfValid(_rd, ref _linearSamplerRid);

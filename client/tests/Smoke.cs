@@ -283,6 +283,7 @@ public partial class Smoke : Node
         await VerifyCut7bModularOrdnanceAsync();
         VerifyForwardPlusAtmosphere();
         await VerifyGpuSparksRenderAsync(isHeadless);
+        await VerifyCut15aVolumetricMixwellAndGaborAsync(isHeadless);
     }
 
     private async Task VerifyHudAndShadersAsync(bool isHeadless)
@@ -2677,6 +2678,274 @@ public partial class Smoke : Node
         Check(brightPixels > 25, $"Expected > 25 bright HDR spark pixels after EmitSparkBurst (start() ACTIVE=true), got {brightPixels}");
 
         sparkVp.QueueFree();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+    }
+
+    private async Task VerifyCut15aVolumetricMixwellAndGaborAsync(bool isHeadless)
+    {
+        // 1. VolumetricEmitterPool Mixwell Ring/Tube wiring & rd == null headless safety
+        var pool = new VolumetricEmitterPool();
+        pool.EmitChassisExplosion(new Vector3(0f, 1f, 0f), 2800f, new Color(0.4f, 0.35f, 0.3f));
+        Check(pool.ActiveVortexCount == 1, $"Expected EmitChassisExplosion to spawn 1 Ring vortex, got {pool.ActiveVortexCount}");
+
+        pool.EmitOrdnanceDetonation(new Vector3(20f, 1f, 0f), new Color(1f, 0.6f, 0.2f), 4.2f);
+        Check(pool.ActiveVortexCount == 2, $"Expected EmitOrdnanceDetonation to spawn 1 Ring vortex, got {pool.ActiveVortexCount}");
+
+        pool.EmitMuzzleBreechPuff(new Vector3(40f, 2f, 0f), new Vector3(50f, 2f, 0f), Colors.Gray, WeaponVisualClass.Explosive, isRecoilless: true);
+        Check(pool.ActiveVortexCount == 3, $"Expected recoilless EmitMuzzleBreechPuff to spawn 1 Ring vortex, got {pool.ActiveVortexCount}");
+
+        pool.EmitOrdnanceTrailCapsule(new Vector3(60f, 5f, -4f), new Vector3(60f, 5f, 0f), new Vector3(0f, 0f, 40f), Colors.Orange, isRocket: true);
+        Check(pool.ActiveVortexCount == 4, $"Expected rocket EmitOrdnanceTrailCapsule to spawn 1 Tube vortex, got {pool.ActiveVortexCount}");
+        // Throttled duplicate within <2.5m must not double-spawn
+        pool.EmitOrdnanceTrailCapsule(new Vector3(60.5f, 5f, -3.5f), new Vector3(60.5f, 5f, 0.5f), new Vector3(0f, 0f, 40f), Colors.Orange, isRocket: true);
+        Check(pool.ActiveVortexCount == 4, $"Expected throttled rocket tube within 2.5m not to double-spawn, got {pool.ActiveVortexCount}");
+
+        pool.EmitPodTouchdownPlume(new Vector3(-30f, 0f, 0f), Vector3.Up, Colors.Gray, isContender: true);
+        Check(pool.ActiveVortexCount == 5, $"Expected EmitPodTouchdownPlume to spawn 1 Ring vortex, got {pool.ActiveVortexCount}");
+
+        pool.Step(1f / 60f);
+        byte[] emBytes = new byte[VolumetricEmitterPool.MaxEmitters * VolumetricEmitterPool.EmitterStrideBytes];
+        byte[] impBytes = new byte[VolumetricEmitterPool.MaxFlowImpulses * VolumetricEmitterPool.ImpulseStrideBytes];
+        byte[] vtxBytes = new byte[VolumetricEmitterPool.MaxVortexBrushes * VolumetricEmitterPool.VortexStrideBytes];
+        pool.CopyRenderSnapshot(emBytes, impBytes, vtxBytes, out int emCount, out _, out int vtxCount, out _, out _);
+        Check(emCount >= 5 && vtxCount == 5, $"Expected packed snapshot emCount>=5 ({emCount}) and vtxCount==5 ({vtxCount})");
+
+        if (isHeadless)
+        {
+            using var headlessEffect = new VolumetricCompositorEffect(new Texture3Drd(), pool);
+            headlessEffect._RenderCallback((int)CompositorEffect.EffectCallbackTypeEnum.PostSky, null!);
+            headlessEffect.DisposeRdResources();
+            GD.Print("SMOKE INFO: Cut 15a headless VolumetricCompositorEffect rd==null & Mixwell pool verified");
+            return;
+        }
+
+        // 2. Vulkan GPU probe: Gabor distant shimmer/mean invariance + Mixwell Ring & Tube curl render
+        string? previewOut = System.Environment.GetEnvironmentVariable("RTD_CUT15A_PREVIEW_OUT");
+        Vector2I vpSize = !string.IsNullOrWhiteSpace(previewOut) ? new Vector2I(1280, 720) : new Vector2I(480, 270);
+
+        var probePool = new VolumetricEmitterPool();
+        using var probeFlowTex = new Texture3Drd();
+        var probeVolFx = new VolumetricCompositorEffect(probeFlowTex, probePool);
+        probeVolFx.SetAtmosphere(
+            new Vector3(0.45f, 0.55f, 0.70f).Normalized(),
+            1.35f,
+            new Color(1.0f, 0.96f, 0.90f),
+            new Color(0.28f, 0.34f, 0.42f),
+            extinctionScale: 0.95f);
+
+        var probeVp = new SubViewport
+        {
+            Size = vpSize,
+            OwnWorld3D = true,
+            RenderTargetUpdateMode = SubViewport.UpdateMode.Always
+        };
+        var sky = new Sky
+        {
+            SkyMaterial = new ProceduralSkyMaterial
+            {
+                SkyTopColor = new Color(0.24f, 0.40f, 0.62f),
+                SkyHorizonColor = new Color(0.62f, 0.70f, 0.78f),
+                GroundBottomColor = new Color(0.18f, 0.19f, 0.20f)
+            }
+        };
+        var env = new Godot.Environment
+        {
+            BackgroundMode = Godot.Environment.BGMode.Sky,
+            Sky = sky,
+            TonemapMode = Godot.Environment.ToneMapper.Agx,
+            TonemapAgxWhite = 6.0f,
+            TonemapAgxContrast = 1.45f,
+            TonemapExposure = 0.85f
+        };
+        var worldEnv = new WorldEnvironment
+        {
+            Environment = env,
+            Compositor = new Compositor
+            {
+                CompositorEffects = new Godot.Collections.Array<CompositorEffect> { probeVolFx }
+            }
+        };
+        probeVp.AddChild(worldEnv);
+        probeVp.AddChild(new DirectionalLight3D
+        {
+            RotationDegrees = new Vector3(-42f, 32f, 0f),
+            LightEnergy = 1.25f
+        });
+        probeVp.AddChild(new MeshInstance3D
+        {
+            Mesh = new PlaneMesh { Size = new Vector2(1800f, 1800f) },
+            MaterialOverride = new StandardMaterial3D
+            {
+                AlbedoColor = new Color(0.22f, 0.23f, 0.24f),
+                Roughness = 0.92f
+            }
+        });
+        var cam = new Camera3D
+        {
+            Fov = 58f,
+            Far = 2500f,
+            Current = true
+        };
+        probeVp.AddChild(cam);
+        AddChild(probeVp);
+
+        // 2a. Gabor distant plume stability & mean-invariance check at 600 m (elevated against sky)
+        probePool.SpawnEmitter(
+            VolumetricEmitterPool.EmitterSmoke,
+            startPos: new Vector3(0f, 20f, 0f),
+            endPos: new Vector3(0f, 44f, 0f),
+            velStart: Vector3.Zero,
+            velEnd: Vector3.Zero,
+            radiusA0: 5.5f,
+            radiusA1: 5.5f,
+            radiusB0: 5.5f,
+            radiusB1: 5.5f,
+            density0: 2.2f,
+            density1: 2.2f,
+            temp0: 0f,
+            temp1: 0f,
+            tint0: new Color(0.10f, 0.10f, 0.11f),
+            tint1: new Color(0.10f, 0.10f, 0.11f),
+            lifetime: 5.0f,
+            flowSpeed: 0f,
+            softness: 0.40f,
+            drag: 0f,
+            buoyancy: 0f,
+            priority: 10);
+        probePool.Step(0f);
+
+        cam.Position = new Vector3(0f, 24f, 600f);
+        cam.LookAt(new Vector3(0f, 34f, 0f), Vector3.Up);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        var gaborImgA = probeVp.GetTexture().GetImage();
+
+        // Subtle 0.01 deg camera jitter
+        cam.RotateY(Mathf.DegToRad(0.01f));
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        var gaborImgB = probeVp.GetTexture().GetImage();
+
+        int plumePixels = 0;
+        double diffSqSum = 0.0;
+        int gw = gaborImgA.GetWidth();
+        int gh = gaborImgA.GetHeight();
+        int cx0 = gw / 3;
+        int cx1 = (gw * 2) / 3;
+        int cy0 = gh / 3;
+        int cy1 = (gh * 2) / 3;
+        double lumSum = 0.0;
+        for (int y = cy0; y < cy1; y++)
+        {
+            for (int x = cx0; x < cx1; x++)
+            {
+                Color ca = gaborImgA.GetPixel(x, y);
+                Color cb = gaborImgB.GetPixel(x, y);
+                float la = ca.R * 0.2126f + ca.G * 0.7152f + ca.B * 0.0722f;
+                float lb = cb.R * 0.2126f + cb.G * 0.7152f + cb.B * 0.0722f;
+                double d = la - lb;
+                diffSqSum += d * d;
+                lumSum += la;
+                if (la < 0.30f) // dark smoke silhouette against sky
+                {
+                    plumePixels++;
+                }
+            }
+        }
+        double gaborRmsJitter = Math.Sqrt(diffSqSum / Math.Max(1, (cx1 - cx0) * (cy1 - cy0)));
+        Check(plumePixels > 5 && gaborRmsJitter < 0.025,
+            $"Expected stable Gabor-filtered distant plume at 600m (plumePixels={plumePixels}, rmsJitter={gaborRmsJitter:F5})");
+
+        // 2b. Mixwell Explosion Ring + Rocket Wake Tube + Distant Plume showcase
+        probePool.ClearAll();
+        probePool.EmitChassisExplosion(new Vector3(-5.5f, 0.4f, 0f), 3200f, new Color(0.45f, 0.40f, 0.35f));
+        // Long rocket wake capsule with Mixwell Tube
+        probePool.SpawnEmitter(
+            VolumetricEmitterPool.EmitterFireball,
+            startPos: new Vector3(1.5f, 4.5f, 1.5f),
+            endPos: new Vector3(13.5f, 11.5f, -3.5f),
+            velStart: new Vector3(-1.2f, 0.4f, 0.3f),
+            velEnd: new Vector3(-0.6f, 0.9f, 0.2f),
+            radiusA0: 0.72f,
+            radiusA1: 1.95f,
+            radiusB0: 0.85f,
+            radiusB1: 2.35f,
+            density0: 1.45f,
+            density1: 0.45f,
+            temp0: 1.15f,
+            temp1: 0.15f,
+            tint0: new Color(0.48f, 0.44f, 0.40f),
+            tint1: new Color(0.22f, 0.21f, 0.20f),
+            lifetime: 2.0f,
+            flowSpeed: 0.75f,
+            softness: 0.40f,
+            drag: 1.1f,
+            buoyancy: 0.35f,
+            priority: 8);
+        probePool.SpawnVortexTube(
+            posA: new Vector3(1.5f, 4.5f, 1.5f),
+            posB: new Vector3(13.5f, 11.5f, -3.5f),
+            gamma: 22f,
+            coreEpsilon: 0.75f,
+            axialVel: -6.0f,
+            decayRate: 0.35f,
+            lifetime: 2.0f,
+            priority: 8);
+        // Distant plume on the right horizon (~550m)
+        probePool.SpawnEmitter(
+            VolumetricEmitterPool.EmitterSmoke,
+            startPos: new Vector3(85f, 4f, -540f),
+            endPos: new Vector3(85f, 46f, -540f),
+            velStart: Vector3.Zero,
+            velEnd: Vector3.Zero,
+            radiusA0: 12f,
+            radiusA1: 12f,
+            radiusB0: 15f,
+            radiusB1: 15f,
+            density0: 1.8f,
+            density1: 1.8f,
+            temp0: 0.1f,
+            temp1: 0.1f,
+            tint0: new Color(0.10f, 0.10f, 0.11f),
+            tint1: new Color(0.08f, 0.08f, 0.09f),
+            lifetime: 5.0f,
+            flowSpeed: 0.2f,
+            softness: 0.45f,
+            drag: 0f,
+            buoyancy: 0f,
+            priority: 5);
+
+        for (int s = 0; s < 48; s++)
+        {
+            probePool.Step(1f / 60f);
+        }
+
+        cam.Rotation = Vector3.Zero;
+        cam.Position = new Vector3(0.5f, 7.5f, 26.5f);
+        cam.LookAt(new Vector3(1.0f, 6.5f, 0f), Vector3.Up);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        var mixwellImg = probeVp.GetTexture().GetImage();
+        int smokeOrFirePixels = CountDifferentPixels(mixwellImg, gaborImgA, 0.12f);
+        Check(smokeOrFirePixels > 200, $"Expected visible Mixwell Ring + Tube curl render (>200 changed px), got {smokeOrFirePixels}");
+
+        if (!string.IsNullOrWhiteSpace(previewOut))
+        {
+            string? dir = System.IO.Path.GetDirectoryName(previewOut);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                System.IO.Directory.CreateDirectory(dir);
+            }
+            var saveErr = mixwellImg.SavePng(previewOut);
+            GD.Print($"SMOKE INFO: Cut 15a Mixwell/Gabor preview saved to '{previewOut}' ({mixwellImg.GetWidth()}x{mixwellImg.GetHeight()}, err={saveErr})");
+        }
+
+        GD.Print($"SMOKE INFO: Cut 15a Vulkan probe verified (plumePixels600m={plumePixels}, gaborRmsJitter={gaborRmsJitter:F5}, mixwellActivePx={smokeOrFirePixels}, vtxCount={probePool.ActiveVortexCount})");
+
+        probeVolFx.DisposeRdResources();
+        probeVp.QueueFree();
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
     }
 

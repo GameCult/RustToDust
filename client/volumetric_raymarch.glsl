@@ -3,12 +3,20 @@
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
 #define MAX_TILE_EMITTERS 24u
+#define MAX_TILE_VORTICES 16u
 
 struct VolumetricEmitter {
     vec4 posRadius;
     vec4 endRadiusTemp;
     vec4 params;
     vec4 tintSoftness;
+};
+
+struct VortexBrush {
+    vec4 posRadius;
+    vec4 endAxis;
+    vec4 flowParams;
+    vec4 typeMeta;
 };
 
 struct TileData {
@@ -47,9 +55,14 @@ layout(set = 0, binding = 2, std430) readonly buffer TileBuffer {
 layout(set = 0, binding = 3) uniform sampler2D u_depthTex;
 layout(set = 0, binding = 4) uniform sampler3D u_flowField;
 layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D u_halfVol;
+layout(set = 0, binding = 6, std430) readonly buffer VortexBrushBuffer {
+    VortexBrush vortices[];
+} u_vortices;
 
 shared uint sTileCount;
+shared uint sTileVortexCount;
 shared VolumetricEmitter sEmitters[MAX_TILE_EMITTERS];
+shared VortexBrush sVortices[MAX_TILE_VORTICES];
 
 float linearizeReverseZ(float rawDepth) {
     if (rawDepth <= 0.0) {
@@ -95,20 +108,148 @@ vec3 Tri3D(vec3 P, vec3 PGolden) {
     return cross(t1, t2);
 }
 
-float triNoise3d(vec3 p, float flowTime) {
+float triNoise3dLod(vec3 p, float flowTime, float worldFreqPerMeter, float coneWidth) {
     float z = 1.4;
     float rz = 0.001;
     vec3 bp = p;
     for (int i = 0; i < 2; i++) {
+        z *= 1.5;
+        float f_i = worldFreqPerMeter * (i == 0 ? 1.4 : 2.52);
+        float wF = coneWidth * f_i;
+        float g_i = exp(-4.934802 * wF * wF);
+        float octMean = 0.25 / z;
+        if (g_i < 0.04) {
+            rz += octMean;
+            if (i == 0) {
+                rz += 0.25 / (z * 1.5);
+                break;
+            }
+            continue;
+        }
         vec3 dg = tri3(bp * 2.0);
         p += dg + flowTime;
         bp *= 1.8;
-        z *= 1.5;
         p *= 1.2;
-        rz += tri(p.z + tri(p.x + tri(p.y))) / z;
+        float octVal = tri(p.z + tri(p.x + tri(p.y))) / z;
         bp += 0.14;
+        rz += mix(octMean, octVal, g_i);
     }
     return rz;
+}
+
+vec3 evalMixwellVortices(vec3 p, uint tileVortexCount) {
+    if (tileVortexCount == 0u) {
+        return vec3(0.0);
+    }
+
+    uint bestIdx[4];
+    float bestD2[4];
+    uint bestCount = 0u;
+
+    for (uint c = 0u; c < tileVortexCount; c++) {
+        VortexBrush b = sVortices[c];
+        uint bType = floatBitsToUint(b.typeMeta.x);
+        vec3 center = (bType == 0u) ? b.posRadius.xyz : 0.5 * (b.posRadius.xyz + b.endAxis.xyz);
+        vec3 dc = p - center;
+        float d2 = dot(dc, dc);
+        float br = max(0.1, b.posRadius.w);
+        if (d2 >= br * br) {
+            continue;
+        }
+
+        if (bestCount < 4u) {
+            uint ins = bestCount;
+            while (ins > 0u && bestD2[ins - 1u] > d2) {
+                bestD2[ins] = bestD2[ins - 1u];
+                bestIdx[ins] = bestIdx[ins - 1u];
+                ins--;
+            }
+            bestD2[ins] = d2;
+            bestIdx[ins] = c;
+            bestCount++;
+        } else if (d2 < bestD2[3u]) {
+            uint ins = 3u;
+            while (ins > 0u && bestD2[ins - 1u] > d2) {
+                bestD2[ins] = bestD2[ins - 1u];
+                bestIdx[ins] = bestIdx[ins - 1u];
+                ins--;
+            }
+            bestD2[ins] = d2;
+            bestIdx[ins] = c;
+        }
+    }
+
+    vec3 totalDelta = vec3(0.0);
+    for (uint j = 0u; j < bestCount; j++) {
+        VortexBrush b = sVortices[bestIdx[j]];
+        uint bType = floatBitsToUint(b.typeMeta.x);
+        float br = max(0.1, b.posRadius.w);
+        float wEnv = 1.0 - smoothstep(0.65 * br, br, sqrt(bestD2[j]));
+        float wScale = wEnv * b.typeMeta.w;
+        if (wScale <= 1e-4) {
+            continue;
+        }
+
+        if (bType == 0u) {
+            // Regularized Vortex Ring: meridional toroidal RDF + Biot-Savart axial mushroom jet
+            vec3 a = safeNorm(b.endAxis.xyz);
+            vec3 d = p - b.posRadius.xyz;
+            float z = dot(d, a);
+            vec3 dPerp = d - z * a;
+            float rho = sqrt(dot(dPerp, dPerp));
+            vec3 eRho = rho > 1e-5 ? dPerp / rho : vec3(0.0);
+
+            float R = max(0.1, b.endAxis.w);
+            float eps = max(0.15, b.flowParams.y);
+            float gamma = b.flowParams.x;
+            float tauInt = b.flowParams.z;
+
+            float dRho = rho - R;
+            float dTorus2 = dRho * dRho + z * z;
+            float omega = gamma / (6.283185307 * (dTorus2 + eps * eps));
+            float theta = clamp(-omega * tauInt, -12.566370614, 12.566370614);
+            float cs = cos(theta);
+            float sn = sin(theta);
+            float dRho0 = dRho * cs + z * sn;
+            float z0 = -dRho * sn + z * cs;
+
+            vec3 dpTorus = (max(0.05, R + dRho0) - rho) * eRho + (z0 - z) * a;
+            float wHole = smoothstep(0.0, 0.35 * R, rho);
+            float jetDenom = R * R + z * z + eps * eps;
+            float jetV = (gamma * R * R) / (2.0 * jetDenom * sqrt(jetDenom));
+            vec3 dpJet = (-tauInt * jetV * (1.0 - wHole)) * a;
+
+            totalDelta += (wHole * dpTorus + dpJet) * wScale;
+        } else {
+            // Helical Line / Wake Vortex: singularity-free Rodrigues backward rotation
+            vec3 A = b.posRadius.xyz;
+            vec3 B = b.endAxis.xyz;
+            vec3 ab = B - A;
+            float ab2 = dot(ab, ab);
+            if (ab2 > 1e-5) {
+                vec3 a = ab * inversesqrt(ab2);
+                float s = clamp(dot(p - A, ab) / ab2, 0.0, 1.0);
+                vec3 rPerp = p - (A + s * ab);
+                float r2 = dot(rPerp, rPerp);
+
+                float eps = max(0.15, b.flowParams.y);
+                float gamma = b.flowParams.x;
+                float tauInt = b.flowParams.z;
+                float vAxial = b.flowParams.w;
+
+                float endFade = smoothstep(0.0, 0.08, s) * smoothstep(1.0, 0.90, s);
+                float omega = (gamma / (6.283185307 * (r2 + eps * eps))) * endFade;
+                float theta = clamp(-omega * tauInt, -12.566370614, 12.566370614);
+                float cs = cos(theta);
+                float sn = sin(theta);
+
+                vec3 rotDelta = (rPerp * cs + cross(a, rPerp) * sn - rPerp);
+                vec3 axialDelta = (vAxial * tauInt * exp(-r2 / (2.0 * eps * eps)) * endFade) * a;
+                totalDelta += (rotDelta + axialDelta) * wScale;
+            }
+        }
+    }
+    return totalDelta;
 }
 
 vec3 aetheriaFlow(vec3 pos, float flowScale, float scrollSpeed, float time) {
@@ -218,6 +359,7 @@ void main() {
 
     if (tid == 0u) {
         sTileCount = min(u_tiles.tiles[tileIdx].count, MAX_TILE_EMITTERS);
+        sTileVortexCount = 0u;
     }
     memoryBarrierShared();
     barrier();
@@ -237,8 +379,56 @@ void main() {
         uint eIdx = u_tiles.tiles[tileIdx].packedKeys[tid] & 0x7Fu;
         sEmitters[tid] = u_emitters.emitters[eIdx];
     }
+
+    uint vortexCount = min(u_frame.qualityParams.w, 48u);
+    if (tid < vortexCount) {
+        VortexBrush vb = u_vortices.vortices[tid];
+        uint bType = floatBitsToUint(vb.typeMeta.x);
+        vec3 center = (bType == 0u) ? vb.posRadius.xyz : 0.5 * (vb.posRadius.xyz + vb.endAxis.xyz);
+        float brReach = max(0.1, vb.posRadius.w) + 6.5;
+
+        vec2 uv0 = vec2(tileCoord * 16) / vec2(marchRes);
+        vec2 uv1 = min(vec2((tileCoord + ivec2(1)) * 16) / vec2(marchRes), vec2(1.0));
+        float tanY = u_frame.camUpTanHalfFov.w;
+        float aspect = u_frame.camRightAspect.w;
+        float x0 = (uv0.x * 2.0 - 1.0) * aspect * tanY;
+        float x1 = (uv1.x * 2.0 - 1.0) * aspect * tanY;
+        float yTop = (1.0 - 2.0 * uv0.y) * tanY;
+        float yBot = (1.0 - 2.0 * uv1.y) * tanY;
+
+        vec3 nLeft = normalize(vec3(-1.0, 0.0, -x0));
+        vec3 nRight = normalize(vec3(1.0, 0.0, x1));
+        vec3 nTop = normalize(vec3(0.0, 1.0, yTop));
+        vec3 nBot = normalize(vec3(0.0, -1.0, -yBot));
+
+        vec3 wC = center - u_frame.camPosTime.xyz;
+        vec3 vC = vec3(
+            dot(wC, u_frame.camRightAspect.xyz),
+            dot(wC, u_frame.camUpTanHalfFov.xyz),
+            -dot(wC, u_frame.camFwdNearFar.xyz));
+
+        float tileMaxD = u_tiles.tiles[tileIdx].maxDepth;
+        if (tileMaxD <= 0.0) {
+            tileMaxD = u_frame.viewportInfo.z;
+        }
+        bool vis = (-vC.z + brReach > 0.0) && (-vC.z - brReach < tileMaxD);
+        if (vis) {
+            if (dot(vC, nLeft) > brReach || dot(vC, nRight) > brReach ||
+                dot(vC, nTop) > brReach || dot(vC, nBot) > brReach) {
+                vis = false;
+            }
+        }
+        if (vis) {
+            uint vSlot = atomicAdd(sTileVortexCount, 1u);
+            if (vSlot < MAX_TILE_VORTICES) {
+                sVortices[vSlot] = vb;
+            }
+        }
+    }
     memoryBarrierShared();
     barrier();
+
+    uint tileVortexCount = min(sTileVortexCount, MAX_TILE_VORTICES);
 
     if (any(greaterThanEqual(px, marchRes))) {
         return;
@@ -313,6 +503,7 @@ void main() {
     float jitter = fract(float(h ^ (h >> 16)) * (1.0 / 4294967296.0) + 0.7548776662 * float(frameIdx & 63u));
 
     float elapsed = u_frame.camPosTime.w;
+    float pixelAngle = 2.0 * u_frame.camUpTanHalfFov.w / float(max(1u, u_frame.tileGridParams.y));
     vec3 sunDir = u_frame.sunDirIntensity.xyz;
     float cosTheta = dot(rd, sunDir);
     float phase = mix(hgPhase(cosTheta, 0.68), hgPhase(cosTheta, -0.25), 0.22);
@@ -411,6 +602,7 @@ void main() {
                 vec4 flowSample = vec4(0.0);
                 float shock = 0.0;
                 vec3 stepCurl = vec3(0.0);
+                float coneWidth = tEval * pixelAngle;
 
                 float rhoSum = 0.0;
                 vec3 albedoSum = vec3(0.0);
@@ -455,11 +647,15 @@ void main() {
                             ? textureLod(u_flowField, flowUv, 0.0)
                             : vec4(0.0);
                         shock = clamp(flowSample.a, 0.0, 1.5);
-                        stepCurl = aetheriaFlow(worldPos - flowSample.rgb * 0.20, 11.0, 0.68, elapsed);
+                        float curlW = coneWidth * 0.154;
+                        float curlLod = exp(-4.934802 * curlW * curlW);
+                        stepCurl = (curlLod < 0.04)
+                            ? vec3(0.0)
+                            : aetheriaFlow(worldPos - flowSample.rgb * 0.20, 11.0, 0.68, elapsed) * curlLod;
                         hasFlow = true;
                     }
 
-                    // Uncuffed 3D flow advection + wind/buoyancy shear + age-grown Tri3D curl bounded inside rBound (1.95 * rad)
+                    // Uncuffed 3D flow advection + wind/buoyancy shear + Mixwell analytical RDF + Gabor-attenuated Tri3D curl
                     vec3 flowOffset = flowSample.rgb * (0.28 + 0.45 * ageNorm);
                     float advSegT = ab2 > 1e-5 ? clamp(dot((worldPos - flowOffset) - A, ab) / ab2, 0.0, 1.0) : 0.0;
                     flowOffset += vec3(flowSample.r, 0.0, flowSample.b) * (0.32 * advSegT * (0.35 + ageNorm));
@@ -469,8 +665,9 @@ void main() {
                     }
                     vec3 advectedPos = worldPos - flowOffset;
 
+                    vec3 mixwellDelta = tileVortexCount > 0u ? evalMixwellVortices(advectedPos, tileVortexCount) : vec3(0.0);
                     float curlScale = mix(0.24, 0.46, clamp(ageNorm * 1.1 + advSegT * 0.45, 0.0, 1.0)) * radAvg;
-                    vec3 evalPos = advectedPos + stepCurl * curlScale;
+                    vec3 evalPos = advectedPos + mixwellDelta + stepCurl * curlScale;
 
                     float segT = ab2 > 1e-5 ? clamp(dot(evalPos - A, ab) / ab2, 0.0, 1.0) : 0.0;
                     vec3 closest = A + ab * segT;
@@ -481,10 +678,14 @@ void main() {
 
                     if (distNorm < 1.16) {
                         // True Aetheria gradient-offset pattern (Volumetric.cginc:210-215):
-                        // triNoise3d ONLY offsets the smooth radial SDF gradient by a small centered displacement << 1.0
-                        vec3 nCoord = (evalPos / max(1.4, rad * 0.95)) * 0.32 + vec3(seed);
-                        float n1 = triNoise3d(nCoord, elapsed * 0.32);
-                        float n2 = triNoise3d(nCoord * 3.6, elapsed * 0.52);
+                        // triNoise3dLod ONLY offsets the smooth radial SDF gradient by a small centered displacement << 1.0
+                        float invNoiseScale = 0.32 / max(1.4, rad * 0.95);
+                        vec3 nCoord = evalPos * invNoiseScale + vec3(seed);
+                        float n1 = triNoise3dLod(nCoord, elapsed * 0.32, invNoiseScale, coneWidth);
+                        float s2 = invNoiseScale * 3.6;
+                        float wFN2 = coneWidth * (s2 * 1.4);
+                        float gN2 = exp(-4.934802 * wFN2 * wFN2);
+                        float n2 = (gN2 < 0.04) ? 0.20 : triNoise3dLod(nCoord * 3.6, elapsed * 0.52, s2, coneWidth);
                         float dispAmp = 0.35 + 0.65 * clamp(distNorm, 0.0, 1.0);
                         float disp = ((n1 - 0.45 * n2) - 0.11) * 0.88 * dispAmp;
                         float warpedDist = clamp(distNorm - disp, 0.0, 1.2);
