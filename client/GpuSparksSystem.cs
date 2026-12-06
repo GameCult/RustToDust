@@ -151,6 +151,15 @@ public partial class GpuSparksSystem : Node3D
         EmitRaw(p, vel, hdr, 0.055f, 0.65f + NextFloat() * 0.45f, TypeBuoyantEmber, 1.4f);
     }
 
+    public void EmitDropFlareShimmer(Vector3 pos, Color beaconCol)
+    {
+        EnsureInitialized();
+        Vector3 p = pos + new Vector3(NextSigned() * 0.12f, 0.06f, NextSigned() * 0.12f);
+        Vector3 vel = new(NextSigned() * 0.22f, 0.85f + NextFloat() * 0.55f, NextSigned() * 0.22f);
+        Color hdr = new(beaconCol.R * 2.2f, beaconCol.G * 2.2f, beaconCol.B * 2.2f, 0.72f);
+        EmitRaw(p, vel, hdr, 0.028f, 0.55f + NextFloat() * 0.30f, TypeBuoyantEmber, 1.6f);
+    }
+
     public void EmitPodRetroSparksAndDust(Vector3 podBasePos, float agl, Color groundTint, bool isContender)
     {
         EnsureInitialized();

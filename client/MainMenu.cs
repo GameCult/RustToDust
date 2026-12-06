@@ -38,6 +38,7 @@ public sealed partial class MainMenu : CanvasLayer
 
     private OverlayKind _overlayKind = OverlayKind.Hidden;
     private string _directoryUrl = string.Empty;
+    private bool _suppressCallsignSignal;
 
     public MainMenu()
     {
@@ -57,7 +58,7 @@ public sealed partial class MainMenu : CanvasLayer
     public bool IsTextInputFocused =>
         Visible && _overlayKind == OverlayKind.MainMenu &&
         (_callsignEdit.HasFocus() || _serverNameEdit.HasFocus() || _portEdit.HasFocus());
-    public string Callsign => SanitizeCallsign(_callsignEdit?.Text);
+    public string Callsign => GameSettings.SanitizeCallsign(_callsignEdit?.Text);
 
     public override void _Ready()
     {
@@ -100,13 +101,21 @@ public sealed partial class MainMenu : CanvasLayer
         }
     }
 
+    public void SetCallsign(string callsign)
+    {
+        string sanitized = GameSettings.SanitizeCallsign(callsign);
+        if (_callsignEdit is not null && !_callsignEdit.HasFocus() && !string.Equals(_callsignEdit.Text, sanitized, StringComparison.Ordinal))
+        {
+            _suppressCallsignSignal = true;
+            _callsignEdit.Text = sanitized;
+            _suppressCallsignSignal = false;
+        }
+    }
+
     public void SetDefaults(string callsign, string directoryUrl, ArenaMapKind defaultMap = ArenaMapKind.Sion, int defaultPort = 3076, byte defaultSquadSize = 3)
     {
         _directoryUrl = directoryUrl ?? string.Empty;
-        if (_callsignEdit is not null)
-        {
-            _callsignEdit.Text = SanitizeCallsign(callsign);
-        }
+        SetCallsign(callsign);
         int sqIdx = Math.Clamp((int)defaultSquadSize, 1, 4) - 1;
         _soloSquadOption?.Select(sqIdx);
         _hostSquadOption?.Select(sqIdx);
@@ -218,13 +227,39 @@ public sealed partial class MainMenu : CanvasLayer
 
         _callsignEdit = new LineEdit
         {
-            Text = "Pilot",
-            MaxLength = 24,
-            PlaceholderText = "Pilot",
+            Text = GameSettings.DefaultCallsign,
+            MaxLength = GameSettings.MaxCallsignLength,
+            PlaceholderText = GameSettings.DefaultCallsign,
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
         };
         ImperialChrome.StyleLineEdit(_callsignEdit, ImperialChrome.CyanCol, 13);
-        _callsignEdit.TextChanged += txt => CallsignChanged?.Invoke(SanitizeCallsign(txt));
+        _callsignEdit.TextChanged += txt =>
+        {
+            if (!_suppressCallsignSignal)
+            {
+                CallsignChanged?.Invoke(GameSettings.SanitizeCallsign(txt));
+            }
+        };
+        _callsignEdit.TextSubmitted += txt =>
+        {
+            string sanitized = GameSettings.SanitizeCallsign(txt);
+            _suppressCallsignSignal = true;
+            _callsignEdit.Text = sanitized;
+            _suppressCallsignSignal = false;
+            _callsignEdit.ReleaseFocus();
+            CallsignChanged?.Invoke(sanitized);
+        };
+        _callsignEdit.FocusExited += () =>
+        {
+            string sanitized = GameSettings.SanitizeCallsign(_callsignEdit.Text);
+            if (!string.Equals(_callsignEdit.Text, sanitized, StringComparison.Ordinal))
+            {
+                _suppressCallsignSignal = true;
+                _callsignEdit.Text = sanitized;
+                _suppressCallsignSignal = false;
+            }
+            CallsignChanged?.Invoke(sanitized);
+        };
         callRow.AddChild(_callsignEdit);
 
         var squadRow = new HBoxContainer();
@@ -477,11 +512,5 @@ public sealed partial class MainMenu : CanvasLayer
         var quitBtn = ImperialChrome.CreateButton("QUIT", ImperialChrome.RedCol, 13, 34f);
         quitBtn.Pressed += () => QuitRequested?.Invoke();
         vbox.AddChild(quitBtn);
-    }
-
-    private static string SanitizeCallsign(string? raw)
-    {
-        string trimmed = (raw ?? string.Empty).Trim();
-        return string.IsNullOrEmpty(trimmed) ? "Pilot" : trimmed;
     }
 }

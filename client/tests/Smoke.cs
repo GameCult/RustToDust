@@ -295,6 +295,7 @@ public partial class Smoke : Node
         await VerifyMaxLoadPaladinGarageAsync();
         await VerifyCut16bWeaponGroupsHudAsync(isHeadless);
         await VerifyCut16cTargetingHudAsync(isHeadless);
+        await VerifyCut16dSettingsRadarAndDropsAsync(isHeadless);
         await VerifySionMapAsync();
         await VerifyOrbitalDropSequenceAsync();
         await VerifyCut7bModularOrdnanceAsync();
@@ -586,6 +587,8 @@ public partial class Smoke : Node
     private async Task VerifyCut16aInputAndControlsOverlayAsync(bool isHeadless)
     {
         var overlay = _main.SettingsOverlay;
+        Check(overlay.ActiveCategory == SettingsOverlay.SettingsCategory.Game,
+            $"Expected SettingsOverlay initial category Game, got {overlay.ActiveCategory}");
         overlay.SetSettingsVisible(true);
         overlay.SelectCategory(SettingsOverlay.SettingsCategory.Controls);
 
@@ -665,6 +668,7 @@ public partial class Smoke : Node
         Check(joinedReset.Contains("E Bolt", StringComparison.Ordinal),
             $"Expected Hud hint lines to restore 'E Bolt' after reset, got '{joinedReset}'");
 
+        overlay.SelectCategory(SettingsOverlay.SettingsCategory.Game);
         overlay.SetSettingsVisible(false);
     }
 
@@ -2250,6 +2254,193 @@ public partial class Smoke : Node
         _main.SetPhysicsProcess(true);
     }
 
+    private async Task VerifyCut16dSettingsRadarAndDropsAsync(bool isHeadless)
+    {
+        var overlay = _main.SettingsOverlay;
+        Check(overlay.GamePane is not null && overlay.GraphicsPane is not null,
+            "Expected SettingsOverlay GamePane and GraphicsPane to be built");
+        Check(overlay.ActiveCategory == SettingsOverlay.SettingsCategory.Game,
+            $"Expected SettingsOverlay default category Game, got {overlay.ActiveCategory}");
+        Check(overlay.CallsignEdit is { MaxLength: 24, PlaceholderText: "Pilot" },
+            "Expected SettingsOverlay Game CallsignEdit with MaxLength=24 and PlaceholderText='Pilot'");
+
+        // Verify GraphicsPane no longer carries duplicate Kill-Shot Cam row
+        if (overlay.GraphicsPane is not null)
+        {
+            bool foundDupKillCam = false;
+            foreach (Node child in overlay.GraphicsPane.GetChildren())
+            {
+                if (HasLabelContaining(child, "KILL-SHOT CAM"))
+                {
+                    foundDupKillCam = true;
+                    break;
+                }
+            }
+            Check(!foundDupKillCam, "Expected Kill-Shot Cam row to be removed from GRAPHICS pane");
+        }
+
+        // Verify GameSettings callsign synchronization across Main, MainMenu, and live LocalArenaSession
+        _main.GameSettings.SetCallsign("  Valkyrie\n01  ", persist: false);
+        Check(_main.Callsign == "Valkyrie01", $"Expected Main.Callsign == 'Valkyrie01', got '{_main.Callsign}'");
+        Check(_main.MainMenuOverlay.Callsign == "Valkyrie01",
+            $"Expected MainMenu.Callsign == 'Valkyrie01', got '{_main.MainMenuOverlay.Callsign}'");
+        Check(_main.Session.LocalContender.Name == "Valkyrie01",
+            $"Expected live Session.LocalContender.Name == 'Valkyrie01', got '{_main.Session.LocalContender.Name}'");
+
+        // Regression check: Reset Defaults while GameCallsignEdit has focus must NOT re-commit stale callsign on blur/close
+        overlay.SetSettingsVisible(true);
+        overlay.SelectCategory(SettingsOverlay.SettingsCategory.Game);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        if (overlay.CallsignEdit is { } csEdit)
+        {
+            csEdit.Text = "Valkyrie";
+            csEdit.GrabFocus();
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            Check(csEdit.HasFocus(), "Expected GameCallsignEdit to hold focus before ResetDefaults");
+            overlay.TriggerResetDefaultsForTest();
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            overlay.SelectCategory(SettingsOverlay.SettingsCategory.Graphics);
+            overlay.SelectCategory(SettingsOverlay.SettingsCategory.Game);
+            overlay.SetSettingsVisible(false);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            Check(csEdit.Text == "Pilot",
+                $"Expected GameCallsignEdit.Text == 'Pilot' after ResetDefaults while focused, got '{csEdit.Text}'");
+            Check(_main.GameSettings.Callsign == "Pilot" && _main.Callsign == "Pilot",
+                $"Expected GameSettings.Callsign & Main.Callsign == 'Pilot' after ResetDefaults, got '{_main.GameSettings.Callsign}' / '{_main.Callsign}'");
+        }
+        else
+        {
+            overlay.SetSettingsVisible(false);
+        }
+
+        _main.Reset(42, ArenaMapKind.Desert, skipInitialDrop: true);
+        Check(_main.Failure is null, $"Cut 16d Desert Reset failed: {_main.Failure}");
+        if (_main.Failure is not null || _main.Session is not LocalArenaSession localSession)
+        {
+            _main.GameSettings.ResetToDefaults(persist: false);
+            return;
+        }
+
+        _main.SetPhysicsProcess(false);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        var state = localSession.ViewState;
+        var player = localSession.LocalContender;
+        localSession.Inner.SetContenderPose(player.Id, 0f, 0f, _main.CameraYaw);
+        for (int f = 0; f < 16; f++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+
+        Vector3 camPos = _main.BaseCameraPosition;
+        Vector3 lookDir = _main.BaseCameraLookDir;
+        float aimDropX = MathF.Sin(_main.CameraYaw) * 20f;
+        float aimDropZ = MathF.Cos(_main.CameraYaw) * 20f;
+        if (lookDir.Y < -0.02f)
+        {
+            float estY = state.Terrain.SampleHeight(aimDropX, aimDropZ) + 0.65f;
+            for (int iter = 0; iter < 3; iter++)
+            {
+                float t = Math.Clamp((camPos.Y - estY) / (-lookDir.Y), 8f, 90f);
+                aimDropX = camPos.X + lookDir.X * t;
+                aimDropZ = camPos.Z + lookDir.Z * t;
+                estY = state.Terrain.SampleHeight(aimDropX, aimDropZ) + 0.65f;
+            }
+        }
+        float fwdX = MathF.Sin(_main.CameraYaw);
+        float fwdZ = MathF.Cos(_main.CameraYaw);
+        float rightX = -fwdZ;
+        float rightZ = fwdX;
+
+        _main.Arena.Sync(_main.Session, 1.9f, 1f / 60f);
+        int activeVisualsBefore = _main.Arena.ActiveDropVisualCount;
+        int baseDrops = state.GroundDrops.Count;
+        var addedDrops = new List<GroundDrop>(12);
+        // Closest drop directly under center-screen reticle for reticle-hover inspect, plus mixed chassis/imperial/weapon/module drops
+        addedDrops.Add(new GroundDrop(96001, aimDropX, aimDropZ, null, Catalog.Autocannon));
+        addedDrops.Add(new GroundDrop(96002, fwdX * 14f - rightX * 3f, fwdZ * 14f - rightZ * 3f, Catalog.Paladin, null));
+        addedDrops.Add(new GroundDrop(96003, fwdX * 22f + rightX * 4f, fwdZ * 22f + rightZ * 4f, null, Catalog.GoldRadiator));
+        addedDrops.Add(new GroundDrop(96004, fwdX * 34f - rightX * 6f, fwdZ * 34f - rightZ * 6f, null, Catalog.CopperRad));
+        addedDrops.Add(new GroundDrop(96005, fwdX * 48f + rightX * 7f, fwdZ * 48f + rightZ * 7f, null, Catalog.TouringPlasma));
+        addedDrops.Add(new GroundDrop(96006, fwdX * 75f - rightX * 8f, fwdZ * 75f - rightZ * 8f, Catalog.Jackal, null));
+        addedDrops.Add(new GroundDrop(96007, fwdX * 95f + rightX * 9f, fwdZ * 95f + rightZ * 9f, null, Catalog.DieselCore));
+        addedDrops.Add(new GroundDrop(96008, fwdX * 125f - rightX * 10f, fwdZ * 125f - rightZ * 10f, null, Catalog.Flak));
+        addedDrops.Add(new GroundDrop(96009, fwdX * 150f + rightX * 12f, fwdZ * 150f + rightZ * 12f, null, Catalog.GoldRadiator));
+        addedDrops.Add(new GroundDrop(96010, fwdX * 210f, fwdZ * 210f, Catalog.Paladin, null)); // > 160m: radar yes, HUD bracket no
+        for (int i = 0; i < addedDrops.Count; i++)
+        {
+            state.GroundDrops.Add(addedDrops[i]);
+        }
+
+        _main.Arena.Sync(_main.Session, 2.0f, 1f / 60f);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        _main.Hud.Sync(_main.Session);
+
+        Check(_main.Hud.ActiveRadarMode == TacticalRadarMode.PlayerRelative,
+            $"Expected default RadarMode PlayerRelative, got {_main.Hud.ActiveRadarMode}");
+        Check(_main.Hud.LastDropRadarCount >= addedDrops.Count,
+            $"Expected all {addedDrops.Count}+ GroundDrops plotted on radar, got {_main.Hud.LastDropRadarCount}");
+        Check(_main.Hud.LastDropBracketCount == TacticalRadarMath.MaxDropBrackets,
+            $"Expected closest {TacticalRadarMath.MaxDropBrackets} drops within 160m bracketed, got {_main.Hud.LastDropBracketCount}");
+        Check(_main.Hud.LastHoveredDropInspectVisible,
+            "Expected reticle-hover inspect cue on closest forward drop");
+
+        // Toggle ShowDropBrackets off -> 0 brackets
+        _main.GameSettings.SetShowDropBrackets(false, persist: false);
+        _main.Hud.Sync(_main.Session);
+        Check(_main.Hud.LastDropBracketCount == 0,
+            $"Expected 0 drop brackets when ShowDropBrackets=false, got {_main.Hud.LastDropBracketCount}");
+
+        // Restore ShowDropBrackets=true and check NorthUp + PlayerRelative zero-GC steady state
+        _main.GameSettings.SetShowDropBrackets(true, persist: false);
+        _main.GameSettings.SetRadarMode(TacticalRadarMode.NorthUp, persist: false);
+        _main.Hud.Sync(_main.Session);
+        Check(_main.Hud.ActiveRadarMode == TacticalRadarMode.NorthUp, "Expected NorthUp radar mode after toggle");
+
+        _main.GameSettings.SetRadarMode(TacticalRadarMode.PlayerRelative, persist: false);
+        _main.Hud.Sync(_main.Session);
+        _main.Hud.Sync(_main.Session);
+        long gcBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 16; i++)
+        {
+            _main.Hud.Sync(_main.Session);
+        }
+        long gcDelta = GC.GetAllocatedBytesForCurrentThread() - gcBefore;
+        Check(gcDelta == 0, $"Expected 0 B steady-state Hud.Sync x16 with PlayerRelative radar + 8 drop brackets, got {gcDelta} B");
+        Check(_main.Arena.Particles.FlashLightPoolSize == 2,
+            $"Expected zero extra OmniLight3D nodes for drop beacons, FlashLightPoolSize={_main.Arena.Particles.FlashLightPoolSize}");
+
+        GD.Print($"SMOKE INFO: Cut 16d verified (headless={isHeadless}, radarDrops={_main.Hud.LastDropRadarCount}, brackets={_main.Hud.LastDropBracketCount}, gc16={gcDelta} B)");
+
+        // Remove first 5 directly (without PickedUp tombstone) and mark remaining 5 PickedUp + remove -> both must sweep _dropVisuals cleanly
+        for (int i = 5; i < addedDrops.Count; i++)
+        {
+            addedDrops[i].PickedUp = true;
+        }
+        state.GroundDrops.RemoveRange(baseDrops, addedDrops.Count);
+        _main.Arena.Sync(_main.Session, 2.1f, 1f / 60f);
+        Check(_main.Arena.ActiveDropVisualCount == activeVisualsBefore,
+            $"Expected ActiveDropVisualCount to return to {activeVisualsBefore} after drop removal, got {_main.Arena.ActiveDropVisualCount}");
+        _main.GameSettings.ResetToDefaults(persist: false);
+        _main.SetPhysicsProcess(true);
+    }
+
+    private static bool HasLabelContaining(Node node, string needle)
+    {
+        if (node is Label lbl && lbl.Text.Contains(needle, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        foreach (Node ch in node.GetChildren())
+        {
+            if (HasLabelContaining(ch, needle))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private async Task VerifySionMapAsync()
     {
         _main.Reset(42, ArenaMapKind.Sion, skipInitialDrop: true);
@@ -2967,8 +3158,10 @@ public partial class Smoke : Node
         }
 
         for (int i = 0; i < procDrops.Count; i++) procDrops[i].PickedUp = true;
-        _main.Arena.Sync(_main.Session, 1.2f, 1f / 60f, 1f);
         state.GroundDrops.RemoveRange(dropsBefore, procDrops.Count);
+        _main.Arena.Sync(_main.Session, 1.2f, 1f / 60f, 1f);
+        Check(_main.Arena.ActiveDropVisualCount == trackedBefore,
+            $"Expected ActiveDropVisualCount to return to {trackedBefore} after Cut 7b drop cleanup, got {_main.Arena.ActiveDropVisualCount}");
 
         // 5. ClientOrdnanceMirror + Haven MWO Audio Hooks across Sabot, Loitering Drone, and MIRV Mines
         var localSession = (_main.Session as LocalArenaSession)!;

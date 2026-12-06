@@ -47,6 +47,7 @@ public partial class Main : Node3D
     private ServerBrowser _serverBrowser = null!;
     private LobbyScreen _lobbyScreen = null!;
     private GraphicsSettings _graphicsSettings = new();
+    private GameSettings _gameSettings = new();
     private InputBindings _inputBindings = new();
     private IClientArenaSession? _session;
     private MatchState? _boundViewState;
@@ -76,7 +77,9 @@ public partial class Main : Node3D
     private readonly List<FootstepPulse> _frameFootsteps = new(32);
     private ArenaMapKind _mapKind = ArenaMapKind.Sion;
     private byte _squadSize = 3;
-    private string _callsign = "Pilot";
+    private string _callsign = GameSettings.DefaultCallsign;
+    private bool _hasCallsignOverride;
+    private string _lastSyncedGameCallsign = GameSettings.DefaultCallsign;
     private string _lastEndpoint = $"127.0.0.1:{DefaultNetPort}";
 
     private PlayerInput? _scriptedInput;
@@ -154,6 +157,8 @@ public partial class Main : Node3D
     public MainMenu MainMenuOverlay => _mainMenu;
     public SettingsOverlay SettingsOverlay => _settingsOverlay;
     public GraphicsSettings GraphicsSettings => _graphicsSettings;
+    public GameSettings GameSettings => _gameSettings;
+    public string Callsign => _callsign;
     public InputBindings InputBindings => _inputBindings;
     public ServerBrowser ServerBrowserOverlay => _serverBrowser;
     public LobbyScreen LobbyOverlay => _lobbyScreen;
@@ -172,9 +177,14 @@ public partial class Main : Node3D
     {
         ClientAssets.EnsureAssetsRootRegistered();
         GetViewport().UseTaa = true;
-        _graphicsSettings = GraphicsSettings.Load(ResolveGraphicsSettingsPath());
+        string? gfxPath = ResolveGraphicsSettingsPath();
+        _graphicsSettings = GraphicsSettings.Load(gfxPath);
         ApplyGraphicsEnvOverrides(_graphicsSettings);
         _graphicsSettings.Changed += OnGraphicsSettingsChanged;
+        _gameSettings = GameSettings.Load(ResolveGameSettingsPath(), gfxPath, persistMigrated: !IsAutomatedRun);
+        _gameSettings.Changed += OnGameSettingsChanged;
+        _callsign = _gameSettings.Callsign;
+        _lastSyncedGameCallsign = _gameSettings.Callsign;
         _inputBindings = InputBindings.Load(ResolveInputBindingsPath());
 
         _atmosphere = new AtmosphereSystem { Name = "AtmosphereSystem" };
@@ -219,9 +229,11 @@ public partial class Main : Node3D
         AddChild(_camera);
 
         _hud = new Hud(() => _session, OnEquipCargo, () => _cameraYaw, ProjectWorldToHud, _inputBindings) { Name = "Hud" };
+        _hud.BindGameSettings(_gameSettings);
         _hud.JoinRequested += OnJoinRequested;
         _hud.HostRequested += OnHostRequested;
         _hud.SoloRequested += OnSoloRequested;
+        _hud.CallsignChanged += OnInteractiveCallsignChanged;
         _hud.NetworkPanelToggled += _ => SyncMouseMode();
         AddChild(_hud);
 
@@ -229,11 +241,7 @@ public partial class Main : Node3D
         _mainMenu.PlaySoloRequested += OnMainMenuPlaySolo;
         _mainMenu.ServerBrowserRequested += OnMainMenuServerBrowser;
         _mainMenu.HostLobbyRequested += OnMainMenuHostLobby;
-        _mainMenu.CallsignChanged += cs =>
-        {
-            _callsign = cs;
-            _hud.SetNetworkDefaults(_lastEndpoint, _callsign);
-        };
+        _mainMenu.CallsignChanged += OnInteractiveCallsignChanged;
         _mainMenu.QuitRequested += () => GetTree().Quit(0);
         _mainMenu.ResumeRequested += () =>
         {
@@ -248,21 +256,37 @@ public partial class Main : Node3D
 
         _settingsOverlay = new SettingsOverlay { Name = "SettingsOverlay" };
         _settingsOverlay.BindInputBindings(_inputBindings, persistChanges: !IsAutomatedRun);
+        _settingsOverlay.SetGameValues(
+            _gameSettings.Callsign,
+            _gameSettings.RadarMode,
+            _gameSettings.ShowDropBrackets,
+            _gameSettings.KillShotCamEnabled);
         _settingsOverlay.SetGraphicsValues(
             _graphicsSettings.VfxResolution,
             _graphicsSettings.VolumetricSamples,
             _graphicsSettings.SdfgiQuality,
-            _graphicsSettings.BorderlessFullscreen,
-            _graphicsSettings.KillShotCamEnabled);
-        _settingsOverlay.GraphicsChanged += (res, samples, sdfgi, fullscreen, killCam) =>
-            _graphicsSettings.Apply(res, samples, sdfgi, fullscreen, killCam, persist: !IsAutomatedRun);
-        _settingsOverlay.ResetDefaultsRequested += () =>
-            _graphicsSettings.ResetToDefaults(persist: !IsAutomatedRun);
+            _graphicsSettings.BorderlessFullscreen);
+        _settingsOverlay.GameChanged += (callsign, radarMode, showDropBrackets, killCam) =>
+            _gameSettings.Apply(callsign, killCam, radarMode, showDropBrackets, persist: !IsAutomatedRun);
+        _settingsOverlay.GraphicsChanged += (res, samples, sdfgi, fullscreen) =>
+            _graphicsSettings.Apply(res, samples, sdfgi, fullscreen, persist: !IsAutomatedRun);
+        _settingsOverlay.ResetDefaultsRequested += category =>
+        {
+            if (category == SettingsOverlay.SettingsCategory.Game)
+            {
+                _gameSettings.ResetToDefaults(persist: !IsAutomatedRun);
+            }
+            else if (category == SettingsOverlay.SettingsCategory.Graphics)
+            {
+                _graphicsSettings.ResetToDefaults(persist: !IsAutomatedRun);
+            }
+        };
         _settingsOverlay.BackRequested += CloseSettings;
         AddChild(_settingsOverlay);
 
         _serverBrowser = new ServerBrowser { Name = "ServerBrowser" };
         _serverBrowser.JoinRequested += OnBrowserJoinRequested;
+        _serverBrowser.CallsignChanged += OnInteractiveCallsignChanged;
         _serverBrowser.HostRequested += () =>
         {
             SetScreenMode(ClientScreenMode.MainMenu);
@@ -344,11 +368,13 @@ public partial class Main : Node3D
 
         if (!string.IsNullOrWhiteSpace(cliName))
         {
-            _callsign = cliName.Trim();
+            _callsign = GameSettings.SanitizeCallsign(cliName);
+            _hasCallsignOverride = true;
         }
-        else if (System.Environment.GetEnvironmentVariable("RTD_NAME") is { Length: > 0 } envName)
+        else if (System.Environment.GetEnvironmentVariable("RTD_NAME") is { Length: > 0 } envName && !string.IsNullOrWhiteSpace(envName))
         {
-            _callsign = envName.Trim();
+            _callsign = GameSettings.SanitizeCallsign(envName);
+            _hasCallsignOverride = true;
         }
 
         if (int.TryParse(cliSeed ?? System.Environment.GetEnvironmentVariable("RTD_SEED"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedSeed))
@@ -1095,12 +1121,16 @@ public partial class Main : Node3D
                 {
                     _dropReticleMesh.Visible = false;
                 }
+                _settingsOverlay.SetGameValues(
+                    _gameSettings.Callsign,
+                    _gameSettings.RadarMode,
+                    _gameSettings.ShowDropBrackets,
+                    _gameSettings.KillShotCamEnabled);
                 _settingsOverlay.SetGraphicsValues(
                     _graphicsSettings.VfxResolution,
                     _graphicsSettings.VolumetricSamples,
                     _graphicsSettings.SdfgiQuality,
-                    _graphicsSettings.BorderlessFullscreen,
-                    _graphicsSettings.KillShotCamEnabled);
+                    _graphicsSettings.BorderlessFullscreen);
                 _settingsOverlay.SetSettingsVisible(true);
                 break;
         }
@@ -1130,7 +1160,7 @@ public partial class Main : Node3D
         bool fallbackToLocalOnFailure,
         byte? squadSize = null)
     {
-        string nextCallsign = string.IsNullOrWhiteSpace(callsign) ? "Host" : callsign.Trim();
+        string nextCallsign = CommitCallsignForSessionLaunch(callsign, GameSettings.DefaultCallsign);
         string cleanServerName = string.IsNullOrWhiteSpace(serverName) ? "Rust to Dust" : serverName.Trim();
         byte activeSquadSize = (byte)Math.Clamp((int)(squadSize ?? _squadSize), 1, 4);
         _squadSize = activeSquadSize;
@@ -1155,11 +1185,10 @@ public partial class Main : Node3D
 
             DisposeSessionAndDirectory();
             _session = hostSession;
-            _callsign = nextCallsign;
             _mapKind = mapKind;
             _serverName = cleanServerName;
             _lastEndpoint = $"{(bindIp.Equals(IPAddress.Any) ? IPAddress.Loopback : bindIp)}:{hostSession.Host.BoundPort}";
-            _hud.SetNetworkDefaults(_lastEndpoint, _callsign);
+            SyncCallsignState(nextCallsign);
 
             if (listOnPublicDirectory)
             {
@@ -1191,7 +1220,7 @@ public partial class Main : Node3D
 
     private void StartRemoteSession(string endpointText, string callsign, bool fromBrowser)
     {
-        string nextCallsign = string.IsNullOrWhiteSpace(callsign) ? "Pilot" : callsign.Trim();
+        string nextCallsign = CommitCallsignForSessionLaunch(callsign, GameSettings.DefaultCallsign);
         Failure = null;
         _hud.SetNetworkError(null);
         _serverBrowser.SetError(null);
@@ -1204,9 +1233,8 @@ public partial class Main : Node3D
 
             DisposeSessionAndDirectory();
             _session = remote;
-            _callsign = nextCallsign;
             _lastEndpoint = endpointText.Trim();
-            _hud.SetNetworkDefaults(_lastEndpoint, _callsign);
+            SyncCallsignState(nextCallsign);
             SetScreenMode(fromBrowser ? ClientScreenMode.Lobby : ClientScreenMode.InMatch);
             BindSessionPresentation(resetCamera: true);
         }
@@ -1277,16 +1305,16 @@ public partial class Main : Node3D
 
     private void OnMainMenuPlaySolo(ArenaMapKind mapKind, string callsign, byte squadSize)
     {
-        _callsign = string.IsNullOrWhiteSpace(callsign) ? "Pilot" : callsign.Trim();
+        string nextCallsign = CommitCallsignForSessionLaunch(callsign, GameSettings.DefaultCallsign);
         _squadSize = (byte)Math.Clamp((int)squadSize, 1, 4);
-        _hud.SetNetworkDefaults(_lastEndpoint, _callsign);
+        SyncCallsignState(nextCallsign);
         Reset(_seed, mapKind, skipInitialDrop: false, squadSize: _squadSize);
     }
 
     private void OnMainMenuServerBrowser(string callsign)
     {
-        _callsign = string.IsNullOrWhiteSpace(callsign) ? "Pilot" : callsign.Trim();
-        _hud.SetNetworkDefaults(_lastEndpoint, _callsign);
+        string nextCallsign = CommitCallsignForSessionLaunch(callsign, GameSettings.DefaultCallsign);
+        SyncCallsignState(nextCallsign);
         SetScreenMode(ClientScreenMode.ServerBrowser);
     }
 
@@ -1499,15 +1527,58 @@ public partial class Main : Node3D
         }
     }
 
-    private void OnGraphicsSettingsChanged(GraphicsSettings settings)
+    private void OnInteractiveCallsignChanged(string callsign)
     {
-        _atmosphere.ApplyGraphicsSettings(settings);
-        _settingsOverlay?.SetGraphicsValues(
-            settings.VfxResolution,
-            settings.VolumetricSamples,
-            settings.SdfgiQuality,
-            settings.BorderlessFullscreen,
+        string sanitized = GameSettings.SanitizeCallsign(callsign);
+        _hasCallsignOverride = false;
+        _gameSettings.SetCallsign(sanitized, persist: !IsAutomatedRun);
+        SyncCallsignState(sanitized);
+    }
+
+    private string CommitCallsignForSessionLaunch(string callsign, string fallback)
+    {
+        string sanitized = string.IsNullOrWhiteSpace(callsign)
+            ? fallback
+            : GameSettings.SanitizeCallsign(callsign);
+        if (!_hasCallsignOverride || !string.Equals(sanitized, _callsign, StringComparison.Ordinal))
+        {
+            _hasCallsignOverride = false;
+            _gameSettings.SetCallsign(sanitized, persist: !IsAutomatedRun);
+        }
+        return sanitized;
+    }
+
+    private void SyncCallsignState(string callsign)
+    {
+        _callsign = GameSettings.SanitizeCallsign(callsign);
+        _hud?.SetNetworkDefaults(_lastEndpoint, _callsign);
+        _mainMenu?.SetCallsign(_callsign);
+        _serverBrowser?.SetCallsign(_callsign);
+        if (_session is LocalArenaSession localSession)
+        {
+            localSession.Inner.SetHumanSlot(localSession.LocalContenderId, true, _callsign);
+        }
+        else if (_session is ListenHostArenaSession hostSession)
+        {
+            hostSession.Host.Session.SetHumanSlot(hostSession.LocalContenderId, true, _callsign);
+        }
+    }
+
+    private void OnGameSettingsChanged(GameSettings settings)
+    {
+        if (!string.Equals(settings.Callsign, _lastSyncedGameCallsign, StringComparison.Ordinal))
+        {
+            _lastSyncedGameCallsign = settings.Callsign;
+            _hasCallsignOverride = false;
+            SyncCallsignState(settings.Callsign);
+        }
+
+        _settingsOverlay?.SetGameValues(
+            settings.Callsign,
+            settings.RadarMode,
+            settings.ShowDropBrackets,
             settings.KillShotCamEnabled);
+
         if (!settings.KillShotCamEnabled)
         {
             _killShotCam.Cancel(KillShotCamCancelReason.Disabled, _realElapsedSeconds);
@@ -1515,9 +1586,31 @@ public partial class Main : Node3D
             _audio.SetTimeScale(1.0f);
             _hud.SetKillCamActive(false);
         }
+    }
+
+    private void OnGraphicsSettingsChanged(GraphicsSettings settings)
+    {
+        _atmosphere.ApplyGraphicsSettings(settings);
+        _settingsOverlay?.SetGraphicsValues(
+            settings.VfxResolution,
+            settings.VolumetricSamples,
+            settings.SdfgiQuality,
+            settings.BorderlessFullscreen);
         if (!IsAutomatedRun && DisplayServer.GetName() != "headless")
         {
             ApplyWindowMode(settings.BorderlessFullscreen);
+        }
+    }
+
+    private static string? ResolveGameSettingsPath()
+    {
+        try
+        {
+            return ProjectSettings.GlobalizePath("user://" + GameSettings.DefaultFileName);
+        }
+        catch
+        {
+            return null;
         }
     }
 
@@ -1763,7 +1856,11 @@ public partial class Main : Node3D
             return;
         }
 
-        bool isTextEditing = _hud.IsUiTextInputFocused || GetViewport()?.GuiGetFocusOwner() is LineEdit;
+        bool isTextEditing = _hud.IsUiTextInputFocused
+            || _settingsOverlay.IsTextInputFocused
+            || _mainMenu.IsTextInputFocused
+            || _serverBrowser.IsTextInputFocused
+            || GetViewport()?.GuiGetFocusOwner() is LineEdit;
         bool isDiscretePress = @event is InputEventKey { Pressed: true, Echo: false }
             || @event is InputEventMouseButton { Pressed: true };
         if (!isTextEditing && isDiscretePress && GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.FullscreenToggle, @event))
@@ -1811,13 +1908,21 @@ public partial class Main : Node3D
         {
             if (@event is InputEventKey st && st.Pressed && !st.Echo && st.Keycode == Key.Escape && !_settingsOverlay.IsCapturingInput)
             {
-                CloseSettings();
+                if (_settingsOverlay.IsTextInputFocused)
+                {
+                    _settingsOverlay.ReleaseTextFocus();
+                }
+                else
+                {
+                    CloseSettings();
+                }
             }
             return;
         }
 
         if (isDiscretePress &&
             !_hud.IsUiTextInputFocused &&
+            !_settingsOverlay.IsTextInputFocused &&
             GetViewport()?.GuiGetFocusOwner() is not LineEdit &&
             GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.NetworkOverlay, @event))
         {
@@ -2263,7 +2368,7 @@ public partial class Main : Node3D
             _frameEvents,
             _session,
             _realElapsedSeconds,
-            _graphicsSettings.KillShotCamEnabled && _screenMode == ClientScreenMode.InMatch,
+            _gameSettings.KillShotCamEnabled && _screenMode == ClientScreenMode.InMatch,
             MeasureKillCamRayClearance);
 
         var local = _session.LocalContender;
@@ -2492,7 +2597,7 @@ public partial class Main : Node3D
             ? (local.X + MathF.Sin(_cameraYaw) * 120f, local.Y - 40f, local.Z + MathF.Cos(_cameraYaw) * 120f)
             : ComputeCenterScreenAim();
 
-        if (_hud.IsUiTextInputFocused || local.WaitingForRespawn)
+        if (_hud.IsUiTextInputFocused || _settingsOverlay.IsTextInputFocused || local.WaitingForRespawn)
         {
             return new PlayerInput(
                 Throttle: 0f,

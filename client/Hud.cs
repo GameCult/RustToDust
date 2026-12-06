@@ -39,6 +39,8 @@ public partial class Hud : CanvasLayer
     private static readonly Color RedCol = Color.FromHtml("#d93829");
     private static readonly Color PatronColor = Color.FromHtml("#4ba8a5");
     private static readonly Color ShadowCol = new(0.04f, 0.05f, 0.04f, 0.88f);
+    private static readonly Color DropWeaponAmberCol = Color.FromHtml("#f0b840");
+    private static readonly Color DropModuleSageCol = Color.FromHtml("#7de0b6");
 
     private const float HitArcDuration = 0.65f;
     private const float BorderPad = 36f;
@@ -146,6 +148,9 @@ public partial class Hud : CanvasLayer
 
     // Zero-GC scratch & change-detected text caches
     private readonly char[] _scratch = new char[512];
+    private readonly char[] _dropLabelScratch = new char[128];
+    private readonly int[] _dropBracketIndices = new int[TacticalRadarMath.MaxDropBrackets];
+    private readonly float[] _dropBracketDistSq = new float[TacticalRadarMath.MaxDropBrackets];
     private readonly List<OffscreenMarker> _offscreenHostiles = new(16);
     private static readonly Comparison<OffscreenMarker> OffscreenSortComparison = static (a, b) =>
     {
@@ -180,6 +185,8 @@ public partial class Hud : CanvasLayer
     private readonly List<string> _hintLines = new(2);
     private int _lastHintMode = -1;
     private InputBindings? _inputBindings;
+    private GameSettings? _gameSettings;
+    private bool _suppressCallsignSignal;
     private string _cachedMoveLabel = "WASD";
     private string _cachedInteractLabel = "E";
     private string _cachedCrateHint = "Press [E] near crates.";
@@ -200,6 +207,7 @@ public partial class Hud : CanvasLayer
     public event Action<int, string>? HostRequested;
     public event Action? SoloRequested;
     public event Action<bool>? NetworkPanelToggled;
+    public event Action<string>? CallsignChanged;
 
     public Hud(
         Func<IClientArenaSession?> getSession,
@@ -217,6 +225,26 @@ public partial class Hud : CanvasLayer
         {
             BindInputBindings(inputBindings);
         }
+    }
+
+    public void BindGameSettings(GameSettings settings)
+    {
+        if (ReferenceEquals(_gameSettings, settings))
+        {
+            return;
+        }
+        if (_gameSettings is not null)
+        {
+            _gameSettings.Changed -= OnGameSettingsChanged;
+        }
+        _gameSettings = settings;
+        _gameSettings.Changed += OnGameSettingsChanged;
+        _dirtyEmit = true;
+    }
+
+    private void OnGameSettingsChanged(GameSettings _)
+    {
+        _dirtyEmit = true;
     }
 
     public void BindInputBindings(InputBindings bindings)
@@ -282,6 +310,11 @@ public partial class Hud : CanvasLayer
     internal Rect2 TargetPanelRect => _targetPanelRect;
     internal bool IsTargetPanelVisible => _targetPanelVisible;
     internal int LastLeadPipCount { get; private set; }
+    internal int LastDropBracketCount { get; private set; }
+    internal int LastDropRadarCount { get; private set; }
+    internal bool LastHoveredDropInspectVisible { get; private set; }
+    internal TacticalRadarMode ActiveRadarMode => _gameSettings?.RadarMode ?? TacticalRadarMode.PlayerRelative;
+    internal bool ShowDropBrackets => _gameSettings?.ShowDropBrackets ?? true;
     internal string HoverLabelText => _cachedHoverText;
     internal string PromptLabelText => _cachedPromptText;
     internal string GarageDetailsText => _cachedGarageDetails;
@@ -330,6 +363,10 @@ public partial class Hud : CanvasLayer
         if (_inputBindings is not null)
         {
             _inputBindings.Changed -= OnInputBindingsChanged;
+        }
+        if (_gameSettings is not null)
+        {
+            _gameSettings.Changed -= OnGameSettingsChanged;
         }
     }
 
@@ -402,9 +439,15 @@ public partial class Hud : CanvasLayer
         {
             _endpointEdit.Text = endpoint.Trim();
         }
-        if (!string.IsNullOrWhiteSpace(callsign))
+        if (_callsignEdit is not null && !_callsignEdit.HasFocus())
         {
-            _callsignEdit.Text = callsign.Trim();
+            string sanitized = GameSettings.SanitizeCallsign(callsign);
+            if (!string.Equals(_callsignEdit.Text, sanitized, StringComparison.Ordinal))
+            {
+                _suppressCallsignSignal = true;
+                _callsignEdit.Text = sanitized;
+                _suppressCallsignSignal = false;
+            }
         }
     }
 
@@ -1371,6 +1414,9 @@ public partial class Hud : CanvasLayer
     {
         _hbCanvas.DrawPanelFrame(_topRightRect, BgDark, BorderCol, OrangeCol, cornerLen: 12f, borderPx: 1.5f);
 
+        TacticalRadarMode radarMode = _gameSettings?.RadarMode ?? TacticalRadarMode.PlayerRelative;
+        bool playerRelative = radarMode == TacticalRadarMode.PlayerRelative;
+
         float panelCenterX = _topRightRect.Position.X + _topRightRect.Size.X * 0.5f;
         ReadOnlySpan<char> title = state.MapKind == ArenaMapKind.Sion
             ? "SION 3KM  •  RADAR"
@@ -1380,35 +1426,98 @@ public partial class Hud : CanvasLayer
 
         Vector2 center = new(panelCenterX, _topRightRect.Position.Y + 26f + 107f);
         const float radius = 214f * 0.47f;
-        float maxBlipRadius = MathF.Max(4f, radius - 3f);
         float arenaHalf = MathF.Max(1f, state.Terrain.MapHalfExtent);
-        float scale = radius / arenaHalf;
+        float scale = playerRelative
+            ? (radius / TacticalRadarMath.TacticalRadiusMeters)
+            : (radius / arenaHalf);
         float cameraYaw = _getCameraYaw();
         int localId = session.LocalContenderId;
+        float playerX = 0f;
+        float playerZ = 0f;
+        if (localId >= 0 && localId < state.Contenders.Count)
+        {
+            var (lPos, _, _) = session.GetInterpolatedContenderPose(localId, 1f);
+            playerX = lPos.X;
+            playerZ = lPos.Z;
+        }
 
         _hbCanvas.DrawCircleFilled(center.X, center.Y, radius, BgInner);
         _hbCanvas.DrawCircleRing(center.X, center.Y, radius, 1.5f, BorderCol);
-        _hbCanvas.DrawLineSegment(center.X, center.Y - radius, center.X, center.Y - radius + 6f, 2.0f, CyanCol);
 
-        // Safe Circle
-        float safePx = MathF.Min(state.Spectators.SafeRadius * scale, maxBlipRadius);
-        _hbCanvas.DrawCircleRing(center.X, center.Y, safePx, 1.6f, OrangeCol);
+        if (playerRelative)
+        {
+            // Faint 200 m inner range ring
+            float innerRingR = TacticalRadarMath.InnerRangeRingMeters * scale;
+            _hbCanvas.DrawCircleRing(center.X, center.Y, innerRingR, 1.0f, new Color(BorderCol.R, BorderCol.G, BorderCol.B, 0.48f));
 
-        // Ground drops
+            // Subtle forward camera FOV wedge pointing strictly UP (-Y)
+            const float halfFovRad = 29f * MathF.PI / 180f;
+            float wedgeLen = radius * 0.62f;
+            float wx = MathF.Sin(halfFovRad) * wedgeLen;
+            float wy = MathF.Cos(halfFovRad) * wedgeLen;
+            Color wedgeCol = new(CyanCol.R, CyanCol.G, CyanCol.B, 0.24f);
+            _hbCanvas.DrawLineSegment(center.X, center.Y, center.X - wx, center.Y - wy, 1.0f, wedgeCol);
+            _hbCanvas.DrawLineSegment(center.X, center.Y, center.X + wx, center.Y - wy, 1.0f, wedgeCol);
+            _hbCanvas.DrawLineSegment(center.X, center.Y - radius, center.X, center.Y - radius + 5f, 1.6f, new Color(CyanCol.R, CyanCol.G, CyanCol.B, 0.72f));
+        }
+
+        // Safe Circle clipped strictly to radar disc
+        Vector2 safeCenter = ToRadarPoint(center, scale, 0f, 0f, cameraYaw, playerX, playerZ, radarMode);
+        float safePx = state.Spectators.SafeRadius * scale;
+        var clipKind = TacticalRadarMath.TryClipCircleToDisc(
+            new System.Numerics.Vector2(center.X, center.Y),
+            radius - 1.5f,
+            new System.Numerics.Vector2(safeCenter.X, safeCenter.Y),
+            safePx,
+            out float safeStartRad,
+            out float safeEndRad);
+        if (clipKind == CircleDiscClipKind.FullCircle)
+        {
+            _hbCanvas.DrawCircleRing(safeCenter.X, safeCenter.Y, safePx, 1.6f, OrangeCol);
+        }
+        else if (clipKind == CircleDiscClipKind.Arc)
+        {
+            const int arcSegs = 24;
+            float prevX = safeCenter.X + MathF.Cos(safeStartRad) * safePx;
+            float prevY = safeCenter.Y + MathF.Sin(safeStartRad) * safePx;
+            for (int s = 1; s <= arcSegs; s++)
+            {
+                float ang = safeStartRad + (safeEndRad - safeStartRad) * (s / (float)arcSegs);
+                float nextX = safeCenter.X + MathF.Cos(ang) * safePx;
+                float nextY = safeCenter.Y + MathF.Sin(ang) * safePx;
+                _hbCanvas.DrawLineSegment(prevX, prevY, nextX, nextY, 1.6f, OrangeCol);
+                prevX = nextX;
+                prevY = nextY;
+            }
+        }
+
+        // ALL Ground drops (Chassis = cyan square 4.5px, Imperial = gold diamond 4.5px, Standard weapon/module = warm amber/olive pip 3.5px)
+        int dropRadarCount = 0;
         for (int i = 0; i < state.GroundDrops.Count; i++)
         {
             var d = state.GroundDrops[i];
-            if (d.PickedUp) continue;
-            var p = ClampToRadarDisc(center, MathF.Max(4f, radius - 4f), WorldToRadar(center, scale, d.X, d.Z, cameraYaw));
+            if (d.PickedUp || (d.Chassis is null && d.Module is null)) continue;
+            var p = ClampToRadarDisc(
+                center,
+                MathF.Max(4f, radius - 4.5f),
+                ToRadarPoint(center, scale, d.X, d.Z, cameraYaw, playerX, playerZ, radarMode));
             if (d.Chassis is not null)
             {
-                _hbCanvas.DrawRectFilled(p.X - 2.5f, p.Y - 2.5f, 5f, 5f, CyanCol);
+                _hbCanvas.DrawRectFilled(p.X - 2.25f, p.Y - 2.25f, 4.5f, 4.5f, CyanCol);
             }
             else if (d.Module is { IsImperial: true })
             {
-                _hbCanvas.DrawCircleFilled(p.X, p.Y, 3.0f, GoldCol);
+                _hbCanvas.DrawDiamond(p.X, p.Y, 4.5f, GoldCol);
             }
+            else
+            {
+                Color dropCol = d.Module!.Kind == HardpointKind.Weapon ? DropWeaponAmberCol : OliveCol;
+                _hbCanvas.DrawCircleFilled(p.X, p.Y, 3.5f, BgDark);
+                _hbCanvas.DrawCircleFilled(p.X, p.Y, 2.3f, dropCol);
+            }
+            dropRadarCount++;
         }
+        LastDropRadarCount = dropRadarCount;
 
         // Active descending Orbital Pods
         var pods = session.ActivePods;
@@ -1416,7 +1525,10 @@ public partial class Hud : CanvasLayer
         {
             var pod = pods[i];
             if (pod.Phase == OrbitalPodPhase.Popped) continue;
-            var pp = ClampToRadarDisc(center, MathF.Max(4f, radius - 5f), WorldToRadar(center, scale, pod.X, pod.Z, cameraYaw));
+            var pp = ClampToRadarDisc(
+                center,
+                MathF.Max(4f, radius - 5f),
+                ToRadarPoint(center, scale, pod.X, pod.Z, cameraYaw, playerX, playerZ, radarMode));
             if (pod.PodKind == OrbitalPodKind.Contender)
             {
                 bool isLocalPod = pod.ContenderId == localId;
@@ -1429,7 +1541,8 @@ public partial class Hud : CanvasLayer
                 {
                     Color pCol = isLocalPod ? OliveCol : OrangeCol;
                     float sz = isLocalPod ? 10.5f : 7.0f;
-                    _hbCanvas.DrawChevron(pp.X, pp.Y, sz, -MathF.PI * 0.5f, pCol);
+                    float podAng = -MathF.PI * 0.5f;
+                    _hbCanvas.DrawChevron(pp.X, pp.Y, sz, podAng, pCol);
                 }
             }
             else
@@ -1459,7 +1572,10 @@ public partial class Hud : CanvasLayer
             float drawZ = hasLivePos ? s.Z : mem.LastSeenZ;
             float blipR = 1.6f + s.RadarSignature * 3.1f;
             float specClampR = MathF.Max(4f, radius - blipR - 1f);
-            var p = ClampToRadarDisc(center, specClampR, WorldToRadar(center, scale, drawX, drawZ, cameraYaw));
+            var p = ClampToRadarDisc(
+                center,
+                specClampR,
+                ToRadarPoint(center, scale, drawX, drawZ, cameraYaw, playerX, playerZ, radarMode));
 
             Color col = s.Tier switch
             {
@@ -1479,7 +1595,10 @@ public partial class Hud : CanvasLayer
                     if (targetVisible)
                     {
                         float tgtClampR = MathF.Max(4f, radius - (tgt.Id == localId ? 7.5f : 4.3f));
-                        var tp = ClampToRadarDisc(center, tgtClampR, WorldToRadar(center, scale, tgt.X, tgt.Z, cameraYaw));
+                        var tp = ClampToRadarDisc(
+                            center,
+                            tgtClampR,
+                            ToRadarPoint(center, scale, tgt.X, tgt.Z, cameraYaw, playerX, playerZ, radarMode));
                         _hbCanvas.DrawLineSegment(p.X, p.Y, tp.X, tp.Y, 1.3f, new Color(RedCol.R, RedCol.G, RedCol.B, 0.65f));
                     }
                 }
@@ -1501,8 +1620,6 @@ public partial class Hud : CanvasLayer
         }
 
         // Contenders (player live chevron; allies diamond; rivals LOS + 5s ghost memory)
-        float sinY = MathF.Sin(cameraYaw);
-        float cosY = MathF.Cos(cameraYaw);
         for (int i = 0; i < state.Contenders.Count; i++)
         {
             var c = state.Contenders[i];
@@ -1510,12 +1627,24 @@ public partial class Hud : CanvasLayer
 
             if (c.Id == localId)
             {
-                float playerClampR = MathF.Max(4f, radius - 6.5f - 1f);
-                var (lPos, _, _) = session.GetInterpolatedContenderPose(localId, 1f);
-                var p = ClampToRadarDisc(center, playerClampR, WorldToRadar(center, scale, lPos.X, lPos.Z, cameraYaw));
-                var dir = new Vector2(
-                    -MathF.Sin(c.Yaw) * cosY + MathF.Cos(c.Yaw) * sinY,
-                    -(MathF.Sin(c.Yaw) * sinY + MathF.Cos(c.Yaw) * cosY));
+                Vector2 p;
+                if (playerRelative)
+                {
+                    p = center;
+                }
+                else
+                {
+                    float playerClampR = MathF.Max(4f, radius - 6.5f - 1f);
+                    p = ClampToRadarDisc(
+                        center,
+                        playerClampR,
+                        ToRadarPoint(center, scale, playerX, playerZ, cameraYaw, playerX, playerZ, radarMode));
+                }
+                var dir = TacticalRadarMath.WorldDirectionToRadarScreen(
+                    MathF.Sin(c.Yaw),
+                    MathF.Cos(c.Yaw),
+                    cameraYaw,
+                    radarMode);
                 float ang = MathF.Atan2(dir.Y, dir.X);
                 _hbCanvas.DrawChevron(p.X, p.Y, 12.5f, ang, OliveCol);
                 continue;
@@ -1525,7 +1654,10 @@ public partial class Hud : CanvasLayer
             {
                 float allyClampR = MathF.Max(4f, radius - 4.6f - 1f);
                 var (aPos, _, _) = session.GetInterpolatedContenderPose(c.Id, 1f);
-                var p = ClampToRadarDisc(center, allyClampR, WorldToRadar(center, scale, aPos.X, aPos.Z, cameraYaw));
+                var p = ClampToRadarDisc(
+                    center,
+                    allyClampR,
+                    ToRadarPoint(center, scale, aPos.X, aPos.Z, cameraYaw, playerX, playerZ, radarMode));
                 _hbCanvas.DrawDiamond(p.X, p.Y, 4.6f, AlliedCol);
                 continue;
             }
@@ -1538,17 +1670,33 @@ public partial class Hud : CanvasLayer
                 float rivalClampR = MathF.Max(4f, radius - 3.3f - 1f);
                 float rx = session.IsContenderVisible(c.Id) ? c.X : mem.LastSeenX;
                 float rz = session.IsContenderVisible(c.Id) ? c.Z : mem.LastSeenZ;
-                var p = ClampToRadarDisc(center, rivalClampR, WorldToRadar(center, scale, rx, rz, cameraYaw));
+                var p = ClampToRadarDisc(
+                    center,
+                    rivalClampR,
+                    ToRadarPoint(center, scale, rx, rz, cameraYaw, playerX, playerZ, radarMode));
                 _hbCanvas.DrawCircleFilled(p.X, p.Y, 3.3f, OrangeCol);
             }
             else
             {
                 float ghostClampR = MathF.Max(4f, radius - 2.8f - 1f);
-                var p = ClampToRadarDisc(center, ghostClampR, WorldToRadar(center, scale, mem.LastSeenX, mem.LastSeenZ, cameraYaw));
+                var p = ClampToRadarDisc(
+                    center,
+                    ghostClampR,
+                    ToRadarPoint(center, scale, mem.LastSeenX, mem.LastSeenZ, cameraYaw, playerX, playerZ, radarMode));
                 float alpha = Math.Clamp((1f - mem.LastSeenAge / MatchState.ContactGhostDuration) * 0.48f, 0.08f, 0.48f);
                 _hbCanvas.DrawCircleFilled(p.X, p.Y, 2.8f, new Color(OrangeCol.R, OrangeCol.G, OrangeCol.B, alpha));
             }
         }
+
+        // Orbiting (PlayerRelative) or fixed (NorthUp) North compass pip on perimeter ring
+        var northDir = TacticalRadarMath.ComputeNorthCompassDir(cameraYaw, radarMode);
+        float compassR = radius - 1f;
+        float nx = center.X + northDir.X * compassR;
+        float ny = center.Y + northDir.Y * compassR;
+        _hbCanvas.DrawCircleFilled(nx, ny, 7.5f, BgDark);
+        _hbCanvas.DrawCircleRing(nx, ny, 7.5f, 1.1f, CyanCol);
+        float nw = _hbCanvas.MeasureTextWidth("N", 9f, wght: 700f);
+        _hbCanvas.DrawText("N", nx - nw * 0.5f, ny + 3.2f, 9f, CyanCol, wght: 700f);
 
         ReadOnlySpan<char> attrib = state.MapKind == ArenaMapKind.Sion
             ? "Data: swisstopo  |  [M] Switch Map"
@@ -1557,24 +1705,35 @@ public partial class Hud : CanvasLayer
         _hbCanvas.DrawText(attrib, panelCenterX - attribW * 0.5f, _topRightRect.End.Y - 9f, 10f, TextMuted, wght: 350f);
     }
 
-    private static Vector2 WorldToRadar(Vector2 center, float scale, float wx, float wz, float camYaw)
+    private static Vector2 ToRadarPoint(
+        Vector2 center,
+        float scale,
+        float wx,
+        float wz,
+        float camYaw,
+        float playerX,
+        float playerZ,
+        TacticalRadarMode mode)
     {
-        float sinY = MathF.Sin(camYaw);
-        float cosY = MathF.Cos(camYaw);
-        float rx = -wx * cosY + wz * sinY;
-        float fy = wx * sinY + wz * cosY;
-        return center + new Vector2(rx, -fy) * scale;
+        var pt = TacticalRadarMath.WorldPointToRadar(
+            new System.Numerics.Vector2(center.X, center.Y),
+            scale,
+            wx,
+            wz,
+            camYaw,
+            playerX,
+            playerZ,
+            mode);
+        return new Vector2(pt.X, pt.Y);
     }
 
     private static Vector2 ClampToRadarDisc(Vector2 center, float maxRadius, Vector2 pt)
     {
-        Vector2 delta = pt - center;
-        float dist = delta.Length();
-        if (dist > maxRadius && dist > 1e-4f)
-        {
-            return center + delta * (maxRadius / dist);
-        }
-        return pt;
+        var clamped = TacticalRadarMath.ClampToRadarDisc(
+            new System.Numerics.Vector2(center.X, center.Y),
+            maxRadius,
+            new System.Numerics.Vector2(pt.X, pt.Y));
+        return new Vector2(clamped.X, clamped.Y);
     }
 
     // -------------------------------------------------------------------------
@@ -2442,6 +2601,9 @@ public partial class Hud : CanvasLayer
         Span<Rect2> placedBadges = stackalloc Rect2[8];
         int placedBadgeCount = 0;
 
+        // 0. Drop / Salvage brackets (<= 160m, closest 8, 0 B GC, distinct from hostile targets)
+        EmitDropBrackets(state, localPlayer, localPos, viewSize, center);
+
         // 1. Allied squad chevrons (only when SquadSize > 1: Solo vs Trio mutual exclusion)
         if (state.SquadSize > 1)
         {
@@ -2598,6 +2760,245 @@ public partial class Hud : CanvasLayer
                 EmitOffscreenArrow(_offscreenHostiles[i], viewSize, center, halfW, halfH, placedBadges, ref placedBadgeCount);
             }
         }
+    }
+
+    private void EmitDropBrackets(
+        MatchState state,
+        ContenderState localPlayer,
+        System.Numerics.Vector3 localPos,
+        Vector2 viewSize,
+        Vector2 screenCenter)
+    {
+        bool show = _gameSettings?.ShowDropBrackets ?? true;
+        if (!show || localPlayer.IsInDropPod || _projectWorld is null)
+        {
+            LastDropBracketCount = 0;
+            LastHoveredDropInspectVisible = false;
+            return;
+        }
+
+        const float maxDistSq = TacticalRadarMath.DropBracketMaxDistanceMeters * TacticalRadarMath.DropBracketMaxDistanceMeters;
+        const float reticleHoverSq = TacticalRadarMath.DropReticleHoverPx * TacticalRadarMath.DropReticleHoverPx;
+        const float pickupDistSq = MatchState.PickupRadius * MatchState.PickupRadius;
+
+        int count = 0;
+        var drops = state.GroundDrops;
+        for (int i = 0; i < drops.Count; i++)
+        {
+            var d = drops[i];
+            if (d.PickedUp || (d.Module is null && d.Chassis is null))
+            {
+                continue;
+            }
+
+            float dx = d.X - localPos.X;
+            float dz = d.Z - localPos.Z;
+            float xzSq = dx * dx + dz * dz;
+            if (xzSq > maxDistSq)
+            {
+                continue;
+            }
+
+            float groundY = state.Terrain.SampleHeight(d.X, d.Z);
+            float anchorY = d.Chassis is { } ch
+                ? groundY + ch.HalfHeight * 0.72f
+                : groundY + 0.65f;
+            float dy = anchorY - localPos.Y;
+            float distSq = xzSq + dy * dy;
+            if (distSq > maxDistSq)
+            {
+                continue;
+            }
+
+            var (valid, inFront, sp, camLocal) = _projectWorld(new System.Numerics.Vector3(d.X, anchorY, d.Z));
+            if (!valid || !inFront ||
+                sp.X < 12f || sp.X > viewSize.X - 12f ||
+                sp.Y < 12f || sp.Y > viewSize.Y - 12f)
+            {
+                continue;
+            }
+
+            float boxSize = d.Chassis is not null
+                ? Math.Clamp(1.55f * 640f / MathF.Max(4f, camLocal.Z), 22f, 62f)
+                : Math.Clamp(0.95f * 640f / MathF.Max(4f, camLocal.Z), 16f, 40f);
+            float half = boxSize * 0.5f;
+            if (IntersectsStaticHudPanel(new Rect2(sp.X - half, sp.Y - half, boxSize, boxSize)))
+            {
+                continue;
+            }
+
+            TacticalRadarMath.InsertClosestDropCandidate(i, distSq, _dropBracketIndices, _dropBracketDistSq, ref count);
+        }
+
+        if (count == 0)
+        {
+            LastDropBracketCount = 0;
+            LastHoveredDropInspectVisible = false;
+            return;
+        }
+
+        int hoveredIdx = -1;
+        float bestRetSq = reticleHoverSq;
+        for (int k = 0; k < count; k++)
+        {
+            var d = drops[_dropBracketIndices[k]];
+            float groundY = state.Terrain.SampleHeight(d.X, d.Z);
+            float anchorY = d.Chassis is { } ch ? groundY + ch.HalfHeight * 0.72f : groundY + 0.65f;
+            var (valid, inFront, sp, _) = _projectWorld(new System.Numerics.Vector3(d.X, anchorY, d.Z));
+            if (!valid || !inFront) continue;
+            float rSq = (sp - screenCenter).LengthSquared();
+            if (rSq <= bestRetSq)
+            {
+                bestRetSq = rSq;
+                hoveredIdx = k;
+            }
+        }
+        LastHoveredDropInspectVisible = hoveredIdx >= 0;
+
+        int drawnCount = 0;
+        for (int k = 0; k < count; k++)
+        {
+            var d = drops[_dropBracketIndices[k]];
+            float groundY = state.Terrain.SampleHeight(d.X, d.Z);
+            float anchorY = d.Chassis is { } ch ? groundY + ch.HalfHeight * 0.72f : groundY + 0.65f;
+            var (valid, inFront, sp, camLocal) = _projectWorld(new System.Numerics.Vector3(d.X, anchorY, d.Z));
+            if (!valid || !inFront) continue;
+
+            bool isHovered = k == hoveredIdx;
+            float distM = MathF.Sqrt(MathF.Max(0f, _dropBracketDistSq[k]));
+            float boxSize = d.Chassis is not null
+                ? Math.Clamp(1.55f * 640f / MathF.Max(4f, camLocal.Z), 22f, 62f)
+                : Math.Clamp(0.95f * 640f / MathF.Max(4f, camLocal.Z), 16f, 40f);
+
+            float half = boxSize * 0.5f;
+            var boxRect = new Rect2(sp.X - half, sp.Y - half, boxSize, boxSize);
+            if (IntersectsStaticHudPanel(boxRect))
+            {
+                continue;
+            }
+            drawnCount++;
+
+            Color baseCol = d.Chassis is not null
+                ? CyanCol
+                : (d.Module is { IsImperial: true }
+                    ? GoldCol
+                    : (d.Module is { Kind: HardpointKind.Weapon } ? DropWeaponAmberCol : DropModuleSageCol));
+
+            float strokeAlpha = isHovered ? 0.98f : 0.80f;
+            float thickness = isHovered ? 2.0f : 1.45f;
+            float arm = Math.Clamp(boxSize * 0.22f, 4f, 9.5f);
+            Color strokeCol = new(baseCol.R, baseCol.G, baseCol.B, strokeAlpha);
+            Color shadowCol = new(0.04f, 0.05f, 0.04f, isHovered ? 0.75f : 0.52f);
+
+            float x0 = boxRect.Position.X;
+            float y0 = boxRect.Position.Y;
+            float x1 = x0 + boxSize;
+            float y1 = y0 + boxSize;
+
+            _hbCanvas.DrawTargetBracketCorner(x0 - 0.6f, y0 - 0.6f, arm + 1.1f, thickness + 1.2f, 0, shadowCol);
+            _hbCanvas.DrawTargetBracketCorner(x1 + 0.6f, y0 - 0.6f, arm + 1.1f, thickness + 1.2f, 1, shadowCol);
+            _hbCanvas.DrawTargetBracketCorner(x1 + 0.6f, y1 + 0.6f, arm + 1.1f, thickness + 1.2f, 2, shadowCol);
+            _hbCanvas.DrawTargetBracketCorner(x0 - 0.6f, y1 + 0.6f, arm + 1.1f, thickness + 1.2f, 3, shadowCol);
+
+            _hbCanvas.DrawTargetBracketCorner(x0, y0, arm, thickness, 0, strokeCol);
+            _hbCanvas.DrawTargetBracketCorner(x1, y0, arm, thickness, 1, strokeCol);
+            _hbCanvas.DrawTargetBracketCorner(x1, y1, arm, thickness, 2, strokeCol);
+            _hbCanvas.DrawTargetBracketCorner(x0, y1, arm, thickness, 3, strokeCol);
+            _hbCanvas.DrawDiamond(sp.X, sp.Y, isHovered ? 3.2f : 2.2f, strokeCol);
+
+            if (!isHovered && distM > TacticalRadarMath.DropLabelDistanceMeters)
+            {
+                continue;
+            }
+
+            SpanWriter sw = new(_dropLabelScratch);
+            sw.AppendInt(Mathf.RoundToInt(distM));
+            sw.Append("m ");
+            if (d.Chassis is { } chSpec)
+            {
+                if (isHovered)
+                {
+                    sw.Append("CHASSIS • ");
+                }
+                sw.Append(chSpec.Name);
+            }
+            else if (d.Module is { } modSpec)
+            {
+                if (isHovered)
+                {
+                    if (modSpec.Procedural is { } proc)
+                    {
+                        sw.Append("[");
+                        sw.Append(proc.ManufacturerLabel);
+                        sw.Append("] ");
+                    }
+                    else if (modSpec.IsImperial)
+                    {
+                        sw.Append("IMP ");
+                    }
+                    else
+                    {
+                        sw.Append(modSpec.Kind == HardpointKind.Weapon ? "WEP • " : "MOD • ");
+                    }
+                }
+                sw.Append(modSpec.Name);
+            }
+
+            ReadOnlySpan<char> tagSpan = sw.Span;
+            float fontSize = isHovered ? 11f : 9.8f;
+            float fontWght = isHovered ? 650f : 550f;
+            float tagW = _hbCanvas.MeasureTextWidth(tagSpan, fontSize, wght: fontWght);
+            float tx = Math.Clamp(sp.X - tagW * 0.5f, 6f, MathF.Max(6f, viewSize.X - tagW - 6f));
+            float ty = y0 - 6f;
+            var aboveRect = new Rect2(tx - 2f, ty - 12f, tagW + 4f, 14f);
+            if (IntersectsStaticHudPanel(aboveRect) || aboveRect.Position.Y < 4f)
+            {
+                ty = y1 + 14f;
+            }
+            var finalRect = new Rect2(tx - 2f, ty - 12f, tagW + 4f, 14f);
+            if (!IntersectsStaticHudPanel(finalRect))
+            {
+                _hbCanvas.DrawText(tagSpan, tx + 1f, ty + 1f, fontSize, ShadowCol, wght: fontWght);
+                _hbCanvas.DrawText(tagSpan, tx, ty, fontSize, strokeCol, wght: fontWght);
+            }
+
+            if (isHovered)
+            {
+                float dx = d.X - localPlayer.X;
+                float dz = d.Z - localPlayer.Z;
+                if (dx * dx + dz * dz <= pickupDistSq)
+                {
+                    SpanWriter cueSw = new(_dropLabelScratch);
+                    cueSw.Append("[");
+                    cueSw.Append(_cachedInteractLabel);
+                    cueSw.Append("] ");
+                    if (d.Chassis is not null)
+                    {
+                        cueSw.Append("SWAP CHASSIS");
+                    }
+                    else if (d.Module is { } mod && localPlayer.Grid.FindFirstEmptyCompatibleHardpoint(mod) is { } hp)
+                    {
+                        cueSw.Append("BOLT -> ");
+                        cueSw.Append(hp.Id);
+                    }
+                    else
+                    {
+                        cueSw.Append("LOOT SALVAGE");
+                    }
+                    ReadOnlySpan<char> cueSpan = cueSw.Span;
+                    float cueW = _hbCanvas.MeasureTextWidth(cueSpan, 10.5f, wght: 700f);
+                    float cx = Math.Clamp(sp.X - cueW * 0.5f, 6f, MathF.Max(6f, viewSize.X - cueW - 6f));
+                    float cy = ty <= y0 ? (y1 + 15f) : (ty + 15f);
+                    var cueRect = new Rect2(cx - 2f, cy - 12f, cueW + 4f, 14f);
+                    if (!IntersectsStaticHudPanel(cueRect) && cueRect.End.Y <= viewSize.Y - 4f)
+                    {
+                        _hbCanvas.DrawText(cueSpan, cx + 1f, cy + 1f, 10.5f, ShadowCol, wght: 700f);
+                        _hbCanvas.DrawText(cueSpan, cx, cy, 10.5f, Colors.White, wght: 700f);
+                    }
+                }
+            }
+        }
+        LastDropBracketCount = drawnCount;
     }
 
     private void ProcessHostileTarget(
@@ -3807,12 +4208,39 @@ public partial class Hud : CanvasLayer
 
         _callsignEdit = new LineEdit
         {
-            Text = "Pilot",
-            MaxLength = 24,
+            Text = GameSettings.DefaultCallsign,
+            MaxLength = GameSettings.MaxCallsignLength,
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-            PlaceholderText = "Callsign"
+            PlaceholderText = GameSettings.DefaultCallsign
         };
         _callsignEdit.AddThemeFontSizeOverride("font_size", 12);
+        _callsignEdit.TextChanged += txt =>
+        {
+            if (!_suppressCallsignSignal)
+            {
+                CallsignChanged?.Invoke(GameSettings.SanitizeCallsign(txt));
+            }
+        };
+        _callsignEdit.TextSubmitted += txt =>
+        {
+            string sanitized = GameSettings.SanitizeCallsign(txt);
+            _suppressCallsignSignal = true;
+            _callsignEdit.Text = sanitized;
+            _suppressCallsignSignal = false;
+            _callsignEdit.ReleaseFocus();
+            CallsignChanged?.Invoke(sanitized);
+        };
+        _callsignEdit.FocusExited += () =>
+        {
+            string sanitized = GameSettings.SanitizeCallsign(_callsignEdit.Text);
+            if (!string.Equals(_callsignEdit.Text, sanitized, StringComparison.Ordinal))
+            {
+                _suppressCallsignSignal = true;
+                _callsignEdit.Text = sanitized;
+                _suppressCallsignSignal = false;
+            }
+            CallsignChanged?.Invoke(sanitized);
+        };
         nameRow.AddChild(_callsignEdit);
 
         var epRow = new HBoxContainer();
