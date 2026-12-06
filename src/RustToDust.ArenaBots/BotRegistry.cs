@@ -65,7 +65,12 @@ namespace RustToDust.ArenaBots
             bool includeCalibration = false,
             bool includeBaseline = true)
         {
-            if (string.IsNullOrWhiteSpace(botsArg) ||
+            if (botsArg is not null && string.IsNullOrWhiteSpace(botsArg))
+            {
+                throw new ArgumentException("Bot selection cannot be empty.", nameof(botsArg));
+            }
+
+            if (botsArg is null ||
                 string.Equals(botsArg.Trim(), "all", StringComparison.OrdinalIgnoreCase))
             {
                 var selected = new List<BotRegistryEntry>();

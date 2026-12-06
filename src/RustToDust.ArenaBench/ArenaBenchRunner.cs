@@ -274,7 +274,7 @@ namespace RustToDust.ArenaBench
                 bool overBudget = avgCpuMs > options.CpuBudgetMs;
                 bool dq = options.StrictCpu && overBudget;
 
-                string budgetTag = options.CpuBudgetMs.ToString("0.##", CultureInfo.InvariantCulture);
+                string budgetTag = options.CpuBudgetMs.ToString("0.####", CultureInfo.InvariantCulture);
                 string status = dq
                     ? $"DQ:CPU>{budgetTag}ms"
                     : (overBudget

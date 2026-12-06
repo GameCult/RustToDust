@@ -98,6 +98,12 @@ namespace RustToDust.ArenaBench
 
                     case "--bots":
                         if (!TryReadValue(args, ref i, out botsArg, out error)) { options = new(); return false; }
+                        if (string.IsNullOrWhiteSpace(botsArg))
+                        {
+                            error = "Invalid --bots '': bot selection cannot be empty.";
+                            options = new();
+                            return false;
+                        }
                         break;
 
                     case "--include-calibration":
@@ -147,7 +153,7 @@ namespace RustToDust.ArenaBench
 
                     case "--max-seconds":
                         if (!TryReadValue(args, ref i, out string? secVal, out error)) { options = new(); return false; }
-                        if (!float.TryParse(secVal, NumberStyles.Float, CultureInfo.InvariantCulture, out maxSeconds) || maxSeconds <= 0f)
+                        if (!float.TryParse(secVal, NumberStyles.Float, CultureInfo.InvariantCulture, out maxSeconds) || !float.IsFinite(maxSeconds) || maxSeconds <= 0f)
                         {
                             error = $"Invalid --max-seconds '{secVal}'.";
                             options = new();
@@ -171,7 +177,7 @@ namespace RustToDust.ArenaBench
 
                     case "--cpu-budget-ms":
                         if (!TryReadValue(args, ref i, out string? cpuVal, out error)) { options = new(); return false; }
-                        if (!double.TryParse(cpuVal, NumberStyles.Float, CultureInfo.InvariantCulture, out cpuBudgetMs) || cpuBudgetMs <= 0.0)
+                        if (!double.TryParse(cpuVal, NumberStyles.Float, CultureInfo.InvariantCulture, out cpuBudgetMs) || !double.IsFinite(cpuBudgetMs) || cpuBudgetMs <= 0.0)
                         {
                             error = $"Invalid --cpu-budget-ms '{cpuVal}'.";
                             options = new();

@@ -215,6 +215,134 @@ namespace RustToDust.Tests
         }
 
         [Theory]
+        [InlineData(BenchmarkSuite.Dev)]
+        [InlineData(BenchmarkSuite.Quick)]
+        public void TournamentScheduler_TriosBalance_AllBotCountsAcrossDevAndQuick(BenchmarkSuite suite)
+        {
+            var seeds = SuiteCatalog.GetSeeds(suite, MapSelection.Both);
+            int desertSeedCount = seeds.Count(s => s.MapKind == ArenaMapKind.Desert);
+            int sionSeedCount = seeds.Count(s => s.MapKind == ArenaMapKind.Sion);
+
+            foreach (int botCount in new[] { 1, 2, 3, 4, 6, 12, 16 })
+            {
+                string[] bots = Enumerable.Range(0, botCount).Select(i => $"bot_{i:D2}").ToArray();
+                var fixtures = TournamentScheduler.BuildSchedule(seeds, bots, TournamentMode.Trios, withDrop: false, mirrors: 4);
+
+                var totalCounts = bots.ToDictionary(b => b, _ => 0, StringComparer.Ordinal);
+                var desertCounts = bots.ToDictionary(b => b, _ => 0, StringComparer.Ordinal);
+                var sionCounts = bots.ToDictionary(b => b, _ => 0, StringComparer.Ordinal);
+                var squad0Counts = bots.ToDictionary(b => b, _ => 0, StringComparer.Ordinal);
+                var squad1Counts = bots.ToDictionary(b => b, _ => 0, StringComparer.Ordinal);
+                var squad2Counts = bots.ToDictionary(b => b, _ => 0, StringComparer.Ordinal);
+                var squad3Counts = bots.ToDictionary(b => b, _ => 0, StringComparer.Ordinal);
+
+                foreach (var f in fixtures)
+                {
+                    if (botCount >= 4)
+                    {
+                        Assert.Equal(4, f.SquadBotIds.Distinct(StringComparer.Ordinal).Count());
+                    }
+
+                    squad0Counts[f.SquadBotIds[0]]++;
+                    squad1Counts[f.SquadBotIds[1]]++;
+                    squad2Counts[f.SquadBotIds[2]]++;
+                    squad3Counts[f.SquadBotIds[3]]++;
+
+                    foreach (string b in f.SquadBotIds)
+                    {
+                        totalCounts[b]++;
+                        if (f.MapKind == ArenaMapKind.Desert)
+                        {
+                            desertCounts[b]++;
+                        }
+                        else
+                        {
+                            sionCounts[b]++;
+                        }
+                    }
+                }
+
+                int totalSpread = totalCounts.Values.Max() - totalCounts.Values.Min();
+                int desertSpread = desertCounts.Values.Max() - desertCounts.Values.Min();
+                int sionSpread = sionCounts.Values.Max() - sionCounts.Values.Min();
+
+                _output.WriteLine(
+                    $"suite={suite}, B={botCount}: total=[{totalCounts.Values.Min()}..{totalCounts.Values.Max()}], " +
+                    $"desert=[{desertCounts.Values.Min()}..{desertCounts.Values.Max()}], " +
+                    $"sion=[{sionCounts.Values.Min()}..{sionCounts.Values.Max()}]");
+
+                Assert.True(totalSpread <= 4, $"suite={suite}, B={botCount}: total spread {totalSpread} > 4");
+                Assert.True(desertSpread <= 4, $"suite={suite}, B={botCount}: desert spread {desertSpread} > 4");
+                Assert.True(sionSpread <= 4, $"suite={suite}, B={botCount}: sion spread {sionSpread} > 4");
+
+                int minSeedsForFullCoverage = botCount <= 4 ? 1 : (botCount + 3) / 4;
+                if (desertSeedCount >= minSeedsForFullCoverage)
+                {
+                    Assert.All(desertCounts.Values, c => Assert.True(c >= 1, $"suite={suite}, B={botCount}: bot missed Desert"));
+                }
+                if (sionSeedCount >= minSeedsForFullCoverage)
+                {
+                    Assert.All(sionCounts.Values, c => Assert.True(c >= 1, $"suite={suite}, B={botCount}: bot missed Sion"));
+                }
+
+                if (botCount >= 4)
+                {
+                    foreach (string b in bots)
+                    {
+                        Assert.Equal(squad0Counts[b], squad1Counts[b]);
+                        Assert.Equal(squad0Counts[b], squad2Counts[b]);
+                        Assert.Equal(squad0Counts[b], squad3Counts[b]);
+                    }
+                }
+            }
+        }
+
+        [Fact]
+        public void CliValidation_RejectsNonFiniteThresholdsAndEmptyBots()
+        {
+            Assert.False(Program.TryParseArgs(new[] { "--max-seconds", "NaN" }, out _, out _, out _));
+            Assert.False(Program.TryParseArgs(new[] { "--max-seconds", "Infinity" }, out _, out _, out _));
+            Assert.False(Program.TryParseArgs(new[] { "--cpu-budget-ms", "NaN" }, out _, out _, out _));
+            Assert.False(Program.TryParseArgs(new[] { "--cpu-budget-ms", "-Infinity" }, out _, out _, out _));
+            Assert.False(Program.TryParseArgs(new[] { "--bots", "" }, out _, out _, out _));
+            Assert.False(Program.TryParseArgs(new[] { "--bots", "   " }, out _, out _, out _));
+
+            Assert.Throws<ArgumentException>(() => BotRegistry.ResolveSelection(""));
+            Assert.Throws<ArgumentException>(() => BotRegistry.ResolveSelection("   "));
+        }
+
+        [Fact]
+        public void CpuBudgetGuard_FormatsSubHundredthMsThresholdWithoutRoundingToZero()
+        {
+            var seeds = new[] { new SeedSpec(ArenaMapKind.Desert, 1001) };
+            var bots = new[] { "v0_baseline", "slow_dummy" };
+
+            Func<string, IBotBrain> resolver = id => id == "slow_dummy"
+                ? new SlowDummyBrain(spinMs: 0.05)
+                : BotRegistry.Create(id);
+
+            var run = ArenaBenchRunner.Run(
+                new ArenaBenchOptions
+                {
+                    Mode = TournamentMode.Ffa,
+                    WithDrop = false,
+                    Mirrors = 1,
+                    MaxSeconds = 1.0f,
+                    Threads = 1,
+                    StrictCpu = true,
+                    CpuBudgetMs = 0.004,
+                    WriteJsonArtifact = false
+                },
+                explicitBotIds: bots,
+                customBrainFactory: resolver,
+                explicitSeeds: seeds);
+
+            var slowEntry = run.Leaderboard.Single(e => e.BotId == "slow_dummy");
+            Assert.True(slowEntry.Disqualified);
+            Assert.Equal("DQ:CPU>0.004ms", slowEntry.Status);
+        }
+
+        [Theory]
         [InlineData(false)]
         [InlineData(true)]
         public void Determinism_SingleThreadAndMultiThread_ByteIdenticalPlacementsAndRatings(bool withDrop)

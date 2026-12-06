@@ -2681,5 +2681,72 @@ namespace RustToDust.Tests
                 Assert.True(minSoleRel >= -0.05f, $"Manticore Sion Valley sole dipped underground: {minSoleRel:F4}m < -0.05m");
             }
         }
+
+        [Fact]
+        public void WalkerLocomotion_SwingEnvelopeAtEndOfSwing_ProducesFiniteNonNaNResults()
+        {
+            float nearOne = BitConverter.Int32BitsToSingle(BitConverter.SingleToInt32Bits(1.0f) - 1);
+            Assert.True(MathF.Sin(MathF.PI * 1.0f) < 0f, "Sanity check: float32 MathF.Sin(MathF.PI) is negative.");
+
+            foreach (float uSwing in new[] { -0.1f, 0f, 0.25f, 0.5f, nearOne, 1.0f, 1.1f })
+            {
+                float env = WalkerLocomotion.ComputeSwingEnvelope(uSwing);
+                float arc = WalkerLocomotion.ComputeSwingArcFactor(env);
+                Assert.True(float.IsFinite(env) && env >= 0f, $"uSwing={uSwing}: env={env}");
+                Assert.True(float.IsFinite(arc) && arc >= 0f, $"uSwing={uSwing}: arc={arc}");
+            }
+            Assert.Equal(0f, WalkerLocomotion.ComputeSwingEnvelope(1.0f));
+            Assert.Equal(0f, WalkerLocomotion.ComputeSwingArcFactor(WalkerLocomotion.ComputeSwingEnvelope(1.0f)));
+
+            using var session = new ArenaSession(seed: 2161, mapKind: ArenaMapKind.Sion, slot0Human: true);
+            for (int i = 1; i < session.State.Contenders.Count; i++)
+            {
+                session.SetContenderPose(i, 900f + i * 16f, 900f);
+            }
+            session.SetContenderPose(0, 0f, 0f, 0f);
+            session.State.SpawnChassisDrop(0f, 0f, Catalog.Raptor);
+            Assert.True(session.TrySwapNearbyChassis(0));
+
+            var player = session.State.Contenders[0];
+            var body = session.GetContenderBody(player.Id)!.Value;
+            var view = session.World.View;
+            int lane = body.Lane;
+            var ws = session.GetWalkerState(true, player.Id)!;
+
+            // Step briefly so the walker is grounded and initialized, then force uSwing -> 1.0f while u < 1.0f
+            for (int t = 0; t < 15; t++)
+            {
+                session.SetHumanInput(0, new PlayerInput(0.6f, 0f, player.X, player.Z + 40f, false, false, false));
+                session.Step();
+            }
+
+            ws.Grounded = true;
+            ws.IsAirborne = false;
+            ws.WasAirborne = false;
+            ws.StanceGroup = 0;
+            ws.Planted[0] = true;
+            ws.Planted[1] = false;
+            ws.SwingTime = 0.2f;
+            ws.SwingPhase = nearOne;
+
+            WalkerLocomotion.PostStepWalker(
+                ws,
+                player.Grid,
+                session.State.Terrain,
+                session.World,
+                body,
+                view.Mass[lane],
+                dt: 0f);
+
+            Assert.True(float.IsFinite(ws.PelvisOffset.X) && float.IsFinite(ws.PelvisOffset.Y) && float.IsFinite(ws.PelvisOffset.Z));
+            for (int i = 0; i < ws.Geom.LegCount; i++)
+            {
+                Assert.True(
+                    float.IsFinite(ws.FootSole[i].X) &&
+                    float.IsFinite(ws.FootSole[i].Y) &&
+                    float.IsFinite(ws.FootSole[i].Z),
+                    $"Leg {i} FootSole became non-finite: {ws.FootSole[i]}");
+            }
+        }
     }
 }

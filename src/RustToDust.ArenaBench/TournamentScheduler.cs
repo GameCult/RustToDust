@@ -212,23 +212,97 @@ namespace RustToDust.ArenaBench
                 return fixtures;
             }
 
-            // B > 4: generate deterministic 4-combinations and assign round-robin across seeds + cyclic squad mirrors
-            var combos = BuildFourCombinations(b);
+            // B > 4: deterministic balanced greedy quartet assignment across seeds + 4-way cyclic squad mirrors
             int mirrorCount = Math.Min(mirrors, squadCount);
+            int[] totalAppearances = new int[b];
+            var mapAppearances = new Dictionary<ArenaMapKind, int[]>();
+            int[,] pairCoAppearances = new int[b, b];
+            Span<int> quartet = stackalloc int[squadCount];
+
             for (int sIdx = 0; sIdx < seeds.Count; sIdx++)
             {
                 var seedSpec = seeds[sIdx];
-                var combo = combos[sIdx % combos.Count];
+                if (!mapAppearances.TryGetValue(seedSpec.MapKind, out int[]? mapCounts))
+                {
+                    mapCounts = new int[b];
+                    mapAppearances[seedSpec.MapKind] = mapCounts;
+                }
+
+                for (int qSlot = 0; qSlot < squadCount; qSlot++)
+                {
+                    int bestBot = -1;
+                    int bestTotal = int.MaxValue;
+                    int bestMap = int.MaxValue;
+                    int bestPair = int.MaxValue;
+                    ulong bestTie = ulong.MaxValue;
+
+                    for (int cand = 0; cand < b; cand++)
+                    {
+                        bool alreadyPicked = false;
+                        for (int prev = 0; prev < qSlot; prev++)
+                        {
+                            if (quartet[prev] == cand)
+                            {
+                                alreadyPicked = true;
+                                break;
+                            }
+                        }
+                        if (alreadyPicked)
+                        {
+                            continue;
+                        }
+
+                        int candTotal = totalAppearances[cand];
+                        int candMap = mapCounts[cand];
+                        int candPair = 0;
+                        for (int prev = 0; prev < qSlot; prev++)
+                        {
+                            candPair += pairCoAppearances[cand, quartet[prev]];
+                        }
+                        ulong candTie = DeterministicMix(sIdx, (int)seedSpec.MapKind, seedSpec.Seed, cand);
+
+                        if (candTotal < bestTotal ||
+                            (candTotal == bestTotal &&
+                             (candMap < bestMap ||
+                              (candMap == bestMap &&
+                               (candPair < bestPair ||
+                                (candPair == bestPair &&
+                                 (candTie < bestTie || (candTie == bestTie && cand < bestBot))))))))
+                        {
+                            bestBot = cand;
+                            bestTotal = candTotal;
+                            bestMap = candMap;
+                            bestPair = candPair;
+                            bestTie = candTie;
+                        }
+                    }
+
+                    quartet[qSlot] = bestBot;
+                }
+
+                for (int qSlot = 0; qSlot < squadCount; qSlot++)
+                {
+                    int bi = quartet[qSlot];
+                    totalAppearances[bi]++;
+                    mapCounts[bi]++;
+                    for (int other = qSlot + 1; other < squadCount; other++)
+                    {
+                        int bj = quartet[other];
+                        pairCoAppearances[bi, bj]++;
+                        pairCoAppearances[bj, bi]++;
+                    }
+                }
+
                 for (int m = 0; m < mirrorCount; m++)
                 {
                     fixtures.Add(CreateTriosFixture(
                         fixtureIdx++, seedSpec, withDrop,
                         new[]
                         {
-                            botIds[combo[(0 + m) % 4]],
-                            botIds[combo[(1 + m) % 4]],
-                            botIds[combo[(2 + m) % 4]],
-                            botIds[combo[(3 + m) % 4]]
+                            botIds[quartet[(0 + m) % 4]],
+                            botIds[quartet[(1 + m) % 4]],
+                            botIds[quartet[(2 + m) % 4]],
+                            botIds[quartet[(3 + m) % 4]]
                         }));
                 }
             }
@@ -257,23 +331,25 @@ namespace RustToDust.ArenaBench
                 SquadBotIds: squadBotIds);
         }
 
-        private static List<int[]> BuildFourCombinations(int n)
+        private static ulong DeterministicMix(int seedIndex, int mapKind, int seed, int botIndex)
         {
-            var combos = new List<int[]>();
-            for (int a = 0; a < n; a++)
+            unchecked
             {
-                for (int b = a + 1; b < n; b++)
-                {
-                    for (int c = b + 1; c < n; c++)
-                    {
-                        for (int d = c + 1; d < n; d++)
-                        {
-                            combos.Add(new[] { a, b, c, d });
-                        }
-                    }
-                }
+                ulong x = 0x9E3779B97F4A7C15UL;
+                x ^= (uint)seedIndex;
+                x *= 0xBF58476D1CE4E5B9UL;
+                x ^= (uint)mapKind;
+                x *= 0x94D049BB133111EBUL;
+                x ^= (uint)seed;
+                x *= 0xBF58476D1CE4E5B9UL;
+                x ^= (uint)botIndex;
+                x ^= x >> 30;
+                x *= 0xBF58476D1CE4E5B9UL;
+                x ^= x >> 27;
+                x *= 0x94D049BB133111EBUL;
+                x ^= x >> 31;
+                return x;
             }
-            return combos;
         }
 
         private static int FindCoprimeStep(int n, int preferred)
