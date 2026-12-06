@@ -48,6 +48,17 @@ public sealed class GraphicsSettingsTests
             Assert.Equal(SdfgiQuality.Balanced, corruptLoaded.SdfgiQuality);
             Assert.True(corruptLoaded.BorderlessFullscreen);
 
+            // ResetToDefaults(persist: true) must unconditionally rewrite a corrupt file even when memory equals defaults
+            corruptLoaded.ResetToDefaults(persist: true);
+            string repairedJson = File.ReadAllText(corruptPath);
+            Assert.DoesNotContain("not valid json", repairedJson, StringComparison.Ordinal);
+            var repaired = new GraphicsSettings();
+            Assert.True(repaired.LoadFromJson(repairedJson));
+            Assert.Equal(VfxResolutionScale.Half, repaired.VfxResolution);
+            Assert.Equal(VolumetricSamples.Medium, repaired.VolumetricSamples);
+            Assert.Equal(SdfgiQuality.Balanced, repaired.SdfgiQuality);
+            Assert.True(repaired.BorderlessFullscreen);
+
             var outOfRange = new GraphicsSettings();
             Assert.True(outOfRange.LoadFromJson("""{"vfxResolutionScale":99,"volumetricSamples":42,"sdfgiQuality":77,"borderlessFullscreen":false}"""));
             Assert.Equal(VfxResolutionScale.Half, outOfRange.VfxResolution);

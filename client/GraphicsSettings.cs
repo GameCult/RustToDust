@@ -181,7 +181,8 @@ public sealed class GraphicsSettings
         VolumetricSamples volumetricSamples,
         SdfgiQuality sdfgiQuality,
         bool borderlessFullscreen,
-        bool persist = true)
+        bool persist = true,
+        bool forcePersist = false)
     {
         VfxResolutionScale safeRes = Enum.IsDefined(vfxResolution) ? vfxResolution : VfxResolutionScale.Half;
         VolumetricSamples safeSamples = Enum.IsDefined(volumetricSamples) ? volumetricSamples : VolumetricSamples.Medium;
@@ -194,6 +195,10 @@ public sealed class GraphicsSettings
 
         if (!changed)
         {
+            if (persist && forcePersist)
+            {
+                Save();
+            }
             return;
         }
 
@@ -227,7 +232,8 @@ public sealed class GraphicsSettings
             VolumetricSamples.Medium,
             SdfgiQuality.Balanced,
             borderlessFullscreen: true,
-            persist: persist);
+            persist: persist,
+            forcePersist: persist);
 
     public static float GetResolutionScaleFactor(VfxResolutionScale scale) => scale switch
     {

@@ -64,7 +64,6 @@ public partial class Main : Node3D
     private int _menuPreviewTargetFrames;
     private int _menuPreviewFrames;
     private string? _menuPreviewOut;
-    private string? _gfxVerifyOut;
     private readonly WalkerFootstepTracker _footsteps = new();
     private readonly CameraJuiceState _camJuice = new();
     private readonly List<ISimEvent> _frameEvents = new(128);
@@ -350,7 +349,6 @@ public partial class Main : Node3D
             _menuPreviewTargetFrames = menuExitFrames;
         }
         _menuPreviewOut = System.Environment.GetEnvironmentVariable("RTD_MENU_PREVIEW_OUT");
-        _gfxVerifyOut = System.Environment.GetEnvironmentVariable("RTD_GFX_VERIFY_OUT");
 
         _hasWindowOverride = GetCliArg("--windowed", allowBareFlag: true) is not null
             || GetCliArg("--resolution", allowBareFlag: true) is not null
@@ -359,9 +357,19 @@ public partial class Main : Node3D
         {
             ApplyWindowMode(_graphicsSettings.BorderlessFullscreen);
         }
-        else if (IsAutomatedRun && DisplayServer.GetName() != "headless")
+        else
         {
-            DisplayServer.WindowSetFlag(DisplayServer.WindowFlags.NoFocus, true);
+            if (IsAutomatedRun && DisplayServer.GetName() != "headless")
+            {
+                DisplayServer.WindowSetFlag(DisplayServer.WindowFlags.NoFocus, true);
+            }
+            if (_hasWindowOverride && DisplayServer.GetName() != "headless")
+            {
+                var winMode = DisplayServer.WindowGetMode();
+                bool actualFullscreen = winMode == DisplayServer.WindowMode.Fullscreen
+                    || winMode == DisplayServer.WindowMode.ExclusiveFullscreen;
+                _graphicsSettings.SetBorderlessFullscreen(actualFullscreen, persist: false);
+            }
         }
 
         bool perfCombat = _perfTargetFrames > 0 && System.Environment.GetEnvironmentVariable("RTD_PERF_COMBAT") == "1";
@@ -396,10 +404,6 @@ public partial class Main : Node3D
         else
         {
             EnterMainMenuBackdrop();
-            if (System.Environment.GetEnvironmentVariable("RTD_OPEN_SETTINGS") == "1")
-            {
-                OpenSettingsFromCurrentScreen();
-            }
         }
 
         if (perfCombat && _session is not null)
@@ -1122,7 +1126,7 @@ public partial class Main : Node3D
 
     private void ToggleBorderlessFullscreen()
     {
-        if (DisplayServer.GetName() == "headless")
+        if (IsAutomatedRun || DisplayServer.GetName() == "headless")
         {
             return;
         }
@@ -1597,10 +1601,6 @@ public partial class Main : Node3D
             }
 
             _perfFrameCount++;
-            if (!string.IsNullOrWhiteSpace(_gfxVerifyOut))
-            {
-                StepGfxVerifySuite(_perfFrameCount);
-            }
             if (_perfFrameCount >= _perfTargetFrames)
             {
                 PrintPerfSummaryAndQuit();
@@ -1839,68 +1839,7 @@ public partial class Main : Node3D
                 GD.Print($"PERF PREVIEW SAVED: {previewOut} ({img.GetWidth()}x{img.GetHeight()}, err={err})");
             }
         }
-        if (!string.IsNullOrWhiteSpace(_gfxVerifyOut))
-        {
-            VerifyPersistenceRoundTrip();
-            _graphicsSettings.Apply(VfxResolutionScale.Half, VolumetricSamples.Medium, SdfgiQuality.Balanced, borderlessFullscreen: true, persist: false);
-            _menuPreviewOut = _gfxVerifyOut;
-            _menuPreviewTargetFrames = 12;
-            _menuPreviewFrames = 0;
-            _perfTargetFrames = 0;
-            EnterMainMenuBackdrop();
-            OpenSettingsFromCurrentScreen();
-            return;
-        }
         GetTree().Quit(0);
-    }
-
-    private void StepGfxVerifySuite(int frameCount)
-    {
-        var volFx = _atmosphere.VolumetricEffect;
-        var env = _atmosphere.Environment;
-        if (frameCount == 33)
-        {
-            GD.Print($"GFX_VERIFY Phase0 (Half/Medium/Balanced): march={volFx?.LastMarchSize.X}x{volFx?.LastMarchSize.Y} steps={volFx?.CurrentMaxSteps} iter={volFx?.CurrentMaxIter} total={volFx?.LastTotalGpuMs:F3}ms marchMs={volFx?.LastMarchGpuMs:F3}ms compMs={volFx?.LastCompGpuMs:F3}ms sdfgi={env.SdfgiEnabled} cell={env.SdfgiMinCellSize:F1} casc={env.SdfgiCascades}");
-            _graphicsSettings.Apply(VfxResolutionScale.ThreeQuarter, VolumetricSamples.High, SdfgiQuality.High, borderlessFullscreen: true, persist: false);
-        }
-        else if (frameCount == 57)
-        {
-            GD.Print($"GFX_VERIFY Phase1 (ThreeQuarter/High/SdfgiHigh): march={volFx?.LastMarchSize.X}x{volFx?.LastMarchSize.Y} steps={volFx?.CurrentMaxSteps} iter={volFx?.CurrentMaxIter} total={volFx?.LastTotalGpuMs:F3}ms marchMs={volFx?.LastMarchGpuMs:F3}ms compMs={volFx?.LastCompGpuMs:F3}ms sdfgi={env.SdfgiEnabled} cell={env.SdfgiMinCellSize:F1} casc={env.SdfgiCascades}");
-            _graphicsSettings.Apply(VfxResolutionScale.Full, VolumetricSamples.Ultra, SdfgiQuality.Off, borderlessFullscreen: true, persist: false);
-        }
-        else if (frameCount == 81)
-        {
-            GD.Print($"GFX_VERIFY Phase2 (Full/Ultra/SdfgiOff): march={volFx?.LastMarchSize.X}x{volFx?.LastMarchSize.Y} steps={volFx?.CurrentMaxSteps} iter={volFx?.CurrentMaxIter} total={volFx?.LastTotalGpuMs:F3}ms marchMs={volFx?.LastMarchGpuMs:F3}ms compMs={volFx?.LastCompGpuMs:F3}ms sdfgi={env.SdfgiEnabled}");
-            _graphicsSettings.Apply(VfxResolutionScale.Half, VolumetricSamples.Low, SdfgiQuality.Balanced, borderlessFullscreen: true, persist: false);
-        }
-        else if (frameCount == 98)
-        {
-            GD.Print($"GFX_VERIFY Phase3 (Half/Low/Balanced): march={volFx?.LastMarchSize.X}x{volFx?.LastMarchSize.Y} steps={volFx?.CurrentMaxSteps} iter={volFx?.CurrentMaxIter} total={volFx?.LastTotalGpuMs:F3}ms marchMs={volFx?.LastMarchGpuMs:F3}ms compMs={volFx?.LastCompGpuMs:F3}ms sdfgi={env.SdfgiEnabled}");
-        }
-    }
-
-    private static void VerifyPersistenceRoundTrip()
-    {
-        string userPath = ResolveGraphicsSettingsPath() ?? string.Empty;
-        string verifyPath = ProjectSettings.GlobalizePath("user://graphics_settings_verify_rt.json");
-        try
-        {
-            var s1 = new GraphicsSettings(verifyPath);
-            s1.Apply(VfxResolutionScale.Full, VolumetricSamples.Ultra, SdfgiQuality.High, borderlessFullscreen: false, persist: true);
-            var s2 = GraphicsSettings.Load(verifyPath);
-            bool ok = s2.VfxResolution == VfxResolutionScale.Full
-                && s2.VolumetricSamples == VolumetricSamples.Ultra
-                && s2.SdfgiQuality == SdfgiQuality.High
-                && !s2.BorderlessFullscreen;
-            GD.Print($"GFX_VERIFY PersistenceRoundTrip: ok={ok} userPath='{userPath}' verifyPath='{verifyPath}'");
-        }
-        finally
-        {
-            if (System.IO.File.Exists(verifyPath))
-            {
-                System.IO.File.Delete(verifyPath);
-            }
-        }
     }
 
     private static void CollectNodeNames(Node cur, List<string> outNames, int limit)

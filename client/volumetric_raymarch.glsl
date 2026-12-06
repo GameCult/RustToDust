@@ -322,7 +322,8 @@ void main() {
     int steps = 0;
     int iter = 0;
     int maxSteps = clamp(int(u_frame.qualityParams.x), 1, 64);
-    int maxIter = clamp(int(u_frame.qualityParams.y), 1, 96);
+    int maxIter = clamp(max(int(u_frame.qualityParams.y), maxSteps * 2), 1, 96);
+    float stepScale = 10.0 / max(float(maxSteps), 1.0);
 
     while ((nextIdx < hitCount || activeMask != 0u) && t < tEndMax && T >= 0.03 && steps < maxSteps && iter < maxIter) {
         // Empty-space jump directly to nextIdx's t0 whenever no emitter is currently active
@@ -330,7 +331,7 @@ void main() {
             float minNext = uintBitsToFloat(hitPack[nextIdx] & 0xFFFFFFE0u);
             float nextT1 = hitT1[nextIdx];
             float chord = max(0.0, nextT1 - minNext);
-            float dsLeap = max(0.42, 0.32 + 0.014 * minNext);
+            float dsLeap = max(0.16, max(0.42, 0.32 + 0.014 * minNext) * stepScale);
             float jitter = ign * min(dsLeap, max(0.05, chord * 0.45));
             t = min(max(t, minNext) + jitter, tEndMax - 1e-4);
             if (t >= tEndMax) {
@@ -338,7 +339,7 @@ void main() {
             }
         }
 
-        float ds = max(0.42, 0.32 + 0.014 * t);
+        float ds = max(0.16, max(0.42, 0.32 + 0.014 * t) * stepScale);
         float tLo = t - 0.5 * ds;
         float tHi = t + 0.5 * ds;
 
