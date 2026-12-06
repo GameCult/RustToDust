@@ -603,7 +603,8 @@ namespace RustToDust.Ymir
         private static bool IsBuildingOrCoverStableId(ulong stableId) =>
             (stableId >= ArenaSession.StaticBoxStableIdBase && stableId < ArenaSession.ContenderStableIdBase) ||
             (stableId >= Box3DPhysicsTileSync.BuildingTileStableIdBase &&
-             stableId < Box3DPhysicsTileSync.TreeTileStableIdBase);
+             stableId < Box3DPhysicsTileSync.TreeTileStableIdBase) ||
+            Box3DPhysicsTileSync.IsStreetTileStableId(stableId);
 
         internal static WalkableSurfaceHit SampleGroundAt(
             TerrainField terrain,

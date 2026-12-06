@@ -26,6 +26,7 @@ namespace RustToDust.Ymir
         private readonly Dictionary<int, Box3DSoaBodyHandle> _spectatorBodies = new();
         private readonly Dictionary<int, WalkerState> _contenderWalkers = new();
         private readonly Dictionary<int, WalkerState> _spectatorWalkers = new();
+        private readonly HashSet<int> _sleepingSpectatorWalkers = new();
         private readonly Dictionary<ulong, (bool IsContender, int Index)> _entityByStableId = new();
         private readonly float[] _trackDistAccum = new float[MatchState.ContenderCount];
         private readonly PlayerInput[] _humanInputs = new PlayerInput[MatchState.ContenderCount];
@@ -193,9 +194,24 @@ namespace RustToDust.Ymir
             (stableId >= StaticMeshStableIdBase && stableId < ContenderStableIdBase) ||
             (stableId >= Box3DPhysicsTileSync.BuildingTileStableIdBase && stableId < Box3DPhysicsTileSync.TreeTileStableIdBase);
 
+        public static bool IsStaticDriveSurfaceStableId(ulong stableId) =>
+            IsStaticBuildingOrCoverStableId(stableId) ||
+            Box3DPhysicsTileSync.IsStreetTileStableId(stableId);
+
         public Box3DSoaRayHit CastWorldRayClosest(Vector3 origin, Vector3 translation)
         {
             return _world.CastRayClosest((origin.X, origin.Y, origin.Z), (translation.X, translation.Y, translation.Z));
+        }
+
+        public Box3DSoaShapeCastHit CastStaticWorldRayClosest(Vector3 origin, Vector3 translation)
+        {
+            return _world.CastCapsuleClosest(
+                (origin.X, origin.Y, origin.Z),
+                radius: 0.02f,
+                halfLength: 0f,
+                (translation.X, translation.Y, translation.Z),
+                ignoreLane: -1,
+                Box3DSoaQueryMask.Static);
         }
 
         public void SetHumanSlot(int contenderId, bool isHuman, string? callsign = null)
@@ -976,6 +992,9 @@ namespace RustToDust.Ymir
                     tileSync.SyncNeededTiles(world, state.Terrain, needed, immediate);
                     tileSync.SyncNeededBuildingTiles(world, state.SionCity, neededBldg, immediateBldg);
                     tileSync.SyncNeededTreeTiles(world, state.SionTrees, needed, immediate);
+                    Span<bool> streetNeeded = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
+                    MarkStreetOccupancyTiles(state, streetNeeded);
+                    tileSync.SyncNeededStreetTiles(world, sion.Streets, streetNeeded, immediate);
                 }
 
                 ulong boxId = StaticBoxStableIdBase;
@@ -1081,6 +1100,7 @@ namespace RustToDust.Ymir
                     {
                         _tileSync.EnsureTileRegion(_world, State.Terrain, c.X, c.Z, halfTileRadius: 1);
                         _tileSync.EnsureBuildingTileResidentForWorldPos(_world, State.SionCity, c.X, c.Z);
+                        _tileSync.EnsureStreetTileResidentForWorldPos(_world, State.SionMap?.Streets, c.X, c.Z);
                         _tileSync.EnsureTreeTileResident(_world, State.SionTrees,
                             Math.Clamp((int)MathF.Floor((c.X + SionTreeCatalog.ArenaHalfExtent) / SionTreeCatalog.TileSizeMeters), 0, SionTreeCatalog.TileGrid - 1),
                             Math.Clamp((int)MathF.Floor((c.Z + SionTreeCatalog.ArenaHalfExtent) / SionTreeCatalog.TileSizeMeters), 0, SionTreeCatalog.TileGrid - 1));
@@ -1089,6 +1109,7 @@ namespace RustToDust.Ymir
                     {
                         _tileSync.EnsureTileRegion(_world, State.Terrain, c.X, c.Z, halfTileRadius: 0);
                         _tileSync.EnsureBuildingTileResidentForWorldPos(_world, State.SionCity, c.X, c.Z);
+                        _tileSync.EnsureStreetTileResidentForWorldPos(_world, State.SionMap?.Streets, c.X, c.Z);
                     }
                 }
                 SpawnContenderBody(c);
@@ -1241,6 +1262,28 @@ namespace RustToDust.Ymir
             }
         }
 
+        private static void MarkStreetOccupancyTiles(MatchState state, Span<bool> streetNeeded)
+        {
+            streetNeeded.Clear();
+            var terrain = state.Terrain;
+            for (int i = 0; i < state.Contenders.Count; i++)
+            {
+                var c = state.Contenders[i];
+                if (c.IsGroundedActive)
+                {
+                    Box3DPhysicsTileSync.MarkTileFootprint(terrain, streetNeeded, c.X, c.Z, marginMeters: 4f);
+                }
+            }
+            for (int i = 0; i < state.OrbitalDrop.ActivePods.Count; i++)
+            {
+                var pod = state.OrbitalDrop.ActivePods[i];
+                if (pod.Y - terrain.SampleHeight(pod.X, pod.Z) <= 80f)
+                {
+                    Box3DPhysicsTileSync.MarkTileRegion(terrain, streetNeeded, pod.X, pod.Z, halfTileRadius: 0);
+                }
+            }
+        }
+
         private void EnsureActivePhysicsTilesAndFlush()
         {
             if (!State.Terrain.IsHeightmapMode)
@@ -1263,6 +1306,12 @@ namespace RustToDust.Ymir
             {
                 _tileSync.SyncNeededTreeTiles(_world, State.SionTrees, neededBldg, immediateBldg, maxNewPrefetchPerTick: 1);
                 _tileSync.FlushDirtyTreeTiles(_world, State.SionTrees, maxTilesPerTick: 4);
+            }
+            if (State.SionMap is { Streets.PopulatedTileCount: > 0 })
+            {
+                Span<bool> streetNeeded = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
+                MarkStreetOccupancyTiles(State, streetNeeded);
+                _tileSync.SyncNeededStreetTiles(_world, State.SionMap.Streets, streetNeeded, immediate, maxNewPrefetchPerTick: 1);
             }
             if (_world.FreeBodySlots < 64)
             {
@@ -1464,7 +1513,16 @@ namespace RustToDust.Ymir
                     float clearance = spec.IsVtol
                         ? Math.Clamp(c.TargetHoverAltAgl, MatchRules.VtolMinClearanceAgl, MathF.Max(MatchRules.VtolMinClearanceAgl, spec.HoverMaxAltitudeM))
                         : 0.15f;
-                    spawnY = State.Terrain.SampleHeight(c.X, c.Z) + spec.HalfHeight + clearance;
+                    float groundY = State.Terrain.SampleHeight(c.X, c.Z);
+                    if (State.MapKind == ArenaMapKind.Sion && !spec.IsVtol)
+                    {
+                        var stHit = _world.CastRayClosest((c.X, groundY + 4.0f, c.Z), (0f, -6.0f, 0f));
+                        if (stHit.Hit && Box3DPhysicsTileSync.IsStreetTileStableId(stHit.StableId))
+                        {
+                            groundY = MathF.Max(groundY, stHit.Point.Y);
+                        }
+                    }
+                    spawnY = groundY + spec.HalfHeight + clearance;
                 }
                 c.Y = spawnY;
             }
@@ -1698,7 +1756,8 @@ namespace RustToDust.Ymir
             ArenaMapKind mapKind,
             WalkerState? walker,
             float dt,
-            bool injectEngineHeat)
+            bool injectEngineHeat,
+            SionStreetCatalog? streets = null)
         {
             var view = world.View;
             int lane = body.Lane;
@@ -1752,7 +1811,8 @@ namespace RustToDust.Ymir
                 out Vector3 supportTorque,
                 out Vector3 terrainNormal,
                 out int groundedCorners,
-                world);
+                world,
+                streets);
 
             var forward = Vector3.Transform(Vector3.UnitZ, q);
             forward.Y = 0f;
@@ -1863,10 +1923,11 @@ namespace RustToDust.Ymir
                     _contenderWalkers[c.Id] = ws;
                 }
 
-                StepContenderPhysicsDrive(c, _world, handle, State.Terrain, State.MapKind, ws, FixedDt, injectEngineHeat: true);
+                StepContenderPhysicsDrive(c, _world, handle, State.Terrain, State.MapKind, ws, FixedDt, injectEngineHeat: true, State.SionMap?.Streets);
             }
 
             // Spectators
+            _sleepingSpectatorWalkers.Clear();
             for (int i = 0; i < State.Spectators.Spectators.Count; i++)
             {
                 var s = State.Spectators.Spectators[i];
@@ -1893,27 +1954,40 @@ namespace RustToDust.Ymir
                 Vector3 toGoal = new Vector3(goalX - pos.X, 0f, goalZ - pos.Z);
                 float dist = toGoal.Length();
 
-                // On Sion, StaticHeightField supports settled non-walker Neutral Patrons directly so Box3D can sleep them,
-                // provided the underlying heightfield tile is currently resident.
-                if (!s.Grid.Spec.IsWalker &&
-                    State.MapKind == ArenaMapKind.Sion &&
+                // On Sion, settled Neutral Patrons either sleep directly on resident StaticHeightField
+                // or hold elevation against world gravity when on untiled terrain so they do not burn 60Hz support/walker casts.
+                if (State.MapKind == ArenaMapKind.Sion &&
                     s.Stance == SpectatorStance.Neutral &&
                     s.Tier != SpectatorTier.Tourist &&
-                    dist < 0.9f &&
-                    vel.LengthSquared() < 0.16f &&
-                    angVel.LengthSquared() < 0.09f &&
+                    dist < 0.7f &&
+                    vel.LengthSquared() < 0.04f &&
+                    angVel.LengthSquared() < 0.04f &&
                     up.Y > 0.90f)
                 {
                     State.Terrain.MapWorldToTile(pos.X, pos.Z, out int stx, out int stz);
-                    if (_tileSync.TryGetResidentHandle(stx, stz, State.Terrain.TileGridCount, out _))
+                    bool residentHf = _tileSync.TryGetResidentHandle(stx, stz, State.Terrain.TileGridCount, out _);
+                    if (!s.Grid.Spec.IsWalker)
                     {
-                        view.ForceX[lane] = 0f;
-                        view.ForceY[lane] = 0f;
-                        view.ForceZ[lane] = 0f;
-                        view.TorqueX[lane] = 0f;
-                        view.TorqueY[lane] = 0f;
-                        view.TorqueZ[lane] = 0f;
-                        continue;
+                        if (residentHf)
+                        {
+                            view.ForceX[lane] = 0f;
+                            view.ForceY[lane] = 0f;
+                            view.ForceZ[lane] = 0f;
+                            view.TorqueX[lane] = 0f;
+                            view.TorqueY[lane] = 0f;
+                            view.TorqueZ[lane] = 0f;
+                            continue;
+                        }
+                        if (dist < 0.55f && vel.LengthSquared() < 0.015f && angVel.LengthSquared() < 0.015f)
+                        {
+                            view.ForceX[lane] = -vel.X * (mass * 8f);
+                            view.ForceY[lane] = -mass * _world.Gravity.Y - vel.Y * (mass * 12f);
+                            view.ForceZ[lane] = -vel.Z * (mass * 8f);
+                            view.TorqueX[lane] = -angVel.X * (mass * 4f);
+                            view.TorqueY[lane] = -angVel.Y * (mass * 4f);
+                            view.TorqueZ[lane] = -angVel.Z * (mass * 4f);
+                            continue;
+                        }
                     }
                 }
 
@@ -1941,7 +2015,44 @@ namespace RustToDust.Ymir
                         _spectatorWalkers[s.Id] = ws;
                     }
 
-                    bool allowPreSweep = _tileSync.HasResidentFloorOrBuildingNear(State.Terrain, pos.X, pos.Z);
+                    bool settledNeutralWalker = State.MapKind == ArenaMapKind.Sion &&
+                        s.Stance == SpectatorStance.Neutral &&
+                        s.Tier != SpectatorTier.Tourist &&
+                        ws.Grounded &&
+                        !ws.DidStepUp &&
+                        !ws.PreStepHadUpwardImpulse &&
+                        dist < 0.7f &&
+                        vel.LengthSquared() < 0.04f &&
+                        angVel.LengthSquared() < 0.04f &&
+                        MathF.Abs(yawErr) < 0.08f &&
+                        up.Y > 0.90f;
+                    if (settledNeutralWalker)
+                    {
+                        State.Terrain.MapWorldToTile(pos.X, pos.Z, out int wtx, out int wtz);
+                        if (_tileSync.TryGetResidentHandle(wtx, wtz, State.Terrain.TileGridCount, out _))
+                        {
+                            view.ForceX[lane] = 0f;
+                            view.ForceY[lane] = 0f;
+                            view.ForceZ[lane] = 0f;
+                            view.TorqueX[lane] = 0f;
+                            view.TorqueY[lane] = 0f;
+                            view.TorqueZ[lane] = 0f;
+                            _sleepingSpectatorWalkers.Add(s.Id);
+                            continue;
+                        }
+                        if (dist < 0.55f && vel.LengthSquared() < 0.015f && angVel.LengthSquared() < 0.015f)
+                        {
+                            view.ForceX[lane] = -vel.X * (mass * 8f);
+                            view.ForceY[lane] = -mass * _world.Gravity.Y - vel.Y * (mass * 12f);
+                            view.ForceZ[lane] = -vel.Z * (mass * 8f);
+                            view.TorqueX[lane] = 0f;
+                            view.TorqueY[lane] = 0f;
+                            view.TorqueZ[lane] = 0f;
+                            _sleepingSpectatorWalkers.Add(s.Id);
+                            continue;
+                        }
+                    }
+                    bool allowPreSweep = !settledNeutralWalker && _tileSync.HasResidentFloorOrBuildingNear(State.Terrain, pos.X, pos.Z);
                     WalkerLocomotion.PreStepWalker(
                         ws, s.Grid, State.Terrain, _world, handle, mass,
                         desiredVel, targetSpecYawVel, brakeCmd: false, FixedDt, allowPreSweep);
@@ -2028,7 +2139,20 @@ namespace RustToDust.Ymir
 
                 if (s.Grid.Spec.IsWalker && _spectatorWalkers.TryGetValue(s.Id, out var ws))
                 {
-                    bool allowSweep = _tileSync.HasResidentFloorOrBuildingNear(State.Terrain, px, pz);
+                    if (_sleepingSpectatorWalkers.Contains(s.Id))
+                    {
+                        continue;
+                    }
+                    bool stationaryNeutral = isHeightmap &&
+                        s.Stance == SpectatorStance.Neutral &&
+                        ws.Grounded &&
+                        !ws.DidStepUp &&
+                        !ws.PreStepHadUpwardImpulse &&
+                        hasResidentHf &&
+                        (view.VelocityX[lane] * view.VelocityX[lane] + view.VelocityZ[lane] * view.VelocityZ[lane]) < 0.01f &&
+                        MathF.Abs(view.VelocityY[lane]) < 0.05f &&
+                        (sionCity is null || !sionCity.HasBuildingNear(px, pz, 4.5f));
+                    bool allowSweep = !stationaryNeutral && _tileSync.HasResidentFloorOrBuildingNear(State.Terrain, px, pz);
                     bool allowGaitSweep = allowSweep && (
                         !isHeightmap ||
                         MathF.Abs(px) >= nearEdge ||
@@ -2456,7 +2580,8 @@ namespace RustToDust.Ymir
             out Vector3 supportTorque,
             out Vector3 terrainNormal,
             out int groundedCorners,
-            Box3DSoaWorld? world = null)
+            Box3DSoaWorld? world = null,
+            SionStreetCatalog? streets = null)
         {
             supportForce = Vector3.Zero;
             supportTorque = Vector3.Zero;
@@ -2469,6 +2594,7 @@ namespace RustToDust.Ymir
             float ghCenterRaw = terrain.SampleHeight(pos.X, pos.Z);
             float centerGap = (pos.Y - spec.HalfHeight) - ghCenterRaw;
             bool checkRoofSupport = isSion && centerGap > 1.5f && world is not null;
+            float streetLift = 0f;
             if (checkRoofSupport)
             {
                 var centerRoof = world!.CastRayClosest((pos.X, pos.Y + 0.5f, pos.Z), (0f, -6.0f, 0f));
@@ -2485,6 +2611,16 @@ namespace RustToDust.Ymir
                 else
                 {
                     checkRoofSupport = false;
+                }
+            }
+            else if (isSion && streets is not null && centerGap <= 1.5f)
+            {
+                float streetY = streets.SampleStreetMaxY(pos.X, pos.Z);
+                if (streetY > ghCenterRaw)
+                {
+                    streetLift = MathF.Min(0.45f, streetY - ghCenterRaw);
+                    ghCenterRaw += streetLift;
+                    centerGap = (pos.Y - spec.HalfHeight) - ghCenterRaw;
                 }
             }
 
@@ -2513,7 +2649,7 @@ namespace RustToDust.Ymir
             {
                 Vector3 r = Vector3.Transform(corners[k], q);
                 Vector3 wp = pos + r;
-                float gh = terrain.SampleHeight(wp.X, wp.Z);
+                float gh = terrain.SampleHeight(wp.X, wp.Z) + streetLift;
                 if (checkRoofSupport)
                 {
                     var cornerRoof = world!.CastRayClosest((wp.X, pos.Y + 0.5f, wp.Z), (0f, -6.0f, 0f));

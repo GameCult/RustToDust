@@ -399,6 +399,10 @@ namespace RustToDust.Core
                     SionMap.Metadata.MinY,
                     SionMap.Metadata.MaxY,
                     (ulong)seed);
+                if (SionMap.Tracks.Count > 0)
+                {
+                    Terrain.InitializeStaticBrushes(SionMap.Tracks.Brushes);
+                }
                 ScarLedger = new ArenaScarLedger(SionMap.AssetFingerprint);
                 if (initialScars is not null)
                 {

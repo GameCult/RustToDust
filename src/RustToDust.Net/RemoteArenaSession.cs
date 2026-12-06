@@ -972,6 +972,10 @@ namespace RustToDust.Net
             {
                 _predTileSync.SyncTreeWindow(_predWorld, _viewState.SionTrees, local.X, local.Z, halfTileRadius: 1);
             }
+            if (_viewState.SionMap is { Streets.PopulatedTileCount: > 0 })
+            {
+                _predTileSync.SyncStreetWindow(_predWorld, _viewState.SionMap.Streets, local.X, local.Z, halfTileRadius: 1);
+            }
             _predBody = null;
             _predWalker = null;
             _predChassisId = string.Empty;
@@ -1246,6 +1250,10 @@ namespace RustToDust.Net
             if (_viewState.SionTrees is not null)
             {
                 _predTileSync.SyncTreeWindow(_predWorld, _viewState.SionTrees, local.X, local.Z, halfTileRadius: 1);
+            }
+            if (_viewState.SionMap is { Streets.PopulatedTileCount: > 0 })
+            {
+                _predTileSync.SyncStreetWindow(_predWorld, _viewState.SionMap.Streets, local.X, local.Z, halfTileRadius: 1);
             }
             _predWorld.Step(ArenaSession.FixedDt, subSteps);
             if (local.Grid.Spec.IsWalker && _predWalker is not null)

@@ -100,6 +100,10 @@ public partial class Smoke : Node
         _main.SetScriptedInput(null);
         _main.SetPhysicsProcess(false);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        for (int flush = 0; flush < 32 && _main.Terrain.CountPendingDirtyVisualTiles(_main.Session.ViewState.Terrain) > 0; flush++)
+        {
+            _main.Terrain.Sync(_main.Session.ViewState.Terrain);
+        }
 
         bool isHeadless = DisplayServer.GetName() == "headless";
         int rebakesBefore = _main.Terrain.DirtyRebakes;
@@ -1866,7 +1870,14 @@ public partial class Smoke : Node
         Check(_main.MapKind == ArenaMapKind.Sion && sionState.MapKind == ArenaMapKind.Sion, "Expected Sion map kind after Reset");
         Check(_main.Terrain.Visible && _main.WorldCity.Visible, "Expected unified TerrainRenderer and WorldCityRenderer buildings visible on Sion");
         Check(_main.Terrain.BakedTileCount == 256, $"Expected 256 unified Sion terrain tiles (16x16), got {_main.Terrain.BakedTileCount}");
-        Check(_main.Terrain.ActiveGpuScarSlots == 0, $"Expected 0 active GPU scar slots on clean Sion start, got {_main.Terrain.ActiveGpuScarSlots}");
+        Check(sionState.Terrain.CombatScarCount == 0, $"Expected 0 combat scars on clean Sion start, got {sionState.Terrain.CombatScarCount}");
+        Check(_main.Terrain.ActiveGpuScarSlots <= TerrainRenderer.MaxGpuScarTiles,
+            $"Expected ActiveGpuScarSlots <= {TerrainRenderer.MaxGpuScarTiles}, got {_main.Terrain.ActiveGpuScarSlots}");
+        Check(_main.Streets.IsBuilt && _main.Streets.StreetTileCount >= 200,
+            $"Expected StreetRenderer built with >= 200 tiles, got built={_main.Streets.IsBuilt} count={_main.Streets.StreetTileCount}");
+        Check(_main.Streets.ActiveTileCount > 0, $"Expected > 0 visible street tiles near spawn, got {_main.Streets.ActiveTileCount}");
+        Check(_main.Props.IsBuilt && _main.Props.TotalPropCount >= 9000,
+            $"Expected WorldPropRenderer built with >= 9000 props, got built={_main.Props.IsBuilt} count={_main.Props.TotalPropCount}");
         Check(_main.WorldCity.IsBuilt, "Expected WorldCityRenderer.IsBuilt == true");
         int expectedCgaTiles = sionState.SionMap?.Metadata.CgaTiles?.Count ?? 234;
         Check(_main.WorldCity.BuildingTileCount >= 234 && _main.WorldCity.BuildingTileCount <= 256 &&
@@ -1901,6 +1912,7 @@ public partial class Smoke : Node
         var player = sionState.Contenders[0];
         float startX = player.X;
         float startZ = player.Z;
+        float startTime = sionState.Time;
         _main.SetScriptedInput(new PlayerInput(
             Throttle: 1f,
             Steer: 0f,
@@ -1921,8 +1933,9 @@ public partial class Smoke : Node
         }
         _main.SetScriptedInput(null);
 
+        float endTime = sionState.Time;
         float disp = MathF.Sqrt((player.X - startX) * (player.X - startX) + (player.Z - startZ) * (player.Z - startZ));
-        Check(disp > 1.5f, $"Expected player displacement > 1.5m on Sion after 30 frames, got {disp:F2}m");
+        Check(disp > 1.5f, $"Expected player displacement > 1.5m on Sion after 30 frames, got {disp:F2}m (time={startTime:F2}->{endTime:F2}, ({startX:F2},{player.Y:F2},{startZ:F2})->({player.X:F2},{player.Z:F2}))");
 
         Color inBoundsTint = _main.Terrain.SampleGroundTint(player.X, player.Z);
         Color outBoundsTint = _main.Terrain.SampleGroundTint(9999f, 9999f);
@@ -1946,6 +1959,27 @@ public partial class Smoke : Node
                 $"Expected Sion GPU crater height ({sionGpuPost:F3}m) to match CPU ({sionCpuPost:F3}m) within 0.25m");
             Check(sionGpuPost < sionCpuPre - 0.8f,
                 $"Expected Sion GPU crater height ({sionGpuPost:F3}m) to depress below pre-crater ({sionCpuPre:F3}m)");
+
+            // Verify CPU-GPU GradedTrack parity <= 0.10m on a resident hillside GradedTrack tile
+            if (sionState.SionMap is { Tracks.Count: > 0 } sMap)
+            {
+                foreach (var tb in sMap.Tracks.Brushes)
+                {
+                    sionState.Terrain.MapWorldToTile(tb.X, tb.Z, out int ttx, out int ttz);
+                    if (_main.Terrain.TryGetTileDeltaTextures(ttx, ttz, out _, out _, out _, out _, out _))
+                    {
+                        float offX = tb.X - MathF.Sin(tb.RotationRad) * (tb.RadiusZ * 0.45f);
+                        float offZ = tb.Z + MathF.Cos(tb.RotationRad) * (tb.RadiusZ * 0.45f);
+                        float trackCpu = sionState.Terrain.SampleHeight(offX, offZ);
+                        if (_main.Terrain.TrySampleBakedHeight(offX, offZ, out float trackGpu))
+                        {
+                            Check(MathF.Abs(trackGpu - trackCpu) <= 0.10f,
+                                $"Expected GradedTrack GPU height ({trackGpu:F3}m) to match CPU ({trackCpu:F3}m) within 0.10m at ({offX:F1},{offZ:F1})");
+                        }
+                        break;
+                    }
+                }
+            }
         }
 
         // Verify runtime building collapse rebuilds ONLY that tile & converts footprint to walkable rubble
@@ -2069,9 +2103,55 @@ public partial class Smoke : Node
                 _main.SetProcess(true);
                 _main.Hud.Visible = prevHudVis;
             }
+            string? cut13e2PreviewDir = System.Environment.GetEnvironmentVariable("RTD_SMOKE_CUT13E2_PREVIEW_DIR");
+            if (!string.IsNullOrWhiteSpace(cut13e2PreviewDir) && DisplayServer.GetName() != "headless")
+            {
+                System.IO.Directory.CreateDirectory(cut13e2PreviewDir);
+                // Stamp a combat crater on Rue du Grand-Pont so urban asphalt deformation is proven visually
+                sionState.Terrain.StampCrater(-177.5f, -278.0f, radius: 3.4f, depth: 1.1f);
+                (string FileName, Vector3 CamPos, Vector3 LookPt)[] poses2 =
+                {
+                    ("urban_grand_pont_crater.png", new Vector3(-180.0f, 42.5f, -256.0f), new Vector3(-177.5f, 38.0f, -312.0f)),
+                    ("clavau_guerite_flag_tracks.png", new Vector3(732.0f, 186.5f, -1208.0f), new Vector3(752.0f, 174.5f, -1238.0f)),
+                    ("clavau_guerite_look_sw.png", new Vector3(756.5f, 179.2f, -1242.5f), new Vector3(450.0f, 88.0f, -720.0f)),
+                    ("gare_rails_bus_shelter.png", new Vector3(-343.0f, 11.2f, 416.0f), new Vector3(-339.5f, 8.6f, 434.0f)),
+                    ("sbb_rails_perrons.png", new Vector3(-152.0f, 14.5f, 524.0f), new Vector3(-285.0f, 8.0f, 524.0f)),
+                };
+                bool prevHudVis = _main.Hud.Visible;
+                _main.Hud.Visible = false;
+                _main.SetProcess(false);
+                _main.SetPhysicsProcess(false);
+                foreach (var pose in poses2)
+                {
+                    _main.Camera.GlobalPosition = pose.CamPos;
+                    _main.Camera.LookAt(pose.LookPt, Vector3.Up);
+                    _main.Terrain.UpdateTileLod(pose.CamPos);
+                    _main.Terrain.Sync(sionState.Terrain, sionState.SionMap);
+                    _main.WorldCity.Sync(sionState, pose.CamPos);
+                    _main.Streets.Sync(sionState, _main.Terrain, pose.CamPos);
+                    _main.Foliage.Sync(sionState, pose.CamPos);
+                    _main.Props.Sync(sionState, pose.CamPos);
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                    var img = GetViewport().GetTexture()?.GetImage();
+                    if (img is not null)
+                    {
+                        string outPath = System.IO.Path.Combine(cut13e2PreviewDir, pose.FileName);
+                        var err = img.SavePng(outPath);
+                        GD.Print($"SMOKE INFO: Saved Cut 13e-2 preview {outPath} ({img.GetWidth()}x{img.GetHeight()}, err={err})");
+                    }
+                }
+                sionState.RepairArenaScars();
+                _main.Terrain.Sync(sionState.Terrain, sionState.SionMap);
+                _main.Streets.Sync(sionState, _main.Terrain, _main.Camera.GlobalPosition);
+                _main.SetPhysicsProcess(true);
+                _main.SetProcess(true);
+                _main.Hud.Visible = prevHudVis;
+            }
         }
 
-        GD.Print($"SMOKE INFO: Sion verified (terrainTiles={_main.Terrain.BakedTileCount}, gpuScarSlots={_main.Terrain.ActiveGpuScarSlots}, bldgTiles={_main.WorldCity.BuildingTileCount}, lod1={_main.WorldCity.ActiveLod1TileCount}, lod2={_main.WorldCity.ActiveLod2TileCount}, cityRebuilds={_main.WorldCity.TileRebuilds}, trees={_main.Foliage.TotalTreeCount}, visTrees={visibleTrees}, archetypes={_main.Foliage.ArchetypeCount}, disp={disp:F2}m, tint=({inBoundsTint.R:F2},{inBoundsTint.G:F2},{inBoundsTint.B:F2}))");
+        GD.Print($"SMOKE INFO: Sion verified (terrainTiles={_main.Terrain.BakedTileCount}, gpuScarSlots={_main.Terrain.ActiveGpuScarSlots}, streetTiles={_main.Streets.ActiveTileCount}/{_main.Streets.StreetTileCount}, props={_main.Props.VisiblePropCount}/{_main.Props.TotalPropCount}, bldgTiles={_main.WorldCity.BuildingTileCount}, lod1={_main.WorldCity.ActiveLod1TileCount}, lod2={_main.WorldCity.ActiveLod2TileCount}, cityRebuilds={_main.WorldCity.TileRebuilds}, trees={_main.Foliage.TotalTreeCount}, visTrees={visibleTrees}, archetypes={_main.Foliage.ArchetypeCount}, disp={disp:F2}m, tint=({inBoundsTint.R:F2},{inBoundsTint.G:F2},{inBoundsTint.B:F2}))");
     }
 
     private void TriggerSmokeBreachPreview(SionCityDestructionState sionCity, MatchState sionState, out Vector3 camPos, out Vector3 lookPt)

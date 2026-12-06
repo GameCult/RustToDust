@@ -91,7 +91,10 @@ namespace RustToDust.Core
             float baseDemScale,
             SionBuildingAabb[] buildings,
             SionCityCatalog? cityCatalog = null,
-            SionTreeCatalog? trees = null)
+            SionTreeCatalog? trees = null,
+            SionStreetCatalog? streets = null,
+            SionTrackCatalog? tracks = null,
+            SionPropCatalog? props = null)
         {
             DirectoryPath = directoryPath;
             Metadata = metadata;
@@ -101,6 +104,9 @@ namespace RustToDust.Core
             _buildings = buildings;
             CityCatalog = cityCatalog;
             Trees = trees ?? SionTreeCatalog.Empty;
+            Streets = streets ?? SionStreetCatalog.Empty;
+            Tracks = tracks ?? SionTrackCatalog.Empty;
+            Props = props ?? SionPropCatalog.Empty;
             string fp = !string.IsNullOrWhiteSpace(metadata.DemAssetHash)
                 ? $"sion:{metadata.DemAssetHash}"
                 : $"sion:{metadata.GridRes}:{metadata.CellSizeMeters:F3}";
@@ -111,6 +117,18 @@ namespace RustToDust.Core
             if (!string.IsNullOrEmpty(Trees.AssetHash))
             {
                 fp = $"{fp}:trees:{Trees.AssetHash}";
+            }
+            if (!string.IsNullOrEmpty(Streets.AssetHash))
+            {
+                fp = $"{fp}:streets:{Streets.AssetHash}";
+            }
+            if (!string.IsNullOrEmpty(Tracks.AssetHash))
+            {
+                fp = $"{fp}:tracks:{Tracks.AssetHash}";
+            }
+            if (!string.IsNullOrEmpty(Props.AssetHash))
+            {
+                fp = $"{fp}:props:{Props.AssetHash}";
             }
             AssetFingerprint = fp;
 
@@ -156,6 +174,9 @@ namespace RustToDust.Core
         public IReadOnlyList<SionBuildingAabb> Buildings => _buildings;
         public SionCityCatalog? CityCatalog { get; }
         public SionTreeCatalog Trees { get; }
+        public SionStreetCatalog Streets { get; }
+        public SionTrackCatalog Tracks { get; }
+        public SionPropCatalog Props { get; }
 
         public bool IsInsideAnyBuildingXz(float x, float z, float padding = 0f)
         {
@@ -394,7 +415,22 @@ namespace RustToDust.Core
                     ? SionTreeCatalog.LoadBinary(treesPath)
                     : SionTreeCatalog.Empty;
 
-                var data = new SionMapData(root, meta, baseDem, demMinY, demScale, buildings, cityCatalog, trees);
+                string streetsPath = Path.Combine(root, "streets_sion.rstr");
+                SionStreetCatalog streets = File.Exists(streetsPath)
+                    ? SionStreetCatalog.LoadBinary(streetsPath)
+                    : SionStreetCatalog.Empty;
+
+                string tracksPath = Path.Combine(root, "tracks_sion.rdtk");
+                SionTrackCatalog tracks = File.Exists(tracksPath)
+                    ? SionTrackCatalog.LoadBinary(tracksPath)
+                    : SionTrackCatalog.Empty;
+
+                string propsPath = Path.Combine(root, "props_sion.rdpr");
+                SionPropCatalog props = File.Exists(propsPath)
+                    ? SionPropCatalog.LoadBinary(propsPath)
+                    : SionPropCatalog.Empty;
+
+                var data = new SionMapData(root, meta, baseDem, demMinY, demScale, buildings, cityCatalog, trees, streets, tracks, props);
                 lock (CacheLock)
                 {
                     Cache[root] = data;

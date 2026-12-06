@@ -22,7 +22,7 @@ public partial class FoliageRenderer : Node3D
     private const float RebuildMoveThresholdSq = 8.0f * 8.0f;
     private const float RebuildTurnCosThreshold = 0.866f; // ~30 degrees
     private const float FrustumCullMinDistSq = 48.0f * 48.0f;
-    private const float FrustumRearConeCosSq = 0.35f * 0.35f; // cull rear ~139 deg cone behind camera
+    private const float FrustumRearConeCosSq = 0.22f * 0.22f; // cull rear ~155 deg cone behind camera
 
     private sealed class TreeArchetype
     {
@@ -327,7 +327,7 @@ public partial class FoliageRenderer : Node3D
             arch.BucketLod0 = CreateBucket($"{slug}_LOD0", arch.Lod0, castShadows: true, visibilityEndM: Lod0MaxDistanceM + 8f);
             if (variant == 0)
             {
-                arch.BucketLod1 = CreateBucket($"{slug}_LOD1", arch.Lod1, castShadows: true, visibilityEndM: Lod1MaxDistanceM + 10f);
+                arch.BucketLod1 = CreateBucket($"{slug}_LOD1", arch.Lod1, castShadows: false, visibilityEndM: Lod1MaxDistanceM + 10f);
                 arch.BucketLod2 = CreateBucket($"{slug}_LOD2", arch.Lod2, castShadows: false, visibilityEndM: Lod2MaxDistanceM + 12f);
                 arch.BucketImpostor = CreateBucket($"{slug}_Impostor", arch.ImpostorQuad, castShadows: false, visibilityEndM: ImpostorMaxDistanceM + 20f);
                 arch.BucketStump = CreateBucket($"{slug}_Stump", arch.SnappedStump, castShadows: false, visibilityEndM: StumpMaxDistanceM + 10f);

@@ -33,7 +33,9 @@ public partial class Main : Node3D
 
     private TerrainRenderer _terrain = null!;
     private WorldCityRenderer _worldCity = null!;
+    private StreetRenderer _streets = null!;
     private FoliageRenderer _foliage = null!;
+    private WorldPropRenderer _props = null!;
     private ArenaRenderer _arena = null!;
     private ArenaAudioSystem _audio = null!;
     private Camera3D _camera = null!;
@@ -120,7 +122,9 @@ public partial class Main : Node3D
     public ClientScreenMode ScreenMode => _screenMode;
     public TerrainRenderer Terrain => _terrain;
     public WorldCityRenderer WorldCity => _worldCity;
+    public StreetRenderer Streets => _streets;
     public FoliageRenderer Foliage => _foliage;
+    public WorldPropRenderer Props => _props;
     public ArenaRenderer Arena => _arena;
     public ArenaAudioSystem Audio => _audio;
     public WalkerFootstepTracker Footsteps => _footsteps;
@@ -163,8 +167,14 @@ public partial class Main : Node3D
         _worldCity = new WorldCityRenderer { Name = "WorldCity" };
         AddChild(_worldCity);
 
+        _streets = new StreetRenderer { Name = "Streets" };
+        AddChild(_streets);
+
         _foliage = new FoliageRenderer { Name = "Foliage" };
         AddChild(_foliage);
+
+        _props = new WorldPropRenderer { Name = "WorldProps" };
+        AddChild(_props);
 
         _arena = new ArenaRenderer { Name = "Arena" };
         AddChild(_arena);
@@ -473,7 +483,9 @@ public partial class Main : Node3D
             if (_mapKind == ArenaMapKind.Sion)
             {
                 _worldCity.Sync(session.ViewState, _camera.GlobalPosition);
+                _streets.Sync(session.ViewState, _terrain, _camera.GlobalPosition);
                 _foliage.Sync(session.ViewState, _camera.GlobalPosition);
+                _props.Sync(session.ViewState, _camera.GlobalPosition);
             }
             _hud.Sync(session);
             return;
@@ -576,6 +588,8 @@ public partial class Main : Node3D
 
         _terrain.Visible = true;
         _worldCity.Visible = true;
+        _streets.Visible = true;
+        _props.Visible = true;
         _arena.Visible = false;
         _dropReticleMesh.Visible = false;
         _camera.Far = 4200f;
@@ -584,7 +598,9 @@ public partial class Main : Node3D
         _terrain.UpdateTileLod(_camera.GlobalPosition);
         _terrain.Sync(_menuSionTerrain, _menuSionData);
         _worldCity.SyncBackdrop(_menuSionData, _camera.GlobalPosition);
+        _streets.SyncBackdrop(_menuSionData, _terrain, _camera.GlobalPosition);
         _foliage.SyncBackdrop(_menuSionData, _camera.GlobalPosition);
+        _props.SyncBackdrop(_menuSionData, _camera.GlobalPosition);
     }
 
     private void UpdateLobbyOrMenuOrbitCamera(ArenaMapKind mapKind, TerrainField terrain)
@@ -978,12 +994,16 @@ public partial class Main : Node3D
             }
             _terrain.UpdateTileLod(_camera.GlobalPosition);
             _worldCity.Sync(state, _camera.GlobalPosition);
+            _streets.Sync(state, _terrain, _camera.GlobalPosition);
             _foliage.Sync(state, _camera.GlobalPosition);
+            _props.Sync(state, _camera.GlobalPosition);
         }
         else
         {
             _worldCity.Visible = false;
+            _streets.Visible = false;
             _foliage.Visible = false;
+            _props.Visible = false;
             if (!inLobby)
             {
                 _arena.Sync(_session, _elapsedSeconds, 0f, 1f);
@@ -1547,7 +1567,9 @@ public partial class Main : Node3D
             if (_mapKind == ArenaMapKind.Sion)
             {
                 _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
+                _streets.Sync(_session.ViewState, _terrain, _camera.GlobalPosition);
                 _foliage.Sync(_session.ViewState, _camera.GlobalPosition);
+                _props.Sync(_session.ViewState, _camera.GlobalPosition);
             }
             _lobbyScreen.Sync(_session);
             return;
@@ -1562,6 +1584,8 @@ public partial class Main : Node3D
                 return;
             }
             double toMs = 1000.0 / Stopwatch.Frequency;
+            long tc0 = Stopwatch.GetTimestamp();
+            UpdateCamera((float)delta, alpha);
             long tt0 = Stopwatch.GetTimestamp();
             _terrain.UpdateTileLod(_camera.GlobalPosition);
             _terrain.Sync(_session.ViewState.Terrain, _session.ViewState.SionMap);
@@ -1572,14 +1596,14 @@ public partial class Main : Node3D
             _perfPendingTerrainMs = (tt1 - tt0) * toMs;
             _perfPendingArenaMs = (ta1 - tt1) * toMs;
 
-            long tc0 = Stopwatch.GetTimestamp();
-            UpdateCamera((float)delta, alpha);
+            long tc1 = Stopwatch.GetTimestamp();
             _audio.UpdateFrame(_session, _frameEvents, _frameFootsteps, _camera.GlobalPosition, (float)delta, alpha);
-            _terrain.UpdateTileLod(_camera.GlobalPosition);
             if (_mapKind == ArenaMapKind.Sion)
             {
                 _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
+                _streets.Sync(_session.ViewState, _terrain, _camera.GlobalPosition);
                 _foliage.Sync(_session.ViewState, _camera.GlobalPosition);
+                _props.Sync(_session.ViewState, _camera.GlobalPosition);
             }
             long th0 = Stopwatch.GetTimestamp();
             var localP = _session.LocalContender;
@@ -1587,7 +1611,7 @@ public partial class Main : Node3D
             _hud.ConsumeEvents(_frameEvents, _session.LocalContenderId, coreRatio, localP.MaxThermalRatio);
             _hud.Sync(_session);
             long th1 = Stopwatch.GetTimestamp();
-            _perfCamMsSum += (th0 - tc0) * toMs;
+            _perfCamMsSum += ((tt0 - tc0) + (th0 - tc1)) * toMs;
             double hudMs = (th1 - th0) * toMs;
 
             long now = Stopwatch.GetTimestamp();
@@ -1626,17 +1650,18 @@ public partial class Main : Node3D
         }
         else
         {
+            UpdateCamera((float)delta, alpha);
             _terrain.UpdateTileLod(_camera.GlobalPosition);
             _terrain.Sync(_session.ViewState.Terrain, _session.ViewState.SionMap);
             _arena.Sync(_session, _elapsedSeconds, (float)delta, alpha);
             DrainAndFanSimEvents((float)delta, alpha);
-            UpdateCamera((float)delta, alpha);
             _audio.UpdateFrame(_session, _frameEvents, _frameFootsteps, _camera.GlobalPosition, (float)delta, alpha);
-            _terrain.UpdateTileLod(_camera.GlobalPosition);
             if (_mapKind == ArenaMapKind.Sion)
             {
                 _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
+                _streets.Sync(_session.ViewState, _terrain, _camera.GlobalPosition);
                 _foliage.Sync(_session.ViewState, _camera.GlobalPosition);
+                _props.Sync(_session.ViewState, _camera.GlobalPosition);
             }
             var localP = _session.LocalContender;
             float coreRatio = localP.Grid.MaxCoreHp > 0f ? localP.Grid.CoreHp / localP.Grid.MaxCoreHp : 1f;
@@ -2286,7 +2311,7 @@ public partial class Main : Node3D
         float remaining = hitDist;
         for (int attempt = 0; attempt < 16 && remaining > 0.05f; attempt++)
         {
-            var hit = Session.CastWorldRayClosest(
+            var hit = Session.CastStaticWorldRayClosest(
                 new System.Numerics.Vector3(castOrigin.X, castOrigin.Y, castOrigin.Z),
                 new System.Numerics.Vector3(dir.X * remaining, dir.Y * remaining, dir.Z * remaining));
             if (!hit.Hit)

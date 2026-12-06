@@ -399,5 +399,102 @@ namespace RustToDust.Tests
             Assert.True(minUpDot >= minAllowedUpDot,
                 $"Excessive chassis tilt (seed={seed}, chassis={chassis.Id}, dune={testDune}): minUpDot={minUpDot:F3} (req>={minAllowedUpDot:F3})");
         }
+
+        [Fact]
+        public void GradedTrack_CutsUpslopeFillsDownslopeAndMatchesCenterline()
+        {
+            const float sizeM = 1536f;
+            const int res = 385; // 4m grid for fast synthetic test
+            var heights = new float[res * res];
+            float tan30 = MathF.Tan(30f * MathF.PI / 180f);
+            float step = sizeM / (res - 1);
+            for (int iz = 0; iz < res; iz++)
+            {
+                float wz = -sizeM * 0.5f + iz * step;
+                float h = wz * tan30 * 0.08f; // gentle-to-steep slope along Z
+                // Make slope steep enough around z=0 so +/-1m varies by >1.1m: tan30 * wz
+                h = wz * tan30;
+                for (int ix = 0; ix < res; ix++)
+                {
+                    heights[iz * res + ix] = h;
+                }
+            }
+
+            var terrain = TerrainField.LoadHeightmap(sizeM, res, heights, minY: -500f, maxY: 500f);
+            terrain.InitializeStaticBrushes(new[]
+            {
+                new TerrainBrush(
+                    Id: 0,
+                    Kind: TerrainBrushKind.GradedTrack,
+                    X: 0f,
+                    Z: 0f,
+                    RotationRad: 0f,
+                    RadiusX: 16f,
+                    RadiusZ: 2.5f,
+                    HeightDelta: 0.04f,
+                    Roughness: 0.94f,
+                    Metallic: 1.0f,
+                    AlbedoR: 0.5f,
+                    AlbedoG: 0.43f,
+                    AlbedoB: 0.34f,
+                    Dynamic: false)
+            });
+
+            // Centerline stays within 0.05m of base DEM + HeightDelta
+            float hCenter = terrain.SampleHeight(0f, 0f);
+            float baseCenter = terrain.SampleBaseHeight(0f, 0f);
+            Assert.True(MathF.Abs(hCenter - (baseCenter + 0.04f)) <= 0.05f,
+                $"Expected centerline height ~{baseCenter + 0.04f:F3}, got {hCenter:F3}");
+
+            // Upslope (+Z) is cut downward; downslope (-Z) is filled upward
+            float dhUp = terrain.SampleHeight(0f, +1.0f) - terrain.SampleBaseHeight(0f, +1.0f);
+            float dhDown = terrain.SampleHeight(0f, -1.0f) - terrain.SampleBaseHeight(0f, -1.0f);
+            Assert.True(dhUp < -0.40f, $"Expected upslope cut < -0.40m, got {dhUp:F3}m");
+            Assert.True(dhDown > 0.40f, $"Expected downslope fill > +0.40m, got {dhDown:F3}m");
+
+            // ExtractTilePhysicsHeights must match SampleHeight on tile (4,4) covering (0,0)
+            terrain.MapWorldToTile(0f, 0f, out int tx, out int tz);
+            int side = terrain.PhysicsTileResolution;
+            var tileH = new float[side * side];
+            terrain.ExtractTilePhysicsHeights(tx, tz, tileH, out _, out _);
+            float cell = terrain.HeightmapCellSize;
+            float gx = (0f + terrain.MapHalfExtent) / cell - tx * (side - 1);
+            float gz = (0f + terrain.MapHalfExtent) / cell - tz * (side - 1);
+            int idx = (int)MathF.Round(gz) * side + (int)MathF.Round(gx);
+            Assert.True(MathF.Abs(tileH[idx] - hCenter) <= 0.05f,
+                $"Physics tile height {tileH[idx]:F3} diverged from SampleHeight {hCenter:F3}");
+        }
+
+        [Fact]
+        public void GradedTrack_OverlappingCollinearSegments_DoNotDoubleAddHeight()
+        {
+            const float sizeM = 1536f;
+            const int res = 385;
+            var heights = new float[res * res];
+            float tan30 = MathF.Tan(30f * MathF.PI / 180f);
+            float step = sizeM / (res - 1);
+            for (int iz = 0; iz < res; iz++)
+            {
+                float wz = -sizeM * 0.5f + iz * step;
+                float h = wz * tan30;
+                for (int ix = 0; ix < res; ix++)
+                {
+                    heights[iz * res + ix] = h;
+                }
+            }
+
+            var terrain = TerrainField.LoadHeightmap(sizeM, res, heights, minY: -500f, maxY: 500f);
+            terrain.InitializeStaticBrushes(new[]
+            {
+                new TerrainBrush(0, TerrainBrushKind.GradedTrack, -4f, 0f, 0f, 8f, 2.5f, 0.04f, 0.94f, 0.90f, 0.5f, 0.4f, 0.3f, false),
+                new TerrainBrush(0, TerrainBrushKind.GradedTrack, +4f, 0f, 0f, 8f, 2.5f, 0.04f, 0.94f, 0.90f, 0.5f, 0.4f, 0.3f, false)
+            });
+
+            // Single-coverage sample at x=-8 vs double-coverage joint sample at x=0 (both at upslope z=+1.0)
+            float hSingle = terrain.SampleHeight(-8f, +1.0f);
+            float hOverlap = terrain.SampleHeight(0f, +1.0f);
+            Assert.True(MathF.Abs(hOverlap - hSingle) <= 0.02f,
+                $"Overlapping GradedTrack joint double-added height: single={hSingle:F3}, overlap={hOverlap:F3}");
+        }
     }
 }

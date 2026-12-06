@@ -144,6 +144,17 @@ namespace RustToDust.Ymir
                 hit.Fraction);
         }
 
+        public ClientRayHit CastStaticWorldRayClosest(Vector3 origin, Vector3 translation)
+        {
+            var hit = Inner.CastStaticWorldRayClosest(origin, translation);
+            return new ClientRayHit(
+                hit.Hit,
+                hit.StableId,
+                new Vector3(hit.Point.X, hit.Point.Y, hit.Point.Z),
+                new Vector3(hit.Normal.X, hit.Normal.Y, hit.Normal.Z),
+                hit.Fraction);
+        }
+
         public void Dispose()
         {
             Inner.Dispose();

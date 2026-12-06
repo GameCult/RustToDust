@@ -15,11 +15,25 @@ layout(set = 0, binding = 2, std430) readonly buffer BrushBuffer {
     GpuBrush brushes[];
 } u_brushes;
 
+layout(set = 0, binding = 3) uniform sampler2D u_base_dem;
+
 layout(push_constant, std430) uniform TileBakeParams {
     vec4 tileOriginAndSpan;   // x=tileMinX, y=tileMinZ, z=tileSize(192), w=innerSpan(384)
     vec4 baseColorAndGutter;  // rgb=clearAlbedo, w=gutterStart(2.0)
+    vec4 demInfo;             // x=demMinY, y=demScaleSpan, z=mapSize(3072), w=demGridRes(6145)
     uvec4 counts;             // x=brushStart, y=brushCount, z=texSize(388), w=isSion
 } u_params;
+
+float sampleBaseDem(float wx, float wz) {
+    if (u_params.counts.w == 0u || u_params.demInfo.w <= 1.5) {
+        return 0.0;
+    }
+    float mapSize = u_params.demInfo.z;
+    float gridRes = u_params.demInfo.w;
+    vec2 clampedXz = clamp(vec2(wx, wz), vec2(-mapSize * 0.5), vec2(mapSize * 0.5));
+    vec2 demUv = ((clampedXz + mapSize * 0.5) / mapSize * (gridRes - 1.0) + 0.5) / gridRes;
+    return u_params.demInfo.x + textureLod(u_base_dem, demUv, 0.0).r * u_params.demInfo.y;
+}
 
 void main() {
     ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
@@ -45,6 +59,9 @@ void main() {
     float totalDh = 0.0;
     float totalDg = 0.0;
     float totalScorch = 0.0;
+    float trackDhAccum = 0.0;
+    float trackGeomWAccum = 0.0;
+    float baseH = isSion ? sampleBaseDem(wx, wz) : 0.0;
     vec3 albedoAcc = u_params.baseColorAndGutter.rgb;
     float deltaBlendAcc = isSion ? 0.0 : 1.0;
 
@@ -61,6 +78,40 @@ void main() {
         float lx = dx * cosR + dz * sinR;
         float lz = -dx * sinR + dz * cosR;
 
+        int kind = int(floor(b.matColor.w + 0.01));
+        if (kind == 8) {
+            // GradedTrack (capsule SDF sampling Layer-0 0.5m DEM at centerline projection & pixel)
+            float halfLen = 1.0 / max(1e-4, b.radDelta.x);
+            float endGap = max(0.0, abs(lx) - halfLen);
+            float d = sqrt(endGap * endGap + lz * lz) * b.radDelta.y;
+            if (d >= 1.0) {
+                continue;
+            }
+            float sAlong = clamp(lx, -halfLen, halfLen);
+            float px = b.posRot.x + sAlong * cosR;
+            float pz = b.posRot.y + sAlong * sinR;
+            float hAxis = sampleBaseDem(px, pz);
+
+            float tBed = clamp((d - 0.55) / 0.37, 0.0, 1.0);
+            float bedW = 1.0 - tBed * tBed * (3.0 - 2.0 * tBed);
+            float tBerm = clamp((d - 0.65) / 0.35, 0.0, 1.0);
+            float sBerm = sin(3.14159265 * tBerm);
+            float bermW = sBerm * sBerm;
+
+            float gradeWeight = clamp((b.matColor.w - 8.0) * 2.0, 0.0, 1.0);
+            float dhTrack = (hAxis + b.radDelta.z - baseH) * (bedW * gradeWeight) + 0.22 * bermW * gradeWeight;
+            trackDhAccum += dhTrack;
+            trackGeomWAccum += max(bedW, bermW);
+
+            float grit = fract(sin(dot(floor(vec2(wx, wz) * 4.0), vec2(12.9898, 78.233))) * 43758.5453);
+            vec3 trackCol = mix(b.matColor.rgb * 0.88, b.matColor.rgb * 1.12, grit);
+            float trackAlpha = clamp(bedW * 0.90 + bermW * 0.50, 0.0, 0.94);
+            albedoAcc = mix(albedoAcc, trackCol, trackAlpha);
+            deltaBlendAcc = max(deltaBlendAcc, trackAlpha);
+            totalDg += 0.02 * bedW;
+            continue;
+        }
+
         float u = lx * b.radDelta.x;
         float v = lz * b.radDelta.y;
         float r2 = u * u + v * v;
@@ -68,7 +119,6 @@ void main() {
             continue;
         }
 
-        int kind = int(b.matColor.w + 0.5);
         float heightDelta = b.radDelta.z;
         vec3 bCol = b.matColor.rgb;
         float dh = 0.0;
@@ -167,6 +217,10 @@ void main() {
         totalScorch += dScorch;
         albedoAcc = mix(albedoAcc, col, alpha);
         deltaBlendAcc = max(deltaBlendAcc, alpha);
+    }
+
+    if (trackGeomWAccum > 1e-5) {
+        totalDh += trackDhAccum / max(1.0, trackGeomWAccum);
     }
 
     float roughness = clamp(0.88 + totalDg, 0.35, 1.0);

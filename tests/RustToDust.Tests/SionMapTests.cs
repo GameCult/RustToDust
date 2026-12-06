@@ -152,7 +152,12 @@ namespace RustToDust.Tests
             Assert.Equal(hfCount, session.TileSync.ResidentTileCount);
             Assert.InRange(session.TileSync.ResidentBuildingTileCount, 1, SionCityCatalog.TileCount);
             Assert.InRange(session.TileSync.ResidentTreeTileCount, 1, 45);
-            Assert.Equal(session.TileSync.ResidentBuildingTileCount + session.TileSync.ResidentTreeTileCount, meshCount);
+            Assert.InRange(session.TileSync.ResidentStreetTileCount, 1, 45);
+            Assert.Equal(
+                session.TileSync.ResidentBuildingTileCount +
+                session.TileSync.ResidentTreeTileCount +
+                session.TileSync.ResidentStreetTileCount,
+                meshCount);
 
             // Verify zero contenders, spectators, or drops spawned inside any solid CGA building
             foreach (var c in state.Contenders)
@@ -853,6 +858,125 @@ namespace RustToDust.Tests
             Assert.InRange(overHit.Point.Y, 10.0f, 12.2f);
             Assert.True(Box3DPhysicsTileSync.IsBuildingTileStableId(overHit.StableId),
                 "Deck trace from 13.5m should hit Pont de Chandoline bridge deck static mesh");
+        }
+
+        [Fact]
+        public void SionMapLoader_LoadsStreetsTracksAndPropsWithValaisGueriteFlag()
+        {
+            var sion = SionMapLoader.Load();
+
+            Assert.True(sion.Streets.PopulatedTileCount >= 200,
+                $"Expected >= 200 populated street tiles in streets_sion.rstr, got {sion.Streets.PopulatedTileCount}");
+            Assert.True(sion.Streets.TotalRenderIndices / 3 > 100_000,
+                $"Expected > 100k street triangles, got {sion.Streets.TotalRenderIndices / 3}");
+            Assert.True(sion.Streets.TotalColTris > 50_000,
+                $"Expected > 50k street collision triangles, got {sion.Streets.TotalColTris}");
+
+            Assert.True(sion.Tracks.Count >= 1500,
+                $"Expected >= 1500 GradedTrack brushes in tracks_sion.rdtk, got {sion.Tracks.Count}");
+            Assert.True(sion.Props.Count >= 9000,
+                $"Expected >= 9000 prop instances in props_sion.rdpr, got {sion.Props.Count}");
+
+            int trellisCount = 0;
+            int shelterCount = 0;
+            int mailboxCount = 0;
+            int lanternCount = 0;
+            int flagCount = 0;
+            bool foundGueriteValaisFlag = false;
+
+            foreach (var p in sion.Props.Props)
+            {
+                switch (p.Kind)
+                {
+                    case SionPropKind.VineTrellisRow4m:
+                        trellisCount++;
+                        break;
+                    case SionPropKind.PostAutoShelter:
+                        shelterCount++;
+                        break;
+                    case SionPropKind.LaPosteMailbox:
+                        mailboxCount++;
+                        break;
+                    case SionPropKind.StreetLantern:
+                        lanternCount++;
+                        break;
+                    case SionPropKind.ValaisFlag13Star:
+                        flagCount++;
+                        if (MathF.Abs(p.X - 752f) <= 2f && MathF.Abs(p.Z - (-1238f)) <= 2f)
+                        {
+                            foundGueriteValaisFlag = true;
+                        }
+                        break;
+                    case SionPropKind.SionFlag2Star:
+                        flagCount++;
+                        break;
+                }
+            }
+
+            Assert.True(trellisCount >= 8000, $"Expected >= 8,000 vine trellises, got {trellisCount}");
+            Assert.Equal(62, shelterCount);
+            Assert.True(mailboxCount >= 40, $"Expected >= 40 La Poste mailboxes, got {mailboxCount}");
+            Assert.True(lanternCount >= 300, $"Expected >= 300 street lanterns, got {lanternCount}");
+            Assert.Equal(14, flagCount);
+            Assert.True(foundGueriteValaisFlag,
+                "Expected 13-star Valais flag mounted at Guérite Brûlefer terrace railing (752, -1238)");
+        }
+
+        [Fact]
+        public void ArenaSession_UrbanStreetCurbCollision_IsResidentAndCleanStartHasZeroCombatScars()
+        {
+            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true);
+            Assert.Equal(0, session.State.Terrain.CombatScarCount);
+            Assert.True(session.State.Terrain.Brushes.Count > 1500,
+                $"Expected GradedTrack static brushes seeded into Sion TerrainField, got {session.State.Terrain.Brushes.Count}");
+
+            // Ensure Rue du Grand-Pont tile is resident in Box3D and hits StreetTileStableIdBase
+            const float gx = -178f;
+            const float gz = -260f;
+            session.TileSync.EnsureTileRegion(session.World, session.State.Terrain, gx, gz, halfTileRadius: 1);
+            session.TileSync.EnsureStreetTileResidentForWorldPos(session.World, session.State.SionMap!.Streets, gx, gz);
+
+            float terrY = session.State.Terrain.SampleHeight(gx, gz);
+            var hit = session.CastWorldRayClosest(new Vector3(gx, terrY + 3f, gz), new Vector3(0f, -6f, 0f));
+            Assert.True(hit.Hit);
+            Assert.True(Box3DPhysicsTileSync.IsStreetTileStableId(hit.StableId),
+                $"Expected Rue du Grand-Pont trace to hit StreetTileStableIdBase, got {hit.StableId} (y={hit.Point.Y:F2}, terrY={terrY:F2})");
+            Assert.InRange(hit.Point.Y, terrY + 0.02f, terrY + 0.35f);
+        }
+
+        [Fact]
+        public void ArenaSession_SionContender0Drive30Ticks_MovesFreely()
+        {
+            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true);
+            var player = session.State.Contenders[0];
+            float startX = player.X;
+            float startY = player.Y;
+            float startZ = player.Z;
+            float terrStart = session.State.Terrain.SampleHeight(startX, startZ);
+
+            var rayDown = session.CastWorldRayClosest(new Vector3(startX, startY + 2f, startZ), new Vector3(0f, -6f, 0f));
+            var rayFwd = session.CastWorldRayClosest(new Vector3(startX, startY, startZ), new Vector3(MathF.Sin(player.Yaw) * 8f, 0f, MathF.Cos(player.Yaw) * 8f));
+
+            session.SetHumanInput(0, new PlayerInput(
+                Throttle: 1f,
+                Steer: 0f,
+                AimWorldX: startX + MathF.Sin(player.Yaw) * 50f,
+                AimWorldZ: startZ + MathF.Cos(player.Yaw) * 50f,
+                Fire: false,
+                InteractPickup: false,
+                Brake: false));
+
+            for (int i = 0; i < 30; i++)
+            {
+                session.Step();
+            }
+
+            float disp = MathF.Sqrt((player.X - startX) * (player.X - startX) + (player.Z - startZ) * (player.Z - startZ));
+            Assert.True(disp > 1.5f,
+                $"Expected Sion Contender 0 disp > 1.5m in 30 ticks, got {disp:F2}m. " +
+                $"start=({startX:F2},{startY:F2},{startZ:F2}) terr={terrStart:F2} end=({player.X:F2},{player.Y:F2},{player.Z:F2}) " +
+                $"downHit=({rayDown.Hit},id={rayDown.StableId},y={rayDown.Point.Y:F2},n={rayDown.Normal}) " +
+                $"fwdHit=({rayFwd.Hit},id={rayFwd.StableId},pt={rayFwd.Point},n={rayFwd.Normal})");
         }
     }
 }

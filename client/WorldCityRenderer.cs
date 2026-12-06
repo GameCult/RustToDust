@@ -15,9 +15,12 @@ namespace RustToDust.Client;
 /// </summary>
 public partial class WorldCityRenderer : Node3D
 {
-    public const float Lod1DistanceM = 620f;
-    public const float CullDistanceM = 2200f;
-    public const float ShadowDistanceM = 320f;
+    public const float Lod1DistanceM = 450f;
+    public const float CullDistanceM = 1550f;
+    public const float ShadowDistanceM = 180f;
+    private const float FrustumCullMinDistSq = 135f * 135f;
+    private const float FrustumShadowMinDistSq = 64f * 64f;
+    private const float FrustumRearConeCosSq = 0.22f * 0.22f;
 
     private static readonly Dictionary<string, byte> MaterialNameToPaletteId = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -172,6 +175,24 @@ public partial class WorldCityRenderer : Node3D
         const float cullSq = CullDistanceM * CullDistanceM;
         const float shadowSq = ShadowDistanceM * ShadowDistanceM;
 
+        Vector2 camFwdXz = new(0f, 1f);
+        bool useCamCone = false;
+        var cam = GetViewport()?.GetCamera3D();
+        if (cam is not null)
+        {
+            Vector3 fwd = -cam.GlobalTransform.Basis.Z;
+            if (MathF.Abs(fwd.Y) <= 0.50f)
+            {
+                float lenSq = fwd.X * fwd.X + fwd.Z * fwd.Z;
+                if (lenSq > 1e-4f)
+                {
+                    float inv = 1f / MathF.Sqrt(lenSq);
+                    camFwdXz = new Vector2(fwd.X * inv, fwd.Z * inv);
+                    useCamCone = true;
+                }
+            }
+        }
+
         int lod1Count = 0;
         int lod2Count = 0;
         int culledCount = 0;
@@ -181,7 +202,24 @@ public partial class WorldCityRenderer : Node3D
         {
             var t = _tiles[i];
             float d2 = DistanceSqXzToAabb(camPos.X, camPos.Z, t.BoundsMin, t.BoundsMax);
-            if (d2 > cullSq)
+            bool rearShadowCulled = false;
+            bool rearCulled = false;
+            if (useCamCone && d2 > FrustumShadowMinDistSq)
+            {
+                float rdx = t.CenterX - camPos.X;
+                float rdz = t.CenterZ - camPos.Z;
+                float cDistSq = rdx * rdx + rdz * rdz;
+                float dot = rdx * camFwdXz.X + rdz * camFwdXz.Y;
+                if (dot < 0f && dot * dot > cDistSq * FrustumRearConeCosSq)
+                {
+                    rearShadowCulled = true;
+                    if (d2 > FrustumCullMinDistSq)
+                    {
+                        rearCulled = true;
+                    }
+                }
+            }
+            if (d2 > cullSq || (rearCulled && (destruction is null || t.BuiltRenderVer == destruction.TileRenderVersions[t.TileIdx])))
             {
                 if (t.Instance.Visible)
                 {
@@ -269,7 +307,7 @@ public partial class WorldCityRenderer : Node3D
                 t.Instance.Visible = true;
             }
 
-            var desiredShadow = d2 <= shadowSq
+            var desiredShadow = (d2 <= shadowSq && !rearShadowCulled)
                 ? GeometryInstance3D.ShadowCastingSetting.On
                 : GeometryInstance3D.ShadowCastingSetting.Off;
             if (t.Instance.CastShadow != desiredShadow)
