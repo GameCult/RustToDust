@@ -996,14 +996,15 @@ namespace RustToDust.Ymir
                 if (!immediateBuildings.IsEmpty)
                 {
                     Box3DPhysicsTileSync.MarkTileFootprint(terrain, immediateBuildings, c.X, c.Z, marginMeters: 0f);
-                    city?.MarkOwnerTilesNear(c.X, c.Z, 4f, immediateBuildings);
+                    city?.MarkOwnerTilesNear(c.X, c.Z, 2.5f, immediateBuildings);
                 }
                 float bMargin = c.IsHuman ? 28f : 16f;
                 Box3DPhysicsTileSync.MarkTileFootprint(terrain, needed, c.X, c.Z, marginMeters: bMargin);
                 if (!neededBuildings.IsEmpty)
                 {
-                    Box3DPhysicsTileSync.MarkTileFootprint(terrain, neededBuildings, c.X, c.Z, marginMeters: bMargin);
-                    city?.MarkOwnerTilesNear(c.X, c.Z, bMargin, neededBuildings);
+                    float bldgMargin = c.IsHuman ? 10f : 6f;
+                    Box3DPhysicsTileSync.MarkTileFootprint(terrain, neededBuildings, c.X, c.Z, marginMeters: bldgMargin);
+                    city?.MarkOwnerTilesNear(c.X, c.Z, bldgMargin, neededBuildings);
                 }
             }
             for (int i = 0; i < state.Spectators.Spectators.Count; i++)
@@ -1018,13 +1019,13 @@ namespace RustToDust.Ymir
                     if (!immediateBuildings.IsEmpty)
                     {
                         Box3DPhysicsTileSync.MarkTileFootprint(terrain, immediateBuildings, s.X, s.Z, marginMeters: 0f);
-                        city?.MarkOwnerTilesNear(s.X, s.Z, 4f, immediateBuildings);
+                        city?.MarkOwnerTilesNear(s.X, s.Z, 2.5f, immediateBuildings);
                     }
                     Box3DPhysicsTileSync.MarkTileFootprint(terrain, needed, s.X, s.Z, marginMeters: 8f);
                     if (!neededBuildings.IsEmpty)
                     {
-                        Box3DPhysicsTileSync.MarkTileFootprint(terrain, neededBuildings, s.X, s.Z, marginMeters: 8f);
-                        city?.MarkOwnerTilesNear(s.X, s.Z, 8f, neededBuildings);
+                        Box3DPhysicsTileSync.MarkTileFootprint(terrain, neededBuildings, s.X, s.Z, marginMeters: 4f);
+                        city?.MarkOwnerTilesNear(s.X, s.Z, 4f, neededBuildings);
                     }
                 }
             }
@@ -1040,13 +1041,13 @@ namespace RustToDust.Ymir
                     if (!immediateBuildings.IsEmpty)
                     {
                         Box3DPhysicsTileSync.MarkTileRegion(terrain, immediateBuildings, pod.X, pod.Z, halfTileRadius: 0);
-                        city?.MarkOwnerTilesNear(pod.X, pod.Z, 4f, immediateBuildings);
+                        city?.MarkOwnerTilesNear(pod.X, pod.Z, 2.5f, immediateBuildings);
                     }
                     Box3DPhysicsTileSync.MarkTileRegion(terrain, needed, pod.X, pod.Z, halfTileRadius: 0);
                     if (!neededBuildings.IsEmpty)
                     {
                         Box3DPhysicsTileSync.MarkTileRegion(terrain, neededBuildings, pod.X, pod.Z, halfTileRadius: 0);
-                        city?.MarkOwnerTilesNear(pod.X, pod.Z, 8f, neededBuildings);
+                        city?.MarkOwnerTilesNear(pod.X, pod.Z, 4f, neededBuildings);
                     }
                 }
             }
@@ -1072,7 +1073,7 @@ namespace RustToDust.Ymir
             }
             if (State.SionTrees is not null)
             {
-                _tileSync.SyncNeededTreeTiles(_world, State.SionTrees, needed, immediate, maxNewPrefetchPerTick: 1);
+                _tileSync.SyncNeededTreeTiles(_world, State.SionTrees, neededBldg, immediateBldg, maxNewPrefetchPerTick: 1);
                 _tileSync.FlushDirtyTreeTiles(_world, State.SionTrees, maxTilesPerTick: 4);
             }
         }
@@ -1799,6 +1800,16 @@ namespace RustToDust.Ymir
                 WalkerLocomotion.PostStepWalker(ws, c.Grid, State.Terrain, _world, handle, mass, FixedDt, allowStaticWorldSweep: true, allowGaitStaticSweep: allowGaitSweep);
             }
 
+            bool hasHumanObserver = false;
+            for (int hi = 0; hi < State.Contenders.Count; hi++)
+            {
+                if (State.Contenders[hi].IsHuman && State.Contenders[hi].IsGroundedActive)
+                {
+                    hasHumanObserver = true;
+                    break;
+                }
+            }
+
             for (int i = 0; i < State.Spectators.Spectators.Count; i++)
             {
                 var s = State.Spectators.Spectators[i];
@@ -1822,7 +1833,22 @@ namespace RustToDust.Ymir
                         MathF.Abs(px) >= nearEdge ||
                         MathF.Abs(pz) >= nearEdge ||
                         (sionCity is not null && sionCity.HasBuildingNear(px, pz, 4.5f)));
-                    WalkerLocomotion.PostStepWalker(ws, s.Grid, State.Terrain, _world, handle, mass, FixedDt, allowSweep, allowGaitSweep, hasResidentHf);
+                    bool skipGaitIk = false;
+                    if (hasHumanObserver && s.Stance == SpectatorStance.Neutral)
+                    {
+                        float minD2 = float.PositiveInfinity;
+                        for (int hi = 0; hi < State.Contenders.Count; hi++)
+                        {
+                            var hc = State.Contenders[hi];
+                            if (!hc.IsHuman || !hc.IsGroundedActive) continue;
+                            float ddx = px - view.PositionX[_contenderBodies[hc.Id].Lane];
+                            float ddz = pz - view.PositionZ[_contenderBodies[hc.Id].Lane];
+                            float d2 = ddx * ddx + ddz * ddz;
+                            if (d2 < minD2) minD2 = d2;
+                        }
+                        skipGaitIk = minD2 > 75f * 75f;
+                    }
+                    WalkerLocomotion.PostStepWalker(ws, s.Grid, State.Terrain, _world, handle, mass, FixedDt, allowSweep, allowGaitSweep, hasResidentHf, skipGaitIk);
                     px = view.PositionX[lane];
                     pz = view.PositionZ[lane];
                 }
@@ -2615,12 +2641,21 @@ namespace RustToDust.Ymir
                             mem.LastSeenAge += FixedDt;
                         }
 
-                        bool horizonPing = false;
+                        bool horizonPing = mem.FaintHorizonPing;
                         if (s.RadarSignature >= 0.9f && sDistSq <= MatchState.TouristHorizonMaxRange * MatchState.TouristHorizonMaxRange)
                         {
-                            horizonPing = HasLineOfSight(
-                                obs.X, pEyeY + 14f, obs.Z,
-                                s.X, MatchRules.GetTargetAimY(s.Y, s.Grid.Spec) + 14f, s.Z);
+                            if (s.Stance != SpectatorStance.Neutral ||
+                                State.Time <= 0.05f ||
+                                (((int)(State.Time * 60f + 0.5f) + s.Id) % 3) == 0)
+                            {
+                                horizonPing = HasLineOfSight(
+                                    obs.X, pEyeY + 14f, obs.Z,
+                                    s.X, MatchRules.GetTargetAimY(s.Y, s.Grid.Spec) + 14f, s.Z);
+                            }
+                        }
+                        else
+                        {
+                            horizonPing = false;
                         }
                         mem.FaintHorizonPing = horizonPing;
                     }

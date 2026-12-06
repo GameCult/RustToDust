@@ -1125,7 +1125,8 @@ namespace RustToDust.Ymir
             float dt,
             bool allowStaticWorldSweep = true,
             bool allowGaitStaticSweep = true,
-            bool hasResidentHeightfield = true)
+            bool hasResidentHeightfield = true,
+            bool skipGaitIk = false)
         {
             int lane = body.Lane;
             var view = world.View;
@@ -1468,7 +1469,10 @@ namespace RustToDust.Ymir
             }
 
             // 5. CoM/ZMP Pelvis, Foot-Locked Gait, Secondary Torso Spring & IK
-            UpdateWalkerGaitAndRig(ws, grid, terrain, (allowStaticWorldSweep && allowGaitStaticSweep) ? world : null, mass, pos, qYaw, vel, yawRate, dt);
+            if (!skipGaitIk)
+            {
+                UpdateWalkerGaitAndRig(ws, grid, terrain, (allowStaticWorldSweep && allowGaitStaticSweep) ? world : null, mass, pos, qYaw, vel, yawRate, dt);
+            }
         }
 
         private static void UpdateWalkerGaitAndRig(

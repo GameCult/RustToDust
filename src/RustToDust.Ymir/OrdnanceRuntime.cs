@@ -1295,8 +1295,13 @@ namespace RustToDust.Ymir
             float range = MathF.Max(5f, def.Range);
             Vector3 castOrigin = muzzle;
             float remainingRange = range;
-            _sink.PrewarmBuildingRayTiles(muzzle, dir, range);
-            _sink.PrewarmTreeRayTiles(muzzle, dir, range);
+            float prewarmRange = range;
+            if (_sink.State.Terrain.Raycast(muzzle.X, muzzle.Y, muzzle.Z, dir.X, dir.Y, dir.Z, range, out _, out _, out _, out float earlyTerrDist))
+            {
+                prewarmRange = MathF.Min(range, earlyTerrDist + 1.0f);
+            }
+            _sink.PrewarmBuildingRayTiles(muzzle, dir, prewarmRange);
+            _sink.PrewarmTreeRayTiles(muzzle, dir, prewarmRange);
             int penetrations = 0;
             ulong lastPenetratedId = 0;
             float currDmgScale = damageScale;
