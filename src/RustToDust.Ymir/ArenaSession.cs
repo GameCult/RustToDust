@@ -1844,7 +1844,7 @@ namespace RustToDust.Ymir
                 {
                     float vx = view.VelocityX[lane];
                     float vz = view.VelocityZ[lane];
-                    if (State.TickCount <= 1 || vx * vx + vz * vz >= 0.0025f)
+                    if (State.Time <= 0.05f || vx * vx + vz * vz >= 0.0025f)
                     {
                         float wallPad = MathF.Max(1.0f, MathF.Max(s.Grid.Spec.HalfWidth, s.Grid.Spec.HalfLength) + 0.35f);
                         if (sionCity.TryResolveSolidBuildingOverlapXz(px, pz, wallPad, out float rx, out float rz, out Vector2 pushN))
