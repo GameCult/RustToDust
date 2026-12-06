@@ -1,0 +1,454 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Numerics;
+using RustToDust.Core;
+using RustToDust.Net;
+using RustToDust.Ymir;
+using Xunit;
+using Ymir.Box3D;
+
+namespace RustToDust.Tests
+{
+    public sealed class SionCityDestructionTests
+    {
+        private static (CgaBuildingMeta Bldg, CgaZoneMeta WallZone, Vector3 OutsideA, Vector3 InsideB) FindIsolatedBreachableWallBay(ArenaSession session)
+        {
+            var city = session.State.SionCity!;
+            var sion = session.State.SionMap!;
+            var terrain = session.State.Terrain;
+
+            foreach (var b in city.Catalog.Buildings)
+            {
+                if (b.MicroZone != CgaMicroZone.OldTown && b.MicroZone != CgaMicroZone.Suburban)
+                {
+                    continue;
+                }
+                if (b.ZoneCount < 6 || MathF.Abs(b.BoundsMin.X) > 650f || MathF.Abs(b.BoundsMin.Z) > 650f)
+                {
+                    continue;
+                }
+
+                float bCx = 0.5f * (b.BoundsMin.X + b.BoundsMax.X);
+                float bCz = 0.5f * (b.BoundsMin.Z + b.BoundsMax.Z);
+                float halfX = 0.5f * (b.BoundsMax.X - b.BoundsMin.X);
+                float halfZ = 0.5f * (b.BoundsMax.Z - b.BoundsMin.Z);
+                if (halfX < 4.5f || halfZ < 4.5f)
+                {
+                    continue;
+                }
+
+                var zones = city.Catalog.GetZonesForBuilding(b.BuildingId);
+                for (int zi = 0; zi < zones.Length; zi++)
+                {
+                    var z = zones[zi];
+                    if (z.Kind != CgaZoneKind.WallBay || z.BoundsMin.Y > b.GroundY + 3.0f || z.MaxHp > 1800f)
+                    {
+                        continue;
+                    }
+
+                    // Test a ray from outside the building through this WallBay to the interior center of the building
+                    float wCx = 0.5f * (z.BoundsMin.X + z.BoundsMax.X);
+                    float wCz = 0.5f * (z.BoundsMin.Z + z.BoundsMax.Z);
+                    float dx = bCx - wCx;
+                    float dz = bCz - wCz;
+                    float len = MathF.Sqrt(dx * dx + dz * dz);
+                    if (len < 1.5f)
+                    {
+                        continue;
+                    }
+                    float nx = dx / len;
+                    float nz = dz / len;
+                    float rayY = 0.5f * (z.BoundsMin.Y + z.BoundsMax.Y);
+
+                    Vector3 outsideA = new(wCx - nx * 8.0f, rayY, wCz - nz * 8.0f);
+                    Vector3 insideB = new(wCx + nx * 2.4f, rayY, wCz + nz * 2.4f);
+
+                    if (sion.IsInsideAnyBuildingXz(outsideA.X, outsideA.Z, 1.5f))
+                    {
+                        continue;
+                    }
+                    if (terrain.Raycast(outsideA.X, outsideA.Y, outsideA.Z, nx, 0f, nz, 12f, out _, out _, out _, out _))
+                    {
+                        continue;
+                    }
+
+                    // Ensure Box3D building tile is loaded and ray currently hits this building wall
+                    if (!session.HasLineOfSight(outsideA.X, outsideA.Y, outsideA.Z, insideB.X, insideB.Y, insideB.Z))
+                    {
+                        return (b, z, outsideA, insideB);
+                    }
+                }
+            }
+
+            throw new InvalidOperationException("Expected at least one isolated breachable OldTown/Suburban WallBay.");
+        }
+
+        [Fact]
+        public void SionCityDestruction_BreachOpensLineOfSightAndAllowsFollowUpShotThroughOpening()
+        {
+            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true);
+            var city = session.State.SionCity!;
+            var (bldg, wallZone, outsideA, insideB) = FindIsolatedBreachableWallBay(session);
+
+            Assert.False(session.HasLineOfSight(outsideA.X, outsideA.Y, outsideA.Z, insideB.X, insideB.Y, insideB.Z));
+
+            // Fire heavy Recoilless / Sabot rounds directly into the front WallBay via OrdnanceRuntime
+            Vector3 shotDir = Vector3.Normalize(insideB - outsideA);
+            var sabot = ProceduralWeaponGenerator.CreateDreamWeapon(WeaponArchetypeKind.SabotSlugCannon);
+            var events = new List<ISimEvent>();
+            session.DrainStepEvents(events);
+
+            bool sawFracture = false;
+            bool sawCollapse = false;
+            for (int shot = 0; shot < 10 && !sawCollapse; shot++)
+            {
+                session.Ordnance.FireWeapon(new OrdnanceFireRequest(
+                    Module: new MountedModule(sabot.Module, "hp.weapon.main", 0f),
+                    ShooterStableId: ArenaSession.ContenderStableIdBase,
+                    ShooterContender: session.State.Contenders[0],
+                    ShooterLabel: "Breacher",
+                    IsSpectatorShooter: false,
+                    ShooterEntityId: 0,
+                    ShooterPos: outsideA,
+                    MuzzlePos: outsideA,
+                    AimDir: shotDir,
+                    AimDist: 20f,
+                    SpreadRad: 0f,
+                    TargetEntityStableId: 0UL,
+                    RootDef: sabot.RootNode,
+                    WeaponKey: sabot.Key));
+
+                for (int t = 0; t < 15; t++)
+                {
+                    session.Step();
+                    events.Clear();
+                    session.DrainStepEvents(events);
+                    foreach (var ev in events)
+                    {
+                        if (ev is BuildingFractureEvent bfe && bfe.BuildingId == bldg.BuildingId)
+                        {
+                            sawFracture = true;
+                            if ((bfe.NewlyCollapsedMask & (1UL << wallZone.ZoneIndex)) != 0UL)
+                            {
+                                sawCollapse = true;
+                            }
+                        }
+                    }
+                    if (sawCollapse)
+                    {
+                        break;
+                    }
+                }
+            }
+
+            Assert.True(sawFracture, "Expected BuildingFractureEvent on building wall impact");
+            Assert.True(sawCollapse, $"Expected WallBay zone {wallZone.ZoneIndex} on building {bldg.BuildingId} to collapse");
+            Assert.True((city.GetCollapsedMask(bldg.BuildingId) & (1UL << wallZone.ZoneIndex)) != 0UL);
+
+            // Immediately after collapse, HasLineOfSight through the breached wall bay flips false -> true!
+            Assert.True(session.HasLineOfSight(outsideA.X, outsideA.Y, outsideA.Z, insideB.X, insideB.Y, insideB.Z),
+                "Expected HasLineOfSight to flip true across breached WallBay");
+
+            // And a follow-up Box3D raycast passes straight through the front breach to insideB (does not stop at front wall)
+            float dist = Vector3.Distance(outsideA, insideB);
+            var followUpHit = session.CastWorldRayClosest(outsideA, shotDir * dist);
+            Assert.False(followUpHit.Hit,
+                $"Expected follow-up shot ray through breached opening to clear to interior point (hit at {followUpHit.Point})");
+        }
+
+        [Fact]
+        public void SionCityDestruction_SmallArmsCannotLevelWallsAndFortressStoneResistsMoreThanMasonry()
+        {
+            var sion = SionMapLoader.Load();
+            var city = new SionCityDestructionState(sion.CityCatalog!);
+
+            var masonryBldg = city.Catalog.Buildings.First(b => b.MicroZone == CgaMicroZone.OldTown && b.ZoneCount >= 6);
+            var fortressBldg = city.Catalog.Buildings.First(b => b.MicroZone == CgaMicroZone.Fortress && b.ZoneCount >= 2);
+
+            var mZone = city.Catalog.GetZonesForBuilding(masonryBldg.BuildingId).ToArray().First(z => z.Kind == CgaZoneKind.WallBay);
+            var fZone = city.Catalog.GetZonesForBuilding(fortressBldg.BuildingId).ToArray().First(z => z.MaterialClass == CgaMaterialClass.FortressStone);
+
+            Vector3 mPt = 0.5f * (mZone.BoundsMin + mZone.BoundsMax);
+            Vector3 fPt = 0.5f * (fZone.BoundsMin + fZone.BoundsMax);
+
+            // MG 7.62mm (< 20f) cannot damage or collapse masonry or fortress stone walls
+            for (int i = 0; i < 40; i++)
+            {
+                city.ApplyBlastDamage(mPt, 2.0f, Catalog.Mg762.WeaponDamage);
+                city.ApplyBlastDamage(fPt, 2.0f, Catalog.Mg762.WeaponDamage);
+            }
+            Assert.Equal(0UL, city.GetCollapsedMask(masonryBldg.BuildingId));
+            Assert.Equal(0UL, city.GetDamagedMask(masonryBldg.BuildingId));
+            Assert.Equal(0UL, city.GetCollapsedMask(fortressBldg.BuildingId));
+            Assert.Equal(0UL, city.GetDamagedMask(fortressBldg.BuildingId));
+
+            // Compare material resistance multiplier directly: FortressStone < Concrete < Masonry < TimberOrGlass
+            Assert.True(SionCityDestructionState.GetMaterialDamageMultiplier(CgaMaterialClass.FortressStone) <
+                        SionCityDestructionState.GetMaterialDamageMultiplier(CgaMaterialClass.Concrete));
+            Assert.True(SionCityDestructionState.GetMaterialDamageMultiplier(CgaMaterialClass.Concrete) <
+                        SionCityDestructionState.GetMaterialDamageMultiplier(CgaMaterialClass.Masonry));
+            Assert.True(SionCityDestructionState.GetMaterialDamageMultiplier(CgaMaterialClass.Masonry) <
+                        SionCityDestructionState.GetMaterialDamageMultiplier(CgaMaterialClass.TimberOrGlass));
+        }
+
+        [Fact]
+        public void SionCityDestruction_GroundSupportCollapseCascadesUpperZonesStampsWalkableRubbleAndUnlocksSpawns()
+        {
+            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true);
+            var city = session.State.SionCity!;
+            var bldg = city.Catalog.Buildings.First(b =>
+                b.MicroZone == CgaMicroZone.OldTown &&
+                b.ZoneCount >= 8 &&
+                MathF.Abs(b.BoundsMin.X) < 600f &&
+                MathF.Abs(b.BoundsMin.Z) < 600f);
+
+            float cx = 0.5f * (bldg.BoundsMin.X + bldg.BoundsMax.X);
+            float cz = 0.5f * (bldg.BoundsMin.Z + bldg.BoundsMax.Z);
+
+            // Before collapse: footprint is solid and QueryDropSurface detects the building
+            Assert.True(session.State.IsSolidBuildingAtXz(cx, cz));
+            var preDrop = session.QueryDropSurface(cx, cz, 1.5f, bldg.RoofY + 25f);
+            Assert.True(preDrop.IsInsideBuildingFootprint);
+
+            float preTerrainH = session.State.Terrain.SampleHeight(cx, cz);
+
+            // Destroy ground-anchored zones -> cascade collapses ALL upper WallBays, FloorSlabs & RoofSegments
+            var fracs = new List<BuildingFractureEvent>();
+            var rubbles = new List<TerrainStampEvent>();
+            var zones = city.Catalog.GetZonesForBuilding(bldg.BuildingId);
+            for (int zi = 0; zi < zones.Length; zi++)
+            {
+                if (!zones[zi].IsGroundAnchored)
+                {
+                    continue;
+                }
+                Vector3 zPt = 0.5f * (zones[zi].BoundsMin + zones[zi].BoundsMax);
+                for (int hit = 0; hit < 8 && !city.IsZoneCollapsed(bldg.BuildingId, zi); hit++)
+                {
+                    city.ApplyBlastDamage(zPt, 6.0f, 900f, fracs, rubbles);
+                }
+            }
+
+            ulong allMask = bldg.ZoneCount == 64 ? ulong.MaxValue : ((1UL << bldg.ZoneCount) - 1UL);
+            Assert.Equal(allMask, city.GetCollapsedMask(bldg.BuildingId));
+            Assert.True(city.IsBuildingFullyCollapsed(bldg.BuildingId));
+            Assert.Contains(rubbles, r => r.Kind == (byte)TerrainStampKind.Rubble);
+
+            foreach (var r in rubbles)
+            {
+                session.State.ApplyTerrainStamp(r, recordInLedger: true);
+            }
+
+            float postTerrainH = session.State.Terrain.SampleHeight(cx, cz);
+            Assert.True(postTerrainH >= preTerrainH + 0.35f,
+                $"Expected rubble mound to raise terrain height at leveled building ({preTerrainH:F2} -> {postTerrainH:F2})");
+
+            // Fork 3 Option A: leveled footprint is now walkable rubble cover!
+            Assert.False(session.State.IsSolidBuildingAtXz(cx, cz),
+                "Expected leveled building footprint to become walkable rubble (IsSolidBuildingAtXz == false)");
+
+            session.TileSync.FlushDirtyBuildingTiles(session.World, city, maxTilesPerTick: 8);
+            var postDrop = session.QueryDropSurface(cx, cz, 1.5f, bldg.RoofY + 25f);
+            Assert.False(postDrop.IsBuildingRoof);
+            Assert.False(postDrop.IsInsideBuildingFootprint);
+            Assert.False(postDrop.IsInsideSolidBuilding);
+            Assert.True(postDrop.SurfaceY >= preTerrainH + 0.35f);
+        }
+
+        [Fact]
+        public void SionCityDestruction_PersistsAcrossResetMatchAndHealsOnTick0Repair()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "rtd-cut13c-city-scar-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            string scarPath = Path.Combine(tempDir, "sion_city_scars.cultcache");
+
+            try
+            {
+                ushort targetBldgId;
+                float cx, cz;
+                ulong expectedCollapsed;
+                ulong expectedDamaged;
+                float rubbleTerrainY;
+                float baseTerrainY;
+                int tx, tz;
+
+                using (var host1 = new ServerMatchHost(
+                    IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Sion,
+                    autoRestartSec: 0, scarFilePath: scarPath, persistScars: true))
+                {
+                    var city = host1.Session.State.SionCity!;
+                    var bldg = city.Catalog.Buildings.First(b =>
+                        b.MicroZone == CgaMicroZone.OldTown &&
+                        b.ZoneCount >= 6 &&
+                        MathF.Abs(b.BoundsMin.X) < 550f &&
+                        MathF.Abs(b.BoundsMin.Z) < 550f);
+                    targetBldgId = bldg.BuildingId;
+                    tx = bldg.Tx;
+                    tz = bldg.Tz;
+                    cx = 0.5f * (bldg.BoundsMin.X + bldg.BoundsMax.X);
+                    cz = 0.5f * (bldg.BoundsMin.Z + bldg.BoundsMax.Z);
+                    baseTerrainY = host1.Session.State.Terrain.SampleHeight(cx, cz);
+
+                    var fracs = new List<BuildingFractureEvent>();
+                    var rubbles = new List<TerrainStampEvent>();
+                    var zones = city.Catalog.GetZonesForBuilding(targetBldgId);
+                    for (int zi = 0; zi < zones.Length; zi++)
+                    {
+                        if (!zones[zi].IsGroundAnchored) continue;
+                        Vector3 zPt = 0.5f * (zones[zi].BoundsMin + zones[zi].BoundsMax);
+                        for (int h = 0; h < 10 && !city.IsZoneCollapsed(targetBldgId, zi); h++)
+                        {
+                            city.ApplyBlastDamage(zPt, 6.0f, 900f, fracs, rubbles);
+                        }
+                    }
+
+                    expectedCollapsed = city.GetCollapsedMask(targetBldgId);
+                    expectedDamaged = city.GetDamagedMask(targetBldgId);
+                    Assert.NotEqual(0UL, expectedCollapsed);
+
+                    host1.Session.State.ScarLedger.RecordBuildingState(targetBldgId, expectedCollapsed, expectedDamaged);
+                    foreach (var r in rubbles)
+                    {
+                        host1.Session.State.ApplyTerrainStamp(r, recordInLedger: true);
+                    }
+                    rubbleTerrainY = host1.Session.State.Terrain.SampleHeight(cx, cz);
+                    Assert.True(rubbleTerrainY > baseTerrainY + 0.35f);
+
+                    // ResetMatch preserves building scars & rubble in RAM
+                    host1.ResetMatch(43, ArenaMapKind.Sion, startInLobby: false);
+                    Assert.Equal(expectedCollapsed, host1.Session.State.SionCity!.GetCollapsedMask(targetBldgId));
+                    Assert.Equal(expectedDamaged, host1.Session.State.SionCity!.GetDamagedMask(targetBldgId));
+                    Assert.Equal(rubbleTerrainY, host1.Session.State.Terrain.SampleHeight(cx, cz), precision: 3);
+                    Assert.False(host1.Session.State.IsSolidBuildingAtXz(cx, cz));
+                }
+
+                Assert.True(File.Exists(scarPath), "Expected CultCache scar file persisted on disk");
+
+                using (var host2 = new ServerMatchHost(
+                    IPAddress.Loopback, 0, seed: 44, ArenaMapKind.Sion,
+                    autoRestartSec: 0, scarFilePath: scarPath, persistScars: true))
+                {
+                    var session2 = host2.Session;
+                    var city2 = session2.State.SionCity!;
+                    Assert.Equal(expectedCollapsed, city2.GetCollapsedMask(targetBldgId));
+                    Assert.Equal(expectedDamaged, city2.GetDamagedMask(targetBldgId));
+                    Assert.Equal(rubbleTerrainY, session2.State.Terrain.SampleHeight(cx, cz), precision: 3);
+                    Assert.False(session2.State.IsSolidBuildingAtXz(cx, cz));
+
+                    // Activate tile in Box3D, verify leveled building ray does NOT hit building tile
+                    session2.TileSync.EnsureBuildingTileResident(session2.World, city2, tx, tz);
+                    float rayTop = city2.Catalog.Buildings[targetBldgId].RoofY + 6f;
+                    ulong bldgTileStableId = Box3DPhysicsTileSync.BuildingTileStableIdBase + (ulong)(tz * SionCityCatalog.TileGrid + tx);
+                    var hitLeveled = session2.CastWorldRayClosest(new Vector3(cx, rayTop, cz), new Vector3(0f, -80f, 0f));
+                    Assert.False(hitLeveled.Hit && hitLeveled.StableId == bldgTileStableId,
+                        "Expected leveled building not to hit Box3D building tile");
+
+                    // RepairArenaScars restores intact masks, terrain height, solid state, AND Box3D building collider on tick 0!
+                    host2.RepairArenaScars();
+                    Assert.Equal(0UL, city2.GetCollapsedMask(targetBldgId));
+                    Assert.Equal(0UL, city2.GetDamagedMask(targetBldgId));
+                    Assert.Equal(baseTerrainY, session2.State.Terrain.SampleHeight(cx, cz), precision: 3);
+                    Assert.True(session2.State.IsSolidBuildingAtXz(cx, cz));
+
+                    var hitRepaired = session2.CastWorldRayClosest(new Vector3(cx, rayTop, cz), new Vector3(0f, -80f, 0f));
+                    Assert.True(hitRepaired.Hit && hitRepaired.StableId == bldgTileStableId,
+                        $"Expected RepairArenaScars to restore Box3D building tile {bldgTileStableId} on tick 0 (Hit={hitRepaired.Hit}, StableId={hitRepaired.StableId})");
+                }
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+            }
+        }
+
+        [Fact]
+        public void CultNet_RemoteClientSyncsBuildingFracturesInPersistentScarsBubbleAndRepair()
+        {
+            using var host = new ServerMatchHost(
+                IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Sion,
+                autoRestartSec: 0, persistScars: false);
+
+            var hostCity = host.Session.State.SionCity!;
+            // Collapse a far historical building (> 900m from spawn) before client joins
+            var histBldg = hostCity.Catalog.Buildings.First(b =>
+                b.ZoneCount >= 4 &&
+                b.BoundsMin.X < -850f &&
+                b.BoundsMin.Z < -850f);
+            ulong histAll = histBldg.ZoneCount == 64 ? ulong.MaxValue : ((1UL << histBldg.ZoneCount) - 1UL);
+            Assert.True(host.Session.State.ApplyBuildingFracture(histBldg.BuildingId, histAll, histAll, recordInLedger: true));
+
+            using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "CityTester");
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            for (int i = 0; i < 120 && !client.IsJoined; i++)
+            {
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                client.BeginRenderFrame(1f / 60f, 0f);
+                System.Threading.Thread.Sleep(5);
+            }
+            Assert.True(client.IsJoined, "Remote client failed to join Sion ServerMatchHost");
+            Assert.Equal(histAll, client.ViewState.SionCity!.GetCollapsedMask(histBldg.BuildingId));
+
+            // Pick a nearby building within 450m of the client's local contender (inside 576m bubble)
+            var local = client.LocalContender;
+            var nearBldg = hostCity.Catalog.Buildings.First(b =>
+            {
+                if (b.BuildingId == histBldg.BuildingId || b.ZoneCount < 6) return false;
+                float bx = 0.5f * (b.BoundsMin.X + b.BoundsMax.X);
+                float bz = 0.5f * (b.BoundsMin.Z + b.BoundsMax.Z);
+                float dx = bx - local.X;
+                float dz = bz - local.Z;
+                return dx * dx + dz * dz <= 420f * 420f;
+            });
+
+            var nearZones = hostCity.Catalog.GetZonesForBuilding(nearBldg.BuildingId);
+            int wallIdx = -1;
+            for (int z = 0; z < nearZones.Length; z++)
+            {
+                if (nearZones[z].Kind == CgaZoneKind.WallBay)
+                {
+                    wallIdx = z;
+                    break;
+                }
+            }
+            Assert.True(wallIdx >= 0);
+
+            Vector3 impactPt = 0.5f * (nearZones[wallIdx].BoundsMin + nearZones[wallIdx].BoundsMax);
+            ulong bldgTileStableId = Box3DPhysicsTileSync.BuildingTileStableIdBase + (ulong)(nearBldg.Tz * SionCityCatalog.TileGrid + nearBldg.Tx);
+
+            for (int hit = 0; hit < 10 && !hostCity.IsZoneCollapsed(nearBldg.BuildingId, wallIdx); hit++)
+            {
+                ((IOrdnanceTargetSink)host.Session).ApplyBuildingImpact(bldgTileStableId, impactPt, splashRadius: 4.5f, damage: 900f);
+            }
+            Assert.True(hostCity.IsZoneCollapsed(nearBldg.BuildingId, wallIdx));
+
+            for (int i = 0; i < 60 && !client.ViewState.SionCity!.IsZoneCollapsed(nearBldg.BuildingId, wallIdx); i++)
+            {
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                client.BeginRenderFrame(1f / 60f, 0f);
+                System.Threading.Thread.Sleep(5);
+            }
+            Assert.True(client.ViewState.SionCity!.IsZoneCollapsed(nearBldg.BuildingId, wallIdx),
+                "Expected BuildingFractureEvent to replicate inside 576m bubble to RemoteArenaSession");
+
+            // RepairArenaScars propagates to remote client and clears both buildings
+            host.RepairArenaScars();
+            for (int i = 0; i < 60 && client.ViewState.SionCity!.GetCollapsedMask(nearBldg.BuildingId) != 0UL; i++)
+            {
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                client.BeginRenderFrame(1f / 60f, 0f);
+                System.Threading.Thread.Sleep(5);
+            }
+            Assert.Equal(0UL, client.ViewState.SionCity!.GetCollapsedMask(histBldg.BuildingId));
+            Assert.Equal(0UL, client.ViewState.SionCity!.GetCollapsedMask(nearBldg.BuildingId));
+        }
+    }
+}

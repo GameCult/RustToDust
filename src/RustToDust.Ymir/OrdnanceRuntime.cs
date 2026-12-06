@@ -103,6 +103,8 @@ namespace RustToDust.Ymir
             bool isSpectatorShooter,
             int shooterEntityId);
         void StampTerrainImpact(float x, float z, float craterRadius, float craterDepth, float scorchRadius);
+        void PrewarmBuildingRayTiles(Vector3 origin, Vector3 dir, float distance);
+        void ApplyBuildingImpact(ulong targetStableId, Vector3 hitPoint, float splashRadius, float damage);
         void PrewarmTreeRayTiles(Vector3 origin, Vector3 dir, float distance);
         void ApplyTreeImpact(ulong targetStableId, Vector3 hitPoint, float splashRadius, float damage);
     }
@@ -759,6 +761,7 @@ namespace RustToDust.Ymir
             }
 
             Vector3 dir = segDelta / segLen;
+            _sink.PrewarmBuildingRayTiles(segStart, dir, segLen);
             _sink.PrewarmTreeRayTiles(segStart, dir, segLen);
             Vector3 castOrigin = segStart;
             float remaining = segLen;
@@ -1194,9 +1197,16 @@ namespace RustToDust.Ymir
             }
             else
             {
-                if (targetKind == HitTargetKind.StaticCover && Box3DPhysicsTileSync.IsTreeTileStableId(targetStableId))
+                if (targetKind == HitTargetKind.StaticCover)
                 {
-                    _sink.ApplyTreeImpact(targetStableId, hitPoint, MathF.Max(2.5f, def.SplashRadius), (def.DirectDamage + def.SplashDamage) * inst.DamageScale);
+                    if (Box3DPhysicsTileSync.IsBuildingTileStableId(targetStableId))
+                    {
+                        _sink.ApplyBuildingImpact(targetStableId, hitPoint, MathF.Max(1.8f, def.SplashRadius), def.DirectDamage * inst.DamageScale);
+                    }
+                    else if (Box3DPhysicsTileSync.IsTreeTileStableId(targetStableId))
+                    {
+                        _sink.ApplyTreeImpact(targetStableId, hitPoint, MathF.Max(2.5f, def.SplashRadius), (def.DirectDamage + def.SplashDamage) * inst.DamageScale);
+                    }
                 }
                 _sink.EmitNonActorHit(
                     HitTargetKind.StaticCover,
@@ -1285,6 +1295,7 @@ namespace RustToDust.Ymir
             float range = MathF.Max(5f, def.Range);
             Vector3 castOrigin = muzzle;
             float remainingRange = range;
+            _sink.PrewarmBuildingRayTiles(muzzle, dir, range);
             _sink.PrewarmTreeRayTiles(muzzle, dir, range);
             int penetrations = 0;
             ulong lastPenetratedId = 0;
@@ -1508,7 +1519,11 @@ namespace RustToDust.Ymir
                 }
                 else if (hitAny && hitStableId != shooterStableId)
                 {
-                    if (Box3DPhysicsTileSync.IsTreeTileStableId(hitStableId))
+                    if (Box3DPhysicsTileSync.IsBuildingTileStableId(hitStableId))
+                    {
+                        _sink.ApplyBuildingImpact(hitStableId, endPt, MathF.Max(1.8f, def.SplashRadius), (def.DirectDamage + def.SplashDamage) * currDmgScale);
+                    }
+                    else if (Box3DPhysicsTileSync.IsTreeTileStableId(hitStableId))
                     {
                         _sink.ApplyTreeImpact(hitStableId, endPt, MathF.Max(2.5f, def.SplashRadius), (def.DirectDamage + def.SplashDamage) * currDmgScale);
                     }

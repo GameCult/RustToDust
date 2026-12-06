@@ -335,6 +335,46 @@ public partial class ParticlePool : Node3D
         }
     }
 
+    public void EmitBuildingFractureBurst(
+        Vector3 impactPos,
+        CgaMaterialClass matClass,
+        int collapsedZoneCount,
+        float radiusM,
+        Vector3 camPos,
+        bool hasCam)
+    {
+        EnsureInitialized();
+        if (hasCam && impactPos.DistanceSquaredTo(camPos) > 420f * 420f)
+        {
+            return;
+        }
+
+        bool isCollapse = collapsedZoneCount > 0;
+        Color gritCol = matClass switch
+        {
+            CgaMaterialClass.FortressStone => new Color(0.42f, 0.39f, 0.34f, 0.92f),
+            CgaMaterialClass.Concrete => new Color(0.58f, 0.56f, 0.53f, 0.92f),
+            CgaMaterialClass.Masonry => new Color(0.68f, 0.56f, 0.44f, 0.92f),
+            CgaMaterialClass.Steel => new Color(0.38f, 0.40f, 0.44f, 0.92f),
+            _ => new Color(0.62f, 0.52f, 0.40f, 0.90f)
+        };
+
+        int gritCount = isCollapse ? Math.Clamp(32 + collapsedZoneCount * 8, 40, 120) : 24;
+        _gpuSparks?.EmitDustMotes(impactPos, Vector3.Up, gritCount, gritCol, isCollapse ? 8.5f : 5.2f, isCollapse ? 0.095f : 0.06f);
+        if (isCollapse || matClass == CgaMaterialClass.Steel)
+        {
+            _gpuSparks?.EmitSparkBurst(
+                impactPos,
+                Vector3.Up,
+                isCollapse ? 36 : 18,
+                new Color(4.2f, 2.3f, 0.65f, 0.95f),
+                isCollapse ? 11.5f : 7.5f,
+                0.026f);
+        }
+
+        _volumetrics?.EmitBuildingCollapseDust(impactPos, radiusM, matClass, isFullCollapse: collapsedZoneCount >= 3);
+    }
+
     public void EmitPodReentryStreak(Vector3 podPos, Vector3 podVel, float heatGlow, bool isContender, Vector3 camPos, bool hasCam)
     {
         EnsureInitialized();

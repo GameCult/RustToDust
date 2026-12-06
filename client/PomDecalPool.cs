@@ -216,6 +216,24 @@ public partial class PomDecalPool : Node3D
         UpdateAndCommit(0f);
     }
 
+    public void StampBuildingCollapseDecal(Vector3 worldPos, float size)
+    {
+        EnsureInitialized();
+        Transform3D xf = BuildSurfaceTransform(worldPos + Vector3.Up * 0.06f, Vector3.Up, Math.Clamp(size, 2.4f, 9.5f), (float)_writeCursor * 0.91f);
+        AllocateSlot(new DecalSlot
+        {
+            Active = true,
+            Age = 0f,
+            Lifetime = 36f,
+            TileIndex = 15f,
+            InitialHeat = 0.75f,
+            BaseOpacity = 0.94f,
+            DepthScale = 0.09f,
+            WorldXform = xf,
+            DetachedFadeRemaining = -1f
+        });
+    }
+
     private void StampHit(
         in HitImpactEvent ev,
         MatchState state,

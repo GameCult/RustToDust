@@ -19,6 +19,13 @@ namespace RustToDust.Ymir
         private readonly int[] _syncedStructuralVersions = new int[MaxTiles];
         private float[]? _scratchHeights;
 
+        private readonly Box3DSoaBodyHandle[] _buildingHandles = new Box3DSoaBodyHandle[MaxTiles];
+        private readonly bool[] _buildingResidentFlags = new bool[MaxTiles];
+        private readonly bool[] _buildingTileActivated = new bool[MaxTiles];
+        private readonly int[] _syncedBuildingVersions = new int[MaxTiles];
+        private readonly List<Vector3> _scratchBuildingVerts = new(4096);
+        private readonly List<int> _scratchBuildingIndices = new(8192);
+
         private readonly Box3DSoaBodyHandle[] _treeHandles = new Box3DSoaBodyHandle[MaxTiles];
         private readonly bool[] _treeResidentFlags = new bool[MaxTiles];
         private readonly bool[] _treeTileActivated = new bool[MaxTiles];
@@ -29,10 +36,14 @@ namespace RustToDust.Ymir
         public static bool IsHeightfieldTileStableId(ulong stableId) =>
             stableId >= HeightfieldTileStableIdBase && stableId < HeightfieldTileStableIdBase + MaxTiles;
 
+        public static bool IsBuildingTileStableId(ulong stableId) =>
+            stableId >= BuildingTileStableIdBase && stableId < BuildingTileStableIdBase + MaxTiles;
+
         public static bool IsTreeTileStableId(ulong stableId) =>
             stableId >= TreeTileStableIdBase && stableId < TreeTileStableIdBase + MaxTiles;
 
         public int ResidentTileCount { get; private set; }
+        public int ResidentBuildingTileCount { get; private set; }
         public int ResidentTreeTileCount { get; private set; }
 
         public bool TryGetResidentHandle(int tx, int tz, int tileGridCount, out Box3DSoaBodyHandle handle)
@@ -43,6 +54,21 @@ namespace RustToDust.Ymir
                 if (_residentFlags[idx])
                 {
                     handle = _residentHandles[idx];
+                    return true;
+                }
+            }
+            handle = default;
+            return false;
+        }
+
+        public bool TryGetResidentBuildingHandle(int tx, int tz, out Box3DSoaBodyHandle handle)
+        {
+            if ((uint)tx < (uint)SionCityCatalog.TileGrid && (uint)tz < (uint)SionCityCatalog.TileGrid)
+            {
+                int idx = tz * SionCityCatalog.TileGrid + tx;
+                if (_buildingResidentFlags[idx])
+                {
+                    handle = _buildingHandles[idx];
                     return true;
                 }
             }
@@ -71,6 +97,12 @@ namespace RustToDust.Ymir
             Array.Clear(_residentFlags);
             Array.Clear(_syncedStructuralVersions);
             ResidentTileCount = 0;
+
+            Array.Clear(_buildingHandles);
+            Array.Clear(_buildingResidentFlags);
+            Array.Clear(_buildingTileActivated);
+            Array.Clear(_syncedBuildingVersions);
+            ResidentBuildingTileCount = 0;
 
             Array.Clear(_treeHandles);
             Array.Clear(_treeResidentFlags);
@@ -158,6 +190,299 @@ namespace RustToDust.Ymir
                 {
                     EnsureTileResident(world, terrain, tx, tz);
                 }
+            }
+        }
+
+        public bool EnsureBuildingTileResident(Box3DSoaWorld world, SionCityDestructionState? city, int tx, int tz)
+        {
+            if (city is null || (uint)tx >= (uint)SionCityCatalog.TileGrid || (uint)tz >= (uint)SionCityCatalog.TileGrid)
+            {
+                return false;
+            }
+            if (city.Catalog.GetBuildingIdsForTile(tx, tz).Count == 0)
+            {
+                return false;
+            }
+
+            int idx = tz * SionCityCatalog.TileGrid + tx;
+            int curVer = city.TileColVersions[idx];
+            if (_buildingTileActivated[idx] && _syncedBuildingVersions[idx] == curVer)
+            {
+                return false;
+            }
+
+            if (_buildingResidentFlags[idx])
+            {
+                world.RemoveBody(_buildingHandles[idx]);
+                _buildingHandles[idx] = default;
+                _buildingResidentFlags[idx] = false;
+                ResidentBuildingTileCount--;
+            }
+
+            city.Catalog.BuildTileCollisionMesh(tx, tz, city.GetCollapsedMask, _scratchBuildingVerts, _scratchBuildingIndices);
+            if (_scratchBuildingIndices.Count >= 3)
+            {
+                if (world.FreeBodySlots < 2)
+                {
+                    return false;
+                }
+                var handle = world.AddStaticMesh(
+                    BuildingTileStableIdBase + (ulong)idx,
+                    (0f, 0f, 0f),
+                    CollectionsMarshal.AsSpan(_scratchBuildingVerts),
+                    CollectionsMarshal.AsSpan(_scratchBuildingIndices),
+                    friction: 0.5f,
+                    restitution: 0.05f);
+                _buildingHandles[idx] = handle;
+                _buildingResidentFlags[idx] = true;
+                ResidentBuildingTileCount++;
+            }
+
+            _buildingTileActivated[idx] = true;
+            _syncedBuildingVersions[idx] = curVer;
+            return true;
+        }
+
+        public bool EnsureBuildingTileResidentForWorldPos(Box3DSoaWorld world, SionCityDestructionState? city, float worldX, float worldZ)
+        {
+            if (city is null)
+            {
+                return false;
+            }
+            const int grid = SionCityCatalog.TileGrid;
+            const float half = SionCityCatalog.TileGrid * SionCityCatalog.TileSizeMeters * 0.5f;
+            int tx = Math.Clamp((int)MathF.Floor((worldX + half) / SionCityCatalog.TileSizeMeters), 0, grid - 1);
+            int tz = Math.Clamp((int)MathF.Floor((worldZ + half) / SionCityCatalog.TileSizeMeters), 0, grid - 1);
+            return EnsureBuildingTileResident(world, city, tx, tz);
+        }
+
+        public void SyncNeededBuildingTiles(
+            Box3DSoaWorld world,
+            SionCityDestructionState? city,
+            ReadOnlySpan<bool> needed,
+            ReadOnlySpan<bool> immediate = default,
+            int maxNewPrefetchPerTick = int.MaxValue)
+        {
+            if (city is null)
+            {
+                return;
+            }
+
+            const int grid = SionCityCatalog.TileGrid;
+            for (int tz = 0; tz < grid; tz++)
+            {
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    int idx = tz * grid + tx;
+                    bool keep = needed[idx] || (!immediate.IsEmpty && immediate[idx]);
+                    if (_buildingTileActivated[idx] && !keep)
+                    {
+                        if (_buildingResidentFlags[idx])
+                        {
+                            world.RemoveBody(_buildingHandles[idx]);
+                            _buildingHandles[idx] = default;
+                            _buildingResidentFlags[idx] = false;
+                            ResidentBuildingTileCount--;
+                        }
+                        _buildingTileActivated[idx] = false;
+                        _syncedBuildingVersions[idx] = 0;
+                    }
+                }
+            }
+
+            if (!immediate.IsEmpty)
+            {
+                for (int tz = 0; tz < grid; tz++)
+                {
+                    for (int tx = 0; tx < grid; tx++)
+                    {
+                        int idx = tz * grid + tx;
+                        if (immediate[idx] && !_buildingTileActivated[idx])
+                        {
+                            EnsureBuildingTileResident(world, city, tx, tz);
+                        }
+                    }
+                }
+            }
+
+            int newPrefetch = 0;
+            for (int tz = 0; tz < grid; tz++)
+            {
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    if (newPrefetch >= maxNewPrefetchPerTick)
+                    {
+                        return;
+                    }
+                    int idx = tz * grid + tx;
+                    if (needed[idx] && !_buildingTileActivated[idx])
+                    {
+                        if (EnsureBuildingTileResident(world, city, tx, tz))
+                        {
+                            newPrefetch++;
+                        }
+                    }
+                }
+            }
+        }
+
+        public int FlushDirtyBuildingTiles(Box3DSoaWorld world, SionCityDestructionState? city, int maxTilesPerTick = 4)
+        {
+            if (city is null || maxTilesPerTick <= 0)
+            {
+                return 0;
+            }
+
+            int rebuilt = 0;
+            const int grid = SionCityCatalog.TileGrid;
+            for (int tz = 0; tz < grid; tz++)
+            {
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    int idx = tz * grid + tx;
+                    if (city.TileColVersions[idx] != _syncedBuildingVersions[idx])
+                    {
+                        if (!_buildingTileActivated[idx])
+                        {
+                            _syncedBuildingVersions[idx] = city.TileColVersions[idx];
+                            continue;
+                        }
+                        if (world.FreeBodySlots < 8)
+                        {
+                            return rebuilt;
+                        }
+                        if (EnsureBuildingTileResident(world, city, tx, tz))
+                        {
+                            rebuilt++;
+                            if (rebuilt >= maxTilesPerTick)
+                            {
+                                return rebuilt;
+                            }
+                        }
+                    }
+                }
+            }
+            return rebuilt;
+        }
+
+        public void SyncBuildingWindow(Box3DSoaWorld world, SionCityDestructionState? city, float centerX, float centerZ, int halfTileRadius = 1)
+        {
+            if (city is null)
+            {
+                return;
+            }
+
+            const int grid = SionCityCatalog.TileGrid;
+            const float half = grid * SionCityCatalog.TileSizeMeters * 0.5f;
+            int cx = Math.Clamp((int)MathF.Floor((centerX + half) / SionCityCatalog.TileSizeMeters), 0, grid - 1);
+            int cz = Math.Clamp((int)MathF.Floor((centerZ + half) / SionCityCatalog.TileSizeMeters), 0, grid - 1);
+            int minTx = Math.Max(0, cx - halfTileRadius);
+            int maxTx = Math.Min(grid - 1, cx + halfTileRadius);
+            int minTz = Math.Max(0, cz - halfTileRadius);
+            int maxTz = Math.Min(grid - 1, cz + halfTileRadius);
+
+            for (int tz = 0; tz < grid; tz++)
+            {
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    int idx = tz * grid + tx;
+                    if (_buildingTileActivated[idx] && (tx < minTx || tx > maxTx || tz < minTz || tz > maxTz))
+                    {
+                        if (_buildingResidentFlags[idx])
+                        {
+                            world.RemoveBody(_buildingHandles[idx]);
+                            _buildingHandles[idx] = default;
+                            _buildingResidentFlags[idx] = false;
+                            ResidentBuildingTileCount--;
+                        }
+                        _buildingTileActivated[idx] = false;
+                        _syncedBuildingVersions[idx] = 0;
+                    }
+                }
+            }
+
+            for (int tz = minTz; tz <= maxTz; tz++)
+            {
+                for (int tx = minTx; tx <= maxTx; tx++)
+                {
+                    EnsureBuildingTileResident(world, city, tx, tz);
+                }
+            }
+        }
+
+        public void EnsureBuildingTilesAlongRay(
+            Box3DSoaWorld world,
+            SionCityDestructionState? city,
+            float ox, float oz,
+            float dx, float dz,
+            float maxDistance)
+        {
+            if (city is null || maxDistance <= 0f)
+            {
+                return;
+            }
+
+            const int grid = SionCityCatalog.TileGrid;
+            const float tileSize = SionCityCatalog.TileSizeMeters;
+            const float half = grid * tileSize * 0.5f;
+
+            float tMin = 0f;
+            float tMax = maxDistance;
+            if (!SlabClip(ox, dx, -half, half, ref tMin, ref tMax)) return;
+            if (!SlabClip(oz, dz, -half, half, ref tMin, ref tMax)) return;
+
+            float sx = ox + dx * tMin;
+            float sz = oz + dz * tMin;
+            int tx = Math.Clamp((int)MathF.Floor((sx + half) / tileSize), 0, grid - 1);
+            int tz = Math.Clamp((int)MathF.Floor((sz + half) / tileSize), 0, grid - 1);
+
+            float ex = ox + dx * tMax;
+            float ez = oz + dz * tMax;
+            int endTx = Math.Clamp((int)MathF.Floor((ex + half) / tileSize), 0, grid - 1);
+            int endTz = Math.Clamp((int)MathF.Floor((ez + half) / tileSize), 0, grid - 1);
+
+            int stepX = dx > 1e-9f ? 1 : (dx < -1e-9f ? -1 : 0);
+            int stepZ = dz > 1e-9f ? 1 : (dz < -1e-9f ? -1 : 0);
+            float tDeltaX = stepX != 0 ? tileSize / MathF.Abs(dx) : float.PositiveInfinity;
+            float tDeltaZ = stepZ != 0 ? tileSize / MathF.Abs(dz) : float.PositiveInfinity;
+
+            float nextBoundaryX = -half + (tx + (stepX > 0 ? 1 : 0)) * tileSize;
+            float nextBoundaryZ = -half + (tz + (stepZ > 0 ? 1 : 0)) * tileSize;
+            float tMaxX = stepX != 0 ? tMin + MathF.Max(0f, (nextBoundaryX - sx) / dx) : float.PositiveInfinity;
+            float tMaxZ = stepZ != 0 ? tMin + MathF.Max(0f, (nextBoundaryZ - sz) / dz) : float.PositiveInfinity;
+
+            const int maxSteps = grid * 2 + 4;
+            for (int iter = 0; iter < maxSteps; iter++)
+            {
+                EnsureBuildingTileResident(world, city, tx, tz);
+                if (tx == endTx && tz == endTz)
+                {
+                    break;
+                }
+
+                float curT;
+                if (tMaxX <= tMaxZ)
+                {
+                    curT = tMaxX;
+                    tMaxX += tDeltaX;
+                    tx += stepX;
+                }
+                else
+                {
+                    curT = tMaxZ;
+                    tMaxZ += tDeltaZ;
+                    tz += stepZ;
+                }
+
+                if ((uint)tx >= grid || (uint)tz >= grid || curT > tMax)
+                {
+                    break;
+                }
+            }
+
+            if ((uint)endTx < grid && (uint)endTz < grid)
+            {
+                EnsureBuildingTileResident(world, city, endTx, endTz);
             }
         }
 

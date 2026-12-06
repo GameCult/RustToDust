@@ -123,6 +123,11 @@ public partial class ArenaRenderer : Node3D
     private StandardMaterial3D _bermMat = null!;
     private StandardMaterial3D _imperialBeaconMat = null!;
     private ArrayMesh? _fallingLogMesh;
+    private ArrayMesh? _debrisStoneMesh;
+    private ArrayMesh? _debrisBrickMesh;
+    private ArrayMesh? _debrisSlateMesh;
+    private ArrayMesh? _debrisSteelMesh;
+    private uint _cityDebrisRng = 0x7A319D5Bu;
     private MatchState? _builtForState;
     private float _lastSafeRingRadius = -1f;
 
@@ -438,10 +443,157 @@ public partial class ArenaRenderer : Node3D
 
         EmitContinuousActorParticles(session, hasCam, camPos, sampleGroundTint);
         ConsumeDropPodEvents(session, events, camPos, hasCam);
+        ConsumeBuildingFractureEvents(state, events, camPos, hasCam);
         ConsumeTreeEvents(state, events, camPos, hasCam);
         UpdateExplosiveRingsAndCores(events, stepDt);
         _particles.AdvanceAndCommit(stepDt);
         _volumetrics.Step(stepDt);
+    }
+
+    private void ConsumeBuildingFractureEvents(MatchState state, IReadOnlyList<ISimEvent> events, Vector3 camPos, bool hasCam)
+    {
+        if (state.SionCity is null)
+        {
+            return;
+        }
+        var bldgs = state.SionCity.Catalog.Buildings;
+        for (int i = 0; i < events.Count; i++)
+        {
+            if (events[i] is not BuildingFractureEvent bfe || bfe.BuildingId >= bldgs.Count)
+            {
+                continue;
+            }
+            var b = bldgs[bfe.BuildingId];
+            Vector3 impactPos = new(bfe.ImpactX, bfe.ImpactY, bfe.ImpactZ);
+            if (hasCam && impactPos.DistanceSquaredTo(camPos) > 480f * 480f)
+            {
+                continue;
+            }
+
+            var matClass = (CgaMaterialClass)bfe.MaterialClass;
+            int newlyCount = System.Numerics.BitOperations.PopCount(bfe.NewlyCollapsedMask);
+            float radiusM = Math.Clamp(0.5f * MathF.Max(b.BoundsMax.X - b.BoundsMin.X, b.BoundsMax.Z - b.BoundsMin.Z), 3.5f, 14.0f);
+
+            _particles.EmitBuildingFractureBurst(impactPos, matClass, newlyCount, radiusM, camPos, hasCam);
+
+            if (newlyCount > 0)
+            {
+                _pomDecals.StampBuildingCollapseDecal(
+                    new Vector3(impactPos.X, state.Terrain.SampleHeight(impactPos.X, impactPos.Z), impactPos.Z),
+                    Math.Clamp(radiusM * 0.9f, 3.2f, 9.0f));
+
+                int chunkCount = Math.Clamp(6 + newlyCount * 2, 6, 14);
+                ArrayMesh primaryMesh = ResolveArchitecturalDebrisMesh(matClass);
+                ArrayMesh secondaryMesh = matClass == CgaMaterialClass.FortressStone
+                    ? ResolveArchitecturalDebrisMesh(CgaMaterialClass.Masonry)
+                    : ResolveArchitecturalDebrisMesh(CgaMaterialClass.TimberOrGlass);
+
+                for (int k = 0; k < chunkCount; k++)
+                {
+                    ArrayMesh chunkMesh = (k % 3 == 0) ? secondaryMesh : primaryMesh;
+                    Vector3 off = new(
+                        (NextCityDebrisFloat() - 0.5f) * 4.2f,
+                        0.4f + NextCityDebrisFloat() * 3.5f,
+                        (NextCityDebrisFloat() - 0.5f) * 4.2f);
+                    float sx = 0.45f + NextCityDebrisFloat() * 0.85f;
+                    float sy = 0.25f + NextCityDebrisFloat() * 0.65f;
+                    float sz = 0.45f + NextCityDebrisFloat() * 0.85f;
+                    Basis rot = Basis.FromEuler(new Vector3(
+                        NextCityDebrisFloat() * MathF.Tau,
+                        NextCityDebrisFloat() * MathF.Tau,
+                        NextCityDebrisFloat() * MathF.Tau)).Scaled(new Vector3(sx, sy, sz));
+                    Transform3D xf = new(rot, impactPos + off);
+                    _debris.SpawnDetachedPart(
+                        chunkMesh,
+                        xf,
+                        impactPos,
+                        Vector3.Up * (2.2f + NextCityDebrisFloat() * 2.5f),
+                        roleIndex: 2f,
+                        impulseScale: 1.05f,
+                        applyScorch: true,
+                        lifetime: 5.5f);
+                }
+            }
+            else if (bfe.DamagedMask != 0UL)
+            {
+                ArrayMesh chipMesh = ResolveArchitecturalDebrisMesh(matClass);
+                for (int k = 0; k < 3; k++)
+                {
+                    Vector3 off = new(
+                        (NextCityDebrisFloat() - 0.5f) * 1.6f,
+                        NextCityDebrisFloat() * 1.2f,
+                        (NextCityDebrisFloat() - 0.5f) * 1.6f);
+                    float s = 0.25f + NextCityDebrisFloat() * 0.35f;
+                    Basis rot = Basis.FromEuler(new Vector3(
+                        NextCityDebrisFloat() * MathF.Tau,
+                        NextCityDebrisFloat() * MathF.Tau,
+                        NextCityDebrisFloat() * MathF.Tau)).Scaled(new Vector3(s, s * 0.65f, s));
+                    _debris.SpawnDetachedPart(
+                        chipMesh,
+                        new Transform3D(rot, impactPos + off),
+                        impactPos,
+                        Vector3.Up * 1.4f,
+                        roleIndex: 2f,
+                        impulseScale: 0.75f,
+                        applyScorch: true,
+                        lifetime: 3.5f);
+                }
+            }
+        }
+    }
+
+    private ArrayMesh ResolveArchitecturalDebrisMesh(CgaMaterialClass matClass) => matClass switch
+    {
+        CgaMaterialClass.FortressStone => _debrisStoneMesh ??= BuildArchitecturalChunkMesh(new Color(0.14f, 0.12f, 0.10f), roughness: 0.92f, flatSlab: false),
+        CgaMaterialClass.Concrete => _debrisStoneMesh ??= BuildArchitecturalChunkMesh(new Color(0.28f, 0.27f, 0.25f), roughness: 0.88f, flatSlab: false),
+        CgaMaterialClass.Masonry => _debrisBrickMesh ??= BuildArchitecturalChunkMesh(new Color(0.36f, 0.19f, 0.12f), roughness: 0.86f, flatSlab: false),
+        CgaMaterialClass.Steel => _debrisSteelMesh ??= BuildArchitecturalChunkMesh(new Color(0.20f, 0.22f, 0.24f), roughness: 0.52f, flatSlab: true),
+        _ => _debrisSlateMesh ??= BuildArchitecturalChunkMesh(new Color(0.08f, 0.10f, 0.12f), roughness: 0.80f, flatSlab: true)
+    };
+
+    private static ArrayMesh BuildArchitecturalChunkMesh(Color linearAlbedo, float roughness, bool flatSlab)
+    {
+        var box = new BoxMesh
+        {
+            Size = flatSlab ? new Vector3(1.1f, 0.22f, 0.85f) : new Vector3(0.85f, 0.65f, 0.72f)
+        };
+        var src = box.GetMeshArrays();
+        var verts = src[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+        var norms = src[(int)Mesh.ArrayType.Normal].AsVector3Array();
+        var idx = src[(int)Mesh.ArrayType.Index].AsInt32Array();
+        var uvs = new Vector2[verts.Length];
+        var uv2s = new Vector2[verts.Length];
+        var cols = new Color[verts.Length];
+        var uv0 = new Vector2(linearAlbedo.R, linearAlbedo.G);
+        var uv1 = new Vector2(linearAlbedo.B, roughness);
+        var col = new Color(0.85f, 0.5f, 0.3f, 0.5f);
+        for (int i = 0; i < verts.Length; i++)
+        {
+            uvs[i] = uv0;
+            uv2s[i] = uv1;
+            cols[i] = col;
+        }
+        var arrays = new Godot.Collections.Array();
+        arrays.Resize((int)Mesh.ArrayType.Max);
+        arrays[(int)Mesh.ArrayType.Vertex] = verts;
+        arrays[(int)Mesh.ArrayType.Normal] = norms;
+        arrays[(int)Mesh.ArrayType.TexUV] = uvs;
+        arrays[(int)Mesh.ArrayType.TexUV2] = uv2s;
+        arrays[(int)Mesh.ArrayType.Color] = cols;
+        arrays[(int)Mesh.ArrayType.Index] = idx;
+        var mesh = new ArrayMesh();
+        mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+        return mesh;
+    }
+
+    private float NextCityDebrisFloat()
+    {
+        uint x = _cityDebrisRng;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        _cityDebrisRng = x;
+        return (x & 0x00FFFFFFu) / 16777216f;
     }
 
     private void ConsumeTreeEvents(MatchState state, IReadOnlyList<ISimEvent> events, Vector3 camPos, bool hasCam)

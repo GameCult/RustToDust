@@ -618,7 +618,8 @@ namespace RustToDust.Core
             SpectatorState spec,
             TerrainField? terrain,
             IReadOnlyList<ArenaBoxSpec>? coverBoxes,
-            SionMapData? sionMap = null)
+            SionMapData? sionMap = null,
+            SionCityDestructionState? sionCity = null)
         {
             if (spec.Tier == SpectatorTier.Tourist && sionMap is null)
             {
@@ -629,14 +630,19 @@ namespace RustToDust.Core
                 return GetPerimeterSlot(spec);
             }
 
+            bool IsBlocked(float bx, float bz, float bpad) =>
+                sionCity is not null
+                    ? sionCity.IsSolidBuildingAtXz(bx, bz, bpad)
+                    : (sionMap is not null && sionMap.IsInsideAnyBuildingXz(bx, bz, bpad));
+
             if (spec.Tier == SpectatorTier.Tourist)
             {
-                // On Sion, keep Tourist perimeter slots clear of buildings as the ring moves
+                // On Sion, keep Tourist perimeter slots clear of standing buildings as the ring moves
                 var (px, pz) = GetPerimeterSlot(spec);
                 float maxB = ArenaHalfExtent - 18f;
                 px = Math.Clamp(px, -maxB, maxB);
                 pz = Math.Clamp(pz, -maxB, maxB);
-                if (!sionMap!.IsInsideAnyBuildingXz(px, pz, 4.0f))
+                if (!IsBlocked(px, pz, 4.0f))
                 {
                     return (px, pz);
                 }
@@ -648,7 +654,7 @@ namespace RustToDust.Core
                         float ang = spec.RingAngle + aSign * (rStep + 1) * 0.03f;
                         float cx = Math.Clamp(MathF.Cos(ang) * rr, -maxB, maxB);
                         float cz = Math.Clamp(MathF.Sin(ang) * rr, -maxB, maxB);
-                        if (!sionMap.IsInsideAnyBuildingXz(cx, cz, 4.0f))
+                        if (!IsBlocked(cx, cz, 4.0f))
                         {
                             return (cx, cz);
                         }
@@ -681,7 +687,7 @@ namespace RustToDust.Core
 
                     if (sionMap is not null)
                     {
-                        if (sionMap.IsInsideAnyBuildingXz(cx, cz, 3.8f))
+                        if (IsBlocked(cx, cz, 3.8f))
                         {
                             continue;
                         }

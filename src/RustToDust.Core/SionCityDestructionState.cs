@@ -1,0 +1,610 @@
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+
+namespace RustToDust.Core
+{
+    public sealed class BuildingDamageState
+    {
+        public ulong CollapsedMask { get; set; }
+        public ulong DamagedMask { get; set; }
+        public float[]? ZoneHp { get; set; }
+    }
+
+    /// <summary>
+    /// Authoritative match-lifetime structural damage and cascading collapse state for the Sion RCGA city.
+    /// Sparse per-building allocation: untouched buildings consume 0 extra RAM until struck.
+    /// </summary>
+    public sealed class SionCityDestructionState
+    {
+        private const int SpatialGridRes = 64;
+        private const float ArenaSizeMeters = SionCityCatalog.TileGrid * SionCityCatalog.TileSizeMeters;
+        private const float ArenaHalfExtent = ArenaSizeMeters * 0.5f;
+        private const float SpatialCellSize = ArenaSizeMeters / SpatialGridRes;
+        public const float SmallArmsMinDamage = 20f;
+        public const float GlassSmallArmsMinDamage = 14f;
+        public const float StructuralBlastDamageScale = 4.5f;
+
+        private readonly SionCityCatalog _catalog;
+        private readonly Dictionary<ushort, BuildingDamageState> _buildings = new();
+        private readonly ushort[][] _cellBuildings;
+        private readonly int[] _tileColVersions = new int[SionCityCatalog.TileCount];
+        private readonly int[] _tileRenderVersions = new int[SionCityCatalog.TileCount];
+        private readonly int[] _tileDamageVersions = new int[SionCityCatalog.TileCount];
+
+        public SionCityDestructionState(SionCityCatalog catalog)
+        {
+            _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
+            var buckets = new List<ushort>[SpatialGridRes * SpatialGridRes];
+            for (int i = 0; i < buckets.Length; i++)
+            {
+                buckets[i] = new List<ushort>(2);
+            }
+
+            var bldgs = _catalog.Buildings;
+            for (int i = 0; i < bldgs.Count; i++)
+            {
+                var b = bldgs[i];
+                WorldToCell(b.BoundsMin.X, b.BoundsMin.Z, out int minCx, out int minCz);
+                WorldToCell(b.BoundsMax.X, b.BoundsMax.Z, out int maxCx, out int maxCz);
+                for (int cz = minCz; cz <= maxCz; cz++)
+                {
+                    for (int cx = minCx; cx <= maxCx; cx++)
+                    {
+                        buckets[cz * SpatialGridRes + cx].Add(b.BuildingId);
+                    }
+                }
+            }
+
+            _cellBuildings = new ushort[buckets.Length][];
+            for (int i = 0; i < buckets.Length; i++)
+            {
+                _cellBuildings[i] = buckets[i].Count == 0 ? Array.Empty<ushort>() : buckets[i].ToArray();
+            }
+        }
+
+        public SionCityCatalog Catalog => _catalog;
+        public IReadOnlyDictionary<ushort, BuildingDamageState> DamagedBuildings => _buildings;
+        public int[] TileColVersions => _tileColVersions;
+        public int[] TileRenderVersions => _tileRenderVersions;
+        public int[] TileDamageVersions => _tileDamageVersions;
+        public int RenderVersion { get; private set; }
+
+        public ulong GetCollapsedMask(ushort buildingId) =>
+            _buildings.TryGetValue(buildingId, out var st) ? st.CollapsedMask : 0UL;
+
+        public ulong GetDamagedMask(ushort buildingId) =>
+            _buildings.TryGetValue(buildingId, out var st) ? st.DamagedMask : 0UL;
+
+        public bool IsZoneCollapsed(ushort buildingId, int zoneIndex)
+        {
+            if ((uint)zoneIndex >= 64u)
+            {
+                return false;
+            }
+            return (GetCollapsedMask(buildingId) & (1UL << zoneIndex)) != 0UL;
+        }
+
+        public bool IsBuildingFullyCollapsed(ushort buildingId)
+        {
+            if (buildingId >= _catalog.Buildings.Count)
+            {
+                return false;
+            }
+            byte zCnt = _catalog.Buildings[buildingId].ZoneCount;
+            ulong allMask = zCnt == 64 ? ulong.MaxValue : ((1UL << zCnt) - 1UL);
+            return (GetCollapsedMask(buildingId) & allMask) == allMask;
+        }
+
+        public static float GetMaterialDamageMultiplier(CgaMaterialClass matClass) => matClass switch
+        {
+            CgaMaterialClass.FortressStone => 0.45f,
+            CgaMaterialClass.Concrete => 0.65f,
+            CgaMaterialClass.Masonry => 0.85f,
+            CgaMaterialClass.Steel => 0.75f,
+            CgaMaterialClass.TimberOrGlass => 1.25f,
+            _ => 0.80f
+        };
+
+        public int ApplyBlastDamage(
+            Vector3 hitPt,
+            float splashRadius,
+            float rawDamage,
+            List<BuildingFractureEvent>? outFractures = null,
+            List<TerrainStampEvent>? outRubbleStamps = null)
+        {
+            if (_catalog.Buildings.Count == 0 || rawDamage <= 0f || !float.IsFinite(rawDamage))
+            {
+                return 0;
+            }
+
+            float effRadius = MathF.Max(1.5f, splashRadius);
+            float effRadiusSq = effRadius * effRadius;
+            WorldToCell(hitPt.X - effRadius - 0.5f, hitPt.Z - effRadius - 0.5f, out int minCx, out int minCz);
+            WorldToCell(hitPt.X + effRadius + 0.5f, hitPt.Z + effRadius + 0.5f, out int maxCx, out int maxCz);
+
+            var visited = new HashSet<ushort>();
+            int changedBuildings = 0;
+
+            for (int cz = minCz; cz <= maxCz; cz++)
+            {
+                for (int cx = minCx; cx <= maxCx; cx++)
+                {
+                    ushort[] cellList = _cellBuildings[cz * SpatialGridRes + cx];
+                    for (int ci = 0; ci < cellList.Length; ci++)
+                    {
+                        ushort bId = cellList[ci];
+                        if (!visited.Add(bId))
+                        {
+                            continue;
+                        }
+
+                        var b = _catalog.Buildings[bId];
+                        if (DistanceSqToAabb(hitPt, b.BoundsMin, b.BoundsMax) > effRadiusSq)
+                        {
+                            continue;
+                        }
+
+                        ulong allMask = b.ZoneCount == 64 ? ulong.MaxValue : ((1UL << b.ZoneCount) - 1UL);
+                        _buildings.TryGetValue(bId, out var state);
+                        ulong prevCollapsed = state?.CollapsedMask ?? 0UL;
+                        ulong prevDamaged = state?.DamagedMask ?? 0UL;
+                        if ((prevCollapsed & allMask) == allMask)
+                        {
+                            continue;
+                        }
+
+                        var zones = _catalog.GetZonesForBuilding(bId);
+                        ulong directCollapsed = 0UL;
+                        ulong nextDamaged = prevDamaged;
+                        bool hpChanged = false;
+                        CgaMaterialClass hitMatClass = CgaMaterialClass.Masonry;
+                        float bestZoneDistSq = float.PositiveInfinity;
+
+                        for (int z = 0; z < zones.Length; z++)
+                        {
+                            ulong bit = 1UL << z;
+                            if ((prevCollapsed & bit) != 0UL)
+                            {
+                                continue;
+                            }
+
+                            ref readonly var zm = ref zones[z];
+                            float dSq = DistanceSqToAabb(hitPt, zm.BoundsMin, zm.BoundsMax);
+                            if (dSq > effRadiusSq)
+                            {
+                                continue;
+                            }
+
+                            float minReqDmg = zm.MaterialClass == CgaMaterialClass.TimberOrGlass
+                                ? GlassSmallArmsMinDamage
+                                : SmallArmsMinDamage;
+                            if (rawDamage < minReqDmg)
+                            {
+                                continue;
+                            }
+
+                            float dist = MathF.Sqrt(dSq);
+                            float atten = 1f - 0.65f * Math.Clamp(dist / effRadius, 0f, 1f);
+                            float scaledDmg = rawDamage * StructuralBlastDamageScale * GetMaterialDamageMultiplier(zm.MaterialClass) * atten;
+                            if (scaledDmg <= 0f)
+                            {
+                                continue;
+                            }
+
+                            if (state is null)
+                            {
+                                state = new BuildingDamageState();
+                                _buildings[bId] = state;
+                            }
+                            if (state.ZoneHp is null)
+                            {
+                                state.ZoneHp = new float[b.ZoneCount];
+                                for (int k = 0; k < zones.Length; k++)
+                                {
+                                    state.ZoneHp[k] = (prevCollapsed & (1UL << k)) != 0UL ? 0f : zones[k].MaxHp;
+                                }
+                            }
+
+                            float nextHp = MathF.Max(0f, state.ZoneHp[z] - scaledDmg);
+                            if (nextHp != state.ZoneHp[z])
+                            {
+                                state.ZoneHp[z] = nextHp;
+                                hpChanged = true;
+                            }
+
+                            if (dSq < bestZoneDistSq)
+                            {
+                                bestZoneDistSq = dSq;
+                                hitMatClass = zm.MaterialClass;
+                            }
+
+                            if (nextHp <= zm.MaxHp * 0.5f)
+                            {
+                                nextDamaged |= bit;
+                            }
+                            if (nextHp <= 0f)
+                            {
+                                directCollapsed |= bit;
+                            }
+                        }
+
+                        if (!hpChanged && directCollapsed == 0UL && nextDamaged == prevDamaged)
+                        {
+                            continue;
+                        }
+
+                        ulong nextCollapsed = prevCollapsed;
+                        ulong newlyCollapsed = 0UL;
+                        if (directCollapsed != 0UL)
+                        {
+                            nextCollapsed = _catalog.ComputeUnsupportedCollapsedMask(bId, prevCollapsed | directCollapsed);
+                            newlyCollapsed = nextCollapsed & ~prevCollapsed;
+                            nextDamaged |= nextCollapsed;
+                            if (state!.ZoneHp is not null && newlyCollapsed != 0UL)
+                            {
+                                for (int z = 0; z < zones.Length; z++)
+                                {
+                                    if ((newlyCollapsed & (1UL << z)) != 0UL)
+                                    {
+                                        state.ZoneHp[z] = 0f;
+                                    }
+                                }
+                            }
+                        }
+
+                        state!.CollapsedMask = nextCollapsed;
+                        state.DamagedMask = nextDamaged;
+
+                        int tileIdx = b.Tz * SionCityCatalog.TileGrid + b.Tx;
+                        if (newlyCollapsed != 0UL)
+                        {
+                            _tileColVersions[tileIdx]++;
+                            _tileRenderVersions[tileIdx]++;
+                        }
+
+                        bool maskChanged = nextCollapsed != prevCollapsed || nextDamaged != prevDamaged;
+                        if (maskChanged)
+                        {
+                            _tileDamageVersions[tileIdx]++;
+                            RenderVersion++;
+                            changedBuildings++;
+
+                            outFractures?.Add(new BuildingFractureEvent
+                            {
+                                BuildingId = bId,
+                                CollapsedMask = nextCollapsed,
+                                DamagedMask = nextDamaged,
+                                NewlyCollapsedMask = newlyCollapsed,
+                                ImpactX = hitPt.X,
+                                ImpactY = hitPt.Y,
+                                ImpactZ = hitPt.Z,
+                                MaterialClass = (byte)hitMatClass
+                            });
+
+                            if (newlyCollapsed != 0UL && outRubbleStamps is not null)
+                            {
+                                EmitRubbleStampsForNewlyCollapsed(in b, zones, newlyCollapsed, nextCollapsed == allMask, outRubbleStamps);
+                            }
+                        }
+                    }
+                }
+            }
+
+            return changedBuildings;
+        }
+
+        private static void EmitRubbleStampsForNewlyCollapsed(
+            in CgaBuildingMeta b,
+            ReadOnlySpan<CgaZoneMeta> zones,
+            ulong newlyCollapsed,
+            bool fullyCollapsed,
+            List<TerrainStampEvent> outRubbleStamps)
+        {
+            Vector3 sumPos = Vector3.Zero;
+            float totalMass = 0f;
+            float minX = float.PositiveInfinity, maxX = float.NegativeInfinity;
+            float minZ = float.PositiveInfinity, maxZ = float.NegativeInfinity;
+            int groundZoneHits = 0;
+
+            for (int z = 0; z < zones.Length; z++)
+            {
+                if ((newlyCollapsed & (1UL << z)) == 0UL)
+                {
+                    continue;
+                }
+                ref readonly var zm = ref zones[z];
+                bool isGroundAdjacent = zm.Kind == CgaZoneKind.Plinth ||
+                    zm.Kind == CgaZoneKind.InteriorCore ||
+                    zm.BoundsMin.Y <= b.GroundY + 5.5f;
+                if (!isGroundAdjacent && !fullyCollapsed)
+                {
+                    continue;
+                }
+
+                groundZoneHits++;
+                Vector3 c = 0.5f * (zm.BoundsMin + zm.BoundsMax);
+                float w = MathF.Max(100f, zm.MassKg);
+                sumPos += c * w;
+                totalMass += w;
+                if (zm.BoundsMin.X < minX) minX = zm.BoundsMin.X;
+                if (zm.BoundsMax.X > maxX) maxX = zm.BoundsMax.X;
+                if (zm.BoundsMin.Z < minZ) minZ = zm.BoundsMin.Z;
+                if (zm.BoundsMax.Z > maxZ) maxZ = zm.BoundsMax.Z;
+            }
+
+            if (groundZoneHits == 0 || totalMass <= 0f)
+            {
+                return;
+            }
+
+            Vector3 center = sumPos / totalMass;
+            float halfSpanX = 0.5f * (maxX - minX);
+            float halfSpanZ = 0.5f * (maxZ - minZ);
+            float radius = Math.Clamp(MathF.Max(halfSpanX, halfSpanZ) * 0.92f, 3.0f, 15.0f);
+            float heightDelta = fullyCollapsed
+                ? Math.Clamp(0.65f + MathF.Min(0.45f, (b.RoofY - b.GroundY) * 0.025f), 0.55f, 1.10f)
+                : Math.Clamp(0.45f + groundZoneHits * 0.08f, 0.45f, 0.95f);
+
+            outRubbleStamps.Add(new TerrainStampEvent
+            {
+                Kind = (byte)TerrainStampKind.Rubble,
+                X = center.X,
+                Z = center.Z,
+                Radius = radius,
+                Depth = heightDelta,
+                Yaw = (b.BuildingId * 0.73f) % MathF.Tau
+            });
+            outRubbleStamps.Add(new TerrainStampEvent
+            {
+                Kind = (byte)TerrainStampKind.Scorch,
+                X = center.X,
+                Z = center.Z,
+                Radius = Math.Clamp(radius * 1.15f, 3.5f, 10.0f)
+            });
+        }
+
+        public bool ApplyFractureState(ushort buildingId, ulong collapsedMask, ulong damagedMask)
+        {
+            if (buildingId >= _catalog.Buildings.Count)
+            {
+                return false;
+            }
+
+            var b = _catalog.Buildings[buildingId];
+            ulong allMask = b.ZoneCount == 64 ? ulong.MaxValue : ((1UL << b.ZoneCount) - 1UL);
+            collapsedMask &= allMask;
+            damagedMask = (damagedMask & allMask) | collapsedMask;
+
+            _buildings.TryGetValue(buildingId, out var existing);
+            ulong prevCollapsed = existing?.CollapsedMask ?? 0UL;
+            ulong prevDamaged = existing?.DamagedMask ?? 0UL;
+
+            // Monotonic within a match unless RepairAll is called
+            ulong nextCollapsed = prevCollapsed | collapsedMask;
+            ulong nextDamaged = prevDamaged | damagedMask | nextCollapsed;
+
+            if (nextCollapsed == prevCollapsed && nextDamaged == prevDamaged)
+            {
+                return false;
+            }
+
+            if (existing is null)
+            {
+                existing = new BuildingDamageState();
+                _buildings[buildingId] = existing;
+            }
+            existing.CollapsedMask = nextCollapsed;
+            existing.DamagedMask = nextDamaged;
+
+            if (existing.ZoneHp is not null)
+            {
+                var zones = _catalog.GetZonesForBuilding(buildingId);
+                for (int z = 0; z < zones.Length; z++)
+                {
+                    ulong bit = 1UL << z;
+                    if ((nextCollapsed & bit) != 0UL)
+                    {
+                        existing.ZoneHp[z] = 0f;
+                    }
+                    else if ((nextDamaged & bit) != 0UL && existing.ZoneHp[z] > zones[z].MaxHp * 0.5f)
+                    {
+                        existing.ZoneHp[z] = zones[z].MaxHp * 0.5f;
+                    }
+                }
+            }
+
+            int tileIdx = b.Tz * SionCityCatalog.TileGrid + b.Tx;
+            if (nextCollapsed != prevCollapsed)
+            {
+                _tileColVersions[tileIdx]++;
+                _tileRenderVersions[tileIdx]++;
+            }
+            _tileDamageVersions[tileIdx]++;
+            RenderVersion++;
+            return true;
+        }
+
+        public void ApplyScarEntries(IEnumerable<BuildingScarEntry> entries)
+        {
+            if (entries is null)
+            {
+                return;
+            }
+            foreach (var e in entries)
+            {
+                if (e.CollapsedMask != 0UL || e.DamagedMask != 0UL)
+                {
+                    ApplyFractureState(e.BldgId, e.CollapsedMask, e.DamagedMask);
+                }
+            }
+        }
+
+        public void RepairAll()
+        {
+            if (_buildings.Count == 0)
+            {
+                return;
+            }
+
+            bool anyChanged = false;
+            foreach (var kv in _buildings)
+            {
+                var b = _catalog.Buildings[kv.Key];
+                int tileIdx = b.Tz * SionCityCatalog.TileGrid + b.Tx;
+                if (kv.Value.CollapsedMask != 0UL)
+                {
+                    _tileColVersions[tileIdx]++;
+                    _tileRenderVersions[tileIdx]++;
+                }
+                if (kv.Value.DamagedMask != 0UL || kv.Value.CollapsedMask != 0UL)
+                {
+                    _tileDamageVersions[tileIdx]++;
+                    anyChanged = true;
+                }
+            }
+
+            _buildings.Clear();
+            if (anyChanged)
+            {
+                RenderVersion++;
+            }
+        }
+
+        /// <summary>
+        /// Fork 3 Option A: distinguishes intact/standing buildings from leveled rubble footprints.
+        /// Once a building (or the ground-supported zones overlapping (x, z)) collapses, the
+        /// footprint becomes walkable rubble cover for spawns, drop pods, salvage, and AI.
+        /// </summary>
+        public bool IsSolidBuildingAtXz(float x, float z, float padding = 0f)
+        {
+            float pad = MathF.Max(0f, padding);
+            WorldToCell(x - pad, z - pad, out int minCx, out int minCz);
+            WorldToCell(x + pad, z + pad, out int maxCx, out int maxCz);
+
+            for (int cz = minCz; cz <= maxCz; cz++)
+            {
+                for (int cx = minCx; cx <= maxCx; cx++)
+                {
+                    ushort[] cellList = _cellBuildings[cz * SpatialGridRes + cx];
+                    for (int ci = 0; ci < cellList.Length; ci++)
+                    {
+                        ushort bId = cellList[ci];
+                        var b = _catalog.Buildings[bId];
+                        if (x < b.BoundsMin.X - pad || x > b.BoundsMax.X + pad ||
+                            z < b.BoundsMin.Z - pad || z > b.BoundsMax.Z + pad)
+                        {
+                            continue;
+                        }
+
+                        ulong collapsed = GetCollapsedMask(bId);
+                        if (collapsed == 0UL)
+                        {
+                            return true;
+                        }
+
+                        ulong allMask = b.ZoneCount == 64 ? ulong.MaxValue : ((1UL << b.ZoneCount) - 1UL);
+                        if ((collapsed & allMask) == allMask)
+                        {
+                            continue;
+                        }
+
+                        var zones = _catalog.GetZonesForBuilding(bId);
+                        bool hasUpperStanding = (~collapsed & ~1UL & allMask) != 0UL;
+                        for (int zi = 0; zi < zones.Length; zi++)
+                        {
+                            if ((collapsed & (1UL << zi)) != 0UL)
+                            {
+                                continue;
+                            }
+                            ref readonly var zm = ref zones[zi];
+                            if (zm.Kind == CgaZoneKind.Plinth && !hasUpperStanding && zm.BoundsMax.Y <= b.GroundY + 0.65f)
+                            {
+                                continue;
+                            }
+                            if (x >= zm.BoundsMin.X - pad && x <= zm.BoundsMax.X + pad &&
+                                z >= zm.BoundsMin.Z - pad && z <= zm.BoundsMax.Z + pad)
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        public bool TryGetActiveRoofAt(float x, float z, float padding, out CgaBuildingMeta building, out float activeRoofY)
+        {
+            float pad = MathF.Max(0f, padding);
+            WorldToCell(x - pad, z - pad, out int minCx, out int minCz);
+            WorldToCell(x + pad, z + pad, out int maxCx, out int maxCz);
+
+            bool found = false;
+            building = default;
+            activeRoofY = float.NegativeInfinity;
+
+            for (int cz = minCz; cz <= maxCz; cz++)
+            {
+                for (int cx = minCx; cx <= maxCx; cx++)
+                {
+                    ushort[] cellList = _cellBuildings[cz * SpatialGridRes + cx];
+                    for (int ci = 0; ci < cellList.Length; ci++)
+                    {
+                        ushort bId = cellList[ci];
+                        var b = _catalog.Buildings[bId];
+                        if (x < b.BoundsMin.X - pad || x > b.BoundsMax.X + pad ||
+                            z < b.BoundsMin.Z - pad || z > b.BoundsMax.Z + pad)
+                        {
+                            continue;
+                        }
+
+                        ulong collapsed = GetCollapsedMask(bId);
+                        ulong allMask = b.ZoneCount == 64 ? ulong.MaxValue : ((1UL << b.ZoneCount) - 1UL);
+                        if ((collapsed & allMask) == allMask)
+                        {
+                            continue;
+                        }
+
+                        var zones = _catalog.GetZonesForBuilding(bId);
+                        for (int zi = 0; zi < zones.Length; zi++)
+                        {
+                            if ((collapsed & (1UL << zi)) != 0UL)
+                            {
+                                continue;
+                            }
+                            ref readonly var zm = ref zones[zi];
+                            if (x >= zm.BoundsMin.X - pad && x <= zm.BoundsMax.X + pad &&
+                                z >= zm.BoundsMin.Z - pad && z <= zm.BoundsMax.Z + pad &&
+                                zm.BoundsMax.Y > activeRoofY)
+                            {
+                                activeRoofY = zm.BoundsMax.Y;
+                                building = b;
+                                found = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            return found;
+        }
+
+        private static void WorldToCell(float x, float z, out int cx, out int cz)
+        {
+            float nx = (x + ArenaHalfExtent) / SpatialCellSize;
+            float nz = (z + ArenaHalfExtent) / SpatialCellSize;
+            cx = Math.Clamp((int)MathF.Floor(nx), 0, SpatialGridRes - 1);
+            cz = Math.Clamp((int)MathF.Floor(nz), 0, SpatialGridRes - 1);
+        }
+
+        private static float DistanceSqToAabb(Vector3 p, Vector3 min, Vector3 max)
+        {
+            float dx = p.X < min.X ? min.X - p.X : (p.X > max.X ? p.X - max.X : 0f);
+            float dy = p.Y < min.Y ? min.Y - p.Y : (p.Y > max.Y ? p.Y - max.Y : 0f);
+            float dz = p.Z < min.Z ? min.Z - p.Z : (p.Z > max.Z ? p.Z - max.Z : 0f);
+            return dx * dx + dy * dy + dz * dz;
+        }
+    }
+}

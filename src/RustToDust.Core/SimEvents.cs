@@ -35,6 +35,7 @@ namespace RustToDust.Core
     [Union(12, typeof(DropPodEvent))]
     [Union(13, typeof(OrdnanceNodeEvent))]
     [Union(14, typeof(MatchStartedEvent))]
+    [Union(15, typeof(BuildingFractureEvent))]
     [Union(16, typeof(TreeStateEvent))]
     [Union(17, typeof(ArenaRepairEvent))]
     public interface ISimEvent
@@ -502,6 +503,19 @@ namespace RustToDust.Core
     {
         [Key(0)] public uint MatchGeneration { get; set; }
         [Key(1)] public LobbySnapshotDto Snapshot { get; set; } = new();
+    }
+
+    [MessagePackObject]
+    public sealed class BuildingFractureEvent : ISimEvent
+    {
+        [Key(0)] public ushort BuildingId { get; set; }
+        [Key(1)] public ulong CollapsedMask { get; set; }
+        [Key(2)] public ulong DamagedMask { get; set; }
+        [Key(3)] public ulong NewlyCollapsedMask { get; set; }
+        [Key(4)] public float ImpactX { get; set; }
+        [Key(5)] public float ImpactY { get; set; }
+        [Key(6)] public float ImpactZ { get; set; }
+        [Key(7)] public byte MaterialClass { get; set; }
     }
 
     [MessagePackObject]

@@ -964,6 +964,10 @@ namespace RustToDust.Net
             {
                 _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, local.X, local.Z, halfTileRadius: 1);
             }
+            if (_viewState.SionCity is not null)
+            {
+                _predTileSync.SyncBuildingWindow(_predWorld, _viewState.SionCity, local.X, local.Z, halfTileRadius: 1);
+            }
             if (_viewState.SionTrees is not null)
             {
                 _predTileSync.SyncTreeWindow(_predWorld, _viewState.SionTrees, local.X, local.Z, halfTileRadius: 1);
@@ -1095,7 +1099,7 @@ namespace RustToDust.Net
         }
 
         private DropSurfaceSample QueryLocalDropSurface(float x, float z, float footRadius, float referenceMaxY) =>
-            ArenaSession.QueryDropSurface(_viewState, _predWorld, x, z, footRadius, referenceMaxY);
+            ArenaSession.QueryDropSurface(_viewState, _predWorld, x, z, footRadius, referenceMaxY, _predTileSync);
 
         private OrbitalPod? FindActivePodForContender(int contenderId)
         {
@@ -1235,6 +1239,10 @@ namespace RustToDust.Net
             {
                 _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, local.X, local.Z, halfTileRadius: 1);
             }
+            if (_viewState.SionCity is not null)
+            {
+                _predTileSync.SyncBuildingWindow(_predWorld, _viewState.SionCity, local.X, local.Z, halfTileRadius: 1);
+            }
             if (_viewState.SionTrees is not null)
             {
                 _predTileSync.SyncTreeWindow(_predWorld, _viewState.SionTrees, local.X, local.Z, halfTileRadius: 1);
@@ -1346,6 +1354,10 @@ namespace RustToDust.Net
             if (_predWorld is not null && _viewState.Terrain.IsHeightmapMode)
             {
                 _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, local.X, local.Z, halfTileRadius: 1);
+            }
+            if (_predWorld is not null && _viewState.SionCity is not null)
+            {
+                _predTileSync.SyncBuildingWindow(_predWorld, _viewState.SionCity, local.X, local.Z, halfTileRadius: 1);
             }
             if (_predWorld is not null && _viewState.SionTrees is not null)
             {
@@ -1742,6 +1754,13 @@ namespace RustToDust.Net
                     case TerrainStampEvent stamp:
                         ApplyTerrainStamp(stamp);
                         break;
+                    case BuildingFractureEvent bldgEv:
+                        if (_viewState.ApplyBuildingFracture(bldgEv.BuildingId, bldgEv.CollapsedMask, bldgEv.DamagedMask, recordInLedger: true) &&
+                            _predWorld is not null && _viewState.SionCity is not null)
+                        {
+                            _predTileSync.FlushDirtyBuildingTiles(_predWorld, _viewState.SionCity, maxTilesPerTick: 16);
+                        }
+                        break;
                     case TreeStateEvent treeEv:
                         if (_viewState.ApplyTreeState(treeEv.TreeId, (SionTreeState)treeEv.State, recordInLedger: true) &&
                             _predWorld is not null && _viewState.SionTrees is not null)
@@ -1754,6 +1773,10 @@ namespace RustToDust.Net
                         if (_predWorld is not null && _viewState.Terrain.IsHeightmapMode)
                         {
                             _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, LocalContender.X, LocalContender.Z, halfTileRadius: 1);
+                        }
+                        if (_predWorld is not null && _viewState.SionCity is not null)
+                        {
+                            _predTileSync.FlushDirtyBuildingTiles(_predWorld, _viewState.SionCity, maxTilesPerTick: 16);
                         }
                         if (_predWorld is not null && _viewState.SionTrees is not null)
                         {

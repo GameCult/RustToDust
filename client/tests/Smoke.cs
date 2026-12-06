@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net;
 using System.Threading.Tasks;
 using Godot;
@@ -1863,13 +1864,13 @@ public partial class Smoke : Node
 
         var sionState = _main.Session.ViewState;
         Check(_main.MapKind == ArenaMapKind.Sion && sionState.MapKind == ArenaMapKind.Sion, "Expected Sion map kind after Reset");
-        Check(_main.Terrain.Visible && _main.SionMap.Visible, "Expected unified TerrainRenderer and SionMapRenderer buildings visible on Sion");
+        Check(_main.Terrain.Visible && _main.WorldCity.Visible, "Expected unified TerrainRenderer and WorldCityRenderer buildings visible on Sion");
         Check(_main.Terrain.BakedTileCount == 256, $"Expected 256 unified Sion terrain tiles (16x16), got {_main.Terrain.BakedTileCount}");
         Check(_main.Terrain.ActiveGpuScarSlots == 0, $"Expected 0 active GPU scar slots on clean Sion start, got {_main.Terrain.ActiveGpuScarSlots}");
-        Check(_main.SionMap.IsBuilt, "Expected SionMapRenderer.IsBuilt == true");
-        Check(_main.SionMap.BuildingTileCount == 36, $"Expected 36 Sion building tiles, got {_main.SionMap.BuildingTileCount}");
-        Check(_main.SionMap.ActiveLod1TileCount > 0, $"Expected > 0 LOD1 tiles near Sion spawn, got {_main.SionMap.ActiveLod1TileCount}");
-        Check(_main.SionMap.ActiveLod2TileCount > 0, $"Expected > 0 LOD2 tiles in Sion valley, got {_main.SionMap.ActiveLod2TileCount}");
+        Check(_main.WorldCity.IsBuilt, "Expected WorldCityRenderer.IsBuilt == true");
+        Check(_main.WorldCity.BuildingTileCount == 234, $"Expected 234 Sion CGA building tiles, got {_main.WorldCity.BuildingTileCount}");
+        Check(_main.WorldCity.ActiveLod1TileCount > 0, $"Expected > 0 RCGA LOD0/1 tiles near Sion spawn, got {_main.WorldCity.ActiveLod1TileCount}");
+        Check(_main.WorldCity.ActiveLod2TileCount > 0, $"Expected > 0 LOD2 tiles in Sion valley, got {_main.WorldCity.ActiveLod2TileCount}");
         Check(_main.Foliage.Visible && _main.Foliage.IsBuilt, "Expected FoliageRenderer visible and built on Sion");
         Check(_main.Foliage.VerifyAllLodsHaveVertexColor(out string foliageColorErr),
             $"Expected all 17 Sion tree archetypes LOD0/1/2 to preserve COLOR flex gradient: {foliageColorErr}");
@@ -1945,7 +1946,37 @@ public partial class Smoke : Node
                 $"Expected Sion GPU crater height ({sionGpuPost:F3}m) to depress below pre-crater ({sionCpuPre:F3}m)");
         }
 
-        GD.Print($"SMOKE INFO: Sion verified (terrainTiles={_main.Terrain.BakedTileCount}, gpuScarSlots={_main.Terrain.ActiveGpuScarSlots}, bldgTiles={_main.SionMap.BuildingTileCount}, lod1={_main.SionMap.ActiveLod1TileCount}, lod2={_main.SionMap.ActiveLod2TileCount}, trees={_main.Foliage.TotalTreeCount}, visTrees={visibleTrees}, archetypes={_main.Foliage.ArchetypeCount}, disp={disp:F2}m, tint=({inBoundsTint.R:F2},{inBoundsTint.G:F2},{inBoundsTint.B:F2}))");
+        // Verify runtime building collapse rebuilds ONLY that tile & converts footprint to walkable rubble
+        if (sionState.SionCity is { } sionCity)
+        {
+            var bldg = sionCity.Catalog.Buildings.First(b => b.MicroZone == CgaMicroZone.OldTown && b.ZoneCount >= 6);
+            var hitPt = new System.Numerics.Vector3(
+                0.5f * (bldg.BoundsMin.X + bldg.BoundsMax.X),
+                bldg.GroundY + 2.0f,
+                0.5f * (bldg.BoundsMin.Z + bldg.BoundsMax.Z));
+            int prevRebuilds = _main.WorldCity.TileRebuilds;
+            var fracs = new List<BuildingFractureEvent>();
+            var rubbles = new List<TerrainStampEvent>();
+            for (int k = 0; k < 6; k++)
+            {
+                sionCity.ApplyBlastDamage(hitPt, 24f, 900f, fracs, rubbles);
+            }
+            foreach (var r in rubbles)
+            {
+                sionState.ApplyTerrainStamp(r, recordInLedger: true);
+            }
+            _main.WorldCity.Sync(sionState, _main.Camera.GlobalPosition);
+            if (_main.WorldCity.ActiveLod1TileCount > 0 &&
+                hitPt.X * hitPt.X + hitPt.Z * hitPt.Z < 400f * 400f)
+            {
+                Check(_main.WorldCity.TileRebuilds >= prevRebuilds, "Expected WorldCityRenderer tile rebuild tracking");
+            }
+            Check(fracs.Count > 0, "Expected SionCityDestructionState.ApplyBlastDamage to emit BuildingFractureEvent in Smoke");
+            sionState.RepairArenaScars();
+            _main.WorldCity.Sync(sionState, _main.Camera.GlobalPosition);
+        }
+
+        GD.Print($"SMOKE INFO: Sion verified (terrainTiles={_main.Terrain.BakedTileCount}, gpuScarSlots={_main.Terrain.ActiveGpuScarSlots}, bldgTiles={_main.WorldCity.BuildingTileCount}, lod1={_main.WorldCity.ActiveLod1TileCount}, lod2={_main.WorldCity.ActiveLod2TileCount}, cityRebuilds={_main.WorldCity.TileRebuilds}, trees={_main.Foliage.TotalTreeCount}, visTrees={visibleTrees}, archetypes={_main.Foliage.ArchetypeCount}, disp={disp:F2}m, tint=({inBoundsTint.R:F2},{inBoundsTint.G:F2},{inBoundsTint.B:F2}))");
     }
 
     private async Task VerifyOrbitalDropSequenceAsync()

@@ -603,7 +603,7 @@ namespace RustToDust.Core
             float specEyeY = GetObserverEyeY(spec.Y, spec.Grid.Spec);
             if (spec.Stance == SpectatorStance.Neutral || !spec.TargetContenderId.HasValue)
             {
-                (goalX, goalZ) = state.Spectators.GetNeutralGoal(spec, state.Terrain, state.ArenaCoverBoxes, state.SionMap);
+                (goalX, goalZ) = state.Spectators.GetNeutralGoal(spec, state.Terrain, state.ArenaCoverBoxes, state.SionMap, state.SionCity);
                 AimTrackerHelper.StepTrackedAim(
                     ref spec.AimTracker,
                     spec.Grid,
@@ -637,7 +637,7 @@ namespace RustToDust.Core
 
             if (target is null || !target.Alive)
             {
-                (goalX, goalZ) = state.Spectators.GetNeutralGoal(spec, state.Terrain, state.ArenaCoverBoxes, state.SionMap);
+                (goalX, goalZ) = state.Spectators.GetNeutralGoal(spec, state.Terrain, state.ArenaCoverBoxes, state.SionMap, state.SionCity);
                 AimTrackerHelper.StepTrackedAim(
                     ref spec.AimTracker,
                     spec.Grid,
@@ -692,7 +692,7 @@ namespace RustToDust.Core
 
                 if (!hasMemory)
                 {
-                    var (anchorX, anchorZ) = state.Spectators.GetNeutralGoal(spec, state.Terrain, state.ArenaCoverBoxes, state.SionMap);
+                    var (anchorX, anchorZ) = state.Spectators.GetNeutralGoal(spec, state.Terrain, state.ArenaCoverBoxes, state.SionMap, state.SionCity);
                     float toFocusX = focusX - spec.X;
                     float toFocusZ = focusZ - spec.Z;
                     float toFocusLen = MathF.Sqrt(toFocusX * toFocusX + toFocusZ * toFocusZ);
@@ -709,7 +709,7 @@ namespace RustToDust.Core
                         float ang = spec.Id * 0.7f + k * (MathF.PI * 0.5f);
                         float cx = Math.Clamp(centerX + MathF.Cos(ang) * 26f, -maxBound, maxBound);
                         float cz = Math.Clamp(centerZ + MathF.Sin(ang) * 26f, -maxBound, maxBound);
-                        if (state.SionMap is not null && state.SionMap.IsInsideAnyBuildingXz(cx, cz, 3.5f))
+                        if (state.IsSolidBuildingAtXz(cx, cz, 3.5f))
                         {
                             continue;
                         }
@@ -732,7 +732,7 @@ namespace RustToDust.Core
                 float fLen = MathF.Sqrt(fdx * fdx + fdz * fdz);
                 if (fLen < 1f)
                 {
-                    (goalX, goalZ) = state.Spectators.GetNeutralGoal(spec, state.Terrain, state.ArenaCoverBoxes, state.SionMap);
+                    (goalX, goalZ) = state.Spectators.GetNeutralGoal(spec, state.Terrain, state.ArenaCoverBoxes, state.SionMap, state.SionCity);
                     return;
                 }
 

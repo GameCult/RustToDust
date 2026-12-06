@@ -1,0 +1,642 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Godot;
+using RustToDust.Core;
+
+namespace RustToDust.Client;
+
+/// <summary>
+/// Destructible 16x16 Sion city renderer backed by RCGA v1 tiles (&lt;= 620m) and
+/// merged single-surface LOD2 hulls (620..2200m), strictly <c>cull_back</c>.
+/// Damaged zones receive procedural crack/soot overlays via a sparse 64x64 R8 mask
+/// texture without rebuilding meshes; collapsed zones rebuild only the touched 192m tile.
+/// </summary>
+public partial class WorldCityRenderer : Node3D
+{
+    public const float Lod1DistanceM = 620f;
+    public const float CullDistanceM = 2200f;
+    public const float ShadowDistanceM = 320f;
+
+    private static readonly Dictionary<string, byte> MaterialNameToPaletteId = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["plinth_stone"] = 0,
+        ["fortress_stone"] = 1,
+        ["crepis_ochre"] = 2,
+        ["crepis_cream"] = 3,
+        ["crepis_venetian_red"] = 4,
+        ["crepis_sage"] = 5,
+        ["crepis_sand"] = 6,
+        ["concrete_aggregate"] = 7,
+        ["concrete_slab"] = 8,
+        ["corrugated_steel"] = 9,
+        ["stone_trim"] = 10,
+        ["window_dark_glass"] = 11,
+        ["shutter_green"] = 12,
+        ["shutter_red"] = 13,
+        ["shutter_brown"] = 14,
+        ["roof_terracotta"] = 15,
+        ["roof_lauzes"] = 16,
+        ["roof_industrial"] = 17,
+        ["interior_plaster"] = 18
+    };
+
+    private sealed class CityTileEntry
+    {
+        public int Tx;
+        public int Tz;
+        public int TileIdx;
+        public float CenterX;
+        public float CenterZ;
+        public Vector3 BoundsMin;
+        public Vector3 BoundsMax;
+        public string Lod2Path = string.Empty;
+        public MeshInstance3D Instance = null!;
+        public ArrayMesh? RcgaMesh;
+        public ArrayMesh? Lod2Mesh;
+        public int BuiltRenderVer = -1;
+        public int SyncedDamageVer = -1;
+        public bool HasCollapsedZones;
+        public Image? DamageImg;
+        public ImageTexture? DamageTex;
+        public ShaderMaterial? TileMaterial;
+    }
+
+    private readonly List<CityTileEntry> _tiles = new(240);
+    private Shader? _shader;
+    private ShaderMaterial? _intactMaterial;
+    private ImageTexture? _neutralDamageTex;
+    private string? _builtForDir;
+    private SionCityDestructionState? _boundDestruction;
+
+    public bool IsBuilt { get; private set; }
+    public int BuildingTileCount => _tiles.Count;
+    public int ActiveLod1TileCount { get; private set; }
+    public int ActiveLod2TileCount { get; private set; }
+    public int CulledTileCount { get; private set; }
+    public int TileRebuilds { get; private set; }
+    public double LastRebuildMs { get; private set; }
+
+    public void Sync(MatchState state, Vector3 camPos)
+    {
+        if (state.MapKind != ArenaMapKind.Sion || state.SionMap is null || state.SionMap.CityCatalog is null)
+        {
+            Visible = false;
+            return;
+        }
+        SyncInternal(state.SionMap, state.SionCity, camPos);
+    }
+
+    public void SyncBackdrop(SionMapData sionMap, Vector3 camPos)
+    {
+        if (sionMap.CityCatalog is null)
+        {
+            Visible = false;
+            return;
+        }
+        SyncInternal(sionMap, null, camPos);
+    }
+
+    private void EnsureSharedShaderResources()
+    {
+        if (_shader is not null)
+        {
+            return;
+        }
+
+        _shader = GD.Load<Shader>("res://sion_building.gdshader")
+            ?? throw new InvalidOperationException("Failed to load res://sion_building.gdshader");
+
+        var neutralImg = Image.CreateEmpty(1, 1, false, Image.Format.R8);
+        neutralImg.SetPixel(0, 0, new Color(0f, 0f, 0f, 1f));
+        _neutralDamageTex = ImageTexture.CreateFromImage(neutralImg);
+
+        _intactMaterial = new ShaderMaterial { Shader = _shader };
+        _intactMaterial.SetShaderParameter("damage_tex", _neutralDamageTex);
+        _intactMaterial.SetShaderParameter("has_damage_tex", 0f);
+    }
+
+    private void SyncInternal(SionMapData sionMap, SionCityDestructionState? destruction, Vector3 camPos)
+    {
+        EnsureSharedShaderResources();
+        Visible = true;
+
+        if (!IsBuilt || !string.Equals(_builtForDir, sionMap.DirectoryPath, StringComparison.OrdinalIgnoreCase))
+        {
+            BuildTileEntries(sionMap);
+        }
+
+        if (!ReferenceEquals(_boundDestruction, destruction))
+        {
+            _boundDestruction = destruction;
+            for (int i = 0; i < _tiles.Count; i++)
+            {
+                var t = _tiles[i];
+                t.BuiltRenderVer = -1;
+                t.SyncedDamageVer = -1;
+                t.HasCollapsedZones = false;
+                t.Instance.MaterialOverride = _intactMaterial;
+            }
+        }
+
+        const float lod1Sq = Lod1DistanceM * Lod1DistanceM;
+        const float cullSq = CullDistanceM * CullDistanceM;
+        const float shadowSq = ShadowDistanceM * ShadowDistanceM;
+
+        int lod1Count = 0;
+        int lod2Count = 0;
+        int culledCount = 0;
+
+        var catalog = sionMap.CityCatalog!;
+        for (int i = 0; i < _tiles.Count; i++)
+        {
+            var t = _tiles[i];
+            float d2 = DistanceSqXzToAabb(camPos.X, camPos.Z, t.BoundsMin, t.BoundsMax);
+            if (d2 > cullSq)
+            {
+                if (t.Instance.Visible)
+                {
+                    t.Instance.Visible = false;
+                }
+                culledCount++;
+                continue;
+            }
+
+            int curRenderVer = destruction is not null ? destruction.TileRenderVersions[t.TileIdx] : 0;
+            int curDamageVer = destruction is not null ? destruction.TileDamageVersions[t.TileIdx] : 0;
+
+            bool needsRcgaRebuild = t.RcgaMesh is not null && t.BuiltRenderVer != curRenderVer;
+            bool nearLod = d2 <= lod1Sq || t.HasCollapsedZones || needsRcgaRebuild;
+
+            if (nearLod)
+            {
+                if (t.RcgaMesh is null || t.BuiltRenderVer != curRenderVer)
+                {
+                    long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                    t.RcgaMesh = BuildRcgaTileMesh(catalog, t.Tx, t.Tz, destruction, out bool hasCollapsed);
+                    t.HasCollapsedZones = hasCollapsed;
+                    t.BuiltRenderVer = curRenderVer;
+                    if (curRenderVer > 0)
+                    {
+                        TileRebuilds++;
+                        LastRebuildMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                    }
+                }
+
+                if (t.RcgaMesh.GetSurfaceCount() == 0)
+                {
+                    t.Instance.Visible = false;
+                    continue;
+                }
+
+                if (!ReferenceEquals(t.Instance.Mesh, t.RcgaMesh))
+                {
+                    t.Instance.Mesh = t.RcgaMesh;
+                }
+                lod1Count++;
+            }
+            else
+            {
+                t.Lod2Mesh ??= LoadMergedLod2Glb(t.Lod2Path);
+                if (t.Lod2Mesh.GetSurfaceCount() == 0)
+                {
+                    t.Instance.Visible = false;
+                    culledCount++;
+                    continue;
+                }
+                if (!ReferenceEquals(t.Instance.Mesh, t.Lod2Mesh))
+                {
+                    t.Instance.Mesh = t.Lod2Mesh;
+                }
+                lod2Count++;
+            }
+
+            if (destruction is not null && curDamageVer != t.SyncedDamageVer)
+            {
+                UpdateTileDamageMaterial(catalog, t, destruction);
+                t.SyncedDamageVer = curDamageVer;
+            }
+
+            if (!t.Instance.Visible)
+            {
+                t.Instance.Visible = true;
+            }
+
+            var desiredShadow = d2 <= shadowSq
+                ? GeometryInstance3D.ShadowCastingSetting.On
+                : GeometryInstance3D.ShadowCastingSetting.Off;
+            if (t.Instance.CastShadow != desiredShadow)
+            {
+                t.Instance.CastShadow = desiredShadow;
+            }
+        }
+
+        ActiveLod1TileCount = lod1Count;
+        ActiveLod2TileCount = lod2Count;
+        CulledTileCount = culledCount;
+    }
+
+    private void BuildTileEntries(SionMapData sionMap)
+    {
+        ClearBuilt();
+        _builtForDir = sionMap.DirectoryPath;
+        var catalog = sionMap.CityCatalog!;
+        var cgaTiles = sionMap.Metadata.CgaTiles;
+
+        if (cgaTiles is { Count: > 0 })
+        {
+            for (int i = 0; i < cgaTiles.Count; i++)
+            {
+                var ct = cgaTiles[i];
+                if (ct.BuildingCount <= 0)
+                {
+                    continue;
+                }
+                AddTileEntry(
+                    ct.Tx,
+                    ct.Tz,
+                    ct.Center.X,
+                    ct.Center.Z,
+                    new Vector3(ct.BoundsMin.X, ct.BoundsMin.Y, ct.BoundsMin.Z),
+                    new Vector3(ct.BoundsMax.X, ct.BoundsMax.Y, ct.BoundsMax.Z),
+                    Path.Combine(sionMap.DirectoryPath, ct.Lod2RelativePath.Replace('/', Path.DirectorySeparatorChar)));
+            }
+        }
+        else
+        {
+            const float half = SionCityCatalog.TileGrid * SionCityCatalog.TileSizeMeters * 0.5f;
+            for (int tz = 0; tz < SionCityCatalog.TileGrid; tz++)
+            {
+                for (int tx = 0; tx < SionCityCatalog.TileGrid; tx++)
+                {
+                    var ids = catalog.GetBuildingIdsForTile(tx, tz);
+                    if (ids.Count == 0)
+                    {
+                        continue;
+                    }
+                    Vector3 bmin = new(float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity);
+                    Vector3 bmax = new(float.NegativeInfinity, float.NegativeInfinity, float.NegativeInfinity);
+                    for (int k = 0; k < ids.Count; k++)
+                    {
+                        var bm = catalog.Buildings[ids[k]];
+                        bmin = new Vector3(MathF.Min(bmin.X, bm.BoundsMin.X), MathF.Min(bmin.Y, bm.BoundsMin.Y), MathF.Min(bmin.Z, bm.BoundsMin.Z));
+                        bmax = new Vector3(MathF.Max(bmax.X, bm.BoundsMax.X), MathF.Max(bmax.Y, bm.BoundsMax.Y), MathF.Max(bmax.Z, bm.BoundsMax.Z));
+                    }
+                    float cx = -half + (tx + 0.5f) * SionCityCatalog.TileSizeMeters;
+                    float cz = -half + (tz + 0.5f) * SionCityCatalog.TileSizeMeters;
+                    AddTileEntry(
+                        tx,
+                        tz,
+                        cx,
+                        cz,
+                        bmin,
+                        bmax,
+                        Path.Combine(sionMap.DirectoryPath, "tiles", $"city_lod2_{tx}_{tz}.glb"));
+                }
+            }
+        }
+
+        IsBuilt = true;
+    }
+
+    private void AddTileEntry(int tx, int tz, float cx, float cz, Vector3 bmin, Vector3 bmax, string lod2Path)
+    {
+        var mi = new MeshInstance3D
+        {
+            Name = $"CityTile_{tx}_{tz}",
+            MaterialOverride = _intactMaterial,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            Visible = false
+        };
+        AddChild(mi);
+
+        _tiles.Add(new CityTileEntry
+        {
+            Tx = tx,
+            Tz = tz,
+            TileIdx = tz * SionCityCatalog.TileGrid + tx,
+            CenterX = cx,
+            CenterZ = cz,
+            BoundsMin = bmin,
+            BoundsMax = bmax,
+            Lod2Path = lod2Path,
+            Instance = mi
+        });
+    }
+
+    private void UpdateTileDamageMaterial(SionCityCatalog catalog, CityTileEntry t, SionCityDestructionState destruction)
+    {
+        var bldgIds = catalog.GetBuildingIdsForTile(t.Tx, t.Tz);
+        bool anyDamaged = false;
+        for (int i = 0; i < bldgIds.Count; i++)
+        {
+            ushort bid = (ushort)bldgIds[i];
+            if (destruction.GetDamagedMask(bid) != 0UL)
+            {
+                anyDamaged = true;
+                break;
+            }
+        }
+
+        if (!anyDamaged)
+        {
+            t.Instance.MaterialOverride = _intactMaterial;
+            return;
+        }
+
+        if (t.DamageImg is null)
+        {
+            t.DamageImg = Image.CreateEmpty(64, 64, false, Image.Format.R8);
+            t.DamageTex = ImageTexture.CreateFromImage(t.DamageImg);
+            t.TileMaterial = new ShaderMaterial { Shader = _shader };
+            t.TileMaterial.SetShaderParameter("damage_tex", t.DamageTex);
+            t.TileMaterial.SetShaderParameter("has_damage_tex", 1f);
+        }
+
+        t.DamageImg.Fill(new Color(0f, 0f, 0f, 1f));
+        for (int i = 0; i < bldgIds.Count; i++)
+        {
+            ushort bid = (ushort)bldgIds[i];
+            ulong dmgMask = destruction.GetDamagedMask(bid);
+            if (dmgMask == 0UL)
+            {
+                continue;
+            }
+            var bm = catalog.Buildings[bid];
+            int slotY = Math.Clamp((int)bm.LocalSlot, 0, 63);
+            for (int z = 0; z < bm.ZoneCount; z++)
+            {
+                if ((dmgMask & (1UL << z)) != 0UL)
+                {
+                    t.DamageImg.SetPixel(z, slotY, new Color(1f, 0f, 0f, 1f));
+                }
+            }
+        }
+
+        t.DamageTex!.Update(t.DamageImg);
+        t.Instance.MaterialOverride = t.TileMaterial;
+    }
+
+    private ArrayMesh BuildRcgaTileMesh(
+        SionCityCatalog catalog,
+        int tx,
+        int tz,
+        SionCityDestructionState? destruction,
+        out bool hasCollapsed)
+    {
+        hasCollapsed = false;
+        var outMesh = new ArrayMesh();
+        if (!catalog.TryGetTileGeometry(tx, tz, out var tile) || tile is null)
+        {
+            return outMesh;
+        }
+
+        var bldgs = tile.Buildings;
+        var slices = tile.Slices;
+        var srcVerts = tile.Vertices;
+        var srcIdx = tile.Indices;
+
+        int totalVerts = 0;
+        int totalIndices = 0;
+        for (int b = 0; b < bldgs.Length; b++)
+        {
+            ref readonly var bh = ref bldgs[b];
+            ulong collapsed = destruction is not null ? destruction.GetCollapsedMask(bh.BuildingId) : 0UL;
+            if (collapsed != 0UL)
+            {
+                hasCollapsed = true;
+            }
+            for (int z = 0; z < bh.ZoneCount; z++)
+            {
+                if ((collapsed & (1UL << z)) != 0UL)
+                {
+                    continue;
+                }
+                ref readonly var sl = ref slices[bh.FirstZoneSliceIndex + z];
+                totalVerts += sl.RenderVertCount;
+                totalIndices += sl.RenderIndexCount;
+            }
+        }
+
+        if (totalVerts == 0 || totalIndices == 0)
+        {
+            return outMesh;
+        }
+
+        var positions = new Vector3[totalVerts];
+        var normals = new Vector3[totalVerts];
+        var uvs = new Vector2[totalVerts];
+        var colors = new Color[totalVerts];
+        var indices = new int[totalIndices];
+
+        int vCursor = 0;
+        int iCursor = 0;
+
+        for (int b = 0; b < bldgs.Length; b++)
+        {
+            ref readonly var bh = ref bldgs[b];
+            ulong collapsed = destruction is not null ? destruction.GetCollapsedMask(bh.BuildingId) : 0UL;
+            for (int z = 0; z < bh.ZoneCount; z++)
+            {
+                if ((collapsed & (1UL << z)) != 0UL)
+                {
+                    continue;
+                }
+                ref readonly var sl = ref slices[bh.FirstZoneSliceIndex + z];
+                int baseV = vCursor;
+
+                for (int vi = 0; vi < sl.RenderVertCount; vi++)
+                {
+                    ref readonly var pv = ref srcVerts[sl.RenderVertOffset + vi];
+                    var p = tile.DecodePosition(in bh, in pv);
+                    var n = RcgaTileGeometry.DecodeOctNormal(pv.OctNx, pv.OctNy);
+                    positions[vCursor] = new Vector3(p.X, p.Y, p.Z);
+                    normals[vCursor] = new Vector3(n.X, n.Y, n.Z);
+                    uvs[vCursor] = new Vector2(pv.Qu * SionCityCatalog.UvScale, pv.Qv * SionCityCatalog.UvScale);
+                    colors[vCursor] = new Color(
+                        pv.ZoneIndex / 255f,
+                        pv.MaterialPaletteId / 255f,
+                        pv.EdgeWearAo / 255f,
+                        pv.BldgLocalSlot / 255f);
+                    vCursor++;
+                }
+
+                // RCGA triangles are CCW outward; Godot Spatial cull_back requires CW front-face winding.
+                for (int ii = 0; ii + 2 < sl.RenderIndexCount; ii += 3)
+                {
+                    indices[iCursor++] = baseV + srcIdx[sl.RenderIndexOffset + ii];
+                    indices[iCursor++] = baseV + srcIdx[sl.RenderIndexOffset + ii + 2];
+                    indices[iCursor++] = baseV + srcIdx[sl.RenderIndexOffset + ii + 1];
+                }
+            }
+        }
+
+        var arrays = new Godot.Collections.Array();
+        arrays.Resize((int)Mesh.ArrayType.Max);
+        arrays[(int)Mesh.ArrayType.Vertex] = positions;
+        arrays[(int)Mesh.ArrayType.Normal] = normals;
+        arrays[(int)Mesh.ArrayType.TexUV] = uvs;
+        arrays[(int)Mesh.ArrayType.Color] = colors;
+        arrays[(int)Mesh.ArrayType.Index] = indices;
+
+        outMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+        outMesh.SurfaceSetMaterial(0, _intactMaterial);
+        return outMesh;
+    }
+
+    private ArrayMesh LoadMergedLod2Glb(string glbPath)
+    {
+        var outMesh = new ArrayMesh();
+        if (!File.Exists(glbPath))
+        {
+            return outMesh;
+        }
+
+        var doc = new GltfDocument();
+        var state = new GltfState();
+        if (doc.AppendFromFile(glbPath, state) != Error.Ok)
+        {
+            return outMesh;
+        }
+
+        Node? root = doc.GenerateScene(state);
+        if (root is null)
+        {
+            return outMesh;
+        }
+
+        try
+        {
+            var pos = new List<Vector3>(1024);
+            var norm = new List<Vector3>(1024);
+            var uvs = new List<Vector2>(1024);
+            var cols = new List<Color>(1024);
+            var idx = new List<int>(2048);
+
+            CollectLod2Meshes(root, Transform3D.Identity, pos, norm, uvs, cols, idx);
+            if (pos.Count > 0 && idx.Count > 0)
+            {
+                var arrays = new Godot.Collections.Array();
+                arrays.Resize((int)Mesh.ArrayType.Max);
+                arrays[(int)Mesh.ArrayType.Vertex] = pos.ToArray();
+                arrays[(int)Mesh.ArrayType.Normal] = norm.ToArray();
+                arrays[(int)Mesh.ArrayType.TexUV] = uvs.ToArray();
+                arrays[(int)Mesh.ArrayType.Color] = cols.ToArray();
+                arrays[(int)Mesh.ArrayType.Index] = idx.ToArray();
+
+                outMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+                outMesh.SurfaceSetMaterial(0, _intactMaterial);
+            }
+            return outMesh;
+        }
+        finally
+        {
+            root.Free();
+        }
+    }
+
+    private static void CollectLod2Meshes(
+        Node node,
+        Transform3D parentXf,
+        List<Vector3> outPos,
+        List<Vector3> outNorm,
+        List<Vector2> outUv,
+        List<Color> outCol,
+        List<int> outIdx)
+    {
+        Transform3D xf = node is Node3D n3 ? parentXf * n3.Transform : parentXf;
+        if (node is MeshInstance3D mi && mi.Mesh is not null)
+        {
+            Basis normalBasis = xf.Basis.Inverse().Transposed();
+            int surfCount = mi.Mesh.GetSurfaceCount();
+            for (int s = 0; s < surfCount; s++)
+            {
+                var arr = mi.Mesh.SurfaceGetArrays(s);
+                if (arr.Count <= (int)Mesh.ArrayType.Vertex)
+                {
+                    continue;
+                }
+                Vector3[] posArr = arr[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+                if (posArr.Length == 0)
+                {
+                    continue;
+                }
+                Vector3[]? normArr = arr.Count > (int)Mesh.ArrayType.Normal && arr[(int)Mesh.ArrayType.Normal].VariantType == Variant.Type.PackedVector3Array
+                    ? arr[(int)Mesh.ArrayType.Normal].AsVector3Array()
+                    : null;
+                int[]? idxArr = arr.Count > (int)Mesh.ArrayType.Index && arr[(int)Mesh.ArrayType.Index].VariantType == Variant.Type.PackedInt32Array
+                    ? arr[(int)Mesh.ArrayType.Index].AsInt32Array()
+                    : null;
+
+                byte palId = ResolveLod2PaletteId(mi.Mesh.SurfaceGetMaterial(s));
+                Color vCol = new(0f, palId / 255f, 0.86f, 0f);
+                int baseV = outPos.Count;
+
+                for (int v = 0; v < posArr.Length; v++)
+                {
+                    outPos.Add(xf * posArr[v]);
+                    Vector3 n = normArr is not null && v < normArr.Length
+                        ? (normalBasis * normArr[v]).Normalized()
+                        : Vector3.Up;
+                    outNorm.Add(n);
+                    outUv.Add(Vector2.Zero);
+                    outCol.Add(vCol);
+                }
+
+                if (idxArr is not null && idxArr.Length > 0)
+                {
+                    for (int k = 0; k < idxArr.Length; k++)
+                    {
+                        outIdx.Add(baseV + idxArr[k]);
+                    }
+                }
+                else
+                {
+                    for (int k = 0; k < posArr.Length; k++)
+                    {
+                        outIdx.Add(baseV + k);
+                    }
+                }
+            }
+        }
+
+        for (int i = 0; i < node.GetChildCount(); i++)
+        {
+            CollectLod2Meshes(node.GetChild(i), xf, outPos, outNorm, outUv, outCol, outIdx);
+        }
+    }
+
+    private static byte ResolveLod2PaletteId(Material? mat)
+    {
+        if (mat is not null && !string.IsNullOrWhiteSpace(mat.ResourceName) &&
+            MaterialNameToPaletteId.TryGetValue(mat.ResourceName, out byte id))
+        {
+            return id;
+        }
+        return 6; // PAL_CREPIS_SAND fallback
+    }
+
+    private static float DistanceSqXzToAabb(float x, float z, Vector3 min, Vector3 max)
+    {
+        float dx = x < min.X ? min.X - x : (x > max.X ? x - max.X : 0f);
+        float dz = z < min.Z ? min.Z - z : (z > max.Z ? z - max.Z : 0f);
+        return dx * dx + dz * dz;
+    }
+
+    private void ClearBuilt()
+    {
+        for (int i = 0; i < _tiles.Count; i++)
+        {
+            var t = _tiles[i];
+            if (IsInstanceValid(t.Instance))
+            {
+                t.Instance.QueueFree();
+            }
+        }
+        _tiles.Clear();
+        IsBuilt = false;
+        ActiveLod1TileCount = 0;
+        ActiveLod2TileCount = 0;
+        CulledTileCount = 0;
+    }
+}
