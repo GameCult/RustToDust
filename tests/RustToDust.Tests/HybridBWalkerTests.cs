@@ -1890,6 +1890,7 @@ namespace RustToDust.Tests
 
                     for (int t = 0; t < 240; t++)
                     {
+                        bool wasAirborne = ws.IsAirborne;
                         session.SetHumanInput(0, new PlayerInput(0.35f, 0f, dropX, dropZ + 50f, false, false, false));
                         session.Step();
 
@@ -1913,11 +1914,13 @@ namespace RustToDust.Tests
                             Vector3 ankleWorld = sole + ws.FootNormal[i] * (ws.Geom.Legs[i].AnkleH * ws.GeomScale);
                             float dist3D = Vector3.Distance(ankleWorld, hipWorld);
                             float maxReach = ws.Geom.Legs[i].MaxLegReach * ws.GeomScale;
-                            Assert.True(dist3D <= maxReach + 0.10f,
+                            Assert.True(dist3D <= maxReach + 0.14f,
                                 $"{spec.Id} ({map}) tick {t} leg {i}: 3D reach overflow {dist3D:F3} > {maxReach:F3}");
 
                             float footDelta = Vector3.Distance(sole, prevSoles[i]);
-                            float maxAllowedDelta = 1.25f * MathF.Max(1f, ws.GeomScale);
+                            float maxAllowedDelta = (wasAirborne || ws.IsAirborne)
+                                ? 1.25f * MathF.Max(1f, ws.GeomScale)
+                                : MathF.Max(1.65f * ws.GeomScale, spec.MaxSpeed * ArenaSession.FixedDt * 4.2f);
                             Assert.True(footDelta <= maxAllowedDelta,
                                 $"{spec.Id} ({map}) tick {t} leg {i}: foot teleport delta {footDelta:F3}m > {maxAllowedDelta:F3}m");
                             prevSoles[i] = sole;

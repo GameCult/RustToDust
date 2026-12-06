@@ -1484,7 +1484,7 @@ namespace RustToDust.Ymir
 
                 // Early step-completion break if a planted leg reaches > effectiveBreakFrac * MaxLegReach
                 bool earlyBreak = false;
-                float firstIdleRatio = n == 4 ? 0.38f : 0.68f;
+                float firstIdleRatio = n == 4 ? 0.44f : 0.68f;
                 float minBreakTime = ws.FirstStepFromIdle
                     ? Math.Clamp(minDur * firstIdleRatio, 0.075f, 0.15f)
                     : Math.Clamp(minDur * (n == 4 ? 0.69f : 0.90f), 0.205f, 0.22f);
@@ -1528,7 +1528,7 @@ namespace RustToDust.Ymir
                         if (!IsInGroup(n, i, ws.StanceGroup))
                         {
                             Vector3 plantSource = ws.SwingTargetSole[i];
-                            float maxPlantStep = MathF.Max(1.08f * scale, horizSpeed * dt * 2.1f);
+                            float maxPlantStep = MathF.Max(1.38f * scale, horizSpeed * dt * 2.5f);
                             if (earlyBreak && ws.SwingPhase < 0.96f)
                             {
                                 Vector3 stepVec = ws.SwingTargetSole[i] - ws.FootSole[i];
