@@ -389,7 +389,7 @@ namespace RustToDust.ArenaBots.Brains
                 else
                 {
                     float maxPatrolR = obs.Match.MapKind == ArenaMapKind.Sion
-                        ? MathF.Min(safeLimit * 0.35f, 145f)
+                        ? MathF.Min(safeLimit * 0.25f, 95f)
                         : MathF.Min(safeLimit * 0.55f, 180f);
                     float angle = obs.Self.SlotId * 0.95f + obs.Match.MatchTime * 0.14f;
                     for (int k = 0; k < 4; k++)

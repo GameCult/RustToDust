@@ -64,6 +64,14 @@ namespace RustToDust.ArenaBench
                 botBrainFactory: slot => brainFactory(fixture.SlotBotIds[slot]),
                 recordStepEvents: false);
 
+            if (!fixture.WithDrop)
+            {
+                for (int i = 0; i < session.State.Contenders.Count; i++)
+                {
+                    session.State.Contenders[i].RespawnsRemaining = 0;
+                }
+            }
+
             int maxTicks = Math.Max(1, (int)MathF.Ceiling(maxSimSeconds / ArenaSession.FixedDt));
             for (int tick = 0; tick < maxTicks && session.State.Phase != MatchPhase.Completed; tick++)
             {
@@ -92,6 +100,14 @@ namespace RustToDust.ArenaBench
                 initialScars: null,
                 botBrainFactory: slot => brainFactory(fixture.SlotBotIds[slot]),
                 recordStepEvents: true);
+
+            if (!fixture.WithDrop)
+            {
+                for (int i = 0; i < session.State.Contenders.Count; i++)
+                {
+                    session.State.Contenders[i].RespawnsRemaining = 0;
+                }
+            }
 
             var state = session.State;
             var spawnLines = new List<string>(state.Contenders.Count);
