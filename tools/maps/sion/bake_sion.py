@@ -1955,22 +1955,8 @@ def bake_cga_city(
         s_rtd = [enz_to_rtd(f, cE, cN, base_elev) for f in s_faces_enz]
 
         all_rtd_pts = np.vstack(w_rtd + r_rtd + fl_rtd)
-        bmin = all_rtd_pts.min(axis=0)
-        bmax = all_rtd_pts.max(axis=0)
-        box_center = 0.5 * (bmin + bmax)
-        tx = max(0, min(TILE_GRID - 1, int(math.floor((float(box_center[0]) + HALF_EXTENT_M) / TILE_SIZE_M))))
-        tz = max(0, min(TILE_GRID - 1, int(math.floor((float(box_center[2]) + HALF_EXTENT_M) / TILE_SIZE_M))))
-        slot = tile_slot_counter[(tx, tz)]
-        tile_slot_counter[(tx, tz)] += 1
 
-        gx = np.linspace(float(bmin[0]), float(bmax[0]), 5)
-        gz = np.linspace(float(bmin[2]), float(bmax[2]), 5)
-        mx, mz = np.meshgrid(gx, gz)
-        t_vals = sample_heightmap(hm, mx, mz)
-        t_min_y = float(np.min(t_vals))
-        t_max_y = float(np.max(t_vals))
-
-        # Orient raw walls/roofs outward when needed
+        # Orient raw roofs outward when needed
         s_tris = np.concatenate([triangulate_polygon_3d(f) for f in s_rtd], axis=0) if s_rtd else None
         bldg_center = all_rtd_pts.mean(axis=0)
         r_oriented = orient_faces_outward(r_rtd, s_tris, "Roof", bldg_center)
@@ -1986,12 +1972,19 @@ def bake_cga_city(
             r_rtd=r_oriented,
             fl_rtd=fl_rtd,
             s_rtd=s_rtd,
-            terrain_min_y=t_min_y,
-            terrain_max_y=t_max_y,
-            tx=tx,
-            tz=tz,
-            local_slot=slot,
+            sample_terrain_fn=lambda xs, zs: sample_heightmap(hm, xs, zs),
+            tx=0,
+            tz=0,
+            local_slot=0,
         )
+        final_center = 0.5 * (res.bounds_min + res.bounds_max)
+        tx = max(0, min(TILE_GRID - 1, int(math.floor((float(final_center[0]) + HALF_EXTENT_M) / TILE_SIZE_M))))
+        tz = max(0, min(TILE_GRID - 1, int(math.floor((float(final_center[2]) + HALF_EXTENT_M) / TILE_SIZE_M))))
+        slot = tile_slot_counter[(tx, tz)]
+        tile_slot_counter[(tx, tz)] += 1
+        res.tx = tx
+        res.tz = tz
+        res.local_slot = slot
         all_cga_buildings.append(res)
         tile_buildings[(tx, tz)].append(res)
         micro_counts[res.micro_zone] += 1

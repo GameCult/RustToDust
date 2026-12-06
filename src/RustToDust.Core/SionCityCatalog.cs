@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Numerics;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace RustToDust.Core
@@ -235,58 +236,108 @@ namespace RustToDust.Core
         {
             string cgaPath = Path.Combine(sionDirectory, "buildings_cga.bin");
             byte[] raw = File.ReadAllBytes(cgaPath);
+            return ParseCatalogBytes(sionDirectory, raw, cgaPath);
+        }
+
+        public static SionCityCatalog ParseCatalogBytes(string sionDirectory, ReadOnlySpan<byte> raw, string sourceName = "buildings_cga.bin")
+        {
             if (raw.Length < 64)
             {
-                throw new InvalidDataException($"buildings_cga.bin '{cgaPath}' too small ({raw.Length} bytes).");
+                throw new InvalidDataException($"buildings_cga.bin '{sourceName}' too small ({raw.Length} bytes).");
             }
 
-            ReadOnlySpan<byte> hdr = raw.AsSpan(0, 64);
+            ReadOnlySpan<byte> hdr = raw.Slice(0, 64);
             if (hdr[0] != (byte)'R' || hdr[1] != (byte)'C' || hdr[2] != (byte)'G' || hdr[3] != (byte)'B')
             {
-                throw new InvalidDataException($"Invalid RCGB magic in '{cgaPath}'.");
+                throw new InvalidDataException($"Invalid RCGB magic in '{sourceName}'.");
             }
 
             uint version = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(4, 4));
             if (version != 1)
             {
-                throw new InvalidDataException($"Unsupported RCGB version {version} in '{cgaPath}'.");
+                throw new InvalidDataException($"Unsupported RCGB version {version} in '{sourceName}'.");
             }
 
-            int bldgCount = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(8, 4)));
-            int totalZoneCount = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(12, 4)));
+            uint bldgCountU = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(8, 4));
+            uint totalZoneCountU = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(12, 4));
             uint tileGrid = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(16, 4));
             if (tileGrid != TileGrid)
             {
-                throw new InvalidDataException($"Unexpected RCGB tileGrid {tileGrid} != {TileGrid} in '{cgaPath}'.");
+                throw new InvalidDataException($"Unexpected RCGB tileGrid {tileGrid} != {TileGrid} in '{sourceName}'.");
+            }
+            if (bldgCountU > 65535u || totalZoneCountU > 10_000_000u)
+            {
+                throw new InvalidDataException($"Invalid RCGB counts (bldg={bldgCountU}, zones={totalZoneCountU}) in '{sourceName}'.");
             }
 
-            string fingerprint = "rcga:" + Convert.ToHexString(hdr.Slice(24, 32)).ToLowerInvariant();
+            int bldgCount = (int)bldgCountU;
+            int totalZoneCount = (int)totalZoneCountU;
+
+            ReadOnlySpan<byte> expectedSha256 = hdr.Slice(24, 32);
+            string fingerprint = "rcga:" + Convert.ToHexString(expectedSha256).ToLowerInvariant();
             uint flags = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(56, 4));
-            int uncompLen = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(60, 4)));
+            if ((flags & ~1u) != 0)
+            {
+                throw new InvalidDataException($"Unsupported RCGB flags 0x{flags:X} in '{sourceName}'.");
+            }
+
+            uint uncompLenU = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(60, 4));
+            if (uncompLenU > 256u * 1024u * 1024u)
+            {
+                throw new InvalidDataException($"Unreasonable RCGB uncompressed length {uncompLenU} in '{sourceName}'.");
+            }
+            int uncompLen = (int)uncompLenU;
 
             byte[] body;
             if ((flags & 1u) != 0)
             {
                 body = new byte[uncompLen];
-                using var ms = new MemoryStream(raw, 64, raw.Length - 64, writable: false);
-                using var z = new ZLibStream(ms, CompressionMode.Decompress);
-                ReadExact(z, body, cgaPath);
+                try
+                {
+                    using var ms = new MemoryStream(raw.Slice(64).ToArray(), writable: false);
+                    using var z = new ZLibStream(ms, CompressionMode.Decompress);
+                    ReadExact(z, body, sourceName);
+                }
+                catch (InvalidDataException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    throw new InvalidDataException($"Failed to decompress RCGB body in '{sourceName}': {ex.Message}", ex);
+                }
             }
             else
             {
-                body = raw.AsSpan(64).ToArray();
+                if (raw.Length - 64 != uncompLen)
+                {
+                    throw new InvalidDataException($"Uncompressed RCGB body length mismatch in '{sourceName}'.");
+                }
+                body = raw.Slice(64).ToArray();
             }
 
-            int expectedMin = bldgCount * 64 + totalZoneCount * 44 + 4;
+            Span<byte> actualSha = stackalloc byte[32];
+            SHA256.HashData(body, actualSha);
+            if (!CryptographicOperations.FixedTimeEquals(actualSha, expectedSha256))
+            {
+                throw new InvalidDataException($"RCGB SHA-256 integrity check failed in '{sourceName}'.");
+            }
+
+            long expectedMin = (long)bldgCount * 64L + (long)totalZoneCount * 44L + 4L;
             if (body.Length < expectedMin)
             {
-                throw new InvalidDataException($"RCGB body truncated in '{cgaPath}': {body.Length} < {expectedMin}.");
+                throw new InvalidDataException($"RCGB body truncated in '{sourceName}': {body.Length} < {expectedMin}.");
             }
 
             ReadOnlySpan<byte> bSpan = body;
             int zBase = bldgCount * 64;
             int strTableOffset = zBase + totalZoneCount * 44;
-            int strBytesLen = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(bSpan.Slice(strTableOffset, 4)));
+            uint strBytesLenU = BinaryPrimitives.ReadUInt32LittleEndian(bSpan.Slice(strTableOffset, 4));
+            if (strBytesLenU > (uint)(body.Length - strTableOffset - 4))
+            {
+                throw new InvalidDataException($"RCGB string table length {strBytesLenU} out of bounds in '{sourceName}'.");
+            }
+            int strBytesLen = (int)strBytesLenU;
             ReadOnlySpan<byte> strBytes = bSpan.Slice(strTableOffset + 4, strBytesLen);
 
             var buildings = new CgaBuildingMeta[bldgCount];
@@ -300,13 +351,30 @@ namespace RustToDust.Core
             {
                 int off = i * 64;
                 ushort bid = BinaryPrimitives.ReadUInt16LittleEndian(bSpan.Slice(off, 2));
+                if (bid != i)
+                {
+                    throw new InvalidDataException($"RCGB building id mismatch at index {i}: got {bid} in '{sourceName}'.");
+                }
                 byte tx = bSpan[off + 2];
                 byte tz = bSpan[off + 3];
+                if (tx >= TileGrid || tz >= TileGrid)
+                {
+                    throw new InvalidDataException($"RCGB building {bid} tile ({tx},{tz}) out of [0..{TileGrid - 1}] in '{sourceName}'.");
+                }
                 byte localSlot = bSpan[off + 4];
                 var microZone = (CgaMicroZone)bSpan[off + 5];
                 var archStyle = (CgaArchStyle)bSpan[off + 6];
                 byte zoneCount = bSpan[off + 7];
-                int firstZone = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(bSpan.Slice(off + 8, 4)));
+                if (zoneCount < 1 || zoneCount > 64)
+                {
+                    throw new InvalidDataException($"RCGB building {bid} invalid zoneCount={zoneCount} (must be 1..64) in '{sourceName}'.");
+                }
+                uint firstZoneU = BinaryPrimitives.ReadUInt32LittleEndian(bSpan.Slice(off + 8, 4));
+                if (firstZoneU > (uint)totalZoneCount || (ulong)firstZoneU + zoneCount > (ulong)totalZoneCount)
+                {
+                    throw new InvalidDataException($"RCGB building {bid} zone slice [{firstZoneU}+{zoneCount}] exceeds totalZoneCount={totalZoneCount} in '{sourceName}'.");
+                }
+                int firstZone = (int)firstZoneU;
                 uint egid = BinaryPrimitives.ReadUInt32LittleEndian(bSpan.Slice(off + 12, 4));
                 var bmin = ReadVec3(bSpan.Slice(off + 16, 12));
                 var bmax = ReadVec3(bSpan.Slice(off + 28, 12));
@@ -317,19 +385,23 @@ namespace RustToDust.Core
                 ushort nameLen = BinaryPrimitives.ReadUInt16LittleEndian(bSpan.Slice(off + 60, 2));
 
                 string name = "";
-                if (nameOff != 0xFFFFFFFFu && nameLen > 0 && nameOff + nameLen <= (uint)strBytes.Length)
+                if (nameOff != 0xFFFFFFFFu)
                 {
-                    name = Encoding.UTF8.GetString(strBytes.Slice((int)nameOff, nameLen));
+                    if ((ulong)nameOff + nameLen > (ulong)strBytesLen)
+                    {
+                        throw new InvalidDataException($"RCGB building {bid} name slice [{nameOff}+{nameLen}] out of bounds in '{sourceName}'.");
+                    }
+                    if (nameLen > 0)
+                    {
+                        name = Encoding.UTF8.GetString(strBytes.Slice((int)nameOff, nameLen));
+                    }
                 }
 
                 buildings[i] = new CgaBuildingMeta(
                     bid, tx, tz, localSlot, microZone, archStyle, zoneCount, firstZone, egid,
                     bmin, bmax, groundY, roofY, groundAnchoredMask, name);
 
-                if (tx < TileGrid && tz < TileGrid)
-                {
-                    tileLists[tz * TileGrid + tx].Add(bid);
-                }
+                tileLists[tz * TileGrid + tx].Add(bid);
             }
 
             var zones = new CgaZoneMeta[totalZoneCount];
@@ -450,9 +522,9 @@ namespace RustToDust.Core
         {
             ref readonly var b = ref _buildings[buildingId];
             int n = b.ZoneCount;
-            if (n == 0)
+            if (n <= 0 || n > 64)
             {
-                return collapsedMask;
+                throw new InvalidDataException($"Building {buildingId} has invalid ZoneCount={n} (expected 1..64).");
             }
 
             var zones = _zones.AsSpan(b.FirstZoneIndex, n);
@@ -527,41 +599,71 @@ namespace RustToDust.Core
         public static RcgaTileGeometry LoadRcgaTile(string path, int expectedTx = -1, int expectedTz = -1)
         {
             byte[] raw = File.ReadAllBytes(path);
+            return ParseRcgaTileBytes(raw, expectedTx, expectedTz, path);
+        }
+
+        public static RcgaTileGeometry ParseRcgaTileBytes(ReadOnlySpan<byte> raw, int expectedTx = -1, int expectedTz = -1, string sourceName = "<memory>")
+        {
             if (raw.Length < 24)
             {
-                throw new InvalidDataException($"RCGA file '{path}' too small ({raw.Length} bytes).");
+                throw new InvalidDataException($"RCGA file '{sourceName}' too small ({raw.Length} bytes).");
             }
 
-            ReadOnlySpan<byte> hdr = raw.AsSpan(0, 24);
+            ReadOnlySpan<byte> hdr = raw.Slice(0, 24);
             if (hdr[0] != (byte)'R' || hdr[1] != (byte)'C' || hdr[2] != (byte)'G' || hdr[3] != (byte)'A')
             {
-                throw new InvalidDataException($"Invalid RCGA magic in '{path}'.");
+                throw new InvalidDataException($"Invalid RCGA magic in '{sourceName}'.");
             }
 
             uint version = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(4, 4));
             if (version != 1)
             {
-                throw new InvalidDataException($"Unsupported RCGA version {version} in '{path}'.");
+                throw new InvalidDataException($"Unsupported RCGA version {version} in '{sourceName}'.");
             }
 
             int tx = BinaryPrimitives.ReadInt32LittleEndian(hdr.Slice(8, 4));
             int tz = BinaryPrimitives.ReadInt32LittleEndian(hdr.Slice(12, 4));
+            if (tx < 0 || tx >= TileGrid || tz < 0 || tz >= TileGrid)
+            {
+                throw new InvalidDataException($"RCGA tile coords ({tx},{tz}) out of bounds in '{sourceName}'.");
+            }
             if ((expectedTx >= 0 && tx != expectedTx) || (expectedTz >= 0 && tz != expectedTz))
             {
-                throw new InvalidDataException($"RCGA tile mismatch in '{path}': ({tx},{tz}) != ({expectedTx},{expectedTz}).");
+                throw new InvalidDataException($"RCGA tile mismatch in '{sourceName}': ({tx},{tz}) != ({expectedTx},{expectedTz}).");
             }
 
-            int bldgCount = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(16, 4)));
-            int uncompBytes = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(20, 4)));
+            uint bldgCountU = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(16, 4));
+            uint uncompBytesU = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(20, 4));
+            if (bldgCountU > 65535u || uncompBytesU > 256u * 1024u * 1024u)
+            {
+                throw new InvalidDataException($"Invalid RCGA header counts (bldg={bldgCountU}, uncomp={uncompBytesU}) in '{sourceName}'.");
+            }
+            int bldgCount = (int)bldgCountU;
+            int uncompBytes = (int)uncompBytesU;
 
             byte[] payload = new byte[uncompBytes];
-            using (var ms = new MemoryStream(raw, 24, raw.Length - 24, writable: false))
-            using (var z = new ZLibStream(ms, CompressionMode.Decompress))
+            try
             {
-                ReadExact(z, payload, path);
+                using var ms = new MemoryStream(raw.Slice(24).ToArray(), writable: false);
+                using var z = new ZLibStream(ms, CompressionMode.Decompress);
+                ReadExact(z, payload, sourceName);
+            }
+            catch (InvalidDataException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidDataException($"Failed to decompress RCGA payload in '{sourceName}': {ex.Message}", ex);
             }
 
             ReadOnlySpan<byte> p = payload;
+            long bldgHdrBytes = (long)bldgCount * 36L;
+            if (p.Length < bldgHdrBytes)
+            {
+                throw new InvalidDataException($"RCGA payload truncated before building headers in '{sourceName}'.");
+            }
+
             int off = 0;
             var bldgs = new RcgaBuildingHeader[bldgCount];
             int totalSlices = 0;
@@ -569,53 +671,80 @@ namespace RustToDust.Core
             {
                 ushort bid = BinaryPrimitives.ReadUInt16LittleEndian(p.Slice(off, 2));
                 byte zCnt = p[off + 2];
+                if (zCnt < 1 || zCnt > 64)
+                {
+                    throw new InvalidDataException($"RCGA building {bid} invalid zoneCount={zCnt} (must be 1..64) in '{sourceName}'.");
+                }
                 byte localSlot = p[off + 3];
                 var origin = ReadVec3(p.Slice(off + 4, 12));
                 var scale = ReadVec3(p.Slice(off + 16, 12));
-                int firstSlice = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(p.Slice(off + 28, 4)));
-                bldgs[i] = new RcgaBuildingHeader(bid, zCnt, localSlot, origin, scale, firstSlice);
+                uint firstSliceU = BinaryPrimitives.ReadUInt32LittleEndian(p.Slice(off + 28, 4));
+                if (firstSliceU != (uint)totalSlices)
+                {
+                    throw new InvalidDataException($"RCGA building {bid} slice offset {firstSliceU} != expected {totalSlices} in '{sourceName}'.");
+                }
+                bldgs[i] = new RcgaBuildingHeader(bid, zCnt, localSlot, origin, scale, (int)firstSliceU);
                 totalSlices += zCnt;
                 off += 36;
             }
 
+            long sliceHdrBytes = (long)totalSlices * 16L;
+            if ((long)off + sliceHdrBytes > p.Length)
+            {
+                throw new InvalidDataException($"RCGA payload truncated before zone slice headers in '{sourceName}'.");
+            }
+
             var slices = new RcgaZoneSlice[totalSlices];
-            int totalVerts = 0;
-            int totalIndices = 0;
+            long totalVertsL = 0;
+            long totalIndicesL = 0;
             for (int s = 0; s < totalSlices; s++)
             {
-                int rvCnt = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(p.Slice(off, 4)));
-                int riCnt = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(p.Slice(off + 4, 4)));
-                int cvCnt = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(p.Slice(off + 8, 4)));
-                int ciCnt = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(p.Slice(off + 12, 4)));
+                uint rvCntU = BinaryPrimitives.ReadUInt32LittleEndian(p.Slice(off, 4));
+                uint riCntU = BinaryPrimitives.ReadUInt32LittleEndian(p.Slice(off + 4, 4));
+                uint cvCntU = BinaryPrimitives.ReadUInt32LittleEndian(p.Slice(off + 8, 4));
+                uint ciCntU = BinaryPrimitives.ReadUInt32LittleEndian(p.Slice(off + 12, 4));
                 off += 16;
 
-                int rVertOff = totalVerts;
-                totalVerts += rvCnt;
-                int rIdxOff = totalIndices;
-                totalIndices += riCnt;
+                if (rvCntU > 65535u || cvCntU > 65535u || (riCntU % 3u) != 0 || (ciCntU % 3u) != 0)
+                {
+                    throw new InvalidDataException($"RCGA slice {s} invalid vertex/index counts in '{sourceName}'.");
+                }
 
-                int cVertOff = totalVerts;
-                totalVerts += cvCnt;
-                int cIdxOff = totalIndices;
-                totalIndices += ciCnt;
+                int rvCnt = (int)rvCntU;
+                int riCnt = (int)riCntU;
+                int cvCnt = (int)cvCntU;
+                int ciCnt = (int)ciCntU;
+
+                int rVertOff = checked((int)totalVertsL);
+                totalVertsL += rvCnt;
+                int rIdxOff = checked((int)totalIndicesL);
+                totalIndicesL += riCnt;
+
+                int cVertOff = checked((int)totalVertsL);
+                totalVertsL += cvCnt;
+                int cIdxOff = checked((int)totalIndicesL);
+                totalIndicesL += ciCnt;
 
                 slices[s] = new RcgaZoneSlice(rVertOff, rvCnt, rIdxOff, riCnt, cVertOff, cvCnt, cIdxOff, ciCnt);
             }
 
-            var allVerts = new RcgaPackedVertex[totalVerts];
-            var allIndices = new ushort[totalIndices];
+            long expectedGeoBytes = totalVertsL * 16L + totalIndicesL * 2L;
+            if ((long)off + expectedGeoBytes != p.Length)
+            {
+                throw new InvalidDataException($"RCGA geometry byte length mismatch in '{sourceName}': {(long)off + expectedGeoBytes} != {p.Length}.");
+            }
+
+            var allVerts = new RcgaPackedVertex[checked((int)totalVertsL)];
+            var allIndices = new ushort[checked((int)totalIndicesL)];
             for (int s = 0; s < totalSlices; s++)
             {
                 ref readonly var sl = ref slices[s];
                 ReadVertices(p, ref off, allVerts.AsSpan(sl.RenderVertOffset, sl.RenderVertCount));
-                ReadIndices(p, ref off, allIndices.AsSpan(sl.RenderIndexOffset, sl.RenderIndexCount));
+                var rIdxSpan = allIndices.AsSpan(sl.RenderIndexOffset, sl.RenderIndexCount);
+                ReadIndices(p, ref off, rIdxSpan, sl.RenderVertCount, sourceName);
                 ReadVertices(p, ref off, allVerts.AsSpan(sl.ColVertOffset, sl.ColVertCount));
-                ReadIndices(p, ref off, allIndices.AsSpan(sl.ColIndexOffset, sl.ColIndexCount));
-            }
-
-            if (off != payload.Length)
-            {
-                throw new InvalidDataException($"RCGA payload byte mismatch in '{path}': parsed {off} != {payload.Length}.");
+                var cIdxSpan = allIndices.AsSpan(sl.ColIndexOffset, sl.ColIndexCount);
+                ReadIndices(p, ref off, cIdxSpan, sl.ColVertCount, sourceName);
             }
 
             return new RcgaTileGeometry(tx, tz, bldgs, slices, allVerts, allIndices);
@@ -641,11 +770,16 @@ namespace RustToDust.Core
             }
         }
 
-        private static void ReadIndices(ReadOnlySpan<byte> src, ref int off, Span<ushort> dst)
+        private static void ReadIndices(ReadOnlySpan<byte> src, ref int off, Span<ushort> dst, int vertCount, string sourceName)
         {
             for (int i = 0; i < dst.Length; i++)
             {
-                dst[i] = BinaryPrimitives.ReadUInt16LittleEndian(src.Slice(off, 2));
+                ushort idx = BinaryPrimitives.ReadUInt16LittleEndian(src.Slice(off, 2));
+                if (idx >= vertCount)
+                {
+                    throw new InvalidDataException($"RCGA vertex index {idx} >= vertCount {vertCount} in '{sourceName}'.");
+                }
+                dst[i] = idx;
                 off += 2;
             }
         }

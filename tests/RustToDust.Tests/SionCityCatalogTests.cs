@@ -1,8 +1,11 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Numerics;
+using System.Security.Cryptography;
 using RustToDust.Core;
 using Xunit;
 
@@ -17,10 +20,12 @@ namespace RustToDust.Tests
             var catalog = sion.CityCatalog;
             Assert.NotNull(catalog);
             Assert.StartsWith("rcga:", catalog!.AssetFingerprint, StringComparison.Ordinal);
+            Assert.Contains(catalog.AssetFingerprint, sion.AssetFingerprint, StringComparison.Ordinal);
             Assert.Equal(2319, catalog.Buildings.Count);
             Assert.True(catalog.Zones.Count >= 2319, $"Expected >= 2319 total zones, got {catalog.Zones.Count}");
 
             bool foundValere = false;
+            bool foundStadeTourbillon = false;
             var microZoneCounts = new int[7];
             int multiZoneBuildings = 0;
 
@@ -34,6 +39,29 @@ namespace RustToDust.Tests
                 Assert.NotEqual(0UL, b.GroundAnchoredMask);
                 Assert.True(b.RoofY >= b.GroundY, $"Building {b.BuildingId} invalid Y span [{b.GroundY}, {b.RoofY}]");
 
+                // Tile assignment must match final baked bounds midpoint (zero drift)
+                float midX = 0.5f * (b.BoundsMin.X + b.BoundsMax.X);
+                float midZ = 0.5f * (b.BoundsMin.Z + b.BoundsMax.Z);
+                int expTx = Math.Clamp((int)MathF.Floor((midX + 1536f) / SionCityCatalog.TileSizeMeters), 0, SionCityCatalog.TileGrid - 1);
+                int expTz = Math.Clamp((int)MathF.Floor((midZ + 1536f) / SionCityCatalog.TileSizeMeters), 0, SionCityCatalog.TileGrid - 1);
+                Assert.Equal(expTx, b.Tx);
+                Assert.Equal(expTz, b.Tz);
+
+                // Every FloorSlab must stay strictly inside Zone 0 Plinth XZ bounds (zero overhang)
+                var zones = catalog.GetZonesForBuilding(b.BuildingId);
+                ref readonly var plinth = ref zones[0];
+                Assert.Equal(CgaZoneKind.Plinth, plinth.Kind);
+                for (int z = 1; z < zones.Length; z++)
+                {
+                    if (zones[z].Kind == CgaZoneKind.FloorSlab)
+                    {
+                        Assert.True(zones[z].BoundsMin.X >= plinth.BoundsMin.X - 0.08f && zones[z].BoundsMax.X <= plinth.BoundsMax.X + 0.08f,
+                            $"Building {b.BuildingId} FloorSlab X overhang");
+                        Assert.True(zones[z].BoundsMin.Z >= plinth.BoundsMin.Z - 0.08f && zones[z].BoundsMax.Z <= plinth.BoundsMax.Z + 0.08f,
+                            $"Building {b.BuildingId} FloorSlab Z overhang");
+                    }
+                }
+
                 microZoneCounts[(int)b.MicroZone]++;
                 if (b.ZoneCount > 1)
                 {
@@ -45,6 +73,13 @@ namespace RustToDust.Tests
                     foundValere = true;
                     Assert.Equal(CgaMicroZone.Fortress, b.MicroZone);
                     Assert.Equal(CgaArchStyle.Fortress, b.ArchStyle);
+                    Assert.True(b.RoofY > 155f, $"Expected Basilique de Valère spire preserved (RoofY={b.RoofY:F2})");
+                }
+                if (b.Name.Contains("Stade", StringComparison.OrdinalIgnoreCase))
+                {
+                    foundStadeTourbillon = true;
+                    Assert.Equal(CgaMicroZone.Civic, b.MicroZone);
+                    Assert.NotEqual(CgaMicroZone.Fortress, b.MicroZone);
                 }
 
                 bool valid = catalog.ValidateSupportDag(b.BuildingId, out bool hasCycle, out bool allReachGround);
@@ -58,11 +93,13 @@ namespace RustToDust.Tests
                 Assert.Equal(allMask, cascaded);
             }
 
-            Assert.True(foundValere, "Expected Valère fortress building in CGA catalog");
+            Assert.True(foundValere, "Expected Basilique de Valère in CGA catalog");
+            Assert.True(foundStadeTourbillon, "Expected Stade de Tourbillon in CGA catalog");
             Assert.True(multiZoneBuildings > 2000, $"Expected > 2000 multi-zone buildings, got {multiZoneBuildings}");
             Assert.True(microZoneCounts[(int)CgaMicroZone.OldTown] > 50, "Expected OldTown buildings");
             Assert.True(microZoneCounts[(int)CgaMicroZone.Ronquoz] > 50, "Expected Ronquoz/Industrial buildings");
             Assert.True(microZoneCounts[(int)CgaMicroZone.Fortress] >= 10, "Expected Fortress buildings");
+            Assert.True(microZoneCounts[(int)CgaMicroZone.Civic] > 0, "Expected Civic buildings");
         }
 
         [Fact]
@@ -192,6 +229,82 @@ namespace RustToDust.Tests
             catalog.BuildTileCollisionMesh(target.Tx, target.Tz, _ => ulong.MaxValue, vertsEmpty, indicesEmpty);
             Assert.Empty(vertsEmpty);
             Assert.Empty(indicesEmpty);
+
+            // Destroying ALL WallBays must also collapse every RoofSegment (never left floating on InteriorCore)
+            ulong allWallsMask = 0UL;
+            ulong roofMask = 0UL;
+            for (int z = 0; z < zones.Length; z++)
+            {
+                if (zones[z].Kind == CgaZoneKind.WallBay) allWallsMask |= 1UL << z;
+                else if (zones[z].Kind == CgaZoneKind.RoofSegment) roofMask |= 1UL << z;
+            }
+            Assert.NotEqual(0UL, roofMask);
+            ulong afterAllWalls = catalog.ComputeUnsupportedCollapsedMask(target.BuildingId, allWallsMask);
+            Assert.Equal(roofMask, afterAllWalls & roofMask);
+        }
+
+        [Fact]
+        public void SionCityCatalog_RejectsMalformedAndTruncatedRcgbAndRcgaWithInvalidDataException()
+        {
+            var sion = SionMapLoader.Load();
+            string cgaPath = Path.Combine(sion.DirectoryPath, "buildings_cga.bin");
+            byte[] validCga = File.ReadAllBytes(cgaPath);
+
+            // Truncated RCGB
+            Assert.Throws<InvalidDataException>(() => SionCityCatalog.ParseCatalogBytes(sion.DirectoryPath, validCga.AsSpan(0, 32)));
+            Assert.Throws<InvalidDataException>(() => SionCityCatalog.ParseCatalogBytes(sion.DirectoryPath, validCga.AsSpan(0, validCga.Length - 20)));
+
+            // Bad SHA-256 in header
+            byte[] badHash = (byte[])validCga.Clone();
+            badHash[24] ^= 0xFF;
+            Assert.Throws<InvalidDataException>(() => SionCityCatalog.ParseCatalogBytes(sion.DirectoryPath, badHash));
+
+            // Synthetic uncompressed RCGB with ZoneCount = 65 and ZoneCount = 200
+            foreach (byte badZoneCount in new byte[] { 65, 200 })
+            {
+                byte[] body = new byte[64 + 44 + 4];
+                BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(0, 2), 0);
+                body[7] = badZoneCount;
+                BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(8, 4), 0);
+                byte[] badRcgb = new byte[64 + body.Length];
+                badRcgb[0] = (byte)'R'; badRcgb[1] = (byte)'C'; badRcgb[2] = (byte)'G'; badRcgb[3] = (byte)'B';
+                BinaryPrimitives.WriteUInt32LittleEndian(badRcgb.AsSpan(4, 4), 1);
+                BinaryPrimitives.WriteUInt32LittleEndian(badRcgb.AsSpan(8, 4), 1);
+                BinaryPrimitives.WriteUInt32LittleEndian(badRcgb.AsSpan(12, 4), 1);
+                BinaryPrimitives.WriteUInt32LittleEndian(badRcgb.AsSpan(16, 4), 16);
+                BinaryPrimitives.WriteSingleLittleEndian(badRcgb.AsSpan(20, 4), 192f);
+                SHA256.HashData(body, badRcgb.AsSpan(24, 32));
+                BinaryPrimitives.WriteUInt32LittleEndian(badRcgb.AsSpan(56, 4), 0); // uncompressed
+                BinaryPrimitives.WriteUInt32LittleEndian(badRcgb.AsSpan(60, 4), (uint)body.Length);
+                body.CopyTo(badRcgb, 64);
+                Assert.Throws<InvalidDataException>(() => SionCityCatalog.ParseCatalogBytes(sion.DirectoryPath, badRcgb));
+            }
+
+            // Truncated & malformed RCGA tile
+            var firstNonEmpty = sion.CityCatalog!.Buildings[0];
+            string rcgaPath = Path.Combine(sion.DirectoryPath, "tiles", $"city_{firstNonEmpty.Tx}_{firstNonEmpty.Tz}.rcga");
+            byte[] validRcga = File.ReadAllBytes(rcgaPath);
+            Assert.Throws<InvalidDataException>(() => SionCityCatalog.ParseRcgaTileBytes(validRcga.AsSpan(0, 12)));
+            Assert.Throws<InvalidDataException>(() => SionCityCatalog.ParseRcgaTileBytes(validRcga.AsSpan(0, validRcga.Length - 16)));
+
+            // Synthetic RCGA with ZoneCount = 65
+            byte[] badPayload = new byte[36];
+            badPayload[2] = 65;
+            using var ms = new MemoryStream();
+            using (var z = new ZLibStream(ms, CompressionLevel.Fastest, leaveOpen: true))
+            {
+                z.Write(badPayload, 0, badPayload.Length);
+            }
+            byte[] comp = ms.ToArray();
+            byte[] badRcga = new byte[24 + comp.Length];
+            badRcga[0] = (byte)'R'; badRcga[1] = (byte)'C'; badRcga[2] = (byte)'G'; badRcga[3] = (byte)'A';
+            BinaryPrimitives.WriteUInt32LittleEndian(badRcga.AsSpan(4, 4), 1);
+            BinaryPrimitives.WriteUInt32LittleEndian(badRcga.AsSpan(8, 4), 0);
+            BinaryPrimitives.WriteUInt32LittleEndian(badRcga.AsSpan(12, 4), 0);
+            BinaryPrimitives.WriteUInt32LittleEndian(badRcga.AsSpan(16, 4), 1);
+            BinaryPrimitives.WriteUInt32LittleEndian(badRcga.AsSpan(20, 4), (uint)badPayload.Length);
+            comp.CopyTo(badRcga, 24);
+            Assert.Throws<InvalidDataException>(() => SionCityCatalog.ParseRcgaTileBytes(badRcga, 0, 0));
         }
 
         [Fact]

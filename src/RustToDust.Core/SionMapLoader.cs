@@ -107,9 +107,12 @@ namespace RustToDust.Core
             _baseDem = baseDem;
             BaseDemMinY = baseDemMinY;
             BaseDemScale = baseDemScale;
-            AssetFingerprint = !string.IsNullOrWhiteSpace(metadata.DemAssetHash)
+            string baseFp = !string.IsNullOrWhiteSpace(metadata.DemAssetHash)
                 ? $"sion:{metadata.DemAssetHash}"
                 : $"sion:{metadata.GridRes}:{metadata.CellSizeMeters:F3}";
+            AssetFingerprint = cityCatalog is not null
+                ? $"{baseFp}:{cityCatalog.AssetFingerprint}"
+                : baseFp;
             _buildings = buildings;
             CollisionMeshes = collisionMeshes;
             CityCatalog = cityCatalog;
