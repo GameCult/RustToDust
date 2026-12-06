@@ -134,20 +134,32 @@ namespace RustToDust.Core
             Vector3[] normals,
             Vector2[] uvs,
             Vector4[] colorsRgba,
-            int[] cwLocalIndices)
+            int[] cwBldgRelativeIndices,
+            int[] bldgVertOffsets,
+            int[] bldgVertCounts,
+            int[] bldgIdxOffsets,
+            int[] bldgIdxCounts)
         {
             Positions = positions;
             Normals = normals;
             Uvs = uvs;
             ColorsRgba = colorsRgba;
-            CwLocalIndices = cwLocalIndices;
+            CwBldgRelativeIndices = cwBldgRelativeIndices;
+            BldgVertOffsets = bldgVertOffsets;
+            BldgVertCounts = bldgVertCounts;
+            BldgIdxOffsets = bldgIdxOffsets;
+            BldgIdxCounts = bldgIdxCounts;
         }
 
         public Vector3[] Positions { get; }
         public Vector3[] Normals { get; }
         public Vector2[] Uvs { get; }
         public Vector4[] ColorsRgba { get; }
-        public int[] CwLocalIndices { get; }
+        public int[] CwBldgRelativeIndices { get; }
+        public int[] BldgVertOffsets { get; }
+        public int[] BldgVertCounts { get; }
+        public int[] BldgIdxOffsets { get; }
+        public int[] BldgIdxCounts { get; }
     }
 
     public sealed class RcgaTileGeometry
@@ -203,15 +215,25 @@ namespace RustToDust.Core
             var uv = new Vector2[totalVerts];
             var col = new Vector4[totalVerts];
             var idx = new int[totalIndices];
+            var bVOff = new int[Buildings.Length];
+            var bVCnt = new int[Buildings.Length];
+            var bIOff = new int[Buildings.Length];
+            var bICnt = new int[Buildings.Length];
 
             int vCursor = 0;
             int iCursor = 0;
             for (int b = 0; b < Buildings.Length; b++)
             {
                 ref readonly var bh = ref Buildings[b];
+                int bldgVBase = vCursor;
+                int bldgIBase = iCursor;
+                bVOff[b] = bldgVBase;
+                bIOff[b] = bldgIBase;
+
                 for (int z = 0; z < bh.ZoneCount; z++)
                 {
                     ref readonly var sl = ref Slices[bh.FirstZoneSliceIndex + z];
+                    int zoneLocalOff = vCursor - bldgVBase;
                     for (int vi = 0; vi < sl.RenderVertCount; vi++)
                     {
                         ref readonly var pv = ref Vertices[sl.RenderVertOffset + vi];
@@ -226,17 +248,20 @@ namespace RustToDust.Core
                         vCursor++;
                     }
 
-                    // RCGA triangles are CCW outward; store CW front-face winding once.
+                    // RCGA triangles are CCW outward; store CW front-face winding once (building-relative vertex index).
                     for (int ii = 0; ii + 2 < sl.RenderIndexCount; ii += 3)
                     {
-                        idx[iCursor++] = Indices[sl.RenderIndexOffset + ii];
-                        idx[iCursor++] = Indices[sl.RenderIndexOffset + ii + 2];
-                        idx[iCursor++] = Indices[sl.RenderIndexOffset + ii + 1];
+                        idx[iCursor++] = zoneLocalOff + Indices[sl.RenderIndexOffset + ii];
+                        idx[iCursor++] = zoneLocalOff + Indices[sl.RenderIndexOffset + ii + 2];
+                        idx[iCursor++] = zoneLocalOff + Indices[sl.RenderIndexOffset + ii + 1];
                     }
                 }
+
+                bVCnt[b] = vCursor - bldgVBase;
+                bICnt[b] = iCursor - bldgIBase;
             }
 
-            var built = new UnpackedRcgaRenderTile(pos, norm, uv, col, idx);
+            var built = new UnpackedRcgaRenderTile(pos, norm, uv, col, idx, bVOff, bVCnt, bIOff, bICnt);
             _unpackedRender = built;
             return built;
         }
@@ -250,14 +275,20 @@ namespace RustToDust.Core
             totalVerts = 0;
             totalIndices = 0;
             hasCollapsed = false;
+            var unpacked = GetOrBuildUnpackedRenderTile();
+            var bVCnt = unpacked.BldgVertCounts;
+            var bICnt = unpacked.BldgIdxCounts;
             for (int b = 0; b < Buildings.Length; b++)
             {
                 ref readonly var bh = ref Buildings[b];
                 ulong collapsed = getCollapsedMask(bh.BuildingId);
-                if (collapsed != 0UL)
+                if (collapsed == 0UL)
                 {
-                    hasCollapsed = true;
+                    totalVerts += bVCnt[b];
+                    totalIndices += bICnt[b];
+                    continue;
                 }
+                hasCollapsed = true;
                 for (int z = 0; z < bh.ZoneCount; z++)
                 {
                     if ((collapsed & (1UL << z)) != 0UL)
@@ -284,17 +315,40 @@ namespace RustToDust.Core
             var srcNorm = unpacked.Normals;
             var srcUv = unpacked.Uvs;
             var srcCol = unpacked.ColorsRgba;
-            var srcIdx = unpacked.CwLocalIndices;
+            var srcIdx = unpacked.CwBldgRelativeIndices;
+            var bVOff = unpacked.BldgVertOffsets;
+            var bVCnt = unpacked.BldgVertCounts;
+            var bIOff = unpacked.BldgIdxOffsets;
+            var bICnt = unpacked.BldgIdxCounts;
 
             int vCursor = 0;
             int iCursor = 0;
-            int srcVCursor = 0;
-            int srcICursor = 0;
 
             for (int b = 0; b < Buildings.Length; b++)
             {
                 ref readonly var bh = ref Buildings[b];
                 ulong collapsed = getCollapsedMask(bh.BuildingId);
+                if (collapsed == 0UL)
+                {
+                    int bV = bVCnt[b];
+                    int bI = bICnt[b];
+                    if (bV > 0 && bI > 0)
+                    {
+                        int sv = bVOff[b];
+                        srcPos.AsSpan(sv, bV).CopyTo(outPos.Slice(vCursor, bV));
+                        srcNorm.AsSpan(sv, bV).CopyTo(outNorm.Slice(vCursor, bV));
+                        srcUv.AsSpan(sv, bV).CopyTo(outUv.Slice(vCursor, bV));
+                        srcCol.AsSpan(sv, bV).CopyTo(outCol.Slice(vCursor, bV));
+                        AddOffsetCopy(srcIdx.AsSpan(bIOff[b], bI), outIndices.Slice(iCursor, bI), vCursor);
+                        vCursor += bV;
+                        iCursor += bI;
+                    }
+                    continue;
+                }
+
+                int srcVCursor = bVOff[b];
+                int srcICursor = bIOff[b];
+                int zoneLocalOff = 0;
                 for (int z = 0; z < bh.ZoneCount; z++)
                 {
                     ref readonly var sl = ref Slices[bh.FirstZoneSliceIndex + z];
@@ -307,11 +361,7 @@ namespace RustToDust.Core
                         srcNorm.AsSpan(srcVCursor, vCnt).CopyTo(outNorm.Slice(vCursor, vCnt));
                         srcUv.AsSpan(srcVCursor, vCnt).CopyTo(outUv.Slice(vCursor, vCnt));
                         srcCol.AsSpan(srcVCursor, vCnt).CopyTo(outCol.Slice(vCursor, vCnt));
-
-                        for (int k = 0; k < iCnt; k++)
-                        {
-                            outIndices[iCursor + k] = vCursor + srcIdx[srcICursor + k];
-                        }
+                        AddOffsetCopy(srcIdx.AsSpan(srcICursor, iCnt), outIndices.Slice(iCursor, iCnt), vCursor - zoneLocalOff);
 
                         vCursor += vCnt;
                         iCursor += iCnt;
@@ -319,7 +369,28 @@ namespace RustToDust.Core
 
                     srcVCursor += vCnt;
                     srcICursor += iCnt;
+                    zoneLocalOff += vCnt;
                 }
+            }
+        }
+
+        private static void AddOffsetCopy(ReadOnlySpan<int> src, Span<int> dst, int offset)
+        {
+            int len = src.Length;
+            int k = 0;
+            if (Vector.IsHardwareAccelerated && len >= Vector<int>.Count)
+            {
+                var vOff = new Vector<int>(offset);
+                int width = Vector<int>.Count;
+                for (; k <= len - width; k += width)
+                {
+                    var v = new Vector<int>(src.Slice(k, width)) + vOff;
+                    v.CopyTo(dst.Slice(k, width));
+                }
+            }
+            for (; k < len; k++)
+            {
+                dst[k] = src[k] + offset;
             }
         }
 

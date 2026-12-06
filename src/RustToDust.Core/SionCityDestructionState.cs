@@ -33,10 +33,18 @@ namespace RustToDust.Core
         private readonly int[] _tileRenderVersions = new int[SionCityCatalog.TileCount];
         private readonly int[] _tileDamageVersions = new int[SionCityCatalog.TileCount];
         private readonly bool[] _tileHasCollapsed = new bool[SionCityCatalog.TileCount];
+        private readonly Vector3[] _tileBoundsMin = new Vector3[SionCityCatalog.TileCount];
+        private readonly Vector3[] _tileBoundsMax = new Vector3[SionCityCatalog.TileCount];
 
         public SionCityDestructionState(SionCityCatalog catalog)
         {
             _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
+            for (int i = 0; i < SionCityCatalog.TileCount; i++)
+            {
+                _tileBoundsMin[i] = new Vector3(float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity);
+                _tileBoundsMax[i] = new Vector3(float.NegativeInfinity, float.NegativeInfinity, float.NegativeInfinity);
+            }
+
             var buckets = new List<ushort>[SpatialGridRes * SpatialGridRes];
             for (int i = 0; i < buckets.Length; i++)
             {
@@ -47,6 +55,9 @@ namespace RustToDust.Core
             for (int i = 0; i < bldgs.Count; i++)
             {
                 var b = bldgs[i];
+                int tIdx = b.Tz * SionCityCatalog.TileGrid + b.Tx;
+                _tileBoundsMin[tIdx] = Vector3.Min(_tileBoundsMin[tIdx], b.BoundsMin);
+                _tileBoundsMax[tIdx] = Vector3.Max(_tileBoundsMax[tIdx], b.BoundsMax);
                 WorldToCell(b.BoundsMin.X, b.BoundsMin.Z, out int minCx, out int minCz);
                 WorldToCell(b.BoundsMax.X, b.BoundsMax.Z, out int maxCx, out int maxCz);
                 for (int cz = minCz; cz <= maxCz; cz++)
@@ -500,6 +511,16 @@ namespace RustToDust.Core
             float dx, float dy, float dz,
             float maxDistance)
         {
+            int idx = tz * SionCityCatalog.TileGrid + tx;
+            var tMinB = _tileBoundsMin[idx];
+            if (float.IsPositiveInfinity(tMinB.X))
+            {
+                return false;
+            }
+            if (!RayIntersectsAabb(ox, oy, oz, dx, dy, dz, maxDistance, tMinB, _tileBoundsMax[idx]))
+            {
+                return false;
+            }
             var ids = _catalog.GetBuildingIdsForTile(tx, tz);
             for (int i = 0; i < ids.Count; i++)
             {

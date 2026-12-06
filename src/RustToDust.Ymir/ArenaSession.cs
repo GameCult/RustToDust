@@ -556,10 +556,7 @@ namespace RustToDust.Ymir
 
             if (State.SionCity is { } sionCity)
             {
-                if (sionCity.IntersectsAnyBuildingAabb(ax, ay, az, dir.X, dir.Y, dir.Z, dist))
-                {
-                    return !IsRayBlockedByBuildingTiles(sionCity, ax, ay, az, dir.X, dir.Y, dir.Z, dist);
-                }
+                return !IsRayBlockedByBuildingTiles(sionCity, ax, ay, az, dir.X, dir.Y, dir.Z, dist);
             }
             else if (State.SionMap is { } sionMap &&
                      sionMap.IntersectsAnyBuildingAabb(ax, ay, az, dir.X, dir.Y, dir.Z, dist))
@@ -641,6 +638,8 @@ namespace RustToDust.Ymir
             var dir = new Vector3(dx, dy, dz);
             float bestBlockDist = maxDistance;
             bool blocked = false;
+            bool anyIntersectingTile = false;
+            bool checkedSinceLastFault = false;
             const float MaxBuildingOverhangMeters = 64f;
             const int maxSteps = grid * 2 + 4;
 
@@ -648,14 +647,22 @@ namespace RustToDust.Ymir
             {
                 if (city.TileHasIntactBuildingIntersectingRay(tx, tz, ox, oy, oz, dx, dy, dz, bestBlockDist))
                 {
-                    _tileSync.EnsureBuildingTileResident(_world, city, tx, tz);
-                    if (CastWorldRayStaticBlocked(ox, oy, oz, dir, bestBlockDist, out float hitDist))
+                    anyIntersectingTile = true;
+                    if (_tileSync.EnsureBuildingTileResident(_world, city, tx, tz))
                     {
-                        blocked = true;
-                        if (hitDist < bestBlockDist)
+                        if (CastWorldRayStaticBlocked(ox, oy, oz, dir, bestBlockDist, out float hitDist))
                         {
-                            bestBlockDist = hitDist;
+                            blocked = true;
+                            if (hitDist < bestBlockDist)
+                            {
+                                bestBlockDist = hitDist;
+                            }
                         }
+                        checkedSinceLastFault = true;
+                    }
+                    else
+                    {
+                        checkedSinceLastFault = false;
                     }
                 }
 
@@ -688,16 +695,24 @@ namespace RustToDust.Ymir
                 }
             }
 
-            if (!blocked && (uint)endTx < grid && (uint)endTz < grid &&
+            if ((uint)endTx < grid && (uint)endTz < grid &&
                 city.TileHasIntactBuildingIntersectingRay(endTx, endTz, ox, oy, oz, dx, dy, dz, bestBlockDist))
             {
-                _tileSync.EnsureBuildingTileResident(_world, city, endTx, endTz);
-                if (CastWorldRayStaticBlocked(ox, oy, oz, dir, bestBlockDist, out _))
+                anyIntersectingTile = true;
+                if (_tileSync.EnsureBuildingTileResident(_world, city, endTx, endTz))
                 {
-                    return true;
+                    checkedSinceLastFault = false;
                 }
             }
 
+            if (!anyIntersectingTile)
+            {
+                return false;
+            }
+            if (!checkedSinceLastFault)
+            {
+                return CastWorldRayStaticBlocked(ox, oy, oz, dir, bestBlockDist, out _);
+            }
             return blocked;
         }
 

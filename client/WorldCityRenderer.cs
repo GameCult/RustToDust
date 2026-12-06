@@ -65,7 +65,15 @@ public partial class WorldCityRenderer : Node3D
     }
 
     private readonly List<CityTileEntry> _tiles = new(240);
+    private readonly Godot.Collections.Array _reusableSurfaceArrays = CreateSurfaceArrayTemplate();
     private Shader? _shader;
+
+    private static Godot.Collections.Array CreateSurfaceArrayTemplate()
+    {
+        var arr = new Godot.Collections.Array();
+        arr.Resize((int)Mesh.ArrayType.Max);
+        return arr;
+    }
     private ShaderMaterial? _intactMaterial;
     private ImageTexture? _neutralDamageTex;
     private string? _builtForDir;
@@ -429,15 +437,13 @@ public partial class WorldCityRenderer : Node3D
             MemoryMarshal.Cast<Color, System.Numerics.Vector4>(colors),
             indices);
 
-        var arrays = new Godot.Collections.Array();
-        arrays.Resize((int)Mesh.ArrayType.Max);
-        arrays[(int)Mesh.ArrayType.Vertex] = positions;
-        arrays[(int)Mesh.ArrayType.Normal] = normals;
-        arrays[(int)Mesh.ArrayType.TexUV] = uvs;
-        arrays[(int)Mesh.ArrayType.Color] = colors;
-        arrays[(int)Mesh.ArrayType.Index] = indices;
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Vertex] = positions;
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Normal] = normals;
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV] = uvs;
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Color] = colors;
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Index] = indices;
 
-        outMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+        outMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, _reusableSurfaceArrays);
         outMesh.SurfaceSetMaterial(0, _intactMaterial);
         return outMesh;
     }

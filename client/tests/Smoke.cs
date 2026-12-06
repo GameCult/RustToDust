@@ -1970,9 +1970,28 @@ public partial class Smoke : Node
             }
             _main.WorldCity.Sync(sionState, _main.Camera.GlobalPosition);
             if (_main.WorldCity.ActiveLod1TileCount > 0 &&
-                hitPt.X * hitPt.X + hitPt.Z * hitPt.Z < 400f * 400f)
+                hitPt.X * hitPt.X + hitPt.Z * hitPt.Z < 350f * 350f)
             {
                 Check(_main.WorldCity.TileRebuilds > prevRebuilds, "Expected WorldCityRenderer tile rebuild tracking");
+                // Second collapse on a distinct near building measures warm cached rebuild latency without Tier-0 Debug JIT cold-start
+                var bldg2 = sionCity.Catalog.Buildings.First(b =>
+                    b.BuildingId != bldg.BuildingId &&
+                    b.MicroZone == CgaMicroZone.OldTown &&
+                    b.ZoneCount >= 6 &&
+                    !sionCity.IsBuildingFullyCollapsed(b.BuildingId) &&
+                    MathF.Abs(b.BoundsMin.X) < 350f &&
+                    MathF.Abs(b.BoundsMin.Z) < 350f);
+                var hitPt2 = new System.Numerics.Vector3(
+                    0.5f * (bldg2.BoundsMin.X + bldg2.BoundsMax.X),
+                    bldg2.GroundY + 2.0f,
+                    0.5f * (bldg2.BoundsMin.Z + bldg2.BoundsMax.Z));
+                int rebuildsBeforeWarm = _main.WorldCity.TileRebuilds;
+                for (int k = 0; k < 6; k++)
+                {
+                    sionCity.ApplyBlastDamage(hitPt2, 24f, 900f, fracs, rubbles);
+                }
+                _main.WorldCity.Sync(sionState, _main.Camera.GlobalPosition);
+                Check(_main.WorldCity.TileRebuilds > rebuildsBeforeWarm, "Expected second tile rebuild for warm latency probe");
                 Check(_main.WorldCity.LastRebuildMs < 0.8,
                     $"Expected WorldCityRenderer cached collapse rebuild < 0.8ms, got {_main.WorldCity.LastRebuildMs:F3}ms");
             }

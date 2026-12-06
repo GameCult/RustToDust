@@ -279,7 +279,7 @@ namespace RustToDust.Ymir
             }
 
             const int grid = SionCityCatalog.TileGrid;
-            const int RayTileGraceTicks = 180;
+            const int RayTileGraceTicks = 45;
             _buildingSyncTick++;
             for (int tz = 0; tz < grid; tz++)
             {
