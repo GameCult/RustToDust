@@ -819,6 +819,14 @@ namespace RustToDust.Tests
             Assert.False(sionCity.TryResolveSolidBuildingOverlapXz(bx, bz, 1.5f, out _, out _, out _),
                 "TryResolveSolidBuildingOverlapXz must not push walkers out from under Pont de Chandoline");
 
+            // West Bank elevated span underpass (70, 875) must also be completely unobstructed in XZ
+            const float wx = 70f;
+            const float wz = 875f;
+            Assert.False(sionCity.IsSolidBuildingAtXz(wx, wz, 0f),
+                "Pont de Chandoline West Bank elevated span (70, 875) must NOT block XZ underpass passage");
+            Assert.False(sionCity.TryResolveSolidBuildingOverlapXz(wx, wz, 1.5f, out _, out _, out _),
+                "TryResolveSolidBuildingOverlapXz must not push walkers out from under West Bank span (70, 875)");
+
             // Ensure bridge tile (8,12) & terrain tile are resident for physics casts
             session.TileSync.EnsureTileRegion(session.World, session.State.Terrain, bx, bz, halfTileRadius: 1);
             session.TileSync.EnsureBuildingTileResidentForWorldPos(session.World, sionCity, bx, bz);

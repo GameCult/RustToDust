@@ -1116,7 +1116,7 @@ namespace RustToDust.Core
                                     continue;
                                 }
                                 ref readonly var zm = ref zones[zi];
-                                if (zm.IsElevatedSpan)
+                                if (zm.IsElevatedSpan || zm.IsOverpassDeck)
                                 {
                                     continue;
                                 }
@@ -1250,7 +1250,7 @@ namespace RustToDust.Core
                                 continue;
                             }
                             ref readonly var zm = ref zones[zi];
-                            if (zm.IsElevatedSpan)
+                            if (zm.IsElevatedSpan || zm.IsOverpassDeck)
                             {
                                 continue;
                             }

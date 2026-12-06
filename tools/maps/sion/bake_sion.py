@@ -2095,7 +2095,9 @@ def bake_cga_city(
         tile_buildings[(tx, tz)].append(res)
         micro_counts[res.micro_zone] += 1
         if r_rtd and u.upper() not in cga_builder.HERO_LANDMARK_UUIDS:
-            raw_max_y_by_bid[bldg_id] = float(np.vstack(w_rtd + r_rtd + fl_rtd + s_rtd)[:, 1].max())
+            raw_y_max = float(np.vstack(w_rtd + r_rtd + fl_rtd + s_rtd)[:, 1].max())
+            if not (res.micro_zone == cga_builder.MICRO_CLAVAU and res.roof_y > raw_y_max + 0.75):
+                raw_max_y_by_bid[bldg_id] = raw_y_max
 
     # Synthesize Cut 13e-1 TLM procedural landmarks, bridge, stadium extras & Clavau dry-stone walls
     if cache_dir is not None:

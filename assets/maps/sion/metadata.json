@@ -1153,7 +1153,7 @@
     }
   ],
   "cgaCatalogFile": "buildings_cga.bin",
-  "cgaAssetFingerprint": "rcga:df59634099cd12396baa60d1f7f4e60b88b7efb9e0f8445216f735349cf28cd6",
+  "cgaAssetFingerprint": "rcga:582c90c58f5ae43437d00fb1daa11dcc6ff7f700fea2a2eab4ad369071b03246",
   "cgaTileGrid": 16,
   "cgaTileSizeMeters": 192.0,
   "rcgaFormat": {
@@ -1163,7 +1163,7 @@
     "vertexLayout": "int16[3] qpos, int8[2] octNormal, uint16[2] uv, uint8[4] color0(ZoneIndex, MaterialPaletteId, EdgeWearAO, BldgLocalSlot)",
     "uvScale": 0.0009765625
   },
-  "cgaTileCount": 237,
+  "cgaTileCount": 245,
   "cgaTiles": [
     {
       "tx": 0,
@@ -1173,9 +1173,9 @@
       "buildingCount": 6,
       "renderTris": 676,
       "colTris": 676,
-      "rcgaBytes": 13344,
+      "rcgaBytes": 13345,
       "lod2Tris": 188,
-      "lod2Bytes": 15248,
+      "lod2Bytes": 15252,
       "center": [
         -1440.0,
         0.0,
@@ -1197,12 +1197,12 @@
       "tz": 1,
       "rcga": "tiles/city_0_1.rcga",
       "lod2": "tiles/city_lod2_0_1.glb",
-      "buildingCount": 14,
-      "renderTris": 1912,
-      "colTris": 1824,
-      "rcgaBytes": 36479,
-      "lod2Tris": 444,
-      "lod2Bytes": 28272,
+      "buildingCount": 15,
+      "renderTris": 1916,
+      "colTris": 1872,
+      "rcgaBytes": 36154,
+      "lod2Tris": 408,
+      "lod2Bytes": 27284,
       "center": [
         -1440.0,
         0.0,
@@ -1225,11 +1225,11 @@
       "rcga": "tiles/city_0_2.rcga",
       "lod2": "tiles/city_lod2_0_2.glb",
       "buildingCount": 36,
-      "renderTris": 5868,
-      "colTris": 5736,
-      "rcgaBytes": 111093,
-      "lod2Tris": 1224,
-      "lod2Bytes": 69832,
+      "renderTris": 5908,
+      "colTris": 5776,
+      "rcgaBytes": 112000,
+      "lod2Tris": 1216,
+      "lod2Bytes": 68876,
       "center": [
         -1440.0,
         0.0,
@@ -1238,11 +1238,11 @@
       "boundsMin": [
         -1547.394,
         255.096,
-        -1165.7
+        -1165.023
       ],
       "boundsMax": [
-        -1340.613,
-        292.723,
+        -1340.426,
+        291.016,
         -952.399
       ]
     },
@@ -1252,18 +1252,18 @@
       "rcga": "tiles/city_0_3.rcga",
       "lod2": "tiles/city_lod2_0_3.glb",
       "buildingCount": 19,
-      "renderTris": 2492,
-      "colTris": 2448,
-      "rcgaBytes": 46344,
-      "lod2Tris": 484,
-      "lod2Bytes": 32440,
+      "renderTris": 2464,
+      "colTris": 2464,
+      "rcgaBytes": 45552,
+      "lod2Tris": 432,
+      "lod2Bytes": 29536,
       "center": [
         -1440.0,
         0.0,
         -864.0
       ],
       "boundsMin": [
-        -1524.637,
+        -1524.984,
         217.897,
         -964.391
       ],
@@ -1278,12 +1278,12 @@
       "tz": 4,
       "rcga": "tiles/city_0_4.rcga",
       "lod2": "tiles/city_lod2_0_4.glb",
-      "buildingCount": 24,
-      "renderTris": 3224,
-      "colTris": 3224,
-      "rcgaBytes": 61846,
-      "lod2Tris": 672,
-      "lod2Bytes": 39732,
+      "buildingCount": 33,
+      "renderTris": 3460,
+      "colTris": 3460,
+      "rcgaBytes": 66170,
+      "lod2Tris": 796,
+      "lod2Bytes": 46996,
       "center": [
         -1440.0,
         0.0,
@@ -1292,7 +1292,7 @@
       "boundsMin": [
         -1536.004,
         197.787,
-        -766.379
+        -767.021
       ],
       "boundsMax": [
         -1329.664,
@@ -1305,12 +1305,12 @@
       "tz": 5,
       "rcga": "tiles/city_0_5.rcga",
       "lod2": "tiles/city_lod2_0_5.glb",
-      "buildingCount": 11,
-      "renderTris": 1360,
-      "colTris": 1316,
-      "rcgaBytes": 26819,
-      "lod2Tris": 324,
-      "lod2Bytes": 22972,
+      "buildingCount": 29,
+      "renderTris": 1976,
+      "colTris": 1932,
+      "rcgaBytes": 37855,
+      "lod2Tris": 624,
+      "lod2Bytes": 40232,
       "center": [
         -1440.0,
         0.0,
@@ -1318,13 +1318,13 @@
       ],
       "boundsMin": [
         -1536.281,
-        186.602,
-        -579.073
+        156.502,
+        -578.015
       ],
       "boundsMax": [
         -1339.984,
         226.889,
-        -473.466
+        -390.108
       ]
     },
     {
@@ -1332,12 +1332,12 @@
       "tz": 6,
       "rcga": "tiles/city_0_6.rcga",
       "lod2": "tiles/city_lod2_0_6.glb",
-      "buildingCount": 5,
-      "renderTris": 540,
-      "colTris": 540,
-      "rcgaBytes": 10677,
-      "lod2Tris": 116,
-      "lod2Bytes": 10552,
+      "buildingCount": 23,
+      "renderTris": 1300,
+      "colTris": 1300,
+      "rcgaBytes": 24551,
+      "lod2Tris": 524,
+      "lod2Bytes": 33544,
       "center": [
         -1440.0,
         0.0,
@@ -1345,13 +1345,13 @@
       ],
       "boundsMin": [
         -1539.297,
-        120.419,
-        -350.198
+        102.898,
+        -380.428
       ],
       "boundsMax": [
-        -1359.883,
-        164.467,
-        -244.989
+        -1339.297,
+        171.605,
+        -191.869
       ]
     },
     {
@@ -1359,12 +1359,12 @@
       "tz": 7,
       "rcga": "tiles/city_0_7.rcga",
       "lod2": "tiles/city_lod2_0_7.glb",
-      "buildingCount": 8,
-      "renderTris": 1100,
-      "colTris": 1056,
-      "rcgaBytes": 20520,
-      "lod2Tris": 184,
-      "lod2Bytes": 14488,
+      "buildingCount": 26,
+      "renderTris": 1744,
+      "colTris": 1700,
+      "rcgaBytes": 32340,
+      "lod2Tris": 524,
+      "lod2Bytes": 33664,
       "center": [
         -1440.0,
         0.0,
@@ -1373,12 +1373,12 @@
       "boundsMin": [
         -1530.297,
         61.415,
-        -189.802
+        -190.05
       ],
       "boundsMax": [
         -1341.66,
         140.251,
-        10.444
+        11.509
       ]
     },
     {
@@ -1386,26 +1386,26 @@
       "tz": 8,
       "rcga": "tiles/city_0_8.rcga",
       "lod2": "tiles/city_lod2_0_8.glb",
-      "buildingCount": 19,
-      "renderTris": 3588,
-      "colTris": 3456,
-      "rcgaBytes": 66335,
-      "lod2Tris": 596,
-      "lod2Bytes": 35796,
+      "buildingCount": 25,
+      "renderTris": 3788,
+      "colTris": 3656,
+      "rcgaBytes": 69890,
+      "lod2Tris": 640,
+      "lod2Bytes": 39032,
       "center": [
         -1440.0,
         0.0,
         96.0
       ],
       "boundsMin": [
-        -1512.996,
-        35.602,
+        -1532.265,
+        26.371,
         -20.36
       ],
       "boundsMax": [
-        -1338.91,
-        98.628,
-        190.371
+        -1338.164,
+        99.154,
+        191.036
       ]
     },
     {
@@ -1413,25 +1413,25 @@
       "tz": 9,
       "rcga": "tiles/city_0_9.rcga",
       "lod2": "tiles/city_lod2_0_9.glb",
-      "buildingCount": 16,
-      "renderTris": 3824,
-      "colTris": 3824,
-      "rcgaBytes": 68873,
-      "lod2Tris": 468,
-      "lod2Bytes": 28616,
+      "buildingCount": 18,
+      "renderTris": 3900,
+      "colTris": 3900,
+      "rcgaBytes": 72211,
+      "lod2Tris": 472,
+      "lod2Bytes": 28492,
       "center": [
         -1440.0,
         0.0,
         288.0
       ],
       "boundsMin": [
-        -1544.57,
+        -1543.875,
         -6.841,
-        192.931
+        188.26
       ],
       "boundsMax": [
         -1341.836,
-        80.28,
+        81.701,
         371.869
       ]
     },
@@ -1441,11 +1441,11 @@
       "rcga": "tiles/city_0_10.rcga",
       "lod2": "tiles/city_lod2_0_10.glb",
       "buildingCount": 16,
-      "renderTris": 3588,
-      "colTris": 3588,
-      "rcgaBytes": 60675,
-      "lod2Tris": 400,
-      "lod2Bytes": 23108,
+      "renderTris": 3684,
+      "colTris": 3684,
+      "rcgaBytes": 63061,
+      "lod2Tris": 376,
+      "lod2Bytes": 21660,
       "center": [
         -1440.0,
         0.0,
@@ -1458,7 +1458,7 @@
       ],
       "boundsMax": [
         -1345.426,
-        41.795,
+        38.311,
         583.095
       ]
     },
@@ -1468,11 +1468,11 @@
       "rcga": "tiles/city_0_11.rcga",
       "lod2": "tiles/city_lod2_0_11.glb",
       "buildingCount": 7,
-      "renderTris": 1928,
-      "colTris": 1928,
-      "rcgaBytes": 33191,
+      "renderTris": 1988,
+      "colTris": 1988,
+      "rcgaBytes": 34132,
       "lod2Tris": 208,
-      "lod2Bytes": 12544,
+      "lod2Bytes": 12548,
       "center": [
         -1440.0,
         0.0,
@@ -1495,23 +1495,23 @@
       "rcga": "tiles/city_0_12.rcga",
       "lod2": "tiles/city_lod2_0_12.glb",
       "buildingCount": 4,
-      "renderTris": 728,
-      "colTris": 728,
-      "rcgaBytes": 13304,
+      "renderTris": 772,
+      "colTris": 772,
+      "rcgaBytes": 14173,
       "lod2Tris": 128,
-      "lod2Bytes": 9028,
+      "lod2Bytes": 9072,
       "center": [
         -1440.0,
         0.0,
         864.0
       ],
       "boundsMin": [
-        -1512.804,
+        -1513.848,
         -7.398,
-        768.884
+        768.066
       ],
       "boundsMax": [
-        -1402.968,
+        -1402.969,
         12.862,
         863.586
       ]
@@ -1576,11 +1576,11 @@
       "rcga": "tiles/city_0_15.rcga",
       "lod2": "tiles/city_lod2_0_15.glb",
       "buildingCount": 9,
-      "renderTris": 872,
-      "colTris": 872,
-      "rcgaBytes": 17051,
+      "renderTris": 864,
+      "colTris": 864,
+      "rcgaBytes": 16935,
       "lod2Tris": 280,
-      "lod2Bytes": 17596,
+      "lod2Bytes": 17396,
       "center": [
         -1440.0,
         0.0,
@@ -1603,18 +1603,18 @@
       "rcga": "tiles/city_1_0.rcga",
       "lod2": "tiles/city_lod2_1_0.glb",
       "buildingCount": 24,
-      "renderTris": 3536,
-      "colTris": 3448,
-      "rcgaBytes": 67830,
-      "lod2Tris": 804,
-      "lod2Bytes": 46804,
+      "renderTris": 3540,
+      "colTris": 3452,
+      "rcgaBytes": 67681,
+      "lod2Tris": 776,
+      "lod2Bytes": 45280,
       "center": [
         -1248.0,
         0.0,
         -1440.0
       ],
       "boundsMin": [
-        -1355.015,
+        -1355.269,
         278.633,
         -1542.93
       ],
@@ -1629,26 +1629,26 @@
       "tz": 1,
       "rcga": "tiles/city_1_1.rcga",
       "lod2": "tiles/city_lod2_1_1.glb",
-      "buildingCount": 30,
-      "renderTris": 3820,
-      "colTris": 3820,
-      "rcgaBytes": 72273,
-      "lod2Tris": 1004,
-      "lod2Bytes": 58204,
+      "buildingCount": 31,
+      "renderTris": 3952,
+      "colTris": 3952,
+      "rcgaBytes": 75054,
+      "lod2Tris": 1036,
+      "lod2Bytes": 59680,
       "center": [
         -1248.0,
         0.0,
         -1248.0
       ],
       "boundsMin": [
-        -1330.059,
+        -1337.441,
         263.824,
         -1349.439
       ],
       "boundsMax": [
         -1139.535,
         298.662,
-        -1148.727
+        -1143.898
       ]
     },
     {
@@ -1656,12 +1656,12 @@
       "tz": 2,
       "rcga": "tiles/city_1_2.rcga",
       "lod2": "tiles/city_lod2_1_2.glb",
-      "buildingCount": 43,
-      "renderTris": 5712,
-      "colTris": 5624,
-      "rcgaBytes": 109517,
-      "lod2Tris": 1356,
-      "lod2Bytes": 77940,
+      "buildingCount": 45,
+      "renderTris": 5672,
+      "colTris": 5584,
+      "rcgaBytes": 108148,
+      "lod2Tris": 1332,
+      "lod2Bytes": 77256,
       "center": [
         -1248.0,
         0.0,
@@ -1683,12 +1683,12 @@
       "tz": 3,
       "rcga": "tiles/city_1_3.rcga",
       "lod2": "tiles/city_lod2_1_3.glb",
-      "buildingCount": 20,
-      "renderTris": 2472,
-      "colTris": 2472,
-      "rcgaBytes": 47590,
-      "lod2Tris": 540,
-      "lod2Bytes": 34192,
+      "buildingCount": 36,
+      "renderTris": 3012,
+      "colTris": 3012,
+      "rcgaBytes": 56911,
+      "lod2Tris": 784,
+      "lod2Bytes": 47372,
       "center": [
         -1248.0,
         0.0,
@@ -1696,7 +1696,7 @@
       ],
       "boundsMin": [
         -1351.262,
-        222.3,
+        211.671,
         -964.388
       ],
       "boundsMax": [
@@ -1710,12 +1710,12 @@
       "tz": 4,
       "rcga": "tiles/city_1_4.rcga",
       "lod2": "tiles/city_lod2_1_4.glb",
-      "buildingCount": 27,
-      "renderTris": 3172,
-      "colTris": 3128,
-      "rcgaBytes": 60369,
-      "lod2Tris": 776,
-      "lod2Bytes": 45952,
+      "buildingCount": 39,
+      "renderTris": 3532,
+      "colTris": 3488,
+      "rcgaBytes": 66657,
+      "lod2Tris": 904,
+      "lod2Bytes": 53064,
       "center": [
         -1248.0,
         0.0,
@@ -1723,12 +1723,12 @@
       ],
       "boundsMin": [
         -1347.899,
-        189.403,
-        -771.75
+        180.484,
+        -771.748
       ],
       "boundsMax": [
         -1139.797,
-        235.871,
+        235.87,
         -569.565
       ]
     },
@@ -1737,19 +1737,19 @@
       "tz": 5,
       "rcga": "tiles/city_1_5.rcga",
       "lod2": "tiles/city_lod2_1_5.glb",
-      "buildingCount": 8,
-      "renderTris": 1096,
-      "colTris": 964,
-      "rcgaBytes": 20437,
-      "lod2Tris": 200,
-      "lod2Bytes": 16120,
+      "buildingCount": 26,
+      "renderTris": 1588,
+      "colTris": 1456,
+      "rcgaBytes": 28709,
+      "lod2Tris": 436,
+      "lod2Bytes": 28768,
       "center": [
         -1248.0,
         0.0,
         -480.0
       ],
       "boundsMin": [
-        -1334.187,
+        -1336.9,
         127.065,
         -577.175
       ],
@@ -1764,26 +1764,26 @@
       "tz": 6,
       "rcga": "tiles/city_1_6.rcga",
       "lod2": "tiles/city_lod2_1_6.glb",
-      "buildingCount": 23,
-      "renderTris": 2996,
-      "colTris": 2952,
-      "rcgaBytes": 56599,
-      "lod2Tris": 412,
-      "lod2Bytes": 26628,
+      "buildingCount": 32,
+      "renderTris": 3248,
+      "colTris": 3204,
+      "rcgaBytes": 61131,
+      "lod2Tris": 524,
+      "lod2Bytes": 33600,
       "center": [
         -1248.0,
         0.0,
         -288.0
       ],
       "boundsMin": [
-        -1343.359,
+        -1344.727,
         83.359,
         -391.226
       ],
       "boundsMax": [
         -1150.707,
         142.161,
-        -200.825
+        -199.226
       ]
     },
     {
@@ -1792,11 +1792,11 @@
       "rcga": "tiles/city_1_7.rcga",
       "lod2": "tiles/city_lod2_1_7.glb",
       "buildingCount": 10,
-      "renderTris": 1704,
-      "colTris": 1660,
-      "rcgaBytes": 31445,
-      "lod2Tris": 212,
-      "lod2Bytes": 14296,
+      "renderTris": 1712,
+      "colTris": 1668,
+      "rcgaBytes": 31134,
+      "lod2Tris": 196,
+      "lod2Bytes": 13328,
       "center": [
         -1248.0,
         0.0,
@@ -1819,11 +1819,11 @@
       "rcga": "tiles/city_1_8.rcga",
       "lod2": "tiles/city_lod2_1_8.glb",
       "buildingCount": 23,
-      "renderTris": 4032,
-      "colTris": 3900,
-      "rcgaBytes": 74221,
-      "lod2Tris": 672,
-      "lod2Bytes": 41524,
+      "renderTris": 4096,
+      "colTris": 3964,
+      "rcgaBytes": 75739,
+      "lod2Tris": 648,
+      "lod2Bytes": 39096,
       "center": [
         -1248.0,
         0.0,
@@ -1835,7 +1835,7 @@
         3.962
       ],
       "boundsMax": [
-        -1156.066,
+        -1156.067,
         67.727,
         196.81
       ]
@@ -1845,25 +1845,25 @@
       "tz": 9,
       "rcga": "tiles/city_1_9.rcga",
       "lod2": "tiles/city_lod2_1_9.glb",
-      "buildingCount": 7,
-      "renderTris": 2320,
-      "colTris": 2320,
-      "rcgaBytes": 40533,
-      "lod2Tris": 296,
-      "lod2Bytes": 17892,
+      "buildingCount": 8,
+      "renderTris": 2492,
+      "colTris": 2492,
+      "rcgaBytes": 43327,
+      "lod2Tris": 288,
+      "lod2Bytes": 17908,
       "center": [
         -1248.0,
         0.0,
         288.0
       ],
       "boundsMin": [
-        -1334.449,
+        -1347.062,
         -8.448,
         173.178
       ],
       "boundsMax": [
-        -1152.727,
-        21.471,
+        -1153.289,
+        29.396,
         325.009
       ]
     },
@@ -1873,9 +1873,9 @@
       "rcga": "tiles/city_1_10.rcga",
       "lod2": "tiles/city_lod2_1_10.glb",
       "buildingCount": 5,
-      "renderTris": 1880,
-      "colTris": 1880,
-      "rcgaBytes": 29465,
+      "renderTris": 1912,
+      "colTris": 1912,
+      "rcgaBytes": 31019,
       "lod2Tris": 96,
       "lod2Bytes": 7104,
       "center": [
@@ -1890,7 +1890,7 @@
       ],
       "boundsMax": [
         -1142.679,
-        42.218,
+        39.343,
         564.881
       ]
     },
@@ -1902,9 +1902,9 @@
       "buildingCount": 13,
       "renderTris": 2112,
       "colTris": 2112,
-      "rcgaBytes": 37756,
+      "rcgaBytes": 37657,
       "lod2Tris": 216,
-      "lod2Bytes": 13904,
+      "lod2Bytes": 13900,
       "center": [
         -1248.0,
         0.0,
@@ -1927,11 +1927,11 @@
       "rcga": "tiles/city_1_12.rcga",
       "lod2": "tiles/city_lod2_1_12.glb",
       "buildingCount": 13,
-      "renderTris": 1416,
-      "colTris": 1416,
-      "rcgaBytes": 26613,
-      "lod2Tris": 332,
-      "lod2Bytes": 21256,
+      "renderTris": 1412,
+      "colTris": 1412,
+      "rcgaBytes": 26317,
+      "lod2Tris": 296,
+      "lod2Bytes": 19208,
       "center": [
         -1248.0,
         0.0,
@@ -1945,7 +1945,7 @@
       "boundsMax": [
         -1181.129,
         10.445,
-        956.54
+        957.789
       ]
     },
     {
@@ -1956,9 +1956,9 @@
       "buildingCount": 6,
       "renderTris": 956,
       "colTris": 956,
-      "rcgaBytes": 18065,
+      "rcgaBytes": 18071,
       "lod2Tris": 208,
-      "lod2Bytes": 12632,
+      "lod2Bytes": 12688,
       "center": [
         -1248.0,
         0.0,
@@ -1981,11 +1981,11 @@
       "rcga": "tiles/city_1_14.rcga",
       "lod2": "tiles/city_lod2_1_14.glb",
       "buildingCount": 6,
-      "renderTris": 688,
-      "colTris": 688,
-      "rcgaBytes": 12512,
-      "lod2Tris": 112,
-      "lod2Bytes": 8260,
+      "renderTris": 668,
+      "colTris": 668,
+      "rcgaBytes": 12000,
+      "lod2Tris": 92,
+      "lod2Bytes": 7320,
       "center": [
         -1248.0,
         0.0,
@@ -2008,11 +2008,11 @@
       "rcga": "tiles/city_1_15.rcga",
       "lod2": "tiles/city_lod2_1_15.glb",
       "buildingCount": 7,
-      "renderTris": 760,
-      "colTris": 760,
-      "rcgaBytes": 14655,
-      "lod2Tris": 204,
-      "lod2Bytes": 13196,
+      "renderTris": 764,
+      "colTris": 764,
+      "rcgaBytes": 14734,
+      "lod2Tris": 200,
+      "lod2Bytes": 13024,
       "center": [
         -1248.0,
         0.0,
@@ -2026,7 +2026,7 @@
       "boundsMax": [
         -1129.601,
         9.841,
-        1528.324
+        1528.992
       ]
     },
     {
@@ -2035,18 +2035,18 @@
       "rcga": "tiles/city_2_0.rcga",
       "lod2": "tiles/city_lod2_2_0.glb",
       "buildingCount": 20,
-      "renderTris": 2324,
-      "colTris": 2280,
-      "rcgaBytes": 44937,
-      "lod2Tris": 588,
-      "lod2Bytes": 37884,
+      "renderTris": 2380,
+      "colTris": 2336,
+      "rcgaBytes": 46070,
+      "lod2Tris": 604,
+      "lod2Bytes": 38468,
       "center": [
         -1056.0,
         0.0,
         -1440.0
       ],
       "boundsMin": [
-        -1153.289,
+        -1152.0,
         282.082,
         -1523.455
       ],
@@ -2061,12 +2061,12 @@
       "tz": 1,
       "rcga": "tiles/city_2_1.rcga",
       "lod2": "tiles/city_lod2_2_1.glb",
-      "buildingCount": 29,
-      "renderTris": 3664,
-      "colTris": 3608,
-      "rcgaBytes": 71874,
-      "lod2Tris": 928,
-      "lod2Bytes": 57816,
+      "buildingCount": 43,
+      "renderTris": 4224,
+      "colTris": 4168,
+      "rcgaBytes": 82089,
+      "lod2Tris": 1208,
+      "lod2Bytes": 72528,
       "center": [
         -1056.0,
         0.0,
@@ -2074,13 +2074,13 @@
       ],
       "boundsMin": [
         -1155.133,
-        278.991,
+        271.474,
         -1350.283
       ],
       "boundsMax": [
-        -956.938,
+        -944.499,
         303.279,
-        -1167.981
+        -1151.739
       ]
     },
     {
@@ -2088,25 +2088,25 @@
       "tz": 2,
       "rcga": "tiles/city_2_2.rcga",
       "lod2": "tiles/city_lod2_2_2.glb",
-      "buildingCount": 8,
-      "renderTris": 976,
-      "colTris": 976,
-      "rcgaBytes": 19133,
-      "lod2Tris": 240,
-      "lod2Bytes": 16408,
+      "buildingCount": 26,
+      "renderTris": 1448,
+      "colTris": 1448,
+      "rcgaBytes": 27300,
+      "lod2Tris": 480,
+      "lod2Bytes": 30324,
       "center": [
         -1056.0,
         0.0,
         -1056.0
       ],
       "boundsMin": [
-        -1122.309,
-        254.904,
-        -1041.871
+        -1139.646,
+        245.675,
+        -1148.191
       ],
       "boundsMax": [
-        -1010.278,
-        282.087,
+        -944.485,
+        282.17,
         -978.358
       ]
     },
@@ -2115,26 +2115,26 @@
       "tz": 3,
       "rcga": "tiles/city_2_3.rcga",
       "lod2": "tiles/city_lod2_2_3.glb",
-      "buildingCount": 13,
-      "renderTris": 1852,
-      "colTris": 1808,
-      "rcgaBytes": 35112,
-      "lod2Tris": 312,
-      "lod2Bytes": 20956,
+      "buildingCount": 31,
+      "renderTris": 2372,
+      "colTris": 2372,
+      "rcgaBytes": 44290,
+      "lod2Tris": 596,
+      "lod2Bytes": 37188,
       "center": [
         -1056.0,
         0.0,
         -864.0
       ],
       "boundsMin": [
-        -1140.027,
-        198.678,
+        -1142.125,
+        198.409,
         -965.949
       ],
       "boundsMax": [
-        -965.371,
+        -954.363,
         269.482,
-        -786.783
+        -769.741
       ]
     },
     {
@@ -2142,12 +2142,12 @@
       "tz": 4,
       "rcga": "tiles/city_2_4.rcga",
       "lod2": "tiles/city_lod2_2_4.glb",
-      "buildingCount": 7,
-      "renderTris": 784,
-      "colTris": 696,
-      "rcgaBytes": 14932,
-      "lod2Tris": 104,
-      "lod2Bytes": 8968,
+      "buildingCount": 25,
+      "renderTris": 1296,
+      "colTris": 1208,
+      "rcgaBytes": 24008,
+      "lod2Tris": 368,
+      "lod2Bytes": 24184,
       "center": [
         -1056.0,
         0.0,
@@ -2155,13 +2155,13 @@
       ],
       "boundsMin": [
         -1152.242,
-        157.955,
+        140.906,
         -771.626
       ],
       "boundsMax": [
-        -1015.984,
+        -961.861,
         215.704,
-        -599.046
+        -579.266
       ]
     },
     {
@@ -2169,26 +2169,26 @@
       "tz": 5,
       "rcga": "tiles/city_2_5.rcga",
       "lod2": "tiles/city_lod2_2_5.glb",
-      "buildingCount": 8,
-      "renderTris": 1140,
-      "colTris": 1052,
-      "rcgaBytes": 21619,
-      "lod2Tris": 220,
-      "lod2Bytes": 17136,
+      "buildingCount": 24,
+      "renderTris": 1544,
+      "colTris": 1456,
+      "rcgaBytes": 28621,
+      "lod2Tris": 408,
+      "lod2Bytes": 28148,
       "center": [
         -1056.0,
         0.0,
         -480.0
       ],
       "boundsMin": [
-        -1128.066,
+        -1144.656,
         81.596,
-        -491.538
+        -576.949
       ],
       "boundsMax": [
         -948.586,
-        142.315,
-        -377.94
+        182.134,
+        -376.526
       ]
     },
     {
@@ -2196,12 +2196,12 @@
       "tz": 6,
       "rcga": "tiles/city_2_6.rcga",
       "lod2": "tiles/city_lod2_2_6.glb",
-      "buildingCount": 28,
-      "renderTris": 4036,
-      "colTris": 3904,
-      "rcgaBytes": 76805,
-      "lod2Tris": 916,
-      "lod2Bytes": 55164,
+      "buildingCount": 29,
+      "renderTris": 4076,
+      "colTris": 3944,
+      "rcgaBytes": 77394,
+      "lod2Tris": 896,
+      "lod2Bytes": 55132,
       "center": [
         -1056.0,
         0.0,
@@ -2210,11 +2210,11 @@
       "boundsMin": [
         -1161.054,
         56.789,
-        -397.86
+        -398.555
       ],
       "boundsMax": [
-        -950.242,
-        117.175,
+        -950.91,
+        115.318,
         -188.426
       ]
     },
@@ -2223,26 +2223,26 @@
       "tz": 7,
       "rcga": "tiles/city_2_7.rcga",
       "lod2": "tiles/city_lod2_2_7.glb",
-      "buildingCount": 24,
-      "renderTris": 4192,
-      "colTris": 4060,
-      "rcgaBytes": 79678,
-      "lod2Tris": 720,
-      "lod2Bytes": 44168,
+      "buildingCount": 28,
+      "renderTris": 4384,
+      "colTris": 4252,
+      "rcgaBytes": 83141,
+      "lod2Tris": 764,
+      "lod2Bytes": 47076,
       "center": [
         -1056.0,
         0.0,
         -96.0
       ],
       "boundsMin": [
-        -1175.695,
+        -1175.043,
         7.498,
-        -197.914
+        -198.622
       ],
       "boundsMax": [
         -953.609,
-        88.478,
-        15.801
+        87.316,
+        16.535
       ]
     },
     {
@@ -2251,11 +2251,11 @@
       "rcga": "tiles/city_2_8.rcga",
       "lod2": "tiles/city_lod2_2_8.glb",
       "buildingCount": 19,
-      "renderTris": 4628,
-      "colTris": 4584,
-      "rcgaBytes": 81760,
-      "lod2Tris": 632,
-      "lod2Bytes": 38484,
+      "renderTris": 4692,
+      "colTris": 4648,
+      "rcgaBytes": 82674,
+      "lod2Tris": 572,
+      "lod2Bytes": 35184,
       "center": [
         -1056.0,
         0.0,
@@ -2278,11 +2278,11 @@
       "rcga": "tiles/city_2_9.rcga",
       "lod2": "tiles/city_lod2_2_9.glb",
       "buildingCount": 20,
-      "renderTris": 3468,
-      "colTris": 3468,
-      "rcgaBytes": 62949,
-      "lod2Tris": 768,
-      "lod2Bytes": 43096,
+      "renderTris": 3504,
+      "colTris": 3504,
+      "rcgaBytes": 62097,
+      "lod2Tris": 748,
+      "lod2Bytes": 41620,
       "center": [
         -1056.0,
         0.0,
@@ -2294,8 +2294,8 @@
         187.038
       ],
       "boundsMax": [
-        -958.188,
-        20.594,
+        -958.16,
+        20.592,
         350.37
       ]
     },
@@ -2305,11 +2305,11 @@
       "rcga": "tiles/city_2_10.rcga",
       "lod2": "tiles/city_lod2_2_10.glb",
       "buildingCount": 15,
-      "renderTris": 3932,
-      "colTris": 3820,
-      "rcgaBytes": 64620,
-      "lod2Tris": 388,
-      "lod2Bytes": 24016,
+      "renderTris": 3968,
+      "colTris": 3856,
+      "rcgaBytes": 66962,
+      "lod2Tris": 336,
+      "lod2Bytes": 21100,
       "center": [
         -1056.0,
         0.0,
@@ -2322,7 +2322,7 @@
       ],
       "boundsMax": [
         -942.133,
-        38.964,
+        35.808,
         599.227
       ]
     },
@@ -2334,7 +2334,7 @@
       "buildingCount": 3,
       "renderTris": 324,
       "colTris": 324,
-      "rcgaBytes": 6073,
+      "rcgaBytes": 6074,
       "lod2Tris": 96,
       "lod2Bytes": 8332,
       "center": [
@@ -2359,11 +2359,11 @@
       "rcga": "tiles/city_2_12.rcga",
       "lod2": "tiles/city_lod2_2_12.glb",
       "buildingCount": 4,
-      "renderTris": 900,
-      "colTris": 900,
-      "rcgaBytes": 15953,
-      "lod2Tris": 104,
-      "lod2Bytes": 7440,
+      "renderTris": 1000,
+      "colTris": 1000,
+      "rcgaBytes": 17688,
+      "lod2Tris": 92,
+      "lod2Bytes": 6788,
       "center": [
         -1056.0,
         0.0,
@@ -2372,11 +2372,11 @@
       "boundsMin": [
         -1158.965,
         -6.944,
-        729.005
+        729.007
       ],
       "boundsMax": [
         -917.972,
-        15.657,
+        14.287,
         918.137
       ]
     },
@@ -2388,7 +2388,7 @@
       "buildingCount": 3,
       "renderTris": 496,
       "colTris": 496,
-      "rcgaBytes": 9518,
+      "rcgaBytes": 9516,
       "lod2Tris": 36,
       "lod2Bytes": 3204,
       "center": [
@@ -2442,7 +2442,7 @@
       "buildingCount": 8,
       "renderTris": 888,
       "colTris": 888,
-      "rcgaBytes": 17083,
+      "rcgaBytes": 17054,
       "lod2Tris": 200,
       "lod2Bytes": 12928,
       "center": [
@@ -2466,12 +2466,12 @@
       "tz": 0,
       "rcga": "tiles/city_3_0.rcga",
       "lod2": "tiles/city_lod2_3_0.glb",
-      "buildingCount": 17,
-      "renderTris": 1872,
-      "colTris": 1872,
-      "rcgaBytes": 36782,
-      "lod2Tris": 552,
-      "lod2Bytes": 36024,
+      "buildingCount": 25,
+      "renderTris": 2148,
+      "colTris": 2148,
+      "rcgaBytes": 41533,
+      "lod2Tris": 676,
+      "lod2Bytes": 42780,
       "center": [
         -864.0,
         0.0,
@@ -2479,13 +2479,13 @@
       ],
       "boundsMin": [
         -968.117,
-        280.974,
-        -1539.349
+        279.532,
+        -1540.337
       ],
       "boundsMax": [
-        -767.847,
+        -772.171,
         304.127,
-        -1392.291
+        -1371.78
       ]
     },
     {
@@ -2493,26 +2493,53 @@
       "tz": 1,
       "rcga": "tiles/city_3_1.rcga",
       "lod2": "tiles/city_lod2_3_1.glb",
-      "buildingCount": 11,
-      "renderTris": 1012,
-      "colTris": 1012,
-      "rcgaBytes": 20019,
-      "lod2Tris": 292,
-      "lod2Bytes": 21012,
+      "buildingCount": 26,
+      "renderTris": 1408,
+      "colTris": 1408,
+      "rcgaBytes": 26808,
+      "lod2Tris": 484,
+      "lod2Bytes": 31376,
       "center": [
         -864.0,
         0.0,
         -1248.0
       ],
       "boundsMin": [
-        -962.84,
-        273.324,
+        -971.589,
+        272.285,
         -1315.386
       ],
       "boundsMax": [
-        -823.171,
+        -759.5,
         302.616,
-        -1154.271
+        -1151.72
+      ]
+    },
+    {
+      "tx": 3,
+      "tz": 2,
+      "rcga": "tiles/city_3_2.rcga",
+      "lod2": "tiles/city_lod2_3_2.glb",
+      "buildingCount": 18,
+      "renderTris": 552,
+      "colTris": 552,
+      "rcgaBytes": 10108,
+      "lod2Tris": 288,
+      "lod2Bytes": 16812,
+      "center": [
+        -864.0,
+        0.0,
+        -1056.0
+      ],
+      "boundsMin": [
+        -942.02,
+        206.25,
+        -1152.28
+      ],
+      "boundsMax": [
+        -766.995,
+        278.707,
+        -986.816
       ]
     },
     {
@@ -2520,26 +2547,26 @@
       "tz": 3,
       "rcga": "tiles/city_3_3.rcga",
       "lod2": "tiles/city_lod2_3_3.glb",
-      "buildingCount": 1,
-      "renderTris": 148,
-      "colTris": 148,
-      "rcgaBytes": 3219,
-      "lod2Tris": 32,
-      "lod2Bytes": 3908,
+      "buildingCount": 19,
+      "renderTris": 636,
+      "colTris": 636,
+      "rcgaBytes": 11922,
+      "lod2Tris": 284,
+      "lod2Bytes": 18468,
       "center": [
         -864.0,
         0.0,
         -864.0
       ],
       "boundsMin": [
-        -823.207,
-        193.646,
-        -898.786
+        -954.656,
+        148.173,
+        -952.256
       ],
       "boundsMax": [
-        -801.757,
-        206.421,
-        -874.769
+        -773.626,
+        233.918,
+        -766.951
       ]
     },
     {
@@ -2547,25 +2574,25 @@
       "tz": 4,
       "rcga": "tiles/city_3_4.rcga",
       "lod2": "tiles/city_lod2_3_4.glb",
-      "buildingCount": 3,
-      "renderTris": 360,
-      "colTris": 360,
-      "rcgaBytes": 7224,
-      "lod2Tris": 60,
-      "lod2Bytes": 6416,
+      "buildingCount": 21,
+      "renderTris": 852,
+      "colTris": 852,
+      "rcgaBytes": 15880,
+      "lod2Tris": 312,
+      "lod2Bytes": 20984,
       "center": [
         -864.0,
         0.0,
         -672.0
       ],
       "boundsMin": [
-        -810.476,
+        -959.441,
         91.005,
-        -618.845
+        -761.972
       ],
       "boundsMax": [
-        -762.801,
-        114.168,
+        -763.098,
+        192.889,
         -569.11
       ]
     },
@@ -2574,25 +2601,25 @@
       "tz": 5,
       "rcga": "tiles/city_3_5.rcga",
       "lod2": "tiles/city_lod2_3_5.glb",
-      "buildingCount": 14,
-      "renderTris": 2604,
-      "colTris": 2472,
-      "rcgaBytes": 48451,
-      "lod2Tris": 396,
-      "lod2Bytes": 25880,
+      "buildingCount": 15,
+      "renderTris": 2716,
+      "colTris": 2584,
+      "rcgaBytes": 50580,
+      "lod2Tris": 368,
+      "lod2Bytes": 25372,
       "center": [
         -864.0,
         0.0,
         -480.0
       ],
       "boundsMin": [
-        -958.062,
+        -964.136,
         64.67,
-        -574.736
+        -575.773
       ],
       "boundsMax": [
         -750.496,
-        124.06,
+        127.406,
         -403.195
       ]
     },
@@ -2601,26 +2628,26 @@
       "tz": 6,
       "rcga": "tiles/city_3_6.rcga",
       "lod2": "tiles/city_lod2_3_6.glb",
-      "buildingCount": 18,
-      "renderTris": 2660,
-      "colTris": 2616,
-      "rcgaBytes": 50434,
-      "lod2Tris": 500,
-      "lod2Bytes": 32424,
+      "buildingCount": 20,
+      "renderTris": 2752,
+      "colTris": 2708,
+      "rcgaBytes": 52233,
+      "lod2Tris": 504,
+      "lod2Bytes": 33596,
       "center": [
         -864.0,
         0.0,
         -288.0
       ],
       "boundsMin": [
-        -940.231,
-        31.032,
+        -940.82,
+        26.034,
         -389.176
       ],
       "boundsMax": [
-        -764.961,
+        -763.902,
         104.542,
-        -206.016
+        -191.738
       ]
     },
     {
@@ -2628,12 +2655,12 @@
       "tz": 7,
       "rcga": "tiles/city_3_7.rcga",
       "lod2": "tiles/city_lod2_3_7.glb",
-      "buildingCount": 23,
-      "renderTris": 4336,
-      "colTris": 4204,
-      "rcgaBytes": 79092,
-      "lod2Tris": 656,
-      "lod2Bytes": 39444,
+      "buildingCount": 28,
+      "renderTris": 4504,
+      "colTris": 4372,
+      "rcgaBytes": 81406,
+      "lod2Tris": 720,
+      "lod2Bytes": 43188,
       "center": [
         -864.0,
         0.0,
@@ -2645,8 +2672,8 @@
         -199.614
       ],
       "boundsMax": [
-        -756.222,
-        56.265,
+        -755.531,
+        55.413,
         16.127
       ]
     },
@@ -2656,11 +2683,11 @@
       "rcga": "tiles/city_3_8.rcga",
       "lod2": "tiles/city_lod2_3_8.glb",
       "buildingCount": 20,
-      "renderTris": 3720,
-      "colTris": 3544,
-      "rcgaBytes": 66019,
-      "lod2Tris": 700,
-      "lod2Bytes": 41748,
+      "renderTris": 3800,
+      "colTris": 3624,
+      "rcgaBytes": 67704,
+      "lod2Tris": 640,
+      "lod2Bytes": 38720,
       "center": [
         -864.0,
         0.0,
@@ -2674,7 +2701,7 @@
       "boundsMax": [
         -763.801,
         33.299,
-        189.05
+        189.94
       ]
     },
     {
@@ -2683,11 +2710,11 @@
       "rcga": "tiles/city_3_9.rcga",
       "lod2": "tiles/city_lod2_3_9.glb",
       "buildingCount": 29,
-      "renderTris": 4452,
-      "colTris": 4452,
-      "rcgaBytes": 80262,
-      "lod2Tris": 936,
-      "lod2Bytes": 52956,
+      "renderTris": 4600,
+      "colTris": 4600,
+      "rcgaBytes": 82583,
+      "lod2Tris": 860,
+      "lod2Bytes": 48600,
       "center": [
         -864.0,
         0.0,
@@ -2737,11 +2764,11 @@
       "rcga": "tiles/city_3_11.rcga",
       "lod2": "tiles/city_lod2_3_11.glb",
       "buildingCount": 4,
-      "renderTris": 480,
-      "colTris": 480,
-      "rcgaBytes": 9583,
-      "lod2Tris": 176,
-      "lod2Bytes": 12560,
+      "renderTris": 512,
+      "colTris": 512,
+      "rcgaBytes": 10330,
+      "lod2Tris": 164,
+      "lod2Bytes": 11916,
       "center": [
         -864.0,
         0.0,
@@ -2753,9 +2780,9 @@
         608.878
       ],
       "boundsMax": [
-        -744.031,
+        -743.727,
         12.659,
-        767.924
+        768.23
       ]
     },
     {
@@ -2766,9 +2793,9 @@
       "buildingCount": 7,
       "renderTris": 1132,
       "colTris": 1132,
-      "rcgaBytes": 21398,
+      "rcgaBytes": 21407,
       "lod2Tris": 204,
-      "lod2Bytes": 12956,
+      "lod2Bytes": 12960,
       "center": [
         -864.0,
         0.0,
@@ -2791,11 +2818,11 @@
       "rcga": "tiles/city_3_13.rcga",
       "lod2": "tiles/city_lod2_3_13.glb",
       "buildingCount": 8,
-      "renderTris": 988,
-      "colTris": 988,
-      "rcgaBytes": 18928,
-      "lod2Tris": 228,
-      "lod2Bytes": 14536,
+      "renderTris": 1000,
+      "colTris": 1000,
+      "rcgaBytes": 19136,
+      "lod2Tris": 212,
+      "lod2Bytes": 13568,
       "center": [
         -864.0,
         0.0,
@@ -2808,7 +2835,7 @@
       ],
       "boundsMax": [
         -776.734,
-        11.091,
+        9.28,
         1088.515
       ]
     },
@@ -2818,11 +2845,11 @@
       "rcga": "tiles/city_3_14.rcga",
       "lod2": "tiles/city_lod2_3_14.glb",
       "buildingCount": 4,
-      "renderTris": 468,
-      "colTris": 468,
-      "rcgaBytes": 9246,
+      "renderTris": 488,
+      "colTris": 488,
+      "rcgaBytes": 9420,
       "lod2Tris": 120,
-      "lod2Bytes": 8688,
+      "lod2Bytes": 8684,
       "center": [
         -864.0,
         0.0,
@@ -2845,11 +2872,11 @@
       "rcga": "tiles/city_3_15.rcga",
       "lod2": "tiles/city_lod2_3_15.glb",
       "buildingCount": 7,
-      "renderTris": 1548,
-      "colTris": 1548,
-      "rcgaBytes": 27059,
+      "renderTris": 1592,
+      "colTris": 1592,
+      "rcgaBytes": 27702,
       "lod2Tris": 204,
-      "lod2Bytes": 12960,
+      "lod2Bytes": 12520,
       "center": [
         -864.0,
         0.0,
@@ -2858,7 +2885,7 @@
       "boundsMin": [
         -975.487,
         -6.71,
-        1289.644
+        1289.652
       ],
       "boundsMax": [
         -760.156,
@@ -2871,26 +2898,26 @@
       "tz": 0,
       "rcga": "tiles/city_4_0.rcga",
       "lod2": "tiles/city_lod2_4_0.glb",
-      "buildingCount": 1,
-      "renderTris": 24,
-      "colTris": 24,
-      "rcgaBytes": 633,
-      "lod2Tris": 12,
-      "lod2Bytes": 1888,
+      "buildingCount": 6,
+      "renderTris": 144,
+      "colTris": 144,
+      "rcgaBytes": 2933,
+      "lod2Tris": 72,
+      "lod2Bytes": 5144,
       "center": [
         -672.0,
         0.0,
         -1440.0
       ],
       "boundsMin": [
-        -768.18,
-        276.976,
-        -1415.578
+        -772.169,
+        276.459,
+        -1469.68
       ],
       "boundsMax": [
-        -759.82,
-        284.775,
-        -1408.457
+        -726.805,
+        289.694,
+        -1404.283
       ]
     },
     {
@@ -2898,26 +2925,53 @@
       "tz": 1,
       "rcga": "tiles/city_4_1.rcga",
       "lod2": "tiles/city_lod2_4_1.glb",
-      "buildingCount": 13,
-      "renderTris": 1948,
-      "colTris": 1860,
-      "rcgaBytes": 35779,
-      "lod2Tris": 428,
-      "lod2Bytes": 27456,
+      "buildingCount": 16,
+      "renderTris": 2024,
+      "colTris": 1936,
+      "rcgaBytes": 37073,
+      "lod2Tris": 444,
+      "lod2Bytes": 28276,
       "center": [
         -672.0,
         0.0,
         -1248.0
       ],
       "boundsMin": [
-        -773.058,
-        276.251,
+        -773.059,
+        275.82,
         -1334.268
       ],
       "boundsMax": [
         -564.016,
         305.354,
-        -1162.146
+        -1151.73
+      ]
+    },
+    {
+      "tx": 4,
+      "tz": 2,
+      "rcga": "tiles/city_4_2.rcga",
+      "lod2": "tiles/city_lod2_4_2.glb",
+      "buildingCount": 18,
+      "renderTris": 432,
+      "colTris": 432,
+      "rcgaBytes": 7875,
+      "lod2Tris": 216,
+      "lod2Bytes": 12924,
+      "center": [
+        -672.0,
+        0.0,
+        -1056.0
+      ],
+      "boundsMin": [
+        -772.056,
+        176.085,
+        -1122.107
+      ],
+      "boundsMax": [
+        -574.683,
+        253.928,
+        -991.859
       ]
     },
     {
@@ -2925,26 +2979,26 @@
       "tz": 3,
       "rcga": "tiles/city_4_3.rcga",
       "lod2": "tiles/city_lod2_4_3.glb",
-      "buildingCount": 2,
-      "renderTris": 68,
-      "colTris": 68,
-      "rcgaBytes": 1487,
-      "lod2Tris": 36,
-      "lod2Bytes": 4288,
+      "buildingCount": 20,
+      "renderTris": 540,
+      "colTris": 540,
+      "rcgaBytes": 9834,
+      "lod2Tris": 276,
+      "lod2Bytes": 18204,
       "center": [
         -672.0,
         0.0,
         -864.0
       ],
       "boundsMin": [
-        -700.856,
-        122.355,
-        -865.284
+        -759.539,
+        108.206,
+        -956.989
       ],
       "boundsMax": [
-        -606.453,
-        142.553,
-        -812.118
+        -586.751,
+        205.12,
+        -764.789
       ]
     },
     {
@@ -2952,25 +3006,25 @@
       "tz": 4,
       "rcga": "tiles/city_4_4.rcga",
       "lod2": "tiles/city_lod2_4_4.glb",
-      "buildingCount": 12,
-      "renderTris": 1812,
-      "colTris": 1812,
-      "rcgaBytes": 34093,
-      "lod2Tris": 312,
-      "lod2Bytes": 20408,
+      "buildingCount": 30,
+      "renderTris": 2328,
+      "colTris": 2328,
+      "rcgaBytes": 43388,
+      "lod2Tris": 576,
+      "lod2Bytes": 35676,
       "center": [
         -672.0,
         0.0,
         -672.0
       ],
       "boundsMin": [
-        -755.516,
+        -762.137,
         62.203,
-        -770.979
+        -774.662
       ],
       "boundsMax": [
         -569.148,
-        122.945,
+        146.986,
         -583.268
       ]
     },
@@ -2980,11 +3034,11 @@
       "rcga": "tiles/city_4_5.rcga",
       "lod2": "tiles/city_lod2_4_5.glb",
       "buildingCount": 28,
-      "renderTris": 4112,
-      "colTris": 4024,
-      "rcgaBytes": 76878,
-      "lod2Tris": 876,
-      "lod2Bytes": 51948,
+      "renderTris": 4120,
+      "colTris": 4032,
+      "rcgaBytes": 77231,
+      "lod2Tris": 828,
+      "lod2Bytes": 49928,
       "center": [
         -672.0,
         0.0,
@@ -2993,11 +3047,11 @@
       "boundsMin": [
         -777.696,
         34.887,
-        -584.709
+        -584.037
       ],
       "boundsMax": [
-        -564.261,
-        97.808,
+        -563.207,
+        96.226,
         -379.831
       ]
     },
@@ -3007,11 +3061,11 @@
       "rcga": "tiles/city_4_6.rcga",
       "lod2": "tiles/city_lod2_4_6.glb",
       "buildingCount": 27,
-      "renderTris": 4020,
-      "colTris": 3976,
-      "rcgaBytes": 75415,
-      "lod2Tris": 848,
-      "lod2Bytes": 51568,
+      "renderTris": 4052,
+      "colTris": 4008,
+      "rcgaBytes": 75112,
+      "lod2Tris": 704,
+      "lod2Bytes": 44176,
       "center": [
         -672.0,
         0.0,
@@ -3020,7 +3074,7 @@
       "boundsMin": [
         -772.578,
         22.581,
-        -390.225
+        -391.268
       ],
       "boundsMax": [
         -576.305,
@@ -3034,11 +3088,11 @@
       "rcga": "tiles/city_4_7.rcga",
       "lod2": "tiles/city_lod2_4_7.glb",
       "buildingCount": 24,
-      "renderTris": 4088,
-      "colTris": 3824,
-      "rcgaBytes": 73522,
-      "lod2Tris": 840,
-      "lod2Bytes": 49360,
+      "renderTris": 4128,
+      "colTris": 3864,
+      "rcgaBytes": 74038,
+      "lod2Tris": 764,
+      "lod2Bytes": 45152,
       "center": [
         -672.0,
         0.0,
@@ -3047,7 +3101,7 @@
       "boundsMin": [
         -770.754,
         12.638,
-        -193.046
+        -193.683
       ],
       "boundsMax": [
         -560.304,
@@ -3061,11 +3115,11 @@
       "rcga": "tiles/city_4_8.rcga",
       "lod2": "tiles/city_lod2_4_8.glb",
       "buildingCount": 13,
-      "renderTris": 3836,
-      "colTris": 3748,
-      "rcgaBytes": 67312,
-      "lod2Tris": 560,
-      "lod2Bytes": 31344,
+      "renderTris": 3984,
+      "colTris": 3896,
+      "rcgaBytes": 71041,
+      "lod2Tris": 524,
+      "lod2Bytes": 29112,
       "center": [
         -672.0,
         0.0,
@@ -3078,7 +3132,7 @@
       ],
       "boundsMax": [
         -539.399,
-        40.534,
+        40.524,
         192.22
       ]
     },
@@ -3088,11 +3142,11 @@
       "rcga": "tiles/city_4_9.rcga",
       "lod2": "tiles/city_lod2_4_9.glb",
       "buildingCount": 25,
-      "renderTris": 4684,
-      "colTris": 4684,
-      "rcgaBytes": 82231,
-      "lod2Tris": 780,
-      "lod2Bytes": 44572,
+      "renderTris": 4800,
+      "colTris": 4800,
+      "rcgaBytes": 84108,
+      "lod2Tris": 732,
+      "lod2Bytes": 41552,
       "center": [
         -672.0,
         0.0,
@@ -3104,7 +3158,7 @@
         157.519
       ],
       "boundsMax": [
-        -573.059,
+        -573.058,
         35.641,
         396.546
       ]
@@ -3115,11 +3169,11 @@
       "rcga": "tiles/city_4_10.rcga",
       "lod2": "tiles/city_lod2_4_10.glb",
       "buildingCount": 11,
-      "renderTris": 2092,
-      "colTris": 2092,
-      "rcgaBytes": 37968,
-      "lod2Tris": 304,
-      "lod2Bytes": 18552,
+      "renderTris": 2140,
+      "colTris": 2140,
+      "rcgaBytes": 39321,
+      "lod2Tris": 276,
+      "lod2Bytes": 16796,
       "center": [
         -672.0,
         0.0,
@@ -3131,7 +3185,7 @@
         407.748
       ],
       "boundsMax": [
-        -565.976,
+        -564.895,
         23.629,
         571.975
       ]
@@ -3141,12 +3195,12 @@
       "tz": 11,
       "rcga": "tiles/city_4_11.rcga",
       "lod2": "tiles/city_lod2_4_11.glb",
-      "buildingCount": 5,
-      "renderTris": 1884,
-      "colTris": 1884,
-      "rcgaBytes": 35843,
-      "lod2Tris": 196,
-      "lod2Bytes": 12832,
+      "buildingCount": 4,
+      "renderTris": 1888,
+      "colTris": 1888,
+      "rcgaBytes": 35736,
+      "lod2Tris": 148,
+      "lod2Bytes": 9584,
       "center": [
         -672.0,
         0.0,
@@ -3154,7 +3208,7 @@
       ],
       "boundsMin": [
         -786.723,
-        -5.809,
+        -5.774,
         539.851
       ],
       "boundsMax": [
@@ -3168,12 +3222,12 @@
       "tz": 12,
       "rcga": "tiles/city_4_12.rcga",
       "lod2": "tiles/city_lod2_4_12.glb",
-      "buildingCount": 6,
-      "renderTris": 1024,
-      "colTris": 1024,
-      "rcgaBytes": 17969,
-      "lod2Tris": 144,
-      "lod2Bytes": 9688,
+      "buildingCount": 7,
+      "renderTris": 1236,
+      "colTris": 1236,
+      "rcgaBytes": 21944,
+      "lod2Tris": 180,
+      "lod2Bytes": 11344,
       "center": [
         -672.0,
         0.0,
@@ -3181,8 +3235,8 @@
       ],
       "boundsMin": [
         -771.403,
-        -5.764,
-        790.023
+        -5.809,
+        746.736
       ],
       "boundsMax": [
         -575.562,
@@ -3196,11 +3250,11 @@
       "rcga": "tiles/city_4_13.rcga",
       "lod2": "tiles/city_lod2_4_13.glb",
       "buildingCount": 9,
-      "renderTris": 1364,
-      "colTris": 1364,
-      "rcgaBytes": 25593,
-      "lod2Tris": 252,
-      "lod2Bytes": 15632,
+      "renderTris": 1388,
+      "colTris": 1388,
+      "rcgaBytes": 26167,
+      "lod2Tris": 268,
+      "lod2Bytes": 16264,
       "center": [
         -672.0,
         0.0,
@@ -3214,7 +3268,7 @@
       "boundsMax": [
         -561.938,
         14.069,
-        1193.266
+        1193.209
       ]
     },
     {
@@ -3223,11 +3277,11 @@
       "rcga": "tiles/city_4_14.rcga",
       "lod2": "tiles/city_lod2_4_14.glb",
       "buildingCount": 9,
-      "renderTris": 1072,
-      "colTris": 1072,
-      "rcgaBytes": 19826,
-      "lod2Tris": 232,
-      "lod2Bytes": 14552,
+      "renderTris": 1080,
+      "colTris": 1080,
+      "rcgaBytes": 19746,
+      "lod2Tris": 208,
+      "lod2Bytes": 13248,
       "center": [
         -672.0,
         0.0,
@@ -3239,8 +3293,8 @@
         1137.422
       ],
       "boundsMax": [
-        -563.512,
-        12.685,
+        -564.504,
+        12.081,
         1343.939
       ]
     },
@@ -3252,9 +3306,9 @@
       "buildingCount": 8,
       "renderTris": 888,
       "colTris": 888,
-      "rcgaBytes": 16963,
+      "rcgaBytes": 17066,
       "lod2Tris": 232,
-      "lod2Bytes": 14984,
+      "lod2Bytes": 14988,
       "center": [
         -672.0,
         0.0,
@@ -3276,12 +3330,12 @@
       "tz": 0,
       "rcga": "tiles/city_5_0.rcga",
       "lod2": "tiles/city_lod2_5_0.glb",
-      "buildingCount": 3,
-      "renderTris": 208,
-      "colTris": 208,
-      "rcgaBytes": 4467,
-      "lod2Tris": 60,
-      "lod2Bytes": 6708,
+      "buildingCount": 14,
+      "renderTris": 532,
+      "colTris": 532,
+      "rcgaBytes": 10493,
+      "lod2Tris": 228,
+      "lod2Bytes": 15792,
       "center": [
         -480.0,
         0.0,
@@ -3293,9 +3347,63 @@
         -1497.139
       ],
       "boundsMax": [
-        -424.817,
+        -409.308,
         279.263,
-        -1346.074
+        -1341.876
+      ]
+    },
+    {
+      "tx": 5,
+      "tz": 1,
+      "rcga": "tiles/city_5_1.rcga",
+      "lod2": "tiles/city_lod2_5_1.glb",
+      "buildingCount": 18,
+      "renderTris": 452,
+      "colTris": 452,
+      "rcgaBytes": 8213,
+      "lod2Tris": 228,
+      "lod2Bytes": 13560,
+      "center": [
+        -480.0,
+        0.0,
+        -1248.0
+      ],
+      "boundsMin": [
+        -527.157,
+        183.167,
+        -1349.508
+      ],
+      "boundsMax": [
+        -401.812,
+        276.782,
+        -1151.767
+      ]
+    },
+    {
+      "tx": 5,
+      "tz": 2,
+      "rcga": "tiles/city_5_2.rcga",
+      "lod2": "tiles/city_lod2_5_2.glb",
+      "buildingCount": 18,
+      "renderTris": 452,
+      "colTris": 452,
+      "rcgaBytes": 8247,
+      "lod2Tris": 228,
+      "lod2Bytes": 13572,
+      "center": [
+        -480.0,
+        0.0,
+        -1056.0
+      ],
+      "boundsMin": [
+        -579.353,
+        96.035,
+        -1152.202
+      ],
+      "boundsMax": [
+        -411.96,
+        210.167,
+        -961.995
       ]
     },
     {
@@ -3303,25 +3411,25 @@
       "tz": 3,
       "rcga": "tiles/city_5_3.rcga",
       "lod2": "tiles/city_lod2_5_3.glb",
-      "buildingCount": 5,
-      "renderTris": 776,
-      "colTris": 776,
-      "rcgaBytes": 15578,
-      "lod2Tris": 164,
-      "lod2Bytes": 11256,
+      "buildingCount": 23,
+      "renderTris": 1284,
+      "colTris": 1284,
+      "rcgaBytes": 24636,
+      "lod2Tris": 400,
+      "lod2Bytes": 24856,
       "center": [
         -480.0,
         0.0,
         -864.0
       ],
       "boundsMin": [
-        -484.995,
+        -557.228,
         60.002,
-        -893.01
+        -962.173
       ],
       "boundsMax": [
         -403.156,
-        91.058,
+        129.276,
         -766.162
       ]
     },
@@ -3330,26 +3438,26 @@
       "tz": 4,
       "rcga": "tiles/city_5_4.rcga",
       "lod2": "tiles/city_lod2_5_4.glb",
-      "buildingCount": 21,
-      "renderTris": 3452,
-      "colTris": 3408,
-      "rcgaBytes": 63886,
-      "lod2Tris": 640,
-      "lod2Bytes": 40356,
+      "buildingCount": 31,
+      "renderTris": 3804,
+      "colTris": 3760,
+      "rcgaBytes": 70154,
+      "lod2Tris": 756,
+      "lod2Bytes": 47632,
       "center": [
         -480.0,
         0.0,
         -672.0
       ],
       "boundsMin": [
-        -574.078,
+        -574.514,
         43.266,
-        -764.13
+        -777.121
       ],
       "boundsMax": [
         -385.09,
-        84.026,
-        -543.028
+        90.606,
+        -542.676
       ]
     },
     {
@@ -3358,24 +3466,24 @@
       "rcga": "tiles/city_5_5.rcga",
       "lod2": "tiles/city_lod2_5_5.glb",
       "buildingCount": 15,
-      "renderTris": 5220,
-      "colTris": 4680,
-      "rcgaBytes": 91974,
-      "lod2Tris": 648,
-      "lod2Bytes": 38324,
+      "renderTris": 5248,
+      "colTris": 4708,
+      "rcgaBytes": 89726,
+      "lod2Tris": 676,
+      "lod2Bytes": 38932,
       "center": [
         -480.0,
         0.0,
         -480.0
       ],
       "boundsMin": [
-        -580.199,
+        -580.906,
         33.442,
-        -592.236
+        -592.235
       ],
       "boundsMax": [
         -376.348,
-        66.054,
+        65.526,
         -383.448
       ]
     },
@@ -3385,11 +3493,11 @@
       "rcga": "tiles/city_5_6.rcga",
       "lod2": "tiles/city_lod2_5_6.glb",
       "buildingCount": 11,
-      "renderTris": 3660,
-      "colTris": 3448,
-      "rcgaBytes": 62889,
-      "lod2Tris": 424,
-      "lod2Bytes": 27048,
+      "renderTris": 3680,
+      "colTris": 3468,
+      "rcgaBytes": 61732,
+      "lod2Tris": 420,
+      "lod2Bytes": 26820,
       "center": [
         -480.0,
         0.0,
@@ -3403,7 +3511,7 @@
       "boundsMax": [
         -378.04,
         63.73,
-        -188.201
+        -187.554
       ]
     },
     {
@@ -3412,11 +3520,11 @@
       "rcga": "tiles/city_5_7.rcga",
       "lod2": "tiles/city_lod2_5_7.glb",
       "buildingCount": 21,
-      "renderTris": 3268,
-      "colTris": 3268,
-      "rcgaBytes": 57783,
-      "lod2Tris": 600,
-      "lod2Bytes": 37572,
+      "renderTris": 3388,
+      "colTris": 3388,
+      "rcgaBytes": 59655,
+      "lod2Tris": 588,
+      "lod2Bytes": 36468,
       "center": [
         -480.0,
         0.0,
@@ -3439,24 +3547,24 @@
       "rcga": "tiles/city_5_8.rcga",
       "lod2": "tiles/city_lod2_5_8.glb",
       "buildingCount": 15,
-      "renderTris": 4496,
-      "colTris": 4408,
-      "rcgaBytes": 75841,
-      "lod2Tris": 564,
-      "lod2Bytes": 33732,
+      "renderTris": 4556,
+      "colTris": 4468,
+      "rcgaBytes": 78305,
+      "lod2Tris": 512,
+      "lod2Bytes": 30712,
       "center": [
         -480.0,
         0.0,
         96.0
       ],
       "boundsMin": [
-        -575.125,
+        -576.125,
         7.184,
         3.744
       ],
       "boundsMax": [
         -373.246,
-        45.448,
+        42.888,
         196.914
       ]
     },
@@ -3466,11 +3574,11 @@
       "rcga": "tiles/city_5_9.rcga",
       "lod2": "tiles/city_lod2_5_9.glb",
       "buildingCount": 16,
-      "renderTris": 4032,
-      "colTris": 4032,
-      "rcgaBytes": 71185,
-      "lod2Tris": 608,
-      "lod2Bytes": 34036,
+      "renderTris": 4176,
+      "colTris": 4176,
+      "rcgaBytes": 72687,
+      "lod2Tris": 504,
+      "lod2Bytes": 28320,
       "center": [
         -480.0,
         0.0,
@@ -3479,11 +3587,11 @@
       "boundsMin": [
         -606.028,
         -3.86,
-        180.554
+        180.03
       ],
       "boundsMax": [
         -331.598,
-        35.476,
+        35.36,
         383.491
       ]
     },
@@ -3493,20 +3601,20 @@
       "rcga": "tiles/city_5_10.rcga",
       "lod2": "tiles/city_lod2_5_10.glb",
       "buildingCount": 20,
-      "renderTris": 3180,
-      "colTris": 3180,
-      "rcgaBytes": 57916,
-      "lod2Tris": 608,
-      "lod2Bytes": 36140,
+      "renderTris": 3204,
+      "colTris": 3204,
+      "rcgaBytes": 57947,
+      "lod2Tris": 580,
+      "lod2Bytes": 34428,
       "center": [
         -480.0,
         0.0,
         480.0
       ],
       "boundsMin": [
-        -595.875,
+        -595.918,
         -6.102,
-        379.522
+        379.523
       ],
       "boundsMax": [
         -366.402,
@@ -3520,11 +3628,11 @@
       "rcga": "tiles/city_5_11.rcga",
       "lod2": "tiles/city_lod2_5_11.glb",
       "buildingCount": 9,
-      "renderTris": 3628,
-      "colTris": 3628,
-      "rcgaBytes": 56161,
-      "lod2Tris": 264,
-      "lod2Bytes": 16712,
+      "renderTris": 3648,
+      "colTris": 3648,
+      "rcgaBytes": 60545,
+      "lod2Tris": 276,
+      "lod2Bytes": 17232,
       "center": [
         -480.0,
         0.0,
@@ -3537,7 +3645,7 @@
       ],
       "boundsMax": [
         -359.793,
-        27.276,
+        26.729,
         755.818
       ]
     },
@@ -3547,11 +3655,11 @@
       "rcga": "tiles/city_5_12.rcga",
       "lod2": "tiles/city_lod2_5_12.glb",
       "buildingCount": 10,
-      "renderTris": 2180,
-      "colTris": 2124,
-      "rcgaBytes": 40297,
-      "lod2Tris": 244,
-      "lod2Bytes": 16944,
+      "renderTris": 2176,
+      "colTris": 2120,
+      "rcgaBytes": 40088,
+      "lod2Tris": 216,
+      "lod2Bytes": 15332,
       "center": [
         -480.0,
         0.0,
@@ -3563,9 +3671,9 @@
         760.293
       ],
       "boundsMax": [
-        -383.561,
+        -389.168,
         23.805,
-        1006.621
+        997.936
       ]
     },
     {
@@ -3574,11 +3682,11 @@
       "rcga": "tiles/city_5_13.rcga",
       "lod2": "tiles/city_lod2_5_13.glb",
       "buildingCount": 3,
-      "renderTris": 504,
-      "colTris": 504,
-      "rcgaBytes": 9013,
-      "lod2Tris": 72,
-      "lod2Bytes": 6100,
+      "renderTris": 508,
+      "colTris": 508,
+      "rcgaBytes": 9190,
+      "lod2Tris": 92,
+      "lod2Bytes": 7084,
       "center": [
         -480.0,
         0.0,
@@ -3601,11 +3709,11 @@
       "rcga": "tiles/city_5_14.rcga",
       "lod2": "tiles/city_lod2_5_14.glb",
       "buildingCount": 7,
-      "renderTris": 1248,
-      "colTris": 1248,
-      "rcgaBytes": 23581,
-      "lod2Tris": 152,
-      "lod2Bytes": 10192,
+      "renderTris": 1244,
+      "colTris": 1244,
+      "rcgaBytes": 23450,
+      "lod2Tris": 172,
+      "lod2Bytes": 11324,
       "center": [
         -480.0,
         0.0,
@@ -3620,6 +3728,33 @@
         -374.484,
         15.433,
         1326.289
+      ]
+    },
+    {
+      "tx": 5,
+      "tz": 15,
+      "rcga": "tiles/city_5_15.rcga",
+      "lod2": "tiles/city_lod2_5_15.glb",
+      "buildingCount": 1,
+      "renderTris": 24,
+      "colTris": 24,
+      "rcgaBytes": 631,
+      "lod2Tris": 12,
+      "lod2Bytes": 1892,
+      "center": [
+        -480.0,
+        0.0,
+        1440.0
+      ],
+      "boundsMin": [
+        -429.512,
+        77.842,
+        1527.322
+      ],
+      "boundsMax": [
+        -399.488,
+        86.721,
+        1529.091
       ]
     },
     {
@@ -3657,9 +3792,9 @@
       "buildingCount": 1,
       "renderTris": 92,
       "colTris": 92,
-      "rcgaBytes": 1952,
+      "rcgaBytes": 1977,
       "lod2Tris": 16,
-      "lod2Bytes": 3144,
+      "lod2Bytes": 3148,
       "center": [
         -288.0,
         0.0,
@@ -3672,7 +3807,7 @@
       ],
       "boundsMax": [
         -359.238,
-        160.597,
+        164.693,
         -1168.164
       ]
     },
@@ -3682,11 +3817,11 @@
       "rcga": "tiles/city_6_2.rcga",
       "lod2": "tiles/city_lod2_6_2.glb",
       "buildingCount": 3,
-      "renderTris": 868,
-      "colTris": 868,
-      "rcgaBytes": 15227,
-      "lod2Tris": 124,
-      "lod2Bytes": 8368,
+      "renderTris": 700,
+      "colTris": 700,
+      "rcgaBytes": 13368,
+      "lod2Tris": 108,
+      "lod2Bytes": 7404,
       "center": [
         -288.0,
         0.0,
@@ -3699,7 +3834,7 @@
       ],
       "boundsMax": [
         -188.012,
-        95.21,
+        128.545,
         -880.821
       ]
     },
@@ -3709,11 +3844,11 @@
       "rcga": "tiles/city_6_3.rcga",
       "lod2": "tiles/city_lod2_6_3.glb",
       "buildingCount": 16,
-      "renderTris": 2988,
-      "colTris": 2944,
-      "rcgaBytes": 55205,
-      "lod2Tris": 540,
-      "lod2Bytes": 32720,
+      "renderTris": 3076,
+      "colTris": 3032,
+      "rcgaBytes": 56839,
+      "lod2Tris": 516,
+      "lod2Bytes": 31180,
       "center": [
         -288.0,
         0.0,
@@ -3726,8 +3861,8 @@
       ],
       "boundsMax": [
         -182.281,
-        88.522,
-        -766.718
+        87.3,
+        -765.149
       ]
     },
     {
@@ -3736,11 +3871,11 @@
       "rcga": "tiles/city_6_4.rcga",
       "lod2": "tiles/city_lod2_6_4.glb",
       "buildingCount": 13,
-      "renderTris": 2928,
-      "colTris": 2804,
-      "rcgaBytes": 53142,
-      "lod2Tris": 528,
-      "lod2Bytes": 31576,
+      "renderTris": 3044,
+      "colTris": 2920,
+      "rcgaBytes": 56585,
+      "lod2Tris": 480,
+      "lod2Bytes": 28512,
       "center": [
         -288.0,
         0.0,
@@ -3753,7 +3888,7 @@
       ],
       "boundsMax": [
         -192.156,
-        79.063,
+        76.294,
         -574.396
       ]
     },
@@ -3762,12 +3897,12 @@
       "tz": 5,
       "rcga": "tiles/city_6_5.rcga",
       "lod2": "tiles/city_lod2_6_5.glb",
-      "buildingCount": 22,
-      "renderTris": 11996,
-      "colTris": 10356,
-      "rcgaBytes": 213081,
-      "lod2Tris": 916,
-      "lod2Bytes": 51556,
+      "buildingCount": 20,
+      "renderTris": 11460,
+      "colTris": 9944,
+      "rcgaBytes": 203169,
+      "lod2Tris": 788,
+      "lod2Bytes": 43924,
       "center": [
         -288.0,
         0.0,
@@ -3776,12 +3911,12 @@
       "boundsMin": [
         -388.481,
         32.914,
-        -580.069
+        -569.752
       ],
       "boundsMax": [
         -180.066,
-        67.365,
-        -363.346
+        67.25,
+        -379.716
       ]
     },
     {
@@ -3789,12 +3924,12 @@
       "tz": 6,
       "rcga": "tiles/city_6_6.rcga",
       "lod2": "tiles/city_lod2_6_6.glb",
-      "buildingCount": 22,
-      "renderTris": 10988,
-      "colTris": 9336,
-      "rcgaBytes": 189971,
-      "lod2Tris": 1180,
-      "lod2Bytes": 63980,
+      "buildingCount": 23,
+      "renderTris": 11958,
+      "colTris": 10182,
+      "rcgaBytes": 203337,
+      "lod2Tris": 1282,
+      "lod2Bytes": 68100,
       "center": [
         -288.0,
         0.0,
@@ -3803,12 +3938,12 @@
       "boundsMin": [
         -380.479,
         26.796,
-        -392.49
+        -404.718
       ],
       "boundsMax": [
         -181.696,
         81.698,
-        -183.736
+        -183.779
       ]
     },
     {
@@ -3817,11 +3952,11 @@
       "rcga": "tiles/city_6_7.rcga",
       "lod2": "tiles/city_lod2_6_7.glb",
       "buildingCount": 16,
-      "renderTris": 10088,
-      "colTris": 9388,
-      "rcgaBytes": 171115,
-      "lod2Tris": 1112,
-      "lod2Bytes": 58648,
+      "renderTris": 10322,
+      "colTris": 9622,
+      "rcgaBytes": 173814,
+      "lod2Tris": 1082,
+      "lod2Bytes": 56120,
       "center": [
         -288.0,
         0.0,
@@ -3833,8 +3968,8 @@
         -198.314
       ],
       "boundsMax": [
-        -177.953,
-        56.5,
+        -177.414,
+        58.7,
         47.924
       ]
     },
@@ -3844,11 +3979,11 @@
       "rcga": "tiles/city_6_8.rcga",
       "lod2": "tiles/city_lod2_6_8.glb",
       "buildingCount": 8,
-      "renderTris": 4572,
-      "colTris": 4404,
-      "rcgaBytes": 77353,
-      "lod2Tris": 468,
-      "lod2Bytes": 27724,
+      "renderTris": 4716,
+      "colTris": 4548,
+      "rcgaBytes": 77210,
+      "lod2Tris": 368,
+      "lod2Bytes": 20968,
       "center": [
         -288.0,
         0.0,
@@ -3860,8 +3995,8 @@
         -7.038
       ],
       "boundsMax": [
-        -175.23,
-        48.135,
+        -175.906,
+        45.822,
         211.685
       ]
     },
@@ -3871,11 +4006,11 @@
       "rcga": "tiles/city_6_9.rcga",
       "lod2": "tiles/city_lod2_6_9.glb",
       "buildingCount": 21,
-      "renderTris": 4700,
-      "colTris": 4700,
-      "rcgaBytes": 83048,
-      "lod2Tris": 776,
-      "lod2Bytes": 43744,
+      "renderTris": 4820,
+      "colTris": 4820,
+      "rcgaBytes": 85249,
+      "lod2Tris": 676,
+      "lod2Bytes": 38008,
       "center": [
         -288.0,
         0.0,
@@ -3888,7 +4023,7 @@
       ],
       "boundsMax": [
         -162.078,
-        40.56,
+        37.239,
         400.44
       ]
     },
@@ -3898,11 +4033,11 @@
       "rcga": "tiles/city_6_10.rcga",
       "lod2": "tiles/city_lod2_6_10.glb",
       "buildingCount": 10,
-      "renderTris": 1984,
-      "colTris": 1900,
-      "rcgaBytes": 35783,
-      "lod2Tris": 456,
-      "lod2Bytes": 27368,
+      "renderTris": 2056,
+      "colTris": 1972,
+      "rcgaBytes": 36520,
+      "lod2Tris": 424,
+      "lod2Bytes": 25588,
       "center": [
         -288.0,
         0.0,
@@ -3911,12 +4046,12 @@
       "boundsMin": [
         -415.0,
         -2.406,
-        361.733
+        362.573
       ],
       "boundsMax": [
         -165.0,
-        33.555,
-        588.545
+        31.133,
+        589.45
       ]
     },
     {
@@ -3927,9 +4062,9 @@
       "buildingCount": 9,
       "renderTris": 2540,
       "colTris": 2540,
-      "rcgaBytes": 41379,
-      "lod2Tris": 244,
-      "lod2Bytes": 15080,
+      "rcgaBytes": 41313,
+      "lod2Tris": 236,
+      "lod2Bytes": 14596,
       "center": [
         -288.0,
         0.0,
@@ -3954,23 +4089,23 @@
       "buildingCount": 6,
       "renderTris": 872,
       "colTris": 872,
-      "rcgaBytes": 16565,
-      "lod2Tris": 204,
-      "lod2Bytes": 13104,
+      "rcgaBytes": 16332,
+      "lod2Tris": 184,
+      "lod2Bytes": 11972,
       "center": [
         -288.0,
         0.0,
         864.0
       ],
       "boundsMin": [
-        -386.084,
+        -386.004,
         -5.337,
-        780.141
+        780.14
       ],
       "boundsMax": [
         -167.929,
-        21.659,
-        982.862
+        19.809,
+        983.176
       ]
     },
     {
@@ -3979,11 +4114,11 @@
       "rcga": "tiles/city_6_13.rcga",
       "lod2": "tiles/city_lod2_6_13.glb",
       "buildingCount": 10,
-      "renderTris": 1028,
-      "colTris": 1028,
-      "rcgaBytes": 19343,
+      "renderTris": 1036,
+      "colTris": 1036,
+      "rcgaBytes": 19681,
       "lod2Tris": 288,
-      "lod2Bytes": 17924,
+      "lod2Bytes": 17920,
       "center": [
         -288.0,
         0.0,
@@ -3995,7 +4130,7 @@
         1023.751
       ],
       "boundsMax": [
-        -191.719,
+        -190.379,
         11.701,
         1170.945
       ]
@@ -4006,11 +4141,11 @@
       "rcga": "tiles/city_6_14.rcga",
       "lod2": "tiles/city_lod2_6_14.glb",
       "buildingCount": 12,
-      "renderTris": 896,
-      "colTris": 896,
-      "rcgaBytes": 17849,
-      "lod2Tris": 360,
-      "lod2Bytes": 21676,
+      "renderTris": 928,
+      "colTris": 928,
+      "rcgaBytes": 18483,
+      "lod2Tris": 364,
+      "lod2Bytes": 21892,
       "center": [
         -288.0,
         0.0,
@@ -4035,9 +4170,9 @@
       "buildingCount": 4,
       "renderTris": 420,
       "colTris": 420,
-      "rcgaBytes": 8266,
+      "rcgaBytes": 8296,
       "lod2Tris": 116,
-      "lod2Bytes": 8572,
+      "lod2Bytes": 8568,
       "center": [
         -288.0,
         0.0,
@@ -4062,9 +4197,9 @@
       "buildingCount": 4,
       "renderTris": 372,
       "colTris": 372,
-      "rcgaBytes": 7842,
+      "rcgaBytes": 7838,
       "lod2Tris": 116,
-      "lod2Bytes": 11464,
+      "lod2Bytes": 11460,
       "center": [
         -96.0,
         0.0,
@@ -4087,11 +4222,11 @@
       "rcga": "tiles/city_7_1.rcga",
       "lod2": "tiles/city_lod2_7_1.glb",
       "buildingCount": 5,
-      "renderTris": 880,
-      "colTris": 836,
-      "rcgaBytes": 16724,
-      "lod2Tris": 116,
-      "lod2Bytes": 8664,
+      "renderTris": 764,
+      "colTris": 764,
+      "rcgaBytes": 14846,
+      "lod2Tris": 120,
+      "lod2Bytes": 8832,
       "center": [
         -96.0,
         0.0,
@@ -4104,7 +4239,7 @@
       ],
       "boundsMax": [
         7.269,
-        112.988,
+        137.602,
         -1151.918
       ]
     },
@@ -4113,12 +4248,12 @@
       "tz": 2,
       "rcga": "tiles/city_7_2.rcga",
       "lod2": "tiles/city_lod2_7_2.glb",
-      "buildingCount": 7,
-      "renderTris": 1044,
-      "colTris": 1044,
-      "rcgaBytes": 18853,
-      "lod2Tris": 180,
-      "lod2Bytes": 12724,
+      "buildingCount": 6,
+      "renderTris": 1028,
+      "colTris": 1028,
+      "rcgaBytes": 19444,
+      "lod2Tris": 172,
+      "lod2Bytes": 11356,
       "center": [
         -96.0,
         0.0,
@@ -4127,11 +4262,11 @@
       "boundsMin": [
         -188.929,
         69.842,
-        -1080.343
+        -1055.316
       ],
       "boundsMax": [
-        12.001,
-        108.046,
+        -31.207,
+        96.736,
         -961.708
       ]
     },
@@ -4141,24 +4276,24 @@
       "rcga": "tiles/city_7_3.rcga",
       "lod2": "tiles/city_lod2_7_3.glb",
       "buildingCount": 24,
-      "renderTris": 3908,
-      "colTris": 3688,
-      "rcgaBytes": 70707,
-      "lod2Tris": 768,
-      "lod2Bytes": 48148,
+      "renderTris": 4000,
+      "colTris": 3780,
+      "rcgaBytes": 73285,
+      "lod2Tris": 748,
+      "lod2Bytes": 46460,
       "center": [
         -96.0,
         0.0,
         -864.0
       ],
       "boundsMin": [
-        -194.832,
+        -196.008,
         58.537,
         -960.79
       ],
       "boundsMax": [
         3.059,
-        92.801,
+        90.213,
         -782.325
       ]
     },
@@ -4168,11 +4303,11 @@
       "rcga": "tiles/city_7_4.rcga",
       "lod2": "tiles/city_lod2_7_4.glb",
       "buildingCount": 24,
-      "renderTris": 3968,
-      "colTris": 3712,
-      "rcgaBytes": 72392,
-      "lod2Tris": 708,
-      "lod2Bytes": 45276,
+      "renderTris": 4076,
+      "colTris": 3820,
+      "rcgaBytes": 74306,
+      "lod2Tris": 672,
+      "lod2Bytes": 42512,
       "center": [
         -96.0,
         0.0,
@@ -4184,9 +4319,9 @@
         -770.604
       ],
       "boundsMax": [
-        6.399,
+        6.731,
         80.961,
-        -562.389
+        -562.388
       ]
     },
     {
@@ -4194,12 +4329,12 @@
       "tz": 5,
       "rcga": "tiles/city_7_5.rcga",
       "lod2": "tiles/city_lod2_7_5.glb",
-      "buildingCount": 14,
-      "renderTris": 6260,
-      "colTris": 5548,
-      "rcgaBytes": 106231,
-      "lod2Tris": 596,
-      "lod2Bytes": 34416,
+      "buildingCount": 13,
+      "renderTris": 6324,
+      "colTris": 5612,
+      "rcgaBytes": 105530,
+      "lod2Tris": 528,
+      "lod2Bytes": 29600,
       "center": [
         -96.0,
         0.0,
@@ -4208,10 +4343,10 @@
       "boundsMin": [
         -183.629,
         36.292,
-        -585.654
+        -585.655
       ],
       "boundsMax": [
-        4.076,
+        -24.332,
         69.062,
         -358.875
       ]
@@ -4222,11 +4357,11 @@
       "rcga": "tiles/city_7_6.rcga",
       "lod2": "tiles/city_lod2_7_6.glb",
       "buildingCount": 29,
-      "renderTris": 18148,
-      "colTris": 16580,
-      "rcgaBytes": 315480,
-      "lod2Tris": 1624,
-      "lod2Bytes": 84372,
+      "renderTris": 18608,
+      "colTris": 17040,
+      "rcgaBytes": 328039,
+      "lod2Tris": 1668,
+      "lod2Bytes": 85464,
       "center": [
         -96.0,
         0.0,
@@ -4235,12 +4370,12 @@
       "boundsMin": [
         -178.164,
         25.955,
-        -426.666
+        -417.888
       ],
       "boundsMax": [
-        -2.034,
+        -3.031,
         96.714,
-        -172.887
+        -172.103
       ]
     },
     {
@@ -4249,11 +4384,11 @@
       "rcga": "tiles/city_7_7.rcga",
       "lod2": "tiles/city_lod2_7_7.glb",
       "buildingCount": 19,
-      "renderTris": 15100,
-      "colTris": 14116,
-      "rcgaBytes": 241804,
-      "lod2Tris": 1260,
-      "lod2Bytes": 63936,
+      "renderTris": 15288,
+      "colTris": 14304,
+      "rcgaBytes": 252678,
+      "lod2Tris": 1160,
+      "lod2Bytes": 58204,
       "center": [
         -96.0,
         0.0,
@@ -4276,25 +4411,25 @@
       "rcga": "tiles/city_7_8.rcga",
       "lod2": "tiles/city_lod2_7_8.glb",
       "buildingCount": 11,
-      "renderTris": 4884,
-      "colTris": 4468,
-      "rcgaBytes": 82555,
-      "lod2Tris": 484,
-      "lod2Bytes": 29856,
+      "renderTris": 5192,
+      "colTris": 4776,
+      "rcgaBytes": 88003,
+      "lod2Tris": 412,
+      "lod2Bytes": 25576,
       "center": [
         -96.0,
         0.0,
         96.0
       ],
       "boundsMin": [
-        -199.43,
+        -200.141,
         8.727,
         -11.569
       ],
       "boundsMax": [
         37.371,
-        46.761,
-        226.171
+        45.901,
+        226.495
       ]
     },
     {
@@ -4303,24 +4438,24 @@
       "rcga": "tiles/city_7_9.rcga",
       "lod2": "tiles/city_lod2_7_9.glb",
       "buildingCount": 9,
-      "renderTris": 1248,
-      "colTris": 1248,
-      "rcgaBytes": 22419,
-      "lod2Tris": 256,
-      "lod2Bytes": 16104,
+      "renderTris": 1252,
+      "colTris": 1252,
+      "rcgaBytes": 22253,
+      "lod2Tris": 220,
+      "lod2Bytes": 14144,
       "center": [
         -96.0,
         0.0,
         288.0
       ],
       "boundsMin": [
-        -179.844,
+        -180.473,
         -0.136,
         165.711
       ],
       "boundsMax": [
         8.125,
-        41.224,
+        39.834,
         348.07
       ]
     },
@@ -4330,11 +4465,11 @@
       "rcga": "tiles/city_7_10.rcga",
       "lod2": "tiles/city_lod2_7_10.glb",
       "buildingCount": 4,
-      "renderTris": 932,
-      "colTris": 932,
-      "rcgaBytes": 15690,
-      "lod2Tris": 136,
-      "lod2Bytes": 10320,
+      "renderTris": 928,
+      "colTris": 928,
+      "rcgaBytes": 15552,
+      "lod2Tris": 132,
+      "lod2Bytes": 10156,
       "center": [
         -96.0,
         0.0,
@@ -4343,7 +4478,7 @@
       "boundsMin": [
         -195.215,
         -3.037,
-        410.906
+        410.83
       ],
       "boundsMax": [
         24.067,
@@ -4357,11 +4492,11 @@
       "rcga": "tiles/city_7_11.rcga",
       "lod2": "tiles/city_lod2_7_11.glb",
       "buildingCount": 5,
-      "renderTris": 1572,
-      "colTris": 1572,
-      "rcgaBytes": 25216,
-      "lod2Tris": 208,
-      "lod2Bytes": 12828,
+      "renderTris": 1580,
+      "colTris": 1580,
+      "rcgaBytes": 25250,
+      "lod2Tris": 184,
+      "lod2Bytes": 11532,
       "center": [
         -96.0,
         0.0,
@@ -4374,8 +4509,8 @@
       ],
       "boundsMax": [
         -4.446,
-        28.94,
-        769.149
+        27.43,
+        769.496
       ]
     },
     {
@@ -4384,9 +4519,9 @@
       "rcga": "tiles/city_7_12.rcga",
       "lod2": "tiles/city_lod2_7_12.glb",
       "buildingCount": 3,
-      "renderTris": 560,
-      "colTris": 560,
-      "rcgaBytes": 10606,
+      "renderTris": 576,
+      "colTris": 576,
+      "rcgaBytes": 10991,
       "lod2Tris": 88,
       "lod2Bytes": 6628,
       "center": [
@@ -4402,7 +4537,7 @@
       "boundsMax": [
         23.012,
         15.228,
-        908.912
+        909.435
       ]
     },
     {
@@ -4413,9 +4548,9 @@
       "buildingCount": 4,
       "renderTris": 500,
       "colTris": 500,
-      "rcgaBytes": 9605,
-      "lod2Tris": 88,
-      "lod2Bytes": 7064,
+      "rcgaBytes": 9534,
+      "lod2Tris": 92,
+      "lod2Bytes": 7232,
       "center": [
         -96.0,
         0.0,
@@ -4424,12 +4559,12 @@
       "boundsMin": [
         -190.871,
         -3.729,
-        982.684
+        981.977
       ],
       "boundsMax": [
-        -57.972,
-        28.628,
-        1101.401
+        -57.261,
+        28.627,
+        1101.626
       ]
     },
     {
@@ -4440,9 +4575,9 @@
       "buildingCount": 7,
       "renderTris": 896,
       "colTris": 896,
-      "rcgaBytes": 17278,
+      "rcgaBytes": 17305,
       "lod2Tris": 252,
-      "lod2Bytes": 15500,
+      "lod2Bytes": 15548,
       "center": [
         -96.0,
         0.0,
@@ -4454,8 +4589,8 @@
         1158.897
       ],
       "boundsMax": [
-        -4.191,
-        13.722,
+        -3.859,
+        13.501,
         1351.661
       ]
     },
@@ -4467,7 +4602,7 @@
       "buildingCount": 7,
       "renderTris": 940,
       "colTris": 940,
-      "rcgaBytes": 18083,
+      "rcgaBytes": 18079,
       "lod2Tris": 204,
       "lod2Bytes": 13540,
       "center": [
@@ -4491,12 +4626,12 @@
       "tz": 0,
       "rcga": "tiles/city_8_0.rcga",
       "lod2": "tiles/city_lod2_8_0.glb",
-      "buildingCount": 2,
-      "renderTris": 800,
-      "colTris": 756,
-      "rcgaBytes": 13675,
-      "lod2Tris": 96,
-      "lod2Bytes": 7092,
+      "buildingCount": 6,
+      "renderTris": 628,
+      "colTris": 628,
+      "rcgaBytes": 12503,
+      "lod2Tris": 156,
+      "lod2Bytes": 11376,
       "center": [
         96.0,
         0.0,
@@ -4505,10 +4640,10 @@
       "boundsMin": [
         -8.453,
         93.599,
-        -1437.798
+        -1532.004
       ],
       "boundsMax": [
-        181.586,
+        193.05,
         185.212,
         -1300.23
       ]
@@ -4518,12 +4653,12 @@
       "tz": 1,
       "rcga": "tiles/city_8_1.rcga",
       "lod2": "tiles/city_lod2_8_1.glb",
-      "buildingCount": 7,
-      "renderTris": 752,
-      "colTris": 752,
-      "rcgaBytes": 14945,
-      "lod2Tris": 176,
-      "lod2Bytes": 14088,
+      "buildingCount": 12,
+      "renderTris": 940,
+      "colTris": 940,
+      "rcgaBytes": 18528,
+      "lod2Tris": 276,
+      "lod2Bytes": 20396,
       "center": [
         96.0,
         0.0,
@@ -4535,9 +4670,9 @@
         -1344.51
       ],
       "boundsMax": [
-        192.726,
-        185.574,
-        -1187.413
+        210.507,
+        191.454,
+        -1158.052
       ]
     },
     {
@@ -4545,12 +4680,12 @@
       "tz": 2,
       "rcga": "tiles/city_8_2.rcga",
       "lod2": "tiles/city_lod2_8_2.glb",
-      "buildingCount": 9,
-      "renderTris": 1272,
-      "colTris": 1096,
-      "rcgaBytes": 23414,
-      "lod2Tris": 212,
-      "lod2Bytes": 18328,
+      "buildingCount": 12,
+      "renderTris": 1320,
+      "colTris": 1188,
+      "rcgaBytes": 24410,
+      "lod2Tris": 256,
+      "lod2Bytes": 20808,
       "center": [
         96.0,
         0.0,
@@ -4559,11 +4694,11 @@
       "boundsMin": [
         24.555,
         59.168,
-        -1143.99
+        -1147.072
       ],
       "boundsMax": [
-        197.778,
-        136.221,
+        205.526,
+        149.167,
         -948.323
       ]
     },
@@ -4573,11 +4708,11 @@
       "rcga": "tiles/city_8_3.rcga",
       "lod2": "tiles/city_lod2_8_3.glb",
       "buildingCount": 29,
-      "renderTris": 4840,
-      "colTris": 4268,
-      "rcgaBytes": 87598,
-      "lod2Tris": 1068,
-      "lod2Bytes": 62368,
+      "renderTris": 4852,
+      "colTris": 4280,
+      "rcgaBytes": 87970,
+      "lod2Tris": 1020,
+      "lod2Bytes": 60584,
       "center": [
         96.0,
         0.0,
@@ -4600,25 +4735,25 @@
       "rcga": "tiles/city_8_4.rcga",
       "lod2": "tiles/city_lod2_8_4.glb",
       "buildingCount": 15,
-      "renderTris": 2308,
-      "colTris": 2176,
-      "rcgaBytes": 42164,
-      "lod2Tris": 448,
-      "lod2Bytes": 29200,
+      "renderTris": 2320,
+      "colTris": 2188,
+      "rcgaBytes": 42443,
+      "lod2Tris": 428,
+      "lod2Bytes": 28068,
       "center": [
         96.0,
         0.0,
         -672.0
       ],
       "boundsMin": [
-        -2.648,
+        -1.597,
         46.927,
         -762.436
       ],
       "boundsMax": [
         195.571,
         78.994,
-        -635.026
+        -635.027
       ]
     },
     {
@@ -4654,11 +4789,11 @@
       "rcga": "tiles/city_8_6.rcga",
       "lod2": "tiles/city_lod2_8_6.glb",
       "buildingCount": 20,
-      "renderTris": 6456,
-      "colTris": 5668,
-      "rcgaBytes": 116003,
-      "lod2Tris": 928,
-      "lod2Bytes": 51512,
+      "renderTris": 6988,
+      "colTris": 5988,
+      "rcgaBytes": 125689,
+      "lod2Tris": 1096,
+      "lod2Bytes": 59176,
       "center": [
         96.0,
         0.0,
@@ -4681,11 +4816,11 @@
       "rcga": "tiles/city_8_7.rcga",
       "lod2": "tiles/city_lod2_8_7.glb",
       "buildingCount": 11,
-      "renderTris": 4524,
-      "colTris": 3868,
-      "rcgaBytes": 74775,
-      "lod2Tris": 392,
-      "lod2Bytes": 24064,
+      "renderTris": 4468,
+      "colTris": 3812,
+      "rcgaBytes": 72872,
+      "lod2Tris": 340,
+      "lod2Bytes": 21436,
       "center": [
         96.0,
         0.0,
@@ -4708,11 +4843,11 @@
       "rcga": "tiles/city_8_8.rcga",
       "lod2": "tiles/city_lod2_8_8.glb",
       "buildingCount": 12,
-      "renderTris": 4468,
-      "colTris": 3760,
-      "rcgaBytes": 75630,
-      "lod2Tris": 484,
-      "lod2Bytes": 30208,
+      "renderTris": 4540,
+      "colTris": 3832,
+      "rcgaBytes": 78288,
+      "lod2Tris": 460,
+      "lod2Bytes": 28424,
       "center": [
         96.0,
         0.0,
@@ -4721,10 +4856,10 @@
       "boundsMin": [
         -35.797,
         8.799,
-        -3.557
+        -3.749
       ],
       "boundsMax": [
-        210.562,
+        210.906,
         54.532,
         161.76
       ]
@@ -4735,11 +4870,11 @@
       "rcga": "tiles/city_8_9.rcga",
       "lod2": "tiles/city_lod2_8_9.glb",
       "buildingCount": 10,
-      "renderTris": 3868,
-      "colTris": 3868,
-      "rcgaBytes": 65794,
-      "lod2Tris": 508,
-      "lod2Bytes": 27480,
+      "renderTris": 4088,
+      "colTris": 4088,
+      "rcgaBytes": 71301,
+      "lod2Tris": 404,
+      "lod2Bytes": 21268,
       "center": [
         96.0,
         0.0,
@@ -4752,7 +4887,7 @@
       ],
       "boundsMax": [
         214.281,
-        39.008,
+        38.855,
         387.3
       ]
     },
@@ -4764,9 +4899,9 @@
       "buildingCount": 7,
       "renderTris": 1068,
       "colTris": 1068,
-      "rcgaBytes": 18670,
+      "rcgaBytes": 18665,
       "lod2Tris": 176,
-      "lod2Bytes": 12720,
+      "lod2Bytes": 12716,
       "center": [
         96.0,
         0.0,
@@ -4789,11 +4924,11 @@
       "rcga": "tiles/city_8_11.rcga",
       "lod2": "tiles/city_lod2_8_11.glb",
       "buildingCount": 13,
-      "renderTris": 1736,
-      "colTris": 1736,
-      "rcgaBytes": 32551,
-      "lod2Tris": 360,
-      "lod2Bytes": 21484,
+      "renderTris": 1784,
+      "colTris": 1784,
+      "rcgaBytes": 33566,
+      "lod2Tris": 352,
+      "lod2Bytes": 21056,
       "center": [
         96.0,
         0.0,
@@ -4807,7 +4942,7 @@
       "boundsMax": [
         211.109,
         23.199,
-        784.481
+        784.482
       ]
     },
     {
@@ -4818,7 +4953,7 @@
       "buildingCount": 3,
       "renderTris": 864,
       "colTris": 648,
-      "rcgaBytes": 18327,
+      "rcgaBytes": 18208,
       "lod2Tris": 564,
       "lod2Bytes": 34044,
       "center": [
@@ -4842,12 +4977,12 @@
       "tz": 13,
       "rcga": "tiles/city_8_13.rcga",
       "lod2": "tiles/city_lod2_8_13.glb",
-      "buildingCount": 13,
-      "renderTris": 1888,
-      "colTris": 1888,
-      "rcgaBytes": 35771,
-      "lod2Tris": 420,
-      "lod2Bytes": 24764,
+      "buildingCount": 12,
+      "renderTris": 1788,
+      "colTris": 1788,
+      "rcgaBytes": 33844,
+      "lod2Tris": 384,
+      "lod2Bytes": 22824,
       "center": [
         96.0,
         0.0,
@@ -4859,9 +4994,9 @@
         977.535
       ],
       "boundsMax": [
-        195.742,
+        196.418,
         16.758,
-        1166.822
+        1133.018
       ]
     },
     {
@@ -4869,12 +5004,12 @@
       "tz": 14,
       "rcga": "tiles/city_8_14.rcga",
       "lod2": "tiles/city_lod2_8_14.glb",
-      "buildingCount": 7,
-      "renderTris": 1252,
-      "colTris": 1252,
-      "rcgaBytes": 24001,
-      "lod2Tris": 220,
-      "lod2Bytes": 13772,
+      "buildingCount": 8,
+      "renderTris": 1372,
+      "colTris": 1372,
+      "rcgaBytes": 26289,
+      "lod2Tris": 260,
+      "lod2Bytes": 15932,
       "center": [
         96.0,
         0.0,
@@ -4883,7 +5018,7 @@
       "boundsMin": [
         8.02,
         -2.186,
-        1147.096
+        1136.852
       ],
       "boundsMax": [
         204.769,
@@ -4923,12 +5058,12 @@
       "tz": 0,
       "rcga": "tiles/city_9_0.rcga",
       "lod2": "tiles/city_lod2_9_0.glb",
-      "buildingCount": 24,
-      "renderTris": 2844,
-      "colTris": 2800,
-      "rcgaBytes": 54929,
-      "lod2Tris": 732,
-      "lod2Bytes": 43940,
+      "buildingCount": 37,
+      "renderTris": 3192,
+      "colTris": 3148,
+      "rcgaBytes": 60565,
+      "lod2Tris": 868,
+      "lod2Bytes": 51340,
       "center": [
         288.0,
         0.0,
@@ -4950,26 +5085,26 @@
       "tz": 1,
       "rcga": "tiles/city_9_1.rcga",
       "lod2": "tiles/city_lod2_9_1.glb",
-      "buildingCount": 6,
-      "renderTris": 652,
-      "colTris": 652,
-      "rcgaBytes": 13138,
-      "lod2Tris": 160,
-      "lod2Bytes": 12880,
+      "buildingCount": 23,
+      "renderTris": 1228,
+      "colTris": 1228,
+      "rcgaBytes": 23439,
+      "lod2Tris": 468,
+      "lod2Bytes": 29476,
       "center": [
         288.0,
         0.0,
         -1248.0
       ],
       "boundsMin": [
-        172.272,
-        145.016,
+        182.985,
+        136.677,
         -1352.435
       ],
       "boundsMax": [
-        363.433,
+        398.074,
         225.07,
-        -1153.078
+        -1154.409
       ]
     },
     {
@@ -4977,25 +5112,25 @@
       "tz": 2,
       "rcga": "tiles/city_9_2.rcga",
       "lod2": "tiles/city_lod2_9_2.glb",
-      "buildingCount": 12,
-      "renderTris": 3072,
-      "colTris": 2940,
-      "rcgaBytes": 55794,
-      "lod2Tris": 368,
-      "lod2Bytes": 23976,
+      "buildingCount": 30,
+      "renderTris": 3704,
+      "colTris": 3572,
+      "rcgaBytes": 68076,
+      "lod2Tris": 676,
+      "lod2Bytes": 41372,
       "center": [
         288.0,
         0.0,
         -1056.0
       ],
       "boundsMin": [
-        178.859,
+        177.906,
         60.976,
         -1148.077
       ],
       "boundsMax": [
-        389.52,
-        144.51,
+        390.568,
+        146.905,
         -961.111
       ]
     },
@@ -5005,11 +5140,11 @@
       "rcga": "tiles/city_9_3.rcga",
       "lod2": "tiles/city_lod2_9_3.glb",
       "buildingCount": 23,
-      "renderTris": 3148,
-      "colTris": 3060,
-      "rcgaBytes": 60244,
-      "lod2Tris": 812,
-      "lod2Bytes": 45996,
+      "renderTris": 3204,
+      "colTris": 3116,
+      "rcgaBytes": 60847,
+      "lod2Tris": 788,
+      "lod2Bytes": 44456,
       "center": [
         288.0,
         0.0,
@@ -5018,11 +5153,11 @@
       "boundsMin": [
         188.996,
         44.785,
-        -969.299
+        -968.361
       ],
       "boundsMax": [
         381.559,
-        86.294,
+        84.816,
         -761.265
       ]
     },
@@ -5031,26 +5166,26 @@
       "tz": 4,
       "rcga": "tiles/city_9_4.rcga",
       "lod2": "tiles/city_lod2_9_4.glb",
-      "buildingCount": 19,
-      "renderTris": 2540,
-      "colTris": 2408,
-      "rcgaBytes": 48975,
-      "lod2Tris": 652,
-      "lod2Bytes": 39120,
+      "buildingCount": 26,
+      "renderTris": 2680,
+      "colTris": 2636,
+      "rcgaBytes": 51421,
+      "lod2Tris": 748,
+      "lod2Bytes": 45312,
       "center": [
         288.0,
         0.0,
         -672.0
       ],
       "boundsMin": [
-        181.16,
+        180.531,
         44.724,
-        -792.511
+        -793.45
       ],
       "boundsMax": [
         396.137,
-        77.439,
-        -616.057
+        86.891,
+        -594.298
       ]
     },
     {
@@ -5058,26 +5193,26 @@
       "tz": 5,
       "rcga": "tiles/city_9_5.rcga",
       "lod2": "tiles/city_lod2_9_5.glb",
-      "buildingCount": 2,
-      "renderTris": 1024,
-      "colTris": 1024,
-      "rcgaBytes": 17745,
-      "lod2Tris": 380,
-      "lod2Bytes": 21124,
+      "buildingCount": 4,
+      "renderTris": 2352,
+      "colTris": 2352,
+      "rcgaBytes": 43117,
+      "lod2Tris": 688,
+      "lod2Bytes": 37164,
       "center": [
         288.0,
         0.0,
         -480.0
       ],
       "boundsMin": [
-        319.938,
-        115.52,
-        -526.515
+        205.387,
+        73.467,
+        -577.222
       ],
       "boundsMax": [
-        356.483,
+        356.775,
         185.15,
-        -487.876
+        -484.048
       ]
     },
     {
@@ -5086,11 +5221,11 @@
       "rcga": "tiles/city_9_7.rcga",
       "lod2": "tiles/city_lod2_9_7.glb",
       "buildingCount": 10,
-      "renderTris": 3740,
-      "colTris": 2960,
-      "rcgaBytes": 66012,
-      "lod2Tris": 492,
-      "lod2Bytes": 28836,
+      "renderTris": 3716,
+      "colTris": 2936,
+      "rcgaBytes": 65305,
+      "lod2Tris": 480,
+      "lod2Bytes": 28232,
       "center": [
         288.0,
         0.0,
@@ -5099,7 +5234,7 @@
       "boundsMin": [
         186.371,
         0.517,
-        -151.973
+        -152.17
       ],
       "boundsMax": [
         375.975,
@@ -5113,23 +5248,23 @@
       "rcga": "tiles/city_9_8.rcga",
       "lod2": "tiles/city_lod2_9_8.glb",
       "buildingCount": 23,
-      "renderTris": 5176,
-      "colTris": 4556,
-      "rcgaBytes": 91218,
-      "lod2Tris": 728,
-      "lod2Bytes": 43240,
+      "renderTris": 5280,
+      "colTris": 4660,
+      "rcgaBytes": 92660,
+      "lod2Tris": 696,
+      "lod2Bytes": 40976,
       "center": [
         288.0,
         0.0,
         96.0
       ],
       "boundsMin": [
-        180.109,
+        180.013,
         1.076,
         -14.149
       ],
       "boundsMax": [
-        397.234,
+        396.172,
         37.112,
         200.44
       ]
@@ -5140,11 +5275,11 @@
       "rcga": "tiles/city_9_9.rcga",
       "lod2": "tiles/city_lod2_9_9.glb",
       "buildingCount": 13,
-      "renderTris": 3184,
-      "colTris": 3184,
-      "rcgaBytes": 55545,
-      "lod2Tris": 444,
-      "lod2Bytes": 26112,
+      "renderTris": 3228,
+      "colTris": 3228,
+      "rcgaBytes": 54629,
+      "lod2Tris": 436,
+      "lod2Bytes": 25296,
       "center": [
         288.0,
         0.0,
@@ -5157,7 +5292,7 @@
       ],
       "boundsMax": [
         388.11,
-        46.309,
+        46.308,
         405.514
       ]
     },
@@ -5167,11 +5302,11 @@
       "rcga": "tiles/city_9_10.rcga",
       "lod2": "tiles/city_lod2_9_10.glb",
       "buildingCount": 13,
-      "renderTris": 1708,
-      "colTris": 1708,
-      "rcgaBytes": 32350,
-      "lod2Tris": 404,
-      "lod2Bytes": 23804,
+      "renderTris": 1728,
+      "colTris": 1728,
+      "rcgaBytes": 32864,
+      "lod2Tris": 372,
+      "lod2Bytes": 22024,
       "center": [
         288.0,
         0.0,
@@ -5194,24 +5329,24 @@
       "rcga": "tiles/city_9_11.rcga",
       "lod2": "tiles/city_lod2_9_11.glb",
       "buildingCount": 8,
-      "renderTris": 1168,
-      "colTris": 1060,
-      "rcgaBytes": 20962,
-      "lod2Tris": 224,
-      "lod2Bytes": 15172,
+      "renderTris": 1176,
+      "colTris": 1068,
+      "rcgaBytes": 21034,
+      "lod2Tris": 244,
+      "lod2Bytes": 16148,
       "center": [
         288.0,
         0.0,
         672.0
       ],
       "boundsMin": [
-        166.726,
+        166.008,
         -2.987,
-        550.822
+        550.785
       ],
       "boundsMax": [
         345.724,
-        19.18,
+        16.983,
         777.144
       ]
     },
@@ -5221,11 +5356,11 @@
       "rcga": "tiles/city_9_12.rcga",
       "lod2": "tiles/city_lod2_9_12.glb",
       "buildingCount": 14,
-      "renderTris": 2228,
-      "colTris": 2048,
-      "rcgaBytes": 44193,
-      "lod2Tris": 852,
-      "lod2Bytes": 49480,
+      "renderTris": 2240,
+      "colTris": 2060,
+      "rcgaBytes": 44391,
+      "lod2Tris": 844,
+      "lod2Bytes": 48988,
       "center": [
         288.0,
         0.0,
@@ -5248,11 +5383,11 @@
       "rcga": "tiles/city_9_13.rcga",
       "lod2": "tiles/city_lod2_9_13.glb",
       "buildingCount": 12,
-      "renderTris": 1884,
-      "colTris": 1884,
-      "rcgaBytes": 35198,
-      "lod2Tris": 388,
-      "lod2Bytes": 23152,
+      "renderTris": 1920,
+      "colTris": 1920,
+      "rcgaBytes": 35092,
+      "lod2Tris": 400,
+      "lod2Bytes": 23608,
       "center": [
         288.0,
         0.0,
@@ -5265,7 +5400,7 @@
       ],
       "boundsMax": [
         400.606,
-        25.822,
+        22.044,
         1168.008
       ]
     },
@@ -5277,9 +5412,9 @@
       "buildingCount": 7,
       "renderTris": 1084,
       "colTris": 1084,
-      "rcgaBytes": 20481,
-      "lod2Tris": 228,
-      "lod2Bytes": 14392,
+      "rcgaBytes": 20445,
+      "lod2Tris": 240,
+      "lod2Bytes": 15044,
       "center": [
         288.0,
         0.0,
@@ -5288,10 +5423,10 @@
       "boundsMin": [
         198.476,
         -2.588,
-        1128.601
+        1139.191
       ],
       "boundsMax": [
-        397.469,
+        397.206,
         67.517,
         1325.683
       ]
@@ -5302,9 +5437,9 @@
       "rcga": "tiles/city_9_15.rcga",
       "lod2": "tiles/city_lod2_9_15.glb",
       "buildingCount": 7,
-      "renderTris": 784,
-      "colTris": 784,
-      "rcgaBytes": 15320,
+      "renderTris": 796,
+      "colTris": 796,
+      "rcgaBytes": 15541,
       "lod2Tris": 216,
       "lod2Bytes": 14176,
       "center": [
@@ -5328,12 +5463,12 @@
       "tz": 0,
       "rcga": "tiles/city_10_0.rcga",
       "lod2": "tiles/city_lod2_10_0.glb",
-      "buildingCount": 22,
-      "renderTris": 2960,
-      "colTris": 2828,
-      "rcgaBytes": 56707,
-      "lod2Tris": 664,
-      "lod2Bytes": 42892,
+      "buildingCount": 33,
+      "renderTris": 3272,
+      "colTris": 3140,
+      "rcgaBytes": 62133,
+      "lod2Tris": 820,
+      "lod2Bytes": 51220,
       "center": [
         480.0,
         0.0,
@@ -5345,8 +5480,8 @@
         -1549.694
       ],
       "boundsMax": [
-        582.461,
-        233.751,
+        582.805,
+        236.898,
         -1336.64
       ]
     },
@@ -5355,24 +5490,24 @@
       "tz": 1,
       "rcga": "tiles/city_10_1.rcga",
       "lod2": "tiles/city_lod2_10_1.glb",
-      "buildingCount": 8,
-      "renderTris": 612,
-      "colTris": 612,
-      "rcgaBytes": 12225,
-      "lod2Tris": 192,
-      "lod2Bytes": 15980,
+      "buildingCount": 23,
+      "renderTris": 1052,
+      "colTris": 1052,
+      "rcgaBytes": 19881,
+      "lod2Tris": 420,
+      "lod2Bytes": 28288,
       "center": [
         480.0,
         0.0,
         -1248.0
       ],
       "boundsMin": [
-        455.04,
+        377.998,
         118.416,
         -1338.677
       ],
       "boundsMax": [
-        576.001,
+        590.519,
         224.52,
         -1151.113
       ]
@@ -5382,25 +5517,25 @@
       "tz": 2,
       "rcga": "tiles/city_10_2.rcga",
       "lod2": "tiles/city_lod2_10_2.glb",
-      "buildingCount": 9,
-      "renderTris": 1548,
-      "colTris": 1460,
-      "rcgaBytes": 30215,
-      "lod2Tris": 216,
-      "lod2Bytes": 16848,
+      "buildingCount": 26,
+      "renderTris": 2080,
+      "colTris": 1992,
+      "rcgaBytes": 39691,
+      "lod2Tris": 484,
+      "lod2Bytes": 31320,
       "center": [
         480.0,
         0.0,
         -1056.0
       ],
       "boundsMin": [
-        384.699,
+        370.482,
         57.199,
-        -1140.269
+        -1150.39
       ],
       "boundsMax": [
-        538.656,
-        125.006,
+        583.047,
+        128.63,
         -973.291
       ]
     },
@@ -5409,12 +5544,12 @@
       "tz": 3,
       "rcga": "tiles/city_10_3.rcga",
       "lod2": "tiles/city_lod2_10_3.glb",
-      "buildingCount": 14,
-      "renderTris": 1616,
-      "colTris": 1572,
-      "rcgaBytes": 31303,
-      "lod2Tris": 400,
-      "lod2Bytes": 25744,
+      "buildingCount": 29,
+      "renderTris": 2136,
+      "colTris": 2136,
+      "rcgaBytes": 40236,
+      "lod2Tris": 676,
+      "lod2Bytes": 40764,
       "center": [
         480.0,
         0.0,
@@ -5427,8 +5562,8 @@
       ],
       "boundsMax": [
         568.957,
-        81.456,
-        -767.861
+        81.455,
+        -776.747
       ]
     },
     {
@@ -5436,12 +5571,12 @@
       "tz": 4,
       "rcga": "tiles/city_10_4.rcga",
       "lod2": "tiles/city_lod2_10_4.glb",
-      "buildingCount": 5,
-      "renderTris": 668,
-      "colTris": 668,
-      "rcgaBytes": 13757,
-      "lod2Tris": 160,
-      "lod2Bytes": 12972,
+      "buildingCount": 23,
+      "renderTris": 1300,
+      "colTris": 1300,
+      "rcgaBytes": 25240,
+      "lod2Tris": 496,
+      "lod2Bytes": 32072,
       "center": [
         480.0,
         0.0,
@@ -5449,13 +5584,13 @@
       ],
       "boundsMin": [
         387.031,
-        50.967,
-        -769.282
+        43.96,
+        -769.593
       ],
       "boundsMax": [
-        473.969,
-        76.755,
-        -662.23
+        550.673,
+        79.561,
+        -639.748
       ]
     },
     {
@@ -5463,12 +5598,12 @@
       "tz": 5,
       "rcga": "tiles/city_10_5.rcga",
       "lod2": "tiles/city_lod2_10_5.glb",
-      "buildingCount": 7,
-      "renderTris": 1400,
-      "colTris": 1400,
-      "rcgaBytes": 26686,
-      "lod2Tris": 744,
-      "lod2Bytes": 43204,
+      "buildingCount": 5,
+      "renderTris": 1352,
+      "colTris": 1352,
+      "rcgaBytes": 25702,
+      "lod2Tris": 720,
+      "lod2Bytes": 40964,
       "center": [
         480.0,
         0.0,
@@ -5476,13 +5611,13 @@
       ],
       "boundsMin": [
         488.211,
-        45.729,
+        49.46,
         -567.345
       ],
       "boundsMax": [
         568.963,
         166.052,
-        -383.998
+        -412.868
       ]
     },
     {
@@ -5490,19 +5625,19 @@
       "tz": 6,
       "rcga": "tiles/city_10_6.rcga",
       "lod2": "tiles/city_lod2_10_6.glb",
-      "buildingCount": 4,
-      "renderTris": 868,
-      "colTris": 756,
-      "rcgaBytes": 16549,
-      "lod2Tris": 128,
-      "lod2Bytes": 9668,
+      "buildingCount": 3,
+      "renderTris": 844,
+      "colTris": 732,
+      "rcgaBytes": 16054,
+      "lod2Tris": 116,
+      "lod2Bytes": 8084,
       "center": [
         480.0,
         0.0,
         -288.0
       ],
       "boundsMin": [
-        403.877,
+        420.059,
         64.127,
         -413.106
       ],
@@ -5518,11 +5653,11 @@
       "rcga": "tiles/city_10_7.rcga",
       "lod2": "tiles/city_lod2_10_7.glb",
       "buildingCount": 3,
-      "renderTris": 1232,
-      "colTris": 1232,
-      "rcgaBytes": 20064,
-      "lod2Tris": 72,
-      "lod2Bytes": 5812,
+      "renderTris": 1248,
+      "colTris": 1248,
+      "rcgaBytes": 20674,
+      "lod2Tris": 64,
+      "lod2Bytes": 4388,
       "center": [
         480.0,
         0.0,
@@ -5535,8 +5670,8 @@
       ],
       "boundsMax": [
         497.035,
-        34.282,
-        4.848
+        32.856,
+        4.849
       ]
     },
     {
@@ -5545,24 +5680,24 @@
       "rcga": "tiles/city_10_8.rcga",
       "lod2": "tiles/city_lod2_10_8.glb",
       "buildingCount": 5,
-      "renderTris": 1040,
-      "colTris": 1040,
-      "rcgaBytes": 19319,
-      "lod2Tris": 168,
-      "lod2Bytes": 12236,
+      "renderTris": 1068,
+      "colTris": 1068,
+      "rcgaBytes": 19324,
+      "lod2Tris": 132,
+      "lod2Bytes": 10136,
       "center": [
         480.0,
         0.0,
         96.0
       ],
       "boundsMin": [
-        377.031,
+        377.726,
         -1.348,
         -34.309
       ],
       "boundsMax": [
         492.519,
-        30.854,
+        26.753,
         183.007
       ]
     },
@@ -5572,11 +5707,11 @@
       "rcga": "tiles/city_10_9.rcga",
       "lod2": "tiles/city_lod2_10_9.glb",
       "buildingCount": 5,
-      "renderTris": 1212,
-      "colTris": 1212,
-      "rcgaBytes": 21879,
-      "lod2Tris": 160,
-      "lod2Bytes": 10184,
+      "renderTris": 1292,
+      "colTris": 1292,
+      "rcgaBytes": 23539,
+      "lod2Tris": 124,
+      "lod2Bytes": 7196,
       "center": [
         480.0,
         0.0,
@@ -5589,7 +5724,7 @@
       ],
       "boundsMax": [
         488.383,
-        27.25,
+        26.337,
         403.324
       ]
     },
@@ -5599,11 +5734,11 @@
       "rcga": "tiles/city_10_10.rcga",
       "lod2": "tiles/city_lod2_10_10.glb",
       "buildingCount": 9,
-      "renderTris": 1188,
-      "colTris": 1188,
-      "rcgaBytes": 22842,
-      "lod2Tris": 288,
-      "lod2Bytes": 17488,
+      "renderTris": 1212,
+      "colTris": 1212,
+      "rcgaBytes": 23370,
+      "lod2Tris": 284,
+      "lod2Bytes": 17324,
       "center": [
         480.0,
         0.0,
@@ -5615,7 +5750,7 @@
         366.335
       ],
       "boundsMax": [
-        569.836,
+        570.531,
         18.318,
         599.509
       ]
@@ -5626,11 +5761,11 @@
       "rcga": "tiles/city_10_11.rcga",
       "lod2": "tiles/city_lod2_10_11.glb",
       "buildingCount": 7,
-      "renderTris": 1468,
-      "colTris": 1468,
-      "rcgaBytes": 28417,
-      "lod2Tris": 280,
-      "lod2Bytes": 16724,
+      "renderTris": 1516,
+      "colTris": 1516,
+      "rcgaBytes": 28861,
+      "lod2Tris": 228,
+      "lod2Bytes": 13672,
       "center": [
         480.0,
         0.0,
@@ -5643,7 +5778,7 @@
       ],
       "boundsMax": [
         564.883,
-        18.062,
+        16.02,
         795.266
       ]
     },
@@ -5653,9 +5788,9 @@
       "rcga": "tiles/city_10_12.rcga",
       "lod2": "tiles/city_lod2_10_12.glb",
       "buildingCount": 9,
-      "renderTris": 1260,
-      "colTris": 1260,
-      "rcgaBytes": 24222,
+      "renderTris": 1264,
+      "colTris": 1264,
+      "rcgaBytes": 24361,
       "lod2Tris": 260,
       "lod2Bytes": 16012,
       "center": [
@@ -5680,11 +5815,11 @@
       "rcga": "tiles/city_10_13.rcga",
       "lod2": "tiles/city_lod2_10_13.glb",
       "buildingCount": 11,
-      "renderTris": 1616,
-      "colTris": 1616,
-      "rcgaBytes": 30288,
-      "lod2Tris": 368,
-      "lod2Bytes": 21484,
+      "renderTris": 1664,
+      "colTris": 1664,
+      "rcgaBytes": 31415,
+      "lod2Tris": 352,
+      "lod2Bytes": 20480,
       "center": [
         480.0,
         0.0,
@@ -5698,7 +5833,7 @@
       "boundsMax": [
         607.09,
         23.264,
-        1180.931
+        1180.932
       ]
     },
     {
@@ -5709,9 +5844,9 @@
       "buildingCount": 6,
       "renderTris": 748,
       "colTris": 748,
-      "rcgaBytes": 13922,
-      "lod2Tris": 200,
-      "lod2Bytes": 12904,
+      "rcgaBytes": 13797,
+      "lod2Tris": 180,
+      "lod2Bytes": 11776,
       "center": [
         480.0,
         0.0,
@@ -5720,7 +5855,7 @@
       "boundsMin": [
         414.188,
         -1.954,
-        1140.315
+        1139.962
       ],
       "boundsMax": [
         579.539,
@@ -5733,12 +5868,12 @@
       "tz": 15,
       "rcga": "tiles/city_10_15.rcga",
       "lod2": "tiles/city_lod2_10_15.glb",
-      "buildingCount": 2,
-      "renderTris": 208,
-      "colTris": 208,
-      "rcgaBytes": 4337,
-      "lod2Tris": 56,
-      "lod2Bytes": 6056,
+      "buildingCount": 1,
+      "renderTris": 184,
+      "colTris": 184,
+      "rcgaBytes": 3813,
+      "lod2Tris": 44,
+      "lod2Bytes": 4468,
       "center": [
         480.0,
         0.0,
@@ -5750,7 +5885,7 @@
         1339.224
       ],
       "boundsMax": [
-        488.008,
+        407.93,
         94.939,
         1352.714
       ]
@@ -5760,12 +5895,12 @@
       "tz": 0,
       "rcga": "tiles/city_11_0.rcga",
       "lod2": "tiles/city_lod2_11_0.glb",
-      "buildingCount": 6,
-      "renderTris": 1140,
-      "colTris": 1140,
-      "rcgaBytes": 21379,
-      "lod2Tris": 176,
-      "lod2Bytes": 13856,
+      "buildingCount": 24,
+      "renderTris": 1616,
+      "colTris": 1616,
+      "rcgaBytes": 30930,
+      "lod2Tris": 480,
+      "lod2Bytes": 31128,
       "center": [
         672.0,
         0.0,
@@ -5774,12 +5909,12 @@
       "boundsMin": [
         587.894,
         213.014,
-        -1536.47
+        -1536.808
       ],
       "boundsMax": [
-        638.144,
-        242.371,
-        -1358.554
+        770.632,
+        262.088,
+        -1349.22
       ]
     },
     {
@@ -5787,26 +5922,26 @@
       "tz": 1,
       "rcga": "tiles/city_11_1.rcga",
       "lod2": "tiles/city_lod2_11_1.glb",
-      "buildingCount": 4,
-      "renderTris": 304,
-      "colTris": 304,
-      "rcgaBytes": 6106,
-      "lod2Tris": 68,
-      "lod2Bytes": 7040,
+      "buildingCount": 21,
+      "renderTris": 932,
+      "colTris": 932,
+      "rcgaBytes": 17472,
+      "lod2Tris": 404,
+      "lod2Bytes": 25188,
       "center": [
         672.0,
         0.0,
         -1248.0
       ],
       "boundsMin": [
-        557.703,
-        158.449,
+        560.484,
+        114.116,
         -1324.755
       ],
       "boundsMax": [
         758.062,
         216.462,
-        -1229.291
+        -1153.598
       ]
     },
     {
@@ -5814,12 +5949,12 @@
       "tz": 2,
       "rcga": "tiles/city_11_2.rcga",
       "lod2": "tiles/city_lod2_11_2.glb",
-      "buildingCount": 4,
-      "renderTris": 368,
-      "colTris": 368,
-      "rcgaBytes": 7450,
-      "lod2Tris": 64,
-      "lod2Bytes": 6824,
+      "buildingCount": 22,
+      "renderTris": 960,
+      "colTris": 960,
+      "rcgaBytes": 18201,
+      "lod2Tris": 376,
+      "lod2Bytes": 24628,
       "center": [
         672.0,
         0.0,
@@ -5828,11 +5963,11 @@
       "boundsMin": [
         586.484,
         27.341,
-        -1117.055
+        -1148.407
       ],
       "boundsMax": [
-        740.031,
-        101.506,
+        775.51,
+        118.571,
         -973.734
       ]
     },
@@ -5841,26 +5976,26 @@
       "tz": 3,
       "rcga": "tiles/city_11_3.rcga",
       "lod2": "tiles/city_lod2_11_3.glb",
-      "buildingCount": 5,
-      "renderTris": 736,
-      "colTris": 736,
-      "rcgaBytes": 14442,
-      "lod2Tris": 104,
-      "lod2Bytes": 9732,
+      "buildingCount": 22,
+      "renderTris": 1280,
+      "colTris": 1280,
+      "rcgaBytes": 24362,
+      "lod2Tris": 392,
+      "lod2Bytes": 25304,
       "center": [
         672.0,
         0.0,
         -864.0
       ],
       "boundsMin": [
-        579.902,
-        34.197,
+        562.958,
+        11.619,
         -975.444
       ],
       "boundsMax": [
-        714.394,
-        52.52,
-        -851.89
+        753.263,
+        58.396,
+        -762.306
       ]
     },
     {
@@ -5868,26 +6003,26 @@
       "tz": 4,
       "rcga": "tiles/city_11_4.rcga",
       "lod2": "tiles/city_lod2_11_4.glb",
-      "buildingCount": 1,
-      "renderTris": 100,
-      "colTris": 100,
-      "rcgaBytes": 2261,
-      "lod2Tris": 24,
-      "lod2Bytes": 3620,
+      "buildingCount": 13,
+      "renderTris": 448,
+      "colTris": 448,
+      "rcgaBytes": 8647,
+      "lod2Tris": 204,
+      "lod2Bytes": 14292,
       "center": [
         672.0,
         0.0,
         -672.0
       ],
       "boundsMin": [
-        633.968,
-        73.118,
-        -582.914
+        578.199,
+        39.115,
+        -749.127
       ],
       "boundsMax": [
-        639.269,
-        83.54,
-        -577.92
+        725.72,
+        109.918,
+        -569.495
       ]
     },
     {
@@ -5895,12 +6030,12 @@
       "tz": 5,
       "rcga": "tiles/city_11_5.rcga",
       "lod2": "tiles/city_lod2_11_5.glb",
-      "buildingCount": 1,
-      "renderTris": 104,
-      "colTris": 104,
-      "rcgaBytes": 2310,
-      "lod2Tris": 24,
-      "lod2Bytes": 3620,
+      "buildingCount": 5,
+      "renderTris": 220,
+      "colTris": 220,
+      "rcgaBytes": 4606,
+      "lod2Tris": 84,
+      "lod2Bytes": 7804,
       "center": [
         672.0,
         0.0,
@@ -5908,11 +6043,11 @@
       ],
       "boundsMin": [
         648.672,
-        46.699,
-        -543.263
+        31.367,
+        -579.335
       ],
       "boundsMax": [
-        655.926,
+        695.772,
         57.055,
         -535.769
       ]
@@ -5925,7 +6060,7 @@
       "buildingCount": 3,
       "renderTris": 712,
       "colTris": 712,
-      "rcgaBytes": 12323,
+      "rcgaBytes": 12321,
       "lod2Tris": 84,
       "lod2Bytes": 6752,
       "center": [
@@ -5950,11 +6085,11 @@
       "rcga": "tiles/city_11_7.rcga",
       "lod2": "tiles/city_lod2_11_7.glb",
       "buildingCount": 6,
-      "renderTris": 844,
-      "colTris": 844,
-      "rcgaBytes": 15859,
-      "lod2Tris": 228,
-      "lod2Bytes": 13828,
+      "renderTris": 756,
+      "colTris": 756,
+      "rcgaBytes": 13972,
+      "lod2Tris": 164,
+      "lod2Bytes": 10400,
       "center": [
         672.0,
         0.0,
@@ -5963,7 +6098,7 @@
       "boundsMin": [
         606.258,
         -1.662,
-        -226.625
+        -226.275
       ],
       "boundsMax": [
         777.679,
@@ -5977,11 +6112,11 @@
       "rcga": "tiles/city_11_8.rcga",
       "lod2": "tiles/city_lod2_11_8.glb",
       "buildingCount": 18,
-      "renderTris": 3584,
-      "colTris": 3540,
-      "rcgaBytes": 65079,
-      "lod2Tris": 408,
-      "lod2Bytes": 26024,
+      "renderTris": 3696,
+      "colTris": 3652,
+      "rcgaBytes": 67378,
+      "lod2Tris": 388,
+      "lod2Bytes": 24884,
       "center": [
         672.0,
         0.0,
@@ -5990,11 +6125,11 @@
       "boundsMin": [
         590.758,
         -3.061,
-        -6.263
+        -6.265
       ],
       "boundsMax": [
         780.028,
-        31.893,
+        30.861,
         178.468
       ]
     },
@@ -6006,7 +6141,7 @@
       "buildingCount": 9,
       "renderTris": 1692,
       "colTris": 1692,
-      "rcgaBytes": 29132,
+      "rcgaBytes": 29135,
       "lod2Tris": 192,
       "lod2Bytes": 12300,
       "center": [
@@ -6031,11 +6166,11 @@
       "rcga": "tiles/city_11_10.rcga",
       "lod2": "tiles/city_lod2_11_10.glb",
       "buildingCount": 6,
-      "renderTris": 856,
-      "colTris": 856,
-      "rcgaBytes": 15820,
-      "lod2Tris": 152,
-      "lod2Bytes": 10280,
+      "renderTris": 864,
+      "colTris": 864,
+      "rcgaBytes": 15858,
+      "lod2Tris": 132,
+      "lod2Bytes": 9148,
       "center": [
         672.0,
         0.0,
@@ -6047,7 +6182,7 @@
         446.187
       ],
       "boundsMax": [
-        765.387,
+        766.067,
         23.367,
         591.049
       ]
@@ -6058,25 +6193,25 @@
       "rcga": "tiles/city_11_11.rcga",
       "lod2": "tiles/city_lod2_11_11.glb",
       "buildingCount": 5,
-      "renderTris": 772,
-      "colTris": 772,
-      "rcgaBytes": 15156,
-      "lod2Tris": 192,
-      "lod2Bytes": 12248,
+      "renderTris": 796,
+      "colTris": 796,
+      "rcgaBytes": 15662,
+      "lod2Tris": 196,
+      "lod2Bytes": 12508,
       "center": [
         672.0,
         0.0,
         672.0
       ],
       "boundsMin": [
-        571.015,
+        570.0,
         -1.64,
         566.711
       ],
       "boundsMax": [
         768.746,
         15.638,
-        789.301
+        786.541
       ]
     },
     {
@@ -6085,11 +6220,11 @@
       "rcga": "tiles/city_11_12.rcga",
       "lod2": "tiles/city_lod2_11_12.glb",
       "buildingCount": 14,
-      "renderTris": 2088,
-      "colTris": 2088,
-      "rcgaBytes": 37939,
-      "lod2Tris": 408,
-      "lod2Bytes": 23752,
+      "renderTris": 2100,
+      "colTris": 2100,
+      "rcgaBytes": 37733,
+      "lod2Tris": 412,
+      "lod2Bytes": 23960,
       "center": [
         672.0,
         0.0,
@@ -6102,7 +6237,7 @@
       ],
       "boundsMax": [
         790.254,
-        27.116,
+        27.092,
         977.195
       ]
     },
@@ -6111,19 +6246,19 @@
       "tz": 13,
       "rcga": "tiles/city_11_13.rcga",
       "lod2": "tiles/city_lod2_11_13.glb",
-      "buildingCount": 6,
-      "renderTris": 512,
-      "colTris": 512,
-      "rcgaBytes": 10155,
-      "lod2Tris": 132,
-      "lod2Bytes": 10180,
+      "buildingCount": 4,
+      "renderTris": 444,
+      "colTris": 444,
+      "rcgaBytes": 8794,
+      "lod2Tris": 96,
+      "lod2Bytes": 7248,
       "center": [
         672.0,
         0.0,
         1056.0
       ],
       "boundsMin": [
-        676.036,
+        681.883,
         2.431,
         958.757
       ],
@@ -6168,9 +6303,9 @@
       "buildingCount": 3,
       "renderTris": 324,
       "colTris": 324,
-      "rcgaBytes": 6489,
+      "rcgaBytes": 6441,
       "lod2Tris": 92,
-      "lod2Bytes": 7420,
+      "lod2Bytes": 7416,
       "center": [
         672.0,
         0.0,
@@ -6192,26 +6327,26 @@
       "tz": 0,
       "rcga": "tiles/city_12_0.rcga",
       "lod2": "tiles/city_lod2_12_0.glb",
-      "buildingCount": 1,
-      "renderTris": 108,
-      "colTris": 108,
-      "rcgaBytes": 2339,
-      "lod2Tris": 28,
-      "lod2Bytes": 3788,
+      "buildingCount": 19,
+      "renderTris": 760,
+      "colTris": 760,
+      "rcgaBytes": 14401,
+      "lod2Tris": 376,
+      "lod2Bytes": 23532,
       "center": [
         864.0,
         0.0,
         -1440.0
       ],
       "boundsMin": [
-        866.918,
-        261.275,
-        -1463.565
+        780.346,
+        241.847,
+        -1532.103
       ],
       "boundsMax": [
-        877.363,
-        274.295,
-        -1454.228
+        965.565,
+        274.895,
+        -1362.364
       ]
     },
     {
@@ -6219,26 +6354,53 @@
       "tz": 1,
       "rcga": "tiles/city_12_1.rcga",
       "lod2": "tiles/city_lod2_12_1.glb",
-      "buildingCount": 1,
-      "renderTris": 96,
-      "colTris": 96,
-      "rcgaBytes": 2074,
-      "lod2Tris": 8,
-      "lod2Bytes": 1724,
+      "buildingCount": 19,
+      "renderTris": 568,
+      "colTris": 568,
+      "rcgaBytes": 10541,
+      "lod2Tris": 248,
+      "lod2Bytes": 15632,
       "center": [
         864.0,
         0.0,
         -1248.0
       ],
       "boundsMin": [
-        845.977,
-        146.716,
-        -1255.012
+        760.497,
+        67.423,
+        -1329.979
       ],
       "boundsMax": [
-        853.985,
-        159.88,
-        -1246.27
+        940.497,
+        214.917,
+        -1176.803
+      ]
+    },
+    {
+      "tx": 12,
+      "tz": 2,
+      "rcga": "tiles/city_12_2.rcga",
+      "lod2": "tiles/city_lod2_12_2.glb",
+      "buildingCount": 18,
+      "renderTris": 492,
+      "colTris": 492,
+      "rcgaBytes": 9041,
+      "lod2Tris": 252,
+      "lod2Bytes": 14868,
+      "center": [
+        864.0,
+        0.0,
+        -1056.0
+      ],
+      "boundsMin": [
+        760.749,
+        8.014,
+        -1154.747
+      ],
+      "boundsMax": [
+        965.263,
+        87.469,
+        -1071.735
       ]
     },
     {
@@ -6246,26 +6408,26 @@
       "tz": 3,
       "rcga": "tiles/city_12_3.rcga",
       "lod2": "tiles/city_lod2_12_3.glb",
-      "buildingCount": 1,
-      "renderTris": 44,
-      "colTris": 44,
-      "rcgaBytes": 1038,
-      "lod2Tris": 24,
-      "lod2Bytes": 2548,
+      "buildingCount": 2,
+      "renderTris": 108,
+      "colTris": 108,
+      "rcgaBytes": 2384,
+      "lod2Tris": 60,
+      "lod2Bytes": 4492,
       "center": [
         864.0,
         0.0,
         -864.0
       ],
       "boundsMin": [
-        811.034,
-        9.243,
-        -800.095
+        797.72,
+        9.652,
+        -796.618
       ],
       "boundsMax": [
-        814.847,
-        16.45,
-        -763.967
+        814.635,
+        21.44,
+        -757.392
       ]
     },
     {
@@ -6273,21 +6435,21 @@
       "tz": 4,
       "rcga": "tiles/city_12_4.rcga",
       "lod2": "tiles/city_lod2_12_4.glb",
-      "buildingCount": 1,
-      "renderTris": 264,
-      "colTris": 264,
-      "rcgaBytes": 4940,
-      "lod2Tris": 16,
-      "lod2Bytes": 2064,
+      "buildingCount": 3,
+      "renderTris": 352,
+      "colTris": 352,
+      "rcgaBytes": 6738,
+      "lod2Tris": 64,
+      "lod2Bytes": 5604,
       "center": [
         864.0,
         0.0,
         -672.0
       ],
       "boundsMin": [
-        935.524,
+        802.029,
         0.362,
-        -600.837
+        -771.959
       ],
       "boundsMax": [
         976.672,
@@ -6301,11 +6463,11 @@
       "rcga": "tiles/city_12_5.rcga",
       "lod2": "tiles/city_lod2_12_5.glb",
       "buildingCount": 8,
-      "renderTris": 1852,
-      "colTris": 1852,
-      "rcgaBytes": 32140,
+      "renderTris": 1844,
+      "colTris": 1844,
+      "rcgaBytes": 31904,
       "lod2Tris": 220,
-      "lod2Bytes": 13728,
+      "lod2Bytes": 13292,
       "center": [
         864.0,
         0.0,
@@ -6319,7 +6481,7 @@
       "boundsMax": [
         965.203,
         38.923,
-        -360.987
+        -361.68
       ]
     },
     {
@@ -6328,11 +6490,11 @@
       "rcga": "tiles/city_12_6.rcga",
       "lod2": "tiles/city_lod2_12_6.glb",
       "buildingCount": 17,
-      "renderTris": 3328,
-      "colTris": 3328,
-      "rcgaBytes": 59041,
-      "lod2Tris": 516,
-      "lod2Bytes": 33140,
+      "renderTris": 3304,
+      "colTris": 3304,
+      "rcgaBytes": 58675,
+      "lod2Tris": 508,
+      "lod2Bytes": 32744,
       "center": [
         864.0,
         0.0,
@@ -6355,11 +6517,11 @@
       "rcga": "tiles/city_12_7.rcga",
       "lod2": "tiles/city_lod2_12_7.glb",
       "buildingCount": 7,
-      "renderTris": 1732,
-      "colTris": 1732,
-      "rcgaBytes": 30931,
-      "lod2Tris": 164,
-      "lod2Bytes": 12728,
+      "renderTris": 1684,
+      "colTris": 1684,
+      "rcgaBytes": 29990,
+      "lod2Tris": 140,
+      "lod2Bytes": 10480,
       "center": [
         864.0,
         0.0,
@@ -6372,7 +6534,7 @@
       ],
       "boundsMax": [
         955.719,
-        44.688,
+        44.494,
         -4.778
       ]
     },
@@ -6382,9 +6544,9 @@
       "rcga": "tiles/city_12_8.rcga",
       "lod2": "tiles/city_lod2_12_8.glb",
       "buildingCount": 10,
-      "renderTris": 1940,
-      "colTris": 1940,
-      "rcgaBytes": 32525,
+      "renderTris": 1980,
+      "colTris": 1980,
+      "rcgaBytes": 33356,
       "lod2Tris": 120,
       "lod2Bytes": 7744,
       "center": [
@@ -6409,11 +6571,11 @@
       "rcga": "tiles/city_12_9.rcga",
       "lod2": "tiles/city_lod2_12_9.glb",
       "buildingCount": 4,
-      "renderTris": 1160,
-      "colTris": 1160,
-      "rcgaBytes": 20473,
+      "renderTris": 1152,
+      "colTris": 1152,
+      "rcgaBytes": 20285,
       "lod2Tris": 176,
-      "lod2Bytes": 12924,
+      "lod2Bytes": 12920,
       "center": [
         864.0,
         0.0,
@@ -6436,24 +6598,24 @@
       "rcga": "tiles/city_12_10.rcga",
       "lod2": "tiles/city_lod2_12_10.glb",
       "buildingCount": 12,
-      "renderTris": 2020,
-      "colTris": 2020,
-      "rcgaBytes": 37076,
-      "lod2Tris": 372,
-      "lod2Bytes": 21796,
+      "renderTris": 2032,
+      "colTris": 2032,
+      "rcgaBytes": 38247,
+      "lod2Tris": 336,
+      "lod2Bytes": 20000,
       "center": [
         864.0,
         0.0,
         480.0
       ],
       "boundsMin": [
-        766.914,
+        767.02,
         -1.512,
         392.098
       ],
       "boundsMax": [
         960.68,
-        23.186,
+        23.185,
         586.572
       ]
     },
@@ -6465,9 +6627,9 @@
       "buildingCount": 6,
       "renderTris": 944,
       "colTris": 944,
-      "rcgaBytes": 17786,
-      "lod2Tris": 172,
-      "lod2Bytes": 10876,
+      "rcgaBytes": 17705,
+      "lod2Tris": 148,
+      "lod2Bytes": 9584,
       "center": [
         864.0,
         0.0,
@@ -6490,11 +6652,11 @@
       "rcga": "tiles/city_12_12.rcga",
       "lod2": "tiles/city_lod2_12_12.glb",
       "buildingCount": 5,
-      "renderTris": 564,
-      "colTris": 564,
-      "rcgaBytes": 11225,
-      "lod2Tris": 192,
-      "lod2Bytes": 13404,
+      "renderTris": 560,
+      "colTris": 560,
+      "rcgaBytes": 11149,
+      "lod2Tris": 188,
+      "lod2Bytes": 13288,
       "center": [
         864.0,
         0.0,
@@ -6516,53 +6678,80 @@
       "tz": 13,
       "rcga": "tiles/city_12_13.rcga",
       "lod2": "tiles/city_lod2_12_13.glb",
-      "buildingCount": 6,
-      "renderTris": 824,
-      "colTris": 824,
-      "rcgaBytes": 15973,
-      "lod2Tris": 184,
-      "lod2Bytes": 12656,
+      "buildingCount": 4,
+      "renderTris": 752,
+      "colTris": 752,
+      "rcgaBytes": 14478,
+      "lod2Tris": 132,
+      "lod2Bytes": 9008,
       "center": [
         864.0,
         0.0,
         1056.0
       ],
       "boundsMin": [
-        772.053,
+        810.109,
         0.654,
         956.637
       ],
       "boundsMax": [
         991.906,
-        35.952,
-        1152.28
+        26.576,
+        1056.785
       ]
     },
     {
-      "tx": 12,
-      "tz": 14,
-      "rcga": "tiles/city_12_14.rcga",
-      "lod2": "tiles/city_lod2_12_14.glb",
-      "buildingCount": 1,
-      "renderTris": 24,
-      "colTris": 24,
-      "rcgaBytes": 623,
-      "lod2Tris": 12,
-      "lod2Bytes": 1892,
+      "tx": 13,
+      "tz": 0,
+      "rcga": "tiles/city_13_0.rcga",
+      "lod2": "tiles/city_lod2_13_0.glb",
+      "buildingCount": 18,
+      "renderTris": 552,
+      "colTris": 552,
+      "rcgaBytes": 10348,
+      "lod2Tris": 288,
+      "lod2Bytes": 16816,
       "center": [
-        864.0,
+        1056.0,
         0.0,
-        1248.0
+        -1440.0
       ],
       "boundsMin": [
-        846.172,
-        49.162,
-        1191.72
+        950.444,
+        143.766,
+        -1530.174
       ],
       "boundsMax": [
-        888.011,
-        56.647,
-        1193.856
+        1155.655,
+        272.081,
+        -1344.45
+      ]
+    },
+    {
+      "tx": 13,
+      "tz": 1,
+      "rcga": "tiles/city_13_1.rcga",
+      "lod2": "tiles/city_lod2_13_1.glb",
+      "buildingCount": 18,
+      "renderTris": 512,
+      "colTris": 512,
+      "rcgaBytes": 9595,
+      "lod2Tris": 264,
+      "lod2Bytes": 15516,
+      "center": [
+        1056.0,
+        0.0,
+        -1248.0
+      ],
+      "boundsMin": [
+        962.968,
+        38.742,
+        -1342.17
+      ],
+      "boundsMax": [
+        1142.486,
+        186.518,
+        -1159.227
       ]
     },
     {
@@ -6570,26 +6759,26 @@
       "tz": 2,
       "rcga": "tiles/city_13_2.rcga",
       "lod2": "tiles/city_lod2_13_2.glb",
-      "buildingCount": 2,
-      "renderTris": 156,
-      "colTris": 156,
-      "rcgaBytes": 3337,
-      "lod2Tris": 48,
-      "lod2Bytes": 5724,
+      "buildingCount": 5,
+      "renderTris": 236,
+      "colTris": 236,
+      "rcgaBytes": 4863,
+      "lod2Tris": 92,
+      "lod2Bytes": 8016,
       "center": [
         1056.0,
         0.0,
         -1056.0
       ],
       "boundsMin": [
-        1027.922,
+        965.716,
         0.903,
-        -1152.471
+        -1152.196
       ],
       "boundsMax": [
-        1103.586,
-        32.673,
-        -1067.164
+        1102.348,
+        44.487,
+        -1065.782
       ]
     },
     {
@@ -6602,7 +6791,7 @@
       "colTris": 216,
       "rcgaBytes": 5272,
       "lod2Tris": 72,
-      "lod2Bytes": 6084,
+      "lod2Bytes": 6080,
       "center": [
         1056.0,
         0.0,
@@ -6627,23 +6816,23 @@
       "buildingCount": 1,
       "renderTris": 136,
       "colTris": 136,
-      "rcgaBytes": 2967,
+      "rcgaBytes": 2975,
       "lod2Tris": 32,
-      "lod2Bytes": 3960,
+      "lod2Bytes": 3956,
       "center": [
         1056.0,
         0.0,
         -672.0
       ],
       "boundsMin": [
-        1014.027,
+        1013.32,
         0.326,
-        -716.307
+        -717.086
       ],
       "boundsMax": [
         1038.406,
         12.476,
-        -696.455
+        -697.161
       ]
     },
     {
@@ -6652,24 +6841,24 @@
       "rcga": "tiles/city_13_6.rcga",
       "lod2": "tiles/city_lod2_13_6.glb",
       "buildingCount": 5,
-      "renderTris": 732,
-      "colTris": 688,
-      "rcgaBytes": 14458,
-      "lod2Tris": 320,
-      "lod2Bytes": 23508,
+      "renderTris": 760,
+      "colTris": 716,
+      "rcgaBytes": 15141,
+      "lod2Tris": 328,
+      "lod2Bytes": 23976,
       "center": [
         1056.0,
         0.0,
         -288.0
       ],
       "boundsMin": [
-        947.238,
+        947.601,
         -1.392,
         -374.461
       ],
       "boundsMax": [
-        1095.679,
-        44.702,
+        1095.594,
+        44.611,
         -165.857
       ]
     },
@@ -6679,11 +6868,11 @@
       "rcga": "tiles/city_13_7.rcga",
       "lod2": "tiles/city_lod2_13_7.glb",
       "buildingCount": 5,
-      "renderTris": 468,
-      "colTris": 468,
-      "rcgaBytes": 8797,
-      "lod2Tris": 408,
-      "lod2Bytes": 26296,
+      "renderTris": 492,
+      "colTris": 492,
+      "rcgaBytes": 9485,
+      "lod2Tris": 424,
+      "lod2Bytes": 27392,
       "center": [
         1056.0,
         0.0,
@@ -6695,9 +6884,9 @@
         -219.226
       ],
       "boundsMax": [
-        1104.93,
-        44.729,
-        -77.147
+        1104.929,
+        44.671,
+        -72.1
       ]
     },
     {
@@ -6706,11 +6895,11 @@
       "rcga": "tiles/city_13_8.rcga",
       "lod2": "tiles/city_lod2_13_8.glb",
       "buildingCount": 4,
-      "renderTris": 572,
-      "colTris": 572,
-      "rcgaBytes": 10241,
-      "lod2Tris": 80,
-      "lod2Bytes": 6576,
+      "renderTris": 560,
+      "colTris": 560,
+      "rcgaBytes": 10000,
+      "lod2Tris": 72,
+      "lod2Bytes": 6096,
       "center": [
         1056.0,
         0.0,
@@ -6733,11 +6922,11 @@
       "rcga": "tiles/city_13_9.rcga",
       "lod2": "tiles/city_lod2_13_9.glb",
       "buildingCount": 24,
-      "renderTris": 3752,
-      "colTris": 3752,
-      "rcgaBytes": 67466,
-      "lod2Tris": 656,
-      "lod2Bytes": 37564,
+      "renderTris": 3744,
+      "colTris": 3744,
+      "rcgaBytes": 67218,
+      "lod2Tris": 640,
+      "lod2Bytes": 36748,
       "center": [
         1056.0,
         0.0,
@@ -6760,18 +6949,18 @@
       "rcga": "tiles/city_13_10.rcga",
       "lod2": "tiles/city_lod2_13_10.glb",
       "buildingCount": 12,
-      "renderTris": 2208,
-      "colTris": 2208,
-      "rcgaBytes": 39543,
-      "lod2Tris": 396,
-      "lod2Bytes": 23376,
+      "renderTris": 2248,
+      "colTris": 2248,
+      "rcgaBytes": 40241,
+      "lod2Tris": 320,
+      "lod2Bytes": 19128,
       "center": [
         1056.0,
         0.0,
         480.0
       ],
       "boundsMin": [
-        957.594,
+        957.246,
         -0.983,
         382.363
       ],
@@ -6787,11 +6976,11 @@
       "rcga": "tiles/city_13_11.rcga",
       "lod2": "tiles/city_lod2_13_11.glb",
       "buildingCount": 5,
-      "renderTris": 560,
-      "colTris": 560,
-      "rcgaBytes": 10749,
-      "lod2Tris": 152,
-      "lod2Bytes": 10456,
+      "renderTris": 576,
+      "colTris": 576,
+      "rcgaBytes": 10983,
+      "lod2Tris": 140,
+      "lod2Bytes": 9808,
       "center": [
         1056.0,
         0.0,
@@ -6814,18 +7003,18 @@
       "rcga": "tiles/city_13_12.rcga",
       "lod2": "tiles/city_lod2_13_12.glb",
       "buildingCount": 7,
-      "renderTris": 780,
-      "colTris": 780,
-      "rcgaBytes": 15427,
+      "renderTris": 768,
+      "colTris": 768,
+      "rcgaBytes": 15197,
       "lod2Tris": 208,
-      "lod2Bytes": 13252,
+      "lod2Bytes": 13248,
       "center": [
         1056.0,
         0.0,
         864.0
       ],
       "boundsMin": [
-        938.851,
+        940.719,
         0.553,
         770.087
       ],
@@ -6843,16 +7032,16 @@
       "buildingCount": 3,
       "renderTris": 664,
       "colTris": 664,
-      "rcgaBytes": 12103,
+      "rcgaBytes": 12180,
       "lod2Tris": 132,
-      "lod2Bytes": 10140,
+      "lod2Bytes": 10132,
       "center": [
         1056.0,
         0.0,
         1056.0
       ],
       "boundsMin": [
-        968.539,
+        967.867,
         4.169,
         1004.831
       ],
@@ -6868,11 +7057,11 @@
       "rcga": "tiles/city_13_14.rcga",
       "lod2": "tiles/city_lod2_13_14.glb",
       "buildingCount": 2,
-      "renderTris": 232,
-      "colTris": 232,
-      "rcgaBytes": 4860,
-      "lod2Tris": 72,
-      "lod2Bytes": 6100,
+      "renderTris": 228,
+      "colTris": 228,
+      "rcgaBytes": 4808,
+      "lod2Tris": 68,
+      "lod2Bytes": 5924,
       "center": [
         1056.0,
         0.0,
@@ -6886,7 +7075,7 @@
       "boundsMax": [
         1054.461,
         86.114,
-        1233.283
+        1232.597
       ]
     },
     {
@@ -6897,16 +7086,16 @@
       "buildingCount": 3,
       "renderTris": 380,
       "colTris": 380,
-      "rcgaBytes": 7879,
-      "lod2Tris": 100,
-      "lod2Bytes": 7716,
+      "rcgaBytes": 7867,
+      "lod2Tris": 104,
+      "lod2Bytes": 7872,
       "center": [
         1056.0,
         0.0,
         1440.0
       ],
       "boundsMin": [
-        1059.922,
+        1059.254,
         175.607,
         1393.615
       ],
@@ -6918,29 +7107,56 @@
     },
     {
       "tx": 14,
+      "tz": 0,
+      "rcga": "tiles/city_14_0.rcga",
+      "lod2": "tiles/city_lod2_14_0.glb",
+      "buildingCount": 17,
+      "renderTris": 448,
+      "colTris": 448,
+      "rcgaBytes": 8164,
+      "lod2Tris": 228,
+      "lod2Bytes": 13572,
+      "center": [
+        1248.0,
+        0.0,
+        -1440.0
+      ],
+      "boundsMin": [
+        1153.022,
+        99.736,
+        -1532.227
+      ],
+      "boundsMax": [
+        1335.56,
+        212.757,
+        -1359.271
+      ]
+    },
+    {
+      "tx": 14,
       "tz": 1,
       "rcga": "tiles/city_14_1.rcga",
       "lod2": "tiles/city_lod2_14_1.glb",
-      "buildingCount": 2,
-      "renderTris": 192,
-      "colTris": 192,
-      "rcgaBytes": 4102,
-      "lod2Tris": 40,
-      "lod2Bytes": 5524,
+      "buildingCount": 3,
+      "renderTris": 220,
+      "colTris": 220,
+      "rcgaBytes": 4590,
+      "lod2Tris": 52,
+      "lod2Bytes": 7104,
       "center": [
         1248.0,
         0.0,
         -1248.0
       ],
       "boundsMin": [
-        1257.938,
+        1183.247,
         14.762,
-        -1281.596
+        -1304.763
       ],
       "boundsMax": [
         1269.652,
-        27.861,
-        -1273.776
+        79.75,
+        -1273.775
       ]
     },
     {
@@ -6951,7 +7167,7 @@
       "buildingCount": 2,
       "renderTris": 180,
       "colTris": 180,
-      "rcgaBytes": 3888,
+      "rcgaBytes": 3891,
       "lod2Tris": 96,
       "lod2Bytes": 8384,
       "center": [
@@ -6976,18 +7192,18 @@
       "rcga": "tiles/city_14_3.rcga",
       "lod2": "tiles/city_lod2_14_3.glb",
       "buildingCount": 1,
-      "renderTris": 208,
-      "colTris": 208,
-      "rcgaBytes": 4491,
-      "lod2Tris": 36,
-      "lod2Bytes": 4140,
+      "renderTris": 224,
+      "colTris": 224,
+      "rcgaBytes": 4821,
+      "lod2Tris": 44,
+      "lod2Bytes": 4464,
       "center": [
         1248.0,
         0.0,
         -864.0
       ],
       "boundsMin": [
-        1165.047,
+        1164.062,
         1.079,
         -945.634
       ],
@@ -7005,7 +7221,7 @@
       "buildingCount": 1,
       "renderTris": 108,
       "colTris": 108,
-      "rcgaBytes": 2227,
+      "rcgaBytes": 2226,
       "lod2Tris": 12,
       "lod2Bytes": 1880,
       "center": [
@@ -7030,11 +7246,11 @@
       "rcga": "tiles/city_14_6.rcga",
       "lod2": "tiles/city_lod2_14_6.glb",
       "buildingCount": 1,
-      "renderTris": 488,
-      "colTris": 488,
-      "rcgaBytes": 7852,
-      "lod2Tris": 56,
-      "lod2Bytes": 4984,
+      "renderTris": 516,
+      "colTris": 516,
+      "rcgaBytes": 8339,
+      "lod2Tris": 44,
+      "lod2Bytes": 4332,
       "center": [
         1248.0,
         0.0,
@@ -7059,7 +7275,7 @@
       "buildingCount": 5,
       "renderTris": 556,
       "colTris": 556,
-      "rcgaBytes": 10976,
+      "rcgaBytes": 10982,
       "lod2Tris": 136,
       "lod2Bytes": 11384,
       "center": [
@@ -7084,11 +7300,11 @@
       "rcga": "tiles/city_14_8.rcga",
       "lod2": "tiles/city_lod2_14_8.glb",
       "buildingCount": 7,
-      "renderTris": 1192,
-      "colTris": 1104,
-      "rcgaBytes": 21212,
-      "lod2Tris": 208,
-      "lod2Bytes": 15116,
+      "renderTris": 1200,
+      "colTris": 1112,
+      "rcgaBytes": 21309,
+      "lod2Tris": 184,
+      "lod2Bytes": 13820,
       "center": [
         1248.0,
         0.0,
@@ -7111,11 +7327,11 @@
       "rcga": "tiles/city_14_9.rcga",
       "lod2": "tiles/city_lod2_14_9.glb",
       "buildingCount": 18,
-      "renderTris": 2380,
-      "colTris": 2380,
-      "rcgaBytes": 44069,
-      "lod2Tris": 612,
-      "lod2Bytes": 35088,
+      "renderTris": 2388,
+      "colTris": 2388,
+      "rcgaBytes": 43809,
+      "lod2Tris": 568,
+      "lod2Bytes": 32948,
       "center": [
         1248.0,
         0.0,
@@ -7129,7 +7345,7 @@
       "boundsMax": [
         1330.09,
         22.954,
-        383.526
+        382.74
       ]
     },
     {
@@ -7138,24 +7354,24 @@
       "rcga": "tiles/city_14_10.rcga",
       "lod2": "tiles/city_lod2_14_10.glb",
       "buildingCount": 5,
-      "renderTris": 1184,
-      "colTris": 1184,
-      "rcgaBytes": 21720,
-      "lod2Tris": 208,
-      "lod2Bytes": 12648,
+      "renderTris": 1212,
+      "colTris": 1212,
+      "rcgaBytes": 22214,
+      "lod2Tris": 232,
+      "lod2Bytes": 13700,
       "center": [
         1248.0,
         0.0,
         480.0
       ],
       "boundsMin": [
-        1115.441,
+        1114.652,
         0.792,
         374.211
       ],
       "boundsMax": [
         1311.926,
-        29.765,
+        29.764,
         583.865
       ]
     },
@@ -7192,11 +7408,11 @@
       "rcga": "tiles/city_14_12.rcga",
       "lod2": "tiles/city_lod2_14_12.glb",
       "buildingCount": 2,
-      "renderTris": 204,
-      "colTris": 204,
-      "rcgaBytes": 4213,
-      "lod2Tris": 56,
-      "lod2Bytes": 5160,
+      "renderTris": 200,
+      "colTris": 200,
+      "rcgaBytes": 4144,
+      "lod2Tris": 52,
+      "lod2Bytes": 5044,
       "center": [
         1248.0,
         0.0,
@@ -7221,9 +7437,9 @@
       "buildingCount": 4,
       "renderTris": 432,
       "colTris": 432,
-      "rcgaBytes": 8811,
+      "rcgaBytes": 8813,
       "lod2Tris": 132,
-      "lod2Bytes": 9480,
+      "lod2Bytes": 9484,
       "center": [
         1248.0,
         0.0,
@@ -7246,18 +7462,18 @@
       "rcga": "tiles/city_14_15.rcga",
       "lod2": "tiles/city_lod2_14_15.glb",
       "buildingCount": 3,
-      "renderTris": 328,
-      "colTris": 328,
-      "rcgaBytes": 6725,
+      "renderTris": 332,
+      "colTris": 332,
+      "rcgaBytes": 6790,
       "lod2Tris": 112,
-      "lod2Bytes": 8204,
+      "lod2Bytes": 8208,
       "center": [
         1248.0,
         0.0,
         1440.0
       ],
       "boundsMin": [
-        1163.484,
+        1162.811,
         192.938,
         1451.654
       ],
@@ -7272,26 +7488,26 @@
       "tz": 0,
       "rcga": "tiles/city_15_0.rcga",
       "lod2": "tiles/city_lod2_15_0.glb",
-      "buildingCount": 2,
-      "renderTris": 212,
-      "colTris": 212,
-      "rcgaBytes": 4436,
-      "lod2Tris": 48,
-      "lod2Bytes": 6012,
+      "buildingCount": 9,
+      "renderTris": 380,
+      "colTris": 380,
+      "rcgaBytes": 7560,
+      "lod2Tris": 132,
+      "lod2Bytes": 11500,
       "center": [
         1440.0,
         0.0,
         -1440.0
       ],
       "boundsMin": [
-        1359.176,
-        35.851,
+        1343.13,
+        18.591,
         -1524.624
       ],
       "boundsMax": [
         1502.379,
-        137.053,
-        -1461.382
+        140.459,
+        -1401.806
       ]
     },
     {
@@ -7302,9 +7518,9 @@
       "buildingCount": 1,
       "renderTris": 88,
       "colTris": 88,
-      "rcgaBytes": 2039,
-      "lod2Tris": 28,
-      "lod2Bytes": 3796,
+      "rcgaBytes": 2053,
+      "lod2Tris": 24,
+      "lod2Bytes": 3624,
       "center": [
         1440.0,
         0.0,
@@ -7313,10 +7529,10 @@
       "boundsMin": [
         1344.16,
         16.117,
-        -1336.663
+        -1337.554
       ],
       "boundsMax": [
-        1348.961,
+        1349.644,
         28.761,
         -1331.854
       ]
@@ -7354,11 +7570,11 @@
       "rcga": "tiles/city_15_7.rcga",
       "lod2": "tiles/city_lod2_15_7.glb",
       "buildingCount": 11,
-      "renderTris": 1728,
-      "colTris": 1728,
-      "rcgaBytes": 32164,
+      "renderTris": 1732,
+      "colTris": 1732,
+      "rcgaBytes": 32205,
       "lod2Tris": 300,
-      "lod2Bytes": 18424,
+      "lod2Bytes": 18420,
       "center": [
         1440.0,
         0.0,
@@ -7381,11 +7597,11 @@
       "rcga": "tiles/city_15_8.rcga",
       "lod2": "tiles/city_lod2_15_8.glb",
       "buildingCount": 12,
-      "renderTris": 2152,
-      "colTris": 2152,
-      "rcgaBytes": 38237,
-      "lod2Tris": 300,
-      "lod2Bytes": 18772,
+      "renderTris": 2220,
+      "colTris": 2220,
+      "rcgaBytes": 39521,
+      "lod2Tris": 268,
+      "lod2Bytes": 16944,
       "center": [
         1440.0,
         0.0,
@@ -7398,8 +7614,8 @@
       ],
       "boundsMax": [
         1492.871,
-        42.44,
-        200.273
+        42.257,
+        200.282
       ]
     },
     {
@@ -7408,11 +7624,11 @@
       "rcga": "tiles/city_15_9.rcga",
       "lod2": "tiles/city_lod2_15_9.glb",
       "buildingCount": 9,
-      "renderTris": 1948,
-      "colTris": 1948,
-      "rcgaBytes": 33668,
-      "lod2Tris": 268,
-      "lod2Bytes": 16656,
+      "renderTris": 1980,
+      "colTris": 1980,
+      "rcgaBytes": 34100,
+      "lod2Tris": 256,
+      "lod2Bytes": 15864,
       "center": [
         1440.0,
         0.0,
@@ -7435,25 +7651,25 @@
       "rcga": "tiles/city_15_10.rcga",
       "lod2": "tiles/city_lod2_15_10.glb",
       "buildingCount": 6,
-      "renderTris": 1356,
-      "colTris": 1356,
-      "rcgaBytes": 24821,
-      "lod2Tris": 208,
-      "lod2Bytes": 13128,
+      "renderTris": 1432,
+      "colTris": 1432,
+      "rcgaBytes": 26179,
+      "lod2Tris": 176,
+      "lod2Bytes": 11348,
       "center": [
         1440.0,
         0.0,
         480.0
       ],
       "boundsMin": [
-        1334.164,
+        1333.953,
         1.604,
-        366.499
+        366.208
       ],
       "boundsMax": [
         1543.071,
         26.1,
-        476.186
+        475.894
       ]
     },
     {
@@ -7464,7 +7680,7 @@
       "buildingCount": 6,
       "renderTris": 504,
       "colTris": 504,
-      "rcgaBytes": 10120,
+      "rcgaBytes": 10084,
       "lod2Tris": 164,
       "lod2Bytes": 11108,
       "center": [
@@ -7473,7 +7689,7 @@
         864.0
       ],
       "boundsMin": [
-        1373.832,
+        1374.907,
         6.75,
         867.301
       ],
@@ -7488,21 +7704,21 @@
       "tz": 13,
       "rcga": "tiles/city_15_13.rcga",
       "lod2": "tiles/city_lod2_15_13.glb",
-      "buildingCount": 5,
-      "renderTris": 472,
-      "colTris": 472,
-      "rcgaBytes": 9764,
-      "lod2Tris": 136,
-      "lod2Bytes": 10588,
+      "buildingCount": 4,
+      "renderTris": 448,
+      "colTris": 448,
+      "rcgaBytes": 9305,
+      "lod2Tris": 128,
+      "lod2Bytes": 9276,
       "center": [
         1440.0,
         0.0,
         1056.0
       ],
       "boundsMin": [
-        1371.92,
-        48.668,
-        1030.889
+        1386.84,
+        55.335,
+        1059.596
       ],
       "boundsMax": [
         1492.714,
@@ -7518,7 +7734,7 @@
       "buildingCount": 3,
       "renderTris": 332,
       "colTris": 332,
-      "rcgaBytes": 6876,
+      "rcgaBytes": 6871,
       "lod2Tris": 108,
       "lod2Bytes": 8008,
       "center": [
@@ -7545,25 +7761,25 @@
       "buildingCount": 2,
       "renderTris": 228,
       "colTris": 228,
-      "rcgaBytes": 4843,
-      "lod2Tris": 68,
-      "lod2Bytes": 5928,
+      "rcgaBytes": 4823,
+      "lod2Tris": 64,
+      "lod2Bytes": 5760,
       "center": [
         1440.0,
         0.0,
         1440.0
       ],
       "boundsMin": [
-        1497.489,
+        1497.821,
         214.96,
         1369.693
       ],
       "boundsMax": [
         1523.64,
         238.285,
-        1405.649
+        1405.338
       ]
     }
   ],
-  "cgaRawRoofYB64": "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"
+  "cgaRawRoofYB64": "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"
 }

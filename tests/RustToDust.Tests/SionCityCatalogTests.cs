@@ -112,9 +112,10 @@ namespace RustToDust.Tests
                     }
                 }
                 if (b.MicroZone == CgaMicroZone.Fortress &&
-                    b.BoundsMin.X > 490f && b.BoundsMax.X < 570f &&
-                    b.BoundsMin.Z > -500f && b.BoundsMax.Z < -400f &&
-                    (b.BoundsMax.Z - b.BoundsMin.Z) > 70f)
+                    midX > 295f && midX < 335f &&
+                    midZ > -525f && midZ < -490f &&
+                    (b.BoundsMax.X - b.BoundsMin.X) >= 50f &&
+                    b.BoundsMax.Y > 150f)
                 {
                     int roofCount = 0;
                     for (int z = 0; z < zones.Length; z++)

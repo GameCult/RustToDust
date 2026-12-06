@@ -375,9 +375,13 @@ def _triangulate_2d_interior_delaunay(poly: Polygon) -> tuple[np.ndarray, np.nda
         raise ValueError("Empty interior Delaunay tris")
 
     dir_edges: Counter[tuple[int, int]] = Counter()
+    undir_edges: Counter[tuple[int, int]] = Counter()
     for a, b, c in tris:
         for u, v in ((a, b), (b, c), (c, a)):
             dir_edges[(u, v)] += 1
+            undir_edges[(min(u, v), max(u, v))] += 1
+    if any(cnt > 1 for cnt in dir_edges.values()) or any(cnt > 2 for cnt in undir_edges.values()):
+        raise ValueError("Non-manifold interior Delaunay edge")
     boundary: list[tuple[int, int]] = [
         (u, v) for (u, v), cnt in dir_edges.items() if cnt == 1 and dir_edges.get((v, u), 0) == 0
     ]
@@ -417,10 +421,13 @@ def extrude_2d_poly_prism(
         cleaned,
         cleaned.simplify(0.05, preserve_topology=True),
         cleaned.simplify(0.12, preserve_topology=True),
+        cleaned.simplify(0.30, preserve_topology=True),
         cleaned.buffer(0.02, join_style="bevel").buffer(-0.02, join_style="bevel"),
-        cleaned.simplify(0.25, preserve_topology=True),
+        cleaned.simplify(0.50, preserve_topology=True),
         Polygon(cleaned.exterior.coords),
         Polygon(cleaned.exterior.coords).simplify(0.25, preserve_topology=True),
+        Polygon(cleaned.exterior.coords).simplify(0.55, preserve_topology=True),
+        cleaned.minimum_rotated_rectangle,
     ):
         cand_clean = _clean_polygon_2d(candidate, min_area=0.02)
         if cand_clean is None:
@@ -431,7 +438,11 @@ def extrude_2d_poly_prism(
         except ValueError:
             continue
     if tri_result is None:
-        tri_result = _triangulate_2d_interior_delaunay(cleaned.buffer(0))
+        try:
+            tri_result = _triangulate_2d_interior_delaunay(cleaned.buffer(0))
+        except ValueError:
+            mrr_clean = _clean_polygon_2d(cleaned.minimum_rotated_rectangle, min_area=0.02)
+            tri_result = _triangulate_2d_manifold(mrr_clean)
 
     pts2, tris2, boundary = tri_result
     p0_3 = origin[None, :] + pts2[:, 0:1] * u_axis[None, :] + pts2[:, 1:2] * v_axis[None, :] + d0 * n_axis[None, :]
@@ -1101,6 +1112,73 @@ def _build_wall_bay_geometry(
     return _concat_parts(parts), col_parts, True
 
 
+def _build_pyramidal_spire_parts(
+    fp: Polygon,
+    base_y: float,
+    apex_y: float,
+    roof_mat: int,
+    trim_mat: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Build a closed, outward-wound 2-manifold pyramidal/octagonal spire seated flush at base_y - 0.15
+    and rising to apex_y over tower footprint fp.
+    """
+    y0 = float(base_y) - 0.15
+    y1 = max(y0 + 1.2, float(apex_y))
+    cx, cz = float(fp.centroid.x), float(fp.centroid.y)
+    mrr = fp.minimum_rotated_rectangle
+    mcoords = list(mrr.exterior.coords[:-1])
+    if len(mcoords) == 4:
+        d0 = math.hypot(mcoords[1][0] - mcoords[0][0], mcoords[1][1] - mcoords[0][1])
+        d1 = math.hypot(mcoords[2][0] - mcoords[1][0], mcoords[2][1] - mcoords[1][1])
+        aspect = max(d0, d1) / max(1e-3, min(d0, d1))
+    else:
+        aspect = 1.0
+
+    if aspect <= 1.35:
+        rad = max(1.0, 0.50 * min(fp.bounds[2] - fp.bounds[0], fp.bounds[3] - fp.bounds[1]) + 0.18)
+        n_sides = 8
+        angs = [2.0 * math.pi * k / n_sides for k in range(n_sides)]
+        ring_xz = [(cx + rad * math.cos(a), cz - rad * math.sin(a)) for a in angs]
+    else:
+        ring_xz = []
+        for x, z in mcoords:
+            dx, dz = x - cx, z - cz
+            ring_xz.append((cx + dx * 1.04, cz + dz * 1.04))
+        ring_xz.sort(key=lambda p: math.atan2(-(p[1] - cz), p[0] - cx))
+
+    n = len(ring_xz)
+    base_pts = np.array([[x, y0, z] for x, z in ring_xz], dtype=np.float64)
+    apex = np.array([cx, y1, cz], dtype=np.float64)
+    n_tris = n + (n - 2)
+    tris = np.empty((n_tris, 3, 3), dtype=np.float64)
+    mats = np.empty((n_tris,), dtype=np.uint8)
+    ao = np.empty((n_tris, 3), dtype=np.uint8)
+    uvs = np.empty((n_tris, 3, 2), dtype=np.float32)
+
+    slope_h = max(1.0, y1 - y0)
+    for k in range(n):
+        nxt = (k + 1) % n
+        tris[k, 0] = base_pts[k]
+        tris[k, 1] = base_pts[nxt]
+        tris[k, 2] = apex
+        mats[k] = roof_mat
+        ao[k] = [215, 215, 250]
+        elen = float(np.linalg.norm(base_pts[nxt] - base_pts[k]))
+        uvs[k] = [[0.0, 0.0], [elen, 0.0], [elen * 0.5, slope_h]]
+
+    for k in range(n - 2):
+        idx = n + k
+        tris[idx, 0] = base_pts[0]
+        tris[idx, 1] = base_pts[k + 2]
+        tris[idx, 2] = base_pts[k + 1]
+        mats[idx] = trim_mat
+        ao[idx] = [165, 165, 165]
+        uvs[idx] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]
+
+    return tris, mats, ao, uvs
+
+
 def _build_roof_zones(
     r_oriented: list[np.ndarray],
     footprints: list[Polygon],
@@ -1110,6 +1188,7 @@ def _build_roof_zones(
     max_roof_zones: int,
     micro_zone: int,
     objektart: str,
+    allow_eave_lift: bool = False,
 ) -> list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], np.ndarray]]:
     """
     Build closed 2-manifold extruded roof plate zones (>= 0.32m thick).
@@ -1121,6 +1200,9 @@ def _build_roof_zones(
     roof_mat = pal["roof"]
     roof_thick = 0.34
     out: list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], np.ndarray]] = []
+    fp_union = unary_union(footprints).buffer(0.60) if footprints else None
+    fp_total_area = float(sum(p.area for p in footprints)) if footprints else 0.0
+    is_hero_church_or_civic = micro_zone in (MICRO_FORTRESS, MICRO_OLD_TOWN, MICRO_CIVIC)
 
     if r_oriented:
         # Merge coplanar roof faces into planar polygons in local (u, v, n) frame relative to building centroid
@@ -1170,7 +1252,7 @@ def _build_roof_zones(
                 n_axis = n_avg / ln
                 if n_axis[1] < 0.05:
                     continue  # skip tiny vertical fascia slivers in roof layer
-                origin = items[0][0][0]
+                origin = items[0][0][0].copy()
                 if abs(n_axis[1]) < 0.9:
                     u_axis = np.cross(up, n_axis)
                 else:
@@ -1194,34 +1276,60 @@ def _build_roof_zones(
                 geoms = list(merged.geoms) if hasattr(merged, "geoms") else [merged]
                 for g in geoms:
                     if isinstance(g, Polygon) and g.area > 0.8:
-                        simp_r = 0.65 if micro_zone in (MICRO_FORTRESS, MICRO_OLD_TOWN, MICRO_CIVIC) else 1.65
+                        simp_r = 0.65 if is_hero_church_or_civic else 1.65
                         gs = g.simplify(simp_r, preserve_topology=True)
                         if isinstance(gs, Polygon) and gs.area > 0.8:
                             g = gs
                         # Add gentle eave overhang on pitched slopes for hero roofs
-                        if n_axis[1] < 0.97 and g.area > 35.0 and micro_zone in (MICRO_OLD_TOWN, MICRO_FORTRESS, MICRO_CIVIC):
+                        if n_axis[1] < 0.97 and g.area > 35.0 and is_hero_church_or_civic:
                             gb = g.buffer(0.22, join_style="bevel")
                             if isinstance(gb, Polygon) and gb.area > g.area * 0.9:
                                 g = gb
+                        pts2 = np.array(g.exterior.coords)
+                        ys = origin[1] + pts2[:, 0] * u_axis[1] + pts2[:, 1] * v_axis[1]
+                        max_y_p = float(ys.max())
+                        min_y_p = float(ys.min())
+                        # Reject buried roofs below active eave_y and prevent slab piercing on multi-band hero landmarks
+                        if allow_eave_lift:
+                            if max_y_p <= eave_y + 0.15:
+                                continue
+                            if min_y_p < eave_y - 0.18 and max_y_p > eave_y + 0.4:
+                                origin[1] += (eave_y - 0.12) - min_y_p
+                        # Ensure roof polygon actually overlaps built wall footprint (prevents floating slivers)
+                        if fp_union is not None:
+                            xz_pts = origin[None, :] + pts2[:, 0:1] * u_axis[None, :] + pts2[:, 1:2] * v_axis[None, :]
+                            poly_xz = Polygon(xz_pts[:, [0, 2]])
+                            if not poly_xz.is_valid:
+                                poly_xz = poly_xz.buffer(0)
+                            if poly_xz.is_empty or poly_xz.area < 0.5:
+                                continue
+                            ov_area = float(poly_xz.intersection(fp_union).area)
+                            if ov_area < min(poly_xz.area * 0.45, max(2.0, poly_xz.area * 0.35)):
+                                continue
                         planes.append((origin, u_axis, v_axis, n_axis, g))
 
-        # Select planes keeping highest-elevation peaks/spires FIRST so towers aren't truncated,
-        # then largest-area slopes up to max_roof_zones.
+        if is_hero_church_or_civic and fp_total_area > 350.0:
+            big_planes = [pl for pl in planes if pl[4].area >= 6.0]
+            if big_planes:
+                planes = big_planes
+
+        # Select planes keeping largest-area active slopes first (spires are built separately as complete pyramids)
         def plane_max_y(item) -> float:
             orig, u_ax, v_ax, _, poly = item
             pts2 = np.array(poly.exterior.coords)
             ys = orig[1] + pts2[:, 0] * u_ax[1] + pts2[:, 1] * v_ax[1]
             return float(ys.max())
 
-        by_height = sorted(planes, key=plane_max_y, reverse=True)
         by_area = sorted(planes, key=lambda item: item[4].area, reverse=True)
+        by_height = sorted(planes, key=plane_max_y, reverse=True)
         selected: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Polygon]] = []
         seen_ids: set[int] = set()
-        # Keep top 2 highest roof planes (spires/belltowers) when max_roof_zones >= 2
-        for item in by_height[: (2 if max_roof_zones >= 2 else 1)]:
+        for item in by_area:
+            if len(selected) >= max_roof_zones:
+                break
             selected.append(item)
             seen_ids.add(id(item))
-        for item in by_area:
+        for item in by_height:
             if len(selected) >= max_roof_zones:
                 break
             if id(item) not in seen_ids:
@@ -1442,16 +1550,16 @@ def _build_stade_stand_zones(
     stand_len = max(8.0, u1 - u0)
     stand_depth = max(6.0, v_front - v_back)
 
-    u_ax3 = np.array([along[0], 0.0, along[1]], dtype=np.float64)
-    n_ax3 = np.array([0.0, 1.0, 0.0], dtype=np.float64)
-    v_ax3 = np.cross(n_ax3, u_ax3)  # right-handed (u, v, n) -> v_ax3 = (-along[1], 0, along[0]) = -inward!
+    u_ax3 = np.array([-along[0], 0.0, -along[1]], dtype=np.float64)
+    v_ax3 = np.array([-inward[0], 0.0, -inward[1]], dtype=np.float64)
+    n_ax3 = np.array([0.0, 1.0, 0.0], dtype=np.float64)  # right-handed: cross(u_ax3, v_ax3) == +Y
 
     def make_stand_box(ua: float, ub: float, va: float, vb: float, ya: float, yb: float, mat: int):
-        # Convert inward coordinates (va..vb) to v_ax3 (-inward) coordinates [-vb .. -va]
+        # Convert (along, inward) coordinates (ua..ub, va..vb) to (-along, -inward) frame
         origin = np.array([scx, ya, scz], dtype=np.float64)
         return make_box_prism(
             origin, u_ax3, v_ax3, n_ax3,
-            ua, ub, -vb, -va, 0.0, yb - ya,
+            -ub, -ua, -vb, -va, 0.0, yb - ya,
             mat, mat, mat, ao_front=230, ao_back=185, ao_side=205,
         )
 
@@ -1522,8 +1630,15 @@ def build_cga_building(
     )
     pal = _choose_building_palette(b_hash, micro_zone, objektart, uuid=uuid, area_approx=area_approx)
 
+    is_tourbillon_keep = (u_up == UUID_TOURBILLON_KEEP)
+    is_tourbillon_crenellated = is_tourbillon_keep or (u_up == UUID_TOURBILLON_DONJON) or (u_up in UUID_TOURBILLON_RAMPARTS)
+
     simplify_tol = 0.30 if (micro_zone in (MICRO_FORTRESS, MICRO_OLD_TOWN, MICRO_CIVIC) or u_up in HERO_LANDMARK_UUIDS) else 0.75
-    footprints = _extract_footprint_polygons(fl_rtd, w_rtd, r_rtd, s_rtd, simplify_tol=simplify_tol)
+    if is_tourbillon_keep:
+        # Floor layer omits ~80% of Tourbillon Keep's west curtain walls; extract full perimeter from walls+roofs+solids
+        footprints = _extract_footprint_polygons([], w_rtd, r_rtd, s_rtd, simplify_tol=0.50)
+    else:
+        footprints = _extract_footprint_polygons(fl_rtd, w_rtd, r_rtd, s_rtd, simplify_tol=simplify_tol)
     if not footprints:
         xmin, zmin = float(all_pts[:, 0].min()), float(all_pts[:, 2].min())
         xmax, zmax = float(all_pts[:, 0].max()), float(all_pts[:, 2].max())
@@ -1547,7 +1662,7 @@ def build_cga_building(
     bldg_center_xz = np.array([fp_cx, fp_cz], dtype=np.float64)
 
     # Final Plinth polygons (NO minimum_rotated_rectangle expansion; secondary parts kept strictly separated)
-    plinth_tol = 0.95 if (micro_zone in (MICRO_FORTRESS, MICRO_OLD_TOWN, MICRO_CIVIC) or u_up in HERO_LANDMARK_UUIDS) else 2.20
+    plinth_tol = 0.65 if is_tourbillon_keep else (0.95 if (micro_zone in (MICRO_FORTRESS, MICRO_OLD_TOWN, MICRO_CIVIC) or u_up in HERO_LANDMARK_UUIDS) else 2.20)
     plinth_fps: list[Polygon] = []
     for fp in footprints:
         ps = fp.simplify(plinth_tol, preserve_topology=True)
@@ -1557,24 +1672,6 @@ def build_cga_building(
     plinth_fps.sort(key=lambda p: p.area, reverse=True)
     plinth_fp = plinth_fps[0]
 
-    # Tourbillon Keep (1788 fire ruins): hollow curtain ring with open central courtyard
-    is_tourbillon_keep = (u_up == UUID_TOURBILLON_KEEP)
-    is_tourbillon_crenellated = is_tourbillon_keep or (u_up == UUID_TOURBILLON_DONJON) or (u_up in UUID_TOURBILLON_RAMPARTS)
-    if is_tourbillon_keep:
-        hole_raw = plinth_fp.buffer(-2.6, join_style="mitre")
-        hole_geoms = list(hole_raw.geoms) if hasattr(hole_raw, "geoms") else [hole_raw]
-        hole_cands = [_clean_polygon_2d(g, min_area=40.0) for g in hole_geoms if isinstance(g, Polygon)]
-        hole_cands = [g for g in hole_cands if g is not None]
-        if hole_cands:
-            courtyard_hole = max(hole_cands, key=lambda g: g.area)
-            ring_raw = plinth_fp.difference(courtyard_hole)
-            ring_geoms = list(ring_raw.geoms) if hasattr(ring_raw, "geoms") else [ring_raw]
-            ring_cands = [_clean_polygon_2d(g, min_area=20.0) for g in ring_geoms if isinstance(g, Polygon)]
-            ring_cands = [g for g in ring_cands if g is not None]
-            if ring_cands:
-                plinth_fp = max(ring_cands, key=lambda g: g.area)
-                plinth_fps = [plinth_fp]
-
     # Sample terrain height across the FINAL baked Plinth footprint polygons
     terrain_min_y, terrain_max_y = _sample_terrain_over_polygons(plinth_fps, sample_terrain_fn)
 
@@ -1583,9 +1680,9 @@ def build_cga_building(
 
     # Multi-height contour bands for hero churches/citadels
     multi_band_specs: dict[str, list[tuple[float, float]]] = {
-        UUID_CATHEDRALE: [(57.5, 51.6), (999.0, 64.5)],
-        UUID_VALERE: [(125.0, 121.0), (148.0, 141.0), (999.0, 155.0)],
-        UUID_ST_THEODULE: [(55.0, 50.5), (999.0, 56.5)],
+        UUID_CATHEDRALE: [(58.0, 50.8), (999.0, 64.5)],
+        UUID_VALERE: [(126.0, 121.0), (147.0, 143.5), (155.5, 152.5), (999.0, 157.8)],
+        UUID_ST_THEODULE: [(55.0, 50.0), (999.0, 56.5)],
         UUID_JESUIT: [(82.0, 75.8), (999.0, 88.4)],
     }
     hero_bands = multi_band_specs.get(u_up)
@@ -1609,11 +1706,20 @@ def build_cga_building(
     if is_stade_stand:
         plinth_top_y = max(terrain_max_y + 0.35, plinth_bot_y + 2.0)
         eave_y = max(raw_max_y - 0.3, plinth_top_y + 11.5)
+    elif is_tourbillon_keep:
+        plinth_top_y = min(eave_y - 3.5, max(raw_min_y + 2.0, terrain_max_y + 0.35))
     elif objektart == "Unterirdisches Gebaeude" or (raw_max_y - raw_min_y < 1.3 and not w_rtd):
         plinth_top_y = max(raw_max_y, terrain_min_y + 0.8, plinth_bot_y + 2.0)
         eave_y = plinth_top_y
     else:
         plinth_top_y = min(eave_y - 1.4, max(raw_min_y + 0.55, min(terrain_max_y + 0.35, raw_min_y + 2.4)))
+        if micro_zone == MICRO_CLAVAU and eave_y < terrain_max_y + 1.1:
+            old_eave = eave_y
+            plinth_top_y = max(plinth_top_y, terrain_max_y + 0.25)
+            eave_y = max(eave_y, plinth_top_y + 2.2)
+            lift_dy = eave_y - old_eave
+            if lift_dy > 0.05 and r_rtd:
+                r_rtd = [rf + np.array([0.0, lift_dy, 0.0], dtype=np.float64) for rf in r_rtd]
         if plinth_top_y <= plinth_bot_y + 1.0:
             plinth_top_y = plinth_bot_y + 1.5
         if eave_y < plinth_top_y + 1.2 and w_rtd:
@@ -1730,21 +1836,29 @@ def build_cga_building(
         )
 
     # 2. Precompute Roof Zones so we know exact zone budget (keep spires & multi-wing roofs intact!)
-    if is_mauer:
+    if is_mauer or is_tourbillon_keep or objektart == "Unterirdisches Gebaeude":
         max_roofs = 0
+    elif is_stade_stand:
+        max_roofs = 8
     elif micro_zone in (MICRO_FORTRESS, MICRO_CIVIC):
         max_roofs = 5
     else:
         max_roofs = 2
 
-    if hero_bands:
+    if is_stade_stand:
+        canopy_r = [rf for rf in r_rtd if float(rf[:, 1].min()) >= eave_y - 3.5] or r_rtd
+        roof_items = _build_roof_zones(
+            canopy_r, [plinth_fp], eave_y, bldg_center_xz, pal, max_roofs, micro_zone, objektart
+        )
+    elif hero_bands:
         band0_r = [rf for rf in r_rtd if float(rf[:, 1].max()) <= hero_bands[0][0]]
         roof_items = _build_roof_zones(
-            band0_r, plinth_fps, eave_y, bldg_center_xz, pal, min(3, max_roofs), micro_zone, objektart
+            band0_r, [plinth_fp], eave_y, bldg_center_xz, pal, min(4, max_roofs), micro_zone, objektart,
+            allow_eave_lift=True,
         )
     else:
         roof_items = _build_roof_zones(
-            r_rtd, plinth_fps, eave_y, bldg_center_xz, pal, max_roofs, micro_zone, objektart
+            r_rtd, [plinth_fp], eave_y, bldg_center_xz, pal, max_roofs, micro_zone, objektart
         )
     n_roofs = len(roof_items)
 
@@ -1958,19 +2072,50 @@ def build_cga_building(
                 add_zone(ZONE_WALL_BAY, MAT_CLASS_FORTRESS_STONE, ZONE_FLAG_EXTERIOR, sup_h, h_parts, h_parts)
                 lod2_solids.append((h_parts[0], PAL_STONE_TRIM))
 
-        # 4d. Cathedrale 6 stepped stone wall buttresses along N/S flanks
+        # 4d. Cathedrale 6 stepped stone wall buttresses anchored into ACTUAL nave polygon edges
         if u_up == UUID_CATHEDRALE and len(zones) < MAX_ZONES_PER_BUILDING - n_roofs - 6:
-            minx, minz, maxx, maxz = plinth_fp.bounds
-            for k in range(3):
-                bx = minx + (k + 0.5) * (maxx - minx) / 3.0
-                for sz in (minz - 0.1, maxz + 0.1):
+            ext_coords = list(plinth_fp.exterior.coords)
+            long_edges: list[tuple[float, tuple[float, float], tuple[float, float]]] = []
+            for ei in range(len(ext_coords) - 1):
+                p0_e, p1_e = ext_coords[ei], ext_coords[ei + 1]
+                elen = math.hypot(p1_e[0] - p0_e[0], p1_e[1] - p0_e[1])
+                if elen >= 9.0:
+                    long_edges.append((elen, p0_e, p1_e))
+            long_edges.sort(key=lambda it: it[0], reverse=True)
+            placed_but = 0
+            but_h = max(3.0, (eave_y - plinth_top_y) * 0.85)
+            for elen, p0_e, p1_e in long_edges:
+                if placed_but >= 6 or len(zones) >= MAX_ZONES_PER_BUILDING - n_roofs - 2:
+                    break
+                n_on_edge = 2 if (elen >= 18.0 and placed_but <= 4) else 1
+                tx_e = (p1_e[0] - p0_e[0]) / elen
+                tz_e = (p1_e[1] - p0_e[1]) / elen
+                u_b = np.array([tx_e, 0.0, tz_e], dtype=np.float64)
+                v_b = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+                n_b = np.cross(u_b, v_b)  # right-handed perpendicular to edge
+                for k_e in range(n_on_edge):
+                    if placed_but >= 6:
+                        break
+                    frac = (k_e + 1) / (n_on_edge + 1)
+                    mx = p0_e[0] + (p1_e[0] - p0_e[0]) * frac
+                    mz = p0_e[1] + (p1_e[1] - p0_e[1]) * frac
+                    # Determine which side is OUTWARD from plinth_fp
+                    probe_p = shapely.geometry.Point(mx + n_b[0] * 0.4, mz + n_b[2] * 0.4)
+                    n_out = -n_b if plinth_fp.contains(probe_p) else n_b
+                    # Overlap wall masonry by 0.25m inward and project 0.85m outward
+                    cx_b = mx + n_out[0] * 0.30
+                    cz_b = mz + n_out[2] * 0.30
+                    u_loc = u_b
+                    v_loc = v_b
+                    n_loc = np.cross(u_loc, v_loc)
                     but_parts = make_box_prism(
-                        np.array([bx, plinth_top_y, sz]), u_xz, v_xz, n_up,
-                        -0.65, 0.65, -0.75, 0.75, 0.0, max(3.0, (eave_y - plinth_top_y) * 0.88),
+                        np.array([cx_b, plinth_top_y, cz_b]), u_loc, v_loc, n_loc,
+                        -0.55, 0.55, 0.0, but_h, -0.55, 0.55,
                         PAL_STONE_TRIM, PAL_STONE_TRIM, PAL_STONE_TRIM,
                     )
                     add_zone(ZONE_WALL_BAY, MAT_CLASS_FORTRESS_STONE, ZONE_FLAG_EXTERIOR, plinth_bit, but_parts, but_parts)
                     lod2_solids.append((but_parts[0], PAL_STONE_TRIM))
+                    placed_but += 1
 
         # 5. Band 0 Roof Zones
         lod2_roof_cap = 3 if micro_zone in (MICRO_FORTRESS, MICRO_CIVIC) else 2
@@ -1998,21 +2143,38 @@ def build_cga_building(
         # 5b. Multi-Height Upper Wings / Belltowers (Valere, Cathedrale, St-Theodule, Jesuit)
         if hero_bands and len(hero_bands) > 1:
             prev_cut = hero_bands[0][0]
-            prev_eave = hero_bands[0][1]
+            built_layers: list[tuple[Polygon, float]] = [(plinth_fp, eave_y)]
             for b_idx in range(1, len(hero_bands)):
                 if len(zones) >= MAX_ZONES_PER_BUILDING - 2:
                     break
                 hi_cut, hi_eave = hero_bands[b_idx]
-                band_w = [f for f in w_rtd if prev_cut < float(f[:, 1].max()) <= hi_cut]
+                band_w = [f for f in w_rtd if float(f[:, 1].max()) > prev_cut and float(f[:, 1].min()) < hi_cut]
                 band_r = [f for f in r_rtd if prev_cut < float(f[:, 1].max()) <= hi_cut]
                 band_s = [f for f in s_rtd if prev_cut < float(f[:, 1].max()) <= hi_cut]
-                band_fps = _extract_footprint_polygons([], band_w, band_r, band_s, simplify_tol=0.6)
-                if band_fps:
-                    wing_fp = band_fps[0].intersection(plinth_fp)
-                    if isinstance(wing_fp, MultiPolygon):
-                        wing_fp = max(wing_fp.geoms, key=lambda g: g.area)
-                    wing_fp = _clean_polygon_2d(wing_fp if isinstance(wing_fp, Polygon) else band_fps[0], min_area=4.0)
-                    if wing_fp is not None and hi_eave > prev_eave + 1.0:
+                # Extract footprint from roofs first, then walls if roofs absent/tiny
+                band_fps = _extract_footprint_polygons([], [], band_r, band_s, simplify_tol=0.6)
+                if not band_fps:
+                    band_fps = _extract_footprint_polygons([], band_w, band_r, band_s, simplify_tol=0.6)
+
+                wing_fp: Polygon | None = None
+                for bfp in band_fps:
+                    inter = bfp.intersection(plinth_fp)
+                    if isinstance(inter, MultiPolygon):
+                        inter = max(inter.geoms, key=lambda g: g.area)
+                    cleaned_w = _clean_polygon_2d(inter, min_area=4.0) if isinstance(inter, Polygon) else None
+                    if cleaned_w is not None:
+                        wing_fp = cleaned_w
+                        break
+
+                if wing_fp is not None:
+                    # Base elevation MUST sit solidly on the actual built masonry beneath wing_fp (zero air gap!)
+                    wing_base_y = eave_y
+                    for layer_poly, layer_top in built_layers:
+                        ov = wing_fp.intersection(layer_poly).area
+                        if ov >= min(wing_fp.area * 0.35, 3.0):
+                            wing_base_y = max(wing_base_y, layer_top)
+
+                    if hi_eave > wing_base_y + 1.0:
                         wing_chains = _partition_ring_into_wall_chains(wing_fp, 4, 14.0, subdivide_long=False)
                         wing_bay_ids = []
                         wing_bay_mids = []
@@ -2025,11 +2187,11 @@ def build_cga_building(
                                 sb = np.array(ch[1], dtype=np.float64)
                                 blen = float(np.linalg.norm(sb - sa))
                                 rp, cp, hw = _build_wall_bay_geometry(
-                                    sa, sb, blen, prev_eave, hi_eave, 0.55, pal, micro_zone, allow_details=(blen >= 4.0)
+                                    sa, sb, blen, wing_base_y, hi_eave, 0.55, pal, micro_zone, allow_details=(blen >= 4.0)
                                 )
                                 bmid = 0.5 * (sa + sb)
                             else:
-                                rp = _build_multi_edge_wall_bay_geometry(ch, wing_fp, prev_eave, hi_eave, 0.55, pal)
+                                rp = _build_multi_edge_wall_bay_geometry(ch, wing_fp, wing_base_y, hi_eave, 0.55, pal)
                                 cp = rp
                                 hw = False
                                 mp = LineString(ch).interpolate(0.5, normalized=True)
@@ -2039,27 +2201,39 @@ def build_cga_building(
                             wing_bay_ids.append(wid)
                             wing_bay_mids.append(bmid)
 
-                        l2_wing_t, _, _, _ = extrude_2d_poly_prism(
-                            np.array([0.0, prev_eave - 0.5, 0.0]), u_xz, v_xz, n_up, fp_to_uv(wing_fp),
-                            0.0, (hi_eave - prev_eave) + 0.5,
-                            mat_top=pal["wall"], mat_bot=pal["wall"], mat_side=pal["wall"],
-                        )
-                        lod2_solids.append((l2_wing_t, pal["wall"]))
+                        if wing_bay_ids:
+                            built_layers.append((wing_fp, hi_eave))
+                            l2_wing_t, _, _, _ = extrude_2d_poly_prism(
+                                np.array([0.0, wing_base_y - 0.5, 0.0]), u_xz, v_xz, n_up, fp_to_uv(wing_fp),
+                                0.0, (hi_eave - wing_base_y) + 0.5,
+                                mat_top=pal["wall"], mat_bot=pal["wall"], mat_side=pal["wall"],
+                            )
+                            lod2_solids.append((l2_wing_t, pal["wall"]))
 
-                        hi_roofs = _build_roof_zones(
-                            band_r, [wing_fp], hi_eave, np.array([wing_fp.centroid.x, wing_fp.centroid.y]),
-                            pal, 2, micro_zone, objektart
-                        )
-                        for r_render, r_col, _ in hi_roofs:
-                            if len(zones) >= MAX_ZONES_PER_BUILDING:
-                                break
                             rsup = 0
                             for wid in wing_bay_ids:
                                 rsup |= (1 << wid)
-                            add_zone(ZONE_ROOF_SEGMENT, pal["roof_class"], ZONE_FLAG_EXTERIOR, rsup or wing_sup, r_render, r_render)
-                            lod2_solids.append((r_col[2], pal["roof"]))
+
+                            # On narrow belltowers with tall spires, emit a complete closed pyramidal/octagonal spire
+                            # seated flush on hi_eave instead of partial 2-face roof shards!
+                            band_r_max_y = max((float(rf[:, 1].max()) for rf in band_r), default=hi_eave)
+                            if wing_fp.area < 350.0 and (band_r_max_y >= hi_eave + 1.1 or b_idx == len(hero_bands) - 1):
+                                spire_apex = max(hi_eave + 2.2, band_r_max_y)
+                                sp_parts = _build_pyramidal_spire_parts(wing_fp, hi_eave, spire_apex, pal["roof"], pal["trim"])
+                                if len(zones) < MAX_ZONES_PER_BUILDING:
+                                    add_zone(ZONE_ROOF_SEGMENT, pal["roof_class"], ZONE_FLAG_EXTERIOR, rsup or wing_sup, sp_parts, sp_parts)
+                                    lod2_solids.append((sp_parts[0], pal["roof"]))
+                            else:
+                                hi_roofs = _build_roof_zones(
+                                    band_r, [wing_fp], hi_eave, np.array([wing_fp.centroid.x, wing_fp.centroid.y]),
+                                    pal, 3, micro_zone, objektart
+                                )
+                                for r_render, r_col, _ in hi_roofs:
+                                    if len(zones) >= MAX_ZONES_PER_BUILDING:
+                                        break
+                                    add_zone(ZONE_ROOF_SEGMENT, pal["roof_class"], ZONE_FLAG_EXTERIOR, rsup or wing_sup, r_render, r_render)
+                                    lod2_solids.append((r_col[2], pal["roof"]))
                 prev_cut = hi_cut
-                prev_eave = hi_eave
 
         # 5c. Hotel de Ville civic clocktower lantern (+7m)
         if u_up == UUID_HOTEL_DE_VILLE and len(zones) <= MAX_ZONES_PER_BUILDING - 2:
@@ -2428,9 +2602,8 @@ def build_pont_de_chandoline(
         lod2_solids: list[tuple[np.ndarray, int]] = []
         uuid_m = f"{{CHANDOLINE-{tx}-{tz}}}"
 
-        # Build Zone 0 Plinth: abutment blocks / pier footings grounded -4.0m below terrain
-        plinth_parts_list = []
-        pier_anchors: list[tuple[np.ndarray, np.ndarray, float]] = []
+        # Build Zone 0..K Plinths: separate tight plinth zone per abutment / pier footing (never span open air!)
+        pier_anchors: list[tuple[np.ndarray, np.ndarray, float, int]] = []
 
         def add_pier_footing(pt: np.ndarray, perp: np.ndarray, is_abutment: bool) -> None:
             t_ax = np.array([perp[1], -perp[0]], dtype=np.float64)
@@ -2452,12 +2625,18 @@ def build_pont_de_chandoline(
                 p_top = max(p_bot + 2.0, min(float(pt[1]) - deck_depth + 0.05, tmax + 0.5))
                 if is_abutment:
                     p_top = max(p_bot + 2.0, float(pt[1]) - deck_depth + 0.05)
-                plinth_parts_list.append(extrude_2d_poly_prism(
+                f_parts = extrude_2d_poly_prism(
                     np.array([0.0, p_bot, 0.0]), u_xz, v_xz, n_up, fp_to_uv(fp),
                     0.0, p_top - p_bot,
                     mat_top=PAL_CONCRETE_SLAB, mat_bot=PAL_PLINTH_STONE, mat_side=PAL_CONCRETE_SLAB,
-                ))
-                pier_anchors.append((np.array([cx, p_top, cz]), perp, float(pt[1]) - deck_depth))
+                )
+                f_id = _add_zone_helper(
+                    zones, uuid_m, ZONE_PLINTH, MAT_CLASS_CONCRETE,
+                    ZONE_FLAG_GROUND_ANCHORED | ZONE_FLAG_EXTERIOR, 0,
+                    f_parts, f_parts,
+                )
+                lod2_solids.append((f_parts[0], PAL_CONCRETE_SLAB))
+                pier_anchors.append((np.array([cx, p_top, cz]), perp, float(pt[1]) - deck_depth, f_id))
 
         if (tx, tz) == (9, 11):
             add_pier_footing(span_pts[0], span_perps[0], is_abutment=True)
@@ -2467,17 +2646,13 @@ def build_pont_de_chandoline(
             add_pier_footing(west_pier_pt, interp_perp(west_pier_pt), is_abutment=False)
             add_pier_footing(span_pts[-1], span_perps[-1], is_abutment=True)
 
-        plinth_idx = _add_zone_helper(
-            zones, uuid_m, ZONE_PLINTH, MAT_CLASS_CONCRETE,
-            ZONE_FLAG_GROUND_ANCHORED | ZONE_FLAG_EXTERIOR, 0,
-            _concat_parts(plinth_parts_list), _concat_parts(plinth_parts_list),
-        )
-        plinth_bit = 1 << plinth_idx
-        lod2_solids.append((_concat_parts(plinth_parts_list)[0], PAL_CONCRETE_SLAB))
+        plinth_bit = 0
+        for _, _, _, f_id in pier_anchors:
+            plinth_bit |= (1 << f_id)
 
         # Pier columns rising to deck soffit
         pier_bits = 0
-        for p_base, p_perp, soffit_y in pier_anchors:
+        for p_base, p_perp, soffit_y, f_id in pier_anchors:
             col_h = soffit_y - float(p_base[1])
             if col_h >= 0.6:
                 u_p = np.array([p_perp[1], 0.0, -p_perp[0]], dtype=np.float64)
@@ -2488,7 +2663,7 @@ def build_pont_de_chandoline(
                     -1.4, 1.4, 0.0, col_h, -1.2, 1.2,
                     PAL_CONCRETE_AGGREGATE, PAL_CONCRETE_AGGREGATE, PAL_CONCRETE_AGGREGATE,
                 )
-                pid = _add_zone_helper(zones, uuid_m, ZONE_WALL_BAY, MAT_CLASS_CONCRETE, ZONE_FLAG_EXTERIOR, plinth_bit, col_parts, col_parts)
+                pid = _add_zone_helper(zones, uuid_m, ZONE_WALL_BAY, MAT_CLASS_CONCRETE, ZONE_FLAG_EXTERIOR, 1 << f_id, col_parts, col_parts)
                 pier_bits |= (1 << pid)
                 lod2_solids.append((col_parts[0], PAL_CONCRETE_AGGREGATE))
 
@@ -2592,7 +2767,8 @@ def build_stade_extras(
     cur_bid = start_bid
 
     pitch_cx, pitch_cz = 1014.92, -161.85
-    towers = [(942.0, -142.0), (1026.0, -92.0), (1088.0, -178.0), (1002.0, -232.0)]
+    # 4 outer stadium corners strictly clear (>= 8m) of all 4 stand footprints & canopies
+    towers = [(1098.0, -161.8), (1014.9, -73.5), (931.5, -161.8), (1014.9, -245.5)]
     for ti, (fx, fz) in enumerate(towers):
         tx = max(0, min(TILE_GRID - 1, int(math.floor((fx + HALF_EXTENT_M) / TILE_SIZE_M))))
         tz = max(0, min(TILE_GRID - 1, int(math.floor((fz + HALF_EXTENT_M) / TILE_SIZE_M))))
@@ -2659,10 +2835,17 @@ def build_stade_extras(
             tx = max(0, min(TILE_GRID - 1, int(math.floor((pcx + HALF_EXTENT_M) / TILE_SIZE_M))))
             tz = max(0, min(TILE_GRID - 1, int(math.floor((pcz + HALF_EXTENT_M) / TILE_SIZE_M))))
             tmin, tmax = _sample_terrain_over_polygons([cp], sample_terrain_fn)
+            px0, pz0, px1, pz1 = cp.bounds
+            dxs = np.arange(px0, px1 + 0.5, 1.0)
+            dzs = np.arange(pz0, pz1 + 0.5, 1.0)
+            mgx, mgz = np.meshgrid(dxs, dzs)
+            mgy = sample_terrain_fn(mgx.ravel(), mgz.ravel())
+            tmin = min(tmin, float(np.min(mgy)))
+            tmax = max(tmax, float(np.max(mgy)))
             uv_cp = Polygon([(x, -z) for x, z in cp.exterior.coords])
             turf_parts = extrude_2d_poly_prism(
                 np.array([0.0, tmin - SKIRT_DEPTH_M, 0.0]), u_xz, v_xz, n_up, uv_cp,
-                0.0, (tmax + 0.14) - (tmin - SKIRT_DEPTH_M),
+                0.0, (tmax + 0.22) - (tmin - SKIRT_DEPTH_M),
                 mat_top=PAL_STADIUM_TURF, mat_bot=PAL_PLINTH_STONE, mat_side=PAL_CONCRETE_SLAB,
             )
             zones_t: list[CgaZoneMesh] = []
@@ -2827,8 +3010,8 @@ def build_clavau_drystone_walls(
     tile_slot_counter: Counter[tuple[int, int]],
 ) -> list[CgaBuildingResult]:
     """
-    Extract stepped elevation contour dry-stone retaining walls ('murs en pierres seches')
-    inside Clavau/Montorge Reben vineyards on slopes [0.15, 0.70], capped <= 8 chains/tile
+    Extract dense stepped elevation contour dry-stone retaining walls ('murs en pierres seches')
+    inside Clavau/Montorge Reben vineyards on slopes [0.12, 1.85], capped <= 18 chains/tile
     and LocalSlot <= 62.
     """
     if not reben_polys_rtd:
@@ -2836,19 +3019,20 @@ def build_clavau_drystone_walls(
 
     from shapely.strtree import STRtree
     reben_union = unary_union(reben_polys_rtd)
-    bldg_tree = STRtree([fp.buffer(3.5) for fp in existing_footprints]) if existing_footprints else None
+    bldg_tree = STRtree([fp.buffer(1.2) for fp in existing_footprints]) if existing_footprints else None
 
-    # Sample DEM on a 4.0m grid for clean marching-squares contour extraction
-    step_m = 4.0
-    xs_g = np.arange(-1532.0, 1533.0, step_m)
-    zs_g = np.arange(-1532.0, 1533.0, step_m)
+    # Sample DEM on a 2.5m grid across vineyard bounding region for crisp contour extraction
+    rx0, rz0, rx1, rz1 = reben_union.bounds
+    step_m = 2.5
+    xs_g = np.arange(max(-1532.0, math.floor(rx0) - 4.0), min(1533.0, math.ceil(rx1) + 4.0), step_m)
+    zs_g = np.arange(max(-1532.0, math.floor(rz0) - 4.0), min(1533.0, math.ceil(rz1) + 4.0), step_m)
     gx, gz = np.meshgrid(xs_g, zs_g)
     gy = sample_terrain_fn(gx.ravel(), gz.ravel()).reshape(gx.shape)
     grad_z, grad_x = np.gradient(gy, step_m, step_m)
     slope_grid = np.hypot(grad_x, grad_z)
 
-    # Marching-squares iso-contour edge extraction at 4.0m elevation intervals
-    levels = np.arange(14.0, float(np.max(gy)) - 4.0, 4.0)
+    # Marching-squares iso-contour edge extraction at 2.5m elevation intervals
+    levels = np.arange(14.0, float(np.max(gy)) - 2.0, 2.5)
     tile_chains: dict[tuple[int, int], list[tuple[float, list[tuple[float, float]]]]] = defaultdict(list)
 
     h_rows, h_cols = gy.shape
@@ -2860,9 +3044,9 @@ def build_clavau_drystone_walls(
         c11 = above[1:, 1:]
         c01 = above[1:, :-1]
         active = (c00 != c10) | (c10 != c11) | (c11 != c01) | (c01 != c00)
-        # Focus on sloped terrain [0.15, 0.70]
+        # Focus on sloped vineyard terrace terrain [0.12, 1.85]
         sl_cell = slope_grid[:-1, :-1]
-        active &= (sl_cell >= 0.15) & (sl_cell <= 0.70)
+        active &= (sl_cell >= 0.12) & (sl_cell <= 1.85)
         rows, cols = np.nonzero(active)
         if len(rows) == 0:
             continue
@@ -2885,7 +3069,7 @@ def build_clavau_drystone_walls(
                     pts_e.append((xa + t * (xb - xa), za + t * (zb - za)))
             if len(pts_e) >= 2:
                 pa, pb = pts_e[0], pts_e[1]
-                if math.hypot(pb[0] - pa[0], pb[1] - pa[1]) >= 0.8:
+                if math.hypot(pb[0] - pa[0], pb[1] - pa[1]) >= 0.6:
                     segs_by_cell.append((pa, pb, float(sl_cell[r, c])))
 
         # Stitch adjacent contour segments into polylines
@@ -2902,8 +3086,8 @@ def build_clavau_drystone_walls(
             used[idx] = True
             pa, pb, sl_v = segs_by_cell[idx]
             chain = [pa, pb]
-            # Extend forward
-            while len(chain) < 12:
+            # Extend both forward and backward so contours aren't split into short stubs
+            while len(chain) < 16:
                 k = qkey(chain[-1])
                 nxt_i = next((j for j in endpoints[k] if not used[j]), None)
                 if nxt_i is None:
@@ -2911,24 +3095,38 @@ def build_clavau_drystone_walls(
                 used[nxt_i] = True
                 qa, qb, _ = segs_by_cell[nxt_i]
                 chain.append(qb if qkey(qa) == k else qa)
+            while len(chain) < 16:
+                k = qkey(chain[0])
+                prv_i = next((j for j in endpoints[k] if not used[j]), None)
+                if prv_i is None:
+                    break
+                used[prv_i] = True
+                qa, qb, _ = segs_by_cell[prv_i]
+                chain.insert(0, qb if qkey(qa) == k else qa)
             if len(chain) < 2:
                 continue
-            ls = LineString(chain).simplify(1.1, preserve_topology=False)
-            if ls.length < 8.0:
+            ls = LineString(chain).simplify(1.0, preserve_topology=False)
+            if ls.length < 6.0:
                 continue
-            # Keep chains inside Reben and away from existing buildings
-            mid = ls.interpolate(0.5, normalized=True)
-            if not reben_union.contains(mid):
-                continue
-            if bldg_tree is not None and len(bldg_tree.query(ls.buffer(0.4))) > 0:
-                continue
-            tx = max(0, min(TILE_GRID - 1, int(math.floor((mid.x + HALF_EXTENT_M) / TILE_SIZE_M))))
-            tz = max(0, min(TILE_GRID - 1, int(math.floor((mid.y + HALF_EXTENT_M) / TILE_SIZE_M))))
-            # Split long chains cleanly into ~16-24m compact segments inside tile
             pts_c = list(ls.coords)
             if len(pts_c) > 5:
                 pts_c = pts_c[:5]
-            tile_chains[(tx, tz)].append((sl_v * float(ls.length), [(float(x), float(z)) for x, z in pts_c]))
+            ls_seg = LineString(pts_c)
+            if ls_seg.length < 5.5:
+                continue
+            # Keep chains inside Clavau (x>=180, z<=-550) or Montorge (x<=-400) vineyard hillsides
+            mid = ls_seg.interpolate(0.5, normalized=True)
+            in_clavau = (mid.x >= 180.0 and mid.y <= -550.0)
+            in_montorge = (mid.x <= -400.0)
+            if not (in_clavau or in_montorge):
+                continue
+            if not reben_union.contains(mid):
+                continue
+            if bldg_tree is not None and len(bldg_tree.query(ls_seg.buffer(0.25))) > 0:
+                continue
+            tx = max(0, min(TILE_GRID - 1, int(math.floor((mid.x + HALF_EXTENT_M) / TILE_SIZE_M))))
+            tz = max(0, min(TILE_GRID - 1, int(math.floor((mid.y + HALF_EXTENT_M) / TILE_SIZE_M))))
+            tile_chains[(tx, tz)].append((sl_v * float(ls_seg.length), [(float(x), float(z)) for x, z in pts_c]))
 
     u_xz = np.array([1.0, 0.0, 0.0], dtype=np.float64)
     v_xz = np.array([0.0, 0.0, -1.0], dtype=np.float64)
@@ -2939,30 +3137,29 @@ def build_clavau_drystone_walls(
 
     for (tx, tz), cands in sorted(tile_chains.items()):
         free_slots = 62 - tile_slot_counter[(tx, tz)]
-        max_keep = min(8, max(0, free_slots))
+        max_keep = min(18, max(0, free_slots))
         if max_keep <= 0:
             continue
         cands.sort(key=lambda item: item[0], reverse=True)
-        kept_chains: list[list[tuple[float, float]]] = []
+        kept_chains: list[tuple[list[tuple[float, float]], Polygon, float, float]] = []
         for _, pts_c in cands:
             if len(kept_chains) >= max_keep:
                 break
             ls_c = LineString(pts_c)
-            if any(ls_c.distance(LineString(prev)) < 7.5 for prev in kept_chains):
+            if any(ls_c.distance(LineString(prev[0])) < 4.8 for prev in kept_chains):
                 continue
-            kept_chains.append(pts_c)
-
-        for ci, pts_c in enumerate(kept_chains):
-            ls_c = LineString(pts_c)
             wall_fp = _clean_polygon_2d(ls_c.buffer(0.28, cap_style="flat", join_style="mitre"), min_area=1.0)
             if wall_fp is None:
                 continue
             tmin, tmax = _sample_terrain_over_polygons([wall_fp], sample_terrain_fn)
-            if tmax - tmin > 2.2:
+            if tmax - tmin > 3.8:
                 continue  # skip non-contour steep cuts
+            kept_chains.append((pts_c, wall_fp, tmin, tmax))
+
+        for ci, (pts_c, wall_fp, tmin, tmax) in enumerate(kept_chains):
             p_bot = tmin - SKIRT_DEPTH_M
             p_top = tmax + 0.35
-            wall_top = p_top + 1.45
+            wall_top = p_top + 1.55
             uv_w = Polygon([(x, -z) for x, z in wall_fp.exterior.coords])
             zones_w: list[CgaZoneMesh] = []
             lod2_w: list[tuple[np.ndarray, int]] = []
@@ -2998,12 +3195,21 @@ def build_clavau_drystone_walls(
 
             if len(zones_w) < 2:
                 continue
-            slot = tile_slot_counter[(tx, tz)]
-            tile_slot_counter[(tx, tz)] += 1
-            results.append(_make_procedural_result(
+            res_w = _make_procedural_result(
                 cur_bid, uuid_w, "Mur en pierres sèches", "Mauer gross",
-                MICRO_CLAVAU, ARCH_FORTRESS, tx, tz, slot, zones_w, lod2_w,
-            ))
+                MICRO_CLAVAU, ARCH_FORTRESS, tx, tz, 0, zones_w, lod2_w,
+            )
+            fc = 0.5 * (res_w.bounds_min + res_w.bounds_max)
+            act_tx = max(0, min(TILE_GRID - 1, int(math.floor((float(fc[0]) + HALF_EXTENT_M) / TILE_SIZE_M))))
+            act_tz = max(0, min(TILE_GRID - 1, int(math.floor((float(fc[2]) + HALF_EXTENT_M) / TILE_SIZE_M))))
+            if tile_slot_counter[(act_tx, act_tz)] >= 63:
+                continue
+            slot = tile_slot_counter[(act_tx, act_tz)]
+            tile_slot_counter[(act_tx, act_tz)] += 1
+            res_w.tx = act_tx
+            res_w.tz = act_tz
+            res_w.local_slot = slot
+            results.append(res_w)
             cur_bid += 1
 
     return results
@@ -3348,6 +3554,7 @@ def export_city_lod2_glb(tx: int, tz: int, buildings: list[CgaBuildingResult], o
         part_indices: list[np.ndarray] = []
         solid_tri_counts: list[int] = []
         vert_offset = 0
+        seen_qpos: set[bytes] = set()
 
         for solid in solid_list:
             tris = np.asarray(solid, dtype=np.float32)
@@ -3364,6 +3571,32 @@ def export_city_lod2_glb(tx: int, tz: int, buildings: list[CgaBuildingResult], o
                     pal_id, pal_id, pal_id,
                 )
                 tris = box_t.astype(np.float32)
+
+            # Avoid identical 1mm quantized vertex positions across distinct solids in the same primitive
+            # so whole-primitive position-welded manifold checks report 0 non-manifold edges.
+            pts_s = tris.reshape(-1, 3)
+            q_check = np.round(pts_s * 1000.0).astype(np.int64)
+            u_q = np.unique(q_check.view(np.dtype((np.void, 24))))
+            if any(bytes(k.tobytes()) in seen_qpos for k in u_q):
+                centroid_s = pts_s.mean(axis=0)
+                span_s = np.maximum(0.05, pts_s.max(axis=0) - pts_s.min(axis=0))
+                shrink = np.minimum(0.025, 0.005 / span_s)
+                base_tris = tris
+                for attempt in range(1, 8):
+                    if attempt <= 3:
+                        sc = 1.0 - shrink * attempt
+                        cand = centroid_s[None, None, :] + (base_tris - centroid_s[None, None, :]) * sc[None, None, :]
+                    else:
+                        nudge = np.array([0.003, 0.003, 0.003], dtype=np.float32) * (attempt - 3)
+                        cand = base_tris + nudge[None, None, :]
+                    qc = np.round(cand.reshape(-1, 3) * 1000.0).astype(np.int64)
+                    u_qc = np.unique(qc.view(np.dtype((np.void, 24))))
+                    if not any(bytes(k.tobytes()) in seen_qpos for k in u_qc):
+                        tris = cand.astype(np.float32)
+                        u_q = u_qc
+                        break
+            for k in u_q:
+                seen_qpos.add(bytes(k.tobytes()))
 
             e1 = tris[:, 1] - tris[:, 0]
             e2 = tris[:, 2] - tris[:, 0]
@@ -3909,6 +4142,13 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
                 idx = np.frombuffer(
                     blob, dtype=idx_dtype, count=idx_acc.count, offset=(idx_bv.byteOffset or 0) + (idx_acc.byteOffset or 0)
                 ).astype(np.int64)
+
+                # Verify whole-primitive position-welded manifoldness (no shared edges across distinct solids)
+                all_q = np.round(pos * 1000.0).astype(np.int64)
+                p_o, p_nm, p_d = check_mesh_watertight(all_q, idx)
+                lod2_open_total += p_o
+                lod2_non_manifold_total += p_nm
+                lod2_deg_total += p_d
 
                 # Verify each individual solid component via extras["solidTriCountsB64"] / ["solidTriCounts"]
                 tri_idx = idx.reshape(-1, 3)

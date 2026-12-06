@@ -1255,7 +1255,7 @@ namespace RustToDust.Ymir
                     q = qRaw;
                     spawnY = c.Y;
                 }
-                initVelY = c.VelY;
+                initVelY = spec.IsWalker ? c.VelY : MathF.Max(c.VelY, -0.4f);
             }
             else
             {
