@@ -173,13 +173,20 @@ public sealed class HbGpuNativeTests
         Assert.True(staticArc.AtlasOffset < HbGpuAtlasAllocator.DynamicBase);
         atlas.ClearPending();
 
+        // Warm up cache-hit path once before measuring GC allocations
+        CachedBlob warmHit = HbGpuVectorShapes.GetStaticArcStroke(blobs, staticArcKey, -2.356f, 0.785f, 500f, 30f);
+        Assert.Equal(staticArc.AtlasOffset, warmHit.AtlasOffset);
+
+        uint expectedOffset = staticArc.AtlasOffset;
+        bool allMatched = true;
         long arcGcBefore = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < 64; i++)
         {
             CachedBlob hit = HbGpuVectorShapes.GetStaticArcStroke(blobs, staticArcKey, -2.356f, 0.785f, 500f, 30f);
-            Assert.Equal(staticArc.AtlasOffset, hit.AtlasOffset);
+            if (hit.AtlasOffset != expectedOffset) allMatched = false;
         }
         long arcGcAfter = GC.GetAllocatedBytesForCurrentThread();
+        Assert.True(allMatched);
         Assert.Equal(0, arcGcAfter - arcGcBefore);
         Assert.Equal(0, atlas.PendingChunkCount);
 
