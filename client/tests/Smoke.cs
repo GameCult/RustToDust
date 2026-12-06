@@ -2038,7 +2038,7 @@ public partial class Smoke : Node
 
             Check(!sionState.IsSolidBuildingAtXz(180f, 818f, 0f),
                 "Expected Pont de Chandoline mid-Rhone underpass (180, 818) to be unobstructed in XZ");
-            Check(_main.GroundCover.InstanceCount >= 5000 && _main.GroundCover.Visible,
+            Check(_main.GroundCover.InstanceCount >= 3000 && _main.GroundCover.Visible,
                 $"Expected GroundCoverRenderer active on Sion (instances={_main.GroundCover.InstanceCount}, visible={_main.GroundCover.Visible})");
 
             string? cut13e1PreviewDir = System.Environment.GetEnvironmentVariable("RTD_SMOKE_CUT13E1_PREVIEW_DIR");

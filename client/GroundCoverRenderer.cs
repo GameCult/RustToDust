@@ -5,14 +5,16 @@ using RustToDust.Core;
 namespace RustToDust.Client;
 
 /// <summary>
-/// World-snapped GPU MultiMesh grass-tuft &amp; alpine scrub ring (Cut 13f-2).
-/// Renders ~5.6k 4-blade tufts in 1 draw call around the camera (0..65 m),
+/// World-snapped forward-biased GPU MultiMesh grass-tuft &amp; alpine scrub ring (Cut 13f-2).
+/// Renders ~3.2k 4-blade tufts in 1 draw call biased forward along camera look (up to ~46 m ahead),
 /// strictly masked by terrain_surface_mask.png and a baked 1024x1024 building footprint exclusion map.
 /// </summary>
 public partial class GroundCoverRenderer : Node3D
 {
-    private const int RingGridSide = 75; // 75 x 75 = 5,625 instances
+    private const int HalfGrid = 28;
+    private const int RingGridSide = HalfGrid * 2 + 1; // 57 x 57 = 3,249 instances
     private const float GridSpacingMeters = 1.15f;
+    private const float ForwardBiasMeters = 14.0f; // 32.2m half-extent shifted +14m forward => ~46.2m reach ahead, ~18.2m behind
     private const int ExclTexSize = 1024;
 
     private MultiMeshInstance3D? _mmi;
@@ -28,7 +30,7 @@ public partial class GroundCoverRenderer : Node3D
         EnsureResources();
     }
 
-    public void Sync(TerrainRenderer terrain, SionMapData? sionMap, Vector3 camPos)
+    public void Sync(TerrainRenderer terrain, SionMapData? sionMap, Vector3 camPos, Vector3 camForward = default)
     {
         EnsureResources();
         if (_mmi is null || _material is null)
@@ -47,13 +49,27 @@ public partial class GroundCoverRenderer : Node3D
         Visible = true;
         EnsureBuildingExclusionMask(sionMap);
 
-        float snapX = MathF.Floor(camPos.X / GridSpacingMeters) * GridSpacingMeters;
-        float snapZ = MathF.Floor(camPos.Z / GridSpacingMeters) * GridSpacingMeters;
+        Vector2 fwdXz = new(camForward.X, camForward.Z);
+        if (fwdXz.LengthSquared() > 1e-4f)
+        {
+            fwdXz = fwdXz.Normalized();
+        }
+        else
+        {
+            fwdXz = new Vector2(0f, -1f);
+        }
+
+        float centerX = camPos.X + fwdXz.X * ForwardBiasMeters;
+        float centerZ = camPos.Z + fwdXz.Y * ForwardBiasMeters;
+        float snapX = MathF.Floor(centerX / GridSpacingMeters) * GridSpacingMeters;
+        float snapZ = MathF.Floor(centerZ / GridSpacingMeters) * GridSpacingMeters;
         _mmi.GlobalPosition = new Vector3(snapX, 0f, snapZ);
 
         float minY = terrain.MapMinHeight - 4f;
         float spanY = MathF.Max(16f, (terrain.MapMaxHeight - terrain.MapMinHeight) + 8f);
-        _mmi.CustomAabb = new Aabb(new Vector3(-72f, minY, -72f), new Vector3(144f, spanY, 144f));
+        float aabbHalf = HalfGrid * GridSpacingMeters + 4f;
+        _mmi.CustomAabb = new Aabb(new Vector3(-aabbHalf, minY, -aabbHalf), new Vector3(aabbHalf * 2f, spanY, aabbHalf * 2f));
+        _material.SetShaderParameter("cam_fwd_xz", fwdXz);
 
         _material.SetShaderParameter("base_dem_tex", terrain.SionDemTex ?? _zeroDemTex!);
         _material.SetShaderParameter("base_surface_tex", terrain.SionSurfaceTex);
@@ -108,7 +124,7 @@ public partial class GroundCoverRenderer : Node3D
             InstanceCount = total
         };
 
-        int half = RingGridSide / 2;
+        int half = HalfGrid;
         int idx = 0;
         for (int iz = 0; iz < RingGridSide; iz++)
         {

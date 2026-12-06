@@ -81,6 +81,7 @@ public partial class WorldCityRenderer : Node3D
     private readonly List<CityTileEntry> _tiles = new(240);
     private readonly Godot.Collections.Array _reusableSurfaceArrays = CreateSurfaceArrayTemplate();
     private Shader? _shader;
+    private Shader? _intactShader;
 
     private static Godot.Collections.Array CreateSurfaceArrayTemplate()
     {
@@ -176,6 +177,8 @@ public partial class WorldCityRenderer : Node3D
 
         _shader = GD.Load<Shader>("res://sion_building.gdshader")
             ?? throw new InvalidOperationException("Failed to load res://sion_building.gdshader");
+        _intactShader = GD.Load<Shader>("res://sion_building_intact.gdshader")
+            ?? throw new InvalidOperationException("Failed to load res://sion_building_intact.gdshader");
 
         var neutralImg = Image.CreateEmpty(1, 1, false, Image.Format.Rg8);
         neutralImg.SetPixel(0, 0, new Color(0f, 0f, 0f, 1f));
@@ -185,9 +188,7 @@ public partial class WorldCityRenderer : Node3D
         neutralDemImg.SetPixel(0, 0, new Color(0f, 0f, 0f, 1f));
         _neutralDemTex = ImageTexture.CreateFromImage(neutralDemImg);
 
-        _intactMaterial = new ShaderMaterial { Shader = _shader };
-        _intactMaterial.SetShaderParameter("damage_tex", _neutralDamageTex);
-        _intactMaterial.SetShaderParameter("has_damage_tex", 0f);
+        _intactMaterial = new ShaderMaterial { Shader = _intactShader };
         ApplyDemParams(_intactMaterial);
     }
 

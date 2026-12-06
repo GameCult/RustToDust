@@ -2,7 +2,7 @@ shader_type spatial;
 render_mode cull_disabled, depth_draw_opaque;
 
 // Camera-ring GPU alpine grass & scrub groundcover (Cut 13f-2).
-// Placed on a world-snapped 1.75m grid around camera; strictly masked off buildings,
+// Placed on a world-snapped 1.15m forward-biased grid around camera; strictly masked off buildings,
 // asphalt, craters, steep cliffs, and Rhone water.
 
 global uniform sampler3D rtd_flow_field;
@@ -14,6 +14,8 @@ uniform sampler2D base_surface_tex : source_color, filter_linear_mipmap, repeat_
 uniform sampler2D base_mask_tex : filter_linear_mipmap, repeat_disable;
 uniform sampler2D bldg_excl_tex : filter_linear, repeat_disable;
 uniform sampler2D delta_height_tex : filter_linear, repeat_disable;
+
+uniform vec2 cam_fwd_xz = vec2(0.0, -1.0);
 
 uniform float dem_min_y = 0.0;
 uniform float dem_scale_span = 0.0;
@@ -53,42 +55,59 @@ void vertex() {
 	vec2 raw_cell_xz = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xz;
 	vec2 cell_id = floor(raw_cell_xz / 1.15 + 0.5);
 	vec2 rnd2 = hash22(cell_id);
-	float rnd_rot = hash21(cell_id + vec2(19.3, 7.1));
-	float rnd_scale = hash21(cell_id + vec2(43.7, 13.9));
-
 	vec2 cell_xz = raw_cell_xz + (rnd2 - 0.5) * 1.10;
+
+	vec2 to_cell = cell_xz - CAMERA_POSITION_WORLD.xz;
+	float cam_dist2 = dot(to_cell, to_cell);
+	float fwd_dot = dot(to_cell, cam_fwd_xz);
+	vec2 right_xz = vec2(-cam_fwd_xz.y, cam_fwd_xz.x);
+	float side_dot = abs(dot(to_cell, right_xz));
+	float in_bounds = step(abs(cell_xz.x), map_size * 0.492) * step(abs(cell_xz.y), map_size * 0.492);
+
+	bool culled = (in_bounds < 0.5) || (cam_dist2 > 1936.0) || (fwd_dot < -4.0) || (side_dot > max(6.0, fwd_dot * 1.15 + 5.0));
+	float total_scale = 0.0;
+	float grass_mask = 0.0;
+	float delta_h = 0.0;
+	float ground_y = 0.0;
+	float rnd_rot = 0.0;
+	float rnd_scale = 0.0;
 	vec2 world_uv = (cell_xz + map_size * 0.5) / map_size;
 
-	float in_bounds = step(abs(cell_xz.x), map_size * 0.492) * step(abs(cell_xz.y), map_size * 0.492);
-	vec4 mask = textureLod(base_mask_tex, clamp(world_uv, vec2(0.0), vec2(1.0)), 0.0);
-	float excl = textureLod(bldg_excl_tex, clamp(world_uv, vec2(0.0), vec2(1.0)), 0.0).r;
+	if (!culled) {
+		vec2 clamped_uv = clamp(world_uv, vec2(0.0), vec2(1.0));
+		vec4 mask = textureLod(base_mask_tex, clamped_uv, 0.0);
+		float excl = textureLod(bldg_excl_tex, clamped_uv, 0.0).r;
 
-	float grass_mask = smoothstep(0.28, 0.55, mask.g)
-		* (1.0 - smoothstep(0.08, 0.24, mask.b))
-		* (1.0 - smoothstep(0.04, 0.15, mask.a))
-		* (1.0 - smoothstep(0.45, 0.72, mask.r))
-		* (1.0 - smoothstep(0.15, 0.65, excl));
+		grass_mask = smoothstep(0.28, 0.55, mask.g)
+			* (1.0 - smoothstep(0.08, 0.24, mask.b))
+			* (1.0 - smoothstep(0.04, 0.15, mask.a))
+			* (1.0 - smoothstep(0.45, 0.72, mask.r))
+			* (1.0 - smoothstep(0.15, 0.65, excl));
 
-	float delta_h = 0.0;
-	if (has_delta_tex > 0.5) {
-		vec2 tile_uv = (cell_xz - vec2(tile_origin_x, tile_origin_z)) / tile_size;
-		if (tile_uv.x >= 0.0 && tile_uv.x <= 1.0 && tile_uv.y >= 0.0 && tile_uv.y <= 1.0) {
-			vec2 baked_uv = (tile_uv * inner_span + gutter_center) / tex_size;
-			delta_h = textureLod(delta_height_tex, baked_uv, 0.0).r;
+		if (grass_mask > 0.02) {
+			if (has_delta_tex > 0.5) {
+				vec2 tile_uv = (cell_xz - vec2(tile_origin_x, tile_origin_z)) / tile_size;
+				if (tile_uv.x >= 0.0 && tile_uv.x <= 1.0 && tile_uv.y >= 0.0 && tile_uv.y <= 1.0) {
+					vec2 baked_uv = (tile_uv * inner_span + gutter_center) / tex_size;
+					delta_h = textureLod(delta_height_tex, baked_uv, 0.0).r;
+				}
+			}
+			float crater_kill = 1.0 - smoothstep(0.04, 0.16, abs(delta_h));
+			if (crater_kill > 0.02) {
+				ground_y = sample_dem_y(cell_xz);
+				float hx = sample_dem_y(cell_xz + vec2(0.75, 0.0)) - ground_y;
+				float hz = sample_dem_y(cell_xz + vec2(0.0, 0.75)) - ground_y;
+				float terrain_ny = inversesqrt(1.0 + (hx * hx + hz * hz) * 1.7778);
+				float slope_keep = smoothstep(0.60, 0.80, terrain_ny);
+
+				float cam_dist = sqrt(cam_dist2);
+				float dist_scale = 1.0 - smoothstep(32.0, 44.0, cam_dist);
+				rnd_rot = hash21(cell_id + vec2(19.3, 7.1));
+				rnd_scale = hash21(cell_id + vec2(43.7, 13.9));
+				total_scale = grass_mask * crater_kill * slope_keep * dist_scale * mix(0.72, 1.38, rnd_scale);
+			}
 		}
 	}
-	float crater_kill = 1.0 - smoothstep(0.04, 0.16, abs(delta_h));
-
-	float ground_y = sample_dem_y(cell_xz);
-	float hx = sample_dem_y(cell_xz + vec2(0.75, 0.0)) - sample_dem_y(cell_xz - vec2(0.75, 0.0));
-	float hz = sample_dem_y(cell_xz + vec2(0.0, 0.75)) - sample_dem_y(cell_xz - vec2(0.0, 0.75));
-	float terrain_ny = inversesqrt(1.0 + (hx * hx + hz * hz) * 0.4444);
-	float slope_keep = smoothstep(0.60, 0.80, terrain_ny);
-
-	float cam_dist = length(cell_xz - CAMERA_POSITION_WORLD.xz);
-	float dist_scale = 1.0 - smoothstep(30.0, 43.0, cam_dist);
-
-	float total_scale = in_bounds * grass_mask * crater_kill * slope_keep * dist_scale * mix(0.72, 1.38, rnd_scale);
 
 	if (total_scale <= 0.02) {
 		VERTEX = vec3(0.0);

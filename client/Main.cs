@@ -809,7 +809,7 @@ public partial class Main : Node3D
         _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
         _worldCity.Sync(state, _camera.GlobalPosition);
         _foliage.Sync(state, _camera.GlobalPosition);
-        _groundCover.Sync(_terrain, state.SionMap, _camera.GlobalPosition);
+        _groundCover.Sync(_terrain, state.SionMap, _camera.GlobalPosition, -_camera.GlobalBasis.Z);
     }
 
     private void SaveShowcasePreviewAndQuit()
@@ -934,7 +934,7 @@ public partial class Main : Node3D
         _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
         _worldCity.SyncBackdrop(_menuSionData, _camera.GlobalPosition);
         _foliage.SyncBackdrop(_menuSionData, _camera.GlobalPosition);
-        _groundCover.Sync(_terrain, _menuSionData, _camera.GlobalPosition);
+        _groundCover.Sync(_terrain, _menuSionData, _camera.GlobalPosition, -_camera.GlobalBasis.Z);
     }
 
     private void UpdateLobbyOrMenuOrbitCamera(ArenaMapKind mapKind, TerrainField terrain)
@@ -1340,7 +1340,7 @@ public partial class Main : Node3D
             _terrain.UpdateTileLod(_camera.GlobalPosition);
             _worldCity.Sync(state, _camera.GlobalPosition);
             _foliage.Sync(state, _camera.GlobalPosition);
-            _groundCover.Sync(_terrain, state.SionMap, _camera.GlobalPosition);
+            _groundCover.Sync(_terrain, state.SionMap, _camera.GlobalPosition, -_camera.GlobalBasis.Z);
         }
         else
         {
@@ -1918,7 +1918,7 @@ public partial class Main : Node3D
                 _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
                 _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
                 _foliage.Sync(_session.ViewState, _camera.GlobalPosition);
-                _groundCover.Sync(_terrain, _session.ViewState.SionMap, _camera.GlobalPosition);
+                _groundCover.Sync(_terrain, _session.ViewState.SionMap, _camera.GlobalPosition, -_camera.GlobalBasis.Z);
             }
             _lobbyScreen.Sync(_session);
             return;
@@ -1952,7 +1952,7 @@ public partial class Main : Node3D
                 _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
                 _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
                 _foliage.Sync(_session.ViewState, _camera.GlobalPosition);
-                _groundCover.Sync(_terrain, _session.ViewState.SionMap, _camera.GlobalPosition);
+                _groundCover.Sync(_terrain, _session.ViewState.SionMap, _camera.GlobalPosition, -_camera.GlobalBasis.Z);
             }
             long th0 = Stopwatch.GetTimestamp();
             var localP = _session.LocalContender;
@@ -2020,7 +2020,7 @@ public partial class Main : Node3D
                 _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
                 _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
                 _foliage.Sync(_session.ViewState, _camera.GlobalPosition);
-                _groundCover.Sync(_terrain, _session.ViewState.SionMap, _camera.GlobalPosition);
+                _groundCover.Sync(_terrain, _session.ViewState.SionMap, _camera.GlobalPosition, -_camera.GlobalBasis.Z);
             }
             if (!_showcaseConfigured)
             {
