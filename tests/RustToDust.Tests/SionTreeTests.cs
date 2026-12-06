@@ -45,16 +45,26 @@ namespace RustToDust.Tests
             string catJson = File.ReadAllText(Path.Combine(treesDir, "trees_catalog.json"));
             using var catDoc = JsonDocument.Parse(catJson);
             var copseSlugs = new HashSet<string>(StringComparer.Ordinal);
+            int archCount = 0;
             foreach (var arch in catDoc.RootElement.GetProperty("archetypes").EnumerateArray())
             {
+                archCount++;
                 string glbRel = arch.GetProperty("glb").GetString() ?? "";
-                Assert.True(File.Exists(Path.Combine(treesDir, glbRel)), $"Missing archetype GLB: {glbRel}");
+                string impAlbRel = arch.GetProperty("impostorAlbedo").GetString() ?? "";
+                string impNrmRel = arch.GetProperty("impostorNormal").GetString() ?? "";
+                string glbPath = Path.Combine(treesDir, glbRel);
+                string impAlbPath = Path.Combine(treesDir, impAlbRel);
+                string impNrmPath = Path.Combine(treesDir, impNrmRel);
+                Assert.True(File.Exists(glbPath) && new FileInfo(glbPath).Length > 1024, $"Missing/empty archetype GLB: {glbRel}");
+                Assert.True(File.Exists(impAlbPath) && new FileInfo(impAlbPath).Length > 1024, $"Missing/empty impostor albedo: {impAlbRel}");
+                Assert.True(File.Exists(impNrmPath) && new FileInfo(impNrmPath).Length > 1024, $"Missing/empty impostor normal: {impNrmRel}");
                 if (arch.GetProperty("variant").GetInt32() == 2)
                 {
                     copseSlugs.Add(arch.GetProperty("slug").GetString() ?? "");
                     Assert.InRange(arch.GetProperty("canonicalHeightM").GetSingle(), 10.0f, 16.5f);
                 }
             }
+            Assert.Equal(21, archCount);
             Assert.Contains("pinus_copse_v2", copseSlugs);
             Assert.Contains("picea_copse_v2", copseSlugs);
             Assert.Contains("quercus_copse_v2", copseSlugs);

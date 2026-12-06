@@ -959,11 +959,15 @@ func _bake_archetype(spec: Dictionary, capture_impostors: bool) -> Dictionary:
 		if capture_impostors:
 			var copse_host := CosmoTree.new()
 			copse_host.auto_generate = false
+			get_root().add_child(copse_host)
+			# CosmoTree._ready() unconditionally invokes generate() once; replace its placeholder nodes with merged lod0.
+			for child in copse_host.get_children():
+				copse_host.remove_child(child)
+				child.free()
 			var copse_mi := MeshInstance3D.new()
 			copse_mi.name = CosmoTree.COMBINED_NODE_NAME
 			copse_mi.mesh = lod0
 			copse_host.add_child(copse_mi)
-			get_root().add_child(copse_host)
 			var imp := await ImpostorGen.bake_octahedral_images(copse_host, IMPOSTOR_FRAMES, IMPOSTOR_RES)
 			var alb_img: Image = imp["albedo"]
 			var nrm_img: Image = imp["normal"]
