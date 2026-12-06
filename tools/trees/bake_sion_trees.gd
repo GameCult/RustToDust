@@ -81,7 +81,7 @@ func _copy_shared_textures() -> void:
 	var copies := {
 		"res://addons/cosmo_tree_gen/textures/bark.png": "bark.png",
 		"res://addons/cosmo_tree_gen/textures/branchlet_01.png": "branchlet_broadleaf.png",
-		"res://demo/textures/branchlet_02.png": "branchlet_oak.png",
+		"res://demo/textures/branchlet_05.png": "branchlet_oak.png",
 		"res://addons/cosmo_tree_gen/textures/branchlet_03.png": "branchlet_orchard.png",
 		"res://demo/textures/branchlet_04.png": "branchlet_birch.png",
 		"res://demo/textures/branchlet_06.png": "branchlet_spruce.png",

@@ -523,7 +523,19 @@ def main() -> None:
         cz = int(math.floor(wz / cell_m))
         grid_buckets.setdefault((cx, cz), []).append((wx, wz))
 
-    # 1. Ville de Sion Arbres Remarquables (exact coordinates!)
+    def sample_safe_max(grid: np.ndarray, wx: float, wz: float) -> float:
+        gh, gw = grid.shape
+        fx = max(0.0, min(gw - 1.00001, (wx + HALF_EXTENT_M) / ARENA_SIZE_M * (gw - 1)))
+        fz = max(0.0, min(gh - 1.00001, (wz + HALF_EXTENT_M) / ARENA_SIZE_M * (gh - 1)))
+        nr = min(gh - 1, int(round(fz)))
+        nc = min(gw - 1, int(round(fx)))
+        return max(sample_bilinear(grid, wx, wz), float(grid[nr, nc]))
+
+    SLOPE_MAX_COPSE = math.tan(math.radians(34.5))
+    SLOPE_MAX_SOLO = math.tan(math.radians(35.5))
+    SLOPE_MAX_REMARK = math.tan(math.radians(45.0))
+
+    # 1. Ville de Sion Arbres Remarquables (exact coordinates, off road asphalt and sheer cliffs!)
     arbres = load_arbres_remarquables(cache_dir, script_dir)
     remark_count = 0
     for feat in arbres:
@@ -537,6 +549,8 @@ def main() -> None:
         wz = cN - n
         if is_blocked_xz(wx, wz, pad=False) or is_in_tlm_water(e, n):
             continue
+        if sample_safe_max(asphalt_grid, wx, wz) >= 0.65 or sample_safe_max(slope_grid, wx, wz) > SLOPE_MAX_REMARK:
+            continue
         sp, min_h, rad = map_remarkable_species(str(attrs.get("nom_latin", "")))
         vhm_h = sample_cog_max(vhm_arr, vhm_ox, vhm_ny, vhm_sx, vhm_sy, e, n, rad_px=5)
         h = max(min_h, min(36.0, vhm_h if vhm_h >= 4.5 else min_h))
@@ -545,7 +559,7 @@ def main() -> None:
         remark_count += 1
     print(f"  Placed {remark_count} Ville de Sion arbres remarquables inside arena")
 
-    # 2. TLM_EINZELBAUM (isolated, avenue & hedgerow trees >= 5m)
+    # 2. TLM_EINZELBAUM (isolated, avenue & hedgerow trees >= 5m; off road asphalt, rock, and >36deg cliffs)
     ein_candidates: list[tuple[float, float, float, float, float]] = []
     for g_bytes in ein_geoms:
         pt = shp_wkb.loads(g_bytes)
@@ -555,6 +569,10 @@ def main() -> None:
         wx = e - cE
         wz = cN - n
         if is_blocked_xz(wx, wz, pad=True) or is_in_tlm_water(e, n):
+            continue
+        if sample_safe_max(asphalt_grid, wx, wz) >= 0.35 or sample_safe_max(rock_grid, wx, wz) >= 0.48:
+            continue
+        if sample_safe_max(slope_grid, wx, wz) > SLOPE_MAX_SOLO:
             continue
         vhm_h = sample_cog_max(vhm_arr, vhm_ox, vhm_ny, vhm_sx, vhm_sy, e, n, rad_px=4)
         ein_candidates.append((e, n, wx, wz, vhm_h))
@@ -636,12 +654,13 @@ def main() -> None:
         wz = cN - n
         if is_blocked_xz(wx, wz, pad=True, pad_m=3.0) or is_in_tlm_water(e, n):
             continue
-        if sample_bilinear(asphalt_grid, wx, wz) >= 0.35:
+        if sample_safe_max(asphalt_grid, wx, wz) >= 0.28:
             continue
 
         ground_y = sample_bilinear(hm, wx, wz)
-        rock = sample_bilinear(rock_grid, wx, wz)
-        if rock >= 0.55:
+        rock = sample_safe_max(rock_grid, wx, wz)
+        slope_chk = sample_safe_max(slope_grid, wx, wz)
+        if rock >= 0.48 or slope_chk > SLOPE_MAX_COPSE:
             continue
 
         ufer = sample_cog(ufer_arr, ufer_ox, ufer_ny, ufer_sx, ufer_sy, e, n)
@@ -684,11 +703,12 @@ def main() -> None:
                         continue
                     if too_close(nx_m, nz_m, 5.65) or is_blocked_xz(nx_m, nz_m, pad=True, pad_m=3.0) or is_in_tlm_water(ne, nn):
                         continue
-                    if sample_bilinear(asphalt_grid, nx_m, nz_m) >= 0.35:
+                    if sample_safe_max(asphalt_grid, nx_m, nz_m) >= 0.28:
                         continue
                     ngy = sample_bilinear(hm, nx_m, nz_m)
-                    nrock = sample_bilinear(rock_grid, nx_m, nz_m)
-                    if nrock >= 0.52:
+                    nrock = sample_safe_max(rock_grid, nx_m, nz_m)
+                    nslope_chk = sample_safe_max(slope_grid, nx_m, nz_m)
+                    if nrock >= 0.48 or nslope_chk > SLOPE_MAX_COPSE:
                         continue
                     n_forest = forest_tree is not None and len(forest_tree.query(Point(ne, nn), predicate="intersects")) > 0
                     n_vt = (-380.0 <= nx_m <= 580.0) and (-480.0 <= nz_m <= 280.0) and (ngy > 16.0)
@@ -724,7 +744,7 @@ def main() -> None:
                 e = cE + wx
                 n = cN - wz
                 if not is_blocked_xz(wx, wz, pad=True, pad_m=3.0) and not is_in_tlm_water(e, n):
-                    if sample_bilinear(asphalt_grid, wx, wz) < 0.35 and sample_bilinear(rock_grid, wx, wz) < 0.48:
+                    if sample_safe_max(asphalt_grid, wx, wz) < 0.28 and sample_safe_max(rock_grid, wx, wz) < 0.48 and sample_safe_max(slope_grid, wx, wz) <= SLOPE_MAX_COPSE:
                         in_forest = forest_tree is not None and len(forest_tree.query(Point(e, n), predicate="intersects")) > 0
                         ground_y = sample_bilinear(hm, wx, wz)
                         in_vt = (-380.0 <= wx <= 580.0) and (-480.0 <= wz <= 280.0) and (ground_y > 18.0)
@@ -749,9 +769,9 @@ def main() -> None:
             jz = wz + (deterministic_rng(e + 7.1, n - 3.3) - 0.5) * 0.75
             if too_close(jx, jz, 5.65):
                 continue
-            if is_blocked_xz(jx, jz, pad=True, pad_m=3.0):
+            if is_blocked_xz(jx, jz, pad=True, pad_m=3.0) or is_in_tlm_water(cE + jx, cN - jz):
                 continue
-            if sample_bilinear(asphalt_grid, jx, jz) >= 0.35 or sample_bilinear(rock_grid, jx, jz) >= 0.48:
+            if sample_safe_max(asphalt_grid, jx, jz) >= 0.28 or sample_safe_max(rock_grid, jx, jz) >= 0.48 or sample_safe_max(slope_grid, jx, jz) > SLOPE_MAX_COPSE:
                 continue
             je = cE + jx
             jn = cN - jz
