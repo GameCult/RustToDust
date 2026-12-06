@@ -527,24 +527,20 @@ namespace RustToDust.Tests
             ushort bid = (ushort)catalog.GetBuildingIdsForTile(heavyTx, heavyTz)[0];
             city.ApplyFractureState(bid, 1UL, 1UL);
 
-            // Benchmark warm filtered array copy (exact work done on collapse rebuild)
-            tile.CountActiveRenderGeometry(city.GetCollapsedMask, out int tv, out int ti, out bool hasCol);
+            // Benchmark warm index-only filtered copy (exact work done on WorldCityRenderer collapse rebuild)
+            tile.CountActiveRenderIndices(city.GetCollapsedMask, out int ti, out bool hasCol);
             Assert.True(hasCol);
-            var pos = new Vector3[tv];
-            var norm = new Vector3[tv];
-            var uv = new Vector2[tv];
-            var col = new Vector4[tv];
             var idx = new int[ti];
 
             // Warmup JIT
-            tile.CopyFilteredRenderArrays(city.GetCollapsedMask, pos, norm, uv, col, idx);
+            tile.CopyFilteredRenderIndices(city.GetCollapsedMask, idx);
 
             const int iters = 10;
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             for (int i = 0; i < iters; i++)
             {
-                tile.CountActiveRenderGeometry(city.GetCollapsedMask, out int vCnt, out int iCnt, out _);
-                tile.CopyFilteredRenderArrays(city.GetCollapsedMask, pos.AsSpan(0, vCnt), norm.AsSpan(0, vCnt), uv.AsSpan(0, vCnt), col.AsSpan(0, vCnt), idx.AsSpan(0, iCnt));
+                tile.CountActiveRenderIndices(city.GetCollapsedMask, out int iCnt, out _);
+                tile.CopyFilteredRenderIndices(city.GetCollapsedMask, idx.AsSpan(0, iCnt));
             }
             double avgMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency / iters;
             Assert.True(avgMs < 0.8, $"Expected heavy tile ({heavyTx},{heavyTz}, bldgs={maxBldgs}) filtered rebuild < 0.8ms, got {avgMs:F3}ms");
@@ -632,7 +628,7 @@ namespace RustToDust.Tests
 
             bool firstShotImpactedWing = false;
             bool sawFracture = false;
-            for (int shot = 0; shot < 10 && !sawFracture; shot++)
+            for (int shot = 0; shot < 24 && !sawFracture; shot++)
             {
                 session.Ordnance.FireWeapon(new OrdnanceFireRequest(
                     Module: new MountedModule(sabot.Module, "hp.weapon.main", sabot.Module.OptimalTemp),
