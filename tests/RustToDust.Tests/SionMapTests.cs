@@ -149,7 +149,8 @@ namespace RustToDust.Tests
             }
             Assert.InRange(hfCount, 1, 45);
             Assert.Equal(hfCount, session.TileSync.ResidentTileCount);
-            Assert.Equal(36, meshCount);
+            Assert.InRange(session.TileSync.ResidentTreeTileCount, 1, 45);
+            Assert.Equal(36 + session.TileSync.ResidentTreeTileCount, meshCount);
 
             // Verify zero contenders, spectators, or drops spawned inside any building
             foreach (var c in state.Contenders)

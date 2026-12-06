@@ -32,6 +32,7 @@ namespace RustToDust.Ymir
         private readonly bool[,] _contenderPvs = new bool[MatchState.ContenderCount, MatchState.ContenderCount];
         private readonly bool[,] _spectatorPvs;
         private readonly List<ISimEvent> _stepEvents = new();
+        private readonly List<TreeStateEvent> _treeEventsScratch = new(16);
         private readonly List<OrdnanceNetEvent> _ordnanceNetScratch = new(64);
         private long _forwardedPodEventId;
         private bool _disposed;
@@ -108,6 +109,10 @@ namespace RustToDust.Ymir
                         : 4;
                     _tileSync.FlushDirtyHeightfields(_world, State.Terrain, maxTilesPerTick: budget);
                 }
+            }
+            if (State.SionTrees is not null)
+            {
+                _tileSync.FlushDirtyTreeTiles(_world, State.SionTrees, maxTilesPerTick: 256);
             }
         }
 
@@ -780,6 +785,7 @@ namespace RustToDust.Ymir
                     Span<bool> immediate = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
                     MarkPhysicsOccupancyTiles(state, needed, immediate);
                     tileSync.SyncNeededTiles(world, state.Terrain, needed, immediate);
+                    tileSync.SyncNeededTreeTiles(world, state.SionTrees, needed, immediate);
                 }
 
                 ulong boxId = StaticBoxStableIdBase;
@@ -868,6 +874,9 @@ namespace RustToDust.Ymir
                     if (c.IsHuman)
                     {
                         _tileSync.EnsureTileRegion(_world, State.Terrain, c.X, c.Z, halfTileRadius: 1);
+                        _tileSync.EnsureTreeTileResident(_world, State.SionTrees,
+                            Math.Clamp((int)MathF.Floor((c.X + SionTreeCatalog.ArenaHalfExtent) / SionTreeCatalog.TileSizeMeters), 0, SionTreeCatalog.TileGrid - 1),
+                            Math.Clamp((int)MathF.Floor((c.Z + SionTreeCatalog.ArenaHalfExtent) / SionTreeCatalog.TileSizeMeters), 0, SionTreeCatalog.TileGrid - 1));
                     }
                     else
                     {
@@ -992,6 +1001,11 @@ namespace RustToDust.Ymir
             MarkPhysicsOccupancyTiles(State, needed, immediate);
             _tileSync.SyncNeededTiles(_world, State.Terrain, needed, immediate, maxNewPrefetchPerTick: 1);
             _tileSync.FlushDirtyHeightfields(_world, State.Terrain, maxTilesPerTick: 4);
+            if (State.SionTrees is not null)
+            {
+                _tileSync.SyncNeededTreeTiles(_world, State.SionTrees, needed, immediate, maxNewPrefetchPerTick: 1);
+                _tileSync.FlushDirtyTreeTiles(_world, State.SionTrees, maxTilesPerTick: 4);
+            }
         }
 
         public DropSurfaceSample QueryDropSurface(float x, float z, float footRadius, float referenceMaxY)
@@ -2092,6 +2106,18 @@ namespace RustToDust.Ymir
                         State.Terrain.StampTrack(c.X, c.Z, c.Yaw, c.Grid.Spec.HalfWidth * 1.4f, 2.5f);
                     }
                 }
+                if (State.SionTrees is { } trees &&
+                    c.Grid.Spec.MassKg >= SionTreeDestructionState.HeavyWalkerMinMassKg &&
+                    !c.TouchdownOnRoof &&
+                    c.Y - c.Grid.Spec.HalfHeight <= groundY + 3.5f)
+                {
+                    _treeEventsScratch.Clear();
+                    float wRad = MathF.Max(c.Grid.Spec.HalfWidth, c.Grid.Spec.HalfLength);
+                    if (trees.ApplyWalkerTrample(c.X, c.Z, wRad, c.Grid.Spec.MassKg, _treeEventsScratch) > 0)
+                    {
+                        EmitTreeStateEvents(_treeEventsScratch);
+                    }
+                }
             }
 
             for (int i = 0; i < State.Spectators.Spectators.Count; i++)
@@ -2119,6 +2145,16 @@ namespace RustToDust.Ymir
                 if (_spectatorWalkers.TryGetValue(s.Id, out var ws))
                 {
                     ws.SyncBodyPoseOnly(new Vector3(s.X, s.Y, s.Z), Quaternion.Normalize(q), view.Mass[lane]);
+                }
+                if (State.SionTrees is { } trees &&
+                    s.Grid.Spec.MassKg >= SionTreeDestructionState.HeavyWalkerMinMassKg)
+                {
+                    _treeEventsScratch.Clear();
+                    float wRad = MathF.Max(s.Grid.Spec.HalfWidth, s.Grid.Spec.HalfLength);
+                    if (trees.ApplyWalkerTrample(s.X, s.Z, wRad, s.Grid.Spec.MassKg, _treeEventsScratch) > 0)
+                    {
+                        EmitTreeStateEvents(_treeEventsScratch);
+                    }
                 }
             }
         }
@@ -3247,6 +3283,15 @@ namespace RustToDust.Ymir
                 return;
             }
 
+            if (State.SionTrees is { } sionTrees && splashDamage > 0f)
+            {
+                _treeEventsScratch.Clear();
+                if (sionTrees.ApplyBlast(center, radius, splashDamage, _treeEventsScratch) > 0)
+                {
+                    EmitTreeStateEvents(_treeEventsScratch);
+                }
+            }
+
             var view = _world.View;
             for (int i = 0; i < State.Contenders.Count; i++)
             {
@@ -3444,6 +3489,36 @@ namespace RustToDust.Ymir
                     Radius = scorchRadius
                 };
                 State.ApplyTerrainStamp(ev, recordInLedger: true);
+                _stepEvents.Add(ev);
+            }
+        }
+
+        void IOrdnanceTargetSink.PrewarmTreeRayTiles(Vector3 origin, Vector3 dir, float distance)
+        {
+            if (State.SionTrees is { } trees)
+            {
+                _tileSync.EnsureTreeTilesAlongRay(_world, trees, origin.X, origin.Z, dir.X, dir.Z, distance);
+            }
+        }
+
+        void IOrdnanceTargetSink.ApplyTreeImpact(ulong targetStableId, Vector3 hitPoint, float splashRadius, float damage)
+        {
+            if (State.SionTrees is { } trees && Box3DPhysicsTileSync.IsTreeTileStableId(targetStableId))
+            {
+                _treeEventsScratch.Clear();
+                if (trees.ApplyBlast(hitPoint, MathF.Max(2.5f, splashRadius), damage, _treeEventsScratch) > 0)
+                {
+                    EmitTreeStateEvents(_treeEventsScratch);
+                }
+            }
+        }
+
+        private void EmitTreeStateEvents(List<TreeStateEvent> events)
+        {
+            for (int i = 0; i < events.Count; i++)
+            {
+                var ev = events[i];
+                State.ScarLedger.RecordTreeState(ev.TreeId, ev.State);
                 _stepEvents.Add(ev);
             }
         }

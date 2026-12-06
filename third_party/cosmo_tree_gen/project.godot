@@ -1,0 +1,39 @@
+; Engine configuration file.
+; It's best edited using the editor UI and not directly,
+; since the parameters that go here are not all obvious.
+;
+; Format:
+;   [section] ; section goes between []
+;   param=value ; assign values to parameters
+
+config_version=5
+
+[application]
+
+config/name="CosmoTreeGen"
+config/version="1.0"
+config/tags=PackedStringArray("addons")
+run/main_scene="uid://c8fxt01sxw6ut"
+config/features=PackedStringArray("4.6", "Forward Plus")
+config/icon="uid://da0ltcru2oqfw"
+
+[debug]
+
+gdscript/warnings/directory_rules={}
+gdscript/warnings/untyped_declaration=1
+gdscript/warnings/unsafe_property_access=1
+gdscript/warnings/unsafe_method_access=1
+gdscript/warnings/unsafe_cast=1
+gdscript/warnings/unsafe_call_argument=1
+
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/cosmo_tree_gen/plugin.cfg")
+
+[physics]
+
+3d/physics_engine="Jolt Physics"
+
+[rendering]
+
+rendering_device/driver.windows="d3d12"

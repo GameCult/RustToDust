@@ -1,0 +1,657 @@
+#!/usr/bin/env python3
+"""
+Offline Swisstopo + Ville de Sion ecological tree placement baker for RustToDust.
+Consumes:
+  - Ville de Sion REST cadastre/arbres_remarquables/MapServer/0 (cached JSON)
+  - Swisstopo TLM_EINZELBAUM + TLM_BODENBEDECKUNG (Wald/Gebueschwald/Gehoelz) + TLM_NUTZUNGSAREAL (Obstanlage)
+  - WSL/BAFU 0.5 m LiDAR NFI VHM (ch.bafu.landesforstinventar-vegetationshoehenmodell_lidar_2022, COG HTTP range crop)
+  - WSL/BAFU 10 m waldmischungsgrad + BAFU uferbestockung (COG HTTP range crop)
+  - assets/maps/sion/heightmap_05m.u16z, buildings_manifest.json, terrain_surface_mask.png, metadata.json
+
+Exports:
+  - assets/maps/sion/trees_sion.bin (RDTR v1 binary, <= 6,500 instances, 0 wild beech)
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import json
+import math
+import os
+import struct
+import subprocess
+import urllib.request
+import zipfile
+import zlib
+from pathlib import Path
+
+import imagecodecs
+import numpy as np
+import pyogrio.raw
+from scipy.ndimage import map_coordinates, maximum_filter
+from shapely import box as shp_box, wkb as shp_wkb
+from shapely.geometry import Point
+from shapely.strtree import STRtree
+import tifffile
+
+ARENA_SIZE_M = 3072.0
+HALF_EXTENT_M = 1536.0
+TILE_GRID = 16
+TILE_SIZE_M = ARENA_SIZE_M / TILE_GRID  # 192.0m
+MAX_TREES = 6500
+
+# Canonical species IDs matching RustToDust.Core.SionTreeSpecies (0..9, 0 wild beech!)
+SP_PINUS_SYLVESTRIS = 0
+SP_QUERCUS_PUBESCENS = 1
+SP_POPULUS_NIGRA = 2
+SP_PLATANUS_ACERIFOLIA = 3
+SP_BETULA_PENDULA = 4
+SP_PICEA_ABIES = 5
+SP_MALUS_ORCHARD = 6
+SP_SEQUOIADENDRON = 7
+SP_CEDRUS = 8
+SP_PLATANUS_MONUMENTAL = 9
+
+SPECIES_NAMES = {
+    0: "PinusSylvestris",
+    1: "QuercusPubescens",
+    2: "PopulusNigra",
+    3: "PlatanusAcerifolia",
+    4: "BetulaPendula",
+    5: "PiceaAbies",
+    6: "MalusOrchard",
+    7: "Sequoiadendron",
+    8: "Cedrus",
+    9: "PlatanusMonumental",
+}
+
+TLM_ZIP_URL = "https://data.geo.admin.ch/ch.swisstopo.swisstlm3d/swisstlm3d_2026-02/swisstlm3d_2026-02_2056_5728.gdb.zip"
+VHM_2022_URL = "https://data.geo.admin.ch/ch.bafu.landesforstinventar-vegetationshoehenmodell_lidar/landesforstinventar-vegetationshoehenmodell_lidar_2022/landesforstinventar-vegetationshoehenmodell_lidar_2022_2056.tif"
+WALDMISCH_URL = "https://data.geo.admin.ch/ch.bafu.landesforstinventar-waldmischungsgrad/landesforstinventar-waldmischungsgrad/landesforstinventar-waldmischungsgrad_2056.tif"
+UFER_URL = "https://data.geo.admin.ch/ch.bafu.gewaesser-uferbestockung_vegetation/gewaesser-uferbestockung_vegetation/gewaesser-uferbestockung_vegetation_2056.tif"
+ARBRES_URL = "https://arcgis.sion.ch/server/rest/services/cadastre/arbres_remarquables/MapServer/0/query?where=1%3D1&outFields=*&returnGeometry=true&outSR=2056&f=json"
+
+
+class HttpRangeFile(io.RawIOBase):
+    def __init__(self, url: str) -> None:
+        self.url = url
+        req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "RustToDust-TreeBaker/1.0"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            self.length = int(r.headers["Content-Length"])
+        self.pos = 0
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        if whence == io.SEEK_SET:
+            self.pos = offset
+        elif whence == io.SEEK_CUR:
+            self.pos += offset
+        elif whence == io.SEEK_END:
+            self.pos = self.length + offset
+        return self.pos
+
+    def tell(self) -> int:
+        return self.pos
+
+    def read(self, size: int = -1) -> bytes:
+        if size is None or size < 0:
+            size = self.length - self.pos
+        if size <= 0 or self.pos >= self.length:
+            return b""
+        end = min(self.length - 1, self.pos + size - 1)
+        req = urllib.request.Request(
+            self.url,
+            headers={"Range": f"bytes={self.pos}-{end}", "User-Agent": "RustToDust-TreeBaker/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=30) as r:
+            data = r.read()
+        self.pos += len(data)
+        return data
+
+
+def read_cog_window(
+    url: str,
+    cache_npz: Path,
+    e0: float,
+    n0: float,
+    e1: float,
+    n1: float,
+    fill_val: float = 0.0,
+) -> tuple[np.ndarray, float, float, float, float]:
+    """Read & cache an LV95 bbox crop from a nationwide COG GeoTIFF via HTTP range requests."""
+    if cache_npz.exists():
+        d = np.load(cache_npz)
+        return d["arr"], float(d["ox"]), float(d["ny"]), float(d["sx"]), float(d["sy"])
+
+    print(f"  [COG crop] {url.split('/')[-1]} -> {cache_npz.name}")
+    f = HttpRangeFile(url)
+    with tifffile.TiffFile(f) as tf:
+        p = tf.pages[0]
+        scale = p.tags["ModelPixelScaleTag"].value
+        tie = p.tags["ModelTiepointTag"].value
+        ox, oy = float(tie[3]), float(tie[4])
+        sx, sy = float(scale[0]), float(scale[1])
+        tw, th = int(p.tilewidth), int(p.tilelength)
+        img_h, img_w = int(p.shape[0]), int(p.shape[1])
+
+        c0 = max(0, int(math.floor((e0 - ox) / sx)))
+        c1 = min(img_w - 1, int(math.ceil((e1 - ox) / sx)))
+        r0 = max(0, int(math.floor((oy - n1) / sy)))
+        r1 = min(img_h - 1, int(math.ceil((oy - n0) / sy)))
+
+        out_h = r1 - r0 + 1
+        out_w = c1 - c0 + 1
+        arr = np.full((out_h, out_w), fill_val, dtype=np.float32)
+
+        tiles_across = (img_w + tw - 1) // tw
+        tr0, tr1 = r0 // th, r1 // th
+        tc0, tc1 = c0 // tw, c1 // tw
+
+        offsets = p.dataoffsets
+        bytecounts = p.databytecounts
+
+        for tr in range(tr0, tr1 + 1):
+            for tc in range(tc0, tc1 + 1):
+                idx = tr * tiles_across + tc
+                bc = int(bytecounts[idx])
+                bo = int(offsets[idx])
+                if bc <= 0 or bo <= 0:
+                    continue
+                f.seek(bo)
+                raw = f.read(bc)
+                decoded = np.squeeze(np.asarray(p.decode(raw, idx)[0]))
+                if decoded.ndim != 2:
+                    decoded = decoded.reshape((th, tw))
+                tile_r0 = tr * th
+                tile_c0 = tc * tw
+                ir0 = max(r0, tile_r0)
+                ir1 = min(r1 + 1, tile_r0 + decoded.shape[0])
+                ic0 = max(c0, tile_c0)
+                ic1 = min(c1 + 1, tile_c0 + decoded.shape[1])
+                patch = decoded[ir0 - tile_r0 : ir1 - tile_r0, ic0 - tile_c0 : ic1 - tile_c0].astype(np.float32)
+                # Replace NaN / huge nodata sentinels with fill_val
+                bad = ~np.isfinite(patch) | (patch < -100.0) | (patch > 5000.0)
+                if np.any(bad):
+                    patch = np.where(bad, fill_val, patch)
+                arr[ir0 - r0 : ir1 - r0, ic0 - c0 : ic1 - c0] = patch
+
+        crop_ox = ox + c0 * sx
+        crop_ny = oy - r0 * sy
+        cache_npz.parent.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(cache_npz, arr=arr, ox=crop_ox, ny=crop_ny, sx=sx, sy=sy)
+        return arr, crop_ox, crop_ny, sx, sy
+
+
+def ensure_tlm_gdb(cache_dir: Path) -> Path:
+    gdb_dir = cache_dir / "swissTLM3D_2026_LV95_LN02.gdb"
+    if gdb_dir.exists():
+        return gdb_dir
+    zip_path = cache_dir / "swisstlm3d_2026-02_2056_5728.gdb.zip"
+    if not zip_path.exists():
+        print(f"  [TLM download] {TLM_ZIP_URL}")
+        subprocess.run(["curl", "-fsSL", "-o", str(zip_path), TLM_ZIP_URL], check=True)
+    print("  [TLM extract] swissTLM3D_2026_LV95_LN02.gdb...")
+    with zipfile.ZipFile(zip_path) as zf:
+        for info in zf.infolist():
+            rel = info.filename.replace("\\", "/")
+            if rel.endswith("/"):
+                continue
+            target = cache_dir / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info) as src, open(target, "wb") as dst:
+                dst.write(src.read())
+    return gdb_dir
+
+
+def load_heightmap_u16z(path: Path) -> tuple[np.ndarray, int]:
+    raw_file = path.read_bytes()
+    magic, ver, grid_res, min_y, scale, raw_bytes = struct.unpack("<4sIIffI", raw_file[:24])
+    assert magic == b"RDHM" and ver == 2, f"Bad RDHM header in {path}"
+    decompressed = zlib.decompress(raw_file[24:])
+    assert len(decompressed) == raw_bytes
+    zz = np.frombuffer(decompressed, dtype="<u2").reshape((grid_res, grid_res)).astype(np.int32)
+    diff = ((zz >> 1) ^ -(zz & 1)).astype(np.int16).astype(np.int32)
+    q = np.empty((grid_res, grid_res), dtype=np.uint16)
+    for r in range(grid_res):
+        pred = int(q[r - 1, 0]) if r > 0 else 0
+        row = q[r]
+        drow = diff[r]
+        for c in range(grid_res):
+            pred = (pred + int(drow[c])) & 0xFFFF
+            row[c] = pred
+    hm = min_y + q.astype(np.float32) * scale
+    return hm, grid_res
+
+
+def sample_bilinear(grid: np.ndarray, wx: float, wz: float) -> float:
+    res = grid.shape[0]
+    fx = np.clip((wx + HALF_EXTENT_M) / ARENA_SIZE_M * (res - 1), 0.0, res - 1.0001)
+    fz = np.clip((wz + HALF_EXTENT_M) / ARENA_SIZE_M * (res - 1), 0.0, res - 1.0001)
+    ix = int(fx)
+    iz = int(fz)
+    tx = fx - ix
+    tz = fz - iz
+    h00 = float(grid[iz, ix])
+    h10 = float(grid[iz, ix + 1])
+    h01 = float(grid[iz + 1, ix])
+    h11 = float(grid[iz + 1, ix + 1])
+    return (h00 * (1 - tx) + h10 * tx) * (1 - tz) + (h01 * (1 - tx) + h11 * tx) * tz
+
+
+def sample_cog(arr: np.ndarray, ox: float, ny: float, sx: float, sy: float, e: float, n: float) -> float:
+    col = int(round((e - ox) / sx))
+    row = int(round((ny - n) / sy))
+    if 0 <= row < arr.shape[0] and 0 <= col < arr.shape[1]:
+        return float(arr[row, col])
+    return 0.0
+
+
+def sample_cog_max(arr: np.ndarray, ox: float, ny: float, sx: float, sy: float, e: float, n: float, rad_px: int = 4) -> float:
+    col = int(round((e - ox) / sx))
+    row = int(round((ny - n) / sy))
+    r0 = max(0, row - rad_px)
+    r1 = min(arr.shape[0], row + rad_px + 1)
+    c0 = max(0, col - rad_px)
+    c1 = min(arr.shape[1], col + rad_px + 1)
+    if r0 >= r1 or c0 >= c1:
+        return 0.0
+    return float(arr[r0:r1, c0:c1].max())
+
+
+def load_arbres_remarquables(cache_dir: Path, script_dir: Path) -> list[dict]:
+    repo_json = script_dir / "arbres_remarquables_sion.json"
+    cache_json = cache_dir / "arbres_remarquables.json"
+    if repo_json.exists():
+        data = json.loads(repo_json.read_text(encoding="utf-8"))
+    elif cache_json.exists():
+        data = json.loads(cache_json.read_text(encoding="utf-8"))
+    else:
+        req = urllib.request.Request(ARBRES_URL, headers={"User-Agent": "RustToDust-TreeBaker/1.0"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            raw = r.read()
+        cache_json.write_bytes(raw)
+        data = json.loads(raw)
+    return data.get("features", [])
+
+
+def map_remarkable_species(nom_latin: str) -> tuple[int, float, float]:
+    """Map Ville de Sion arbres_remarquables Latin name -> (speciesId, minHeightM, trunkRadiusM). Never beech."""
+    low = nom_latin.lower()
+    if "sequoiadendron" in low:
+        return SP_SEQUOIADENDRON, 28.0, 0.88
+    if "cedrus" in low:
+        return SP_CEDRUS, 20.0, 0.68
+    if "platanus" in low:
+        return SP_PLATANUS_MONUMENTAL, 22.0, 0.72
+    if "aesculus" in low:
+        return SP_PLATANUS_MONUMENTAL, 17.5, 0.56
+    if "pinus" in low:
+        return SP_PINUS_SYLVESTRIS, 17.0, 0.44
+    if "quercus" in low:
+        return SP_QUERCUS_PUBESCENS, 15.0, 0.48
+    if "betula" in low:
+        return SP_BETULA_PENDULA, 13.5, 0.28
+    if "abies" in low or "taxus" in low or "picea" in low:
+        return SP_PICEA_ABIES, 12.0, 0.36
+    return SP_PLATANUS_ACERIFOLIA, 16.0, 0.45
+
+
+def morton2d(x: int, y: int) -> int:
+    def part1by1(n: int) -> int:
+        n &= 0xFFFF
+        n = (n | (n << 8)) & 0x00FF00FF
+        n = (n | (n << 4)) & 0x0F0F0F0F
+        n = (n | (n << 2)) & 0x33333333
+        n = (n | (n << 1)) & 0x55555555
+        return n
+    return part1by1(x) | (part1by1(y) << 1)
+
+
+def deterministic_rng(e: float, n: float) -> float:
+    h = hashlib.blake2b(f"{e:.2f},{n:.2f}".encode(), digest_size=4).digest()
+    return int.from_bytes(h, "little") / 4294967296.0
+
+
+def classify_species(
+    wx: float,
+    wz: float,
+    e: float,
+    n: float,
+    ground_y: float,
+    slope: float,
+    conifer_pct: float,
+    is_riparian: bool,
+    is_orchard: bool,
+    rock_mask: float,
+    u: float,
+) -> tuple[int, float]:
+    """Assign authentic Sion species (NO wild beech!) and realistic trunk radius."""
+    if is_orchard:
+        return SP_MALUS_ORCHARD, 0.14 + 0.06 * u
+
+    if is_riparian:
+        if u < 0.68:
+            return SP_POPULUS_NIGRA, 0.32 + 0.14 * u
+        return SP_BETULA_PENDULA, 0.18 + 0.08 * u
+
+    # Dry rocky hills (Valere, Tourbillon, south-facing limestone slopes)
+    in_valere_tourbillon = (-350.0 <= wx <= 550.0) and (-450.0 <= wz <= 250.0) and ground_y > 22.0
+    if in_valere_tourbillon or rock_mask > 0.30 or (slope > 0.24 and ground_y < 110.0):
+        if conifer_pct >= 55.0 or (u < 0.44 and ground_y > 35.0):
+            return SP_PINUS_SYLVESTRIS, 0.28 + 0.12 * u
+        return SP_QUERCUS_PUBESCENS, 0.26 + 0.14 * u
+
+    # Higher slopes / ravines -> PinusSylvestris + PiceaAbies
+    if ground_y > 90.0 or conifer_pct >= 55.0:
+        if conifer_pct >= 72.0 or (ground_y > 125.0 and u < 0.62):
+            return SP_PICEA_ABIES, 0.27 + 0.13 * u
+        return SP_PINUS_SYLVESTRIS, 0.28 + 0.12 * u
+
+    # Valley floor / urban parks & avenues (Planta, Old Town, Vissigen, Ronquoz)
+    if ground_y < 18.0:
+        if u < 0.46:
+            return SP_PLATANUS_ACERIFOLIA, 0.32 + 0.14 * u
+        if u < 0.76:
+            return SP_POPULUS_NIGRA, 0.29 + 0.12 * u
+        if u < 0.92:
+            return SP_BETULA_PENDULA, 0.17 + 0.08 * u
+        return SP_PINUS_SYLVESTRIS, 0.28 + 0.08 * u
+
+    # Mid-slopes / vineyards & hedgerows
+    if u < 0.45:
+        return SP_QUERCUS_PUBESCENS, 0.26 + 0.12 * u
+    if u < 0.78:
+        return SP_PINUS_SYLVESTRIS, 0.28 + 0.11 * u
+    return SP_BETULA_PENDULA, 0.17 + 0.08 * u
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cache-dir", type=Path, default=Path.home() / "nibu-ci" / "sion-cache")
+    parser.add_argument("--sion-dir", type=Path, default=Path(__file__).resolve().parents[3] / "assets" / "maps" / "sion")
+    args = parser.parse_args()
+
+    script_dir = Path(__file__).resolve().parent
+    sion_dir: Path = args.sion_dir
+    cache_dir: Path = args.cache_dir
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    meta = json.loads((sion_dir / "metadata.json").read_text(encoding="utf-8"))
+    cE = float(meta["centerE"])
+    cN = float(meta["centerN"])
+    e0, e1 = cE - HALF_EXTENT_M, cE + HALF_EXTENT_M
+    n0, n1 = cN - HALF_EXTENT_M, cN + HALF_EXTENT_M
+    bbox = (e0, n0, e1, n1)
+
+    print("[TreeBaker] Loading heightmap_05m.u16z, buildings_manifest.json & terrain_surface_mask.png...")
+    hm, hm_res = load_heightmap_u16z(sion_dir / "heightmap_05m.u16z")
+    grad_z, grad_x = np.gradient(hm, 0.5)
+    slope_grid = np.hypot(grad_x, grad_z).astype(np.float32)
+
+    mask_rgba = imagecodecs.png_decode((sion_dir / "terrain_surface_mask.png").read_bytes()).astype(np.float32) / 255.0
+    rock_grid = mask_rgba[..., 0]
+    asphalt_grid = mask_rgba[..., 2]
+    water_grid = mask_rgba[..., 3]
+
+    bldg_data = json.loads((sion_dir / "buildings_manifest.json").read_text(encoding="utf-8"))
+    bldg_boxes = []
+    bldg_boxes_padded = []
+    for b in bldg_data["buildings"]:
+        cx, _, cz = b["center"]
+        hx, _, hz = b["size"][0] * 0.5, b["size"][1] * 0.5, b["size"][2] * 0.5
+        bldg_boxes.append(shp_box(cx - hx, cz - hz, cx + hx, cz + hz))
+        bldg_boxes_padded.append(shp_box(cx - hx - 1.2, cz - hz - 1.2, cx + hx + 1.2, cz + hz + 1.2))
+    bldg_tree = STRtree(bldg_boxes)
+    bldg_pad_tree = STRtree(bldg_boxes_padded)
+
+    def is_blocked_xz(wx: float, wz: float, pad: bool = True) -> bool:
+        if abs(wx) >= HALF_EXTENT_M - 3.0 or abs(wz) >= HALF_EXTENT_M - 3.0:
+            return True
+        if sample_bilinear(water_grid, wx, wz) >= 0.40:
+            return True
+        pt = Point(wx, wz)
+        tree = bldg_pad_tree if pad else bldg_tree
+        hits = tree.query(pt, predicate="intersects")
+        return len(hits) > 0
+
+    print("[TreeBaker] Fetching/caching Swisstopo COGs (VHM 2022, waldmischungsgrad, uferbestockung)...")
+    vhm_arr, vhm_ox, vhm_ny, vhm_sx, vhm_sy = read_cog_window(VHM_2022_URL, cache_dir / "sion_vhm_2022.npz", e0, n0, e1, n1, 0.0)
+    wmg_arr, wmg_ox, wmg_ny, wmg_sx, wmg_sy = read_cog_window(WALDMISCH_URL, cache_dir / "sion_waldmisch.npz", e0, n0, e1, n1, 50.0)
+    ufer_arr, ufer_ox, ufer_ny, ufer_sx, ufer_sy = read_cog_window(UFER_URL, cache_dir / "sion_ufer.npz", e0, n0, e1, n1, 0.0)
+
+    print("[TreeBaker] Reading swissTLM3D TLM_EINZELBAUM, TLM_BODENBEDECKUNG & TLM_NUTZUNGSAREAL...")
+    gdb_path = ensure_tlm_gdb(cache_dir)
+    _, _, ein_geoms, _ = pyogrio.raw.read(str(gdb_path), layer="TLM_EINZELBAUM", bbox=bbox)
+
+    bb_meta, _, bb_geoms, bb_fields = pyogrio.raw.read(str(gdb_path), layer="TLM_BODENBEDECKUNG", bbox=bbox)
+    bb_obj_idx = list(bb_meta["fields"]).index("OBJEKTART")
+    forest_polys = []
+    water_polys = []
+    for g_bytes, obj in zip(bb_geoms, bb_fields[bb_obj_idx]):
+        if obj in (12, 13, 6, 14):  # Wald, Wald offen, Gebueschwald, Gehoelz
+            forest_polys.append(shp_wkb.loads(g_bytes))
+        elif obj in (1, 2):  # Stehendes / Fliessgewaesser
+            water_polys.append(shp_wkb.loads(g_bytes))
+    forest_tree = STRtree(forest_polys) if forest_polys else None
+    tlm_water_tree = STRtree(water_polys) if water_polys else None
+
+    na_meta, _, na_geoms, na_fields = pyogrio.raw.read(str(gdb_path), layer="TLM_NUTZUNGSAREAL", bbox=bbox)
+    na_obj_idx = list(na_meta["fields"]).index("OBJEKTART")
+    orchard_polys = []
+    for g_bytes, obj in zip(na_geoms, na_fields[na_obj_idx]):
+        if obj == 15:  # Obstanlage
+            orchard_polys.append(shp_wkb.loads(g_bytes))
+    orchard_tree = STRtree(orchard_polys) if orchard_polys else None
+
+    def is_in_tlm_water(e: float, n: float) -> bool:
+        if tlm_water_tree is None:
+            return False
+        return len(tlm_water_tree.query(Point(e, n), predicate="intersects")) > 0
+
+    def is_in_orchard(e: float, n: float) -> bool:
+        if orchard_tree is None:
+            return False
+        return len(orchard_tree.query(Point(e, n), predicate="intersects")) > 0
+
+    placed: list[dict] = []
+    # Spatial hash grid (cell = 8m) for fast min-spacing deduplication
+    cell_m = 8.0
+    grid_buckets: dict[tuple[int, int], list[tuple[float, float]]] = {}
+
+    def too_close(wx: float, wz: float, min_dist: float) -> bool:
+        cx = int(math.floor(wx / cell_m))
+        cz = int(math.floor(wz / cell_m))
+        r_cells = int(math.ceil(min_dist / cell_m))
+        md2 = min_dist * min_dist
+        for dz in range(-r_cells, r_cells + 1):
+            for dx in range(-r_cells, r_cells + 1):
+                pts = grid_buckets.get((cx + dx, cz + dz))
+                if not pts:
+                    continue
+                for px, pz in pts:
+                    if (px - wx) ** 2 + (pz - wz) ** 2 < md2:
+                        return True
+        return False
+
+    def add_tree(wx: float, wz: float, height_m: float, radius_m: float, species: int, variant: int, yaw: float) -> None:
+        tx = max(0, min(TILE_GRID - 1, int(math.floor((wx + HALF_EXTENT_M) / TILE_SIZE_M))))
+        tz = max(0, min(TILE_GRID - 1, int(math.floor((wz + HALF_EXTENT_M) / TILE_SIZE_M))))
+        y = sample_bilinear(hm, wx, wz)
+        placed.append({
+            "tx": tx,
+            "tz": tz,
+            "x": wx,
+            "y": y,
+            "z": wz,
+            "yaw": yaw,
+            "height": height_m,
+            "radius": radius_m,
+            "species": species,
+            "variant": variant,
+        })
+        cx = int(math.floor(wx / cell_m))
+        cz = int(math.floor(wz / cell_m))
+        grid_buckets.setdefault((cx, cz), []).append((wx, wz))
+
+    # 1. Ville de Sion Arbres Remarquables (exact coordinates!)
+    arbres = load_arbres_remarquables(cache_dir, script_dir)
+    remark_count = 0
+    for feat in arbres:
+        geom = feat.get("geometry") or {}
+        attrs = feat.get("attributes") or {}
+        e = float(geom.get("x", 0.0))
+        n = float(geom.get("y", 0.0))
+        if not (e0 + 4.0 <= e <= e1 - 4.0 and n0 + 4.0 <= n <= n1 - 4.0):
+            continue
+        wx = e - cE
+        wz = cN - n
+        if is_blocked_xz(wx, wz, pad=False) or is_in_tlm_water(e, n):
+            continue
+        sp, min_h, rad = map_remarkable_species(str(attrs.get("nom_latin", "")))
+        vhm_h = sample_cog_max(vhm_arr, vhm_ox, vhm_ny, vhm_sx, vhm_sy, e, n, rad_px=5)
+        h = max(min_h, min(36.0, vhm_h if vhm_h >= 4.5 else min_h))
+        u = deterministic_rng(e, n)
+        add_tree(wx, wz, h, rad, sp, 0, u * math.tau)
+        remark_count += 1
+    print(f"  Placed {remark_count} Ville de Sion arbres remarquables inside arena")
+
+    # 2. TLM_EINZELBAUM (isolated, avenue & hedgerow trees >= 5m)
+    ein_candidates: list[tuple[float, float, float, float, float]] = []
+    for g_bytes in ein_geoms:
+        pt = shp_wkb.loads(g_bytes)
+        e, n = float(pt.x), float(pt.y)
+        if not (e0 + 4.0 <= e <= e1 - 4.0 and n0 + 4.0 <= n <= n1 - 4.0):
+            continue
+        wx = e - cE
+        wz = cN - n
+        if is_blocked_xz(wx, wz, pad=True) or is_in_tlm_water(e, n):
+            continue
+        vhm_h = sample_cog_max(vhm_arr, vhm_ox, vhm_ny, vhm_sx, vhm_sy, e, n, rad_px=4)
+        ein_candidates.append((e, n, wx, wz, vhm_h))
+
+    # Prioritize orchard trees and dominant canopy heights deterministically across the valley
+    ein_candidates.sort(key=lambda item: (0 if is_in_orchard(item[0], item[1]) else 1, -item[4], item[0], item[1]))
+    ein_count = 0
+    ein_cap = 3800
+    for e, n, wx, wz, vhm_h in ein_candidates:
+        if len(placed) >= MAX_TREES or ein_count >= ein_cap:
+            break
+        if too_close(wx, wz, 9.5):
+            continue
+        u = deterministic_rng(e, n)
+        ground_y = sample_bilinear(hm, wx, wz)
+        slope = sample_bilinear(slope_grid, wx, wz)
+        rock = sample_bilinear(rock_grid, wx, wz)
+        conifer = sample_cog(wmg_arr, wmg_ox, wmg_ny, wmg_sx, wmg_sy, e, n)
+        ufer = sample_cog(ufer_arr, ufer_ox, ufer_ny, ufer_sx, ufer_sy, e, n)
+        is_rip = (1.0 <= ufer <= 105.0) and ((int(round(ufer)) % 100) == 1)
+        is_orch = is_in_orchard(e, n)
+        sp, rad = classify_species(wx, wz, e, n, ground_y, slope, conifer, is_rip, is_orch, rock, u)
+        h = vhm_h if 4.5 <= vhm_h <= 32.0 else (5.5 + 1.8 * u if sp == SP_MALUS_ORCHARD else 10.5 + 8.0 * u)
+        if sp == SP_MALUS_ORCHARD:
+            h = min(h, 7.5)
+        var = 0 if ((int(round(e * 10)) + int(round(n * 10))) & 1) == 0 else 1
+        add_tree(wx, wz, h, rad, sp, var, u * math.tau)
+        ein_count += 1
+    print(f"  Placed {ein_count} TLM_EINZELBAUM trees (from {len(ein_candidates)} valid points)")
+
+    # 3. 0.5 m LiDAR NFI VHM canopy maxima inside TLM_BODENBEDECKUNG forest & uferbestockung
+    # Find local maxima on the 0.5m VHM grid (window 15 px = 7.5m spacing)
+    vhm_clean = np.where((vhm_arr >= 4.5) & (vhm_arr <= 38.0), vhm_arr, 0.0)
+    local_max = maximum_filter(vhm_clean, size=15)
+    peaks = np.argwhere((vhm_clean >= 4.5) & (vhm_clean == local_max))
+    # Sort peaks by height descending so dominant canopy tops win budget up to MAX_TREES
+    peak_heights = vhm_clean[peaks[:, 0], peaks[:, 1]]
+    order = np.argsort(-peak_heights)
+
+    forest_count = 0
+    for idx in order:
+        if len(placed) >= MAX_TREES:
+            break
+        r, c = int(peaks[idx, 0]), int(peaks[idx, 1])
+        h = float(peak_heights[idx])
+        e = vhm_ox + c * vhm_sx
+        n = vhm_ny - r * vhm_sy
+        if not (e0 + 4.0 <= e <= e1 - 4.0 and n0 + 4.0 <= n <= n1 - 4.0):
+            continue
+        wx = e - cE
+        wz = cN - n
+        if too_close(wx, wz, 8.0):
+            continue
+        if is_blocked_xz(wx, wz, pad=True) or is_in_tlm_water(e, n):
+            continue
+        if sample_bilinear(asphalt_grid, wx, wz) >= 0.55:
+            continue
+
+        ufer = sample_cog(ufer_arr, ufer_ox, ufer_ny, ufer_sx, ufer_sy, e, n)
+        in_forest = forest_tree is not None and len(forest_tree.query(Point(e, n), predicate="intersects")) > 0
+        is_rip = (1.0 <= ufer <= 105.0) and ((int(round(ufer)) % 100) == 1)
+        is_orch = is_in_orchard(e, n)
+        if not in_forest and not is_rip and not is_orch:
+            continue
+
+        u = deterministic_rng(e, n)
+        ground_y = sample_bilinear(hm, wx, wz)
+        slope = sample_bilinear(slope_grid, wx, wz)
+        rock = sample_bilinear(rock_grid, wx, wz)
+        conifer = sample_cog(wmg_arr, wmg_ox, wmg_ny, wmg_sx, wmg_sy, e, n)
+        sp, rad = classify_species(wx, wz, e, n, ground_y, slope, conifer, is_rip and not in_forest, is_orch, rock, u)
+        var = 0 if ((int(round(e * 10)) + int(round(n * 10))) & 1) == 0 else 1
+        add_tree(wx, wz, h, rad, sp, var, u * math.tau)
+        forest_count += 1
+
+    print(f"  Placed {forest_count} VHM LiDAR canopy maxima trees (total={len(placed)})")
+
+    # Sort deterministically by (Tx, Tz, MortonIdx)
+    placed.sort(key=lambda t: (
+        t["tx"],
+        t["tz"],
+        morton2d(
+            max(0, min(65535, int((t["x"] + HALF_EXTENT_M) / ARENA_SIZE_M * 65535))),
+            max(0, min(65535, int((t["z"] + HALF_EXTENT_M) / ARENA_SIZE_M * 65535))),
+        ),
+        t["x"],
+        t["z"],
+    ))
+
+    assert len(placed) <= MAX_TREES, f"Exceeded {MAX_TREES}: {len(placed)}"
+    assert all(0 <= t["species"] <= 9 for t in placed), "Invalid species ID"
+
+    # Pack RDTR v1 binary
+    header = struct.pack("<4sIII", b"RDTR", 1, len(placed), 0)
+    chunks = [header]
+    sp_counts = [0] * 10
+    for tree_id, t in enumerate(placed):
+        sp_counts[t["species"]] += 1
+        chunks.append(struct.pack(
+            "<HBBffffffBB",
+            tree_id,
+            t["tx"],
+            t["tz"],
+            t["x"],
+            t["y"],
+            t["z"],
+            t["yaw"],
+            t["height"],
+            t["radius"],
+            t["species"],
+            t["variant"],
+        ))
+    out_path = sion_dir / "trees_sion.bin"
+    out_bytes = b"".join(chunks)
+    out_path.write_bytes(out_bytes)
+
+    print(f"[TreeBaker] Wrote {out_path} ({len(out_bytes):,} bytes, {len(placed)} trees)")
+    for sid, cnt in enumerate(sp_counts):
+        print(f"  Species {sid} ({SPECIES_NAMES[sid]}): {cnt}")
+
+
+if __name__ == "__main__":
+    main()

@@ -13,3 +13,8 @@ font assets under their respective licenses:
    Copyright (C) HarfBuzz Authors (Behdad Esfahbod, Google Inc., Red Hat Inc., et al.)
    License: HarfBuzz "Old MIT" License
    Full license text: assets/fonts/HARFBUZZ-COPYING.txt
+
+3. Cosmo Tree Gen (upstream commit 33d6dc819ae79d5fff21d8b98407857cc2fc4d99, extended for RustToDust)
+   Copyright (c) 2026 CosmonautFrog (https://github.com/FrogCosmonaut/cosmo_tree_gen)
+   License: MIT License
+   Full license text: third_party/cosmo_tree_gen/LICENSE.md

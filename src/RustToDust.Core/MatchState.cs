@@ -368,6 +368,10 @@ namespace RustToDust.Core
             if (mapKind == ArenaMapKind.Sion)
             {
                 SionMap = SionMapLoader.Load();
+                if (SionMap.Trees.Count > 0)
+                {
+                    SionTrees = new SionTreeDestructionState(SionMap.Trees);
+                }
                 Terrain = TerrainField.LoadSharedHeightmap(
                     SionMap.Metadata.SizeMeters,
                     SionMap.Metadata.GridRes,
@@ -546,12 +550,27 @@ namespace RustToDust.Core
 
         public TerrainField Terrain { get; }
         public ArenaScarLedger ScarLedger { get; }
+        public SionTreeDestructionState? SionTrees { get; }
         public List<ContenderState> Contenders { get; } = new();
 
         public void ApplyPersistentScars(ArenaScarLedgerSnapshot snapshot)
         {
             ScarLedger.LoadFromSnapshot(snapshot);
             ScarLedger.ApplyToTerrain(Terrain);
+            SionTrees?.ApplyScarEntries(ScarLedger.Trees.Values);
+        }
+
+        public bool ApplyTreeState(ushort treeId, SionTreeState state, bool recordInLedger = true)
+        {
+            if (SionTrees is null || !SionTrees.SetState(treeId, state))
+            {
+                return false;
+            }
+            if (recordInLedger)
+            {
+                ScarLedger.RecordTreeState(treeId, (byte)state);
+            }
+            return true;
         }
 
         public void ApplyTerrainStamp(TerrainStampEvent stamp, bool recordInLedger = true)
@@ -580,6 +599,7 @@ namespace RustToDust.Core
         public void RepairArenaScars()
         {
             Terrain.ClearDynamicScars();
+            SionTrees?.RepairAll();
             ScarLedger.Clear();
         }
 

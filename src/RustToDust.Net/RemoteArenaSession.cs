@@ -964,6 +964,10 @@ namespace RustToDust.Net
             {
                 _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, local.X, local.Z, halfTileRadius: 1);
             }
+            if (_viewState.SionTrees is not null)
+            {
+                _predTileSync.SyncTreeWindow(_predWorld, _viewState.SionTrees, local.X, local.Z, halfTileRadius: 1);
+            }
             _predBody = null;
             _predWalker = null;
             _predChassisId = string.Empty;
@@ -1202,6 +1206,10 @@ namespace RustToDust.Net
             {
                 _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, local.X, local.Z, halfTileRadius: 1);
             }
+            if (_viewState.SionTrees is not null)
+            {
+                _predTileSync.SyncTreeWindow(_predWorld, _viewState.SionTrees, local.X, local.Z, halfTileRadius: 1);
+            }
             _predWorld.Step(ArenaSession.FixedDt, subSteps);
             ArenaSession.SyncContenderPoseFromLane(local, _predWorld.View, _predBody.Value.Lane, _predWalker);
         }
@@ -1294,6 +1302,10 @@ namespace RustToDust.Net
             if (_predWorld is not null && _viewState.Terrain.IsHeightmapMode)
             {
                 _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, local.X, local.Z, halfTileRadius: 1);
+            }
+            if (_predWorld is not null && _viewState.SionTrees is not null)
+            {
+                _predTileSync.SyncTreeWindow(_predWorld, _viewState.SionTrees, local.X, local.Z, halfTileRadius: 1);
             }
             SpawnLocalPredictionBody(pkt.LocalPos, pkt.LocalRot, pkt.LocalVel, pkt.LocalAngVel);
 
@@ -1654,11 +1666,22 @@ namespace RustToDust.Net
                     case TerrainStampEvent stamp:
                         ApplyTerrainStamp(stamp);
                         break;
+                    case TreeStateEvent treeEv:
+                        if (_viewState.ApplyTreeState(treeEv.TreeId, (SionTreeState)treeEv.State, recordInLedger: true) &&
+                            _predWorld is not null && _viewState.SionTrees is not null)
+                        {
+                            _predTileSync.FlushDirtyTreeTiles(_predWorld, _viewState.SionTrees, maxTilesPerTick: 16);
+                        }
+                        break;
                     case ArenaRepairEvent:
                         _viewState.RepairArenaScars();
                         if (_predWorld is not null && _viewState.Terrain.IsHeightmapMode)
                         {
                             _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, LocalContender.X, LocalContender.Z, halfTileRadius: 1);
+                        }
+                        if (_predWorld is not null && _viewState.SionTrees is not null)
+                        {
+                            _predTileSync.FlushDirtyTreeTiles(_predWorld, _viewState.SionTrees, maxTilesPerTick: 16);
                         }
                         break;
                     case DropSpawnedEvent ds:

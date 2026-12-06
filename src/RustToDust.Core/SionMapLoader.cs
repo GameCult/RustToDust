@@ -99,7 +99,8 @@ namespace RustToDust.Core
             float baseDemMinY,
             float baseDemScale,
             SionBuildingAabb[] buildings,
-            SionCollisionMesh[] collisionMeshes)
+            SionCollisionMesh[] collisionMeshes,
+            SionTreeCatalog? trees = null)
         {
             DirectoryPath = directoryPath;
             Metadata = metadata;
@@ -111,6 +112,7 @@ namespace RustToDust.Core
                 : $"sion:{metadata.GridRes}:{metadata.CellSizeMeters:F3}";
             _buildings = buildings;
             CollisionMeshes = collisionMeshes;
+            Trees = trees ?? SionTreeCatalog.Empty;
 
             _halfExtent = metadata.SizeMeters * 0.5f;
             _cellSize = metadata.SizeMeters / SpatialGridRes;
@@ -153,6 +155,7 @@ namespace RustToDust.Core
         public float SampleBaseDemAtIndex(int index) => BaseDemMinY + _baseDem[index] * BaseDemScale;
         public IReadOnlyList<SionBuildingAabb> Buildings => _buildings;
         public IReadOnlyList<SionCollisionMesh> CollisionMeshes { get; }
+        public SionTreeCatalog Trees { get; }
 
         public bool IsInsideAnyBuildingXz(float x, float z, float padding = 0f)
         {
@@ -378,7 +381,12 @@ namespace RustToDust.Core
                 colMeshes[i] = LoadRcolFile(colPath, t.Tx, t.Tz);
             }
 
-            var data = new SionMapData(root, meta, baseDem, demMinY, demScale, buildings, colMeshes);
+            string treesPath = Path.Combine(root, "trees_sion.bin");
+            SionTreeCatalog trees = File.Exists(treesPath)
+                ? SionTreeCatalog.LoadBinary(treesPath)
+                : SionTreeCatalog.Empty;
+
+            var data = new SionMapData(root, meta, baseDem, demMinY, demScale, buildings, colMeshes, trees);
             lock (CacheLock)
             {
                 Cache[root] = data;

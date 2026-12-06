@@ -138,6 +138,21 @@ namespace RustToDust.Core
             IsDirty = true;
         }
 
+        public void RecordTreeState(ushort treeId, byte state)
+        {
+            if (_trees.TryGetValue(treeId, out var existing) && existing.State == state)
+            {
+                return;
+            }
+            _trees[treeId] = new TreeScarEntry
+            {
+                TreeId = treeId,
+                State = state
+            };
+            LedgerRevision++;
+            IsDirty = true;
+        }
+
         public void Clear()
         {
             _terrain.Clear();

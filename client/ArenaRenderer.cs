@@ -122,6 +122,7 @@ public partial class ArenaRenderer : Node3D
     private StandardMaterial3D _coverMat = null!;
     private StandardMaterial3D _bermMat = null!;
     private StandardMaterial3D _imperialBeaconMat = null!;
+    private ArrayMesh? _fallingLogMesh;
     private MatchState? _builtForState;
     private float _lastSafeRingRadius = -1f;
 
@@ -437,9 +438,68 @@ public partial class ArenaRenderer : Node3D
 
         EmitContinuousActorParticles(session, hasCam, camPos, sampleGroundTint);
         ConsumeDropPodEvents(session, events, camPos, hasCam);
+        ConsumeTreeEvents(state, events, camPos, hasCam);
         UpdateExplosiveRingsAndCores(events, stepDt);
         _particles.AdvanceAndCommit(stepDt);
         _volumetrics.Step(stepDt);
+    }
+
+    private void ConsumeTreeEvents(MatchState state, IReadOnlyList<ISimEvent> events, Vector3 camPos, bool hasCam)
+    {
+        if (state.SionTrees is null)
+        {
+            return;
+        }
+        var trees = state.SionTrees.Catalog;
+        for (int i = 0; i < events.Count; i++)
+        {
+            if (events[i] is not TreeStateEvent te || te.TreeId >= trees.Count)
+            {
+                continue;
+            }
+            var placement = trees.Trees[te.TreeId];
+            Vector3 canopyPos = new(placement.X, placement.Y + placement.HeightM * 0.55f, placement.Z);
+            var st = (SionTreeState)te.State;
+            if (st == SionTreeState.Snapped)
+            {
+                _fallingLogMesh ??= BuildFallingLogMesh();
+                float trunkLen = Math.Clamp(placement.HeightM * 0.48f, 2.2f, 6.5f);
+                float trunkW = Math.Clamp(placement.TrunkRadiusM * 2.0f, 0.28f, 1.4f);
+                Basis rot = Basis.FromEuler(new Vector3(0.25f, placement.Yaw, 0.18f))
+                    .Scaled(new Vector3(trunkW, trunkLen, trunkW));
+                Transform3D xf = new(rot, new Vector3(placement.X, placement.Y + 2.6f, placement.Z));
+                _debris.SpawnDetachedPart(
+                    _fallingLogMesh,
+                    xf,
+                    new Vector3(te.ImpactX, te.ImpactY, te.ImpactZ),
+                    Vector3.Up * 2.5f,
+                    roleIndex: 2f,
+                    impulseScale: 0.75f,
+                    applyScorch: true,
+                    lifetime: 5.0f);
+                _particles.EmitTreeImpactBurst(canopyPos, placement.HeightM, isChar: false, camPos, hasCam);
+            }
+            else if (st == SionTreeState.Charred)
+            {
+                _particles.EmitTreeImpactBurst(canopyPos, placement.HeightM, isChar: true, camPos, hasCam);
+            }
+        }
+    }
+
+    private static ArrayMesh BuildFallingLogMesh()
+    {
+        var cyl = new CylinderMesh
+        {
+            TopRadius = 0.36f,
+            BottomRadius = 0.52f,
+            Height = 1.0f,
+            RadialSegments = 6,
+            Rings = 1
+        };
+        var st = new SurfaceTool();
+        st.Begin(Mesh.PrimitiveType.Triangles);
+        st.AppendFrom(cyl, 0, Transform3D.Identity);
+        return st.Commit();
     }
 
     private VehicleVisualInstance? ResolveEntityVisual(bool isContender, int id) =>

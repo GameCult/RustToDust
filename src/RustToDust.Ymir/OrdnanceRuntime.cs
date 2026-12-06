@@ -103,6 +103,8 @@ namespace RustToDust.Ymir
             bool isSpectatorShooter,
             int shooterEntityId);
         void StampTerrainImpact(float x, float z, float craterRadius, float craterDepth, float scorchRadius);
+        void PrewarmTreeRayTiles(Vector3 origin, Vector3 dir, float distance);
+        void ApplyTreeImpact(ulong targetStableId, Vector3 hitPoint, float splashRadius, float damage);
     }
 
     public struct LiveOrdnanceInstance
@@ -757,6 +759,7 @@ namespace RustToDust.Ymir
             }
 
             Vector3 dir = segDelta / segLen;
+            _sink.PrewarmTreeRayTiles(segStart, dir, segLen);
             Vector3 castOrigin = segStart;
             float remaining = segLen;
             bool skipSelf = inst.Age < 0.25f;
@@ -1191,6 +1194,10 @@ namespace RustToDust.Ymir
             }
             else
             {
+                if (targetKind == HitTargetKind.StaticCover && Box3DPhysicsTileSync.IsTreeTileStableId(targetStableId))
+                {
+                    _sink.ApplyTreeImpact(targetStableId, hitPoint, MathF.Max(2.5f, def.SplashRadius), (def.DirectDamage + def.SplashDamage) * inst.DamageScale);
+                }
                 _sink.EmitNonActorHit(
                     HitTargetKind.StaticCover,
                     targetId,
@@ -1278,6 +1285,7 @@ namespace RustToDust.Ymir
             float range = MathF.Max(5f, def.Range);
             Vector3 castOrigin = muzzle;
             float remainingRange = range;
+            _sink.PrewarmTreeRayTiles(muzzle, dir, range);
             int penetrations = 0;
             ulong lastPenetratedId = 0;
             float currDmgScale = damageScale;
@@ -1500,6 +1508,10 @@ namespace RustToDust.Ymir
                 }
                 else if (hitAny && hitStableId != shooterStableId)
                 {
+                    if (Box3DPhysicsTileSync.IsTreeTileStableId(hitStableId))
+                    {
+                        _sink.ApplyTreeImpact(hitStableId, endPt, MathF.Max(2.5f, def.SplashRadius), (def.DirectDamage + def.SplashDamage) * currDmgScale);
+                    }
                     _sink.EmitNonActorHit(
                         HitTargetKind.StaticCover,
                         (int)hitStableId,
