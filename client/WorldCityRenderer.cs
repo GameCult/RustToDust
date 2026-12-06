@@ -132,9 +132,13 @@ public partial class WorldCityRenderer : Node3D
             for (int i = 0; i < _tiles.Count; i++)
             {
                 var t = _tiles[i];
-                t.BuiltRenderVer = -1;
+                int curVer = destruction is not null ? destruction.TileRenderVersions[t.TileIdx] : 0;
+                if (t.HasCollapsedZones || t.BuiltRenderVer != curVer)
+                {
+                    t.BuiltRenderVer = -1;
+                    t.HasCollapsedZones = false;
+                }
                 t.SyncedDamageVer = -1;
-                t.HasCollapsedZones = false;
                 t.Instance.MaterialOverride = _intactMaterial;
             }
         }

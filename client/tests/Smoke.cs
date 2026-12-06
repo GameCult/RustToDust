@@ -1883,14 +1883,13 @@ public partial class Smoke : Node
         var cam = _main.GetViewport().GetCamera3D();
         Check(cam is not null && cam.Far >= 3600f, $"Expected Camera3D.Far >= 3600m on Sion, got {cam?.Far ?? 0f}");
 
-        var sionMap = sionState.SionMap!;
         foreach (var c in sionState.Contenders)
         {
-            Check(!sionMap.IsInsideAnyBuildingXz(c.X, c.Z, 0f), $"Contender {c.Id} spawned inside building at ({c.X:F1}, {c.Z:F1})");
+            Check(!sionState.IsSolidBuildingAtXz(c.X, c.Z, 0f), $"Contender {c.Id} spawned inside building at ({c.X:F1}, {c.Z:F1})");
         }
         foreach (var d in sionState.GroundDrops)
         {
-            Check(!sionMap.IsInsideAnyBuildingXz(d.X, d.Z, 0f), $"GroundDrop {d.Id} spawned inside building at ({d.X:F1}, {d.Z:F1})");
+            Check(!sionState.IsSolidBuildingAtXz(d.X, d.Z, 0f), $"GroundDrop {d.Id} spawned inside building at ({d.X:F1}, {d.Z:F1})");
         }
 
         Vector2 vpSize = GetViewport().GetVisibleRect().Size;

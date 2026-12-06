@@ -23,6 +23,8 @@ namespace RustToDust.Ymir
         private readonly bool[] _buildingResidentFlags = new bool[MaxTiles];
         private readonly bool[] _buildingTileActivated = new bool[MaxTiles];
         private readonly int[] _syncedBuildingVersions = new int[MaxTiles];
+        private readonly int[] _buildingLastUsedTick = new int[MaxTiles];
+        private int _buildingSyncTick;
         private readonly List<Vector3> _scratchBuildingVerts = new(4096);
         private readonly List<int> _scratchBuildingIndices = new(8192);
 
@@ -30,6 +32,8 @@ namespace RustToDust.Ymir
         private readonly bool[] _treeResidentFlags = new bool[MaxTiles];
         private readonly bool[] _treeTileActivated = new bool[MaxTiles];
         private readonly int[] _syncedTreeVersions = new int[MaxTiles];
+        private readonly int[] _treeLastUsedTick = new int[MaxTiles];
+        private int _treeSyncTick;
         private readonly List<Vector3> _scratchTreeVerts = new(512);
         private readonly List<int> _scratchTreeIndices = new(1536);
 
@@ -102,12 +106,16 @@ namespace RustToDust.Ymir
             Array.Clear(_buildingResidentFlags);
             Array.Clear(_buildingTileActivated);
             Array.Clear(_syncedBuildingVersions);
+            Array.Clear(_buildingLastUsedTick);
+            _buildingSyncTick = 0;
             ResidentBuildingTileCount = 0;
 
             Array.Clear(_treeHandles);
             Array.Clear(_treeResidentFlags);
             Array.Clear(_treeTileActivated);
             Array.Clear(_syncedTreeVersions);
+            Array.Clear(_treeLastUsedTick);
+            _treeSyncTick = 0;
             ResidentTreeTileCount = 0;
         }
 
@@ -205,6 +213,7 @@ namespace RustToDust.Ymir
             }
 
             int idx = tz * SionCityCatalog.TileGrid + tx;
+            _buildingLastUsedTick[idx] = _buildingSyncTick;
             int curVer = city.TileColVersions[idx];
             if (_buildingTileActivated[idx] && _syncedBuildingVersions[idx] == curVer)
             {
@@ -269,13 +278,20 @@ namespace RustToDust.Ymir
             }
 
             const int grid = SionCityCatalog.TileGrid;
+            const int RayTileGraceTicks = 180;
+            _buildingSyncTick++;
             for (int tz = 0; tz < grid; tz++)
             {
                 for (int tx = 0; tx < grid; tx++)
                 {
                     int idx = tz * grid + tx;
                     bool keep = needed[idx] || (!immediate.IsEmpty && immediate[idx]);
-                    if (_buildingTileActivated[idx] && !keep)
+                    if (keep)
+                    {
+                        _buildingLastUsedTick[idx] = _buildingSyncTick;
+                        continue;
+                    }
+                    if (_buildingTileActivated[idx] && (_buildingSyncTick - _buildingLastUsedTick[idx]) > RayTileGraceTicks)
                     {
                         if (_buildingResidentFlags[idx])
                         {
@@ -498,6 +514,7 @@ namespace RustToDust.Ymir
             }
 
             int idx = tz * SionTreeCatalog.TileGrid + tx;
+            _treeLastUsedTick[idx] = _treeSyncTick;
             int curVer = trees.TileColVersions[idx];
             if (_treeTileActivated[idx] && _syncedTreeVersions[idx] == curVer)
             {
@@ -548,13 +565,20 @@ namespace RustToDust.Ymir
             }
 
             const int grid = SionTreeCatalog.TileGrid;
+            const int RayTileGraceTicks = 180;
+            _treeSyncTick++;
             for (int tz = 0; tz < grid; tz++)
             {
                 for (int tx = 0; tx < grid; tx++)
                 {
                     int idx = tz * grid + tx;
                     bool keep = needed[idx] || (!immediate.IsEmpty && immediate[idx]);
-                    if (_treeTileActivated[idx] && !keep)
+                    if (keep)
+                    {
+                        _treeLastUsedTick[idx] = _treeSyncTick;
+                        continue;
+                    }
+                    if (_treeTileActivated[idx] && (_treeSyncTick - _treeLastUsedTick[idx]) > RayTileGraceTicks)
                     {
                         if (_treeResidentFlags[idx])
                         {
