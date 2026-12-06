@@ -270,6 +270,7 @@ void main() {
 
     // Exact per-pixel capsule intersections sorted ascending by t0 for monotonic sweep-line
     uint hitPack[MAX_TILE_EMITTERS];
+    float hitT0[MAX_TILE_EMITTERS];
     float hitT1[MAX_TILE_EMITTERS];
     uint hitCount = 0u;
     float tEndMax = 0.0;
@@ -286,10 +287,12 @@ void main() {
                 uint ins = hitCount;
                 while (ins > 0u && hitPack[ins - 1u] > key) {
                     hitPack[ins] = hitPack[ins - 1u];
+                    hitT0[ins] = hitT0[ins - 1u];
                     hitT1[ins] = hitT1[ins - 1u];
                     ins--;
                 }
                 hitPack[ins] = key;
+                hitT0[ins] = t0;
                 hitT1[ins] = t1;
                 hitCount++;
                 tEndMax = max(tEndMax, t1);
@@ -302,9 +305,12 @@ void main() {
         return;
     }
 
-    // Interleaved Gradient Noise temporal jitter
-    float frameF = float(u_frame.tileGridParams.w & 63u);
-    float ign = fract(52.9829189 * fract(dot(vec2(px) + 5.588238 * frameF, vec2(0.06711056, 0.00583715))));
+    // Decorrelated spatial-temporal PCG + R2 jitter (eliminates IGN period-2 X checkerboard)
+    uint frameIdx = u_frame.tileGridParams.w;
+    uvec2 hp = uvec2(px) ^ (uvec2(frameIdx) * uvec2(1664525u, 1013904223u));
+    uint h = hp.x * 374761393u + hp.y * 668265263u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    float jitter = fract(float(h ^ (h >> 16)) * (1.0 / 4294967296.0) + 0.7548776662 * float(frameIdx & 63u));
 
     float elapsed = u_frame.camPosTime.w;
     vec3 sunDir = u_frame.sunDirIntensity.xyz;
@@ -324,28 +330,51 @@ void main() {
     int maxSteps = clamp(int(u_frame.qualityParams.x), 1, 64);
     int maxIter = clamp(max(int(u_frame.qualityParams.y), maxSteps * 2), 1, 96);
     float stepScale = 10.0 / max(float(maxSteps), 1.0);
+    int stepCap = maxSteps;
+    int iterCap = maxIter;
 
-    while ((nextIdx < hitCount || activeMask != 0u) && t < tEndMax && T >= 0.03 && steps < maxSteps && iter < maxIter) {
+    while ((nextIdx < hitCount || activeMask != 0u) && t < tEndMax && T >= 0.03 && steps < stepCap && iter < iterCap) {
         // Empty-space jump directly to nextIdx's t0 whenever no emitter is currently active
         if (activeMask == 0u) {
-            float minNext = uintBitsToFloat(hitPack[nextIdx] & 0xFFFFFFE0u);
-            float nextT1 = hitT1[nextIdx];
-            float chord = max(0.0, nextT1 - minNext);
-            float dsLeap = max(0.16, max(0.42, 0.32 + 0.014 * minNext) * stepScale);
-            float jitter = ign * min(dsLeap, max(0.05, chord * 0.45));
-            t = min(max(t, minNext) + jitter, tEndMax - 1e-4);
+            float minNext = hitT0[nextIdx];
+            t = min(max(t, minNext), tEndMax - 1e-4);
             if (t >= tEndMax) {
                 break;
             }
         }
 
         float ds = max(0.16, max(0.42, 0.32 + 0.014 * t) * stepScale);
-        float tLo = t - 0.5 * ds;
-        float tHi = t + 0.5 * ds;
+        if (activeMask == 0u && nextIdx < hitCount) {
+            VolumetricEmitter emNext = sEmitters[hitPack[nextIdx] & 0x1Fu];
+            float rNext = max(emNext.posRadius.w, emNext.params.y);
+            if (rNext <= 3.0) {
+                float chordNext = max(0.06, hitT1[nextIdx] - hitT0[nextIdx]);
+                ds = min(ds, max(0.06, chordNext * (1.0 / 6.0)));
+                stepCap = max(stepCap, min(16, maxSteps + 6));
+                iterCap = max(iterCap, stepCap * 2);
+            }
+        } else {
+            uint amStep = activeMask;
+            while (amStep != 0u) {
+                int bit = findLSB(amStep);
+                amStep &= amStep - 1u;
+                VolumetricEmitter emAct = sEmitters[hitPack[bit] & 0x1Fu];
+                float rAct = max(emAct.posRadius.w, emAct.params.y);
+                if (rAct <= 3.0) {
+                    float chordAct = max(0.06, hitT1[bit] - hitT0[bit]);
+                    ds = min(ds, max(0.06, chordAct * (1.0 / 6.0)));
+                    stepCap = max(stepCap, min(16, maxSteps + 6));
+                    iterCap = max(iterCap, stepCap * 2);
+                }
+            }
+        }
+
+        float tLo = t;
+        float tHi = t + ds;
 
         // Monotonic sweep-line admission: advance nextIdx forward, never re-scanning earlier entries
         while (nextIdx < hitCount) {
-            float b0 = uintBitsToFloat(hitPack[nextIdx] & 0xFFFFFFE0u);
+            float b0 = hitT0[nextIdx];
             if (b0 > tHi) {
                 break;
             }
@@ -369,12 +398,15 @@ void main() {
             continue;
         }
 
+        // Centered stratified midpoint evaluation inside [t, t + ds]
+        float tEval = min(t + (0.5 + (jitter - 0.5) * 0.75) * ds, tEndMax - 1e-4);
+
         // Near-camera fade (2.0..6.8m) so lens-adjacent plumes never blind the viewport or stall raymarching
-        if (t >= 2.0) {
-            float nearFade = smoothstep(2.0, 6.8, t);
-            float emitNearFade = smoothstep(2.5, 8.5, t);
+        if (tEval >= 2.0) {
+            float nearFade = smoothstep(2.0, 6.8, tEval);
+            float emitNearFade = smoothstep(2.5, 8.5, tEval);
             if (nearFade > 0.001) {
-                vec3 worldPos = ro + rd * t;
+                vec3 worldPos = ro + rd * tEval;
                 bool hasFlow = false;
                 vec4 flowSample = vec4(0.0);
                 float shock = 0.0;
