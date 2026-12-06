@@ -794,7 +794,16 @@ public partial class Main : Node3D
             _showcaseCamPos = new Vector3(camX, camY, camZ);
             _showcaseLookPt = new Vector3(1400f, 12f, 1400f);
         }
-        else // "clavau_terraces", "alpine_skyline", or default
+        else if (shotName is "valere_horizon" or "alpine_skyline")
+        {
+            // Elevated East/SE Valere drone vantage looking W/SW over Valere Basilica, downtown Sion, Mont d'Orge, Rhone valley & 49.152 km Alps
+            float camX = 310f;
+            float camZ = -135f;
+            float camY = MathF.Max(terrain.SampleHeight(camX, camZ) + 75f, 208f);
+            _showcaseCamPos = new Vector3(camX, camY, camZ);
+            _showcaseLookPt = new Vector3(-420f, 62f, -95f);
+        }
+        else // "clavau_terraces" or default
         {
             // Open green Clavau hillside terraces + dry-stone wall segment + GPU grass groundcover ring
             float camX = 695f;
@@ -2397,7 +2406,7 @@ public partial class Main : Node3D
         }
         if (_mapKind == ArenaMapKind.Sion)
         {
-            GD.Print($"SionMap: terrainTiles={_terrain.BakedTileCount} gpuScarSlots={_terrain.ActiveGpuScarSlots} bldgTiles={_worldCity.BuildingTileCount} lod1={_worldCity.ActiveLod1TileCount} lod2={_worldCity.ActiveLod2TileCount} culled={_worldCity.CulledTileCount} cityRebuilds={_worldCity.TileRebuilds}");
+            GD.Print($"SionMap: terrainTiles={_terrain.BakedTileCount} gpuScarSlots={_terrain.ActiveGpuScarSlots} ({_terrain.DebugBatchSummary}) bldgTiles={_worldCity.BuildingTileCount} lod1={_worldCity.ActiveLod1TileCount} lod2={_worldCity.ActiveLod2TileCount} culled={_worldCity.CulledTileCount} cityRebuilds={_worldCity.TileRebuilds}");
         }
         foreach (var kv in _arena.AssetCache.Vehicles)
         {

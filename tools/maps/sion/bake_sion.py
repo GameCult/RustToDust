@@ -829,7 +829,7 @@ def bake_outer_terrain(
     )
     _rasterize_polygons_into(
         bb_geoms, bb_flds[0], veg, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
-        {12: 1.0, 13: 0.78, 6: 0.85, 14: 0.85}, mode="max"
+        {12: 1.0, 13: 0.86, 6: 0.88, 14: 0.85}, mode="max"
     )
     _rasterize_polygons_into(
         bb_geoms, bb_flds[0], water, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
@@ -843,7 +843,7 @@ def bake_outer_terrain(
     _, _, na_geoms, na_flds = pyogrio.raw.read(str(tlm_gdb), layer="TLM_NUTZUNGSAREAL", bbox=bbox, columns=["OBJEKTART"])
     _rasterize_polygons_into(
         na_geoms, na_flds[0], veg, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
-        {17: 0.68, 15: 0.65, 16: 0.55, 18: 0.55}, mode="max"
+        {17: 0.45, 15: 0.42, 16: 0.34, 18: 0.30}, mode="max"
     )
     _rasterize_polygons_into(
         na_geoms, na_flds[0], urban, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
@@ -875,7 +875,7 @@ def bake_outer_terrain(
 
     pasture_alt = np.clip((1980.0 - mask_dem_asl) / 260.0, 0.0, 1.0)
     pasture = pasture_alt * np.clip(1.0 - rock * 1.1, 0.0, 1.0) * np.clip(1.0 - urban, 0.0, 1.0) * np.clip(1.0 - water, 0.0, 1.0)
-    veg = np.clip(np.maximum(veg, pasture * 0.36), 0.0, 1.0)
+    veg = np.clip(np.maximum(veg, pasture * 0.28), 0.0, 1.0)
     veg = np.clip(veg * (1.0 - water * 0.95) * (1.0 - np.clip(snow, 0.0, 1.0) * 0.90), 0.0, 1.0)
 
     # Natural snowline & north-facing couloirs above 2100m ASL combined with TLM glaciers/snowfields
@@ -890,7 +890,7 @@ def bake_outer_terrain(
     a_float -= np.clip(water, 0.0, 1.0) * 128.0
     a_float += np.clip(snow, 0.0, 1.0) * 127.0 * np.clip(1.0 - water, 0.0, 1.0)
 
-    # Feather central +-1536m against terrain_surface_mask.png if present
+    # Feather central +-1536m against terrain_surface_mask.png if present (keep valley meadow G <= 0.45 so it stays out of conifer band!)
     inner_mask_path = out_dir / "terrain_surface_mask.png"
     if inner_mask_path.exists():
         in_m = imagecodecs.png_decode(inner_mask_path.read_bytes()).astype(np.float32) / 255.0
@@ -898,7 +898,7 @@ def bake_outer_terrain(
         ix_in = np.clip((mxs + HALF_EXTENT_M) / ARENA_SIZE_M * (iw - 1), 0.0, iw - 1.0)
         iz_in = np.clip((mzs + HALF_EXTENT_M) / ARENA_SIZE_M * (ih - 1), 0.0, ih - 1.0)
         in_r = map_coordinates(in_m[..., 0], [iz_in, ix_in], order=1, mode="nearest")
-        in_g = map_coordinates(in_m[..., 1], [iz_in, ix_in], order=1, mode="nearest")
+        in_g = map_coordinates(in_m[..., 1], [iz_in, ix_in], order=1, mode="nearest") * 0.45
         in_b = map_coordinates(in_m[..., 2], [iz_in, ix_in], order=1, mode="nearest")
         in_a_wat = map_coordinates(in_m[..., 3], [iz_in, ix_in], order=1, mode="nearest")
         in_a_packed = 128.0 - np.clip(in_a_wat, 0.0, 1.0) * 128.0

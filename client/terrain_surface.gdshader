@@ -36,6 +36,7 @@ uniform float use_instance_data = 0.0;
 
 varying vec3 v_world_pos;
 varying vec4 v_leaf_info; // x=originX, y=originZ, z=leafSize, w=hasDelta(1 or 0)
+varying vec3 v_outer_normal;
 
 float hash21(vec2 p) {
 	p = fract(p * vec2(123.34, 456.21));
@@ -126,7 +127,9 @@ float sample_world_height(vec2 world_xz, vec2 mesh_uv, float has_delta) {
 	if (is_sion > 0.5) {
 		if (border_dist <= 0.0) {
 			float base_h = sample_sion_inner_dem_fast(world_xz);
-			float delta_h = has_delta > 0.5 ? textureLod(delta_height_tex, to_baked_uv(mesh_uv), 0.0).r : 0.0;
+			float edge_dist = half_arena - max(abs(world_xz.x), abs(world_xz.y));
+			float taper = smoothstep(0.0, 8.0, edge_dist);
+			float delta_h = has_delta > 0.5 ? textureLod(delta_height_tex, to_baked_uv(mesh_uv), 0.0).r * taper : 0.0;
 			return clamp(base_h + delta_h, height_min, height_max);
 		}
 		if (has_outer_dem > 0.5) {
@@ -143,10 +146,14 @@ float sample_world_height(vec2 world_xz, vec2 mesh_uv, float has_delta) {
 
 	// Desert
 	if (border_dist <= 0.0) {
-		float delta_h = has_delta > 0.5
-			? textureLod(delta_height_tex, to_baked_uv(mesh_uv), 0.0).r
-			: sample_desert_edge_dem(world_xz);
-		return clamp(delta_h, height_min, height_max);
+		float edge_h = sample_desert_edge_dem(world_xz);
+		if (has_delta > 0.5) {
+			float delta_h = textureLod(delta_height_tex, to_baked_uv(mesh_uv), 0.0).r;
+			float edge_dist = half_arena - max(abs(world_xz.x), abs(world_xz.y));
+			float taper = smoothstep(0.0, 8.0, edge_dist);
+			return clamp(mix(edge_h, delta_h, taper), height_min, height_max);
+		}
+		return clamp(edge_h, height_min, height_max);
 	}
 	float base_edge_h = sample_desert_edge_dem(world_xz);
 	float outer_disp;
@@ -163,7 +170,9 @@ float sample_total_height_fast(vec2 world_xz, vec2 mesh_uv, float has_delta) {
 	if (is_sion > 0.5) {
 		if (border_dist <= 0.0) {
 			float base_h = sample_sion_inner_dem_fast(world_xz);
-			float delta_h = has_delta > 0.5 ? textureLod(delta_height_tex, to_baked_uv(mesh_uv), 0.0).r : 0.0;
+			float edge_dist = half_arena - max(abs(world_xz.x), abs(world_xz.y));
+			float taper = smoothstep(0.0, 8.0, edge_dist);
+			float delta_h = has_delta > 0.5 ? textureLod(delta_height_tex, to_baked_uv(mesh_uv), 0.0).r * taper : 0.0;
 			return clamp(base_h + delta_h, height_min, height_max);
 		}
 		if (has_outer_dem > 0.5) {
@@ -175,10 +184,14 @@ float sample_total_height_fast(vec2 world_xz, vec2 mesh_uv, float has_delta) {
 		return clamp(sample_sion_inner_dem_fast(world_xz), height_min, height_max);
 	}
 	if (border_dist <= 0.0) {
-		float delta_h = has_delta > 0.5
-			? textureLod(delta_height_tex, to_baked_uv(mesh_uv), 0.0).r
-			: sample_desert_edge_dem(world_xz);
-		return clamp(delta_h, height_min, height_max);
+		float edge_h = sample_desert_edge_dem(world_xz);
+		if (has_delta > 0.5) {
+			float delta_h = textureLod(delta_height_tex, to_baked_uv(mesh_uv), 0.0).r;
+			float edge_dist = half_arena - max(abs(world_xz.x), abs(world_xz.y));
+			float taper = smoothstep(0.0, 8.0, edge_dist);
+			return clamp(mix(edge_h, delta_h, taper), height_min, height_max);
+		}
+		return clamp(edge_h, height_min, height_max);
 	}
 	float base_edge_h = sample_desert_edge_dem(world_xz);
 	float outer_disp;
@@ -301,6 +314,40 @@ void vertex() {
 	VERTEX.y += h;
 	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	v_leaf_info = vec4(leaf_origin.x, leaf_origin.y, leaf_size, has_delta);
+
+	v_outer_normal = vec3(0.0, 1.0, 0.0);
+	if (is_sion > 0.5) {
+		float half_arena = map_size * 0.5;
+		vec2 leaf_center = leaf_origin + vec2(0.5 * leaf_size);
+		float v_bdist = length(max(abs(v_world_pos.xz) - vec2(half_arena), vec2(0.0)));
+		if (has_outer_dem > 0.5 && (v_bdist > 0.0 || max(abs(leaf_center.x), abs(leaf_center.y)) > half_arena)) {
+			float outer_step = max(16.0, outer_size / max(1.0, outer_dem_grid_res - 1.0));
+			float hC_out = sample_sion_outer_dem(v_world_pos.xz);
+			float hR_out = sample_sion_outer_dem(v_world_pos.xz + vec2(outer_step, 0.0));
+			float hU_out = sample_sion_outer_dem(v_world_pos.xz + vec2(0.0, outer_step));
+			vec3 n_out = normalize(vec3(hC_out - hR_out, outer_step, hC_out - hU_out));
+			float nw = smoothstep(0.0, 32.0, v_bdist);
+			if (nw < 0.999) {
+				float inner_step = 1.0;
+				float hC_in = sample_sion_inner_dem_fast(v_world_pos.xz);
+				float hR_in = sample_sion_inner_dem_fast(v_world_pos.xz + vec2(inner_step, 0.0));
+				float hU_in = sample_sion_inner_dem_fast(v_world_pos.xz + vec2(0.0, inner_step));
+				vec3 n_in = normalize(vec3(hC_in - hR_in, inner_step, hC_in - hU_in));
+				v_outer_normal = normalize(mix(n_in, n_out, nw));
+			} else {
+				v_outer_normal = n_out;
+			}
+		} else if (length(v_world_pos.xz - CAMERA_POSITION_WORLD.xz) >= 125.0) {
+			float inner_step = 2.0;
+			float max_idx = dem_grid_res - 1.0;
+			vec2 dem_uv = ((clamp(v_world_pos.xz, vec2(-half_arena), vec2(half_arena)) + half_arena) / map_size * max_idx + 0.5) / dem_grid_res;
+			float dem_step = (inner_step / map_size * max_idx) / dem_grid_res;
+			float bC = textureLod(base_dem_tex, dem_uv, 0.0).r * dem_scale_span;
+			float bR = textureLod(base_dem_tex, dem_uv + vec2(dem_step, 0.0), 0.0).r * dem_scale_span;
+			float bU = textureLod(base_dem_tex, dem_uv + vec2(0.0, dem_step), 0.0).r * dem_scale_span;
+			v_outer_normal = normalize(vec3(bC - bR, inner_step, bC - bU));
+		}
+	}
 }
 
 void fragment() {
@@ -327,43 +374,33 @@ void fragment() {
 	// World-space finite-difference normal
 	vec3 world_normal;
 	if (is_sion > 0.5) {
-		if (border_dist <= 0.0) {
-			float world_step = 0.5;
-			if (has_delta > 0.5 && (abs(mat.r) > 0.002 || delta_mask > 0.002 || dist2 < 900.0)) {
-				float uv_step = world_step / leaf_size;
-				float hC = sample_total_height_fast(v_world_pos.xz, leaf_uv, has_delta);
-				float hR = sample_total_height_fast(v_world_pos.xz + vec2(world_step, 0.0), leaf_uv + vec2(uv_step, 0.0), has_delta);
-				float hU = sample_total_height_fast(v_world_pos.xz + vec2(0.0, world_step), leaf_uv + vec2(0.0, uv_step), has_delta);
-				world_normal = normalize(vec3(hC - hR, world_step, hC - hU));
-			} else {
+		if (border_dist <= 0.001 || has_outer_dem <= 0.5) {
+			bool has_scar = has_delta > 0.5 && abs(mat.r) > 0.005 && dist2 < 40000.0;
+			if (dist2 < 19600.0 || has_scar) {
+				float world_step = 0.5;
 				float max_idx = dem_grid_res - 1.0;
 				vec2 dem_uv = ((v_world_pos.xz + half_arena) / map_size * max_idx + 0.5) / dem_grid_res;
 				float dem_step = (world_step / map_size * max_idx) / dem_grid_res;
-				float hC = textureLod(base_dem_tex, dem_uv, 0.0).r;
-				float hR = textureLod(base_dem_tex, dem_uv + vec2(dem_step, 0.0), 0.0).r;
-				float hU = textureLod(base_dem_tex, dem_uv + vec2(0.0, dem_step), 0.0).r;
-				world_normal = normalize(vec3((hC - hR) * dem_scale_span, world_step, (hC - hU) * dem_scale_span));
+				float bC = textureLod(base_dem_tex, dem_uv, 0.0).r * dem_scale_span;
+				float bR = textureLod(base_dem_tex, dem_uv + vec2(dem_step, 0.0), 0.0).r * dem_scale_span;
+				float bU = textureLod(base_dem_tex, dem_uv + vec2(0.0, dem_step), 0.0).r * dem_scale_span;
+				if (has_scar) {
+					float uv_step = world_step / leaf_size;
+					float dC = mat.r;
+					float dR = textureLod(delta_height_tex, to_baked_uv(leaf_uv + vec2(uv_step, 0.0)), 0.0).r;
+					float dU = textureLod(delta_height_tex, to_baked_uv(leaf_uv + vec2(0.0, uv_step)), 0.0).r;
+					world_normal = normalize(vec3((bC + dC) - (bR + dR), world_step, (bC + dC) - (bU + dU)));
+				} else {
+					world_normal = normalize(vec3(bC - bR, world_step, bC - bU));
+				}
+			} else {
+				world_normal = normalize(v_outer_normal);
 			}
 		} else {
-			float outer_step = max(16.0, outer_size / max(1.0, outer_dem_grid_res - 1.0));
-			float hC_out = sample_sion_outer_dem(v_world_pos.xz);
-			float hR_out = sample_sion_outer_dem(v_world_pos.xz + vec2(outer_step, 0.0));
-			float hU_out = sample_sion_outer_dem(v_world_pos.xz + vec2(0.0, outer_step));
-			vec3 n_out = normalize(vec3(hC_out - hR_out, outer_step, hC_out - hU_out));
-			float nw = smoothstep(0.0, 32.0, border_dist);
-			if (nw < 0.999) {
-				float inner_step = 1.0;
-				float hC_in = sample_sion_inner_dem_fast(v_world_pos.xz);
-				float hR_in = sample_sion_inner_dem_fast(v_world_pos.xz + vec2(inner_step, 0.0));
-				float hU_in = sample_sion_inner_dem_fast(v_world_pos.xz + vec2(0.0, inner_step));
-				vec3 n_in = normalize(vec3(hC_in - hR_in, inner_step, hC_in - hU_in));
-				world_normal = normalize(mix(n_in, n_out, nw));
-			} else {
-				world_normal = n_out;
-			}
+			world_normal = normalize(v_outer_normal);
 		}
 	} else {
-		if (border_dist <= 0.0) {
+		if (border_dist <= 0.001) {
 			float world_step = 0.5;
 			float uv_step = world_step / leaf_size;
 			float hC = sample_total_height_fast(v_world_pos.xz, leaf_uv, has_delta);
@@ -372,17 +409,30 @@ void fragment() {
 			world_normal = normalize(vec3(hC - hR, world_step, hC - hU));
 		} else {
 			float d_step = clamp(cam_dist * 0.008, 2.0, 16.0);
-			float nw = smoothstep(0.0, 64.0, border_dist);
+			float nw = smoothstep(0.0, 48.0, border_dist);
 			float hL; float hR; float hD; float hU;
-			eval_desert_outer(v_world_pos.xz - vec2(d_step, 0.0), hL, nw);
-			eval_desert_outer(v_world_pos.xz + vec2(d_step, 0.0), hR, nw);
-			eval_desert_outer(v_world_pos.xz - vec2(0.0, d_step), hD, nw);
-			eval_desert_outer(v_world_pos.xz + vec2(0.0, d_step), hU, nw);
+			float unused_mw;
+			eval_desert_outer(v_world_pos.xz - vec2(d_step, 0.0), hL, unused_mw);
+			eval_desert_outer(v_world_pos.xz + vec2(d_step, 0.0), hR, unused_mw);
+			eval_desert_outer(v_world_pos.xz - vec2(0.0, d_step), hD, unused_mw);
+			eval_desert_outer(v_world_pos.xz + vec2(0.0, d_step), hU, unused_mw);
 			float wL = smoothstep(0.0, 96.0, length(max(abs(v_world_pos.xz - vec2(d_step, 0.0)) - vec2(half_arena), vec2(0.0))));
 			float wR = smoothstep(0.0, 96.0, length(max(abs(v_world_pos.xz + vec2(d_step, 0.0)) - vec2(half_arena), vec2(0.0))));
 			float wD = smoothstep(0.0, 96.0, length(max(abs(v_world_pos.xz - vec2(0.0, d_step)) - vec2(half_arena), vec2(0.0))));
 			float wU = smoothstep(0.0, 96.0, length(max(abs(v_world_pos.xz + vec2(0.0, d_step)) - vec2(half_arena), vec2(0.0))));
-			world_normal = normalize(vec3(hL * wL - hR * wR, 2.0 * d_step, hD * wD - hU * wU));
+			vec3 n_out = normalize(vec3(hL * wL - hR * wR, 2.0 * d_step, hD * wD - hU * wU));
+			if (nw < 0.999) {
+				float e_step = 6.0;
+				vec2 edge_p = clamp(v_world_pos.xz, vec2(-half_arena + e_step), vec2(half_arena - e_step));
+				float eL = sample_desert_edge_dem(edge_p - vec2(e_step, 0.0));
+				float eR = sample_desert_edge_dem(edge_p + vec2(e_step, 0.0));
+				float eD = sample_desert_edge_dem(edge_p - vec2(0.0, e_step));
+				float eU = sample_desert_edge_dem(edge_p + vec2(0.0, e_step));
+				vec3 n_in = normalize(vec3(eL - eR, 2.0 * e_step, eD - eU));
+				world_normal = normalize(mix(n_in, n_out, nw));
+			} else {
+				world_normal = n_out;
+			}
 		}
 	}
 	vec3 view_normal = normalize((VIEW_MATRIX * vec4(world_normal, 0.0)).xyz);
@@ -399,7 +449,7 @@ void fragment() {
 		float inner_spec = 0.40;
 		float inner_metal = 0.02;
 
-		if (border_dist < 32.0 || has_outer_dem <= 0.5) {
+		if (border_dist < 140.0 || has_outer_dem <= 0.5) {
 			vec2 clamped_xz = clamp(v_world_pos.xz, vec2(-half_arena), vec2(half_arena));
 			vec2 world_uv = (clamped_xz + half_arena) / map_size;
 			vec3 base_col = texture(base_surface_tex, world_uv).rgb;
@@ -414,17 +464,17 @@ void fragment() {
 
 			float macro_n = 0.5;
 			float macro_fade = 0.0;
-			if (dist2 < 22500.0 && border_dist <= 0.0) {
+			if (dist2 < 14400.0 && border_dist <= 0.0) {
 				macro_n = value_noise(v_world_pos.xz * 0.28);
-				macro_fade = 1.0 - smoothstep(115.0, 150.0, cam_dist);
+				macro_fade = 1.0 - smoothstep(95.0, 120.0, cam_dist);
 			}
 			float macro = (macro_n - 0.5) * 0.12 * macro_fade;
 			float base_land_rgh = w_rock * 0.84 + w_grass * 0.82 + w_asph * 0.72;
 			float land_rgh = base_land_rgh;
 			float grit = 0.0;
 
-			if (dist2 < 2500.0 && water_w < 0.98 && border_dist <= 0.0) {
-				float micro_fade = 1.0 - smoothstep(22.0, 50.0, cam_dist);
+			if (dist2 < 2025.0 && water_w < 0.98 && border_dist <= 0.0) {
+				float micro_fade = 1.0 - smoothstep(20.0, 45.0, cam_dist);
 				grit = (hash21(floor(v_world_pos.xz * 8.0)) - 0.5) * 0.065 * micro_fade;
 				float freq = (w_asph > 0.45) ? 15.0 : ((w_grass > 0.45) ? 6.5 : 3.8);
 				float n_det = value_noise(v_world_pos.xz * freq);
@@ -456,7 +506,7 @@ void fragment() {
 					crest = w0;
 				}
 				vec3 water_vn = normalize((VIEW_MATRIX * vec4(water_wn, 0.0)).xyz);
-				view_normal = normalize(mix(view_normal, water_vn, water_w * 0.96 * (1.0 - smoothstep(0.0, 32.0, border_dist))));
+				view_normal = normalize(mix(view_normal, water_vn, water_w * 0.96 * (1.0 - smoothstep(0.0, 140.0, border_dist))));
 				vec3 deep_rhone = vec3(0.020, 0.060, 0.074) * mix(0.88, 1.14, crest);
 				inner_alb = mix(inner_alb, deep_rhone, water_w * 0.92);
 			}
@@ -466,31 +516,32 @@ void fragment() {
 			inner_metal = mix(0.02, 0.04, water_w);
 		}
 
-		if (border_dist > 0.0 && has_outer_dem > 0.5) {
-			float outer_w = smoothstep(0.0, 32.0, border_dist);
+		if (border_dist > 0.001 && has_outer_dem > 0.5) {
+			float outer_w = smoothstep(0.0, 140.0, border_dist);
 			vec2 outer_uv = clamp((v_world_pos.xz + outer_size * 0.5) / outer_size, 0.0, 1.0);
 			vec4 om = texture(outer_mask_tex, outer_uv);
 
 			float o_water = smoothstep(0.46, 0.14, om.a);
 			float o_snow = smoothstep(0.54, 0.86, om.a);
-			float canopy_n = value_noise(v_world_pos.xz * 0.048);
-			float detail_n = value_noise(v_world_pos.xz * 0.14);
+			float canopy_n = (cam_dist < 3000.0) ? value_noise(v_world_pos.xz * 0.048) : 0.5;
 			float slope_steep = clamp(1.0 - world_normal.y, 0.0, 1.0);
 
-			// Dark-emerald Alpine pine/spruce woodland canopy vs cool subalpine pasture
-			float dense_forest = smoothstep(0.32, 0.65, om.g);
-			vec3 conifer_dark = vec3(0.003, 0.013, 0.006);
-			vec3 conifer_mid = vec3(0.008, 0.024, 0.010);
-			vec3 forest_col = mix(conifer_dark, conifer_mid, clamp(canopy_n * 0.80 + detail_n * 0.35, 0.0, 1.0));
-			vec3 pasture_col = mix(vec3(0.011, 0.025, 0.011), vec3(0.022, 0.040, 0.016), canopy_n);
+			// Rich dark-emerald Alpine pine/spruce woodland canopy vs vibrant Rhone valley meadow & alpine pasture
+			float dense_forest = smoothstep(0.68, 0.88, om.g);
+			vec3 conifer_dark = vec3(0.018, 0.048, 0.020);
+			vec3 conifer_mid = vec3(0.030, 0.064, 0.028);
+			vec3 forest_col = mix(conifer_dark, conifer_mid, canopy_n);
+			vec3 valley_pasture = mix(vec3(0.068, 0.092, 0.040), vec3(0.088, 0.112, 0.054), canopy_n);
+			vec3 high_pasture = mix(vec3(0.048, 0.070, 0.032), vec3(0.064, 0.086, 0.042), canopy_n);
+			vec3 pasture_col = mix(valley_pasture, high_pasture, smoothstep(650.0, 1300.0, v_world_pos.y));
 			vec3 veg_col = mix(pasture_col, forest_col, dense_forest);
 
 			// Cool grey-blue Valais limestone / gneiss rock (forest polygons shield moderate slopes from rock wash)
 			float strata = 0.5 + 0.5 * sin(v_world_pos.y * 0.19 + canopy_n * 3.8);
-			vec3 rock_col = mix(vec3(0.10, 0.12, 0.14), vec3(0.20, 0.22, 0.25), strata * 0.65 + detail_n * 0.35);
+			vec3 rock_col = mix(vec3(0.10, 0.12, 0.14), vec3(0.20, 0.22, 0.25), strata * 0.65 + canopy_n * 0.35);
 
 			// Outer valley settlements, roads, A9 highway
-			vec3 town_col = mix(vec3(0.09, 0.10, 0.11), vec3(0.17, 0.17, 0.18), detail_n);
+			vec3 town_col = mix(vec3(0.09, 0.10, 0.11), vec3(0.17, 0.17, 0.18), canopy_n);
 
 			// Blend vegetation, rock, urban, snow, water
 			vec3 o_alb = mix(pasture_col, veg_col, clamp(om.g * 1.45, 0.0, 1.0));
@@ -500,23 +551,13 @@ void fragment() {
 			o_alb = mix(o_alb, town_col, clamp(om.b * 0.86, 0.0, 1.0) * (1.0 - rock_w * 0.72) * (1.0 - dense_forest * 0.65));
 
 			// Sharp snow/glacier contrast above ~2100m ASL
-			vec3 snow_col = mix(vec3(0.76, 0.81, 0.88), vec3(0.88, 0.91, 0.96), detail_n);
+			vec3 snow_col = mix(vec3(0.76, 0.81, 0.88), vec3(0.88, 0.91, 0.96), canopy_n);
 			float snow_hold = smoothstep(0.45, 0.74, world_normal.y);
 			float snow_blend = clamp(o_snow * snow_hold, 0.0, 1.0);
 			o_alb = mix(o_alb, snow_col, snow_blend * 0.94);
 
 			vec3 outer_water_col = vec3(0.020, 0.060, 0.074);
 			o_alb = mix(o_alb, outer_water_col, o_water * 0.92);
-
-			// Dappled canopy & rock micro-normal bump for sunlit mountain relief
-			if (o_water < 0.5 && cam_dist < 2800.0) {
-				float bump_w = (dense_forest * 0.22 + rock_w * 0.15) * (1.0 - snow_blend * 0.6) * (1.0 - smoothstep(1600.0, 2800.0, cam_dist));
-				float bx = value_noise(v_world_pos.xz * 0.14 + vec2(0.25, 0.0)) - detail_n;
-				float bz = value_noise(v_world_pos.xz * 0.14 + vec2(0.0, 0.25)) - detail_n;
-				vec3 bump_wn = normalize(world_normal + vec3(-bx, 0.0, -bz) * bump_w * 3.0);
-				vec3 bump_vn = normalize((VIEW_MATRIX * vec4(bump_wn, 0.0)).xyz);
-				view_normal = normalize(mix(view_normal, bump_vn, outer_w));
-			}
 
 			float o_rough = mix(mix(0.92, 0.56, snow_blend), 0.08, o_water);
 			float o_spec = mix(0.08, 0.86, o_water);
@@ -525,19 +566,21 @@ void fragment() {
 			rough = mix(inner_rough, o_rough, outer_w);
 			spec = mix(inner_spec, o_spec, outer_w);
 			metal = mix(inner_metal, 0.03, outer_w);
-
-			// Crisp cool Alpine Rayleigh depth layering beyond playable arena (no golden wash!)
-			float ray_d = max(0.0, cam_dist - 1400.0);
-			float alt_att = exp(-max(0.0, v_world_pos.y) / 2200.0);
-			float ray_w = clamp(1.0 - exp(-ray_d * 0.000072 * (0.62 + 0.38 * alt_att)), 0.0, 0.82);
-			vec3 alpine_blue = mix(vec3(0.13, 0.27, 0.60), vec3(0.24, 0.45, 0.80), clamp(v_world_pos.y / 2400.0, 0.0, 1.0));
-			alb *= (1.0 - ray_w * 0.72);
-			emissive_add = alpine_blue * (ray_w * 0.65);
 		} else {
 			alb = inner_alb;
 			rough = inner_rough;
 			spec = inner_spec;
 			metal = inner_metal;
+		}
+
+		// Continuous Alpine Rayleigh depth layering across both inner and outer terrain beyond 1800 m
+		if (has_outer_dem > 0.5 && cam_dist > 1800.0) {
+			float ray_d = cam_dist - 1800.0;
+			float alt_att = exp(-max(0.0, v_world_pos.y) / 2200.0);
+			float ray_w = clamp(1.0 - exp(-ray_d * 0.000068 * (0.62 + 0.38 * alt_att)), 0.0, 0.80);
+			vec3 alpine_blue = mix(vec3(0.13, 0.27, 0.60), vec3(0.24, 0.45, 0.80), clamp(v_world_pos.y / 2400.0, 0.0, 1.0));
+			alb *= (1.0 - ray_w * 0.68);
+			emissive_add = alpine_blue * (ray_w * 0.62);
 		}
 	} else {
 		// Desert

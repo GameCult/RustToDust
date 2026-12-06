@@ -192,6 +192,9 @@ public partial class TerrainRenderer : Node3D
     private float _outerMinY = -50f;
     private float _outerMaxY = 4000f;
     private bool _hasSionOuterDem;
+    private const int OuterBoundsGridRes = 64;
+    private float[]? _outerMinYGrid;
+    private float[]? _outerMaxYGrid;
 
     private TerrainField? _lastTerrain;
     private SionMapData? _lastSionMap;
@@ -222,6 +225,8 @@ public partial class TerrainRenderer : Node3D
     public int DirtyRebakes { get; private set; }
     public int ActiveLeafCount { get; private set; }
     public int VisibleLeafCount { get; private set; }
+    public string DebugBatchSummary =>
+        $"b192={_batch192.Count} b48={_batch48.Count} b24={_batch24.Count} b12={_batch12.Count} leaves={VisibleLeafCount}/{ActiveLeafCount}";
     public float RootSizeMeters => _rootSizeMeters;
     public bool OuterLoaded => _lastSionMap is not null ? _lastSionMap.HasOuterTerrain : _lastTerrain is not null;
     public Texture? SionDemTex => _sionDemTexRd;
@@ -717,21 +722,25 @@ public partial class TerrainRenderer : Node3D
         // Strictly outer node: NEVER subdivide down to LOD0 (192m) outside playable arena!
         float borderDist = DistanceOutsideArena(node.OriginX, node.OriginZ, size, _arenaHalfExtent);
         float minOuterSize;
-        if (borderDist < 1536f)
+        if (borderDist < 512f)
         {
             minOuterSize = 384f;
         }
-        else if (borderDist < 4608f)
+        else if (borderDist < 1920f)
         {
             minOuterSize = 768f;
         }
-        else if (borderDist < 10752f)
+        else if (borderDist < 5376f)
         {
             minOuterSize = 1536f;
         }
-        else
+        else if (borderDist < 10752f)
         {
             minOuterSize = 3072f;
+        }
+        else
+        {
+            minOuterSize = 6144f;
         }
 
         if (size <= minOuterSize + 0.1f)
@@ -746,7 +755,7 @@ public partial class TerrainRenderer : Node3D
         }
 
         float dist = DistanceToBoxXz(camPos.X, camPos.Z, node.OriginX, node.OriginZ, size);
-        return dist < size * 1.90f;
+        return dist < size * 1.25f;
     }
 
     private void SplitNode(QuadNode node)
@@ -888,23 +897,23 @@ public partial class TerrainRenderer : Node3D
             float d = DistanceToBoxXz(camPos.X, camPos.Z, leaf.OriginX, leaf.OriginZ, leaf.Size);
             if (leaf.IsInPlayableArena)
             {
-                if (d <= 45f)
+                if (d <= 0.1f)
                 {
                     leaf.TileQuads = 192f;
                     leaf.MorphStart = 0f;
                     leaf.MorphInvRange = 0f;
                 }
-                else if (d <= 300f)
+                else if (d <= 150f)
                 {
                     leaf.TileQuads = 48f;
-                    leaf.MorphStart = 220f;
-                    leaf.MorphInvRange = 1f / 80f;
+                    leaf.MorphStart = 110f;
+                    leaf.MorphInvRange = 1f / 50f;
                 }
-                else if (d <= 850f)
+                else if (d <= 480f)
                 {
                     leaf.TileQuads = 24f;
-                    leaf.MorphStart = 680f;
-                    leaf.MorphInvRange = 1f / 170f;
+                    leaf.MorphStart = 360f;
+                    leaf.MorphInvRange = 1f / 120f;
                 }
                 else
                 {
@@ -915,17 +924,17 @@ public partial class TerrainRenderer : Node3D
             }
             else if (leaf.Size <= 384.1f)
             {
-                if (d <= 280f)
+                if (d <= 180f)
                 {
                     leaf.TileQuads = 48f;
-                    leaf.MorphStart = 200f;
-                    leaf.MorphInvRange = 1f / 80f;
+                    leaf.MorphStart = 120f;
+                    leaf.MorphInvRange = 1f / 60f;
                 }
-                else if (d <= 1200f)
+                else if (d <= 750f)
                 {
                     leaf.TileQuads = 24f;
-                    leaf.MorphStart = 960f;
-                    leaf.MorphInvRange = 1f / 240f;
+                    leaf.MorphStart = 550f;
+                    leaf.MorphInvRange = 1f / 200f;
                 }
                 else
                 {
@@ -936,7 +945,7 @@ public partial class TerrainRenderer : Node3D
             }
             else
             {
-                float splitEnd = leaf.Size * 1.85f;
+                float splitEnd = leaf.Size * 1.35f;
                 if (d <= splitEnd)
                 {
                     leaf.TileQuads = 24f;
@@ -1011,8 +1020,17 @@ public partial class TerrainRenderer : Node3D
         for (int i = 0; i < _leaves.Count; i++)
         {
             var leaf = _leaves[i];
-            float boxMinY = leaf.IsInPlayableArena ? (minY - 4f) : (oMinY - 12f);
-            float boxMaxY = leaf.IsInPlayableArena ? (maxY + 4f) : (oMaxY + 12f);
+            float boxMinY;
+            float boxMaxY;
+            if (leaf.IsInPlayableArena)
+            {
+                boxMinY = minY - 4f;
+                boxMaxY = maxY + 4f;
+            }
+            else
+            {
+                GetOuterLeafYBounds(leaf.OriginX, leaf.OriginZ, leaf.Size, oMinY - 12f, oMaxY + 12f, out boxMinY, out boxMaxY);
+            }
             float d = DistanceToBoxXz(camPos.X, camPos.Z, leaf.OriginX, leaf.OriginZ, leaf.Size);
 
             bool vis = true;
@@ -1094,10 +1112,10 @@ public partial class TerrainRenderer : Node3D
         float minBatchY = MathF.Min(minY - 4f, oMinY - 12f);
         float maxBatchY = MathF.Max(maxY + 4f, oMaxY + 12f);
 
-        FlushBatch(_mmInst192, _batch192, minBatchY, maxBatchY);
-        FlushBatch(_mmInst48, _batch48, minBatchY, maxBatchY);
-        FlushBatch(_mmInst24, _batch24, minBatchY, maxBatchY);
-        FlushBatch(_mmInst12, _batch12, minBatchY, maxBatchY);
+        FlushBatch(_mmInst192, _batch192, halfRoot, minBatchY, maxBatchY);
+        FlushBatch(_mmInst48, _batch48, halfRoot, minBatchY, maxBatchY);
+        FlushBatch(_mmInst24, _batch24, halfRoot, minBatchY, maxBatchY);
+        FlushBatch(_mmInst12, _batch12, halfRoot, minBatchY, maxBatchY);
     }
 
     private static int ComputeEdgeSnapShift(float selfQuads, float selfStep, QuadNode? nb, out float effNq)
@@ -1135,10 +1153,70 @@ public partial class TerrainRenderer : Node3D
         return true;
     }
 
+    private void BuildOuterBoundsGrid(ushort[] outerDem, int gridRes, float minY, float scale)
+    {
+        int total = OuterBoundsGridRes * OuterBoundsGridRes;
+        _outerMinYGrid ??= new float[total];
+        _outerMaxYGrid ??= new float[total];
+        Array.Fill(_outerMinYGrid, float.PositiveInfinity);
+        Array.Fill(_outerMaxYGrid, float.NegativeInfinity);
+
+        int maxIdx = Math.Max(1, gridRes - 1);
+        for (int z = 0; z < gridRes; z++)
+        {
+            int cz = Math.Clamp((z * OuterBoundsGridRes) / gridRes, 0, OuterBoundsGridRes - 1);
+            int rowOff = z * gridRes;
+            int cellRowOff = cz * OuterBoundsGridRes;
+            for (int x = 0; x < gridRes; x++)
+            {
+                int cx = Math.Clamp((x * OuterBoundsGridRes) / gridRes, 0, OuterBoundsGridRes - 1);
+                float h = minY + outerDem[rowOff + x] * scale;
+                int cIdx = cellRowOff + cx;
+                if (h < _outerMinYGrid[cIdx]) _outerMinYGrid[cIdx] = h;
+                if (h > _outerMaxYGrid[cIdx]) _outerMaxYGrid[cIdx] = h;
+            }
+        }
+        for (int i = 0; i < total; i++)
+        {
+            if (!float.IsFinite(_outerMinYGrid[i])) _outerMinYGrid[i] = _outerMinY;
+            if (!float.IsFinite(_outerMaxYGrid[i])) _outerMaxYGrid[i] = _outerMaxY;
+        }
+    }
+
+    private void GetOuterLeafYBounds(float originX, float originZ, float size, float fallbackMinY, float fallbackMaxY, out float outMinY, out float outMaxY)
+    {
+        if (!_hasSionOuterDem || _outerMinYGrid is null || _outerMaxYGrid is null || _outerSizeMeters <= 1f)
+        {
+            outMinY = fallbackMinY;
+            outMaxY = fallbackMaxY;
+            return;
+        }
+        float halfOuter = _outerSizeMeters * 0.5f;
+        float invCell = OuterBoundsGridRes / _outerSizeMeters;
+        int x0 = Math.Clamp((int)MathF.Floor((originX + halfOuter) * invCell), 0, OuterBoundsGridRes - 1);
+        int x1 = Math.Clamp((int)MathF.Floor((originX + size + halfOuter) * invCell), 0, OuterBoundsGridRes - 1);
+        int z0 = Math.Clamp((int)MathF.Floor((originZ + halfOuter) * invCell), 0, OuterBoundsGridRes - 1);
+        int z1 = Math.Clamp((int)MathF.Floor((originZ + size + halfOuter) * invCell), 0, OuterBoundsGridRes - 1);
+        float minV = float.PositiveInfinity;
+        float maxV = float.NegativeInfinity;
+        for (int z = z0; z <= z1; z++)
+        {
+            int rowOff = z * OuterBoundsGridRes;
+            for (int x = x0; x <= x1; x++)
+            {
+                int idx = rowOff + x;
+                if (_outerMinYGrid[idx] < minV) minV = _outerMinYGrid[idx];
+                if (_outerMaxYGrid[idx] > maxV) maxV = _outerMaxYGrid[idx];
+            }
+        }
+        outMinY = (float.IsFinite(minV) ? minV : fallbackMinY) - 16f;
+        outMaxY = (float.IsFinite(maxV) ? maxV : fallbackMaxY) + 16f;
+    }
+
     private PlaneMesh GetPlaneMeshForQuads(float quads) =>
         quads >= 191f ? _mesh192 : (quads >= 47f ? _mesh48 : (quads >= 23f ? _mesh24 : _mesh12));
 
-    private static void FlushBatch(MultiMeshInstance3D mmi, List<BatchItem> items, float minY, float maxY)
+    private static void FlushBatch(MultiMeshInstance3D mmi, List<BatchItem> items, float halfRoot, float minY, float maxY)
     {
         var mm = mmi.Multimesh;
         int count = items.Count;
@@ -1154,27 +1232,19 @@ public partial class TerrainRenderer : Node3D
             mm.InstanceCount = nextCap;
         }
         mm.VisibleInstanceCount = count;
-        float minX = float.MaxValue;
-        float minZ = float.MaxValue;
-        float maxX = float.MinValue;
-        float maxZ = float.MinValue;
         for (int i = 0; i < count; i++)
         {
-            Transform3D xf = items[i].Xform;
-            mm.SetInstanceTransform(i, xf);
+            mm.SetInstanceTransform(i, items[i].Xform);
             mm.SetInstanceCustomData(i, items[i].Custom);
-            float half = MathF.Abs(xf.Basis.X.X) * 0.5f + 2f;
-            float cx = xf.Origin.X;
-            float cz = xf.Origin.Z;
-            if (cx - half < minX) minX = cx - half;
-            if (cx + half > maxX) maxX = cx + half;
-            if (cz - half < minZ) minZ = cz - half;
-            if (cz + half > maxZ) maxZ = cz + half;
         }
         float spanY = MathF.Max(10f, maxY - minY);
-        mmi.CustomAabb = new Aabb(
-            new Godot.Vector3(minX, minY, minZ),
-            new Godot.Vector3(MathF.Max(1f, maxX - minX), spanY, MathF.Max(1f, maxZ - minZ)));
+        Aabb targetAabb = new(
+            new Godot.Vector3(-halfRoot, minY, -halfRoot),
+            new Godot.Vector3(halfRoot * 2f, spanY, halfRoot * 2f));
+        if (!mmi.CustomAabb.IsEqualApprox(targetAabb))
+        {
+            mmi.CustomAabb = targetAabb;
+        }
         mmi.Visible = true;
     }
 
@@ -1347,6 +1417,7 @@ public partial class TerrainRenderer : Node3D
         }
         else
         {
+            _hasSionOuterDem = false;
             EnsureDesertEdgeResources(terrain);
             _rootSizeMeters = DesertRootSizeMeters;
         }
@@ -1583,6 +1654,7 @@ public partial class TerrainRenderer : Node3D
             }
             _outerMinY = _outerDemMinY - 10f;
             _outerMaxY = _outerDemMinY + maxQ * sionMap.OuterDemScale + 10f;
+            BuildOuterBoundsGrid(outerDem, _outerDemGridRes, _outerDemMinY, sionMap.OuterDemScale);
 
             if (!string.IsNullOrWhiteSpace(sionMap.OuterMaskPath) && File.Exists(sionMap.OuterMaskPath))
             {
