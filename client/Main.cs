@@ -32,6 +32,7 @@ public partial class Main : Node3D
     private const int DefaultNetPort = 3076;
 
     private TerrainRenderer _terrain = null!;
+    private AlpineHorizonRenderer _alpineHorizon = null!;
     private WorldCityRenderer _worldCity = null!;
     private FoliageRenderer _foliage = null!;
     private GroundCoverRenderer _groundCover = null!;
@@ -126,6 +127,7 @@ public partial class Main : Node3D
     public bool HasActiveSession => _session is not null;
     public ClientScreenMode ScreenMode => _screenMode;
     public TerrainRenderer Terrain => _terrain;
+    public AlpineHorizonRenderer AlpineHorizon => _alpineHorizon;
     public WorldCityRenderer WorldCity => _worldCity;
     public FoliageRenderer Foliage => _foliage;
     public GroundCoverRenderer GroundCover => _groundCover;
@@ -168,6 +170,9 @@ public partial class Main : Node3D
         _terrain = new TerrainRenderer { Name = "Terrain" };
         AddChild(_terrain);
 
+        _alpineHorizon = new AlpineHorizonRenderer { Name = "AlpineHorizon" };
+        AddChild(_alpineHorizon);
+
         _worldCity = new WorldCityRenderer { Name = "WorldCity" };
         AddChild(_worldCity);
 
@@ -190,7 +195,8 @@ public partial class Main : Node3D
             Name = "ShoulderCamera",
             Current = true,
             Fov = 58f,
-            Far = 4800f
+            Near = 0.55f,
+            Far = 28000f
         };
         AddChild(_camera);
 
@@ -249,18 +255,37 @@ public partial class Main : Node3D
         _lobbyScreen.LeaveRequested += ReturnToMainMenu;
         AddChild(_lobbyScreen);
 
-        var reticleMat = new StandardMaterial3D
+        var reticleShader = new Shader
         {
-            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-            AlbedoColor = new Color(0.27f, 0.85f, 0.91f, 0.82f),
-            NoDepthTest = false,
-            CullMode = BaseMaterial3D.CullModeEnum.Disabled
+            Code = """
+                   shader_type spatial;
+                   render_mode unshaded, cull_disabled, depth_draw_never, blend_add;
+                   uniform sampler2D depth_tex : hint_depth_texture, filter_nearest;
+                   varying vec3 v_world_pos;
+                   void vertex() {
+                       v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+                   }
+                   void fragment() {
+                       float raw_depth = texture(depth_tex, SCREEN_UV).r;
+                       float scene_dist = 1e6;
+                       if (raw_depth > 0.0) {
+                           vec4 view_pos = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, raw_depth, 1.0);
+                           scene_dist = length(view_pos.xyz / view_pos.w);
+                       }
+                       float ground_fade = smoothstep(0.0, 0.9, scene_dist - length(VERTEX));
+                       float cam_dist = length(v_world_pos - CAMERA_POSITION_WORLD);
+                       float dist_fade = 1.0 - smoothstep(220.0, 620.0, cam_dist);
+                       float tick = 0.65 + 0.35 * sin(UV.x * 50.2655 + TIME * 4.0);
+                       ALBEDO = vec3(0.32, 0.78, 0.95) * (0.45 + 0.35 * tick);
+                       ALPHA = clamp(ground_fade * dist_fade * (0.38 + 0.25 * tick), 0.0, 0.85);
+                   }
+                   """
         };
+        var reticleMat = new ShaderMaterial { Shader = reticleShader };
         _dropReticleMesh = new MeshInstance3D
         {
             Name = "DropLandingReticle",
-            Mesh = new TorusMesh { InnerRadius = 2.5f, OuterRadius = 3.05f, Rings = 28, RingSegments = 8 },
+            Mesh = new TorusMesh { InnerRadius = 2.65f, OuterRadius = 2.95f, Rings = 32, RingSegments = 6 },
             MaterialOverride = reticleMat,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
             Visible = false
@@ -899,8 +924,10 @@ public partial class Main : Node3D
         _worldCity.Visible = true;
         _arena.Visible = false;
         _dropReticleMesh.Visible = false;
-        _camera.Far = 4200f;
+        _camera.Near = 0.55f;
+        _camera.Far = 28000f;
         _atmosphere.ApplyMap(ArenaMapKind.Sion);
+        _alpineHorizon.Sync(ArenaMapKind.Sion, _atmosphere.CurrentBaked);
         UpdateLobbyOrMenuOrbitCamera(ArenaMapKind.Sion, _menuSionTerrain);
         _terrain.UpdateTileLod(_camera.GlobalPosition);
         _terrain.Sync(_menuSionTerrain, _menuSionData);
@@ -1277,8 +1304,10 @@ public partial class Main : Node3D
             _audio.ResetForSession(_session);
         }
 
-        _camera.Far = _mapKind == ArenaMapKind.Sion ? 4800f : 2600f;
+        _camera.Near = 0.55f;
+        _camera.Far = _mapKind == ArenaMapKind.Sion ? 28000f : 2600f;
         _atmosphere.ApplyMap(_mapKind);
+        _alpineHorizon.Sync(_mapKind, _atmosphere.CurrentBaked);
 
         bool inLobby = _screenMode == ClientScreenMode.Lobby || state.Phase == MatchPhase.Lobby;
 

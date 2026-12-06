@@ -1077,27 +1077,33 @@ public partial class Smoke : Node
             anvilVis.Root.QueueFree();
         }
 
-        // 8. Spectator halo sits >= 0.75m above mounted dorsal gear (including Patron with turbo_core)
+        // 8. Negative clutter check: zero unshaded spectator HaloMesh nodes, drop beacon discs/pillars, or BoundaryBerms;
+        //    spectator body meshes remain visible and HUD target brackets track alive spectators cleanly.
         {
             _main.Arena.Sync(_main.Session, 1.5f, 1f / 60f);
+            Check(_main.Arena.GetNodeOrNull("DropBeaconDiscs") is null, "Expected DropBeaconDiscs node to be deleted");
+            Check(_main.Arena.GetNodeOrNull("ImperialDropPillars") is null, "Expected ImperialDropPillars node to be deleted");
+            Check(_main.Arena.FindChild("BoundaryBerms", recursive: true, owned: false) is null, "Expected BoundaryBerms node to be deleted");
             bool sawPatron = false;
             foreach (var s in _main.Session.ViewState.Spectators.Spectators)
             {
                 if (!s.Alive) continue;
                 var vis = _main.Arena.GetSpectatorVisual(s.Id);
-                float? haloY = _main.Arena.GetSpectatorHaloLocalY(s.Id);
-                Check(vis is not null && haloY.HasValue, $"Missing spectator visual/halo for spectator #{s.Id}");
-                if (vis is not null && haloY.HasValue)
+                Check(vis is not null && vis.Root.Visible, $"Missing visible spectator body mesh for spectator #{s.Id}");
+                if (vis is not null)
                 {
-                    float topY = vis.ComputeMountedMaxY();
-                    float clearance = haloY.Value - topY;
+                    foreach (Node child in vis.Root.GetChildren())
+                    {
+                        if (child is MeshInstance3D mi && mi.Mesh is CylinderMesh)
+                        {
+                            Check(false, $"Found unshaded floating cylinder halo on spectator #{s.Id}: {mi.Name}");
+                        }
+                    }
                     if (s.Tier == SpectatorTier.Patron)
                     {
                         sawPatron = true;
-                        GD.Print($"SMOKE INFO: Spectator #{s.Id} ({s.Tier}/{s.Grid.Spec.Id}) mountedMaxY={topY:F3}m haloY={haloY.Value:F3}m clearance={clearance:F3}m");
+                        GD.Print($"SMOKE INFO: Spectator #{s.Id} ({s.Tier}/{s.Grid.Spec.Id}) body visible without floating halo, mountedMaxY={vis.ComputeMountedMaxY():F3}m");
                     }
-                    Check(clearance >= 0.74f,
-                        $"Spectator #{s.Id} ({s.Tier}/{s.Grid.Spec.Id}) halo clearance < 0.74m: topY={topY:F3}m haloY={haloY.Value:F3}m clearance={clearance:F3}m");
                 }
             }
             Check(sawPatron, "Expected at least one alive Patron spectator in arena");
@@ -1151,7 +1157,7 @@ public partial class Smoke : Node
             var localC = _main.Session.LocalContender;
             _main.Arena.PomDecals.StampTestDecal(
                 new Vector3(localC.X + 2f, _main.Session.ViewState.Terrain.SampleHeight(localC.X + 2f, localC.Z) + 0.03f, localC.Z),
-                Vector3.Up, 1.2f, tileIndex: 14);
+                Vector3.Up, 1.2f, tileIndex: 11, heat: 0f);
             _main.Arena.Sync(_main.Session, 1.6f, 1f / 60f);
             Check(_main.Arena.PartPool.TotalSubmittedInstances > 0,
                 $"Expected MultiMeshPartPool to submit active instances, got {_main.Arena.PartPool.TotalSubmittedInstances}");
@@ -1865,6 +1871,8 @@ public partial class Smoke : Node
         var sionState = _main.Session.ViewState;
         Check(_main.MapKind == ArenaMapKind.Sion && sionState.MapKind == ArenaMapKind.Sion, "Expected Sion map kind after Reset");
         Check(_main.Terrain.Visible && _main.WorldCity.Visible, "Expected unified TerrainRenderer and WorldCityRenderer buildings visible on Sion");
+        Check(_main.AlpineHorizon.IsLoaded && _main.AlpineHorizon.Visible && _main.AlpineHorizon.TriangleCount > 10000,
+            $"Expected 36km AlpineHorizon loaded & visible on Sion, got loaded={_main.AlpineHorizon.IsLoaded} vis={_main.AlpineHorizon.Visible} tris={_main.AlpineHorizon.TriangleCount}");
         Check(_main.Terrain.BakedTileCount == 256, $"Expected 256 unified Sion terrain tiles (16x16), got {_main.Terrain.BakedTileCount}");
         Check(_main.Terrain.ActiveGpuScarSlots == 0, $"Expected 0 active GPU scar slots on clean Sion start, got {_main.Terrain.ActiveGpuScarSlots}");
         Check(_main.WorldCity.IsBuilt, "Expected WorldCityRenderer.IsBuilt == true");
@@ -1884,7 +1892,7 @@ public partial class Smoke : Node
         Check(visibleTrees > 0, $"Expected > 0 visible Sion trees, got {visibleTrees}");
 
         var cam = _main.GetViewport().GetCamera3D();
-        Check(cam is not null && cam.Far >= 3600f, $"Expected Camera3D.Far >= 3600m on Sion, got {cam?.Far ?? 0f}");
+        Check(cam is not null && cam.Far >= 24000f && cam.Near >= 0.50f, $"Expected Camera3D.Far >= 24000m and Near >= 0.50m on Sion, got Far={cam?.Far ?? 0f} Near={cam?.Near ?? 0f}");
 
         foreach (var c in sionState.Contenders)
         {

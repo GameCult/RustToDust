@@ -251,6 +251,7 @@ public partial class AtmosphereSystem : Node
         _skyMat.SetShaderParameter("sun_disc_intensity", preset.SunDiscIntensity);
         _skyMat.SetShaderParameter("mie_aureole_strength", preset.MieAureoleStrength);
         _skyMat.SetShaderParameter("sky_exposure", 1.0f);
+        _skyMat.SetShaderParameter("cloud_coverage", mapKind == ArenaMapKind.Sion ? 1.0f : 0.25f);
 
         _sun.RotationDegrees = new Vector3(preset.SunPitchDeg, preset.SunYawDeg, 0f);
         _sun.LightColor = baked.SunLightColor;

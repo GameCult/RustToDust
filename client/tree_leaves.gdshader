@@ -7,12 +7,16 @@ global uniform vec3 rtd_flow_inv_extent;
 
 uniform vec4 albedo : source_color = vec4(1.0);
 uniform sampler2D albedo_texture : source_color, filter_linear_mipmap, repeat_disable;
+uniform float leaf_albedo_gain : hint_range(0.5, 6.0) = 2.6;
 uniform float alpha_scissor_threshold : hint_range(0.0, 1.0) = 0.45;
-uniform vec3 backlight : source_color = vec3(0.42, 0.50, 0.22);
+uniform vec3 backlight : source_color = vec3(0.48, 0.68, 0.20);
 uniform float ao_light_affect : hint_range(0.0, 1.0) = 0.55;
 uniform vec3 ambient_wind_dir = vec3(0.85, 0.04, -0.52);
 uniform float ambient_wind_speed = 1.6;
 uniform float gust_scale = 0.045;
+
+varying float v_norm_h;
+varying flat float v_inst_phase;
 
 void vertex() {
 	vec3 world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -20,6 +24,8 @@ void vertex() {
 	float limb_phase = COLOR.b;
 	float norm_h = COLOR.a;
 	float inst_phase = INSTANCE_CUSTOM.g;
+	v_norm_h = norm_h;
+	v_inst_phase = inst_phase;
 
 	vec3 flow_uv = (world_pos - rtd_flow_origin) * rtd_flow_inv_extent;
 	vec3 edge_fade = smoothstep(vec3(0.0), vec3(0.10), flow_uv) *
@@ -63,13 +69,15 @@ void fragment() {
 	float mip = 0.5 * log2(max(dot(dFdx(texel), dFdx(texel)), dot(dFdy(texel), dFdy(texel))));
 	vec4 tex = textureLod(albedo_texture, UV, clamp(mip, 0.0, log2(min(tex_size.x, tex_size.y)) - 3.0));
 
-	ALBEDO = albedo.rgb * tex.rgb;
+	float crown_ao = mix(0.42, 1.25, clamp(v_norm_h, 0.0, 1.0));
+	vec3 warmth = mix(vec3(0.92, 0.98, 0.88), vec3(1.10, 1.02, 0.82), fract(v_inst_phase * 7.31));
+	ALBEDO = clamp(albedo.rgb * tex.rgb * leaf_albedo_gain * crown_ao * warmth, vec3(0.0), vec3(0.85));
 	ALPHA = albedo.a * tex.a;
 	ALPHA_SCISSOR_THRESHOLD = alpha_scissor_threshold;
 	NORMAL = FRONT_FACING ? NORMAL : -NORMAL;
 	AO = clamp(COLOR.r, 0.15, 1.0);
 	AO_LIGHT_AFFECT = ao_light_affect;
-	BACKLIGHT = backlight;
-	ROUGHNESS = 0.92;
-	SPECULAR = 0.18;
+	BACKLIGHT = backlight * mix(0.75, 1.45, clamp(v_norm_h, 0.0, 1.0));
+	ROUGHNESS = 0.68;
+	SPECULAR = 0.28;
 }
