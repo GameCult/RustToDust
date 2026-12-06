@@ -154,21 +154,21 @@ namespace RustToDust.Tests
             Assert.InRange(session.TileSync.ResidentTreeTileCount, 1, 45);
             Assert.Equal(session.TileSync.ResidentBuildingTileCount + session.TileSync.ResidentTreeTileCount, meshCount);
 
-            // Verify zero contenders, spectators, or drops spawned inside any building
+            // Verify zero contenders, spectators, or drops spawned inside any solid CGA building
             foreach (var c in state.Contenders)
             {
                 float pad = MathF.Max(c.Grid.Spec.HalfWidth, c.Grid.Spec.HalfLength) + 1.5f;
-                Assert.False(sion.IsInsideAnyBuildingXz(c.X, c.Z, pad),
+                Assert.False(state.IsSolidBuildingAtXz(c.X, c.Z, pad),
                     $"Contender {c.Id} ({c.Grid.Spec.Id}) spawned inside building at ({c.X:F2}, {c.Z:F2})");
             }
             foreach (var s in state.Spectators.Spectators)
             {
-                Assert.False(sion.IsInsideAnyBuildingXz(s.X, s.Z, 1.5f),
+                Assert.False(state.IsSolidBuildingAtXz(s.X, s.Z, 1.5f),
                     $"Spectator {s.Id} spawned inside building at ({s.X:F2}, {s.Z:F2})");
             }
             foreach (var d in state.GroundDrops)
             {
-                Assert.False(sion.IsInsideAnyBuildingXz(d.X, d.Z, 1.5f),
+                Assert.False(state.IsSolidBuildingAtXz(d.X, d.Z, 1.5f),
                     $"GroundDrop {d.Id} spawned inside building at ({d.X:F2}, {d.Z:F2})");
             }
 

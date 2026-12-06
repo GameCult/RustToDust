@@ -111,7 +111,7 @@ namespace RustToDust.Tests
             for (int shot = 0; shot < 18 && !losOpened; shot++)
             {
                 session.Ordnance.FireWeapon(new OrdnanceFireRequest(
-                    Module: new MountedModule(sabot.Module, "hp.weapon.main", 0f),
+                    Module: new MountedModule(sabot.Module, "hp.weapon.main", sabot.Module.OptimalTemp),
                     ShooterStableId: ArenaSession.ContenderStableIdBase,
                     ShooterContender: session.State.Contenders[0],
                     ShooterLabel: "Breacher",
