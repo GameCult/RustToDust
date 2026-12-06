@@ -275,6 +275,7 @@ public partial class Smoke : Node
         _main.SetPhysicsProcess(true);
 
         await VerifyHudAndShadersAsync(isHeadless);
+        await VerifyCut16aInputAndControlsOverlayAsync(isHeadless);
         await VerifyCut3bVehiclesAndMechanismsAsync();
         await MaybeCapturePreviewAsync(isHeadless);
         await VerifyMaxLoadPaladinGarageAsync();
@@ -562,6 +563,91 @@ public partial class Smoke : Node
         GD.Print($"SMOKE INFO: Hud.HbCanvas Vulkan {hudW}x{hudH} quads={hudHb.LastQuadCount}, drawCalls={hudHb.LastDrawCallCount}, nonZeroPx={hudNonZero}, premulViol={hudPremulViol}");
         Check(hudNonZero > 4000, $"Expected > 4000 rendered pixels in Hud.HbCanvas, got {hudNonZero}");
         Check(hudPremulViol == 0, $"Expected 0 premul violations in Hud.HbCanvas, got {hudPremulViol}");
+    }
+
+    private async Task VerifyCut16aInputAndControlsOverlayAsync(bool isHeadless)
+    {
+        var overlay = _main.SettingsOverlay;
+        overlay.SetSettingsVisible(true);
+        overlay.SelectCategory(SettingsOverlay.SettingsCategory.Controls);
+
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        var pane = overlay.ControlsPane;
+        Check(pane is not null, "Expected SettingsOverlay.ControlsPane to be mounted");
+        if (pane is not null)
+        {
+            Check(pane.ActivePlacedLabelCount == InputActionCatalog.All.Count,
+                $"Expected all {InputActionCatalog.All.Count} actions placed on ANSI-104 diagram, got {pane.ActivePlacedLabelCount}");
+            Check(pane.UnassignedActionCount == 0,
+                $"Expected 0 unassigned actions at default launch, got {pane.UnassignedActionCount}");
+            Check(!pane.HasAnyLabelOverlap(), "Expected zero overlapping callout labels in ControlsInputPane");
+            Check(pane.DiagramSize.X >= 700f && pane.DiagramSize.Y >= 240f,
+                $"Expected ControlsInputPane diagram >= 700x240, got {pane.DiagramSize}");
+        }
+
+        Vector2 vpSize = GetViewport().GetVisibleRect().Size;
+        Rect2 panelRect = overlay.PanelRect;
+        Check(panelRect.Position.X >= 0f && panelRect.Position.Y >= 0f
+            && panelRect.End.X <= vpSize.X + 0.5f && panelRect.End.Y <= vpSize.Y + 0.5f,
+            $"Expected SettingsOverlay Controls panel {panelRect} to fit within viewport {vpSize}");
+
+        if (!isHeadless)
+        {
+            string? controlsShotPath = null;
+            foreach (string arg in OS.GetCmdlineUserArgs())
+            {
+                const string prefix = "--capture-controls=";
+                if (arg.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    controlsShotPath = arg[prefix.Length..];
+                    break;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(controlsShotPath))
+            {
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                var img = GetViewport().GetTexture().GetImage();
+                var err = img.SavePng(controlsShotPath);
+                GD.Print($"SMOKE INFO: Saved Controls overlay screenshot ({img.GetWidth()}x{img.GetHeight()}) to {controlsShotPath} (err={err})");
+                Check(err == Error.Ok, $"Failed to save Controls screenshot to {controlsShotPath}: {err}");
+            }
+        }
+
+        // Programmatic rebind must update Hud.UpdateHintCache dynamically and preserve 0 B steady-state GC
+        bool rebound = _main.InputBindings.TryRebind(
+            InputActionId.Interact,
+            InputBindings.SlotPrimary,
+            InputBindingCode.FromKey(CanonicalKey.F),
+            out _,
+            persist: false);
+        Check(rebound, "Expected programmatic rebind of Interact -> F to succeed");
+
+        _main.Hud.Sync(_main.Session);
+        string joinedAfter = string.Join(" ", _main.Hud.HintLines);
+        Check(joinedAfter.Contains("F Bolt", StringComparison.Ordinal),
+            $"Expected Hud hint lines to update to 'F Bolt' after rebind, got '{joinedAfter}'");
+
+        // Warm up once, then verify 16x Sync allocates 0 B
+        _main.Hud.Sync(_main.Session);
+        long gcBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 16; i++)
+        {
+            _main.Hud.Sync(_main.Session);
+        }
+        long gcDelta = GC.GetAllocatedBytesForCurrentThread() - gcBefore;
+        Check(gcDelta == 0, $"Expected 0 B steady-state Hud.Sync x16 after rebind, got {gcDelta} B");
+
+        // Reset defaults and confirm hint restores E Bolt
+        pane?.ResetDefaultsWithStatus();
+        _main.Hud.Sync(_main.Session);
+        string joinedReset = string.Join(" ", _main.Hud.HintLines);
+        Check(joinedReset.Contains("E Bolt", StringComparison.Ordinal),
+            $"Expected Hud hint lines to restore 'E Bolt' after reset, got '{joinedReset}'");
+
+        overlay.SetSettingsVisible(false);
     }
 
     private async Task MaybeCapturePreviewAsync(bool isHeadless)

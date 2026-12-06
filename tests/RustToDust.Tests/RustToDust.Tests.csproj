@@ -20,6 +20,9 @@
     <Compile Include="..\..\client\CameraJuiceState.cs" Link="Client\CameraJuiceState.cs" />
     <Compile Include="..\..\client\GraphicsSettings.cs" Link="Client\GraphicsSettings.cs" />
     <Compile Include="..\..\client\VortexBrushPool.cs" Link="Client\VortexBrushPool.cs" />
+    <Compile Include="..\..\client\InputBindings.cs" Link="Client\InputBindings.cs" />
+    <Compile Include="..\..\client\Ansi104KeyboardLayout.cs" Link="Client\Ansi104KeyboardLayout.cs" />
+    <Compile Include="..\..\client\InputLabelPlacer.cs" Link="Client\InputLabelPlacer.cs" />
   </ItemGroup>
 
   <ItemGroup>
