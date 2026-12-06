@@ -1987,6 +1987,19 @@ namespace RustToDust.Ymir
                                 : (f0W.LengthSquared() > 1e-5f ? Vector2.Normalize(new Vector2(f0W.X, f0W.Z)) : Vector2.UnitY);
                             desiredSole.X = curHip.X + outDir.X * minSwingRadial;
                             desiredSole.Z = curHip.Z + outDir.Y * minSwingRadial;
+                            var pushedHit = SampleGroundAt(terrain, world, desiredSole.X, desiredSole.Z, comPos.Y + 0.8f);
+                            float pushedUnderY = MathF.Min(pushedHit.SurfaceY, ws.FootSole[i].Y + maxSwingStep * 0.90f);
+                            float pushedMinY = pushedUnderY + 0.10f * scale * legEnv;
+                            if (desiredSole.Y < pushedMinY)
+                            {
+                                float swingMaxR = geom.Legs[i].MaxLegReach * scale * 0.995f;
+                                Vector3 swingHip = comPos + Vector3.Transform(ws.PelvisOffset, qYaw) + Vector3.Transform(geom.Legs[i].HipInCom * scale, qYaw);
+                                Vector3 candAnk = new Vector3(desiredSole.X, pushedMinY, desiredSole.Z) + pushedHit.Normal * (geom.Legs[i].AnkleH * scale);
+                                if ((candAnk - swingHip).Length() <= swingMaxR)
+                                {
+                                    desiredSole.Y = pushedMinY;
+                                }
+                            }
                         }
                     }
                     Vector3 swingStep = desiredSole - ws.FootSole[i];
@@ -2351,9 +2364,18 @@ namespace RustToDust.Ymir
                     if (tickLen > maxTickDisp && tickLen > 1e-5f)
                     {
                         Vector3 capped = startS + tickDelta * (maxTickDisp / tickLen);
+                        float tickMaxR = maxReach * 1.025f + 0.029f;
+                        var capGround = SampleGroundAt(terrain, world, capped.X, capped.Z, comPos.Y + 0.8f);
+                        if (capped.Y < capGround.SurfaceY &&
+                            capGround.SurfaceY <= startS.Y + maxTickDisp * 0.95f &&
+                            MathF.Abs((capGround.SurfaceY + capGround.Normal.Y * ankleH) - hipTotalW.Y) < tickMaxR * 0.98f)
+                        {
+                            ProjectSoleAboveGroundWithinReach(hipTotalW, comPos, ankleH, tickMaxR, terrain, world, comPos.Y + 0.8f, 0f, ref capped, out Vector3 capNorm);
+                            ws.FootNormal[i] = capNorm;
+                        }
                         Vector3 cappedAnk = capped + ws.FootNormal[i] * ankleH;
                         float cappedDist = (cappedAnk - hipTotalW).Length();
-                        if (cappedDist > maxReach * 1.025f + 0.029f && cappedDist > 1e-5f)
+                        if (cappedDist > tickMaxR && cappedDist > 1e-5f)
                         {
                             capped = (hipTotalW + (cappedAnk - hipTotalW) * (maxReach / cappedDist)) - ws.FootNormal[i] * ankleH;
                         }

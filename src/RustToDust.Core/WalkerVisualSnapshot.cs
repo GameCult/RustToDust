@@ -18,10 +18,21 @@ namespace RustToDust.Core
         public float HockFlex;
         public float AnklePitch;
 
+        public static float WrapAnglePi(float rad)
+        {
+            if (!float.IsFinite(rad))
+            {
+                return 0f;
+            }
+            while (rad > MathF.PI) rad -= MathF.Tau;
+            while (rad <= -MathF.PI) rad += MathF.Tau;
+            return rad;
+        }
+
         public static WalkerLegAngles Lerp(in WalkerLegAngles a, in WalkerLegAngles b, float t) => new()
         {
             HipPitch = a.HipPitch + (b.HipPitch - a.HipPitch) * t,
-            HipRoll = a.HipRoll + (b.HipRoll - a.HipRoll) * t,
+            HipRoll = WrapAnglePi(a.HipRoll + WrapAnglePi(b.HipRoll - a.HipRoll) * t),
             KneeFlex = a.KneeFlex + (b.KneeFlex - a.KneeFlex) * t,
             HockFlex = a.HockFlex + (b.HockFlex - a.HockFlex) * t,
             AnklePitch = a.AnklePitch + (b.AnklePitch - a.AnklePitch) * t
