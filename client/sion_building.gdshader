@@ -185,10 +185,8 @@ void fragment() {
 	float spec = (v_pal_id == 11) ? 0.92 : 0.42;
 
 	vec3 wp = v_world_pos;
-	vec3 wn = normalize(v_world_normal);
 	vec3 cam_d = wp - CAMERA_POSITION_WORLD;
 	float cam_d2 = dot(cam_d, cam_d);
-	float cam_dist = sqrt(cam_d2);
 
 	float dmg = 0.0;
 	int strat_id = infer_stratigraphy_from_palette(v_pal_id);
@@ -203,33 +201,34 @@ void fragment() {
 
 	float bump_u = 0.0;
 	float bump_v = 0.0;
-	bool ultra_near = cam_d2 <= 2500.0;  // 50m: sub-10cm stipple & fine stone grain
-	bool near_detail = cam_d2 <= 7225.0; // 85m: plaster variation & normal relief
-	bool strat_active = dmg >= 0.015 && cam_d2 <= 11025.0; // 105m: Valais stratigraphy peel
-	bool mid_detail = cam_d2 <= 16900.0;   // 130m: full procedural facade/windows & plinth
-	float detail_fade = near_detail ? (1.0 - smoothstep(55.0, 85.0, cam_dist)) : 0.0;
-	bool is_wall = abs(wn.y) < 0.35;
+	bool near_detail = cam_d2 <= 2500.0;                   // 50m: plaster/stone grain & normal relief
+	bool strat_active = dmg >= 0.015 && cam_d2 <= 10000.0; // 100m: Valais stratigraphy peel
+	bool mid_detail = cam_d2 <= 10000.0;                   // 100m: procedural facade/windows & plinth
+	bool is_wall = abs(v_world_normal.y) < 0.35;
 	vec3 t_u = vec3(1.0, 0.0, 0.0);
 	vec3 t_v = vec3(0.0, 0.0, 1.0);
 
-	float h_local = 10.0;
-	if (has_dem_tex > 0.5 && is_wall && mid_detail && v_pal_id != 11 && v_pal_id != 24 && v_pal_id != 18) {
-		float max_idx = dem_grid_res - 1.0;
-		vec2 dem_uv = ((wp.xz + map_size * 0.5) / map_size * max_idx + 0.5) / dem_grid_res;
-		float terrain_y = dem_min_y + textureLod(base_dem_tex, clamp(dem_uv, vec2(0.0), vec2(1.0)), 0.0).r * dem_scale_span;
-		h_local = max(0.0, wp.y - terrain_y);
-	}
-
 	if (mid_detail) {
+		vec3 wn = normalize(v_world_normal);
+		float cam_dist = sqrt(cam_d2);
+		bool ultra_near = cam_d2 <= 1225.0; // 35m: sub-10cm stipple & fine stone grain
 		t_u = (abs(wn.y) > 0.85)
 			? vec3(1.0, 0.0, 0.0)
 			: normalize(cross(vec3(0.0, 1.0, 0.0), wn));
 		t_v = normalize(cross(wn, t_u));
+		float wall_u = dot(wp, t_u);
 		float fine_n = (near_detail || strat_active) ? noise3d(wp * 2.6) : 0.5;
 		float coarse_n = near_detail ? noise3d(wp * 0.28) : 0.5;
-		float wall_u = dot(wp, t_u);
-		float wall_v = dot(wp, t_v);
 		bool is_proc_win = false;
+
+		float h_local = 10.0;
+		bool need_dem = is_wall && (near_detail || (v_pal_id >= 2 && v_pal_id <= 6 && v_win_cols > 0 && v_edge_ao > 0.78)) && v_pal_id != 11 && v_pal_id != 24 && v_pal_id != 18;
+		if (has_dem_tex > 0.5 && need_dem) {
+			float max_idx = dem_grid_res - 1.0;
+			vec2 dem_uv = ((wp.xz + map_size * 0.5) / map_size * max_idx + 0.5) / dem_grid_res;
+			float terrain_y = dem_min_y + textureLod(base_dem_tex, clamp(dem_uv, vec2(0.0), vec2(1.0)), 0.0).r * dem_scale_span;
+			h_local = max(0.0, wp.y - terrain_y);
+		}
 
 		float zone_seed = float(v_bldg_slot) * 0.73 + float(v_zone_idx) * 1.91;
 		vec3 spall_p = wp * 0.65 + vec3(zone_seed * 11.3);
@@ -242,16 +241,14 @@ void fragment() {
 			peel_field = dmg * 0.80 + (spall_n - 0.5) * 0.82 * smoothstep(0.03, 0.22, dmg);
 		}
 
-		// 1. Multi-scale outer PBR surface synthesis & analytical relief
+		// 1. Multi-scale outer PBR surface synthesis & analytical relief (identical to sion_building_intact.gdshader when dmg == 0)
 		if (v_pal_id == 0 || v_pal_id == 1 || v_pal_id == 10 || v_pal_id == 19 || v_pal_id == 26) {
-			// Coursed dressed limestone / gneiss ashlar blocks
 			float row = floor(wp.y * 2.35);
 			float col_off = mod(row, 2.0) * 0.5;
 			float block_u = fract(wall_u * 0.88 + col_off);
 			float course_v = fract(wp.y * 2.35);
-			float mortar_u = smoothstep(0.0, 0.055, block_u) * smoothstep(0.0, 0.055, 1.0 - block_u);
-			float mortar_v = smoothstep(0.0, 0.075, course_v) * smoothstep(0.0, 0.075, 1.0 - course_v);
-			float mortar = mortar_u * mortar_v;
+			float mortar = smoothstep(0.0, 0.055, block_u) * smoothstep(0.0, 0.055, 1.0 - block_u)
+				* smoothstep(0.0, 0.075, course_v) * smoothstep(0.0, 0.075, 1.0 - course_v);
 			float stone_tint = mix(0.84, 1.14, hash21(vec2(floor(wall_u * 0.88 + col_off), row)));
 			if (v_pal_id == 19) {
 				stone_tint *= mix(0.60, 1.04, coarse_n);
@@ -269,21 +266,22 @@ void fragment() {
 				}
 			}
 		} else if (v_pal_id == 25) {
-			// Dry-stone vineyard retaining wall (pierres seches): irregular Voronoi gneiss coursing (<= 105m)
-			if (cam_d2 <= 11025.0) {
-				vec4 vst = voronoi_stone(vec2(wall_u * 1.45, wp.y * 2.85));
-				float joint = smoothstep(0.03, 0.14, vst.x);
-				float slab_tint = mix(0.72, 1.24, vst.y);
-				albedo *= slab_tint * mix(0.40, 1.0, joint) * mix(0.88, 1.10, fine_n);
-				rough = clamp(rough + (1.0 - joint) * 0.06, 0.62, 0.96);
-				if (near_detail) {
-					float edge_slope = (1.0 - joint) * smoothstep(0.0, 0.06, vst.x);
-					bump_u -= vst.z * edge_slope * 1.2;
-					bump_v -= vst.w * edge_slope * 1.2;
-				}
+			// Dry-stone vineyard retaining wall (pierres seches): irregular gneiss coursing + mineral relief
+			float row = floor(wp.y * 3.2 + coarse_n * 0.75 + sin(wall_u * 2.3) * 0.18);
+			float jitter_w = 0.62 + 0.78 * hash21(vec2(row, floor(wall_u * 0.55)));
+			float block_u = fract(wall_u * (1.25 * jitter_w) + mod(row, 2.0) * 0.43 + coarse_n * 0.12);
+			float course_v = fract(wp.y * 3.2 + coarse_n * 0.75 + sin(wall_u * 2.3) * 0.18);
+			float joint = smoothstep(0.03, 0.13, block_u) * smoothstep(0.03, 0.13, 1.0 - block_u)
+				* smoothstep(0.04, 0.14, course_v) * smoothstep(0.04, 0.14, 1.0 - course_v);
+			float slab_tint = mix(0.76, 1.28, hash21(vec2(floor(wall_u * (1.25 * jitter_w) + mod(row, 2.0) * 0.43), row)));
+			albedo *= slab_tint * mix(0.52, 1.0, joint) * mix(0.88, 1.12, fine_n);
+			rough = clamp(rough + (1.0 - joint) * 0.06, 0.62, 0.96);
+			if (near_detail) {
+				vec3 r_nd = value_noise_deriv2(vec2(wall_u * 3.2, wp.y * 4.5));
+				bump_u += (smoothstep(0.0, 0.08, block_u) - smoothstep(0.92, 1.0, block_u)) * 0.45 + r_nd.y * 0.02;
+				bump_v += (smoothstep(0.0, 0.10, course_v) - smoothstep(0.90, 1.0, course_v)) * 0.55 + r_nd.z * 0.02;
 			}
 		} else if ((v_pal_id >= 2 && v_pal_id <= 6) || v_pal_id == 18) {
-			// Valais roughcast lime crepi + subtle rainwater vertical streaking + floor stringcourse (<= 85m grain)
 			if (near_detail) {
 				albedo *= mix(0.91, 1.06, fine_n) * mix(0.88, 1.07, coarse_n);
 				if (ultra_near) {
@@ -294,25 +292,23 @@ void fragment() {
 				}
 			}
 
-			// Honest exterior story floor-slab stringcourse groove every ~3.1m (exterior walls only)
 			if (near_detail && is_wall && v_pal_id != 18) {
 				float story_f = fract(v_uv.y / 3.1);
-				float band = exp(-pow((story_f - 0.03) / 0.018, 2.0));
+				float d_s = max(0.0, 1.0 - abs(story_f - 0.03) * 35.0);
+				float band = d_s * d_s;
 				albedo *= mix(1.0, 0.84, band * 0.55);
 				bump_v += (story_f - 0.03) * band * 2.4;
 			}
 
-			// Procedural multi-story recessed window grid on solid urban WallBays (smoothly fades sub-pixel detail 105..130m)
 			if (is_wall && v_pal_id != 18 && v_win_cols > 0 && v_edge_ao > 0.78) {
 				if (h_local < 0.78) {
-					// Distinct urban stone base plinth course (bottom 0.78m)
 					albedo *= mix(vec3(0.68, 0.65, 0.60), vec3(0.52, 0.49, 0.44), fine_n);
 					rough = 0.92;
 					if (near_detail && h_local > 0.70) {
 						bump_v += 0.45;
 					}
 				} else {
-					float win_detail_fade = 1.0 - smoothstep(105.0, 130.0, cam_dist);
+					float win_detail_fade = 1.0 - smoothstep(80.0, 100.0, cam_dist);
 					float col_u = fract(v_uv.x * float(v_win_cols));
 					float story_v = fract(v_uv.y / 3.1);
 					bool is_ground = (h_local < 3.35);
@@ -349,9 +345,11 @@ void fragment() {
 
 						vec3 view_dir_w = normalize(CAMERA_POSITION_WORLD - wp);
 						float ndotv = clamp(dot(wn, view_dir_w), 0.0, 1.0);
-						float fresnel = 0.04 + 0.96 * pow(1.0 - ndotv, 5.0);
-						vec3 refl_w = reflect(-view_dir_w, wn);
-						vec3 sky_refl = mix(vec3(0.14, 0.22, 0.34), vec3(0.38, 0.56, 0.84), clamp(refl_w.y * 0.8 + 0.38, 0.0, 1.0));
+						float f1 = 1.0 - ndotv;
+						float f2 = f1 * f1;
+						float fresnel = 0.04 + 0.96 * f2 * f2 * f1;
+						float refl_y = 2.0 * ndotv * wn.y - view_dir_w.y;
+						vec3 sky_refl = mix(vec3(0.14, 0.22, 0.34), vec3(0.38, 0.56, 0.84), clamp(refl_y * 0.8 + 0.38, 0.0, 1.0));
 						float pane_var = hash21(vec2(floor(v_uv.x * float(v_win_cols)), floor(v_uv.y / 3.1)));
 						vec3 glass_col = vec3(0.012, 0.019, 0.030) * mix(0.80, 1.30, pane_var) * reveal_ao;
 						glass_col = mix(glass_col, sky_refl, fresnel * 0.70);
@@ -379,7 +377,6 @@ void fragment() {
 				}
 			}
 		} else if (v_pal_id == 7 || v_pal_id == 8) {
-			// Board-formed concrete with lift tie-seams & fine aggregate grain
 			float lift = smoothstep(0.0, 0.045, fract(wp.y * 0.42));
 			float tie = smoothstep(0.02, 0.06, length(vec2(fract(wall_u * 0.5) - 0.5, fract(wp.y * 0.42) - 0.5)));
 			float agg = near_detail ? noise3d(wp * 9.0) : 0.5;
@@ -389,7 +386,6 @@ void fragment() {
 				bump_v += (1.0 - lift) * 0.25;
 			}
 		} else if (v_pal_id == 9) {
-			// Industrial corrugated steel siding
 			float phase = wall_u * 16.0;
 			float rib = 0.5 + 0.5 * sin(phase);
 			albedo *= mix(0.80, 1.14, rib) * mix(0.94, 1.05, coarse_n);
@@ -398,7 +394,6 @@ void fragment() {
 				bump_u += cos(phase) * 0.55;
 			}
 		} else if (v_pal_id == 15 || v_pal_id == 16) {
-			// Terracotta roof tiles (pal 15) / Alpine lauzes stone shingles (pal 16)
 			if (v_pal_id == 15) {
 				float tile_u = dot(wp.xz, vec2(0.7071, 0.7071)) * 7.5;
 				float rib = 0.5 + 0.5 * cos(tile_u * 6.28318);
@@ -422,20 +417,15 @@ void fragment() {
 				}
 			}
 		} else if (v_pal_id == 11) {
-			// Honest window relief & high-Fresnel Alpine sky-reflecting dark glass (fades mullion detail 105..130m)
-			float win_detail_fade = 1.0 - smoothstep(105.0, 130.0, cam_dist);
-			bool has_win_uv = (abs(dFdx(v_uv.x)) + abs(dFdy(v_uv.y))) > 1e-6;
+			float win_detail_fade = 1.0 - smoothstep(80.0, 100.0, cam_dist);
 			float frame_mask = 0.0;
-			if (has_win_uv && is_wall && win_detail_fade > 0.01) {
-				// All 4 sides (left, right, bottom, top) normalized in [0..1] x [0..1]
+			if (v_win_cols > 0 && is_wall && win_detail_fade > 0.01) {
 				float ex = min(v_uv.x, 1.0 - v_uv.x);
 				float ey = min(v_uv.y, 1.0 - v_uv.y);
 				float reveal_ao = mix(1.0, mix(0.36, 1.0, smoothstep(0.015, 0.11, ex) * smoothstep(0.015, 0.13, ey)), win_detail_fade);
 				albedo *= reveal_ao;
-
-				// 4-sided casement border + multi-column mullions + upper transom bar
 				float outer_bar = step(ex, 0.055) + step(ey, 0.065);
-				float sub_u = fract(v_uv.x * float(max(1, v_win_cols)));
+				float sub_u = fract(v_uv.x * float(v_win_cols));
 				float mullion_v = (v_win_cols <= 1)
 					? step(abs(v_uv.x - 0.5), 0.032)
 					: step(min(sub_u, 1.0 - sub_u), 0.042);
@@ -445,9 +435,11 @@ void fragment() {
 
 			vec3 view_dir_w = normalize(CAMERA_POSITION_WORLD - wp);
 			float ndotv = clamp(dot(wn, view_dir_w), 0.0, 1.0);
-			float fresnel = 0.04 + 0.96 * pow(1.0 - ndotv, 5.0);
-			vec3 refl_w = reflect(-view_dir_w, wn);
-			vec3 sky_refl = mix(vec3(0.14, 0.22, 0.34), vec3(0.38, 0.56, 0.84), clamp(refl_w.y * 0.8 + 0.38, 0.0, 1.0));
+			float f1 = 1.0 - ndotv;
+			float f2 = f1 * f1;
+			float fresnel = 0.04 + 0.96 * f2 * f2 * f1;
+			float refl_y = 2.0 * ndotv * wn.y - view_dir_w.y;
+			vec3 sky_refl = mix(vec3(0.14, 0.22, 0.34), vec3(0.38, 0.56, 0.84), clamp(refl_y * 0.8 + 0.38, 0.0, 1.0));
 			float pane_var = near_detail ? noise3d(wp * 0.75) : 0.5;
 			vec3 glass_col = albedo * mix(0.85, 1.25, pane_var);
 			glass_col = mix(glass_col, sky_refl, fresnel * 0.72);
@@ -455,7 +447,7 @@ void fragment() {
 			rough = mix(0.14, 0.06, win_detail_fade);
 			spec = mix(0.85, 0.92, win_detail_fade);
 
-			// Shattered glass cracks when the bay takes damage (<= 105m)
+			// Shattered glass cracks when the bay takes damage (<= 100m)
 			if (strat_active && dmg > 0.12) {
 				float shard = 1.0 - smoothstep(0.0, 0.06, abs(noise3d(wp * 7.5) - 0.5));
 				float hole = smoothstep(0.25, 0.65, dmg * 1.15 + (fine_n - 0.5) * 0.35);
@@ -466,13 +458,11 @@ void fragment() {
 				metal *= (1.0 - hole);
 			}
 
-			vec3 mullion_col = vec3(0.15, 0.14, 0.13);
-			albedo = mix(glass_col, mullion_col, frame_mask);
+			albedo = mix(glass_col, vec3(0.15, 0.14, 0.13), frame_mask);
 			rough = mix(rough, 0.58, frame_mask);
 			metal = mix(metal, 0.05, frame_mask);
 			spec = mix(spec, 0.35, frame_mask);
 		} else if (v_pal_id >= 12 && v_pal_id <= 14) {
-			// Traditional Valais louvered timber shutters
 			if (near_detail) {
 				float slat = 0.5 + 0.5 * sin(wp.y * 90.0);
 				albedo *= mix(0.76, 1.14, slat) * mix(0.92, 1.08, fine_n);
@@ -494,16 +484,16 @@ void fragment() {
 			}
 		}
 
-		// Base-of-wall contact dampness & mineral grime (bottom 1.25m above terrain)
-		if (has_dem_tex > 0.5 && is_wall && v_pal_id != 11 && v_pal_id != 24) {
+		// Base-of-wall contact dampness & mineral grime (bottom 1.25m above terrain, <= 50m)
+		if (has_dem_tex > 0.5 && is_wall && v_pal_id != 11 && v_pal_id != 24 && near_detail) {
 			float damp = (1.0 - smoothstep(0.0, 1.25, h_local)) * mix(0.65, 1.0, coarse_n);
 			albedo *= mix(vec3(1.0), vec3(0.62, 0.65, 0.58), damp * 0.78);
 			rough = mix(rough, 0.94, damp * 0.65);
 		}
 
-		// 2. Blast-peeled Valais construction stratigraphy (strictly skipped when dmg < 0.015 or dist > 105m)
+		// 2. Blast-peeled Valais construction stratigraphy (strictly skipped when dmg < 0.015 or dist > 100m)
 		if (strat_active && v_pal_id != 11 && !is_proc_win) {
-			float strat_fade = 1.0 - smoothstep(85.0, 105.0, cam_dist);
+			float strat_fade = 1.0 - smoothstep(80.0, 100.0, cam_dist);
 			float mid_mask = smoothstep(0.41, 0.45, peel_field) * strat_fade;
 			float deep_mask = smoothstep(0.72, 0.88, peel_field) * strat_fade;
 			float lip_band = exp(-pow((peel_field - 0.43) / 0.032, 2.0)) * strat_fade;
@@ -619,13 +609,19 @@ void fragment() {
 				bump_v += spall_dv * lip_push;
 			}
 		} else if (dmg >= 0.015 && v_pal_id != 11 && !is_proc_win) {
-			// Between 105m and 130m: cheap soot tint without Voronoi/fBm
 			float far_soot = smoothstep(0.15, 0.85, dmg) * 0.45;
 			albedo *= (1.0 - far_soot);
 			rough = mix(rough, 0.95, far_soot);
 		}
+
+		// Apply view-space analytical normal perturbation cleanly inside mid_detail
+		float detail_fade = near_detail ? (1.0 - smoothstep(32.0, 50.0, cam_dist)) : 0.0;
+		if (detail_fade > 0.01 && (abs(bump_u) + abs(bump_v)) > 1e-4) {
+			vec3 perturbed_wn = normalize(wn - (t_u * bump_u + t_v * bump_v) * 0.42 * detail_fade);
+			NORMAL = normalize((VIEW_MATRIX * vec4(perturbed_wn, 0.0)).xyz);
+		}
 	} else {
-		// Distant LOD2 (> 130m): crisp cheap window grid + road lines + soot tint (zero procedural noise/Voronoi/fBm)
+		// Distant LOD2 (> 100m): crisp cheap window grid + road lines + soot tint (zero procedural noise/Voronoi/fBm)
 		if ((v_pal_id >= 2 && v_pal_id <= 6) && is_wall && v_win_cols > 0 && v_edge_ao > 0.78) {
 			float col_u = fract(v_uv.x * float(v_win_cols));
 			float story_v = fract(v_uv.y / 3.1);
@@ -640,7 +636,7 @@ void fragment() {
 			rough = 0.14;
 			metal = 0.08;
 			spec = 0.85;
-		} else if (v_pal_id == 24 && wn.y > 0.75) {
+		} else if (v_pal_id == 24 && v_world_normal.y > 0.75) {
 			float dash = step(0.45, fract(v_uv.x / 6.0));
 			float lane_w = step(abs(v_uv.y - 5.7), 0.10) + step(abs(v_uv.y - 15.3), 0.10);
 			float edge_w = step(abs(v_uv.y - 1.55), 0.08) + step(abs(v_uv.y - 19.45), 0.08);
@@ -653,12 +649,6 @@ void fragment() {
 			albedo *= (1.0 - far_soot);
 			rough = mix(rough, 0.95, far_soot);
 		}
-	}
-
-	// Apply view-space analytical normal perturbation cleanly
-	if (detail_fade > 0.01 && (abs(bump_u) + abs(bump_v)) > 1e-4) {
-		vec3 perturbed_wn = normalize(wn - (t_u * bump_u + t_v * bump_v) * 0.42 * detail_fade);
-		NORMAL = normalize((VIEW_MATRIX * vec4(perturbed_wn, 0.0)).xyz);
 	}
 
 	// Baked cavity/edge AO

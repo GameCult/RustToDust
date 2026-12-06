@@ -165,8 +165,13 @@ void fragment() {
 		float w_grass = cls.g / land_sum;
 		float w_asph = cls.b / land_sum;
 
-		float macro_n = (dist2 < 22500.0) ? value_noise(v_world_pos.xz * 0.28) : 0.5;
-		float macro = (macro_n - 0.5) * 0.12;
+		float macro_n = 0.5;
+		float macro_fade = 0.0;
+		if (dist2 < 22500.0) {
+			macro_n = value_noise(v_world_pos.xz * 0.28);
+			macro_fade = 1.0 - smoothstep(115.0, 150.0, sqrt(dist2));
+		}
+		float macro = (macro_n - 0.5) * 0.12 * macro_fade;
 		float base_land_rgh = w_rock * 0.84 + w_grass * 0.82 + w_asph * 0.72;
 		float land_rgh = base_land_rgh;
 		float grit = 0.0;
