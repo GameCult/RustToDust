@@ -99,7 +99,8 @@ namespace RustToDust.Core
             float baseDemMinY,
             float baseDemScale,
             SionBuildingAabb[] buildings,
-            SionCollisionMesh[] collisionMeshes)
+            SionCollisionMesh[] collisionMeshes,
+            SionCityCatalog? cityCatalog = null)
         {
             DirectoryPath = directoryPath;
             Metadata = metadata;
@@ -111,6 +112,7 @@ namespace RustToDust.Core
                 : $"sion:{metadata.GridRes}:{metadata.CellSizeMeters:F3}";
             _buildings = buildings;
             CollisionMeshes = collisionMeshes;
+            CityCatalog = cityCatalog;
 
             _halfExtent = metadata.SizeMeters * 0.5f;
             _cellSize = metadata.SizeMeters / SpatialGridRes;
@@ -153,6 +155,7 @@ namespace RustToDust.Core
         public float SampleBaseDemAtIndex(int index) => BaseDemMinY + _baseDem[index] * BaseDemScale;
         public IReadOnlyList<SionBuildingAabb> Buildings => _buildings;
         public IReadOnlyList<SionCollisionMesh> CollisionMeshes { get; }
+        public SionCityCatalog? CityCatalog { get; }
 
         public bool IsInsideAnyBuildingXz(float x, float z, float padding = 0f)
         {
@@ -378,7 +381,11 @@ namespace RustToDust.Core
                 colMeshes[i] = LoadRcolFile(colPath, t.Tx, t.Tz);
             }
 
-            var data = new SionMapData(root, meta, baseDem, demMinY, demScale, buildings, colMeshes);
+            SionCityCatalog? cityCatalog = File.Exists(Path.Combine(root, "buildings_cga.bin"))
+                ? SionCityCatalog.Load(root)
+                : null;
+
+            var data = new SionMapData(root, meta, baseDem, demMinY, demScale, buildings, colMeshes, cityCatalog);
             lock (CacheLock)
             {
                 Cache[root] = data;
