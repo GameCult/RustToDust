@@ -2033,15 +2033,22 @@ namespace RustToDust.Tests
                 }
 
                 // 2. Kestrel + Spectre + ExemplarFrame sprinting across Sion curbs/hills must stay grounded with zero non-blast launches & < 1.65m foot deltas
-                foreach (var sprintSpec in new[] { Catalog.Kestrel, Catalog.Spectre, ExemplarFrame })
+                foreach (var sprintSpec in new[] { Catalog.Kestrel, Catalog.Spectre, MakeExemplarSpec() })
                 {
                     bool isSteepTest = sprintSpec.Id == "kestrel";
                     float startX = isSteepTest ? steepSite.X : 0f;
                     float startZ = isSteepTest ? steepSite.Z : -15f;
                     float startYaw = isSteepTest ? steepSite.Yaw : 0f;
                     sionSession.SetContenderPose(0, startX, startZ, startYaw);
-                    sionSession.State.SpawnChassisDrop(startX, startZ, sprintSpec);
-                    Assert.True(sionSession.TrySwapNearbyChassis(0));
+                    if (sprintSpec.Id != "exemplar_frame")
+                    {
+                        sionSession.State.SpawnChassisDrop(startX, startZ, sprintSpec);
+                        Assert.True(sionSession.TrySwapNearbyChassis(0));
+                    }
+                    else
+                    {
+                        sionSession.State.Contenders[0].Grid.SwapChassis(sprintSpec);
+                    }
                     sionSession.SetContenderPose(0, startX, startZ, startYaw);
 
                     var contender = sionSession.State.Contenders[0];
