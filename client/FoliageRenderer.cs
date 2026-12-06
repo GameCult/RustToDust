@@ -14,11 +14,11 @@ namespace RustToDust.Client;
 /// </summary>
 public partial class FoliageRenderer : Node3D
 {
-    public const float Lod0MaxDistanceM = 38f;
-    public const float Lod1MaxDistanceM = 95f;
-    public const float Lod2MaxDistanceM = 260f;
-    public const float ImpostorMaxDistanceM = 1500f;
-    public const float StumpMaxDistanceM = 260f;
+    public const float Lod0MaxDistanceM = 28f;
+    public const float Lod1MaxDistanceM = 76f;
+    public const float Lod2MaxDistanceM = 230f;
+    public const float ImpostorMaxDistanceM = 1450f;
+    public const float StumpMaxDistanceM = 230f;
     private const float RebuildMoveThresholdSq = 8.0f * 8.0f;
     private const float RebuildTurnCosThreshold = 0.866f; // ~30 degrees
     private const float FrustumCullMinDistSq = 48.0f * 48.0f;
@@ -60,6 +60,7 @@ public partial class FoliageRenderer : Node3D
     {
         public int ArchetypeIdx;
         public Transform3D WorldXform;
+        public Transform3D WorldXformCanon;
         public Vector3 Position;
         public Color CustomDataBase; // (0, phase, height, 1)
     }
@@ -76,6 +77,7 @@ public partial class FoliageRenderer : Node3D
     private int _lastRenderVersion = -1;
     private Vector3 _lastCamPos = new(float.NaN, float.NaN, float.NaN);
     private Vector2 _lastCamFwdXz = new(0f, 1f);
+    private bool _lastCamConeActive;
     private bool _assetsLoaded;
     private bool _assetsLoadAttempted;
 
@@ -105,6 +107,7 @@ public partial class FoliageRenderer : Node3D
         _lastRenderVersion = -1;
         _lastCamPos = new Vector3(float.NaN, float.NaN, float.NaN);
         _lastCamFwdXz = new Vector2(0f, 1f);
+        _lastCamConeActive = false;
     }
 
     public bool VerifyAllLodsHaveVertexColor(out string error)
@@ -188,34 +191,39 @@ public partial class FoliageRenderer : Node3D
 
         int curVer = destruction?.RenderVersion ?? 0;
         Vector2 camFwdXz = new(0f, 1f);
-        bool hasCamDir = false;
+        bool useCamCone = false;
         var cam = GetViewport()?.GetCamera3D();
         if (cam is not null)
         {
             Vector3 fwd = -cam.GlobalTransform.Basis.Z;
-            float lenSq = fwd.X * fwd.X + fwd.Z * fwd.Z;
-            if (lenSq > 1e-4f)
+            if (MathF.Abs(fwd.Y) <= 0.50f)
             {
-                float inv = 1f / MathF.Sqrt(lenSq);
-                camFwdXz = new Vector2(fwd.X * inv, fwd.Z * inv);
-                hasCamDir = true;
+                float lenSq = fwd.X * fwd.X + fwd.Z * fwd.Z;
+                if (lenSq > 1e-4f)
+                {
+                    float inv = 1f / MathF.Sqrt(lenSq);
+                    camFwdXz = new Vector2(fwd.X * inv, fwd.Z * inv);
+                    useCamCone = true;
+                }
             }
         }
 
         bool movedFar = !_lastCamPos.IsFinite() || _lastCamPos.DistanceSquaredTo(camPos) >= RebuildMoveThresholdSq;
-        bool turnedFar = hasCamDir && (_lastCamFwdXz.X * camFwdXz.X + _lastCamFwdXz.Y * camFwdXz.Y) < RebuildTurnCosThreshold;
-        if (!movedFar && !turnedFar && curVer == _lastRenderVersion)
+        bool coneToggled = useCamCone != _lastCamConeActive;
+        bool turnedFar = useCamCone && (_lastCamFwdXz.X * camFwdXz.X + _lastCamFwdXz.Y * camFwdXz.Y) < RebuildTurnCosThreshold;
+        if (!movedFar && !coneToggled && !turnedFar && curVer == _lastRenderVersion)
         {
             return;
         }
 
         _lastCamPos = camPos;
-        if (hasCamDir)
+        _lastCamConeActive = useCamCone;
+        if (useCamCone)
         {
             _lastCamFwdXz = camFwdXz;
         }
         _lastRenderVersion = curVer;
-        RebuildBuckets(destruction, camPos, hasCamDir ? camFwdXz : null);
+        RebuildBuckets(destruction, camPos, useCamCone ? camFwdXz : null);
     }
 
     private void EnsureAssetsLoaded(string sionDir)
@@ -319,11 +327,11 @@ public partial class FoliageRenderer : Node3D
             arch.BucketLod0 = CreateBucket($"{slug}_LOD0", arch.Lod0, castShadows: true, visibilityEndM: Lod0MaxDistanceM + 8f);
             if (variant == 0)
             {
-                arch.BucketLod1 = CreateBucket($"{slug}_LOD1", arch.Lod1, castShadows: false, visibilityEndM: Lod1MaxDistanceM + 10f);
+                arch.BucketLod1 = CreateBucket($"{slug}_LOD1", arch.Lod1, castShadows: true, visibilityEndM: Lod1MaxDistanceM + 10f);
                 arch.BucketLod2 = CreateBucket($"{slug}_LOD2", arch.Lod2, castShadows: false, visibilityEndM: Lod2MaxDistanceM + 12f);
                 arch.BucketImpostor = CreateBucket($"{slug}_Impostor", arch.ImpostorQuad, castShadows: false, visibilityEndM: ImpostorMaxDistanceM + 20f);
                 arch.BucketStump = CreateBucket($"{slug}_Stump", arch.SnappedStump, castShadows: false, visibilityEndM: StumpMaxDistanceM + 10f);
-                arch.BucketCharred = CreateBucket($"{slug}_Charred", arch.CharredSkeleton, castShadows: true, visibilityEndM: 120f);
+                arch.BucketCharred = CreateBucket($"{slug}_Charred", arch.CharredSkeleton, castShadows: true, visibilityEndM: Lod2MaxDistanceM + 12f);
             }
 
             int idx = _archetypes.Count;
@@ -394,9 +402,14 @@ public partial class FoliageRenderer : Node3D
             }
 
             var arch = _archetypes[archIdx];
+            var canonArch = _archetypes[arch.CanonicalArchIdx];
+            Basis yawBasis = Basis.FromEuler(new Vector3(0f, t.Yaw, 0f));
             float scaleY = Math.Clamp(t.HeightM / arch.CanonicalHeightM, 0.35f, 2.2f);
-            float scaleXz = scaleY;
-            Basis rot = Basis.FromEuler(new Vector3(0f, t.Yaw, 0f)).Scaled(new Vector3(scaleXz, scaleY, scaleXz));
+            float canonScaleY = Math.Clamp(t.HeightM / canonArch.CanonicalHeightM, 0.35f, 2.2f);
+            Basis rot = yawBasis.Scaled(new Vector3(scaleY, scaleY, scaleY));
+            Basis canonRot = ReferenceEquals(arch, canonArch)
+                ? rot
+                : yawBasis.Scaled(new Vector3(canonScaleY, canonScaleY, canonScaleY));
             Vector3 pos = new(t.X, t.Y, t.Z);
             float phase = ((t.TreeId * 0x9E3779B9u) & 0xFFFFu) / 65536f;
 
@@ -404,6 +417,7 @@ public partial class FoliageRenderer : Node3D
             {
                 ArchetypeIdx = archIdx,
                 WorldXform = new Transform3D(rot, pos),
+                WorldXformCanon = new Transform3D(canonRot, pos),
                 Position = pos,
                 CustomDataBase = new Color(0f, phase, t.HeightM, 1f)
             };
@@ -501,12 +515,12 @@ public partial class FoliageRenderer : Node3D
         for (int a = 0; a < _archetypes.Count; a++)
         {
             var arch = _archetypes[a];
-            c0 += CommitBucket(arch.BucketLod0, destruction, forceCharred: false);
-            if (arch.BucketLod1 is not null) c1 += CommitBucket(arch.BucketLod1, destruction, forceCharred: false);
-            if (arch.BucketLod2 is not null) c2 += CommitBucket(arch.BucketLod2, destruction, forceCharred: false);
-            if (arch.BucketImpostor is not null) cImp += CommitBucket(arch.BucketImpostor, destruction, forceCharred: false);
-            if (arch.BucketStump is not null) cStump += CommitBucket(arch.BucketStump, destruction, forceCharred: false);
-            if (arch.BucketCharred is not null) cChar += CommitBucket(arch.BucketCharred, destruction, forceCharred: true);
+            c0 += CommitBucket(arch.BucketLod0, destruction, forceCharred: false, useCanonXform: false);
+            if (arch.BucketLod1 is not null) c1 += CommitBucket(arch.BucketLod1, destruction, forceCharred: false, useCanonXform: true);
+            if (arch.BucketLod2 is not null) c2 += CommitBucket(arch.BucketLod2, destruction, forceCharred: false, useCanonXform: true);
+            if (arch.BucketImpostor is not null) cImp += CommitBucket(arch.BucketImpostor, destruction, forceCharred: false, useCanonXform: true);
+            if (arch.BucketStump is not null) cStump += CommitBucket(arch.BucketStump, destruction, forceCharred: false, useCanonXform: true);
+            if (arch.BucketCharred is not null) cChar += CommitBucket(arch.BucketCharred, destruction, forceCharred: true, useCanonXform: true);
         }
 
         VisibleLod0Count = c0;
@@ -517,7 +531,7 @@ public partial class FoliageRenderer : Node3D
         VisibleCharredCount = cChar;
     }
 
-    private int CommitBucket(BucketState bucket, SionTreeDestructionState? destruction, bool forceCharred)
+    private int CommitBucket(BucketState bucket, SionTreeDestructionState? destruction, bool forceCharred, bool useCanonXform)
     {
         int count = bucket.Indices.Count;
         if (count == 0)
@@ -542,7 +556,7 @@ public partial class FoliageRenderer : Node3D
         {
             int treeIdx = bucket.Indices[k];
             ref readonly var pt = ref _precomputed[treeIdx];
-            bucket.MultiMesh.SetInstanceTransform(k, pt.WorldXform);
+            bucket.MultiMesh.SetInstanceTransform(k, useCanonXform ? pt.WorldXformCanon : pt.WorldXform);
 
             Vector3 p = pt.Position;
             if (p.X < minX) minX = p.X;

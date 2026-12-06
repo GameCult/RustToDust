@@ -99,7 +99,9 @@ void vertex() {
 		vec3 flow_local = (inverse(MODEL_MATRIX) * vec4(fs.rgb, 0.0)).xyz;
 		local_flow = flow_local * ((0.04 + fs.a * 0.10) * in_flow * top_w);
 	}
-	vec3 ambient_local = normalize((inverse(MODEL_MATRIX) * vec4(ambient_wind_dir, 0.0)).xyz);
+	vec3 amb_local_raw = (inverse(MODEL_MATRIX) * vec4(ambient_wind_dir, 0.0)).xyz;
+	float amb_len = length(amb_local_raw);
+	vec3 ambient_local = amb_len > 1e-5 ? amb_local_raw / amb_len : vec3(1.0, 0.0, 0.0);
 	offset += ambient_local * (sway * mix(1.0, 0.5, in_flow)) + local_flow;
 
 	vec3 vertex_to_camera = pivot_to_camera - offset;

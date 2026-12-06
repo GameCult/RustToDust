@@ -336,15 +336,22 @@ namespace RustToDust.Core
                             continue;
                         }
 
+                        if (blastDamage < 25f || (t.TrunkRadiusM >= 0.50f && blastDamage < 45f))
+                        {
+                            continue;
+                        }
+
                         float dist = MathF.Sqrt(distSq);
                         float shellDist = MathF.Max(0f, dist - t.TrunkRadiusM);
                         float atten = MathF.Max(0f, 1f - shellDist / effectiveRadius);
                         float impulse = blastDamage * atten;
-                        if (impulse <= 0f && blastDamage < 25f)
+                        if (impulse <= 0f)
                         {
                             continue;
                         }
-                        float snapThreshold = 35f + t.TrunkRadiusM * 180f;
+                        float snapThreshold = t.TrunkRadiusM >= 0.50f
+                            ? 85f + t.TrunkRadiusM * 240f
+                            : 35f + t.TrunkRadiusM * 180f;
                         float totalDmg = _treeDamage.TryGetValue(t.TreeId, out float prevDmg)
                             ? prevDmg + impulse
                             : impulse;
@@ -357,11 +364,8 @@ namespace RustToDust.Core
                         }
                         else
                         {
-                            if (impulse > 0f)
-                            {
-                                _treeDamage[t.TreeId] = totalDmg;
-                            }
-                            if (cur == SionTreeState.Intact && blastDamage >= 25f)
+                            _treeDamage[t.TreeId] = totalDmg;
+                            if (cur == SionTreeState.Intact)
                             {
                                 targetState = SionTreeState.Charred;
                             }
