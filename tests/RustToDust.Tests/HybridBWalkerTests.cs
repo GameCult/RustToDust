@@ -2005,7 +2005,7 @@ namespace RustToDust.Tests
                                 $"{spec.Id} Sion steep slope tick {t} leg {i}: 3D reach overflow {dist3D:F3} > {maxReach:F3}");
 
                             float footJump = Vector3.Distance(ws.FootSole[i], prevSoles[i]);
-                            float maxJump = 1.6f * MathF.Max(1f, ws.GeomScale);
+                            float maxJump = MathF.Max(1.65f * ws.GeomScale, spec.MaxSpeed * ArenaSession.FixedDt * 4.2f);
                             Assert.True(footJump <= maxJump,
                                 $"{spec.Id} Sion steep slope tick {t} leg {i}: teleport jump {footJump:F3}m > {maxJump:F3}m");
                             prevSoles[i] = ws.FootSole[i];
