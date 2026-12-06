@@ -579,30 +579,45 @@ namespace RustToDust.Tests
             Assert.False(session.TileSync.TryGetResidentBuildingHandle(8, 9, out _),
                 "Expected owner tile (8,9) to be evicted before firing through its (7,9) overhang.");
 
-            // Find an interior hit point at overX = -1.2 inside tile (7,9) blocked by bldg=13 from an open approach in tile (7,9)
+            // Find an unobstructed approach inside tile (7,9) into bldg=13's overhanging wing at overX = -1.2
             const float overX = -1.2f;
             Vector3 outside = default;
             Vector3 targetWing = default;
             bool foundShot = false;
-            float rayY = MathF.Max(bldg.GroundY + 2.5f, terrain.SampleHeight(overX, 0.5f * (bldg.BoundsMin.Z + bldg.BoundsMax.Z)) + 2.5f);
-            for (float z = bldg.BoundsMin.Z + 1.5f; z <= bldg.BoundsMax.Z - 1.5f && !foundShot; z += 1.5f)
+            float baseRayY = MathF.Max(bldg.GroundY + 2.5f, terrain.SampleHeight(overX, 0.5f * (bldg.BoundsMin.Z + bldg.BoundsMax.Z)) + 2.5f);
+            float[] approachX = { bldg.BoundsMin.X - 18f, overX, overX };
+            float[] approachZ = { 0f, bldg.BoundsMin.Z - 18f, bldg.BoundsMax.Z + 18f };
+            for (float z = bldg.BoundsMin.Z + 1.0f; z <= bldg.BoundsMax.Z - 1.0f && !foundShot; z += 1.5f)
             {
                 float groundZ = terrain.SampleHeight(overX, z);
-                float testY = MathF.Max(rayY, groundZ + 2.2f);
+                float testY = MathF.Max(baseRayY, groundZ + 2.2f);
                 if (testY > bldg.RoofY - 1.0f) continue;
 
-                Vector3 candOut = new(-28f, testY, z);
-                Vector3 candIn = new(overX, testY, z);
-                if (city.IsSolidBuildingAtXz(candOut.X, candOut.Z, 2.0f)) continue;
-                if (terrain.Raycast(candOut.X, candOut.Y, candOut.Z, 1f, 0f, 0f, 30f, out _, out _, out _, out _)) continue;
-                if (!city.IsRayBlockedByBuildings(candOut.X, candOut.Y, candOut.Z, 1f, 0f, 0f, candIn.X - candOut.X)) continue;
-                // Confirm unobstructed up to bldg=13's west wall
-                float distToWallEntry = (bldg.BoundsMin.X - 0.5f) - candOut.X;
-                if (distToWallEntry > 1f && city.IsRayBlockedByBuildings(candOut.X, candOut.Y, candOut.Z, 1f, 0f, 0f, distToWallEntry)) continue;
+                for (int mode = 0; mode < 3 && !foundShot; mode++)
+                {
+                    Vector3 candOut = mode == 0
+                        ? new Vector3(approachX[0], testY, z)
+                        : new Vector3(overX, testY, approachZ[mode]);
+                    if (candOut.X >= 0f || candOut.X < -192f || candOut.Z < 192f || candOut.Z >= 384f) continue;
+                    Vector3 candIn = new(overX, testY, z);
+                    Vector3 dVec = candIn - candOut;
+                    float segDist = dVec.Length();
+                    if (segDist < 3f) continue;
+                    Vector3 dir = dVec / segDist;
 
-                outside = candOut;
-                targetWing = candIn;
-                foundShot = true;
+                    if (city.IsSolidBuildingAtXz(candOut.X, candOut.Z, 1.5f)) continue;
+                    if (terrain.Raycast(candOut.X, candOut.Y, candOut.Z, dir.X, dir.Y, dir.Z, segDist, out _, out _, out _, out _)) continue;
+                    if (!city.IsRayBlockedByBuildings(candOut.X, candOut.Y, candOut.Z, dir.X, dir.Y, dir.Z, segDist)) continue;
+
+                    // Confirm first building along the ray is bldg=13's owner tile (8,9)
+                    Span<int> hitTiles = stackalloc int[8];
+                    int hitCount = city.CollectIntersectingBuildingTiles(candOut.X, candOut.Y, candOut.Z, dir.X, dir.Y, dir.Z, segDist, hitTiles);
+                    if (hitCount != 1 || hitTiles[0] != 9 * SionCityCatalog.TileGrid + 8) continue;
+
+                    outside = candOut;
+                    targetWing = candIn;
+                    foundShot = true;
+                }
             }
             Assert.True(foundShot, $"Expected unobstructed approach in tile (7,9) into bldg=13 at overX={overX}");
 

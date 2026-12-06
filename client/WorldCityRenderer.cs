@@ -62,6 +62,11 @@ public partial class WorldCityRenderer : Node3D
         public Image? DamageImg;
         public ImageTexture? DamageTex;
         public ShaderMaterial? TileMaterial;
+        public bool HasCachedVertVariants;
+        public Variant CachedPos;
+        public Variant CachedNorm;
+        public Variant CachedUv;
+        public Variant CachedCol;
     }
 
     private readonly List<CityTileEntry> _tiles = new(240);
@@ -189,7 +194,7 @@ public partial class WorldCityRenderer : Node3D
                 if (t.RcgaMesh is null || t.BuiltRenderVer != curRenderVer)
                 {
                     long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                    t.RcgaMesh = BuildRcgaTileMesh(catalog, t.Tx, t.Tz, destruction, out bool hasCollapsed);
+                    t.RcgaMesh = BuildRcgaTileMesh(catalog, t, destruction, out bool hasCollapsed);
                     t.HasCollapsedZones = hasCollapsed;
                     t.BuiltRenderVer = curRenderVer;
                     if (curRenderVer > 0)
@@ -401,14 +406,14 @@ public partial class WorldCityRenderer : Node3D
 
     private ArrayMesh BuildRcgaTileMesh(
         SionCityCatalog catalog,
-        int tx,
-        int tz,
+        CityTileEntry entry,
         SionCityDestructionState? destruction,
         out bool hasCollapsed)
     {
         hasCollapsed = false;
-        var outMesh = new ArrayMesh();
-        if (!catalog.TryGetTileGeometry(tx, tz, out var tile) || tile is null)
+        var outMesh = entry.RcgaMesh ?? new ArrayMesh();
+        outMesh.ClearSurfaces();
+        if (!catalog.TryGetTileGeometry(entry.Tx, entry.Tz, out var tile) || tile is null)
         {
             return outMesh;
         }
@@ -417,30 +422,39 @@ public partial class WorldCityRenderer : Node3D
             ? destruction.GetCollapsedMask
             : static _ => 0UL;
 
-        tile.CountActiveRenderGeometry(getCollapsed, out int totalVerts, out int totalIndices, out hasCollapsed);
-        if (totalVerts == 0 || totalIndices == 0)
+        tile.CountActiveRenderIndices(getCollapsed, out int totalIndices, out hasCollapsed);
+        if (totalIndices == 0)
         {
             return outMesh;
         }
 
-        var positions = new Vector3[totalVerts];
-        var normals = new Vector3[totalVerts];
-        var uvs = new Vector2[totalVerts];
-        var colors = new Color[totalVerts];
+        if (!entry.HasCachedVertVariants)
+        {
+            var unpacked = tile.GetOrBuildUnpackedRenderTile();
+            if (unpacked.Positions.Length == 0)
+            {
+                return outMesh;
+            }
+            _reusableSurfaceArrays[(int)Mesh.ArrayType.Vertex] = MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(unpacked.Positions).ToArray();
+            _reusableSurfaceArrays[(int)Mesh.ArrayType.Normal] = MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(unpacked.Normals).ToArray();
+            _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV] = MemoryMarshal.Cast<System.Numerics.Vector2, Vector2>(unpacked.Uvs).ToArray();
+            _reusableSurfaceArrays[(int)Mesh.ArrayType.Color] = MemoryMarshal.Cast<System.Numerics.Vector4, Color>(unpacked.ColorsRgba).ToArray();
+            entry.CachedPos = _reusableSurfaceArrays[(int)Mesh.ArrayType.Vertex];
+            entry.CachedNorm = _reusableSurfaceArrays[(int)Mesh.ArrayType.Normal];
+            entry.CachedUv = _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV];
+            entry.CachedCol = _reusableSurfaceArrays[(int)Mesh.ArrayType.Color];
+            entry.HasCachedVertVariants = true;
+        }
+        else
+        {
+            _reusableSurfaceArrays[(int)Mesh.ArrayType.Vertex] = entry.CachedPos;
+            _reusableSurfaceArrays[(int)Mesh.ArrayType.Normal] = entry.CachedNorm;
+            _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV] = entry.CachedUv;
+            _reusableSurfaceArrays[(int)Mesh.ArrayType.Color] = entry.CachedCol;
+        }
+
         var indices = new int[totalIndices];
-
-        tile.CopyFilteredRenderArrays(
-            getCollapsed,
-            MemoryMarshal.Cast<Vector3, System.Numerics.Vector3>(positions),
-            MemoryMarshal.Cast<Vector3, System.Numerics.Vector3>(normals),
-            MemoryMarshal.Cast<Vector2, System.Numerics.Vector2>(uvs),
-            MemoryMarshal.Cast<Color, System.Numerics.Vector4>(colors),
-            indices);
-
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.Vertex] = positions;
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.Normal] = normals;
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV] = uvs;
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.Color] = colors;
+        tile.CopyFilteredRenderIndices(getCollapsed, indices);
         _reusableSurfaceArrays[(int)Mesh.ArrayType.Index] = indices;
 
         outMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, _reusableSurfaceArrays);

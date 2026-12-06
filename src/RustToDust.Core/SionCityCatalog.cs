@@ -266,6 +266,76 @@ namespace RustToDust.Core
             return built;
         }
 
+        public void CountActiveRenderIndices(
+            Func<ushort, ulong> getCollapsedMask,
+            out int totalIndices,
+            out bool hasCollapsed)
+        {
+            totalIndices = 0;
+            hasCollapsed = false;
+            var unpacked = GetOrBuildUnpackedRenderTile();
+            var bICnt = unpacked.BldgIdxCounts;
+            for (int b = 0; b < Buildings.Length; b++)
+            {
+                ref readonly var bh = ref Buildings[b];
+                ulong collapsed = getCollapsedMask(bh.BuildingId);
+                if (collapsed == 0UL)
+                {
+                    totalIndices += bICnt[b];
+                    continue;
+                }
+                hasCollapsed = true;
+                for (int z = 0; z < bh.ZoneCount; z++)
+                {
+                    if ((collapsed & (1UL << z)) == 0UL)
+                    {
+                        totalIndices += Slices[bh.FirstZoneSliceIndex + z].RenderIndexCount;
+                    }
+                }
+            }
+        }
+
+        public void CopyFilteredRenderIndices(
+            Func<ushort, ulong> getCollapsedMask,
+            Span<int> outIndices)
+        {
+            var unpacked = GetOrBuildUnpackedRenderTile();
+            var srcIdx = unpacked.CwBldgRelativeIndices;
+            var bVOff = unpacked.BldgVertOffsets;
+            var bIOff = unpacked.BldgIdxOffsets;
+            var bICnt = unpacked.BldgIdxCounts;
+            int iCursor = 0;
+
+            for (int b = 0; b < Buildings.Length; b++)
+            {
+                ref readonly var bh = ref Buildings[b];
+                int bVBase = bVOff[b];
+                ulong collapsed = getCollapsedMask(bh.BuildingId);
+                if (collapsed == 0UL)
+                {
+                    int bI = bICnt[b];
+                    if (bI > 0)
+                    {
+                        AddOffsetCopy(srcIdx.AsSpan(bIOff[b], bI), outIndices.Slice(iCursor, bI), bVBase);
+                        iCursor += bI;
+                    }
+                    continue;
+                }
+
+                int srcICursor = bIOff[b];
+                for (int z = 0; z < bh.ZoneCount; z++)
+                {
+                    int iCnt = Slices[bh.FirstZoneSliceIndex + z].RenderIndexCount;
+                    if ((collapsed & (1UL << z)) == 0UL && iCnt > 0)
+                    {
+                        AddOffsetCopy(srcIdx.AsSpan(srcICursor, iCnt), outIndices.Slice(iCursor, iCnt), bVBase);
+                        iCursor += iCnt;
+                    }
+                    srcICursor += iCnt;
+                }
+            }
+        }
+
         public void CountActiveRenderGeometry(
             Func<ushort, ulong> getCollapsedMask,
             out int totalVerts,

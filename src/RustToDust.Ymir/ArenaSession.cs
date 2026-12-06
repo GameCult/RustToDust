@@ -1842,32 +1842,35 @@ namespace RustToDust.Ymir
 
                 if (sionCity is not null && s.Stance == SpectatorStance.Neutral)
                 {
-                    float wallPad = MathF.Max(1.0f, MathF.Max(s.Grid.Spec.HalfWidth, s.Grid.Spec.HalfLength) + 0.35f);
-                    if (sionCity.TryResolveSolidBuildingOverlapXz(px, pz, wallPad, out float rx, out float rz, out Vector2 pushN))
+                    float vx = view.VelocityX[lane];
+                    float vz = view.VelocityZ[lane];
+                    if (State.TickCount <= 1 || vx * vx + vz * vz >= 0.0025f)
                     {
-                        float py = view.PositionY[lane];
-                        float minY = State.Terrain.SampleHeight(rx, rz) + GetPhysicsHalfHeight(s.Grid.Spec) + 0.02f;
-                        float vx = view.VelocityX[lane];
-                        float vy = view.VelocityY[lane];
-                        float vz = view.VelocityZ[lane];
-                        if (!hasResidentHf && py < minY)
+                        float wallPad = MathF.Max(1.0f, MathF.Max(s.Grid.Spec.HalfWidth, s.Grid.Spec.HalfLength) + 0.35f);
+                        if (sionCity.TryResolveSolidBuildingOverlapXz(px, pz, wallPad, out float rx, out float rz, out Vector2 pushN))
                         {
-                            py = minY;
-                            if (vy < 0f) vy = 0f;
-                        }
-                        float vn = vx * pushN.X + vz * pushN.Y;
-                        if (vn < 0f)
-                        {
-                            vx -= pushN.X * vn;
-                            vz -= pushN.Y * vn;
-                        }
-                        _world.SetBodyMotion(
-                            handle,
-                            position: (rx, py, rz),
-                            linearVelocity: (vx, vy, vz));
-                        if (s.Grid.Spec.IsWalker && _spectatorWalkers.TryGetValue(s.Id, out var pws))
-                        {
-                            pws.TranslateHoriz(rx - px, rz - pz);
+                            float py = view.PositionY[lane];
+                            float minY = State.Terrain.SampleHeight(rx, rz) + GetPhysicsHalfHeight(s.Grid.Spec) + 0.02f;
+                            float vy = view.VelocityY[lane];
+                            if (!hasResidentHf && py < minY)
+                            {
+                                py = minY;
+                                if (vy < 0f) vy = 0f;
+                            }
+                            float vn = vx * pushN.X + vz * pushN.Y;
+                            if (vn < 0f)
+                            {
+                                vx -= pushN.X * vn;
+                                vz -= pushN.Y * vn;
+                            }
+                            _world.SetBodyMotion(
+                                handle,
+                                position: (rx, py, rz),
+                                linearVelocity: (vx, vy, vz));
+                            if (s.Grid.Spec.IsWalker && _spectatorWalkers.TryGetValue(s.Id, out var pws))
+                            {
+                                pws.TranslateHoriz(rx - px, rz - pz);
+                            }
                         }
                     }
                 }

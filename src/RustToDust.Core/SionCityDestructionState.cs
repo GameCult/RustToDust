@@ -897,6 +897,32 @@ namespace RustToDust.Core
             float ez = oz + dz * tMax;
             WorldToCell(ex, ez, out int endCx, out int endCz);
 
+            var pad = new Vector3(0.05f, 0.05f, 0.05f);
+            if (cx == endCx && cz == endCz)
+            {
+                ushort[] singleList = _cellBuildings[cz * SpatialGridRes + cx];
+                if (singleList.Length == 0)
+                {
+                    return 0;
+                }
+                Span<ulong> seenSingle = stackalloc ulong[4];
+                int singleCount = 0;
+                for (int i = 0; i < singleList.Length; i++)
+                {
+                    ushort bId = singleList[i];
+                    if (IsBuildingFullyCollapsed(bId)) continue;
+                    int ownerIdx = _bldgTz[bId] * SionCityCatalog.TileGrid + _bldgTx[bId];
+                    int word = ownerIdx >> 6;
+                    ulong bit = 1UL << (ownerIdx & 63);
+                    if ((seenSingle[word] & bit) != 0UL) continue;
+                    if (!RayIntersectsAabb(ox, oy, oz, dx, dy, dz, maxDistance, _bldgBoundsMin[bId] - pad, _bldgBoundsMax[bId] + pad)) continue;
+                    seenSingle[word] |= bit;
+                    outTileIndices[singleCount++] = ownerIdx;
+                    if (singleCount >= outTileIndices.Length) return singleCount;
+                }
+                return singleCount;
+            }
+
             int stepX = dx > 1e-9f ? 1 : (dx < -1e-9f ? -1 : 0);
             int stepZ = dz > 1e-9f ? 1 : (dz < -1e-9f ? -1 : 0);
             float tDeltaX = stepX != 0 ? SpatialCellSize / MathF.Abs(dx) : float.PositiveInfinity;
@@ -908,7 +934,6 @@ namespace RustToDust.Core
             float tMaxZ = stepZ != 0 ? tMin + MathF.Max(0f, (nextBz - sz) / dz) : float.PositiveInfinity;
 
             Span<ulong> seenTiles = stackalloc ulong[4];
-            var pad = new Vector3(0.05f, 0.05f, 0.05f);
             int count = 0;
             const int maxSteps = SpatialGridRes * 2 + 4;
             for (int iter = 0; iter < maxSteps; iter++)
