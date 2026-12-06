@@ -559,6 +559,7 @@ public partial class Main : Node3D
         switch (mode)
         {
             case ClientScreenMode.MainMenu:
+                _hud.SetInputBlocked(true);
                 _hud.SetMatchHudActive(false);
                 _serverBrowser.SetBrowserVisible(false);
                 _lobbyScreen.SetLobbyVisible(false);
@@ -568,6 +569,7 @@ public partial class Main : Node3D
                 break;
 
             case ClientScreenMode.ServerBrowser:
+                _hud.SetInputBlocked(true);
                 _hud.SetMatchHudActive(false);
                 _mainMenu.SetOverlayKind(MainMenu.OverlayKind.Hidden);
                 _lobbyScreen.SetLobbyVisible(false);
@@ -578,6 +580,7 @@ public partial class Main : Node3D
                 break;
 
             case ClientScreenMode.Lobby:
+                _hud.SetInputBlocked(true);
                 _hud.SetMatchHudActive(false);
                 _mainMenu.SetOverlayKind(MainMenu.OverlayKind.Hidden);
                 _serverBrowser.SetBrowserVisible(false);
@@ -592,6 +595,7 @@ public partial class Main : Node3D
                 _lobbyScreen.SetLobbyVisible(false);
                 _arena.Visible = true;
                 _hud.SetMatchHudActive(true);
+                _hud.SetInputBlocked(false);
                 break;
 
             case ClientScreenMode.PauseOverlay:
@@ -599,6 +603,7 @@ public partial class Main : Node3D
                 _lobbyScreen.SetLobbyVisible(false);
                 _arena.Visible = true;
                 _hud.SetMatchHudActive(true);
+                _hud.SetInputBlocked(true);
                 _mainMenu.SetPauseContext(BuildPauseContextLine());
                 _mainMenu.SetOverlayKind(MainMenu.OverlayKind.PauseOverlay);
                 break;

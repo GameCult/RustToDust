@@ -1061,7 +1061,9 @@ layout(location = 4) flat in uvec2 v_clip_packed;
 layout(location = 0) out vec4 frag_color;
 
 void main() {{
-    vec2 em_px = fwidth(v_em);
+    vec2 dx = dFdx(v_em);
+    vec2 dy = dFdy(v_em);
+    vec2 em_px = vec2(length(vec2(dx.x, dy.x)), length(vec2(dx.y, dy.y)));
     vec2 pixelsPerEm = 1.0 / max(em_px, vec2(1e-6));
     float cov;
 
