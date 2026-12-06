@@ -164,7 +164,7 @@ namespace RustToDust.Tests
             Assert.Equal(0x01, left.FireGroupMask);
             Assert.Equal(0x01, right.FireGroupMask);
 
-            Assert.True(session.ToggleChainFireGroup(0));
+            Assert.True(session.ToggleChainFireGroup(0, 0));
             Assert.Equal(0x01, player.ChainFireGroupMask);
 
             float aimX = player.X + MathF.Sin(player.Yaw) * 40f;
