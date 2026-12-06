@@ -1941,6 +1941,7 @@ def bake_cga_city(
     tile_slot_counter: Counter[tuple[int, int]] = Counter()
     all_cga_buildings: list[cga_builder.CgaBuildingResult] = []
     micro_counts: Counter[int] = Counter()
+    raw_max_y_by_bid: dict[int, float] = {}
 
     for bldg_id, (_sk, u, attrs, w_faces_enz, r_faces_enz, fl_faces_enz, s_faces_enz) in enumerate(filtered):
         all_enz = np.vstack(w_faces_enz + r_faces_enz + fl_faces_enz)
@@ -1988,6 +1989,8 @@ def bake_cga_city(
         all_cga_buildings.append(res)
         tile_buildings[(tx, tz)].append(res)
         micro_counts[res.micro_zone] += 1
+        if r_rtd:
+            raw_max_y_by_bid[bldg_id] = float(np.vstack(w_rtd + r_rtd + fl_rtd + s_rtd)[:, 1].max())
 
     print(
         f"[Sion CGA] Built {len(all_cga_buildings)} watertight CGA buildings across "
@@ -2027,7 +2030,7 @@ def bake_cga_city(
     fingerprint, bin_bytes = cga_builder.export_buildings_cga_bin(all_cga_buildings, rcga_hashes, cga_bin_path)
     print(f"[Sion CGA] Exported buildings_cga.bin ({bin_bytes:,} bytes, fingerprint={fingerprint[:16]}...)")
 
-    audit = cga_builder.verify_rcga_outputs(out_dir)
+    audit = cga_builder.verify_rcga_outputs(out_dir, raw_max_y_by_bid=raw_max_y_by_bid)
     print(
         f"[Sion CGA Verify] buildings={audit['verified_buildings']}, zones={audit['zones']}, "
         f"renderTris={audit['render_tris']:,}, colTris={audit['col_tris']:,}, "
@@ -2064,7 +2067,7 @@ def main() -> None:
     cache_dir.mkdir(parents=True, exist_ok=True)
 
     if args.verify_rcga:
-        audit = cga_builder.verify_rcga_outputs(out_dir)
+        audit = cga_builder.verify_rcga_outputs(out_dir, raw_max_y_by_bid=raw_max_y_by_bid)
         print(json.dumps(audit, indent=2))
         return
 

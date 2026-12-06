@@ -262,6 +262,65 @@ def _triangulate_2d_manifold(poly: Polygon) -> tuple[np.ndarray, np.ndarray, lis
     return np.asarray(verts, dtype=np.float64), np.asarray(tris, dtype=np.int32), boundary
 
 
+def _triangulate_2d_interior_delaunay(poly: Polygon) -> tuple[np.ndarray, np.ndarray, list[tuple[int, int]]]:
+    """
+    Interior Delaunay fallback when strict CDT encounters near-pinch geometry.
+    Filters shapely.ops.triangulate(poly) triangles strictly inside poly (never box(*bounds)).
+    """
+    raw_tris = shapely.ops.triangulate(poly)
+    kept_tris = [
+        t for t in raw_tris
+        if isinstance(t, Polygon)
+        and t.area > 1e-4
+        and poly.contains(t.representative_point())
+        and t.intersection(poly).area >= t.area * 0.99
+    ]
+    if not kept_tris:
+        raise ValueError("Empty interior Delaunay fallback")
+
+    vert_map: dict[tuple[int, int], int] = {}
+    verts: list[tuple[float, float]] = []
+    tris: list[tuple[int, int, int]] = []
+
+    def get_vid(x: float, y: float) -> int:
+        key = (int(round(x * 2000.0)), int(round(y * 2000.0)))
+        vid = vert_map.get(key)
+        if vid is None:
+            vid = len(verts)
+            vert_map[key] = vid
+            verts.append((key[0] / 2000.0, key[1] / 2000.0))
+        return vid
+
+    for tri_poly in kept_tris:
+        coords = list(tri_poly.exterior.coords)
+        if len(coords) < 4:
+            continue
+        ia, ib, ic = get_vid(coords[0][0], coords[0][1]), get_vid(coords[1][0], coords[1][1]), get_vid(coords[2][0], coords[2][1])
+        if ia == ib or ib == ic or ic == ia:
+            continue
+        ax, ay = verts[ia]; bx, by = verts[ib]; cx, cy = verts[ic]
+        area2 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+        if abs(area2) < 1e-6:
+            continue
+        if area2 < 0.0:
+            ib, ic = ic, ib
+        tris.append((ia, ib, ic))
+
+    if not tris:
+        raise ValueError("Empty interior Delaunay tris")
+
+    dir_edges: Counter[tuple[int, int]] = Counter()
+    for a, b, c in tris:
+        for u, v in ((a, b), (b, c), (c, a)):
+            dir_edges[(u, v)] += 1
+    boundary: list[tuple[int, int]] = [
+        (u, v) for (u, v), cnt in dir_edges.items() if cnt == 1 and dir_edges.get((v, u), 0) == 0
+    ]
+    if not boundary:
+        raise ValueError("Interior Delaunay triangulation has no boundary")
+    return np.asarray(verts, dtype=np.float64), np.asarray(tris, dtype=np.int32), boundary
+
+
 def extrude_2d_poly_prism(
     origin: np.ndarray,
     u_axis: np.ndarray,
@@ -285,17 +344,18 @@ def extrude_2d_poly_prism(
     assert d1 > d0 + 1e-4
     cleaned = _clean_polygon_2d(poly_2d, min_area=0.04)
     if cleaned is None:
-        u0, v0, u1, v1 = poly_2d.bounds
-        cleaned = box(u0, v0, max(u0 + 0.1, u1), max(v0 + 0.1, v1))
+        raise ValueError("Cannot extrude empty polygon")
 
     tri_result = None
     for candidate in (
+        cleaned.simplify(0.02, preserve_topology=True),
         cleaned,
         cleaned.simplify(0.05, preserve_topology=True),
         cleaned.simplify(0.12, preserve_topology=True),
         cleaned.buffer(0.02, join_style="bevel").buffer(-0.02, join_style="bevel"),
+        cleaned.simplify(0.25, preserve_topology=True),
         Polygon(cleaned.exterior.coords),
-        box(*cleaned.bounds),
+        Polygon(cleaned.exterior.coords).simplify(0.25, preserve_topology=True),
     ):
         cand_clean = _clean_polygon_2d(candidate, min_area=0.02)
         if cand_clean is None:
@@ -306,8 +366,7 @@ def extrude_2d_poly_prism(
         except ValueError:
             continue
     if tri_result is None:
-        u0, v0, u1, v1 = poly_2d.bounds
-        tri_result = _triangulate_2d_manifold(box(u0, v0, max(u0 + 0.2, u1), max(v0 + 0.2, v1)))
+        tri_result = _triangulate_2d_interior_delaunay(cleaned.buffer(0))
 
     pts2, tris2, boundary = tri_result
     p0_3 = origin[None, :] + pts2[:, 0:1] * u_axis[None, :] + pts2[:, 1:2] * v_axis[None, :] + d0 * n_axis[None, :]
@@ -786,7 +845,11 @@ def _build_multi_edge_wall_bay_geometry(
     kept: list[Polygon] = []
     for rp in raw_polys:
         cleaned = _clean_polygon_2d(rp.simplify(0.15, preserve_topology=True), min_area=0.02) or _clean_polygon_2d(rp, min_area=0.02)
-        if cleaned is not None and (not kept or all(cleaned.distance(k) > 0.05 for k in kept)):
+        if cleaned is None:
+            continue
+        if kept and (cleaned.area < 0.15 or cleaned.buffer(-0.17).is_empty):
+            continue
+        if not kept or all(cleaned.distance(k) > 0.05 for k in kept):
             kept.append(cleaned)
     if not kept:
         kept = [_clean_polygon_2d(band, min_area=0.01) or box(*ls.buffer(wall_thick * 0.5).bounds)]
@@ -967,7 +1030,8 @@ def _build_roof_zones(
     out: list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], np.ndarray]] = []
 
     if r_oriented:
-        # Merge coplanar roof faces into planar polygons in local (u, v, n) frame
+        # Merge coplanar roof faces into planar polygons in local (u, v, n) frame relative to building centroid
+        bldg_ref = np.array([bldg_center_xz[0], eave_y, bldg_center_xz[1]], dtype=np.float64)
         groups: dict[tuple[int, int, int, int], list[tuple[np.ndarray, np.ndarray]]] = defaultdict(list)
         for f in r_oriented:
             if len(f) < 3:
@@ -985,54 +1049,68 @@ def _build_roof_zones(
             n /= ln
             if n[1] < 0.0:
                 n = -n
-            d = float(np.dot(n, f[0]))
+            d = float(np.dot(n, f[0] - bldg_ref))
             key = (int(round(n[0] * 16.0)), int(round(n[1] * 16.0)), int(round(n[2] * 16.0)), int(round(d * 2.0)))
             groups[key].append((f, n))
 
         up = np.array([0.0, 1.0, 0.0], dtype=np.float64)
         planes: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Polygon]] = []
-        for items in groups.values():
-            n_avg = np.mean([it[1] for it in items], axis=0)
-            ln = float(np.linalg.norm(n_avg))
-            if ln < 1e-8:
-                continue
-            n_axis = n_avg / ln
-            if n_axis[1] < 0.05:
-                continue  # skip tiny vertical fascia slivers in roof layer
-            origin = items[0][0][0]
-            if abs(n_axis[1]) < 0.9:
-                u_axis = np.cross(up, n_axis)
-            else:
-                u_axis = np.cross(np.array([0.0, 0.0, -1.0]), n_axis)
-            u_axis /= np.linalg.norm(u_axis)
-            # Ensure right-handed: cross(u_axis, v_axis) == n_axis -> v_axis = cross(n_axis, u_axis)
-            v_axis = np.cross(n_axis, u_axis)
+        for raw_items in groups.values():
+            # Split bucket into strictly coplanar clusters (abs(dot(n, v - origin)) <= 0.40 m)
+            sub_clusters: list[list[tuple[np.ndarray, np.ndarray]]] = []
+            for f, fn in raw_items:
+                placed = False
+                for cl in sub_clusters:
+                    ref_pt = cl[0][0][0]
+                    ref_n = cl[0][1]
+                    if float(np.max(np.abs((f - ref_pt) @ ref_n))) <= 0.40:
+                        cl.append((f, fn))
+                        placed = True
+                        break
+                if not placed:
+                    sub_clusters.append([(f, fn)])
+            for items in sub_clusters:
+                n_avg = np.mean([it[1] for it in items], axis=0)
+                ln = float(np.linalg.norm(n_avg))
+                if ln < 1e-8:
+                    continue
+                n_axis = n_avg / ln
+                if n_axis[1] < 0.05:
+                    continue  # skip tiny vertical fascia slivers in roof layer
+                origin = items[0][0][0]
+                if abs(n_axis[1]) < 0.9:
+                    u_axis = np.cross(up, n_axis)
+                else:
+                    u_axis = np.cross(np.array([0.0, 0.0, -1.0]), n_axis)
+                u_axis /= np.linalg.norm(u_axis)
+                # Ensure right-handed: cross(u_axis, v_axis) == n_axis -> v_axis = cross(n_axis, u_axis)
+                v_axis = np.cross(n_axis, u_axis)
 
-            polys = []
-            for f, _ in items:
-                rel = f - origin
-                pts2 = np.column_stack([rel @ u_axis, rel @ v_axis])
-                p = Polygon(pts2)
-                if not p.is_valid:
-                    p = p.buffer(0)
-                if not p.is_empty and p.area > 0.08:
-                    polys.append(p)
-            if not polys:
-                continue
-            merged = unary_union(polys)
-            geoms = list(merged.geoms) if hasattr(merged, "geoms") else [merged]
-            for g in geoms:
-                if isinstance(g, Polygon) and g.area > 0.8:
-                    simp_r = 0.65 if micro_zone in (MICRO_FORTRESS, MICRO_OLD_TOWN, MICRO_CIVIC) else 1.65
-                    gs = g.simplify(simp_r, preserve_topology=True)
-                    if isinstance(gs, Polygon) and gs.area > 0.8:
-                        g = gs
-                    # Add gentle eave overhang on pitched slopes for hero roofs
-                    if n_axis[1] < 0.97 and g.area > 35.0 and micro_zone in (MICRO_OLD_TOWN, MICRO_FORTRESS, MICRO_CIVIC):
-                        gb = g.buffer(0.22, join_style="bevel")
-                        if isinstance(gb, Polygon) and gb.area > g.area * 0.9:
-                            g = gb
-                    planes.append((origin, u_axis, v_axis, n_axis, g))
+                polys = []
+                for f, _ in items:
+                    rel = f - origin
+                    pts2 = np.column_stack([rel @ u_axis, rel @ v_axis])
+                    p = Polygon(pts2)
+                    if not p.is_valid:
+                        p = p.buffer(0)
+                    if not p.is_empty and p.area > 0.08:
+                        polys.append(p)
+                if not polys:
+                    continue
+                merged = unary_union(polys)
+                geoms = list(merged.geoms) if hasattr(merged, "geoms") else [merged]
+                for g in geoms:
+                    if isinstance(g, Polygon) and g.area > 0.8:
+                        simp_r = 0.65 if micro_zone in (MICRO_FORTRESS, MICRO_OLD_TOWN, MICRO_CIVIC) else 1.65
+                        gs = g.simplify(simp_r, preserve_topology=True)
+                        if isinstance(gs, Polygon) and gs.area > 0.8:
+                            g = gs
+                        # Add gentle eave overhang on pitched slopes for hero roofs
+                        if n_axis[1] < 0.97 and g.area > 35.0 and micro_zone in (MICRO_OLD_TOWN, MICRO_FORTRESS, MICRO_CIVIC):
+                            gb = g.buffer(0.22, join_style="bevel")
+                            if isinstance(gb, Polygon) and gb.area > g.area * 0.9:
+                                g = gb
+                        planes.append((origin, u_axis, v_axis, n_axis, g))
 
         # Select planes keeping highest-elevation peaks/spires FIRST so towers aren't truncated,
         # then largest-area slopes up to max_roof_zones.
@@ -1625,20 +1703,21 @@ def _pack_zone_mesh_16b(
     cross_q = np.cross(v1 - v0, v2 - v0)
     valid = np.any(cross_q != 0, axis=1)
     if not np.all(valid):
-        if allow_fallback:
-            bmin = tris.reshape(-1, 3).min(axis=0)
-            bmax = np.maximum(bmin + pos_scale * 4.0, tris.reshape(-1, 3).max(axis=0))
-            box_t, box_m, box_ao, box_uv = make_box_prism(
-                bmin, np.array([1.0, 0.0, 0.0]), np.array([0.0, 0.0, -1.0]), np.array([0.0, 1.0, 0.0]),
-                0.0, float(bmax[0] - bmin[0]), -float(bmax[2] - bmin[2]), 0.0, 0.0, float(bmax[1] - bmin[1]),
-                int(mats[0]), int(mats[0]), int(mats[0]),
-            )
-            return _pack_zone_mesh_16b(box_t, box_m, box_ao, box_uv, pos_origin, pos_scale, zone_index, bldg_slot, allow_fallback=False)
-        tris = tris[valid]
-        qpos_all = qpos_all[valid]
-        mats = mats[valid]
-        ao = ao[valid]
-        uvs = uvs[valid]
+        # Drop triangles whose vertices collapsed to the same quantized coordinate (preserves closed 2-manifold)
+        same_v = np.all(v0 == v1, axis=1) | np.all(v1 == v2, axis=1) | np.all(v2 == v0, axis=1)
+        keep_mask = valid & (~same_v)
+        if np.any(keep_mask) and np.all(valid | same_v):
+            tris = tris[keep_mask]
+            qpos_all = qpos_all[keep_mask]
+            mats = mats[keep_mask]
+            ao = ao[keep_mask]
+            uvs = uvs[keep_mask]
+        elif np.any(keep_mask):
+            tris = tris[keep_mask]
+            qpos_all = qpos_all[keep_mask]
+            mats = mats[keep_mask]
+            ao = ao[keep_mask]
+            uvs = uvs[keep_mask]
 
     # Compute face normals from post-quantization positions so decoded normals match quantized geometry
     deq_tris = pos_origin[None, None, :] + qpos_all.astype(np.float64) * pos_scale[None, None, :]
@@ -2143,7 +2222,7 @@ def _sample_hm_verify(hm: np.ndarray, xs: np.ndarray, zs: np.ndarray) -> np.ndar
     )
 
 
-def verify_rcga_outputs(sion_dir) -> dict[str, int | float | str]:
+def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = None) -> dict[str, int | float | str]:
     """
     Mechanically verify ALL buildings in buildings_cga.bin + tiles/city_*.rcga + tiles/city_lod2_*.glb:
       - SHA-256 integrity of buildings_cga.bin body
@@ -2254,8 +2333,11 @@ def verify_rcga_outputs(sion_dir) -> dict[str, int | float | str]:
     grounding_violations = 0
     floorslab_overhangs = 0
     floorslab_outside_wallbay = 0
+    floorslab_containment_violations = 0
     open_perimeter_gaps = 0
     wallbay_pancakes = 0
+    roof_floating_violations = 0
+    roof_overshoot_violations = 0
     min_wallbay_height = float("inf")
     verified_buildings = 0
     total_render_tris = 0
@@ -2296,9 +2378,13 @@ def verify_rcga_outputs(sion_dir) -> dict[str, int | float | str]:
             plinth_min_y = 0.0
             first_wb_y: float | None = None
             plinth_top_polys: list[Polygon] = []
+            plinth_union_poly: Polygon | MultiPolygon | None = None
             wall_top_polys: list[Polygon] = []
             wall_boxes_xz: list[tuple[float, float, float, float]] = []
             slab_boxes_xz: list[tuple[float, float, float, float]] = []
+            max_wall_y: float | None = None
+            roof_bmin_ys: list[float] = []
+            roof_bmax_ys: list[float] = []
 
             for zi in range(z_cnt):
                 rv_cnt, ri_cnt, cv_cnt, ci_cnt = slice_hdrs[s_ptr]
@@ -2338,9 +2424,14 @@ def verify_rcga_outputs(sion_dir) -> dict[str, int | float | str]:
                         tp = Polygon(t2)
                         if tp.is_valid and tp.area > 1e-4:
                             plinth_top_polys.append(tp)
+                    if plinth_top_polys:
+                        plinth_union_poly = unary_union(plinth_top_polys)
                 elif z_kind == ZONE_WALL_BAY:
                     wb_min_y = float(c_pos[:, 1].min())
-                    wb_h = float(c_pos[:, 1].max() - wb_min_y)
+                    wb_max_y = float(c_pos[:, 1].max())
+                    wb_h = wb_max_y - wb_min_y
+                    if max_wall_y is None or wb_max_y > max_wall_y:
+                        max_wall_y = wb_max_y
                     if wb_h < min_wallbay_height:
                         min_wallbay_height = wb_h
                     if wb_h < 0.35:
@@ -2359,6 +2450,9 @@ def verify_rcga_outputs(sion_dir) -> dict[str, int | float | str]:
                             tp = Polygon(t2)
                             if tp.is_valid and tp.area > 1e-4:
                                 wall_top_polys.append(tp)
+                elif z_kind == ZONE_ROOF_SEGMENT:
+                    roof_bmin_ys.append(float(c_pos[:, 1].min()))
+                    roof_bmax_ys.append(float(c_pos[:, 1].max()))
                 elif z_kind == ZONE_FLOOR_SLAB and plinth_verts_xz is not None:
                     p_x0, p_z0 = float(plinth_verts_xz[:, 0].min()), float(plinth_verts_xz[:, 1].min())
                     p_x1, p_z1 = float(plinth_verts_xz[:, 0].max()), float(plinth_verts_xz[:, 1].max())
@@ -2367,6 +2461,16 @@ def verify_rcga_outputs(sion_dir) -> dict[str, int | float | str]:
                     if s_x0 < p_x0 - 0.08 or s_x1 > p_x1 + 0.08 or s_z0 < p_z0 - 0.08 or s_z1 > p_z1 + 0.08:
                         floorslab_overhangs += 1
                     slab_boxes_xz.append((s_x0, s_z0, s_x1, s_z1))
+                    if plinth_union_poly is not None:
+                        tri_p = c_pos[ci_arr.reshape(-1, 3)]
+                        cr = np.cross(tri_p[:, 1] - tri_p[:, 0], tri_p[:, 2] - tri_p[:, 0])
+                        ny_u = cr[:, 1] / np.maximum(1e-9, np.linalg.norm(cr, axis=1))
+                        slab_tris_2d = [Polygon(t2) for t2 in tri_p[ny_u > 0.7][:, :, [0, 2]]]
+                        slab_tris_2d = [tp for tp in slab_tris_2d if tp.is_valid and tp.area > 1e-4]
+                        if slab_tris_2d:
+                            slab_poly = unary_union(slab_tris_2d)
+                            if slab_poly.area > plinth_union_poly.area * 1.02 or not plinth_union_poly.buffer(0.20).contains(slab_poly):
+                                floorslab_containment_violations += 1
 
             if wall_boxes_xz and slab_boxes_xz:
                 wx0 = min(b[0] for b in wall_boxes_xz)
@@ -2377,11 +2481,19 @@ def verify_rcga_outputs(sion_dir) -> dict[str, int | float | str]:
                     floorslab_outside_wallbay += 1
 
             if plinth_top_polys and wall_top_polys:
-                pu = unary_union(plinth_top_polys)
+                pu = plinth_union_poly if plinth_union_poly is not None else unary_union(plinth_top_polys)
                 primary_plinth = max(pu.geoms, key=lambda g: g.area) if hasattr(pu, "geoms") else pu
                 wu = unary_union(wall_top_polys).buffer(0.30)
                 if float(primary_plinth.exterior.difference(wu).length) > 0.50:
                     open_perimeter_gaps += 1
+
+            if max_wall_y is not None and roof_bmin_ys:
+                if any(rb_min > max_wall_y + 1.50 for rb_min in roof_bmin_ys):
+                    roof_floating_violations += 1
+
+            if raw_max_y_by_bid is not None and bid in raw_max_y_by_bid and roof_bmax_ys:
+                if max(roof_bmax_ys) > raw_max_y_by_bid[bid] + 0.75:
+                    roof_overshoot_violations += 1
 
     # Verify every city_lod2_*.glb primitive & connected solid component
     for lpath in lod2_files:
@@ -2448,8 +2560,11 @@ def verify_rcga_outputs(sion_dir) -> dict[str, int | float | str]:
         "grounding_violations": grounding_violations,
         "floorslab_overhangs": floorslab_overhangs,
         "floorslab_outside_wallbay": floorslab_outside_wallbay,
+        "floorslab_containment_violations": floorslab_containment_violations,
         "open_perimeter_gaps": open_perimeter_gaps,
         "wallbay_pancakes": wallbay_pancakes,
+        "roof_floating_violations": roof_floating_violations,
+        "roof_overshoot_violations": roof_overshoot_violations,
         "min_wallbay_height": round(min_wallbay_height, 4) if min_wallbay_height != float("inf") else 0.0,
         "tile_drift_count": tile_drift_count,
         "support_dag_cycles": dag_cycles,
@@ -2471,11 +2586,22 @@ def verify_rcga_outputs(sion_dir) -> dict[str, int | float | str]:
         raise RuntimeError(
             f"LOD2 GLB watertight audit FAILED: open={lod2_open_total}, nm={lod2_non_manifold_total}, deg={lod2_deg_total}, inv={lod2_inverted_solids}"
         )
-    if grounding_violations != 0 or floorslab_overhangs != 0 or floorslab_outside_wallbay != 0 or open_perimeter_gaps != 0 or wallbay_pancakes != 0 or tile_drift_count != 0:
+    if (
+        grounding_violations != 0
+        or floorslab_overhangs != 0
+        or floorslab_outside_wallbay != 0
+        or floorslab_containment_violations != 0
+        or open_perimeter_gaps != 0
+        or wallbay_pancakes != 0
+        or roof_floating_violations != 0
+        or roof_overshoot_violations != 0
+        or tile_drift_count != 0
+    ):
         raise RuntimeError(
             f"Spatial audit FAILED: grounding={grounding_violations}, floorslab_overhang={floorslab_overhangs}, "
-            f"floorslab_outside_wallbay={floorslab_outside_wallbay}, open_perimeter_gaps={open_perimeter_gaps}, "
-            f"wallbay_pancakes={wallbay_pancakes}, tile_drift={tile_drift_count}"
+            f"floorslab_outside_wallbay={floorslab_outside_wallbay}, floorslab_containment={floorslab_containment_violations}, "
+            f"open_perimeter_gaps={open_perimeter_gaps}, wallbay_pancakes={wallbay_pancakes}, "
+            f"roof_floating={roof_floating_violations}, roof_overshoot={roof_overshoot_violations}, tile_drift={tile_drift_count}"
         )
     if dag_cycles != 0 or ground_unreachable != 0:
         raise RuntimeError(f"Support DAG audit FAILED: cycles={dag_cycles}, unreachable={ground_unreachable}")
