@@ -51,6 +51,7 @@ public sealed partial class MainMenu : CanvasLayer
     public event Action? QuitRequested;
     public event Action? ResumeRequested;
     public event Action? ReturnToMainMenuRequested;
+    public event Action? SettingsRequested;
 
     public bool IsHostPanelOpen => _hostPanel is not null && _hostPanel.Visible;
     public bool IsTextInputFocused =>
@@ -256,6 +257,14 @@ public sealed partial class MainMenu : CanvasLayer
         hostBtn.Pressed += () => SetHostPanelOpen(!IsHostPanelOpen);
         vbox.AddChild(hostBtn);
 
+        var settingsBtn = ImperialChrome.CreateButton("SETTINGS", ImperialChrome.CyanCol, 14, 38f);
+        settingsBtn.Pressed += () =>
+        {
+            SetHostPanelOpen(false);
+            SettingsRequested?.Invoke();
+        };
+        vbox.AddChild(settingsBtn);
+
         vbox.AddChild(ImperialChrome.MakeRule());
 
         var quitBtn = ImperialChrome.CreateButton("QUIT", ImperialChrome.RedCol, 13, 34f);
@@ -439,8 +448,8 @@ public sealed partial class MainMenu : CanvasLayer
         panel.AnchorBottom = 0.5f;
         panel.OffsetLeft = -190f;
         panel.OffsetRight = 190f;
-        panel.OffsetTop = -132f;
-        panel.OffsetBottom = 132f;
+        panel.OffsetTop = -156f;
+        panel.OffsetBottom = 156f;
         _pauseRoot.AddChild(panel);
 
         var vbox = new VBoxContainer();
@@ -456,6 +465,10 @@ public sealed partial class MainMenu : CanvasLayer
         var resumeBtn = ImperialChrome.CreateButton("RESUME", ImperialChrome.OliveCol, 14, 36f);
         resumeBtn.Pressed += () => ResumeRequested?.Invoke();
         vbox.AddChild(resumeBtn);
+
+        var settingsBtn = ImperialChrome.CreateButton("SETTINGS", ImperialChrome.CyanCol, 14, 36f);
+        settingsBtn.Pressed += () => SettingsRequested?.Invoke();
+        vbox.AddChild(settingsBtn);
 
         var menuBtn = ImperialChrome.CreateButton("RETURN TO MAIN MENU", ImperialChrome.OrangeCol, 14, 36f);
         menuBtn.Pressed += () => ReturnToMainMenuRequested?.Invoke();

@@ -33,6 +33,7 @@ layout(set = 0, binding = 0, std140) uniform VolumetricFrame {
     vec4 flowOriginVoxel;
     vec4 flowInvExtentDt;
     ivec4 flowDeltaImpulse;
+    uvec4 qualityParams;
 } u_frame;
 
 layout(set = 0, binding = 1, std430) readonly buffer EmitterBuffer {
@@ -76,21 +77,30 @@ void main() {
     memoryBarrierShared();
     barrier();
 
-    ivec2 halfRes = ivec2(u_frame.tileGridParams.xy);
+    ivec2 marchRes = ivec2(u_frame.tileGridParams.xy);
     ivec2 fullRes = ivec2(u_frame.viewportInfo.xy);
-    ivec2 hx = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 mx = ivec2(gl_GlobalInvocationID.xy);
+    bool isFullRes = u_frame.qualityParams.z != 0u;
 
     float dMin = u_frame.viewportInfo.z;
     float dMax = 0.0;
-    if (all(lessThan(hx, halfRes))) {
-        ivec2 basePx = hx * 2;
-        for (int dy = 0; dy < 2; dy++) {
-            for (int dx = 0; dx < 2; dx++) {
-                ivec2 sp = min(basePx + ivec2(dx, dy), fullRes - ivec2(1));
-                float rawD = texelFetch(u_depthTex, sp, 0).r;
-                float linD = linearizeReverseZ(rawD);
-                dMin = min(dMin, linD);
-                dMax = max(dMax, linD);
+    if (all(lessThan(mx, marchRes))) {
+        if (isFullRes) {
+            ivec2 sp = min(mx, fullRes - ivec2(1));
+            float linD = linearizeReverseZ(texelFetch(u_depthTex, sp, 0).r);
+            dMin = linD;
+            dMax = linD;
+        } else {
+            vec2 ratio = vec2(fullRes) / vec2(marchRes);
+            ivec2 px0 = clamp(ivec2(floor(vec2(mx) * ratio)), ivec2(0), fullRes - ivec2(1));
+            ivec2 px1 = clamp(ivec2(ceil(vec2(mx + ivec2(1)) * ratio)) - ivec2(1), px0, fullRes - ivec2(1));
+            for (int sy = px0.y; sy <= px1.y; sy++) {
+                for (int sx = px0.x; sx <= px1.x; sx++) {
+                    float rawD = texelFetch(u_depthTex, ivec2(sx, sy), 0).r;
+                    float linD = linearizeReverseZ(rawD);
+                    dMin = min(dMin, linD);
+                    dMax = max(dMax, linD);
+                }
             }
         }
         atomicMin(sMinDepthBits, floatBitsToUint(max(0.0, dMin)));
@@ -106,10 +116,8 @@ void main() {
     }
 
     // Tile frustum bounds in view space (view looks down -Z, +X right, +Y up)
-    vec2 tileMinPx = vec2(tileCoord * 16) * 2.0;
-    vec2 tileMaxPx = min(vec2((tileCoord + ivec2(1)) * 16) * 2.0, vec2(fullRes));
-    vec2 uv0 = tileMinPx / vec2(fullRes);
-    vec2 uv1 = tileMaxPx / vec2(fullRes);
+    vec2 uv0 = vec2(tileCoord * 16) / vec2(marchRes);
+    vec2 uv1 = min(vec2((tileCoord + ivec2(1)) * 16) / vec2(marchRes), vec2(1.0));
 
     float tanY = u_frame.camUpTanHalfFov.w;
     float aspect = u_frame.camRightAspect.w;
@@ -128,7 +136,7 @@ void main() {
         VolumetricEmitter em = u_emitters.emitters[tid];
         float rA = em.posRadius.w;
         float rB = em.params.y;
-        float rBound = max(rA, rB) * 1.85;
+        float rBound = max(rA, rB) * 1.95;
 
         vec3 wA = em.posRadius.xyz - u_frame.camPosTime.xyz;
         vec3 wB = em.endRadiusTemp.xyz - u_frame.camPosTime.xyz;

@@ -2149,6 +2149,11 @@ namespace RustToDust.Ymir
                     for (int i = 0; i < State.Spectators.Spectators.Count; i++)
                     {
                         _spectatorPvs[obs.Id, i] = false;
+                        if (memState.SpectatorContacts.TryGetValue(State.Spectators.Spectators[i].Id, out var smem))
+                        {
+                            smem.VisibleToPlayer = false;
+                            smem.FaintHorizonPing = false;
+                        }
                     }
                     continue;
                 }

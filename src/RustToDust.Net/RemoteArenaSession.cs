@@ -1455,6 +1455,7 @@ namespace RustToDust.Net
                 c.ThrottleCmd = nc.Throttle;
                 c.SteerCmd = nc.Steer;
                 c.MaxThermalRatio = nc.MaxThermalRatio;
+                c.Grid.ApplyReplicatedCoreHpRatio(nc.CoreHpRatio, nc.Alive);
                 c.X = nc.Pos.X; c.Y = nc.Pos.Y; c.Z = nc.Pos.Z;
                 c.CurrRotX = nc.Rot.X; c.CurrRotY = nc.Rot.Y; c.CurrRotZ = nc.Rot.Z; c.CurrRotW = nc.Rot.W;
                 c.VelX = nc.Vel.X; c.VelY = nc.Vel.Y; c.VelZ = nc.Vel.Z;
