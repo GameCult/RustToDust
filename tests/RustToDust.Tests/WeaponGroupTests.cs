@@ -250,7 +250,7 @@ namespace RustToDust.Tests
                 FireGroupMask: 0x25); // G1 | G3 | G6
 
             byte[] encoded = SnapshotCodec.EncodeClientInput(new ClientInputPacket(3, 77, 9999, input, InteractSeq: 12));
-            Assert.Equal(36, encoded.Length);
+            Assert.Equal(38, encoded.Length);
 
             Assert.True(SnapshotCodec.TryDecodeClientInput(encoded, out var decoded));
             Assert.Equal((byte)0x25, decoded.Input.FireGroupMask);

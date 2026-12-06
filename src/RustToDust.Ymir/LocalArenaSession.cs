@@ -26,6 +26,7 @@ namespace RustToDust.Ymir
         public MatchState ViewState => Inner.State;
         public int LocalContenderId => 0;
         public ContenderState LocalContender => Inner.State.Contenders[0];
+        public TargetLockState LocalTargetLock => LocalContender.TargetLock;
 
         public ClientMatchOutcome LocalOutcome =>
             Inner.State.Phase == MatchPhase.Lobby

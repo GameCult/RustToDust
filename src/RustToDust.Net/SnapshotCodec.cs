@@ -106,6 +106,9 @@ namespace RustToDust.Net
         public float LocalCoreHp;
         public float LocalMaxThermalRatio;
         public float LocalTargetHoverAltAgl;
+        public ushort AuthoritativeLockedTargetStableId;
+        public byte LockProgressByte;
+        public byte TargetLockFlags;
         public byte[] LocalCellTempsQuantized = Array.Empty<byte>();
         public float[] LocalMountedTemps = Array.Empty<float>();
         public float[] LocalMountedCooldowns = Array.Empty<float>();
@@ -214,7 +217,7 @@ namespace RustToDust.Net
 
         public static byte[] EncodeClientInput(in ClientInputPacket pkt)
         {
-            byte[] buf = new byte[36];
+            byte[] buf = new byte[38];
             var span = buf.AsSpan();
             span[0] = (byte)LatestPacketKind.ClientInput;
             BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(1), pkt.MatchGeneration);
@@ -233,7 +236,9 @@ namespace RustToDust.Net
             span[31] = flags;
             BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(32), pkt.InteractSeq);
             span[34] = WeaponGroupRules.SanitizeCommandMask(pkt.Input.FireGroupMask);
-            return buf; // 36 B
+            span[35] = (byte)(((byte)pkt.Input.TargetOp & 0x07) | ((pkt.Input.TargetOpSeq & 0x1F) << 3));
+            BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(36), pkt.Input.ExplicitTargetStableId);
+            return buf; // 38 B
         }
 
         public static bool TryDecodeClientInput(ReadOnlySpan<byte> span, out ClientInputPacket pkt)
@@ -259,6 +264,17 @@ namespace RustToDust.Net
             byte fireGroupMask = span.Length >= 35
                 ? WeaponGroupRules.SanitizeCommandMask(span[34])
                 : ((flags & 1) != 0 ? WeaponGroupRules.AlphaStrikeBit : (byte)0);
+            TargetSelectionOp targetOp = TargetSelectionOp.None;
+            byte targetOpSeq = 0;
+            if (span.Length >= 36)
+            {
+                byte rawOp = (byte)(span[35] & 0x07);
+                targetOp = rawOp <= (byte)TargetSelectionOp.Clear ? (TargetSelectionOp)rawOp : TargetSelectionOp.None;
+                targetOpSeq = (byte)((span[35] >> 3) & 0x1F);
+            }
+            ushort explicitTargetId = span.Length >= 38
+                ? BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(36))
+                : (ushort)0;
             pkt = new ClientInputPacket(
                 gen,
                 seq,
@@ -273,7 +289,10 @@ namespace RustToDust.Net
                     (flags & 2) != 0,
                     ay,
                     vert,
-                    fireGroupMask),
+                    fireGroupMask,
+                    targetOp,
+                    targetOpSeq,
+                    explicitTargetId),
                 interactSeq);
             return true;
         }
@@ -401,6 +420,17 @@ namespace RustToDust.Net
             ushort qHoverAlt = (ushort)Math.Clamp((int)MathF.Round(MathF.Max(0f, localContender.TargetHoverAltAgl) * 100f), 0, ushort.MaxValue);
             BinaryPrimitives.WriteUInt16LittleEndian(buf.Slice(offset), qHoverAlt); offset += 2;
 
+            ushort lockedTargetId = (ushort)Math.Clamp(localContender.TargetLock.LockedStableId, 0UL, ushort.MaxValue);
+            byte lockProgressByte = (byte)Math.Clamp((int)MathF.Round(Math.Clamp(localContender.TargetLock.LockProgress, 0f, 1f) * 255f), 0, 255);
+            int ghostSteps = Math.Clamp((int)MathF.Round(MathF.Max(0f, localContender.TargetLock.LosLostGraceRemaining) / 0.05f), 0, 63);
+            byte targetLockFlags = (byte)(
+                (localContender.TargetLock.HasLiveLos ? 1 : 0) |
+                (localContender.TargetLock.IncomingMissileLock ? 2 : 0) |
+                ((ghostSteps & 0x3F) << 2));
+            BinaryPrimitives.WriteUInt16LittleEndian(buf.Slice(offset), lockedTargetId); offset += 2;
+            buf[offset++] = lockProgressByte;
+            buf[offset++] = targetLockFlags;
+
             int cellCountPos = offset++;
             int cellCount = 0;
             var grid = localContender.Grid;
@@ -518,7 +548,7 @@ namespace RustToDust.Net
         public static bool TryDecodeCorePvs(ReadOnlySpan<byte> span, out DecodedCorePvsSnapshot res)
         {
             res = null!;
-            if (span.Length < 92 || span[0] != (byte)LatestPacketKind.CorePvs)
+            if (span.Length < 96 || span[0] != (byte)LatestPacketKind.CorePvs)
             {
                 return false;
             }
@@ -580,6 +610,9 @@ namespace RustToDust.Net
             decoded.LocalCoreHp = BinaryPrimitives.ReadSingleLittleEndian(span.Slice(offset)); offset += 4;
             decoded.LocalMaxThermalRatio = span[offset++] / 255f * 1.5f;
             decoded.LocalTargetHoverAltAgl = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(offset)) / 100f; offset += 2;
+            decoded.AuthoritativeLockedTargetStableId = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(offset)); offset += 2;
+            decoded.LockProgressByte = span[offset++];
+            decoded.TargetLockFlags = span[offset++];
 
             if (offset >= span.Length) return false;
             int cellCount = span[offset++];

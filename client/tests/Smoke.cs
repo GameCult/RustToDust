@@ -280,6 +280,7 @@ public partial class Smoke : Node
         await MaybeCapturePreviewAsync(isHeadless);
         await VerifyMaxLoadPaladinGarageAsync();
         await VerifyCut16bWeaponGroupsHudAsync(isHeadless);
+        await VerifyCut16cTargetingHudAsync(isHeadless);
         await VerifySionMapAsync();
         await VerifyOrbitalDropSequenceAsync();
         await VerifyCut7bModularOrdnanceAsync();
@@ -2040,6 +2041,144 @@ public partial class Smoke : Node
                 Check(err == Error.Ok, $"Failed to save Weapon Groups screenshot to {weaponsShotPath}: {err}");
             }
         }
+    }
+
+    private async Task VerifyCut16cTargetingHudAsync(bool isHeadless)
+    {
+        if (_main.Session is not LocalArenaSession localTgt)
+        {
+            return;
+        }
+
+        _main.SetPhysicsProcess(false);
+        var session = localTgt.Inner;
+        var player = session.State.Contenders[0];
+        var enemy = session.State.Contenders[1];
+        if (!enemy.Alive)
+        {
+            enemy.Grid.SwapChassis(Catalog.Paladin);
+            enemy.Lifecycle = ContenderLifecycle.Active;
+        }
+
+        float fwdX = MathF.Sin(_main.CameraYaw);
+        float fwdZ = MathF.Cos(_main.CameraYaw);
+        float rightX = -fwdZ;
+        float rightZ = fwdX;
+
+        // Place enemy cleanly 34m ahead in open line-of-sight and mount a ballistic weapon on player
+        session.SetContenderPose(enemy.Id, player.X + fwdX * 34f, player.Z + fwdZ * 34f, _main.CameraYaw + MathF.PI * 0.75f);
+        var autocannon = ProceduralWeaponGenerator.CreateDreamWeapon(WeaponArchetypeKind.RotaryAutocannon);
+        player.Grid.TryMount(autocannon.Module, "hp.weapon.sh_l");
+        var shL = player.Grid.GetMountedOn("hp.weapon.sh_l");
+        if (shL is not null)
+        {
+            shL.FireGroupMask = 0x01;
+        }
+
+        // Inflict partial armor damage on enemy so target paperdoll renders distinct damaged & stripped cells
+        enemy.Grid.ApplyHit(0.4f, 0.2f, 0.5f, 55f, 8f);
+        if (enemy.Grid.Spec.Width > 2)
+        {
+            enemy.Grid.Armor[1, 0] = 0f;
+            enemy.Grid.Armor[2, 1] = enemy.Grid.MaxArmor[2, 1] * 0.35f;
+        }
+        enemy.DamageVersion++;
+
+        // Acquire explicit lock and step ~20 ticks aiming at enemy to build lock progress cleanly
+        ushort enemyStable = (ushort)TargetStableIds.ForContender(enemy.Id);
+        for (int t = 0; t < 20; t++)
+        {
+            session.SetContenderPose(enemy.Id, player.X + fwdX * 34f, player.Z + fwdZ * 34f, _main.CameraYaw + MathF.PI * 0.75f);
+            localTgt.SubmitLocalInput(new PlayerInput(
+                Throttle: 0f,
+                Steer: 0f,
+                AimWorldX: enemy.X,
+                AimWorldZ: enemy.Z,
+                Fire: false,
+                InteractPickup: false,
+                Brake: true,
+                AimWorldY: MatchRules.GetTargetAimY(enemy.Y, enemy.Grid.Spec),
+                TargetOp: t == 0 ? TargetSelectionOp.SelectExplicit : TargetSelectionOp.None,
+                TargetOpSeq: t == 0 ? (byte)1 : (byte)0,
+                ExplicitTargetStableId: t == 0 ? enemyStable : (ushort)0), isPhysicsTick: true);
+        }
+
+        // Give enemy lateral velocity so ballistic lead pip visibly offsets with tether & group digit
+        enemy.VelX = rightX * 18f;
+        enemy.VelZ = rightZ * 18f;
+        player.TargetLock.LastKnownVelX = enemy.VelX;
+        player.TargetLock.LastKnownVelZ = enemy.VelZ;
+
+        _main.Arena.Sync(_main.Session, 1.5f, 1f / 60f);
+        _main.Hud.Sync(_main.Session);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        Vector2 vpSize = GetViewport().GetVisibleRect().Size;
+        Check(_main.Hud.IsTargetPanelVisible, "Expected top-center TargetPanel to be visible when target locked");
+        Rect2 tpRect = _main.Hud.TargetPanelRect;
+        Check(MathF.Abs(tpRect.Position.X - 455f) <= 2f &&
+              MathF.Abs(tpRect.Size.X - 370f) <= 2f &&
+              MathF.Abs(tpRect.Position.Y - 14f) <= 2f &&
+              MathF.Abs(tpRect.End.Y - 146f) <= 2f,
+            $"Expected TargetPanelRect x=455..825 y=14..146 at 1280x720, got {tpRect}");
+        Check(_main.Hud.LastLeadPipCount >= 1, $"Expected >= 1 ballistic lead pip rendered, got {_main.Hud.LastLeadPipCount}");
+
+        Check(!_main.Hud.HasPanelOverlapOrClip(vpSize), $"Target HUD panel overlapped or clipped in Compact mode at {vpSize}");
+        _main.Hud.ToggleGarage();
+        Check(!_main.Hud.HasPanelOverlapOrClip(vpSize), $"Target HUD panel overlapped or clipped in Garage mode at {vpSize}");
+        _main.Hud.ToggleGarage();
+        _main.Hud.SetNetworkPanelOpen(true);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check(!_main.Hud.HasPanelOverlapOrClip(vpSize), $"Target HUD panel overlapped or clipped in Network-Open mode at {vpSize}");
+        _main.Hud.SetNetworkPanelOpen(false);
+
+        // Verify steady-state 0 B GC allocs & 1 HbGpuCanvas draw call WITH active target lock + paperdoll + lead pip
+        _main.Hud.Sync(_main.Session);
+        _main.Hud.Sync(_main.Session);
+        long gcBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 16; i++)
+        {
+            _main.Hud.Sync(_main.Session);
+        }
+        long gcDelta = GC.GetAllocatedBytesForCurrentThread() - gcBefore;
+        GD.Print($"SMOKE INFO: Cut 16c Targeting Hud.Sync x16 managed allocs={gcDelta} B, rect={tpRect}, leadPips={_main.Hud.LastLeadPipCount}, drawCalls={_main.Hud.HbCanvas!.LastDrawCallCount}");
+        Check(gcDelta == 0, $"Expected 0 B steady-state Hud.Sync x16 with TargetPanel+LeadPip, got {gcDelta} B");
+
+        if (!isHeadless)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            Check(_main.Hud.HbCanvas.LastDrawCallCount == 1, $"Expected 1 HbGpuCanvas draw call with TargetPanel+LeadPip, got {_main.Hud.HbCanvas.LastDrawCallCount}");
+
+            string? tgtShotPath = null;
+            foreach (string arg in OS.GetCmdlineUserArgs())
+            {
+                const string prefix = "--capture-targeting=";
+                if (arg.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    tgtShotPath = arg[prefix.Length..];
+                    break;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(tgtShotPath))
+            {
+                _main.Arena.Sync(_main.Session, 1.5f, 1f / 60f);
+                _main.Hud.Sync(_main.Session);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+                var img = GetViewport().GetTexture().GetImage();
+                var err = img.SavePng(tgtShotPath);
+                GD.Print($"SMOKE INFO: Saved Cut 16c Targeting screenshot ({img.GetWidth()}x{img.GetHeight()}) to {tgtShotPath} (err={err})");
+                Check(err == Error.Ok, $"Failed to save Targeting screenshot to {tgtShotPath}: {err}");
+            }
+        }
+
+        // Clear target lock cleanly before subsequent tests
+        localTgt.SubmitLocalInput(new PlayerInput(
+            0f, 0f, enemy.X, enemy.Z, false, false, true,
+            TargetOp: TargetSelectionOp.Clear, TargetOpSeq: 2), isPhysicsTick: true);
+        _main.SetPhysicsProcess(true);
     }
 
     private async Task VerifySionMapAsync()

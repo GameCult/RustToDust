@@ -95,6 +95,8 @@ public partial class Hud : CanvasLayer
     // Layout rects (logical pixels)
     private Rect2 _topLeftRect;
     private Rect2 _topRightRect;
+    private Rect2 _targetPanelRect;
+    private bool _targetPanelVisible;
     private Rect2 _bottomLeftRect;
     private Rect2 _schematicRect;
     private Rect2 _chyronRect;
@@ -102,6 +104,14 @@ public partial class Hud : CanvasLayer
     private Rect2 _outcomeRect;
     private bool _outcomeVisible;
     private Vector2 _lastViewportSize = new(1280f, 720f);
+
+    // Ballistic lead pip scratch (zero GC allocs)
+    private readonly Vector2[] _leadPipScreenScratch = new Vector2[WeaponGroupRules.GroupCount];
+    private readonly byte[] _leadPipGroupMaskScratch = new byte[WeaponGroupRules.GroupCount];
+    private string? _cachedTargetNameRaw;
+    private string _cachedTargetNameUpper = string.Empty;
+    private string? _cachedTargetChassisRaw;
+    private string _cachedTargetChassisUpper = string.Empty;
 
     // Weapon Groups matrix hitboxes (zero dynamic Control allocations)
     private Rect2 _wgAutoRect;
@@ -231,8 +241,12 @@ public partial class Hud : CanvasLayer
         string g1 = bindings.FormatShortLabel(InputActionId.FireGroup1);
         string g2 = bindings.FormatShortLabel(InputActionId.FireGroup2);
         string g3 = bindings.FormatShortLabel(InputActionId.FireGroup3);
+        string g4 = bindings.FormatShortLabel(InputActionId.FireGroup4);
+        string g5 = bindings.FormatShortLabel(InputActionId.FireGroup5);
+        string g6 = bindings.FormatShortLabel(InputActionId.FireGroup6);
         string alpha = bindings.FormatShortLabel(InputActionId.AlphaStrike);
-        _cachedWgFooter = $"{g1}/{g2}/{g3} 4-6  {alpha}:ALPHA  •  HDR:CHAIN";
+        string g46 = (g4 == "4" && g5 == "5" && g6 == "6") ? "4-6" : $"{g4}/{g5}/{g6}";
+        _cachedWgFooter = $"{g1}/{g2}/{g3} {g46}  {alpha}:ALPHA  •  HDR:CHAIN";
         if (_netTitleLabel is not null)
         {
             _netTitleLabel.Text = $"MULTIPLAYER LINK  [{netKey}]";
@@ -258,6 +272,9 @@ public partial class Hud : CanvasLayer
     internal Rect2 ChyronPanelRect => _chyronRect;
     internal Rect2 WeaponGroupsPanelRect => _weaponGroupsRect;
     internal int WeaponGroupRowCount => _wgRowCount;
+    internal Rect2 TargetPanelRect => _targetPanelRect;
+    internal bool IsTargetPanelVisible => _targetPanelVisible;
+    internal int LastLeadPipCount { get; private set; }
     internal string HoverLabelText => _cachedHoverText;
     internal string PromptLabelText => _cachedPromptText;
     internal string GarageDetailsText => _cachedGarageDetails;
@@ -430,7 +447,8 @@ public partial class Hud : CanvasLayer
             return;
         }
 
-        if (@event is InputEventMouseButton mb && mb.Pressed && mb.ButtonIndex == MouseButton.Left)
+        if (@event is InputEventMouseButton mb && mb.Pressed && mb.ButtonIndex == MouseButton.Left &&
+            Input.MouseMode == Input.MouseModeEnum.Visible)
         {
             if (TryHandleWeaponGroupsClick(mb.Position))
             {
@@ -466,7 +484,8 @@ public partial class Hud : CanvasLayer
                 }
             }
         }
-        else if (@event is InputEventMouseButton rmb && rmb.Pressed && rmb.ButtonIndex == MouseButton.Right)
+        else if (@event is InputEventMouseButton rmb && rmb.Pressed && rmb.ButtonIndex == MouseButton.Right &&
+            Input.MouseMode == Input.MouseModeEnum.Visible)
         {
             if (_latestSession is { } session && _weaponGroupsRect.HasPoint(rmb.Position))
             {
@@ -507,6 +526,7 @@ public partial class Hud : CanvasLayer
                             if (_wgRowRects[r].HasPoint(mousePos))
                             {
                                 byte nextMask = (byte)(_wgRowMasks[r] ^ (1 << groupIdx));
+                                _wgRowMasks[r] = nextMask;
                                 wgSession.RequestSetWeaponGroupMask(_wgRowHardpointIds[r], nextMask);
                                 GetViewport().SetInputAsHandled();
                                 _dirtyEmit = true;
@@ -573,6 +593,7 @@ public partial class Hud : CanvasLayer
                 if (_wgCellRects[r * WeaponGroupRules.GroupCount + g].HasPoint(screenPos))
                 {
                     byte nextMask = (byte)(_wgRowMasks[r] ^ (1 << g));
+                    _wgRowMasks[r] = nextMask;
                     session.RequestSetWeaponGroupMask(_wgRowHardpointIds[r], nextMask);
                     _dirtyEmit = true;
                     return true;
@@ -757,6 +778,7 @@ public partial class Hud : CanvasLayer
     {
         return (Visible && _topLeftRect.HasPoint(screenPos))
             || (Visible && _topRightRect.HasPoint(screenPos))
+            || (Visible && _targetPanelVisible && _targetPanelRect.HasPoint(screenPos))
             || (Visible && _bottomLeftRect.HasPoint(screenPos))
             || (Visible && _chyronRect.HasPoint(screenPos))
             || (Visible && _weaponGroupsRect.HasPoint(screenPos))
@@ -767,10 +789,14 @@ public partial class Hud : CanvasLayer
     public bool HasPanelOverlapOrClip(Vector2 viewportSize)
     {
         RecomputeLayoutRects(viewportSize, _latestSession);
-        Span<Rect2> rects = stackalloc Rect2[6];
+        Span<Rect2> rects = stackalloc Rect2[7];
         int count = 0;
         rects[count++] = _topLeftRect;
         rects[count++] = _topRightRect;
+        if (_targetPanelVisible)
+        {
+            rects[count++] = _targetPanelRect;
+        }
         rects[count++] = _bottomLeftRect;
         rects[count++] = _chyronRect;
         rects[count++] = _weaponGroupsRect;
@@ -896,6 +922,12 @@ public partial class Hud : CanvasLayer
         float trH = 264f;
         _topRightRect = new Rect2(vw - 14f - trW, 14f, trW, trH);
 
+        // Top-Center Target Paperdoll & Telemetry panel (x=455..825, y=14..146 at 1280x720)
+        const float tpW = 370f;
+        const float tpH = 132f;
+        _targetPanelRect = new Rect2(MathF.Round((vw - tpW) * 0.5f), 14f, tpW, tpH);
+        _targetPanelVisible = session is not null && session.LocalContender.TargetLock.LockedStableId != 0;
+
         // Bottom-Left Schematic + Cargo + optional Garage panel
         float gridW = _garageExpanded ? 198f : 180f;
         float gridH = _garageExpanded ? 208f : 188f;
@@ -989,6 +1021,12 @@ public partial class Hud : CanvasLayer
 
         // 4. Top-Right Radar Panel
         EmitTopRightRadarPanel(session, state);
+
+        // 4b. Top-Center Locked Target Telemetry & Mini Armor Paperdoll
+        if (_targetPanelVisible)
+        {
+            EmitTargetPanel(player);
+        }
 
         // 5. Bottom-Left Schematic Panel Frame + Hardpoint Overlay + Hover + Cargo Rack + Garage
         EmitBottomLeftPanel(player.Grid);
@@ -1549,6 +1587,16 @@ public partial class Hud : CanvasLayer
             _hbCanvas.DrawText(msg, center.X - mw * 0.5f, center.Y + 38f, 11.5f, RedCol, wght: 600f);
         }
 
+        if (player.TargetLock.IncomingMissileLock)
+        {
+            float pulse = 0.65f + 0.35f * MathF.Sin(_vignetteTime * 10f);
+            ReadOnlySpan<char> warnTxt = "INCOMING LOCK";
+            float ww = _hbCanvas.MeasureTextWidth(warnTxt, 11.5f, wght: 700f);
+            Color warnCol = new(RedCol.R, RedCol.G, RedCol.B, pulse);
+            _hbCanvas.DrawText(warnTxt, center.X - ww * 0.5f + 1f, center.Y - 35f, 11.5f, ShadowCol, wght: 700f);
+            _hbCanvas.DrawText(warnTxt, center.X - ww * 0.5f, center.Y - 36f, 11.5f, warnCol, wght: 700f);
+        }
+
         if (!player.Alive)
         {
             return;
@@ -2003,6 +2051,222 @@ public partial class Hud : CanvasLayer
         _hbCanvas.DrawText(footerSpan, wgX + 10f, wgY + wgH - 6f, 8.5f, TextMuted, wght: 450f);
     }
 
+    private void EmitTargetPanel(ContenderState player)
+    {
+        var tl = player.TargetLock;
+        if (tl.LockedStableId == 0)
+        {
+            return;
+        }
+
+        Color accentCol = !tl.HasLiveLos
+            ? OrangeCol
+            : (tl.IsHardLocked ? RedCol : GoldCol);
+        _hbCanvas.DrawPanelFrame(_targetPanelRect, BgDark, BorderCol, accentCol, cornerLen: 11f, borderPx: 1.5f);
+
+        float px = _targetPanelRect.Position.X + 10f;
+        float py = _targetPanelRect.Position.Y + 10f;
+        const float dollBoxW = 104f;
+        const float dollBoxH = 112f;
+
+        _hbCanvas.DrawRectFilled(px, py, dollBoxW, dollBoxH, BgInner);
+        _hbCanvas.DrawRectOutline(px, py, dollBoxW, dollBoxH, 1.0f, BorderCol);
+
+        // Mini Armor Paperdoll (ChassisSpec.Mask + LastKnownArmorBytes, 0 GC allocs)
+        if (!string.IsNullOrEmpty(tl.LastKnownChassisId) &&
+            Catalog.TryGetChassisSpecOrExemplar(tl.LastKnownChassisId, out var targetSpec))
+        {
+            float pad = 6f;
+            float cellPx = MathF.Min((dollBoxW - pad * 2f) / Math.Max(1, targetSpec.Width), (dollBoxH - pad * 2f) / Math.Max(1, targetSpec.Height));
+            float gridDrawW = cellPx * targetSpec.Width;
+            float gridDrawH = cellPx * targetSpec.Height;
+            float gx0 = px + (dollBoxW - gridDrawW) * 0.5f;
+            float gy0 = py + (dollBoxH - gridDrawH) * 0.5f;
+            float dim = tl.HasLiveLos ? 1.0f : 0.65f;
+
+            int cellIdx = 0;
+            for (int cy = 0; cy < targetSpec.Height; cy++)
+            {
+                for (int cx = 0; cx < targetSpec.Width; cx++)
+                {
+                    if (!targetSpec.IsActive(cx, cy))
+                    {
+                        continue;
+                    }
+                    byte armorByte = cellIdx < tl.LastKnownArmorLen ? tl.LastKnownArmorBytes[cellIdx] : (byte)255;
+                    cellIdx++;
+
+                    Color cellCol;
+                    if (armorByte == 0)
+                    {
+                        cellCol = new Color(0.24f * dim, 0.08f * dim, 0.07f * dim, 0.96f);
+                    }
+                    else
+                    {
+                        float frac = armorByte / 255f;
+                        if (frac < 0.5f)
+                        {
+                            float t = frac * 2f;
+                            cellCol = new Color(
+                                (0.68f + 0.20f * t) * dim,
+                                (0.20f + 0.36f * t) * dim,
+                                (0.12f + 0.06f * t) * dim,
+                                0.96f);
+                        }
+                        else
+                        {
+                            float t = (frac - 0.5f) * 2f;
+                            cellCol = new Color(
+                                (0.88f - 0.54f * t) * dim,
+                                (0.56f + 0.06f * t) * dim,
+                                (0.18f + 0.06f * t) * dim,
+                                0.96f);
+                        }
+                    }
+
+                    float cellX = gx0 + cx * cellPx;
+                    float cellY = gy0 + cy * cellPx;
+                    _hbCanvas.DrawRectFilled(cellX + 0.5f, cellY + 0.5f, MathF.Max(1f, cellPx - 1f), MathF.Max(1f, cellPx - 1f), cellCol);
+                }
+            }
+        }
+        else
+        {
+            ReadOnlySpan<char> noSchem = "NO SCAN";
+            float nsw = _hbCanvas.MeasureTextWidth(noSchem, 9.5f, wght: 500f);
+            _hbCanvas.DrawText(noSchem, px + (dollBoxW - nsw) * 0.5f, py + dollBoxH * 0.5f + 4f, 9.5f, TextMuted, wght: 500f);
+        }
+
+        // Right telemetry column
+        float rx = px + dollBoxW + 10f;
+        float rightX = _targetPanelRect.End.X - 10f;
+        float colW = rightX - rx;
+        float ry = py;
+
+        string rawName = string.IsNullOrEmpty(tl.LastKnownName) ? "TARGET" : tl.LastKnownName;
+        if (!ReferenceEquals(_cachedTargetNameRaw, rawName))
+        {
+            _cachedTargetNameRaw = rawName;
+            _cachedTargetNameUpper = rawName.ToUpperInvariant();
+        }
+
+        // Status badge right-aligned
+        SpanWriter badgeSw = new(_scratch);
+        Color badgeCol;
+        if (!tl.HasLiveLos)
+        {
+            badgeSw.Append("GHOST ");
+            badgeSw.AppendFloat(MathF.Max(0f, tl.LosLostGraceRemaining), "F1");
+            badgeSw.Append("s");
+            badgeCol = OrangeCol;
+        }
+        else if (tl.IsHardLocked)
+        {
+            badgeSw.Append("LOCKED");
+            badgeCol = RedCol;
+        }
+        else
+        {
+            badgeSw.Append("LOCK ");
+            badgeSw.AppendInt(Math.Clamp((int)MathF.Round(tl.LockProgress * 100f), 0, 100));
+            badgeSw.Append("%");
+            badgeCol = GoldCol;
+        }
+        float badgeW = _hbCanvas.MeasureTextWidth(badgeSw.Span, 10.5f, wght: 700f);
+        _hbCanvas.DrawText(badgeSw.Span, rightX - badgeW, ry + 12f, 10.5f, badgeCol, wght: 700f);
+
+        // Target name (truncated cleanly before badge; avoid overwriting _scratch while badgeSw is drawn first)
+        ReadOnlySpan<char> nameSpan = TruncateWithEllipsis(_cachedTargetNameUpper, MathF.Max(40f, colW - badgeW - 8f), 13f, 700f, _scratch);
+        _hbCanvas.DrawText(nameSpan, rx, ry + 13f, 13f, TextLight, wght: 700f);
+        ry += 20f;
+
+        // Chassis + Range + Speed
+        string rawCh = string.IsNullOrEmpty(tl.LastKnownChassisId) ? "UNKNOWN" : tl.LastKnownChassisId;
+        if (!ReferenceEquals(_cachedTargetChassisRaw, rawCh))
+        {
+            _cachedTargetChassisRaw = rawCh;
+            _cachedTargetChassisUpper = Catalog.TryGetChassisSpecOrExemplar(rawCh, out var chSpec)
+                ? chSpec.Name.ToUpperInvariant()
+                : rawCh.ToUpperInvariant();
+        }
+        float dx = tl.LastKnownX - player.X;
+        float dy = tl.LastKnownY - player.Y;
+        float dz = tl.LastKnownZ - player.Z;
+        float rangeM = MathF.Sqrt(dx * dx + dy * dy + dz * dz);
+        float speedMs = MathF.Sqrt(tl.LastKnownVelX * tl.LastKnownVelX + tl.LastKnownVelY * tl.LastKnownVelY + tl.LastKnownVelZ * tl.LastKnownVelZ);
+
+        SpanWriter sw = new(_scratch);
+        sw.Append(_cachedTargetChassisUpper);
+        sw.Append("  •  ");
+        sw.AppendFloat(rangeM, "F0");
+        sw.Append("m  •  ");
+        sw.AppendFloat(speedMs, "F1");
+        sw.Append(" m/s");
+        _hbCanvas.DrawText(sw.Span, rx, ry + 11f, 10.5f, tl.HasLiveLos ? CyanCol : TextMuted, wght: 500f);
+        ry += 17f;
+
+        // Lock Progress Bar
+        _hbCanvas.DrawRectFilled(rx, ry, colW, 5f, BgInner);
+        _hbCanvas.DrawRectOutline(rx, ry, colW, 5f, 1.0f, BorderCol);
+        if (tl.LockProgress > 0.01f)
+        {
+            _hbCanvas.DrawRectFilled(rx + 1f, ry + 1f, MathF.Max(1f, (colW - 2f) * Math.Clamp(tl.LockProgress, 0f, 1f)), 3f, accentCol);
+        }
+        ry += 12f;
+
+        // Core HP Bar
+        float maxCore = MathF.Max(1f, tl.LastKnownMaxCoreHp);
+        float coreHp = MathF.Max(0f, tl.LastKnownCoreHp);
+        float coreFrac = Math.Clamp(coreHp / maxCore, 0f, 1f);
+        sw = new SpanWriter(_scratch);
+        sw.Append("CORE ");
+        sw.AppendFloat(coreHp, "F0");
+        sw.Append("/");
+        sw.AppendFloat(maxCore, "F0");
+        float coreLblW = _hbCanvas.MeasureTextWidth(sw.Span, 10.5f, wght: 550f);
+        float coreBarW = MathF.Max(48f, colW - coreLblW - 8f);
+        _hbCanvas.DrawRectFilled(rx, ry, coreBarW, 12f, BgInner);
+        _hbCanvas.DrawRectOutline(rx, ry, coreBarW, 12f, 1.0f, BorderCol);
+        if (coreFrac > 0.001f)
+        {
+            Color cFill = !tl.HasLiveLos ? TextMuted : (coreFrac < 0.35f ? RedCol : OliveCol);
+            _hbCanvas.DrawRectFilled(rx + 1f, ry + 1f, MathF.Max(1f, (coreBarW - 2f) * coreFrac), 10f, cFill);
+        }
+        _hbCanvas.DrawText(sw.Span, rx + coreBarW + 6f, ry + 10f, 10.5f, TextLight, wght: 550f);
+        ry += 19f;
+
+        // Thermal Bar
+        float thermFrac = Math.Clamp(tl.LastKnownMaxThermalRatio / 1.5f, 0f, 1f);
+        sw = new SpanWriter(_scratch);
+        sw.Append("THERM ");
+        sw.AppendInt(Math.Clamp((int)MathF.Round(tl.LastKnownMaxThermalRatio * 100f), 0, 999));
+        sw.Append("%");
+        float thermLblW = _hbCanvas.MeasureTextWidth(sw.Span, 10f, wght: 500f);
+        float thermBarW = MathF.Max(48f, colW - thermLblW - 8f);
+        _hbCanvas.DrawRectFilled(rx, ry, thermBarW, 10f, BgInner);
+        _hbCanvas.DrawRectOutline(rx, ry, thermBarW, 10f, 1.0f, BorderCol);
+        if (thermFrac > 0.001f)
+        {
+            Color tFill = !tl.HasLiveLos ? TextMuted : (tl.LastKnownMaxThermalRatio >= 0.85f ? RedCol : (tl.LastKnownMaxThermalRatio >= 0.55f ? OrangeCol : CyanCol));
+            _hbCanvas.DrawRectFilled(rx + 1f, ry + 1f, MathF.Max(1f, (thermBarW - 2f) * thermFrac), 8f, tFill);
+        }
+        _hbCanvas.DrawText(sw.Span, rx + thermBarW + 6f, ry + 8.5f, 10f, TextMuted, wght: 500f);
+        ry += 18f;
+
+        if (!tl.HasLiveLos)
+        {
+            _hbCanvas.DrawText("LOS LOST  •  TELEMETRY FROZEN", rx, ry + 10f, 9.5f, OrangeCol, wght: 600f);
+        }
+        else if (tl.IsHardLocked)
+        {
+            _hbCanvas.DrawText("HARD LOCK  •  GUIDED READY", rx, ry + 10f, 9.5f, RedCol, wght: 600f);
+        }
+        else
+        {
+            _hbCanvas.DrawText("TRACKING  •  HOLD CONE TO LOCK", rx, ry + 10f, 9.5f, GoldCol, wght: 500f);
+        }
+    }
+
     private void EmitChyronPanel()
     {
         _hbCanvas.DrawPanelFrame(_chyronRect, BgDark, BorderCol, GoldCol, cornerLen: 12f, borderPx: 1.5f);
@@ -2175,6 +2439,10 @@ public partial class Hud : CanvasLayer
         var contenderContacts = session.LocalContenderContacts;
         var spectatorContacts = session.LocalSpectatorContacts;
         _offscreenHostiles.Clear();
+        ulong playerLockedStableId = localPlayer.TargetLock.LockedStableId;
+        float playerLockProgress = localPlayer.TargetLock.LockProgress;
+        bool playerLockLiveLos = localPlayer.TargetLock.HasLiveLos;
+        LastLeadPipCount = 0;
 
         for (int i = 0; i < state.Contenders.Count; i++)
         {
@@ -2183,10 +2451,12 @@ public partial class Hud : CanvasLayer
             if (!session.IsContenderVisible(c.Id)) continue;
             if (!contenderContacts.TryGetValue(c.Id, out var mem) || !mem.VisibleToPlayer) continue;
 
-            var (pos, rot, _) = session.GetInterpolatedContenderPose(c.Id, 1f);
+            var (pos, rot, vel) = session.GetInterpolatedContenderPose(c.Id, 1f);
             float dist = (pos - localPos).Length();
             bool targetingLocal = c.AiTargetContenderId == localId;
-            Color col = targetingLocal ? RedCol : OrangeCol;
+            ulong cStableId = TargetStableIds.ForContender(c.Id);
+            bool isPlayerLocked = playerLockedStableId == cStableId;
+            Color col = targetingLocal ? RedCol : (isPlayerLocked ? GoldCol : OrangeCol);
             float hpRatio = c.Grid.MaxCoreHp > 0f ? c.Grid.CoreHp / c.Grid.MaxCoreHp : 1f;
 
             float halfBoundW = c.IsInDropPod ? 1.4f : c.Grid.Spec.HalfWidth;
@@ -2195,7 +2465,14 @@ public partial class Hud : CanvasLayer
 
             ProcessHostileTarget(
                 pos, rot, halfBoundW, halfBoundH, halfBoundL,
-                dist, hpRatio, col, targetingLocal, viewSize);
+                dist, hpRatio, col, targetingLocal,
+                isPlayerLocked, playerLockProgress, playerLockLiveLos, viewSize);
+
+            if (isPlayerLocked && playerLockLiveLos)
+            {
+                System.Numerics.Vector3 tgtAim = new(pos.X, MatchRules.GetTargetAimY(pos.Y, c.Grid.Spec), pos.Z);
+                EmitBallisticLeadPips(localPlayer, localPos, tgtAim, vel, viewSize);
+            }
         }
 
         // 3. Visible hostile/provoked spectators (neutral tourists do NOT get hostile target boxes)
@@ -2207,14 +2484,43 @@ public partial class Hud : CanvasLayer
             if (!session.IsSpectatorVisible(s.Id)) continue;
             if (!spectatorContacts.TryGetValue(s.Id, out var mem) || !mem.VisibleToPlayer) continue;
 
-            var (pos, rot, _) = session.GetInterpolatedSpectatorPose(s.Id, 1f);
+            var (pos, rot, vel) = session.GetInterpolatedSpectatorPose(s.Id, 1f);
             float dist = (pos - localPos).Length();
             bool lockedOnLocal = s.TargetContenderId == localId;
+            ulong sStableId = TargetStableIds.ForSpectator(s.Id);
+            bool isPlayerLocked = playerLockedStableId == sStableId;
+            Color col = (lockedOnLocal || isPlayerLocked) ? RedCol : OrangeCol;
             float hpRatio = s.Grid.MaxCoreHp > 0f ? s.Grid.CoreHp / s.Grid.MaxCoreHp : 1f;
 
             ProcessHostileTarget(
                 pos, rot, s.Grid.Spec.HalfWidth, s.Grid.Spec.HalfHeight, s.Grid.Spec.HalfLength,
-                dist, hpRatio, RedCol, lockedOnLocal, viewSize);
+                dist, hpRatio, col, lockedOnLocal,
+                isPlayerLocked, playerLockProgress, playerLockLiveLos, viewSize);
+
+            if (isPlayerLocked && playerLockLiveLos)
+            {
+                System.Numerics.Vector3 tgtAim = new(pos.X, MatchRules.GetTargetAimY(pos.Y, s.Grid.Spec), pos.Z);
+                EmitBallisticLeadPips(localPlayer, localPos, tgtAim, vel, viewSize);
+            }
+        }
+
+        // 3b. Frozen ghost bracket during 1.5s LOS-loss grace (strictly uses LastKnown* — NEVER live occluded target state!)
+        if (playerLockedStableId != 0 && !playerLockLiveLos)
+        {
+            var tl = localPlayer.TargetLock;
+            var ghostPos = new System.Numerics.Vector3(tl.LastKnownX, tl.LastKnownY, tl.LastKnownZ);
+            float halfWBox = 1.6f, halfHBox = 1.8f, halfLBox = 1.6f;
+            if (!string.IsNullOrEmpty(tl.LastKnownChassisId) && Catalog.TryGetChassisSpecOrExemplar(tl.LastKnownChassisId, out var gSpec))
+            {
+                halfWBox = gSpec.HalfWidth;
+                halfHBox = gSpec.HalfHeight;
+                halfLBox = gSpec.HalfLength;
+            }
+            float ghostDist = (ghostPos - localPos).Length();
+            ProcessHostileTarget(
+                ghostPos, System.Numerics.Quaternion.Identity, halfWBox, halfHBox, halfLBox,
+                ghostDist, tl.LastKnownCoreHpRatio, new Color(OrangeCol.R, OrangeCol.G, OrangeCol.B, 0.55f),
+                isLockedOnLocal: false, isPlayerLockedTarget: true, lockProgress: playerLockProgress, hasLiveLos: false, viewSize);
         }
 
         // 4. Off-screen hostile arrows (locked-on threats first, then nearest visible hostiles)
@@ -2239,6 +2545,9 @@ public partial class Hud : CanvasLayer
         float hpRatio,
         Color col,
         bool isLockedOnLocal,
+        bool isPlayerLockedTarget,
+        float lockProgress,
+        bool hasLiveLos,
         Vector2 viewSize)
     {
         var (cValid, cInFront, cSp, cCamLocal) = _projectWorld!(worldCenter);
@@ -2250,9 +2559,9 @@ public partial class Hud : CanvasLayer
 
         if (!inFrame)
         {
-            if (isLockedOnLocal || dist <= OffscreenHostileMaxDistance)
+            if (isLockedOnLocal || isPlayerLockedTarget || dist <= OffscreenHostileMaxDistance)
             {
-                _offscreenHostiles.Add(new OffscreenMarker(cCamLocal, dist, col, isLockedOnLocal));
+                _offscreenHostiles.Add(new OffscreenMarker(cCamLocal, dist, col, isLockedOnLocal || isPlayerLockedTarget));
             }
             return;
         }
@@ -2312,10 +2621,19 @@ public partial class Hud : CanvasLayer
         Vector2 boxCenter = new((minX + maxX) * 0.5f, (minY + maxY) * 0.5f);
         var rect = new Rect2(boxCenter.X - boxW * 0.5f, boxCenter.Y - boxH * 0.5f, boxW, boxH);
 
-        EmitTargetBox(rect, col, dist, hpRatio, isLockedOnLocal, viewSize);
+        EmitTargetBox(rect, col, dist, hpRatio, isLockedOnLocal, isPlayerLockedTarget, lockProgress, hasLiveLos, viewSize);
     }
 
-    private void EmitTargetBox(Rect2 rect, Color col, float dist, float hpRatio, bool isLockedOnLocal, Vector2 viewSize)
+    private void EmitTargetBox(
+        Rect2 rect,
+        Color col,
+        float dist,
+        float hpRatio,
+        bool isLockedOnLocal,
+        bool isPlayerLockedTarget,
+        float lockProgress,
+        bool hasLiveLos,
+        Vector2 viewSize)
     {
         float x0 = rect.Position.X;
         float y0 = rect.Position.Y;
@@ -2336,6 +2654,34 @@ public partial class Hud : CanvasLayer
         _hbCanvas.DrawTargetBracketCorner(x1, y0, arm, 2.0f, 1, strokeCol);
         _hbCanvas.DrawTargetBracketCorner(x1, y1, arm, 2.0f, 2, strokeCol);
         _hbCanvas.DrawTargetBracketCorner(x0, y1, arm, 2.0f, 3, strokeCol);
+
+        if (isPlayerLockedTarget)
+        {
+            Color lockAccent = !hasLiveLos
+                ? new Color(OrangeCol.R, OrangeCol.G, OrangeCol.B, 0.65f)
+                : (lockProgress >= TargetLockState.HardLockThreshold ? RedCol : GoldCol);
+            float outerPad = 4.5f;
+            float outerArm = MathF.Min(arm + 4f, 30f);
+            _hbCanvas.DrawTargetBracketCorner(x0 - outerPad, y0 - outerPad, outerArm, 2.2f, 0, lockAccent);
+            _hbCanvas.DrawTargetBracketCorner(x1 + outerPad, y0 - outerPad, outerArm, 2.2f, 1, lockAccent);
+            _hbCanvas.DrawTargetBracketCorner(x1 + outerPad, y1 + outerPad, outerArm, 2.2f, 2, lockAccent);
+            _hbCanvas.DrawTargetBracketCorner(x0 - outerPad, y1 + outerPad, outerArm, 2.2f, 3, lockAccent);
+
+            float cx = (x0 + x1) * 0.5f;
+            float cy = (y0 + y1) * 0.5f;
+            float ringR = Math.Clamp(MathF.Min(rect.Size.X, rect.Size.Y) * 0.34f, 12f, 34f);
+            _hbCanvas.DrawCircleRing(cx, cy, ringR, 1.4f, new Color(BorderCol.R, BorderCol.G, BorderCol.B, 0.38f));
+            if (lockProgress >= TargetLockState.HardLockThreshold)
+            {
+                _hbCanvas.DrawCircleRing(cx, cy, ringR, 2.4f, lockAccent);
+            }
+            else if (lockProgress > 0.02f)
+            {
+                float startRad = -MathF.PI * 0.5f;
+                float endRad = startRad + MathF.PI * 2f * Math.Clamp(lockProgress, 0.02f, 0.995f);
+                _hbCanvas.DrawArcStrokeDynamic(cx, cy, ringR, 2.4f, startRad, endRad, lockAccent);
+            }
+        }
 
         // Format distance + LOCK tag
         SpanWriter sw = new(_scratch);
@@ -2437,10 +2783,126 @@ public partial class Hud : CanvasLayer
         }
     }
 
+    private void EmitBallisticLeadPips(
+        ContenderState localPlayer,
+        System.Numerics.Vector3 shooterPos,
+        System.Numerics.Vector3 targetAimPos,
+        System.Numerics.Vector3 targetVel,
+        Vector2 viewSize)
+    {
+        if (_projectWorld is null)
+        {
+            return;
+        }
+
+        var (tgtValid, tgtInFront, tgtSp, _) = _projectWorld(targetAimPos);
+        if (!tgtValid)
+        {
+            return;
+        }
+
+        var grid = localPlayer.Grid;
+        int pipCount = 0;
+
+        for (int g = 0; g < WeaponGroupRules.GroupCount; g++)
+        {
+            byte gBit = (byte)(1 << g);
+            for (int m = 0; m < grid.Mounted.Count; m++)
+            {
+                var mod = grid.Mounted[m];
+                if (mod.Spec.Kind != HardpointKind.Weapon ||
+                    (mod.FireGroupMask & gBit) == 0 ||
+                    mod.CurrentPerformance <= 0.05f ||
+                    !grid.IsHardpointOperational(mod.HardpointId))
+                {
+                    continue;
+                }
+
+                OrdnanceNodeDef root = OrdnanceCatalogMapper.ResolveRoot(mod.Spec);
+                if (root.Motion is not (OrdnanceMotion.Ballistic or OrdnanceMotion.RocketBoosted))
+                {
+                    continue;
+                }
+
+                if (!BallisticsMath.TryComputeIntercept(
+                    root.Motion,
+                    shooterPos,
+                    System.Numerics.Vector3.Zero,
+                    root.InitialSpeed,
+                    mod.Spec.WeaponRange,
+                    targetAimPos,
+                    targetVel,
+                    out var interceptPos,
+                    out _))
+                {
+                    continue;
+                }
+
+                var (pValid, pInFront, pSp, _) = _projectWorld(interceptPos);
+                if (!pValid || !pInFront ||
+                    pSp.X < 10f || pSp.X > viewSize.X - 10f ||
+                    pSp.Y < 10f || pSp.Y > viewSize.Y - 10f)
+                {
+                    continue;
+                }
+
+                var pipRect = new Rect2(pSp.X - 9f, pSp.Y - 9f, 18f, 18f);
+                if (IntersectsStaticHudPanel(pipRect))
+                {
+                    continue;
+                }
+
+                int matchedIdx = -1;
+                for (int p = 0; p < pipCount; p++)
+                {
+                    if ((_leadPipScreenScratch[p] - pSp).LengthSquared() <= 100f)
+                    {
+                        matchedIdx = p;
+                        break;
+                    }
+                }
+
+                if (matchedIdx >= 0)
+                {
+                    _leadPipGroupMaskScratch[matchedIdx] |= gBit;
+                }
+                else if (pipCount < _leadPipScreenScratch.Length)
+                {
+                    _leadPipScreenScratch[pipCount] = pSp;
+                    _leadPipGroupMaskScratch[pipCount] = gBit;
+                    pipCount++;
+                }
+            }
+        }
+
+        LastLeadPipCount = pipCount;
+        Color tetherCol = new(GoldCol.R, GoldCol.G, GoldCol.B, 0.55f);
+        for (int p = 0; p < pipCount; p++)
+        {
+            Vector2 sp = _leadPipScreenScratch[p];
+            if (tgtInFront)
+            {
+                _hbCanvas.DrawLineSegment(tgtSp.X, tgtSp.Y, sp.X, sp.Y, 1.1f, tetherCol);
+            }
+            _hbCanvas.DrawCircleRing(sp.X, sp.Y, 7.5f, 1.6f, GoldCol);
+
+            byte mask = _leadPipGroupMaskScratch[p];
+            SpanWriter sw = new(_scratch);
+            for (int g = 0; g < WeaponGroupRules.GroupCount; g++)
+            {
+                if ((mask & (1 << g)) == 0) continue;
+                if (!sw.Span.IsEmpty) sw.Append("/");
+                sw.AppendInt(g + 1);
+            }
+            _hbCanvas.DrawText(sw.Span, sp.X + 10f, sp.Y + 4f, 10f, GoldCol, wght: 700f);
+        }
+    }
+
     private bool IntersectsStaticHudPanel(Rect2 rect)
     {
         return rect.Intersects(_topLeftRect)
             || rect.Intersects(_topRightRect)
+            || (_targetPanelVisible && rect.Intersects(_targetPanelRect))
             || rect.Intersects(_bottomLeftRect)
             || rect.Intersects(_chyronRect)
             || rect.Intersects(_weaponGroupsRect);

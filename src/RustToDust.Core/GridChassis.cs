@@ -857,18 +857,25 @@ namespace RustToDust.Core
                     if (Spec.IsActive(x, y)) count++;
 
             var bytes = new byte[count];
+            QuantizeArmorBytes(bytes);
+            return bytes;
+        }
+
+        public int QuantizeArmorBytes(Span<byte> dest)
+        {
             int idx = 0;
             for (int y = 0; y < Spec.Height; y++)
             {
                 for (int x = 0; x < Spec.Width; x++)
                 {
                     if (!Spec.IsActive(x, y)) continue;
+                    if (idx >= dest.Length) return idx;
                     float max = MathF.Max(0.01f, MaxArmor[x, y]);
                     float ratio = Math.Clamp(Armor[x, y] / max, 0f, 1f);
-                    bytes[idx++] = (byte)Math.Clamp((int)MathF.Round(ratio * 255f), 0, 255);
+                    dest[idx++] = (byte)Math.Clamp((int)MathF.Round(ratio * 255f), 0, 255);
                 }
             }
-            return bytes;
+            return idx;
         }
 
         public void ApplyReplicatedArmorBytes(ReadOnlySpan<byte> armorBytes)

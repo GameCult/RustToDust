@@ -428,6 +428,19 @@ namespace RustToDust.Core
             {
                 state.TryInteractNearestDrop(contenderId);
             }
+
+            if (input.TargetOp != TargetSelectionOp.None)
+            {
+                if (input.TargetOpSeq == 0 || input.TargetOpSeq != human.LastAppliedTargetOpSeq)
+                {
+                    if (input.TargetOpSeq != 0)
+                    {
+                        human.LastAppliedTargetOpSeq = input.TargetOpSeq;
+                    }
+                    human.PendingTargetOp = input.TargetOp;
+                    human.PendingExplicitTargetStableId = input.ExplicitTargetStableId;
+                }
+            }
         }
 
         public static void ApplyBotDecision(MatchState state, int contenderId, in Bots.BotDecision decision)

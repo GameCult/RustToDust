@@ -40,6 +40,7 @@ namespace RustToDust.Net
         public MatchState ViewState => _host.Session.State;
         public int LocalContenderId => 0;
         public ContenderState LocalContender => _host.Session.State.Contenders[0];
+        public TargetLockState LocalTargetLock => LocalContender.TargetLock;
 
         public ClientMatchOutcome LocalOutcome =>
             _host.Session.State.Phase == MatchPhase.Lobby

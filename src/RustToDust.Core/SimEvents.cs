@@ -38,6 +38,7 @@ namespace RustToDust.Core
     [Union(15, typeof(BuildingFractureEvent))]
     [Union(16, typeof(TreeStateEvent))]
     [Union(17, typeof(ArenaRepairEvent))]
+    [Union(18, typeof(LockedTargetTelemetryEvent))]
     public interface ISimEvent
     {
     }
@@ -399,7 +400,7 @@ namespace RustToDust.Core
     {
         [Key(0)] public string Callsign { get; set; } = string.Empty;
         [Key(1)] public Guid ReconnectToken { get; set; }
-        [Key(2)] public string ClientVersion { get; set; } = "rtd-5c";
+        [Key(2)] public string ClientVersion { get; set; } = "rtd-6a";
     }
 
     [MessagePackObject]
@@ -564,5 +565,21 @@ namespace RustToDust.Core
         [Key(2)] public string HardpointId { get; set; } = string.Empty;
         [Key(3)] public byte GroupMask { get; set; }
         [Key(4)] public int GroupIndex { get; set; }
+    }
+
+    [MessagePackObject]
+    public sealed class LockedTargetTelemetryEvent : ISimEvent
+    {
+        [Key(0)] public ushort TargetStableId { get; set; }
+        [Key(1)] public string Name { get; set; } = string.Empty;
+        [Key(2)] public string ChassisId { get; set; } = string.Empty;
+        [Key(3)] public float CoreHp { get; set; }
+        [Key(4)] public float MaxCoreHp { get; set; }
+        [Key(5)] public byte[] ArmorBytes { get; set; } = Array.Empty<byte>();
+        [Key(6)] public int DamageVersion { get; set; }
+        [Key(7)] public float VelX { get; set; }
+        [Key(8)] public float VelY { get; set; }
+        [Key(9)] public float VelZ { get; set; }
+        [Key(10)] public float MaxThermalRatio { get; set; }
     }
 }

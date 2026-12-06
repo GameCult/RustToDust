@@ -27,6 +27,7 @@ namespace RustToDust.Net
             public uint LastAcceptedInputSeq;
             public uint LastEchoSendMs;
             public ushort LastInteractSeq;
+            public byte LastTargetOpSeq;
             public bool Active = true;
             public readonly EntityPvsTracker[] ContenderTrackers = new EntityPvsTracker[MatchState.ContenderCount];
             public readonly EntityPvsTracker[] SpectatorTrackers = new EntityPvsTracker[SpectatorRing.DefaultSpectatorCount];
@@ -328,6 +329,7 @@ namespace RustToDust.Net
                 int slot = peer.AssignedContenderId;
                 peer.LastAcceptedInputSeq = 0;
                 peer.LastInteractSeq = 0;
+                peer.LastTargetOpSeq = 0;
                 _session.SetHumanSlot(slot, true, peer.Callsign);
                 _reconnectTokens[peer.ReconnectToken] = (slot, peer.Callsign);
             }
@@ -632,7 +634,7 @@ namespace RustToDust.Net
                     {
                         var summary = new ServerPingSummary(
                             clientNonce,
-                            ProtocolVersion: 1,
+                            ProtocolVersion: 2,
                             MapKind: _session.State.MapKind,
                             Phase: _session.State.Phase,
                             Humans: (byte)Math.Clamp(ConnectedHumanCount, 0, byte.MaxValue),
@@ -1069,7 +1071,19 @@ namespace RustToDust.Net
                     triggerInteract = false;
                 }
             }
-            _session.SetHumanInput(peer.AssignedContenderId, pkt.Input with { InteractPickup = triggerInteract });
+            PlayerInput appliedInput = pkt.Input with { InteractPickup = triggerInteract };
+            if (appliedInput.TargetOp != TargetSelectionOp.None && appliedInput.TargetOpSeq != 0)
+            {
+                if (appliedInput.TargetOpSeq != peer.LastTargetOpSeq)
+                {
+                    peer.LastTargetOpSeq = appliedInput.TargetOpSeq;
+                }
+                else
+                {
+                    appliedInput = appliedInput with { TargetOp = TargetSelectionOp.None, ExplicitTargetStableId = 0 };
+                }
+            }
+            _session.SetHumanInput(peer.AssignedContenderId, appliedInput);
         }
 
         private void SweepTimeouts(long nowUtcMs)
@@ -1588,6 +1602,83 @@ namespace RustToDust.Net
                             ArmorBytes = c.Grid.QuantizeArmorBytes(),
                             ContenderLoadout = ArenaSession.BuildContenderLoadoutEvent(c, includeCargo: c.Id == obsId)
                         });
+                    }
+                }
+
+                // PVS-honest LockedTargetTelemetryEvent: emit ONLY to the locking peer, ONLY while HasLiveLos == true!
+                if (obsId >= 0 && obsId < _session.State.Contenders.Count)
+                {
+                    var obs = _session.State.Contenders[obsId];
+                    var tl = obs.TargetLock;
+                    if (tl.LockedStableId != 0 && tl.HasLiveLos &&
+                        TargetStableIds.TryDecode(tl.LockedStableId, out var tKind, out int tId))
+                    {
+                        if (tKind == TargetKind.Contender && tId >= 0 && tId < _session.State.Contenders.Count)
+                        {
+                            var tc = _session.State.Contenders[tId];
+                            int dmgVer = tc.DamageVersion;
+                            int loadVer = tc.LoadoutVersion;
+                            if (tl.LastSentTargetStableId != tl.LockedStableId ||
+                                tl.LastSentTargetDamageVersion != dmgVer ||
+                                tl.LastSentTargetLoadoutVersion != loadVer)
+                            {
+                                tl.LastSentTargetStableId = tl.LockedStableId;
+                                tl.LastSentTargetDamageVersion = dmgVer;
+                                tl.LastSentTargetLoadoutVersion = loadVer;
+                                filtered.Add(new LockedTargetTelemetryEvent
+                                {
+                                    TargetStableId = (ushort)tl.LockedStableId,
+                                    Name = tc.Name,
+                                    ChassisId = tc.Grid.Spec.Id,
+                                    CoreHp = tc.Grid.CoreHp,
+                                    MaxCoreHp = tc.Grid.MaxCoreHp,
+                                    ArmorBytes = tc.Grid.QuantizeArmorBytes(),
+                                    DamageVersion = dmgVer,
+                                    VelX = tc.VelX,
+                                    VelY = tc.VelY,
+                                    VelZ = tc.VelZ,
+                                    MaxThermalRatio = tc.MaxThermalRatio
+                                });
+                            }
+                        }
+                        else if (tKind == TargetKind.Spectator)
+                        {
+                            var specs = _session.State.Spectators.Spectators;
+                            for (int sIdx = 0; sIdx < specs.Count; sIdx++)
+                            {
+                                var ts = specs[sIdx];
+                                if (ts.Id != tId) continue;
+                                int dmgVer = ts.Grid.HitSequence;
+                                const int loadVer = 1;
+                                if (tl.LastSentTargetStableId != tl.LockedStableId ||
+                                    tl.LastSentTargetDamageVersion != dmgVer ||
+                                    tl.LastSentTargetLoadoutVersion != loadVer)
+                                {
+                                    tl.LastSentTargetStableId = tl.LockedStableId;
+                                    tl.LastSentTargetDamageVersion = dmgVer;
+                                    tl.LastSentTargetLoadoutVersion = loadVer;
+                                    filtered.Add(new LockedTargetTelemetryEvent
+                                    {
+                                        TargetStableId = (ushort)tl.LockedStableId,
+                                        Name = $"{ts.Tier} Spectator",
+                                        ChassisId = ts.Grid.Spec.Id,
+                                        CoreHp = ts.Grid.CoreHp,
+                                        MaxCoreHp = ts.Grid.MaxCoreHp,
+                                        ArmorBytes = ts.Grid.QuantizeArmorBytes(),
+                                        DamageVersion = dmgVer,
+                                        VelX = ts.VelX,
+                                        VelY = ts.VelY,
+                                        VelZ = ts.VelZ,
+                                        MaxThermalRatio = ts.Grid.ComputeMaxThermalRatio()
+                                    });
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    else if (tl.LockedStableId == 0)
+                    {
+                        tl.ResetTelemetryDelta();
                     }
                 }
 

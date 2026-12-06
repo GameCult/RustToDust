@@ -28,7 +28,7 @@ public enum ClientScreenMode
 /// </summary>
 public partial class Main : Node3D
 {
-    private const ulong ContenderStableIdBase = 1000UL;
+    private const ulong ContenderStableIdBase = TargetStableIds.ContenderBase;
     private const int DefaultNetPort = 3076;
 
     private TerrainRenderer _terrain = null!;
@@ -90,6 +90,10 @@ public partial class Main : Node3D
     private bool _hasBaseCamPose;
     private float _elapsedSeconds;
     private bool _interactQueued;
+    private TargetSelectionOp _pendingTargetOp;
+    private ushort _pendingExplicitTargetStableId;
+    private byte _clientTargetOpSeq;
+    private readonly ObserverDetectionState _reticleDetectionScratch = new();
     private int _seed = 42;
 
     // Temporary Step 1/Step 3 perf probe (enabled only when RTD_PERF_FRAMES is set)
@@ -1472,6 +1476,26 @@ public partial class Main : Node3D
             {
                 _cameraZoom = Math.Clamp(_cameraZoom + 0.08f, 0.75f, 1.6f);
             }
+            else if (GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.TargetReticle, @event))
+            {
+                QueueTargetOp(TargetSelectionOp.SelectUnderReticle);
+            }
+            else if (GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.TargetNearest, @event))
+            {
+                QueueTargetOp(TargetSelectionOp.SelectNearest);
+            }
+            else if (GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.TargetNext, @event))
+            {
+                QueueTargetOp(TargetSelectionOp.CycleNext);
+            }
+            else if (GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.TargetPrev, @event))
+            {
+                QueueTargetOp(TargetSelectionOp.CyclePrev);
+            }
+            else if (GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.ClearTarget, @event))
+            {
+                QueueTargetOp(TargetSelectionOp.Clear);
+            }
         }
 
         if (@event is InputEventMouseButton mb && mb.Pressed &&
@@ -1503,6 +1527,8 @@ public partial class Main : Node3D
             input = new PlayerInput(0f, 0f, 0f, 0f, false, false, false);
         }
         _interactQueued = false;
+        _pendingTargetOp = TargetSelectionOp.None;
+        _pendingExplicitTargetStableId = 0;
 
         if (_perfTargetFrames > 0)
         {
@@ -1988,7 +2014,61 @@ public partial class Main : Node3D
             Brake: brake,
             AimWorldY: aimY,
             VerticalThrottle: verticalThrottle,
-            FireGroupMask: fireGroupMask);
+            FireGroupMask: fireGroupMask,
+            TargetOp: !inPod ? _pendingTargetOp : TargetSelectionOp.None,
+            TargetOpSeq: (!inPod && _pendingTargetOp != TargetSelectionOp.None) ? _clientTargetOpSeq : (byte)0,
+            ExplicitTargetStableId: !inPod ? _pendingExplicitTargetStableId : (ushort)0);
+    }
+
+    private void QueueTargetOp(TargetSelectionOp op)
+    {
+        _pendingTargetOp = op;
+        _clientTargetOpSeq = (byte)((_clientTargetOpSeq % 31) + 1);
+        _pendingExplicitTargetStableId = op == TargetSelectionOp.SelectUnderReticle
+            ? PickVisibleTargetUnderCameraReticle()
+            : (ushort)0;
+    }
+
+    private ushort PickVisibleTargetUnderCameraReticle()
+    {
+        if (_session is null || _camera is null)
+        {
+            return 0;
+        }
+        var local = _session.LocalContender;
+        if (!local.Alive || local.IsInDropPod)
+        {
+            return 0;
+        }
+
+        _reticleDetectionScratch.ContenderContacts.Clear();
+        foreach (var kv in _session.LocalContenderContacts)
+        {
+            if (kv.Value.VisibleToPlayer && _session.IsContenderVisible(kv.Key))
+            {
+                var mem = _reticleDetectionScratch.GetOrCreateContenderContact(kv.Key);
+                mem.VisibleToPlayer = true;
+            }
+        }
+        _reticleDetectionScratch.SpectatorContacts.Clear();
+        foreach (var kv in _session.LocalSpectatorContacts)
+        {
+            if (kv.Value.VisibleToPlayer && _session.IsSpectatorVisible(kv.Key))
+            {
+                var mem = _reticleDetectionScratch.GetOrCreateSpectatorContact(kv.Key);
+                mem.VisibleToPlayer = true;
+            }
+        }
+
+        Vector3 camPos = _hasBaseCamPose ? _baseCamPos : _camera.GlobalPosition;
+        Vector3 camDir = _hasBaseCamPose ? _baseLookDir : -_camera.GlobalTransform.Basis.Z;
+        ulong pick = TargetSelector.SelectUnderReticle(
+            _session.ViewState,
+            _session.LocalContenderId,
+            _reticleDetectionScratch,
+            new System.Numerics.Vector3(camPos.X, camPos.Y, camPos.Z),
+            new System.Numerics.Vector3(camDir.X, camDir.Y, camDir.Z));
+        return pick <= ushort.MaxValue ? (ushort)pick : (ushort)0;
     }
 
     private bool IsVtolSafeBrakePressed()

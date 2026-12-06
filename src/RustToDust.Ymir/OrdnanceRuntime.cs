@@ -611,8 +611,12 @@ namespace RustToDust.Ymir
                     bool isAlly = !inst.IsSpectatorShooter && inst.ShooterContenderId >= 0 && _sink.State.AreAllies(inst.ShooterContenderId, c.Id);
                     if (c.IsGroundedActive && !isAlly)
                     {
-                        targetPos = _sink.GetActorAimPosition(true, idx);
-                        return true;
+                        Vector3 candidatePos = _sink.GetActorAimPosition(true, idx);
+                        if (_sink.HasLineOfSight(inst.Pos.X, inst.Pos.Y, inst.Pos.Z, candidatePos.X, candidatePos.Y, candidatePos.Z))
+                        {
+                            targetPos = candidatePos;
+                            return true;
+                        }
                     }
                 }
                 else
@@ -620,8 +624,12 @@ namespace RustToDust.Ymir
                     var s = _sink.State.Spectators.Spectators[idx];
                     if (s.Alive && s.Stance != SpectatorStance.Neutral)
                     {
-                        targetPos = _sink.GetActorAimPosition(false, idx);
-                        return true;
+                        Vector3 candidatePos = _sink.GetActorAimPosition(false, idx);
+                        if (_sink.HasLineOfSight(inst.Pos.X, inst.Pos.Y, inst.Pos.Z, candidatePos.X, candidatePos.Y, candidatePos.Z))
+                        {
+                            targetPos = candidatePos;
+                            return true;
+                        }
                     }
                 }
             }
@@ -655,10 +663,39 @@ namespace RustToDust.Ymir
                 {
                     continue;
                 }
-                if (Vector3.Dot(d / MathF.Sqrt(d2), currentDir) >= minCos)
+                if (Vector3.Dot(d / MathF.Sqrt(d2), currentDir) >= minCos &&
+                    _sink.HasLineOfSight(inst.Pos.X, inst.Pos.Y, inst.Pos.Z, pt.X, pt.Y, pt.Z))
                 {
                     bestDistSq = d2;
                     bestId = cStable;
+                    targetPos = pt;
+                }
+            }
+
+            for (int i = 0; i < state.Spectators.Spectators.Count; i++)
+            {
+                var s = state.Spectators.Spectators[i];
+                if (!s.Alive || s.Stance == SpectatorStance.Neutral)
+                {
+                    continue;
+                }
+                ulong sStable = ArenaSession.SpectatorStableIdBase + (ulong)s.Id;
+                if (sStable == inst.ShooterStableId)
+                {
+                    continue;
+                }
+                Vector3 pt = _sink.GetActorAimPosition(false, i);
+                Vector3 d = pt - inst.Pos;
+                float d2 = d.LengthSquared();
+                if (d2 > bestDistSq || d2 < 1e-4f)
+                {
+                    continue;
+                }
+                if (Vector3.Dot(d / MathF.Sqrt(d2), currentDir) >= minCos &&
+                    _sink.HasLineOfSight(inst.Pos.X, inst.Pos.Y, inst.Pos.Z, pt.X, pt.Y, pt.Z))
+                {
+                    bestDistSq = d2;
+                    bestId = sStable;
                     targetPos = pt;
                 }
             }

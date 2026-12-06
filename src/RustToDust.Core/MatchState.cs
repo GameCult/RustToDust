@@ -69,7 +69,10 @@ namespace RustToDust.Core
         bool Brake,
         float AimWorldY = float.NaN,
         float VerticalThrottle = 0f,
-        byte FireGroupMask = 0)
+        byte FireGroupMask = 0,
+        TargetSelectionOp TargetOp = TargetSelectionOp.None,
+        byte TargetOpSeq = 0,
+        ushort ExplicitTargetStableId = 0)
     {
         public byte EffectiveFireGroupMask =>
             FireGroupMask != 0
@@ -281,6 +284,11 @@ namespace RustToDust.Core
         public int InArcWeaponCount { get; set; }
         public int DisabledWeaponCount { get; set; }
 
+        public TargetLockState TargetLock { get; } = new();
+        public TargetSelectionOp PendingTargetOp { get; set; }
+        public ushort PendingExplicitTargetStableId { get; set; }
+        public byte LastAppliedTargetOpSeq { get; set; }
+
         public bool IsInDropPod => Lifecycle == ContenderLifecycle.Deploying;
         public bool IsGroundedActive => Lifecycle == ContenderLifecycle.Active && !Grid.IsDestroyed;
         public bool WaitingForRespawn => Lifecycle == ContenderLifecycle.WaitingForRespawnWave;
@@ -313,6 +321,11 @@ namespace RustToDust.Core
             OutOfArcWeaponCount = 0;
             InArcWeaponCount = 0;
             DisabledWeaponCount = 0;
+            TargetLock.Clear();
+            TargetLock.IncomingMissileLock = false;
+            PendingTargetOp = TargetSelectionOp.None;
+            PendingExplicitTargetStableId = 0;
+            LastAppliedTargetOpSeq = 0;
             HasTouchdownPose = false;
             TouchdownOnRoof = false;
             Lifecycle = ContenderLifecycle.Deploying;

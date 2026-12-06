@@ -17,8 +17,8 @@ namespace RustToDust.Ymir
         internal const ulong GroundStableId = 1;
         internal const ulong StaticBoxStableIdBase = 10;
         internal const ulong StaticMeshStableIdBase = 100;
-        public const ulong ContenderStableIdBase = 1000;
-        private const ulong SpectatorStableIdBase = 3000;
+        public const ulong ContenderStableIdBase = TargetStableIds.ContenderBase;
+        public const ulong SpectatorStableIdBase = TargetStableIds.SpectatorBase;
 
         private readonly Box3DSoaWorld _world;
         private readonly Box3DPhysicsTileSync _tileSync = new();
@@ -880,6 +880,10 @@ namespace RustToDust.Ymir
                     bool interact = _pendingInteract[i];
                     _pendingInteract[i] = false;
                     MatchRules.ApplyHumanInput(State, i, inp with { InteractPickup = interact });
+                    if (inp.TargetOp != TargetSelectionOp.None || inp.ExplicitTargetStableId != 0)
+                    {
+                        _humanInputs[i] = inp with { TargetOp = TargetSelectionOp.None, ExplicitTargetStableId = 0 };
+                    }
                 }
             }
 
@@ -898,8 +902,10 @@ namespace RustToDust.Ymir
 
                 UpdateObserverDetectionMemories(advanceAge: true);
                 _detectionMemoriesDirty = false;
+                StepTargetLocks(FixedDt);
                 StepThermalAndCooldowns();
                 ProcessWeapons();
+                UpdateIncomingMissileWarnings();
                 FlushPodEventsToStepEvents();
                 MatchRules.UpdateMatchOutcome(State);
                 return;
@@ -923,9 +929,11 @@ namespace RustToDust.Ymir
             long t5 = Stopwatch.GetTimestamp();
             UpdateObserverDetectionMemories(advanceAge: true);
             _detectionMemoriesDirty = false;
+            StepTargetLocks(FixedDt);
             long t6 = Stopwatch.GetTimestamp();
             StepThermalAndCooldowns();
             ProcessWeapons();
+            UpdateIncomingMissileWarnings();
             long t7 = Stopwatch.GetTimestamp();
             FlushPodEventsToStepEvents();
             MatchRules.UpdateMatchOutcome(State);
@@ -4007,7 +4015,15 @@ namespace RustToDust.Ymir
             float totalSpread = MatchRules.SanitizeFiniteClamp(mod.Spec.SpreadRad + extraSpread, 0f, MathF.PI);
             float aimDist = float.IsFinite(aimDistSq) ? MathF.Sqrt(aimDistSq) : 100f;
             OrdnanceNodeDef rootDef = OrdnanceCatalogMapper.ResolveRoot(mod.Spec);
-            ulong targetStableId = ResolveTargetEntityStableId(aimX, targetY, aimZ, shooterStableId);
+            bool requireLiveLosForLock = rootDef.Motion == OrdnanceMotion.HomingMissile;
+            ulong targetStableId = ResolveTargetEntityStableId(
+                aimX,
+                targetY,
+                aimZ,
+                shooterStableId,
+                shooterContender,
+                muzzle,
+                requireLiveLosForLock);
             int shooterEntityId = isSpectatorShooter
                 ? (int)(shooterStableId - SpectatorStableIdBase)
                 : (shooterContender?.Id ?? -1);
@@ -4047,8 +4063,320 @@ namespace RustToDust.Ymir
             return true;
         }
 
-        private ulong ResolveTargetEntityStableId(float aimX, float aimY, float aimZ, ulong shooterStableId)
+        private void StepTargetLocks(float dt)
         {
+            float lockConeCos = MathF.Cos(TargetLockState.LockBuildConeDeg * (MathF.PI / 180f));
+
+            for (int i = 0; i < State.Contenders.Count; i++)
+            {
+                var c = State.Contenders[i];
+                if (!c.IsGroundedActive)
+                {
+                    c.TargetLock.Clear();
+                    c.PendingTargetOp = TargetSelectionOp.None;
+                    c.PendingExplicitTargetStableId = 0;
+                    continue;
+                }
+
+                var obsState = State.GetOrCreateObserverState(c.Id);
+                Vector3 eyePos = new(c.X, MatchRules.GetObserverEyeY(c.Y, c.Grid.Spec), c.Z);
+                float aimY = !float.IsNaN(c.AimY) ? c.AimY : ResolveAimTargetY(c.AimX, c.AimZ, TargetStableIds.ForContender(c.Id));
+                Vector3 aimDelta = new(c.AimX - eyePos.X, aimY - eyePos.Y, c.AimZ - eyePos.Z);
+                Vector3 aimDir = aimDelta.LengthSquared() > 1e-4f
+                    ? Vector3.Normalize(aimDelta)
+                    : new Vector3(MathF.Sin(c.Yaw), 0f, MathF.Cos(c.Yaw));
+
+                TargetSelectionOp op = c.PendingTargetOp;
+                ushort explicitId = c.PendingExplicitTargetStableId;
+                c.PendingTargetOp = TargetSelectionOp.None;
+                c.PendingExplicitTargetStableId = 0;
+
+                switch (op)
+                {
+                    case TargetSelectionOp.Clear:
+                        c.TargetLock.Clear();
+                        break;
+                    case TargetSelectionOp.SelectExplicit:
+                        if (explicitId != 0 &&
+                            TargetSelector.IsValidVisibleHostile(State, c.Id, obsState, explicitId, out _, out _))
+                        {
+                            SwitchOrKeepLockTarget(c.TargetLock, explicitId);
+                        }
+                        break;
+                    case TargetSelectionOp.SelectUnderReticle:
+                    {
+                        ulong pick = explicitId != 0 &&
+                                     TargetSelector.IsValidVisibleHostile(State, c.Id, obsState, explicitId, out _, out _)
+                            ? explicitId
+                            : TargetSelector.SelectUnderReticle(State, c.Id, obsState, eyePos, aimDir);
+                        if (pick != 0)
+                        {
+                            SwitchOrKeepLockTarget(c.TargetLock, pick);
+                        }
+                        break;
+                    }
+                    case TargetSelectionOp.SelectNearest:
+                    {
+                        ulong pick = TargetSelector.SelectNearest(State, c.Id, obsState, new Vector3(c.X, c.Y, c.Z));
+                        if (pick != 0)
+                        {
+                            SwitchOrKeepLockTarget(c.TargetLock, pick);
+                        }
+                        break;
+                    }
+                    case TargetSelectionOp.CycleNext:
+                    {
+                        ulong pick = TargetSelector.CycleTarget(State, c.Id, obsState, new Vector3(c.X, c.Y, c.Z), c.TargetLock.LockedStableId, +1);
+                        if (pick != 0)
+                        {
+                            SwitchOrKeepLockTarget(c.TargetLock, pick);
+                        }
+                        break;
+                    }
+                    case TargetSelectionOp.CyclePrev:
+                    {
+                        ulong pick = TargetSelector.CycleTarget(State, c.Id, obsState, new Vector3(c.X, c.Y, c.Z), c.TargetLock.LockedStableId, -1);
+                        if (pick != 0)
+                        {
+                            SwitchOrKeepLockTarget(c.TargetLock, pick);
+                        }
+                        break;
+                    }
+                }
+
+                ulong lockedId = c.TargetLock.LockedStableId;
+                if (lockedId == 0)
+                {
+                    continue;
+                }
+
+                if (!TryGetAliveHostileActor(c.Id, lockedId, out var kind, out int entId, out ContenderState? tgtC, out SpectatorState? tgtS))
+                {
+                    c.TargetLock.Clear();
+                    continue;
+                }
+
+                c.TargetLock.Kind = kind;
+                c.TargetLock.EntityId = entId;
+
+                bool liveLos = kind == TargetKind.Contender
+                    ? obsState.ContenderContacts.TryGetValue(tgtC!.Id, out var cMem) && cMem.VisibleToPlayer
+                    : obsState.SpectatorContacts.TryGetValue(tgtS!.Id, out var sMem) && sMem.VisibleToPlayer;
+
+                if (liveLos)
+                {
+                    c.TargetLock.HasLiveLos = true;
+                    c.TargetLock.LosLostGraceRemaining = TargetLockState.DefaultLosLostGraceSeconds;
+
+                    Vector3 tgtPos;
+                    Vector3 tgtVel;
+                    ChassisGrid tgtGrid;
+                    string tgtName;
+                    float maxThermalRatio;
+                    if (kind == TargetKind.Contender)
+                    {
+                        tgtPos = new Vector3(tgtC!.X, tgtC.Y, tgtC.Z);
+                        tgtVel = new Vector3(tgtC.VelX, tgtC.VelY, tgtC.VelZ);
+                        tgtGrid = tgtC.Grid;
+                        tgtName = tgtC.Name;
+                        maxThermalRatio = tgtC.MaxThermalRatio;
+                    }
+                    else
+                    {
+                        tgtPos = new Vector3(tgtS!.X, tgtS.Y, tgtS.Z);
+                        tgtVel = new Vector3(tgtS.VelX, tgtS.VelY, tgtS.VelZ);
+                        tgtGrid = tgtS.Grid;
+                        tgtName = $"{tgtS.Tier} Spectator";
+                        maxThermalRatio = tgtS.Grid.ComputeMaxThermalRatio();
+                    }
+
+                    Vector3 tgtAimPos = new(tgtPos.X, MatchRules.GetTargetAimY(tgtPos.Y, tgtGrid.Spec), tgtPos.Z);
+                    Vector3 toTgt = tgtAimPos - eyePos;
+                    float d2 = toTgt.LengthSquared();
+                    bool inLockCone = d2 < 1e-4f || Vector3.Dot(toTgt / MathF.Sqrt(d2), aimDir) >= lockConeCos;
+                    if (inLockCone)
+                    {
+                        c.TargetLock.LockProgress = Math.Clamp(
+                            c.TargetLock.LockProgress + TargetLockState.LockBuildRatePerSec * dt,
+                            0f,
+                            1f);
+                    }
+                    else
+                    {
+                        float decayed = c.TargetLock.LockProgress - TargetLockState.LockDecayRatePerSec * dt;
+                        c.TargetLock.LockProgress = c.TargetLock.LockProgress >= TargetLockState.LockDecayFloor
+                            ? MathF.Max(TargetLockState.LockDecayFloor, decayed)
+                            : MathF.Max(0f, decayed);
+                    }
+
+                    // Update frozen display snapshot ONLY while HasLiveLos == true!
+                    c.TargetLock.LastKnownName = tgtName;
+                    c.TargetLock.LastKnownChassisId = tgtGrid.Spec.Id;
+                    c.TargetLock.LastKnownX = tgtPos.X;
+                    c.TargetLock.LastKnownY = tgtPos.Y;
+                    c.TargetLock.LastKnownZ = tgtPos.Z;
+                    c.TargetLock.LastKnownVelX = tgtVel.X;
+                    c.TargetLock.LastKnownVelY = tgtVel.Y;
+                    c.TargetLock.LastKnownVelZ = tgtVel.Z;
+                    c.TargetLock.LastKnownCoreHp = tgtGrid.CoreHp;
+                    c.TargetLock.LastKnownMaxCoreHp = tgtGrid.MaxCoreHp;
+                    c.TargetLock.LastKnownMaxThermalRatio = maxThermalRatio;
+                    c.TargetLock.LastKnownArmorLen = tgtGrid.QuantizeArmorBytes(c.TargetLock.LastKnownArmorBytes);
+                }
+                else
+                {
+                    // Zero wall-hack telemetry leakage: freeze LastKnown* and tick down 1.5s ghost grace.
+                    c.TargetLock.HasLiveLos = false;
+                    c.TargetLock.LosLostGraceRemaining -= dt;
+                    if (c.TargetLock.LosLostGraceRemaining <= 0f)
+                    {
+                        c.TargetLock.Clear();
+                    }
+                }
+            }
+        }
+
+        private static void SwitchOrKeepLockTarget(TargetLockState lockState, ulong stableId)
+        {
+            if (lockState.LockedStableId == stableId)
+            {
+                return;
+            }
+            lockState.Clear();
+            lockState.LockedStableId = stableId;
+            if (TargetStableIds.TryDecode(stableId, out var kind, out int entId))
+            {
+                lockState.Kind = kind;
+                lockState.EntityId = entId;
+            }
+            lockState.HasLiveLos = true;
+            lockState.LosLostGraceRemaining = TargetLockState.DefaultLosLostGraceSeconds;
+        }
+
+        private bool TryGetAliveHostileActor(
+            int observerContenderId,
+            ulong stableId,
+            out TargetKind kind,
+            out int entityId,
+            out ContenderState? contender,
+            out SpectatorState? spectator)
+        {
+            contender = null;
+            spectator = null;
+            if (!TargetStableIds.TryDecode(stableId, out kind, out entityId))
+            {
+                return false;
+            }
+            if (kind == TargetKind.Contender)
+            {
+                if (entityId < 0 || entityId >= State.Contenders.Count ||
+                    entityId == observerContenderId ||
+                    State.AreAllies(observerContenderId, entityId))
+                {
+                    return false;
+                }
+                var c = State.Contenders[entityId];
+                if (!c.IsGroundedActive)
+                {
+                    return false;
+                }
+                contender = c;
+                return true;
+            }
+            if (kind == TargetKind.Spectator)
+            {
+                var specs = State.Spectators.Spectators;
+                for (int i = 0; i < specs.Count; i++)
+                {
+                    var s = specs[i];
+                    if (s.Id == entityId)
+                    {
+                        if (!s.Alive || s.Stance == SpectatorStance.Neutral)
+                        {
+                            return false;
+                        }
+                        spectator = s;
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private void UpdateIncomingMissileWarnings()
+        {
+            for (int i = 0; i < State.Contenders.Count; i++)
+            {
+                State.Contenders[i].TargetLock.IncomingMissileLock = false;
+            }
+
+            for (int i = 0; i < State.Contenders.Count; i++)
+            {
+                var c = State.Contenders[i];
+                if (!c.IsGroundedActive) continue;
+                var tl = c.TargetLock;
+                if (tl.IsHardLocked &&
+                    tl.HasLiveLos &&
+                    tl.Kind == TargetKind.Contender &&
+                    tl.EntityId >= 0 &&
+                    tl.EntityId < State.Contenders.Count &&
+                    !State.AreAllies(c.Id, tl.EntityId))
+                {
+                    var victim = State.Contenders[tl.EntityId];
+                    if (victim.IsGroundedActive)
+                    {
+                        victim.TargetLock.IncomingMissileLock = true;
+                    }
+                }
+            }
+
+            var pool = Ordnance.PoolSpan;
+            for (int i = 0; i < pool.Length; i++)
+            {
+                ref readonly var inst = ref pool[i];
+                if (!inst.Active || inst.Def.Motion != OrdnanceMotion.HomingMissile || inst.TargetStableId == 0)
+                {
+                    continue;
+                }
+                if (TargetStableIds.TryDecode(inst.TargetStableId, out var tKind, out int tId) &&
+                    tKind == TargetKind.Contender &&
+                    tId >= 0 &&
+                    tId < State.Contenders.Count)
+                {
+                    var victim = State.Contenders[tId];
+                    if (victim.IsGroundedActive &&
+                        (inst.IsSpectatorShooter || inst.ShooterContenderId < 0 || !State.AreAllies(inst.ShooterContenderId, tId)))
+                    {
+                        victim.TargetLock.IncomingMissileLock = true;
+                    }
+                }
+            }
+        }
+
+        private ulong ResolveTargetEntityStableId(
+            float aimX,
+            float aimY,
+            float aimZ,
+            ulong shooterStableId,
+            ContenderState? shooterContender,
+            Vector3 muzzlePos,
+            bool requireLiveLos)
+        {
+            if (shooterContender is not null)
+            {
+                var tl = shooterContender.TargetLock;
+                if (tl.LockedStableId != 0 &&
+                    (tl.HasLiveLos || (!requireLiveLos && tl.LosLostGraceRemaining > 0f)) &&
+                    TryGetAliveHostileActor(shooterContender.Id, tl.LockedStableId, out _, out _, out _, out _))
+                {
+                    return tl.LockedStableId;
+                }
+            }
+
+            ObserverDetectionState? obsState = shooterContender is not null
+                ? (State.ObserverStates.TryGetValue(shooterContender.Id, out var obs) ? obs : null)
+                : null;
+
             const float maxLockRadiusSq = 10f * 10f;
             float bestDistSq = maxLockRadiusSq;
             ulong bestId = 0;
@@ -4065,14 +4393,22 @@ namespace RustToDust.Ymir
                 {
                     continue;
                 }
-                if (shooterStableId >= ContenderStableIdBase && shooterStableId < SpectatorStableIdBase)
+                if (shooterContender is not null)
                 {
-                    int shooterCid = (int)(shooterStableId - ContenderStableIdBase);
-                    if (State.AreAllies(shooterCid, c.Id))
+                    if (State.AreAllies(shooterContender.Id, c.Id))
+                    {
+                        continue;
+                    }
+                    if (obsState is null || !obsState.ContenderContacts.TryGetValue(c.Id, out var mem) || !mem.VisibleToPlayer)
                     {
                         continue;
                     }
                 }
+                else if (!HasLineOfSight(muzzlePos.X, muzzlePos.Y, muzzlePos.Z, c.X, MatchRules.GetTargetAimY(c.Y, c.Grid.Spec), c.Z))
+                {
+                    continue;
+                }
+
                 float dx = c.X - aimX;
                 float dy = c.Y - aimY;
                 float dz = c.Z - aimZ;
@@ -4096,6 +4432,18 @@ namespace RustToDust.Ymir
                 {
                     continue;
                 }
+                if (shooterContender is not null)
+                {
+                    if (obsState is null || !obsState.SpectatorContacts.TryGetValue(s.Id, out var smem) || !smem.VisibleToPlayer)
+                    {
+                        continue;
+                    }
+                }
+                else if (!HasLineOfSight(muzzlePos.X, muzzlePos.Y, muzzlePos.Z, s.X, MatchRules.GetTargetAimY(s.Y, s.Grid.Spec), s.Z))
+                {
+                    continue;
+                }
+
                 float dx = s.X - aimX;
                 float dy = s.Y - aimY;
                 float dz = s.Z - aimZ;

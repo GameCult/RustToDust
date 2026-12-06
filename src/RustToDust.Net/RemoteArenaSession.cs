@@ -69,6 +69,10 @@ namespace RustToDust.Net
         private uint _nextCmdSeq = 1;
         private ushort _interactSeq;
         private bool _prevInteractPressed;
+        private byte _targetOpSeq;
+        private TargetSelectionOp _latchedTargetOp;
+        private ushort _latchedExplicitTargetId;
+        private int _targetOpRepeatTicks;
         private long _outLatestSeq = 1;
         private long _outSchemaSeq = 1;
         private uint _lastSnapshotSeq;
@@ -141,6 +145,7 @@ namespace RustToDust.Net
         public MatchState ViewState => _viewState;
         public int LocalContenderId => _localContenderId;
         public ContenderState LocalContender => _viewState.Contenders[_localContenderId];
+        public TargetLockState LocalTargetLock => LocalContender.TargetLock;
 
         public ClientMatchOutcome LocalOutcome =>
             _viewState.Phase == MatchPhase.Lobby
@@ -302,7 +307,32 @@ namespace RustToDust.Net
 
             uint seq = _nextInputSeq++;
             uint nowMs = unchecked((uint)Environment.TickCount64);
-            var pkt = new ClientInputPacket(_matchGeneration, seq, nowMs, input, _interactSeq);
+            PlayerInput wireInput = input;
+            if (input.TargetOp != TargetSelectionOp.None)
+            {
+                _targetOpSeq = input.TargetOpSeq != 0
+                    ? input.TargetOpSeq
+                    : (byte)((_targetOpSeq % 31) + 1);
+                _latchedTargetOp = input.TargetOp;
+                _latchedExplicitTargetId = input.ExplicitTargetStableId;
+                _targetOpRepeatTicks = 6;
+            }
+            if (_targetOpRepeatTicks > 0)
+            {
+                wireInput = wireInput with
+                {
+                    TargetOp = _latchedTargetOp,
+                    TargetOpSeq = _targetOpSeq,
+                    ExplicitTargetStableId = _latchedExplicitTargetId
+                };
+                _targetOpRepeatTicks--;
+                if (_targetOpRepeatTicks == 0)
+                {
+                    _latchedTargetOp = TargetSelectionOp.None;
+                    _latchedExplicitTargetId = 0;
+                }
+            }
+            var pkt = new ClientInputPacket(_matchGeneration, seq, nowMs, wireInput, _interactSeq);
             byte[] payload = SnapshotCodec.EncodeClientInput(pkt);
             byte[] wire = SnapshotCodec.WrapLatest(payload, _matchGeneration, _outLatestSeq++, SnapshotCodec.SchemaInputId);
             try
@@ -851,6 +881,10 @@ namespace RustToDust.Net
             _lastRadarSeq = 0;
             _interactSeq = 0;
             _prevInteractPressed = false;
+            _targetOpSeq = 0;
+            _latchedTargetOp = TargetSelectionOp.None;
+            _latchedExplicitTargetId = 0;
+            _targetOpRepeatTicks = 0;
             _pendingChassisSwapSnap = false;
             _unackedInputs.Clear();
             _pendingClientEvents.Clear();
@@ -1350,6 +1384,7 @@ namespace RustToDust.Net
             local.DisabledWeaponCount = pkt.DisabledWeapons;
             local.AllWeaponsOutOfArc = pkt.AllWeaponsOutOfArc;
             local.MaxThermalRatio = pkt.LocalMaxThermalRatio;
+            ApplyReplicatedTargetLockFromCorePvs(local, pkt);
             if (!pkt.LocalAlive && local.Grid.CoreHp > 0f)
             {
                 local.Grid.ApplyReplicatedDamage(0, 0, 0f, local.Grid.Temperature[0, 0], 0f, local.Grid.HitSequence + 1);
@@ -1934,6 +1969,9 @@ namespace RustToDust.Net
                             _lobbyState = null;
                         }
                         break;
+                    case LockedTargetTelemetryEvent tel:
+                        ApplyLockedTargetTelemetry(LocalContender, tel);
+                        break;
                 }
                 _pendingClientEvents.Add(batch.Events[i]);
             }
@@ -2182,6 +2220,147 @@ namespace RustToDust.Net
                 if (_viewState.Contenders[i].IsHuman) humans++;
             }
             return Math.Max(1, humans);
+        }
+
+        private void ApplyReplicatedTargetLockFromCorePvs(ContenderState local, DecodedCorePvsSnapshot pkt)
+        {
+            var tl = local.TargetLock;
+            tl.IncomingMissileLock = (pkt.TargetLockFlags & 0x02) != 0;
+
+            if (pkt.AuthoritativeLockedTargetStableId == 0)
+            {
+                if (tl.LockedStableId != 0)
+                {
+                    tl.Clear();
+                }
+                return;
+            }
+
+            if (tl.LockedStableId != pkt.AuthoritativeLockedTargetStableId)
+            {
+                tl.Clear();
+                tl.LockedStableId = pkt.AuthoritativeLockedTargetStableId;
+            }
+
+            if (TargetStableIds.TryDecode(pkt.AuthoritativeLockedTargetStableId, out var kind, out int entId))
+            {
+                tl.Kind = kind;
+                tl.EntityId = entId;
+            }
+
+            tl.LockProgress = pkt.LockProgressByte / 255f;
+            bool liveLos = (pkt.TargetLockFlags & 0x01) != 0;
+            tl.HasLiveLos = liveLos;
+
+            if (!liveLos)
+            {
+                // PVS-honest freeze: NEVER touch LastKnown* when HasLiveLos == false!
+                tl.LosLostGraceRemaining = ((pkt.TargetLockFlags >> 2) & 0x3F) * 0.05f;
+                return;
+            }
+
+            tl.LosLostGraceRemaining = TargetLockState.DefaultLosLostGraceSeconds;
+
+            if (tl.Kind == TargetKind.Contender)
+            {
+                for (int i = 0; i < pkt.Contenders.Count; i++)
+                {
+                    var nc = pkt.Contenders[i];
+                    if (nc.SlotId != tl.EntityId) continue;
+                    tl.LastKnownX = nc.Pos.X;
+                    tl.LastKnownY = nc.Pos.Y;
+                    tl.LastKnownZ = nc.Pos.Z;
+                    tl.LastKnownVelX = nc.Vel.X;
+                    tl.LastKnownVelY = nc.Vel.Y;
+                    tl.LastKnownVelZ = nc.Vel.Z;
+                    tl.LastKnownMaxThermalRatio = nc.MaxThermalRatio;
+                    if (tl.EntityId >= 0 && tl.EntityId < _viewState.Contenders.Count && IsContenderVisible(tl.EntityId))
+                    {
+                        var vc = _viewState.Contenders[tl.EntityId];
+                        if (string.IsNullOrEmpty(tl.LastKnownName)) tl.LastKnownName = vc.Name;
+                        if (string.IsNullOrEmpty(tl.LastKnownChassisId)) tl.LastKnownChassisId = vc.Grid.Spec.Id;
+                        if (tl.LastKnownMaxCoreHp <= 0f)
+                        {
+                            tl.LastKnownMaxCoreHp = vc.Grid.MaxCoreHp;
+                            tl.LastKnownCoreHp = vc.Grid.MaxCoreHp * nc.CoreHpRatio;
+                        }
+                    }
+                    break;
+                }
+            }
+            else if (tl.Kind == TargetKind.Spectator)
+            {
+                for (int i = 0; i < pkt.CombatSpectators.Count; i++)
+                {
+                    var ns = pkt.CombatSpectators[i];
+                    if (ns.Id != tl.EntityId) continue;
+                    tl.LastKnownX = ns.Pos.X;
+                    tl.LastKnownY = ns.Pos.Y;
+                    tl.LastKnownZ = ns.Pos.Z;
+                    tl.LastKnownVelX = ns.Vel.X;
+                    tl.LastKnownVelY = ns.Vel.Y;
+                    tl.LastKnownVelZ = ns.Vel.Z;
+                    break;
+                }
+            }
+        }
+
+        private void ApplyLockedTargetTelemetry(ContenderState local, LockedTargetTelemetryEvent tel)
+        {
+            if (tel.TargetStableId == 0)
+            {
+                return;
+            }
+            var tl = local.TargetLock;
+            // Accept if matching active live-LOS lock, or if arriving just before CorePvs for this new lock.
+            if (tl.LockedStableId != 0 && (tl.LockedStableId != tel.TargetStableId || !tl.HasLiveLos))
+            {
+                return;
+            }
+
+            if (tl.LockedStableId == 0)
+            {
+                tl.LockedStableId = tel.TargetStableId;
+                tl.HasLiveLos = true;
+                tl.LosLostGraceRemaining = TargetLockState.DefaultLosLostGraceSeconds;
+                if (TargetStableIds.TryDecode(tel.TargetStableId, out var kind, out int entId))
+                {
+                    tl.Kind = kind;
+                    tl.EntityId = entId;
+                }
+            }
+
+            tl.LastKnownName = tel.Name ?? string.Empty;
+            tl.LastKnownChassisId = tel.ChassisId ?? string.Empty;
+            tl.LastKnownCoreHp = tel.CoreHp;
+            tl.LastKnownMaxCoreHp = tel.MaxCoreHp;
+            tl.LastKnownVelX = tel.VelX;
+            tl.LastKnownVelY = tel.VelY;
+            tl.LastKnownVelZ = tel.VelZ;
+            tl.LastKnownMaxThermalRatio = tel.MaxThermalRatio;
+            tl.CopyArmorBytes(tel.ArmorBytes);
+
+            if (tl.Kind == TargetKind.Contender && tl.EntityId >= 0 && tl.EntityId < _viewState.Contenders.Count && IsContenderVisible(tl.EntityId))
+            {
+                var vc = _viewState.Contenders[tl.EntityId];
+                tl.LastKnownX = vc.X;
+                tl.LastKnownY = vc.Y;
+                tl.LastKnownZ = vc.Z;
+            }
+            else if (tl.Kind == TargetKind.Spectator)
+            {
+                var specs = _viewState.Spectators.Spectators;
+                for (int i = 0; i < specs.Count; i++)
+                {
+                    if (specs[i].Id == tl.EntityId && IsSpectatorVisible(specs[i].Id))
+                    {
+                        tl.LastKnownX = specs[i].X;
+                        tl.LastKnownY = specs[i].Y;
+                        tl.LastKnownZ = specs[i].Z;
+                        break;
+                    }
+                }
+            }
         }
 
         private static Quaternion NormalizeQuat(Quaternion q) =>

@@ -51,6 +51,17 @@ namespace RustToDust.Core
 
         bool IsContenderVisible(int contenderId);
         bool IsSpectatorVisible(int spectatorId);
+        TargetLockState LocalTargetLock => LocalContender.TargetLock;
+        bool IsTargetVisible(ulong stableId)
+        {
+            if (!TargetStableIds.TryDecode(stableId, out var kind, out int entityId))
+            {
+                return false;
+            }
+            return kind == TargetKind.Contender
+                ? IsContenderVisible(entityId)
+                : kind == TargetKind.Spectator && IsSpectatorVisible(entityId);
+        }
 
         void BeginRenderFrame(double dt, float physicsAlpha);
         void SubmitLocalInput(in PlayerInput input, bool isPhysicsTick);
