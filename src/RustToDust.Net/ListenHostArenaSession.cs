@@ -94,6 +94,15 @@ namespace RustToDust.Net
         public bool RequestEquipCargo(int cargoIndex, string hardpointId) =>
             _host.TryEquipHostCargo(cargoIndex, hardpointId);
 
+        public bool RequestSetWeaponGroupMask(string hardpointId, byte groupMask) =>
+            _host.SetHostWeaponGroupMask(hardpointId, groupMask);
+
+        public bool RequestToggleChainFireGroup(int groupIndex) =>
+            _host.ToggleHostChainFireGroup(groupIndex);
+
+        public bool RequestAutoAssignWeaponGroups() =>
+            _host.AutoAssignHostWeaponGroups();
+
         public void RepairArenaScars() => _host.RepairArenaScars();
 
         public void RequestNewMatch(int seed, ArenaMapKind mapKind) =>

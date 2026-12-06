@@ -5,31 +5,39 @@ namespace RustToDust.Client;
 
 /// <summary>
 /// Industrial Imperial Settings overlay with left-rail submenu navigation
-/// (<b>GRAPHICS</b> active; Audio/Controls placeholders for future passes).
+/// (<b>GRAPHICS</b> and <b>CONTROLS</b> active; Audio placeholder for a future pass).
 /// Decoupled from <see cref="GraphicsSettings"/> persistence: receives values via
-/// <see cref="SetGraphicsValues"/> and emits change/reset/back events.
+/// <see cref="SetGraphicsValues"/> and <see cref="BindInputBindings"/> and emits change/reset/back events.
 /// </summary>
 public sealed partial class SettingsOverlay : CanvasLayer
 {
     public enum SettingsCategory
     {
-        Graphics = 0
+        Graphics = 0,
+        Controls = 1
     }
 
     private Control _root = null!;
     private ImperialChromePanel _panel = null!;
     private Button _graphicsTabBtn = null!;
+    private Button _controlsTabBtn = null!;
     private Control _graphicsPane = null!;
+    private ControlsInputPane _controlsPane = null!;
+    private SettingsCategory _activeCategory = SettingsCategory.Graphics;
+    private InputBindings _inputBindings = new();
+    private bool _persistInputBindings = true;
 
     private readonly Button[] _vfxResButtons = new Button[3];
     private readonly Button[] _volSampleButtons = new Button[4];
     private readonly Button[] _sdfgiButtons = new Button[3];
     private readonly Button[] _displayModeButtons = new Button[2];
+    private readonly Button[] _killCamButtons = new Button[2];
 
     private VfxResolutionScale _vfxRes = VfxResolutionScale.Half;
     private VolumetricSamples _volSamples = VolumetricSamples.Medium;
     private SdfgiQuality _sdfgi = SdfgiQuality.Balanced;
     private bool _borderlessFullscreen = true;
+    private bool _killShotCamEnabled = true;
     private bool _built;
 
     public SettingsOverlay()
@@ -37,11 +45,34 @@ public sealed partial class SettingsOverlay : CanvasLayer
         Layer = 22;
     }
 
-    public event Action<VfxResolutionScale, VolumetricSamples, SdfgiQuality, bool>? GraphicsChanged;
+    public event Action<VfxResolutionScale, VolumetricSamples, SdfgiQuality, bool, bool>? GraphicsChanged;
     public event Action? ResetDefaultsRequested;
     public event Action? BackRequested;
 
     public bool IsOpen => Visible;
+    public SettingsCategory ActiveCategory => _activeCategory;
+    public ControlsInputPane? ControlsPane => _controlsPane;
+    public bool IsCapturingInput => Visible && _activeCategory == SettingsCategory.Controls && _controlsPane is { IsListeningForCapture: true };
+    internal Rect2 PanelRect => _panel is not null ? _panel.GetRect() : default;
+
+    public void BindInputBindings(InputBindings bindings, bool persistChanges)
+    {
+        _inputBindings = bindings ?? throw new ArgumentNullException(nameof(bindings));
+        _persistInputBindings = persistChanges;
+        if (_built)
+        {
+            RebuildControlsPane();
+        }
+    }
+
+    public bool TryHandleOverlayInput(InputEvent @event)
+    {
+        if (!Visible || !_built || _activeCategory != SettingsCategory.Controls)
+        {
+            return false;
+        }
+        return _controlsPane.HandleOverlayInput(@event);
+    }
 
     public override void _Ready()
     {
@@ -62,12 +93,14 @@ public sealed partial class SettingsOverlay : CanvasLayer
         VfxResolutionScale vfxRes,
         VolumetricSamples volSamples,
         SdfgiQuality sdfgi,
-        bool borderlessFullscreen)
+        bool borderlessFullscreen,
+        bool killShotCamEnabled = true)
     {
         _vfxRes = vfxRes;
         _volSamples = volSamples;
         _sdfgi = sdfgi;
         _borderlessFullscreen = borderlessFullscreen;
+        _killShotCamEnabled = killShotCamEnabled;
         if (_built)
         {
             RefreshSelectionVisuals();
@@ -106,8 +139,8 @@ public sealed partial class SettingsOverlay : CanvasLayer
         _panel.AnchorBottom = 0.5f;
         _panel.OffsetLeft = -440f;
         _panel.OffsetRight = 440f;
-        _panel.OffsetTop = -255f;
-        _panel.OffsetBottom = 255f;
+        _panel.OffsetTop = -280f;
+        _panel.OffsetBottom = 280f;
         _root.AddChild(_panel);
 
         var outerVbox = new VBoxContainer();
@@ -153,15 +186,15 @@ public sealed partial class SettingsOverlay : CanvasLayer
         _graphicsTabBtn.Pressed += () => SelectCategory(SettingsCategory.Graphics);
         navCol.AddChild(_graphicsTabBtn);
 
+        _controlsTabBtn = ImperialChrome.CreateButton("CONTROLS", ImperialChrome.CyanCol, 13, 38f);
+        StyleSegmentedButton(_controlsTabBtn, selected: false, ImperialChrome.CyanCol);
+        _controlsTabBtn.Pressed += () => SelectCategory(SettingsCategory.Controls);
+        navCol.AddChild(_controlsTabBtn);
+
         var audioTabBtn = ImperialChrome.CreateButton("AUDIO  [SOON]", ImperialChrome.BorderCol, 12, 34f);
         audioTabBtn.Disabled = true;
         audioTabBtn.TooltipText = "Audio controls arrive in a future pass";
         navCol.AddChild(audioTabBtn);
-
-        var controlsTabBtn = ImperialChrome.CreateButton("CONTROLS  [SOON]", ImperialChrome.BorderCol, 12, 34f);
-        controlsTabBtn.Disabled = true;
-        controlsTabBtn.TooltipText = "Input bindings arrive in a future pass";
-        navCol.AddChild(controlsTabBtn);
 
         var vSep = new VSeparator();
         vSep.AddThemeStyleboxOverride("separator", new StyleBoxLine
@@ -235,6 +268,24 @@ public sealed partial class SettingsOverlay : CanvasLayer
             },
             _displayModeButtons);
 
+        // 5. Kill-Shot Cam
+        AddSettingRow(
+            _graphicsPane,
+            "KILL-SHOT CAM",
+            "Slow-motion cinematic orbit on safe kills (cancels instantly on input or danger)",
+            new[]
+            {
+                ("ON", (Action)(() => OnGraphicsOptionSelected(killShotCamEnabled: true))),
+                ("OFF", (Action)(() => OnGraphicsOptionSelected(killShotCamEnabled: false)))
+            },
+            _killCamButtons);
+
+        _controlsPane = new ControlsInputPane(_inputBindings, _persistInputBindings)
+        {
+            Visible = false
+        };
+        split.AddChild(_controlsPane);
+
         outerVbox.AddChild(ImperialChrome.MakeRule());
 
         // Footer
@@ -244,7 +295,17 @@ public sealed partial class SettingsOverlay : CanvasLayer
 
         var resetBtn = ImperialChrome.CreateButton("RESET DEFAULTS", ImperialChrome.GoldCol, 13, 36f);
         resetBtn.CustomMinimumSize = new Vector2(180f, 36f);
-        resetBtn.Pressed += () => ResetDefaultsRequested?.Invoke();
+        resetBtn.Pressed += () =>
+        {
+            if (_activeCategory == SettingsCategory.Controls)
+            {
+                _controlsPane.ResetDefaultsWithStatus();
+            }
+            else
+            {
+                ResetDefaultsRequested?.Invoke();
+            }
+        };
         footerRow.AddChild(resetBtn);
 
         footerRow.AddChild(new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
@@ -256,6 +317,23 @@ public sealed partial class SettingsOverlay : CanvasLayer
 
         _built = true;
         RefreshSelectionVisuals();
+        SelectCategory(_activeCategory);
+    }
+
+    private void RebuildControlsPane()
+    {
+        if (_controlsPane is null) return;
+        var parent = _controlsPane.GetParent();
+        int idx = _controlsPane.GetIndex();
+        parent.RemoveChild(_controlsPane);
+        _controlsPane.QueueFree();
+
+        _controlsPane = new ControlsInputPane(_inputBindings, _persistInputBindings)
+        {
+            Visible = _activeCategory == SettingsCategory.Controls
+        };
+        parent.AddChild(_controlsPane);
+        parent.MoveChild(_controlsPane, idx);
     }
 
     private static void AddSettingRow(
@@ -299,11 +377,32 @@ public sealed partial class SettingsOverlay : CanvasLayer
         block.AddChild(hint);
     }
 
-    private void SelectCategory(SettingsCategory category)
+    public void SelectCategory(SettingsCategory category)
     {
-        if (category == SettingsCategory.Graphics && _graphicsPane is not null)
+        _activeCategory = category;
+        if (!_built)
         {
-            _graphicsPane.Visible = true;
+            return;
+        }
+
+        _graphicsPane.Visible = category == SettingsCategory.Graphics;
+        _controlsPane.Visible = category == SettingsCategory.Controls;
+        StyleSegmentedButton(_graphicsTabBtn, category == SettingsCategory.Graphics, ImperialChrome.CyanCol);
+        StyleSegmentedButton(_controlsTabBtn, category == SettingsCategory.Controls, ImperialChrome.CyanCol);
+
+        if (category == SettingsCategory.Controls)
+        {
+            _panel.OffsetLeft = -560f;
+            _panel.OffsetRight = 560f;
+            _panel.OffsetTop = -310f;
+            _panel.OffsetBottom = 310f;
+        }
+        else
+        {
+            _panel.OffsetLeft = -440f;
+            _panel.OffsetRight = 440f;
+            _panel.OffsetTop = -280f;
+            _panel.OffsetBottom = 280f;
         }
     }
 
@@ -311,17 +410,20 @@ public sealed partial class SettingsOverlay : CanvasLayer
         VfxResolutionScale? vfxRes = null,
         VolumetricSamples? volSamples = null,
         SdfgiQuality? sdfgi = null,
-        bool? borderlessFullscreen = null)
+        bool? borderlessFullscreen = null,
+        bool? killShotCamEnabled = null)
     {
         VfxResolutionScale nextRes = vfxRes ?? _vfxRes;
         VolumetricSamples nextSamples = volSamples ?? _volSamples;
         SdfgiQuality nextSdfgi = sdfgi ?? _sdfgi;
         bool nextFullscreen = borderlessFullscreen ?? _borderlessFullscreen;
+        bool nextKillCam = killShotCamEnabled ?? _killShotCamEnabled;
 
         if (nextRes == _vfxRes
             && nextSamples == _volSamples
             && nextSdfgi == _sdfgi
-            && nextFullscreen == _borderlessFullscreen)
+            && nextFullscreen == _borderlessFullscreen
+            && nextKillCam == _killShotCamEnabled)
         {
             return;
         }
@@ -330,8 +432,9 @@ public sealed partial class SettingsOverlay : CanvasLayer
         _volSamples = nextSamples;
         _sdfgi = nextSdfgi;
         _borderlessFullscreen = nextFullscreen;
+        _killShotCamEnabled = nextKillCam;
         RefreshSelectionVisuals();
-        GraphicsChanged?.Invoke(_vfxRes, _volSamples, _sdfgi, _borderlessFullscreen);
+        GraphicsChanged?.Invoke(_vfxRes, _volSamples, _sdfgi, _borderlessFullscreen, _killShotCamEnabled);
     }
 
     private void RefreshSelectionVisuals()
@@ -350,6 +453,8 @@ public sealed partial class SettingsOverlay : CanvasLayer
         }
         StyleSegmentedButton(_displayModeButtons[0], _borderlessFullscreen, ImperialChrome.OrangeCol);
         StyleSegmentedButton(_displayModeButtons[1], !_borderlessFullscreen, ImperialChrome.OrangeCol);
+        StyleSegmentedButton(_killCamButtons[0], _killShotCamEnabled, ImperialChrome.CyanCol);
+        StyleSegmentedButton(_killCamButtons[1], !_killShotCamEnabled, ImperialChrome.OrangeCol);
     }
 
     private static void StyleSegmentedButton(Button btn, bool selected, Color accentColor)

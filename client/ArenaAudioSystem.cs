@@ -113,6 +113,8 @@ public partial class ArenaAudioSystem : Node3D
     private bool _initialized;
     private bool _isDummyAudio;
     private float _audioTime;
+    private float _timeScale = 1.0f;
+    private float _pitchMultiplier = 1.0f;
     private float _overheatAlarmCooldown;
     private long _voiceSeq = 1;
     private uint _variantCounter;
@@ -121,6 +123,8 @@ public partial class ArenaAudioSystem : Node3D
     public ProceduralAudioBank Bank => _bank;
     public bool IsDummyAudio => _isDummyAudio;
     public bool WetMixMode => _bank?.WetMixMode ?? true;
+    public float TimeScale => _timeScale;
+    public float CurrentPitchMultiplier => _pitchMultiplier;
 
     public int Total3DPlaysRequested { get; private set; }
     public int RejectedDistanceCount { get; private set; }
@@ -300,6 +304,36 @@ public partial class ArenaAudioSystem : Node3D
         _recentExplosionPoints.Clear();
         _pendingCraterStamps.Clear();
         _overheatAlarmCooldown = 0f;
+        SetTimeScale(1.0f);
+    }
+
+    public void SetTimeScale(float scale)
+    {
+        float clamped = float.IsFinite(scale) ? Math.Clamp(scale, 0.18f, 1.0f) : 1.0f;
+        float t = Math.Clamp((clamped - 0.18f) / 0.82f, 0f, 1f);
+        float pitchMul = Math.Clamp(0.42f + (1.0f - 0.42f) * t, 0.42f, 1.0f);
+
+        _timeScale = clamped;
+        if (MathF.Abs(_pitchMultiplier - pitchMul) < 1e-4f)
+        {
+            return;
+        }
+        _pitchMultiplier = pitchMul;
+
+        for (int i = 0; i < _loopSlots.Length; i++)
+        {
+            if (_loopSlots[i].Active && _loopSlots[i].Player is not null)
+            {
+                _loopSlots[i].Player.PitchScale = _loopSlots[i].PitchScale * _pitchMultiplier;
+            }
+        }
+        for (int i = 0; i < _oneShotSlots.Length; i++)
+        {
+            if (_oneShotSlots[i].Active && _oneShotSlots[i].Player is not null)
+            {
+                _oneShotSlots[i].Player.PitchScale = _oneShotSlots[i].LastPitch * _pitchMultiplier;
+            }
+        }
     }
 
     public void ResetForSession(IClientArenaSession? session)
@@ -1081,7 +1115,7 @@ public partial class ArenaAudioSystem : Node3D
 
         slot.Player.GlobalPosition = pos;
         slot.Player.VolumeDb = volumeDb;
-        slot.Player.PitchScale = pitchScale;
+        slot.Player.PitchScale = pitchScale * _pitchMultiplier;
         if (streamChanged)
         {
             slot.Player.Stream = stream;
@@ -1192,7 +1226,7 @@ public partial class ArenaAudioSystem : Node3D
         slot.Player.Stream = stream;
         slot.Player.GlobalPosition = worldPos;
         slot.Player.VolumeDb = volumeDb;
-        slot.Player.PitchScale = pitchScale;
+        slot.Player.PitchScale = pitchScale * _pitchMultiplier;
         if (!_isDummyAudio)
         {
             slot.Player.Play();
@@ -1256,11 +1290,12 @@ public partial class ArenaAudioSystem : Node3D
             return;
         }
 
+        float voiceDt = dt * _pitchMultiplier;
         for (int i = 0; i < _oneShotSlots.Length; i++)
         {
             ref OneShotSlot slot = ref _oneShotSlots[i];
             if (!slot.Active) continue;
-            slot.RemainingSec -= dt;
+            slot.RemainingSec -= voiceDt;
             if (slot.RemainingSec <= 0f || (!_isDummyAudio && !slot.Player.Playing && slot.RemainingSec < slot.DurationSec - 0.05f))
             {
                 slot.Active = false;

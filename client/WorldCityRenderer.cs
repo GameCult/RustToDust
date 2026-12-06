@@ -84,6 +84,7 @@ public partial class WorldCityRenderer : Node3D
     private readonly List<CityTileEntry> _tiles = new(240);
     private readonly Godot.Collections.Array _reusableSurfaceArrays = CreateSurfaceArrayTemplate();
     private Shader? _shader;
+    private Shader? _intactShader;
 
     private static Godot.Collections.Array CreateSurfaceArrayTemplate()
     {
@@ -93,6 +94,12 @@ public partial class WorldCityRenderer : Node3D
     }
     private ShaderMaterial? _intactMaterial;
     private ImageTexture? _neutralDamageTex;
+    private ImageTexture? _neutralDemTex;
+    private Texture? _demTex;
+    private float _demMinY;
+    private float _demScaleSpan;
+    private float _demGridRes = 1f;
+    private float _mapSize = 3072f;
     private string? _builtForDir;
     private SionCityDestructionState? _boundDestruction;
 
@@ -124,6 +131,46 @@ public partial class WorldCityRenderer : Node3D
         SyncInternal(sionMap, null, camPos);
     }
 
+    public void SetDemContext(Texture? demTex, float demMinY, float demScaleSpan, float demGridRes, float mapSize)
+    {
+        bool changed = !ReferenceEquals(_demTex, demTex)
+            || MathF.Abs(_demMinY - demMinY) > 1e-4f
+            || MathF.Abs(_demScaleSpan - demScaleSpan) > 1e-4f
+            || MathF.Abs(_demGridRes - demGridRes) > 1e-4f
+            || MathF.Abs(_mapSize - mapSize) > 1e-4f;
+        if (!changed)
+        {
+            return;
+        }
+        _demTex = demTex;
+        _demMinY = demMinY;
+        _demScaleSpan = demScaleSpan;
+        _demGridRes = MathF.Max(1f, demGridRes);
+        _mapSize = MathF.Max(1f, mapSize);
+        if (_intactMaterial is not null)
+        {
+            ApplyDemParams(_intactMaterial);
+        }
+        for (int i = 0; i < _tiles.Count; i++)
+        {
+            if (_tiles[i].TileMaterial is { } mat)
+            {
+                ApplyDemParams(mat);
+            }
+        }
+    }
+
+    private void ApplyDemParams(ShaderMaterial mat)
+    {
+        bool hasDem = _demTex is not null && _demScaleSpan > 0.01f;
+        mat.SetShaderParameter("base_dem_tex", hasDem ? _demTex! : _neutralDemTex!);
+        mat.SetShaderParameter("has_dem_tex", hasDem ? 1f : 0f);
+        mat.SetShaderParameter("dem_min_y", _demMinY);
+        mat.SetShaderParameter("dem_scale_span", _demScaleSpan);
+        mat.SetShaderParameter("dem_grid_res", _demGridRes);
+        mat.SetShaderParameter("map_size", _mapSize);
+    }
+
     private void EnsureSharedShaderResources()
     {
         if (_shader is not null)
@@ -133,14 +180,19 @@ public partial class WorldCityRenderer : Node3D
 
         _shader = GD.Load<Shader>("res://sion_building.gdshader")
             ?? throw new InvalidOperationException("Failed to load res://sion_building.gdshader");
+        _intactShader = GD.Load<Shader>("res://sion_building_intact.gdshader")
+            ?? throw new InvalidOperationException("Failed to load res://sion_building_intact.gdshader");
 
-        var neutralImg = Image.CreateEmpty(1, 1, false, Image.Format.R8);
+        var neutralImg = Image.CreateEmpty(1, 1, false, Image.Format.Rg8);
         neutralImg.SetPixel(0, 0, new Color(0f, 0f, 0f, 1f));
         _neutralDamageTex = ImageTexture.CreateFromImage(neutralImg);
 
-        _intactMaterial = new ShaderMaterial { Shader = _shader };
-        _intactMaterial.SetShaderParameter("damage_tex", _neutralDamageTex);
-        _intactMaterial.SetShaderParameter("has_damage_tex", 0f);
+        var neutralDemImg = Image.CreateEmpty(1, 1, false, Image.Format.Rh);
+        neutralDemImg.SetPixel(0, 0, new Color(0f, 0f, 0f, 1f));
+        _neutralDemTex = ImageTexture.CreateFromImage(neutralDemImg);
+
+        _intactMaterial = new ShaderMaterial { Shader = _intactShader };
+        ApplyDemParams(_intactMaterial);
     }
 
     private void SyncInternal(SionMapData sionMap, SionCityDestructionState? destruction, Vector3 camPos)
@@ -416,7 +468,7 @@ public partial class WorldCityRenderer : Node3D
         for (int i = 0; i < bldgIds.Count; i++)
         {
             ushort bid = (ushort)bldgIds[i];
-            if (destruction.GetDamagedMask(bid) != 0UL)
+            if (destruction.HasAnyZoneDamage(bid))
             {
                 anyDamaged = true;
                 break;
@@ -431,35 +483,80 @@ public partial class WorldCityRenderer : Node3D
 
         if (t.DamageImg is null)
         {
-            t.DamageImg = Image.CreateEmpty(64, 64, false, Image.Format.R8);
+            t.DamageImg = Image.CreateEmpty(64, 64, false, Image.Format.Rg8);
             t.DamageTex = ImageTexture.CreateFromImage(t.DamageImg);
             t.TileMaterial = new ShaderMaterial { Shader = _shader };
             t.TileMaterial.SetShaderParameter("damage_tex", t.DamageTex);
             t.TileMaterial.SetShaderParameter("has_damage_tex", 1f);
+            ApplyDemParams(t.TileMaterial);
         }
 
         t.DamageImg.Fill(new Color(0f, 0f, 0f, 1f));
         for (int i = 0; i < bldgIds.Count; i++)
         {
             ushort bid = (ushort)bldgIds[i];
-            ulong dmgMask = destruction.GetDamagedMask(bid);
-            if (dmgMask == 0UL)
+            if (!destruction.HasAnyZoneDamage(bid))
             {
                 continue;
             }
             var bm = catalog.Buildings[bid];
+            var zones = catalog.GetZonesForBuilding(bid);
             int slotY = Math.Clamp((int)bm.LocalSlot, 0, 63);
             for (int z = 0; z < bm.ZoneCount; z++)
             {
-                if ((dmgMask & (1UL << z)) != 0UL)
+                byte dmgByte = destruction.GetZoneDamageByte(bid, z);
+                if (dmgByte == 0)
                 {
-                    t.DamageImg.SetPixel(z, slotY, new Color(1f, 0f, 0f, 1f));
+                    continue;
                 }
+                int strat = z < zones.Length
+                    ? ResolveStratigraphyClass(in bm, in zones[z])
+                    : ResolveBuildingFallbackStratigraphy(in bm);
+                t.DamageImg.SetPixel(z, slotY, new Color(dmgByte / 255f, strat / 3f, 0f, 1f));
             }
         }
 
         t.DamageTex!.Update(t.DamageImg);
         t.Instance.MaterialOverride = t.TileMaterial;
+    }
+
+    private static int ResolveStratigraphyClass(in CgaBuildingMeta bm, in CgaZoneMeta zm)
+    {
+        if (zm.MaterialClass == CgaMaterialClass.Concrete ||
+            zm.MaterialClass == CgaMaterialClass.Steel ||
+            bm.MicroZone == CgaMicroZone.Ronquoz)
+        {
+            return 2; // Concrete / Industrial -> aggregate + rebar
+        }
+        if (zm.MaterialClass == CgaMaterialClass.FortressStone ||
+            bm.MicroZone == CgaMicroZone.Fortress)
+        {
+            return 3; // Fortress / Clavau stone -> gneiss / dry-stone fissures
+        }
+        if (bm.MicroZone == CgaMicroZone.OldTown ||
+            bm.MicroZone == CgaMicroZone.Civic ||
+            bm.MicroZone == CgaMicroZone.Clavau)
+        {
+            return 0; // OldTown / Civic / Clavau crepi -> moellons Alpine rubble-stone + lime mortar
+        }
+        return 1; // Suburban / Vissigen / Residential -> Swiss terracotta hollow clay brick (Backstein)
+    }
+
+    private static int ResolveBuildingFallbackStratigraphy(in CgaBuildingMeta bm)
+    {
+        if (bm.ArchStyle == CgaArchStyle.Industrial || bm.MicroZone == CgaMicroZone.Ronquoz)
+        {
+            return 2;
+        }
+        if (bm.ArchStyle == CgaArchStyle.Fortress || bm.MicroZone == CgaMicroZone.Fortress)
+        {
+            return 3;
+        }
+        if (bm.MicroZone == CgaMicroZone.OldTown || bm.MicroZone == CgaMicroZone.Civic || bm.MicroZone == CgaMicroZone.Clavau)
+        {
+            return 0;
+        }
+        return 1;
     }
 
     private ArrayMesh BuildInitialRcgaTileMesh(
@@ -488,10 +585,110 @@ public partial class WorldCityRenderer : Node3D
         var baseIndices = new int[idxCount];
         tile.CopyFilteredRenderIndices(static _ => 0UL, baseIndices);
 
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.Vertex] = MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(unpacked.Positions).ToArray();
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.Normal] = MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(unpacked.Normals).ToArray();
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV] = MemoryMarshal.Cast<System.Numerics.Vector2, Vector2>(unpacked.Uvs).ToArray();
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.Color] = MemoryMarshal.Cast<System.Numerics.Vector4, Color>(unpacked.ColorsRgba).ToArray();
+        var positions = MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(unpacked.Positions).ToArray();
+        var norms = MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(unpacked.Normals).ToArray();
+        var uvs = MemoryMarshal.Cast<System.Numerics.Vector2, Vector2>(unpacked.Uvs).ToArray();
+        var colors = MemoryMarshal.Cast<System.Numerics.Vector4, Color>(unpacked.ColorsRgba).ToArray();
+
+        // Pack per-quad (du, dv) normalization & window column counts into COLOR.g (bits 5..7)
+        // so both PAL_WINDOW_DARK_GLASS=11 and solid urban WallBays render crisp 4-sided recessed windows without corner clipping.
+        var triDu = new float[vertCount];
+        var triDv = new float[vertCount];
+        for (int bi = 0; bi < tile.Buildings.Length; bi++)
+        {
+            ref readonly var bh = ref tile.Buildings[bi];
+            var bm = catalog.Buildings[bh.BuildingId];
+            var zones = catalog.GetZonesForBuilding(bh.BuildingId);
+            bool urbanWindowBldg =
+                bm.MicroZone != CgaMicroZone.Fortress &&
+                bm.MicroZone != CgaMicroZone.Clavau &&
+                bm.MicroZone != CgaMicroZone.Ronquoz &&
+                bm.ArchStyle != CgaArchStyle.Industrial &&
+                bm.ArchStyle != CgaArchStyle.Fortress;
+
+            int zoneTriCursor = unpacked.BldgIdxOffsets[bi];
+            for (int z = 0; z < bh.ZoneCount; z++)
+            {
+                ref readonly var sl = ref tile.Slices[bh.FirstZoneSliceIndex + z];
+                bool checkSolidBay = urbanWindowBldg &&
+                    z < zones.Length &&
+                    zones[z].Kind == CgaZoneKind.WallBay &&
+                    !zones[z].HasWindowOpenings &&
+                    zones[z].MaterialClass != CgaMaterialClass.Concrete &&
+                    zones[z].MaterialClass != CgaMaterialClass.Steel &&
+                    zones[z].MaterialClass != CgaMaterialClass.FortressStone;
+
+                for (int t = 0; t + 2 < sl.RenderIndexCount; t += 3)
+                {
+                    int v0 = baseIndices[zoneTriCursor + t];
+                    int v1 = baseIndices[zoneTriCursor + t + 1];
+                    int v2 = baseIndices[zoneTriCursor + t + 2];
+                    if (MathF.Abs(norms[v0].Y) >= 0.35f ||
+                        MathF.Abs(norms[v1].Y) >= 0.35f ||
+                        MathF.Abs(norms[v2].Y) >= 0.35f)
+                    {
+                        continue;
+                    }
+
+                    int p0 = (int)MathF.Round(colors[v0].G * 255f);
+                    int p1 = (int)MathF.Round(colors[v1].G * 255f);
+                    int p2 = (int)MathF.Round(colors[v2].G * 255f);
+                    if (p0 == 11 && p1 == 11 && p2 == 11)
+                    {
+                        float du = MathF.Max(uvs[v0].X, MathF.Max(uvs[v1].X, uvs[v2].X));
+                        float dv = MathF.Max(uvs[v0].Y, MathF.Max(uvs[v1].Y, uvs[v2].Y));
+                        if (du >= 0.35f && dv >= 0.45f)
+                        {
+                            triDu[v0] = MathF.Max(triDu[v0], du);
+                            triDu[v1] = MathF.Max(triDu[v1], du);
+                            triDu[v2] = MathF.Max(triDu[v2], du);
+                            triDv[v0] = MathF.Max(triDv[v0], dv);
+                            triDv[v1] = MathF.Max(triDv[v1], dv);
+                            triDv[v2] = MathF.Max(triDv[v2], dv);
+                        }
+                    }
+                    else if (checkSolidBay && p0 >= 2 && p0 <= 6 && p1 == p0 && p2 == p0)
+                    {
+                        float du = MathF.Max(uvs[v0].X, MathF.Max(uvs[v1].X, uvs[v2].X));
+                        float dv = MathF.Max(uvs[v0].Y, MathF.Max(uvs[v1].Y, uvs[v2].Y));
+                        if (du >= 1.6f && dv >= 1.8f)
+                        {
+                            triDu[v0] = MathF.Max(triDu[v0], du);
+                            triDu[v1] = MathF.Max(triDu[v1], du);
+                            triDu[v2] = MathF.Max(triDu[v2], du);
+                        }
+                    }
+                }
+                zoneTriCursor += sl.RenderIndexCount;
+            }
+        }
+
+        for (int v = 0; v < vertCount; v++)
+        {
+            float du = triDu[v];
+            if (du <= 0f)
+            {
+                continue;
+            }
+            int pal = (int)MathF.Round(colors[v].G * 255f);
+            if (pal == 11 && triDv[v] >= 0.45f)
+            {
+                int nCols = Math.Clamp((int)MathF.Round(du / 1.15f), 1, 7);
+                uvs[v] = new Vector2(Math.Clamp(uvs[v].X / du, 0f, 1f), Math.Clamp(uvs[v].Y / triDv[v], 0f, 1f));
+                colors[v].G = (pal + 32 * nCols) / 255f;
+            }
+            else if (pal >= 2 && pal <= 6)
+            {
+                int nCols = Math.Clamp((int)MathF.Round(du / 2.5f), 1, 7);
+                uvs[v] = new Vector2(Math.Clamp(uvs[v].X / du, 0f, 1f), uvs[v].Y);
+                colors[v].G = (pal + 32 * nCols) / 255f;
+            }
+        }
+
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Vertex] = positions;
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Normal] = norms;
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV] = uvs;
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Color] = colors;
         _reusableSurfaceArrays[(int)Mesh.ArrayType.Index] = baseIndices;
 
         outMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, _reusableSurfaceArrays);

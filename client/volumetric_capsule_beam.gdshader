@@ -134,18 +134,18 @@ void fragment() {
 	float chord = sqrt(max(0.0, 1.0 - rFrac * rFrac));
 
 	float coreSharpness = max(1.0, v_custom.x);
-	float coreFrac = clamp(v_custom.y, 0.08, 0.85);
+	float coreFrac = mix(0.10, 0.18, clamp(v_custom.y, 0.0, 1.0));
 	float core = pow(clamp(1.0 - smoothstep(0.0, coreFrac, rFrac), 0.0, 1.0), coreSharpness);
-	float sheath = pow(chord, 1.75);
+	float sheath = pow(chord, 3.4) * 0.36;
 
 	// Basis.LookingAt puts -Z forward: start (tail) is at +v_halfLen, end (head) is at -v_halfLen
 	float tailT = v_halfLen > 0.01 ? clamp(0.5 - 0.5 * (s / v_halfLen), 0.0, 1.0) : 1.0;
-	float axial = mix(1.0, smoothstep(0.0, 0.78, tailT), v_custom.z * step(0.01, v_halfLen));
+	float axial = mix(1.0, smoothstep(0.0, 0.75, tailT), v_custom.z * step(0.01, v_halfLen));
 	float pulse = v_custom.w > 0.0 ? (0.88 + 0.12 * sin(s * 2.4 + TIME * v_custom.w)) : 1.0;
 
 	vec3 hotCore = vec3(3.8, 3.8, 4.0);
-	vec3 rgb = mix(max(v_color.rgb, vec3(0.0)), hotCore, core * 0.82) * (0.45 + 0.55 * chord) * pulse;
-	float alpha = clamp(max(core, sheath * 0.85) * axial * depthFade * v_color.a, 0.0, 1.0);
+	vec3 rgb = mix(max(v_color.rgb, vec3(0.0)), hotCore, core * 0.85) * (0.45 + 0.55 * chord) * pulse;
+	float alpha = clamp(max(core, sheath) * axial * depthFade * v_color.a, 0.0, 1.0);
 	if (alpha < 0.005) {
 		discard;
 	}

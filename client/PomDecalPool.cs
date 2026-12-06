@@ -15,7 +15,7 @@ namespace RustToDust.Client;
 public partial class PomDecalPool : Node3D
 {
     public const int MaxDecals = 256;
-    private const float HeatCoolDuration = 3.5f;
+    private const float HeatCoolDuration = 1.4f;
     private const float DetachFadeDuration = 0.35f;
     private const float EndFadeDuration = 2.0f;
 
@@ -155,7 +155,7 @@ public partial class PomDecalPool : Node3D
                             Age = 0f,
                             Lifetime = isContender ? 34f : 24f,
                             TileIndex = 15f,
-                            InitialHeat = 1.0f,
+                            InitialHeat = 0.0f,
                             BaseOpacity = 0.98f,
                             DepthScale = 0.095f,
                             WorldXform = xf,
@@ -181,7 +181,7 @@ public partial class PomDecalPool : Node3D
             Active = true,
             Age = 0f,
             Lifetime = 0.04f,
-            TileIndex = 12f,
+            TileIndex = 11f,
             InitialHeat = 0f,
             BaseOpacity = 0.03f,
             DepthScale = 0.02f,
@@ -226,7 +226,7 @@ public partial class PomDecalPool : Node3D
             Age = 0f,
             Lifetime = 36f,
             TileIndex = 15f,
-            InitialHeat = 0.75f,
+            InitialHeat = 0.0f,
             BaseOpacity = 0.94f,
             DepthScale = 0.09f,
             WorldXform = xf,
@@ -256,38 +256,36 @@ public partial class PomDecalPool : Node3D
         switch (weaponClass)
         {
             case WeaponVisualClass.ThermalBeam:
-                tile = string.Equals(ev.WeaponId, "gilded_lance", StringComparison.Ordinal) || !isVehicle
-                    ? 14 // molten plasma crater
-                    : 14;
+                tile = isVehicle ? 14 : 15; // molten plasma crater on armor, scorch bowl on terrain/masonry
                 size = isVehicle
                     ? (string.Equals(ev.WeaponId, "gilded_lance", StringComparison.Ordinal) ? 0.78f : 0.56f)
                     : (string.Equals(ev.WeaponId, "gilded_lance", StringComparison.Ordinal) ? 2.10f : 1.35f);
-                heat = 1.0f;
+                heat = isVehicle ? 1.0f : 0.0f;
                 depth = 0.095f;
                 lifetime = 26f;
                 break;
 
             case WeaponVisualClass.Explosive:
                 bool isRecoilless = string.Equals(ev.WeaponId, "recoilless", StringComparison.Ordinal);
-                tile = isVehicle ? 13 : 15; // shrapnel gouge on armor, blast scorch on ground
+                tile = isVehicle ? 13 : (isRecoilless ? 11 : 15); // shrapnel gouge on armor, matte crater/scorch on ground
                 size = isVehicle ? (isRecoilless ? 0.88f : 0.66f) : (isRecoilless ? 3.20f : 1.75f);
-                heat = isRecoilless ? 0.98f : 0.82f;
+                heat = isVehicle ? (isRecoilless ? 0.98f : 0.82f) : 0.0f;
                 depth = isRecoilless ? 0.095f : 0.075f;
                 lifetime = 28f;
                 break;
 
             case WeaponVisualClass.Autocannon:
-                tile = (ev.EventId % 3 == 0) ? 13 : 12; // AP hole or shrapnel gouge
+                tile = isVehicle ? ((ev.EventId % 3 == 0) ? 13 : 12) : 11; // AP hole/gouge on armor, matte crater on ground
                 size = isVehicle ? 0.54f : 0.92f;
-                heat = 0.90f;
+                heat = isVehicle ? 0.90f : 0.0f;
                 depth = 0.088f;
                 lifetime = 24f;
                 break;
 
             default: // KineticLight (mg_762, pd_flak)
-                tile = string.Equals(ev.WeaponId, "pd_flak", StringComparison.Ordinal) ? 13 : 12;
+                tile = isVehicle ? (string.Equals(ev.WeaponId, "pd_flak", StringComparison.Ordinal) ? 13 : 12) : 11;
                 size = isVehicle ? 0.36f : 0.58f;
-                heat = 0.78f;
+                heat = isVehicle ? 0.78f : 0.0f;
                 depth = 0.078f;
                 lifetime = 20f;
                 break;

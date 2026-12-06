@@ -18,7 +18,13 @@
   <ItemGroup>
     <Compile Include="..\..\client\WalkerFootstepTracker.cs" Link="Client\WalkerFootstepTracker.cs" />
     <Compile Include="..\..\client\CameraJuiceState.cs" Link="Client\CameraJuiceState.cs" />
+    <Compile Include="..\..\client\KillShotCamController.cs" Link="Client\KillShotCamController.cs" />
     <Compile Include="..\..\client\GraphicsSettings.cs" Link="Client\GraphicsSettings.cs" />
+    <Compile Include="..\..\client\VortexBrushPool.cs" Link="Client\VortexBrushPool.cs" />
+    <Compile Include="..\..\client\SmolderMboit.cs" Link="Client\SmolderMboit.cs" />
+    <Compile Include="..\..\client\InputBindings.cs" Link="Client\InputBindings.cs" />
+    <Compile Include="..\..\client\Ansi104KeyboardLayout.cs" Link="Client\Ansi104KeyboardLayout.cs" />
+    <Compile Include="..\..\client\InputLabelPlacer.cs" Link="Client\InputLabelPlacer.cs" />
   </ItemGroup>
 
   <ItemGroup>
@@ -27,6 +33,8 @@
     <ProjectReference Include="..\..\src\RustToDust.HbGpu\RustToDust.HbGpu.csproj" AdditionalProperties="HbGpuNativeConfiguration=$(YmirNativeConfiguration)" />
     <ProjectReference Include="..\..\src\RustToDust.Net\RustToDust.Net.csproj" />
     <ProjectReference Include="..\..\src\RustToDust.Directory\RustToDust.Directory.csproj" />
+    <ProjectReference Include="..\..\src\RustToDust.ArenaBots\RustToDust.ArenaBots.csproj" />
+    <ProjectReference Include="..\..\src\RustToDust.ArenaBench\RustToDust.ArenaBench.csproj" />
     <ProjectReference Include="$(YmirRoot)/src/Ymir.Box3D/Ymir.Box3D.csproj" AdditionalProperties="YmirNativeConfiguration=$(YmirNativeConfiguration)" />
   </ItemGroup>
 

@@ -148,6 +148,41 @@ public partial class TerrainRenderer : Node3D
 
     public int BakedTileCount { get; private set; }
     public int DirtyRebakes { get; private set; }
+    public Texture? SionDemTex => _sionDemTexRd;
+    public Texture? SionSurfaceTex => _sionSurfaceTex;
+    public Texture? SionMaskTex => _sionMaskTex;
+    public Texture NeutralDeltaHeightTex => _neutralDeltaHeightTex;
+    public float SionDemMinY => _sionDemMinY;
+    public float SionDemScaleSpan => _sionDemScaleSpan;
+    public float SionDemGridRes => _lastSionMap?.Metadata.GridRes ?? 1f;
+    public float MapSizeMeters => _mapSize;
+    public float MapMinHeight => _lastTerrain?.MapMinHeight ?? -18f;
+    public float MapMaxHeight => _lastTerrain?.MapMaxHeight ?? 52f;
+
+    public bool TryGetTileDeltaHeight(float worldX, float worldZ, out Texture tex, out float originX, out float originZ, out float tileSize)
+    {
+        if (_tiles is not null && _lastTerrain is { } terrain)
+        {
+            float half = terrain.MapHalfExtent;
+            float cx = Math.Clamp(worldX, -half, half);
+            float cz = Math.Clamp(worldZ, -half, half);
+            terrain.MapWorldToTile(cx, cz, out int tx, out int tz);
+            var tile = _tiles[tx, tz];
+            if (tile.LruSlotIndex >= 0)
+            {
+                tex = _lruPool[tile.LruSlotIndex].DeltaHeightTex;
+                originX = tile.OriginX;
+                originZ = tile.OriginZ;
+                tileSize = _tileSize;
+                return true;
+            }
+        }
+        tex = _neutralDeltaHeightTex;
+        originX = 0f;
+        originZ = 0f;
+        tileSize = _tileSize;
+        return false;
+    }
     public int ActiveGpuScarSlots
     {
         get

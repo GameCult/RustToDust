@@ -15,6 +15,7 @@ public sealed class GraphicsSettingsTests
         Assert.Equal(VolumetricSamples.Medium, settings.VolumetricSamples);
         Assert.Equal(SdfgiQuality.Balanced, settings.SdfgiQuality);
         Assert.True(settings.BorderlessFullscreen);
+        Assert.True(settings.KillShotCamEnabled);
 
         Assert.Equal(0.50f, GraphicsSettings.GetResolutionScaleFactor(settings.VfxResolution));
         Assert.Equal((10, 15), GraphicsSettings.GetVolumetricStepBudget(settings.VolumetricSamples));
@@ -110,6 +111,10 @@ public sealed class GraphicsSettingsTests
             Assert.Equal(VolumetricSamples.Ultra, reloaded.VolumetricSamples);
             Assert.Equal(SdfgiQuality.High, reloaded.SdfgiQuality);
             Assert.False(reloaded.BorderlessFullscreen);
+            Assert.True(reloaded.KillShotCamEnabled);
+
+            reloaded.SetKillShotCamEnabled(false, persist: true);
+            Assert.False(GraphicsSettings.Load(path).KillShotCamEnabled);
 
             reloaded.ResetToDefaults(persist: true);
             var afterReset = GraphicsSettings.Load(path);
@@ -117,6 +122,7 @@ public sealed class GraphicsSettingsTests
             Assert.Equal(VolumetricSamples.Medium, afterReset.VolumetricSamples);
             Assert.Equal(SdfgiQuality.Balanced, afterReset.SdfgiQuality);
             Assert.True(afterReset.BorderlessFullscreen);
+            Assert.True(afterReset.KillShotCamEnabled);
         }
         finally
         {

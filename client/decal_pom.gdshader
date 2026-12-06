@@ -119,12 +119,13 @@ void fragment() {
 		discard;
 	}
 
-	// Emissive rim & molten crater mask for combat hits (Row 3: tiles 12..15)
-	float is_combat = step(11.5, tile_idx);
+	// Emissive rim & molten crater mask strictly for metallic armor hits (tiles 12..14 with metallic > 0.35)
+	float is_combat = step(11.5, tile_idx) * step(tile_idx, 14.5);
+	float metal_gate = smoothstep(0.35, 0.75, ormh.b);
 	// Rolled metallic lip & crater wall glow hot while keeping pitch-black bore contrast
 	float rim_band = smoothstep(0.94, 0.50, ormh.a) * smoothstep(0.08, 0.55, ormh.b);
 	float bore_inner_ring = smoothstep(0.35, 0.10, ormh.a) * smoothstep(0.01, 0.16, ormh.a);
-	float hot_mask = clamp((rim_band * 1.15 + bore_inner_ring * 0.45) * is_combat, 0.0, 1.0);
+	float hot_mask = clamp((rim_band * 1.15 + bore_inner_ring * 0.45) * is_combat * metal_gate, 0.0, 1.0);
 	float hot_intensity = heat_glow * hot_mask;
 	vec3 hot_col = mix(vec3(0.95, 0.18, 0.02), vec3(1.0, 0.58, 0.14), smoothstep(0.25, 0.90, hot_intensity));
 
