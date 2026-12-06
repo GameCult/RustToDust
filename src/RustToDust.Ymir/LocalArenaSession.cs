@@ -8,10 +8,11 @@ namespace RustToDust.Ymir
     public sealed class LocalArenaSession : IClientArenaSession
     {
         private readonly List<ISimEvent> _pendingEvents = new();
+        private readonly Dictionary<ArenaMapKind, ArenaScarLedgerSnapshot> _scarsByMap = new();
 
-        public LocalArenaSession(int seed = 42, ArenaMapKind mapKind = ArenaMapKind.Desert, string? callsign = null, bool skipInitialDrop = false)
+        public LocalArenaSession(int seed = 42, ArenaMapKind mapKind = ArenaMapKind.Desert, string? callsign = null, bool skipInitialDrop = false, byte squadSize = 1)
         {
-            Inner = new ArenaSession(seed, mapKind, slot0Human: true, skipInitialDrop: skipInitialDrop)
+            Inner = new ArenaSession(seed, mapKind, slot0Human: true, skipInitialDrop: skipInitialDrop, squadSize: squadSize)
             {
                 EnableNetworkPvs = false
             };
@@ -31,7 +32,10 @@ namespace RustToDust.Ymir
                 ? ClientMatchOutcome.Active
                 : Inner.State.Phase == MatchPhase.Active
                     ? ((LocalContender.Alive || LocalContender.WaitingForRespawn) ? ClientMatchOutcome.Active : ClientMatchOutcome.Defeat)
-                    : (Inner.State.WinnerContenderId == LocalContenderId ? ClientMatchOutcome.Victory : ClientMatchOutcome.Defeat);
+                    : ((Inner.State.WinnerContenderId == LocalContenderId ||
+                        (Inner.State.WinnerContenderId.HasValue && Inner.State.AreAllies(LocalContenderId, Inner.State.WinnerContenderId.Value)))
+                        ? ClientMatchOutcome.Victory
+                        : ClientMatchOutcome.Defeat);
 
         public int LocalDetectedByCount =>
             Inner.State.ObserverStates.TryGetValue(LocalContenderId, out var obs) ? obs.DetectedByCount : 0;
@@ -92,12 +96,21 @@ namespace RustToDust.Ymir
             return ok;
         }
 
+        public void RepairArenaScars()
+        {
+            Inner.RepairArenaScars();
+            _scarsByMap.Remove(Inner.State.MapKind);
+        }
+
         public void RequestNewMatch(int seed, ArenaMapKind mapKind)
         {
             string? name = LocalContender.Name;
+            byte squadSize = Inner.State.SquadSize;
+            _scarsByMap[Inner.State.MapKind] = Inner.State.ScarLedger.ToSnapshot();
+            _scarsByMap.TryGetValue(mapKind, out var initialScars);
             _pendingEvents.Clear();
             Inner.Dispose();
-            Inner = new ArenaSession(seed, mapKind, slot0Human: true)
+            Inner = new ArenaSession(seed, mapKind, slot0Human: true, squadSize: squadSize, initialScars: initialScars)
             {
                 EnableNetworkPvs = false
             };
@@ -122,7 +135,7 @@ namespace RustToDust.Ymir
 
         public ClientRayHit CastWorldRayClosest(Vector3 origin, Vector3 translation)
         {
-            var hit = Inner.World.CastRayClosest((origin.X, origin.Y, origin.Z), (translation.X, translation.Y, translation.Z));
+            var hit = Inner.CastWorldRayClosest(origin, translation);
             return new ClientRayHit(
                 hit.Hit,
                 hit.StableId,

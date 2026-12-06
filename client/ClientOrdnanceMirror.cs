@@ -27,6 +27,15 @@ public sealed class ClientOrdnanceMirror
         Color ColorEnd,
         float Lifetime);
 
+    public readonly record struct ActiveBeamSpec(
+        Vector3 Start,
+        Vector3 End,
+        float Radius,
+        Color HdrTint,
+        float CoreSharpness,
+        float CoreRadiusFrac,
+        float TailFade);
+
     private struct MirroredSlot
     {
         public bool Active;
@@ -39,6 +48,7 @@ public sealed class ClientOrdnanceMirror
         public Color Color;
         public float ManufacturerRoleIndex;
         public Vector3 Pos;
+        public Vector3 TailPos;
         public Vector3 Vel;
         public Vector3 AnchorPos;
         public int TargetEntityId;
@@ -82,6 +92,7 @@ public sealed class ClientOrdnanceMirror
         VehicleAssetCache cache,
         DebrisSystem debris,
         ParticlePool particles,
+        VolumetricEmitterPool volumetrics,
         bool hasCam,
         Vector3 camPos,
         Action<TransientVfxSpec> emitTransient)
@@ -186,16 +197,10 @@ public sealed class ClientOrdnanceMirror
                     RemoveById(ev.OrdnanceId);
                     float splashR = def is not null && def.SplashRadius > 0.5f ? def.SplashRadius : 4.2f;
                     particles.EmitOrdnanceBurst(pos, col, sparkCount: 6, radiusScale: Math.Clamp(splashR / 4.5f, 0.7f, 1.6f), camPos, hasCam);
-                    emitTransient(new TransientVfxSpec(
-                        IsSphere: true,
-                        Position: pos + Vector3.Up * 0.2f,
-                        Velocity: Vector3.Up * 1.2f,
-                        Rotation: Basis.Identity,
-                        StartScale: Vector3.One * 0.55f,
-                        EndScale: Vector3.One * Math.Clamp(splashR * 0.75f, 1.8f, 4.8f),
-                        ColorStart: new Color(col.R * 3.2f, col.G * 3.2f, col.B * 3.2f, 0.92f),
-                        ColorEnd: new Color(col.R * 0.8f, col.G * 0.3f, col.B * 0.2f, 0f),
-                        Lifetime: 0.26f));
+                    if (!hasCam || pos.DistanceSquaredTo(camPos) <= 280f * 280f)
+                    {
+                        volumetrics.EmitOrdnanceDetonation(pos, col, splashR);
+                    }
                     emitTransient(new TransientVfxSpec(
                         IsSphere: false,
                         Position: pos + Vector3.Up * 0.16f,
@@ -227,11 +232,12 @@ public sealed class ClientOrdnanceMirror
         VehicleAssetCache cache,
         MultiMeshPartPool partPool,
         ParticlePool particles,
+        VolumetricEmitterPool volumetrics,
         TerrainField terrain,
         bool hasCam,
         Vector3 camPos,
         Action<Transform3D, Color> submitActiveRing,
-        Action<Transform3D, Color> submitActiveSphere)
+        Action<ActiveBeamSpec> submitActiveBeam)
     {
         if (_activeCount == 0)
         {
@@ -273,6 +279,8 @@ public sealed class ClientOrdnanceMirror
                 }
 
                 AdvanceSlotKinematics(ref s, def, state, terrain, stepDt);
+                float tailLerp = 1f - MathF.Exp(-stepDt * 18f);
+                s.TailPos = s.TailPos.Lerp(s.Pos, tailLerp);
             }
 
             if (hasCam && s.Pos.DistanceSquaredTo(camPos) > 340f * 340f)
@@ -293,9 +301,6 @@ public sealed class ClientOrdnanceMirror
                 Transform3D ringXf = new(Basis.FromScale(new Vector3(radius * 2f * pulse, 0.35f, radius * 2f * pulse)), poolPos);
                 submitActiveRing(ringXf, new Color(s.Color.R * 2.6f, s.Color.G * 2.6f, s.Color.B * 2.6f, 0.78f));
 
-                Transform3D discXf = new(Basis.FromScale(new Vector3(radius * 1.4f * pulse, 0.14f, radius * 1.4f * pulse)), poolPos - new Vector3(0f, 0.04f, 0f));
-                submitActiveSphere(discXf, new Color(s.Color.R * 2.1f, s.Color.G * 2.1f, s.Color.B * 2.1f, 0.42f));
-
                 if (stepDt > 0f)
                 {
                     s.EmberTimer += stepDt;
@@ -303,6 +308,10 @@ public sealed class ClientOrdnanceMirror
                     {
                         s.EmberTimer = 0f;
                         particles.EmitThermalPoolEmber(poolPos, radius, s.Color, camPos, hasCam);
+                        if (!hasCam || poolPos.DistanceSquaredTo(camPos) <= 220f * 220f)
+                        {
+                            volumetrics.EmitThermalPoolPlume(poolPos, radius, s.Color);
+                        }
                     }
                 }
                 continue;
@@ -349,10 +358,13 @@ public sealed class ClientOrdnanceMirror
                 if (stepDt > 0f)
                 {
                     s.TrailTimer += stepDt;
-                    if (s.TrailTimer >= 0.055f)
+                    if (s.TrailTimer >= 0.075f)
                     {
                         s.TrailTimer = 0f;
-                        particles.EmitOrdnanceTrail(s.Pos, s.Vel, s.Color, isRocket: def?.Motion != OrdnanceMotion.LoiterOrbit, camPos, hasCam);
+                        if (!hasCam || s.Pos.DistanceSquaredTo(camPos) <= 240f * 240f)
+                        {
+                            volumetrics.EmitOrdnanceTrailCapsule(s.TailPos, s.Pos, s.Vel, s.Color, isRocket: def?.Motion != OrdnanceMotion.LoiterOrbit);
+                        }
                     }
                 }
                 continue;
@@ -382,19 +394,30 @@ public sealed class ClientOrdnanceMirror
                                 def?.Motion is OrdnanceMotion.RocketBoosted or OrdnanceMotion.HomingMissile;
                 partPool.Submit(projMesh, in projXf, new Color(0f, isRocket ? 0.65f : 0.25f, s.ManufacturerRoleIndex, 1f), wantsShadow: false);
 
-                if (isRocket)
-                {
-                    Transform3D thrusterXf = new(Basis.FromScale(Vector3.One * 0.42f), s.Pos - dir * 0.22f);
-                    submitActiveSphere(thrusterXf, new Color(s.Color.R * 3.2f, s.Color.G * 3.2f, s.Color.B * 3.2f, 0.90f));
-                }
+                // Connected [TailPos, Pos] volumetric capsule streak
+                Vector3 tailStart = s.Pos.DistanceSquaredTo(s.TailPos) > 0.04f ? s.TailPos : s.Pos - dir * 1.4f;
+                Color beamCol = isRocket
+                    ? new Color(s.Color.R * 3.4f, s.Color.G * 2.4f, s.Color.B * 1.4f, 0.94f)
+                    : new Color(s.Color.R * 3.0f, s.Color.G * 3.0f, s.Color.B * 3.0f, 0.92f);
+                submitActiveBeam(new ActiveBeamSpec(
+                    Start: tailStart,
+                    End: s.Pos - dir * 0.16f,
+                    Radius: isRocket ? 0.24f : 0.15f,
+                    HdrTint: beamCol,
+                    CoreSharpness: 2.8f,
+                    CoreRadiusFrac: 0.36f,
+                    TailFade: 1.0f));
 
                 if (stepDt > 0f)
                 {
                     s.TrailTimer += stepDt;
-                    if (s.TrailTimer >= (isRocket ? 0.035f : 0.055f))
+                    if (s.TrailTimer >= (isRocket ? 0.055f : 0.075f))
                     {
                         s.TrailTimer = 0f;
-                        particles.EmitOrdnanceTrail(s.Pos - dir * 0.18f, s.Vel, s.Color, isRocket, camPos, hasCam);
+                        if (!hasCam || s.Pos.DistanceSquaredTo(camPos) <= 240f * 240f)
+                        {
+                            volumetrics.EmitOrdnanceTrailCapsule(s.TailPos, s.Pos - dir * 0.18f, s.Vel, s.Color, isRocket);
+                        }
                     }
                 }
             }
@@ -565,6 +588,7 @@ public sealed class ClientOrdnanceMirror
             Color = col,
             ManufacturerRoleIndex = mfgRole,
             Pos = pos,
+            TailPos = pos,
             Vel = vel,
             AnchorPos = pos,
             TargetEntityId = ev.TargetEntityId,

@@ -132,9 +132,9 @@ public sealed class VehicleAssetCache : IDisposable
 
     public VehicleAssetCache()
     {
+        ClientAssets.EnsureAssetsRootRegistered();
         _vehiclesDir = VehicleCatalogLoader.LocateVehiclesDirectory();
-        string assetsDir = Directory.GetParent(_vehiclesDir)?.FullName
-            ?? throw new DirectoryNotFoundException($"Could not locate assets parent directory of '{_vehiclesDir}'.");
+        string assetsDir = ClientAssets.LocateAssetsDirectory();
         _gearDir = Path.Combine(assetsDir, "gear");
         if (!Directory.Exists(_gearDir))
         {

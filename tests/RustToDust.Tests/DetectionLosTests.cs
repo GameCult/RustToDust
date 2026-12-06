@@ -584,5 +584,30 @@ namespace RustToDust.Tests
                 Assert.Equal(0, targetNearest.TargetContenderId);
             }
         }
+
+        [Fact]
+        public void DeadObserver_ClearsSpectatorContactsVisibleToPlayer()
+        {
+            using var session = new ArenaSession(seed: 12, slot0Human: true);
+            var player = session.State.Contenders[0];
+            var spec = session.State.Spectators.Spectators.First(s => s.Alive);
+
+            session.SetContenderPose(player.Id, 0f, 0f);
+            session.SetSpectatorPose(spec.Id, 0f, 35f);
+            session.State.Spectators.OnSpectatorDamaged(spec, player.Id);
+
+            session.Step();
+            var obs0 = session.State.GetOrCreateObserverState(0);
+            Assert.True(obs0.SpectatorContacts.TryGetValue(spec.Id, out var memBefore) && memBefore.VisibleToPlayer,
+                "Expected living observer in open LOS to mark provoked spectator VisibleToPlayer=true");
+
+            // Kill observer and step once; stale SpectatorContacts must clear VisibleToPlayer
+            player.Grid.ApplyReplicatedDamage(0, 0, 0f, 20f, 0f, player.Grid.HitSequence + 1);
+            Assert.False(player.Alive);
+
+            session.Step();
+            Assert.False(obs0.SpectatorContacts[spec.Id].VisibleToPlayer,
+                "Expected dead observer to clear SpectatorContacts.VisibleToPlayer");
+        }
     }
 }

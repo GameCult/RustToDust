@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>RustToDust.HbGpu</RootNamespace>
+    <AssemblyName>RustToDust.HbGpu</AssemblyName>
+    <HbGpuNativeConfiguration Condition="'$(HbGpuNativeConfiguration)' == ''">Release</HbGpuNativeConfiguration>
+    <NativeSourceDir>$(MSBuildThisFileDirectory)..\..\native\rtd_hbgpu</NativeSourceDir>
+    <NativeBuildDir>$(MSBuildThisFileDirectory)..\..\artifacts\hbgpu-native\$(HbGpuNativeConfiguration)</NativeBuildDir>
+    <CMakeExe Condition="'$(CMakeExe)' == '' and '$(OS)' == 'Windows_NT' and Exists('C:\Program Files\CMake\bin\cmake.exe')">C:\Program Files\CMake\bin\cmake.exe</CMakeExe>
+    <CMakeExe Condition="'$(CMakeExe)' == ''">cmake</CMakeExe>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="$(NativeBuildDir)\bin\$(HbGpuNativeConfiguration)\rtd_hbgpu.dll"
+          Link="rtd_hbgpu.dll"
+          CopyToOutputDirectory="Always"
+          CopyToPublishDirectory="Always"
+          Condition="'$(OS)' == 'Windows_NT'" />
+    <None Include="$(NativeBuildDir)\bin\$(HbGpuNativeConfiguration)\librtd_hbgpu.so"
+          Link="librtd_hbgpu.so"
+          CopyToOutputDirectory="Always"
+          CopyToPublishDirectory="Always"
+          Condition="'$(OS)' != 'Windows_NT' and !$([MSBuild]::IsOSPlatform('OSX'))" />
+    <None Include="$(NativeBuildDir)\bin\$(HbGpuNativeConfiguration)\librtd_hbgpu.dylib"
+          Link="librtd_hbgpu.dylib"
+          CopyToOutputDirectory="Always"
+          CopyToPublishDirectory="Always"
+          Condition="$([MSBuild]::IsOSPlatform('OSX'))" />
+  </ItemGroup>
+
+  <Target Name="BuildHbGpuNative"
+          BeforeTargets="PrepareForBuild;GetCopyToOutputDirectoryItems;GetCopyToPublishDirectoryItems"
+          Condition="'$(DesignTimeBuild)' != 'true'">
+    <Exec Command="&quot;$(CMakeExe)&quot; -S &quot;$(NativeSourceDir)&quot; -B &quot;$(NativeBuildDir)&quot; -DCMAKE_BUILD_TYPE=$(HbGpuNativeConfiguration)" />
+    <Exec Command="&quot;$(CMakeExe)&quot; --build &quot;$(NativeBuildDir)&quot; --config $(HbGpuNativeConfiguration) --target rtd_hbgpu --parallel" />
+  </Target>
+
+</Project>

@@ -16,10 +16,21 @@ public sealed partial class LobbyScreen : CanvasLayer
     {
         public required PanelContainer Frame;
         public required Label IndexLabel;
+        public required Label SquadBadge;
         public required Label NameLabel;
         public required Label RoleBadge;
         public required Label ReadyBadge;
     }
+
+    private static readonly Color[] SquadColors =
+    {
+        Color.FromHtml("#52e3a8"),
+        ImperialChrome.CyanCol,
+        ImperialChrome.GoldCol,
+        ImperialChrome.OrangeCol,
+        ImperialChrome.OliveCol,
+        Color.FromHtml("#d67cff")
+    };
 
     private readonly SlotRowView[] _slotViews = new SlotRowView[MatchState.ContenderCount];
 
@@ -32,11 +43,13 @@ public sealed partial class LobbyScreen : CanvasLayer
 
     private OptionButton _mapOption = null!;
     private LineEdit _seedEdit = null!;
+    private OptionButton _squadOption = null!;
     private Button _applyConfigBtn = null!;
     private Button _randomSeedBtn = null!;
     private Label _authorityNoteLabel = null!;
     private Label _netStatusLabel = null!;
 
+    private Button _switchSquadBtn = null!;
     private Button _readyBtn = null!;
     private Button _launchBtn = null!;
     private Button _leaveBtn = null!;
@@ -44,6 +57,7 @@ public sealed partial class LobbyScreen : CanvasLayer
     private IClientArenaSession? _activeSession;
     private int? _lastSyncedSeed;
     private byte? _lastSyncedMap;
+    private byte? _lastSyncedSquadSize;
 
     public LobbyScreen()
     {
@@ -72,6 +86,7 @@ public sealed partial class LobbyScreen : CanvasLayer
             _activeSession = null;
             _lastSyncedSeed = null;
             _lastSyncedMap = null;
+            _lastSyncedSquadSize = null;
             _seedEdit?.ReleaseFocus();
         }
     }
@@ -101,9 +116,11 @@ public sealed partial class LobbyScreen : CanvasLayer
             _countdownLabel.AddThemeColorOverride("font_color", net.LastError is not null ? ImperialChrome.RedCol : ImperialChrome.OrangeCol);
             _rosterSummaryLabel.Text = "Awaiting authoritative lobby roster...";
             _readyBtn.Disabled = true;
+            _switchSquadBtn.Disabled = true;
             _launchBtn.Visible = false;
             _mapOption.Disabled = true;
             _seedEdit.Editable = false;
+            _squadOption.Disabled = true;
             _applyConfigBtn.Disabled = true;
             _randomSeedBtn.Disabled = true;
             _authorityNoteLabel.Text = "Waiting for server snapshot...";
@@ -114,9 +131,11 @@ public sealed partial class LobbyScreen : CanvasLayer
         int localId = session.LocalContenderId;
         bool isHost = lobby.HostSlotId.HasValue && lobby.HostSlotId.Value == localId;
         bool localReady = false;
+        byte localSquadId = 0;
         int humanCount = 0;
         int readyCount = 0;
         int aiCount = 0;
+        byte squadSize = (byte)Math.Clamp((int)lobby.SquadSize, 1, 4);
 
         for (int i = 0; i < _slotViews.Length; i++)
         {
@@ -126,8 +145,19 @@ public sealed partial class LobbyScreen : CanvasLayer
                 var slot = lobby.Slots[i];
                 bool isLocalSlot = slot.SlotId == localId;
                 bool isHostSlot = lobby.HostSlotId.HasValue && slot.SlotId == lobby.HostSlotId.Value;
+                if (isLocalSlot) localSquadId = slot.SquadId;
 
                 view.IndexLabel.Text = $"SLOT {slot.SlotId + 1:00}";
+                if (squadSize > 1)
+                {
+                    view.SquadBadge.Text = $"[SQ {slot.SquadId + 1}]";
+                    view.SquadBadge.AddThemeColorOverride("font_color", SquadColors[slot.SquadId % SquadColors.Length]);
+                }
+                else
+                {
+                    view.SquadBadge.Text = "[FFA]";
+                    view.SquadBadge.AddThemeColorOverride("font_color", ImperialChrome.TextMuted);
+                }
                 if (slot.IsHuman)
                 {
                     humanCount++;
@@ -183,7 +213,7 @@ public sealed partial class LobbyScreen : CanvasLayer
             _panel.SetAccentColor(ImperialChrome.CyanCol);
         }
 
-        // Sync Map & Seed without clobbering active typing by host
+        // Sync Map, Seed & SquadSize without clobbering active typing by host
         if (_lastSyncedMap != lobby.SelectedMap)
         {
             _lastSyncedMap = lobby.SelectedMap;
@@ -194,16 +224,27 @@ public sealed partial class LobbyScreen : CanvasLayer
             _lastSyncedSeed = lobby.SelectedSeed;
             _seedEdit.Text = lobby.SelectedSeed.ToString(CultureInfo.InvariantCulture);
         }
+        if (_lastSyncedSquadSize != squadSize)
+        {
+            _lastSyncedSquadSize = squadSize;
+            _squadOption.Select(squadSize - 1);
+        }
 
         // Strict host authority gating
         _mapOption.Disabled = !isHost;
         _seedEdit.Editable = isHost;
+        _squadOption.Disabled = !isHost;
         _applyConfigBtn.Disabled = !isHost;
         _randomSeedBtn.Disabled = !isHost;
         _authorityNoteLabel.Text = isHost
-            ? "HOST AUTHORITY: You control drop zone, seed, and forced launch."
-            : "READ-ONLY: Only the match host can edit map, seed, or force launch.";
+            ? "HOST AUTHORITY: You control drop zone, seed, squad mode, and forced launch."
+            : "READ-ONLY: Only the match host can edit map, seed, squad mode, or force launch.";
         _authorityNoteLabel.AddThemeColorOverride("font_color", isHost ? ImperialChrome.GoldCol : ImperialChrome.TextMuted);
+
+        _switchSquadBtn.Disabled = squadSize <= 1;
+        _switchSquadBtn.Text = squadSize > 1
+            ? $"SWITCH SQUAD  [SQ {localSquadId + 1}]"
+            : "SWITCH SQUAD (FFA)";
 
         _readyBtn.Disabled = false;
         _readyBtn.Text = localReady ? "READY [ON] — CLICK TO UNREADY" : "READY UP";
@@ -240,10 +281,10 @@ public sealed partial class LobbyScreen : CanvasLayer
         _panel.AnchorRight = 0.5f;
         _panel.AnchorTop = 0.5f;
         _panel.AnchorBottom = 0.5f;
-        _panel.OffsetLeft = -500f;
-        _panel.OffsetRight = 500f;
-        _panel.OffsetTop = -305f;
-        _panel.OffsetBottom = 305f;
+        _panel.OffsetLeft = -515f;
+        _panel.OffsetRight = 515f;
+        _panel.OffsetTop = -330f;
+        _panel.OffsetBottom = 330f;
         _root.AddChild(_panel);
 
         var vbox = new VBoxContainer();
@@ -309,8 +350,12 @@ public sealed partial class LobbyScreen : CanvasLayer
             frame.AddChild(row);
 
             var idxLbl = ImperialChrome.CreateLabel($"SLOT {i + 1:00}", 11, ImperialChrome.TextMuted);
-            idxLbl.CustomMinimumSize = new Vector2(64f, 0f);
+            idxLbl.CustomMinimumSize = new Vector2(60f, 0f);
             row.AddChild(idxLbl);
+
+            var sqLbl = ImperialChrome.CreateLabel("[SQ 1]", 11, SquadColors[0]);
+            sqLbl.CustomMinimumSize = new Vector2(54f, 0f);
+            row.AddChild(sqLbl);
 
             var nameLbl = ImperialChrome.CreateLabel("AI BACKFILL", 12, ImperialChrome.TextMuted);
             nameLbl.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
@@ -332,6 +377,7 @@ public sealed partial class LobbyScreen : CanvasLayer
             {
                 Frame = frame,
                 IndexLabel = idxLbl,
+                SquadBadge = sqLbl,
                 NameLabel = nameLbl,
                 RoleBadge = roleLbl,
                 ReadyBadge = readyLbl
@@ -392,7 +438,23 @@ public sealed partial class LobbyScreen : CanvasLayer
         };
         seedRow.AddChild(_randomSeedBtn);
 
-        _applyConfigBtn = ImperialChrome.CreateButton("APPLY MAP & SEED", ImperialChrome.GoldCol, 12, 32f);
+        var squadRow = new HBoxContainer();
+        squadRow.AddThemeConstantOverride("separation", 8);
+        rightCol.AddChild(squadRow);
+        var squadLbl = ImperialChrome.CreateLabel("SQUAD", 12, ImperialChrome.TextMuted);
+        squadLbl.CustomMinimumSize = new Vector2(68f, 0f);
+        squadRow.AddChild(squadLbl);
+        _squadOption = new OptionButton { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        _squadOption.AddItem("FFA (1)", 0);
+        _squadOption.AddItem("DUO (2)", 1);
+        _squadOption.AddItem("TRIO (3)", 2);
+        _squadOption.AddItem("QUAD (4)", 3);
+        _squadOption.Select(2);
+        ImperialChrome.StyleOptionButton(_squadOption, ImperialChrome.CyanCol, 13);
+        _squadOption.ItemSelected += _ => ApplyConfigFromUi();
+        squadRow.AddChild(_squadOption);
+
+        _applyConfigBtn = ImperialChrome.CreateButton("APPLY MAP, SEED & SQUAD", ImperialChrome.GoldCol, 12, 32f);
         _applyConfigBtn.Pressed += ApplyConfigFromUi;
         rightCol.AddChild(_applyConfigBtn);
 
@@ -404,6 +466,10 @@ public sealed partial class LobbyScreen : CanvasLayer
 
         var spacer = new Control { SizeFlagsVertical = Control.SizeFlags.ExpandFill };
         rightCol.AddChild(spacer);
+
+        _switchSquadBtn = ImperialChrome.CreateButton("SWITCH SQUAD  [SQ 1]", SquadColors[0], 13, 36f);
+        _switchSquadBtn.Pressed += OnSwitchSquadPressed;
+        rightCol.AddChild(_switchSquadBtn);
 
         _readyBtn = ImperialChrome.CreateButton("READY UP", ImperialChrome.CyanCol, 14, 42f);
         _readyBtn.Pressed += OnReadyPressed;
@@ -438,6 +504,27 @@ public sealed partial class LobbyScreen : CanvasLayer
         _activeSession.SetLobbyReady(!currentReady);
     }
 
+    private void OnSwitchSquadPressed()
+    {
+        if (_activeSession is null || _activeSession.LobbyState is not { } lobby) return;
+        byte squadSize = (byte)Math.Clamp((int)lobby.SquadSize, 1, 4);
+        if (squadSize <= 1) return;
+
+        int maxSquads = Math.Max(1, (MatchState.ContenderCount + squadSize - 1) / squadSize);
+        int localId = _activeSession.LocalContenderId;
+        byte curSq = 0;
+        for (int i = 0; i < lobby.Slots.Count; i++)
+        {
+            if (lobby.Slots[i].SlotId == localId)
+            {
+                curSq = lobby.Slots[i].SquadId;
+                break;
+            }
+        }
+        byte nextSq = (byte)((curSq + 1) % maxSquads);
+        _activeSession.RequestLobbySquad(nextSq);
+    }
+
     private void OnLaunchPressed()
     {
         _activeSession?.RequestLobbyStart();
@@ -452,9 +539,10 @@ public sealed partial class LobbyScreen : CanvasLayer
         int seed = int.TryParse(_seedEdit.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed)
             ? parsed
             : lobby.SelectedSeed;
+        byte squadSize = (byte)Math.Clamp(_squadOption.Selected + 1, 1, 4);
 
         _seedEdit.ReleaseFocus();
-        _activeSession.RequestLobbyConfig(seed, mapKind);
+        _activeSession.RequestLobbyConfig(seed, mapKind, squadSize);
     }
 
     private static void ApplyRowFrame(PanelContainer frame, Color borderColor, bool highlighted)

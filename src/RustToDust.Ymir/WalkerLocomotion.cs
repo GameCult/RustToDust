@@ -585,6 +585,15 @@ namespace RustToDust.Ymir
         private static bool IsDesertFloorSlab(TerrainField terrain, ulong stableId) =>
             !terrain.IsHeightmapMode && stableId == ArenaSession.GroundStableId;
 
+        private static bool IsHeightfieldStableId(ulong stableId) =>
+            stableId == ArenaSession.GroundStableId ||
+            Box3DPhysicsTileSync.IsHeightfieldTileStableId(stableId);
+
+        private static bool IsBuildingOrCoverStableId(ulong stableId) =>
+            (stableId >= ArenaSession.StaticBoxStableIdBase && stableId < ArenaSession.ContenderStableIdBase) ||
+            (stableId >= Box3DPhysicsTileSync.BuildingTileStableIdBase &&
+             stableId < Box3DPhysicsTileSync.TreeTileStableIdBase);
+
         internal static WalkableSurfaceHit SampleGroundAt(
             TerrainField terrain,
             Box3DSoaWorld? world,
@@ -616,21 +625,23 @@ namespace RustToDust.Ymir
                 ignoreLane: -1,
                 Box3DSoaQueryMask.Static);
 
-            if (!hit.Hit || IsDesertFloorSlab(terrain, hit.StableId) || hit.Point.Y < terrY - 0.35f)
+            if (!hit.Hit ||
+                IsDesertFloorSlab(terrain, hit.StableId) ||
+                Box3DPhysicsTileSync.IsTreeTileStableId(hit.StableId) ||
+                hit.Point.Y < terrY - 0.35f)
             {
                 return new WalkableSurfaceHit(true, terrY, terrN, false);
             }
 
             Vector3 hitN = new(hit.Normal.X, hit.Normal.Y, hit.Normal.Z);
             hitN = hitN.LengthSquared() > 1e-6f ? Vector3.Normalize(hitN) : Vector3.UnitY;
-            bool isBuildingOrCover = hit.StableId >= ArenaSession.StaticBoxStableIdBase &&
-                                     hit.StableId < ArenaSession.ContenderStableIdBase;
+            bool isBuildingOrCover = IsBuildingOrCoverStableId(hit.StableId);
             if (isBuildingOrCover && hit.Point.Y >= terrY - 0.05f)
             {
                 return new WalkableSurfaceHit(true, hit.Point.Y, hitN, true);
             }
 
-            if (hit.StableId == ArenaSession.GroundStableId)
+            if (IsHeightfieldStableId(hit.StableId))
             {
                 if (terrY < hit.Point.Y - 0.05f)
                 {
@@ -924,9 +935,12 @@ namespace RustToDust.Ymir
                 Box3DSoaQueryMask.Static);
 
             bool hasStaticStep = false;
-            if (fwdHit.Hit && !IsDesertFloorSlab(terrain, fwdHit.StableId) && fwdHit.Normal.Y < WalkerState.MaxWalkableNormalY)
+            if (fwdHit.Hit &&
+                !IsDesertFloorSlab(terrain, fwdHit.StableId) &&
+                !Box3DPhysicsTileSync.IsTreeTileStableId(fwdHit.StableId) &&
+                fwdHit.Normal.Y < WalkerState.MaxWalkableNormalY)
             {
-                if (fwdHit.StableId == ArenaSession.GroundStableId)
+                if (IsHeightfieldStableId(fwdHit.StableId))
                 {
                     Vector3 terrHitN = WalkerState.SampleTerrainNormal(terrain, fwdHit.Point.X, fwdHit.Point.Z);
                     if (terrHitN.Y < WalkerState.MaxWalkableNormalY)
@@ -1025,7 +1039,9 @@ namespace RustToDust.Ymir
 
             bool staticValid = false;
             float staticDownEndY = float.NegativeInfinity;
-            if (downHit.Hit && !IsDesertFloorSlab(terrain, downHit.StableId))
+            if (downHit.Hit &&
+                !IsDesertFloorSlab(terrain, downHit.StableId) &&
+                !Box3DPhysicsTileSync.IsTreeTileStableId(downHit.StableId))
             {
                 staticDownEndY = acrossPos.Y - downSpan * downHit.Fraction;
                 var lipTop = SampleGroundAt(
@@ -1149,12 +1165,13 @@ namespace RustToDust.Ymir
 
                     bool hasStatic = downHit.Hit &&
                                      !IsDesertFloorSlab(terrain, downHit.StableId) &&
+                                     !Box3DPhysicsTileSync.IsTreeTileStableId(downHit.StableId) &&
                                      (downHit.Normal.Y >= WalkerState.MaxWalkableNormalY ||
-                                      (downHit.StableId == ArenaSession.GroundStableId && terrN.Y >= groundMinNy));
+                                      (IsHeightfieldStableId(downHit.StableId) && terrN.Y >= groundMinNy));
                     float staticCenterY = hasStatic
                         ? castStart.Y - castSpan * downHit.Fraction + 0.005f
                         : float.NegativeInfinity;
-                    if (hasStatic && downHit.StableId == ArenaSession.GroundStableId && terrY < staticCenterY - physHalfH - 0.05f)
+                    if (hasStatic && IsHeightfieldStableId(downHit.StableId) && terrY < staticCenterY - physHalfH - 0.05f)
                     {
                         hasStatic = false;
                     }
@@ -1237,9 +1254,10 @@ namespace RustToDust.Ymir
 
             float gTerrY = terrain.SampleHeight(pos.X, pos.Z);
             Vector3 gTerrN = WalkerState.SampleTerrainNormal(terrain, pos.X, pos.Z);
-            bool staticIsHeightfield = catHit.Hit && catHit.StableId == ArenaSession.GroundStableId && terrain.IsHeightmapMode;
+            bool staticIsHeightfield = catHit.Hit && IsHeightfieldStableId(catHit.StableId) && terrain.IsHeightmapMode;
             bool staticGround = catHit.Hit &&
                                 !IsDesertFloorSlab(terrain, catHit.StableId) &&
+                                !Box3DPhysicsTileSync.IsTreeTileStableId(catHit.StableId) &&
                                 (catHit.Normal.Y >= WalkerState.MaxWalkableNormalY ||
                                  (staticIsHeightfield && gTerrN.Y >= WalkerState.MaxCliffGuardNormalY));
             Vector3 staticNorm = staticGround

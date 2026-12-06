@@ -2,7 +2,10 @@
 __pycache__/
 /out/
 /scratch/
+/dist/
 bin/
 obj/
+artifacts/
+build/
 .godot/
 .vs/

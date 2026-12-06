@@ -18,7 +18,8 @@ namespace RustToDust.Net
             int maxHumans = MatchState.ContenderCount,
             bool startInLobby = false,
             string serverName = "Rust to Dust",
-            int minHumansToStart = 1)
+            int minHumansToStart = 1,
+            byte squadSize = 1)
         {
             _host = new ServerMatchHost(
                 bindAddress,
@@ -31,7 +32,8 @@ namespace RustToDust.Net
                 hostContenderId: 0,
                 startInLobby: startInLobby,
                 serverName: serverName,
-                minHumansToStart: minHumansToStart);
+                minHumansToStart: minHumansToStart,
+                squadSize: squadSize);
         }
 
         public ServerMatchHost Host => _host;
@@ -44,7 +46,10 @@ namespace RustToDust.Net
                 ? ClientMatchOutcome.Active
                 : _host.Session.State.Phase == MatchPhase.Active
                     ? ((LocalContender.Alive || LocalContender.WaitingForRespawn) ? ClientMatchOutcome.Active : ClientMatchOutcome.Defeat)
-                    : (_host.Session.State.WinnerContenderId == 0 ? ClientMatchOutcome.Victory : ClientMatchOutcome.Defeat);
+                    : ((_host.Session.State.WinnerContenderId == 0 ||
+                        (_host.Session.State.WinnerContenderId.HasValue && _host.Session.State.AreAllies(0, _host.Session.State.WinnerContenderId.Value)))
+                        ? ClientMatchOutcome.Victory
+                        : ClientMatchOutcome.Defeat);
 
         public int LocalDetectedByCount =>
             _host.Session.State.ObserverStates.TryGetValue(0, out var obs) ? obs.DetectedByCount : 0;
@@ -89,11 +94,15 @@ namespace RustToDust.Net
         public bool RequestEquipCargo(int cargoIndex, string hardpointId) =>
             _host.TryEquipHostCargo(cargoIndex, hardpointId);
 
+        public void RepairArenaScars() => _host.RepairArenaScars();
+
         public void RequestNewMatch(int seed, ArenaMapKind mapKind) =>
             _host.ResetMatch(seed, mapKind);
 
         public bool SetLobbyReady(bool ready) => _host.SetLobbyReady(0, ready);
         public bool RequestLobbyConfig(int seed, ArenaMapKind mapKind) => _host.ConfigureLobby(0, seed, mapKind);
+        public bool RequestLobbyConfig(int seed, ArenaMapKind mapKind, byte squadSize) => _host.ConfigureLobby(0, seed, mapKind, squadSize);
+        public bool RequestLobbySquad(byte targetSquadId) => _host.MovePeerToSquad(0, targetSquadId);
         public bool RequestLobbyStart() => _host.LaunchFromLobby(0);
 
         public (Vector3 Pos, Quaternion Rot, Vector3 Vel) GetInterpolatedContenderPose(int contenderId, float alpha) =>
@@ -107,7 +116,7 @@ namespace RustToDust.Net
 
         public ClientRayHit CastWorldRayClosest(Vector3 origin, Vector3 translation)
         {
-            var hit = _host.Session.World.CastRayClosest((origin.X, origin.Y, origin.Z), (translation.X, translation.Y, translation.Z));
+            var hit = _host.Session.CastWorldRayClosest(origin, translation);
             return new ClientRayHit(
                 hit.Hit,
                 hit.StableId,

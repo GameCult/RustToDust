@@ -21,6 +21,11 @@ public partial class AtmosphereSystem : Node
     private CanvasLayer _filmGrainLayer = null!;
     private ColorRect _filmGrainRect = null!;
     private ShaderMaterial _filmGrainMat = null!;
+    private Texture3Drd? _flowTexRd;
+    private ImageTexture3D? _dummyFlowTex;
+    private VolumetricCompositorEffect? _volumetricEffect;
+    private Compositor? _compositor;
+    private VolumetricEmitterPool _emitterPool = new();
     private bool _initialized;
 
     public WorldEnvironment WorldEnvironment => _worldEnv;
@@ -29,6 +34,8 @@ public partial class AtmosphereSystem : Node
     public FogVolume ValleyFogVolume => _valleyFog;
     public CanvasLayer FilmGrainLayer => _filmGrainLayer;
     public AtmosphereLutBaker.BakedAtmosphere? CurrentBaked { get; private set; }
+    public VolumetricCompositorEffect? VolumetricEffect => _volumetricEffect;
+    public VolumetricEmitterPool EmitterPool => _emitterPool;
 
     public override void _Ready()
     {
@@ -58,14 +65,24 @@ public partial class AtmosphereSystem : Node
         {
             BackgroundMode = Godot.Environment.BGMode.Sky,
             Sky = _sky,
-            AmbientLightSource = Godot.Environment.AmbientSource.Sky,
-            AmbientLightEnergy = 0.48f,
+            AmbientLightSource = Godot.Environment.AmbientSource.Disabled,
+            AmbientLightEnergy = 0.0f,
+
+            // Option 1 (Low-Gamma): SDFGI multi-bounce + occlusion with zero flat ambient
+            SdfgiEnabled = true,
+            SdfgiUseOcclusion = true,
+            SdfgiReadSkyLight = true,
+            SdfgiBounceFeedback = 0.60f,
+            SdfgiCascades = 3,
+            SdfgiMinCellSize = 0.8f,
+            SdfgiYScale = Godot.Environment.SdfgiyScale.Scale75Percent,
+            SdfgiEnergy = 0.85f,
 
             // AgX tonemapping preserves orange/amber combat hues while rolling off HDR emitters smoothly
             TonemapMode = Godot.Environment.ToneMapper.Agx,
             TonemapAgxWhite = 6.0f,
-            TonemapAgxContrast = 1.22f,
-            TonemapExposure = 1.0f,
+            TonemapAgxContrast = 1.50f,
+            TonemapExposure = 0.84f,
 
             // Normalized additive bloom strictly above GlowHdrThreshold=1.0 (zero diffuse screen smear)
             GlowEnabled = true,
@@ -100,7 +117,7 @@ public partial class AtmosphereSystem : Node
             VolumetricFogEnabled = true,
             VolumetricFogTemporalReprojectionEnabled = true,
             VolumetricFogTemporalReprojectionAmount = 0.88f,
-            VolumetricFogAmbientInject = 0.25f,
+            VolumetricFogAmbientInject = 0.0f,
             VolumetricFogSkyAffect = 0.10f,
 
             // Tier 2: Far aerial perspective (340/400m .. horizon peaks)
@@ -122,6 +139,38 @@ public partial class AtmosphereSystem : Node
             Name = "WorldEnv",
             Environment = _env
         };
+
+        Vector3 defaultInvExtent = new(
+            1f / (VolumetricCompositorEffect.FlowDimX * VolumetricCompositorEffect.FlowVoxelSizeMeters),
+            1f / (VolumetricCompositorEffect.FlowDimY * VolumetricCompositorEffect.FlowVoxelSizeMeters),
+            1f / (VolumetricCompositorEffect.FlowDimZ * VolumetricCompositorEffect.FlowVoxelSizeMeters));
+        RegisterGlobalParamIfMissing("rtd_flow_origin", RenderingServer.GlobalShaderParameterType.Vec3, Vector3.Zero);
+        RegisterGlobalParamIfMissing("rtd_flow_inv_extent", RenderingServer.GlobalShaderParameterType.Vec3, defaultInvExtent);
+
+        if (RenderingServer.GetRenderingDevice() is not null)
+        {
+            RenderingServer.GISetUseHalfResolution(true);
+            RenderingServer.EnvironmentSetSdfgiRayCount(RenderingServer.EnvironmentSdfgiRayCount.Count4);
+            RenderingServer.EnvironmentSetSdfgiFramesToConverge(RenderingServer.EnvironmentSdfgiFramesToConverge.In10Frames);
+            RenderingServer.EnvironmentSetSdfgiFramesToUpdateLight(RenderingServer.EnvironmentSdfgiFramesToUpdateLight.In8Frames);
+            _flowTexRd = new Texture3Drd();
+            RegisterGlobalParamIfMissing("rtd_flow_field", RenderingServer.GlobalShaderParameterType.Sampler3D, _flowTexRd);
+            _volumetricEffect = new VolumetricCompositorEffect(_flowTexRd, _emitterPool);
+            _compositor = new Compositor
+            {
+                CompositorEffects = new Godot.Collections.Array<CompositorEffect> { _volumetricEffect }
+            };
+            _worldEnv.Compositor = _compositor;
+        }
+        else
+        {
+            var dummyImg = Image.CreateEmpty(1, 1, false, Image.Format.Rgbah);
+            dummyImg.SetPixel(0, 0, new Color(0f, 0f, 0f, 0f));
+            _dummyFlowTex = new ImageTexture3D();
+            _dummyFlowTex.Create(Image.Format.Rgbah, 1, 1, 1, false, new Godot.Collections.Array<Image> { dummyImg });
+            RegisterGlobalParamIfMissing("rtd_flow_field", RenderingServer.GlobalShaderParameterType.Sampler3D, _dummyFlowTex);
+        }
+
         AddChild(_worldEnv);
 
         _sun = new DirectionalLight3D
@@ -161,6 +210,7 @@ public partial class AtmosphereSystem : Node
             ?? throw new InvalidOperationException("Failed to load res://film_grain.gdshader");
         _filmGrainMat = new ShaderMaterial { Shader = grainShader };
         _filmGrainMat.SetShaderParameter("grain_strength", 0.018f);
+        _filmGrainMat.SetShaderParameter("post_gamma", 1.32f);
 
         _filmGrainLayer = new CanvasLayer
         {
@@ -214,9 +264,9 @@ public partial class AtmosphereSystem : Node
         _env.VolumetricFogDensity = preset.VolumetricFogDensity;
         _env.VolumetricFogDetailSpread = preset.VolumetricFogDetailSpread;
         _env.VolumetricFogAnisotropy = preset.VolumetricFogAnisotropy;
-        _env.VolumetricFogEmissionEnergy = preset.VolumetricFogEmissionEnergy;
+        _env.VolumetricFogEmissionEnergy = 0f;
         _env.VolumetricFogAlbedo = haze;
-        _env.VolumetricFogEmission = new Color(haze.R * 0.45f, haze.G * 0.45f, haze.B * 0.45f, 1.0f);
+        _env.VolumetricFogEmission = Colors.Black;
 
         _valleyFog.Size = preset.ValleyVolumeSize;
         _valleyFog.Position = preset.ValleyVolumePosition;
@@ -224,7 +274,7 @@ public partial class AtmosphereSystem : Node
         _valleyFogMat.HeightFalloff = preset.ValleyVolumeHeightFalloff;
         _valleyFogMat.EdgeFade = preset.ValleyVolumeEdgeFade;
         _valleyFogMat.Albedo = haze;
-        _valleyFogMat.Emission = new Color(haze.R * 0.35f, haze.G * 0.35f, haze.B * 0.35f, 1.0f);
+        _valleyFogMat.Emission = Colors.Black;
 
         _env.FogLightColor = haze;
         _env.FogDepthBegin = preset.DepthFogBegin;
@@ -233,5 +283,106 @@ public partial class AtmosphereSystem : Node
         _env.FogDensity = preset.DepthFogDensity;
         _env.FogAerialPerspective = preset.DepthFogAerialPerspective;
         _env.FogSunScatter = preset.DepthFogSunScatter;
+
+        if (_volumetricEffect is not null)
+        {
+            Color ambCol = new(
+                MathF.Max(0.10f, haze.R * 0.55f),
+                MathF.Max(0.12f, haze.G * 0.55f),
+                MathF.Max(0.14f, haze.B * 0.58f));
+            _volumetricEffect.SetAtmosphere(
+                baked.SunDirection,
+                baked.SunLightEnergy,
+                baked.SunLightColor,
+                ambCol,
+                extinctionScale: mapKind == ArenaMapKind.Sion ? 0.95f : 0.85f);
+        }
+    }
+
+    public void BindEmitterPool(VolumetricEmitterPool pool)
+    {
+        _emitterPool = pool ?? throw new ArgumentNullException(nameof(pool));
+        _volumetricEffect?.SetEmitterPool(pool);
+    }
+
+    public void ApplyGraphicsSettings(GraphicsSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        EnsureInitialized();
+
+        _volumetricEffect?.ApplyGraphicsSettings(settings);
+
+        SdfgiSettingsConfig sdfgi = GraphicsSettings.GetSdfgiConfig(settings.SdfgiQuality);
+        _env.SdfgiEnabled = sdfgi.Enabled;
+        if (sdfgi.Enabled)
+        {
+            _env.SdfgiMinCellSize = sdfgi.MinCellSize;
+            _env.SdfgiCascades = sdfgi.Cascades;
+        }
+
+        if (RenderingServer.GetRenderingDevice() is not null)
+        {
+            RenderingServer.GISetUseHalfResolution(sdfgi.HalfResolution);
+            RenderingServer.EnvironmentSetSdfgiRayCount(
+                sdfgi.RayCount >= 8
+                    ? RenderingServer.EnvironmentSdfgiRayCount.Count8
+                    : RenderingServer.EnvironmentSdfgiRayCount.Count4);
+        }
+    }
+
+    public override void _ExitTree()
+    {
+        if (_worldEnv is not null && GodotObject.IsInstanceValid(_worldEnv))
+        {
+            _worldEnv.Compositor = null;
+        }
+        if (_flowTexRd is not null)
+        {
+            _flowTexRd.TextureRdRid = new Rid();
+        }
+        if (AreFlowGlobalsRegistered && RenderingServer.Singleton is not null)
+        {
+            _dummyFlowTex ??= CreateDummyFlowTexture();
+            RenderingServer.GlobalShaderParameterSet("rtd_flow_field", _dummyFlowTex);
+        }
+        if (_volumetricEffect is not null)
+        {
+            _volumetricEffect.Enabled = false;
+            if (RenderingServer.GetRenderingDevice() is not null)
+            {
+                RenderingServer.CallOnRenderThread(Callable.From(_volumetricEffect.DisposeRdResources));
+                RenderingServer.ForceSync();
+            }
+        }
+    }
+
+    private static ImageTexture3D CreateDummyFlowTexture()
+    {
+        var dummyImg = Image.CreateEmpty(1, 1, false, Image.Format.Rgbah);
+        dummyImg.SetPixel(0, 0, new Color(0f, 0f, 0f, 0f));
+        var tex = new ImageTexture3D();
+        tex.Create(Image.Format.Rgbah, 1, 1, 1, false, new Godot.Collections.Array<Image> { dummyImg });
+        return tex;
+    }
+
+    private static readonly System.Collections.Generic.HashSet<string> RegisteredGlobals = new();
+    public static bool AreFlowGlobalsRegistered =>
+        RegisteredGlobals.Contains("rtd_flow_field") &&
+        RegisteredGlobals.Contains("rtd_flow_origin") &&
+        RegisteredGlobals.Contains("rtd_flow_inv_extent");
+
+    private static void RegisterGlobalParamIfMissing(
+        StringName name,
+        RenderingServer.GlobalShaderParameterType type,
+        Variant defaultValue)
+    {
+        string key = name.ToString();
+        if (RegisteredGlobals.Contains(key))
+        {
+            RenderingServer.GlobalShaderParameterSet(name, defaultValue);
+            return;
+        }
+        RegisteredGlobals.Add(key);
+        RenderingServer.GlobalShaderParameterAdd(name, type, defaultValue);
     }
 }

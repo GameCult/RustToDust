@@ -203,11 +203,11 @@ public partial class Smoke : Node
             }
         }
 
-        // Regression check (Finding 4): 4-tile boundary crater at (0, 0) bakes all 4 tiles on Sync#1 (<= 0.20m error on all 4 quadrants)
-        // and passive Track throttling preserves DirtyTileMask until all tiles are baked without skipping via _rebakeCursor.
+        // Regression check: 4-tile boundary crater at (0, 0) bakes all 4 tiles on Sync#1 (<= 0.20m error on all 4 quadrants)
+        // and passive Track throttling (MaxDirtyRebakesPerSync=4) preserves pending visual versions until all tiles are baked without skipping via _rebakeCursor.
         {
             // Flush any lingering track rebakes first so baseline is clean
-            for (int flush = 0; flush < 32 && _main.Session.ViewState.Terrain.DirtyTileMask != 0UL; flush++)
+            for (int flush = 0; flush < 32 && _main.Terrain.CountPendingDirtyVisualTiles(_main.Session.ViewState.Terrain) > 0; flush++)
             {
                 _main.Terrain.Sync(_main.Session.ViewState.Terrain);
             }
@@ -229,8 +229,8 @@ public partial class Smoke : Node
             _main.Terrain.Sync(_main.Session.ViewState.Terrain); // Sync#1
             Check(_main.Terrain.DirtyRebakes == rebakes4Before + 4,
                 $"Expected 4-tile boundary crater at (0,0) to bake all 4 tiles on Sync#1, got {_main.Terrain.DirtyRebakes - rebakes4Before}");
-            Check(_main.Session.ViewState.Terrain.StructuralDirtyTileMask == 0UL,
-                "Expected StructuralDirtyTileMask == 0 after Sync#1 on 4-tile boundary crater");
+            Check(_main.Terrain.CountPendingDirtyVisualTiles(_main.Session.ViewState.Terrain) == 0,
+                "Expected 0 pending dirty tiles after Sync#1 on 4-tile boundary crater");
 
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
@@ -252,21 +252,23 @@ public partial class Smoke : Node
                 }
             }
 
-            // Stamp 3 passive tracks in adjacent tiles so _rebakeCursor must advance across Sync#1 and Sync#2 without skipping
+            // Stamp 5 passive tracks in distinct tiles so _rebakeCursor advances across Sync#1 (4) and Sync#2 (1) without skipping
             int rebakesTrackBefore = _main.Terrain.DirtyRebakes;
             _main.Session.ViewState.Terrain.StampTrack(-480f, -480f, 0f, 2f, 3f);
             _main.Session.ViewState.Terrain.StampTrack(-288f, -480f, 0f, 2f, 3f);
             _main.Session.ViewState.Terrain.StampTrack(-96f, -480f, 0f, 2f, 3f);
+            _main.Session.ViewState.Terrain.StampTrack(96f, -480f, 0f, 2f, 3f);
+            _main.Session.ViewState.Terrain.StampTrack(288f, -480f, 0f, 2f, 3f);
             _main.Terrain.Sync(_main.Session.ViewState.Terrain);
-            Check(_main.Terrain.DirtyRebakes == rebakesTrackBefore + 2,
-                $"Expected Sync#1 to throttle 3 passive tracks to 2 rebakes, got {_main.Terrain.DirtyRebakes - rebakesTrackBefore}");
-            Check(_main.Session.ViewState.Terrain.DirtyTileMask != 0UL,
-                "Expected DirtyTileMask to stay non-zero while 1 passive track tile remains dirty");
+            Check(_main.Terrain.DirtyRebakes == rebakesTrackBefore + 4,
+                $"Expected Sync#1 to throttle 5 passive tracks to 4 rebakes, got {_main.Terrain.DirtyRebakes - rebakesTrackBefore}");
+            Check(_main.Terrain.CountPendingDirtyVisualTiles(_main.Session.ViewState.Terrain) == 1,
+                "Expected 1 pending dirty track tile remaining after Sync#1");
             _main.Terrain.Sync(_main.Session.ViewState.Terrain);
-            Check(_main.Terrain.DirtyRebakes == rebakesTrackBefore + 3,
-                $"Expected Sync#2 to bake remaining 3rd passive track tile without _rebakeCursor skip, got {_main.Terrain.DirtyRebakes - rebakesTrackBefore}");
-            Check(_main.Session.ViewState.Terrain.DirtyTileMask == 0UL,
-                "Expected DirtyTileMask == 0 after all passive track tiles baked");
+            Check(_main.Terrain.DirtyRebakes == rebakesTrackBefore + 5,
+                $"Expected Sync#2 to bake remaining 5th passive track tile without _rebakeCursor skip, got {_main.Terrain.DirtyRebakes - rebakesTrackBefore}");
+            Check(_main.Terrain.CountPendingDirtyVisualTiles(_main.Session.ViewState.Terrain) == 0,
+                "Expected 0 pending dirty tiles after all passive track tiles baked");
         }
 
         _main.SetPhysicsProcess(true);
@@ -279,6 +281,7 @@ public partial class Smoke : Node
         await VerifyOrbitalDropSequenceAsync();
         await VerifyCut7bModularOrdnanceAsync();
         VerifyForwardPlusAtmosphere();
+        await VerifyGpuSparksRenderAsync(isHeadless);
     }
 
     private async Task VerifyHudAndShadersAsync(bool isHeadless)
@@ -286,15 +289,23 @@ public partial class Smoke : Node
         var invShader = _main.Hud.Schematic.ShaderMaterial.Shader;
         Check(invShader is not null && !string.IsNullOrWhiteSpace(invShader.Code),
             "inventory_grid.gdshader failed to load");
+        Check(_main.Hud.HbCanvas is not null, "Expected Hud.HbCanvas to be initialized");
 
-        int chromeCount = 0;
-        foreach (var mat in _main.Hud.GetChromeMaterials())
+        // Warm up HUD HbGpuCanvas and verify steady-state Sync allocates zero managed bytes
+        _main.Hud.Sync(_main.Session);
+        _main.Hud.Sync(_main.Session);
+        _main.Hud.Sync(_main.Session);
+        Check(_main.Hud.HbCanvas!.LastQuadCount > 50,
+            $"Expected Hud.HbCanvas.LastQuadCount > 50 after Sync, got {_main.Hud.HbCanvas.LastQuadCount}");
+        long gcBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 16; i++)
         {
-            chromeCount++;
-            Check(mat.Shader is not null && !string.IsNullOrWhiteSpace(mat.Shader.Code),
-                $"panel_chrome.gdshader failed to load on HUD panel #{chromeCount}");
+            _main.Hud.Sync(_main.Session);
         }
-        Check(chromeCount == 6, $"Expected 6 ChromePanel materials on HUD, got {chromeCount}");
+        long gcAfter = GC.GetAllocatedBytesForCurrentThread();
+        long gcDelta = gcAfter - gcBefore;
+        GD.Print($"SMOKE INFO: Steady-state Hud.Sync x16 managed allocs={gcDelta} B");
+        Check(gcDelta == 0, $"Expected 0 B managed allocations across steady-state Hud.Sync x16, got {gcDelta} B");
 
         // Pack a real Ironclad chassis with mounted modules, thermal gradient, stripped cell, and active hit-pulse
         var testGrid = new ChassisGrid(Catalog.Ironclad);
@@ -487,7 +498,7 @@ public partial class Smoke : Node
         Check(raptorHoleScanned > 1000, $"Expected > 1000 inactive hole pixels scanned on Raptor, got {raptorHoleScanned}");
         Check(raptorHoleLit == 0, $"Expected 0 lit/opaque pixels in inactive Raptor cell holes, got {raptorHoleLit}");
 
-        // Finding 5 GPU check: LabelsOverlay redraws on temp-only change & compatibility highlights update when Cargo[0] swaps at unchanged index 0
+        // Cut 14b GPU check: HbGpuCanvas overlay re-emits on temp-only change & compatibility highlights update when Cargo[0] swaps at unchanged index 0
         {
             raptorGrid.Cargo.Clear();
             Check(raptorGrid.TryAddCargo(Catalog.Autocannon), "Expected Autocannon in Raptor Cargo[0]");
@@ -495,8 +506,8 @@ public partial class Smoke : Node
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
 
-            int drawCountBeforeTemp = vpGrid.LabelsDrawCount;
-            string? tagBeforeTemp = vpGrid.GetLastDrawnLabel("hp.engine.chest");
+            int emitCountBeforeTemp = vpGrid.OverlayEmitCount;
+            string? tagBeforeTemp = vpGrid.GetLastEmittedLabel("hp.engine.chest");
             var cargoImgWeapon = gridVp.GetTexture().GetImage();
 
             // Temp-only change (no armor hit, no mount change)
@@ -506,10 +517,10 @@ public partial class Smoke : Node
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
 
-            int drawCountAfterTemp = vpGrid.LabelsDrawCount;
-            string? tagAfterTemp = vpGrid.GetLastDrawnLabel("hp.engine.chest");
-            Check(drawCountAfterTemp > drawCountBeforeTemp,
-                $"Expected LabelsOverlay to redraw on temp-only change ({drawCountBeforeTemp} -> {drawCountAfterTemp})");
+            int emitCountAfterTemp = vpGrid.OverlayEmitCount;
+            string? tagAfterTemp = vpGrid.GetLastEmittedLabel("hp.engine.chest");
+            Check(emitCountAfterTemp > emitCountBeforeTemp,
+                $"Expected InventoryGridControl HbGpu overlay to re-emit on temp-only change ({emitCountBeforeTemp} -> {emitCountAfterTemp})");
             Check(!string.Equals(tagBeforeTemp, tagAfterTemp, StringComparison.Ordinal),
                 $"Expected engine temp label text to update on temp-only change ('{tagBeforeTemp}' -> '{tagAfterTemp}')");
 
@@ -524,47 +535,31 @@ public partial class Smoke : Node
             GD.Print($"SMOKE INFO: InventoryGrid Cargo[0] swap diff pixels={cargoDiff}, label '{tagBeforeTemp}'->'{tagAfterTemp}'");
             Check(cargoDiff > 50,
                 $"Expected Cargo[0] replacement at unchanged index 0 to update compatibility highlight pixels (>50), got {cargoDiff}");
+            Check(vpGrid.StandaloneCanvas is { LastDrawCallCount: 1 },
+                $"Expected standalone InventoryGridControl HbGpuCanvas to render in 1 draw call, got {vpGrid.StandaloneCanvas?.LastDrawCallCount ?? -1}");
         }
 
         gridVp.QueueFree();
 
-        // GPU verification for panel_chrome.gdshader
-        var chromeVp = new SubViewport
-        {
-            Size = new Vector2I(240, 120),
-            TransparentBg = true,
-            RenderTargetUpdateMode = SubViewport.UpdateMode.Always
-        };
-        var chromeShader = GD.Load<Shader>("res://panel_chrome.gdshader");
-        var chromeMat = new ShaderMaterial { Shader = chromeShader };
-        chromeMat.SetShaderParameter("rect_size", new Vector2(240f, 120f));
-        chromeMat.SetShaderParameter("accent_color", Color.FromHtml("#e08a4a"));
-        var chromeImgTex = Image.CreateEmpty(1, 1, false, Image.Format.Rgba8);
-        chromeImgTex.SetPixel(0, 0, Colors.White);
-        var chromeRect = new TextureRect
-        {
-            Texture = ImageTexture.CreateFromImage(chromeImgTex),
-            Size = new Vector2(240f, 120f),
-            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
-            StretchMode = TextureRect.StretchModeEnum.Scale,
-            Material = chromeMat
-        };
-        chromeVp.AddChild(chromeRect);
-        AddChild(chromeVp);
-
+        // Cut 14b Vulkan single-draw-call verification on live Hud.HbCanvas
+        _main.Hud.Sync(_main.Session);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-
-        var chromeImg = chromeVp.GetTexture().GetImage();
-        int chromeOpaque = CountNonZeroAlphaPixels(chromeImg, 0.08f);
-        Color cornerPx = chromeImg.GetPixel(2, 2);
-        Color centerPx = chromeImg.GetPixel(120, 60);
-        GD.Print($"SMOKE INFO: panel_chrome GPU opaque={chromeOpaque}, corner={cornerPx}, center={centerPx}");
-        Check(chromeOpaque > 10000, $"Expected > 10000 rendered pixels from panel_chrome.gdshader, got {chromeOpaque}");
-        Check(cornerPx.R > centerPx.R + 0.25f,
-            $"Expected L-bracket corner pixel ({cornerPx}) to be accented brighter than panel center ({centerPx})");
-
-        chromeVp.QueueFree();
+        var hudHb = _main.Hud.HbCanvas;
+        Check(hudHb.LastDrawCallCount == 1, $"Expected Hud.HbCanvas LastDrawCallCount == 1, got {hudHb.LastDrawCallCount}");
+        Check(hudHb.TryReadbackRgba8(out byte[] hudRgba, out int hudW, out int hudH),
+            "Expected Hud.HbCanvas.TryReadbackRgba8 to succeed on Vulkan");
+        int hudNonZero = 0;
+        int hudPremulViol = 0;
+        for (int i = 0; i + 3 < hudRgba.Length; i += 4)
+        {
+            byte r = hudRgba[i], g = hudRgba[i + 1], b = hudRgba[i + 2], a = hudRgba[i + 3];
+            if (a > 0) hudNonZero++;
+            if (r > a || g > a || b > a) hudPremulViol++;
+        }
+        GD.Print($"SMOKE INFO: Hud.HbCanvas Vulkan {hudW}x{hudH} quads={hudHb.LastQuadCount}, drawCalls={hudHb.LastDrawCallCount}, nonZeroPx={hudNonZero}, premulViol={hudPremulViol}");
+        Check(hudNonZero > 4000, $"Expected > 4000 rendered pixels in Hud.HbCanvas, got {hudNonZero}");
+        Check(hudPremulViol == 0, $"Expected 0 premul violations in Hud.HbCanvas, got {hudPremulViol}");
     }
 
     private async Task MaybeCapturePreviewAsync(bool isHeadless)
@@ -1163,7 +1158,7 @@ public partial class Smoke : Node
                 $"Expected PomDecalPool to hold >= 1 active decal, got {_main.Arena.PomDecals.ActiveCount}");
 
             _main.Hud.PushTestHitArc(localC.X + 20f, localC.Z + 10f, WeaponVisualClass.Explosive);
-            Check(_main.Hud.ActiveHitArcCount >= 1, "Expected CrosshairOverlay to accept incoming hit arc");
+            Check(_main.Hud.ActiveHitArcCount >= 1, "Expected Hud HbGpuCanvas to accept incoming hit arc");
         }
 
         // 11. Finding 1: Merged MultiMeshPartPool meshes preserve real non-white material albedos and intact COLOR_0.R AO
@@ -1236,11 +1231,34 @@ public partial class Smoke : Node
                 $"Expected zero StandardMaterial3D duplicates, got {VehicleVisualInstance.PerfMaterialDupCount}");
         }
 
-        // 12. Cut 5d-2: Unified SimEvent -> ParticlePool idempotency + OmniLight3D[4] cap + CameraJuice zero-idle-jitter + Hud X-flash & vignette
+        // 12. Cut 5d-2 + Cut 10b: Unified SimEvent -> GpuSparksSystem + VolumetricEmitterPool idempotency + OmniLight3D[2] cap + global rtd_flow_field + CameraJuice + Hud X-flash
         {
             var particles = _main.Arena.Particles;
+            var volumetrics = _main.Arena.Volumetrics;
+            var gpuSparks = _main.Arena.GpuSparks;
             particles.ClearAll();
-            int beforeCount = particles.ActiveParticleCount;
+            volumetrics.ClearAll();
+            gpuSparks.ClearAll();
+
+            // Verify Cut 10b structural subtraction & GPUParticles3D / global shader param wiring
+            Check(!FileAccess.FileExists("res://particle_billboard.gdshader"),
+                "Expected obsolete particle_billboard.gdshader to be deleted");
+            int particleMmiCount = 0;
+            foreach (Node ch in particles.GetChildren())
+            {
+                if (ch is MultiMeshInstance3D) particleMmiCount++;
+            }
+            Check(particleMmiCount == 0,
+                $"Expected zero MultiMeshInstance3D nodes inside collapsed ParticlePool, found {particleMmiCount}");
+            Check(gpuSparks.ParticlesNode.Amount == GpuSparksSystem.Capacity && gpuSparks.ParticlesNode.AmountRatio == 0.0f,
+                $"Expected GpuSparksSystem Amount={GpuSparksSystem.Capacity} AmountRatio=0.0f, got {gpuSparks.ParticlesNode.Amount} ratio={gpuSparks.ParticlesNode.AmountRatio}");
+
+            Check(AtmosphereSystem.AreFlowGlobalsRegistered,
+                "Expected global rtd_flow_* shader parameters registered in AtmosphereSystem");
+
+            int beforeSparks = gpuSparks.TotalEmittedCount;
+            int beforeVol = volumetrics.ActiveEmitterCount;
+            int beforeImp = volumetrics.ActiveImpulseCount;
 
             int tracerId = _main.Session.ViewState.AllocateTracerId();
             var localC = _main.Session.LocalContender;
@@ -1265,15 +1283,17 @@ public partial class Smoke : Node
             var simBatch = new List<ISimEvent> { shotEvent };
             var emptyFootsteps = new List<FootstepPulse>();
             _main.Arena.ConsumeEvents(_main.Session, simBatch, emptyFootsteps, 0f, _main.SampleCurrentMapGroundTint);
-            int afterFirst = particles.ActiveParticleCount;
-            Check(afterFirst == beforeCount + 5,
-                $"Expected recoilless ShotFiredEvent #{tracerId} to spawn 1 muzzle starburst + 4 smoke puffs (+5 particles), got +{afterFirst - beforeCount}");
+            int afterSparks = gpuSparks.TotalEmittedCount;
+            int afterVol = volumetrics.ActiveEmitterCount;
+            int afterImp = volumetrics.ActiveImpulseCount;
+            Check(afterSparks >= beforeSparks + 1 && afterVol >= beforeVol + 1 && afterImp >= beforeImp + 1,
+                $"Expected recoilless ShotFiredEvent #{tracerId} to emit GPU muzzle flash/sparks (+{afterSparks - beforeSparks}), volumetric breech puff (+{afterVol - beforeVol}), and flow impulse (+{afterImp - beforeImp})");
 
             // Re-consume with dt=0: idempotent TracerId dedupe must NOT double-emit
             _main.Arena.ConsumeEvents(_main.Session, simBatch, emptyFootsteps, 0f, _main.SampleCurrentMapGroundTint);
             _main.Arena.ConsumeEvents(_main.Session, simBatch, emptyFootsteps, 0f, _main.SampleCurrentMapGroundTint);
-            Check(particles.ActiveParticleCount == afterFirst,
-                $"Expected duplicate ShotFiredEvent #{tracerId} across dt=0 frames to spawn once, got {afterFirst} -> {particles.ActiveParticleCount}");
+            Check(gpuSparks.TotalEmittedCount == afterSparks && volumetrics.ActiveEmitterCount == afterVol && volumetrics.ActiveImpulseCount == afterImp,
+                $"Expected duplicate ShotFiredEvent #{tracerId} across dt=0 frames to spawn once, got sparks {afterSparks}->{gpuSparks.TotalEmittedCount}, vol {afterVol}->{volumetrics.ActiveEmitterCount}");
 
             // OmniLight3D[2] pool strictly capped at <= 2 active lights even under 12 simultaneous flashes
             particles.ClearAll();
@@ -1291,8 +1311,10 @@ public partial class Smoke : Node
             Check(particles.FlashLightPoolSize == 2 && particles.ActiveFlashLightCount <= 2 && particles.PeakFlashLightCount <= 2,
                 $"Expected OmniLight3D pool capped at <= 2, got active={particles.ActiveFlashLightCount} peak={particles.PeakFlashLightCount}");
 
-            // Far walker footstep pulse (>70m static LOD, <=110m) still emits terrain-tinted dust in ParticlePool
+            // Far walker footstep pulse (>70m static LOD, <=110m) emits GPU dust motes + optional volumetric puff
             particles.ClearAll();
+            volumetrics.ClearAll();
+            gpuSparks.ClearAll();
             var farStep = new FootstepPulse(
                 IsContender: true,
                 EntityId: 99,
@@ -1302,9 +1324,11 @@ public partial class Smoke : Node
                 LoadG: 1.25f,
                 WorldPos: new System.Numerics.Vector3(pPos.X + 85f, pPos.Y, pPos.Z));
             _main.Arena.ConsumeEvents(_main.Session, Array.Empty<ISimEvent>(), new[] { farStep }, 0f, _main.SampleCurrentMapGroundTint);
-            Check(particles.ActiveParticleCount >= 3,
-                $"Expected far walker (85m > 70m static LOD) footstep to emit dust puffs, got {particles.ActiveParticleCount}");
+            Check(gpuSparks.TotalEmittedCount >= 4 && volumetrics.ActiveEmitterCount >= 1,
+                $"Expected far walker (85m > 70m static LOD) footstep to emit GPU dust motes ({gpuSparks.TotalEmittedCount}) + volumetric puff ({volumetrics.ActiveEmitterCount})");
             particles.ClearAll();
+            volumetrics.ClearAll();
+            gpuSparks.ClearAll();
 
             // CameraJuiceState zero-idle-jitter & ComputeCenterScreenAim invariance under trauma
             var juice = _main.CameraJuice;
@@ -1598,10 +1622,14 @@ public partial class Smoke : Node
             Check(audio.CountActiveUiVoicesForClip("mech_quick_bolt") == 1,
                 $"Expected first ContenderLoadoutEvent (1 -> 2) after ResetForSession to play mech_quick_bolt, got {audio.CountActiveUiVoicesForClip("mech_quick_bolt")}");
 
-            // Finding 3: Out-of-PVS deaths spawn zero phantom particles, lights, or audio
+            // Finding 3: Out-of-PVS deaths spawn zero phantom volumetric emitters, GPU sparks, lights, or audio
             audio.ResetForSession(_main.Session);
             var particles3 = _main.Arena.Particles;
+            var volumetrics3 = _main.Arena.Volumetrics;
+            var gpuSparks3 = _main.Arena.GpuSparks;
             particles3.ClearAll();
+            volumetrics3.ClearAll();
+            gpuSparks3.ClearAll();
             var hiddenSession = new HiddenRemoteDeathsSession(_main.Session);
             var spec0 = _main.Session.ViewState.Spectators.Spectators[0];
             var hiddenDeaths = new ISimEvent[]
@@ -1612,9 +1640,11 @@ public partial class Smoke : Node
             particles3.ConsumeEvents(hiddenSession, hiddenDeaths, listener, hasCam: true, _main.SampleCurrentMapGroundTint);
             particles3.AdvanceAndCommit(0f);
             audio.ConsumeSimEvents(hiddenSession, hiddenDeaths, listener);
-            Check(particles3.ActiveParticleCount == 0 && particles3.ActiveFlashLightCount == 0 && audio.ActiveOneShotVoiceCount == 0,
-                $"Expected out-of-PVS deaths to spawn 0 VFX/SFX, got particles={particles3.ActiveParticleCount} lights={particles3.ActiveFlashLightCount} voices={audio.ActiveOneShotVoiceCount}");
+            Check(gpuSparks3.TotalEmittedCount == 0 && volumetrics3.ActiveEmitterCount == 0 && particles3.ActiveFlashLightCount == 0 && audio.ActiveOneShotVoiceCount == 0,
+                $"Expected out-of-PVS deaths to spawn 0 VFX/SFX, got sparks={gpuSparks3.TotalEmittedCount} vol={volumetrics3.ActiveEmitterCount} lights={particles3.ActiveFlashLightCount} voices={audio.ActiveOneShotVoiceCount}");
             particles3.ClearAll();
+            volumetrics3.ClearAll();
+            gpuSparks3.ClearAll();
 
             GD.Print($"SMOKE INFO: Audio verified (haven={audio.Bank.HavenClipCount}, proc={audio.Bank.ProceduralClipCount}, dummy={audio.IsDummyAudio}, kestrelPitch={kestrelPitch:F3}, bastionPitch={bastionPitch:F3})");
         }
@@ -1833,12 +1863,21 @@ public partial class Smoke : Node
 
         var sionState = _main.Session.ViewState;
         Check(_main.MapKind == ArenaMapKind.Sion && sionState.MapKind == ArenaMapKind.Sion, "Expected Sion map kind after Reset");
-        Check(_main.SionMap.Visible && !_main.Terrain.Visible, "Expected SionMapRenderer visible and Desert TerrainRenderer hidden");
+        Check(_main.Terrain.Visible && _main.SionMap.Visible, "Expected unified TerrainRenderer and SionMapRenderer buildings visible on Sion");
+        Check(_main.Terrain.BakedTileCount == 256, $"Expected 256 unified Sion terrain tiles (16x16), got {_main.Terrain.BakedTileCount}");
+        Check(_main.Terrain.ActiveGpuScarSlots == 0, $"Expected 0 active GPU scar slots on clean Sion start, got {_main.Terrain.ActiveGpuScarSlots}");
         Check(_main.SionMap.IsBuilt, "Expected SionMapRenderer.IsBuilt == true");
-        Check(_main.SionMap.TerrainChunkCount == 36, $"Expected 36 Sion terrain chunks, got {_main.SionMap.TerrainChunkCount}");
         Check(_main.SionMap.BuildingTileCount == 36, $"Expected 36 Sion building tiles, got {_main.SionMap.BuildingTileCount}");
         Check(_main.SionMap.ActiveLod1TileCount > 0, $"Expected > 0 LOD1 tiles near Sion spawn, got {_main.SionMap.ActiveLod1TileCount}");
         Check(_main.SionMap.ActiveLod2TileCount > 0, $"Expected > 0 LOD2 tiles in Sion valley, got {_main.SionMap.ActiveLod2TileCount}");
+        Check(_main.Foliage.Visible && _main.Foliage.IsBuilt, "Expected FoliageRenderer visible and built on Sion");
+        Check(_main.Foliage.VerifyAllLodsHaveVertexColor(out string foliageColorErr),
+            $"Expected all 17 Sion tree archetypes LOD0/1/2 to preserve COLOR flex gradient: {foliageColorErr}");
+        Check(_main.Foliage.TotalTreeCount > 0 && _main.Foliage.TotalTreeCount <= SionTreeCatalog.MaxTrees,
+            $"Expected Sion tree count in (0..{SionTreeCatalog.MaxTrees}], got {_main.Foliage.TotalTreeCount}");
+        int visibleTrees = _main.Foliage.VisibleLod0Count + _main.Foliage.VisibleLod1Count +
+                           _main.Foliage.VisibleLod2Count + _main.Foliage.VisibleImpostorCount;
+        Check(visibleTrees > 0, $"Expected > 0 visible Sion trees, got {visibleTrees}");
 
         var cam = _main.GetViewport().GetCamera3D();
         Check(cam is not null && cam.Far >= 3600f, $"Expected Camera3D.Far >= 3600m on Sion, got {cam?.Far ?? 0f}");
@@ -1882,14 +1921,31 @@ public partial class Smoke : Node
         float disp = MathF.Sqrt((player.X - startX) * (player.X - startX) + (player.Z - startZ) * (player.Z - startZ));
         Check(disp > 1.5f, $"Expected player displacement > 1.5m on Sion after 30 frames, got {disp:F2}m");
 
-        Color inBoundsTint = _main.SionMap.SampleGroundTint(player.X, player.Z);
-        Color outBoundsTint = _main.SionMap.SampleGroundTint(9999f, 9999f);
+        Color inBoundsTint = _main.Terrain.SampleGroundTint(player.X, player.Z);
+        Color outBoundsTint = _main.Terrain.SampleGroundTint(9999f, 9999f);
         Check(float.IsFinite(inBoundsTint.R) && float.IsFinite(inBoundsTint.G) && float.IsFinite(inBoundsTint.B) && inBoundsTint.R > 0.1f,
             $"Expected valid Sion SampleGroundTint at player pos, got {inBoundsTint}");
         Check(MathF.Abs(outBoundsTint.R - 0.56f) < 0.01f && MathF.Abs(outBoundsTint.G - 0.53f) < 0.01f,
             $"Expected neutral alpine fallback tint outside Sion bounds, got {outBoundsTint}");
 
-        GD.Print($"SMOKE INFO: Sion verified (chunks={_main.SionMap.TerrainChunkCount}, tiles={_main.SionMap.BuildingTileCount}, lod1={_main.SionMap.ActiveLod1TileCount}, lod2={_main.SionMap.ActiveLod2TileCount}, disp={disp:F2}m, tint=({inBoundsTint.R:F2},{inBoundsTint.G:F2},{inBoundsTint.B:F2}))");
+        // Verify live crater brush on Sion allocates sparse GPU scar slot & depresses GPU height
+        float sionCpuPre = sionState.Terrain.SampleHeight(player.X, player.Z);
+        sionState.Terrain.StampCrater(player.X, player.Z, radius: 5.0f, depth: 1.5f);
+        _main.Terrain.Sync(sionState.Terrain, sionState.SionMap);
+        Check(_main.Terrain.ActiveGpuScarSlots >= 1, $"Expected >= 1 active GPU scar slot on Sion after crater, got {_main.Terrain.ActiveGpuScarSlots}");
+        if (DisplayServer.GetName() != "headless")
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            Check(_main.Terrain.TrySampleBakedHeight(player.X, player.Z, out float sionGpuPost),
+                "Expected TrySampleBakedHeight to succeed on Sion crater tile");
+            float sionCpuPost = sionState.Terrain.SampleHeight(player.X, player.Z);
+            Check(MathF.Abs(sionGpuPost - sionCpuPost) <= 0.25f,
+                $"Expected Sion GPU crater height ({sionGpuPost:F3}m) to match CPU ({sionCpuPost:F3}m) within 0.25m");
+            Check(sionGpuPost < sionCpuPre - 0.8f,
+                $"Expected Sion GPU crater height ({sionGpuPost:F3}m) to depress below pre-crater ({sionCpuPre:F3}m)");
+        }
+
+        GD.Print($"SMOKE INFO: Sion verified (terrainTiles={_main.Terrain.BakedTileCount}, gpuScarSlots={_main.Terrain.ActiveGpuScarSlots}, bldgTiles={_main.SionMap.BuildingTileCount}, lod1={_main.SionMap.ActiveLod1TileCount}, lod2={_main.SionMap.ActiveLod2TileCount}, trees={_main.Foliage.TotalTreeCount}, visTrees={visibleTrees}, archetypes={_main.Foliage.ArchetypeCount}, disp={disp:F2}m, tint=({inBoundsTint.R:F2},{inBoundsTint.G:F2},{inBoundsTint.B:F2}))");
     }
 
     private async Task VerifyOrbitalDropSequenceAsync()
@@ -1935,8 +1991,11 @@ public partial class Smoke : Node
 
         bool sawRetroBurn = false;
         bool sawGearEarlyTouchdown = false;
+        bool sawWideDropFov = false;
         int touchdownTick = -1;
         int debrisAtTouchdown = 0;
+
+        Check(session.ViewState.SquadSize == 3, $"Expected Solo Sion default SquadSize == 3, got {session.ViewState.SquadSize}");
 
         _main.SetScriptedInput(new PlayerInput(
             Throttle: 1f,
@@ -1947,7 +2006,7 @@ public partial class Smoke : Node
             InteractPickup: false,
             Brake: false));
 
-        for (int tick = 0; tick < 620; tick++)
+        for (int tick = 0; tick < 2000; tick++)
         {
             var tickInp = _main.Session.LocalContender.IsInDropPod
                 ? new PlayerInput(1f, 0f, player.X, player.Z + 120f, false, false, false)
@@ -1960,26 +2019,40 @@ public partial class Smoke : Node
             session.DrainSimEvents(evs);
             _main.Arena.ConsumeEvents(session, evs, Array.Empty<FootstepPulse>(), 1f / 60f, _main.SampleCurrentMapGroundTint);
             _main.CameraJuice.ConsumeEvents(evs, session.LocalContenderId, new System.Numerics.Vector3(player.X, player.Y, player.Z), session);
-            _main.Audio.UpdateFrame(session, evs, Array.Empty<FootstepPulse>(), _main.Camera.GlobalPosition, 1f / 60f, 1f);
-            _main.Hud.Sync(session);
 
-            if (tick == 270) // t = 4.5s: gear pods should have landed while player is still falling
-            {
-                sawGearEarlyTouchdown = session.ViewState.GroundDrops.Count >= 35 && player.IsInDropPod;
-            }
-
+            OrbitalPodPhase podPhase = OrbitalPodPhase.Freefall;
+            float dropHorizSpeed = player.Speed;
             if (player.IsInDropPod)
             {
                 foreach (var pod in session.ActivePods)
                 {
-                    if (pod.PodKind == OrbitalPodKind.Contender && pod.ContenderId == player.Id && pod.Phase == OrbitalPodPhase.RetroBurn)
+                    if (pod.PodKind == OrbitalPodKind.Contender && pod.ContenderId == player.Id)
                     {
-                        sawRetroBurn = true;
+                        podPhase = pod.Phase;
+                        dropHorizSpeed = MathF.Sqrt(pod.VelX * pod.VelX + pod.VelZ * pod.VelZ);
+                        if (pod.Phase == OrbitalPodPhase.RetroBurn)
+                        {
+                            sawRetroBurn = true;
+                        }
                         break;
                     }
                 }
             }
-            else if (touchdownTick < 0 && player.IsGroundedActive)
+            _main.CameraJuice.Update(1f / 60f, dropHorizSpeed, player.Grid.Spec.IsVtol, player.IsInDropPod, podPhase);
+            if (player.IsInDropPod && (CameraJuiceState.BaseFovDeg + _main.CameraJuice.FovOffsetDeg) >= 80f)
+            {
+                sawWideDropFov = true;
+            }
+
+            _main.Audio.UpdateFrame(session, evs, Array.Empty<FootstepPulse>(), _main.Camera.GlobalPosition, 1f / 60f, 1f);
+            _main.Hud.Sync(session);
+
+            if (!sawGearEarlyTouchdown && session.ViewState.GroundDrops.Count >= 35 && player.IsInDropPod)
+            {
+                sawGearEarlyTouchdown = true;
+            }
+
+            if (!player.IsInDropPod && touchdownTick < 0 && player.IsGroundedActive)
             {
                 touchdownTick = tick;
                 debrisAtTouchdown = _main.Arena.Debris.ActiveCount;
@@ -1987,9 +2060,10 @@ public partial class Smoke : Node
             }
         }
 
-        Check(sawGearEarlyTouchdown, $"Expected >= 35 Wave 0 gear drops on ground at t=4.5s while player still in pod (drops={session.ViewState.GroundDrops.Count}, inPod={player.IsInDropPod})");
+        Check(sawGearEarlyTouchdown, $"Expected >= 35 Wave 0 gear drops on ground while player still in pod (drops={session.ViewState.GroundDrops.Count}, inPod={player.IsInDropPod})");
         Check(sawRetroBurn, "Expected local player pod to enter RetroBurn phase");
-        Check(touchdownTick > 240 && touchdownTick < 620, $"Expected player pod touchdown in (240, 620) ticks, got {touchdownTick}");
+        Check(sawWideDropFov, $"Expected wide drop-camera FOV >= 80 deg during Freefall, peak offset={_main.CameraJuice.FovOffsetDeg:F2}");
+        Check(touchdownTick > 1000 && touchdownTick < 2000, $"Expected Sion 1620m player pod touchdown in (1000, 2000) ticks, got {touchdownTick}");
         Check(debrisAtTouchdown >= 4, $"Expected >= 4 blown-off petals in DebrisSystem on touchdown, got {debrisAtTouchdown}");
         Check(VehicleVisualInstance.PerfMaterialDupCount == 0, $"Expected 0 material duplicates during orbital drop, got {VehicleVisualInstance.PerfMaterialDupCount}");
 
@@ -2167,9 +2241,8 @@ public partial class Smoke : Node
             _main.Hud.SimulateCellHover(new Vector2I(pWeaponHpSpec.X, pWeaponHpSpec.Y), pWeaponHpSpec);
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
 
-            int chromeCount = 0;
-            foreach (var _ in _main.Hud.GetChromeMaterials()) chromeCount++;
-            Check(chromeCount == 6, $"Expected 6 HUD chrome panels, got {chromeCount}");
+            Check(_main.Hud.HbCanvas.LastQuadCount > 50,
+                $"Expected Hud.HbCanvas.LastQuadCount > 50 in Garage mode, got {_main.Hud.HbCanvas.LastQuadCount}");
             Check(_main.Hud.HoverLabelText.Contains(sabotDream.ManufacturerLabel) && _main.Hud.HoverLabelText.Contains('\n'),
                 $"Expected 2-line Borderlands hover tooltip with manufacturer badge, got: {_main.Hud.HoverLabelText}");
             Check(_main.Hud.GarageDetailsText.Contains(sabotDream.SummaryLine1) && _main.Hud.GarageDetailsText.Contains(sabotDream.SummaryLine2),
@@ -2202,8 +2275,9 @@ public partial class Smoke : Node
         {
             sim.SetContenderPose(cIdx, 480f + cIdx * 12f, 480f);
         }
+        int enemyIdx = sim.State.SquadSize > 1 ? sim.State.SquadSize : 1;
         sim.SetContenderPose(0, 0f, 0f, 0f);
-        sim.SetContenderPose(1, 0f, 125f, MathF.PI); // target Anvil/rival 125m ahead
+        sim.SetContenderPose(enemyIdx, 0f, 125f, MathF.PI); // target Anvil/rival 125m ahead (non-ally)
 
         int audioShotsBefore = _main.Audio.Total3DPlaysRequested;
         bool sawMirrorRocket = false;
@@ -2354,6 +2428,74 @@ public partial class Smoke : Node
             $"Expected FilmGrainLayer.Layer == 5 < Hud.Layer ({_main.Hud.Layer}), got {atmo.FilmGrainLayer.Layer}");
 
         GD.Print($"SMOKE INFO: Cut 8 Forward+ verified (method={method}, sionZenithT={sionBaked.ZenithTransmittanceMean:F4}, desertZenithT={desertBaked.ZenithTransmittanceMean:F4}, desertHaze=({desertBaked.HazeColor.R:F3},{desertBaked.HazeColor.G:F3},{desertBaked.HazeColor.B:F3}), sionHaze=({sionBaked.HazeColor.R:F3},{sionBaked.HazeColor.G:F3},{sionBaked.HazeColor.B:F3}), grainLayer={atmo.FilmGrainLayer.Layer})");
+    }
+
+    private async Task VerifyGpuSparksRenderAsync(bool isHeadless)
+    {
+        if (isHeadless)
+        {
+            return;
+        }
+
+        var sparkVp = new SubViewport
+        {
+            Size = new Vector2I(128, 128),
+            OwnWorld3D = true,
+            TransparentBg = true,
+            RenderTargetUpdateMode = SubViewport.UpdateMode.Always
+        };
+        var env = new Godot.Environment
+        {
+            BackgroundMode = Godot.Environment.BGMode.Color,
+            BackgroundColor = new Color(0f, 0f, 0f, 0f)
+        };
+        sparkVp.AddChild(new WorldEnvironment { Environment = env });
+        var cam = new Camera3D
+        {
+            Position = new Vector3(0f, 0f, 5.5f),
+            Current = true
+        };
+        sparkVp.AddChild(cam);
+        var sparks = new GpuSparksSystem { Name = "SmokeSparkProbe" };
+        sparkVp.AddChild(sparks);
+        AddChild(sparkVp);
+        cam.LookAt(Vector3.Zero, Vector3.Up);
+        sparks.EnsureInitialized();
+
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        var idleImg = sparkVp.GetTexture().GetImage();
+        int idleLit = CountNonZeroAlphaPixels(idleImg, 0.05f);
+        Check(idleLit == 0, $"Expected 0 rendered spark pixels with AmountRatio=0.0f before EmitParticle, got {idleLit}");
+
+        sparks.EmitSparkBurst(Vector3.Zero, Vector3.Up, 128, new Color(4.5f, 2.5f, 0.75f, 1.0f), 8.0f, 0.05f);
+        sparks.EmitMuzzleStarburst(Vector3.Zero, new Color(5.0f, 3.0f, 1.0f, 1.0f), 0.75f, 0.14f);
+
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        var activeImg = sparkVp.GetTexture().GetImage();
+        int brightPixels = 0;
+        int w = activeImg.GetWidth();
+        int h = activeImg.GetHeight();
+        for (int y = 0; y < h; y++)
+        {
+            for (int x = 0; x < w; x++)
+            {
+                Color c = activeImg.GetPixel(x, y);
+                float lum = c.R * 0.2126f + c.G * 0.7152f + c.B * 0.0722f;
+                if (c.A > 0.05f && lum > 0.35f)
+                {
+                    brightPixels++;
+                }
+            }
+        }
+        GD.Print($"SMOKE INFO: GpuSparksSystem Vulkan render probe idleLit={idleLit} brightPixels={brightPixels}");
+        Check(brightPixels > 25, $"Expected > 25 bright HDR spark pixels after EmitSparkBurst (start() ACTIVE=true), got {brightPixels}");
+
+        sparkVp.QueueFree();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
     }
 
     private void CheckFinitePositiveLut(string label, Image img, int expectedW, int expectedH)

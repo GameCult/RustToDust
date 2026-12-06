@@ -741,7 +741,7 @@ namespace RustToDust.Tests
 
             var sion = session.State.SionMap!;
             var sites = new System.Collections.Generic.List<(float X, float Z, float Yaw, float Ny)>();
-            for (float r = 60f; r <= 720f && sites.Count < 3; r += 25f)
+            for (float r = 60f; r <= 1350f && sites.Count < 3; r += 25f)
             {
                 for (int a = 0; a < 48 && sites.Count < 3; a++)
                 {
@@ -773,6 +773,22 @@ namespace RustToDust.Tests
                             {
                                 clear = false;
                                 break;
+                            }
+                            if (lat == 0f && sion.Trees is not null)
+                            {
+                                for (int ti = 0; ti < sion.Trees.Count; ti++)
+                                {
+                                    var tr = sion.Trees.Trees[ti];
+                                    if (tr.TrunkRadiusM < SionTreeDestructionState.MinColliderTrunkRadiusM) continue;
+                                    float tdx = tr.X - ax;
+                                    float tdz = tr.Z - az;
+                                    if (tdx * tdx + tdz * tdz <= 4.0f * 4.0f)
+                                    {
+                                        clear = false;
+                                        break;
+                                    }
+                                }
+                                if (!clear) break;
                             }
                             float gyA = session.State.Terrain.SampleHeight(ax, az);
                             float gyB = session.State.Terrain.SampleHeight(bx, bz);

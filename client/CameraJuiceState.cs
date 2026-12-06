@@ -17,11 +17,15 @@ namespace RustToDust.Client;
 public sealed class CameraJuiceState
 {
     public const float BaseFovDeg = 58.0f;
+    public const float DropFreefallFovDeg = 82.0f;
+    public const float DropRetroFovDeg = 76.0f;
     private const float ZeroEpsilon = 1e-4f;
     private const float TraumaDecayPerSec = 1.95f;
     private const float RecoilDecayRate = 14.0f;
     private const float FootstepDecayRate = 16.0f;
     private const float FovBlendRate = 6.0f;
+    private const float DropFovBlendInRate = 5.0f;
+    private const float DropFovBlendOutRate = 3.8f;
 
     private float _time;
 
@@ -236,7 +240,7 @@ public sealed class CameraJuiceState
         }
     }
 
-    public void Update(float dt, float localSpeedMps, bool isVtol)
+    public void Update(float dt, float localSpeedMps, bool isVtol, bool isInDropPod = false, OrbitalPodPhase podPhase = OrbitalPodPhase.Freefall)
     {
         float stepDt = float.IsFinite(dt) && dt > 0f ? Math.Clamp(dt, 0f, 0.1f) : 0f;
         if (stepDt > 0f)
@@ -258,15 +262,28 @@ public sealed class CameraJuiceState
         }
 
         float speed = float.IsFinite(localSpeedMps) ? MathF.Max(0f, localSpeedMps) : 0f;
-        float speedStart = isVtol ? 14f : 12f;
-        float speedFull = isVtol ? 46f : 36f;
-        float targetFovOffset = speed > speedStart
-            ? Math.Clamp((speed - speedStart) / (speedFull - speedStart), 0f, 1f) * (isVtol ? 4.8f : 3.4f)
-            : 0f;
+        float targetFovOffset;
+        float blendRate;
+        if (isInDropPod)
+        {
+            targetFovOffset = podPhase == OrbitalPodPhase.RetroBurn
+                ? (DropRetroFovDeg - BaseFovDeg)
+                : (DropFreefallFovDeg - BaseFovDeg) + Math.Clamp(speed / 62f, 0f, 2.0f);
+            blendRate = DropFovBlendInRate;
+        }
+        else
+        {
+            float speedStart = isVtol ? 14f : 12f;
+            float speedFull = isVtol ? 46f : 36f;
+            targetFovOffset = speed > speedStart
+                ? Math.Clamp((speed - speedStart) / (speedFull - speedStart), 0f, 1f) * (isVtol ? 4.8f : 3.4f)
+                : 0f;
+            blendRate = FovOffsetDeg > targetFovOffset + 0.5f ? DropFovBlendOutRate : FovBlendRate;
+        }
 
         if (stepDt > 0f)
         {
-            float blend = 1f - MathF.Exp(-FovBlendRate * stepDt);
+            float blend = 1f - MathF.Exp(-blendRate * stepDt);
             FovOffsetDeg += (targetFovOffset - FovOffsetDeg) * blend;
             if (MathF.Abs(FovOffsetDeg) < 0.002f && targetFovOffset == 0f)
             {

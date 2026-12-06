@@ -27,6 +27,7 @@ import struct
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -54,12 +55,15 @@ import tifffile
 # ---------------------------------------------------------------------------
 ARENA_SIZE_M = 3072.0
 HALF_EXTENT_M = 1536.0
-GRID_RES = 1025
-CELL_SIZE_M = ARENA_SIZE_M / (GRID_RES - 1)  # 3.0m exact
-TILE_GRID = 6
-TILE_SIZE_M = ARENA_SIZE_M / TILE_GRID  # 512.0m exact
+GRID_RES = 6145
+CELL_SIZE_M = ARENA_SIZE_M / (GRID_RES - 1)  # 0.5m exact
+TILE_GRID = 16
+TILE_SIZE_M = ARENA_SIZE_M / TILE_GRID  # 192.0m exact
+BUILDING_TILE_GRID = 6
+BUILDING_TILE_SIZE_M = ARENA_SIZE_M / BUILDING_TILE_GRID  # 512.0m legacy until Cut 13b
 
-SURFACE_TEX_RES = 2048
+SURFACE_TEX_RES = 4096
+SURFACE_MASK_RES = 2048
 
 # Centered around Valere & Tourbillon twin citadels to frame:
 #   - Valere & Tourbillon fortress hills
@@ -77,8 +81,8 @@ WMS_BASE_URL = "https://wms.geo.admin.ch/"
 SKIRT_DEPTH_M = 4.0
 MAX_LOD1_TRIS = 275_000
 MAX_TILES_GLB_BYTES = 28_000_000
-MAX_SURFACE_PNG_BYTES = 3_000_000
-MAX_TOTAL_ASSETS_BYTES = 40_000_000
+MAX_SURFACE_PNG_BYTES = 14_000_000
+MAX_TOTAL_ASSETS_BYTES = 85_000_000
 
 
 # ---------------------------------------------------------------------------
@@ -266,7 +270,7 @@ def acquire_swisstopo_data(
         if (ek, nk) not in needed_tiles:
             continue
         for asset_name, asset in item.get("assets", {}).items():
-            if "_2_2056_5728.tif" in asset_name:
+            if "_0.5_2056_5728.tif" in asset_name:
                 prev = best_alti.get((ek, nk))
                 if prev is None or yr > prev[0]:
                     best_alti[(ek, nk)] = (yr, item["id"], asset_name, asset["href"])
@@ -320,7 +324,7 @@ def acquire_swisstopo_data(
 def sample_mosaic_grid(
     mosaic: np.ndarray, e_origin: float, n_top: float, center_e: float, center_n: float, res: int
 ) -> np.ndarray:
-    pixel_m = 2.0
+    pixel_m = 0.5
     step_m = ARENA_SIZE_M / (res - 1)
     xs = -HALF_EXTENT_M + np.arange(res, dtype=np.float64) * step_m
     zs = -HALF_EXTENT_M + np.arange(res, dtype=np.float64) * step_m
@@ -337,7 +341,7 @@ def build_heightmap(
 ) -> tuple[np.ndarray, np.ndarray, float, float, float]:
     ekms = sorted({k[0] for k in tif_paths})
     nkms = sorted({k[1] for k in tif_paths}, reverse=True)  # north-to-south rows
-    tile_px = 500
+    tile_px = 2000
     mosaic = np.zeros((len(nkms) * tile_px, len(ekms) * tile_px), dtype=np.float32)
 
     for ni, nk in enumerate(nkms):
@@ -351,8 +355,8 @@ def build_heightmap(
     n_top = (nkms[0] + 1) * 1000.0
 
     # Grid coordinates in RustToDust:
-    # row iz (0..1024): Z = -1536 + iz * 3.0 (North -> South), N = center_n - Z
-    # col ix (0..1024): X = -1536 + ix * 3.0 (West -> East),   E = center_e + X
+    # row iz (0..6144): Z = -1536 + iz * 0.5 (North -> South), N = center_n - Z
+    # col ix (0..6144): X = -1536 + ix * 0.5 (West -> East),   E = center_e + X
     hm_asl = sample_mosaic_grid(mosaic, e_origin, n_top, center_e, center_n, GRID_RES)
     surf_dem_asl = sample_mosaic_grid(mosaic, e_origin, n_top, center_e, center_n, SURFACE_TEX_RES)
 
@@ -360,6 +364,37 @@ def build_heightmap(
     base_elev = round(float(np.percentile(hm_asl, 5.0)), 2)
     hm_rel = (hm_asl - base_elev).astype(np.float32)
     return hm_rel, surf_dem_asl, base_elev, float(hm_rel.min()), float(hm_rel.max())
+
+
+def export_heightmap_u16z(hm: np.ndarray, out_path: Path) -> tuple[float, float, str]:
+    """
+    Export 0.5m quantized heightmap as heightmap_05m.u16z:
+      Header (24 bytes LE):
+        magic="RDHM", uint32 version=2, uint32 gridRes=6145,
+        float32 minY, float32 scale, uint32 rawByteCount
+      Payload:
+        zlib-compressed row-wise zig-zag int16 spatial prediction residuals of uint16[gridRes*gridRes].
+    """
+    min_y = float(np.float32(hm.min()))
+    max_y = float(np.float32(hm.max()))
+    scale = float(np.float32(max(1e-6, (max_y - min_y) / 65535.0)))
+    q = np.clip(np.round((hm.astype(np.float64) - min_y) / scale), 0, 65535).astype(np.uint16)
+
+    pred = np.empty_like(q)
+    pred[0, 0] = 0
+    pred[1:, 0] = q[:-1, 0]
+    pred[:, 1:] = q[:, :-1]
+
+    diff = (q.astype(np.int32) - pred.astype(np.int32)).astype(np.int16)
+    d32 = diff.astype(np.int32)
+    zz = (((d32 << 1) ^ (d32 >> 15)) & 0xFFFF).astype(np.uint16)
+    raw_bytes = np.ascontiguousarray(zz, dtype="<u2").tobytes()
+    compressed = zlib.compress(raw_bytes, level=6)
+    header = struct.pack("<4sIIffI", b"RDHM", 2, int(hm.shape[0]), min_y, scale, len(raw_bytes))
+    payload = header + compressed
+    out_path.write_bytes(payload)
+    dem_hash = hashlib.sha256(payload).hexdigest()
+    return min_y, scale, dem_hash
 
 
 def acquire_wms_masks(
@@ -386,9 +421,18 @@ def acquire_wms_masks(
             print(f"  [WMS fetch] {layer} -> {dest.name}")
             req = urllib.request.Request(url, headers={"User-Agent": "RustToDust-SionBaker/1.0"})
             tmp = dest.with_suffix(".png.part")
-            with urllib.request.urlopen(req, timeout=45) as resp:
-                tmp.write_bytes(resp.read())
-            tmp.replace(dest)
+            try:
+                with urllib.request.urlopen(req, timeout=45) as resp:
+                    tmp.write_bytes(resp.read())
+                tmp.replace(dest)
+            except Exception:
+                if res > 2048:
+                    fallback = acquire_wms_masks(cache_dir, e0, n0, e1, n1, 2048)
+                    return {
+                        k: zoom(v, (res / v.shape[0], res / v.shape[1], 1), order=1)
+                        for k, v in fallback.items()
+                    }
+                raise
         out[key] = imagecodecs.png_decode(dest.read_bytes())
     return out
 
@@ -452,13 +496,10 @@ def build_terrain_surface_texture(
     fp_res_tris: list[np.ndarray],
     fp_ind_tris: list[np.ndarray],
     fp_fort_tris: list[np.ndarray],
-) -> bytes:
+) -> tuple[bytes, bytes]:
     """
-    Synthesize 2048x2048 RGB surface albedo PNG (< 3 MB) combining:
-      - Grey alpine limestone cliffs (steep Valere / Tourbillon / hillside slopes)
-      - Valley meadows, terraced vineyards & alpine forest slopes
-      - Old Town stone plazas, industrial yards, rail ballast & road/bridge network
-      - Rhone river & canal glacial teal-blue water tint
+    Synthesize 4096x4096 RGB surface albedo PNG and 2048x2048 RGBA8 surface class mask PNG
+    (R=rock_cliff, G=grass_vineyard, B=asphalt_gravel, A=water_channel).
     """
     res = dem_asl.shape[0]
     px_m = ARENA_SIZE_M / (res - 1)  # 1.5m/px
@@ -572,6 +613,7 @@ def build_terrain_surface_texture(
         water_col = np.array([0.13, 0.27, 0.34], dtype=np.float32) + (fbm[..., None] - 0.5) * 0.03
         rgb = rgb * (1.0 - water_soft[..., None] * 0.96) + water_col * (water_soft[..., None] * 0.96)
 
+    road_total = np.zeros((res, res), dtype=np.float32)
     # 6. Roads, highway A9 & bridges (drawn after water so bridges span the Rhone!)
     if wms_masks and "roads" in wms_masks:
         r_rgba = wms_masks["roads"]
@@ -586,10 +628,27 @@ def build_terrain_surface_texture(
         highway_col = np.array([0.25, 0.25, 0.26], dtype=np.float32)
         rgb = rgb * (1.0 - minor_soft[..., None] * 0.72) + street_col * (minor_soft[..., None] * 0.72)
         rgb = rgb * (1.0 - major_soft[..., None] * 0.88) + highway_col * (major_soft[..., None] * 0.88)
+        road_total = np.clip(np.maximum(minor_soft, major_soft), 0.0, 1.0)
 
     # Darken slightly under exact building footprints for subtle ambient grounding
     bldg_under = (mask_res | mask_ind | mask_fort) & (normal_y > 0.75)
     rgb[bldg_under] *= 0.88
+
+    # Build 2048x2048 RGBA8 surface class mask:
+    # R = rock_cliff, G = grass_vineyard, B = asphalt_gravel, A = water_channel
+    water_ch = gaussian_filter(water_mask.astype(np.float32), sigma=1.0) if np.any(water_mask) else np.zeros((res, res), dtype=np.float32)
+    rail_ch = gaussian_filter(binary_dilation(wms_masks["rail"][..., 3] > 50, iterations=4).astype(np.float32), sigma=1.2) if (wms_masks and "rail" in wms_masks) else np.zeros((res, res), dtype=np.float32)
+    asphalt_gravel = np.clip(np.maximum(road_total, np.maximum(rail_ch, np.maximum(res_soft, np.maximum(ind_soft, fort_soft)))), 0.0, 1.0)
+    rock_cliff = np.clip(cliff_t, 0.0, 1.0)
+    grass_vineyard = np.clip((1.0 - rock_cliff) * (1.0 - water_ch) * (1.0 - asphalt_gravel * 0.85), 0.0, 1.0)
+    mask_full = np.stack([rock_cliff, grass_vineyard, asphalt_gravel, np.clip(water_ch, 0.0, 1.0)], axis=-1)
+    step = max(1, res // SURFACE_MASK_RES)
+    if step > 1:
+        mask_ds = mask_full.reshape(SURFACE_MASK_RES, step, SURFACE_MASK_RES, step, 4).mean(axis=(1, 3))
+    else:
+        mask_ds = mask_full
+    mask_u8 = np.clip(np.round(mask_ds * 255.0), 0, 255).astype(np.uint8)
+    mask_png_bytes = imagecodecs.png_encode(mask_u8, level=9)
 
     rgb_u8 = np.clip(np.round(rgb * 255.0), 0, 255).astype(np.uint8)
     png_bytes = imagecodecs.png_encode(rgb_u8, level=9)
@@ -600,7 +659,7 @@ def build_terrain_surface_texture(
     if len(png_bytes) >= MAX_SURFACE_PNG_BYTES:
         rgb_u8 = (rgb_u8 & 0xFC)
         png_bytes = imagecodecs.png_encode(rgb_u8, level=9)
-    return png_bytes
+    return png_bytes, mask_png_bytes
 
 
 def sample_heightmap(hm: np.ndarray, x: np.ndarray | float, z: np.ndarray | float) -> np.ndarray | float:
@@ -1715,6 +1774,7 @@ def main() -> None:
     parser.add_argument("--cache-dir", default=os.path.join(os.environ.get("TEMP", "/tmp"), "sion-cache"))
     parser.add_argument("--center-e", type=float, default=DEFAULT_CENTER_E)
     parser.add_argument("--center-n", type=float, default=DEFAULT_CENTER_N)
+    parser.add_argument("--terrain-only", action="store_true", help="Re-bake 0.5m DEM, surface, mask & metadata.json while preserving existing tiles/ & buildings_manifest.json")
     args = parser.parse_args()
 
     repo_root = Path(args.repo_root).resolve()
@@ -1725,21 +1785,23 @@ def main() -> None:
     cache_dir = Path(args.cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
 
-    # Cut obsolete single-monolith GLBs & any stale tile files before baking
-    for obsolete in ("sion_lod2.glb", "sion_lod1.glb"):
+    # Cut obsolete single-monolith GLBs & legacy float32 heightmap
+    for obsolete in ("sion_lod2.glb", "sion_lod1.glb", "heightmap.f32"):
         obs_path = out_dir / obsolete
         if obs_path.exists():
             obs_path.unlink()
-            print(f"[Sion Baker] Removed obsolete monolith {obs_path.name}")
-    for stale in tiles_dir.iterdir():
-        if stale.is_file():
-            stale.unlink()
+            print(f"[Sion Baker] Removed obsolete {obs_path.name}")
+    if not args.terrain_only:
+        for stale in tiles_dir.iterdir():
+            if stale.is_file():
+                stale.unlink()
 
     cE, cN = args.center_e, args.center_n
     e0, n0, e1, n1 = cE - HALF_EXTENT_M, cN - HALF_EXTENT_M, cE + HALF_EXTENT_M, cN + HALF_EXTENT_M
 
     print(
-        f"[Sion Baker] Arena {ARENA_SIZE_M:.0f}m x {ARENA_SIZE_M:.0f}m ({TILE_GRID}x{TILE_GRID} tiles of {TILE_SIZE_M:.0f}m) "
+        f"[Sion Baker] Arena {ARENA_SIZE_M:.0f}m x {ARENA_SIZE_M:.0f}m (terrain {TILE_GRID}x{TILE_GRID} @ {TILE_SIZE_M:.0f}m, "
+        f"bldg {BUILDING_TILE_GRID}x{BUILDING_TILE_GRID} @ {BUILDING_TILE_SIZE_M:.0f}m) "
         f"EPSG:2056 center=({cE:.1f}, {cN:.1f}) bbox=[{e0:.1f}..{e1:.1f}, {n0:.1f}..{n1:.1f}]"
     )
     tif_paths, gdb_paths, stac_ids = acquire_swisstopo_data(cache_dir, e0, n0, e1, n1)
@@ -1750,14 +1812,104 @@ def main() -> None:
     except Exception as exc:
         print(f"  [WMS warning] Falling back to DEM-only river/road synthesis ({exc})")
 
-    print(f"[Sion Baker] Stitching & resampling swissALTI3D to {GRID_RES}x{GRID_RES} float32...")
+    print(f"[Sion Baker] Stitching & resampling swissALTI3D 0.5m to {GRID_RES}x{GRID_RES}...")
     hm, surf_dem_asl, base_elev, min_y, max_y = build_heightmap(tif_paths, cE, cN)
-    hm_path = out_dir / "heightmap.f32"
-    hm.astype("<f4").tofile(str(hm_path))
+    hm_path = out_dir / "heightmap_05m.u16z"
+    hm_min_y, hm_scale, dem_hash = export_heightmap_u16z(hm, hm_path)
     print(
-        f"  heightmap.f32: {hm.shape}, {hm_path.stat().st_size:,} bytes, "
-        f"baseElevationM={base_elev:.2f}m, Y=[{min_y:.2f}, {max_y:.2f}]m (relief={max_y - min_y:.2f}m)"
+        f"  heightmap_05m.u16z: {hm.shape}, {hm_path.stat().st_size:,} bytes, "
+        f"baseElevationM={base_elev:.2f}m, Y=[{min_y:.2f}, {max_y:.2f}]m (scale={hm_scale:.6f}m/step, sha256={dem_hash[:12]}...)"
     )
+
+    if args.terrain_only:
+        meta_path = out_dir / "metadata.json"
+        existing_meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+        manifest_path = out_dir / "buildings_manifest.json"
+        manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        fp_res_tris: list[np.ndarray] = []
+        fp_ind_tris: list[np.ndarray] = []
+        fp_fort_tris: list[np.ndarray] = []
+        for b in manifest_data.get("buildings", []):
+            cx, cz = float(b["center"][0]), float(b["center"][2])
+            hx, hz = float(b["size"][0]) * 0.5, float(b["size"][2]) * 0.5
+            gy = float(b.get("groundY", 0.0))
+            p0 = np.array([cx - hx, gy, cz - hz])
+            p1 = np.array([cx + hx, gy, cz - hz])
+            p2 = np.array([cx + hx, gy, cz + hz])
+            p3 = np.array([cx - hx, gy, cz + hz])
+            t1 = np.stack([p0, p1, p2], axis=0)
+            t2 = np.stack([p0, p2, p3], axis=0)
+            st = b.get("archStyle", "residential")
+            if st == "fortress":
+                fp_fort_tris.extend((t1, t2))
+            elif st == "industrial":
+                fp_ind_tris.extend((t1, t2))
+            else:
+                fp_res_tris.extend((t1, t2))
+
+        print(f"[Sion Baker] Synthesizing {SURFACE_TEX_RES}x{SURFACE_TEX_RES} terrain_surface.png + {SURFACE_MASK_RES}x{SURFACE_MASK_RES} terrain_surface_mask.png...")
+        surf_png, mask_png = build_terrain_surface_texture(
+            surf_dem_asl, base_elev, wms_masks, fp_res_tris, fp_ind_tris, fp_fort_tris
+        )
+        surf_path = out_dir / "terrain_surface.png"
+        surf_path.write_bytes(surf_png)
+        mask_path = out_dir / "terrain_surface_mask.png"
+        mask_path.write_bytes(mask_png)
+        print(f"  terrain_surface.png: {len(surf_png):,} bytes ({len(surf_png)/1e6:.2f} MB)")
+        print(f"  terrain_surface_mask.png: {len(mask_png):,} bytes ({len(mask_png)/1e6:.2f} MB)")
+
+        meta = {
+            "name": "Sion, Valais, Switzerland",
+            "attribution": "Federal Office of Topography swisstopo",
+            "sources": [
+                "ch.swisstopo.swissalti3d (0.5m DTM, Open Government Data)",
+                "ch.swisstopo.swissbuildings3d_3_0 (LOD2 3D Buildings, Open Government Data)",
+            ],
+            "stacItems": stac_ids,
+            "demAssetHash": dem_hash,
+            "crs": "EPSG:2056",
+            "originE": e0,
+            "originN": n0,
+            "centerE": cE,
+            "centerN": cN,
+            "baseElevationM": base_elev,
+            "minY": round(min_y, 3),
+            "maxY": round(max_y, 3),
+            "reliefM": round(max_y - min_y, 3),
+            "sizeMeters": ARENA_SIZE_M,
+            "tileGrid": TILE_GRID,
+            "tileSizeMeters": TILE_SIZE_M,
+            "buildingTileGrid": BUILDING_TILE_GRID,
+            "buildingTileSizeMeters": BUILDING_TILE_SIZE_M,
+            "gridRes": GRID_RES,
+            "cellSizeMeters": CELL_SIZE_M,
+            "heightmapFile": "heightmap_05m.u16z",
+            "heightmapFormat": "rdhm_v2_u16_zigzag_zlib",
+            "heightmapMinY": hm_min_y,
+            "heightmapScale": hm_scale,
+            "surfaceTexture": "terrain_surface.png",
+            "surfaceTextureSize": SURFACE_TEX_RES,
+            "surfaceTextureFormat": "png_rgb_north_to_south_west_to_east",
+            "surfaceMaskTexture": "terrain_surface_mask.png",
+            "surfaceMaskTextureSize": SURFACE_MASK_RES,
+            "surfaceMaskFormat": "png_rgba_rock_grass_asphalt_water",
+            "collisionFormat": existing_meta.get("collisionFormat", {}),
+            "rowOrder": "north_to_south_z_neg_to_pos",
+            "colOrder": "west_to_east_x_neg_to_pos",
+            "coordinateTransform": {
+                "X": "E - centerE (East = +X)",
+                "Y": "Z_asl - baseElevationM (Up = +Y)",
+                "Z": "-(N - centerN) (North = -Z)",
+            },
+            "tileCount": existing_meta.get("tileCount", len(existing_meta.get("tiles", []))),
+            "tiles": existing_meta.get("tiles", []),
+        }
+        meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        total_assets_bytes = sum(p.stat().st_size for p in out_dir.rglob("*") if p.is_file())
+        print(f"[Sion Baker] Terrain-only complete | Total assets/maps/sion = {total_assets_bytes/1e6:.2f} MB (< {MAX_TOTAL_ASSETS_BYTES/1e6:.0f} MB limit)")
+        if total_assets_bytes >= MAX_TOTAL_ASSETS_BYTES:
+            raise RuntimeError(f"Total asset budget exceeded: {total_assets_bytes} bytes >= {MAX_TOTAL_ASSETS_BYTES}")
+        return
 
     # Read semantic layers across intersecting GDB tiles
     print("[Sion Baker] Reading swissBUILDINGS3D 3.0 layers (Building_solid, Wall, Roof, Floor)...")
@@ -1877,8 +2029,8 @@ def main() -> None:
         bmax = all_rtd_pts.max(axis=0)
         box_center = (bmin + bmax) * 0.5
 
-        tx = max(0, min(TILE_GRID - 1, int(math.floor((float(box_center[0]) + HALF_EXTENT_M) / TILE_SIZE_M))))
-        tz = max(0, min(TILE_GRID - 1, int(math.floor((float(box_center[2]) + HALF_EXTENT_M) / TILE_SIZE_M))))
+        tx = max(0, min(BUILDING_TILE_GRID - 1, int(math.floor((float(box_center[0]) + HALF_EXTENT_M) / BUILDING_TILE_SIZE_M))))
+        tz = max(0, min(BUILDING_TILE_GRID - 1, int(math.floor((float(box_center[2]) + HALF_EXTENT_M) / BUILDING_TILE_SIZE_M))))
         tkey = (tx, tz)
         tile_bldg_counts[tkey] += 1
 
@@ -1942,16 +2094,19 @@ def main() -> None:
             }
         )
 
-    # Bake 2048x2048 terrain_surface.png albedo
-    print(f"[Sion Baker] Synthesizing {SURFACE_TEX_RES}x{SURFACE_TEX_RES} terrain_surface.png...")
-    surf_png = build_terrain_surface_texture(
+    # Bake 4096x4096 terrain_surface.png albedo + 2048x2048 terrain_surface_mask.png
+    print(f"[Sion Baker] Synthesizing {SURFACE_TEX_RES}x{SURFACE_TEX_RES} terrain_surface.png + {SURFACE_MASK_RES}x{SURFACE_MASK_RES} terrain_surface_mask.png...")
+    surf_png, mask_png = build_terrain_surface_texture(
         surf_dem_asl, base_elev, wms_masks, fp_res_tris, fp_ind_tris, fp_fort_tris
     )
     surf_path = out_dir / "terrain_surface.png"
     surf_path.write_bytes(surf_png)
+    mask_path = out_dir / "terrain_surface_mask.png"
+    mask_path.write_bytes(mask_png)
     print(f"  terrain_surface.png: {len(surf_png):,} bytes ({len(surf_png)/1e6:.2f} MB)")
+    print(f"  terrain_surface_mask.png: {len(mask_png):,} bytes ({len(mask_png)/1e6:.2f} MB)")
     if len(surf_png) >= MAX_SURFACE_PNG_BYTES:
-        raise RuntimeError(f"terrain_surface.png exceeded 3 MB budget: {len(surf_png)} bytes")
+        raise RuntimeError(f"terrain_surface.png exceeded budget: {len(surf_png)} bytes")
 
     # Export per-tile LOD2 GLBs & RCOL v1 collision bins
     non_empty_tiles = sorted(tile_bldg_counts.keys())
@@ -1971,8 +2126,8 @@ def main() -> None:
         total_lod2_bytes += l2_bytes
         total_col_tris += c_tris
         total_col_bytes += c_bytes
-        tile_cx = -HALF_EXTENT_M + (tx + 0.5) * TILE_SIZE_M
-        tile_cz = -HALF_EXTENT_M + (tz + 0.5) * TILE_SIZE_M
+        tile_cx = -HALF_EXTENT_M + (tx + 0.5) * BUILDING_TILE_SIZE_M
+        tile_cz = -HALF_EXTENT_M + (tz + 0.5) * BUILDING_TILE_SIZE_M
         tile_stats[tkey] = {
             "tx": tx,
             "tz": tz,
@@ -2035,8 +2190,8 @@ def main() -> None:
         "coordinateSystem": "rusttodust_arena_gltf",
         "attribution": "Federal Office of Topography swisstopo",
         "sizeMeters": ARENA_SIZE_M,
-        "tileGrid": TILE_GRID,
-        "tileSizeMeters": TILE_SIZE_M,
+        "tileGrid": BUILDING_TILE_GRID,
+        "tileSizeMeters": BUILDING_TILE_SIZE_M,
         "count": len(manifest_entries),
         "classes": dict(class_counts.most_common()),
         "buildings": manifest_entries,
@@ -2048,10 +2203,11 @@ def main() -> None:
         "name": "Sion, Valais, Switzerland",
         "attribution": "Federal Office of Topography swisstopo",
         "sources": [
-            "ch.swisstopo.swissalti3d (2m DTM, Open Government Data)",
+            "ch.swisstopo.swissalti3d (0.5m DTM, Open Government Data)",
             "ch.swisstopo.swissbuildings3d_3_0 (LOD2 3D Buildings, Open Government Data)",
         ],
         "stacItems": stac_ids,
+        "demAssetHash": dem_hash,
         "crs": "EPSG:2056",
         "originE": e0,
         "originN": n0,
@@ -2064,12 +2220,20 @@ def main() -> None:
         "sizeMeters": ARENA_SIZE_M,
         "tileGrid": TILE_GRID,
         "tileSizeMeters": TILE_SIZE_M,
+        "buildingTileGrid": BUILDING_TILE_GRID,
+        "buildingTileSizeMeters": BUILDING_TILE_SIZE_M,
         "gridRes": GRID_RES,
         "cellSizeMeters": CELL_SIZE_M,
-        "heightmapFormat": "float32_le_row_major",
+        "heightmapFile": "heightmap_05m.u16z",
+        "heightmapFormat": "rdhm_v2_u16_zigzag_zlib",
+        "heightmapMinY": hm_min_y,
+        "heightmapScale": hm_scale,
         "surfaceTexture": "terrain_surface.png",
         "surfaceTextureSize": SURFACE_TEX_RES,
         "surfaceTextureFormat": "png_rgb_north_to_south_west_to_east",
+        "surfaceMaskTexture": "terrain_surface_mask.png",
+        "surfaceMaskTextureSize": SURFACE_MASK_RES,
+        "surfaceMaskFormat": "png_rgba_rock_grass_asphalt_water",
         "collisionFormat": {
             "magic": "RCOL",
             "version": 1,
@@ -2096,7 +2260,7 @@ def main() -> None:
     print(
         f"[Sion Baker] Summary: {len(manifest_entries)} buildings across {len(non_empty_tiles)} tiles | "
         f"LOD1+LOD2 GLBs = {combined_glb_bytes/1e6:.2f} MB (< 28 MB limit) | "
-        f"Total assets/maps/sion = {total_assets_bytes/1e6:.2f} MB (< 40 MB limit)"
+        f"Total assets/maps/sion = {total_assets_bytes/1e6:.2f} MB (< 85 MB limit)"
     )
     if combined_glb_bytes >= MAX_TILES_GLB_BYTES:
         raise RuntimeError(f"Combined tile GLB budget exceeded: {combined_glb_bytes} bytes >= {MAX_TILES_GLB_BYTES}")

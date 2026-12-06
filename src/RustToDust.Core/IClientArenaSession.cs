@@ -58,7 +58,9 @@ namespace RustToDust.Core
         bool RequestEquipCargo(int cargoIndex, string hardpointId);
         void RequestNewMatch(int seed, ArenaMapKind mapKind);
         bool SetLobbyReady(bool ready) => false;
-        bool RequestLobbyConfig(int seed, ArenaMapKind mapKind) => false;
+        bool RequestLobbyConfig(int seed, ArenaMapKind mapKind) => RequestLobbyConfig(seed, mapKind, LobbyState?.SquadSize ?? 3);
+        bool RequestLobbyConfig(int seed, ArenaMapKind mapKind, byte squadSize) => false;
+        bool RequestLobbySquad(byte targetSquadId) => false;
         bool RequestLobbyStart() => false;
 
         (Vector3 Pos, Quaternion Rot, Vector3 Vel) GetInterpolatedContenderPose(int contenderId, float alpha);

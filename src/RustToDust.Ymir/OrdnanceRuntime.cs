@@ -103,6 +103,8 @@ namespace RustToDust.Ymir
             bool isSpectatorShooter,
             int shooterEntityId);
         void StampTerrainImpact(float x, float z, float craterRadius, float craterDepth, float scorchRadius);
+        void PrewarmTreeRayTiles(Vector3 origin, Vector3 dir, float distance);
+        void ApplyTreeImpact(ulong targetStableId, Vector3 hitPoint, float splashRadius, float damage);
     }
 
     public struct LiveOrdnanceInstance
@@ -301,6 +303,7 @@ namespace RustToDust.Ymir
             targetPos = Vector3.Zero;
             float bestDistSq = maxRange * maxRange;
             bool found = false;
+            bool shooterIsContender = _sink.TryResolveActor(shooterStableId, out bool sIsC, out int shooterContenderId) && sIsC;
 
             for (int i = 0; i < PoolCapacity; i++)
             {
@@ -309,7 +312,7 @@ namespace RustToDust.Ymir
                     continue;
                 }
                 ref readonly var inst = ref _pool[i];
-                if (inst.ShooterStableId == shooterStableId || inst.Def.InterceptHp <= 0f)
+                if (inst.Def.InterceptHp <= 0f || IsFriendlyOrdnance(shooterStableId, shooterIsContender, shooterContenderId, in inst))
                 {
                     continue;
                 }
@@ -431,6 +434,10 @@ namespace RustToDust.Ymir
                 }
                 ulong cStable = ArenaSession.ContenderStableIdBase + (ulong)c.Id;
                 if (cStable == inst.ShooterStableId)
+                {
+                    continue;
+                }
+                if (!inst.IsSpectatorShooter && inst.ShooterContenderId >= 0 && state.AreAllies(inst.ShooterContenderId, c.Id))
                 {
                     continue;
                 }
@@ -599,7 +606,8 @@ namespace RustToDust.Ymir
                 if (isContender)
                 {
                     var c = _sink.State.Contenders[idx];
-                    if (c.IsGroundedActive)
+                    bool isAlly = !inst.IsSpectatorShooter && inst.ShooterContenderId >= 0 && _sink.State.AreAllies(inst.ShooterContenderId, c.Id);
+                    if (c.IsGroundedActive && !isAlly)
                     {
                         targetPos = _sink.GetActorAimPosition(true, idx);
                         return true;
@@ -631,6 +639,10 @@ namespace RustToDust.Ymir
                 }
                 ulong cStable = ArenaSession.ContenderStableIdBase + (ulong)c.Id;
                 if (cStable == inst.ShooterStableId)
+                {
+                    continue;
+                }
+                if (!inst.IsSpectatorShooter && inst.ShooterContenderId >= 0 && state.AreAllies(inst.ShooterContenderId, c.Id))
                 {
                     continue;
                 }
@@ -683,6 +695,10 @@ namespace RustToDust.Ymir
                     continue;
                 }
                 if (cStable == inst.ShooterStableId && inst.Age < 0.3f)
+                {
+                    continue;
+                }
+                if (!inst.IsSpectatorShooter && inst.ShooterContenderId >= 0 && inst.ShooterContenderId != c.Id && state.AreAllies(inst.ShooterContenderId, c.Id))
                 {
                     continue;
                 }
@@ -743,6 +759,7 @@ namespace RustToDust.Ymir
             }
 
             Vector3 dir = segDelta / segLen;
+            _sink.PrewarmTreeRayTiles(segStart, dir, segLen);
             Vector3 castOrigin = segStart;
             float remaining = segLen;
             bool skipSelf = inst.Age < 0.25f;
@@ -829,12 +846,13 @@ namespace RustToDust.Ymir
                         return !inst.Active;
                     }
 
+                    bool isTerrainTile = Box3DPhysicsTileSync.IsHeightfieldTileStableId(hitStableId);
                     inst.Pos = boxPoint;
                     HandleProjectileImpact(
                         slotIndex,
-                        HitTargetKind.StaticCover,
-                        (int)hitStableId,
-                        hitStableId,
+                        isTerrainTile ? HitTargetKind.Terrain : HitTargetKind.StaticCover,
+                        isTerrainTile ? -1 : (int)hitStableId,
+                        isTerrainTile ? 0UL : hitStableId,
                         boxPoint,
                         boxNormal,
                         dir);
@@ -1176,6 +1194,10 @@ namespace RustToDust.Ymir
             }
             else
             {
+                if (targetKind == HitTargetKind.StaticCover && Box3DPhysicsTileSync.IsTreeTileStableId(targetStableId))
+                {
+                    _sink.ApplyTreeImpact(targetStableId, hitPoint, MathF.Max(2.5f, def.SplashRadius), (def.DirectDamage + def.SplashDamage) * inst.DamageScale);
+                }
                 _sink.EmitNonActorHit(
                     HitTargetKind.StaticCover,
                     targetId,
@@ -1263,6 +1285,7 @@ namespace RustToDust.Ymir
             float range = MathF.Max(5f, def.Range);
             Vector3 castOrigin = muzzle;
             float remainingRange = range;
+            _sink.PrewarmTreeRayTiles(muzzle, dir, range);
             int penetrations = 0;
             ulong lastPenetratedId = 0;
             float currDmgScale = damageScale;
@@ -1399,6 +1422,16 @@ namespace RustToDust.Ymir
                     continue;
                 }
 
+                if (Box3DPhysicsTileSync.IsHeightfieldTileStableId(rayHit.StableId))
+                {
+                    hitTerrain = true;
+                    terrainHitX = rayHit.Point.X;
+                    terrainHitY = rayHit.Point.Y;
+                    terrainHitZ = rayHit.Point.Z;
+                    hitAny = false;
+                    break;
+                }
+
                 hitAny = true;
                 hitStableId = rayHit.StableId;
                 hitPoint = rayHit.Point;
@@ -1475,6 +1508,10 @@ namespace RustToDust.Ymir
                 }
                 else if (hitAny && hitStableId != shooterStableId)
                 {
+                    if (Box3DPhysicsTileSync.IsTreeTileStableId(hitStableId))
+                    {
+                        _sink.ApplyTreeImpact(hitStableId, endPt, MathF.Max(2.5f, def.SplashRadius), (def.DirectDamage + def.SplashDamage) * currDmgScale);
+                    }
                     _sink.EmitNonActorHit(
                         HitTargetKind.StaticCover,
                         (int)hitStableId,
@@ -1569,6 +1606,33 @@ namespace RustToDust.Ymir
             }
         }
 
+        private bool IsFriendlyOrdnance(
+            ulong shooterStableId,
+            bool shooterIsContender,
+            int shooterContenderId,
+            in LiveOrdnanceInstance inst)
+        {
+            if (inst.ShooterStableId == shooterStableId)
+            {
+                return true;
+            }
+            if (!shooterIsContender || shooterContenderId < 0)
+            {
+                return false;
+            }
+            if (!inst.IsSpectatorShooter && inst.ShooterContenderId >= 0)
+            {
+                return _sink.State.AreAllies(shooterContenderId, inst.ShooterContenderId);
+            }
+            if (_sink.TryResolveActor(inst.ShooterStableId, out bool instIsContender, out int instContenderId) &&
+                instIsContender &&
+                instContenderId >= 0)
+            {
+                return _sink.State.AreAllies(shooterContenderId, instContenderId);
+            }
+            return false;
+        }
+
         private bool TryHitInterceptableOrdnance(
             Vector3 origin,
             Vector3 dir,
@@ -1581,6 +1645,7 @@ namespace RustToDust.Ymir
             bestSlot = -1;
             bestDist = maxDist;
             hitPt = Vector3.Zero;
+            bool shooterIsContender = _sink.TryResolveActor(shooterStableId, out bool sIsC, out int shooterContenderId) && sIsC;
 
             for (int i = 0; i < PoolCapacity; i++)
             {
@@ -1589,7 +1654,7 @@ namespace RustToDust.Ymir
                     continue;
                 }
                 ref readonly var inst = ref _pool[i];
-                if (inst.ShooterStableId == shooterStableId || inst.Def.InterceptHp <= 0f)
+                if (inst.Def.InterceptHp <= 0f || IsFriendlyOrdnance(shooterStableId, shooterIsContender, shooterContenderId, in inst))
                 {
                     continue;
                 }

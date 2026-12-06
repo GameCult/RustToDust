@@ -58,9 +58,7 @@ public partial class PomDecalPool : Node3D
         Shader shader = GD.Load<Shader>("res://decal_pom.gdshader")
             ?? throw new InvalidOperationException("Failed to load res://decal_pom.gdshader");
 
-        string vehiclesDir = VehicleCatalogLoader.LocateVehiclesDirectory();
-        string assetsDir = Directory.GetParent(vehiclesDir)?.FullName
-            ?? throw new DirectoryNotFoundException("Could not locate assets directory.");
+        string assetsDir = ClientAssets.LocateAssetsDirectory();
         string decalsDir = Path.Combine(assetsDir, "decals");
 
         _albedoTex = LoadTextureWithMips(Path.Combine(decalsDir, "decal_atlas_albedo.png"));

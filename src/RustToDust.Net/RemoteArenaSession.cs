@@ -52,9 +52,12 @@ namespace RustToDust.Net
 
         private MatchState _viewState;
         private Box3DSoaWorld? _predWorld;
+        private readonly Box3DPhysicsTileSync _predTileSync = new();
         private Box3DSoaBodyHandle? _predBody;
         private WalkerState? _predWalker;
         private string _predChassisId = string.Empty;
+
+        public Box3DPhysicsTileSync PredTileSync => _predTileSync;
 
         private Vector3 _predErrorPos;
         private Quaternion _predErrorRot = Quaternion.Identity;
@@ -144,7 +147,10 @@ namespace RustToDust.Net
                 ? ClientMatchOutcome.Active
                 : _viewState.Phase == MatchPhase.Active
                     ? ((LocalContender.Alive || LocalContender.WaitingForRespawn) ? ClientMatchOutcome.Active : ClientMatchOutcome.Defeat)
-                    : (_viewState.WinnerContenderId == _localContenderId ? ClientMatchOutcome.Victory : ClientMatchOutcome.Defeat);
+                    : ((_viewState.WinnerContenderId == _localContenderId ||
+                        (_viewState.WinnerContenderId.HasValue && _viewState.AreAllies(_localContenderId, _viewState.WinnerContenderId.Value)))
+                        ? ClientMatchOutcome.Victory
+                        : ClientMatchOutcome.Defeat);
 
         public int LocalDetectedByCount => _localDetectedByCount;
 
@@ -358,14 +364,29 @@ namespace RustToDust.Net
             return true;
         }
 
-        public bool RequestLobbyConfig(int seed, ArenaMapKind mapKind)
+        public bool RequestLobbyConfig(int seed, ArenaMapKind mapKind) =>
+            RequestLobbyConfig(seed, mapKind, _lobbyState?.SquadSize ?? 0);
+
+        public bool RequestLobbyConfig(int seed, ArenaMapKind mapKind, byte squadSize)
         {
             if (!_joined || _viewState.Phase != MatchPhase.Lobby) return false;
             SendSchemaMessage(new LobbyConfigCmdMsg
             {
                 ReqSeq = _nextCmdSeq++,
                 Seed = seed,
-                MapKind = (byte)mapKind
+                MapKind = (byte)mapKind,
+                SquadSize = squadSize
+            });
+            return true;
+        }
+
+        public bool RequestLobbySquad(byte targetSquadId)
+        {
+            if (!_joined || _viewState.Phase != MatchPhase.Lobby) return false;
+            SendSchemaMessage(new LobbySquadCmdMsg
+            {
+                ReqSeq = _nextCmdSeq++,
+                TargetSquadId = targetSquadId
             });
             return true;
         }
@@ -500,7 +521,7 @@ namespace RustToDust.Net
                 var staticHit = _predWorld.CastRayClosest(
                     (origin.X, origin.Y, origin.Z),
                     (translation.X, translation.Y, translation.Z));
-                if (staticHit.Hit && staticHit.StableId < ArenaSession.ContenderStableIdBase)
+                if (staticHit.Hit && ArenaSession.IsStaticWorldStableId(staticHit.StableId))
                 {
                     bestFrac = staticHit.Fraction;
                     best = new ClientRayHit(
@@ -723,6 +744,7 @@ namespace RustToDust.Net
                 {
                     var c = _viewState.Contenders[slot.SlotId];
                     c.IsHuman = slot.IsHuman;
+                    c.SquadId = slot.SquadId;
                     if (!string.IsNullOrWhiteSpace(slot.Callsign))
                     {
                         c.Name = slot.Callsign;
@@ -791,7 +813,8 @@ namespace RustToDust.Net
             _predErrorRot = Quaternion.Identity;
             Array.Clear(_lastCombatSpecSeenSeq);
 
-            _viewState = new MatchState(dto.Seed, (ArenaMapKind)dto.MapKind, skipInitialDrop: true)
+            byte initSquadSize = (byte)Math.Clamp((int)dto.SquadSize, 1, 4);
+            _viewState = new MatchState(dto.Seed, (ArenaMapKind)dto.MapKind, skipInitialDrop: true, squadSize: initSquadSize)
             {
                 Time = dto.SimTime,
                 Phase = dto.Phase switch
@@ -802,7 +825,26 @@ namespace RustToDust.Net
                 },
                 WinnerContenderId = dto.WinnerContenderId
             };
+            if (dto.ContenderSquadIds is { Length: > 0 } squadIds)
+            {
+                int count = Math.Min(squadIds.Length, _viewState.Contenders.Count);
+                for (int i = 0; i < count; i++)
+                {
+                    _viewState.Contenders[i].SquadId = squadIds[i];
+                }
+            }
             _lobbyState = _viewState.Phase == MatchPhase.Lobby ? dto.Lobby : null;
+            if (_lobbyState is not null)
+            {
+                for (int i = 0; i < _lobbyState.Slots.Count; i++)
+                {
+                    var slot = _lobbyState.Slots[i];
+                    if (slot.SlotId >= 0 && slot.SlotId < _viewState.Contenders.Count)
+                    {
+                        _viewState.Contenders[slot.SlotId].SquadId = slot.SquadId;
+                    }
+                }
+            }
             _lastKeepaliveUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             _viewState.Spectators.SetReplicatedSafeRadius(dto.SafeRadius);
             _viewState.OrbitalDrop.ApplyReplicatedWaveState(
@@ -814,6 +856,12 @@ namespace RustToDust.Net
             _podStepAccum = 0f;
             _timeSinceLastPhysicsPodStep = 0f;
             _physicsPodSteppingActive = false;
+
+            if (dto.PersistentScars is { Length: > 0 })
+            {
+                var snap = ArenaScarLedger.DecompressSnapshot(dto.PersistentScars);
+                _viewState.ApplyPersistentScars(snap);
+            }
 
             for (int i = 0; i < dto.TerrainStamps.Count; i++)
             {
@@ -856,6 +904,7 @@ namespace RustToDust.Net
                 var c = _viewState.Contenders[cd.Id];
                 c.Name = cd.Name;
                 c.IsHuman = cd.IsHuman;
+                c.SquadId = cd.SquadId;
                 if (cd.IsHuman) humans++;
                 c.Lifecycle = (ContenderLifecycle)cd.LifecycleByte;
                 c.RespawnsRemaining = cd.RespawnsRemaining;
@@ -908,12 +957,21 @@ namespace RustToDust.Net
         {
             _predWorld?.Dispose();
             _predWorld = new Box3DSoaWorld(capacity: 256, gravityX: 0f, gravityY: -20f, gravityZ: 0f);
-            ArenaSession.BuildStaticArena(_predWorld, _viewState);
+            _predTileSync.Reset();
+            ArenaSession.BuildStaticArena(_predWorld, _viewState, _predTileSync, warmAllActors: false);
+            var local = LocalContender;
+            if (_viewState.Terrain.IsHeightmapMode)
+            {
+                _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, local.X, local.Z, halfTileRadius: 1);
+            }
+            if (_viewState.SionTrees is not null)
+            {
+                _predTileSync.SyncTreeWindow(_predWorld, _viewState.SionTrees, local.X, local.Z, halfTileRadius: 1);
+            }
             _predBody = null;
             _predWalker = null;
             _predChassisId = string.Empty;
 
-            var local = LocalContender;
             var q = NormalizeQuat(new Quaternion(local.CurrRotX, local.CurrRotY, local.CurrRotZ, local.CurrRotW));
             SpawnLocalPredictionBody(new Vector3(local.X, local.Y, local.Z), q, Vector3.Zero, Vector3.Zero);
         }
@@ -1080,7 +1138,7 @@ namespace RustToDust.Net
                 var pod = pods[i];
                 if (pod.PodKind == OrbitalPodKind.Contender && pod.ContenderId == _localContenderId)
                 {
-                    if (pod.FlightTime > 25f)
+                    if (pod.FlightTime > 75f)
                     {
                         _viewState.OrbitalDrop.RemoveActivePodAt(i);
                     }
@@ -1097,7 +1155,7 @@ namespace RustToDust.Net
                     _viewState.FindClearDropPoint,
                     out _,
                     out _);
-                if (touched || pod.FlightTime > 25f)
+                if (touched || pod.FlightTime > 75f)
                 {
                     _viewState.OrbitalDrop.RemoveActivePodAt(i);
                 }
@@ -1173,6 +1231,14 @@ namespace RustToDust.Net
                 _predWalker,
                 ArenaSession.FixedDt,
                 injectEngineHeat: false);
+            if (_viewState.Terrain.IsHeightmapMode)
+            {
+                _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, local.X, local.Z, halfTileRadius: 1);
+            }
+            if (_viewState.SionTrees is not null)
+            {
+                _predTileSync.SyncTreeWindow(_predWorld, _viewState.SionTrees, local.X, local.Z, halfTileRadius: 1);
+            }
             _predWorld.Step(ArenaSession.FixedDt, subSteps);
             if (local.Grid.Spec.IsWalker && _predWalker is not null)
             {
@@ -1277,6 +1343,14 @@ namespace RustToDust.Net
             local.VelY = pkt.LocalVel.Y;
             local.VelZ = pkt.LocalVel.Z;
             local.TargetHoverAltAgl = pkt.LocalTargetHoverAltAgl;
+            if (_predWorld is not null && _viewState.Terrain.IsHeightmapMode)
+            {
+                _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, local.X, local.Z, halfTileRadius: 1);
+            }
+            if (_predWorld is not null && _viewState.SionTrees is not null)
+            {
+                _predTileSync.SyncTreeWindow(_predWorld, _viewState.SionTrees, local.X, local.Z, halfTileRadius: 1);
+            }
             SpawnLocalPredictionBody(pkt.LocalPos, pkt.LocalRot, pkt.LocalVel, pkt.LocalAngVel);
 
             if (local.Lifecycle == ContenderLifecycle.Deploying &&
@@ -1455,6 +1529,7 @@ namespace RustToDust.Net
                 c.ThrottleCmd = nc.Throttle;
                 c.SteerCmd = nc.Steer;
                 c.MaxThermalRatio = nc.MaxThermalRatio;
+                c.Grid.ApplyReplicatedCoreHpRatio(nc.CoreHpRatio, nc.Alive);
                 c.X = nc.Pos.X; c.Y = nc.Pos.Y; c.Z = nc.Pos.Z;
                 c.CurrRotX = nc.Rot.X; c.CurrRotY = nc.Rot.Y; c.CurrRotZ = nc.Rot.Z; c.CurrRotW = nc.Rot.W;
                 c.VelX = nc.Vel.X; c.VelY = nc.Vel.Y; c.VelZ = nc.Vel.Z;
@@ -1667,6 +1742,24 @@ namespace RustToDust.Net
                     case TerrainStampEvent stamp:
                         ApplyTerrainStamp(stamp);
                         break;
+                    case TreeStateEvent treeEv:
+                        if (_viewState.ApplyTreeState(treeEv.TreeId, (SionTreeState)treeEv.State, recordInLedger: true) &&
+                            _predWorld is not null && _viewState.SionTrees is not null)
+                        {
+                            _predTileSync.FlushDirtyTreeTiles(_predWorld, _viewState.SionTrees, maxTilesPerTick: 16);
+                        }
+                        break;
+                    case ArenaRepairEvent:
+                        _viewState.RepairArenaScars();
+                        if (_predWorld is not null && _viewState.Terrain.IsHeightmapMode)
+                        {
+                            _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, LocalContender.X, LocalContender.Z, halfTileRadius: 1);
+                        }
+                        if (_predWorld is not null && _viewState.SionTrees is not null)
+                        {
+                            _predTileSync.FlushDirtyTreeTiles(_predWorld, _viewState.SionTrees, maxTilesPerTick: 16);
+                        }
+                        break;
                     case DropSpawnedEvent ds:
                         _viewState.ApplyReplicatedDropSpawned(
                             ds.DropId, ds.X, ds.Z,
@@ -1835,17 +1928,10 @@ namespace RustToDust.Net
 
         private void ApplyTerrainStamp(TerrainStampEvent stamp)
         {
-            switch ((TerrainStampKind)stamp.Kind)
+            _viewState.ApplyTerrainStamp(stamp, recordInLedger: true);
+            if (_predWorld is not null && _viewState.Terrain.IsHeightmapMode)
             {
-                case TerrainStampKind.Crater:
-                    _viewState.Terrain.StampCrater(stamp.X, stamp.Z, stamp.Radius, stamp.Depth);
-                    break;
-                case TerrainStampKind.Scorch:
-                    _viewState.Terrain.StampScorch(stamp.X, stamp.Z, stamp.Radius);
-                    break;
-                case TerrainStampKind.Track:
-                    _viewState.Terrain.StampTrack(stamp.X, stamp.Z, stamp.Yaw, stamp.Radius, stamp.Length);
-                    break;
+                _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, LocalContender.X, LocalContender.Z, halfTileRadius: 1);
             }
         }
 

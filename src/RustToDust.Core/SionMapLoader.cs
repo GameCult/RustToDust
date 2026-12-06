@@ -2,6 +2,7 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Numerics;
 using System.Text.Json;
 
@@ -29,7 +30,14 @@ namespace RustToDust.Core
         float MinY,
         float MaxY,
         string SurfaceTexture,
-        IReadOnlyList<SionTileMeta> Tiles);
+        IReadOnlyList<SionTileMeta> Tiles,
+        string DemAssetHash = "",
+        string HeightmapFile = "heightmap_05m.u16z",
+        float HeightmapMinY = 0f,
+        float HeightmapScale = 1f,
+        string SurfaceMaskTexture = "terrain_surface_mask.png",
+        int BuildingTileGrid = 6,
+        float BuildingTileSizeMeters = 512f);
 
     public readonly record struct SionBuildingAabb(
         string Id,
@@ -76,7 +84,7 @@ namespace RustToDust.Core
     {
         private const int SpatialGridRes = 64;
 
-        private readonly float[] _heights;
+        private readonly ushort[] _baseDem;
         private readonly SionBuildingAabb[] _buildings;
         private readonly List<int>[] _cellBuildings;
         private readonly float[] _cellMinGroundY;
@@ -87,15 +95,27 @@ namespace RustToDust.Core
         internal SionMapData(
             string directoryPath,
             SionMetadata metadata,
-            float[] heights,
+            ushort[] baseDem,
+            float baseDemMinY,
+            float baseDemScale,
             SionBuildingAabb[] buildings,
-            SionCollisionMesh[] collisionMeshes)
+            SionCollisionMesh[] collisionMeshes,
+            SionTreeCatalog? trees = null)
         {
             DirectoryPath = directoryPath;
             Metadata = metadata;
-            _heights = heights;
+            _baseDem = baseDem;
+            BaseDemMinY = baseDemMinY;
+            BaseDemScale = baseDemScale;
             _buildings = buildings;
             CollisionMeshes = collisionMeshes;
+            Trees = trees ?? SionTreeCatalog.Empty;
+            string baseFingerprint = !string.IsNullOrWhiteSpace(metadata.DemAssetHash)
+                ? $"sion:{metadata.DemAssetHash}"
+                : $"sion:{metadata.GridRes}:{metadata.CellSizeMeters:F3}";
+            AssetFingerprint = !string.IsNullOrEmpty(Trees.AssetHash)
+                ? $"{baseFingerprint}:trees:{Trees.AssetHash}"
+                : baseFingerprint;
 
             _halfExtent = metadata.SizeMeters * 0.5f;
             _cellSize = metadata.SizeMeters / SpatialGridRes;
@@ -131,9 +151,14 @@ namespace RustToDust.Core
 
         public string DirectoryPath { get; }
         public SionMetadata Metadata { get; }
-        public ReadOnlySpan<float> Heights => _heights;
+        public ushort[] BaseDem => _baseDem;
+        public float BaseDemMinY { get; }
+        public float BaseDemScale { get; }
+        public string AssetFingerprint { get; }
+        public float SampleBaseDemAtIndex(int index) => BaseDemMinY + _baseDem[index] * BaseDemScale;
         public IReadOnlyList<SionBuildingAabb> Buildings => _buildings;
         public IReadOnlyList<SionCollisionMesh> CollisionMeshes { get; }
+        public SionTreeCatalog Trees { get; }
 
         public bool IsInsideAnyBuildingXz(float x, float z, float padding = 0f)
         {
@@ -320,45 +345,16 @@ namespace RustToDust.Core
         private static readonly object CacheLock = new();
         private static readonly Dictionary<string, SionMapData> Cache = new(StringComparer.OrdinalIgnoreCase);
 
-        public static string LocateSionDirectory()
-        {
-            string? envRoot = Environment.GetEnvironmentVariable("RTD_ASSETS_DIR");
-            if (!string.IsNullOrWhiteSpace(envRoot))
-            {
-                string envSion = Path.Combine(envRoot, "maps", "sion");
-                if (IsValidSionDirectory(envSion))
-                {
-                    return Path.GetFullPath(envSion);
-                }
-            }
-
-            foreach (string start in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
-            {
-                if (string.IsNullOrWhiteSpace(start) || !Directory.Exists(start))
-                {
-                    continue;
-                }
-
-                var dir = new DirectoryInfo(Path.GetFullPath(start));
-                while (dir is not null)
-                {
-                    string candidate = Path.Combine(dir.FullName, "assets", "maps", "sion");
-                    if (IsValidSionDirectory(candidate))
-                    {
-                        return Path.GetFullPath(candidate);
-                    }
-                    dir = dir.Parent;
-                }
-            }
-
-            throw new DirectoryNotFoundException(
-                $"Could not locate 'assets/maps/sion' containing metadata.json and heightmap.f32 from BaseDirectory '{AppContext.BaseDirectory}' or CurrentDirectory '{Directory.GetCurrentDirectory()}'.");
-        }
+        public static string LocateSionDirectory() =>
+            AssetPathResolver.LocateSubdirectory(
+                Path.Combine("maps", "sion"),
+                IsValidSionDirectory,
+                "containing metadata.json and heightmap_05m.u16z");
 
         private static bool IsValidSionDirectory(string dir) =>
             Directory.Exists(dir) &&
             File.Exists(Path.Combine(dir, "metadata.json")) &&
-            File.Exists(Path.Combine(dir, "heightmap.f32")) &&
+            File.Exists(Path.Combine(dir, "heightmap_05m.u16z")) &&
             File.Exists(Path.Combine(dir, "buildings_manifest.json"));
 
         public static SionMapData Load(string? sionDirectory = null)
@@ -373,7 +369,12 @@ namespace RustToDust.Core
             }
 
             var meta = LoadMetadata(Path.Combine(root, "metadata.json"));
-            float[] heights = LoadHeightmap(Path.Combine(root, "heightmap.f32"), meta.GridRes);
+            string hmFile = string.IsNullOrWhiteSpace(meta.HeightmapFile) ? "heightmap_05m.u16z" : meta.HeightmapFile;
+            ushort[] baseDem = LoadHeightmapU16z(
+                Path.Combine(root, hmFile),
+                meta.GridRes,
+                out float demMinY,
+                out float demScale);
             SionBuildingAabb[] buildings = LoadBuildingsManifest(Path.Combine(root, "buildings_manifest.json"));
             var colMeshes = new SionCollisionMesh[meta.Tiles.Count];
             for (int i = 0; i < meta.Tiles.Count; i++)
@@ -383,7 +384,12 @@ namespace RustToDust.Core
                 colMeshes[i] = LoadRcolFile(colPath, t.Tx, t.Tz);
             }
 
-            var data = new SionMapData(root, meta, heights, buildings, colMeshes);
+            string treesPath = Path.Combine(root, "trees_sion.bin");
+            SionTreeCatalog trees = File.Exists(treesPath)
+                ? SionTreeCatalog.LoadBinary(treesPath)
+                : SionTreeCatalog.Empty;
+
+            var data = new SionMapData(root, meta, baseDem, demMinY, demScale, buildings, colMeshes, trees);
             lock (CacheLock)
             {
                 Cache[root] = data;
@@ -424,29 +430,82 @@ namespace RustToDust.Core
                 MinY: r.GetProperty("minY").GetSingle(),
                 MaxY: r.GetProperty("maxY").GetSingle(),
                 SurfaceTexture: r.GetProperty("surfaceTexture").GetString() ?? "terrain_surface.png",
-                Tiles: tiles);
+                Tiles: tiles,
+                DemAssetHash: r.TryGetProperty("demAssetHash", out var dh) ? (dh.GetString() ?? "") : "",
+                HeightmapFile: r.TryGetProperty("heightmapFile", out var hf) ? (hf.GetString() ?? "heightmap_05m.u16z") : "heightmap_05m.u16z",
+                HeightmapMinY: r.TryGetProperty("heightmapMinY", out var hmin) ? hmin.GetSingle() : 0f,
+                HeightmapScale: r.TryGetProperty("heightmapScale", out var hsc) ? hsc.GetSingle() : 1f,
+                SurfaceMaskTexture: r.TryGetProperty("surfaceMaskTexture", out var sm) ? (sm.GetString() ?? "terrain_surface_mask.png") : "terrain_surface_mask.png",
+                BuildingTileGrid: r.TryGetProperty("buildingTileGrid", out var btg) ? btg.GetInt32() : 6,
+                BuildingTileSizeMeters: r.TryGetProperty("buildingTileSizeMeters", out var bts) ? bts.GetSingle() : 512f);
         }
 
-        private static float[] LoadHeightmap(string path, int gridRes)
+        private static ushort[] LoadHeightmapU16z(string path, int expectedGridRes, out float minY, out float scale)
         {
-            byte[] raw = File.ReadAllBytes(path);
-            int expectedCount = gridRes * gridRes;
-            if (raw.Length != expectedCount * 4)
+            byte[] fileBytes = File.ReadAllBytes(path);
+            if (fileBytes.Length < 24)
             {
-                throw new InvalidDataException(
-                    $"Expected heightmap.f32 byte length {expectedCount * 4} ({gridRes}x{gridRes}), got {raw.Length}.");
+                throw new InvalidDataException($"Heightmap file '{path}' too small ({fileBytes.Length} bytes).");
             }
 
-            var heights = new float[expectedCount];
-            ReadOnlySpan<byte> span = raw;
-            for (int i = 0; i < expectedCount; i++)
+            ReadOnlySpan<byte> hdr = fileBytes.AsSpan(0, 24);
+            if (hdr[0] != (byte)'R' || hdr[1] != (byte)'D' || hdr[2] != (byte)'H' || hdr[3] != (byte)'M')
             {
-                float v = BinaryPrimitives.ReadSingleLittleEndian(span.Slice(i * 4, 4));
-                if (!float.IsFinite(v))
+                throw new InvalidDataException($"Invalid RDHM magic in '{path}'.");
+            }
+
+            uint version = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(4, 4));
+            if (version != 2)
+            {
+                throw new InvalidDataException($"Unsupported RDHM version {version} in '{path}'.");
+            }
+
+            int gridRes = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(8, 4)));
+            if (gridRes != expectedGridRes)
+            {
+                throw new InvalidDataException($"RDHM gridRes mismatch in '{path}': header={gridRes}, metadata={expectedGridRes}.");
+            }
+
+            minY = BinaryPrimitives.ReadSingleLittleEndian(hdr.Slice(12, 4));
+            scale = BinaryPrimitives.ReadSingleLittleEndian(hdr.Slice(16, 4));
+            int rawByteCount = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(20, 4)));
+            int expectedSamples = gridRes * gridRes;
+            if (rawByteCount != expectedSamples * 2)
+            {
+                throw new InvalidDataException($"RDHM rawByteCount mismatch in '{path}': {rawByteCount} != {expectedSamples * 2}.");
+            }
+
+            byte[] raw = new byte[rawByteCount];
+            using (var ms = new MemoryStream(fileBytes, 24, fileBytes.Length - 24, writable: false))
+            using (var zlib = new ZLibStream(ms, CompressionMode.Decompress))
+            {
+                int totalRead = 0;
+                while (totalRead < rawByteCount)
                 {
-                    throw new InvalidDataException($"Non-finite heightmap value at index {i}: {v}");
+                    int read = zlib.Read(raw, totalRead, rawByteCount - totalRead);
+                    if (read <= 0)
+                    {
+                        throw new InvalidDataException($"Unexpected EOF decompressing RDHM payload in '{path}' at {totalRead}/{rawByteCount}.");
+                    }
+                    totalRead += read;
                 }
-                heights[i] = v;
+            }
+
+            var heights = new ushort[expectedSamples];
+            ReadOnlySpan<byte> span = raw;
+            for (int r = 0; r < gridRes; r++)
+            {
+                int rowStart = r * gridRes;
+                ushort pred = r > 0 ? heights[(r - 1) * gridRes] : (ushort)0;
+                for (int c = 0; c < gridRes; c++)
+                {
+                    int idx = rowStart + c;
+                    ushort zz = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(idx * 2, 2));
+                    short d = unchecked((short)((zz >> 1) ^ -(zz & 1)));
+                    ushort val = unchecked((ushort)(pred + d));
+                    heights[idx] = val;
+                    pred = val;
+                }
             }
             return heights;
         }

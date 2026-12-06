@@ -979,5 +979,133 @@ namespace RustToDust.Tests
             var ex = Assert.Throws<InvalidOperationException>(() => OrdnanceGraphValidator.ValidateAndFlatten(combined));
             Assert.Contains("sub-spawn budget", ex.Message, StringComparison.OrdinalIgnoreCase);
         }
+
+        [Fact]
+        public void AlliedPdAndHitscan_DoNotInterceptSquadmateOrdnance()
+        {
+            using var session = new ArenaSession(seed: 101, slot0Human: true, skipInitialDrop: true, squadSize: 3);
+            var ally0 = session.State.Contenders[0];
+            var ally1 = session.State.Contenders[1];
+            var enemy = session.State.Contenders[3];
+            Assert.True(session.State.AreAllies(ally0.Id, ally1.Id));
+            Assert.False(session.State.AreAllies(ally0.Id, enemy.Id));
+            IsolateContenders(session, ally0.Id, ally1.Id, enemy.Id);
+
+            // Place Ally 0 and Ally 1 nearby facing Enemy so Ally 1's PD + RailPlasmaBeam shoot across Ally 0's ordnance
+            session.SetContenderPose(ally0.Id, 0f, 0f, 0f);
+            session.SetContenderPose(ally1.Id, 16f, 16f, -0.5f);
+            session.SetContenderPose(enemy.Id, 0f, 80f, MathF.PI);
+
+            foreach (var c in new[] { ally0, ally1, enemy })
+            {
+                session.State.SpawnChassisDrop(c.X, c.Z, Catalog.Anvil);
+                Assert.True(session.State.TrySwapNearbyChassis(c.Id));
+                c.Grid.Mounted.RemoveAll(m => m.Spec.Kind == HardpointKind.Weapon);
+            }
+            session.SetContenderPose(ally0.Id, 0f, 0f, 0f);
+            session.SetContenderPose(ally1.Id, 16f, 16f, -0.5f);
+            session.SetContenderPose(enemy.Id, 0f, 80f, MathF.PI);
+
+            var droneSpec = ProceduralWeaponGenerator.CreateDreamLoiteringDrone();
+            var swarmSpec = ProceduralWeaponGenerator.CreateDreamWeapon(WeaponArchetypeKind.HomingSwarmPod);
+            var railSpec = ProceduralWeaponGenerator.CreateDreamWeapon(WeaponArchetypeKind.RailPlasmaBeam);
+            Assert.True(ally0.Grid.TryMount(droneSpec.Module, "hp.weapon.siege_l"));
+            Assert.True(ally0.Grid.TryMount(swarmSpec.Module, "hp.weapon.siege_r"));
+            Assert.True(ally1.Grid.TryMount(Catalog.ImperialAegisPd, "hp.weapon.sponson_l"));
+            Assert.True(ally1.Grid.TryMount(railSpec.Module, "hp.weapon.siege_l"));
+            Assert.True(ally1.Grid.TryMount(Catalog.GoldRadiator, "hp.radiator.l"));
+            Assert.True(ally1.Grid.TryMount(Catalog.GoldRadiator, "hp.radiator.r"));
+
+            session.SetHumanSlot(ally1.Id, true, "Ally1");
+            session.SetHumanInput(ally0.Id, new PlayerInput(0f, 0f, enemy.X, enemy.Z, Fire: false, InteractPickup: false, Brake: true, AimWorldY: enemy.Y + 2f));
+            session.SetHumanInput(ally1.Id, new PlayerInput(0f, 0f, 0f, 25f, Fire: false, InteractPickup: false, Brake: true, AimWorldY: 12f));
+            session.Step();
+
+            var events = new List<ISimEvent>();
+            session.DrainStepEvents(events);
+
+            int allyOrdnanceSpawned = 0;
+            int allyOrdnanceIntercepted = 0;
+            int railShotsWhileAllyOrdnanceAirborne = 0;
+
+            for (int tick = 0; tick < 360; tick++)
+            {
+                Vector3? allyAirbornePos = null;
+                var pool = session.Ordnance.PoolSpan;
+                for (int i = 0; i < pool.Length; i++)
+                {
+                    ref readonly var inst = ref pool[i];
+                    if (!inst.Active || inst.IsSpectatorShooter || inst.ShooterContenderId != ally0.Id)
+                    {
+                        continue;
+                    }
+                    if (inst.Def.InterceptHp > 0f &&
+                        inst.Def.Motion is OrdnanceMotion.LoiterOrbit or OrdnanceMotion.HomingMissile)
+                    {
+                        allyAirbornePos = inst.Pos;
+                        break;
+                    }
+                }
+
+                // Keep Ally 1 cool enough to continuously fire PD + RailPlasmaBeam directly at Ally 0's airborne ordnance
+                foreach (var mod in ally1.Grid.Mounted)
+                {
+                    mod.CurrentTemp = mod.Spec.OptimalTemp;
+                }
+
+                session.SetHumanInput(ally0.Id, new PlayerInput(
+                    0f, 0f,
+                    enemy.X, enemy.Z,
+                    Fire: tick < 5,
+                    InteractPickup: false,
+                    Brake: true,
+                    AimWorldY: enemy.Y + 2f));
+
+                if (allyAirbornePos.HasValue)
+                {
+                    var p = allyAirbornePos.Value;
+                    session.SetHumanInput(ally1.Id, new PlayerInput(
+                        0f, 0f,
+                        p.X, p.Z,
+                        Fire: true,
+                        InteractPickup: false,
+                        Brake: true,
+                        AimWorldY: p.Y));
+                    railShotsWhileAllyOrdnanceAirborne++;
+                }
+                else
+                {
+                    session.SetHumanInput(ally1.Id, new PlayerInput(
+                        0f, 0f,
+                        enemy.X, enemy.Z,
+                        Fire: false,
+                        InteractPickup: false,
+                        Brake: true,
+                        AimWorldY: enemy.Y + 2f));
+                }
+
+                session.Step();
+                events.Clear();
+                session.DrainStepEvents(events);
+                foreach (var ev in events)
+                {
+                    if (ev is OrdnanceNodeEvent one && !one.IsSpectatorShooter && one.ShooterId == ally0.Id)
+                    {
+                        if (one.Kind == (byte)OrdnanceEventKind.Spawned)
+                        {
+                            allyOrdnanceSpawned++;
+                        }
+                        else if (one.Kind == (byte)OrdnanceEventKind.Intercepted)
+                        {
+                            allyOrdnanceIntercepted++;
+                        }
+                    }
+                }
+            }
+
+            Assert.True(allyOrdnanceSpawned >= 2, $"Expected Ally 0 to spawn drone + swarm ordnance, got {allyOrdnanceSpawned}");
+            Assert.True(railShotsWhileAllyOrdnanceAirborne >= 10, $"Expected Ally 1 to aim RailPlasmaBeam + PD at airborne ally ordnance, got {railShotsWhileAllyOrdnanceAirborne}");
+            Assert.Equal(0, allyOrdnanceIntercepted);
+        }
     }
 }
