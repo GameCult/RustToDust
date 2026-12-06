@@ -762,7 +762,7 @@ namespace RustToDust.Tests
                     {
                         float sx = x + rx * lat;
                         float sz = z + rz * lat;
-                        for (float d = 0f; d < 28f; d += 4f)
+                        for (float d = 0f; d < 42f; d += 4f)
                         {
                             float ax = sx + fx * d;
                             float az = sz + fz * d;

@@ -1534,7 +1534,7 @@ namespace RustToDust.Ymir
                 float baseDur = Math.Clamp(0.48f * MathF.Sqrt(hScale), 0.24f, 0.58f);
                 float speedDurRatio = Math.Clamp(30f / MathF.Max(8f, grid.Spec.MaxSpeed), 0.65f, 1.0f);
                 float minDur = Math.Clamp(0.245f * MathF.Pow(hScale, 0.55f) * speedDurRatio, 0.085f, 0.32f);
-                float effectiveDur = MathF.Max(minDur, baseDur * (1f - 0.28f * speedFrac));
+                float effectiveDur = baseDur * (1f - 0.28f * speedFrac);
                 float crouchFrac = n == 2 ? Math.Clamp(horizSpeed / MathF.Max(5f, grid.Spec.MaxSpeed * 0.35f), 0f, 1f) : speedFrac;
                 float crouchCoeff = 0.055f + 0.072f * straightness;
                 float crouchBias = n == 2 ? crouchCoeff * geom.ModelHalfHeight * scale * crouchFrac : 0f;
@@ -1551,8 +1551,8 @@ namespace RustToDust.Ymir
                         float nominalDy = MathF.Max(0.25f * scale, MathF.Min(actualDy, rideHeight - crouchBias + geom.Legs[i].HipInCom.Y * scale - geom.Legs[i].AnkleH * scale));
                         float availReach = geom.Legs[i].MaxLegReach * scale;
                         float maxHorizStride = MathF.Sqrt(MathF.Max(0.25f * scale * scale, availReach * availReach - nominalDy * nominalDy));
-                        float reachDur = (0.85f * maxHorizStride) / horizSpeed;
-                        if (reachDur < durFloor)
+                        float reachDur = (0.92f * maxHorizStride) / horizSpeed;
+                        if (reachDur < 0.085f && reachDur < durFloor)
                         {
                             durFloor = MathF.Max(0.062f, reachDur);
                         }
@@ -1569,9 +1569,11 @@ namespace RustToDust.Ymir
                 bool earlyBreak = false;
                 float minBreakTime = n == 4
                     ? (ws.FirstStepFromIdle
-                        ? Math.Clamp(effectiveDur * 0.41f, 0.060f, 0.15f)
-                        : Math.Clamp(effectiveDur * 0.69f, 0.140f, 0.22f))
-                    : Math.Clamp(effectiveDur * (ws.FirstStepFromIdle ? 0.65f : 0.78f), 0.045f, 0.22f);
+                        ? Math.Clamp(minDur * 0.41f, 0.075f, 0.15f)
+                        : Math.Clamp(minDur * 0.69f, 0.205f, 0.22f))
+                    : (durFloor < minDur
+                        ? Math.Clamp(effectiveDur * 0.65f, 0.045f, 0.22f)
+                        : Math.Clamp(minDur * (ws.FirstStepFromIdle ? 0.68f : 0.90f), 0.075f, 0.22f));
                 if (ws.SwingTime >= minBreakTime && ws.SwingPhase > overlap + 0.15f)
                 {
                     Vector3 curPelvisShift = Vector3.Transform(ws.PelvisOffset, qYaw);
