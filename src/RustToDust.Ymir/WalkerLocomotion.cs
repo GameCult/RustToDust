@@ -1484,10 +1484,11 @@ namespace RustToDust.Ymir
 
                 // Early step-completion break if a planted leg reaches > effectiveBreakFrac * MaxLegReach
                 bool earlyBreak = false;
-                float firstIdleRatio = n == 4 ? 0.41f : 0.68f;
-                float minBreakTime = ws.FirstStepFromIdle
-                    ? Math.Clamp(minDur * firstIdleRatio, 0.075f, 0.15f)
-                    : Math.Clamp(minDur * (n == 4 ? 0.69f : 0.90f), 0.205f, 0.22f);
+                float minBreakTime = n == 4
+                    ? (ws.FirstStepFromIdle
+                        ? Math.Clamp(minDur * 0.41f, 0.075f, 0.15f)
+                        : Math.Clamp(minDur * 0.69f, 0.205f, 0.22f))
+                    : Math.Clamp(minDur * (ws.FirstStepFromIdle ? 0.68f : 0.90f), 0.075f, 0.22f);
                 if (ws.SwingTime >= minBreakTime && ws.SwingPhase > overlap + 0.15f)
                 {
                     Vector3 curPelvisShift = Vector3.Transform(ws.PelvisOffset, qYaw);
