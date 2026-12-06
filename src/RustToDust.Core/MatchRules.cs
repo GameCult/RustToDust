@@ -112,7 +112,7 @@ namespace RustToDust.Core
 
             Vector3 targetPos = new Vector3(
                 target.X,
-                MatchRules.GetTargetAimY(target.Y, target.Grid.Spec.HalfHeight),
+                MatchRules.GetTargetAimY(target.Y, target.Grid.Spec),
                 target.Z);
 
             if (!tracker.HasTarget || tracker.TargetId != target.Id || !tracker.HasPrevSample)
@@ -216,6 +216,32 @@ namespace RustToDust.Core
     public static class MatchRules
     {
         public const float VtolMinClearanceAgl = 2.5f;
+
+        public static float GetRideHeight(ChassisSpec spec)
+        {
+            if (!spec.IsWalker)
+            {
+                return spec.HalfHeight;
+            }
+            var geom = WalkerGeometrySpec.GetForChassis(spec.Id);
+            float scale = geom.ModelHalfHeight > 1e-4f ? spec.HalfHeight / geom.ModelHalfHeight : 1f;
+            return geom.ModelRideHeight * scale;
+        }
+
+        public static float GetPhysicsHalfHeight(ChassisSpec spec) =>
+            spec.IsWalker ? GetRideHeight(spec) : spec.HalfHeight;
+
+        public static float GetObserverEyeY(float y, ChassisSpec spec) =>
+            (y - GetRideHeight(spec)) + spec.HalfHeight * 2.4f;
+
+        public static float GetTargetAimY(float y, ChassisSpec spec) =>
+            (y - GetRideHeight(spec)) + spec.HalfHeight * 1.35f;
+
+        public static float GetObserverEyeY(float y, float halfHeight, float rideHeight) =>
+            (y - rideHeight) + halfHeight * 2.4f;
+
+        public static float GetTargetAimY(float y, float halfHeight, float rideHeight) =>
+            (y - rideHeight) + halfHeight * 1.35f;
 
         public static float GetObserverEyeY(float y, float halfHeight) => y + halfHeight * 1.4f;
         public static float GetTargetAimY(float y, float halfHeight) => y + halfHeight * 0.35f;
@@ -340,7 +366,7 @@ namespace RustToDust.Core
                 // 2. Find nearest hostile contender with actual live line-of-sight
                 ContenderState? target = null;
                 float bestEnemyDistSq = 215f * 215f;
-                float aiEyeY = GetObserverEyeY(ai.Y, ai.Grid.Spec.HalfHeight);
+                float aiEyeY = GetObserverEyeY(ai.Y, ai.Grid.Spec);
                 for (int j = 0; j < state.Contenders.Count; j++)
                 {
                     var other = state.Contenders[j];
@@ -358,7 +384,7 @@ namespace RustToDust.Core
                     }
 
                     if (hasLos is not null &&
-                        !hasLos(ai.X, aiEyeY, ai.Z, other.X, GetTargetAimY(other.Y, other.Grid.Spec.HalfHeight), other.Z))
+                        !hasLos(ai.X, aiEyeY, ai.Z, other.X, GetTargetAimY(other.Y, other.Grid.Spec), other.Z))
                     {
                         continue;
                     }
@@ -574,7 +600,7 @@ namespace RustToDust.Core
             out bool shouldFire,
             float dt = 1f / 60f)
         {
-            float specEyeY = GetObserverEyeY(spec.Y, spec.Grid.Spec.HalfHeight);
+            float specEyeY = GetObserverEyeY(spec.Y, spec.Grid.Spec);
             if (spec.Stance == SpectatorStance.Neutral || !spec.TargetContenderId.HasValue)
             {
                 (goalX, goalZ) = state.Spectators.GetNeutralGoal(spec, state.Terrain, state.ArenaCoverBoxes, state.SionMap);

@@ -1612,6 +1612,12 @@ namespace RustToDust.Tests
             float centerClearance = (c.Y - physHalfH) - groundCenter;
             Assert.True(centerClearance >= 0f,
                 $"Chassis center penetrated terrain: bottom={c.Y - physHalfH:F4} < ground={groundCenter:F4} (clearance={centerClearance:F4}m)");
+            if (spec.IsWalker)
+            {
+                Vector3 walkerUp = Vector3.Transform(Vector3.UnitY, q);
+                Assert.True(walkerUp.Y >= 0.999f, $"Expected upright walker capsule at touchdown check, got up.Y={walkerUp.Y:F5}");
+                return;
+            }
 
             Span<Vector3> localCorners = stackalloc Vector3[4]
             {

@@ -47,7 +47,7 @@ namespace RustToDust.Tests
 
                 Assert.False(session.HasLineOfSight(
                     spec.X, MatchRules.GetObserverEyeY(spec.Y, spec.Grid.Spec.HalfHeight), spec.Z,
-                    player.X, MatchRules.GetTargetAimY(player.Y, player.Grid.Spec.HalfHeight), player.Z));
+                    player.X, MatchRules.GetTargetAimY(player.Y, player.Grid.Spec), player.Z));
                 Assert.False(spec.HasTargetLos);
 
                 MatchRules.ComputeSpectatorBehavior(spec, session.State, out _, out _, out _, out _, out bool shouldFire);
@@ -148,8 +148,8 @@ namespace RustToDust.Tests
             session.SetContenderPose(rival.Id, box.X, box.Z + box.HalfZ + 4f);
 
             bool los = session.HasLineOfSight(
-                player.X, MatchRules.GetObserverEyeY(player.Y, player.Grid.Spec.HalfHeight), player.Z,
-                rival.X, MatchRules.GetTargetAimY(rival.Y, rival.Grid.Spec.HalfHeight), rival.Z);
+                player.X, MatchRules.GetObserverEyeY(player.Y, player.Grid.Spec), player.Z,
+                rival.X, MatchRules.GetTargetAimY(rival.Y, rival.Grid.Spec), rival.Z);
 
             Assert.False(los, "Static cover ruin wall between two vehicles must block HasLineOfSight");
         }
@@ -535,11 +535,11 @@ namespace RustToDust.Tests
 
             // Confirm asymmetric LOS precondition
             Assert.True(session.HasLineOfSight(
-                player.X, MatchRules.GetObserverEyeY(player.Y, player.Grid.Spec.HalfHeight), player.Z,
-                rival.X, MatchRules.GetTargetAimY(rival.Y, rival.Grid.Spec.HalfHeight), rival.Z));
+                player.X, MatchRules.GetObserverEyeY(player.Y, player.Grid.Spec), player.Z,
+                rival.X, MatchRules.GetTargetAimY(rival.Y, rival.Grid.Spec), rival.Z));
             Assert.False(session.HasLineOfSight(
-                rival.X, MatchRules.GetObserverEyeY(rival.Y, rival.Grid.Spec.HalfHeight), rival.Z,
-                player.X, MatchRules.GetTargetAimY(player.Y, player.Grid.Spec.HalfHeight), player.Z));
+                rival.X, MatchRules.GetObserverEyeY(rival.Y, rival.Grid.Spec), rival.Z,
+                player.X, MatchRules.GetTargetAimY(player.Y, player.Grid.Spec), player.Z));
 
             for (int tick = 0; tick < 18; tick++)
             {

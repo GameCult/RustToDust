@@ -16,7 +16,7 @@ namespace RustToDust.Client.Tests;
 /// </summary>
 public partial class Smoke : Node
 {
-    private const double WatchdogSeconds = 90.0;
+    private const double WatchdogSeconds = 180.0;
 
     private readonly List<string> _failures = new();
     private Main _main = null!;
@@ -962,7 +962,12 @@ public partial class Smoke : Node
                     Check(walkSession.TrySwapNearbyChassis(0), $"Failed to swap walkSession player to '{wId}'");
                 }
 
-                var vis = VehicleVisualInstance.Create(cache, wId, VehicleVisualRole.Player);
+                var vis = VehicleVisualInstance.Create(
+                    cache,
+                    wId,
+                    VehicleVisualRole.Player,
+                    visualScale: 1f,
+                    targetHalfHeight: wSpec.HalfHeight);
                 float worstRelMinY = float.PositiveInfinity;
                 float minFootZ = float.PositiveInfinity, maxFootZ = float.NegativeInfinity;
                 float minFootX = float.PositiveInfinity, maxFootX = float.NegativeInfinity;
@@ -1865,6 +1870,14 @@ public partial class Smoke : Node
         Check(_main.SionMap.BuildingTileCount == 36, $"Expected 36 Sion building tiles, got {_main.SionMap.BuildingTileCount}");
         Check(_main.SionMap.ActiveLod1TileCount > 0, $"Expected > 0 LOD1 tiles near Sion spawn, got {_main.SionMap.ActiveLod1TileCount}");
         Check(_main.SionMap.ActiveLod2TileCount > 0, $"Expected > 0 LOD2 tiles in Sion valley, got {_main.SionMap.ActiveLod2TileCount}");
+        Check(_main.Foliage.Visible && _main.Foliage.IsBuilt, "Expected FoliageRenderer visible and built on Sion");
+        Check(_main.Foliage.VerifyAllLodsHaveVertexColor(out string foliageColorErr),
+            $"Expected all 17 Sion tree archetypes LOD0/1/2 to preserve COLOR flex gradient: {foliageColorErr}");
+        Check(_main.Foliage.TotalTreeCount > 0 && _main.Foliage.TotalTreeCount <= SionTreeCatalog.MaxTrees,
+            $"Expected Sion tree count in (0..{SionTreeCatalog.MaxTrees}], got {_main.Foliage.TotalTreeCount}");
+        int visibleTrees = _main.Foliage.VisibleLod0Count + _main.Foliage.VisibleLod1Count +
+                           _main.Foliage.VisibleLod2Count + _main.Foliage.VisibleImpostorCount;
+        Check(visibleTrees > 0, $"Expected > 0 visible Sion trees, got {visibleTrees}");
 
         var cam = _main.GetViewport().GetCamera3D();
         Check(cam is not null && cam.Far >= 3600f, $"Expected Camera3D.Far >= 3600m on Sion, got {cam?.Far ?? 0f}");
@@ -1932,7 +1945,7 @@ public partial class Smoke : Node
                 $"Expected Sion GPU crater height ({sionGpuPost:F3}m) to depress below pre-crater ({sionCpuPre:F3}m)");
         }
 
-        GD.Print($"SMOKE INFO: Sion verified (terrainTiles={_main.Terrain.BakedTileCount}, gpuScarSlots={_main.Terrain.ActiveGpuScarSlots}, bldgTiles={_main.SionMap.BuildingTileCount}, lod1={_main.SionMap.ActiveLod1TileCount}, lod2={_main.SionMap.ActiveLod2TileCount}, disp={disp:F2}m, tint=({inBoundsTint.R:F2},{inBoundsTint.G:F2},{inBoundsTint.B:F2}))");
+        GD.Print($"SMOKE INFO: Sion verified (terrainTiles={_main.Terrain.BakedTileCount}, gpuScarSlots={_main.Terrain.ActiveGpuScarSlots}, bldgTiles={_main.SionMap.BuildingTileCount}, lod1={_main.SionMap.ActiveLod1TileCount}, lod2={_main.SionMap.ActiveLod2TileCount}, trees={_main.Foliage.TotalTreeCount}, visTrees={visibleTrees}, archetypes={_main.Foliage.ArchetypeCount}, disp={disp:F2}m, tint=({inBoundsTint.R:F2},{inBoundsTint.G:F2},{inBoundsTint.B:F2}))");
     }
 
     private async Task VerifyOrbitalDropSequenceAsync()

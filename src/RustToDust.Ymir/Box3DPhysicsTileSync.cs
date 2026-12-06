@@ -1,4 +1,7 @@
 using System;
+using System.Collections.Generic;
+using System.Numerics;
+using System.Runtime.InteropServices;
 using RustToDust.Core;
 using Ymir.Box3D;
 
@@ -16,10 +19,21 @@ namespace RustToDust.Ymir
         private readonly int[] _syncedStructuralVersions = new int[MaxTiles];
         private float[]? _scratchHeights;
 
+        private readonly Box3DSoaBodyHandle[] _treeHandles = new Box3DSoaBodyHandle[MaxTiles];
+        private readonly bool[] _treeResidentFlags = new bool[MaxTiles];
+        private readonly bool[] _treeTileActivated = new bool[MaxTiles];
+        private readonly int[] _syncedTreeVersions = new int[MaxTiles];
+        private readonly List<Vector3> _scratchTreeVerts = new(512);
+        private readonly List<int> _scratchTreeIndices = new(1536);
+
         public static bool IsHeightfieldTileStableId(ulong stableId) =>
             stableId >= HeightfieldTileStableIdBase && stableId < HeightfieldTileStableIdBase + MaxTiles;
 
+        public static bool IsTreeTileStableId(ulong stableId) =>
+            stableId >= TreeTileStableIdBase && stableId < TreeTileStableIdBase + MaxTiles;
+
         public int ResidentTileCount { get; private set; }
+        public int ResidentTreeTileCount { get; private set; }
 
         public bool TryGetResidentHandle(int tx, int tz, int tileGridCount, out Box3DSoaBodyHandle handle)
         {
@@ -36,12 +50,33 @@ namespace RustToDust.Ymir
             return false;
         }
 
+        public bool TryGetResidentTreeHandle(int tx, int tz, out Box3DSoaBodyHandle handle)
+        {
+            if ((uint)tx < (uint)SionTreeCatalog.TileGrid && (uint)tz < (uint)SionTreeCatalog.TileGrid)
+            {
+                int idx = tz * SionTreeCatalog.TileGrid + tx;
+                if (_treeResidentFlags[idx])
+                {
+                    handle = _treeHandles[idx];
+                    return true;
+                }
+            }
+            handle = default;
+            return false;
+        }
+
         public void Reset()
         {
             Array.Clear(_residentHandles);
             Array.Clear(_residentFlags);
             Array.Clear(_syncedStructuralVersions);
             ResidentTileCount = 0;
+
+            Array.Clear(_treeHandles);
+            Array.Clear(_treeResidentFlags);
+            Array.Clear(_treeTileActivated);
+            Array.Clear(_syncedTreeVersions);
+            ResidentTreeTileCount = 0;
         }
 
         public bool EnsureTileResident(Box3DSoaWorld world, TerrainField terrain, int tx, int tz)
@@ -123,6 +158,284 @@ namespace RustToDust.Ymir
                 {
                     EnsureTileResident(world, terrain, tx, tz);
                 }
+            }
+        }
+
+        public bool EnsureTreeTileResident(Box3DSoaWorld world, SionTreeDestructionState? trees, int tx, int tz)
+        {
+            if (trees is null || trees.Catalog.Count == 0)
+            {
+                return false;
+            }
+            if ((uint)tx >= (uint)SionTreeCatalog.TileGrid || (uint)tz >= (uint)SionTreeCatalog.TileGrid)
+            {
+                return false;
+            }
+
+            int idx = tz * SionTreeCatalog.TileGrid + tx;
+            int curVer = trees.TileColVersions[idx];
+            if (_treeTileActivated[idx] && _syncedTreeVersions[idx] == curVer)
+            {
+                return false;
+            }
+
+            if (_treeResidentFlags[idx])
+            {
+                world.RemoveBody(_treeHandles[idx]);
+                _treeHandles[idx] = default;
+                _treeResidentFlags[idx] = false;
+                ResidentTreeTileCount--;
+            }
+
+            if (trees.BuildTileTrunkCollisionMesh(tx, tz, _scratchTreeVerts, _scratchTreeIndices))
+            {
+                if (world.FreeBodySlots < 2)
+                {
+                    return false;
+                }
+                var handle = world.AddStaticMesh(
+                    TreeTileStableIdBase + (ulong)idx,
+                    (0f, 0f, 0f),
+                    CollectionsMarshal.AsSpan(_scratchTreeVerts),
+                    CollectionsMarshal.AsSpan(_scratchTreeIndices),
+                    friction: 0.45f,
+                    restitution: 0.05f);
+                _treeHandles[idx] = handle;
+                _treeResidentFlags[idx] = true;
+                ResidentTreeTileCount++;
+            }
+
+            _treeTileActivated[idx] = true;
+            _syncedTreeVersions[idx] = curVer;
+            return true;
+        }
+
+        public void SyncNeededTreeTiles(
+            Box3DSoaWorld world,
+            SionTreeDestructionState? trees,
+            ReadOnlySpan<bool> needed,
+            ReadOnlySpan<bool> immediate = default,
+            int maxNewPrefetchPerTick = int.MaxValue)
+        {
+            if (trees is null || trees.Catalog.Count == 0)
+            {
+                return;
+            }
+
+            const int grid = SionTreeCatalog.TileGrid;
+            for (int tz = 0; tz < grid; tz++)
+            {
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    int idx = tz * grid + tx;
+                    bool keep = needed[idx] || (!immediate.IsEmpty && immediate[idx]);
+                    if (_treeTileActivated[idx] && !keep)
+                    {
+                        if (_treeResidentFlags[idx])
+                        {
+                            world.RemoveBody(_treeHandles[idx]);
+                            _treeHandles[idx] = default;
+                            _treeResidentFlags[idx] = false;
+                            ResidentTreeTileCount--;
+                        }
+                        _treeTileActivated[idx] = false;
+                        _syncedTreeVersions[idx] = 0;
+                    }
+                }
+            }
+
+            if (!immediate.IsEmpty)
+            {
+                for (int tz = 0; tz < grid; tz++)
+                {
+                    for (int tx = 0; tx < grid; tx++)
+                    {
+                        int idx = tz * grid + tx;
+                        if (immediate[idx] && !_treeTileActivated[idx])
+                        {
+                            EnsureTreeTileResident(world, trees, tx, tz);
+                        }
+                    }
+                }
+            }
+
+            int newPrefetch = 0;
+            for (int tz = 0; tz < grid; tz++)
+            {
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    if (newPrefetch >= maxNewPrefetchPerTick)
+                    {
+                        return;
+                    }
+                    int idx = tz * grid + tx;
+                    if (needed[idx] && !_treeTileActivated[idx])
+                    {
+                        if (EnsureTreeTileResident(world, trees, tx, tz))
+                        {
+                            newPrefetch++;
+                        }
+                    }
+                }
+            }
+        }
+
+        public int FlushDirtyTreeTiles(Box3DSoaWorld world, SionTreeDestructionState? trees, int maxTilesPerTick = 4)
+        {
+            if (trees is null || trees.Catalog.Count == 0 || maxTilesPerTick <= 0)
+            {
+                return 0;
+            }
+
+            int rebuilt = 0;
+            const int grid = SionTreeCatalog.TileGrid;
+            for (int tz = 0; tz < grid; tz++)
+            {
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    int idx = tz * grid + tx;
+                    if (trees.TileColVersions[idx] != _syncedTreeVersions[idx])
+                    {
+                        if (!_treeTileActivated[idx])
+                        {
+                            _syncedTreeVersions[idx] = trees.TileColVersions[idx];
+                            continue;
+                        }
+                        if (world.FreeBodySlots < 8)
+                        {
+                            return rebuilt;
+                        }
+                        if (EnsureTreeTileResident(world, trees, tx, tz))
+                        {
+                            rebuilt++;
+                            if (rebuilt >= maxTilesPerTick)
+                            {
+                                return rebuilt;
+                            }
+                        }
+                    }
+                }
+            }
+            return rebuilt;
+        }
+
+        public void SyncTreeWindow(Box3DSoaWorld world, SionTreeDestructionState? trees, float centerX, float centerZ, int halfTileRadius = 1)
+        {
+            if (trees is null || trees.Catalog.Count == 0)
+            {
+                return;
+            }
+
+            const int grid = SionTreeCatalog.TileGrid;
+            int cx = Math.Clamp((int)MathF.Floor((centerX + SionTreeCatalog.ArenaHalfExtent) / SionTreeCatalog.TileSizeMeters), 0, grid - 1);
+            int cz = Math.Clamp((int)MathF.Floor((centerZ + SionTreeCatalog.ArenaHalfExtent) / SionTreeCatalog.TileSizeMeters), 0, grid - 1);
+            int minTx = Math.Max(0, cx - halfTileRadius);
+            int maxTx = Math.Min(grid - 1, cx + halfTileRadius);
+            int minTz = Math.Max(0, cz - halfTileRadius);
+            int maxTz = Math.Min(grid - 1, cz + halfTileRadius);
+
+            for (int tz = 0; tz < grid; tz++)
+            {
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    int idx = tz * grid + tx;
+                    if (_treeTileActivated[idx] && (tx < minTx || tx > maxTx || tz < minTz || tz > maxTz))
+                    {
+                        if (_treeResidentFlags[idx])
+                        {
+                            world.RemoveBody(_treeHandles[idx]);
+                            _treeHandles[idx] = default;
+                            _treeResidentFlags[idx] = false;
+                            ResidentTreeTileCount--;
+                        }
+                        _treeTileActivated[idx] = false;
+                        _syncedTreeVersions[idx] = 0;
+                    }
+                }
+            }
+
+            for (int tz = minTz; tz <= maxTz; tz++)
+            {
+                for (int tx = minTx; tx <= maxTx; tx++)
+                {
+                    EnsureTreeTileResident(world, trees, tx, tz);
+                }
+            }
+        }
+
+        public void EnsureTreeTilesAlongRay(
+            Box3DSoaWorld world,
+            SionTreeDestructionState? trees,
+            float ox, float oz,
+            float dx, float dz,
+            float maxDistance)
+        {
+            if (trees is null || trees.Catalog.Count == 0 || maxDistance <= 0f)
+            {
+                return;
+            }
+
+            const float half = SionTreeCatalog.ArenaHalfExtent;
+            const float tileSize = SionTreeCatalog.TileSizeMeters;
+            const int grid = SionTreeCatalog.TileGrid;
+
+            float tMin = 0f;
+            float tMax = maxDistance;
+            if (!SlabClip(ox, dx, -half, half, ref tMin, ref tMax)) return;
+            if (!SlabClip(oz, dz, -half, half, ref tMin, ref tMax)) return;
+
+            float sx = ox + dx * tMin;
+            float sz = oz + dz * tMin;
+            int tx = Math.Clamp((int)MathF.Floor((sx + half) / tileSize), 0, grid - 1);
+            int tz = Math.Clamp((int)MathF.Floor((sz + half) / tileSize), 0, grid - 1);
+
+            float ex = ox + dx * tMax;
+            float ez = oz + dz * tMax;
+            int endTx = Math.Clamp((int)MathF.Floor((ex + half) / tileSize), 0, grid - 1);
+            int endTz = Math.Clamp((int)MathF.Floor((ez + half) / tileSize), 0, grid - 1);
+
+            int stepX = dx > 1e-9f ? 1 : (dx < -1e-9f ? -1 : 0);
+            int stepZ = dz > 1e-9f ? 1 : (dz < -1e-9f ? -1 : 0);
+            float tDeltaX = stepX != 0 ? tileSize / MathF.Abs(dx) : float.PositiveInfinity;
+            float tDeltaZ = stepZ != 0 ? tileSize / MathF.Abs(dz) : float.PositiveInfinity;
+
+            float nextBoundaryX = -half + (tx + (stepX > 0 ? 1 : 0)) * tileSize;
+            float nextBoundaryZ = -half + (tz + (stepZ > 0 ? 1 : 0)) * tileSize;
+            float tMaxX = stepX != 0 ? tMin + MathF.Max(0f, (nextBoundaryX - sx) / dx) : float.PositiveInfinity;
+            float tMaxZ = stepZ != 0 ? tMin + MathF.Max(0f, (nextBoundaryZ - sz) / dz) : float.PositiveInfinity;
+
+            const int maxSteps = grid * 2 + 4;
+            for (int iter = 0; iter < maxSteps; iter++)
+            {
+                EnsureTreeTileResident(world, trees, tx, tz);
+                if (tx == endTx && tz == endTz)
+                {
+                    break;
+                }
+
+                float curT;
+                if (tMaxX <= tMaxZ)
+                {
+                    curT = tMaxX;
+                    tMaxX += tDeltaX;
+                    tx += stepX;
+                }
+                else
+                {
+                    curT = tMaxZ;
+                    tMaxZ += tDeltaZ;
+                    tz += stepZ;
+                }
+
+                if ((uint)tx >= grid || (uint)tz >= grid || curT > tMax)
+                {
+                    break;
+                }
+            }
+
+            if ((uint)endTx < grid && (uint)endTz < grid)
+            {
+                EnsureTreeTileResident(world, trees, endTx, endTz);
             }
         }
 

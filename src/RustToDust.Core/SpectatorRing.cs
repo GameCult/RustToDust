@@ -18,7 +18,7 @@ namespace RustToDust.Core
         Provoked
     }
 
-    public readonly record struct RingContact(int Id, float X, float Z, bool Alive, float Y = 0f, float HalfHeight = 1f);
+    public readonly record struct RingContact(int Id, float X, float Z, bool Alive, float Y = 0f, float HalfHeight = 1f, float RideHeight = 1f);
 
     public sealed class SpectatorState
     {

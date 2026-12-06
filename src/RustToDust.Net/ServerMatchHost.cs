@@ -35,6 +35,7 @@ namespace RustToDust.Net
             public readonly HashSet<int> SentOrdnanceIds = new();
             public readonly HashSet<int> SentTerrainStampIndices = new();
             public readonly int[,] SentTileVersions = new int[16, 16];
+            public readonly Dictionary<ushort, byte> SentTreeStates = new();
         }
 
         private struct EntityPvsTracker
@@ -55,6 +56,8 @@ namespace RustToDust.Net
         private readonly List<ISimEvent> _hostPendingEvents = new();
         private readonly List<TerrainStampEvent> _terrainStampHistory = new();
         private readonly List<int>[,] _tileStampHistory = new List<int>[16, 16];
+        private readonly Dictionary<ushort, TreeStateEvent> _treeChangeHistory = new();
+        private readonly HashSet<ushort>[,] _tileTreeChanges = new HashSet<ushort>[16, 16];
         private readonly string? _configuredScarPath;
         private readonly ArenaMapKind _initialMapKind;
         private readonly bool _persistScars;
@@ -117,6 +120,7 @@ namespace RustToDust.Net
                 for (int tx = 0; tx < 16; tx++)
                 {
                     _tileStampHistory[tx, tz] = new List<int>(4);
+                    _tileTreeChanges[tx, tz] = new HashSet<ushort>();
                 }
             }
 
@@ -267,6 +271,8 @@ namespace RustToDust.Net
             _lastBroadcastCountdownSec = -1;
             _terrainStampHistory.Clear();
             ClearTileStampHistory();
+            _treeChangeHistory.Clear();
+            ClearTileTreeChanges();
             _stepEvents.Clear();
             _hostPendingEvents.Clear();
             _reconnectTokens.Clear();
@@ -676,6 +682,12 @@ namespace RustToDust.Net
                     _terrainStampHistory.Add(ts);
                     _session.State.Terrain.MapWorldToTile(ts.X, ts.Z, out int tx, out int tz);
                     _tileStampHistory[tx, tz].Add(stampIdx);
+                }
+                else if (_stepEvents[i] is TreeStateEvent te && _session.State.SionTrees is { } trees && te.TreeId < trees.Catalog.Count)
+                {
+                    _treeChangeHistory[te.TreeId] = te;
+                    var placement = trees.Catalog.Trees[te.TreeId];
+                    _tileTreeChanges[placement.Tx, placement.Tz].Add(te.TreeId);
                 }
             }
 
@@ -1099,6 +1111,15 @@ namespace RustToDust.Net
             peer.SentOrdnanceIds.Clear();
             peer.SentTerrainStampIndices.Clear();
             Array.Clear(peer.SentTileVersions);
+            peer.SentTreeStates.Clear();
+            foreach (var kv in _treeChangeHistory)
+            {
+                peer.SentTreeStates[kv.Key] = kv.Value.State;
+            }
+            foreach (var ts in _session.State.ScarLedger.Trees)
+            {
+                peer.SentTreeStates[ts.Key] = ts.Value.State;
+            }
             for (int i = 0; i < _terrainStampHistory.Count; i++)
             {
                 peer.SentTerrainStampIndices.Add(i);
@@ -1305,6 +1326,10 @@ namespace RustToDust.Net
                         case TerrainStampEvent:
                             // Delivered via 576m local geometry bubble sync below so distant live fire is never leaked
                             // while _predWorld stays 1:1 physics-synchronized before the player enters tile range.
+                            break;
+                        case TreeStateEvent:
+                            // Delivered via 576m local geometry bubble sync below so distant tree snaps stay synced
+                            // for _predWorld without leaking remote combat telemetry.
                             break;
                         case OverheatAlertEvent oh:
                             if (oh.ContenderId == obsId)
@@ -1983,6 +2008,8 @@ namespace RustToDust.Net
             _inMemoryScarsByMap.Remove(_session.State.MapKind);
             _terrainStampHistory.Clear();
             ClearTileStampHistory();
+            _treeChangeHistory.Clear();
+            ClearTileTreeChanges();
             FlushScarLedgerIfDirty();
 
             uint rev = _session.State.ScarLedger.LedgerRevision;
@@ -1997,6 +2024,7 @@ namespace RustToDust.Net
                 if (!peer.Active) continue;
                 peer.SentTerrainStampIndices.Clear();
                 Array.Clear(peer.SentTileVersions);
+                peer.SentTreeStates.Clear();
                 SendSchemaToPeer(peer, new SimEventBatchMsg
                 {
                     BatchSeq = _eventBatchSeq++,
@@ -2010,7 +2038,8 @@ namespace RustToDust.Net
 
         private void SyncPeerLocalGeometryBubble(ConnectedPeer peer, int obsId, List<ISimEvent> filtered)
         {
-            if (_terrainStampHistory.Count == 0 || obsId < 0 || obsId >= _session.State.Contenders.Count)
+            if ((_terrainStampHistory.Count == 0 && _treeChangeHistory.Count == 0) ||
+                obsId < 0 || obsId >= _session.State.Contenders.Count)
             {
                 return;
             }
@@ -2028,38 +2057,66 @@ namespace RustToDust.Net
             {
                 for (int tx = minTx; tx <= maxTx; tx++)
                 {
-                    var list = _tileStampHistory[tx, tz];
-                    if (list.Count == 0)
+                    if (_terrainStampHistory.Count > 0)
                     {
-                        peer.SentTileVersions[tx, tz] = terrain.VisualTileVersions[tx, tz];
-                        continue;
-                    }
-
-                    bool allSent = true;
-                    for (int i = 0; i < list.Count; i++)
-                    {
-                        int stampIdx = list[i];
-                        if (peer.SentTerrainStampIndices.Contains(stampIdx))
+                        var list = _tileStampHistory[tx, tz];
+                        if (list.Count == 0)
                         {
-                            continue;
-                        }
-                        var ts = _terrainStampHistory[stampIdx];
-                        float dx = obs.X - ts.X;
-                        float dz = obs.Z - ts.Z;
-                        if (dx * dx + dz * dz <= bubbleRadiusSq)
-                        {
-                            peer.SentTerrainStampIndices.Add(stampIdx);
-                            filtered.Add(ts);
+                            peer.SentTileVersions[tx, tz] = terrain.VisualTileVersions[tx, tz];
                         }
                         else
                         {
-                            allSent = false;
+                            bool allSent = true;
+                            for (int i = 0; i < list.Count; i++)
+                            {
+                                int stampIdx = list[i];
+                                if (peer.SentTerrainStampIndices.Contains(stampIdx))
+                                {
+                                    continue;
+                                }
+                                var ts = _terrainStampHistory[stampIdx];
+                                float dx = obs.X - ts.X;
+                                float dz = obs.Z - ts.Z;
+                                if (dx * dx + dz * dz <= bubbleRadiusSq)
+                                {
+                                    peer.SentTerrainStampIndices.Add(stampIdx);
+                                    filtered.Add(ts);
+                                }
+                                else
+                                {
+                                    allSent = false;
+                                }
+                            }
+
+                            if (allSent)
+                            {
+                                peer.SentTileVersions[tx, tz] = terrain.VisualTileVersions[tx, tz];
+                            }
                         }
                     }
 
-                    if (allSent)
+                    if (_treeChangeHistory.Count > 0 && _session.State.SionTrees is { } trees)
                     {
-                        peer.SentTileVersions[tx, tz] = terrain.VisualTileVersions[tx, tz];
+                        var treeIds = _tileTreeChanges[tx, tz];
+                        foreach (ushort treeId in treeIds)
+                        {
+                            if (!_treeChangeHistory.TryGetValue(treeId, out var te))
+                            {
+                                continue;
+                            }
+                            if (peer.SentTreeStates.TryGetValue(treeId, out byte sentState) && sentState == te.State)
+                            {
+                                continue;
+                            }
+                            var placement = trees.Catalog.Trees[treeId];
+                            float dx = obs.X - placement.X;
+                            float dz = obs.Z - placement.Z;
+                            if (dx * dx + dz * dz <= bubbleRadiusSq)
+                            {
+                                peer.SentTreeStates[treeId] = te.State;
+                                filtered.Add(te);
+                            }
+                        }
                     }
                 }
             }
@@ -2072,6 +2129,17 @@ namespace RustToDust.Net
                 for (int tx = 0; tx < 16; tx++)
                 {
                     _tileStampHistory[tx, tz].Clear();
+                }
+            }
+        }
+
+        private void ClearTileTreeChanges()
+        {
+            for (int tz = 0; tz < 16; tz++)
+            {
+                for (int tx = 0; tx < 16; tx++)
+                {
+                    _tileTreeChanges[tx, tz].Clear();
                 }
             }
         }

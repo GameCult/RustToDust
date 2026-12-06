@@ -100,22 +100,30 @@ namespace RustToDust.Core
             float baseDemScale,
             SionBuildingAabb[] buildings,
             SionCollisionMesh[] collisionMeshes,
-            SionCityCatalog? cityCatalog = null)
+            SionCityCatalog? cityCatalog = null,
+            SionTreeCatalog? trees = null)
         {
             DirectoryPath = directoryPath;
             Metadata = metadata;
             _baseDem = baseDem;
             BaseDemMinY = baseDemMinY;
             BaseDemScale = baseDemScale;
-            string baseFp = !string.IsNullOrWhiteSpace(metadata.DemAssetHash)
-                ? $"sion:{metadata.DemAssetHash}"
-                : $"sion:{metadata.GridRes}:{metadata.CellSizeMeters:F3}";
-            AssetFingerprint = cityCatalog is not null
-                ? $"{baseFp}:{cityCatalog.AssetFingerprint}"
-                : baseFp;
             _buildings = buildings;
             CollisionMeshes = collisionMeshes;
             CityCatalog = cityCatalog;
+            Trees = trees ?? SionTreeCatalog.Empty;
+            string fp = !string.IsNullOrWhiteSpace(metadata.DemAssetHash)
+                ? $"sion:{metadata.DemAssetHash}"
+                : $"sion:{metadata.GridRes}:{metadata.CellSizeMeters:F3}";
+            if (cityCatalog is not null)
+            {
+                fp = $"{fp}:{cityCatalog.AssetFingerprint}";
+            }
+            if (!string.IsNullOrEmpty(Trees.AssetHash))
+            {
+                fp = $"{fp}:trees:{Trees.AssetHash}";
+            }
+            AssetFingerprint = fp;
 
             _halfExtent = metadata.SizeMeters * 0.5f;
             _cellSize = metadata.SizeMeters / SpatialGridRes;
@@ -159,6 +167,7 @@ namespace RustToDust.Core
         public IReadOnlyList<SionBuildingAabb> Buildings => _buildings;
         public IReadOnlyList<SionCollisionMesh> CollisionMeshes { get; }
         public SionCityCatalog? CityCatalog { get; }
+        public SionTreeCatalog Trees { get; }
 
         public bool IsInsideAnyBuildingXz(float x, float z, float padding = 0f)
         {
@@ -388,7 +397,12 @@ namespace RustToDust.Core
                 ? SionCityCatalog.Load(root)
                 : null;
 
-            var data = new SionMapData(root, meta, baseDem, demMinY, demScale, buildings, colMeshes, cityCatalog);
+            string treesPath = Path.Combine(root, "trees_sion.bin");
+            SionTreeCatalog trees = File.Exists(treesPath)
+                ? SionTreeCatalog.LoadBinary(treesPath)
+                : SionTreeCatalog.Empty;
+
+            var data = new SionMapData(root, meta, baseDem, demMinY, demScale, buildings, colMeshes, cityCatalog, trees);
             lock (CacheLock)
             {
                 Cache[root] = data;

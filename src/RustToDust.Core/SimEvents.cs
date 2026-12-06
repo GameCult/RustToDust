@@ -35,6 +35,7 @@ namespace RustToDust.Core
     [Union(12, typeof(DropPodEvent))]
     [Union(13, typeof(OrdnanceNodeEvent))]
     [Union(14, typeof(MatchStartedEvent))]
+    [Union(16, typeof(TreeStateEvent))]
     [Union(17, typeof(ArenaRepairEvent))]
     public interface ISimEvent
     {
@@ -501,6 +502,16 @@ namespace RustToDust.Core
     {
         [Key(0)] public uint MatchGeneration { get; set; }
         [Key(1)] public LobbySnapshotDto Snapshot { get; set; } = new();
+    }
+
+    [MessagePackObject]
+    public sealed class TreeStateEvent : ISimEvent
+    {
+        [Key(0)] public ushort TreeId { get; set; }
+        [Key(1)] public byte State { get; set; }
+        [Key(2)] public float ImpactX { get; set; }
+        [Key(3)] public float ImpactY { get; set; }
+        [Key(4)] public float ImpactZ { get; set; }
     }
 
     [MessagePackObject]

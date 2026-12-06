@@ -1509,24 +1509,33 @@ namespace RustToDust.Core
                 c.Z = pod.Z;
                 c.Yaw = pod.Yaw;
 
-                // Orient chassis up-vector toward surface normal (blended 0.85f, clamped <= 38 deg)
+                // Orient chassis up-vector toward surface normal (blended 0.85f, clamped <= 38 deg) for non-walkers;
+                // upright walkers land upright on unified GetRideHeight(spec).
                 var spec = c.Grid.Spec;
-                float physHalfH = spec.IsWalker ? spec.HalfHeight * (spec.Plane == GridPlane.Dorsal ? 0.62f : 0.72f) : spec.HalfHeight;
+                float physHalfH = MatchRules.GetPhysicsHalfHeight(spec);
                 Quaternion yawQ = Quaternion.CreateFromAxisAngle(Vector3.UnitY, c.Yaw);
-                Vector3 upNorm = postSample.Normal.LengthSquared() > 1e-4f ? Vector3.Normalize(postSample.Normal) : Vector3.UnitY;
-                Vector3 desiredUp = Vector3.Normalize(Vector3.Lerp(Vector3.UnitY, upNorm, 0.85f));
-                const float maxTiltRad = MathF.PI * 38f / 180f;
-                float tiltAngle = MathF.Acos(Math.Clamp(desiredUp.Y, -1f, 1f));
-                if (tiltAngle > maxTiltRad)
+                Quaternion rot;
+                if (spec.IsWalker)
                 {
-                    Vector3 horiz = new(desiredUp.X, 0f, desiredUp.Z);
-                    float hLen = horiz.Length();
-                    desiredUp = hLen > 1e-4f
-                        ? Vector3.UnitY * MathF.Cos(maxTiltRad) + (horiz / hLen) * MathF.Sin(maxTiltRad)
-                        : Vector3.UnitY;
+                    rot = yawQ;
                 }
+                else
+                {
+                    Vector3 upNorm = postSample.Normal.LengthSquared() > 1e-4f ? Vector3.Normalize(postSample.Normal) : Vector3.UnitY;
+                    Vector3 desiredUp = Vector3.Normalize(Vector3.Lerp(Vector3.UnitY, upNorm, 0.85f));
+                    const float maxTiltRad = MathF.PI * 38f / 180f;
+                    float tiltAngle = MathF.Acos(Math.Clamp(desiredUp.Y, -1f, 1f));
+                    if (tiltAngle > maxTiltRad)
+                    {
+                        Vector3 horiz = new(desiredUp.X, 0f, desiredUp.Z);
+                        float hLen = horiz.Length();
+                        desiredUp = hLen > 1e-4f
+                            ? Vector3.UnitY * MathF.Cos(maxTiltRad) + (horiz / hLen) * MathF.Sin(maxTiltRad)
+                            : Vector3.UnitY;
+                    }
 
-                Quaternion rot = AlignUp(yawQ, desiredUp);
+                    rot = AlignUp(yawQ, desiredUp);
+                }
 
                 // Exact zero-penetration corner clearance
                 float maxReqCenterY = postCraterSurfaceY + physHalfH;

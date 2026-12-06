@@ -1,0 +1,539 @@
+using System;
+using System.Buffers.Binary;
+using System.Collections.Generic;
+using System.IO;
+using System.Numerics;
+using System.Security.Cryptography;
+
+namespace RustToDust.Core
+{
+    /// <summary>
+    /// Canonical Sion tree species presets (0..9). Wild beech (Fagus sylvatica) is intentionally excluded.
+    /// </summary>
+    public enum SionTreeSpecies : byte
+    {
+        PinusSylvestris = 0,
+        QuercusPubescens = 1,
+        PopulusNigra = 2,
+        PlatanusAcerifolia = 3,
+        BetulaPendula = 4,
+        PiceaAbies = 5,
+        MalusOrchard = 6,
+        Sequoiadendron = 7,
+        Cedrus = 8,
+        PlatanusMonumental = 9
+    }
+
+    /// <summary>
+    /// Packed 2-bit runtime state per tree instance.
+    /// </summary>
+    public enum SionTreeState : byte
+    {
+        Intact = 0,
+        Charred = 1,
+        Snapped = 2
+    }
+
+    public readonly record struct SionTreePlacement(
+        ushort TreeId,
+        byte Tx,
+        byte Tz,
+        float X,
+        float Y,
+        float Z,
+        float Yaw,
+        float HeightM,
+        float TrunkRadiusM,
+        SionTreeSpecies Species,
+        byte Variant)
+    {
+        public bool IsMonumental =>
+            Species is SionTreeSpecies.Sequoiadendron or SionTreeSpecies.Cedrus or SionTreeSpecies.PlatanusMonumental;
+
+        public int TileIndex => Tz * SionTreeCatalog.TileGrid + Tx;
+    }
+
+    public sealed class SionTreeCatalog
+    {
+        public const int MaxTrees = 6500;
+        public const int TileGrid = 16;
+        public const int TileCount = TileGrid * TileGrid;
+        public const float TileSizeMeters = 192f;
+        public const float ArenaHalfExtent = 1536f;
+        public const int HeaderBytes = 16;
+        public const int RecordBytes = 30;
+
+        private readonly SionTreePlacement[] _trees;
+        private readonly int[][] _tileTreeIndices;
+
+        public static readonly SionTreeCatalog Empty = new(Array.Empty<SionTreePlacement>(), string.Empty);
+
+        public SionTreeCatalog(SionTreePlacement[] trees, string assetHash = "")
+        {
+            _trees = trees ?? throw new ArgumentNullException(nameof(trees));
+            AssetHash = assetHash ?? string.Empty;
+            var buckets = new List<int>[TileCount];
+            for (int i = 0; i < TileCount; i++)
+            {
+                buckets[i] = new List<int>(16);
+            }
+
+            for (int i = 0; i < _trees.Length; i++)
+            {
+                ref readonly var t = ref _trees[i];
+                if (t.TreeId != i)
+                {
+                    throw new InvalidDataException($"TreeId mismatch at index {i}: got {t.TreeId}.");
+                }
+                if (t.Tx >= TileGrid || t.Tz >= TileGrid)
+                {
+                    throw new InvalidDataException($"Tree {t.TreeId} tile ({t.Tx},{t.Tz}) out of [0..15] bounds.");
+                }
+                if ((byte)t.Species > (byte)SionTreeSpecies.PlatanusMonumental)
+                {
+                    throw new InvalidDataException($"Tree {t.TreeId} has unsupported species {(byte)t.Species}.");
+                }
+                buckets[t.TileIndex].Add(i);
+            }
+
+            _tileTreeIndices = new int[TileCount][];
+            for (int i = 0; i < TileCount; i++)
+            {
+                _tileTreeIndices[i] = buckets[i].ToArray();
+            }
+        }
+
+        public int Count => _trees.Length;
+        public string AssetHash { get; }
+        public IReadOnlyList<SionTreePlacement> Trees => _trees;
+        public ReadOnlySpan<SionTreePlacement> AsSpan() => _trees;
+
+        public ReadOnlySpan<int> GetTileTreeIndices(int tx, int tz)
+        {
+            if ((uint)tx >= TileGrid || (uint)tz >= TileGrid)
+            {
+                return ReadOnlySpan<int>.Empty;
+            }
+            return _tileTreeIndices[tz * TileGrid + tx];
+        }
+
+        public static SionTreeCatalog LoadBinary(string path)
+        {
+            byte[] raw = File.ReadAllBytes(path);
+            if (raw.Length < HeaderBytes)
+            {
+                throw new InvalidDataException($"Sion tree binary '{path}' too small ({raw.Length} bytes).");
+            }
+
+            ReadOnlySpan<byte> s = raw;
+            if (s[0] != (byte)'R' || s[1] != (byte)'D' || s[2] != (byte)'T' || s[3] != (byte)'R')
+            {
+                throw new InvalidDataException($"Invalid RDTR magic in '{path}'.");
+            }
+
+            uint version = BinaryPrimitives.ReadUInt32LittleEndian(s.Slice(4, 4));
+            if (version != 1)
+            {
+                throw new InvalidDataException($"Unsupported RDTR version {version} in '{path}'.");
+            }
+
+            int count = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(s.Slice(8, 4)));
+            if (count < 0 || count > MaxTrees)
+            {
+                throw new InvalidDataException($"RDTR treeCount {count} exceeds [0..{MaxTrees}] in '{path}'.");
+            }
+
+            int expectedBytes = HeaderBytes + count * RecordBytes;
+            if (raw.Length != expectedBytes)
+            {
+                throw new InvalidDataException($"RDTR length mismatch in '{path}': expected {expectedBytes}, got {raw.Length}.");
+            }
+
+            var trees = new SionTreePlacement[count];
+            int offset = HeaderBytes;
+            for (int i = 0; i < count; i++)
+            {
+                ushort treeId = BinaryPrimitives.ReadUInt16LittleEndian(s.Slice(offset, 2));
+                byte tx = s[offset + 2];
+                byte tz = s[offset + 3];
+                float x = BinaryPrimitives.ReadSingleLittleEndian(s.Slice(offset + 4, 4));
+                float y = BinaryPrimitives.ReadSingleLittleEndian(s.Slice(offset + 8, 4));
+                float z = BinaryPrimitives.ReadSingleLittleEndian(s.Slice(offset + 12, 4));
+                float yaw = BinaryPrimitives.ReadSingleLittleEndian(s.Slice(offset + 16, 4));
+                float heightM = BinaryPrimitives.ReadSingleLittleEndian(s.Slice(offset + 20, 4));
+                float trunkRadiusM = BinaryPrimitives.ReadSingleLittleEndian(s.Slice(offset + 24, 4));
+                var species = (SionTreeSpecies)s[offset + 28];
+                byte variant = s[offset + 29];
+                trees[i] = new SionTreePlacement(treeId, tx, tz, x, y, z, yaw, heightM, trunkRadiusM, species, variant);
+                offset += RecordBytes;
+            }
+
+            string assetHash = Convert.ToHexString(SHA256.HashData(raw)).Substring(0, 16).ToLowerInvariant();
+            return new SionTreeCatalog(trees, assetHash);
+        }
+    }
+
+    /// <summary>
+    /// Authoritative match-lifetime destruction state for Sion trees (2 bits/tree, ~1.6 KiB).
+    /// </summary>
+    public sealed class SionTreeDestructionState
+    {
+        public const float MinColliderTrunkRadiusM = 0.20f;
+        public const float WalkerTrampleMaxTrunkRadiusM = 0.30f;
+        public const float HeavyWalkerMinMassKg = 3_200f;
+
+        private readonly SionTreeCatalog _catalog;
+        private readonly byte[] _packedStates;
+        private readonly int[] _tileColVersions = new int[SionTreeCatalog.TileCount];
+        private readonly Dictionary<ushort, float> _treeDamage = new();
+
+        public SionTreeDestructionState(SionTreeCatalog catalog)
+        {
+            _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
+            _packedStates = new byte[(catalog.Count + 3) / 4];
+        }
+
+        public SionTreeCatalog Catalog => _catalog;
+        public int RenderVersion { get; private set; }
+        public int[] TileColVersions => _tileColVersions;
+
+        public SionTreeState GetState(ushort treeId)
+        {
+            if (treeId >= _catalog.Count)
+            {
+                return SionTreeState.Intact;
+            }
+            int byteIdx = treeId >> 2;
+            int shift = (treeId & 3) << 1;
+            return (SionTreeState)((_packedStates[byteIdx] >> shift) & 0x3);
+        }
+
+        public bool SetState(ushort treeId, SionTreeState newState)
+        {
+            if (treeId >= _catalog.Count || newState > SionTreeState.Snapped)
+            {
+                return false;
+            }
+
+            SionTreeState prev = GetState(treeId);
+            if (prev == newState)
+            {
+                return false;
+            }
+            // During a match, trees degrade monotonically (Intact -> Charred -> Snapped).
+            if (prev == SionTreeState.Snapped || (prev == SionTreeState.Charred && newState == SionTreeState.Intact))
+            {
+                return false;
+            }
+
+            int byteIdx = treeId >> 2;
+            int shift = (treeId & 3) << 1;
+            byte mask = (byte)~(0x3 << shift);
+            _packedStates[byteIdx] = (byte)((_packedStates[byteIdx] & mask) | (((byte)newState & 0x3) << shift));
+
+            RenderVersion++;
+            if (newState == SionTreeState.Snapped)
+            {
+                ref readonly var t = ref _catalog.AsSpan()[treeId];
+                if (t.TrunkRadiusM >= MinColliderTrunkRadiusM)
+                {
+                    _tileColVersions[t.TileIndex]++;
+                }
+            }
+            return true;
+        }
+
+        public void RepairAll()
+        {
+            if (_catalog.Count == 0)
+            {
+                return;
+            }
+
+            ReadOnlySpan<SionTreePlacement> trees = _catalog.AsSpan();
+            bool anyChanged = false;
+            for (int i = 0; i < trees.Length; i++)
+            {
+                SionTreeState st = GetState((ushort)i);
+                if (st != SionTreeState.Intact)
+                {
+                    anyChanged = true;
+                    if (st == SionTreeState.Snapped && trees[i].TrunkRadiusM >= MinColliderTrunkRadiusM)
+                    {
+                        _tileColVersions[trees[i].TileIndex]++;
+                    }
+                }
+            }
+
+            _treeDamage.Clear();
+            if (anyChanged)
+            {
+                Array.Clear(_packedStates);
+                RenderVersion++;
+            }
+        }
+
+        public void ApplyScarEntries(IEnumerable<TreeScarEntry> entries)
+        {
+            if (entries is null)
+            {
+                return;
+            }
+            foreach (var e in entries)
+            {
+                if (e.State <= (byte)SionTreeState.Snapped)
+                {
+                    SetState(e.TreeId, (SionTreeState)e.State);
+                }
+            }
+        }
+
+        public int ApplyBlast(
+            Vector3 center,
+            float splashRadius,
+            float blastDamage,
+            List<TreeStateEvent>? outEvents = null)
+        {
+            if (_catalog.Count == 0 || blastDamage <= 0f)
+            {
+                return 0;
+            }
+
+            float effectiveRadius = MathF.Max(2.5f, splashRadius);
+            float charRadius = effectiveRadius * 1.35f;
+            float snapCoreRadius = MathF.Max(2.2f, effectiveRadius * 0.45f);
+            float charRadiusSq = charRadius * charRadius;
+
+            GetTileRange(center.X, center.Z, charRadius + 1.0f, out int minTx, out int maxTx, out int minTz, out int maxTz);
+            ReadOnlySpan<SionTreePlacement> trees = _catalog.AsSpan();
+            int changed = 0;
+
+            for (int tz = minTz; tz <= maxTz; tz++)
+            {
+                for (int tx = minTx; tx <= maxTx; tx++)
+                {
+                    ReadOnlySpan<int> indices = _catalog.GetTileTreeIndices(tx, tz);
+                    for (int i = 0; i < indices.Length; i++)
+                    {
+                        int id = indices[i];
+                        ref readonly var t = ref trees[id];
+                        SionTreeState cur = GetState(t.TreeId);
+                        if (cur == SionTreeState.Snapped)
+                        {
+                            continue;
+                        }
+
+                        float dx = t.X - center.X;
+                        float dz = t.Z - center.Z;
+                        float distSq = dx * dx + dz * dz;
+                        if (distSq > charRadiusSq)
+                        {
+                            continue;
+                        }
+
+                        if (center.Y < t.Y - 3.0f || center.Y > t.Y + t.HeightM + effectiveRadius + 2.0f)
+                        {
+                            continue;
+                        }
+
+                        if (blastDamage < 25f || (t.TrunkRadiusM >= 0.50f && blastDamage < 45f))
+                        {
+                            continue;
+                        }
+
+                        float dist = MathF.Sqrt(distSq);
+                        float shellDist = MathF.Max(0f, dist - t.TrunkRadiusM);
+                        float atten = MathF.Max(0f, 1f - shellDist / effectiveRadius);
+                        float impulse = blastDamage * atten;
+                        if (impulse <= 0f)
+                        {
+                            continue;
+                        }
+                        float snapThreshold = t.TrunkRadiusM >= 0.50f
+                            ? 85f + t.TrunkRadiusM * 240f
+                            : 35f + t.TrunkRadiusM * 180f;
+                        float totalDmg = _treeDamage.TryGetValue(t.TreeId, out float prevDmg)
+                            ? prevDmg + impulse
+                            : impulse;
+
+                        SionTreeState targetState = cur;
+                        if ((dist <= snapCoreRadius && blastDamage >= 65f) || totalDmg >= snapThreshold)
+                        {
+                            targetState = SionTreeState.Snapped;
+                            _treeDamage.Remove(t.TreeId);
+                        }
+                        else
+                        {
+                            _treeDamage[t.TreeId] = totalDmg;
+                            if (cur == SionTreeState.Intact)
+                            {
+                                targetState = SionTreeState.Charred;
+                            }
+                        }
+
+                        if (targetState != cur && SetState(t.TreeId, targetState))
+                        {
+                            changed++;
+                            outEvents?.Add(new TreeStateEvent
+                            {
+                                TreeId = t.TreeId,
+                                State = (byte)targetState,
+                                ImpactX = center.X,
+                                ImpactY = center.Y,
+                                ImpactZ = center.Z
+                            });
+                        }
+                    }
+                }
+            }
+
+            return changed;
+        }
+
+        public int ApplyWalkerTrample(
+            float worldX,
+            float worldZ,
+            float walkerRadius,
+            float massKg,
+            List<TreeStateEvent>? outEvents = null)
+        {
+            if (_catalog.Count == 0 || massKg < HeavyWalkerMinMassKg)
+            {
+                return 0;
+            }
+
+            float searchRadius = walkerRadius + WalkerTrampleMaxTrunkRadiusM + 0.40f;
+            GetTileRange(worldX, worldZ, searchRadius, out int minTx, out int maxTx, out int minTz, out int maxTz);
+            ReadOnlySpan<SionTreePlacement> trees = _catalog.AsSpan();
+            int changed = 0;
+
+            for (int tz = minTz; tz <= maxTz; tz++)
+            {
+                for (int tx = minTx; tx <= maxTx; tx++)
+                {
+                    ReadOnlySpan<int> indices = _catalog.GetTileTreeIndices(tx, tz);
+                    for (int i = 0; i < indices.Length; i++)
+                    {
+                        int id = indices[i];
+                        ref readonly var t = ref trees[id];
+                        if (t.TrunkRadiusM >= WalkerTrampleMaxTrunkRadiusM || t.IsMonumental)
+                        {
+                            continue;
+                        }
+
+                        if (GetState(t.TreeId) == SionTreeState.Snapped)
+                        {
+                            continue;
+                        }
+
+                        float hitR = walkerRadius + t.TrunkRadiusM + 0.25f;
+                        float dx = t.X - worldX;
+                        float dz = t.Z - worldZ;
+                        if (dx * dx + dz * dz <= hitR * hitR && SetState(t.TreeId, SionTreeState.Snapped))
+                        {
+                            changed++;
+                            outEvents?.Add(new TreeStateEvent
+                            {
+                                TreeId = t.TreeId,
+                                State = (byte)SionTreeState.Snapped,
+                                ImpactX = worldX,
+                                ImpactY = t.Y + 1.0f,
+                                ImpactZ = worldZ
+                            });
+                        }
+                    }
+                }
+            }
+
+            return changed;
+        }
+
+        public bool BuildTileTrunkCollisionMesh(int tx, int tz, List<Vector3> outVerts, List<int> outIndices)
+        {
+            outVerts.Clear();
+            outIndices.Clear();
+
+            ReadOnlySpan<int> indices = _catalog.GetTileTreeIndices(tx, tz);
+            if (indices.IsEmpty)
+            {
+                return false;
+            }
+
+            ReadOnlySpan<SionTreePlacement> trees = _catalog.AsSpan();
+            const int sides = 6;
+            for (int i = 0; i < indices.Length; i++)
+            {
+                ref readonly var t = ref trees[indices[i]];
+                if (t.TrunkRadiusM < MinColliderTrunkRadiusM || GetState(t.TreeId) == SionTreeState.Snapped)
+                {
+                    continue;
+                }
+
+                float rBase = t.TrunkRadiusM * 1.10f;
+                float rTop = t.TrunkRadiusM * 0.65f;
+                float yBase = t.Y - 1.0f;
+                float yTop = t.Y + MathF.Min(t.HeightM * 0.55f, 7.5f);
+                int baseVert = outVerts.Count;
+
+                for (int s = 0; s < sides; s++)
+                {
+                    float ang = MathF.Tau * s / sides + t.Yaw;
+                    float ca = MathF.Cos(ang);
+                    float sa = MathF.Sin(ang);
+                    outVerts.Add(new Vector3(t.X + ca * rBase, yBase, t.Z + sa * rBase));
+                }
+                for (int s = 0; s < sides; s++)
+                {
+                    float ang = MathF.Tau * s / sides + t.Yaw;
+                    float ca = MathF.Cos(ang);
+                    float sa = MathF.Sin(ang);
+                    outVerts.Add(new Vector3(t.X + ca * rTop, yTop, t.Z + sa * rTop));
+                }
+
+                // 6-sided tapered prism (outward CCW)
+                for (int s = 0; s < sides; s++)
+                {
+                    int sn = (s + 1) % sides;
+                    int b0 = baseVert + s;
+                    int b1 = baseVert + sn;
+                    int t0 = baseVert + sides + s;
+                    int t1 = baseVert + sides + sn;
+                    outIndices.Add(b0); outIndices.Add(t0); outIndices.Add(t1);
+                    outIndices.Add(b0); outIndices.Add(t1); outIndices.Add(b1);
+                }
+                // Top cap
+                for (int s = 1; s < sides - 1; s++)
+                {
+                    outIndices.Add(baseVert + sides);
+                    outIndices.Add(baseVert + sides + s + 1);
+                    outIndices.Add(baseVert + sides + s);
+                }
+                // Bottom cap
+                for (int s = 1; s < sides - 1; s++)
+                {
+                    outIndices.Add(baseVert);
+                    outIndices.Add(baseVert + s);
+                    outIndices.Add(baseVert + s + 1);
+                }
+            }
+
+            return outIndices.Count > 0;
+        }
+
+        public static void GetTileRange(
+            float worldX,
+            float worldZ,
+            float radiusMeters,
+            out int minTx,
+            out int maxTx,
+            out int minTz,
+            out int maxTz)
+        {
+            float r = MathF.Max(0f, radiusMeters);
+            minTx = Math.Clamp((int)MathF.Floor((worldX - r + SionTreeCatalog.ArenaHalfExtent) / SionTreeCatalog.TileSizeMeters), 0, SionTreeCatalog.TileGrid - 1);
+            maxTx = Math.Clamp((int)MathF.Floor((worldX + r + SionTreeCatalog.ArenaHalfExtent) / SionTreeCatalog.TileSizeMeters), 0, SionTreeCatalog.TileGrid - 1);
+            minTz = Math.Clamp((int)MathF.Floor((worldZ - r + SionTreeCatalog.ArenaHalfExtent) / SionTreeCatalog.TileSizeMeters), 0, SionTreeCatalog.TileGrid - 1);
+            maxTz = Math.Clamp((int)MathF.Floor((worldZ + r + SionTreeCatalog.ArenaHalfExtent) / SionTreeCatalog.TileSizeMeters), 0, SionTreeCatalog.TileGrid - 1);
+        }
+    }
+}

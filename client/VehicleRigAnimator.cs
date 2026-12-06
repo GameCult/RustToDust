@@ -96,6 +96,7 @@ public static class VehicleRigAnimator
     {
         public required WalkerGeometrySpec Geom;
         public required WalkerLegBinding[] Legs;
+        public required Transform3D RestModelTransform;
     }
 
     public sealed class RigState
@@ -152,7 +153,7 @@ public static class VehicleRigAnimator
         float aimPitchDeg = 0f;
         if (float.IsFinite(c.AimY))
         {
-            float aimOriginY = MatchRules.GetObserverEyeY(c.Y, c.Grid.Spec.HalfHeight);
+            float aimOriginY = MatchRules.GetObserverEyeY(c.Y, c.Grid.Spec);
             float horiz = MathF.Sqrt(dx * dx + dz * dz);
             if (horiz > 0.1f)
             {
@@ -440,11 +441,22 @@ public static class VehicleRigAnimator
             return;
         }
 
+        float leanPitch = float.IsFinite(snap.LeanPitch) ? snap.LeanPitch : 0f;
+        float leanRoll = float.IsFinite(snap.LeanRoll) ? snap.LeanRoll : 0f;
+        var pelvisOffset = float.IsFinite(snap.PelvisOffset.X) && float.IsFinite(snap.PelvisOffset.Y) && float.IsFinite(snap.PelvisOffset.Z)
+            ? snap.PelvisOffset
+            : System.Numerics.Vector3.Zero;
+
+        var qLean = System.Numerics.Quaternion.CreateFromYawPitchRoll(0f, leanPitch, leanRoll);
+        Basis leanBasis = new Basis(new Quaternion(qLean.X, qLean.Y, qLean.Z, qLean.W));
+        visual.ModelRoot.Transform = new Transform3D(leanBasis, ToGodot(pelvisOffset)) * rig.RestModelTransform;
+
         var geom = rig.Geom;
         var bodyRotSys = snap.ComRot.LengthSquared() < 1e-6f
             ? System.Numerics.Quaternion.Identity
             : System.Numerics.Quaternion.Normalize(snap.ComRot);
-        var bodyRotInv = System.Numerics.Quaternion.Conjugate(bodyRotSys);
+        var qTotal = System.Numerics.Quaternion.Normalize(bodyRotSys * qLean);
+        var bodyRotInv = System.Numerics.Quaternion.Conjugate(qTotal);
 
         int count = Math.Min(rig.Legs.Length, snap.LegCount);
         for (int i = 0; i < count; i++)
@@ -519,10 +531,12 @@ public static class VehicleRigAnimator
                     curModelBasis = ApplySegmentModelBasis(cannonSeg, curModelBasis, cannonBasis);
                 }
 
-                float lat = Math.Clamp(footNormModel.Dot(legRight), -0.85f, 0.85f);
+                float lat = Math.Clamp(footNormModel.Dot(r0), -0.85f, 0.85f);
                 float planarMag = MathF.Sqrt(MathF.Max(0.01f, 1f - lat * lat));
-                Vector3 footUp = (legRight * lat + (Vector3.Up * MathF.Cos(ang.AnklePitch) + f0 * MathF.Sin(ang.AnklePitch)) * planarMag).Normalized();
-                Basis footBasis = BasisFromDownAndRight(-footUp, legRight) * legRig.Foot.QOffset;
+                Vector3 footUp = (r0 * lat + (Vector3.Up * MathF.Cos(ang.AnklePitch) + f0 * MathF.Sin(ang.AnklePitch)) * planarMag).Normalized();
+                Vector3 footRight = r0 - footUp * r0.Dot(footUp);
+                footRight = footRight.LengthSquared() > 1e-6f ? footRight.Normalized() : legRight;
+                Basis footBasis = BasisFromDownAndRight(-footUp, footRight) * legRig.Foot.QOffset;
                 ApplySegmentModelBasis(legRig.Foot, curModelBasis, footBasis);
             }
         }
@@ -740,7 +754,8 @@ public static class VehicleRigAnimator
         return new WalkerVisualRig
         {
             Geom = geom,
-            Legs = legs
+            Legs = legs,
+            RestModelTransform = visual.ModelRoot.Transform
         };
     }
 
