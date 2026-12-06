@@ -42,6 +42,8 @@ layout(set = 0, binding = 0, std140) uniform VolumetricFrame {
     vec4 flowInvExtentDt;
     ivec4 flowDeltaImpulse;
     uvec4 qualityParams;
+    mat4 lightViewProj;
+    vec4 smokeShadowParams;
 } u_frame;
 
 layout(set = 0, binding = 1, std430) readonly buffer EmitterBuffer {
@@ -58,6 +60,8 @@ layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D u_halfVol;
 layout(set = 0, binding = 6, std430) readonly buffer VortexBrushBuffer {
     VortexBrush vortices[];
 } u_vortices;
+layout(set = 0, binding = 7) uniform sampler2D u_smokeShadowB0;
+layout(set = 0, binding = 8) uniform sampler2D u_smokeShadowMoments;
 
 shared uint sTileCount;
 shared uint sTileVortexCount;
@@ -349,6 +353,70 @@ float hgPhase(float cosTheta, float g) {
     float g2 = g * g;
     float denom = max(0.05, 1.0 + g2 - 2.0 * g * cosTheta);
     return (1.0 - g2) / (12.5663706 * pow(denom, 1.5));
+}
+
+float computeHamburgerCDF(vec4 bRaw, float z0) {
+    vec4 b = mix(bRaw, vec4(0.0, 0.3333333, 0.0, 0.20), 0.0015);
+    float L10 = b.x;
+    float L20 = b.y;
+    float L11 = sqrt(max(1e-6, b.y - L10 * L10));
+    float L21 = (b.z - L10 * L20) / L11;
+    float L22 = sqrt(max(1e-6, b.w - L20 * L20 - L21 * L21));
+
+    float y1 = (z0 - L10) / L11;
+    float y2 = (z0 * z0 - L20 - L21 * y1) / L22;
+
+    float c2 = y2 / L22;
+    float c1 = (y1 - L21 * c2) / L11;
+    float c0 = 1.0 - L10 * c1 - L20 * c2;
+
+    if (abs(c2) < 1e-6) {
+        float root = abs(c1) > 1e-6 ? -c0 / c1 : z0 + 10.0;
+        if (root >= z0) {
+            return 0.0;
+        }
+        return clamp((z0 - b.x) / max(1e-5, z0 - root), 0.0, 1.0);
+    }
+
+    float disc = sqrt(max(0.0, c1 * c1 - 4.0 * c0 * c2));
+    float inv2a = 0.5 / c2;
+    float rA = (-c1 - disc) * inv2a;
+    float rB = (-c1 + disc) * inv2a;
+    float z1 = min(rA, rB);
+    float z2 = max(rA, rB);
+
+    if (z0 <= z1) {
+        return 0.0;
+    }
+    if (z0 <= z2) {
+        float denom = max(1e-5, (z0 - z1) * (z2 - z1));
+        return clamp((z0 * z2 - b.x * (z0 + z2) + b.y) / denom, 0.0, 1.0);
+    }
+    float denom = max(1e-5, (z0 - z1) * (z0 - z2));
+    return clamp(1.0 - (z1 * z2 - b.x * (z1 + z2) + b.y) / denom, 0.0, 1.0);
+}
+
+float evalMboitTransmittance(vec3 worldPos) {
+    vec4 lp = u_frame.lightViewProj * vec4(worldPos, 1.0);
+    if (any(lessThan(lp.xyz, vec3(0.0))) || any(greaterThan(lp.xyz, vec3(1.0)))) {
+        return 1.0;
+    }
+    float b0 = textureLod(u_smokeShadowB0, lp.xy, 0.0).r;
+    if (b0 <= 1e-3) {
+        return 1.0;
+    }
+    float fadeX = smoothstep(0.0, 0.05, lp.x) * smoothstep(1.0, 0.95, lp.x);
+    float fadeY = smoothstep(0.0, 0.05, lp.y) * smoothstep(1.0, 0.95, lp.y);
+    float fadeZ = smoothstep(0.0, 0.05, lp.z) * smoothstep(1.0, 0.95, lp.z);
+    float edgeFade = min(fadeX, min(fadeY, fadeZ));
+    if (edgeFade <= 1e-4) {
+        return 1.0;
+    }
+    vec4 b = textureLod(u_smokeShadowMoments, lp.xy, 0.0) / b0;
+    float z0 = clamp(2.0 * lp.z - 1.0, -1.0, 1.0);
+    float cdf = computeHamburgerCDF(b, z0);
+    float t = clamp(exp(-max(0.0, b0) * cdf), 0.0, 1.0);
+    return mix(1.0, t, edgeFade);
 }
 
 void main() {
@@ -733,7 +801,9 @@ void main() {
                     vec3 sunlitEdgeTint = mix(albedo, albedo * 1.35 + vec3(0.045, 0.040, 0.036), sootContour * smoothstep(0.10, 0.78, max(0.0, sunAlignment) + phase));
                     float vaporEdgeFade = smoothstep(0.0, 0.08, rawDens);
                     vec3 skyBounce = max(0.0, localUpOrRadial.y) * 0.08 * ambRad;
-                    vec3 scatterLum = sunlitEdgeTint * (sootContour * vaporEdgeFade * rimFactor) * (sunRad * (rimBias + phase * 2.6) + skyBounce);
+                    float smokeSelfT = evalMboitTransmittance(worldPos);
+                    float selfShadow = mix(0.28, 1.0, smokeSelfT);
+                    vec3 scatterLum = sunlitEdgeTint * (sootContour * vaporEdgeFade * rimFactor) * (sunRad * selfShadow * (rimBias + phase * 2.6) + skyBounce);
 
                     // Layer 3: Sharp turbulent core-only combustion peeking through dark soot crevices
                     vec3 plasmaEmit = vec3(0.0);

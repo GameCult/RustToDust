@@ -152,7 +152,12 @@ namespace RustToDust.Tests
             Assert.Equal(hfCount, session.TileSync.ResidentTileCount);
             Assert.InRange(session.TileSync.ResidentBuildingTileCount, 1, SionCityCatalog.TileCount);
             Assert.InRange(session.TileSync.ResidentTreeTileCount, 1, 45);
-            Assert.Equal(session.TileSync.ResidentBuildingTileCount + session.TileSync.ResidentTreeTileCount, meshCount);
+            Assert.InRange(session.TileSync.ResidentStreetTileCount, 1, 45);
+            Assert.Equal(
+                session.TileSync.ResidentBuildingTileCount +
+                session.TileSync.ResidentTreeTileCount +
+                session.TileSync.ResidentStreetTileCount,
+                meshCount);
 
             // Verify zero contenders, spectators, or drops spawned inside any solid CGA building
             foreach (var c in state.Contenders)
@@ -853,6 +858,209 @@ namespace RustToDust.Tests
             Assert.InRange(overHit.Point.Y, 10.0f, 12.2f);
             Assert.True(Box3DPhysicsTileSync.IsBuildingTileStableId(overHit.StableId),
                 "Deck trace from 13.5m should hit Pont de Chandoline bridge deck static mesh");
+        }
+
+        [Fact]
+        public void SionMapLoader_LoadsStreetsTracksAndPropsWithValaisGueriteFlag()
+        {
+            var sion = SionMapLoader.Load();
+
+            Assert.True(sion.Streets.PopulatedTileCount >= 200,
+                $"Expected >= 200 populated street tiles in streets_sion.rstr, got {sion.Streets.PopulatedTileCount}");
+            Assert.True(sion.Streets.TotalRenderIndices / 3 > 100_000,
+                $"Expected > 100k street triangles, got {sion.Streets.TotalRenderIndices / 3}");
+            Assert.True(sion.Streets.TotalColTris > 50_000,
+                $"Expected > 50k street collision triangles, got {sion.Streets.TotalColTris}");
+
+            Assert.True(sion.Tracks.Count >= 1500,
+                $"Expected >= 1500 GradedTrack brushes in tracks_sion.rdtk, got {sion.Tracks.Count}");
+            Assert.True(sion.Props.Count >= 9000,
+                $"Expected >= 9000 prop instances in props_sion.rdpr, got {sion.Props.Count}");
+
+            int trellisCount = 0;
+            int shelterCount = 0;
+            int mailboxCount = 0;
+            int lanternCount = 0;
+            int flagCount = 0;
+            bool foundGueriteValaisFlag = false;
+
+            foreach (var p in sion.Props.Props)
+            {
+                switch (p.Kind)
+                {
+                    case SionPropKind.VineTrellisRow4m:
+                        trellisCount++;
+                        break;
+                    case SionPropKind.PostAutoShelter:
+                        shelterCount++;
+                        break;
+                    case SionPropKind.LaPosteMailbox:
+                        mailboxCount++;
+                        break;
+                    case SionPropKind.StreetLantern:
+                        lanternCount++;
+                        break;
+                    case SionPropKind.ValaisFlag13Star:
+                        flagCount++;
+                        if (MathF.Abs(p.X - 747.78f) <= 1.2f && MathF.Abs(p.Z - (-1232.64f)) <= 1.2f && p.Y >= 175.5f)
+                        {
+                            foundGueriteValaisFlag = true;
+                        }
+                        break;
+                    case SionPropKind.SionFlag2Star:
+                        flagCount++;
+                        break;
+                }
+            }
+
+            Assert.True(trellisCount >= 8000, $"Expected >= 8,000 vine trellises, got {trellisCount}");
+            Assert.Equal(62, shelterCount);
+            Assert.True(mailboxCount >= 40, $"Expected >= 40 La Poste mailboxes, got {mailboxCount}");
+            Assert.True(lanternCount >= 300, $"Expected >= 300 street lanterns, got {lanternCount}");
+            Assert.Equal(14, flagCount);
+            Assert.True(foundGueriteValaisFlag,
+                "Expected 13-star Valais flag mounted at Guérite Brûlefer SW corner edge (~747.78, -1232.64)");
+        }
+
+        [Fact]
+        public void ArenaSession_UrbanStreetCurbCollision_IsResidentAndCleanStartHasZeroCombatScars()
+        {
+            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true);
+            Assert.Equal(0, session.State.Terrain.CombatScarCount);
+            Assert.True(session.State.Terrain.Brushes.Count > 1500,
+                $"Expected GradedTrack static brushes seeded into Sion TerrainField, got {session.State.Terrain.Brushes.Count}");
+
+            // Ensure Rue du Grand-Pont tile is resident in Box3D and hits StreetTileStableIdBase
+            const float gx = -178f;
+            const float gz = -260f;
+            session.TileSync.EnsureTileRegion(session.World, session.State.Terrain, gx, gz, halfTileRadius: 1);
+            session.TileSync.EnsureStreetTileResidentForWorldPos(session.World, session.State.SionMap!.Streets, gx, gz);
+
+            float terrY = session.State.Terrain.SampleHeight(gx, gz);
+            var hit = session.CastWorldRayClosest(new Vector3(gx, terrY + 3f, gz), new Vector3(0f, -6f, 0f));
+            Assert.True(hit.Hit);
+            Assert.True(Box3DPhysicsTileSync.IsStreetTileStableId(hit.StableId),
+                $"Expected Rue du Grand-Pont trace to hit StreetTileStableIdBase, got {hit.StableId} (y={hit.Point.Y:F2}, terrY={terrY:F2})");
+            Assert.InRange(hit.Point.Y, terrY + 0.02f, terrY + 0.35f);
+        }
+
+        [Fact]
+        public void ArenaSession_SionContender0Drive30Ticks_MovesFreely()
+        {
+            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true);
+            var player = session.State.Contenders[0];
+            float startX = player.X;
+            float startY = player.Y;
+            float startZ = player.Z;
+            float terrStart = session.State.Terrain.SampleHeight(startX, startZ);
+
+            var rayDown = session.CastWorldRayClosest(new Vector3(startX, startY + 2f, startZ), new Vector3(0f, -6f, 0f));
+            var rayFwd = session.CastWorldRayClosest(new Vector3(startX, startY, startZ), new Vector3(MathF.Sin(player.Yaw) * 8f, 0f, MathF.Cos(player.Yaw) * 8f));
+
+            session.SetHumanInput(0, new PlayerInput(
+                Throttle: 1f,
+                Steer: 0f,
+                AimWorldX: startX + MathF.Sin(player.Yaw) * 50f,
+                AimWorldZ: startZ + MathF.Cos(player.Yaw) * 50f,
+                Fire: false,
+                InteractPickup: false,
+                Brake: false));
+
+            for (int i = 0; i < 30; i++)
+            {
+                session.Step();
+            }
+
+            float disp = MathF.Sqrt((player.X - startX) * (player.X - startX) + (player.Z - startZ) * (player.Z - startZ));
+            Assert.True(disp > 1.5f,
+                $"Expected Sion Contender 0 disp > 1.5m in 30 ticks, got {disp:F2}m. " +
+                $"start=({startX:F2},{startY:F2},{startZ:F2}) terr={terrStart:F2} end=({player.X:F2},{player.Y:F2},{player.Z:F2}) " +
+                $"downHit=({rayDown.Hit},id={rayDown.StableId},y={rayDown.Point.Y:F2},n={rayDown.Normal}) " +
+                $"fwdHit=({rayFwd.Hit},id={rayFwd.StableId},pt={rayFwd.Point},n={rayFwd.Normal})");
+        }
+
+        [Fact]
+        public void ArenaSession_UrbanStreetCrater_DepressesCollisionWalkerAndWheeledGroundAndRepairRestoresIt()
+        {
+            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true);
+            var streets = session.State.SionMap!.Streets;
+
+            // Rue du Grand-Pont urban asphalt carriageway
+            const float cx = -178.0f;
+            const float cz = -260.0f;
+            session.TileSync.EnsureTileRegion(session.World, session.State.Terrain, cx, cz, halfTileRadius: 1);
+            session.TileSync.EnsureStreetTileResidentForWorldPos(session.World, streets, cx, cz, session.State.Terrain);
+
+            float preStreetMaxY = streets.SampleStreetMaxY(cx, cz);
+            Assert.True(float.IsFinite(preStreetMaxY), "Expected Rue du Grand-Pont street deck at (-177.5, -278.0)");
+
+            float preTerrY = session.State.Terrain.SampleHeight(cx, cz);
+            float preDeltaH = session.State.Terrain.SampleDeltaHeight(cx, cz);
+            var preRay = session.CastStaticWorldRayClosest(new Vector3(cx, preTerrY + 4f, cz), new Vector3(0f, -8f, 0f));
+            Assert.True(preRay.Hit && Box3DPhysicsTileSync.IsStreetTileStableId(preRay.StableId));
+
+            var walkerProbe = new WalkerState(Catalog.Raptor);
+            walkerProbe.InitializePose(new Vector3(cx, preRay.Point.Y + 1.9f, cz), Quaternion.Identity, 1000f, session.State.Terrain, session.World);
+            float preWalkerFootY = walkerProbe.FootSole[0].Y;
+
+            // Settle wheeled contender 0 directly over Rue du Grand-Pont before cratering
+            var player = session.State.Contenders[0];
+            for (int i = 1; i < session.State.Contenders.Count; i++)
+            {
+                session.SetContenderPose(session.State.Contenders[i].Id, -500f + i * 12f, 500f);
+            }
+            session.SetContenderPose(player.Id, cx, cz);
+            for (int t = 0; t < 20; t++)
+            {
+                session.SetHumanInput(0, new PlayerInput(0f, 0f, cx + 10f, cz, false, false, Brake: true));
+                session.Step();
+            }
+            float preWheeledY = player.Y;
+
+            // Stamp combat crater onto Rue du Grand-Pont and flush dirty street/terrain tiles
+            session.State.ApplyTerrainStamp(new TerrainStampEvent
+            {
+                Kind = (byte)TerrainStampKind.Crater,
+                X = cx,
+                Z = cz,
+                Radius = 6.0f,
+                Depth = 1.6f
+            }, recordInLedger: true);
+            session.TileSync.FlushDirtyHeightfields(session.World, session.State.Terrain, maxTilesPerTick: 16);
+            session.TileSync.FlushDirtyStreetTiles(session.World, streets, session.State.Terrain, maxTilesPerTick: 16);
+
+            float postTerrY = session.State.Terrain.SampleHeight(cx, cz);
+            Assert.True(postTerrY < preTerrY - 0.85f, $"Expected terrain height to depress >0.85m, got {preTerrY:F2}->{postTerrY:F2}");
+
+            var postRay = session.CastStaticWorldRayClosest(new Vector3(cx, preTerrY + 4f, cz), new Vector3(0f, -8f, 0f));
+            Assert.True(postRay.Hit && Box3DPhysicsTileSync.IsStreetTileStableId(postRay.StableId),
+                $"Expected cratered street collision trace to hit street mesh, got hit={postRay.Hit} id={postRay.StableId}");
+            Assert.True(postRay.Point.Y < preRay.Point.Y - 0.75f,
+                $"Expected cratered street collision Y to depress >0.75m, got {preRay.Point.Y:F2}->{postRay.Point.Y:F2}");
+
+            walkerProbe.InitializePose(new Vector3(cx, postRay.Point.Y + 1.9f, cz), Quaternion.Identity, 1000f, session.State.Terrain, session.World);
+            float postWalkerFootY = walkerProbe.FootSole[0].Y;
+            Assert.True(postWalkerFootY < preWalkerFootY - 0.75f,
+                $"Expected WalkerLocomotion ground height to depress >0.75m into street crater, got {preWalkerFootY:F2}->{postWalkerFootY:F2}");
+
+            // Wheeled contender settles into the crater instead of floating on the pre-crater street deck
+            for (int t = 0; t < 35; t++)
+            {
+                session.SetHumanInput(0, new PlayerInput(0f, 0f, cx + 10f, cz, false, false, Brake: true));
+                session.Step();
+            }
+            float postWheeledY = player.Y;
+            Assert.True(postWheeledY < preWheeledY - 0.65f,
+                $"Expected wheeled chassis Y to depress >0.65m into street crater, got {preWheeledY:F2}->{postWheeledY:F2}");
+
+            // RepairArenaScars must restore street collision, walker ground, and wheeled ground height
+            session.RepairArenaScars();
+            var repairedRay = session.CastStaticWorldRayClosest(new Vector3(cx, preTerrY + 4f, cz), new Vector3(0f, -8f, 0f));
+            Assert.True(repairedRay.Hit);
+            Assert.InRange(MathF.Abs(repairedRay.Point.Y - preRay.Point.Y), 0f, 0.05f);
+            walkerProbe.InitializePose(new Vector3(cx, repairedRay.Point.Y + 1.9f, cz), Quaternion.Identity, 1000f, session.State.Terrain, session.World);
+            Assert.InRange(MathF.Abs(walkerProbe.FootSole[0].Y - preWalkerFootY), 0f, 0.05f);
+            Assert.Equal(preDeltaH, session.State.Terrain.SampleDeltaHeight(cx, cz), precision: 3);
         }
     }
 }

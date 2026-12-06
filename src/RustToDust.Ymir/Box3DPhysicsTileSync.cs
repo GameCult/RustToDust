@@ -12,6 +12,7 @@ namespace RustToDust.Ymir
         public const ulong HeightfieldTileStableIdBase = 10_000;
         public const ulong BuildingTileStableIdBase = 11_000;
         public const ulong TreeTileStableIdBase = 12_000;
+        public const ulong StreetTileStableIdBase = 13_000;
         public const int MaxTiles = 256;
 
         private ulong _lastEvictionStepCount = ulong.MaxValue;
@@ -40,6 +41,17 @@ namespace RustToDust.Ymir
         private readonly List<Vector3> _scratchTreeVerts = new(512);
         private readonly List<int> _scratchTreeIndices = new(1536);
 
+        private readonly Box3DSoaBodyHandle[] _streetHandles = new Box3DSoaBodyHandle[MaxTiles];
+        private readonly bool[] _streetResidentFlags = new bool[MaxTiles];
+        private readonly bool[] _streetTileActivated = new bool[MaxTiles];
+        private readonly int[] _syncedStreetStructuralVersions = new int[MaxTiles];
+        private readonly int[] _streetLastUsedTick = new int[MaxTiles];
+        private int _streetSyncTick;
+        private readonly List<Vector3> _scratchStreetVerts = new(2048);
+        private readonly List<int> _scratchStreetIndices = new(4096);
+        private readonly List<int> _scratchStreetSubdivIndices = new(4096);
+        private readonly List<(float MinX, float MaxX, float MinZ, float MaxZ)> _scratchStreetScarBounds = new(16);
+
         public static bool IsHeightfieldTileStableId(ulong stableId) =>
             stableId >= HeightfieldTileStableIdBase && stableId < HeightfieldTileStableIdBase + MaxTiles;
 
@@ -49,9 +61,13 @@ namespace RustToDust.Ymir
         public static bool IsTreeTileStableId(ulong stableId) =>
             stableId >= TreeTileStableIdBase && stableId < TreeTileStableIdBase + MaxTiles;
 
+        public static bool IsStreetTileStableId(ulong stableId) =>
+            stableId >= StreetTileStableIdBase && stableId < StreetTileStableIdBase + MaxTiles;
+
         public int ResidentTileCount { get; private set; }
         public int ResidentBuildingTileCount { get; private set; }
         public int ResidentTreeTileCount { get; private set; }
+        public int ResidentStreetTileCount { get; private set; }
 
         public bool TryGetResidentHandle(int tx, int tz, int tileGridCount, out Box3DSoaBodyHandle handle)
         {
@@ -186,6 +202,14 @@ namespace RustToDust.Ymir
             Array.Clear(_treeLastUsedTick);
             _treeSyncTick = 0;
             ResidentTreeTileCount = 0;
+
+            Array.Clear(_streetHandles);
+            Array.Clear(_streetResidentFlags);
+            Array.Clear(_streetTileActivated);
+            Array.Clear(_syncedStreetStructuralVersions);
+            Array.Clear(_streetLastUsedTick);
+            _streetSyncTick = 0;
+            ResidentStreetTileCount = 0;
         }
 
         public bool EnsureTileResident(Box3DSoaWorld world, TerrainField terrain, int tx, int tz)
@@ -849,6 +873,324 @@ namespace RustToDust.Ymir
             }
         }
 
+        public void SyncNeededStreetTiles(
+            Box3DSoaWorld world,
+            SionStreetCatalog? streets,
+            ReadOnlySpan<bool> needed,
+            ReadOnlySpan<bool> immediate = default,
+            int maxNewPrefetchPerTick = int.MaxValue,
+            TerrainField? terrain = null)
+        {
+            if (streets is null || streets.PopulatedTileCount == 0)
+            {
+                return;
+            }
+
+            const int grid = SionStreetCatalog.TileGrid;
+            const int RayTileGraceTicks = 8;
+            _streetSyncTick++;
+            for (int tz = 0; tz < grid; tz++)
+            {
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    int idx = tz * grid + tx;
+                    bool keep = needed[idx] || (!immediate.IsEmpty && immediate[idx]);
+                    if (keep)
+                    {
+                        _streetLastUsedTick[idx] = _streetSyncTick;
+                        continue;
+                    }
+                    if (_streetTileActivated[idx] && (_streetSyncTick - _streetLastUsedTick[idx]) > RayTileGraceTicks)
+                    {
+                        if (_streetResidentFlags[idx])
+                        {
+                            world.RemoveBody(_streetHandles[idx]);
+                            _streetHandles[idx] = default;
+                            _streetResidentFlags[idx] = false;
+                            ResidentStreetTileCount--;
+                        }
+                        _streetTileActivated[idx] = false;
+                        _syncedStreetStructuralVersions[idx] = 0;
+                    }
+                }
+            }
+
+            if (!immediate.IsEmpty)
+            {
+                for (int tz = 0; tz < grid; tz++)
+                {
+                    for (int tx = 0; tx < grid; tx++)
+                    {
+                        int idx = tz * grid + tx;
+                        if (immediate[idx] && !_streetTileActivated[idx])
+                        {
+                            EnsureStreetTileResident(world, streets, tx, tz, terrain);
+                        }
+                    }
+                }
+            }
+
+            int newPrefetch = 0;
+            for (int tz = 0; tz < grid; tz++)
+            {
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    if (newPrefetch >= maxNewPrefetchPerTick)
+                    {
+                        return;
+                    }
+                    int idx = tz * grid + tx;
+                    if (needed[idx] && !_streetTileActivated[idx])
+                    {
+                        if (EnsureStreetTileResident(world, streets, tx, tz, terrain))
+                        {
+                            newPrefetch++;
+                        }
+                    }
+                }
+            }
+        }
+
+        public bool EnsureStreetTileResident(Box3DSoaWorld world, SionStreetCatalog? streets, int tx, int tz, TerrainField? terrain = null)
+        {
+            if (streets is null || streets.PopulatedTileCount == 0)
+            {
+                return false;
+            }
+            if ((uint)tx >= (uint)SionStreetCatalog.TileGrid || (uint)tz >= (uint)SionStreetCatalog.TileGrid)
+            {
+                return false;
+            }
+
+            int idx = tz * SionStreetCatalog.TileGrid + tx;
+            _streetLastUsedTick[idx] = _streetSyncTick;
+            int curVer = terrain is not null ? terrain.StructuralTileVersions[tx, tz] : 1;
+            if (_streetTileActivated[idx] && _syncedStreetStructuralVersions[idx] == curVer)
+            {
+                return false;
+            }
+
+            bool hasMesh = streets.BuildTileCollisionMesh(tx, tz, _scratchStreetVerts, _scratchStreetIndices);
+            if (hasMesh && terrain is not null)
+            {
+                terrain.CopyTileDynamicStructuralBounds(tx, tz, _scratchStreetScarBounds);
+                if (_scratchStreetScarBounds.Count > 0)
+                {
+                    SubdivideStreetTrisNearScars(_scratchStreetVerts, _scratchStreetIndices, _scratchStreetSubdivIndices, _scratchStreetScarBounds);
+                }
+                for (int vi = 0; vi < _scratchStreetVerts.Count; vi++)
+                {
+                    var v = _scratchStreetVerts[vi];
+                    float dh = terrain.SampleDeltaHeight(v.X, v.Z);
+                    if (MathF.Abs(dh) > 0.005f)
+                    {
+                        _scratchStreetVerts[vi] = new Vector3(v.X, v.Y + dh, v.Z);
+                    }
+                }
+            }
+            if (hasMesh)
+            {
+                if (world.FreeBodySlots < 4)
+                {
+                    TryQueueBoundedEviction(world, tx, tz, keepHeightfieldIdx: -1, keepBuildingIdx: -1, keepTreeIdx: -1, maxEvict: 4);
+                }
+                if (world.FreeBodySlots < 2)
+                {
+                    return false;
+                }
+            }
+
+            if (_streetResidentFlags[idx])
+            {
+                world.RemoveBody(_streetHandles[idx]);
+                _streetHandles[idx] = default;
+                _streetResidentFlags[idx] = false;
+                ResidentStreetTileCount--;
+            }
+
+            if (hasMesh)
+            {
+                var handle = world.AddStaticMesh(
+                    StreetTileStableIdBase + (ulong)idx,
+                    (0f, 0f, 0f),
+                    CollectionsMarshal.AsSpan(_scratchStreetVerts),
+                    CollectionsMarshal.AsSpan(_scratchStreetIndices),
+                    friction: 0.15f,
+                    restitution: 0.0f);
+                _streetHandles[idx] = handle;
+                _streetResidentFlags[idx] = true;
+                ResidentStreetTileCount++;
+            }
+
+            _streetTileActivated[idx] = true;
+            _syncedStreetStructuralVersions[idx] = curVer;
+            return true;
+        }
+
+        private static void SubdivideStreetTrisNearScars(
+            List<Vector3> verts,
+            List<int> indices,
+            List<int> scratchOut,
+            List<(float MinX, float MaxX, float MinZ, float MaxZ)> scarBounds)
+        {
+            const float maxEdgeXzSq = 1.8f * 1.8f;
+            for (int pass = 0; pass < 3; pass++)
+            {
+                bool anySplit = false;
+                scratchOut.Clear();
+                for (int i = 0; i + 2 < indices.Count; i += 3)
+                {
+                    int i0 = indices[i];
+                    int i1 = indices[i + 1];
+                    int i2 = indices[i + 2];
+                    Vector3 v0 = verts[i0];
+                    Vector3 v1 = verts[i1];
+                    Vector3 v2 = verts[i2];
+
+                    float minX = MathF.Min(v0.X, MathF.Min(v1.X, v2.X));
+                    float maxX = MathF.Max(v0.X, MathF.Max(v1.X, v2.X));
+                    float minZ = MathF.Min(v0.Z, MathF.Min(v1.Z, v2.Z));
+                    float maxZ = MathF.Max(v0.Z, MathF.Max(v1.Z, v2.Z));
+
+                    bool overlaps = false;
+                    for (int s = 0; s < scarBounds.Count; s++)
+                    {
+                        var sb = scarBounds[s];
+                        if (maxX >= sb.MinX && minX <= sb.MaxX && maxZ >= sb.MinZ && minZ <= sb.MaxZ)
+                        {
+                            overlaps = true;
+                            break;
+                        }
+                    }
+
+                    if (overlaps)
+                    {
+                        float e01 = (v1.X - v0.X) * (v1.X - v0.X) + (v1.Z - v0.Z) * (v1.Z - v0.Z);
+                        float e12 = (v2.X - v1.X) * (v2.X - v1.X) + (v2.Z - v1.Z) * (v2.Z - v1.Z);
+                        float e20 = (v0.X - v2.X) * (v0.X - v2.X) + (v0.Z - v2.Z) * (v0.Z - v2.Z);
+                        if (MathF.Max(e01, MathF.Max(e12, e20)) > maxEdgeXzSq)
+                        {
+                            anySplit = true;
+                            int m01 = verts.Count; verts.Add(0.5f * (v0 + v1));
+                            int m12 = verts.Count; verts.Add(0.5f * (v1 + v2));
+                            int m20 = verts.Count; verts.Add(0.5f * (v2 + v0));
+                            scratchOut.Add(i0); scratchOut.Add(m01); scratchOut.Add(m20);
+                            scratchOut.Add(m01); scratchOut.Add(i1); scratchOut.Add(m12);
+                            scratchOut.Add(m20); scratchOut.Add(m12); scratchOut.Add(i2);
+                            scratchOut.Add(m01); scratchOut.Add(m12); scratchOut.Add(m20);
+                            continue;
+                        }
+                    }
+
+                    scratchOut.Add(i0);
+                    scratchOut.Add(i1);
+                    scratchOut.Add(i2);
+                }
+
+                indices.Clear();
+                indices.AddRange(scratchOut);
+                if (!anySplit)
+                {
+                    break;
+                }
+            }
+        }
+
+        public int FlushDirtyStreetTiles(Box3DSoaWorld world, SionStreetCatalog? streets, TerrainField terrain, int maxTilesPerTick = 4)
+        {
+            if (streets is null || streets.PopulatedTileCount == 0 || maxTilesPerTick <= 0)
+            {
+                return 0;
+            }
+
+            const int grid = SionStreetCatalog.TileGrid;
+            int rebuilt = 0;
+            for (int tz = 0; tz < grid; tz++)
+            {
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    int idx = tz * grid + tx;
+                    if (!_streetTileActivated[idx])
+                    {
+                        continue;
+                    }
+                    if (terrain.StructuralTileVersions[tx, tz] != _syncedStreetStructuralVersions[idx])
+                    {
+                        if (world.FreeBodySlots < 8)
+                        {
+                            return rebuilt;
+                        }
+                        if (EnsureStreetTileResident(world, streets, tx, tz, terrain))
+                        {
+                            rebuilt++;
+                            if (rebuilt >= maxTilesPerTick)
+                            {
+                                return rebuilt;
+                            }
+                        }
+                    }
+                }
+            }
+            return rebuilt;
+        }
+
+        public bool EnsureStreetTileResidentForWorldPos(Box3DSoaWorld world, SionStreetCatalog? streets, float worldX, float worldZ, TerrainField? terrain = null)
+        {
+            if (streets is null || streets.PopulatedTileCount == 0)
+            {
+                return false;
+            }
+            const int grid = SionStreetCatalog.TileGrid;
+            const float half = SionStreetCatalog.ArenaHalfExtent;
+            int tx = Math.Clamp((int)MathF.Floor((worldX + half) / SionStreetCatalog.TileSizeMeters), 0, grid - 1);
+            int tz = Math.Clamp((int)MathF.Floor((worldZ + half) / SionStreetCatalog.TileSizeMeters), 0, grid - 1);
+            return EnsureStreetTileResident(world, streets, tx, tz, terrain);
+        }
+
+        public void SyncStreetWindow(Box3DSoaWorld world, SionStreetCatalog? streets, float centerX, float centerZ, int halfTileRadius = 1, TerrainField? terrain = null)
+        {
+            if (streets is null || streets.PopulatedTileCount == 0)
+            {
+                return;
+            }
+
+            const int grid = SionStreetCatalog.TileGrid;
+            int cx = Math.Clamp((int)MathF.Floor((centerX + SionStreetCatalog.ArenaHalfExtent) / SionStreetCatalog.TileSizeMeters), 0, grid - 1);
+            int cz = Math.Clamp((int)MathF.Floor((centerZ + SionStreetCatalog.ArenaHalfExtent) / SionStreetCatalog.TileSizeMeters), 0, grid - 1);
+            int minTx = Math.Max(0, cx - halfTileRadius);
+            int maxTx = Math.Min(grid - 1, cx + halfTileRadius);
+            int minTz = Math.Max(0, cz - halfTileRadius);
+            int maxTz = Math.Min(grid - 1, cz + halfTileRadius);
+
+            for (int tz = 0; tz < grid; tz++)
+            {
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    int idx = tz * grid + tx;
+                    if (_streetTileActivated[idx] && (tx < minTx || tx > maxTx || tz < minTz || tz > maxTz))
+                    {
+                        if (_streetResidentFlags[idx])
+                        {
+                            world.RemoveBody(_streetHandles[idx]);
+                            _streetHandles[idx] = default;
+                            _streetResidentFlags[idx] = false;
+                            ResidentStreetTileCount--;
+                        }
+                        _streetTileActivated[idx] = false;
+                        _syncedStreetStructuralVersions[idx] = 0;
+                    }
+                }
+            }
+
+            for (int tz = minTz; tz <= maxTz; tz++)
+            {
+                for (int tx = minTx; tx <= maxTx; tx++)
+                {
+                    EnsureStreetTileResident(world, streets, tx, tz, terrain);
+                }
+            }
+        }
+
         public static void MarkTileRegion(TerrainField terrain, Span<bool> needed, float worldX, float worldZ, int halfTileRadius)
         {
             if (!terrain.IsHeightmapMode)
@@ -1248,6 +1590,20 @@ namespace RustToDust.Ymir
                             }
                         }
                     }
+                    if (_streetResidentFlags[idx] && outsideImmediate)
+                    {
+                        long age = Math.Max(0, _streetSyncTick - _streetLastUsedTick[idx]);
+                        if (!requireStaleAge || age >= 2)
+                        {
+                            long score = age * 1024L + dist2;
+                            if (score > bestScore)
+                            {
+                                bestScore = score;
+                                bestKind = 3;
+                                bestIdx = idx;
+                            }
+                        }
+                    }
                 }
 
                 if (bestKind < 0)
@@ -1272,7 +1628,7 @@ namespace RustToDust.Ymir
                     _syncedBuildingVersions[bestIdx] = 0;
                     ResidentBuildingTileCount--;
                 }
-                else
+                else if (bestKind == 2)
                 {
                     world.RemoveBody(_treeHandles[bestIdx]);
                     _treeHandles[bestIdx] = default;
@@ -1280,6 +1636,15 @@ namespace RustToDust.Ymir
                     _treeTileActivated[bestIdx] = false;
                     _syncedTreeVersions[bestIdx] = 0;
                     ResidentTreeTileCount--;
+                }
+                else
+                {
+                    world.RemoveBody(_streetHandles[bestIdx]);
+                    _streetHandles[bestIdx] = default;
+                    _streetResidentFlags[bestIdx] = false;
+                    _streetTileActivated[bestIdx] = false;
+                    _syncedStreetStructuralVersions[bestIdx] = 0;
+                    ResidentStreetTileCount--;
                 }
                 evicted++;
             }

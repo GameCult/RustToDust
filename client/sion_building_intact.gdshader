@@ -1,0 +1,400 @@
+shader_type spatial;
+render_mode cull_back, depth_draw_opaque;
+
+// Lean Sion CGA intact building shader (Cut 13f-2 perf fix).
+// Same visual look for intact tiles as sion_building.gdshader, without stratigraphy/Voronoi-3x3/fBm register overhead.
+
+uniform sampler2D base_dem_tex : filter_linear, repeat_disable;
+uniform float has_dem_tex = 0.0;
+uniform float dem_min_y = 0.0;
+uniform float dem_scale_span = 0.0;
+uniform float dem_grid_res = 6145.0;
+uniform float map_size = 3072.0;
+
+varying vec3 v_world_pos;
+varying vec3 v_world_normal;
+varying vec2 v_uv;
+varying flat int v_pal_id;
+varying flat int v_win_cols;
+varying float v_edge_ao;
+
+float hash21(vec2 p) {
+	p = fract(p * vec2(123.34, 456.21));
+	p += dot(p, p + 45.32);
+	return fract(p.x * p.y);
+}
+
+float hash31(vec3 p) {
+	p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+	p += dot(p, p.yxz + 33.33);
+	return fract((p.x + p.y) * p.z);
+}
+
+float noise3d(vec3 p) {
+	vec3 i = floor(p);
+	vec3 f = fract(p);
+	vec3 u = f * f * (3.0 - 2.0 * f);
+	float n000 = hash31(i + vec3(0.0, 0.0, 0.0));
+	float n100 = hash31(i + vec3(1.0, 0.0, 0.0));
+	float n010 = hash31(i + vec3(0.0, 1.0, 0.0));
+	float n110 = hash31(i + vec3(1.0, 1.0, 0.0));
+	float n001 = hash31(i + vec3(0.0, 0.0, 1.0));
+	float n101 = hash31(i + vec3(1.0, 0.0, 1.0));
+	float n011 = hash31(i + vec3(0.0, 1.0, 1.0));
+	float n111 = hash31(i + vec3(1.0, 1.0, 1.0));
+	float nx00 = mix(n000, n100, u.x);
+	float nx10 = mix(n010, n110, u.x);
+	float nx01 = mix(n001, n101, u.x);
+	float nx11 = mix(n011, n111, u.x);
+	return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
+}
+
+vec3 value_noise_deriv2(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	vec2 u = f * f * (3.0 - 2.0 * f);
+	vec2 du = 6.0 * f * (1.0 - f);
+	float a = hash21(i);
+	float b = hash21(i + vec2(1.0, 0.0));
+	float c = hash21(i + vec2(0.0, 1.0));
+	float d = hash21(i + vec2(1.0, 1.0));
+	float k1 = b - a;
+	float k2 = c - a;
+	float k3 = a - b - c + d;
+	return vec3(a + k1 * u.x + k2 * u.y + k3 * u.x * u.y, du * (vec2(k1, k2) + k3 * u.yx));
+}
+
+void get_palette_pbr(int pal, out vec3 albedo_lin, out float metal, out float rough) {
+	if (pal == 0) { albedo_lin = vec3(0.0516, 0.0433, 0.0358); metal = 0.02; rough = 0.92; }
+	else if (pal == 1) { albedo_lin = vec3(0.1332, 0.1056, 0.0760); metal = 0.02; rough = 0.90; }
+	else if (pal == 2) { albedo_lin = vec3(0.5954, 0.3876, 0.1812); metal = 0.00; rough = 0.87; }
+	else if (pal == 3) { albedo_lin = vec3(0.7361, 0.6462, 0.5310); metal = 0.00; rough = 0.85; }
+	else if (pal == 4) { albedo_lin = vec3(0.4250, 0.1620, 0.0920); metal = 0.00; rough = 0.86; }
+	else if (pal == 5) { albedo_lin = vec3(0.3132, 0.3746, 0.2793); metal = 0.00; rough = 0.86; }
+	else if (pal == 6) { albedo_lin = vec3(0.6637, 0.5310, 0.3250); metal = 0.00; rough = 0.86; }
+	else if (pal == 7) { albedo_lin = vec3(0.3746, 0.3494, 0.3132); metal = 0.04; rough = 0.88; }
+	else if (pal == 8) { albedo_lin = vec3(0.1812, 0.1812, 0.1899); metal = 0.05; rough = 0.87; }
+	else if (pal == 9) { albedo_lin = vec3(0.1899, 0.2082, 0.2373); metal = 0.58; rough = 0.50; }
+	else if (pal == 10) { albedo_lin = vec3(0.2684, 0.2273, 0.1726); metal = 0.02; rough = 0.86; }
+	else if (pal == 11) { albedo_lin = vec3(0.0120, 0.0190, 0.0300); metal = 0.08; rough = 0.06; }
+	else if (pal == 12) { albedo_lin = vec3(0.0078, 0.0474, 0.0132); metal = 0.02; rough = 0.58; }
+	else if (pal == 13) { albedo_lin = vec3(0.2578, 0.0112, 0.0078); metal = 0.02; rough = 0.58; }
+	else if (pal == 14) { albedo_lin = vec3(0.0561, 0.0230, 0.0078); metal = 0.02; rough = 0.62; }
+	else if (pal == 15) { albedo_lin = vec3(0.1650, 0.0440, 0.0200); metal = 0.02; rough = 0.78; }
+	else if (pal == 16) { albedo_lin = vec3(0.0433, 0.0561, 0.0707); metal = 0.04; rough = 0.74; }
+	else if (pal == 17) { albedo_lin = vec3(0.0760, 0.0932, 0.1122); metal = 0.18; rough = 0.68; }
+	else if (pal == 18) { albedo_lin = vec3(0.5468, 0.5004, 0.4281); metal = 0.00; rough = 0.90; }
+	else if (pal == 19) { albedo_lin = vec3(0.0395, 0.0300, 0.0242); metal = 0.02; rough = 0.95; }
+	else if (pal == 20) { albedo_lin = vec3(0.2961, 0.3304, 0.3813); metal = 0.76; rough = 0.42; }
+	else if (pal == 21) { albedo_lin = vec3(0.9560, 0.8714, 0.6376); metal = 0.05; rough = 0.15; }
+	else if (pal == 22) { albedo_lin = vec3(0.0242, 0.1470, 0.0176); metal = 0.00; rough = 0.88; }
+	else if (pal == 23) { albedo_lin = vec3(0.5395, 0.5711, 0.6038); metal = 0.68; rough = 0.44; }
+	else if (pal == 24) { albedo_lin = vec3(0.0369, 0.0395, 0.0467); metal = 0.02; rough = 0.82; }
+	else if (pal == 25) { albedo_lin = vec3(0.1620, 0.1329, 0.0953); metal = 0.02; rough = 0.92; }
+	else if (pal == 26) { albedo_lin = vec3(0.4233, 0.3050, 0.1779); metal = 0.01; rough = 0.82; }
+	else if (pal == 27) { albedo_lin = vec3(0.9131, 0.5395, 0.0176); metal = 0.05; rough = 0.52; }
+	else { albedo_lin = vec3(0.5468, 0.5004, 0.4281); metal = 0.00; rough = 0.90; }
+}
+
+void vertex() {
+	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	v_world_normal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	v_uv = UV;
+	int pal_raw = int(clamp(floor(COLOR.g * 255.0 + 0.5), 0.0, 255.0));
+	v_pal_id = clamp(pal_raw & 31, 0, 27);
+	v_win_cols = (pal_raw >> 5) & 7;
+	v_edge_ao = clamp(COLOR.b, 0.0, 1.0);
+}
+
+void fragment() {
+	vec3 albedo;
+	float metal;
+	float rough;
+	get_palette_pbr(v_pal_id, albedo, metal, rough);
+	float spec = (v_pal_id == 11) ? 0.92 : 0.42;
+
+	vec3 wp = v_world_pos;
+	vec3 cam_d = wp - CAMERA_POSITION_WORLD;
+	float cam_d2 = dot(cam_d, cam_d);
+	bool is_wall = abs(v_world_normal.y) < 0.35;
+
+	float bump_u = 0.0;
+	float bump_v = 0.0;
+	bool near_detail = cam_d2 <= 2500.0;   // 50m: plaster/stone grain & micro-relief
+	bool mid_detail = cam_d2 <= 10000.0;   // 100m: procedural facade windows & plinth
+	vec3 t_u = vec3(1.0, 0.0, 0.0);
+	vec3 t_v = vec3(0.0, 0.0, 1.0);
+
+	if (mid_detail) {
+		vec3 wn = normalize(v_world_normal);
+		float cam_dist = sqrt(cam_d2);
+		bool ultra_near = cam_d2 <= 1225.0;
+		t_u = (abs(wn.y) > 0.85) ? vec3(1.0, 0.0, 0.0) : normalize(cross(vec3(0.0, 1.0, 0.0), wn));
+		t_v = normalize(cross(wn, t_u));
+		float wall_u = dot(wp, t_u);
+		float fine_n = near_detail ? noise3d(wp * 2.6) : 0.5;
+		float coarse_n = near_detail ? noise3d(wp * 0.28) : 0.5;
+
+		float h_local = 10.0;
+		bool need_dem = is_wall && (near_detail || (v_pal_id >= 2 && v_pal_id <= 6 && v_win_cols > 0 && v_edge_ao > 0.78)) && v_pal_id != 11 && v_pal_id != 24 && v_pal_id != 18;
+		if (has_dem_tex > 0.5 && need_dem) {
+			float max_idx = dem_grid_res - 1.0;
+			vec2 dem_uv = ((wp.xz + map_size * 0.5) / map_size * max_idx + 0.5) / dem_grid_res;
+			float terrain_y = dem_min_y + textureLod(base_dem_tex, clamp(dem_uv, vec2(0.0), vec2(1.0)), 0.0).r * dem_scale_span;
+			h_local = max(0.0, wp.y - terrain_y);
+		}
+
+		if (v_pal_id == 0 || v_pal_id == 1 || v_pal_id == 10 || v_pal_id == 19 || v_pal_id == 26) {
+			float row = floor(wp.y * 2.35);
+			float col_off = mod(row, 2.0) * 0.5;
+			float block_u = fract(wall_u * 0.88 + col_off);
+			float course_v = fract(wp.y * 2.35);
+			float mortar = smoothstep(0.0, 0.055, block_u) * smoothstep(0.0, 0.055, 1.0 - block_u)
+				* smoothstep(0.0, 0.075, course_v) * smoothstep(0.0, 0.075, 1.0 - course_v);
+			float stone_tint = mix(0.84, 1.14, hash21(vec2(floor(wall_u * 0.88 + col_off), row)));
+			if (v_pal_id == 19) {
+				stone_tint *= mix(0.60, 1.04, coarse_n);
+			}
+			albedo *= stone_tint * mix(0.64, 1.0, mortar) * mix(0.90, 1.10, fine_n);
+			rough = clamp(rough + (1.0 - mortar) * 0.08 + (fine_n - 0.5) * 0.10, 0.55, 0.96);
+			if (near_detail) {
+				bump_u += (smoothstep(0.0, 0.055, block_u) - smoothstep(0.945, 1.0, block_u)) * 0.28;
+				bump_v += (smoothstep(0.0, 0.075, course_v) - smoothstep(0.925, 1.0, course_v)) * 0.32;
+				if (ultra_near) {
+					vec3 g_nd = value_noise_deriv2(vec2(wall_u, wp.y) * 8.0);
+					bump_u += g_nd.y * 0.015;
+					bump_v += g_nd.z * 0.015;
+				}
+			}
+		} else if (v_pal_id == 25) {
+			// Dry-stone vineyard retaining wall (pierres seches): irregular gneiss coursing + mineral relief
+			float row = floor(wp.y * 3.2 + coarse_n * 0.75 + sin(wall_u * 2.3) * 0.18);
+			float jitter_w = 0.62 + 0.78 * hash21(vec2(row, floor(wall_u * 0.55)));
+			float block_u = fract(wall_u * (1.25 * jitter_w) + mod(row, 2.0) * 0.43 + coarse_n * 0.12);
+			float course_v = fract(wp.y * 3.2 + coarse_n * 0.75 + sin(wall_u * 2.3) * 0.18);
+			float joint = smoothstep(0.03, 0.13, block_u) * smoothstep(0.03, 0.13, 1.0 - block_u)
+				* smoothstep(0.04, 0.14, course_v) * smoothstep(0.04, 0.14, 1.0 - course_v);
+			float slab_tint = mix(0.76, 1.28, hash21(vec2(floor(wall_u * (1.25 * jitter_w) + mod(row, 2.0) * 0.43), row)));
+			albedo *= slab_tint * mix(0.52, 1.0, joint) * mix(0.88, 1.12, fine_n);
+			rough = clamp(rough + (1.0 - joint) * 0.06, 0.62, 0.96);
+			if (near_detail) {
+				vec3 r_nd = value_noise_deriv2(vec2(wall_u * 3.2, wp.y * 4.5));
+				bump_u += (smoothstep(0.0, 0.08, block_u) - smoothstep(0.92, 1.0, block_u)) * 0.45 + r_nd.y * 0.02;
+				bump_v += (smoothstep(0.0, 0.10, course_v) - smoothstep(0.90, 1.0, course_v)) * 0.55 + r_nd.z * 0.02;
+			}
+		} else if ((v_pal_id >= 2 && v_pal_id <= 6) || v_pal_id == 18) {
+			if (near_detail) {
+				albedo *= mix(0.91, 1.06, fine_n) * mix(0.88, 1.07, coarse_n);
+				if (ultra_near) {
+					vec3 st_nd = value_noise_deriv2(vec2(wall_u, wp.y) * 18.0);
+					rough = clamp(rough + (st_nd.x - 0.5) * 0.14, 0.68, 0.94);
+					bump_u += st_nd.y * 0.012;
+					bump_v += st_nd.z * 0.012;
+				}
+			}
+			if (near_detail && is_wall && v_pal_id != 18) {
+				float story_f = fract(v_uv.y / 3.1);
+				float d_s = max(0.0, 1.0 - abs(story_f - 0.03) * 35.0);
+				float band = d_s * d_s;
+				albedo *= mix(1.0, 0.84, band * 0.55);
+				bump_v += (story_f - 0.03) * band * 2.4;
+			}
+			if (is_wall && v_pal_id != 18 && v_win_cols > 0 && v_edge_ao > 0.78) {
+				if (h_local < 0.78) {
+					albedo *= mix(vec3(0.68, 0.65, 0.60), vec3(0.52, 0.49, 0.44), fine_n);
+					rough = 0.92;
+					if (near_detail && h_local > 0.70) {
+						bump_v += 0.45;
+					}
+				} else {
+					float win_detail_fade = 1.0 - smoothstep(80.0, 100.0, cam_dist);
+					float col_u = fract(v_uv.x * float(v_win_cols));
+					float story_v = fract(v_uv.y / 3.1);
+					bool is_ground = (h_local < 3.35);
+					float u0 = is_ground ? 0.21 : 0.26;
+					float u1 = is_ground ? 0.79 : 0.74;
+					float v0 = is_ground ? 0.24 : 0.28;
+					float v1 = is_ground ? 0.84 : 0.78;
+
+					bool in_win = (col_u > u0 && col_u < u1 && story_v > v0 && story_v < v1);
+					bool in_sill = (win_detail_fade > 0.01 && !is_ground && col_u > (u0 - 0.03) && col_u < (u1 + 0.03) && story_v >= (v0 - 0.065) && story_v <= v0);
+					bool in_lintel = (win_detail_fade > 0.01 && col_u > (u0 - 0.03) && col_u < (u1 + 0.03) && story_v >= v1 && story_v <= (v1 + 0.055));
+					bool under_sill_shadow = (win_detail_fade > 0.01 && !is_ground && col_u > (u0 - 0.03) && col_u < (u1 + 0.03) && story_v >= (v0 - 0.11) && story_v < (v0 - 0.065));
+
+					if (under_sill_shadow) {
+						albedo *= mix(1.0, 0.68, win_detail_fade);
+					} else if (in_sill || in_lintel) {
+						vec3 sill_alb = vec3(0.48, 0.44, 0.38) * mix(0.90, 1.08, fine_n);
+						albedo = mix(albedo, sill_alb, win_detail_fade);
+						rough = mix(rough, 0.84, win_detail_fade);
+						if (near_detail) {
+							bump_v += in_sill ? 0.55 : -0.45;
+						}
+					} else if (in_win) {
+						float wx = (col_u - u0) / (u1 - u0);
+						float wy = (story_v - v0) / (v1 - v0);
+						float ex = min(wx, 1.0 - wx);
+						float ey = min(wy, 1.0 - wy);
+						float reveal_ao = mix(1.0, mix(0.28, 1.0, smoothstep(0.02, 0.14, ex) * smoothstep(0.02, 0.16, ey)), win_detail_fade);
+						float outer_frame = step(ex, 0.065) + step(ey, 0.065);
+						float mullion = step(abs(wx - 0.5), 0.034) + step(abs(wy - 0.66), 0.034);
+						float frame_mask = clamp(outer_frame + mullion, 0.0, 1.0) * win_detail_fade;
+
+						vec3 view_dir_w = normalize(CAMERA_POSITION_WORLD - wp);
+						float ndotv = clamp(dot(wn, view_dir_w), 0.0, 1.0);
+						float f1 = 1.0 - ndotv;
+						float f2 = f1 * f1;
+						float fresnel = 0.04 + 0.96 * f2 * f2 * f1;
+						float refl_y = 2.0 * ndotv * wn.y - view_dir_w.y;
+						vec3 sky_refl = mix(vec3(0.14, 0.22, 0.34), vec3(0.38, 0.56, 0.84), clamp(refl_y * 0.8 + 0.38, 0.0, 1.0));
+						float pane_var = hash21(vec2(floor(v_uv.x * float(v_win_cols)), floor(v_uv.y / 3.1)));
+						vec3 glass_col = vec3(0.012, 0.019, 0.030) * mix(0.80, 1.30, pane_var) * reveal_ao;
+						glass_col = mix(glass_col, sky_refl, fresnel * 0.70);
+						glass_col = mix(vec3(0.036, 0.056, 0.088), glass_col, win_detail_fade);
+						vec3 frame_col = vec3(0.16, 0.14, 0.12) * reveal_ao;
+						albedo = mix(glass_col, frame_col, frame_mask);
+						rough = mix(mix(0.14, 0.08, win_detail_fade), 0.58, frame_mask);
+						metal = mix(0.08, 0.04, frame_mask);
+						spec = mix(mix(0.85, 0.90, win_detail_fade), 0.35, frame_mask);
+					}
+				}
+			}
+		} else if (v_pal_id == 7 || v_pal_id == 8) {
+			float lift = smoothstep(0.0, 0.045, fract(wp.y * 0.42));
+			float tie = smoothstep(0.02, 0.06, length(vec2(fract(wall_u * 0.5) - 0.5, fract(wp.y * 0.42) - 0.5)));
+			float agg = near_detail ? noise3d(wp * 9.0) : 0.5;
+			albedo *= mix(0.82, 1.0, lift) * mix(0.68, 1.0, tie) * mix(0.88, 1.10, agg);
+			rough = clamp(rough + (agg - 0.5) * 0.14, 0.65, 0.94);
+			if (near_detail) {
+				bump_v += (1.0 - lift) * 0.25;
+			}
+		} else if (v_pal_id == 9) {
+			float phase = wall_u * 16.0;
+			float rib = 0.5 + 0.5 * sin(phase);
+			albedo *= mix(0.80, 1.14, rib) * mix(0.94, 1.05, coarse_n);
+			rough = clamp(rough + (1.0 - rib) * 0.16, 0.28, 0.80);
+			if (near_detail) {
+				bump_u += cos(phase) * 0.55;
+			}
+		} else if (v_pal_id == 15 || v_pal_id == 16) {
+			if (v_pal_id == 15) {
+				float tile_u = dot(wp.xz, vec2(0.7071, 0.7071)) * 7.5;
+				float rib = 0.5 + 0.5 * cos(tile_u * 6.28318);
+				float course_f = fract(wp.y * 3.4);
+				float step_shadow = smoothstep(0.0, 0.12, course_f);
+				float tile_var = hash21(vec2(floor(tile_u), floor(wp.y * 3.4)));
+				albedo *= mix(0.84, 1.14, tile_var) * mix(0.76, 1.04, rib) * mix(0.68, 1.0, step_shadow) * mix(0.86, 1.08, coarse_n);
+				rough = clamp(rough + (1.0 - step_shadow) * 0.14, 0.56, 0.92);
+				if (near_detail) {
+					bump_u += sin(tile_u * 6.28318) * 0.42;
+					bump_v += (1.0 - step_shadow) * 0.45;
+				}
+			} else {
+				float course = floor((wp.x + wp.z) * 2.1 + wp.y * 2.8);
+				float slab_var = hash31(vec3(floor((wp.x - wp.z) * 1.4), course, 3.0));
+				float seam = smoothstep(0.0, 0.10, fract((wp.x + wp.z) * 2.1 + wp.y * 2.8));
+				albedo *= mix(0.78, 1.18, slab_var) * mix(0.66, 1.0, seam);
+				rough = clamp(rough + (1.0 - seam) * 0.12, 0.55, 0.90);
+				if (near_detail) {
+					bump_v += (1.0 - seam) * 0.35;
+				}
+			}
+		} else if (v_pal_id == 11) {
+			float win_detail_fade = 1.0 - smoothstep(80.0, 100.0, cam_dist);
+			float frame_mask = 0.0;
+			if (v_win_cols > 0 && is_wall && win_detail_fade > 0.01) {
+				float ex = min(v_uv.x, 1.0 - v_uv.x);
+				float ey = min(v_uv.y, 1.0 - v_uv.y);
+				float reveal_ao = mix(1.0, mix(0.36, 1.0, smoothstep(0.015, 0.11, ex) * smoothstep(0.015, 0.13, ey)), win_detail_fade);
+				albedo *= reveal_ao;
+				float outer_bar = step(ex, 0.055) + step(ey, 0.065);
+				float sub_u = fract(v_uv.x * float(v_win_cols));
+				float mullion_v = (v_win_cols <= 1)
+					? step(abs(v_uv.x - 0.5), 0.032)
+					: step(min(sub_u, 1.0 - sub_u), 0.042);
+				float transom_h = step(abs(v_uv.y - 0.66), 0.030);
+				frame_mask = clamp(outer_bar + mullion_v + transom_h, 0.0, 1.0) * win_detail_fade;
+			}
+			vec3 view_dir_w = normalize(CAMERA_POSITION_WORLD - wp);
+			float ndotv = clamp(dot(wn, view_dir_w), 0.0, 1.0);
+			float f1 = 1.0 - ndotv;
+			float f2 = f1 * f1;
+			float fresnel = 0.04 + 0.96 * f2 * f2 * f1;
+			float refl_y = 2.0 * ndotv * wn.y - view_dir_w.y;
+			vec3 sky_refl = mix(vec3(0.14, 0.22, 0.34), vec3(0.38, 0.56, 0.84), clamp(refl_y * 0.8 + 0.38, 0.0, 1.0));
+			float pane_var = near_detail ? noise3d(wp * 0.75) : 0.5;
+			vec3 glass_col = albedo * mix(0.85, 1.25, pane_var);
+			glass_col = mix(glass_col, sky_refl, fresnel * 0.72);
+			glass_col = mix(vec3(0.036, 0.056, 0.088), glass_col, win_detail_fade);
+			albedo = mix(glass_col, vec3(0.15, 0.14, 0.13), frame_mask);
+			rough = mix(mix(0.14, 0.06, win_detail_fade), 0.58, frame_mask);
+			metal = mix(metal, 0.05, frame_mask);
+			spec = mix(mix(0.85, 0.92, win_detail_fade), 0.35, frame_mask);
+		} else if (v_pal_id >= 12 && v_pal_id <= 14) {
+			if (near_detail) {
+				float slat = 0.5 + 0.5 * sin(wp.y * 90.0);
+				albedo *= mix(0.76, 1.14, slat) * mix(0.92, 1.08, fine_n);
+				bump_v += cos(wp.y * 90.0) * 0.55;
+			}
+		} else if (v_pal_id == 22) {
+			float mow = 0.5 + 0.5 * sin((wp.x * 0.55 + wp.z * 0.85) * 0.65);
+			albedo *= mix(0.86, 1.14, mow) * mix(0.92, 1.08, fine_n);
+		} else if (v_pal_id == 24) {
+			float agg = ultra_near ? noise3d(wp * 8.0) : 0.5;
+			albedo *= mix(0.88, 1.10, agg);
+			if (wn.y > 0.75) {
+				float dash = step(0.45, fract(v_uv.x / 6.0));
+				float lane_w = step(abs(v_uv.y - 5.7), 0.10) + step(abs(v_uv.y - 15.3), 0.10);
+				float edge_w = step(abs(v_uv.y - 1.55), 0.08) + step(abs(v_uv.y - 19.45), 0.08);
+				float paint = clamp(dash * lane_w + edge_w, 0.0, 1.0);
+				albedo = mix(albedo, vec3(0.78, 0.78, 0.76), paint);
+				rough = mix(rough, 0.65, paint);
+			}
+		}
+
+		if (has_dem_tex > 0.5 && is_wall && v_pal_id != 11 && v_pal_id != 24 && near_detail) {
+			float damp = (1.0 - smoothstep(0.0, 1.25, h_local)) * mix(0.65, 1.0, coarse_n);
+			albedo *= mix(vec3(1.0), vec3(0.62, 0.65, 0.58), damp * 0.78);
+			rough = mix(rough, 0.94, damp * 0.65);
+		}
+
+		if (near_detail && (abs(bump_u) + abs(bump_v)) > 1e-4) {
+			float detail_fade = 1.0 - smoothstep(32.0, 50.0, cam_dist);
+			vec3 perturbed_wn = normalize(wn - (t_u * bump_u + t_v * bump_v) * 0.42 * detail_fade);
+			NORMAL = normalize((VIEW_MATRIX * vec4(perturbed_wn, 0.0)).xyz);
+		}
+	} else {
+		if ((v_pal_id >= 2 && v_pal_id <= 6) && is_wall && v_win_cols > 0 && v_edge_ao > 0.78) {
+			float col_u = fract(v_uv.x * float(v_win_cols));
+			float story_v = fract(v_uv.y / 3.1);
+			if (col_u > 0.26 && col_u < 0.74 && story_v > 0.28 && story_v < 0.78) {
+				albedo = vec3(0.036, 0.056, 0.088);
+				rough = 0.14;
+				metal = 0.08;
+				spec = 0.85;
+			}
+		} else if (v_pal_id == 11) {
+			albedo = vec3(0.036, 0.056, 0.088);
+			rough = 0.14;
+			metal = 0.08;
+			spec = 0.85;
+		} else if (v_pal_id == 24 && v_world_normal.y > 0.75) {
+			float dash = step(0.45, fract(v_uv.x / 6.0));
+			float lane_w = step(abs(v_uv.y - 5.7), 0.10) + step(abs(v_uv.y - 15.3), 0.10);
+			float edge_w = step(abs(v_uv.y - 1.55), 0.08) + step(abs(v_uv.y - 19.45), 0.08);
+			float paint = clamp(dash * lane_w + edge_w, 0.0, 1.0);
+			albedo = mix(albedo, vec3(0.78, 0.78, 0.76), paint);
+			rough = mix(rough, 0.65, paint);
+		}
+	}
+
+	albedo *= mix(0.68, 1.04, v_edge_ao);
+
+	ALBEDO = albedo;
+	METALLIC = metal;
+	ROUGHNESS = rough;
+	SPECULAR = spec;
+	if (v_pal_id == 21) {
+		EMISSION = vec3(1.85, 1.65, 1.10);
+	}
+}

@@ -100,6 +100,17 @@ public partial class Smoke : Node
         _main.SetScriptedInput(null);
         _main.SetPhysicsProcess(false);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        for (int flush = 0; flush < 32 && _main.Terrain.CountPendingDirtyVisualTiles(_main.Session.ViewState.Terrain) > 0; flush++)
+        {
+            _main.Terrain.Sync(_main.Session.ViewState.Terrain);
+        }
+
+        // Flush lingering track rebakes from the 60-frame drive loop so the isolated crater check starts clean.
+        for (int flush = 0; flush < 32 && _main.Terrain.CountPendingDirtyVisualTiles(_main.Session.ViewState.Terrain) > 0; flush++)
+        {
+            _main.Terrain.Sync(_main.Session.ViewState.Terrain);
+        }
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
 
         bool isHeadless = DisplayServer.GetName() == "headless";
         int rebakesBefore = _main.Terrain.DirtyRebakes;
@@ -287,6 +298,8 @@ public partial class Smoke : Node
         VerifyForwardPlusAtmosphere();
         await VerifyGpuSparksRenderAsync(isHeadless);
         await VerifyCut15aVolumetricMixwellAndGaborAsync(isHeadless);
+        await VerifyCut15bSmolderMboitShadowsAsync(isHeadless);
+        await VerifyCut15cKillShotCamAsync(isHeadless);
     }
 
     private async Task VerifyHudAndShadersAsync(bool isHeadless)
@@ -2251,7 +2264,14 @@ public partial class Smoke : Node
         Check(_main.AlpineHorizon.IsLoaded && _main.AlpineHorizon.Visible && _main.AlpineHorizon.TriangleCount > 10000,
             $"Expected 36km AlpineHorizon loaded & visible on Sion, got loaded={_main.AlpineHorizon.IsLoaded} vis={_main.AlpineHorizon.Visible} tris={_main.AlpineHorizon.TriangleCount}");
         Check(_main.Terrain.BakedTileCount == 256, $"Expected 256 unified Sion terrain tiles (16x16), got {_main.Terrain.BakedTileCount}");
-        Check(_main.Terrain.ActiveGpuScarSlots == 0, $"Expected 0 active GPU scar slots on clean Sion start, got {_main.Terrain.ActiveGpuScarSlots}");
+        Check(sionState.Terrain.CombatScarCount == 0, $"Expected 0 combat scars on clean Sion start, got {sionState.Terrain.CombatScarCount}");
+        Check(_main.Terrain.ActiveGpuScarSlots <= TerrainRenderer.MaxGpuScarTiles,
+            $"Expected ActiveGpuScarSlots <= {TerrainRenderer.MaxGpuScarTiles}, got {_main.Terrain.ActiveGpuScarSlots}");
+        Check(_main.Streets.IsBuilt && _main.Streets.StreetTileCount >= 200,
+            $"Expected StreetRenderer built with >= 200 tiles, got built={_main.Streets.IsBuilt} count={_main.Streets.StreetTileCount}");
+        Check(_main.Streets.ActiveTileCount > 0, $"Expected > 0 visible street tiles near spawn, got {_main.Streets.ActiveTileCount}");
+        Check(_main.Props.IsBuilt && _main.Props.TotalPropCount >= 9000,
+            $"Expected WorldPropRenderer built with >= 9000 props, got built={_main.Props.IsBuilt} count={_main.Props.TotalPropCount}");
         Check(_main.WorldCity.IsBuilt, "Expected WorldCityRenderer.IsBuilt == true");
         int expectedCgaTiles = sionState.SionMap?.Metadata.CgaTiles?.Count ?? 234;
         Check(_main.WorldCity.BuildingTileCount >= 234 && _main.WorldCity.BuildingTileCount <= 256 &&
@@ -2286,6 +2306,7 @@ public partial class Smoke : Node
         var player = sionState.Contenders[0];
         float startX = player.X;
         float startZ = player.Z;
+        float startTime = sionState.Time;
         _main.SetScriptedInput(new PlayerInput(
             Throttle: 1f,
             Steer: 0f,
@@ -2306,8 +2327,9 @@ public partial class Smoke : Node
         }
         _main.SetScriptedInput(null);
 
+        float endTime = sionState.Time;
         float disp = MathF.Sqrt((player.X - startX) * (player.X - startX) + (player.Z - startZ) * (player.Z - startZ));
-        Check(disp > 1.5f, $"Expected player displacement > 1.5m on Sion after 30 frames, got {disp:F2}m");
+        Check(disp > 1.5f, $"Expected player displacement > 1.5m on Sion after 30 frames, got {disp:F2}m (time={startTime:F2}->{endTime:F2}, ({startX:F2},{player.Y:F2},{startZ:F2})->({player.X:F2},{player.Z:F2}))");
 
         Color inBoundsTint = _main.Terrain.SampleGroundTint(player.X, player.Z);
         Color outBoundsTint = _main.Terrain.SampleGroundTint(9999f, 9999f);
@@ -2331,6 +2353,66 @@ public partial class Smoke : Node
                 $"Expected Sion GPU crater height ({sionGpuPost:F3}m) to match CPU ({sionCpuPost:F3}m) within 0.25m");
             Check(sionGpuPost < sionCpuPre - 0.8f,
                 $"Expected Sion GPU crater height ({sionGpuPost:F3}m) to depress below pre-crater ({sionCpuPre:F3}m)");
+
+            // Verify CPU-GPU GradedTrack parity <= 0.10m across multiple hillside brushes at t = -0.5, 0, +0.5
+            if (sionState.SionMap is { Tracks.Count: > 0 } sMap)
+            {
+                // Move once over Clavau hillside so steep hillside track tiles are baked in GPU cache, then restore camera
+                Vector3 savedCamPos = _main.Camera.GlobalPosition;
+                Quaternion savedCamQuat = _main.Camera.Quaternion;
+                var clavauCam = new Vector3(732.0f, 186.5f, -1208.0f);
+                _main.Camera.GlobalPosition = clavauCam;
+                _main.Camera.LookAt(new Vector3(950.0f, 175.0f, -1290.0f), Vector3.Up);
+                _main.Terrain.UpdateTileLod(clavauCam);
+                _main.Terrain.Sync(sionState.Terrain, sionState.SionMap);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+                int checkedBrushes = 0;
+                float maxTrackParityErr = 0f;
+                float[] ts = { -0.5f, 0f, +0.5f };
+                foreach (var tb in sMap.Tracks.Brushes)
+                {
+                    if (checkedBrushes >= 12)
+                    {
+                        break;
+                    }
+                    sionState.Terrain.MapWorldToTile(tb.X, tb.Z, out int ttx, out int ttz);
+                    if (!_main.Terrain.TryGetTileDeltaTextures(ttx, ttz, out _, out _, out _, out _, out _))
+                    {
+                        continue;
+                    }
+                    float cosR = MathF.Cos(tb.RotationRad);
+                    float sinR = MathF.Sin(tb.RotationRad);
+                    bool brushSampled = false;
+                    foreach (float t in ts)
+                    {
+                        float px = tb.X + t * tb.RadiusX * cosR - sinR * (tb.RadiusZ * 0.45f);
+                        float pz = tb.Z + t * tb.RadiusX * sinR + cosR * (tb.RadiusZ * 0.45f);
+                        float trackCpu = sionState.Terrain.SampleHeight(px, pz);
+                        if (_main.Terrain.TrySampleBakedHeight(px, pz, out float trackGpu))
+                        {
+                            float err = MathF.Abs(trackGpu - trackCpu);
+                            if (err > maxTrackParityErr) maxTrackParityErr = err;
+                            Check(err <= 0.10f,
+                                $"Expected GradedTrack GPU height ({trackGpu:F3}m) to match CPU ({trackCpu:F3}m) within 0.10m at t={t:F1} ({px:F1},{pz:F1}) err={err:F4}m");
+                            brushSampled = true;
+                        }
+                    }
+                    if (brushSampled)
+                    {
+                        checkedBrushes++;
+                    }
+                }
+                Check(checkedBrushes >= 6, $"Expected >= 6 hillside GradedTrack brushes verified on GPU, got {checkedBrushes}");
+                GD.Print($"SMOKE INFO: GradedTrack CPU-GPU parity checked={checkedBrushes} brushes (t=-0.5..+0.5), maxErr={maxTrackParityErr:F4}m");
+
+                _main.Camera.GlobalPosition = savedCamPos;
+                _main.Camera.Quaternion = savedCamQuat;
+                _main.Terrain.UpdateTileLod(savedCamPos);
+                _main.Terrain.Sync(sionState.Terrain, sionState.SionMap);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
         }
 
         // Verify runtime building collapse rebuilds ONLY that tile & converts footprint to walkable rubble
@@ -2415,6 +2497,8 @@ public partial class Smoke : Node
 
             Check(!sionState.IsSolidBuildingAtXz(180f, 818f, 0f),
                 "Expected Pont de Chandoline mid-Rhone underpass (180, 818) to be unobstructed in XZ");
+            Check(_main.GroundCover.InstanceCount >= 3000 && _main.GroundCover.Visible,
+                $"Expected GroundCoverRenderer active on Sion (instances={_main.GroundCover.InstanceCount}, visible={_main.GroundCover.Visible})");
 
             string? cut13e1PreviewDir = System.Environment.GetEnvironmentVariable("RTD_SMOKE_CUT13E1_PREVIEW_DIR");
             if (!string.IsNullOrWhiteSpace(cut13e1PreviewDir) && DisplayServer.GetName() != "headless")
@@ -2454,9 +2538,55 @@ public partial class Smoke : Node
                 _main.SetProcess(true);
                 _main.Hud.Visible = prevHudVis;
             }
+            string? cut13e2PreviewDir = System.Environment.GetEnvironmentVariable("RTD_SMOKE_CUT13E2_PREVIEW_DIR");
+            if (!string.IsNullOrWhiteSpace(cut13e2PreviewDir) && DisplayServer.GetName() != "headless")
+            {
+                System.IO.Directory.CreateDirectory(cut13e2PreviewDir);
+                // Stamp a combat crater on Rue du Grand-Pont so urban asphalt deformation is proven visually
+                sionState.Terrain.StampCrater(-177.5f, -278.0f, radius: 3.4f, depth: 1.1f);
+                (string FileName, Vector3 CamPos, Vector3 LookPt)[] poses2 =
+                {
+                    ("urban_grand_pont_crater.png", new Vector3(-180.0f, 42.5f, -256.0f), new Vector3(-177.5f, 38.0f, -312.0f)),
+                    ("clavau_guerite_flag_tracks.png", new Vector3(732.0f, 186.5f, -1208.0f), new Vector3(752.0f, 174.5f, -1238.0f)),
+                    ("clavau_guerite_look_sw.png", new Vector3(756.5f, 179.2f, -1242.5f), new Vector3(450.0f, 88.0f, -720.0f)),
+                    ("gare_rails_bus_shelter.png", new Vector3(-343.0f, 11.2f, 416.0f), new Vector3(-339.5f, 8.6f, 434.0f)),
+                    ("sbb_rails_perrons.png", new Vector3(-152.0f, 14.5f, 524.0f), new Vector3(-285.0f, 8.0f, 524.0f)),
+                };
+                bool prevHudVis = _main.Hud.Visible;
+                _main.Hud.Visible = false;
+                _main.SetProcess(false);
+                _main.SetPhysicsProcess(false);
+                foreach (var pose in poses2)
+                {
+                    _main.Camera.GlobalPosition = pose.CamPos;
+                    _main.Camera.LookAt(pose.LookPt, Vector3.Up);
+                    _main.Terrain.UpdateTileLod(pose.CamPos);
+                    _main.Terrain.Sync(sionState.Terrain, sionState.SionMap);
+                    _main.WorldCity.Sync(sionState, pose.CamPos);
+                    _main.Streets.Sync(sionState, _main.Terrain, pose.CamPos);
+                    _main.Foliage.Sync(sionState, pose.CamPos);
+                    _main.Props.Sync(sionState, pose.CamPos);
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                    var img = GetViewport().GetTexture()?.GetImage();
+                    if (img is not null)
+                    {
+                        string outPath = System.IO.Path.Combine(cut13e2PreviewDir, pose.FileName);
+                        var err = img.SavePng(outPath);
+                        GD.Print($"SMOKE INFO: Saved Cut 13e-2 preview {outPath} ({img.GetWidth()}x{img.GetHeight()}, err={err})");
+                    }
+                }
+                sionState.RepairArenaScars();
+                _main.Terrain.Sync(sionState.Terrain, sionState.SionMap);
+                _main.Streets.Sync(sionState, _main.Terrain, _main.Camera.GlobalPosition);
+                _main.SetPhysicsProcess(true);
+                _main.SetProcess(true);
+                _main.Hud.Visible = prevHudVis;
+            }
         }
 
-        GD.Print($"SMOKE INFO: Sion verified (terrainTiles={_main.Terrain.BakedTileCount}, gpuScarSlots={_main.Terrain.ActiveGpuScarSlots}, bldgTiles={_main.WorldCity.BuildingTileCount}, lod1={_main.WorldCity.ActiveLod1TileCount}, lod2={_main.WorldCity.ActiveLod2TileCount}, cityRebuilds={_main.WorldCity.TileRebuilds}, trees={_main.Foliage.TotalTreeCount}, visTrees={visibleTrees}, archetypes={_main.Foliage.ArchetypeCount}, disp={disp:F2}m, tint=({inBoundsTint.R:F2},{inBoundsTint.G:F2},{inBoundsTint.B:F2}))");
+        GD.Print($"SMOKE INFO: Sion verified (terrainTiles={_main.Terrain.BakedTileCount}, gpuScarSlots={_main.Terrain.ActiveGpuScarSlots}, streetTiles={_main.Streets.ActiveTileCount}/{_main.Streets.StreetTileCount}, props={_main.Props.VisiblePropCount}/{_main.Props.TotalPropCount}, bldgTiles={_main.WorldCity.BuildingTileCount}, lod1={_main.WorldCity.ActiveLod1TileCount}, lod2={_main.WorldCity.ActiveLod2TileCount}, cityRebuilds={_main.WorldCity.TileRebuilds}, trees={_main.Foliage.TotalTreeCount}, visTrees={visibleTrees}, archetypes={_main.Foliage.ArchetypeCount}, disp={disp:F2}m, tint=({inBoundsTint.R:F2},{inBoundsTint.G:F2},{inBoundsTint.B:F2}))");
     }
 
     private void TriggerSmokeBreachPreview(SionCityDestructionState sionCity, MatchState sionState, out Vector3 camPos, out Vector3 lookPt)
@@ -3320,9 +3450,437 @@ public partial class Smoke : Node
 
         GD.Print($"SMOKE INFO: Cut 15a Vulkan probe verified (plumePixels600m={plumePixels}, gaborRmsJitter={gaborRmsJitter:F5}, mixwellActivePx={smokeOrFirePixels}, vtxCount={probePool.ActiveVortexCount})");
 
-        probeVolFx.DisposeRdResources();
+        probeVolFx.Enabled = false;
         probeVp.QueueFree();
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        RenderingServer.CallOnRenderThread(Callable.From(probeVolFx.DisposeRdResources));
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        GC.KeepAlive(probeVolFx);
+    }
+
+    private async Task VerifyCut15bSmolderMboitShadowsAsync(bool isHeadless)
+    {
+        Check(VolumetricCompositorEffect.FrameUboBytes == 352,
+            $"Expected VolumetricCompositorEffect.FrameUboBytes == 352, got {VolumetricCompositorEffect.FrameUboBytes}");
+
+        // Pure-.NET MBOIT solver & projection sanity (runs in both headless and Vulkan)
+        var m = SmolderMboit.ComputeQuadraticChordMoments(-0.25f, 0.15f);
+        float tSunward = SmolderMboit.EvaluateTransmittance(4.0f, m, -0.95f);
+        float tShadowed = SmolderMboit.EvaluateTransmittance(4.0f, m, 0.95f);
+        Check(tSunward > 0.92f && tShadowed < 0.08f,
+            $"Expected SmolderMboit solver sunward>0.92 ({tSunward:F4}) & shadowed<0.08 ({tShadowed:F4})");
+
+        if (isHeadless)
+        {
+            GD.Print("SMOKE INFO: Cut 15b headless MBOIT UBO & Hamburger solver verified");
+            return;
+        }
+
+        // Vulkan GPU probe: elevated smoke plume casting soft shadow onto sunlit ground outside emitter tiles
+        Vector3 sunDir = new Vector3(0.45f, 0.55f, 0.70f).Normalized();
+        var probePool = new VolumetricEmitterPool();
+        using var probeFlowTex = new Texture3Drd();
+        var probeVolFx = new VolumetricCompositorEffect(probeFlowTex, probePool)
+        {
+            ProfilingEnabled = true
+        };
+        probeVolFx.SetAtmosphere(
+            sunDir,
+            1.35f,
+            new Color(1.0f, 0.96f, 0.90f),
+            new Color(0.28f, 0.34f, 0.42f),
+            extinctionScale: 0.95f);
+
+        string? previewOut = System.Environment.GetEnvironmentVariable("RTD_CUT15B_PREVIEW_OUT");
+        var probeVp = new SubViewport
+        {
+            Size = !string.IsNullOrWhiteSpace(previewOut) ? new Vector2I(1280, 720) : new Vector2I(480, 270),
+            OwnWorld3D = true,
+            RenderTargetUpdateMode = SubViewport.UpdateMode.Always
+        };
+        var sky = new Sky
+        {
+            SkyMaterial = new ProceduralSkyMaterial
+            {
+                SkyTopColor = new Color(0.24f, 0.40f, 0.62f),
+                SkyHorizonColor = new Color(0.62f, 0.70f, 0.78f),
+                GroundBottomColor = new Color(0.18f, 0.19f, 0.20f)
+            }
+        };
+        var env = new Godot.Environment
+        {
+            BackgroundMode = Godot.Environment.BGMode.Sky,
+            Sky = sky,
+            TonemapMode = Godot.Environment.ToneMapper.Agx,
+            TonemapAgxWhite = 6.0f,
+            TonemapAgxContrast = 1.45f,
+            TonemapExposure = 0.85f
+        };
+        var worldEnv = new WorldEnvironment
+        {
+            Environment = env,
+            Compositor = new Compositor
+            {
+                CompositorEffects = new Godot.Collections.Array<CompositorEffect> { probeVolFx }
+            }
+        };
+        probeVp.AddChild(worldEnv);
+        var sunLight = new DirectionalLight3D
+        {
+            LightEnergy = 1.45f,
+            LightColor = new Color(1.0f, 0.96f, 0.90f),
+            Transform = new Transform3D(Basis.LookingAt(-sunDir, Vector3.Up), new Vector3(0f, 60f, 0f))
+        };
+        probeVp.AddChild(sunLight);
+        probeVp.AddChild(new MeshInstance3D
+        {
+            Mesh = new PlaneMesh { Size = new Vector2(800f, 800f) },
+            MaterialOverride = new StandardMaterial3D
+            {
+                AlbedoColor = new Color(0.62f, 0.60f, 0.56f),
+                Roughness = 0.88f
+            }
+        });
+
+        // Elevated smoke plume center at (0, 46, 0) -> ground shadow lands at -sunDir * (46 / sunDir.Y)
+        float tGround = 46f / sunDir.Y;
+        Vector3 shadowCenter = new(-sunDir.X * tGround, 0f, -sunDir.Z * tGround);
+
+        var cam = new Camera3D
+        {
+            Fov = 58f,
+            Far = 1200f,
+            Current = true,
+            Position = new Vector3(shadowCenter.X, 42f, shadowCenter.Z + 22f)
+        };
+        probeVp.AddChild(cam);
+        AddChild(probeVp);
+        cam.LookAt(shadowCenter, Vector3.Up);
+
+        // 1. Baseline with zero emitters (verify idle 0.00ms MBOIT + unshadowed sunlit ground)
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        var sunlitImg = probeVp.GetTexture().GetImage();
+        Check(probeVolFx.LastMboitGpuMs == 0.0,
+            $"Expected idle MBOIT GPU ms == 0.0 when emitterCount == 0, got {probeVolFx.LastMboitGpuMs:F3}");
+
+        // 2. Spawn elevated smoke plume off-camera (so volumetric screen tiles at shadowCenter have tileCount == 0)
+        probePool.SpawnEmitter(
+            VolumetricEmitterPool.EmitterSmoke,
+            startPos: new Vector3(0f, 38f, 0f),
+            endPos: new Vector3(0f, 54f, 0f),
+            velStart: Vector3.Zero,
+            velEnd: Vector3.Zero,
+            radiusA0: 7.0f,
+            radiusA1: 7.0f,
+            radiusB0: 7.0f,
+            radiusB1: 7.0f,
+            density0: 2.6f,
+            density1: 2.6f,
+            temp0: 0f,
+            temp1: 0f,
+            tint0: new Color(0.14f, 0.14f, 0.15f),
+            tint1: new Color(0.14f, 0.14f, 0.15f),
+            lifetime: 10.0f,
+            flowSpeed: 0f,
+            softness: 0.40f,
+            drag: 0f,
+            buoyancy: 0f,
+            priority: 10);
+        probePool.Step(0f);
+
+        for (int f = 0; f < 34; f++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        var shadowedImg = probeVp.GetTexture().GetImage();
+
+        static float SamplePatchLuma(Image img, int cx, int cy, int halfR)
+        {
+            double sum = 0.0;
+            int n = 0;
+            for (int y = cy - halfR; y <= cy + halfR; y++)
+            {
+                for (int x = cx - halfR; x <= cx + halfR; x++)
+                {
+                    Color c = img.GetPixel(x, y);
+                    sum += c.R * 0.2126f + c.G * 0.7152f + c.B * 0.0722f;
+                    n++;
+                }
+            }
+            return (float)(sum / Math.Max(1, n));
+        }
+
+        int w = sunlitImg.GetWidth();
+        int h = sunlitImg.GetHeight();
+        float sunCenterLum = SamplePatchLuma(sunlitImg, w / 2, h / 2, 10);
+        float shdCenterLum = SamplePatchLuma(shadowedImg, w / 2, h / 2, 10);
+        float sunCornerLum = SamplePatchLuma(sunlitImg, 24, 24, 8);
+        float shdCornerLum = SamplePatchLuma(shadowedImg, 24, 24, 8);
+
+        float centerRatio = shdCenterLum / MathF.Max(1e-4f, sunCenterLum);
+        float cornerRatio = shdCornerLum / MathF.Max(1e-4f, sunCornerLum);
+
+        Check(centerRatio >= 0.40f && centerRatio <= 0.80f,
+            $"Expected MBOIT ground shadow ratio at plume shadow center in [0.40, 0.80], got {centerRatio:F3} (sun={sunCenterLum:F3}, shd={shdCenterLum:F3})");
+        Check(cornerRatio >= 0.94f,
+            $"Expected sunlit ground outside plume shadow to stay unattenuated (>=0.94), got {cornerRatio:F3}");
+        Check(probeVolFx.LastMboitGpuMs < 0.50,
+            $"Expected MBOIT splat GPU time < 0.50 ms, got {probeVolFx.LastMboitGpuMs:F3} ms");
+
+        GD.Print($"SMOKE INFO: Cut 15b MBOIT Vulkan probe verified (centerShadowRatio={centerRatio:F3}, cornerRatio={cornerRatio:F3}, mboitMs={probeVolFx.LastMboitGpuMs:F3})");
+
+        if (!string.IsNullOrWhiteSpace(previewOut))
+        {
+            // Showcase capture: thick plumes + buildings/mech blocks receiving soft MBOIT smoke shadows & self-shadowing
+            var wallMat = new StandardMaterial3D { AlbedoColor = new Color(0.62f, 0.63f, 0.65f), Roughness = 0.78f };
+            var mechMat = new StandardMaterial3D { AlbedoColor = new Color(0.42f, 0.48f, 0.40f), Roughness = 0.55f };
+            var bldgA = new MeshInstance3D
+            {
+                Mesh = new BoxMesh { Size = new Vector3(14f, 16f, 14f) },
+                MaterialOverride = wallMat,
+                Position = new Vector3(-22f, 8f, -28f)
+            };
+            var mechBlock = new MeshInstance3D
+            {
+                Mesh = new BoxMesh { Size = new Vector3(4.5f, 7.5f, 4.5f) },
+                MaterialOverride = mechMat,
+                Position = new Vector3(-13f, 3.75f, -17f)
+            };
+            probeVp.AddChild(bldgA);
+            probeVp.AddChild(mechBlock);
+
+            probePool.ClearAll();
+            // Thick smoke column + explosion casting long diagonal MBOIT shadows across ground, mechBlock, and bldgA
+            probePool.SpawnEmitter(
+                VolumetricEmitterPool.EmitterSmoke,
+                startPos: new Vector3(2f, 4f, 2f),
+                endPos: new Vector3(0f, 30f, -2f),
+                velStart: Vector3.Zero,
+                velEnd: Vector3.Zero,
+                radiusA0: 5.0f,
+                radiusA1: 5.0f,
+                radiusB0: 7.5f,
+                radiusB1: 7.5f,
+                density0: 2.4f,
+                density1: 2.4f,
+                temp0: 0.05f,
+                temp1: 0.05f,
+                tint0: new Color(0.20f, 0.19f, 0.18f),
+                tint1: new Color(0.15f, 0.15f, 0.16f),
+                lifetime: 10.0f,
+                flowSpeed: 0.3f,
+                softness: 0.40f,
+                drag: 0f,
+                buoyancy: 0f,
+                priority: 10);
+            probePool.EmitChassisExplosion(new Vector3(10f, 1.5f, 8f), 3200f, new Color(0.45f, 0.40f, 0.35f));
+            for (int s = 0; s < 36; s++)
+            {
+                probePool.Step(1f / 60f);
+            }
+
+            // Camera perpendicular to sunDir so the long shadow stretches across the frame from right to left
+            cam.Position = new Vector3(-34f, 22f, 16f);
+            cam.LookAt(new Vector3(-7f, 7f, -11f), Vector3.Up);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+            var previewImg = probeVp.GetTexture().GetImage();
+            string? dir = System.IO.Path.GetDirectoryName(previewOut);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                System.IO.Directory.CreateDirectory(dir);
+            }
+            var err = previewImg.SavePng(previewOut);
+            GD.Print($"SMOKE INFO: Cut 15b MBOIT preview saved to '{previewOut}' ({previewImg.GetWidth()}x{previewImg.GetHeight()}, err={err})");
+            bldgA.QueueFree();
+            mechBlock.QueueFree();
+            wallMat.Dispose();
+            mechMat.Dispose();
+        }
+
+        probeVolFx.Enabled = false;
+        probeVp.QueueFree();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        RenderingServer.CallOnRenderThread(Callable.From(probeVolFx.DisposeRdResources));
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        GC.KeepAlive(probeVolFx);
+    }
+
+    private async Task VerifyCut15cKillShotCamAsync(bool isHeadless)
+    {
+        static void IsolateSafeSoloKillSetup(LocalArenaSession localSession, out ContenderState localC, out ContenderState victim)
+        {
+            var inner = localSession.Inner;
+            localC = inner.State.Contenders[0];
+            victim = inner.State.Contenders[3];
+
+            // Ensure no hostile contender is within 200m of localC and no spectator is locking localC
+            for (int i = 0; i < inner.State.Contenders.Count; i++)
+            {
+                var c = inner.State.Contenders[i];
+                if (c.Id == localC.Id || inner.State.AreAllies(localC.Id, c.Id))
+                {
+                    continue;
+                }
+                if (c.Id == victim.Id)
+                {
+                    float fx = localC.X + MathF.Sin(localC.Yaw) * 38f;
+                    float fz = localC.Z + MathF.Cos(localC.Yaw) * 38f;
+                    inner.SetContenderPose(c.Id, fx, fz, localC.Yaw + MathF.PI);
+                }
+                else
+                {
+                    float farX = localC.X + 260f + i * 18f;
+                    float farZ = localC.Z + 260f;
+                    inner.SetContenderPose(c.Id, farX, farZ, 0f);
+                }
+            }
+
+            var specs = inner.State.Spectators.Spectators;
+            for (int i = 0; i < specs.Count; i++)
+            {
+                if (specs[i].Stance != SpectatorStance.Neutral && specs[i].TargetContenderId == localC.Id)
+                {
+                    specs[i].Stance = SpectatorStance.Neutral;
+                    specs[i].TargetContenderId = null;
+                }
+            }
+        }
+
+        // 1. Solo kill on Sion: verify Engine.TimeScale drops < 0.25 and restores to 1.0 on unscaled wall-clock completion
+        _main.Reset(42, ArenaMapKind.Sion, skipInitialDrop: true);
+        _main.SetScriptedInput(new PlayerInput(0f, 0f, 0f, 0f, false, false, false));
+        _main.SetPhysicsProcess(true);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        var session1 = (LocalArenaSession)_main.Session;
+        IsolateSafeSoloKillSetup(session1, out var local1, out var victim1);
+        session1.Inner.ForceEliminateContender(victim1.Id, local1);
+
+        // Step physics + process frames until KillShotCam triggers
+        double minObservedTimeScale = 1.0;
+        long tStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        double freq = System.Diagnostics.Stopwatch.Frequency;
+        for (int i = 0; i < 16 && !_main.KillShotCam.IsActive; i++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+
+        Check(_main.KillShotCam.IsActive, "Expected KillShotCam to activate after safe Solo Sion kill");
+        Check(_main.Hud.IsKillCamActive, "Expected Hud.IsKillCamActive == true during KillShotCam orbit");
+
+        // Verify 0 B steady-state HUD allocations & 1 draw call during KillShotCam
+        _main.Hud.Sync(_main.Session);
+        long hudGcBefore = GC.GetAllocatedBytesForCurrentThread();
+        _main.Hud.Sync(_main.Session);
+        long hudGcAfter = GC.GetAllocatedBytesForCurrentThread();
+        Check(hudGcAfter - hudGcBefore == 0,
+            $"Expected 0 B managed allocations in Hud.Sync during KillShotCam, got {hudGcAfter - hudGcBefore} B");
+        Check(_main.Hud.HbCanvas!.LastQuadCount > 0, "Expected KILL CONFIRM banner quads in Hud.HbCanvas");
+
+        // Pump real frames up to 2.35s wall-clock (unscaled)
+        bool sawLowTimeScale = false;
+        bool sawAudioSlowdown = false;
+        while ((System.Diagnostics.Stopwatch.GetTimestamp() - tStart) / freq < 2.35)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            if (Engine.TimeScale < minObservedTimeScale)
+            {
+                minObservedTimeScale = Engine.TimeScale;
+            }
+            if (Engine.TimeScale < 0.25)
+            {
+                sawLowTimeScale = true;
+            }
+            if (_main.Audio.CurrentPitchMultiplier < 0.6f)
+            {
+                sawAudioSlowdown = true;
+            }
+            if (!_main.KillShotCam.IsActive && (System.Diagnostics.Stopwatch.GetTimestamp() - tStart) / freq > 1.85)
+            {
+                break;
+            }
+        }
+
+        Check(sawLowTimeScale, $"Expected Engine.TimeScale < 0.25 during Solo KillShotCam, min={minObservedTimeScale:F3}");
+        Check(sawAudioSlowdown, $"Expected ArenaAudioSystem pitch slowdown < 0.6 during Solo KillShotCam, got {_main.Audio.CurrentPitchMultiplier:F3}");
+        Check(!_main.KillShotCam.IsActive, "Expected KillShotCam to complete within 2.35s unscaled wall-clock time");
+        Check(_main.KillShotCam.LastCancelReason == KillShotCamCancelReason.Completed,
+            $"Expected KillShotCam completion reason Completed, got {_main.KillShotCam.LastCancelReason}");
+        Check(Math.Abs(Engine.TimeScale - 1.0) < 1e-4, $"Expected Engine.TimeScale restored to 1.0 after completion, got {Engine.TimeScale:F4}");
+        Check(!_main.Hud.IsKillCamActive, "Expected Hud.IsKillCamActive == false after completion");
+
+        // 2. Simulated Key.W cancels active Solo KillShotCam immediately and restores Engine.TimeScale = 1.0
+        _main.Reset(42, ArenaMapKind.Sion, skipInitialDrop: true);
+        _main.SetScriptedInput(new PlayerInput(0f, 0f, 0f, 0f, false, false, false));
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        var session2 = (LocalArenaSession)_main.Session;
+        IsolateSafeSoloKillSetup(session2, out var local2, out var victim2);
+        session2.Inner.ForceEliminateContender(victim2.Id, local2);
+        for (int i = 0; i < 16 && !_main.KillShotCam.IsActive; i++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        Check(_main.KillShotCam.IsActive, "Expected KillShotCam active before Key.W cancel probe");
+
+        // Wait until time scale drops < 0.25
+        long tWait = System.Diagnostics.Stopwatch.GetTimestamp();
+        while (Engine.TimeScale >= 0.25 && (System.Diagnostics.Stopwatch.GetTimestamp() - tWait) / freq < 0.4)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        Check(Engine.TimeScale < 0.25, $"Expected Engine.TimeScale < 0.25 before Key.W cancel, got {Engine.TimeScale:F3}");
+
+        var wPress = new InputEventKey { Keycode = Key.W, PhysicalKeycode = Key.W, Pressed = true };
+        Input.ParseInputEvent(wPress);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        Check(!_main.KillShotCam.IsActive, "Expected Key.W to cancel KillShotCam immediately");
+        Check(_main.KillShotCam.LastCancelReason == KillShotCamCancelReason.PlayerInput,
+            $"Expected PlayerInput cancel reason after Key.W, got {_main.KillShotCam.LastCancelReason}");
+        Check(Math.Abs(Engine.TimeScale - 1.0) < 1e-4, $"Expected Engine.TimeScale == 1.0 immediately after Key.W cancel, got {Engine.TimeScale:F4}");
+
+        // 3. Escape / PauseOverlay cancels KillShotCam and restores Engine.TimeScale = 1.0 immediately
+        _main.Reset(42, ArenaMapKind.Sion, skipInitialDrop: true);
+        _main.SetScriptedInput(new PlayerInput(0f, 0f, 0f, 0f, false, false, false));
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        var session3 = (LocalArenaSession)_main.Session;
+        IsolateSafeSoloKillSetup(session3, out var local3, out var victim3);
+        session3.Inner.ForceEliminateContender(victim3.Id, local3);
+        for (int i = 0; i < 16 && !_main.KillShotCam.IsActive; i++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        Check(_main.KillShotCam.IsActive, "Expected KillShotCam active before Escape/Pause cancel probe");
+
+        var escPress = new InputEventKey { Keycode = Key.Escape, PhysicalKeycode = Key.Escape, Pressed = true };
+        Input.ParseInputEvent(escPress);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check(!_main.KillShotCam.IsActive, "Expected Escape/PauseOverlay to cancel KillShotCam immediately");
+        Check(Math.Abs(Engine.TimeScale - 1.0) < 1e-4, $"Expected Engine.TimeScale == 1.0 in PauseOverlay, got {Engine.TimeScale:F4}");
+
+        // Resume back cleanly to InMatch
+        var escResume = new InputEventKey { Keycode = Key.Escape, PhysicalKeycode = Key.Escape, Pressed = true };
+        Input.ParseInputEvent(escResume);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        _main.SetScriptedInput(null);
+        Engine.TimeScale = 1.0;
+
+        GD.Print($"SMOKE INFO: Cut 15c KillShotCam verified (headless={isHeadless}, minTimeScale={minObservedTimeScale:F3}, restoredTimeScale={Engine.TimeScale:F2})");
     }
 
     private void CheckFinitePositiveLut(string label, Image img, int expectedW, int expectedH)

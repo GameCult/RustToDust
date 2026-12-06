@@ -1143,6 +1143,7 @@ namespace RustToDust.Core
             if (victim.RespawnsRemaining > 0 && CanAnyWaitingContenderRespawn())
             {
                 victim.Lifecycle = ContenderLifecycle.WaitingForRespawnWave;
+                _state.RecordContenderDowned(victim);
             }
             else
             {
@@ -1174,14 +1175,36 @@ namespace RustToDust.Core
 
         private void EvictWaitingContenders()
         {
+            List<ContenderState>? waiting = null;
             for (int i = 0; i < _state.Contenders.Count; i++)
             {
                 var c = _state.Contenders[i];
                 if (c.Lifecycle == ContenderLifecycle.WaitingForRespawnWave)
                 {
-                    c.Lifecycle = ContenderLifecycle.Eliminated;
-                    _state.RecordContenderEliminated(c);
+                    waiting ??= new List<ContenderState>(_state.Contenders.Count);
+                    waiting.Add(c);
                 }
+            }
+
+            if (waiting is null)
+            {
+                return;
+            }
+
+            // Evict earliest-downed contenders first so simultaneous cutoff never rewards higher SlotId
+            waiting.Sort(static (a, b) =>
+            {
+                int tCmp = a.LastDownedAtTime.CompareTo(b.LastDownedAtTime);
+                if (tCmp != 0) return tCmp;
+                int oCmp = a.LastDownedOrder.CompareTo(b.LastDownedOrder);
+                return oCmp != 0 ? oCmp : a.Id.CompareTo(b.Id);
+            });
+
+            for (int i = 0; i < waiting.Count; i++)
+            {
+                var c = waiting[i];
+                c.Lifecycle = ContenderLifecycle.Eliminated;
+                _state.RecordContenderEliminated(c);
             }
         }
 

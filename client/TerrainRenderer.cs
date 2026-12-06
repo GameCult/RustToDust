@@ -23,7 +23,7 @@ public partial class TerrainRenderer : Node3D
     public const int MaxGpuScarTiles = 96;
     public const int MaxDirtyRebakesPerSync = 4;
     private const int BrushStrideBytes = 48;
-    private const int PushConstantBytes = 48;
+    private const int PushConstantBytes = 64;
     private const int MaxSsboBrushes = 8192;
     private const int GroundTintGridSize = 128;
 
@@ -43,6 +43,7 @@ public partial class TerrainRenderer : Node3D
     {
         public Vector4 TileOriginAndSpan;
         public Vector4 BaseColorAndGutter;
+        public Vector4 DemInfo;
         public uint BrushStart;
         public uint BrushCount;
         public uint TexSize;
@@ -118,6 +119,7 @@ public partial class TerrainRenderer : Node3D
     private string? _loadedSionDir;
     private float _sionDemMinY;
     private float _sionDemScaleSpan;
+    private float _sionDemGridRes = 1f;
 
     private TerrainField? _lastTerrain;
     private SionMapData? _lastSionMap;
@@ -137,6 +139,8 @@ public partial class TerrainRenderer : Node3D
     private Rid _bakeShaderRid;
     private Rid _bakePipeRid;
     private Rid _brushSsboRid;
+    private Rid _demSamplerRid;
+    private Rid _fallbackDem1x1Rid;
 
     // Synchronous test readback state (main thread calls ForceSync + readback via CallOnRenderThread)
     private Rid _readbackTargetRid;
@@ -144,6 +148,41 @@ public partial class TerrainRenderer : Node3D
 
     public int BakedTileCount { get; private set; }
     public int DirtyRebakes { get; private set; }
+    public Texture? SionDemTex => _sionDemTexRd;
+    public Texture? SionSurfaceTex => _sionSurfaceTex;
+    public Texture? SionMaskTex => _sionMaskTex;
+    public Texture NeutralDeltaHeightTex => _neutralDeltaHeightTex;
+    public float SionDemMinY => _sionDemMinY;
+    public float SionDemScaleSpan => _sionDemScaleSpan;
+    public float SionDemGridRes => _lastSionMap?.Metadata.GridRes ?? 1f;
+    public float MapSizeMeters => _mapSize;
+    public float MapMinHeight => _lastTerrain?.MapMinHeight ?? -18f;
+    public float MapMaxHeight => _lastTerrain?.MapMaxHeight ?? 52f;
+
+    public bool TryGetTileDeltaHeight(float worldX, float worldZ, out Texture tex, out float originX, out float originZ, out float tileSize)
+    {
+        if (_tiles is not null && _lastTerrain is { } terrain)
+        {
+            float half = terrain.MapHalfExtent;
+            float cx = Math.Clamp(worldX, -half, half);
+            float cz = Math.Clamp(worldZ, -half, half);
+            terrain.MapWorldToTile(cx, cz, out int tx, out int tz);
+            var tile = _tiles[tx, tz];
+            if (tile.LruSlotIndex >= 0)
+            {
+                tex = _lruPool[tile.LruSlotIndex].DeltaHeightTex;
+                originX = tile.OriginX;
+                originZ = tile.OriginZ;
+                tileSize = _tileSize;
+                return true;
+            }
+        }
+        tex = _neutralDeltaHeightTex;
+        originX = 0f;
+        originZ = 0f;
+        tileSize = _tileSize;
+        return false;
+    }
     public int ActiveGpuScarSlots
     {
         get
@@ -425,7 +464,29 @@ public partial class TerrainRenderer : Node3D
 
         const float nearRadiusSq = 220f * 220f;
         const float midRadiusSq = 780f * 780f;
-        const float shadowRadiusSq = 360f * 360f;
+        const float shadowRadiusSq = 180f * 180f;
+        const float frustumCullMinDistSq = 150f * 150f;
+        const float frustumShadowMinDistSq = 64f * 64f;
+        const float frustumRearConeCosSq = 0.22f * 0.22f;
+
+        Vector2 camFwdXz = new(0f, 1f);
+        bool useCamCone = false;
+        var cam = GetViewport()?.GetCamera3D();
+        if (cam is not null)
+        {
+            Vector3 fwd = -cam.GlobalTransform.Basis.Z;
+            if (MathF.Abs(fwd.Y) <= 0.50f)
+            {
+                float lenSq = fwd.X * fwd.X + fwd.Z * fwd.Z;
+                if (lenSq > 1e-4f)
+                {
+                    float inv = 1f / MathF.Sqrt(lenSq);
+                    camFwdXz = new Vector2(fwd.X * inv, fwd.Z * inv);
+                    useCamCone = true;
+                }
+            }
+        }
+
         float halfTile = _tileSize * 0.5f;
         _lodResidentScratch.Clear();
 
@@ -443,6 +504,25 @@ public partial class TerrainRenderer : Node3D
                 if (tile.LruSlotIndex >= 0)
                 {
                     _lodResidentScratch.Add((tile.LruSlotIndex, d2));
+                }
+
+                bool rearShadowCulled = false;
+                bool rearVisCulled = false;
+                if (useCamCone && d2 > frustumShadowMinDistSq)
+                {
+                    float dot = dx * camFwdXz.X + dz * camFwdXz.Y;
+                    if (dot < 0f && dot * dot > d2 * frustumRearConeCosSq)
+                    {
+                        rearShadowCulled = true;
+                        if (d2 > frustumCullMinDistSq)
+                        {
+                            rearVisCulled = true;
+                        }
+                    }
+                }
+                if (tile.SurfaceMesh.Visible == rearVisCulled)
+                {
+                    tile.SurfaceMesh.Visible = !rearVisCulled;
                 }
 
                 PlaneMesh desiredMesh;
@@ -468,7 +548,7 @@ public partial class TerrainRenderer : Node3D
                 {
                     tile.SurfaceMesh.Mesh = desiredMesh;
                 }
-                var desiredShadow = d2 <= shadowRadiusSq
+                var desiredShadow = (d2 <= shadowRadiusSq && !rearShadowCulled)
                     ? GeometryInstance3D.ShadowCastingSetting.On
                     : GeometryInstance3D.ShadowCastingSetting.Off;
                 if (tile.SurfaceMesh.CastShadow != desiredShadow)
@@ -544,6 +624,39 @@ public partial class TerrainRenderer : Node3D
         Color c01 = grid[y1 * GroundTintGridSize + x0];
         Color c11 = grid[y1 * GroundTintGridSize + x1];
         return c00.Lerp(c10, tx).Lerp(c01.Lerp(c11, tx), ty);
+    }
+
+    public bool TryGetTileDeltaTextures(
+        int tx,
+        int tz,
+        out Texture2D deltaHeightTex,
+        out Texture2D deltaAlbedoTex,
+        out float tileOriginX,
+        out float tileOriginZ,
+        out float tileSize)
+    {
+        if (_tiles is null || (uint)tx >= (uint)_gridCount || (uint)tz >= (uint)_gridCount)
+        {
+            deltaHeightTex = _neutralDeltaHeightTex;
+            deltaAlbedoTex = _neutralDeltaAlbedoTex;
+            tileOriginX = 0f;
+            tileOriginZ = 0f;
+            tileSize = TerrainField.TileSize;
+            return false;
+        }
+        var tile = _tiles[tx, tz];
+        tileOriginX = tile.OriginX;
+        tileOriginZ = tile.OriginZ;
+        tileSize = _tileSize;
+        if (tile.LruSlotIndex >= 0 && _lruPool[tile.LruSlotIndex] is { } slot && slot.AssignedTileIndex == tz * _gridCount + tx)
+        {
+            deltaHeightTex = slot.DeltaHeightTex;
+            deltaAlbedoTex = slot.DeltaAlbedoTex;
+            return true;
+        }
+        deltaHeightTex = _neutralDeltaHeightTex;
+        deltaAlbedoTex = _neutralDeltaAlbedoTex;
+        return false;
     }
 
     public bool TryGetHeightImageFormat(out Image.Format format)
@@ -763,6 +876,7 @@ public partial class TerrainRenderer : Node3D
         _loadedSionDir = sionMap.DirectoryPath;
         _sionDemMinY = sionMap.BaseDemMinY;
         _sionDemScaleSpan = 65535.0f * sionMap.BaseDemScale;
+        _sionDemGridRes = sionMap.Metadata.GridRes;
 
         string surfPath = Path.Combine(sionMap.DirectoryPath, sionMap.Metadata.SurfaceTexture);
         if (!File.Exists(surfPath))
@@ -850,12 +964,16 @@ public partial class TerrainRenderer : Node3D
                 }
                 float invRx = 1f / MathF.Max(0.1f, b.RadiusX);
                 float invRz = 1f / MathF.Max(0.1f, b.RadiusZ);
-                float maxR = MathF.Max(0.1f, MathF.Max(b.RadiusX, b.RadiusZ));
+                float maxR = b.Kind == TerrainBrushKind.GradedTrack
+                    ? MathF.Max(0.1f, b.RadiusX + b.RadiusZ)
+                    : MathF.Max(0.1f, MathF.Max(b.RadiusX, b.RadiusZ));
+                float packedKind = (float)(int)b.Kind +
+                    (b.Kind == TerrainBrushKind.GradedTrack ? Math.Clamp(b.Metallic, 0f, 0.98f) * 0.5f : 0f);
                 gpuList.Add(new GpuBrush
                 {
                     PosRot = new Vector4(b.X, b.Z, MathF.Cos(b.RotationRad), MathF.Sin(b.RotationRad)),
                     RadDelta = new Vector4(invRx, invRz, b.HeightDelta, maxR * maxR),
-                    MatColor = new Vector4(b.AlbedoR, b.AlbedoG, b.AlbedoB, (float)(int)b.Kind)
+                    MatColor = new Vector4(b.AlbedoR, b.AlbedoG, b.AlbedoB, packedKind)
                 });
             }
 
@@ -1010,6 +1128,23 @@ public partial class TerrainRenderer : Node3D
         {
             _sionDemTexRd.TextureRdRid = _sionDemRid;
         }
+
+        // Rebind any already-allocated compute uniform sets so binding=3 picks up the newly uploaded DEM
+        if (_rdInitialized && _sionDemRid.IsValid)
+        {
+            for (int i = 0; i < _lruPool.Length; i++)
+            {
+                var slot = _lruPool[i];
+                if (slot is not null && slot.IsRdAllocated)
+                {
+                    if (slot.UniformSetRid.IsValid)
+                    {
+                        rd.FreeRid(slot.UniformSetRid);
+                    }
+                    slot.UniformSetRid = BuildSlotUniformSet(rd, slot);
+                }
+            }
+        }
     }
 
     private bool EnsureComputePipelineOnRenderThread(RenderingDevice rd)
@@ -1054,8 +1189,62 @@ public partial class TerrainRenderer : Node3D
         }
 
         _brushSsboRid = rd.StorageBufferCreate(MaxSsboBrushes * BrushStrideBytes, new byte[MaxSsboBrushes * BrushStrideBytes]);
+        _demSamplerRid = rd.SamplerCreate(new RDSamplerState
+        {
+            MagFilter = RenderingDevice.SamplerFilter.Linear,
+            MinFilter = RenderingDevice.SamplerFilter.Linear,
+            RepeatU = RenderingDevice.SamplerRepeatMode.ClampToEdge,
+            RepeatV = RenderingDevice.SamplerRepeatMode.ClampToEdge,
+            RepeatW = RenderingDevice.SamplerRepeatMode.ClampToEdge
+        });
+        var zeroFmt = new RDTextureFormat
+        {
+            TextureType = RenderingDevice.TextureType.Type2D,
+            Format = RenderingDevice.DataFormat.R16Unorm,
+            Width = 1,
+            Height = 1,
+            Depth = 1,
+            Mipmaps = 1,
+            ArrayLayers = 1,
+            Samples = RenderingDevice.TextureSamples.Samples1,
+            UsageBits = RenderingDevice.TextureUsageBits.SamplingBit
+        };
+        _fallbackDem1x1Rid = rd.TextureCreate(zeroFmt, new RDTextureView(), new Godot.Collections.Array<byte[]> { new byte[] { 0, 0 } });
         _rdInitialized = true;
         return true;
+    }
+
+    private Rid BuildSlotUniformSet(RenderingDevice rd, LruSlot slot)
+    {
+        Rid demTexRid = _sionDemRid.IsValid ? _sionDemRid : _fallbackDem1x1Rid;
+        var uniforms = new Godot.Collections.Array<RDUniform>
+        {
+            new RDUniform
+            {
+                UniformType = RenderingDevice.UniformType.Image,
+                Binding = 0,
+                _Ids = new Godot.Collections.Array<Rid> { slot.DeltaHeightRid }
+            },
+            new RDUniform
+            {
+                UniformType = RenderingDevice.UniformType.Image,
+                Binding = 1,
+                _Ids = new Godot.Collections.Array<Rid> { slot.DeltaAlbedoRid }
+            },
+            new RDUniform
+            {
+                UniformType = RenderingDevice.UniformType.StorageBuffer,
+                Binding = 2,
+                _Ids = new Godot.Collections.Array<Rid> { _brushSsboRid }
+            },
+            new RDUniform
+            {
+                UniformType = RenderingDevice.UniformType.SamplerWithTexture,
+                Binding = 3,
+                _Ids = new Godot.Collections.Array<Rid> { _demSamplerRid, demTexRid }
+            }
+        };
+        return rd.UniformSetCreate(uniforms, _bakeShaderRid, 0);
     }
 
     private void EnsureSlotRdAllocatedOnRenderThread(RenderingDevice rd, LruSlot slot)
@@ -1095,28 +1284,7 @@ public partial class TerrainRenderer : Node3D
         };
         slot.DeltaAlbedoRid = rd.TextureCreate(aFmt, new RDTextureView());
 
-        var uniforms = new Godot.Collections.Array<RDUniform>
-        {
-            new RDUniform
-            {
-                UniformType = RenderingDevice.UniformType.Image,
-                Binding = 0,
-                _Ids = new Godot.Collections.Array<Rid> { slot.DeltaHeightRid }
-            },
-            new RDUniform
-            {
-                UniformType = RenderingDevice.UniformType.Image,
-                Binding = 1,
-                _Ids = new Godot.Collections.Array<Rid> { slot.DeltaAlbedoRid }
-            },
-            new RDUniform
-            {
-                UniformType = RenderingDevice.UniformType.StorageBuffer,
-                Binding = 2,
-                _Ids = new Godot.Collections.Array<Rid> { _brushSsboRid }
-            }
-        };
-        slot.UniformSetRid = rd.UniformSetCreate(uniforms, _bakeShaderRid, 0);
+        slot.UniformSetRid = BuildSlotUniformSet(rd, slot);
         slot.DeltaHeightTex.TextureRdRid = slot.DeltaHeightRid;
         slot.DeltaAlbedoTex.TextureRdRid = slot.DeltaAlbedoRid;
         slot.IsRdAllocated = true;
@@ -1187,6 +1355,7 @@ public partial class TerrainRenderer : Node3D
                 BaseColorAndGutter = job.IsSion
                     ? new Vector4(0f, 0f, 0f, GutterStartIndex)
                     : new Vector4(DesertAlbedoClear.R, DesertAlbedoClear.G, DesertAlbedoClear.B, GutterStartIndex),
+                DemInfo = new Vector4(_sionDemMinY, _sionDemScaleSpan, _mapSize, _sionDemGridRes),
                 BrushStart = brushStarts[j],
                 BrushCount = bCount,
                 TexSize = DeltaTexSize,
@@ -1251,6 +1420,16 @@ public partial class TerrainRenderer : Node3D
         {
             rd.FreeRid(_sionDemRid);
             _sionDemRid = new Rid();
+        }
+        if (_fallbackDem1x1Rid.IsValid)
+        {
+            rd.FreeRid(_fallbackDem1x1Rid);
+            _fallbackDem1x1Rid = new Rid();
+        }
+        if (_demSamplerRid.IsValid)
+        {
+            rd.FreeRid(_demSamplerRid);
+            _demSamplerRid = new Rid();
         }
         if (_brushSsboRid.IsValid)
         {

@@ -279,6 +279,8 @@ namespace RustToDust.Core
         public int UpgradesCompleted { get; set; }
         public float? EliminatedAtTime { get; set; }
         public int EliminationOrder { get; set; }
+        public float LastDownedAtTime { get; set; }
+        public int LastDownedOrder { get; set; }
         public bool AllWeaponsOutOfArc { get; set; }
         public int OutOfArcWeaponCount { get; set; }
         public int InArcWeaponCount { get; set; }
@@ -382,6 +384,7 @@ namespace RustToDust.Core
         private long _nextHitEventId = 1;
         private int _nextTracerId = 1;
         private int _nextEliminationOrder;
+        private int _nextDownedOrder;
         private readonly GunfireRecord[] _gunfireRing = new GunfireRecord[MaxGunfireHistory];
         private int _gunfireWriteIndex;
         private int _gunfireCount;
@@ -428,6 +431,10 @@ namespace RustToDust.Core
                     SionMap.Metadata.MinY,
                     SionMap.Metadata.MaxY,
                     (ulong)seed);
+                if (SionMap.Tracks.Count > 0)
+                {
+                    Terrain.InitializeStaticBrushes(SionMap.Tracks.Brushes);
+                }
                 ScarLedger = new ArenaScarLedger(SionMap.AssetFingerprint);
                 if (initialScars is not null)
                 {
@@ -722,6 +729,12 @@ namespace RustToDust.Core
                 }
             }
             return written;
+        }
+
+        public void RecordContenderDowned(ContenderState contender)
+        {
+            contender.LastDownedAtTime = Time;
+            contender.LastDownedOrder = ++_nextDownedOrder;
         }
 
         public void RecordContenderEliminated(ContenderState contender)

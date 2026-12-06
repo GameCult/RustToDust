@@ -5,11 +5,12 @@ using Godot;
 namespace RustToDust.Client;
 
 /// <summary>
-/// 4-pass Forward+ Vulkan compute pipeline (<c>PostSky</c>) owning:
+/// 5-pass Forward+ Vulkan compute pipeline (<c>PostSky</c>) owning:
 /// Pass 0: <c>flow_field_step.glsl</c> (camera-snapped 3m 64x24x64 RGBA16F ping-pong -> <see cref="Texture3Drd"/>)
+/// Pass 0b: <c>smoke_mboit_splat.glsl</c> (512x512 light-space 4-moment MBOIT shadow splat: R16F b0 + RGBA16F b1..b4)
 /// Pass 1: <c>volumetric_tile_cull.glsl</c> (16x16 half-res tiles + 128-element Bitonic sort)
-/// Pass 2: <c>volumetric_raymarch.glsl</c> (sorted monotonic sweep-line + Aetheria curl/triNoise + shock cavity + 2 shadow taps)
-/// Pass 3: <c>volumetric_composite.glsl</c> (2x2 bilateral depth upsample pre-tonemap)
+/// Pass 2: <c>volumetric_raymarch.glsl</c> (sorted monotonic sweep-line + Mixwell RDF + Gabor LOD + MBOIT self-shadow)
+/// Pass 3: <c>volumetric_composite.glsl</c> (MBOIT screen-space sun-shadow modulation + 3x3 bilateral upsample pre-tonemap)
 /// </summary>
 public sealed partial class VolumetricCompositorEffect : CompositorEffect
 {
@@ -19,7 +20,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
     public const float FlowVoxelSizeMeters = 3.0f;
     public const int TileSizeHalfRes = 16;
     public const int TileStrideBytes = 112;
-    public const int FrameUboBytes = 272;
+    public const int FrameUboBytes = 352;
 
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
     private struct VolumetricFrameUbo
@@ -38,6 +39,8 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         public Vector4 FlowInvExtentDt;
         public int DeltaX, DeltaY, DeltaZ, ImpulseCount;
         public uint MaxSteps, MaxIter, IsFullRes, QualityPad;
+        public Vector4 LightVp0, LightVp1, LightVp2, LightVp3;
+        public Vector4 SmokeShadowParams;
     }
 
     private readonly Texture3Drd _flowTexRd;
@@ -59,11 +62,14 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
     private bool _rdFailed;
 
     private Rid _flowShaderRid, _flowPipeRid;
+    private Rid _mboitShaderRid, _mboitPipeRid;
     private Rid _cullShaderRid, _cullPipeRid;
     private Rid _marchShaderRid, _marchPipeRid;
     private Rid _compShaderRid, _compPipeRid;
 
     private readonly Rid[] _flowTexRids = new Rid[2];
+    private Rid _smokeB0Rid;
+    private Rid _smokeMomentsRid;
     private int _flowReadIdx;
     private Vector3I _prevFlowVoxelOrigin;
     private bool _hasPrevFlowOrigin;
@@ -91,10 +97,11 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
     public bool ProfilingEnabled { get; set; }
     private ulong _lastSampledTimestampFrame = ulong.MaxValue;
     public double LastFlowGpuMs { get; private set; }
+    public double LastMboitGpuMs { get; private set; }
     public double LastCullGpuMs { get; private set; }
     public double LastMarchGpuMs { get; private set; }
     public double LastCompGpuMs { get; private set; }
-    public double LastTotalGpuMs => LastFlowGpuMs + LastCullGpuMs + LastMarchGpuMs + LastCompGpuMs;
+    public double LastTotalGpuMs => LastFlowGpuMs + LastMboitGpuMs + LastCullGpuMs + LastMarchGpuMs + LastCompGpuMs;
     public Vector2I LastMarchSize { get; private set; }
     public int CurrentMaxSteps { get; private set; } = 10;
     public int CurrentMaxIter { get; private set; } = 15;
@@ -159,12 +166,13 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
             return;
         }
 
-        if (renderData.GetRenderSceneBuffers() is not RenderSceneBuffersRD sceneBuffers)
+        using RenderSceneBuffers? rawBuffers = renderData.GetRenderSceneBuffers();
+        if (rawBuffers is not RenderSceneBuffersRD sceneBuffers)
         {
             return;
         }
 
-        RenderSceneData sceneData = renderData.GetRenderSceneData();
+        using RenderSceneData? sceneData = renderData.GetRenderSceneData();
         if (sceneData is null)
         {
             return;
@@ -266,6 +274,15 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
             1f / (FlowDimY * FlowVoxelSizeMeters),
             1f / (FlowDimZ * FlowVoxelSizeMeters));
 
+        SmolderMboit.BuildLightViewProjColumns(
+            new System.Numerics.Vector3(sunDir.X, sunDir.Y, sunDir.Z),
+            new System.Numerics.Vector3(camPos.X, camPos.Y, camPos.Z),
+            new System.Numerics.Vector3(camFwd.X, camFwd.Y, camFwd.Z),
+            out System.Numerics.Vector4 lv0,
+            out System.Numerics.Vector4 lv1,
+            out System.Numerics.Vector4 lv2,
+            out System.Numerics.Vector4 lv3);
+
         _frameCounter++;
         var ubo = new VolumetricFrameUbo
         {
@@ -294,7 +311,16 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
             MaxSteps = (uint)maxSteps,
             MaxIter = (uint)maxIter,
             IsFullRes = isFullRes ? 1u : 0u,
-            QualityPad = (uint)Math.Clamp(vortexCount, 0, VolumetricEmitterPool.MaxVortexBrushes)
+            QualityPad = (uint)Math.Clamp(vortexCount, 0, VolumetricEmitterPool.MaxVortexBrushes),
+            LightVp0 = new Vector4(lv0.X, lv0.Y, lv0.Z, lv0.W),
+            LightVp1 = new Vector4(lv1.X, lv1.Y, lv1.Z, lv1.W),
+            LightVp2 = new Vector4(lv2.X, lv2.Y, lv2.Z, lv2.W),
+            LightVp3 = new Vector4(lv3.X, lv3.Y, lv3.Z, lv3.W),
+            SmokeShadowParams = new Vector4(
+                SmolderMboit.WorldExtentMeters,
+                SmolderMboit.DepthSpanMeters,
+                SmolderMboit.DefaultShadowStrength,
+                SmolderMboit.DefaultAmbientFloor)
         };
 
         MemoryMarshal.Write(_uboBytes, in ubo);
@@ -341,6 +367,20 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
 
         if (emitterCount > 0)
         {
+            // Pass 0b: smoke_mboit_splat (512x512 light-space 4-moment shadow splat, 0ms when emitterCount == 0)
+            rd.ComputeListAddBarrier(computeList);
+            if (captureThisFrame)
+            {
+                rd.ComputeListEnd();
+                rd.CaptureTimestamp("Cut10b_MboitStart");
+                computeList = rd.ComputeListBegin();
+            }
+
+            Rid mboitSet = GetPass0bUniformSet();
+            rd.ComputeListBindComputePipeline(computeList, _mboitPipeRid);
+            rd.ComputeListBindUniformSet(computeList, mboitSet, 0);
+            rd.ComputeListDispatch(computeList, 32, 32, 1);
+
             for (uint v = 0; v < viewCount; v++)
             {
                 Rid colorLayer = sceneBuffers.GetColorLayer(v, false);
@@ -425,13 +465,14 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         }
         _lastSampledTimestampFrame = tsFrame;
 
-        ulong tFlow = 0, tCull = 0, tMarch = 0, tComp = 0, tEnd = 0;
+        ulong tFlow = 0, tMboit = 0, tCull = 0, tMarch = 0, tComp = 0, tEnd = 0;
         for (uint i = 0; i < count; i++)
         {
             string name = rd.GetCapturedTimestampName(i);
             switch (name)
             {
                 case "Cut10b_FlowStart": tFlow = rd.GetCapturedTimestampGpuTime(i); break;
+                case "Cut10b_MboitStart": tMboit = rd.GetCapturedTimestampGpuTime(i); break;
                 case "Cut10b_CullStart": tCull = rd.GetCapturedTimestampGpuTime(i); break;
                 case "Cut10b_MarchStart": tMarch = rd.GetCapturedTimestampGpuTime(i); break;
                 case "Cut10b_CompStart": tComp = rd.GetCapturedTimestampGpuTime(i); break;
@@ -442,9 +483,10 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         // Godot 4.7 Vulkan GetCapturedTimestampGpuTime empirically returns nanoseconds (confirmed vs --gpu-profile; GodotSharp.xml's "microseconds" doc is stale)
         if (tFlow > 0 && tEnd >= tFlow)
         {
-            if (tCull > tFlow && tMarch > tCull && tComp > tMarch && tEnd >= tComp)
+            if (tMboit > tFlow && tCull > tMboit && tMarch > tCull && tComp > tMarch && tEnd >= tComp)
             {
-                LastFlowGpuMs = (tCull - tFlow) / 1_000_000.0;
+                LastFlowGpuMs = (tMboit - tFlow) / 1_000_000.0;
+                LastMboitGpuMs = (tCull - tMboit) / 1_000_000.0;
                 LastCullGpuMs = (tMarch - tCull) / 1_000_000.0;
                 LastMarchGpuMs = (tComp - tMarch) / 1_000_000.0;
                 LastCompGpuMs = (tEnd - tComp) / 1_000_000.0;
@@ -452,6 +494,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
             else
             {
                 LastFlowGpuMs = (tEnd - tFlow) / 1_000_000.0;
+                LastMboitGpuMs = 0.0;
                 LastCullGpuMs = 0.0;
                 LastMarchGpuMs = 0.0;
                 LastCompGpuMs = 0.0;
@@ -464,6 +507,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         _rd = rd;
 
         if (!TryCompileCompute(rd, "res://flow_field_step.glsl", "flow_field_step", out _flowShaderRid, out _flowPipeRid) ||
+            !TryCompileCompute(rd, "res://smoke_mboit_splat.glsl", "smoke_mboit_splat", out _mboitShaderRid, out _mboitPipeRid) ||
             !TryCompileCompute(rd, "res://volumetric_tile_cull.glsl", "volumetric_tile_cull", out _cullShaderRid, out _cullPipeRid) ||
             !TryCompileCompute(rd, "res://volumetric_raymarch.glsl", "volumetric_raymarch", out _marchShaderRid, out _marchPipeRid) ||
             !TryCompileCompute(rd, "res://volumetric_composite.glsl", "volumetric_composite", out _compShaderRid, out _compPipeRid))
@@ -509,6 +553,36 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         _flowTexRids[1] = rd.TextureCreate(flowFmt, new RDTextureView(), initArr);
         _flowReadIdx = 0;
         _flowTexRd.TextureRdRid = _flowTexRids[0];
+
+        var b0Fmt = new RDTextureFormat
+        {
+            TextureType = RenderingDevice.TextureType.Type2D,
+            Format = RenderingDevice.DataFormat.R16Sfloat,
+            Width = SmolderMboit.ShadowMapResolution,
+            Height = SmolderMboit.ShadowMapResolution,
+            Depth = 1,
+            Mipmaps = 1,
+            ArrayLayers = 1,
+            Samples = RenderingDevice.TextureSamples.Samples1,
+            UsageBits = RenderingDevice.TextureUsageBits.SamplingBit | RenderingDevice.TextureUsageBits.StorageBit
+        };
+        byte[] zeroB0 = new byte[SmolderMboit.ShadowMapResolution * SmolderMboit.ShadowMapResolution * 2];
+        _smokeB0Rid = rd.TextureCreate(b0Fmt, new RDTextureView(), new Godot.Collections.Array<byte[]> { zeroB0 });
+
+        var momentsFmt = new RDTextureFormat
+        {
+            TextureType = RenderingDevice.TextureType.Type2D,
+            Format = RenderingDevice.DataFormat.R16G16B16A16Sfloat,
+            Width = SmolderMboit.ShadowMapResolution,
+            Height = SmolderMboit.ShadowMapResolution,
+            Depth = 1,
+            Mipmaps = 1,
+            ArrayLayers = 1,
+            Samples = RenderingDevice.TextureSamples.Samples1,
+            UsageBits = RenderingDevice.TextureUsageBits.SamplingBit | RenderingDevice.TextureUsageBits.StorageBit
+        };
+        byte[] zeroMoments = new byte[SmolderMboit.ShadowMapResolution * SmolderMboit.ShadowMapResolution * 8];
+        _smokeMomentsRid = rd.TextureCreate(momentsFmt, new RDTextureView(), new Godot.Collections.Array<byte[]> { zeroMoments });
 
         _frameUboRid = rd.UniformBufferCreate(FrameUboBytes, new byte[FrameUboBytes]);
         _emitterSsboRid = rd.StorageBufferCreate(
@@ -622,6 +696,19 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         return UniformSetCacheRD.GetCache(_flowShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4 });
     }
 
+    private Rid GetPass0bUniformSet()
+    {
+        var u0 = new RDUniform { UniformType = RenderingDevice.UniformType.UniformBuffer, Binding = 0 };
+        u0.AddId(_frameUboRid);
+        var u1 = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 1 };
+        u1.AddId(_emitterSsboRid);
+        var u2 = new RDUniform { UniformType = RenderingDevice.UniformType.Image, Binding = 2 };
+        u2.AddId(_smokeB0Rid);
+        var u3 = new RDUniform { UniformType = RenderingDevice.UniformType.Image, Binding = 3 };
+        u3.AddId(_smokeMomentsRid);
+        return UniformSetCacheRD.GetCache(_mboitShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3 });
+    }
+
     private Rid GetPass1UniformSet(Rid depthLayer)
     {
         var u0 = new RDUniform { UniformType = RenderingDevice.UniformType.UniformBuffer, Binding = 0 };
@@ -654,7 +741,13 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         u5.AddId(_halfVolRid);
         var u6 = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 6 };
         u6.AddId(_vortexSsboRid);
-        return UniformSetCacheRD.GetCache(_marchShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5, u6 });
+        var u7 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 7 };
+        u7.AddId(_linearSamplerRid);
+        u7.AddId(_smokeB0Rid);
+        var u8 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 8 };
+        u8.AddId(_linearSamplerRid);
+        u8.AddId(_smokeMomentsRid);
+        return UniformSetCacheRD.GetCache(_marchShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5, u6, u7, u8 });
     }
 
     private Rid GetPass3UniformSet(Rid depthLayer, Rid colorLayer)
@@ -671,7 +764,13 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         u3.AddId(colorLayer);
         var u4 = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 4 };
         u4.AddId(_tileSsboRid);
-        return UniformSetCacheRD.GetCache(_compShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4 });
+        var u5 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 5 };
+        u5.AddId(_linearSamplerRid);
+        u5.AddId(_smokeB0Rid);
+        var u6 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 6 };
+        u6.AddId(_linearSamplerRid);
+        u6.AddId(_smokeMomentsRid);
+        return UniformSetCacheRD.GetCache(_compShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5, u6 });
     }
 
     public void DisposeRdResources()
@@ -690,6 +789,8 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
 
         FreeIfValid(_rd, ref _flowTexRids[0]);
         FreeIfValid(_rd, ref _flowTexRids[1]);
+        FreeIfValid(_rd, ref _smokeB0Rid);
+        FreeIfValid(_rd, ref _smokeMomentsRid);
         FreeIfValid(_rd, ref _halfVolRid);
         FreeIfValid(_rd, ref _frameUboRid);
         FreeIfValid(_rd, ref _emitterSsboRid);
@@ -701,10 +802,12 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
 
         // Free shaders (automatically cleans up dependent pipelines in Godot RD)
         _flowPipeRid = new Rid();
+        _mboitPipeRid = new Rid();
         _cullPipeRid = new Rid();
         _marchPipeRid = new Rid();
         _compPipeRid = new Rid();
         FreeIfValid(_rd, ref _flowShaderRid);
+        FreeIfValid(_rd, ref _mboitShaderRid);
         FreeIfValid(_rd, ref _cullShaderRid);
         FreeIfValid(_rd, ref _marchShaderRid);
         FreeIfValid(_rd, ref _compShaderRid);
@@ -724,9 +827,50 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         {
             _flowTexRd.TextureRdRid = new Rid();
         }
-        if (_rdInitialized && RenderingServer.GetRenderingDevice() is not null)
+        if (_rdInitialized && _rd is RenderingDevice rd)
         {
-            DisposeRdResources();
+            _rdInitialized = false;
+            Enabled = false;
+            Rid[] rids =
+            {
+                _flowTexRids[0], _flowTexRids[1], _smokeB0Rid, _smokeMomentsRid,
+                _halfVolRid, _frameUboRid, _emitterSsboRid, _impulseSsboRid,
+                _vortexSsboRid, _tileSsboRid, _nearestSamplerRid, _linearSamplerRid,
+                _flowShaderRid, _mboitShaderRid, _cullShaderRid, _marchShaderRid, _compShaderRid
+            };
+            _flowTexRids[0] = new Rid();
+            _flowTexRids[1] = new Rid();
+            _smokeB0Rid = new Rid();
+            _smokeMomentsRid = new Rid();
+            _halfVolRid = new Rid();
+            _frameUboRid = new Rid();
+            _emitterSsboRid = new Rid();
+            _impulseSsboRid = new Rid();
+            _vortexSsboRid = new Rid();
+            _tileSsboRid = new Rid();
+            _nearestSamplerRid = new Rid();
+            _linearSamplerRid = new Rid();
+            _flowShaderRid = new Rid();
+            _mboitShaderRid = new Rid();
+            _cullShaderRid = new Rid();
+            _marchShaderRid = new Rid();
+            _compShaderRid = new Rid();
+            _flowPipeRid = new Rid();
+            _mboitPipeRid = new Rid();
+            _cullPipeRid = new Rid();
+            _marchPipeRid = new Rid();
+            _compPipeRid = new Rid();
+            _rd = null;
+            RenderingServer.CallOnRenderThread(Callable.From(() =>
+            {
+                foreach (Rid rid in rids)
+                {
+                    if (rid.IsValid)
+                    {
+                        rd.FreeRid(rid);
+                    }
+                }
+            }));
         }
     }
 

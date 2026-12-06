@@ -603,7 +603,20 @@ namespace RustToDust.Ymir
         private static bool IsBuildingOrCoverStableId(ulong stableId) =>
             (stableId >= ArenaSession.StaticBoxStableIdBase && stableId < ArenaSession.ContenderStableIdBase) ||
             (stableId >= Box3DPhysicsTileSync.BuildingTileStableIdBase &&
-             stableId < Box3DPhysicsTileSync.TreeTileStableIdBase);
+             stableId < Box3DPhysicsTileSync.TreeTileStableIdBase) ||
+            Box3DPhysicsTileSync.IsStreetTileStableId(stableId);
+
+        public static float ComputeSwingEnvelope(float uSwing)
+        {
+            float clamped = Math.Clamp(uSwing, 0f, 1f);
+            return MathF.Max(0f, MathF.Sin(MathF.PI * clamped));
+        }
+
+        public static float ComputeSwingArcFactor(float legEnv) =>
+            MathF.Pow(MathF.Max(0f, legEnv), 1.40f);
+
+        private static bool IsFinite(Vector3 v) =>
+            float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
 
         internal static WalkableSurfaceHit SampleGroundAt(
             TerrainField terrain,
@@ -613,17 +626,31 @@ namespace RustToDust.Ymir
             float referenceMaxY,
             float probeRadius = 0.15f)
         {
+            if (!float.IsFinite(x) || !float.IsFinite(z))
+            {
+                return new WalkableSurfaceHit(true, 0f, Vector3.UnitY, false);
+            }
+
             float terrY = terrain.SampleHeight(x, z);
             Vector3 terrN = WalkerState.SampleTerrainNormal(terrain, x, z);
-            if (world is null)
+            if (!float.IsFinite(terrY))
+            {
+                terrY = 0f;
+            }
+            if (!IsFinite(terrN) || terrN.LengthSquared() <= 1e-6f)
+            {
+                terrN = Vector3.UnitY;
+            }
+            if (world is null || !float.IsFinite(probeRadius) || probeRadius <= 0f)
             {
                 return new WalkableSurfaceHit(true, terrY, terrN, false);
             }
 
-            float castTop = MathF.Max(referenceMaxY, terrY + probeRadius + 0.5f);
+            float safeRefMaxY = float.IsFinite(referenceMaxY) ? referenceMaxY : terrY + probeRadius + 0.5f;
+            float castTop = MathF.Max(safeRefMaxY, terrY + probeRadius + 0.5f);
             float castBottom = terrY - 2.0f;
             float spanY = castTop - castBottom;
-            if (spanY < 0.05f)
+            if (!float.IsFinite(castTop) || !float.IsFinite(spanY) || spanY < 0.05f)
             {
                 return new WalkableSurfaceHit(true, terrY, terrN, false);
             }
@@ -1697,7 +1724,7 @@ namespace RustToDust.Ymir
                 float hScale = MathF.Max(0.30f, rideHeight / 3.20f);
                 float baseDur = Math.Clamp(0.48f * MathF.Sqrt(hScale), 0.24f, 0.58f);
                 float speedDurRatio = Math.Clamp(30f / MathF.Max(8f, grid.Spec.MaxSpeed), 0.65f, 1.0f);
-                float minDur = Math.Clamp(0.245f * MathF.Pow(hScale, 0.55f) * speedDurRatio, 0.085f, 0.32f);
+                float minDur = Math.Clamp(0.245f * MathF.Pow(MathF.Max(0f, hScale), 0.55f) * speedDurRatio, 0.085f, 0.32f);
                 float effectiveDur = baseDur * (1f - 0.28f * speedFrac);
                 float crouchFrac = n == 2 ? Math.Clamp(horizSpeed / MathF.Max(5f, grid.Spec.MaxSpeed * 0.35f), 0f, 1f) : speedFrac;
                 float crouchCoeff = 0.055f + 0.072f * straightness;
@@ -1943,7 +1970,7 @@ namespace RustToDust.Ymir
                 // Predicted end-of-stride foot placement + adaptive curb/ramp swing arc
                 float uSwing = u >= overlap ? Math.Clamp((u - overlap) / MathF.Max(0.05f, 1f - overlap), 0f, 1f) : 0f;
                 float s = uSwing * uSwing * (3f - 2f * uSwing);
-                float env = MathF.Sin(MathF.PI * uSwing);
+                float env = ComputeSwingEnvelope(uSwing);
                 swingSin = env;
                 swingToePitch = -0.14f * env;
 
@@ -1967,10 +1994,10 @@ namespace RustToDust.Ymir
 
                     bool justLifted = i switch { 0 => jl0, 1 => jl1, 2 => jl2, _ => jl3 };
                     float legUSwing = justLifted
-                        ? MathF.Min(uSwing, 0.45f * dt / MathF.Max(0.16f, effectiveDur * (1f - overlap)))
+                        ? Math.Clamp(MathF.Min(uSwing, 0.45f * dt / MathF.Max(0.16f, effectiveDur * (1f - overlap))), 0f, 1f)
                         : uSwing;
                     float legS = justLifted ? legUSwing * legUSwing * (3f - 2f * legUSwing) : s;
-                    float legEnv = justLifted ? MathF.Sin(MathF.PI * legUSwing) : env;
+                    float legEnv = justLifted ? ComputeSwingEnvelope(legUSwing) : env;
 
                     Vector3 hipYawW = comPos + Vector3.Transform(geom.Legs[i].HipInCom * scale, qYaw);
                     Vector3 rHip = hipYawW - comPos;
@@ -2112,7 +2139,7 @@ namespace RustToDust.Ymir
                     float syBase = ws.SwingStartSole[i].Y + (ws.SwingTargetSole[i].Y - ws.SwingStartSole[i].Y) * legS;
                     float stepDiff = MathF.Min(MathF.Abs(ws.SwingTargetSole[i].Y - ws.SwingStartSole[i].Y), 1.0f * scale);
                     float arcScale = Math.Clamp(1.05f - 0.33f * (geom.MeanHipSpan / MathF.Max(0.5f, geom.ModelRideHeight)), 0.65f, 0.85f);
-                    float arcLift = (geom.SwingArcHeight * scale * arcScale + 0.12f * stepDiff) * MathF.Pow(legEnv, 1.40f);
+                    float arcLift = (geom.SwingArcHeight * scale * arcScale + 0.12f * stepDiff) * ComputeSwingArcFactor(legEnv);
                     var underHit = SampleGroundAt(terrain, world, sx, sz, comPos.Y + 0.8f);
                     float maxSwingStep = MathF.Min(1.56f * MathF.Max(1f, scale), MathF.Max(1.50f * scale, horizSpeed * dt * 4.5f));
                     float clampedUnderY = MathF.Min(underHit.SurfaceY, ws.FootSole[i].Y + maxSwingStep * 0.90f);
@@ -2668,6 +2695,23 @@ namespace RustToDust.Ymir
             ref Vector3 sole,
             out Vector3 normal)
         {
+            if (!IsFinite(hipWorld) || !float.IsFinite(ankleH) || !float.IsFinite(maxReach) || maxReach <= 0f)
+            {
+                if (!IsFinite(sole))
+                {
+                    sole = IsFinite(chassisCenterWorld) ? chassisCenterWorld : Vector3.Zero;
+                }
+                normal = Vector3.UnitY;
+                return false;
+            }
+            if (!IsFinite(sole))
+            {
+                var gFallback = SampleGroundAt(terrain, world, hipWorld.X, hipWorld.Z, referenceMaxY);
+                sole = new Vector3(hipWorld.X, gFallback.SurfaceY, hipWorld.Z);
+                normal = gFallback.Normal;
+                return true;
+            }
+
             var g0 = SampleGroundAt(terrain, world, sole.X, sole.Z, referenceMaxY);
             normal = g0.Normal;
             Vector3 ankle0 = sole + normal * ankleH;
