@@ -200,8 +200,7 @@ public sealed class VehicleVisualInstance
         bool isWalker = role != VehicleVisualRole.SalvageDrop &&
                         (pkg.Mobility == MobilityKind.Walker ||
                          pkg.Plane == GridPlane.Coronal ||
-                         string.Equals(pkg.Id, "manticore", StringComparison.OrdinalIgnoreCase) ||
-                         string.Equals(pkg.Id, "bastion", StringComparison.OrdinalIgnoreCase));
+                         WalkerGeometrySpec.TryGetForChassis(pkg.Id, out _));
         float groundOffset = isWalker
             ? WalkerGeometrySpec.GetForChassis(pkg.Id).ModelRideHeight * effectiveScale
             : halfHeight;

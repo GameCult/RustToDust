@@ -139,19 +139,43 @@ namespace RustToDust.Core
         public static readonly WalkerGeometrySpec Manticore = BuildManticore();
         public static readonly WalkerGeometrySpec Bastion = BuildBastion();
 
-        public static WalkerGeometrySpec GetForChassis(string chassisId) =>
-            chassisId.ToLowerInvariant() switch
+        public static bool TryGetForChassis(string? chassisId, out WalkerGeometrySpec spec)
+        {
+            switch (chassisId?.ToLowerInvariant())
             {
-                "breaker" => Breaker,
-                "paladin" => Paladin,
-                "raptor" => Raptor,
-                "exemplar_frame" => Raptor,
-                "spectre" => Spectre,
-                "kestrel" => Kestrel,
-                "manticore" => Manticore,
-                "bastion" => Bastion,
-                _ => Raptor
-            };
+                case "breaker":
+                    spec = Breaker;
+                    return true;
+                case "paladin":
+                    spec = Paladin;
+                    return true;
+                case "raptor":
+                case "exemplar_frame":
+                    spec = Raptor;
+                    return true;
+                case "spectre":
+                    spec = Spectre;
+                    return true;
+                case "kestrel":
+                    spec = Kestrel;
+                    return true;
+                case "manticore":
+                    spec = Manticore;
+                    return true;
+                case "bastion":
+                    spec = Bastion;
+                    return true;
+                default:
+                    spec = Raptor;
+                    return false;
+            }
+        }
+
+        public static WalkerGeometrySpec GetForChassis(string chassisId)
+        {
+            TryGetForChassis(chassisId, out var spec);
+            return spec;
+        }
 
         private static WalkerGeometrySpec BuildBreaker()
         {

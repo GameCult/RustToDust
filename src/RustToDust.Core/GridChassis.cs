@@ -127,8 +127,7 @@ namespace RustToDust.Core
         public bool IsWalker =>
             Mobility == MobilityKind.Walker ||
             Plane == GridPlane.Coronal ||
-            string.Equals(Id, "manticore", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(Id, "bastion", StringComparison.OrdinalIgnoreCase);
+            WalkerGeometrySpec.TryGetForChassis(Id, out _);
 
         public bool IsVtol => Mobility == MobilityKind.Vtol;
 
