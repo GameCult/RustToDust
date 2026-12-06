@@ -105,6 +105,8 @@ public partial class ArenaRenderer : Node3D
     private readonly Dictionary<int, ActorVisual> _contenderVisuals = new();
     private readonly Dictionary<int, ActorVisual> _spectatorVisuals = new();
     private readonly Dictionary<int, DropVisualEntry> _dropVisuals = new();
+    private readonly HashSet<int> _seenActiveDropIds = new();
+    private readonly List<int> _staleDropIds = new();
 
     private ShaderMaterial _safeRingMat = null!;
     private StandardMaterial3D _coverMat = null!;
@@ -689,6 +691,8 @@ public partial class ArenaRenderer : Node3D
             }
         }
         _dropVisuals.Clear();
+        _seenActiveDropIds.Clear();
+        _staleDropIds.Clear();
         _lastSafeRingRadius = -1f;
     }
 
@@ -964,23 +968,15 @@ public partial class ArenaRenderer : Node3D
     private void SyncGroundDrops(MatchState state, float elapsedSeconds, bool hasCam, Vector3 camPos)
     {
         _lastSyncElapsed = elapsedSeconds;
+        _seenActiveDropIds.Clear();
         for (int i = 0; i < state.GroundDrops.Count; i++)
         {
             var d = state.GroundDrops[i];
-            if (d.PickedUp)
+            if (d.PickedUp || (d.Module is null && d.Chassis is null))
             {
-                if (_dropVisuals.TryGetValue(d.Id, out var pickedEntry))
-                {
-                    if (pickedEntry.ChassisVisual is { } cv && GodotObject.IsInstanceValid(cv.Root))
-                    {
-                        cv.Root.GetParent()?.RemoveChild(cv.Root);
-                        cv.Root.QueueFree();
-                    }
-                    _dropVisuals.Remove(d.Id);
-                    _dropShimmerNextTime.Remove(d.Id);
-                }
                 continue;
             }
+            _seenActiveDropIds.Add(d.Id);
 
             if (!_dropVisuals.TryGetValue(d.Id, out var entry))
             {
@@ -1029,9 +1025,8 @@ public partial class ArenaRenderer : Node3D
                         };
                     }
                 }
-                else
+                else if (d.Chassis is { } spec)
                 {
-                    var spec = d.Chassis!;
                     var vis = VehicleVisualInstance.Create(
                         _assetCache,
                         spec.Id,
@@ -1050,6 +1045,10 @@ public partial class ArenaRenderer : Node3D
                         FirstSeenAt = elapsedSeconds
                     };
                 }
+                else
+                {
+                    continue;
+                }
                 _dropVisuals[d.Id] = entry;
             }
             else
@@ -1059,9 +1058,9 @@ public partial class ArenaRenderer : Node3D
                 {
                     entry.TileVersion = ver;
                     entry.BaseY = state.Terrain.SampleHeight(d.X, d.Z);
-                    if (entry.ChassisVisual is { } cv)
+                    if (entry.ChassisVisual is { } cv && d.Chassis is { } chSpec)
                     {
-                        cv.Root.Position = new Vector3(d.X, entry.BaseY + d.Chassis!.HalfHeight * 0.72f, d.Z);
+                        cv.Root.Position = new Vector3(d.X, entry.BaseY + chSpec.HalfHeight * 0.72f, d.Z);
                     }
                 }
             }
@@ -1097,7 +1096,7 @@ public partial class ArenaRenderer : Node3D
                 }
                 beaconPos = new Vector3(d.X, entry.BaseY + bob + entry.GearYOffset + 0.56f, d.Z);
             }
-            else if (entry.ChassisVisual is { } cv)
+            else if (entry.ChassisVisual is { } cv && d.Chassis is { } chSpec)
             {
                 bool useFarLod = false;
                 bool castShadows = true;
@@ -1108,7 +1107,7 @@ public partial class ArenaRenderer : Node3D
                 }
                 cv.SetLodState(useFarLod, castShadows);
                 cv.SubmitToPool(_partPool);
-                beaconPos = new Vector3(d.X, entry.BaseY + d.Chassis!.HalfHeight * 1.44f + 0.14f, d.Z);
+                beaconPos = new Vector3(d.X, entry.BaseY + chSpec.HalfHeight * 1.44f + 0.14f, d.Z);
             }
             else
             {
@@ -1118,6 +1117,32 @@ public partial class ArenaRenderer : Node3D
             if (!hasCam || distSq <= 200f * 200f)
             {
                 SubmitDropBeaconCue(d.Id, beaconPos, beaconRole, elapsedSeconds, entry.FirstSeenAt);
+            }
+        }
+
+        if (_dropVisuals.Count > 0)
+        {
+            _staleDropIds.Clear();
+            foreach (int existingId in _dropVisuals.Keys)
+            {
+                if (!_seenActiveDropIds.Contains(existingId))
+                {
+                    _staleDropIds.Add(existingId);
+                }
+            }
+            for (int i = 0; i < _staleDropIds.Count; i++)
+            {
+                int staleId = _staleDropIds[i];
+                if (_dropVisuals.TryGetValue(staleId, out var staleEntry))
+                {
+                    if (staleEntry.ChassisVisual is { } cv && GodotObject.IsInstanceValid(cv.Root))
+                    {
+                        cv.Root.GetParent()?.RemoveChild(cv.Root);
+                        cv.Root.QueueFree();
+                    }
+                    _dropVisuals.Remove(staleId);
+                }
+                _dropShimmerNextTime.Remove(staleId);
             }
         }
     }

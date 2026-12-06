@@ -46,6 +46,8 @@ public sealed partial class SettingsOverlay : CanvasLayer
     private bool _showDropBrackets = true;
     private bool _killShotCamEnabled = true;
     private bool _suppressCallsignSignal;
+    private bool _suppressCallsignCommit;
+    private Button _resetBtn = null!;
 
     private VfxResolutionScale _vfxRes = VfxResolutionScale.Half;
     private VolumetricSamples _volSamples = VolumetricSamples.Medium;
@@ -72,6 +74,7 @@ public sealed partial class SettingsOverlay : CanvasLayer
         (_activeCategory == SettingsCategory.Controls && _controlsPane is { IsSearchFocused: true }));
     internal Rect2 PanelRect => _panel is not null ? _panel.GetRect() : default;
     internal LineEdit? CallsignEdit => _callsignEdit;
+    internal Button? ResetButton => _resetBtn;
     internal Control? GamePane => _gamePane;
     internal Control? GraphicsPane => _graphicsPane;
 
@@ -276,20 +279,10 @@ public sealed partial class SettingsOverlay : CanvasLayer
         footerRow.AddThemeConstantOverride("separation", 10);
         outerVbox.AddChild(footerRow);
 
-        var resetBtn = ImperialChrome.CreateButton("RESET DEFAULTS", ImperialChrome.GoldCol, 13, 36f);
-        resetBtn.CustomMinimumSize = new Vector2(180f, 36f);
-        resetBtn.Pressed += () =>
-        {
-            if (_activeCategory == SettingsCategory.Controls)
-            {
-                _controlsPane.ResetDefaultsWithStatus();
-            }
-            else
-            {
-                ResetDefaultsRequested?.Invoke(_activeCategory);
-            }
-        };
-        footerRow.AddChild(resetBtn);
+        _resetBtn = ImperialChrome.CreateButton("RESET DEFAULTS", ImperialChrome.GoldCol, 13, 36f);
+        _resetBtn.CustomMinimumSize = new Vector2(180f, 36f);
+        _resetBtn.Pressed += OnResetDefaultsPressed;
+        footerRow.AddChild(_resetBtn);
 
         footerRow.AddChild(new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
 
@@ -556,9 +549,43 @@ public sealed partial class SettingsOverlay : CanvasLayer
         }
     }
 
+    internal void TriggerResetDefaultsForTest() => OnResetDefaultsPressed();
+
+    private void OnResetDefaultsPressed()
+    {
+        if (_activeCategory == SettingsCategory.Controls)
+        {
+            _controlsPane.ResetDefaultsWithStatus();
+            return;
+        }
+
+        if (_activeCategory == SettingsCategory.Game)
+        {
+            _suppressCallsignCommit = true;
+            try
+            {
+                ReleaseTextFocus();
+            }
+            finally
+            {
+                _suppressCallsignCommit = false;
+            }
+        }
+
+        ResetDefaultsRequested?.Invoke(_activeCategory);
+
+        if (_activeCategory == SettingsCategory.Game && _callsignEdit is not null && !_callsignEdit.HasFocus() &&
+            !string.Equals(_callsignEdit.Text, _callsign, StringComparison.Ordinal))
+        {
+            _suppressCallsignSignal = true;
+            _callsignEdit.Text = _callsign;
+            _suppressCallsignSignal = false;
+        }
+    }
+
     private void OnCallsignTextChanged(string rawText)
     {
-        if (_suppressCallsignSignal)
+        if (_suppressCallsignSignal || _suppressCallsignCommit)
         {
             return;
         }
@@ -567,6 +594,10 @@ public sealed partial class SettingsOverlay : CanvasLayer
 
     private void CommitCallsignEdit(string rawText, bool releaseFocus)
     {
+        if (_suppressCallsignCommit)
+        {
+            return;
+        }
         string sanitized = GameSettings.SanitizeCallsign(rawText);
         if (_callsignEdit is not null && !string.Equals(_callsignEdit.Text, sanitized, StringComparison.Ordinal))
         {

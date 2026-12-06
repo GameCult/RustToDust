@@ -2284,6 +2284,32 @@ public partial class Smoke : Node
         Check(_main.Session.LocalContender.Name == "Valkyrie01",
             $"Expected live Session.LocalContender.Name == 'Valkyrie01', got '{_main.Session.LocalContender.Name}'");
 
+        // Regression check: Reset Defaults while GameCallsignEdit has focus must NOT re-commit stale callsign on blur/close
+        overlay.SetSettingsVisible(true);
+        overlay.SelectCategory(SettingsOverlay.SettingsCategory.Game);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        if (overlay.CallsignEdit is { } csEdit)
+        {
+            csEdit.Text = "Valkyrie";
+            csEdit.GrabFocus();
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            Check(csEdit.HasFocus(), "Expected GameCallsignEdit to hold focus before ResetDefaults");
+            overlay.TriggerResetDefaultsForTest();
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            overlay.SelectCategory(SettingsOverlay.SettingsCategory.Graphics);
+            overlay.SelectCategory(SettingsOverlay.SettingsCategory.Game);
+            overlay.SetSettingsVisible(false);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            Check(csEdit.Text == "Pilot",
+                $"Expected GameCallsignEdit.Text == 'Pilot' after ResetDefaults while focused, got '{csEdit.Text}'");
+            Check(_main.GameSettings.Callsign == "Pilot" && _main.Callsign == "Pilot",
+                $"Expected GameSettings.Callsign & Main.Callsign == 'Pilot' after ResetDefaults, got '{_main.GameSettings.Callsign}' / '{_main.Callsign}'");
+        }
+        else
+        {
+            overlay.SetSettingsVisible(false);
+        }
+
         _main.Reset(42, ArenaMapKind.Desert, skipInitialDrop: true);
         Check(_main.Failure is null, $"Cut 16d Desert Reset failed: {_main.Failure}");
         if (_main.Failure is not null || _main.Session is not LocalArenaSession localSession)
@@ -2323,6 +2349,8 @@ public partial class Smoke : Node
         float rightX = -fwdZ;
         float rightZ = fwdX;
 
+        _main.Arena.Sync(_main.Session, 1.9f, 1f / 60f);
+        int activeVisualsBefore = _main.Arena.ActiveDropVisualCount;
         int baseDrops = state.GroundDrops.Count;
         var addedDrops = new List<GroundDrop>(12);
         // Closest drop directly under center-screen reticle for reticle-hover inspect, plus mixed chassis/imperial/weapon/module drops
@@ -2381,12 +2409,15 @@ public partial class Smoke : Node
 
         GD.Print($"SMOKE INFO: Cut 16d verified (headless={isHeadless}, radarDrops={_main.Hud.LastDropRadarCount}, brackets={_main.Hud.LastDropBracketCount}, gc16={gcDelta} B)");
 
-        for (int i = 0; i < addedDrops.Count; i++)
+        // Remove first 5 directly (without PickedUp tombstone) and mark remaining 5 PickedUp + remove -> both must sweep _dropVisuals cleanly
+        for (int i = 5; i < addedDrops.Count; i++)
         {
             addedDrops[i].PickedUp = true;
         }
         state.GroundDrops.RemoveRange(baseDrops, addedDrops.Count);
         _main.Arena.Sync(_main.Session, 2.1f, 1f / 60f);
+        Check(_main.Arena.ActiveDropVisualCount == activeVisualsBefore,
+            $"Expected ActiveDropVisualCount to return to {activeVisualsBefore} after drop removal, got {_main.Arena.ActiveDropVisualCount}");
         _main.GameSettings.ResetToDefaults(persist: false);
         _main.SetPhysicsProcess(true);
     }
@@ -3114,8 +3145,10 @@ public partial class Smoke : Node
         }
 
         for (int i = 0; i < procDrops.Count; i++) procDrops[i].PickedUp = true;
-        _main.Arena.Sync(_main.Session, 1.2f, 1f / 60f, 1f);
         state.GroundDrops.RemoveRange(dropsBefore, procDrops.Count);
+        _main.Arena.Sync(_main.Session, 1.2f, 1f / 60f, 1f);
+        Check(_main.Arena.ActiveDropVisualCount == trackedBefore,
+            $"Expected ActiveDropVisualCount to return to {trackedBefore} after Cut 7b drop cleanup, got {_main.Arena.ActiveDropVisualCount}");
 
         // 5. ClientOrdnanceMirror + Haven MWO Audio Hooks across Sabot, Loitering Drone, and MIRV Mines
         var localSession = (_main.Session as LocalArenaSession)!;

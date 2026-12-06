@@ -2810,7 +2810,7 @@ public partial class Hud : CanvasLayer
                 continue;
             }
 
-            var (valid, inFront, sp, _) = _projectWorld(new System.Numerics.Vector3(d.X, anchorY, d.Z));
+            var (valid, inFront, sp, camLocal) = _projectWorld(new System.Numerics.Vector3(d.X, anchorY, d.Z));
             if (!valid || !inFront ||
                 sp.X < 12f || sp.X > viewSize.X - 12f ||
                 sp.Y < 12f || sp.Y > viewSize.Y - 12f)
@@ -2818,12 +2818,21 @@ public partial class Hud : CanvasLayer
                 continue;
             }
 
+            float boxSize = d.Chassis is not null
+                ? Math.Clamp(1.55f * 640f / MathF.Max(4f, camLocal.Z), 22f, 62f)
+                : Math.Clamp(0.95f * 640f / MathF.Max(4f, camLocal.Z), 16f, 40f);
+            float half = boxSize * 0.5f;
+            if (IntersectsStaticHudPanel(new Rect2(sp.X - half, sp.Y - half, boxSize, boxSize)))
+            {
+                continue;
+            }
+
             TacticalRadarMath.InsertClosestDropCandidate(i, distSq, _dropBracketIndices, _dropBracketDistSq, ref count);
         }
 
-        LastDropBracketCount = count;
         if (count == 0)
         {
+            LastDropBracketCount = 0;
             LastHoveredDropInspectVisible = false;
             return;
         }
@@ -2846,6 +2855,7 @@ public partial class Hud : CanvasLayer
         }
         LastHoveredDropInspectVisible = hoveredIdx >= 0;
 
+        int drawnCount = 0;
         for (int k = 0; k < count; k++)
         {
             var d = drops[_dropBracketIndices[k]];
@@ -2866,6 +2876,7 @@ public partial class Hud : CanvasLayer
             {
                 continue;
             }
+            drawnCount++;
 
             Color baseCol = d.Chassis is not null
                 ? CyanCol
@@ -2987,6 +2998,7 @@ public partial class Hud : CanvasLayer
                 }
             }
         }
+        LastDropBracketCount = drawnCount;
     }
 
     private void ProcessHostileTarget(
