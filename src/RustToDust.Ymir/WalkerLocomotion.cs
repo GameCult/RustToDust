@@ -2304,10 +2304,8 @@ namespace RustToDust.Ymir
 
             if (geom.IsArachnidUp)
             {
+                float coxaYaw = MathF.Atan2(dx, MathF.Max(0.20f * scale, dz));
                 float planarOut = MathF.Sqrt(dx * dx + dz * dz);
-                float coxaYaw = planarOut > 0.20f * scale
-                    ? Math.Clamp(MathF.Atan2(dx, dz), -2.30f, 2.30f)
-                    : MathF.Atan2(dx, 0.20f * scale);
                 float planarUp = dy;
                 float d = Math.Clamp(
                     MathF.Sqrt(planarOut * planarOut + planarUp * planarUp),
