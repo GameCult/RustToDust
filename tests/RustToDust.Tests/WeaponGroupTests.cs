@@ -14,9 +14,9 @@ namespace RustToDust.Tests
         [Fact]
         public void GenerateWeaponGroups_MultiWeaponChassis_ClustersByTypeAndSortsAscendingByRange()
         {
-            // Anvil (4 weapons): Flak (105m), Mg762 (165m), Autocannon (210m), Recoilless (265m)
+            // Anvil (4 weapons, 1x2 hardpoints): Flak (105m), Mg762 (165m), Autocannon (210m), GildedLance (285m)
             var anvil = new ChassisGrid(Catalog.Anvil);
-            Assert.True(anvil.TryMount(Catalog.Recoilless, "hp.weapon.siege_l"));
+            Assert.True(anvil.TryMount(Catalog.GildedLance, "hp.weapon.siege_l"));
             Assert.True(anvil.TryMount(Catalog.Flak, "hp.weapon.sponson_l"));
             Assert.True(anvil.TryMount(Catalog.Autocannon, "hp.weapon.siege_r"));
             Assert.True(anvil.TryMount(Catalog.Mg762, "hp.weapon.sponson_r"));
@@ -26,7 +26,7 @@ namespace RustToDust.Tests
             Assert.Equal(0x01, anvil.GetMountedOn("hp.weapon.sponson_l")!.FireGroupMask); // Flak 105m -> G1
             Assert.Equal(0x02, anvil.GetMountedOn("hp.weapon.sponson_r")!.FireGroupMask); // Mg762 165m -> G2
             Assert.Equal(0x04, anvil.GetMountedOn("hp.weapon.siege_r")!.FireGroupMask);   // Autocannon 210m -> G3
-            Assert.Equal(0x08, anvil.GetMountedOn("hp.weapon.siege_l")!.FireGroupMask);   // Recoilless 265m -> G4
+            Assert.Equal(0x08, anvil.GetMountedOn("hp.weapon.siege_l")!.FireGroupMask);   // GildedLance 285m -> G4
 
             // Paladin (4 weapons, 2 identical pairs): TouringPlasma (210m) x2, GildedLance (285m) x2
             var paladin = new ChassisGrid(Catalog.Paladin);
@@ -101,14 +101,15 @@ namespace RustToDust.Tests
         {
             using var session = new ArenaSession(seed: 101, slot0Human: true, skipInitialDrop: true);
             var player = session.State.Contenders[0];
-            player.Grid.SwapChassis(Catalog.Paladin);
-            // Clear and mount two weapons with different groups
+            session.State.SpawnChassisDrop(player.X, player.Z, Catalog.Paladin);
+            Assert.True(session.State.TrySwapNearbyChassis(0));
             player.Grid.Mounted.Clear();
             Assert.True(player.Grid.TryMount(Catalog.TouringPlasma, "hp.weapon.sh_l"));
             Assert.True(player.Grid.TryMount(Catalog.GildedLance, "hp.weapon.arm_l"));
             Assert.True(player.Grid.TryMount(Catalog.NobleCore, "hp.engine.chest"));
             Assert.True(player.Grid.TryMount(Catalog.GoldRadiator, "hp.radiator.back_l"));
             WeaponGroupRules.GenerateWeaponGroups(player.Grid);
+            session.SetContenderPose(0, player.X, player.Z, player.Yaw);
 
             var g1Wep = player.Grid.GetMountedOn("hp.weapon.sh_l")!;
             var g2Wep = player.Grid.GetMountedOn("hp.weapon.arm_l")!;
@@ -117,11 +118,12 @@ namespace RustToDust.Tests
 
             float aimX = player.X + MathF.Sin(player.Yaw) * 40f;
             float aimZ = player.Z + MathF.Cos(player.Yaw) * 40f;
+            float aimY = player.Y + player.Grid.Spec.HalfHeight * 0.25f;
 
             // Fire ONLY Group 1 -> G2 weapon must remain at Cooldown == 0 and AmbientTemp
             session.SetHumanInput(0, new PlayerInput(
                 Throttle: 0f, Steer: 0f, AimWorldX: aimX, AimWorldZ: aimZ,
-                Fire: true, InteractPickup: false, Brake: true, FireGroupMask: 0x01));
+                Fire: true, InteractPickup: false, Brake: true, AimWorldY: aimY, FireGroupMask: 0x01));
             session.Step();
 
             Assert.True(g1Wep.Cooldown > 0f, "Expected G1 weapon to fire and enter cooldown");
@@ -131,7 +133,7 @@ namespace RustToDust.Tests
             // Wait for cooldown to clear
             for (int i = 0; i < 60; i++)
             {
-                session.SetHumanInput(0, new PlayerInput(0f, 0f, aimX, aimZ, false, false, true));
+                session.SetHumanInput(0, new PlayerInput(0f, 0f, aimX, aimZ, false, false, true, AimWorldY: aimY));
                 session.Step();
             }
             Assert.Equal(0f, g1Wep.Cooldown);
@@ -140,7 +142,7 @@ namespace RustToDust.Tests
             // Legacy Fire=true with FireGroupMask=0 must fire BOTH weapons (Alpha compatibility)
             session.SetHumanInput(0, new PlayerInput(
                 Throttle: 0f, Steer: 0f, AimWorldX: aimX, AimWorldZ: aimZ,
-                Fire: true, InteractPickup: false, Brake: true, FireGroupMask: 0));
+                Fire: true, InteractPickup: false, Brake: true, AimWorldY: aimY, FireGroupMask: 0));
             session.Step();
 
             Assert.True(g1Wep.Cooldown > 0f, "Expected G1 weapon to fire on legacy Fire=true");
@@ -198,7 +200,9 @@ namespace RustToDust.Tests
         {
             using var session = new ArenaSession(seed: 303, slot0Human: true, skipInitialDrop: true);
             var player = session.State.Contenders[0];
-            player.Grid.SwapChassis(Catalog.Bastion);
+            session.SetContenderPose(0, 0f, 0f, 0f);
+            session.State.SpawnChassisDrop(0f, 0f, Catalog.Bastion);
+            Assert.True(session.State.TrySwapNearbyChassis(0));
             player.Grid.Mounted.Clear();
             Assert.True(player.Grid.TryMount(Catalog.PointDefenseFlak, "hp.weapon.turret_pd"));
             Assert.True(player.Grid.TryMount(Catalog.NobleCore, "hp.engine.core"));
@@ -207,16 +211,23 @@ namespace RustToDust.Tests
 
             // Put an enemy VTOL airborne in clear line of sight above player
             var enemy = session.State.Contenders[1];
-            enemy.Grid.SwapChassis(Catalog.Kestrel);
-            session.SetContenderPose(enemy.Id, player.X, player.Z + 35f, MathF.PI);
-            enemy.Y = session.State.Terrain.SampleHeight(enemy.X, enemy.Z) + 18f;
-            enemy.TargetHoverAltAgl = 18f;
+            session.SetContenderPose(enemy.Id, 15f, 25f, MathF.PI);
+            session.State.SpawnChassisDrop(15f, 25f, Catalog.Hornet);
+            Assert.True(session.State.TrySwapNearbyChassis(enemy.Id));
+            enemy.Grid.Mounted.RemoveAll(m => m.Spec.Kind == HardpointKind.Weapon);
+            enemy.TargetHoverAltAgl = 28f;
+            session.SetContenderPose(enemy.Id, 15f, 25f, MathF.PI);
 
             // Player does NOT press any fire trigger (Fire=false, FireGroupMask=0)
-            for (int t = 0; t < 10; t++)
+            for (int t = 0; t < 35; t++)
             {
-                session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z + 40f, Fire: false, InteractPickup: false, Brake: true, FireGroupMask: 0));
+                enemy.TargetHoverAltAgl = 28f;
+                session.SetHumanInput(0, new PlayerInput(0f, 0f, 0f, -40f, Fire: false, InteractPickup: false, Brake: true, FireGroupMask: 0));
                 session.Step();
+                if (pd.Cooldown > 0f)
+                {
+                    break;
+                }
             }
 
             Assert.True(pd.Cooldown > 0f || session.State.Tracers.Count > 0,
