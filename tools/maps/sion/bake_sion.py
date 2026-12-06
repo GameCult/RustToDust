@@ -688,11 +688,12 @@ def build_terrain_surface_texture(
 
     # Build 2048x2048 RGBA8 surface class mask:
     # R = rock_cliff, G = grass_vineyard, B = asphalt_gravel, A = water_channel
+    bldg_excl = binary_dilation((mask_res | mask_ind | mask_fort) & (normal_y > 0.72), iterations=1).astype(np.float32)
     water_ch = gaussian_filter(water_mask.astype(np.float32), sigma=1.0) if np.any(water_mask) else np.zeros((res, res), dtype=np.float32)
     rail_ch = gaussian_filter(binary_dilation(wms_masks["rail"][..., 3] > 50, iterations=4).astype(np.float32), sigma=1.2) if (wms_masks and "rail" in wms_masks) else np.zeros((res, res), dtype=np.float32)
-    asphalt_gravel = np.clip(np.maximum(road_total, np.maximum(rail_ch, np.maximum(res_soft, np.maximum(ind_soft, fort_soft)))), 0.0, 1.0)
+    asphalt_gravel = np.clip(np.maximum(bldg_excl, np.maximum(road_total, np.maximum(rail_ch, np.maximum(res_soft, np.maximum(ind_soft, fort_soft))))), 0.0, 1.0)
     rock_cliff = np.clip(cliff_t, 0.0, 1.0)
-    grass_vineyard = np.clip((1.0 - rock_cliff) * (1.0 - water_ch) * (1.0 - asphalt_gravel * 0.85), 0.0, 1.0)
+    grass_vineyard = np.clip((1.0 - rock_cliff) * (1.0 - water_ch) * (1.0 - asphalt_gravel) * (1.0 - bldg_excl), 0.0, 1.0)
     mask_full = np.stack([rock_cliff, grass_vineyard, asphalt_gravel, np.clip(water_ch, 0.0, 1.0)], axis=-1)
     step = max(1, res // SURFACE_MASK_RES)
     if step > 1:
