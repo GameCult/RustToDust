@@ -2045,15 +2045,33 @@ public partial class Smoke : Node
 
     private async Task VerifyCut16cTargetingHudAsync(bool isHeadless)
     {
-        if (_main.Session is not LocalArenaSession localTgt)
+        _main.Reset(42, ArenaMapKind.Desert, skipInitialDrop: true);
+        Check(_main.Failure is null, $"Cut 16c Desert Reset failed: {_main.Failure}");
+        if (_main.Failure is not null || _main.Session is not LocalArenaSession localTgt)
         {
             return;
         }
 
         _main.SetPhysicsProcess(false);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
         var session = localTgt.Inner;
         var player = session.State.Contenders[0];
-        var enemy = session.State.Contenders[1];
+        ContenderState? enemy = null;
+        for (int i = 0; i < session.State.Contenders.Count; i++)
+        {
+            var cand = session.State.Contenders[i];
+            if (cand.Id != player.Id && !session.State.AreAllies(player.Id, cand.Id))
+            {
+                enemy = cand;
+                break;
+            }
+        }
+        Check(enemy is not null, "Expected a hostile contender in Desert arena");
+        if (enemy is null)
+        {
+            return;
+        }
         if (!enemy.Alive)
         {
             enemy.Grid.SwapChassis(Catalog.Paladin);
@@ -2065,14 +2083,49 @@ public partial class Smoke : Node
         float rightX = -fwdZ;
         float rightZ = fwdX;
 
-        // Place enemy cleanly 34m ahead in open line-of-sight and mount a ballistic weapon on player
-        session.SetContenderPose(enemy.Id, player.X + fwdX * 34f, player.Z + fwdZ * 34f, _main.CameraYaw + MathF.PI * 0.75f);
-        var autocannon = ProceduralWeaponGenerator.CreateDreamWeapon(WeaponArchetypeKind.RotaryAutocannon);
-        player.Grid.TryMount(autocannon.Module, "hp.weapon.sh_l");
-        var shL = player.Grid.GetMountedOn("hp.weapon.sh_l");
-        if (shL is not null)
+        // Pick open ground distance ahead with clean line-of-sight
+        float tgtDist = 30f;
+        session.SetContenderPose(player.Id, 0f, 0f, _main.CameraYaw);
+        foreach (float candDist in new[] { 34f, 26f, 20f, 16f })
         {
-            shL.FireGroupMask = 0x01;
+            float ex = fwdX * candDist;
+            float ez = fwdZ * candDist;
+            float ey = session.State.Terrain.SampleHeight(ex, ez);
+            if (!session.State.IsSolidBuildingAtXz(ex, ez, 1.5f) &&
+                session.HasLineOfSight(
+                    player.X, MatchRules.GetObserverEyeY(player.Y, player.Grid.Spec), player.Z,
+                    ex, MatchRules.GetTargetAimY(ey, enemy.Grid.Spec), ez))
+            {
+                tgtDist = candDist;
+                break;
+            }
+        }
+        session.SetContenderPose(enemy.Id, fwdX * tgtDist, fwdZ * tgtDist, _main.CameraYaw + MathF.PI * 0.75f);
+        Check(player.IsGroundedActive && enemy.IsGroundedActive,
+            $"Expected both player and enemy grounded Active, got player={player.Lifecycle} enemy={enemy.Lifecycle}");
+
+        // Mount a 1x1 ballistic weapon on player's first weapon hardpoint so EmitBallisticLeadPips renders a live lead pip
+        string? playerWeaponHp = null;
+        for (int i = 0; i < player.Grid.Spec.Hardpoints.Length; i++)
+        {
+            if (player.Grid.Spec.Hardpoints[i].Kind == HardpointKind.Weapon)
+            {
+                playerWeaponHp = player.Grid.Spec.Hardpoints[i].Id;
+                break;
+            }
+        }
+        Check(playerWeaponHp is not null, $"Expected a Weapon hardpoint on player chassis {player.Grid.Spec.Id}");
+        if (playerWeaponHp is not null)
+        {
+            player.Grid.Mounted.RemoveAll(m => m.HardpointId == playerWeaponHp);
+            var orbWeapon = ProceduralWeaponGenerator.CreateDreamWeapon(WeaponArchetypeKind.ThermalOverloadOrb);
+            bool mountOk = player.Grid.TryMount(orbWeapon.Module, playerWeaponHp);
+            Check(mountOk, $"Expected ThermalOverloadOrb mount on {playerWeaponHp} ({player.Grid.Spec.Id}) to succeed");
+            var mountedWep = player.Grid.GetMountedOn(playerWeaponHp);
+            if (mountedWep is not null)
+            {
+                mountedWep.FireGroupMask = 0x01;
+            }
         }
 
         // Inflict partial armor damage on enemy so target paperdoll renders distinct damaged & stripped cells
@@ -2088,7 +2141,7 @@ public partial class Smoke : Node
         ushort enemyStable = (ushort)TargetStableIds.ForContender(enemy.Id);
         for (int t = 0; t < 20; t++)
         {
-            session.SetContenderPose(enemy.Id, player.X + fwdX * 34f, player.Z + fwdZ * 34f, _main.CameraYaw + MathF.PI * 0.75f);
+            session.SetContenderPose(enemy.Id, fwdX * tgtDist, fwdZ * tgtDist, _main.CameraYaw + MathF.PI * 0.75f);
             localTgt.SubmitLocalInput(new PlayerInput(
                 Throttle: 0f,
                 Steer: 0f,
@@ -2110,8 +2163,8 @@ public partial class Smoke : Node
         player.TargetLock.LastKnownVelZ = enemy.VelZ;
 
         _main.Arena.Sync(_main.Session, 1.5f, 1f / 60f);
-        _main.Hud.Sync(_main.Session);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        _main.Hud.Sync(_main.Session);
 
         Vector2 vpSize = GetViewport().GetVisibleRect().Size;
         Check(_main.Hud.IsTargetPanelVisible, "Expected top-center TargetPanel to be visible when target locked");
