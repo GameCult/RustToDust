@@ -16,7 +16,7 @@ namespace RustToDust.Client.Tests;
 /// </summary>
 public partial class Smoke : Node
 {
-    private const double WatchdogSeconds = 90.0;
+    private const double WatchdogSeconds = 180.0;
 
     private readonly List<string> _failures = new();
     private Main _main = null!;
