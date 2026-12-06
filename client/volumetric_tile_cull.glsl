@@ -34,6 +34,8 @@ layout(set = 0, binding = 0, std140) uniform VolumetricFrame {
     vec4 flowInvExtentDt;
     ivec4 flowDeltaImpulse;
     uvec4 qualityParams;
+    mat4 lightViewProj;
+    vec4 smokeShadowParams;
 } u_frame;
 
 layout(set = 0, binding = 1, std430) readonly buffer EmitterBuffer {

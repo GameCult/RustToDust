@@ -101,6 +101,13 @@ public partial class Smoke : Node
         _main.SetPhysicsProcess(false);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
 
+        // Flush lingering track rebakes from the 60-frame drive loop so the isolated crater check starts clean.
+        for (int flush = 0; flush < 32 && _main.Terrain.CountPendingDirtyVisualTiles(_main.Session.ViewState.Terrain) > 0; flush++)
+        {
+            _main.Terrain.Sync(_main.Session.ViewState.Terrain);
+        }
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
         bool isHeadless = DisplayServer.GetName() == "headless";
         int rebakesBefore = _main.Terrain.DirtyRebakes;
         float cpuBefore = _main.Session.ViewState.Terrain.SampleHeight(-96f, -96f);
@@ -285,6 +292,7 @@ public partial class Smoke : Node
         VerifyForwardPlusAtmosphere();
         await VerifyGpuSparksRenderAsync(isHeadless);
         await VerifyCut15aVolumetricMixwellAndGaborAsync(isHeadless);
+        await VerifyCut15bSmolderMboitShadowsAsync(isHeadless);
     }
 
     private async Task VerifyHudAndShadersAsync(bool isHeadless)
@@ -3030,7 +3038,257 @@ public partial class Smoke : Node
 
         GD.Print($"SMOKE INFO: Cut 15a Vulkan probe verified (plumePixels600m={plumePixels}, gaborRmsJitter={gaborRmsJitter:F5}, mixwellActivePx={smokeOrFirePixels}, vtxCount={probePool.ActiveVortexCount})");
 
-        probeVolFx.DisposeRdResources();
+        RenderingServer.CallOnRenderThread(Callable.From(probeVolFx.DisposeRdResources));
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        probeVp.QueueFree();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+    }
+
+    private async Task VerifyCut15bSmolderMboitShadowsAsync(bool isHeadless)
+    {
+        Check(VolumetricCompositorEffect.FrameUboBytes == 352,
+            $"Expected VolumetricCompositorEffect.FrameUboBytes == 352, got {VolumetricCompositorEffect.FrameUboBytes}");
+
+        // Pure-.NET MBOIT solver & projection sanity (runs in both headless and Vulkan)
+        var m = SmolderMboit.ComputeQuadraticChordMoments(-0.25f, 0.15f);
+        float tSunward = SmolderMboit.EvaluateTransmittance(4.0f, m, -0.95f);
+        float tShadowed = SmolderMboit.EvaluateTransmittance(4.0f, m, 0.95f);
+        Check(tSunward > 0.92f && tShadowed < 0.08f,
+            $"Expected SmolderMboit solver sunward>0.92 ({tSunward:F4}) & shadowed<0.08 ({tShadowed:F4})");
+
+        if (isHeadless)
+        {
+            GD.Print("SMOKE INFO: Cut 15b headless MBOIT UBO & Hamburger solver verified");
+            return;
+        }
+
+        // Vulkan GPU probe: elevated smoke plume casting soft shadow onto sunlit ground outside emitter tiles
+        Vector3 sunDir = new Vector3(0.45f, 0.55f, 0.70f).Normalized();
+        var probePool = new VolumetricEmitterPool();
+        using var probeFlowTex = new Texture3Drd();
+        var probeVolFx = new VolumetricCompositorEffect(probeFlowTex, probePool)
+        {
+            ProfilingEnabled = true
+        };
+        probeVolFx.SetAtmosphere(
+            sunDir,
+            1.35f,
+            new Color(1.0f, 0.96f, 0.90f),
+            new Color(0.28f, 0.34f, 0.42f),
+            extinctionScale: 0.95f);
+
+        string? previewOut = System.Environment.GetEnvironmentVariable("RTD_CUT15B_PREVIEW_OUT");
+        var probeVp = new SubViewport
+        {
+            Size = !string.IsNullOrWhiteSpace(previewOut) ? new Vector2I(1280, 720) : new Vector2I(480, 270),
+            OwnWorld3D = true,
+            RenderTargetUpdateMode = SubViewport.UpdateMode.Always
+        };
+        var sky = new Sky
+        {
+            SkyMaterial = new ProceduralSkyMaterial
+            {
+                SkyTopColor = new Color(0.24f, 0.40f, 0.62f),
+                SkyHorizonColor = new Color(0.62f, 0.70f, 0.78f),
+                GroundBottomColor = new Color(0.18f, 0.19f, 0.20f)
+            }
+        };
+        var env = new Godot.Environment
+        {
+            BackgroundMode = Godot.Environment.BGMode.Sky,
+            Sky = sky,
+            TonemapMode = Godot.Environment.ToneMapper.Agx,
+            TonemapAgxWhite = 6.0f,
+            TonemapAgxContrast = 1.45f,
+            TonemapExposure = 0.85f
+        };
+        var worldEnv = new WorldEnvironment
+        {
+            Environment = env,
+            Compositor = new Compositor
+            {
+                CompositorEffects = new Godot.Collections.Array<CompositorEffect> { probeVolFx }
+            }
+        };
+        probeVp.AddChild(worldEnv);
+        var sunLight = new DirectionalLight3D
+        {
+            LightEnergy = 1.45f,
+            LightColor = new Color(1.0f, 0.96f, 0.90f),
+            Transform = new Transform3D(Basis.LookingAt(-sunDir, Vector3.Up), new Vector3(0f, 60f, 0f))
+        };
+        probeVp.AddChild(sunLight);
+        probeVp.AddChild(new MeshInstance3D
+        {
+            Mesh = new PlaneMesh { Size = new Vector2(800f, 800f) },
+            MaterialOverride = new StandardMaterial3D
+            {
+                AlbedoColor = new Color(0.62f, 0.60f, 0.56f),
+                Roughness = 0.88f
+            }
+        });
+
+        // Elevated smoke plume center at (0, 46, 0) -> ground shadow lands at -sunDir * (46 / sunDir.Y)
+        float tGround = 46f / sunDir.Y;
+        Vector3 shadowCenter = new(-sunDir.X * tGround, 0f, -sunDir.Z * tGround);
+
+        var cam = new Camera3D
+        {
+            Fov = 58f,
+            Far = 1200f,
+            Current = true,
+            Position = new Vector3(shadowCenter.X, 42f, shadowCenter.Z + 22f)
+        };
+        probeVp.AddChild(cam);
+        AddChild(probeVp);
+        cam.LookAt(shadowCenter, Vector3.Up);
+
+        // 1. Baseline with zero emitters (verify idle 0.00ms MBOIT + unshadowed sunlit ground)
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        var sunlitImg = probeVp.GetTexture().GetImage();
+        Check(probeVolFx.LastMboitGpuMs == 0.0,
+            $"Expected idle MBOIT GPU ms == 0.0 when emitterCount == 0, got {probeVolFx.LastMboitGpuMs:F3}");
+
+        // 2. Spawn elevated smoke plume off-camera (so volumetric screen tiles at shadowCenter have tileCount == 0)
+        probePool.SpawnEmitter(
+            VolumetricEmitterPool.EmitterSmoke,
+            startPos: new Vector3(0f, 38f, 0f),
+            endPos: new Vector3(0f, 54f, 0f),
+            velStart: Vector3.Zero,
+            velEnd: Vector3.Zero,
+            radiusA0: 7.0f,
+            radiusA1: 7.0f,
+            radiusB0: 7.0f,
+            radiusB1: 7.0f,
+            density0: 2.6f,
+            density1: 2.6f,
+            temp0: 0f,
+            temp1: 0f,
+            tint0: new Color(0.14f, 0.14f, 0.15f),
+            tint1: new Color(0.14f, 0.14f, 0.15f),
+            lifetime: 10.0f,
+            flowSpeed: 0f,
+            softness: 0.40f,
+            drag: 0f,
+            buoyancy: 0f,
+            priority: 10);
+        probePool.Step(0f);
+
+        for (int f = 0; f < 34; f++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        var shadowedImg = probeVp.GetTexture().GetImage();
+
+        static float SamplePatchLuma(Image img, int cx, int cy, int halfR)
+        {
+            double sum = 0.0;
+            int n = 0;
+            for (int y = cy - halfR; y <= cy + halfR; y++)
+            {
+                for (int x = cx - halfR; x <= cx + halfR; x++)
+                {
+                    Color c = img.GetPixel(x, y);
+                    sum += c.R * 0.2126f + c.G * 0.7152f + c.B * 0.0722f;
+                    n++;
+                }
+            }
+            return (float)(sum / Math.Max(1, n));
+        }
+
+        int w = sunlitImg.GetWidth();
+        int h = sunlitImg.GetHeight();
+        float sunCenterLum = SamplePatchLuma(sunlitImg, w / 2, h / 2, 10);
+        float shdCenterLum = SamplePatchLuma(shadowedImg, w / 2, h / 2, 10);
+        float sunCornerLum = SamplePatchLuma(sunlitImg, 24, 24, 8);
+        float shdCornerLum = SamplePatchLuma(shadowedImg, 24, 24, 8);
+
+        float centerRatio = shdCenterLum / MathF.Max(1e-4f, sunCenterLum);
+        float cornerRatio = shdCornerLum / MathF.Max(1e-4f, sunCornerLum);
+
+        Check(centerRatio >= 0.40f && centerRatio <= 0.80f,
+            $"Expected MBOIT ground shadow ratio at plume shadow center in [0.40, 0.80], got {centerRatio:F3} (sun={sunCenterLum:F3}, shd={shdCenterLum:F3})");
+        Check(cornerRatio >= 0.94f,
+            $"Expected sunlit ground outside plume shadow to stay unattenuated (>=0.94), got {cornerRatio:F3}");
+        Check(probeVolFx.LastMboitGpuMs < 0.50,
+            $"Expected MBOIT splat GPU time < 0.50 ms, got {probeVolFx.LastMboitGpuMs:F3} ms");
+
+        GD.Print($"SMOKE INFO: Cut 15b MBOIT Vulkan probe verified (centerShadowRatio={centerRatio:F3}, cornerRatio={cornerRatio:F3}, mboitMs={probeVolFx.LastMboitGpuMs:F3})");
+
+        if (!string.IsNullOrWhiteSpace(previewOut))
+        {
+            // Showcase capture: thick plumes + buildings/mech blocks receiving soft MBOIT smoke shadows & self-shadowing
+            var wallMat = new StandardMaterial3D { AlbedoColor = new Color(0.62f, 0.63f, 0.65f), Roughness = 0.78f };
+            var mechMat = new StandardMaterial3D { AlbedoColor = new Color(0.42f, 0.48f, 0.40f), Roughness = 0.55f };
+            var bldgA = new MeshInstance3D
+            {
+                Mesh = new BoxMesh { Size = new Vector3(14f, 16f, 14f) },
+                MaterialOverride = wallMat,
+                Position = new Vector3(-22f, 8f, -28f)
+            };
+            var mechBlock = new MeshInstance3D
+            {
+                Mesh = new BoxMesh { Size = new Vector3(4.5f, 7.5f, 4.5f) },
+                MaterialOverride = mechMat,
+                Position = new Vector3(-13f, 3.75f, -17f)
+            };
+            probeVp.AddChild(bldgA);
+            probeVp.AddChild(mechBlock);
+
+            probePool.ClearAll();
+            // Thick smoke column + explosion casting long diagonal MBOIT shadows across ground, mechBlock, and bldgA
+            probePool.SpawnEmitter(
+                VolumetricEmitterPool.EmitterSmoke,
+                startPos: new Vector3(2f, 4f, 2f),
+                endPos: new Vector3(0f, 30f, -2f),
+                velStart: Vector3.Zero,
+                velEnd: Vector3.Zero,
+                radiusA0: 5.0f,
+                radiusA1: 5.0f,
+                radiusB0: 7.5f,
+                radiusB1: 7.5f,
+                density0: 2.4f,
+                density1: 2.4f,
+                temp0: 0.05f,
+                temp1: 0.05f,
+                tint0: new Color(0.20f, 0.19f, 0.18f),
+                tint1: new Color(0.15f, 0.15f, 0.16f),
+                lifetime: 10.0f,
+                flowSpeed: 0.3f,
+                softness: 0.40f,
+                drag: 0f,
+                buoyancy: 0f,
+                priority: 10);
+            probePool.EmitChassisExplosion(new Vector3(10f, 1.5f, 8f), 3200f, new Color(0.45f, 0.40f, 0.35f));
+            for (int s = 0; s < 36; s++)
+            {
+                probePool.Step(1f / 60f);
+            }
+
+            // Camera perpendicular to sunDir so the long shadow stretches across the frame from right to left
+            cam.Position = new Vector3(-34f, 22f, 16f);
+            cam.LookAt(new Vector3(-7f, 7f, -11f), Vector3.Up);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+            var previewImg = probeVp.GetTexture().GetImage();
+            string? dir = System.IO.Path.GetDirectoryName(previewOut);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                System.IO.Directory.CreateDirectory(dir);
+            }
+            var err = previewImg.SavePng(previewOut);
+            GD.Print($"SMOKE INFO: Cut 15b MBOIT preview saved to '{previewOut}' ({previewImg.GetWidth()}x{previewImg.GetHeight()}, err={err})");
+            bldgA.QueueFree();
+            mechBlock.QueueFree();
+            wallMat.Dispose();
+            mechMat.Dispose();
+        }
+
+        RenderingServer.CallOnRenderThread(Callable.From(probeVolFx.DisposeRdResources));
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         probeVp.QueueFree();
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
     }
