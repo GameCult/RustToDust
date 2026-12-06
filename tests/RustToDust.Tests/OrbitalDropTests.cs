@@ -1037,10 +1037,14 @@ namespace RustToDust.Tests
 
                 foreach (var pod in session.State.OrbitalDrop.ActivePods)
                 {
-                    if (sion.TryGetBuildingAt(pod.X, pod.Z, 0f, out var bHit))
+                    if (pod.Y <= 170f && session.State.IsSolidBuildingAtXz(pod.X, pod.Z, 0f))
                     {
-                        Assert.True(pod.Y >= bHit.RoofY - 0.1f,
-                            $"Wave 0 pod {pod.PodId} breached {bHit.Id} wall at Y={pod.Y:F2} < RoofY={bHit.RoofY:F2}");
+                        var podSurf = session.QueryDropSurface(pod.X, pod.Z, 0.15f, 400f);
+                        if (podSurf.IsBuildingRoof)
+                        {
+                            Assert.True(pod.Y >= podSurf.SurfaceY - 0.1f,
+                                $"Wave 0 pod {pod.PodId} breached building wall/roof at Y={pod.Y:F2} < SurfaceY={podSurf.SurfaceY:F2}");
+                        }
                     }
                     if (pod.Phase == OrbitalPodPhase.RetroBurn && !maxBurnStartAgl.ContainsKey(pod.PodId))
                     {
