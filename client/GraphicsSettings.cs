@@ -240,19 +240,19 @@ public sealed class GraphicsSettings
     }
 
     public void SetVfxResolution(VfxResolutionScale value, bool persist = true) =>
-        Apply(value, VolumetricSamples, SdfgiQuality, BorderlessFullscreen, KillShotCamEnabled, persist);
+        Apply(value, VolumetricSamples, SdfgiQuality, BorderlessFullscreen, killShotCamEnabled: KillShotCamEnabled, persist: persist);
 
     public void SetVolumetricSamples(VolumetricSamples value, bool persist = true) =>
-        Apply(VfxResolution, value, SdfgiQuality, BorderlessFullscreen, KillShotCamEnabled, persist);
+        Apply(VfxResolution, value, SdfgiQuality, BorderlessFullscreen, killShotCamEnabled: KillShotCamEnabled, persist: persist);
 
     public void SetSdfgiQuality(SdfgiQuality value, bool persist = true) =>
-        Apply(VfxResolution, VolumetricSamples, value, BorderlessFullscreen, KillShotCamEnabled, persist);
+        Apply(VfxResolution, VolumetricSamples, value, BorderlessFullscreen, killShotCamEnabled: KillShotCamEnabled, persist: persist);
 
     public void SetBorderlessFullscreen(bool value, bool persist = true) =>
-        Apply(VfxResolution, VolumetricSamples, SdfgiQuality, value, KillShotCamEnabled, persist);
+        Apply(VfxResolution, VolumetricSamples, SdfgiQuality, value, killShotCamEnabled: KillShotCamEnabled, persist: persist);
 
     public void SetKillShotCamEnabled(bool value, bool persist = true) =>
-        Apply(VfxResolution, VolumetricSamples, SdfgiQuality, BorderlessFullscreen, value, persist);
+        Apply(VfxResolution, VolumetricSamples, SdfgiQuality, BorderlessFullscreen, killShotCamEnabled: value, persist: persist);
 
     public void ResetToDefaults(bool persist = true) =>
         Apply(
