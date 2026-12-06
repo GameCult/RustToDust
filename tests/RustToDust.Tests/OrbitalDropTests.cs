@@ -1000,10 +1000,11 @@ namespace RustToDust.Tests
                         Assert.True(startAgl <= 160f, $"Case {c}: RetroBurn ignited in stratosphere at {startAgl:F1}m AGL");
                     }
 
-                    if (sion.TryGetBuildingAt(pod.X, pod.Z, 0f, out var bInside))
+                    var wallSurf = session.QueryDropSurface(pod.X, pod.Z, 0.15f, 400f);
+                    if (wallSurf.IsBuildingRoof)
                     {
-                        Assert.True(pod.Y >= bInside.RoofY - 0.1f,
-                            $"Case {c} tick {t}: pod breached wall of {bInside.Id} at Y={pod.Y:F2} < RoofY={bInside.RoofY:F2}");
+                        Assert.True(pod.Y >= wallSurf.SurfaceY - 0.1f,
+                            $"Case {c} tick {t}: pod breached wall/roof of {tall.Id} at Y={pod.Y:F2} < SurfaceY={wallSurf.SurfaceY:F2}");
                     }
 
                     if (touched)
