@@ -156,6 +156,12 @@ public partial class Hud : CanvasLayer
 
     private readonly List<string> _hintLines = new(2);
     private int _lastHintMode = -1;
+    private InputBindings? _inputBindings;
+    private string _cachedMoveLabel = "WASD";
+    private string _cachedInteractLabel = "E";
+    private string _cachedCrateHint = "Press [E] near crates.";
+    private string _cachedNetSuffix = "  •  [F9] NET";
+    private Label? _netTitleLabel;
 
     private IClientArenaSession? _latestSession;
     private string? _cachedChassisName;
@@ -173,14 +179,53 @@ public partial class Hud : CanvasLayer
         Func<IClientArenaSession?> getSession,
         Action<int, string> onEquipCargo,
         Func<float>? getCameraYaw = null,
-        Func<System.Numerics.Vector3, (bool Valid, bool InFront, Vector2 ScreenPos, System.Numerics.Vector3 CamLocal)>? projectWorld = null)
+        Func<System.Numerics.Vector3, (bool Valid, bool InFront, Vector2 ScreenPos, System.Numerics.Vector3 CamLocal)>? projectWorld = null,
+        InputBindings? inputBindings = null)
     {
         _getSession = getSession;
         _onEquipCargo = onEquipCargo;
         _getCameraYaw = getCameraYaw ?? (() => 0f);
         _projectWorld = projectWorld;
         Layer = 10;
+        if (inputBindings is not null)
+        {
+            BindInputBindings(inputBindings);
+        }
     }
+
+    public void BindInputBindings(InputBindings bindings)
+    {
+        if (ReferenceEquals(_inputBindings, bindings))
+        {
+            return;
+        }
+        if (_inputBindings is not null)
+        {
+            _inputBindings.Changed -= OnInputBindingsChanged;
+        }
+        _inputBindings = bindings;
+        _inputBindings.Changed += OnInputBindingsChanged;
+        OnInputBindingsChanged(_inputBindings);
+    }
+
+    private void OnInputBindingsChanged(InputBindings bindings)
+    {
+        _cachedMoveLabel = FormatMoveCluster(bindings);
+        _cachedInteractLabel = bindings.FormatShortLabel(InputActionId.Interact);
+        _cachedCrateHint = $"Press [{_cachedInteractLabel}] near crates.";
+        string netKey = bindings.FormatShortLabel(InputActionId.NetworkOverlay);
+        _cachedNetSuffix = $"  •  [{netKey}] NET";
+        if (_netTitleLabel is not null)
+        {
+            _netTitleLabel.Text = $"MULTIPLAYER LINK  [{netKey}]";
+        }
+        _lastHintMode = -1;
+        _lastPromptKey = int.MinValue;
+        _lastPodAglRounded = int.MinValue;
+        _dirtyEmit = true;
+    }
+
+    internal IReadOnlyList<string> HintLines => _hintLines;
 
     public HbGpuCanvas HbCanvas => _hbCanvas;
     public bool GarageExpanded => _garageExpanded;
@@ -965,19 +1010,19 @@ public partial class Hud : CanvasLayer
             {
                 sw.Append(net.StateLabel); sw.Append("  •  HUMANS ");
                 sw.AppendInt(net.ConnectedHumans); sw.Append("/"); sw.AppendInt(net.MaxHumans);
-                sw.Append("  •  [F9] NET");
+                sw.Append(_cachedNetSuffix);
                 netCol = CyanCol;
             }
             else if (net.Connected)
             {
                 sw.Append("PING "); sw.AppendInt(net.PingMs); sw.Append(" ms  •  HUMANS ");
                 sw.AppendInt(net.ConnectedHumans); sw.Append("/"); sw.AppendInt(net.MaxHumans);
-                sw.Append("  •  [F9] NET");
+                sw.Append(_cachedNetSuffix);
                 netCol = net.PingMs > 120 ? OrangeCol : CyanCol;
             }
             else
             {
-                sw.Append(net.StateLabel); sw.Append("  •  [F9] NET");
+                sw.Append(net.StateLabel); sw.Append(_cachedNetSuffix);
                 netCol = net.LastError is not null ? RedCol : OrangeCol;
             }
             _hbCanvas.DrawText(sw.Span, x, y + 11f, 11.8f, netCol, wght: 450f);
@@ -1510,7 +1555,7 @@ public partial class Hud : CanvasLayer
         if (grid.Cargo.Count == 0)
         {
             _hbCanvas.DrawText("No modules in rack.", cargoX, rowY + 11f, 10.5f, TextMuted, wght: 350f);
-            _hbCanvas.DrawText("Press [E] near crates.", cargoX, rowY + 24f, 10.5f, TextMuted, wght: 350f);
+            _hbCanvas.DrawText(_cachedCrateHint, cargoX, rowY + 24f, 10.5f, TextMuted, wght: 350f);
         }
         else
         {
@@ -2214,7 +2259,7 @@ public partial class Hud : CanvasLayer
             _lastPodVertRounded = velR;
             _lastPodBurn = burn;
 
-            _cachedPromptText = $"ORBITAL INSERTION — ALT {aglR}m | HORIZ {horR} m/s | VERT {velR} m/s | [WASD] STEER"
+            _cachedPromptText = $"ORBITAL INSERTION — ALT {aglR}m | HORIZ {horR} m/s | VERT {velR} m/s | [{_cachedMoveLabel}] STEER"
                 + (burn ? "  [RETRO BURN]" : "");
             WrapTextInto(_cachedPromptText, 344f, 12f, 550f, _promptLines);
             return;
@@ -2236,7 +2281,7 @@ public partial class Hud : CanvasLayer
         }
         _lastPromptKey = promptKey;
 
-        _cachedPromptText = BuildInteractionPrompt(player, nearest);
+        _cachedPromptText = BuildInteractionPrompt(player, nearest, _cachedInteractLabel);
         if (string.IsNullOrEmpty(_cachedPromptText))
         {
             _promptLines.Clear();
@@ -2247,7 +2292,7 @@ public partial class Hud : CanvasLayer
         }
     }
 
-    private static string BuildInteractionPrompt(ContenderState player, GroundDrop? nearest)
+    private static string BuildInteractionPrompt(ContenderState player, GroundDrop? nearest, string interactKey)
     {
         if (nearest is null) return string.Empty;
         if (nearest.Module is { } mod)
@@ -2256,17 +2301,17 @@ public partial class Hud : CanvasLayer
             if (mod.Procedural is { } proc)
             {
                 string action = freeHp is not null
-                    ? $"[E] Bolt [{proc.ManufacturerLabel}] {mod.Name} -> {freeHp.Id}"
-                    : $"[E] Loot [{proc.ManufacturerLabel}] {mod.Name}";
+                    ? $"[{interactKey}] Bolt [{proc.ManufacturerLabel}] {mod.Name} -> {freeHp.Id}"
+                    : $"[{interactKey}] Loot [{proc.ManufacturerLabel}] {mod.Name}";
                 return $"{action}\n{proc.SummaryLine1} | {proc.SummaryLine2}";
             }
             return freeHp is not null
-                ? $"[E] Bolt {(mod.IsImperial ? "IMPERIAL " : "")}{mod.Name} -> {freeHp.Id}"
-                : $"[E] Loot {(mod.IsImperial ? "IMPERIAL " : "")}{mod.Name}";
+                ? $"[{interactKey}] Bolt {(mod.IsImperial ? "IMPERIAL " : "")}{mod.Name} -> {freeHp.Id}"
+                : $"[{interactKey}] Loot {(mod.IsImperial ? "IMPERIAL " : "")}{mod.Name}";
         }
         if (nearest.Chassis is { } ch)
         {
-            return $"[E] Swap to {ch.Name} ({ch.Plane})";
+            return $"[{interactKey}] Swap to {ch.Name} ({ch.Plane})";
         }
         return string.Empty;
     }
@@ -2280,13 +2325,48 @@ public partial class Hud : CanvasLayer
         }
         _lastHintMode = mode;
 
+        var b = _inputBindings;
+        string move = b is not null ? FormatMoveCluster(b) : "WASD";
+        string zoom = b is not null ? FormatZoomCluster(b) : "Wheel";
+        string fire = b?.FormatShortLabel(InputActionId.FireGroup1) ?? "LMB";
+        string vtolUp = b?.FormatShortLabel(InputActionId.VtolAscend) ?? "SPC";
+        string vtolDn = b?.FormatShortLabel(InputActionId.VtolDescend) ?? "C";
+        string interact = b?.FormatShortLabel(InputActionId.Interact) ?? "E";
+        string garage = b?.FormatShortLabel(InputActionId.ToggleGarage) ?? "TAB";
+        string map = b?.FormatShortLabel(InputActionId.ToggleMap) ?? "M";
+        string net = b?.FormatShortLabel(InputActionId.NetworkOverlay) ?? "F9";
+
         string hint = mode switch
         {
-            0 => "WASD Steer Pod | Mouse Look | Retro-Burn Auto | Wheel Zoom",
-            1 => "WASD Fly | Space/C Alt | Mouse Aim | LMB Fire | E Bolt | Tab Garage | M Map | F9 Net",
-            _ => "WASD Drive | Mouse Aim | LMB Fire | E Bolt | Tab Garage | M Map | F9 Net | Wheel Zoom"
+            0 => $"{move} Steer Pod | Mouse Look | Retro-Burn Auto | {zoom} Zoom",
+            1 => $"{move} Fly | {vtolUp}/{vtolDn} Alt | Mouse Aim | {fire} Fire | {interact} Bolt | {garage} Garage | {map} Map | {net} Net",
+            _ => $"{move} Drive | Mouse Aim | {fire} Fire | {interact} Bolt | {garage} Garage | {map} Map | {net} Net | {zoom} Zoom"
         };
         WrapTextInto(hint, 376f, 10.0f, 350f, _hintLines);
+    }
+
+    private static string FormatMoveCluster(InputBindings b)
+    {
+        string f = b.FormatShortLabel(InputActionId.MoveForward);
+        string l = b.FormatShortLabel(InputActionId.SteerLeft);
+        string bk = b.FormatShortLabel(InputActionId.MoveBack);
+        string r = b.FormatShortLabel(InputActionId.SteerRight);
+        if (f == "W" && l == "A" && bk == "S" && r == "D")
+        {
+            return "WASD";
+        }
+        return $"{f}{l}{bk}{r}";
+    }
+
+    private static string FormatZoomCluster(InputBindings b)
+    {
+        var zi = b.GetPrimary(InputActionId.CameraZoomIn);
+        var zo = b.GetPrimary(InputActionId.CameraZoomOut);
+        if (zi.Kind == InputDeviceKind.MouseWheel && zo.Kind == InputDeviceKind.MouseWheel)
+        {
+            return "Wheel";
+        }
+        return $"{b.FormatShortLabel(InputActionId.CameraZoomIn)}/{b.FormatShortLabel(InputActionId.CameraZoomOut)}";
     }
 
     private ReadOnlySpan<char> TruncateWithEllipsis(string text, float maxWidthPx, float fontSizePx, float wght, char[] scratch)
@@ -2680,14 +2760,14 @@ public partial class Hud : CanvasLayer
         headRow.AddThemeConstantOverride("separation", 8);
         vbox.AddChild(headRow);
 
-        var title = new Label
+        _netTitleLabel = new Label
         {
-            Text = "MULTIPLAYER LINK  [F9]",
+            Text = $"MULTIPLAYER LINK  [{(_inputBindings?.FormatShortLabel(InputActionId.NetworkOverlay) ?? "F9")}]",
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
         };
-        title.AddThemeColorOverride("font_color", CyanCol);
-        title.AddThemeFontSizeOverride("font_size", 13);
-        headRow.AddChild(title);
+        _netTitleLabel.AddThemeColorOverride("font_color", CyanCol);
+        _netTitleLabel.AddThemeFontSizeOverride("font_size", 13);
+        headRow.AddChild(_netTitleLabel);
 
         _netModeBadge = new Label { Text = "SOLO" };
         _netModeBadge.AddThemeColorOverride("font_color", OliveCol);
