@@ -659,9 +659,9 @@ namespace RustToDust.Tests
                 client.BeginRenderFrame(1.0 / 60.0, 1f);
                 while (srv.TryReceiveOnce(out var frame) && frame is not null)
                 {
-                    if (string.Equals(frame.ChannelId, SnapshotCodec.ChannelSchema, StringComparison.Ordinal))
+                    if (string.Equals(frame.Frame.ChannelId, SnapshotCodec.ChannelSchema, StringComparison.Ordinal))
                     {
-                        var rt = SnapshotCodec.Unwrap(frame.Payload);
+                        var rt = SnapshotCodec.Unwrap(frame.Frame.Payload);
                         if (SnapshotCodec.DeserializeSchemaMessage(rt.Payload) is JoinReqMsg)
                         {
                             connectedPeer = frame.Peer;
