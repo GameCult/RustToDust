@@ -397,7 +397,14 @@ namespace RustToDust.Tests
                 combatSession.SetContenderPose(victim.Id, 0f, 35f, yaw: MathF.PI);
                 victim.RespawnsRemaining = 0;
                 // Weaken victim core/armor so combat finishes cleanly within 8s
-                victim.Grid.ApplyHit(0f, 1f, 0.5f, 330f, 0f);
+                for (int y = 0; y < victim.Grid.Spec.Height; y++)
+                {
+                    for (int x = 0; x < victim.Grid.Spec.Width; x++)
+                    {
+                        victim.Grid.Armor[x, y] = 0f;
+                    }
+                }
+                victim.Grid.ApplyReplicatedDamage(0, 0, 0f, 18f, 0f, victim.Grid.HitSequence + 1);
                 Assert.True(victim.Alive);
 
                 int upgradesBefore = attacker.UpgradesCompleted;
