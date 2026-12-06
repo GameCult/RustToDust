@@ -21,6 +21,7 @@ namespace RustToDust.Ymir
 
         private readonly Box3DSoaBodyHandle[] _treeHandles = new Box3DSoaBodyHandle[MaxTiles];
         private readonly bool[] _treeResidentFlags = new bool[MaxTiles];
+        private readonly bool[] _treeTileActivated = new bool[MaxTiles];
         private readonly int[] _syncedTreeVersions = new int[MaxTiles];
         private readonly List<Vector3> _scratchTreeVerts = new(512);
         private readonly List<int> _scratchTreeIndices = new(1536);
@@ -73,6 +74,7 @@ namespace RustToDust.Ymir
 
             Array.Clear(_treeHandles);
             Array.Clear(_treeResidentFlags);
+            Array.Clear(_treeTileActivated);
             Array.Clear(_syncedTreeVersions);
             ResidentTreeTileCount = 0;
         }
@@ -172,7 +174,7 @@ namespace RustToDust.Ymir
 
             int idx = tz * SionTreeCatalog.TileGrid + tx;
             int curVer = trees.TileColVersions[idx];
-            if (_treeResidentFlags[idx] && _syncedTreeVersions[idx] == curVer)
+            if (_treeTileActivated[idx] && _syncedTreeVersions[idx] == curVer)
             {
                 return false;
             }
@@ -203,6 +205,7 @@ namespace RustToDust.Ymir
                 ResidentTreeTileCount++;
             }
 
+            _treeTileActivated[idx] = true;
             _syncedTreeVersions[idx] = curVer;
             return true;
         }
@@ -226,13 +229,17 @@ namespace RustToDust.Ymir
                 {
                     int idx = tz * grid + tx;
                     bool keep = needed[idx] || (!immediate.IsEmpty && immediate[idx]);
-                    if (_treeResidentFlags[idx] && !keep)
+                    if (_treeTileActivated[idx] && !keep)
                     {
-                        world.RemoveBody(_treeHandles[idx]);
-                        _treeHandles[idx] = default;
-                        _treeResidentFlags[idx] = false;
+                        if (_treeResidentFlags[idx])
+                        {
+                            world.RemoveBody(_treeHandles[idx]);
+                            _treeHandles[idx] = default;
+                            _treeResidentFlags[idx] = false;
+                            ResidentTreeTileCount--;
+                        }
+                        _treeTileActivated[idx] = false;
                         _syncedTreeVersions[idx] = 0;
-                        ResidentTreeTileCount--;
                     }
                 }
             }
@@ -244,7 +251,7 @@ namespace RustToDust.Ymir
                     for (int tx = 0; tx < grid; tx++)
                     {
                         int idx = tz * grid + tx;
-                        if (immediate[idx] && !_treeResidentFlags[idx])
+                        if (immediate[idx] && !_treeTileActivated[idx])
                         {
                             EnsureTreeTileResident(world, trees, tx, tz);
                         }
@@ -262,7 +269,7 @@ namespace RustToDust.Ymir
                         return;
                     }
                     int idx = tz * grid + tx;
-                    if (needed[idx] && !_treeResidentFlags[idx])
+                    if (needed[idx] && !_treeTileActivated[idx])
                     {
                         if (EnsureTreeTileResident(world, trees, tx, tz))
                         {
@@ -289,7 +296,7 @@ namespace RustToDust.Ymir
                     int idx = tz * grid + tx;
                     if (trees.TileColVersions[idx] != _syncedTreeVersions[idx])
                     {
-                        if (!_treeResidentFlags[idx])
+                        if (!_treeTileActivated[idx])
                         {
                             _syncedTreeVersions[idx] = trees.TileColVersions[idx];
                             continue;
@@ -332,13 +339,17 @@ namespace RustToDust.Ymir
                 for (int tx = 0; tx < grid; tx++)
                 {
                     int idx = tz * grid + tx;
-                    if (_treeResidentFlags[idx] && (tx < minTx || tx > maxTx || tz < minTz || tz > maxTz))
+                    if (_treeTileActivated[idx] && (tx < minTx || tx > maxTx || tz < minTz || tz > maxTz))
                     {
-                        world.RemoveBody(_treeHandles[idx]);
-                        _treeHandles[idx] = default;
-                        _treeResidentFlags[idx] = false;
+                        if (_treeResidentFlags[idx])
+                        {
+                            world.RemoveBody(_treeHandles[idx]);
+                            _treeHandles[idx] = default;
+                            _treeResidentFlags[idx] = false;
+                            ResidentTreeTileCount--;
+                        }
+                        _treeTileActivated[idx] = false;
                         _syncedTreeVersions[idx] = 0;
-                        ResidentTreeTileCount--;
                     }
                 }
             }

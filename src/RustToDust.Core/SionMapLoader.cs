@@ -107,12 +107,15 @@ namespace RustToDust.Core
             _baseDem = baseDem;
             BaseDemMinY = baseDemMinY;
             BaseDemScale = baseDemScale;
-            AssetFingerprint = !string.IsNullOrWhiteSpace(metadata.DemAssetHash)
-                ? $"sion:{metadata.DemAssetHash}"
-                : $"sion:{metadata.GridRes}:{metadata.CellSizeMeters:F3}";
             _buildings = buildings;
             CollisionMeshes = collisionMeshes;
             Trees = trees ?? SionTreeCatalog.Empty;
+            string baseFingerprint = !string.IsNullOrWhiteSpace(metadata.DemAssetHash)
+                ? $"sion:{metadata.DemAssetHash}"
+                : $"sion:{metadata.GridRes}:{metadata.CellSizeMeters:F3}";
+            AssetFingerprint = !string.IsNullOrEmpty(Trees.AssetHash)
+                ? $"{baseFingerprint}:trees:{Trees.AssetHash}"
+                : baseFingerprint;
 
             _halfExtent = metadata.SizeMeters * 0.5f;
             _cellSize = metadata.SizeMeters / SpatialGridRes;

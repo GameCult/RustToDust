@@ -90,11 +90,17 @@ void vertex() {
 	float phase = INSTANCE_CUSTOM.g * 6.2831853 + dot(world_pos.xz, vec2(0.11, 0.17));
 	float sway = sin(TIME * 1.6 + phase) * 0.22 * top_w * top_w;
 	vec3 flow_uv = (world_pos - rtd_flow_origin) * rtd_flow_inv_extent;
-	if (all(greaterThanEqual(flow_uv, vec3(0.0))) && all(lessThanEqual(flow_uv, vec3(1.0)))) {
-		vec4 fs = textureLod(rtd_flow_field, flow_uv, 0.0);
-		offset += fs.rgb * (0.04 * top_w);
+	vec3 edge_fade = smoothstep(vec3(0.0), vec3(0.10), flow_uv) *
+		smoothstep(vec3(1.0), vec3(0.90), flow_uv);
+	float in_flow = edge_fade.x * edge_fade.y * edge_fade.z;
+	vec3 local_flow = vec3(0.0);
+	if (in_flow > 0.001) {
+		vec4 fs = textureLod(rtd_flow_field, clamp(flow_uv, vec3(0.0), vec3(1.0)), 0.0);
+		vec3 flow_local = (inverse(MODEL_MATRIX) * vec4(fs.rgb, 0.0)).xyz;
+		local_flow = flow_local * ((0.04 + fs.a * 0.10) * in_flow * top_w);
 	}
-	offset += normalize(ambient_wind_dir * mat3(MODEL_MATRIX)) * sway;
+	vec3 ambient_local = normalize((inverse(MODEL_MATRIX) * vec4(ambient_wind_dir, 0.0)).xyz);
+	offset += ambient_local * (sway * mix(1.0, 0.5, in_flow)) + local_flow;
 
 	vec3 vertex_to_camera = pivot_to_camera - offset;
 	uv_a = frame_uv(direction_a, pivot_to_camera, vertex_to_camera);

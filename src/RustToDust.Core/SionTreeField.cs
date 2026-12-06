@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Numerics;
+using System.Security.Cryptography;
 
 namespace RustToDust.Core
 {
@@ -65,11 +66,12 @@ namespace RustToDust.Core
         private readonly SionTreePlacement[] _trees;
         private readonly int[][] _tileTreeIndices;
 
-        public static readonly SionTreeCatalog Empty = new(Array.Empty<SionTreePlacement>());
+        public static readonly SionTreeCatalog Empty = new(Array.Empty<SionTreePlacement>(), string.Empty);
 
-        public SionTreeCatalog(SionTreePlacement[] trees)
+        public SionTreeCatalog(SionTreePlacement[] trees, string assetHash = "")
         {
             _trees = trees ?? throw new ArgumentNullException(nameof(trees));
+            AssetHash = assetHash ?? string.Empty;
             var buckets = new List<int>[TileCount];
             for (int i = 0; i < TileCount; i++)
             {
@@ -102,6 +104,7 @@ namespace RustToDust.Core
         }
 
         public int Count => _trees.Length;
+        public string AssetHash { get; }
         public IReadOnlyList<SionTreePlacement> Trees => _trees;
         public ReadOnlySpan<SionTreePlacement> AsSpan() => _trees;
 
@@ -165,7 +168,8 @@ namespace RustToDust.Core
                 offset += RecordBytes;
             }
 
-            return new SionTreeCatalog(trees);
+            string assetHash = Convert.ToHexString(SHA256.HashData(raw)).Substring(0, 16).ToLowerInvariant();
+            return new SionTreeCatalog(trees, assetHash);
         }
     }
 
@@ -176,11 +180,12 @@ namespace RustToDust.Core
     {
         public const float MinColliderTrunkRadiusM = 0.20f;
         public const float WalkerTrampleMaxTrunkRadiusM = 0.30f;
-        public const float HeavyWalkerMinMassKg = 30_000f;
+        public const float HeavyWalkerMinMassKg = 3_200f;
 
         private readonly SionTreeCatalog _catalog;
         private readonly byte[] _packedStates;
         private readonly int[] _tileColVersions = new int[SionTreeCatalog.TileCount];
+        private readonly Dictionary<ushort, float> _treeDamage = new();
 
         public SionTreeDestructionState(SionTreeCatalog catalog)
         {
@@ -260,6 +265,7 @@ namespace RustToDust.Core
                 }
             }
 
+            _treeDamage.Clear();
             if (anyChanged)
             {
                 Array.Clear(_packedStates);
@@ -331,18 +337,34 @@ namespace RustToDust.Core
                         }
 
                         float dist = MathF.Sqrt(distSq);
-                        float atten = MathF.Max(0f, 1f - dist / effectiveRadius);
+                        float shellDist = MathF.Max(0f, dist - t.TrunkRadiusM);
+                        float atten = MathF.Max(0f, 1f - shellDist / effectiveRadius);
                         float impulse = blastDamage * atten;
-                        float snapThreshold = 45f + t.TrunkRadiusM * 220f;
+                        if (impulse <= 0f && blastDamage < 25f)
+                        {
+                            continue;
+                        }
+                        float snapThreshold = 35f + t.TrunkRadiusM * 180f;
+                        float totalDmg = _treeDamage.TryGetValue(t.TreeId, out float prevDmg)
+                            ? prevDmg + impulse
+                            : impulse;
 
                         SionTreeState targetState = cur;
-                        if ((dist <= snapCoreRadius && blastDamage >= 65f) || impulse >= snapThreshold)
+                        if ((dist <= snapCoreRadius && blastDamage >= 65f) || totalDmg >= snapThreshold)
                         {
                             targetState = SionTreeState.Snapped;
+                            _treeDamage.Remove(t.TreeId);
                         }
-                        else if (cur == SionTreeState.Intact && blastDamage >= 25f)
+                        else
                         {
-                            targetState = SionTreeState.Charred;
+                            if (impulse > 0f)
+                            {
+                                _treeDamage[t.TreeId] = totalDmg;
+                            }
+                            if (cur == SionTreeState.Intact && blastDamage >= 25f)
+                            {
+                                targetState = SionTreeState.Charred;
+                            }
                         }
 
                         if (targetState != cur && SetState(t.TreeId, targetState))
