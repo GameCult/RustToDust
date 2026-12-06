@@ -142,8 +142,11 @@ public sealed class KillShotCamTests
         Assert.Equal(KillCamTargetKind.Contender, cam.TargetKind);
         Assert.Equal(1, cam.TargetId);
 
-        // Complete at 11.95s
-        cam.Step(1.95f, session, realTimeSec: 11.95f);
+        // Complete at 11.95s (step in <=0.25s frames matching KillShotCamController dt clamp)
+        for (int s = 0; s < 13; s++)
+        {
+            cam.Step(0.15f, session, realTimeSec: 10.0f + (s + 1) * 0.15f);
+        }
         Assert.False(cam.IsActive);
         Assert.Equal(KillShotCamCancelReason.Completed, cam.LastCancelReason);
 
@@ -442,7 +445,10 @@ public sealed class KillShotCamTests
         float startAz = cam.OrbitAzimuthRad;
         victim.X = 12f;
         victim.Z = 48f;
-        cam.Step(0.95f, session, realTimeSec: 10.95f);
+        for (int s = 0; s < 10; s++)
+        {
+            cam.Step(0.095f, session, realTimeSec: 10.0f + (s + 1) * 0.095f);
+        }
 
         Assert.Equal(12f, cam.AnchorPos.X, precision: 2);
         Assert.Equal(48f, cam.AnchorPos.Z, precision: 2);
