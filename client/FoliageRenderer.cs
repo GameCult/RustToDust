@@ -17,7 +17,7 @@ public partial class FoliageRenderer : Node3D
     public const float Lod0MaxDistanceM = 28f;
     public const float Lod1MaxDistanceM = 76f;
     public const float Lod2MaxDistanceM = 230f;
-    public const float ImpostorMaxDistanceM = 1450f;
+    public const float ImpostorMaxDistanceM = 2200f;
     public const float StumpMaxDistanceM = 230f;
     private const float RebuildMoveThresholdSq = 8.0f * 8.0f;
     private const float RebuildTurnCosThreshold = 0.866f; // ~30 degrees
@@ -65,8 +65,8 @@ public partial class FoliageRenderer : Node3D
         public Color CustomDataBase; // (0, phase, height, 1)
     }
 
-    private readonly List<TreeArchetype> _archetypes = new(17);
-    private readonly int[,] _archetypeLookup = new int[10, 2];
+    private readonly List<TreeArchetype> _archetypes = new(21);
+    private readonly int[,] _archetypeLookup = new int[10, 3];
     private readonly Dictionary<string, Texture2D> _textureCache = new(StringComparer.OrdinalIgnoreCase);
     private Shader _leavesShader = null!;
     private Shader _barkShader = null!;
@@ -95,7 +95,7 @@ public partial class FoliageRenderer : Node3D
     {
         for (int s = 0; s < 10; s++)
         {
-            for (int v = 0; v < 2; v++)
+            for (int v = 0; v < 3; v++)
             {
                 _archetypeLookup[s, v] = -1;
             }
@@ -151,7 +151,7 @@ public partial class FoliageRenderer : Node3D
             }
         }
         error = string.Empty;
-        return _archetypes.Count == 17;
+        return _archetypes.Count >= 21;
     }
 
     public void Sync(MatchState state, Vector3 camPos)
@@ -303,6 +303,24 @@ public partial class FoliageRenderer : Node3D
             var impMat = new ShaderMaterial { Shader = _impostorShader };
             string impAlbPath = Path.Combine(treesDir, impAlbRel);
             string impNrmPath = Path.Combine(treesDir, impNrmRel);
+            if (!File.Exists(impAlbPath) || !File.Exists(impNrmPath))
+            {
+                string v0Prefix = speciesId switch
+                {
+                    0 => "pinus_sylvestris_v0",
+                    1 => "quercus_pubescens_v0",
+                    2 => "populus_nigra_v0",
+                    5 => "picea_abies_v0",
+                    _ => "pinus_sylvestris_v0",
+                };
+                string fbAlb = Path.Combine(treesDir, v0Prefix + "_impostor_albedo.png");
+                string fbNrm = Path.Combine(treesDir, v0Prefix + "_impostor_normal.png");
+                if (File.Exists(fbAlb) && File.Exists(fbNrm))
+                {
+                    impAlbPath = fbAlb;
+                    impNrmPath = fbNrm;
+                }
+            }
             if (File.Exists(impAlbPath) && File.Exists(impNrmPath))
             {
                 impMat.SetShaderParameter("albedo_texture", LoadTextureCached(impAlbPath));
@@ -334,7 +352,7 @@ public partial class FoliageRenderer : Node3D
             };
 
             arch.BucketLod0 = CreateBucket($"{slug}_LOD0", arch.Lod0, castShadows: true, visibilityEndM: Lod0MaxDistanceM + 8f);
-            if (variant == 0)
+            if (variant == 0 || variant == 2)
             {
                 arch.BucketLod1 = CreateBucket($"{slug}_LOD1", arch.Lod1, castShadows: false, visibilityEndM: Lod1MaxDistanceM + 10f);
                 arch.BucketLod2 = CreateBucket($"{slug}_LOD2", arch.Lod2, castShadows: false, visibilityEndM: Lod2MaxDistanceM + 12f);
@@ -345,7 +363,7 @@ public partial class FoliageRenderer : Node3D
 
             int idx = _archetypes.Count;
             _archetypes.Add(arch);
-            if ((uint)speciesId < 10 && (uint)variant < 2)
+            if ((uint)speciesId < 10 && (uint)variant < 3)
             {
                 _archetypeLookup[speciesId, variant] = idx;
             }
@@ -355,7 +373,7 @@ public partial class FoliageRenderer : Node3D
         {
             var arch = _archetypes[a];
             int canon = _archetypeLookup[Math.Clamp(arch.SpeciesId, 0, 9), 0];
-            arch.CanonicalArchIdx = canon >= 0 ? canon : a;
+            arch.CanonicalArchIdx = (arch.Variant == 2) ? a : (canon >= 0 ? canon : a);
         }
 
         _assetsLoaded = _archetypes.Count > 0;
@@ -399,7 +417,7 @@ public partial class FoliageRenderer : Node3D
         {
             var t = trees[i];
             int sp = Math.Clamp((int)t.Species, 0, 9);
-            int vr = Math.Clamp((int)t.Variant, 0, 1);
+            int vr = Math.Clamp((int)t.Variant, 0, 2);
             int archIdx = _archetypeLookup[sp, vr];
             if (archIdx < 0)
             {
@@ -584,8 +602,8 @@ public partial class FoliageRenderer : Node3D
         }
 
         var tightAabb = new Aabb(
-            new Vector3(minX - 14f, minY - 2f, minZ - 14f),
-            new Vector3((maxX - minX) + 28f, (maxY - minY) + 42f, (maxZ - minZ) + 28f));
+            new Vector3(minX - 18f, minY - 2f, minZ - 18f),
+            new Vector3((maxX - minX) + 36f, (maxY - minY) + 42f, (maxZ - minZ) + 36f));
         bucket.MultiMesh.CustomAabb = tightAabb;
         bucket.Instance.CustomAabb = tightAabb;
 

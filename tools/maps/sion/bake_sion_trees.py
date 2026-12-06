@@ -402,23 +402,19 @@ def main() -> None:
 
     bldg_data = json.loads((sion_dir / "buildings_manifest.json").read_text(encoding="utf-8"))
     bldg_boxes = []
-    bldg_boxes_padded = []
     for b in bldg_data["buildings"]:
         cx, _, cz = b["center"]
         hx, _, hz = b["size"][0] * 0.5, b["size"][1] * 0.5, b["size"][2] * 0.5
         bldg_boxes.append(shp_box(cx - hx, cz - hz, cx + hx, cz + hz))
-        bldg_boxes_padded.append(shp_box(cx - hx - 1.2, cz - hz - 1.2, cx + hx + 1.2, cz + hz + 1.2))
     bldg_tree = STRtree(bldg_boxes)
-    bldg_pad_tree = STRtree(bldg_boxes_padded)
 
-    def is_blocked_xz(wx: float, wz: float, pad: bool = True) -> bool:
+    def is_blocked_xz(wx: float, wz: float, pad: bool = True, pad_m: float = 1.2) -> bool:
         if abs(wx) >= HALF_EXTENT_M - 3.0 or abs(wz) >= HALF_EXTENT_M - 3.0:
             return True
         if sample_bilinear(water_grid, wx, wz) >= 0.40:
             return True
-        pt = Point(wx, wz)
-        tree = bldg_pad_tree if pad else bldg_tree
-        hits = tree.query(pt, predicate="intersects")
+        query_geom = shp_box(wx - pad_m, wz - pad_m, wx + pad_m, wz + pad_m) if pad else Point(wx, wz)
+        hits = bldg_tree.query(query_geom, predicate="intersects")
         return len(hits) > 0
 
     print("[TreeBaker] Fetching/caching Swisstopo COGs (VHM 2022, waldmischungsgrad, uferbestockung)...")
@@ -437,7 +433,7 @@ def main() -> None:
     for g_bytes, obj in zip(bb_geoms, bb_fields[bb_obj_idx]):
         if obj in (12, 13, 6, 14):  # Wald, Wald offen, Gebueschwald, Gehoelz
             forest_polys.append(shp_wkb.loads(g_bytes))
-        elif obj in (1, 2):  # Stehendes / Fliessgewaesser
+        elif obj in (5, 10):  # Fliessgewaesser, Stehendes Gewaesser (Cut 13f-3b fix: was (1,2) Fels!)
             water_polys.append(shp_wkb.loads(g_bytes))
     forest_tree = STRtree(forest_polys) if forest_polys else None
     tlm_water_tree = STRtree(water_polys) if water_polys else None
@@ -445,10 +441,27 @@ def main() -> None:
     na_meta, _, na_geoms, na_fields = pyogrio.raw.read(str(gdb_path), layer="TLM_NUTZUNGSAREAL", bbox=bbox)
     na_obj_idx = list(na_meta["fields"]).index("OBJEKTART")
     orchard_polys = []
+    park_polys = []
     for g_bytes, obj in zip(na_geoms, na_fields[na_obj_idx]):
         if obj == 15:  # Obstanlage
             orchard_polys.append(shp_wkb.loads(g_bytes))
+        elif obj in (16, 6):  # Oeff. Parkareal, Friedhof
+            park_polys.append(shp_wkb.loads(g_bytes))
     orchard_tree = STRtree(orchard_polys) if orchard_polys else None
+    park_tree = STRtree(park_polys) if park_polys else None
+
+    st_meta, _, st_geoms, st_fields = pyogrio.raw.read(
+        str(gdb_path), layer="TLM_STRASSE", bbox=bbox, columns=["OBJEKTART", "KUNSTBAUTE"]
+    )
+    st_obj_idx = list(st_meta["fields"]).index("OBJEKTART")
+    st_kun_idx = list(st_meta["fields"]).index("KUNSTBAUTE")
+    arterial_lines = []
+    for g_bytes, obj, kun in zip(st_geoms, st_fields[st_obj_idx], st_fields[st_kun_idx]):
+        if int(kun) == 1000:
+            continue
+        if int(obj) in (0, 1, 2, 6, 8, 20):  # A9 Autobahn, Ausfahrt/Einfahrt, Route d'Aproz & major arterials
+            arterial_lines.append(shp_wkb.loads(g_bytes))
+    arterial_tree = STRtree(arterial_lines) if arterial_lines else None
 
     def is_in_tlm_water(e: float, n: float) -> bool:
         if tlm_water_tree is None:
@@ -459,6 +472,16 @@ def main() -> None:
         if orchard_tree is None:
             return False
         return len(orchard_tree.query(Point(e, n), predicate="intersects")) > 0
+
+    def is_in_park(e: float, n: float) -> bool:
+        if park_tree is None:
+            return False
+        return len(park_tree.query(Point(e, n), predicate="intersects")) > 0
+
+    def is_near_arterial(e: float, n: float, dist_m: float = 26.0) -> bool:
+        if arterial_tree is None:
+            return False
+        return len(arterial_tree.query(shp_box(e - dist_m, n - dist_m, e + dist_m, n + dist_m), predicate="intersects")) > 0
 
     placed: list[dict] = []
     # Spatial hash grid (cell = 8m) for fast min-spacing deduplication
@@ -539,7 +562,7 @@ def main() -> None:
     # Prioritize orchard trees and dominant canopy heights deterministically across the valley
     ein_candidates.sort(key=lambda item: (0 if is_in_orchard(item[0], item[1]) else 1, -item[4], item[0], item[1]))
     ein_count = 0
-    ein_cap = 3800
+    ein_cap = 1500
     for e, n, wx, wz, vhm_h in ein_candidates:
         if len(placed) >= MAX_TREES or ein_count >= ein_cap:
             break
@@ -560,18 +583,42 @@ def main() -> None:
         var = 0 if ((int(round(e * 10)) + int(round(n * 10))) & 1) == 0 else 1
         add_tree(wx, wz, h, rad, sp, var, u * math.tau)
         ein_count += 1
-    print(f"  Placed {ein_count} TLM_EINZELBAUM trees (from {len(ein_candidates)} valid points)")
+    print(f"  Placed {ein_count} TLM_EINZELBAUM trees (from {len(ein_candidates)} valid points, cap={ein_cap})")
 
-    # 3. 0.5 m LiDAR NFI VHM canopy maxima inside TLM_BODENBEDECKUNG forest & uferbestockung
-    # Find local maxima on the 0.5m VHM grid (window 15 px = 7.5m spacing)
-    vhm_clean = np.where((vhm_arr >= 4.5) & (vhm_arr <= 38.0), vhm_arr, 0.0)
-    local_max = maximum_filter(vhm_clean, size=15)
-    peaks = np.argwhere((vhm_clean >= 4.5) & (vhm_clean == local_max))
-    # Sort peaks by height descending so dominant canopy tops win budget up to MAX_TREES
+    # 3. MW5-style overlapping variant=2 copses (5.5-7.5m spacing) across forests, Valere/Tourbillon slopes,
+    #    Rhone riparian belts, A9/Route d'Aproz embankments & large urban parks
+    COPSE_SPECIES = (SP_PINUS_SYLVESTRIS, SP_QUERCUS_PUBESCENS, SP_POPULUS_NIGRA, SP_PICEA_ABIES)
+
+    def resolve_copse_species_and_variant(
+        wx: float, wz: float, e: float, n: float, ground_y: float, slope: float,
+        conifer: float, is_rip: bool, is_orch: bool, is_park: bool, is_embankment: bool, rock: float, u: float
+    ) -> tuple[int, float, int]:
+        if is_orch:
+            return SP_MALUS_ORCHARD, 0.14 + 0.06 * u, (0 if u < 0.5 else 1)
+        sp, rad = classify_species(wx, wz, e, n, ground_y, slope, conifer, is_rip, False, rock, u)
+        if sp not in COPSE_SPECIES:
+            if is_rip or is_embankment or ground_y < 18.0:
+                sp = SP_POPULUS_NIGRA if u < 0.52 else SP_QUERCUS_PUBESCENS
+                rad = 0.28 + 0.12 * u
+            elif ground_y > 85.0 or conifer >= 55.0:
+                sp = SP_PICEA_ABIES if u < 0.50 else SP_PINUS_SYLVESTRIS
+                rad = 0.28 + 0.12 * u
+            else:
+                sp = SP_QUERCUS_PUBESCENS if u < 0.55 else SP_PINUS_SYLVESTRIS
+                rad = 0.27 + 0.12 * u
+        if is_park and sp == SP_PINUS_SYLVESTRIS and ground_y < 20.0:
+            sp = SP_QUERCUS_PUBESCENS
+        return sp, rad, 2
+
+    # 3a. 0.5 m LiDAR NFI VHM canopy maxima (window 11 px = 5.5m)
+    vhm_clean = np.where((vhm_arr >= 4.0) & (vhm_arr <= 38.0), vhm_arr, 0.0)
+    local_max = maximum_filter(vhm_clean, size=11)
+    peaks = np.argwhere((vhm_clean >= 4.0) & (vhm_clean == local_max))
     peak_heights = vhm_clean[peaks[:, 0], peaks[:, 1]]
     order = np.argsort(-peak_heights)
 
     forest_count = 0
+    copse_count = 0
     for idx in order:
         if len(placed) >= MAX_TREES:
             break
@@ -583,31 +630,98 @@ def main() -> None:
             continue
         wx = e - cE
         wz = cN - n
-        if too_close(wx, wz, 8.0):
+        if is_blocked_xz(wx, wz, pad=True, pad_m=3.0) or is_in_tlm_water(e, n):
             continue
-        if is_blocked_xz(wx, wz, pad=True) or is_in_tlm_water(e, n):
+        if sample_bilinear(asphalt_grid, wx, wz) >= 0.35:
             continue
-        if sample_bilinear(asphalt_grid, wx, wz) >= 0.55:
+
+        ground_y = sample_bilinear(hm, wx, wz)
+        rock = sample_bilinear(rock_grid, wx, wz)
+        if rock >= 0.55:
             continue
 
         ufer = sample_cog(ufer_arr, ufer_ox, ufer_ny, ufer_sx, ufer_sy, e, n)
         in_forest = forest_tree is not None and len(forest_tree.query(Point(e, n), predicate="intersects")) > 0
         is_rip = (1.0 <= ufer <= 105.0) and ((int(round(ufer)) % 100) == 1)
         is_orch = is_in_orchard(e, n)
-        if not in_forest and not is_rip and not is_orch:
+        is_park = is_in_park(e, n)
+        in_vt = (-380.0 <= wx <= 580.0) and (-480.0 <= wz <= 280.0) and (ground_y > 16.0)
+        is_embank = is_near_arterial(e, n, 26.0) and not is_orch
+        if not (in_forest or is_rip or is_orch or is_park or in_vt or is_embank):
+            continue
+
+        min_sp = 6.2 if (in_forest or in_vt or is_rip) else 7.0
+        if too_close(wx, wz, min_sp):
             continue
 
         u = deterministic_rng(e, n)
-        ground_y = sample_bilinear(hm, wx, wz)
         slope = sample_bilinear(slope_grid, wx, wz)
-        rock = sample_bilinear(rock_grid, wx, wz)
         conifer = sample_cog(wmg_arr, wmg_ox, wmg_ny, wmg_sx, wmg_sy, e, n)
-        sp, rad = classify_species(wx, wz, e, n, ground_y, slope, conifer, is_rip and not in_forest, is_orch, rock, u)
-        var = 0 if ((int(round(e * 10)) + int(round(n * 10))) & 1) == 0 else 1
+        sp, rad, var = resolve_copse_species_and_variant(
+            wx, wz, e, n, ground_y, slope, conifer, is_rip and not in_forest, is_orch, is_park, is_embank, rock, u
+        )
         add_tree(wx, wz, h, rad, sp, var, u * math.tau)
         forest_count += 1
+        if var == 2:
+            copse_count += 1
 
-    print(f"  Placed {forest_count} VHM LiDAR canopy maxima trees (total={len(placed)})")
+    # 3b. Deterministic 6.6m woodland/slope infill inside forest polygons & Valere/Tourbillon flanks up to MAX_TREES
+    if len(placed) < MAX_TREES:
+        infill_candidates: list[tuple[int, float, float, float, float, bool, bool, bool]] = []
+        step_m = 6.6
+        row_idx = 0
+        wz = -HALF_EXTENT_M + 12.0
+        while wz <= HALF_EXTENT_M - 12.0:
+            x_off = (step_m * 0.5) if (row_idx & 1) else 0.0
+            wx = -HALF_EXTENT_M + 12.0 + x_off
+            while wx <= HALF_EXTENT_M - 12.0:
+                e = cE + wx
+                n = cN - wz
+                if not is_blocked_xz(wx, wz, pad=True, pad_m=3.0) and not is_in_tlm_water(e, n):
+                    if sample_bilinear(asphalt_grid, wx, wz) < 0.35 and sample_bilinear(rock_grid, wx, wz) < 0.48:
+                        in_forest = forest_tree is not None and len(forest_tree.query(Point(e, n), predicate="intersects")) > 0
+                        ground_y = sample_bilinear(hm, wx, wz)
+                        in_vt = (-380.0 <= wx <= 580.0) and (-480.0 <= wz <= 280.0) and (ground_y > 18.0)
+                        is_park = is_in_park(e, n)
+                        ufer = sample_cog(ufer_arr, ufer_ox, ufer_ny, ufer_sx, ufer_sy, e, n)
+                        is_rip = (1.0 <= ufer <= 105.0) and ((int(round(ufer)) % 100) == 1)
+                        if in_forest or in_vt or is_park or is_rip:
+                            u = deterministic_rng(e, n)
+                            prio = 0 if (in_vt or in_forest) else 1
+                            infill_candidates.append((prio, u, wx, wz, e, n, in_forest, is_park, is_rip))
+                wx += step_m
+            wz += step_m * 0.88
+            row_idx += 1
+
+        infill_candidates.sort(key=lambda it: (it[0], it[1]))
+        for _prio, u, wx, wz, e, n, in_forest, is_park, is_rip in infill_candidates:
+            if len(placed) >= MAX_TREES:
+                break
+            jx = wx + (u - 0.5) * 1.4
+            jz = wz + (deterministic_rng(e + 7.1, n - 3.3) - 0.5) * 1.4
+            if too_close(jx, jz, 6.4):
+                continue
+            if is_blocked_xz(jx, jz, pad=True, pad_m=3.0):
+                continue
+            if sample_bilinear(asphalt_grid, jx, jz) >= 0.35 or sample_bilinear(rock_grid, jx, jz) >= 0.48:
+                continue
+            je = cE + jx
+            jn = cN - jz
+            ground_y = sample_bilinear(hm, jx, jz)
+            slope = sample_bilinear(slope_grid, jx, jz)
+            rock = sample_bilinear(rock_grid, jx, jz)
+            conifer = sample_cog(wmg_arr, wmg_ox, wmg_ny, wmg_sx, wmg_sy, je, jn)
+            sp, rad, var = resolve_copse_species_and_variant(
+                jx, jz, je, jn, ground_y, slope, conifer, is_rip and not in_forest, False, is_park, False, rock, u
+            )
+            vhm_h = sample_cog_max(vhm_arr, vhm_ox, vhm_ny, vhm_sx, vhm_sy, je, jn, rad_px=4)
+            h = max(8.5, min(28.0, vhm_h)) if vhm_h >= 4.5 else (11.5 + 7.0 * u)
+            add_tree(jx, jz, h, rad, sp, var, u * math.tau)
+            forest_count += 1
+            if var == 2:
+                copse_count += 1
+
+    print(f"  Placed {forest_count} forest/slope/park/embankment trees ({copse_count} variant=2 copses, total={len(placed)})")
 
     # Sort deterministically by (Tx, Tz, MortonIdx)
     placed.sort(key=lambda t: (

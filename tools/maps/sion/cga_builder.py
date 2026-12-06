@@ -807,7 +807,7 @@ def _choose_building_palette(
     if micro_zone == MICRO_VISSIGEN:
         return {
             "plinth": PAL_CONCRETE_SLAB,
-            "wall": PAL_CONCRETE_AGGREGATE,
+            "wall": PAL_CONCRETE_AGGREGATE if (b_hash % 3) != 0 else PAL_CONCRETE_SLAB,
             "interior": PAL_INTERIOR_PLASTER,
             "slab": PAL_CONCRETE_SLAB,
             "trim": PAL_CONCRETE_SLAB,
@@ -846,10 +846,18 @@ def _choose_building_palette(
             "roof_class": MAT_CLASS_STEEL if is_stade else MAT_CLASS_MASONRY,
             "plinth_class": MAT_CLASS_CONCRETE if is_stade else MAT_CLASS_FORTRESS_STONE,
         }
-    # Suburban
+    # Suburban: cool off-white/cream/sage Valais apartment blocks mixed with warm crepis
+    suburban_choices = [
+        PAL_CREPIS_CREAM,
+        PAL_CREPIS_CREAM,
+        PAL_CREPIS_SAGE,
+        PAL_CREPIS_OCHRE,
+        PAL_CREPIS_VENETIAN_RED,
+        PAL_CREPIS_SAND,
+    ]
     return {
         "plinth": PAL_CONCRETE_SLAB,
-        "wall": crepis_choices[(b_hash // 3) % len(crepis_choices)],
+        "wall": suburban_choices[(b_hash // 3) % len(suburban_choices)],
         "interior": PAL_INTERIOR_PLASTER,
         "slab": PAL_CONCRETE_SLAB,
         "trim": PAL_STONE_TRIM,
@@ -3783,11 +3791,21 @@ def export_rcga_tile(tx: int, tz: int, buildings: list[CgaBuildingResult], out_p
 
 
 def _lod2_coarse_palette(pal_id: int) -> int:
-    if pal_id in (PAL_FORTRESS_STONE, PAL_PLINTH_STONE, PAL_SCORCHED_STONE):
-        return PAL_FORTRESS_STONE if pal_id != PAL_SCORCHED_STONE else PAL_SCORCHED_STONE
-    if pal_id in (PAL_CONCRETE_AGGREGATE, PAL_CONCRETE_SLAB, PAL_CORRUGATED_STEEL):
-        return PAL_CONCRETE_AGGREGATE
+    if pal_id in (PAL_FORTRESS_STONE, PAL_PLINTH_STONE):
+        return PAL_FORTRESS_STONE
+    if pal_id == PAL_SCORCHED_STONE:
+        return PAL_SCORCHED_STONE
     if pal_id in (
+        PAL_CREPIS_OCHRE,
+        PAL_CREPIS_CREAM,
+        PAL_CREPIS_VENETIAN_RED,
+        PAL_CREPIS_SAGE,
+        PAL_CREPIS_SAND,
+        PAL_CONCRETE_AGGREGATE,
+        PAL_CONCRETE_SLAB,
+        PAL_CORRUGATED_STEEL,
+        PAL_STONE_TRIM,
+        PAL_WINDOW_DARK_GLASS,
         PAL_ROOF_TERRACOTTA,
         PAL_ROOF_LAUZES,
         PAL_ROOF_INDUSTRIAL,

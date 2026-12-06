@@ -462,6 +462,9 @@ void fragment() {
 			float w_grass = cls.g / land_sum;
 			float w_asph = cls.b / land_sum;
 
+			float is_paver = clamp(smoothstep(0.28, 0.36, cls.b) * (1.0 - smoothstep(0.68, 0.76, cls.b)), 0.0, 1.0);
+			float is_asphalt = smoothstep(0.68, 0.78, cls.b);
+
 			float macro_n = 0.5;
 			float macro_fade = 0.0;
 			if (dist2 < 14400.0 && border_dist <= 0.0) {
@@ -469,20 +472,26 @@ void fragment() {
 				macro_fade = 1.0 - smoothstep(95.0, 120.0, cam_dist);
 			}
 			float macro = (macro_n - 0.5) * 0.12 * macro_fade;
-			float base_land_rgh = w_rock * 0.84 + w_grass * 0.82 + w_asph * 0.72;
+			float base_land_rgh = w_rock * 0.84 + w_grass * 0.82 + w_asph * mix(0.72, 0.79, is_paver);
 			float land_rgh = base_land_rgh;
 			float grit = 0.0;
 
 			if (dist2 < 2025.0 && water_w < 0.98 && border_dist <= 0.0) {
 				float micro_fade = 1.0 - smoothstep(20.0, 45.0, cam_dist);
 				grit = (hash21(floor(v_world_pos.xz * 8.0)) - 0.5) * 0.065 * micro_fade;
-				float freq = (w_asph > 0.45) ? 15.0 : ((w_grass > 0.45) ? 6.5 : 3.8);
+				float freq = (is_paver > 0.35) ? 9.5 : ((w_asph > 0.45) ? 15.0 : ((w_grass > 0.45) ? 6.5 : 3.8));
 				float n_det = value_noise(v_world_pos.xz * freq);
 				float alb_detail = mix(0.84, 1.16, n_det);
 				land_rgh = mix(base_land_rgh - 0.12, base_land_rgh + 0.10, n_det);
-				if (w_asph > 0.35) {
+				if (is_paver > 0.35) {
+					// Subtle 0.65m concrete/stone paver slab joint grid on sidewalks, courtyards & plazas
+					vec2 p_cell = fract(v_world_pos.xz / 0.65);
+					float p_seam = 1.0 - smoothstep(0.0, 0.055, min(min(p_cell.x, 1.0 - p_cell.x), min(p_cell.y, 1.0 - p_cell.y)));
+					alb_detail *= mix(1.0, 0.88, p_seam * is_paver);
+					land_rgh = mix(land_rgh, 0.88, p_seam * 0.4 * is_paver);
+				} else if (w_asph > 0.35 && is_asphalt > 0.35) {
 					float damp_patch = smoothstep(0.60, 0.82, macro_n);
-					land_rgh = mix(land_rgh, 0.52, damp_patch * 0.50 * w_asph);
+					land_rgh = mix(land_rgh, 0.52, damp_patch * 0.50 * w_asph * is_asphalt);
 				}
 				inner_alb = clamp(inner_alb * mix(1.0, alb_detail, micro_fade * 0.72), 0.0, 1.0);
 			}
@@ -526,19 +535,19 @@ void fragment() {
 			float canopy_n = (cam_dist < 3000.0) ? value_noise(v_world_pos.xz * 0.048) : 0.5;
 			float slope_steep = clamp(1.0 - world_normal.y, 0.0, 1.0);
 
-			// Rich dark-emerald Alpine pine/spruce woodland canopy vs vibrant Rhone valley meadow & alpine pasture
+			// Vibrant Section 6.5 dark-emerald Alpine pine/spruce woodland canopy vs lush Rhone valley meadow & alpine pasture
 			float dense_forest = smoothstep(0.68, 0.88, om.g);
-			vec3 conifer_dark = vec3(0.018, 0.048, 0.020);
-			vec3 conifer_mid = vec3(0.030, 0.064, 0.028);
+			vec3 conifer_dark = vec3(0.008, 0.042, 0.007);
+			vec3 conifer_mid = vec3(0.015, 0.062, 0.012);
 			vec3 forest_col = mix(conifer_dark, conifer_mid, canopy_n);
-			vec3 valley_pasture = mix(vec3(0.068, 0.092, 0.040), vec3(0.088, 0.112, 0.054), canopy_n);
-			vec3 high_pasture = mix(vec3(0.048, 0.070, 0.032), vec3(0.064, 0.086, 0.042), canopy_n);
+			vec3 valley_pasture = mix(vec3(0.036, 0.112, 0.016), vec3(0.052, 0.138, 0.022), canopy_n);
+			vec3 high_pasture = mix(vec3(0.026, 0.080, 0.014), vec3(0.036, 0.102, 0.018), canopy_n);
 			vec3 pasture_col = mix(valley_pasture, high_pasture, smoothstep(650.0, 1300.0, v_world_pos.y));
 			vec3 veg_col = mix(pasture_col, forest_col, dense_forest);
 
 			// Cool grey-blue Valais limestone / gneiss rock (forest polygons shield moderate slopes from rock wash)
 			float strata = 0.5 + 0.5 * sin(v_world_pos.y * 0.19 + canopy_n * 3.8);
-			vec3 rock_col = mix(vec3(0.10, 0.12, 0.14), vec3(0.20, 0.22, 0.25), strata * 0.65 + canopy_n * 0.35);
+			vec3 rock_col = mix(vec3(0.14, 0.16, 0.19), vec3(0.25, 0.27, 0.29), strata * 0.65 + canopy_n * 0.35);
 
 			// Outer valley settlements, roads, A9 highway
 			vec3 town_col = mix(vec3(0.09, 0.10, 0.11), vec3(0.17, 0.17, 0.18), canopy_n);

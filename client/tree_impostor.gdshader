@@ -146,7 +146,7 @@ void fragment() {
 		+ unpack_normal(tex_c, TANGENT, BINORMAL, normal_c) * weights.z;
 
 	float crown_ao = mix(0.55, 1.20, v_crown_y);
-	vec3 warmth = mix(vec3(0.92, 0.98, 0.88), vec3(1.10, 1.02, 0.82), fract(v_inst_phase * 7.31));
+	vec3 warmth = mix(vec3(0.76, 1.04, 0.68), vec3(0.92, 1.12, 0.64), fract(v_inst_phase * 7.31));
 	vec3 base_col = clamp(color.rgb * albedo_gain * crown_ao * warmth, vec3(0.0), vec3(0.85));
 	vec3 char_col = vec3(dot(color.rgb, vec3(0.25)) * 0.22);
 	ALBEDO = mix(base_col, char_col, clamp(v_charred, 0.0, 1.0));

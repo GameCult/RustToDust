@@ -17,9 +17,9 @@
       "impostorScale": 10.86,
       "leafTexture": "textures/branchlet_pine.png",
       "leafTint": [
+        0.239999994635582,
         0.560000002384186,
-        0.680000007152557,
-        0.439999997615814
+        0.219999998807907
       ],
       "lod0Tris": 906,
       "lod1Tris": 222,
@@ -46,9 +46,9 @@
       "impostorScale": 9.41,
       "leafTexture": "textures/branchlet_pine.png",
       "leafTint": [
+        0.239999994635582,
         0.560000002384186,
-        0.680000007152557,
-        0.439999997615814
+        0.219999998807907
       ],
       "lod0Tris": 766,
       "lod1Tris": 188,
@@ -75,9 +75,9 @@
       "impostorScale": 9.38,
       "leafTexture": "textures/branchlet_oak.png",
       "leafTint": [
-        0.620000004768372,
-        0.699999988079071,
-        0.400000005960464
+        0.360000014305115,
+        0.680000007152557,
+        0.219999998807907
       ],
       "lod0Tris": 626,
       "lod1Tris": 156,
@@ -104,9 +104,9 @@
       "impostorScale": 8.83,
       "leafTexture": "textures/branchlet_oak.png",
       "leafTint": [
-        0.620000004768372,
-        0.699999988079071,
-        0.400000005960464
+        0.360000014305115,
+        0.680000007152557,
+        0.219999998807907
       ],
       "lod0Tris": 666,
       "lod1Tris": 166,
@@ -133,9 +133,9 @@
       "impostorScale": 12.46,
       "leafTexture": "textures/branchlet_broadleaf.png",
       "leafTint": [
-        0.660000026226044,
-        0.779999971389771,
-        0.46000000834465
+        0.389999985694885,
+        0.730000019073486,
+        0.25
       ],
       "lod0Tris": 1066,
       "lod1Tris": 262,
@@ -162,9 +162,9 @@
       "impostorScale": 11.1,
       "leafTexture": "textures/branchlet_broadleaf.png",
       "leafTint": [
-        0.660000026226044,
-        0.779999971389771,
-        0.46000000834465
+        0.389999985694885,
+        0.730000019073486,
+        0.25
       ],
       "lod0Tris": 906,
       "lod1Tris": 226,
@@ -191,9 +191,9 @@
       "impostorScale": 14.44,
       "leafTexture": "textures/branchlet_broadleaf.png",
       "leafTint": [
-        0.639999985694885,
-        0.759999990463257,
-        0.419999986886978
+        0.379999995231628,
+        0.720000028610229,
+        0.239999994635582
       ],
       "lod0Tris": 826,
       "lod1Tris": 206,
@@ -220,9 +220,9 @@
       "impostorScale": 13.17,
       "leafTexture": "textures/branchlet_broadleaf.png",
       "leafTint": [
-        0.639999985694885,
-        0.759999990463257,
-        0.419999986886978
+        0.379999995231628,
+        0.720000028610229,
+        0.239999994635582
       ],
       "lod0Tris": 826,
       "lod1Tris": 206,
@@ -249,9 +249,9 @@
       "impostorScale": 9.79,
       "leafTexture": "textures/branchlet_birch.png",
       "leafTint": [
-        0.699999988079071,
-        0.819999992847443,
-        0.46000000834465
+        0.419999986886978,
+        0.75,
+        0.259999990463257
       ],
       "lod0Tris": 906,
       "lod1Tris": 220,
@@ -278,9 +278,9 @@
       "impostorScale": 8.82,
       "leafTexture": "textures/branchlet_birch.png",
       "leafTint": [
-        0.699999988079071,
-        0.819999992847443,
-        0.46000000834465
+        0.419999986886978,
+        0.75,
+        0.259999990463257
       ],
       "lod0Tris": 906,
       "lod1Tris": 220,
@@ -307,9 +307,9 @@
       "impostorScale": 12.19,
       "leafTexture": "textures/branchlet_spruce.png",
       "leafTint": [
-        0.419999986886978,
-        0.560000002384186,
-        0.360000014305115
+        0.219999998807907,
+        0.540000021457672,
+        0.209999993443489
       ],
       "lod0Tris": 622,
       "lod1Tris": 150,
@@ -336,9 +336,9 @@
       "impostorScale": 10.2,
       "leafTexture": "textures/branchlet_spruce.png",
       "leafTint": [
-        0.419999986886978,
-        0.560000002384186,
-        0.360000014305115
+        0.219999998807907,
+        0.540000021457672,
+        0.209999993443489
       ],
       "lod0Tris": 542,
       "lod1Tris": 130,
@@ -365,9 +365,9 @@
       "impostorScale": 4.9,
       "leafTexture": "textures/branchlet_orchard.png",
       "leafTint": [
-        0.680000007152557,
-        0.779999971389771,
-        0.439999997615814
+        0.400000005960464,
+        0.740000009536743,
+        0.239999994635582
       ],
       "lod0Tris": 666,
       "lod1Tris": 164,
@@ -394,9 +394,9 @@
       "impostorScale": 4.72,
       "leafTexture": "textures/branchlet_orchard.png",
       "leafTint": [
-        0.680000007152557,
-        0.779999971389771,
-        0.439999997615814
+        0.400000005960464,
+        0.740000009536743,
+        0.239999994635582
       ],
       "lod0Tris": 666,
       "lod1Tris": 164,
@@ -423,9 +423,9 @@
       "impostorScale": 15.87,
       "leafTexture": "textures/branchlet_spruce.png",
       "leafTint": [
-        0.46000000834465,
-        0.600000023841858,
-        0.379999995231628
+        0.239999994635582,
+        0.560000002384186,
+        0.219999998807907
       ],
       "lod0Tris": 662,
       "lod1Tris": 160,
@@ -452,9 +452,9 @@
       "impostorScale": 13.92,
       "leafTexture": "textures/branchlet_spruce.png",
       "leafTint": [
-        0.479999989271164,
-        0.639999985694885,
-        0.46000000834465
+        0.259999990463257,
+        0.579999983310699,
+        0.25
       ],
       "lod0Tris": 986,
       "lod1Tris": 244,
@@ -481,9 +481,9 @@
       "impostorScale": 20.0,
       "leafTexture": "textures/branchlet_broadleaf.png",
       "leafTint": [
-        0.639999985694885,
-        0.759999990463257,
-        0.419999986886978
+        0.379999995231628,
+        0.720000028610229,
+        0.239999994635582
       ],
       "lod0Tris": 906,
       "lod1Tris": 226,
@@ -492,6 +492,122 @@
       "speciesId": 9,
       "speciesName": "PlatanusMonumental",
       "variant": 0
+    },
+    {
+      "barkTexture": "textures/bark.png",
+      "barkTint": [
+        0.759999990463257,
+        0.540000021457672,
+        0.400000005960464
+      ],
+      "canonicalHeightM": 19.97,
+      "canonicalRadiusM": 0.3,
+      "glb": "pinus_copse_v2.glb",
+      "impostorAlbedo": "pinus_copse_v2_impostor_albedo.png",
+      "impostorFrames": 6,
+      "impostorNormal": "pinus_copse_v2_impostor_normal.png",
+      "impostorOffsetY": 9.65,
+      "impostorScale": 11.34,
+      "leafTexture": "textures/branchlet_pine.png",
+      "leafTint": [
+        0.239999994635582,
+        0.560000002384186,
+        0.219999998807907
+      ],
+      "lod0Tris": 744,
+      "lod1Tris": 84,
+      "lod2Tris": 24,
+      "slug": "pinus_copse_v2",
+      "speciesId": 0,
+      "speciesName": "PinusSylvestris",
+      "variant": 2
+    },
+    {
+      "barkTexture": "textures/bark.png",
+      "barkTint": [
+        0.560000002384186,
+        0.5,
+        0.439999997615814
+      ],
+      "canonicalHeightM": 18.41,
+      "canonicalRadiusM": 0.31,
+      "glb": "quercus_copse_v2.glb",
+      "impostorAlbedo": "quercus_copse_v2_impostor_albedo.png",
+      "impostorFrames": 6,
+      "impostorNormal": "quercus_copse_v2_impostor_normal.png",
+      "impostorOffsetY": 8.87,
+      "impostorScale": 11.03,
+      "leafTexture": "textures/branchlet_oak.png",
+      "leafTint": [
+        0.360000014305115,
+        0.680000007152557,
+        0.219999998807907
+      ],
+      "lod0Tris": 696,
+      "lod1Tris": 54,
+      "lod2Tris": 24,
+      "slug": "quercus_copse_v2",
+      "speciesId": 1,
+      "speciesName": "QuercusPubescens",
+      "variant": 2
+    },
+    {
+      "barkTexture": "textures/bark.png",
+      "barkTint": [
+        0.680000007152557,
+        0.649999976158142,
+        0.579999983310699
+      ],
+      "canonicalHeightM": 23.91,
+      "canonicalRadiusM": 0.34,
+      "glb": "populus_copse_v2.glb",
+      "impostorAlbedo": "populus_copse_v2_impostor_albedo.png",
+      "impostorFrames": 6,
+      "impostorNormal": "populus_copse_v2_impostor_normal.png",
+      "impostorOffsetY": 11.62,
+      "impostorScale": 13.54,
+      "leafTexture": "textures/branchlet_broadleaf.png",
+      "leafTint": [
+        0.389999985694885,
+        0.730000019073486,
+        0.25
+      ],
+      "lod0Tris": 630,
+      "lod1Tris": 156,
+      "lod2Tris": 38,
+      "slug": "populus_copse_v2",
+      "speciesId": 2,
+      "speciesName": "PopulusNigra",
+      "variant": 2
+    },
+    {
+      "barkTexture": "textures/bark.png",
+      "barkTint": [
+        0.540000021457672,
+        0.419999986886978,
+        0.340000003576279
+      ],
+      "canonicalHeightM": 19.91,
+      "canonicalRadiusM": 0.29,
+      "glb": "picea_copse_v2.glb",
+      "impostorAlbedo": "picea_copse_v2_impostor_albedo.png",
+      "impostorFrames": 6,
+      "impostorNormal": "picea_copse_v2_impostor_normal.png",
+      "impostorOffsetY": 9.62,
+      "impostorScale": 12.04,
+      "leafTexture": "textures/branchlet_spruce.png",
+      "leafTint": [
+        0.219999998807907,
+        0.540000021457672,
+        0.209999993443489
+      ],
+      "lod0Tris": 840,
+      "lod1Tris": 76,
+      "lod2Tris": 56,
+      "slug": "picea_copse_v2",
+      "speciesId": 5,
+      "speciesName": "PiceaAbies",
+      "variant": 2
     }
   ],
   "beechPresent": false,

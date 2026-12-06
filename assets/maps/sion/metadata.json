@@ -1153,7 +1153,7 @@
     }
   ],
   "cgaCatalogFile": "buildings_cga.bin",
-  "cgaAssetFingerprint": "rcga:43a131a575a186cb9d55d1bbc56084a65f8340d7308aeb91f3c597274356fb2c",
+  "cgaAssetFingerprint": "rcga:a3fafbffb8024c12a7d047a5a522c3564e6cdcc15359498fd844d9f3b7083c4d",
   "cgaTileGrid": 16,
   "cgaTileSizeMeters": 192.0,
   "rcgaFormat": {
@@ -1175,7 +1175,7 @@
       "colTris": 728,
       "rcgaBytes": 14335,
       "lod2Tris": 160,
-      "lod2Bytes": 13800,
+      "lod2Bytes": 14736,
       "center": [
         -1440.0,
         0.0,
@@ -1202,7 +1202,7 @@
       "colTris": 1932,
       "rcgaBytes": 38003,
       "lod2Tris": 428,
-      "lod2Bytes": 28568,
+      "lod2Bytes": 30476,
       "center": [
         -1440.0,
         0.0,
@@ -1229,7 +1229,7 @@
       "colTris": 6064,
       "rcgaBytes": 119608,
       "lod2Tris": 1080,
-      "lod2Bytes": 62932,
+      "lod2Bytes": 64852,
       "center": [
         -1440.0,
         0.0,
@@ -1256,7 +1256,7 @@
       "colTris": 2520,
       "rcgaBytes": 47268,
       "lod2Tris": 444,
-      "lod2Bytes": 30680,
+      "lod2Bytes": 32584,
       "center": [
         -1440.0,
         0.0,
@@ -1281,9 +1281,9 @@
       "buildingCount": 34,
       "renderTris": 3616,
       "colTris": 3616,
-      "rcgaBytes": 69755,
+      "rcgaBytes": 69729,
       "lod2Tris": 688,
-      "lod2Bytes": 42028,
+      "lod2Bytes": 45812,
       "center": [
         -1440.0,
         0.0,
@@ -1308,9 +1308,9 @@
       "buildingCount": 29,
       "renderTris": 2024,
       "colTris": 1980,
-      "rcgaBytes": 38444,
+      "rcgaBytes": 38433,
       "lod2Tris": 588,
-      "lod2Bytes": 38756,
+      "lod2Bytes": 42524,
       "center": [
         -1440.0,
         0.0,
@@ -1335,9 +1335,9 @@
       "buildingCount": 23,
       "renderTris": 1308,
       "colTris": 1308,
-      "rcgaBytes": 24789,
+      "rcgaBytes": 24761,
       "lod2Tris": 516,
-      "lod2Bytes": 33208,
+      "lod2Bytes": 33204,
       "center": [
         -1440.0,
         0.0,
@@ -1362,9 +1362,9 @@
       "buildingCount": 26,
       "renderTris": 1848,
       "colTris": 1760,
-      "rcgaBytes": 34480,
+      "rcgaBytes": 34485,
       "lod2Tris": 540,
-      "lod2Bytes": 34776,
+      "lod2Bytes": 37604,
       "center": [
         -1440.0,
         0.0,
@@ -1389,9 +1389,9 @@
       "buildingCount": 25,
       "renderTris": 3964,
       "colTris": 3832,
-      "rcgaBytes": 72798,
+      "rcgaBytes": 72838,
       "lod2Tris": 568,
-      "lod2Bytes": 36016,
+      "lod2Bytes": 39800,
       "center": [
         -1440.0,
         0.0,
@@ -1445,7 +1445,7 @@
       "colTris": 3752,
       "rcgaBytes": 65983,
       "lod2Tris": 380,
-      "lod2Bytes": 22280,
+      "lod2Bytes": 22276,
       "center": [
         -1440.0,
         0.0,
@@ -1472,7 +1472,7 @@
       "colTris": 2068,
       "rcgaBytes": 35613,
       "lod2Tris": 232,
-      "lod2Bytes": 13844,
+      "lod2Bytes": 13840,
       "center": [
         -1440.0,
         0.0,
@@ -1553,7 +1553,7 @@
       "colTris": 496,
       "rcgaBytes": 9202,
       "lod2Tris": 68,
-      "lod2Bytes": 5484,
+      "lod2Bytes": 5480,
       "center": [
         -1440.0,
         0.0,
@@ -1580,7 +1580,7 @@
       "colTris": 836,
       "rcgaBytes": 15485,
       "lod2Tris": 196,
-      "lod2Bytes": 12984,
+      "lod2Bytes": 12980,
       "center": [
         -1440.0,
         0.0,
@@ -1607,7 +1607,7 @@
       "colTris": 3820,
       "rcgaBytes": 75660,
       "lod2Tris": 740,
-      "lod2Bytes": 44212,
+      "lod2Bytes": 46132,
       "center": [
         -1248.0,
         0.0,
@@ -1634,7 +1634,7 @@
       "colTris": 4000,
       "rcgaBytes": 76044,
       "lod2Tris": 804,
-      "lod2Bytes": 49676,
+      "lod2Bytes": 51600,
       "center": [
         -1248.0,
         0.0,
@@ -1661,7 +1661,7 @@
       "colTris": 6236,
       "rcgaBytes": 122934,
       "lod2Tris": 1252,
-      "lod2Bytes": 74620,
+      "lod2Bytes": 76536,
       "center": [
         -1248.0,
         0.0,
@@ -1688,7 +1688,7 @@
       "colTris": 3124,
       "rcgaBytes": 59726,
       "lod2Tris": 744,
-      "lod2Bytes": 45412,
+      "lod2Bytes": 47320,
       "center": [
         -1248.0,
         0.0,
@@ -1713,9 +1713,9 @@
       "buildingCount": 39,
       "renderTris": 3564,
       "colTris": 3520,
-      "rcgaBytes": 66778,
+      "rcgaBytes": 66818,
       "lod2Tris": 832,
-      "lod2Bytes": 49612,
+      "lod2Bytes": 52468,
       "center": [
         -1248.0,
         0.0,
@@ -1740,9 +1740,9 @@
       "buildingCount": 26,
       "renderTris": 1628,
       "colTris": 1496,
-      "rcgaBytes": 29890,
+      "rcgaBytes": 29911,
       "lod2Tris": 416,
-      "lod2Bytes": 28948,
+      "lod2Bytes": 31772,
       "center": [
         -1248.0,
         0.0,
@@ -1767,9 +1767,9 @@
       "buildingCount": 32,
       "renderTris": 3196,
       "colTris": 3152,
-      "rcgaBytes": 60436,
+      "rcgaBytes": 60491,
       "lod2Tris": 508,
-      "lod2Bytes": 33068,
+      "lod2Bytes": 36892,
       "center": [
         -1248.0,
         0.0,
@@ -1794,9 +1794,9 @@
       "buildingCount": 10,
       "renderTris": 1928,
       "colTris": 1884,
-      "rcgaBytes": 35750,
+      "rcgaBytes": 35712,
       "lod2Tris": 256,
-      "lod2Bytes": 16336,
+      "lod2Bytes": 21044,
       "center": [
         -1248.0,
         0.0,
@@ -1821,9 +1821,9 @@
       "buildingCount": 23,
       "renderTris": 4156,
       "colTris": 4024,
-      "rcgaBytes": 77913,
+      "rcgaBytes": 78055,
       "lod2Tris": 540,
-      "lod2Bytes": 34020,
+      "lod2Bytes": 37808,
       "center": [
         -1248.0,
         0.0,
@@ -1850,7 +1850,7 @@
       "colTris": 2580,
       "rcgaBytes": 46116,
       "lod2Tris": 284,
-      "lod2Bytes": 18372,
+      "lod2Bytes": 18368,
       "center": [
         -1248.0,
         0.0,
@@ -1877,7 +1877,7 @@
       "colTris": 1744,
       "rcgaBytes": 27486,
       "lod2Tris": 84,
-      "lod2Bytes": 5520,
+      "lod2Bytes": 5516,
       "center": [
         -1248.0,
         0.0,
@@ -1904,7 +1904,7 @@
       "colTris": 2060,
       "rcgaBytes": 37426,
       "lod2Tris": 212,
-      "lod2Bytes": 13732,
+      "lod2Bytes": 13728,
       "center": [
         -1248.0,
         0.0,
@@ -1931,7 +1931,7 @@
       "colTris": 1432,
       "rcgaBytes": 26608,
       "lod2Tris": 268,
-      "lod2Bytes": 17988,
+      "lod2Bytes": 18924,
       "center": [
         -1248.0,
         0.0,
@@ -2039,7 +2039,7 @@
       "colTris": 2444,
       "rcgaBytes": 47665,
       "lod2Tris": 492,
-      "lod2Bytes": 33488,
+      "lod2Bytes": 35392,
       "center": [
         -1056.0,
         0.0,
@@ -2066,7 +2066,7 @@
       "colTris": 4052,
       "rcgaBytes": 79225,
       "lod2Tris": 1036,
-      "lod2Bytes": 64100,
+      "lod2Bytes": 66020,
       "center": [
         -1056.0,
         0.0,
@@ -2093,7 +2093,7 @@
       "colTris": 1492,
       "rcgaBytes": 27969,
       "lod2Tris": 452,
-      "lod2Bytes": 29060,
+      "lod2Bytes": 30952,
       "center": [
         -1056.0,
         0.0,
@@ -2120,7 +2120,7 @@
       "colTris": 2372,
       "rcgaBytes": 44501,
       "lod2Tris": 560,
-      "lod2Bytes": 35544,
+      "lod2Bytes": 37456,
       "center": [
         -1056.0,
         0.0,
@@ -2147,7 +2147,7 @@
       "colTris": 1200,
       "rcgaBytes": 23765,
       "lod2Tris": 360,
-      "lod2Bytes": 23704,
+      "lod2Bytes": 24648,
       "center": [
         -1056.0,
         0.0,
@@ -2172,9 +2172,9 @@
       "buildingCount": 24,
       "renderTris": 1648,
       "colTris": 1560,
-      "rcgaBytes": 30806,
+      "rcgaBytes": 30826,
       "lod2Tris": 396,
-      "lod2Bytes": 27844,
+      "lod2Bytes": 29736,
       "center": [
         -1056.0,
         0.0,
@@ -2199,9 +2199,9 @@
       "buildingCount": 29,
       "renderTris": 4600,
       "colTris": 4468,
-      "rcgaBytes": 88932,
+      "rcgaBytes": 89007,
       "lod2Tris": 824,
-      "lod2Bytes": 51916,
+      "lod2Bytes": 55720,
       "center": [
         -1056.0,
         0.0,
@@ -2226,9 +2226,9 @@
       "buildingCount": 28,
       "renderTris": 4680,
       "colTris": 4504,
-      "rcgaBytes": 88998,
+      "rcgaBytes": 89028,
       "lod2Tris": 720,
-      "lod2Bytes": 45384,
+      "lod2Bytes": 49200,
       "center": [
         -1056.0,
         0.0,
@@ -2253,9 +2253,9 @@
       "buildingCount": 19,
       "renderTris": 4892,
       "colTris": 4848,
-      "rcgaBytes": 86790,
+      "rcgaBytes": 86813,
       "lod2Tris": 552,
-      "lod2Bytes": 33632,
+      "lod2Bytes": 36484,
       "center": [
         -1056.0,
         0.0,
@@ -2282,7 +2282,7 @@
       "colTris": 3860,
       "rcgaBytes": 70549,
       "lod2Tris": 728,
-      "lod2Bytes": 41524,
+      "lod2Bytes": 41520,
       "center": [
         -1056.0,
         0.0,
@@ -2336,7 +2336,7 @@
       "colTris": 312,
       "rcgaBytes": 5769,
       "lod2Tris": 84,
-      "lod2Bytes": 6748,
+      "lod2Bytes": 7676,
       "center": [
         -1056.0,
         0.0,
@@ -2390,7 +2390,7 @@
       "colTris": 492,
       "rcgaBytes": 9124,
       "lod2Tris": 36,
-      "lod2Bytes": 3204,
+      "lod2Bytes": 3200,
       "center": [
         -1056.0,
         0.0,
@@ -2471,7 +2471,7 @@
       "colTris": 2384,
       "rcgaBytes": 47063,
       "lod2Tris": 648,
-      "lod2Bytes": 42040,
+      "lod2Bytes": 43944,
       "center": [
         -864.0,
         0.0,
@@ -2498,7 +2498,7 @@
       "colTris": 1468,
       "rcgaBytes": 28159,
       "lod2Tris": 484,
-      "lod2Bytes": 30532,
+      "lod2Bytes": 32436,
       "center": [
         -864.0,
         0.0,
@@ -2552,7 +2552,7 @@
       "colTris": 656,
       "rcgaBytes": 12423,
       "lod2Tris": 280,
-      "lod2Bytes": 18344,
+      "lod2Bytes": 18348,
       "center": [
         -864.0,
         0.0,
@@ -2577,9 +2577,9 @@
       "buildingCount": 21,
       "renderTris": 872,
       "colTris": 872,
-      "rcgaBytes": 16339,
+      "rcgaBytes": 16361,
       "lod2Tris": 312,
-      "lod2Bytes": 20932,
+      "lod2Bytes": 21868,
       "center": [
         -864.0,
         0.0,
@@ -2604,9 +2604,9 @@
       "buildingCount": 15,
       "renderTris": 2920,
       "colTris": 2700,
-      "rcgaBytes": 54465,
+      "rcgaBytes": 54493,
       "lod2Tris": 356,
-      "lod2Bytes": 25004,
+      "lod2Bytes": 27828,
       "center": [
         -864.0,
         0.0,
@@ -2631,9 +2631,9 @@
       "buildingCount": 20,
       "renderTris": 3020,
       "colTris": 2932,
-      "rcgaBytes": 58117,
+      "rcgaBytes": 58128,
       "lod2Tris": 476,
-      "lod2Bytes": 32608,
+      "lod2Bytes": 37352,
       "center": [
         -864.0,
         0.0,
@@ -2658,9 +2658,9 @@
       "buildingCount": 28,
       "renderTris": 4612,
       "colTris": 4480,
-      "rcgaBytes": 85508,
+      "rcgaBytes": 85648,
       "lod2Tris": 688,
-      "lod2Bytes": 42700,
+      "lod2Bytes": 45560,
       "center": [
         -864.0,
         0.0,
@@ -2685,9 +2685,9 @@
       "buildingCount": 20,
       "renderTris": 4316,
       "colTris": 4052,
-      "rcgaBytes": 79596,
+      "rcgaBytes": 79704,
       "lod2Tris": 664,
-      "lod2Bytes": 40556,
+      "lod2Bytes": 42456,
       "center": [
         -864.0,
         0.0,
@@ -2714,7 +2714,7 @@
       "colTris": 4936,
       "rcgaBytes": 90895,
       "lod2Tris": 872,
-      "lod2Bytes": 50360,
+      "lod2Bytes": 50356,
       "center": [
         -864.0,
         0.0,
@@ -2741,7 +2741,7 @@
       "colTris": 288,
       "rcgaBytes": 5531,
       "lod2Tris": 36,
-      "lod2Bytes": 4136,
+      "lod2Bytes": 4140,
       "center": [
         -864.0,
         0.0,
@@ -2768,7 +2768,7 @@
       "colTris": 492,
       "rcgaBytes": 9751,
       "lod2Tris": 144,
-      "lod2Bytes": 10936,
+      "lod2Bytes": 11872,
       "center": [
         -864.0,
         0.0,
@@ -2795,7 +2795,7 @@
       "colTris": 1096,
       "rcgaBytes": 20204,
       "lod2Tris": 184,
-      "lod2Bytes": 12164,
+      "lod2Bytes": 12160,
       "center": [
         -864.0,
         0.0,
@@ -2849,7 +2849,7 @@
       "colTris": 428,
       "rcgaBytes": 7958,
       "lod2Tris": 48,
-      "lod2Bytes": 3852,
+      "lod2Bytes": 3848,
       "center": [
         -864.0,
         0.0,
@@ -2930,7 +2930,7 @@
       "colTris": 1904,
       "rcgaBytes": 36167,
       "lod2Tris": 328,
-      "lod2Bytes": 22252,
+      "lod2Bytes": 24156,
       "center": [
         -672.0,
         0.0,
@@ -2984,7 +2984,7 @@
       "colTris": 536,
       "rcgaBytes": 9739,
       "lod2Tris": 276,
-      "lod2Bytes": 18204,
+      "lod2Bytes": 18200,
       "center": [
         -672.0,
         0.0,
@@ -3009,9 +3009,9 @@
       "buildingCount": 30,
       "renderTris": 2316,
       "colTris": 2316,
-      "rcgaBytes": 43243,
+      "rcgaBytes": 43218,
       "lod2Tris": 496,
-      "lod2Bytes": 32076,
+      "lod2Bytes": 33976,
       "center": [
         -672.0,
         0.0,
@@ -3036,9 +3036,9 @@
       "buildingCount": 28,
       "renderTris": 4492,
       "colTris": 4404,
-      "rcgaBytes": 85660,
+      "rcgaBytes": 85743,
       "lod2Tris": 736,
-      "lod2Bytes": 45572,
+      "lod2Bytes": 50328,
       "center": [
         -672.0,
         0.0,
@@ -3063,9 +3063,9 @@
       "buildingCount": 27,
       "renderTris": 4448,
       "colTris": 4404,
-      "rcgaBytes": 85276,
+      "rcgaBytes": 85279,
       "lod2Tris": 724,
-      "lod2Bytes": 46124,
+      "lod2Bytes": 50880,
       "center": [
         -672.0,
         0.0,
@@ -3090,9 +3090,9 @@
       "buildingCount": 24,
       "renderTris": 4576,
       "colTris": 4400,
-      "rcgaBytes": 85215,
+      "rcgaBytes": 85464,
       "lod2Tris": 784,
-      "lod2Bytes": 47532,
+      "lod2Bytes": 48488,
       "center": [
         -672.0,
         0.0,
@@ -3117,9 +3117,9 @@
       "buildingCount": 13,
       "renderTris": 4416,
       "colTris": 4328,
-      "rcgaBytes": 79871,
+      "rcgaBytes": 79913,
       "lod2Tris": 576,
-      "lod2Bytes": 32064,
+      "lod2Bytes": 33968,
       "center": [
         -672.0,
         0.0,
@@ -3200,7 +3200,7 @@
       "colTris": 2008,
       "rcgaBytes": 38192,
       "lod2Tris": 196,
-      "lod2Bytes": 12828,
+      "lod2Bytes": 13764,
       "center": [
         -672.0,
         0.0,
@@ -3227,7 +3227,7 @@
       "colTris": 960,
       "rcgaBytes": 16459,
       "lod2Tris": 120,
-      "lod2Bytes": 8396,
+      "lod2Bytes": 8392,
       "center": [
         -672.0,
         0.0,
@@ -3416,7 +3416,7 @@
       "colTris": 1300,
       "rcgaBytes": 24934,
       "lod2Tris": 360,
-      "lod2Bytes": 22884,
+      "lod2Bytes": 23836,
       "center": [
         -480.0,
         0.0,
@@ -3441,9 +3441,9 @@
       "buildingCount": 31,
       "renderTris": 3976,
       "colTris": 3932,
-      "rcgaBytes": 74585,
+      "rcgaBytes": 74571,
       "lod2Tris": 708,
-      "lod2Bytes": 46460,
+      "lod2Bytes": 49320,
       "center": [
         -480.0,
         0.0,
@@ -3468,9 +3468,9 @@
       "buildingCount": 15,
       "renderTris": 5516,
       "colTris": 5100,
-      "rcgaBytes": 97450,
+      "rcgaBytes": 97467,
       "lod2Tris": 640,
-      "lod2Bytes": 38028,
+      "lod2Bytes": 42756,
       "center": [
         -480.0,
         0.0,
@@ -3495,9 +3495,9 @@
       "buildingCount": 11,
       "renderTris": 3736,
       "colTris": 3524,
-      "rcgaBytes": 64197,
+      "rcgaBytes": 64223,
       "lod2Tris": 396,
-      "lod2Bytes": 26008,
+      "lod2Bytes": 28844,
       "center": [
         -480.0,
         0.0,
@@ -3522,9 +3522,9 @@
       "buildingCount": 21,
       "renderTris": 3560,
       "colTris": 3560,
-      "rcgaBytes": 65293,
+      "rcgaBytes": 65439,
       "lod2Tris": 588,
-      "lod2Bytes": 37428,
+      "lod2Bytes": 40292,
       "center": [
         -480.0,
         0.0,
@@ -3549,9 +3549,9 @@
       "buildingCount": 15,
       "renderTris": 4796,
       "colTris": 4708,
-      "rcgaBytes": 83449,
+      "rcgaBytes": 83460,
       "lod2Tris": 544,
-      "lod2Bytes": 33076,
+      "lod2Bytes": 35896,
       "center": [
         -480.0,
         0.0,
@@ -3605,7 +3605,7 @@
       "colTris": 3444,
       "rcgaBytes": 64182,
       "lod2Tris": 644,
-      "lod2Bytes": 37940,
+      "lod2Bytes": 38872,
       "center": [
         -480.0,
         0.0,
@@ -3632,7 +3632,7 @@
       "colTris": 3716,
       "rcgaBytes": 57388,
       "lod2Tris": 248,
-      "lod2Bytes": 15800,
+      "lod2Bytes": 16740,
       "center": [
         -480.0,
         0.0,
@@ -3821,7 +3821,7 @@
       "colTris": 692,
       "rcgaBytes": 13724,
       "lod2Tris": 124,
-      "lod2Bytes": 8524,
+      "lod2Bytes": 9460,
       "center": [
         -288.0,
         0.0,
@@ -3848,7 +3848,7 @@
       "colTris": 3264,
       "rcgaBytes": 62710,
       "lod2Tris": 484,
-      "lod2Bytes": 30068,
+      "lod2Bytes": 31976,
       "center": [
         -288.0,
         0.0,
@@ -3875,7 +3875,7 @@
       "colTris": 3052,
       "rcgaBytes": 60867,
       "lod2Tris": 488,
-      "lod2Bytes": 30032,
+      "lod2Bytes": 31948,
       "center": [
         -288.0,
         0.0,
@@ -3902,7 +3902,7 @@
       "colTris": 10728,
       "rcgaBytes": 221998,
       "lod2Tris": 872,
-      "lod2Bytes": 48620,
+      "lod2Bytes": 52428,
       "center": [
         -288.0,
         0.0,
@@ -3929,7 +3929,7 @@
       "colTris": 9566,
       "rcgaBytes": 194865,
       "lod2Tris": 1102,
-      "lod2Bytes": 59940,
+      "lod2Bytes": 64728,
       "center": [
         -288.0,
         0.0,
@@ -3956,7 +3956,7 @@
       "colTris": 10266,
       "rcgaBytes": 184764,
       "lod2Tris": 1058,
-      "lod2Bytes": 56412,
+      "lod2Bytes": 59260,
       "center": [
         -288.0,
         0.0,
@@ -3981,9 +3981,9 @@
       "buildingCount": 8,
       "renderTris": 4884,
       "colTris": 4716,
-      "rcgaBytes": 85967,
+      "rcgaBytes": 85965,
       "lod2Tris": 460,
-      "lod2Bytes": 27292,
+      "lod2Bytes": 30136,
       "center": [
         -288.0,
         0.0,
@@ -4037,7 +4037,7 @@
       "colTris": 1924,
       "rcgaBytes": 36343,
       "lod2Tris": 440,
-      "lod2Bytes": 26552,
+      "lod2Bytes": 28448,
       "center": [
         -288.0,
         0.0,
@@ -4064,7 +4064,7 @@
       "colTris": 2444,
       "rcgaBytes": 41172,
       "lod2Tris": 232,
-      "lod2Bytes": 14432,
+      "lod2Bytes": 14428,
       "center": [
         -288.0,
         0.0,
@@ -4118,7 +4118,7 @@
       "colTris": 1048,
       "rcgaBytes": 19556,
       "lod2Tris": 252,
-      "lod2Bytes": 15540,
+      "lod2Bytes": 15536,
       "center": [
         -288.0,
         0.0,
@@ -4199,7 +4199,7 @@
       "colTris": 420,
       "rcgaBytes": 8804,
       "lod2Tris": 100,
-      "lod2Bytes": 10496,
+      "lod2Bytes": 11444,
       "center": [
         -96.0,
         0.0,
@@ -4226,7 +4226,7 @@
       "colTris": 844,
       "rcgaBytes": 16420,
       "lod2Tris": 96,
-      "lod2Bytes": 7672,
+      "lod2Bytes": 9552,
       "center": [
         -96.0,
         0.0,
@@ -4253,7 +4253,7 @@
       "colTris": 1092,
       "rcgaBytes": 20662,
       "lod2Tris": 164,
-      "lod2Bytes": 10976,
+      "lod2Bytes": 12864,
       "center": [
         -96.0,
         0.0,
@@ -4280,7 +4280,7 @@
       "colTris": 4144,
       "rcgaBytes": 82055,
       "lod2Tris": 740,
-      "lod2Bytes": 47400,
+      "lod2Bytes": 49316,
       "center": [
         -96.0,
         0.0,
@@ -4307,7 +4307,7 @@
       "colTris": 4156,
       "rcgaBytes": 81363,
       "lod2Tris": 680,
-      "lod2Bytes": 43340,
+      "lod2Bytes": 45256,
       "center": [
         -96.0,
         0.0,
@@ -4334,7 +4334,7 @@
       "colTris": 5300,
       "rcgaBytes": 108838,
       "lod2Tris": 556,
-      "lod2Bytes": 31308,
+      "lod2Bytes": 34140,
       "center": [
         -96.0,
         0.0,
@@ -4361,7 +4361,7 @@
       "colTris": 20048,
       "rcgaBytes": 381815,
       "lod2Tris": 1692,
-      "lod2Bytes": 86468,
+      "lod2Bytes": 91240,
       "center": [
         -96.0,
         0.0,
@@ -4388,7 +4388,7 @@
       "colTris": 15166,
       "rcgaBytes": 277828,
       "lod2Tris": 1334,
-      "lod2Bytes": 68188,
+      "lod2Bytes": 72000,
       "center": [
         -96.0,
         0.0,
@@ -4415,7 +4415,7 @@
       "colTris": 4812,
       "rcgaBytes": 90736,
       "lod2Tris": 456,
-      "lod2Bytes": 28584,
+      "lod2Bytes": 31412,
       "center": [
         -96.0,
         0.0,
@@ -4442,7 +4442,7 @@
       "colTris": 1312,
       "rcgaBytes": 24653,
       "lod2Tris": 248,
-      "lod2Bytes": 15668,
+      "lod2Bytes": 15664,
       "center": [
         -96.0,
         0.0,
@@ -4469,7 +4469,7 @@
       "colTris": 964,
       "rcgaBytes": 16461,
       "lod2Tris": 156,
-      "lod2Bytes": 11456,
+      "lod2Bytes": 12392,
       "center": [
         -96.0,
         0.0,
@@ -4496,7 +4496,7 @@
       "colTris": 1608,
       "rcgaBytes": 25500,
       "lod2Tris": 148,
-      "lod2Bytes": 9588,
+      "lod2Bytes": 9584,
       "center": [
         -96.0,
         0.0,
@@ -4523,7 +4523,7 @@
       "colTris": 572,
       "rcgaBytes": 10752,
       "lod2Tris": 88,
-      "lod2Bytes": 6628,
+      "lod2Bytes": 6624,
       "center": [
         -96.0,
         0.0,
@@ -4631,7 +4631,7 @@
       "colTris": 680,
       "rcgaBytes": 13278,
       "lod2Tris": 132,
-      "lod2Bytes": 10024,
+      "lod2Bytes": 10036,
       "center": [
         96.0,
         0.0,
@@ -4658,7 +4658,7 @@
       "colTris": 988,
       "rcgaBytes": 19435,
       "lod2Tris": 236,
-      "lod2Bytes": 18416,
+      "lod2Bytes": 19356,
       "center": [
         96.0,
         0.0,
@@ -4685,7 +4685,7 @@
       "colTris": 1236,
       "rcgaBytes": 25518,
       "lod2Tris": 248,
-      "lod2Bytes": 19580,
+      "lod2Bytes": 21468,
       "center": [
         96.0,
         0.0,
@@ -4712,7 +4712,7 @@
       "colTris": 4560,
       "rcgaBytes": 94993,
       "lod2Tris": 960,
-      "lod2Bytes": 58856,
+      "lod2Bytes": 60772,
       "center": [
         96.0,
         0.0,
@@ -4739,7 +4739,7 @@
       "colTris": 2152,
       "rcgaBytes": 41660,
       "lod2Tris": 356,
-      "lod2Bytes": 24616,
+      "lod2Bytes": 26512,
       "center": [
         96.0,
         0.0,
@@ -4793,7 +4793,7 @@
       "colTris": 9530,
       "rcgaBytes": 198323,
       "lod2Tris": 1554,
-      "lod2Bytes": 78432,
+      "lod2Bytes": 81280,
       "center": [
         96.0,
         0.0,
@@ -4820,7 +4820,7 @@
       "colTris": 3856,
       "rcgaBytes": 74718,
       "lod2Tris": 372,
-      "lod2Bytes": 23208,
+      "lod2Bytes": 26048,
       "center": [
         96.0,
         0.0,
@@ -4845,9 +4845,9 @@
       "buildingCount": 12,
       "renderTris": 4700,
       "colTris": 3992,
-      "rcgaBytes": 80529,
+      "rcgaBytes": 80525,
       "lod2Tris": 492,
-      "lod2Bytes": 30452,
+      "lod2Bytes": 35160,
       "center": [
         96.0,
         0.0,
@@ -4901,7 +4901,7 @@
       "colTris": 1044,
       "rcgaBytes": 18374,
       "lod2Tris": 172,
-      "lod2Bytes": 12552,
+      "lod2Bytes": 13488,
       "center": [
         96.0,
         0.0,
@@ -4955,7 +4955,7 @@
       "colTris": 652,
       "rcgaBytes": 18419,
       "lod2Tris": 556,
-      "lod2Bytes": 33708,
+      "lod2Bytes": 35608,
       "center": [
         96.0,
         0.0,
@@ -5063,7 +5063,7 @@
       "colTris": 3596,
       "rcgaBytes": 70141,
       "lod2Tris": 868,
-      "lod2Bytes": 52312,
+      "lod2Bytes": 54224,
       "center": [
         288.0,
         0.0,
@@ -5090,7 +5090,7 @@
       "colTris": 1296,
       "rcgaBytes": 24847,
       "lod2Tris": 456,
-      "lod2Bytes": 28976,
+      "lod2Bytes": 29916,
       "center": [
         288.0,
         0.0,
@@ -5117,7 +5117,7 @@
       "colTris": 3956,
       "rcgaBytes": 75493,
       "lod2Tris": 664,
-      "lod2Bytes": 41208,
+      "lod2Bytes": 43108,
       "center": [
         288.0,
         0.0,
@@ -5144,7 +5144,7 @@
       "colTris": 3376,
       "rcgaBytes": 66799,
       "lod2Tris": 696,
-      "lod2Bytes": 41168,
+      "lod2Bytes": 43072,
       "center": [
         288.0,
         0.0,
@@ -5171,7 +5171,7 @@
       "colTris": 2688,
       "rcgaBytes": 51876,
       "lod2Tris": 584,
-      "lod2Bytes": 37420,
+      "lod2Bytes": 39328,
       "center": [
         288.0,
         0.0,
@@ -5225,7 +5225,7 @@
       "colTris": 2880,
       "rcgaBytes": 63968,
       "lod2Tris": 480,
-      "lod2Bytes": 27900,
+      "lod2Bytes": 30736,
       "center": [
         288.0,
         0.0,
@@ -5250,9 +5250,9 @@
       "buildingCount": 23,
       "renderTris": 5320,
       "colTris": 4700,
-      "rcgaBytes": 96544,
+      "rcgaBytes": 96615,
       "lod2Tris": 720,
-      "lod2Bytes": 42708,
+      "lod2Bytes": 47420,
       "center": [
         288.0,
         0.0,
@@ -5279,7 +5279,7 @@
       "colTris": 3456,
       "rcgaBytes": 61404,
       "lod2Tris": 440,
-      "lod2Bytes": 25716,
+      "lod2Bytes": 26652,
       "center": [
         288.0,
         0.0,
@@ -5306,7 +5306,7 @@
       "colTris": 1664,
       "rcgaBytes": 31380,
       "lod2Tris": 328,
-      "lod2Bytes": 20324,
+      "lod2Bytes": 20320,
       "center": [
         288.0,
         0.0,
@@ -5333,7 +5333,7 @@
       "colTris": 1100,
       "rcgaBytes": 22041,
       "lod2Tris": 200,
-      "lod2Bytes": 13868,
+      "lod2Bytes": 14804,
       "center": [
         288.0,
         0.0,
@@ -5360,7 +5360,7 @@
       "colTris": 1996,
       "rcgaBytes": 42106,
       "lod2Tris": 744,
-      "lod2Bytes": 43636,
+      "lod2Bytes": 45544,
       "center": [
         288.0,
         0.0,
@@ -5441,7 +5441,7 @@
       "colTris": 864,
       "rcgaBytes": 16747,
       "lod2Tris": 184,
-      "lod2Bytes": 12684,
+      "lod2Bytes": 12680,
       "center": [
         288.0,
         0.0,
@@ -5468,7 +5468,7 @@
       "colTris": 3136,
       "rcgaBytes": 62566,
       "lod2Tris": 708,
-      "lod2Bytes": 44860,
+      "lod2Bytes": 46744,
       "center": [
         480.0,
         0.0,
@@ -5495,7 +5495,7 @@
       "colTris": 1244,
       "rcgaBytes": 23794,
       "lod2Tris": 480,
-      "lod2Bytes": 31252,
+      "lod2Bytes": 32200,
       "center": [
         480.0,
         0.0,
@@ -5522,7 +5522,7 @@
       "colTris": 1984,
       "rcgaBytes": 38768,
       "lod2Tris": 484,
-      "lod2Bytes": 31424,
+      "lod2Bytes": 33316,
       "center": [
         480.0,
         0.0,
@@ -5549,7 +5549,7 @@
       "colTris": 2304,
       "rcgaBytes": 44208,
       "lod2Tris": 628,
-      "lod2Bytes": 38104,
+      "lod2Bytes": 40012,
       "center": [
         480.0,
         0.0,
@@ -5576,7 +5576,7 @@
       "colTris": 1320,
       "rcgaBytes": 25423,
       "lod2Tris": 456,
-      "lod2Bytes": 29812,
+      "lod2Bytes": 31672,
       "center": [
         480.0,
         0.0,
@@ -5657,7 +5657,7 @@
       "colTris": 1268,
       "rcgaBytes": 20196,
       "lod2Tris": 72,
-      "lod2Bytes": 5812,
+      "lod2Bytes": 5808,
       "center": [
         480.0,
         0.0,
@@ -5684,7 +5684,7 @@
       "colTris": 1124,
       "rcgaBytes": 20723,
       "lod2Tris": 140,
-      "lod2Bytes": 10628,
+      "lod2Bytes": 11564,
       "center": [
         480.0,
         0.0,
@@ -5711,7 +5711,7 @@
       "colTris": 1304,
       "rcgaBytes": 24118,
       "lod2Tris": 156,
-      "lod2Bytes": 10064,
+      "lod2Bytes": 10060,
       "center": [
         480.0,
         0.0,
@@ -5738,7 +5738,7 @@
       "colTris": 1256,
       "rcgaBytes": 24266,
       "lod2Tris": 240,
-      "lod2Bytes": 15384,
+      "lod2Bytes": 15380,
       "center": [
         480.0,
         0.0,
@@ -5792,7 +5792,7 @@
       "colTris": 1276,
       "rcgaBytes": 23991,
       "lod2Tris": 192,
-      "lod2Bytes": 12436,
+      "lod2Bytes": 12432,
       "center": [
         480.0,
         0.0,
@@ -5819,7 +5819,7 @@
       "colTris": 1736,
       "rcgaBytes": 32195,
       "lod2Tris": 288,
-      "lod2Bytes": 17260,
+      "lod2Bytes": 17256,
       "center": [
         480.0,
         0.0,
@@ -5846,7 +5846,7 @@
       "colTris": 800,
       "rcgaBytes": 15107,
       "lod2Tris": 192,
-      "lod2Bytes": 12612,
+      "lod2Bytes": 12608,
       "center": [
         480.0,
         0.0,
@@ -5873,7 +5873,7 @@
       "colTris": 96,
       "rcgaBytes": 2038,
       "lod2Tris": 24,
-      "lod2Bytes": 3484,
+      "lod2Bytes": 3480,
       "center": [
         480.0,
         0.0,
@@ -5900,7 +5900,7 @@
       "colTris": 1696,
       "rcgaBytes": 32421,
       "lod2Tris": 492,
-      "lod2Bytes": 31772,
+      "lod2Bytes": 32720,
       "center": [
         672.0,
         0.0,
@@ -5954,7 +5954,7 @@
       "colTris": 956,
       "rcgaBytes": 17951,
       "lod2Tris": 356,
-      "lod2Bytes": 23500,
+      "lod2Bytes": 23504,
       "center": [
         672.0,
         0.0,
@@ -5981,7 +5981,7 @@
       "colTris": 1248,
       "rcgaBytes": 23437,
       "lod2Tris": 368,
-      "lod2Bytes": 23988,
+      "lod2Bytes": 24932,
       "center": [
         672.0,
         0.0,
@@ -6035,7 +6035,7 @@
       "colTris": 220,
       "rcgaBytes": 4570,
       "lod2Tris": 84,
-      "lod2Bytes": 7804,
+      "lod2Bytes": 7812,
       "center": [
         672.0,
         0.0,
@@ -6062,7 +6062,7 @@
       "colTris": 712,
       "rcgaBytes": 12351,
       "lod2Tris": 84,
-      "lod2Bytes": 6752,
+      "lod2Bytes": 8620,
       "center": [
         672.0,
         0.0,
@@ -6087,9 +6087,9 @@
       "buildingCount": 6,
       "renderTris": 780,
       "colTris": 780,
-      "rcgaBytes": 14458,
+      "rcgaBytes": 14483,
       "lod2Tris": 176,
-      "lod2Bytes": 11056,
+      "lod2Bytes": 12940,
       "center": [
         672.0,
         0.0,
@@ -6114,9 +6114,9 @@
       "buildingCount": 18,
       "renderTris": 3632,
       "colTris": 3588,
-      "rcgaBytes": 64237,
+      "rcgaBytes": 64283,
       "lod2Tris": 344,
-      "lod2Bytes": 22596,
+      "lod2Bytes": 24500,
       "center": [
         672.0,
         0.0,
@@ -6170,7 +6170,7 @@
       "colTris": 932,
       "rcgaBytes": 17622,
       "lod2Tris": 164,
-      "lod2Bytes": 11176,
+      "lod2Bytes": 11172,
       "center": [
         672.0,
         0.0,
@@ -6251,7 +6251,7 @@
       "colTris": 476,
       "rcgaBytes": 9621,
       "lod2Tris": 92,
-      "lod2Bytes": 7564,
+      "lod2Bytes": 7560,
       "center": [
         672.0,
         0.0,
@@ -6440,7 +6440,7 @@
       "colTris": 300,
       "rcgaBytes": 5656,
       "lod2Tris": 64,
-      "lod2Bytes": 5604,
+      "lod2Bytes": 5600,
       "center": [
         864.0,
         0.0,
@@ -6465,9 +6465,9 @@
       "buildingCount": 8,
       "renderTris": 1848,
       "colTris": 1848,
-      "rcgaBytes": 32226,
+      "rcgaBytes": 32229,
       "lod2Tris": 196,
-      "lod2Bytes": 12576,
+      "lod2Bytes": 14456,
       "center": [
         864.0,
         0.0,
@@ -6492,9 +6492,9 @@
       "buildingCount": 17,
       "renderTris": 3172,
       "colTris": 3172,
-      "rcgaBytes": 56711,
+      "rcgaBytes": 56731,
       "lod2Tris": 456,
-      "lod2Bytes": 29360,
+      "lod2Bytes": 34072,
       "center": [
         864.0,
         0.0,
@@ -6521,7 +6521,7 @@
       "colTris": 1684,
       "rcgaBytes": 29583,
       "lod2Tris": 140,
-      "lod2Bytes": 10480,
+      "lod2Bytes": 12360,
       "center": [
         864.0,
         0.0,
@@ -6548,7 +6548,7 @@
       "colTris": 1940,
       "rcgaBytes": 32450,
       "lod2Tris": 128,
-      "lod2Bytes": 8084,
+      "lod2Bytes": 9020,
       "center": [
         864.0,
         0.0,
@@ -6602,7 +6602,7 @@
       "colTris": 2124,
       "rcgaBytes": 39336,
       "lod2Tris": 300,
-      "lod2Bytes": 18440,
+      "lod2Bytes": 18436,
       "center": [
         864.0,
         0.0,
@@ -6629,7 +6629,7 @@
       "colTris": 956,
       "rcgaBytes": 17973,
       "lod2Tris": 132,
-      "lod2Bytes": 8912,
+      "lod2Bytes": 8908,
       "center": [
         864.0,
         0.0,
@@ -6656,7 +6656,7 @@
       "colTris": 576,
       "rcgaBytes": 11556,
       "lod2Tris": 176,
-      "lod2Bytes": 12688,
+      "lod2Bytes": 13620,
       "center": [
         864.0,
         0.0,
@@ -6683,7 +6683,7 @@
       "colTris": 752,
       "rcgaBytes": 14643,
       "lod2Tris": 144,
-      "lod2Bytes": 9704,
+      "lod2Bytes": 9700,
       "center": [
         864.0,
         0.0,
@@ -6764,7 +6764,7 @@
       "colTris": 256,
       "rcgaBytes": 5179,
       "lod2Tris": 88,
-      "lod2Bytes": 7848,
+      "lod2Bytes": 7844,
       "center": [
         1056.0,
         0.0,
@@ -6789,9 +6789,9 @@
       "buildingCount": 2,
       "renderTris": 260,
       "colTris": 216,
-      "rcgaBytes": 5248,
+      "rcgaBytes": 5249,
       "lod2Tris": 56,
-      "lod2Bytes": 5408,
+      "lod2Bytes": 6344,
       "center": [
         1056.0,
         0.0,
@@ -6843,9 +6843,9 @@
       "buildingCount": 5,
       "renderTris": 732,
       "colTris": 688,
-      "rcgaBytes": 13837,
+      "rcgaBytes": 13838,
       "lod2Tris": 272,
-      "lod2Bytes": 19416,
+      "lod2Bytes": 23196,
       "center": [
         1056.0,
         0.0,
@@ -6872,7 +6872,7 @@
       "colTris": 468,
       "rcgaBytes": 8650,
       "lod2Tris": 412,
-      "lod2Bytes": 25832,
+      "lod2Bytes": 27736,
       "center": [
         1056.0,
         0.0,
@@ -6899,7 +6899,7 @@
       "colTris": 548,
       "rcgaBytes": 9780,
       "lod2Tris": 48,
-      "lod2Bytes": 3856,
+      "lod2Bytes": 4788,
       "center": [
         1056.0,
         0.0,
@@ -6926,7 +6926,7 @@
       "colTris": 3572,
       "rcgaBytes": 63380,
       "lod2Tris": 536,
-      "lod2Bytes": 31800,
+      "lod2Bytes": 31796,
       "center": [
         1056.0,
         0.0,
@@ -6980,7 +6980,7 @@
       "colTris": 576,
       "rcgaBytes": 10656,
       "lod2Tris": 124,
-      "lod2Bytes": 8992,
+      "lod2Bytes": 8988,
       "center": [
         1056.0,
         0.0,
@@ -7007,7 +7007,7 @@
       "colTris": 744,
       "rcgaBytes": 14354,
       "lod2Tris": 156,
-      "lod2Bytes": 10688,
+      "lod2Bytes": 10684,
       "center": [
         1056.0,
         0.0,
@@ -7034,7 +7034,7 @@
       "colTris": 524,
       "rcgaBytes": 9772,
       "lod2Tris": 116,
-      "lod2Bytes": 9324,
+      "lod2Bytes": 10252,
       "center": [
         1056.0,
         0.0,
@@ -7088,7 +7088,7 @@
       "colTris": 336,
       "rcgaBytes": 6799,
       "lod2Tris": 72,
-      "lod2Bytes": 6236,
+      "lod2Bytes": 6232,
       "center": [
         1056.0,
         0.0,
@@ -7169,7 +7169,7 @@
       "colTris": 180,
       "rcgaBytes": 3884,
       "lod2Tris": 96,
-      "lod2Bytes": 8428,
+      "lod2Bytes": 9364,
       "center": [
         1248.0,
         0.0,
@@ -7275,9 +7275,9 @@
       "buildingCount": 5,
       "renderTris": 604,
       "colTris": 604,
-      "rcgaBytes": 11729,
+      "rcgaBytes": 11743,
       "lod2Tris": 124,
-      "lod2Bytes": 10736,
+      "lod2Bytes": 12620,
       "center": [
         1248.0,
         0.0,
@@ -7302,9 +7302,9 @@
       "buildingCount": 7,
       "renderTris": 1192,
       "colTris": 1104,
-      "rcgaBytes": 21080,
+      "rcgaBytes": 21115,
       "lod2Tris": 208,
-      "lod2Bytes": 15124,
+      "lod2Bytes": 17020,
       "center": [
         1248.0,
         0.0,
@@ -7331,7 +7331,7 @@
       "colTris": 2228,
       "rcgaBytes": 39241,
       "lod2Tris": 344,
-      "lod2Bytes": 21128,
+      "lod2Bytes": 21124,
       "center": [
         1248.0,
         0.0,
@@ -7547,7 +7547,7 @@
       "colTris": 184,
       "rcgaBytes": 3799,
       "lod2Tris": 16,
-      "lod2Bytes": 2208,
+      "lod2Bytes": 3140,
       "center": [
         1440.0,
         0.0,
@@ -7572,9 +7572,9 @@
       "buildingCount": 11,
       "renderTris": 1724,
       "colTris": 1724,
-      "rcgaBytes": 31742,
+      "rcgaBytes": 31815,
       "lod2Tris": 232,
-      "lod2Bytes": 14996,
+      "lod2Bytes": 16888,
       "center": [
         1440.0,
         0.0,
@@ -7599,9 +7599,9 @@
       "buildingCount": 12,
       "renderTris": 2176,
       "colTris": 2176,
-      "rcgaBytes": 39049,
+      "rcgaBytes": 39091,
       "lod2Tris": 284,
-      "lod2Bytes": 18148,
+      "lod2Bytes": 20036,
       "center": [
         1440.0,
         0.0,
@@ -7628,7 +7628,7 @@
       "colTris": 1976,
       "rcgaBytes": 34077,
       "lod2Tris": 224,
-      "lod2Bytes": 14372,
+      "lod2Bytes": 14368,
       "center": [
         1440.0,
         0.0,
@@ -7682,7 +7682,7 @@
       "colTris": 528,
       "rcgaBytes": 10577,
       "lod2Tris": 156,
-      "lod2Bytes": 10780,
+      "lod2Bytes": 10776,
       "center": [
         1440.0,
         0.0,
@@ -7736,7 +7736,7 @@
       "colTris": 316,
       "rcgaBytes": 6436,
       "lod2Tris": 72,
-      "lod2Bytes": 6228,
+      "lod2Bytes": 6224,
       "center": [
         1440.0,
         0.0,
@@ -7763,7 +7763,7 @@
       "colTris": 220,
       "rcgaBytes": 4580,
       "lod2Tris": 36,
-      "lod2Bytes": 4292,
+      "lod2Bytes": 4288,
       "center": [
         1440.0,
         0.0,
