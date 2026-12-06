@@ -632,7 +632,7 @@ namespace RustToDust.Tests
             host.Session.SetContenderPose(cSlot, 0f, 20f, 0f);
             host.Session.State.SpawnChassisDrop(0f, 0f, Catalog.Anvil);
             Assert.True(host.Session.TrySwapNearbyChassis(shooterSlot));
-            host.Session.State.Contenders[shooterSlot].Grid.TryMount(mirv.Module, "hp.weapon.siege_l");
+            host.Session.State.Contenders[shooterSlot].Grid.TryMount(mirvForNet.Module, "hp.weapon.siege_l");
             host.Session.SetContenderPose(shooterSlot, 0f, 0f, 0f);
             host.Session.SetContenderPose(cSlot, 0f, 20f, 0f);
 

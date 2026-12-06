@@ -20,7 +20,7 @@ namespace RustToDust.Tests
             public int VisibleDropCount { get; private set; }
             public int VisibleOrdnanceCount { get; private set; }
             public int RadarGhostCount { get; private set; }
-            public (float X, float Z, float Age)[] LastRadarGhosts { get; private set; } = Array.Empty<(float, float, float)>();
+            public BotRadarGhost[] LastRadarGhosts { get; private set; } = Array.Empty<BotRadarGhost>();
             public int GunfirePingCount { get; private set; }
             public float LastObservedGunfireX { get; private set; }
             public float LastObservedGunfireZ { get; private set; }
@@ -42,11 +42,7 @@ namespace RustToDust.Tests
                 VisibleDropCount = obs.VisibleDrops.Length;
                 VisibleOrdnanceCount = obs.VisibleOrdnance.Length;
                 RadarGhostCount = obs.RadarGhosts.Length;
-                LastRadarGhosts = new (float, float, float)[obs.RadarGhosts.Length];
-                for (int i = 0; i < obs.RadarGhosts.Length; i++)
-                {
-                    LastRadarGhosts[i] = (obs.RadarGhosts[i].LastSeenX, obs.RadarGhosts[i].LastSeenZ, obs.RadarGhosts[i].LastSeenAge);
-                }
+                LastRadarGhosts = obs.RadarGhosts.ToArray();
 
                 GunfirePingCount = obs.GunfirePings.Length;
                 if (obs.GunfirePings.Length > 0)
@@ -130,19 +126,23 @@ namespace RustToDust.Tests
                 session.SetSpectatorPose(spec.Id, box.X + 2f, occZ + 2f, yaw: 0f);
                 session.State.SpawnChassisDrop(box.X - 2f, occZ + 3f, Catalog.Anvil);
 
-                var rocketDef = ProceduralWeaponGenerator.CreateDreamSabotSled().Module;
-                Assert.True(enemy.Grid.TryMount(rocketDef, "hp.weapon.roof") || enemy.Grid.Cargo.Count >= 0);
-                session.Ordnance.SpawnRoot(
-                    OrdnanceCatalogMapper.ResolveRoot(Catalog.Flak),
-                    shooterStableId: ArenaSession.ContenderStableIdBase + (ulong)enemy.Id,
-                    shooterContenderId: enemy.Id,
-                    isSpectatorShooter: false,
-                    shooterLabel: enemy.Name,
-                    weaponId: Catalog.Flak.Id,
-                    weaponKey: null,
-                    origin: new Vector3(occX, enemy.Y + 1f, occZ),
-                    dir: Vector3.UnitZ,
-                    targetStableId: 0);
+                var flakMounted = new MountedModule(Catalog.Flak, "hp.weapon.roof");
+                session.Ordnance.FireWeapon(new OrdnanceFireRequest(
+                    Module: flakMounted,
+                    ShooterStableId: ArenaSession.ContenderStableIdBase + (ulong)enemy.Id,
+                    ShooterContender: enemy,
+                    ShooterLabel: enemy.Name,
+                    IsSpectatorShooter: false,
+                    ShooterEntityId: enemy.Id,
+                    ShooterPos: new Vector3(occX, enemy.Y, occZ),
+                    MuzzlePos: new Vector3(occX, enemy.Y + 1.5f, occZ),
+                    AimDir: Vector3.UnitZ,
+                    AimDist: 100f,
+                    SpreadRad: 0f,
+                    TargetEntityStableId: 0,
+                    RootDef: OrdnanceCatalogMapper.ResolveRoot(Catalog.Flak),
+                    WeaponKey: null));
+                Assert.True(session.Ordnance.ActiveCount > 0, "Expected live occluded ordnance in pool");
 
                 // Step across 8 ticks while enemy shifts behind cover; verify zero leaks and frozen ghost coords
 
