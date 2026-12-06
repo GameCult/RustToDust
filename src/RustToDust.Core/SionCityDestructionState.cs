@@ -662,8 +662,24 @@ namespace RustToDust.Core
         public bool IsRayBlockedByBuildings(
             float ox, float oy, float oz,
             float dx, float dy, float dz,
-            float maxDistance)
+            float maxDistance) =>
+            RaycastBuildingsCore(ox, oy, oz, dx, dy, dz, maxDistance, findClosest: false, out _);
+
+        public bool TryRaycastBuildings(
+            float ox, float oy, float oz,
+            float dx, float dy, float dz,
+            float maxDistance,
+            out float hitDistance) =>
+            RaycastBuildingsCore(ox, oy, oz, dx, dy, dz, maxDistance, findClosest: true, out hitDistance);
+
+        private bool RaycastBuildingsCore(
+            float ox, float oy, float oz,
+            float dx, float dy, float dz,
+            float maxDistance,
+            bool findClosest,
+            out float hitDistance)
         {
+            hitDistance = maxDistance;
             if (_catalog.Buildings.Count == 0 || maxDistance <= 0f)
             {
                 return false;
@@ -695,6 +711,8 @@ namespace RustToDust.Core
             var pad = new Vector3(0.05f, 0.05f, 0.05f);
             ushort last0 = ushort.MaxValue;
             ushort last1 = ushort.MaxValue;
+            bool hitAny = false;
+            float bestDist = maxDistance;
             const int maxSteps = SpatialGridRes * 2 + 4;
             for (int iter = 0; iter < maxSteps; iter++)
             {
@@ -713,7 +731,7 @@ namespace RustToDust.Core
                     {
                         continue;
                     }
-                    if (!RayIntersectsAabb(ox, oy, oz, dx, dy, dz, maxDistance, _bldgBoundsMin[bId] - pad, _bldgBoundsMax[bId] + pad))
+                    if (!RayIntersectsAabb(ox, oy, oz, dx, dy, dz, bestDist, _bldgBoundsMin[bId] - pad, _bldgBoundsMax[bId] + pad))
                     {
                         continue;
                     }
@@ -743,7 +761,7 @@ namespace RustToDust.Core
                             continue;
                         }
                         ref readonly var zm = ref zones[zi];
-                        if (!RayIntersectsAabb(ox, oy, oz, dx, dy, dz, maxDistance, zm.BoundsMin - pad, zm.BoundsMax + pad))
+                        if (!RayIntersectsAabb(ox, oy, oz, dx, dy, dz, bestDist, zm.BoundsMin - pad, zm.BoundsMax + pad))
                         {
                             continue;
                         }
@@ -761,9 +779,18 @@ namespace RustToDust.Core
                             var v0 = new Vector3(pOrig.X + pv0.Qx * pScale.X, pOrig.Y + pv0.Qy * pScale.Y, pOrig.Z + pv0.Qz * pScale.Z);
                             var v1 = new Vector3(pOrig.X + pv1.Qx * pScale.X, pOrig.Y + pv1.Qy * pScale.Y, pOrig.Z + pv1.Qz * pScale.Z);
                             var v2 = new Vector3(pOrig.X + pv2.Qx * pScale.X, pOrig.Y + pv2.Qy * pScale.Y, pOrig.Z + pv2.Qz * pScale.Z);
-                            if (RayIntersectsTriangle(ox, oy, oz, dx, dy, dz, maxDistance, in v0, in v1, in v2))
+                            if (RayIntersectsTriangle(ox, oy, oz, dx, dy, dz, bestDist, in v0, in v1, in v2, out float triT))
                             {
-                                return true;
+                                if (!findClosest)
+                                {
+                                    hitDistance = triT;
+                                    return true;
+                                }
+                                if (triT < bestDist)
+                                {
+                                    bestDist = triT;
+                                    hitAny = true;
+                                }
                             }
                         }
                     }
@@ -788,21 +815,24 @@ namespace RustToDust.Core
                     cz += stepZ;
                 }
 
-                if ((uint)cx >= SpatialGridRes || (uint)cz >= SpatialGridRes || curT > tMax)
+                if ((uint)cx >= SpatialGridRes || (uint)cz >= SpatialGridRes || curT > tMax || (hitAny && curT > bestDist + 0.1f))
                 {
                     break;
                 }
             }
 
-            return false;
+            hitDistance = hitAny ? bestDist : maxDistance;
+            return hitAny;
         }
 
         private static bool RayIntersectsTriangle(
             float ox, float oy, float oz,
             float dx, float dy, float dz,
             float maxDistance,
-            in Vector3 v0, in Vector3 v1, in Vector3 v2)
+            in Vector3 v0, in Vector3 v1, in Vector3 v2,
+            out float hitT)
         {
+            hitT = 0f;
             float e1x = v1.X - v0.X, e1y = v1.Y - v0.Y, e1z = v1.Z - v0.Z;
             float e2x = v2.X - v0.X, e2y = v2.Y - v0.Y, e2z = v2.Z - v0.Z;
             float px = dy * e2z - dz * e2y;
@@ -829,7 +859,12 @@ namespace RustToDust.Core
                 return false;
             }
             float t = (e2x * qx + e2y * qy + e2z * qz) * invDet;
-            return t > 1e-4f && t <= maxDistance;
+            if (t > 1e-4f && t <= maxDistance)
+            {
+                hitT = t;
+                return true;
+            }
+            return false;
         }
 
         public static bool RayIntersectsAabb(

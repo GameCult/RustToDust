@@ -878,154 +878,6 @@ namespace RustToDust.Core
             }
         }
 
-        public void UpdateAiPodSteering(ContenderState ai)
-        {
-            if (!ai.IsInDropPod || !ai.ActivePodId.HasValue)
-            {
-                return;
-            }
-
-            OrbitalPod? pod = FindPodById(ai.ActivePodId.Value);
-            if (pod is null || pod.Phase != OrbitalPodPhase.Freefall)
-            {
-                return;
-            }
-
-            // Squad V-chevron formation-follow above 140m AGL (only while leader is also above 140m split altitude)
-            if (_state.SquadSize > 1 && pod.LastAgl > 140f)
-            {
-                var leader = _state.GetSquadLeader(ai.SquadId);
-                if (leader is not null && leader.Id != ai.Id && leader.IsInDropPod && leader.ActivePodId.HasValue)
-                {
-                    var leaderPod = FindPodById(leader.ActivePodId.Value);
-                    if (leaderPod is not null && leaderPod.Phase == OrbitalPodPhase.Freefall && leaderPod.LastAgl > 140f)
-                    {
-                        Vector2 fwd = new(leaderPod.LookForwardX, leaderPod.LookForwardZ);
-                        if (fwd.LengthSquared() < 1e-4f)
-                        {
-                            fwd = new Vector2(MathF.Sin(leaderPod.Yaw), MathF.Cos(leaderPod.Yaw));
-                        }
-                        else
-                        {
-                            fwd = Vector2.Normalize(fwd);
-                        }
-                        Vector2 right = new(-fwd.Y, fwd.X);
-                        int rank = _state.GetSquadMemberRank(ai.Id);
-                        var (fwdOff, sideOff, _) = MatchState.GetSquadFormationOffset(rank);
-                        float relFwd = fwdOff - 8f;
-                        float formWorldX = fwd.X * relFwd + right.X * sideOff;
-                        float formWorldZ = fwd.Y * relFwd + right.Y * sideOff;
-
-                        float fdx = (leaderPod.X + formWorldX) - pod.X;
-                        float fdz = (leaderPod.Z + formWorldZ) - pod.Z;
-                        float fDist = MathF.Sqrt(fdx * fdx + fdz * fdz);
-                        if (fDist > 1.5f)
-                        {
-                            pod.LookForwardX = fdx / fDist;
-                            pod.LookForwardZ = fdz / fDist;
-                            pod.Yaw = MathF.Atan2(pod.LookForwardX, pod.LookForwardZ);
-                            pod.SteerForwardCmd = Math.Clamp(fDist * 0.08f, 0f, 1f);
-                            pod.SteerRightCmd = 0f;
-                        }
-                        else
-                        {
-                            pod.SteerForwardCmd = 0f;
-                            pod.SteerRightCmd = 0f;
-                        }
-                        return;
-                    }
-                }
-            }
-
-            // Below 140m AGL (or FFA): split cleanly onto clear ground >= 12m from squadmates
-            float goalX = 0f;
-            float goalZ = 0f;
-            bool hasGoal = false;
-            bool urgentSplit = false;
-            float safeLimit = MathF.Max(40f, _state.Spectators.SafeRadius - 35f);
-            float distFromCenter = MathF.Sqrt(pod.X * pod.X + pod.Z * pod.Z);
-
-            if (_state.SquadSize > 1)
-            {
-                bool tooCloseNow = IsTooCloseToSquadmate(ai, pod.X, pod.Z, 15.5f, out float repulseX, out float repulseZ);
-                float predX = pod.X + pod.VelX * 0.65f;
-                float predZ = pod.Z + pod.VelZ * 0.65f;
-                bool tooClosePred = !tooCloseNow && IsTooCloseToSquadmate(ai, predX, predZ, 15.0f, out repulseX, out repulseZ, lookaheadSec: 0.65f);
-                bool tooCloseToAlly = tooCloseNow || tooClosePred;
-
-                var surfNow = _state.DefaultDropSurfaceQuery(pod.X, pod.Z, OrbitalPodPreset.GetContender(_state.MapKind).PodFootRadius, pod.Y + 1.0f);
-                bool overInvalidBuilding = surfNow.IsInsideBuildingFootprint || (surfNow.IsBuildingRoof && !pod.AllowFlatRoofLanding);
-                if (tooCloseToAlly || overInvalidBuilding)
-                {
-                    urgentSplit = tooCloseToAlly;
-                    float seekX = tooCloseToAlly ? repulseX : pod.X;
-                    float seekZ = tooCloseToAlly ? repulseZ : pod.Z;
-                    var (cx, cz) = FindClearDropPointAvoidingSquadmates(
-                        ai,
-                        seekX,
-                        seekZ,
-                        4.5f,
-                        15.5f,
-                        _state.DefaultDropSurfaceQuery,
-                        pod.AllowFlatRoofLanding);
-                    goalX = cx;
-                    goalZ = cz;
-                    hasGoal = true;
-                }
-            }
-
-            if (!hasGoal && distFromCenter > safeLimit)
-            {
-                hasGoal = true;
-            }
-            else if (!hasGoal)
-            {
-                float bestSq = 180f * 180f;
-                for (int i = 0; i < _state.GroundDrops.Count; i++)
-                {
-                    var d = _state.GroundDrops[i];
-                    if (d.PickedUp) continue;
-                    if (_state.SquadSize > 1 &&
-                        (IsTooCloseToSquadmate(ai, d.X, d.Z, 16.0f, out _, out _) ||
-                         IsGroundDropClaimedBySquadmate(ai, pod, d.X, d.Z)))
-                    {
-                        continue;
-                    }
-                    float dx = d.X - pod.X;
-                    float dz = d.Z - pod.Z;
-                    float d2 = dx * dx + dz * dz;
-                    if (d2 < bestSq)
-                    {
-                        bestSq = d2;
-                        goalX = d.X;
-                        goalZ = d.Z;
-                        hasGoal = true;
-                    }
-                }
-            }
-
-            if (hasGoal)
-            {
-                float dx = goalX - pod.X;
-                float dz = goalZ - pod.Z;
-                float len = MathF.Sqrt(dx * dx + dz * dz);
-                float minLen = urgentSplit ? 0.5f : 4f;
-                if (len > minLen)
-                {
-                    pod.LookForwardX = dx / len;
-                    pod.LookForwardZ = dz / len;
-                    pod.SteerForwardCmd = urgentSplit
-                        ? Math.Clamp(len * 0.15f, 0.5f, 1.0f)
-                        : Math.Clamp(len * 0.035f, 0.2f, 0.55f);
-                    pod.SteerRightCmd = 0f;
-                    return;
-                }
-            }
-
-            pod.SteerForwardCmd = 0f;
-            pod.SteerRightCmd = 0f;
-        }
-
         private (float X, float Z) FindClearDropPointAvoidingSquadmates(
             ContenderState self,
             float targetX,
@@ -1071,29 +923,6 @@ namespace RustToDust.Core
             }
 
             return (cx, cz);
-        }
-
-        private bool IsGroundDropClaimedBySquadmate(ContenderState self, OrbitalPod selfPod, float dropX, float dropZ)
-        {
-            float selfDx = dropX - selfPod.X;
-            float selfDz = dropZ - selfPod.Z;
-            float selfDistSq = selfDx * selfDx + selfDz * selfDz;
-
-            for (int i = 0; i < _activePods.Count; i++)
-            {
-                var otherPod = _activePods[i];
-                if (otherPod.PodKind != OrbitalPodKind.Contender || otherPod.ContenderId == self.Id) continue;
-                if (!_state.AreAllies(self.Id, otherPod.ContenderId)) continue;
-                float odx = dropX - otherPod.X;
-                float odz = dropZ - otherPod.Z;
-                float otherDistSq = odx * odx + odz * odz;
-                if (otherDistSq < selfDistSq - 1e-2f ||
-                    (MathF.Abs(otherDistSq - selfDistSq) <= 1e-2f && otherPod.ContenderId < self.Id))
-                {
-                    return true;
-                }
-            }
-            return false;
         }
 
         private bool IsTooCloseToSquadmate(
@@ -1176,17 +1005,17 @@ namespace RustToDust.Core
                 return;
             }
             pod.AllowFlatRoofLanding = human.IsHuman && _state.MapKind == ArenaMapKind.Sion;
-            pod.SteerForwardCmd = Math.Clamp(human.ThrottleCmd, -1f, 1f);
-            pod.SteerRightCmd = Math.Clamp(human.SteerCmd, -1f, 1f);
+            pod.SteerForwardCmd = MatchRules.SanitizeFiniteClamp(human.ThrottleCmd, -1f, 1f);
+            pod.SteerRightCmd = MatchRules.SanitizeFiniteClamp(human.SteerCmd, -1f, 1f);
 
-            float dx = human.AimX - pod.X;
-            float dz = human.AimZ - pod.Z;
-            float d2 = dx * dx + dz * dz;
-            if (float.IsFinite(d2) && d2 > 0.25f)
+            double dx = (double)human.AimX - pod.X;
+            double dz = (double)human.AimZ - pod.Z;
+            double d2 = dx * dx + dz * dz;
+            if (double.IsFinite(d2) && d2 > 0.25)
             {
-                float inv = 1f / MathF.Sqrt(d2);
-                pod.LookForwardX = dx * inv;
-                pod.LookForwardZ = dz * inv;
+                double inv = 1.0 / Math.Sqrt(d2);
+                pod.LookForwardX = (float)(dx * inv);
+                pod.LookForwardZ = (float)(dz * inv);
                 pod.Yaw = MathF.Atan2(pod.LookForwardX, pod.LookForwardZ);
             }
         }
@@ -1318,6 +1147,7 @@ namespace RustToDust.Core
             else
             {
                 victim.Lifecycle = ContenderLifecycle.Eliminated;
+                _state.RecordContenderEliminated(victim);
             }
         }
 
@@ -1350,6 +1180,7 @@ namespace RustToDust.Core
                 if (c.Lifecycle == ContenderLifecycle.WaitingForRespawnWave)
                 {
                     c.Lifecycle = ContenderLifecycle.Eliminated;
+                    _state.RecordContenderEliminated(c);
                 }
             }
         }

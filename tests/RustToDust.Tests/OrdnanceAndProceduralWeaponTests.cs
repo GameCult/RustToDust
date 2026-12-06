@@ -5,6 +5,7 @@ using System.Net;
 using System.Numerics;
 using MessagePack;
 using RustToDust.Core;
+using RustToDust.Core.Bots;
 using RustToDust.Net;
 using RustToDust.Ymir;
 using Xunit;
@@ -120,7 +121,7 @@ namespace RustToDust.Tests
                 session.State.SpawnChassisDrop(0f, 120f, Catalog.Anvil);
                 Assert.True(session.State.TrySwapNearbyChassis(target.Id));
                 session.SetContenderPose(target.Id, 0f, 120f, MathF.PI);
-                target.AiScavengeCooldown = 999f;
+                session.SetBotBrain(target.Id, new BaselineBotBrain(disableScavenging: true));
 
                 session.State.SpawnChassisDrop(0f, 0f, Catalog.Anvil);
                 Assert.True(session.TrySwapNearbyChassis(shooter.Id));
@@ -320,6 +321,7 @@ namespace RustToDust.Tests
             var shooter = session.State.Contenders[0];
             var enemy = session.State.Contenders[1];
             IsolateContenders(session, shooter.Id, enemy.Id);
+            session.SetBotBrain(enemy.Id, new BaselineBotBrain(disableScavenging: true));
 
             session.SetContenderPose(shooter.Id, 0f, 0f, 0f);
             session.SetContenderPose(enemy.Id, 0f, 400f, MathF.PI); // keep enemy clear during deployment
@@ -563,23 +565,27 @@ namespace RustToDust.Tests
         [Fact]
         public void AiPowerScore_EquipsMirvOverStarterMg762_AndNetUnion13ReplicatesUnder1152UdpCap()
         {
-            // 1. AI PowerScore prefers MIRV Mine-Blanket over Mg762
-            var state = new MatchState(seed: 606, skipInitialDrop: true);
-            var ai = state.Contenders[1];
-            state.SpawnChassisDrop(ai.X, ai.Z, Catalog.Anvil);
-            Assert.True(state.TrySwapNearbyChassis(ai.Id));
-            Assert.True(ai.Grid.TryMount(Catalog.Mg762, "hp.weapon.siege_l"));
-            Assert.True(ai.Grid.TryMount(Catalog.Mg762, "hp.weapon.siege_r"));
-            Assert.True(ai.Grid.TryMount(Catalog.Mg762, "hp.weapon.sponson_l"));
-            Assert.True(ai.Grid.TryMount(Catalog.Mg762, "hp.weapon.sponson_r"));
+            // 1. AI PowerScore prefers MIRV Mine-Blanket over Mg762 via unified BaselineBotBrain + ArenaSession path
+            using (var session = new ArenaSession(seed: 606, slot0Human: true, skipInitialDrop: true))
+            {
+                var ai = session.State.Contenders[1];
+                session.SetBotBrain(ai.Id, new BaselineBotBrain(disableScavenging: true));
+                session.State.SpawnChassisDrop(ai.X, ai.Z, Catalog.Anvil);
+                Assert.True(session.State.TrySwapNearbyChassis(ai.Id));
+                Assert.True(ai.Grid.TryMount(Catalog.Mg762, "hp.weapon.siege_l"));
+                Assert.True(ai.Grid.TryMount(Catalog.Mg762, "hp.weapon.siege_r"));
+                Assert.True(ai.Grid.TryMount(Catalog.Mg762, "hp.weapon.sponson_l"));
+                Assert.True(ai.Grid.TryMount(Catalog.Mg762, "hp.weapon.sponson_r"));
 
-            var mirv = ProceduralWeaponGenerator.CreateDreamMirvMineBlanket();
-            ai.Grid.Cargo.Add(mirv.Module);
+                var mirv = ProceduralWeaponGenerator.CreateDreamMirvMineBlanket();
+                ai.Grid.Cargo.Add(mirv.Module);
 
-            MatchRules.UpdateAiContenders(state, 1f / 60f, (_, _, _, _, _, _) => true);
-            Assert.Contains(ai.Grid.Mounted, m => m.Spec.Id == mirv.Module.Id);
+                session.Step();
+                Assert.Contains(ai.Grid.Mounted, m => m.Spec.Id == mirv.Module.Id);
+            }
 
             // 2. [Union(13)] OrdnanceNodeEvent MessagePack round-trip & ServerMatchHost -> RemoteArenaSession PVS replication
+            var mirvForNet = ProceduralWeaponGenerator.CreateDreamMirvMineBlanket();
             var ordEv = new OrdnanceNodeEvent
             {
                 OrdnanceId = 42,
@@ -587,7 +593,7 @@ namespace RustToDust.Tests
                 Kind = (byte)OrdnanceEventKind.StageTransition,
                 IsSpectatorShooter = false,
                 ShooterId = 0,
-                WeaponKey = mirv.Key,
+                WeaponKey = mirvForNet.Key,
                 NodeDefIndex = 1,
                 PosX = 10f,
                 PosY = 25f,
@@ -627,7 +633,7 @@ namespace RustToDust.Tests
             host.Session.SetContenderPose(cSlot, 0f, 20f, 0f);
             host.Session.State.SpawnChassisDrop(0f, 0f, Catalog.Anvil);
             Assert.True(host.Session.TrySwapNearbyChassis(shooterSlot));
-            host.Session.State.Contenders[shooterSlot].Grid.TryMount(mirv.Module, "hp.weapon.siege_l");
+            host.Session.State.Contenders[shooterSlot].Grid.TryMount(mirvForNet.Module, "hp.weapon.siege_l");
             host.Session.SetContenderPose(shooterSlot, 0f, 0f, 0f);
             host.Session.SetContenderPose(cSlot, 0f, 20f, 0f);
 

@@ -63,11 +63,72 @@ namespace RustToDust.Core
             out bool wantFire,
             float maxFireRange = 165f)
         {
-            float coreRatio = shooterGrid.MaxCoreHp > 0f
-                ? Math.Clamp(shooterGrid.CoreHp / shooterGrid.MaxCoreHp, 0f, 1f)
+            if (target is null)
+            {
+                StepTrackedAim(
+                    ref tracker,
+                    shooterGrid.Spec,
+                    shooterGrid.CoreHp,
+                    shooterGrid.MaxCoreHp,
+                    shooterEyePos,
+                    shooterYaw,
+                    shooterSpeed,
+                    shooterYawRate,
+                    targetId: -1,
+                    targetAimPos: null,
+                    targetVel: Vector3.Zero,
+                    dt,
+                    out aimX,
+                    out aimY,
+                    out aimZ,
+                    out wantFire,
+                    maxFireRange);
+                return;
+            }
+
+            StepTrackedAim(
+                ref tracker,
+                shooterGrid.Spec,
+                shooterGrid.CoreHp,
+                shooterGrid.MaxCoreHp,
+                shooterEyePos,
+                shooterYaw,
+                shooterSpeed,
+                shooterYawRate,
+                targetId: target.Id,
+                targetAimPos: new Vector3(target.X, MatchRules.GetTargetAimY(target.Y, target.Grid.Spec), target.Z),
+                targetVel: new Vector3(target.VelX, target.VelY, target.VelZ),
+                dt,
+                out aimX,
+                out aimY,
+                out aimZ,
+                out wantFire,
+                maxFireRange);
+        }
+
+        public static void StepTrackedAim(
+            ref PhysicalAimTracker tracker,
+            ChassisSpec spec,
+            float shooterCoreHp,
+            float shooterMaxCoreHp,
+            Vector3 shooterEyePos,
+            float shooterYaw,
+            float shooterSpeed,
+            float shooterYawRate,
+            int targetId,
+            Vector3? targetAimPos,
+            Vector3 targetVel,
+            float dt,
+            out float aimX,
+            out float aimY,
+            out float aimZ,
+            out bool wantFire,
+            float maxFireRange = 165f)
+        {
+            float coreRatio = shooterMaxCoreHp > 0f
+                ? Math.Clamp(shooterCoreHp / shooterMaxCoreHp, 0f, 1f)
                 : 1f;
             float healthRatio = 0.5f + 0.5f * coreRatio;
-            var spec = shooterGrid.Spec;
             float yawDegS = Math.Clamp(185f - spec.MassKg * 0.022f, 65f, 165f) * healthRatio;
             float pitchDegS = Math.Clamp(135f - spec.MassKg * 0.015f, 52f, 120f) * healthRatio;
             const float degToRad = MathF.PI / 180f;
@@ -75,7 +136,7 @@ namespace RustToDust.Core
             float pitchRadS = pitchDegS * degToRad;
             float safeDt = MathF.Max(1e-4f, dt);
 
-            if (target is null)
+            if (!targetAimPos.HasValue)
             {
                 tracker.HasTarget = false;
                 tracker.TargetId = -1;
@@ -110,15 +171,12 @@ namespace RustToDust.Core
                 return;
             }
 
-            Vector3 targetPos = new Vector3(
-                target.X,
-                MatchRules.GetTargetAimY(target.Y, target.Grid.Spec),
-                target.Z);
+            Vector3 targetPos = targetAimPos.Value;
 
-            if (!tracker.HasTarget || tracker.TargetId != target.Id || !tracker.HasPrevSample)
+            if (!tracker.HasTarget || tracker.TargetId != targetId || !tracker.HasPrevSample)
             {
                 tracker.HasTarget = true;
-                tracker.TargetId = target.Id;
+                tracker.TargetId = targetId;
                 tracker.EstPosX = targetPos.X;
                 tracker.EstPosY = targetPos.Y;
                 tracker.EstPosZ = targetPos.Z;
@@ -195,12 +253,12 @@ namespace RustToDust.Core
             Vector3 actualDir = dist > 1e-4f ? toActual / dist : slewedDir;
             float angErr = MathF.Acos(Math.Clamp(Vector3.Dot(slewedDir, actualDir), -1f, 1f));
 
-            Vector3 targetVel = new Vector3(target.VelX, target.VelY, target.VelZ);
-            if (targetVel.LengthSquared() < 1e-4f)
+            Vector3 effectiveTargetVel = targetVel;
+            if (effectiveTargetVel.LengthSquared() < 1e-4f)
             {
-                targetVel = new Vector3(tracker.EstVelX, tracker.EstVelY, tracker.EstVelZ);
+                effectiveTargetVel = new Vector3(tracker.EstVelX, tracker.EstVelY, tracker.EstVelZ);
             }
-            Vector3 perpVel = targetVel - actualDir * Vector3.Dot(targetVel, actualDir);
+            Vector3 perpVel = effectiveTargetVel - actualDir * Vector3.Dot(effectiveTargetVel, actualDir);
             float vPerp = perpVel.Length();
             float crossOmega = vPerp / MathF.Max(8f, dist);
 
@@ -278,6 +336,60 @@ namespace RustToDust.Core
             return rad;
         }
 
+        public const float MaxAimWorldCoord = 10_000f;
+
+        public static float SanitizeFiniteClamp(float value, float min, float max, float fallback = 0f) =>
+            float.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
+
+        private static float SanitizeAimCoord(float candidate, float current, float defaultCoord)
+        {
+            if (float.IsFinite(candidate))
+            {
+                return Math.Clamp(candidate, -MaxAimWorldCoord, MaxAimWorldCoord);
+            }
+            if (float.IsFinite(current))
+            {
+                return Math.Clamp(current, -MaxAimWorldCoord, MaxAimWorldCoord);
+            }
+            return float.IsFinite(defaultCoord) ? Math.Clamp(defaultCoord, -MaxAimWorldCoord, MaxAimWorldCoord) : 0f;
+        }
+
+        private static void ApplyContenderMotionAndFire(
+            MatchState state,
+            ContenderState c,
+            float throttle,
+            float steer,
+            float verticalThrottle,
+            float aimWorldX,
+            float aimWorldY,
+            float aimWorldZ,
+            bool fire,
+            bool brake)
+        {
+            if (c.IsInDropPod)
+            {
+                c.ThrottleCmd = SanitizeFiniteClamp(throttle, -1f, 1f);
+                c.SteerCmd = SanitizeFiniteClamp(steer, -1f, 1f);
+                c.VerticalThrottleCmd = 0f;
+                c.AimX = SanitizeAimCoord(aimWorldX, c.AimX, c.X);
+                c.AimY = float.IsFinite(aimWorldY) ? Math.Clamp(aimWorldY, -MaxAimWorldCoord, MaxAimWorldCoord) : float.NaN;
+                c.AimZ = SanitizeAimCoord(aimWorldZ, c.AimZ, c.Z);
+                c.FireCmd = false;
+                c.BrakeCmd = false;
+                state.OrbitalDrop.ApplyPlayerSteerInput(c);
+                return;
+            }
+
+            c.ThrottleCmd = SanitizeFiniteClamp(throttle, -1f, 1f);
+            c.SteerCmd = SanitizeFiniteClamp(steer, -1f, 1f);
+            c.VerticalThrottleCmd = SanitizeFiniteClamp(verticalThrottle, -1f, 1f);
+            c.AimX = SanitizeAimCoord(aimWorldX, c.AimX, c.X);
+            c.AimY = float.IsFinite(aimWorldY) ? Math.Clamp(aimWorldY, -MaxAimWorldCoord, MaxAimWorldCoord) : float.NaN;
+            c.AimZ = SanitizeAimCoord(aimWorldZ, c.AimZ, c.Z);
+            c.FireCmd = fire;
+            c.BrakeCmd = brake;
+        }
+
         public static void ApplyHumanInput(MatchState state, int contenderId, in PlayerInput input)
         {
             if (contenderId < 0 || contenderId >= state.Contenders.Count)
@@ -296,298 +408,91 @@ namespace RustToDust.Core
                 return;
             }
 
-            if (human.IsInDropPod)
-            {
-                human.ThrottleCmd = Math.Clamp(input.Throttle, -1f, 1f);
-                human.SteerCmd = Math.Clamp(input.Steer, -1f, 1f);
-                human.VerticalThrottleCmd = 0f;
-                human.AimX = float.IsFinite(input.AimWorldX) ? input.AimWorldX : human.AimX;
-                human.AimY = float.IsFinite(input.AimWorldY) ? input.AimWorldY : float.NaN;
-                human.AimZ = float.IsFinite(input.AimWorldZ) ? input.AimWorldZ : human.AimZ;
-                human.FireCmd = false;
-                human.BrakeCmd = false;
-                state.OrbitalDrop.ApplyPlayerSteerInput(human);
-                return;
-            }
+            ApplyContenderMotionAndFire(
+                state,
+                human,
+                input.Throttle,
+                input.Steer,
+                input.VerticalThrottle,
+                input.AimWorldX,
+                input.AimWorldY,
+                input.AimWorldZ,
+                input.Fire,
+                input.Brake);
 
-            human.ThrottleCmd = Math.Clamp(input.Throttle, -1f, 1f);
-            human.SteerCmd = Math.Clamp(input.Steer, -1f, 1f);
-            human.VerticalThrottleCmd = Math.Clamp(input.VerticalThrottle, -1f, 1f);
-            human.AimX = float.IsFinite(input.AimWorldX) ? input.AimWorldX : human.AimX;
-            human.AimY = float.IsFinite(input.AimWorldY) ? input.AimWorldY : float.NaN;
-            human.AimZ = float.IsFinite(input.AimWorldZ) ? input.AimWorldZ : human.AimZ;
-            human.FireCmd = input.Fire;
-            human.BrakeCmd = input.Brake;
-
-            if (input.InteractPickup)
+            if (!human.IsInDropPod && input.InteractPickup)
             {
                 state.TryInteractNearestDrop(contenderId);
             }
         }
 
-        public static void UpdateAiContenders(MatchState state, float dt, LineOfSightCheck? hasLos = null)
+        public static void ApplyBotDecision(MatchState state, int contenderId, in Bots.BotDecision decision)
         {
-            float safeLimit = MathF.Max(30f, state.Spectators.SafeRadius - 25f);
-
-            for (int i = 0; i < state.Contenders.Count; i++)
+            if (contenderId < 0 || contenderId >= state.Contenders.Count)
             {
-                var ai = state.Contenders[i];
-                if (ai.IsHuman)
+                return;
+            }
+
+            var bot = state.Contenders[contenderId];
+            if (!bot.Alive)
+            {
+                bot.ThrottleCmd = 0f;
+                bot.SteerCmd = 0f;
+                bot.VerticalThrottleCmd = 0f;
+                bot.FireCmd = false;
+                bot.BrakeCmd = true;
+                return;
+            }
+
+            if (bot.IsInDropPod)
+            {
+                ApplyContenderMotionAndFire(
+                    state,
+                    bot,
+                    decision.Throttle,
+                    decision.Steer,
+                    verticalThrottle: 0f,
+                    decision.AimWorldX,
+                    decision.AimWorldY,
+                    decision.AimWorldZ,
+                    fire: false,
+                    brake: false);
+                return;
+            }
+
+            if (!bot.IsGroundedActive)
+            {
+                return;
+            }
+
+            if (decision.EquipCargoIndex is { } cargoIdx && !string.IsNullOrEmpty(decision.EquipHardpointId))
+            {
+                state.TryEquipCargo(contenderId, cargoIdx, decision.EquipHardpointId);
+            }
+
+            ApplyContenderMotionAndFire(
+                state,
+                bot,
+                decision.Throttle,
+                decision.Steer,
+                decision.VerticalThrottle,
+                decision.AimWorldX,
+                decision.AimWorldY,
+                decision.AimWorldZ,
+                decision.Fire,
+                decision.Brake);
+
+            if (decision.InteractPickup)
+            {
+                if (decision.PreferredSwapDropId is { } preferredDropId)
                 {
-                    continue;
-                }
-                if (ai.IsInDropPod)
-                {
-                    ai.FireCmd = false;
-                    state.OrbitalDrop.UpdateAiPodSteering(ai);
-                    continue;
-                }
-                if (!ai.IsGroundedActive)
-                {
-                    continue;
-                }
-
-                ai.AiScavengeCooldown = MathF.Max(0f, ai.AiScavengeCooldown - dt);
-                AutoEquipAiCargo(state, ai);
-
-                float distFromCenter = MathF.Sqrt(ai.X * ai.X + ai.Z * ai.Z);
-                float goalX = 0f;
-                float goalZ = 0f;
-                bool hasGoal = false;
-
-                // 1. Stay inside the shrinking Safe Circle
-                if (distFromCenter > safeLimit)
-                {
-                    goalX = 0f;
-                    goalZ = 0f;
-                    hasGoal = true;
-                }
-
-                // 2. Find nearest hostile contender with actual live line-of-sight
-                ContenderState? target = null;
-                float bestEnemyDistSq = 215f * 215f;
-                float aiEyeY = GetObserverEyeY(ai.Y, ai.Grid.Spec);
-                for (int j = 0; j < state.Contenders.Count; j++)
-                {
-                    var other = state.Contenders[j];
-                    if (other.Id == ai.Id || state.AreAllies(ai.Id, other.Id) || !other.IsGroundedActive)
-                    {
-                        continue;
-                    }
-
-                    float dx = other.X - ai.X;
-                    float dz = other.Z - ai.Z;
-                    float d2 = dx * dx + dz * dz;
-                    if (d2 >= bestEnemyDistSq)
-                    {
-                        continue;
-                    }
-
-                    if (hasLos is not null &&
-                        !hasLos(ai.X, aiEyeY, ai.Z, other.X, GetTargetAimY(other.Y, other.Grid.Spec), other.Z))
-                    {
-                        continue;
-                    }
-
-                    bestEnemyDistSq = d2;
-                    target = other;
-                }
-                ai.AiTargetContenderId = target?.Id;
-
-                // 3. Scavenge nearby chassis & module upgrades
-                bool inStarter = string.Equals(ai.Grid.Spec.Id, "jackal", StringComparison.OrdinalIgnoreCase);
-                if (!hasGoal && ai.AiScavengeCooldown <= 0f)
-                {
-                    float scavengeRadius = (inStarter || CountMountedWeapons(ai.Grid) < 2)
-                        ? (state.MapKind == ArenaMapKind.Sion ? 340f : 260f)
-                        : 140f;
-                    float scavengeRadiusSq = scavengeRadius * scavengeRadius;
-                    int currentUpgradeScore = Catalog.GetChassisUpgradeScore(ai.Grid.Spec);
-
-                    GroundDrop? bestDrop = null;
-                    float bestDropScore = float.PositiveInfinity;
-                    float bestDropDistSq = float.PositiveInfinity;
-                    for (int d = 0; d < state.GroundDrops.Count; d++)
-                    {
-                        var drop = state.GroundDrops[d];
-                        if (drop.PickedUp)
-                        {
-                            continue;
-                        }
-
-                        if (drop.Chassis is not null &&
-                            Catalog.GetChassisUpgradeScore(drop.Chassis) <= currentUpgradeScore)
-                        {
-                            continue;
-                        }
-
-                        float dx = drop.X - ai.X;
-                        float dz = drop.Z - ai.Z;
-                        float d2 = dx * dx + dz * dz;
-                        if (d2 > scavengeRadiusSq)
-                        {
-                            continue;
-                        }
-
-                        float dist = MathF.Sqrt(d2);
-                        float score = (inStarter && drop.Chassis is not null) ? dist * 0.45f : dist;
-                        if (score < bestDropScore)
-                        {
-                            bestDropScore = score;
-                            bestDropDistSq = d2;
-                            bestDrop = drop;
-                        }
-                    }
-
-                    if (bestDrop is not null)
-                    {
-                        bool pushScavenge;
-                        if (target is null)
-                        {
-                            pushScavenge = true;
-                        }
-                        else
-                        {
-                            float enemyDist = MathF.Sqrt(bestEnemyDistSq);
-                            if (inStarter)
-                            {
-                                if (bestDrop.Chassis is not null)
-                                {
-                                    float dropDist = MathF.Sqrt(bestDropDistSq);
-                                    pushScavenge = dropDist < enemyDist * 0.85f || enemyDist > 65f;
-                                }
-                                else
-                                {
-                                    pushScavenge = enemyDist > 65f;
-                                }
-                            }
-                            else
-                            {
-                                pushScavenge = enemyDist > 65f;
-                            }
-                        }
-
-                        if (pushScavenge)
-                        {
-                            goalX = bestDrop.X;
-                            goalZ = bestDrop.Z;
-                            hasGoal = true;
-                        }
-
-                        if (bestDropDistSq <= MatchState.PickupRadius * MatchState.PickupRadius)
-                        {
-                            if (bestDrop.Module is not null)
-                            {
-                                state.TryPickupNearbyModule(ai.Id);
-                            }
-                            else if (bestDrop.Chassis is not null)
-                            {
-                                state.TrySwapNearbyChassis(ai.Id, bestDrop.Id);
-                            }
-                            ai.AiScavengeCooldown = MathF.Max(ai.AiScavengeCooldown, 2.5f);
-                        }
-                    }
-                }
-
-                // 4. Combat or third-party gunfire investigation
-                if (target is not null)
-                {
-                    float dist = MathF.Sqrt(bestEnemyDistSq);
-                    if (!hasGoal)
-                    {
-                        if (dist > 75f)
-                        {
-                            goalX = target.X;
-                            goalZ = target.Z;
-                        }
-                        else
-                        {
-                            // Orbit target instead of ramming headlong
-                            float tangentAngle = MathF.Atan2(ai.Z - target.Z, ai.X - target.X) + 0.7f;
-                            goalX = target.X + MathF.Cos(tangentAngle) * 52f;
-                            goalZ = target.Z + MathF.Sin(tangentAngle) * 52f;
-                        }
-                        hasGoal = true;
-                    }
-                }
-                else if (!hasGoal && state.LastGunfireX.HasValue && state.LastGunfireZ.HasValue &&
-                         state.Time - state.LastGunfireTime < 12f)
-                {
-                    float gdx = state.LastGunfireX.Value - ai.X;
-                    float gdz = state.LastGunfireZ.Value - ai.Z;
-                    if (gdx * gdx + gdz * gdz <= 340f * 340f)
-                    {
-                        goalX = state.LastGunfireX.Value;
-                        goalZ = state.LastGunfireZ.Value;
-                        hasGoal = true;
-                    }
-                }
-
-                if (!hasGoal)
-                {
-                    float patrolAngle = ai.Id * 0.9f + state.Time * 0.12f;
-                    float r = MathF.Min(safeLimit * 0.65f, state.MapKind == ArenaMapKind.Sion ? 480f : 190f);
-                    goalX = MathF.Cos(patrolAngle) * r;
-                    goalZ = MathF.Sin(patrolAngle) * r;
-                }
-
-                float toGoalX = goalX - ai.X;
-                float toGoalZ = goalZ - ai.Z;
-                float desiredYaw = MathF.Atan2(toGoalX, toGoalZ);
-                float yawError = NormalizeAngle(desiredYaw - ai.Yaw);
-
-                ai.SteerCmd = Math.Clamp(yawError * 1.8f, -1f, 1f);
-                ai.ThrottleCmd = MathF.Abs(yawError) > 1.25f ? 0.35f : 0.85f;
-                ai.BrakeCmd = false;
-                if (ai.Grid.Spec.IsVtol)
-                {
-                    float groundH = state.Terrain.SampleHeight(ai.X, ai.Z);
-                    float currentAgl = ai.Y - ai.Grid.Spec.HalfHeight - groundH;
-                    float desiredAgl = target is null
-                        ? MathF.Min(ai.Grid.Spec.HoverMaxAltitudeM * 0.6f, 22f)
-                        : MathF.Min(ai.Grid.Spec.HoverMaxAltitudeM * 0.45f, 14f + 4f * MathF.Sin(state.Time * 0.9f + ai.Id));
-                    ai.VerticalThrottleCmd = Math.Clamp((desiredAgl - currentAgl) * 0.25f, -1f, 1f);
+                    state.TryInteractDropById(contenderId, preferredDropId);
                 }
                 else
                 {
-                    ai.VerticalThrottleCmd = 0f;
-                }
-
-                float shooterYawRate = ai.SteerCmd * ai.Grid.ComputeTurnRate();
-                AimTrackerHelper.StepTrackedAim(
-                    ref ai.AimTracker,
-                    ai.Grid,
-                    new Vector3(ai.X, aiEyeY, ai.Z),
-                    ai.Yaw,
-                    ai.Speed,
-                    shooterYawRate,
-                    target,
-                    dt,
-                    out float aimX,
-                    out float aimY,
-                    out float aimZ,
-                    out bool wantFire,
-                    maxFireRange: 165f);
-
-                ai.AimX = aimX;
-                ai.AimY = aimY;
-                ai.AimZ = aimZ;
-                ai.AiAimSpreadRad = ai.AimTracker.DynamicSpreadRad;
-                ai.FireCmd = wantFire;
-            }
-        }
-
-        private static int CountMountedWeapons(ChassisGrid grid)
-        {
-            int count = 0;
-            for (int i = 0; i < grid.Mounted.Count; i++)
-            {
-                if (grid.Mounted[i].Spec.Kind == HardpointKind.Weapon)
-                {
-                    count++;
+                    state.TryInteractNearestDrop(contenderId);
                 }
             }
-            return count;
         }
 
         public static void ComputeSpectatorBehavior(
@@ -944,40 +849,12 @@ namespace RustToDust.Core
             }
         }
 
-        private static void AutoEquipAiCargo(MatchState state, ContenderState ai)
-        {
-            if (ai.Grid.Cargo.Count == 0)
-            {
-                return;
-            }
-
-            for (int c = ai.Grid.Cargo.Count - 1; c >= 0; c--)
-            {
-                var item = ai.Grid.Cargo[c];
-                for (int h = 0; h < ai.Grid.Spec.Hardpoints.Length; h++)
-                {
-                    var hp = ai.Grid.Spec.Hardpoints[h];
-                    if (!ChassisGrid.CanFit(hp, item))
-                    {
-                        continue;
-                    }
-
-                    var mounted = ai.Grid.GetMountedOn(hp.Id);
-                    if (mounted is null || IsBetterModule(item, mounted.Spec))
-                    {
-                        state.TryEquipCargo(ai.Id, c, hp.Id);
-                        break;
-                    }
-                }
-            }
-        }
-
         public static float GetModulePowerScore(ModuleSpec mod) =>
             mod.EffectivePowerScore > 0f
                 ? mod.EffectivePowerScore
                 : mod.WeaponDamage * MathF.Max(1, mod.BurstCount);
 
-        private static bool IsBetterModule(ModuleSpec candidate, ModuleSpec current)
+        public static bool IsBetterModule(ModuleSpec candidate, ModuleSpec current)
         {
             if (candidate.Kind == HardpointKind.Weapon && current.Kind == HardpointKind.Weapon)
             {

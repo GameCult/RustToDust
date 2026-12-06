@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using RustToDust.Core;
+using RustToDust.Core.Bots;
 using RustToDust.Ymir;
 using Xunit;
 
@@ -132,7 +133,6 @@ namespace RustToDust.Tests
 
                 session.SetContenderPose(player.Id, -450f, -450f, yaw: 0f);
                 session.SetContenderPose(ai.Id, 0f, 0f, yaw: 0f);
-                ai.AiScavengeCooldown = 0f;
 
                 session.State.SpawnChassisDrop(0f, 45f, Catalog.Hornet);
                 Assert.True(Catalog.GetChassisUpgradeScore(Catalog.Hornet) > Catalog.GetChassisUpgradeScore(Catalog.Jackal));
@@ -160,7 +160,6 @@ namespace RustToDust.Tests
 
                 session.SetContenderPose(player.Id, -450f, -450f, yaw: 0f);
                 session.SetContenderPose(ai.Id, 0f, 0f, yaw: 0f);
-                ai.AiScavengeCooldown = 0f;
 
                 session.State.SpawnChassisDrop(0f, 48f, Catalog.Breaker);
                 for (int tick = 0; tick < 240 && ai.Grid.Spec.Id == Catalog.Jackal.Id; tick++)
@@ -186,7 +185,7 @@ namespace RustToDust.Tests
                 // Place AI facing +Z (yaw = 0) and player 60m due +X (90 degrees off-axis) in open LOS
                 session.SetContenderPose(ai.Id, 0f, 0f, yaw: 0f);
                 session.SetContenderPose(player.Id, 60f, 0f, yaw: 0f);
-                ai.AiScavengeCooldown = 999f;
+                session.SetBotBrain(ai.Id, new BaselineBotBrain(disableScavenging: true));
 
                 session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
                 session.Step();
@@ -367,7 +366,7 @@ namespace RustToDust.Tests
             session.State.SpawnChassisDrop(0f, 4.5f, Catalog.Raptor);
             Assert.True(session.State.TrySwapNearbyChassis(target.Id));
             Assert.Equal(Catalog.Raptor.Id, target.Grid.Spec.Id);
-            target.AiScavengeCooldown = 999f;
+            session.SetBotBrain(target.Id, new BaselineBotBrain(disableScavenging: true));
 
             // Step 1 tick to seat bodies, re-pin poses, then fire point-blank 4.5m in front (+Z)
             float aimY = player.Y + player.Grid.Spec.HalfHeight * 0.25f;
@@ -521,7 +520,6 @@ namespace RustToDust.Tests
 
             session.SetContenderPose(player.Id, -450f, -450f, yaw: 0f);
             session.SetContenderPose(ai.Id, 0f, 0f, yaw: 0f);
-            ai.AiScavengeCooldown = 0f;
 
             // Closer abandoned Jackal wreck at 1.5m vs superior Hornet at 5.5m (both within PickupRadius = 7.0m)
             session.State.SpawnChassisDrop(0f, 1.5f, Catalog.Jackal);

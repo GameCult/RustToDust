@@ -340,6 +340,7 @@ namespace RustToDust.Core
     public static class SionMapLoader
     {
         private static readonly object CacheLock = new();
+        private static readonly object LoadGate = new();
         private static readonly Dictionary<string, SionMapData> Cache = new(StringComparer.OrdinalIgnoreCase);
 
         public static string LocateSionDirectory() =>
@@ -366,29 +367,40 @@ namespace RustToDust.Core
                 }
             }
 
-            var meta = LoadMetadata(Path.Combine(root, "metadata.json"));
-            string hmFile = string.IsNullOrWhiteSpace(meta.HeightmapFile) ? "heightmap_05m.u16z" : meta.HeightmapFile;
-            ushort[] baseDem = LoadHeightmapU16z(
-                Path.Combine(root, hmFile),
-                meta.GridRes,
-                out float demMinY,
-                out float demScale);
-            SionBuildingAabb[] buildings = LoadBuildingsManifest(Path.Combine(root, "buildings_manifest.json"));
-            SionCityCatalog? cityCatalog = File.Exists(Path.Combine(root, "buildings_cga.bin"))
-                ? SionCityCatalog.Load(root)
-                : null;
-
-            string treesPath = Path.Combine(root, "trees_sion.bin");
-            SionTreeCatalog trees = File.Exists(treesPath)
-                ? SionTreeCatalog.LoadBinary(treesPath)
-                : SionTreeCatalog.Empty;
-
-            var data = new SionMapData(root, meta, baseDem, demMinY, demScale, buildings, cityCatalog, trees);
-            lock (CacheLock)
+            lock (LoadGate)
             {
-                Cache[root] = data;
+                lock (CacheLock)
+                {
+                    if (Cache.TryGetValue(root, out var cached))
+                    {
+                        return cached;
+                    }
+                }
+
+                var meta = LoadMetadata(Path.Combine(root, "metadata.json"));
+                string hmFile = string.IsNullOrWhiteSpace(meta.HeightmapFile) ? "heightmap_05m.u16z" : meta.HeightmapFile;
+                ushort[] baseDem = LoadHeightmapU16z(
+                    Path.Combine(root, hmFile),
+                    meta.GridRes,
+                    out float demMinY,
+                    out float demScale);
+                SionBuildingAabb[] buildings = LoadBuildingsManifest(Path.Combine(root, "buildings_manifest.json"));
+                SionCityCatalog? cityCatalog = File.Exists(Path.Combine(root, "buildings_cga.bin"))
+                    ? SionCityCatalog.Load(root)
+                    : null;
+
+                string treesPath = Path.Combine(root, "trees_sion.bin");
+                SionTreeCatalog trees = File.Exists(treesPath)
+                    ? SionTreeCatalog.LoadBinary(treesPath)
+                    : SionTreeCatalog.Empty;
+
+                var data = new SionMapData(root, meta, baseDem, demMinY, demScale, buildings, cityCatalog, trees);
+                lock (CacheLock)
+                {
+                    Cache[root] = data;
+                }
+                return data;
             }
-            return data;
         }
 
         private static SionMetadata LoadMetadata(string path)

@@ -192,6 +192,28 @@ namespace RustToDust.Core
                 _aliveById[contenders[i].Id] = contenders[i].Alive;
             }
 
+            int specCount = _spectators.Count;
+            int cacheLen = contenders.Length * specCount;
+            Span<sbyte> losCache = cacheLen <= 2048 ? stackalloc sbyte[cacheLen] : new sbyte[cacheLen];
+            losCache.Clear();
+
+            bool CheckLosCached(Span<sbyte> cache, int cIdx, int sIdx, in RingContact contact)
+            {
+                if (hasLos is null)
+                {
+                    return true;
+                }
+                int k = cIdx * specCount + sIdx;
+                sbyte cached = cache[k];
+                if (cached != 0)
+                {
+                    return cached > 0;
+                }
+                bool res = hasLos(_spectators[sIdx], contact);
+                cache[k] = res ? (sbyte)1 : (sbyte)-1;
+                return res;
+            }
+
             // Step 1: Update per-contender ring awareness ONLY from spectators with live LOS.
             for (int c = 0; c < contenders.Length; c++)
             {
@@ -205,7 +227,7 @@ namespace RustToDust.Core
                 }
 
                 aw.TimeSinceSeen += dt;
-                for (int i = 0; i < _spectators.Count; i++)
+                for (int i = 0; i < specCount; i++)
                 {
                     var spec = _spectators[i];
                     if (!spec.Alive)
@@ -213,7 +235,7 @@ namespace RustToDust.Core
                         continue;
                     }
 
-                    if (hasLos is null || hasLos(spec, contender))
+                    if (CheckLosCached(losCache, c, i, in contender))
                     {
                         aw.HasKnownPos = true;
                         aw.LastKnownX = contender.X;
@@ -226,7 +248,7 @@ namespace RustToDust.Core
             }
 
             // Step 2: Maintain existing Provoked and Cleared assignments sticky while target is valid.
-            for (int i = 0; i < _spectators.Count; i++)
+            for (int i = 0; i < specCount; i++)
             {
                 var spec = _spectators[i];
                 if (!spec.Alive)
@@ -238,26 +260,26 @@ namespace RustToDust.Core
                 if (spec.Stance == SpectatorStance.Provoked)
                 {
                     if (!spec.TargetContenderId.HasValue ||
-                        !TryFindAliveContact(contenders, spec.TargetContenderId.Value, out var contact))
+                        !TryFindAliveContact(contenders, spec.TargetContenderId.Value, out var contact, out int cIdx))
                     {
                         ResetToNeutral(spec);
                     }
                     else
                     {
-                        UpdateWatcherTracking(spec, contact, dt, hasLos);
+                        UpdateWatcherTracking(spec, contact, dt, CheckLosCached(losCache, cIdx, i, in contact));
                     }
                 }
                 else if (spec.Stance == SpectatorStance.Cleared)
                 {
                     if (!spec.TargetContenderId.HasValue ||
-                        !TryFindAliveContact(contenders, spec.TargetContenderId.Value, out var contact) ||
+                        !TryFindAliveContact(contenders, spec.TargetContenderId.Value, out var contact, out int cIdx) ||
                         ComputeOutsideDist(contact) <= 0f)
                     {
                         ResetToNeutral(spec);
                     }
                     else
                     {
-                        UpdateWatcherTracking(spec, contact, dt, hasLos);
+                        UpdateWatcherTracking(spec, contact, dt, CheckLosCached(losCache, cIdx, i, in contact));
                     }
                 }
                 else
@@ -299,13 +321,26 @@ namespace RustToDust.Core
                 }
 
                 // If full with a stale expired no-LOS watcher while a Neutral watcher has live LOS, rotate one slot.
-                if (currentCleared == allowedCleared && hasLos is not null && AnyNeutralHasLos(contender, hasLos))
+                if (currentCleared == allowedCleared && hasLos is not null)
                 {
-                    int staleIdx = FindStaleNoLosCleared(contender.Id);
-                    if (staleIdx >= 0)
+                    bool anyNeutralLos = false;
+                    for (int i = 0; i < specCount; i++)
                     {
-                        ResetToNeutral(_spectators[staleIdx]);
-                        currentCleared--;
+                        var spec = _spectators[i];
+                        if (spec.Alive && spec.Stance == SpectatorStance.Neutral && CheckLosCached(losCache, c, i, in contender))
+                        {
+                            anyNeutralLos = true;
+                            break;
+                        }
+                    }
+                    if (anyNeutralLos)
+                    {
+                        int staleIdx = FindStaleNoLosCleared(contender.Id);
+                        if (staleIdx >= 0)
+                        {
+                            ResetToNeutral(_spectators[staleIdx]);
+                            currentCleared--;
+                        }
                     }
                 }
 
@@ -315,7 +350,7 @@ namespace RustToDust.Core
                     int bestIdx = -1;
                     float bestDistSq = float.PositiveInfinity;
 
-                    for (int i = 0; i < _spectators.Count; i++)
+                    for (int i = 0; i < specCount; i++)
                     {
                         var spec = _spectators[i];
                         if (!spec.Alive || spec.Stance != SpectatorStance.Neutral)
@@ -331,7 +366,7 @@ namespace RustToDust.Core
                             continue;
                         }
 
-                        if (hasLos is not null && !hasLos(spec, contender))
+                        if (!CheckLosCached(losCache, c, i, in contender))
                         {
                             continue;
                         }
@@ -488,9 +523,8 @@ namespace RustToDust.Core
             SpectatorState spec,
             in RingContact contact,
             float dt,
-            Func<SpectatorState, RingContact, bool>? hasLos)
+            bool los)
         {
-            bool los = hasLos is null || hasLos(spec, contact);
             if (los)
             {
                 spec.HasTargetLos = true;
@@ -506,17 +540,19 @@ namespace RustToDust.Core
             }
         }
 
-        private static bool TryFindAliveContact(ReadOnlySpan<RingContact> contenders, int id, out RingContact contact)
+        private static bool TryFindAliveContact(ReadOnlySpan<RingContact> contenders, int id, out RingContact contact, out int contactIdx)
         {
             for (int i = 0; i < contenders.Length; i++)
             {
                 if (contenders[i].Id == id && contenders[i].Alive)
                 {
                     contact = contenders[i];
+                    contactIdx = i;
                     return true;
                 }
             }
             contact = default;
+            contactIdx = -1;
             return false;
         }
 
@@ -553,20 +589,6 @@ namespace RustToDust.Core
             }
 
             return bestIdx;
-        }
-
-        private bool AnyNeutralHasLos(in RingContact contender, Func<SpectatorState, RingContact, bool> hasLos)
-        {
-            for (int i = 0; i < _spectators.Count; i++)
-            {
-                var spec = _spectators[i];
-                if (spec.Alive && spec.Stance == SpectatorStance.Neutral &&
-                    hasLos(spec, contender))
-                {
-                    return true;
-                }
-            }
-            return false;
         }
 
         private int FindStaleNoLosCleared(int contenderId)

@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using RustToDust.Core;
+using RustToDust.Core.Bots;
 using RustToDust.Ymir;
 using Xunit;
 
@@ -109,7 +110,7 @@ namespace RustToDust.Tests
             session.State.SpawnChassisDrop(0f, 14f, Catalog.Hornet);
             Assert.True(session.State.TrySwapNearbyChassis(overheadVtol.Id));
             Assert.Equal("hornet", overheadVtol.Grid.Spec.Id);
-            overheadVtol.AiScavengeCooldown = 999f;
+            session.SetBotBrain(overheadVtol.Id, new BaselineBotBrain(disableScavenging: true));
             overheadVtol.TargetHoverAltAgl = 38f;
             session.SetContenderPose(overheadVtol.Id, 0f, 14f, 0f);
             // Step once to seat bodies cleanly
@@ -194,7 +195,7 @@ namespace RustToDust.Tests
             session.State.SpawnChassisDrop(20f, 25f, Catalog.Hornet);
             Assert.True(session.State.TrySwapNearbyChassis(overheadVtol.Id));
             Assert.Equal("hornet", overheadVtol.Grid.Spec.Id);
-            overheadVtol.AiScavengeCooldown = 999f;
+            session.SetBotBrain(overheadVtol.Id, new BaselineBotBrain(disableScavenging: true));
             overheadVtol.TargetHoverAltAgl = 28f;
             session.SetContenderPose(overheadVtol.Id, 20f, 25f, 0f);
 
@@ -439,7 +440,7 @@ namespace RustToDust.Tests
                 session.State.SpawnChassisDrop(20f, 25f, Catalog.Hornet);
                 Assert.True(session.State.TrySwapNearbyChassis(overheadVtol.Id));
                 overheadVtol.Grid.Mounted.RemoveAll(m => m.Spec.Kind == HardpointKind.Weapon);
-                overheadVtol.AiScavengeCooldown = 999f;
+                session.SetBotBrain(overheadVtol.Id, new BaselineBotBrain(disableScavenging: true));
                 overheadVtol.TargetHoverAltAgl = 28f;
                 session.SetContenderPose(overheadVtol.Id, 20f, 25f, 0f);
 
