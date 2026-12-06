@@ -1975,52 +1975,9 @@ public partial class Smoke : Node
             string? breachPreviewOut = System.Environment.GetEnvironmentVariable("RTD_SMOKE_BREACH_PREVIEW");
             if (!string.IsNullOrWhiteSpace(breachPreviewOut) && DisplayServer.GetName() != "headless")
             {
-                var breachBldg = sionCity.Catalog.Buildings.First(b =>
-                    b.MicroZone == CgaMicroZone.OldTown &&
-                    b.ZoneCount >= 8 &&
-                    MathF.Abs(b.BoundsMin.X) < 350f &&
-                    MathF.Abs(b.BoundsMin.Z) < 350f);
-                var bZones = sionCity.Catalog.GetZonesForBuilding(breachBldg.BuildingId);
-                CgaZoneMeta targetBay = bZones[0];
-                for (int zi = 0; zi < bZones.Length; zi++)
-                {
-                    if (bZones[zi].Kind == CgaZoneKind.WallBay && bZones[zi].BoundsMin.Y <= breachBldg.GroundY + 7.5f)
-                    {
-                        targetBay = bZones[zi];
-                        break;
-                    }
-                }
-                float bCx = 0.5f * (breachBldg.BoundsMin.X + breachBldg.BoundsMax.X);
-                float bCz = 0.5f * (breachBldg.BoundsMin.Z + breachBldg.BoundsMax.Z);
-                float wCx = 0.5f * (targetBay.BoundsMin.X + targetBay.BoundsMax.X);
-                float wCz = 0.5f * (targetBay.BoundsMin.Z + targetBay.BoundsMax.Z);
-                float wCy = 0.5f * (targetBay.BoundsMin.Y + targetBay.BoundsMax.Y);
-                float dx = wCx - bCx;
-                float dz = wCz - bCz;
-                float dLen = MathF.Max(0.1f, MathF.Sqrt(dx * dx + dz * dz));
-                float ox = dx / dLen;
-                float oz = dz / dLen;
-
-                var bPt = new System.Numerics.Vector3(wCx, wCy, wCz);
-                var bFracs = new List<BuildingFractureEvent>();
-                var bRub = new List<TerrainStampEvent>();
-                for (int k = 0; k < 8; k++)
-                {
-                    sionCity.ApplyBlastDamage(bPt, 3.8f, 950f, bFracs, bRub);
-                }
-                foreach (var r in bRub)
-                {
-                    sionState.ApplyTerrainStamp(r, recordInLedger: true);
-                }
-                var breachEvents = new List<ISimEvent>(bFracs.Count + bRub.Count);
-                foreach (var bf in bFracs) breachEvents.Add(bf);
-                foreach (var br in bRub) breachEvents.Add(br);
-                _main.Arena.ConsumeEvents(_main.Session, breachEvents, Array.Empty<FootstepPulse>(), 1f / 60f, _main.SampleCurrentMapGroundTint);
-
+                TriggerSmokeBreachPreview(sionCity, sionState, out Vector3 camPos, out Vector3 lookPt);
                 _main.SetProcess(false);
                 _main.SetPhysicsProcess(false);
-                Vector3 camPos = new(wCx + ox * 28f, wCy + 6.5f, wCz + oz * 28f);
-                Vector3 lookPt = new(wCx - ox * 2f, wCy + 1.0f, wCz - oz * 2f);
                 _main.Camera.GlobalPosition = camPos;
                 _main.Camera.LookAt(lookPt, Vector3.Up);
                 _main.Terrain.UpdateTileLod(camPos);
@@ -2044,6 +2001,54 @@ public partial class Smoke : Node
         }
 
         GD.Print($"SMOKE INFO: Sion verified (terrainTiles={_main.Terrain.BakedTileCount}, gpuScarSlots={_main.Terrain.ActiveGpuScarSlots}, bldgTiles={_main.WorldCity.BuildingTileCount}, lod1={_main.WorldCity.ActiveLod1TileCount}, lod2={_main.WorldCity.ActiveLod2TileCount}, cityRebuilds={_main.WorldCity.TileRebuilds}, trees={_main.Foliage.TotalTreeCount}, visTrees={visibleTrees}, archetypes={_main.Foliage.ArchetypeCount}, disp={disp:F2}m, tint=({inBoundsTint.R:F2},{inBoundsTint.G:F2},{inBoundsTint.B:F2}))");
+    }
+
+    private void TriggerSmokeBreachPreview(SionCityDestructionState sionCity, MatchState sionState, out Vector3 camPos, out Vector3 lookPt)
+    {
+        var breachBldg = sionCity.Catalog.Buildings.First(b =>
+            b.MicroZone == CgaMicroZone.OldTown &&
+            b.ZoneCount >= 8 &&
+            MathF.Abs(b.BoundsMin.X) < 350f &&
+            MathF.Abs(b.BoundsMin.Z) < 350f);
+        var bZones = sionCity.Catalog.GetZonesForBuilding(breachBldg.BuildingId);
+        CgaZoneMeta targetBay = bZones[0];
+        for (int zi = 0; zi < bZones.Length; zi++)
+        {
+            if (bZones[zi].Kind == CgaZoneKind.WallBay && bZones[zi].BoundsMin.Y <= breachBldg.GroundY + 7.5f)
+            {
+                targetBay = bZones[zi];
+                break;
+            }
+        }
+        float bCx = 0.5f * (breachBldg.BoundsMin.X + breachBldg.BoundsMax.X);
+        float bCz = 0.5f * (breachBldg.BoundsMin.Z + breachBldg.BoundsMax.Z);
+        float wCx = 0.5f * (targetBay.BoundsMin.X + targetBay.BoundsMax.X);
+        float wCz = 0.5f * (targetBay.BoundsMin.Z + targetBay.BoundsMax.Z);
+        float wCy = 0.5f * (targetBay.BoundsMin.Y + targetBay.BoundsMax.Y);
+        float dx = wCx - bCx;
+        float dz = wCz - bCz;
+        float dLen = MathF.Max(0.1f, MathF.Sqrt(dx * dx + dz * dz));
+        float ox = dx / dLen;
+        float oz = dz / dLen;
+
+        var bPt = new System.Numerics.Vector3(wCx, wCy, wCz);
+        var bFracs = new List<BuildingFractureEvent>();
+        var bRub = new List<TerrainStampEvent>();
+        for (int k = 0; k < 8; k++)
+        {
+            sionCity.ApplyBlastDamage(bPt, 3.8f, 950f, bFracs, bRub);
+        }
+        foreach (var r in bRub)
+        {
+            sionState.ApplyTerrainStamp(r, recordInLedger: true);
+        }
+        var breachEvents = new List<ISimEvent>(bFracs.Count + bRub.Count);
+        foreach (var bf in bFracs) breachEvents.Add(bf);
+        foreach (var br in bRub) breachEvents.Add(br);
+        _main.Arena.ConsumeEvents(_main.Session, breachEvents, Array.Empty<FootstepPulse>(), 1f / 60f, _main.SampleCurrentMapGroundTint);
+
+        camPos = new Vector3(wCx + ox * 28f, wCy + 6.5f, wCz + oz * 28f);
+        lookPt = new Vector3(wCx - ox * 2f, wCy + 1.0f, wCz - oz * 2f);
     }
 
     private async Task VerifyOrbitalDropSequenceAsync()
