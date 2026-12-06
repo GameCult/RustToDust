@@ -758,12 +758,28 @@ namespace RustToDust.Tests
             var catalog = SionMapLoader.Load().CityCatalog!;
             var city = new SionCityDestructionState(catalog);
 
-            var target = catalog.Buildings.First(b =>
-                b.MicroZone == CgaMicroZone.OldTown &&
-                b.ZoneCount >= 4 &&
-                catalog.GetZonesForBuilding(b.BuildingId).Any(z => z.Kind == CgaZoneKind.WallBay && z.MaxHp > 120f));
+            CgaBuildingMeta target = default;
+            int wallIdx = -1;
+            foreach (var b in catalog.Buildings)
+            {
+                if (b.MicroZone != CgaMicroZone.OldTown || b.ZoneCount < 4)
+                {
+                    continue;
+                }
+                var bZones = catalog.GetZonesForBuilding(b.BuildingId);
+                for (int zi = 0; zi < bZones.Length; zi++)
+                {
+                    if (bZones[zi].Kind == CgaZoneKind.WallBay && bZones[zi].MaxHp > 120f)
+                    {
+                        target = b;
+                        wallIdx = zi;
+                        break;
+                    }
+                }
+                if (wallIdx >= 0) break;
+            }
+            Assert.True(wallIdx >= 0, "Expected an OldTown WallBay with MaxHp > 120");
             var zones = catalog.GetZonesForBuilding(target.BuildingId);
-            int wallIdx = Array.FindIndex(zones, z => z.Kind == CgaZoneKind.WallBay && z.MaxHp > 120f);
             ref readonly var wall = ref zones[wallIdx];
 
             int tileIdx = target.Tz * SionCityCatalog.TileGrid + target.Tx;
