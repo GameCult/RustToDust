@@ -835,11 +835,11 @@ namespace RustToDust.Ymir
                         if (aheadN.Y >= WalkerState.MaxCliffGuardNormalY)
                         {
                             float aheadSlopeVy = ((terrAhead - terrHere) / probeDist) * hSpeed;
-                            slopeVy = MathF.Max(slopeVy, MathF.Min(aheadSlopeVy, 14f));
+                            slopeVy = MathF.Max(slopeVy, MathF.Min(aheadSlopeVy, 9.0f));
                         }
                     }
                 }
-                targetVy = Math.Clamp(slopeVy, -18f, blockedBySustainedCliff ? 0f : 16f);
+                targetVy = Math.Clamp(slopeVy, -18f, blockedBySustainedCliff ? 0f : 9.45f);
                 view.ForceX[lane] = 0f;
                 view.ForceY[lane] = mass * WalkerState.ArenaGravity;
                 view.ForceZ[lane] = 0f;
@@ -1156,6 +1156,24 @@ namespace RustToDust.Ymir
                     (0f, -castSpan, 0f),
                     ignoreLane: lane,
                     Box3DSoaQueryMask.Static);
+                if (downHit.StartedSolid && !downHit.Hit)
+                {
+                    const float regroundHighLift = 0.90f;
+                    float retrySpan = regroundHighLift + WalkerState.MaxStepDownM;
+                    var retryDown = world.CastCapsuleClosest(
+                        (pos.X, pos.Y + regroundHighLift, pos.Z),
+                        castR,
+                        halfLength,
+                        (0f, -retrySpan, 0f),
+                        ignoreLane: lane,
+                        Box3DSoaQueryMask.Static);
+                    if (retryDown.Hit || !retryDown.StartedSolid)
+                    {
+                        downHit = retryDown;
+                        castStart = new Vector3(pos.X, pos.Y + regroundHighLift, pos.Z);
+                        castSpan = retrySpan;
+                    }
+                }
 
                 if (!downHit.StartedSolid)
                 {
@@ -1267,9 +1285,15 @@ namespace RustToDust.Ymir
                 : Vector3.UnitY;
 
             float gTerrCenterY = gTerrY + halfLength + radius * Math.Clamp(1f / MathF.Max(0.45f, gTerrN.Y), 1f, 1.25f);
-            bool terrGround = (!terrain.IsHeightmapMode || (catHit.StartedSolid && !catHit.Hit && pos.Y >= gTerrY)) &&
+            bool heightmapGroundedCandidate = !ws.PreStepHadUpwardImpulse &&
+                                              !ws.InExternalBlastArc &&
+                                              (!catHit.Hit || IsHeightfieldStableId(catHit.StableId)) &&
+                                              pos.Y <= gTerrCenterY + 0.28f;
+            bool terrGround = (!terrain.IsHeightmapMode ||
+                               heightmapGroundedCandidate ||
+                               (catHit.StartedSolid && !catHit.Hit && pos.Y >= gTerrY)) &&
                               gTerrN.Y >= groundMinNy &&
-                              pos.Y <= gTerrCenterY + 0.22f;
+                              pos.Y <= gTerrCenterY + 0.28f;
             if (staticIsHeightfield && gTerrY < pos.Y - physHalfH - 0.05f)
             {
                 staticGround = false;
