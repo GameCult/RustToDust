@@ -7,11 +7,18 @@ using RustToDust.Core;
 using RustToDust.Core.Bots;
 using RustToDust.Ymir;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace RustToDust.Tests
 {
     public sealed class Cut12aBotBrainTests
     {
+        private readonly ITestOutputHelper _output;
+
+        public Cut12aBotBrainTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
         private sealed class SpyBotBrain : IBotBrain
         {
             public string Id => "spy_audit";
@@ -126,7 +133,7 @@ namespace RustToDust.Tests
                 session.SetSpectatorPose(spec.Id, box.X + 2f, occZ + 2f, yaw: 0f);
                 session.State.SpawnChassisDrop(box.X - 2f, occZ + 3f, Catalog.Anvil);
 
-                var flakMounted = new MountedModule(Catalog.Flak, "hp.weapon.roof");
+                var flakMounted = new MountedModule(Catalog.Flak, "hp.weapon.roof", 20f);
                 session.Ordnance.FireWeapon(new OrdnanceFireRequest(
                     Module: flakMounted,
                     ShooterStableId: ArenaSession.ContenderStableIdBase + (ulong)enemy.Id,
@@ -332,6 +339,7 @@ namespace RustToDust.Tests
             }
 
             double avgMs = totalCalls > 0 ? totalCpuMs / totalCalls : 0.0;
+            _output.WriteLine($"BaselineBotBrain steady-state CPU ({mapKind}): {avgMs:F5} ms/tick across {totalCalls:0} calls");
             Assert.True(totalCalls > 0);
             Assert.True(avgMs <= 0.25, $"Expected BaselineBotBrain steady-state CPU <= 0.25 ms/tick on {mapKind}, got {avgMs:F4} ms/tick");
         }
