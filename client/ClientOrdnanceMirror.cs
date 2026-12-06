@@ -402,10 +402,10 @@ public sealed class ClientOrdnanceMirror
                 submitActiveBeam(new ActiveBeamSpec(
                     Start: tailStart,
                     End: s.Pos - dir * 0.16f,
-                    Radius: isRocket ? 0.24f : 0.15f,
+                    Radius: isRocket ? 0.085f : 0.048f,
                     HdrTint: beamCol,
-                    CoreSharpness: 2.8f,
-                    CoreRadiusFrac: 0.36f,
+                    CoreSharpness: 3.4f,
+                    CoreRadiusFrac: 0.16f,
                     TailFade: 1.0f));
 
                 if (stepDt > 0f)

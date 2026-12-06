@@ -283,9 +283,16 @@ public partial class FoliageRenderer : Node3D
             barkMat.SetShaderParameter("albedo", barkTint);
             barkMat.SetShaderParameter("albedo_texture", barkTex);
 
+            bool isConifer = speciesId is 0 or 5 or 7 or 8;
+            Color backlightCol = isConifer
+                ? new Color(0.28f, 0.48f, 0.22f)
+                : new Color(0.48f, 0.68f, 0.20f);
+
             var leafMat = new ShaderMaterial { Shader = _leavesShader };
             leafMat.SetShaderParameter("albedo", leafTint);
             leafMat.SetShaderParameter("albedo_texture", leafTex);
+            leafMat.SetShaderParameter("backlight", backlightCol);
+            leafMat.SetShaderParameter("leaf_albedo_gain", 2.6f);
 
             ApplyTreeMaterials(meshes.Value.Lod0, barkMat, leafMat);
             ApplyTreeMaterials(meshes.Value.Lod1, barkMat, leafMat);
@@ -304,6 +311,8 @@ public partial class FoliageRenderer : Node3D
             impMat.SetShaderParameter("impostor_frames", new Vector2(impFrames, impFrames));
             impMat.SetShaderParameter("scale", impScale);
             impMat.SetShaderParameter("position_offset", new Vector3(0f, impOffsetY, 0f));
+            impMat.SetShaderParameter("backlight", backlightCol);
+            impMat.SetShaderParameter("albedo_gain", 2.35f);
 
             var impQuad = new QuadMesh { Size = Vector2.One, Material = impMat };
 
