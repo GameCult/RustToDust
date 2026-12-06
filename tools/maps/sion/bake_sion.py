@@ -2070,7 +2070,7 @@ def main() -> None:
     cache_dir.mkdir(parents=True, exist_ok=True)
 
     if args.verify_rcga:
-        audit = cga_builder.verify_rcga_outputs(out_dir, raw_max_y_by_bid=raw_max_y_by_bid)
+        audit = cga_builder.verify_rcga_outputs(out_dir)
         print(json.dumps(audit, indent=2))
         return
 
