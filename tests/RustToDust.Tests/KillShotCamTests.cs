@@ -131,6 +131,7 @@ public sealed class KillShotCamTests
         Assert.False(cam.IsActive);
 
         // 4. Local contender kill -> activates SoloDilated
+        victim.Lifecycle = ContenderLifecycle.Eliminated;
         cam.ConsumeEvents(
             new ISimEvent[] { new ContenderEliminatedEvent { KillerId = 0, VictimId = 1, IsSpectatorKiller = false } },
             session,
