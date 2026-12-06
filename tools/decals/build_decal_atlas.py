@@ -11,9 +11,9 @@ Outputs three 1024x1024 RGBA/RGB PNG textures under assets/decals/:
   Row 1: (4) rivet panel seam, (5) welded armor repair patch,
          (6) recessed lift-lug pocket, (7) weathered hazard caution chevron strip
   Row 2: (8) tactical stencil "03", (9) tactical stencil "07",
-         (10) radiation/heat warning stencil, (11) faction chevron emblem
+         (10) radiation/heat warning stencil, (11) matte earth/asphalt impact crater bowl
   Row 3: (12) deep AP autocannon penetration hole, (13) diagonal shrapnel/flak armor gouge,
-         (14) molten plasma burn crater, (15) radial blast scorch mark
+         (14) molten plasma burn crater, (15) matte radial blast scorch crater
 """
 from __future__ import annotations
 
@@ -631,25 +631,45 @@ def tile_10_radiation_warning(x: np.ndarray, y: np.ndarray) -> dict[str, np.ndar
     return _finish_stencil(x, y, mask, np.array([0.78, 0.36, 0.09], dtype=np.float32), seed=1101)
 
 
-def tile_11_faction_emblem(x: np.ndarray, y: np.ndarray) -> dict[str, np.ndarray]:
-    """(11) Faction chevron emblem."""
-    ax = np.abs(x)
-    # Double military chevron + diamond center
-    d1 = np.abs((y + 0.14) + ax * 0.85) - 0.085
-    d1 = np.maximum(d1, ax - 0.68)
-    d2 = np.abs((y - 0.22) + ax * 0.85) - 0.065
-    d2 = np.maximum(d2, ax - 0.52)
-    d_diamond = (ax * 0.9 + np.abs(y + 0.42)) - 0.18
-    d_chev = np.minimum(d1, d2)
+def tile_11_earth_impact_crater(x: np.ndarray, y: np.ndarray) -> dict[str, np.ndarray]:
+    """(11) Non-metallic earth/asphalt/stone impact crater with crushed radial gravel & soot."""
+    t = new_tile()
+    n1 = fbm(x, y, 7.5, 4, seed=1201)
+    n2 = fbm(x, y, 26.0, 4, seed=1202)
+    n3 = fbm(x, y, 48.0, 3, seed=1203)
+    ang = np.arctan2(y, x)
 
-    m_chev = smoothstep(0.02, -0.02, d_chev)
-    m_dia = smoothstep(0.02, -0.02, d_diamond)
-    mask = np.maximum(m_chev, m_dia)
+    spokes = np.abs(np.sin(ang * 7.0 + n1 * 3.8)) * np.abs(np.cos(ang * 11.0 - n2 * 2.4))
+    cracks = smoothstep(0.18, 0.02, spokes) * smoothstep(0.86, 0.24, np.sqrt(x * x + y * y))
+    r = np.sqrt(x * x + y * y) + 0.085 * (n2 - 0.5) + 0.04 * (n1 - 0.5)
 
-    t = _finish_stencil(x, y, mask, np.array([0.76, 0.72, 0.60], dtype=np.float32), seed=1201)
-    # Signal orange center diamond
-    orange = np.array([0.74, 0.27, 0.10], dtype=np.float32)
-    t["rgb"] = t["rgb"] * (1.0 - m_dia[..., None]) + orange * m_dia[..., None]
+    bowl_r = 0.42
+    rim_r = 0.52
+    bowl_m = smoothstep(bowl_r + 0.05, bowl_r - 0.10, r)
+    rim_m = smoothstep(0.11, 0.0, np.abs(r - rim_r))
+    ejecta_m = smoothstep(0.92, 0.28, r) * (0.50 + 0.50 * n1)
+
+    bowl_depth = smoothstep(bowl_r + 0.02, 0.04, r)
+    h = 1.0 - 0.82 * bowl_depth + 0.05 * rim_m * (0.6 + 0.4 * n3) - 0.24 * cracks * (1.0 - bowl_m * 0.5)
+    h -= 0.08 * (1.0 - n3) * bowl_m
+
+    soot = np.array([0.045, 0.042, 0.038], dtype=np.float32)
+    crushed_stone = np.array([0.14, 0.13, 0.115], dtype=np.float32) * (0.72 + 0.56 * n3[..., None])
+    deep_bowl = np.array([0.028, 0.026, 0.024], dtype=np.float32)
+
+    col = soot * (1.0 - rim_m[..., None] * 0.65) + crushed_stone * (rim_m[..., None] * 0.65)
+    col = col * (1.0 - bowl_m[..., None] * 0.70) + deep_bowl * (bowl_m[..., None] * 0.70)
+    col *= (1.0 - 0.45 * cracks[..., None])
+
+    alpha = np.clip(np.maximum(bowl_m, np.maximum(rim_m * 0.90, ejecta_m * 0.85)), 0.0, 1.0)
+    border = smoothstep(0.93, 0.78, np.maximum(np.abs(x), np.abs(y)))
+    alpha *= border
+
+    t["rgb"] = np.clip(col, 0.0, 1.0)
+    t["alpha"] = alpha
+    t["height"] = np.where(alpha > 0.01, np.clip(h, 0.0, 1.0), 1.0)
+    t["metal"] = np.zeros_like(x, dtype=np.float32)
+    t["rough"] = np.clip(0.91 + 0.05 * n3, 0.90, 0.96)
     return t
 
 
@@ -807,8 +827,8 @@ def tile_15_blast_scorch(x: np.ndarray, y: np.ndarray) -> dict[str, np.ndarray]:
     t["rgb"] = np.clip(col, 0.0, 1.0)
     t["alpha"] = alpha
     t["height"] = np.where(alpha > 0.01, np.clip(h, 0.0, 1.0), 1.0)
-    t["metal"] = np.clip(0.05 + 0.25 * pock, 0.0, 1.0)
-    t["rough"] = np.clip(0.94 - 0.20 * pock, 0.65, 0.98)
+    t["metal"] = np.zeros_like(x, dtype=np.float32)
+    t["rough"] = np.clip(0.92 + 0.04 * n1 - 0.02 * pock, 0.90, 0.98)
     return t
 
 
@@ -897,7 +917,7 @@ def main() -> int:
         tile_08_stencil_03,
         tile_09_stencil_07,
         tile_10_radiation_warning,
-        tile_11_faction_emblem,
+        tile_11_earth_impact_crater,
         tile_12_ap_penetration,
         tile_13_shrapnel_gouge,
         tile_14_plasma_crater,
