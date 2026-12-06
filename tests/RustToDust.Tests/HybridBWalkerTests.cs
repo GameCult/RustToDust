@@ -960,7 +960,7 @@ namespace RustToDust.Tests
                 ("Site#9", 459.6f, -385.7f),
                 ("Site#05mA", -173.6f, 984.8f),
                 ("Site#7", 0.0f, -580.0f),
-                ("Site#05mB", 0.0f, -1000.0f),
+                ("Site#05mB", 0.0f, -1100.0f),
             };
 
             foreach (var spec in new[] { Catalog.Bastion, Catalog.Manticore })
