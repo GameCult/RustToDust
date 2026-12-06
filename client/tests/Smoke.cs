@@ -3038,10 +3038,12 @@ public partial class Smoke : Node
 
         GD.Print($"SMOKE INFO: Cut 15a Vulkan probe verified (plumePixels600m={plumePixels}, gaborRmsJitter={gaborRmsJitter:F5}, mixwellActivePx={smokeOrFirePixels}, vtxCount={probePool.ActiveVortexCount})");
 
-        RenderingServer.CallOnRenderThread(Callable.From(probeVolFx.DisposeRdResources));
-        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        probeVolFx.Enabled = false;
         probeVp.QueueFree();
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        RenderingServer.CallOnRenderThread(Callable.From(probeVolFx.DisposeRdResources));
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        GC.KeepAlive(probeVolFx);
     }
 
     private async Task VerifyCut15bSmolderMboitShadowsAsync(bool isHeadless)
@@ -3287,10 +3289,12 @@ public partial class Smoke : Node
             mechMat.Dispose();
         }
 
-        RenderingServer.CallOnRenderThread(Callable.From(probeVolFx.DisposeRdResources));
-        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        probeVolFx.Enabled = false;
         probeVp.QueueFree();
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        RenderingServer.CallOnRenderThread(Callable.From(probeVolFx.DisposeRdResources));
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        GC.KeepAlive(probeVolFx);
     }
 
     private void CheckFinitePositiveLut(string label, Image img, int expectedW, int expectedH)

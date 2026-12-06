@@ -826,9 +826,50 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         {
             _flowTexRd.TextureRdRid = new Rid();
         }
-        if (_rdInitialized && RenderingServer.GetRenderingDevice() is not null)
+        if (_rdInitialized && _rd is RenderingDevice rd)
         {
-            DisposeRdResources();
+            _rdInitialized = false;
+            Enabled = false;
+            Rid[] rids =
+            {
+                _flowTexRids[0], _flowTexRids[1], _smokeB0Rid, _smokeMomentsRid,
+                _halfVolRid, _frameUboRid, _emitterSsboRid, _impulseSsboRid,
+                _vortexSsboRid, _tileSsboRid, _nearestSamplerRid, _linearSamplerRid,
+                _flowShaderRid, _mboitShaderRid, _cullShaderRid, _marchShaderRid, _compShaderRid
+            };
+            _flowTexRids[0] = new Rid();
+            _flowTexRids[1] = new Rid();
+            _smokeB0Rid = new Rid();
+            _smokeMomentsRid = new Rid();
+            _halfVolRid = new Rid();
+            _frameUboRid = new Rid();
+            _emitterSsboRid = new Rid();
+            _impulseSsboRid = new Rid();
+            _vortexSsboRid = new Rid();
+            _tileSsboRid = new Rid();
+            _nearestSamplerRid = new Rid();
+            _linearSamplerRid = new Rid();
+            _flowShaderRid = new Rid();
+            _mboitShaderRid = new Rid();
+            _cullShaderRid = new Rid();
+            _marchShaderRid = new Rid();
+            _compShaderRid = new Rid();
+            _flowPipeRid = new Rid();
+            _mboitPipeRid = new Rid();
+            _cullPipeRid = new Rid();
+            _marchPipeRid = new Rid();
+            _compPipeRid = new Rid();
+            _rd = null;
+            RenderingServer.CallOnRenderThread(Callable.From(() =>
+            {
+                foreach (Rid rid in rids)
+                {
+                    if (rid.IsValid)
+                    {
+                        rd.FreeRid(rid);
+                    }
+                }
+            }));
         }
     }
 
