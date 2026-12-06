@@ -1518,7 +1518,7 @@ namespace RustToDust.Ymir
                             }
                             Vector3 plantHip = comPos + curPelvisW + Vector3.Transform(geom.Legs[i].HipInCom * scale, qYaw);
                             float plantAnkleH = geom.Legs[i].AnkleH * scale;
-                            float plantMaxReach = geom.Legs[i].MaxLegReach * scale * 0.955f;
+                            float plantMaxReach = geom.Legs[i].MaxLegReach * scale * 0.985f;
                             var gHit = SampleGroundAt(terrain, world, plantSource.X, plantSource.Z, comPos.Y + 0.8f);
                             Vector3 landedSole = new(plantSource.X, gHit.SurfaceY, plantSource.Z);
                             Vector3 landedNorm = gHit.Normal;

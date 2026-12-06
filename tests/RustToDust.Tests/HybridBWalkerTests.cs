@@ -1822,5 +1822,331 @@ namespace RustToDust.Tests
             Assert.InRange(s0.LeanPitch, 0.10f, 0.12f);
             Assert.InRange(s0.LeanRoll, -0.15f, -0.13f);
         }
+
+        [Fact]
+        public void OptionA_AirborneFreefall_FeetClampAboveGround_AndStayWithin3DReach()
+        {
+            var specs = new[] { Catalog.Breaker, Catalog.Spectre, Catalog.Manticore, Catalog.Bastion };
+            foreach (var spec in specs)
+            {
+                foreach (var map in new[] { ArenaMapKind.Desert, ArenaMapKind.Sion })
+                {
+                    using var session = new ArenaSession(seed: 42, mapKind: map, slot0Human: true);
+                    for (int i = 1; i < session.State.Contenders.Count; i++)
+                    {
+                        session.SetContenderPose(i, 900f + i * 16f, 900f);
+                    }
+
+                    float dropX = 0f;
+                    float dropZ = 0f;
+                    if (map == ArenaMapKind.Sion && session.State.SionMap is { } sion)
+                    {
+                        bool found = false;
+                        for (float r = 0f; r <= 300f && !found; r += 15f)
+                        {
+                            for (int a = 0; a < 24 && !found; a++)
+                            {
+                                float ang = a * (MathF.Tau / 24f);
+                                float tx = MathF.Cos(ang) * r;
+                                float tz = MathF.Sin(ang) * r;
+                                if (!sion.IsInsideAnyBuildingXz(tx, tz, 12f) &&
+                                    session.State.Terrain.SampleNormal(tx, tz).Ny >= 0.96f)
+                                {
+                                    dropX = tx;
+                                    dropZ = tz;
+                                    found = true;
+                                }
+                            }
+                        }
+                        Assert.True(found, "Expected flat open spot on Sion");
+                    }
+
+                    session.SetContenderPose(0, dropX, dropZ, 0f);
+                    session.State.SpawnChassisDrop(dropX, dropZ, spec);
+                    Assert.True(session.TrySwapNearbyChassis(0), $"Failed swap to {spec.Id}");
+                    session.SetContenderPose(0, dropX, dropZ, 0f);
+
+                    var player = session.State.Contenders[0];
+                    var body = session.GetContenderBody(player.Id)!.Value;
+                    var ws = session.GetWalkerState(true, player.Id)!;
+                    var view = session.World.View;
+                    int lane = body.Lane;
+
+                    float groundY = session.QueryDropSurface(dropX, dropZ, 0f, 120f).SurfaceY;
+                    float physHalfH = MatchRules.GetPhysicsHalfHeight(spec);
+                    session.World.SetBodyMotion(
+                        body,
+                        position: (dropX, groundY + physHalfH + 16f, dropZ),
+                        linearVelocity: (0f, -2.0f, 0f),
+                        angularVelocity: (0f, 0f, 0f));
+                    WalkerLocomotion.PostStepWalker(ws, player.Grid, session.State.Terrain, session.World, body, view.Mass[lane], ArenaSession.FixedDt);
+                    Assert.True(ws.IsAirborne, $"{spec.Id} ({map}): must start airborne at +16m");
+
+                    Vector3[] prevSoles = (Vector3[])ws.FootSole.Clone();
+                    bool sawAirborne = false;
+                    bool landed = false;
+                    int settledTicks = 0;
+
+                    for (int t = 0; t < 240; t++)
+                    {
+                        session.SetHumanInput(0, new PlayerInput(0.35f, 0f, dropX, dropZ + 50f, false, false, false));
+                        session.Step();
+
+                        var comPos = new Vector3(view.PositionX[lane], view.PositionY[lane], view.PositionZ[lane]);
+                        var qYaw = new Quaternion(player.CurrRotX, player.CurrRotY, player.CurrRotZ, player.CurrRotW);
+
+                        for (int i = 0; i < ws.Geom.LegCount; i++)
+                        {
+                            Vector3 sole = ws.FootSole[i];
+                            float surfUnderFoot = session.QueryDropSurface(sole.X, sole.Z, 0f, comPos.Y + 1.0f).SurfaceY;
+                            if (ws.IsAirborne)
+                            {
+                                sawAirborne = true;
+                                Assert.True(sole.Y >= surfUnderFoot - 0.05f,
+                                    $"{spec.Id} ({map}) tick {t} leg {i}: airborne foot plunged underground ({sole.Y:F3} < {surfUnderFoot:F3})");
+                            }
+
+                            Vector3 hipWorld = comPos + ws.PelvisOffset + Vector3.Transform(ws.Geom.Legs[i].HipInCom * ws.GeomScale, qYaw);
+                            Vector3 ankleWorld = sole + new Vector3(0f, ws.Geom.Legs[i].AnkleH * ws.GeomScale, 0f);
+                            float dist3D = Vector3.Distance(ankleWorld, hipWorld);
+                            float maxReach = ws.Geom.Legs[i].MaxLegReach * ws.GeomScale;
+                            Assert.True(dist3D <= maxReach + 0.10f,
+                                $"{spec.Id} ({map}) tick {t} leg {i}: 3D reach overflow {dist3D:F3} > {maxReach:F3}");
+
+                            float footDelta = Vector3.Distance(sole, prevSoles[i]);
+                            float maxAllowedDelta = 1.25f * MathF.Max(1f, ws.GeomScale);
+                            Assert.True(footDelta <= maxAllowedDelta,
+                                $"{spec.Id} ({map}) tick {t} leg {i}: foot teleport delta {footDelta:F3}m > {maxAllowedDelta:F3}m");
+                            prevSoles[i] = sole;
+                        }
+
+                        if (!ws.IsAirborne)
+                        {
+                            landed = true;
+                            settledTicks++;
+                            if (settledTicks >= 20) break;
+                        }
+                    }
+
+                    Assert.True(sawAirborne, $"{spec.Id} ({map}): never observed airborne state");
+                    Assert.True(landed, $"{spec.Id} ({map}): walker failed to land within 240 ticks");
+                }
+            }
+        }
+
+        [Fact]
+        public void OptionA_SteepSionAndDesertSlopes_ReachClamped_KestrelUphillGrounded_LowBlastNotZeroed()
+        {
+            // 1. Steep slope 3D reach & slip check for Bastion & Manticore on Sion steep hill + Desert slope
+            using (var sionSession = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Sion, slot0Human: true))
+            {
+                for (int i = 1; i < sionSession.State.Contenders.Count; i++)
+                {
+                    sionSession.SetContenderPose(i, 900f + i * 16f, 900f);
+                }
+
+                var sion = sionSession.State.SionMap!;
+                (float X, float Z, float Yaw) steepSite = default;
+                bool foundSteep = false;
+                float bestMinNy = 1f;
+                for (float r = 40f; r <= 950f; r += 20f)
+                {
+                    for (int a = 0; a < 72; a++)
+                    {
+                        float ang = a * (MathF.Tau / 72f);
+                        float x = MathF.Cos(ang) * r;
+                        float z = MathF.Sin(ang) * r;
+                        if (sion.IsInsideAnyBuildingXz(x, z, 14f)) continue;
+                        var (nx, ny, nz) = sionSession.State.Terrain.SampleNormal(x, z);
+                        if (ny >= 0.78f && ny <= 0.88f && ny < bestMinNy)
+                        {
+                            bestMinNy = ny;
+                            steepSite = (x, z, MathF.Atan2(-nx, -nz));
+                            foundSteep = true;
+                        }
+                    }
+                }
+                Assert.True(foundSteep, "Expected a clear ~28-38 deg steep hill spot on Sion");
+
+                foreach (var spec in new[] { Catalog.Bastion, Catalog.Manticore })
+                {
+                    sionSession.SetContenderPose(0, steepSite.X, steepSite.Z, steepSite.Yaw + MathF.PI * 0.5f);
+                    sionSession.State.SpawnChassisDrop(steepSite.X, steepSite.Z, spec);
+                    Assert.True(sionSession.TrySwapNearbyChassis(0));
+                    sionSession.SetContenderPose(0, steepSite.X, steepSite.Z, steepSite.Yaw + MathF.PI * 0.5f);
+
+                    var player = sionSession.State.Contenders[0];
+                    var body = sionSession.GetContenderBody(player.Id)!.Value;
+                    var ws = sionSession.GetWalkerState(true, player.Id)!;
+                    var view = sionSession.World.View;
+                    int lane = body.Lane;
+                    Vector3[] prevSoles = (Vector3[])ws.FootSole.Clone();
+
+                    for (int t = 0; t < 120; t++)
+                    {
+                        sionSession.SetHumanInput(0, new PlayerInput(1.0f, 0.25f, player.X + 40f * MathF.Sin(player.Yaw), player.Z + 40f * MathF.Cos(player.Yaw), false, false, false));
+                        sionSession.Step();
+
+                        var comPos = new Vector3(view.PositionX[lane], view.PositionY[lane], view.PositionZ[lane]);
+                        var qYaw = new Quaternion(player.CurrRotX, player.CurrRotY, player.CurrRotZ, player.CurrRotW);
+                        for (int i = 0; i < ws.Geom.LegCount; i++)
+                        {
+                            Vector3 hipWorld = comPos + ws.PelvisOffset + Vector3.Transform(ws.Geom.Legs[i].HipInCom * ws.GeomScale, qYaw);
+                            Vector3 ankleWorld = ws.FootSole[i] + new Vector3(0f, ws.Geom.Legs[i].AnkleH * ws.GeomScale, 0f);
+                            float dist3D = Vector3.Distance(ankleWorld, hipWorld);
+                            float maxReach = ws.Geom.Legs[i].MaxLegReach * ws.GeomScale;
+                            Assert.True(dist3D <= maxReach + 0.14f,
+                                $"{spec.Id} Sion steep slope tick {t} leg {i}: 3D reach overflow {dist3D:F3} > {maxReach:F3}");
+
+                            float footJump = Vector3.Distance(ws.FootSole[i], prevSoles[i]);
+                            float maxJump = 1.6f * MathF.Max(1f, ws.GeomScale);
+                            Assert.True(footJump <= maxJump,
+                                $"{spec.Id} Sion steep slope tick {t} leg {i}: teleport jump {footJump:F3}m > {maxJump:F3}m");
+                            prevSoles[i] = ws.FootSole[i];
+                        }
+                    }
+                }
+
+                // 2. Kestrel sprinting straight uphill on steep Sion hill must stay grounded (no false blast launch from slopeVy)
+                sionSession.SetContenderPose(0, steepSite.X, steepSite.Z, steepSite.Yaw);
+                sionSession.State.SpawnChassisDrop(steepSite.X, steepSite.Z, Catalog.Kestrel);
+                Assert.True(sionSession.TrySwapNearbyChassis(0));
+                sionSession.SetContenderPose(0, steepSite.X, steepSite.Z, steepSite.Yaw);
+
+                var kestrel = sionSession.State.Contenders[0];
+                var kBody = sionSession.GetContenderBody(kestrel.Id)!.Value;
+                var kWs = sionSession.GetWalkerState(true, kestrel.Id)!;
+                var kView = sionSession.World.View;
+                int kLane = kBody.Lane;
+                int airborneTicks = 0;
+                float maxVelY = 0f;
+                float maxAboveGround = 0f;
+
+                for (int t = 0; t < 100; t++)
+                {
+                    var (nx, ny, nz) = sionSession.State.Terrain.SampleNormal(kestrel.X, kestrel.Z);
+                    float upYaw = (ny < 0.995f) ? MathF.Atan2(-nx, -nz) : steepSite.Yaw;
+                    sionSession.SetHumanInput(0, new PlayerInput(
+                        1.0f, 0f,
+                        kestrel.X + 40f * MathF.Sin(upYaw),
+                        kestrel.Z + 40f * MathF.Cos(upYaw),
+                        false, false, false));
+                    sionSession.Step();
+
+                    if (kWs.IsAirborne) airborneTicks++;
+                    maxVelY = MathF.Max(maxVelY, kView.LinearVelocityY[kLane]);
+                    float surfY = sionSession.State.Terrain.SampleHeight(kestrel.X, kestrel.Z);
+                    maxAboveGround = MathF.Max(maxAboveGround, kestrel.Y - (surfY + MatchRules.GetRideHeight(Catalog.Kestrel)));
+                }
+
+                Assert.True(airborneTicks <= 3, $"Kestrel uphill sprint false-launched for {airborneTicks}/100 ticks!");
+                Assert.True(maxVelY < 9.5f, $"Kestrel uphill sprint maxVelY spiked to {maxVelY:F2} m/s");
+                Assert.True(maxAboveGround < 0.85f, $"Kestrel uphill sprint lifted {maxAboveGround:F2}m above ride height");
+            }
+
+            // 3. Low upward splash impulse (< 3.5 m/s) must NOT be zeroed out on tick 1
+            foreach (var spec in new[] { Catalog.Breaker, Catalog.Bastion })
+            {
+                using var session = new ArenaSession(seed: 7, mapKind: ArenaMapKind.Desert, slot0Human: true);
+                for (int i = 1; i < session.State.Contenders.Count; i++)
+                {
+                    session.SetContenderPose(i, 900f + i * 16f, 900f);
+                }
+
+                session.SetContenderPose(0, 0f, 0f, 0f);
+                session.State.SpawnChassisDrop(0f, 0f, spec);
+                Assert.True(session.TrySwapNearbyChassis(0));
+                session.SetContenderPose(0, 0f, 0f, 0f);
+
+                for (int settle = 0; settle < 10; settle++)
+                {
+                    session.SetHumanInput(0, new PlayerInput(0f, 0f, 0f, 40f, false, false, false));
+                    session.Step();
+                }
+
+                var player = session.State.Contenders[0];
+                var body = session.GetContenderBody(player.Id)!.Value;
+                var ws = session.GetWalkerState(true, player.Id)!;
+                var view = session.World.View;
+                int lane = body.Lane;
+                float mass = view.Mass[lane];
+                const float impulseVy = 2.6f; // intentionally below legacy 3.5 m/s bug threshold
+
+                ws.NotifyExternalUpwardImpulse(impulseVy);
+                session.World.ApplyImpulse(lane, (0f, mass * impulseVy, 0f), (view.PositionX[lane], view.PositionY[lane], view.PositionZ[lane]));
+                session.SetHumanInput(0, new PlayerInput(0f, 0f, 0f, 40f, false, false, false));
+                session.Step();
+
+                float postStepVy = view.LinearVelocityY[lane];
+                Assert.True(postStepVy >= 1.5f,
+                    $"{spec.Id}: genuine {impulseVy:F1} m/s upward blast was suppressed on tick 1 (postStepVy={postStepVy:F2})");
+            }
+        }
+
+        [Fact]
+        public void OptionA_SionRoofPodTouchdown_WalkerClearsRoofAndWalksUpright()
+        {
+            foreach (var spec in new[] { Catalog.Bastion, Catalog.Breaker })
+            {
+                using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Sion, slot0Human: true);
+                var sion = session.State.SionMap!;
+
+                SionBuildingAabb? flatRoofBldg = null;
+                for (int i = 0; i < sion.Buildings.Count; i++)
+                {
+                    var b = sion.Buildings[i];
+                    if (b.Class == "Gebaeude Einzelhaus" &&
+                        b.HalfX >= 7f && b.HalfZ >= 7f &&
+                        (b.RoofY - b.GroundY) >= 10f &&
+                        MathF.Abs(b.CenterX) < 800f && MathF.Abs(b.CenterZ) < 800f)
+                    {
+                        var sample = session.QueryDropSurface(b.CenterX, b.CenterZ, 1.65f, b.RoofY + 20f);
+                        if (sample.IsBuildingRoof && sample.IsFlatRoofValid)
+                        {
+                            flatRoofBldg = b;
+                            break;
+                        }
+                    }
+                }
+                Assert.NotNull(flatRoofBldg);
+                var fr = flatRoofBldg!.Value;
+
+                var player = session.State.Contenders[0];
+                player.Grid.SwapChassis(spec);
+                var roofPod = session.State.OrbitalDrop.LaunchContenderPod(
+                    player, 0, fr.CenterX, fr.CenterZ, 0f, session.QueryDropSurface, isRespawn: false);
+                roofPod.AllowFlatRoofLanding = true;
+
+                for (int t = 0; t < 600 && !player.IsGroundedActive; t++)
+                {
+                    session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z + 20f, false, false, false));
+                    session.Step();
+                }
+
+                Assert.True(player.IsGroundedActive, $"{spec.Id}: pod did not touch down within 600 ticks");
+                Assert.True(player.TouchdownOnRoof, $"{spec.Id}: expected TouchdownOnRoof == true");
+
+                float expectedRideH = MatchRules.GetRideHeight(spec);
+                Assert.True(player.Y >= fr.RoofY + expectedRideH - 0.08f,
+                    $"{spec.Id}: roof spawn buried below ride height ({player.Y:F3} < {fr.RoofY + expectedRideH - 0.08f:F3}, roofY={fr.RoofY:F3})");
+
+                var qLanding = new Quaternion(player.CurrRotX, player.CurrRotY, player.CurrRotZ, player.CurrRotW);
+                var upLanding = Vector3.Transform(Vector3.UnitY, qLanding);
+                Assert.True(upLanding.Y >= 0.9995f, $"{spec.Id}: roof landing tilted! up.Y={upLanding.Y:F5}");
+
+                // Walk forward gently on roof: stays above roof height and stays upright
+                for (int t = 0; t < 25; t++)
+                {
+                    session.SetHumanInput(0, new PlayerInput(0.45f, 0f, player.X, player.Z + 25f, false, false, false));
+                    session.Step();
+
+                    var q = new Quaternion(player.CurrRotX, player.CurrRotY, player.CurrRotZ, player.CurrRotW);
+                    var up = Vector3.Transform(Vector3.UnitY, q);
+                    Assert.True(up.Y >= 0.9995f, $"{spec.Id} roof walk tick {t}: tilted up.Y={up.Y:F5}");
+                    Assert.True(player.Y >= fr.RoofY + expectedRideH - 0.30f,
+                        $"{spec.Id} roof walk tick {t}: sank into roof ({player.Y:F3} < {fr.RoofY + expectedRideH - 0.30f:F3})");
+                }
+            }
+        }
     }
 }
