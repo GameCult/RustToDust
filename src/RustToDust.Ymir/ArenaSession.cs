@@ -2816,7 +2816,7 @@ namespace RustToDust.Ymir
                 SafeRingEndRadius: State.Spectators.EndRadius,
                 SafeRingShrinkRateMps: shrinkRate,
                 GraceRemainingSec: graceRemaining,
-                DropWave: State.OrbitalDrop.GetWaveStateSnapshot());
+                DropWave: State.OrbitalDrop.WaveState);
 
             return new BotObservation
             {
