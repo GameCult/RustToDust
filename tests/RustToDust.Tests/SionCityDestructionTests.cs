@@ -587,6 +587,7 @@ namespace RustToDust.Tests
             float baseRayY = MathF.Max(bldg.GroundY + 2.5f, terrain.SampleHeight(overX, 0.5f * (bldg.BoundsMin.Z + bldg.BoundsMax.Z)) + 2.5f);
             float[] approachX = { bldg.BoundsMin.X - 18f, overX, overX };
             float[] approachZ = { 0f, bldg.BoundsMin.Z - 18f, bldg.BoundsMax.Z + 18f };
+            Span<int> hitTiles = stackalloc int[8];
             for (float z = bldg.BoundsMin.Z + 1.0f; z <= bldg.BoundsMax.Z - 1.0f && !foundShot; z += 1.5f)
             {
                 float groundZ = terrain.SampleHeight(overX, z);
@@ -610,7 +611,6 @@ namespace RustToDust.Tests
                     if (!city.IsRayBlockedByBuildings(candOut.X, candOut.Y, candOut.Z, dir.X, dir.Y, dir.Z, segDist)) continue;
 
                     // Confirm first building along the ray is bldg=13's owner tile (8,9)
-                    Span<int> hitTiles = stackalloc int[8];
                     int hitCount = city.CollectIntersectingBuildingTiles(candOut.X, candOut.Y, candOut.Z, dir.X, dir.Y, dir.Z, segDist, hitTiles);
                     if (hitCount != 1 || hitTiles[0] != 9 * SionCityCatalog.TileGrid + 8) continue;
 
@@ -621,46 +621,62 @@ namespace RustToDust.Tests
             }
             Assert.True(foundShot, $"Expected unobstructed approach in tile (7,9) into bldg=13 at overX={overX}");
 
-            // Ray stays strictly inside tile (7,9) (X in [-28, -1.2], never crossing X=0 into (8,9)), yet HasLineOfSight is False
+            // Ray stays strictly inside tile (7,9) (X in [-192, 0), never crossing X=0 into (8,9)), yet HasLineOfSight is False
             Assert.False(session.HasLineOfSight(outside.X, outside.Y, outside.Z, targetWing.X, targetWing.Y, targetWing.Z));
 
             Vector3 shotDir = Vector3.Normalize(targetWing - outside);
             var sabot = ProceduralWeaponGenerator.CreateDreamWeapon(WeaponArchetypeKind.SabotSlugCannon);
             var events = new List<ISimEvent>();
             session.DrainStepEvents(events);
+            int hitsBefore = session.State.HitEvents.Count;
 
-            session.Ordnance.FireWeapon(new OrdnanceFireRequest(
-                Module: new MountedModule(sabot.Module, "hp.weapon.main", sabot.Module.OptimalTemp),
-                ShooterStableId: ArenaSession.ContenderStableIdBase,
-                ShooterContender: session.State.Contenders[0],
-                ShooterLabel: "OverhangProbe",
-                IsSpectatorShooter: false,
-                ShooterEntityId: 0,
-                ShooterPos: outside,
-                MuzzlePos: outside,
-                AimDir: shotDir,
-                AimDist: 32f,
-                SpreadRad: 0f,
-                TargetEntityStableId: 0UL,
-                RootDef: sabot.RootNode,
-                WeaponKey: sabot.Key));
-
-            bool hitBldg13 = false;
-            for (int t = 0; t < 15 && !hitBldg13; t++)
+            bool firstShotImpactedWing = false;
+            bool sawFracture = false;
+            for (int shot = 0; shot < 10 && !sawFracture; shot++)
             {
-                session.Step();
-                events.Clear();
-                session.DrainStepEvents(events);
-                foreach (var ev in events)
+                session.Ordnance.FireWeapon(new OrdnanceFireRequest(
+                    Module: new MountedModule(sabot.Module, "hp.weapon.main", sabot.Module.OptimalTemp),
+                    ShooterStableId: ArenaSession.ContenderStableIdBase,
+                    ShooterContender: session.State.Contenders[0],
+                    ShooterLabel: "OverhangProbe",
+                    IsSpectatorShooter: false,
+                    ShooterEntityId: 0,
+                    ShooterPos: outside,
+                    MuzzlePos: outside,
+                    AimDir: shotDir,
+                    AimDist: Vector3.Distance(outside, targetWing) + 4f,
+                    SpreadRad: 0f,
+                    TargetEntityStableId: 0UL,
+                    RootDef: sabot.RootNode,
+                    WeaponKey: sabot.Key));
+
+                for (int t = 0; t < 15; t++)
                 {
-                    if (ev is BuildingFractureEvent bfe && bfe.BuildingId == bldg.BuildingId)
+                    session.Step();
+                    if (shot == 0 && !firstShotImpactedWing && session.State.HitEvents.Count > hitsBefore)
                     {
-                        hitBldg13 = true;
+                        var lastHit = session.State.HitEvents[^1];
+                        if (lastHit.TargetKind == HitTargetKind.StaticCover && lastHit.HitX < 0f)
+                        {
+                            firstShotImpactedWing = true;
+                        }
                     }
+                    events.Clear();
+                    session.DrainStepEvents(events);
+                    foreach (var ev in events)
+                    {
+                        if (ev is BuildingFractureEvent bfe && bfe.BuildingId == bldg.BuildingId)
+                        {
+                            sawFracture = true;
+                        }
+                    }
+                    if (sawFracture) break;
                 }
             }
 
-            Assert.True(hitBldg13, $"Expected SabotSlugCannon fired in (7,9) to impact overhanging bldg=13 (no ghosting)");
+            Assert.True(firstShotImpactedWing, "Expected first SabotSlugCannon shot inside (7,9) to impact overhanging wing instead of ghosting");
+            Assert.True(city.DamagedBuildings.ContainsKey(bldg.BuildingId), "Expected bldg=13 to receive ZoneHp damage from (7,9) overhang shot");
+            Assert.True(sawFracture, "Expected SabotSlugCannon shots in (7,9) to fracture overhanging bldg=13");
             ulong expectedOwnerStableId = Box3DPhysicsTileSync.BuildingTileStableIdBase + (ulong)(9 * SionCityCatalog.TileGrid + 8);
             Assert.True(session.TileSync.TryGetResidentBuildingHandle(8, 9, out _),
                 "Expected owner tile (8,9) to be faulted in by ray prewarm along overhang in (7,9)");
