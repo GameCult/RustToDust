@@ -1200,7 +1200,11 @@ def _build_roof_zones(
     roof_mat = pal["roof"]
     roof_thick = 0.34
     out: list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], np.ndarray]] = []
-    fp_union = unary_union(footprints).buffer(0.60) if footprints else None
+    fp_raw = unary_union(footprints) if footprints else None
+    fp_clip = None
+    if fp_raw is not None and not fp_raw.is_empty:
+        fp_inset = fp_raw.buffer(-0.02)
+        fp_clip = fp_inset if (fp_inset is not None and not fp_inset.is_empty and fp_inset.area >= fp_raw.area * 0.75) else fp_raw
     fp_total_area = float(sum(p.area for p in footprints)) if footprints else 0.0
     is_hero_church_or_civic = micro_zone in (MICRO_FORTRESS, MICRO_OLD_TOWN, MICRO_CIVIC)
 
@@ -1276,37 +1280,82 @@ def _build_roof_zones(
                 geoms = list(merged.geoms) if hasattr(merged, "geoms") else [merged]
                 for g in geoms:
                     if isinstance(g, Polygon) and g.area > 0.8:
+                        g_origin = origin.copy()
                         simp_r = 0.65 if is_hero_church_or_civic else 1.65
                         gs = g.simplify(simp_r, preserve_topology=True)
                         if isinstance(gs, Polygon) and gs.area > 0.8:
                             g = gs
-                        # Add gentle eave overhang on pitched slopes for hero roofs
-                        if n_axis[1] < 0.97 and g.area > 35.0 and is_hero_church_or_civic:
-                            gb = g.buffer(0.22, join_style="bevel")
-                            if isinstance(gb, Polygon) and gb.area > g.area * 0.9:
-                                g = gb
                         pts2 = np.array(g.exterior.coords)
-                        ys = origin[1] + pts2[:, 0] * u_axis[1] + pts2[:, 1] * v_axis[1]
+                        ys = g_origin[1] + pts2[:, 0] * u_axis[1] + pts2[:, 1] * v_axis[1]
                         max_y_p = float(ys.max())
                         min_y_p = float(ys.min())
-                        # Reject buried roofs below active eave_y and prevent slab piercing on multi-band hero landmarks
-                        if allow_eave_lift:
-                            if max_y_p <= eave_y + 0.15:
-                                continue
-                            if min_y_p < eave_y - 0.18 and max_y_p > eave_y + 0.4:
-                                origin[1] += (eave_y - 0.12) - min_y_p
-                        # Ensure roof polygon actually overlaps built wall footprint (prevents floating slivers)
-                        if fp_union is not None:
-                            xz_pts = origin[None, :] + pts2[:, 0:1] * u_axis[None, :] + pts2[:, 1:2] * v_axis[None, :]
-                            poly_xz = Polygon(xz_pts[:, [0, 2]])
+                        # Reject buried roof plates whose peak sits at or below eave_y for ALL buildings
+                        if max_y_p <= eave_y + 0.15:
+                            continue
+                        if min_y_p < eave_y - 0.18:
+                            if allow_eave_lift and max_y_p > eave_y + 0.4:
+                                g_origin[1] += (eave_y - 0.12) - min_y_p
+                            else:
+                                # Clip off deeply buried lower skirt so roof sits cleanly on eave_y - 0.12 without wall-piercing needles
+                                d_y = np.array([u_axis[1], v_axis[1]], dtype=np.float64)
+                                norm_y = float(np.hypot(d_y[0], d_y[1]))
+                                if norm_y > 1e-6:
+                                    e_up = d_y / norm_y
+                                    e_perp = np.array([-e_up[1], e_up[0]], dtype=np.float64)
+                                    s_min = ((eave_y - 0.12) - g_origin[1]) / norm_y
+                                    s_max = s_min + 1e5
+                                    hp_pts = [
+                                        s_min * e_up - 1e5 * e_perp,
+                                        s_max * e_up - 1e5 * e_perp,
+                                        s_max * e_up + 1e5 * e_perp,
+                                        s_min * e_up + 1e5 * e_perp,
+                                    ]
+                                    clipped_y = g.intersection(Polygon(hp_pts))
+                                    cy_geoms = list(clipped_y.geoms) if hasattr(clipped_y, "geoms") else [clipped_y]
+                                    cy_polys = [_clean_polygon_2d(gp, min_area=0.8) for gp in cy_geoms if isinstance(gp, Polygon)]
+                                    cy_polys = [gp for gp in cy_polys if gp is not None]
+                                    if not cy_polys:
+                                        continue
+                                    g = max(cy_polys, key=lambda p: p.area)
+                        # Clip strictly to supporting wall/plinth footprint (zero overhangs!)
+                        if fp_clip is not None:
+                            ext2 = np.array(g.exterior.coords)
+                            xz_ext = g_origin[None, :] + ext2[:, 0:1] * u_axis[None, :] + ext2[:, 1:2] * v_axis[None, :]
+                            holes_xz = []
+                            for ring in g.interiors:
+                                h2 = np.array(ring.coords)
+                                hxz = g_origin[None, :] + h2[:, 0:1] * u_axis[None, :] + h2[:, 1:2] * v_axis[None, :]
+                                holes_xz.append(hxz[:, [0, 2]])
+                            poly_xz = Polygon(xz_ext[:, [0, 2]], holes_xz)
                             if not poly_xz.is_valid:
                                 poly_xz = poly_xz.buffer(0)
-                            if poly_xz.is_empty or poly_xz.area < 0.5:
+                            if poly_xz.is_empty or poly_xz.area < 0.8:
                                 continue
-                            ov_area = float(poly_xz.intersection(fp_union).area)
-                            if ov_area < min(poly_xz.area * 0.45, max(2.0, poly_xz.area * 0.35)):
-                                continue
-                        planes.append((origin, u_axis, v_axis, n_axis, g))
+                            inter_xz = poly_xz.intersection(fp_clip)
+                            ixz_geoms = list(inter_xz.geoms) if hasattr(inter_xz, "geoms") else [inter_xz]
+                            for ixz in ixz_geoms:
+                                if not isinstance(ixz, Polygon):
+                                    continue
+                                ixz_c = _clean_polygon_2d(ixz, min_area=0.8)
+                                if ixz_c is None:
+                                    continue
+                                def _xz_ring_to_uv(coords_xz) -> list[tuple[float, float]]:
+                                    arr = np.asarray(coords_xz, dtype=np.float64)
+                                    ys_c = g_origin[1] - (n_axis[0] * (arr[:, 0] - g_origin[0]) + n_axis[2] * (arr[:, 1] - g_origin[2])) / n_axis[1]
+                                    rel_c = np.column_stack([arr[:, 0] - g_origin[0], ys_c - g_origin[1], arr[:, 1] - g_origin[2]])
+                                    return [(float(r @ u_axis), float(r @ v_axis)) for r in rel_c]
+                                uv_ext = _xz_ring_to_uv(ixz_c.exterior.coords)
+                                uv_holes = [_xz_ring_to_uv(r.coords) for r in ixz_c.interiors]
+                                g_uv = _clean_polygon_2d(Polygon(uv_ext, uv_holes), min_area=0.8)
+                                if g_uv is None:
+                                    continue
+                                pts_f = np.array(g_uv.exterior.coords)
+                                ys_f = g_origin[1] + pts_f[:, 0] * u_axis[1] + pts_f[:, 1] * v_axis[1]
+                                if float(ys_f.max()) <= eave_y + 0.15:
+                                    continue
+                                planes.append((g_origin, u_axis, v_axis, n_axis, g_uv))
+                        else:
+                            planes.append((g_origin, u_axis, v_axis, n_axis, g))
 
         if is_hero_church_or_civic and fp_total_area > 350.0:
             big_planes = [pl for pl in planes if pl[4].area >= 6.0]
@@ -1321,20 +1370,30 @@ def _build_roof_zones(
             return float(ys.max())
 
         by_area = sorted(planes, key=lambda item: item[4].area, reverse=True)
-        by_height = sorted(planes, key=plane_max_y, reverse=True)
+        max_area = by_area[0][4].area if by_area else 0.0
+        by_height = sorted(
+            [pl for pl in planes if pl[4].area >= max(4.0, max_area * 0.10)],
+            key=plane_max_y,
+            reverse=True,
+        ) or sorted(planes, key=plane_max_y, reverse=True)
         selected: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Polygon]] = []
         seen_ids: set[int] = set()
-        for item in by_area:
-            if len(selected) >= max_roof_zones:
-                break
-            selected.append(item)
-            seen_ids.add(id(item))
-        for item in by_height:
-            if len(selected) >= max_roof_zones:
-                break
-            if id(item) not in seen_ids:
-                selected.append(item)
-                seen_ids.add(id(item))
+        h_idx, a_idx = 0, 0
+        while len(selected) < max_roof_zones and (h_idx < len(by_height) or a_idx < len(by_area)):
+            if h_idx < len(by_height):
+                item = by_height[h_idx]
+                h_idx += 1
+                if id(item) not in seen_ids:
+                    selected.append(item)
+                    seen_ids.add(id(item))
+                    if len(selected) >= max_roof_zones:
+                        break
+            if a_idx < len(by_area):
+                item = by_area[a_idx]
+                a_idx += 1
+                if id(item) not in seen_ids:
+                    selected.append(item)
+                    seen_ids.add(id(item))
 
         for origin, u_axis, v_axis, n_axis, poly in selected:
             parts = extrude_2d_poly_prism(
@@ -1362,8 +1421,10 @@ def _build_roof_zones(
         v_axis = np.array([0.0, 0.0, -1.0], dtype=np.float64)
         n_axis = np.array([0.0, 1.0, 0.0], dtype=np.float64)
         for fp in footprints[:max_roof_zones]:
-            ext = [(x, -z) for x, z in fp.exterior.coords]
-            holes = [[(x, -z) for x, z in h.coords] for h in fp.interiors]
+            fp_in = fp.buffer(-0.02)
+            fp_use = _clean_polygon_2d(fp_in if (fp_in is not None and not fp_in.is_empty and fp_in.area >= fp.area * 0.75) else fp, min_area=0.5) or fp
+            ext = [(x, -z) for x, z in fp_use.exterior.coords]
+            holes = [[(x, -z) for x, z in h.coords] for h in fp_use.interiors]
             uv_poly = Polygon(ext, holes)
             parts = extrude_2d_poly_prism(
                 origin, u_axis, v_axis, n_axis, uv_poly,
@@ -1592,9 +1653,65 @@ def _build_stade_stand_zones(
         lod2_solids.append((p_box[0], PAL_CONCRETE_SLAB))
 
     sup_roof = pier_bits if pier_bits else step_zone_bits
-    for r_render, r_col, _ in roof_items:
-        add_zone_fn(ZONE_ROOF_SEGMENT, MAT_CLASS_STEEL, ZONE_FLAG_EXTERIOR, sup_roof, r_render, r_render)
-        lod2_solids.append((r_col[2], PAL_CORRUGATED_STEEL))
+    has_unified_canopy = False
+    if len(roof_items) == 1:
+        r_pts0 = roof_items[0][0][0].reshape(-1, 3)
+        rx0, rx1 = float(r_pts0[:, 0].min()), float(r_pts0[:, 0].max())
+        rz0, rz1 = float(r_pts0[:, 2].min()), float(r_pts0[:, 2].max())
+        ry_span = float(r_pts0[:, 1].max()) - float(r_pts0[:, 1].min())
+        px0, pz0, px1, pz1 = plinth_fp.bounds
+        bbox_cov = ((rx1 - rx0) * (rz1 - rz0)) / max(1.0, (px1 - px0) * (pz1 - pz0))
+        if bbox_cov >= 0.55 and ry_span > 0.40:
+            has_unified_canopy = True
+            r_render, r_col, _ = roof_items[0]
+            add_zone_fn(ZONE_ROOF_SEGMENT, MAT_CLASS_STEEL, ZONE_FLAG_EXTERIOR, sup_roof, r_render, r_render)
+            lod2_solids.append((r_col[2], PAL_CORRUGATED_STEEL))
+
+    if not has_unified_canopy:
+        # Build ONE clean unified cantilevered canopy roof over rear concourse + upper bleachers
+        cu0, cu1 = u0 + 0.15, u1 - 0.15
+        cv0, cv1 = v_back + 0.05, v_back + stand_depth * 0.72
+        rect_xz = Polygon([
+            (scx + cu0 * along[0] + cv0 * inward[0], scz + cu0 * along[1] + cv0 * inward[1]),
+            (scx + cu1 * along[0] + cv0 * inward[0], scz + cu1 * along[1] + cv0 * inward[1]),
+            (scx + cu1 * along[0] + cv1 * inward[0], scz + cu1 * along[1] + cv1 * inward[1]),
+            (scx + cu0 * along[0] + cv1 * inward[0], scz + cu0 * along[1] + cv1 * inward[1]),
+        ])
+        fp_bound = plinth_fp.buffer(-0.02)
+        fp_clip_s = fp_bound if (fp_bound is not None and not fp_bound.is_empty and fp_bound.area >= plinth_fp.area * 0.75) else plinth_fp
+        clipped_c = rect_xz.intersection(fp_clip_s)
+        c_geoms = list(clipped_c.geoms) if hasattr(clipped_c, "geoms") else [clipped_c]
+        c_polys = [_clean_polygon_2d(gp, min_area=4.0) for gp in c_geoms if isinstance(gp, Polygon)]
+        c_polys = [gp for gp in c_polys if gp is not None]
+        canopy_xz = max(c_polys, key=lambda p: p.area) if c_polys else rect_xz
+
+        slope_s = 0.032
+        n_canopy = np.array([-slope_s * inward[0], 1.0, -slope_s * inward[1]], dtype=np.float64)
+        n_canopy /= np.linalg.norm(n_canopy)
+        u_canopy = np.cross(np.array([0.0, 1.0, 0.0], dtype=np.float64), n_canopy)
+        u_canopy /= np.linalg.norm(u_canopy)
+        v_canopy = np.cross(n_canopy, u_canopy)
+        c_orig = np.array([scx + v_back * inward[0], pier_top - 0.05, scz + v_back * inward[1]], dtype=np.float64)
+
+        def _canopy_ring_uv(coords_xz) -> list[tuple[float, float]]:
+            arr = np.asarray(coords_xz, dtype=np.float64)
+            ys_c = c_orig[1] - (n_canopy[0] * (arr[:, 0] - c_orig[0]) + n_canopy[2] * (arr[:, 1] - c_orig[2])) / n_canopy[1]
+            rel_c = np.column_stack([arr[:, 0] - c_orig[0], ys_c - c_orig[1], arr[:, 1] - c_orig[2]])
+            return [(float(r @ u_canopy), float(r @ v_canopy)) for r in rel_c]
+
+        canopy_uv = _clean_polygon_2d(
+            Polygon(_canopy_ring_uv(canopy_xz.exterior.coords), [_canopy_ring_uv(h.coords) for h in canopy_xz.interiors]),
+            min_area=4.0,
+        )
+        if canopy_uv is not None:
+            c_parts = extrude_2d_poly_prism(
+                c_orig, u_canopy, v_canopy, n_canopy, canopy_uv,
+                0.0, 0.42,
+                mat_top=PAL_CORRUGATED_STEEL, mat_bot=PAL_GALVANIZED_STEEL, mat_side=PAL_GALVANIZED_STEEL,
+                ao_top=245, ao_bot=165, ao_side=205,
+            )
+            add_zone_fn(ZONE_ROOF_SEGMENT, MAT_CLASS_STEEL, ZONE_FLAG_EXTERIOR, sup_roof, c_parts, c_parts)
+            lod2_solids.append((c_parts[0], PAL_CORRUGATED_STEEL))
 
 
 # ---------------------------------------------------------------------------
@@ -1822,7 +1939,8 @@ def build_cga_building(
             lod2_solids.append((l2_t, pal["wall"]))
 
     # Early exit for low/underground single-zone structures
-    if wall_h < 0.9 and not r_rtd and not is_stade_stand:
+    is_low_flat_slab = (raw_max_y - raw_min_y < 1.3 and not w_rtd and not is_canopy_only)
+    if wall_h < 0.9 and not is_stade_stand and (not r_rtd or is_low_flat_slab):
         c_pts = np.vstack([z.col_tris.reshape(-1, 3) for z in zones])
         lod2_tris_cat = np.concatenate([s[0] for s in lod2_solids], axis=0)
         lod2_mats_cat = np.concatenate([np.full(len(s[0]), s[1], dtype=np.uint8) for s in lod2_solids], axis=0)
@@ -1839,7 +1957,7 @@ def build_cga_building(
     if is_mauer or is_tourbillon_keep or objektart == "Unterirdisches Gebaeude":
         max_roofs = 0
     elif is_stade_stand:
-        max_roofs = 8
+        max_roofs = 1
     elif micro_zone in (MICRO_FORTRESS, MICRO_CIVIC):
         max_roofs = 5
     else:
@@ -3554,14 +3672,26 @@ def export_city_lod2_glb(tx: int, tz: int, buildings: list[CgaBuildingResult], o
         part_indices: list[np.ndarray] = []
         solid_tri_counts: list[int] = []
         vert_offset = 0
-        seen_qpos: set[bytes] = set()
+        seen_f32: set[bytes] = set()
+        seen_q64: set[bytes] = set()
+        seen_q32: set[bytes] = set()
+
+        def _collect_pos_keys(tris_f32: np.ndarray) -> tuple[set[bytes], set[bytes], set[bytes], bool]:
+            pts_f = tris_f32.reshape(-1, 3)
+            f32_keys = {bytes(k.tobytes()) for k in np.unique(pts_f.view(np.dtype((np.void, 12))))}
+            q64_arr = np.round(tris_f32.astype(np.float64) * 1000.0).astype(np.int64)
+            q32_arr = np.round(tris_f32 * 1000.0).astype(np.int64)
+            cr_q64 = np.cross(q64_arr[:, 1] - q64_arr[:, 0], q64_arr[:, 2] - q64_arr[:, 0])
+            cr_q32 = np.cross(q32_arr[:, 1] - q32_arr[:, 0], q32_arr[:, 2] - q32_arr[:, 0])
+            non_deg = bool(np.all(np.any(cr_q64 != 0, axis=1)) and np.all(np.any(cr_q32 != 0, axis=1)))
+            q64_keys = {bytes(k.tobytes()) for k in np.unique(q64_arr.reshape(-1, 3).view(np.dtype((np.void, 24))))}
+            q32_keys = {bytes(k.tobytes()) for k in np.unique(q32_arr.reshape(-1, 3).view(np.dtype((np.void, 24))))}
+            return f32_keys, q64_keys, q32_keys, non_deg
 
         for solid in solid_list:
             tris = np.asarray(solid, dtype=np.float32)
-            # Filter out any triangles whose 1mm float32 quantized corners collapse
-            qp_tri = np.round(tris * 1000.0).astype(np.int64)
-            cr_q = np.cross(qp_tri[:, 1] - qp_tri[:, 0], qp_tri[:, 2] - qp_tri[:, 0])
-            if not np.all(np.any(cr_q != 0, axis=1)):
+            f32_keys, q64_keys, q32_keys, non_deg = _collect_pos_keys(tris)
+            if not non_deg:
                 # Fallback to clean closed box hull of this solid if sliver collapsed at 1mm
                 bmin = tris.reshape(-1, 3).min(axis=0).astype(np.float64)
                 bmax = np.maximum(bmin + 0.08, tris.reshape(-1, 3).max(axis=0).astype(np.float64))
@@ -3571,32 +3701,37 @@ def export_city_lod2_glb(tx: int, tz: int, buildings: list[CgaBuildingResult], o
                     pal_id, pal_id, pal_id,
                 )
                 tris = box_t.astype(np.float32)
+                f32_keys, q64_keys, q32_keys, _ = _collect_pos_keys(tris)
 
-            # Avoid identical 1mm quantized vertex positions across distinct solids in the same primitive
+            # Avoid identical exact float32 OR 1mm quantized vertex positions across distinct solids in the same primitive
             # so whole-primitive position-welded manifold checks report 0 non-manifold edges.
-            pts_s = tris.reshape(-1, 3)
-            q_check = np.round(pts_s * 1000.0).astype(np.int64)
-            u_q = np.unique(q_check.view(np.dtype((np.void, 24))))
-            if any(bytes(k.tobytes()) in seen_qpos for k in u_q):
+            if (f32_keys & seen_f32) or (q64_keys & seen_q64) or (q32_keys & seen_q32):
+                pts_s = tris.reshape(-1, 3).astype(np.float64)
                 centroid_s = pts_s.mean(axis=0)
                 span_s = np.maximum(0.05, pts_s.max(axis=0) - pts_s.min(axis=0))
                 shrink = np.minimum(0.025, 0.005 / span_s)
-                base_tris = tris
-                for attempt in range(1, 8):
+                base_tris = tris.astype(np.float64)
+                resolved = False
+                for attempt in range(1, 32):
                     if attempt <= 3:
                         sc = 1.0 - shrink * attempt
                         cand = centroid_s[None, None, :] + (base_tris - centroid_s[None, None, :]) * sc[None, None, :]
                     else:
-                        nudge = np.array([0.003, 0.003, 0.003], dtype=np.float32) * (attempt - 3)
+                        step = attempt - 3
+                        nudge = np.array([0.0023 * step, 0.0019 * ((step * 3) % 11 + 1), 0.0029 * ((step * 5) % 13 + 1)], dtype=np.float64)
                         cand = base_tris + nudge[None, None, :]
-                    qc = np.round(cand.reshape(-1, 3) * 1000.0).astype(np.int64)
-                    u_qc = np.unique(qc.view(np.dtype((np.void, 24))))
-                    if not any(bytes(k.tobytes()) in seen_qpos for k in u_qc):
-                        tris = cand.astype(np.float32)
-                        u_q = u_qc
+                    cand_f32 = cand.astype(np.float32)
+                    cf32, cq64, cq32, c_non_deg = _collect_pos_keys(cand_f32)
+                    if c_non_deg and not ((cf32 & seen_f32) or (cq64 & seen_q64) or (cq32 & seen_q32)):
+                        tris = cand_f32
+                        f32_keys, q64_keys, q32_keys = cf32, cq64, cq32
+                        resolved = True
                         break
-            for k in u_q:
-                seen_qpos.add(bytes(k.tobytes()))
+                if not resolved:
+                    raise RuntimeError(f"Failed to separate colliding LOD2 solid vertices in {out_path.name} pal={pal_id}")
+            seen_f32.update(f32_keys)
+            seen_q64.update(q64_keys)
+            seen_q32.update(q32_keys)
 
             e1 = tris[:, 1] - tris[:, 0]
             e2 = tris[:, 2] - tris[:, 0]
@@ -4143,12 +4278,28 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
                     blob, dtype=idx_dtype, count=idx_acc.count, offset=(idx_bv.byteOffset or 0) + (idx_acc.byteOffset or 0)
                 ).astype(np.int64)
 
-                # Verify whole-primitive position-welded manifoldness (no shared edges across distinct solids)
-                all_q = np.round(pos * 1000.0).astype(np.int64)
-                p_o, p_nm, p_d = check_mesh_watertight(all_q, idx)
-                lod2_open_total += p_o
-                lod2_non_manifold_total += p_nm
-                lod2_deg_total += p_d
+                # Verify whole-primitive position-welded manifoldness across float32-exact, float64*1000, and float32*1000
+                all_q32 = np.round(pos * 1000.0).astype(np.int64)
+                p_o32, p_nm32, p_d32 = check_mesh_watertight(all_q32, idx)
+                all_q64 = np.round(pos.astype(np.float64) * 1000.0).astype(np.int64)
+                p_o64, p_nm64, p_d64 = check_mesh_watertight(all_q64, idx)
+                _, inv_f32 = np.unique(np.ascontiguousarray(pos, dtype="<f4").view(np.dtype((np.void, 12))).ravel(), return_inverse=True)
+                tri_f32 = inv_f32[idx.reshape(-1, 3)]
+                dir_f32: Counter[tuple[int, int]] = Counter()
+                undir_f32: Counter[tuple[int, int]] = Counter()
+                deg_f32 = 0
+                for a, b, c in tri_f32:
+                    if a == b or b == c or c == a:
+                        deg_f32 += 1
+                        continue
+                    for u, v in ((int(a), int(b)), (int(b), int(c)), (int(c), int(a))):
+                        dir_f32[(u, v)] += 1
+                        undir_f32[(min(u, v), max(u, v))] += 1
+                open_f32 = sum(1 for (u, v), cnt in dir_f32.items() if cnt == 1 and dir_f32.get((v, u), 0) == 0)
+                nm_f32 = sum(1 for cnt in dir_f32.values() if cnt > 1) + sum(1 for cnt in undir_f32.values() if cnt > 2)
+                lod2_open_total += p_o32 + p_o64 + open_f32
+                lod2_non_manifold_total += p_nm32 + p_nm64 + nm_f32
+                lod2_deg_total += p_d32 + p_d64 + deg_f32
 
                 # Verify each individual solid component via extras["solidTriCountsB64"] / ["solidTriCounts"]
                 tri_idx = idx.reshape(-1, 3)

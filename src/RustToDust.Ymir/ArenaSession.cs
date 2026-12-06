@@ -1076,6 +1076,10 @@ namespace RustToDust.Ymir
                 _tileSync.SyncNeededTreeTiles(_world, State.SionTrees, neededBldg, immediateBldg, maxNewPrefetchPerTick: 1);
                 _tileSync.FlushDirtyTreeTiles(_world, State.SionTrees, maxTilesPerTick: 4);
             }
+            if (_world.FreeBodySlots < 64)
+            {
+                _tileSync.EvictExcessDistantTilesIfLowSlots(_world, minFreeSlots: 64, maxEvict: 4);
+            }
         }
 
         public DropSurfaceSample QueryDropSurface(float x, float z, float footRadius, float referenceMaxY)
