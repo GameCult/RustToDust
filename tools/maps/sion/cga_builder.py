@@ -1292,10 +1292,10 @@ def _build_roof_zones(
                         # Reject buried roof plates whose peak sits at or below eave_y for ALL buildings
                         if max_y_p <= eave_y + 0.15:
                             continue
-                        if min_y_p < eave_y - 0.18:
+                        if min_y_p < eave_y - 0.18 or (allow_eave_lift and min_y_p > eave_y + 0.05):
                             if allow_eave_lift and max_y_p > eave_y + 0.4:
                                 g_origin[1] += (eave_y - 0.12) - min_y_p
-                            else:
+                            elif min_y_p < eave_y - 0.18:
                                 # Clip off deeply buried lower skirt so roof sits cleanly on eave_y - 0.12 without wall-piercing needles
                                 d_y = np.array([u_axis[1], v_axis[1]], dtype=np.float64)
                                 norm_y = float(np.hypot(d_y[0], d_y[1]))
@@ -1362,39 +1362,12 @@ def _build_roof_zones(
             if big_planes:
                 planes = big_planes
 
-        # Select planes keeping largest-area active slopes first (spires are built separately as complete pyramids)
-        def plane_max_y(item) -> float:
-            orig, u_ax, v_ax, _, poly = item
-            pts2 = np.array(poly.exterior.coords)
-            ys = orig[1] + pts2[:, 0] * u_ax[1] + pts2[:, 1] * v_ax[1]
-            return float(ys.max())
-
+        # Always select roof planes by largest footprint area descending FIRST
+        # so small upper dormers/caps never starve the main roof slopes.
         by_area = sorted(planes, key=lambda item: item[4].area, reverse=True)
-        max_area = by_area[0][4].area if by_area else 0.0
-        by_height = sorted(
-            [pl for pl in planes if pl[4].area >= max(4.0, max_area * 0.10)],
-            key=plane_max_y,
-            reverse=True,
-        ) or sorted(planes, key=plane_max_y, reverse=True)
-        selected: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Polygon]] = []
-        seen_ids: set[int] = set()
-        h_idx, a_idx = 0, 0
-        while len(selected) < max_roof_zones and (h_idx < len(by_height) or a_idx < len(by_area)):
-            if h_idx < len(by_height):
-                item = by_height[h_idx]
-                h_idx += 1
-                if id(item) not in seen_ids:
-                    selected.append(item)
-                    seen_ids.add(id(item))
-                    if len(selected) >= max_roof_zones:
-                        break
-            if a_idx < len(by_area):
-                item = by_area[a_idx]
-                a_idx += 1
-                if id(item) not in seen_ids:
-                    selected.append(item)
-                    seen_ids.add(id(item))
+        selected = by_area[:max_roof_zones]
 
+        selected_xz_polys: list[Polygon] = []
         for origin, u_axis, v_axis, n_axis, poly in selected:
             parts = extrude_2d_poly_prism(
                 origin, u_axis, v_axis, n_axis, poly,
@@ -1413,14 +1386,31 @@ def _build_roof_zones(
             rp = poly.representative_point()
             c3 = origin + rp.x * u_axis + rp.y * v_axis
             out.append((parts, (parts[0], parts[1], l2_roof_parts[0], parts[3]), c3))
+            ext2 = np.array(poly.exterior.coords)
+            xz_e = origin[None, :] + ext2[:, 0:1] * u_axis[None, :] + ext2[:, 1:2] * v_axis[None, :]
+            pxz = Polygon(xz_e[:, [0, 2]])
+            if not pxz.is_valid:
+                pxz = pxz.buffer(0)
+            if not pxz.is_empty and pxz.area > 0.1:
+                selected_xz_polys.append(pxz)
 
-    if not out and footprints:
+        # If upper slopes above eave_y cover < 45% of footprint on a non-hero building,
+        # keep a clean roof cap seated at eave_y so the building never renders as naked grey FloorSlab.
+        cov_area = float(unary_union(selected_xz_polys).area) if selected_xz_polys else 0.0
+        need_base_cap = bool(out and footprints and not allow_eave_lift and fp_total_area > 1.0 and cov_area < 0.45 * fp_total_area)
+    else:
+        need_base_cap = False
+
+    if (not out or need_base_cap) and footprints:
         # Flat roof slab cap over footprints
+        if need_base_cap and len(out) >= max_roof_zones:
+            out = out[: max(0, max_roof_zones - 1)]
         origin = np.array([0.0, eave_y, 0.0], dtype=np.float64)
         u_axis = np.array([1.0, 0.0, 0.0], dtype=np.float64)
         v_axis = np.array([0.0, 0.0, -1.0], dtype=np.float64)
         n_axis = np.array([0.0, 1.0, 0.0], dtype=np.float64)
-        for fp in footprints[:max_roof_zones]:
+        cap_fps = footprints[:1] if need_base_cap else footprints[:max_roof_zones]
+        for fp in cap_fps:
             fp_in = fp.buffer(-0.02)
             fp_use = _clean_polygon_2d(fp_in if (fp_in is not None and not fp_in.is_empty and fp_in.area >= fp.area * 0.75) else fp, min_area=0.5) or fp
             ext = [(x, -z) for x, z in fp_use.exterior.coords]
@@ -1958,10 +1948,14 @@ def build_cga_building(
         max_roofs = 0
     elif is_stade_stand:
         max_roofs = 1
+    elif hero_bands:
+        max_roofs = 12 if u_up == UUID_CATHEDRALE else 8
     elif micro_zone in (MICRO_FORTRESS, MICRO_CIVIC):
-        max_roofs = 5
+        max_roofs = 6
+    elif micro_zone == MICRO_OLD_TOWN and plinth_fp.area >= 380.0:
+        max_roofs = 6
     else:
-        max_roofs = 2
+        max_roofs = 4
 
     if is_stade_stand:
         canopy_r = [rf for rf in r_rtd if float(rf[:, 1].min()) >= eave_y - 3.5] or r_rtd
@@ -1971,7 +1965,7 @@ def build_cga_building(
     elif hero_bands:
         band0_r = [rf for rf in r_rtd if float(rf[:, 1].max()) <= hero_bands[0][0]]
         roof_items = _build_roof_zones(
-            band0_r, [plinth_fp], eave_y, bldg_center_xz, pal, min(4, max_roofs), micro_zone, objektart,
+            band0_r, [plinth_fp], eave_y, bldg_center_xz, pal, max_roofs, micro_zone, objektart,
             allow_eave_lift=True,
         )
     else:
