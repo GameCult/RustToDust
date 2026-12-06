@@ -381,17 +381,19 @@ namespace RustToDust.ArenaBots.Brains
 
             if (!hasGoal)
             {
-                if (obs.Match.MapKind == ArenaMapKind.Sion && distFromRingCenter > 260f)
+                if (obs.Match.MapKind == ArenaMapKind.Sion && distFromRingCenter > 380f)
                 {
                     goalX = obs.Match.SafeRingCenterX;
                     goalZ = obs.Match.SafeRingCenterZ;
                 }
                 else
                 {
-                    float maxPatrolR = obs.Match.MapKind == ArenaMapKind.Sion
-                        ? MathF.Min(safeLimit * 0.45f, 185f)
-                        : MathF.Min(safeLimit * 0.72f, 260f);
-                    float angle = obs.Self.SlotId * 0.95f + obs.Match.MatchTime * 0.22f;
+                    float rCap = obs.Match.MapKind == ArenaMapKind.Sion
+                        ? MathF.Min(safeLimit * 0.65f, 340f)
+                        : MathF.Min(safeLimit * 0.88f, 460f);
+                    float sweep = 0.32f + 0.68f * (0.5f + 0.5f * MathF.Sin(obs.Match.MatchTime * 0.24f + obs.Self.SlotId * 1.1f));
+                    float maxPatrolR = rCap * sweep;
+                    float angle = obs.Self.SlotId * 1.05f + obs.Match.MatchTime * 0.28f;
                     for (int k = 0; k < 4; k++)
                     {
                         float candAng = angle + k * 0.5f;
