@@ -21,7 +21,7 @@ namespace RustToDust.ArenaBench
         public MapSelection Map { get; init; } = MapSelection.Both;
         public bool WithDrop { get; init; }
         public int Mirrors { get; init; } = 4;
-        public float MaxSeconds { get; init; } = 240f;
+        public float MaxSeconds { get; init; } = 320f;
         public int Threads { get; init; } = Environment.ProcessorCount;
         public bool StrictCpu { get; init; }
         public double CpuBudgetMs { get; init; } = 0.25;
@@ -104,12 +104,20 @@ namespace RustToDust.ArenaBench
             int threads = Math.Max(1, options.Threads);
             var results = new MatchFixtureResult[fixtures.Count];
             var sw = Stopwatch.StartNew();
+            int completed = 0;
+            int totalFixtures = fixtures.Count;
+            int reportStep = Math.Max(1, totalFixtures / 10);
 
             if (threads == 1 || fixtures.Count <= 1)
             {
                 for (int i = 0; i < fixtures.Count; i++)
                 {
                     results[i] = MatchRunner.RunFixture(fixtures[i], brainFactory, options.MaxSeconds);
+                    int done = System.Threading.Interlocked.Increment(ref completed);
+                    if (totalFixtures > 1 && (done % reportStep == 0 || done == totalFixtures))
+                    {
+                        Console.Error.WriteLine($"[ArenaBench] Progress: {done}/{totalFixtures} fixtures ({sw.Elapsed.TotalSeconds:F1}s)");
+                    }
                 }
             }
             else
@@ -121,6 +129,11 @@ namespace RustToDust.ArenaBench
                     i =>
                     {
                         results[i] = MatchRunner.RunFixture(fixtures[i], brainFactory, options.MaxSeconds);
+                        int done = System.Threading.Interlocked.Increment(ref completed);
+                        if (totalFixtures > 1 && (done % reportStep == 0 || done == totalFixtures))
+                        {
+                            Console.Error.WriteLine($"[ArenaBench] Progress: {done}/{totalFixtures} fixtures ({sw.Elapsed.TotalSeconds:F1}s)");
+                        }
                     });
             }
 

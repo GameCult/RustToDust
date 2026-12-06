@@ -63,7 +63,7 @@ namespace RustToDust.ArenaBench
             var map = MapSelection.Both;
             bool withDrop = false;
             int mirrors = 4;
-            float maxSeconds = 240f;
+            float maxSeconds = 320f;
             int threads = Environment.ProcessorCount;
             bool strictCpu = false;
             double cpuBudgetMs = 0.25;
@@ -250,7 +250,7 @@ namespace RustToDust.ArenaBench
             Console.WriteLine("  --map <both|desert|sion>       Map filter (default: both)");
             Console.WriteLine("  --with-drop                    Start with orbital drop pod wave instead of grounded start");
             Console.WriteLine("  --mirrors <N>                  Slot/squad mirrors per seed (default: 4)");
-            Console.WriteLine("  --max-seconds <float>          Sim timeout per match (default: 240)");
+            Console.WriteLine("  --max-seconds <float>          Sim timeout per match (default: 320)");
             Console.WriteLine("  --threads <N>                  Worker threads (default: ProcessorCount)");
             Console.WriteLine("  --strict-cpu                   Forfeit/disqualify bots averaging > 0.25 ms/tick");
             Console.WriteLine("  --cpu-budget-ms <double>       CPU budget threshold in ms/tick (default: 0.25)");

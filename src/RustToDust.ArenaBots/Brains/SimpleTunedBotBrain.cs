@@ -30,6 +30,7 @@ namespace RustToDust.ArenaBots.Brains
         private int? _ignoredDropId;
         private float _ignoredDropTimer;
         private bool _thermalHold;
+        private int _obstScanCooldown;
 
         public string Id => "simple_tuned";
 
@@ -57,6 +58,7 @@ namespace RustToDust.ArenaBots.Brains
             _ignoredDropId = null;
             _ignoredDropTimer = 0f;
             _thermalHold = false;
+            _obstScanCooldown = slotId % 10;
         }
 
         public BotDecision Decide(in BotObservation obs)
@@ -175,6 +177,16 @@ namespace RustToDust.ArenaBots.Brains
                     if (drop.Module is not null && !IsDropModuleUseful(in obs, drop.Module))
                     {
                         continue;
+                    }
+                    if (obs.Match.MapKind == ArenaMapKind.Sion)
+                    {
+                        float dropCenterDx = drop.X - obs.Match.SafeRingCenterX;
+                        float dropCenterDz = drop.Z - obs.Match.SafeRingCenterZ;
+                        float dropCenterR2 = dropCenterDx * dropCenterDx + dropCenterDz * dropCenterDz;
+                        if (distFromRingCenter > 280f && dropCenterR2 > (distFromRingCenter + 20f) * (distFromRingCenter + 20f))
+                        {
+                            continue;
+                        }
                     }
                     if (obs.World.IsPointBlocked(drop.X, drop.Z, 1.2f))
                     {
@@ -369,18 +381,26 @@ namespace RustToDust.ArenaBots.Brains
 
             if (!hasGoal)
             {
-                float maxPatrolR = obs.Match.MapKind == ArenaMapKind.Sion
-                    ? MathF.Min(safeLimit * 0.42f, 175f)
-                    : MathF.Min(safeLimit * 0.55f, 180f);
-                float angle = obs.Self.SlotId * 0.95f + obs.Match.MatchTime * 0.14f;
-                for (int k = 0; k < 4; k++)
+                if (obs.Match.MapKind == ArenaMapKind.Sion && distFromRingCenter > 220f)
                 {
-                    float candAng = angle + k * 0.5f;
-                    goalX = obs.Match.SafeRingCenterX + MathF.Cos(candAng) * maxPatrolR;
-                    goalZ = obs.Match.SafeRingCenterZ + MathF.Sin(candAng) * maxPatrolR;
-                    if (!obs.World.IsPointBlocked(goalX, goalZ, 4f))
+                    goalX = obs.Match.SafeRingCenterX;
+                    goalZ = obs.Match.SafeRingCenterZ;
+                }
+                else
+                {
+                    float maxPatrolR = obs.Match.MapKind == ArenaMapKind.Sion
+                        ? MathF.Min(safeLimit * 0.35f, 145f)
+                        : MathF.Min(safeLimit * 0.55f, 180f);
+                    float angle = obs.Self.SlotId * 0.95f + obs.Match.MatchTime * 0.14f;
+                    for (int k = 0; k < 4; k++)
                     {
-                        break;
+                        float candAng = angle + k * 0.5f;
+                        goalX = obs.Match.SafeRingCenterX + MathF.Cos(candAng) * maxPatrolR;
+                        goalZ = obs.Match.SafeRingCenterZ + MathF.Sin(candAng) * maxPatrolR;
+                        if (!obs.World.IsPointBlocked(goalX, goalZ, 4f))
+                        {
+                            break;
+                        }
                     }
                 }
             }
@@ -444,6 +464,25 @@ namespace RustToDust.ArenaBots.Brains
                 else
                 {
                     desiredYaw = SteerAroundStaticObstacles(obs.World, selfX, selfZ, desiredYaw, pad, ref _avoidTurnSign);
+                    if (_obstScanCooldown-- <= 0)
+                    {
+                        _obstScanCooldown = 12;
+                        if (obs.Self.Speed < 6.0f &&
+                            obs.World.RaycastStatic(
+                                eyePos,
+                                Vector3.Normalize(new Vector3(MathF.Sin(desiredYaw), 0.14f, MathF.Cos(desiredYaw))),
+                                12f,
+                                out _))
+                        {
+                            float alt = MatchRules.NormalizeAngle(desiredYaw + _avoidTurnSign * 0.95f);
+                            if (IsHeadingPassable(obs.World, selfX, selfZ, alt, pad))
+                            {
+                                desiredYaw = alt;
+                                _detourYaw = alt;
+                                _detourTimer = 1.4f;
+                            }
+                        }
+                    }
                 }
             }
 
@@ -519,14 +558,14 @@ namespace RustToDust.ArenaBots.Brains
             if (_unstuckTimer > 0f)
             {
                 _unstuckTimer = MathF.Max(0f, _unstuckTimer - dt);
-                if (_unstuckTimer > 0.45f)
+                if (_unstuckTimer > 0.60f)
                 {
-                    throttle = -0.92f;
+                    throttle = -0.95f;
                     steer = _unstuckTurnSign;
                 }
                 else
                 {
-                    throttle = 0.92f;
+                    throttle = 0.95f;
                     steer = -_unstuckTurnSign;
                 }
                 return;
@@ -573,17 +612,17 @@ namespace RustToDust.ArenaBots.Brains
                 _progressAnchorX = selfX;
                 _progressAnchorZ = selfZ;
                 _consecutiveStucks++;
-                _unstuckTimer = 1.15f;
-                if (_consecutiveStucks >= 2)
+                _unstuckTimer = 1.45f;
+                if (_consecutiveStucks >= 3)
                 {
                     _unstuckTurnSign = -_unstuckTurnSign;
                     _avoidTurnSign = _unstuckTurnSign;
                     _consecutiveStucks = 0;
                 }
 
-                float bestDetour = MatchRules.NormalizeAngle(obs.Self.Yaw + _unstuckTurnSign * 1.35f);
+                float bestDetour = MatchRules.NormalizeAngle(obs.Self.Yaw + _unstuckTurnSign * 1.45f);
                 float eyeY = MatchRules.GetObserverEyeY(obs.Self.Position.Y, obs.Self.Chassis);
-                ReadOnlySpan<float> scanAngles = stackalloc float[] { 0.95f, 1.85f, -0.95f, -1.85f };
+                ReadOnlySpan<float> scanAngles = stackalloc float[] { 0.85f, 1.45f, 2.10f, -0.85f, -1.45f, -2.10f, 2.75f };
                 for (int i = 0; i < scanAngles.Length; i++)
                 {
                     float cand = MatchRules.NormalizeAngle(obs.Self.Yaw + _unstuckTurnSign * scanAngles[i]);
@@ -593,8 +632,8 @@ namespace RustToDust.ArenaBots.Brains
                     }
                     if (!obs.World.RaycastStatic(
                         new Vector3(selfX, eyeY, selfZ),
-                        new Vector3(MathF.Sin(cand), 0f, MathF.Cos(cand)),
-                        14f,
+                        Vector3.Normalize(new Vector3(MathF.Sin(cand), 0.14f, MathF.Cos(cand))),
+                        16f,
                         out _))
                     {
                         bestDetour = cand;
@@ -602,13 +641,13 @@ namespace RustToDust.ArenaBots.Brains
                     }
                 }
                 _detourYaw = bestDetour;
-                _detourTimer = 2.4f;
+                _detourTimer = 3.5f;
                 if (chasedDropId.HasValue)
                 {
                     _ignoredDropId = chasedDropId.Value;
                     _ignoredDropTimer = 15.0f;
                 }
-                throttle = -0.92f;
+                throttle = -0.95f;
                 steer = _unstuckTurnSign;
             }
         }
@@ -1002,21 +1041,21 @@ namespace RustToDust.ArenaBots.Brains
 
             float p0x = selfX + sinY * 4.5f;
             float p0z = selfZ + cosY * 4.5f;
-            if (world.IsPointBlocked(p0x, p0z, pad) || world.SampleTerrainNormal(p0x, p0z).Ny < 0.75f)
+            if (world.IsPointBlocked(p0x, p0z, pad) || world.SampleTerrainNormal(p0x, p0z).Ny < 0.65f)
             {
                 return false;
             }
 
             float p1x = selfX + sinY * 10.0f;
             float p1z = selfZ + cosY * 10.0f;
-            if (world.IsPointBlocked(p1x, p1z, pad) || world.SampleTerrainNormal(p1x, p1z).Ny < 0.75f)
+            if (world.IsPointBlocked(p1x, p1z, pad) || world.SampleTerrainNormal(p1x, p1z).Ny < 0.65f)
             {
                 return false;
             }
 
-            float p2x = selfX + sinY * 17.0f;
-            float p2z = selfZ + cosY * 17.0f;
-            if (world.IsPointBlocked(p2x, p2z, pad) || world.SampleTerrainNormal(p2x, p2z).Ny < 0.74f)
+            float p2x = selfX + sinY * 16.5f;
+            float p2z = selfZ + cosY * 16.5f;
+            if (world.IsPointBlocked(p2x, p2z, pad) || world.SampleTerrainNormal(p2x, p2z).Ny < 0.62f)
             {
                 return false;
             }

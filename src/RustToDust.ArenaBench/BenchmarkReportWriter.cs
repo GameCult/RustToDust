@@ -133,7 +133,7 @@ namespace RustToDust.ArenaBench
             };
 
             string json = JsonSerializer.Serialize(payload, JsonOptions);
-            File.WriteAllText(fullPath, json, Encoding.UTF8);
+            File.WriteAllText(fullPath, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
             return fullPath;
         }
 

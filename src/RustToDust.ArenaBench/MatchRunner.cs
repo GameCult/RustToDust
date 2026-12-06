@@ -127,7 +127,7 @@ namespace RustToDust.ArenaBench
                 {
                     switch (stepEvents[e])
                     {
-                        case HitImpactEvent hit when hit.TargetKind == 0 && hit.Killed:
+                        case HitImpactEvent hit when hit.TargetKind == (byte)HitTargetKind.Contender && hit.Killed:
                             lastFatalHitByTarget[hit.TargetId] = hit;
                             break;
 
