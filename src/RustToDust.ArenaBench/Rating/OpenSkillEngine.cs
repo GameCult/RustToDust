@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace RustToDust.ArenaBench.Rating
 {
-    public readonly record struct OpenSkillConfig(
+    public sealed record OpenSkillConfig(
         double InitialMu = 25.0,
         double InitialSigma = 25.0 / 3.0,
         double Beta = 25.0 / 6.0,

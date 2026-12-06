@@ -94,6 +94,14 @@ namespace RustToDust.Tests
 
             foreach (string csFile in Directory.EnumerateFiles(arenaBotsDir!, "*.cs", SearchOption.AllDirectories))
             {
+                string rel = Path.GetRelativePath(arenaBotsDir!, csFile);
+                if (rel.StartsWith("obj" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                    rel.StartsWith("bin" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                    rel.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                    rel.Contains(Path.DirectorySeparatorChar + "bin" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
                 string text = File.ReadAllText(csFile);
                 Assert.False(forbidden.IsMatch(text),
                     $"Forbidden reference/symbol matched in {csFile}");
