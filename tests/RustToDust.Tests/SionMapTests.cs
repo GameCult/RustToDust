@@ -14,7 +14,7 @@ namespace RustToDust.Tests
     public sealed class SionMapTests
     {
         [Fact]
-        public void SionMapLoader_LoadsMetadataHeightmapBuildingsAndRcolMeshesWithExactParity()
+        public void SionMapLoader_LoadsMetadataHeightmapBuildingsAndCgaCatalogWithExactParity()
         {
             var sion = SionMapLoader.Load();
             var meta = sion.Metadata;
@@ -30,7 +30,10 @@ namespace RustToDust.Tests
 
             Assert.Equal(6145 * 6145, sion.BaseDem.Length);
             Assert.Equal(2319, sion.Buildings.Count);
-            Assert.Equal(36, sion.CollisionMeshes.Count);
+            Assert.NotNull(sion.CityCatalog);
+            Assert.Equal(2319, sion.CityCatalog!.Buildings.Count);
+            Assert.NotNull(meta.CgaTiles);
+            Assert.Equal(234, meta.CgaTiles!.Count);
 
             var terrain = TerrainField.LoadSharedHeightmap(
                 meta.SizeMeters, meta.GridRes, meta.TileGrid,
@@ -71,17 +74,15 @@ namespace RustToDust.Tests
             Assert.True(closeAlignCount > flatAlignChecked * 0.90f,
                 $"Expected >90% of flat-lot buildings to sit within 2.5m of skirted DEM ({closeAlignCount}/{flatAlignChecked})");
 
-            // Verify RCOL collision mesh bounds match metadata tile bounds
-            for (int i = 0; i < sion.CollisionMeshes.Count; i++)
+            // Verify CGA tile metadata bounds align with catalog buildings
+            for (int i = 0; i < meta.CgaTiles.Count; i++)
             {
-                var cm = sion.CollisionMeshes[i];
-                var tm = meta.Tiles[i];
-                Assert.Equal(tm.Tx, cm.Tx);
-                Assert.Equal(tm.Tz, cm.Tz);
-                Assert.True(cm.Vertices.Length >= 3);
-                Assert.True(cm.Indices.Length >= 3 && cm.Indices.Length % 3 == 0);
-                Assert.True(Vector3.Distance(tm.BoundsMin, cm.BoundsMin) < 0.05f);
-                Assert.True(Vector3.Distance(tm.BoundsMax, cm.BoundsMax) < 0.05f);
+                var tm = meta.CgaTiles[i];
+                Assert.InRange(tm.Tx, 0, SionCityCatalog.TileGrid - 1);
+                Assert.InRange(tm.Tz, 0, SionCityCatalog.TileGrid - 1);
+                Assert.Equal(sion.CityCatalog.GetBuildingIdsForTile(tm.Tx, tm.Tz).Count, tm.BuildingCount);
+                Assert.True(File.Exists(Path.Combine(sion.DirectoryPath, tm.RcgaRelativePath.Replace('/', Path.DirectorySeparatorChar))));
+                Assert.True(File.Exists(Path.Combine(sion.DirectoryPath, tm.Lod2RelativePath.Replace('/', Path.DirectorySeparatorChar))));
             }
         }
 
@@ -149,24 +150,25 @@ namespace RustToDust.Tests
             }
             Assert.InRange(hfCount, 1, 45);
             Assert.Equal(hfCount, session.TileSync.ResidentTileCount);
+            Assert.InRange(session.TileSync.ResidentBuildingTileCount, 1, SionCityCatalog.TileCount);
             Assert.InRange(session.TileSync.ResidentTreeTileCount, 1, 45);
-            Assert.Equal(36 + session.TileSync.ResidentTreeTileCount, meshCount);
+            Assert.Equal(session.TileSync.ResidentBuildingTileCount + session.TileSync.ResidentTreeTileCount, meshCount);
 
-            // Verify zero contenders, spectators, or drops spawned inside any building
+            // Verify zero contenders, spectators, or drops spawned inside any solid CGA building
             foreach (var c in state.Contenders)
             {
                 float pad = MathF.Max(c.Grid.Spec.HalfWidth, c.Grid.Spec.HalfLength) + 1.5f;
-                Assert.False(sion.IsInsideAnyBuildingXz(c.X, c.Z, pad),
+                Assert.False(state.IsSolidBuildingAtXz(c.X, c.Z, pad),
                     $"Contender {c.Id} ({c.Grid.Spec.Id}) spawned inside building at ({c.X:F2}, {c.Z:F2})");
             }
             foreach (var s in state.Spectators.Spectators)
             {
-                Assert.False(sion.IsInsideAnyBuildingXz(s.X, s.Z, 1.5f),
+                Assert.False(state.IsSolidBuildingAtXz(s.X, s.Z, 1.5f),
                     $"Spectator {s.Id} spawned inside building at ({s.X:F2}, {s.Z:F2})");
             }
             foreach (var d in state.GroundDrops)
             {
-                Assert.False(sion.IsInsideAnyBuildingXz(d.X, d.Z, 1.5f),
+                Assert.False(state.IsSolidBuildingAtXz(d.X, d.Z, 1.5f),
                     $"GroundDrop {d.Id} spawned inside building at ({d.X:F2}, {d.Z:F2})");
             }
 

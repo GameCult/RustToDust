@@ -644,11 +644,24 @@ namespace RustToDust.Core
             {
                 WorldToAccelCell(cx, cz, out int acx, out int acz);
                 var indices = _cellBrushIndices[acz * AccelGridCount + acx];
+                float rubbleDelta = 0f;
                 for (int i = 0; i < indices.Count; i++)
                 {
                     int idx = indices[i];
                     var b = _brushes[idx];
-                    h += EvaluateBrushHeightFast(in b, _brushPrecomps[idx], cx, cz);
+                    float dh = EvaluateBrushHeightFast(in b, _brushPrecomps[idx], cx, cz);
+                    if (b.Kind == TerrainBrushKind.Rubble)
+                    {
+                        rubbleDelta += dh;
+                    }
+                    else
+                    {
+                        h += dh;
+                    }
+                }
+                if (rubbleDelta > 0f)
+                {
+                    h += MathF.Min(1.10f, rubbleDelta);
                 }
             }
 

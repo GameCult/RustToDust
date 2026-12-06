@@ -8,6 +8,16 @@ using System.Text.Json;
 
 namespace RustToDust.Core
 {
+    public sealed record SionCgaTileMeta(
+        int Tx,
+        int Tz,
+        string RcgaRelativePath,
+        string Lod2RelativePath,
+        int BuildingCount,
+        Vector3 Center,
+        Vector3 BoundsMin,
+        Vector3 BoundsMax);
+
     public sealed record SionTileMeta(
         int Tx,
         int Tz,
@@ -37,7 +47,8 @@ namespace RustToDust.Core
         float HeightmapScale = 1f,
         string SurfaceMaskTexture = "terrain_surface_mask.png",
         int BuildingTileGrid = 6,
-        float BuildingTileSizeMeters = 512f);
+        float BuildingTileSizeMeters = 512f,
+        IReadOnlyList<SionCgaTileMeta>? CgaTiles = null);
 
     public readonly record struct SionBuildingAabb(
         string Id,
@@ -60,26 +71,6 @@ namespace RustToDust.Core
             MathF.Abs(z - CenterZ) <= HalfZ + padding;
     }
 
-    public sealed class SionCollisionMesh
-    {
-        public SionCollisionMesh(int tx, int tz, Vector3[] vertices, int[] indices, Vector3 boundsMin, Vector3 boundsMax)
-        {
-            Tx = tx;
-            Tz = tz;
-            Vertices = vertices;
-            Indices = indices;
-            BoundsMin = boundsMin;
-            BoundsMax = boundsMax;
-        }
-
-        public int Tx { get; }
-        public int Tz { get; }
-        public Vector3[] Vertices { get; }
-        public int[] Indices { get; }
-        public Vector3 BoundsMin { get; }
-        public Vector3 BoundsMax { get; }
-    }
-
     public sealed class SionMapData
     {
         private const int SpatialGridRes = 64;
@@ -99,7 +90,7 @@ namespace RustToDust.Core
             float baseDemMinY,
             float baseDemScale,
             SionBuildingAabb[] buildings,
-            SionCollisionMesh[] collisionMeshes,
+            SionCityCatalog? cityCatalog = null,
             SionTreeCatalog? trees = null)
         {
             DirectoryPath = directoryPath;
@@ -108,14 +99,20 @@ namespace RustToDust.Core
             BaseDemMinY = baseDemMinY;
             BaseDemScale = baseDemScale;
             _buildings = buildings;
-            CollisionMeshes = collisionMeshes;
+            CityCatalog = cityCatalog;
             Trees = trees ?? SionTreeCatalog.Empty;
-            string baseFingerprint = !string.IsNullOrWhiteSpace(metadata.DemAssetHash)
+            string fp = !string.IsNullOrWhiteSpace(metadata.DemAssetHash)
                 ? $"sion:{metadata.DemAssetHash}"
                 : $"sion:{metadata.GridRes}:{metadata.CellSizeMeters:F3}";
-            AssetFingerprint = !string.IsNullOrEmpty(Trees.AssetHash)
-                ? $"{baseFingerprint}:trees:{Trees.AssetHash}"
-                : baseFingerprint;
+            if (cityCatalog is not null)
+            {
+                fp = $"{fp}:{cityCatalog.AssetFingerprint}";
+            }
+            if (!string.IsNullOrEmpty(Trees.AssetHash))
+            {
+                fp = $"{fp}:trees:{Trees.AssetHash}";
+            }
+            AssetFingerprint = fp;
 
             _halfExtent = metadata.SizeMeters * 0.5f;
             _cellSize = metadata.SizeMeters / SpatialGridRes;
@@ -157,7 +154,7 @@ namespace RustToDust.Core
         public string AssetFingerprint { get; }
         public float SampleBaseDemAtIndex(int index) => BaseDemMinY + _baseDem[index] * BaseDemScale;
         public IReadOnlyList<SionBuildingAabb> Buildings => _buildings;
-        public IReadOnlyList<SionCollisionMesh> CollisionMeshes { get; }
+        public SionCityCatalog? CityCatalog { get; }
         public SionTreeCatalog Trees { get; }
 
         public bool IsInsideAnyBuildingXz(float x, float z, float padding = 0f)
@@ -356,7 +353,8 @@ namespace RustToDust.Core
             Directory.Exists(dir) &&
             File.Exists(Path.Combine(dir, "metadata.json")) &&
             File.Exists(Path.Combine(dir, "heightmap_05m.u16z")) &&
-            File.Exists(Path.Combine(dir, "buildings_manifest.json"));
+            File.Exists(Path.Combine(dir, "buildings_manifest.json")) &&
+            File.Exists(Path.Combine(dir, "buildings_cga.bin"));
 
         public static SionMapData Load(string? sionDirectory = null)
         {
@@ -387,20 +385,16 @@ namespace RustToDust.Core
                     out float demMinY,
                     out float demScale);
                 SionBuildingAabb[] buildings = LoadBuildingsManifest(Path.Combine(root, "buildings_manifest.json"));
-                var colMeshes = new SionCollisionMesh[meta.Tiles.Count];
-                for (int i = 0; i < meta.Tiles.Count; i++)
-                {
-                    var t = meta.Tiles[i];
-                    string colPath = Path.Combine(root, t.CollisionRelativePath.Replace('/', Path.DirectorySeparatorChar));
-                    colMeshes[i] = LoadRcolFile(colPath, t.Tx, t.Tz);
-                }
+                SionCityCatalog? cityCatalog = File.Exists(Path.Combine(root, "buildings_cga.bin"))
+                    ? SionCityCatalog.Load(root)
+                    : null;
 
                 string treesPath = Path.Combine(root, "trees_sion.bin");
                 SionTreeCatalog trees = File.Exists(treesPath)
                     ? SionTreeCatalog.LoadBinary(treesPath)
                     : SionTreeCatalog.Empty;
 
-                var data = new SionMapData(root, meta, baseDem, demMinY, demScale, buildings, colMeshes, trees);
+                var data = new SionMapData(root, meta, baseDem, demMinY, demScale, buildings, cityCatalog, trees);
                 lock (CacheLock)
                 {
                     Cache[root] = data;
@@ -415,20 +409,41 @@ namespace RustToDust.Core
             using var doc = JsonDocument.Parse(stream);
             var r = doc.RootElement;
 
-            var tilesElem = r.GetProperty("tiles");
-            var tiles = new List<SionTileMeta>(tilesElem.GetArrayLength());
-            foreach (var te in tilesElem.EnumerateArray())
+            var tiles = new List<SionTileMeta>();
+            if (r.TryGetProperty("tiles", out var tilesElem) && tilesElem.ValueKind == JsonValueKind.Array)
             {
-                tiles.Add(new SionTileMeta(
-                    Tx: te.GetProperty("tx").GetInt32(),
-                    Tz: te.GetProperty("tz").GetInt32(),
-                    Lod2RelativePath: te.GetProperty("lod2").GetString() ?? "",
-                    Lod1RelativePath: te.GetProperty("lod1").GetString() ?? "",
-                    CollisionRelativePath: te.GetProperty("collision").GetString() ?? "",
-                    BuildingCount: te.GetProperty("buildingCount").GetInt32(),
-                    Center: ReadVec3(te.GetProperty("center")),
-                    BoundsMin: ReadVec3(te.GetProperty("boundsMin")),
-                    BoundsMax: ReadVec3(te.GetProperty("boundsMax"))));
+                tiles.Capacity = tilesElem.GetArrayLength();
+                foreach (var te in tilesElem.EnumerateArray())
+                {
+                    tiles.Add(new SionTileMeta(
+                        Tx: te.GetProperty("tx").GetInt32(),
+                        Tz: te.GetProperty("tz").GetInt32(),
+                        Lod2RelativePath: te.TryGetProperty("lod2", out var l2) ? (l2.GetString() ?? "") : "",
+                        Lod1RelativePath: te.TryGetProperty("lod1", out var l1) ? (l1.GetString() ?? "") : "",
+                        CollisionRelativePath: te.TryGetProperty("collision", out var cl) ? (cl.GetString() ?? "") : "",
+                        BuildingCount: te.GetProperty("buildingCount").GetInt32(),
+                        Center: ReadVec3(te.GetProperty("center")),
+                        BoundsMin: ReadVec3(te.GetProperty("boundsMin")),
+                        BoundsMax: ReadVec3(te.GetProperty("boundsMax"))));
+                }
+            }
+
+            var cgaTiles = new List<SionCgaTileMeta>();
+            if (r.TryGetProperty("cgaTiles", out var cgaElem) && cgaElem.ValueKind == JsonValueKind.Array)
+            {
+                cgaTiles.Capacity = cgaElem.GetArrayLength();
+                foreach (var cte in cgaElem.EnumerateArray())
+                {
+                    cgaTiles.Add(new SionCgaTileMeta(
+                        Tx: cte.GetProperty("tx").GetInt32(),
+                        Tz: cte.GetProperty("tz").GetInt32(),
+                        RcgaRelativePath: cte.GetProperty("rcga").GetString() ?? "",
+                        Lod2RelativePath: cte.GetProperty("lod2").GetString() ?? "",
+                        BuildingCount: cte.GetProperty("buildingCount").GetInt32(),
+                        Center: ReadVec3(cte.GetProperty("center")),
+                        BoundsMin: ReadVec3(cte.GetProperty("boundsMin")),
+                        BoundsMax: ReadVec3(cte.GetProperty("boundsMax"))));
+                }
             }
 
             return new SionMetadata(
@@ -448,8 +463,9 @@ namespace RustToDust.Core
                 HeightmapMinY: r.TryGetProperty("heightmapMinY", out var hmin) ? hmin.GetSingle() : 0f,
                 HeightmapScale: r.TryGetProperty("heightmapScale", out var hsc) ? hsc.GetSingle() : 1f,
                 SurfaceMaskTexture: r.TryGetProperty("surfaceMaskTexture", out var sm) ? (sm.GetString() ?? "terrain_surface_mask.png") : "terrain_surface_mask.png",
-                BuildingTileGrid: r.TryGetProperty("buildingTileGrid", out var btg) ? btg.GetInt32() : 6,
-                BuildingTileSizeMeters: r.TryGetProperty("buildingTileSizeMeters", out var bts) ? bts.GetSingle() : 512f);
+                BuildingTileGrid: r.TryGetProperty("buildingTileGrid", out var btg) ? btg.GetInt32() : 16,
+                BuildingTileSizeMeters: r.TryGetProperty("buildingTileSizeMeters", out var bts) ? bts.GetSingle() : 192f,
+                CgaTiles: cgaTiles);
         }
 
         private static ushort[] LoadHeightmapU16z(string path, int expectedGridRes, out float minY, out float scale)
@@ -552,81 +568,6 @@ namespace RustToDust.Core
                     RoofY: b.GetProperty("roofY").GetSingle());
             }
             return result;
-        }
-
-        public static SionCollisionMesh LoadRcolFile(string path, int expectedTx = -1, int expectedTz = -1)
-        {
-            byte[] raw = File.ReadAllBytes(path);
-            if (raw.Length < 48)
-            {
-                throw new InvalidDataException($"RCOL file '{path}' too small ({raw.Length} bytes).");
-            }
-
-            ReadOnlySpan<byte> s = raw;
-            if (s[0] != (byte)'R' || s[1] != (byte)'C' || s[2] != (byte)'O' || s[3] != (byte)'L')
-            {
-                throw new InvalidDataException($"Invalid RCOL magic in '{path}'.");
-            }
-
-            uint version = BinaryPrimitives.ReadUInt32LittleEndian(s.Slice(4, 4));
-            if (version != 1)
-            {
-                throw new InvalidDataException($"Unsupported RCOL version {version} in '{path}'.");
-            }
-
-            int tx = BinaryPrimitives.ReadInt32LittleEndian(s.Slice(8, 4));
-            int tz = BinaryPrimitives.ReadInt32LittleEndian(s.Slice(12, 4));
-            if ((expectedTx >= 0 && tx != expectedTx) || (expectedTz >= 0 && tz != expectedTz))
-            {
-                throw new InvalidDataException($"RCOL tile mismatch in '{path}': header=({tx},{tz}), expected=({expectedTx},{expectedTz}).");
-            }
-
-            int vertexCount = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(s.Slice(16, 4)));
-            int indexCount = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(s.Slice(20, 4)));
-            if (vertexCount < 3 || indexCount < 3 || indexCount % 3 != 0)
-            {
-                throw new InvalidDataException($"Invalid RCOL counts in '{path}': verts={vertexCount}, indices={indexCount}.");
-            }
-
-            var bmin = new Vector3(
-                BinaryPrimitives.ReadSingleLittleEndian(s.Slice(24, 4)),
-                BinaryPrimitives.ReadSingleLittleEndian(s.Slice(28, 4)),
-                BinaryPrimitives.ReadSingleLittleEndian(s.Slice(32, 4)));
-            var bmax = new Vector3(
-                BinaryPrimitives.ReadSingleLittleEndian(s.Slice(36, 4)),
-                BinaryPrimitives.ReadSingleLittleEndian(s.Slice(40, 4)),
-                BinaryPrimitives.ReadSingleLittleEndian(s.Slice(44, 4)));
-
-            int expectedBytes = 48 + vertexCount * 12 + indexCount * 4;
-            if (raw.Length != expectedBytes)
-            {
-                throw new InvalidDataException($"RCOL byte length mismatch in '{path}': expected {expectedBytes}, got {raw.Length}.");
-            }
-
-            var vertices = new Vector3[vertexCount];
-            int offset = 48;
-            for (int i = 0; i < vertexCount; i++)
-            {
-                float x = BinaryPrimitives.ReadSingleLittleEndian(s.Slice(offset, 4));
-                float y = BinaryPrimitives.ReadSingleLittleEndian(s.Slice(offset + 4, 4));
-                float z = BinaryPrimitives.ReadSingleLittleEndian(s.Slice(offset + 8, 4));
-                vertices[i] = new Vector3(x, y, z);
-                offset += 12;
-            }
-
-            var indices = new int[indexCount];
-            for (int i = 0; i < indexCount; i++)
-            {
-                int idx = BinaryPrimitives.ReadInt32LittleEndian(s.Slice(offset, 4));
-                if ((uint)idx >= (uint)vertexCount)
-                {
-                    throw new InvalidDataException($"RCOL index {idx} out of range [0..{vertexCount}) in '{path}'.");
-                }
-                indices[i] = idx;
-                offset += 4;
-            }
-
-            return new SionCollisionMesh(tx, tz, vertices, indices, bmin, bmax);
         }
 
         private static Vector3 ReadVec3(JsonElement arr) =>

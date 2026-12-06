@@ -35,6 +35,7 @@ namespace RustToDust.Net
             public readonly HashSet<int> SentOrdnanceIds = new();
             public readonly HashSet<int> SentTerrainStampIndices = new();
             public readonly int[,] SentTileVersions = new int[16, 16];
+            public readonly Dictionary<ushort, (ulong CollapsedMask, ulong DamagedMask)> SentBuildingStates = new();
             public readonly Dictionary<ushort, byte> SentTreeStates = new();
         }
 
@@ -56,6 +57,8 @@ namespace RustToDust.Net
         private readonly List<ISimEvent> _hostPendingEvents = new();
         private readonly List<TerrainStampEvent> _terrainStampHistory = new();
         private readonly List<int>[,] _tileStampHistory = new List<int>[16, 16];
+        private readonly Dictionary<ushort, BuildingFractureEvent> _buildingChangeHistory = new();
+        private readonly HashSet<ushort>[,] _tileBuildingChanges = new HashSet<ushort>[16, 16];
         private readonly Dictionary<ushort, TreeStateEvent> _treeChangeHistory = new();
         private readonly HashSet<ushort>[,] _tileTreeChanges = new HashSet<ushort>[16, 16];
         private readonly string? _configuredScarPath;
@@ -120,6 +123,7 @@ namespace RustToDust.Net
                 for (int tx = 0; tx < 16; tx++)
                 {
                     _tileStampHistory[tx, tz] = new List<int>(4);
+                    _tileBuildingChanges[tx, tz] = new HashSet<ushort>();
                     _tileTreeChanges[tx, tz] = new HashSet<ushort>();
                 }
             }
@@ -271,6 +275,8 @@ namespace RustToDust.Net
             _lastBroadcastCountdownSec = -1;
             _terrainStampHistory.Clear();
             ClearTileStampHistory();
+            _buildingChangeHistory.Clear();
+            ClearTileBuildingChanges();
             _treeChangeHistory.Clear();
             ClearTileTreeChanges();
             _stepEvents.Clear();
@@ -682,6 +688,12 @@ namespace RustToDust.Net
                     _terrainStampHistory.Add(ts);
                     _session.State.Terrain.MapWorldToTile(ts.X, ts.Z, out int tx, out int tz);
                     _tileStampHistory[tx, tz].Add(stampIdx);
+                }
+                else if (_stepEvents[i] is BuildingFractureEvent be && _session.State.SionCity is { } city && be.BuildingId < city.Catalog.Buildings.Count)
+                {
+                    _buildingChangeHistory[be.BuildingId] = be;
+                    var bmeta = city.Catalog.Buildings[be.BuildingId];
+                    _tileBuildingChanges[bmeta.Tx, bmeta.Tz].Add(be.BuildingId);
                 }
                 else if (_stepEvents[i] is TreeStateEvent te && _session.State.SionTrees is { } trees && te.TreeId < trees.Catalog.Count)
                 {
@@ -1111,6 +1123,15 @@ namespace RustToDust.Net
             peer.SentOrdnanceIds.Clear();
             peer.SentTerrainStampIndices.Clear();
             Array.Clear(peer.SentTileVersions);
+            peer.SentBuildingStates.Clear();
+            foreach (var kv in _buildingChangeHistory)
+            {
+                peer.SentBuildingStates[kv.Key] = (kv.Value.CollapsedMask, kv.Value.DamagedMask);
+            }
+            foreach (var bs in _session.State.ScarLedger.Buildings)
+            {
+                peer.SentBuildingStates[bs.Key] = (bs.Value.CollapsedMask, bs.Value.DamagedMask);
+            }
             peer.SentTreeStates.Clear();
             foreach (var kv in _treeChangeHistory)
             {
@@ -1326,6 +1347,10 @@ namespace RustToDust.Net
                         case TerrainStampEvent:
                             // Delivered via 576m local geometry bubble sync below so distant live fire is never leaked
                             // while _predWorld stays 1:1 physics-synchronized before the player enters tile range.
+                            break;
+                        case BuildingFractureEvent:
+                            // Delivered via 576m local geometry bubble sync below so distant building collapses stay synced
+                            // for _predWorld without leaking remote combat telemetry.
                             break;
                         case TreeStateEvent:
                             // Delivered via 576m local geometry bubble sync below so distant tree snaps stay synced
@@ -2008,6 +2033,8 @@ namespace RustToDust.Net
             _inMemoryScarsByMap.Remove(_session.State.MapKind);
             _terrainStampHistory.Clear();
             ClearTileStampHistory();
+            _buildingChangeHistory.Clear();
+            ClearTileBuildingChanges();
             _treeChangeHistory.Clear();
             ClearTileTreeChanges();
             FlushScarLedgerIfDirty();
@@ -2024,6 +2051,7 @@ namespace RustToDust.Net
                 if (!peer.Active) continue;
                 peer.SentTerrainStampIndices.Clear();
                 Array.Clear(peer.SentTileVersions);
+                peer.SentBuildingStates.Clear();
                 peer.SentTreeStates.Clear();
                 SendSchemaToPeer(peer, new SimEventBatchMsg
                 {
@@ -2038,7 +2066,7 @@ namespace RustToDust.Net
 
         private void SyncPeerLocalGeometryBubble(ConnectedPeer peer, int obsId, List<ISimEvent> filtered)
         {
-            if ((_terrainStampHistory.Count == 0 && _treeChangeHistory.Count == 0) ||
+            if ((_terrainStampHistory.Count == 0 && _buildingChangeHistory.Count == 0 && _treeChangeHistory.Count == 0) ||
                 obsId < 0 || obsId >= _session.State.Contenders.Count)
             {
                 return;
@@ -2095,6 +2123,45 @@ namespace RustToDust.Net
                         }
                     }
 
+                    if (_buildingChangeHistory.Count > 0 && _session.State.SionCity is { } city)
+                    {
+                        var bldgIds = _tileBuildingChanges[tx, tz];
+                        foreach (ushort bldgId in bldgIds)
+                        {
+                            if (!_buildingChangeHistory.TryGetValue(bldgId, out var be))
+                            {
+                                continue;
+                            }
+                            if (peer.SentBuildingStates.TryGetValue(bldgId, out var sentState) &&
+                                sentState.CollapsedMask == be.CollapsedMask &&
+                                sentState.DamagedMask == be.DamagedMask)
+                            {
+                                continue;
+                            }
+                            var bmeta = city.Catalog.Buildings[bldgId];
+                            float bx = 0.5f * (bmeta.BoundsMin.X + bmeta.BoundsMax.X);
+                            float bz = 0.5f * (bmeta.BoundsMin.Z + bmeta.BoundsMax.Z);
+                            float dx = obs.X - bx;
+                            float dz = obs.Z - bz;
+                            if (dx * dx + dz * dz <= bubbleRadiusSq)
+                            {
+                                ulong newlyForPeer = be.CollapsedMask & ~sentState.CollapsedMask;
+                                peer.SentBuildingStates[bldgId] = (be.CollapsedMask, be.DamagedMask);
+                                filtered.Add(new BuildingFractureEvent
+                                {
+                                    BuildingId = bldgId,
+                                    CollapsedMask = be.CollapsedMask,
+                                    DamagedMask = be.DamagedMask,
+                                    NewlyCollapsedMask = newlyForPeer,
+                                    ImpactX = be.ImpactX,
+                                    ImpactY = be.ImpactY,
+                                    ImpactZ = be.ImpactZ,
+                                    MaterialClass = be.MaterialClass
+                                });
+                            }
+                        }
+                    }
+
                     if (_treeChangeHistory.Count > 0 && _session.State.SionTrees is { } trees)
                     {
                         var treeIds = _tileTreeChanges[tx, tz];
@@ -2129,6 +2196,17 @@ namespace RustToDust.Net
                 for (int tx = 0; tx < 16; tx++)
                 {
                     _tileStampHistory[tx, tz].Clear();
+                }
+            }
+        }
+
+        private void ClearTileBuildingChanges()
+        {
+            for (int tz = 0; tz < 16; tz++)
+            {
+                for (int tx = 0; tx < 16; tx++)
+                {
+                    _tileBuildingChanges[tx, tz].Clear();
                 }
             }
         }

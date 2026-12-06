@@ -855,6 +855,57 @@ public sealed class VolumetricEmitterPool
             priority: 10);
     }
 
+    public void EmitBuildingCollapseDust(Vector3 pos, float radiusM, CgaMaterialClass matClass, bool isFullCollapse)
+    {
+        float scale = Math.Clamp(radiusM / 4.5f, 0.75f, 2.2f);
+        Color dustTint0 = matClass switch
+        {
+            CgaMaterialClass.FortressStone => new Color(0.38f, 0.35f, 0.31f),
+            CgaMaterialClass.Concrete => new Color(0.52f, 0.50f, 0.47f),
+            CgaMaterialClass.Masonry => new Color(0.62f, 0.54f, 0.44f),
+            CgaMaterialClass.Steel => new Color(0.32f, 0.33f, 0.35f),
+            _ => new Color(0.56f, 0.48f, 0.38f)
+        };
+        Color dustTint1 = dustTint0 * 0.65f;
+
+        SpawnEmitter(
+            EmitterSmoke,
+            startPos: pos + new Vector3(NextSigned() * 1.2f, 0.5f, NextSigned() * 1.2f),
+            endPos: pos + new Vector3(NextSigned() * 1.6f, 2.4f * scale, NextSigned() * 1.6f),
+            velStart: new Vector3(NextSigned() * 1.5f, 1.8f * scale, NextSigned() * 1.5f),
+            velEnd: new Vector3(NextSigned() * 2.2f, 3.2f * scale, NextSigned() * 2.2f),
+            radiusA0: 1.8f * scale,
+            radiusA1: 5.8f * scale,
+            radiusB0: 2.2f * scale,
+            radiusB1: 6.8f * scale,
+            density0: isFullCollapse ? 2.05f : 1.55f,
+            density1: 0.18f,
+            temp0: isFullCollapse ? 0.35f : 0.15f,
+            temp1: 0f,
+            tint0: dustTint0,
+            tint1: dustTint1,
+            lifetime: isFullCollapse ? 3.2f : 2.2f,
+            flowSpeed: 0.75f,
+            softness: 0.48f,
+            drag: 1.25f,
+            buoyancy: 0.45f,
+            priority: isFullCollapse ? 9 : 7);
+
+        SpawnFlowImpulse(
+            FlowShockShell,
+            pos + Vector3.Up * 0.6f,
+            Vector3.Up,
+            radius0: 1.4f,
+            radius1: Math.Clamp(radiusM * 3.0f, 10f, 26f),
+            strength0: 58f * scale,
+            strength1: 10f,
+            shellThickness: 2.8f,
+            shockPressure0: 1.05f,
+            shockPressure1: 0f,
+            lifetime: 0.32f,
+            priority: 8);
+    }
+
     public void EmitThermalVentPlume(Vector3 pos, float thermalRatio)
     {
         if (ActiveEmitterCount >= 112)

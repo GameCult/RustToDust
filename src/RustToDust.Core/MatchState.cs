@@ -381,6 +381,10 @@ namespace RustToDust.Core
             if (mapKind == ArenaMapKind.Sion)
             {
                 SionMap = SionMapLoader.Load();
+                if (SionMap.CityCatalog is not null)
+                {
+                    SionCity = new SionCityDestructionState(SionMap.CityCatalog);
+                }
                 if (SionMap.Trees.Count > 0)
                 {
                     SionTrees = new SionTreeDestructionState(SionMap.Trees);
@@ -563,6 +567,7 @@ namespace RustToDust.Core
 
         public TerrainField Terrain { get; }
         public ArenaScarLedger ScarLedger { get; }
+        public SionCityDestructionState? SionCity { get; }
         public SionTreeDestructionState? SionTrees { get; }
         public List<ContenderState> Contenders { get; } = new();
 
@@ -570,7 +575,24 @@ namespace RustToDust.Core
         {
             ScarLedger.LoadFromSnapshot(snapshot);
             ScarLedger.ApplyToTerrain(Terrain);
+            SionCity?.ApplyScarEntries(ScarLedger.Buildings.Values);
             SionTrees?.ApplyScarEntries(ScarLedger.Trees.Values);
+        }
+
+        public bool ApplyBuildingFracture(ushort buildingId, ulong collapsedMask, ulong damagedMask, bool recordInLedger = true)
+        {
+            if (SionCity is null || !SionCity.ApplyFractureState(buildingId, collapsedMask, damagedMask))
+            {
+                return false;
+            }
+            if (recordInLedger)
+            {
+                ScarLedger.RecordBuildingState(
+                    buildingId,
+                    SionCity.GetCollapsedMask(buildingId),
+                    SionCity.GetDamagedMask(buildingId));
+            }
+            return true;
         }
 
         public bool ApplyTreeState(ushort treeId, SionTreeState state, bool recordInLedger = true)
@@ -612,12 +634,15 @@ namespace RustToDust.Core
         public void RepairArenaScars()
         {
             Terrain.ClearDynamicScars();
+            SionCity?.RepairAll();
             SionTrees?.RepairAll();
             ScarLedger.Clear();
         }
 
         public bool IsSolidBuildingAtXz(float x, float z, float padding = 0f) =>
-            SionMap is not null && SionMap.IsInsideAnyBuildingXz(x, z, padding);
+            SionCity is not null
+                ? SionCity.IsSolidBuildingAtXz(x, z, padding)
+                : (SionMap is not null && SionMap.IsInsideAnyBuildingXz(x, z, padding));
         public SpectatorRing Spectators { get; }
         public List<GroundDrop> GroundDrops { get; } = new();
         public List<TracerEvent> Tracers { get; } = new();
@@ -1870,7 +1895,7 @@ namespace RustToDust.Core
             if (MathF.Abs(cx) > maxB || MathF.Abs(cz) > maxB) return false;
             if (MapKind == ArenaMapKind.Sion && SionMap is not null)
             {
-                if (SionMap.IsInsideAnyBuildingXz(cx, cz, pad)) return false;
+                if (IsSolidBuildingAtXz(cx, cz, pad)) return false;
                 if (minNy > 0f && Terrain.SampleNormal(cx, cz).Ny < minNy) return false;
             }
             else if (IsNearCoverBox(cx, cz, pad))
@@ -1997,26 +2022,50 @@ namespace RustToDust.Core
 
             if (SionMap is not null)
             {
-                bool centerOverBuilding = SionMap.TryGetBuildingAt(x, z, 0f, out var centerBldg);
-                bool lateralWallOverlap = centerOverBuilding || SionMap.TryGetBuildingAt(x, z, footRadius, out _);
+                CgaBuildingMeta activeCenterBldg = default;
+                float activeRoofY = float.NegativeInfinity;
+                bool centerOverBuilding = SionCity is not null
+                    ? SionCity.TryGetActiveRoofAt(x, z, 0f, out activeCenterBldg, out activeRoofY)
+                    : SionMap.TryGetBuildingAt(x, z, 0f, out _);
+                bool lateralWallOverlap = centerOverBuilding || IsSolidBuildingAtXz(x, z, footRadius);
 
-                if (centerOverBuilding && centerBldg.RoofY > terrainY + 0.25f && centerBldg.RoofY <= referenceMaxY)
+                float refRoofY = float.NegativeInfinity;
+                bool isSingleHouse = false;
+                float bHalfX = 0f;
+                float bHalfZ = 0f;
+                if (SionCity is not null && centerOverBuilding)
                 {
-                    bool flat = centerBldg.Class == "Gebaeude Einzelhaus"
-                        && centerBldg.HalfX >= footRadius + 2.2f
-                        && centerBldg.HalfZ >= footRadius + 2.2f;
+                    refRoofY = activeRoofY;
+                    isSingleHouse = activeCenterBldg.MicroZone != CgaMicroZone.Fortress &&
+                                    activeCenterBldg.ArchStyle == CgaArchStyle.Residential;
+                    bHalfX = 0.5f * (activeCenterBldg.BoundsMax.X - activeCenterBldg.BoundsMin.X);
+                    bHalfZ = 0.5f * (activeCenterBldg.BoundsMax.Z - activeCenterBldg.BoundsMin.Z);
+                }
+                else if (SionCity is null && SionMap.TryGetBuildingAt(x, z, 0f, out var centerBldg))
+                {
+                    refRoofY = centerBldg.RoofY;
+                    isSingleHouse = centerBldg.Class == "Gebaeude Einzelhaus";
+                    bHalfX = centerBldg.HalfX;
+                    bHalfZ = centerBldg.HalfZ;
+                }
+
+                if (centerOverBuilding && refRoofY > terrainY + 0.25f && refRoofY <= referenceMaxY)
+                {
+                    bool flat = isSingleHouse
+                        && bHalfX >= footRadius + 2.2f
+                        && bHalfZ >= footRadius + 2.2f;
                     return new DropSurfaceSample(
-                        centerBldg.RoofY,
+                        refRoofY,
                         Vector3.UnitY,
                         IsBuildingRoof: true,
                         IsFlatRoofValid: flat,
                         IsInsideBuildingFootprint: true,
-                        IsInsideSolidBuilding: centerBldg.RoofY > referenceMaxY - 0.5f);
+                        IsInsideSolidBuilding: refRoofY > referenceMaxY - 0.5f);
                 }
 
                 bool isInsideSolid = centerOverBuilding
-                    && centerBldg.RoofY > terrainY + 0.25f
-                    && centerBldg.RoofY > referenceMaxY - 0.5f;
+                    && refRoofY > terrainY + 0.25f
+                    && refRoofY > referenceMaxY - 0.5f;
 
                 return new DropSurfaceSample(
                     terrainY,
@@ -2105,7 +2154,7 @@ namespace RustToDust.Core
                 {
                     return false;
                 }
-                if (SionMap is not null && SionMap.IsInsideAnyBuildingXz(cx, cz, pad))
+                if (IsSolidBuildingAtXz(cx, cz, pad))
                 {
                     return false;
                 }

@@ -16,7 +16,9 @@ and bakes a 3072m x 3072m (6x6 grid of 512m tiles) playable arena:
 from __future__ import annotations
 
 import argparse
+import base64
 import ctypes
+import ctypes.util
 import glob
 import hashlib
 import json
@@ -24,6 +26,7 @@ import math
 import os
 import re
 import struct
+import sys
 import urllib.parse
 import urllib.request
 import zipfile
@@ -82,20 +85,36 @@ SKIRT_DEPTH_M = 4.0
 MAX_LOD1_TRIS = 275_000
 MAX_TILES_GLB_BYTES = 28_000_000
 MAX_SURFACE_PNG_BYTES = 14_000_000
-MAX_TOTAL_ASSETS_BYTES = 85_000_000
+MAX_TOTAL_ASSETS_BYTES = 85 * 1024 * 1024  # 85 MiB
+MAX_RCGA_AND_LOD2_BYTES = 16 * 1024 * 1024  # 16 MiB
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cga_builder  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
-# GDAL / OGR ctypes wrapper (uses pyogrio's bundled GDAL 3.12+ DLL)
+# GDAL / OGR ctypes wrapper (cross-platform: pyogrio bundled DLL / SO or system GDAL)
 # ---------------------------------------------------------------------------
 class OgrReader:
     def __init__(self) -> None:
         libs_dir = os.path.abspath(os.path.join(os.path.dirname(pyogrio.__file__), "..", "pyogrio.libs"))
-        os.add_dll_directory(libs_dir)
-        dlls = glob.glob(os.path.join(libs_dir, "gdal-*.dll"))
-        if not dlls:
-            raise RuntimeError(f"Could not locate gdal-*.dll in {libs_dir}")
-        g = ctypes.CDLL(dlls[0])
+        lib_path: str | None = None
+        if os.name == "nt":
+            if os.path.isdir(libs_dir):
+                os.add_dll_directory(libs_dir)
+                dlls = sorted(glob.glob(os.path.join(libs_dir, "gdal-*.dll")))
+                if dlls:
+                    lib_path = dlls[0]
+        else:
+            if os.path.isdir(libs_dir):
+                sos = sorted(glob.glob(os.path.join(libs_dir, "libgdal*.so*")))
+                if sos:
+                    lib_path = sos[0]
+            if lib_path is None:
+                lib_path = ctypes.util.find_library("gdal")
+        if not lib_path:
+            raise RuntimeError(f"Could not locate GDAL shared library in {libs_dir} or system library path")
+        g = ctypes.CDLL(lib_path)
         g.GDALAllRegister()
         g.GDALOpenEx.argtypes = [ctypes.c_char_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
         g.GDALOpenEx.restype = ctypes.c_void_p
@@ -247,6 +266,47 @@ def fetch_stac_items(base_url: str, wgs84_bbox: tuple[float, float, float, float
     return items
 
 
+def acquire_swisstopo_buildings(
+    cache_dir: Path, e0: float, n0: float, e1: float, n1: float
+) -> tuple[list[Path], list[str]]:
+    tr = pyproj.Transformer.from_crs("EPSG:2056", "EPSG:4326", always_xy=True)
+    lon0, lat0 = tr.transform(e0 - 20.0, n0 - 20.0)
+    lon1, lat1 = tr.transform(e1 + 20.0, n1 + 20.0)
+    wgs_bbox = (lon0, lat0, lon1, lat1)
+
+    bldg_items = fetch_stac_items(STAC_BLDG_URL, wgs_bbox)
+    best_sheets: dict[str, tuple[int, str, str, str]] = {}
+    for item in bldg_items:
+        m = re.match(r"swissbuildings3d_3_0_(\d{4})_(\d{4}-\d{2})$", item["id"])
+        if not m:
+            continue
+        yr, sheet = int(m.group(1)), m.group(2)
+        for asset_name, asset in item.get("assets", {}).items():
+            if asset_name.endswith(".gdb.zip"):
+                prev = best_sheets.get(sheet)
+                if prev is None or yr > prev[0]:
+                    best_sheets[sheet] = (yr, item["id"], asset_name, asset["href"])
+
+    if not best_sheets:
+        raise RuntimeError("No per-sheet swissBUILDINGS3D 3.0 GDB assets returned from STAC")
+
+    gdb_paths: list[Path] = []
+    stac_ids: list[str] = []
+    for sheet, (_, item_id, fname, href) in sorted(best_sheets.items()):
+        zip_path = download_cached(href, cache_dir / fname)
+        stac_ids.append(item_id)
+        with zipfile.ZipFile(zip_path) as zf:
+            gdb_roots = {name.split("/")[0] for name in zf.namelist() if ".gdb/" in name}
+            for root in sorted(gdb_roots):
+                gdb_dir = cache_dir / root
+                if not gdb_dir.exists():
+                    print(f"  [Extract GDB] {fname} -> {root}")
+                    zf.extractall(cache_dir)
+                gdb_paths.append(gdb_dir)
+
+    return gdb_paths, stac_ids
+
+
 def acquire_swisstopo_data(
     cache_dir: Path, e0: float, n0: float, e1: float, n1: float
 ) -> tuple[dict[tuple[int, int], Path], list[Path], list[str]]:
@@ -285,36 +345,9 @@ def acquire_swisstopo_data(
         tif_paths[key] = download_cached(href, cache_dir / fname)
         stac_ids.append(item_id)
 
-    # 2. swissBUILDINGS3D 3.0: pick latest per-sheet tiled GDB (skip multi-GB whole-CH monoliths)
-    bldg_items = fetch_stac_items(STAC_BLDG_URL, wgs_bbox)
-    best_sheets: dict[str, tuple[int, str, str, str]] = {}
-    for item in bldg_items:
-        m = re.match(r"swissbuildings3d_3_0_(\d{4})_(\d{4}-\d{2})$", item["id"])
-        if not m:
-            continue
-        yr, sheet = int(m.group(1)), m.group(2)
-        for asset_name, asset in item.get("assets", {}).items():
-            if asset_name.endswith(".gdb.zip"):
-                prev = best_sheets.get(sheet)
-                if prev is None or yr > prev[0]:
-                    best_sheets[sheet] = (yr, item["id"], asset_name, asset["href"])
-
-    if not best_sheets:
-        raise RuntimeError("No per-sheet swissBUILDINGS3D 3.0 GDB assets returned from STAC")
-
-    gdb_paths: list[Path] = []
-    for sheet, (_, item_id, fname, href) in sorted(best_sheets.items()):
-        zip_path = download_cached(href, cache_dir / fname)
-        stac_ids.append(item_id)
-        with zipfile.ZipFile(zip_path) as zf:
-            gdb_roots = {name.split("/")[0] for name in zf.namelist() if ".gdb/" in name}
-            for root in sorted(gdb_roots):
-                gdb_dir = cache_dir / root
-                if not gdb_dir.exists():
-                    print(f"  [Extract GDB] {fname} -> {root}")
-                    zf.extractall(cache_dir)
-                gdb_paths.append(gdb_dir)
-
+    # 2. swissBUILDINGS3D 3.0
+    gdb_paths, bldg_stac = acquire_swisstopo_buildings(cache_dir, e0, n0, e1, n1)
+    stac_ids.extend(bldg_stac)
     return tif_paths, gdb_paths, stac_ids
 
 
@@ -395,6 +428,25 @@ def export_heightmap_u16z(hm: np.ndarray, out_path: Path) -> tuple[float, float,
     out_path.write_bytes(payload)
     dem_hash = hashlib.sha256(payload).hexdigest()
     return min_y, scale, dem_hash
+
+
+def load_heightmap_u16z(in_path: Path) -> np.ndarray:
+    """Decode heightmap_05m.u16z back into float32 (gridRes, gridRes) array."""
+    raw = in_path.read_bytes()
+    magic, ver, grid_res, min_y, scale, raw_len = struct.unpack_from("<4sIIffI", raw, 0)
+    if magic != b"RDHM" or ver != 2:
+        raise RuntimeError(f"Unsupported heightmap format in {in_path}")
+    payload = zlib.decompress(raw[24:])
+    zz = np.frombuffer(payload, dtype="<u2").reshape(grid_res, grid_res)
+    diff = ((zz.astype(np.int32) >> 1) ^ -(zz.astype(np.int32) & 1)).astype(np.int32)
+    q = np.empty((grid_res, grid_res), dtype=np.uint16)
+    for r in range(grid_res):
+        pred = int(q[r - 1, 0]) if r > 0 else 0
+        row_d = diff[r]
+        for c in range(grid_res):
+            pred = (pred + int(row_d[c])) & 0xFFFF
+            q[r, c] = pred
+    return min_y + q.astype(np.float32) * scale
 
 
 def acquire_wms_masks(
@@ -1765,6 +1817,235 @@ def export_collision_bin(
     return v_count, i_count // 3, out_path.stat().st_size, [round(v, 3) for v in bmin], [round(v, 3) for v in bmax]
 
 
+def _read_swissbuildings_records(
+    gdb_paths: list[Path],
+    e0: float,
+    n0: float,
+    e1: float,
+    n1: float,
+) -> list[tuple[str, dict, list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray]]]:
+    print("[Sion Baker] Reading swissBUILDINGS3D 3.0 layers (Building_solid, Wall, Roof, Floor)...")
+    reader = OgrReader()
+    bbox = (e0, n0, e1, n1)
+    fields = ["UUID", "OBJEKTART", "NAME_KOMPLETT", "DACH_MIN", "DACH_MAX", "GELAENDEPUNKT", "EGID"]
+
+    solids_by_uuid: dict[str, tuple[dict, list[np.ndarray]]] = {}
+    walls_by_uuid: dict[str, tuple[dict, list[np.ndarray]]] = {}
+    floors_by_uuid: dict[str, tuple[dict, list[np.ndarray]]] = {}
+    roofs_list: list[tuple[dict, list[np.ndarray]]] = []
+
+    for gdb in gdb_paths:
+        for attrs, faces in reader.read_layer(str(gdb), "Building_solid", bbox, fields):
+            u = str(attrs.get("UUID", ""))
+            if u and u not in solids_by_uuid:
+                solids_by_uuid[u] = (attrs, faces)
+        for attrs, faces in reader.read_layer(str(gdb), "Wall", bbox, fields):
+            u = str(attrs.get("UUID", ""))
+            if u and u not in walls_by_uuid:
+                walls_by_uuid[u] = (attrs, faces)
+        for attrs, faces in reader.read_layer(str(gdb), "Floor", bbox, fields):
+            u = str(attrs.get("UUID", ""))
+            if u and u not in floors_by_uuid:
+                floors_by_uuid[u] = (attrs, faces)
+        for attrs, faces in reader.read_layer(str(gdb), "Roof", bbox, fields):
+            roofs_list.append((attrs, faces))
+
+    roofs_by_uuid: dict[str, list[list[np.ndarray]]] = defaultdict(list)
+    bldg_egids: dict[str, str] = {}
+    bldg_boxes: list[tuple[str, float, float, float, float]] = []
+    for u, (attrs, faces) in walls_by_uuid.items():
+        pts = np.vstack(faces)
+        bldg_boxes.append((u, float(pts[:, 0].min()), float(pts[:, 1].min()), float(pts[:, 0].max()), float(pts[:, 1].max())))
+        egid = str(attrs.get("EGID", "")).strip()
+        if egid:
+            bldg_egids[egid] = u
+
+    standalone_roofs: list[tuple[str, dict, list[np.ndarray]]] = []
+    seen_roof_sigs: set[tuple[int, int, int]] = set()
+    for idx_r, (attrs, faces) in enumerate(roofs_list):
+        pts = np.vstack(faces)
+        sig = (int(round(pts[:, 0].mean() * 10)), int(round(pts[:, 1].mean() * 10)), len(faces))
+        if sig in seen_roof_sigs:
+            continue
+        seen_roof_sigs.add(sig)
+        u = str(attrs.get("UUID", "")).strip()
+        if u and u in walls_by_uuid:
+            roofs_by_uuid[u].append(faces)
+            continue
+        egid = str(attrs.get("EGID", "")).strip()
+        if egid and egid in bldg_egids:
+            roofs_by_uuid[bldg_egids[egid]].append(faces)
+            continue
+        rx, ry = float(pts[:, 0].mean()), float(pts[:, 1].mean())
+        matched_u = None
+        for bu, bx0, by0, bx1, by1 in bldg_boxes:
+            if bx0 - 0.5 <= rx <= bx1 + 0.5 and by0 - 0.5 <= ry <= by1 + 0.5:
+                matched_u = bu
+                break
+        if matched_u:
+            roofs_by_uuid[matched_u].append(faces)
+        else:
+            standalone_roofs.append((u or f"roof_{idx_r:04d}", attrs, faces))
+
+    print(
+        f"  Raw extracted: {len(walls_by_uuid)} wall-buildings, "
+        f"{len(roofs_by_uuid)} matched roofs, {len(standalone_roofs)} roof-only structures"
+    )
+
+    all_records: list[tuple[str, dict, list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray]]] = []
+    for u, (attrs, w_faces) in walls_by_uuid.items():
+        r_faces = [f for grp in roofs_by_uuid.get(u, []) for f in grp]
+        fl_faces = floors_by_uuid[u][1] if u in floors_by_uuid else []
+        s_faces = solids_by_uuid[u][1] if u in solids_by_uuid else []
+        all_records.append((u, attrs, w_faces, r_faces, fl_faces, s_faces))
+    for u, attrs, r_faces in standalone_roofs:
+        all_records.append((u, attrs, [], r_faces, [], []))
+    return all_records
+
+
+def bake_cga_city(
+    all_records: list[tuple[str, dict, list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray]]],
+    hm: np.ndarray,
+    out_dir: Path,
+    tiles_dir: Path,
+    cE: float,
+    cN: float,
+    base_elev: float,
+    e0: float,
+    n0: float,
+    e1: float,
+    n1: float,
+) -> tuple[str, list[dict]]:
+    """
+    Build watertight CGA zone decompositions for all buildings inside the 3km arena,
+    export tiles/city_<tx>_<tz>.rcga + tiles/city_lod2_<tx>_<tz>.glb + buildings_cga.bin,
+    and run automated watertightness & SupportMask DAG verification.
+    """
+    for stale in tiles_dir.glob("city_*.rcga"):
+        stale.unlink()
+    for stale in tiles_dir.glob("city_lod2_*.glb"):
+        stale.unlink()
+
+    filtered: list[tuple[tuple[str, str], str, dict, list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray]]] = []
+    for u, attrs, w_faces_enz, r_faces_enz, fl_faces_enz, s_faces_enz in all_records:
+        all_enz = np.vstack(w_faces_enz + r_faces_enz + fl_faces_enz)
+        cx_enz, cy_enz = float(all_enz[:, 0].mean()), float(all_enz[:, 1].mean())
+        if not (e0 + 2.0 <= cx_enz <= e1 - 2.0 and n0 + 2.0 <= cy_enz <= n1 - 2.0):
+            continue
+        egid_str = str(attrs.get("EGID", "")).strip()
+        sort_key = (egid_str.zfill(12) if egid_str.isdigit() else "~" + egid_str, u)
+        filtered.append((sort_key, u, attrs, w_faces_enz, r_faces_enz, fl_faces_enz, s_faces_enz))
+
+    filtered.sort(key=lambda item: item[0])
+
+    tile_buildings: dict[tuple[int, int], list[cga_builder.CgaBuildingResult]] = defaultdict(list)
+    tile_slot_counter: Counter[tuple[int, int]] = Counter()
+    all_cga_buildings: list[cga_builder.CgaBuildingResult] = []
+    micro_counts: Counter[int] = Counter()
+    raw_max_y_by_bid: dict[int, float] = {}
+
+    for bldg_id, (_sk, u, attrs, w_faces_enz, r_faces_enz, fl_faces_enz, s_faces_enz) in enumerate(filtered):
+        all_enz = np.vstack(w_faces_enz + r_faces_enz + fl_faces_enz)
+        objektart = str(attrs.get("OBJEKTART", "") or "Gebaeude Einzelhaus")
+        name = str(attrs.get("NAME_KOMPLETT", "") or "")
+        egid_raw = str(attrs.get("EGID", "")).strip()
+        egid_int = int(egid_raw) if egid_raw.isdigit() else 0
+
+        w_rtd = [enz_to_rtd(f, cE, cN, base_elev) for f in w_faces_enz]
+        r_rtd = [enz_to_rtd(f, cE, cN, base_elev) for f in r_faces_enz]
+        fl_rtd = [enz_to_rtd(f, cE, cN, base_elev) for f in fl_faces_enz]
+        s_rtd = [enz_to_rtd(f, cE, cN, base_elev) for f in s_faces_enz]
+
+        all_rtd_pts = np.vstack(w_rtd + r_rtd + fl_rtd)
+
+        # Orient raw roofs outward when needed
+        s_tris = np.concatenate([triangulate_polygon_3d(f) for f in s_rtd], axis=0) if s_rtd else None
+        bldg_center = all_rtd_pts.mean(axis=0)
+        r_oriented = orient_faces_outward(r_rtd, s_tris, "Roof", bldg_center)
+
+        res = cga_builder.build_cga_building(
+            building_id=bldg_id,
+            egid=egid_int,
+            uuid=u,
+            name=name,
+            objektart=objektart,
+            pts_enz=all_enz,
+            w_rtd=w_rtd,
+            r_rtd=r_oriented,
+            fl_rtd=fl_rtd,
+            s_rtd=s_rtd,
+            sample_terrain_fn=lambda xs, zs: sample_heightmap(hm, xs, zs),
+            tx=0,
+            tz=0,
+            local_slot=0,
+        )
+        final_center = 0.5 * (res.bounds_min + res.bounds_max)
+        tx = max(0, min(TILE_GRID - 1, int(math.floor((float(final_center[0]) + HALF_EXTENT_M) / TILE_SIZE_M))))
+        tz = max(0, min(TILE_GRID - 1, int(math.floor((float(final_center[2]) + HALF_EXTENT_M) / TILE_SIZE_M))))
+        slot = tile_slot_counter[(tx, tz)]
+        tile_slot_counter[(tx, tz)] += 1
+        res.tx = tx
+        res.tz = tz
+        res.local_slot = slot
+        all_cga_buildings.append(res)
+        tile_buildings[(tx, tz)].append(res)
+        micro_counts[res.micro_zone] += 1
+        if r_rtd:
+            raw_max_y_by_bid[bldg_id] = float(np.vstack(w_rtd + r_rtd + fl_rtd + s_rtd)[:, 1].max())
+
+    print(
+        f"[Sion CGA] Built {len(all_cga_buildings)} watertight CGA buildings across "
+        f"{len(tile_buildings)}/{TILE_GRID*TILE_GRID} 192m tiles | microZones={dict(sorted(micro_counts.items()))}"
+    )
+
+    rcga_hashes: list[bytes] = []
+    cga_tile_entries: list[dict] = []
+    for (tx, tz), bldgs in sorted(tile_buildings.items()):
+        rcga_path = tiles_dir / f"city_{tx}_{tz}.rcga"
+        lod2_path = tiles_dir / f"city_lod2_{tx}_{tz}.glb"
+        r_bytes, r_tris, c_tris = cga_builder.export_rcga_tile(tx, tz, bldgs, rcga_path)
+        l2_tris, l2_bytes = cga_builder.export_city_lod2_glb(tx, tz, bldgs, lod2_path)
+        rcga_hashes.append(hashlib.sha256(rcga_path.read_bytes()).digest())
+
+        bmins = np.vstack([b.bounds_min for b in bldgs]).min(axis=0)
+        bmaxs = np.vstack([b.bounds_max for b in bldgs]).max(axis=0)
+        tile_cx = -HALF_EXTENT_M + (tx + 0.5) * TILE_SIZE_M
+        tile_cz = -HALF_EXTENT_M + (tz + 0.5) * TILE_SIZE_M
+        cga_tile_entries.append({
+            "tx": tx,
+            "tz": tz,
+            "rcga": f"tiles/city_{tx}_{tz}.rcga",
+            "lod2": f"tiles/city_lod2_{tx}_{tz}.glb",
+            "buildingCount": len(bldgs),
+            "renderTris": int(r_tris),
+            "colTris": int(c_tris),
+            "rcgaBytes": int(r_bytes),
+            "lod2Tris": int(l2_tris),
+            "lod2Bytes": int(l2_bytes),
+            "center": [round(tile_cx, 2), 0.0, round(tile_cz, 2)],
+            "boundsMin": [round(float(v), 3) for v in bmins],
+            "boundsMax": [round(float(v), 3) for v in bmaxs],
+        })
+
+    cga_bin_path = out_dir / "buildings_cga.bin"
+    fingerprint, bin_bytes = cga_builder.export_buildings_cga_bin(all_cga_buildings, rcga_hashes, cga_bin_path)
+    print(f"[Sion CGA] Exported buildings_cga.bin ({bin_bytes:,} bytes, fingerprint={fingerprint[:16]}...)")
+
+    audit = cga_builder.verify_rcga_outputs(out_dir, raw_max_y_by_bid=raw_max_y_by_bid)
+    print(
+        f"[Sion CGA Verify] buildings={audit['verified_buildings']}, zones={audit['zones']}, "
+        f"renderTris={audit['render_tris']:,}, colTris={audit['col_tris']:,}, "
+        f"open={audit['open_boundary_edges']}, nonManifold={audit['non_manifold_edges']}, "
+        f"deg={audit['degenerate_tris']}, cycles={audit['support_dag_cycles']}, "
+        f"unreachable={audit['ground_unreachable']}, "
+        f"rcga={audit['rcga_bytes']/1e6:.2f} MB, lod2={audit['lod2_bytes']/1e6:.2f} MB, "
+        f"combined={audit['combined_bytes']/1048576:.2f} MiB (<= 16 MiB)"
+    )
+    raw_roof_arr = np.array([raw_max_y_by_bid.get(i, np.nan) for i in range(len(all_cga_buildings))], dtype="<f4")
+    raw_roof_b64 = base64.b64encode(zlib.compress(raw_roof_arr.tobytes(), level=9)).decode("ascii")
+    return fingerprint, cga_tile_entries, raw_roof_b64
+
+
 # ---------------------------------------------------------------------------
 # Main pipeline
 # ---------------------------------------------------------------------------
@@ -1775,6 +2056,9 @@ def main() -> None:
     parser.add_argument("--center-e", type=float, default=DEFAULT_CENTER_E)
     parser.add_argument("--center-n", type=float, default=DEFAULT_CENTER_N)
     parser.add_argument("--terrain-only", action="store_true", help="Re-bake 0.5m DEM, surface, mask & metadata.json while preserving existing tiles/ & buildings_manifest.json")
+    parser.add_argument("--cga-only", action="store_true", help="Re-bake Cut 13b CGA city (buildings_cga.bin, city_*.rcga, city_lod2_*.glb) preserving existing DEM & legacy tiles")
+    parser.add_argument("--verify-rcga", action="store_true", help="Mechanically verify buildings_cga.bin + city_*.rcga + city_lod2_*.glb and exit")
+    parser.add_argument("--clean-legacy", action="store_true", help="Remove legacy lod1/lod2/col tiles (Cut 13c+)")
     args = parser.parse_args()
 
     repo_root = Path(args.repo_root).resolve()
@@ -1785,13 +2069,50 @@ def main() -> None:
     cache_dir = Path(args.cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
 
+    if args.verify_rcga:
+        audit = cga_builder.verify_rcga_outputs(out_dir)
+        print(json.dumps(audit, indent=2))
+        return
+
+    cE, cN = args.center_e, args.center_n
+    e0, n0, e1, n1 = cE - HALF_EXTENT_M, cN - HALF_EXTENT_M, cE + HALF_EXTENT_M, cN + HALF_EXTENT_M
+
+    if args.cga_only:
+        meta_path = out_dir / "metadata.json"
+        existing_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        base_elev = float(existing_meta["baseElevationM"])
+        hm = load_heightmap_u16z(out_dir / existing_meta.get("heightmapFile", "heightmap_05m.u16z"))
+        gdb_paths, _ = acquire_swisstopo_buildings(cache_dir, e0, n0, e1, n1)
+        all_records = _read_swissbuildings_records(gdb_paths, e0, n0, e1, n1)
+        fingerprint, cga_tiles, raw_roof_b64 = bake_cga_city(all_records, hm, out_dir, tiles_dir, cE, cN, base_elev, e0, n0, e1, n1)
+        existing_meta["cgaCatalogFile"] = "buildings_cga.bin"
+        existing_meta["cgaAssetFingerprint"] = f"rcga:{fingerprint}"
+        existing_meta["cgaRawRoofYB64"] = raw_roof_b64
+        existing_meta["cgaTileGrid"] = TILE_GRID
+        existing_meta["cgaTileSizeMeters"] = TILE_SIZE_M
+        existing_meta["rcgaFormat"] = {
+            "magic": "RCGA",
+            "version": 1,
+            "vertexStrideBytes": 16,
+            "vertexLayout": "int16[3] qpos, int8[2] octNormal, uint16[2] uv, uint8[4] color0(ZoneIndex, MaterialPaletteId, EdgeWearAO, BldgLocalSlot)",
+            "uvScale": 1.0 / cga_builder.UV_QUANT_SCALE,
+        }
+        existing_meta["cgaTileCount"] = len(cga_tiles)
+        existing_meta["cgaTiles"] = cga_tiles
+        meta_path.write_text(json.dumps(existing_meta, indent=2), encoding="utf-8")
+        total_assets_bytes = sum(p.stat().st_size for p in out_dir.rglob("*") if p.is_file())
+        print(f"[Sion Baker] CGA-only complete | Total assets/maps/sion = {total_assets_bytes/1048576:.2f} MiB ({total_assets_bytes:,} B)")
+        if total_assets_bytes > MAX_TOTAL_ASSETS_BYTES:
+            raise RuntimeError(f"Total asset budget exceeded: {total_assets_bytes} bytes > {MAX_TOTAL_ASSETS_BYTES}")
+        return
+
     # Cut obsolete single-monolith GLBs & legacy float32 heightmap
     for obsolete in ("sion_lod2.glb", "sion_lod1.glb", "heightmap.f32"):
         obs_path = out_dir / obsolete
         if obs_path.exists():
             obs_path.unlink()
             print(f"[Sion Baker] Removed obsolete {obs_path.name}")
-    if not args.terrain_only:
+    if args.clean_legacy and not args.terrain_only:
         for stale in tiles_dir.iterdir():
             if stale.is_file():
                 stale.unlink()
@@ -1911,75 +2232,7 @@ def main() -> None:
             raise RuntimeError(f"Total asset budget exceeded: {total_assets_bytes} bytes >= {MAX_TOTAL_ASSETS_BYTES}")
         return
 
-    # Read semantic layers across intersecting GDB tiles
-    print("[Sion Baker] Reading swissBUILDINGS3D 3.0 layers (Building_solid, Wall, Roof, Floor)...")
-    reader = OgrReader()
-    bbox = (e0, n0, e1, n1)
-    fields = ["UUID", "OBJEKTART", "NAME_KOMPLETT", "DACH_MIN", "DACH_MAX", "GELAENDEPUNKT", "EGID"]
-
-    solids_by_uuid: dict[str, tuple[dict, list[np.ndarray]]] = {}
-    walls_by_uuid: dict[str, tuple[dict, list[np.ndarray]]] = {}
-    floors_by_uuid: dict[str, tuple[dict, list[np.ndarray]]] = {}
-    roofs_list: list[tuple[dict, list[np.ndarray]]] = []
-
-    for gdb in gdb_paths:
-        for attrs, faces in reader.read_layer(str(gdb), "Building_solid", bbox, fields):
-            u = str(attrs.get("UUID", ""))
-            if u and u not in solids_by_uuid:
-                solids_by_uuid[u] = (attrs, faces)
-        for attrs, faces in reader.read_layer(str(gdb), "Wall", bbox, fields):
-            u = str(attrs.get("UUID", ""))
-            if u and u not in walls_by_uuid:
-                walls_by_uuid[u] = (attrs, faces)
-        for attrs, faces in reader.read_layer(str(gdb), "Floor", bbox, fields):
-            u = str(attrs.get("UUID", ""))
-            if u and u not in floors_by_uuid:
-                floors_by_uuid[u] = (attrs, faces)
-        for attrs, faces in reader.read_layer(str(gdb), "Roof", bbox, fields):
-            roofs_list.append((attrs, faces))
-
-    # Index roofs by UUID, and attach orphan/empty-UUID roofs by EGID or 2D AABB overlap
-    roofs_by_uuid: dict[str, list[list[np.ndarray]]] = defaultdict(list)
-    bldg_egids: dict[str, str] = {}
-    bldg_boxes: list[tuple[str, float, float, float, float]] = []
-    for u, (attrs, faces) in walls_by_uuid.items():
-        pts = np.vstack(faces)
-        bldg_boxes.append((u, float(pts[:, 0].min()), float(pts[:, 1].min()), float(pts[:, 0].max()), float(pts[:, 1].max())))
-        egid = str(attrs.get("EGID", "")).strip()
-        if egid:
-            bldg_egids[egid] = u
-
-    standalone_roofs: list[tuple[str, dict, list[np.ndarray]]] = []
-    seen_roof_sigs: set[tuple[int, int, int]] = set()
-    for idx_r, (attrs, faces) in enumerate(roofs_list):
-        pts = np.vstack(faces)
-        sig = (int(round(pts[:, 0].mean() * 10)), int(round(pts[:, 1].mean() * 10)), len(faces))
-        if sig in seen_roof_sigs:
-            continue
-        seen_roof_sigs.add(sig)
-        u = str(attrs.get("UUID", "")).strip()
-        if u and u in walls_by_uuid:
-            roofs_by_uuid[u].append(faces)
-            continue
-        egid = str(attrs.get("EGID", "")).strip()
-        if egid and egid in bldg_egids:
-            roofs_by_uuid[bldg_egids[egid]].append(faces)
-            continue
-        rx, ry = float(pts[:, 0].mean()), float(pts[:, 1].mean())
-        matched_u = None
-        for bu, bx0, by0, bx1, by1 in bldg_boxes:
-            if bx0 - 0.5 <= rx <= bx1 + 0.5 and by0 - 0.5 <= ry <= by1 + 0.5:
-                matched_u = bu
-                break
-        if matched_u:
-            roofs_by_uuid[matched_u].append(faces)
-        else:
-            standalone_roofs.append((u or f"roof_{idx_r:04d}", attrs, faces))
-
-    print(
-        f"  Raw extracted: {len(walls_by_uuid)} wall-buildings, "
-        f"{len(roofs_by_uuid)} matched roofs, {len(standalone_roofs)} roof-only structures"
-    )
+    all_records = _read_swissbuildings_records(gdb_paths, e0, n0, e1, n1)
 
     # Spatial 6x6 tile buckets
     tile_lod2_mats: dict[tuple[int, int], dict[str, list[np.ndarray]]] = defaultdict(lambda: defaultdict(list))
@@ -1993,15 +2246,6 @@ def main() -> None:
 
     manifest_entries: list[dict] = []
     class_counts: Counter[str] = Counter()
-
-    all_records: list[tuple[str, dict, list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray]]] = []
-    for u, (attrs, w_faces) in walls_by_uuid.items():
-        r_faces = [f for grp in roofs_by_uuid.get(u, []) for f in grp]
-        fl_faces = floors_by_uuid[u][1] if u in floors_by_uuid else []
-        s_faces = solids_by_uuid[u][1] if u in solids_by_uuid else []
-        all_records.append((u, attrs, w_faces, r_faces, fl_faces, s_faces))
-    for u, attrs, r_faces in standalone_roofs:
-        all_records.append((u, attrs, [], r_faces, [], []))
 
     bldg_seq = 0
     for u, attrs, w_faces_enz, r_faces_enz, fl_faces_enz, s_faces_enz in all_records:
@@ -2199,6 +2443,8 @@ def main() -> None:
     manifest_path = out_dir / "buildings_manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
+    cga_fingerprint, cga_tiles, cga_raw_roof_b64 = bake_cga_city(all_records, hm, out_dir, tiles_dir, cE, cN, base_elev, e0, n0, e1, n1)
+
     meta = {
         "name": "Sion, Valais, Switzerland",
         "attribution": "Federal Office of Topography swisstopo",
@@ -2251,6 +2497,20 @@ def main() -> None:
         },
         "tileCount": len(non_empty_tiles),
         "tiles": [tile_stats[k] for k in non_empty_tiles],
+        "cgaCatalogFile": "buildings_cga.bin",
+        "cgaAssetFingerprint": f"rcga:{cga_fingerprint}",
+        "cgaRawRoofYB64": cga_raw_roof_b64,
+        "cgaTileGrid": TILE_GRID,
+        "cgaTileSizeMeters": TILE_SIZE_M,
+        "rcgaFormat": {
+            "magic": "RCGA",
+            "version": 1,
+            "vertexStrideBytes": 16,
+            "vertexLayout": "int16[3] qpos, int8[2] octNormal, uint16[2] uv, uint8[4] color0(ZoneIndex, MaterialPaletteId, EdgeWearAO, BldgLocalSlot)",
+            "uvScale": 1.0 / cga_builder.UV_QUANT_SCALE,
+        },
+        "cgaTileCount": len(cga_tiles),
+        "cgaTiles": cga_tiles,
     }
     meta_path = out_dir / "metadata.json"
     meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")

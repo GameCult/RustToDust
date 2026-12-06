@@ -138,6 +138,33 @@ namespace RustToDust.Core
             IsDirty = true;
         }
 
+        public void RecordBuildingState(ushort bldgId, ulong collapsedMask, ulong damagedMask)
+        {
+            if (collapsedMask == 0UL && damagedMask == 0UL)
+            {
+                if (_buildings.Remove(bldgId))
+                {
+                    LedgerRevision++;
+                    IsDirty = true;
+                }
+                return;
+            }
+            if (_buildings.TryGetValue(bldgId, out var existing) &&
+                existing.CollapsedMask == collapsedMask &&
+                existing.DamagedMask == damagedMask)
+            {
+                return;
+            }
+            _buildings[bldgId] = new BuildingScarEntry
+            {
+                BldgId = bldgId,
+                CollapsedMask = collapsedMask,
+                DamagedMask = damagedMask
+            };
+            LedgerRevision++;
+            IsDirty = true;
+        }
+
         public void RecordTreeState(ushort treeId, byte state)
         {
             if (_trees.TryGetValue(treeId, out var existing) && existing.State == state)
