@@ -575,16 +575,23 @@ public partial class Main : Node3D
     private void EnsureMenuSionBackdrop()
     {
         _menuSionData ??= SionMapLoader.Load();
-        _menuSionTerrain ??= TerrainField.LoadSharedHeightmap(
-            _menuSionData.Metadata.SizeMeters,
-            _menuSionData.Metadata.GridRes,
-            _menuSionData.Metadata.TileGrid,
-            _menuSionData.BaseDem,
-            _menuSionData.BaseDemMinY,
-            _menuSionData.BaseDemScale,
-            _menuSionData.Metadata.MinY,
-            _menuSionData.Metadata.MaxY,
-            42UL);
+        if (_menuSionTerrain is null)
+        {
+            _menuSionTerrain = TerrainField.LoadSharedHeightmap(
+                _menuSionData.Metadata.SizeMeters,
+                _menuSionData.Metadata.GridRes,
+                _menuSionData.Metadata.TileGrid,
+                _menuSionData.BaseDem,
+                _menuSionData.BaseDemMinY,
+                _menuSionData.BaseDemScale,
+                _menuSionData.Metadata.MinY,
+                _menuSionData.Metadata.MaxY,
+                42UL);
+            if (_menuSionData.Tracks.Count > 0)
+            {
+                _menuSionTerrain.InitializeStaticBrushes(_menuSionData.Tracks.Brushes);
+            }
+        }
 
         _terrain.Visible = true;
         _worldCity.Visible = true;

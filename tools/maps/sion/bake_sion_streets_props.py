@@ -394,6 +394,34 @@ def _emit_quad_oriented(tb: TileStreetBuilder, p00: np.ndarray, p10: np.ndarray,
         tb.add_tri_ccw(p00, p10, p11, u0, u0, u1, v0, v1, v1, surf, feat, hw_dm, (ao0, ao1, ao1), add_collision)
 
 
+def _split_polyline_at_s(pts_xz: np.ndarray, split_s: list[float]) -> np.ndarray:
+    """Insert exact interpolated vertices at arc-length distances in split_s."""
+    if not split_s or len(pts_xz) < 2:
+        return pts_xz
+    s_targets = sorted(set(s for s in split_s))
+    out = [pts_xz[0]]
+    s_acc = 0.0
+    t_idx = 0
+    for i in range(len(pts_xz) - 1):
+        a = pts_xz[i]
+        b = pts_xz[i + 1]
+        seg_l = float(np.hypot(b[0] - a[0], b[1] - a[1]))
+        if seg_l <= 1e-6:
+            continue
+        s_next = s_acc + seg_l
+        while t_idx < len(s_targets) and s_targets[t_idx] <= s_next - 1e-3:
+            st = s_targets[t_idx]
+            if st > s_acc + 1e-3:
+                alpha = (st - s_acc) / seg_l
+                out.append(a + (b - a) * alpha)
+            t_idx += 1
+        out.append(b)
+        s_acc = s_next
+        while t_idx < len(s_targets) and s_targets[t_idx] <= s_acc + 1e-3:
+            t_idx += 1
+    return np.asarray(out, dtype=np.float64)
+
+
 def _build_street_strip(
     tiles: dict[tuple[int, int], TileStreetBuilder],
     hm: np.ndarray,
@@ -413,13 +441,29 @@ def _build_street_strip(
         return
     hw_dm = max(1, min(255, int(round(w_road * 10.0))))
 
-    # Compute cumulative arc length & smooth tangents
+    # Compute cumulative arc length & insert exact 4.0m discrete crosswalk band splits
     segs = np.diff(pts_xz, axis=0)
     seg_lens = np.hypot(segs[:, 0], segs[:, 1])
     keep = np.concatenate([[True], seg_lens > 1e-3])
     pts_xz = pts_xz[keep]
     if len(pts_xz) < 2:
         return
+
+    raw_len = float(np.sum(np.hypot(np.diff(pts_xz[:, 0]), np.diff(pts_xz[:, 1]))))
+    cw_a_range: tuple[float, float] | None = None
+    cw_b_range: tuple[float, float] | None = None
+    if crosswalk_a and raw_len >= 12.0:
+        cw_a_range = (2.0, 6.0)
+    if crosswalk_b and raw_len >= (16.0 if cw_a_range is not None else 12.0):
+        cw_b_range = (raw_len - 6.0, raw_len - 2.0)
+
+    cw_splits: list[float] = []
+    if cw_a_range is not None:
+        cw_splits.extend(cw_a_range)
+    if cw_b_range is not None:
+        cw_splits.extend(cw_b_range)
+    if cw_splits:
+        pts_xz = _split_polyline_at_s(pts_xz, cw_splits)
 
     n_pts = len(pts_xz)
     tangents = np.zeros((n_pts, 2), dtype=np.float64)
@@ -480,10 +524,14 @@ def _build_street_strip(
         u1 = u0 + (s1 - s0)
 
         seg_feat = base_feat
-        if crosswalk_a and s0 < 5.0 and total_len >= 9.0:
-            seg_feat |= FEAT_CROSSWALK_A
-        if crosswalk_b and (total_len - s1) < 5.0 and total_len >= 9.0:
-            seg_feat |= FEAT_CROSSWALK_B
+        if cw_a_range is not None and s0 >= cw_a_range[0] - 1e-3 and s1 <= cw_a_range[1] + 1e-3:
+            seg_feat = (seg_feat | FEAT_CROSSWALK_A) & ~FEAT_DASHED_CENTERLINE
+            u0 = s0 - cw_a_range[0]
+            u1 = s1 - cw_a_range[0]
+        elif cw_b_range is not None and s0 >= cw_b_range[0] - 1e-3 and s1 <= cw_b_range[1] + 1e-3:
+            seg_feat = (seg_feat | FEAT_CROSSWALK_B) & ~FEAT_DASHED_CENTERLINE
+            u0 = cw_b_range[1] - s0
+            u1 = cw_b_range[1] - s1
         for zs0, zs1 in zigzag_ranges:
             if s1 >= zs0 and s0 <= zs1:
                 seg_feat |= FEAT_BUS_ZIGZAG
@@ -837,8 +885,8 @@ def _build_stade_pitch_overlay(
             )
 
 
-def _read_cga_landmarks(cga_bin_path: Path) -> dict[str, tuple[float, float, float, float, float, float]]:
-    """Return dict of key landmark bounds {name: (minX, minY, minZ, maxX, maxY, maxZ)} + all building boxes."""
+def _read_cga_landmarks(cga_bin_path: Path):
+    """Return (landmarks, padded_bldg_boxes, raw_bldg_boxes, bldg_zones) from buildings_cga.bin."""
     raw = cga_bin_path.read_bytes()
     magic, ver, bldg_cnt, zone_cnt, tg = struct.unpack_from("<4sIIII", raw, 0)
     assert magic == b"RCGB" and ver == 1
@@ -849,8 +897,11 @@ def _read_cga_landmarks(cga_bin_path: Path) -> dict[str, tuple[float, float, flo
 
     landmarks: dict[str, tuple[float, float, float, float, float, float]] = {}
     all_boxes: list[Polygon] = []
+    raw_boxes: list[Polygon] = []
+    bldg_zones: list[tuple[float, float, float, float, float, float]] = []
     for i in range(bldg_cnt):
         off = i * 64
+        _, _, _, _, _, _, zcnt, first_z, _ = struct.unpack_from("<HBBBBBBII", body, off)
         bmin = struct.unpack_from("<3f", body, off + 16)
         bmax = struct.unpack_from("<3f", body, off + 28)
         noff, nlen = struct.unpack_from("<IH", body, off + 56)
@@ -860,7 +911,12 @@ def _read_cga_landmarks(cga_bin_path: Path) -> dict[str, tuple[float, float, flo
         # Skip Pont de Chandoline elevated spans for clearance; dry-stone walls & buildings keep clearance
         if not name.startswith("Pont de Chandoline"):
             all_boxes.append(shp_box(bmin[0] - 0.5, bmin[2] - 0.5, bmax[0] + 0.5, bmax[2] + 0.5))
-    return landmarks, all_boxes
+            raw_boxes.append(shp_box(bmin[0], bmin[2], bmax[0], bmax[2]))
+        for zi in range(first_z, first_z + zcnt):
+            zoff = bldg_cnt * 64 + zi * 44
+            _, _, _, _, _, _, _, zminx, zminy, zminz, zmaxx, zmaxy, zmaxz = struct.unpack_from("<QBBBBff3f3f", body, zoff)
+            bldg_zones.append((zminx, zminy, zminz, zmaxx, zmaxy, zmaxz))
+    return landmarks, all_boxes, raw_boxes, bldg_zones
 
 
 def main() -> None:
@@ -887,8 +943,9 @@ def main() -> None:
     if not tlm_gdb.exists():
         raise FileNotFoundError(f"Missing swissTLM3D GDB at {tlm_gdb}")
 
-    landmarks, bldg_boxes = _read_cga_landmarks(out_dir / "buildings_cga.bin")
+    landmarks, bldg_boxes, raw_bldg_boxes, bldg_zones = _read_cga_landmarks(out_dir / "buildings_cga.bin")
     bldg_tree = STRtree(bldg_boxes)
+    raw_bldg_tree = STRtree(raw_bldg_boxes)
 
     # 1. Read TLM_NUTZUNGSAREAL (Reben vineyards)
     m_na, _, wkb_na, tbl_na = pyogrio.raw.read(str(tlm_gdb), layer="TLM_NUTZUNGSAREAL", bbox=bbox, columns=["OBJEKTART"])
@@ -961,6 +1018,7 @@ def main() -> None:
     track_records: list[tuple[int, int, np.ndarray]] = []
     endpoint_degree: dict[tuple[int, int], int] = defaultdict(int)
     road_track_geoms: list[LineString] = []
+    road_carriageway_geoms: list[tuple[LineString, float]] = []
 
     for i in range(len(wkb_st)):
         obj = int(tbl_st[io_st][i])
@@ -979,6 +1037,8 @@ def main() -> None:
                 if not isinstance(seg, LineString) or seg.length < 1.5:
                     continue
                 road_track_geoms.append(seg)
+                hw_seg = ROAD_SPECS[obj][0] if obj in ROAD_SPECS else 1.5
+                road_carriageway_geoms.append((seg, hw_seg))
                 coords = np.asarray(seg.coords, dtype=np.float64)
 
                 # Partition rule:
@@ -1081,8 +1141,8 @@ def main() -> None:
 
         a_key = (int(round(sc[0, 0] * 2.0)), int(round(sc[0, 1] * 2.0)))
         b_key = (int(round(sc[-1, 0] * 2.0)), int(round(sc[-1, 1] * 2.0)))
-        cw_a = obj in (8, 20, 9) and (endpoint_degree[a_key] >= 3 or "grand-pont" in name.lower())
-        cw_b = obj in (8, 20, 9) and (endpoint_degree[b_key] >= 3 or "grand-pont" in name.lower())
+        cw_a = obj in (8, 20, 9) and endpoint_degree[a_key] >= 3
+        cw_b = obj in (8, 20, 9) and endpoint_degree[b_key] >= 3
 
         blue_ranges: list[tuple[float, float]] = []
         if obj in (9, 20) and seg_len >= 24.0 and (idx % 4 == 1):
@@ -1231,11 +1291,12 @@ def main() -> None:
     # 7a. Clavau Vine Trellis Rows inside Reben (contour-aligned, cleared from buildings & roads)
     road_tree = STRtree(road_track_geoms) if road_track_geoms else None
     union_reben = shapely.unary_union(reben_polys)
-    # ~9.0m x 10.0m spacing across ~1.36M m^2 cleared area yields ~11,000 trellis row pairs
+    # ~9.0m x 10.0m spacing across ~1.36M m^2 cleared area yields ~11,000 trellis rows
     minx, minz, maxx, maxz = union_reben.bounds
     step_row = 9.0
     step_col = 10.0
     trellis_count = 0
+    trellis_clearances: list[float] = []
     gz = minz + 3.0
     row_i = 0
     while gz <= maxz - 3.0:
@@ -1254,14 +1315,41 @@ def main() -> None:
                     grad_z = h_z - h_c
                     slope = math.hypot(grad_x, grad_z)
                     if slope < 0.90:
-                        # Contour tangent perpendicular to gradient
-                        yaw = math.atan2(grad_x, -grad_z) if slope > 0.04 else 0.35
+                        # Godot RHS Basis(Vector3.Up, yaw) maps local +X -> (cos(yaw), 0, -sin(yaw)).
+                        # To align +X perpendicular to gradient (grad_x, grad_z):
+                        # cos(yaw)*grad_x - sin(yaw)*grad_z == 0 -> yaw = atan2(-grad_x, -grad_z).
+                        yaw = math.atan2(-grad_x, -grad_z) if slope > 0.04 else 0.35
+                        ux, uz = math.cos(yaw), -math.sin(yaw)
+                        if slope > 0.04:
+                            assert abs(ux * grad_x + uz * grad_z) < 1e-5, f"Non-orthogonal trellis yaw={yaw}"
+                        # Validate end-post DEM clearance (+/-1.85m, or shorten to scale=0.65 -> +/-1.20m)
+                        h_l = _sample_hm_scalar(hm, gx - 1.85 * ux, gz - 1.85 * uz)
+                        h_r = _sample_hm_scalar(hm, gx + 1.85 * ux, gz + 1.85 * uz)
+                        end_clr = max(abs(h_c - h_l), abs(h_c - h_r))
+                        t_scale = 1.0
+                        if end_clr > 0.35:
+                            h_ls = _sample_hm_scalar(hm, gx - 1.20 * ux, gz - 1.20 * uz)
+                            h_rs = _sample_hm_scalar(hm, gx + 1.20 * ux, gz + 1.20 * uz)
+                            short_clr = max(abs(h_c - h_ls), abs(h_c - h_rs))
+                            if short_clr <= 0.35:
+                                t_scale = 0.65
+                                end_clr = short_clr
+                            else:
+                                gx += step_col
+                                continue
+                        trellis_clearances.append(end_clr)
                         vflag = (trellis_count * 37 + row_i) & 0xFF
-                        add_prop(PROP_VINE_TRELLIS_4M, gx, h_c, gz, yaw, scale=1.0, vflags=vflag)
+                        add_prop(PROP_VINE_TRELLIS_4M, gx, h_c, gz, yaw, scale=t_scale, vflags=vflag)
                         trellis_count += 1
             gx += step_col
         gz += step_row
         row_i += 1
+
+    clr_arr = np.asarray(trellis_clearances, dtype=np.float64)
+    pct_le_035 = float((clr_arr <= 0.35).mean() * 100.0) if len(clr_arr) else 0.0
+    max_clr = float(clr_arr.max()) if len(clr_arr) else 0.0
+    print(f"[Trellis] count={trellis_count:,} | end-post clearance <=0.35m: {pct_le_035:.2f}% | max={max_clr:.3f}m")
+    assert pct_le_035 >= 99.0 and max_clr <= 0.60, f"Trellis clearance check failed: {pct_le_035:.2f}%, max={max_clr:.3f}m"
 
     # 7b. PostAuto shelters (62)
     for sx, sy, sz, yaw in shelter_placements:
@@ -1278,26 +1366,67 @@ def main() -> None:
         add_prop(PROP_STREET_LANTERN, lx, ly, lz, yaw, scale=1.0)
 
     # 7e. 14 Hero Valais (13-star) & Sion (2-star) Flags
-    # Operator Special Detail: 13-star Valais flag mounted right on Guérite Brûlefer's terrace railing at (752, -1238)!
-    hero_flags = [
-        (PROP_VALAIS_FLAG_13, 752.0,  174.35, -1238.0, 0.35, 1.15),  # Guérite Brûlefer terrace railing!
-        (PROP_VALAIS_FLAG_13, 313.9,  188.6,  -508.5,  0.40, 1.35),  # Château de Tourbillon keep parapet
-        (PROP_SION_FLAG_2,    323.5,  169.2,  -524.0,  0.20, 1.25),  # Tourbillon Donjon
-        (PROP_VALAIS_FLAG_13, 113.1,  136.0,  -210.3,  0.50, 1.30),  # Basilique de Valère rampart
-        (PROP_SION_FLAG_2,    142.0,  125.0,  -224.0,  0.10, 1.20),  # Valère gate bastion
-        (PROP_SION_FLAG_2,   -161.4,   54.5,  -319.9,  1.57, 1.15),  # Hôtel de Ville balcony
-        (PROP_VALAIS_FLAG_13,-179.0,   42.0,  -270.0,  1.57, 1.10),  # Rue du Grand-Pont North
-        (PROP_SION_FLAG_2,   -174.0,   38.5,  -190.0,  1.57, 1.10),  # Rue du Grand-Pont South
-        (PROP_VALAIS_FLAG_13,-345.0,    9.5,  -125.0,  0.00, 1.25),  # Place de la Planta West
-        (PROP_SION_FLAG_2,   -325.0,    9.5,  -125.0,  0.00, 1.25),  # Place de la Planta East
-        (PROP_VALAIS_FLAG_13,-282.8,    8.5,   458.0,  0.00, 1.25),  # Gare SBB Plaza West
-        (PROP_SION_FLAG_2,   -268.0,    8.5,   458.0,  0.00, 1.25),  # Gare SBB Plaza East
-        (PROP_VALAIS_FLAG_13, 985.0,   20.8,  -115.0,  0.55, 1.30),  # Stade de Tourbillon North Stand
-        (PROP_SION_FLAG_2,    -55.0,   12.0,    15.0,  0.00, 1.15),  # Place du Midi
+    def _zone_top_at(fx: float, fz: float, fallback_y: float) -> float:
+        hits = [
+            zmaxy for (zminx, zminy, zminz, zmaxx, zmaxy, zmaxz) in bldg_zones
+            if zminx - 0.35 <= fx <= zmaxx + 0.35 and zminz - 0.35 <= fz <= zmaxz + 0.35
+        ]
+        return max(hits) - 0.08 if hits else fallback_y
+
+    def _find_open_plaza_spot(cx: float, cz: float) -> tuple[float, float, float]:
+        for rad in (0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 15.0, 18.0):
+            angs = (0.0,) if rad == 0.0 else tuple(k * math.pi / 8.0 for k in range(16))
+            for ang in angs:
+                cand_x = cx + rad * math.cos(ang)
+                cand_z = cz + rad * math.sin(ang)
+                cpt = Point(cand_x, cand_z)
+                b_hits = [bi for bi in raw_bldg_tree.query(cpt.buffer(1.1)) if raw_bldg_boxes[bi].distance(cpt) < 1.1]
+                if b_hits:
+                    continue
+                in_road = road_tree is not None and any(
+                    road_carriageway_geoms[ri][0].distance(cpt) < road_carriageway_geoms[ri][1] + 0.85
+                    for ri in road_tree.query(cpt.buffer(7.5))
+                )
+                if not in_road:
+                    return cand_x, _sample_hm_scalar(hm, cand_x, cand_z), cand_z
+        raise RuntimeError(f"Could not find open sidewalk/plaza flag spot near ({cx}, {cz})")
+
+    gb = landmarks["Guérite Brûlefer"]
+    # SW corner edge of Guérite Brûlefer deck/roof cornice, angled slightly outward (vflags=0x80) over Clavau vineyards
+    gb_sw_x = float(gb[0] + 0.32)
+    gb_sw_z = float(gb[5] - 0.32)
+    gb_sw_y = float(gb[4] - 0.22)
+
+    bldg_flags = [
+        (PROP_VALAIS_FLAG_13, gb_sw_x, gb_sw_y, gb_sw_z, -3.0 * math.pi / 4.0, 1.15, 0x80),  # Guérite Brûlefer SW corner!
+        (PROP_VALAIS_FLAG_13, 313.9, _zone_top_at(313.9, -508.5, 185.10), -508.5, 0.40, 1.35, 0),  # Château de Tourbillon keep parapet
+        (PROP_SION_FLAG_2,    323.5, _zone_top_at(323.5, -524.0, 169.50), -524.0, 0.20, 1.25, 0),  # Tourbillon Donjon
+        (PROP_VALAIS_FLAG_13, 113.1, _zone_top_at(113.1, -210.3, 143.70), -210.3, 0.50, 1.30, 0),  # Basilique de Valère rampart
+        (PROP_SION_FLAG_2,    142.0, _zone_top_at(142.0, -224.0, 152.40), -224.0, 0.10, 1.20, 0),  # Valère gate bastion
+        (PROP_SION_FLAG_2,   -161.4, _zone_top_at(-161.4, -319.9, 59.30), -319.9, 1.57, 1.15, 0),  # Hôtel de Ville roof
+        (PROP_VALAIS_FLAG_13, 985.0, _zone_top_at(985.0, -115.0, 20.95), -115.0, 0.55, 1.30, 0),  # Stade de Tourbillon North Stand
     ]
-    for fkind, fx, fy_hint, fz, fyaw, fscale in hero_flags:
-        dem_y = _sample_hm_scalar(hm, fx, fz)
-        fy = max(fy_hint, dem_y + 0.1)
+    plaza_targets = [
+        (PROP_VALAIS_FLAG_13, -179.0, -270.0, 1.57, 1.10),  # Rue du Grand-Pont North sidewalk
+        (PROP_SION_FLAG_2,    -174.0, -190.0, 1.57, 1.10),  # Rue du Grand-Pont South sidewalk
+        (PROP_VALAIS_FLAG_13, -345.0, -125.0, 0.00, 1.25),  # Place de la Planta West
+        (PROP_SION_FLAG_2,    -325.0, -125.0, 0.00, 1.25),  # Place de la Planta East
+        (PROP_VALAIS_FLAG_13, -282.8,  458.0, 0.00, 1.25),  # Gare SBB Plaza West
+        (PROP_SION_FLAG_2,    -268.0,  458.0, 0.00, 1.25),  # Gare SBB Plaza East
+        (PROP_SION_FLAG_2,     -55.0,   15.0, 0.00, 1.15),  # Place du Midi
+    ]
+    hero_flag_count = len(bldg_flags) + len(plaza_targets)
+    for fkind, fx, fy, fz, fyaw, fscale, fvflags in bldg_flags:
+        add_prop(fkind, fx, fy, fz, fyaw, scale=fscale, vflags=fvflags)
+    for fkind, cx, cz, fyaw, fscale in plaza_targets:
+        fx, fy, fz = _find_open_plaza_spot(cx, cz)
+        fpt = Point(fx, fz)
+        assert not any(raw_bldg_boxes[bi].contains(fpt) for bi in raw_bldg_tree.query(fpt)), f"Street flag inside building at ({fx},{fz})"
+        assert not any(
+            road_carriageway_geoms[ri][0].distance(fpt) < road_carriageway_geoms[ri][1] + 0.30
+            for ri in road_tree.query(fpt.buffer(7.0))
+        ), f"Street flag inside carriageway at ({fx},{fz})"
+        assert abs(fy - _sample_hm_scalar(hm, fx, fz)) < 1e-4, f"Street flag not flush with DEM at ({fx},{fz})"
         add_prop(fkind, fx, fy, fz, fyaw, scale=fscale)
 
     prop_buf = bytearray()
@@ -1312,7 +1441,7 @@ def main() -> None:
     print(
         f"[RDPR] {rdpr_path.name}: {rdpr_path.stat().st_size / 1024:.1f} KiB | totalProps={len(props):,} "
         f"(trellis={trellis_count:,}, shelters={len(shelter_placements)}, mailboxes={min(55, len(mailbox_candidates))}, "
-        f"lanterns={len(props) - trellis_count - len(shelter_placements) - min(55, len(mailbox_candidates)) - len(hero_flags)}, flags={len(hero_flags)})"
+        f"lanterns={len(props) - trellis_count - len(shelter_placements) - min(55, len(mailbox_candidates)) - hero_flag_count}, flags={hero_flag_count})"
     )
 
     total_assets_bytes = sum(p.stat().st_size for p in out_dir.rglob("*") if p.is_file())

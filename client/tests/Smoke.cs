@@ -1960,25 +1960,64 @@ public partial class Smoke : Node
             Check(sionGpuPost < sionCpuPre - 0.8f,
                 $"Expected Sion GPU crater height ({sionGpuPost:F3}m) to depress below pre-crater ({sionCpuPre:F3}m)");
 
-            // Verify CPU-GPU GradedTrack parity <= 0.10m on a resident hillside GradedTrack tile
+            // Verify CPU-GPU GradedTrack parity <= 0.10m across multiple hillside brushes at t = -0.5, 0, +0.5
             if (sionState.SionMap is { Tracks.Count: > 0 } sMap)
             {
+                // Move once over Clavau hillside so steep hillside track tiles are baked in GPU cache, then restore camera
+                Vector3 savedCamPos = _main.Camera.GlobalPosition;
+                Quaternion savedCamQuat = _main.Camera.Quaternion;
+                var clavauCam = new Vector3(732.0f, 186.5f, -1208.0f);
+                _main.Camera.GlobalPosition = clavauCam;
+                _main.Camera.LookAt(new Vector3(950.0f, 175.0f, -1290.0f), Vector3.Up);
+                _main.Terrain.UpdateTileLod(clavauCam);
+                _main.Terrain.Sync(sionState.Terrain, sionState.SionMap);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+                int checkedBrushes = 0;
+                float maxTrackParityErr = 0f;
+                float[] ts = { -0.5f, 0f, +0.5f };
                 foreach (var tb in sMap.Tracks.Brushes)
                 {
-                    sionState.Terrain.MapWorldToTile(tb.X, tb.Z, out int ttx, out int ttz);
-                    if (_main.Terrain.TryGetTileDeltaTextures(ttx, ttz, out _, out _, out _, out _, out _))
+                    if (checkedBrushes >= 12)
                     {
-                        float offX = tb.X - MathF.Sin(tb.RotationRad) * (tb.RadiusZ * 0.45f);
-                        float offZ = tb.Z + MathF.Cos(tb.RotationRad) * (tb.RadiusZ * 0.45f);
-                        float trackCpu = sionState.Terrain.SampleHeight(offX, offZ);
-                        if (_main.Terrain.TrySampleBakedHeight(offX, offZ, out float trackGpu))
-                        {
-                            Check(MathF.Abs(trackGpu - trackCpu) <= 0.10f,
-                                $"Expected GradedTrack GPU height ({trackGpu:F3}m) to match CPU ({trackCpu:F3}m) within 0.10m at ({offX:F1},{offZ:F1})");
-                        }
                         break;
                     }
+                    sionState.Terrain.MapWorldToTile(tb.X, tb.Z, out int ttx, out int ttz);
+                    if (!_main.Terrain.TryGetTileDeltaTextures(ttx, ttz, out _, out _, out _, out _, out _))
+                    {
+                        continue;
+                    }
+                    float cosR = MathF.Cos(tb.RotationRad);
+                    float sinR = MathF.Sin(tb.RotationRad);
+                    bool brushSampled = false;
+                    foreach (float t in ts)
+                    {
+                        float px = tb.X + t * tb.RadiusX * cosR - sinR * (tb.RadiusZ * 0.45f);
+                        float pz = tb.Z + t * tb.RadiusX * sinR + cosR * (tb.RadiusZ * 0.45f);
+                        float trackCpu = sionState.Terrain.SampleHeight(px, pz);
+                        if (_main.Terrain.TrySampleBakedHeight(px, pz, out float trackGpu))
+                        {
+                            float err = MathF.Abs(trackGpu - trackCpu);
+                            if (err > maxTrackParityErr) maxTrackParityErr = err;
+                            Check(err <= 0.10f,
+                                $"Expected GradedTrack GPU height ({trackGpu:F3}m) to match CPU ({trackCpu:F3}m) within 0.10m at t={t:F1} ({px:F1},{pz:F1}) err={err:F4}m");
+                            brushSampled = true;
+                        }
+                    }
+                    if (brushSampled)
+                    {
+                        checkedBrushes++;
+                    }
                 }
+                Check(checkedBrushes >= 6, $"Expected >= 6 hillside GradedTrack brushes verified on GPU, got {checkedBrushes}");
+                GD.Print($"SMOKE INFO: GradedTrack CPU-GPU parity checked={checkedBrushes} brushes (t=-0.5..+0.5), maxErr={maxTrackParityErr:F4}m");
+
+                _main.Camera.GlobalPosition = savedCamPos;
+                _main.Camera.Quaternion = savedCamQuat;
+                _main.Terrain.UpdateTileLod(savedCamPos);
+                _main.Terrain.Sync(sionState.Terrain, sionState.SionMap);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             }
         }
 

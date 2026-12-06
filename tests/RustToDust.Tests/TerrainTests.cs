@@ -490,11 +490,15 @@ namespace RustToDust.Tests
                 new TerrainBrush(0, TerrainBrushKind.GradedTrack, +4f, 0f, 0f, 8f, 2.5f, 0.04f, 0.94f, 0.90f, 0.5f, 0.4f, 0.3f, false)
             });
 
-            // Single-coverage sample at x=-8 vs double-coverage joint sample at x=0 (both at upslope z=+1.0)
-            float hSingle = terrain.SampleHeight(-8f, +1.0f);
-            float hOverlap = terrain.SampleHeight(0f, +1.0f);
-            Assert.True(MathF.Abs(hOverlap - hSingle) <= 0.02f,
-                $"Overlapping GradedTrack joint double-added height: single={hSingle:F3}, overlap={hOverlap:F3}");
+            // Single-coverage sample at x=-8 vs double-coverage joint sample at x=0 across BOTH roadbed (d=0.4) and shoulder/berm (d=0.72, d=0.92 where w < 0.5)
+            float[] testOffsetsZ = { 2.5f * 0.40f, 2.5f * 0.72f, 2.5f * 0.92f };
+            foreach (float oz in testOffsetsZ)
+            {
+                float hSingle = terrain.SampleHeight(-8f, oz);
+                float hOverlap = terrain.SampleHeight(0f, oz);
+                Assert.True(MathF.Abs(hOverlap - hSingle) <= 0.02f,
+                    $"Overlapping GradedTrack joint double-added height at z={oz:F2}: single={hSingle:F3}, overlap={hOverlap:F3}");
+            }
         }
     }
 }

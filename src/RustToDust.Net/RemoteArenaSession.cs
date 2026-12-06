@@ -974,7 +974,7 @@ namespace RustToDust.Net
             }
             if (_viewState.SionMap is { Streets.PopulatedTileCount: > 0 })
             {
-                _predTileSync.SyncStreetWindow(_predWorld, _viewState.SionMap.Streets, local.X, local.Z, halfTileRadius: 1);
+                _predTileSync.SyncStreetWindow(_predWorld, _viewState.SionMap.Streets, local.X, local.Z, halfTileRadius: 1, _viewState.Terrain);
             }
             _predBody = null;
             _predWalker = null;
@@ -1253,7 +1253,7 @@ namespace RustToDust.Net
             }
             if (_viewState.SionMap is { Streets.PopulatedTileCount: > 0 })
             {
-                _predTileSync.SyncStreetWindow(_predWorld, _viewState.SionMap.Streets, local.X, local.Z, halfTileRadius: 1);
+                _predTileSync.SyncStreetWindow(_predWorld, _viewState.SionMap.Streets, local.X, local.Z, halfTileRadius: 1, _viewState.Terrain);
             }
             _predWorld.Step(ArenaSession.FixedDt, subSteps);
             if (local.Grid.Spec.IsWalker && _predWalker is not null)
@@ -1370,6 +1370,10 @@ namespace RustToDust.Net
             if (_predWorld is not null && _viewState.SionTrees is not null)
             {
                 _predTileSync.SyncTreeWindow(_predWorld, _viewState.SionTrees, local.X, local.Z, halfTileRadius: 1);
+            }
+            if (_predWorld is not null && _viewState.SionMap is { Streets.PopulatedTileCount: > 0 })
+            {
+                _predTileSync.SyncStreetWindow(_predWorld, _viewState.SionMap.Streets, local.X, local.Z, halfTileRadius: 1, _viewState.Terrain);
             }
             SpawnLocalPredictionBody(pkt.LocalPos, pkt.LocalRot, pkt.LocalVel, pkt.LocalAngVel);
 
@@ -1795,6 +1799,10 @@ namespace RustToDust.Net
                         {
                             _predTileSync.FlushDirtyTreeTiles(_predWorld, _viewState.SionTrees, maxTilesPerTick: 16);
                         }
+                        if (_predWorld is not null && _viewState.SionMap is { Streets.PopulatedTileCount: > 0 })
+                        {
+                            _predTileSync.FlushDirtyStreetTiles(_predWorld, _viewState.SionMap.Streets, _viewState.Terrain, maxTilesPerTick: 16);
+                        }
                         ReclaimPredWorldTombstones();
                         break;
                     case DropSpawnedEvent ds:
@@ -1992,6 +2000,10 @@ namespace RustToDust.Net
             {
                 ReclaimPredWorldTombstones();
                 _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, LocalContender.X, LocalContender.Z, halfTileRadius: 1);
+                if (_viewState.SionMap is { Streets.PopulatedTileCount: > 0 })
+                {
+                    _predTileSync.FlushDirtyStreetTiles(_predWorld, _viewState.SionMap.Streets, _viewState.Terrain, maxTilesPerTick: 16);
+                }
             }
         }
 

@@ -195,7 +195,12 @@ public partial class WorldPropRenderer : Node3D
         for (int i = 0; i < span.Length; i++)
         {
             ref readonly var p = ref span[i];
-            var basis = new Basis(Vector3.Up, p.YawRad) * Basis.FromScale(new Vector3(p.Scale, p.Scale, p.Scale));
+            var basis = new Basis(Vector3.Up, p.YawRad);
+            if ((p.Kind is SionPropKind.ValaisFlag13Star or SionPropKind.SionFlag2Star) && (p.VariantFlags & 0x80) != 0)
+            {
+                basis *= new Basis(Vector3.Back, -0.22f);
+            }
+            basis *= Basis.FromScale(new Vector3(p.Scale, p.Scale, p.Scale));
             var pos = new Vector3(p.X, p.Y, p.Z);
             _precomputed[i] = new PrecomputedProp
             {
@@ -366,21 +371,25 @@ public partial class WorldPropRenderer : Node3D
     private static ArrayMesh BuildVineTrellisMesh()
     {
         var mb = new MeshBuilder();
-        var woodCol = new Color(0.28f, 0.21f, 0.14f);
-        var vineDark = new Color(0.15f, 0.30f, 0.09f);
-        var vineTop = new Color(0.24f, 0.44f, 0.12f);
+        var woodCol = new Color(0.26f, 0.19f, 0.12f);
+        var wireCol = new Color(0.32f, 0.33f, 0.34f);
+        var vineOlive = new Color(0.20f, 0.35f, 0.11f);
+        var vineEmerald = new Color(0.27f, 0.46f, 0.13f);
+        var vineSunlit = new Color(0.35f, 0.50f, 0.14f);
 
-        // Two vineyard trellis rows (spaced +/- 1.4m across slope, 4.0m long along contour)
-        foreach (float rz in new[] { -1.2f, 1.2f })
+        // Single slim sunlit vineyard trellis row aligned along contour (+X), embedded 0.25m into slope
+        foreach (float sx in new[] { -1.85f, 0.0f, +1.85f })
         {
-            mb.AddBox(new Vector3(-1.90f, 0.65f, rz), new Vector3(0.09f, 1.50f, 0.09f), woodCol);
-            mb.AddBox(new Vector3(+1.90f, 0.65f, rz), new Vector3(0.09f, 1.50f, 0.09f), woodCol);
-            mb.AddBox(new Vector3(0f, 0.55f, rz), new Vector3(3.85f, 0.04f, 0.04f), woodCol);
-            mb.AddBox(new Vector3(0f, 1.05f, rz), new Vector3(3.85f, 0.04f, 0.04f), woodCol);
-            // Leafy vine canopy ribbon
-            mb.AddBox(new Vector3(0f, 0.88f, rz), new Vector3(3.65f, 0.68f, 0.34f), vineDark);
-            mb.AddBox(new Vector3(0f, 1.18f, rz), new Vector3(3.50f, 0.28f, 0.42f), vineTop);
+            mb.AddBox(new Vector3(sx, 0.325f, 0f), new Vector3(0.06f, 1.15f, 0.06f), woodCol);
         }
+        mb.AddBox(new Vector3(0f, 0.42f, 0f), new Vector3(3.75f, 0.025f, 0.025f), wireCol);
+        mb.AddBox(new Vector3(0f, 0.74f, 0f), new Vector3(3.75f, 0.025f, 0.025f), wireCol);
+
+        // Slender airy leafy vine canopy strips (0.22m wide, 0.45..1.15m height)
+        mb.AddBox(new Vector3(0f, 0.61f, 0f), new Vector3(3.55f, 0.32f, 0.22f), vineOlive);
+        mb.AddBox(new Vector3(-1.12f, 0.88f, +0.01f), new Vector3(0.98f, 0.28f, 0.19f), vineEmerald);
+        mb.AddBox(new Vector3(0.0f, 0.94f, -0.01f), new Vector3(1.06f, 0.32f, 0.20f), vineSunlit);
+        mb.AddBox(new Vector3(+1.12f, 0.87f, +0.01f), new Vector3(0.96f, 0.26f, 0.18f), vineEmerald);
         return mb.ToArrayMesh();
     }
 

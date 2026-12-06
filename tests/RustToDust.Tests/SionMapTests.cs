@@ -902,7 +902,7 @@ namespace RustToDust.Tests
                         break;
                     case SionPropKind.ValaisFlag13Star:
                         flagCount++;
-                        if (MathF.Abs(p.X - 752f) <= 2f && MathF.Abs(p.Z - (-1238f)) <= 2f)
+                        if (MathF.Abs(p.X - 747.78f) <= 1.2f && MathF.Abs(p.Z - (-1232.64f)) <= 1.2f && p.Y >= 175.5f)
                         {
                             foundGueriteValaisFlag = true;
                         }
@@ -919,7 +919,7 @@ namespace RustToDust.Tests
             Assert.True(lanternCount >= 300, $"Expected >= 300 street lanterns, got {lanternCount}");
             Assert.Equal(14, flagCount);
             Assert.True(foundGueriteValaisFlag,
-                "Expected 13-star Valais flag mounted at Guérite Brûlefer terrace railing (752, -1238)");
+                "Expected 13-star Valais flag mounted at Guérite Brûlefer SW corner edge (~747.78, -1232.64)");
         }
 
         [Fact]
@@ -977,6 +977,74 @@ namespace RustToDust.Tests
                 $"start=({startX:F2},{startY:F2},{startZ:F2}) terr={terrStart:F2} end=({player.X:F2},{player.Y:F2},{player.Z:F2}) " +
                 $"downHit=({rayDown.Hit},id={rayDown.StableId},y={rayDown.Point.Y:F2},n={rayDown.Normal}) " +
                 $"fwdHit=({rayFwd.Hit},id={rayFwd.StableId},pt={rayFwd.Point},n={rayFwd.Normal})");
+        }
+
+        [Fact]
+        public void ArenaSession_UrbanStreetCrater_DepressesCollisionWalkerAndWheeledGroundAndRepairRestoresIt()
+        {
+            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true);
+            var streets = session.State.SionMap!.Streets;
+
+            // Rue du Grand-Pont urban asphalt carriageway
+            const float cx = -177.5f;
+            const float cz = -278.0f;
+            session.TileSync.EnsureTileRegion(session.World, session.State.Terrain, cx, cz, halfTileRadius: 1);
+            session.TileSync.EnsureStreetTileResidentForWorldPos(session.World, streets, cx, cz, session.State.Terrain);
+
+            float preStreetMaxY = streets.SampleStreetMaxY(cx, cz);
+            Assert.True(float.IsFinite(preStreetMaxY), "Expected Rue du Grand-Pont street deck at (-177.5, -278.0)");
+
+            float preTerrY = session.State.Terrain.SampleHeight(cx, cz);
+            var preRay = session.CastWorldRayClosest(new Vector3(cx, preTerrY + 4f, cz), new Vector3(0f, -8f, 0f));
+            Assert.True(preRay.Hit && Box3DPhysicsTileSync.IsStreetTileStableId(preRay.StableId));
+            var preWalkerHit = WalkerLocomotion.SampleGroundAt(session.State.Terrain, session.World, cx, cz, preTerrY + 4f);
+            float preWheeledGround = preTerrY;
+            float preDeck = preStreetMaxY + MathF.Min(0f, session.State.Terrain.SampleDeltaHeight(cx, cz));
+            if (preDeck > preWheeledGround) preWheeledGround += MathF.Min(0.45f, preDeck - preWheeledGround);
+
+            // Stamp combat crater onto Rue du Grand-Pont and flush dirty street/terrain tiles
+            session.State.ApplyTerrainStamp(new TerrainStampEvent
+            {
+                Kind = (byte)TerrainStampKind.Crater,
+                X = cx,
+                Z = cz,
+                Radius = 3.4f,
+                Depth = 1.1f
+            }, recordInLedger: true);
+            session.TileSync.FlushDirtyHeightfields(session.World, session.State.Terrain, maxTilesPerTick: 16);
+            session.TileSync.FlushDirtyStreetTiles(session.World, streets, session.State.Terrain, maxTilesPerTick: 16);
+
+            float postTerrY = session.State.Terrain.SampleHeight(cx, cz);
+            Assert.True(postTerrY < preTerrY - 0.85f, $"Expected terrain height to depress >0.85m, got {preTerrY:F2}->{postTerrY:F2}");
+
+            var postRay = session.CastWorldRayClosest(new Vector3(cx, preTerrY + 4f, cz), new Vector3(0f, -8f, 0f));
+            Assert.True(postRay.Hit && Box3DPhysicsTileSync.IsStreetTileStableId(postRay.StableId),
+                $"Expected cratered street collision trace to hit street mesh, got hit={postRay.Hit} id={postRay.StableId}");
+            Assert.True(postRay.Point.Y < preRay.Point.Y - 0.75f,
+                $"Expected cratered street collision Y to depress >0.75m, got {preRay.Point.Y:F2}->{postRay.Point.Y:F2}");
+
+            var postWalkerHit = WalkerLocomotion.SampleGroundAt(session.State.Terrain, session.World, cx, cz, preTerrY + 4f);
+            Assert.True(postWalkerHit.SurfaceY < preWalkerHit.SurfaceY - 0.75f,
+                $"Expected WalkerLocomotion.SampleGroundAt to depress >0.75m into street crater, got {preWalkerHit.SurfaceY:F2}->{postWalkerHit.SurfaceY:F2}");
+
+            // Wheeled suspension continuity: SampleStreetMaxY + negative delta must depress instead of floating at preStreetMaxY
+            float postWheeledDeck = streets.SampleStreetMaxY(cx, cz);
+            float dh = session.State.Terrain.SampleDeltaHeight(cx, cz);
+            Assert.True(dh < -0.85f, $"Expected negative delta height inside crater, got {dh:F2}");
+            postWheeledDeck += dh;
+            float postWheeledGround = postTerrY;
+            if (postWheeledDeck > postWheeledGround) postWheeledGround += MathF.Min(0.45f, postWheeledDeck - postWheeledGround);
+            Assert.True(postWheeledGround < preWheeledGround - 0.75f,
+                $"Expected wheeled street ground height to depress >0.75m, got {preWheeledGround:F2}->{postWheeledGround:F2}");
+
+            // RepairArenaScars must restore street collision, walker ground, and wheeled ground height
+            session.RepairArenaScars();
+            var repairedRay = session.CastWorldRayClosest(new Vector3(cx, preTerrY + 4f, cz), new Vector3(0f, -8f, 0f));
+            Assert.True(repairedRay.Hit);
+            Assert.InRange(MathF.Abs(repairedRay.Point.Y - preRay.Point.Y), 0f, 0.05f);
+            var repairedWalker = WalkerLocomotion.SampleGroundAt(session.State.Terrain, session.World, cx, cz, preTerrY + 4f);
+            Assert.InRange(MathF.Abs(repairedWalker.SurfaceY - preWalkerHit.SurfaceY), 0f, 0.05f);
+            Assert.Equal(0f, session.State.Terrain.SampleDeltaHeight(cx, cz), precision: 3);
         }
     }
 }

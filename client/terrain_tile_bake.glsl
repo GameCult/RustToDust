@@ -61,6 +61,7 @@ void main() {
     float totalScorch = 0.0;
     float trackDhAccum = 0.0;
     float trackGeomWAccum = 0.0;
+    float trackMaxGeomW = 0.0;
     float baseH = isSion ? sampleBaseDem(wx, wz) : 0.0;
     vec3 albedoAcc = u_params.baseColorAndGutter.rgb;
     float deltaBlendAcc = isSion ? 0.0 : 1.0;
@@ -100,8 +101,10 @@ void main() {
 
             float gradeWeight = clamp((b.matColor.w - 8.0) * 2.0, 0.0, 1.0);
             float dhTrack = (hAxis + b.radDelta.z - baseH) * (bedW * gradeWeight) + 0.22 * bermW * gradeWeight;
+            float geomW = max(bedW, bermW);
             trackDhAccum += dhTrack;
-            trackGeomWAccum += max(bedW, bermW);
+            trackGeomWAccum += geomW;
+            trackMaxGeomW = max(trackMaxGeomW, geomW);
 
             float grit = fract(sin(dot(floor(vec2(wx, wz) * 4.0), vec2(12.9898, 78.233))) * 43758.5453);
             vec3 trackCol = mix(b.matColor.rgb * 0.88, b.matColor.rgb * 1.12, grit);
@@ -220,7 +223,7 @@ void main() {
     }
 
     if (trackGeomWAccum > 1e-5) {
-        totalDh += trackDhAccum / max(1.0, trackGeomWAccum);
+        totalDh += (trackDhAccum / trackGeomWAccum) * trackMaxGeomW;
     }
 
     float roughness = clamp(0.88 + totalDg, 0.35, 1.0);

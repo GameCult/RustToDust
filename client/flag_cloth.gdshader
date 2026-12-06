@@ -71,28 +71,25 @@ void fragment() {
 	vec3 col;
 
 	if (flag_kind == 0) {
-		// Valais 13-Star Flag: white left / red right + 4 + 2 + 1 (split) + 2 + 4 = 13 stars
+		// Canonical Canton Valais 13-Star Flag: white hoist / red fly + 4 (red) + 5 (split) + 4 (white) = 13 stars
 		bool on_right = v_uv.x >= 0.5;
 		col = on_right ? red_col : white_col;
 		float aspect = 1.5;
 		vec2 p_aspect = vec2(v_uv.x * aspect, v_uv.y);
-		float star_r = 0.068;
+		float star_r = 0.066;
 
 		float d = 10.0;
-		// Left column (4) & right column (4)
+		// Left red column (4 stars) & right white column (4 stars)
 		for (int i = 0; i < 4; i++) {
 			float sy = 0.20 + float(i) * 0.20;
 			d = min(d, sd_star5(p_aspect - vec2(0.24 * aspect, sy), star_r, 0.42));
 			d = min(d, sd_star5(p_aspect - vec2(0.76 * aspect, sy), star_r, 0.42));
 		}
-		// Inner columns (2 + 2)
-		for (int i = 0; i < 2; i++) {
-			float sy = 0.30 + float(i) * 0.40;
-			d = min(d, sd_star5(p_aspect - vec2(0.37 * aspect, sy), star_r, 0.42));
-			d = min(d, sd_star5(p_aspect - vec2(0.63 * aspect, sy), star_r, 0.42));
+		// Center split column (5 stars along seam, half red / half white)
+		for (int i = 0; i < 5; i++) {
+			float sy = 0.14 + float(i) * 0.18;
+			d = min(d, sd_star5(p_aspect - vec2(0.50 * aspect, sy), star_r, 0.42));
 		}
-		// Center seam split star (1)
-		d = min(d, sd_star5(p_aspect - vec2(0.50 * aspect, 0.50), star_r, 0.42));
 
 		if (d < 0.0) {
 			col = on_right ? white_col : red_col;

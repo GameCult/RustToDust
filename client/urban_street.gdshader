@@ -113,7 +113,7 @@ void fragment() {
 			alb *= mix(1.0, 0.90, tire_wear * 0.5);
 			rough = mix(0.76, 0.88, agg);
 
-			if ((v_feat & 16) != 0 && abs(v_m) < 0.075 && fract(u_m / 9.0) < 0.38) {
+			if ((v_feat & 16) != 0 && (v_feat & 3) == 0 && abs(v_m) < 0.075 && fract(u_m / 9.0) < 0.38) {
 				alb = vec3(0.76, 0.76, 0.73);
 				rough = 0.64;
 			}
@@ -181,11 +181,16 @@ void fragment() {
 		if ((v_surf == 0 || v_surf == 1 || v_surf == 4) && (v_feat & 64) == 0) {
 			vec3 swiss_yellow = vec3(0.913, 0.539, 0.018);
 			vec3 swiss_blue = vec3(0.014, 0.105, 0.390);
-			if ((v_feat & 3) != 0 && abs(v_m) < (w_road - 0.25)) {
-				// Zebra crosswalk bars
-				if (fract(v_m * 1.15) < 0.52) {
-					alb = mix(alb, swiss_yellow, 0.94);
-					rough = 0.60;
+			if ((v_feat & 3) != 0 && abs(v_m) < (w_road - 0.20)) {
+				// Discrete 3.5m longitudinal zebra crosswalk band + crisp transverse white stop bar
+				if (u_m >= 0.15 && u_m <= 3.65 && abs(v_m) < (w_road - 0.25)) {
+					if (fract(v_m * 1.15) < 0.52) {
+						alb = mix(alb, swiss_yellow, 0.94);
+						rough = 0.60;
+					}
+				} else if (u_m >= 3.80 && u_m <= 3.98) {
+					alb = mix(alb, vec3(0.84, 0.84, 0.81), 0.94);
+					rough = 0.62;
 				}
 			}
 			if ((v_feat & 4) != 0) {

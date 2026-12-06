@@ -185,6 +185,10 @@ namespace RustToDust.Ymir
             {
                 _tileSync.FlushDirtyTreeTiles(_world, State.SionTrees, maxTilesPerTick: 256);
             }
+            if (State.SionMap is { Streets.PopulatedTileCount: > 0 })
+            {
+                _tileSync.FlushDirtyStreetTiles(_world, State.SionMap.Streets, State.Terrain, maxTilesPerTick: 256);
+            }
         }
 
         public static bool IsStaticWorldStableId(ulong stableId) =>
@@ -994,7 +998,7 @@ namespace RustToDust.Ymir
                     tileSync.SyncNeededTreeTiles(world, state.SionTrees, needed, immediate);
                     Span<bool> streetNeeded = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
                     MarkStreetOccupancyTiles(state, streetNeeded);
-                    tileSync.SyncNeededStreetTiles(world, sion.Streets, streetNeeded, immediate);
+                    tileSync.SyncNeededStreetTiles(world, sion.Streets, streetNeeded, immediate, terrain: state.Terrain);
                 }
 
                 ulong boxId = StaticBoxStableIdBase;
@@ -1100,7 +1104,7 @@ namespace RustToDust.Ymir
                     {
                         _tileSync.EnsureTileRegion(_world, State.Terrain, c.X, c.Z, halfTileRadius: 1);
                         _tileSync.EnsureBuildingTileResidentForWorldPos(_world, State.SionCity, c.X, c.Z);
-                        _tileSync.EnsureStreetTileResidentForWorldPos(_world, State.SionMap?.Streets, c.X, c.Z);
+                        _tileSync.EnsureStreetTileResidentForWorldPos(_world, State.SionMap?.Streets, c.X, c.Z, State.Terrain);
                         _tileSync.EnsureTreeTileResident(_world, State.SionTrees,
                             Math.Clamp((int)MathF.Floor((c.X + SionTreeCatalog.ArenaHalfExtent) / SionTreeCatalog.TileSizeMeters), 0, SionTreeCatalog.TileGrid - 1),
                             Math.Clamp((int)MathF.Floor((c.Z + SionTreeCatalog.ArenaHalfExtent) / SionTreeCatalog.TileSizeMeters), 0, SionTreeCatalog.TileGrid - 1));
@@ -1109,7 +1113,7 @@ namespace RustToDust.Ymir
                     {
                         _tileSync.EnsureTileRegion(_world, State.Terrain, c.X, c.Z, halfTileRadius: 0);
                         _tileSync.EnsureBuildingTileResidentForWorldPos(_world, State.SionCity, c.X, c.Z);
-                        _tileSync.EnsureStreetTileResidentForWorldPos(_world, State.SionMap?.Streets, c.X, c.Z);
+                        _tileSync.EnsureStreetTileResidentForWorldPos(_world, State.SionMap?.Streets, c.X, c.Z, State.Terrain);
                     }
                 }
                 SpawnContenderBody(c);
@@ -1311,7 +1315,8 @@ namespace RustToDust.Ymir
             {
                 Span<bool> streetNeeded = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
                 MarkStreetOccupancyTiles(State, streetNeeded);
-                _tileSync.SyncNeededStreetTiles(_world, State.SionMap.Streets, streetNeeded, immediate, maxNewPrefetchPerTick: 1);
+                _tileSync.SyncNeededStreetTiles(_world, State.SionMap.Streets, streetNeeded, immediate, maxNewPrefetchPerTick: 1, State.Terrain);
+                _tileSync.FlushDirtyStreetTiles(_world, State.SionMap.Streets, State.Terrain, maxTilesPerTick: 4);
             }
             if (_world.FreeBodySlots < 64)
             {
@@ -2616,6 +2621,14 @@ namespace RustToDust.Ymir
             else if (isSion && streets is not null && centerGap <= 1.5f)
             {
                 float streetY = streets.SampleStreetMaxY(pos.X, pos.Z);
+                if (float.IsFinite(streetY))
+                {
+                    float dh = terrain.SampleDeltaHeight(pos.X, pos.Z);
+                    if (dh < 0f)
+                    {
+                        streetY += dh;
+                    }
+                }
                 if (streetY > ghCenterRaw)
                 {
                     streetLift = MathF.Min(0.45f, streetY - ghCenterRaw);

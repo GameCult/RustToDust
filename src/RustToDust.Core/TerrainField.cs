@@ -51,35 +51,21 @@ namespace RustToDust.Core
             float SinR,
             float InvRx,
             float InvRz,
-            float MaxRadiusSq,
-            float TrackHStart,
-            float TrackHMid,
-            float TrackHEnd)
+            float MaxRadiusSq)
         {
-            public static BrushPrecomp From(in TerrainBrush b, TerrainField field)
+            public static BrushPrecomp From(in TerrainBrush b)
             {
                 float cosR = MathF.Cos(b.RotationRad);
                 float sinR = MathF.Sin(b.RotationRad);
                 float maxR = b.Kind == TerrainBrushKind.GradedTrack
                     ? MathF.Max(0.1f, b.RadiusX + b.RadiusZ)
                     : MathF.Max(0.1f, MathF.Max(b.RadiusX, b.RadiusZ));
-                float hStart = 0f, hMid = 0f, hEnd = 0f;
-                if (b.Kind == TerrainBrushKind.GradedTrack)
-                {
-                    float halfLen = MathF.Max(0.1f, b.RadiusX);
-                    hStart = field.SampleBaseHeight(b.X - halfLen * cosR, b.Z - halfLen * sinR);
-                    hMid = field.SampleBaseHeight(b.X, b.Z);
-                    hEnd = field.SampleBaseHeight(b.X + halfLen * cosR, b.Z + halfLen * sinR);
-                }
                 return new BrushPrecomp(
                     cosR,
                     sinR,
                     1f / MathF.Max(0.1f, b.RadiusX),
                     1f / MathF.Max(0.1f, b.RadiusZ),
-                    maxR * maxR,
-                    hStart,
-                    hMid,
-                    hEnd);
+                    maxR * maxR);
             }
         }
 
@@ -536,7 +522,7 @@ namespace RustToDust.Core
                             HeightDelta = -newDepth
                         };
                         _brushes[i] = updated;
-                        _brushPrecomps[i] = BrushPrecomp.From(in updated, this);
+                        _brushPrecomps[i] = BrushPrecomp.From(in updated);
                         RegisterBrushInTiles(i, in updated, incrementTileVersion: true);
                     }
                     return;
@@ -665,6 +651,35 @@ namespace RustToDust.Core
             return 0f;
         }
 
+        public float SampleDeltaHeight(float x, float z)
+        {
+            if (_brushes.Count == 0)
+            {
+                return 0f;
+            }
+            return SampleHeight(x, z) - SampleBaseHeight(x, z);
+        }
+
+        public void CopyTileDynamicStructuralBounds(int tx, int tz, List<(float MinX, float MaxX, float MinZ, float MaxZ)> dst)
+        {
+            dst.Clear();
+            if ((uint)tx >= (uint)TileGridCount || (uint)tz >= (uint)TileGridCount)
+            {
+                return;
+            }
+            var list = _tileBrushIndices[tx, tz];
+            for (int i = 0; i < list.Count; i++)
+            {
+                var b = _brushes[list[i]];
+                if (!b.Dynamic || b.Kind == TerrainBrushKind.Track || b.Kind == TerrainBrushKind.Scorch)
+                {
+                    continue;
+                }
+                float ext = MathF.Max(b.RadiusX, b.RadiusZ) + 0.5f;
+                dst.Add((b.X - ext, b.X + ext, b.Z - ext, b.Z + ext));
+            }
+        }
+
         public float SampleHeight(float x, float z)
         {
             float half = MapHalfExtent;
@@ -680,6 +695,7 @@ namespace RustToDust.Core
                 float rubbleDelta = 0f;
                 float trackDhAccum = 0f;
                 float trackGeomWAccum = 0f;
+                float trackMaxGeomW = 0f;
                 for (int i = 0; i < indices.Count; i++)
                 {
                     int idx = indices[i];
@@ -689,6 +705,7 @@ namespace RustToDust.Core
                         EvaluateGradedTrackFast(in b, _brushPrecomps[idx], cx, cz, h, out float tdh, out float tw);
                         trackDhAccum += tdh;
                         trackGeomWAccum += tw;
+                        if (tw > trackMaxGeomW) trackMaxGeomW = tw;
                         continue;
                     }
                     float dh = EvaluateBrushHeightFast(in b, _brushPrecomps[idx], cx, cz);
@@ -703,7 +720,7 @@ namespace RustToDust.Core
                 }
                 if (trackGeomWAccum > 1e-5f)
                 {
-                    h += trackDhAccum / MathF.Max(1f, trackGeomWAccum);
+                    h += (trackDhAccum / trackGeomWAccum) * trackMaxGeomW;
                 }
                 if (rubbleDelta > 0f)
                 {
@@ -772,6 +789,7 @@ namespace RustToDust.Core
                         float wx = -half + (gx0 + lx) * step;
                         float trackDhAccum = 0f;
                         float trackGeomWAccum = 0f;
+                        float trackMaxGeomW = 0f;
                         for (int bi = 0; bi < tileBrushes.Count; bi++)
                         {
                             int bIdx = tileBrushes[bi];
@@ -785,13 +803,14 @@ namespace RustToDust.Core
                                 EvaluateGradedTrackFast(in b, _brushPrecomps[bIdx], wx, wz, baseH, out float tdh, out float tw);
                                 trackDhAccum += tdh;
                                 trackGeomWAccum += tw;
+                                if (tw > trackMaxGeomW) trackMaxGeomW = tw;
                                 continue;
                             }
                             h += EvaluateBrushHeightFast(in b, _brushPrecomps[bIdx], wx, wz);
                         }
                         if (trackGeomWAccum > 1e-5f)
                         {
-                            h += trackDhAccum / MathF.Max(1f, trackGeomWAccum);
+                            h += (trackDhAccum / trackGeomWAccum) * trackMaxGeomW;
                         }
                     }
 
@@ -883,7 +902,7 @@ namespace RustToDust.Core
                 int idx = _brushes.Count;
                 var b = staticBrushes[i];
                 _brushes.Add(b);
-                _brushPrecomps.Add(BrushPrecomp.From(in b, this));
+                _brushPrecomps.Add(BrushPrecomp.From(in b));
                 RegisterBrushInTiles(idx, in b, incrementTileVersion: false);
             }
         }
@@ -1053,10 +1072,10 @@ namespace RustToDust.Core
                 return;
             }
 
-            float t = Math.Clamp(lx / halfLen, -1f, 1f);
-            float hAxis = t <= 0f
-                ? p.TrackHMid + (p.TrackHMid - p.TrackHStart) * t
-                : p.TrackHMid + (p.TrackHEnd - p.TrackHMid) * t;
+            float sAlong = Math.Clamp(lx, -halfLen, halfLen);
+            float px = b.X + sAlong * p.CosR;
+            float pz = b.Z + sAlong * p.SinR;
+            float hAxis = SampleBaseHeight(px, pz);
 
             float tBed = Math.Clamp((d - 0.55f) / 0.37f, 0f, 1f);
             float bedW = 1f - tBed * tBed * (3f - 2f * tBed);
@@ -1166,7 +1185,7 @@ namespace RustToDust.Core
             var brush = template with { Id = _nextBrushId++ };
             int index = _brushes.Count;
             _brushes.Add(brush);
-            _brushPrecomps.Add(BrushPrecomp.From(in brush, this));
+            _brushPrecomps.Add(BrushPrecomp.From(in brush));
             RegisterBrushInTiles(index, in brush, incrementTileVersion: true);
             if (brush.Dynamic)
             {
@@ -1184,7 +1203,7 @@ namespace RustToDust.Core
                 var prev = _brushes[slot];
                 UnregisterBrushFromTiles(slot, in prev);
                 _brushes[slot] = brush;
-                _brushPrecomps[slot] = BrushPrecomp.From(in brush, this);
+                _brushPrecomps[slot] = BrushPrecomp.From(in brush);
                 RegisterBrushInTiles(slot, in brush, incrementTileVersion: true);
                 _dynamicDecalSlots.Enqueue(slot);
                 return brush;
@@ -1192,7 +1211,7 @@ namespace RustToDust.Core
 
             int index = _brushes.Count;
             _brushes.Add(brush);
-            _brushPrecomps.Add(BrushPrecomp.From(in brush, this));
+            _brushPrecomps.Add(BrushPrecomp.From(in brush));
             RegisterBrushInTiles(index, in brush, incrementTileVersion: true);
             _dynamicDecalSlots.Enqueue(index);
             CombatScarCount++;
