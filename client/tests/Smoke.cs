@@ -3979,7 +3979,7 @@ public partial class Smoke : Node
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
 
         predeleteWorldEnv.Compositor = null;
-        predeleteComp.CompositorEffects.Clear();
+        predeleteComp.CompositorEffects = new Godot.Collections.Array<CompositorEffect>();
         predeleteVp.QueueFree();
         predeleteComp = null!;
         predeleteWorldEnv = null!;
@@ -3988,6 +3988,7 @@ public partial class Smoke : Node
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
+        GC.WaitForPendingFinalizers();
         RenderingServer.ForceSync();
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
     }

@@ -120,6 +120,7 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
     private readonly Texture3Drd? _flowTexRd;
     private readonly VolumetricCompositorEffect? _flowBoundsSource;
     private readonly object _snapshotLock = new();
+    private readonly object _rdDisposeLock = new();
     private readonly RenderSnapshot _snapshot = new();
 
     private RenderingDevice? _rd;
@@ -1017,45 +1018,17 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         Enabled = false;
         GroundCoverActive = false;
 
-        if (_rd is not RenderingDevice rd)
+        RenderingDevice? rd;
+        List<Rid> fbRids;
+        List<Rid> otherRids;
+        lock (_rdDisposeLock)
         {
-            _rd = null;
-            return;
-        }
-
-        for (int i = 0; i < _viewFramebuffers.Count; i++)
-        {
-            Rid fb = _viewFramebuffers[i].FbRid;
-            if (fb.IsValid && rd.FramebufferIsValid(fb))
+            if (!TryDrainRdRidsLocked(out rd, out fbRids, out otherRids))
             {
-                rd.FreeRid(fb);
+                return;
             }
         }
-        _viewFramebuffers.Clear();
-        _cachedFbFormat = RenderingDevice.InvalidFormatId;
-
-        FreeIfValid(rd, ref _renderPipeRid);
-        FreeIfValid(rd, ref _cullPipeRid);
-        FreeIfValid(rd, ref _renderShaderRid);
-        FreeIfValid(rd, ref _cullShaderRid);
-
-        // Free vertex/index arrays before their backing buffers
-        FreeIfValid(rd, ref _vertexArrayRid);
-        FreeIfValid(rd, ref _indexArrayRid);
-        FreeIfValid(rd, ref _vertexBufferRid);
-        FreeIfValid(rd, ref _indexBufferRid);
-
-        FreeIfValid(rd, ref _frameUboRid);
-        FreeIfValid(rd, ref _indirectSsboRid);
-        FreeIfValid(rd, ref _instanceSsboRid);
-        FreeIfValid(rd, ref _linearSamplerRid);
-        FreeIfValid(rd, ref _nearestSamplerRid);
-        FreeIfValid(rd, ref _fallbackR8Rid);
-        FreeIfValid(rd, ref _fallbackRgba8Rid);
-        FreeIfValid(rd, ref _fallbackR16fRid);
-        FreeIfValid(rd, ref _fallbackFlow3dRid);
-
-        _rd = null;
+        FreeDrainedRidsOnRenderThread(rd!, fbRids, otherRids);
     }
 
     public override void _Notification(int what)
@@ -1064,92 +1037,121 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         {
             return;
         }
-
         _rdInitialized = false;
         Enabled = false;
         GroundCoverActive = false;
-
-        if (_rd is RenderingDevice rd)
-        {
-            var fbRids = new List<Rid>(_viewFramebuffers.Count);
-            for (int i = 0; i < _viewFramebuffers.Count; i++)
-            {
-                if (_viewFramebuffers[i].FbRid.IsValid)
-                {
-                    fbRids.Add(_viewFramebuffers[i].FbRid);
-                }
-            }
-            _viewFramebuffers.Clear();
-            _cachedFbFormat = RenderingDevice.InvalidFormatId;
-
-            var rids = new List<Rid>(18)
-            {
-                _renderPipeRid,
-                _cullPipeRid,
-                _renderShaderRid,
-                _cullShaderRid,
-                _vertexArrayRid,
-                _indexArrayRid,
-                _vertexBufferRid,
-                _indexBufferRid,
-                _frameUboRid,
-                _indirectSsboRid,
-                _instanceSsboRid,
-                _linearSamplerRid,
-                _nearestSamplerRid,
-                _fallbackR8Rid,
-                _fallbackRgba8Rid,
-                _fallbackR16fRid,
-                _fallbackFlow3dRid
-            };
-
-            _renderPipeRid = new Rid();
-            _cullPipeRid = new Rid();
-            _renderShaderRid = new Rid();
-            _cullShaderRid = new Rid();
-            _vertexArrayRid = new Rid();
-            _indexArrayRid = new Rid();
-            _vertexBufferRid = new Rid();
-            _indexBufferRid = new Rid();
-            _frameUboRid = new Rid();
-            _indirectSsboRid = new Rid();
-            _instanceSsboRid = new Rid();
-            _linearSamplerRid = new Rid();
-            _nearestSamplerRid = new Rid();
-            _fallbackR8Rid = new Rid();
-            _fallbackRgba8Rid = new Rid();
-            _fallbackR16fRid = new Rid();
-            _fallbackFlow3dRid = new Rid();
-            _rd = null;
-
-            RenderingServer.CallOnRenderThread(Callable.From(() =>
-            {
-                for (int i = 0; i < fbRids.Count; i++)
-                {
-                    Rid fb = fbRids[i];
-                    if (fb.IsValid && rd.FramebufferIsValid(fb))
-                    {
-                        rd.FreeRid(fb);
-                    }
-                }
-                for (int i = 0; i < rids.Count; i++)
-                {
-                    Rid rid = rids[i];
-                    if (rid.IsValid)
-                    {
-                        rd.FreeRid(rid);
-                    }
-                }
-            }));
-        }
+        ScheduleDisposeCapturedRids();
     }
 
-    private static void FreeIfValid(RenderingDevice rd, ref Rid rid)
+    protected override void Dispose(bool disposing)
     {
-        if (rid.IsValid)
+        _rdInitialized = false;
+        GroundCoverActive = false;
+        ScheduleDisposeCapturedRids();
+        base.Dispose(disposing);
+    }
+
+    private void ScheduleDisposeCapturedRids()
+    {
+        RenderingDevice? rd;
+        List<Rid> fbRids;
+        List<Rid> otherRids;
+        lock (_rdDisposeLock)
         {
-            rd.FreeRid(rid);
-            rid = new Rid();
+            if (!TryDrainRdRidsLocked(out rd, out fbRids, out otherRids))
+            {
+                return;
+            }
+        }
+
+        if (RenderingServer.Singleton is null)
+        {
+            return;
+        }
+
+        RenderingServer.CallOnRenderThread(Callable.From(() => FreeDrainedRidsOnRenderThread(rd!, fbRids, otherRids)));
+    }
+
+    private bool TryDrainRdRidsLocked(out RenderingDevice? rd, out List<Rid> fbRids, out List<Rid> otherRids)
+    {
+        rd = _rd;
+        if (rd is null)
+        {
+            fbRids = new List<Rid>(0);
+            otherRids = new List<Rid>(0);
+            return false;
+        }
+
+        fbRids = new List<Rid>(_viewFramebuffers.Count);
+        for (int i = 0; i < _viewFramebuffers.Count; i++)
+        {
+            if (_viewFramebuffers[i].FbRid.IsValid)
+            {
+                fbRids.Add(_viewFramebuffers[i].FbRid);
+            }
+        }
+        _viewFramebuffers.Clear();
+        _cachedFbFormat = RenderingDevice.InvalidFormatId;
+
+        otherRids = new List<Rid>(18)
+        {
+            _renderPipeRid,
+            _cullPipeRid,
+            _renderShaderRid,
+            _cullShaderRid,
+            _vertexArrayRid,
+            _indexArrayRid,
+            _vertexBufferRid,
+            _indexBufferRid,
+            _frameUboRid,
+            _indirectSsboRid,
+            _instanceSsboRid,
+            _linearSamplerRid,
+            _nearestSamplerRid,
+            _fallbackR8Rid,
+            _fallbackRgba8Rid,
+            _fallbackR16fRid,
+            _fallbackFlow3dRid
+        };
+
+        _renderPipeRid = new Rid();
+        _cullPipeRid = new Rid();
+        _renderShaderRid = new Rid();
+        _cullShaderRid = new Rid();
+        _vertexArrayRid = new Rid();
+        _indexArrayRid = new Rid();
+        _vertexBufferRid = new Rid();
+        _indexBufferRid = new Rid();
+        _frameUboRid = new Rid();
+        _indirectSsboRid = new Rid();
+        _instanceSsboRid = new Rid();
+        _linearSamplerRid = new Rid();
+        _nearestSamplerRid = new Rid();
+        _fallbackR8Rid = new Rid();
+        _fallbackRgba8Rid = new Rid();
+        _fallbackR16fRid = new Rid();
+        _fallbackFlow3dRid = new Rid();
+        _rd = null;
+        return true;
+    }
+
+    private static void FreeDrainedRidsOnRenderThread(RenderingDevice rd, List<Rid> fbRids, List<Rid> otherRids)
+    {
+        for (int i = 0; i < fbRids.Count; i++)
+        {
+            Rid fb = fbRids[i];
+            if (fb.IsValid && rd.FramebufferIsValid(fb))
+            {
+                rd.FreeRid(fb);
+            }
+        }
+        for (int i = 0; i < otherRids.Count; i++)
+        {
+            Rid rid = otherRids[i];
+            if (rid.IsValid)
+            {
+                rd.FreeRid(rid);
+            }
         }
     }
 }
