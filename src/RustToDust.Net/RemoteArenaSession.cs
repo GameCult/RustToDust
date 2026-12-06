@@ -52,9 +52,12 @@ namespace RustToDust.Net
 
         private MatchState _viewState;
         private Box3DSoaWorld? _predWorld;
+        private readonly Box3DPhysicsTileSync _predTileSync = new();
         private Box3DSoaBodyHandle? _predBody;
         private WalkerState? _predWalker;
         private string _predChassisId = string.Empty;
+
+        public Box3DPhysicsTileSync PredTileSync => _predTileSync;
 
         private Vector3 _predErrorPos;
         private Quaternion _predErrorRot = Quaternion.Identity;
@@ -518,7 +521,7 @@ namespace RustToDust.Net
                 var staticHit = _predWorld.CastRayClosest(
                     (origin.X, origin.Y, origin.Z),
                     (translation.X, translation.Y, translation.Z));
-                if (staticHit.Hit && staticHit.StableId < ArenaSession.ContenderStableIdBase)
+                if (staticHit.Hit && ArenaSession.IsStaticWorldStableId(staticHit.StableId))
                 {
                     bestFrac = staticHit.Fraction;
                     best = new ClientRayHit(
@@ -854,6 +857,12 @@ namespace RustToDust.Net
             _timeSinceLastPhysicsPodStep = 0f;
             _physicsPodSteppingActive = false;
 
+            if (dto.PersistentScars is { Length: > 0 })
+            {
+                var snap = ArenaScarLedger.DecompressSnapshot(dto.PersistentScars);
+                _viewState.ApplyPersistentScars(snap);
+            }
+
             for (int i = 0; i < dto.TerrainStamps.Count; i++)
             {
                 ApplyTerrainStamp(dto.TerrainStamps[i]);
@@ -948,12 +957,17 @@ namespace RustToDust.Net
         {
             _predWorld?.Dispose();
             _predWorld = new Box3DSoaWorld(capacity: 256, gravityX: 0f, gravityY: -20f, gravityZ: 0f);
-            ArenaSession.BuildStaticArena(_predWorld, _viewState);
+            _predTileSync.Reset();
+            ArenaSession.BuildStaticArena(_predWorld, _viewState, _predTileSync, warmAllActors: false);
+            var local = LocalContender;
+            if (_viewState.Terrain.IsHeightmapMode)
+            {
+                _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, local.X, local.Z, halfTileRadius: 1);
+            }
             _predBody = null;
             _predWalker = null;
             _predChassisId = string.Empty;
 
-            var local = LocalContender;
             var q = NormalizeQuat(new Quaternion(local.CurrRotX, local.CurrRotY, local.CurrRotZ, local.CurrRotW));
             SpawnLocalPredictionBody(new Vector3(local.X, local.Y, local.Z), q, Vector3.Zero, Vector3.Zero);
         }
@@ -1184,6 +1198,10 @@ namespace RustToDust.Net
                 ArenaSession.FixedDt,
                 injectEngineHeat: false,
                 world: _predWorld);
+            if (_viewState.Terrain.IsHeightmapMode)
+            {
+                _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, local.X, local.Z, halfTileRadius: 1);
+            }
             _predWorld.Step(ArenaSession.FixedDt, subSteps);
             ArenaSession.SyncContenderPoseFromLane(local, _predWorld.View, _predBody.Value.Lane, _predWalker);
         }
@@ -1273,6 +1291,10 @@ namespace RustToDust.Net
             local.VelY = pkt.LocalVel.Y;
             local.VelZ = pkt.LocalVel.Z;
             local.TargetHoverAltAgl = pkt.LocalTargetHoverAltAgl;
+            if (_predWorld is not null && _viewState.Terrain.IsHeightmapMode)
+            {
+                _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, local.X, local.Z, halfTileRadius: 1);
+            }
             SpawnLocalPredictionBody(pkt.LocalPos, pkt.LocalRot, pkt.LocalVel, pkt.LocalAngVel);
 
             if (local.Lifecycle == ContenderLifecycle.Deploying &&
@@ -1632,6 +1654,13 @@ namespace RustToDust.Net
                     case TerrainStampEvent stamp:
                         ApplyTerrainStamp(stamp);
                         break;
+                    case ArenaRepairEvent:
+                        _viewState.RepairArenaScars();
+                        if (_predWorld is not null && _viewState.Terrain.IsHeightmapMode)
+                        {
+                            _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, LocalContender.X, LocalContender.Z, halfTileRadius: 1);
+                        }
+                        break;
                     case DropSpawnedEvent ds:
                         _viewState.ApplyReplicatedDropSpawned(
                             ds.DropId, ds.X, ds.Z,
@@ -1793,17 +1822,10 @@ namespace RustToDust.Net
 
         private void ApplyTerrainStamp(TerrainStampEvent stamp)
         {
-            switch ((TerrainStampKind)stamp.Kind)
+            _viewState.ApplyTerrainStamp(stamp, recordInLedger: true);
+            if (_predWorld is not null && _viewState.Terrain.IsHeightmapMode)
             {
-                case TerrainStampKind.Crater:
-                    _viewState.Terrain.StampCrater(stamp.X, stamp.Z, stamp.Radius, stamp.Depth);
-                    break;
-                case TerrainStampKind.Scorch:
-                    _viewState.Terrain.StampScorch(stamp.X, stamp.Z, stamp.Radius);
-                    break;
-                case TerrainStampKind.Track:
-                    _viewState.Terrain.StampTrack(stamp.X, stamp.Z, stamp.Yaw, stamp.Radius, stamp.Length);
-                    break;
+                _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, LocalContender.X, LocalContender.Z, halfTileRadius: 1);
             }
         }
 

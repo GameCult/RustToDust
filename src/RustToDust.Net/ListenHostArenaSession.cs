@@ -94,6 +94,8 @@ namespace RustToDust.Net
         public bool RequestEquipCargo(int cargoIndex, string hardpointId) =>
             _host.TryEquipHostCargo(cargoIndex, hardpointId);
 
+        public void RepairArenaScars() => _host.RepairArenaScars();
+
         public void RequestNewMatch(int seed, ArenaMapKind mapKind) =>
             _host.ResetMatch(seed, mapKind);
 
@@ -114,7 +116,7 @@ namespace RustToDust.Net
 
         public ClientRayHit CastWorldRayClosest(Vector3 origin, Vector3 translation)
         {
-            var hit = _host.Session.World.CastRayClosest((origin.X, origin.Y, origin.Z), (translation.X, translation.Y, translation.Z));
+            var hit = _host.Session.CastWorldRayClosest(origin, translation);
             return new ClientRayHit(
                 hit.Hit,
                 hit.StableId,

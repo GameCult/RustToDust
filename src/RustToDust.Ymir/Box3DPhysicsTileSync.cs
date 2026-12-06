@@ -1,0 +1,429 @@
+using System;
+using RustToDust.Core;
+using Ymir.Box3D;
+
+namespace RustToDust.Ymir
+{
+    public sealed class Box3DPhysicsTileSync
+    {
+        public const ulong HeightfieldTileStableIdBase = 10_000;
+        public const ulong BuildingTileStableIdBase = 11_000;
+        public const ulong TreeTileStableIdBase = 12_000;
+        public const int MaxTiles = 256;
+
+        private readonly Box3DSoaBodyHandle[] _residentHandles = new Box3DSoaBodyHandle[MaxTiles];
+        private readonly bool[] _residentFlags = new bool[MaxTiles];
+        private readonly int[] _syncedStructuralVersions = new int[MaxTiles];
+        private float[]? _scratchHeights;
+
+        public static bool IsHeightfieldTileStableId(ulong stableId) =>
+            stableId >= HeightfieldTileStableIdBase && stableId < HeightfieldTileStableIdBase + MaxTiles;
+
+        public int ResidentTileCount { get; private set; }
+
+        public bool TryGetResidentHandle(int tx, int tz, int tileGridCount, out Box3DSoaBodyHandle handle)
+        {
+            if ((uint)tx < (uint)tileGridCount && (uint)tz < (uint)tileGridCount)
+            {
+                int idx = tz * tileGridCount + tx;
+                if (_residentFlags[idx])
+                {
+                    handle = _residentHandles[idx];
+                    return true;
+                }
+            }
+            handle = default;
+            return false;
+        }
+
+        public void Reset()
+        {
+            Array.Clear(_residentHandles);
+            Array.Clear(_residentFlags);
+            Array.Clear(_syncedStructuralVersions);
+            ResidentTileCount = 0;
+        }
+
+        public bool EnsureTileResident(Box3DSoaWorld world, TerrainField terrain, int tx, int tz)
+        {
+            if (!terrain.IsHeightmapMode)
+            {
+                return false;
+            }
+
+            int grid = terrain.TileGridCount;
+            if ((uint)tx >= (uint)grid || (uint)tz >= (uint)grid)
+            {
+                return false;
+            }
+
+            int idx = tz * grid + tx;
+            int curVer = terrain.StructuralTileVersions[tx, tz];
+            if (_residentFlags[idx] && _syncedStructuralVersions[idx] == curVer)
+            {
+                return false;
+            }
+
+            int samplesPerTile = (terrain.HeightmapRes - 1) / grid;
+            int side = samplesPerTile + 1;
+            int sampleCount = side * side;
+            if (_scratchHeights is null || _scratchHeights.Length < sampleCount)
+            {
+                _scratchHeights = new float[sampleCount];
+            }
+
+            terrain.ExtractTilePhysicsHeights(tx, tz, _scratchHeights, out float minY, out float maxY);
+
+            if (_residentFlags[idx])
+            {
+                world.RemoveBody(_residentHandles[idx]);
+                ResidentTileCount--;
+                _residentFlags[idx] = false;
+            }
+
+            float originX = -terrain.MapHalfExtent + tx * terrain.MapTileSize;
+            float originZ = -terrain.MapHalfExtent + tz * terrain.MapTileSize;
+            ulong stableId = HeightfieldTileStableIdBase + (ulong)idx;
+            var handle = world.AddStaticHeightField(
+                stableId,
+                (originX, 0f, originZ),
+                _scratchHeights.AsSpan(0, sampleCount),
+                side,
+                side,
+                (terrain.HeightmapCellSize, 1.0f, terrain.HeightmapCellSize),
+                minY - 2f,
+                maxY + 2f,
+                friction: 0.15f,
+                restitution: 0.0f);
+
+            _residentHandles[idx] = handle;
+            _residentFlags[idx] = true;
+            _syncedStructuralVersions[idx] = curVer;
+            ResidentTileCount++;
+            return true;
+        }
+
+        public void EnsureTileRegion(Box3DSoaWorld world, TerrainField terrain, float worldX, float worldZ, int halfTileRadius)
+        {
+            if (!terrain.IsHeightmapMode)
+            {
+                return;
+            }
+
+            terrain.MapWorldToTile(worldX, worldZ, out int cx, out int cz);
+            int grid = terrain.TileGridCount;
+            int minTx = Math.Max(0, cx - halfTileRadius);
+            int maxTx = Math.Min(grid - 1, cx + halfTileRadius);
+            int minTz = Math.Max(0, cz - halfTileRadius);
+            int maxTz = Math.Min(grid - 1, cz + halfTileRadius);
+
+            for (int tz = minTz; tz <= maxTz; tz++)
+            {
+                for (int tx = minTx; tx <= maxTx; tx++)
+                {
+                    EnsureTileResident(world, terrain, tx, tz);
+                }
+            }
+        }
+
+        public static void MarkTileRegion(TerrainField terrain, Span<bool> needed, float worldX, float worldZ, int halfTileRadius)
+        {
+            if (!terrain.IsHeightmapMode)
+            {
+                return;
+            }
+
+            terrain.MapWorldToTile(worldX, worldZ, out int cx, out int cz);
+            int grid = terrain.TileGridCount;
+            int minTx = Math.Max(0, cx - halfTileRadius);
+            int maxTx = Math.Min(grid - 1, cx + halfTileRadius);
+            int minTz = Math.Max(0, cz - halfTileRadius);
+            int maxTz = Math.Min(grid - 1, cz + halfTileRadius);
+
+            for (int tz = minTz; tz <= maxTz; tz++)
+            {
+                for (int tx = minTx; tx <= maxTx; tx++)
+                {
+                    needed[tz * grid + tx] = true;
+                }
+            }
+        }
+
+        public static void MarkTileFootprint(TerrainField terrain, Span<bool> needed, float worldX, float worldZ, float marginMeters)
+        {
+            if (!terrain.IsHeightmapMode)
+            {
+                return;
+            }
+
+            float half = terrain.MapHalfExtent;
+            float r = MathF.Max(0f, marginMeters);
+            terrain.MapWorldToTile(Math.Clamp(worldX - r, -half, half), Math.Clamp(worldZ - r, -half, half), out int minTx, out int minTz);
+            terrain.MapWorldToTile(Math.Clamp(worldX + r, -half, half), Math.Clamp(worldZ + r, -half, half), out int maxTx, out int maxTz);
+            int grid = terrain.TileGridCount;
+
+            for (int tz = minTz; tz <= maxTz; tz++)
+            {
+                for (int tx = minTx; tx <= maxTx; tx++)
+                {
+                    needed[tz * grid + tx] = true;
+                }
+            }
+        }
+
+        public void SyncNeededTiles(
+            Box3DSoaWorld world,
+            TerrainField terrain,
+            ReadOnlySpan<bool> needed,
+            ReadOnlySpan<bool> immediate = default,
+            int maxNewPrefetchPerTick = int.MaxValue)
+        {
+            if (!terrain.IsHeightmapMode)
+            {
+                return;
+            }
+
+            int grid = terrain.TileGridCount;
+            for (int tz = 0; tz < grid; tz++)
+            {
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    int idx = tz * grid + tx;
+                    bool keep = needed[idx] || (!immediate.IsEmpty && immediate[idx]);
+                    if (_residentFlags[idx] && !keep)
+                    {
+                        world.RemoveBody(_residentHandles[idx]);
+                        _residentHandles[idx] = default;
+                        _residentFlags[idx] = false;
+                        _syncedStructuralVersions[idx] = 0;
+                        ResidentTileCount--;
+                    }
+                }
+            }
+
+            if (!immediate.IsEmpty)
+            {
+                for (int tz = 0; tz < grid; tz++)
+                {
+                    for (int tx = 0; tx < grid; tx++)
+                    {
+                        int idx = tz * grid + tx;
+                        if (immediate[idx] && !_residentFlags[idx])
+                        {
+                            EnsureTileResident(world, terrain, tx, tz);
+                        }
+                    }
+                }
+            }
+
+            int newPrefetch = 0;
+            for (int tz = 0; tz < grid; tz++)
+            {
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    if (newPrefetch >= maxNewPrefetchPerTick)
+                    {
+                        return;
+                    }
+                    int idx = tz * grid + tx;
+                    if (needed[idx] && !_residentFlags[idx])
+                    {
+                        if (EnsureTileResident(world, terrain, tx, tz))
+                        {
+                            newPrefetch++;
+                        }
+                    }
+                }
+            }
+        }
+
+        public void EnsureTilesAlongRay(
+            Box3DSoaWorld world,
+            TerrainField terrain,
+            float ox, float oz,
+            float dx, float dz,
+            float maxDistance)
+        {
+            if (!terrain.IsHeightmapMode || maxDistance <= 0f)
+            {
+                return;
+            }
+
+            float half = terrain.MapHalfExtent;
+            float tileSize = terrain.MapTileSize;
+            int grid = terrain.TileGridCount;
+
+            float tMin = 0f;
+            float tMax = maxDistance;
+            if (!SlabClip(ox, dx, -half, half, ref tMin, ref tMax)) return;
+            if (!SlabClip(oz, dz, -half, half, ref tMin, ref tMax)) return;
+
+            float sx = ox + dx * tMin;
+            float sz = oz + dz * tMin;
+            terrain.MapWorldToTile(sx, sz, out int tx, out int tz);
+
+            float ex = ox + dx * tMax;
+            float ez = oz + dz * tMax;
+            terrain.MapWorldToTile(ex, ez, out int endTx, out int endTz);
+
+            int stepX = dx > 1e-9f ? 1 : (dx < -1e-9f ? -1 : 0);
+            int stepZ = dz > 1e-9f ? 1 : (dz < -1e-9f ? -1 : 0);
+            float tDeltaX = stepX != 0 ? tileSize / MathF.Abs(dx) : float.PositiveInfinity;
+            float tDeltaZ = stepZ != 0 ? tileSize / MathF.Abs(dz) : float.PositiveInfinity;
+
+            float nextBoundaryX = -half + (tx + (stepX > 0 ? 1 : 0)) * tileSize;
+            float nextBoundaryZ = -half + (tz + (stepZ > 0 ? 1 : 0)) * tileSize;
+            float tMaxX = stepX != 0 ? tMin + MathF.Max(0f, (nextBoundaryX - sx) / dx) : float.PositiveInfinity;
+            float tMaxZ = stepZ != 0 ? tMin + MathF.Max(0f, (nextBoundaryZ - sz) / dz) : float.PositiveInfinity;
+
+            int maxSteps = grid * 2 + 4;
+            for (int iter = 0; iter < maxSteps; iter++)
+            {
+                EnsureTileResident(world, terrain, tx, tz);
+                if (tx == endTx && tz == endTz)
+                {
+                    break;
+                }
+
+                float curT;
+                if (tMaxX <= tMaxZ)
+                {
+                    curT = tMaxX;
+                    tMaxX += tDeltaX;
+                    tx += stepX;
+                }
+                else
+                {
+                    curT = tMaxZ;
+                    tMaxZ += tDeltaZ;
+                    tz += stepZ;
+                }
+
+                if ((uint)tx >= (uint)grid || (uint)tz >= (uint)grid || curT > tMax)
+                {
+                    break;
+                }
+            }
+
+            if ((uint)endTx < (uint)grid && (uint)endTz < (uint)grid)
+            {
+                EnsureTileResident(world, terrain, endTx, endTz);
+            }
+        }
+
+        public int CountDirtyResidentTiles(TerrainField terrain)
+        {
+            if (!terrain.IsHeightmapMode)
+            {
+                return 0;
+            }
+
+            int grid = terrain.TileGridCount;
+            int count = 0;
+            for (int tz = 0; tz < grid; tz++)
+            {
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    int idx = tz * grid + tx;
+                    if (_residentFlags[idx] && terrain.StructuralTileVersions[tx, tz] != _syncedStructuralVersions[idx])
+                    {
+                        count++;
+                    }
+                }
+            }
+            return count;
+        }
+
+        public int FlushDirtyHeightfields(Box3DSoaWorld world, TerrainField terrain, int maxTilesPerTick = 4)
+        {
+            if (!terrain.IsHeightmapMode || maxTilesPerTick <= 0)
+            {
+                return 0;
+            }
+
+            int grid = terrain.TileGridCount;
+            int rebuilt = 0;
+            for (int tz = 0; tz < grid; tz++)
+            {
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    int idx = tz * grid + tx;
+                    if (!_residentFlags[idx])
+                    {
+                        continue;
+                    }
+                    if (terrain.StructuralTileVersions[tx, tz] != _syncedStructuralVersions[idx])
+                    {
+                        if (world.FreeBodySlots < 8)
+                        {
+                            return rebuilt;
+                        }
+                        if (EnsureTileResident(world, terrain, tx, tz))
+                        {
+                            rebuilt++;
+                            if (rebuilt >= maxTilesPerTick)
+                            {
+                                return rebuilt;
+                            }
+                        }
+                    }
+                }
+            }
+            return rebuilt;
+        }
+
+        public void SyncWindow(Box3DSoaWorld world, TerrainField terrain, float centerX, float centerZ, int halfTileRadius = 1)
+        {
+            if (!terrain.IsHeightmapMode)
+            {
+                return;
+            }
+
+            terrain.MapWorldToTile(centerX, centerZ, out int cx, out int cz);
+            int grid = terrain.TileGridCount;
+            int minTx = Math.Max(0, cx - halfTileRadius);
+            int maxTx = Math.Min(grid - 1, cx + halfTileRadius);
+            int minTz = Math.Max(0, cz - halfTileRadius);
+            int maxTz = Math.Min(grid - 1, cz + halfTileRadius);
+
+            for (int tz = 0; tz < grid; tz++)
+            {
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    int idx = tz * grid + tx;
+                    if (_residentFlags[idx] && (tx < minTx || tx > maxTx || tz < minTz || tz > maxTz))
+                    {
+                        world.RemoveBody(_residentHandles[idx]);
+                        _residentHandles[idx] = default;
+                        _residentFlags[idx] = false;
+                        _syncedStructuralVersions[idx] = 0;
+                        ResidentTileCount--;
+                    }
+                }
+            }
+
+            for (int tz = minTz; tz <= maxTz; tz++)
+            {
+                for (int tx = minTx; tx <= maxTx; tx++)
+                {
+                    EnsureTileResident(world, terrain, tx, tz);
+                }
+            }
+        }
+
+        private static bool SlabClip(float o, float d, float minB, float maxB, ref float tMin, ref float tMax)
+        {
+            if (MathF.Abs(d) < 1e-9f)
+            {
+                return o >= minB && o <= maxB;
+            }
+            float invD = 1f / d;
+            float t1 = (minB - o) * invD;
+            float t2 = (maxB - o) * invD;
+            if (t1 > t2) (t1, t2) = (t2, t1);
+            tMin = MathF.Max(tMin, t1);
+            tMax = MathF.Min(tMax, t2);
+            return tMax >= tMin;
+        }
+    }
+}

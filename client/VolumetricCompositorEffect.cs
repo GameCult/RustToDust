@@ -19,7 +19,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
     public const float FlowVoxelSizeMeters = 3.0f;
     public const int TileSizeHalfRes = 16;
     public const int TileStrideBytes = 112;
-    public const int FrameUboBytes = 256;
+    public const int FrameUboBytes = 272;
 
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
     private struct VolumetricFrameUbo
@@ -37,6 +37,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         public Vector4 FlowOriginVoxel;
         public Vector4 FlowInvExtentDt;
         public int DeltaX, DeltaY, DeltaZ, ImpulseCount;
+        public uint MaxSteps, MaxIter, IsFullRes, QualityPad;
     }
 
     private readonly Texture3Drd _flowTexRd;
@@ -49,6 +50,8 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
     private Color _sunColor = Colors.White;
     private Color _ambientColor = new(0.28f, 0.34f, 0.42f);
     private float _globalExtinctionScale = 0.28f;
+    private VfxResolutionScale _resolutionScale = VfxResolutionScale.Half;
+    private VolumetricSamples _volumetricSamples = VolumetricSamples.Medium;
 
     // Render-thread RD state
     private RenderingDevice? _rd;
@@ -90,6 +93,9 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
     public double LastMarchGpuMs { get; private set; }
     public double LastCompGpuMs { get; private set; }
     public double LastTotalGpuMs => LastFlowGpuMs + LastCullGpuMs + LastMarchGpuMs + LastCompGpuMs;
+    public Vector2I LastMarchSize { get; private set; }
+    public int CurrentMaxSteps { get; private set; } = 10;
+    public int CurrentMaxIter { get; private set; } = 15;
 
     public VolumetricCompositorEffect() : this(new Texture3Drd(), new VolumetricEmitterPool())
     {
@@ -108,6 +114,16 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
     public void SetEmitterPool(VolumetricEmitterPool pool)
     {
         _emitterPool = pool ?? throw new ArgumentNullException(nameof(pool));
+    }
+
+    public void ApplyGraphicsSettings(GraphicsSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        lock (_atmoLock)
+        {
+            _resolutionScale = settings.VfxResolution;
+            _volumetricSamples = settings.VolumetricSamples;
+        }
     }
 
     public void SetAtmosphere(Vector3 sunDir, float sunEnergy, Color sunColor, Color ambientColor, float extinctionScale = 0.28f)
@@ -158,12 +174,40 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
             return;
         }
 
-        Vector2I halfSize = new(Math.Max(1, (fullSize.X + 1) / 2), Math.Max(1, (fullSize.Y + 1) / 2));
-        int tilesX = Math.Max(1, (halfSize.X + TileSizeHalfRes - 1) / TileSizeHalfRes);
-        int tilesY = Math.Max(1, (halfSize.Y + TileSizeHalfRes - 1) / TileSizeHalfRes);
-        int totalTiles = tilesX * tilesY;
+        VfxResolutionScale resScale;
+        VolumetricSamples volSamples;
+        Vector3 sunDir;
+        float sunEnergy;
+        Color sunCol, ambCol;
+        float extScale;
+        lock (_atmoLock)
+        {
+            resScale = _resolutionScale;
+            volSamples = _volumetricSamples;
+            sunDir = _sunDir;
+            sunEnergy = _sunEnergy;
+            sunCol = _sunColor;
+            ambCol = _ambientColor;
+            extScale = _globalExtinctionScale;
+        }
 
-        EnsureHalfResAndTileBuffers(rd, halfSize, totalTiles);
+        bool isFullRes = resScale == VfxResolutionScale.Full;
+        float resFactor = GraphicsSettings.GetResolutionScaleFactor(resScale);
+        Vector2I marchSize = isFullRes
+            ? fullSize
+            : new Vector2I(
+                Math.Max(1, (int)MathF.Round(fullSize.X * resFactor)),
+                Math.Max(1, (int)MathF.Round(fullSize.Y * resFactor)));
+        int tilesX = Math.Max(1, (marchSize.X + TileSizeHalfRes - 1) / TileSizeHalfRes);
+        int tilesY = Math.Max(1, (marchSize.Y + TileSizeHalfRes - 1) / TileSizeHalfRes);
+        int totalTiles = tilesX * tilesY;
+        (int maxSteps, int maxIter) = GraphicsSettings.GetVolumetricStepBudget(volSamples);
+
+        LastMarchSize = marchSize;
+        CurrentMaxSteps = maxSteps;
+        CurrentMaxIter = maxIter;
+
+        EnsureHalfResAndTileBuffers(rd, marchSize, totalTiles);
 
         uint viewCount = Math.Max(1u, sceneData.GetViewCount());
         const uint view = 0u;
@@ -218,19 +262,6 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
             1f / (FlowDimY * FlowVoxelSizeMeters),
             1f / (FlowDimZ * FlowVoxelSizeMeters));
 
-        Vector3 sunDir;
-        float sunEnergy;
-        Color sunCol, ambCol;
-        float extScale;
-        lock (_atmoLock)
-        {
-            sunDir = _sunDir;
-            sunEnergy = _sunEnergy;
-            sunCol = _sunColor;
-            ambCol = _ambientColor;
-            extScale = _globalExtinctionScale;
-        }
-
         _frameCounter++;
         var ubo = new VolumetricFrameUbo
         {
@@ -246,8 +277,8 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
             SunColorExt = new Vector4(sunCol.R, sunCol.G, sunCol.B, extScale),
             AmbientColorFog = new Vector4(ambCol.R, ambCol.G, ambCol.B, zNear),
             ViewportInfo = new Vector4(fullSize.X, fullSize.Y, zFar, emitterCount),
-            HalfW = (uint)halfSize.X,
-            HalfH = (uint)halfSize.Y,
+            HalfW = (uint)marchSize.X,
+            HalfH = (uint)marchSize.Y,
             TilesX = (uint)tilesX,
             FrameIndex = _frameCounter,
             FlowOriginVoxel = new Vector4(flowOriginWorld.X, flowOriginWorld.Y, flowOriginWorld.Z, FlowVoxelSizeMeters),
@@ -255,7 +286,11 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
             DeltaX = flowDelta.X,
             DeltaY = flowDelta.Y,
             DeltaZ = flowDelta.Z,
-            ImpulseCount = impulseCount
+            ImpulseCount = impulseCount,
+            MaxSteps = (uint)maxSteps,
+            MaxIter = (uint)maxIter,
+            IsFullRes = isFullRes ? 1u : 0u,
+            QualityPad = 0u
         };
 
         MemoryMarshal.Write(_uboBytes, in ubo);

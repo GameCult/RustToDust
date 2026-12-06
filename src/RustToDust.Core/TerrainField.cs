@@ -11,7 +11,8 @@ namespace RustToDust.Core
         Road,
         Crater,
         Track,
-        Scorch
+        Scorch,
+        Rubble
     }
 
     public readonly record struct TerrainBrush(
@@ -34,14 +35,15 @@ namespace RustToDust.Core
     {
         public const float ArenaSize = 1536f;
         public const float HalfExtent = 768f;
-        public const int TileGridCount = 8;
-        public const float TileSize = ArenaSize / TileGridCount; // 192m
+        public const int DesertTileGridCount = 8;
+        public const float TileSize = ArenaSize / DesertTileGridCount; // 192m
         private const int AccelGridCount = 64;
         private const int AccelCellCount = AccelGridCount * AccelGridCount;
         public const float MinWorldHeight = -18f;
         public const float MaxWorldHeight = 52f;
         public const float HeightSpan = MaxWorldHeight - MinWorldHeight; // 70m
         public const int MaxDynamicDecals = 256;
+        public const float CraterCoalesceRadiusMeters = 0.75f;
 
         private readonly record struct BrushPrecomp(
             float CosR,
@@ -64,21 +66,33 @@ namespace RustToDust.Core
 
         private readonly List<TerrainBrush> _brushes = new();
         private readonly List<BrushPrecomp> _brushPrecomps = new();
-        private readonly List<int>[,] _tileBrushIndices = new List<int>[TileGridCount, TileGridCount];
+        private readonly List<int>[,] _tileBrushIndices;
         private readonly List<int>[] _cellBrushIndices = new List<int>[AccelCellCount];
         private readonly float[] _cellMaxHeight = new float[AccelCellCount];
         private readonly float[] _cellBaseMaxHeight = new float[AccelCellCount];
         private readonly Queue<int> _dynamicDecalSlots = new();
         private float[]? _heightmap;
+        private ushort[]? _sharedU16Heights;
+        private float _baseMinY;
+        private float _baseScale;
+        private readonly float[]?[,] _scarredTileHeights;
         private int _nextBrushId = 1;
 
-        public TerrainField(ulong seed)
+        public TerrainField(ulong seed, int tileGridCount = DesertTileGridCount)
         {
-            Seed = seed;
-            TileVersions = new int[TileGridCount, TileGridCount];
-            for (int tz = 0; tz < TileGridCount; tz++)
+            if (tileGridCount <= 0)
             {
-                for (int tx = 0; tx < TileGridCount; tx++)
+                throw new ArgumentOutOfRangeException(nameof(tileGridCount));
+            }
+            Seed = seed;
+            TileGridCount = tileGridCount;
+            StructuralTileVersions = new int[tileGridCount, tileGridCount];
+            VisualTileVersions = new int[tileGridCount, tileGridCount];
+            _tileBrushIndices = new List<int>[tileGridCount, tileGridCount];
+            _scarredTileHeights = new float[tileGridCount, tileGridCount][];
+            for (int tz = 0; tz < tileGridCount; tz++)
+            {
+                for (int tx = 0; tx < tileGridCount; tx++)
                 {
                     _tileBrushIndices[tx, tz] = new List<int>(32);
                 }
@@ -90,6 +104,7 @@ namespace RustToDust.Core
         }
 
         public ulong Seed { get; }
+        public int TileGridCount { get; }
         public bool IsHeightmapMode { get; private set; }
         public float MapSize { get; private set; } = ArenaSize;
         public float MapHalfExtent { get; private set; } = HalfExtent;
@@ -98,11 +113,15 @@ namespace RustToDust.Core
         public float MapMaxHeight { get; private set; } = MaxWorldHeight;
         public int HeightmapRes { get; private set; }
         public float HeightmapCellSize { get; private set; }
+        public int PhysicsTileResolution => IsHeightmapMode ? ((HeightmapRes - 1) / TileGridCount + 1) : 0;
+        public ushort[]? SharedU16Heights => _sharedU16Heights;
+        public float BaseMinY => _baseMinY;
+        public float BaseScale => _baseScale;
         private float AccelCellSize => MapSize / AccelGridCount;
         public IReadOnlyList<TerrainBrush> Brushes => _brushes;
-        public int[,] TileVersions { get; }
-        public ulong DirtyTileMask { get; private set; }
-        public ulong StructuralDirtyTileMask { get; private set; }
+        public int[,] StructuralTileVersions { get; }
+        public int[,] VisualTileVersions { get; }
+        public int[,] TileVersions => VisualTileVersions;
 
         public static TerrainField LoadHeightmap(
             float sizeMeters,
@@ -125,12 +144,13 @@ namespace RustToDust.Core
                 throw new ArgumentException($"Expected {gridRes * gridRes} height samples, got {heights.Length}.", nameof(heights));
             }
 
-            var field = new TerrainField(seed)
+            int tileGridCount = Math.Max(1, (int)MathF.Round(sizeMeters / TileSize));
+            var field = new TerrainField(seed, tileGridCount)
             {
                 IsHeightmapMode = true,
                 MapSize = sizeMeters,
                 MapHalfExtent = sizeMeters * 0.5f,
-                MapTileSize = sizeMeters / TileGridCount,
+                MapTileSize = sizeMeters / tileGridCount,
                 MapMinHeight = minY - 8f,
                 MapMaxHeight = maxY + 4f,
                 HeightmapRes = gridRes,
@@ -138,9 +158,58 @@ namespace RustToDust.Core
                 _heightmap = heights.ToArray()
             };
 
-            float half = field.MapHalfExtent;
-            float cellSize = field.AccelCellSize;
-            float invDemStep = 1f / field.HeightmapCellSize;
+            field.InitializeAccelGridFromHeightmap(gridRes);
+            return field;
+        }
+
+        public static TerrainField LoadSharedHeightmap(
+            float sizeMeters,
+            int gridRes,
+            int tileGridCount,
+            ushort[] sharedU16Heights,
+            float baseMinY,
+            float baseScale,
+            float worldMinY,
+            float worldMaxY,
+            ulong seed = 0UL)
+        {
+            if (sizeMeters <= 0f || !float.IsFinite(sizeMeters))
+            {
+                throw new ArgumentOutOfRangeException(nameof(sizeMeters));
+            }
+            if (gridRes < 2)
+            {
+                throw new ArgumentOutOfRangeException(nameof(gridRes));
+            }
+            if (sharedU16Heights is null || sharedU16Heights.Length != gridRes * gridRes)
+            {
+                throw new ArgumentException($"Expected {gridRes * gridRes} u16 height samples, got {sharedU16Heights?.Length ?? 0}.", nameof(sharedU16Heights));
+            }
+
+            var field = new TerrainField(seed, tileGridCount)
+            {
+                IsHeightmapMode = true,
+                MapSize = sizeMeters,
+                MapHalfExtent = sizeMeters * 0.5f,
+                MapTileSize = sizeMeters / tileGridCount,
+                MapMinHeight = worldMinY - 8f,
+                MapMaxHeight = worldMaxY + 4f,
+                HeightmapRes = gridRes,
+                HeightmapCellSize = sizeMeters / (gridRes - 1),
+                _sharedU16Heights = sharedU16Heights,
+                _baseMinY = baseMinY,
+                _baseScale = baseScale
+            };
+
+            field.InitializeAccelGridFromHeightmap(gridRes);
+            return field;
+        }
+
+        private void InitializeAccelGridFromHeightmap(int gridRes)
+        {
+            float half = MapHalfExtent;
+            float cellSize = AccelCellSize;
+            float invDemStep = 1f / HeightmapCellSize;
 
             for (int cz = 0; cz < AccelGridCount; cz++)
             {
@@ -162,7 +231,9 @@ namespace RustToDust.Core
                         int row = iz * gridRes;
                         for (int ix = ix0; ix <= ix1; ix++)
                         {
-                            float h = field._heightmap[row + ix];
+                            float h = _sharedU16Heights is not null
+                                ? _baseMinY + _sharedU16Heights[row + ix] * _baseScale
+                                : _heightmap![row + ix];
                             if (h > cellMax)
                             {
                                 cellMax = h;
@@ -172,8 +243,8 @@ namespace RustToDust.Core
 
                     int cellIdx = cz * AccelGridCount + cx;
                     float boundedMax = float.IsNegativeInfinity(cellMax) ? 0f : cellMax + 0.05f;
-                    field._cellBaseMaxHeight[cellIdx] = boundedMax;
-                    field._cellMaxHeight[cellIdx] = boundedMax;
+                    _cellBaseMaxHeight[cellIdx] = boundedMax;
+                    _cellMaxHeight[cellIdx] = boundedMax;
                 }
             }
 
@@ -181,22 +252,11 @@ namespace RustToDust.Core
             {
                 for (int tx = 0; tx < TileGridCount; tx++)
                 {
-                    field.TileVersions[tx, tz] = 1;
-                    field.DirtyTileMask |= 1UL << (tz * TileGridCount + tx);
+                    StructuralTileVersions[tx, tz] = 1;
+                    VisualTileVersions[tx, tz] = 1;
                 }
             }
-
-            return field;
         }
-
-        public void ClearDirtyMask()
-        {
-            DirtyTileMask = 0UL;
-            StructuralDirtyTileMask = 0UL;
-        }
-
-        public void ClearStructuralDirtyTile(int tx, int tz) =>
-            StructuralDirtyTileMask &= ~(1UL << (tz * TileGridCount + tx));
 
         public IReadOnlyList<int> GetTileBrushIndices(int tx, int tz) => _tileBrushIndices[tx, tz];
 
@@ -400,12 +460,12 @@ namespace RustToDust.Core
             }
 
             // Bump all initial tile versions to 1 so clients detect initial bake needed
-            for (int tz = 0; tz < TileGridCount; tz++)
+            for (int tz = 0; tz < field.TileGridCount; tz++)
             {
-                for (int tx = 0; tx < TileGridCount; tx++)
+                for (int tx = 0; tx < field.TileGridCount; tx++)
                 {
-                    field.TileVersions[tx, tz] = 1;
-                    field.DirtyTileMask |= 1UL << (tz * TileGridCount + tx);
+                    field.StructuralTileVersions[tx, tz] = 1;
+                    field.VisualTileVersions[tx, tz] = 1;
                 }
             }
 
@@ -416,6 +476,40 @@ namespace RustToDust.Core
         {
             float clampedR = Math.Clamp(radius, 1.2f, 16f);
             float clampedDepth = Math.Clamp(MathF.Abs(depth), 0.15f, 4.5f);
+
+            const float coalesceSq = CraterCoalesceRadiusMeters * CraterCoalesceRadiusMeters;
+            for (int i = _brushes.Count - 1; i >= 0; i--)
+            {
+                var existing = _brushes[i];
+                if (existing.Kind != TerrainBrushKind.Crater || !existing.Dynamic)
+                {
+                    continue;
+                }
+
+                float dx = existing.X - x;
+                float dz = existing.Z - z;
+                if (dx * dx + dz * dz < coalesceSq)
+                {
+                    float newR = MathF.Max(existing.RadiusX, clampedR);
+                    float existingDepth = MathF.Abs(existing.HeightDelta);
+                    float newDepth = MathF.Max(existingDepth, clampedDepth);
+                    if (newR > existing.RadiusX || newDepth > existingDepth)
+                    {
+                        UnregisterBrushFromTiles(i, in existing);
+                        var updated = existing with
+                        {
+                            RadiusX = newR,
+                            RadiusZ = newR,
+                            HeightDelta = -newDepth
+                        };
+                        _brushes[i] = updated;
+                        _brushPrecomps[i] = BrushPrecomp.From(in updated);
+                        RegisterBrushInTiles(i, in updated, incrementTileVersion: true);
+                    }
+                    return;
+                }
+            }
+
             AddBrush(new TerrainBrush(
                 Id: 0,
                 Kind: TerrainBrushKind.Crater,
@@ -430,6 +524,27 @@ namespace RustToDust.Core
                 AlbedoR: 0.15f,
                 AlbedoG: 0.12f,
                 AlbedoB: 0.10f,
+                Dynamic: true));
+        }
+
+        public void StampRubble(float x, float z, float radius, float heightDelta, float yaw = 0f)
+        {
+            float clampedR = Math.Clamp(radius, 1.5f, 18f);
+            float clampedH = Math.Clamp(MathF.Abs(heightDelta), 0.15f, 2.5f);
+            AddBrush(new TerrainBrush(
+                Id: 0,
+                Kind: TerrainBrushKind.Rubble,
+                X: x,
+                Z: z,
+                RotationRad: yaw,
+                RadiusX: clampedR,
+                RadiusZ: clampedR,
+                HeightDelta: clampedH,
+                Roughness: 0.97f,
+                Metallic: 0.05f,
+                AlbedoR: 0.42f,
+                AlbedoG: 0.39f,
+                AlbedoB: 0.35f,
                 Dynamic: true));
         }
 
@@ -472,13 +587,30 @@ namespace RustToDust.Core
                 Dynamic: true));
         }
 
-        public float SampleHeight(float x, float z)
+        public float SampleBaseHeight(float x, float z)
         {
             float half = MapHalfExtent;
             float cx = Math.Clamp(x, -half, half);
             float cz = Math.Clamp(z, -half, half);
 
-            float h = 0f;
+            if (_sharedU16Heights is not null)
+            {
+                int res = HeightmapRes;
+                float fx = Math.Clamp((cx + half) / HeightmapCellSize, 0f, res - 1f);
+                float fz = Math.Clamp((cz + half) / HeightmapCellSize, 0f, res - 1f);
+                int ix = Math.Clamp((int)fx, 0, res - 2);
+                int iz = Math.Clamp((int)fz, 0, res - 2);
+                float tx = Math.Clamp(fx - ix, 0f, 1f);
+                float tz = Math.Clamp(fz - iz, 0f, 1f);
+                int row0 = iz * res;
+                int row1 = row0 + res;
+                float h00 = _baseMinY + _sharedU16Heights[row0 + ix] * _baseScale;
+                float h10 = _baseMinY + _sharedU16Heights[row0 + ix + 1] * _baseScale;
+                float h01 = _baseMinY + _sharedU16Heights[row1 + ix] * _baseScale;
+                float h11 = _baseMinY + _sharedU16Heights[row1 + ix + 1] * _baseScale;
+                return (h00 * (1f - tx) + h10 * tx) * (1f - tz) + (h01 * (1f - tx) + h11 * tx) * tz;
+            }
+
             if (_heightmap is not null)
             {
                 int res = HeightmapRes;
@@ -494,19 +626,192 @@ namespace RustToDust.Core
                 float h10 = _heightmap[row0 + ix + 1];
                 float h01 = _heightmap[row1 + ix];
                 float h11 = _heightmap[row1 + ix + 1];
-                h = (h00 * (1f - tx) + h10 * tx) * (1f - tz) + (h01 * (1f - tx) + h11 * tx) * tz;
+                return (h00 * (1f - tx) + h10 * tx) * (1f - tz) + (h01 * (1f - tx) + h11 * tx) * tz;
             }
 
-            WorldToAccelCell(cx, cz, out int acx, out int acz);
-            var indices = _cellBrushIndices[acz * AccelGridCount + acx];
-            for (int i = 0; i < indices.Count; i++)
+            return 0f;
+        }
+
+        public float SampleHeight(float x, float z)
+        {
+            float half = MapHalfExtent;
+            float cx = Math.Clamp(x, -half, half);
+            float cz = Math.Clamp(z, -half, half);
+
+            float h = SampleBaseHeight(cx, cz);
+
+            if (_brushes.Count > 0)
             {
-                int idx = indices[i];
-                var b = _brushes[idx];
-                h += EvaluateBrushHeightFast(in b, _brushPrecomps[idx], cx, cz);
+                WorldToAccelCell(cx, cz, out int acx, out int acz);
+                var indices = _cellBrushIndices[acz * AccelGridCount + acx];
+                for (int i = 0; i < indices.Count; i++)
+                {
+                    int idx = indices[i];
+                    var b = _brushes[idx];
+                    h += EvaluateBrushHeightFast(in b, _brushPrecomps[idx], cx, cz);
+                }
             }
 
             return Math.Clamp(h, MapMinHeight, MapMaxHeight);
+        }
+
+        public void ExtractTilePhysicsHeights(int tx, int tz, Span<float> dst, out float minY, out float maxY)
+        {
+            if ((uint)tx >= (uint)TileGridCount || (uint)tz >= (uint)TileGridCount)
+            {
+                throw new ArgumentOutOfRangeException(nameof(tx));
+            }
+            if (!IsHeightmapMode)
+            {
+                throw new InvalidOperationException("ExtractTilePhysicsHeights requires heightmap mode.");
+            }
+
+            int samplesPerTile = (HeightmapRes - 1) / TileGridCount;
+            int side = samplesPerTile + 1;
+            int count = side * side;
+            if (dst.Length < count)
+            {
+                throw new ArgumentException($"Destination span too small: need {count}, got {dst.Length}.", nameof(dst));
+            }
+
+            int gx0 = tx * samplesPerTile;
+            int gz0 = tz * samplesPerTile;
+            var tileBrushes = _tileBrushIndices[tx, tz];
+            bool hasStructuralBrushes = false;
+            for (int i = 0; i < tileBrushes.Count; i++)
+            {
+                var k = _brushes[tileBrushes[i]].Kind;
+                if (k != TerrainBrushKind.Track && k != TerrainBrushKind.Scorch)
+                {
+                    hasStructuralBrushes = true;
+                    break;
+                }
+            }
+
+            float minVal = float.PositiveInfinity;
+            float maxVal = float.NegativeInfinity;
+            float half = MapHalfExtent;
+            float step = HeightmapCellSize;
+            int res = HeightmapRes;
+
+            for (int lz = 0; lz < side; lz++)
+            {
+                int gz = gz0 + lz;
+                int globalRow = gz * res + gx0;
+                int localRow = lz * side;
+                float wz = -half + gz * step;
+
+                for (int lx = 0; lx < side; lx++)
+                {
+                    float h = _sharedU16Heights is not null
+                        ? _baseMinY + _sharedU16Heights[globalRow + lx] * _baseScale
+                        : _heightmap![globalRow + lx];
+
+                    if (hasStructuralBrushes)
+                    {
+                        float wx = -half + (gx0 + lx) * step;
+                        for (int bi = 0; bi < tileBrushes.Count; bi++)
+                        {
+                            int bIdx = tileBrushes[bi];
+                            var b = _brushes[bIdx];
+                            if (b.Kind == TerrainBrushKind.Track || b.Kind == TerrainBrushKind.Scorch)
+                            {
+                                continue;
+                            }
+                            h += EvaluateBrushHeightFast(in b, _brushPrecomps[bIdx], wx, wz);
+                        }
+                    }
+
+                    float clamped = Math.Clamp(h, MapMinHeight, MapMaxHeight);
+                    dst[localRow + lx] = clamped;
+                    if (clamped < minVal) minVal = clamped;
+                    if (clamped > maxVal) maxVal = clamped;
+                }
+            }
+
+            if (hasStructuralBrushes)
+            {
+                var cached = _scarredTileHeights[tx, tz];
+                if (cached is null || cached.Length != count)
+                {
+                    cached = new float[count];
+                    _scarredTileHeights[tx, tz] = cached;
+                }
+                dst.Slice(0, count).CopyTo(cached);
+            }
+            else
+            {
+                _scarredTileHeights[tx, tz] = null;
+            }
+
+            minY = float.IsPositiveInfinity(minVal) ? 0f : minVal;
+            maxY = float.IsNegativeInfinity(maxVal) ? 0f : maxVal;
+        }
+
+        public void ClearDynamicScars()
+        {
+            if (_brushes.Count == 0)
+            {
+                return;
+            }
+
+            bool anyDynamic = false;
+            var staticBrushes = new List<TerrainBrush>(_brushes.Count);
+            for (int i = 0; i < _brushes.Count; i++)
+            {
+                if (_brushes[i].Dynamic)
+                {
+                    anyDynamic = true;
+                    GetBrushTileBounds(_brushes[i], out int minTx, out int maxTx, out int minTz, out int maxTz);
+                    bool isStructural = _brushes[i].Kind != TerrainBrushKind.Track && _brushes[i].Kind != TerrainBrushKind.Scorch;
+                    for (int tz = minTz; tz <= maxTz; tz++)
+                    {
+                        for (int tx = minTx; tx <= maxTx; tx++)
+                        {
+                            VisualTileVersions[tx, tz]++;
+                            if (isStructural)
+                            {
+                                StructuralTileVersions[tx, tz]++;
+                            }
+                            _scarredTileHeights[tx, tz] = null;
+                        }
+                    }
+                }
+                else
+                {
+                    staticBrushes.Add(_brushes[i]);
+                }
+            }
+
+            if (!anyDynamic)
+            {
+                return;
+            }
+
+            _brushes.Clear();
+            _brushPrecomps.Clear();
+            _dynamicDecalSlots.Clear();
+            for (int tz = 0; tz < TileGridCount; tz++)
+            {
+                for (int tx = 0; tx < TileGridCount; tx++)
+                {
+                    _tileBrushIndices[tx, tz].Clear();
+                }
+            }
+            for (int c = 0; c < AccelCellCount; c++)
+            {
+                _cellBrushIndices[c].Clear();
+                _cellMaxHeight[c] = _cellBaseMaxHeight[c];
+            }
+
+            for (int i = 0; i < staticBrushes.Count; i++)
+            {
+                int idx = _brushes.Count;
+                var b = staticBrushes[i];
+                _brushes.Add(b);
+                _brushPrecomps.Add(BrushPrecomp.From(in b));
+                RegisterBrushInTiles(idx, in b, incrementTileVersion: false);
+            }
         }
 
         public (float Nx, float Ny, float Nz) SampleNormal(float x, float z)
@@ -723,6 +1028,13 @@ namespace RustToDust.Core
                     float rim = (0.32f * depth) * rimT * rimT;
                     return pit + rim;
                 }
+                case TerrainBrushKind.Rubble:
+                {
+                    float env = 1f - r2;
+                    env *= env;
+                    float mound = 0.72f + 0.28f * MathF.Cos(u * MathF.PI * 2.5f);
+                    return b.HeightDelta * env * mound;
+                }
                 default:
                     return 0f;
             }
@@ -854,6 +1166,12 @@ namespace RustToDust.Core
                 case TerrainBrushKind.Crater:
                     cellMaxPositiveHeight = 0.33f * MathF.Abs(b.HeightDelta);
                     break;
+                case TerrainBrushKind.Rubble:
+                {
+                    float env = 1f - minR2;
+                    cellMaxPositiveHeight = MathF.Max(0f, b.HeightDelta) * env * env;
+                    break;
+                }
                 default:
                     cellMaxPositiveHeight = 0f;
                     break;
@@ -889,12 +1207,11 @@ namespace RustToDust.Core
                     _tileBrushIndices[tx, tz].Add(index);
                     if (incrementTileVersion)
                     {
-                        TileVersions[tx, tz]++;
-                        ulong bit = 1UL << (tz * TileGridCount + tx);
-                        DirtyTileMask |= bit;
+                        VisualTileVersions[tx, tz]++;
                         if (isStructural)
                         {
-                            StructuralDirtyTileMask |= bit;
+                            StructuralTileVersions[tx, tz]++;
+                            _scarredTileHeights[tx, tz] = null;
                         }
                     }
                 }
@@ -928,12 +1245,11 @@ namespace RustToDust.Core
                 for (int tx = minTx; tx <= maxTx; tx++)
                 {
                     _tileBrushIndices[tx, tz].Remove(index);
-                    TileVersions[tx, tz]++;
-                    ulong bit = 1UL << (tz * TileGridCount + tx);
-                    DirtyTileMask |= bit;
+                    VisualTileVersions[tx, tz]++;
                     if (isStructural)
                     {
-                        StructuralDirtyTileMask |= bit;
+                        StructuralTileVersions[tx, tz]++;
+                        _scarredTileHeights[tx, tz] = null;
                     }
                 }
             }
@@ -997,8 +1313,8 @@ namespace RustToDust.Core
         {
             float nx = (x + HalfExtent) / TileSize;
             float nz = (z + HalfExtent) / TileSize;
-            tx = Math.Clamp((int)MathF.Floor(nx), 0, TileGridCount - 1);
-            tz = Math.Clamp((int)MathF.Floor(nz), 0, TileGridCount - 1);
+            tx = Math.Clamp((int)MathF.Floor(nx), 0, DesertTileGridCount - 1);
+            tz = Math.Clamp((int)MathF.Floor(nz), 0, DesertTileGridCount - 1);
         }
 
         private static bool IsBrushClearOfCover(in TerrainBrush candidate, IReadOnlyList<ArenaBoxSpec> coverBoxes)

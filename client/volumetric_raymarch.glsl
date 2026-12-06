@@ -33,6 +33,7 @@ layout(set = 0, binding = 0, std140) uniform VolumetricFrame {
     vec4 flowOriginVoxel;
     vec4 flowInvExtentDt;
     ivec4 flowDeltaImpulse;
+    uvec4 qualityParams;
 } u_frame;
 
 layout(set = 0, binding = 1, std430) readonly buffer EmitterBuffer {
@@ -221,12 +222,12 @@ void main() {
     memoryBarrierShared();
     barrier();
 
-    ivec2 halfRes = ivec2(u_frame.tileGridParams.xy);
+    ivec2 marchRes = ivec2(u_frame.tileGridParams.xy);
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
 
     // Empty-tile fast exit (uniform across workgroup)
     if (sTileCount == 0u) {
-        if (all(lessThan(px, halfRes))) {
+        if (all(lessThan(px, marchRes))) {
             imageStore(u_halfVol, px, vec4(0.0, 0.0, 0.0, 1.0));
         }
         return;
@@ -239,22 +240,29 @@ void main() {
     memoryBarrierShared();
     barrier();
 
-    if (any(greaterThanEqual(px, halfRes))) {
+    if (any(greaterThanEqual(px, marchRes))) {
         return;
     }
 
     ivec2 fullRes = ivec2(u_frame.viewportInfo.xy);
-    ivec2 basePx = px * 2;
+    bool isFullRes = u_frame.qualityParams.z != 0u;
     float dMax = 0.0;
-    for (int dy = 0; dy < 2; dy++) {
-        for (int dx = 0; dx < 2; dx++) {
-            ivec2 sp = min(basePx + ivec2(dx, dy), fullRes - ivec2(1));
-            float linD = linearizeReverseZ(texelFetch(u_depthTex, sp, 0).r);
-            dMax = max(dMax, linD);
+    if (isFullRes) {
+        ivec2 sp = min(px, fullRes - ivec2(1));
+        dMax = linearizeReverseZ(texelFetch(u_depthTex, sp, 0).r);
+    } else {
+        vec2 ratio = vec2(fullRes) / vec2(marchRes);
+        ivec2 px0 = clamp(ivec2(floor(vec2(px) * ratio)), ivec2(0), fullRes - ivec2(1));
+        ivec2 px1 = clamp(ivec2(ceil(vec2(px + ivec2(1)) * ratio)) - ivec2(1), px0, fullRes - ivec2(1));
+        for (int sy = px0.y; sy <= px1.y; sy++) {
+            for (int sx = px0.x; sx <= px1.x; sx++) {
+                float linD = linearizeReverseZ(texelFetch(u_depthTex, ivec2(sx, sy), 0).r);
+                dMax = max(dMax, linD);
+            }
         }
     }
 
-    vec2 fullUv = (vec2(px) * 2.0 + vec2(1.0)) / vec2(fullRes);
+    vec2 fullUv = (vec2(px) + vec2(0.5)) / vec2(marchRes);
     float invCosView;
     vec3 rd = computeRayDirWorld(fullUv, invCosView);
     vec3 ro = u_frame.camPosTime.xyz;
@@ -313,16 +321,17 @@ void main() {
     float t = 0.0;
     int steps = 0;
     int iter = 0;
-    const int MaxSteps = 10;
-    const int MaxIter = 15;
+    int maxSteps = clamp(int(u_frame.qualityParams.x), 1, 64);
+    int maxIter = clamp(max(int(u_frame.qualityParams.y), maxSteps * 2), 1, 96);
+    float stepScale = 10.0 / max(float(maxSteps), 1.0);
 
-    while ((nextIdx < hitCount || activeMask != 0u) && t < tEndMax && T >= 0.03 && steps < MaxSteps && iter < MaxIter) {
+    while ((nextIdx < hitCount || activeMask != 0u) && t < tEndMax && T >= 0.03 && steps < maxSteps && iter < maxIter) {
         // Empty-space jump directly to nextIdx's t0 whenever no emitter is currently active
         if (activeMask == 0u) {
             float minNext = uintBitsToFloat(hitPack[nextIdx] & 0xFFFFFFE0u);
             float nextT1 = hitT1[nextIdx];
             float chord = max(0.0, nextT1 - minNext);
-            float dsLeap = max(0.42, 0.32 + 0.014 * minNext);
+            float dsLeap = max(0.16, max(0.42, 0.32 + 0.014 * minNext) * stepScale);
             float jitter = ign * min(dsLeap, max(0.05, chord * 0.45));
             t = min(max(t, minNext) + jitter, tEndMax - 1e-4);
             if (t >= tEndMax) {
@@ -330,7 +339,7 @@ void main() {
             }
         }
 
-        float ds = max(0.42, 0.32 + 0.014 * t);
+        float ds = max(0.16, max(0.42, 0.32 + 0.014 * t) * stepScale);
         float tLo = t - 0.5 * ds;
         float tHi = t + 0.5 * ds;
 
@@ -486,11 +495,12 @@ void main() {
                     // Dense interiors stay deep velvety charcoal soot; rimBoost (1.65) applies strictly to thin outer sunlit vapor edges
                     float sootContour = 1.0 / (1.0 + 4.6 * rawDens);
                     float sunAlignment = clamp(dot(localUpOrRadial, sunDir), -1.0, 1.0);
-                    float rimBias = 0.36 + 0.64 * max(0.0, sunAlignment) + 0.14 * (0.5 + 0.5 * sunAlignment);
+                    float rimBias = max(0.0, sunAlignment);
                     float rimFactor = 1.0 + 0.65 * smoothstep(0.25, 0.72, sootContour);
                     vec3 sunlitEdgeTint = mix(albedo, albedo * 1.35 + vec3(0.045, 0.040, 0.036), sootContour * smoothstep(0.10, 0.78, max(0.0, sunAlignment) + phase));
                     float vaporEdgeFade = smoothstep(0.0, 0.08, rawDens);
-                    vec3 scatterLum = sunlitEdgeTint * (sootContour * vaporEdgeFade * rimFactor) * (sunRad * (rimBias + phase * 2.6) + ambRad * 0.25);
+                    vec3 skyBounce = max(0.0, localUpOrRadial.y) * 0.08 * ambRad;
+                    vec3 scatterLum = sunlitEdgeTint * (sootContour * vaporEdgeFade * rimFactor) * (sunRad * (rimBias + phase * 2.6) + skyBounce);
 
                     // Layer 3: Sharp turbulent core-only combustion peeking through dark soot crevices
                     vec3 plasmaEmit = vec3(0.0);

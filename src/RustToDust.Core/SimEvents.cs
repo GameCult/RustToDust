@@ -8,7 +8,8 @@ namespace RustToDust.Core
     {
         Crater = 0,
         Scorch = 1,
-        Track = 2
+        Track = 2,
+        Rubble = 3
     }
 
     public enum SlotControlReason : byte
@@ -34,6 +35,7 @@ namespace RustToDust.Core
     [Union(12, typeof(DropPodEvent))]
     [Union(13, typeof(OrdnanceNodeEvent))]
     [Union(14, typeof(MatchStartedEvent))]
+    [Union(17, typeof(ArenaRepairEvent))]
     public interface ISimEvent
     {
     }
@@ -323,6 +325,7 @@ namespace RustToDust.Core
         [Key(15)] public LobbySnapshotDto? Lobby { get; set; }
         [Key(16)] public byte SquadSize { get; set; } = 1;
         [Key(17)] public byte[]? ContenderSquadIds { get; set; }
+        [Key(18)] public byte[]? PersistentScars { get; set; }
     }
 
     [MessagePackObject]
@@ -381,6 +384,7 @@ namespace RustToDust.Core
     [Union(12, typeof(LobbySnapshotMsg))]
     [Union(13, typeof(ClientKeepaliveMsg))]
     [Union(14, typeof(LobbySquadCmdMsg))]
+    [Union(15, typeof(RepairArenaCmdMsg))]
     public interface ISchemaWireMessage
     {
     }
@@ -497,6 +501,18 @@ namespace RustToDust.Core
     {
         [Key(0)] public uint MatchGeneration { get; set; }
         [Key(1)] public LobbySnapshotDto Snapshot { get; set; } = new();
+    }
+
+    [MessagePackObject]
+    public sealed class ArenaRepairEvent : ISimEvent
+    {
+        [Key(0)] public uint LedgerRevision { get; set; }
+    }
+
+    [MessagePackObject]
+    public sealed class RepairArenaCmdMsg : ISchemaWireMessage
+    {
+        [Key(0)] public uint ReqSeq { get; set; }
     }
 
     [MessagePackObject]

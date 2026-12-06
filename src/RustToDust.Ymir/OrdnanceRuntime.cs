@@ -843,12 +843,13 @@ namespace RustToDust.Ymir
                         return !inst.Active;
                     }
 
+                    bool isTerrainTile = Box3DPhysicsTileSync.IsHeightfieldTileStableId(hitStableId);
                     inst.Pos = boxPoint;
                     HandleProjectileImpact(
                         slotIndex,
-                        HitTargetKind.StaticCover,
-                        (int)hitStableId,
-                        hitStableId,
+                        isTerrainTile ? HitTargetKind.Terrain : HitTargetKind.StaticCover,
+                        isTerrainTile ? -1 : (int)hitStableId,
+                        isTerrainTile ? 0UL : hitStableId,
                         boxPoint,
                         boxNormal,
                         dir);
@@ -1411,6 +1412,16 @@ namespace RustToDust.Ymir
                     castOrigin += dir * skip;
                     remainingRange = MathF.Max(0f, remainingRange - skip);
                     continue;
+                }
+
+                if (Box3DPhysicsTileSync.IsHeightfieldTileStableId(rayHit.StableId))
+                {
+                    hitTerrain = true;
+                    terrainHitX = rayHit.Point.X;
+                    terrainHitY = rayHit.Point.Y;
+                    terrainHitZ = rayHit.Point.Z;
+                    hitAny = false;
+                    break;
                 }
 
                 hitAny = true;

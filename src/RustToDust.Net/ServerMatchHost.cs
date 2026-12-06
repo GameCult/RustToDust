@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Numerics;
@@ -32,6 +33,8 @@ namespace RustToDust.Net
             public readonly HashSet<int> SentDropIds = new();
             public readonly HashSet<int> SentPodIds = new();
             public readonly HashSet<int> SentOrdnanceIds = new();
+            public readonly HashSet<int> SentTerrainStampIndices = new();
+            public readonly int[,] SentTileVersions = new int[16, 16];
         }
 
         private struct EntityPvsTracker
@@ -51,6 +54,11 @@ namespace RustToDust.Net
         private readonly List<ISimEvent> _stepEvents = new();
         private readonly List<ISimEvent> _hostPendingEvents = new();
         private readonly List<TerrainStampEvent> _terrainStampHistory = new();
+        private readonly List<int>[,] _tileStampHistory = new List<int>[16, 16];
+        private readonly string? _configuredScarPath;
+        private readonly ArenaMapKind _initialMapKind;
+        private readonly bool _persistScars;
+        private readonly Dictionary<ArenaMapKind, ArenaScarLedgerSnapshot> _inMemoryScarsByMap = new();
         private readonly int _maxHumans;
         private readonly double _autoRestartSec;
         private readonly bool _allowClientReset;
@@ -72,6 +80,7 @@ namespace RustToDust.Net
         private uint _nextPeerId = 1;
         private float _roundCompletedElapsed;
         private int _lastBroadcastCountdownSec = -1;
+        private uint _lastScarSaveTick;
         private bool _disposed;
 
         public ServerMatchHost(
@@ -87,7 +96,10 @@ namespace RustToDust.Net
             string serverName = "Rust to Dust",
             int minHumansToStart = 1,
             bool restartToLobby = false,
-            byte squadSize = 1)
+            byte squadSize = 1,
+            string? scarFilePath = null,
+            bool persistScars = false,
+            bool repairScarsOnStart = false)
         {
             _maxHumans = Math.Clamp(maxHumans, 1, MatchState.ContenderCount);
             _autoRestartSec = autoRestartSec;
@@ -97,6 +109,16 @@ namespace RustToDust.Net
             _minHumansToStart = Math.Clamp(minHumansToStart, 1, _maxHumans);
             _restartToLobby = restartToLobby;
             _squadSize = (byte)Math.Clamp((int)squadSize, 1, 4);
+            _persistScars = persistScars;
+            _configuredScarPath = scarFilePath;
+            _initialMapKind = mapKind;
+            for (int tz = 0; tz < 16; tz++)
+            {
+                for (int tx = 0; tx < 16; tx++)
+                {
+                    _tileStampHistory[tx, tz] = new List<int>(4);
+                }
+            }
 
             _socket = new Socket(bindAddress.AddressFamily, SocketType.Dgram, ProtocolType.Udp)
             {
@@ -117,7 +139,23 @@ namespace RustToDust.Net
             });
             _server.PeerDisconnected += OnTransportPeerDisconnected;
 
-            _session = new ArenaSession(seed, mapKind, slot0Human: hostContenderId == 0, startInLobby: startInLobby, squadSize: _squadSize);
+            ArenaScarLedgerSnapshot? initialScars = null;
+            string? initScarPath = _persistScars ? ResolveScarFilePath(_configuredScarPath, _initialMapKind, mapKind) : null;
+            if (_persistScars && initScarPath is not null)
+            {
+                string fp = GetAssetFingerprint(seed, mapKind);
+                if (repairScarsOnStart)
+                {
+                    var emptySnap = new ArenaScarLedgerSnapshot { AssetFingerprint = fp };
+                    ArenaScarLedgerStore.Save(initScarPath, emptySnap);
+                }
+                else
+                {
+                    initialScars = ArenaScarLedgerStore.Load(initScarPath, fp);
+                }
+            }
+
+            _session = new ArenaSession(seed, mapKind, slot0Human: hostContenderId == 0, startInLobby: startInLobby, squadSize: _squadSize, initialScars: initialScars);
             if (hostContenderId.HasValue)
             {
                 _session.SetHumanSlot(hostContenderId.Value, true, "Host");
@@ -170,19 +208,65 @@ namespace RustToDust.Net
         public void ResetMatch(int seed, ArenaMapKind mapKind) =>
             ResetMatch(seed, mapKind, startInLobby: false);
 
-        public void ResetMatch(int seed, ArenaMapKind mapKind, bool startInLobby)
+        public void ResetMatch(int seed, ArenaMapKind mapKind, bool startInLobby) =>
+            ResetMatch(seed, mapKind, startInLobby, repairScars: false);
+
+        public void ResetMatch(int seed, ArenaMapKind mapKind, bool startInLobby, bool repairScars)
         {
             if (_hostContenderId.HasValue && _hostContenderId.Value >= 0 && _hostContenderId.Value < _session.State.Contenders.Count)
             {
                 _hostCallsign = _session.State.Contenders[_hostContenderId.Value].Name;
             }
+            ArenaMapKind prevMapKind = _session.State.MapKind;
+            if (repairScars && mapKind == prevMapKind)
+            {
+                _session.State.RepairArenaScars();
+                _inMemoryScarsByMap.Remove(mapKind);
+            }
+            _inMemoryScarsByMap[prevMapKind] = _session.State.ScarLedger.ToSnapshot();
+            FlushScarLedgerIfDirty();
+
+            ArenaScarLedgerSnapshot? preservedScars = null;
+            if (mapKind == prevMapKind)
+            {
+                preservedScars = _session.State.ScarLedger.ToSnapshot();
+            }
+            else if (repairScars)
+            {
+                _inMemoryScarsByMap.Remove(mapKind);
+                if (_persistScars)
+                {
+                    string targetPath = ResolveScarFilePath(_configuredScarPath, _initialMapKind, mapKind);
+                    if (!string.IsNullOrWhiteSpace(targetPath))
+                    {
+                        var emptySnap = new ArenaScarLedgerSnapshot { AssetFingerprint = GetAssetFingerprint(seed, mapKind) };
+                        ArenaScarLedgerStore.Save(targetPath, emptySnap);
+                    }
+                }
+            }
+            else
+            {
+                string expectedFp = GetAssetFingerprint(seed, mapKind);
+                if (_inMemoryScarsByMap.TryGetValue(mapKind, out var memScars) &&
+                    string.Equals(memScars.AssetFingerprint, expectedFp, StringComparison.Ordinal))
+                {
+                    preservedScars = memScars;
+                }
+                else if (_persistScars)
+                {
+                    string targetPath = ResolveScarFilePath(_configuredScarPath, _initialMapKind, mapKind);
+                    preservedScars = ArenaScarLedgerStore.Load(targetPath, expectedFp);
+                }
+            }
+
             _session.Dispose();
-            _session = new ArenaSession(seed, mapKind, slot0Human: _hostContenderId == 0, startInLobby: startInLobby, squadSize: _squadSize);
+            _session = new ArenaSession(seed, mapKind, slot0Human: _hostContenderId == 0, startInLobby: startInLobby, squadSize: _squadSize, initialScars: preservedScars);
             _matchGeneration++;
             _simTick = 0;
             _roundCompletedElapsed = 0f;
             _lastBroadcastCountdownSec = -1;
             _terrainStampHistory.Clear();
+            ClearTileStampHistory();
             _stepEvents.Clear();
             _hostPendingEvents.Clear();
             _reconnectTokens.Clear();
@@ -588,12 +672,19 @@ namespace RustToDust.Net
             {
                 if (_stepEvents[i] is TerrainStampEvent ts)
                 {
+                    int stampIdx = _terrainStampHistory.Count;
                     _terrainStampHistory.Add(ts);
+                    _session.State.Terrain.MapWorldToTile(ts.X, ts.Z, out int tx, out int tz);
+                    _tileStampHistory[tx, tz].Add(stampIdx);
                 }
             }
 
             FlushEventsAndPvsEnter();
             BroadcastSnapshots();
+            if (_persistScars && (_simTick - _lastScarSaveTick) >= 1800)
+            {
+                FlushScarLedgerIfDirty();
+            }
             try
             {
                 _server.PollResends();
@@ -697,6 +788,16 @@ namespace RustToDust.Net
                         if (_allowClientReset)
                         {
                             ResetMatch(newMatch.Seed, (ArenaMapKind)newMatch.MapKind);
+                        }
+                    }
+                    break;
+                case RepairArenaCmdMsg:
+                    if (_peersByEndpoint.TryGetValue(epKey, out var repPeer) && repPeer.Active && ReferenceEquals(repPeer.TransportPeer, transportPeer))
+                    {
+                        repPeer.LastHeardUtcMs = nowUtcMs;
+                        if (_allowClientReset || (_hostContenderId.HasValue && _hostContenderId.Value == repPeer.AssignedContenderId))
+                        {
+                            RepairArenaScars();
                         }
                     }
                     break;
@@ -996,6 +1097,20 @@ namespace RustToDust.Net
             }
             peer.SentPodIds.Clear();
             peer.SentOrdnanceIds.Clear();
+            peer.SentTerrainStampIndices.Clear();
+            Array.Clear(peer.SentTileVersions);
+            for (int i = 0; i < _terrainStampHistory.Count; i++)
+            {
+                peer.SentTerrainStampIndices.Add(i);
+            }
+            var terrain = _session.State.Terrain;
+            for (int tz = 0; tz < terrain.TileGridCount; tz++)
+            {
+                for (int tx = 0; tx < terrain.TileGridCount; tx++)
+                {
+                    peer.SentTileVersions[tx, tz] = terrain.VisualTileVersions[tx, tz];
+                }
+            }
             var activePods = _session.State.OrbitalDrop.ActivePods;
             for (int i = 0; i < activePods.Count; i++)
             {
@@ -1187,11 +1302,9 @@ namespace RustToDust.Net
                                     : new DropPickedUpEvent { DropId = dp.DropId, ContenderId = -1 });
                             }
                             break;
-                        case TerrainStampEvent stamp:
-                            if (_session.IsPointInPeerPvs(obsId, stamp.X, _session.State.Terrain.SampleHeight(stamp.X, stamp.Z) + 0.5f, stamp.Z))
-                            {
-                                filtered.Add(stamp);
-                            }
+                        case TerrainStampEvent:
+                            // Delivered via 576m local geometry bubble sync below so distant live fire is never leaked
+                            // while _predWorld stays 1:1 physics-synchronized before the player enters tile range.
                             break;
                         case OverheatAlertEvent oh:
                             if (oh.ContenderId == obsId)
@@ -1305,6 +1418,8 @@ namespace RustToDust.Net
                             break;
                     }
                 }
+
+                SyncPeerLocalGeometryBubble(peer, obsId, filtered);
 
                 if (enteredPvsMask != 0)
                 {
@@ -1753,13 +1868,10 @@ namespace RustToDust.Net
                 });
             }
 
-            for (int i = 0; i < _terrainStampHistory.Count; i++)
+            var scarSnap = _session.State.ScarLedger.ToSnapshot();
+            if (scarSnap.Terrain.Count > 0 || scarSnap.Buildings.Count > 0 || scarSnap.Trees.Count > 0)
             {
-                var ts = _terrainStampHistory[i];
-                if (_session.IsPointInPeerPvs(forContenderId, ts.X, _session.State.Terrain.SampleHeight(ts.X, ts.Z) + 0.5f, ts.Z))
-                {
-                    dto.TerrainStamps.Add(ts);
-                }
+                dto.PersistentScars = ArenaScarLedger.CompressSnapshot(scarSnap);
             }
 
             for (int i = 0; i < _session.State.Contenders.Count; i++)
@@ -1865,10 +1977,166 @@ namespace RustToDust.Net
             }
         }
 
+        public void RepairArenaScars()
+        {
+            _session.RepairArenaScars();
+            _inMemoryScarsByMap.Remove(_session.State.MapKind);
+            _terrainStampHistory.Clear();
+            ClearTileStampHistory();
+            FlushScarLedgerIfDirty();
+
+            uint rev = _session.State.ScarLedger.LedgerRevision;
+            var repairEv = new ArenaRepairEvent { LedgerRevision = rev };
+            if (_hostContenderId.HasValue)
+            {
+                _hostPendingEvents.Add(repairEv);
+            }
+
+            foreach (var peer in _peersByEndpoint.Values)
+            {
+                if (!peer.Active) continue;
+                peer.SentTerrainStampIndices.Clear();
+                Array.Clear(peer.SentTileVersions);
+                SendSchemaToPeer(peer, new SimEventBatchMsg
+                {
+                    BatchSeq = _eventBatchSeq++,
+                    SimTick = _simTick,
+                    SimTime = _session.State.Time,
+                    MatchGeneration = _matchGeneration,
+                    Events = new List<ISimEvent> { repairEv }
+                });
+            }
+        }
+
+        private void SyncPeerLocalGeometryBubble(ConnectedPeer peer, int obsId, List<ISimEvent> filtered)
+        {
+            if (_terrainStampHistory.Count == 0 || obsId < 0 || obsId >= _session.State.Contenders.Count)
+            {
+                return;
+            }
+            var obs = _session.State.Contenders[obsId];
+            var terrain = _session.State.Terrain;
+            terrain.MapWorldToTile(obs.X, obs.Z, out int cx, out int cz);
+            int grid = terrain.TileGridCount;
+            int minTx = Math.Max(0, cx - 4);
+            int maxTx = Math.Min(grid - 1, cx + 4);
+            int minTz = Math.Max(0, cz - 4);
+            int maxTz = Math.Min(grid - 1, cz + 4);
+            const float bubbleRadiusSq = 576f * 576f;
+
+            for (int tz = minTz; tz <= maxTz; tz++)
+            {
+                for (int tx = minTx; tx <= maxTx; tx++)
+                {
+                    var list = _tileStampHistory[tx, tz];
+                    if (list.Count == 0)
+                    {
+                        peer.SentTileVersions[tx, tz] = terrain.VisualTileVersions[tx, tz];
+                        continue;
+                    }
+
+                    bool allSent = true;
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        int stampIdx = list[i];
+                        if (peer.SentTerrainStampIndices.Contains(stampIdx))
+                        {
+                            continue;
+                        }
+                        var ts = _terrainStampHistory[stampIdx];
+                        float dx = obs.X - ts.X;
+                        float dz = obs.Z - ts.Z;
+                        if (dx * dx + dz * dz <= bubbleRadiusSq)
+                        {
+                            peer.SentTerrainStampIndices.Add(stampIdx);
+                            filtered.Add(ts);
+                        }
+                        else
+                        {
+                            allSent = false;
+                        }
+                    }
+
+                    if (allSent)
+                    {
+                        peer.SentTileVersions[tx, tz] = terrain.VisualTileVersions[tx, tz];
+                    }
+                }
+            }
+        }
+
+        private void ClearTileStampHistory()
+        {
+            for (int tz = 0; tz < 16; tz++)
+            {
+                for (int tx = 0; tx < 16; tx++)
+                {
+                    _tileStampHistory[tx, tz].Clear();
+                }
+            }
+        }
+
+        public static string ResolveScarFilePath(string? configuredPath, ArenaMapKind initialMapKind, ArenaMapKind targetMapKind)
+        {
+            if (string.IsNullOrWhiteSpace(configuredPath))
+            {
+                return ArenaScarLedgerStore.GetDefaultPath(targetMapKind);
+            }
+
+            string mapTag = targetMapKind == ArenaMapKind.Sion ? "sion" : "desert";
+            if (configuredPath.EndsWith(Path.DirectorySeparatorChar) ||
+                configuredPath.EndsWith(Path.AltDirectorySeparatorChar) ||
+                Directory.Exists(configuredPath))
+            {
+                return Path.Combine(configuredPath, $"{mapTag}_scars_default.cultcache");
+            }
+
+            if (targetMapKind == initialMapKind)
+            {
+                return configuredPath;
+            }
+
+            string dir = Path.GetDirectoryName(configuredPath) ?? ".";
+            string fileName = Path.GetFileName(configuredPath);
+            string initTag = initialMapKind == ArenaMapKind.Sion ? "sion" : "desert";
+            if (fileName.StartsWith(initTag + "_", StringComparison.OrdinalIgnoreCase))
+            {
+                return Path.Combine(dir, mapTag + fileName.Substring(initTag.Length));
+            }
+
+            string stem = Path.GetFileNameWithoutExtension(fileName);
+            string ext = Path.GetExtension(fileName);
+            return Path.Combine(dir, $"{stem}.{mapTag}{ext}");
+        }
+
+        private static string GetAssetFingerprint(int seed, ArenaMapKind mapKind) =>
+            mapKind == ArenaMapKind.Sion ? SionMapLoader.Load().AssetFingerprint : $"desert:{seed}";
+
+        private void FlushScarLedgerIfDirty()
+        {
+            if (!_persistScars)
+            {
+                return;
+            }
+            string scarPath = ResolveScarFilePath(_configuredScarPath, _initialMapKind, _session.State.MapKind);
+            if (string.IsNullOrWhiteSpace(scarPath))
+            {
+                return;
+            }
+            if (!_session.State.ScarLedger.IsDirty && File.Exists(scarPath))
+            {
+                return;
+            }
+            ArenaScarLedgerStore.Save(scarPath, _session.State.ScarLedger.ToSnapshot());
+            _session.State.ScarLedger.IsDirty = false;
+            _lastScarSaveTick = _simTick;
+        }
+
         public void Dispose()
         {
             if (_disposed) return;
             _disposed = true;
+            FlushScarLedgerIfDirty();
             _server.PeerDisconnected -= OnTransportPeerDisconnected;
             _server.Dispose();
             _socket.Dispose();

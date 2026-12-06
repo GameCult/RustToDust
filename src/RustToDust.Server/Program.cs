@@ -28,6 +28,9 @@ namespace RustToDust.Server
             int minHumansToStart = TryParseInt(Environment.GetEnvironmentVariable("RTD_MIN_HUMANS"), 1);
             bool restartToLobby = TryParseBool(Environment.GetEnvironmentVariable("RTD_RESTART_TO_LOBBY"), false);
             int squadSize = Math.Clamp(TryParseInt(Environment.GetEnvironmentVariable("RTD_SQUAD_SIZE"), 3), 1, 4);
+            string? scarFilePath = Environment.GetEnvironmentVariable("RTD_SCAR_FILE");
+            bool persistScars = TryParseBool(Environment.GetEnvironmentVariable("RTD_PERSIST_SCARS"), true);
+            bool repairScars = false;
 
             for (int i = 0; i < args.Length; i++)
             {
@@ -61,6 +64,10 @@ namespace RustToDust.Server
                 else if (a == "--restart-to-lobby") restartToLobby = true;
                 else if (a == "--squad-size" && i + 1 < args.Length) squadSize = Math.Clamp(TryParseInt(args[++i], squadSize), 1, 4);
                 else if (a.StartsWith("--squad-size=", StringComparison.Ordinal)) squadSize = Math.Clamp(TryParseInt(a.Substring("--squad-size=".Length), squadSize), 1, 4);
+                else if (a == "--scar-file" && i + 1 < args.Length) scarFilePath = args[++i];
+                else if (a.StartsWith("--scar-file=", StringComparison.Ordinal)) scarFilePath = a.Substring("--scar-file=".Length);
+                else if (a == "--no-persist-scars") persistScars = false;
+                else if (a == "--repair-scars") repairScars = true;
             }
 
             if (!IPAddress.TryParse(bindStr, out var bindIp))
@@ -99,7 +106,10 @@ namespace RustToDust.Server
                     serverName: serverName,
                     minHumansToStart: minHumansToStart,
                     restartToLobby: restartToLobby,
-                    squadSize: (byte)squadSize);
+                    squadSize: (byte)squadSize,
+                    scarFilePath: scarFilePath,
+                    persistScars: persistScars,
+                    repairScarsOnStart: repairScars);
                 host.LogMessage += msg => Console.WriteLine(msg);
 
                 static DirectoryHeartbeatSnapshot BuildSnapshot(ServerMatchHost h, string hostAddr) =>

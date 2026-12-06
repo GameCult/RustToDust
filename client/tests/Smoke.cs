@@ -203,11 +203,11 @@ public partial class Smoke : Node
             }
         }
 
-        // Regression check (Finding 4): 4-tile boundary crater at (0, 0) bakes all 4 tiles on Sync#1 (<= 0.20m error on all 4 quadrants)
-        // and passive Track throttling preserves DirtyTileMask until all tiles are baked without skipping via _rebakeCursor.
+        // Regression check: 4-tile boundary crater at (0, 0) bakes all 4 tiles on Sync#1 (<= 0.20m error on all 4 quadrants)
+        // and passive Track throttling (MaxDirtyRebakesPerSync=4) preserves pending visual versions until all tiles are baked without skipping via _rebakeCursor.
         {
             // Flush any lingering track rebakes first so baseline is clean
-            for (int flush = 0; flush < 32 && _main.Session.ViewState.Terrain.DirtyTileMask != 0UL; flush++)
+            for (int flush = 0; flush < 32 && _main.Terrain.CountPendingDirtyVisualTiles(_main.Session.ViewState.Terrain) > 0; flush++)
             {
                 _main.Terrain.Sync(_main.Session.ViewState.Terrain);
             }
@@ -229,8 +229,8 @@ public partial class Smoke : Node
             _main.Terrain.Sync(_main.Session.ViewState.Terrain); // Sync#1
             Check(_main.Terrain.DirtyRebakes == rebakes4Before + 4,
                 $"Expected 4-tile boundary crater at (0,0) to bake all 4 tiles on Sync#1, got {_main.Terrain.DirtyRebakes - rebakes4Before}");
-            Check(_main.Session.ViewState.Terrain.StructuralDirtyTileMask == 0UL,
-                "Expected StructuralDirtyTileMask == 0 after Sync#1 on 4-tile boundary crater");
+            Check(_main.Terrain.CountPendingDirtyVisualTiles(_main.Session.ViewState.Terrain) == 0,
+                "Expected 0 pending dirty tiles after Sync#1 on 4-tile boundary crater");
 
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
@@ -252,21 +252,23 @@ public partial class Smoke : Node
                 }
             }
 
-            // Stamp 3 passive tracks in adjacent tiles so _rebakeCursor must advance across Sync#1 and Sync#2 without skipping
+            // Stamp 5 passive tracks in distinct tiles so _rebakeCursor advances across Sync#1 (4) and Sync#2 (1) without skipping
             int rebakesTrackBefore = _main.Terrain.DirtyRebakes;
             _main.Session.ViewState.Terrain.StampTrack(-480f, -480f, 0f, 2f, 3f);
             _main.Session.ViewState.Terrain.StampTrack(-288f, -480f, 0f, 2f, 3f);
             _main.Session.ViewState.Terrain.StampTrack(-96f, -480f, 0f, 2f, 3f);
+            _main.Session.ViewState.Terrain.StampTrack(96f, -480f, 0f, 2f, 3f);
+            _main.Session.ViewState.Terrain.StampTrack(288f, -480f, 0f, 2f, 3f);
             _main.Terrain.Sync(_main.Session.ViewState.Terrain);
-            Check(_main.Terrain.DirtyRebakes == rebakesTrackBefore + 2,
-                $"Expected Sync#1 to throttle 3 passive tracks to 2 rebakes, got {_main.Terrain.DirtyRebakes - rebakesTrackBefore}");
-            Check(_main.Session.ViewState.Terrain.DirtyTileMask != 0UL,
-                "Expected DirtyTileMask to stay non-zero while 1 passive track tile remains dirty");
+            Check(_main.Terrain.DirtyRebakes == rebakesTrackBefore + 4,
+                $"Expected Sync#1 to throttle 5 passive tracks to 4 rebakes, got {_main.Terrain.DirtyRebakes - rebakesTrackBefore}");
+            Check(_main.Terrain.CountPendingDirtyVisualTiles(_main.Session.ViewState.Terrain) == 1,
+                "Expected 1 pending dirty track tile remaining after Sync#1");
             _main.Terrain.Sync(_main.Session.ViewState.Terrain);
-            Check(_main.Terrain.DirtyRebakes == rebakesTrackBefore + 3,
-                $"Expected Sync#2 to bake remaining 3rd passive track tile without _rebakeCursor skip, got {_main.Terrain.DirtyRebakes - rebakesTrackBefore}");
-            Check(_main.Session.ViewState.Terrain.DirtyTileMask == 0UL,
-                "Expected DirtyTileMask == 0 after all passive track tiles baked");
+            Check(_main.Terrain.DirtyRebakes == rebakesTrackBefore + 5,
+                $"Expected Sync#2 to bake remaining 5th passive track tile without _rebakeCursor skip, got {_main.Terrain.DirtyRebakes - rebakesTrackBefore}");
+            Check(_main.Terrain.CountPendingDirtyVisualTiles(_main.Session.ViewState.Terrain) == 0,
+                "Expected 0 pending dirty tiles after all passive track tiles baked");
         }
 
         _main.SetPhysicsProcess(true);
@@ -1856,9 +1858,10 @@ public partial class Smoke : Node
 
         var sionState = _main.Session.ViewState;
         Check(_main.MapKind == ArenaMapKind.Sion && sionState.MapKind == ArenaMapKind.Sion, "Expected Sion map kind after Reset");
-        Check(_main.SionMap.Visible && !_main.Terrain.Visible, "Expected SionMapRenderer visible and Desert TerrainRenderer hidden");
+        Check(_main.Terrain.Visible && _main.SionMap.Visible, "Expected unified TerrainRenderer and SionMapRenderer buildings visible on Sion");
+        Check(_main.Terrain.BakedTileCount == 256, $"Expected 256 unified Sion terrain tiles (16x16), got {_main.Terrain.BakedTileCount}");
+        Check(_main.Terrain.ActiveGpuScarSlots == 0, $"Expected 0 active GPU scar slots on clean Sion start, got {_main.Terrain.ActiveGpuScarSlots}");
         Check(_main.SionMap.IsBuilt, "Expected SionMapRenderer.IsBuilt == true");
-        Check(_main.SionMap.TerrainChunkCount == 36, $"Expected 36 Sion terrain chunks, got {_main.SionMap.TerrainChunkCount}");
         Check(_main.SionMap.BuildingTileCount == 36, $"Expected 36 Sion building tiles, got {_main.SionMap.BuildingTileCount}");
         Check(_main.SionMap.ActiveLod1TileCount > 0, $"Expected > 0 LOD1 tiles near Sion spawn, got {_main.SionMap.ActiveLod1TileCount}");
         Check(_main.SionMap.ActiveLod2TileCount > 0, $"Expected > 0 LOD2 tiles in Sion valley, got {_main.SionMap.ActiveLod2TileCount}");
@@ -1905,14 +1908,31 @@ public partial class Smoke : Node
         float disp = MathF.Sqrt((player.X - startX) * (player.X - startX) + (player.Z - startZ) * (player.Z - startZ));
         Check(disp > 1.5f, $"Expected player displacement > 1.5m on Sion after 30 frames, got {disp:F2}m");
 
-        Color inBoundsTint = _main.SionMap.SampleGroundTint(player.X, player.Z);
-        Color outBoundsTint = _main.SionMap.SampleGroundTint(9999f, 9999f);
+        Color inBoundsTint = _main.Terrain.SampleGroundTint(player.X, player.Z);
+        Color outBoundsTint = _main.Terrain.SampleGroundTint(9999f, 9999f);
         Check(float.IsFinite(inBoundsTint.R) && float.IsFinite(inBoundsTint.G) && float.IsFinite(inBoundsTint.B) && inBoundsTint.R > 0.1f,
             $"Expected valid Sion SampleGroundTint at player pos, got {inBoundsTint}");
         Check(MathF.Abs(outBoundsTint.R - 0.56f) < 0.01f && MathF.Abs(outBoundsTint.G - 0.53f) < 0.01f,
             $"Expected neutral alpine fallback tint outside Sion bounds, got {outBoundsTint}");
 
-        GD.Print($"SMOKE INFO: Sion verified (chunks={_main.SionMap.TerrainChunkCount}, tiles={_main.SionMap.BuildingTileCount}, lod1={_main.SionMap.ActiveLod1TileCount}, lod2={_main.SionMap.ActiveLod2TileCount}, disp={disp:F2}m, tint=({inBoundsTint.R:F2},{inBoundsTint.G:F2},{inBoundsTint.B:F2}))");
+        // Verify live crater brush on Sion allocates sparse GPU scar slot & depresses GPU height
+        float sionCpuPre = sionState.Terrain.SampleHeight(player.X, player.Z);
+        sionState.Terrain.StampCrater(player.X, player.Z, radius: 5.0f, depth: 1.5f);
+        _main.Terrain.Sync(sionState.Terrain, sionState.SionMap);
+        Check(_main.Terrain.ActiveGpuScarSlots >= 1, $"Expected >= 1 active GPU scar slot on Sion after crater, got {_main.Terrain.ActiveGpuScarSlots}");
+        if (DisplayServer.GetName() != "headless")
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            Check(_main.Terrain.TrySampleBakedHeight(player.X, player.Z, out float sionGpuPost),
+                "Expected TrySampleBakedHeight to succeed on Sion crater tile");
+            float sionCpuPost = sionState.Terrain.SampleHeight(player.X, player.Z);
+            Check(MathF.Abs(sionGpuPost - sionCpuPost) <= 0.25f,
+                $"Expected Sion GPU crater height ({sionGpuPost:F3}m) to match CPU ({sionCpuPost:F3}m) within 0.25m");
+            Check(sionGpuPost < sionCpuPre - 0.8f,
+                $"Expected Sion GPU crater height ({sionGpuPost:F3}m) to depress below pre-crater ({sionCpuPre:F3}m)");
+        }
+
+        GD.Print($"SMOKE INFO: Sion verified (terrainTiles={_main.Terrain.BakedTileCount}, gpuScarSlots={_main.Terrain.ActiveGpuScarSlots}, bldgTiles={_main.SionMap.BuildingTileCount}, lod1={_main.SionMap.ActiveLod1TileCount}, lod2={_main.SionMap.ActiveLod2TileCount}, disp={disp:F2}m, tint=({inBoundsTint.R:F2},{inBoundsTint.G:F2},{inBoundsTint.B:F2}))");
     }
 
     private async Task VerifyOrbitalDropSequenceAsync()
