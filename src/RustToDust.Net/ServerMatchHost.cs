@@ -213,6 +213,39 @@ namespace RustToDust.Net
             return ok;
         }
 
+        public bool SetHostWeaponGroupMask(string hardpointId, byte groupMask)
+        {
+            if (!_hostContenderId.HasValue) return false;
+            bool ok = _session.SetWeaponGroupMask(_hostContenderId.Value, hardpointId, groupMask);
+            if (ok)
+            {
+                _session.DrainStepEvents(_hostPendingEvents);
+            }
+            return ok;
+        }
+
+        public bool ToggleHostChainFireGroup(int groupIndex)
+        {
+            if (!_hostContenderId.HasValue) return false;
+            bool ok = _session.ToggleChainFireGroup(_hostContenderId.Value, groupIndex);
+            if (ok)
+            {
+                _session.DrainStepEvents(_hostPendingEvents);
+            }
+            return ok;
+        }
+
+        public bool AutoAssignHostWeaponGroups()
+        {
+            if (!_hostContenderId.HasValue) return false;
+            bool ok = _session.AutoAssignWeaponGroups(_hostContenderId.Value);
+            if (ok)
+            {
+                _session.DrainStepEvents(_hostPendingEvents);
+            }
+            return ok;
+        }
+
         public void ResetMatch(int seed, ArenaMapKind mapKind) =>
             ResetMatch(seed, mapKind, startInLobby: false);
 
@@ -803,6 +836,24 @@ namespace RustToDust.Net
                     {
                         eqPeer.LastHeardUtcMs = nowUtcMs;
                         _session.TryEquipCargo(eqPeer.AssignedContenderId, equip.CargoIndex, equip.HardpointId);
+                    }
+                    break;
+                case SetWeaponGroupsCmdMsg wgCmd:
+                    if (_peersByEndpoint.TryGetValue(epKey, out var wgPeer) && wgPeer.Active && ReferenceEquals(wgPeer.TransportPeer, transportPeer))
+                    {
+                        wgPeer.LastHeardUtcMs = nowUtcMs;
+                        switch ((WeaponGroupCmdAction)wgCmd.ActionKind)
+                        {
+                            case WeaponGroupCmdAction.SetModuleMask:
+                                _session.SetWeaponGroupMask(wgPeer.AssignedContenderId, wgCmd.HardpointId, wgCmd.GroupMask);
+                                break;
+                            case WeaponGroupCmdAction.ToggleChainFire:
+                                _session.ToggleChainFireGroup(wgPeer.AssignedContenderId, wgCmd.GroupIndex);
+                                break;
+                            case WeaponGroupCmdAction.AutoAssign:
+                                _session.AutoAssignWeaponGroups(wgPeer.AssignedContenderId);
+                                break;
+                        }
                     }
                     break;
                 case NewMatchCmdMsg newMatch:

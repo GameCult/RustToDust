@@ -1965,14 +1965,18 @@ public partial class Main : Node3D
             : GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.Brake));
         bool pointerOnHud = Input.MouseMode != Input.MouseModeEnum.Captured &&
                             (_hud.NetworkPanelOpen || _hud.IsPointerOverInteractiveHud(GetViewport().GetMousePosition()));
-        bool firePressed = GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.FireGroup1)
-            || GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.FireGroup2)
-            || GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.FireGroup3)
-            || GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.FireGroup4)
-            || GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.FireGroup5)
-            || GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.FireGroup6)
-            || GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.AlphaStrike);
-        bool fire = !inPod && !pointerOnHud && firePressed;
+        byte fireGroupMask = 0;
+        if (!inPod && !pointerOnHud)
+        {
+            if (GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.FireGroup1)) fireGroupMask |= 1 << 0;
+            if (GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.FireGroup2)) fireGroupMask |= 1 << 1;
+            if (GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.FireGroup3)) fireGroupMask |= 1 << 2;
+            if (GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.FireGroup4)) fireGroupMask |= 1 << 3;
+            if (GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.FireGroup5)) fireGroupMask |= 1 << 4;
+            if (GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.FireGroup6)) fireGroupMask |= 1 << 5;
+            if (GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.AlphaStrike)) fireGroupMask |= WeaponGroupRules.AlphaStrikeBit;
+        }
+        bool fire = fireGroupMask != 0;
 
         return new PlayerInput(
             Throttle: throttle,
@@ -1983,7 +1987,8 @@ public partial class Main : Node3D
             InteractPickup: !inPod && _interactQueued,
             Brake: brake,
             AimWorldY: aimY,
-            VerticalThrottle: verticalThrottle);
+            VerticalThrottle: verticalThrottle,
+            FireGroupMask: fireGroupMask);
     }
 
     private bool IsVtolSafeBrakePressed()

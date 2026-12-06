@@ -363,7 +363,7 @@ namespace RustToDust.Core
             float aimWorldX,
             float aimWorldY,
             float aimWorldZ,
-            bool fire,
+            byte fireGroupMask,
             bool brake)
         {
             if (c.IsInDropPod)
@@ -374,6 +374,7 @@ namespace RustToDust.Core
                 c.AimX = SanitizeAimCoord(aimWorldX, c.AimX, c.X);
                 c.AimY = float.IsFinite(aimWorldY) ? Math.Clamp(aimWorldY, -MaxAimWorldCoord, MaxAimWorldCoord) : float.NaN;
                 c.AimZ = SanitizeAimCoord(aimWorldZ, c.AimZ, c.Z);
+                c.FireGroupMaskCmd = 0;
                 c.FireCmd = false;
                 c.BrakeCmd = false;
                 state.OrbitalDrop.ApplyPlayerSteerInput(c);
@@ -386,7 +387,9 @@ namespace RustToDust.Core
             c.AimX = SanitizeAimCoord(aimWorldX, c.AimX, c.X);
             c.AimY = float.IsFinite(aimWorldY) ? Math.Clamp(aimWorldY, -MaxAimWorldCoord, MaxAimWorldCoord) : float.NaN;
             c.AimZ = SanitizeAimCoord(aimWorldZ, c.AimZ, c.Z);
-            c.FireCmd = fire;
+            byte sanitizedMask = WeaponGroupRules.SanitizeCommandMask(fireGroupMask);
+            c.FireGroupMaskCmd = sanitizedMask;
+            c.FireCmd = sanitizedMask != 0;
             c.BrakeCmd = brake;
         }
 
@@ -403,6 +406,7 @@ namespace RustToDust.Core
                 human.ThrottleCmd = 0f;
                 human.SteerCmd = 0f;
                 human.VerticalThrottleCmd = 0f;
+                human.FireGroupMaskCmd = 0;
                 human.FireCmd = false;
                 human.BrakeCmd = true;
                 return;
@@ -417,7 +421,7 @@ namespace RustToDust.Core
                 input.AimWorldX,
                 input.AimWorldY,
                 input.AimWorldZ,
-                input.Fire,
+                input.EffectiveFireGroupMask,
                 input.Brake);
 
             if (!human.IsInDropPod && input.InteractPickup)
@@ -439,6 +443,7 @@ namespace RustToDust.Core
                 bot.ThrottleCmd = 0f;
                 bot.SteerCmd = 0f;
                 bot.VerticalThrottleCmd = 0f;
+                bot.FireGroupMaskCmd = 0;
                 bot.FireCmd = false;
                 bot.BrakeCmd = true;
                 return;
@@ -455,7 +460,7 @@ namespace RustToDust.Core
                     decision.AimWorldX,
                     decision.AimWorldY,
                     decision.AimWorldZ,
-                    fire: false,
+                    fireGroupMask: 0,
                     brake: false);
                 return;
             }
@@ -479,7 +484,7 @@ namespace RustToDust.Core
                 decision.AimWorldX,
                 decision.AimWorldY,
                 decision.AimWorldZ,
-                decision.Fire,
+                decision.Fire ? WeaponGroupRules.AllGroupsMask : (byte)0,
                 decision.Brake);
 
             if (decision.InteractPickup)

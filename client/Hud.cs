@@ -46,6 +46,8 @@ public partial class Hud : CanvasLayer
     private const float OffscreenHostileMaxDistance = 220f;
     private const int MaxOffscreenHostileArrows = 6;
     private const int MaxCargoHitRects = 16;
+    private const int MaxWeaponGroupRows = 6;
+    private static readonly string[] GroupDigitLabels = { "1", "2", "3", "4", "5", "6" };
 
     private struct IncomingHitArc
     {
@@ -96,9 +98,20 @@ public partial class Hud : CanvasLayer
     private Rect2 _bottomLeftRect;
     private Rect2 _schematicRect;
     private Rect2 _chyronRect;
+    private Rect2 _weaponGroupsRect;
     private Rect2 _outcomeRect;
     private bool _outcomeVisible;
     private Vector2 _lastViewportSize = new(1280f, 720f);
+
+    // Weapon Groups matrix hitboxes (zero dynamic Control allocations)
+    private Rect2 _wgAutoRect;
+    private readonly Rect2[] _wgChainRects = new Rect2[WeaponGroupRules.GroupCount];
+    private readonly Rect2[] _wgCellRects = new Rect2[MaxWeaponGroupRows * WeaponGroupRules.GroupCount];
+    private readonly Rect2[] _wgRowRects = new Rect2[MaxWeaponGroupRows];
+    private readonly string[] _wgRowHardpointIds = new string[MaxWeaponGroupRows];
+    private readonly byte[] _wgRowMasks = new byte[MaxWeaponGroupRows];
+    private int _wgRowCount;
+    private string _cachedWgFooter = "LMB/RMB/MMB  4-6  G:ALPHA  •  HDR:CHAIN";
 
     // Cargo click hitboxes (zero Button allocations)
     private readonly Rect2[] _cargoRowRects = new Rect2[MaxCargoHitRects];
@@ -215,6 +228,11 @@ public partial class Hud : CanvasLayer
         _cachedCrateHint = $"Press [{_cachedInteractLabel}] near crates.";
         string netKey = bindings.FormatShortLabel(InputActionId.NetworkOverlay);
         _cachedNetSuffix = $"  •  [{netKey}] NET";
+        string g1 = bindings.FormatShortLabel(InputActionId.FireGroup1);
+        string g2 = bindings.FormatShortLabel(InputActionId.FireGroup2);
+        string g3 = bindings.FormatShortLabel(InputActionId.FireGroup3);
+        string alpha = bindings.FormatShortLabel(InputActionId.AlphaStrike);
+        _cachedWgFooter = $"{g1}/{g2}/{g3} 4-6  {alpha}:ALPHA  •  HDR:CHAIN";
         if (_netTitleLabel is not null)
         {
             _netTitleLabel.Text = $"MULTIPLAYER LINK  [{netKey}]";
@@ -238,6 +256,8 @@ public partial class Hud : CanvasLayer
     internal bool IsVignetteVisible => _vignetteRect is not null && _vignetteRect.Visible;
     internal Rect2 BottomLeftPanelRect => _bottomLeftRect;
     internal Rect2 ChyronPanelRect => _chyronRect;
+    internal Rect2 WeaponGroupsPanelRect => _weaponGroupsRect;
+    internal int WeaponGroupRowCount => _wgRowCount;
     internal string HoverLabelText => _cachedHoverText;
     internal string PromptLabelText => _cachedPromptText;
     internal string GarageDetailsText => _cachedGarageDetails;
@@ -412,6 +432,13 @@ public partial class Hud : CanvasLayer
 
         if (@event is InputEventMouseButton mb && mb.Pressed && mb.ButtonIndex == MouseButton.Left)
         {
+            if (TryHandleWeaponGroupsClick(mb.Position))
+            {
+                GetViewport().SetInputAsHandled();
+                _dirtyEmit = true;
+                return;
+            }
+
             if (_lastCargoGrid is not null &&
                 _bottomLeftRect.HasPoint(mb.Position) &&
                 !_schematic.GetGlobalRect().HasPoint(mb.Position))
@@ -439,7 +466,142 @@ public partial class Hud : CanvasLayer
                 }
             }
         }
+        else if (@event is InputEventMouseButton rmb && rmb.Pressed && rmb.ButtonIndex == MouseButton.Right)
+        {
+            if (_latestSession is { } session && _weaponGroupsRect.HasPoint(rmb.Position))
+            {
+                for (int g = 0; g < WeaponGroupRules.GroupCount; g++)
+                {
+                    if (_wgChainRects[g].HasPoint(rmb.Position))
+                    {
+                        session.RequestToggleChainFireGroup(g);
+                        GetViewport().SetInputAsHandled();
+                        _dirtyEmit = true;
+                        return;
+                    }
+                }
+            }
+        }
+        else if (@event is InputEventKey keyEv && keyEv.Pressed && !keyEv.Echo && _garageExpanded && _latestSession is { } wgSession)
+        {
+            Viewport? vp = GetViewport();
+            if (vp is not null && Input.MouseMode == Input.MouseModeEnum.Visible)
+            {
+                Vector2 mousePos = vp.GetMousePosition();
+                if (_weaponGroupsRect.HasPoint(mousePos))
+                {
+                    int groupIdx = keyEv.Keycode switch
+                    {
+                        Key.Key1 => 0,
+                        Key.Key2 => 1,
+                        Key.Key3 => 2,
+                        Key.Key4 => 3,
+                        Key.Key5 => 4,
+                        Key.Key6 => 5,
+                        _ => -1
+                    };
+                    if (groupIdx >= 0)
+                    {
+                        for (int r = 0; r < _wgRowCount; r++)
+                        {
+                            if (_wgRowRects[r].HasPoint(mousePos))
+                            {
+                                byte nextMask = (byte)(_wgRowMasks[r] ^ (1 << groupIdx));
+                                wgSession.RequestSetWeaponGroupMask(_wgRowHardpointIds[r], nextMask);
+                                GetViewport().SetInputAsHandled();
+                                _dirtyEmit = true;
+                                return;
+                            }
+                        }
+                    }
+                    else if (keyEv.Keycode == Key.C)
+                    {
+                        for (int g = 0; g < WeaponGroupRules.GroupCount; g++)
+                        {
+                            if (_wgChainRects[g].HasPoint(mousePos))
+                            {
+                                wgSession.RequestToggleChainFireGroup(g);
+                                GetViewport().SetInputAsHandled();
+                                _dirtyEmit = true;
+                                return;
+                            }
+                            for (int r = 0; r < _wgRowCount; r++)
+                            {
+                                if (_wgCellRects[r * WeaponGroupRules.GroupCount + g].HasPoint(mousePos))
+                                {
+                                    wgSession.RequestToggleChainFireGroup(g);
+                                    GetViewport().SetInputAsHandled();
+                                    _dirtyEmit = true;
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
+
+    internal bool TryHandleWeaponGroupsClick(Vector2 screenPos)
+    {
+        if (_latestSession is not { } session || !_weaponGroupsRect.HasPoint(screenPos))
+        {
+            return false;
+        }
+
+        if (_wgAutoRect.HasPoint(screenPos))
+        {
+            session.RequestAutoAssignWeaponGroups();
+            _dirtyEmit = true;
+            return true;
+        }
+
+        for (int g = 0; g < WeaponGroupRules.GroupCount; g++)
+        {
+            if (_wgChainRects[g].HasPoint(screenPos))
+            {
+                session.RequestToggleChainFireGroup(g);
+                _dirtyEmit = true;
+                return true;
+            }
+        }
+
+        for (int r = 0; r < _wgRowCount; r++)
+        {
+            for (int g = 0; g < WeaponGroupRules.GroupCount; g++)
+            {
+                if (_wgCellRects[r * WeaponGroupRules.GroupCount + g].HasPoint(screenPos))
+                {
+                    byte nextMask = (byte)(_wgRowMasks[r] ^ (1 << g));
+                    session.RequestSetWeaponGroupMask(_wgRowHardpointIds[r], nextMask);
+                    _dirtyEmit = true;
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    internal bool SimulateWeaponGroupCellClick(int row, int group)
+    {
+        if ((uint)row >= (uint)_wgRowCount || (uint)group >= WeaponGroupRules.GroupCount)
+        {
+            return false;
+        }
+        return TryHandleWeaponGroupsClick(_wgCellRects[row * WeaponGroupRules.GroupCount + group].GetCenter());
+    }
+
+    internal bool SimulateChainFireHeaderClick(int group)
+    {
+        if ((uint)group >= WeaponGroupRules.GroupCount)
+        {
+            return false;
+        }
+        return TryHandleWeaponGroupsClick(_wgChainRects[group].GetCenter());
+    }
+
+    internal bool SimulateAutoAssignClick() => TryHandleWeaponGroupsClick(_wgAutoRect.GetCenter());
 
     public override void _Process(double delta)
     {
@@ -597,6 +759,7 @@ public partial class Hud : CanvasLayer
             || (Visible && _topRightRect.HasPoint(screenPos))
             || (Visible && _bottomLeftRect.HasPoint(screenPos))
             || (Visible && _chyronRect.HasPoint(screenPos))
+            || (Visible && _weaponGroupsRect.HasPoint(screenPos))
             || (Visible && _outcomeVisible && _outcomeRect.HasPoint(screenPos))
             || (_netPanel.Visible && _netPanel.GetGlobalRect().HasPoint(screenPos));
     }
@@ -604,12 +767,13 @@ public partial class Hud : CanvasLayer
     public bool HasPanelOverlapOrClip(Vector2 viewportSize)
     {
         RecomputeLayoutRects(viewportSize, _latestSession);
-        Span<Rect2> rects = stackalloc Rect2[5];
+        Span<Rect2> rects = stackalloc Rect2[6];
         int count = 0;
         rects[count++] = _topLeftRect;
         rects[count++] = _topRightRect;
         rects[count++] = _bottomLeftRect;
         rects[count++] = _chyronRect;
+        rects[count++] = _weaponGroupsRect;
         if (_netPanel.Visible)
         {
             rects[count++] = _netPanel.GetGlobalRect();
@@ -766,6 +930,27 @@ public partial class Hud : CanvasLayer
         const float chH = 92f;
         _chyronRect = new Rect2(vw - 14f - chW, vh - 14f - chH, chW, chH);
 
+        // Right-Rail MechWarrior Weapon Groups matrix above Chyron
+        int weaponCount = 0;
+        if (session is not null)
+        {
+            var mounted = session.LocalContender.Grid.Mounted;
+            for (int i = 0; i < mounted.Count; i++)
+            {
+                if (mounted[i].Spec.Kind == HardpointKind.Weapon)
+                {
+                    weaponCount++;
+                    if (weaponCount >= MaxWeaponGroupRows) break;
+                }
+            }
+        }
+        int wgRows = Math.Max(1, weaponCount);
+        const float wgW = 282f;
+        float wgH = 26f + 16f + wgRows * 20f + 18f;
+        float wgX = vw - 14f - wgW;
+        float wgY = _chyronRect.Position.Y - 10f - wgH;
+        _weaponGroupsRect = new Rect2(wgX, wgY, wgW, wgH);
+
         // Outcome banner
         _outcomeRect = new Rect2(vw * 0.5f - 210f, vh * 0.28f - 40f, 420f, 80f);
         _outcomeVisible = false;
@@ -811,7 +996,10 @@ public partial class Hud : CanvasLayer
         // 6. Bottom-Right Broadcast Chyron
         EmitChyronPanel();
 
-        // 7. Outcome / Awaiting Wave Banner
+        // 7. Right-Rail Weapon Groups Matrix (1..6 + Chain Fire + AUTO)
+        EmitWeaponGroupsPanel(player);
+
+        // 8. Outcome / Awaiting Wave Banner
         if (_outcomeVisible)
         {
             EmitOutcomeBanner(session, state, player, net);
@@ -1631,6 +1819,190 @@ public partial class Hud : CanvasLayer
     // -------------------------------------------------------------------------
     // 5. Broadcast Chyron & Outcome Banner
     // -------------------------------------------------------------------------
+    private void EmitWeaponGroupsPanel(ContenderState player)
+    {
+        _hbCanvas.DrawPanelFrame(_weaponGroupsRect, BgDark, BorderCol, OrangeCol, cornerLen: 12f, borderPx: 1.5f);
+
+        float wgX = _weaponGroupsRect.Position.X;
+        float wgY = _weaponGroupsRect.Position.Y;
+        float wgW = _weaponGroupsRect.Size.X;
+        float wgH = _weaponGroupsRect.Size.Y;
+
+        Viewport? vp = GetViewport();
+        Vector2 mousePos = (vp is not null && Input.MouseMode == Input.MouseModeEnum.Visible)
+            ? vp.GetMousePosition()
+            : new Vector2(-9999f, -9999f);
+
+        // Title + [AUTO] reset button
+        _hbCanvas.DrawText("WEAPONS  [G1-G6]", wgX + 10f, wgY + 18f, 11f, OrangeCol, wght: 650f);
+
+        const float autoW = 46f;
+        const float autoH = 16f;
+        _wgAutoRect = new Rect2(wgX + wgW - 10f - autoW, wgY + 6f, autoW, autoH);
+        bool autoHover = _wgAutoRect.HasPoint(mousePos);
+        _hbCanvas.DrawRectFilled(_wgAutoRect.Position.X, _wgAutoRect.Position.Y, autoW, autoH,
+            autoHover ? new Color(0.22f, 0.28f, 0.20f, 0.96f) : BgInner);
+        _hbCanvas.DrawRectOutline(_wgAutoRect.Position.X, _wgAutoRect.Position.Y, autoW, autoH, 1.0f,
+            autoHover ? OliveCol : BorderCol);
+        float autoTw = _hbCanvas.MeasureTextWidth("AUTO", 9f, wght: 650f);
+        _hbCanvas.DrawText("AUTO", _wgAutoRect.Position.X + (autoW - autoTw) * 0.5f, _wgAutoRect.Position.Y + 11.5f, 9f,
+            autoHover ? Colors.White : OliveCol, wght: 650f);
+
+        // Column headers: WEAPON + 1..6 (with live trigger & Chain Fire [C] indicator)
+        float colHeadY = wgY + 25f;
+        _hbCanvas.DrawText("WEAPON", wgX + 10f, colHeadY + 11f, 9f, TextMuted, wght: 600f);
+
+        float colStartX = wgX + 152f;
+        byte activeTrigger = player.FireGroupMaskCmd;
+        bool alphaActive = (activeTrigger & WeaponGroupRules.AlphaStrikeBit) != 0;
+
+        for (int g = 0; g < WeaponGroupRules.GroupCount; g++)
+        {
+            float cx = colStartX + g * 20f;
+            Rect2 hdrRect = new(cx - 1f, colHeadY - 1f, 18f, 16f);
+            _wgChainRects[g] = hdrRect;
+
+            bool chainOn = (player.ChainFireGroupMask & (1 << g)) != 0;
+            bool trigOn = alphaActive || (activeTrigger & (1 << g)) != 0;
+            bool hdrHover = hdrRect.HasPoint(mousePos);
+
+            if (trigOn || chainOn || hdrHover)
+            {
+                Color hdrBg = trigOn
+                    ? new Color(0.88f, 0.54f, 0.29f, 0.28f)
+                    : (chainOn ? new Color(0.27f, 0.85f, 0.91f, 0.20f) : BgRowHover);
+                _hbCanvas.DrawRectFilled(hdrRect.Position.X, hdrRect.Position.Y, hdrRect.Size.X, hdrRect.Size.Y, hdrBg);
+            }
+            if (chainOn || hdrHover)
+            {
+                _hbCanvas.DrawRectOutline(hdrRect.Position.X, hdrRect.Position.Y, hdrRect.Size.X, hdrRect.Size.Y, 1.0f,
+                    chainOn ? CyanCol : BorderCol);
+            }
+
+            Color colLabelColor = trigOn ? OrangeCol : (chainOn ? CyanCol : TextLight);
+            string digit = GroupDigitLabels[g];
+            float dw = _hbCanvas.MeasureTextWidth(digit, 9.5f, wght: 700f);
+            _hbCanvas.DrawText(digit, cx + (16f - dw) * 0.5f, colHeadY + 10.5f, 9.5f, colLabelColor, wght: 700f);
+            if (chainOn)
+            {
+                _hbCanvas.DrawRectFilled(cx + 2f, colHeadY + 12.5f, 12f, 2f, CyanCol);
+            }
+        }
+
+        // Mounted weapon rows
+        var grid = player.Grid;
+        float rowY = wgY + 43f;
+        _wgRowCount = 0;
+
+        for (int m = 0; m < grid.Mounted.Count; m++)
+        {
+            var mod = grid.Mounted[m];
+            if (mod.Spec.Kind != HardpointKind.Weapon)
+            {
+                continue;
+            }
+            if (_wgRowCount >= MaxWeaponGroupRows)
+            {
+                break;
+            }
+
+            int r = _wgRowCount++;
+            _wgRowHardpointIds[r] = mod.HardpointId;
+            _wgRowMasks[r] = mod.FireGroupMask;
+            _wgRowRects[r] = new Rect2(wgX + 8f, rowY, wgW - 16f, 18f);
+
+            bool rowHover = _wgRowRects[r].HasPoint(mousePos);
+            if (rowHover)
+            {
+                _hbCanvas.DrawRectFilled(_wgRowRects[r].Position.X, _wgRowRects[r].Position.Y, _wgRowRects[r].Size.X, _wgRowRects[r].Size.Y, new Color(0.14f, 0.17f, 0.14f, 0.72f));
+            }
+
+            bool operational = grid.IsHardpointOperational(mod.HardpointId);
+            bool overheated = mod.CurrentPerformance <= 0.05f;
+            bool cooling = mod.Cooldown > 0.05f;
+
+            Color statusCol = (!operational || overheated)
+                ? RedCol
+                : (cooling ? GoldCol : OliveCol);
+            _hbCanvas.DrawRectFilled(wgX + 10f, rowY + 3f, 3f, 12f, statusCol);
+
+            Color nameCol = (!operational || overheated) ? TextMuted : TextLight;
+            ReadOnlySpan<char> wName = TruncateWithEllipsis(mod.Spec.Name, 102f, 9.5f, 450f, _scratch);
+            _hbCanvas.DrawText(wName, wgX + 16f, rowY + 12.5f, 9.5f, nameCol, wght: 450f);
+
+            // Micro status tag right of name
+            if (!operational)
+            {
+                _hbCanvas.DrawText("OFF", wgX + 123f, rowY + 12f, 8.5f, RedCol, wght: 650f);
+            }
+            else if (cooling)
+            {
+                SpanWriter sw = new(_scratch);
+                sw.AppendFloat(mod.Cooldown, "F1");
+                _hbCanvas.DrawText(sw.Span, wgX + 125f, rowY + 12f, 8.5f, GoldCol, wght: 600f);
+            }
+            else if (mod.Spec.IsWideArc)
+            {
+                _hbCanvas.DrawText("PD", wgX + 127f, rowY + 12f, 8.5f, CyanCol, wght: 650f);
+            }
+
+            for (int g = 0; g < WeaponGroupRules.GroupCount; g++)
+            {
+                Rect2 cell = new(colStartX + g * 20f, rowY + 1f, 16f, 16f);
+                _wgCellRects[r * WeaponGroupRules.GroupCount + g] = cell;
+
+                bool assigned = (mod.FireGroupMask & (1 << g)) != 0;
+                bool chainOn = (player.ChainFireGroupMask & (1 << g)) != 0;
+                bool triggered = assigned && (alphaActive || (activeTrigger & (1 << g)) != 0);
+                bool cellHover = cell.HasPoint(mousePos);
+
+                Color fill;
+                Color border;
+                if (!operational || overheated)
+                {
+                    fill = assigned ? new Color(0.32f, 0.12f, 0.10f, 0.85f) : BgInner;
+                    border = cellHover ? Colors.White : (assigned ? RedCol : BorderCol);
+                }
+                else if (triggered)
+                {
+                    fill = chainOn ? CyanCol : OrangeCol;
+                    border = Colors.White;
+                }
+                else if (assigned)
+                {
+                    fill = chainOn ? new Color(0.24f, 0.62f, 0.68f, 0.92f) : new Color(0.46f, 0.56f, 0.30f, 0.92f);
+                    border = cellHover ? Colors.White : (chainOn ? CyanCol : OliveCol);
+                }
+                else
+                {
+                    fill = cellHover ? BgRowHover : BgInner;
+                    border = cellHover ? OliveCol : BorderCol;
+                }
+
+                _hbCanvas.DrawRectFilled(cell.Position.X, cell.Position.Y, cell.Size.X, cell.Size.Y, fill);
+                _hbCanvas.DrawRectOutline(cell.Position.X, cell.Position.Y, cell.Size.X, cell.Size.Y, 1.0f, border);
+
+                if (assigned)
+                {
+                    string d = GroupDigitLabels[g];
+                    float dw = _hbCanvas.MeasureTextWidth(d, 9f, wght: 700f);
+                    Color numCol = (!operational || overheated) ? TextMuted : (triggered ? BgInner : TextLight);
+                    _hbCanvas.DrawText(d, cell.Position.X + (16f - dw) * 0.5f, cell.Position.Y + 11.5f, 9f, numCol, wght: 700f);
+                }
+            }
+
+            rowY += 20f;
+        }
+
+        if (_wgRowCount == 0)
+        {
+            _hbCanvas.DrawText("NO WEAPONS MOUNTED", wgX + 12f, rowY + 12f, 9.5f, TextMuted, wght: 400f);
+        }
+
+        ReadOnlySpan<char> footerSpan = TruncateWithEllipsis(_cachedWgFooter, wgW - 20f, 8.5f, 450f, _scratch);
+        _hbCanvas.DrawText(footerSpan, wgX + 10f, wgY + wgH - 6f, 8.5f, TextMuted, wght: 450f);
+    }
+
     private void EmitChyronPanel()
     {
         _hbCanvas.DrawPanelFrame(_chyronRect, BgDark, BorderCol, GoldCol, cornerLen: 12f, borderPx: 1.5f);
@@ -2070,7 +2442,8 @@ public partial class Hud : CanvasLayer
         return rect.Intersects(_topLeftRect)
             || rect.Intersects(_topRightRect)
             || rect.Intersects(_bottomLeftRect)
-            || rect.Intersects(_chyronRect);
+            || rect.Intersects(_chyronRect)
+            || rect.Intersects(_weaponGroupsRect);
     }
 
     private void EmitOffscreenArrow(OffscreenMarker m, Vector2 viewSize, Vector2 center, float halfW, float halfH)
@@ -2139,12 +2512,13 @@ public partial class Hud : CanvasLayer
         float ty = MathF.Abs(dir.Y) > 1e-4f ? halfH / MathF.Abs(dir.Y) : float.PositiveInfinity;
         float tBest = MathF.Min(tx, ty);
 
-        Span<Rect2> avoid = stackalloc Rect2[4]
+        Span<Rect2> avoid = stackalloc Rect2[5]
         {
             _topLeftRect,
             _topRightRect,
             _bottomLeftRect,
-            _chyronRect
+            _chyronRect,
+            _weaponGroupsRect
         };
         for (int i = 0; i < avoid.Length; i++)
         {
