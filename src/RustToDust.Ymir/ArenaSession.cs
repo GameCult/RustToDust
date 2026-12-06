@@ -213,7 +213,7 @@ namespace RustToDust.Ymir
             {
                 return false;
             }
-            float obsEyeY = MatchRules.GetObserverEyeY(obs.Y, obs.Grid.Spec.HalfHeight);
+            float obsEyeY = MatchRules.GetObserverEyeY(obs.Y, obs.Grid.Spec);
             return HasLineOfSight(obs.X, obsEyeY, obs.Z, tx, ty, tz) ||
                    HasLineOfSight(obs.X, obsEyeY + 1.0f, obs.Z, tx, ty + 0.5f, tz);
         }
@@ -1009,9 +1009,7 @@ namespace RustToDust.Ymir
         }
 
         public static float GetPhysicsHalfHeight(ChassisSpec spec) =>
-            spec.IsWalker
-                ? WalkerLocomotion.GetRideHeight(spec)
-                : spec.HalfHeight;
+            MatchRules.GetPhysicsHalfHeight(spec);
 
         private void SpawnContenderBody(ContenderState c)
         {
@@ -1036,7 +1034,12 @@ namespace RustToDust.Ymir
                     float yaw = (fwdYaw.X * fwdYaw.X + fwdYaw.Z * fwdYaw.Z) > 1e-6f ? MathF.Atan2(fwdYaw.X, fwdYaw.Z) : c.Yaw;
                     q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw);
                     c.Yaw = yaw;
-                    spawnY = MathF.Max(c.Y, State.Terrain.SampleHeight(c.X, c.Z) + physHalfH);
+                    float terrY = State.Terrain.SampleHeight(c.X, c.Z);
+                    var surf = WalkerLocomotion.SampleGroundAt(State.Terrain, _world, c.X, c.Z, MathF.Max(c.Y + physHalfH + 4f, terrY + 6.0f));
+                    float surfaceY = MathF.Max(terrY, surf.SurfaceY);
+                    WalkerLocomotion.GetWalkerCapsuleParams(spec, out float spawnCapR, out float spawnCapHalfL);
+                    float minSpawnY = surfaceY + spawnCapHalfL + spawnCapR / Math.Clamp(surf.Normal.Y, 0.78f, 1f) + 0.02f;
+                    spawnY = MathF.Max(c.Y, minSpawnY);
                     c.Y = spawnY;
                 }
                 else
@@ -1122,6 +1125,10 @@ namespace RustToDust.Ymir
             {
                 var ws = new WalkerState(spec);
                 ws.InitializePose(new Vector3(c.X, spawnY, c.Z), q, spec.MassKg, State.Terrain, _world, handle.Lane);
+                if (initVelY > 0.25f)
+                {
+                    ws.NotifyExternalUpwardImpulse(initVelY);
+                }
                 _contenderWalkers[c.Id] = ws;
             }
             else
@@ -1236,7 +1243,7 @@ namespace RustToDust.Ymir
             for (int i = 0; i < State.Contenders.Count; i++)
             {
                 var c = State.Contenders[i];
-                contacts[i] = new RingContact(c.Id, c.X, c.Z, c.IsGroundedActive, c.Y, c.Grid.Spec.HalfHeight);
+                contacts[i] = new RingContact(c.Id, c.X, c.Z, c.IsGroundedActive, c.Y, c.Grid.Spec.HalfHeight, MatchRules.GetRideHeight(c.Grid.Spec));
             }
             State.Spectators.UpdateClearance(contacts, FixedDt, HasSpectatorLos);
 
@@ -1272,8 +1279,8 @@ namespace RustToDust.Ymir
         private bool HasSpectatorLos(SpectatorState spec, RingContact target)
         {
             return HasLineOfSight(
-                spec.X, MatchRules.GetObserverEyeY(spec.Y, spec.Grid.Spec.HalfHeight), spec.Z,
-                target.X, MatchRules.GetTargetAimY(target.Y, target.HalfHeight), target.Z);
+                spec.X, MatchRules.GetObserverEyeY(spec.Y, spec.Grid.Spec), spec.Z,
+                target.X, MatchRules.GetTargetAimY(target.Y, target.HalfHeight, target.RideHeight), target.Z);
         }
 
         public static void StepContenderPhysicsDrive(
@@ -2050,7 +2057,7 @@ namespace RustToDust.Ymir
 
                 float stepDist = MathF.Sqrt((c.X - prevX) * (c.X - prevX) + (c.Z - prevZ) * (c.Z - prevZ));
                 float groundY = State.Terrain.SampleHeight(c.X, c.Z);
-                if (c.Speed > 2.0f && !c.TouchdownOnRoof && c.Y - c.Grid.Spec.HalfHeight <= groundY + 0.65f)
+                if (c.Speed > 2.0f && !c.TouchdownOnRoof && c.Y - MatchRules.GetRideHeight(c.Grid.Spec) <= groundY + 0.65f)
                 {
                     _trackDistAccum[i] += stepDist;
                     if (_trackDistAccum[i] >= 2.2f)
@@ -2115,8 +2122,8 @@ namespace RustToDust.Ymir
                     continue;
                 }
 
-                float pEyeY = MatchRules.GetObserverEyeY(obs.Y, obs.Grid.Spec.HalfHeight);
-                float pTargetY = MatchRules.GetTargetAimY(obs.Y, obs.Grid.Spec.HalfHeight);
+                float pEyeY = MatchRules.GetObserverEyeY(obs.Y, obs.Grid.Spec);
+                float pTargetY = MatchRules.GetTargetAimY(obs.Y, obs.Grid.Spec);
                 int detectedBy = 0;
 
                 for (int i = 0; i < State.Contenders.Count; i++)
@@ -2144,7 +2151,7 @@ namespace RustToDust.Ymir
 
                     bool obsSees = HasLineOfSight(
                         obs.X, pEyeY, obs.Z,
-                        c.X, MatchRules.GetTargetAimY(c.Y, c.Grid.Spec.HalfHeight), c.Z);
+                        c.X, MatchRules.GetTargetAimY(c.Y, c.Grid.Spec), c.Z);
 
                     if (obsSees)
                     {
@@ -2168,7 +2175,7 @@ namespace RustToDust.Ymir
                     _contenderPvs[obs.Id, i] = !EnableNetworkPvs || obsSees || ComputeConservativePvs(obs, pEyeY, c.X, c.Y, c.Z, c.Grid.Spec);
 
                     if (distSqC <= 240f * 240f &&
-                        HasLineOfSight(c.X, MatchRules.GetObserverEyeY(c.Y, c.Grid.Spec.HalfHeight), c.Z, obs.X, pTargetY, obs.Z))
+                        HasLineOfSight(c.X, MatchRules.GetObserverEyeY(c.Y, c.Grid.Spec), c.Z, obs.X, pTargetY, obs.Z))
                     {
                         detectedBy++;
                     }
@@ -2193,7 +2200,7 @@ namespace RustToDust.Ymir
 
                     bool obsSees = HasLineOfSight(
                         obs.X, pEyeY, obs.Z,
-                        s.X, MatchRules.GetTargetAimY(s.Y, s.Grid.Spec.HalfHeight), s.Z);
+                        s.X, MatchRules.GetTargetAimY(s.Y, s.Grid.Spec), s.Z);
 
                     if (obsSees)
                     {
@@ -2217,7 +2224,7 @@ namespace RustToDust.Ymir
                         {
                             horizonPing = HasLineOfSight(
                                 obs.X, pEyeY + 14f, obs.Z,
-                                s.X, MatchRules.GetTargetAimY(s.Y, s.Grid.Spec.HalfHeight) + 14f, s.Z);
+                                s.X, MatchRules.GetTargetAimY(s.Y, s.Grid.Spec) + 14f, s.Z);
                         }
                         mem.FaintHorizonPing = horizonPing;
                     }
@@ -2247,7 +2254,7 @@ namespace RustToDust.Ymir
             float tz,
             ChassisSpec targetSpec)
         {
-            float aimY = MatchRules.GetTargetAimY(ty, targetSpec.HalfHeight);
+            float aimY = MatchRules.GetTargetAimY(ty, targetSpec);
             if (HasLineOfSight(obs.X, obsEyeY + 1.0f, obs.Z, tx, aimY, tz))
             {
                 return true;
@@ -2541,7 +2548,7 @@ namespace RustToDust.Ymir
                         continue;
                     }
 
-                    float targetY = MatchRules.GetTargetAimY(other.Y, other.Grid.Spec.HalfHeight);
+                    float targetY = MatchRules.GetTargetAimY(other.Y, other.Grid.Spec);
                     Vector3 muzzle = ComputeWeaponMuzzle(shooterPos, shooter.Yaw, shooter.Grid.Spec, other.X, other.Z);
                     Vector3 delta = new Vector3(other.X - muzzle.X, targetY - muzzle.Y, other.Z - muzzle.Z);
                     float d2 = delta.LengthSquared();
@@ -2567,7 +2574,7 @@ namespace RustToDust.Ymir
 
                 if (bestVtol is not null)
                 {
-                    float aimY = MatchRules.GetTargetAimY(bestVtol.Y, bestVtol.Grid.Spec.HalfHeight);
+                    float aimY = MatchRules.GetTargetAimY(bestVtol.Y, bestVtol.Grid.Spec);
                     FireSingleWeapon(
                         mod,
                         shooterStableId,
@@ -3106,10 +3113,10 @@ namespace RustToDust.Ymir
             if (isContender)
             {
                 var c = State.Contenders[index];
-                return new Vector3(c.X, MatchRules.GetTargetAimY(c.Y, c.Grid.Spec.HalfHeight), c.Z);
+                return new Vector3(c.X, MatchRules.GetTargetAimY(c.Y, c.Grid.Spec), c.Z);
             }
             var s = State.Spectators.Spectators[index];
-            return new Vector3(s.X, MatchRules.GetTargetAimY(s.Y, s.Grid.Spec.HalfHeight), s.Z);
+            return new Vector3(s.X, MatchRules.GetTargetAimY(s.Y, s.Grid.Spec), s.Z);
         }
 
         void IOrdnanceTargetSink.ApplyDirectHit(
@@ -3210,7 +3217,8 @@ namespace RustToDust.Ymir
 
                 if (c.IsGroundedActive && _contenderBodies.TryGetValue(c.Id, out var cBody))
                 {
-                    ApplySplashKnockbackImpulse(cBody.Lane, view, c.Grid.Spec.MassKg, cPos, shotDir, splashDamage * atten);
+                    _contenderWalkers.TryGetValue(c.Id, out var cWs);
+                    ApplySplashKnockbackImpulse(cBody.Lane, view, c.Grid.Spec.MassKg, cPos, shotDir, splashDamage * atten, cWs);
                 }
             }
 
@@ -3257,7 +3265,8 @@ namespace RustToDust.Ymir
 
                 if (s.Alive && _spectatorBodies.TryGetValue(s.Id, out var sBody))
                 {
-                    ApplySplashKnockbackImpulse(sBody.Lane, view, s.Grid.Spec.MassKg, sPos, shotDir, splashDamage * atten);
+                    _spectatorWalkers.TryGetValue(s.Id, out var sWs);
+                    ApplySplashKnockbackImpulse(sBody.Lane, view, s.Grid.Spec.MassKg, sPos, shotDir, splashDamage * atten, sWs);
                 }
             }
         }
@@ -3268,7 +3277,8 @@ namespace RustToDust.Ymir
             float specMassKg,
             Vector3 bodyPos,
             Vector3 shotDir,
-            float effectiveSplashDamage)
+            float effectiveSplashDamage,
+            WalkerState? ws = null)
         {
             float mass = view.Mass[lane];
             if (mass <= 0f || effectiveSplashDamage <= 0f)
@@ -3288,6 +3298,7 @@ namespace RustToDust.Ymir
                 lane,
                 (kbDir.X * kbSpeed * mass, kbDir.Y * kbSpeed * mass, kbDir.Z * kbSpeed * mass),
                 (bodyPos.X, bodyPos.Y, bodyPos.Z));
+            ws?.NotifyExternalUpwardImpulse(kbDir.Y * kbSpeed);
         }
 
         void IOrdnanceTargetSink.EmitTracer(

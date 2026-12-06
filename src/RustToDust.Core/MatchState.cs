@@ -784,8 +784,8 @@ namespace RustToDust.Core
 
             contender.TargetHoverAltAgl = contender.Grid.Spec.IsVtol ? 10.0f : 3.0f;
             contender.VerticalThrottleCmd = 0f;
-            contender.Y = Terrain.SampleHeight(contender.X, contender.Z) + contender.Grid.Spec.HalfHeight +
-                          (contender.Grid.Spec.IsVtol ? contender.TargetHoverAltAgl : 0.15f);
+            contender.Y = Terrain.SampleHeight(contender.X, contender.Z) + MatchRules.GetRideHeight(contender.Grid.Spec) +
+                          (contender.Grid.Spec.IsVtol ? contender.TargetHoverAltAgl : (contender.Grid.Spec.IsWalker ? 0.02f : 0.15f));
             contender.SnapPreviousPose();
             contender.ResetAimTracker(contender.Yaw);
             contender.AiScavengeCooldown = 4.0f;
@@ -814,9 +814,9 @@ namespace RustToDust.Core
 
         private bool IsSionSpawnOccludedFromPlayer(ContenderState player, float cx, float cz, ChassisSpec spec)
         {
-            float cY = Terrain.SampleHeight(cx, cz) + spec.HalfHeight + 0.15f;
-            float pEyeY = MatchRules.GetObserverEyeY(player.Y, player.Grid.Spec.HalfHeight);
-            float cAimY = MatchRules.GetTargetAimY(cY, spec.HalfHeight);
+            float cY = Terrain.SampleHeight(cx, cz) + MatchRules.GetRideHeight(spec) + (spec.IsWalker ? 0.02f : 0.15f);
+            float pEyeY = MatchRules.GetObserverEyeY(player.Y, player.Grid.Spec);
+            float cAimY = MatchRules.GetTargetAimY(cY, spec);
             float dx = cx - player.X;
             float dy = cAimY - pEyeY;
             float dz = cz - player.Z;
@@ -1160,7 +1160,7 @@ namespace RustToDust.Core
                 (float sx, float sz) = FindClearSionPoint(spec.X, spec.Z, pad, minNy: 0.76f, maxSearchRadius: 220f);
                 spec.X = sx;
                 spec.Z = sz;
-                spec.Y = Terrain.SampleHeight(sx, sz) + spec.Grid.Spec.HalfHeight + 0.15f;
+                spec.Y = Terrain.SampleHeight(sx, sz) + MatchRules.GetRideHeight(spec.Grid.Spec) + (spec.Grid.Spec.IsWalker ? 0.02f : 0.15f);
                 spec.Yaw = MathF.Atan2(-sx, -sz);
                 var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, spec.Yaw);
                 spec.CurrRotX = q.X;

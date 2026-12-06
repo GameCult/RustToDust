@@ -153,7 +153,7 @@ public static class VehicleRigAnimator
         float aimPitchDeg = 0f;
         if (float.IsFinite(c.AimY))
         {
-            float aimOriginY = MatchRules.GetObserverEyeY(c.Y, c.Grid.Spec.HalfHeight);
+            float aimOriginY = MatchRules.GetObserverEyeY(c.Y, c.Grid.Spec);
             float horiz = MathF.Sqrt(dx * dx + dz * dz);
             if (horiz > 0.1f)
             {

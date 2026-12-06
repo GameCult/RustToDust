@@ -630,7 +630,12 @@ public partial class ArenaRenderer : Node3D
                 }
 
                 var role = c.Id == localId ? VehicleVisualRole.Player : VehicleVisualRole.Rival;
-                var instance = VehicleVisualInstance.Create(_assetCache, c.Grid.Spec.Id, role);
+                var instance = VehicleVisualInstance.Create(
+                    _assetCache,
+                    c.Grid.Spec.Id,
+                    role,
+                    visualScale: 1f,
+                    targetHalfHeight: c.Grid.Spec.HalfHeight);
                 instance.SyncMountedGear(c.Grid);
                 _actorsGroup.AddChild(instance.Root);
                 vis = new ActorVisual { Visual = instance };
@@ -776,8 +781,8 @@ public partial class ArenaRenderer : Node3D
                     {
                         aimYawWorld = MathF.Atan2(tdx, tdz);
                         float horiz = MathF.Sqrt(tdx * tdx + tdz * tdz);
-                        float eyeY = MatchRules.GetObserverEyeY(s.Y, s.Grid.Spec.HalfHeight);
-                        float targetY = MatchRules.GetTargetAimY(target.Y, target.Grid.Spec.HalfHeight);
+                        float eyeY = MatchRules.GetObserverEyeY(s.Y, s.Grid.Spec);
+                        float targetY = MatchRules.GetTargetAimY(target.Y, target.Grid.Spec);
                         aimPitchDeg = Mathf.RadToDeg(MathF.Atan2(targetY - eyeY, horiz));
                     }
                 }

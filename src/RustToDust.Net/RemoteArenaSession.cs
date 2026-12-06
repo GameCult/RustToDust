@@ -980,6 +980,10 @@ namespace RustToDust.Net
                 }
                 else
                 {
+                    if (_predWalker.PostStepGrounded && vel.Y > _predWalker.PostStepVelY + 0.65f)
+                    {
+                        _predWalker.NotifyExternalUpwardImpulse(vel.Y - _predWalker.PostStepVelY);
+                    }
                     _predWalker.SyncBodyPoseOnly(pos, qYaw, spec.MassKg);
                 }
                 _predChassisId = spec.Id;
@@ -1108,6 +1112,10 @@ namespace RustToDust.Net
                 local.SnapPreviousPose();
                 if (_predWalker is { Initialized: true })
                 {
+                    if (local.IsGroundedActive && !chassisChanged && deltaPos.Length() > HardSnapThresholdM)
+                    {
+                        _predWalker.InitializePose(newPredPos, newPredRot, local.Grid.Spec.MassKg, _viewState.Terrain, _predWorld, _predBody?.Lane ?? -1);
+                    }
                     _predWalker.SnapshotPrev();
                 }
             }
@@ -1307,10 +1315,23 @@ namespace RustToDust.Net
                 _predWalker.SyncBodyPoseOnly(pkt.LocalPos, pkt.LocalRot, local.Grid.Spec.MassKg);
             }
 
-            // Replay unacked inputs
-            for (int i = 0; i < _unackedInputs.Count; i++)
+            // Replay unacked inputs, or sync idle walker state cleanly on server post-blast reconciliation
+            if (_unackedInputs.Count > 0)
             {
-                StepLocalPredictionTick(_unackedInputs[i].Input, updatePreviousPose: false);
+                for (int i = 0; i < _unackedInputs.Count; i++)
+                {
+                    StepLocalPredictionTick(_unackedInputs[i].Input, updatePreviousPose: false);
+                }
+            }
+            else if (local.IsGroundedActive && local.Grid.Spec.IsWalker && _predWalker is not null)
+            {
+                _predWalker.SyncIdleReconciledPose(
+                    pkt.LocalPos,
+                    pkt.LocalRot,
+                    pkt.LocalVel,
+                    local.Grid.Spec.MassKg,
+                    _viewState.Terrain,
+                    _predWorld);
             }
 
             Vector3 newPredPos = new(local.X, local.Y, local.Z);
@@ -1333,6 +1354,10 @@ namespace RustToDust.Net
                 }
                 if (_predWalker is { Initialized: true })
                 {
+                    if (local.IsGroundedActive && !chassisChanged && deltaPos.Length() > HardSnapThresholdM)
+                    {
+                        _predWalker.InitializePose(newPredPos, newPredRot, local.Grid.Spec.MassKg, _viewState.Terrain, _predWorld, _predBody?.Lane ?? -1);
+                    }
                     _predWalker.SnapshotPrev();
                 }
             }
@@ -1359,6 +1384,7 @@ namespace RustToDust.Net
                 if (!inPvs)
                 {
                     _contenderTimeline[i].Clear();
+                    _contenderWalkerTimelines.Remove(i);
                     _viewState.OrbitalDrop.CancelContenderPod(i, emitEvent: false);
                 }
             }
@@ -1445,6 +1471,7 @@ namespace RustToDust.Net
                 if (nc.Snap)
                 {
                     _contenderTimeline[nc.SlotId].Clear();
+                    _contenderWalkerTimelines.Remove(nc.SlotId);
                 }
                 PushPoseSample(_contenderTimeline[nc.SlotId], pkt.SimTime, nc.Pos, nc.Rot, nc.Vel);
             }
@@ -1469,6 +1496,8 @@ namespace RustToDust.Net
                     pkt.SnapshotSeq > _lastCombatSpecSeenSeq[i] + 2)
                 {
                     _spectatorVisible[i] = false;
+                    _spectatorTimeline[i].Clear();
+                    _spectatorWalkerTimelines.Remove(i);
                 }
             }
 
@@ -1507,6 +1536,17 @@ namespace RustToDust.Net
                     snap.IsArachnidUp = g.IsArachnidUp;
                     snap.ComPos = new Vector3(s.X, s.Y, s.Z);
                     snap.ComRot = NormalizeQuat(new Quaternion(s.CurrRotX, s.CurrRotY, s.CurrRotZ, s.CurrRotW));
+                }
+                if (list.Count > 0)
+                {
+                    ref readonly var prevSnap = ref list[^1].Snap;
+                    if (prevSnap.LegCount != snap.LegCount ||
+                        prevSnap.IsArachnidUp != snap.IsArachnidUp ||
+                        prevSnap.IsDigitigrade != snap.IsDigitigrade ||
+                        Vector3.DistanceSquared(prevSnap.ComPos, snap.ComPos) > HardSnapThresholdM * HardSnapThresholdM)
+                    {
+                        list.Clear();
+                    }
                 }
                 list.Add(new WalkerSample { SimTime = pkt.SimTime, Snap = snap });
             }
@@ -1645,10 +1685,15 @@ namespace RustToDust.Net
                         {
                             string prevChassisId = _viewState.Contenders[cl.ContenderId].Grid.Spec.Id;
                             ApplyLoadoutToContender(_viewState.Contenders[cl.ContenderId], cl);
+                            bool chassisSwapped = !string.Equals(prevChassisId, cl.ChassisId, StringComparison.Ordinal);
+                            if (chassisSwapped)
+                            {
+                                _contenderWalkerTimelines.Remove(cl.ContenderId);
+                            }
                             if (cl.ContenderId == _localContenderId)
                             {
                                 var l = LocalContender;
-                                if (!string.Equals(prevChassisId, cl.ChassisId, StringComparison.Ordinal))
+                                if (chassisSwapped)
                                 {
                                     _pendingChassisSwapSnap = true;
                                     _predErrorPos = Vector3.Zero;
@@ -1656,7 +1701,7 @@ namespace RustToDust.Net
                                     if (l.IsGroundedActive)
                                     {
                                         float groundY = _viewState.Terrain.SampleHeight(l.X, l.Z);
-                                        l.Y = MathF.Max(l.Y, groundY + l.Grid.Spec.HalfHeight + 0.1f);
+                                        l.Y = MathF.Max(l.Y, groundY + MatchRules.GetRideHeight(l.Grid.Spec) + (l.Grid.Spec.IsWalker ? 0.02f : 0.1f));
                                     }
                                     l.SnapPreviousPose();
                                 }
@@ -1770,6 +1815,7 @@ namespace RustToDust.Net
                         Vector3.Zero);
                 }
                 _contenderTimeline[c.Id].Clear();
+                _contenderWalkerTimelines.Remove(c.Id);
                 PushPoseSample(_contenderTimeline[c.Id], _latestServerSimTime, new Vector3(c.X, c.Y, c.Z), q, Vector3.Zero);
             }
             else if (!sync.IsContender)
@@ -1785,6 +1831,7 @@ namespace RustToDust.Net
                     s.Grid.ApplyReplicatedArmorBytes(sync.ArmorBytes);
                     s.Grid.ApplyReplicatedDamage(0, 0, s.Grid.Armor[0, 0], s.Grid.Temperature[0, 0], sync.Alive ? sync.CoreHp : 0f, s.Grid.HitSequence);
                     _spectatorTimeline[sIdx].Clear();
+                    _spectatorWalkerTimelines.Remove(sIdx);
                     PushPoseSample(_spectatorTimeline[sIdx], _latestServerSimTime, new Vector3(s.X, s.Y, s.Z), q, Vector3.Zero);
                 }
             }

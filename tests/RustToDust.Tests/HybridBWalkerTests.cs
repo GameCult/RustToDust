@@ -259,7 +259,7 @@ namespace RustToDust.Tests
                 long t1 = Stopwatch.GetTimestamp();
                 double msPerTick = (t1 - t0) * 1000.0 / Stopwatch.Frequency / benchTicks;
                 _output.WriteLine($"12-mech simultaneous WalkerLocomotion CPU: {msPerTick:F4} ms/tick");
-                Assert.True(msPerTick < 2.5, $"12 simultaneous mechs CPU {msPerTick:F4} ms/tick exceeded 2.5 ms/tick budget");
+                Assert.True(msPerTick < 1.5, $"12 simultaneous mechs CPU {msPerTick:F4} ms/tick exceeded 1.5 ms/tick budget");
             }
         }
 

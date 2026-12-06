@@ -967,7 +967,12 @@ public partial class Smoke : Node
                     Check(walkSession.TrySwapNearbyChassis(0), $"Failed to swap walkSession player to '{wId}'");
                 }
 
-                var vis = VehicleVisualInstance.Create(cache, wId, VehicleVisualRole.Player);
+                var vis = VehicleVisualInstance.Create(
+                    cache,
+                    wId,
+                    VehicleVisualRole.Player,
+                    visualScale: 1f,
+                    targetHalfHeight: wSpec.HalfHeight);
                 float worstRelMinY = float.PositiveInfinity;
                 float minFootZ = float.PositiveInfinity, maxFootZ = float.NegativeInfinity;
                 float minFootX = float.PositiveInfinity, maxFootX = float.NegativeInfinity;

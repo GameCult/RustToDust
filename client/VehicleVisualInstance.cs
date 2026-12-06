@@ -197,11 +197,19 @@ public sealed class VehicleVisualInstance
         float effectiveScale = targetHalfHeight.HasValue && pkg.HalfHeight > 1e-4f
             ? visualScale * (targetHalfHeight.Value / pkg.HalfHeight)
             : visualScale;
+        bool isWalker = role != VehicleVisualRole.SalvageDrop &&
+                        (pkg.Mobility == MobilityKind.Walker ||
+                         pkg.Plane == GridPlane.Coronal ||
+                         string.Equals(pkg.Id, "manticore", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(pkg.Id, "bastion", StringComparison.OrdinalIgnoreCase));
+        float groundOffset = isWalker
+            ? WalkerGeometrySpec.GetForChassis(pkg.Id).ModelRideHeight * effectiveScale
+            : halfHeight;
 
         var root = new Node3D { Name = $"Actor_{chassisId}" };
         Vector3 modelScale = new(effectiveScale, effectiveScale, effectiveScale);
-        // Align glTF grounded minY=0 to physics chassis bottom (-halfHeight)
-        Vector3 modelPos = new(0f, -halfHeight - template.MinY * effectiveScale, 0f);
+        // Align glTF grounded minY=0 to physics chassis bottom (-groundOffset)
+        Vector3 modelPos = new(0f, -groundOffset - template.MinY * effectiveScale, 0f);
 
         if (role == VehicleVisualRole.SalvageDrop)
         {

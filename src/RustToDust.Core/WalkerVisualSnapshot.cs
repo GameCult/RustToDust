@@ -45,6 +45,15 @@ namespace RustToDust.Core
 
         public static WalkerVisualSnapshot Interpolate(in WalkerVisualSnapshot prev, in WalkerVisualSnapshot curr, float alpha)
         {
+            if (prev.LegCount != curr.LegCount ||
+                prev.IsArachnidUp != curr.IsArachnidUp ||
+                prev.IsDigitigrade != curr.IsDigitigrade ||
+                !float.IsFinite(prev.ComPos.X) || !float.IsFinite(prev.ComPos.Y) || !float.IsFinite(prev.ComPos.Z) ||
+                Vector3.DistanceSquared(prev.ComPos, curr.ComPos) > 16f)
+            {
+                return curr;
+            }
+
             float t = Math.Clamp(alpha, 0f, 1f);
             Quaternion q0 = prev.ComRot.LengthSquared() < 1e-6f ? Quaternion.Identity : Quaternion.Normalize(prev.ComRot);
             Quaternion q1 = curr.ComRot.LengthSquared() < 1e-6f ? Quaternion.Identity : Quaternion.Normalize(curr.ComRot);
