@@ -609,7 +609,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         shaderRid = new Rid();
         pipeRid = new Rid();
 
-        string source = FileAccess.GetFileAsString(resPath);
+        string source = ComputeShaderLoader.LoadGlslSource(resPath);
         if (string.IsNullOrWhiteSpace(source))
         {
             GD.PrintErr($"VolumetricCompositorEffect: missing compute shader '{resPath}'");

@@ -337,7 +337,7 @@ void vertex() {
 			} else {
 				v_outer_normal = n_out;
 			}
-		} else if (length(v_world_pos.xz - CAMERA_POSITION_WORLD.xz) >= 125.0) {
+		} else if (length(v_world_pos - CAMERA_POSITION_WORLD) >= 110.0) {
 			float inner_step = 2.0;
 			float max_idx = dem_grid_res - 1.0;
 			vec2 dem_uv = ((clamp(v_world_pos.xz, vec2(-half_arena), vec2(half_arena)) + half_arena) / map_size * max_idx + 0.5) / dem_grid_res;
