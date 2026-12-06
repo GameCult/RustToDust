@@ -58,15 +58,15 @@ public partial class WorldCityRenderer : Node3D
         public int BuiltRenderVer = -1;
         public int SyncedDamageVer = -1;
         public bool HasCollapsedZones;
+        public bool AllCollapsed;
         public bool UsingNearMaterial;
         public Image? DamageImg;
         public ImageTexture? DamageTex;
         public ShaderMaterial? TileMaterial;
-        public bool HasCachedVertVariants;
-        public Variant CachedPos;
-        public Variant CachedNorm;
-        public Variant CachedUv;
-        public Variant CachedCol;
+        public int IndexStrideBytes;
+        public byte[]? BaseIndexBytes;
+        public byte[]? LiveIndexBytes;
+        public ulong[]? AppliedCollapsedMasks;
     }
 
     private readonly List<CityTileEntry> _tiles = new(240);
@@ -191,11 +191,12 @@ public partial class WorldCityRenderer : Node3D
 
             if (nearLod)
             {
-                if (t.RcgaMesh is null || t.BuiltRenderVer != curRenderVer)
+                if (t.RcgaMesh is null)
                 {
                     long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                    t.RcgaMesh = BuildRcgaTileMesh(catalog, t, destruction, out bool hasCollapsed);
+                    t.RcgaMesh = BuildInitialRcgaTileMesh(catalog, t, destruction, out bool hasCollapsed, out bool allCollapsed);
                     t.HasCollapsedZones = hasCollapsed;
+                    t.AllCollapsed = allCollapsed;
                     t.BuiltRenderVer = curRenderVer;
                     if (curRenderVer > 0)
                     {
@@ -203,8 +204,18 @@ public partial class WorldCityRenderer : Node3D
                         LastRebuildMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                     }
                 }
+                else if (t.BuiltRenderVer != curRenderVer)
+                {
+                    long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                    UpdateRcgaTileCollapseIndices(catalog, t, destruction, out bool hasCollapsed, out bool allCollapsed);
+                    t.HasCollapsedZones = hasCollapsed;
+                    t.AllCollapsed = allCollapsed;
+                    t.BuiltRenderVer = curRenderVer;
+                    TileRebuilds++;
+                    LastRebuildMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                }
 
-                if (t.RcgaMesh.GetSurfaceCount() == 0)
+                if (t.RcgaMesh.GetSurfaceCount() == 0 || t.AllCollapsed)
                 {
                     t.Instance.Visible = false;
                     continue;
@@ -404,62 +415,157 @@ public partial class WorldCityRenderer : Node3D
         t.Instance.MaterialOverride = t.TileMaterial;
     }
 
-    private ArrayMesh BuildRcgaTileMesh(
+    private ArrayMesh BuildInitialRcgaTileMesh(
         SionCityCatalog catalog,
         CityTileEntry entry,
         SionCityDestructionState? destruction,
-        out bool hasCollapsed)
+        out bool hasCollapsed,
+        out bool allCollapsed)
     {
         hasCollapsed = false;
-        var outMesh = entry.RcgaMesh ?? new ArrayMesh();
-        outMesh.ClearSurfaces();
+        allCollapsed = true;
+        var outMesh = new ArrayMesh();
         if (!catalog.TryGetTileGeometry(entry.Tx, entry.Tz, out var tile) || tile is null)
         {
             return outMesh;
         }
 
-        Func<ushort, ulong> getCollapsed = destruction is not null
-            ? destruction.GetCollapsedMask
-            : static _ => 0UL;
-
-        tile.CountActiveRenderIndices(getCollapsed, out int totalIndices, out hasCollapsed);
-        if (totalIndices == 0)
+        var unpacked = tile.GetOrBuildUnpackedRenderTile();
+        int vertCount = unpacked.Positions.Length;
+        int idxCount = unpacked.CwBldgRelativeIndices.Length;
+        if (vertCount == 0 || idxCount == 0)
         {
             return outMesh;
         }
 
-        if (!entry.HasCachedVertVariants)
-        {
-            var unpacked = tile.GetOrBuildUnpackedRenderTile();
-            if (unpacked.Positions.Length == 0)
-            {
-                return outMesh;
-            }
-            _reusableSurfaceArrays[(int)Mesh.ArrayType.Vertex] = MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(unpacked.Positions).ToArray();
-            _reusableSurfaceArrays[(int)Mesh.ArrayType.Normal] = MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(unpacked.Normals).ToArray();
-            _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV] = MemoryMarshal.Cast<System.Numerics.Vector2, Vector2>(unpacked.Uvs).ToArray();
-            _reusableSurfaceArrays[(int)Mesh.ArrayType.Color] = MemoryMarshal.Cast<System.Numerics.Vector4, Color>(unpacked.ColorsRgba).ToArray();
-            entry.CachedPos = _reusableSurfaceArrays[(int)Mesh.ArrayType.Vertex];
-            entry.CachedNorm = _reusableSurfaceArrays[(int)Mesh.ArrayType.Normal];
-            entry.CachedUv = _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV];
-            entry.CachedCol = _reusableSurfaceArrays[(int)Mesh.ArrayType.Color];
-            entry.HasCachedVertVariants = true;
-        }
-        else
-        {
-            _reusableSurfaceArrays[(int)Mesh.ArrayType.Vertex] = entry.CachedPos;
-            _reusableSurfaceArrays[(int)Mesh.ArrayType.Normal] = entry.CachedNorm;
-            _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV] = entry.CachedUv;
-            _reusableSurfaceArrays[(int)Mesh.ArrayType.Color] = entry.CachedCol;
-        }
+        var baseIndices = new int[idxCount];
+        tile.CopyFilteredRenderIndices(static _ => 0UL, baseIndices);
 
-        var indices = new int[totalIndices];
-        tile.CopyFilteredRenderIndices(getCollapsed, indices);
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.Index] = indices;
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Vertex] = MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(unpacked.Positions).ToArray();
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Normal] = MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(unpacked.Normals).ToArray();
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV] = MemoryMarshal.Cast<System.Numerics.Vector2, Vector2>(unpacked.Uvs).ToArray();
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Color] = MemoryMarshal.Cast<System.Numerics.Vector4, Color>(unpacked.ColorsRgba).ToArray();
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Index] = baseIndices;
 
         outMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, _reusableSurfaceArrays);
         outMesh.SurfaceSetMaterial(0, _intactMaterial);
+        for (int s = 0; s < _reusableSurfaceArrays.Count; s++)
+        {
+            _reusableSurfaceArrays[s] = default;
+        }
+
+        int stride = (int)RenderingServer.MeshSurfaceGetFormatIndexStride(
+            (RenderingServer.ArrayFormat)(ulong)outMesh.SurfaceGetFormat(0),
+            vertCount);
+        entry.IndexStrideBytes = stride;
+
+        var baseBytes = new byte[idxCount * stride];
+        if (stride == 2)
+        {
+            var dst16 = MemoryMarshal.Cast<byte, ushort>(baseBytes.AsSpan());
+            for (int k = 0; k < idxCount; k++)
+            {
+                dst16[k] = (ushort)baseIndices[k];
+            }
+        }
+        else
+        {
+            MemoryMarshal.Cast<int, byte>(baseIndices.AsSpan()).CopyTo(baseBytes.AsSpan());
+        }
+
+        entry.BaseIndexBytes = baseBytes;
+        entry.LiveIndexBytes = (byte[])baseBytes.Clone();
+        entry.AppliedCollapsedMasks = new ulong[tile.Buildings.Length];
+        allCollapsed = false;
+
+        if (destruction is not null)
+        {
+            entry.RcgaMesh = outMesh;
+            UpdateRcgaTileCollapseIndices(catalog, entry, destruction, out hasCollapsed, out allCollapsed);
+        }
+
         return outMesh;
+    }
+
+    private static void UpdateRcgaTileCollapseIndices(
+        SionCityCatalog catalog,
+        CityTileEntry entry,
+        SionCityDestructionState? destruction,
+        out bool hasCollapsed,
+        out bool allCollapsed)
+    {
+        hasCollapsed = false;
+        allCollapsed = true;
+        if (entry.RcgaMesh is null ||
+            entry.RcgaMesh.GetSurfaceCount() == 0 ||
+            entry.BaseIndexBytes is null ||
+            entry.LiveIndexBytes is null ||
+            entry.AppliedCollapsedMasks is null ||
+            !catalog.TryGetTileGeometry(entry.Tx, entry.Tz, out var tile) ||
+            tile is null)
+        {
+            return;
+        }
+
+        var unpacked = tile.GetOrBuildUnpackedRenderTile();
+        int stride = entry.IndexStrideBytes;
+        int minDirtyByte = int.MaxValue;
+        int maxDirtyByte = 0;
+
+        for (int b = 0; b < tile.Buildings.Length; b++)
+        {
+            ref readonly var bh = ref tile.Buildings[b];
+            ulong curMask = destruction is not null ? destruction.GetCollapsedMask(bh.BuildingId) : 0UL;
+            if (curMask != 0UL)
+            {
+                hasCollapsed = true;
+            }
+            ulong allZonesMask = bh.ZoneCount == 64 ? ulong.MaxValue : ((1UL << bh.ZoneCount) - 1UL);
+            if ((curMask & allZonesMask) != allZonesMask)
+            {
+                allCollapsed = false;
+            }
+
+            ulong prevMask = entry.AppliedCollapsedMasks[b];
+            if (curMask == prevMask)
+            {
+                continue;
+            }
+
+            ulong changed = curMask ^ prevMask;
+            int srcICursor = unpacked.BldgIdxOffsets[b];
+            for (int z = 0; z < bh.ZoneCount; z++)
+            {
+                int iCnt = tile.Slices[bh.FirstZoneSliceIndex + z].RenderIndexCount;
+                if ((changed & (1UL << z)) != 0UL && iCnt > 0)
+                {
+                    int byteOff = srcICursor * stride;
+                    int byteLen = iCnt * stride;
+                    if ((curMask & (1UL << z)) != 0UL)
+                    {
+                        Array.Clear(entry.LiveIndexBytes, byteOff, byteLen);
+                    }
+                    else
+                    {
+                        Buffer.BlockCopy(entry.BaseIndexBytes, byteOff, entry.LiveIndexBytes, byteOff, byteLen);
+                    }
+                    if (byteOff < minDirtyByte) minDirtyByte = byteOff;
+                    if (byteOff + byteLen > maxDirtyByte) maxDirtyByte = byteOff + byteLen;
+                }
+                srcICursor += iCnt;
+            }
+
+            entry.AppliedCollapsedMasks[b] = curMask;
+        }
+
+        if (maxDirtyByte > minDirtyByte)
+        {
+            RenderingServer.MeshSurfaceUpdateIndexRegion(
+                entry.RcgaMesh.GetRid(),
+                0,
+                minDirtyByte,
+                entry.LiveIndexBytes.AsSpan(minDirtyByte, maxDirtyByte - minDirtyByte));
+        }
     }
 
     private ArrayMesh LoadMergedLod2Glb(string glbPath)

@@ -1994,6 +1994,7 @@ public partial class Smoke : Node
                 Check(_main.WorldCity.TileRebuilds > rebuildsBeforeWarm, "Expected second tile rebuild for warm latency probe");
                 Check(_main.WorldCity.LastRebuildMs < 0.8,
                     $"Expected WorldCityRenderer cached collapse rebuild < 0.8ms, got {_main.WorldCity.LastRebuildMs:F3}ms");
+                GD.Print($"SMOKE INFO: WorldCityRenderer warm collapse rebuild={_main.WorldCity.LastRebuildMs:F3}ms");
             }
             Check(fracs.Count > 0, "Expected SionCityDestructionState.ApplyBlastDamage to emit BuildingFractureEvent in Smoke");
 
