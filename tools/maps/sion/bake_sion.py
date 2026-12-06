@@ -16,6 +16,7 @@ and bakes a 3072m x 3072m (6x6 grid of 512m tiles) playable arena:
 from __future__ import annotations
 
 import argparse
+import base64
 import ctypes
 import ctypes.util
 import glob
@@ -2040,7 +2041,9 @@ def bake_cga_city(
         f"rcga={audit['rcga_bytes']/1e6:.2f} MB, lod2={audit['lod2_bytes']/1e6:.2f} MB, "
         f"combined={audit['combined_bytes']/1048576:.2f} MiB (<= 16 MiB)"
     )
-    return fingerprint, cga_tile_entries
+    raw_roof_arr = np.array([raw_max_y_by_bid.get(i, np.nan) for i in range(len(all_cga_buildings))], dtype="<f4")
+    raw_roof_b64 = base64.b64encode(zlib.compress(raw_roof_arr.tobytes(), level=9)).decode("ascii")
+    return fingerprint, cga_tile_entries, raw_roof_b64
 
 
 # ---------------------------------------------------------------------------
@@ -2081,9 +2084,10 @@ def main() -> None:
         hm = load_heightmap_u16z(out_dir / existing_meta.get("heightmapFile", "heightmap_05m.u16z"))
         gdb_paths, _ = acquire_swisstopo_buildings(cache_dir, e0, n0, e1, n1)
         all_records = _read_swissbuildings_records(gdb_paths, e0, n0, e1, n1)
-        fingerprint, cga_tiles = bake_cga_city(all_records, hm, out_dir, tiles_dir, cE, cN, base_elev, e0, n0, e1, n1)
+        fingerprint, cga_tiles, raw_roof_b64 = bake_cga_city(all_records, hm, out_dir, tiles_dir, cE, cN, base_elev, e0, n0, e1, n1)
         existing_meta["cgaCatalogFile"] = "buildings_cga.bin"
         existing_meta["cgaAssetFingerprint"] = f"rcga:{fingerprint}"
+        existing_meta["cgaRawRoofYB64"] = raw_roof_b64
         existing_meta["cgaTileGrid"] = TILE_GRID
         existing_meta["cgaTileSizeMeters"] = TILE_SIZE_M
         existing_meta["rcgaFormat"] = {
@@ -2439,7 +2443,7 @@ def main() -> None:
     manifest_path = out_dir / "buildings_manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
-    cga_fingerprint, cga_tiles = bake_cga_city(all_records, hm, out_dir, tiles_dir, cE, cN, base_elev, e0, n0, e1, n1)
+    cga_fingerprint, cga_tiles, cga_raw_roof_b64 = bake_cga_city(all_records, hm, out_dir, tiles_dir, cE, cN, base_elev, e0, n0, e1, n1)
 
     meta = {
         "name": "Sion, Valais, Switzerland",
@@ -2495,6 +2499,7 @@ def main() -> None:
         "tiles": [tile_stats[k] for k in non_empty_tiles],
         "cgaCatalogFile": "buildings_cga.bin",
         "cgaAssetFingerprint": f"rcga:{cga_fingerprint}",
+        "cgaRawRoofYB64": cga_raw_roof_b64,
         "cgaTileGrid": TILE_GRID,
         "cgaTileSizeMeters": TILE_SIZE_M,
         "rcgaFormat": {

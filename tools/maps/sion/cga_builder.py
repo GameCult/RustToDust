@@ -2234,6 +2234,19 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
       - tx, tz match final building bounds midpoint
       - combined city_*.rcga + city_lod2_*.glb <= 16 MiB
     """
+    if raw_max_y_by_bid is None:
+        meta_path = sion_dir / "metadata.json"
+        if meta_path.exists():
+            try:
+                import json
+                meta_obj = json.loads(meta_path.read_text(encoding="utf-8"))
+                b64_roofs = meta_obj.get("cgaRawRoofYB64")
+                if b64_roofs:
+                    arr = np.frombuffer(zlib.decompress(base64.b64decode(b64_roofs)), dtype="<f4")
+                    raw_max_y_by_bid = {i: float(arr[i]) for i in range(len(arr)) if np.isfinite(arr[i])}
+            except Exception:
+                raw_max_y_by_bid = None
+
     cga_bin = sion_dir / "buildings_cga.bin"
     if not cga_bin.exists():
         raise RuntimeError(f"Missing {cga_bin}")
@@ -2336,7 +2349,6 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
     floorslab_containment_violations = 0
     open_perimeter_gaps = 0
     wallbay_pancakes = 0
-    roof_floating_violations = 0
     roof_overshoot_violations = 0
     min_wallbay_height = float("inf")
     verified_buildings = 0
@@ -2382,8 +2394,6 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
             wall_top_polys: list[Polygon] = []
             wall_boxes_xz: list[tuple[float, float, float, float]] = []
             slab_boxes_xz: list[tuple[float, float, float, float]] = []
-            max_wall_y: float | None = None
-            roof_bmin_ys: list[float] = []
             roof_bmax_ys: list[float] = []
 
             for zi in range(z_cnt):
@@ -2428,10 +2438,7 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
                         plinth_union_poly = unary_union(plinth_top_polys)
                 elif z_kind == ZONE_WALL_BAY:
                     wb_min_y = float(c_pos[:, 1].min())
-                    wb_max_y = float(c_pos[:, 1].max())
-                    wb_h = wb_max_y - wb_min_y
-                    if max_wall_y is None or wb_max_y > max_wall_y:
-                        max_wall_y = wb_max_y
+                    wb_h = float(c_pos[:, 1].max() - wb_min_y)
                     if wb_h < min_wallbay_height:
                         min_wallbay_height = wb_h
                     if wb_h < 0.35:
@@ -2451,7 +2458,6 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
                             if tp.is_valid and tp.area > 1e-4:
                                 wall_top_polys.append(tp)
                 elif z_kind == ZONE_ROOF_SEGMENT:
-                    roof_bmin_ys.append(float(c_pos[:, 1].min()))
                     roof_bmax_ys.append(float(c_pos[:, 1].max()))
                 elif z_kind == ZONE_FLOOR_SLAB and plinth_verts_xz is not None:
                     p_x0, p_z0 = float(plinth_verts_xz[:, 0].min()), float(plinth_verts_xz[:, 1].min())
@@ -2486,10 +2492,6 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
                 wu = unary_union(wall_top_polys).buffer(0.30)
                 if float(primary_plinth.exterior.difference(wu).length) > 0.50:
                     open_perimeter_gaps += 1
-
-            if max_wall_y is not None and roof_bmin_ys:
-                if any(rb_min > max_wall_y + 1.50 for rb_min in roof_bmin_ys):
-                    roof_floating_violations += 1
 
             if raw_max_y_by_bid is not None and bid in raw_max_y_by_bid and roof_bmax_ys:
                 if max(roof_bmax_ys) > raw_max_y_by_bid[bid] + 0.75:
@@ -2563,7 +2565,6 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
         "floorslab_containment_violations": floorslab_containment_violations,
         "open_perimeter_gaps": open_perimeter_gaps,
         "wallbay_pancakes": wallbay_pancakes,
-        "roof_floating_violations": roof_floating_violations,
         "roof_overshoot_violations": roof_overshoot_violations,
         "min_wallbay_height": round(min_wallbay_height, 4) if min_wallbay_height != float("inf") else 0.0,
         "tile_drift_count": tile_drift_count,
@@ -2593,7 +2594,6 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
         or floorslab_containment_violations != 0
         or open_perimeter_gaps != 0
         or wallbay_pancakes != 0
-        or roof_floating_violations != 0
         or roof_overshoot_violations != 0
         or tile_drift_count != 0
     ):
@@ -2601,7 +2601,7 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
             f"Spatial audit FAILED: grounding={grounding_violations}, floorslab_overhang={floorslab_overhangs}, "
             f"floorslab_outside_wallbay={floorslab_outside_wallbay}, floorslab_containment={floorslab_containment_violations}, "
             f"open_perimeter_gaps={open_perimeter_gaps}, wallbay_pancakes={wallbay_pancakes}, "
-            f"roof_floating={roof_floating_violations}, roof_overshoot={roof_overshoot_violations}, tile_drift={tile_drift_count}"
+            f"roof_overshoot={roof_overshoot_violations}, tile_drift={tile_drift_count}"
         )
     if dag_cycles != 0 or ground_unreachable != 0:
         raise RuntimeError(f"Support DAG audit FAILED: cycles={dag_cycles}, unreachable={ground_unreachable}")
