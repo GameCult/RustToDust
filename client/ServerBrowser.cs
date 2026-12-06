@@ -52,6 +52,7 @@ public sealed partial class ServerBrowser : CanvasLayer
     private Label _dirUrlLabel = null!;
     private VBoxContainer _rowsContainer = null!;
     private CheckBox _probeLocalhostCheck = null!;
+    private LineEdit _callsignEdit = null!;
     private LineEdit _directEndpointEdit = null!;
     private Button _refreshBtn = null!;
     private Button _joinBtn = null!;
@@ -60,7 +61,8 @@ public sealed partial class ServerBrowser : CanvasLayer
     private CancellationTokenSource? _refreshCts;
     private int _refreshSeq;
     private string _directoryUrl = DefaultDirectoryUrl;
-    private string _callsign = "Pilot";
+    private string _callsign = GameSettings.DefaultCallsign;
+    private bool _suppressCallsignSignal;
     private string? _selectedKey;
 
     public ServerBrowser()
@@ -69,10 +71,13 @@ public sealed partial class ServerBrowser : CanvasLayer
     }
 
     public event Action<string, string>? JoinRequested;
+    public event Action<string>? CallsignChanged;
     public event Action? HostRequested;
     public event Action? BackRequested;
 
-    public bool IsTextInputFocused => Visible && _directEndpointEdit is not null && _directEndpointEdit.HasFocus();
+    public bool IsTextInputFocused => Visible && (
+        (_directEndpointEdit is not null && _directEndpointEdit.HasFocus()) ||
+        (_callsignEdit is not null && _callsignEdit.HasFocus()));
     public int RowCount => _rows.Count;
 
     public override void _Ready()
@@ -94,10 +99,21 @@ public sealed partial class ServerBrowser : CanvasLayer
         }
     }
 
+    public void SetCallsign(string callsign)
+    {
+        _callsign = GameSettings.SanitizeCallsign(callsign);
+        if (_callsignEdit is not null && !_callsignEdit.HasFocus() && !string.Equals(_callsignEdit.Text, _callsign, StringComparison.Ordinal))
+        {
+            _suppressCallsignSignal = true;
+            _callsignEdit.Text = _callsign;
+            _suppressCallsignSignal = false;
+        }
+    }
+
     public void Configure(string directoryUrl, string callsign, string? defaultDirectEndpoint = null)
     {
         _directoryUrl = directoryUrl ?? string.Empty;
-        _callsign = string.IsNullOrWhiteSpace(callsign) ? "Pilot" : callsign.Trim();
+        SetCallsign(callsign);
         if (_dirUrlLabel is not null)
         {
             _dirUrlLabel.Text = string.IsNullOrWhiteSpace(_directoryUrl)
@@ -128,6 +144,7 @@ public sealed partial class ServerBrowser : CanvasLayer
         else
         {
             CancelPendingRefresh();
+            _callsignEdit?.ReleaseFocus();
             _directEndpointEdit?.ReleaseFocus();
         }
     }
@@ -396,6 +413,26 @@ public sealed partial class ServerBrowser : CanvasLayer
         _dirStatusLabel.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         _dirStatusLabel.ClipText = true;
         subRow.AddChild(_dirStatusLabel);
+
+        subRow.AddChild(ImperialChrome.CreateLabel("CALLSIGN", 11, ImperialChrome.TextMuted));
+        _callsignEdit = new LineEdit
+        {
+            Name = "BrowserCallsignEdit",
+            Text = _callsign,
+            PlaceholderText = GameSettings.DefaultCallsign,
+            MaxLength = GameSettings.MaxCallsignLength,
+            CustomMinimumSize = new Vector2(150f, 28f)
+        };
+        ImperialChrome.StyleLineEdit(_callsignEdit, ImperialChrome.CyanCol, 12);
+        _callsignEdit.TextChanged += txt =>
+        {
+            if (_suppressCallsignSignal) return;
+            _callsign = GameSettings.SanitizeCallsign(txt);
+            CallsignChanged?.Invoke(_callsign);
+        };
+        _callsignEdit.TextSubmitted += txt => CommitBrowserCallsign(txt, releaseFocus: true);
+        _callsignEdit.FocusExited += () => CommitBrowserCallsign(_callsignEdit.Text, releaseFocus: false);
+        subRow.AddChild(_callsignEdit);
 
         _probeLocalhostCheck = new CheckBox
         {
@@ -727,6 +764,23 @@ public sealed partial class ServerBrowser : CanvasLayer
                 return;
             }
         }
+    }
+
+    private void CommitBrowserCallsign(string raw, bool releaseFocus)
+    {
+        string sanitized = GameSettings.SanitizeCallsign(raw);
+        _callsign = sanitized;
+        if (_callsignEdit is not null && !string.Equals(_callsignEdit.Text, sanitized, StringComparison.Ordinal))
+        {
+            _suppressCallsignSignal = true;
+            _callsignEdit.Text = sanitized;
+            _suppressCallsignSignal = false;
+        }
+        if (releaseFocus)
+        {
+            _callsignEdit?.ReleaseFocus();
+        }
+        CallsignChanged?.Invoke(sanitized);
     }
 
     private void JoinDirect()

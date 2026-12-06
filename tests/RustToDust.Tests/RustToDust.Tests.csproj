@@ -20,6 +20,8 @@
     <Compile Include="..\..\client\CameraJuiceState.cs" Link="Client\CameraJuiceState.cs" />
     <Compile Include="..\..\client\KillShotCamController.cs" Link="Client\KillShotCamController.cs" />
     <Compile Include="..\..\client\GraphicsSettings.cs" Link="Client\GraphicsSettings.cs" />
+    <Compile Include="..\..\client\GameSettings.cs" Link="Client\GameSettings.cs" />
+    <Compile Include="..\..\client\TacticalRadarMath.cs" Link="Client\TacticalRadarMath.cs" />
     <Compile Include="..\..\client\VortexBrushPool.cs" Link="Client\VortexBrushPool.cs" />
     <Compile Include="..\..\client\SmolderMboit.cs" Link="Client\SmolderMboit.cs" />
     <Compile Include="..\..\client\InputBindings.cs" Link="Client\InputBindings.cs" />

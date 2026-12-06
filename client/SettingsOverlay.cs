@@ -5,39 +5,52 @@ namespace RustToDust.Client;
 
 /// <summary>
 /// Industrial Imperial Settings overlay with left-rail submenu navigation
-/// (<b>GRAPHICS</b> and <b>CONTROLS</b> active; Audio placeholder for a future pass).
-/// Decoupled from <see cref="GraphicsSettings"/> persistence: receives values via
-/// <see cref="SetGraphicsValues"/> and <see cref="BindInputBindings"/> and emits change/reset/back events.
+/// (<b>GAME</b>, <b>GRAPHICS</b>, and <b>CONTROLS</b> active; Audio placeholder for a future pass).
+/// Decoupled from <see cref="GameSettings"/> and <see cref="GraphicsSettings"/> persistence:
+/// receives values via <see cref="SetGameValues"/>, <see cref="SetGraphicsValues"/>, and
+/// <see cref="BindInputBindings"/> and emits change/reset/back events.
 /// </summary>
 public sealed partial class SettingsOverlay : CanvasLayer
 {
     public enum SettingsCategory
     {
-        Graphics = 0,
-        Controls = 1
+        Game = 0,
+        Graphics = 1,
+        Controls = 2
     }
 
     private Control _root = null!;
     private ImperialChromePanel _panel = null!;
+    private Button _gameTabBtn = null!;
     private Button _graphicsTabBtn = null!;
     private Button _controlsTabBtn = null!;
+    private Control _gamePane = null!;
     private Control _graphicsPane = null!;
     private ControlsInputPane _controlsPane = null!;
-    private SettingsCategory _activeCategory = SettingsCategory.Graphics;
+    private SettingsCategory _activeCategory = SettingsCategory.Game;
     private InputBindings _inputBindings = new();
     private bool _persistInputBindings = true;
+
+    private LineEdit _callsignEdit = null!;
+    private readonly Button[] _radarModeButtons = new Button[2];
+    private readonly Button[] _dropBracketsButtons = new Button[2];
+    private readonly Button[] _killCamButtons = new Button[2];
 
     private readonly Button[] _vfxResButtons = new Button[3];
     private readonly Button[] _volSampleButtons = new Button[4];
     private readonly Button[] _sdfgiButtons = new Button[3];
     private readonly Button[] _displayModeButtons = new Button[2];
-    private readonly Button[] _killCamButtons = new Button[2];
+
+    private string _callsign = GameSettings.DefaultCallsign;
+    private TacticalRadarMode _radarMode = TacticalRadarMode.PlayerRelative;
+    private bool _showDropBrackets = true;
+    private bool _killShotCamEnabled = true;
+    private bool _suppressCallsignSignal;
 
     private VfxResolutionScale _vfxRes = VfxResolutionScale.Half;
     private VolumetricSamples _volSamples = VolumetricSamples.Medium;
     private SdfgiQuality _sdfgi = SdfgiQuality.Balanced;
     private bool _borderlessFullscreen = true;
-    private bool _killShotCamEnabled = true;
     private bool _built;
 
     public SettingsOverlay()
@@ -45,15 +58,22 @@ public sealed partial class SettingsOverlay : CanvasLayer
         Layer = 22;
     }
 
-    public event Action<VfxResolutionScale, VolumetricSamples, SdfgiQuality, bool, bool>? GraphicsChanged;
-    public event Action? ResetDefaultsRequested;
+    public event Action<string, TacticalRadarMode, bool, bool>? GameChanged;
+    public event Action<VfxResolutionScale, VolumetricSamples, SdfgiQuality, bool>? GraphicsChanged;
+    public event Action<SettingsCategory>? ResetDefaultsRequested;
     public event Action? BackRequested;
 
     public bool IsOpen => Visible;
     public SettingsCategory ActiveCategory => _activeCategory;
     public ControlsInputPane? ControlsPane => _controlsPane;
     public bool IsCapturingInput => Visible && _activeCategory == SettingsCategory.Controls && _controlsPane is { IsListeningForCapture: true };
+    public bool IsTextInputFocused => Visible && (
+        (_activeCategory == SettingsCategory.Game && _callsignEdit is not null && _callsignEdit.HasFocus()) ||
+        (_activeCategory == SettingsCategory.Controls && _controlsPane is { IsSearchFocused: true }));
     internal Rect2 PanelRect => _panel is not null ? _panel.GetRect() : default;
+    internal LineEdit? CallsignEdit => _callsignEdit;
+    internal Control? GamePane => _gamePane;
+    internal Control? GraphicsPane => _graphicsPane;
 
     public void BindInputBindings(InputBindings bindings, bool persistChanges)
     {
@@ -74,6 +94,12 @@ public sealed partial class SettingsOverlay : CanvasLayer
         return _controlsPane.HandleOverlayInput(@event);
     }
 
+    public void ReleaseTextFocus()
+    {
+        _callsignEdit?.ReleaseFocus();
+        _controlsPane?.ReleaseSearchFocus();
+    }
+
     public override void _Ready()
     {
         BuildUi();
@@ -87,20 +113,44 @@ public sealed partial class SettingsOverlay : CanvasLayer
         {
             _root.Visible = visible;
         }
+        if (!visible)
+        {
+            ReleaseTextFocus();
+        }
+    }
+
+    public void SetGameValues(
+        string callsign,
+        TacticalRadarMode radarMode,
+        bool showDropBrackets,
+        bool killShotCamEnabled)
+    {
+        _callsign = GameSettings.SanitizeCallsign(callsign);
+        _radarMode = Enum.IsDefined(radarMode) ? radarMode : TacticalRadarMode.PlayerRelative;
+        _showDropBrackets = showDropBrackets;
+        _killShotCamEnabled = killShotCamEnabled;
+        if (_built)
+        {
+            if (_callsignEdit is not null && !_callsignEdit.HasFocus() && !string.Equals(_callsignEdit.Text, _callsign, StringComparison.Ordinal))
+            {
+                _suppressCallsignSignal = true;
+                _callsignEdit.Text = _callsign;
+                _suppressCallsignSignal = false;
+            }
+            RefreshSelectionVisuals();
+        }
     }
 
     public void SetGraphicsValues(
         VfxResolutionScale vfxRes,
         VolumetricSamples volSamples,
         SdfgiQuality sdfgi,
-        bool borderlessFullscreen,
-        bool killShotCamEnabled = true)
+        bool borderlessFullscreen)
     {
         _vfxRes = vfxRes;
         _volSamples = volSamples;
         _sdfgi = sdfgi;
         _borderlessFullscreen = borderlessFullscreen;
-        _killShotCamEnabled = killShotCamEnabled;
         if (_built)
         {
             RefreshSelectionVisuals();
@@ -181,8 +231,13 @@ public sealed partial class SettingsOverlay : CanvasLayer
 
         navCol.AddChild(ImperialChrome.CreateLabel("CATEGORIES", 10, ImperialChrome.TextMuted));
 
+        _gameTabBtn = ImperialChrome.CreateButton("GAME", ImperialChrome.CyanCol, 13, 38f);
+        StyleSegmentedButton(_gameTabBtn, selected: true, ImperialChrome.CyanCol);
+        _gameTabBtn.Pressed += () => SelectCategory(SettingsCategory.Game);
+        navCol.AddChild(_gameTabBtn);
+
         _graphicsTabBtn = ImperialChrome.CreateButton("GRAPHICS", ImperialChrome.CyanCol, 13, 38f);
-        StyleSegmentedButton(_graphicsTabBtn, selected: true, ImperialChrome.CyanCol);
+        StyleSegmentedButton(_graphicsTabBtn, selected: false, ImperialChrome.CyanCol);
         _graphicsTabBtn.Pressed += () => SelectCategory(SettingsCategory.Graphics);
         navCol.AddChild(_graphicsTabBtn);
 
@@ -205,11 +260,151 @@ public sealed partial class SettingsOverlay : CanvasLayer
         });
         split.AddChild(vSep);
 
+        BuildGamePane(split);
+        BuildGraphicsPane(split);
+
+        _controlsPane = new ControlsInputPane(_inputBindings, _persistInputBindings)
+        {
+            Visible = false
+        };
+        split.AddChild(_controlsPane);
+
+        outerVbox.AddChild(ImperialChrome.MakeRule());
+
+        // Footer
+        var footerRow = new HBoxContainer();
+        footerRow.AddThemeConstantOverride("separation", 10);
+        outerVbox.AddChild(footerRow);
+
+        var resetBtn = ImperialChrome.CreateButton("RESET DEFAULTS", ImperialChrome.GoldCol, 13, 36f);
+        resetBtn.CustomMinimumSize = new Vector2(180f, 36f);
+        resetBtn.Pressed += () =>
+        {
+            if (_activeCategory == SettingsCategory.Controls)
+            {
+                _controlsPane.ResetDefaultsWithStatus();
+            }
+            else
+            {
+                ResetDefaultsRequested?.Invoke(_activeCategory);
+            }
+        };
+        footerRow.AddChild(resetBtn);
+
+        footerRow.AddChild(new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
+
+        var backBtn = ImperialChrome.CreateButton("BACK  [ESC]", ImperialChrome.OrangeCol, 13, 36f);
+        backBtn.CustomMinimumSize = new Vector2(160f, 36f);
+        backBtn.Pressed += () =>
+        {
+            ReleaseTextFocus();
+            BackRequested?.Invoke();
+        };
+        footerRow.AddChild(backBtn);
+
+        _built = true;
+        if (_callsignEdit is not null)
+        {
+            _suppressCallsignSignal = true;
+            _callsignEdit.Text = _callsign;
+            _suppressCallsignSignal = false;
+        }
+        RefreshSelectionVisuals();
+        SelectCategory(_activeCategory);
+    }
+
+    private void BuildGamePane(HBoxContainer split)
+    {
+        _gamePane = new VBoxContainer
+        {
+            Name = "GameSettingsPane",
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            SizeFlagsVertical = Control.SizeFlags.ExpandFill
+        };
+        ((VBoxContainer)_gamePane).AddThemeConstantOverride("separation", 14);
+        split.AddChild(_gamePane);
+
+        _gamePane.AddChild(ImperialChrome.CreateLabel("GAME  •  PILOT IDENTITY, HUD & CAMERA", 14, ImperialChrome.CyanCol));
+
+        // 1. Pilot Callsign
+        var callBlock = new VBoxContainer();
+        callBlock.AddThemeConstantOverride("separation", 4);
+        _gamePane.AddChild(callBlock);
+
+        var callRow = new HBoxContainer();
+        callRow.AddThemeConstantOverride("separation", 12);
+        callBlock.AddChild(callRow);
+
+        var callLbl = ImperialChrome.CreateLabel("PILOT CALLSIGN", 12, ImperialChrome.TextLight);
+        callLbl.CustomMinimumSize = new Vector2(228f, 0f);
+        callLbl.VerticalAlignment = VerticalAlignment.Center;
+        callRow.AddChild(callLbl);
+
+        _callsignEdit = new LineEdit
+        {
+            Name = "GameCallsignEdit",
+            Text = _callsign,
+            MaxLength = GameSettings.MaxCallsignLength,
+            PlaceholderText = GameSettings.DefaultCallsign,
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            CustomMinimumSize = new Vector2(0f, 32f)
+        };
+        ImperialChrome.StyleLineEdit(_callsignEdit, ImperialChrome.CyanCol, 13);
+        _callsignEdit.TextChanged += OnCallsignTextChanged;
+        _callsignEdit.TextSubmitted += txt => CommitCallsignEdit(txt, releaseFocus: true);
+        _callsignEdit.FocusExited += () => CommitCallsignEdit(_callsignEdit.Text, releaseFocus: false);
+        callRow.AddChild(_callsignEdit);
+
+        callBlock.AddChild(ImperialChrome.CreateLabel(
+            "Pilot identity persisted across Solo, Server Browser & Multiplayer (max 24 chars)",
+            10,
+            ImperialChrome.TextMuted));
+
+        // 2. Tactical Radar Orientation
+        AddSettingRow(
+            _gamePane,
+            "TACTICAL RADAR",
+            "Player-Relative centers on your rig (heading-up, 400m); North-Up fixes arena orientation",
+            new[]
+            {
+                ("Player-Relative", (Action)(() => OnGameOptionSelected(radarMode: TacticalRadarMode.PlayerRelative))),
+                ("North-Up", (Action)(() => OnGameOptionSelected(radarMode: TacticalRadarMode.NorthUp)))
+            },
+            _radarModeButtons);
+
+        // 3. Drop / Salvage HUD Brackets
+        AddSettingRow(
+            _gamePane,
+            "DROP / SALVAGE BRACKETS",
+            "On-screen 3D salvage brackets & reticle-hover inspect tags within 160m",
+            new[]
+            {
+                ("On", (Action)(() => OnGameOptionSelected(showDropBrackets: true))),
+                ("Off", (Action)(() => OnGameOptionSelected(showDropBrackets: false)))
+            },
+            _dropBracketsButtons);
+
+        // 4. Kill-Shot Cam (Solo)
+        AddSettingRow(
+            _gamePane,
+            "KILL-SHOT CAM (SOLO)",
+            "Slow-motion cinematic orbit on safe kills (cancels instantly on input or danger)",
+            new[]
+            {
+                ("On", (Action)(() => OnGameOptionSelected(killShotCamEnabled: true))),
+                ("Off", (Action)(() => OnGameOptionSelected(killShotCamEnabled: false)))
+            },
+            _killCamButtons);
+    }
+
+    private void BuildGraphicsPane(HBoxContainer split)
+    {
         _graphicsPane = new VBoxContainer
         {
             Name = "GraphicsSettingsPane",
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-            SizeFlagsVertical = Control.SizeFlags.ExpandFill
+            SizeFlagsVertical = Control.SizeFlags.ExpandFill,
+            Visible = false
         };
         ((VBoxContainer)_graphicsPane).AddThemeConstantOverride("separation", 12);
         split.AddChild(_graphicsPane);
@@ -267,57 +462,6 @@ public sealed partial class SettingsOverlay : CanvasLayer
                 ("Windowed", (Action)(() => OnGraphicsOptionSelected(borderlessFullscreen: false)))
             },
             _displayModeButtons);
-
-        // 5. Kill-Shot Cam
-        AddSettingRow(
-            _graphicsPane,
-            "KILL-SHOT CAM",
-            "Slow-motion cinematic orbit on safe kills (cancels instantly on input or danger)",
-            new[]
-            {
-                ("ON", (Action)(() => OnGraphicsOptionSelected(killShotCamEnabled: true))),
-                ("OFF", (Action)(() => OnGraphicsOptionSelected(killShotCamEnabled: false)))
-            },
-            _killCamButtons);
-
-        _controlsPane = new ControlsInputPane(_inputBindings, _persistInputBindings)
-        {
-            Visible = false
-        };
-        split.AddChild(_controlsPane);
-
-        outerVbox.AddChild(ImperialChrome.MakeRule());
-
-        // Footer
-        var footerRow = new HBoxContainer();
-        footerRow.AddThemeConstantOverride("separation", 10);
-        outerVbox.AddChild(footerRow);
-
-        var resetBtn = ImperialChrome.CreateButton("RESET DEFAULTS", ImperialChrome.GoldCol, 13, 36f);
-        resetBtn.CustomMinimumSize = new Vector2(180f, 36f);
-        resetBtn.Pressed += () =>
-        {
-            if (_activeCategory == SettingsCategory.Controls)
-            {
-                _controlsPane.ResetDefaultsWithStatus();
-            }
-            else
-            {
-                ResetDefaultsRequested?.Invoke();
-            }
-        };
-        footerRow.AddChild(resetBtn);
-
-        footerRow.AddChild(new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
-
-        var backBtn = ImperialChrome.CreateButton("BACK  [ESC]", ImperialChrome.OrangeCol, 13, 36f);
-        backBtn.CustomMinimumSize = new Vector2(160f, 36f);
-        backBtn.Pressed += () => BackRequested?.Invoke();
-        footerRow.AddChild(backBtn);
-
-        _built = true;
-        RefreshSelectionVisuals();
-        SelectCategory(_activeCategory);
     }
 
     private void RebuildControlsPane()
@@ -379,14 +523,20 @@ public sealed partial class SettingsOverlay : CanvasLayer
 
     public void SelectCategory(SettingsCategory category)
     {
+        if (_activeCategory != category)
+        {
+            ReleaseTextFocus();
+        }
         _activeCategory = category;
         if (!_built)
         {
             return;
         }
 
+        _gamePane.Visible = category == SettingsCategory.Game;
         _graphicsPane.Visible = category == SettingsCategory.Graphics;
         _controlsPane.Visible = category == SettingsCategory.Controls;
+        StyleSegmentedButton(_gameTabBtn, category == SettingsCategory.Game, ImperialChrome.CyanCol);
         StyleSegmentedButton(_graphicsTabBtn, category == SettingsCategory.Graphics, ImperialChrome.CyanCol);
         StyleSegmentedButton(_controlsTabBtn, category == SettingsCategory.Controls, ImperialChrome.CyanCol);
 
@@ -406,24 +556,73 @@ public sealed partial class SettingsOverlay : CanvasLayer
         }
     }
 
+    private void OnCallsignTextChanged(string rawText)
+    {
+        if (_suppressCallsignSignal)
+        {
+            return;
+        }
+        OnGameOptionSelected(callsign: GameSettings.SanitizeCallsign(rawText));
+    }
+
+    private void CommitCallsignEdit(string rawText, bool releaseFocus)
+    {
+        string sanitized = GameSettings.SanitizeCallsign(rawText);
+        if (_callsignEdit is not null && !string.Equals(_callsignEdit.Text, sanitized, StringComparison.Ordinal))
+        {
+            _suppressCallsignSignal = true;
+            _callsignEdit.Text = sanitized;
+            _suppressCallsignSignal = false;
+        }
+        if (releaseFocus)
+        {
+            _callsignEdit?.ReleaseFocus();
+        }
+        OnGameOptionSelected(callsign: sanitized);
+    }
+
+    private void OnGameOptionSelected(
+        string? callsign = null,
+        TacticalRadarMode? radarMode = null,
+        bool? showDropBrackets = null,
+        bool? killShotCamEnabled = null)
+    {
+        string nextCallsign = callsign is not null ? GameSettings.SanitizeCallsign(callsign) : _callsign;
+        TacticalRadarMode nextRadar = radarMode ?? _radarMode;
+        bool nextDropBrackets = showDropBrackets ?? _showDropBrackets;
+        bool nextKillCam = killShotCamEnabled ?? _killShotCamEnabled;
+
+        if (string.Equals(nextCallsign, _callsign, StringComparison.Ordinal)
+            && nextRadar == _radarMode
+            && nextDropBrackets == _showDropBrackets
+            && nextKillCam == _killShotCamEnabled)
+        {
+            return;
+        }
+
+        _callsign = nextCallsign;
+        _radarMode = nextRadar;
+        _showDropBrackets = nextDropBrackets;
+        _killShotCamEnabled = nextKillCam;
+        RefreshSelectionVisuals();
+        GameChanged?.Invoke(_callsign, _radarMode, _showDropBrackets, _killShotCamEnabled);
+    }
+
     private void OnGraphicsOptionSelected(
         VfxResolutionScale? vfxRes = null,
         VolumetricSamples? volSamples = null,
         SdfgiQuality? sdfgi = null,
-        bool? borderlessFullscreen = null,
-        bool? killShotCamEnabled = null)
+        bool? borderlessFullscreen = null)
     {
         VfxResolutionScale nextRes = vfxRes ?? _vfxRes;
         VolumetricSamples nextSamples = volSamples ?? _volSamples;
         SdfgiQuality nextSdfgi = sdfgi ?? _sdfgi;
         bool nextFullscreen = borderlessFullscreen ?? _borderlessFullscreen;
-        bool nextKillCam = killShotCamEnabled ?? _killShotCamEnabled;
 
         if (nextRes == _vfxRes
             && nextSamples == _volSamples
             && nextSdfgi == _sdfgi
-            && nextFullscreen == _borderlessFullscreen
-            && nextKillCam == _killShotCamEnabled)
+            && nextFullscreen == _borderlessFullscreen)
         {
             return;
         }
@@ -432,13 +631,19 @@ public sealed partial class SettingsOverlay : CanvasLayer
         _volSamples = nextSamples;
         _sdfgi = nextSdfgi;
         _borderlessFullscreen = nextFullscreen;
-        _killShotCamEnabled = nextKillCam;
         RefreshSelectionVisuals();
-        GraphicsChanged?.Invoke(_vfxRes, _volSamples, _sdfgi, _borderlessFullscreen, _killShotCamEnabled);
+        GraphicsChanged?.Invoke(_vfxRes, _volSamples, _sdfgi, _borderlessFullscreen);
     }
 
     private void RefreshSelectionVisuals()
     {
+        StyleSegmentedButton(_radarModeButtons[0], _radarMode == TacticalRadarMode.PlayerRelative, ImperialChrome.CyanCol);
+        StyleSegmentedButton(_radarModeButtons[1], _radarMode == TacticalRadarMode.NorthUp, ImperialChrome.OrangeCol);
+        StyleSegmentedButton(_dropBracketsButtons[0], _showDropBrackets, ImperialChrome.CyanCol);
+        StyleSegmentedButton(_dropBracketsButtons[1], !_showDropBrackets, ImperialChrome.OrangeCol);
+        StyleSegmentedButton(_killCamButtons[0], _killShotCamEnabled, ImperialChrome.CyanCol);
+        StyleSegmentedButton(_killCamButtons[1], !_killShotCamEnabled, ImperialChrome.OrangeCol);
+
         for (int i = 0; i < _vfxResButtons.Length; i++)
         {
             StyleSegmentedButton(_vfxResButtons[i], i == (int)_vfxRes, ImperialChrome.CyanCol);
@@ -453,8 +658,6 @@ public sealed partial class SettingsOverlay : CanvasLayer
         }
         StyleSegmentedButton(_displayModeButtons[0], _borderlessFullscreen, ImperialChrome.OrangeCol);
         StyleSegmentedButton(_displayModeButtons[1], !_borderlessFullscreen, ImperialChrome.OrangeCol);
-        StyleSegmentedButton(_killCamButtons[0], _killShotCamEnabled, ImperialChrome.CyanCol);
-        StyleSegmentedButton(_killCamButtons[1], !_killShotCamEnabled, ImperialChrome.OrangeCol);
     }
 
     private static void StyleSegmentedButton(Button btn, bool selected, Color accentColor)

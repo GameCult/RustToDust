@@ -65,6 +65,8 @@ public sealed partial class ControlsInputPane : VBoxContainer
     }
 
     public bool IsListeningForCapture => _listeningAction.HasValue;
+    public bool IsSearchFocused => _searchEdit is not null && _searchEdit.HasFocus();
+    public void ReleaseSearchFocus() => _searchEdit?.ReleaseFocus();
     public int ActivePlacedLabelCount => _layout?.PlacedLabels.Count ?? 0;
     public int UnassignedActionCount => _layout?.UnassignedActions.Count ?? 0;
     public Vector2 DiagramSize => _diagramControl?.Size ?? Vector2.Zero;
