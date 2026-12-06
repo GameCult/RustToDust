@@ -96,6 +96,36 @@ namespace RustToDust.Ymir
             return ok;
         }
 
+        public bool RequestSetWeaponGroupMask(string hardpointId, byte groupMask)
+        {
+            bool ok = Inner.SetWeaponGroupMask(0, hardpointId, groupMask);
+            if (ok)
+            {
+                Inner.DrainStepEvents(_pendingEvents);
+            }
+            return ok;
+        }
+
+        public bool RequestToggleChainFireGroup(int groupIndex)
+        {
+            bool ok = Inner.ToggleChainFireGroup(0, groupIndex);
+            if (ok)
+            {
+                Inner.DrainStepEvents(_pendingEvents);
+            }
+            return ok;
+        }
+
+        public bool RequestAutoAssignWeaponGroups()
+        {
+            bool ok = Inner.AutoAssignWeaponGroups(0);
+            if (ok)
+            {
+                Inner.DrainStepEvents(_pendingEvents);
+            }
+            return ok;
+        }
+
         public void RepairArenaScars()
         {
             Inner.RepairArenaScars();

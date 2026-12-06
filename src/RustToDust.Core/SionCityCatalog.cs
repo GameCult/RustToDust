@@ -52,6 +52,8 @@ namespace RustToDust.Core
         GroundAnchored = 1 << 0,
         HasWindowOpenings = 1 << 1,
         Exterior = 1 << 2,
+        OverpassDeck = 1 << 3,
+        ElevatedSpan = 1 << 4,
     }
 
     public readonly record struct CgaZoneMeta(
@@ -68,6 +70,8 @@ namespace RustToDust.Core
         public bool IsGroundAnchored => (Flags & CgaZoneFlags.GroundAnchored) != 0;
         public bool HasWindowOpenings => (Flags & CgaZoneFlags.HasWindowOpenings) != 0;
         public bool IsExterior => (Flags & CgaZoneFlags.Exterior) != 0;
+        public bool IsOverpassDeck => (Flags & CgaZoneFlags.OverpassDeck) != 0;
+        public bool IsElevatedSpan => (Flags & CgaZoneFlags.ElevatedSpan) != 0;
     }
 
     public readonly record struct CgaBuildingMeta(

@@ -13,6 +13,7 @@ uniform float has_damage_tex = 0.0;
 
 varying vec3 v_world_pos;
 varying vec3 v_world_normal;
+varying vec2 v_uv;
 varying flat int v_zone_idx;
 varying flat int v_pal_id;
 varying flat int v_bldg_slot;
@@ -62,14 +63,25 @@ void get_palette_pbr(int pal, out vec3 albedo_lin, out float metal, out float ro
 	else if (pal == 15) { albedo_lin = vec3(0.2474, 0.0290, 0.0094); metal = 0.02; rough = 0.75; }
 	else if (pal == 16) { albedo_lin = vec3(0.0433, 0.0561, 0.0707); metal = 0.04; rough = 0.78; }
 	else if (pal == 17) { albedo_lin = vec3(0.0760, 0.0932, 0.1122); metal = 0.15; rough = 0.78; }
+	else if (pal == 18) { albedo_lin = vec3(0.5468, 0.5004, 0.4281); metal = 0.00; rough = 0.90; }
+	else if (pal == 19) { albedo_lin = vec3(0.0395, 0.0300, 0.0242); metal = 0.02; rough = 0.95; }
+	else if (pal == 20) { albedo_lin = vec3(0.2961, 0.3304, 0.3813); metal = 0.72; rough = 0.42; }
+	else if (pal == 21) { albedo_lin = vec3(0.9560, 0.8714, 0.6376); metal = 0.05; rough = 0.15; }
+	else if (pal == 22) { albedo_lin = vec3(0.0242, 0.1470, 0.0176); metal = 0.00; rough = 0.88; }
+	else if (pal == 23) { albedo_lin = vec3(0.5395, 0.5711, 0.6038); metal = 0.45; rough = 0.48; }
+	else if (pal == 24) { albedo_lin = vec3(0.0369, 0.0395, 0.0467); metal = 0.02; rough = 0.82; }
+	else if (pal == 25) { albedo_lin = vec3(0.1620, 0.1329, 0.0953); metal = 0.02; rough = 0.94; }
+	else if (pal == 26) { albedo_lin = vec3(0.4233, 0.3050, 0.1779); metal = 0.01; rough = 0.84; }
+	else if (pal == 27) { albedo_lin = vec3(0.9131, 0.5395, 0.0176); metal = 0.05; rough = 0.55; }
 	else { albedo_lin = vec3(0.5468, 0.5004, 0.4281); metal = 0.00; rough = 0.90; }
 }
 
 void vertex() {
 	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	v_world_normal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	v_uv = UV;
 	v_zone_idx = int(clamp(floor(COLOR.r * 255.0 + 0.5), 0.0, 63.0));
-	v_pal_id = int(clamp(floor(COLOR.g * 255.0 + 0.5), 0.0, 18.0));
+	v_pal_id = int(clamp(floor(COLOR.g * 255.0 + 0.5), 0.0, 27.0));
 	v_edge_ao = clamp(COLOR.b, 0.0, 1.0);
 	v_bldg_slot = int(clamp(floor(COLOR.a * 255.0 + 0.5), 0.0, 63.0));
 }
@@ -94,15 +106,28 @@ void fragment() {
 		float fine_n = noise3d(wp * 2.4);
 		float coarse_n = noise3d(wp * 0.28);
 
-		if (v_pal_id == 0 || v_pal_id == 1 || v_pal_id == 10) {
+		if (v_pal_id == 0 || v_pal_id == 1 || v_pal_id == 10 || v_pal_id == 19 || v_pal_id == 26) {
 			float row = floor(wp.y * 2.2);
 			float col_off = mod(row, 2.0) * 0.5;
 			float block_u = fract((wp.x + wp.z) * 0.85 + col_off);
 			float course_v = fract(wp.y * 2.2);
 			float mortar = smoothstep(0.0, 0.07, block_u) * smoothstep(0.0, 0.08, course_v);
 			float stone_tint = mix(0.86, 1.12, hash31(vec3(floor((wp.x + wp.z) * 0.85 + col_off), row, 1.0)));
+			if (v_pal_id == 19) {
+				stone_tint *= mix(0.62, 1.04, coarse_n);
+			}
 			albedo *= stone_tint * mix(0.68, 1.0, mortar) * mix(0.90, 1.08, fine_n);
 			rough = clamp(rough + (1.0 - mortar) * 0.06, 0.0, 1.0);
+		} else if (v_pal_id == 25) {
+			// Dry-stone vineyard retaining wall: irregular slate/limestone coursing with deep dry joints
+			float row = floor(wp.y * 3.8 + coarse_n * 0.55);
+			float jitter_w = 0.65 + 0.75 * hash31(vec3(row, floor((wp.x + wp.z) * 0.5), 2.0));
+			float block_u = fract((wp.x + wp.z) * (1.25 * jitter_w) + mod(row, 2.0) * 0.45);
+			float course_v = fract(wp.y * 3.8 + coarse_n * 0.55);
+			float joint = smoothstep(0.0, 0.11, block_u) * smoothstep(0.0, 0.12, course_v);
+			float slab_tint = mix(0.74, 1.22, hash31(vec3(floor((wp.x + wp.z) * 1.3), row, 5.0)));
+			albedo *= slab_tint * mix(0.45, 1.0, joint) * mix(0.88, 1.10, fine_n);
+			rough = clamp(rough + (1.0 - joint) * 0.05, 0.0, 1.0);
 		} else if (v_pal_id >= 2 && v_pal_id <= 6 || v_pal_id == 18) {
 			float plaster = mix(0.92, 1.06, fine_n) * mix(0.94, 1.04, coarse_n);
 			albedo *= plaster;
@@ -121,6 +146,21 @@ void fragment() {
 			albedo *= mix(0.80, 1.16, slab_var) * mix(0.72, 1.0, seam);
 		} else if (v_pal_id == 11) {
 			albedo *= mix(0.85, 1.18, coarse_n);
+		} else if (v_pal_id == 22) {
+			float mow = 0.5 + 0.5 * sin((wp.x * 0.55 + wp.z * 0.85) * 0.65);
+			albedo *= mix(0.86, 1.14, mow) * mix(0.92, 1.08, fine_n);
+		} else if (v_pal_id == 24) {
+			float agg = noise3d(wp * 8.0);
+			albedo *= mix(0.88, 1.10, agg);
+			// Dual-carriageway Swiss white dashed lane markings along Pont de Chandoline (v_uv.y in [0..21])
+			if (v_world_normal.y > 0.75) {
+				float dash = step(0.45, fract(v_uv.x / 6.0));
+				float lane_w = step(abs(v_uv.y - 5.7), 0.10) + step(abs(v_uv.y - 15.3), 0.10);
+				float edge_w = step(abs(v_uv.y - 1.55), 0.08) + step(abs(v_uv.y - 19.45), 0.08);
+				float paint = clamp(dash * lane_w + edge_w, 0.0, 1.0);
+				albedo = mix(albedo, vec3(0.78, 0.78, 0.76), paint);
+				rough = mix(rough, 0.65, paint);
+			}
 		}
 
 		if (dmg > 0.5) {
@@ -143,4 +183,7 @@ void fragment() {
 	METALLIC = metal;
 	ROUGHNESS = rough;
 	SPECULAR = v_pal_id == 11 ? 0.65 : 0.35;
+	if (v_pal_id == 21 && dmg < 0.5) {
+		EMISSION = vec3(1.85, 1.65, 1.10);
+	}
 }

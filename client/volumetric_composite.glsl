@@ -45,19 +45,6 @@ float linearizeReverseZ(float rawDepth) {
     return (zN * zF) / max(1e-5, zN + rawDepth * (zF - zN));
 }
 
-float marchQuadMaxDepth(ivec2 mpx, ivec2 marchRes, ivec2 fullRes) {
-    vec2 ratio = vec2(fullRes) / vec2(marchRes);
-    ivec2 px0 = clamp(ivec2(floor(vec2(mpx) * ratio)), ivec2(0), fullRes - ivec2(1));
-    ivec2 px1 = clamp(ivec2(ceil(vec2(mpx + ivec2(1)) * ratio)) - ivec2(1), px0, fullRes - ivec2(1));
-    float dMax = 0.0;
-    for (int sy = px0.y; sy <= px1.y; sy++) {
-        for (int sx = px0.x; sx <= px1.x; sx++) {
-            dMax = max(dMax, linearizeReverseZ(texelFetch(u_depthTex, ivec2(sx, sy), 0).r));
-        }
-    }
-    return dMax;
-}
-
 void main() {
     ivec2 fullRes = ivec2(u_frame.viewportInfo.xy);
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
@@ -80,65 +67,54 @@ void main() {
         vol = texelFetch(u_halfVolTex, min(px, marchRes - ivec2(1)), 0);
     } else {
         vec2 scaleToMarch = vec2(marchRes) / vec2(fullRes);
-        vec2 hCoord = (vec2(px) + vec2(0.5)) * scaleToMarch - vec2(0.5);
-        ivec2 h0 = clamp(ivec2(floor(hCoord)), ivec2(0), marchRes - ivec2(1));
-        ivec2 h1 = min(h0 + ivec2(1), marchRes - ivec2(1));
+        vec2 halfCoord = (vec2(px) + 0.5) * scaleToMarch - 0.5;
+        ivec2 baseHalf = clamp(ivec2(round(halfCoord)), ivec2(0), marchRes - ivec2(1));
 
-        ivec2 t0 = h0 / 16;
-        ivec2 t1 = h1 / 16;
-        if (all(equal(t0, t1))) {
-            uint tileIdx = uint(t0.y) * tilesX + uint(t0.x);
+        ivec2 tMin = clamp(baseHalf - ivec2(1), ivec2(0), marchRes - ivec2(1)) / 16;
+        ivec2 tMax = clamp(baseHalf + ivec2(1), ivec2(0), marchRes - ivec2(1)) / 16;
+        if (all(equal(tMin, tMax))) {
+            uint tileIdx = uint(tMin.y) * tilesX + uint(tMin.x);
             if (u_tiles.tiles[tileIdx].count == 0u) {
                 return;
             }
         } else {
             uint anyCount =
-                u_tiles.tiles[uint(t0.y) * tilesX + uint(t0.x)].count +
-                u_tiles.tiles[uint(t0.y) * tilesX + uint(t1.x)].count +
-                u_tiles.tiles[uint(t1.y) * tilesX + uint(t0.x)].count +
-                u_tiles.tiles[uint(t1.y) * tilesX + uint(t1.x)].count;
+                u_tiles.tiles[uint(tMin.y) * tilesX + uint(tMin.x)].count +
+                u_tiles.tiles[uint(tMin.y) * tilesX + uint(tMax.x)].count +
+                u_tiles.tiles[uint(tMax.y) * tilesX + uint(tMin.x)].count +
+                u_tiles.tiles[uint(tMax.y) * tilesX + uint(tMax.x)].count;
             if (anyCount == 0u) {
                 return;
             }
         }
 
-        float dFull = linearizeReverseZ(texelFetch(u_depthTex, px, 0).r);
-        vec2 f = clamp(hCoord - vec2(h0), vec2(0.0), vec2(1.0));
-
-        float depthScale = max(0.45, 0.055 * dFull);
-        vec4 volSum = vec4(0.0);
+        float centerDepth = texelFetch(u_depthTex, px, 0).r;
+        float dFull = linearizeReverseZ(centerDepth);
+        vec4 accum = vec4(0.0);
         float wSum = 0.0;
-        float wRawSum = 0.0;
         float minMarchDepth = 1e9;
 
-        ivec2 offsets[4] = ivec2[4](ivec2(0, 0), ivec2(1, 0), ivec2(0, 1), ivec2(1, 1));
-        float spatialW[4] = float[4](
-            (1.0 - f.x) * (1.0 - f.y),
-            f.x * (1.0 - f.y),
-            (1.0 - f.x) * f.y,
-            f.x * f.y
-        );
-
-        for (int i = 0; i < 4; i++) {
-            ivec2 hp = min(h0 + offsets[i], marchRes - ivec2(1));
-            vec4 vSample = texelFetch(u_halfVolTex, hp, 0);
-            float dMarch = marchQuadMaxDepth(hp, marchRes, fullRes);
-            minMarchDepth = min(minMarchDepth, dMarch);
-            float wDepth = exp(-abs(dFull - dMarch) / depthScale);
-            float wRaw = spatialW[i] * wDepth;
-            wRawSum += wRaw;
-            float w = max(1e-5, wRaw);
-            volSum += vSample * w;
-            wSum += w;
+        for (int oy = -1; oy <= 1; ++oy) {
+            for (int ox = -1; ox <= 1; ++ox) {
+                ivec2 sp = clamp(baseHalf + ivec2(ox, oy), ivec2(0), marchRes - ivec2(1));
+                ivec2 fullTap = clamp(ivec2(round((vec2(sp) + 0.5) / scaleToMarch - 0.5)), ivec2(0), fullRes - ivec2(1));
+                float halfD = texelFetch(u_depthTex, fullTap, 0).r;
+                minMarchDepth = min(minMarchDepth, linearizeReverseZ(halfD));
+                float dDiff = abs(halfD - centerDepth) / max(centerDepth, 1e-4);
+                float depthW = exp(-dDiff * 48.0);
+                float gaussW = (ox == 0 && oy == 0) ? 0.25 : ((abs(ox) + abs(oy) == 1) ? 0.125 : 0.0625);
+                float w = depthW * gaussW;
+                accum += texelFetch(u_halfVolTex, sp, 0) * w;
+                wSum += w;
+            }
         }
 
-        // Thin foreground occluder (spark/edge strictly in front of ALL 4 march-res background depth taps):
-        // do not smear background smoke over it
-        if (wRawSum < 1e-3 && dFull < minMarchDepth * 0.92) {
+        // Thin foreground occluder strictly in front of all 3x3 taps: preserve crisp edge
+        if (wSum < 1e-3 && dFull < minMarchDepth * 0.92) {
             return;
         }
 
-        vol = volSum / max(1e-5, wSum);
+        vol = (wSum > 1e-5) ? (accum / wSum) : texelFetch(u_halfVolTex, baseHalf, 0);
     }
 
     // Skip write when completely transparent

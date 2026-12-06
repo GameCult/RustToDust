@@ -14,9 +14,12 @@ namespace RustToDust.Ymir
         public const ulong TreeTileStableIdBase = 12_000;
         public const int MaxTiles = 256;
 
+        private ulong _lastEvictionStepCount = ulong.MaxValue;
         private readonly Box3DSoaBodyHandle[] _residentHandles = new Box3DSoaBodyHandle[MaxTiles];
         private readonly bool[] _residentFlags = new bool[MaxTiles];
         private readonly int[] _syncedStructuralVersions = new int[MaxTiles];
+        private readonly int[] _heightfieldLastUsedTick = new int[MaxTiles];
+        private int _heightfieldSyncTick;
         private float[]? _scratchHeights;
 
         private readonly Box3DSoaBodyHandle[] _buildingHandles = new Box3DSoaBodyHandle[MaxTiles];
@@ -160,9 +163,12 @@ namespace RustToDust.Ymir
 
         public void Reset()
         {
+            _lastEvictionStepCount = ulong.MaxValue;
             Array.Clear(_residentHandles);
             Array.Clear(_residentFlags);
             Array.Clear(_syncedStructuralVersions);
+            Array.Clear(_heightfieldLastUsedTick);
+            _heightfieldSyncTick = 0;
             ResidentTileCount = 0;
 
             Array.Clear(_buildingHandles);
@@ -196,8 +202,17 @@ namespace RustToDust.Ymir
             }
 
             int idx = tz * grid + tx;
+            _heightfieldLastUsedTick[idx] = _heightfieldSyncTick;
             int curVer = terrain.StructuralTileVersions[tx, tz];
             if (_residentFlags[idx] && _syncedStructuralVersions[idx] == curVer)
+            {
+                return false;
+            }
+            if (world.FreeBodySlots < 4)
+            {
+                TryQueueBoundedEviction(world, tx, tz, keepHeightfieldIdx: idx, keepBuildingIdx: -1, keepTreeIdx: -1, maxEvict: 4);
+            }
+            if (world.FreeBodySlots < 2)
             {
                 return false;
             }
@@ -249,6 +264,7 @@ namespace RustToDust.Ymir
             }
 
             terrain.MapWorldToTile(worldX, worldZ, out int cx, out int cz);
+            _heightfieldSyncTick++;
             int grid = terrain.TileGridCount;
             int minTx = Math.Max(0, cx - halfTileRadius);
             int maxTx = Math.Min(grid - 1, cx + halfTileRadius);
@@ -284,9 +300,16 @@ namespace RustToDust.Ymir
             }
 
             city.Catalog.BuildTileCollisionMesh(tx, tz, city.GetCollapsedMask, _scratchBuildingVerts, _scratchBuildingIndices);
-            if (_scratchBuildingIndices.Count >= 3 && world.FreeBodySlots < 2)
+            if (_scratchBuildingIndices.Count >= 3)
             {
-                return false;
+                if (world.FreeBodySlots < 4)
+                {
+                    TryQueueBoundedEviction(world, tx, tz, keepHeightfieldIdx: -1, keepBuildingIdx: idx, keepTreeIdx: -1, maxEvict: 4);
+                }
+                if (world.FreeBodySlots < 2)
+                {
+                    return false;
+                }
             }
 
             if (_buildingResidentFlags[idx])
@@ -550,6 +573,19 @@ namespace RustToDust.Ymir
                 return false;
             }
 
+            bool hasTreeMesh = trees.BuildTileTrunkCollisionMesh(tx, tz, _scratchTreeVerts, _scratchTreeIndices);
+            if (hasTreeMesh)
+            {
+                if (world.FreeBodySlots < 4)
+                {
+                    TryQueueBoundedEviction(world, tx, tz, keepHeightfieldIdx: -1, keepBuildingIdx: -1, keepTreeIdx: idx, maxEvict: 4);
+                }
+                if (world.FreeBodySlots < 2)
+                {
+                    return false;
+                }
+            }
+
             if (_treeResidentFlags[idx])
             {
                 world.RemoveBody(_treeHandles[idx]);
@@ -558,12 +594,8 @@ namespace RustToDust.Ymir
                 ResidentTreeTileCount--;
             }
 
-            if (trees.BuildTileTrunkCollisionMesh(tx, tz, _scratchTreeVerts, _scratchTreeIndices))
+            if (hasTreeMesh)
             {
-                if (world.FreeBodySlots < 2)
-                {
-                    return false;
-                }
                 var handle = world.AddStaticMesh(
                     TreeTileStableIdBase + (ulong)idx,
                     (0f, 0f, 0f),
@@ -874,6 +906,7 @@ namespace RustToDust.Ymir
                 return;
             }
 
+            _heightfieldSyncTick++;
             int grid = terrain.TileGridCount;
             for (int tz = 0; tz < grid; tz++)
             {
@@ -881,7 +914,11 @@ namespace RustToDust.Ymir
                 {
                     int idx = tz * grid + tx;
                     bool keep = needed[idx] || (!immediate.IsEmpty && immediate[idx]);
-                    if (_residentFlags[idx] && !keep)
+                    if (keep)
+                    {
+                        _heightfieldLastUsedTick[idx] = _heightfieldSyncTick;
+                    }
+                    else if (_residentFlags[idx])
                     {
                         world.RemoveBody(_residentHandles[idx]);
                         _residentHandles[idx] = default;
@@ -1071,6 +1108,7 @@ namespace RustToDust.Ymir
             }
 
             terrain.MapWorldToTile(centerX, centerZ, out int cx, out int cz);
+            _heightfieldSyncTick++;
             int grid = terrain.TileGridCount;
             int minTx = Math.Max(0, cx - halfTileRadius);
             int maxTx = Math.Min(grid - 1, cx + halfTileRadius);
@@ -1100,6 +1138,152 @@ namespace RustToDust.Ymir
                     EnsureTileResident(world, terrain, tx, tz);
                 }
             }
+        }
+
+        public int EvictExcessDistantTilesIfLowSlots(Box3DSoaWorld world, int minFreeSlots = 64, int maxEvict = 4)
+        {
+            if (world.FreeBodySlots >= minFreeSlots || _lastEvictionStepCount == world.StepCount)
+            {
+                return 0;
+            }
+            int evicted = EvictDistantOrOldestTiles(
+                world, targetTx: -100, targetTz: -100,
+                keepHeightfieldIdx: -1, keepBuildingIdx: -1, keepTreeIdx: -1,
+                maxEvict: maxEvict, requireStaleAge: true);
+            if (evicted > 0)
+            {
+                _lastEvictionStepCount = world.StepCount;
+            }
+            return evicted;
+        }
+
+        private int TryQueueBoundedEviction(
+            Box3DSoaWorld world,
+            int targetTx,
+            int targetTz,
+            int keepHeightfieldIdx,
+            int keepBuildingIdx,
+            int keepTreeIdx,
+            int maxEvict)
+        {
+            if (_lastEvictionStepCount == world.StepCount)
+            {
+                return 0;
+            }
+            int evicted = EvictDistantOrOldestTiles(
+                world, targetTx, targetTz, keepHeightfieldIdx, keepBuildingIdx, keepTreeIdx, maxEvict, requireStaleAge: false);
+            if (evicted > 0)
+            {
+                _lastEvictionStepCount = world.StepCount;
+            }
+            return evicted;
+        }
+
+        private int EvictDistantOrOldestTiles(
+            Box3DSoaWorld world,
+            int targetTx,
+            int targetTz,
+            int keepHeightfieldIdx,
+            int keepBuildingIdx,
+            int keepTreeIdx,
+            int maxEvict,
+            bool requireStaleAge = false)
+        {
+            const int grid = SionCityCatalog.TileGrid;
+            int evicted = 0;
+            while (evicted < maxEvict)
+            {
+                int bestKind = -1; // 0 = heightfield, 1 = building, 2 = tree
+                int bestIdx = -1;
+                long bestScore = long.MinValue;
+
+                for (int idx = 0; idx < MaxTiles; idx++)
+                {
+                    int tx = idx % grid;
+                    int tz = idx / grid;
+                    int dx = tx - targetTx;
+                    int dz = tz - targetTz;
+                    long dist2 = targetTx >= 0 ? (long)dx * dx + (long)dz * dz : 0L;
+                    bool outsideImmediate = targetTx < 0 || Math.Abs(dx) > 1 || Math.Abs(dz) > 1;
+
+                    if (_residentFlags[idx] && idx != keepHeightfieldIdx && outsideImmediate)
+                    {
+                        long age = Math.Max(0, _heightfieldSyncTick - _heightfieldLastUsedTick[idx]);
+                        if (!requireStaleAge || age >= 2)
+                        {
+                            long score = age * 1024L + dist2;
+                            if (score > bestScore)
+                            {
+                                bestScore = score;
+                                bestKind = 0;
+                                bestIdx = idx;
+                            }
+                        }
+                    }
+                    if (_buildingResidentFlags[idx] && idx != keepBuildingIdx && outsideImmediate)
+                    {
+                        long age = Math.Max(0, _buildingSyncTick - _buildingLastUsedTick[idx]);
+                        if (!requireStaleAge || age >= 2)
+                        {
+                            long score = age * 1024L + dist2;
+                            if (score > bestScore)
+                            {
+                                bestScore = score;
+                                bestKind = 1;
+                                bestIdx = idx;
+                            }
+                        }
+                    }
+                    if (_treeResidentFlags[idx] && idx != keepTreeIdx && outsideImmediate)
+                    {
+                        long age = Math.Max(0, _treeSyncTick - _treeLastUsedTick[idx]);
+                        if (!requireStaleAge || age >= 2)
+                        {
+                            long score = age * 1024L + dist2;
+                            if (score > bestScore)
+                            {
+                                bestScore = score;
+                                bestKind = 2;
+                                bestIdx = idx;
+                            }
+                        }
+                    }
+                }
+
+                if (bestKind < 0)
+                {
+                    break;
+                }
+
+                if (bestKind == 0)
+                {
+                    world.RemoveBody(_residentHandles[bestIdx]);
+                    _residentHandles[bestIdx] = default;
+                    _residentFlags[bestIdx] = false;
+                    _syncedStructuralVersions[bestIdx] = 0;
+                    ResidentTileCount--;
+                }
+                else if (bestKind == 1)
+                {
+                    world.RemoveBody(_buildingHandles[bestIdx]);
+                    _buildingHandles[bestIdx] = default;
+                    _buildingResidentFlags[bestIdx] = false;
+                    _buildingTileActivated[bestIdx] = false;
+                    _syncedBuildingVersions[bestIdx] = 0;
+                    ResidentBuildingTileCount--;
+                }
+                else
+                {
+                    world.RemoveBody(_treeHandles[bestIdx]);
+                    _treeHandles[bestIdx] = default;
+                    _treeResidentFlags[bestIdx] = false;
+                    _treeTileActivated[bestIdx] = false;
+                    _syncedTreeVersions[bestIdx] = 0;
+                    ResidentTreeTileCount--;
+                }
+                evicted++;
+            }
+            return evicted;
         }
 
         private static bool SlabClip(float o, float d, float minB, float maxB, ref float tMin, ref float tMax)

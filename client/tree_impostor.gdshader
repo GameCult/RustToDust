@@ -11,9 +11,10 @@ uniform vec2 impostor_frames = vec2(6.0);
 uniform float scale = 1.0;
 uniform vec3 position_offset = vec3(0.0);
 uniform float alpha_scissor_threshold : hint_range(0.0, 1.0) = 0.45;
-uniform vec3 backlight : source_color = vec3(0.35, 0.44, 0.20);
-uniform float roughness : hint_range(0.0, 1.0) = 0.92;
-uniform float specular : hint_range(0.0, 1.0) = 0.18;
+uniform float albedo_gain : hint_range(0.5, 6.0) = 2.35;
+uniform vec3 backlight : source_color = vec3(0.42, 0.58, 0.21);
+uniform float roughness : hint_range(0.0, 1.0) = 0.68;
+uniform float specular : hint_range(0.0, 1.0) = 0.28;
 uniform vec3 ambient_wind_dir = vec3(0.85, 0.04, -0.52);
 
 varying vec2 uv_a;
@@ -27,6 +28,8 @@ varying flat vec3 normal_b;
 varying flat vec3 normal_c;
 varying flat vec3 weights;
 varying flat float v_charred;
+varying flat float v_inst_phase;
+varying float v_crown_y;
 
 vec2 hemi_octahedron_grid(vec3 direction) {
 	direction.y = max(direction.y, 0.001);
@@ -52,6 +55,8 @@ vec2 frame_uv(vec3 frame_direction, vec3 pivot_to_camera, vec3 vertex_to_camera)
 
 void vertex() {
 	v_charred = INSTANCE_CUSTOM.r;
+	v_inst_phase = INSTANCE_CUSTOM.g;
+	v_crown_y = clamp(1.0 - UV.y, 0.0, 1.0);
 	vec2 frames_minus_one = impostor_frames - 1.0;
 	vec3 camera = (inverse(MODEL_MATRIX) * vec4(INV_VIEW_MATRIX[3].xyz, 1.0)).xyz;
 	vec3 pivot_to_camera = camera * 10.0;
@@ -140,10 +145,13 @@ void fragment() {
 		+ unpack_normal(tex_b, TANGENT, BINORMAL, normal_b) * weights.y
 		+ unpack_normal(tex_c, TANGENT, BINORMAL, normal_c) * weights.z;
 
+	float crown_ao = mix(0.55, 1.20, v_crown_y);
+	vec3 warmth = mix(vec3(0.92, 0.98, 0.88), vec3(1.10, 1.02, 0.82), fract(v_inst_phase * 7.31));
+	vec3 base_col = clamp(color.rgb * albedo_gain * crown_ao * warmth, vec3(0.0), vec3(0.85));
 	vec3 char_col = vec3(dot(color.rgb, vec3(0.25)) * 0.22);
-	ALBEDO = mix(color.rgb, char_col, clamp(v_charred, 0.0, 1.0));
+	ALBEDO = mix(base_col, char_col, clamp(v_charred, 0.0, 1.0));
 	NORMAL = normalize(normal);
-	BACKLIGHT = mix(backlight, vec3(0.0), v_charred) * (tex_a.a * weights.x + tex_b.a * weights.y + tex_c.a * weights.z);
+	BACKLIGHT = mix(backlight * mix(0.75, 1.45, v_crown_y), vec3(0.0), v_charred) * (tex_a.a * weights.x + tex_b.a * weights.y + tex_c.a * weights.z);
 	ROUGHNESS = roughness;
 	SPECULAR = specular;
 	ALPHA = color.a;

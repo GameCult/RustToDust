@@ -275,14 +275,17 @@ public partial class Smoke : Node
         _main.SetPhysicsProcess(true);
 
         await VerifyHudAndShadersAsync(isHeadless);
+        await VerifyCut16aInputAndControlsOverlayAsync(isHeadless);
         await VerifyCut3bVehiclesAndMechanismsAsync();
         await MaybeCapturePreviewAsync(isHeadless);
         await VerifyMaxLoadPaladinGarageAsync();
+        await VerifyCut16bWeaponGroupsHudAsync(isHeadless);
         await VerifySionMapAsync();
         await VerifyOrbitalDropSequenceAsync();
         await VerifyCut7bModularOrdnanceAsync();
         VerifyForwardPlusAtmosphere();
         await VerifyGpuSparksRenderAsync(isHeadless);
+        await VerifyCut15aVolumetricMixwellAndGaborAsync(isHeadless);
     }
 
     private async Task VerifyHudAndShadersAsync(bool isHeadless)
@@ -561,6 +564,91 @@ public partial class Smoke : Node
         GD.Print($"SMOKE INFO: Hud.HbCanvas Vulkan {hudW}x{hudH} quads={hudHb.LastQuadCount}, drawCalls={hudHb.LastDrawCallCount}, nonZeroPx={hudNonZero}, premulViol={hudPremulViol}");
         Check(hudNonZero > 4000, $"Expected > 4000 rendered pixels in Hud.HbCanvas, got {hudNonZero}");
         Check(hudPremulViol == 0, $"Expected 0 premul violations in Hud.HbCanvas, got {hudPremulViol}");
+    }
+
+    private async Task VerifyCut16aInputAndControlsOverlayAsync(bool isHeadless)
+    {
+        var overlay = _main.SettingsOverlay;
+        overlay.SetSettingsVisible(true);
+        overlay.SelectCategory(SettingsOverlay.SettingsCategory.Controls);
+
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        var pane = overlay.ControlsPane;
+        Check(pane is not null, "Expected SettingsOverlay.ControlsPane to be mounted");
+        if (pane is not null)
+        {
+            Check(pane.ActivePlacedLabelCount == InputActionCatalog.All.Count,
+                $"Expected all {InputActionCatalog.All.Count} actions placed on ANSI-104 diagram, got {pane.ActivePlacedLabelCount}");
+            Check(pane.UnassignedActionCount == 0,
+                $"Expected 0 unassigned actions at default launch, got {pane.UnassignedActionCount}");
+            Check(!pane.HasAnyLabelOverlap(), "Expected zero overlapping callout labels in ControlsInputPane");
+            Check(pane.DiagramSize.X >= 700f && pane.DiagramSize.Y >= 240f,
+                $"Expected ControlsInputPane diagram >= 700x240, got {pane.DiagramSize}");
+        }
+
+        Vector2 vpSize = GetViewport().GetVisibleRect().Size;
+        Rect2 panelRect = overlay.PanelRect;
+        Check(panelRect.Position.X >= 0f && panelRect.Position.Y >= 0f
+            && panelRect.End.X <= vpSize.X + 0.5f && panelRect.End.Y <= vpSize.Y + 0.5f,
+            $"Expected SettingsOverlay Controls panel {panelRect} to fit within viewport {vpSize}");
+
+        if (!isHeadless)
+        {
+            string? controlsShotPath = null;
+            foreach (string arg in OS.GetCmdlineUserArgs())
+            {
+                const string prefix = "--capture-controls=";
+                if (arg.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    controlsShotPath = arg[prefix.Length..];
+                    break;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(controlsShotPath))
+            {
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                var img = GetViewport().GetTexture().GetImage();
+                var err = img.SavePng(controlsShotPath);
+                GD.Print($"SMOKE INFO: Saved Controls overlay screenshot ({img.GetWidth()}x{img.GetHeight()}) to {controlsShotPath} (err={err})");
+                Check(err == Error.Ok, $"Failed to save Controls screenshot to {controlsShotPath}: {err}");
+            }
+        }
+
+        // Programmatic rebind must update Hud.UpdateHintCache dynamically and preserve 0 B steady-state GC
+        bool rebound = _main.InputBindings.TryRebind(
+            InputActionId.Interact,
+            InputBindings.SlotPrimary,
+            InputBindingCode.FromKey(CanonicalKey.F),
+            out _,
+            persist: false);
+        Check(rebound, "Expected programmatic rebind of Interact -> F to succeed");
+
+        _main.Hud.Sync(_main.Session);
+        string joinedAfter = string.Join(" ", _main.Hud.HintLines);
+        Check(joinedAfter.Contains("F Bolt", StringComparison.Ordinal),
+            $"Expected Hud hint lines to update to 'F Bolt' after rebind, got '{joinedAfter}'");
+
+        // Warm up once, then verify 16x Sync allocates 0 B
+        _main.Hud.Sync(_main.Session);
+        long gcBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 16; i++)
+        {
+            _main.Hud.Sync(_main.Session);
+        }
+        long gcDelta = GC.GetAllocatedBytesForCurrentThread() - gcBefore;
+        Check(gcDelta == 0, $"Expected 0 B steady-state Hud.Sync x16 after rebind, got {gcDelta} B");
+
+        // Reset defaults and confirm hint restores E Bolt
+        pane?.ResetDefaultsWithStatus();
+        _main.Hud.Sync(_main.Session);
+        string joinedReset = string.Join(" ", _main.Hud.HintLines);
+        Check(joinedReset.Contains("E Bolt", StringComparison.Ordinal),
+            $"Expected Hud hint lines to restore 'E Bolt' after reset, got '{joinedReset}'");
+
+        overlay.SetSettingsVisible(false);
     }
 
     private async Task MaybeCapturePreviewAsync(bool isHeadless)
@@ -1077,27 +1165,33 @@ public partial class Smoke : Node
             anvilVis.Root.QueueFree();
         }
 
-        // 8. Spectator halo sits >= 0.75m above mounted dorsal gear (including Patron with turbo_core)
+        // 8. Negative clutter check: zero unshaded spectator HaloMesh nodes, drop beacon discs/pillars, or BoundaryBerms;
+        //    spectator body meshes remain visible and HUD target brackets track alive spectators cleanly.
         {
             _main.Arena.Sync(_main.Session, 1.5f, 1f / 60f);
+            Check(_main.Arena.GetNodeOrNull("DropBeaconDiscs") is null, "Expected DropBeaconDiscs node to be deleted");
+            Check(_main.Arena.GetNodeOrNull("ImperialDropPillars") is null, "Expected ImperialDropPillars node to be deleted");
+            Check(_main.Arena.FindChild("BoundaryBerms", recursive: true, owned: false) is null, "Expected BoundaryBerms node to be deleted");
             bool sawPatron = false;
             foreach (var s in _main.Session.ViewState.Spectators.Spectators)
             {
                 if (!s.Alive) continue;
                 var vis = _main.Arena.GetSpectatorVisual(s.Id);
-                float? haloY = _main.Arena.GetSpectatorHaloLocalY(s.Id);
-                Check(vis is not null && haloY.HasValue, $"Missing spectator visual/halo for spectator #{s.Id}");
-                if (vis is not null && haloY.HasValue)
+                Check(vis is not null && vis.Root.Visible, $"Missing visible spectator body mesh for spectator #{s.Id}");
+                if (vis is not null)
                 {
-                    float topY = vis.ComputeMountedMaxY();
-                    float clearance = haloY.Value - topY;
+                    foreach (Node child in vis.Root.GetChildren())
+                    {
+                        if (child is MeshInstance3D mi && mi.Mesh is CylinderMesh)
+                        {
+                            Check(false, $"Found unshaded floating cylinder halo on spectator #{s.Id}: {mi.Name}");
+                        }
+                    }
                     if (s.Tier == SpectatorTier.Patron)
                     {
                         sawPatron = true;
-                        GD.Print($"SMOKE INFO: Spectator #{s.Id} ({s.Tier}/{s.Grid.Spec.Id}) mountedMaxY={topY:F3}m haloY={haloY.Value:F3}m clearance={clearance:F3}m");
+                        GD.Print($"SMOKE INFO: Spectator #{s.Id} ({s.Tier}/{s.Grid.Spec.Id}) body visible without floating halo, mountedMaxY={vis.ComputeMountedMaxY():F3}m");
                     }
-                    Check(clearance >= 0.74f,
-                        $"Spectator #{s.Id} ({s.Tier}/{s.Grid.Spec.Id}) halo clearance < 0.74m: topY={topY:F3}m haloY={haloY.Value:F3}m clearance={clearance:F3}m");
                 }
             }
             Check(sawPatron, "Expected at least one alive Patron spectator in arena");
@@ -1151,7 +1245,7 @@ public partial class Smoke : Node
             var localC = _main.Session.LocalContender;
             _main.Arena.PomDecals.StampTestDecal(
                 new Vector3(localC.X + 2f, _main.Session.ViewState.Terrain.SampleHeight(localC.X + 2f, localC.Z) + 0.03f, localC.Z),
-                Vector3.Up, 1.2f, tileIndex: 14);
+                Vector3.Up, 1.2f, tileIndex: 11, heat: 0f);
             _main.Arena.Sync(_main.Session, 1.6f, 1f / 60f);
             Check(_main.Arena.PartPool.TotalSubmittedInstances > 0,
                 $"Expected MultiMeshPartPool to submit active instances, got {_main.Arena.PartPool.TotalSubmittedInstances}");
@@ -1851,6 +1945,103 @@ public partial class Smoke : Node
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
     }
 
+    private async Task VerifyCut16bWeaponGroupsHudAsync(bool isHeadless)
+    {
+        var player = _main.Session.LocalContender;
+        Check(_main.Session.RequestAutoAssignWeaponGroups(), "Expected RequestAutoAssignWeaponGroups on Paladin to succeed");
+        _main.Hud.Sync(_main.Session);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        Vector2 vpSize = GetViewport().GetVisibleRect().Size;
+        Rect2 wgRect = _main.Hud.WeaponGroupsPanelRect;
+        Check(_main.Hud.WeaponGroupRowCount == 4, $"Expected 4 weapon rows on Paladin in Weapon Groups panel, got {_main.Hud.WeaponGroupRowCount}");
+        Check(!_main.Hud.HasPanelOverlapOrClip(vpSize), $"Weapon Groups HUD panel overlapped or clipped in Compact mode at {vpSize}");
+        _main.Hud.ToggleGarage();
+        Check(!_main.Hud.HasPanelOverlapOrClip(vpSize), $"Weapon Groups HUD panel overlapped or clipped in Garage mode at {vpSize}");
+        _main.Hud.ToggleGarage();
+        _main.Hud.SetNetworkPanelOpen(true);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check(!_main.Hud.HasPanelOverlapOrClip(vpSize), $"Weapon Groups HUD panel overlapped or clipped in Network-Open mode at {vpSize}");
+        _main.Hud.SetNetworkPanelOpen(false);
+        Check(wgRect.Position.X >= 980f && wgRect.End.X <= vpSize.X - 10f,
+            $"Expected WeaponGroupsPanelRect right-rail X around 984..1266, got {wgRect}");
+
+        // Verify range-sorted auto assignment: TouringPlasma (210m) -> G1, GildedLance (285m) -> G2
+        var shL = player.Grid.GetMountedOn("hp.weapon.sh_l");
+        var armL = player.Grid.GetMountedOn("hp.weapon.arm_l");
+        Check(shL is not null && shL.FireGroupMask == 0x01, $"Expected Paladin TouringPlasma in G1 (0x01), got 0x{shL?.FireGroupMask ?? 0:X2}");
+        Check(armL is not null && armL.FireGroupMask == 0x02, $"Expected Paladin GildedLance in G2 (0x02), got 0x{armL?.FireGroupMask ?? 0:X2}");
+
+        // Simulate clicking cell (row 0, G3) -> toggles bit 2 (0x04)
+        byte row0Before = player.Grid.Mounted.First(m => m.Spec.Kind == HardpointKind.Weapon).FireGroupMask;
+        Check(_main.Hud.SimulateWeaponGroupCellClick(0, 2), "Expected SimulateWeaponGroupCellClick(0, 2) to handle click");
+        byte row0After = player.Grid.Mounted.First(m => m.Spec.Kind == HardpointKind.Weapon).FireGroupMask;
+        Check(row0After == (byte)(row0Before ^ 0x04),
+            $"Expected row 0 FireGroupMask to toggle bit 2 ({row0Before:X2} -> {row0Before ^ 0x04:X2}), got {row0After:X2}");
+
+        // Simulate clicking G2 Chain Fire header
+        byte chainBefore = player.ChainFireGroupMask;
+        Check(_main.Hud.SimulateChainFireHeaderClick(1), "Expected SimulateChainFireHeaderClick(1) to handle click");
+        Check(player.ChainFireGroupMask == (byte)(chainBefore ^ 0x02),
+            $"Expected ChainFireGroupMask to toggle G2, got 0x{player.ChainFireGroupMask:X2}");
+
+        // Simulate clicking [AUTO]
+        Check(_main.Hud.SimulateAutoAssignClick(), "Expected SimulateAutoAssignClick to handle click");
+        byte row0Auto = player.Grid.Mounted.First(m => m.Spec.Kind == HardpointKind.Weapon).FireGroupMask;
+        Check(row0Auto == row0Before, $"Expected [AUTO] to restore row 0 FireGroupMask 0x{row0Before:X2}, got 0x{row0Auto:X2}");
+
+        // Verify steady-state 0 B GC allocs & 1 HbGpuCanvas draw call with Weapon Groups panel active
+        _main.Hud.Sync(_main.Session);
+        _main.Hud.Sync(_main.Session);
+        long gcBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 16; i++)
+        {
+            _main.Hud.Sync(_main.Session);
+        }
+        long gcDelta = GC.GetAllocatedBytesForCurrentThread() - gcBefore;
+        GD.Print($"SMOKE INFO: Cut 16b Weapon Groups Hud.Sync x16 managed allocs={gcDelta} B, rect={wgRect}, drawCalls={_main.Hud.HbCanvas!.LastDrawCallCount}");
+        Check(gcDelta == 0, $"Expected 0 B steady-state Hud.Sync x16 with Weapon Groups matrix, got {gcDelta} B");
+        if (!isHeadless)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            Check(_main.Hud.HbCanvas.LastDrawCallCount == 1, $"Expected 1 HbGpuCanvas draw call, got {_main.Hud.HbCanvas.LastDrawCallCount}");
+        }
+
+        if (!isHeadless)
+        {
+            string? weaponsShotPath = null;
+            foreach (string arg in OS.GetCmdlineUserArgs())
+            {
+                const string prefix = "--capture-weapons=";
+                if (arg.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    weaponsShotPath = arg[prefix.Length..];
+                    break;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(weaponsShotPath))
+            {
+                // Stage realistic multi-group state (G1 + G3 on sh_l, G2 Chain Fire ON, partial cooldown on arm_l)
+                _main.Session.RequestSetWeaponGroupMask("hp.weapon.sh_l", 0x05);
+                if ((player.ChainFireGroupMask & 0x02) == 0)
+                {
+                    _main.Session.RequestToggleChainFireGroup(1);
+                }
+                if (armL is not null) armL.Cooldown = 0.4f;
+                _main.Arena.Sync(_main.Session, 1.5f, 1f / 60f);
+                _main.Hud.Sync(_main.Session);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+                var img = GetViewport().GetTexture().GetImage();
+                var err = img.SavePng(weaponsShotPath);
+                GD.Print($"SMOKE INFO: Saved Cut 16b Weapon Groups screenshot ({img.GetWidth()}x{img.GetHeight()}) to {weaponsShotPath} (err={err})");
+                Check(err == Error.Ok, $"Failed to save Weapon Groups screenshot to {weaponsShotPath}: {err}");
+            }
+        }
+    }
+
     private async Task VerifySionMapAsync()
     {
         _main.Reset(42, ArenaMapKind.Sion, skipInitialDrop: true);
@@ -1865,10 +2056,15 @@ public partial class Smoke : Node
         var sionState = _main.Session.ViewState;
         Check(_main.MapKind == ArenaMapKind.Sion && sionState.MapKind == ArenaMapKind.Sion, "Expected Sion map kind after Reset");
         Check(_main.Terrain.Visible && _main.WorldCity.Visible, "Expected unified TerrainRenderer and WorldCityRenderer buildings visible on Sion");
+        Check(_main.AlpineHorizon.IsLoaded && _main.AlpineHorizon.Visible && _main.AlpineHorizon.TriangleCount > 10000,
+            $"Expected 36km AlpineHorizon loaded & visible on Sion, got loaded={_main.AlpineHorizon.IsLoaded} vis={_main.AlpineHorizon.Visible} tris={_main.AlpineHorizon.TriangleCount}");
         Check(_main.Terrain.BakedTileCount == 256, $"Expected 256 unified Sion terrain tiles (16x16), got {_main.Terrain.BakedTileCount}");
         Check(_main.Terrain.ActiveGpuScarSlots == 0, $"Expected 0 active GPU scar slots on clean Sion start, got {_main.Terrain.ActiveGpuScarSlots}");
         Check(_main.WorldCity.IsBuilt, "Expected WorldCityRenderer.IsBuilt == true");
-        Check(_main.WorldCity.BuildingTileCount == 234, $"Expected 234 Sion CGA building tiles, got {_main.WorldCity.BuildingTileCount}");
+        int expectedCgaTiles = sionState.SionMap?.Metadata.CgaTiles?.Count ?? 234;
+        Check(_main.WorldCity.BuildingTileCount >= 234 && _main.WorldCity.BuildingTileCount <= 256 &&
+              _main.WorldCity.BuildingTileCount == expectedCgaTiles,
+            $"Expected Sion CGA building tiles in [234..256] matching metadata ({expectedCgaTiles}), got {_main.WorldCity.BuildingTileCount}");
         Check(_main.WorldCity.ActiveLod1TileCount > 0, $"Expected > 0 RCGA LOD0/1 tiles near Sion spawn, got {_main.WorldCity.ActiveLod1TileCount}");
         Check(_main.WorldCity.ActiveLod2TileCount > 0, $"Expected > 0 LOD2 tiles in Sion valley, got {_main.WorldCity.ActiveLod2TileCount}");
         Check(_main.Foliage.Visible && _main.Foliage.IsBuilt, "Expected FoliageRenderer visible and built on Sion");
@@ -1881,7 +2077,7 @@ public partial class Smoke : Node
         Check(visibleTrees > 0, $"Expected > 0 visible Sion trees, got {visibleTrees}");
 
         var cam = _main.GetViewport().GetCamera3D();
-        Check(cam is not null && cam.Far >= 3600f, $"Expected Camera3D.Far >= 3600m on Sion, got {cam?.Far ?? 0f}");
+        Check(cam is not null && cam.Far >= 24000f && cam.Near >= 0.50f, $"Expected Camera3D.Far >= 24000m and Near >= 0.50m on Sion, got Far={cam?.Far ?? 0f} Near={cam?.Near ?? 0f}");
 
         foreach (var c in sionState.Contenders)
         {
@@ -2024,6 +2220,48 @@ public partial class Smoke : Node
 
             sionState.RepairArenaScars();
             _main.WorldCity.Sync(sionState, _main.Camera.GlobalPosition);
+
+            Check(!sionState.IsSolidBuildingAtXz(180f, 818f, 0f),
+                "Expected Pont de Chandoline mid-Rhone underpass (180, 818) to be unobstructed in XZ");
+
+            string? cut13e1PreviewDir = System.Environment.GetEnvironmentVariable("RTD_SMOKE_CUT13E1_PREVIEW_DIR");
+            if (!string.IsNullOrWhiteSpace(cut13e1PreviewDir) && DisplayServer.GetName() != "headless")
+            {
+                System.IO.Directory.CreateDirectory(cut13e1PreviewDir);
+                (string FileName, Vector3 CamPos, Vector3 LookPt)[] poses =
+                {
+                    ("tourbillon_valere.png", new Vector3(40f, 175f, -180f), new Vector3(215f, 145f, -370f)),
+                    ("cathedrale_old_town.png", new Vector3(-210f, 82f, -165f), new Vector3(-273f, 55f, -243f)),
+                    ("pont_de_chandoline.png", new Vector3(35f, 22f, 745f), new Vector3(195f, 16f, 820f)),
+                    ("clavau_terraces.png", new Vector3(720f, 195f, -1155f), new Vector3(752f, 168f, -1238f)),
+                    ("stade_tourbillon.png", new Vector3(905f, 36f, -65f), new Vector3(1015f, 14f, -162f)),
+                };
+                bool prevHudVis = _main.Hud.Visible;
+                _main.Hud.Visible = false;
+                _main.SetProcess(false);
+                _main.SetPhysicsProcess(false);
+                foreach (var pose in poses)
+                {
+                    _main.Camera.GlobalPosition = pose.CamPos;
+                    _main.Camera.LookAt(pose.LookPt, Vector3.Up);
+                    _main.Terrain.UpdateTileLod(pose.CamPos);
+                    _main.Terrain.Sync(sionState.Terrain, sionState.SionMap);
+                    _main.WorldCity.Sync(sionState, pose.CamPos);
+                    _main.Foliage.Sync(sionState, pose.CamPos);
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                    var img = GetViewport().GetTexture()?.GetImage();
+                    if (img is not null)
+                    {
+                        string outPath = System.IO.Path.Combine(cut13e1PreviewDir, pose.FileName);
+                        var err = img.SavePng(outPath);
+                        GD.Print($"SMOKE INFO: Saved Cut 13e-1 preview {outPath} ({img.GetWidth()}x{img.GetHeight()}, err={err})");
+                    }
+                }
+                _main.SetPhysicsProcess(true);
+                _main.SetProcess(true);
+                _main.Hud.Visible = prevHudVis;
+            }
         }
 
         GD.Print($"SMOKE INFO: Sion verified (terrainTiles={_main.Terrain.BakedTileCount}, gpuScarSlots={_main.Terrain.ActiveGpuScarSlots}, bldgTiles={_main.WorldCity.BuildingTileCount}, lod1={_main.WorldCity.ActiveLod1TileCount}, lod2={_main.WorldCity.ActiveLod2TileCount}, cityRebuilds={_main.WorldCity.TileRebuilds}, trees={_main.Foliage.TotalTreeCount}, visTrees={visibleTrees}, archetypes={_main.Foliage.ArchetypeCount}, disp={disp:F2}m, tint=({inBoundsTint.R:F2},{inBoundsTint.G:F2},{inBoundsTint.B:F2}))");
@@ -2627,6 +2865,274 @@ public partial class Smoke : Node
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
     }
 
+    private async Task VerifyCut15aVolumetricMixwellAndGaborAsync(bool isHeadless)
+    {
+        // 1. VolumetricEmitterPool Mixwell Ring/Tube wiring & rd == null headless safety
+        var pool = new VolumetricEmitterPool();
+        pool.EmitChassisExplosion(new Vector3(0f, 1f, 0f), 2800f, new Color(0.4f, 0.35f, 0.3f));
+        Check(pool.ActiveVortexCount == 1, $"Expected EmitChassisExplosion to spawn 1 Ring vortex, got {pool.ActiveVortexCount}");
+
+        pool.EmitOrdnanceDetonation(new Vector3(20f, 1f, 0f), new Color(1f, 0.6f, 0.2f), 4.2f);
+        Check(pool.ActiveVortexCount == 2, $"Expected EmitOrdnanceDetonation to spawn 1 Ring vortex, got {pool.ActiveVortexCount}");
+
+        pool.EmitMuzzleBreechPuff(new Vector3(40f, 2f, 0f), new Vector3(50f, 2f, 0f), Colors.Gray, WeaponVisualClass.Explosive, isRecoilless: true);
+        Check(pool.ActiveVortexCount == 3, $"Expected recoilless EmitMuzzleBreechPuff to spawn 1 Ring vortex, got {pool.ActiveVortexCount}");
+
+        pool.EmitOrdnanceTrailCapsule(new Vector3(60f, 5f, -4f), new Vector3(60f, 5f, 0f), new Vector3(0f, 0f, 40f), Colors.Orange, isRocket: true);
+        Check(pool.ActiveVortexCount == 4, $"Expected rocket EmitOrdnanceTrailCapsule to spawn 1 Tube vortex, got {pool.ActiveVortexCount}");
+        // Throttled duplicate within <2.5m must not double-spawn
+        pool.EmitOrdnanceTrailCapsule(new Vector3(60.5f, 5f, -3.5f), new Vector3(60.5f, 5f, 0.5f), new Vector3(0f, 0f, 40f), Colors.Orange, isRocket: true);
+        Check(pool.ActiveVortexCount == 4, $"Expected throttled rocket tube within 2.5m not to double-spawn, got {pool.ActiveVortexCount}");
+
+        pool.EmitPodTouchdownPlume(new Vector3(-30f, 0f, 0f), Vector3.Up, Colors.Gray, isContender: true);
+        Check(pool.ActiveVortexCount == 5, $"Expected EmitPodTouchdownPlume to spawn 1 Ring vortex, got {pool.ActiveVortexCount}");
+
+        pool.Step(1f / 60f);
+        byte[] emBytes = new byte[VolumetricEmitterPool.MaxEmitters * VolumetricEmitterPool.EmitterStrideBytes];
+        byte[] impBytes = new byte[VolumetricEmitterPool.MaxFlowImpulses * VolumetricEmitterPool.ImpulseStrideBytes];
+        byte[] vtxBytes = new byte[VolumetricEmitterPool.MaxVortexBrushes * VolumetricEmitterPool.VortexStrideBytes];
+        pool.CopyRenderSnapshot(emBytes, impBytes, vtxBytes, out int emCount, out _, out int vtxCount, out _, out _);
+        Check(emCount >= 5 && vtxCount == 5, $"Expected packed snapshot emCount>=5 ({emCount}) and vtxCount==5 ({vtxCount})");
+
+        if (isHeadless)
+        {
+            using var headlessEffect = new VolumetricCompositorEffect(new Texture3Drd(), pool);
+            headlessEffect._RenderCallback((int)CompositorEffect.EffectCallbackTypeEnum.PostSky, null!);
+            headlessEffect.DisposeRdResources();
+            GD.Print("SMOKE INFO: Cut 15a headless VolumetricCompositorEffect rd==null & Mixwell pool verified");
+            return;
+        }
+
+        // 2. Vulkan GPU probe: Gabor distant shimmer/mean invariance + Mixwell Ring & Tube curl render
+        string? previewOut = System.Environment.GetEnvironmentVariable("RTD_CUT15A_PREVIEW_OUT");
+        Vector2I vpSize = !string.IsNullOrWhiteSpace(previewOut) ? new Vector2I(1280, 720) : new Vector2I(480, 270);
+
+        var probePool = new VolumetricEmitterPool();
+        using var probeFlowTex = new Texture3Drd();
+        var probeVolFx = new VolumetricCompositorEffect(probeFlowTex, probePool);
+        probeVolFx.SetAtmosphere(
+            new Vector3(0.45f, 0.55f, 0.70f).Normalized(),
+            1.35f,
+            new Color(1.0f, 0.96f, 0.90f),
+            new Color(0.28f, 0.34f, 0.42f),
+            extinctionScale: 0.95f);
+
+        var probeVp = new SubViewport
+        {
+            Size = vpSize,
+            OwnWorld3D = true,
+            RenderTargetUpdateMode = SubViewport.UpdateMode.Always
+        };
+        var sky = new Sky
+        {
+            SkyMaterial = new ProceduralSkyMaterial
+            {
+                SkyTopColor = new Color(0.24f, 0.40f, 0.62f),
+                SkyHorizonColor = new Color(0.62f, 0.70f, 0.78f),
+                GroundBottomColor = new Color(0.18f, 0.19f, 0.20f)
+            }
+        };
+        var env = new Godot.Environment
+        {
+            BackgroundMode = Godot.Environment.BGMode.Sky,
+            Sky = sky,
+            TonemapMode = Godot.Environment.ToneMapper.Agx,
+            TonemapAgxWhite = 6.0f,
+            TonemapAgxContrast = 1.45f,
+            TonemapExposure = 0.85f
+        };
+        var worldEnv = new WorldEnvironment
+        {
+            Environment = env,
+            Compositor = new Compositor
+            {
+                CompositorEffects = new Godot.Collections.Array<CompositorEffect> { probeVolFx }
+            }
+        };
+        probeVp.AddChild(worldEnv);
+        probeVp.AddChild(new DirectionalLight3D
+        {
+            RotationDegrees = new Vector3(-42f, 32f, 0f),
+            LightEnergy = 1.25f
+        });
+        probeVp.AddChild(new MeshInstance3D
+        {
+            Mesh = new PlaneMesh { Size = new Vector2(1800f, 1800f) },
+            MaterialOverride = new StandardMaterial3D
+            {
+                AlbedoColor = new Color(0.22f, 0.23f, 0.24f),
+                Roughness = 0.92f
+            }
+        });
+        var cam = new Camera3D
+        {
+            Fov = 58f,
+            Far = 2500f,
+            Current = true
+        };
+        probeVp.AddChild(cam);
+        AddChild(probeVp);
+
+        // 2a. Gabor distant plume stability & mean-invariance check at 600 m (elevated against sky)
+        probePool.SpawnEmitter(
+            VolumetricEmitterPool.EmitterSmoke,
+            startPos: new Vector3(0f, 20f, 0f),
+            endPos: new Vector3(0f, 44f, 0f),
+            velStart: Vector3.Zero,
+            velEnd: Vector3.Zero,
+            radiusA0: 5.5f,
+            radiusA1: 5.5f,
+            radiusB0: 5.5f,
+            radiusB1: 5.5f,
+            density0: 2.2f,
+            density1: 2.2f,
+            temp0: 0f,
+            temp1: 0f,
+            tint0: new Color(0.10f, 0.10f, 0.11f),
+            tint1: new Color(0.10f, 0.10f, 0.11f),
+            lifetime: 5.0f,
+            flowSpeed: 0f,
+            softness: 0.40f,
+            drag: 0f,
+            buoyancy: 0f,
+            priority: 10);
+        probePool.Step(0f);
+
+        cam.Position = new Vector3(0f, 24f, 600f);
+        cam.LookAt(new Vector3(0f, 34f, 0f), Vector3.Up);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        var gaborImgA = probeVp.GetTexture().GetImage();
+
+        // Subtle 0.01 deg camera jitter
+        cam.RotateY(Mathf.DegToRad(0.01f));
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        var gaborImgB = probeVp.GetTexture().GetImage();
+
+        int plumePixels = 0;
+        double diffSqSum = 0.0;
+        int gw = gaborImgA.GetWidth();
+        int gh = gaborImgA.GetHeight();
+        int cx0 = gw / 3;
+        int cx1 = (gw * 2) / 3;
+        int cy0 = gh / 3;
+        int cy1 = (gh * 2) / 3;
+        double lumSum = 0.0;
+        for (int y = cy0; y < cy1; y++)
+        {
+            for (int x = cx0; x < cx1; x++)
+            {
+                Color ca = gaborImgA.GetPixel(x, y);
+                Color cb = gaborImgB.GetPixel(x, y);
+                float la = ca.R * 0.2126f + ca.G * 0.7152f + ca.B * 0.0722f;
+                float lb = cb.R * 0.2126f + cb.G * 0.7152f + cb.B * 0.0722f;
+                double d = la - lb;
+                diffSqSum += d * d;
+                lumSum += la;
+                if (la < 0.30f) // dark smoke silhouette against sky
+                {
+                    plumePixels++;
+                }
+            }
+        }
+        double gaborRmsJitter = Math.Sqrt(diffSqSum / Math.Max(1, (cx1 - cx0) * (cy1 - cy0)));
+        Check(plumePixels > 5 && gaborRmsJitter < 0.025,
+            $"Expected stable Gabor-filtered distant plume at 600m (plumePixels={plumePixels}, rmsJitter={gaborRmsJitter:F5})");
+
+        // 2b. Mixwell Explosion Ring + Rocket Wake Tube + Distant Plume showcase
+        probePool.ClearAll();
+        probePool.EmitChassisExplosion(new Vector3(-5.5f, 0.4f, 0f), 3200f, new Color(0.45f, 0.40f, 0.35f));
+        // Long rocket wake capsule with Mixwell Tube
+        probePool.SpawnEmitter(
+            VolumetricEmitterPool.EmitterFireball,
+            startPos: new Vector3(1.5f, 4.5f, 1.5f),
+            endPos: new Vector3(13.5f, 11.5f, -3.5f),
+            velStart: new Vector3(-1.2f, 0.4f, 0.3f),
+            velEnd: new Vector3(-0.6f, 0.9f, 0.2f),
+            radiusA0: 0.72f,
+            radiusA1: 1.95f,
+            radiusB0: 0.85f,
+            radiusB1: 2.35f,
+            density0: 1.45f,
+            density1: 0.45f,
+            temp0: 1.15f,
+            temp1: 0.15f,
+            tint0: new Color(0.48f, 0.44f, 0.40f),
+            tint1: new Color(0.22f, 0.21f, 0.20f),
+            lifetime: 2.0f,
+            flowSpeed: 0.75f,
+            softness: 0.40f,
+            drag: 1.1f,
+            buoyancy: 0.35f,
+            priority: 8);
+        probePool.SpawnVortexTube(
+            posA: new Vector3(1.5f, 4.5f, 1.5f),
+            posB: new Vector3(13.5f, 11.5f, -3.5f),
+            gamma: 22f,
+            coreEpsilon: 0.75f,
+            axialVel: -6.0f,
+            decayRate: 0.35f,
+            lifetime: 2.0f,
+            priority: 8);
+        // Distant plume on the right horizon (~550m)
+        probePool.SpawnEmitter(
+            VolumetricEmitterPool.EmitterSmoke,
+            startPos: new Vector3(85f, 4f, -540f),
+            endPos: new Vector3(85f, 46f, -540f),
+            velStart: Vector3.Zero,
+            velEnd: Vector3.Zero,
+            radiusA0: 12f,
+            radiusA1: 12f,
+            radiusB0: 15f,
+            radiusB1: 15f,
+            density0: 1.8f,
+            density1: 1.8f,
+            temp0: 0.1f,
+            temp1: 0.1f,
+            tint0: new Color(0.10f, 0.10f, 0.11f),
+            tint1: new Color(0.08f, 0.08f, 0.09f),
+            lifetime: 5.0f,
+            flowSpeed: 0.2f,
+            softness: 0.45f,
+            drag: 0f,
+            buoyancy: 0f,
+            priority: 5);
+
+        for (int s = 0; s < 48; s++)
+        {
+            probePool.Step(1f / 60f);
+        }
+
+        cam.Rotation = Vector3.Zero;
+        cam.Position = new Vector3(0.5f, 7.5f, 26.5f);
+        cam.LookAt(new Vector3(1.0f, 6.5f, 0f), Vector3.Up);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        var mixwellImg = probeVp.GetTexture().GetImage();
+        int smokeOrFirePixels = CountDifferentPixels(mixwellImg, gaborImgA, 0.12f);
+        Check(smokeOrFirePixels > 200, $"Expected visible Mixwell Ring + Tube curl render (>200 changed px), got {smokeOrFirePixels}");
+
+        if (!string.IsNullOrWhiteSpace(previewOut))
+        {
+            string? dir = System.IO.Path.GetDirectoryName(previewOut);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                System.IO.Directory.CreateDirectory(dir);
+            }
+            var saveErr = mixwellImg.SavePng(previewOut);
+            GD.Print($"SMOKE INFO: Cut 15a Mixwell/Gabor preview saved to '{previewOut}' ({mixwellImg.GetWidth()}x{mixwellImg.GetHeight()}, err={saveErr})");
+        }
+
+        GD.Print($"SMOKE INFO: Cut 15a Vulkan probe verified (plumePixels600m={plumePixels}, gaborRmsJitter={gaborRmsJitter:F5}, mixwellActivePx={smokeOrFirePixels}, vtxCount={probePool.ActiveVortexCount})");
+
+        probeVolFx.DisposeRdResources();
+        probeVp.QueueFree();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+    }
+
     private void CheckFinitePositiveLut(string label, Image img, int expectedW, int expectedH)
     {
         Check(img.GetFormat() == Image.Format.Rgbah, $"Expected {label} format Rgbah, got {img.GetFormat()}");
@@ -2764,6 +3270,9 @@ public partial class Smoke : Node
         public void SubmitLocalInput(in PlayerInput input, bool isPhysicsTick) => _inner.SubmitLocalInput(in input, isPhysicsTick);
         public void DrainSimEvents(List<ISimEvent> dest) => _inner.DrainSimEvents(dest);
         public bool RequestEquipCargo(int cargoIndex, string hardpointId) => _inner.RequestEquipCargo(cargoIndex, hardpointId);
+        public bool RequestSetWeaponGroupMask(string hardpointId, byte groupMask) => _inner.RequestSetWeaponGroupMask(hardpointId, groupMask);
+        public bool RequestToggleChainFireGroup(int groupIndex) => _inner.RequestToggleChainFireGroup(groupIndex);
+        public bool RequestAutoAssignWeaponGroups() => _inner.RequestAutoAssignWeaponGroups();
         public void RequestNewMatch(int seed, ArenaMapKind mapKind) => _inner.RequestNewMatch(seed, mapKind);
         public (System.Numerics.Vector3 Pos, System.Numerics.Quaternion Rot, System.Numerics.Vector3 Vel) GetInterpolatedContenderPose(int contenderId, float alpha) => _inner.GetInterpolatedContenderPose(contenderId, alpha);
         public (System.Numerics.Vector3 Pos, System.Numerics.Quaternion Rot, System.Numerics.Vector3 Vel) GetInterpolatedSpectatorPose(int spectatorId, float alpha) => _inner.GetInterpolatedSpectatorPose(spectatorId, alpha);

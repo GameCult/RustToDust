@@ -32,6 +32,7 @@ public partial class Main : Node3D
     private const int DefaultNetPort = 3076;
 
     private TerrainRenderer _terrain = null!;
+    private AlpineHorizonRenderer _alpineHorizon = null!;
     private WorldCityRenderer _worldCity = null!;
     private FoliageRenderer _foliage = null!;
     private ArenaRenderer _arena = null!;
@@ -44,6 +45,7 @@ public partial class Main : Node3D
     private ServerBrowser _serverBrowser = null!;
     private LobbyScreen _lobbyScreen = null!;
     private GraphicsSettings _graphicsSettings = new();
+    private InputBindings _inputBindings = new();
     private IClientArenaSession? _session;
     private MatchState? _boundViewState;
     private bool _wasNetConnected;
@@ -119,6 +121,7 @@ public partial class Main : Node3D
     public bool HasActiveSession => _session is not null;
     public ClientScreenMode ScreenMode => _screenMode;
     public TerrainRenderer Terrain => _terrain;
+    public AlpineHorizonRenderer AlpineHorizon => _alpineHorizon;
     public WorldCityRenderer WorldCity => _worldCity;
     public FoliageRenderer Foliage => _foliage;
     public ArenaRenderer Arena => _arena;
@@ -131,6 +134,7 @@ public partial class Main : Node3D
     public MainMenu MainMenuOverlay => _mainMenu;
     public SettingsOverlay SettingsOverlay => _settingsOverlay;
     public GraphicsSettings GraphicsSettings => _graphicsSettings;
+    public InputBindings InputBindings => _inputBindings;
     public ServerBrowser ServerBrowserOverlay => _serverBrowser;
     public LobbyScreen LobbyOverlay => _lobbyScreen;
     public ArenaMapKind MapKind => _mapKind;
@@ -151,6 +155,7 @@ public partial class Main : Node3D
         _graphicsSettings = GraphicsSettings.Load(ResolveGraphicsSettingsPath());
         ApplyGraphicsEnvOverrides(_graphicsSettings);
         _graphicsSettings.Changed += OnGraphicsSettingsChanged;
+        _inputBindings = InputBindings.Load(ResolveInputBindingsPath());
 
         _atmosphere = new AtmosphereSystem { Name = "AtmosphereSystem" };
         AddChild(_atmosphere);
@@ -159,6 +164,9 @@ public partial class Main : Node3D
 
         _terrain = new TerrainRenderer { Name = "Terrain" };
         AddChild(_terrain);
+
+        _alpineHorizon = new AlpineHorizonRenderer { Name = "AlpineHorizon" };
+        AddChild(_alpineHorizon);
 
         _worldCity = new WorldCityRenderer { Name = "WorldCity" };
         AddChild(_worldCity);
@@ -179,11 +187,12 @@ public partial class Main : Node3D
             Name = "ShoulderCamera",
             Current = true,
             Fov = 58f,
-            Far = 4800f
+            Near = 0.55f,
+            Far = 28000f
         };
         AddChild(_camera);
 
-        _hud = new Hud(() => _session, OnEquipCargo, () => _cameraYaw, ProjectWorldToHud) { Name = "Hud" };
+        _hud = new Hud(() => _session, OnEquipCargo, () => _cameraYaw, ProjectWorldToHud, _inputBindings) { Name = "Hud" };
         _hud.JoinRequested += OnJoinRequested;
         _hud.HostRequested += OnHostRequested;
         _hud.SoloRequested += OnSoloRequested;
@@ -212,6 +221,7 @@ public partial class Main : Node3D
         AddChild(_mainMenu);
 
         _settingsOverlay = new SettingsOverlay { Name = "SettingsOverlay" };
+        _settingsOverlay.BindInputBindings(_inputBindings, persistChanges: !IsAutomatedRun);
         _settingsOverlay.SetGraphicsValues(
             _graphicsSettings.VfxResolution,
             _graphicsSettings.VolumetricSamples,
@@ -238,18 +248,37 @@ public partial class Main : Node3D
         _lobbyScreen.LeaveRequested += ReturnToMainMenu;
         AddChild(_lobbyScreen);
 
-        var reticleMat = new StandardMaterial3D
+        var reticleShader = new Shader
         {
-            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-            AlbedoColor = new Color(0.27f, 0.85f, 0.91f, 0.82f),
-            NoDepthTest = false,
-            CullMode = BaseMaterial3D.CullModeEnum.Disabled
+            Code = """
+                   shader_type spatial;
+                   render_mode unshaded, cull_disabled, depth_draw_never, blend_add;
+                   uniform sampler2D depth_tex : hint_depth_texture, filter_nearest;
+                   varying vec3 v_world_pos;
+                   void vertex() {
+                       v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+                   }
+                   void fragment() {
+                       float raw_depth = texture(depth_tex, SCREEN_UV).r;
+                       float scene_dist = 1e6;
+                       if (raw_depth > 0.0) {
+                           vec4 view_pos = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, raw_depth, 1.0);
+                           scene_dist = length(view_pos.xyz / view_pos.w);
+                       }
+                       float ground_fade = smoothstep(0.0, 0.9, scene_dist - length(VERTEX));
+                       float cam_dist = length(v_world_pos - CAMERA_POSITION_WORLD);
+                       float dist_fade = 1.0 - smoothstep(220.0, 620.0, cam_dist);
+                       float tick = 0.65 + 0.35 * sin(UV.x * 50.2655 + TIME * 4.0);
+                       ALBEDO = vec3(0.32, 0.78, 0.95) * (0.45 + 0.35 * tick);
+                       ALPHA = clamp(ground_fade * dist_fade * (0.38 + 0.25 * tick), 0.0, 0.85);
+                   }
+                   """
         };
+        var reticleMat = new ShaderMaterial { Shader = reticleShader };
         _dropReticleMesh = new MeshInstance3D
         {
             Name = "DropLandingReticle",
-            Mesh = new TorusMesh { InnerRadius = 2.5f, OuterRadius = 3.05f, Rings = 28, RingSegments = 8 },
+            Mesh = new TorusMesh { InnerRadius = 2.65f, OuterRadius = 2.95f, Rings = 32, RingSegments = 6 },
             MaterialOverride = reticleMat,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
             Visible = false
@@ -578,8 +607,10 @@ public partial class Main : Node3D
         _worldCity.Visible = true;
         _arena.Visible = false;
         _dropReticleMesh.Visible = false;
-        _camera.Far = 4200f;
+        _camera.Near = 0.55f;
+        _camera.Far = 28000f;
         _atmosphere.ApplyMap(ArenaMapKind.Sion);
+        _alpineHorizon.Sync(ArenaMapKind.Sion, _atmosphere.CurrentBaked);
         UpdateLobbyOrMenuOrbitCamera(ArenaMapKind.Sion, _menuSionTerrain);
         _terrain.UpdateTileLod(_camera.GlobalPosition);
         _terrain.Sync(_menuSionTerrain, _menuSionData);
@@ -954,8 +985,10 @@ public partial class Main : Node3D
             _audio.ResetForSession(_session);
         }
 
-        _camera.Far = _mapKind == ArenaMapKind.Sion ? 4800f : 2600f;
+        _camera.Near = 0.55f;
+        _camera.Far = _mapKind == ArenaMapKind.Sion ? 28000f : 2600f;
         _atmosphere.ApplyMap(_mapKind);
+        _alpineHorizon.Sync(_mapKind, _atmosphere.CurrentBaked);
 
         bool inLobby = _screenMode == ClientScreenMode.Lobby || state.Phase == MatchPhase.Lobby;
 
@@ -1078,6 +1111,18 @@ public partial class Main : Node3D
         try
         {
             return ProjectSettings.GlobalizePath("user://" + GraphicsSettings.DefaultFileName);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string? ResolveInputBindingsPath()
+    {
+        try
+        {
+            return ProjectSettings.GlobalizePath("user://" + InputBindings.DefaultFileName);
         }
         catch
         {
@@ -1297,111 +1342,95 @@ public partial class Main : Node3D
 
     public override void _Input(InputEvent @event)
     {
-        if (@event is InputEventKey key && key.Pressed && !key.Echo)
+        if (_screenMode == ClientScreenMode.Settings && _settingsOverlay.TryHandleOverlayInput(@event))
         {
-            bool isAltEnter = (key.Keycode == Key.Enter || key.Keycode == Key.KpEnter)
-                && key.AltPressed && !key.CtrlPressed && !key.ShiftPressed;
-            bool isF11 = key.Keycode == Key.F11 && !key.AltPressed && !key.CtrlPressed && !key.ShiftPressed;
-            if (isAltEnter || isF11)
-            {
-                ToggleBorderlessFullscreen();
-                GetViewport().SetInputAsHandled();
-            }
+            GetViewport().SetInputAsHandled();
+            return;
+        }
+
+        bool isTextEditing = _hud.IsUiTextInputFocused || GetViewport()?.GuiGetFocusOwner() is LineEdit;
+        bool isDiscretePress = @event is InputEventKey { Pressed: true, Echo: false }
+            || @event is InputEventMouseButton { Pressed: true };
+        if (!isTextEditing && isDiscretePress && GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.FullscreenToggle, @event))
+        {
+            ToggleBorderlessFullscreen();
+            GetViewport().SetInputAsHandled();
         }
     }
 
     public override void _UnhandledInput(InputEvent @event)
     {
-        if (@event is InputEventKey key && key.Pressed && !key.Echo)
+        bool isKeyPress = @event is InputEventKey key && key.Pressed && !key.Echo;
+        bool isMousePress = @event is InputEventMouseButton mbPress && mbPress.Pressed;
+        bool isDiscretePress = isKeyPress || isMousePress;
+
+        if (_screenMode == ClientScreenMode.MainMenu)
         {
-            if (_screenMode == ClientScreenMode.MainMenu)
+            if (@event is InputEventKey mk && mk.Pressed && !mk.Echo && mk.Keycode == Key.Escape && _mainMenu.IsHostPanelOpen)
             {
-                if (key.Keycode == Key.Escape && _mainMenu.IsHostPanelOpen)
-                {
-                    _mainMenu.SetHostPanelOpen(false);
-                }
-                return;
+                _mainMenu.SetHostPanelOpen(false);
             }
-            if (_screenMode == ClientScreenMode.ServerBrowser)
+            return;
+        }
+        if (_screenMode == ClientScreenMode.ServerBrowser)
+        {
+            if (@event is InputEventKey sk && sk.Pressed && !sk.Echo && sk.Keycode == Key.Escape)
             {
-                if (key.Keycode == Key.Escape)
-                {
-                    SetScreenMode(ClientScreenMode.MainMenu);
-                }
-                return;
+                SetScreenMode(ClientScreenMode.MainMenu);
             }
-            if (_screenMode == ClientScreenMode.Lobby)
+            return;
+        }
+        if (_screenMode == ClientScreenMode.Lobby)
+        {
+            return;
+        }
+        if (_screenMode == ClientScreenMode.PauseOverlay)
+        {
+            if (@event is InputEventKey pk && pk.Pressed && !pk.Echo && pk.Keycode == Key.Escape)
             {
-                return;
+                SetScreenMode(ClientScreenMode.InMatch);
             }
-            if (_screenMode == ClientScreenMode.PauseOverlay)
+            return;
+        }
+        if (_screenMode == ClientScreenMode.Settings)
+        {
+            if (@event is InputEventKey st && st.Pressed && !st.Echo && st.Keycode == Key.Escape && !_settingsOverlay.IsCapturingInput)
             {
-                if (key.Keycode == Key.Escape)
-                {
-                    SetScreenMode(ClientScreenMode.InMatch);
-                }
-                return;
-            }
-            if (_screenMode == ClientScreenMode.Settings)
-            {
-                if (key.Keycode == Key.Escape)
-                {
-                    CloseSettings();
-                }
-                return;
-            }
-
-            if (key.Keycode == Key.F9)
-            {
-                _hud.ToggleNetworkPanel();
-                SyncMouseMode();
-                return;
-            }
-
-            if (key.Keycode == Key.Escape)
-            {
-                if (_hud.NetworkPanelOpen)
-                {
-                    _hud.SetNetworkPanelOpen(false);
-                    SyncMouseMode();
-                }
-                else if (_hud.GarageExpanded)
-                {
-                    _hud.ToggleGarage();
-                    SyncMouseMode();
-                }
-                else
-                {
-                    SetScreenMode(ClientScreenMode.PauseOverlay);
-                }
-                return;
-            }
-
-            if (_hud.IsUiTextInputFocused)
-            {
-                return;
-            }
-
-            switch (key.Keycode)
-            {
-                case Key.E:
-                    _interactQueued = true;
-                    break;
-                case Key.Tab:
-                    _hud.ToggleGarage();
-                    SyncMouseMode();
-                    break;
-                case Key.R:
-                    _session?.RequestNewMatch(_seed + 1, _mapKind);
-                    break;
-                case Key.M:
-                    _session?.RequestNewMatch(_seed, _mapKind == ArenaMapKind.Sion ? ArenaMapKind.Desert : ArenaMapKind.Sion);
-                    break;
+                CloseSettings();
             }
             return;
         }
 
-        if (_screenMode != ClientScreenMode.InMatch)
+        if (isDiscretePress &&
+            !_hud.IsUiTextInputFocused &&
+            GetViewport()?.GuiGetFocusOwner() is not LineEdit &&
+            GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.NetworkOverlay, @event))
+        {
+            _hud.ToggleNetworkPanel();
+            SyncMouseMode();
+            return;
+        }
+
+        if (@event is InputEventKey escKey && escKey.Pressed && !escKey.Echo && escKey.Keycode == Key.Escape)
+        {
+            if (_hud.NetworkPanelOpen)
+            {
+                _hud.SetNetworkPanelOpen(false);
+                SyncMouseMode();
+            }
+            else if (_hud.GarageExpanded)
+            {
+                _hud.ToggleGarage();
+                SyncMouseMode();
+            }
+            else
+            {
+                SetScreenMode(ClientScreenMode.PauseOverlay);
+            }
+            return;
+        }
+
+        if (_hud.IsUiTextInputFocused)
         {
             return;
         }
@@ -1416,24 +1445,43 @@ public partial class Main : Node3D
             return;
         }
 
-        if (@event is InputEventMouseButton mb && mb.Pressed)
+        if (isDiscretePress)
         {
-            if (mb.ButtonIndex == MouseButton.WheelUp)
+            if (GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.Interact, @event))
+            {
+                _interactQueued = true;
+            }
+            else if (GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.ToggleGarage, @event))
+            {
+                _hud.ToggleGarage();
+                SyncMouseMode();
+            }
+            else if (GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.NewMatch, @event))
+            {
+                _session?.RequestNewMatch(_seed + 1, _mapKind);
+            }
+            else if (GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.ToggleMap, @event))
+            {
+                _session?.RequestNewMatch(_seed, _mapKind == ArenaMapKind.Sion ? ArenaMapKind.Desert : ArenaMapKind.Sion);
+            }
+            else if (GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.CameraZoomIn, @event))
             {
                 _cameraZoom = Math.Clamp(_cameraZoom - 0.08f, 0.75f, 1.6f);
             }
-            else if (mb.ButtonIndex == MouseButton.WheelDown)
+            else if (GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.CameraZoomOut, @event))
             {
                 _cameraZoom = Math.Clamp(_cameraZoom + 0.08f, 0.75f, 1.6f);
             }
-            else if (mb.ButtonIndex == MouseButton.Left &&
-                     Input.MouseMode == Input.MouseModeEnum.Visible &&
-                     !_hud.GarageExpanded &&
-                     !_hud.NetworkPanelOpen &&
-                     !_hud.IsPointerOverInteractiveHud(mb.Position))
-            {
-                SyncMouseMode();
-            }
+        }
+
+        if (@event is InputEventMouseButton mb && mb.Pressed &&
+            mb.ButtonIndex == MouseButton.Left &&
+            Input.MouseMode == Input.MouseModeEnum.Visible &&
+            !_hud.GarageExpanded &&
+            !_hud.NetworkPanelOpen &&
+            !_hud.IsPointerOverInteractiveHud(mb.Position))
+        {
+            SyncMouseMode();
         }
     }
 
@@ -1897,25 +1945,38 @@ public partial class Main : Node3D
         }
 
         float throttle = 0f;
-        if (Input.IsKeyPressed(Key.W) || Input.IsKeyPressed(Key.Up)) throttle += 1f;
-        if (Input.IsKeyPressed(Key.S) || Input.IsKeyPressed(Key.Down)) throttle -= 1f;
+        if (GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.MoveForward)) throttle += 1f;
+        if (GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.MoveBack)) throttle -= 1f;
 
         float steer = 0f;
-        if (Input.IsKeyPressed(Key.D) || Input.IsKeyPressed(Key.Right)) steer += 1f;
-        if (Input.IsKeyPressed(Key.A) || Input.IsKeyPressed(Key.Left)) steer -= 1f;
+        if (GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.SteerRight)) steer += 1f;
+        if (GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.SteerLeft)) steer -= 1f;
 
         bool isVtol = !inPod && local.Grid.Spec.IsVtol;
         float verticalThrottle = 0f;
         if (!inPod)
         {
-            if (Input.IsKeyPressed(Key.Space)) verticalThrottle += 1f;
-            if (Input.IsKeyPressed(Key.C) || Input.IsKeyPressed(Key.Ctrl)) verticalThrottle -= 1f;
+            if (GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.VtolAscend)) verticalThrottle += 1f;
+            if (GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.VtolDescend)) verticalThrottle -= 1f;
         }
 
-        bool brake = !inPod && (isVtol ? Input.IsKeyPressed(Key.Shift) : Input.IsKeyPressed(Key.Space));
+        bool brake = !inPod && (isVtol
+            ? IsVtolSafeBrakePressed()
+            : GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.Brake));
         bool pointerOnHud = Input.MouseMode != Input.MouseModeEnum.Captured &&
                             (_hud.NetworkPanelOpen || _hud.IsPointerOverInteractiveHud(GetViewport().GetMousePosition()));
-        bool fire = !inPod && !pointerOnHud && Input.IsMouseButtonPressed(MouseButton.Left);
+        byte fireGroupMask = 0;
+        if (!inPod && !pointerOnHud)
+        {
+            if (GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.FireGroup1)) fireGroupMask |= 1 << 0;
+            if (GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.FireGroup2)) fireGroupMask |= 1 << 1;
+            if (GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.FireGroup3)) fireGroupMask |= 1 << 2;
+            if (GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.FireGroup4)) fireGroupMask |= 1 << 3;
+            if (GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.FireGroup5)) fireGroupMask |= 1 << 4;
+            if (GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.FireGroup6)) fireGroupMask |= 1 << 5;
+            if (GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.AlphaStrike)) fireGroupMask |= WeaponGroupRules.AlphaStrikeBit;
+        }
+        bool fire = fireGroupMask != 0;
 
         return new PlayerInput(
             Throttle: throttle,
@@ -1926,7 +1987,30 @@ public partial class Main : Node3D
             InteractPickup: !inPod && _interactQueued,
             Brake: brake,
             AimWorldY: aimY,
-            VerticalThrottle: verticalThrottle);
+            VerticalThrottle: verticalThrottle,
+            FireGroupMask: fireGroupMask);
+    }
+
+    private bool IsVtolSafeBrakePressed()
+    {
+        var up0 = _inputBindings.GetPrimary(InputActionId.VtolAscend);
+        var up1 = _inputBindings.GetSecondary(InputActionId.VtolAscend);
+        var dn0 = _inputBindings.GetPrimary(InputActionId.VtolDescend);
+        var dn1 = _inputBindings.GetSecondary(InputActionId.VtolDescend);
+
+        for (int slot = 0; slot < 2; slot++)
+        {
+            var code = _inputBindings.GetSlot(InputActionId.Brake, slot);
+            if (code.IsEmpty || code == up0 || code == up1 || code == dn0 || code == dn1)
+            {
+                continue;
+            }
+            if (GodotInputMapper.IsCodePressed(code))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private (float AimX, float AimY, float AimZ) ComputeCenterScreenAim()
