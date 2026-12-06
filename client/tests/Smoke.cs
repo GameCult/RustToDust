@@ -3914,7 +3914,9 @@ public partial class Smoke : Node
             snap.DemScaleSpan = 0f;
             snap.DemGridRes = 16f;
             snap.BaseDemTex = sionDemTex;
+            snap.OuterDemTex = null;
             snap.BaseMaskTex = sionMaskTex;
+            snap.DeltaHeightTex0 = null;
             snap.DeltaTile0 = default;
             snap.DeltaTile1 = default;
             snap.DeltaTile2 = default;
@@ -3950,6 +3952,42 @@ public partial class Smoke : Node
         RenderingServer.CallOnRenderThread(Callable.From(probeGcFx.DisposeRdResources));
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         GC.KeepAlive(probeGcFx);
+
+        // 3. Exercise NotificationPredelete RD cleanup path without manual DisposeRdResources()
+        var predeleteFx = new GroundCoverCompositorEffect(probeFlowTex);
+        predeleteFx.UpdateSnapshot(snap =>
+        {
+            snap.Active = true;
+            snap.IsSion = true;
+            snap.HasOuterDem = false;
+            snap.MapSizeMeters = 3072f;
+            snap.DemGridRes = 16f;
+            snap.BaseDemTex = sionDemTex;
+            snap.BaseMaskTex = sionMaskTex;
+            snap.SkyViewTex = sionBaked.SkyViewTexture;
+        });
+        var predeleteVp = new SubViewport
+        {
+            Size = new Vector2I(160, 90),
+            OwnWorld3D = true,
+            RenderTargetUpdateMode = SubViewport.UpdateMode.Always
+        };
+        predeleteVp.AddChild(new WorldEnvironment
+        {
+            Environment = new Godot.Environment { BackgroundMode = Godot.Environment.BGMode.Sky, Sky = new Sky { SkyMaterial = new ProceduralSkyMaterial() } },
+            Compositor = new Compositor { CompositorEffects = new Godot.Collections.Array<CompositorEffect> { predeleteFx } }
+        });
+        predeleteVp.AddChild(new Camera3D { Fov = 58f, Far = 1000f, Current = true, Position = new Vector3(0f, 4f, 0f) });
+        AddChild(predeleteVp);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        predeleteVp.QueueFree();
+        predeleteFx.Dispose();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
     }
 
     private async Task VerifyCut15cKillShotCamAsync(bool isHeadless)

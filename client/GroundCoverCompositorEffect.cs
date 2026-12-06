@@ -1057,34 +1057,37 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
 
         if (_rd is RenderingDevice rd)
         {
-            var rids = new List<Rid>(24);
+            var fbRids = new List<Rid>(_viewFramebuffers.Count);
             for (int i = 0; i < _viewFramebuffers.Count; i++)
             {
                 if (_viewFramebuffers[i].FbRid.IsValid)
                 {
-                    rids.Add(_viewFramebuffers[i].FbRid);
+                    fbRids.Add(_viewFramebuffers[i].FbRid);
                 }
             }
             _viewFramebuffers.Clear();
             _cachedFbFormat = RenderingDevice.InvalidFormatId;
 
-            rids.Add(_renderPipeRid);
-            rids.Add(_cullPipeRid);
-            rids.Add(_renderShaderRid);
-            rids.Add(_cullShaderRid);
-            rids.Add(_vertexArrayRid);
-            rids.Add(_indexArrayRid);
-            rids.Add(_vertexBufferRid);
-            rids.Add(_indexBufferRid);
-            rids.Add(_frameUboRid);
-            rids.Add(_indirectSsboRid);
-            rids.Add(_instanceSsboRid);
-            rids.Add(_linearSamplerRid);
-            rids.Add(_nearestSamplerRid);
-            rids.Add(_fallbackR8Rid);
-            rids.Add(_fallbackRgba8Rid);
-            rids.Add(_fallbackR16fRid);
-            rids.Add(_fallbackFlow3dRid);
+            var rids = new List<Rid>(18)
+            {
+                _renderPipeRid,
+                _cullPipeRid,
+                _renderShaderRid,
+                _cullShaderRid,
+                _vertexArrayRid,
+                _indexArrayRid,
+                _vertexBufferRid,
+                _indexBufferRid,
+                _frameUboRid,
+                _indirectSsboRid,
+                _instanceSsboRid,
+                _linearSamplerRid,
+                _nearestSamplerRid,
+                _fallbackR8Rid,
+                _fallbackRgba8Rid,
+                _fallbackR16fRid,
+                _fallbackFlow3dRid
+            };
 
             _renderPipeRid = new Rid();
             _cullPipeRid = new Rid();
@@ -1107,6 +1110,14 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
 
             RenderingServer.CallOnRenderThread(Callable.From(() =>
             {
+                for (int i = 0; i < fbRids.Count; i++)
+                {
+                    Rid fb = fbRids[i];
+                    if (fb.IsValid && rd.FramebufferIsValid(fb))
+                    {
+                        rd.FreeRid(fb);
+                    }
+                }
                 for (int i = 0; i < rids.Count; i++)
                 {
                     Rid rid = rids[i];
