@@ -313,6 +313,7 @@ public partial class FoliageRenderer : Node3D
                     5 => "picea_abies_v0",
                     _ => "pinus_sylvestris_v0",
                 };
+                GD.PushWarning($"FoliageRenderer: missing impostor PNGs for '{slug}' ({impAlbRel}), falling back to '{v0Prefix}'.");
                 string fbAlb = Path.Combine(treesDir, v0Prefix + "_impostor_albedo.png");
                 string fbNrm = Path.Combine(treesDir, v0Prefix + "_impostor_normal.png");
                 if (File.Exists(fbAlb) && File.Exists(fbNrm))
@@ -432,11 +433,13 @@ public partial class FoliageRenderer : Node3D
             var canonArch = _archetypes[arch.CanonicalArchIdx];
             Basis yawBasis = Basis.FromEuler(new Vector3(0f, t.Yaw, 0f));
             float scaleY = Math.Clamp(t.HeightM / arch.CanonicalHeightM, 0.35f, 2.2f);
+            float scaleXZ = arch.Variant == 2 ? MathF.Max(scaleY, 0.72f) : scaleY;
             float canonScaleY = Math.Clamp(t.HeightM / canonArch.CanonicalHeightM, 0.35f, 2.2f);
-            Basis rot = yawBasis.Scaled(new Vector3(scaleY, scaleY, scaleY));
+            float canonScaleXZ = canonArch.Variant == 2 ? MathF.Max(canonScaleY, 0.72f) : canonScaleY;
+            Basis rot = yawBasis.Scaled(new Vector3(scaleXZ, scaleY, scaleXZ));
             Basis canonRot = ReferenceEquals(arch, canonArch)
                 ? rot
-                : yawBasis.Scaled(new Vector3(canonScaleY, canonScaleY, canonScaleY));
+                : yawBasis.Scaled(new Vector3(canonScaleXZ, canonScaleY, canonScaleXZ));
             Vector3 pos = new(t.X, t.Y, t.Z);
             float phase = ((t.TreeId * 0x9E3779B9u) & 0xFFFFu) / 65536f;
 

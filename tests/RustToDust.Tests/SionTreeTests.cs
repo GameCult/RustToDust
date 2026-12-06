@@ -47,9 +47,12 @@ namespace RustToDust.Tests
             var copseSlugs = new HashSet<string>(StringComparer.Ordinal);
             foreach (var arch in catDoc.RootElement.GetProperty("archetypes").EnumerateArray())
             {
+                string glbRel = arch.GetProperty("glb").GetString() ?? "";
+                Assert.True(File.Exists(Path.Combine(treesDir, glbRel)), $"Missing archetype GLB: {glbRel}");
                 if (arch.GetProperty("variant").GetInt32() == 2)
                 {
                     copseSlugs.Add(arch.GetProperty("slug").GetString() ?? "");
+                    Assert.InRange(arch.GetProperty("canonicalHeightM").GetSingle(), 10.0f, 16.5f);
                 }
             }
             Assert.Contains("pinus_copse_v2", copseSlugs);
@@ -95,6 +98,7 @@ namespace RustToDust.Tests
                     Assert.True(t.Species is SionTreeSpecies.PinusSylvestris or SionTreeSpecies.QuercusPubescens
                         or SionTreeSpecies.PopulusNigra or SionTreeSpecies.PiceaAbies,
                         $"Unexpected Variant=2 species {t.Species} on tree {t.TreeId}");
+                    Assert.True(t.HeightM >= 8.5f, $"Expected Variant=2 copse HeightM >= 8.5m, got {t.HeightM:F2}m on tree {t.TreeId}");
                 }
 
                 if (t.Species == SionTreeSpecies.Sequoiadendron &&

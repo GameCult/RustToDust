@@ -907,6 +907,7 @@ def bake_outer_terrain(
         bb_geoms, bb_flds[0], veg, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
         {12: 1.0, 13: 0.86, 6: 0.88, 14: 0.85}, mode="max"
     )
+    wald_outer = veg.copy()
     _rasterize_polygons_into(
         bb_geoms, bb_flds[0], water, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
         {5: 1.0, 10: 1.0}, mode="max"
@@ -921,27 +922,39 @@ def bake_outer_terrain(
         na_geoms, na_flds[0], veg, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
         {17: 0.45, 15: 0.42, 16: 0.34, 18: 0.30}, mode="max"
     )
+    na_urban = np.zeros((OUTER_MASK_RES, OUTER_MASK_RES), dtype=np.float32)
     _rasterize_polygons_into(
-        na_geoms, na_flds[0], urban, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
+        na_geoms, na_flds[0], na_urban, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
         {0: 0.75, 4: 0.75, 5: 0.75, 9: 0.75, 10: 0.75, 14: 0.75, 19: 0.75, 21: 0.75, 23: 0.75, 25: 0.75}, mode="max"
     )
 
     _, _, sn_geoms, sn_flds = pyogrio.raw.read(str(tlm_gdb), layer="TLM_SIEDLUNGSNAME", bbox=bbox, columns=["OBJEKTART"])
+    sn_urban = np.zeros((OUTER_MASK_RES, OUTER_MASK_RES), dtype=np.float32)
     _rasterize_polygons_into(
-        sn_geoms, sn_flds[0], urban, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
+        sn_geoms, sn_flds[0], sn_urban, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
         {0: 0.55, 1: 0.55, 2: 0.55, 3: 0.55}, mode="max"
     )
+    # Gate TLM_SIEDLUNGSNAME and broad TLM_NUTZUNGSAREAL settlement blocks out of forest/vegetated zones
+    # and the inner-border meadow skirt so suburban lawns/meadows around +-1536m are never washed town-grey.
+    m_cheb_outer = np.maximum(np.abs(mxs), np.abs(mzs))
+    sn_gate = (veg < 0.18) & (wald_outer < 0.25) & (water < 0.15) & (m_cheb_outer >= HALF_EXTENT_M + 320.0)
+    urban = np.maximum(urban, np.where(sn_gate, np.maximum(na_urban, sn_urban), 0.0))
 
     _, _, vk_geoms, vk_flds = pyogrio.raw.read(str(tlm_gdb), layer="TLM_VERKEHRSAREAL", bbox=bbox, columns=["OBJEKTART"])
     _rasterize_polygons_into(
         vk_geoms, vk_flds[0], urban, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
-        {1: 0.95, 5: 0.90, 6: 0.90, 7: 0.90, 8: 0.90, 10: 0.85}, mode="max"
+        {5: 0.90, 6: 0.90, 7: 0.90, 8: 0.90, 10: 0.85}, mode="max"
+    )
+    _, _, vkb_geoms, vkb_flds = pyogrio.raw.read(str(tlm_gdb), layer="TLM_VERKEHRSBAUTE_PLY", bbox=bbox, columns=["OBJEKTART"])
+    _rasterize_polygons_into(
+        vkb_geoms, vkb_flds[0], urban, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
+        {4: 0.90, 6: 0.92}, mode="max"
     )
 
     _, _, st_geoms, st_flds = pyogrio.raw.read(str(tlm_gdb), layer="TLM_STRASSE", bbox=bbox, columns=["OBJEKTART"])
     _rasterize_lines_into(
         st_geoms, st_flds[0], urban, center_e, center_n, OUTER_HALF_M, OUTER_MASK_RES, px_m,
-        {0: 0.85, 1: 0.90, 2: 0.95, 3: 0.85, 4: 0.80, 6: 0.75, 8: 0.85, 9: 0.75, 10: 0.70, 11: 0.65, 20: 0.88},
+        {0: 0.85, 1: 0.90, 2: 0.95, 3: 0.85, 4: 0.80, 8: 0.85, 20: 0.88},
         step_m=16.0,
     )
 
@@ -974,7 +987,11 @@ def bake_outer_terrain(
         ix_in = np.clip((mxs + HALF_EXTENT_M) / ARENA_SIZE_M * (iw - 1), 0.0, iw - 1.0)
         iz_in = np.clip((mzs + HALF_EXTENT_M) / ARENA_SIZE_M * (ih - 1), 0.0, ih - 1.0)
         in_r = map_coordinates(in_m[..., 0], [iz_in, ix_in], order=1, mode="nearest")
-        in_g = map_coordinates(in_m[..., 1], [iz_in, ix_in], order=1, mode="nearest") * 0.45
+        in_g_raw = map_coordinates(in_m[..., 1], [iz_in, ix_in], order=1, mode="nearest")
+        # Preserve dense forest (Wald) G >= 0.85 across the +-1536m border so dense_forest never drops out;
+        # only cap non-forest meadow/vineyard G at 0.45 so open pasture stays out of the conifer band.
+        is_forest_px = (wald_outer >= 0.68) & (in_g_raw >= 0.35)
+        in_g = np.where(is_forest_px, np.maximum(wald_outer, in_g_raw), in_g_raw * 0.45)
         in_b = map_coordinates(in_m[..., 2], [iz_in, ix_in], order=1, mode="nearest")
         in_a_wat = map_coordinates(in_m[..., 3], [iz_in, ix_in], order=1, mode="nearest")
         in_a_packed = 128.0 - np.clip(in_a_wat, 0.0, 1.0) * 128.0
@@ -1296,8 +1313,9 @@ def build_terrain_surface_texture(
         rail_col = np.array([0.31, 0.29, 0.27], dtype=np.float32)
         rgb = rgb * (1.0 - rail_ch[..., None] * 0.85) + rail_col * (rail_ch[..., None] * 0.85)
 
-    # 4. Steep alpine limestone cliff faces (Valere / Tourbillon / escarpments)
-    cliff_t = np.clip((0.88 - normal_y) / (0.88 - 0.72), 0.0, 1.0)
+    # 4. Steep alpine limestone cliff faces (Valere / Tourbillon / escarpments; shielded under forest polygons matching outer shader)
+    forest_shield = forest_soft if np.any(forest_mask) else 0.0
+    cliff_t = np.clip((0.88 - normal_y) / (0.88 - 0.72), 0.0, 1.0) * (1.0 - forest_shield * 0.85)
     strata = 0.5 + 0.5 * np.sin(dem_asl * 0.85 + fbm * 3.0)
     cliff_col = (
         np.array([0.46, 0.45, 0.43], dtype=np.float32)
@@ -1336,11 +1354,11 @@ def build_terrain_surface_texture(
     # 6. Crisp RSTR-aligned cool dark charcoal roadways ~(52, 54, 58) sRGB with zero grass bleed
     road_total = np.zeros((res, res), dtype=np.float32)
     if np.any(tlm_road_mask):
-        road_total = np.maximum(road_total, gaussian_filter(tlm_road_mask.astype(np.float32), sigma=0.45))
+        road_total = np.maximum(road_total, gaussian_filter(tlm_road_mask.astype(np.float32), sigma=0.35))
     if wms_masks and "roads" in wms_masks:
         r_rgba = wms_masks["roads"]
         r_alpha = r_rgba[..., 3] > 80
-        wms_road_soft = gaussian_filter(r_alpha.astype(np.float32), sigma=0.55)
+        wms_road_soft = gaussian_filter(r_alpha.astype(np.float32), sigma=0.45)
         road_total = np.maximum(road_total, wms_road_soft)
     road_total = np.clip(road_total, 0.0, 1.0)
     road_charcoal = np.array([0.204, 0.212, 0.227], dtype=np.float32)
@@ -1354,23 +1372,32 @@ def build_terrain_surface_texture(
     # R = rock_cliff
     # G = vegetated green (grass / park / forest / vineyard; 0 on urban paving / road / bldg / water)
     # B = urban paving vs road asphalt:
-    #     [0.35..0.60] (~0.48) = concrete sidewalks / courtyards / stone-paver plazas / civic yards
-    #     [0.80..1.00] (~0.94) = road asphalt / parking asphalt / rail ballast / building footprints
+    #     [0.34..0.60] (~0.48) = concrete sidewalks / courtyards / stone-paver plazas / civic yards
+    #     [0.80..0.94]         = road asphalt / parking asphalt / rail ballast / building footprints
+    #     < 0.25               = rural shoulders (never classified as urban concrete paver)
     # A = water_channel
     bldg_excl = binary_dilation(all_bldg_mask & (normal_y > 0.72), iterations=1).astype(np.float32)
     water_ch = gaussian_filter(water_mask.astype(np.float32), sigma=1.0) if np.any(water_mask) else np.zeros((res, res), dtype=np.float32)
     asphalt_road = np.clip(np.maximum(bldg_excl, np.maximum(road_total, np.maximum(parking_soft, np.maximum(runway_soft, rail_ch)))), 0.0, 1.0)
     urban_paving = np.clip(np.maximum(sidewalk_soft, fort_y_soft if np.any(fort_yard_mask) else 0.0) * (1.0 - asphalt_road), 0.0, 1.0)
-    b_channel = np.clip(np.maximum(asphalt_road * 0.94, urban_paving * 0.48), 0.0, 1.0)
     rock_cliff = np.clip(cliff_t, 0.0, 1.0)
-    paved_or_road = np.clip(np.maximum(asphalt_road, urban_paving), 0.0, 1.0)
-    grass_vineyard = np.clip((1.0 - rock_cliff) * (1.0 - water_ch) * (1.0 - paved_or_road) * (1.0 - bldg_excl), 0.0, 1.0)
-    mask_full = np.stack([rock_cliff, grass_vineyard, b_channel, np.clip(water_ch, 0.0, 1.0)], axis=-1)
+    water_ch = np.clip(water_ch, 0.0, 1.0)
     step = max(1, res // SURFACE_MASK_RES)
-    if step > 1:
-        mask_ds = mask_full.reshape(SURFACE_MASK_RES, step, SURFACE_MASK_RES, step, 4).mean(axis=(1, 3))
-    else:
-        mask_ds = mask_full
+    def _ds(arr: np.ndarray) -> np.ndarray:
+        return arr.reshape(SURFACE_MASK_RES, step, SURFACE_MASK_RES, step).mean(axis=(1, 3)) if step > 1 else arr
+    rock_ds = _ds(rock_cliff)
+    water_ds = _ds(water_ch)
+    asph_ds = _ds(asphalt_road)
+    pav_ds = _ds(urban_paving)
+    bldg_ds = _ds(bldg_excl)
+    is_asph_ds = asph_ds >= 0.45
+    is_pav_ds = (pav_ds >= 0.45) & (~is_asph_ds)
+    asph_b_ds = np.where(is_asph_ds, np.clip(0.80 + 0.14 * asph_ds, 0.80, 0.94), asph_ds * 0.40)
+    pav_b_ds = np.where(is_pav_ds, np.clip(pav_ds * 0.48, 0.34, 0.48), pav_ds * 0.30)
+    b_ds = np.clip(np.maximum(asph_b_ds, pav_b_ds), 0.0, 1.0)
+    g_ds = np.clip((1.0 - rock_ds) * (1.0 - water_ds) * (1.0 - np.maximum(asph_ds, pav_ds)) * (1.0 - bldg_ds), 0.0, 1.0)
+    g_ds[is_asph_ds | is_pav_ds] = 0.0
+    mask_ds = np.stack([rock_ds, g_ds, b_ds, water_ds], axis=-1)
     mask_u8 = np.clip(np.round(mask_ds * 255.0), 0, 255).astype(np.uint8)
     mask_png_bytes = imagecodecs.png_encode(mask_u8, level=9)
     if len(mask_png_bytes) > 2_500_000:

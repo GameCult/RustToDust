@@ -485,17 +485,17 @@ func _build_species_specs() -> Array[Dictionary]:
 		"backlight": Color(0.48, 0.66, 0.20), "stumpH": 2.7,
 	})
 
-	# MW5-style Multi-Tree Forest Copses (variant = 2, 3-4 clustered stems spanning 8-12m merged crown, -0.65m root sink)
-	# 0v2: pinus_copse_v2 (4 clustered Scots pines)
+	# MW5-style Multi-Tree Forest Copses (variant = 2, 3-4 clustered stems spanning 8-12m merged crown, -1.45m slope root sink)
+	# 0v2: pinus_copse_v2 (4 clustered Scots pines, canonicalHeightM ~14.5m)
 	var cp0_t := CosmoTrunkParams.new()
 	cp0_t.quality = 1
-	cp0_t.height = 15.8
+	cp0_t.height = 10.8
 	cp0_t.radius_bottom = 0.30
 	cp0_t.radius_top = 0.04
 	cp0_t.lean = 0.95
 	cp0_t.wobble = 0.24
 	cp0_t.flare = 0.32
-	cp0_t.sink_depth = 0.65
+	cp0_t.sink_depth = 1.45
 	var cp0_b0 := _branch_level(6, 0.46, 0.97, 70.0, 0.38, 0.54, 1, 0.34, 0.16, true, 0.08,
 		_make_curve([Vector2(0.0, 1.0), Vector2(0.5, 0.88), Vector2(1.0, 0.35)]))
 	var cp0_f := CosmoFoliageParams.new()
@@ -523,16 +523,16 @@ func _build_species_specs() -> Array[Dictionary]:
 		],
 	})
 
-	# 1v2: quercus_copse_v2 (4 clustered Downy Oaks)
+	# 1v2: quercus_copse_v2 (4 clustered Downy Oaks, canonicalHeightM ~13.5m)
 	var cp1_t := CosmoTrunkParams.new()
 	cp1_t.quality = 1
-	cp1_t.height = 10.6
+	cp1_t.height = 7.6
 	cp1_t.radius_bottom = 0.31
 	cp1_t.radius_top = 0.05
 	cp1_t.lean = 1.05
 	cp1_t.wobble = 0.32
 	cp1_t.flare = 0.45
-	cp1_t.sink_depth = 0.65
+	cp1_t.sink_depth = 1.45
 	var cp1_b0 := _branch_level(5, 0.26, 0.94, 56.0, 0.52, 0.60, 1, 0.48, 0.28, true, 0.05)
 	var cp1_f := CosmoFoliageParams.new()
 	cp1_f.type = CosmoFoliageParams.Type.LEAVES
@@ -559,16 +559,16 @@ func _build_species_specs() -> Array[Dictionary]:
 		],
 	})
 
-	# 2v2: populus_copse_v2 (3 clustered Black Poplars / riparian curtain)
+	# 2v2: populus_copse_v2 (3 clustered Black Poplars / riparian curtain, canonicalHeightM ~15m)
 	var cp2_t := CosmoTrunkParams.new()
 	cp2_t.quality = 1
-	cp2_t.height = 18.5
+	cp2_t.height = 11.2
 	cp2_t.radius_bottom = 0.34
 	cp2_t.radius_top = 0.04
 	cp2_t.lean = 0.55
 	cp2_t.wobble = 0.16
 	cp2_t.flare = 0.36
-	cp2_t.sink_depth = 0.65
+	cp2_t.sink_depth = 1.45
 	var cp2_b0 := _branch_level(8, 0.22, 0.95, 34.0, 0.36, 0.48, 1, 0.22, 0.78, true, 0.0,
 		_make_curve([Vector2(0.0, 0.70), Vector2(0.5, 1.0), Vector2(1.0, 0.38)]))
 	var cp2_f := CosmoFoliageParams.new()
@@ -595,16 +595,16 @@ func _build_species_specs() -> Array[Dictionary]:
 		],
 	})
 
-	# 5v2: picea_copse_v2 (4 clustered Alpine Spruces)
+	# 5v2: picea_copse_v2 (4 clustered Alpine Spruces, canonicalHeightM ~14.2m)
 	var cp5_t := CosmoTrunkParams.new()
 	cp5_t.quality = 1
-	cp5_t.height = 19.5
+	cp5_t.height = 13.5
 	cp5_t.radius_bottom = 0.29
 	cp5_t.radius_top = 0.02
 	cp5_t.lean = 0.22
 	cp5_t.wobble = 0.10
 	cp5_t.flare = 0.34
-	cp5_t.sink_depth = 0.65
+	cp5_t.sink_depth = 1.45
 	var cp5_b0 := _branch_level(9, 0.18, 0.96, 84.0, 0.32, 0.48, 1, 0.12, -0.50, false, 0.0,
 		_make_curve([Vector2(0.0, 0.95), Vector2(0.55, 0.58), Vector2(1.0, 0.10)]))
 	var cp5_f := CosmoFoliageParams.new()

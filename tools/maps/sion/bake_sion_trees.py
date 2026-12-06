@@ -591,10 +591,14 @@ def main() -> None:
 
     def resolve_copse_species_and_variant(
         wx: float, wz: float, e: float, n: float, ground_y: float, slope: float,
-        conifer: float, is_rip: bool, is_orch: bool, is_park: bool, is_embankment: bool, rock: float, u: float
+        conifer: float, is_rip: bool, is_orch: bool, is_park: bool, is_embankment: bool, rock: float, u: float,
+        h_m: float = 12.0,
     ) -> tuple[int, float, int]:
         if is_orch:
             return SP_MALUS_ORCHARD, 0.14 + 0.06 * u, (0 if u < 0.5 else 1)
+        if h_m < 8.5:
+            sp, rad = classify_species(wx, wz, e, n, ground_y, slope, conifer, is_rip, False, rock, u)
+            return sp, rad, (0 if u < 0.5 else 1)
         sp, rad = classify_species(wx, wz, e, n, ground_y, slope, conifer, is_rip, False, rock, u)
         if sp not in COPSE_SPECIES:
             if is_rip or is_embankment or ground_y < 18.0:
@@ -650,7 +654,7 @@ def main() -> None:
         if not (in_forest or is_rip or is_orch or is_park or in_vt or is_embank):
             continue
 
-        min_sp = 6.2 if (in_forest or in_vt or is_rip) else 7.0
+        min_sp = 5.65 if (in_forest or in_vt or is_rip or is_embank) else 6.1
         if too_close(wx, wz, min_sp):
             continue
 
@@ -658,22 +662,64 @@ def main() -> None:
         slope = sample_bilinear(slope_grid, wx, wz)
         conifer = sample_cog(wmg_arr, wmg_ox, wmg_ny, wmg_sx, wmg_sy, e, n)
         sp, rad, var = resolve_copse_species_and_variant(
-            wx, wz, e, n, ground_y, slope, conifer, is_rip and not in_forest, is_orch, is_park, is_embank, rock, u
+            wx, wz, e, n, ground_y, slope, conifer, is_rip and not in_forest, is_orch, is_park, is_embank, rock, u, h_m=h
         )
         add_tree(wx, wz, h, rad, sp, var, u * math.tau)
         forest_count += 1
         if var == 2:
             copse_count += 1
+            # Grow tight MW5 copse neighbors (6.1-6.8m spacing) around valid forest/slope/riparian/embankment anchors
+            if in_forest or in_vt or is_rip or is_embank:
+                base_ang = u * math.tau
+                for k in range(3):
+                    if len(placed) >= MAX_TREES:
+                        break
+                    ang = base_ang + k * (math.tau / 3.0) + (deterministic_rng(e + k * 3.1, n) - 0.5) * 0.35
+                    dist_m = 6.1 + 0.7 * deterministic_rng(e, n + k * 5.7)
+                    nx_m = wx + math.cos(ang) * dist_m
+                    nz_m = wz + math.sin(ang) * dist_m
+                    ne = cE + nx_m
+                    nn = cN - nz_m
+                    if not (e0 + 4.0 <= ne <= e1 - 4.0 and n0 + 4.0 <= nn <= n1 - 4.0):
+                        continue
+                    if too_close(nx_m, nz_m, 5.65) or is_blocked_xz(nx_m, nz_m, pad=True, pad_m=3.0) or is_in_tlm_water(ne, nn):
+                        continue
+                    if sample_bilinear(asphalt_grid, nx_m, nz_m) >= 0.35:
+                        continue
+                    ngy = sample_bilinear(hm, nx_m, nz_m)
+                    nrock = sample_bilinear(rock_grid, nx_m, nz_m)
+                    if nrock >= 0.52:
+                        continue
+                    n_forest = forest_tree is not None and len(forest_tree.query(Point(ne, nn), predicate="intersects")) > 0
+                    n_vt = (-380.0 <= nx_m <= 580.0) and (-480.0 <= nz_m <= 280.0) and (ngy > 16.0)
+                    n_ufer = sample_cog(ufer_arr, ufer_ox, ufer_ny, ufer_sx, ufer_sy, ne, nn)
+                    n_rip = (1.0 <= n_ufer <= 105.0) and ((int(round(n_ufer)) % 100) == 1)
+                    n_embank = is_near_arterial(ne, nn, 26.0) and not is_in_orchard(ne, nn)
+                    if not (n_forest or n_vt or n_rip or n_embank):
+                        continue
+                    nu = deterministic_rng(ne, nn)
+                    nvhm = sample_cog_max(vhm_arr, vhm_ox, vhm_ny, vhm_sx, vhm_sy, ne, nn, rad_px=3)
+                    nh = max(8.5, min(28.0, nvhm)) if nvhm >= 4.5 else max(8.5, h * (0.85 + 0.25 * nu))
+                    nslope = sample_bilinear(slope_grid, nx_m, nz_m)
+                    ncon = sample_cog(wmg_arr, wmg_ox, wmg_ny, wmg_sx, wmg_sy, ne, nn)
+                    nsp, nrad, nvar = resolve_copse_species_and_variant(
+                        nx_m, nz_m, ne, nn, ngy, nslope, ncon, n_rip and not n_forest, False, False, n_embank, nrock, nu, h_m=nh
+                    )
+                    add_tree(nx_m, nz_m, nh, nrad, nsp, nvar, nu * math.tau)
+                    forest_count += 1
+                    if nvar == 2:
+                        copse_count += 1
 
-    # 3b. Deterministic 6.6m woodland/slope infill inside forest polygons & Valere/Tourbillon flanks up to MAX_TREES
+    # 3b. Deterministic 6.2m woodland/slope infill inside forest polygons, Valere/Tourbillon flanks, embankments & parks
     if len(placed) < MAX_TREES:
-        infill_candidates: list[tuple[int, float, float, float, float, bool, bool, bool]] = []
-        step_m = 6.6
+        infill_candidates: list[tuple[int, int, int, float, float, float, float, float, bool, bool, bool, bool]] = []
+        step_m = 6.2
         row_idx = 0
         wz = -HALF_EXTENT_M + 12.0
         while wz <= HALF_EXTENT_M - 12.0:
             x_off = (step_m * 0.5) if (row_idx & 1) else 0.0
             wx = -HALF_EXTENT_M + 12.0 + x_off
+            col_idx = 0
             while wx <= HALF_EXTENT_M - 12.0:
                 e = cE + wx
                 n = cN - wz
@@ -685,21 +731,23 @@ def main() -> None:
                         is_park = is_in_park(e, n)
                         ufer = sample_cog(ufer_arr, ufer_ox, ufer_ny, ufer_sx, ufer_sy, e, n)
                         is_rip = (1.0 <= ufer <= 105.0) and ((int(round(ufer)) % 100) == 1)
-                        if in_forest or in_vt or is_park or is_rip:
+                        is_embank = is_near_arterial(e, n, 26.0) and not is_in_orchard(e, n)
+                        if in_forest or in_vt or is_park or is_rip or is_embank:
                             u = deterministic_rng(e, n)
                             prio = 0 if (in_vt or in_forest) else 1
-                            infill_candidates.append((prio, u, wx, wz, e, n, in_forest, is_park, is_rip))
+                            infill_candidates.append((prio, row_idx, col_idx, u, wx, wz, e, n, in_forest, is_park, is_rip, is_embank))
                 wx += step_m
-            wz += step_m * 0.88
+                col_idx += 1
+            wz += step_m * 0.866
             row_idx += 1
 
-        infill_candidates.sort(key=lambda it: (it[0], it[1]))
-        for _prio, u, wx, wz, e, n, in_forest, is_park, is_rip in infill_candidates:
+        infill_candidates.sort(key=lambda it: (it[0], it[1], it[2]))
+        for _prio, _ri, _ci, u, wx, wz, e, n, in_forest, is_park, is_rip, is_embank in infill_candidates:
             if len(placed) >= MAX_TREES:
                 break
-            jx = wx + (u - 0.5) * 1.4
-            jz = wz + (deterministic_rng(e + 7.1, n - 3.3) - 0.5) * 1.4
-            if too_close(jx, jz, 6.4):
+            jx = wx + (u - 0.5) * 0.75
+            jz = wz + (deterministic_rng(e + 7.1, n - 3.3) - 0.5) * 0.75
+            if too_close(jx, jz, 5.65):
                 continue
             if is_blocked_xz(jx, jz, pad=True, pad_m=3.0):
                 continue
@@ -711,11 +759,11 @@ def main() -> None:
             slope = sample_bilinear(slope_grid, jx, jz)
             rock = sample_bilinear(rock_grid, jx, jz)
             conifer = sample_cog(wmg_arr, wmg_ox, wmg_ny, wmg_sx, wmg_sy, je, jn)
-            sp, rad, var = resolve_copse_species_and_variant(
-                jx, jz, je, jn, ground_y, slope, conifer, is_rip and not in_forest, False, is_park, False, rock, u
-            )
             vhm_h = sample_cog_max(vhm_arr, vhm_ox, vhm_ny, vhm_sx, vhm_sy, je, jn, rad_px=4)
             h = max(8.5, min(28.0, vhm_h)) if vhm_h >= 4.5 else (11.5 + 7.0 * u)
+            sp, rad, var = resolve_copse_species_and_variant(
+                jx, jz, je, jn, ground_y, slope, conifer, is_rip and not in_forest, False, is_park, is_embank, rock, u, h_m=h
+            )
             add_tree(jx, jz, h, rad, sp, var, u * math.tau)
             forest_count += 1
             if var == 2:

@@ -462,7 +462,9 @@ void fragment() {
 			float w_grass = cls.g / land_sum;
 			float w_asph = cls.b / land_sum;
 
-			float is_paver = clamp(smoothstep(0.28, 0.36, cls.b) * (1.0 - smoothstep(0.68, 0.76, cls.b)), 0.0, 1.0);
+			float is_paver = (cls.b >= 0.30 && cls.b < 0.72 && cls.g < 0.15)
+				? clamp(smoothstep(0.28, 0.36, cls.b) * (1.0 - smoothstep(0.68, 0.76, cls.b)) * (1.0 - smoothstep(0.10, 0.18, cls.g)), 0.0, 1.0)
+				: 0.0;
 			float is_asphalt = smoothstep(0.68, 0.78, cls.b);
 
 			float macro_n = 0.5;
@@ -530,19 +532,19 @@ void fragment() {
 			vec2 outer_uv = clamp((v_world_pos.xz + outer_size * 0.5) / outer_size, 0.0, 1.0);
 			vec4 om = texture(outer_mask_tex, outer_uv);
 
-			float o_water = smoothstep(0.46, 0.14, om.a);
+			float o_water = 1.0 - smoothstep(0.14, 0.46, om.a);
 			float o_snow = smoothstep(0.54, 0.86, om.a);
 			float canopy_n = (cam_dist < 3000.0) ? value_noise(v_world_pos.xz * 0.048) : 0.5;
 			float slope_steep = clamp(1.0 - world_normal.y, 0.0, 1.0);
 
 			// Vibrant Section 6.5 dark-emerald Alpine pine/spruce woodland canopy vs lush Rhone valley meadow & alpine pasture
-			float dense_forest = smoothstep(0.68, 0.88, om.g);
-			vec3 conifer_dark = vec3(0.008, 0.042, 0.007);
-			vec3 conifer_mid = vec3(0.015, 0.062, 0.012);
+			float dense_forest = smoothstep(0.62, 0.85, om.g);
+			vec3 conifer_dark = vec3(0.005, 0.026, 0.005);
+			vec3 conifer_mid = vec3(0.009, 0.038, 0.007);
 			vec3 forest_col = mix(conifer_dark, conifer_mid, canopy_n);
-			vec3 valley_pasture = mix(vec3(0.036, 0.112, 0.016), vec3(0.052, 0.138, 0.022), canopy_n);
-			vec3 high_pasture = mix(vec3(0.026, 0.080, 0.014), vec3(0.036, 0.102, 0.018), canopy_n);
-			vec3 pasture_col = mix(valley_pasture, high_pasture, smoothstep(650.0, 1300.0, v_world_pos.y));
+			vec3 valley_pasture = mix(vec3(0.024, 0.104, 0.011), vec3(0.032, 0.128, 0.014), canopy_n);
+			vec3 high_pasture = mix(vec3(0.018, 0.080, 0.009), vec3(0.025, 0.100, 0.012), canopy_n);
+			vec3 pasture_col = mix(valley_pasture, high_pasture, smoothstep(25.0, 180.0, v_world_pos.y));
 			vec3 veg_col = mix(pasture_col, forest_col, dense_forest);
 
 			// Cool grey-blue Valais limestone / gneiss rock (forest polygons shield moderate slopes from rock wash)
@@ -557,7 +559,7 @@ void fragment() {
 			float auto_cliff = smoothstep(0.24, 0.46, slope_steep) * (1.0 - dense_forest * 0.88);
 			float rock_w = clamp(max(om.r * (1.0 - dense_forest * 0.45), auto_cliff), 0.0, 1.0);
 			o_alb = mix(o_alb, rock_col, rock_w);
-			o_alb = mix(o_alb, town_col, clamp(om.b * 0.86, 0.0, 1.0) * (1.0 - rock_w * 0.72) * (1.0 - dense_forest * 0.65));
+			o_alb = mix(o_alb, town_col, clamp(om.b * 0.86, 0.0, 1.0) * (1.0 - rock_w * 0.72) * (1.0 - dense_forest * 0.85));
 
 			// Sharp snow/glacier contrast above ~2100m ASL
 			vec3 snow_col = mix(vec3(0.76, 0.81, 0.88), vec3(0.88, 0.91, 0.96), canopy_n);

@@ -10,6 +10,7 @@ uniform float dem_min_y = 0.0;
 uniform float dem_scale_span = 0.0;
 uniform float dem_grid_res = 6145.0;
 uniform float map_size = 3072.0;
+uniform bool is_lod2 = false;
 
 varying vec3 v_world_pos;
 varying vec3 v_world_normal;
@@ -364,10 +365,11 @@ void fragment() {
 			NORMAL = normalize((VIEW_MATRIX * vec4(perturbed_wn, 0.0)).xyz);
 		}
 	} else {
-		// Distant LOD1/LOD2 (> 100m): AA UV-driven CGA windows out to 620m, or world-metric LOD2 facades when v_win_cols == 0
-		if (v_win_cols > 0) {
+		// Distant LOD1/LOD2 (> 100m): AA UV-driven CGA windows out to Lod1DistanceM (450m) on RcgaMesh,
+		// or world-metric LOD2 facades when is_lod2 is true (never on RcgaMesh v_win_cols==0 piers).
+		if (!is_lod2 && v_win_cols > 0) {
 			if ((v_pal_id >= 2 && v_pal_id <= 6) && is_wall && v_edge_ao > 0.78) {
-				float uv_win_fade = 1.0 - smoothstep(480.0, 620.0, cam_dist);
+				float uv_win_fade = 1.0 - smoothstep(350.0, 450.0, cam_dist);
 				if (uv_win_fade > 0.01) {
 					float u_phase = v_uv.x * float(v_win_cols);
 					float y_phase = v_uv.y / 3.1;
@@ -385,7 +387,7 @@ void fragment() {
 					spec = mix(spec, 0.85, win_m);
 				}
 			}
-		} else if (is_wall) {
+		} else if (is_lod2 && is_wall) {
 			vec3 wn = normalize(v_world_normal);
 			vec2 wall_t = normalize(vec2(-wn.z, wn.x));
 			float u_m = dot(wp.xz, wall_t);
