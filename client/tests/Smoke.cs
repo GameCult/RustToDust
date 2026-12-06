@@ -294,6 +294,7 @@ public partial class Smoke : Node
         await VerifyGpuSparksRenderAsync(isHeadless);
         await VerifyCut15aVolumetricMixwellAndGaborAsync(isHeadless);
         await VerifyCut15bSmolderMboitShadowsAsync(isHeadless);
+        await VerifyCut15cKillShotCamAsync(isHeadless);
     }
 
     private async Task VerifyHudAndShadersAsync(bool isHeadless)
@@ -3399,6 +3400,174 @@ public partial class Smoke : Node
         RenderingServer.CallOnRenderThread(Callable.From(probeVolFx.DisposeRdResources));
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         GC.KeepAlive(probeVolFx);
+    }
+
+    private async Task VerifyCut15cKillShotCamAsync(bool isHeadless)
+    {
+        static void IsolateSafeSoloKillSetup(LocalArenaSession localSession, out ContenderState localC, out ContenderState victim)
+        {
+            var inner = localSession.Inner;
+            localC = inner.State.Contenders[0];
+            victim = inner.State.Contenders[3];
+
+            // Ensure no hostile contender is within 200m of localC and no spectator is locking localC
+            for (int i = 0; i < inner.State.Contenders.Count; i++)
+            {
+                var c = inner.State.Contenders[i];
+                if (c.Id == localC.Id || inner.State.AreAllies(localC.Id, c.Id))
+                {
+                    continue;
+                }
+                if (c.Id == victim.Id)
+                {
+                    float fx = localC.X + MathF.Sin(localC.Yaw) * 38f;
+                    float fz = localC.Z + MathF.Cos(localC.Yaw) * 38f;
+                    inner.SetContenderPose(c.Id, fx, fz, localC.Yaw + MathF.PI);
+                }
+                else
+                {
+                    float farX = localC.X + 260f + i * 18f;
+                    float farZ = localC.Z + 260f;
+                    inner.SetContenderPose(c.Id, farX, farZ, 0f);
+                }
+            }
+
+            var specs = inner.State.Spectators.Spectators;
+            for (int i = 0; i < specs.Count; i++)
+            {
+                if (specs[i].Stance != SpectatorStance.Neutral && specs[i].TargetContenderId == localC.Id)
+                {
+                    specs[i].Stance = SpectatorStance.Neutral;
+                    specs[i].TargetContenderId = null;
+                }
+            }
+        }
+
+        // 1. Solo kill on Sion: verify Engine.TimeScale drops < 0.25 and restores to 1.0 on unscaled wall-clock completion
+        _main.Reset(42, ArenaMapKind.Sion, skipInitialDrop: true);
+        _main.SetScriptedInput(new PlayerInput(0f, 0f, 0f, 0f, false, false, false));
+        _main.SetPhysicsProcess(true);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        var session1 = (LocalArenaSession)_main.Session;
+        IsolateSafeSoloKillSetup(session1, out var local1, out var victim1);
+        session1.Inner.ForceEliminateContender(victim1.Id, local1);
+
+        // Step physics + process frames until KillShotCam triggers
+        double minObservedTimeScale = 1.0;
+        long tStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        double freq = System.Diagnostics.Stopwatch.Frequency;
+        for (int i = 0; i < 16 && !_main.KillShotCam.IsActive; i++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+
+        Check(_main.KillShotCam.IsActive, "Expected KillShotCam to activate after safe Solo Sion kill");
+        Check(_main.Hud.IsKillCamActive, "Expected Hud.IsKillCamActive == true during KillShotCam orbit");
+
+        // Verify 0 B steady-state HUD allocations & 1 draw call during KillShotCam
+        _main.Hud.Sync(_main.Session);
+        long hudGcBefore = GC.GetAllocatedBytesForCurrentThread();
+        _main.Hud.Sync(_main.Session);
+        long hudGcAfter = GC.GetAllocatedBytesForCurrentThread();
+        Check(hudGcAfter - hudGcBefore == 0,
+            $"Expected 0 B managed allocations in Hud.Sync during KillShotCam, got {hudGcAfter - hudGcBefore} B");
+        Check(_main.Hud.HbCanvas!.LastQuadCount > 0, "Expected KILL CONFIRM banner quads in Hud.HbCanvas");
+
+        // Pump real frames up to 2.35s wall-clock (unscaled)
+        bool sawLowTimeScale = false;
+        bool sawAudioSlowdown = false;
+        while ((System.Diagnostics.Stopwatch.GetTimestamp() - tStart) / freq < 2.35)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            if (Engine.TimeScale < minObservedTimeScale)
+            {
+                minObservedTimeScale = Engine.TimeScale;
+            }
+            if (Engine.TimeScale < 0.25)
+            {
+                sawLowTimeScale = true;
+            }
+            if (_main.Audio.CurrentPitchMultiplier < 0.6f)
+            {
+                sawAudioSlowdown = true;
+            }
+            if (!_main.KillShotCam.IsActive && (System.Diagnostics.Stopwatch.GetTimestamp() - tStart) / freq > 1.85)
+            {
+                break;
+            }
+        }
+
+        Check(sawLowTimeScale, $"Expected Engine.TimeScale < 0.25 during Solo KillShotCam, min={minObservedTimeScale:F3}");
+        Check(sawAudioSlowdown, $"Expected ArenaAudioSystem pitch slowdown < 0.6 during Solo KillShotCam, got {_main.Audio.CurrentPitchMultiplier:F3}");
+        Check(!_main.KillShotCam.IsActive, "Expected KillShotCam to complete within 2.35s unscaled wall-clock time");
+        Check(_main.KillShotCam.LastCancelReason == KillShotCamCancelReason.Completed,
+            $"Expected KillShotCam completion reason Completed, got {_main.KillShotCam.LastCancelReason}");
+        Check(Math.Abs(Engine.TimeScale - 1.0) < 1e-4, $"Expected Engine.TimeScale restored to 1.0 after completion, got {Engine.TimeScale:F4}");
+        Check(!_main.Hud.IsKillCamActive, "Expected Hud.IsKillCamActive == false after completion");
+
+        // 2. Simulated Key.W cancels active Solo KillShotCam immediately and restores Engine.TimeScale = 1.0
+        _main.Reset(42, ArenaMapKind.Sion, skipInitialDrop: true);
+        _main.SetScriptedInput(new PlayerInput(0f, 0f, 0f, 0f, false, false, false));
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        var session2 = (LocalArenaSession)_main.Session;
+        IsolateSafeSoloKillSetup(session2, out var local2, out var victim2);
+        session2.Inner.ForceEliminateContender(victim2.Id, local2);
+        for (int i = 0; i < 16 && !_main.KillShotCam.IsActive; i++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        Check(_main.KillShotCam.IsActive, "Expected KillShotCam active before Key.W cancel probe");
+
+        // Wait until time scale drops < 0.25
+        long tWait = System.Diagnostics.Stopwatch.GetTimestamp();
+        while (Engine.TimeScale >= 0.25 && (System.Diagnostics.Stopwatch.GetTimestamp() - tWait) / freq < 0.4)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        Check(Engine.TimeScale < 0.25, $"Expected Engine.TimeScale < 0.25 before Key.W cancel, got {Engine.TimeScale:F3}");
+
+        var wPress = new InputEventKey { Keycode = Key.W, PhysicalKeycode = Key.W, Pressed = true };
+        Input.ParseInputEvent(wPress);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        Check(!_main.KillShotCam.IsActive, "Expected Key.W to cancel KillShotCam immediately");
+        Check(_main.KillShotCam.LastCancelReason == KillShotCamCancelReason.PlayerInput,
+            $"Expected PlayerInput cancel reason after Key.W, got {_main.KillShotCam.LastCancelReason}");
+        Check(Math.Abs(Engine.TimeScale - 1.0) < 1e-4, $"Expected Engine.TimeScale == 1.0 immediately after Key.W cancel, got {Engine.TimeScale:F4}");
+
+        // 3. Escape / PauseOverlay cancels KillShotCam and restores Engine.TimeScale = 1.0 immediately
+        _main.Reset(42, ArenaMapKind.Sion, skipInitialDrop: true);
+        _main.SetScriptedInput(new PlayerInput(0f, 0f, 0f, 0f, false, false, false));
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        var session3 = (LocalArenaSession)_main.Session;
+        IsolateSafeSoloKillSetup(session3, out var local3, out var victim3);
+        session3.Inner.ForceEliminateContender(victim3.Id, local3);
+        for (int i = 0; i < 16 && !_main.KillShotCam.IsActive; i++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        Check(_main.KillShotCam.IsActive, "Expected KillShotCam active before Escape/Pause cancel probe");
+
+        var escPress = new InputEventKey { Keycode = Key.Escape, PhysicalKeycode = Key.Escape, Pressed = true };
+        Input.ParseInputEvent(escPress);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check(!_main.KillShotCam.IsActive, "Expected Escape/PauseOverlay to cancel KillShotCam immediately");
+        Check(Math.Abs(Engine.TimeScale - 1.0) < 1e-4, $"Expected Engine.TimeScale == 1.0 in PauseOverlay, got {Engine.TimeScale:F4}");
+
+        // Resume back cleanly to InMatch
+        var escResume = new InputEventKey { Keycode = Key.Escape, PhysicalKeycode = Key.Escape, Pressed = true };
+        Input.ParseInputEvent(escResume);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        _main.SetScriptedInput(null);
+        Engine.TimeScale = 1.0;
+
+        GD.Print($"SMOKE INFO: Cut 15c KillShotCam verified (headless={isHeadless}, minTimeScale={minObservedTimeScale:F3}, restoredTimeScale={Engine.TimeScale:F2})");
     }
 
     private void CheckFinitePositiveLut(string label, Image img, int expectedW, int expectedH)

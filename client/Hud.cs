@@ -180,6 +180,7 @@ public partial class Hud : CanvasLayer
     private string? _cachedChassisName;
     private string _cachedChassisUpper = "CHASSIS";
     private bool _inputBlocked;
+    private bool _killCamActive;
     private bool _dirtyEmit;
     private bool _emittedThisFrame;
 
@@ -248,6 +249,7 @@ public partial class Hud : CanvasLayer
     public HbGpuCanvas HbCanvas => _hbCanvas;
     public bool GarageExpanded => _garageExpanded;
     public bool NetworkPanelOpen => _netPanel.Visible;
+    public bool IsKillCamActive => _killCamActive;
     public bool IsUiTextInputFocused => _netPanel.Visible && (_callsignEdit.HasFocus() || _endpointEdit.HasFocus());
     public InventoryGridControl Schematic => _schematic;
     internal int ActiveHitArcCount => _incomingArcCount;
@@ -403,11 +405,30 @@ public partial class Hud : CanvasLayer
         _inputBlocked = blocked;
     }
 
+    public void SetKillCamActive(bool active)
+    {
+        if (_killCamActive == active)
+        {
+            return;
+        }
+        _killCamActive = active;
+        if (_bottomLeftBg is not null)
+        {
+            _bottomLeftBg.Visible = !active;
+        }
+        if (_schematic is not null)
+        {
+            _schematic.Visible = !active;
+        }
+        _dirtyEmit = true;
+    }
+
     public void SetMatchHudActive(bool active)
     {
         Visible = active;
         if (!active)
         {
+            SetKillCamActive(false);
             _inputBlocked = false;
             if (_netPanel.Visible)
             {
@@ -425,7 +446,7 @@ public partial class Hud : CanvasLayer
 
     public override void _Input(InputEvent @event)
     {
-        if (!Visible || _inputBlocked || _netPanel.Visible)
+        if (!Visible || _inputBlocked || _netPanel.Visible || _killCamActive)
         {
             return;
         }
@@ -978,6 +999,17 @@ public partial class Hud : CanvasLayer
 
         _hbCanvas.BeginFrame();
 
+        if (_killCamActive)
+        {
+            EmitKillCamBanner(vpSize);
+            if (_netPanel.Visible)
+            {
+                _hbCanvas.DrawPanelFrame(_netPanel.GetGlobalRect(), BgDark, CyanCol, CyanCol, cornerLen: 14f, borderPx: 1.5f, drawBg: true);
+            }
+            _hbCanvas.EndFrameAndSubmit();
+            return;
+        }
+
         // 1. 3D Projected World Markers (behind panels, above scene)
         EmitWorldMarkers(session, state, player, vpSize);
 
@@ -1012,6 +1044,30 @@ public partial class Hud : CanvasLayer
         }
 
         _hbCanvas.EndFrameAndSubmit();
+    }
+
+    // -------------------------------------------------------------------------
+    // Kill-Shot Cam Minimal Overlay (0 B GC, single HbGpuCanvas draw call)
+    // -------------------------------------------------------------------------
+    private void EmitKillCamBanner(Vector2 vpSize)
+    {
+        const float boxW = 300f;
+        const float boxH = 44f;
+        var rect = new Rect2(
+            MathF.Round((vpSize.X - boxW) * 0.5f),
+            MathF.Round(vpSize.Y - 72f),
+            boxW,
+            boxH);
+        _hbCanvas.DrawPanelFrame(rect, BgDark, BorderCol, OrangeCol, cornerLen: 10f, borderPx: 1.5f);
+
+        float cx = rect.Position.X + rect.Size.X * 0.5f;
+        ReadOnlySpan<char> title = "KILL CONFIRM";
+        float titleW = _hbCanvas.MeasureTextWidth(title, 14f, wght: 700f);
+        _hbCanvas.DrawText(title, cx - titleW * 0.5f, rect.Position.Y + 19f, 14f, GoldCol, wght: 700f);
+
+        ReadOnlySpan<char> hint = "ANY INPUT TO CANCEL";
+        float hintW = _hbCanvas.MeasureTextWidth(hint, 10.5f, wght: 450f);
+        _hbCanvas.DrawText(hint, cx - hintW * 0.5f, rect.Position.Y + 35f, 10.5f, TextMuted, wght: 450f);
     }
 
     // -------------------------------------------------------------------------

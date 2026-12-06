@@ -69,6 +69,7 @@ public partial class Main : Node3D
     private string? _menuPreviewOut;
     private readonly WalkerFootstepTracker _footsteps = new();
     private readonly CameraJuiceState _camJuice = new();
+    private readonly KillShotCamController _killShotCam = new();
     private readonly List<ISimEvent> _frameEvents = new(128);
     private readonly List<FootstepPulse> _frameFootsteps = new(32);
     private ArenaMapKind _mapKind = ArenaMapKind.Sion;
@@ -89,6 +90,8 @@ public partial class Main : Node3D
     private Vector3 _baseLookDir = Vector3.Forward;
     private bool _hasBaseCamPose;
     private float _elapsedSeconds;
+    private float _realElapsedSeconds;
+    private long _lastRealFrameTick;
     private bool _interactQueued;
     private int _seed = 42;
 
@@ -128,6 +131,7 @@ public partial class Main : Node3D
     public ArenaAudioSystem Audio => _audio;
     public WalkerFootstepTracker Footsteps => _footsteps;
     public CameraJuiceState CameraJuice => _camJuice;
+    public KillShotCamController KillShotCam => _killShotCam;
     public Camera3D Camera => _camera;
     public Hud Hud => _hud;
     public AtmosphereSystem Atmosphere => _atmosphere;
@@ -226,9 +230,10 @@ public partial class Main : Node3D
             _graphicsSettings.VfxResolution,
             _graphicsSettings.VolumetricSamples,
             _graphicsSettings.SdfgiQuality,
-            _graphicsSettings.BorderlessFullscreen);
-        _settingsOverlay.GraphicsChanged += (res, samples, sdfgi, fullscreen) =>
-            _graphicsSettings.Apply(res, samples, sdfgi, fullscreen, persist: !IsAutomatedRun);
+            _graphicsSettings.BorderlessFullscreen,
+            _graphicsSettings.KillShotCamEnabled);
+        _settingsOverlay.GraphicsChanged += (res, samples, sdfgi, fullscreen, killCam) =>
+            _graphicsSettings.Apply(res, samples, sdfgi, fullscreen, killCam, persist: !IsAutomatedRun);
         _settingsOverlay.ResetDefaultsRequested += () =>
             _graphicsSettings.ResetToDefaults(persist: !IsAutomatedRun);
         _settingsOverlay.BackRequested += CloseSettings;
@@ -448,7 +453,8 @@ public partial class Main : Node3D
         {
             SetupPerfCombatScenario(_session);
         }
-        _perfLastFrameTick = Stopwatch.GetTimestamp();
+        _lastRealFrameTick = Stopwatch.GetTimestamp();
+        _perfLastFrameTick = _lastRealFrameTick;
         _perfLastDirtyRebakes = _terrain.DirtyRebakes;
         TerrainRenderer.PerfBakeTileMs = 0;
         TerrainRenderer.PerfBakeTileCalls = 0;
@@ -521,6 +527,8 @@ public partial class Main : Node3D
 
     public override void _ExitTree()
     {
+        _killShotCam.Reset();
+        Engine.TimeScale = 1.0;
         DisposeSessionAndDirectory();
     }
 
@@ -572,6 +580,11 @@ public partial class Main : Node3D
 
     private void DisposeSessionAndDirectory()
     {
+        _killShotCam.Reset();
+        Engine.TimeScale = 1.0;
+        _audio?.SetTimeScale(1.0f);
+        _hud?.SetKillCamActive(false);
+
         _directoryReporter?.Dispose();
         _directoryReporter = null;
         _lastDirHumans = -1;
@@ -639,6 +652,13 @@ public partial class Main : Node3D
     private void SetScreenMode(ClientScreenMode mode)
     {
         _screenMode = mode;
+        if (mode != ClientScreenMode.InMatch)
+        {
+            _killShotCam.Cancel(KillShotCamCancelReason.MenuOrPause, _realElapsedSeconds);
+            Engine.TimeScale = 1.0;
+            _audio.SetTimeScale(1.0f);
+            _hud.SetKillCamActive(false);
+        }
         switch (mode)
         {
             case ClientScreenMode.MainMenu:
@@ -711,7 +731,8 @@ public partial class Main : Node3D
                     _graphicsSettings.VfxResolution,
                     _graphicsSettings.VolumetricSamples,
                     _graphicsSettings.SdfgiQuality,
-                    _graphicsSettings.BorderlessFullscreen);
+                    _graphicsSettings.BorderlessFullscreen,
+                    _graphicsSettings.KillShotCamEnabled);
                 _settingsOverlay.SetSettingsVisible(true);
                 break;
         }
@@ -974,6 +995,8 @@ public partial class Main : Node3D
             _lastCamChassisId = null;
             _hasBaseCamPose = false;
             _camJuice.Reset();
+            _killShotCam.Reset();
+            Engine.TimeScale = 1.0;
             _footsteps.Clear();
             _frameEvents.Clear();
             _frameFootsteps.Clear();
@@ -1099,7 +1122,15 @@ public partial class Main : Node3D
             settings.VfxResolution,
             settings.VolumetricSamples,
             settings.SdfgiQuality,
-            settings.BorderlessFullscreen);
+            settings.BorderlessFullscreen,
+            settings.KillShotCamEnabled);
+        if (!settings.KillShotCamEnabled)
+        {
+            _killShotCam.Cancel(KillShotCamCancelReason.Disabled, _realElapsedSeconds);
+            Engine.TimeScale = 1.0;
+            _audio.SetTimeScale(1.0f);
+            _hud.SetKillCamActive(false);
+        }
         if (!IsAutomatedRun && DisplayServer.GetName() != "headless")
         {
             ApplyWindowMode(settings.BorderlessFullscreen);
@@ -1406,6 +1437,12 @@ public partial class Main : Node3D
             GetViewport()?.GuiGetFocusOwner() is not LineEdit &&
             GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.NetworkOverlay, @event))
         {
+            if (_killShotCam.NotifyPlayerInput(KillCamInputKind.KeyOrButton, 0f, _realElapsedSeconds))
+            {
+                Engine.TimeScale = 1.0;
+                _audio.SetTimeScale(1.0f);
+                _hud.SetKillCamActive(false);
+            }
             _hud.ToggleNetworkPanel();
             SyncMouseMode();
             return;
@@ -1413,6 +1450,12 @@ public partial class Main : Node3D
 
         if (@event is InputEventKey escKey && escKey.Pressed && !escKey.Echo && escKey.Keycode == Key.Escape)
         {
+            if (_killShotCam.NotifyPlayerInput(KillCamInputKind.KeyOrButton, 0f, _realElapsedSeconds))
+            {
+                Engine.TimeScale = 1.0;
+                _audio.SetTimeScale(1.0f);
+                _hud.SetKillCamActive(false);
+            }
             if (_hud.NetworkPanelOpen)
             {
                 _hud.SetNetworkPanelOpen(false);
@@ -1435,18 +1478,33 @@ public partial class Main : Node3D
             return;
         }
 
-        if (@event is InputEventMouseMotion mm && Input.MouseMode == Input.MouseModeEnum.Captured)
+        if (@event is InputEventMouseMotion mm)
         {
-            _cameraYaw -= mm.Relative.X * 0.0028f;
-            _cameraPitch = Math.Clamp(
-                _cameraPitch + mm.Relative.Y * 0.0024f,
-                Mathf.DegToRad(-78f),
-                Mathf.DegToRad(62f));
+            if (_killShotCam.NotifyPlayerInput(KillCamInputKind.MouseMotion, mm.Relative.Length(), _realElapsedSeconds))
+            {
+                Engine.TimeScale = 1.0;
+                _audio.SetTimeScale(1.0f);
+                _hud.SetKillCamActive(false);
+            }
+            if (!_killShotCam.IsActive && Input.MouseMode == Input.MouseModeEnum.Captured)
+            {
+                _cameraYaw -= mm.Relative.X * 0.0028f;
+                _cameraPitch = Math.Clamp(
+                    _cameraPitch + mm.Relative.Y * 0.0024f,
+                    Mathf.DegToRad(-78f),
+                    Mathf.DegToRad(62f));
+            }
             return;
         }
 
         if (isDiscretePress)
         {
+            if (_killShotCam.NotifyPlayerInput(KillCamInputKind.KeyOrButton, 0f, _realElapsedSeconds))
+            {
+                Engine.TimeScale = 1.0;
+                _audio.SetTimeScale(1.0f);
+                _hud.SetKillCamActive(false);
+            }
             if (GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.Interact, @event))
             {
                 _interactQueued = true;
@@ -1521,8 +1579,20 @@ public partial class Main : Node3D
 
     public override void _Process(double delta)
     {
+        long nowRealTick = Stopwatch.GetTimestamp();
+        float realDt = _lastRealFrameTick > 0
+            ? (float)((nowRealTick - _lastRealFrameTick) / (double)Stopwatch.Frequency)
+            : 0f;
+        _lastRealFrameTick = nowRealTick;
+        realDt = float.IsFinite(realDt) ? Math.Clamp(realDt, 0f, 0.25f) : 0f;
+        _realElapsedSeconds += realDt;
+
         if (_session is null)
         {
+            if (Engine.TimeScale != 1.0)
+            {
+                Engine.TimeScale = 1.0;
+            }
             _elapsedSeconds += (float)delta;
             EnsureMenuSionBackdrop();
             if (_menuPreviewTargetFrames > 0)
@@ -1580,13 +1650,19 @@ public partial class Main : Node3D
                 _perfTimeProcess.Clear();
                 _perfTimePhysicsProcess.Clear();
                 _perfCamMsSum = 0;
-                _perfLastFrameTick = Stopwatch.GetTimestamp();
+                _lastRealFrameTick = Stopwatch.GetTimestamp();
+        _perfLastFrameTick = _lastRealFrameTick;
             }
         }
         _wasNetConnected = nowConnected;
 
         if (_screenMode == ClientScreenMode.Lobby)
         {
+            _killShotCam.Cancel(KillShotCamCancelReason.MenuOrPause, _realElapsedSeconds);
+            Engine.TimeScale = 1.0;
+            _audio.SetTimeScale(1.0f);
+            _hud.SetKillCamActive(false);
+
             _frameEvents.Clear();
             _session.DrainSimEvents(_frameEvents);
             UpdateLobbyOrMenuOrbitCamera(_mapKind, _session.ViewState.Terrain);
@@ -1606,7 +1682,8 @@ public partial class Main : Node3D
             if (_session.ConnectionStatus.Mode == NetworkMode.RemoteClient && !nowConnected && _perfWaitConnectFrames < 300)
             {
                 _perfWaitConnectFrames++;
-                _perfLastFrameTick = Stopwatch.GetTimestamp();
+                _lastRealFrameTick = Stopwatch.GetTimestamp();
+                _perfLastFrameTick = _lastRealFrameTick;
                 return;
             }
             double toMs = 1000.0 / Stopwatch.Frequency;
@@ -1616,6 +1693,7 @@ public partial class Main : Node3D
             long tt1 = Stopwatch.GetTimestamp();
             _arena.Sync(_session, _elapsedSeconds, (float)delta, alpha);
             DrainAndFanSimEvents((float)delta, alpha);
+            StepKillShotCam(realDt, alpha);
             long ta1 = Stopwatch.GetTimestamp();
             _perfPendingTerrainMs = (tt1 - tt0) * toMs;
             _perfPendingArenaMs = (ta1 - tt1) * toMs;
@@ -1633,6 +1711,7 @@ public partial class Main : Node3D
             var localP = _session.LocalContender;
             float coreRatio = localP.Grid.MaxCoreHp > 0f ? localP.Grid.CoreHp / localP.Grid.MaxCoreHp : 1f;
             _hud.ConsumeEvents(_frameEvents, _session.LocalContenderId, coreRatio, localP.MaxThermalRatio);
+            _hud.SetKillCamActive(_killShotCam.IsActive);
             _hud.Sync(_session);
             long th1 = Stopwatch.GetTimestamp();
             _perfCamMsSum += (th0 - tc0) * toMs;
@@ -1678,6 +1757,7 @@ public partial class Main : Node3D
             _terrain.Sync(_session.ViewState.Terrain, _session.ViewState.SionMap);
             _arena.Sync(_session, _elapsedSeconds, (float)delta, alpha);
             DrainAndFanSimEvents((float)delta, alpha);
+            StepKillShotCam(realDt, alpha);
             UpdateCamera((float)delta, alpha);
             _audio.UpdateFrame(_session, _frameEvents, _frameFootsteps, _camera.GlobalPosition, (float)delta, alpha);
             _terrain.UpdateTileLod(_camera.GlobalPosition);
@@ -1689,8 +1769,24 @@ public partial class Main : Node3D
             var localP = _session.LocalContender;
             float coreRatio = localP.Grid.MaxCoreHp > 0f ? localP.Grid.CoreHp / localP.Grid.MaxCoreHp : 1f;
             _hud.ConsumeEvents(_frameEvents, _session.LocalContenderId, coreRatio, localP.MaxThermalRatio);
+            _hud.SetKillCamActive(_killShotCam.IsActive);
             _hud.Sync(_session);
         }
+    }
+
+    private void StepKillShotCam(float realDt, float alpha)
+    {
+        if (_screenMode == ClientScreenMode.InMatch && _session is not null)
+        {
+            _killShotCam.Step(realDt, _session, _realElapsedSeconds, alpha);
+            Engine.TimeScale = _killShotCam.TargetTimeScale;
+        }
+        else
+        {
+            _killShotCam.Cancel(KillShotCamCancelReason.MenuOrPause, _realElapsedSeconds);
+            Engine.TimeScale = 1.0;
+        }
+        _audio.SetTimeScale((float)Engine.TimeScale);
     }
 
     private void SaveMenuPreviewAndQuit()
@@ -1720,6 +1816,12 @@ public partial class Main : Node3D
         _footsteps.StepSession(_session, dt, alpha, _frameFootsteps, ResolveLiveWalkerFootWorld);
 
         _arena.ConsumeEvents(_session, _frameEvents, _frameFootsteps, dt, SampleCurrentMapGroundTint);
+        _killShotCam.ConsumeEvents(
+            _frameEvents,
+            _session,
+            _realElapsedSeconds,
+            _graphicsSettings.KillShotCamEnabled,
+            MeasureKillCamRayClearance);
 
         var local = _session.LocalContender;
         if (local.Lifecycle == ContenderLifecycle.Deploying && _prevLocalLifecycle != ContenderLifecycle.Deploying)
@@ -2136,7 +2238,54 @@ public partial class Main : Node3D
         Vector3 camPos;
         Vector3 lookDir;
 
-        if (p.WaitingForRespawn)
+        if (_killShotCam.IsActive)
+        {
+            _dropReticleMesh.Visible = false;
+            Vector3 pivot = new(_killShotCam.AnchorPos.X, _killShotCam.AnchorPos.Y, _killShotCam.AnchorPos.Z);
+            float az = _killShotCam.OrbitAzimuthRad;
+            float pitch = _killShotCam.OrbitPitchRad;
+            float cosP = MathF.Cos(pitch);
+            float sinP = MathF.Sin(pitch);
+            Vector3 initialLookDir = new Vector3(MathF.Sin(az) * cosP, -sinP, MathF.Cos(az) * cosP).Normalized();
+            Vector3 backDir = -initialLookDir;
+
+            float safeBackDist = _killShotCam.OrbitDistanceMeters;
+            if (CastStaticCameraRay(pivot, backDir, safeBackDist, out float backHitDist))
+            {
+                safeBackDist = MathF.Max(2.2f, MathF.Min(safeBackDist, SafeCameraPullbackDist(backHitDist)));
+            }
+
+            camPos = pivot + backDir * safeBackDist;
+            float minTerrainY = Session.ViewState.Terrain.SampleHeight(camPos.X, camPos.Z) + 1.2f;
+            if (camPos.Y < minTerrainY)
+            {
+                camPos.Y = minTerrainY;
+            }
+
+            Vector3 pivotToCam = camPos - pivot;
+            float pivotToCamDist = pivotToCam.Length();
+            if (pivotToCamDist > 0.05f)
+            {
+                Vector3 pivotToCamDir = pivotToCam / pivotToCamDist;
+                if (CastStaticCameraRay(pivot, pivotToCamDir, pivotToCamDist, out float wallHitDist))
+                {
+                    camPos = pivot + pivotToCamDir * MathF.Max(2.0f, SafeCameraPullbackDist(wallHitDist));
+                }
+            }
+
+            Vector3 aimTarget = pivot + Vector3.Up * 0.65f;
+            lookDir = (aimTarget - camPos).Normalized();
+            if (lookDir.LengthSquared() < 1e-4f)
+            {
+                lookDir = initialLookDir;
+            }
+            Vector3 rightCandidate = lookDir.Cross(Vector3.Up);
+            if (rightCandidate.LengthSquared() > 1e-4f)
+            {
+                camRight = rightCandidate.Normalized();
+            }
+        }
+        else if (p.WaitingForRespawn)
         {
             _dropReticleMesh.Visible = false;
             float orbitRadius = MathF.Min(Session.ViewState.Spectators.SafeRadius * 0.45f, 165f);
@@ -2279,7 +2428,10 @@ public partial class Main : Node3D
         _baseLookDir = lookDir;
         _hasBaseCamPose = true;
 
-        float targetFov = CameraJuiceState.BaseFovDeg + _camJuice.FovOffsetDeg;
+        float targetFov = Math.Clamp(
+            CameraJuiceState.BaseFovDeg + _camJuice.FovOffsetDeg + _killShotCam.FovOffsetDeg,
+            42f,
+            95f);
         if (MathF.Abs(_camera.Fov - targetFov) > 0.005f)
         {
             _camera.Fov = targetFov;
@@ -2341,6 +2493,20 @@ public partial class Main : Node3D
 
         _camera.GlobalPosition = juicedCamPos;
         _camera.LookAt(juicedCamPos + juicedLookDir * 60f, camUp);
+    }
+
+    private float MeasureKillCamRayClearance(
+        System.Numerics.Vector3 pivotNum,
+        System.Numerics.Vector3 dirNum,
+        float maxDist)
+    {
+        var pivot = new Vector3(pivotNum.X, pivotNum.Y, pivotNum.Z);
+        var dir = new Vector3(dirNum.X, dirNum.Y, dirNum.Z);
+        if (CastStaticCameraRay(pivot, dir, maxDist, out float hitDist))
+        {
+            return SafeCameraPullbackDist(hitDist);
+        }
+        return maxDist;
     }
 
     private static float SafeCameraPullbackDist(float rawDist) =>
