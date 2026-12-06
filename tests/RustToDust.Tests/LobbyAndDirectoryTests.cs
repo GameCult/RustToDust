@@ -729,7 +729,7 @@ namespace RustToDust.Tests
             {
                 nowMs += 16;
                 host.StepOnce(nowMs);
-                clientA.PumpNetwork();
+                clientA.PumpNetwork(nowMs);
                 Thread.Sleep(2);
             }
             Assert.True(clientA.IsJoined);
@@ -746,7 +746,7 @@ namespace RustToDust.Tests
             {
                 nowMs += 16;
                 host.StepOnce(nowMs);
-                clientA.PumpNetwork();
+                clientA.PumpNetwork(nowMs);
                 Thread.Sleep(2);
             }
             Assert.Equal((byte)2, host.Session.State.Contenders[0].SquadId);
@@ -758,7 +758,7 @@ namespace RustToDust.Tests
             {
                 nowMs += 16;
                 host.StepOnce(nowMs);
-                clientA.PumpNetwork();
+                clientA.PumpNetwork(nowMs);
                 if (host.Session.State.Phase == MatchPhase.Active && clientA.ViewState.Phase == MatchPhase.Active)
                 {
                     break;
@@ -801,7 +801,7 @@ namespace RustToDust.Tests
             {
                 nowMs += 16;
                 host.StepOnce(nowMs);
-                clientARejoin.PumpNetwork();
+                clientARejoin.PumpNetwork(nowMs);
                 Thread.Sleep(2);
             }
             Assert.True(clientARejoin.IsJoined);
@@ -814,8 +814,8 @@ namespace RustToDust.Tests
             {
                 nowMs += 16;
                 host.StepOnce(nowMs);
-                clientARejoin.PumpNetwork();
-                clientB.PumpNetwork();
+                clientARejoin.PumpNetwork(nowMs);
+                clientB.PumpNetwork(nowMs);
                 Thread.Sleep(2);
             }
             Assert.True(clientB.IsJoined);
