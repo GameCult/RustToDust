@@ -946,6 +946,14 @@ public partial class TerrainRenderer : Node3D
             return;
         }
 
+        if (_rdFailed)
+        {
+            ReleaseTileSlot(tile);
+            tile.SurfaceMat.SetShaderParameter("delta_height_tex", _neutralDeltaHeightTex);
+            tile.SurfaceMat.SetShaderParameter("delta_albedo_tex", _neutralDeltaAlbedoTex);
+            return;
+        }
+
         int tileIdx = tz * _gridCount + tx;
         LruSlot slot = AcquireLruSlot(tileIdx, tile);
         tile.SurfaceMat.SetShaderParameter("delta_height_tex", slot.DeltaHeightTex);
@@ -1158,7 +1166,7 @@ public partial class TerrainRenderer : Node3D
             return false;
         }
 
-        string source = Godot.FileAccess.GetFileAsString("res://terrain_tile_bake.glsl");
+        string source = ComputeShaderLoader.LoadGlslSource("res://terrain_tile_bake.glsl");
         if (string.IsNullOrWhiteSpace(source))
         {
             GD.PrintErr("TerrainRenderer: missing compute shader res://terrain_tile_bake.glsl");
