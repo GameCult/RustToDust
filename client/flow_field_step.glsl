@@ -8,6 +8,13 @@ struct FlowImpulse {
     vec4 shellParams;
 };
 
+struct VortexBrush {
+    vec4 posRadius;
+    vec4 endAxis;
+    vec4 flowParams;
+    vec4 typeMeta;
+};
+
 layout(set = 0, binding = 0, std140) uniform VolumetricFrame {
     mat4 invProj;
     vec4 camPosTime;
@@ -23,6 +30,8 @@ layout(set = 0, binding = 0, std140) uniform VolumetricFrame {
     vec4 flowInvExtentDt;
     ivec4 flowDeltaImpulse;
     uvec4 qualityParams;
+    mat4 lightViewProj;
+    vec4 smokeShadowParams;
 } u_frame;
 
 layout(set = 0, binding = 1, std430) readonly buffer FlowImpulseBuffer {
@@ -31,14 +40,22 @@ layout(set = 0, binding = 1, std430) readonly buffer FlowImpulseBuffer {
 
 layout(set = 0, binding = 2) uniform sampler3D u_prevFlow;
 layout(set = 0, binding = 3, rgba16f) uniform writeonly image3D u_nextFlow;
+layout(set = 0, binding = 4, std430) readonly buffer VortexBrushBuffer {
+    VortexBrush vortices[];
+} u_vortices;
 
 shared FlowImpulse sImp[64];
+shared VortexBrush sVortices[48];
 
 void main() {
     uint tid = gl_LocalInvocationIndex;
     uint impulseCount = min(uint(max(0, u_frame.flowDeltaImpulse.w)), 64u);
+    uint vortexCount = min(u_frame.qualityParams.w, 48u);
     if (tid < impulseCount) {
         sImp[tid] = u_impulses.impulses[tid];
+    }
+    if (tid < vortexCount) {
+        sVortices[tid] = u_vortices.vortices[tid];
     }
     memoryBarrierShared();
     barrier();
@@ -118,6 +135,46 @@ void main() {
                 vel += vec3(0.0, strength * colFall, 0.0);
             }
         }
+    }
+
+    for (uint i = 0u; i < vortexCount; i++) {
+        VortexBrush b = sVortices[i];
+        if (floatBitsToUint(b.typeMeta.x) != 0u) {
+            continue;
+        }
+        float br = b.posRadius.w;
+        if (br < 4.0) {
+            continue;
+        }
+        vec3 d = worldP - b.posRadius.xyz;
+        float d2 = dot(d, d);
+        if (d2 >= br * br) {
+            continue;
+        }
+
+        float a2 = dot(b.endAxis.xyz, b.endAxis.xyz);
+        vec3 a = a2 > 1e-8 ? b.endAxis.xyz * inversesqrt(a2) : vec3(0.0, 1.0, 0.0);
+        float z = dot(d, a);
+        vec3 dPerp = d - z * a;
+        float rho2 = dot(dPerp, dPerp);
+        float rho = sqrt(rho2);
+        vec3 eRho = rho > 1e-5 ? dPerp / rho : vec3(0.0);
+
+        float R = max(0.1, b.endAxis.w);
+        float eps = max(0.25, b.flowParams.y);
+        float gamma = b.flowParams.x;
+        float dRho = rho - R;
+        float dTorus2 = dRho * dRho + z * z;
+        float omega = gamma / (6.283185307 * (dTorus2 + eps * eps));
+
+        float wHole = smoothstep(0.0, 0.35 * R, rho);
+        vec3 vToroidal = omega * (z * eRho - dRho * a);
+        float jetDenom = R * R + z * z + eps * eps;
+        float jetV = (gamma * R * R) / (2.0 * jetDenom * sqrt(jetDenom));
+        vec3 vJet = (jetV * (1.0 - wHole)) * a;
+
+        float wEnv = 1.0 - smoothstep(0.65 * br, br, sqrt(d2));
+        vel += (wHole * vToroidal + vJet) * (0.35 * wEnv * b.typeMeta.w);
     }
 
     float vLen = length(vel);

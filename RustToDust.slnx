@@ -6,6 +6,8 @@
     <Project Path="src/RustToDust.Net/RustToDust.Net.csproj" />
     <Project Path="src/RustToDust.Server/RustToDust.Server.csproj" />
     <Project Path="src/RustToDust.Directory/RustToDust.Directory.csproj" />
+    <Project Path="src/RustToDust.ArenaBots/RustToDust.ArenaBots.csproj" />
+    <Project Path="src/RustToDust.ArenaBench/RustToDust.ArenaBench.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/RustToDust.Tests/RustToDust.Tests.csproj" />

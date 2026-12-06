@@ -14,8 +14,10 @@ public sealed class VolumetricEmitterPool
 {
     public const int MaxEmitters = 128;
     public const int MaxFlowImpulses = 64;
+    public const int MaxVortexBrushes = VortexBrushPool.MaxVortexBrushes;
     public const int EmitterStrideBytes = 64;
     public const int ImpulseStrideBytes = 48;
+    public const int VortexStrideBytes = VortexBrushPool.VortexStrideBytes;
 
     public const uint EmitterSmoke = 0u;
     public const uint EmitterFireball = 1u;
@@ -93,6 +95,7 @@ public sealed class VolumetricEmitterPool
 
     private readonly EmitterSlot[] _emitters = new EmitterSlot[MaxEmitters];
     private readonly ImpulseSlot[] _impulses = new ImpulseSlot[MaxFlowImpulses];
+    private readonly VortexBrushPool _vortices = new();
 
     private readonly object _sync = new();
     private readonly byte[] _emitterBytes = new byte[MaxEmitters * EmitterStrideBytes];
@@ -106,11 +109,14 @@ public sealed class VolumetricEmitterPool
 
     public int ActiveEmitterCount { get; private set; }
     public int ActiveImpulseCount { get; private set; }
+    public int ActiveVortexCount => _vortices.ActiveCount;
+    public VortexBrushPool Vortices => _vortices;
 
     public void ClearAll()
     {
         Array.Clear(_emitters, 0, _emitters.Length);
         Array.Clear(_impulses, 0, _impulses.Length);
+        _vortices.ClearAll();
         ActiveEmitterCount = 0;
         ActiveImpulseCount = 0;
         lock (_sync)
@@ -241,6 +247,7 @@ public sealed class VolumetricEmitterPool
 
         ActiveEmitterCount = emCount;
         ActiveImpulseCount = impCount;
+        _vortices.Step(stepDt);
 
         lock (_sync)
         {
@@ -264,8 +271,10 @@ public sealed class VolumetricEmitterPool
     public void CopyRenderSnapshot(
         byte[] dstEmitters,
         byte[] dstImpulses,
+        byte[] dstVortices,
         out int emitterCount,
         out int impulseCount,
+        out int vortexCount,
         out float elapsedTime,
         out float dt)
     {
@@ -284,7 +293,58 @@ public sealed class VolumetricEmitterPool
                 Buffer.BlockCopy(_impulseBytes, 0, dstImpulses, 0, impulseCount * ImpulseStrideBytes);
             }
         }
+        vortexCount = _vortices.CopySnapshot(dstVortices);
     }
+
+    public bool SpawnVortexRing(
+        Vector3 center0,
+        Vector3 axis,
+        float majorRadius0,
+        float radialVel,
+        float driftVel,
+        float gamma,
+        float coreEpsilon,
+        float decayRate,
+        float lifetime,
+        float boundRadius = 0f,
+        float weight = 1f,
+        int priority = 5) =>
+        _vortices.SpawnRing(
+            new System.Numerics.Vector3(center0.X, center0.Y, center0.Z),
+            new System.Numerics.Vector3(axis.X, axis.Y, axis.Z),
+            majorRadius0,
+            radialVel,
+            driftVel,
+            gamma,
+            coreEpsilon,
+            decayRate,
+            lifetime,
+            boundRadius,
+            weight,
+            priority);
+
+    public bool SpawnVortexTube(
+        Vector3 posA,
+        Vector3 posB,
+        float gamma,
+        float coreEpsilon,
+        float axialVel,
+        float decayRate,
+        float lifetime,
+        float boundRadius = 0f,
+        float weight = 1f,
+        int priority = 4) =>
+        _vortices.SpawnTube(
+            new System.Numerics.Vector3(posA.X, posA.Y, posA.Z),
+            new System.Numerics.Vector3(posB.X, posB.Y, posB.Z),
+            gamma,
+            coreEpsilon,
+            axialVel,
+            decayRate,
+            lifetime,
+            boundRadius,
+            weight,
+            priority);
 
     public void SpawnEmitter(
         uint type,
@@ -465,6 +525,18 @@ public sealed class VolumetricEmitterPool
             shockPressure1: 0f,
             lifetime: 3.2f,
             priority: 9);
+
+        SpawnVortexRing(
+            center0: pos + new Vector3(0f, 0.8f, 0f),
+            axis: Vector3.Up,
+            majorRadius0: 2.0f * scale,
+            radialVel: 4.2f,
+            driftVel: 2.4f,
+            gamma: 42f * scale,
+            coreEpsilon: 1.6f * scale,
+            decayRate: 0.55f,
+            lifetime: 3.6f,
+            priority: 10);
     }
 
     public void EmitExplosiveHit(Vector3 pos, Vector3 normal, Color groundTint, WeaponVisualClass wClass, bool isRecoilless, bool isAirburst)
@@ -529,6 +601,22 @@ public sealed class VolumetricEmitterPool
                 lifetime: 0.26f,
                 priority: 7);
         }
+
+        if (isRecoilless || isAirburst || wClass is WeaponVisualClass.RocketSalvo or WeaponVisualClass.Explosive)
+        {
+            Vector3 ringAxis = normal.LengthSquared() > 1e-4f ? normal.Normalized() : Vector3.Up;
+            SpawnVortexRing(
+                center0: pos + ringAxis * 0.35f,
+                axis: ringAxis,
+                majorRadius0: 1.1f * scale,
+                radialVel: 3.2f,
+                driftVel: 1.8f,
+                gamma: 28f * scale,
+                coreEpsilon: 1.0f * scale,
+                decayRate: 0.70f,
+                lifetime: 2.1f,
+                priority: isRecoilless ? 8 : 6);
+        }
     }
 
     public void EmitMuzzleBreechPuff(Vector3 start, Vector3 end, Color groundTint, WeaponVisualClass wClass, bool isRecoilless)
@@ -580,6 +668,18 @@ public sealed class VolumetricEmitterPool
                 shockPressure1: 0f,
                 lifetime: 0.18f,
                 priority: 5);
+
+            SpawnVortexRing(
+                center0: start + dir * 0.4f,
+                axis: dir,
+                majorRadius0: 0.45f * scale,
+                radialVel: 1.8f,
+                driftVel: 3.2f,
+                gamma: 16f,
+                coreEpsilon: 0.55f,
+                decayRate: 0.85f,
+                lifetime: 0.75f,
+                priority: 6);
         }
     }
 
@@ -636,6 +736,18 @@ public sealed class VolumetricEmitterPool
             shockPressure1: 0f,
             lifetime: 2.2f,
             priority: 7);
+
+        SpawnVortexRing(
+            center0: pos + new Vector3(0f, 0.4f, 0f),
+            axis: Vector3.Up,
+            majorRadius0: 1.4f * scale,
+            radialVel: 3.6f,
+            driftVel: 2.0f,
+            gamma: 28f * scale,
+            coreEpsilon: 1.15f * scale,
+            decayRate: 0.65f,
+            lifetime: 2.1f,
+            priority: 9);
     }
 
     public void EmitOrdnanceTrailCapsule(Vector3 tailPos, Vector3 pos, Vector3 vel, Color accentCol, bool isRocket)
@@ -669,6 +781,21 @@ public sealed class VolumetricEmitterPool
             drag: 1.6f,
             buoyancy: 0.45f,
             priority: 4);
+
+        if (isRocket &&
+            ActiveVortexCount < 42 &&
+            !_vortices.HasRecentTubeNear(new System.Numerics.Vector3(segStart.X, segStart.Y, segStart.Z), maxDistance: 2.5f, maxAgeSec: 0.12f))
+        {
+            SpawnVortexTube(
+                posA: segStart,
+                posB: segEnd,
+                gamma: 14f,
+                coreEpsilon: 0.75f,
+                axialVel: -6.0f,
+                decayRate: 0.40f,
+                lifetime: 0.95f,
+                priority: 4);
+        }
     }
 
     public void EmitThermalPoolPlume(Vector3 pos, float radius, Color accentCol)
@@ -742,6 +869,22 @@ public sealed class VolumetricEmitterPool
             drag: 1.6f,
             buoyancy: 0.4f,
             priority: isContender ? 7 : 4);
+
+        Vector3 reentryA = podPos + upTrail * 0.8f;
+        Vector3 reentryB = podPos + upTrail * (4.5f * scale);
+        if (ActiveVortexCount < 44 &&
+            !_vortices.HasRecentTubeNear(new System.Numerics.Vector3(reentryA.X, reentryA.Y, reentryA.Z), maxDistance: 3.0f, maxAgeSec: 0.10f))
+        {
+            SpawnVortexTube(
+                posA: reentryA,
+                posB: reentryB,
+                gamma: isContender ? 18f : 12f,
+                coreEpsilon: 0.95f * scale,
+                axialVel: -8.0f,
+                decayRate: 0.55f,
+                lifetime: 0.45f,
+                priority: isContender ? 7 : 4);
+        }
     }
 
     public void EmitPodRetroPlume(Vector3 podBasePos, float agl, Color groundTint, bool isContender)
@@ -770,6 +913,21 @@ public sealed class VolumetricEmitterPool
             drag: 1.8f,
             buoyancy: 0.2f,
             priority: isContender ? 9 : 6);
+
+        Vector3 retroEnd = podBasePos - new Vector3(0f, jetLen, 0f);
+        if (ActiveVortexCount < 44 &&
+            !_vortices.HasRecentTubeNear(new System.Numerics.Vector3(podBasePos.X, podBasePos.Y, podBasePos.Z), maxDistance: 3.0f, maxAgeSec: 0.08f))
+        {
+            SpawnVortexTube(
+                posA: podBasePos,
+                posB: retroEnd,
+                gamma: isContender ? 20f : 14f,
+                coreEpsilon: 1.1f * scale,
+                axialVel: -10.0f,
+                decayRate: 0.70f,
+                lifetime: 0.30f,
+                priority: isContender ? 8 : 5);
+        }
 
         if (agl < 65f)
         {
@@ -853,6 +1011,19 @@ public sealed class VolumetricEmitterPool
             shockPressure1: 0f,
             lifetime: 0.35f,
             priority: 10);
+
+        Vector3 touchAxis = normal.LengthSquared() > 1e-4f ? normal.Normalized() : Vector3.Up;
+        SpawnVortexRing(
+            center0: pos + touchAxis * 0.6f,
+            axis: touchAxis,
+            majorRadius0: 3.2f,
+            radialVel: 6.5f,
+            driftVel: 1.4f,
+            gamma: 38f * (isContender ? 1.0f : 0.75f),
+            coreEpsilon: 1.4f * scale,
+            decayRate: 0.60f,
+            lifetime: 2.4f,
+            priority: isContender ? 10 : 7);
     }
 
     public void EmitBuildingCollapseDust(Vector3 pos, float radiusM, CgaMaterialClass matClass, bool isFullCollapse)
