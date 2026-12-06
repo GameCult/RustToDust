@@ -89,6 +89,8 @@ public partial class Main : Node3D
     private Vector3 _baseCamPos;
     private Vector3 _baseLookDir = Vector3.Forward;
     private bool _hasBaseCamPose;
+    private (float AimX, float AimY, float AimZ) _lastNormalAim;
+    private bool _hasLastNormalAim;
     private float _elapsedSeconds;
     private float _realElapsedSeconds;
     private long _lastRealFrameTick;
@@ -994,6 +996,7 @@ public partial class Main : Node3D
             _cameraZoom = 1.0f;
             _lastCamChassisId = null;
             _hasBaseCamPose = false;
+            _hasLastNormalAim = false;
             _camJuice.Reset();
             _killShotCam.Reset();
             Engine.TimeScale = 1.0;
@@ -1820,7 +1823,7 @@ public partial class Main : Node3D
             _frameEvents,
             _session,
             _realElapsedSeconds,
-            _graphicsSettings.KillShotCamEnabled,
+            _graphicsSettings.KillShotCamEnabled && _screenMode == ClientScreenMode.InMatch,
             MeasureKillCamRayClearance);
 
         var local = _session.LocalContender;
@@ -2028,6 +2031,23 @@ public partial class Main : Node3D
     {
         var local = Session.LocalContender;
         bool inPod = local.IsInDropPod;
+        if (_killShotCam.IsActive)
+        {
+            var (frozenX, frozenY, frozenZ) = _hasLastNormalAim
+                ? _lastNormalAim
+                : (local.X + MathF.Sin(_cameraYaw) * 40f, local.Y, local.Z + MathF.Cos(_cameraYaw) * 40f);
+            return new PlayerInput(
+                Throttle: 0f,
+                Steer: 0f,
+                AimWorldX: frozenX,
+                AimWorldZ: frozenZ,
+                Fire: false,
+                InteractPickup: false,
+                Brake: false,
+                AimWorldY: frozenY,
+                VerticalThrottle: 0f);
+        }
+
         var (aimX, aimY, aimZ) = inPod
             ? (local.X + MathF.Sin(_cameraYaw) * 120f, local.Y - 40f, local.Z + MathF.Cos(_cameraYaw) * 120f)
             : ComputeCenterScreenAim();
@@ -2118,14 +2138,36 @@ public partial class Main : Node3D
     private (float AimX, float AimY, float AimZ) ComputeCenterScreenAim()
     {
         var player = Session.LocalContender;
+        if (_killShotCam.IsActive && _hasLastNormalAim)
+        {
+            return _lastNormalAim;
+        }
+
         var spec = player.Grid.Spec;
         Vector2 screenSize = GetViewport().GetVisibleRect().Size;
         if (screenSize.X < 2f || screenSize.Y < 2f)
         {
-            return (
+            var fallback = (
                 player.X + MathF.Sin(_cameraYaw) * 40f,
                 player.Y,
                 player.Z + MathF.Cos(_cameraYaw) * 40f);
+            if (!_killShotCam.IsActive)
+            {
+                _lastNormalAim = fallback;
+                _hasLastNormalAim = true;
+            }
+            return fallback;
+        }
+
+        (float AimX, float AimY, float AimZ) RecordAim(float ax, float ay, float az)
+        {
+            var res = (ax, ay, az);
+            if (!_killShotCam.IsActive)
+            {
+                _lastNormalAim = res;
+                _hasLastNormalAim = true;
+            }
+            return res;
         }
 
         Vector2 center = screenSize * 0.5f;
@@ -2214,16 +2256,16 @@ public partial class Main : Node3D
 
         if (hasTerrainHit && terrainDist <= boxDist)
         {
-            return (tx, ty, tz);
+            return RecordAim(tx, ty, tz);
         }
 
         if (hasBoxHit)
         {
-            return (boxHitPt.X, boxHitPt.Y, boxHitPt.Z);
+            return RecordAim(boxHitPt.X, boxHitPt.Y, boxHitPt.Z);
         }
 
         Vector3 farPt = rayOrigin + rayDir * 320f;
-        return (farPt.X, farPt.Y, farPt.Z);
+        return RecordAim(farPt.X, farPt.Y, farPt.Z);
     }
 
     private void UpdateCamera(float dt, float alpha)
@@ -2252,7 +2294,7 @@ public partial class Main : Node3D
             float safeBackDist = _killShotCam.OrbitDistanceMeters;
             if (CastStaticCameraRay(pivot, backDir, safeBackDist, out float backHitDist))
             {
-                safeBackDist = MathF.Max(2.2f, MathF.Min(safeBackDist, SafeCameraPullbackDist(backHitDist)));
+                safeBackDist = MathF.Min(safeBackDist, SafeCameraPullbackDist(backHitDist));
             }
 
             camPos = pivot + backDir * safeBackDist;
@@ -2269,16 +2311,16 @@ public partial class Main : Node3D
                 Vector3 pivotToCamDir = pivotToCam / pivotToCamDist;
                 if (CastStaticCameraRay(pivot, pivotToCamDir, pivotToCamDist, out float wallHitDist))
                 {
-                    camPos = pivot + pivotToCamDir * MathF.Max(2.0f, SafeCameraPullbackDist(wallHitDist));
+                    camPos = pivot + pivotToCamDir * SafeCameraPullbackDist(wallHitDist);
                 }
             }
 
             Vector3 aimTarget = pivot + Vector3.Up * 0.65f;
-            lookDir = (aimTarget - camPos).Normalized();
-            if (lookDir.LengthSquared() < 1e-4f)
-            {
-                lookDir = initialLookDir;
-            }
+            Vector3 toTarget = aimTarget - camPos;
+            float horizSq = toTarget.X * toTarget.X + toTarget.Z * toTarget.Z;
+            lookDir = (horizSq > 0.04f && toTarget.LengthSquared() > 1e-4f)
+                ? toTarget.Normalized()
+                : initialLookDir;
             Vector3 rightCandidate = lookDir.Cross(Vector3.Up);
             if (rightCandidate.LengthSquared() > 1e-4f)
             {

@@ -72,6 +72,7 @@ public sealed class KillShotCamController
 
     public const float SoloMouseGraceRealSec = 0.25f;
     public const float MouseCancelThresholdPx = 4.0f;
+    public const float MaxWreckTrackStepMeters = 25.0f;
 
     public const float InitialAzimuthOffsetDeg = 38.0f;
     public const float SweepAzimuthDeg = 32.0f;
@@ -476,12 +477,16 @@ public sealed class KillShotCamController
             return;
         }
 
-        if (TryResolveTargetPose(session, TargetKind, TargetId, alpha, out Vector3 pivot, out float orbitDist))
+        if (TryResolveTargetPose(session, TargetKind, TargetId, alpha, requireDead: true, out Vector3 pivot, out float orbitDist))
         {
-            AnchorPos = pivot;
-            OrbitDistanceMeters = orbitDist;
+            float maxStepSq = MaxWreckTrackStepMeters * MaxWreckTrackStepMeters;
+            if ((pivot - AnchorPos).LengthSquared() <= maxStepSq)
+            {
+                AnchorPos = pivot;
+                OrbitDistanceMeters = orbitDist;
+            }
         }
-        else
+        else if (!TargetExists(session, TargetKind, TargetId))
         {
             Cancel(KillShotCamCancelReason.TargetInvalid, realTimeSec);
             return;
@@ -546,11 +551,42 @@ public sealed class KillShotCamController
         return false;
     }
 
+    private static bool TargetExists(IClientArenaSession session, KillCamTargetKind kind, int targetId)
+    {
+        var state = session.ViewState;
+        if (kind == KillCamTargetKind.Contender)
+        {
+            return targetId >= 0 && targetId < state.Contenders.Count;
+        }
+        if (kind == KillCamTargetKind.Spectator)
+        {
+            var specs = state.Spectators.Spectators;
+            for (int i = 0; i < specs.Count; i++)
+            {
+                if (specs[i].Id == targetId)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private static bool TryResolveTargetPose(
         IClientArenaSession session,
         KillCamTargetKind kind,
         int targetId,
         float alpha,
+        out Vector3 pivot,
+        out float orbitDist) =>
+        TryResolveTargetPose(session, kind, targetId, alpha, requireDead: false, out pivot, out orbitDist);
+
+    private static bool TryResolveTargetPose(
+        IClientArenaSession session,
+        KillCamTargetKind kind,
+        int targetId,
+        float alpha,
+        bool requireDead,
         out Vector3 pivot,
         out float orbitDist)
     {
@@ -565,6 +601,13 @@ public sealed class KillShotCamController
             }
 
             var c = state.Contenders[targetId];
+            if (requireDead && (c.Alive || c.IsInDropPod))
+            {
+                pivot = Vector3.Zero;
+                orbitDist = 9.0f;
+                return false;
+            }
+
             var (pos, _, _) = session.GetInterpolatedContenderPose(targetId, alpha);
             float groundY = state.Terrain.SampleHeight(pos.X, pos.Z);
             pivot = new Vector3(pos.X, MathF.Max(groundY + 1.8f, pos.Y), pos.Z);
@@ -587,7 +630,7 @@ public sealed class KillShotCamController
                     break;
                 }
             }
-            if (found is null)
+            if (found is null || (requireDead && found.Alive))
             {
                 pivot = Vector3.Zero;
                 orbitDist = 9.0f;

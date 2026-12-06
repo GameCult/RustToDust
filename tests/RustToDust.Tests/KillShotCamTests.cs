@@ -428,6 +428,7 @@ public sealed class KillShotCamTests
         var victim = session.ViewState.Contenders[1];
         victim.X = 0f;
         victim.Z = 40f;
+        victim.Lifecycle = ContenderLifecycle.Eliminated;
 
         var cam = new KillShotCamController();
         // Force minus side (-38 deg) to have longer clearance
@@ -455,5 +456,66 @@ public sealed class KillShotCamTests
         Assert.Equal(48f, cam.AnchorPos.Z, precision: 2);
         Assert.NotEqual(startAz, cam.OrbitAzimuthRad);
         Assert.True(cam.FovOffsetDeg > -8.0f && cam.FovOffsetDeg < 0f);
+    }
+
+    [Fact]
+    public void VictimRespawnMidOrbit_FreezesAnchorOnWreck_InsteadOfTeleportingToDropPod()
+    {
+        var session = new FakeClientSession(NetworkMode.Solo);
+        var victim = session.ViewState.Contenders[1];
+        victim.X = 18f;
+        victim.Z = 75f;
+        victim.Y = session.ViewState.Terrain.SampleHeight(victim.X, victim.Z) + victim.Grid.Spec.HalfHeight;
+        victim.Lifecycle = ContenderLifecycle.Eliminated;
+
+        var cam = new KillShotCamController();
+        cam.ConsumeEvents(
+            new ISimEvent[] { new ContenderEliminatedEvent { KillerId = 0, VictimId = 1, IsSpectatorKiller = false } },
+            session,
+            realTimeSec: 10.0f,
+            enabled: true);
+        Assert.True(cam.IsActive);
+
+        cam.Step(0.20f, session, realTimeSec: 10.20f);
+        Vector3 wreckAnchor = cam.AnchorPos;
+
+        // Simulate DropWave respawning the killed contender into an orbital drop pod at 1,620m AGL
+        victim.Lifecycle = ContenderLifecycle.Deploying;
+        victim.X = -220f;
+        victim.Y = 1620f;
+        victim.Z = 310f;
+
+        cam.Step(0.20f, session, realTimeSec: 10.40f);
+        Assert.True(cam.IsActive);
+        float drift = Vector3.Distance(cam.AnchorPos, wreckAnchor);
+        Assert.True(drift < 0.01f, $"Expected AnchorPos frozen on wreck when victim respawns, drifted {drift:F2}m");
+    }
+
+    [Fact]
+    public void DisabledOrPausedKill_DoesNotBurnCooldown_WhenReEnabledImmediately()
+    {
+        var session = new FakeClientSession(NetworkMode.Solo);
+        var victim = session.ViewState.Contenders[1];
+        victim.X = 50f;
+        victim.Z = 0f;
+        victim.Lifecycle = ContenderLifecycle.Eliminated;
+
+        var cam = new KillShotCamController();
+        cam.ConsumeEvents(
+            new ISimEvent[] { new ContenderEliminatedEvent { KillerId = 0, VictimId = 1, IsSpectatorKiller = false } },
+            session,
+            realTimeSec: 10.0f,
+            enabled: false);
+        Assert.False(cam.IsActive);
+        Assert.Equal(0, cam.ActivationCount);
+
+        var patron = session.ViewState.Spectators.Spectators.First(s => s.Tier == SpectatorTier.Patron);
+        cam.ConsumeEvents(
+            new ISimEvent[] { new SpectatorDestroyedEvent { SpectatorId = patron.Id, KillerContenderId = 0 } },
+            session,
+            realTimeSec: 10.10f,
+            enabled: true);
+        Assert.True(cam.IsActive);
+        Assert.Equal(1, cam.ActivationCount);
     }
 }
