@@ -76,6 +76,9 @@ namespace RustToDust.Net
         private long _outLatestSeq = 1;
         private long _outSchemaSeq = 1;
         private uint _lastSnapshotSeq;
+        private uint _lastCorePvsSimTick;
+        private LockedTargetTelemetryEvent? _sameFrameTelemetry;
+        private uint _sameFrameTelemetryTick;
         private uint _lastOrbitSeq;
         private uint _lastRadarSeq;
         private int _localContenderId;
@@ -665,6 +668,9 @@ namespace RustToDust.Net
                 });
             }
 
+            _sameFrameTelemetry = null;
+            _sameFrameTelemetryTick = 0;
+
             int loops = 0;
             while (loops < 256)
             {
@@ -707,6 +713,9 @@ namespace RustToDust.Net
                     HandleLatestFrame(rt.Payload.Span);
                 }
             }
+
+            _sameFrameTelemetry = null;
+            _sameFrameTelemetryTick = 0;
 
             if (_joined && _conn.Connected && _viewState.Phase == MatchPhase.Lobby && (nowUtcMs - _lastKeepaliveUtcMs) >= 1000)
             {
@@ -877,6 +886,9 @@ namespace RustToDust.Net
             _localContenderId = localContenderId;
             _matchGeneration = dto.MatchGeneration;
             _lastSnapshotSeq = 0;
+            _lastCorePvsSimTick = 0;
+            _sameFrameTelemetry = null;
+            _sameFrameTelemetryTick = 0;
             _lastOrbitSeq = 0;
             _lastRadarSeq = 0;
             _interactSeq = 0;
@@ -1749,6 +1761,28 @@ namespace RustToDust.Net
             s.VelX = ns.Vel.X; s.VelY = ns.Vel.Y; s.VelZ = ns.Vel.Z;
             if (ns.Snap) _spectatorTimeline[ns.Id].Clear();
             PushPoseSample(_spectatorTimeline[ns.Id], simTime, ns.Pos, ns.Rot, ns.Vel);
+
+            if (_localContenderId >= 0 && _localContenderId < _viewState.Contenders.Count)
+            {
+                var tl = LocalContender.TargetLock;
+                if (tl.LockedStableId != 0 &&
+                    tl.HasLiveLos &&
+                    tl.Kind == TargetKind.Spectator &&
+                    tl.EntityId == s.Id)
+                {
+                    tl.LastKnownX = s.X;
+                    tl.LastKnownY = s.Y;
+                    tl.LastKnownZ = s.Z;
+                    tl.LastKnownVelX = s.VelX;
+                    tl.LastKnownVelY = s.VelY;
+                    tl.LastKnownVelZ = s.VelZ;
+                    if (s.Grid.MaxCoreHp > 0f)
+                    {
+                        tl.LastKnownCoreHp = s.Grid.CoreHp;
+                        tl.LastKnownMaxCoreHp = s.Grid.MaxCoreHp;
+                    }
+                }
+            }
         }
 
         private void ApplyRadarContacts(DecodedRadarContactsSnapshot radar)
@@ -1970,7 +2004,7 @@ namespace RustToDust.Net
                         }
                         break;
                     case LockedTargetTelemetryEvent tel:
-                        ApplyLockedTargetTelemetry(LocalContender, tel);
+                        ApplyLockedTargetTelemetry(LocalContender, tel, batch.SimTick);
                         break;
                 }
                 _pendingClientEvents.Add(batch.Events[i]);
@@ -2224,11 +2258,14 @@ namespace RustToDust.Net
 
         private void ApplyReplicatedTargetLockFromCorePvs(ContenderState local, DecodedCorePvsSnapshot pkt)
         {
+            _lastCorePvsSimTick = pkt.SimTick;
             var tl = local.TargetLock;
             tl.IncomingMissileLock = (pkt.TargetLockFlags & 0x02) != 0;
 
             if (pkt.AuthoritativeLockedTargetStableId == 0)
             {
+                _sameFrameTelemetry = null;
+                _sameFrameTelemetryTick = 0;
                 if (tl.LockedStableId != 0)
                 {
                     tl.Clear();
@@ -2300,34 +2337,46 @@ namespace RustToDust.Net
                     tl.LastKnownVelX = ns.Vel.X;
                     tl.LastKnownVelY = ns.Vel.Y;
                     tl.LastKnownVelZ = ns.Vel.Z;
+                    var specs = _viewState.Spectators.Spectators;
+                    if (tl.EntityId >= 0 && tl.EntityId < specs.Count && specs[tl.EntityId].Grid.MaxCoreHp > 0f && tl.LastKnownMaxCoreHp <= 0f)
+                    {
+                        tl.LastKnownCoreHp = specs[tl.EntityId].Grid.CoreHp;
+                        tl.LastKnownMaxCoreHp = specs[tl.EntityId].Grid.MaxCoreHp;
+                    }
                     break;
                 }
             }
+
+            if (_sameFrameTelemetry is { } pendingTel &&
+                pendingTel.TargetStableId == tl.LockedStableId &&
+                _sameFrameTelemetryTick >= pkt.SimTick)
+            {
+                ApplyLockedTargetTelemetry(local, pendingTel, _sameFrameTelemetryTick);
+                _sameFrameTelemetry = null;
+                _sameFrameTelemetryTick = 0;
+            }
         }
 
-        private void ApplyLockedTargetTelemetry(ContenderState local, LockedTargetTelemetryEvent tel)
+        private void ApplyLockedTargetTelemetry(ContenderState local, LockedTargetTelemetryEvent tel, uint simTick)
         {
             if (tel.TargetStableId == 0)
             {
                 return;
             }
             var tl = local.TargetLock;
-            // Accept if matching active live-LOS lock, or if arriving just before CorePvs for this new lock.
-            if (tl.LockedStableId != 0 && (tl.LockedStableId != tel.TargetStableId || !tl.HasLiveLos))
-            {
-                return;
-            }
-
+            // CorePvs is the sole authority for LockedStableId: NEVER re-arm a cleared lock from telemetry!
             if (tl.LockedStableId == 0)
             {
-                tl.LockedStableId = tel.TargetStableId;
-                tl.HasLiveLos = true;
-                tl.LosLostGraceRemaining = TargetLockState.DefaultLosLostGraceSeconds;
-                if (TargetStableIds.TryDecode(tel.TargetStableId, out var kind, out int entId))
+                if (simTick > _lastCorePvsSimTick)
                 {
-                    tl.Kind = kind;
-                    tl.EntityId = entId;
+                    _sameFrameTelemetry = tel;
+                    _sameFrameTelemetryTick = simTick;
                 }
+                return;
+            }
+            if (tl.LockedStableId != tel.TargetStableId || !tl.HasLiveLos)
+            {
+                return;
             }
 
             tl.LastKnownName = tel.Name ?? string.Empty;

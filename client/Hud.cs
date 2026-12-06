@@ -184,6 +184,8 @@ public partial class Hud : CanvasLayer
     private string _cachedInteractLabel = "E";
     private string _cachedCrateHint = "Press [E] near crates.";
     private string _cachedNetSuffix = "  •  [F9] NET";
+    private string _cachedOutcomeNewDrop = "[F5] New Drop";
+    private string _cachedOutcomeRedeploy = "[F5] Redeploy";
     private Label? _netTitleLabel;
 
     private IClientArenaSession? _latestSession;
@@ -247,6 +249,9 @@ public partial class Hud : CanvasLayer
         string alpha = bindings.FormatShortLabel(InputActionId.AlphaStrike);
         string g46 = (g4 == "4" && g5 == "5" && g6 == "6") ? "4-6" : $"{g4}/{g5}/{g6}";
         _cachedWgFooter = $"{g1}/{g2}/{g3} {g46}  {alpha}:ALPHA  •  HDR:CHAIN";
+        string newMatchKey = bindings.FormatShortLabel(InputActionId.NewMatch);
+        _cachedOutcomeNewDrop = $"[{newMatchKey}] New Drop";
+        _cachedOutcomeRedeploy = $"[{newMatchKey}] Redeploy";
         if (_netTitleLabel is not null)
         {
             _netTitleLabel.Text = $"MULTIPLAYER LINK  [{netKey}]";
@@ -1593,8 +1598,8 @@ public partial class Hud : CanvasLayer
             ReadOnlySpan<char> warnTxt = "INCOMING LOCK";
             float ww = _hbCanvas.MeasureTextWidth(warnTxt, 11.5f, wght: 700f);
             Color warnCol = new(RedCol.R, RedCol.G, RedCol.B, pulse);
-            _hbCanvas.DrawText(warnTxt, center.X - ww * 0.5f + 1f, center.Y - 35f, 11.5f, ShadowCol, wght: 700f);
-            _hbCanvas.DrawText(warnTxt, center.X - ww * 0.5f, center.Y - 36f, 11.5f, warnCol, wght: 700f);
+            _hbCanvas.DrawText(warnTxt, center.X - ww * 0.5f + 1f, center.Y - 61f, 11.5f, ShadowCol, wght: 700f);
+            _hbCanvas.DrawText(warnTxt, center.X - ww * 0.5f, center.Y - 62f, 11.5f, warnCol, wght: 700f);
         }
 
         if (!player.Alive)
@@ -2311,7 +2316,7 @@ public partial class Hud : CanvasLayer
         {
             accent = OliveCol;
             title = "VICTORY — LAST RIG STANDING";
-            sub = net.Mode == NetworkMode.RemoteClient ? "Next round starting soon..." : "[R] New Drop";
+            sub = net.Mode == NetworkMode.RemoteClient ? "Next round starting soon..." : _cachedOutcomeNewDrop;
         }
         else if (outcome == ClientMatchOutcome.Defeat)
         {
@@ -2319,7 +2324,7 @@ public partial class Hud : CanvasLayer
             title = !player.Alive ? "CHASSIS DESTROYED" : "MATCH COMPLETED — DEFEAT";
             sub = net.Mode == NetworkMode.RemoteClient
                 ? (state.Phase == MatchPhase.Completed ? "Waiting for server next round..." : "Spectating live match...")
-                : "[R] Redeploy";
+                : _cachedOutcomeRedeploy;
         }
         else
         {
@@ -2378,6 +2383,8 @@ public partial class Hud : CanvasLayer
         Vector2 center = viewSize * 0.5f;
         float halfW = MathF.Max(16f, center.X - BorderPad);
         float halfH = MathF.Max(16f, center.Y - BorderPad);
+        Span<Rect2> placedBadges = stackalloc Rect2[8];
+        int placedBadgeCount = 0;
 
         // 1. Allied squad chevrons (only when SquadSize > 1: Solo vs Trio mutual exclusion)
         if (state.SquadSize > 1)
@@ -2428,8 +2435,10 @@ public partial class Hud : CanvasLayer
                     Vector2 dir = ComputeOffscreenDirection(camLocal);
                     Vector2 edge = ComputeSafeEdgePos(center, halfW, halfH, dir);
                     float angle = MathF.Atan2(dir.Y, dir.X);
-                    _hbCanvas.DrawDirectionalArrow(edge.X, edge.Y, 13f, angle, new Color(AlliedCol.R, AlliedCol.G, AlliedCol.B, 0.88f));
+                    float labelW = _hbCanvas.MeasureTextWidth(label, 10.5f, wght: 550f);
                     Vector2 textPos = ComputeInwardLabelPos(edge, dir, viewSize, label);
+                    ResolveOffscreenBadgeOverlap(ref edge, ref textPos, labelW, dir, viewSize, placedBadges, ref placedBadgeCount);
+                    _hbCanvas.DrawDirectionalArrow(edge.X, edge.Y, 13f, angle, new Color(AlliedCol.R, AlliedCol.G, AlliedCol.B, 0.88f));
                     _hbCanvas.DrawText(label, textPos.X, textPos.Y, 10.5f, new Color(AlliedCol.R, AlliedCol.G, AlliedCol.B, 0.90f), wght: 550f);
                 }
             }
@@ -2530,7 +2539,7 @@ public partial class Hud : CanvasLayer
             int count = Math.Min(_offscreenHostiles.Count, MaxOffscreenHostileArrows);
             for (int i = 0; i < count; i++)
             {
-                EmitOffscreenArrow(_offscreenHostiles[i], viewSize, center, halfW, halfH);
+                EmitOffscreenArrow(_offscreenHostiles[i], viewSize, center, halfW, halfH, placedBadges, ref placedBadgeCount);
             }
         }
     }
@@ -2908,15 +2917,18 @@ public partial class Hud : CanvasLayer
             || rect.Intersects(_weaponGroupsRect);
     }
 
-    private void EmitOffscreenArrow(OffscreenMarker m, Vector2 viewSize, Vector2 center, float halfW, float halfH)
+    private void EmitOffscreenArrow(
+        OffscreenMarker m,
+        Vector2 viewSize,
+        Vector2 center,
+        float halfW,
+        float halfH,
+        Span<Rect2> placedBadges,
+        ref int placedBadgeCount)
     {
         Vector2 dir = ComputeOffscreenDirection(m.CamLocal);
         Vector2 edge = ComputeSafeEdgePos(center, halfW, halfH, dir);
         float angle = MathF.Atan2(dir.Y, dir.X);
-
-        _hbCanvas.DrawDirectionalArrow(edge.X, edge.Y, 18f, angle, new Color(0.04f, 0.05f, 0.04f, 0.74f));
-        Color arrowCol = new(m.Color.R, m.Color.G, m.Color.B, 0.94f);
-        _hbCanvas.DrawDirectionalArrow(edge.X, edge.Y, 14.5f, angle, arrowCol);
 
         SpanWriter sw = new(_scratch);
         sw.AppendFloat(m.Distance, "F0");
@@ -2926,9 +2938,108 @@ public partial class Hud : CanvasLayer
             sw.Append(" !");
         }
         ReadOnlySpan<char> label = sw.Span;
+        float labelW = _hbCanvas.MeasureTextWidth(label, 10.5f, wght: 600f);
         Vector2 textPos = ComputeInwardLabelPos(edge, dir, viewSize, label);
+        ResolveOffscreenBadgeOverlap(ref edge, ref textPos, labelW, dir, viewSize, placedBadges, ref placedBadgeCount);
+
+        _hbCanvas.DrawDirectionalArrow(edge.X, edge.Y, 18f, angle, new Color(0.04f, 0.05f, 0.04f, 0.74f));
+        Color arrowCol = new(m.Color.R, m.Color.G, m.Color.B, 0.94f);
+        _hbCanvas.DrawDirectionalArrow(edge.X, edge.Y, 14.5f, angle, arrowCol);
         _hbCanvas.DrawText(label, textPos.X + 1f, textPos.Y + 1f, 10.5f, ShadowCol, wght: 600f);
         _hbCanvas.DrawText(label, textPos.X, textPos.Y, 10.5f, arrowCol, wght: 600f);
+    }
+
+    private void ResolveOffscreenBadgeOverlap(
+        ref Vector2 edge,
+        ref Vector2 textPos,
+        float labelW,
+        Vector2 dir,
+        Vector2 viewSize,
+        Span<Rect2> placed,
+        ref int placedCount)
+    {
+        Vector2 origEdge = edge;
+        Vector2 origText = textPos;
+        Rect2 bestBounds = MakeOffscreenBadgeBounds(edge, textPos, labelW);
+
+        if (HasOffscreenBadgeConflict(bestBounds, placed, placedCount))
+        {
+            Vector2 tangent = new(-dir.Y, dir.X);
+            if (tangent.LengthSquared() < 1e-4f) tangent = Vector2.Right;
+            else tangent = tangent.Normalized();
+            Vector2 inward = dir.LengthSquared() < 1e-4f ? Vector2.Up : -dir.Normalized();
+
+            float hStep = MathF.Max(labelW + 16f, 84f);
+            float vStep = 24f;
+            const int tangCount = 7;
+
+            bool resolved = false;
+            for (int r = 0; r <= 3 && !resolved; r++)
+            {
+                for (int s = 0; s < tangCount; s++)
+                {
+                    if (r == 0 && s == 0) continue;
+                    Vector2 offset = tangent * (GetOffscreenTangentMult(s) * hStep) + inward * (r * vStep);
+                    Vector2 candEdge = origEdge + offset;
+                    Vector2 candText = origText + offset;
+                    if (candEdge.X < 18f || candEdge.X > viewSize.X - 18f ||
+                        candEdge.Y < 18f || candEdge.Y > viewSize.Y - 18f ||
+                        candText.X < 8f || candText.X + labelW > viewSize.X - 8f ||
+                        candText.Y < 16f || candText.Y > viewSize.Y - 8f)
+                    {
+                        continue;
+                    }
+                    Rect2 candBounds = MakeOffscreenBadgeBounds(candEdge, candText, labelW);
+                    if (!HasOffscreenBadgeConflict(candBounds, placed, placedCount))
+                    {
+                        edge = candEdge;
+                        textPos = candText;
+                        bestBounds = candBounds;
+                        resolved = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (placedCount < placed.Length)
+        {
+            placed[placedCount++] = bestBounds;
+        }
+    }
+
+    private static float GetOffscreenTangentMult(int idx) => idx switch
+    {
+        1 => -1f,
+        2 => 1f,
+        3 => -2f,
+        4 => 2f,
+        5 => -0.5f,
+        6 => 0.5f,
+        _ => 0f
+    };
+
+    private bool HasOffscreenBadgeConflict(Rect2 bounds, Span<Rect2> placed, int placedCount)
+    {
+        if (IntersectsStaticHudPanel(bounds) || bounds.Intersects(_chyronRect.Grow(8f)))
+        {
+            return true;
+        }
+        for (int i = 0; i < placedCount; i++)
+        {
+            if (bounds.Intersects(placed[i]))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static Rect2 MakeOffscreenBadgeBounds(Vector2 edge, Vector2 textPos, float labelW)
+    {
+        Rect2 arrowBox = new(edge.X - 16f, edge.Y - 16f, 32f, 32f);
+        Rect2 labelBox = new(textPos.X - 4f, textPos.Y - 13f, labelW + 8f, 18f);
+        return arrowBox.Merge(labelBox);
     }
 
     private static Vector2 ComputeOffscreenDirection(System.Numerics.Vector3 camLocal)
@@ -2974,16 +3085,18 @@ public partial class Hud : CanvasLayer
         float ty = MathF.Abs(dir.Y) > 1e-4f ? halfH / MathF.Abs(dir.Y) : float.PositiveInfinity;
         float tBest = MathF.Min(tx, ty);
 
-        Span<Rect2> avoid = stackalloc Rect2[5]
+        Span<Rect2> avoid = stackalloc Rect2[6]
         {
             _topLeftRect,
             _topRightRect,
             _bottomLeftRect,
-            _chyronRect,
-            _weaponGroupsRect
+            _chyronRect.Grow(8f),
+            _weaponGroupsRect,
+            _targetPanelRect
         };
         for (int i = 0; i < avoid.Length; i++)
         {
+            if (i == 5 && !_targetPanelVisible) continue;
             Rect2 r = avoid[i].Grow(PanelAvoidPad);
             if (r.HasPoint(center)) continue;
             if (TryRayEnterRect(center, dir, r, out float tEnter) && tEnter > 24f && tEnter < tBest)

@@ -28,10 +28,12 @@ public sealed partial class ServerBrowser : CanvasLayer
         public required int MaxHumans;
         public required string Phase;
         public required bool IsLocalProbe;
+        public int ProtocolVersion = ServerMatchHost.ProtocolVersion;
         public int? PingMs;
         public bool TimedOut;
         public bool Probing = true;
         public bool Disposed;
+        public bool IsProtocolCompatible => ProtocolVersion == ServerMatchHost.ProtocolVersion;
 
         public Button? RowButton;
         public Label? NameLabel;
@@ -245,6 +247,7 @@ public sealed partial class ServerBrowser : CanvasLayer
                 MaxHumans = s.MaxHumans > 0 ? s.MaxHumans : 12,
                 Phase = FormatPhase(s.Phase),
                 IsLocalProbe = false,
+                ProtocolVersion = s.ProtocolVersion > 0 ? s.ProtocolVersion : ServerMatchHost.ProtocolVersion,
                 Probing = true
             };
             AddRowWidget(row);
@@ -265,6 +268,7 @@ public sealed partial class ServerBrowser : CanvasLayer
                 {
                     row.PingMs = result.RttMs;
                     row.TimedOut = false;
+                    row.ProtocolVersion = summary.ProtocolVersion;
                     if (!string.IsNullOrWhiteSpace(summary.ServerName))
                     {
                         row.Name = row.IsLocalProbe
@@ -291,6 +295,7 @@ public sealed partial class ServerBrowser : CanvasLayer
                     }
                 }
                 SyncRowVisual(row);
+                UpdateJoinButtonState();
             });
         }
         catch (OperationCanceledException)
@@ -646,19 +651,23 @@ public sealed partial class ServerBrowser : CanvasLayer
         row.RowButton.AddThemeStyleboxOverride("pressed", hover);
         row.RowButton.AddThemeStyleboxOverride("focus", hover);
 
+        bool incompatible = !row.Probing && !row.TimedOut && !row.IsProtocolCompatible;
         row.NameLabel!.Text = row.Name;
-        row.NameLabel.AddThemeColorOverride("font_color", row.TimedOut && row.IsLocalProbe ? ImperialChrome.TextMuted : ImperialChrome.TextLight);
+        row.NameLabel.AddThemeColorOverride("font_color", (incompatible || (row.TimedOut && row.IsLocalProbe)) ? ImperialChrome.TextMuted : ImperialChrome.TextLight);
         row.MapLabel!.Text = row.Map;
         row.PlayersLabel!.Text = $"{row.Humans}/{row.MaxHumans}";
-        row.PhaseLabel!.Text = row.Phase;
+        string displayPhase = incompatible ? $"v{row.ProtocolVersion} (INCOMPATIBLE)" : row.Phase;
+        row.PhaseLabel!.Text = displayPhase;
 
-        Color phaseCol = row.Phase switch
-        {
-            "LOBBY" => ImperialChrome.OliveCol,
-            "IN-MATCH" => ImperialChrome.GoldCol,
-            "OFFLINE" => ImperialChrome.TextMuted,
-            _ => ImperialChrome.CyanCol
-        };
+        Color phaseCol = incompatible
+            ? ImperialChrome.RedCol
+            : row.Phase switch
+            {
+                "LOBBY" => ImperialChrome.OliveCol,
+                "IN-MATCH" => ImperialChrome.GoldCol,
+                "OFFLINE" => ImperialChrome.TextMuted,
+                _ => ImperialChrome.CyanCol
+            };
         row.PhaseLabel.AddThemeColorOverride("font_color", phaseCol);
 
         if (row.Probing)
@@ -684,16 +693,36 @@ public sealed partial class ServerBrowser : CanvasLayer
     private void UpdateJoinButtonState()
     {
         if (_joinBtn is null) return;
-        _joinBtn.Disabled = string.IsNullOrEmpty(_selectedKey);
+        ServerRowModel? selectedRow = null;
+        if (!string.IsNullOrEmpty(_selectedKey))
+        {
+            for (int i = 0; i < _rows.Count; i++)
+            {
+                if (string.Equals(_rows[i].Key, _selectedKey, StringComparison.Ordinal))
+                {
+                    selectedRow = _rows[i];
+                    break;
+                }
+            }
+        }
+        bool incompatible = selectedRow is not null && !selectedRow.Probing && !selectedRow.TimedOut && !selectedRow.IsProtocolCompatible;
+        _joinBtn.Disabled = selectedRow is null || incompatible;
     }
 
     private void JoinSelected()
     {
         for (int i = 0; i < _rows.Count; i++)
         {
-            if (string.Equals(_rows[i].Key, _selectedKey, StringComparison.Ordinal))
+            var row = _rows[i];
+            if (string.Equals(row.Key, _selectedKey, StringComparison.Ordinal))
             {
-                string ep = $"{_rows[i].Host}:{_rows[i].Port}";
+                if (!row.Probing && !row.TimedOut && !row.IsProtocolCompatible)
+                {
+                    SetError($"Server uses protocol v{row.ProtocolVersion}; this client requires v{ServerMatchHost.ProtocolVersion}.");
+                    return;
+                }
+                SetError(null);
+                string ep = $"{row.Host}:{row.Port}";
                 JoinRequested?.Invoke(ep, _callsign);
                 return;
             }

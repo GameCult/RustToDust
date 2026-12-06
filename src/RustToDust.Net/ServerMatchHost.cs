@@ -13,6 +13,7 @@ namespace RustToDust.Net
 {
     public sealed class ServerMatchHost : IDisposable
     {
+        public const ushort ProtocolVersion = 2;
         public const long IdleTimeoutMs = 5000;
 
         private sealed class ConnectedPeer
@@ -634,7 +635,7 @@ namespace RustToDust.Net
                     {
                         var summary = new ServerPingSummary(
                             clientNonce,
-                            ProtocolVersion: 2,
+                            ProtocolVersion: ProtocolVersion,
                             MapKind: _session.State.MapKind,
                             Phase: _session.State.Phase,
                             Humans: (byte)Math.Clamp(ConnectedHumanCount, 0, byte.MaxValue),
@@ -929,6 +930,15 @@ namespace RustToDust.Net
 
         private void HandleJoin(CultNetRudpSocketServerPeer transportPeer, string epKey, JoinReqMsg join, long nowUtcMs)
         {
+            if (!string.Equals(join.ClientVersion, JoinReqMsg.CurrentClientVersion, StringComparison.Ordinal))
+            {
+                SendSchemaRaw(transportPeer, new JoinRejectedMsg
+                {
+                    Reason = $"Client version mismatch (got '{join.ClientVersion ?? string.Empty}', expected '{JoinReqMsg.CurrentClientVersion}', protocol v{ProtocolVersion})."
+                });
+                return;
+            }
+
             if (_peersByEndpoint.TryGetValue(epKey, out var existing))
             {
                 if (ReferenceEquals(existing.TransportPeer, transportPeer) && existing.Active)

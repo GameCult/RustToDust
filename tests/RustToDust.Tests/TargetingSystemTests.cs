@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
+using System.Net.Sockets;
 using System.Numerics;
 using System.Threading;
+using GameCult.Networking;
 using RustToDust.Core;
 using RustToDust.Core.Bots;
 using RustToDust.Net;
@@ -540,6 +542,218 @@ namespace RustToDust.Tests
             Assert.NotEqual(0, decodedPvs.TargetLockFlags & 0x02); // IncomingMissileLock = true
             float decodedGrace = ((decodedPvs.TargetLockFlags >> 2) & 0x3F) * 0.05f;
             Assert.InRange(decodedGrace, 1.10f, 1.20f);
+        }
+
+        [Fact]
+        public void ServerMatchHost_Rejects_V1_rtd5c_Client()
+        {
+            using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 4, autoRestartSec: 60.0);
+            using var sock = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp) { Blocking = false };
+            sock.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+
+            using var conn = new CultNetRudpSocketTransportConnection(new CultNetRudpSocketTransportOptions
+            {
+                Mode = CultNetRudpSocketMode.Client,
+                RuntimeId = "legacy-rtd5c-client",
+                Socket = sock,
+                RemoteEndPoint = new IPEndPoint(IPAddress.Loopback, host.BoundPort),
+                ConnectionId = 0x52544431,
+                ResendDelayMs = 100,
+                MaxFragmentBytes = SnapshotCodec.MaxLatestFrameBytes,
+                MaxPayloadBytes = 256 * 1024,
+                MaxPendingReliablePackets = 2048
+            });
+            conn.Connect();
+
+            long nowMs = 10_000;
+            bool sentJoin = false;
+            JoinRejectedMsg? rejected = null;
+            bool sawAccepted = false;
+            bool sawEntitySync = false;
+            bool sawCorePvs = false;
+
+            for (int step = 0; step < 120 && rejected is null; step++)
+            {
+                nowMs += 16;
+                if (conn.Connected && !sentJoin)
+                {
+                    sentJoin = true;
+                    byte[] payload = SnapshotCodec.SerializeSchemaMessage(new JoinReqMsg
+                    {
+                        Callsign = "LegacyPilot",
+                        ReconnectToken = Guid.Empty,
+                        ClientVersion = "rtd-5c"
+                    });
+                    byte[] wire = SnapshotCodec.WrapSchema(payload, producerEpoch: 0, sequence: 1);
+                    conn.SendSchema(wire);
+                }
+
+                host.StepOnce(nowMs);
+                while (conn.TryReceiveOnce(out var frame) && frame is not null)
+                {
+                    var rt = SnapshotCodec.Unwrap(frame.Payload);
+                    if (string.Equals(frame.ChannelId, SnapshotCodec.ChannelSchema, StringComparison.Ordinal))
+                    {
+                        var msg = SnapshotCodec.DeserializeSchemaMessage(rt.Payload);
+                        if (msg is JoinRejectedMsg rej) rejected = rej;
+                        else if (msg is JoinAcceptedMsg) sawAccepted = true;
+                        else if (msg is EntitySyncSnapshotMsg) sawEntitySync = true;
+                    }
+                    else if (string.Equals(frame.ChannelId, SnapshotCodec.ChannelLatest, StringComparison.Ordinal) &&
+                             SnapshotCodec.TryDecodeCorePvs(rt.Payload.Span, out _))
+                    {
+                        sawCorePvs = true;
+                    }
+                }
+                Thread.Sleep(1);
+            }
+
+            Assert.NotNull(rejected);
+            Assert.Contains("rtd-5c", rejected!.Reason, StringComparison.Ordinal);
+            Assert.Contains(JoinReqMsg.CurrentClientVersion, rejected.Reason, StringComparison.Ordinal);
+            Assert.False(sawAccepted);
+            Assert.False(sawEntitySync);
+            Assert.False(sawCorePvs);
+            Assert.Equal(0, host.ConnectedHumanCount);
+        }
+
+        [Fact]
+        public void RemoteArenaSession_LateLockedTargetTelemetry_DoesNotReArmClearedLock()
+        {
+            using var srvSocket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp) { Blocking = false };
+            srvSocket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            int port = ((IPEndPoint)srvSocket.LocalEndPoint!).Port;
+
+            using var srv = new CultNetRudpSocketTransportServer(new CultNetRudpSocketTransportServerOptions
+            {
+                RuntimeId = "mock-rtd-srv",
+                Socket = srvSocket,
+                ConnectionId = 0x52544431,
+                ResendDelayMs = 100,
+                MaxFragmentBytes = SnapshotCodec.MaxLatestFrameBytes,
+                MaxPayloadBytes = 256 * 1024,
+                MaxPendingReliablePackets = 2048
+            });
+
+            using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, port), "Tester");
+            CultNetRudpSocketServerPeer? connectedPeer = null;
+            long schemaSeq = 1;
+            long latestSeq = 1;
+
+            var localState = new ContenderState(0, "Tester", true, new ChassisGrid(Catalog.Paladin), 0f, 0f, 0f)
+            {
+                Lifecycle = ContenderLifecycle.Active
+            };
+            var initState = new InitialMatchStateDto
+            {
+                Seed = 42,
+                MapKind = (byte)ArenaMapKind.Desert,
+                SimTime = 0.2f,
+                Phase = (byte)MatchPhase.Active,
+                MatchGeneration = 1,
+                SquadSize = 1
+            };
+
+            for (int step = 0; step < 120 && !client.IsJoined; step++)
+            {
+                client.BeginRenderFrame(1.0 / 60.0, 1f);
+                while (srv.TryReceiveOnce(out var frame) && frame is not null)
+                {
+                    if (string.Equals(frame.ChannelId, SnapshotCodec.ChannelSchema, StringComparison.Ordinal))
+                    {
+                        var rt = SnapshotCodec.Unwrap(frame.Payload);
+                        if (SnapshotCodec.DeserializeSchemaMessage(rt.Payload) is JoinReqMsg)
+                        {
+                            connectedPeer = frame.Peer;
+                            byte[] acc = SnapshotCodec.SerializeSchemaMessage(new JoinAcceptedMsg
+                            {
+                                PeerId = 1,
+                                ReconnectToken = Guid.NewGuid(),
+                                AssignedContenderId = 0,
+                                MatchGeneration = 1,
+                                InitialState = initState
+                            });
+                            srv.SendSchema(connectedPeer, SnapshotCodec.WrapSchema(acc, 1, schemaSeq++));
+                        }
+                    }
+                }
+                srv.PollResends();
+                Thread.Sleep(1);
+            }
+
+            Assert.True(client.IsJoined);
+            Assert.NotNull(connectedPeer);
+
+            var emptyContenders = new List<NetContenderState>();
+            var emptyWalkers = new List<NetWalkerEntry>();
+            var emptySpecs = new List<NetSpectatorState>();
+
+            // 1. CorePvs sets authoritative lock onto 1004
+            localState.TargetLock.LockedStableId = 1004;
+            localState.TargetLock.LockProgress = 0.8f;
+            localState.TargetLock.HasLiveLos = true;
+            byte[] pvsLock = SnapshotCodec.EncodeCorePvs(
+                1, 1, 10, 0.3f, 1, 1, 400f, MatchPhase.Active, null, 0, 0x1,
+                localState, Vector3.Zero, emptyContenders, emptyWalkers, emptySpecs);
+            srv.Send(connectedPeer!, SnapshotCodec.ChannelLatest, SnapshotCodec.WrapLatest(pvsLock, 1, latestSeq++));
+
+            for (int s = 0; s < 15 && client.LocalTargetLock.LockedStableId != 1004; s++)
+            {
+                client.BeginRenderFrame(1.0 / 60.0, 1f);
+                Thread.Sleep(1);
+            }
+            Assert.Equal(1004UL, client.LocalTargetLock.LockedStableId);
+
+            // 2. CorePvs authoritatively clears the lock (LockedStableId = 0)
+            localState.TargetLock.Clear();
+            byte[] pvsClear = SnapshotCodec.EncodeCorePvs(
+                1, 2, 11, 0.35f, 2, 2, 400f, MatchPhase.Active, null, 0, 0x1,
+                localState, Vector3.Zero, emptyContenders, emptyWalkers, emptySpecs);
+            srv.Send(connectedPeer!, SnapshotCodec.ChannelLatest, SnapshotCodec.WrapLatest(pvsClear, 1, latestSeq++));
+
+            for (int s = 0; s < 15 && client.LocalTargetLock.LockedStableId != 0; s++)
+            {
+                client.BeginRenderFrame(1.0 / 60.0, 1f);
+                Thread.Sleep(1);
+            }
+            Assert.Equal(0UL, client.LocalTargetLock.LockedStableId);
+
+            // 3. Late LockedTargetTelemetryEvent arrives AFTER CorePvs cleared the lock -> must NOT re-arm or leak!
+            byte[] lateBatch = SnapshotCodec.SerializeSchemaMessage(new SimEventBatchMsg
+            {
+                BatchSeq = 1,
+                SimTick = 10,
+                SimTime = 0.3f,
+                MatchGeneration = 1,
+                Events = new List<ISimEvent>
+                {
+                    new LockedTargetTelemetryEvent
+                    {
+                        TargetStableId = 1004,
+                        Name = "LatePhantom",
+                        ChassisId = Catalog.Paladin.Id,
+                        CoreHp = 150f,
+                        MaxCoreHp = 200f,
+                        ArmorBytes = new byte[12],
+                        DamageVersion = 3
+                    }
+                }
+            });
+            srv.SendSchema(connectedPeer!, SnapshotCodec.WrapSchema(lateBatch, 1, schemaSeq++));
+
+            var drained = new List<ISimEvent>(4);
+            for (int s = 0; s < 20; s++)
+            {
+                client.BeginRenderFrame(1.0 / 60.0, 1f);
+                client.DrainSimEvents(drained);
+                srv.PollResends();
+                Thread.Sleep(1);
+            }
+
+            Assert.Equal(0UL, client.LocalTargetLock.LockedStableId);
+            Assert.False(client.LocalTargetLock.HasLiveLos);
+            Assert.Equal(string.Empty, client.LocalTargetLock.LastKnownName);
+            Assert.Equal(0f, client.LocalTargetLock.LastKnownCoreHp);
         }
     }
 }

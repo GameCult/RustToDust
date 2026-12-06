@@ -398,9 +398,11 @@ namespace RustToDust.Core
     [MessagePackObject]
     public sealed class JoinReqMsg : ISchemaWireMessage
     {
+        public const string CurrentClientVersion = "rtd-6a";
+
         [Key(0)] public string Callsign { get; set; } = string.Empty;
         [Key(1)] public Guid ReconnectToken { get; set; }
-        [Key(2)] public string ClientVersion { get; set; } = "rtd-6a";
+        [Key(2)] public string ClientVersion { get; set; } = CurrentClientVersion;
     }
 
     [MessagePackObject]
