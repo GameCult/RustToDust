@@ -1903,6 +1903,109 @@ def _read_swissbuildings_records(
     return all_records
 
 
+def _load_tlm_cut13e1_features(
+    cache_dir: Path,
+    cE: float,
+    cN: float,
+    base_elev: float,
+    e0: float,
+    n0: float,
+    e1: float,
+    n1: float,
+) -> dict:
+    """Load Pont de Chandoline, Stade pitch, Gare Perrons, Rail & Reben polygons from cached swissTLM3D GDB."""
+    import pyogrio.raw
+    import shapely.wkb
+    from shapely.affinity import affine_transform
+
+    tlm_gdb = cache_dir / "swissTLM3D_2026_LV95_LN02.gdb"
+    if not tlm_gdb.exists():
+        zip_path = cache_dir / "swisstlm3d_2026-02_2056_5728.gdb.zip"
+        if zip_path.exists():
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                zf.extractall(cache_dir)
+    if not tlm_gdb.exists():
+        print(f"  [Sion CGA warning] swissTLM3D GDB not found at {tlm_gdb}; skipping TLM procedural landmarks")
+        return {"chandoline_lanes": [], "stade_pitch": None, "perrons": [], "rails": [], "reben": []}
+
+    bbox = (e0, n0, e1, n1)
+    arena_box = box(-HALF_EXTENT_M, -HALF_EXTENT_M, HALF_EXTENT_M, HALF_EXTENT_M)
+
+    # 1. Pont de Chandoline A9 carriageways
+    _, _, wkb_st, tbl_st = pyogrio.raw.read(
+        str(tlm_gdb), layer="TLM_STRASSE", bbox=bbox, columns=["OBJEKTART", "KUNSTBAUTE", "NAME"]
+    )
+    chandoline_lanes: list[np.ndarray] = []
+    for i in range(len(wkb_st)):
+        if int(tbl_st[0][i]) == 2 and int(tbl_st[1][i]) == 200:
+            nm = str(tbl_st[2][i] or "")
+            g = shapely.wkb.loads(wkb_st[i])
+            for sub in (list(g.geoms) if hasattr(g, "geoms") else [g]):
+                coords = np.asarray(sub.coords, dtype=np.float64)
+                rtd = np.column_stack([coords[:, 0] - cE, coords[:, 2] - base_elev, -(coords[:, 1] - cN)])
+                if "chandoline" in nm.lower() or (0.0 <= float(rtd[:, 0].mean()) <= 400.0 and 700.0 <= float(rtd[:, 2].mean()) <= 950.0):
+                    chandoline_lanes.append(rtd)
+
+    # 2. Stade de Tourbillon pitch polygon
+    _, _, wkb_sp, tbl_sp = pyogrio.raw.read(str(tlm_gdb), layer="TLM_SPORTBAUTE_PLY", bbox=bbox, columns=["OBJEKTART"])
+    stade_pitch = None
+    for i in range(len(wkb_sp)):
+        g = shapely.wkb.loads(wkb_sp[i])
+        for sub in (list(g.geoms) if hasattr(g, "geoms") else [g]):
+            p_rtd = shapely.force_2d(affine_transform(sub, [1.0, 0.0, 0.0, -1.0, -cE, cN])).buffer(0)
+            c = p_rtd.centroid
+            if 950.0 <= c.x <= 1080.0 and -220.0 <= c.y <= -100.0 and p_rtd.area >= 5000.0:
+                stade_pitch = p_rtd
+                break
+
+    # 3. Gare SBB Perrons
+    _, _, wkb_vk, tbl_vk = pyogrio.raw.read(str(tlm_gdb), layer="TLM_VERKEHRSBAUTE_PLY", bbox=bbox, columns=["OBJEKTART"])
+    perrons: list[Polygon] = []
+    for i in range(len(wkb_vk)):
+        if int(tbl_vk[0][i]) == 4:
+            g = shapely.wkb.loads(wkb_vk[i])
+            for sub in (list(g.geoms) if hasattr(g, "geoms") else [g]):
+                p_rtd = shapely.force_2d(affine_transform(sub, [1.0, 0.0, 0.0, -1.0, -cE, cN])).buffer(0).intersection(arena_box)
+                if isinstance(p_rtd, Polygon) and p_rtd.area > 50.0:
+                    perrons.append(p_rtd)
+
+    # 4. SBB Rail corridor
+    _, _, wkb_eb, tbl_eb = pyogrio.raw.read(str(tlm_gdb), layer="TLM_EISENBAHN", bbox=bbox, columns=["KUNSTBAUTE"])
+    rails: list[np.ndarray] = []
+    for i in range(len(wkb_eb)):
+        if int(tbl_eb[0][i]) != 1000:
+            g = shapely.wkb.loads(wkb_eb[i])
+            for sub in (list(g.geoms) if hasattr(g, "geoms") else [g]):
+                coords = np.asarray(sub.coords, dtype=np.float64)
+                rails.append(np.column_stack([coords[:, 0] - cE, coords[:, 2] - base_elev, -(coords[:, 1] - cN)]))
+
+    # 5. Reben vineyards (OBJEKTART=17)
+    _, _, wkb_na, tbl_na = pyogrio.raw.read(str(tlm_gdb), layer="TLM_NUTZUNGSAREAL", bbox=bbox, columns=["OBJEKTART"])
+    reben: list[Polygon] = []
+    for i in range(len(wkb_na)):
+        if int(tbl_na[0][i]) == 17:
+            g = shapely.wkb.loads(wkb_na[i])
+            for sub in (list(g.geoms) if hasattr(g, "geoms") else [g]):
+                p_rtd = shapely.force_2d(affine_transform(sub, [1.0, 0.0, 0.0, -1.0, -cE, cN])).buffer(0).intersection(arena_box)
+                if not p_rtd.is_empty and p_rtd.area > 50.0:
+                    if hasattr(p_rtd, "geoms"):
+                        reben.extend([gg for gg in p_rtd.geoms if isinstance(gg, Polygon) and gg.area > 50.0])
+                    elif isinstance(p_rtd, Polygon):
+                        reben.append(p_rtd)
+
+    print(
+        f"[Sion TLM] Loaded Chandoline={len(chandoline_lanes)} lanes, StadePitch={'yes' if stade_pitch else 'no'}, "
+        f"Perrons={len(perrons)}, Rails={len(rails)}, Reben={len(reben)}"
+    )
+    return {
+        "chandoline_lanes": chandoline_lanes,
+        "stade_pitch": stade_pitch,
+        "perrons": perrons,
+        "rails": rails,
+        "reben": reben,
+    }
+
+
 def bake_cga_city(
     all_records: list[tuple[str, dict, list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray]]],
     hm: np.ndarray,
@@ -1915,7 +2018,8 @@ def bake_cga_city(
     n0: float,
     e1: float,
     n1: float,
-) -> tuple[str, list[dict]]:
+    cache_dir: Path | None = None,
+) -> tuple[str, list[dict], str]:
     """
     Build watertight CGA zone decompositions for all buildings inside the 3km arena,
     export tiles/city_<tx>_<tz>.rcga + tiles/city_lod2_<tx>_<tz>.glb + buildings_cga.bin,
@@ -1990,8 +2094,53 @@ def bake_cga_city(
         all_cga_buildings.append(res)
         tile_buildings[(tx, tz)].append(res)
         micro_counts[res.micro_zone] += 1
-        if r_rtd:
+        if r_rtd and u.upper() not in cga_builder.HERO_LANDMARK_UUIDS:
             raw_max_y_by_bid[bldg_id] = float(np.vstack(w_rtd + r_rtd + fl_rtd + s_rtd)[:, 1].max())
+
+    # Synthesize Cut 13e-1 TLM procedural landmarks, bridge, stadium extras & Clavau dry-stone walls
+    if cache_dir is not None:
+        tlm_data = _load_tlm_cut13e1_features(cache_dir, cE, cN, base_elev, e0, n0, e1, n1)
+        sample_fn = lambda xs, zs: sample_heightmap(hm, xs, zs)
+        existing_fps = [
+            box(float(b.bounds_min[0]), float(b.bounds_min[2]), float(b.bounds_max[0]), float(b.bounds_max[2]))
+            for b in all_cga_buildings
+        ]
+        extra_builders = [
+            cga_builder.build_pont_de_chandoline(
+                tlm_data["chandoline_lanes"], sample_fn, len(all_cga_buildings), tile_slot_counter
+            ),
+        ]
+        # Append in sequence so building_id remains contiguous [0 .. N-1]
+        for eb in extra_builders:
+            for item in eb:
+                item.building_id = len(all_cga_buildings)
+                all_cga_buildings.append(item)
+                tile_buildings[(item.tx, item.tz)].append(item)
+                micro_counts[item.micro_zone] += 1
+
+        for item in cga_builder.build_stade_extras(
+            tlm_data["stade_pitch"], sample_fn, len(all_cga_buildings), tile_slot_counter
+        ):
+            item.building_id = len(all_cga_buildings)
+            all_cga_buildings.append(item)
+            tile_buildings[(item.tx, item.tz)].append(item)
+            micro_counts[item.micro_zone] += 1
+
+        for item in cga_builder.build_gare_perrons_and_catenary(
+            tlm_data["perrons"], tlm_data["rails"], sample_fn, len(all_cga_buildings), tile_slot_counter
+        ):
+            item.building_id = len(all_cga_buildings)
+            all_cga_buildings.append(item)
+            tile_buildings[(item.tx, item.tz)].append(item)
+            micro_counts[item.micro_zone] += 1
+
+        for item in cga_builder.build_clavau_drystone_walls(
+            tlm_data["reben"], hm, existing_fps, sample_fn, len(all_cga_buildings), tile_slot_counter
+        ):
+            item.building_id = len(all_cga_buildings)
+            all_cga_buildings.append(item)
+            tile_buildings[(item.tx, item.tz)].append(item)
+            micro_counts[item.micro_zone] += 1
 
     print(
         f"[Sion CGA] Built {len(all_cga_buildings)} watertight CGA buildings across "
@@ -2084,7 +2233,7 @@ def main() -> None:
         hm = load_heightmap_u16z(out_dir / existing_meta.get("heightmapFile", "heightmap_05m.u16z"))
         gdb_paths, _ = acquire_swisstopo_buildings(cache_dir, e0, n0, e1, n1)
         all_records = _read_swissbuildings_records(gdb_paths, e0, n0, e1, n1)
-        fingerprint, cga_tiles, raw_roof_b64 = bake_cga_city(all_records, hm, out_dir, tiles_dir, cE, cN, base_elev, e0, n0, e1, n1)
+        fingerprint, cga_tiles, raw_roof_b64 = bake_cga_city(all_records, hm, out_dir, tiles_dir, cE, cN, base_elev, e0, n0, e1, n1, cache_dir=cache_dir)
         existing_meta["cgaCatalogFile"] = "buildings_cga.bin"
         existing_meta["cgaAssetFingerprint"] = f"rcga:{fingerprint}"
         existing_meta["cgaRawRoofYB64"] = raw_roof_b64
@@ -2443,7 +2592,7 @@ def main() -> None:
     manifest_path = out_dir / "buildings_manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
-    cga_fingerprint, cga_tiles, cga_raw_roof_b64 = bake_cga_city(all_records, hm, out_dir, tiles_dir, cE, cN, base_elev, e0, n0, e1, n1)
+    cga_fingerprint, cga_tiles, cga_raw_roof_b64 = bake_cga_city(all_records, hm, out_dir, tiles_dir, cE, cN, base_elev, e0, n0, e1, n1, cache_dir=cache_dir)
 
     meta = {
         "name": "Sion, Valais, Switzerland",
