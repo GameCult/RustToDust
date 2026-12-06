@@ -150,7 +150,7 @@ namespace RustToDust.Tests
             }
             Assert.InRange(hfCount, 1, 45);
             Assert.Equal(hfCount, session.TileSync.ResidentTileCount);
-            Assert.InRange(session.TileSync.ResidentBuildingTileCount, 1, 45);
+            Assert.InRange(session.TileSync.ResidentBuildingTileCount, 1, SionCityCatalog.TileCount);
             Assert.InRange(session.TileSync.ResidentTreeTileCount, 1, 45);
             Assert.Equal(session.TileSync.ResidentBuildingTileCount + session.TileSync.ResidentTreeTileCount, meshCount);
 

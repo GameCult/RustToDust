@@ -2168,6 +2168,7 @@ namespace RustToDust.Tests
                 var sion = session.State.SionMap!;
 
                 SionBuildingAabb? flatRoofBldg = null;
+                DropSurfaceSample roofSample = default;
                 for (int i = 0; i < sion.Buildings.Count; i++)
                 {
                     var b = sion.Buildings[i];
@@ -2180,6 +2181,7 @@ namespace RustToDust.Tests
                         if (sample.IsBuildingRoof && sample.IsFlatRoofValid)
                         {
                             flatRoofBldg = b;
+                            roofSample = sample;
                             break;
                         }
                     }
@@ -2203,8 +2205,8 @@ namespace RustToDust.Tests
                 Assert.True(player.TouchdownOnRoof, $"{spec.Id}: expected TouchdownOnRoof == true");
 
                 float expectedRideH = MatchRules.GetRideHeight(spec);
-                Assert.True(player.Y >= fr.RoofY + expectedRideH - 0.08f,
-                    $"{spec.Id}: roof spawn buried below ride height ({player.Y:F3} < {fr.RoofY + expectedRideH - 0.08f:F3}, roofY={fr.RoofY:F3})");
+                Assert.True(player.Y >= roofSample.SurfaceY + expectedRideH - 0.08f,
+                    $"{spec.Id}: roof spawn buried below ride height ({player.Y:F3} < {roofSample.SurfaceY + expectedRideH - 0.08f:F3}, surfaceY={roofSample.SurfaceY:F3}, roofY={fr.RoofY:F3})");
 
                 var qLanding = new Quaternion(player.CurrRotX, player.CurrRotY, player.CurrRotZ, player.CurrRotW);
                 var upLanding = Vector3.Transform(Vector3.UnitY, qLanding);
@@ -2219,8 +2221,8 @@ namespace RustToDust.Tests
                     var q = new Quaternion(player.CurrRotX, player.CurrRotY, player.CurrRotZ, player.CurrRotW);
                     var up = Vector3.Transform(Vector3.UnitY, q);
                     Assert.True(up.Y >= 0.9995f, $"{spec.Id} roof walk tick {t}: tilted up.Y={up.Y:F5}");
-                    Assert.True(player.Y >= fr.RoofY + expectedRideH - 0.30f,
-                        $"{spec.Id} roof walk tick {t}: sank into roof ({player.Y:F3} < {fr.RoofY + expectedRideH - 0.30f:F3})");
+                    Assert.True(player.Y >= roofSample.SurfaceY + expectedRideH - 0.30f,
+                        $"{spec.Id} roof walk tick {t}: sank into roof ({player.Y:F3} < {roofSample.SurfaceY + expectedRideH - 0.30f:F3})");
                 }
             }
         }
