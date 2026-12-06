@@ -156,9 +156,9 @@ void fragment() {
 		alb = mix(base_col, delta_alb, delta_mask);
 
 		float dist = length(CAMERA_POSITION_WORLD - v_world_pos);
-		float micro_fade = 1.0 - smoothstep(65.0, 210.0, dist);
-		float water_fade = 1.0 - smoothstep(140.0, 560.0, dist);
-		float near_fade = clamp(1.0 - smoothstep(140.0, 480.0, dist), 0.12, 1.0);
+		float micro_fade = 1.0 - smoothstep(50.0, 140.0, dist);
+		float water_fade = 1.0 - smoothstep(120.0, 420.0, dist);
+		float near_fade = clamp(1.0 - smoothstep(120.0, 360.0, dist), 0.10, 1.0);
 
 		float water_w = smoothstep(0.28, 0.68, cls.a);
 		float land_sum = max(0.001, cls.r + cls.g + cls.b);

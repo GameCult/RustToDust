@@ -125,7 +125,8 @@ public partial class GroundCoverRenderer : Node3D
             Name = "AlpineGroundCoverRing",
             Multimesh = mm,
             MaterialOverride = _material,
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            GIMode = GeometryInstance3D.GIModeEnum.Disabled
         };
         AddChild(_mmi);
     }
@@ -187,19 +188,19 @@ public partial class GroundCoverRenderer : Node3D
 
     private static ArrayMesh BuildFourBladeTuftMesh()
     {
-        // 8 slender curved grass blades (2 triangles/blade = 16 tris/tuft) spread across a 0.75m clump
-        const int bladeCount = 8;
+        // 4 crossed tapered grass blades (2 tris/blade = 8 tris/tuft) with upward normals & GI disabled
+        const int bladeCount = 4;
         var pos = new Vector3[bladeCount * 4];
         var norm = new Vector3[bladeCount * 4];
         var col = new Color[bladeCount * 4];
         var idx = new int[bladeCount * 6];
 
-        float[] angles = { 0.00f, 0.79f, 1.57f, 2.36f, 0.39f, 1.18f, 1.96f, 2.75f };
-        float[] heights = { 0.52f, 0.38f, 0.60f, 0.44f, 0.55f, 0.36f, 0.48f, 0.42f };
-        float[] widths = { 0.055f, 0.048f, 0.058f, 0.050f, 0.052f, 0.045f, 0.054f, 0.048f };
-        float[] leans = { 0.18f, -0.15f, 0.21f, -0.17f, 0.16f, -0.14f, 0.19f, -0.16f };
-        float[] radOff = { 0.00f, 0.24f, -0.26f, 0.34f, -0.35f, 0.18f, -0.16f, 0.30f };
-        float[] tanOff = { 0.00f, -0.20f, 0.22f, 0.26f, -0.25f, 0.34f, -0.32f, -0.12f };
+        float[] angles = { 0.00f, 0.78f, 1.57f, 2.36f };
+        float[] heights = { 0.50f, 0.40f, 0.56f, 0.44f };
+        float[] widths = { 0.105f, 0.095f, 0.110f, 0.098f };
+        float[] leans = { 0.17f, -0.15f, 0.20f, -0.16f };
+        float[] radOff = { 0.00f, 0.20f, -0.21f, 0.24f };
+        float[] tanOff = { 0.00f, -0.18f, 0.19f, 0.21f };
 
         for (int b = 0; b < bladeCount; b++)
         {
@@ -217,10 +218,10 @@ public partial class GroundCoverRenderer : Node3D
             int v0 = b * 4;
             pos[v0 + 0] = center - tx * hw;
             pos[v0 + 1] = center + tx * hw;
-            pos[v0 + 2] = center - tx * (hw * 0.45f) + tz * (lean * 0.42f) + new Vector3(0f, h * 0.56f, 0f);
+            pos[v0 + 2] = center - tx * (hw * 0.35f) + tz * (lean * 0.45f) + new Vector3(0f, h * 0.62f, 0f);
             pos[v0 + 3] = center + tz * lean + new Vector3(0f, h, 0f);
 
-            Vector3 n0 = (Vector3.Up * 0.78f + tz * (lean >= 0f ? 0.42f : -0.42f)).Normalized();
+            Vector3 n0 = (Vector3.Up * 0.86f + tz * (lean >= 0f ? 0.30f : -0.30f)).Normalized();
             norm[v0 + 0] = n0;
             norm[v0 + 1] = n0;
             norm[v0 + 2] = n0;
@@ -229,7 +230,7 @@ public partial class GroundCoverRenderer : Node3D
             float phase = b / (float)bladeCount;
             col[v0 + 0] = new Color(0f, phase, 0f, 1f);
             col[v0 + 1] = new Color(0f, phase, 0f, 1f);
-            col[v0 + 2] = new Color(0.56f, phase, 0f, 1f);
+            col[v0 + 2] = new Color(0.62f, phase, 0f, 1f);
             col[v0 + 3] = new Color(1f, phase, 0f, 1f);
 
             int i0 = b * 6;

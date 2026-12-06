@@ -595,7 +595,7 @@ namespace RustToDust.Core
                     _tileColVersions[tileIdx]++;
                     _tileRenderVersions[tileIdx]++;
                 }
-                if (kv.Value.DamagedMask != 0UL || kv.Value.CollapsedMask != 0UL)
+                if (kv.Value.DamagedMask != 0UL || kv.Value.CollapsedMask != 0UL || HasAnyZoneDamage(kv.Key))
                 {
                     _tileDamageVersions[tileIdx]++;
                     anyChanged = true;

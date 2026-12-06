@@ -147,7 +147,6 @@ void fragment() {
 	vec3 lit_tip = ground_col * tip_col * 1.35;
 
 	ALBEDO = mix(base_col, lit_tip, v_tip);
-	NORMAL = FRONT_FACING ? NORMAL : -NORMAL;
 	AO = mix(0.42, 1.0, v_tip);
 	AO_LIGHT_AFFECT = 0.65;
 	ROUGHNESS = 0.68;

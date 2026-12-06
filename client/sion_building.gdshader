@@ -26,6 +26,7 @@ varying vec3 v_world_normal;
 varying vec2 v_uv;
 varying flat int v_zone_idx;
 varying flat int v_pal_id;
+varying flat int v_win_cols;
 varying flat int v_bldg_slot;
 varying float v_edge_ao;
 
@@ -109,7 +110,7 @@ void get_palette_pbr(int pal, out vec3 albedo_lin, out float metal, out float ro
 	else if (pal == 1) { albedo_lin = vec3(0.1332, 0.1056, 0.0760); metal = 0.02; rough = 0.90; }
 	else if (pal == 2) { albedo_lin = vec3(0.5954, 0.3876, 0.1812); metal = 0.00; rough = 0.87; }
 	else if (pal == 3) { albedo_lin = vec3(0.7361, 0.6462, 0.5310); metal = 0.00; rough = 0.85; }
-	else if (pal == 4) { albedo_lin = vec3(0.4854, 0.1562, 0.0815); metal = 0.00; rough = 0.86; }
+	else if (pal == 4) { albedo_lin = vec3(0.4250, 0.1620, 0.0920); metal = 0.00; rough = 0.86; }
 	else if (pal == 5) { albedo_lin = vec3(0.3132, 0.3746, 0.2793); metal = 0.00; rough = 0.86; }
 	else if (pal == 6) { albedo_lin = vec3(0.6637, 0.5310, 0.3250); metal = 0.00; rough = 0.86; }
 	else if (pal == 7) { albedo_lin = vec3(0.3746, 0.3494, 0.3132); metal = 0.04; rough = 0.88; }
@@ -120,7 +121,7 @@ void get_palette_pbr(int pal, out vec3 albedo_lin, out float metal, out float ro
 	else if (pal == 12) { albedo_lin = vec3(0.0078, 0.0474, 0.0132); metal = 0.02; rough = 0.58; }
 	else if (pal == 13) { albedo_lin = vec3(0.2578, 0.0112, 0.0078); metal = 0.02; rough = 0.58; }
 	else if (pal == 14) { albedo_lin = vec3(0.0561, 0.0230, 0.0078); metal = 0.02; rough = 0.62; }
-	else if (pal == 15) { albedo_lin = vec3(0.2474, 0.0290, 0.0094); metal = 0.02; rough = 0.72; }
+	else if (pal == 15) { albedo_lin = vec3(0.1650, 0.0440, 0.0200); metal = 0.02; rough = 0.78; }
 	else if (pal == 16) { albedo_lin = vec3(0.0433, 0.0561, 0.0707); metal = 0.04; rough = 0.74; }
 	else if (pal == 17) { albedo_lin = vec3(0.0760, 0.0932, 0.1122); metal = 0.18; rough = 0.68; }
 	else if (pal == 18) { albedo_lin = vec3(0.5468, 0.5004, 0.4281); metal = 0.00; rough = 0.90; }
@@ -154,7 +155,9 @@ void vertex() {
 	v_world_normal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
 	v_uv = UV;
 	v_zone_idx = int(clamp(floor(COLOR.r * 255.0 + 0.5), 0.0, 63.0));
-	v_pal_id = int(clamp(floor(COLOR.g * 255.0 + 0.5), 0.0, 27.0));
+	int pal_raw = int(clamp(floor(COLOR.g * 255.0 + 0.5), 0.0, 255.0));
+	v_pal_id = clamp(pal_raw & 31, 0, 27);
+	v_win_cols = (pal_raw >> 5) & 7;
 	v_edge_ao = clamp(COLOR.b, 0.0, 1.0);
 	v_bldg_slot = int(clamp(floor(COLOR.a * 255.0 + 0.5), 0.0, 63.0));
 }
@@ -190,7 +193,8 @@ void fragment() {
 	vec3 t_v = normalize(cross(wn, t_u));
 	float bump_u = 0.0;
 	float bump_v = 0.0;
-	float detail_fade = 1.0 - smoothstep(105.0, 235.0, cam_dist);
+	float detail_fade = 1.0 - smoothstep(60.0, 110.0, cam_dist);
+	bool near_detail = cam_d2 <= 12100.0;
 	bool is_wall = abs(wn.y) < 0.35;
 
 	float h_local = 10.0;
@@ -206,6 +210,18 @@ void fragment() {
 		float coarse_n = noise3d(wp * 0.28);
 		float wall_u = dot(wp, t_u);
 		float wall_v = dot(wp, t_v);
+		bool is_proc_win = false;
+
+		float zone_seed = float(v_bldg_slot) * 0.73 + float(v_zone_idx) * 1.91;
+		vec3 spall_p = wp * 0.65 + vec3(zone_seed * 11.3);
+		float spall_lo = 0.0;
+		float spall_n = 0.5;
+		float peel_field = 0.0;
+		if (dmg > 0.01) {
+			spall_lo = fbm2(spall_p);
+			spall_n = spall_lo * 0.66 + noise3d(wp * 2.9 + vec3(zone_seed * 3.7)) * 0.34;
+			peel_field = dmg * 0.80 + (spall_n - 0.5) * 0.82 * smoothstep(0.03, 0.22, dmg);
+		}
 
 		// 1. Multi-scale outer PBR surface synthesis & analytical relief
 		if (v_pal_id == 0 || v_pal_id == 1 || v_pal_id == 10 || v_pal_id == 19 || v_pal_id == 26) {
@@ -226,7 +242,7 @@ void fragment() {
 
 			bump_u += (smoothstep(0.0, 0.055, block_u) - smoothstep(0.945, 1.0, block_u)) * 0.28;
 			bump_v += (smoothstep(0.0, 0.075, course_v) - smoothstep(0.925, 1.0, course_v)) * 0.32;
-			if (cam_d2 < 8100.0) {
+			if (near_detail) {
 				float g0 = noise3d(wp * 8.0);
 				bump_u += (noise3d(wp * 8.0 + t_u * 0.05) - g0) * 0.22;
 				bump_v += (noise3d(wp * 8.0 + t_v * 0.05) - g0) * 0.22;
@@ -238,14 +254,16 @@ void fragment() {
 			float slab_tint = mix(0.72, 1.24, vst.y);
 			albedo *= slab_tint * mix(0.40, 1.0, joint) * mix(0.88, 1.10, fine_n);
 			rough = clamp(rough + (1.0 - joint) * 0.06, 0.62, 0.96);
-			float edge_slope = (1.0 - joint) * smoothstep(0.0, 0.06, vst.x);
-			bump_u -= vst.z * edge_slope * 1.2;
-			bump_v -= vst.w * edge_slope * 1.2;
+			if (near_detail) {
+				float edge_slope = (1.0 - joint) * smoothstep(0.0, 0.06, vst.x);
+				bump_u -= vst.z * edge_slope * 1.2;
+				bump_v -= vst.w * edge_slope * 1.2;
+			}
 		} else if ((v_pal_id >= 2 && v_pal_id <= 6) || v_pal_id == 18) {
 			// Valais roughcast lime crepi + subtle rainwater vertical streaking + floor stringcourse
 			float streak = noise3d(vec3(wp.x * 1.9, wp.y * 0.22, wp.z * 1.9));
 			albedo *= mix(0.91, 1.06, fine_n) * mix(0.92, 1.05, coarse_n) * mix(0.92, 1.03, streak);
-			if (cam_d2 < 8100.0) {
+			if (near_detail) {
 				float stipple0 = noise3d(wp * 18.0);
 				float stipple_u = noise3d(wp * 18.0 + t_u * 0.03) - stipple0;
 				float stipple_v = noise3d(wp * 18.0 + t_v * 0.03) - stipple0;
@@ -254,12 +272,86 @@ void fragment() {
 				bump_v += stipple_v * 0.38;
 			}
 
-			// Honest exterior story floor-slab stringcourse groove every ~3.2m (exterior walls only)
+			// Honest exterior story floor-slab stringcourse groove every ~3.1m (exterior walls only)
 			if (is_wall && v_pal_id != 18) {
-				float story_f = fract(h_local / 3.2);
-				float band = exp(-pow((story_f - 0.04) / 0.018, 2.0));
+				float story_f = fract(v_uv.y / 3.1);
+				float band = exp(-pow((story_f - 0.03) / 0.018, 2.0));
 				albedo *= mix(1.0, 0.84, band * 0.55);
-				bump_v += (story_f - 0.04) * band * 2.4;
+				bump_v += (story_f - 0.03) * band * 2.4;
+			}
+
+			// Procedural multi-story recessed window grid on solid urban WallBays (near + LOD2, zero blank boxes)
+			if (is_wall && v_pal_id != 18 && v_win_cols > 0 && v_edge_ao > 0.78) {
+				if (h_local < 0.78) {
+					// Distinct urban stone base plinth course (bottom 0.78m)
+					albedo *= mix(vec3(0.68, 0.65, 0.60), vec3(0.52, 0.49, 0.44), fine_n);
+					rough = 0.92;
+					if (near_detail && h_local > 0.70) {
+						bump_v += 0.45;
+					}
+				} else {
+					float col_u = fract(v_uv.x * float(v_win_cols));
+					float story_v = fract(v_uv.y / 3.1);
+					bool is_ground = (h_local < 3.35);
+					float u0 = is_ground ? 0.21 : 0.26;
+					float u1 = is_ground ? 0.79 : 0.74;
+					float v0 = is_ground ? 0.24 : 0.28;
+					float v1 = is_ground ? 0.84 : 0.78;
+
+					bool in_win = (col_u > u0 && col_u < u1 && story_v > v0 && story_v < v1);
+					bool in_sill = (!is_ground && col_u > (u0 - 0.03) && col_u < (u1 + 0.03) && story_v >= (v0 - 0.065) && story_v <= v0);
+					bool in_lintel = (col_u > (u0 - 0.03) && col_u < (u1 + 0.03) && story_v >= v1 && story_v <= (v1 + 0.055));
+					bool under_sill_shadow = (!is_ground && col_u > (u0 - 0.03) && col_u < (u1 + 0.03) && story_v >= (v0 - 0.11) && story_v < (v0 - 0.065));
+
+					if (under_sill_shadow) {
+						albedo *= 0.68;
+					} else if (in_sill || in_lintel) {
+						albedo = vec3(0.48, 0.44, 0.38) * mix(0.90, 1.08, fine_n);
+						rough = 0.84;
+						if (near_detail) {
+							bump_v += in_sill ? 0.55 : -0.45;
+						}
+					} else if (in_win) {
+						is_proc_win = true;
+						float wx = (col_u - u0) / (u1 - u0);
+						float wy = (story_v - v0) / (v1 - v0);
+						float ex = min(wx, 1.0 - wx);
+						float ey = min(wy, 1.0 - wy);
+						float reveal_ao = mix(0.28, 1.0, smoothstep(0.02, 0.14, ex) * smoothstep(0.02, 0.16, ey));
+
+						float outer_frame = step(ex, 0.065) + step(ey, 0.065);
+						float mullion = step(abs(wx - 0.5), 0.034) + step(abs(wy - 0.66), 0.034);
+						float frame_mask = clamp(outer_frame + mullion, 0.0, 1.0);
+
+						vec3 view_dir_w = normalize(CAMERA_POSITION_WORLD - wp);
+						float ndotv = clamp(dot(wn, view_dir_w), 0.0, 1.0);
+						float fresnel = 0.04 + 0.96 * pow(1.0 - ndotv, 5.0);
+						vec3 refl_w = reflect(-view_dir_w, wn);
+						vec3 sky_refl = mix(vec3(0.14, 0.22, 0.34), vec3(0.38, 0.56, 0.84), clamp(refl_w.y * 0.8 + 0.38, 0.0, 1.0));
+						float pane_var = hash21(vec2(floor(v_uv.x * float(v_win_cols)), floor(v_uv.y / 3.1)));
+						vec3 glass_col = vec3(0.012, 0.019, 0.030) * mix(0.80, 1.30, pane_var) * reveal_ao;
+						glass_col = mix(glass_col, sky_refl, fresnel * 0.70);
+						float g_rgh = 0.08;
+						float g_met = 0.08;
+						float g_spc = 0.90;
+
+						if (dmg > 0.12 && peel_field > 0.22) {
+							float shard = 1.0 - smoothstep(0.0, 0.07, abs(noise3d(wp * 7.5) - 0.5));
+							float hole = smoothstep(0.22, 0.52, peel_field);
+							glass_col = mix(glass_col, vec3(0.008, 0.009, 0.011), hole * 0.90);
+							glass_col = mix(glass_col, vec3(0.30, 0.33, 0.36), shard * (1.0 - hole) * 0.50);
+							g_rgh = mix(g_rgh, 0.92, clamp(hole + shard * 0.5, 0.0, 1.0));
+							g_spc = mix(g_spc, 0.12, hole);
+							g_met *= (1.0 - hole);
+						}
+
+						vec3 frame_col = vec3(0.16, 0.14, 0.12) * reveal_ao;
+						albedo = mix(glass_col, frame_col, frame_mask);
+						rough = mix(g_rgh, 0.58, frame_mask);
+						metal = mix(g_met, 0.04, frame_mask);
+						spec = mix(g_spc, 0.35, frame_mask);
+					}
+				}
 			}
 		} else if (v_pal_id == 7 || v_pal_id == 8) {
 			// Board-formed concrete with lift tie-seams & fine aggregate grain
@@ -284,33 +376,40 @@ void fragment() {
 				float course_f = fract(wp.y * 3.4);
 				float step_shadow = smoothstep(0.0, 0.12, course_f);
 				float tile_var = hash21(vec2(floor(tile_u), floor(wp.y * 3.4)));
-				albedo *= mix(0.82, 1.16, tile_var) * mix(0.76, 1.04, rib) * mix(0.68, 1.0, step_shadow);
-				rough = clamp(rough + (1.0 - step_shadow) * 0.14, 0.52, 0.90);
-				bump_u += sin(tile_u * 6.28318) * 0.42;
-				bump_v += (1.0 - step_shadow) * 0.45;
+				albedo *= mix(0.84, 1.14, tile_var) * mix(0.76, 1.04, rib) * mix(0.68, 1.0, step_shadow) * mix(0.86, 1.08, coarse_n);
+				rough = clamp(rough + (1.0 - step_shadow) * 0.14, 0.56, 0.92);
+				if (near_detail) {
+					bump_u += sin(tile_u * 6.28318) * 0.42;
+					bump_v += (1.0 - step_shadow) * 0.45;
+				}
 			} else {
 				float course = floor((wp.x + wp.z) * 2.1 + wp.y * 2.8);
 				float slab_var = hash31(vec3(floor((wp.x - wp.z) * 1.4), course, 3.0));
 				float seam = smoothstep(0.0, 0.10, fract((wp.x + wp.z) * 2.1 + wp.y * 2.8));
 				albedo *= mix(0.78, 1.18, slab_var) * mix(0.66, 1.0, seam);
 				rough = clamp(rough + (1.0 - seam) * 0.12, 0.55, 0.90);
-				bump_v += (1.0 - seam) * 0.35;
+				if (near_detail) {
+					bump_v += (1.0 - seam) * 0.35;
+				}
 			}
 		} else if (v_pal_id == 11) {
 			// Honest window relief & high-Fresnel Alpine sky-reflecting dark glass (NO fake rooms!)
 			bool has_win_uv = (abs(dFdx(v_uv.x)) + abs(dFdy(v_uv.y))) > 1e-6;
 			float frame_mask = 0.0;
 			if (has_win_uv && is_wall) {
-				// Recessed outer reveal shadow + sill bevel along [0..du] x [0..dv] meter UVs
-				float edge_x = smoothstep(0.02, 0.085, v_uv.x);
-				float edge_y = smoothstep(0.02, 0.095, v_uv.y);
-				float reveal_ao = mix(0.45, 1.0, edge_x * edge_y);
+				// All 4 sides (left, right, bottom, top) normalized in [0..1] x [0..1]
+				float ex = min(v_uv.x, 1.0 - v_uv.x);
+				float ey = min(v_uv.y, 1.0 - v_uv.y);
+				float reveal_ao = mix(0.36, 1.0, smoothstep(0.015, 0.11, ex) * smoothstep(0.015, 0.13, ey));
 				albedo *= reveal_ao;
 
-				// Casement frame border & mullions (0.58m bay spacing + 0.92m horizontal transom)
-				float outer_bar = step(v_uv.x, 0.065) + step(v_uv.y, 0.065);
-				float mullion_v = (v_uv.x > 0.18) ? step(abs(fract((v_uv.x - 0.02) / 0.58 + 0.5) - 0.5) * 0.58, 0.022) : 0.0;
-				float transom_h = step(abs(v_uv.y - 0.92), 0.022);
+				// 4-sided casement border + multi-column mullions + upper transom bar
+				float outer_bar = step(ex, 0.055) + step(ey, 0.065);
+				float sub_u = fract(v_uv.x * float(max(1, v_win_cols)));
+				float mullion_v = (v_win_cols <= 1)
+					? step(abs(v_uv.x - 0.5), 0.032)
+					: step(min(sub_u, 1.0 - sub_u), 0.042);
+				float transom_h = step(abs(v_uv.y - 0.66), 0.030);
 				frame_mask = clamp(outer_bar + mullion_v + transom_h, 0.0, 1.0);
 			}
 
@@ -369,20 +468,19 @@ void fragment() {
 		}
 
 		// 2. Blast-peeled Valais construction stratigraphy (continuous dmg > 0.01)
-		if (dmg > 0.01 && v_pal_id != 11) {
-			float zone_seed = float(v_bldg_slot) * 0.73 + float(v_zone_idx) * 1.91;
-			vec3 spall_p = wp * 0.85 + vec3(zone_seed * 13.7);
-			float spall_n = fbm2(spall_p) * 0.68 + noise3d(wp * 2.8) * 0.32;
-			float peel_field = dmg * 1.18 + (spall_n - 0.5) * 0.64 * smoothstep(0.02, 0.25, dmg);
+		if (dmg > 0.01 && v_pal_id != 11 && !is_proc_win) {
+			float mid_mask = smoothstep(0.41, 0.45, peel_field);
+			float deep_mask = smoothstep(0.72, 0.88, peel_field);
+			float lip_band = exp(-pow((peel_field - 0.43) / 0.032, 2.0));
 
-			float mid_mask = smoothstep(0.36, 0.42, peel_field);
-			float deep_mask = smoothstep(0.72, 0.84, peel_field);
-			float lip_band = exp(-pow((peel_field - 0.39) / 0.038, 2.0));
-
-			// Analytical gradient of peel_field for crisp raised spall lip normal
-			float spall_du = (fbm2(spall_p + t_u * 0.05) - spall_n) * 20.0;
-			float spall_dv = (fbm2(spall_p + t_v * 0.05) - spall_n) * 20.0;
-			float lip_push = lip_band * 1.25;
+			// Analytical gradient of peel_field for crisp raised spall lip normal (<= 110m only)
+			float spall_du = 0.0;
+			float spall_dv = 0.0;
+			if (near_detail && lip_band > 0.02) {
+				spall_du = (fbm2(spall_p + t_u * 0.05) - spall_lo) * 20.0;
+				spall_dv = (fbm2(spall_p + t_v * 0.05) - spall_lo) * 20.0;
+			}
+			float lip_push = lip_band * 1.15;
 
 			vec3 under_alb = albedo;
 			float under_rgh = 0.92;
@@ -399,9 +497,11 @@ void fragment() {
 				under_rgh = mix(0.95, 0.82, stone_mask);
 				joint_fissure = (1.0 - stone_mask) * smoothstep(0.68, 0.96, peel_field);
 
-				float edge_slope = (1.0 - stone_mask) * smoothstep(0.0, 0.07, vst.x);
-				bump_u -= vst.z * edge_slope * mid_mask * 1.55;
-				bump_v -= vst.w * edge_slope * mid_mask * 1.55;
+				if (near_detail) {
+					float edge_slope = (1.0 - stone_mask) * smoothstep(0.0, 0.07, vst.x);
+					bump_u -= vst.z * edge_slope * mid_mask * 1.55;
+					bump_v -= vst.w * edge_slope * mid_mask * 1.55;
+				}
 			} else if (strat_id == 1) {
 				// B) Residential / Suburban / Vissigen: Swiss terracotta hollow clay brick (Backstein)
 				float b_row = floor(wp.y / 0.075);
@@ -418,25 +518,32 @@ void fragment() {
 				under_rgh = mix(0.95, 0.80, brick_mask);
 				joint_fissure = (1.0 - brick_mask) * smoothstep(0.65, 0.96, peel_field);
 
-				bump_u += (smoothstep(0.0, 0.048, b_u) - smoothstep(0.952, 1.0, b_u)) * mid_mask * 0.95;
-				bump_v += (smoothstep(0.0, 0.15, b_v) - smoothstep(0.85, 1.0, b_v)) * mid_mask * 1.15;
+				if (near_detail) {
+					bump_u += (smoothstep(0.0, 0.048, b_u) - smoothstep(0.952, 1.0, b_u)) * mid_mask * 0.95;
+					bump_v += (smoothstep(0.0, 0.15, b_v) - smoothstep(0.85, 1.0, b_v)) * mid_mask * 1.15;
+				}
 			} else if (strat_id == 2) {
-				// C) Industrial / Ronquoz / Concrete: spalled aggregate + metallic 0.16m rebar grid
+				// C) Industrial / Ronquoz / Concrete: spalled aggregate + signed cylindrical 0.16m rebar grid
 				float agg_n = noise3d(wp * 14.0);
 				under_alb = mix(vec3(0.18, 0.18, 0.17), vec3(0.34, 0.32, 0.30), agg_n);
 				under_rgh = 0.94;
 
-				float rx = abs(fract(wall_u / 0.16) - 0.5);
-				float ry = abs(fract(wp.y / 0.16) - 0.5);
+				float dx = fract(wall_u / 0.16) - 0.5;
+				float dy = fract(wp.y / 0.16) - 0.5;
+				float rx = abs(dx);
+				float ry = abs(dy);
 				float rebar_h = 1.0 - smoothstep(0.038, 0.068, ry);
 				float rebar_v = 1.0 - smoothstep(0.038, 0.068, rx);
-				float rebar_mask = clamp(max(rebar_h, rebar_v), 0.0, 1.0) * smoothstep(0.45, 0.60, peel_field);
+				float rebar_fade = smoothstep(0.45, 0.60, peel_field);
+				float rebar_mask = clamp(max(rebar_h, rebar_v), 0.0, 1.0) * rebar_fade;
 				vec3 rebar_col = mix(vec3(0.18, 0.13, 0.10), vec3(0.38, 0.37, 0.36), fine_n);
 				under_alb = mix(under_alb, rebar_col, rebar_mask);
 				under_rgh = mix(under_rgh, 0.38, rebar_mask);
 				under_met = mix(0.04, 0.86, rebar_mask);
-				bump_u += (0.5 - rx) * rebar_v * smoothstep(0.45, 0.60, peel_field) * 2.2;
-				bump_v += (0.5 - ry) * rebar_h * smoothstep(0.45, 0.60, peel_field) * 2.2;
+				if (near_detail) {
+					bump_u += clamp(dx / 0.068, -1.0, 1.0) * rebar_v * rebar_fade * 1.8;
+					bump_v += clamp(dy / 0.068, -1.0, 1.0) * rebar_h * rebar_fade * 1.8;
+				}
 			} else {
 				// D) Fortress / Clavau stone / plinth: spalled gneiss blocks & widened stone-joint crevices
 				vec4 vst = voronoi_stone(vec2(wall_u * 1.45, wp.y * 2.85));
@@ -448,9 +555,11 @@ void fragment() {
 				under_rgh = mix(0.96, 0.84, stone_mask);
 				joint_fissure = (1.0 - stone_mask) * smoothstep(0.55, 0.92, peel_field);
 
-				float edge_slope = (1.0 - stone_mask) * smoothstep(0.0, 0.07, vst.x);
-				bump_u -= vst.z * edge_slope * mid_mask * 1.35;
-				bump_v -= vst.w * edge_slope * mid_mask * 1.35;
+				if (near_detail) {
+					float edge_slope = (1.0 - stone_mask) * smoothstep(0.0, 0.07, vst.x);
+					bump_u -= vst.z * edge_slope * mid_mask * 1.35;
+					bump_v -= vst.w * edge_slope * mid_mask * 1.35;
+				}
 			}
 
 			vec3 intact_alb = albedo;
@@ -463,15 +572,17 @@ void fragment() {
 			rough = mix(rough, under_rgh, mid_mask);
 			metal = mix(metal, under_met, mid_mask);
 
-			// Natural combat soot & deep widened stone/mortar fissures (zero noise-worm scribbles)
-			float scorch = smoothstep(0.55, 1.05, peel_field) * (0.50 + 0.50 * fbm2(wp * 2.4));
-			albedo *= mix(1.0, 0.36, scorch);
+			// Natural combat soot halo starting just outside the peel lip + widened stone/mortar fissures
+			float scorch = smoothstep(0.32, 0.84, peel_field) * (0.45 + 0.55 * fbm2(wp * 2.2));
+			albedo *= mix(1.0, 0.30, scorch);
 			albedo = mix(albedo, vec3(0.035, 0.032, 0.028), clamp(joint_fissure * 0.58 + deep_mask * 0.20, 0.0, 0.78));
 			rough = mix(rough, 0.97, clamp(scorch * 0.75 + joint_fissure * 0.70, 0.0, 1.0));
 			metal *= (1.0 - scorch * 0.55);
 
-			bump_u += spall_du * lip_push;
-			bump_v += spall_dv * lip_push;
+			if (near_detail) {
+				bump_u += spall_du * lip_push;
+				bump_v += spall_dv * lip_push;
+			}
 		}
 	}
 
