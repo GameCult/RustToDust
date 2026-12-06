@@ -381,7 +381,7 @@ namespace RustToDust.ArenaBots.Brains
 
             if (!hasGoal)
             {
-                if (obs.Match.MapKind == ArenaMapKind.Sion && distFromRingCenter > 220f)
+                if (obs.Match.MapKind == ArenaMapKind.Sion && distFromRingCenter > 260f)
                 {
                     goalX = obs.Match.SafeRingCenterX;
                     goalZ = obs.Match.SafeRingCenterZ;
@@ -389,9 +389,9 @@ namespace RustToDust.ArenaBots.Brains
                 else
                 {
                     float maxPatrolR = obs.Match.MapKind == ArenaMapKind.Sion
-                        ? MathF.Min(safeLimit * 0.25f, 95f)
-                        : MathF.Min(safeLimit * 0.55f, 180f);
-                    float angle = obs.Self.SlotId * 0.95f + obs.Match.MatchTime * 0.14f;
+                        ? MathF.Min(safeLimit * 0.45f, 185f)
+                        : MathF.Min(safeLimit * 0.72f, 260f);
+                    float angle = obs.Self.SlotId * 0.95f + obs.Match.MatchTime * 0.22f;
                     for (int k = 0; k < 4; k++)
                     {
                         float candAng = angle + k * 0.5f;
@@ -932,13 +932,17 @@ namespace RustToDust.ArenaBots.Brains
 
         private static float ComputePreferredCombatRange(in BotObservation obs, float maxWeaponRange, float pitchDeg)
         {
-            float baseRange = Math.Clamp(maxWeaponRange * 0.45f, 52f, 92f);
             if (obs.Self.AllWeaponsOutOfArc)
             {
                 // If target is above pitch arc (e.g. overhead VTOL), open distance to flatten angle
-                return pitchDeg > 18f ? MathF.Min(maxWeaponRange * 0.75f, 125f) : 55f;
+                return pitchDeg > 18f ? MathF.Min(maxWeaponRange * 0.78f, 130f) : 58f;
             }
-            return baseRange;
+            if (obs.Self.DetectedByCount >= 2 || obs.Self.CoreHpRatio < 0.62f || obs.Self.TotalArmorRatio < 0.45f)
+            {
+                // Kite & stand off at medium-long range where exact ballistic lead beats inaccurate brawl spray
+                return Math.Clamp(maxWeaponRange * 0.76f, 88f, 150f);
+            }
+            return Math.Clamp(maxWeaponRange * 0.58f, 68f, 112f);
         }
 
         private static bool TryComputeOrdnanceDodge(in BotObservation obs, out float dodgeX, out float dodgeZ)
@@ -1024,7 +1028,7 @@ namespace RustToDust.ArenaBots.Brains
                 return false;
             }
 
-            if (bestDistSq > 105f * 105f)
+            if (bestDistSq > 65f * 65f)
             {
                 goalX = anchor.Value.Position.X;
                 goalZ = anchor.Value.Position.Z;
@@ -1167,6 +1171,7 @@ namespace RustToDust.ArenaBots.Brains
             {
                 float bestScore = float.PositiveInfinity;
                 float footRadius = OrbitalPodPreset.GetContender(obs.Match.MapKind).PodFootRadius;
+                float dropRange = obs.Self.SquadSize > 1 ? 85f : 220f;
                 for (int i = 0; i < obs.VisibleDrops.Length; i++)
                 {
                     ref readonly var d = ref obs.VisibleDrops[i];
@@ -1181,7 +1186,7 @@ namespace RustToDust.ArenaBots.Brains
                     float dx = d.X - podPos.X;
                     float dz = d.Z - podPos.Z;
                     float distSq = dx * dx + dz * dz;
-                    if (distSq > 220f * 220f)
+                    if (distSq > dropRange * dropRange)
                     {
                         continue;
                     }
