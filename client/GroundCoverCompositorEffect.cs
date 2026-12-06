@@ -98,6 +98,12 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         public Vector4 DeltaTile2;
         public Vector4 DeltaTile3;
 
+        public Vector3 FlowOriginWorld;
+        public Vector3 FlowInvExtent = new(
+            1f / (VolumetricCompositorEffect.FlowDimX * VolumetricCompositorEffect.FlowVoxelSizeMeters),
+            1f / (VolumetricCompositorEffect.FlowDimY * VolumetricCompositorEffect.FlowVoxelSizeMeters),
+            1f / (VolumetricCompositorEffect.FlowDimZ * VolumetricCompositorEffect.FlowVoxelSizeMeters));
+
         public Texture? BaseDemTex;
         public Texture? OuterDemTex;
         public Texture? BaseMaskTex;
@@ -112,6 +118,7 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
     }
 
     private readonly Texture3Drd? _flowTexRd;
+    private readonly VolumetricCompositorEffect? _flowBoundsSource;
     private readonly object _snapshotLock = new();
     private readonly RenderSnapshot _snapshot = new();
 
@@ -154,13 +161,14 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
     public double LastTotalGpuMs => LastCullGpuMs + LastDrawGpuMs;
     public bool GroundCoverActive { get; private set; }
 
-    public GroundCoverCompositorEffect() : this(null)
+    public GroundCoverCompositorEffect() : this(null, null)
     {
     }
 
-    public GroundCoverCompositorEffect(Texture3Drd? flowTexRd)
+    public GroundCoverCompositorEffect(Texture3Drd? flowTexRd, VolumetricCompositorEffect? flowBoundsSource = null)
     {
         _flowTexRd = flowTexRd;
+        _flowBoundsSource = flowBoundsSource;
         EffectCallbackType = EffectCallbackTypeEnum.PostOpaque;
         AccessResolvedColor = true;
         AccessResolvedDepth = true;
@@ -266,6 +274,8 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
                 DeltaTile1 = _snapshot.DeltaTile1,
                 DeltaTile2 = _snapshot.DeltaTile2,
                 DeltaTile3 = _snapshot.DeltaTile3,
+                FlowOriginWorld = _snapshot.FlowOriginWorld,
+                FlowInvExtent = _snapshot.FlowInvExtent,
                 BaseDemTex = _snapshot.BaseDemTex,
                 OuterDemTex = _snapshot.OuterDemTex,
                 BaseMaskTex = _snapshot.BaseMaskTex,
@@ -315,8 +325,12 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         Vector3 camPos = camXf.Origin;
         Projection viewMat = new(camXf.AffineInverse());
 
-        Vector3 flowOrigin = RenderingServer.GlobalShaderParameterGet("rtd_flow_origin").AsVector3();
-        Vector3 flowInvExtent = RenderingServer.GlobalShaderParameterGet("rtd_flow_inv_extent").AsVector3();
+        Vector3 flowOrigin = snap.FlowOriginWorld;
+        Vector3 flowInvExtent = snap.FlowInvExtent;
+        if (_flowBoundsSource is not null)
+        {
+            _flowBoundsSource.GetFlowBounds(out flowOrigin, out flowInvExtent);
+        }
         if (flowInvExtent.LengthSquared() < 1e-10f)
         {
             flowInvExtent = new Vector3(

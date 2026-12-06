@@ -157,8 +157,8 @@ public partial class AtmosphereSystem : Node
             RenderingServer.EnvironmentSetSdfgiFramesToUpdateLight(RenderingServer.EnvironmentSdfgiFramesToUpdateLight.In8Frames);
             _flowTexRd = new Texture3Drd();
             RegisterGlobalParamIfMissing("rtd_flow_field", RenderingServer.GlobalShaderParameterType.Sampler3D, _flowTexRd);
-            _groundCoverEffect = new GroundCoverCompositorEffect(_flowTexRd);
             _volumetricEffect = new VolumetricCompositorEffect(_flowTexRd, _emitterPool);
+            _groundCoverEffect = new GroundCoverCompositorEffect(_flowTexRd, _volumetricEffect);
             _compositor = new Compositor
             {
                 CompositorEffects = new Godot.Collections.Array<CompositorEffect> { _groundCoverEffect, _volumetricEffect }

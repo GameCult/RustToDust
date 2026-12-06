@@ -3954,8 +3954,52 @@ public partial class Smoke : Node
         GC.KeepAlive(probeGcFx);
 
         // 3. Exercise NotificationPredelete RD cleanup path without manual DisposeRdResources()
-        var predeleteFx = new GroundCoverCompositorEffect(probeFlowTex);
-        predeleteFx.UpdateSnapshot(snap =>
+        var predeleteComp = new Compositor
+        {
+            CompositorEffects = new Godot.Collections.Array<CompositorEffect>
+            {
+                CreatePredeleteGroundCoverProbeEffect(probeFlowTex, sionDemTex, sionMaskTex, sionBaked.SkyViewTexture)
+            }
+        };
+        var predeleteWorldEnv = new WorldEnvironment
+        {
+            Environment = new Godot.Environment { BackgroundMode = Godot.Environment.BGMode.Sky, Sky = new Sky { SkyMaterial = new ProceduralSkyMaterial() } },
+            Compositor = predeleteComp
+        };
+        var predeleteVp = new SubViewport
+        {
+            Size = new Vector2I(160, 90),
+            OwnWorld3D = true,
+            RenderTargetUpdateMode = SubViewport.UpdateMode.Always
+        };
+        predeleteVp.AddChild(predeleteWorldEnv);
+        predeleteVp.AddChild(new Camera3D { Fov = 58f, Far = 1000f, Current = true, Position = new Vector3(0f, 4f, 0f) });
+        AddChild(predeleteVp);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        predeleteWorldEnv.Compositor = null;
+        predeleteComp.CompositorEffects.Clear();
+        predeleteVp.QueueFree();
+        predeleteComp = null!;
+        predeleteWorldEnv = null!;
+        predeleteVp = null!;
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        RenderingServer.ForceSync();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+    }
+
+    private static GroundCoverCompositorEffect CreatePredeleteGroundCoverProbeEffect(
+        Texture3Drd flowTex,
+        Texture sionDemTex,
+        Texture sionMaskTex,
+        Texture skyViewTex)
+    {
+        var fx = new GroundCoverCompositorEffect(flowTex);
+        fx.UpdateSnapshot(snap =>
         {
             snap.Active = true;
             snap.IsSion = true;
@@ -3964,30 +4008,9 @@ public partial class Smoke : Node
             snap.DemGridRes = 16f;
             snap.BaseDemTex = sionDemTex;
             snap.BaseMaskTex = sionMaskTex;
-            snap.SkyViewTex = sionBaked.SkyViewTexture;
+            snap.SkyViewTex = skyViewTex;
         });
-        var predeleteVp = new SubViewport
-        {
-            Size = new Vector2I(160, 90),
-            OwnWorld3D = true,
-            RenderTargetUpdateMode = SubViewport.UpdateMode.Always
-        };
-        predeleteVp.AddChild(new WorldEnvironment
-        {
-            Environment = new Godot.Environment { BackgroundMode = Godot.Environment.BGMode.Sky, Sky = new Sky { SkyMaterial = new ProceduralSkyMaterial() } },
-            Compositor = new Compositor { CompositorEffects = new Godot.Collections.Array<CompositorEffect> { predeleteFx } }
-        });
-        predeleteVp.AddChild(new Camera3D { Fov = 58f, Far = 1000f, Current = true, Position = new Vector3(0f, 4f, 0f) });
-        AddChild(predeleteVp);
-        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        predeleteVp.QueueFree();
-        predeleteFx.Dispose();
-        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
-        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        return fx;
     }
 
     private async Task VerifyCut15cKillShotCamAsync(bool isHeadless)

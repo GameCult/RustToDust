@@ -142,6 +142,13 @@ public partial class GroundCoverRenderer : Node3D
             snap.DeltaTile2 = new Vector4(ox2, oz2, ts2, hasD2 ? 1f : 0f);
             snap.DeltaTile3 = new Vector4(ox3, oz3, ts3, hasD3 ? 1f : 0f);
 
+            if (atmosphere?.VolumetricEffect is { } volFx)
+            {
+                volFx.GetFlowBounds(out Vector3 flowOrig, out Vector3 flowInv);
+                snap.FlowOriginWorld = flowOrig;
+                snap.FlowInvExtent = flowInv;
+            }
+
             snap.BaseDemTex = isSion ? terrain.SionDemTex : null;
             snap.OuterDemTex = outerDemTex;
             snap.BaseMaskTex = isSion ? terrain.SionMaskTex : null;
