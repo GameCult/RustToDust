@@ -1,0 +1,114 @@
+#version 450
+
+#define MAX_VISIBLE_INSTANCES 131072u
+
+struct GroundCoverInstance {
+    vec4 posScale;     // xyz = worldPos, w = scale
+    vec4 rotKindColor; // x = yawRad, y = biomeKind, z = rndSeed, w = terrainSunTerm
+};
+
+layout(location = 0) in vec3 in_pos;
+layout(location = 1) in vec3 in_normal;
+layout(location = 2) in vec2 in_uv;
+layout(location = 3) in vec2 in_meta; // x = tip (0..1), y = cardPhase (0..1)
+
+layout(set = 0, binding = 0, std140) uniform GroundCoverFrame {
+    mat4 viewProj;
+    vec4 frustumPlanes[6];
+    vec4 camPosTime;
+    vec4 sunDirEnergy;
+    vec4 sunColorHorizon;
+    vec4 hazeColorAerial;
+    vec4 fogParams;
+    vec4 demParams;
+    vec4 outerDemParams;
+    vec4 deltaTileParams;
+    vec4 deltaTexParams;
+    vec4 flowOriginVoxel;
+    vec4 flowInvExtentFlags;
+    uvec4 modeParams;
+    vec4 mapHeightBounds;
+} u_frame;
+
+layout(set = 0, binding = 1, std430) readonly buffer InstanceBuffer {
+    GroundCoverInstance instances[];
+} u_instances;
+
+layout(set = 0, binding = 2) uniform sampler3D u_flowField;
+
+layout(location = 0) out vec3 v_worldPos;
+layout(location = 1) out vec3 v_worldNormal;
+layout(location = 2) out vec2 v_uv;
+layout(location = 3) out vec4 v_meta; // x=tip, y=biomeKind, z=rndSeed, w=terrainSunTerm
+
+void main() {
+    uint instIdx = uint(gl_InstanceIndex);
+    if (instIdx >= MAX_VISIBLE_INSTANCES) {
+        gl_Position = vec4(0.0, 0.0, -2.0, 1.0);
+        v_worldPos = vec3(0.0);
+        v_worldNormal = vec3(0.0, 1.0, 0.0);
+        v_uv = vec2(0.0);
+        v_meta = vec4(0.0);
+        return;
+    }
+
+    GroundCoverInstance inst = u_instances.instances[instIdx];
+    vec3 baseWorld = inst.posScale.xyz;
+    float scale = inst.posScale.w;
+    float yaw = inst.rotKindColor.x;
+    float biomeKind = inst.rotKindColor.y;
+    float rndSeed = inst.rotKindColor.z;
+    float terrainSunTerm = inst.rotKindColor.w;
+
+    float ca = cos(yaw);
+    float sa = sin(yaw);
+
+    float isShrub = (biomeKind >= 0.5 && biomeKind < 4.5) ? 1.0 : 0.0;
+    vec3 localP = in_pos * scale;
+    // Sink root slightly on slopes so crossed cards never hover on cliff ledges
+    baseWorld.y -= mix(0.03, 0.14 * scale, isShrub);
+
+    vec3 rotPos = vec3(
+        localP.x * ca - localP.z * sa,
+        localP.y,
+        localP.x * sa + localP.z * ca
+    );
+    vec3 rotNorm = normalize(vec3(
+        in_normal.x * ca - in_normal.z * sa,
+        in_normal.y,
+        in_normal.x * sa + in_normal.z * ca
+    ));
+
+    vec3 worldPos = baseWorld + rotPos;
+
+    // TAA-crisp wind sway strictly clamped <= 0.12 m and damped in mid/far rings
+    float tip = in_meta.x;
+    float cardPhase = in_meta.y;
+    float camDist = length(baseWorld - u_frame.camPosTime.xyz);
+    float windDamp = 1.0 - smoothstep(45.0, 150.0, camDist);
+    float t = u_frame.camPosTime.w;
+    float windPhase = yaw + cardPhase * 2.4 + dot(baseWorld.xz, vec2(0.21, 0.17));
+    float gust = sin(t * 1.9 + windPhase) * 0.055 + sin(t * 4.1 + windPhase * 1.6) * 0.025;
+    vec2 windDir = vec2(0.82, -0.57);
+    vec2 bendXz = windDir * (gust * tip * tip * min(1.5, scale) * windDamp);
+
+    if (camDist < 180.0) {
+        vec3 flowUv = (baseWorld - u_frame.flowOriginVoxel.xyz) * u_frame.flowInvExtentFlags.xyz;
+        if (all(greaterThan(flowUv, vec3(0.0))) && all(lessThan(flowUv, vec3(1.0)))) {
+            vec4 flowS = textureLod(u_flowField, flowUv, 0.0);
+            bendXz += flowS.xz * (0.03 + flowS.a * 0.08) * tip * tip * windDamp;
+        }
+    }
+    float bendLen = length(bendXz);
+    if (bendLen > 0.12) {
+        bendXz *= (0.12 / bendLen);
+    }
+    worldPos.xz += bendXz;
+
+    v_worldPos = worldPos;
+    v_worldNormal = rotNorm;
+    v_uv = in_uv;
+    v_meta = vec4(tip, biomeKind, rndSeed, terrainSunTerm);
+
+    gl_Position = u_frame.viewProj * vec4(worldPos, 1.0);
+}

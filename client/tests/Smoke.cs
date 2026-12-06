@@ -302,6 +302,7 @@ public partial class Smoke : Node
         await VerifyGpuSparksRenderAsync(isHeadless);
         await VerifyCut15aVolumetricMixwellAndGaborAsync(isHeadless);
         await VerifyCut15bSmolderMboitShadowsAsync(isHeadless);
+        await VerifyCut13f3b2GpuGroundCoverAsync(isHeadless);
         await VerifyCut15cKillShotCamAsync(isHeadless);
     }
 
@@ -2510,8 +2511,25 @@ public partial class Smoke : Node
 
             Check(!sionState.IsSolidBuildingAtXz(180f, 818f, 0f),
                 "Expected Pont de Chandoline mid-Rhone underpass (180, 818) to be unobstructed in XZ");
-            Check(_main.GroundCover.InstanceCount >= 3000 && _main.GroundCover.Visible,
-                $"Expected GroundCoverRenderer active on Sion (instances={_main.GroundCover.InstanceCount}, visible={_main.GroundCover.Visible})");
+            Check(!FileAccess.FileExists("res://ground_cover.gdshader"),
+                "Expected obsolete res://ground_cover.gdshader to be deleted");
+            int gcMmiCount = 0;
+            foreach (Node ch in _main.GroundCover.GetChildren())
+            {
+                if (ch is MultiMeshInstance3D) gcMmiCount++;
+            }
+            Check(gcMmiCount == 0,
+                $"Expected zero MultiMeshInstance3D children in GroundCoverRenderer, found {gcMmiCount}");
+            Check(_main.GroundCover.MaxInstanceCount == GroundCoverLayout.MaxVisibleInstances && _main.GroundCover.Visible,
+                $"Expected GroundCoverRenderer active on Sion (maxInstances={_main.GroundCover.MaxInstanceCount}, visible={_main.GroundCover.Visible})");
+            if (RenderingServer.GetRenderingDevice() is not null)
+            {
+                var effects = _main.Atmosphere.WorldEnvironment.Compositor?.CompositorEffects;
+                Check(effects is not null && effects.Count >= 2
+                    && ReferenceEquals(effects[0], _main.Atmosphere.GroundCoverEffect)
+                    && ReferenceEquals(effects[1], _main.Atmosphere.VolumetricEffect),
+                    "Expected AtmosphereSystem CompositorEffects ordered [GroundCoverCompositorEffect (PostOpaque), VolumetricCompositorEffect (PostSky)]");
+            }
 
             string? cut13e1PreviewDir = System.Environment.GetEnvironmentVariable("RTD_SMOKE_CUT13E1_PREVIEW_DIR");
             if (!string.IsNullOrWhiteSpace(cut13e1PreviewDir) && DisplayServer.GetName() != "headless")
@@ -3726,6 +3744,101 @@ public partial class Smoke : Node
         RenderingServer.CallOnRenderThread(Callable.From(probeVolFx.DisposeRdResources));
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         GC.KeepAlive(probeVolFx);
+    }
+
+    private async Task VerifyCut13f3b2GpuGroundCoverAsync(bool isHeadless)
+    {
+        Check(!FileAccess.FileExists("res://ground_cover.gdshader"),
+            "Expected obsolete res://ground_cover.gdshader to be deleted");
+        Check(GroundCoverLayout.ValidateNonOverlappingLayout(),
+            "Expected non-overlapping GroundCoverLayout Cmd 0 / Cmd 1 buffer partitions");
+
+        string cullSrc = ComputeShaderLoader.LoadGlslSource(GroundCoverLayout.CullShaderPath);
+        string vertSrc = ComputeShaderLoader.LoadGlslSource(GroundCoverLayout.IndirectVertexShaderPath);
+        string fragSrc = ComputeShaderLoader.LoadGlslSource(GroundCoverLayout.IndirectFragmentShaderPath);
+        Check(!string.IsNullOrWhiteSpace(cullSrc) && !string.IsNullOrWhiteSpace(vertSrc) && !string.IsNullOrWhiteSpace(fragSrc),
+            "Expected embedded/res GroundCover GLSL shaders to load via ComputeShaderLoader");
+
+        if (isHeadless)
+        {
+            using var headlessGc = new GroundCoverCompositorEffect();
+            headlessGc._RenderCallback((int)CompositorEffect.EffectCallbackTypeEnum.PostOpaque, null!);
+            headlessGc.DisposeRdResources();
+            GD.Print("SMOKE INFO: Cut 13f-3b-2 headless GroundCoverCompositorEffect rd==null & layout verified");
+            return;
+        }
+
+        var baked = AtmosphereLutBaker.GetOrBake(ArenaMapKind.Desert);
+        using var probeFlowTex = new Texture3Drd();
+        var probeGcFx = new GroundCoverCompositorEffect(probeFlowTex)
+        {
+            ProfilingEnabled = true
+        };
+        probeGcFx.UpdateSnapshot(snap =>
+        {
+            snap.Active = true;
+            snap.IsSion = false;
+            snap.HasOuterDem = false;
+            snap.MapSizeMeters = 1536f;
+            snap.InnerMinY = -20f;
+            snap.InnerMaxY = 40f;
+            snap.SunDir = baked.SunDirection;
+            snap.SunEnergy = baked.SunLightEnergy;
+            snap.SunColor = baked.SunLightColor;
+            snap.HorizonElevRad = baked.HorizonElevationRad;
+            snap.HazeColor = baked.HazeColor;
+            snap.SkyViewTex = baked.SkyViewTexture;
+        });
+
+        var probeVp = new SubViewport
+        {
+            Size = new Vector2I(480, 270),
+            OwnWorld3D = true,
+            RenderTargetUpdateMode = SubViewport.UpdateMode.Always
+        };
+        var worldEnv = new WorldEnvironment
+        {
+            Environment = new Godot.Environment
+            {
+                BackgroundMode = Godot.Environment.BGMode.Sky,
+                Sky = new Sky { SkyMaterial = new ProceduralSkyMaterial() },
+                TonemapMode = Godot.Environment.ToneMapper.Agx
+            },
+            Compositor = new Compositor
+            {
+                CompositorEffects = new Godot.Collections.Array<CompositorEffect> { probeGcFx }
+            }
+        };
+        probeVp.AddChild(worldEnv);
+        probeVp.AddChild(new MeshInstance3D
+        {
+            Mesh = new PlaneMesh { Size = new Vector2(400f, 400f) },
+            MaterialOverride = new StandardMaterial3D { AlbedoColor = new Color(0.45f, 0.35f, 0.22f) }
+        });
+        var cam = new Camera3D { Fov = 58f, Far = 2000f, Current = true };
+        probeVp.AddChild(cam);
+        AddChild(probeVp);
+        cam.Position = new Vector3(0f, 6f, 20f);
+        cam.LookAt(new Vector3(0f, 0f, 0f), Vector3.Up);
+
+        for (int f = 0; f < 4; f++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+
+        Check(probeGcFx.GroundCoverActive, "Expected GroundCoverCompositorEffect active on Vulkan probe viewport");
+        GD.Print($"SMOKE INFO: Cut 13f-3b-2 GPU GroundCover probe verified (active={probeGcFx.GroundCoverActive}, gpuMs={probeGcFx.LastTotalGpuMs:F3})");
+
+        probeGcFx.Enabled = false;
+        probeGcFx.SetActive(false);
+        probeVp.QueueFree();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        RenderingServer.CallOnRenderThread(Callable.From(probeGcFx.DisposeRdResources));
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        GC.KeepAlive(probeGcFx);
     }
 
     private async Task VerifyCut15cKillShotCamAsync(bool isHeadless)

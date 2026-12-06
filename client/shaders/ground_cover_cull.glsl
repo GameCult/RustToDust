@@ -1,0 +1,372 @@
+#version 450
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+#define CMD0_FIRST_INSTANCE 0u
+#define CMD0_MAX_INSTANCES 49152u
+#define CMD1_FIRST_INSTANCE 49152u
+#define CMD1_MAX_INSTANCES 81920u
+
+struct IndirectIndexedCommand {
+    uint indexCount;
+    uint instanceCount;
+    uint firstIndex;
+    int vertexOffset;
+    uint firstInstance;
+};
+
+struct GroundCoverInstance {
+    vec4 posScale;     // xyz = worldPos, w = scale
+    vec4 rotKindColor; // x = yawRad, y = biomeKind, z = rndSeed, w = terrainSunTerm
+};
+
+layout(set = 0, binding = 0, std140) uniform GroundCoverFrame {
+    mat4 viewProj;
+    vec4 frustumPlanes[6];
+    vec4 camPosTime;
+    vec4 sunDirEnergy;
+    vec4 sunColorHorizon;
+    vec4 hazeColorAerial;
+    vec4 fogParams;
+    vec4 demParams;         // demMinY, demScaleSpan, demGridRes, mapSize
+    vec4 outerDemParams;    // outerDemMinY, outerDemScaleSpan, outerDemGridRes, outerSize
+    vec4 deltaTileParams;   // tileOriginX, tileOriginZ, tileSize, hasDeltaTex
+    vec4 deltaTexParams;    // innerSpan, texSize, gutterCenter, volFogDensity
+    vec4 flowOriginVoxel;
+    vec4 flowInvExtentFlags;
+    uvec4 modeParams;       // x=isSion, y=hasOuterDem, z=frameIndex, w=unused
+    vec4 mapHeightBounds;   // innerMinY, innerMaxY, outerMinY, outerMaxY
+} u_frame;
+
+layout(set = 0, binding = 1, std430) buffer IndirectCmdBuffer {
+    IndirectIndexedCommand cmds[2];
+} u_indirect;
+
+layout(set = 0, binding = 2, std430) writeonly buffer InstanceBuffer {
+    GroundCoverInstance instances[];
+} u_instances;
+
+layout(set = 0, binding = 3) uniform sampler2D u_baseDemTex;
+layout(set = 0, binding = 4) uniform sampler2D u_outerDemTex;
+layout(set = 0, binding = 5) uniform sampler2D u_baseMaskTex;
+layout(set = 0, binding = 6) uniform sampler2D u_outerMaskTex;
+layout(set = 0, binding = 7) uniform sampler2D u_bldgExclTex;
+layout(set = 0, binding = 8) uniform sampler2D u_deltaHeightTex;
+layout(set = 0, binding = 9) uniform sampler2D u_surfaceTex;
+
+layout(push_constant, std430) uniform CullPush {
+    vec4 ringBounds;      // x=snapOriginX, y=snapOriginZ, z=spacingM, w=minRadiusM
+    vec4 ringExtents;     // x=maxRadiusM, y=bladeScale, z=densityKeep, w=cullRadiusM
+    uvec4 dispatchParams; // x=stage (0=reset, 1=cull, 2=clamp), y=ringId (0,1,2), z=gridSide, w=pad
+} u_push;
+
+vec2 hash22(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.xx + p3.yz) * p3.zy);
+}
+
+float hash21(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+float sampleDeltaHeight(vec2 worldXz) {
+    if (u_frame.deltaTileParams.w < 0.5) {
+        return 0.0;
+    }
+    vec2 tileUv = (worldXz - u_frame.deltaTileParams.xy) / max(1.0, u_frame.deltaTileParams.z);
+    if (tileUv.x < 0.0 || tileUv.x > 1.0 || tileUv.y < 0.0 || tileUv.y > 1.0) {
+        return 0.0;
+    }
+    vec2 bakedUv = (tileUv * u_frame.deltaTexParams.x + u_frame.deltaTexParams.z) / max(1.0, u_frame.deltaTexParams.y);
+    return textureLod(u_deltaHeightTex, bakedUv, 0.0).r;
+}
+
+float sampleSionInnerDem(vec2 worldXz) {
+    float mapSize = u_frame.demParams.w;
+    float halfArena = mapSize * 0.5;
+    float gridRes = max(2.0, u_frame.demParams.z);
+    float maxIdx = gridRes - 1.0;
+    vec2 clamped = clamp(worldXz, vec2(-halfArena), vec2(halfArena));
+    vec2 uv = ((clamped + halfArena) / mapSize * maxIdx + 0.5) / gridRes;
+    return u_frame.demParams.x + textureLod(u_baseDemTex, uv, 0.0).r * u_frame.demParams.y;
+}
+
+float sampleSionOuterDem(vec2 worldXz) {
+    float outerSize = max(1.0, u_frame.outerDemParams.w);
+    float halfOuter = outerSize * 0.5;
+    float gridRes = max(2.0, u_frame.outerDemParams.z);
+    float maxIdx = gridRes - 1.0;
+    vec2 clamped = clamp(worldXz, vec2(-halfOuter), vec2(halfOuter));
+    vec2 uv = ((clamped + halfOuter) / outerSize * maxIdx + 0.5) / gridRes;
+    return u_frame.outerDemParams.x + textureLod(u_outerDemTex, uv, 0.0).r * u_frame.outerDemParams.y;
+}
+
+float sampleDesertDem(vec2 worldXz) {
+    if (u_frame.modeParams.y == 0u) {
+        return 0.0;
+    }
+    float mapSize = u_frame.demParams.w;
+    float halfArena = mapSize * 0.5;
+    float gridRes = max(2.0, u_frame.outerDemParams.z);
+    float maxIdx = gridRes - 1.0;
+    vec2 clamped = clamp(worldXz, vec2(-halfArena), vec2(halfArena));
+    vec2 uv = ((clamped + halfArena) / mapSize * maxIdx + 0.5) / gridRes;
+    return textureLod(u_outerDemTex, uv, 0.0).r;
+}
+
+float sampleHeightAt(vec2 worldXz, float borderDist) {
+    if (u_frame.modeParams.x != 0u) {
+        if (borderDist <= 0.0) {
+            return sampleSionInnerDem(worldXz);
+        }
+        float baseH = sampleSionInnerDem(worldXz);
+        if (u_frame.modeParams.y != 0u) {
+            float outerH = sampleSionOuterDem(worldXz);
+            float w = smoothstep(0.0, 32.0, borderDist);
+            return mix(baseH, outerH, w);
+        }
+        return baseH;
+    }
+    return sampleDesertDem(worldXz);
+}
+
+void main() {
+    uint stage = u_push.dispatchParams.x;
+    if (stage == 0u) {
+        if (gl_GlobalInvocationID.x == 0u) {
+            u_indirect.cmds[0].instanceCount = 0u;
+            u_indirect.cmds[1].instanceCount = 0u;
+        }
+        return;
+    }
+    if (stage == 2u) {
+        if (gl_GlobalInvocationID.x == 0u) {
+            u_indirect.cmds[0].instanceCount = min(u_indirect.cmds[0].instanceCount, CMD0_MAX_INSTANCES);
+            u_indirect.cmds[1].instanceCount = min(u_indirect.cmds[1].instanceCount, CMD1_MAX_INSTANCES);
+        }
+        return;
+    }
+
+    uint side = u_push.dispatchParams.z;
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= side * side) {
+        return;
+    }
+
+    int halfN = int(side / 2u);
+    int ix = int(idx % side) - halfN;
+    int iz = int(idx / side) - halfN;
+    float spacing = u_push.ringBounds.z;
+    vec2 rawXz = u_push.ringBounds.xy + vec2(float(ix), float(iz)) * spacing;
+
+    uint ringId = u_push.dispatchParams.y;
+    vec2 cellId = floor(rawXz / spacing + 0.5);
+    vec2 rnd2 = hash22(cellId + vec2(float(ringId) * 37.0, 11.3));
+    vec2 worldXz = rawXz + (rnd2 - 0.5) * (spacing * 0.90);
+
+    vec2 toCell = worldXz - u_frame.camPosTime.xz;
+    float dist2 = dot(toCell, toCell);
+    float minR = u_push.ringBounds.w;
+    float maxR = u_push.ringExtents.x;
+    if (dist2 < minR * minR || dist2 > maxR * maxR) {
+        return;
+    }
+
+    bool isSion = u_frame.modeParams.x != 0u;
+    bool hasOuter = u_frame.modeParams.y != 0u;
+    float mapSize = max(1.0, u_frame.demParams.w);
+    float halfArena = mapSize * 0.5;
+    vec2 over = max(abs(worldXz) - vec2(halfArena), vec2(0.0));
+    float borderDist = length(over);
+
+    if (!isSion && borderDist > 0.0) {
+        return;
+    }
+    if (isSion && borderDist > 0.0 && (!hasOuter || max(abs(worldXz.x), abs(worldXz.y)) > u_frame.outerDemParams.w * 0.495)) {
+        return;
+    }
+
+    // 1. 6-plane frustum early reject BEFORE DEM/Mask texture reads (conservative vertical column test)
+    float colMinY = (borderDist <= 0.0) ? (u_frame.mapHeightBounds.x - 6.0) : (u_frame.mapHeightBounds.z - 12.0);
+    float colMaxY = (borderDist <= 0.0) ? (u_frame.mapHeightBounds.y + 6.0) : (u_frame.mapHeightBounds.w + 12.0);
+    float cullR = u_push.ringExtents.w;
+
+    for (int p = 0; p < 6; p++) {
+        vec4 pl = u_frame.frustumPlanes[p];
+        float maxYTerm = (pl.y >= 0.0) ? (pl.y * colMaxY) : (pl.y * colMinY);
+        if (pl.x * worldXz.x + maxYTerm + pl.z * worldXz.y + pl.w < -cullR) {
+            return;
+        }
+    }
+
+    // 2. Sample DEM height & normal
+    float hC = sampleHeightAt(worldXz, borderDist);
+    float deltaH = (borderDist <= 0.0) ? sampleDeltaHeight(worldXz) : 0.0;
+    if (deltaH < -0.15) {
+        return;
+    }
+    float groundY = hC + deltaH;
+
+    float nStep = (borderDist <= 0.0) ? (isSion ? 0.75 : 2.0) : 6.0;
+    float hR = sampleHeightAt(worldXz + vec2(nStep, 0.0), length(max(abs(worldXz + vec2(nStep, 0.0)) - vec2(halfArena), vec2(0.0))));
+    float hU = sampleHeightAt(worldXz + vec2(0.0, nStep), length(max(abs(worldXz + vec2(0.0, nStep)) - vec2(halfArena), vec2(0.0))));
+    vec3 normal = normalize(vec3(hC - hR, nStep, hC - hU));
+    float slopeNy = normal.y;
+
+    // 3. Exact 3D sphere frustum test at sampled ground elevation
+    vec3 spherePos = vec3(worldXz.x, groundY + cullR * 0.45, worldXz.y);
+    for (int p = 0; p < 6; p++) {
+        vec4 pl = u_frame.frustumPlanes[p];
+        if (dot(pl.xyz, spherePos) + pl.w < -cullR) {
+            return;
+        }
+    }
+
+    float camDist = sqrt(dist2);
+    float rndKeep = hash21(cellId + vec2(71.3, 19.7 + float(ringId) * 5.0));
+    float rndRot = hash21(cellId + vec2(19.3, 7.1));
+    float rndScale = hash21(cellId + vec2(43.7, 13.9));
+
+    float biomeKind = 0.0;
+    float finalScale = 1.0;
+    float yawRad = rndRot * 6.2831853;
+
+    if (!isSion) {
+        // Desert mode: sparse dry scrub tufts only (zero green meadow)
+        if (ringId != 0u) {
+            return;
+        }
+        if (slopeNy < 0.80 || rndKeep > 0.16) {
+            return;
+        }
+        float distFade = 1.0 - smoothstep(125.0, 185.0, camDist);
+        if (distFade <= 0.05) {
+            return;
+        }
+        biomeKind = 5.0;
+        finalScale = mix(0.65, 1.15, rndScale) * distFade;
+    } else {
+        // Sion masks
+        vec2 innerUv = clamp((worldXz + halfArena) / mapSize, vec2(0.0), vec2(1.0));
+        vec4 mask = textureLod(u_baseMaskTex, innerUv, 0.0);
+        float excl = (borderDist <= 0.0) ? textureLod(u_bldgExclTex, innerUv, 0.0).r : 0.0;
+
+        if (borderDist > 0.0 && hasOuter) {
+            float outerSize = max(1.0, u_frame.outerDemParams.w);
+            vec2 outerUv = clamp((worldXz + outerSize * 0.5) / outerSize, vec2(0.0), vec2(1.0));
+            vec4 om = textureLod(u_outerMaskTex, outerUv, 0.0);
+            if (om.a < 0.45 || om.a > 0.54) {
+                return;
+            }
+            float ow = smoothstep(0.0, 32.0, borderDist);
+            vec4 outerAsMask = vec4(om.r, om.g, om.b, 0.0);
+            mask = mix(mask, outerAsMask, ow);
+        }
+
+        // Strict exclusion off urban paving, water, and buildings
+        if (mask.b >= 0.30 || mask.a >= 0.08 || excl >= 0.50) {
+            return;
+        }
+
+        if (ringId == 0u) {
+            // Ring 1 (Cmd 0): Lush Meadow & Verge Grass (R <= 185m)
+            if (slopeNy < 0.70 || mask.g < 0.25) {
+                return;
+            }
+            float keepProb = mix(1.0, 0.42, smoothstep(95.0, 185.0, camDist)) * u_push.ringExtents.z;
+            if (rndKeep > keepProb) {
+                return;
+            }
+            float edgeTaper = mix(1.0, 0.58, smoothstep(155.0, 185.0, camDist));
+            biomeKind = 0.0;
+            finalScale = u_push.ringExtents.y * mix(0.84, 1.44, rndScale) * mix(1.0, 1.28, smoothstep(75.0, 165.0, camDist)) * edgeTaper;
+        } else {
+            // Ring 2 (<= 600m) and Ring 3 (540..1350m) -> Cmd 1
+            if (slopeNy < 0.38) {
+                return;
+            }
+            float ringBlend = (ringId == 1u)
+                ? (1.0 - smoothstep(540.0, 600.0, camDist))
+                : (smoothstep(540.0, 600.0, camDist) * mix(1.0, 0.50, smoothstep(1240.0, 1350.0, camDist)));
+            if (ringBlend <= 0.02) {
+                return;
+            }
+
+            // 4 Sion Biome Rules:
+            // (3) Terraced Vineyards (south-facing Clavau & north-bank slopes)
+            bool isVineyardZone = (mask.g > 0.48 && mask.r < 0.30 && normal.z > 0.07 && groundY >= 12.0 && groundY <= 270.0 && slopeNy >= 0.70 && slopeNy <= 0.985);
+            // (1) Rocky Cliff Scrub (Valere / Tourbillon / Mont d'Orge ledges)
+            bool isCliffScrub = (mask.r > 0.32 && slopeNy >= 0.38 && slopeNy <= 0.88);
+            // (4) Highway & Riverbank Shrub Embankments
+            bool isEmbankment = (slopeNy >= 0.55 && slopeNy <= 0.85 && mask.g > 0.45);
+            // (2) Woodland Understory
+            bool isWoodland = (mask.g > 0.50);
+
+            if (isVineyardZone) {
+                // Contour-aligned terraced vineyard bushes
+                float rowBand = fract(groundY * 0.46);
+                if (rowBand > 0.68) {
+                    return;
+                }
+                float keepProb = (ringId == 1u ? 0.72 : 0.64) * ringBlend * u_push.ringExtents.z;
+                if (rndKeep > keepProb) {
+                    return;
+                }
+                vec2 tangent = normalize(vec2(-normal.z, normal.x));
+                yawRad = atan(tangent.y, tangent.x) + (rndRot - 0.5) * 0.40;
+                biomeKind = 3.0;
+                finalScale = u_push.ringExtents.y * mix(0.82, 1.18, rndScale);
+            } else if (isCliffScrub) {
+                float keepProb = (ringId == 1u ? 0.68 : 0.58) * ringBlend * u_push.ringExtents.z;
+                if (rndKeep > keepProb) {
+                    return;
+                }
+                biomeKind = 1.0;
+                finalScale = u_push.ringExtents.y * mix(0.80, 1.32, rndScale);
+            } else if (isEmbankment) {
+                float keepProb = (ringId == 1u ? 0.62 : 0.52) * ringBlend * u_push.ringExtents.z;
+                if (rndKeep > keepProb) {
+                    return;
+                }
+                biomeKind = 4.0;
+                finalScale = u_push.ringExtents.y * mix(0.85, 1.35, rndScale);
+            } else if (isWoodland) {
+                vec3 surfRgb = (borderDist <= 0.0) ? textureLod(u_surfaceTex, innerUv, 0.0).rgb : vec3(0.10, 0.18, 0.10);
+                bool forestFloor = (borderDist <= 0.0) ? (surfRgb.g < 0.28 && surfRgb.r < 0.23) : (mask.g > 0.62);
+                float keepProb = (forestFloor ? (ringId == 1u ? 0.78 : 0.65) : (ringId == 1u ? 0.08 : 0.06)) * ringBlend * u_push.ringExtents.z;
+                if (rndKeep > keepProb) {
+                    return;
+                }
+                biomeKind = 2.0;
+                finalScale = u_push.ringExtents.y * mix(0.92, 1.45, rndScale);
+            } else {
+                return;
+            }
+        }
+    }
+
+    float terrainSunTerm = smoothstep(-0.18, 0.45, dot(normal, u_frame.sunDirEnergy.xyz));
+
+    uint outIdx;
+    if (ringId == 0u) {
+        uint localIdx = atomicAdd(u_indirect.cmds[0].instanceCount, 1u);
+        if (localIdx >= CMD0_MAX_INSTANCES) {
+            return;
+        }
+        outIdx = CMD0_FIRST_INSTANCE + localIdx;
+    } else {
+        uint localIdx = atomicAdd(u_indirect.cmds[1].instanceCount, 1u);
+        if (localIdx >= CMD1_MAX_INSTANCES) {
+            return;
+        }
+        outIdx = CMD1_FIRST_INSTANCE + localIdx;
+    }
+
+    GroundCoverInstance inst;
+    inst.posScale = vec4(worldXz.x, groundY, worldXz.y, finalScale);
+    inst.rotKindColor = vec4(yawRad, biomeKind, rndScale, terrainSunTerm);
+    u_instances.instances[outIdx] = inst;
+}

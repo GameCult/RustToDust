@@ -1,0 +1,1004 @@
+using System;
+using System.Runtime.InteropServices;
+using Godot;
+
+namespace RustToDust.Client;
+
+/// <summary>
+/// 2-pass Forward+ Vulkan GPU-indirect foliage pipeline (<c>PostOpaque</c>, Cut 13f-3b-2):
+/// <list type="bullet">
+/// <item>Pass 1 (<c>ground_cover_cull.glsl</c>): 6-plane frustum early reject + DEM/mask/exclusion sampling + atomic compaction across Ring 1 (&lt;= 185m grass), Ring 2 (&lt;= 600m shrubs/cliff scrub/vineyard/understory), and Ring 3 (540..1,350m panoramic canopy/shrubs).</item>
+/// <item>Pass 2 (<c>ground_cover_indirect_vert/frag.glsl</c>): <c>DrawListDrawIndirect</c> with reverse-Z depth test/write into <see cref="RenderSceneBuffersRD"/> before <see cref="VolumetricCompositorEffect"/>.</item>
+/// </list>
+/// </summary>
+public sealed partial class GroundCoverCompositorEffect : CompositorEffect
+{
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    private struct GroundCoverVertex
+    {
+        public float Px, Py, Pz;
+        public float Nx, Ny, Nz;
+        public float U, V;
+        public float Tip, CardPhase;
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    private struct GroundCoverFrameUbo
+    {
+        public Vector4 Vp0, Vp1, Vp2, Vp3;
+        public Vector4 Frustum0, Frustum1, Frustum2, Frustum3, Frustum4, Frustum5;
+        public Vector4 CamPosTime;
+        public Vector4 SunDirEnergy;
+        public Vector4 SunColorHorizon;
+        public Vector4 HazeColorAerial;
+        public Vector4 FogParams;
+        public Vector4 DemParams;
+        public Vector4 OuterDemParams;
+        public Vector4 DeltaTileParams;
+        public Vector4 DeltaTexParams;
+        public Vector4 FlowOriginVoxel;
+        public Vector4 FlowInvExtentFlags;
+        public uint IsSion, HasOuterDem, FrameIndex, ModePad;
+        public Vector4 MapHeightBounds;
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    private struct CullPushConstants
+    {
+        public Vector4 RingBounds;     // snapOriginX, snapOriginZ, spacingM, minRadiusM
+        public Vector4 RingExtents;    // maxRadiusM, bladeScale, densityKeep, cullRadiusM
+        public uint Stage;             // 0=reset, 1=cull, 2=clamp
+        public uint RingId;            // 0, 1, 2
+        public uint GridSide;
+        public uint Pad;
+    }
+
+    public sealed class RenderSnapshot
+    {
+        public bool Active;
+        public bool IsSion;
+        public bool HasOuterDem;
+        public float ElapsedTime;
+
+        public Vector3 SunDir = new Vector3(0.45f, 0.55f, 0.70f).Normalized();
+        public float SunEnergy = 2.5f;
+        public Color SunColor = Colors.White;
+        public float HorizonElevRad = -0.0124f;
+        public Color HazeColor = new(0.55f, 0.62f, 0.72f);
+        public float AerialPerspective = 0.85f;
+        public float DepthFogBegin = 450f;
+        public float DepthFogEnd = 20000f;
+        public float DepthFogCurve = 0.85f;
+        public float DepthFogDensity = 0.36f;
+        public float VolFogDensity = 0.0008f;
+
+        public float DemMinY;
+        public float DemScaleSpan;
+        public float DemGridRes = 1f;
+        public float MapSizeMeters = 3072f;
+        public float OuterDemMinY;
+        public float OuterDemScaleSpan;
+        public float OuterDemGridRes = 1f;
+        public float OuterSizeMeters = 49152f;
+        public float InnerMinY = -20f;
+        public float InnerMaxY = 60f;
+        public float OuterMinY = -50f;
+        public float OuterMaxY = 4000f;
+
+        public float TileOriginX;
+        public float TileOriginZ;
+        public float TileSize = 192f;
+        public bool HasDeltaTex;
+
+        public Texture? BaseDemTex;
+        public Texture? OuterDemTex;
+        public Texture? BaseMaskTex;
+        public Texture? OuterMaskTex;
+        public Texture? BldgExclTex;
+        public Texture? DeltaHeightTex;
+        public Texture? SurfaceTex;
+        public Texture? SkyViewTex;
+    }
+
+    private readonly Texture3Drd? _flowTexRd;
+    private readonly object _snapshotLock = new();
+    private RenderSnapshot _snapshot = new();
+
+    private RenderingDevice? _rd;
+    private bool _rdInitialized;
+    private bool _rdFailed;
+
+    private Rid _cullShaderRid;
+    private Rid _cullPipeRid;
+    private Rid _renderShaderRid;
+    private Rid _renderPipeRid;
+    private long _cachedFbFormat = RenderingDevice.InvalidFormatId;
+    private Rid _cachedFbRid;
+    private Rid _cachedColorRid;
+    private Rid _cachedDepthRid;
+
+    private long _vertexFormatId = RenderingDevice.InvalidFormatId;
+    private Rid _vertexBufferRid;
+    private Rid _vertexArrayRid;
+    private Rid _indexBufferRid;
+    private Rid _indexArrayRid;
+
+    private Rid _frameUboRid;
+    private Rid _indirectSsboRid;
+    private Rid _instanceSsboRid;
+
+    private Rid _linearSamplerRid;
+    private Rid _nearestSamplerRid;
+    private Rid _fallbackR8Rid;
+    private Rid _fallbackRgba8Rid;
+    private Rid _fallbackR16fRid;
+    private Rid _fallbackFlow3dRid;
+
+    private uint _frameCounter;
+    private readonly byte[] _uboBytes = new byte[GroundCoverLayout.FrameUboBytes];
+    private readonly byte[] _pushBytes = new byte[GroundCoverLayout.CullPushConstantBytes];
+
+    public bool ProfilingEnabled { get; set; }
+    private ulong _lastSampledTimestampFrame = ulong.MaxValue;
+    public double LastCullGpuMs { get; private set; }
+    public double LastDrawGpuMs { get; private set; }
+    public double LastTotalGpuMs => LastCullGpuMs + LastDrawGpuMs;
+    public bool GroundCoverActive { get; private set; }
+
+    public GroundCoverCompositorEffect() : this(null)
+    {
+    }
+
+    public GroundCoverCompositorEffect(Texture3Drd? flowTexRd)
+    {
+        _flowTexRd = flowTexRd;
+        EffectCallbackType = EffectCallbackTypeEnum.PostOpaque;
+        AccessResolvedColor = true;
+        AccessResolvedDepth = true;
+        Enabled = true;
+    }
+
+    public void UpdateSnapshot(Action<RenderSnapshot> update)
+    {
+        ArgumentNullException.ThrowIfNull(update);
+        lock (_snapshotLock)
+        {
+            update(_snapshot);
+        }
+    }
+
+    public void SetActive(bool active)
+    {
+        lock (_snapshotLock)
+        {
+            _snapshot.Active = active;
+        }
+        if (!active)
+        {
+            GroundCoverActive = false;
+        }
+    }
+
+    public override void _RenderCallback(int effectCallbackType, RenderData renderData)
+    {
+        if (effectCallbackType != (int)EffectCallbackTypeEnum.PostOpaque || _rdFailed || !Enabled)
+        {
+            return;
+        }
+
+        RenderingDevice? rd = RenderingServer.GetRenderingDevice();
+        if (rd is null || renderData is null)
+        {
+            return;
+        }
+
+        using RenderSceneBuffers? rawBuffers = renderData.GetRenderSceneBuffers();
+        if (rawBuffers is not RenderSceneBuffersRD sceneBuffers)
+        {
+            return;
+        }
+
+        using RenderSceneData? sceneData = renderData.GetRenderSceneData();
+        if (sceneData is null)
+        {
+            return;
+        }
+
+        if (sceneBuffers.GetMsaa3D() != RenderingServer.ViewportMsaa.Disabled)
+        {
+            GroundCoverActive = false;
+            return;
+        }
+
+        Vector2I fullSize = sceneBuffers.GetInternalSize();
+        if (fullSize.X < 2 || fullSize.Y < 2)
+        {
+            return;
+        }
+
+        RenderSnapshot snap;
+        lock (_snapshotLock)
+        {
+            if (!_snapshot.Active)
+            {
+                GroundCoverActive = false;
+                return;
+            }
+            snap = new RenderSnapshot
+            {
+                Active = _snapshot.Active,
+                IsSion = _snapshot.IsSion,
+                HasOuterDem = _snapshot.HasOuterDem,
+                ElapsedTime = _snapshot.ElapsedTime,
+                SunDir = _snapshot.SunDir,
+                SunEnergy = _snapshot.SunEnergy,
+                SunColor = _snapshot.SunColor,
+                HorizonElevRad = _snapshot.HorizonElevRad,
+                HazeColor = _snapshot.HazeColor,
+                AerialPerspective = _snapshot.AerialPerspective,
+                DepthFogBegin = _snapshot.DepthFogBegin,
+                DepthFogEnd = _snapshot.DepthFogEnd,
+                DepthFogCurve = _snapshot.DepthFogCurve,
+                DepthFogDensity = _snapshot.DepthFogDensity,
+                VolFogDensity = _snapshot.VolFogDensity,
+                DemMinY = _snapshot.DemMinY,
+                DemScaleSpan = _snapshot.DemScaleSpan,
+                DemGridRes = _snapshot.DemGridRes,
+                MapSizeMeters = _snapshot.MapSizeMeters,
+                OuterDemMinY = _snapshot.OuterDemMinY,
+                OuterDemScaleSpan = _snapshot.OuterDemScaleSpan,
+                OuterDemGridRes = _snapshot.OuterDemGridRes,
+                OuterSizeMeters = _snapshot.OuterSizeMeters,
+                InnerMinY = _snapshot.InnerMinY,
+                InnerMaxY = _snapshot.InnerMaxY,
+                OuterMinY = _snapshot.OuterMinY,
+                OuterMaxY = _snapshot.OuterMaxY,
+                TileOriginX = _snapshot.TileOriginX,
+                TileOriginZ = _snapshot.TileOriginZ,
+                TileSize = _snapshot.TileSize,
+                HasDeltaTex = _snapshot.HasDeltaTex,
+                BaseDemTex = _snapshot.BaseDemTex,
+                OuterDemTex = _snapshot.OuterDemTex,
+                BaseMaskTex = _snapshot.BaseMaskTex,
+                OuterMaskTex = _snapshot.OuterMaskTex,
+                BldgExclTex = _snapshot.BldgExclTex,
+                DeltaHeightTex = _snapshot.DeltaHeightTex,
+                SurfaceTex = _snapshot.SurfaceTex,
+                SkyViewTex = _snapshot.SkyViewTex
+            };
+        }
+
+        if (!_rdInitialized && !TryInitializeRd(rd))
+        {
+            _rdFailed = true;
+            GroundCoverActive = false;
+            return;
+        }
+
+        Rid baseDemRd = ResolveTextureRd(rd, snap.BaseDemTex, _fallbackR16fRid);
+        Rid outerDemRd = ResolveTextureRd(rd, snap.OuterDemTex, _fallbackR16fRid);
+        Rid baseMaskRd = ResolveTextureRd(rd, snap.BaseMaskTex, _fallbackRgba8Rid);
+        Rid outerMaskRd = ResolveTextureRd(rd, snap.OuterMaskTex, _fallbackRgba8Rid);
+        Rid bldgExclRd = ResolveTextureRd(rd, snap.BldgExclTex, _fallbackR8Rid);
+        Rid deltaHeightRd = ResolveTextureRd(rd, snap.DeltaHeightTex, _fallbackR16fRid);
+        Rid surfaceRd = ResolveTextureRd(rd, snap.SurfaceTex, _fallbackRgba8Rid);
+        Rid skyViewRd = ResolveTextureRd(rd, snap.SkyViewTex, _fallbackR16fRid);
+
+        Rid flowRd = _fallbackFlow3dRid;
+        if (_flowTexRd is not null && GodotObject.IsInstanceValid(_flowTexRd))
+        {
+            Rid candidate = _flowTexRd.TextureRdRid;
+            if (candidate.IsValid && rd.TextureIsValid(candidate))
+            {
+                flowRd = candidate;
+            }
+        }
+
+        uint viewCount = Math.Max(1u, sceneData.GetViewCount());
+        Transform3D camXf = sceneData.GetCamTransform();
+        Vector3 camPos = camXf.Origin;
+        Projection viewMat = new(camXf.AffineInverse());
+
+        Vector3 flowOrigin = RenderingServer.GlobalShaderParameterGet("rtd_flow_origin").AsVector3();
+        Vector3 flowInvExtent = RenderingServer.GlobalShaderParameterGet("rtd_flow_inv_extent").AsVector3();
+        if (flowInvExtent.LengthSquared() < 1e-10f)
+        {
+            flowInvExtent = new Vector3(
+                1f / (VolumetricCompositorEffect.FlowDimX * VolumetricCompositorEffect.FlowVoxelSizeMeters),
+                1f / (VolumetricCompositorEffect.FlowDimY * VolumetricCompositorEffect.FlowVoxelSizeMeters),
+                1f / (VolumetricCompositorEffect.FlowDimZ * VolumetricCompositorEffect.FlowVoxelSizeMeters));
+        }
+
+        if (ProfilingEnabled)
+        {
+            SamplePreviousTimestamps(rd);
+        }
+
+        _frameCounter++;
+        bool renderedAny = false;
+
+        for (uint v = 0; v < viewCount; v++)
+        {
+            Rid colorLayer = sceneBuffers.GetColorLayer(v, false);
+            Rid depthLayer = sceneBuffers.GetDepthLayer(v, false);
+            if (!colorLayer.IsValid || !depthLayer.IsValid)
+            {
+                continue;
+            }
+
+            if (!EnsureFramebufferAndPipeline(rd, colorLayer, depthLayer))
+            {
+                continue;
+            }
+
+            Projection rawProj = sceneData.GetViewProjection(v);
+            Projection vp = BuildVulkanReverseZViewProj(rawProj, viewMat);
+            ExtractFrustumPlanes(vp, out Vector4 f0, out Vector4 f1, out Vector4 f2, out Vector4 f3, out Vector4 f4, out Vector4 f5);
+
+            var ubo = new GroundCoverFrameUbo
+            {
+                Vp0 = vp.X,
+                Vp1 = vp.Y,
+                Vp2 = vp.Z,
+                Vp3 = vp.W,
+                Frustum0 = f0,
+                Frustum1 = f1,
+                Frustum2 = f2,
+                Frustum3 = f3,
+                Frustum4 = f4,
+                Frustum5 = f5,
+                CamPosTime = new Vector4(camPos.X, camPos.Y, camPos.Z, snap.ElapsedTime),
+                SunDirEnergy = new Vector4(snap.SunDir.X, snap.SunDir.Y, snap.SunDir.Z, snap.SunEnergy),
+                SunColorHorizon = new Vector4(snap.SunColor.R, snap.SunColor.G, snap.SunColor.B, snap.HorizonElevRad),
+                HazeColorAerial = new Vector4(snap.HazeColor.R, snap.HazeColor.G, snap.HazeColor.B, snap.AerialPerspective),
+                FogParams = new Vector4(snap.DepthFogBegin, snap.DepthFogEnd, snap.DepthFogCurve, snap.DepthFogDensity),
+                DemParams = new Vector4(snap.DemMinY, snap.DemScaleSpan, snap.DemGridRes, snap.MapSizeMeters),
+                OuterDemParams = new Vector4(snap.OuterDemMinY, snap.OuterDemScaleSpan, snap.OuterDemGridRes, snap.OuterSizeMeters),
+                DeltaTileParams = new Vector4(snap.TileOriginX, snap.TileOriginZ, snap.TileSize, snap.HasDeltaTex ? 1f : 0f),
+                DeltaTexParams = new Vector4(TerrainRenderer.InnerTexelSpan, TerrainRenderer.DeltaTexSize, TerrainRenderer.GutterCenterOffset, snap.VolFogDensity),
+                FlowOriginVoxel = new Vector4(flowOrigin.X, flowOrigin.Y, flowOrigin.Z, VolumetricCompositorEffect.FlowVoxelSizeMeters),
+                FlowInvExtentFlags = new Vector4(flowInvExtent.X, flowInvExtent.Y, flowInvExtent.Z, 1f),
+                IsSion = snap.IsSion ? 1u : 0u,
+                HasOuterDem = snap.HasOuterDem ? 1u : 0u,
+                FrameIndex = _frameCounter,
+                ModePad = 0u,
+                MapHeightBounds = new Vector4(snap.InnerMinY, snap.InnerMaxY, snap.OuterMinY, snap.OuterMaxY)
+            };
+
+            MemoryMarshal.Write(_uboBytes, in ubo);
+            rd.BufferUpdate(_frameUboRid, 0, GroundCoverLayout.FrameUboBytes, _uboBytes);
+
+            bool captureThisView = ProfilingEnabled && v == 0 && (_frameCounter & 7u) == 0u && _frameCounter >= 24u && rd.GetCapturedTimestampsCount() < 180;
+            if (captureThisView)
+            {
+                rd.CaptureTimestamp("Cut13f3b_GcCullStart");
+            }
+
+            // Pass 1: Compute Cull (Reset -> Ring 1 -> Ring 2 -> Ring 3 -> Clamp)
+            Rid cullSet = GetCullUniformSet(baseDemRd, outerDemRd, baseMaskRd, outerMaskRd, bldgExclRd, deltaHeightRd, surfaceRd);
+            long cl = rd.ComputeListBegin();
+            rd.ComputeListBindComputePipeline(cl, _cullPipeRid);
+            rd.ComputeListBindUniformSet(cl, cullSet, 0);
+
+            // Stage 0: Reset atomic counters
+            DispatchCullStage(rd, cl, stage: 0u, ringId: 0u, snapX: 0f, snapZ: 0f, spacing: 1f, minR: 0f, maxR: 0f, bladeScale: 1f, densityKeep: 1f, cullR: 1f, gridSide: 1u);
+            rd.ComputeListAddBarrier(cl);
+
+            // Ring 1 (Cmd 0): 0.70m grass / desert dry scrub
+            DispatchRing(rd, cl, ringId: 0u, camPos, GroundCoverLayout.Ring1SpacingMeters, 0f, GroundCoverLayout.Ring1MaxRadiusMeters, bladeScale: 1.0f, densityKeep: 1.0f, cullR: 1.6f);
+
+            if (snap.IsSion)
+            {
+                // Ring 2 (Cmd 1): 2.2m dense near/mid shrubs, cliff scrub, understory & vineyards
+                DispatchRing(rd, cl, ringId: 1u, camPos, GroundCoverLayout.Ring2SpacingMeters, 0f, GroundCoverLayout.Ring2MaxRadiusMeters, bladeScale: 1.45f, densityKeep: 1.0f, cullR: 3.2f);
+                // Ring 3 (Cmd 1): 5.5m panoramic canopy / vineyard / cliff scrub ring (540..1350m)
+                DispatchRing(rd, cl, ringId: 2u, camPos, GroundCoverLayout.Ring3SpacingMeters, GroundCoverLayout.Ring3MinRadiusMeters, GroundCoverLayout.Ring3MaxRadiusMeters, bladeScale: 2.85f, densityKeep: 1.0f, cullR: 5.5f);
+            }
+
+            // Stage 2: Race-free clamp of indirect instanceCounts
+            rd.ComputeListAddBarrier(cl);
+            DispatchCullStage(rd, cl, stage: 2u, ringId: 0u, snapX: 0f, snapZ: 0f, spacing: 1f, minR: 0f, maxR: 0f, bladeScale: 1f, densityKeep: 1f, cullR: 1f, gridSide: 1u);
+            rd.ComputeListEnd();
+
+            if (captureThisView)
+            {
+                rd.CaptureTimestamp("Cut13f3b_GcDrawStart");
+            }
+
+            // Pass 2: Graphics DrawListDrawIndirect into PostOpaque color + depth
+            Rid renderSet = GetRenderUniformSet(flowRd, skyViewRd, surfaceRd);
+            long dl = rd.DrawListBegin(_cachedFbRid, RenderingDevice.DrawFlags.DefaultAll);
+            rd.DrawListBindRenderPipeline(dl, _renderPipeRid);
+            rd.DrawListBindUniformSet(dl, renderSet, 0);
+            rd.DrawListBindVertexArray(dl, _vertexArrayRid);
+            rd.DrawListBindIndexArray(dl, _indexArrayRid);
+            rd.DrawListDrawIndirect(dl, useIndices: true, _indirectSsboRid, offset: 0u, drawCount: 1u, stride: GroundCoverLayout.IndirectCommandStrideBytes);
+            rd.DrawListDrawIndirect(dl, useIndices: true, _indirectSsboRid, offset: GroundCoverLayout.IndirectCommandStrideBytes, drawCount: 1u, stride: GroundCoverLayout.IndirectCommandStrideBytes);
+            rd.DrawListEnd();
+
+            if (captureThisView)
+            {
+                rd.CaptureTimestamp("Cut13f3b_GcEnd");
+            }
+
+            renderedAny = true;
+        }
+
+        GroundCoverActive = renderedAny;
+    }
+
+    private void DispatchRing(
+        RenderingDevice rd,
+        long cl,
+        uint ringId,
+        Vector3 camPos,
+        float spacing,
+        float minR,
+        float maxR,
+        float bladeScale,
+        float densityKeep,
+        float cullR)
+    {
+        int halfN = GroundCoverLayout.ComputeGridHalfCells(maxR, spacing);
+        uint gridSide = (uint)(halfN * 2 + 1);
+        float snapX = MathF.Floor(camPos.X / spacing) * spacing;
+        float snapZ = MathF.Floor(camPos.Z / spacing) * spacing;
+        DispatchCullStage(rd, cl, stage: 1u, ringId, snapX, snapZ, spacing, minR, maxR, bladeScale, densityKeep, cullR, gridSide);
+    }
+
+    private void DispatchCullStage(
+        RenderingDevice rd,
+        long cl,
+        uint stage,
+        uint ringId,
+        float snapX,
+        float snapZ,
+        float spacing,
+        float minR,
+        float maxR,
+        float bladeScale,
+        float densityKeep,
+        float cullR,
+        uint gridSide)
+    {
+        var push = new CullPushConstants
+        {
+            RingBounds = new Vector4(snapX, snapZ, spacing, minR),
+            RingExtents = new Vector4(maxR, bladeScale, densityKeep, cullR),
+            Stage = stage,
+            RingId = ringId,
+            GridSide = gridSide,
+            Pad = 0u
+        };
+        MemoryMarshal.Write(_pushBytes, in push);
+        rd.ComputeListSetPushConstant(cl, _pushBytes, GroundCoverLayout.CullPushConstantBytes);
+        uint totalCells = stage == 1u ? gridSide * gridSide : 1u;
+        uint groups = Math.Max(1u, (totalCells + 63u) / 64u);
+        rd.ComputeListDispatch(cl, groups, 1u, 1u);
+    }
+
+    private static Projection BuildVulkanReverseZViewProj(Projection rawProj, Projection viewMat)
+    {
+        Vector4 testNear = rawProj * new Vector4(0f, 0f, -0.05f, 1f);
+        Projection revProj = (testNear.W != 0f && (testNear.Z / testNear.W) < 0f)
+            ? Projection.CreateDepthCorrection(flipY: false) * rawProj
+            : rawProj;
+
+        // Ensure view +Y (top of viewport) maps to Vulkan NDC Y < 0 (framebuffer row 0)
+        Vector4 testTop = revProj * new Vector4(0f, 1f, -2f, 1f);
+        if (MathF.Abs(testTop.W) > 1e-6f && (testTop.Y / testTop.W) > 0f)
+        {
+            revProj.X = new Vector4(revProj.X.X, -revProj.X.Y, revProj.X.Z, revProj.X.W);
+            revProj.Y = new Vector4(revProj.Y.X, -revProj.Y.Y, revProj.Y.Z, revProj.Y.W);
+            revProj.Z = new Vector4(revProj.Z.X, -revProj.Z.Y, revProj.Z.Z, revProj.Z.W);
+            revProj.W = new Vector4(revProj.W.X, -revProj.W.Y, revProj.W.Z, revProj.W.W);
+        }
+
+        return revProj * viewMat;
+    }
+
+    private static void ExtractFrustumPlanes(
+        Projection m,
+        out Vector4 left,
+        out Vector4 right,
+        out Vector4 bottom,
+        out Vector4 top,
+        out Vector4 farPlane,
+        out Vector4 nearPlane)
+    {
+        Vector4 r0 = new(m.X.X, m.Y.X, m.Z.X, m.W.X);
+        Vector4 r1 = new(m.X.Y, m.Y.Y, m.Z.Y, m.W.Y);
+        Vector4 r2 = new(m.X.Z, m.Y.Z, m.Z.Z, m.W.Z);
+        Vector4 r3 = new(m.X.W, m.Y.W, m.Z.W, m.W.W);
+
+        left = NormalizePlane(r3 + r0);
+        right = NormalizePlane(r3 - r0);
+        bottom = NormalizePlane(r3 + r1);
+        top = NormalizePlane(r3 - r1);
+        // Reverse-Z Vulkan clip depth range [0..w]: far is z >= 0, near is w - z >= 0
+        farPlane = NormalizePlane(r2);
+        nearPlane = NormalizePlane(r3 - r2);
+    }
+
+    private static Vector4 NormalizePlane(Vector4 p)
+    {
+        float len = MathF.Sqrt(p.X * p.X + p.Y * p.Y + p.Z * p.Z);
+        return len > 1e-6f ? p / len : new Vector4(0f, 1f, 0f, 0f);
+    }
+
+    private static Rid ResolveTextureRd(RenderingDevice rd, Texture? tex, Rid fallbackRd)
+    {
+        if (tex is null || !GodotObject.IsInstanceValid(tex))
+        {
+            return fallbackRd;
+        }
+        Rid rsRid = tex.GetRid();
+        if (!rsRid.IsValid)
+        {
+            return fallbackRd;
+        }
+        Rid rdRid = RenderingServer.TextureGetRdTexture(rsRid, false);
+        return rdRid.IsValid && rd.TextureIsValid(rdRid) ? rdRid : fallbackRd;
+    }
+
+    private bool EnsureFramebufferAndPipeline(RenderingDevice rd, Rid colorLayer, Rid depthLayer)
+    {
+        if (!_cachedFbRid.IsValid || _cachedColorRid != colorLayer || _cachedDepthRid != depthLayer || !rd.FramebufferIsValid(_cachedFbRid))
+        {
+            if (_cachedFbRid.IsValid && rd.FramebufferIsValid(_cachedFbRid))
+            {
+                rd.FreeRid(_cachedFbRid);
+            }
+            _cachedFbRid = rd.FramebufferCreate(new Godot.Collections.Array<Rid> { colorLayer, depthLayer });
+            _cachedColorRid = colorLayer;
+            _cachedDepthRid = depthLayer;
+            if (!_cachedFbRid.IsValid)
+            {
+                return false;
+            }
+        }
+
+        long fbFormat = rd.FramebufferGetFormat(_cachedFbRid);
+        if (!_renderPipeRid.IsValid || _cachedFbFormat != fbFormat)
+        {
+            if (_renderPipeRid.IsValid)
+            {
+                rd.FreeRid(_renderPipeRid);
+                _renderPipeRid = new Rid();
+            }
+
+            var rasterState = new RDPipelineRasterizationState
+            {
+                CullMode = RenderingDevice.PolygonCullMode.Disabled,
+                FrontFace = RenderingDevice.PolygonFrontFace.CounterClockwise
+            };
+            var msState = new RDPipelineMultisampleState
+            {
+                SampleCount = RenderingDevice.TextureSamples.Samples1
+            };
+            var dsState = new RDPipelineDepthStencilState
+            {
+                EnableDepthTest = true,
+                EnableDepthWrite = true,
+                DepthCompareOperator = RenderingDevice.CompareOperator.GreaterOrEqual
+            };
+            var blendAttach = new RDPipelineColorBlendStateAttachment
+            {
+                EnableBlend = false,
+                WriteR = true,
+                WriteG = true,
+                WriteB = true,
+                WriteA = true
+            };
+            var blendState = new RDPipelineColorBlendState();
+            blendState.Attachments.Add(blendAttach);
+
+            _renderPipeRid = rd.RenderPipelineCreate(
+                _renderShaderRid,
+                fbFormat,
+                _vertexFormatId,
+                RenderingDevice.RenderPrimitive.Triangles,
+                rasterState,
+                msState,
+                dsState,
+                blendState);
+
+            if (!_renderPipeRid.IsValid)
+            {
+                GD.PrintErr("GroundCoverCompositorEffect: RenderPipelineCreate failed.");
+                return false;
+            }
+            _cachedFbFormat = fbFormat;
+        }
+
+        return true;
+    }
+
+    private bool TryInitializeRd(RenderingDevice rd)
+    {
+        _rd = rd;
+
+        if (!TryCompileCompute(rd, GroundCoverLayout.CullShaderPath, "ground_cover_cull", out _cullShaderRid, out _cullPipeRid))
+        {
+            return false;
+        }
+        if (!TryCompileGraphicsShader(rd, GroundCoverLayout.IndirectVertexShaderPath, GroundCoverLayout.IndirectFragmentShaderPath, "ground_cover_indirect", out _renderShaderRid))
+        {
+            return false;
+        }
+
+        _linearSamplerRid = rd.SamplerCreate(new RDSamplerState
+        {
+            MinFilter = RenderingDevice.SamplerFilter.Linear,
+            MagFilter = RenderingDevice.SamplerFilter.Linear,
+            RepeatU = RenderingDevice.SamplerRepeatMode.ClampToEdge,
+            RepeatV = RenderingDevice.SamplerRepeatMode.ClampToEdge,
+            RepeatW = RenderingDevice.SamplerRepeatMode.ClampToEdge
+        });
+        _nearestSamplerRid = rd.SamplerCreate(new RDSamplerState
+        {
+            MinFilter = RenderingDevice.SamplerFilter.Nearest,
+            MagFilter = RenderingDevice.SamplerFilter.Nearest,
+            RepeatU = RenderingDevice.SamplerRepeatMode.ClampToEdge,
+            RepeatV = RenderingDevice.SamplerRepeatMode.ClampToEdge,
+            RepeatW = RenderingDevice.SamplerRepeatMode.ClampToEdge
+        });
+
+        _fallbackR8Rid = CreateFallback2d(rd, RenderingDevice.DataFormat.R8Unorm, new byte[] { 0 });
+        _fallbackRgba8Rid = CreateFallback2d(rd, RenderingDevice.DataFormat.R8G8B8A8Unorm, new byte[] { 0, 255, 0, 0 });
+        _fallbackR16fRid = CreateFallback2d(rd, RenderingDevice.DataFormat.R16G16B16A16Sfloat, new byte[8]);
+        _fallbackFlow3dRid = CreateFallback3d(rd);
+
+        BuildSharedGeometryBuffers(rd);
+
+        _frameUboRid = rd.UniformBufferCreate(GroundCoverLayout.FrameUboBytes, new byte[GroundCoverLayout.FrameUboBytes]);
+        byte[] indirectInit = GroundCoverLayout.BuildInitialIndirectBufferBytes();
+        _indirectSsboRid = rd.StorageBufferCreate(
+            GroundCoverLayout.IndirectBufferBytes,
+            indirectInit,
+            RenderingDevice.StorageBufferUsage.Indirect);
+        _instanceSsboRid = rd.StorageBufferCreate(
+            (uint)(GroundCoverLayout.MaxVisibleInstances * GroundCoverLayout.InstanceStrideBytes));
+
+        _rdInitialized = true;
+        return true;
+    }
+
+    private void BuildSharedGeometryBuffers(RenderingDevice rd)
+    {
+        var verts = new GroundCoverVertex[GroundCoverLayout.TotalVertexCount];
+        var indices = new uint[GroundCoverLayout.TotalIndexCount];
+
+        // Cmd 0 (vertices 0..4, indices 0..8): 5-vertex curved tapered grass blade tuft
+        verts[0] = new GroundCoverVertex { Px = -0.075f, Py = 0.00f, Pz = 0.00f, Nx = 0f, Ny = 0.90f, Nz = 0.44f, U = 0.0f, V = 0.0f, Tip = 0.00f, CardPhase = 0.0f };
+        verts[1] = new GroundCoverVertex { Px = +0.075f, Py = 0.00f, Pz = 0.00f, Nx = 0f, Ny = 0.90f, Nz = 0.44f, U = 1.0f, V = 0.0f, Tip = 0.00f, CardPhase = 0.0f };
+        verts[2] = new GroundCoverVertex { Px = -0.048f, Py = 0.28f, Pz = 0.05f, Nx = 0f, Ny = 0.85f, Nz = 0.53f, U = 0.0f, V = 0.55f, Tip = 0.55f, CardPhase = 0.25f };
+        verts[3] = new GroundCoverVertex { Px = +0.048f, Py = 0.28f, Pz = 0.05f, Nx = 0f, Ny = 0.85f, Nz = 0.53f, U = 1.0f, V = 0.55f, Tip = 0.55f, CardPhase = 0.25f };
+        verts[4] = new GroundCoverVertex { Px = 0.000f, Py = 0.56f, Pz = 0.16f, Nx = 0f, Ny = 0.72f, Nz = 0.69f, U = 0.5f, V = 1.0f, Tip = 1.00f, CardPhase = 0.50f };
+
+        indices[0] = 0; indices[1] = 1; indices[2] = 2;
+        indices[3] = 1; indices[4] = 3; indices[5] = 2;
+        indices[6] = 2; indices[7] = 3; indices[8] = 4;
+
+        // Cmd 1 (vertices 5..16, local indices 0..11 with vertexOffset=5): 3 crossed flared foliage cards (18 indices)
+        float[] cardAngles = { 0.0f, MathF.PI / 3.0f, 2.0f * MathF.PI / 3.0f };
+        float[] cardHalfWidths = { 0.68f, 0.74f, 0.64f };
+        float[] cardHeights = { 1.12f, 1.24f, 1.04f };
+        float[] cardTilts = { 0.14f, -0.16f, 0.12f };
+
+        for (int c = 0; c < 3; c++)
+        {
+            float a = cardAngles[c];
+            float ca = MathF.Cos(a);
+            float sa = MathF.Sin(a);
+            Vector3 right = new(ca, 0f, sa);
+            Vector3 perp = new(-sa, 0f, ca);
+            float hw = cardHalfWidths[c];
+            float h = cardHeights[c];
+            float tilt = cardTilts[c];
+            float phase = c / 3.0f;
+
+            Vector3 nBot = (Vector3.Up * 0.82f + perp * 0.57f).Normalized();
+            Vector3 nTop = (Vector3.Up * 0.94f + perp * 0.34f).Normalized();
+
+            int vBase = GroundCoverLayout.Cmd1VertexOffset + c * 4;
+            Vector3 p0 = -right * (hw * 0.82f);
+            Vector3 p1 = right * (hw * 0.82f);
+            Vector3 p2 = -right * (hw * 1.08f) + perp * tilt + new Vector3(0f, h, 0f);
+            Vector3 p3 = right * (hw * 1.08f) + perp * tilt + new Vector3(0f, h, 0f);
+
+            verts[vBase + 0] = new GroundCoverVertex { Px = p0.X, Py = p0.Y, Pz = p0.Z, Nx = nBot.X, Ny = nBot.Y, Nz = nBot.Z, U = 0f, V = 0f, Tip = 0.05f, CardPhase = phase };
+            verts[vBase + 1] = new GroundCoverVertex { Px = p1.X, Py = p1.Y, Pz = p1.Z, Nx = nBot.X, Ny = nBot.Y, Nz = nBot.Z, U = 1f, V = 0f, Tip = 0.05f, CardPhase = phase };
+            verts[vBase + 2] = new GroundCoverVertex { Px = p2.X, Py = p2.Y, Pz = p2.Z, Nx = nTop.X, Ny = nTop.Y, Nz = nTop.Z, U = 0f, V = 1f, Tip = 1.00f, CardPhase = phase };
+            verts[vBase + 3] = new GroundCoverVertex { Px = p3.X, Py = p3.Y, Pz = p3.Z, Nx = nTop.X, Ny = nTop.Y, Nz = nTop.Z, U = 1f, V = 1f, Tip = 1.00f, CardPhase = phase };
+
+            uint lv0 = (uint)(c * 4);
+            int iBase = GroundCoverLayout.Cmd1FirstIndex + c * 6;
+            indices[iBase + 0] = lv0 + 0;
+            indices[iBase + 1] = lv0 + 1;
+            indices[iBase + 2] = lv0 + 2;
+            indices[iBase + 3] = lv0 + 1;
+            indices[iBase + 4] = lv0 + 3;
+            indices[iBase + 5] = lv0 + 2;
+        }
+
+        byte[] vBytes = MemoryMarshal.AsBytes(verts.AsSpan()).ToArray();
+        byte[] iBytes = MemoryMarshal.AsBytes(indices.AsSpan()).ToArray();
+
+        _vertexBufferRid = rd.VertexBufferCreate((uint)vBytes.Length, vBytes);
+        _indexBufferRid = rd.IndexBufferCreate((uint)GroundCoverLayout.TotalIndexCount, RenderingDevice.IndexBufferFormat.Uint32, iBytes);
+
+        var attrs = new Godot.Collections.Array<RDVertexAttribute>
+        {
+            new() { Binding = 0, Location = 0, Offset = 0, Format = RenderingDevice.DataFormat.R32G32B32Sfloat, Stride = GroundCoverLayout.VertexStrideBytes, Frequency = RenderingDevice.VertexFrequency.Vertex },
+            new() { Binding = 0, Location = 1, Offset = 12, Format = RenderingDevice.DataFormat.R32G32B32Sfloat, Stride = GroundCoverLayout.VertexStrideBytes, Frequency = RenderingDevice.VertexFrequency.Vertex },
+            new() { Binding = 0, Location = 2, Offset = 24, Format = RenderingDevice.DataFormat.R32G32Sfloat, Stride = GroundCoverLayout.VertexStrideBytes, Frequency = RenderingDevice.VertexFrequency.Vertex },
+            new() { Binding = 0, Location = 3, Offset = 32, Format = RenderingDevice.DataFormat.R32G32Sfloat, Stride = GroundCoverLayout.VertexStrideBytes, Frequency = RenderingDevice.VertexFrequency.Vertex }
+        };
+        _vertexFormatId = rd.VertexFormatCreate(attrs);
+        _vertexArrayRid = rd.VertexArrayCreate((uint)GroundCoverLayout.TotalVertexCount, _vertexFormatId, new Godot.Collections.Array<Rid> { _vertexBufferRid });
+        _indexArrayRid = rd.IndexArrayCreate(_indexBufferRid, 0u, (uint)GroundCoverLayout.TotalIndexCount);
+    }
+
+    private Rid GetCullUniformSet(
+        Rid baseDemRd,
+        Rid outerDemRd,
+        Rid baseMaskRd,
+        Rid outerMaskRd,
+        Rid bldgExclRd,
+        Rid deltaHeightRd,
+        Rid surfaceRd)
+    {
+        var u0 = new RDUniform { UniformType = RenderingDevice.UniformType.UniformBuffer, Binding = 0 };
+        u0.AddId(_frameUboRid);
+        var u1 = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 1 };
+        u1.AddId(_indirectSsboRid);
+        var u2 = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 2 };
+        u2.AddId(_instanceSsboRid);
+        var u3 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 3 };
+        u3.AddId(_linearSamplerRid);
+        u3.AddId(baseDemRd);
+        var u4 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 4 };
+        u4.AddId(_linearSamplerRid);
+        u4.AddId(outerDemRd);
+        var u5 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 5 };
+        u5.AddId(_linearSamplerRid);
+        u5.AddId(baseMaskRd);
+        var u6 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 6 };
+        u6.AddId(_linearSamplerRid);
+        u6.AddId(outerMaskRd);
+        var u7 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 7 };
+        u7.AddId(_linearSamplerRid);
+        u7.AddId(bldgExclRd);
+        var u8 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 8 };
+        u8.AddId(_linearSamplerRid);
+        u8.AddId(deltaHeightRd);
+        var u9 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 9 };
+        u9.AddId(_linearSamplerRid);
+        u9.AddId(surfaceRd);
+
+        return UniformSetCacheRD.GetCache(_cullShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5, u6, u7, u8, u9 });
+    }
+
+    private Rid GetRenderUniformSet(Rid flowRd, Rid skyViewRd, Rid surfaceRd)
+    {
+        var u0 = new RDUniform { UniformType = RenderingDevice.UniformType.UniformBuffer, Binding = 0 };
+        u0.AddId(_frameUboRid);
+        var u1 = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 1 };
+        u1.AddId(_instanceSsboRid);
+        var u2 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 2 };
+        u2.AddId(_linearSamplerRid);
+        u2.AddId(flowRd);
+        var u3 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 3 };
+        u3.AddId(_linearSamplerRid);
+        u3.AddId(skyViewRd);
+        var u4 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 4 };
+        u4.AddId(_linearSamplerRid);
+        u4.AddId(surfaceRd);
+
+        return UniformSetCacheRD.GetCache(_renderShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4 });
+    }
+
+    private static bool TryCompileCompute(
+        RenderingDevice rd,
+        string resPath,
+        string debugName,
+        out Rid shaderRid,
+        out Rid pipeRid)
+    {
+        shaderRid = new Rid();
+        pipeRid = new Rid();
+
+        string source = ComputeShaderLoader.LoadGlslSource(resPath);
+        if (string.IsNullOrWhiteSpace(source))
+        {
+            GD.PrintErr($"GroundCoverCompositorEffect: missing compute shader '{resPath}'");
+            return false;
+        }
+
+        using var rdSrc = new RDShaderSource
+        {
+            Language = RenderingDevice.ShaderLanguage.Glsl,
+            SourceCompute = source
+        };
+        using RDShaderSpirV spirv = rd.ShaderCompileSpirVFromSource(rdSrc, allowCache: true);
+        if (!string.IsNullOrEmpty(spirv.CompileErrorCompute))
+        {
+            GD.PrintErr($"GroundCoverCompositorEffect: SPIR-V compile error in '{resPath}': {spirv.CompileErrorCompute}");
+            return false;
+        }
+
+        shaderRid = rd.ShaderCreateFromSpirV(spirv, debugName);
+        if (!shaderRid.IsValid)
+        {
+            GD.PrintErr($"GroundCoverCompositorEffect: ShaderCreateFromSpirV failed for '{resPath}'");
+            return false;
+        }
+        pipeRid = rd.ComputePipelineCreate(shaderRid);
+        if (!pipeRid.IsValid)
+        {
+            GD.PrintErr($"GroundCoverCompositorEffect: ComputePipelineCreate failed for '{resPath}'");
+            return false;
+        }
+        return true;
+    }
+
+    private static bool TryCompileGraphicsShader(
+        RenderingDevice rd,
+        string vertResPath,
+        string fragResPath,
+        string debugName,
+        out Rid shaderRid)
+    {
+        shaderRid = new Rid();
+        string vertSrc = ComputeShaderLoader.LoadGlslSource(vertResPath);
+        string fragSrc = ComputeShaderLoader.LoadGlslSource(fragResPath);
+        if (string.IsNullOrWhiteSpace(vertSrc) || string.IsNullOrWhiteSpace(fragSrc))
+        {
+            GD.PrintErr($"GroundCoverCompositorEffect: missing graphics shader '{vertResPath}' or '{fragResPath}'");
+            return false;
+        }
+
+        using var rdSrc = new RDShaderSource
+        {
+            Language = RenderingDevice.ShaderLanguage.Glsl,
+            SourceVertex = vertSrc,
+            SourceFragment = fragSrc
+        };
+        using RDShaderSpirV spirv = rd.ShaderCompileSpirVFromSource(rdSrc, allowCache: true);
+        if (!string.IsNullOrEmpty(spirv.CompileErrorVertex))
+        {
+            GD.PrintErr($"GroundCoverCompositorEffect: vertex SPIR-V error in '{vertResPath}': {spirv.CompileErrorVertex}");
+            return false;
+        }
+        if (!string.IsNullOrEmpty(spirv.CompileErrorFragment))
+        {
+            GD.PrintErr($"GroundCoverCompositorEffect: fragment SPIR-V error in '{fragResPath}': {spirv.CompileErrorFragment}");
+            return false;
+        }
+
+        shaderRid = rd.ShaderCreateFromSpirV(spirv, debugName);
+        if (!shaderRid.IsValid)
+        {
+            GD.PrintErr($"GroundCoverCompositorEffect: ShaderCreateFromSpirV failed for '{debugName}'");
+            return false;
+        }
+        return true;
+    }
+
+    private static Rid CreateFallback2d(RenderingDevice rd, RenderingDevice.DataFormat fmt, byte[] pixelBytes)
+    {
+        var texFmt = new RDTextureFormat
+        {
+            TextureType = RenderingDevice.TextureType.Type2D,
+            Format = fmt,
+            Width = 1,
+            Height = 1,
+            Depth = 1,
+            Mipmaps = 1,
+            ArrayLayers = 1,
+            Samples = RenderingDevice.TextureSamples.Samples1,
+            UsageBits = RenderingDevice.TextureUsageBits.SamplingBit
+        };
+        return rd.TextureCreate(texFmt, new RDTextureView(), new Godot.Collections.Array<byte[]> { pixelBytes });
+    }
+
+    private static Rid CreateFallback3d(RenderingDevice rd)
+    {
+        var texFmt = new RDTextureFormat
+        {
+            TextureType = RenderingDevice.TextureType.Type3D,
+            Format = RenderingDevice.DataFormat.R16G16B16A16Sfloat,
+            Width = 1,
+            Height = 1,
+            Depth = 1,
+            Mipmaps = 1,
+            ArrayLayers = 1,
+            Samples = RenderingDevice.TextureSamples.Samples1,
+            UsageBits = RenderingDevice.TextureUsageBits.SamplingBit
+        };
+        return rd.TextureCreate(texFmt, new RDTextureView(), new Godot.Collections.Array<byte[]> { new byte[8] });
+    }
+
+    private void SamplePreviousTimestamps(RenderingDevice rd)
+    {
+        uint count = rd.GetCapturedTimestampsCount();
+        if (count == 0)
+        {
+            return;
+        }
+        ulong tsFrame = rd.GetCapturedTimestampsFrame();
+        if (tsFrame == _lastSampledTimestampFrame)
+        {
+            return;
+        }
+
+        ulong tCull = 0, tDraw = 0, tEnd = 0;
+        for (uint i = 0; i < count; i++)
+        {
+            string name = rd.GetCapturedTimestampName(i);
+            switch (name)
+            {
+                case "Cut13f3b_GcCullStart": tCull = rd.GetCapturedTimestampGpuTime(i); break;
+                case "Cut13f3b_GcDrawStart": tDraw = rd.GetCapturedTimestampGpuTime(i); break;
+                case "Cut13f3b_GcEnd": tEnd = rd.GetCapturedTimestampGpuTime(i); break;
+            }
+        }
+        if (tCull > 0 && tDraw >= tCull && tEnd >= tDraw)
+        {
+            _lastSampledTimestampFrame = tsFrame;
+            LastCullGpuMs = (tDraw - tCull) / 1_000_000.0;
+            LastDrawGpuMs = (tEnd - tDraw) / 1_000_000.0;
+        }
+    }
+
+    public void DisposeRdResources()
+    {
+        if (!_rdInitialized || _rd is null)
+        {
+            return;
+        }
+        _rdInitialized = false;
+        Enabled = false;
+        GroundCoverActive = false;
+
+        if (_cachedFbRid.IsValid && _rd.FramebufferIsValid(_cachedFbRid))
+        {
+            _rd.FreeRid(_cachedFbRid);
+        }
+        _cachedFbRid = new Rid();
+        _cachedColorRid = new Rid();
+        _cachedDepthRid = new Rid();
+        _cachedFbFormat = RenderingDevice.InvalidFormatId;
+
+        FreeIfValid(_rd, ref _renderPipeRid);
+        FreeIfValid(_rd, ref _cullPipeRid);
+        FreeIfValid(_rd, ref _renderShaderRid);
+        FreeIfValid(_rd, ref _cullShaderRid);
+
+        // Free vertex/index arrays before their backing buffers
+        FreeIfValid(_rd, ref _vertexArrayRid);
+        FreeIfValid(_rd, ref _indexArrayRid);
+        FreeIfValid(_rd, ref _vertexBufferRid);
+        FreeIfValid(_rd, ref _indexBufferRid);
+
+        FreeIfValid(_rd, ref _frameUboRid);
+        FreeIfValid(_rd, ref _indirectSsboRid);
+        FreeIfValid(_rd, ref _instanceSsboRid);
+        FreeIfValid(_rd, ref _linearSamplerRid);
+        FreeIfValid(_rd, ref _nearestSamplerRid);
+        FreeIfValid(_rd, ref _fallbackR8Rid);
+        FreeIfValid(_rd, ref _fallbackRgba8Rid);
+        FreeIfValid(_rd, ref _fallbackR16fRid);
+        FreeIfValid(_rd, ref _fallbackFlow3dRid);
+    }
+
+    private static void FreeIfValid(RenderingDevice rd, ref Rid rid)
+    {
+        if (rid.IsValid)
+        {
+            rd.FreeRid(rid);
+            rid = new Rid();
+        }
+    }
+}

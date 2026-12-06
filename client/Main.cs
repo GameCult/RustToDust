@@ -198,6 +198,7 @@ public partial class Main : Node3D
         AddChild(_props);
 
         _groundCover = new GroundCoverRenderer { Name = "GroundCover" };
+        _groundCover.BindEffect(_atmosphere.GroundCoverEffect);
         AddChild(_groundCover);
 
         _arena = new ArenaRenderer { Name = "Arena" };
@@ -405,6 +406,10 @@ public partial class Main : Node3D
             if (_atmosphere.VolumetricEffect is not null)
             {
                 _atmosphere.VolumetricEffect.ProfilingEnabled = true;
+            }
+            if (_atmosphere.GroundCoverEffect is not null)
+            {
+                _atmosphere.GroundCoverEffect.ProfilingEnabled = true;
             }
             if (_hud?.HbCanvas is not null)
             {
@@ -853,7 +858,11 @@ public partial class Main : Node3D
             _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
             _worldCity.Sync(state, _camera.GlobalPosition);
             _foliage.Sync(state, _camera.GlobalPosition);
-            _groundCover.Sync(_terrain, state.SionMap, _camera.GlobalPosition, -_camera.GlobalBasis.Z);
+            _groundCover.Sync(_terrain, state.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
+        }
+        else
+        {
+            _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
         }
     }
 
@@ -996,7 +1005,7 @@ public partial class Main : Node3D
         _streets.SyncBackdrop(_menuSionData, _terrain, _camera.GlobalPosition);
         _foliage.SyncBackdrop(_menuSionData, _camera.GlobalPosition);
         _props.SyncBackdrop(_menuSionData, _camera.GlobalPosition);
-        _groundCover.Sync(_terrain, _menuSionData, _camera.GlobalPosition, -_camera.GlobalBasis.Z);
+        _groundCover.Sync(_terrain, _menuSionData, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
     }
 
     private void UpdateLobbyOrMenuOrbitCamera(ArenaMapKind mapKind, TerrainField terrain)
@@ -1414,7 +1423,7 @@ public partial class Main : Node3D
             _streets.Sync(state, _terrain, _camera.GlobalPosition);
             _foliage.Sync(state, _camera.GlobalPosition);
             _props.Sync(state, _camera.GlobalPosition);
-            _groundCover.Sync(_terrain, state.SionMap, _camera.GlobalPosition, -_camera.GlobalBasis.Z);
+            _groundCover.Sync(_terrain, state.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
         }
         else
         {
@@ -1422,7 +1431,6 @@ public partial class Main : Node3D
             _streets.Visible = false;
             _foliage.Visible = false;
             _props.Visible = false;
-            _groundCover.Visible = false;
             if (!inLobby)
             {
                 _arena.Sync(_session, _elapsedSeconds, 0f, 1f);
@@ -1433,6 +1441,7 @@ public partial class Main : Node3D
                 UpdateLobbyOrMenuOrbitCamera(_mapKind, state.Terrain);
             }
             _terrain.UpdateTileLod(_camera.GlobalPosition);
+            _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
         }
 
         if (!inLobby)
@@ -2086,7 +2095,11 @@ public partial class Main : Node3D
                 _streets.Sync(_session.ViewState, _terrain, _camera.GlobalPosition);
                 _foliage.Sync(_session.ViewState, _camera.GlobalPosition);
                 _props.Sync(_session.ViewState, _camera.GlobalPosition);
-                _groundCover.Sync(_terrain, _session.ViewState.SionMap, _camera.GlobalPosition, -_camera.GlobalBasis.Z);
+                _groundCover.Sync(_terrain, _session.ViewState.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
+            }
+            else
+            {
+                _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
             }
             _lobbyScreen.Sync(_session);
             return;
@@ -2124,7 +2137,11 @@ public partial class Main : Node3D
                 _streets.Sync(_session.ViewState, _terrain, _camera.GlobalPosition);
                 _foliage.Sync(_session.ViewState, _camera.GlobalPosition);
                 _props.Sync(_session.ViewState, _camera.GlobalPosition);
-                _groundCover.Sync(_terrain, _session.ViewState.SionMap, _camera.GlobalPosition, -_camera.GlobalBasis.Z);
+                _groundCover.Sync(_terrain, _session.ViewState.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
+            }
+            else
+            {
+                _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
             }
             long th0 = Stopwatch.GetTimestamp();
             var localP = _session.LocalContender;
@@ -2196,7 +2213,11 @@ public partial class Main : Node3D
                 _streets.Sync(_session.ViewState, _terrain, _camera.GlobalPosition);
                 _foliage.Sync(_session.ViewState, _camera.GlobalPosition);
                 _props.Sync(_session.ViewState, _camera.GlobalPosition);
-                _groundCover.Sync(_terrain, _session.ViewState.SionMap, _camera.GlobalPosition, -_camera.GlobalBasis.Z);
+                _groundCover.Sync(_terrain, _session.ViewState.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
+            }
+            else
+            {
+                _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
             }
             if (!_showcaseConfigured)
             {
@@ -2377,6 +2398,10 @@ public partial class Main : Node3D
         int ticks = Math.Max(1, _perfPhysicsTicks);
         GD.Print($"StepBreakdownMs/tick: ring={ArenaSession.PerfRingMs / ticks:F2} ai={ArenaSession.PerfAiMs / ticks:F2} drive={ArenaSession.PerfDriveMs / ticks:F2} world={ArenaSession.PerfWorldMs / ticks:F2} sync={ArenaSession.PerfBodySyncMs / ticks:F2} detect={ArenaSession.PerfDetectMs / ticks:F2} weapons={ArenaSession.PerfWeaponsMs / ticks:F2}");
         GD.Print($"CombatProbes: syncDamageHeatMsTotal={VehicleVisualInstance.PerfDamageHeatMs:F2} matDups={VehicleVisualInstance.PerfMaterialDupCount} bakeTileMsTotal={TerrainRenderer.PerfBakeTileMs:F2} bakeTileCalls={TerrainRenderer.PerfBakeTileCalls} debrisActive={_arena.Debris.ActiveCount} gpuSparksEmitted={_arena.GpuSparks.TotalEmittedCount} volEmitters={_arena.Volumetrics.ActiveEmitterCount} volImpulses={_arena.Volumetrics.ActiveImpulseCount} flashLightsPeak={_arena.Particles.PeakFlashLightCount} tracers={_session?.ViewState.Tracers.Count ?? 0}");
+        if (_atmosphere.GroundCoverEffect is { } gcFx)
+        {
+            GD.Print($"Cut13f3bGroundCoverGpuMs: total={gcFx.LastTotalGpuMs:F3} cull={gcFx.LastCullGpuMs:F3} draw={gcFx.LastDrawGpuMs:F3} active={gcFx.GroundCoverActive}");
+        }
         if (_atmosphere.VolumetricEffect is { } volFx)
         {
             Rid vpRid = GetViewport().GetViewportRid();
