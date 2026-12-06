@@ -937,7 +937,8 @@ namespace RustToDust.ArenaBots.Brains
                 // If target is above pitch arc (e.g. overhead VTOL), open distance to flatten angle
                 return pitchDeg > 18f ? MathF.Min(maxWeaponRange * 0.78f, 130f) : 58f;
             }
-            if (obs.Self.DetectedByCount >= 2 || obs.Self.CoreHpRatio < 0.62f || obs.Self.TotalArmorRatio < 0.45f)
+            float selfCoreRatio = obs.Self.MaxCoreHp > 0f ? obs.Self.CoreHp / obs.Self.MaxCoreHp : 1f;
+            if (obs.Self.DetectedByCount >= 2 || selfCoreRatio < 0.62f || obs.Self.TotalArmorRatio < 0.45f)
             {
                 // Kite & stand off at medium-long range where exact ballistic lead beats inaccurate brawl spray
                 return Math.Clamp(maxWeaponRange * 0.76f, 88f, 150f);
