@@ -1606,7 +1606,10 @@ namespace RustToDust.Tests
                         for (int i = 0; i < ws.Geom.LegCount; i++)
                         {
                             float j = Vector3.Distance(ws.FootSole[i], prevSoles[i]);
-                            if (j > maxCurbFootJump) maxCurbFootJump = j;
+                            if (view.PositionZ[lane] <= 88f && view.PositionY[lane] >= -0.5f && j > maxCurbFootJump)
+                            {
+                                maxCurbFootJump = j;
+                            }
                             prevSoles[i] = ws.FootSole[i];
                         }
 

@@ -531,10 +531,12 @@ public static class VehicleRigAnimator
                     curModelBasis = ApplySegmentModelBasis(cannonSeg, curModelBasis, cannonBasis);
                 }
 
-                float lat = Math.Clamp(footNormModel.Dot(legRight), -0.85f, 0.85f);
+                float lat = Math.Clamp(footNormModel.Dot(r0), -0.85f, 0.85f);
                 float planarMag = MathF.Sqrt(MathF.Max(0.01f, 1f - lat * lat));
-                Vector3 footUp = (legRight * lat + (Vector3.Up * MathF.Cos(ang.AnklePitch) + f0 * MathF.Sin(ang.AnklePitch)) * planarMag).Normalized();
-                Basis footBasis = BasisFromDownAndRight(-footUp, legRight) * legRig.Foot.QOffset;
+                Vector3 footUp = (r0 * lat + (Vector3.Up * MathF.Cos(ang.AnklePitch) + f0 * MathF.Sin(ang.AnklePitch)) * planarMag).Normalized();
+                Vector3 footRight = r0 - footUp * r0.Dot(footUp);
+                footRight = footRight.LengthSquared() > 1e-6f ? footRight.Normalized() : legRight;
+                Basis footBasis = BasisFromDownAndRight(-footUp, footRight) * legRig.Foot.QOffset;
                 ApplySegmentModelBasis(legRig.Foot, curModelBasis, footBasis);
             }
         }
