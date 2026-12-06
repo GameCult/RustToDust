@@ -564,7 +564,8 @@ public sealed class InputBindings
     public (InputActionId Action, int Slot)? FindConflict(
         InputBindingCode code,
         InputActionId? excludeAction = null,
-        InputConflictScope scope = InputConflictScope.Global)
+        InputConflictScope scope = InputConflictScope.Global,
+        InputActionId? excludeAction2 = null)
     {
         if (code.IsEmpty)
         {
@@ -575,7 +576,8 @@ public sealed class InputBindings
         for (int i = 0; i < all.Count; i++)
         {
             var desc = all[i];
-            if (excludeAction.HasValue && desc.Id == excludeAction.Value)
+            if ((excludeAction.HasValue && desc.Id == excludeAction.Value) ||
+                (excludeAction2.HasValue && desc.Id == excludeAction2.Value))
             {
                 continue;
             }
@@ -694,7 +696,7 @@ public sealed class InputBindings
             }
 
             if (swapOnConflict && !previousCode.IsEmpty &&
-                FindConflict(previousCode, excludeAction: otherId, scope: otherDesc.ConflictScope) is null)
+                FindConflict(previousCode, excludeAction: otherId, scope: otherDesc.ConflictScope, excludeAction2: action) is null)
             {
                 _slots[(int)otherId, otherBoundSlot] = previousCode;
                 displaced = new InputConflictDisplacement(otherId, otherBoundSlot, code);
