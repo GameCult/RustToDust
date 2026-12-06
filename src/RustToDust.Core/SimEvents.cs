@@ -185,6 +185,7 @@ namespace RustToDust.Core
     {
         [Key(0)] public string ModuleId { get; set; } = string.Empty;
         [Key(1)] public string HardpointId { get; set; } = string.Empty;
+        [Key(2)] public byte FireGroupMask { get; set; } = WeaponGroupRules.DefaultGroupMask;
     }
 
     [MessagePackObject]
@@ -198,6 +199,7 @@ namespace RustToDust.Core
         [Key(5)] public byte[] ArmorBytes { get; set; } = Array.Empty<byte>();
         [Key(6)] public List<MountedSlotDto> Mounted { get; set; } = new();
         [Key(7)] public List<string>? CargoIds { get; set; }
+        [Key(8)] public byte ChainFireGroupMask { get; set; }
     }
 
     [MessagePackObject]
@@ -387,6 +389,7 @@ namespace RustToDust.Core
     [Union(13, typeof(ClientKeepaliveMsg))]
     [Union(14, typeof(LobbySquadCmdMsg))]
     [Union(15, typeof(RepairArenaCmdMsg))]
+    [Union(16, typeof(SetWeaponGroupsCmdMsg))]
     public interface ISchemaWireMessage
     {
     }
@@ -544,5 +547,22 @@ namespace RustToDust.Core
     public sealed class ClientKeepaliveMsg : ISchemaWireMessage
     {
         [Key(0)] public uint ClientSendMs { get; set; }
+    }
+
+    public enum WeaponGroupCmdAction : byte
+    {
+        SetModuleMask = 0,
+        ToggleChainFire = 1,
+        AutoAssign = 2
+    }
+
+    [MessagePackObject]
+    public sealed class SetWeaponGroupsCmdMsg : ISchemaWireMessage
+    {
+        [Key(0)] public uint ReqSeq { get; set; }
+        [Key(1)] public byte ActionKind { get; set; }
+        [Key(2)] public string HardpointId { get; set; } = string.Empty;
+        [Key(3)] public byte GroupMask { get; set; }
+        [Key(4)] public int GroupIndex { get; set; }
     }
 }

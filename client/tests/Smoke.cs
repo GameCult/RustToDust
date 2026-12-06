@@ -286,6 +286,7 @@ public partial class Smoke : Node
         await VerifyCut3bVehiclesAndMechanismsAsync();
         await MaybeCapturePreviewAsync(isHeadless);
         await VerifyMaxLoadPaladinGarageAsync();
+        await VerifyCut16bWeaponGroupsHudAsync(isHeadless);
         await VerifySionMapAsync();
         await VerifyOrbitalDropSequenceAsync();
         await VerifyCut7bModularOrdnanceAsync();
@@ -1952,6 +1953,103 @@ public partial class Smoke : Node
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
     }
 
+    private async Task VerifyCut16bWeaponGroupsHudAsync(bool isHeadless)
+    {
+        var player = _main.Session.LocalContender;
+        Check(_main.Session.RequestAutoAssignWeaponGroups(), "Expected RequestAutoAssignWeaponGroups on Paladin to succeed");
+        _main.Hud.Sync(_main.Session);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        Vector2 vpSize = GetViewport().GetVisibleRect().Size;
+        Rect2 wgRect = _main.Hud.WeaponGroupsPanelRect;
+        Check(_main.Hud.WeaponGroupRowCount == 4, $"Expected 4 weapon rows on Paladin in Weapon Groups panel, got {_main.Hud.WeaponGroupRowCount}");
+        Check(!_main.Hud.HasPanelOverlapOrClip(vpSize), $"Weapon Groups HUD panel overlapped or clipped in Compact mode at {vpSize}");
+        _main.Hud.ToggleGarage();
+        Check(!_main.Hud.HasPanelOverlapOrClip(vpSize), $"Weapon Groups HUD panel overlapped or clipped in Garage mode at {vpSize}");
+        _main.Hud.ToggleGarage();
+        _main.Hud.SetNetworkPanelOpen(true);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check(!_main.Hud.HasPanelOverlapOrClip(vpSize), $"Weapon Groups HUD panel overlapped or clipped in Network-Open mode at {vpSize}");
+        _main.Hud.SetNetworkPanelOpen(false);
+        Check(wgRect.Position.X >= 980f && wgRect.End.X <= vpSize.X - 10f,
+            $"Expected WeaponGroupsPanelRect right-rail X around 984..1266, got {wgRect}");
+
+        // Verify range-sorted auto assignment: TouringPlasma (210m) -> G1, GildedLance (285m) -> G2
+        var shL = player.Grid.GetMountedOn("hp.weapon.sh_l");
+        var armL = player.Grid.GetMountedOn("hp.weapon.arm_l");
+        Check(shL is not null && shL.FireGroupMask == 0x01, $"Expected Paladin TouringPlasma in G1 (0x01), got 0x{shL?.FireGroupMask ?? 0:X2}");
+        Check(armL is not null && armL.FireGroupMask == 0x02, $"Expected Paladin GildedLance in G2 (0x02), got 0x{armL?.FireGroupMask ?? 0:X2}");
+
+        // Simulate clicking cell (row 0, G3) -> toggles bit 2 (0x04)
+        byte row0Before = player.Grid.Mounted.First(m => m.Spec.Kind == HardpointKind.Weapon).FireGroupMask;
+        Check(_main.Hud.SimulateWeaponGroupCellClick(0, 2), "Expected SimulateWeaponGroupCellClick(0, 2) to handle click");
+        byte row0After = player.Grid.Mounted.First(m => m.Spec.Kind == HardpointKind.Weapon).FireGroupMask;
+        Check(row0After == (byte)(row0Before ^ 0x04),
+            $"Expected row 0 FireGroupMask to toggle bit 2 ({row0Before:X2} -> {row0Before ^ 0x04:X2}), got {row0After:X2}");
+
+        // Simulate clicking G2 Chain Fire header
+        byte chainBefore = player.ChainFireGroupMask;
+        Check(_main.Hud.SimulateChainFireHeaderClick(1), "Expected SimulateChainFireHeaderClick(1) to handle click");
+        Check(player.ChainFireGroupMask == (byte)(chainBefore ^ 0x02),
+            $"Expected ChainFireGroupMask to toggle G2, got 0x{player.ChainFireGroupMask:X2}");
+
+        // Simulate clicking [AUTO]
+        Check(_main.Hud.SimulateAutoAssignClick(), "Expected SimulateAutoAssignClick to handle click");
+        byte row0Auto = player.Grid.Mounted.First(m => m.Spec.Kind == HardpointKind.Weapon).FireGroupMask;
+        Check(row0Auto == row0Before, $"Expected [AUTO] to restore row 0 FireGroupMask 0x{row0Before:X2}, got 0x{row0Auto:X2}");
+
+        // Verify steady-state 0 B GC allocs & 1 HbGpuCanvas draw call with Weapon Groups panel active
+        _main.Hud.Sync(_main.Session);
+        _main.Hud.Sync(_main.Session);
+        long gcBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 16; i++)
+        {
+            _main.Hud.Sync(_main.Session);
+        }
+        long gcDelta = GC.GetAllocatedBytesForCurrentThread() - gcBefore;
+        GD.Print($"SMOKE INFO: Cut 16b Weapon Groups Hud.Sync x16 managed allocs={gcDelta} B, rect={wgRect}, drawCalls={_main.Hud.HbCanvas!.LastDrawCallCount}");
+        Check(gcDelta == 0, $"Expected 0 B steady-state Hud.Sync x16 with Weapon Groups matrix, got {gcDelta} B");
+        if (!isHeadless)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            Check(_main.Hud.HbCanvas.LastDrawCallCount == 1, $"Expected 1 HbGpuCanvas draw call, got {_main.Hud.HbCanvas.LastDrawCallCount}");
+        }
+
+        if (!isHeadless)
+        {
+            string? weaponsShotPath = null;
+            foreach (string arg in OS.GetCmdlineUserArgs())
+            {
+                const string prefix = "--capture-weapons=";
+                if (arg.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    weaponsShotPath = arg[prefix.Length..];
+                    break;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(weaponsShotPath))
+            {
+                // Stage realistic multi-group state (G1 + G3 on sh_l, G2 Chain Fire ON, partial cooldown on arm_l)
+                _main.Session.RequestSetWeaponGroupMask("hp.weapon.sh_l", 0x05);
+                if ((player.ChainFireGroupMask & 0x02) == 0)
+                {
+                    _main.Session.RequestToggleChainFireGroup(1);
+                }
+                if (armL is not null) armL.Cooldown = 0.4f;
+                _main.Arena.Sync(_main.Session, 1.5f, 1f / 60f);
+                _main.Hud.Sync(_main.Session);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+                var img = GetViewport().GetTexture().GetImage();
+                var err = img.SavePng(weaponsShotPath);
+                GD.Print($"SMOKE INFO: Saved Cut 16b Weapon Groups screenshot ({img.GetWidth()}x{img.GetHeight()}) to {weaponsShotPath} (err={err})");
+                Check(err == Error.Ok, $"Failed to save Weapon Groups screenshot to {weaponsShotPath}: {err}");
+            }
+        }
+    }
+
     private async Task VerifySionMapAsync()
     {
         _main.Reset(42, ArenaMapKind.Sion, skipInitialDrop: true);
@@ -3440,6 +3538,9 @@ public partial class Smoke : Node
         public void SubmitLocalInput(in PlayerInput input, bool isPhysicsTick) => _inner.SubmitLocalInput(in input, isPhysicsTick);
         public void DrainSimEvents(List<ISimEvent> dest) => _inner.DrainSimEvents(dest);
         public bool RequestEquipCargo(int cargoIndex, string hardpointId) => _inner.RequestEquipCargo(cargoIndex, hardpointId);
+        public bool RequestSetWeaponGroupMask(string hardpointId, byte groupMask) => _inner.RequestSetWeaponGroupMask(hardpointId, groupMask);
+        public bool RequestToggleChainFireGroup(int groupIndex) => _inner.RequestToggleChainFireGroup(groupIndex);
+        public bool RequestAutoAssignWeaponGroups() => _inner.RequestAutoAssignWeaponGroups();
         public void RequestNewMatch(int seed, ArenaMapKind mapKind) => _inner.RequestNewMatch(seed, mapKind);
         public (System.Numerics.Vector3 Pos, System.Numerics.Quaternion Rot, System.Numerics.Vector3 Vel) GetInterpolatedContenderPose(int contenderId, float alpha) => _inner.GetInterpolatedContenderPose(contenderId, alpha);
         public (System.Numerics.Vector3 Pos, System.Numerics.Quaternion Rot, System.Numerics.Vector3 Vel) GetInterpolatedSpectatorPose(int spectatorId, float alpha) => _inner.GetInterpolatedSpectatorPose(spectatorId, alpha);

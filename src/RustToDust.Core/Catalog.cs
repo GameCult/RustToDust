@@ -507,6 +507,7 @@ namespace RustToDust.Core
             grid.TryMount(Mg762, "hp.weapon.roof");
             grid.TryMount(DieselCore, "hp.engine.rear");
             grid.TryMount(CopperRad, "hp.radiator.rear");
+            WeaponGroupRules.GenerateWeaponGroups(grid);
             return grid;
         }
 
@@ -543,6 +544,7 @@ namespace RustToDust.Core
                     }
                 }
             }
+            WeaponGroupRules.GenerateWeaponGroups(grid);
             return grid;
         }
     }

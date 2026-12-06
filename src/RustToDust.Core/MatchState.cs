@@ -68,7 +68,14 @@ namespace RustToDust.Core
         bool InteractPickup,
         bool Brake,
         float AimWorldY = float.NaN,
-        float VerticalThrottle = 0f);
+        float VerticalThrottle = 0f,
+        byte FireGroupMask = 0)
+    {
+        public byte EffectiveFireGroupMask =>
+            FireGroupMask != 0
+                ? WeaponGroupRules.SanitizeCommandMask(FireGroupMask)
+                : (Fire ? WeaponGroupRules.AlphaStrikeBit : (byte)0);
+    }
 
     public enum WeaponVisualClass
     {
@@ -257,6 +264,10 @@ namespace RustToDust.Core
         public float VerticalThrottleCmd { get; set; }
         public float TargetHoverAltAgl { get; set; } = 3.0f;
         public bool FireCmd { get; set; }
+        public byte FireGroupMaskCmd { get; set; }
+        public byte ChainFireGroupMask { get; set; }
+        public byte[] ChainFireCursors { get; } = new byte[WeaponGroupRules.GroupCount];
+        public float[] ChainFireCooldowns { get; } = new float[WeaponGroupRules.GroupCount];
         public bool BrakeCmd { get; set; }
         public int? AiTargetContenderId { get; set; }
         public int ContenderKills { get; set; }
@@ -265,6 +276,8 @@ namespace RustToDust.Core
         public int UpgradesCompleted { get; set; }
         public float? EliminatedAtTime { get; set; }
         public int EliminationOrder { get; set; }
+        public float LastDownedAtTime { get; set; }
+        public int LastDownedOrder { get; set; }
         public bool AllWeaponsOutOfArc { get; set; }
         public int OutOfArcWeaponCount { get; set; }
         public int InArcWeaponCount { get; set; }
@@ -291,6 +304,10 @@ namespace RustToDust.Core
             VerticalThrottleCmd = 0f;
             TargetHoverAltAgl = grid.Spec.IsVtol ? 10.0f : 3.0f;
             FireCmd = false;
+            FireGroupMaskCmd = 0;
+            ChainFireGroupMask = 0;
+            Array.Clear(ChainFireCursors, 0, ChainFireCursors.Length);
+            Array.Clear(ChainFireCooldowns, 0, ChainFireCooldowns.Length);
             BrakeCmd = false;
             OverheatWarned = false;
             MaxThermalRatio = 0f;
@@ -331,6 +348,7 @@ namespace RustToDust.Core
             AimY = Y;
             AimZ = Z + MathF.Cos(yaw) * 25f;
             FireCmd = false;
+            FireGroupMaskCmd = 0;
         }
     }
 
@@ -353,6 +371,7 @@ namespace RustToDust.Core
         private long _nextHitEventId = 1;
         private int _nextTracerId = 1;
         private int _nextEliminationOrder;
+        private int _nextDownedOrder;
         private readonly GunfireRecord[] _gunfireRing = new GunfireRecord[MaxGunfireHistory];
         private int _gunfireWriteIndex;
         private int _gunfireCount;
@@ -695,6 +714,12 @@ namespace RustToDust.Core
             return written;
         }
 
+        public void RecordContenderDowned(ContenderState contender)
+        {
+            contender.LastDownedAtTime = Time;
+            contender.LastDownedOrder = ++_nextDownedOrder;
+        }
+
         public void RecordContenderEliminated(ContenderState contender)
         {
             contender.EliminatedAtTime ??= Time;
@@ -816,6 +841,79 @@ namespace RustToDust.Core
                 SpawnModuleDrop(contender.X + 1.5f, contender.Z + 1.5f, displaced[i]);
             }
             contender.UpgradesCompleted++;
+            contender.LoadoutVersion++;
+            LoadoutChanged?.Invoke(contender);
+            return true;
+        }
+
+        public bool SetWeaponGroupMask(int contenderId, string hardpointId, byte groupMask)
+        {
+            if (contenderId < 0 || contenderId >= Contenders.Count || string.IsNullOrEmpty(hardpointId))
+            {
+                return false;
+            }
+
+            var contender = Contenders[contenderId];
+            if (!contender.Alive)
+            {
+                return false;
+            }
+
+            var mod = contender.Grid.GetMountedOn(hardpointId);
+            if (mod is null || mod.Spec.Kind != HardpointKind.Weapon)
+            {
+                return false;
+            }
+
+            byte sanitized = WeaponGroupRules.SanitizeGroupMask(groupMask);
+            if (mod.FireGroupMask == sanitized)
+            {
+                return true;
+            }
+
+            mod.FireGroupMask = sanitized;
+            contender.LoadoutVersion++;
+            LoadoutChanged?.Invoke(contender);
+            return true;
+        }
+
+        public bool ToggleChainFireGroup(int contenderId, int groupIndex)
+        {
+            if (contenderId < 0 || contenderId >= Contenders.Count || (uint)groupIndex >= WeaponGroupRules.GroupCount)
+            {
+                return false;
+            }
+
+            var contender = Contenders[contenderId];
+            if (!contender.Alive)
+            {
+                return false;
+            }
+
+            byte bit = WeaponGroupRules.GroupBit(groupIndex);
+            contender.ChainFireGroupMask = WeaponGroupRules.SanitizeGroupMask((byte)(contender.ChainFireGroupMask ^ bit));
+            contender.ChainFireCooldowns[groupIndex] = 0f;
+            contender.LoadoutVersion++;
+            LoadoutChanged?.Invoke(contender);
+            return true;
+        }
+
+        public bool AutoAssignWeaponGroups(int contenderId)
+        {
+            if (contenderId < 0 || contenderId >= Contenders.Count)
+            {
+                return false;
+            }
+
+            var contender = Contenders[contenderId];
+            if (!contender.Alive)
+            {
+                return false;
+            }
+
+            WeaponGroupRules.GenerateWeaponGroups(contender.Grid);
+            Array.Clear(contender.ChainFireCursors, 0, contender.ChainFireCursors.Length);
+            Array.Clear(contender.ChainFireCooldowns, 0, contender.ChainFireCooldowns.Length);
             contender.LoadoutVersion++;
             LoadoutChanged?.Invoke(contender);
             return true;
@@ -1047,6 +1145,9 @@ namespace RustToDust.Core
 
             contender.TargetHoverAltAgl = contender.Grid.Spec.IsVtol ? 10.0f : 3.0f;
             contender.VerticalThrottleCmd = 0f;
+            contender.ChainFireGroupMask = 0;
+            Array.Clear(contender.ChainFireCursors, 0, contender.ChainFireCursors.Length);
+            Array.Clear(contender.ChainFireCooldowns, 0, contender.ChainFireCooldowns.Length);
             contender.Y = Terrain.SampleHeight(contender.X, contender.Z) + MatchRules.GetRideHeight(contender.Grid.Spec) +
                           (contender.Grid.Spec.IsVtol ? contender.TargetHoverAltAgl : (contender.Grid.Spec.IsWalker ? 0.02f : 0.15f));
             contender.SnapPreviousPose();

@@ -137,12 +137,15 @@ namespace RustToDust.Core
 
     public sealed class MountedModule
     {
-        public MountedModule(ModuleSpec spec, string hardpointId, float initialTemp)
+        private byte _fireGroupMask = WeaponGroupRules.DefaultGroupMask;
+
+        public MountedModule(ModuleSpec spec, string hardpointId, float initialTemp, byte fireGroupMask = WeaponGroupRules.DefaultGroupMask)
         {
             Spec = spec;
             HardpointId = hardpointId;
             CurrentTemp = initialTemp;
             CurrentPerformance = spec.Performance(initialTemp);
+            FireGroupMask = fireGroupMask;
         }
 
         public ModuleSpec Spec { get; }
@@ -150,6 +153,11 @@ namespace RustToDust.Core
         public float Cooldown { get; set; }
         public float CurrentTemp { get; set; }
         public float CurrentPerformance { get; set; }
+        public byte FireGroupMask
+        {
+            get => _fireGroupMask;
+            set => _fireGroupMask = WeaponGroupRules.SanitizeGroupMask(value);
+        }
     }
 
     public readonly record struct HitResult(
@@ -297,6 +305,10 @@ namespace RustToDust.Core
                 Cargo.Insert(cargoIndex, mod);
                 return false;
             }
+            if (mod.Kind == HardpointKind.Weapon && GetMountedOn(hardpointId) is { } newlyMounted)
+            {
+                WeaponGroupRules.AssignNewlyBoltedWeapon(this, newlyMounted);
+            }
             return true;
         }
 
@@ -329,6 +341,10 @@ namespace RustToDust.Core
             if (freeHp is not null && TryMount(mod, freeHp.Id))
             {
                 boltedHardpointId = freeHp.Id;
+                if (mod.Kind == HardpointKind.Weapon && GetMountedOn(freeHp.Id) is { } newlyMounted)
+                {
+                    WeaponGroupRules.AssignNewlyBoltedWeapon(this, newlyMounted);
+                }
                 return true;
             }
 
@@ -601,6 +617,7 @@ namespace RustToDust.Core
                 }
             }
 
+            WeaponGroupRules.GenerateWeaponGroups(this);
             RecalculateArmorAndThermal(grantNewArmorDelta: true);
             UpdateMountedTelemetry();
             return dropped;
@@ -931,7 +948,7 @@ namespace RustToDust.Core
             float coreHp,
             float maxCoreHp,
             ReadOnlySpan<byte> armorBytes,
-            IReadOnlyList<(string ModuleId, string HardpointId)> mounted,
+            IReadOnlyList<(string ModuleId, string HardpointId, byte FireGroupMask)> mounted,
             IReadOnlyList<string>? cargoIds,
             Func<string, ModuleSpec?> moduleResolver)
         {
@@ -951,11 +968,11 @@ namespace RustToDust.Core
             Mounted.Clear();
             for (int i = 0; i < mounted.Count; i++)
             {
-                var (modId, hpId) = mounted[i];
+                var (modId, hpId, fireGroupMask) = mounted[i];
                 var modSpec = moduleResolver(modId);
                 if (modSpec is not null)
                 {
-                    Mounted.Add(new MountedModule(modSpec, hpId, AmbientTemp));
+                    Mounted.Add(new MountedModule(modSpec, hpId, AmbientTemp, fireGroupMask));
                 }
             }
 

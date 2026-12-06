@@ -232,6 +232,7 @@ namespace RustToDust.Net
             if (pkt.Input.InteractPickup) flags |= 4;
             span[31] = flags;
             BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(32), pkt.InteractSeq);
+            span[34] = WeaponGroupRules.SanitizeCommandMask(pkt.Input.FireGroupMask);
             return buf; // 36 B
         }
 
@@ -255,6 +256,9 @@ namespace RustToDust.Net
             ushort interactSeq = span.Length >= 34
                 ? BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(32))
                 : (ushort)0;
+            byte fireGroupMask = span.Length >= 35
+                ? WeaponGroupRules.SanitizeCommandMask(span[34])
+                : ((flags & 1) != 0 ? WeaponGroupRules.AlphaStrikeBit : (byte)0);
             pkt = new ClientInputPacket(
                 gen,
                 seq,
@@ -268,7 +272,8 @@ namespace RustToDust.Net
                     (flags & 4) != 0,
                     (flags & 2) != 0,
                     ay,
-                    vert),
+                    vert,
+                    fireGroupMask),
                 interactSeq);
             return true;
         }

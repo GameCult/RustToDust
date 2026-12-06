@@ -56,6 +56,9 @@ namespace RustToDust.Core
         void SubmitLocalInput(in PlayerInput input, bool isPhysicsTick);
         void DrainSimEvents(List<ISimEvent> dest);
         bool RequestEquipCargo(int cargoIndex, string hardpointId);
+        bool RequestSetWeaponGroupMask(string hardpointId, byte groupMask);
+        bool RequestToggleChainFireGroup(int groupIndex);
+        bool RequestAutoAssignWeaponGroups();
         void RequestNewMatch(int seed, ArenaMapKind mapKind);
         bool SetLobbyReady(bool ready) => false;
         bool RequestLobbyConfig(int seed, ArenaMapKind mapKind) => RequestLobbyConfig(seed, mapKind, LobbyState?.SquadSize ?? 3);

@@ -333,6 +333,15 @@ namespace RustToDust.Ymir
         public bool TryEquipCargo(int contenderId, int cargoIndex, string hardpointId) =>
             State.TryEquipCargo(contenderId, cargoIndex, hardpointId);
 
+        public bool SetWeaponGroupMask(int contenderId, string hardpointId, byte groupMask) =>
+            State.SetWeaponGroupMask(contenderId, hardpointId, groupMask);
+
+        public bool ToggleChainFireGroup(int contenderId, int groupIndex) =>
+            State.ToggleChainFireGroup(contenderId, groupIndex);
+
+        public bool AutoAssignWeaponGroups(int contenderId) =>
+            State.AutoAssignWeaponGroups(contenderId);
+
         public bool TrySwapNearbyChassis(int contenderId) =>
             State.TrySwapNearbyChassis(contenderId);
 
@@ -383,7 +392,12 @@ namespace RustToDust.Ymir
             for (int i = 0; i < c.Grid.Mounted.Count; i++)
             {
                 var m = c.Grid.Mounted[i];
-                mounted.Add(new MountedSlotDto { ModuleId = m.Spec.Id, HardpointId = m.HardpointId });
+                mounted.Add(new MountedSlotDto
+                {
+                    ModuleId = m.Spec.Id,
+                    HardpointId = m.HardpointId,
+                    FireGroupMask = m.FireGroupMask
+                });
             }
 
             List<string>? cargo = null;
@@ -405,7 +419,8 @@ namespace RustToDust.Ymir
                 MaxCoreHp = c.Grid.MaxCoreHp,
                 ArmorBytes = c.Grid.QuantizeArmorBytes(),
                 Mounted = mounted,
-                CargoIds = cargo
+                CargoIds = cargo,
+                ChainFireGroupMask = c.ChainFireGroupMask
             };
         }
 
@@ -3425,6 +3440,13 @@ namespace RustToDust.Ymir
                         anyOverheat = true;
                     }
                 }
+                for (int g = 0; g < WeaponGroupRules.GroupCount; g++)
+                {
+                    if (c.ChainFireCooldowns[g] > 0f)
+                    {
+                        c.ChainFireCooldowns[g] = MathF.Max(0f, c.ChainFireCooldowns[g] - FixedDt);
+                    }
+                }
 
                 c.MaxThermalRatio = c.Grid.ComputeMaxThermalRatio();
 
@@ -3768,10 +3790,118 @@ namespace RustToDust.Ymir
             float extraSpread,
             Box3DSoaView view)
         {
-            float targetY = !float.IsNaN(aimY) ? aimY : ResolveAimTargetY(aimX, aimZ, shooterStableId);
+            byte cmdMask = shooterContender is not null
+                ? (shooterContender.FireGroupMaskCmd != 0
+                    ? WeaponGroupRules.SanitizeCommandMask(shooterContender.FireGroupMaskCmd)
+                    : (shooterContender.FireCmd ? WeaponGroupRules.AlphaStrikeBit : (byte)0))
+                : WeaponGroupRules.AllGroupsMask;
 
-            for (int m = 0; m < shooterGrid.Mounted.Count; m++)
+            if (cmdMask == 0 || shooterGrid.Mounted.Count == 0)
             {
+                return;
+            }
+
+            float targetY = !float.IsNaN(aimY) ? aimY : ResolveAimTargetY(aimX, aimZ, shooterStableId);
+            bool isAlpha = (cmdMask & WeaponGroupRules.AlphaStrikeBit) != 0;
+            ulong firedModuleMask = 0;
+            int mountedCount = shooterGrid.Mounted.Count;
+
+            // 1. Chain-fire groups (staggered round-robin one weapon per active chain group)
+            if (shooterContender is not null && !isAlpha && (cmdMask & shooterContender.ChainFireGroupMask) != 0)
+            {
+                for (int g = 0; g < WeaponGroupRules.GroupCount; g++)
+                {
+                    byte gBit = (byte)(1 << g);
+                    if ((cmdMask & gBit) == 0 || (shooterContender.ChainFireGroupMask & gBit) == 0)
+                    {
+                        continue;
+                    }
+                    if (shooterContender.ChainFireCooldowns[g] > 0f)
+                    {
+                        continue;
+                    }
+
+                    int groupWeaponCount = 0;
+                    for (int m = 0; m < mountedCount; m++)
+                    {
+                        var mod = shooterGrid.Mounted[m];
+                        if (mod.Spec.Kind == HardpointKind.Weapon &&
+                            (mod.FireGroupMask & gBit) != 0 &&
+                            shooterGrid.IsHardpointOperational(mod.HardpointId))
+                        {
+                            groupWeaponCount++;
+                        }
+                    }
+                    if (groupWeaponCount == 0)
+                    {
+                        continue;
+                    }
+
+                    int startCursor = shooterContender.ChainFireCursors[g] % mountedCount;
+                    for (int step = 0; step < mountedCount; step++)
+                    {
+                        int idx = (startCursor + step) % mountedCount;
+                        if (idx < 64 && (firedModuleMask & (1UL << idx)) != 0)
+                        {
+                            continue;
+                        }
+
+                        var mod = shooterGrid.Mounted[idx];
+                        var hp = shooterGrid.FindHardpoint(mod.HardpointId);
+                        if (mod.Spec.Kind != HardpointKind.Weapon ||
+                            (mod.FireGroupMask & gBit) == 0 ||
+                            mod.Cooldown > 0f ||
+                            mod.CurrentPerformance <= 0.05f ||
+                            hp is null ||
+                            !shooterGrid.IsHardpointOperational(hp))
+                        {
+                            continue;
+                        }
+
+                        if (FireSingleWeapon(
+                            mod,
+                            shooterStableId,
+                            shooterContender,
+                            shooterLabel,
+                            isSpectatorShooter,
+                            shooterGrid,
+                            shooterPos,
+                            shooterYaw,
+                            shooterQuat,
+                            aimX,
+                            targetY,
+                            aimZ,
+                            extraSpread,
+                            view))
+                        {
+                            if (idx < 64)
+                            {
+                                firedModuleMask |= 1UL << idx;
+                            }
+                            shooterContender.ChainFireCursors[g] = (byte)((idx + 1) % mountedCount);
+                            shooterContender.ChainFireCooldowns[g] = Math.Clamp(mod.Spec.FireCooldown / Math.Max(1, groupWeaponCount), 0.12f, 0.35f);
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // 2. Non-chain active groups + Alpha Strike
+            byte nonChainMask = isAlpha
+                ? WeaponGroupRules.AlphaStrikeBit
+                : (byte)(cmdMask & ~(shooterContender?.ChainFireGroupMask ?? (byte)0));
+            if (nonChainMask == 0)
+            {
+                return;
+            }
+
+            for (int m = 0; m < mountedCount; m++)
+            {
+                if (m < 64 && (firedModuleMask & (1UL << m)) != 0)
+                {
+                    continue;
+                }
+
                 var mod = shooterGrid.Mounted[m];
                 var hp = shooterGrid.FindHardpoint(mod.HardpointId);
                 if (mod.Spec.Kind != HardpointKind.Weapon ||
@@ -3779,6 +3909,11 @@ namespace RustToDust.Ymir
                     mod.CurrentPerformance <= 0.05f ||
                     hp is null ||
                     !shooterGrid.IsHardpointOperational(hp))
+                {
+                    continue;
+                }
+
+                if (!isAlpha && (mod.FireGroupMask & nonChainMask) == 0)
                 {
                     continue;
                 }
@@ -3835,7 +3970,7 @@ namespace RustToDust.Ymir
                 shooterPos.Z + horizDir.Z * muzzleClearance);
         }
 
-        private void FireSingleWeapon(
+        private bool FireSingleWeapon(
             MountedModule mod,
             ulong shooterStableId,
             ContenderState? shooterContender,
@@ -3860,7 +3995,7 @@ namespace RustToDust.Ymir
                 var (minPitch, maxPitch) = MatchRules.GetEffectivePitchArc(hp, mod.Spec);
                 if (pitchDeg < minPitch || pitchDeg > maxPitch)
                 {
-                    return;
+                    return false;
                 }
             }
 
@@ -3908,6 +4043,8 @@ namespace RustToDust.Ymir
             {
                 State.RecordGunfire(shooterPos.X, shooterPos.Z);
             }
+
+            return true;
         }
 
         private ulong ResolveTargetEntityStableId(float aimX, float aimY, float aimZ, ulong shooterStableId)
