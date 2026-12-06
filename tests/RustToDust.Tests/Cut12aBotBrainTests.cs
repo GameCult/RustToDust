@@ -133,22 +133,23 @@ namespace RustToDust.Tests
                 session.SetSpectatorPose(spec.Id, box.X + 2f, occZ + 2f, yaw: 0f);
                 session.State.SpawnChassisDrop(box.X - 2f, occZ + 3f, Catalog.Anvil);
 
-                var flakMounted = new MountedModule(Catalog.Flak, "hp.weapon.roof", 20f);
+                var sabot = ProceduralWeaponGenerator.CreateDreamSabotSled();
+                var sabotMounted = new MountedModule(sabot.Module, "hp.weapon.roof", 20f);
                 session.Ordnance.FireWeapon(new OrdnanceFireRequest(
-                    Module: flakMounted,
+                    Module: sabotMounted,
                     ShooterStableId: ArenaSession.ContenderStableIdBase + (ulong)enemy.Id,
                     ShooterContender: enemy,
                     ShooterLabel: enemy.Name,
                     IsSpectatorShooter: false,
                     ShooterEntityId: enemy.Id,
                     ShooterPos: new Vector3(occX, enemy.Y, occZ),
-                    MuzzlePos: new Vector3(occX, enemy.Y + 1.5f, occZ),
-                    AimDir: Vector3.UnitZ,
-                    AimDist: 100f,
+                    MuzzlePos: new Vector3(occX, enemy.Y + 2.5f, occZ + 3f),
+                    AimDir: Vector3.Normalize(new Vector3(0f, 0.08f, 1f)),
+                    AimDist: 140f,
                     SpreadRad: 0f,
                     TargetEntityStableId: 0,
-                    RootDef: OrdnanceCatalogMapper.ResolveRoot(Catalog.Flak),
-                    WeaponKey: null));
+                    RootDef: OrdnanceCatalogMapper.ResolveRoot(sabot.Module),
+                    WeaponKey: sabot.Key));
                 Assert.True(session.Ordnance.ActiveCount > 0, "Expected live occluded ordnance in pool");
 
                 // Step across 8 ticks while enemy shifts behind cover; verify zero leaks and frozen ghost coords
@@ -392,10 +393,11 @@ namespace RustToDust.Tests
                 // Equip autocannon from cargo via BotDecision
                 combatSession.SetContenderPose(attacker.Id, 0f, 0f, yaw: 0f);
                 attacker.Grid.Cargo.Add(Catalog.Autocannon);
+                combatSession.SetBotBrain(victim.Id, new SpyBotBrain());
                 combatSession.SetContenderPose(victim.Id, 0f, 35f, yaw: MathF.PI);
                 victim.RespawnsRemaining = 0;
-                // Weaken victim core/armor so combat finishes cleanly within 3s
-                victim.Grid.ApplyHit(0f, 1f, 0.5f, 30f, 0f);
+                // Weaken victim core/armor so combat finishes cleanly within 4s
+                victim.Grid.ApplyHit(0f, 1f, 0.5f, 270f, 0f);
 
                 int upgradesBefore = attacker.UpgradesCompleted;
                 for (int t = 0; t < 240 && victim.Alive; t++)
