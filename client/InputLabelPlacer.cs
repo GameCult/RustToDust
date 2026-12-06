@@ -222,6 +222,23 @@ public static class InputLabelPlacer
         float mouseCentroidX = Ansi104KeyboardLayout.MouseBodyX + Ansi104KeyboardLayout.MouseBodyWidth * 0.5f;
         float mouseCentroidY = Ansi104KeyboardLayout.MouseBodyY + Ansi104KeyboardLayout.MouseBodyHeight * 0.5f;
 
+        // Place outermost keys first (short rim leaders) so inner keys route cleanly through remaining corridors
+        activeEntries.Sort((a, b) =>
+        {
+            float ax = a.TargetKey.X + a.TargetKey.Width * 0.5f;
+            float ay = a.TargetKey.Y + a.TargetKey.Height * 0.5f;
+            float bx = b.TargetKey.X + b.TargetKey.Width * 0.5f;
+            float by = b.TargetKey.Y + b.TargetKey.Height * 0.5f;
+            float acx = a.TargetKey.Cluster == KeyCluster.Mouse ? mouseCentroidX : kbCentroidX;
+            float acy = a.TargetKey.Cluster == KeyCluster.Mouse ? mouseCentroidY : kbCentroidY;
+            float bcx = b.TargetKey.Cluster == KeyCluster.Mouse ? mouseCentroidX : kbCentroidX;
+            float bcy = b.TargetKey.Cluster == KeyCluster.Mouse ? mouseCentroidY : kbCentroidY;
+            float da = (ax - acx) * (ax - acx) + (ay - acy) * (ay - acy);
+            float db = (bx - bcx) * (bx - bcx) + (by - bcy) * (by - bcy);
+            int cmp = db.CompareTo(da);
+            return cmp != 0 ? cmp : a.Desc.Id.CompareTo(b.Desc.Id);
+        });
+
         var placedRects = new List<LayoutRect>(activeEntries.Count);
 
         for (int i = 0; i < activeEntries.Count; i++)
@@ -382,15 +399,21 @@ public static class InputLabelPlacer
         }
 
         // Pass 1: avoid ALL keys and all already-placed labels, preferring zero leader crossings
-        if (TrySpiralSearch(keyRect, dx, dy, labelW, labelH, paddingU, maxSearchRadiusU, allKeyRects, placedRects, placedLabels, out var rect))
+        bool hasP1 = TrySpiralSearch(keyRect, dx, dy, labelW, labelH, paddingU, maxSearchRadiusU, allKeyRects, placedRects, placedLabels, out var rect1, out int cross1);
+        if (hasP1 && cross1 == 0)
         {
-            return rect;
+            return rect1;
         }
 
         // Pass 2: Aetheria fallback — avoid BOUND keys and already-placed labels
-        if (TrySpiralSearch(keyRect, dx, dy, labelW, labelH, paddingU, maxSearchRadiusU + 2.5f, boundKeyRects, placedRects, placedLabels, out rect))
+        bool hasP2 = TrySpiralSearch(keyRect, dx, dy, labelW, labelH, paddingU, maxSearchRadiusU + 2.5f, boundKeyRects, placedRects, placedLabels, out var rect2, out int cross2);
+        if (hasP2 && (!hasP1 || cross2 < cross1))
         {
-            return rect;
+            return rect2;
+        }
+        if (hasP1)
+        {
+            return rect1;
         }
 
         // Pass 3: Deterministic canvas grid fallback — guaranteed non-overlapping with other placed labels
@@ -437,7 +460,8 @@ public static class InputLabelPlacer
         List<LayoutRect> obstacleKeys,
         List<LayoutRect> placedRects,
         List<PlacedActionLabel> placedLabels,
-        out LayoutRect found)
+        out LayoutRect found,
+        out int bestBadgeCrossings)
     {
         const float angleStep = MathF.PI / 20f;
         const float distStep = 0.22f;
@@ -447,6 +471,7 @@ public static class InputLabelPlacer
         bool hasBest = false;
         float bestPenalty = float.MaxValue;
         LayoutRect bestCandidate = default;
+        bestBadgeCrossings = int.MaxValue;
 
         for (float dist = 0.80f; dist <= maxRadiusU; dist += distStep)
         {
@@ -519,6 +544,7 @@ public static class InputLabelPlacer
                     if (badgeCrossings == 0 && keyCrossings == 0)
                     {
                         found = candidate;
+                        bestBadgeCrossings = 0;
                         return true;
                     }
 
@@ -528,6 +554,7 @@ public static class InputLabelPlacer
                         hasBest = true;
                         bestPenalty = penalty;
                         bestCandidate = candidate;
+                        bestBadgeCrossings = badgeCrossings;
                     }
                 }
             }

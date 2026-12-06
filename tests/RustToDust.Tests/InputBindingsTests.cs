@@ -243,8 +243,8 @@ public sealed class InputBindingsTests
         Assert.Empty(layout.UnassignedActions);
         Assert.Equal(InputActionCatalog.All.Count, layout.PlacedLabels.Count);
 
-        // No two placed labels may overlap, and leader lines should avoid crossing placed badges
-        int leaderBadgeCrossings = 0;
+        // No two placed labels may overlap, and leader lines must not cross placed badges
+        var crossings = new List<string>();
         for (int i = 0; i < layout.PlacedLabels.Count; i++)
         {
             var la = layout.PlacedLabels[i];
@@ -262,11 +262,11 @@ public sealed class InputBindingsTests
                         la.LineStartX, la.LineStartY, la.LineEndX, la.LineEndY,
                         layout.PlacedLabels[j].LabelRect))
                 {
-                    leaderBadgeCrossings++;
+                    crossings.Add($"{la.ActionId}->{layout.PlacedLabels[j].ActionId}");
                 }
             }
         }
-        Assert.Equal(0, leaderBadgeCrossings);
+        Assert.True(crossings.Count == 0, $"Leader-badge crossings: {string.Join(", ", crossings)}");
 
         // Unbinding an action must move it cleanly into UnassignedActions
         Assert.True(bindings.UnbindAllSlots(InputActionId.AlphaStrike, persist: false));
