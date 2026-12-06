@@ -135,6 +135,35 @@ public static class HbGpuVectorShapes
             DiamondArgs);
 
     /// <summary>
+    /// Returns a permanently cached static stroked circular arc in design space (radius=500, Y-up).
+    /// Eliminates per-frame dynamic atlas uploads for fixed/quantized HUD arcs.
+    /// </summary>
+    public static CachedBlob GetStaticArcStroke(
+        HbGpuBlobCache cache,
+        VectorBlobKey key,
+        float startRad,
+        float endRad,
+        float radius = 500f,
+        float halfThickness = 32f)
+    {
+        if (cache.TryGetStaticPath(key, out CachedBlob cached))
+        {
+            return cached;
+        }
+
+        float sweep = endRad - startRad;
+        if (MathF.Abs(sweep) < 1e-4f)
+        {
+            return default;
+        }
+
+        Span<byte> verbs = stackalloc byte[19]; // max 1 + 8 + 1 + 8 + 1
+        Span<float> args = stackalloc float[100]; // max 2 + 8*6 + 2 + 8*6
+        BuildArcPath(startRad, endRad, radius, halfThickness, verbs, args, out int vCount, out int aCount);
+        return cache.GetOrEncodeStaticPath(key, DesignUpem, verbs[..vCount], args[..aCount]);
+    }
+
+    /// <summary>
     /// Encodes a stroked circular arc in design space (radius=500, Y-up) using cubic Bezier segments.
     /// Useful for thermal heat arcs and directional incoming-hit arcs.
     /// Angles are in radians counter-clockwise from +X (Y-up).
@@ -152,20 +181,31 @@ public static class HbGpuVectorShapes
             return default;
         }
 
+        Span<byte> verbs = stackalloc byte[19];
+        Span<float> args = stackalloc float[100];
+        BuildArcPath(startRad, endRad, radius, halfThickness, verbs, args, out int vCount, out int aCount);
+        return cache.EncodeDynamicPath(DesignUpem, verbs[..vCount], args[..aCount]);
+    }
+
+    private static void BuildArcPath(
+        float startRad,
+        float endRad,
+        float radius,
+        float halfThickness,
+        Span<byte> verbs,
+        Span<float> args,
+        out int v,
+        out int a)
+    {
+        float sweep = endRad - startRad;
         int segs = Math.Clamp((int)MathF.Ceiling(MathF.Abs(sweep) / (MathF.PI * 0.4f)), 1, 8);
         float rOut = radius + halfThickness;
         float rIn = MathF.Max(1f, radius - halfThickness);
         float dt = sweep / segs;
         float k = (4f / 3f) * MathF.Tan(dt * 0.25f);
 
-        // 1 Move + segs CubicTo + 1 LineTo + segs CubicTo + 1 Close
-        int nVerbs = 1 + segs + 1 + segs + 1;
-        int nArgs = 2 + segs * 6 + 2 + segs * 6;
-        Span<byte> verbs = stackalloc byte[nVerbs];
-        Span<float> args = stackalloc float[nArgs];
-
-        int v = 0;
-        int a = 0;
+        v = 0;
+        a = 0;
 
         float ca0 = MathF.Cos(startRad);
         float sa0 = MathF.Sin(startRad);
@@ -210,6 +250,5 @@ public static class HbGpuVectorShapes
         }
 
         verbs[v++] = (byte)HbGpuPathVerb.Close;
-        return cache.EncodeDynamicPath(DesignUpem, verbs[..v], args[..a]);
     }
 }

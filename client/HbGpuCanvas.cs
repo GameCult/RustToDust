@@ -181,7 +181,8 @@ public partial class HbGpuCanvas : Control
             w * 0.001f, 0f, 0f, -h * 0.001f,
             0f, 0f,
             color.R, color.G, color.B, color.A,
-            stemDarken: false, clipMinPacked, clipMaxPacked);
+            stemDarken: false, clipMinPacked, clipMaxPacked,
+            extraFlags: HbGpuQuadInstance.FlagSolidRect);
     }
 
     public void DrawLineSegment(float x0, float y0, float x1, float y1, float thicknessPx, Color color,
@@ -209,7 +210,8 @@ public partial class HbGpuCanvas : Control
             sin * sx, cos * sy,
             0f, 0f,
             color.R, color.G, color.B, color.A,
-            stemDarken: false, clipMinPacked, clipMaxPacked);
+            stemDarken: false, clipMinPacked, clipMaxPacked,
+            extraFlags: HbGpuQuadInstance.FlagSolidRect);
     }
 
     public void DrawCircleFilled(float cx, float cy, float radiusPx, Color color,
@@ -345,6 +347,49 @@ public partial class HbGpuCanvas : Control
         DrawTargetBracketCorner(x + w, y, arm, cThick, 1, accentCol);
         DrawTargetBracketCorner(x + w, y + h, arm, cThick, 2, accentCol);
         DrawTargetBracketCorner(x, y + h, arm, cThick, 3, accentCol);
+    }
+
+    public void DrawArcStrokeStatic(
+        float cx,
+        float cy,
+        float radiusPx,
+        float strokePx,
+        float startRadScreen,
+        float endRadScreen,
+        float rotationRadScreen,
+        VectorBlobKey key,
+        Color color)
+    {
+        if (radiusPx <= 0f || strokePx <= 0f)
+        {
+            return;
+        }
+
+        float halfThickDesign = Math.Clamp(strokePx / radiusPx * 250f, 2f, 200f);
+        CachedBlob blob = HbGpuVectorShapes.GetStaticArcStroke(
+            _blobCache, key, -endRadScreen, -startRadScreen, 500f, halfThickDesign);
+        float s = radiusPx * 0.002f;
+        if (MathF.Abs(rotationRadScreen) < 1e-5f)
+        {
+            _writer.DrawBlob(
+                blob, cx, cy,
+                s, 0f, 0f, -s,
+                0f, 0f,
+                color.R, color.G, color.B, color.A);
+        }
+        else
+        {
+            // Rotate Y-up design space clockwise by rotationRadScreen in Y-down screen space:
+            // Screen X = s * (cos*ex + sin*ey), Screen Y = s * (sin*ex - cos*ey)
+            float cos = MathF.Cos(rotationRadScreen);
+            float sin = MathF.Sin(rotationRadScreen);
+            _writer.DrawBlob(
+                blob, cx, cy,
+                cos * s, sin * s,
+                sin * s, -cos * s,
+                0f, 0f,
+                color.R, color.G, color.B, color.A);
+        }
     }
 
     public void DrawArcStrokeDynamic(float cx, float cy, float radiusPx, float strokePx, float startRadScreen, float endRadScreen, Color color)
@@ -1016,12 +1061,22 @@ layout(location = 4) flat in uvec2 v_clip_packed;
 layout(location = 0) out vec4 frag_color;
 
 void main() {{
-    float cov = hb_gpu_draw(v_em, v_blob_loc);
-    float ppem = hb_gpu_ppem(v_em, v_blob_loc);
+    vec2 em_px = fwidth(v_em);
+    vec2 pixelsPerEm = 1.0 / max(em_px, vec2(1e-6));
+    float cov;
 
-    if ((v_flags & 1u) != 0u && cov > 0.0 && cov < 1.0) {{
-        float brightness = dot(v_color.rgb, vec3(1.0 / 3.0));
-        cov = hb_gpu_stem_darken(cov, brightness, ppem);
+    if ((v_flags & 2u) != 0u) {{
+        vec2 edgeDist = (500.0 - abs(v_em)) * pixelsPerEm;
+        cov = clamp(min(edgeDist.x, edgeDist.y) + 0.5, 0.0, 1.0);
+    }} else {{
+        cov = _hb_gpu_slug(v_em, pixelsPerEm, v_blob_loc);
+        if ((v_flags & 1u) != 0u) {{
+            float ppem = hb_gpu_ppem(v_em, v_blob_loc);
+            if (cov > 0.0 && cov < 1.0) {{
+                float brightness = dot(v_color.rgb, vec3(1.0 / 3.0));
+                cov = hb_gpu_stem_darken(cov, brightness, ppem);
+            }}
+        }}
     }}
 
     if (v_clip_packed.y != 0xFFFFFFFFu) {{

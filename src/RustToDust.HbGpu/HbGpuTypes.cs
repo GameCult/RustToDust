@@ -64,6 +64,7 @@ public struct HbGpuQuadInstance
     public uint ClipMaxPacked;
 
     public const uint FlagStemDarken = 1u;
+    public const uint FlagSolidRect = 2u;
     public const uint Unclipped = 0xFFFFFFFFu;
 }
 

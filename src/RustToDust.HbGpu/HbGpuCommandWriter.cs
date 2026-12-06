@@ -71,7 +71,8 @@ public sealed unsafe class HbGpuCommandWriter
         float a,
         bool stemDarken = false,
         uint clipMinPacked = 0,
-        uint clipMaxPacked = HbGpuQuadInstance.Unclipped)
+        uint clipMaxPacked = HbGpuQuadInstance.Unclipped,
+        uint extraFlags = 0u)
     {
         if (!blob.IsValid || QuadCount >= MaxQuads)
         {
@@ -97,7 +98,7 @@ public sealed unsafe class HbGpuCommandWriter
             ColorB = b,
             ColorA = a,
             AtlasTexelOffset = blob.AtlasOffset,
-            Flags = stemDarken ? HbGpuQuadInstance.FlagStemDarken : 0u,
+            Flags = (stemDarken ? HbGpuQuadInstance.FlagStemDarken : 0u) | extraFlags,
             ClipMinPacked = clipMinPacked,
             ClipMaxPacked = clipMaxPacked
         };

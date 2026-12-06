@@ -151,7 +151,11 @@ public partial class Hud : CanvasLayer
     private long _lastChyronVersion = -1;
     private readonly string[] _chyronDisplayLines = new string[3];
     private readonly bool[] _chyronIsLatest = new bool[3];
+    private readonly List<string> _chyronWrapScratch = new(8);
     private int _chyronLineCount;
+
+    private readonly List<string> _hintLines = new(2);
+    private int _lastHintMode = -1;
 
     private IClientArenaSession? _latestSession;
     private string? _cachedChassisName;
@@ -593,6 +597,7 @@ public partial class Hud : CanvasLayer
         }
 
         UpdatePromptCache(state, player, localPod);
+        UpdateHintCache(player);
 
         _schematic.SetGrid(player.Grid, _selectedCargoIndex);
         _lastCargoGrid = player.Grid;
@@ -650,8 +655,8 @@ public partial class Hud : CanvasLayer
         float vh = MathF.Max(240f, vpSize.Y);
 
         // Top-Left panel
-        float tlW = 368f;
-        float tlH = 152f;
+        float tlW = 396f;
+        float tlH = 138f + Math.Max(1, _hintLines.Count) * 14f;
         if (session is not null && session.ConnectionStatus.Mode != NetworkMode.Solo)
         {
             tlH += 17f;
@@ -983,13 +988,33 @@ public partial class Hud : CanvasLayer
             }
         }
 
-        // Controls hint
-        ReadOnlySpan<char> hint = player.IsInDropPod
-            ? "WASD Steer Pod | Mouse Look | Retro-Burn Auto | Wheel Zoom"
-            : (player.Grid.Spec.IsVtol
-                ? "WASD Fly | Space/C Alt | Mouse Aim | LMB Fire | E Bolt | Tab Garage | M Map | F9 Net"
-                : "WASD Drive | Mouse Aim | LMB Fire | E Bolt | Tab Garage | M Map | F9 Net | Wheel Zoom");
-        _hbCanvas.DrawText(hint, x, _topLeftRect.End.Y - 10f, 10.2f, TextMuted, wght: 350f);
+        // Controls hint (wrapped & clipped cleanly inside panel width)
+        HbGpuCommandWriter.PackClipRect(
+            _topLeftRect.Position.X + 8f,
+            _topLeftRect.Position.Y + 6f,
+            _topLeftRect.Size.X - 16f,
+            _topLeftRect.Size.Y - 12f,
+            out uint tlClipMin,
+            out uint tlClipMax);
+
+        if (_hintLines.Count == 0)
+        {
+            UpdateHintCache(player);
+        }
+        float hintY = _topLeftRect.End.Y - 8f - Math.Max(0, _hintLines.Count - 1) * 13.5f;
+        for (int i = 0; i < _hintLines.Count; i++)
+        {
+            _hbCanvas.DrawText(
+                _hintLines[i],
+                x,
+                hintY,
+                10.0f,
+                TextMuted,
+                wght: 350f,
+                clipMinPacked: tlClipMin,
+                clipMaxPacked: tlClipMax);
+            hintY += 13.5f;
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -1346,21 +1371,28 @@ public partial class Hud : CanvasLayer
         const float arcRadius = 21f;
         const float startAngle = -MathF.PI * 0.75f;
         const float maxSweep = MathF.PI * 1.5f;
-        _hbCanvas.DrawArcStrokeDynamic(
+        _hbCanvas.DrawArcStrokeStatic(
             center.X, center.Y, arcRadius, 2.0f,
             startAngle, startAngle + maxSweep,
+            rotationRadScreen: 0f,
+            new VectorBlobKey(VectorShapeKind.ThermalHeatArc, 0, 0),
             new Color(BorderCol.R, BorderCol.G, BorderCol.B, 0.40f));
 
         if (heatRatio > 0.01f)
         {
+            const int heatSteps = 135; // 2-degree increments across 270 deg
+            int step = Math.Clamp((int)MathF.Round(heatRatio * heatSteps), 1, heatSteps);
+            float sweep = maxSweep * (step / (float)heatSteps);
             Color heatCol = overPlateau ? RedCol : (heatRatio > 0.65f ? OrangeCol : OliveCol);
-            _hbCanvas.DrawArcStrokeDynamic(
+            _hbCanvas.DrawArcStrokeStatic(
                 center.X, center.Y, arcRadius, 2.5f,
-                startAngle, startAngle + maxSweep * heatRatio,
+                startAngle, startAngle + sweep,
+                rotationRadScreen: 0f,
+                new VectorBlobKey(VectorShapeKind.ThermalHeatArc, (ushort)step, 1),
                 heatCol);
         }
 
-        // Directional incoming-hit indicator arcs
+        // Directional incoming-hit indicator arcs (single cached static arc rotated per angle -> 0 dynamic atlas uploads)
         if (_incomingArcCount > 0)
         {
             float cameraYaw = _getCameraYaw();
@@ -1391,12 +1423,19 @@ public partial class Hud : CanvasLayer
 
                 const float hitR = 39f;
                 const float halfSpan = 0.34f;
-                _hbCanvas.DrawArcStrokeDynamic(center.X, center.Y, hitR, 4.2f, angle - halfSpan, angle + halfSpan, arcCol);
+                _hbCanvas.DrawArcStrokeStatic(
+                    center.X, center.Y, hitR, 4.2f,
+                    -halfSpan, halfSpan,
+                    rotationRadScreen: angle,
+                    new VectorBlobKey(VectorShapeKind.IncomingHitArc, 0, 0),
+                    arcCol);
                 if (arc.WeaponClass is WeaponVisualClass.ThermalBeam or WeaponVisualClass.GaussRail or WeaponVisualClass.PlasmaPpc)
                 {
-                    _hbCanvas.DrawArcStrokeDynamic(
+                    _hbCanvas.DrawArcStrokeStatic(
                         center.X, center.Y, hitR - 3.5f, 2.0f,
-                        angle - halfSpan * 0.75f, angle + halfSpan * 0.75f,
+                        -halfSpan * 0.75f, halfSpan * 0.75f,
+                        rotationRadScreen: angle,
+                        new VectorBlobKey(VectorShapeKind.IncomingHitArc, 1, 0),
                         new Color(GoldCol.R, GoldCol.G, GoldCol.B, alpha * 0.90f));
                 }
 
@@ -2126,6 +2165,24 @@ public partial class Hud : CanvasLayer
         return string.Empty;
     }
 
+    private void UpdateHintCache(ContenderState player)
+    {
+        int mode = player.IsInDropPod ? 0 : (player.Grid.Spec.IsVtol ? 1 : 2);
+        if (mode == _lastHintMode && _hintLines.Count > 0)
+        {
+            return;
+        }
+        _lastHintMode = mode;
+
+        string hint = mode switch
+        {
+            0 => "WASD Steer Pod | Mouse Look | Retro-Burn Auto | Wheel Zoom",
+            1 => "WASD Fly | Space/C Alt | Mouse Aim | LMB Fire | E Bolt | Tab Garage | M Map | F9 Net",
+            _ => "WASD Drive | Mouse Aim | LMB Fire | E Bolt | Tab Garage | M Map | F9 Net | Wheel Zoom"
+        };
+        WrapTextInto(hint, 376f, 10.0f, 350f, _hintLines);
+    }
+
     private void SyncBroadcastChyron(BroadcastFeed broadcast)
     {
         var lines = broadcast.Lines;
@@ -2137,16 +2194,36 @@ public partial class Hud : CanvasLayer
         _lastBroadcastFeed = broadcast;
         _lastChyronVersion = broadcast.Version;
 
-        int start = Math.Max(0, lines.Count - _chyronDisplayLines.Length);
-        int visibleCount = lines.Count - start;
-        _chyronLineCount = visibleCount;
-        for (int slot = 0; slot < visibleCount; slot++)
+        // Wrap recent messages cleanly to 548px so nothing overflows or clips mid-word
+        int startMsg = Math.Max(0, lines.Count - _chyronDisplayLines.Length);
+        int outIdx = 0;
+        for (int m = startMsg; m < lines.Count; m++)
         {
-            int lineIdx = start + slot;
-            var line = lines[lineIdx];
-            _chyronIsLatest[slot] = lineIdx == lines.Count - 1;
-            _chyronDisplayLines[slot] = $"[{line.Timestamp:00.0}s] {line.Text}";
+            var line = lines[m];
+            bool isLatestMsg = m == lines.Count - 1;
+            string formatted = $"[{line.Timestamp:00.0}s] {line.Text}";
+            WrapTextInto(formatted, 548f, isLatestMsg ? 11.5f : 10.8f, isLatestMsg ? 500f : 380f, _chyronWrapScratch);
+            for (int w = 0; w < _chyronWrapScratch.Count; w++)
+            {
+                if (outIdx < _chyronDisplayLines.Length)
+                {
+                    _chyronDisplayLines[outIdx] = _chyronWrapScratch[w];
+                    _chyronIsLatest[outIdx] = isLatestMsg;
+                    outIdx++;
+                }
+                else
+                {
+                    for (int s = 1; s < _chyronDisplayLines.Length; s++)
+                    {
+                        _chyronDisplayLines[s - 1] = _chyronDisplayLines[s];
+                        _chyronIsLatest[s - 1] = _chyronIsLatest[s];
+                    }
+                    _chyronDisplayLines[^1] = _chyronWrapScratch[w];
+                    _chyronIsLatest[^1] = isLatestMsg;
+                }
+            }
         }
+        _chyronLineCount = outIdx;
     }
 
     private void OnHardpointClicked(string hardpointId)
