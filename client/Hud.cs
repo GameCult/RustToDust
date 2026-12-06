@@ -281,6 +281,14 @@ public partial class Hud : CanvasLayer
 
     internal void SimulateCellHover(Vector2I? cell, HardpointSpec? hp) => OnSchematicHoverChanged(cell, hp);
 
+    public override void _ExitTree()
+    {
+        if (_inputBindings is not null)
+        {
+            _inputBindings.Changed -= OnInputBindingsChanged;
+        }
+    }
+
     public override void _Ready()
     {
         Shader vigShader = GD.Load<Shader>("res://hud_vignette.gdshader")
@@ -2355,7 +2363,7 @@ public partial class Hud : CanvasLayer
         {
             return "WASD";
         }
-        return $"{f}{l}{bk}{r}";
+        return $"{f}/{l}/{bk}/{r}";
     }
 
     private static string FormatZoomCluster(InputBindings b)

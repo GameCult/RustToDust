@@ -195,24 +195,32 @@ public static class InputLabelPlacer
             }
         }
 
-        // Centroid of active/bound keys (fallback to keyboard+mouse center)
-        float centroidX = 0f;
-        float centroidY = 0f;
-        if (boundKeyRects.Count > 0)
+        // Compute separate centroids for Keyboard vs Mouse clusters so mouse callouts fan radially around the mouse
+        float kbCentroidX = 0f;
+        float kbCentroidY = 0f;
+        int kbCount = 0;
+        for (int i = 0; i < boundKeyRects.Count; i++)
         {
-            for (int i = 0; i < boundKeyRects.Count; i++)
+            if (boundKeyRects[i].CenterX < Ansi104KeyboardLayout.MouseClusterStartX - 0.5f)
             {
-                centroidX += boundKeyRects[i].CenterX;
-                centroidY += boundKeyRects[i].CenterY;
+                kbCentroidX += boundKeyRects[i].CenterX;
+                kbCentroidY += boundKeyRects[i].CenterY;
+                kbCount++;
             }
-            centroidX /= boundKeyRects.Count;
-            centroidY /= boundKeyRects.Count;
+        }
+        if (kbCount > 0)
+        {
+            kbCentroidX /= kbCount;
+            kbCentroidY /= kbCount;
         }
         else
         {
-            centroidX = Ansi104KeyboardLayout.TotalWidthUnits * 0.5f;
-            centroidY = Ansi104KeyboardLayout.TotalHeightUnits * 0.5f;
+            kbCentroidX = Ansi104KeyboardLayout.KeyboardWidthUnits * 0.5f;
+            kbCentroidY = Ansi104KeyboardLayout.KeyboardHeightUnits * 0.5f;
         }
+
+        float mouseCentroidX = Ansi104KeyboardLayout.MouseBodyX + Ansi104KeyboardLayout.MouseBodyWidth * 0.5f;
+        float mouseCentroidY = Ansi104KeyboardLayout.MouseBodyY + Ansi104KeyboardLayout.MouseBodyHeight * 0.5f;
 
         var placedRects = new List<LayoutRect>(activeEntries.Count);
 
@@ -225,17 +233,21 @@ public static class InputLabelPlacer
             float labelW = Math.Clamp(Math.Max(labelWidthU, 1.8f + entry.Desc.ShortName.Length * 0.12f), 2.0f, 3.2f);
             float labelH = labelHeightU;
 
+            float cx = key.Cluster == KeyCluster.Mouse ? mouseCentroidX : kbCentroidX;
+            float cy = key.Cluster == KeyCluster.Mouse ? mouseCentroidY : kbCentroidY;
+
             LayoutRect found = FindLabelPosition(
                 keyRect,
-                centroidX,
-                centroidY,
+                cx,
+                cy,
                 labelW,
                 labelH,
                 paddingU,
                 maxSearchRadiusU,
                 allKeyRects,
                 boundKeyRects,
-                placedRects);
+                placedRects,
+                placed);
 
             placedRects.Add(found);
 
@@ -294,6 +306,51 @@ public static class InputLabelPlacer
         }
     }
 
+    public static bool SegmentIntersectsRect(float x1, float y1, float x2, float y2, LayoutRect rect)
+    {
+        // Shrink slightly so touching an endpoint on the box boundary does not count as crossing
+        const float eps = 1e-4f;
+        float minX = rect.X + eps;
+        float maxX = rect.Right - eps;
+        float minY = rect.Y + eps;
+        float maxY = rect.Bottom - eps;
+        if (minX >= maxX || minY >= maxY)
+        {
+            return false;
+        }
+
+        float dx = x2 - x1;
+        float dy = y2 - y1;
+        float t0 = 0f;
+        float t1 = 1f;
+
+        if (!ClipTest(-dx, x1 - minX, ref t0, ref t1)) return false;
+        if (!ClipTest(dx, maxX - x1, ref t0, ref t1)) return false;
+        if (!ClipTest(-dy, y1 - minY, ref t0, ref t1)) return false;
+        if (!ClipTest(dy, maxY - y1, ref t0, ref t1)) return false;
+        return t0 <= t1;
+    }
+
+    private static bool ClipTest(float p, float q, ref float t0, ref float t1)
+    {
+        if (MathF.Abs(p) < 1e-6f)
+        {
+            return q >= 0f;
+        }
+        float r = q / p;
+        if (p < 0f)
+        {
+            if (r > t1) return false;
+            if (r > t0) t0 = r;
+        }
+        else
+        {
+            if (r < t0) return false;
+            if (r < t1) t1 = r;
+        }
+        return true;
+    }
+
     private static LayoutRect FindLabelPosition(
         LayoutRect keyRect,
         float centroidX,
@@ -304,7 +361,8 @@ public static class InputLabelPlacer
         float maxSearchRadiusU,
         List<LayoutRect> allKeyRects,
         List<LayoutRect> boundKeyRects,
-        List<LayoutRect> placedRects)
+        List<LayoutRect> placedRects,
+        List<PlacedActionLabel> placedLabels)
     {
         float keyCx = keyRect.CenterX;
         float keyCy = keyRect.CenterY;
@@ -323,14 +381,14 @@ public static class InputLabelPlacer
             dy /= len;
         }
 
-        // Pass 1: avoid ALL keys and all already-placed labels (clean open-air margins/gaps)
-        if (TrySpiralSearch(keyCx, keyCy, dx, dy, labelW, labelH, paddingU, maxSearchRadiusU, allKeyRects, placedRects, out var rect))
+        // Pass 1: avoid ALL keys and all already-placed labels, preferring zero leader crossings
+        if (TrySpiralSearch(keyRect, dx, dy, labelW, labelH, paddingU, maxSearchRadiusU, allKeyRects, placedRects, placedLabels, out var rect))
         {
             return rect;
         }
 
         // Pass 2: Aetheria fallback — avoid BOUND keys and already-placed labels
-        if (TrySpiralSearch(keyCx, keyCy, dx, dy, labelW, labelH, paddingU, maxSearchRadiusU + 2.5f, boundKeyRects, placedRects, out rect))
+        if (TrySpiralSearch(keyRect, dx, dy, labelW, labelH, paddingU, maxSearchRadiusU + 2.5f, boundKeyRects, placedRects, placedLabels, out rect))
         {
             return rect;
         }
@@ -369,8 +427,7 @@ public static class InputLabelPlacer
     }
 
     private static bool TrySpiralSearch(
-        float keyCx,
-        float keyCy,
+        LayoutRect keyRect,
         float dirX,
         float dirY,
         float labelW,
@@ -378,11 +435,18 @@ public static class InputLabelPlacer
         float paddingU,
         float maxRadiusU,
         List<LayoutRect> obstacleKeys,
-        List<LayoutRect> placedLabels,
+        List<LayoutRect> placedRects,
+        List<PlacedActionLabel> placedLabels,
         out LayoutRect found)
     {
         const float angleStep = MathF.PI / 20f;
         const float distStep = 0.22f;
+
+        float keyCx = keyRect.CenterX;
+        float keyCy = keyRect.CenterY;
+        bool hasBest = false;
+        float bestPenalty = float.MaxValue;
+        LayoutRect bestCandidate = default;
 
         for (float dist = 0.80f; dist <= maxRadiusU; dist += distStep)
         {
@@ -413,13 +477,66 @@ public static class InputLabelPlacer
 
                     var candidate = new LayoutRect(x, y, labelW, labelH);
                     var padded = candidate.Inflate(paddingU);
-                    if (!OverlapsAny(padded, obstacleKeys) && !OverlapsAny(padded, placedLabels))
+                    if (OverlapsAny(padded, obstacleKeys) || OverlapsAny(padded, placedRects))
+                    {
+                        continue;
+                    }
+
+                    var (lx, ly) = candidate.ClosestPoint(keyCx, keyCy);
+                    var (kx, ky) = keyRect.ClosestPoint(lx, ly);
+
+                    int badgeCrossings = 0;
+                    for (int p = 0; p < placedRects.Count; p++)
+                    {
+                        if (SegmentIntersectsRect(kx, ky, lx, ly, placedRects[p]))
+                        {
+                            badgeCrossings++;
+                        }
+                    }
+                    for (int p = 0; p < placedLabels.Count; p++)
+                    {
+                        var existing = placedLabels[p];
+                        if (SegmentIntersectsRect(existing.LineStartX, existing.LineStartY, existing.LineEndX, existing.LineEndY, candidate))
+                        {
+                            badgeCrossings++;
+                        }
+                    }
+
+                    int keyCrossings = 0;
+                    for (int k = 0; k < obstacleKeys.Count; k++)
+                    {
+                        var okRect = obstacleKeys[k];
+                        if (okRect.Overlaps(keyRect))
+                        {
+                            continue;
+                        }
+                        if (SegmentIntersectsRect(kx, ky, lx, ly, okRect))
+                        {
+                            keyCrossings++;
+                        }
+                    }
+
+                    if (badgeCrossings == 0 && keyCrossings == 0)
                     {
                         found = candidate;
                         return true;
                     }
+
+                    float penalty = badgeCrossings * 1000f + keyCrossings * 20f + dist;
+                    if (!hasBest || penalty < bestPenalty)
+                    {
+                        hasBest = true;
+                        bestPenalty = penalty;
+                        bestCandidate = candidate;
+                    }
                 }
             }
+        }
+
+        if (hasBest)
+        {
+            found = bestCandidate;
+            return true;
         }
 
         found = default;

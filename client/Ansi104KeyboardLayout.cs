@@ -31,12 +31,12 @@ public static class Ansi104KeyboardLayout
 {
     public const float KeyboardWidthUnits = 22.5f;
     public const float KeyboardHeightUnits = 6.5f;
-    public const float MouseClusterStartX = 23.6f;
-    public const float MouseBodyX = 24.35f;
+    public const float MouseClusterStartX = 23.45f;
+    public const float MouseBodyX = 24.30f;
     public const float MouseBodyY = 1.5f;
-    public const float MouseBodyWidth = 3.0f;
+    public const float MouseBodyWidth = 3.10f;
     public const float MouseBodyHeight = 4.3f;
-    public const float TotalWidthUnits = 27.35f;
+    public const float TotalWidthUnits = 27.40f;
     public const float TotalHeightUnits = 6.5f;
 
     public static IReadOnlyList<KeyCapDef> KeyboardKeys { get; } = BuildKeyboardKeys();
@@ -144,9 +144,9 @@ public static class Ansi104KeyboardLayout
         }
         list.Add(Key("Backspace", "Backspace", "", x, y, 2f, 1f, CanonicalKey.Backspace)); x += 2f;
         x += 0.25f;
-        list.Add(Key("Insert", "Insert", "", x, y, 1f, 1f, CanonicalKey.Insert)); x += 1f;
-        list.Add(Key("Home", "Home", "", x, y, 1f, 1f, CanonicalKey.Home)); x += 1f;
-        list.Add(Key("PgUp", "PgUp", "", x, y, 1f, 1f, CanonicalKey.PageUp)); x += 1f;
+        list.Add(Key("Insert", "Ins", "", x, y, 1f, 1f, CanonicalKey.Insert)); x += 1f;
+        list.Add(Key("Home", "Hom", "", x, y, 1f, 1f, CanonicalKey.Home)); x += 1f;
+        list.Add(Key("PgUp", "PgU", "", x, y, 1f, 1f, CanonicalKey.PageUp)); x += 1f;
         x += 0.25f;
         list.Add(Key("NumLock", "", "", x, y, 1f, 1f, CanonicalKey.None, bindable: false)); x += 1f;
         list.Add(Key("KpDivide", "/", "", x, y, 1f, 1f, CanonicalKey.KpDivide)); x += 1f;
@@ -179,13 +179,13 @@ public static class Ansi104KeyboardLayout
         }
         list.Add(Key("Backslash", "\\", "|", x, y, 1.5f, 1f, CanonicalKey.Backslash)); x += 1.5f;
         x += 0.25f;
-        list.Add(Key("Delete", "Delete", "", x, y, 1f, 1f, CanonicalKey.Delete)); x += 1f;
+        list.Add(Key("Delete", "Del", "", x, y, 1f, 1f, CanonicalKey.Delete)); x += 1f;
         list.Add(Key("End", "End", "", x, y, 1f, 1f, CanonicalKey.End)); x += 1f;
-        list.Add(Key("PgDn", "PgDn", "", x, y, 1f, 1f, CanonicalKey.PageDown)); x += 1f;
+        list.Add(Key("PgDn", "PgD", "", x, y, 1f, 1f, CanonicalKey.PageDown)); x += 1f;
         x += 0.25f;
-        list.Add(Key("Kp7", "7", "Home", x, y, 1f, 1f, CanonicalKey.Kp7)); x += 1f;
+        list.Add(Key("Kp7", "7", "Hm", x, y, 1f, 1f, CanonicalKey.Kp7)); x += 1f;
         list.Add(Key("Kp8", "8", "↑", x, y, 1f, 1f, CanonicalKey.Kp8)); x += 1f;
-        list.Add(Key("Kp9", "9", "PgUp", x, y, 1f, 1f, CanonicalKey.Kp9)); x += 1f;
+        list.Add(Key("Kp9", "9", "PU", x, y, 1f, 1f, CanonicalKey.Kp9)); x += 1f;
         list.Add(Key("KpAdd", "+", "", x, y, 1f, 2f, CanonicalKey.KpAdd));
 
         // Row 3: Home row (Y = 3.5)
@@ -243,9 +243,9 @@ public static class Ansi104KeyboardLayout
         x += 1.25f;
         list.Add(Key("Up", "↑", "", x, y, 1f, 1f, CanonicalKey.Up)); x += 1f;
         x += 1.25f;
-        list.Add(Key("Kp1", "1", "End", x, y, 1f, 1f, CanonicalKey.Kp1)); x += 1f;
+        list.Add(Key("Kp1", "1", "En", x, y, 1f, 1f, CanonicalKey.Kp1)); x += 1f;
         list.Add(Key("Kp2", "2", "↓", x, y, 1f, 1f, CanonicalKey.Kp2)); x += 1f;
-        list.Add(Key("Kp3", "3", "PgDn", x, y, 1f, 1f, CanonicalKey.Kp3)); x += 1f;
+        list.Add(Key("Kp3", "3", "PD", x, y, 1f, 1f, CanonicalKey.Kp3)); x += 1f;
         list.Add(Key("KpEnter", "Ent", "", x, y, 1f, 2f, CanonicalKey.KpEnter));
 
         // Row 5: Bottom row (Y = 5.5)
@@ -273,24 +273,24 @@ public static class Ansi104KeyboardLayout
     private static KeyCapDef[] BuildMouseButtons() =>
         new[]
         {
-            new KeyCapDef("MouseLeft", "LMB", "", 24.35f, 1.5f, 1.15f, 2.0f,
+            new KeyCapDef("MouseLeft", "LMB", "", 24.30f, 1.50f, 1.05f, 2.12f,
                 InputBindingCode.FromMouse(CanonicalMouseButton.Left), KeyCluster.Mouse),
-            new KeyCapDef("MouseMiddle", "M3", "", 25.55f, 2.15f, 0.60f, 0.80f,
+            new KeyCapDef("MouseMiddle", "M3", "", 25.40f, 2.18f, 0.90f, 0.78f,
                 InputBindingCode.FromMouse(CanonicalMouseButton.Middle), KeyCluster.Mouse),
-            new KeyCapDef("MouseRight", "RMB", "", 26.20f, 1.5f, 1.15f, 2.0f,
+            new KeyCapDef("MouseRight", "RMB", "", 26.35f, 1.50f, 1.05f, 2.12f,
                 InputBindingCode.FromMouse(CanonicalMouseButton.Right), KeyCluster.Mouse),
-            new KeyCapDef("MouseForward", "M4", "", 23.60f, 2.85f, 0.68f, 0.95f,
+            new KeyCapDef("MouseForward", "M4", "", 23.45f, 2.85f, 0.78f, 0.95f,
                 InputBindingCode.FromMouse(CanonicalMouseButton.Forward), KeyCluster.Mouse),
-            new KeyCapDef("MouseBack", "M5", "", 23.60f, 3.90f, 0.68f, 0.95f,
+            new KeyCapDef("MouseBack", "M5", "", 23.45f, 3.90f, 0.78f, 0.95f,
                 InputBindingCode.FromMouse(CanonicalMouseButton.Back), KeyCluster.Mouse)
         };
 
     private static KeyCapDef[] BuildMouseWheelButtons() =>
         new[]
         {
-            new KeyCapDef("MouseWheelUp", "W+", "", 25.55f, 1.50f, 0.60f, 0.58f,
+            new KeyCapDef("MouseWheelUp", "W+", "", 25.40f, 1.50f, 0.90f, 0.62f,
                 InputBindingCode.FromWheel(CanonicalMouseWheel.Up), KeyCluster.Mouse),
-            new KeyCapDef("MouseWheelDown", "W-", "", 25.55f, 3.02f, 0.60f, 0.58f,
+            new KeyCapDef("MouseWheelDown", "W-", "", 25.40f, 3.02f, 0.90f, 0.60f,
                 InputBindingCode.FromWheel(CanonicalMouseWheel.Down), KeyCluster.Mouse)
         };
 

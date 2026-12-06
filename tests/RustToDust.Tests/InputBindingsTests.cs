@@ -243,7 +243,8 @@ public sealed class InputBindingsTests
         Assert.Empty(layout.UnassignedActions);
         Assert.Equal(InputActionCatalog.All.Count, layout.PlacedLabels.Count);
 
-        // No two placed labels may overlap
+        // No two placed labels may overlap, and leader lines should avoid crossing placed badges
+        int leaderBadgeCrossings = 0;
         for (int i = 0; i < layout.PlacedLabels.Count; i++)
         {
             var la = layout.PlacedLabels[i];
@@ -254,7 +255,18 @@ public sealed class InputBindingsTests
                 Assert.False(la.LabelRect.Overlaps(lb.LabelRect),
                     $"Placed labels {la.ActionId} and {lb.ActionId} overlap: {la.LabelRect} vs {lb.LabelRect}");
             }
+            for (int j = 0; j < layout.PlacedLabels.Count; j++)
+            {
+                if (i == j) continue;
+                if (InputLabelPlacer.SegmentIntersectsRect(
+                        la.LineStartX, la.LineStartY, la.LineEndX, la.LineEndY,
+                        layout.PlacedLabels[j].LabelRect))
+                {
+                    leaderBadgeCrossings++;
+                }
+            }
         }
+        Assert.Equal(0, leaderBadgeCrossings);
 
         // Unbinding an action must move it cleanly into UnassignedActions
         Assert.True(bindings.UnbindAllSlots(InputActionId.AlphaStrike, persist: false));
@@ -262,5 +274,106 @@ public sealed class InputBindingsTests
         Assert.Single(afterUnbind.UnassignedActions);
         Assert.Equal(InputActionId.AlphaStrike, afterUnbind.UnassignedActions[0].ActionId);
         Assert.Equal(InputActionCatalog.All.Count - 1, afterUnbind.PlacedLabels.Count);
+    }
+
+    [Fact]
+    public void TryRebind_MultiScopeConflict_ClearsAllHoldersAndRejectsModEscape()
+    {
+        // Rebinding a Global action onto Space (shared by VtolAscend & Brake) must clear BOTH holders
+        var b1 = new InputBindings();
+        Assert.True(b1.TryRebind(
+            InputActionId.MoveForward,
+            InputBindings.SlotPrimary,
+            InputBindingCode.FromKey(CanonicalKey.Space),
+            out var res1,
+            swapOnConflict: false,
+            persist: false));
+        Assert.True(res1.Applied);
+        Assert.Equal(InputBindingCode.FromKey(CanonicalKey.Space), b1.GetPrimary(InputActionId.MoveForward));
+        Assert.True(b1.GetPrimary(InputActionId.VtolAscend).IsEmpty);
+        Assert.True(b1.GetPrimary(InputActionId.Brake).IsEmpty);
+        Assert.Null(b1.FindConflict(InputBindingCode.FromKey(CanonicalKey.Space), InputActionId.MoveForward, InputConflictScope.Global));
+
+        // With swapOnConflict: true, first holder swaps with W and remaining holders are cleared
+        var b2 = new InputBindings();
+        Assert.True(b2.TryRebind(
+            InputActionId.MoveForward,
+            InputBindings.SlotPrimary,
+            InputBindingCode.FromKey(CanonicalKey.Space),
+            out var res2,
+            swapOnConflict: true,
+            persist: false));
+        Assert.True(res2.Applied);
+        Assert.Equal(InputBindingCode.FromKey(CanonicalKey.Space), b2.GetPrimary(InputActionId.MoveForward));
+        Assert.Null(b2.FindConflict(InputBindingCode.FromKey(CanonicalKey.Space), InputActionId.MoveForward, InputConflictScope.Global));
+        Assert.True(b2.GetPrimary(InputActionId.Brake).IsEmpty);
+
+        // Shift+Escape, Ctrl+Escape, Alt+Escape must all be rejected as reserved
+        foreach (var mods in new[] { InputModifiers.Shift, InputModifiers.Ctrl, InputModifiers.Alt })
+        {
+            Assert.False(b2.TryRebind(
+                InputActionId.Interact,
+                InputBindings.SlotPrimary,
+                InputBindingCode.FromKey(CanonicalKey.Escape, mods),
+                out var escRes,
+                persist: false));
+            Assert.True(escRes.RejectedReserved);
+            Assert.False(escRes.Applied);
+            Assert.Equal(InputBindingCode.FromKey(CanonicalKey.E), b2.GetPrimary(InputActionId.Interact));
+        }
+    }
+
+    [Fact]
+    public void LoadFromJson_DeduplicatesSameActionAndClearsFallbackConflicts()
+    {
+        // Soul Repro 1: duplicate within same action + invalid fallback colliding with valid loaded binding
+        var b1 = new InputBindings();
+        Assert.True(b1.LoadFromJson("""
+        {
+          "schemaVersion": 1,
+          "actions": {
+            "MoveForward": ["Key:R", "Key:R"],
+            "TargetNearest": ["Garbage:NotAKey", ""]
+          }
+        }
+        """));
+        Assert.Equal(InputBindingCode.FromKey(CanonicalKey.R), b1.GetPrimary(InputActionId.MoveForward));
+        Assert.True(b1.GetSecondary(InputActionId.MoveForward).IsEmpty);
+        AssertZeroConflictsAndDuplicates(b1);
+
+        // Soul Repro 2: reserved Escape fallback colliding with valid loaded binding on MoveForward
+        var b2 = new InputBindings();
+        Assert.True(b2.LoadFromJson("""
+        {
+          "schemaVersion": 1,
+          "actions": {
+            "MoveForward": ["Key:E", ""],
+            "Interact": ["Key:Escape", ""]
+          }
+        }
+        """));
+        Assert.Equal(InputBindingCode.FromKey(CanonicalKey.E), b2.GetPrimary(InputActionId.MoveForward));
+        AssertZeroConflictsAndDuplicates(b2);
+    }
+
+    private static void AssertZeroConflictsAndDuplicates(InputBindings bindings)
+    {
+        foreach (var desc in InputActionCatalog.All)
+        {
+            var p = bindings.GetPrimary(desc.Id);
+            var s = bindings.GetSecondary(desc.Id);
+            if (!p.IsEmpty && !s.IsEmpty)
+            {
+                Assert.NotEqual(p, s);
+            }
+            if (!p.IsEmpty)
+            {
+                Assert.Null(bindings.FindConflict(p, excludeAction: desc.Id, scope: desc.ConflictScope));
+            }
+            if (!s.IsEmpty)
+            {
+                Assert.Null(bindings.FindConflict(s, excludeAction: desc.Id, scope: desc.ConflictScope));
+            }
+        }
     }
 }

@@ -889,24 +889,30 @@ public sealed partial class ControlsInputPane : VBoxContainer
 
             if (!string.IsNullOrEmpty(cap.MainLabel))
             {
-                int mainSize = (cap.Width < 0.8f || cap.MainLabel.Length > 4)
-                    ? Math.Clamp((int)(u * 0.27f), 7, 9)
+                float maxCapW = MathF.Max(4f, rect.Size.X - 3f);
+                int mainSize = (cap.Width < 0.95f || cap.MainLabel.Length > 4)
+                    ? Math.Clamp((int)(u * 0.30f), 7, 10)
                     : Math.Clamp((int)(u * 0.36f), 8, 12);
+                while (mainSize > 6 && font.GetStringSize(cap.MainLabel, HorizontalAlignment.Left, -1f, mainSize).X > maxCapW)
+                {
+                    mainSize--;
+                }
+
                 float baselineY = string.IsNullOrEmpty(cap.AltLabel)
                     ? rect.Position.Y + rect.Size.Y * 0.5f + mainSize * 0.36f
                     : rect.End.Y - 3f;
                 _diagramControl.DrawString(
                     font,
-                    new Vector2(rect.Position.X + 2f, baselineY),
+                    new Vector2(rect.Position.X + 1.5f, baselineY),
                     cap.MainLabel,
                     HorizontalAlignment.Center,
-                    rect.Size.X - 4f,
+                    maxCapW,
                     mainSize,
                     textCol);
             }
         }
 
-        // 3. Draw leader lines and floating action labels
+        // 3a. Draw ALL leader lines first so no line ever paints over a callout badge
         int labelFontSize = Math.Clamp((int)(u * 0.31f), 8, 11);
         var labels = _layout.PlacedLabels;
         for (int i = 0; i < labels.Count; i++)
@@ -922,11 +928,20 @@ public sealed partial class ControlsInputPane : VBoxContainer
             Color lineCol = listening ? ImperialChrome.GoldCol : new Color(accent.R, accent.G, accent.B, hovered ? 1f : 0.78f);
             _diagramControl.DrawLine(pStart, pEnd, lineCol, width: hovered || listening ? 2.0f : 1.3f, antialiased: true);
             _diagramControl.DrawCircle(pStart, 2.3f, lineCol);
+        }
+
+        // 3b. Draw ALL floating action callout badges on top of leader lines
+        for (int i = 0; i < labels.Count; i++)
+        {
+            var lbl = labels[i];
+            var accent = new Color(lbl.AccentColor.R, lbl.AccentColor.G, lbl.AccentColor.B, 1f);
+            bool hovered = _hoveredLabel is { } hl && hl.ActionId == lbl.ActionId;
+            bool listening = _listeningAction == lbl.ActionId;
 
             Rect2 boxRect = UnitRectToPx(lbl.LabelRect);
             Color boxBg = listening
-                ? new Color(0.28f, 0.21f, 0.06f, 0.96f)
-                : new Color(0.07f, 0.085f, 0.07f, hovered ? 0.98f : 0.92f);
+                ? new Color(0.28f, 0.21f, 0.06f, 0.98f)
+                : new Color(0.07f, 0.085f, 0.07f, hovered ? 0.99f : 0.96f);
             Color boxBorder = listening ? ImperialChrome.GoldCol : (hovered ? Colors.White : accent);
 
             _diagramControl.DrawRect(boxRect, boxBg, filled: true);

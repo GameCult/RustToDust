@@ -1319,9 +1319,10 @@ public partial class Main : Node3D
             return;
         }
 
+        bool isTextEditing = _hud.IsUiTextInputFocused || GetViewport()?.GuiGetFocusOwner() is LineEdit;
         bool isDiscretePress = @event is InputEventKey { Pressed: true, Echo: false }
             || @event is InputEventMouseButton { Pressed: true };
-        if (isDiscretePress && GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.FullscreenToggle, @event))
+        if (!isTextEditing && isDiscretePress && GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.FullscreenToggle, @event))
         {
             ToggleBorderlessFullscreen();
             GetViewport().SetInputAsHandled();
@@ -1371,7 +1372,10 @@ public partial class Main : Node3D
             return;
         }
 
-        if (isDiscretePress && GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.NetworkOverlay, @event))
+        if (isDiscretePress &&
+            !_hud.IsUiTextInputFocused &&
+            GetViewport()?.GuiGetFocusOwner() is not LineEdit &&
+            GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.NetworkOverlay, @event))
         {
             _hud.ToggleNetworkPanel();
             SyncMouseMode();

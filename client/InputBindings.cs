@@ -559,7 +559,41 @@ public sealed class InputBindings
     }
 
     public static bool IsReservedSystemCode(InputBindingCode code) =>
-        code == InputBindingCode.FromKey(CanonicalKey.Escape);
+        code.Kind == InputDeviceKind.Key && (CanonicalKey)code.Code == CanonicalKey.Escape;
+
+    public void FindAllConflicts(
+        InputBindingCode code,
+        InputActionId? excludeAction,
+        InputConflictScope scope,
+        List<(InputActionId Action, int Slot)> dest)
+    {
+        dest.Clear();
+        if (code.IsEmpty)
+        {
+            return;
+        }
+
+        var all = InputActionCatalog.All;
+        for (int i = 0; i < all.Count; i++)
+        {
+            var desc = all[i];
+            if (excludeAction.HasValue && desc.Id == excludeAction.Value)
+            {
+                continue;
+            }
+            if ((desc.ConflictScope & scope) == 0)
+            {
+                continue;
+            }
+            for (int slot = 0; slot < 2; slot++)
+            {
+                if (_slots[i, slot] == code)
+                {
+                    dest.Add((desc.Id, slot));
+                }
+            }
+        }
+    }
 
     public (InputActionId Action, int Slot)? FindConflict(
         InputBindingCode code,
@@ -678,13 +712,15 @@ public sealed class InputBindings
             return true;
         }
 
-        // Check if any conflicting action holds this code
+        // Check ALL conflicting actions across overlapping scopes (e.g. Global vs both VtolAirborne & GroundBrake)
         InputConflictDisplacement? displaced = null;
-        var conflict = FindConflict(code, excludeAction: action, scope: desc.ConflictScope);
-        if (conflict.HasValue)
+        int extraCleared = 0;
+        var conflicts = new List<(InputActionId Action, int Slot)>(4);
+        FindAllConflicts(code, excludeAction: action, scope: desc.ConflictScope, conflicts);
+
+        for (int c = 0; c < conflicts.Count; c++)
         {
-            var (otherId, otherBoundSlot) = conflict.Value;
-            var otherDesc = InputActionCatalog.Get(otherId);
+            var otherDesc = InputActionCatalog.Get(conflicts[c].Action);
             if (!otherDesc.IsRebindable)
             {
                 resolution = new InputConflictResolution(
@@ -694,17 +730,30 @@ public sealed class InputBindings
                     Displaced: null);
                 return false;
             }
+        }
 
+        bool swapped = false;
+        if (conflicts.Count > 0)
+        {
+            var (firstId, firstSlot) = conflicts[0];
+            var firstDesc = InputActionCatalog.Get(firstId);
             if (swapOnConflict && !previousCode.IsEmpty &&
-                FindConflict(previousCode, excludeAction: otherId, scope: otherDesc.ConflictScope, excludeAction2: action) is null)
+                FindConflict(previousCode, excludeAction: firstId, scope: firstDesc.ConflictScope, excludeAction2: action) is null)
             {
-                _slots[(int)otherId, otherBoundSlot] = previousCode;
-                displaced = new InputConflictDisplacement(otherId, otherBoundSlot, code);
+                _slots[(int)firstId, firstSlot] = previousCode;
+                swapped = true;
             }
             else
             {
-                _slots[(int)otherId, otherBoundSlot] = InputBindingCode.None;
-                displaced = new InputConflictDisplacement(otherId, otherBoundSlot, code);
+                _slots[(int)firstId, firstSlot] = InputBindingCode.None;
+            }
+            displaced = new InputConflictDisplacement(firstId, firstSlot, code);
+
+            for (int c = 1; c < conflicts.Count; c++)
+            {
+                var (extraId, extraSlot) = conflicts[c];
+                _slots[(int)extraId, extraSlot] = InputBindingCode.None;
+                extraCleared++;
             }
         }
 
@@ -722,11 +771,18 @@ public sealed class InputBindings
         }
         Changed?.Invoke(this);
 
-        string msg = displaced is { } d
-            ? (swapOnConflict && !previousCode.IsEmpty
-                ? $"{code.ToShortDisplayString()} swapped between {InputActionCatalog.Get(d.DisplacedAction).DisplayName} and {desc.DisplayName}"
-                : $"{code.ToShortDisplayString()} moved from {InputActionCatalog.Get(d.DisplacedAction).DisplayName} -> {desc.DisplayName}")
-            : $"{desc.DisplayName} bound to {code.ToShortDisplayString()}";
+        string msg;
+        if (displaced is { } d)
+        {
+            string extraNote = extraCleared > 0 ? $" (+{extraCleared} cleared)" : string.Empty;
+            msg = swapped
+                ? $"{code.ToShortDisplayString()} swapped between {InputActionCatalog.Get(d.DisplacedAction).DisplayName} and {desc.DisplayName}{extraNote}"
+                : $"{code.ToShortDisplayString()} moved from {InputActionCatalog.Get(d.DisplacedAction).DisplayName} -> {desc.DisplayName}{extraNote}";
+        }
+        else
+        {
+            msg = $"{desc.DisplayName} bound to {code.ToShortDisplayString()}";
+        }
 
         resolution = new InputConflictResolution(
             Applied: true,
@@ -897,6 +953,9 @@ public sealed class InputBindings
             ResetFieldsToDefaults();
 
             var all = InputActionCatalog.All;
+            var needsFallback = new bool[all.Count, 2];
+
+            // Pass 1: apply all valid, non-reserved JSON bindings and clear conflicts
             for (int i = 0; i < all.Count; i++)
             {
                 var desc = all[i];
@@ -932,12 +991,33 @@ public sealed class InputBindings
                     }
                     else
                     {
-                        // Invalid token falls back to default for this slot (or None if conflicting)
-                        _slots[i, slot] = slot == 0 ? desc.DefaultPrimary : desc.DefaultSecondary;
+                        _slots[i, slot] = InputBindingCode.None;
+                        needsFallback[i, slot] = true;
                     }
                 }
             }
 
+            // Pass 2: restore defaults on invalid/reserved slots only if unconflicted with valid loaded bindings
+            for (int i = 0; i < all.Count; i++)
+            {
+                var desc = all[i];
+                for (int slot = 0; slot < 2; slot++)
+                {
+                    if (!needsFallback[i, slot])
+                    {
+                        continue;
+                    }
+                    var fallback = slot == 0 ? desc.DefaultPrimary : desc.DefaultSecondary;
+                    if (!fallback.IsEmpty &&
+                        !IsReservedSystemCode(fallback) &&
+                        FindConflict(fallback, excludeAction: desc.Id, scope: desc.ConflictScope) is null)
+                    {
+                        _slots[i, slot] = fallback;
+                    }
+                }
+            }
+
+            SanitizeAllSlots();
             return true;
         }
         catch
@@ -971,6 +1051,36 @@ public sealed class InputBindings
         catch
         {
             return false;
+        }
+    }
+
+    private void SanitizeAllSlots()
+    {
+        var all = InputActionCatalog.All;
+        for (int i = 0; i < all.Count; i++)
+        {
+            var desc = all[i];
+            if (!desc.IsRebindable)
+            {
+                _slots[i, 0] = desc.DefaultPrimary;
+                _slots[i, 1] = desc.DefaultSecondary;
+                continue;
+            }
+
+            if (IsReservedSystemCode(_slots[i, 0])) _slots[i, 0] = InputBindingCode.None;
+            if (IsReservedSystemCode(_slots[i, 1])) _slots[i, 1] = InputBindingCode.None;
+
+            if (!_slots[i, 0].IsEmpty && _slots[i, 0] == _slots[i, 1])
+            {
+                _slots[i, 1] = InputBindingCode.None;
+            }
+
+            for (int slot = 0; slot < 2; slot++)
+            {
+                var cur = _slots[i, slot];
+                if (cur.IsEmpty) continue;
+                ClearConflictingHolders(desc.Id, desc.ConflictScope, cur);
+            }
         }
     }
 
