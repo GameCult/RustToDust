@@ -4,9 +4,8 @@ namespace RustToDust.Client;
 
 /// <summary>
 /// Shared Industrial Imperial palette and beveled <c>panel_chrome.gdshader</c> panel/control
-/// helpers for pre-match UI layers (<see cref="MainMenu"/>, <see cref="ServerBrowser"/>,
-/// <see cref="LobbyScreen"/>). Kept separate from <see cref="Hud"/> so <c>Hud.GetChromeMaterials()</c>
-/// preserves its exact 6-panel contract.
+/// helpers for UI overlay layers (<see cref="MainMenu"/>, <see cref="ServerBrowser"/>,
+/// <see cref="LobbyScreen"/>, <see cref="SettingsOverlay"/>).
 /// </summary>
 public static class ImperialChrome
 {
