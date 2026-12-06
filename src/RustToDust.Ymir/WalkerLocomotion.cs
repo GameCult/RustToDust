@@ -1577,23 +1577,6 @@ namespace RustToDust.Ymir
                                     }
                                 }
                             }
-                            if (earlyQuadClamp && (landedSole - ws.FootSole[i]).Length() > 1.45f * scale)
-                            {
-                                float midX = 0.5f * (ws.FootSole[i].X + landedSole.X);
-                                float midZ = 0.5f * (ws.FootSole[i].Z + landedSole.Z);
-                                var midHit = SampleGroundAt(terrain, world, midX, midZ, comPos.Y + 0.8f);
-                                Vector3 midSole = new(midX, midHit.SurfaceY, midZ);
-                                Vector3 midNorm = midHit.Normal;
-                                if (ClampSoleToReach(plantHip, plantAnkleH, plantMaxReach, terrain, world, comPos.Y + 0.8f, ref midSole, out Vector3 midClampedN))
-                                {
-                                    midNorm = midClampedN;
-                                }
-                                if ((midSole - ws.FootSole[i]).Length() < (landedSole - ws.FootSole[i]).Length())
-                                {
-                                    landedSole = midSole;
-                                    landedNorm = midNorm;
-                                }
-                            }
                             ws.FootSole[i] = landedSole;
                             ws.FootNormal[i] = landedNorm;
                             ws.Planted[i] = true;
@@ -1684,7 +1667,7 @@ namespace RustToDust.Ymir
                     float maxStep = geom.MaxStepRadius * scale * (1f - 0.25f * (1f - legIntegrities[i]));
                     if (geom.Legs[i].KneeBendSign < 0f)
                     {
-                        maxStep = MathF.Min(maxStep, 1.45f * scale);
+                        maxStep = MathF.Min(maxStep, 2.15f * scale);
                     }
                     if (stepOffset.Length() > maxStep)
                     {
