@@ -136,7 +136,7 @@ public static class InputLabelPlacer
         float labelWidthU = 2.35f,
         float labelHeightU = 0.62f,
         float paddingU = 0.08f,
-        float maxSearchRadiusU = 8.5f)
+        float maxSearchRadiusU = 9.5f)
     {
         var allDescriptors = InputActionCatalog.All;
         int totalCount = allDescriptors.Count;
@@ -211,7 +211,7 @@ public static class InputLabelPlacer
         if (kbCount > 0)
         {
             kbCentroidX /= kbCount;
-            kbCentroidY /= kbCount;
+            kbCentroidY = MathF.Max(kbCentroidY / kbCount, 3.25f);
         }
         else
         {
