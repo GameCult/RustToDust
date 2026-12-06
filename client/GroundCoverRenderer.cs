@@ -7,7 +7,7 @@ namespace RustToDust.Client;
 /// <summary>
 /// Thin scene controller for the GPU-indirect foliage compositor pass (<see cref="GroundCoverCompositorEffect"/>).
 /// Owns the baked 1024x1024 building footprint exclusion texture and pushes terrain, map-mask,
-/// and <see cref="AtmosphereSystem"/> parameters into the <c>PostOpaque</c> compositor effect.
+/// 2x2 delta-tile neighborhood, and <see cref="AtmosphereSystem"/> parameters into the <c>PostOpaque</c> compositor effect.
 /// </summary>
 public partial class GroundCoverRenderer : Node3D
 {
@@ -70,13 +70,26 @@ public partial class GroundCoverRenderer : Node3D
             return;
         }
 
-        bool hasDelta = terrain.TryGetTileDeltaHeight(
+        int gridCount = terrain.TileGridCount;
+        float tileSize = terrain.TileSizeMeters;
+        float halfArena = terrain.MapSizeMeters * 0.5f;
+        GroundCoverLayout.ComputeDeltaNeighborhoodOrigin(
             camPos.X,
             camPos.Z,
-            out Texture deltaTex,
-            out float ox,
-            out float oz,
-            out float tileSize);
+            halfArena,
+            tileSize,
+            gridCount,
+            out int tx0,
+            out int tz0);
+
+        bool hasD0 = terrain.TryGetTileDeltaHeightByGrid(tx0, tz0, out Texture dTex0, out float ox0, out float oz0, out float ts0);
+        Texture dTex1 = terrain.NeutralDeltaHeightTex, dTex2 = terrain.NeutralDeltaHeightTex, dTex3 = terrain.NeutralDeltaHeightTex;
+        float ox1 = 0f, oz1 = 0f, ts1 = tileSize;
+        float ox2 = 0f, oz2 = 0f, ts2 = tileSize;
+        float ox3 = 0f, oz3 = 0f, ts3 = tileSize;
+        bool hasD1 = gridCount > 1 && terrain.TryGetTileDeltaHeightByGrid(tx0 + 1, tz0, out dTex1, out ox1, out oz1, out ts1);
+        bool hasD2 = gridCount > 1 && terrain.TryGetTileDeltaHeightByGrid(tx0, tz0 + 1, out dTex2, out ox2, out oz2, out ts2);
+        bool hasD3 = gridCount > 1 && terrain.TryGetTileDeltaHeightByGrid(tx0 + 1, tz0 + 1, out dTex3, out ox3, out oz3, out ts3);
 
         AtmosphereLutBaker.BakedAtmosphere? baked = atmosphere?.CurrentBaked;
         AtmosphereLutBaker.AtmospherePreset? preset = baked?.Preset;
@@ -124,17 +137,20 @@ public partial class GroundCoverRenderer : Node3D
             snap.OuterMinY = isSion ? terrain.OuterMinY : terrain.MapMinHeight;
             snap.OuterMaxY = isSion ? terrain.OuterMaxY : terrain.MapMaxHeight;
 
-            snap.TileOriginX = ox;
-            snap.TileOriginZ = oz;
-            snap.TileSize = tileSize;
-            snap.HasDeltaTex = hasDelta;
+            snap.DeltaTile0 = new Vector4(ox0, oz0, ts0, hasD0 ? 1f : 0f);
+            snap.DeltaTile1 = new Vector4(ox1, oz1, ts1, hasD1 ? 1f : 0f);
+            snap.DeltaTile2 = new Vector4(ox2, oz2, ts2, hasD2 ? 1f : 0f);
+            snap.DeltaTile3 = new Vector4(ox3, oz3, ts3, hasD3 ? 1f : 0f);
 
             snap.BaseDemTex = isSion ? terrain.SionDemTex : null;
             snap.OuterDemTex = outerDemTex;
             snap.BaseMaskTex = isSion ? terrain.SionMaskTex : null;
             snap.OuterMaskTex = isSion ? terrain.SionOuterMaskTex : null;
             snap.BldgExclTex = isSion ? (_bldgExclTex ?? _blankExclTex) : _blankExclTex;
-            snap.DeltaHeightTex = deltaTex;
+            snap.DeltaHeightTex0 = dTex0;
+            snap.DeltaHeightTex1 = dTex1;
+            snap.DeltaHeightTex2 = dTex2;
+            snap.DeltaHeightTex3 = dTex3;
             snap.SurfaceTex = isSion ? terrain.SionSurfaceTex : null;
         });
     }

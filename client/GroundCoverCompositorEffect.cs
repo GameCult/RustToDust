@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Godot;
 
@@ -7,7 +8,7 @@ namespace RustToDust.Client;
 /// <summary>
 /// 2-pass Forward+ Vulkan GPU-indirect foliage pipeline (<c>PostOpaque</c>, Cut 13f-3b-2):
 /// <list type="bullet">
-/// <item>Pass 1 (<c>ground_cover_cull.glsl</c>): 6-plane frustum early reject + DEM/mask/exclusion sampling + atomic compaction across Ring 1 (&lt;= 185m grass), Ring 2 (&lt;= 600m shrubs/cliff scrub/vineyard/understory), and Ring 3 (540..1,350m panoramic canopy/shrubs).</item>
+/// <item>Pass 1 (<c>ground_cover_cull.glsl</c>): 6-plane frustum early reject + DEM/mask/exclusion + 2x2 delta-tile neighborhood sampling + atomic compaction across Ring 1 (&lt;= 185m grass), Ring 2 (&lt;= 600m shrubs/cliff scrub/vineyard/understory), and Ring 3 (540..1,350m panoramic canopy/shrubs).</item>
 /// <item>Pass 2 (<c>ground_cover_indirect_vert/frag.glsl</c>): <c>DrawListDrawIndirect</c> with reverse-Z depth test/write into <see cref="RenderSceneBuffersRD"/> before <see cref="VolumetricCompositorEffect"/>.</item>
 /// </list>
 /// </summary>
@@ -34,7 +35,7 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         public Vector4 FogParams;
         public Vector4 DemParams;
         public Vector4 OuterDemParams;
-        public Vector4 DeltaTileParams;
+        public Vector4 DeltaTile0, DeltaTile1, DeltaTile2, DeltaTile3;
         public Vector4 DeltaTexParams;
         public Vector4 FlowOriginVoxel;
         public Vector4 FlowInvExtentFlags;
@@ -51,6 +52,13 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         public uint RingId;            // 0, 1, 2
         public uint GridSide;
         public uint Pad;
+    }
+
+    private struct ViewFramebufferEntry
+    {
+        public Rid FbRid;
+        public Rid ColorRid;
+        public Rid DepthRid;
     }
 
     public sealed class RenderSnapshot
@@ -85,24 +93,27 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         public float OuterMinY = -50f;
         public float OuterMaxY = 4000f;
 
-        public float TileOriginX;
-        public float TileOriginZ;
-        public float TileSize = 192f;
-        public bool HasDeltaTex;
+        public Vector4 DeltaTile0;
+        public Vector4 DeltaTile1;
+        public Vector4 DeltaTile2;
+        public Vector4 DeltaTile3;
 
         public Texture? BaseDemTex;
         public Texture? OuterDemTex;
         public Texture? BaseMaskTex;
         public Texture? OuterMaskTex;
         public Texture? BldgExclTex;
-        public Texture? DeltaHeightTex;
+        public Texture? DeltaHeightTex0;
+        public Texture? DeltaHeightTex1;
+        public Texture? DeltaHeightTex2;
+        public Texture? DeltaHeightTex3;
         public Texture? SurfaceTex;
         public Texture? SkyViewTex;
     }
 
     private readonly Texture3Drd? _flowTexRd;
     private readonly object _snapshotLock = new();
-    private RenderSnapshot _snapshot = new();
+    private readonly RenderSnapshot _snapshot = new();
 
     private RenderingDevice? _rd;
     private bool _rdInitialized;
@@ -113,9 +124,7 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
     private Rid _renderShaderRid;
     private Rid _renderPipeRid;
     private long _cachedFbFormat = RenderingDevice.InvalidFormatId;
-    private Rid _cachedFbRid;
-    private Rid _cachedColorRid;
-    private Rid _cachedDepthRid;
+    private readonly List<ViewFramebufferEntry> _viewFramebuffers = new(4);
 
     private long _vertexFormatId = RenderingDevice.InvalidFormatId;
     private Rid _vertexBufferRid;
@@ -253,16 +262,19 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
                 InnerMaxY = _snapshot.InnerMaxY,
                 OuterMinY = _snapshot.OuterMinY,
                 OuterMaxY = _snapshot.OuterMaxY,
-                TileOriginX = _snapshot.TileOriginX,
-                TileOriginZ = _snapshot.TileOriginZ,
-                TileSize = _snapshot.TileSize,
-                HasDeltaTex = _snapshot.HasDeltaTex,
+                DeltaTile0 = _snapshot.DeltaTile0,
+                DeltaTile1 = _snapshot.DeltaTile1,
+                DeltaTile2 = _snapshot.DeltaTile2,
+                DeltaTile3 = _snapshot.DeltaTile3,
                 BaseDemTex = _snapshot.BaseDemTex,
                 OuterDemTex = _snapshot.OuterDemTex,
                 BaseMaskTex = _snapshot.BaseMaskTex,
                 OuterMaskTex = _snapshot.OuterMaskTex,
                 BldgExclTex = _snapshot.BldgExclTex,
-                DeltaHeightTex = _snapshot.DeltaHeightTex,
+                DeltaHeightTex0 = _snapshot.DeltaHeightTex0,
+                DeltaHeightTex1 = _snapshot.DeltaHeightTex1,
+                DeltaHeightTex2 = _snapshot.DeltaHeightTex2,
+                DeltaHeightTex3 = _snapshot.DeltaHeightTex3,
                 SurfaceTex = _snapshot.SurfaceTex,
                 SkyViewTex = _snapshot.SkyViewTex
             };
@@ -270,6 +282,7 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
 
         if (!_rdInitialized && !TryInitializeRd(rd))
         {
+            DisposeRdResources();
             _rdFailed = true;
             GroundCoverActive = false;
             return;
@@ -280,7 +293,10 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         Rid baseMaskRd = ResolveTextureRd(rd, snap.BaseMaskTex, _fallbackRgba8Rid);
         Rid outerMaskRd = ResolveTextureRd(rd, snap.OuterMaskTex, _fallbackRgba8Rid);
         Rid bldgExclRd = ResolveTextureRd(rd, snap.BldgExclTex, _fallbackR8Rid);
-        Rid deltaHeightRd = ResolveTextureRd(rd, snap.DeltaHeightTex, _fallbackR16fRid);
+        Rid deltaRd0 = ResolveTextureRd(rd, snap.DeltaHeightTex0, _fallbackR16fRid);
+        Rid deltaRd1 = ResolveTextureRd(rd, snap.DeltaHeightTex1, _fallbackR16fRid);
+        Rid deltaRd2 = ResolveTextureRd(rd, snap.DeltaHeightTex2, _fallbackR16fRid);
+        Rid deltaRd3 = ResolveTextureRd(rd, snap.DeltaHeightTex3, _fallbackR16fRid);
         Rid surfaceRd = ResolveTextureRd(rd, snap.SurfaceTex, _fallbackRgba8Rid);
         Rid skyViewRd = ResolveTextureRd(rd, snap.SkyViewTex, _fallbackR16fRid);
 
@@ -326,7 +342,7 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
                 continue;
             }
 
-            if (!EnsureFramebufferAndPipeline(rd, colorLayer, depthLayer))
+            if (!EnsureFramebufferAndPipeline(rd, (int)v, colorLayer, depthLayer, out Rid fbRid))
             {
                 continue;
             }
@@ -354,7 +370,10 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
                 FogParams = new Vector4(snap.DepthFogBegin, snap.DepthFogEnd, snap.DepthFogCurve, snap.DepthFogDensity),
                 DemParams = new Vector4(snap.DemMinY, snap.DemScaleSpan, snap.DemGridRes, snap.MapSizeMeters),
                 OuterDemParams = new Vector4(snap.OuterDemMinY, snap.OuterDemScaleSpan, snap.OuterDemGridRes, snap.OuterSizeMeters),
-                DeltaTileParams = new Vector4(snap.TileOriginX, snap.TileOriginZ, snap.TileSize, snap.HasDeltaTex ? 1f : 0f),
+                DeltaTile0 = snap.DeltaTile0,
+                DeltaTile1 = snap.DeltaTile1,
+                DeltaTile2 = snap.DeltaTile2,
+                DeltaTile3 = snap.DeltaTile3,
                 DeltaTexParams = new Vector4(TerrainRenderer.InnerTexelSpan, TerrainRenderer.DeltaTexSize, TerrainRenderer.GutterCenterOffset, snap.VolFogDensity),
                 FlowOriginVoxel = new Vector4(flowOrigin.X, flowOrigin.Y, flowOrigin.Z, VolumetricCompositorEffect.FlowVoxelSizeMeters),
                 FlowInvExtentFlags = new Vector4(flowInvExtent.X, flowInvExtent.Y, flowInvExtent.Z, 1f),
@@ -375,27 +394,22 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
             }
 
             // Pass 1: Compute Cull (Reset -> Ring 1 -> Ring 2 -> Ring 3 -> Clamp)
-            Rid cullSet = GetCullUniformSet(baseDemRd, outerDemRd, baseMaskRd, outerMaskRd, bldgExclRd, deltaHeightRd, surfaceRd);
+            Rid cullSet = GetCullUniformSet(baseDemRd, outerDemRd, baseMaskRd, outerMaskRd, bldgExclRd, deltaRd0, deltaRd1, deltaRd2, deltaRd3, surfaceRd);
             long cl = rd.ComputeListBegin();
             rd.ComputeListBindComputePipeline(cl, _cullPipeRid);
             rd.ComputeListBindUniformSet(cl, cullSet, 0);
 
-            // Stage 0: Reset atomic counters
             DispatchCullStage(rd, cl, stage: 0u, ringId: 0u, snapX: 0f, snapZ: 0f, spacing: 1f, minR: 0f, maxR: 0f, bladeScale: 1f, densityKeep: 1f, cullR: 1f, gridSide: 1u);
             rd.ComputeListAddBarrier(cl);
 
-            // Ring 1 (Cmd 0): 0.70m grass / desert dry scrub
             DispatchRing(rd, cl, ringId: 0u, camPos, GroundCoverLayout.Ring1SpacingMeters, 0f, GroundCoverLayout.Ring1MaxRadiusMeters, bladeScale: 1.0f, densityKeep: 1.0f, cullR: 1.6f);
 
             if (snap.IsSion)
             {
-                // Ring 2 (Cmd 1): 2.2m dense near/mid shrubs, cliff scrub, understory & vineyards
                 DispatchRing(rd, cl, ringId: 1u, camPos, GroundCoverLayout.Ring2SpacingMeters, 0f, GroundCoverLayout.Ring2MaxRadiusMeters, bladeScale: 1.45f, densityKeep: 1.0f, cullR: 3.2f);
-                // Ring 3 (Cmd 1): 5.5m panoramic canopy / vineyard / cliff scrub ring (540..1350m)
                 DispatchRing(rd, cl, ringId: 2u, camPos, GroundCoverLayout.Ring3SpacingMeters, GroundCoverLayout.Ring3MinRadiusMeters, GroundCoverLayout.Ring3MaxRadiusMeters, bladeScale: 2.85f, densityKeep: 1.0f, cullR: 5.5f);
             }
 
-            // Stage 2: Race-free clamp of indirect instanceCounts
             rd.ComputeListAddBarrier(cl);
             DispatchCullStage(rd, cl, stage: 2u, ringId: 0u, snapX: 0f, snapZ: 0f, spacing: 1f, minR: 0f, maxR: 0f, bladeScale: 1f, densityKeep: 1f, cullR: 1f, gridSide: 1u);
             rd.ComputeListEnd();
@@ -407,7 +421,7 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
 
             // Pass 2: Graphics DrawListDrawIndirect into PostOpaque color + depth
             Rid renderSet = GetRenderUniformSet(flowRd, skyViewRd, surfaceRd);
-            long dl = rd.DrawListBegin(_cachedFbRid, RenderingDevice.DrawFlags.DefaultAll);
+            long dl = rd.DrawListBegin(fbRid, RenderingDevice.DrawFlags.DefaultAll);
             rd.DrawListBindRenderPipeline(dl, _renderPipeRid);
             rd.DrawListBindUniformSet(dl, renderSet, 0);
             rd.DrawListBindVertexArray(dl, _vertexArrayRid);
@@ -484,7 +498,6 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
             ? Projection.CreateDepthCorrection(flipY: false) * rawProj
             : rawProj;
 
-        // Ensure view +Y (top of viewport) maps to Vulkan NDC Y < 0 (framebuffer row 0)
         Vector4 testTop = revProj * new Vector4(0f, 1f, -2f, 1f);
         if (MathF.Abs(testTop.W) > 1e-6f && (testTop.Y / testTop.W) > 0f)
         {
@@ -515,7 +528,6 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         right = NormalizePlane(r3 - r0);
         bottom = NormalizePlane(r3 + r1);
         top = NormalizePlane(r3 - r1);
-        // Reverse-Z Vulkan clip depth range [0..w]: far is z >= 0, near is w - z >= 0
         farPlane = NormalizePlane(r2);
         nearPlane = NormalizePlane(r3 - r2);
     }
@@ -541,24 +553,42 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         return rdRid.IsValid && rd.TextureIsValid(rdRid) ? rdRid : fallbackRd;
     }
 
-    private bool EnsureFramebufferAndPipeline(RenderingDevice rd, Rid colorLayer, Rid depthLayer)
+    private bool EnsureFramebufferAndPipeline(
+        RenderingDevice rd,
+        int viewIndex,
+        Rid colorLayer,
+        Rid depthLayer,
+        out Rid fbRid)
     {
-        if (!_cachedFbRid.IsValid || _cachedColorRid != colorLayer || _cachedDepthRid != depthLayer || !rd.FramebufferIsValid(_cachedFbRid))
+        while (_viewFramebuffers.Count <= viewIndex)
         {
-            if (_cachedFbRid.IsValid && rd.FramebufferIsValid(_cachedFbRid))
+            _viewFramebuffers.Add(default);
+        }
+
+        ViewFramebufferEntry entry = _viewFramebuffers[viewIndex];
+        if (!entry.FbRid.IsValid || entry.ColorRid != colorLayer || entry.DepthRid != depthLayer || !rd.FramebufferIsValid(entry.FbRid))
+        {
+            if (entry.FbRid.IsValid && rd.FramebufferIsValid(entry.FbRid))
             {
-                rd.FreeRid(_cachedFbRid);
+                rd.FreeRid(entry.FbRid);
             }
-            _cachedFbRid = rd.FramebufferCreate(new Godot.Collections.Array<Rid> { colorLayer, depthLayer });
-            _cachedColorRid = colorLayer;
-            _cachedDepthRid = depthLayer;
-            if (!_cachedFbRid.IsValid)
+            Rid newFb = rd.FramebufferCreate(new Godot.Collections.Array<Rid> { colorLayer, depthLayer });
+            entry = new ViewFramebufferEntry
             {
+                FbRid = newFb,
+                ColorRid = colorLayer,
+                DepthRid = depthLayer
+            };
+            _viewFramebuffers[viewIndex] = entry;
+            if (!newFb.IsValid)
+            {
+                fbRid = new Rid();
                 return false;
             }
         }
 
-        long fbFormat = rd.FramebufferGetFormat(_cachedFbRid);
+        fbRid = entry.FbRid;
+        long fbFormat = rd.FramebufferGetFormat(fbRid);
         if (!_renderPipeRid.IsValid || _cachedFbFormat != fbFormat)
         {
             if (_renderPipeRid.IsValid)
@@ -746,7 +776,10 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         Rid baseMaskRd,
         Rid outerMaskRd,
         Rid bldgExclRd,
-        Rid deltaHeightRd,
+        Rid deltaRd0,
+        Rid deltaRd1,
+        Rid deltaRd2,
+        Rid deltaRd3,
         Rid surfaceRd)
     {
         var u0 = new RDUniform { UniformType = RenderingDevice.UniformType.UniformBuffer, Binding = 0 };
@@ -772,12 +805,24 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         u7.AddId(bldgExclRd);
         var u8 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 8 };
         u8.AddId(_linearSamplerRid);
-        u8.AddId(deltaHeightRd);
+        u8.AddId(deltaRd0);
         var u9 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 9 };
         u9.AddId(_linearSamplerRid);
         u9.AddId(surfaceRd);
+        var u10 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 10 };
+        u10.AddId(_linearSamplerRid);
+        u10.AddId(deltaRd1);
+        var u11 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 11 };
+        u11.AddId(_linearSamplerRid);
+        u11.AddId(deltaRd2);
+        var u12 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 12 };
+        u12.AddId(_linearSamplerRid);
+        u12.AddId(deltaRd3);
 
-        return UniformSetCacheRD.GetCache(_cullShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5, u6, u7, u8, u9 });
+        return UniformSetCacheRD.GetCache(
+            _cullShaderRid,
+            0,
+            new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12 });
     }
 
     private Rid GetRenderUniformSet(Rid flowRd, Rid skyViewRd, Rid surfaceRd)
@@ -954,43 +999,124 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
 
     public void DisposeRdResources()
     {
-        if (!_rdInitialized || _rd is null)
-        {
-            return;
-        }
         _rdInitialized = false;
         Enabled = false;
         GroundCoverActive = false;
 
-        if (_cachedFbRid.IsValid && _rd.FramebufferIsValid(_cachedFbRid))
+        if (_rd is not RenderingDevice rd)
         {
-            _rd.FreeRid(_cachedFbRid);
+            _rd = null;
+            return;
         }
-        _cachedFbRid = new Rid();
-        _cachedColorRid = new Rid();
-        _cachedDepthRid = new Rid();
+
+        for (int i = 0; i < _viewFramebuffers.Count; i++)
+        {
+            Rid fb = _viewFramebuffers[i].FbRid;
+            if (fb.IsValid && rd.FramebufferIsValid(fb))
+            {
+                rd.FreeRid(fb);
+            }
+        }
+        _viewFramebuffers.Clear();
         _cachedFbFormat = RenderingDevice.InvalidFormatId;
 
-        FreeIfValid(_rd, ref _renderPipeRid);
-        FreeIfValid(_rd, ref _cullPipeRid);
-        FreeIfValid(_rd, ref _renderShaderRid);
-        FreeIfValid(_rd, ref _cullShaderRid);
+        FreeIfValid(rd, ref _renderPipeRid);
+        FreeIfValid(rd, ref _cullPipeRid);
+        FreeIfValid(rd, ref _renderShaderRid);
+        FreeIfValid(rd, ref _cullShaderRid);
 
         // Free vertex/index arrays before their backing buffers
-        FreeIfValid(_rd, ref _vertexArrayRid);
-        FreeIfValid(_rd, ref _indexArrayRid);
-        FreeIfValid(_rd, ref _vertexBufferRid);
-        FreeIfValid(_rd, ref _indexBufferRid);
+        FreeIfValid(rd, ref _vertexArrayRid);
+        FreeIfValid(rd, ref _indexArrayRid);
+        FreeIfValid(rd, ref _vertexBufferRid);
+        FreeIfValid(rd, ref _indexBufferRid);
 
-        FreeIfValid(_rd, ref _frameUboRid);
-        FreeIfValid(_rd, ref _indirectSsboRid);
-        FreeIfValid(_rd, ref _instanceSsboRid);
-        FreeIfValid(_rd, ref _linearSamplerRid);
-        FreeIfValid(_rd, ref _nearestSamplerRid);
-        FreeIfValid(_rd, ref _fallbackR8Rid);
-        FreeIfValid(_rd, ref _fallbackRgba8Rid);
-        FreeIfValid(_rd, ref _fallbackR16fRid);
-        FreeIfValid(_rd, ref _fallbackFlow3dRid);
+        FreeIfValid(rd, ref _frameUboRid);
+        FreeIfValid(rd, ref _indirectSsboRid);
+        FreeIfValid(rd, ref _instanceSsboRid);
+        FreeIfValid(rd, ref _linearSamplerRid);
+        FreeIfValid(rd, ref _nearestSamplerRid);
+        FreeIfValid(rd, ref _fallbackR8Rid);
+        FreeIfValid(rd, ref _fallbackRgba8Rid);
+        FreeIfValid(rd, ref _fallbackR16fRid);
+        FreeIfValid(rd, ref _fallbackFlow3dRid);
+
+        _rd = null;
+    }
+
+    public override void _Notification(int what)
+    {
+        if (what != NotificationPredelete)
+        {
+            return;
+        }
+
+        _rdInitialized = false;
+        Enabled = false;
+        GroundCoverActive = false;
+
+        if (_rd is RenderingDevice rd)
+        {
+            var rids = new List<Rid>(24);
+            for (int i = 0; i < _viewFramebuffers.Count; i++)
+            {
+                if (_viewFramebuffers[i].FbRid.IsValid)
+                {
+                    rids.Add(_viewFramebuffers[i].FbRid);
+                }
+            }
+            _viewFramebuffers.Clear();
+            _cachedFbFormat = RenderingDevice.InvalidFormatId;
+
+            rids.Add(_renderPipeRid);
+            rids.Add(_cullPipeRid);
+            rids.Add(_renderShaderRid);
+            rids.Add(_cullShaderRid);
+            rids.Add(_vertexArrayRid);
+            rids.Add(_indexArrayRid);
+            rids.Add(_vertexBufferRid);
+            rids.Add(_indexBufferRid);
+            rids.Add(_frameUboRid);
+            rids.Add(_indirectSsboRid);
+            rids.Add(_instanceSsboRid);
+            rids.Add(_linearSamplerRid);
+            rids.Add(_nearestSamplerRid);
+            rids.Add(_fallbackR8Rid);
+            rids.Add(_fallbackRgba8Rid);
+            rids.Add(_fallbackR16fRid);
+            rids.Add(_fallbackFlow3dRid);
+
+            _renderPipeRid = new Rid();
+            _cullPipeRid = new Rid();
+            _renderShaderRid = new Rid();
+            _cullShaderRid = new Rid();
+            _vertexArrayRid = new Rid();
+            _indexArrayRid = new Rid();
+            _vertexBufferRid = new Rid();
+            _indexBufferRid = new Rid();
+            _frameUboRid = new Rid();
+            _indirectSsboRid = new Rid();
+            _instanceSsboRid = new Rid();
+            _linearSamplerRid = new Rid();
+            _nearestSamplerRid = new Rid();
+            _fallbackR8Rid = new Rid();
+            _fallbackRgba8Rid = new Rid();
+            _fallbackR16fRid = new Rid();
+            _fallbackFlow3dRid = new Rid();
+            _rd = null;
+
+            RenderingServer.CallOnRenderThread(Callable.From(() =>
+            {
+                for (int i = 0; i < rids.Count; i++)
+                {
+                    Rid rid = rids[i];
+                    if (rid.IsValid)
+                    {
+                        rd.FreeRid(rid);
+                    }
+                }
+            }));
+        }
     }
 
     private static void FreeIfValid(RenderingDevice rd, ref Rid rid)

@@ -37,8 +37,9 @@ public static class GroundCoverLayout
     public const int IndirectCommandStrideBytes = 20;
     public const int IndirectCommandCount = 2;
     public const int IndirectBufferBytes = IndirectCommandStrideBytes * IndirectCommandCount; // 40
-    public const int FrameUboBytes = 368;
+    public const int FrameUboBytes = 416;
     public const int CullPushConstantBytes = 48;
+    public const int DeltaNeighborhoodCount = 4;
 
     // Ring grid parameters (meters)
     public const float Ring1SpacingMeters = 0.70f;
@@ -92,6 +93,60 @@ public static class GroundCoverLayout
     public static int ComputeGridHalfCells(float maxRadiusMeters, float spacingMeters)
     {
         return (int)MathF.Ceiling(maxRadiusMeters / MathF.Max(0.1f, spacingMeters)) + 1;
+    }
+
+    /// <summary>
+    /// Resolves terrain surface elevation and crater offset from base DEM height and an optional
+    /// baked <c>delta_height_tex.r</c> sample.
+    /// On Sion (<paramref name="isSion"/> == true), <paramref name="deltaSample"/> is additive.
+    /// On Desert (<paramref name="isSion"/> == false), <c>terrain_tile_bake.glsl</c> writes full absolute
+    /// height into <c>delta_height_tex.r</c>, so <paramref name="deltaSample"/> replaces <paramref name="baseH"/>
+    /// and <paramref name="craterDelta"/> is <c>deltaSample - baseH</c>.
+    /// </summary>
+    public static float ResolveSurfaceHeight(
+        bool isSion,
+        float baseH,
+        bool hasDelta,
+        float deltaSample,
+        out float craterDelta)
+    {
+        if (!hasDelta)
+        {
+            craterDelta = 0f;
+            return baseH;
+        }
+        if (isSion)
+        {
+            craterDelta = deltaSample;
+            return baseH + deltaSample;
+        }
+        craterDelta = deltaSample - baseH;
+        return deltaSample;
+    }
+
+    /// <summary>
+    /// Computes the top-left tile index <c>(tx0, tz0)</c> of the 2x2 delta-tile neighborhood
+    /// centered around <paramref name="camX"/>, <paramref name="camZ"/> so Ring 1 (&lt;= 185m)
+    /// stays covered across 192m tile boundaries.
+    /// </summary>
+    public static void ComputeDeltaNeighborhoodOrigin(
+        float camX,
+        float camZ,
+        float arenaHalfExtent,
+        float tileSize,
+        int tileGridCount,
+        out int tx0,
+        out int tz0)
+    {
+        if (tileGridCount <= 1 || tileSize <= 0.01f)
+        {
+            tx0 = 0;
+            tz0 = 0;
+            return;
+        }
+        int maxOrigin = Math.Max(0, tileGridCount - 2);
+        tx0 = Math.Clamp((int)MathF.Floor((camX + arenaHalfExtent) / tileSize - 0.5f), 0, maxOrigin);
+        tz0 = Math.Clamp((int)MathF.Floor((camZ + arenaHalfExtent) / tileSize - 0.5f), 0, maxOrigin);
     }
 
     public static bool ValidateNonOverlappingLayout()

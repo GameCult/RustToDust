@@ -17,7 +17,7 @@ layout(set = 0, binding = 0, std140) uniform GroundCoverFrame {
     vec4 fogParams;
     vec4 demParams;
     vec4 outerDemParams;
-    vec4 deltaTileParams;
+    vec4 deltaTiles[4];
     vec4 deltaTexParams;
     vec4 flowOriginVoxel;
     vec4 flowInvExtentFlags;

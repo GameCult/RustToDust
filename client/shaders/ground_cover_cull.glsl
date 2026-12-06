@@ -30,7 +30,7 @@ layout(set = 0, binding = 0, std140) uniform GroundCoverFrame {
     vec4 fogParams;
     vec4 demParams;         // demMinY, demScaleSpan, demGridRes, mapSize
     vec4 outerDemParams;    // outerDemMinY, outerDemScaleSpan, outerDemGridRes, outerSize
-    vec4 deltaTileParams;   // tileOriginX, tileOriginZ, tileSize, hasDeltaTex
+    vec4 deltaTiles[4];     // [i]: tileOriginX, tileOriginZ, tileSize, hasDeltaTex
     vec4 deltaTexParams;    // innerSpan, texSize, gutterCenter, volFogDensity
     vec4 flowOriginVoxel;
     vec4 flowInvExtentFlags;
@@ -51,8 +51,11 @@ layout(set = 0, binding = 4) uniform sampler2D u_outerDemTex;
 layout(set = 0, binding = 5) uniform sampler2D u_baseMaskTex;
 layout(set = 0, binding = 6) uniform sampler2D u_outerMaskTex;
 layout(set = 0, binding = 7) uniform sampler2D u_bldgExclTex;
-layout(set = 0, binding = 8) uniform sampler2D u_deltaHeightTex;
+layout(set = 0, binding = 8) uniform sampler2D u_deltaHeightTex0;
 layout(set = 0, binding = 9) uniform sampler2D u_surfaceTex;
+layout(set = 0, binding = 10) uniform sampler2D u_deltaHeightTex1;
+layout(set = 0, binding = 11) uniform sampler2D u_deltaHeightTex2;
+layout(set = 0, binding = 12) uniform sampler2D u_deltaHeightTex3;
 
 layout(push_constant, std430) uniform CullPush {
     vec4 ringBounds;      // x=snapOriginX, y=snapOriginZ, z=spacingM, w=minRadiusM
@@ -72,16 +75,28 @@ float hash21(vec2 p) {
     return fract((p3.x + p3.y) * p3.z);
 }
 
-float sampleDeltaHeight(vec2 worldXz) {
-    if (u_frame.deltaTileParams.w < 0.5) {
-        return 0.0;
+bool sampleDeltaSlot(vec2 worldXz, vec4 tileInfo, sampler2D tex, out vec4 deltaRgba) {
+    if (tileInfo.w < 0.5) {
+        deltaRgba = vec4(0.0);
+        return false;
     }
-    vec2 tileUv = (worldXz - u_frame.deltaTileParams.xy) / max(1.0, u_frame.deltaTileParams.z);
+    vec2 tileUv = (worldXz - tileInfo.xy) / max(1.0, tileInfo.z);
     if (tileUv.x < 0.0 || tileUv.x > 1.0 || tileUv.y < 0.0 || tileUv.y > 1.0) {
-        return 0.0;
+        deltaRgba = vec4(0.0);
+        return false;
     }
     vec2 bakedUv = (tileUv * u_frame.deltaTexParams.x + u_frame.deltaTexParams.z) / max(1.0, u_frame.deltaTexParams.y);
-    return textureLod(u_deltaHeightTex, bakedUv, 0.0).r;
+    deltaRgba = textureLod(tex, bakedUv, 0.0);
+    return true;
+}
+
+bool sampleDeltaNeighborhood(vec2 worldXz, out vec4 deltaRgba) {
+    if (sampleDeltaSlot(worldXz, u_frame.deltaTiles[0], u_deltaHeightTex0, deltaRgba)) return true;
+    if (sampleDeltaSlot(worldXz, u_frame.deltaTiles[1], u_deltaHeightTex1, deltaRgba)) return true;
+    if (sampleDeltaSlot(worldXz, u_frame.deltaTiles[2], u_deltaHeightTex2, deltaRgba)) return true;
+    if (sampleDeltaSlot(worldXz, u_frame.deltaTiles[3], u_deltaHeightTex3, deltaRgba)) return true;
+    deltaRgba = vec4(0.0);
+    return false;
 }
 
 float sampleSionInnerDem(vec2 worldXz) {
@@ -117,7 +132,7 @@ float sampleDesertDem(vec2 worldXz) {
     return textureLod(u_outerDemTex, uv, 0.0).r;
 }
 
-float sampleHeightAt(vec2 worldXz, float borderDist) {
+float sampleBaseHeightAt(vec2 worldXz, float borderDist) {
     if (u_frame.modeParams.x != 0u) {
         if (borderDist <= 0.0) {
             return sampleSionInnerDem(worldXz);
@@ -131,6 +146,37 @@ float sampleHeightAt(vec2 worldXz, float borderDist) {
         return baseH;
     }
     return sampleDesertDem(worldXz);
+}
+
+float resolveSurfaceHeight(vec2 worldXz, float halfArena, bool isSion, out bool hasDelta, out vec4 deltaRgba, out float craterDelta) {
+    float borderDist = length(max(abs(worldXz) - vec2(halfArena), vec2(0.0)));
+    float baseH = sampleBaseHeightAt(worldXz, borderDist);
+
+    if (borderDist > 0.0) {
+        hasDelta = false;
+        deltaRgba = vec4(0.0);
+        craterDelta = 0.0;
+        return baseH;
+    }
+
+    hasDelta = sampleDeltaNeighborhood(worldXz, deltaRgba);
+    if (!hasDelta) {
+        craterDelta = 0.0;
+        return baseH;
+    }
+
+    float edgeDist = halfArena - max(abs(worldXz.x), abs(worldXz.y));
+    float taper = smoothstep(0.0, 8.0, edgeDist);
+    if (isSion) {
+        float dh = deltaRgba.r * taper;
+        craterDelta = dh;
+        return baseH + dh;
+    } else {
+        // Desert delta_height_tex.r stores full absolute height (h_base + craters/tracks)
+        float resolved = mix(baseH, deltaRgba.r, taper);
+        craterDelta = resolved - baseH;
+        return resolved;
+    }
 }
 
 void main() {
@@ -202,18 +248,27 @@ void main() {
         }
     }
 
-    // 2. Sample DEM height & normal
-    float hC = sampleHeightAt(worldXz, borderDist);
-    float deltaH = (borderDist <= 0.0) ? sampleDeltaHeight(worldXz) : 0.0;
-    if (deltaH < -0.15) {
+    // 2. Sample DEM height, delta craters/tracks & normal
+    bool hasDelta;
+    vec4 deltaRgba;
+    float craterDelta;
+    float groundY = resolveSurfaceHeight(worldXz, halfArena, isSion, hasDelta, deltaRgba, craterDelta);
+
+    // Reject shell craters and scorched zones (plus GradedTrack roadbeds on Sion via deltaRgba.a)
+    if (craterDelta < -0.15) {
         return;
     }
-    float groundY = hC + deltaH;
+    if (hasDelta && (deltaRgba.b > 0.15 || (isSion && deltaRgba.a > 0.20))) {
+        return;
+    }
 
     float nStep = (borderDist <= 0.0) ? (isSion ? 0.75 : 2.0) : 6.0;
-    float hR = sampleHeightAt(worldXz + vec2(nStep, 0.0), length(max(abs(worldXz + vec2(nStep, 0.0)) - vec2(halfArena), vec2(0.0))));
-    float hU = sampleHeightAt(worldXz + vec2(0.0, nStep), length(max(abs(worldXz + vec2(0.0, nStep)) - vec2(halfArena), vec2(0.0))));
-    vec3 normal = normalize(vec3(hC - hR, nStep, hC - hU));
+    bool unusedHd;
+    vec4 unusedDr;
+    float unusedCd;
+    float hR = resolveSurfaceHeight(worldXz + vec2(nStep, 0.0), halfArena, isSion, unusedHd, unusedDr, unusedCd);
+    float hU = resolveSurfaceHeight(worldXz + vec2(0.0, nStep), halfArena, isSion, unusedHd, unusedDr, unusedCd);
+    vec3 normal = normalize(vec3(groundY - hR, nStep, groundY - hU));
     float slopeNy = normal.y;
 
     // 3. Exact 3D sphere frustum test at sampled ground elevation
@@ -306,7 +361,6 @@ void main() {
             bool isWoodland = (mask.g > 0.50);
 
             if (isVineyardZone) {
-                // Contour-aligned terraced vineyard bushes
                 float rowBand = fract(groundY * 0.46);
                 if (rowBand > 0.68) {
                     return;

@@ -3753,6 +3753,15 @@ public partial class Smoke : Node
         Check(GroundCoverLayout.ValidateNonOverlappingLayout(),
             "Expected non-overlapping GroundCoverLayout Cmd 0 / Cmd 1 buffer partitions");
 
+        float hCanyon = GroundCoverLayout.ResolveSurfaceHeight(false, -10f, true, -10f, out float cdCanyon);
+        float hDune = GroundCoverLayout.ResolveSurfaceHeight(false, 20f, true, 20f, out float cdDune);
+        Check(MathF.Abs(hCanyon + 10f) < 1e-4f && MathF.Abs(cdCanyon) < 1e-4f,
+            $"Expected Desert -10m canyon resolved to -10m with craterDelta=0, got h={hCanyon}, cd={cdCanyon}");
+        Check(MathF.Abs(hDune - 20f) < 1e-4f && MathF.Abs(cdDune) < 1e-4f,
+            $"Expected Desert +20m dune resolved to +20m with craterDelta=0, got h={hDune}, cd={cdDune}");
+        GroundCoverLayout.ComputeDeltaNeighborhoodOrigin(0f, 0f, 768f, 192f, 8, out int tx0, out int tz0);
+        Check(tx0 == 3 && tz0 == 3, $"Expected 2x2 delta origin (3,3) at Desert border (0,0), got ({tx0},{tz0})");
+
         string cullSrc = ComputeShaderLoader.LoadGlslSource(GroundCoverLayout.CullShaderPath);
         string vertSrc = ComputeShaderLoader.LoadGlslSource(GroundCoverLayout.IndirectVertexShaderPath);
         string fragSrc = ComputeShaderLoader.LoadGlslSource(GroundCoverLayout.IndirectFragmentShaderPath);
@@ -3768,27 +3777,49 @@ public partial class Smoke : Node
             return;
         }
 
-        var baked = AtmosphereLutBaker.GetOrBake(ArenaMapKind.Desert);
+        // Build synthetic Desert base DEM (-10m canyon for z >= 0, +20m dune for z < 0) + absolute DeltaHeightTex
+        const int desertDemRes = 257;
+        byte[] desertDemBytes = new byte[desertDemRes * desertDemRes * 4];
+        for (int z = 0; z < desertDemRes; z++)
+        {
+            float wz = -768f + z * (1536f / (desertDemRes - 1));
+            float h = wz >= 0f ? -10f : 20f;
+            for (int x = 0; x < desertDemRes; x++)
+            {
+                System.Runtime.InteropServices.MemoryMarshal.Write(
+                    desertDemBytes.AsSpan((z * desertDemRes + x) * 4, 4), in h);
+            }
+        }
+        using var desertDemTex = ImageTexture.CreateFromImage(
+            Image.CreateFromData(desertDemRes, desertDemRes, false, Image.Format.Rf, desertDemBytes));
+
+        var deltaImg = Image.CreateEmpty(16, 16, false, Image.Format.Rgbah);
+        for (int y = 0; y < 16; y++)
+        {
+            for (int x = 0; x < 16; x++)
+            {
+                // Absolute Desert height -10m inside tile [-192, 0] x [0, +192]
+                deltaImg.SetPixel(x, y, new Color(-10f, 0.88f, 0f, 1f));
+            }
+        }
+        using var desertDeltaTex = ImageTexture.CreateFromImage(deltaImg);
+
+        // Build synthetic Sion emerald meadow mask & flat DEM for Sion probe
+        var sionDemImg = Image.CreateEmpty(16, 16, false, Image.Format.Rh);
+        sionDemImg.Fill(new Color(0f, 0f, 0f, 1f));
+        using var sionDemTex = ImageTexture.CreateFromImage(sionDemImg);
+        var sionMaskImg = Image.CreateEmpty(16, 16, false, Image.Format.Rgba8);
+        sionMaskImg.Fill(new Color(0f, 1f, 0f, 0f));
+        using var sionMaskTex = ImageTexture.CreateFromImage(sionMaskImg);
+
+        var desertBaked = AtmosphereLutBaker.GetOrBake(ArenaMapKind.Desert);
+        var sionBaked = AtmosphereLutBaker.GetOrBake(ArenaMapKind.Sion);
         using var probeFlowTex = new Texture3Drd();
         var probeGcFx = new GroundCoverCompositorEffect(probeFlowTex)
         {
             ProfilingEnabled = true
         };
-        probeGcFx.UpdateSnapshot(snap =>
-        {
-            snap.Active = true;
-            snap.IsSion = false;
-            snap.HasOuterDem = false;
-            snap.MapSizeMeters = 1536f;
-            snap.InnerMinY = -20f;
-            snap.InnerMaxY = 40f;
-            snap.SunDir = baked.SunDirection;
-            snap.SunEnergy = baked.SunLightEnergy;
-            snap.SunColor = baked.SunLightColor;
-            snap.HorizonElevRad = baked.HorizonElevationRad;
-            snap.HazeColor = baked.HazeColor;
-            snap.SkyViewTex = baked.SkyViewTexture;
-        });
+        probeGcFx.SetActive(false);
 
         var probeVp = new SubViewport
         {
@@ -3810,24 +3841,104 @@ public partial class Smoke : Node
             }
         };
         probeVp.AddChild(worldEnv);
-        probeVp.AddChild(new MeshInstance3D
+        var groundSlab = new MeshInstance3D
         {
+            Position = new Vector3(0f, -10f, 60f),
             Mesh = new PlaneMesh { Size = new Vector2(400f, 400f) },
             MaterialOverride = new StandardMaterial3D { AlbedoColor = new Color(0.45f, 0.35f, 0.22f) }
-        });
+        };
+        probeVp.AddChild(groundSlab);
         var cam = new Camera3D { Fov = 58f, Far = 2000f, Current = true };
         probeVp.AddChild(cam);
         AddChild(probeVp);
-        cam.Position = new Vector3(0f, 6f, 20f);
-        cam.LookAt(new Vector3(0f, 0f, 0f), Vector3.Up);
+        cam.Position = new Vector3(-40f, -6f, 20f);
+        cam.LookAt(new Vector3(-40f, -10f, 70f), Vector3.Up);
 
-        for (int f = 0; f < 4; f++)
+        for (int f = 0; f < 3; f++)
         {
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         }
+        var baselineImg = probeVp.GetTexture().GetImage();
 
-        Check(probeGcFx.GroundCoverActive, "Expected GroundCoverCompositorEffect active on Vulkan probe viewport");
-        GD.Print($"SMOKE INFO: Cut 13f-3b-2 GPU GroundCover probe verified (active={probeGcFx.GroundCoverActive}, gpuMs={probeGcFx.LastTotalGpuMs:F3})");
+        // 1. Desert canyon (-10m) with absolute DeltaHeightTex: must render non-zero dry scrub pixels
+        probeGcFx.UpdateSnapshot(snap =>
+        {
+            snap.Active = true;
+            snap.IsSion = false;
+            snap.HasOuterDem = true;
+            snap.MapSizeMeters = 1536f;
+            snap.OuterDemGridRes = desertDemRes;
+            snap.OuterDemTex = desertDemTex;
+            snap.DeltaTile0 = new Vector4(-192f, 0f, 192f, 1f);
+            snap.DeltaTile1 = default;
+            snap.DeltaTile2 = default;
+            snap.DeltaTile3 = default;
+            snap.DeltaHeightTex0 = desertDeltaTex;
+            snap.InnerMinY = -20f;
+            snap.InnerMaxY = 40f;
+            snap.SunDir = desertBaked.SunDirection;
+            snap.SunEnergy = desertBaked.SunLightEnergy;
+            snap.SunColor = desertBaked.SunLightColor;
+            snap.HorizonElevRad = desertBaked.HorizonElevationRad;
+            snap.HazeColor = desertBaked.HazeColor;
+            snap.SkyViewTex = desertBaked.SkyViewTexture;
+        });
+
+        for (int f = 0; f < 3; f++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        var desertGcImg = probeVp.GetTexture().GetImage();
+        int desertChangedPx = CountDifferentPixels(desertGcImg, baselineImg, 0.04f);
+        Check(probeGcFx.GroundCoverActive && desertChangedPx > 50,
+            $"Expected Desert -10m canyon GroundCover to render >50 changed pixels, got {desertChangedPx} (active={probeGcFx.GroundCoverActive})");
+
+        // 2. Sion meadow probe
+        groundSlab.Position = Vector3.Zero;
+        cam.Position = new Vector3(0f, 4f, 0f);
+        cam.LookAt(new Vector3(0f, 0f, -40f), Vector3.Up);
+        probeGcFx.SetActive(false);
+        for (int f = 0; f < 2; f++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        var sionBaselineImg = probeVp.GetTexture().GetImage();
+
+        probeGcFx.UpdateSnapshot(snap =>
+        {
+            snap.Active = true;
+            snap.IsSion = true;
+            snap.HasOuterDem = false;
+            snap.MapSizeMeters = 3072f;
+            snap.DemMinY = 0f;
+            snap.DemScaleSpan = 0f;
+            snap.DemGridRes = 16f;
+            snap.BaseDemTex = sionDemTex;
+            snap.BaseMaskTex = sionMaskTex;
+            snap.DeltaTile0 = default;
+            snap.DeltaTile1 = default;
+            snap.DeltaTile2 = default;
+            snap.DeltaTile3 = default;
+            snap.InnerMinY = -10f;
+            snap.InnerMaxY = 20f;
+            snap.SunDir = sionBaked.SunDirection;
+            snap.SunEnergy = sionBaked.SunLightEnergy;
+            snap.SunColor = sionBaked.SunLightColor;
+            snap.HorizonElevRad = sionBaked.HorizonElevationRad;
+            snap.HazeColor = sionBaked.HazeColor;
+            snap.SkyViewTex = sionBaked.SkyViewTexture;
+        });
+
+        for (int f = 0; f < 3; f++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        var sionGcImg = probeVp.GetTexture().GetImage();
+        int sionChangedPx = CountDifferentPixels(sionGcImg, sionBaselineImg, 0.04f);
+        Check(probeGcFx.GroundCoverActive && sionChangedPx > 100,
+            $"Expected Sion meadow GroundCover to render >100 changed pixels, got {sionChangedPx} (active={probeGcFx.GroundCoverActive})");
+
+        GD.Print($"SMOKE INFO: Cut 13f-3b-2 GPU GroundCover probe verified (desertPx={desertChangedPx}, sionPx={sionChangedPx}, gpuMs={probeGcFx.LastTotalGpuMs:F3})");
 
         probeGcFx.Enabled = false;
         probeGcFx.SetActive(false);
