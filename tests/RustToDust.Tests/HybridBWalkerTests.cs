@@ -1882,7 +1882,8 @@ namespace RustToDust.Tests
                     WalkerLocomotion.PostStepWalker(ws, player.Grid, session.State.Terrain, session.World, body, view.Mass[lane], ArenaSession.FixedDt);
                     Assert.True(ws.IsAirborne, $"{spec.Id} ({map}): must start airborne at +16m");
 
-                    Vector3[] prevSoles = (Vector3[])ws.FootSole.Clone();
+                    Vector3[] prevSoles = new Vector3[ws.Geom.LegCount];
+                    for (int i = 0; i < ws.Geom.LegCount; i++) prevSoles[i] = ws.FootSole[i];
                     bool sawAirborne = false;
                     bool landed = false;
                     int settledTicks = 0;
@@ -1980,7 +1981,8 @@ namespace RustToDust.Tests
                     var ws = sionSession.GetWalkerState(true, player.Id)!;
                     var view = sionSession.World.View;
                     int lane = body.Lane;
-                    Vector3[] prevSoles = (Vector3[])ws.FootSole.Clone();
+                    Vector3[] prevSoles = new Vector3[ws.Geom.LegCount];
+                    for (int i = 0; i < ws.Geom.LegCount; i++) prevSoles[i] = ws.FootSole[i];
 
                     for (int t = 0; t < 120; t++)
                     {
@@ -2034,7 +2036,7 @@ namespace RustToDust.Tests
                     sionSession.Step();
 
                     if (kWs.IsAirborne) airborneTicks++;
-                    maxVelY = MathF.Max(maxVelY, kView.LinearVelocityY[kLane]);
+                    maxVelY = MathF.Max(maxVelY, kView.VelocityY[kLane]);
                     float surfY = sionSession.State.Terrain.SampleHeight(kestrel.X, kestrel.Z);
                     maxAboveGround = MathF.Max(maxAboveGround, kestrel.Y - (surfY + MatchRules.GetRideHeight(Catalog.Kestrel)));
                 }
@@ -2077,7 +2079,7 @@ namespace RustToDust.Tests
                 session.SetHumanInput(0, new PlayerInput(0f, 0f, 0f, 40f, false, false, false));
                 session.Step();
 
-                float postStepVy = view.LinearVelocityY[lane];
+                float postStepVy = view.VelocityY[lane];
                 Assert.True(postStepVy >= 1.5f,
                     $"{spec.Id}: genuine {impulseVy:F1} m/s upward blast was suppressed on tick 1 (postStepVy={postStepVy:F2})");
             }
