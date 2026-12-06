@@ -258,8 +258,13 @@ namespace RustToDust.Core
         public float TargetHoverAltAgl { get; set; } = 3.0f;
         public bool FireCmd { get; set; }
         public bool BrakeCmd { get; set; }
-        public float AiScavengeCooldown { get; set; }
         public int? AiTargetContenderId { get; set; }
+        public int ContenderKills { get; set; }
+        public int SpectatorKills { get; set; }
+        public float DamageDealt { get; set; }
+        public int UpgradesCompleted { get; set; }
+        public float? EliminatedAtTime { get; set; }
+        public int EliminationOrder { get; set; }
         public bool AllWeaponsOutOfArc { get; set; }
         public int OutOfArcWeaponCount { get; set; }
         public int InArcWeaponCount { get; set; }
@@ -336,13 +341,21 @@ namespace RustToDust.Core
         public const float PickupRadius = 7.0f;
         public const float ContactGhostDuration = 5.0f;
         public const float TouristHorizonMaxRange = 420f;
+        public const int MaxGunfireHistory = 16;
+        public const float GunfirePingTtlSeconds = 12f;
 
         public const float SionInitialSafeRadius = 1150f;
         public const float SionMinSafeRadius = 120f;
 
+        public readonly record struct GunfireRecord(float X, float Z, float Time);
+
         private int _nextDropId = 1;
         private long _nextHitEventId = 1;
         private int _nextTracerId = 1;
+        private int _nextEliminationOrder;
+        private readonly GunfireRecord[] _gunfireRing = new GunfireRecord[MaxGunfireHistory];
+        private int _gunfireWriteIndex;
+        private int _gunfireCount;
         private readonly bool _pendingSkipInitialDrop;
         private readonly List<(float X, float Z, ChassisSpec? Chassis, ModuleSpec? Module)> _pendingLootTargets;
         private readonly List<(int ContenderId, float X, float Z, float Yaw)> _pendingContenderTargets;
@@ -618,9 +631,53 @@ namespace RustToDust.Core
         public Dictionary<int, ObserverDetectionState> ObserverStates { get; } = new();
         public IReadOnlyDictionary<int, PlayerContactMemory> EmptyContacts { get; } = new Dictionary<int, PlayerContactMemory>();
 
-        public float? LastGunfireX { get; set; }
-        public float? LastGunfireZ { get; set; }
-        public float LastGunfireTime { get; set; } = -100f;
+        public void RecordGunfire(float x, float z)
+        {
+            _gunfireRing[_gunfireWriteIndex] = new GunfireRecord(x, z, Time);
+            _gunfireWriteIndex = (_gunfireWriteIndex + 1) % MaxGunfireHistory;
+            if (_gunfireCount < MaxGunfireHistory)
+            {
+                _gunfireCount++;
+            }
+        }
+
+        public int CopyRecentGunfireWithin(
+            float obsX,
+            float obsZ,
+            float maxDist,
+            float maxAge,
+            Span<Bots.BotGunfirePing> dest)
+        {
+            float maxDistSq = maxDist * maxDist;
+            int written = 0;
+            for (int offset = 0; offset < _gunfireCount && written < dest.Length; offset++)
+            {
+                int idx = (_gunfireWriteIndex - 1 - offset + MaxGunfireHistory) % MaxGunfireHistory;
+                var rec = _gunfireRing[idx];
+                float age = Time - rec.Time;
+                if (age < 0f || age > maxAge)
+                {
+                    continue;
+                }
+
+                float dx = rec.X - obsX;
+                float dz = rec.Z - obsZ;
+                if (dx * dx + dz * dz <= maxDistSq)
+                {
+                    dest[written++] = new Bots.BotGunfirePing(rec.X, rec.Z, age);
+                }
+            }
+            return written;
+        }
+
+        public void RecordContenderEliminated(ContenderState contender)
+        {
+            contender.EliminatedAtTime ??= Time;
+            if (contender.EliminationOrder == 0)
+            {
+                contender.EliminationOrder = ++_nextEliminationOrder;
+            }
+        }
 
         public event Action<ContenderState>? ChassisSwapped;
         public event Action<ContenderState>? LoadoutChanged;
@@ -733,6 +790,7 @@ namespace RustToDust.Core
             {
                 SpawnModuleDrop(contender.X + 1.5f, contender.Z + 1.5f, displaced[i]);
             }
+            contender.UpgradesCompleted++;
             contender.LoadoutVersion++;
             LoadoutChanged?.Invoke(contender);
             return true;
@@ -773,6 +831,49 @@ namespace RustToDust.Core
             }
 
             return nearest;
+        }
+
+        public bool TryInteractDropById(int contenderId, int dropId)
+        {
+            if (contenderId < 0 || contenderId >= Contenders.Count)
+            {
+                return false;
+            }
+
+            var contender = Contenders[contenderId];
+            if (!contender.IsGroundedActive)
+            {
+                return false;
+            }
+
+            float maxDistSq = PickupRadius * PickupRadius;
+            for (int i = 0; i < GroundDrops.Count; i++)
+            {
+                var d = GroundDrops[i];
+                if (d.Id != dropId || d.PickedUp)
+                {
+                    continue;
+                }
+
+                float dx = d.X - contender.X;
+                float dz = d.Z - contender.Z;
+                if (dx * dx + dz * dz > maxDistSq)
+                {
+                    return false;
+                }
+
+                if (d.Module is not null)
+                {
+                    return ExecuteModuleDropPickup(contenderId, contender, d);
+                }
+                if (d.Chassis is not null)
+                {
+                    return ExecuteChassisDropSwap(contender, d);
+                }
+                return false;
+            }
+
+            return false;
         }
 
         public bool TryInteractNearestDrop(int contenderId)
@@ -893,6 +994,7 @@ namespace RustToDust.Core
             DropPickedUp?.Invoke(drop.Id, contenderId);
             if (boltedHardpointId is not null)
             {
+                contender.UpgradesCompleted++;
                 Broadcast.EmitQuickBolt(Time, contenderId, drop.Module.Name, boltedHardpointId);
             }
             contender.LoadoutVersion++;
@@ -924,7 +1026,10 @@ namespace RustToDust.Core
                           (contender.Grid.Spec.IsVtol ? contender.TargetHoverAltAgl : (contender.Grid.Spec.IsWalker ? 0.02f : 0.15f));
             contender.SnapPreviousPose();
             contender.ResetAimTracker(contender.Yaw);
-            contender.AiScavengeCooldown = 4.0f;
+            if (Catalog.GetChassisUpgradeScore(drop.Chassis) > Catalog.GetChassisUpgradeScore(oldChassis))
+            {
+                contender.UpgradesCompleted++;
+            }
             contender.LoadoutVersion++;
             Broadcast.EmitChassisSwap(Time, contender.Id, contender.Grid.Spec.Name);
             ChassisSwapped?.Invoke(contender);
@@ -972,7 +1077,7 @@ namespace RustToDust.Core
             return SionMap is not null && SionMap.IntersectsAnyBuildingAabb(player.X, pEyeY, player.Z, nx, ny, nz, dist);
         }
 
-        private bool IsNearCoverBox(float x, float z, float pad)
+        public bool IsNearCoverBox(float x, float z, float pad)
         {
             for (int i = 0; i < ArenaCoverBoxes.Count; i++)
             {

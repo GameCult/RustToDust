@@ -343,6 +343,7 @@ namespace RustToDust.Core
     public static class SionMapLoader
     {
         private static readonly object CacheLock = new();
+        private static readonly object LoadGate = new();
         private static readonly Dictionary<string, SionMapData> Cache = new(StringComparer.OrdinalIgnoreCase);
 
         public static string LocateSionDirectory() =>
@@ -368,33 +369,44 @@ namespace RustToDust.Core
                 }
             }
 
-            var meta = LoadMetadata(Path.Combine(root, "metadata.json"));
-            string hmFile = string.IsNullOrWhiteSpace(meta.HeightmapFile) ? "heightmap_05m.u16z" : meta.HeightmapFile;
-            ushort[] baseDem = LoadHeightmapU16z(
-                Path.Combine(root, hmFile),
-                meta.GridRes,
-                out float demMinY,
-                out float demScale);
-            SionBuildingAabb[] buildings = LoadBuildingsManifest(Path.Combine(root, "buildings_manifest.json"));
-            var colMeshes = new SionCollisionMesh[meta.Tiles.Count];
-            for (int i = 0; i < meta.Tiles.Count; i++)
+            lock (LoadGate)
             {
-                var t = meta.Tiles[i];
-                string colPath = Path.Combine(root, t.CollisionRelativePath.Replace('/', Path.DirectorySeparatorChar));
-                colMeshes[i] = LoadRcolFile(colPath, t.Tx, t.Tz);
-            }
+                lock (CacheLock)
+                {
+                    if (Cache.TryGetValue(root, out var cached))
+                    {
+                        return cached;
+                    }
+                }
 
-            string treesPath = Path.Combine(root, "trees_sion.bin");
-            SionTreeCatalog trees = File.Exists(treesPath)
-                ? SionTreeCatalog.LoadBinary(treesPath)
-                : SionTreeCatalog.Empty;
+                var meta = LoadMetadata(Path.Combine(root, "metadata.json"));
+                string hmFile = string.IsNullOrWhiteSpace(meta.HeightmapFile) ? "heightmap_05m.u16z" : meta.HeightmapFile;
+                ushort[] baseDem = LoadHeightmapU16z(
+                    Path.Combine(root, hmFile),
+                    meta.GridRes,
+                    out float demMinY,
+                    out float demScale);
+                SionBuildingAabb[] buildings = LoadBuildingsManifest(Path.Combine(root, "buildings_manifest.json"));
+                var colMeshes = new SionCollisionMesh[meta.Tiles.Count];
+                for (int i = 0; i < meta.Tiles.Count; i++)
+                {
+                    var t = meta.Tiles[i];
+                    string colPath = Path.Combine(root, t.CollisionRelativePath.Replace('/', Path.DirectorySeparatorChar));
+                    colMeshes[i] = LoadRcolFile(colPath, t.Tx, t.Tz);
+                }
 
-            var data = new SionMapData(root, meta, baseDem, demMinY, demScale, buildings, colMeshes, trees);
-            lock (CacheLock)
-            {
-                Cache[root] = data;
+                string treesPath = Path.Combine(root, "trees_sion.bin");
+                SionTreeCatalog trees = File.Exists(treesPath)
+                    ? SionTreeCatalog.LoadBinary(treesPath)
+                    : SionTreeCatalog.Empty;
+
+                var data = new SionMapData(root, meta, baseDem, demMinY, demScale, buildings, colMeshes, trees);
+                lock (CacheLock)
+                {
+                    Cache[root] = data;
+                }
+                return data;
             }
-            return data;
         }
 
         private static SionMetadata LoadMetadata(string path)
