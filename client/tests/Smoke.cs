@@ -1971,6 +1971,74 @@ public partial class Smoke : Node
                 Check(_main.WorldCity.TileRebuilds >= prevRebuilds, "Expected WorldCityRenderer tile rebuild tracking");
             }
             Check(fracs.Count > 0, "Expected SionCityDestructionState.ApplyBlastDamage to emit BuildingFractureEvent in Smoke");
+
+            string? breachPreviewOut = System.Environment.GetEnvironmentVariable("RTD_SMOKE_BREACH_PREVIEW");
+            if (!string.IsNullOrWhiteSpace(breachPreviewOut) && DisplayServer.GetName() != "headless")
+            {
+                var breachBldg = sionCity.Catalog.Buildings.First(b =>
+                    b.MicroZone == CgaMicroZone.OldTown &&
+                    b.ZoneCount >= 8 &&
+                    MathF.Abs(b.BoundsMin.X) < 350f &&
+                    MathF.Abs(b.BoundsMin.Z) < 350f);
+                var bZones = sionCity.Catalog.GetZonesForBuilding(breachBldg.BuildingId);
+                CgaZoneMeta targetBay = bZones[0];
+                for (int zi = 0; zi < bZones.Length; zi++)
+                {
+                    if (bZones[zi].Kind == CgaZoneKind.WallBay && bZones[zi].BoundsMin.Y <= breachBldg.GroundY + 7.5f)
+                    {
+                        targetBay = bZones[zi];
+                        break;
+                    }
+                }
+                float bCx = 0.5f * (breachBldg.BoundsMin.X + breachBldg.BoundsMax.X);
+                float bCz = 0.5f * (breachBldg.BoundsMin.Z + breachBldg.BoundsMax.Z);
+                float wCx = 0.5f * (targetBay.BoundsMin.X + targetBay.BoundsMax.X);
+                float wCz = 0.5f * (targetBay.BoundsMin.Z + targetBay.BoundsMax.Z);
+                float wCy = 0.5f * (targetBay.BoundsMin.Y + targetBay.BoundsMax.Y);
+                float dx = wCx - bCx;
+                float dz = wCz - bCz;
+                float dLen = MathF.Max(0.1f, MathF.Sqrt(dx * dx + dz * dz));
+                float ox = dx / dLen;
+                float oz = dz / dLen;
+
+                var bPt = new System.Numerics.Vector3(wCx, wCy, wCz);
+                var bFracs = new List<BuildingFractureEvent>();
+                var bRub = new List<TerrainStampEvent>();
+                for (int k = 0; k < 8; k++)
+                {
+                    sionCity.ApplyBlastDamage(bPt, 3.8f, 950f, bFracs, bRub);
+                }
+                foreach (var r in bRub)
+                {
+                    sionState.ApplyTerrainStamp(r, recordInLedger: true);
+                }
+                var breachEvents = new List<ISimEvent>(bFracs.Count + bRub.Count);
+                foreach (var bf in bFracs) breachEvents.Add(bf);
+                foreach (var br in bRub) breachEvents.Add(br);
+                _main.Arena.ConsumeEvents(_main.Session, breachEvents, Array.Empty<FootstepPulse>(), 1f / 60f, _main.SampleCurrentMapGroundTint);
+
+                _main.SetProcess(false);
+                _main.SetPhysicsProcess(false);
+                Vector3 camPos = new(wCx + ox * 28f, wCy + 6.5f, wCz + oz * 28f);
+                Vector3 lookPt = new(wCx - ox * 2f, wCy + 1.0f, wCz - oz * 2f);
+                _main.Camera.GlobalPosition = camPos;
+                _main.Camera.LookAt(lookPt, Vector3.Up);
+                _main.Terrain.UpdateTileLod(camPos);
+                _main.Terrain.Sync(sionState.Terrain, sionState.SionMap);
+                _main.WorldCity.Sync(sionState, camPos);
+                _main.Foliage.Sync(sionState, camPos);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                var img = GetViewport().GetTexture()?.GetImage();
+                if (img is not null)
+                {
+                    var err = img.SavePng(breachPreviewOut);
+                    GD.Print($"SMOKE INFO: Saved Cut 13c breach preview to {breachPreviewOut} ({img.GetWidth()}x{img.GetHeight()}, err={err})");
+                }
+                _main.SetPhysicsProcess(true);
+                _main.SetProcess(true);
+            }
+
             sionState.RepairArenaScars();
             _main.WorldCity.Sync(sionState, _main.Camera.GlobalPosition);
         }
