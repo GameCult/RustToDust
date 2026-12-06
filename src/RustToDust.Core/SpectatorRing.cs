@@ -621,7 +621,7 @@ namespace RustToDust.Core
             SionMapData? sionMap = null,
             SionCityDestructionState? sionCity = null)
         {
-            if (spec.Tier == SpectatorTier.Tourist && sionMap is null)
+            if (spec.Tier == SpectatorTier.Tourist && sionMap is null && sionCity is null)
             {
                 return GetPerimeterSlot(spec);
             }
@@ -646,7 +646,7 @@ namespace RustToDust.Core
                 {
                     return (px, pz);
                 }
-                for (int rStep = 0; rStep <= 4; rStep++)
+                for (int rStep = 0; rStep <= 10; rStep++)
                 {
                     float rr = SafeRadius + spec.RingOffset + rStep * 12f;
                     for (int aSign = -1; aSign <= 1; aSign += 2)
@@ -660,7 +660,7 @@ namespace RustToDust.Core
                         }
                     }
                 }
-                return (px, pz);
+                return !IsBlocked(spec.X, spec.Z, 2.0f) ? (spec.X, spec.Z) : (px, pz);
             }
 
             if (spec.HasNeutralAnchor && MathF.Abs(SafeRadius - spec.NeutralAnchorSafeRadius) < 8f)
@@ -685,7 +685,7 @@ namespace RustToDust.Core
                     float cx = Math.Clamp(cosA * r, -maxBound, maxBound);
                     float cz = Math.Clamp(sinA * r, -maxBound, maxBound);
 
-                    if (sionMap is not null)
+                    if (sionMap is not null || sionCity is not null)
                     {
                         if (IsBlocked(cx, cz, 3.8f))
                         {

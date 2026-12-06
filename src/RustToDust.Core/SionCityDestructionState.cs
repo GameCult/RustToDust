@@ -873,6 +873,288 @@ namespace RustToDust.Core
             return false;
         }
 
+        public int CollectIntersectingBuildingTiles(
+            float ox, float oy, float oz,
+            float dx, float dy, float dz,
+            float maxDistance,
+            Span<int> outTileIndices)
+        {
+            if (_catalog.Buildings.Count == 0 || maxDistance <= 0f || outTileIndices.IsEmpty)
+            {
+                return 0;
+            }
+
+            float tMin = 0f;
+            float tMax = maxDistance;
+            if (!SlabClip1D(ox, dx, -ArenaHalfExtent, ArenaHalfExtent, ref tMin, ref tMax)) return 0;
+            if (!SlabClip1D(oz, dz, -ArenaHalfExtent, ArenaHalfExtent, ref tMin, ref tMax)) return 0;
+
+            float sx = ox + dx * tMin;
+            float sz = oz + dz * tMin;
+            WorldToCell(sx, sz, out int cx, out int cz);
+
+            float ex = ox + dx * tMax;
+            float ez = oz + dz * tMax;
+            WorldToCell(ex, ez, out int endCx, out int endCz);
+
+            int stepX = dx > 1e-9f ? 1 : (dx < -1e-9f ? -1 : 0);
+            int stepZ = dz > 1e-9f ? 1 : (dz < -1e-9f ? -1 : 0);
+            float tDeltaX = stepX != 0 ? SpatialCellSize / MathF.Abs(dx) : float.PositiveInfinity;
+            float tDeltaZ = stepZ != 0 ? SpatialCellSize / MathF.Abs(dz) : float.PositiveInfinity;
+
+            float nextBx = -ArenaHalfExtent + (cx + (stepX > 0 ? 1 : 0)) * SpatialCellSize;
+            float nextBz = -ArenaHalfExtent + (cz + (stepZ > 0 ? 1 : 0)) * SpatialCellSize;
+            float tMaxX = stepX != 0 ? tMin + MathF.Max(0f, (nextBx - sx) / dx) : float.PositiveInfinity;
+            float tMaxZ = stepZ != 0 ? tMin + MathF.Max(0f, (nextBz - sz) / dz) : float.PositiveInfinity;
+
+            Span<ulong> seenTiles = stackalloc ulong[4];
+            var pad = new Vector3(0.05f, 0.05f, 0.05f);
+            int count = 0;
+            const int maxSteps = SpatialGridRes * 2 + 4;
+            for (int iter = 0; iter < maxSteps; iter++)
+            {
+                ushort[] list = _cellBuildings[cz * SpatialGridRes + cx];
+                for (int i = 0; i < list.Length; i++)
+                {
+                    ushort bId = list[i];
+                    if (IsBuildingFullyCollapsed(bId))
+                    {
+                        continue;
+                    }
+                    int ownerIdx = _bldgTz[bId] * SionCityCatalog.TileGrid + _bldgTx[bId];
+                    int word = ownerIdx >> 6;
+                    ulong bit = 1UL << (ownerIdx & 63);
+                    if ((seenTiles[word] & bit) != 0UL)
+                    {
+                        continue;
+                    }
+                    if (!RayIntersectsAabb(ox, oy, oz, dx, dy, dz, maxDistance, _bldgBoundsMin[bId] - pad, _bldgBoundsMax[bId] + pad))
+                    {
+                        continue;
+                    }
+                    seenTiles[word] |= bit;
+                    outTileIndices[count++] = ownerIdx;
+                    if (count >= outTileIndices.Length)
+                    {
+                        return count;
+                    }
+                }
+
+                if (cx == endCx && cz == endCz)
+                {
+                    break;
+                }
+
+                float curT;
+                if (tMaxX <= tMaxZ)
+                {
+                    curT = tMaxX;
+                    tMaxX += tDeltaX;
+                    cx += stepX;
+                }
+                else
+                {
+                    curT = tMaxZ;
+                    tMaxZ += tDeltaZ;
+                    cz += stepZ;
+                }
+
+                if ((uint)cx >= SpatialGridRes || (uint)cz >= SpatialGridRes || curT > tMax)
+                {
+                    break;
+                }
+            }
+
+            return count;
+        }
+
+        public void MarkOwnerTilesNear(float x, float z, float marginMeters, Span<bool> targetMask) =>
+            MarkOwnerTilesInBox(x - marginMeters, z - marginMeters, x + marginMeters, z + marginMeters, targetMask);
+
+        public void MarkOwnerTilesInBox(float minX, float minZ, float maxX, float maxZ, Span<bool> targetMask)
+        {
+            if (_catalog.Buildings.Count == 0 || targetMask.Length < SionCityCatalog.TileCount)
+            {
+                return;
+            }
+            WorldToCell(minX, minZ, out int minCx, out int minCz);
+            WorldToCell(maxX, maxZ, out int maxCx, out int maxCz);
+            for (int cz = minCz; cz <= maxCz; cz++)
+            {
+                for (int cx = minCx; cx <= maxCx; cx++)
+                {
+                    ushort[] list = _cellBuildings[cz * SpatialGridRes + cx];
+                    for (int i = 0; i < list.Length; i++)
+                    {
+                        ushort bId = list[i];
+                        if (IsBuildingFullyCollapsed(bId))
+                        {
+                            continue;
+                        }
+                        ref readonly var bMin = ref _bldgBoundsMin[bId];
+                        ref readonly var bMax = ref _bldgBoundsMax[bId];
+                        if (bMax.X >= minX && bMin.X <= maxX && bMax.Z >= minZ && bMin.Z <= maxZ)
+                        {
+                            targetMask[_bldgTz[bId] * SionCityCatalog.TileGrid + _bldgTx[bId]] = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        public bool TryResolveSolidBuildingOverlapXz(
+            float x,
+            float z,
+            float padding,
+            out float outX,
+            out float outZ,
+            out Vector2 pushNormal)
+        {
+            outX = x;
+            outZ = z;
+            pushNormal = Vector2.Zero;
+            if (!IsSolidBuildingAtXz(x, z, padding))
+            {
+                return false;
+            }
+
+            float pad = MathF.Max(0f, padding);
+            float curX = x;
+            float curZ = z;
+
+            for (int pass = 0; pass < 4; pass++)
+            {
+                bool moved = false;
+                WorldToCell(curX - pad, curZ - pad, out int minCx, out int minCz);
+                WorldToCell(curX + pad, curZ + pad, out int maxCx, out int maxCz);
+
+                for (int cz = minCz; cz <= maxCz && !moved; cz++)
+                {
+                    for (int cx = minCx; cx <= maxCx && !moved; cx++)
+                    {
+                        ushort[] cellList = _cellBuildings[cz * SpatialGridRes + cx];
+                        for (int ci = 0; ci < cellList.Length; ci++)
+                        {
+                            ushort bId = cellList[ci];
+                            ref readonly var bMin = ref _bldgBoundsMin[bId];
+                            ref readonly var bMax = ref _bldgBoundsMax[bId];
+                            if (curX < bMin.X - pad || curX > bMax.X + pad ||
+                                curZ < bMin.Z - pad || curZ > bMax.Z + pad)
+                            {
+                                continue;
+                            }
+
+                            ulong collapsed = GetCollapsedMask(bId);
+                            if (collapsed == 0UL)
+                            {
+                                PushOutOfRect(ref curX, ref curZ, bMin.X - pad, bMax.X + pad, bMin.Z - pad, bMax.Z + pad, ref pushNormal);
+                                moved = true;
+                                break;
+                            }
+
+                            var b = _catalog.Buildings[bId];
+                            ulong allMask = b.ZoneCount == 64 ? ulong.MaxValue : ((1UL << b.ZoneCount) - 1UL);
+                            if ((collapsed & allMask) == allMask)
+                            {
+                                continue;
+                            }
+
+                            var zones = _catalog.GetZonesForBuilding(bId);
+                            bool hasUpperStanding = (~collapsed & ~1UL & allMask) != 0UL;
+                            for (int zi = 0; zi < zones.Length; zi++)
+                            {
+                                if ((collapsed & (1UL << zi)) != 0UL)
+                                {
+                                    continue;
+                                }
+                                ref readonly var zm = ref zones[zi];
+                                if (zm.Kind == CgaZoneKind.Plinth && !hasUpperStanding && zm.BoundsMax.Y <= b.GroundY + 0.65f)
+                                {
+                                    continue;
+                                }
+                                if (curX >= zm.BoundsMin.X - pad && curX <= zm.BoundsMax.X + pad &&
+                                    curZ >= zm.BoundsMin.Z - pad && curZ <= zm.BoundsMax.Z + pad)
+                                {
+                                    PushOutOfRect(ref curX, ref curZ, zm.BoundsMin.X - pad, zm.BoundsMax.X + pad, zm.BoundsMin.Z - pad, zm.BoundsMax.Z + pad, ref pushNormal);
+                                    moved = true;
+                                    break;
+                                }
+                            }
+                            if (moved) break;
+                        }
+                    }
+                }
+
+                if (!moved)
+                {
+                    break;
+                }
+            }
+
+            if (IsSolidBuildingAtXz(curX, curZ, padding))
+            {
+                const float maxB = ArenaHalfExtent - 16f;
+                bool escaped = false;
+                for (int r = 4; r <= 48 && !escaped; r += 4)
+                {
+                    for (int k = 0; k < 12; k++)
+                    {
+                        float ang = k * (MathF.PI * 2f / 12f);
+                        float tx = Math.Clamp(curX + MathF.Cos(ang) * r, -maxB, maxB);
+                        float tz = Math.Clamp(curZ + MathF.Sin(ang) * r, -maxB, maxB);
+                        if (!IsSolidBuildingAtXz(tx, tz, padding))
+                        {
+                            Vector2 d = new(tx - x, tz - z);
+                            pushNormal = d.LengthSquared() > 1e-6f ? Vector2.Normalize(d) : Vector2.UnitX;
+                            curX = tx;
+                            curZ = tz;
+                            escaped = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            outX = Math.Clamp(curX, -(ArenaHalfExtent - 14f), ArenaHalfExtent - 14f);
+            outZ = Math.Clamp(curZ, -(ArenaHalfExtent - 14f), ArenaHalfExtent - 14f);
+            if (pushNormal.LengthSquared() < 1e-6f)
+            {
+                Vector2 d = new(outX - x, outZ - z);
+                pushNormal = d.LengthSquared() > 1e-6f ? Vector2.Normalize(d) : Vector2.UnitX;
+            }
+            return true;
+        }
+
+        private static void PushOutOfRect(
+            ref float x,
+            ref float z,
+            float minX,
+            float maxX,
+            float minZ,
+            float maxZ,
+            ref Vector2 pushNormal)
+        {
+            const float eps = 0.08f;
+            float dLeft = x - minX;
+            float dRight = maxX - x;
+            float dDown = z - minZ;
+            float dUp = maxZ - z;
+
+            float best = dLeft;
+            int side = 0;
+            if (dRight < best) { best = dRight; side = 1; }
+            if (dDown < best) { best = dDown; side = 2; }
+            if (dUp < best) { best = dUp; side = 3; }
+
+            switch (side)
+            {
+                case 0: x = minX - eps; pushNormal = new Vector2(-1f, 0f); break;
+                case 1: x = maxX + eps; pushNormal = new Vector2(1f, 0f); break;
+                case 2: z = minZ - eps; pushNormal = new Vector2(0f, -1f); break;
+                default: z = maxZ + eps; pushNormal = new Vector2(0f, 1f); break;
+            }
+        }
+
         public bool IsSolidBuildingAtXz(float x, float z, float padding = 0f)
         {
             float pad = MathF.Max(0f, padding);

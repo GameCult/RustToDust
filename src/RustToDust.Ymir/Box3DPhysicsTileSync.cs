@@ -123,6 +123,41 @@ namespace RustToDust.Ymir
             return false;
         }
 
+        public bool HasResidentHeightfieldAt(TerrainField terrain, float worldX, float worldZ)
+        {
+            if (!terrain.IsHeightmapMode)
+            {
+                return true;
+            }
+            terrain.MapWorldToTile(worldX, worldZ, out int tx, out int tz);
+            return (uint)tx < (uint)terrain.TileGridCount &&
+                   (uint)tz < (uint)terrain.TileGridCount &&
+                   _residentFlags[tz * terrain.TileGridCount + tx];
+        }
+
+        public bool HasResidentBuildingNear(TerrainField terrain, float worldX, float worldZ, float marginMeters = 6f)
+        {
+            if (!terrain.IsHeightmapMode)
+            {
+                return false;
+            }
+            float half = terrain.MapHalfExtent;
+            terrain.MapWorldToTile(Math.Clamp(worldX - marginMeters, -half, half), Math.Clamp(worldZ - marginMeters, -half, half), out int minTx, out int minTz);
+            terrain.MapWorldToTile(Math.Clamp(worldX + marginMeters, -half, half), Math.Clamp(worldZ + marginMeters, -half, half), out int maxTx, out int maxTz);
+            int grid = terrain.TileGridCount;
+            for (int tz = minTz; tz <= maxTz; tz++)
+            {
+                for (int tx = minTx; tx <= maxTx; tx++)
+                {
+                    if (_buildingResidentFlags[tz * grid + tx])
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
         public void Reset()
         {
             Array.Clear(_residentHandles);
@@ -418,20 +453,35 @@ namespace RustToDust.Ymir
             }
 
             const int grid = SionCityCatalog.TileGrid;
-            const float half = grid * SionCityCatalog.TileSizeMeters * 0.5f;
-            int cx = Math.Clamp((int)MathF.Floor((centerX + half) / SionCityCatalog.TileSizeMeters), 0, grid - 1);
-            int cz = Math.Clamp((int)MathF.Floor((centerZ + half) / SionCityCatalog.TileSizeMeters), 0, grid - 1);
+            const float tileSize = SionCityCatalog.TileSizeMeters;
+            const float half = grid * tileSize * 0.5f;
+            int cx = Math.Clamp((int)MathF.Floor((centerX + half) / tileSize), 0, grid - 1);
+            int cz = Math.Clamp((int)MathF.Floor((centerZ + half) / tileSize), 0, grid - 1);
             int minTx = Math.Max(0, cx - halfTileRadius);
             int maxTx = Math.Min(grid - 1, cx + halfTileRadius);
             int minTz = Math.Max(0, cz - halfTileRadius);
             int maxTz = Math.Min(grid - 1, cz + halfTileRadius);
+
+            Span<bool> windowMask = stackalloc bool[MaxTiles];
+            for (int tz = minTz; tz <= maxTz; tz++)
+            {
+                for (int tx = minTx; tx <= maxTx; tx++)
+                {
+                    windowMask[tz * grid + tx] = true;
+                }
+            }
+            float minX = -half + minTx * tileSize;
+            float maxX = -half + (maxTx + 1) * tileSize;
+            float minZ = -half + minTz * tileSize;
+            float maxZ = -half + (maxTz + 1) * tileSize;
+            city.MarkOwnerTilesInBox(minX, minZ, maxX, maxZ, windowMask);
 
             for (int tz = 0; tz < grid; tz++)
             {
                 for (int tx = 0; tx < grid; tx++)
                 {
                     int idx = tz * grid + tx;
-                    if (_buildingTileActivated[idx] && (tx < minTx || tx > maxTx || tz < minTz || tz > maxTz))
+                    if (_buildingTileActivated[idx] && !windowMask[idx])
                     {
                         if (_buildingResidentFlags[idx])
                         {
@@ -446,11 +496,14 @@ namespace RustToDust.Ymir
                 }
             }
 
-            for (int tz = minTz; tz <= maxTz; tz++)
+            for (int tz = 0; tz < grid; tz++)
             {
-                for (int tx = minTx; tx <= maxTx; tx++)
+                for (int tx = 0; tx < grid; tx++)
                 {
-                    EnsureBuildingTileResident(world, city, tx, tz);
+                    if (windowMask[tz * grid + tx])
+                    {
+                        EnsureBuildingTileResident(world, city, tx, tz);
+                    }
                 }
             }
         }
@@ -467,71 +520,14 @@ namespace RustToDust.Ymir
                 return;
             }
 
-            const int grid = SionCityCatalog.TileGrid;
-            const float tileSize = SionCityCatalog.TileSizeMeters;
-            const float half = grid * tileSize * 0.5f;
-
-            float tMin = 0f;
-            float tMax = maxDistance;
-            if (!SlabClip(ox, dx, -half, half, ref tMin, ref tMax)) return;
-            if (!SlabClip(oz, dz, -half, half, ref tMin, ref tMax)) return;
-
-            float sx = ox + dx * tMin;
-            float sz = oz + dz * tMin;
-            int tx = Math.Clamp((int)MathF.Floor((sx + half) / tileSize), 0, grid - 1);
-            int tz = Math.Clamp((int)MathF.Floor((sz + half) / tileSize), 0, grid - 1);
-
-            float ex = ox + dx * tMax;
-            float ez = oz + dz * tMax;
-            int endTx = Math.Clamp((int)MathF.Floor((ex + half) / tileSize), 0, grid - 1);
-            int endTz = Math.Clamp((int)MathF.Floor((ez + half) / tileSize), 0, grid - 1);
-
-            int stepX = dx > 1e-9f ? 1 : (dx < -1e-9f ? -1 : 0);
-            int stepZ = dz > 1e-9f ? 1 : (dz < -1e-9f ? -1 : 0);
-            float tDeltaX = stepX != 0 ? tileSize / MathF.Abs(dx) : float.PositiveInfinity;
-            float tDeltaZ = stepZ != 0 ? tileSize / MathF.Abs(dz) : float.PositiveInfinity;
-
-            float nextBoundaryX = -half + (tx + (stepX > 0 ? 1 : 0)) * tileSize;
-            float nextBoundaryZ = -half + (tz + (stepZ > 0 ? 1 : 0)) * tileSize;
-            float tMaxX = stepX != 0 ? tMin + MathF.Max(0f, (nextBoundaryX - sx) / dx) : float.PositiveInfinity;
-            float tMaxZ = stepZ != 0 ? tMin + MathF.Max(0f, (nextBoundaryZ - sz) / dz) : float.PositiveInfinity;
-
-            const int maxSteps = grid * 2 + 4;
-            for (int iter = 0; iter < maxSteps; iter++)
+            Span<int> tileIndices = stackalloc int[64];
+            int count = city.CollectIntersectingBuildingTiles(ox, oy, oz, dx, dy, dz, maxDistance, tileIndices);
+            for (int i = 0; i < count; i++)
             {
-                if (city.TileHasIntactBuildingIntersectingRay(tx, tz, ox, oy, oz, dx, dy, dz, maxDistance))
-                {
-                    EnsureBuildingTileResident(world, city, tx, tz);
-                }
-                if (tx == endTx && tz == endTz)
-                {
-                    break;
-                }
-
-                float curT;
-                if (tMaxX <= tMaxZ)
-                {
-                    curT = tMaxX;
-                    tMaxX += tDeltaX;
-                    tx += stepX;
-                }
-                else
-                {
-                    curT = tMaxZ;
-                    tMaxZ += tDeltaZ;
-                    tz += stepZ;
-                }
-
-                if ((uint)tx >= grid || (uint)tz >= grid || curT > tMax)
-                {
-                    break;
-                }
-            }
-
-            if ((uint)endTx < grid && (uint)endTz < grid &&
-                city.TileHasIntactBuildingIntersectingRay(endTx, endTz, ox, oy, oz, dx, dy, dz, maxDistance))
-            {
-                EnsureBuildingTileResident(world, city, endTx, endTz);
+                int idx = tileIndices[i];
+                int tx = idx % SionCityCatalog.TileGrid;
+                int tz = idx / SionCityCatalog.TileGrid;
+                EnsureBuildingTileResident(world, city, tx, tz);
             }
         }
 

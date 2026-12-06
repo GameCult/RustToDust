@@ -814,9 +814,11 @@ namespace RustToDust.Ymir
                 {
                     Span<bool> needed = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
                     Span<bool> immediate = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
-                    MarkPhysicsOccupancyTiles(state, needed, immediate);
+                    Span<bool> neededBldg = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
+                    Span<bool> immediateBldg = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
+                    MarkPhysicsOccupancyTiles(state, needed, immediate, neededBldg, immediateBldg);
                     tileSync.SyncNeededTiles(world, state.Terrain, needed, immediate);
-                    tileSync.SyncNeededBuildingTiles(world, state.SionCity, needed, immediate);
+                    tileSync.SyncNeededBuildingTiles(world, state.SionCity, neededBldg, immediateBldg);
                     tileSync.SyncNeededTreeTiles(world, state.SionTrees, needed, immediate);
                 }
 
@@ -958,14 +960,28 @@ namespace RustToDust.Ymir
             }
         }
 
-        private static void MarkPhysicsOccupancyTiles(MatchState state, Span<bool> needed, Span<bool> immediate = default)
+        private static void MarkPhysicsOccupancyTiles(
+            MatchState state,
+            Span<bool> needed,
+            Span<bool> immediate = default,
+            Span<bool> neededBuildings = default,
+            Span<bool> immediateBuildings = default)
         {
             needed.Clear();
             if (!immediate.IsEmpty)
             {
                 immediate.Clear();
             }
+            if (!neededBuildings.IsEmpty)
+            {
+                neededBuildings.Clear();
+            }
+            if (!immediateBuildings.IsEmpty)
+            {
+                immediateBuildings.Clear();
+            }
             var terrain = state.Terrain;
+            var city = state.SionCity;
             for (int i = 0; i < state.Contenders.Count; i++)
             {
                 var c = state.Contenders[i];
@@ -977,13 +993,17 @@ namespace RustToDust.Ymir
                 {
                     Box3DPhysicsTileSync.MarkTileFootprint(terrain, immediate, c.X, c.Z, marginMeters: 0f);
                 }
-                if (c.IsHuman)
+                if (!immediateBuildings.IsEmpty)
                 {
-                    Box3DPhysicsTileSync.MarkTileFootprint(terrain, needed, c.X, c.Z, marginMeters: 28f);
+                    Box3DPhysicsTileSync.MarkTileFootprint(terrain, immediateBuildings, c.X, c.Z, marginMeters: 0f);
+                    city?.MarkOwnerTilesNear(c.X, c.Z, 4f, immediateBuildings);
                 }
-                else
+                float bMargin = c.IsHuman ? 28f : 16f;
+                Box3DPhysicsTileSync.MarkTileFootprint(terrain, needed, c.X, c.Z, marginMeters: bMargin);
+                if (!neededBuildings.IsEmpty)
                 {
-                    Box3DPhysicsTileSync.MarkTileFootprint(terrain, needed, c.X, c.Z, marginMeters: 16f);
+                    Box3DPhysicsTileSync.MarkTileFootprint(terrain, neededBuildings, c.X, c.Z, marginMeters: bMargin);
+                    city?.MarkOwnerTilesNear(c.X, c.Z, bMargin, neededBuildings);
                 }
             }
             for (int i = 0; i < state.Spectators.Spectators.Count; i++)
@@ -995,7 +1015,17 @@ namespace RustToDust.Ymir
                     {
                         Box3DPhysicsTileSync.MarkTileFootprint(terrain, immediate, s.X, s.Z, marginMeters: 0f);
                     }
+                    if (!immediateBuildings.IsEmpty)
+                    {
+                        Box3DPhysicsTileSync.MarkTileFootprint(terrain, immediateBuildings, s.X, s.Z, marginMeters: 0f);
+                        city?.MarkOwnerTilesNear(s.X, s.Z, 4f, immediateBuildings);
+                    }
                     Box3DPhysicsTileSync.MarkTileFootprint(terrain, needed, s.X, s.Z, marginMeters: 8f);
+                    if (!neededBuildings.IsEmpty)
+                    {
+                        Box3DPhysicsTileSync.MarkTileFootprint(terrain, neededBuildings, s.X, s.Z, marginMeters: 8f);
+                        city?.MarkOwnerTilesNear(s.X, s.Z, 8f, neededBuildings);
+                    }
                 }
             }
             for (int i = 0; i < state.OrbitalDrop.ActivePods.Count; i++)
@@ -1007,7 +1037,17 @@ namespace RustToDust.Ymir
                     {
                         Box3DPhysicsTileSync.MarkTileRegion(terrain, immediate, pod.X, pod.Z, halfTileRadius: 0);
                     }
+                    if (!immediateBuildings.IsEmpty)
+                    {
+                        Box3DPhysicsTileSync.MarkTileRegion(terrain, immediateBuildings, pod.X, pod.Z, halfTileRadius: 0);
+                        city?.MarkOwnerTilesNear(pod.X, pod.Z, 4f, immediateBuildings);
+                    }
                     Box3DPhysicsTileSync.MarkTileRegion(terrain, needed, pod.X, pod.Z, halfTileRadius: 0);
+                    if (!neededBuildings.IsEmpty)
+                    {
+                        Box3DPhysicsTileSync.MarkTileRegion(terrain, neededBuildings, pod.X, pod.Z, halfTileRadius: 0);
+                        city?.MarkOwnerTilesNear(pod.X, pod.Z, 8f, neededBuildings);
+                    }
                 }
             }
         }
@@ -1020,12 +1060,14 @@ namespace RustToDust.Ymir
             }
             Span<bool> needed = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
             Span<bool> immediate = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
-            MarkPhysicsOccupancyTiles(State, needed, immediate);
+            Span<bool> neededBldg = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
+            Span<bool> immediateBldg = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
+            MarkPhysicsOccupancyTiles(State, needed, immediate, neededBldg, immediateBldg);
             _tileSync.SyncNeededTiles(_world, State.Terrain, needed, immediate, maxNewPrefetchPerTick: 1);
             _tileSync.FlushDirtyHeightfields(_world, State.Terrain, maxTilesPerTick: 4);
             if (State.SionCity is not null)
             {
-                _tileSync.SyncNeededBuildingTiles(_world, State.SionCity, needed, immediate, maxNewPrefetchPerTick: 1);
+                _tileSync.SyncNeededBuildingTiles(_world, State.SionCity, neededBldg, immediateBldg, maxNewPrefetchPerTick: 1);
                 _tileSync.FlushDirtyBuildingTiles(_world, State.SionCity, maxTilesPerTick: 4);
             }
             if (State.SionTrees is not null)
@@ -1674,6 +1716,12 @@ namespace RustToDust.Ymir
                 }
 
                 Vector3 desiredVel = dist > 0.5f ? Vector3.Normalize(toGoal) * MathF.Min(s.MaxSpeed, dist * 1.5f) : Vector3.Zero;
+                if (State.SionCity is { } specCity &&
+                    s.Stance == SpectatorStance.Neutral &&
+                    desiredVel.LengthSquared() > 1e-4f)
+                {
+                    desiredVel = SteerSpectatorAroundSionBuildings(specCity, pos.X, pos.Z, s.Grid.Spec, desiredVel, dist);
+                }
                 float desiredYaw = s.Stance == SpectatorStance.Neutral
                     ? MathF.Atan2(-pos.X, -pos.Z)
                     : MathF.Atan2(aimX - pos.X, aimZ - pos.Z);
@@ -1691,9 +1739,10 @@ namespace RustToDust.Ymir
                         _spectatorWalkers[s.Id] = ws;
                     }
 
+                    bool allowPreSweep = _tileSync.HasResidentFloorOrBuildingNear(State.Terrain, pos.X, pos.Z);
                     WalkerLocomotion.PreStepWalker(
                         ws, s.Grid, State.Terrain, _world, handle, mass,
-                        desiredVel, targetSpecYawVel, brakeCmd: false, FixedDt);
+                        desiredVel, targetSpecYawVel, brakeCmd: false, FixedDt, allowPreSweep);
                     continue;
                 }
 
@@ -1753,24 +1802,128 @@ namespace RustToDust.Ymir
             for (int i = 0; i < State.Spectators.Spectators.Count; i++)
             {
                 var s = State.Spectators.Spectators[i];
-                if (!s.Alive || !s.Grid.Spec.IsWalker ||
-                    !_spectatorBodies.TryGetValue(s.Id, out var handle) ||
-                    !_spectatorWalkers.TryGetValue(s.Id, out var ws))
+                if (!s.Alive || !_spectatorBodies.TryGetValue(s.Id, out var handle))
                 {
                     continue;
                 }
-                float mass = view.Mass[handle.Lane];
+                int lane = handle.Lane;
+                float mass = view.Mass[lane];
                 if (mass <= 0f) continue;
-                float px = view.PositionX[handle.Lane];
-                float pz = view.PositionZ[handle.Lane];
-                bool allowSweep = _tileSync.HasResidentFloorOrBuildingNear(State.Terrain, px, pz);
-                bool allowGaitSweep = allowSweep && (
-                    !isHeightmap ||
-                    MathF.Abs(px) >= nearEdge ||
-                    MathF.Abs(pz) >= nearEdge ||
-                    (sionCity is not null && sionCity.HasBuildingNear(px, pz, 4.5f)));
-                WalkerLocomotion.PostStepWalker(ws, s.Grid, State.Terrain, _world, handle, mass, FixedDt, allowSweep, allowGaitSweep);
+
+                float px = view.PositionX[lane];
+                float pz = view.PositionZ[lane];
+                bool hasResidentHf = _tileSync.HasResidentHeightfieldAt(State.Terrain, px, pz);
+
+                if (s.Grid.Spec.IsWalker && _spectatorWalkers.TryGetValue(s.Id, out var ws))
+                {
+                    bool allowSweep = _tileSync.HasResidentFloorOrBuildingNear(State.Terrain, px, pz);
+                    bool allowGaitSweep = allowSweep && (
+                        !isHeightmap ||
+                        MathF.Abs(px) >= nearEdge ||
+                        MathF.Abs(pz) >= nearEdge ||
+                        (sionCity is not null && sionCity.HasBuildingNear(px, pz, 4.5f)));
+                    WalkerLocomotion.PostStepWalker(ws, s.Grid, State.Terrain, _world, handle, mass, FixedDt, allowSweep, allowGaitSweep, hasResidentHf);
+                    px = view.PositionX[lane];
+                    pz = view.PositionZ[lane];
+                }
+                else if (isHeightmap && !hasResidentHf && s.Stance == SpectatorStance.Neutral)
+                {
+                    float py = view.PositionY[lane];
+                    float minY = State.Terrain.SampleHeight(px, pz) + s.Grid.Spec.HalfHeight;
+                    if (py < minY)
+                    {
+                        float vy = MathF.Max(0f, view.VelocityY[lane]);
+                        _world.SetBodyMotion(
+                            handle,
+                            position: (px, minY, pz),
+                            linearVelocity: (view.VelocityX[lane], vy, view.VelocityZ[lane]));
+                    }
+                }
+
+                if (sionCity is not null && s.Stance == SpectatorStance.Neutral)
+                {
+                    float wallPad = MathF.Max(1.0f, MathF.Max(s.Grid.Spec.HalfWidth, s.Grid.Spec.HalfLength) + 0.35f);
+                    if (sionCity.TryResolveSolidBuildingOverlapXz(px, pz, wallPad, out float rx, out float rz, out Vector2 pushN))
+                    {
+                        float py = view.PositionY[lane];
+                        float minY = State.Terrain.SampleHeight(rx, rz) + GetPhysicsHalfHeight(s.Grid.Spec) + 0.02f;
+                        float vx = view.VelocityX[lane];
+                        float vy = view.VelocityY[lane];
+                        float vz = view.VelocityZ[lane];
+                        if (!hasResidentHf && py < minY)
+                        {
+                            py = minY;
+                            if (vy < 0f) vy = 0f;
+                        }
+                        float vn = vx * pushN.X + vz * pushN.Y;
+                        if (vn < 0f)
+                        {
+                            vx -= pushN.X * vn;
+                            vz -= pushN.Y * vn;
+                        }
+                        _world.SetBodyMotion(
+                            handle,
+                            position: (rx, py, rz),
+                            linearVelocity: (vx, vy, vz));
+                        if (s.Grid.Spec.IsWalker && _spectatorWalkers.TryGetValue(s.Id, out var pws))
+                        {
+                            pws.TranslateHoriz(rx - px, rz - pz);
+                        }
+                    }
+                }
             }
+        }
+
+        private static Vector3 SteerSpectatorAroundSionBuildings(
+            SionCityDestructionState city,
+            float x,
+            float z,
+            ChassisSpec spec,
+            Vector3 desiredVel,
+            float distToGoal)
+        {
+            float speed = desiredVel.Length();
+            if (speed <= 1e-4f)
+            {
+                return desiredVel;
+            }
+            float pad = MathF.Max(1.0f, MathF.Max(spec.HalfWidth, spec.HalfLength) + 0.6f);
+            float probe = MathF.Min(distToGoal, pad + 4.5f);
+            if (probe <= 0.5f)
+            {
+                return desiredVel;
+            }
+
+            Vector3 dir = desiredVel / speed;
+            float ax = x + dir.X * probe;
+            float az = z + dir.Z * probe;
+            float hx = x + dir.X * (probe * 0.5f);
+            float hz = z + dir.Z * (probe * 0.5f);
+            if (!city.IsSolidBuildingAtXz(ax, az, pad) && !city.IsSolidBuildingAtXz(hx, hz, pad))
+            {
+                return desiredVel;
+            }
+
+            ReadOnlySpan<float> angles = stackalloc float[]
+            {
+                0.610865f, -0.610865f,   // +-35 deg
+                1.221730f, -1.221730f,   // +-70 deg
+                1.832596f, -1.832596f,   // +-105 deg
+                2.443461f, -2.443461f    // +-140 deg
+            };
+            for (int i = 0; i < angles.Length; i++)
+            {
+                float c = MathF.Cos(angles[i]);
+                float s = MathF.Sin(angles[i]);
+                float dx = dir.X * c - dir.Z * s;
+                float dz = dir.X * s + dir.Z * c;
+                if (!city.IsSolidBuildingAtXz(x + dx * probe, z + dz * probe, pad) &&
+                    !city.IsSolidBuildingAtXz(x + dx * (probe * 0.5f), z + dz * (probe * 0.5f), pad))
+                {
+                    return new Vector3(dx * speed, 0f, dz * speed);
+                }
+            }
+            return Vector3.Zero;
         }
 
         private static void ApplyVtolFlightDrive(

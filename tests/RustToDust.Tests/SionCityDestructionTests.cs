@@ -549,5 +549,135 @@ namespace RustToDust.Tests
             double avgMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency / iters;
             Assert.True(avgMs < 0.8, $"Expected heavy tile ({heavyTx},{heavyTz}, bldgs={maxBldgs}) filtered rebuild < 0.8ms, got {avgMs:F3}ms");
         }
+
+        [Fact]
+        public void OverhangingBuilding_SabotSlugCannon_ImpactsOwnerTileAndBlocksLos()
+        {
+            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true);
+            var city = session.State.SionCity!;
+            var terrain = session.State.Terrain;
+
+            // bldg=13 is owned by tile (8,9) and overhangs west across X=0 into tile (7,9)
+            var bldg = city.Catalog.Buildings[13];
+            Assert.Equal(8, bldg.Tx);
+            Assert.Equal(9, bldg.Tz);
+            Assert.True(bldg.BoundsMin.X < -1.5f, $"Expected bldg=13 to overhang into tile (7,9), BoundsMin.X={bldg.BoundsMin.X}");
+
+            // Ensure owner tile (8,9) is NOT already resident before the shot (move contenders away and age past grace window)
+            for (int i = 0; i < session.State.Contenders.Count; i++)
+            {
+                var c = session.State.Contenders[i];
+                if (c.X > -350f && c.X < 450f && c.Z > 0f && c.Z < 650f)
+                {
+                    session.SetContenderPose(c.Id, -600f - i * 12f, -600f, 0f);
+                }
+            }
+            for (int t = 0; t < 60; t++)
+            {
+                session.Step();
+            }
+            Assert.False(session.TileSync.TryGetResidentBuildingHandle(8, 9, out _),
+                "Expected owner tile (8,9) to be evicted before firing through its (7,9) overhang.");
+
+            // Find an interior hit point at overX = -1.2 inside tile (7,9) blocked by bldg=13 from an open approach in tile (7,9)
+            const float overX = -1.2f;
+            Vector3 outside = default;
+            Vector3 targetWing = default;
+            bool foundShot = false;
+            float rayY = MathF.Max(bldg.GroundY + 2.5f, terrain.SampleHeight(overX, 0.5f * (bldg.BoundsMin.Z + bldg.BoundsMax.Z)) + 2.5f);
+            for (float z = bldg.BoundsMin.Z + 1.5f; z <= bldg.BoundsMax.Z - 1.5f && !foundShot; z += 1.5f)
+            {
+                float groundZ = terrain.SampleHeight(overX, z);
+                float testY = MathF.Max(rayY, groundZ + 2.2f);
+                if (testY > bldg.RoofY - 1.0f) continue;
+
+                Vector3 candOut = new(-28f, testY, z);
+                Vector3 candIn = new(overX, testY, z);
+                if (city.IsSolidBuildingAtXz(candOut.X, candOut.Z, 2.0f)) continue;
+                if (terrain.Raycast(candOut.X, candOut.Y, candOut.Z, 1f, 0f, 0f, 30f, out _, out _, out _, out _)) continue;
+                if (!city.IsRayBlockedByBuildings(candOut.X, candOut.Y, candOut.Z, 1f, 0f, 0f, candIn.X - candOut.X)) continue;
+                // Confirm unobstructed up to bldg=13's west wall
+                float distToWallEntry = (bldg.BoundsMin.X - 0.5f) - candOut.X;
+                if (distToWallEntry > 1f && city.IsRayBlockedByBuildings(candOut.X, candOut.Y, candOut.Z, 1f, 0f, 0f, distToWallEntry)) continue;
+
+                outside = candOut;
+                targetWing = candIn;
+                foundShot = true;
+            }
+            Assert.True(foundShot, $"Expected unobstructed approach in tile (7,9) into bldg=13 at overX={overX}");
+
+            // Ray stays strictly inside tile (7,9) (X in [-28, -1.2], never crossing X=0 into (8,9)), yet HasLineOfSight is False
+            Assert.False(session.HasLineOfSight(outside.X, outside.Y, outside.Z, targetWing.X, targetWing.Y, targetWing.Z));
+
+            Vector3 shotDir = Vector3.Normalize(targetWing - outside);
+            var sabot = ProceduralWeaponGenerator.CreateDreamWeapon(WeaponArchetypeKind.SabotSlugCannon);
+            var events = new List<ISimEvent>();
+            session.DrainStepEvents(events);
+
+            session.Ordnance.FireWeapon(new OrdnanceFireRequest(
+                Module: new MountedModule(sabot.Module, "hp.weapon.main", sabot.Module.OptimalTemp),
+                ShooterStableId: ArenaSession.ContenderStableIdBase,
+                ShooterContender: session.State.Contenders[0],
+                ShooterLabel: "OverhangProbe",
+                IsSpectatorShooter: false,
+                ShooterEntityId: 0,
+                ShooterPos: outside,
+                MuzzlePos: outside,
+                AimDir: shotDir,
+                AimDist: 32f,
+                SpreadRad: 0f,
+                TargetEntityStableId: 0UL,
+                RootDef: sabot.RootNode,
+                WeaponKey: sabot.Key));
+
+            bool hitBldg13 = false;
+            for (int t = 0; t < 15 && !hitBldg13; t++)
+            {
+                session.Step();
+                events.Clear();
+                session.DrainStepEvents(events);
+                foreach (var ev in events)
+                {
+                    if (ev is BuildingFractureEvent bfe && bfe.BuildingId == bldg.BuildingId)
+                    {
+                        hitBldg13 = true;
+                    }
+                }
+            }
+
+            Assert.True(hitBldg13, $"Expected SabotSlugCannon fired in (7,9) to impact overhanging bldg=13 (no ghosting)");
+            ulong expectedOwnerStableId = Box3DPhysicsTileSync.BuildingTileStableIdBase + (ulong)(9 * SionCityCatalog.TileGrid + 8);
+            Assert.True(session.TileSync.TryGetResidentBuildingHandle(8, 9, out _),
+                "Expected owner tile (8,9) to be faulted in by ray prewarm along overhang in (7,9)");
+            var checkHit = session.CastWorldRayClosest(outside, targetWing - outside);
+            Assert.True(checkHit.Hit && checkHit.StableId == expectedOwnerStableId,
+                $"Expected Box3D ray in (7,9) to hit owner tile (8,9) StableId={expectedOwnerStableId}, got Hit={checkHit.Hit} StableId={checkHit.StableId}");
+        }
+
+        [Fact]
+        public void Sion_NeutralWalkerSpectators_600Ticks_NeverSinkOrClipBuildings()
+        {
+            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: false, skipInitialDrop: true);
+            var city = session.State.SionCity!;
+            var terrain = session.State.Terrain;
+
+            for (int tick = 0; tick < 600; tick++)
+            {
+                session.Step();
+                foreach (var s in session.State.Spectators.Spectators)
+                {
+                    if (!s.Alive || s.Stance != SpectatorStance.Neutral || !s.Grid.Spec.IsWalker)
+                    {
+                        continue;
+                    }
+                    float rideH = MatchRules.GetRideHeight(s.Grid.Spec);
+                    float terrY = terrain.SampleHeight(s.X, s.Z);
+                    Assert.True(s.Y - rideH >= terrY - 0.5f,
+                        $"Tick {tick}: Neutral walker spectator #{s.Id} sank underground (s.Y={s.Y:F2}, rideH={rideH:F2}, terrY={terrY:F2}) at ({s.X:F2}, {s.Z:F2})");
+                    Assert.False(city.IsSolidBuildingAtXz(s.X, s.Z, 0f),
+                        $"Tick {tick}: Neutral walker spectator #{s.Id} clipped inside solid building at ({s.X:F2}, {s.Z:F2})");
+                }
+            }
+        }
     }
 }

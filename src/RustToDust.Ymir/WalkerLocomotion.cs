@@ -127,6 +127,17 @@ namespace RustToDust.Ymir
             GeomScale = Geom.ModelHalfHeight > 1e-4f ? spec.HalfHeight / Geom.ModelHalfHeight : 1f;
         }
 
+        public void TranslateHoriz(float dx, float dz)
+        {
+            var delta = new Vector3(dx, 0f, dz);
+            for (int i = 0; i < Geom.LegCount; i++)
+            {
+                FootSole[i] += delta;
+                SwingStartSole[i] += delta;
+                SwingTargetSole[i] += delta;
+            }
+        }
+
         public void InitializePose(
             Vector3 comPos,
             Quaternion qBody,
@@ -687,7 +698,8 @@ namespace RustToDust.Ymir
             Vector3 desiredHorizVel,
             float targetYawVel,
             bool brakeCmd,
-            float dt)
+            float dt,
+            bool allowStaticWorldSweep = true)
         {
             int lane = body.Lane;
             var view = world.View;
@@ -869,7 +881,7 @@ namespace RustToDust.Ymir
                 angularVelocity: (0f, clampedYawVel, 0f));
 
             // 5. 4-Phase TryStep(0.65 m) with >= 0.035-0.04 m upward skin lift
-            if (ws.Grounded && !airborneImpulse && !blockedBySustainedCliff && hSpeed > 0.05f)
+            if (allowStaticWorldSweep && ws.Grounded && !airborneImpulse && !blockedBySustainedCliff && hSpeed > 0.05f)
             {
                 TryStepUp(
                     ws, terrain, world, body, lane,
@@ -1112,7 +1124,8 @@ namespace RustToDust.Ymir
             float mass,
             float dt,
             bool allowStaticWorldSweep = true,
-            bool allowGaitStaticSweep = true)
+            bool allowGaitStaticSweep = true,
+            bool hasResidentHeightfield = true)
         {
             int lane = body.Lane;
             var view = world.View;
@@ -1259,8 +1272,8 @@ namespace RustToDust.Ymir
                 }
             }
 
-            // 3. Desert anti-tunneling floor clamp (Desert lacks a Box3D StaticHeightField)
-            if (!terrain.IsHeightmapMode)
+            // 3. Anti-tunneling floor clamp (Desert, or untiled Sion walkers without resident StaticHeightField)
+            if (!terrain.IsHeightmapMode || !hasResidentHeightfield)
             {
                 float terrY = terrain.SampleHeight(pos.X, pos.Z);
                 Vector3 terrN = WalkerState.SampleTerrainNormal(terrain, pos.X, pos.Z);
@@ -1376,6 +1389,7 @@ namespace RustToDust.Ymir
                                               (!catHit.Hit || IsHeightfieldStableId(catHit.StableId)) &&
                                               pos.Y <= gTerrCenterY + 0.28f;
             bool terrGround = (!terrain.IsHeightmapMode ||
+                               !hasResidentHeightfield ||
                                heightmapGroundedCandidate ||
                                (catHit.StartedSolid && !catHit.Hit && pos.Y >= gTerrY)) &&
                               gTerrN.Y >= groundMinNy &&
