@@ -240,7 +240,11 @@ void main() {
         imageStore(u_smokeShadowB0, px, vec4(0.0));
         imageStore(u_smokeShadowMoments, px, vec4(0.0));
     } else {
+        if (sum0 > 60000.0) {
+            sum14 *= 60000.0 / sum0;
+            sum0 = 60000.0;
+        }
         imageStore(u_smokeShadowB0, px, vec4(sum0, 0.0, 0.0, 0.0));
-        imageStore(u_smokeShadowMoments, px, sum14 / sum0);
+        imageStore(u_smokeShadowMoments, px, sum14);
     }
 }

@@ -111,10 +111,18 @@ float evalMboitTransmittance(vec3 worldPos) {
     if (b0 <= 1e-3) {
         return 1.0;
     }
-    vec4 b = textureLod(u_smokeShadowMoments, lp.xy, 0.0);
+    float fadeX = smoothstep(0.0, 0.05, lp.x) * smoothstep(1.0, 0.95, lp.x);
+    float fadeY = smoothstep(0.0, 0.05, lp.y) * smoothstep(1.0, 0.95, lp.y);
+    float fadeZ = smoothstep(0.0, 0.05, lp.z) * smoothstep(1.0, 0.95, lp.z);
+    float edgeFade = min(fadeX, min(fadeY, fadeZ));
+    if (edgeFade <= 1e-4) {
+        return 1.0;
+    }
+    vec4 b = textureLod(u_smokeShadowMoments, lp.xy, 0.0) / b0;
     float z0 = clamp(2.0 * lp.z - 1.0, -1.0, 1.0);
     float cdf = computeHamburgerCDF(b, z0);
-    return clamp(exp(-max(0.0, b0) * cdf), 0.0, 1.0);
+    float t = clamp(exp(-max(0.0, b0) * cdf), 0.0, 1.0);
+    return mix(1.0, t, edgeFade);
 }
 
 void main() {

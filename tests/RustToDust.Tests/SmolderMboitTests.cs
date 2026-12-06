@@ -130,6 +130,38 @@ public sealed class SmolderMboitTests
             $"Inverse light ray reconstruction drifted by {Vector3.Distance(worldProbe, reconstructed)} m");
     }
 
+    [Fact]
+    public void PremultipliedMomentBilinearFiltering_EliminatesPhantomFrontRim_AtPlumeEdges()
+    {
+        // Occupied plume texel spanning z_f in [0.30, 0.50] (light NDC [-0.40, 0.00]) with b0 = 4.0
+        const float b0 = 4.0f;
+        float za = 2.0f * 0.30f - 1.0f;
+        float zb = 2.0f * 0.50f - 1.0f;
+        Vector4 mu = SmolderMboit.ComputeQuadraticChordMoments(za, zb);
+        Vector4 sum14 = b0 * mu;
+
+        // Surface in front of the plume (z_surf = 0.10 -> z0 = -0.80) and behind it (z_surf = 0.70 -> z0 = 0.40)
+        float zFront = 2.0f * 0.10f - 1.0f;
+        float zBack = 2.0f * 0.70f - 1.0f;
+
+        float[] weights = { 0.25f, 0.50f, 0.75f };
+        foreach (float w in weights)
+        {
+            float b0Interp = w * b0;
+            Vector4 sum14Interp = w * sum14;
+            Vector4 momentsPremul = sum14Interp / b0Interp;
+
+            float tFront = SmolderMboit.EvaluateTransmittance(b0Interp, momentsPremul, zFront);
+            Assert.True(tFront >= 0.995f,
+                $"Expected pre-multiplied bilinear edge w={w:F2} at z_surf=0.10 to stay unshadowed (>=0.995), got {tFront:F4}");
+
+            float tBack = SmolderMboit.EvaluateTransmittance(b0Interp, momentsPremul, zBack);
+            float expectedFullShadow = MathF.Exp(-b0Interp);
+            Assert.True(tBack <= expectedFullShadow + 0.03f,
+                $"Expected pre-multiplied bilinear edge w={w:F2} behind plume at z_surf=0.70 to cast full shadow (~{expectedFullShadow:F4}), got {tBack:F4}");
+        }
+    }
+
     private static void AssertMonotonicTransmittance(float b0, Vector4 moments, float expectedBackMax)
     {
         float prevT = 1.0f;
