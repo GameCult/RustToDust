@@ -321,6 +321,7 @@ namespace RustToDust.Tests
             var shooter = session.State.Contenders[0];
             var enemy = session.State.Contenders[1];
             IsolateContenders(session, shooter.Id, enemy.Id);
+            session.SetBotBrain(enemy.Id, new BaselineBotBrain(disableScavenging: true));
 
             session.SetContenderPose(shooter.Id, 0f, 0f, 0f);
             session.SetContenderPose(enemy.Id, 0f, 400f, MathF.PI); // keep enemy clear during deployment
