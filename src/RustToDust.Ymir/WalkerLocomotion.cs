@@ -1435,9 +1435,9 @@ namespace RustToDust.Ymir
                 float hScale = MathF.Max(0.30f, rideHeight / 3.20f);
                 float baseDur = Math.Clamp(0.48f * MathF.Sqrt(hScale), 0.24f, 0.58f);
                 float speedDurRatio = Math.Clamp(30f / MathF.Max(8f, grid.Spec.MaxSpeed), 0.65f, 1.0f);
-                float minDur = Math.Clamp(0.24f * MathF.Pow(hScale, 0.65f) * speedDurRatio, 0.085f, 0.32f);
+                float minDur = Math.Clamp(0.245f * MathF.Pow(hScale, 0.55f) * speedDurRatio, 0.085f, 0.32f);
                 float effectiveDur = baseDur * (1f - 0.28f * speedFrac);
-                float crouchFrac = n == 2 ? Math.Clamp(horizSpeed / MathF.Max(6f, grid.Spec.MaxSpeed * 0.42f), 0f, 1f) : speedFrac;
+                float crouchFrac = n == 2 ? Math.Clamp(horizSpeed / MathF.Max(5f, grid.Spec.MaxSpeed * 0.35f), 0f, 1f) : speedFrac;
                 float crouchCoeff = 0.055f + 0.072f * straightness;
                 float crouchBias = n == 2 ? crouchCoeff * geom.ModelHalfHeight * scale * crouchFrac : 0f;
 
@@ -1463,12 +1463,12 @@ namespace RustToDust.Ymir
 
                 // Early step-completion break if a planted leg reaches > breakFrac * MaxLegReach
                 bool earlyBreak = false;
-                float minBreakTime = Math.Clamp(minDur * (n == 4 && ws.FirstStepFromIdle ? 0.65f : 0.92f), 0.075f, 0.22f);
+                float minBreakTime = Math.Clamp(minDur * (n == 4 && ws.FirstStepFromIdle ? 0.65f : 0.90f), 0.075f, 0.22f);
                 if (ws.SwingTime >= minBreakTime && ws.SwingPhase > overlap + 0.15f)
                 {
                     Vector3 curPelvisShift = Vector3.Transform(ws.PelvisOffset, qYaw);
                     Quaternion curQTotal = Quaternion.Normalize(qYaw * Quaternion.CreateFromYawPitchRoll(0f, ws.LeanPitch, ws.LeanRoll));
-                    float breakFrac = n == 4 ? 0.945f : 0.960f;
+                    float breakFrac = n == 4 ? 0.945f : 0.955f;
                     for (int i = 0; i < n; i++)
                     {
                         if (!ws.Planted[i]) continue;
@@ -1605,16 +1605,20 @@ namespace RustToDust.Ymir
                     {
                         restLocal.X *= 0.86f;
                     }
-                    else if (n == 4 && geom.IsArachnidUp && horizSpeed > 0.5f)
-                    {
-                        float centerT = 0.22f * speedFrac;
-                        restLocal.X += (geom.Legs[i].HipInCom.X * scale - restLocal.X) * centerT;
-                        restLocal.Z += (geom.Legs[i].HipInCom.Z * scale - restLocal.Z) * centerT;
-                    }
                     Vector3 nominal = predCom + Vector3.Transform(restLocal, predYaw);
 
                     float annulusFactor = Math.Clamp(geom.Legs[i].ReachAnnulusRatio * 2.1f, 0.65f, 1.0f);
                     float maxStep = geom.MaxStepRadius * scale * annulusFactor * (1f - 0.25f * (1f - legIntegrities[i]));
+                    if (geom.IsArachnidUp)
+                    {
+                        float rdx = geom.Legs[i].RestFootXZ.X - geom.Legs[i].HipInCom.X;
+                        float rdz = geom.Legs[i].RestFootXZ.Y - geom.Legs[i].HipInCom.Z;
+                        float restRadial = MathF.Sqrt(rdx * rdx + rdz * rdz) * scale;
+                        if (restRadial > 0.25f * scale)
+                        {
+                            maxStep = MathF.Min(maxStep, restRadial * 0.90f);
+                        }
+                    }
                     if (stepOffset.Length() > maxStep)
                     {
                         stepOffset = Vector2.Normalize(stepOffset) * maxStep;
@@ -1684,8 +1688,8 @@ namespace RustToDust.Ymir
                 float cClear = (comPos.Y + geom.Legs[i].HipInCom.Y * scale) - (ws.FootSole[i].Y + geom.Legs[i].AnkleH * scale);
                 if (cClear < minAnkleClear) minAnkleClear = cClear;
             }
-            float reachDipCap = Math.Clamp(geom.MinReachHeadroom * scale * 0.40f, 0.055f * scale, 0.55f * scale);
-            float maxDip = MathF.Min(reachDipCap, MathF.Max(0.055f * scale, minAnkleClear * 0.45f));
+            float spanRatio = geom.MeanHipSpan / MathF.Max(0.5f, geom.ModelRideHeight);
+            float maxDip = Math.Clamp(0.24f - 0.15f * spanRatio, 0.06f, 0.16f) * scale;
             ws.CompressionY = Math.Clamp(ws.CompressionY + ws.CompressionVelY * dt, -maxDip, 0.16f * scale);
 
             Vector3 targetPelvis = Vector3.Zero;
@@ -1701,11 +1705,11 @@ namespace RustToDust.Ymir
                 float limpShiftX = (legIntegrities[1] - legIntegrities[0]) * 0.14f * scale;
                 float targetPelvisX = plantedSignX * lateralAmp * swingSin * speedWeight + limpShiftX;
 
-                float sprintCrouchFrac = Math.Clamp(horizSpeed / MathF.Max(6f, grid.Spec.MaxSpeed * 0.42f), 0f, 1f);
+                float sprintCrouchFrac = Math.Clamp(horizSpeed / MathF.Max(5f, grid.Spec.MaxSpeed * 0.35f), 0f, 1f);
                 float sprintCrouchCoeff = 0.055f + 0.072f * straightness;
                 float sprintCrouchY = -sprintCrouchCoeff * geom.ModelHalfHeight * scale * sprintCrouchFrac;
-                float vaultAmp = Math.Clamp(0.042f * rideHeight, 0.09f * scale, 0.20f * scale) * (0.35f + 0.65f * speedFrac);
-                float vaultY = (swingSin - 0.18f * straightness) * vaultAmp;
+                float vaultAmp = Math.Clamp((0.036f + 0.013f * straightness) * rideHeight, 0.10f * scale, 0.22f * scale) * (0.35f + 0.65f * speedFrac);
+                float vaultY = (swingSin - 0.15f * straightness) * vaultAmp;
                 targetPelvis = new Vector3(targetPelvisX, sprintCrouchY + vaultY + ws.CompressionY, 0f);
             }
             else
@@ -1850,7 +1854,7 @@ namespace RustToDust.Ymir
                     minAllowedPelvisY = maxAllowedPelvisY;
                 }
                 float clampedPelvisY = Math.Clamp(ws.PelvisOffset.Y, minAllowedPelvisY, maxAllowedPelvisY);
-                float maxPelvisRate = 4.2f * scale * dt;
+                float maxPelvisRate = 5.6f * scale * dt;
                 if (clampedPelvisY < ws.PelvisOffset.Y)
                 {
                     ws.PelvisOffset.Y = MathF.Max(-0.85f * scale, MathF.Max(clampedPelvisY, ws.PelvisOffset.Y - maxPelvisRate));
@@ -2038,27 +2042,57 @@ namespace RustToDust.Ymir
                     return true;
                 }
             }
-            else
+
+            // If ground under hipWorld is reachable, binary-search along (soleXZ -> hipWorldXZ) so foot stays grounded on slopes
+            var gHip = SampleGroundAt(terrain, world, hipWorld.X, hipWorld.Z, referenceMaxY);
+            Vector3 hipGroundAnkle = new Vector3(hipWorld.X, gHip.SurfaceY, hipWorld.Z) + gHip.Normal * ankleH;
+            if ((hipGroundAnkle - hipWorld).Length() <= maxReach)
             {
-                // Ground at (fx, fz) is beyond maxReach vertically (steep sidehill / cliff / airborne):
-                // pull progressively from (fx, fz) toward chassisCenterWorld where ground may be reachable.
-                Vector2 fromSoleToCenter = new(chassisCenterWorld.X - fx, chassisCenterWorld.Z - fz);
-                float spanLen = fromSoleToCenter.Length();
-                if (spanLen > 1e-3f)
+                float lo = 0f; // at hipWorld (reachable)
+                float hi = 1f; // at (fx, fz) (unreachable)
+                Vector3 bestSole = new(hipWorld.X, gHip.SurfaceY, hipWorld.Z);
+                Vector3 bestNorm = gHip.Normal;
+                for (int b = 0; b < 4; b++)
                 {
-                    for (int s = 1; s <= 4; s++)
+                    float mid = 0.5f * (lo + hi);
+                    float mx = hipWorld.X + (fx - hipWorld.X) * mid;
+                    float mz = hipWorld.Z + (fz - hipWorld.Z) * mid;
+                    var mh = SampleGroundAt(terrain, world, mx, mz, referenceMaxY);
+                    Vector3 mAnkle = new Vector3(mx, mh.SurfaceY, mz) + mh.Normal * ankleH;
+                    if ((mAnkle - hipWorld).Length() <= maxReach)
                     {
-                        float t = s / 4f;
-                        float sx = fx + fromSoleToCenter.X * t;
-                        float sz = fz + fromSoleToCenter.Y * t;
-                        var sh = SampleGroundAt(terrain, world, sx, sz, referenceMaxY);
-                        Vector3 sAnkle = new Vector3(sx, sh.SurfaceY, sz) + sh.Normal * ankleH;
-                        if ((sAnkle - hipWorld).Length() <= maxReach)
-                        {
-                            sole = new Vector3(sx, sh.SurfaceY, sz);
-                            normal = sh.Normal;
-                            return true;
-                        }
+                        lo = mid;
+                        bestSole = new Vector3(mx, mh.SurfaceY, mz);
+                        bestNorm = mh.Normal;
+                    }
+                    else
+                    {
+                        hi = mid;
+                    }
+                }
+                sole = bestSole;
+                normal = bestNorm;
+                return true;
+            }
+
+            // Ground under hipWorld is vertically out of reach (steep sidehill / cliff / airborne):
+            // pull progressively from (fx, fz) toward chassisCenterWorld where ground may be reachable.
+            Vector2 fromSoleToCenter = new(chassisCenterWorld.X - fx, chassisCenterWorld.Z - fz);
+            float spanLen = fromSoleToCenter.Length();
+            if (spanLen > 1e-3f)
+            {
+                for (int s = 1; s <= 4; s++)
+                {
+                    float t = s / 4f;
+                    float sx = fx + fromSoleToCenter.X * t;
+                    float sz = fz + fromSoleToCenter.Y * t;
+                    var sh = SampleGroundAt(terrain, world, sx, sz, referenceMaxY);
+                    Vector3 sAnkle = new Vector3(sx, sh.SurfaceY, sz) + sh.Normal * ankleH;
+                    if ((sAnkle - hipWorld).Length() <= maxReach)
+                    {
+                        sole = new Vector3(sx, sh.SurfaceY, sz);
+                        normal = sh.Normal;
+                        return true;
                     }
                 }
             }
