@@ -131,6 +131,64 @@ namespace RustToDust.Core
         public ulong GetDamagedMask(ushort buildingId) =>
             _buildings.TryGetValue(buildingId, out var st) ? st.DamagedMask : 0UL;
 
+        public bool HasAnyZoneDamage(ushort buildingId)
+        {
+            if (!_buildings.TryGetValue(buildingId, out var st))
+            {
+                return false;
+            }
+            if (st.CollapsedMask != 0UL || st.DamagedMask != 0UL)
+            {
+                return true;
+            }
+            if (st.ZoneHp is null)
+            {
+                return false;
+            }
+            var zones = _catalog.GetZonesForBuilding(buildingId);
+            int len = Math.Min(st.ZoneHp.Length, zones.Length);
+            for (int z = 0; z < len; z++)
+            {
+                if (ComputeZoneDamageByte(st.ZoneHp[z], zones[z].MaxHp) > 0)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public byte GetZoneDamageByte(ushort buildingId, int zoneIndex)
+        {
+            if ((uint)zoneIndex >= 64u || !_buildings.TryGetValue(buildingId, out var st))
+            {
+                return 0;
+            }
+            ulong bit = 1UL << zoneIndex;
+            if ((st.CollapsedMask & bit) != 0UL)
+            {
+                return 255;
+            }
+            if (st.ZoneHp is not null && (uint)zoneIndex < (uint)st.ZoneHp.Length)
+            {
+                var zones = _catalog.GetZonesForBuilding(buildingId);
+                if ((uint)zoneIndex < (uint)zones.Length)
+                {
+                    return ComputeZoneDamageByte(st.ZoneHp[zoneIndex], zones[zoneIndex].MaxHp);
+                }
+            }
+            return (st.DamagedMask & bit) != 0UL ? (byte)153 : (byte)0;
+        }
+
+        private static byte ComputeZoneDamageByte(float hp, float maxHp)
+        {
+            if (maxHp <= 0f)
+            {
+                return 0;
+            }
+            float hpFrac = Math.Clamp(hp / maxHp, 0f, 1f);
+            return (byte)Math.Clamp((int)MathF.Round((1f - hpFrac) * 255f), 0, 255);
+        }
+
         public bool IsZoneCollapsed(ushort buildingId, int zoneIndex)
         {
             if ((uint)zoneIndex >= 64u)
@@ -213,6 +271,7 @@ namespace RustToDust.Core
                         ulong directCollapsed = 0UL;
                         ulong nextDamaged = prevDamaged;
                         bool hpChanged = false;
+                        bool damageVisualChanged = false;
                         CgaMaterialClass hitMatClass = CgaMaterialClass.Masonry;
                         float bestZoneDistSq = float.PositiveInfinity;
 
@@ -261,11 +320,17 @@ namespace RustToDust.Core
                                 }
                             }
 
+                            byte prevDmgByte = ComputeZoneDamageByte(state.ZoneHp[z], zm.MaxHp);
                             float nextHp = MathF.Max(0f, state.ZoneHp[z] - scaledDmg);
                             if (nextHp != state.ZoneHp[z])
                             {
                                 state.ZoneHp[z] = nextHp;
                                 hpChanged = true;
+                                byte nextDmgByte = ComputeZoneDamageByte(nextHp, zm.MaxHp);
+                                if ((prevDmgByte == 0 && nextDmgByte > 0) || (prevDmgByte >> 2) != (nextDmgByte >> 2))
+                                {
+                                    damageVisualChanged = true;
+                                }
                             }
 
                             if (dSq < bestZoneDistSq)
@@ -320,9 +385,12 @@ namespace RustToDust.Core
                         }
 
                         bool maskChanged = nextCollapsed != prevCollapsed || nextDamaged != prevDamaged;
-                        if (maskChanged)
+                        if (maskChanged || damageVisualChanged)
                         {
                             _tileDamageVersions[tileIdx]++;
+                        }
+                        if (maskChanged)
+                        {
                             RenderVersion++;
                             changedBuildings++;
 

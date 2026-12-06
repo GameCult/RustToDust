@@ -34,6 +34,7 @@ public partial class Main : Node3D
     private TerrainRenderer _terrain = null!;
     private WorldCityRenderer _worldCity = null!;
     private FoliageRenderer _foliage = null!;
+    private GroundCoverRenderer _groundCover = null!;
     private ArenaRenderer _arena = null!;
     private ArenaAudioSystem _audio = null!;
     private Camera3D _camera = null!;
@@ -93,6 +94,12 @@ public partial class Main : Node3D
     // Temporary Step 1/Step 3 perf probe (enabled only when RTD_PERF_FRAMES is set)
     private int _perfTargetFrames;
     private int _perfFrameCount;
+    private string? _showcaseShot;
+    private Vector3 _showcaseCamPos;
+    private Vector3 _showcaseLookPt;
+    private bool _showcaseConfigured;
+    private int _showcaseFrameCount;
+    private int _showcaseTargetFrames;
     private int _perfWaitConnectFrames;
     private int _perfPhysicsTicks;
     private long _perfLastFrameTick;
@@ -121,6 +128,7 @@ public partial class Main : Node3D
     public TerrainRenderer Terrain => _terrain;
     public WorldCityRenderer WorldCity => _worldCity;
     public FoliageRenderer Foliage => _foliage;
+    public GroundCoverRenderer GroundCover => _groundCover;
     public ArenaRenderer Arena => _arena;
     public ArenaAudioSystem Audio => _audio;
     public WalkerFootstepTracker Footsteps => _footsteps;
@@ -165,6 +173,9 @@ public partial class Main : Node3D
 
         _foliage = new FoliageRenderer { Name = "Foliage" };
         AddChild(_foliage);
+
+        _groundCover = new GroundCoverRenderer { Name = "GroundCover" };
+        AddChild(_groundCover);
 
         _arena = new ArenaRenderer { Name = "Arena" };
         AddChild(_arena);
@@ -300,7 +311,12 @@ public partial class Main : Node3D
             _seed = parsedSeed;
         }
 
-        if (InitialMapKindOverride.HasValue)
+        _showcaseShot = System.Environment.GetEnvironmentVariable("RTD_SHOWCASE_SHOT")?.Trim().ToLowerInvariant();
+        if (!string.IsNullOrEmpty(_showcaseShot))
+        {
+            _mapKind = ArenaMapKind.Sion;
+        }
+        else if (InitialMapKindOverride.HasValue)
         {
             _mapKind = InitialMapKindOverride.Value;
         }
@@ -359,6 +375,11 @@ public partial class Main : Node3D
         }
         _menuPreviewOut = System.Environment.GetEnvironmentVariable("RTD_MENU_PREVIEW_OUT");
 
+        if (!string.IsNullOrEmpty(_showcaseShot) && _perfTargetFrames == 0)
+        {
+            _showcaseTargetFrames = 14;
+        }
+
         _hasWindowOverride = GetCliArg("--windowed", allowBareFlag: true) is not null
             || GetCliArg("--resolution", allowBareFlag: true) is not null
             || GetCliArg("-w", allowBareFlag: true) is not null;
@@ -381,12 +402,13 @@ public partial class Main : Node3D
             }
         }
 
-        bool perfCombat = _perfTargetFrames > 0 && System.Environment.GetEnvironmentVariable("RTD_PERF_COMBAT") == "1";
-        bool skipInitialDrop = InitialSkipDropOverride || perfCombat;
+        bool perfCombat = _perfTargetFrames > 0 && System.Environment.GetEnvironmentVariable("RTD_PERF_COMBAT") == "1" && string.IsNullOrEmpty(_showcaseShot);
+        bool skipInitialDrop = InitialSkipDropOverride || perfCombat || !string.IsNullOrEmpty(_showcaseShot);
         bool autoBypassMenu = InitialMapKindOverride.HasValue
             || InitialSkipDropOverride
             || InitialSkipMenuOverride
             || _perfTargetFrames > 0
+            || !string.IsNullOrEmpty(_showcaseShot)
             || !string.IsNullOrWhiteSpace(connectTarget)
             || hostTarget is not null
             || cliSolo;
@@ -418,6 +440,10 @@ public partial class Main : Node3D
         if (perfCombat && _session is not null)
         {
             SetupPerfCombatScenario(_session);
+        }
+        if (!string.IsNullOrEmpty(_showcaseShot) && _session is not null)
+        {
+            SetupShowcaseShot(_session, _showcaseShot);
         }
         _perfLastFrameTick = Stopwatch.GetTimestamp();
         _perfLastDirtyRebakes = _terrain.DirtyRebakes;
@@ -488,6 +514,301 @@ public partial class Main : Node3D
             Fire: true,
             InteractPickup: false,
             Brake: false);
+    }
+
+    private void SetupShowcaseShot(IClientArenaSession session, string shotName)
+    {
+        if (session is not LocalArenaSession local)
+        {
+            return;
+        }
+        var inner = local.Inner;
+        var state = inner.State;
+        var terrain = state.Terrain;
+
+        // Park contenders and spectators well out of frame to eliminate dogpile clutter
+        for (int i = 0; i < state.Contenders.Count; i++)
+        {
+            inner.SetContenderPose(state.Contenders[i].Id, -1420f + i * 8f, 1420f, 0f);
+        }
+        for (int i = 0; i < state.Spectators.Spectators.Count; i++)
+        {
+            inner.SetSpectatorPose(state.Spectators.Spectators[i].Id, -1420f + i * 8f, 1400f, 0f);
+        }
+
+        _hud.Visible = false;
+        _dropReticleMesh.Visible = false;
+        _showcaseConfigured = true;
+        _camera.Fov = 56f;
+
+        if (shotName is "guerite_brulefer" or "valley_plaza")
+        {
+            // Isolated Clavau guerite (min_neighbor > 68m) overlooking Tourbillon & Stade de Tourbillon
+            float gx = 752.7f, gz = -1237.5f;
+            if (state.SionCity is { } city)
+            {
+                float bestScore = -1e9f;
+                foreach (var b in city.Catalog.Buildings)
+                {
+                    if (b.MicroZone == CgaMicroZone.Clavau && b.GroundY >= 145f)
+                    {
+                        float area = (b.BoundsMax.X - b.BoundsMin.X) * (b.BoundsMax.Z - b.BoundsMin.Z);
+                        if (area > 25f && area < 140f && !b.Name.StartsWith("Mur en pierres", StringComparison.OrdinalIgnoreCase))
+                        {
+                            float cx = 0.5f * (b.BoundsMin.X + b.BoundsMax.X);
+                            float cz = 0.5f * (b.BoundsMin.Z + b.BoundsMax.Z);
+                            // Prefer the open south-facing slope around (752, -1237)
+                            float score = -MathF.Abs(cx - 752.7f) - MathF.Abs(cz + 1237.5f);
+                            if (score > bestScore)
+                            {
+                                bestScore = score;
+                                gx = cx;
+                                gz = cz;
+                            }
+                        }
+                    }
+                }
+            }
+            // Stand on the sunlit West/South-West side of the guerite looking South-East/South over Tourbillon & Stade
+            float camX = gx - 16.5f;
+            float camZ = gz - 12.5f;
+            float camY = terrain.SampleHeight(camX, camZ) + 5.8f;
+            _showcaseCamPos = new Vector3(camX, camY, camZ);
+            _showcaseLookPt = new Vector3(gx + 36f, terrain.SampleHeight(gx, gz) - 12f, gz + 110f);
+        }
+        else if (shotName is "oldtown_breach" or "valere_breach")
+        {
+            if (state.SionCity is { } sionCity)
+            {
+                CgaBuildingMeta breachBldg = default;
+                CgaZoneMeta targetBay = default;
+                CgaZoneMeta? neighborBay = null;
+                int targetIdx = -1;
+                int neighborIdx = -1;
+                Vector3 bestCam = Vector3.Zero;
+                Vector3 bestLook = Vector3.Zero;
+                bool found = false;
+                float[] tryDists = { 24.0f, 27.5f, 21.0f, 30.0f };
+
+                // Pass 1 prefers windowed OldTown facades; Pass 2 accepts any sunlit OldTown multi-bay facade
+                for (int pass = 0; pass < 2 && !found; pass++)
+                {
+                    bool requireWindows = pass == 0;
+                    foreach (var b in sionCity.Catalog.Buildings)
+                    {
+                        if (b.MicroZone != CgaMicroZone.OldTown || b.ZoneCount < 8 ||
+                            MathF.Abs(b.BoundsMin.X) > 450f || MathF.Abs(b.BoundsMin.Z) > 450f)
+                        {
+                            continue;
+                        }
+                        var bZones = sionCity.Catalog.GetZonesForBuilding(b.BuildingId);
+                        bool hasFloorSlab = false;
+                        for (int zk = 0; zk < bZones.Length; zk++)
+                        {
+                            if (bZones[zk].Kind == CgaZoneKind.FloorSlab) { hasFloorSlab = true; break; }
+                        }
+                        if (!hasFloorSlab) continue;
+
+                        float bCx = 0.5f * (b.BoundsMin.X + b.BoundsMax.X);
+                        float bCz = 0.5f * (b.BoundsMin.Z + b.BoundsMax.Z);
+                        for (int zi = 0; zi < bZones.Length; zi++)
+                        {
+                            ref readonly var zm = ref bZones[zi];
+                            if (zm.Kind != CgaZoneKind.WallBay || zm.BoundsMin.Y > b.GroundY + 9.0f)
+                            {
+                                continue;
+                            }
+                            if (requireWindows && !zm.HasWindowOpenings) continue;
+                            float wCx = 0.5f * (zm.BoundsMin.X + zm.BoundsMax.X);
+                            float wCz = 0.5f * (zm.BoundsMin.Z + zm.BoundsMax.Z);
+                            float wCy = 0.5f * (zm.BoundsMin.Y + zm.BoundsMax.Y);
+                            float dx = wCx - bCx;
+                            float dz = wCz - bCz;
+                            float len = MathF.Sqrt(dx * dx + dz * dz);
+                            if (len < 1.0f) continue;
+                            float ox = dx / len;
+                            float oz = dz / len;
+                            // Sunlit South/East exterior facade (+X, +Z)
+                            if (ox + oz < 0.15f) continue;
+
+                            int bestNb = -1;
+                            float bestNbDist = 484f; // <= 22m
+                            for (int zj = 0; zj < bZones.Length; zj++)
+                            {
+                                if (zj == zi || bZones[zj].Kind != CgaZoneKind.WallBay) continue;
+                                if (bZones[zj].BoundsMin.Y > b.GroundY + 9.0f) continue;
+                                if (requireWindows && !bZones[zj].HasWindowOpenings) continue;
+                                if ((bZones[zj].SupportMask & (1UL << zi)) != 0UL) continue;
+                                float nCx = 0.5f * (bZones[zj].BoundsMin.X + bZones[zj].BoundsMax.X);
+                                float nCz = 0.5f * (bZones[zj].BoundsMin.Z + bZones[zj].BoundsMax.Z);
+                                float ndx = nCx - bCx;
+                                float ndz = nCz - bCz;
+                                float nlen = MathF.Sqrt(ndx * ndx + ndz * ndz);
+                                if (nlen < 1.0f) continue;
+                                // Must face the same sunlit facade side
+                                float sameSide = (ndx / nlen) * ox + (ndz / nlen) * oz;
+                                if (sameSide < 0.45f) continue;
+                                float dSq = (nCx - wCx) * (nCx - wCx) + (nCz - wCz) * (nCz - wCz);
+                                if (dSq > 25f && dSq < bestNbDist)
+                                {
+                                    bestNbDist = dSq;
+                                    bestNb = zj;
+                                }
+                            }
+                            if (bestNb < 0) continue;
+
+                            for (int di = 0; di < tryDists.Length; di++)
+                            {
+                                float dist = tryDists[di];
+                                float cx = wCx + ox * dist - oz * 4.5f;
+                                float cz = wCz + oz * dist + ox * 4.5f;
+                                float cy = MathF.Max(terrain.SampleHeight(cx, cz), b.GroundY) + 4.2f;
+                                float midX = wCx + ox * (dist * 0.5f);
+                                float midZ = wCz + oz * (dist * 0.5f);
+                                if (!sionCity.IsSolidBuildingAtXz(cx, cz, 1.5f) &&
+                                    !sionCity.IsSolidBuildingAtXz(midX, midZ, 0.8f))
+                                {
+                                    breachBldg = b;
+                                    targetBay = zm;
+                                    targetIdx = zi;
+                                    neighborBay = bZones[bestNb];
+                                    neighborIdx = bestNb;
+                                    float nCx = 0.5f * (bZones[bestNb].BoundsMin.X + bZones[bestNb].BoundsMax.X);
+                                    float nCz = 0.5f * (bZones[bestNb].BoundsMin.Z + bZones[bestNb].BoundsMax.Z);
+                                    bestCam = new Vector3(cx, cy, cz);
+                                    bestLook = new Vector3(0.5f * (wCx + nCx), wCy + 2.6f, 0.5f * (wCz + nCz));
+                                    found = true;
+                                    break;
+                                }
+                            }
+                            if (found) break;
+                        }
+                        if (found) break;
+                    }
+                }
+
+                if (found)
+                {
+                    float wCx = 0.5f * (targetBay.BoundsMin.X + targetBay.BoundsMax.X);
+                    float wCz = 0.5f * (targetBay.BoundsMin.Z + targetBay.BoundsMax.Z);
+                    float wCy = 0.5f * (targetBay.BoundsMin.Y + targetBay.BoundsMax.Y);
+                    var bFracs = new List<BuildingFractureEvent>();
+                    var bRub = new List<TerrainStampEvent>();
+                    var bPt = new System.Numerics.Vector3(wCx, wCy, wCz);
+                    for (int k = 0; k < 10 && !sionCity.IsZoneCollapsed(breachBldg.BuildingId, targetIdx); k++)
+                    {
+                        sionCity.ApplyBlastDamage(bPt, 2.4f, 950f, bFracs, bRub);
+                    }
+                    if (neighborBay is { } nb && neighborIdx >= 0)
+                    {
+                        float nCx = 0.5f * (nb.BoundsMin.X + nb.BoundsMax.X);
+                        float nCz = 0.5f * (nb.BoundsMin.Z + nb.BoundsMax.Z);
+                        float nCy = 0.5f * (nb.BoundsMin.Y + nb.BoundsMax.Y);
+                        var nPt = new System.Numerics.Vector3(nCx, nCy, nCz);
+                        for (int k = 0; k < 4 && sionCity.GetZoneDamageByte(breachBldg.BuildingId, neighborIdx) < 95; k++)
+                        {
+                            sionCity.ApplyBlastDamage(nPt, 3.2f, 45f, bFracs, bRub);
+                        }
+                    }
+                    foreach (var r in bRub)
+                    {
+                        state.ApplyTerrainStamp(r, recordInLedger: true);
+                    }
+                    _showcaseCamPos = bestCam;
+                    _showcaseLookPt = bestLook;
+                    GD.Print($"SHOWCASE_OLDTOWN: bldg={breachBldg.BuildingId} targetCollapsed={sionCity.IsZoneCollapsed(breachBldg.BuildingId, targetIdx)} nbDmg={sionCity.GetZoneDamageByte(breachBldg.BuildingId, neighborIdx)} cam={_showcaseCamPos} look={_showcaseLookPt}");
+                }
+                else
+                {
+                    _showcaseCamPos = new Vector3(87.1f, terrain.SampleHeight(87.1f, -31f) + 4.5f, -31f);
+                    _showcaseLookPt = new Vector3(87.1f, terrain.SampleHeight(87.1f, -69.4f) + 6.5f, -69.4f);
+                    GD.Print($"SHOWCASE_OLDTOWN_FALLBACK: cam={_showcaseCamPos} look={_showcaseLookPt}");
+                }
+            }
+        }
+        else if (shotName is "pont_chandoline" or "rhone_river")
+        {
+            // Directly over the Rhone water channel looking upstream NE into Pont de Chandoline (180, 818)
+            float camX = 52f;
+            float camZ = 958f;
+            float camY = terrain.SampleHeight(camX, camZ) + 13.5f;
+            float lookY = terrain.SampleHeight(192f, 800f) + 9.5f;
+            _showcaseCamPos = new Vector3(camX, camY, camZ);
+            _showcaseLookPt = new Vector3(192f, lookY, 800f);
+        }
+        else // "clavau_terraces", "alpine_skyline", or default
+        {
+            // Open green Clavau hillside terraces + dry-stone wall segment + GPU grass groundcover ring
+            float camX = 695f;
+            float camZ = -1042f;
+            float lookX = 725f;
+            float lookZ = -992f;
+            if (state.SionCity is { } city)
+            {
+                foreach (var b in city.Catalog.Buildings)
+                {
+                    if (b.Name.StartsWith("Mur en pierres", StringComparison.OrdinalIgnoreCase) &&
+                        b.BoundsMin.X >= 450f && b.BoundsMax.Z <= -850f)
+                    {
+                        var zones = city.Catalog.GetZonesForBuilding(b.BuildingId);
+                        if (zones.Length > 0)
+                        {
+                            ref readonly var z0 = ref zones[0];
+                            float wx = 0.5f * (z0.BoundsMin.X + z0.BoundsMax.X);
+                            float wz = 0.5f * (z0.BoundsMin.Z + z0.BoundsMax.Z);
+                            // Camera stands South-West (downhill/open side) looking North-East at the sunlit terrace wall & grass
+                            float tryCamX = wx - 11f;
+                            float tryCamZ = wz + 14f;
+                            if (!city.IsSolidBuildingAtXz(tryCamX, tryCamZ, 2.5f))
+                            {
+                                camX = tryCamX;
+                                camZ = tryCamZ;
+                                lookX = wx + 6f;
+                                lookZ = wz - 2f;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            float camY = terrain.SampleHeight(camX, camZ) + 3.6f;
+            float lookY = terrain.SampleHeight(lookX, lookZ) + 2.2f;
+            _showcaseCamPos = new Vector3(camX, camY, camZ);
+            _showcaseLookPt = new Vector3(lookX, lookY, lookZ);
+        }
+
+        _camera.GlobalPosition = _showcaseCamPos;
+        _camera.LookAt(_showcaseLookPt, Vector3.Up);
+        _terrain.UpdateTileLod(_camera.GlobalPosition);
+        _terrain.Sync(state.Terrain, state.SionMap);
+        _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
+        _worldCity.Sync(state, _camera.GlobalPosition);
+        _foliage.Sync(state, _camera.GlobalPosition);
+        _groundCover.Sync(_terrain, state.SionMap, _camera.GlobalPosition);
+    }
+
+    private void SaveShowcasePreviewAndQuit()
+    {
+        string? previewOut = System.Environment.GetEnvironmentVariable("RTD_PREVIEW_OUT");
+        if (string.IsNullOrWhiteSpace(previewOut))
+        {
+            previewOut = System.Environment.GetEnvironmentVariable("RTD_CAPTURE_PREVIEW");
+        }
+        if (!string.IsNullOrWhiteSpace(previewOut) && DisplayServer.GetName() != "headless")
+        {
+            string? dir = System.IO.Path.GetDirectoryName(previewOut);
+            if (!string.IsNullOrWhiteSpace(dir))
+            {
+                System.IO.Directory.CreateDirectory(dir);
+            }
+            var img = GetViewport().GetTexture()?.GetImage();
+            if (img is not null)
+            {
+                var err = img.SavePng(previewOut);
+                GD.Print($"SHOWCASE PREVIEW SAVED: {previewOut} ({img.GetWidth()}x{img.GetHeight()}, shot={_showcaseShot}, err={err})");
+            }
+        }
+        GetTree().Quit(0);
     }
 
     public override void _ExitTree()
@@ -583,8 +904,10 @@ public partial class Main : Node3D
         UpdateLobbyOrMenuOrbitCamera(ArenaMapKind.Sion, _menuSionTerrain);
         _terrain.UpdateTileLod(_camera.GlobalPosition);
         _terrain.Sync(_menuSionTerrain, _menuSionData);
+        _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
         _worldCity.SyncBackdrop(_menuSionData, _camera.GlobalPosition);
         _foliage.SyncBackdrop(_menuSionData, _camera.GlobalPosition);
+        _groundCover.Sync(_terrain, _menuSionData, _camera.GlobalPosition);
     }
 
     private void UpdateLobbyOrMenuOrbitCamera(ArenaMapKind mapKind, TerrainField terrain)
@@ -967,10 +1290,19 @@ public partial class Main : Node3D
         if (_mapKind == ArenaMapKind.Sion && state.SionMap is not null)
         {
             _worldCity.Visible = true;
+            _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
             if (!inLobby)
             {
                 _arena.Sync(_session, _elapsedSeconds, 0f, 1f);
-                UpdateCamera(1f, 1f);
+                if (_showcaseConfigured)
+                {
+                    _camera.GlobalPosition = _showcaseCamPos;
+                    _camera.LookAt(_showcaseLookPt, Vector3.Up);
+                }
+                else
+                {
+                    UpdateCamera(1f, 1f);
+                }
             }
             else
             {
@@ -979,11 +1311,13 @@ public partial class Main : Node3D
             _terrain.UpdateTileLod(_camera.GlobalPosition);
             _worldCity.Sync(state, _camera.GlobalPosition);
             _foliage.Sync(state, _camera.GlobalPosition);
+            _groundCover.Sync(_terrain, state.SionMap, _camera.GlobalPosition);
         }
         else
         {
             _worldCity.Visible = false;
             _foliage.Visible = false;
+            _groundCover.Visible = false;
             if (!inLobby)
             {
                 _arena.Sync(_session, _elapsedSeconds, 0f, 1f);
@@ -1025,7 +1359,8 @@ public partial class Main : Node3D
         || !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_NO_CAPTURE"))
         || !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_PERF_FRAMES"))
         || !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_AUTO_EXIT_FRAMES"))
-        || !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_MENU_EXIT_FRAMES"));
+        || !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_MENU_EXIT_FRAMES"))
+        || !string.IsNullOrEmpty(_showcaseShot);
 
     public override void _Notification(int what)
     {
@@ -1443,6 +1778,11 @@ public partial class Main : Node3D
         {
             return;
         }
+        if (_showcaseConfigured)
+        {
+            _elapsedSeconds += (float)delta;
+            return;
+        }
 
         _elapsedSeconds += (float)delta;
         PlayerInput input;
@@ -1546,8 +1886,10 @@ public partial class Main : Node3D
             _terrain.Sync(_session.ViewState.Terrain, _session.ViewState.SionMap);
             if (_mapKind == ArenaMapKind.Sion)
             {
+                _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
                 _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
                 _foliage.Sync(_session.ViewState, _camera.GlobalPosition);
+                _groundCover.Sync(_terrain, _session.ViewState.SionMap, _camera.GlobalPosition);
             }
             _lobbyScreen.Sync(_session);
             return;
@@ -1578,8 +1920,10 @@ public partial class Main : Node3D
             _terrain.UpdateTileLod(_camera.GlobalPosition);
             if (_mapKind == ArenaMapKind.Sion)
             {
+                _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
                 _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
                 _foliage.Sync(_session.ViewState, _camera.GlobalPosition);
+                _groundCover.Sync(_terrain, _session.ViewState.SionMap, _camera.GlobalPosition);
             }
             long th0 = Stopwatch.GetTimestamp();
             var localP = _session.LocalContender;
@@ -1630,18 +1974,40 @@ public partial class Main : Node3D
             _terrain.Sync(_session.ViewState.Terrain, _session.ViewState.SionMap);
             _arena.Sync(_session, _elapsedSeconds, (float)delta, alpha);
             DrainAndFanSimEvents((float)delta, alpha);
-            UpdateCamera((float)delta, alpha);
+            if (_showcaseConfigured)
+            {
+                _camera.GlobalPosition = _showcaseCamPos;
+                _camera.LookAt(_showcaseLookPt, Vector3.Up);
+                _hud.Visible = false;
+            }
+            else
+            {
+                UpdateCamera((float)delta, alpha);
+            }
             _audio.UpdateFrame(_session, _frameEvents, _frameFootsteps, _camera.GlobalPosition, (float)delta, alpha);
             _terrain.UpdateTileLod(_camera.GlobalPosition);
             if (_mapKind == ArenaMapKind.Sion)
             {
+                _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
                 _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
                 _foliage.Sync(_session.ViewState, _camera.GlobalPosition);
+                _groundCover.Sync(_terrain, _session.ViewState.SionMap, _camera.GlobalPosition);
             }
-            var localP = _session.LocalContender;
-            float coreRatio = localP.Grid.MaxCoreHp > 0f ? localP.Grid.CoreHp / localP.Grid.MaxCoreHp : 1f;
-            _hud.ConsumeEvents(_frameEvents, _session.LocalContenderId, coreRatio, localP.MaxThermalRatio);
-            _hud.Sync(_session);
+            if (!_showcaseConfigured)
+            {
+                var localP = _session.LocalContender;
+                float coreRatio = localP.Grid.MaxCoreHp > 0f ? localP.Grid.CoreHp / localP.Grid.MaxCoreHp : 1f;
+                _hud.ConsumeEvents(_frameEvents, _session.LocalContenderId, coreRatio, localP.MaxThermalRatio);
+                _hud.Sync(_session);
+            }
+            if (_showcaseTargetFrames > 0)
+            {
+                _showcaseFrameCount++;
+                if (_showcaseFrameCount >= _showcaseTargetFrames)
+                {
+                    SaveShowcasePreviewAndQuit();
+                }
+            }
         }
     }
 

@@ -751,5 +751,48 @@ namespace RustToDust.Tests
                 }
             }
         }
+
+        [Fact]
+        public void Sion_ContinuousZoneDamageByte_TracksPartialWearBeforeHalfHp()
+        {
+            var catalog = SionMapLoader.Load().CityCatalog!;
+            var city = new SionCityDestructionState(catalog);
+
+            var target = catalog.Buildings.First(b =>
+                b.MicroZone == CgaMicroZone.OldTown &&
+                b.ZoneCount >= 4 &&
+                catalog.GetZonesForBuilding(b.BuildingId).Any(z => z.Kind == CgaZoneKind.WallBay && z.MaxHp > 120f));
+            var zones = catalog.GetZonesForBuilding(target.BuildingId);
+            int wallIdx = Array.FindIndex(zones, z => z.Kind == CgaZoneKind.WallBay && z.MaxHp > 120f);
+            ref readonly var wall = ref zones[wallIdx];
+
+            int tileIdx = target.Tz * SionCityCatalog.TileGrid + target.Tx;
+            int ver0 = city.TileDamageVersions[tileIdx];
+            Assert.False(city.HasAnyZoneDamage(target.BuildingId));
+            Assert.Equal((byte)0, city.GetZoneDamageByte(target.BuildingId, wallIdx));
+
+            // Apply moderate splash (~20-35% HP loss, well above 50% HP so DamagedMask bit stays 0)
+            float desiredRaw = (wall.MaxHp * 0.25f) / (SionCityDestructionState.StructuralBlastDamageScale * SionCityDestructionState.GetMaterialDamageMultiplier(wall.MaterialClass));
+            float rawDmg = MathF.Max(SionCityDestructionState.SmallArmsMinDamage, desiredRaw);
+            var hitPt = new Vector3(
+                0.5f * (wall.BoundsMin.X + wall.BoundsMax.X),
+                0.5f * (wall.BoundsMin.Y + wall.BoundsMax.Y),
+                0.5f * (wall.BoundsMin.Z + wall.BoundsMax.Z));
+            city.ApplyBlastDamage(hitPt, 1.5f, rawDmg);
+
+            byte partialByte = city.GetZoneDamageByte(target.BuildingId, wallIdx);
+            Assert.True(partialByte > 0 && partialByte < 200,
+                $"Expected partial zone damage byte in (0, 200), got {partialByte}");
+            Assert.True(city.HasAnyZoneDamage(target.BuildingId));
+            Assert.True(city.TileDamageVersions[tileIdx] > ver0,
+                "Expected TileDamageVersions to increment on partial zone HP wear");
+
+            // Collapse completely and verify byte reaches 255
+            for (int k = 0; k < 6; k++)
+            {
+                city.ApplyBlastDamage(hitPt, 2.5f, 900f);
+            }
+            Assert.Equal((byte)255, city.GetZoneDamageByte(target.BuildingId, wallIdx));
+        }
     }
 }

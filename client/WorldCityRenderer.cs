@@ -90,6 +90,12 @@ public partial class WorldCityRenderer : Node3D
     }
     private ShaderMaterial? _intactMaterial;
     private ImageTexture? _neutralDamageTex;
+    private ImageTexture? _neutralDemTex;
+    private Texture? _demTex;
+    private float _demMinY;
+    private float _demScaleSpan;
+    private float _demGridRes = 1f;
+    private float _mapSize = 3072f;
     private string? _builtForDir;
     private SionCityDestructionState? _boundDestruction;
 
@@ -121,6 +127,46 @@ public partial class WorldCityRenderer : Node3D
         SyncInternal(sionMap, null, camPos);
     }
 
+    public void SetDemContext(Texture? demTex, float demMinY, float demScaleSpan, float demGridRes, float mapSize)
+    {
+        bool changed = !ReferenceEquals(_demTex, demTex)
+            || MathF.Abs(_demMinY - demMinY) > 1e-4f
+            || MathF.Abs(_demScaleSpan - demScaleSpan) > 1e-4f
+            || MathF.Abs(_demGridRes - demGridRes) > 1e-4f
+            || MathF.Abs(_mapSize - mapSize) > 1e-4f;
+        if (!changed)
+        {
+            return;
+        }
+        _demTex = demTex;
+        _demMinY = demMinY;
+        _demScaleSpan = demScaleSpan;
+        _demGridRes = MathF.Max(1f, demGridRes);
+        _mapSize = MathF.Max(1f, mapSize);
+        if (_intactMaterial is not null)
+        {
+            ApplyDemParams(_intactMaterial);
+        }
+        for (int i = 0; i < _tiles.Count; i++)
+        {
+            if (_tiles[i].TileMaterial is { } mat)
+            {
+                ApplyDemParams(mat);
+            }
+        }
+    }
+
+    private void ApplyDemParams(ShaderMaterial mat)
+    {
+        bool hasDem = _demTex is not null && _demScaleSpan > 0.01f;
+        mat.SetShaderParameter("base_dem_tex", hasDem ? _demTex! : _neutralDemTex!);
+        mat.SetShaderParameter("has_dem_tex", hasDem ? 1f : 0f);
+        mat.SetShaderParameter("dem_min_y", _demMinY);
+        mat.SetShaderParameter("dem_scale_span", _demScaleSpan);
+        mat.SetShaderParameter("dem_grid_res", _demGridRes);
+        mat.SetShaderParameter("map_size", _mapSize);
+    }
+
     private void EnsureSharedShaderResources()
     {
         if (_shader is not null)
@@ -131,13 +177,18 @@ public partial class WorldCityRenderer : Node3D
         _shader = GD.Load<Shader>("res://sion_building.gdshader")
             ?? throw new InvalidOperationException("Failed to load res://sion_building.gdshader");
 
-        var neutralImg = Image.CreateEmpty(1, 1, false, Image.Format.R8);
+        var neutralImg = Image.CreateEmpty(1, 1, false, Image.Format.Rg8);
         neutralImg.SetPixel(0, 0, new Color(0f, 0f, 0f, 1f));
         _neutralDamageTex = ImageTexture.CreateFromImage(neutralImg);
+
+        var neutralDemImg = Image.CreateEmpty(1, 1, false, Image.Format.Rh);
+        neutralDemImg.SetPixel(0, 0, new Color(0f, 0f, 0f, 1f));
+        _neutralDemTex = ImageTexture.CreateFromImage(neutralDemImg);
 
         _intactMaterial = new ShaderMaterial { Shader = _shader };
         _intactMaterial.SetShaderParameter("damage_tex", _neutralDamageTex);
         _intactMaterial.SetShaderParameter("has_damage_tex", 0f);
+        ApplyDemParams(_intactMaterial);
     }
 
     private void SyncInternal(SionMapData sionMap, SionCityDestructionState? destruction, Vector3 camPos)
@@ -378,7 +429,7 @@ public partial class WorldCityRenderer : Node3D
         for (int i = 0; i < bldgIds.Count; i++)
         {
             ushort bid = (ushort)bldgIds[i];
-            if (destruction.GetDamagedMask(bid) != 0UL)
+            if (destruction.HasAnyZoneDamage(bid))
             {
                 anyDamaged = true;
                 break;
@@ -393,35 +444,80 @@ public partial class WorldCityRenderer : Node3D
 
         if (t.DamageImg is null)
         {
-            t.DamageImg = Image.CreateEmpty(64, 64, false, Image.Format.R8);
+            t.DamageImg = Image.CreateEmpty(64, 64, false, Image.Format.Rg8);
             t.DamageTex = ImageTexture.CreateFromImage(t.DamageImg);
             t.TileMaterial = new ShaderMaterial { Shader = _shader };
             t.TileMaterial.SetShaderParameter("damage_tex", t.DamageTex);
             t.TileMaterial.SetShaderParameter("has_damage_tex", 1f);
+            ApplyDemParams(t.TileMaterial);
         }
 
         t.DamageImg.Fill(new Color(0f, 0f, 0f, 1f));
         for (int i = 0; i < bldgIds.Count; i++)
         {
             ushort bid = (ushort)bldgIds[i];
-            ulong dmgMask = destruction.GetDamagedMask(bid);
-            if (dmgMask == 0UL)
+            if (!destruction.HasAnyZoneDamage(bid))
             {
                 continue;
             }
             var bm = catalog.Buildings[bid];
+            var zones = catalog.GetZonesForBuilding(bid);
             int slotY = Math.Clamp((int)bm.LocalSlot, 0, 63);
             for (int z = 0; z < bm.ZoneCount; z++)
             {
-                if ((dmgMask & (1UL << z)) != 0UL)
+                byte dmgByte = destruction.GetZoneDamageByte(bid, z);
+                if (dmgByte == 0)
                 {
-                    t.DamageImg.SetPixel(z, slotY, new Color(1f, 0f, 0f, 1f));
+                    continue;
                 }
+                int strat = z < zones.Length
+                    ? ResolveStratigraphyClass(in bm, in zones[z])
+                    : ResolveBuildingFallbackStratigraphy(in bm);
+                t.DamageImg.SetPixel(z, slotY, new Color(dmgByte / 255f, strat / 3f, 0f, 1f));
             }
         }
 
         t.DamageTex!.Update(t.DamageImg);
         t.Instance.MaterialOverride = t.TileMaterial;
+    }
+
+    private static int ResolveStratigraphyClass(in CgaBuildingMeta bm, in CgaZoneMeta zm)
+    {
+        if (zm.MaterialClass == CgaMaterialClass.Concrete ||
+            zm.MaterialClass == CgaMaterialClass.Steel ||
+            bm.MicroZone == CgaMicroZone.Ronquoz)
+        {
+            return 2; // Concrete / Industrial -> aggregate + rebar
+        }
+        if (zm.MaterialClass == CgaMaterialClass.FortressStone ||
+            bm.MicroZone == CgaMicroZone.Fortress)
+        {
+            return 3; // Fortress / Clavau stone -> gneiss / dry-stone fissures
+        }
+        if (bm.MicroZone == CgaMicroZone.OldTown ||
+            bm.MicroZone == CgaMicroZone.Civic ||
+            bm.MicroZone == CgaMicroZone.Clavau)
+        {
+            return 0; // OldTown / Civic / Clavau crepi -> moellons Alpine rubble-stone + lime mortar
+        }
+        return 1; // Suburban / Vissigen / Residential -> Swiss terracotta hollow clay brick (Backstein)
+    }
+
+    private static int ResolveBuildingFallbackStratigraphy(in CgaBuildingMeta bm)
+    {
+        if (bm.ArchStyle == CgaArchStyle.Industrial || bm.MicroZone == CgaMicroZone.Ronquoz)
+        {
+            return 2;
+        }
+        if (bm.ArchStyle == CgaArchStyle.Fortress || bm.MicroZone == CgaMicroZone.Fortress)
+        {
+            return 3;
+        }
+        if (bm.MicroZone == CgaMicroZone.OldTown || bm.MicroZone == CgaMicroZone.Civic || bm.MicroZone == CgaMicroZone.Clavau)
+        {
+            return 0;
+        }
+        return 1;
     }
 
     private ArrayMesh BuildInitialRcgaTileMesh(
