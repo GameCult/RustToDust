@@ -456,5 +456,98 @@ namespace RustToDust.Tests
             Assert.Equal(0UL, client.ViewState.SionCity!.GetCollapsedMask(histBldg.BuildingId));
             Assert.Equal(0UL, client.ViewState.SionCity!.GetCollapsedMask(nearBldg.BuildingId));
         }
+
+        [Fact]
+        public void EnsureBuildingTileResident_PreservesLiveColliderWhenFreeBodySlotsIsOne()
+        {
+            var sion = SionMapLoader.Load();
+            var city = new SionCityDestructionState(sion.CityCatalog!);
+            var sampleBldg = city.Catalog.Buildings.First(b => b.ZoneCount >= 4);
+            int tx = sampleBldg.Tx;
+            int tz = sampleBldg.Tz;
+
+            using var world = new Box3DSoaWorld(capacity: 2, gravityX: 0f, gravityY: -20f, gravityZ: 0f);
+            var sync = new Box3DPhysicsTileSync();
+
+            Assert.True(sync.EnsureBuildingTileResident(world, city, tx, tz));
+            Assert.True(sync.TryGetResidentBuildingHandle(tx, tz, out _));
+            Assert.Equal(1, sync.ResidentBuildingTileCount);
+            Assert.Equal(1, world.FreeBodySlots);
+
+            // Trigger a fracture so the tile becomes dirty and needs a rebuild while FreeBodySlots == 1
+            ulong firstBit = 1UL;
+            Assert.True(city.ApplyFractureState(sampleBldg.BuildingId, firstBit, firstBit));
+            Assert.True(city.HasCollapsedBuildingsInTile(tx, tz));
+
+            // Rebuild must refuse cleanly and preserve the live resident building collider rather than stripping it
+            Assert.False(sync.EnsureBuildingTileResident(world, city, tx, tz));
+            Assert.True(sync.TryGetResidentBuildingHandle(tx, tz, out _));
+            Assert.Equal(1, sync.ResidentBuildingTileCount);
+            Assert.Equal(1, world.FreeBodySlots);
+
+            float cx = 0.5f * (sampleBldg.BoundsMin.X + sampleBldg.BoundsMax.X);
+            float cz = 0.5f * (sampleBldg.BoundsMin.Z + sampleBldg.BoundsMax.Z);
+            var rayHit = world.CastRayClosest((cx, sampleBldg.RoofY + 10f, cz), (0f, -80f, 0f));
+            ulong expectedStableId = Box3DPhysicsTileSync.BuildingTileStableIdBase + (ulong)(tz * SionCityCatalog.TileGrid + tx);
+            Assert.True(rayHit.Hit && rayHit.StableId == expectedStableId,
+                $"Expected live collider to remain active at FreeBodySlots==1 (Hit={rayHit.Hit}, StableId={rayHit.StableId})");
+        }
+
+        [Fact]
+        public void HeavyTile_RebuildFilteredRenderArrays_UnderBudgetMs()
+        {
+            var sion = SionMapLoader.Load();
+            var catalog = sion.CityCatalog!;
+            var city = new SionCityDestructionState(catalog);
+
+            // Pick the heaviest building tile in Sion (typically tile (1,2) with 43 buildings)
+            int heavyTx = 0;
+            int heavyTz = 0;
+            int maxBldgs = -1;
+            for (int tz = 0; tz < SionCityCatalog.TileGrid; tz++)
+            {
+                for (int tx = 0; tx < SionCityCatalog.TileGrid; tx++)
+                {
+                    int cnt = catalog.GetBuildingIdsForTile(tx, tz).Count;
+                    if (cnt > maxBldgs)
+                    {
+                        maxBldgs = cnt;
+                        heavyTx = tx;
+                        heavyTz = tz;
+                    }
+                }
+            }
+            Assert.True(maxBldgs >= 20, $"Expected heavy tile with >= 20 buildings, got {maxBldgs}");
+            Assert.True(catalog.TryGetTileGeometry(heavyTx, heavyTz, out var tile) && tile is not null);
+
+            // Warm unpacked cache once (initial tile load)
+            var unpacked = tile!.GetOrBuildUnpackedRenderTile();
+            Assert.True(unpacked.Positions.Length > 0);
+
+            ushort bid = (ushort)catalog.GetBuildingIdsForTile(heavyTx, heavyTz)[0];
+            city.ApplyFractureState(bid, 1UL, 1UL);
+
+            // Benchmark warm filtered array copy (exact work done on collapse rebuild)
+            tile.CountActiveRenderGeometry(city.GetCollapsedMask, out int tv, out int ti, out bool hasCol);
+            Assert.True(hasCol);
+            var pos = new Vector3[tv];
+            var norm = new Vector3[tv];
+            var uv = new Vector2[tv];
+            var col = new Vector4[tv];
+            var idx = new int[ti];
+
+            // Warmup JIT
+            tile.CopyFilteredRenderArrays(city.GetCollapsedMask, pos, norm, uv, col, idx);
+
+            const int iters = 10;
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            for (int i = 0; i < iters; i++)
+            {
+                tile.CountActiveRenderGeometry(city.GetCollapsedMask, out int vCnt, out int iCnt, out _);
+                tile.CopyFilteredRenderArrays(city.GetCollapsedMask, pos.AsSpan(0, vCnt), norm.AsSpan(0, vCnt), uv.AsSpan(0, vCnt), col.AsSpan(0, vCnt), idx.AsSpan(0, iCnt));
+            }
+            double avgMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency / iters;
+            Assert.True(avgMs < 0.8, $"Expected heavy tile ({heavyTx},{heavyTz}, bldgs={maxBldgs}) filtered rebuild < 0.8ms, got {avgMs:F3}ms");
+        }
     }
 }

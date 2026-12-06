@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using Godot;
 using RustToDust.Core;
 
@@ -57,6 +58,7 @@ public partial class WorldCityRenderer : Node3D
         public int BuiltRenderVer = -1;
         public int SyncedDamageVer = -1;
         public bool HasCollapsedZones;
+        public bool UsingNearMaterial;
         public Image? DamageImg;
         public ImageTexture? DamageTex;
         public ShaderMaterial? TileMaterial;
@@ -133,12 +135,13 @@ public partial class WorldCityRenderer : Node3D
             {
                 var t = _tiles[i];
                 int curVer = destruction is not null ? destruction.TileRenderVersions[t.TileIdx] : 0;
-                if (t.HasCollapsedZones || t.BuiltRenderVer != curVer)
+                if (t.HasCollapsedZones || curVer != 0 || t.BuiltRenderVer != curVer)
                 {
                     t.BuiltRenderVer = -1;
                     t.HasCollapsedZones = false;
                 }
                 t.SyncedDamageVer = -1;
+                t.UsingNearMaterial = false;
                 t.Instance.MaterialOverride = _intactMaterial;
             }
         }
@@ -169,8 +172,9 @@ public partial class WorldCityRenderer : Node3D
             int curRenderVer = destruction is not null ? destruction.TileRenderVersions[t.TileIdx] : 0;
             int curDamageVer = destruction is not null ? destruction.TileDamageVersions[t.TileIdx] : 0;
 
+            bool tileHasCollapse = destruction is not null && destruction.HasCollapsedBuildingsInTile(t.Tx, t.Tz);
             bool needsRcgaRebuild = t.RcgaMesh is not null && t.BuiltRenderVer != curRenderVer;
-            bool nearLod = d2 <= lod1Sq || t.HasCollapsedZones || needsRcgaRebuild;
+            bool nearLod = d2 <= lod1Sq || t.HasCollapsedZones || tileHasCollapse || needsRcgaRebuild;
 
             if (nearLod)
             {
@@ -198,6 +202,13 @@ public partial class WorldCityRenderer : Node3D
                     t.Instance.Mesh = t.RcgaMesh;
                 }
                 lod1Count++;
+
+                if (destruction is not null && (curDamageVer != t.SyncedDamageVer || !t.UsingNearMaterial))
+                {
+                    UpdateTileDamageMaterial(catalog, t, destruction);
+                    t.SyncedDamageVer = curDamageVer;
+                    t.UsingNearMaterial = true;
+                }
             }
             else
             {
@@ -212,13 +223,12 @@ public partial class WorldCityRenderer : Node3D
                 {
                     t.Instance.Mesh = t.Lod2Mesh;
                 }
+                if (t.UsingNearMaterial || !ReferenceEquals(t.Instance.MaterialOverride, _intactMaterial))
+                {
+                    t.Instance.MaterialOverride = _intactMaterial;
+                    t.UsingNearMaterial = false;
+                }
                 lod2Count++;
-            }
-
-            if (destruction is not null && curDamageVer != t.SyncedDamageVer)
-            {
-                UpdateTileDamageMaterial(catalog, t, destruction);
-                t.SyncedDamageVer = curDamageVer;
             }
 
             if (!t.Instance.Visible)
@@ -395,33 +405,11 @@ public partial class WorldCityRenderer : Node3D
             return outMesh;
         }
 
-        var bldgs = tile.Buildings;
-        var slices = tile.Slices;
-        var srcVerts = tile.Vertices;
-        var srcIdx = tile.Indices;
+        Func<ushort, ulong> getCollapsed = destruction is not null
+            ? destruction.GetCollapsedMask
+            : static _ => 0UL;
 
-        int totalVerts = 0;
-        int totalIndices = 0;
-        for (int b = 0; b < bldgs.Length; b++)
-        {
-            ref readonly var bh = ref bldgs[b];
-            ulong collapsed = destruction is not null ? destruction.GetCollapsedMask(bh.BuildingId) : 0UL;
-            if (collapsed != 0UL)
-            {
-                hasCollapsed = true;
-            }
-            for (int z = 0; z < bh.ZoneCount; z++)
-            {
-                if ((collapsed & (1UL << z)) != 0UL)
-                {
-                    continue;
-                }
-                ref readonly var sl = ref slices[bh.FirstZoneSliceIndex + z];
-                totalVerts += sl.RenderVertCount;
-                totalIndices += sl.RenderIndexCount;
-            }
-        }
-
+        tile.CountActiveRenderGeometry(getCollapsed, out int totalVerts, out int totalIndices, out hasCollapsed);
         if (totalVerts == 0 || totalIndices == 0)
         {
             return outMesh;
@@ -433,47 +421,13 @@ public partial class WorldCityRenderer : Node3D
         var colors = new Color[totalVerts];
         var indices = new int[totalIndices];
 
-        int vCursor = 0;
-        int iCursor = 0;
-
-        for (int b = 0; b < bldgs.Length; b++)
-        {
-            ref readonly var bh = ref bldgs[b];
-            ulong collapsed = destruction is not null ? destruction.GetCollapsedMask(bh.BuildingId) : 0UL;
-            for (int z = 0; z < bh.ZoneCount; z++)
-            {
-                if ((collapsed & (1UL << z)) != 0UL)
-                {
-                    continue;
-                }
-                ref readonly var sl = ref slices[bh.FirstZoneSliceIndex + z];
-                int baseV = vCursor;
-
-                for (int vi = 0; vi < sl.RenderVertCount; vi++)
-                {
-                    ref readonly var pv = ref srcVerts[sl.RenderVertOffset + vi];
-                    var p = tile.DecodePosition(in bh, in pv);
-                    var n = RcgaTileGeometry.DecodeOctNormal(pv.OctNx, pv.OctNy);
-                    positions[vCursor] = new Vector3(p.X, p.Y, p.Z);
-                    normals[vCursor] = new Vector3(n.X, n.Y, n.Z);
-                    uvs[vCursor] = new Vector2(pv.Qu * SionCityCatalog.UvScale, pv.Qv * SionCityCatalog.UvScale);
-                    colors[vCursor] = new Color(
-                        pv.ZoneIndex / 255f,
-                        pv.MaterialPaletteId / 255f,
-                        pv.EdgeWearAo / 255f,
-                        pv.BldgLocalSlot / 255f);
-                    vCursor++;
-                }
-
-                // RCGA triangles are CCW outward; Godot Spatial cull_back requires CW front-face winding.
-                for (int ii = 0; ii + 2 < sl.RenderIndexCount; ii += 3)
-                {
-                    indices[iCursor++] = baseV + srcIdx[sl.RenderIndexOffset + ii];
-                    indices[iCursor++] = baseV + srcIdx[sl.RenderIndexOffset + ii + 2];
-                    indices[iCursor++] = baseV + srcIdx[sl.RenderIndexOffset + ii + 1];
-                }
-            }
-        }
+        tile.CopyFilteredRenderArrays(
+            getCollapsed,
+            MemoryMarshal.Cast<Vector3, System.Numerics.Vector3>(positions),
+            MemoryMarshal.Cast<Vector3, System.Numerics.Vector3>(normals),
+            MemoryMarshal.Cast<Vector2, System.Numerics.Vector2>(uvs),
+            MemoryMarshal.Cast<Color, System.Numerics.Vector4>(colors),
+            indices);
 
         var arrays = new Godot.Collections.Array();
         arrays.Resize((int)Mesh.ArrayType.Max);

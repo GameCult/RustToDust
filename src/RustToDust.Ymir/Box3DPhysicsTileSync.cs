@@ -220,6 +220,12 @@ namespace RustToDust.Ymir
                 return false;
             }
 
+            city.Catalog.BuildTileCollisionMesh(tx, tz, city.GetCollapsedMask, _scratchBuildingVerts, _scratchBuildingIndices);
+            if (_scratchBuildingIndices.Count >= 3 && world.FreeBodySlots < 2)
+            {
+                return false;
+            }
+
             if (_buildingResidentFlags[idx])
             {
                 world.RemoveBody(_buildingHandles[idx]);
@@ -228,13 +234,8 @@ namespace RustToDust.Ymir
                 ResidentBuildingTileCount--;
             }
 
-            city.Catalog.BuildTileCollisionMesh(tx, tz, city.GetCollapsedMask, _scratchBuildingVerts, _scratchBuildingIndices);
             if (_scratchBuildingIndices.Count >= 3)
             {
-                if (world.FreeBodySlots < 2)
-                {
-                    return false;
-                }
                 var handle = world.AddStaticMesh(
                     BuildingTileStableIdBase + (ulong)idx,
                     (0f, 0f, 0f),
@@ -429,8 +430,8 @@ namespace RustToDust.Ymir
         public void EnsureBuildingTilesAlongRay(
             Box3DSoaWorld world,
             SionCityDestructionState? city,
-            float ox, float oz,
-            float dx, float dz,
+            float ox, float oy, float oz,
+            float dx, float dy, float dz,
             float maxDistance)
         {
             if (city is null || maxDistance <= 0f)
@@ -470,7 +471,10 @@ namespace RustToDust.Ymir
             const int maxSteps = grid * 2 + 4;
             for (int iter = 0; iter < maxSteps; iter++)
             {
-                EnsureBuildingTileResident(world, city, tx, tz);
+                if (city.TileHasIntactBuildingIntersectingRay(tx, tz, ox, oy, oz, dx, dy, dz, maxDistance))
+                {
+                    EnsureBuildingTileResident(world, city, tx, tz);
+                }
                 if (tx == endTx && tz == endTz)
                 {
                     break;
@@ -496,7 +500,8 @@ namespace RustToDust.Ymir
                 }
             }
 
-            if ((uint)endTx < grid && (uint)endTz < grid)
+            if ((uint)endTx < grid && (uint)endTz < grid &&
+                city.TileHasIntactBuildingIntersectingRay(endTx, endTz, ox, oy, oz, dx, dy, dz, maxDistance))
             {
                 EnsureBuildingTileResident(world, city, endTx, endTz);
             }

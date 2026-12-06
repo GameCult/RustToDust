@@ -1936,7 +1936,7 @@ namespace RustToDust.Core
                     bHalfX = 0.5f * (activeCenterBldg.BoundsMax.X - activeCenterBldg.BoundsMin.X);
                     bHalfZ = 0.5f * (activeCenterBldg.BoundsMax.Z - activeCenterBldg.BoundsMin.Z);
                 }
-                else if (SionMap.TryGetBuildingAt(x, z, 0f, out var centerBldg))
+                else if (SionCity is null && SionMap.TryGetBuildingAt(x, z, 0f, out var centerBldg))
                 {
                     refRoofY = centerBldg.RoofY;
                     isSingleHouse = centerBldg.Class == "Gebaeude Einzelhaus";

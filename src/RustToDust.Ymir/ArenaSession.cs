@@ -554,34 +554,151 @@ namespace RustToDust.Ymir
                 return false;
             }
 
-            if (State.SionMap is { } sionMap &&
-                sionMap.IntersectsAnyBuildingAabb(ax, ay, az, dir.X, dir.Y, dir.Z, dist))
+            if (State.SionCity is { } sionCity)
             {
-                _tileSync.EnsureBuildingTilesAlongRay(_world, State.SionCity, ax, az, dir.X, dir.Z, dist);
-                Vector3 castOrigin = new(ax, ay, az);
-                float remaining = dist;
-                for (int hop = 0; hop < 4 && remaining > 0.25f; hop++)
+                if (sionCity.IntersectsAnyBuildingAabb(ax, ay, az, dir.X, dir.Y, dir.Z, dist))
                 {
-                    var hit = _world.CastRayClosest(
-                        (castOrigin.X, castOrigin.Y, castOrigin.Z),
-                        (dir.X * remaining, dir.Y * remaining, dir.Z * remaining));
-                    if (!hit.Hit)
-                    {
-                        break;
-                    }
-                    if (IsStaticWorldStableId(hit.StableId))
-                    {
-                        return false;
-                    }
-
-                    var hitPt = new Vector3(hit.Point.X, hit.Point.Y, hit.Point.Z);
-                    float step = Vector3.Distance(castOrigin, hitPt) + 0.25f;
-                    castOrigin += dir * step;
-                    remaining -= step;
+                    return !IsRayBlockedByBuildingTiles(sionCity, ax, ay, az, dir.X, dir.Y, dir.Z, dist);
+                }
+            }
+            else if (State.SionMap is { } sionMap &&
+                     sionMap.IntersectsAnyBuildingAabb(ax, ay, az, dir.X, dir.Y, dir.Z, dist))
+            {
+                _tileSync.EnsureBuildingTilesAlongRay(_world, State.SionCity, ax, ay, az, dir.X, dir.Y, dir.Z, dist);
+                if (CastWorldRayStaticBlocked(ax, ay, az, dir, dist, out _))
+                {
+                    return false;
                 }
             }
 
             return true;
+        }
+
+        private bool CastWorldRayStaticBlocked(float ax, float ay, float az, Vector3 dir, float maxDist, out float hitDist)
+        {
+            Vector3 origin = new(ax, ay, az);
+            Vector3 castOrigin = origin;
+            float remaining = maxDist;
+            for (int hop = 0; hop < 4 && remaining > 0.25f; hop++)
+            {
+                var hit = _world.CastRayClosest(
+                    (castOrigin.X, castOrigin.Y, castOrigin.Z),
+                    (dir.X * remaining, dir.Y * remaining, dir.Z * remaining));
+                if (!hit.Hit)
+                {
+                    break;
+                }
+                var hitPt = new Vector3(hit.Point.X, hit.Point.Y, hit.Point.Z);
+                if (IsStaticWorldStableId(hit.StableId))
+                {
+                    hitDist = Vector3.Distance(origin, hitPt);
+                    return true;
+                }
+
+                float step = Vector3.Distance(castOrigin, hitPt) + 0.25f;
+                castOrigin += dir * step;
+                remaining -= step;
+            }
+            hitDist = maxDist;
+            return false;
+        }
+
+        private bool IsRayBlockedByBuildingTiles(
+            SionCityDestructionState city,
+            float ox, float oy, float oz,
+            float dx, float dy, float dz,
+            float maxDistance)
+        {
+            const int grid = SionCityCatalog.TileGrid;
+            const float tileSize = SionCityCatalog.TileSizeMeters;
+            const float half = grid * tileSize * 0.5f;
+
+            float tMin = 0f;
+            float tMax = maxDistance;
+            if (!SlabTest(ox, dx, -half, half, ref tMin, ref tMax)) return false;
+            if (!SlabTest(oz, dz, -half, half, ref tMin, ref tMax)) return false;
+
+            float sx = ox + dx * tMin;
+            float sz = oz + dz * tMin;
+            int tx = Math.Clamp((int)MathF.Floor((sx + half) / tileSize), 0, grid - 1);
+            int tz = Math.Clamp((int)MathF.Floor((sz + half) / tileSize), 0, grid - 1);
+
+            float ex = ox + dx * tMax;
+            float ez = oz + dz * tMax;
+            int endTx = Math.Clamp((int)MathF.Floor((ex + half) / tileSize), 0, grid - 1);
+            int endTz = Math.Clamp((int)MathF.Floor((ez + half) / tileSize), 0, grid - 1);
+
+            int stepX = dx > 1e-9f ? 1 : (dx < -1e-9f ? -1 : 0);
+            int stepZ = dz > 1e-9f ? 1 : (dz < -1e-9f ? -1 : 0);
+            float tDeltaX = stepX != 0 ? tileSize / MathF.Abs(dx) : float.PositiveInfinity;
+            float tDeltaZ = stepZ != 0 ? tileSize / MathF.Abs(dz) : float.PositiveInfinity;
+
+            float nextBoundaryX = -half + (tx + (stepX > 0 ? 1 : 0)) * tileSize;
+            float nextBoundaryZ = -half + (tz + (stepZ > 0 ? 1 : 0)) * tileSize;
+            float tMaxX = stepX != 0 ? tMin + MathF.Max(0f, (nextBoundaryX - sx) / dx) : float.PositiveInfinity;
+            float tMaxZ = stepZ != 0 ? tMin + MathF.Max(0f, (nextBoundaryZ - sz) / dz) : float.PositiveInfinity;
+
+            var dir = new Vector3(dx, dy, dz);
+            float bestBlockDist = maxDistance;
+            bool blocked = false;
+            const float MaxBuildingOverhangMeters = 64f;
+            const int maxSteps = grid * 2 + 4;
+
+            for (int iter = 0; iter < maxSteps; iter++)
+            {
+                if (city.TileHasIntactBuildingIntersectingRay(tx, tz, ox, oy, oz, dx, dy, dz, bestBlockDist))
+                {
+                    _tileSync.EnsureBuildingTileResident(_world, city, tx, tz);
+                    if (CastWorldRayStaticBlocked(ox, oy, oz, dir, bestBlockDist, out float hitDist))
+                    {
+                        blocked = true;
+                        if (hitDist < bestBlockDist)
+                        {
+                            bestBlockDist = hitDist;
+                        }
+                    }
+                }
+
+                if (tx == endTx && tz == endTz)
+                {
+                    break;
+                }
+
+                float curT;
+                if (tMaxX <= tMaxZ)
+                {
+                    curT = tMaxX;
+                    tMaxX += tDeltaX;
+                    tx += stepX;
+                }
+                else
+                {
+                    curT = tMaxZ;
+                    tMaxZ += tDeltaZ;
+                    tz += stepZ;
+                }
+
+                if ((uint)tx >= grid || (uint)tz >= grid || curT > tMax)
+                {
+                    break;
+                }
+                if (blocked && curT > bestBlockDist + MaxBuildingOverhangMeters)
+                {
+                    return true;
+                }
+            }
+
+            if (!blocked && (uint)endTx < grid && (uint)endTz < grid &&
+                city.TileHasIntactBuildingIntersectingRay(endTx, endTz, ox, oy, oz, dx, dy, dz, bestBlockDist))
+            {
+                _tileSync.EnsureBuildingTileResident(_world, city, endTx, endTz);
+                if (CastWorldRayStaticBlocked(ox, oy, oz, dir, bestBlockDist, out _))
+                {
+                    return true;
+                }
+            }
+
+            return blocked;
         }
 
         private bool IntersectsAnyStaticBox(float ox, float oy, float oz, float dx, float dy, float dz, float maxDist)
@@ -3662,7 +3779,7 @@ namespace RustToDust.Ymir
         {
             if (State.SionCity is { } city)
             {
-                _tileSync.EnsureBuildingTilesAlongRay(_world, city, origin.X, origin.Z, dir.X, dir.Z, distance);
+                _tileSync.EnsureBuildingTilesAlongRay(_world, city, origin.X, origin.Y, origin.Z, dir.X, dir.Y, dir.Z, distance);
             }
         }
 

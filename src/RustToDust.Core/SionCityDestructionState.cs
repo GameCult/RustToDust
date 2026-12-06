@@ -9,6 +9,7 @@ namespace RustToDust.Core
         public ulong CollapsedMask { get; set; }
         public ulong DamagedMask { get; set; }
         public float[]? ZoneHp { get; set; }
+        public float EmittedRubbleHeight { get; set; }
     }
 
     /// <summary>
@@ -31,6 +32,7 @@ namespace RustToDust.Core
         private readonly int[] _tileColVersions = new int[SionCityCatalog.TileCount];
         private readonly int[] _tileRenderVersions = new int[SionCityCatalog.TileCount];
         private readonly int[] _tileDamageVersions = new int[SionCityCatalog.TileCount];
+        private readonly bool[] _tileHasCollapsed = new bool[SionCityCatalog.TileCount];
 
         public SionCityDestructionState(SionCityCatalog catalog)
         {
@@ -261,6 +263,7 @@ namespace RustToDust.Core
                         {
                             _tileColVersions[tileIdx]++;
                             _tileRenderVersions[tileIdx]++;
+                            _tileHasCollapsed[tileIdx] = true;
                         }
 
                         bool maskChanged = nextCollapsed != prevCollapsed || nextDamaged != prevDamaged;
@@ -284,7 +287,7 @@ namespace RustToDust.Core
 
                             if (newlyCollapsed != 0UL && outRubbleStamps is not null)
                             {
-                                EmitRubbleStampsForNewlyCollapsed(in b, zones, newlyCollapsed, nextCollapsed == allMask, outRubbleStamps);
+                                EmitRubbleStampsForNewlyCollapsed(in b, zones, newlyCollapsed, nextCollapsed == allMask, state!, outRubbleStamps);
                             }
                         }
                     }
@@ -299,8 +302,16 @@ namespace RustToDust.Core
             ReadOnlySpan<CgaZoneMeta> zones,
             ulong newlyCollapsed,
             bool fullyCollapsed,
+            BuildingDamageState state,
             List<TerrainStampEvent> outRubbleStamps)
         {
+            const float MaxRubblePerBuildingMeters = 1.05f;
+            float remainingRubbleBudget = MathF.Max(0f, MaxRubblePerBuildingMeters - state.EmittedRubbleHeight);
+            if (remainingRubbleBudget < 0.12f)
+            {
+                return;
+            }
+
             Vector3 sumPos = Vector3.Zero;
             float totalMass = 0f;
             float minX = float.PositiveInfinity, maxX = float.NegativeInfinity;
@@ -342,9 +353,11 @@ namespace RustToDust.Core
             float halfSpanX = 0.5f * (maxX - minX);
             float halfSpanZ = 0.5f * (maxZ - minZ);
             float radius = Math.Clamp(MathF.Max(halfSpanX, halfSpanZ) * 0.92f, 3.0f, 15.0f);
-            float heightDelta = fullyCollapsed
-                ? Math.Clamp(0.65f + MathF.Min(0.45f, (b.RoofY - b.GroundY) * 0.025f), 0.55f, 1.10f)
+            float rawDelta = fullyCollapsed
+                ? Math.Clamp(0.65f + MathF.Min(0.45f, (b.RoofY - b.GroundY) * 0.025f), 0.55f, 1.05f)
                 : Math.Clamp(0.45f + groundZoneHits * 0.08f, 0.45f, 0.95f);
+            float heightDelta = MathF.Min(rawDelta, remainingRubbleBudget);
+            state.EmittedRubbleHeight += heightDelta;
 
             outRubbleStamps.Add(new TerrainStampEvent
             {
@@ -419,6 +432,10 @@ namespace RustToDust.Core
             {
                 _tileColVersions[tileIdx]++;
                 _tileRenderVersions[tileIdx]++;
+                if (nextCollapsed != 0UL)
+                {
+                    _tileHasCollapsed[tileIdx] = true;
+                }
             }
             _tileDamageVersions[tileIdx]++;
             RenderVersion++;
@@ -465,10 +482,147 @@ namespace RustToDust.Core
             }
 
             _buildings.Clear();
+            Array.Clear(_tileHasCollapsed);
             if (anyChanged)
             {
                 RenderVersion++;
             }
+        }
+
+        public bool HasCollapsedBuildingsInTile(int tx, int tz) =>
+            (uint)tx < SionCityCatalog.TileGrid &&
+            (uint)tz < SionCityCatalog.TileGrid &&
+            _tileHasCollapsed[tz * SionCityCatalog.TileGrid + tx];
+
+        public bool TileHasIntactBuildingIntersectingRay(
+            int tx, int tz,
+            float ox, float oy, float oz,
+            float dx, float dy, float dz,
+            float maxDistance)
+        {
+            var ids = _catalog.GetBuildingIdsForTile(tx, tz);
+            for (int i = 0; i < ids.Count; i++)
+            {
+                ushort bId = (ushort)ids[i];
+                if (IsBuildingFullyCollapsed(bId))
+                {
+                    continue;
+                }
+                var b = _catalog.Buildings[bId];
+                if (RayIntersectsAabb(ox, oy, oz, dx, dy, dz, maxDistance, b.BoundsMin, b.BoundsMax))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public bool IntersectsAnyBuildingAabb(
+            float ox, float oy, float oz,
+            float dx, float dy, float dz,
+            float maxDistance)
+        {
+            if (_catalog.Buildings.Count == 0 || maxDistance <= 0f)
+            {
+                return false;
+            }
+
+            float tMin = 0f;
+            float tMax = maxDistance;
+            if (!SlabClip1D(ox, dx, -ArenaHalfExtent, ArenaHalfExtent, ref tMin, ref tMax)) return false;
+            if (!SlabClip1D(oz, dz, -ArenaHalfExtent, ArenaHalfExtent, ref tMin, ref tMax)) return false;
+
+            float sx = ox + dx * tMin;
+            float sz = oz + dz * tMin;
+            WorldToCell(sx, sz, out int cx, out int cz);
+
+            float ex = ox + dx * tMax;
+            float ez = oz + dz * tMax;
+            WorldToCell(ex, ez, out int endCx, out int endCz);
+
+            int stepX = dx > 1e-9f ? 1 : (dx < -1e-9f ? -1 : 0);
+            int stepZ = dz > 1e-9f ? 1 : (dz < -1e-9f ? -1 : 0);
+            float tDeltaX = stepX != 0 ? SpatialCellSize / MathF.Abs(dx) : float.PositiveInfinity;
+            float tDeltaZ = stepZ != 0 ? SpatialCellSize / MathF.Abs(dz) : float.PositiveInfinity;
+
+            float nextBx = -ArenaHalfExtent + (cx + (stepX > 0 ? 1 : 0)) * SpatialCellSize;
+            float nextBz = -ArenaHalfExtent + (cz + (stepZ > 0 ? 1 : 0)) * SpatialCellSize;
+            float tMaxX = stepX != 0 ? tMin + MathF.Max(0f, (nextBx - sx) / dx) : float.PositiveInfinity;
+            float tMaxZ = stepZ != 0 ? tMin + MathF.Max(0f, (nextBz - sz) / dz) : float.PositiveInfinity;
+
+            const int maxSteps = SpatialGridRes * 2 + 4;
+            for (int iter = 0; iter < maxSteps; iter++)
+            {
+                ushort[] list = _cellBuildings[cz * SpatialGridRes + cx];
+                for (int i = 0; i < list.Length; i++)
+                {
+                    ushort bId = list[i];
+                    if (IsBuildingFullyCollapsed(bId))
+                    {
+                        continue;
+                    }
+                    var b = _catalog.Buildings[bId];
+                    if (RayIntersectsAabb(ox, oy, oz, dx, dy, dz, maxDistance, b.BoundsMin, b.BoundsMax))
+                    {
+                        return true;
+                    }
+                }
+
+                if (cx == endCx && cz == endCz)
+                {
+                    break;
+                }
+
+                float curT;
+                if (tMaxX <= tMaxZ)
+                {
+                    curT = tMaxX;
+                    tMaxX += tDeltaX;
+                    cx += stepX;
+                }
+                else
+                {
+                    curT = tMaxZ;
+                    tMaxZ += tDeltaZ;
+                    cz += stepZ;
+                }
+
+                if ((uint)cx >= SpatialGridRes || (uint)cz >= SpatialGridRes || curT > tMax)
+                {
+                    break;
+                }
+            }
+
+            return false;
+        }
+
+        public static bool RayIntersectsAabb(
+            float ox, float oy, float oz,
+            float dx, float dy, float dz,
+            float maxDistance,
+            Vector3 min, Vector3 max)
+        {
+            float tMin = 0f;
+            float tMax = maxDistance;
+            if (!SlabClip1D(ox, dx, min.X, max.X, ref tMin, ref tMax)) return false;
+            if (!SlabClip1D(oy, dy, min.Y, max.Y, ref tMin, ref tMax)) return false;
+            if (!SlabClip1D(oz, dz, min.Z, max.Z, ref tMin, ref tMax)) return false;
+            return tMax >= tMin;
+        }
+
+        private static bool SlabClip1D(float o, float d, float minB, float maxB, ref float tMin, ref float tMax)
+        {
+            if (MathF.Abs(d) < 1e-8f)
+            {
+                return o >= minB && o <= maxB;
+            }
+            float invD = 1f / d;
+            float t1 = (minB - o) * invD;
+            float t2 = (maxB - o) * invD;
+            if (t1 > t2) (t1, t2) = (t2, t1);
+            if (t1 > tMin) tMin = t1;
+            if (t2 < tMax) tMax = t2;
+            return tMax >= tMin;
         }
 
         /// <summary>

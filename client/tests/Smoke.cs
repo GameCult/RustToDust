@@ -1948,7 +1948,11 @@ public partial class Smoke : Node
         // Verify runtime building collapse rebuilds ONLY that tile & converts footprint to walkable rubble
         if (sionState.SionCity is { } sionCity)
         {
-            var bldg = sionCity.Catalog.Buildings.First(b => b.MicroZone == CgaMicroZone.OldTown && b.ZoneCount >= 6);
+            var bldg = sionCity.Catalog.Buildings.First(b =>
+                b.MicroZone == CgaMicroZone.OldTown &&
+                b.ZoneCount >= 6 &&
+                MathF.Abs(b.BoundsMin.X) < 350f &&
+                MathF.Abs(b.BoundsMin.Z) < 350f);
             var hitPt = new System.Numerics.Vector3(
                 0.5f * (bldg.BoundsMin.X + bldg.BoundsMax.X),
                 bldg.GroundY + 2.0f,
@@ -1968,7 +1972,9 @@ public partial class Smoke : Node
             if (_main.WorldCity.ActiveLod1TileCount > 0 &&
                 hitPt.X * hitPt.X + hitPt.Z * hitPt.Z < 400f * 400f)
             {
-                Check(_main.WorldCity.TileRebuilds >= prevRebuilds, "Expected WorldCityRenderer tile rebuild tracking");
+                Check(_main.WorldCity.TileRebuilds > prevRebuilds, "Expected WorldCityRenderer tile rebuild tracking");
+                Check(_main.WorldCity.LastRebuildMs < 0.8,
+                    $"Expected WorldCityRenderer cached collapse rebuild < 0.8ms, got {_main.WorldCity.LastRebuildMs:F3}ms");
             }
             Check(fracs.Count > 0, "Expected SionCityDestructionState.ApplyBlastDamage to emit BuildingFractureEvent in Smoke");
 

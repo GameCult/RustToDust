@@ -127,8 +127,33 @@ namespace RustToDust.Core
         int ColIndexOffset,
         int ColIndexCount);
 
+    public sealed class UnpackedRcgaRenderTile
+    {
+        public UnpackedRcgaRenderTile(
+            Vector3[] positions,
+            Vector3[] normals,
+            Vector2[] uvs,
+            Vector4[] colorsRgba,
+            int[] cwLocalIndices)
+        {
+            Positions = positions;
+            Normals = normals;
+            Uvs = uvs;
+            ColorsRgba = colorsRgba;
+            CwLocalIndices = cwLocalIndices;
+        }
+
+        public Vector3[] Positions { get; }
+        public Vector3[] Normals { get; }
+        public Vector2[] Uvs { get; }
+        public Vector4[] ColorsRgba { get; }
+        public int[] CwLocalIndices { get; }
+    }
+
     public sealed class RcgaTileGeometry
     {
+        private UnpackedRcgaRenderTile? _unpackedRender;
+
         internal RcgaTileGeometry(
             int tx,
             int tz,
@@ -151,6 +176,152 @@ namespace RustToDust.Core
         public RcgaZoneSlice[] Slices { get; }
         public RcgaPackedVertex[] Vertices { get; }
         public ushort[] Indices { get; }
+
+        public UnpackedRcgaRenderTile GetOrBuildUnpackedRenderTile()
+        {
+            var cached = _unpackedRender;
+            if (cached is not null)
+            {
+                return cached;
+            }
+
+            int totalVerts = 0;
+            int totalIndices = 0;
+            for (int b = 0; b < Buildings.Length; b++)
+            {
+                ref readonly var bh = ref Buildings[b];
+                for (int z = 0; z < bh.ZoneCount; z++)
+                {
+                    ref readonly var sl = ref Slices[bh.FirstZoneSliceIndex + z];
+                    totalVerts += sl.RenderVertCount;
+                    totalIndices += sl.RenderIndexCount;
+                }
+            }
+
+            var pos = new Vector3[totalVerts];
+            var norm = new Vector3[totalVerts];
+            var uv = new Vector2[totalVerts];
+            var col = new Vector4[totalVerts];
+            var idx = new int[totalIndices];
+
+            int vCursor = 0;
+            int iCursor = 0;
+            for (int b = 0; b < Buildings.Length; b++)
+            {
+                ref readonly var bh = ref Buildings[b];
+                for (int z = 0; z < bh.ZoneCount; z++)
+                {
+                    ref readonly var sl = ref Slices[bh.FirstZoneSliceIndex + z];
+                    for (int vi = 0; vi < sl.RenderVertCount; vi++)
+                    {
+                        ref readonly var pv = ref Vertices[sl.RenderVertOffset + vi];
+                        pos[vCursor] = DecodePosition(in bh, in pv);
+                        norm[vCursor] = DecodeOctNormal(pv.OctNx, pv.OctNy);
+                        uv[vCursor] = new Vector2(pv.Qu * SionCityCatalog.UvScale, pv.Qv * SionCityCatalog.UvScale);
+                        col[vCursor] = new Vector4(
+                            pv.ZoneIndex / 255f,
+                            pv.MaterialPaletteId / 255f,
+                            pv.EdgeWearAo / 255f,
+                            pv.BldgLocalSlot / 255f);
+                        vCursor++;
+                    }
+
+                    // RCGA triangles are CCW outward; store CW front-face winding once.
+                    for (int ii = 0; ii + 2 < sl.RenderIndexCount; ii += 3)
+                    {
+                        idx[iCursor++] = Indices[sl.RenderIndexOffset + ii];
+                        idx[iCursor++] = Indices[sl.RenderIndexOffset + ii + 2];
+                        idx[iCursor++] = Indices[sl.RenderIndexOffset + ii + 1];
+                    }
+                }
+            }
+
+            var built = new UnpackedRcgaRenderTile(pos, norm, uv, col, idx);
+            _unpackedRender = built;
+            return built;
+        }
+
+        public void CountActiveRenderGeometry(
+            Func<ushort, ulong> getCollapsedMask,
+            out int totalVerts,
+            out int totalIndices,
+            out bool hasCollapsed)
+        {
+            totalVerts = 0;
+            totalIndices = 0;
+            hasCollapsed = false;
+            for (int b = 0; b < Buildings.Length; b++)
+            {
+                ref readonly var bh = ref Buildings[b];
+                ulong collapsed = getCollapsedMask(bh.BuildingId);
+                if (collapsed != 0UL)
+                {
+                    hasCollapsed = true;
+                }
+                for (int z = 0; z < bh.ZoneCount; z++)
+                {
+                    if ((collapsed & (1UL << z)) != 0UL)
+                    {
+                        continue;
+                    }
+                    ref readonly var sl = ref Slices[bh.FirstZoneSliceIndex + z];
+                    totalVerts += sl.RenderVertCount;
+                    totalIndices += sl.RenderIndexCount;
+                }
+            }
+        }
+
+        public void CopyFilteredRenderArrays(
+            Func<ushort, ulong> getCollapsedMask,
+            Span<Vector3> outPos,
+            Span<Vector3> outNorm,
+            Span<Vector2> outUv,
+            Span<Vector4> outCol,
+            Span<int> outIndices)
+        {
+            var unpacked = GetOrBuildUnpackedRenderTile();
+            var srcPos = unpacked.Positions;
+            var srcNorm = unpacked.Normals;
+            var srcUv = unpacked.Uvs;
+            var srcCol = unpacked.ColorsRgba;
+            var srcIdx = unpacked.CwLocalIndices;
+
+            int vCursor = 0;
+            int iCursor = 0;
+            int srcVCursor = 0;
+            int srcICursor = 0;
+
+            for (int b = 0; b < Buildings.Length; b++)
+            {
+                ref readonly var bh = ref Buildings[b];
+                ulong collapsed = getCollapsedMask(bh.BuildingId);
+                for (int z = 0; z < bh.ZoneCount; z++)
+                {
+                    ref readonly var sl = ref Slices[bh.FirstZoneSliceIndex + z];
+                    int vCnt = sl.RenderVertCount;
+                    int iCnt = sl.RenderIndexCount;
+
+                    if ((collapsed & (1UL << z)) == 0UL && vCnt > 0 && iCnt > 0)
+                    {
+                        srcPos.AsSpan(srcVCursor, vCnt).CopyTo(outPos.Slice(vCursor, vCnt));
+                        srcNorm.AsSpan(srcVCursor, vCnt).CopyTo(outNorm.Slice(vCursor, vCnt));
+                        srcUv.AsSpan(srcVCursor, vCnt).CopyTo(outUv.Slice(vCursor, vCnt));
+                        srcCol.AsSpan(srcVCursor, vCnt).CopyTo(outCol.Slice(vCursor, vCnt));
+
+                        for (int k = 0; k < iCnt; k++)
+                        {
+                            outIndices[iCursor + k] = vCursor + srcIdx[srcICursor + k];
+                        }
+
+                        vCursor += vCnt;
+                        iCursor += iCnt;
+                    }
+
+                    srcVCursor += vCnt;
+                    srcICursor += iCnt;
+                }
+            }
+        }
 
         public Vector3 DecodePosition(in RcgaBuildingHeader bldg, in RcgaPackedVertex v) =>
             new(
