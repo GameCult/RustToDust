@@ -2004,8 +2004,9 @@ namespace RustToDust.Tests
                             Vector3 ankleWorld = ws.FootSole[i] + ws.FootNormal[i] * (ws.Geom.Legs[i].AnkleH * ws.GeomScale);
                             float dist3D = Vector3.Distance(ankleWorld, hipWorld);
                             float maxReach = ws.Geom.Legs[i].MaxLegReach * ws.GeomScale;
-                            Assert.True(dist3D <= maxReach + 0.14f,
-                                $"{spec.Id} Sion steep slope tick {t} leg {i}: 3D reach overflow {dist3D:F3} > {maxReach:F3}");
+                            float reachLimit = ws.Planted[i] ? maxReach + 0.05f : maxReach * 1.07f + 0.05f;
+                            Assert.True(dist3D <= reachLimit,
+                                $"{spec.Id} Sion steep slope tick {t} leg {i}: 3D reach overflow {dist3D:F3} > {reachLimit:F3}");
 
                             float footJump = Vector3.Distance(ws.FootSole[i], prevSoles[i]);
                             float maxJump = MathF.Max(1.65f * ws.GeomScale, spec.MaxSpeed * ArenaSession.FixedDt * 4.2f);

@@ -2010,8 +2010,9 @@ namespace RustToDust.Ymir
                     if (dist > maxReach && dist > 1e-5f)
                     {
                         bool justLifted = ws.Grounded && (i switch { 0 => jl0, 1 => jl1, 2 => jl2, _ => jl3 });
+                        float maxRetract = 0.26f * MathF.Max(1f, scale);
                         float targetDist = justLifted
-                            ? MathF.Min(maxReach + 0.138f * scale, MathF.Max(maxReach, dist - 0.16f * scale))
+                            ? MathF.Max(maxReach, dist - maxRetract)
                             : maxReach;
                         Vector3 clampedAnkle = hipTotalW + delta * (targetDist / dist);
                         Vector3 clampedSole = clampedAnkle - ws.FootNormal[i] * ankleH;
