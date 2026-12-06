@@ -390,27 +390,9 @@ def _triangulate_2d_interior_delaunay(poly: Polygon) -> tuple[np.ndarray, np.nda
     return np.asarray(verts, dtype=np.float64), np.asarray(tris, dtype=np.int32), boundary
 
 
-def extrude_2d_poly_prism(
-    origin: np.ndarray,
-    u_axis: np.ndarray,
-    v_axis: np.ndarray,
-    n_axis: np.ndarray,
+def _triangulate_poly_2d_with_fallback(
     poly_2d: Polygon,
-    d0: float,
-    d1: float,
-    mat_top: int,
-    mat_bot: int,
-    mat_side: int,
-    ao_top: int = 235,
-    ao_bot: int = 180,
-    ao_side: int = 210,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """
-    Extrude a 2D polygon in local right-handed frame (u, v, n) over [d0, d1] (d1 > d0)
-    into a strictly closed, outward-wound 2-manifold triangle soup.
-    Returns (tris (T,3,3), mats (T,), ao (T,3), uvs (T,3,2)).
-    """
-    assert d1 > d0 + 1e-4
+) -> tuple[np.ndarray, np.ndarray, list[tuple[int, int]]]:
     cleaned = _clean_polygon_2d(poly_2d, min_area=0.04)
     if cleaned is None:
         raise ValueError("Cannot extrude empty polygon")
@@ -443,8 +425,31 @@ def extrude_2d_poly_prism(
         except ValueError:
             mrr_clean = _clean_polygon_2d(cleaned.minimum_rotated_rectangle, min_area=0.02)
             tri_result = _triangulate_2d_manifold(mrr_clean)
+    return tri_result
 
-    pts2, tris2, boundary = tri_result
+
+def extrude_2d_poly_prism(
+    origin: np.ndarray,
+    u_axis: np.ndarray,
+    v_axis: np.ndarray,
+    n_axis: np.ndarray,
+    poly_2d: Polygon,
+    d0: float,
+    d1: float,
+    mat_top: int,
+    mat_bot: int,
+    mat_side: int,
+    ao_top: int = 235,
+    ao_bot: int = 180,
+    ao_side: int = 210,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Extrude a 2D polygon in local right-handed frame (u, v, n) over [d0, d1] (d1 > d0)
+    into a strictly closed, outward-wound 2-manifold triangle soup.
+    Returns (tris (T,3,3), mats (T,), ao (T,3), uvs (T,3,2)).
+    """
+    assert d1 > d0 + 1e-4
+    pts2, tris2, boundary = _triangulate_poly_2d_with_fallback(poly_2d)
     p0_3 = origin[None, :] + pts2[:, 0:1] * u_axis[None, :] + pts2[:, 1:2] * v_axis[None, :] + d0 * n_axis[None, :]
     p1_3 = origin[None, :] + pts2[:, 0:1] * u_axis[None, :] + pts2[:, 1:2] * v_axis[None, :] + d1 * n_axis[None, :]
 
@@ -494,6 +499,83 @@ def extrude_2d_poly_prism(
         out_mats[idx + 1] = mat_side
         out_ao[idx + 1] = ao_side
         out_uvs[idx + 1] = np.array([[u_acc, 0.0], [u_acc + elen, depth], [u_acc, depth]], dtype=np.float32)
+
+        idx += 2
+        u_acc += elen
+
+    return out_tris, out_mats, out_ao, out_uvs
+
+
+def _extrude_roof_to_flat_base_prism(
+    origin: np.ndarray,
+    u_axis: np.ndarray,
+    v_axis: np.ndarray,
+    n_axis: np.ndarray,
+    poly_2d: Polygon,
+    y_base: float,
+    mat_top: int,
+    mat_bot: int,
+    mat_gable: int,
+    mat_eave: int,
+    ao_top: int = 245,
+    ao_bot: int = 165,
+    ao_side: int = 215,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Extrude a sloped roof polygon downward to a horizontal base at y_base, closing
+    vertical gable tympanum walls solidly with zero open under-ridge daylight gaps.
+    """
+    pts2, tris2, boundary = _triangulate_poly_2d_with_fallback(poly_2d)
+    p_top = origin[None, :] + pts2[:, 0:1] * u_axis[None, :] + pts2[:, 1:2] * v_axis[None, :]
+    y_b = min(float(y_base), float(p_top[:, 1].min()) - 0.24)
+    p_bot = p_top.copy()
+    p_bot[:, 1] = y_b
+
+    n_cap = len(tris2)
+    n_side = len(boundary) * 2
+    total = n_cap * 2 + n_side
+
+    out_tris = np.empty((total, 3, 3), dtype=np.float64)
+    out_mats = np.empty((total,), dtype=np.uint8)
+    out_ao = np.empty((total, 3), dtype=np.uint8)
+    out_uvs = np.empty((total, 3, 2), dtype=np.float32)
+
+    u_min = float(pts2[:, 0].min())
+    v_min = float(pts2[:, 1].min())
+    uv2 = np.column_stack([pts2[:, 0] - u_min, pts2[:, 1] - v_min]).astype(np.float32)
+
+    out_tris[0:n_cap] = p_top[tris2]
+    out_mats[0:n_cap] = mat_top
+    out_ao[0:n_cap] = ao_top
+    out_uvs[0:n_cap] = uv2[tris2]
+
+    tris2_rev = tris2[:, [0, 2, 1]]
+    out_tris[n_cap : 2 * n_cap] = p_bot[tris2_rev]
+    out_mats[n_cap : 2 * n_cap] = mat_bot
+    out_ao[n_cap : 2 * n_cap] = ao_bot
+    out_uvs[n_cap : 2 * n_cap] = uv2[tris2_rev]
+
+    idx = 2 * n_cap
+    u_acc = 0.0
+    for a, b in boundary:
+        elen = float(math.hypot(p_top[b, 0] - p_top[a, 0], p_top[b, 2] - p_top[a, 2]))
+        da = float(p_top[a, 1] - y_b)
+        db = float(p_top[b, 1] - y_b)
+        side_mat = mat_gable if (0.5 * (da + db)) > 0.42 else mat_eave
+
+        out_tris[idx, 0] = p_bot[a]
+        out_tris[idx, 1] = p_bot[b]
+        out_tris[idx, 2] = p_top[b]
+        out_mats[idx] = side_mat
+        out_ao[idx] = ao_side
+        out_uvs[idx] = np.array([[u_acc, 0.0], [u_acc + elen, 0.0], [u_acc + elen, db]], dtype=np.float32)
+
+        out_tris[idx + 1, 0] = p_bot[a]
+        out_tris[idx + 1, 1] = p_top[b]
+        out_tris[idx + 1, 2] = p_top[a]
+        out_mats[idx + 1] = side_mat
+        out_ao[idx + 1] = ao_side
+        out_uvs[idx + 1] = np.array([[u_acc, 0.0], [u_acc + elen, db], [u_acc, da]], dtype=np.float32)
 
         idx += 2
         u_acc += elen
@@ -800,47 +882,56 @@ def _extract_footprint_polygons(
     s_rtd: list[np.ndarray],
     simplify_tol: float,
 ) -> list[Polygon]:
-    polys: list[Polygon] = []
+    out: list[Polygon] = []
+
+    def _collect_merged(raw_polys: list[Polygon]) -> list[Polygon]:
+        if not raw_polys:
+            return []
+        merged = unary_union(raw_polys)
+        geoms = list(merged.geoms) if hasattr(merged, "geoms") else [merged]
+        res: list[Polygon] = []
+        for g in geoms:
+            if not isinstance(g, Polygon) or g.is_empty or g.area < 1.0:
+                continue
+            gs = g.simplify(simplify_tol, preserve_topology=True)
+            if isinstance(gs, MultiPolygon):
+                gs = max(gs.geoms, key=lambda item: item.area)
+            cleaned = _clean_polygon_2d(gs if isinstance(gs, Polygon) and gs.area >= 1.0 else g, min_area=1.0)
+            if cleaned is not None:
+                res.append(cleaned)
+        return res
+
     for src in (fl_rtd, s_rtd, r_rtd):
         if not src:
             continue
+        polys: list[Polygon] = []
         for face in src:
             if len(face) < 3:
                 continue
             p = Polygon(face[:, [0, 2]])
             if not p.is_valid:
                 p = p.buffer(0)
-            if not p.is_empty and p.area > 0.25:
+            if not p.is_empty and p.area > 0.02:
                 polys.append(p)
-        if polys:
+        cand = _collect_merged(polys)
+        if cand:
+            out = cand
             break
 
-    if not polys and w_rtd:
+    if not out and w_rtd:
+        w_polys: list[Polygon] = []
         for face in w_rtd:
             if len(face) < 2:
                 continue
-            # Project wall bounding rectangle / polyline buffered in XZ
             pts_xz = face[:, [0, 2]]
             ls = shapely.LineString(pts_xz)
             bp = ls.buffer(0.35, cap_style="square")
             if not bp.is_empty and bp.area > 0.25:
-                polys.append(bp)
+                w_polys.append(bp)
+        out = _collect_merged(w_polys)
 
-    if not polys:
+    if not out:
         return []
-
-    merged = unary_union(polys)
-    geoms = list(merged.geoms) if hasattr(merged, "geoms") else [merged]
-    out: list[Polygon] = []
-    for g in geoms:
-        if not isinstance(g, Polygon) or g.is_empty or g.area < 1.0:
-            continue
-        gs = g.simplify(simplify_tol, preserve_topology=True)
-        if isinstance(gs, MultiPolygon):
-            gs = max(gs.geoms, key=lambda item: item.area)
-        cleaned = _clean_polygon_2d(gs if isinstance(gs, Polygon) and gs.area >= 1.0 else g, min_area=1.0)
-        if cleaned is not None:
-            out.append(cleaned)
     out.sort(key=lambda p: p.area, reverse=True)
     return [p for p in out[:4] if p.area >= 3.0] or out[:1]
 
@@ -1369,20 +1460,35 @@ def _build_roof_zones(
 
         selected_xz_polys: list[Polygon] = []
         for origin, u_axis, v_axis, n_axis, poly in selected:
-            parts = extrude_2d_poly_prism(
-                origin, u_axis, v_axis, n_axis, poly,
-                -roof_thick, 0.0,
-                mat_top=roof_mat, mat_bot=pal["trim"], mat_side=pal["trim"],
-                ao_top=245, ao_bot=165, ao_side=200,
-            )
+            pts_p = np.array(poly.exterior.coords)
+            ys_p = origin[1] + pts_p[:, 0] * u_axis[1] + pts_p[:, 1] * v_axis[1]
+            is_hero_gable = allow_eave_lift and (float(ys_p.max()) - float(ys_p.min()) > 0.35)
             l2_roof_tol = 2.4 if micro_zone in (MICRO_FORTRESS, MICRO_OLD_TOWN, MICRO_CIVIC) else 4.0
             l2_poly_s = poly.simplify(l2_roof_tol, preserve_topology=True)
             l2_poly = _clean_polygon_2d(l2_poly_s if isinstance(l2_poly_s, Polygon) else poly, min_area=0.8) or poly
-            l2_roof_parts = extrude_2d_poly_prism(
-                origin, u_axis, v_axis, n_axis, l2_poly,
-                -roof_thick, 0.0,
-                mat_top=roof_mat, mat_bot=roof_mat, mat_side=roof_mat,
-            )
+
+            if is_hero_gable:
+                y_gable_base = eave_y - 0.30
+                parts = _extrude_roof_to_flat_base_prism(
+                    origin, u_axis, v_axis, n_axis, poly, y_gable_base,
+                    mat_top=roof_mat, mat_bot=pal["trim"], mat_gable=pal["wall"], mat_eave=pal["trim"],
+                )
+                l2_roof_parts = _extrude_roof_to_flat_base_prism(
+                    origin, u_axis, v_axis, n_axis, l2_poly, y_gable_base,
+                    mat_top=roof_mat, mat_bot=roof_mat, mat_gable=roof_mat, mat_eave=roof_mat,
+                )
+            else:
+                parts = extrude_2d_poly_prism(
+                    origin, u_axis, v_axis, n_axis, poly,
+                    -roof_thick, 0.0,
+                    mat_top=roof_mat, mat_bot=pal["trim"], mat_side=pal["trim"],
+                    ao_top=245, ao_bot=165, ao_side=200,
+                )
+                l2_roof_parts = extrude_2d_poly_prism(
+                    origin, u_axis, v_axis, n_axis, l2_poly,
+                    -roof_thick, 0.0,
+                    mat_top=roof_mat, mat_bot=roof_mat, mat_side=roof_mat,
+                )
             rp = poly.representative_point()
             c3 = origin + rp.x * u_axis + rp.y * v_axis
             out.append((parts, (parts[0], parts[1], l2_roof_parts[0], parts[3]), c3))
@@ -1394,12 +1500,55 @@ def _build_roof_zones(
             if not pxz.is_empty and pxz.area > 0.1:
                 selected_xz_polys.append(pxz)
 
-        # If upper slopes above eave_y cover < 45% of footprint on a non-hero building,
-        # keep a clean roof cap seated at eave_y so the building never renders as naked grey FloorSlab.
+        # Cover any bare FloorSlab margins on non-hero buildings (<45% slope cov) OR
+        # multi-band hero margins uncovered by band slopes (<88% cov, e.g. Cathedrale south corner & Jesuit wings).
         cov_area = float(unary_union(selected_xz_polys).area) if selected_xz_polys else 0.0
+        need_hero_margin_cap = bool(allow_eave_lift and fp_clip is not None and fp_total_area > 1.0 and cov_area < 0.88 * fp_total_area)
         need_base_cap = bool(out and footprints and not allow_eave_lift and fp_total_area > 1.0 and cov_area < 0.45 * fp_total_area)
     else:
+        need_hero_margin_cap = False
         need_base_cap = False
+        selected_xz_polys = []
+
+    if need_hero_margin_cap and fp_clip is not None:
+        cov_u = unary_union(selected_xz_polys).buffer(0.04) if selected_xz_polys else None
+        uncov_raw = fp_clip.difference(cov_u) if (cov_u is not None and not cov_u.is_empty) else fp_clip
+        uncov_geoms = list(uncov_raw.geoms) if hasattr(uncov_raw, "geoms") else [uncov_raw]
+        uncov_polys = []
+        for ug in uncov_geoms:
+            if isinstance(ug, Polygon):
+                uc = _clean_polygon_2d(ug, min_area=3.0)
+                if uc is not None:
+                    uncov_polys.append(uc)
+        uncov_polys.sort(key=lambda p: p.area, reverse=True)
+        if uncov_polys:
+            cap_slots = max(1, min(3, max_roof_zones))
+            if len(out) + min(cap_slots, len(uncov_polys)) > max_roof_zones:
+                out = out[: max(0, max_roof_zones - min(cap_slots, len(uncov_polys)))]
+            origin_c = np.array([0.0, eave_y - 0.04, 0.0], dtype=np.float64)
+            u_c = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+            v_c = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+            n_c = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+            for upoly in uncov_polys[: max(0, max_roof_zones - len(out))]:
+                ext = [(x, -z) for x, z in upoly.exterior.coords]
+                holes = [[(x, -z) for x, z in h.coords] for h in upoly.interiors]
+                uv_poly = Polygon(ext, holes)
+                parts = extrude_2d_poly_prism(
+                    origin_c, u_c, v_c, n_c, uv_poly,
+                    0.0, roof_thick,
+                    mat_top=roof_mat, mat_bot=pal["slab"], mat_side=pal["trim"],
+                    ao_top=240, ao_bot=175, ao_side=205,
+                )
+                l2_fp_s = uv_poly.simplify(2.2, preserve_topology=True)
+                l2_uv = _clean_polygon_2d(l2_fp_s if isinstance(l2_fp_s, Polygon) else uv_poly, min_area=0.8) or uv_poly
+                l2_roof_parts = extrude_2d_poly_prism(
+                    origin_c, u_c, v_c, n_c, l2_uv,
+                    0.0, roof_thick,
+                    mat_top=roof_mat, mat_bot=roof_mat, mat_side=roof_mat,
+                )
+                rp = upoly.representative_point()
+                c3 = np.array([rp.x, eave_y + roof_thick * 0.4, rp.y], dtype=np.float64)
+                out.append((parts, (parts[0], parts[1], l2_roof_parts[0], parts[3]), c3))
 
     if (not out or need_base_cap) and footprints:
         # Flat roof slab cap over footprints
@@ -1790,7 +1939,7 @@ def build_cga_building(
         UUID_CATHEDRALE: [(58.0, 50.8), (999.0, 64.5)],
         UUID_VALERE: [(126.0, 121.0), (147.0, 143.5), (155.5, 152.5), (999.0, 157.8)],
         UUID_ST_THEODULE: [(55.0, 50.0), (999.0, 56.5)],
-        UUID_JESUIT: [(82.0, 75.8), (999.0, 88.4)],
+        UUID_JESUIT: [(68.0, 61.5), (81.5, 72.5), (999.0, 88.4)],
     }
     hero_bands = multi_band_specs.get(u_up)
 
@@ -1944,12 +2093,17 @@ def build_cga_building(
         )
 
     # 2. Precompute Roof Zones so we know exact zone budget (keep spires & multi-wing roofs intact!)
+    sorciers_hoard_fp: Polygon | None = None
+    if u_up == UUID_TOUR_DES_SORCIERS:
+        hb = plinth_fp.buffer(0.42, join_style="bevel")
+        sorciers_hoard_fp = _clean_polygon_2d(hb if isinstance(hb, Polygon) else plinth_fp, min_area=4.0) or plinth_fp
+
     if is_mauer or is_tourbillon_keep or objektart == "Unterirdisches Gebaeude":
         max_roofs = 0
     elif is_stade_stand:
         max_roofs = 1
     elif hero_bands:
-        max_roofs = 12 if u_up == UUID_CATHEDRALE else 8
+        max_roofs = 16 if u_up == UUID_CATHEDRALE else 10
     elif micro_zone in (MICRO_FORTRESS, MICRO_CIVIC):
         max_roofs = 6
     elif micro_zone == MICRO_OLD_TOWN and plinth_fp.area >= 380.0:
@@ -1966,6 +2120,11 @@ def build_cga_building(
         band0_r = [rf for rf in r_rtd if float(rf[:, 1].max()) <= hero_bands[0][0]]
         roof_items = _build_roof_zones(
             band0_r, [plinth_fp], eave_y, bldg_center_xz, pal, max_roofs, micro_zone, objektart,
+            allow_eave_lift=True,
+        )
+    elif sorciers_hoard_fp is not None:
+        roof_items = _build_roof_zones(
+            r_rtd, [sorciers_hoard_fp], eave_y, bldg_center_xz, pal, max_roofs, micro_zone, objektart,
             allow_eave_lift=True,
         )
     else:
@@ -2169,12 +2328,10 @@ def build_cga_building(
                         lod2_solids.append((m_parts[0], PAL_SCORCHED_STONE))
 
         # 4c. Tour des Sorciers upper projecting stone/timber watch-hoarding
-        if u_up == UUID_TOUR_DES_SORCIERS and prev_bay_indices and len(zones) < MAX_ZONES_PER_BUILDING - n_roofs:
-            hoard_fp = plinth_fp.buffer(0.45, join_style="mitre")
-            hoard_fp = _clean_polygon_2d(hoard_fp if isinstance(hoard_fp, Polygon) else plinth_fp, min_area=4.0)
-            if hoard_fp is not None:
+        if sorciers_hoard_fp is not None and prev_bay_indices and len(zones) < MAX_ZONES_PER_BUILDING - n_roofs:
+            if sorciers_hoard_fp is not None:
                 h_parts = extrude_2d_poly_prism(
-                    np.array([0.0, max(plinth_top_y + 1.0, eave_y - 2.2), 0.0]), u_xz, v_xz, n_up, fp_to_uv(hoard_fp),
+                    np.array([0.0, max(plinth_top_y + 1.0, eave_y - 2.2), 0.0]), u_xz, v_xz, n_up, fp_to_uv(sorciers_hoard_fp),
                     0.0, 2.1,
                     mat_top=PAL_STONE_TRIM, mat_bot=PAL_STONE_TRIM, mat_side=PAL_STONE_TRIM,
                 )
@@ -2263,20 +2420,27 @@ def build_cga_building(
                 band_w = [f for f in w_rtd if float(f[:, 1].max()) > prev_cut and float(f[:, 1].min()) < hi_cut]
                 band_r = [f for f in r_rtd if prev_cut < float(f[:, 1].max()) <= hi_cut]
                 band_s = [f for f in s_rtd if prev_cut < float(f[:, 1].max()) <= hi_cut]
-                # Extract footprint from roofs first, then walls if roofs absent/tiny
-                band_fps = _extract_footprint_polygons([], [], band_r, band_s, simplify_tol=0.6)
-                if not band_fps:
-                    band_fps = _extract_footprint_polygons([], band_w, band_r, band_s, simplify_tol=0.6)
+                # Extract footprint from roofs/solids first, then fall back to wall polylines so narrow spires survive
+                def _pick_wing_fp(fps_cand: list[Polygon], min_a: float) -> Polygon | None:
+                    for bfp in fps_cand:
+                        inter = bfp.intersection(plinth_fp)
+                        if isinstance(inter, MultiPolygon):
+                            inter = max(inter.geoms, key=lambda g: g.area)
+                        cleaned_w = _clean_polygon_2d(inter, min_area=min_a) if isinstance(inter, Polygon) else None
+                        if cleaned_w is not None:
+                            return cleaned_w
+                    return None
 
-                wing_fp: Polygon | None = None
-                for bfp in band_fps:
-                    inter = bfp.intersection(plinth_fp)
-                    if isinstance(inter, MultiPolygon):
-                        inter = max(inter.geoms, key=lambda g: g.area)
-                    cleaned_w = _clean_polygon_2d(inter, min_area=4.0) if isinstance(inter, Polygon) else None
-                    if cleaned_w is not None:
-                        wing_fp = cleaned_w
-                        break
+                band_tol = 0.35
+                min_wing_area = 2.5
+                wing_fp = _pick_wing_fp(_extract_footprint_polygons([], [], band_r, band_s, simplify_tol=band_tol), min_wing_area)
+                if wing_fp is None:
+                    wing_fp = _pick_wing_fp(_extract_footprint_polygons([], band_w, [], [], simplify_tol=band_tol), min_wing_area)
+                if wing_fp is None and band_w:
+                    pts_bw = [(float(p[0]), float(p[2])) for f in band_w for p in f]
+                    if len(pts_bw) >= 3:
+                        hull = shapely.geometry.MultiPoint(pts_bw).convex_hull
+                        wing_fp = _pick_wing_fp([hull], min_wing_area) if isinstance(hull, Polygon) else None
 
                 if wing_fp is not None:
                     # Base elevation MUST sit solidly on the actual built masonry beneath wing_fp (zero air gap!)
@@ -2338,7 +2502,7 @@ def build_cga_building(
                             else:
                                 hi_roofs = _build_roof_zones(
                                     band_r, [wing_fp], hi_eave, np.array([wing_fp.centroid.x, wing_fp.centroid.y]),
-                                    pal, 3, micro_zone, objektart
+                                    pal, 6, micro_zone, objektart, allow_eave_lift=True,
                                 )
                                 for r_render, r_col, _ in hi_roofs:
                                     if len(zones) >= MAX_ZONES_PER_BUILDING:
