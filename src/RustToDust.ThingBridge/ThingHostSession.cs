@@ -738,6 +738,42 @@ public sealed unsafe class ThingHostSession : IDisposable
             ime: ime);
     }
 
+    public ThingFrameResult ClearSurfaceAndPurgeDrafts(
+        SurfaceDocument surface,
+        long nowMs,
+        float viewportW,
+        float viewportH,
+        float scale = 1f,
+        bool reshow = false)
+    {
+        EnsureAlive();
+        if (surface is null)
+        {
+            throw new ArgumentNullException(nameof(surface));
+        }
+
+        // 1. Delete surface while shown -> Frame drains Change::Delete -> purges Core.drafts for this surface.
+        DeleteRecord(surface.ProviderId, SurfaceSchemaId, surface.RecordKey);
+        Frame(nowMs, viewportW, viewportH, scale);
+
+        // 2. Clear surface -> Frame runs Core::switch() -> removes Resolver version tombstone & sets core.shown = None.
+        ClearSurface();
+        ThingFrameResult cleared = Frame(nowMs, viewportW, viewportH, scale);
+
+        // 3. Re-admit surface so it is ready in RecordStore for the next ShowSurface without tombstone conflict.
+        AdmitSurface(surface);
+
+        if (!reshow)
+        {
+            return cleared;
+        }
+
+        // 4. Optional immediate reshow for post-blur draft reset -> rebinds cleanly from fresh sanitized state.
+        ShowSurface(surface.ProviderId, surface.RecordKey);
+        PushFocus(true);
+        return Frame(nowMs, viewportW, viewportH, scale);
+    }
+
     public string GetLastError()
     {
         if (_host == IntPtr.Zero)
@@ -754,7 +790,18 @@ public sealed unsafe class ThingHostSession : IDisposable
         return Encoding.UTF8.GetString(ptr, (int)len);
     }
 
+    ~ThingHostSession()
+    {
+        Dispose(disposing: false);
+    }
+
     public void Dispose()
+    {
+        Dispose(disposing: true);
+        GC.SuppressFinalize(this);
+    }
+
+    private void Dispose(bool disposing)
     {
         if (_disposed)
         {

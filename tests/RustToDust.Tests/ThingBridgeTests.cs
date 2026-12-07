@@ -4,6 +4,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using GameCult.Thing.Contract;
 using MessagePack;
+using RustToDust.Client;
 using RustToDust.HbGpu;
 using RustToDust.ThingBridge;
 using Xunit;
@@ -557,5 +558,205 @@ public sealed class ThingBridgeTests
         ThingFrameResult okFrame2 = host.Frame(80, 640f, 480f, 1f);
         Assert.Empty(okFrame2.Diagnostics);
         Assert.True(okFrame2.Glyphs.Length > 0);
+    }
+
+    [Fact]
+    public void ThingHostClearSurfacePurgesDraftsAndDrainsCommandResultWithoutUnknownInvocation()
+    {
+        string kryptonPath = ResolveKryptonFontPath();
+        byte[] ttfBytes = File.ReadAllBytes(kryptonPath);
+
+        using var host = new ThingHostSession("rtd.test", 15_000u);
+        uint f0 = host.RegisterFont(ttfBytes, 450f, 100f, 0f);
+        ImperialThingPalette.ApplyImperialTheme(host, f0, f0, f0);
+
+        const string provider = "rtd.ui";
+        const string schema = "rtd.clear_draft.test.v1";
+        const string stateKey = "rtd:state:clear_draft";
+        host.RegisterSchema(schema, "callsign");
+
+        var st = new StateRef(provider, schema, stateKey);
+        var doc = new SurfaceDocument(
+            provider,
+            "main_menu_clear_test",
+            version: 1,
+            title: "Main Menu Clear Test",
+            root: Col("root", new Node[]
+            {
+                TextInputField("mm_callsign", "Pilot", StateBindText(st, "callsign"), "mm_submit"),
+                ImperialButton("mm_btn_settings", "SETTINGS", "mm_settings", ImperialThingPalette.CyanCol, minHeight: 34.0)
+            }, width: Px(400.0)),
+            commands: new[]
+            {
+                Cmd("mm_submit", "mm_callsign"),
+                Cmd("mm_settings", "mm_callsign")
+            });
+
+        host.AdmitSurface(doc);
+        host.AdmitStateArray(provider, schema, stateKey, (ref MessagePackWriter w) =>
+        {
+            w.WriteArrayHeader(1);
+            w.Write("Pilot");
+        });
+        host.ShowSurface(provider, doc.RecordKey);
+        host.PushFocus(true);
+        ThingFrameResult f0Res = host.Frame(0, 1280f, 720f, 1f);
+        Assert.Empty(f0Res.Diagnostics);
+
+        // Part A: Type "OldDraft" -> trigger mm_settings command -> admit result & drain BEFORE ClearSurface
+        host.PushKey(ThingNative.KeyTab); // -> mm_callsign
+        host.PushKey(ThingNative.KeyChar, 'a', ThingNative.ModCtrl);
+        host.PushText("OldDraft");
+        ThingFrameResult typed = host.Frame(16, 1280f, 720f, 1f);
+        Assert.True(typed.Ime.Active);
+        Assert.Equal("OldDraft", typed.Ime.Text);
+
+        host.PushKey(ThingNative.KeyTab); // -> mm_btn_settings
+        host.PushKey(ThingNative.KeyEnter);
+        ThingFrameResult invoked = host.Frame(32, 1280f, 720f, 1f);
+        Assert.Single(invoked.Outbound);
+        CommandInvocation inv = invoked.Outbound[0];
+        Assert.Equal("mm_settings", inv.Command);
+
+        // Drain CommandResult first (exact ThingUiLayer deferred-switch order) -> zero UnknownInvocation
+        host.AdmitCommandResult(provider, CommandResult.Completed(inv, 1, null, clearDrafts: true, null));
+        ThingFrameResult drained = host.Frame(48, 1280f, 720f, 1f);
+        Assert.Empty(drained.Diagnostics);
+
+        // Now ClearSurfaceAndPurgeDrafts transitions shown -> None and drops drafts
+        ThingFrameResult cleared = host.ClearSurfaceAndPurgeDrafts(doc, 64, 1280f, 720f, 1f, reshow: false);
+        Assert.Empty(cleared.Diagnostics);
+
+        // Part B: Unsubmitted draft ("OldDraft") -> direct ClearSurfaceAndPurgeDrafts -> admit "NewPilot" -> ShowSurface
+        host.ShowSurface(provider, doc.RecordKey);
+        host.PushFocus(true);
+        host.Frame(80, 1280f, 720f, 1f);
+
+        host.PushKey(ThingNative.KeyTab); // -> mm_callsign
+        host.PushKey(ThingNative.KeyChar, 'a', ThingNative.ModCtrl);
+        host.PushText("OldDraft");
+        ThingFrameResult unsubmitted = host.Frame(96, 1280f, 720f, 1f);
+        Assert.Equal("OldDraft", unsubmitted.Ime.Text);
+
+        ThingFrameResult cleared2 = host.ClearSurfaceAndPurgeDrafts(doc, 112, 1280f, 720f, 1f, reshow: false);
+        Assert.Empty(cleared2.Diagnostics);
+
+        // While hidden (e.g. inside SettingsOverlay), callsign updates to "NewPilot"
+        host.AdmitStateArray(provider, schema, stateKey, (ref MessagePackWriter w) =>
+        {
+            w.WriteArrayHeader(1);
+            w.Write("NewPilot");
+        });
+
+        // Return to MainMenu -> must render "NewPilot", NEVER stale "OldDraft", with 0 diagnostics
+        host.ShowSurface(provider, doc.RecordKey);
+        host.PushFocus(true);
+        ThingFrameResult reopened = host.Frame(128, 1280f, 720f, 1f);
+        Assert.Empty(reopened.Diagnostics);
+
+        host.PushKey(ThingNative.KeyTab); // -> mm_callsign
+        ThingFrameResult focusedAgain = host.Frame(144, 1280f, 720f, 1f);
+        Assert.Empty(focusedAgain.Diagnostics);
+        Assert.True(focusedAgain.Ime.Active);
+        Assert.Equal("NewPilot", focusedAgain.Ime.Text);
+    }
+
+    [Fact]
+    public void ThingHostPostBlurSanitizationPurgesStaleOverlongAndWhitespaceDrafts()
+    {
+        string kryptonPath = ResolveKryptonFontPath();
+        byte[] ttfBytes = File.ReadAllBytes(kryptonPath);
+
+        using var host = new ThingHostSession("rtd.test", 15_000u);
+        uint f0 = host.RegisterFont(ttfBytes, 450f, 100f, 0f);
+        ImperialThingPalette.ApplyImperialTheme(host, f0, f0, f0);
+
+        const string provider = "rtd.ui";
+        const string schema = "rtd.blur_sanitize.test.v1";
+        const string stateKey = "rtd:state:blur_sanitize";
+        host.RegisterSchema(schema, "callsign");
+
+        var st = new StateRef(provider, schema, stateKey);
+        var doc = new SurfaceDocument(
+            provider,
+            "blur_sanitize_test",
+            version: 1,
+            title: "Blur Sanitize Test",
+            root: Col("root", new Node[]
+            {
+                TextInputField("mm_callsign", GameSettings.DefaultCallsign, StateBindText(st, "callsign"), "mm_submit"),
+                ImperialButton("mm_btn_other", "OTHER", "mm_other", ImperialThingPalette.GoldCol, minHeight: 34.0)
+            }, width: Px(400.0)),
+            commands: new[]
+            {
+                Cmd("mm_submit", "mm_callsign"),
+                Cmd("mm_other")
+            });
+
+        host.AdmitSurface(doc);
+        host.AdmitStateArray(provider, schema, stateKey, (ref MessagePackWriter w) =>
+        {
+            w.WriteArrayHeader(1);
+            w.Write(GameSettings.DefaultCallsign);
+        });
+        host.ShowSurface(provider, doc.RecordKey);
+        host.PushFocus(true);
+        host.Frame(0, 1280f, 720f, 1f);
+
+        // Case A: Type 30-char callsign -> blur -> sanitize to 24 chars -> ResetActiveSurfaceDrafts (reshow: true)
+        const string overlong = "Pilot_1234567890_ABCDEFGHIJKLM"; // 30 chars
+        string expectedClamped = GameSettings.SanitizeCallsign(overlong);
+        Assert.Equal(GameSettings.MaxCallsignLength, expectedClamped.Length);
+
+        host.PushKey(ThingNative.KeyTab); // -> mm_callsign
+        host.PushKey(ThingNative.KeyChar, 'a', ThingNative.ModCtrl);
+        host.PushText(overlong);
+        ThingFrameResult rawFrame = host.Frame(16, 1280f, 720f, 1f);
+        Assert.True(rawFrame.Ime.Active);
+        Assert.Equal(overlong, rawFrame.Ime.Text);
+
+        // Blur by tabbing to next button
+        host.PushKey(ThingNative.KeyTab);
+        ThingFrameResult blurred = host.Frame(32, 1280f, 720f, 1f);
+        Assert.False(blurred.Ime.Active);
+
+        // Simulate OnMainMenuTextBlurred: admit sanitized state + purge stale 30-char draft via reshow
+        host.AdmitStateArray(provider, schema, stateKey, (ref MessagePackWriter w) =>
+        {
+            w.WriteArrayHeader(1);
+            w.Write(expectedClamped);
+        });
+        ThingFrameResult resetFrame = host.ClearSurfaceAndPurgeDrafts(doc, 48, 1280f, 720f, 1f, reshow: true);
+        Assert.Empty(resetFrame.Diagnostics);
+
+        // Re-focus mm_callsign -> displays exact 24-char clamped value, NOT stale 30-char draft
+        host.PushKey(ThingNative.KeyTab);
+        ThingFrameResult afterClamp = host.Frame(64, 1280f, 720f, 1f);
+        Assert.True(afterClamp.Ime.Active);
+        Assert.Equal(expectedClamped, afterClamp.Ime.Text);
+
+        // Case B: Type whitespace-only "   " -> blur -> sanitizes to GameSettings.DefaultCallsign ("Pilot")
+        host.PushKey(ThingNative.KeyChar, 'a', ThingNative.ModCtrl);
+        host.PushText("   ");
+        ThingFrameResult wsFrame = host.Frame(80, 1280f, 720f, 1f);
+        Assert.Equal("   ", wsFrame.Ime.Text);
+
+        host.PushKey(ThingNative.KeyTab); // blur
+        host.Frame(96, 1280f, 720f, 1f);
+
+        string expectedDefault = GameSettings.SanitizeCallsign("   ");
+        Assert.Equal(GameSettings.DefaultCallsign, expectedDefault);
+        host.AdmitStateArray(provider, schema, stateKey, (ref MessagePackWriter w) =>
+        {
+            w.WriteArrayHeader(1);
+            w.Write(expectedDefault);
+        });
+        ThingFrameResult resetWs = host.ClearSurfaceAndPurgeDrafts(doc, 112, 1280f, 720f, 1f, reshow: true);
+        Assert.Empty(resetWs.Diagnostics);
+
+        host.PushKey(ThingNative.KeyTab);
+        ThingFrameResult afterWs = host.Frame(128, 1280f, 720f, 1f);
+        Assert.True(afterWs.Ime.Active);
+        Assert.Equal(GameSettings.DefaultCallsign, afterWs.Ime.Text);
     }
 }

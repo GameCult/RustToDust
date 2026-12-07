@@ -96,7 +96,6 @@ public partial class Hud : CanvasLayer
     private const string NetPanelStateKey = "rtd:state:net_panel";
 
     private ThingUiLayer? _thingUi;
-    private bool _netPanelOpen;
     private string _netTitleText = "MULTIPLAYER LINK  [F9]";
     private string _netModeBadgeText = "SOLO";
     private bool _netModeIsSolo = true;
@@ -307,9 +306,9 @@ public partial class Hud : CanvasLayer
 
     public HbGpuCanvas HbCanvas => _hbCanvas;
     public bool GarageExpanded => _garageExpanded;
-    public bool NetworkPanelOpen => _netPanelOpen;
+    public bool NetworkPanelOpen => _thingUi?.IsSurfaceActive(NetPanelSurfaceKey) ?? false;
     public bool IsKillCamActive => _killCamActive;
-    public bool IsUiTextInputFocused => _netPanelOpen && (_thingUi?.IsSurfaceTextInputFocused(NetPanelSurfaceKey) ?? false);
+    public bool IsUiTextInputFocused => _thingUi?.IsSurfaceTextInputFocused(NetPanelSurfaceKey) ?? false;
     public InventoryGridControl Schematic => _schematic;
     internal int ActiveHitArcCount => _incomingArcCount;
     internal bool HasActiveHitMarker => _hitMarkerRemaining > 0f && _hitMarkerKind != HitMarkerKind.None;
@@ -451,21 +450,16 @@ public partial class Hud : CanvasLayer
 
         _thingUi.RegisterSurface(BuildNetworkPanelSurface(), HandleNetworkPanelCommand, OnNetworkPanelInputBlurred);
         PushNetworkPanelState();
-
-        if (_netPanelOpen)
-        {
-            _thingUi.ShowSurface(ThingUiLayer.DefaultProviderId, NetPanelSurfaceKey);
-        }
     }
 
-    public void ToggleNetworkPanel() => SetNetworkPanelOpen(!_netPanelOpen);
+    public void ToggleNetworkPanel() => SetNetworkPanelOpen(!NetworkPanelOpen);
 
     public void SetNetworkPanelOpen(bool open)
     {
-        if (_netPanelOpen == open) return;
-        _netPanelOpen = open;
+        if (NetworkPanelOpen == open) return;
         if (open)
         {
+            if (_thingUi is null) return;
             if (_latestSession is not null)
             {
                 SyncNetworkPanelState(_latestSession.ConnectionStatus, forcePush: true);
@@ -474,8 +468,8 @@ public partial class Hud : CanvasLayer
             {
                 PushNetworkPanelState();
             }
-            _thingUi?.ShowSurface(ThingUiLayer.DefaultProviderId, NetPanelSurfaceKey);
-            _thingUi?.PumpNow();
+            _thingUi.ShowSurface(ThingUiLayer.DefaultProviderId, NetPanelSurfaceKey, isModal: false);
+            _thingUi.PumpNow();
         }
         else
         {
@@ -520,7 +514,7 @@ public partial class Hud : CanvasLayer
         if (!string.Equals(_uiNetError, next, StringComparison.Ordinal))
         {
             _uiNetError = next;
-            if (_netPanelOpen && _latestSession is not null)
+            if (NetworkPanelOpen && _latestSession is not null)
             {
                 SyncNetworkPanelState(_latestSession.ConnectionStatus, forcePush: true);
             }
@@ -566,9 +560,8 @@ public partial class Hud : CanvasLayer
         {
             SetKillCamActive(false);
             _inputBlocked = false;
-            if (_netPanelOpen)
+            if (NetworkPanelOpen)
             {
-                _netPanelOpen = false;
                 _thingUi?.ClearSurface(NetPanelSurfaceKey);
             }
             if (_garageExpanded)
@@ -581,7 +574,7 @@ public partial class Hud : CanvasLayer
 
     public override void _Input(InputEvent @event)
     {
-        if (!Visible || _inputBlocked || _netPanelOpen || _killCamActive)
+        if (!Visible || _inputBlocked || NetworkPanelOpen || _killCamActive)
         {
             return;
         }
@@ -922,7 +915,7 @@ public partial class Hud : CanvasLayer
             || (Visible && _chyronRect.HasPoint(screenPos))
             || (Visible && _weaponGroupsRect.HasPoint(screenPos))
             || (Visible && _outcomeVisible && _outcomeRect.HasPoint(screenPos))
-            || (_netPanelOpen && GetNetPanelBounds(GetViewportSizeSafe()).HasPoint(screenPos));
+            || (NetworkPanelOpen && GetNetPanelBounds(GetViewportSizeSafe()).HasPoint(screenPos));
     }
 
     public bool HasPanelOverlapOrClip(Vector2 viewportSize)
@@ -939,7 +932,7 @@ public partial class Hud : CanvasLayer
         rects[count++] = _bottomLeftRect;
         rects[count++] = _chyronRect;
         rects[count++] = _weaponGroupsRect;
-        if (_netPanelOpen)
+        if (NetworkPanelOpen)
         {
             _thingUi?.PumpNow();
             rects[count++] = GetNetPanelBounds(viewportSize);
@@ -981,7 +974,7 @@ public partial class Hud : CanvasLayer
 
         OrbitalPod? localPod = FindLocalContenderPod(session, player);
 
-        if (_netPanelOpen)
+        if (NetworkPanelOpen)
         {
             SyncNetworkPanelState(net, forcePush: false);
         }
@@ -4309,21 +4302,34 @@ public partial class Hud : CanvasLayer
         if (string.Equals(nodeId, "net_callsign", StringComparison.Ordinal))
         {
             string sanitized = GameSettings.SanitizeCallsign(text);
-            if (!string.Equals(_netCallsign, sanitized, StringComparison.Ordinal))
+            bool stateChanged = !string.Equals(_netCallsign, sanitized, StringComparison.Ordinal);
+            bool draftDiverged = !string.Equals(text ?? string.Empty, sanitized, StringComparison.Ordinal);
+            if (stateChanged)
             {
                 _netCallsign = sanitized;
                 PushNetworkPanelState();
+            }
+            if (draftDiverged)
+            {
+                _thingUi?.ResetActiveSurfaceDrafts();
             }
             CallsignChanged?.Invoke(sanitized);
         }
         else if (string.Equals(nodeId, "net_endpoint", StringComparison.Ordinal))
         {
-            string trimmed = (text ?? string.Empty).Trim();
+            string raw = text ?? string.Empty;
+            string trimmed = raw.Trim();
             if (trimmed.Length > 96) trimmed = trimmed[..96];
-            if (!string.Equals(_netEndpoint, trimmed, StringComparison.Ordinal))
+            bool stateChanged = !string.Equals(_netEndpoint, trimmed, StringComparison.Ordinal);
+            bool draftDiverged = !string.Equals(raw, trimmed, StringComparison.Ordinal);
+            if (stateChanged)
             {
                 _netEndpoint = trimmed;
                 PushNetworkPanelState();
+            }
+            if (draftDiverged)
+            {
+                _thingUi?.ResetActiveSurfaceDrafts();
             }
         }
     }

@@ -17,8 +17,16 @@ public sealed partial class ThingUiLayer : CanvasLayer
 {
     public const string DefaultProviderId = "rtd.ui";
 
+    private enum PendingSurfaceOp
+    {
+        None,
+        Show,
+        Clear
+    }
+
     private sealed class SurfaceRegistration
     {
+        public required SurfaceDocument Document { get; init; }
         public required string ProviderId { get; init; }
         public required string SurfaceKey { get; init; }
         public required Func<CommandInvocation, CommandResult> CommandHandler { get; init; }
@@ -40,7 +48,7 @@ public sealed partial class ThingUiLayer : CanvasLayer
 
         public override void _GuiInput(InputEvent @event)
         {
-            if (_owner.HandleGuiInput(@event))
+            if (_owner.HandleModalGuiInput(@event))
             {
                 AcceptEvent();
             }
@@ -75,11 +83,24 @@ public sealed partial class ThingUiLayer : CanvasLayer
 
     private string? _activeProviderId;
     private string? _activeSurfaceKey;
+    private bool _activeIsModal = true;
     private bool _dirty = true;
+
+    // Re-entrancy deferral: surface transitions requested inside CommandHandler wait until
+    // CommandResult is admitted and drained by _host.Frame(...) so Thing never emits UnknownInvocation.
+    private bool _inCommandDispatch;
+    private PendingSurfaceOp _pendingOp;
+    private string? _pendingProviderId;
+    private string? _pendingSurfaceKey;
+    private bool _pendingIsModal = true;
+    private bool _pendingDraftReset;
+
     private bool _wasImeActive;
     private string _lastImeNode = string.Empty;
     private string _lastImeText = string.Empty;
     private uint _lastCursorShape = ThingNative.CursorDefault;
+    private int _pointerButtonsDown;
+    private bool _nonModalPointerCaptured;
     private Vector2 _lastViewport = new(1280f, 720f);
     private float _lastScale = 1f;
     private bool _disposed;
@@ -90,17 +111,33 @@ public sealed partial class ThingUiLayer : CanvasLayer
         Visible = false;
     }
 
-    public string? ActiveSurfaceKey => _activeSurfaceKey;
-    public bool WantsPointer => _activeSurfaceKey is not null && _lastFrame.WantsPointer;
-    public bool WantsKeyboard => _activeSurfaceKey is not null && _lastFrame.WantsKeyboard;
-    public bool IsTextInputFocused => _activeSurfaceKey is not null && _lastFrame.Ime.Active;
+    /// <summary>
+    /// Logical active surface key (immediately reflects deferred Show/Clear while inside a command callback).
+    /// </summary>
+    public string? ActiveSurfaceKey => _pendingOp switch
+    {
+        PendingSurfaceOp.Show => _pendingSurfaceKey,
+        PendingSurfaceOp.Clear => null,
+        _ => _activeSurfaceKey
+    };
+
+    public bool IsActiveModal => _pendingOp switch
+    {
+        PendingSurfaceOp.Show => _pendingIsModal,
+        PendingSurfaceOp.Clear => false,
+        _ => _activeSurfaceKey is not null && _activeIsModal
+    };
+
+    public bool WantsPointer => ActiveSurfaceKey is not null && _lastFrame.WantsPointer;
+    public bool WantsKeyboard => ActiveSurfaceKey is not null && _lastFrame.WantsKeyboard;
+    public bool IsTextInputFocused => ActiveSurfaceKey is not null && _lastFrame.Ime.Active;
     public string? FocusedInputNodeId => IsTextInputFocused ? _lastFrame.Ime.Node : null;
     public string LiveImeText => IsTextInputFocused ? _lastFrame.Ime.Text : string.Empty;
     public HbGpuCanvas OverlayCanvas => _canvas;
     public ThingFrameResult LastFrame => _lastFrame;
 
     public bool IsSurfaceActive(string surfaceKey) =>
-        string.Equals(_activeSurfaceKey, surfaceKey, StringComparison.Ordinal);
+        string.Equals(ActiveSurfaceKey, surfaceKey, StringComparison.Ordinal);
 
     public bool IsSurfaceTextInputFocused(string surfaceKey) =>
         IsSurfaceActive(surfaceKey) && _lastFrame.Ime.Active;
@@ -158,6 +195,7 @@ public sealed partial class ThingUiLayer : CanvasLayer
         EnsureHostInitialized();
         _surfaces[doc.RecordKey] = new SurfaceRegistration
         {
+            Document = doc,
             ProviderId = doc.ProviderId,
             SurfaceKey = doc.RecordKey,
             CommandHandler = handler,
@@ -174,31 +212,95 @@ public sealed partial class ThingUiLayer : CanvasLayer
         _dirty = true;
     }
 
-    public void ShowSurface(string providerId, string surfaceKey)
+    public void ShowSurface(string providerId, string surfaceKey, bool isModal = true)
     {
         EnsureHostInitialized();
+        if (_inCommandDispatch)
+        {
+            _pendingOp = PendingSurfaceOp.Show;
+            _pendingProviderId = providerId;
+            _pendingSurfaceKey = surfaceKey;
+            _pendingIsModal = isModal;
+            return;
+        }
+
+        ExecuteShowSurface(providerId, surfaceKey, isModal);
+    }
+
+    public void ClearSurface(string surfaceKey)
+    {
+        if (_inCommandDispatch)
+        {
+            if (string.Equals(ActiveSurfaceKey, surfaceKey, StringComparison.Ordinal))
+            {
+                _pendingOp = PendingSurfaceOp.Clear;
+                _pendingProviderId = null;
+                _pendingSurfaceKey = surfaceKey;
+                _pendingIsModal = false;
+            }
+            return;
+        }
+
+        ExecuteClearSurface(surfaceKey);
+    }
+
+    /// <summary>
+    /// Purges uncommitted <c>Core.drafts</c> on the active surface so rendered <c>TextInput</c> controls
+    /// immediately reflect newly admitted sanitized state (e.g., 24-char callsign clamp on blur).
+    /// Defers cleanly if called mid-command or while a pointer button press is in progress.
+    /// </summary>
+    public void ResetActiveSurfaceDrafts()
+    {
+        if (_host is null || _host.IsDisposed || _activeSurfaceKey is null)
+        {
+            return;
+        }
+
+        if (_inCommandDispatch || _pointerButtonsDown > 0)
+        {
+            _pendingDraftReset = true;
+            return;
+        }
+
+        ExecuteResetActiveSurfaceDrafts();
+    }
+
+    private void ExecuteShowSurface(string providerId, string surfaceKey, bool isModal)
+    {
         if (string.Equals(_activeSurfaceKey, surfaceKey, StringComparison.Ordinal) &&
-            string.Equals(_activeProviderId, providerId, StringComparison.Ordinal))
+            string.Equals(_activeProviderId, providerId, StringComparison.Ordinal) &&
+            _activeIsModal == isModal)
         {
             _dirty = true;
             return;
         }
 
-        FlushActiveTextInputBlur();
+        if (_activeSurfaceKey is not null)
+        {
+            ExecuteClearSurface(_activeSurfaceKey);
+        }
 
         _activeProviderId = providerId;
         _activeSurfaceKey = surfaceKey;
+        _activeIsModal = isModal;
+        _nonModalPointerCaptured = false;
+        _pointerButtonsDown = 0;
+
         _host!.ShowSurface(providerId, surfaceKey);
         _host.PushFocus(true);
 
         Visible = true;
         if (_inputControl is not null)
         {
-            _inputControl.Visible = true;
-            _inputControl.MouseFilter = Control.MouseFilterEnum.Stop;
-            if (IsInsideTree())
+            _inputControl.Visible = isModal;
+            _inputControl.MouseFilter = isModal ? Control.MouseFilterEnum.Stop : Control.MouseFilterEnum.Ignore;
+            if (isModal && IsInsideTree())
             {
                 _inputControl.GrabFocus();
+            }
+            else if (!isModal)
+            {
+                _inputControl.ReleaseFocus();
             }
         }
 
@@ -206,17 +308,22 @@ public sealed partial class ThingUiLayer : CanvasLayer
         PumpNow();
     }
 
-    public void ClearSurface(string surfaceKey)
+    private void ExecuteClearSurface(string surfaceKey)
     {
-        if (!string.Equals(_activeSurfaceKey, surfaceKey, StringComparison.Ordinal))
+        if (_activeSurfaceKey is null || !string.Equals(_activeSurfaceKey, surfaceKey, StringComparison.Ordinal))
         {
             return;
         }
 
+        string outgoingKey = _activeSurfaceKey;
         FlushActiveTextInputBlur();
 
         _activeProviderId = null;
         _activeSurfaceKey = null;
+        _activeIsModal = false;
+        _pendingDraftReset = false;
+        _nonModalPointerCaptured = false;
+        _pointerButtonsDown = 0;
         _wasImeActive = false;
         _lastImeNode = string.Empty;
         _lastImeText = string.Empty;
@@ -224,7 +331,17 @@ public sealed partial class ThingUiLayer : CanvasLayer
 
         if (_host is not null && !_host.IsDisposed)
         {
-            _host.ClearSurface();
+            GetViewportMetrics(out float vpW, out float vpH, out float scale);
+            if (_surfaces.TryGetValue(outgoingKey, out var reg))
+            {
+                // Purge Core.drafts + pump Core::switch() to shown=None + keep SurfaceDocument admitted for next show.
+                _host.ClearSurfaceAndPurgeDrafts(reg.Document, _clock.ElapsedMilliseconds, vpW, vpH, scale, reshow: false);
+            }
+            else
+            {
+                _host.ClearSurface();
+                _host.Frame(_clock.ElapsedMilliseconds, vpW, vpH, scale);
+            }
         }
 
         Visible = false;
@@ -235,12 +352,49 @@ public sealed partial class ThingUiLayer : CanvasLayer
             _inputControl.MouseFilter = Control.MouseFilterEnum.Ignore;
             _inputControl.MouseDefaultCursorShape = Control.CursorShape.Arrow;
         }
-        _lastCursorShape = ThingNative.CursorDefault;
+        ResetCursorShape();
 
         if (_canvas is not null && IsInsideTree())
         {
             _canvas.BeginFrame();
             _canvas.EndFrameAndSubmit();
+        }
+    }
+
+    private void ExecuteResetActiveSurfaceDrafts()
+    {
+        _pendingDraftReset = false;
+        if (_host is null || _host.IsDisposed || _activeSurfaceKey is null)
+        {
+            return;
+        }
+        if (!_surfaces.TryGetValue(_activeSurfaceKey, out var reg))
+        {
+            return;
+        }
+
+        GetViewportMetrics(out float vpW, out float vpH, out float scale);
+        _lastViewport = new Vector2(vpW, vpH);
+        _lastScale = scale;
+
+        ThingFrameResult frame = _host.ClearSurfaceAndPurgeDrafts(
+            reg.Document,
+            _clock.ElapsedMilliseconds,
+            vpW,
+            vpH,
+            scale,
+            reshow: true);
+
+        _lastFrame = frame;
+        _wasImeActive = frame.Ime.Active;
+        _lastImeNode = frame.Ime.Active ? frame.Ime.Node : string.Empty;
+        _lastImeText = frame.Ime.Active ? frame.Ime.Text : string.Empty;
+        UpdatePanelBoundsCache(reg.SurfaceKey, frame);
+        SyncCursorShape(frame.CursorShape);
+
+        if (_canvas is not null && IsInsideTree())
+        {
+            _renderer.Render(frame, _canvas, vpW, vpH);
         }
     }
 
@@ -267,7 +421,7 @@ public sealed partial class ThingUiLayer : CanvasLayer
 
     public void PumpNow()
     {
-        if (_host is null || _host.IsDisposed || _activeSurfaceKey is null)
+        if (_host is null || _host.IsDisposed || _activeSurfaceKey is null || _inCommandDispatch)
         {
             return;
         }
@@ -299,6 +453,23 @@ public sealed partial class ThingUiLayer : CanvasLayer
         }
     }
 
+    /// <summary>
+    /// Handles transparent pass-through input for non-modal floating surfaces (e.g. [F9] NetPanel):
+    /// pointer/wheel events outside the panel and unrelated gameplay keys pass straight through.
+    /// </summary>
+    public override void _Input(InputEvent @event)
+    {
+        if (_host is null || _host.IsDisposed || _activeSurfaceKey is null || _activeIsModal)
+        {
+            return;
+        }
+
+        if (HandleNonModalInput(@event))
+        {
+            GetViewport()?.SetInputAsHandled();
+        }
+    }
+
     private void RunHostFrameAndRender(float vpW, float vpH, float scale)
     {
         if (_host is null || _host.IsDisposed || _activeSurfaceKey is null)
@@ -310,7 +481,6 @@ public sealed partial class ThingUiLayer : CanvasLayer
         string surfaceBefore = _activeSurfaceKey;
         ThingFrameResult frame = _host.Frame(_clock.ElapsedMilliseconds, vpW, vpH, scale);
 
-        // Handle outbound clipboard copy/cut from Thing
         if (!string.IsNullOrEmpty(frame.ClipboardText))
         {
             DisplayServer.ClipboardSet(frame.ClipboardText);
@@ -329,9 +499,14 @@ public sealed partial class ThingUiLayer : CanvasLayer
             _lastImeNode = nowImeNode;
             _lastImeText = nowImeText;
 
-            if (_surfaces.TryGetValue(surfaceBefore, out var reg) && reg.TextInputBlurred is not null)
+            if (_surfaces.TryGetValue(surfaceBefore, out var blurReg) && blurReg.TextInputBlurred is not null)
             {
-                reg.TextInputBlurred(exitedNode, exitedText);
+                blurReg.TextInputBlurred(exitedNode, exitedText);
+                // If ResetActiveSurfaceDrafts() ran synchronously and re-pumped the frame, stop here if no outbound commands remain.
+                if (frame.Outbound.Length == 0 && string.Equals(_activeSurfaceKey, surfaceBefore, StringComparison.Ordinal))
+                {
+                    frame = _lastFrame;
+                }
             }
         }
         else
@@ -341,32 +516,56 @@ public sealed partial class ThingUiLayer : CanvasLayer
             _lastImeText = nowImeText;
         }
 
-        // Dispatch outbound CommandInvocations and immediately admit CommandResult
+        // Dispatch outbound CommandInvocations with deferred surface switching so CommandResult
+        // always drains into the owning surface before ClearSurface/ShowSurface runs.
         if (frame.Outbound.Length > 0 && _surfaces.TryGetValue(surfaceBefore, out var activeReg))
         {
-            bool admittedAny = false;
-            for (int i = 0; i < frame.Outbound.Length; i++)
+            _inCommandDispatch = true;
+            _pendingOp = PendingSurfaceOp.None;
+            try
             {
-                CommandInvocation inv = frame.Outbound[i];
-                CommandResult result = activeReg.CommandHandler(inv);
-                _host.AdmitCommandResult(activeReg.ProviderId, result);
-                admittedAny = true;
-            }
+                for (int i = 0; i < frame.Outbound.Length; i++)
+                {
+                    CommandInvocation inv = frame.Outbound[i];
+                    CommandResult result = activeReg.CommandHandler(inv);
+                    _host.AdmitCommandResult(activeReg.ProviderId, result);
+                }
 
-            // If command handler switched or cleared the surface, stop rendering the old surface
-            if (!string.Equals(_activeSurfaceKey, surfaceBefore, StringComparison.Ordinal))
-            {
-                return;
-            }
-
-            // Re-pump immediately so state/draft updates from the command reflect on this same frame
-            if (admittedAny)
-            {
+                // Drain admitted CommandResult(s) on the active surface before any switch/clear!
                 frame = _host.Frame(_clock.ElapsedMilliseconds, vpW, vpH, scale);
                 _wasImeActive = frame.Ime.Active;
                 _lastImeNode = frame.Ime.Active ? frame.Ime.Node : string.Empty;
                 _lastImeText = frame.Ime.Active ? frame.Ime.Text : string.Empty;
             }
+            finally
+            {
+                _inCommandDispatch = false;
+            }
+
+            PendingSurfaceOp op = _pendingOp;
+            string? nextProvider = _pendingProviderId;
+            string? nextKey = _pendingSurfaceKey;
+            bool nextModal = _pendingIsModal;
+            _pendingOp = PendingSurfaceOp.None;
+            _pendingProviderId = null;
+            _pendingSurfaceKey = null;
+
+            if (op == PendingSurfaceOp.Clear && nextKey is not null)
+            {
+                ExecuteClearSurface(nextKey);
+                return;
+            }
+            if (op == PendingSurfaceOp.Show && nextProvider is not null && nextKey is not null)
+            {
+                ExecuteShowSurface(nextProvider, nextKey, nextModal);
+                return;
+            }
+        }
+
+        if (_pendingDraftReset && _pointerButtonsDown == 0)
+        {
+            ExecuteResetActiveSurfaceDrafts();
+            return;
         }
 
         _lastFrame = frame;
@@ -399,14 +598,12 @@ public sealed partial class ThingUiLayer : CanvasLayer
 
     private void UpdatePanelBoundsCache(string surfaceKey, ThingFrameResult frame)
     {
-        // First non-trivial FillRect is the primary painted panel container for floating overlays (e.g. [F9] NetPanel).
         ThingCmd[] cmds = frame.Commands;
         for (int i = 0; i < cmds.Length; i++)
         {
             ref readonly ThingCmd c = ref cmds[i];
             if (c.Kind == ThingNative.CmdFillRect && c.W >= 40f && c.H >= 40f)
             {
-                // Ignore full-viewport scrims when looking for panel bounds
                 if (c.W >= _lastViewport.X - 4f && c.H >= _lastViewport.Y - 4f)
                 {
                     continue;
@@ -417,26 +614,62 @@ public sealed partial class ThingUiLayer : CanvasLayer
         }
     }
 
+    private bool IsPointerOverNonModalPanel(Vector2 pos)
+    {
+        if (_activeSurfaceKey is null)
+        {
+            return false;
+        }
+        if (_panelBoundsCache.TryGetValue(_activeSurfaceKey, out Rect2 panelRect) && panelRect.HasPoint(pos))
+        {
+            return true;
+        }
+        return _lastFrame.WantsPointer;
+    }
+
     private void SyncCursorShape(uint cursorShape)
     {
-        if (_inputControl is null || cursorShape == _lastCursorShape)
+        if (cursorShape == _lastCursorShape)
         {
             return;
         }
         _lastCursorShape = cursorShape;
-        _inputControl.MouseDefaultCursorShape = cursorShape switch
+        if (_activeIsModal && _inputControl is not null)
         {
-            ThingNative.CursorPointer => Control.CursorShape.PointingHand,
-            ThingNative.CursorText => Control.CursorShape.Ibeam,
-            ThingNative.CursorEwResize => Control.CursorShape.Hsize,
-            ThingNative.CursorNsResize => Control.CursorShape.Vsize,
-            _ => Control.CursorShape.Arrow
-        };
+            _inputControl.MouseDefaultCursorShape = cursorShape switch
+            {
+                ThingNative.CursorPointer => Control.CursorShape.PointingHand,
+                ThingNative.CursorText => Control.CursorShape.Ibeam,
+                ThingNative.CursorEwResize => Control.CursorShape.Hsize,
+                ThingNative.CursorNsResize => Control.CursorShape.Vsize,
+                _ => Control.CursorShape.Arrow
+            };
+        }
+        else if (!_activeIsModal)
+        {
+            DisplayServer.CursorSetShape(cursorShape switch
+            {
+                ThingNative.CursorPointer => DisplayServer.CursorShape.PointingHand,
+                ThingNative.CursorText => DisplayServer.CursorShape.Ibeam,
+                ThingNative.CursorEwResize => DisplayServer.CursorShape.Hsize,
+                ThingNative.CursorNsResize => DisplayServer.CursorShape.Vsize,
+                _ => DisplayServer.CursorShape.Arrow
+            });
+        }
+    }
+
+    private void ResetCursorShape()
+    {
+        if (_lastCursorShape != ThingNative.CursorDefault)
+        {
+            _lastCursorShape = ThingNative.CursorDefault;
+            DisplayServer.CursorSetShape(DisplayServer.CursorShape.Arrow);
+        }
     }
 
     private void OnControlFocusChanged(bool focused)
     {
-        if (_host is null || _host.IsDisposed || _activeSurfaceKey is null)
+        if (_host is null || _host.IsDisposed || _activeSurfaceKey is null || !_activeIsModal)
         {
             return;
         }
@@ -446,7 +679,7 @@ public sealed partial class ThingUiLayer : CanvasLayer
 
     private void OnPointerExit()
     {
-        if (_host is null || _host.IsDisposed || _activeSurfaceKey is null)
+        if (_host is null || _host.IsDisposed || _activeSurfaceKey is null || !_activeIsModal)
         {
             return;
         }
@@ -454,7 +687,31 @@ public sealed partial class ThingUiLayer : CanvasLayer
         _dirty = true;
     }
 
-    private bool HandleGuiInput(InputEvent @event)
+    private bool HandleModalGuiInput(InputEvent @event)
+    {
+        if (_host is null || _host.IsDisposed || _activeSurfaceKey is null || !_activeIsModal)
+        {
+            return false;
+        }
+
+        switch (@event)
+        {
+            case InputEventMouseMotion mm:
+                _host.PushPointerMove(mm.Position.X, mm.Position.Y, MapModifiers(mm));
+                _dirty = true;
+                return true;
+
+            case InputEventMouseButton mb:
+                return HandlePointerButtonOrWheel(mb, isModal: true);
+
+            case InputEventKey key:
+                return HandleKeyEvent(key, isModal: true);
+        }
+
+        return false;
+    }
+
+    private bool HandleNonModalInput(InputEvent @event)
     {
         if (_host is null || _host.IsDisposed || _activeSurfaceKey is null)
         {
@@ -467,121 +724,200 @@ public sealed partial class ThingUiLayer : CanvasLayer
             {
                 _host.PushPointerMove(mm.Position.X, mm.Position.Y, MapModifiers(mm));
                 _dirty = true;
-                return true;
+                // Only consume motion if actively dragging inside the non-modal panel
+                return _nonModalPointerCaptured;
             }
 
             case InputEventMouseButton mb:
+                return HandlePointerButtonOrWheel(mb, isModal: false);
+
+            case InputEventKey key:
+                return HandleKeyEvent(key, isModal: false);
+        }
+
+        return false;
+    }
+
+    private bool HandlePointerButtonOrWheel(InputEventMouseButton mb, bool isModal)
+    {
+        uint mods = MapModifiers(mb);
+        bool isWheel = mb.ButtonIndex == MouseButton.WheelUp || mb.ButtonIndex == MouseButton.WheelDown ||
+                       mb.ButtonIndex == MouseButton.WheelLeft || mb.ButtonIndex == MouseButton.WheelRight;
+
+        if (!isModal)
+        {
+            bool overPanel = IsPointerOverNonModalPanel(mb.Position);
+            if (isWheel)
             {
-                uint mods = MapModifiers(mb);
-                if (mb.ButtonIndex == MouseButton.WheelUp || mb.ButtonIndex == MouseButton.WheelDown ||
-                    mb.ButtonIndex == MouseButton.WheelLeft || mb.ButtonIndex == MouseButton.WheelRight)
+                if (!overPanel)
                 {
-                    if (!mb.Pressed)
-                    {
-                        return true;
-                    }
-                    float factor = mb.Factor > 0f ? mb.Factor : 1f;
-                    float dx = mb.ButtonIndex == MouseButton.WheelRight ? factor : mb.ButtonIndex == MouseButton.WheelLeft ? -factor : 0f;
-                    float dy = mb.ButtonIndex == MouseButton.WheelDown ? factor : mb.ButtonIndex == MouseButton.WheelUp ? -factor : 0f;
-                    _host.PushWheel(mb.Position.X, mb.Position.Y, dx, dy, ThingNative.WheelLines, mods);
-                    _dirty = true;
+                    return false; // Pass wheel straight through to gameplay camera zoom!
+                }
+                if (!mb.Pressed)
+                {
                     return true;
                 }
-
-                uint? btn = mb.ButtonIndex switch
-                {
-                    MouseButton.Left => ThingNative.ButtonPrimary,
-                    MouseButton.Right => ThingNative.ButtonSecondary,
-                    MouseButton.Middle => ThingNative.ButtonMiddle,
-                    _ => null
-                };
-                if (!btn.HasValue)
-                {
-                    return false;
-                }
-
-                if (mb.Pressed && !_inputControl.HasFocus())
-                {
-                    _inputControl.GrabFocus();
-                }
-
-                _host.PushPointerButton(mb.Pressed, mb.Position.X, mb.Position.Y, btn.Value, mods);
-                _dirty = true;
-                PumpNow();
+                PushWheelEvent(mb, mods);
                 return true;
             }
 
-            case InputEventKey key:
+            if (!overPanel && !_nonModalPointerCaptured)
             {
-                if (!key.Pressed)
+                // Click outside non-modal panel: if a TextInput was focused, forward down-press to blur & sanitize,
+                // then return false so the click passes through to gameplay!
+                if (mb.Pressed && _lastFrame.Ime.Active)
                 {
-                    return false;
-                }
-
-                uint mods = MapModifiers(key);
-                bool ctrlOrMeta = (mods & (ThingNative.ModCtrl | ThingNative.ModMeta)) != 0;
-                bool alt = (mods & ThingNative.ModAlt) != 0;
-                bool shift = (mods & ThingNative.ModShift) != 0;
-
-                // Escape coordination: only consume Escape if Thing closes an open Select chooser or modal Overlay.
-                if (key.Keycode == Key.Escape && !ctrlOrMeta && !alt)
-                {
-                    bool hadOpenChooser = _lastFrame.WantsKeyboard && !_lastFrame.Ime.Active;
-                    int prevCmdCount = _lastFrame.Commands.Length;
-                    string? prevSurface = _activeSurfaceKey;
-
-                    _host.PushKey(ThingNative.KeyEscape, 0u, mods, key.Echo);
+                    _host!.PushPointerButton(true, mb.Position.X, mb.Position.Y, ThingNative.ButtonPrimary, mods);
+                    _host.PushPointerButton(false, mb.Position.X, mb.Position.Y, ThingNative.ButtonPrimary, mods);
                     PumpNow();
-
-                    bool consumedByThing = !string.Equals(_activeSurfaceKey, prevSurface, StringComparison.Ordinal)
-                        || (hadOpenChooser && _lastFrame.Commands.Length < prevCmdCount);
-                    return consumedByThing;
-                }
-
-                // Paste: Ctrl+V / Cmd+V / Shift+Insert -> THING_INPUT_TEXT from OS clipboard
-                if ((ctrlOrMeta && !alt && key.Keycode == Key.V) ||
-                    (shift && !ctrlOrMeta && !alt && key.Keycode == Key.Insert))
-                {
-                    string clip = DisplayServer.ClipboardGet();
-                    if (!string.IsNullOrEmpty(clip))
-                    {
-                        _host.PushText(clip);
-                        _dirty = true;
-                        PumpNow();
-                    }
-                    return true;
-                }
-
-                bool pushedAny = false;
-                if (TryMapThingKey(key, out uint keyKind, out uint keyCode))
-                {
-                    _host.PushKey(keyKind, keyCode, mods, key.Echo);
-                    pushedAny = true;
-                }
-
-                // Printable non-cmd text: TextInput consumes Text, while Button/Toggle/Select consumes Key::Char(' ')
-                if (!ctrlOrMeta && !alt && key.Unicode >= 32 && key.Unicode != 127)
-                {
-                    string s = char.ConvertFromUtf32((int)key.Unicode);
-                    _host.PushText(s);
-                    pushedAny = true;
-                }
-
-                if (pushedAny)
-                {
-                    _dirty = true;
-                    PumpNow();
-                    // Never swallow function keys (e.g. [F9] NetPanel toggle) when no TextInput is focused
-                    if (key.Keycode is >= Key.F1 and <= Key.F24 && !_lastFrame.Ime.Active)
-                    {
-                        return false;
-                    }
-                    return _lastFrame.WantsKeyboard || _lastFrame.Ime.Active;
                 }
                 return false;
             }
         }
+        else if (isWheel)
+        {
+            if (mb.Pressed)
+            {
+                PushWheelEvent(mb, mods);
+            }
+            return true;
+        }
 
+        uint? btn = mb.ButtonIndex switch
+        {
+            MouseButton.Left => ThingNative.ButtonPrimary,
+            MouseButton.Right => ThingNative.ButtonSecondary,
+            MouseButton.Middle => ThingNative.ButtonMiddle,
+            _ => null
+        };
+        if (!btn.HasValue)
+        {
+            return false;
+        }
+
+        if (isModal && mb.Pressed && _inputControl is not null && !_inputControl.HasFocus())
+        {
+            _inputControl.GrabFocus();
+        }
+
+        if (mb.Pressed)
+        {
+            _pointerButtonsDown++;
+            if (!isModal)
+            {
+                _nonModalPointerCaptured = true;
+            }
+        }
+        else
+        {
+            _pointerButtonsDown = Math.Max(0, _pointerButtonsDown - 1);
+            if (!isModal && _pointerButtonsDown == 0)
+            {
+                _nonModalPointerCaptured = false;
+            }
+        }
+
+        _host!.PushPointerButton(mb.Pressed, mb.Position.X, mb.Position.Y, btn.Value, mods);
+        _dirty = true;
+        PumpNow();
+        return true;
+    }
+
+    private void PushWheelEvent(InputEventMouseButton mb, uint mods)
+    {
+        float factor = mb.Factor > 0f ? mb.Factor : 1f;
+        float dx = mb.ButtonIndex == MouseButton.WheelRight ? factor : mb.ButtonIndex == MouseButton.WheelLeft ? -factor : 0f;
+        float dy = mb.ButtonIndex == MouseButton.WheelDown ? factor : mb.ButtonIndex == MouseButton.WheelUp ? -factor : 0f;
+        _host!.PushWheel(mb.Position.X, mb.Position.Y, dx, dy, ThingNative.WheelLines, mods);
+        _dirty = true;
+    }
+
+    private bool HandleKeyEvent(InputEventKey key, bool isModal)
+    {
+        if (!key.Pressed)
+        {
+            return false;
+        }
+
+        uint mods = MapModifiers(key);
+        bool ctrlOrMeta = (mods & (ThingNative.ModCtrl | ThingNative.ModMeta)) != 0;
+        bool alt = (mods & ThingNative.ModAlt) != 0;
+        bool shift = (mods & ThingNative.ModShift) != 0;
+
+        // Escape coordination: only consume Escape if Thing closes an open Select chooser or modal Overlay.
+        if (key.Keycode == Key.Escape && !ctrlOrMeta && !alt)
+        {
+            bool hadOpenChooser = _lastFrame.WantsKeyboard && !_lastFrame.Ime.Active;
+            int prevCmdCount = _lastFrame.Commands.Length;
+            string? prevSurface = _activeSurfaceKey;
+
+            _host!.PushKey(ThingNative.KeyEscape, 0u, mods, key.Echo);
+            PumpNow();
+
+            bool consumedByThing = !string.Equals(_activeSurfaceKey, prevSurface, StringComparison.Ordinal)
+                || (hadOpenChooser && _lastFrame.Commands.Length < prevCmdCount);
+            return consumedByThing;
+        }
+
+        // On non-modal surfaces when no TextInput is focused, only handle keys Thing actively consumes;
+        // let all gameplay keys (W/A/S/D, E, M, F1..F12, etc.) pass straight through!
+        if (!isModal && !_lastFrame.Ime.Active)
+        {
+            bool isTab = key.Keycode == Key.Tab && !ctrlOrMeta && !alt;
+            bool isFocusedControlKey = _lastFrame.WantsKeyboard && !ctrlOrMeta && !alt && (
+                key.Keycode is Key.Enter or Key.KpEnter or Key.Space
+                    or Key.Up or Key.Down or Key.Left or Key.Right
+                    or Key.Home or Key.End or Key.Pageup or Key.Pagedown);
+
+            if (!isTab && !isFocusedControlKey)
+            {
+                return false;
+            }
+        }
+
+        // Paste: Ctrl+V / Cmd+V / Shift+Insert -> THING_INPUT_TEXT from OS clipboard
+        if ((ctrlOrMeta && !alt && key.Keycode == Key.V) ||
+            (shift && !ctrlOrMeta && !alt && key.Keycode == Key.Insert))
+        {
+            if (!_lastFrame.Ime.Active && !isModal)
+            {
+                return false;
+            }
+            string clip = DisplayServer.ClipboardGet();
+            if (!string.IsNullOrEmpty(clip))
+            {
+                _host!.PushText(clip);
+                _dirty = true;
+                PumpNow();
+            }
+            return true;
+        }
+
+        bool pushedAny = false;
+        if (TryMapThingKey(key, out uint keyKind, out uint keyCode))
+        {
+            _host!.PushKey(keyKind, keyCode, mods, key.Echo);
+            pushedAny = true;
+        }
+
+        // Printable non-cmd text: TextInput consumes Text, while Button/Toggle/Select consumes Key::Char(' ')
+        if (!ctrlOrMeta && !alt && key.Unicode >= 32 && key.Unicode != 127)
+        {
+            string s = char.ConvertFromUtf32((int)key.Unicode);
+            _host!.PushText(s);
+            pushedAny = true;
+        }
+
+        if (pushedAny)
+        {
+            _dirty = true;
+            PumpNow();
+            if (key.Keycode is >= Key.F1 and <= Key.F24 && !_lastFrame.Ime.Active)
+            {
+                return false;
+            }
+            return _lastFrame.WantsKeyboard || _lastFrame.Ime.Active;
+        }
         return false;
     }
 

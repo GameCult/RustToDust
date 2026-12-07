@@ -128,11 +128,11 @@ public sealed partial class MainMenu : Godot.Node
 
         if (_overlayKind == OverlayKind.MainMenu)
         {
-            _thingUi.ShowSurface(ThingUiLayer.DefaultProviderId, MainMenuSurfaceKey);
+            _thingUi.ShowSurface(ThingUiLayer.DefaultProviderId, MainMenuSurfaceKey, isModal: true);
         }
         else if (_overlayKind == OverlayKind.PauseOverlay)
         {
-            _thingUi.ShowSurface(ThingUiLayer.DefaultProviderId, PauseOverlaySurfaceKey);
+            _thingUi.ShowSurface(ThingUiLayer.DefaultProviderId, PauseOverlaySurfaceKey, isModal: true);
         }
     }
 
@@ -148,12 +148,12 @@ public sealed partial class MainMenu : Godot.Node
         {
             case OverlayKind.MainMenu:
                 PushMainMenuState();
-                _thingUi.ShowSurface(ThingUiLayer.DefaultProviderId, MainMenuSurfaceKey);
+                _thingUi.ShowSurface(ThingUiLayer.DefaultProviderId, MainMenuSurfaceKey, isModal: true);
                 break;
 
             case OverlayKind.PauseOverlay:
                 PushPauseState();
-                _thingUi.ShowSurface(ThingUiLayer.DefaultProviderId, PauseOverlaySurfaceKey);
+                _thingUi.ShowSurface(ThingUiLayer.DefaultProviderId, PauseOverlaySurfaceKey, isModal: true);
                 break;
 
             default:
@@ -277,33 +277,58 @@ public sealed partial class MainMenu : Godot.Node
 
     private void OnMainMenuTextBlurred(string nodeId, string text)
     {
+        string raw = text ?? string.Empty;
         switch (nodeId)
         {
             case "mm_callsign":
             {
-                string sanitized = GameSettings.SanitizeCallsign(text);
-                if (!string.Equals(_callsign, sanitized, StringComparison.Ordinal))
+                string sanitized = GameSettings.SanitizeCallsign(raw);
+                bool stateChanged = !string.Equals(_callsign, sanitized, StringComparison.Ordinal);
+                bool draftDiverged = !string.Equals(raw, sanitized, StringComparison.Ordinal);
+                if (stateChanged)
                 {
                     _callsign = sanitized;
                     PushMainMenuState();
+                }
+                if (draftDiverged)
+                {
+                    _thingUi?.ResetActiveSurfaceDrafts();
                 }
                 CallsignChanged?.Invoke(sanitized);
                 break;
             }
             case "mm_server_name":
             {
-                string trimmed = string.IsNullOrWhiteSpace(text) ? "Rust to Dust" : text.Trim();
+                string trimmed = string.IsNullOrWhiteSpace(raw) ? "Rust to Dust" : raw.Trim();
                 if (trimmed.Length > 48) trimmed = trimmed[..48];
-                _serverName = trimmed;
-                PushMainMenuState();
+                bool stateChanged = !string.Equals(_serverName, trimmed, StringComparison.Ordinal);
+                bool draftDiverged = !string.Equals(raw, trimmed, StringComparison.Ordinal);
+                if (stateChanged)
+                {
+                    _serverName = trimmed;
+                    PushMainMenuState();
+                }
+                if (draftDiverged)
+                {
+                    _thingUi?.ResetActiveSurfaceDrafts();
+                }
                 break;
             }
             case "mm_port":
             {
-                string trimmed = text.Trim();
+                string trimmed = raw.Trim();
                 if (trimmed.Length > 5) trimmed = trimmed[..5];
-                _portText = trimmed;
-                PushMainMenuState();
+                bool stateChanged = !string.Equals(_portText, trimmed, StringComparison.Ordinal);
+                bool draftDiverged = !string.Equals(raw, trimmed, StringComparison.Ordinal);
+                if (stateChanged)
+                {
+                    _portText = trimmed;
+                    PushMainMenuState();
+                }
+                if (draftDiverged)
+                {
+                    _thingUi?.ResetActiveSurfaceDrafts();
+                }
                 break;
             }
         }
@@ -346,12 +371,12 @@ public sealed partial class MainMenu : Godot.Node
 
             case "mm_toggle_host":
                 SetHostPanelOpen(!_hostPanelOpen);
-                return CommandResult.Completed(inv, 1, null, clearDrafts: false, null);
+                return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
 
             case "mm_settings":
                 SetHostPanelOpen(false);
                 SettingsRequested?.Invoke();
-                return CommandResult.Completed(inv, 1, null, clearDrafts: false, null);
+                return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
 
             case "mm_quit":
                 QuitRequested?.Invoke();
@@ -449,6 +474,10 @@ public sealed partial class MainMenu : Godot.Node
             string sanitized = GameSettings.SanitizeCallsign(raw);
             bool changed = !string.Equals(_callsign, sanitized, StringComparison.Ordinal);
             _callsign = sanitized;
+            if (changed)
+            {
+                PushMainMenuState();
+            }
             if (changed || notifyChanged)
             {
                 CallsignChanged?.Invoke(sanitized);
