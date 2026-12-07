@@ -8,9 +8,8 @@ using RustToDust.Core.Bots;
 namespace RustToDust.ArenaBots.Brains.Utility
 {
     /// <summary>
-    /// Multi-consideration continuous response-curve Utility AI with compensation factor
-    /// and action hysteresis. Every parameter of UtilityStrategyConfig participates directly
-    /// in consideration scoring and combat execution.
+    /// Multi-consideration continuous response-curve Utility AI with compensation factor,
+    /// per-group thermal cycling, CPA/mine ordnance evasion, and urban cover/peek selection.
     /// </summary>
     public sealed class UtilityBrain : IBotBrain
     {
@@ -19,6 +18,8 @@ namespace RustToDust.ArenaBots.Brains.Utility
             None = 0,
             EscapeRing,
             DodgeOrdnance,
+            CoverVent,
+            RepositionPeek,
             ScavengeChassis,
             ScavengeModule,
             EngageStandOff,
@@ -32,11 +33,18 @@ namespace RustToDust.ArenaBots.Brains.Utility
         private readonly UtilityStrategyConfig _config;
         private readonly LoadoutPreference _loadoutPref;
         private readonly BotNavigationController _nav = new();
+        private BotThermalController _thermal;
 
         private UtilityAction _activeAction = UtilityAction.None;
         private float _strafeSign = 1f;
         private float _strafeFlipTimer;
-        private bool _thermalHold;
+
+        private float _coverCacheTimer;
+        private int _cachedCoverTargetId = -1;
+        private int _cachedCoverMode;
+        private bool _hasCachedCover;
+        private float _cachedCoverX;
+        private float _cachedCoverZ;
 
         public UtilityBrain(string id, UtilityStrategyConfig config)
         {
@@ -64,15 +72,26 @@ namespace RustToDust.ArenaBots.Brains.Utility
         public void Reset(int matchSeed, int slotId, int squadId, ArenaMapKind mapKind)
         {
             _nav.Reset(slotId);
+            _thermal.Reset();
             _activeAction = UtilityAction.None;
             _strafeSign = ((slotId ^ matchSeed) & 1) == 0 ? 1f : -1f;
             _strafeFlipTimer = 1.9f + (slotId % 3) * 0.4f;
-            _thermalHold = false;
+            _coverCacheTimer = 0f;
+            _cachedCoverTargetId = -1;
+            _cachedCoverMode = 0;
+            _hasCachedCover = false;
         }
 
         public BotDecision Decide(in BotObservation obs)
         {
-            _nav.BeginTick(in obs);
+            bool poseJump = _nav.BeginTick(in obs);
+            if (poseJump)
+            {
+                _coverCacheTimer = 0f;
+                _cachedCoverTargetId = -1;
+                _cachedCoverMode = 0;
+                _hasCachedCover = false;
+            }
 
             if (obs.Self.InDropPod)
             {
@@ -87,21 +106,13 @@ namespace RustToDust.ArenaBots.Brains.Utility
                 _strafeSign = -_strafeSign;
                 _strafeFlipTimer = 2.1f;
             }
+            if (_coverCacheTimer > 0f)
+            {
+                _coverCacheTimer = MathF.Max(0f, _coverCacheTimer - dt);
+            }
 
             // 1. Cargo equipping
             var (equipCargoIndex, equipHardpointId) = BotLoadoutHelpers.SelectCargoEquip(in obs, _loadoutPref);
-
-            // 2. Thermal hysteresis (directly parameterized by ThermalHoldRatio / ThermalResumeRatio)
-            float thermalHeadroom = BotLoadoutHelpers.ComputeThermalHeadroom(obs.Mounted, obs.Self.MaxThermalRatio);
-            float effectiveThermal = MathF.Max(obs.Self.MaxThermalRatio, 1f - thermalHeadroom * 0.92f);
-            if (effectiveThermal >= _config.ThermalHoldRatio)
-            {
-                _thermalHold = true;
-            }
-            else if (effectiveThermal <= _config.ThermalResumeRatio)
-            {
-                _thermalHold = false;
-            }
 
             float selfX = obs.Self.Position.X;
             float selfZ = obs.Self.Position.Z;
@@ -110,22 +121,57 @@ namespace RustToDust.ArenaBots.Brains.Utility
             float safeLimit = MathF.Max(30f, obs.Match.SafeRingRadius - _config.RingPanicBufferM);
             float maxWeaponRange = BotBallistics.ComputeEffectiveMaxWeaponRange(obs.Mounted);
 
-            // 3. Sense best contender, spectator, ordnance, drops, contact, squad cohesion
-            BotVisibleContender? bestFoe = SelectBestContender(in obs, maxWeaponRange, out float foeDist);
-            BotVisibleSpectator? bestSpec = !bestFoe.HasValue
+            // 2. Sense targets, ordnance threats, drops, contact, squad cohesion
+            TacticalTargetResult targetRes = BotTacticalQueries.SelectTacticalTarget(in obs, maxWeaponRange, _config.FocusFireBonus);
+            BotVisibleSpectator? bestSpec = !targetRes.HasTarget
                 ? BotTacticalQueries.SelectThreatSpectator(in obs, maxWeaponRange)
                 : null;
 
-            bool hasDodge = BotTacticalQueries.TryComputeOrdnanceDodge(
-                in obs,
-                58f,
-                out float dodgeX,
-                out float dodgeZ,
-                out float dodgeDist);
+            WeaponFirePlan firePlan;
+            if (targetRes.HasTarget)
+            {
+                bool finishPush = targetRes.Target.CoreHpRatio <= _config.AggressivePushHpRatio;
+                float rawPitch = MatchRules.ComputeLocalPitchDeg(targetRes.Target.AimPosition - eyePos, obs.Self.Rotation);
+                firePlan = _thermal.Evaluate(
+                    in obs,
+                    targetRes.Distance,
+                    rawPitch,
+                    _config.ThermalHoldRatio,
+                    _config.ThermalResumeRatio,
+                    finishPush);
+            }
+            else if (bestSpec.HasValue)
+            {
+                float specDist = Vector3.Distance(obs.Self.Position, bestSpec.Value.Position);
+                float rawPitch = MatchRules.ComputeLocalPitchDeg(bestSpec.Value.AimPosition - eyePos, obs.Self.Rotation);
+                firePlan = _thermal.Evaluate(
+                    in obs,
+                    specDist,
+                    rawPitch,
+                    _config.ThermalHoldRatio,
+                    _config.ThermalResumeRatio,
+                    killPush: false);
+            }
+            else
+            {
+                firePlan = _thermal.Evaluate(
+                    in obs,
+                    0f,
+                    float.NaN,
+                    _config.ThermalHoldRatio,
+                    _config.ThermalResumeRatio,
+                    killPush: false);
+            }
 
-            FindBestDrops(
+            OrdnanceThreatAssessment ordThreat = BotTacticalQueries.AssessOrdnanceThreat(in obs, 58f);
+
+            BotTacticalQueries.FindBestSafeDrops(
                 in obs,
                 safeLimit,
+                maxSearchDist: 340f,
+                _config.ChassisUpgradeWeight,
+                _loadoutPref,
+                _nav,
                 out BotVisibleDrop? bestChassisDrop,
                 out float chassisDropScore,
                 out float chassisDropDist,
@@ -133,38 +179,82 @@ namespace RustToDust.ArenaBots.Brains.Utility
                 out float moduleDropScore,
                 out float moduleDropDist);
 
-            bool hasContact = FindBestContact(in obs, out float contactX, out float contactZ, out float contactDist);
+            bool hasContact = BotTacticalQueries.FindBestContact(in obs, out float contactX, out float contactZ, out float contactDist);
             bool needRegroup = BotTacticalQueries.TryComputeSquadCohesionGoal(in obs, 64f, out float allyGoalX, out float allyGoalZ);
 
-            // 4. Score all 9 continuous considerations with geometric-mean compensation + hysteresis
+            // 3. Urban cover / peek sampling (cached 0.25s per target/mode)
             float selfHpRatio = obs.Self.MaxCoreHp > 0f ? Math.Clamp(obs.Self.CoreHp / obs.Self.MaxCoreHp, 0f, 1f) : 1f;
             float selfDurability = 0.65f * selfHpRatio + 0.35f * obs.Self.TotalArmorRatio;
+            bool wantCoverVent = targetRes.HasTarget &&
+                                 (firePlan.AllUsableWeaponsHot || (selfDurability < 0.42f && obs.Self.DetectedByCount >= 2));
+            bool wantPeekLos = targetRes.HasTarget && !wantCoverVent && !targetRes.HasLineOfSight;
+
+            if (targetRes.HasTarget && (wantCoverVent || wantPeekLos))
+            {
+                int desiredMode = wantCoverVent ? 1 : 2;
+                if (_coverCacheTimer <= 0f || _cachedCoverTargetId != targetRes.Target.SlotId || _cachedCoverMode != desiredMode)
+                {
+                    _cachedCoverTargetId = targetRes.Target.SlotId;
+                    _cachedCoverMode = desiredMode;
+                    _coverCacheTimer = 0.35f;
+                    _hasCachedCover = wantCoverVent
+                        ? BotTacticalQueries.TryFindUrbanCoverPoint(
+                            in obs,
+                            targetRes.Target.AimPosition,
+                            out _cachedCoverX,
+                            out _cachedCoverZ,
+                            _config.RingPanicBufferM)
+                        : BotTacticalQueries.TryFindUrbanPeekPoint(
+                            in obs,
+                            targetRes.Target.AimPosition,
+                            out _cachedCoverX,
+                            out _cachedCoverZ,
+                            _config.RingPanicBufferM);
+                }
+            }
+            else
+            {
+                _hasCachedCover = false;
+                _cachedCoverMode = 0;
+            }
+
+            // 4. Score all continuous considerations with geometric-mean compensation + hysteresis
             int weaponCount = BotLoadoutHelpers.CountOperationalWeapons(obs.Mounted);
             bool needsGear = string.Equals(obs.Self.Chassis.Id, "jackal", StringComparison.OrdinalIgnoreCase) || weaponCount < 2;
+            float thermalHeadroom = Math.Clamp(1f - firePlan.AggregateThermalPressure, 0f, 1f);
+            float foeDist = targetRes.HasTarget ? targetRes.Distance : 999f;
 
             float sEscapeRing = ScoreEscapeRing(ringMargin);
-            float sDodge = hasDodge ? ScoreDodge(dodgeDist, selfDurability) : 0f;
+            float sDodge = ordThreat.HasThreat ? ScoreDodge(ordThreat.NearestDist, ordThreat.Urgency, selfDurability) : 0f;
+            float sCoverVent = wantCoverVent && _hasCachedCover
+                ? ScoreCoverVent(firePlan.AllUsableWeaponsHot, selfDurability, obs.Self.DetectedByCount)
+                : 0f;
+            float sRepositionPeek = wantPeekLos && _hasCachedCover
+                ? ScoreRepositionPeek(targetRes.Distance, maxWeaponRange)
+                : 0f;
             float sScavengeChassis = bestChassisDrop.HasValue && _nav.ScavengeCooldown <= 0f
-                ? ScoreScavengeChassis(chassisDropScore, chassisDropDist, needsGear, bestFoe.HasValue ? foeDist : 999f)
+                ? ScoreScavengeChassis(chassisDropScore, chassisDropDist, needsGear, foeDist)
                 : 0f;
             float sScavengeModule = bestModuleDrop.HasValue && _nav.ScavengeCooldown <= 0f
-                ? ScoreScavengeModule(moduleDropScore, moduleDropDist, needsGear, bestFoe.HasValue ? foeDist : 999f)
+                ? ScoreScavengeModule(moduleDropScore, moduleDropDist, needsGear, foeDist)
                 : 0f;
-            float sEngageStandOff = bestFoe.HasValue
-                ? ScoreEngageStandOff(bestFoe.Value, foeDist, maxWeaponRange, selfDurability, thermalHeadroom)
+            float sEngageStandOff = targetRes.HasTarget
+                ? ScoreEngageStandOff(targetRes.Target, targetRes.Distance, maxWeaponRange, selfDurability, thermalHeadroom)
                 : 0f;
-            float sEngagePress = bestFoe.HasValue
-                ? ScoreEngagePress(bestFoe.Value, foeDist, maxWeaponRange, selfDurability, thermalHeadroom)
+            float sEngagePress = targetRes.HasTarget
+                ? ScoreEngagePress(targetRes.Target, targetRes.Distance, maxWeaponRange, selfDurability, thermalHeadroom)
                 : 0f;
-            float sHunt = !bestFoe.HasValue && hasContact
+            float sHunt = !targetRes.HasTarget && hasContact
                 ? ScoreHuntContact(contactDist, ringMargin)
                 : 0f;
-            float sRegroup = needRegroup && !bestFoe.HasValue ? 0.56f : 0f;
+            float sRegroup = needRegroup && !targetRes.HasTarget ? 0.56f : 0f;
             float sPatrol = 0.28f;
 
             UtilityAction chosen = SelectBestAction(
                 sEscapeRing,
                 sDodge,
+                sCoverVent,
+                sRepositionPeek,
                 sScavengeChassis,
                 sScavengeModule,
                 sEngageStandOff,
@@ -190,8 +280,14 @@ namespace RustToDust.ArenaBots.Brains.Utility
                     break;
 
                 case UtilityAction.DodgeOrdnance:
-                    goalX = selfX + dodgeX * 36f;
-                    goalZ = selfZ + dodgeZ * 36f;
+                    goalX = selfX + ordThreat.EscapeX * 36f;
+                    goalZ = selfZ + ordThreat.EscapeZ * 36f;
+                    break;
+
+                case UtilityAction.CoverVent:
+                case UtilityAction.RepositionPeek:
+                    goalX = _cachedCoverX;
+                    goalZ = _cachedCoverZ;
                     break;
 
                 case UtilityAction.ScavengeChassis when bestChassisDrop.HasValue:
@@ -226,23 +322,35 @@ namespace RustToDust.ArenaBots.Brains.Utility
                     break;
                 }
 
-                case UtilityAction.EngageStandOff when bestFoe.HasValue:
+                case UtilityAction.EngageStandOff when targetRes.HasTarget:
                 {
-                    var foe = bestFoe.Value;
+                    var foe = targetRes.Target;
                     float desiredRange = Math.Clamp(maxWeaponRange * _config.PreferredRangeRatio, 46f, 220f);
-                    if (obs.Self.AllWeaponsOutOfArc || _thermalHold || selfDurability < 0.45f)
+                    if (obs.Self.AllWeaponsOutOfArc || firePlan.AllUsableWeaponsHot || selfDurability < 0.45f)
                     {
                         desiredRange = MathF.Min(maxWeaponRange * 0.88f, desiredRange * 1.18f);
                     }
-                    ComputeOrbitGoal(in obs, foe.Position, desiredRange, 0.56f, out goalX, out goalZ);
+                    (goalX, goalZ) = BotTacticalQueries.ComputeTacticalCombatGoal(
+                        in obs,
+                        in foe,
+                        desiredRange,
+                        strafeRadians: 0.56f,
+                        _strafeSign,
+                        _config.RingPanicBufferM);
                     break;
                 }
 
-                case UtilityAction.EngagePress when bestFoe.HasValue:
+                case UtilityAction.EngagePress when targetRes.HasTarget:
                 {
-                    var foe = bestFoe.Value;
+                    var foe = targetRes.Target;
                     float pressRange = Math.Clamp(maxWeaponRange * (_config.PreferredRangeRatio * 0.62f), 32f, 115f);
-                    ComputeOrbitGoal(in obs, foe.Position, pressRange, 0.34f, out goalX, out goalZ);
+                    (goalX, goalZ) = BotTacticalQueries.ComputeTacticalCombatGoal(
+                        in obs,
+                        in foe,
+                        pressRange,
+                        strafeRadians: 0.34f,
+                        _strafeSign,
+                        _config.RingPanicBufferM);
                     break;
                 }
 
@@ -280,34 +388,38 @@ namespace RustToDust.ArenaBots.Brains.Utility
 
             _nav.TrackChasedDrop(chasedDropId, dt);
 
-            // 6. Ballistic aiming & firing discipline
+            // 6. Ballistic aiming & per-group firing discipline
             float aimX = selfX + MathF.Sin(obs.Self.Yaw) * 40f;
             float aimY = eyePos.Y;
             float aimZ = selfZ + MathF.Cos(obs.Self.Yaw) * 40f;
             bool wantFire = false;
+            byte emitFireMask = 0;
             int? diagTargetId = null;
 
-            if (bestFoe.HasValue)
+            if (targetRes.HasTarget)
             {
-                var foe = bestFoe.Value;
+                var foe = targetRes.Target;
                 diagTargetId = foe.SlotId;
                 Vector3 intercept = BotBallistics.ComputeDesiredAimPoint(
                     in obs,
                     foe.AimPosition,
                     foe.Velocity,
-                    foeDist,
+                    targetRes.Distance,
+                    firePlan.FireGroupMask,
                     out _,
-                    out bool hasReadyInArc);
+                    out bool hasReadyInArc,
+                    out float selectedRange);
                 aimX = intercept.X;
                 aimY = intercept.Y;
                 aimZ = intercept.Z;
 
-                bool finishPush = foe.CoreHpRatio <= _config.AggressivePushHpRatio;
-                bool heatOk = !_thermalHold || finishPush;
-                wantFire = hasReadyInArc &&
-                           heatOk &&
-                           foeDist <= maxWeaponRange * 1.06f &&
-                           obs.World.HasLineOfSight(eyePos.X, eyePos.Y, eyePos.Z, foe.AimPosition.X, foe.AimPosition.Y, foe.AimPosition.Z);
+                bool allyInLof = BotTacticalQueries.HasAllyInLineOfFire(in obs, eyePos, foe.AimPosition);
+                wantFire = firePlan.AnyWeaponToFire &&
+                           hasReadyInArc &&
+                           !allyInLof &&
+                           targetRes.Distance <= selectedRange * 1.06f &&
+                           targetRes.HasLineOfSight;
+                emitFireMask = wantFire ? firePlan.FireGroupMask : (byte)0;
             }
             else if (bestSpec.HasValue)
             {
@@ -318,16 +430,21 @@ namespace RustToDust.ArenaBots.Brains.Utility
                     spec.AimPosition,
                     spec.Velocity,
                     specDist,
+                    firePlan.FireGroupMask,
                     out _,
-                    out bool hasReadyInArc);
+                    out bool hasReadyInArc,
+                    out float selectedRange);
                 aimX = intercept.X;
                 aimY = intercept.Y;
                 aimZ = intercept.Z;
 
-                wantFire = !_thermalHold &&
+                bool allyInLof = BotTacticalQueries.HasAllyInLineOfFire(in obs, eyePos, spec.AimPosition);
+                wantFire = firePlan.AnyWeaponToFire &&
                            hasReadyInArc &&
-                           specDist <= maxWeaponRange &&
+                           !allyInLof &&
+                           specDist <= selectedRange * 1.02f &&
                            obs.World.HasLineOfSight(eyePos.X, eyePos.Y, eyePos.Z, spec.AimPosition.X, spec.AimPosition.Y, spec.AimPosition.Z);
+                emitFireMask = wantFire ? firePlan.FireGroupMask : (byte)0;
             }
             else if (obs.Self.DetectedByCount > 0 && obs.GunfirePings.Length > 0)
             {
@@ -351,7 +468,7 @@ namespace RustToDust.ArenaBots.Brains.Utility
                 in obs,
                 goalX,
                 goalZ,
-                bestFoe.HasValue,
+                targetRes.HasTarget,
                 aimX,
                 aimZ,
                 chasedDropId,
@@ -371,7 +488,8 @@ namespace RustToDust.ArenaBots.Brains.Utility
                 EquipCargoIndex: equipCargoIndex,
                 EquipHardpointId: equipHardpointId,
                 ExtraSpreadRad: 0f,
-                DiagnosticTargetContenderId: diagTargetId);
+                DiagnosticTargetContenderId: diagTargetId,
+                FireGroupMask: emitFireMask);
         }
 
         private float ScoreEscapeRing(float ringMargin)
@@ -381,15 +499,31 @@ namespace RustToDust.ArenaBots.Brains.Utility
                 return 0f;
             }
             float deficit = (_config.RingPanicBufferM - ringMargin) / MathF.Max(10f, _config.RingPanicBufferM);
-            float urgency = Math.Clamp(0.65f + deficit * 0.60f, 0f, 1.35f);
-            return urgency;
+            return Math.Clamp(0.65f + deficit * 0.60f, 0f, 1.35f);
         }
 
-        private float ScoreDodge(float threatDist, float selfDurability)
+        private float ScoreDodge(float threatDist, float threatUrgency, float selfDurability)
         {
-            float prox = Math.Clamp(1f - threatDist / 60f, 0.05f, 1f);
+            float prox = Math.Clamp(1f - threatDist / 60f, 0.15f, 1f);
             float vuln = Math.Clamp(1.25f - 0.5f * selfDurability, 0.6f, 1.25f);
-            return CompensatedScore(prox, vuln) * _config.OrdnanceDodgeWeight;
+            return CompensatedScore(prox, vuln) * Math.Clamp(threatUrgency, 0.55f, 1.35f) * _config.OrdnanceDodgeWeight;
+        }
+
+        private static float ScoreCoverVent(bool allHot, float selfDurability, int detectedByCount)
+        {
+            if (allHot)
+            {
+                return 0.88f;
+            }
+            float threat = Math.Clamp(detectedByCount * 0.35f, 0.4f, 1f);
+            float hurt = Math.Clamp((0.50f - selfDurability) * 2.2f, 0.2f, 1f);
+            return CompensatedScore(threat, hurt) * 0.92f;
+        }
+
+        private static float ScoreRepositionPeek(float targetDist, float maxWeaponRange)
+        {
+            float rangeFit = Math.Clamp(1.1f - targetDist / MathF.Max(80f, maxWeaponRange * 1.4f), 0.45f, 1f);
+            return 0.86f * rangeFit;
         }
 
         private float ScoreScavengeChassis(float utility, float dist, bool needsGear, float foeDist)
@@ -450,6 +584,8 @@ namespace RustToDust.ArenaBots.Brains.Utility
         private UtilityAction SelectBestAction(
             float sEscapeRing,
             float sDodge,
+            float sCoverVent,
+            float sRepositionPeek,
             float sScavengeChassis,
             float sScavengeModule,
             float sEngageStandOff,
@@ -464,6 +600,8 @@ namespace RustToDust.ArenaBots.Brains.Utility
 
             Consider(UtilityAction.EscapeRing, sEscapeRing, h, ref best, ref bestScore);
             Consider(UtilityAction.DodgeOrdnance, sDodge, h, ref best, ref bestScore);
+            Consider(UtilityAction.CoverVent, sCoverVent, h, ref best, ref bestScore);
+            Consider(UtilityAction.RepositionPeek, sRepositionPeek, h, ref best, ref bestScore);
             Consider(UtilityAction.ScavengeChassis, sScavengeChassis, h, ref best, ref bestScore);
             Consider(UtilityAction.ScavengeModule, sScavengeModule, h, ref best, ref bestScore);
             Consider(UtilityAction.EngageStandOff, sEngageStandOff, h, ref best, ref bestScore);
@@ -504,202 +642,6 @@ namespace RustToDust.ArenaBots.Brains.Utility
         {
             float prod = Math.Clamp(a, 0f, 1f) * Math.Clamp(b, 0f, 1f) * Math.Clamp(c, 0f, 1f) * Math.Clamp(d, 0f, 1f);
             return MathF.Sqrt(MathF.Sqrt(prod));
-        }
-
-        private BotVisibleContender? SelectBestContender(in BotObservation obs, float maxWeaponRange, out float selectedDist)
-        {
-            BotVisibleContender? best = null;
-            float bestScore = float.PositiveInfinity;
-            selectedDist = float.PositiveInfinity;
-            float maxConsiderDist = MathF.Max(340f, maxWeaponRange * 1.3f);
-
-            for (int i = 0; i < obs.VisibleContenders.Length; i++)
-            {
-                ref readonly var foe = ref obs.VisibleContenders[i];
-                float dist = Vector3.Distance(obs.Self.Position, foe.Position);
-                if (dist > maxConsiderDist)
-                {
-                    continue;
-                }
-
-                float healthFactor = 0.42f + 0.58f * (0.65f * foe.CoreHpRatio + 0.35f * foe.TotalArmorRatio);
-                float rangePenalty = dist > maxWeaponRange ? 1.50f : 1.0f;
-                float focusDiv = 1.0f;
-                if (obs.Self.SquadSize > 1)
-                {
-                    for (int a = 0; a < obs.Allies.Length; a++)
-                    {
-                        if (obs.Allies[a].TargetContenderId == foe.SlotId)
-                        {
-                            focusDiv = _config.FocusFireBonus;
-                            break;
-                        }
-                    }
-                }
-
-                float score = (dist * healthFactor * rangePenalty) / focusDiv;
-                if (score < bestScore)
-                {
-                    bestScore = score;
-                    best = foe;
-                    selectedDist = dist;
-                }
-            }
-
-            return best;
-        }
-
-        private void FindBestDrops(
-            in BotObservation obs,
-            float safeLimit,
-            out BotVisibleDrop? bestChassis,
-            out float bestChassisUtil,
-            out float bestChassisDist,
-            out BotVisibleDrop? bestModule,
-            out float bestModuleUtil,
-            out float bestModuleDist)
-        {
-            bestChassis = null;
-            bestChassisUtil = 0f;
-            bestChassisDist = float.PositiveInfinity;
-            bestModule = null;
-            bestModuleUtil = 0f;
-            bestModuleDist = float.PositiveInfinity;
-
-            float bestChassisScore = 0f;
-            float bestModuleScore = 0f;
-            float safeLimitSq = safeLimit * safeLimit;
-            float selfX = obs.Self.Position.X;
-            float selfZ = obs.Self.Position.Z;
-
-            for (int i = 0; i < obs.VisibleDrops.Length; i++)
-            {
-                ref readonly var drop = ref obs.VisibleDrops[i];
-                if (_nav.IsDropIgnored(drop.DropId))
-                {
-                    continue;
-                }
-                if (obs.World.IsPointBlocked(drop.X, drop.Z, 1.2f))
-                {
-                    continue;
-                }
-                float rdx = drop.X - obs.Match.SafeRingCenterX;
-                float rdz = drop.Z - obs.Match.SafeRingCenterZ;
-                if (rdx * rdx + rdz * rdz > safeLimitSq)
-                {
-                    continue;
-                }
-
-                float dx = drop.X - selfX;
-                float dz = drop.Z - selfZ;
-                float dist = MathF.Sqrt(dx * dx + dz * dz);
-                if (dist > 340f)
-                {
-                    continue;
-                }
-
-                float util = BotLoadoutHelpers.EvaluateDropUtility(in obs, in drop, _config.ChassisUpgradeWeight, _loadoutPref);
-                if (util <= 0.01f)
-                {
-                    continue;
-                }
-
-                float score = util / (dist + 28f);
-                if (drop.Chassis is not null)
-                {
-                    if (score > bestChassisScore)
-                    {
-                        bestChassisScore = score;
-                        bestChassis = drop;
-                        bestChassisUtil = util;
-                        bestChassisDist = dist;
-                    }
-                }
-                else if (drop.Module is not null)
-                {
-                    if (score > bestModuleScore)
-                    {
-                        bestModuleScore = score;
-                        bestModule = drop;
-                        bestModuleUtil = util;
-                        bestModuleDist = dist;
-                    }
-                }
-            }
-        }
-
-        private static bool FindBestContact(in BotObservation obs, out float contactX, out float contactZ, out float dist)
-        {
-            contactX = 0f;
-            contactZ = 0f;
-            dist = float.PositiveInfinity;
-            float selfX = obs.Self.Position.X;
-            float selfZ = obs.Self.Position.Z;
-
-            if (obs.GunfirePings.Length > 0)
-            {
-                var p = obs.GunfirePings[0];
-                contactX = p.X;
-                contactZ = p.Z;
-                dist = MathF.Sqrt((p.X - selfX) * (p.X - selfX) + (p.Z - selfZ) * (p.Z - selfZ));
-                return true;
-            }
-
-            float bestSq = 400f * 400f;
-            bool found = false;
-            for (int g = 0; g < obs.RadarGhosts.Length; g++)
-            {
-                ref readonly var ghost = ref obs.RadarGhosts[g];
-                if (ghost.IsSpectator || ghost.LastSeenAge > 6.0f)
-                {
-                    continue;
-                }
-                float dx = ghost.LastSeenX - selfX;
-                float dz = ghost.LastSeenZ - selfZ;
-                float d2 = dx * dx + dz * dz;
-                if (d2 < bestSq && d2 > 12f * 12f)
-                {
-                    bestSq = d2;
-                    contactX = ghost.LastSeenX;
-                    contactZ = ghost.LastSeenZ;
-                    found = true;
-                }
-            }
-
-            if (found)
-            {
-                dist = MathF.Sqrt(bestSq);
-            }
-            return found;
-        }
-
-        private void ComputeOrbitGoal(
-            in BotObservation obs,
-            Vector3 foePos,
-            float preferredRange,
-            float strafeRadians,
-            out float goalX,
-            out float goalZ)
-        {
-            float selfX = obs.Self.Position.X;
-            float selfZ = obs.Self.Position.Z;
-            float toSelfX = selfX - foePos.X;
-            float toSelfZ = selfZ - foePos.Z;
-            float baseAngle = MathF.Atan2(toSelfZ, toSelfX);
-            float candAngle = baseAngle + strafeRadians * _strafeSign;
-            float candX = foePos.X + MathF.Cos(candAngle) * preferredRange;
-            float candZ = foePos.Z + MathF.Sin(candAngle) * preferredRange;
-
-            if (obs.World.IsPointBlocked(candX, candZ, 2.5f) ||
-                obs.World.SampleTerrainNormal(candX, candZ).Ny < 0.72f)
-            {
-                candAngle = baseAngle - strafeRadians * _strafeSign;
-                candX = foePos.X + MathF.Cos(candAngle) * preferredRange;
-                candZ = foePos.Z + MathF.Sin(candAngle) * preferredRange;
-            }
-
-            goalX = candX;
-            goalZ = candZ;
         }
 
         private void ComputePatrolGoal(in BotObservation obs, float safeLimit, out float goalX, out float goalZ)
