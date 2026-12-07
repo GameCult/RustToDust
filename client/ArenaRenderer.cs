@@ -427,6 +427,14 @@ public partial class ArenaRenderer : Node3D
         ConsumeDropPodEvents(session, events, camPos, hasCam);
         ConsumeBuildingFractureEvents(state, events, camPos, hasCam);
         ConsumeTreeEvents(state, events, camPos, hasCam);
+        for (int i = 0; i < events.Count; i++)
+        {
+            if (events[i] is ArenaRepairEvent)
+            {
+                ClearFallingTrees();
+                break;
+            }
+        }
         UpdateExplosiveRingsAndCores(events, stepDt);
         _particles.AdvanceAndCommit(stepDt);
         _volumetrics.Step(stepDt);
@@ -881,6 +889,11 @@ public partial class ArenaRenderer : Node3D
         _seenActiveDropIds.Clear();
         _staleDropIds.Clear();
         _lastSafeRingRadius = -1f;
+        ClearFallingTrees();
+    }
+
+    private void ClearFallingTrees()
+    {
         for (int i = 0; i < _fallingTrees.Length; i++)
         {
             _fallingTrees[i].Active = false;

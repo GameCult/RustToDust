@@ -1889,7 +1889,8 @@ namespace RustToDust.Net
                         }
                         break;
                     case TreeStateEvent treeEv:
-                        if (_viewState.ApplyTreeState(treeEv.TreeId, (SionTreeState)treeEv.State, recordInLedger: true) &&
+                        if (!treeEv.IsCrackOnly &&
+                            _viewState.ApplyTreeState(treeEv.TreeId, (SionTreeState)treeEv.State, recordInLedger: true) &&
                             _predWorld is not null && _viewState.SionTrees is not null)
                         {
                             ReclaimPredWorldTombstones();

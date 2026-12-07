@@ -1430,9 +1430,20 @@ namespace RustToDust.Net
                             // Delivered via 576m local geometry bubble sync below so distant building collapses stay synced
                             // for _predWorld without leaking remote combat telemetry.
                             break;
-                        case TreeStateEvent:
-                            // Delivered via 576m local geometry bubble sync below so distant tree snaps stay synced
-                            // for _predWorld without leaking remote combat telemetry.
+                        case TreeStateEvent te:
+                            // Non-crack transitions (Charred / Snapped) are delivered via 576m local geometry bubble sync below
+                            // so distant tree scars stay synced for _predWorld without leaking remote combat telemetry.
+                            // Transient IsCrackOnly shake/splinter events are forwarded live when inside peer PVS.
+                            if (te.IsCrackOnly &&
+                                _session.State.SionTrees is { } sTrees &&
+                                te.TreeId < sTrees.Catalog.Count)
+                            {
+                                ref readonly var pt = ref sTrees.Catalog.AsSpan()[te.TreeId];
+                                if (_session.IsPointInPeerPvs(obsId, pt.X, pt.Y + 1.5f, pt.Z))
+                                {
+                                    filtered.Add(te);
+                                }
+                            }
                             break;
                         case OverheatAlertEvent oh:
                             if (oh.ContenderId == obsId)

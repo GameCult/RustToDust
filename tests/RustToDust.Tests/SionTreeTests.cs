@@ -256,17 +256,25 @@ namespace RustToDust.Tests
             }
             Assert.True(found035, "Expected a mature ~0.35m non-monumental tree in Sion catalog");
 
-            // 1. Slow brush (Bastion at 2.0 m/s against r = 0.35m mature tree) MUST hold and NOT snap immediately
+            // 1. Slow brush (Bastion at 2.0-3.5 m/s against r = 0.35m mature tree) MUST hold across repeated ticks
+            // with 0 cracks, 0 snaps, 0 events, and 0 accumulated _treeDamage
             var brushTrees = new SionTreeDestructionState(sion.Trees);
             var brushEvents = new List<TreeStateEvent>();
-            var slowRes = brushTrees.ApplyWalkerTrample(
-                mature035.X - 2.0f, mature035.Z,
-                walkerRadius: 2.4f, massKg: Catalog.Bastion.MassKg,
-                velX: 2.0f, velZ: 0f, dt: 1f / 60f,
-                outEvents: brushEvents, simTimeSeconds: 1.0);
-            Assert.Equal(0, slowRes.SnappedCount);
-            Assert.Equal(1.0f, slowRes.SpeedRetention);
-            Assert.Equal(SionTreeState.Intact, brushTrees.GetState(mature035.TreeId));
+            float[] slowSpeeds = { 2.0f, 2.5f, 3.0f, 3.0f, 3.5f };
+            for (int tick = 0; tick < slowSpeeds.Length; tick++)
+            {
+                var slowRes = brushTrees.ApplyWalkerTrample(
+                    mature035.X - 2.0f, mature035.Z,
+                    walkerRadius: 2.4f, massKg: Catalog.Bastion.MassKg,
+                    velX: slowSpeeds[tick], velZ: 0f, dt: 1f / 60f,
+                    outEvents: brushEvents, simTimeSeconds: 1.0 + tick * 0.5);
+                Assert.Equal(0, slowRes.SnappedCount);
+                Assert.Equal(0, slowRes.CrackedCount);
+                Assert.Equal(1.0f, slowRes.SpeedRetention);
+                Assert.Equal(SionTreeState.Intact, brushTrees.GetState(mature035.TreeId));
+                Assert.Equal(0f, brushTrees.GetTreeDamage(mature035.TreeId));
+            }
+            Assert.Empty(brushEvents);
 
             // 2. Charging Bastion (>= 3,500 kg at 9 m/s) against r = 0.35m & r = 0.50m trees snaps in 1 charge
             // with speed retention in [0.75, 0.90] and clears Snapped tree from BuildTileTrunkCollisionMesh
@@ -680,6 +688,141 @@ namespace RustToDust.Tests
             }
             Assert.Equal(SionTreeState.Intact, client.ViewState.SionTrees!.GetState(histTree.TreeId));
             Assert.Equal(SionTreeState.Intact, client.ViewState.SionTrees!.GetState(liveTree.TreeId));
+        }
+
+        [Fact]
+        public void SionTreeDestruction_RamCooldownDoesNotBlockFullSpeedBastionOnFreshlyCrackedTree()
+        {
+            var synth = new SionTreeCatalog(new[]
+            {
+                new SionTreePlacement(0, 8, 8, 20f, 0f, 20f, 0f, 16f, 0.45f, SionTreeSpecies.QuercusPubescens, 0),
+            });
+            var trees = new SionTreeDestructionState(synth);
+
+            // Light scout cracks the r = 0.45m tree at t = 1.0s (sets 0.45s sub-snap cooldown)
+            var crackEvs = new List<TreeStateEvent>();
+            var crackRes = trees.ApplyWalkerTrample(
+                18.5f, 20f, walkerRadius: 1.5f, massKg: 1_400f,
+                velX: 12.0f, velZ: 0f, dt: 1f / 60f,
+                outEvents: crackEvs, simTimeSeconds: 1.0);
+            Assert.Equal(0, crackRes.SnappedCount);
+            Assert.Equal(1, crackRes.CrackedCount);
+            Assert.True(trees.GetTreeDamage(0) > 0f);
+
+            // Full-speed charging Bastion hits the freshly cracked tree just 0.05s later (t = 1.05s):
+            // cooldown must NOT block a lethal snap!
+            var snapEvs = new List<TreeStateEvent>();
+            var snapRes = trees.ApplyWalkerTrample(
+                18.5f, 20f, walkerRadius: 2.4f, massKg: Catalog.Bastion.MassKg,
+                velX: 9.0f, velZ: 0f, dt: 1f / 60f,
+                outEvents: snapEvs, simTimeSeconds: 1.05);
+            Assert.Equal(1, snapRes.SnappedCount);
+            Assert.Equal(SionTreeState.Snapped, trees.GetState(0));
+            Assert.Single(snapEvs);
+            Assert.False(snapEvs[0].IsCrackOnly);
+        }
+
+        [Fact]
+        public void CultNet_RemoteClientReceivesCrackOnlyEventWithoutMutatingTreeStateOrLedger()
+        {
+            using var host = new ServerMatchHost(
+                IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Sion,
+                autoRestartSec: 0, persistScars: false);
+
+            var sion = host.Session.State.SionMap!;
+            var hostTrees = host.Session.State.SionTrees!;
+
+            // Find an isolated thick tree (r >= 0.37m) with clear flat approach for a Jackal (950 kg) to crack without snapping
+            SionTreePlacement target = default;
+            bool found = false;
+            foreach (var t in sion.Trees.Trees)
+            {
+                if (t.IsMonumental || t.TrunkRadiusM < 0.37f) continue;
+                if (sion.IsInsideAnyBuildingXz(t.X, t.Z, 16f)) continue;
+                var (_, ny, _) = host.Session.State.Terrain.SampleNormal(t.X, t.Z);
+                var (_, nyStart, _) = host.Session.State.Terrain.SampleNormal(t.X, t.Z - 12f);
+                if (ny < 0.96f || nyStart < 0.96f) continue;
+                if (sion.IsInsideAnyBuildingXz(t.X, t.Z - 12f, 10f)) continue;
+
+                bool pathClear = true;
+                foreach (var other in sion.Trees.Trees)
+                {
+                    if (other.TreeId == t.TreeId || other.TrunkRadiusM < SionTreeDestructionState.MinColliderTrunkRadiusM) continue;
+                    if (MathF.Abs(other.X - t.X) < 4.5f && other.Z >= t.Z - 15f && other.Z <= t.Z + 4f)
+                    {
+                        pathClear = false;
+                        break;
+                    }
+                }
+                if (!pathClear) continue;
+                target = t;
+                found = true;
+                break;
+            }
+            Assert.True(found, "Expected an isolated thick Sion tree with flat approach");
+
+            using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "CrackTester");
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            for (int i = 0; i < 120 && !client.IsJoined; i++)
+            {
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                client.BeginRenderFrame(1f / 60f, 0f);
+                System.Threading.Thread.Sleep(5);
+            }
+            Assert.True(client.IsJoined, "Remote client failed to join Sion ServerMatchHost");
+
+            // Place remote client's local Jackal 12m South-facing (+Z) in clear PVS line-of-sight of target tree,
+            // and pre-char a sibling tree? No, verify target starts Intact and stays Intact after IsCrackOnly event.
+            host.Session.SetContenderPose(client.LocalContenderId, target.X, target.Z - 12f, 0f);
+            for (int i = 0; i < 10; i++)
+            {
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                client.BeginRenderFrame(1f / 60f, 0f);
+                System.Threading.Thread.Sleep(3);
+            }
+            Assert.True(host.Session.IsPointInPeerPvs(client.LocalContenderId, target.X, target.Y + 1.5f, target.Z),
+                "Expected target tree to be inside peer PVS");
+
+            // Drive local Jackal (950 kg) straight into the thick trunk so PreStepVehicleTreeTrampleSweep emits IsCrackOnly
+            var drained = new List<ISimEvent>();
+            client.DrainSimEvents(drained);
+            drained.Clear();
+
+            bool sawCrackOnClient = false;
+            for (int i = 0; i < 90; i++)
+            {
+                host.Session.SetHumanInput(client.LocalContenderId, new PlayerInput(
+                    Throttle: 1f, Steer: 0f,
+                    AimWorldX: target.X, AimWorldZ: target.Z + 20f,
+                    Fire: false, InteractPickup: false, Brake: false));
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                client.BeginRenderFrame(1f / 60f, 0f);
+                client.DrainSimEvents(drained);
+                for (int ei = 0; ei < drained.Count; ei++)
+                {
+                    if (drained[ei] is TreeStateEvent te && te.TreeId == target.TreeId && te.IsCrackOnly)
+                    {
+                        sawCrackOnClient = true;
+                    }
+                }
+                drained.Clear();
+                if (sawCrackOnClient)
+                {
+                    break;
+                }
+                System.Threading.Thread.Sleep(3);
+            }
+
+            Assert.True(sawCrackOnClient, "Expected remote client to receive live IsCrackOnly TreeStateEvent in PVS");
+            Assert.Equal(SionTreeState.Intact, hostTrees.GetState(target.TreeId));
+            Assert.Equal(SionTreeState.Intact, client.ViewState.SionTrees!.GetState(target.TreeId));
+            Assert.False(host.Session.State.ScarLedger.Trees.ContainsKey(target.TreeId),
+                "Expected IsCrackOnly event not to pollute host ScarLedger");
+            Assert.False(client.ViewState.ScarLedger.Trees.ContainsKey(target.TreeId),
+                "Expected IsCrackOnly event not to mutate remote client ScarLedger");
         }
     }
 }

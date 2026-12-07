@@ -187,7 +187,10 @@ namespace RustToDust.Core
         public const float MonumentalRamResistanceRadiusM = 0.70f;
         public const float HeavyWalkerTorqueMassKg = 3_200f;
         public const float HeavyWalkerTorqueSpeedCredit = 0.25f;
-        public const float HeavyWalkerTorqueMinSpeedMps = 1.60f;
+        public const float HeavyWalkerTorqueMinSpeedMps = 4.00f;
+        public const float SaplingMinRamSpeedMps = 2.50f;
+        public const float MatureMinRamSpeedMps = 4.00f;
+        public const float MatureTreeThresholdRadiusM = 0.28f;
         public const float SnapMomentumBase = 8_000f;
         public const float SnapMomentumRadiusCubeCoeff = 185_000f;
         public const float CrackMomentumFraction = 0.45f;
@@ -429,7 +432,7 @@ namespace RustToDust.Core
             float horizSpeed = MathF.Sqrt(velX * velX + velZ * velZ);
             if (_catalog.Count == 0 ||
                 !float.IsFinite(massKg) || massKg <= 0f ||
-                !float.IsFinite(horizSpeed) || horizSpeed < 0.25f)
+                !float.IsFinite(horizSpeed) || horizSpeed < SaplingMinRamSpeedMps)
             {
                 return new WalkerTrampleResult(0, 0, 1f);
             }
@@ -472,15 +475,16 @@ namespace RustToDust.Core
                             continue;
                         }
 
-                        SionTreeState curState = GetState(t.TreeId);
-                        if (curState == SionTreeState.Snapped)
+                        float minRamSpeed = t.TrunkRadiusM >= MatureTreeThresholdRadiusM
+                            ? MatureMinRamSpeedMps
+                            : SaplingMinRamSpeedMps;
+                        if (horizSpeed < minRamSpeed)
                         {
                             continue;
                         }
 
-                        if (simTimeSeconds >= 0.0 &&
-                            _treeRamCooldownUntil.TryGetValue(t.TreeId, out double cooldownUntil) &&
-                            simTimeSeconds < cooldownUntil)
+                        SionTreeState curState = GetState(t.TreeId);
+                        if (curState == SionTreeState.Snapped)
                         {
                             continue;
                         }
@@ -576,6 +580,12 @@ namespace RustToDust.Core
                         }
                         else if (incomingFraction >= CrackMomentumFraction)
                         {
+                            if (simTimeSeconds >= 0.0 &&
+                                _treeRamCooldownUntil.TryGetValue(t.TreeId, out double cooldownUntil) &&
+                                simTimeSeconds < cooldownUntil)
+                            {
+                                continue;
+                            }
                             float newDmg = MathF.Min(blastSnap * 0.99f, (priorFraction + incomingFraction) * blastSnap);
                             _treeDamage[t.TreeId] = newDmg;
                             if (simTimeSeconds >= 0.0)
