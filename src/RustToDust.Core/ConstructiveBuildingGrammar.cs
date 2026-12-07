@@ -229,6 +229,23 @@ public sealed class ConstructiveBuildingTopology
     }
 }
 
+public readonly record struct ConstructiveMaterialProfile(
+    float DamageThreshold,
+    float BondMul,
+    bool HasLimeMortar,
+    bool HasRebarCage)
+{
+    public static ConstructiveMaterialProfile ForClass(CgaMaterialClass mc) => mc switch
+    {
+        CgaMaterialClass.FortressStone => new(60f, 1.00f, HasLimeMortar: true, HasRebarCage: false),
+        CgaMaterialClass.Masonry => new(48f, 0.72f, HasLimeMortar: true, HasRebarCage: false),
+        CgaMaterialClass.Concrete => new(75f, 1.45f, HasLimeMortar: false, HasRebarCage: true),
+        CgaMaterialClass.Steel => new(42f, 0.55f, HasLimeMortar: false, HasRebarCage: false),
+        CgaMaterialClass.TimberOrGlass => new(28f, 0.48f, HasLimeMortar: false, HasRebarCage: false),
+        _ => new(60f, 1.00f, HasLimeMortar: true, HasRebarCage: false),
+    };
+}
+
 public static class ConstructiveKitCatalog
 {
     public const ushort CornerVertexUnmappedIntact = 0xFFFE;
@@ -239,56 +256,68 @@ public static class ConstructiveKitCatalog
     public const int CornerQuoinPrimitiveCount = 32;
     public const int FramedWindowPrimitiveCount = 48;
     public const int FloorSlabQuadPrimitiveCount = 36;
+    public const float BacksteinBrickShaderTintClass = 0.42f;
+    public const float ConcreteShaderTintClass = 0.50f;
+    public const float SteelShaderTintClass = 0.58f;
+    public const float RebarShaderTintClass = 0.66f;
+    public const float TimberShaderTintClass = 0.75f;
+    public const float GlassShaderTintClass = 1.00f;
 
     /// <summary>
-    /// Cut 18b-2a (Fork #1 -> Option A): Live runtime blast decomposition gated to FortressStone
-    /// (Valere, Tourbillon, fortress ramparts) and Sion's 160 OldTown heritage masonry buildings
-    /// (WallBays + CornerQuoins + FramedWindows + FloorSlabs). Cut 18b-2b unlocks city-wide kits here.
+    /// Cut 18b-2b: Live runtime blast decomposition enabled city-wide across ALL WallBay and FloorSlab
+    /// constructive zones (FortressStone, Concrete, Masonry, Steel, TimberOrGlass).
     /// </summary>
     public static bool IsZoneEnabledForLiveBreach(in CgaBuildingMeta bldg, in CgaZoneMeta zone)
     {
-        if (zone.Kind == CgaZoneKind.WallBay)
-        {
-            if (zone.MaterialClass == CgaMaterialClass.FortressStone)
-            {
-                return true;
-            }
-            if (bldg.MicroZone == CgaMicroZone.OldTown &&
-                (zone.MaterialClass == CgaMaterialClass.Masonry || zone.MaterialClass == CgaMaterialClass.Concrete))
-            {
-                return true;
-            }
-            return false;
-        }
-        if (zone.Kind == CgaZoneKind.FloorSlab)
-        {
-            return bldg.MicroZone == CgaMicroZone.Fortress || bldg.MicroZone == CgaMicroZone.OldTown;
-        }
-        return false;
+        _ = bldg;
+        return zone.Kind == CgaZoneKind.WallBay || zone.Kind == CgaZoneKind.FloorSlab;
     }
 
     /// <summary>
     /// Encodes shader tint class for fortress_breach_stone.gdshader INSTANCE_CUSTOM.w:
     ///   0.00          = Valere FortressStone (dressed valere_albedo_tex + schist quarry)
-    ///   0.06 .. 0.312 = OldTown facade plaster/masonry matching exact Sion wall palette ID (0..28) via 0.06 + pal * 0.009
-    ///   0.35          = OldTown dressed limestone trim (window sill, lintel, corner quoins)
-    ///   0.50          = Concrete floor slab / reinforced concrete
-    ///   0.75          = Painted timber shutter
+    ///   0.06 .. 0.312 = Facade plaster/masonry matching exact Sion wall palette ID (0..28) via 0.06 + pal * 0.009
+    ///   0.35          = Dressed limestone trim (window sill, lintel, corner quoins)
+    ///   0.42          = Backstein brick (Layer 3)
+    ///   0.50          = Reinforced concrete / floor slab (Layer 4)
+    ///   0.58          = Corrugated steel cladding (Layer 5)
+    ///   0.66          = Exposed concrete rebar lattice
+    ///   0.75          = Weathered timber / shutter / beam (Layer 9)
     ///   1.00          = Shattered window glass
     /// </summary>
     public static float GetShaderMaterialTintClass(CgaMaterialClass matClass, ConstructivePrimRole role, int wallPaletteId = -1)
     {
         return role switch
         {
-            ConstructivePrimRole.WindowGlass => 1.00f,
-            ConstructivePrimRole.WindowShutter => 0.75f,
-            ConstructivePrimRole.SlabPlateUpper or ConstructivePrimRole.SlabPlateLower or ConstructivePrimRole.SlabJoistRib => 0.50f,
+            ConstructivePrimRole.WindowGlass => GlassShaderTintClass,
+            ConstructivePrimRole.WindowShutter => TimberShaderTintClass,
+            ConstructivePrimRole.SlabPlateUpper or ConstructivePrimRole.SlabPlateLower or ConstructivePrimRole.SlabJoistRib =>
+                matClass switch
+                {
+                    CgaMaterialClass.Steel => SteelShaderTintClass,
+                    CgaMaterialClass.TimberOrGlass => TimberShaderTintClass,
+                    _ => ConcreteShaderTintClass,
+                },
             ConstructivePrimRole.WindowLintel or ConstructivePrimRole.WindowSill or
             ConstructivePrimRole.CornerQuoinWingA or ConstructivePrimRole.CornerQuoinWingB =>
-                matClass == CgaMaterialClass.FortressStone ? 0.00f : 0.35f,
-            _ => matClass == CgaMaterialClass.FortressStone ? 0.00f :
-                 (wallPaletteId >= 0 && wallPaletteId <= 28) ? EncodeOldTownFacadePaletteTint(wallPaletteId) :
-                 matClass == CgaMaterialClass.Concrete ? 0.50f : 0.35f,
+                matClass switch
+                {
+                    CgaMaterialClass.FortressStone => 0.00f,
+                    CgaMaterialClass.Concrete => ConcreteShaderTintClass,
+                    CgaMaterialClass.Steel => SteelShaderTintClass,
+                    CgaMaterialClass.TimberOrGlass => TimberShaderTintClass,
+                    _ => 0.35f,
+                },
+            _ => matClass switch
+            {
+                CgaMaterialClass.FortressStone => 0.00f,
+                CgaMaterialClass.Concrete => ConcreteShaderTintClass,
+                CgaMaterialClass.Steel => SteelShaderTintClass,
+                CgaMaterialClass.TimberOrGlass => TimberShaderTintClass,
+                _ => (wallPaletteId >= 0 && wallPaletteId <= 28)
+                    ? EncodeOldTownFacadePaletteTint(wallPaletteId)
+                    : BacksteinBrickShaderTintClass,
+            },
         };
     }
 
