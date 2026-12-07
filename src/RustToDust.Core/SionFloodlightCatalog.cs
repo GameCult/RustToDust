@@ -60,6 +60,7 @@ namespace RustToDust.Core
         public const float ArenaHalfExtent = 1536f;
         public const float DefaultTowerHeightM = 18.0f;
         public const float DefaultHingeY = 2.4f;
+        public const float OverhangMarginM = 2.0f;
         public const int ExpectedSionTowerCount = 20;
 
         private readonly record struct CanonicalSpec(ushort Id, string Name, float X, float Z, float AimYaw);
@@ -91,6 +92,7 @@ namespace RustToDust.Core
 
         private readonly SionFloodlightPlacement[] _towers;
         private readonly int[][] _tileTowerIndices;
+        private readonly int[][] _tilePrewarmOwnerTiles;
 
         public static readonly SionFloodlightCatalog Empty = new(Array.Empty<SionFloodlightPlacement>());
 
@@ -98,9 +100,11 @@ namespace RustToDust.Core
         {
             _towers = towers ?? throw new ArgumentNullException(nameof(towers));
             var buckets = new List<int>[TileCount];
+            var prewarmBuckets = new List<int>[TileCount];
             for (int i = 0; i < TileCount; i++)
             {
                 buckets[i] = new List<int>(2);
+                prewarmBuckets[i] = new List<int>(2);
             }
 
             for (int i = 0; i < _towers.Length; i++)
@@ -115,12 +119,30 @@ namespace RustToDust.Core
                     throw new InvalidDataException($"Floodlight {t.TowerId} tile ({t.Tx},{t.Tz}) out of [0..15] bounds.");
                 }
                 buckets[t.TileIndex].Add(i);
+
+                // Register every tile touched by the tower's +/-OverhangMarginM AABB so rays or actors
+                // entering an overhanging neighbor tile always prewarm the single owner tile without duplicating colliders.
+                MapWorldToTile(t.X - OverhangMarginM, t.Z - OverhangMarginM, out byte minTx, out byte minTz);
+                MapWorldToTile(t.X + OverhangMarginM, t.Z + OverhangMarginM, out byte maxTx, out byte maxTz);
+                for (int tz = minTz; tz <= maxTz; tz++)
+                {
+                    for (int tx = minTx; tx <= maxTx; tx++)
+                    {
+                        var list = prewarmBuckets[tz * TileGrid + tx];
+                        if (!list.Contains(t.TileIndex))
+                        {
+                            list.Add(t.TileIndex);
+                        }
+                    }
+                }
             }
 
             _tileTowerIndices = new int[TileCount][];
+            _tilePrewarmOwnerTiles = new int[TileCount][];
             for (int i = 0; i < TileCount; i++)
             {
                 _tileTowerIndices[i] = buckets[i].ToArray();
+                _tilePrewarmOwnerTiles[i] = prewarmBuckets[i].ToArray();
             }
         }
 
@@ -135,6 +157,18 @@ namespace RustToDust.Core
                 return ReadOnlySpan<int>.Empty;
             }
             return _tileTowerIndices[tz * TileGrid + tx];
+        }
+
+        /// <summary>
+        /// Returns all owner tile indices whose floodlight tower geometry (+/-OverhangMarginM) touches tile (tx, tz).
+        /// </summary>
+        public ReadOnlySpan<int> GetPrewarmOwnerTiles(int tx, int tz)
+        {
+            if ((uint)tx >= TileGrid || (uint)tz >= TileGrid)
+            {
+                return ReadOnlySpan<int>.Empty;
+            }
+            return _tilePrewarmOwnerTiles[tz * TileGrid + tx];
         }
 
         public static void MapWorldToTile(float x, float z, out byte tx, out byte tz)
@@ -230,6 +264,7 @@ namespace RustToDust.Core
         public const float DirectBlackoutCapDamage = 55f;
         public const float DirectMastKillDamage = 60f;
         public const float BasePedestalHalfExtentM = 1.12f;
+        public const float BasePedestalFootingDepthM = 1.35f;
         public const float MastHalfExtentM = 0.60f;
         public const float HeadCowlHalfExtentM = 1.15f;
 
@@ -490,12 +525,12 @@ namespace RustToDust.Core
             for (int i = 0; i < indices.Length; i++)
             {
                 ref readonly var t = ref towers[indices[i]];
-                // Permanent reinforced concrete BasePedestal (y = GroundY - 0.60 .. GroundY + HingeY)
+                // Permanent reinforced concrete BasePedestal (y = GroundY - 1.35 .. GroundY + HingeY)
                 AppendBox(
                     outVerts,
                     outIndices,
                     t.X,
-                    t.GroundY - 0.60f,
+                    t.GroundY - BasePedestalFootingDepthM,
                     t.GroundY + t.HingeY,
                     t.Z,
                     BasePedestalHalfExtentM,

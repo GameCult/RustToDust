@@ -1249,7 +1249,7 @@ namespace RustToDust.Ymir
                     }
                     else if (Box3DPhysicsTileSync.IsFloodlightStableId(targetStableId))
                     {
-                        _sink.ApplyFloodlightImpact(targetStableId, hitPoint, MathF.Max(2.2f, def.SplashRadius), (def.DirectDamage + def.SplashDamage) * inst.DamageScale);
+                        _sink.ApplyFloodlightImpact(targetStableId, hitPoint, MathF.Max(2.2f, def.SplashRadius), def.DirectDamage * inst.DamageScale);
                     }
                 }
                 _sink.EmitNonActorHit(

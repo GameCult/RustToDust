@@ -31,6 +31,7 @@ OUT_JSON = OUT_DIR / "sion_floodlights.json"
 
 MAX_GLB_BYTES = 250 * 1024
 HINGE_Y = 2.40
+FOOTING_DEPTH_M = 1.35
 TOWER_TOTAL_HEIGHT_M = 18.00
 HOOD_PITCH_RAD = math.radians(34.0)  # pitched 34 deg downward toward +Z
 
@@ -251,8 +252,8 @@ def build_base_pedestal_surfaces() -> dict[str, SurfaceBuilder]:
     steel = SurfaceBuilder("SteelGalvanized")
     gilt = SurfaceBuilder("ImperialGilt")
 
-    # 1. Buried footing skirt (y = -0.60..0.05m) prevents floating corners on sloped ground
-    concrete.add_chamfered_prism(-0.60, 0.05, 1.15, 1.12, 0.14, 0.14)
+    # 1. Deep buried footing skirt (y = -1.35..0.05m) prevents floating corners on steep Sion terraces
+    concrete.add_chamfered_prism(-FOOTING_DEPTH_M, 0.05, 1.15, 1.12, 0.14, 0.14)
     # 2. Main brutalist chamfered precast concrete plinth (y = 0.05..2.12m, 2.2x2.2m tapering slightly)
     concrete.add_chamfered_prism(0.05, 2.12, 1.10, 0.96, 0.16, 0.14)
     # 3. Concrete beveled cap collar (y = 2.12..2.32m)
@@ -842,8 +843,10 @@ def audit_and_emit_placements() -> dict[str, Any]:
 
     records: list[dict[str, Any]] = []
     min_bldg_clear_all = 1e9
+    min_skirt_burial_all = 1e9
     road_overlaps: list[int] = []
     bldg_overlaps: list[int] = []
+    floating_footings: list[int] = []
 
     for spec in SPEC_PLACEMENTS:
         tid = int(spec["id"])
@@ -854,6 +857,21 @@ def audit_and_emit_placements() -> dict[str, Any]:
         dem_y = sample_heightmap(heights_u16, min_y, scale, size_m, grid_res, x, z)
         street_y, overlaps_road, surf_name = query_street(x, z)
         ground_y = max(dem_y, street_y) if math.isfinite(street_y) else dem_y
+
+        # 9x9 plinth-footprint grounding audit across full +/-1.15m concrete footing
+        min_corner_terrain_y = 1e9
+        for gx in range(9):
+            ox = -1.15 + (2.30 * gx / 8.0)
+            for gz in range(9):
+                oz = -1.15 + (2.30 * gz / 8.0)
+                cy = sample_heightmap(heights_u16, min_y, scale, size_m, grid_res, x + ox, z + oz)
+                if cy < min_corner_terrain_y:
+                    min_corner_terrain_y = cy
+        skirt_bottom_y = ground_y - FOOTING_DEPTH_M
+        skirt_burial_m = min_corner_terrain_y - skirt_bottom_y
+        min_skirt_burial_all = min(min_skirt_burial_all, skirt_burial_m)
+        if skirt_burial_m < 0.0:
+            floating_footings.append(tid)
 
         nearest_bldg_dist = 1e9
         nearest_bid = -1
@@ -881,6 +899,8 @@ def audit_and_emit_placements() -> dict[str, Any]:
                 "x": round(x, 3),
                 "groundY": round(ground_y, 3),
                 "demY": round(dem_y, 3),
+                "minCornerTerrainY": round(min_corner_terrain_y, 3),
+                "skirtBurialM": round(skirt_burial_m, 3),
                 "z": round(z, 3),
                 "aimYaw": round(yaw, 4),
                 "heightM": TOWER_TOTAL_HEIGHT_M,
@@ -905,8 +925,10 @@ def audit_and_emit_placements() -> dict[str, Any]:
     return {
         "count": len(records),
         "minBuildingClearanceM": round(min_bldg_clear_all, 3),
+        "minSkirtBurialM": round(min_skirt_burial_all, 3),
         "buildingOverlaps": bldg_overlaps,
         "roadOverlaps": road_overlaps,
+        "floatingFootings": floating_footings,
         "records": records,
     }
 
@@ -922,13 +944,14 @@ def main() -> int:
 
     audit = audit_and_emit_placements()
     print(f"[AUDIT] Audited {audit['count']} towers -> {OUT_JSON}")
-    print(f"[AUDIT] Min building clearance: {audit['minBuildingClearanceM']:.3f} m")
+    print(f"[AUDIT] Min building clearance: {audit['minBuildingClearanceM']:.3f} m | Min 9x9 skirt burial: {audit['minSkirtBurialM']:.3f} m")
     for r in audit["records"]:
         flag = " [ROAD_OVERLAP]" if r["overlapsAsphaltOrRail"] else ""
         bflag = " [BLDG_CLOSE]" if r["buildingClearanceM"] < 2.0 else ""
+        fflag = " [FLOATING_SKIRT]" if r["skirtBurialM"] < 0.0 else ""
         print(
             f"  #{r['towerId']:02d} {r['name']:<34s} ({r['x']:8.2f}, {r['groundY']:6.2f}, {r['z']:8.2f}) "
-            f"bldgClear={r['buildingClearanceM']:5.2f}m surf={r['surfaceClass']:<16s}{flag}{bflag}"
+            f"bldgClear={r['buildingClearanceM']:5.2f}m burial={r['skirtBurialM']:+5.2f}m surf={r['surfaceClass']:<16s}{flag}{bflag}{fflag}"
         )
 
     if audit["buildingOverlaps"]:
@@ -937,7 +960,10 @@ def main() -> int:
     if audit["roadOverlaps"]:
         print(f"WARNING/ERROR: Asphalt/rail overlaps on towers: {audit['roadOverlaps']}", file=sys.stderr)
         return 3
-    print("[OK] All 20 towers clear buildings and road decks and ground cleanly onto heightmap_05m.u16z.")
+    if audit["floatingFootings"]:
+        print(f"ERROR: Floating plinth footing corners on towers: {audit['floatingFootings']}", file=sys.stderr)
+        return 4
+    print("[OK] All 20 towers clear buildings and road decks with 0 floating plinth corners on heightmap_05m.u16z.")
     return 0
 
 

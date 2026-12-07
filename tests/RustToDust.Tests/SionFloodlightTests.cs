@@ -73,6 +73,22 @@ namespace RustToDust.Tests
             Assert.True(hasUpperTrussHead, "GLB must contain hinged UpperTrussHead node.");
             Assert.True(hasLampGlass, "GLB must contain LampGlass node for blackout swap.");
             Assert.InRange(headHingeY, 2.39f, 2.41f);
+
+            // Verify BasePedestal footing skirt reaches <= -1.34m to prevent floating on steep Sion slopes
+            var meshes = doc.RootElement.GetProperty("meshes");
+            var accessors = doc.RootElement.GetProperty("accessors");
+            float pedestalMinY = float.PositiveInfinity;
+            foreach (var m in meshes.EnumerateArray())
+            {
+                if ((m.GetProperty("name").GetString() ?? "") != "BasePedestal") continue;
+                foreach (var prim in m.GetProperty("primitives").EnumerateArray())
+                {
+                    int posAccIdx = prim.GetProperty("attributes").GetProperty("POSITION").GetInt32();
+                    float minY = accessors[posAccIdx].GetProperty("min")[1].GetSingle();
+                    if (minY < pedestalMinY) pedestalMinY = minY;
+                }
+            }
+            Assert.True(pedestalMinY <= -1.34f, $"Expected BasePedestal buried footing skirt <= -1.34m, got {pedestalMinY:F3}m.");
         }
 
         [Fact]
@@ -95,6 +111,23 @@ namespace RustToDust.Tests
                 float expectedY = SionFloodlightCatalog.ResolvePadGroundY(t.X, t.Z, state.Terrain, state.SionMap?.Streets);
                 Assert.InRange(t.GroundY, expectedY - 0.05f, expectedY + 0.05f);
                 Assert.Equal(FloodlightState.Intact, state.SionFloodlights.GetState(t.TowerId));
+
+                // Hard 9x9 plinth-corner grounding check: skirt bottom (GroundY - 1.35m) must stay buried under terrain
+                float minCornerTerrainY = float.PositiveInfinity;
+                for (int gx = 0; gx < 9; gx++)
+                {
+                    float ox = -1.15f + (2.30f * gx / 8f);
+                    for (int gz = 0; gz < 9; gz++)
+                    {
+                        float oz = -1.15f + (2.30f * gz / 8f);
+                        float cy = state.Terrain.SampleHeight(t.X + ox, t.Z + oz);
+                        if (cy < minCornerTerrainY) minCornerTerrainY = cy;
+                    }
+                }
+                float skirtBottomY = t.GroundY - SionFloodlightDestructionState.BasePedestalFootingDepthM;
+                Assert.True(
+                    skirtBottomY <= minCornerTerrainY,
+                    $"Floodlight #{t.TowerId} ({t.Name}) footing skirt floats: skirtBottom={skirtBottomY:F3} > minCornerTerrainY={minCornerTerrainY:F3}");
             }
         }
 
@@ -204,6 +237,92 @@ namespace RustToDust.Tests
             Assert.True(
                 hitAfterRepair.Hit && Box3DPhysicsTileSync.IsFloodlightStableId(hitAfterRepair.StableId),
                 "Expected tall floodlight mast collider to return after RepairArenaScars.");
+        }
+
+        [Fact]
+        public void Tower12TileBoundaryOverhang_SouthToNorthRayFromTz4HitsOverhangingFaceOnFirstShot()
+        {
+            using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Sion, skipInitialDrop: true);
+            var floodlights = session.State.SionFloodlights!;
+            var tower12 = floodlights.Catalog.Towers[12];
+
+            // Tower #12 sits in (tx=9, tz=3) just north of z = -768.00, while its cowl/pedestal overhangs into tz=4 (z in [-768.00, -767.285])
+            Assert.Equal(3, tower12.Tz);
+            Assert.True(tower12.Z < -768.0f && tower12.Z > -769.2f, $"Unexpected Tower #12 Z={tower12.Z}");
+            var overhangOwners = floodlights.Catalog.GetPrewarmOwnerTiles(tower12.Tx, 4);
+            Assert.True(overhangOwners.Contains(tower12.TileIndex),
+                "Expected neighbor tile (tx=9, tz=4) to prewarm Tower #12's owner tile (tx=9, tz=3).");
+
+            // Fire a south-to-north ray strictly inside tz=4 (ending at z = -767.45, BEFORE crossing z = -768.00!)
+            float targetX = tower12.X + MathF.Sin(tower12.AimYaw) * 0.45f;
+            float targetY = tower12.GroundY + tower12.HeightM - 1.0f; // cowl face overhanging into tz=4
+            Vector3 origin = new(targetX, targetY, -730.0f);          // strictly in tz=4
+            Vector3 endInTz4 = new(targetX, targetY, -767.45f);       // still strictly in tz=4 (> -768.00)
+            Vector3 delta = endInTz4 - origin;
+            float dist = delta.Length();
+            Vector3 dir = delta / dist;
+
+            ((IOrdnanceTargetSink)session).PrewarmFloodlightRayTiles(origin, dir, dist);
+            var hit = session.CastWorldRayClosest(origin, delta);
+            Assert.True(hit.Hit, "Expected first-shot south-to-north ray staying inside tz=4 to hit Tower #12's overhanging cowl.");
+            Assert.True(
+                Box3DPhysicsTileSync.IsFloodlightStableId(hit.StableId),
+                $"Expected Floodlight stable ID on overhanging hit, got {hit.StableId}.");
+            Assert.Equal(Box3DPhysicsTileSync.FloodlightTileStableIdBase + (ulong)tower12.TileIndex, hit.StableId);
+        }
+
+        [Fact]
+        public void ProjectileDirectHitWithSplash_AppliesDirectPlusSingleSplashNotDoubleSplash()
+        {
+            using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Sion, skipInitialDrop: true);
+            var floodlights = session.State.SionFloodlights!;
+            var tower = floodlights.Catalog.Towers[0];
+
+            // Aim a ballistic projectile with DirectDamage=25 and SplashDamage=20 directly at Tower #0's mid-mast (+7m)
+            var rootDef = new OrdnanceNodeDef
+            {
+                Motion = OrdnanceMotion.Ballistic,
+                InitialSpeed = 300f,
+                GravityScale = 0f,
+                MaxLifetime = 1.0f,
+                Range = 80f,
+                DirectDamage = 25f,
+                SplashDamage = 20f,
+                SplashRadius = 4.5f,
+                VisualClass = WeaponVisualClass.Explosive
+            };
+            var dummyModSpec = Catalog.Recoilless;
+            var mounted = new MountedModule(dummyModSpec, "hp.weapon.main", dummyModSpec.OptimalTemp);
+            Vector3 target = new(tower.X, tower.GroundY + 7.0f, tower.Z);
+            Vector3 muzzle = new(tower.X - 18f, tower.GroundY + 7.0f, tower.Z);
+            Vector3 dir = Vector3.Normalize(target - muzzle);
+
+            session.Ordnance.FireWeapon(new OrdnanceFireRequest(
+                Module: mounted,
+                ShooterStableId: ArenaSession.ContenderStableIdBase,
+                ShooterContender: session.State.Contenders[0],
+                ShooterLabel: "SplashAudit",
+                IsSpectatorShooter: false,
+                ShooterEntityId: 0,
+                ShooterPos: muzzle,
+                MuzzlePos: muzzle,
+                AimDir: dir,
+                AimDist: 18f,
+                SpreadRad: 0f,
+                TargetEntityStableId: 0UL,
+                RootDef: rootDef,
+                WeaponKey: null));
+
+            for (int step = 0; step < 12; step++)
+            {
+                session.Ordnance.Step(ArenaSession.FixedDt);
+            }
+
+            // Expected total mast damage = Direct(25) + single Splash(~18..20) ~= 43..45 -> MastHp in [64..70].
+            // Double splash would have dealt 25 + 20 + 20 = 65 -> MastHp <= 46!
+            float mastHp = floodlights.GetMastHp(tower.TowerId);
+            Assert.InRange(mastHp, 62f, 70f);
+            Assert.Equal(FloodlightState.Intact, floodlights.GetState(tower.TowerId));
         }
 
         [Fact]

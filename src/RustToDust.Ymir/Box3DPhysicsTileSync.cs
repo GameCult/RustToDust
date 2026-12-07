@@ -907,6 +907,31 @@ namespace RustToDust.Ymir
             {
                 return false;
             }
+
+            // Ensure every owner tile whose tower geometry (+/-OverhangMarginM) overlaps tile (tx, tz)
+            // is resident so boundary-overhanging towers (e.g. Tower #12) register first-shot hits from adjacent tiles.
+            ReadOnlySpan<int> ownerTiles = floodlights.Catalog.GetPrewarmOwnerTiles(tx, tz);
+            if (ownerTiles.IsEmpty)
+            {
+                return false;
+            }
+
+            bool anyBuilt = false;
+            for (int i = 0; i < ownerTiles.Length; i++)
+            {
+                int ownerIdx = ownerTiles[i];
+                int oTx = ownerIdx % SionFloodlightCatalog.TileGrid;
+                int oTz = ownerIdx / SionFloodlightCatalog.TileGrid;
+                if (EnsureSingleOwnerFloodlightTileResident(world, floodlights, oTx, oTz))
+                {
+                    anyBuilt = true;
+                }
+            }
+            return anyBuilt;
+        }
+
+        private bool EnsureSingleOwnerFloodlightTileResident(Box3DSoaWorld world, SionFloodlightDestructionState floodlights, int tx, int tz)
+        {
             if (floodlights.Catalog.GetTileTowerIndices(tx, tz).IsEmpty)
             {
                 return false;
@@ -975,13 +1000,38 @@ namespace RustToDust.Ymir
             const int grid = SionFloodlightCatalog.TileGrid;
             const int RayTileGraceTicks = 24;
             _floodlightSyncTick++;
+
+            Span<bool> expandedKeep = stackalloc bool[MaxTiles];
+            Span<bool> expandedImmediate = stackalloc bool[MaxTiles];
             for (int tz = 0; tz < grid; tz++)
             {
                 for (int tx = 0; tx < grid; tx++)
                 {
                     int idx = tz * grid + tx;
-                    bool keep = needed[idx] || (!immediate.IsEmpty && immediate[idx]);
-                    if (keep)
+                    bool isImm = !immediate.IsEmpty && immediate[idx];
+                    bool isKeep = needed[idx] || isImm;
+                    if (!isKeep)
+                    {
+                        continue;
+                    }
+                    ReadOnlySpan<int> owners = floodlights.Catalog.GetPrewarmOwnerTiles(tx, tz);
+                    for (int k = 0; k < owners.Length; k++)
+                    {
+                        expandedKeep[owners[k]] = true;
+                        if (isImm)
+                        {
+                            expandedImmediate[owners[k]] = true;
+                        }
+                    }
+                }
+            }
+
+            for (int tz = 0; tz < grid; tz++)
+            {
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    int idx = tz * grid + tx;
+                    if (expandedKeep[idx])
                     {
                         _floodlightLastUsedTick[idx] = _floodlightSyncTick;
                         continue;
@@ -1001,17 +1051,14 @@ namespace RustToDust.Ymir
                 }
             }
 
-            if (!immediate.IsEmpty)
+            for (int tz = 0; tz < grid; tz++)
             {
-                for (int tz = 0; tz < grid; tz++)
+                for (int tx = 0; tx < grid; tx++)
                 {
-                    for (int tx = 0; tx < grid; tx++)
+                    int idx = tz * grid + tx;
+                    if (expandedImmediate[idx] && !_floodlightTileActivated[idx])
                     {
-                        int idx = tz * grid + tx;
-                        if (immediate[idx] && !_floodlightTileActivated[idx])
-                        {
-                            EnsureFloodlightTileResident(world, floodlights, tx, tz);
-                        }
+                        EnsureSingleOwnerFloodlightTileResident(world, floodlights, tx, tz);
                     }
                 }
             }
@@ -1026,9 +1073,9 @@ namespace RustToDust.Ymir
                         return;
                     }
                     int idx = tz * grid + tx;
-                    if (needed[idx] && !_floodlightTileActivated[idx])
+                    if (expandedKeep[idx] && !_floodlightTileActivated[idx])
                     {
-                        if (EnsureFloodlightTileResident(world, floodlights, tx, tz))
+                        if (EnsureSingleOwnerFloodlightTileResident(world, floodlights, tx, tz))
                         {
                             newPrefetch++;
                         }
@@ -1091,12 +1138,25 @@ namespace RustToDust.Ymir
             int minTz = Math.Max(0, cz - halfTileRadius);
             int maxTz = Math.Min(grid - 1, cz + halfTileRadius);
 
+            Span<bool> keepOwners = stackalloc bool[MaxTiles];
+            for (int tz = minTz; tz <= maxTz; tz++)
+            {
+                for (int tx = minTx; tx <= maxTx; tx++)
+                {
+                    ReadOnlySpan<int> owners = floodlights.Catalog.GetPrewarmOwnerTiles(tx, tz);
+                    for (int k = 0; k < owners.Length; k++)
+                    {
+                        keepOwners[owners[k]] = true;
+                    }
+                }
+            }
+
             for (int tz = 0; tz < grid; tz++)
             {
                 for (int tx = 0; tx < grid; tx++)
                 {
                     int idx = tz * grid + tx;
-                    if (_floodlightTileActivated[idx] && (tx < minTx || tx > maxTx || tz < minTz || tz > maxTz))
+                    if (_floodlightTileActivated[idx] && !keepOwners[idx])
                     {
                         if (_floodlightResidentFlags[idx])
                         {
@@ -1111,11 +1171,11 @@ namespace RustToDust.Ymir
                 }
             }
 
-            for (int tz = minTz; tz <= maxTz; tz++)
+            for (int idx = 0; idx < MaxTiles; idx++)
             {
-                for (int tx = minTx; tx <= maxTx; tx++)
+                if (keepOwners[idx])
                 {
-                    EnsureFloodlightTileResident(world, floodlights, tx, tz);
+                    EnsureSingleOwnerFloodlightTileResident(world, floodlights, idx % grid, idx / grid);
                 }
             }
         }
