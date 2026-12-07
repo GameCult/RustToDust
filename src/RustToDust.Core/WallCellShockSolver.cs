@@ -179,6 +179,48 @@ public static class WallCellShockSolver
         Func<short, short, bool>? isWindowSlot = null,
         bool countInvocation = true)
     {
+        var defaultProfile = ConstructiveMaterialProfile.ForClass(CgaMaterialClass.FortressStone);
+        return SolveImpact(
+            recipe,
+            buildingId,
+            zoneIndex,
+            in seg,
+            hitPt,
+            splashRadius,
+            rawDamage,
+            in defaultProfile,
+            terrain,
+            cellDict,
+            outUpdatedCells,
+            out newlyDetachedCount,
+            out talusWorldX,
+            out talusWorldZ,
+            out talusRadius,
+            out talusPeakHeight,
+            isWindowSlot,
+            countInvocation);
+    }
+
+    public static int SolveImpact(
+        WallAssemblyRecipe recipe,
+        ushort buildingId,
+        byte zoneIndex,
+        in WallBaySegment seg,
+        Vector3 hitPt,
+        float splashRadius,
+        float rawDamage,
+        in ConstructiveMaterialProfile materialProfile,
+        TerrainField? terrain,
+        Dictionary<WallCellKey, WallCellState> cellDict,
+        List<WallCellUpdate> outUpdatedCells,
+        out int newlyDetachedCount,
+        out float talusWorldX,
+        out float talusWorldZ,
+        out float talusRadius,
+        out float talusPeakHeight,
+        Func<short, short, bool>? isWindowSlot = null,
+        bool countInvocation = true)
+    {
         newlyDetachedCount = 0;
         talusWorldX = hitPt.X;
         talusWorldZ = hitPt.Z;
@@ -186,7 +228,7 @@ public static class WallCellShockSolver
         talusPeakHeight = 0f;
         outUpdatedCells.Clear();
 
-        if (rawDamage < MinBreachRawDamage || recipe.Primitives.Length != PrimCount)
+        if (rawDamage < materialProfile.DamageThreshold || recipe.Primitives.Length != PrimCount)
         {
             return 0;
         }
@@ -286,7 +328,9 @@ public static class WallCellShockSolver
             float effRadius = MathF.Max(1.6f, splashRadius);
             float wallHeightSpan = MathF.Max(0.5f, seg.YTop - seg.YBot);
             float wallThick = MathF.Max(0.24f, seg.WallThicknessM);
-            float crossCellThreshold = recipe.MortarBondStrength * 0.032f;
+            float bondMul = Math.Clamp(materialProfile.BondMul, 0.35f, 1.65f);
+            float pulverizeThreshold = 0.048f * bondMul;
+            float crossCellThreshold = recipe.MortarBondStrength * bondMul * 0.032f;
 
             int pqCount = 0;
 
@@ -353,7 +397,7 @@ public static class WallCellShockSolver
                         continue;
                     }
 
-                    float res = recipe.ComputeBondResistance(in bond, normH);
+                    float res = recipe.ComputeBondResistance(in bond, normH) * bondMul;
                     if (su > res)
                     {
                         int word = bId >> 6;
@@ -388,7 +432,7 @@ public static class WallCellShockSolver
                         continue;
                     }
 
-                    float res = recipe.ComputeBoundaryBondResistance(in link, normH);
+                    float res = recipe.ComputeBoundaryBondResistance(in link, normH) * bondMul;
                     if (su > res)
                     {
                         int word = lId >> 6;
@@ -473,7 +517,8 @@ public static class WallCellShockSolver
                     ws.BrokenLinks,
                     ws.PrunedByGravity,
                     ws.Anchored,
-                    ws.FloodQueue);
+                    ws.FloodQueue,
+                    pulverizeThreshold);
 
                 PruneUnsupportedPrimitives(
                     recipe,
@@ -779,7 +824,8 @@ public static class WallCellShockSolver
         ReadOnlySpan<ulong> brokenLinks,
         ReadOnlySpan<bool> prunedByGravity,
         Span<bool> anchored,
-        Span<int> floodQueue)
+        Span<int> floodQueue,
+        float pulverizeThreshold = 0.048f)
     {
         anchored.Slice(0, batchCount * PrimCount).Clear();
         int floodHead = 0;
@@ -802,7 +848,7 @@ public static class WallCellShockSolver
 
                 // Direct crater pulverization threshold: core hit blocks lose anchor privilege
                 int gIdx = slot * PrimCount + pid;
-                if (stress[gIdx] >= 0.048f || prunedByGravity[gIdx])
+                if (stress[gIdx] >= pulverizeThreshold || prunedByGravity[gIdx])
                 {
                     continue;
                 }
@@ -900,7 +946,7 @@ public static class WallCellShockSolver
                     continue;
                 }
                 int otherG = slot * PrimCount + other;
-                if (!anchored[otherG] && stress[otherG] < 0.048f && !prunedByGravity[otherG])
+                if (!anchored[otherG] && stress[otherG] < pulverizeThreshold && !prunedByGravity[otherG])
                 {
                     anchored[otherG] = true;
                     floodQueue[floodTail++] = otherG;
@@ -923,7 +969,7 @@ public static class WallCellShockSolver
                     continue;
                 }
                 int otherG = nSlot * PrimCount + link.NodeNeighbor;
-                if (!anchored[otherG] && stress[otherG] < 0.048f && !prunedByGravity[otherG])
+                if (!anchored[otherG] && stress[otherG] < pulverizeThreshold && !prunedByGravity[otherG])
                 {
                     anchored[otherG] = true;
                     floodQueue[floodTail++] = otherG;
@@ -1681,8 +1727,32 @@ public static class WallCellShockSolver
         out int newlyDetachedCount,
         bool countInvocation = true)
     {
+        var defaultProfile = ConstructiveMaterialProfile.ForClass(CgaMaterialClass.FortressStone);
+        return SolveCornerQuoinImpact(
+            in node,
+            hitPt,
+            splashRadius,
+            rawDamage,
+            in defaultProfile,
+            cellDict,
+            outUpdatedCells,
+            out newlyDetachedCount,
+            countInvocation);
+    }
+
+    public static bool SolveCornerQuoinImpact(
+        in CornerQuoinNode node,
+        Vector3 hitPt,
+        float splashRadius,
+        float rawDamage,
+        in ConstructiveMaterialProfile materialProfile,
+        Dictionary<WallCellKey, WallCellState> cellDict,
+        List<WallCellUpdate> outUpdatedCells,
+        out int newlyDetachedCount,
+        bool countInvocation = true)
+    {
         newlyDetachedCount = 0;
-        if (rawDamage < MinBreachRawDamage)
+        if (rawDamage < materialProfile.DamageThreshold)
         {
             return false;
         }
@@ -1749,7 +1819,8 @@ public static class WallCellShockSolver
                     {
                         float normDist = MathF.Sqrt(distSq) / effRad;
                         float stress = (1.15f - normDist) * impulseScale;
-                        if (stress >= 0.42f)
+                        float quoinThresh = 0.42f * Math.Clamp(materialProfile.BondMul, 0.55f, 1.45f);
+                        if (stress >= quoinThresh)
                         {
                             nextLo |= 1UL << pid;
                         }
@@ -1823,6 +1894,42 @@ public static class WallCellShockSolver
         out int newlyDetachedCount,
         bool countInvocation = true)
     {
+        var defaultProfile = ConstructiveMaterialProfile.ForClass(CgaMaterialClass.FortressStone);
+        return SolveFramedWindowImpact(
+            in seg,
+            in win,
+            in grid,
+            buildingId,
+            zoneIndex,
+            cellU,
+            cellV,
+            hitPt,
+            splashRadius,
+            rawDamage,
+            in defaultProfile,
+            cellDict,
+            outUpdatedCells,
+            out newlyDetachedCount,
+            countInvocation);
+    }
+
+    public static int SolveFramedWindowImpact(
+        in WallBaySegment seg,
+        in WindowApertureSpec win,
+        in SegmentCellGrid grid,
+        ushort buildingId,
+        byte zoneIndex,
+        short cellU,
+        short cellV,
+        Vector3 hitPt,
+        float splashRadius,
+        float rawDamage,
+        in ConstructiveMaterialProfile materialProfile,
+        Dictionary<WallCellKey, WallCellState> cellDict,
+        List<WallCellUpdate> outUpdatedCells,
+        out int newlyDetachedCount,
+        bool countInvocation = true)
+    {
         newlyDetachedCount = 0;
         if (rawDamage < GlassSmallArmsMinDamage)
         {
@@ -1854,7 +1961,7 @@ public static class WallCellShockSolver
         }
         nextLo |= oobMask;
 
-        bool masonryShock = rawDamage >= MinBreachRawDamage;
+        bool masonryShock = rawDamage >= materialProfile.DamageThreshold;
         float effRad = MathF.Max(masonryShock ? 1.25f : 0.95f, splashRadius * (masonryShock ? 1.15f : 1.0f));
         float effRadSq = effRad * effRad;
         float impulseScale = Math.Clamp(rawDamage / 85f, 0.25f, 2.6f);
@@ -1890,7 +1997,8 @@ public static class WallCellShockSolver
             {
                 float normDist = MathF.Sqrt(distSq) / effRad;
                 float stress = (1.18f - normDist) * impulseScale;
-                float thresh = bx.Role == ConstructivePrimRole.WindowLintel ? 0.52f : 0.40f;
+                float thresh = (bx.Role == ConstructivePrimRole.WindowLintel ? 0.52f : 0.40f)
+                    * Math.Clamp(materialProfile.BondMul, 0.55f, 1.45f);
                 if (stress >= thresh)
                 {
                     nextLo |= 1UL << i;
@@ -1974,8 +2082,40 @@ public static class WallCellShockSolver
         out int newlyDetachedCount,
         bool countInvocation = true)
     {
+        var defaultProfile = ConstructiveMaterialProfile.ForClass(CgaMaterialClass.FortressStone);
+        return SolveFloorSlabQuadImpact(
+            in slabZone,
+            buildingId,
+            zoneIndex,
+            quadIndex,
+            hitPt,
+            splashRadius,
+            rawDamage,
+            in defaultProfile,
+            forcePerimeterCollapse,
+            cellDict,
+            outUpdatedCells,
+            out newlyDetachedCount,
+            countInvocation);
+    }
+
+    public static int SolveFloorSlabQuadImpact(
+        in CgaZoneMeta slabZone,
+        ushort buildingId,
+        byte zoneIndex,
+        byte quadIndex,
+        Vector3 hitPt,
+        float splashRadius,
+        float rawDamage,
+        in ConstructiveMaterialProfile materialProfile,
+        bool forcePerimeterCollapse,
+        Dictionary<WallCellKey, WallCellState> cellDict,
+        List<WallCellUpdate> outUpdatedCells,
+        out int newlyDetachedCount,
+        bool countInvocation = true)
+    {
         newlyDetachedCount = 0;
-        if (!forcePerimeterCollapse && rawDamage < MinBreachRawDamage)
+        if (!forcePerimeterCollapse && rawDamage < materialProfile.DamageThreshold)
         {
             return 0;
         }
@@ -2017,7 +2157,8 @@ public static class WallCellShockSolver
                 {
                     float normDist = MathF.Sqrt(distSq) / effRad;
                     float stress = (1.20f - normDist) * impulseScale;
-                    float thresh = boxes[i].Role == ConstructivePrimRole.SlabJoistRib ? 0.50f : 0.38f;
+                    float thresh = (boxes[i].Role == ConstructivePrimRole.SlabJoistRib ? 0.50f : 0.38f)
+                        * Math.Clamp(materialProfile.BondMul, 0.55f, 1.45f);
                     if (stress >= thresh)
                     {
                         nextLo |= 1UL << i;

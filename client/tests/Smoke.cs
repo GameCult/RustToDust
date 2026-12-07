@@ -2827,6 +2827,7 @@ public partial class Smoke : Node
             _main.WorldCity.Sync(sionState, _main.Camera.GlobalPosition);
             _main.FortressBreach.Sync(sionState, 0f);
             RunCut18a2ValereBreachSmokeChecks(sionState);
+            RunCut18b2bMultiMaterialBreachSmokeChecks(sionState);
 
             Check(!sionState.IsSolidBuildingAtXz(180f, 818f, 0f),
                 "Expected Pont de Chandoline mid-Rhone underpass (180, 818) to be unobstructed in XZ");
@@ -5334,6 +5335,221 @@ public partial class Smoke : Node
                 _main.WorldCity.Sync(sionState, _main.Camera.GlobalPosition);
                 _main.FortressBreach.Sync(sionState, 0f);
             }
+        }
+        finally
+        {
+            _main.SetPhysicsProcess(prevPhysics);
+        }
+    }
+
+    private void RunCut18b2bMultiMaterialBreachSmokeChecks(MatchState sionState)
+    {
+        if (sionState.SionCity is not { } sionCity || sionState.SionMap is not { } sionMap)
+        {
+            return;
+        }
+        var local = _main.Session as LocalArenaSession;
+        var inner = local?.Inner;
+        var recipe = WallAssemblyLibrary.LoadValereOrThrow().Recipe;
+
+        bool TryFindMaterialWallTarget(
+            CgaMaterialClass targetMat,
+            CgaMicroZone? requiredMicroZone,
+            out ushort bldgId,
+            out byte zoneIdx,
+            out WallBaySegment seg,
+            out System.Numerics.Vector3 hitPt)
+        {
+            for (int bi = 0; bi < sionCity.Catalog.Buildings.Count; bi++)
+            {
+                var b = sionCity.Catalog.Buildings[bi];
+                if (b.MicroZone == CgaMicroZone.OldTown || b.MicroZone == CgaMicroZone.Fortress) continue;
+                if (requiredMicroZone.HasValue && b.MicroZone != requiredMicroZone.Value) continue;
+                var zones = sionCity.Catalog.GetZonesForBuilding(b.BuildingId);
+                var topo = sionCity.Catalog.GetConstructiveTopology(b.BuildingId);
+                for (int zi = 0; zi < zones.Length; zi++)
+                {
+                    ref readonly var zm = ref zones[zi];
+                    if (zm.Kind != CgaZoneKind.WallBay ||
+                        zm.MaterialClass != targetMat ||
+                        zm.IsElevatedSpan ||
+                        zm.MaxHp < 800f ||
+                        !ConstructiveKitCatalog.IsZoneEnabledForLiveBreach(in b, in zm))
+                    {
+                        continue;
+                    }
+                    if (!sionCity.Catalog.TryGetConstructiveZoneData(b.BuildingId, zi, out var zData))
+                    {
+                        continue;
+                    }
+                    for (int si = 0; si < zData.Segments.Length; si++)
+                    {
+                        var prof = sionCity.Catalog.ConstructiveProfiles[zData.ProfileIndices[si]];
+                        if (prof.ProcWinCols > 0 || topo.TryGetWinOverride((byte)zi, (byte)si, out _))
+                        {
+                            continue;
+                        }
+                        ref readonly var cand = ref zData.Segments[si];
+                        if (cand.UMax - cand.UMin < 2.2f || cand.YTop - cand.YBot < 2.2f)
+                        {
+                            continue;
+                        }
+                        float midU = 0.5f * (cand.UMin + cand.UMax);
+                        float midY = 0.5f * (cand.YBot + cand.YTop);
+                        var wOut = cand.LocalToWorld(midU, midY, +1.6f);
+                        var wIn = cand.LocalToWorld(midU, midY, -(cand.WallThicknessM + 0.9f));
+                        if (sionMap.IsInsideAnyBuildingXz(wOut.X, wOut.Z, 0.25f)) continue;
+                        if (sionState.Terrain.SampleHeight(wOut.X, wOut.Z) > midY - 0.35f ||
+                            sionState.Terrain.SampleHeight(wIn.X, wIn.Z) > midY - 0.35f) continue;
+
+                        bldgId = b.BuildingId;
+                        zoneIdx = (byte)zi;
+                        seg = cand;
+                        hitPt = cand.LocalToWorld(midU, midY, 0f);
+                        return true;
+                    }
+                }
+            }
+            bldgId = 0;
+            zoneIdx = 0;
+            seg = default;
+            hitPt = default;
+            return false;
+        }
+
+        bool prevPhysics = _main.IsPhysicsProcessing();
+        _main.SetPhysicsProcess(false);
+        try
+        {
+            // 1. Concrete WallBay strike (Vissigen/Civic): <75f rejected, >=75f spawns rebar lattice + PBR chunks + zero lime mortar + opens LoS
+            bool foundConcrete = TryFindMaterialWallTarget(CgaMaterialClass.Concrete, requiredMicroZone: null, out ushort concBldg, out byte concZone, out var concSeg, out var concHit);
+            Check(foundConcrete, "Expected a non-OldTown Concrete WallBay target for Cut 18b-2b smoke check");
+            if (foundConcrete)
+            {
+                if (inner is not null)
+                {
+                    inner.TileSync.EnsureBuildingTileResidentForWorldPos(inner.World, sionCity, concHit.X, concHit.Z);
+                    inner.Step();
+                }
+
+                var fracs = new List<BuildingFractureEvent>();
+                var stamps = new List<TerrainStampEvent>();
+                var breaches = new List<WallBreachEvent>();
+                sionCity.ApplyBlastDamage(concHit, splashRadius: 2.5f, rawDamage: 68f, fracs, stamps, breaches, sionState.Terrain);
+                Check(breaches.Count == 0 && sionCity.ActiveDecomposedCellCount == 0,
+                    $"Expected 68f (< 75f) NOT to breach Concrete, got breaches={breaches.Count}, cells={sionCity.ActiveDecomposedCellCount}");
+
+                for (int shot = 0; shot < 3; shot++)
+                {
+                    sionCity.ApplyBlastDamage(concHit, splashRadius: 2.8f, rawDamage: 125f, fracs, stamps, breaches, sionState.Terrain);
+                }
+                Check(breaches.Count > 0 && sionCity.HasZoneDecomposedCells(concBldg, concZone),
+                    $"Expected 125f strike to breach Concrete building {concBldg} zone {concZone}");
+
+                _main.WorldCity.Sync(sionState, _main.Camera.GlobalPosition);
+                _main.FortressBreach.ConsumeEvents(sionState, breaches, null, _main.Camera.GlobalPosition, hasCam: true);
+                _main.FortressBreach.Sync(sionState, 0.05f);
+
+                Check(_main.FortressBreach.Visible && _main.FortressBreach.TotalVisibleMultiMeshInstances > 0,
+                    $"Expected FortressBreachRenderer visible after Concrete strike (visible={_main.FortressBreach.Visible}, instances={_main.FortressBreach.TotalVisibleMultiMeshInstances})");
+                Check(_main.FortressBreach.HasBuildingPbr,
+                    "Expected FortressBreachRenderer to bind shared BuildingPbrLibrary Texture2DArrays");
+                Check(_main.FortressBreach.RebarGridInstanceCount > 0,
+                    $"Expected exposed rebar lattice (BucketRebarGrid=18) instances on breached Concrete, got {_main.FortressBreach.RebarGridInstanceCount}");
+                Check(_main.FortressBreach.EmittedMortarRecords.Count == 0 && _main.FortressBreach.TrimmedMortarFaceCount == 0,
+                    $"Expected ChauxMortarMesh suppressed on Concrete (records={_main.FortressBreach.EmittedMortarRecords.Count}, faces={_main.FortressBreach.TrimmedMortarFaceCount})");
+
+                if (inner is not null)
+                {
+                    inner.TileSync.FlushDirtyBuildingTiles(inner.World, sionCity, maxTilesPerTick: 16);
+                    inner.Step();
+
+                    bool foundGap = false;
+                    System.Numerics.Vector3 outRay = default, inRay = default;
+                    foreach (var kv in sionCity.DecomposedWallCells)
+                    {
+                        if (kv.Key.BuildingId != concBldg || kv.Key.ZoneIndex != concZone || kv.Key.SegIndex != concSeg.SegIndex) continue;
+                        float u0 = MathF.Max(kv.Key.CellU * recipe.CellWidthM, concSeg.UMin);
+                        float u1 = MathF.Min((kv.Key.CellU + 1) * recipe.CellWidthM, concSeg.UMax);
+                        float y0 = MathF.Max(kv.Key.CellV * recipe.CellHeightM, concSeg.YBot);
+                        float y1 = MathF.Min((kv.Key.CellV + 1) * recipe.CellHeightM, concSeg.YTop);
+                        for (int sy = 1; sy <= 9 && !foundGap; sy++)
+                        {
+                            float y = y0 + (y1 - y0) * (sy / 10f);
+                            for (int su = 1; su <= 9 && !foundGap; su++)
+                            {
+                                float u = u0 + (u1 - u0) * (su / 10f);
+                                bool blocked = false;
+                                for (int pid = 0; pid < recipe.Primitives.Length; pid++)
+                                {
+                                    if (kv.Value.IsMissing(pid)) continue;
+                                    if (concSeg.TryClipPrimitive(recipe, pid, kv.Key.CellU, kv.Key.CellV,
+                                        out float pu0, out float pu1, out float py0, out float py1, out _, out _) &&
+                                        u >= pu0 - 0.05f && u <= pu1 + 0.05f && y >= py0 - 0.05f && y <= py1 + 0.05f)
+                                    {
+                                        blocked = true;
+                                        break;
+                                    }
+                                }
+                                if (!blocked)
+                                {
+                                    outRay = concSeg.LocalToWorld(u, y, +2.0f);
+                                    inRay = concSeg.LocalToWorld(u, y, -(concSeg.WallThicknessM + 1.2f));
+                                    foundGap = true;
+                                }
+                            }
+                        }
+                        if (foundGap) break;
+                    }
+                    Check(foundGap, "Expected open through-gap in breached Concrete cell");
+                    if (foundGap)
+                    {
+                        Check(inner.HasLineOfSight(outRay.X, outRay.Y, outRay.Z, inRay.X, inRay.Y, inRay.Z),
+                            "Expected Box3D raycast / LoS to pass cleanly through breached Concrete cell");
+                    }
+                }
+            }
+
+            // 2. Ronquoz Steel strike: spawns corrugated steel instances (BucketCorrugatedSteel=19) with 0 lime mortar
+            bool foundSteel = TryFindMaterialWallTarget(CgaMaterialClass.Steel, CgaMicroZone.Ronquoz, out ushort steelBldg, out byte steelZone, out _, out var steelHit);
+            Check(foundSteel, "Expected a Ronquoz Steel WallBay target for Cut 18b-2b smoke check");
+            if (foundSteel)
+            {
+                if (inner is not null)
+                {
+                    inner.TileSync.EnsureBuildingTileResidentForWorldPos(inner.World, sionCity, steelHit.X, steelHit.Z);
+                    inner.Step();
+                }
+                var fracs = new List<BuildingFractureEvent>();
+                var stamps = new List<TerrainStampEvent>();
+                var breaches = new List<WallBreachEvent>();
+                for (int shot = 0; shot < 2; shot++)
+                {
+                    sionCity.ApplyBlastDamage(steelHit, splashRadius: 2.8f, rawDamage: 52f, fracs, stamps, breaches, sionState.Terrain);
+                }
+                Check(breaches.Count > 0 && sionCity.HasZoneDecomposedCells(steelBldg, steelZone),
+                    $"Expected 52f (>= 42f) strike to breach Ronquoz Steel building {steelBldg} zone {steelZone}");
+                _main.WorldCity.Sync(sionState, _main.Camera.GlobalPosition);
+                _main.FortressBreach.ConsumeEvents(sionState, breaches, null, _main.Camera.GlobalPosition, hasCam: true);
+                _main.FortressBreach.Sync(sionState, 0.05f);
+                Check(_main.FortressBreach.GetBucketVisibleCount(19) > 0,
+                    $"Expected corrugated steel instances (bucket 19) after Ronquoz Steel strike, got {_main.FortressBreach.GetBucketVisibleCount(19)}");
+                Check(_main.FortressBreach.EmittedMortarRecords.Count == 0 && _main.FortressBreach.TrimmedMortarFaceCount == 0,
+                    $"Expected ChauxMortarMesh suppressed on Steel (records={_main.FortressBreach.EmittedMortarRecords.Count})");
+            }
+
+            if (inner is not null)
+            {
+                inner.RepairArenaScars();
+            }
+            else
+            {
+                sionState.RepairArenaScars();
+            }
+            _main.WorldCity.Sync(sionState, _main.Camera.GlobalPosition);
+            _main.FortressBreach.Sync(sionState, 0f);
+            Check(sionCity.ActiveDecomposedCellCount == 0 && !_main.FortressBreach.Visible && _main.FortressBreach.TotalVisibleMultiMeshInstances == 0,
+                "Expected RepairArenaScars() after multi-material smoke check to restore clean intact state");
         }
         finally
         {

@@ -625,18 +625,21 @@ namespace RustToDust.Tests
             const float overX = -1.2f;
             Vector3 outside = default;
             Vector3 targetWing = default;
+            Vector3 intactAltOutside = default;
+            Vector3 intactAltTarget = default;
             bool foundShot = false;
+            bool foundAltShot = false;
             float baseRayY = MathF.Max(bldg.GroundY + 2.5f, terrain.SampleHeight(overX, 0.5f * (bldg.BoundsMin.Z + bldg.BoundsMax.Z)) + 2.5f);
             float[] approachX = { bldg.BoundsMin.X - 18f, overX, overX };
             float[] approachZ = { 0f, bldg.BoundsMin.Z - 18f, bldg.BoundsMax.Z + 18f };
             Span<int> hitTiles = stackalloc int[8];
-            for (float z = bldg.BoundsMin.Z + 1.0f; z <= bldg.BoundsMax.Z - 1.0f && !foundShot; z += 1.5f)
+            for (float z = bldg.BoundsMin.Z + 1.0f; z <= bldg.BoundsMax.Z - 1.0f && (!foundShot || !foundAltShot); z += 1.5f)
             {
                 float groundZ = terrain.SampleHeight(overX, z);
                 float testY = MathF.Max(baseRayY, groundZ + 2.2f);
                 if (testY > bldg.RoofY - 1.0f) continue;
 
-                for (int mode = 0; mode < 3 && !foundShot; mode++)
+                for (int mode = 0; mode < 3; mode++)
                 {
                     Vector3 candOut = mode == 0
                         ? new Vector3(approachX[0], testY, z)
@@ -656,9 +659,19 @@ namespace RustToDust.Tests
                     int hitCount = city.CollectIntersectingBuildingTiles(candOut.X, candOut.Y, candOut.Z, dir.X, dir.Y, dir.Z, segDist, hitTiles);
                     if (hitCount != 1 || hitTiles[0] != 9 * SionCityCatalog.TileGrid + 8) continue;
 
-                    outside = candOut;
-                    targetWing = candIn;
-                    foundShot = true;
+                    if (!foundShot)
+                    {
+                        outside = candOut;
+                        targetWing = candIn;
+                        foundShot = true;
+                    }
+                    else if (Vector3.DistanceSquared(candIn, targetWing) >= 36f)
+                    {
+                        intactAltOutside = candOut;
+                        intactAltTarget = candIn;
+                        foundAltShot = true;
+                        break;
+                    }
                 }
             }
             Assert.True(foundShot, $"Expected unobstructed approach in tile (7,9) into bldg=13 at overX={overX}");
@@ -723,8 +736,26 @@ namespace RustToDust.Tests
             Assert.True(session.TileSync.TryGetResidentBuildingHandle(8, 9, out _),
                 "Expected owner tile (8,9) to be faulted in by ray prewarm along overhang in (7,9)");
             var checkHit = session.CastWorldRayClosest(outside, targetWing - outside);
-            Assert.True(checkHit.Hit && checkHit.StableId == expectedOwnerStableId,
-                $"Expected Box3D ray in (7,9) to hit owner tile (8,9) StableId={expectedOwnerStableId}, got Hit={checkHit.Hit} StableId={checkHit.StableId}");
+            if (city.HasBuildingDecomposedCells(bldg.BuildingId))
+            {
+                // Cut 18b-2b: SabotSlugCannon breached the impacted cell on bldg=13's overhanging wing, so
+                // Core & Box3D agree at the breach while an adjacent intact overhang ray in (7,9) hits owner tile (8,9).
+                if (checkHit.Hit)
+                {
+                    Assert.Equal(expectedOwnerStableId, checkHit.StableId);
+                }
+                bool coreBlockedAtImpact = !session.HasLineOfSight(outside.X, outside.Y, outside.Z, targetWing.X, targetWing.Y, targetWing.Z);
+                Assert.Equal(coreBlockedAtImpact, checkHit.Hit);
+                Assert.True(foundAltShot, "Expected an intact secondary overhang ray in (7,9) into bldg=13 >= 6m from impact.");
+                var altHit = session.CastWorldRayClosest(intactAltOutside, intactAltTarget - intactAltOutside);
+                Assert.True(altHit.Hit && altHit.StableId == expectedOwnerStableId,
+                    $"Expected intact Box3D ray in (7,9) to hit owner tile (8,9) StableId={expectedOwnerStableId}, got Hit={altHit.Hit} StableId={altHit.StableId}");
+            }
+            else
+            {
+                Assert.True(checkHit.Hit && checkHit.StableId == expectedOwnerStableId,
+                    $"Expected Box3D ray in (7,9) to hit owner tile (8,9) StableId={expectedOwnerStableId}, got Hit={checkHit.Hit} StableId={checkHit.StableId}");
+            }
         }
 
         [Fact]
