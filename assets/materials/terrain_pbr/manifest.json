@@ -1,0 +1,215 @@
+{
+  "version": 1,
+  "resolution": 1024,
+  "normalConvention": "opengl_tangent_plus_x_right_plus_y_up",
+  "ormhChannels": [
+    "ao",
+    "roughness",
+    "specular",
+    "height"
+  ],
+  "lsbMask": "alb5_nor5_ormh5_nz3",
+  "totalPngBytes": 28860761,
+  "layers": [
+    {
+      "index": 0,
+      "slug": "00_valais_cliff",
+      "displayName": "Valais Limestone & Schist Cliff",
+      "worldScaleM": 4.2,
+      "dispAmplitudeM": 0.14,
+      "meanLinearRgb": [
+        0.14,
+        0.132,
+        0.11799
+      ],
+      "files": {
+        "albedo": "00_valais_cliff_albedo.png",
+        "normal": "00_valais_cliff_normal.png",
+        "ormh": "00_valais_cliff_ormh.png"
+      },
+      "provenance": {
+        "provider": "PolyHaven",
+        "assetId": "cliff_side",
+        "license": "CC0 1.0 Universal",
+        "sourceUrl": "https://polyhaven.com/a/cliff_side",
+        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "mode": "cc0_photogrammetry"
+      }
+    },
+    {
+      "index": 1,
+      "slug": "01_alpine_turf",
+      "displayName": "Alpine Meadow Turf",
+      "worldScaleM": 3.2,
+      "dispAmplitudeM": 0.06,
+      "meanLinearRgb": [
+        0.085,
+        0.145,
+        0.036
+      ],
+      "files": {
+        "albedo": "01_alpine_turf_albedo.png",
+        "normal": "01_alpine_turf_normal.png",
+        "ormh": "01_alpine_turf_ormh.png"
+      },
+      "provenance": {
+        "provider": "PolyHaven",
+        "assetId": "grass_ground",
+        "license": "CC0 1.0 Universal",
+        "sourceUrl": "https://polyhaven.com/a/grass_ground",
+        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "mode": "cc0_photogrammetry"
+      }
+    },
+    {
+      "index": 2,
+      "slug": "02_scree_rubble",
+      "displayName": "Limestone Scree & Combat Rubble",
+      "worldScaleM": 2.8,
+      "dispAmplitudeM": 0.14,
+      "meanLinearRgb": [
+        0.175,
+        0.165,
+        0.148
+      ],
+      "files": {
+        "albedo": "02_scree_rubble_albedo.png",
+        "normal": "02_scree_rubble_normal.png",
+        "ormh": "02_scree_rubble_ormh.png"
+      },
+      "provenance": {
+        "provider": "PolyHaven",
+        "assetId": "gravel_stones",
+        "license": "CC0 1.0 Universal",
+        "sourceUrl": "https://polyhaven.com/a/gravel_stones",
+        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "mode": "cc0_photogrammetry"
+      }
+    },
+    {
+      "index": 3,
+      "slug": "03_urban_paver",
+      "displayName": "Dressed Granite Courtyard Pavers",
+      "worldScaleM": 2.6,
+      "dispAmplitudeM": 0.0,
+      "meanLinearRgb": [
+        0.22,
+        0.212,
+        0.198
+      ],
+      "files": {
+        "albedo": "03_urban_paver_albedo.png",
+        "normal": "03_urban_paver_normal.png",
+        "ormh": "03_urban_paver_ormh.png"
+      },
+      "provenance": {
+        "provider": "PolyHaven",
+        "assetId": "cobblestone_pavement",
+        "license": "CC0 1.0 Universal",
+        "sourceUrl": "https://polyhaven.com/a/cobblestone_pavement",
+        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "mode": "cc0_photogrammetry"
+      }
+    },
+    {
+      "index": 4,
+      "slug": "04_asphalt",
+      "displayName": "Swiss Crushed-Basalt Asphalt",
+      "worldScaleM": 3.0,
+      "dispAmplitudeM": 0.0,
+      "meanLinearRgb": [
+        0.058,
+        0.06,
+        0.066
+      ],
+      "files": {
+        "albedo": "04_asphalt_albedo.png",
+        "normal": "04_asphalt_normal.png",
+        "ormh": "04_asphalt_ormh.png"
+      },
+      "provenance": {
+        "provider": "PolyHaven",
+        "assetId": "asphalt_04",
+        "license": "CC0 1.0 Universal",
+        "sourceUrl": "https://polyhaven.com/a/asphalt_04",
+        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "mode": "cc0_photogrammetry"
+      }
+    },
+    {
+      "index": 5,
+      "slug": "05_river_shingle",
+      "displayName": "Wet Rhone River Shingle",
+      "worldScaleM": 2.4,
+      "dispAmplitudeM": 0.05,
+      "meanLinearRgb": [
+        0.148,
+        0.138,
+        0.122
+      ],
+      "files": {
+        "albedo": "05_river_shingle_albedo.png",
+        "normal": "05_river_shingle_normal.png",
+        "ormh": "05_river_shingle_ormh.png"
+      },
+      "provenance": {
+        "provider": "PolyHaven",
+        "assetId": "river_small_rocks",
+        "license": "CC0 1.0 Universal",
+        "sourceUrl": "https://polyhaven.com/a/river_small_rocks",
+        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "mode": "cc0_photogrammetry"
+      }
+    },
+    {
+      "index": 6,
+      "slug": "06_alpine_snow",
+      "displayName": "Granular Alpine Firn Snow",
+      "worldScaleM": 4.0,
+      "dispAmplitudeM": 0.06,
+      "meanLinearRgb": [
+        0.76,
+        0.81,
+        0.87
+      ],
+      "files": {
+        "albedo": "06_alpine_snow_albedo.png",
+        "normal": "06_alpine_snow_normal.png",
+        "ormh": "06_alpine_snow_ormh.png"
+      },
+      "provenance": {
+        "provider": "PolyHaven",
+        "assetId": "snow_02",
+        "license": "CC0 1.0 Universal",
+        "sourceUrl": "https://polyhaven.com/a/snow_02",
+        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "mode": "cc0_photogrammetry"
+      }
+    },
+    {
+      "index": 7,
+      "slug": "07_desert_sand",
+      "displayName": "Saharan Rippled Sand",
+      "worldScaleM": 3.6,
+      "dispAmplitudeM": 0.09,
+      "meanLinearRgb": [
+        0.415,
+        0.205,
+        0.075
+      ],
+      "files": {
+        "albedo": "07_desert_sand_albedo.png",
+        "normal": "07_desert_sand_normal.png",
+        "ormh": "07_desert_sand_ormh.png"
+      },
+      "provenance": {
+        "provider": "PolyHaven",
+        "assetId": "sand_01",
+        "license": "CC0 1.0 Universal",
+        "sourceUrl": "https://polyhaven.com/a/sand_01",
+        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "mode": "cc0_photogrammetry"
+      }
+    }
+  ]
+}
