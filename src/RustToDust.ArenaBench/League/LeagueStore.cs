@@ -272,6 +272,7 @@ namespace RustToDust.ArenaBench.League
 
     public sealed class LeagueStore
     {
+        public const int MaxEvalCohortSize = Core.MatchState.ContenderCount;
         private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
         private static readonly JsonSerializerOptions PrettyJson = new()
@@ -496,43 +497,17 @@ namespace RustToDust.ArenaBench.League
                     $"No champion slot '{candidate.SlotKey}' found in league '{LeagueDir}'. Available slots: {string.Join(", ", roster.Champions.Keys)}.");
             }
 
-            if (string.Equals(candidate.BotId, incumbent.BotId, StringComparison.Ordinal))
-            {
-                throw new InvalidOperationException(
-                    $"Candidate botId '{candidate.BotId}' collides with active incumbent '{incumbent.BotId}'. Assign a new revision botId.");
-            }
-
-            // Prevent candidate BotId from hijacking any frozen anchor, calibration bot, or another champion slot
-            if (string.Equals(candidate.BotId, "passive_idle", StringComparison.Ordinal))
-            {
-                throw new InvalidOperationException(
-                    $"Candidate botId '{candidate.BotId}' is reserved for calibration bot 'passive_idle'.");
-            }
-            foreach (var entry in BotRegistry.AllEntries)
-            {
-                if ((entry.IsFrozenAnchor || entry.IsCalibration || string.Equals(entry.Id, BotRegistry.BaselineBotId, StringComparison.Ordinal)) &&
-                    string.Equals(candidate.BotId, entry.Id, StringComparison.Ordinal))
-                {
-                    throw new InvalidOperationException(
-                        $"Candidate botId '{candidate.BotId}' collides with reserved anchor/calibration bot '{entry.Id}'. Assign a unique revision botId.");
-                }
-            }
-            foreach (var otherSlot in roster.Champions.Values)
-            {
-                if (string.Equals(candidate.BotId, otherSlot.BotId, StringComparison.Ordinal))
-                {
-                    throw new InvalidOperationException(
-                        $"Candidate botId '{candidate.BotId}' collides with active champion '{otherSlot.BotId}' in slot '{otherSlot.SlotKey}'. Assign a unique revision botId.");
-                }
-            }
+            EnsureCandidateIdNotReserved(candidate, roster, incumbent);
 
             string stamp = DateTime.UtcNow.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
-            string runId = $"eval_{candidate.BotId}_{baseOptions.Suite.ToString().ToLowerInvariant()}_{stamp}";
+            string uniqueSuffix = Guid.NewGuid().ToString("N")[..6];
+            string runId = $"eval_{candidate.BotId}_{baseOptions.Suite.ToString().ToLowerInvariant()}_{stamp}_{uniqueSuffix}";
             string runDir = Path.Combine(RunsDir, runId);
             Directory.CreateDirectory(runDir);
 
-            // Build head-to-head roster: candidate + incumbent + frozen anchors + representative rival champions
-            var botIds = new List<string> { candidate.BotId, incumbent.BotId };
+            // Build focused head-to-head roster strictly capped at MaxEvalCohortSize (12):
+            // candidate + incumbent + frozen anchors + diverse active rival champions (zero >12 subsetting!)
+            var botIds = new List<string>(MaxEvalCohortSize) { candidate.BotId, incumbent.BotId };
             var metaOverrides = new Dictionary<string, (string Arch, string Strat)>(StringComparer.Ordinal)
             {
                 [candidate.BotId] = (candidate.ArchitectureId, candidate.StrategyId),
@@ -545,29 +520,8 @@ namespace RustToDust.ArenaBench.League
                 [incumbent.BotId] = () => BrainArchitectureRegistry.CreateConfiguredBrain(incumbent.BotId, incumbent.ArchitectureId, incumbent.StrategyId, incumbent.ConfigJson)
             };
 
-            // Add frozen anchors (v0_baseline, simple_tuned, etc.) avoiding duplicates
-            foreach (var anchor in BotRegistry.FrozenAnchorEntries)
-            {
-                if (!factories.ContainsKey(anchor.Id))
-                {
-                    botIds.Add(anchor.Id);
-                    factories[anchor.Id] = anchor.Create;
-                    metaOverrides[anchor.Id] = (anchor.ArchitectureId, anchor.StrategyId);
-                }
-            }
-
-            // Include active league champions from other slots if distinct
-            foreach (var slot in roster.Champions.Values)
-            {
-                if (!factories.ContainsKey(slot.BotId))
-                {
-                    var captured = slot;
-                    botIds.Add(captured.BotId);
-                    factories[captured.BotId] = () => BrainArchitectureRegistry.CreateConfiguredBrain(
-                        captured.BotId, captured.ArchitectureId, captured.StrategyId, captured.ConfigJson);
-                    metaOverrides[captured.BotId] = (captured.ArchitectureId, captured.StrategyId);
-                }
-            }
+            AddAnchorEntriesToCohort(botIds, factories, metaOverrides, MaxEvalCohortSize);
+            AddDiverseRivalChampionsToCohort(roster, botIds, factories, metaOverrides, MaxEvalCohortSize);
 
             var runOptions = baseOptions with
             {
@@ -608,6 +562,131 @@ namespace RustToDust.ArenaBench.League
             return (runResult, verdict);
         }
 
+        public BenchmarkRunResult EvaluateBatchDev(
+            IReadOnlyList<BotCandidateSpec> candidates,
+            ArenaBenchOptions baseOptions,
+            string authorAgent = "evolution_engine")
+        {
+            ArgumentNullException.ThrowIfNull(candidates);
+            ArgumentNullException.ThrowIfNull(baseOptions);
+            if (candidates.Count == 0 || candidates.Count > 4)
+            {
+                throw new ArgumentOutOfRangeException(nameof(candidates), "EvaluateBatchDev accepts 1..4 candidates per batch.");
+            }
+
+            var roster = LoadRoster();
+            string slotKey = candidates[0].SlotKey;
+            if (!roster.Champions.TryGetValue(slotKey, out var incumbent))
+            {
+                throw new KeyNotFoundException($"No champion slot '{slotKey}' found in league '{LeagueDir}'.");
+            }
+
+            var botIds = new List<string>(MaxEvalCohortSize);
+            var metaOverrides = new Dictionary<string, (string Arch, string Strat)>(StringComparer.Ordinal);
+            var factories = new Dictionary<string, Func<IBotBrain>>(StringComparer.Ordinal);
+
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                var cand = candidates[i];
+                ValidateCandidate(cand);
+                if (!string.Equals(cand.SlotKey, slotKey, StringComparison.Ordinal))
+                {
+                    throw new ArgumentException($"All batch candidates must share SlotKey '{slotKey}' (saw '{cand.SlotKey}').", nameof(candidates));
+                }
+                EnsureCandidateIdNotReserved(cand, roster, incumbent);
+                if (factories.ContainsKey(cand.BotId))
+                {
+                    throw new InvalidOperationException($"Duplicate candidate botId '{cand.BotId}' inside batch.");
+                }
+
+                var capturedCand = cand;
+                botIds.Add(capturedCand.BotId);
+                metaOverrides[capturedCand.BotId] = (capturedCand.ArchitectureId, capturedCand.StrategyId);
+                factories[capturedCand.BotId] = () => BrainArchitectureRegistry.CreateConfiguredBrain(
+                    capturedCand.BotId, capturedCand.ArchitectureId, capturedCand.StrategyId, capturedCand.ConfigJson);
+            }
+
+            botIds.Add(incumbent.BotId);
+            metaOverrides[incumbent.BotId] = (incumbent.ArchitectureId, incumbent.StrategyId);
+            factories[incumbent.BotId] = () => BrainArchitectureRegistry.CreateConfiguredBrain(
+                incumbent.BotId, incumbent.ArchitectureId, incumbent.StrategyId, incumbent.ConfigJson);
+
+            // Include core calibration anchors (v0_baseline, simple_tuned) first, then fill up to 12 with diverse rivals
+            AddCoreAnchorsFirst(botIds, factories, metaOverrides, MaxEvalCohortSize);
+            AddDiverseRivalChampionsToCohort(roster, botIds, factories, metaOverrides, MaxEvalCohortSize);
+
+            string stamp = DateTime.UtcNow.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
+            string uniqueSuffix = Guid.NewGuid().ToString("N")[..6];
+            string runId = $"devbatch_{slotKey}_{baseOptions.Suite.ToString().ToLowerInvariant()}_{stamp}_{uniqueSuffix}";
+            string runDir = Path.Combine(RunsDir, runId);
+            Directory.CreateDirectory(runDir);
+
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                SaveCandidate(candidates[i]);
+            }
+
+            var runOptions = baseOptions with
+            {
+                StrictCpu = true,
+                RunId = runId,
+                WriteJsonArtifact = true,
+                OutputJsonPath = Path.Combine(runDir, "report.json"),
+                TelemetryNdjsonPath = Path.Combine(runDir, "matches.ndjson")
+            };
+
+            var runResult = ArenaBenchRunner.Run(
+                runOptions,
+                explicitBotIds: botIds,
+                customBrainFactory: id => factories.TryGetValue(id, out var f) ? f() : BotRegistry.Create(id),
+                botMetaOverrides: metaOverrides);
+
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                var cand = candidates[i];
+                RecordDevMeasurement(
+                    cand with { AuthorAgent = cand.AuthorAgent ?? authorAgent },
+                    incumbent,
+                    runResult,
+                    runId);
+            }
+
+            return runResult;
+        }
+
+        public void AppendInvalidHypothesisSafe(
+            string candidatePath,
+            string reason,
+            string authorAgent = "operator")
+        {
+            try
+            {
+                if (!Directory.Exists(LeagueDir))
+                {
+                    return;
+                }
+                string baseId = SanitizeToken(Path.GetFileNameWithoutExtension(candidatePath));
+                if (string.IsNullOrWhiteSpace(baseId))
+                {
+                    baseId = "invalid_candidate";
+                }
+                AppendHypothesis(new HypothesisRecord(
+                    HypothesisId: BuildHypothesisId(authorAgent),
+                    TimestampUtc: DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                    AuthorAgent: authorAgent,
+                    SlotKey: "invalid",
+                    CandidateBotId: baseId,
+                    ParentChampionId: null,
+                    Hypothesis: $"Validation failed for '{Path.GetFileName(candidatePath)}'",
+                    Status: "InvalidCandidate",
+                    Reason: reason));
+            }
+            catch
+            {
+                // Best-effort audit logging only
+            }
+        }
+
         public bool TryPromote(
             BotCandidateSpec candidate,
             BenchmarkRunResult evalRun,
@@ -642,6 +721,15 @@ namespace RustToDust.ArenaBench.League
 
                 if (v.Promoted && candEntry is not null)
                 {
+                    double histCons = incumbent.ConservativeScore != 0.0
+                        ? incumbent.ConservativeScore
+                        : incumbent.Mu - 3.0 * incumbent.Sigma;
+                    if (double.IsFinite(incumbent.Mu) && double.IsFinite(incumbent.Sigma) &&
+                        Math.Abs(histCons - (incumbent.Mu - 3.0 * incumbent.Sigma)) > 1e-4)
+                    {
+                        histCons = incumbent.Mu - 3.0 * incumbent.Sigma;
+                    }
+
                     var history = new List<ChampionHistoryEntry>(incumbent.History)
                     {
                         new ChampionHistoryEntry(
@@ -652,8 +740,8 @@ namespace RustToDust.ArenaBench.League
                             PromotedUtc: incumbent.PromotedUtc,
                             ReplacedUtc: nowUtc,
                             EvalRunId: incumbent.EvalRunId,
-                            ConservativeScore: v.IncumbentConservativeScore,
-                            Elo: v.IncumbentElo,
+                            ConservativeScore: histCons,
+                            Elo: incumbent.Elo,
                             Mu: incumbent.Mu,
                             Sigma: incumbent.Sigma)
                     };
@@ -791,7 +879,7 @@ namespace RustToDust.ArenaBench.League
             WriteTextAtomic(ChampionsPath, JsonSerializer.Serialize(roster, PrettyJson));
         }
 
-        private static void WriteTextAtomic(string destPath, string content)
+        internal static void WriteTextAtomic(string destPath, string content)
         {
             string? dir = Path.GetDirectoryName(destPath);
             if (!string.IsNullOrEmpty(dir))
@@ -801,6 +889,168 @@ namespace RustToDust.ArenaBench.League
             string tmpPath = destPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             File.WriteAllText(tmpPath, content, Utf8NoBom);
             File.Move(tmpPath, destPath, overwrite: true);
+        }
+
+        internal T WithLeagueLock<T>(Func<T> action) => WithFileLock(action);
+
+        private static void EnsureCandidateIdNotReserved(
+            BotCandidateSpec candidate,
+            LeagueRosterState roster,
+            ChampionSlot incumbent)
+        {
+            if (string.Equals(candidate.BotId, incumbent.BotId, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    $"Candidate botId '{candidate.BotId}' collides with active incumbent '{incumbent.BotId}'. Assign a new revision botId.");
+            }
+
+            if (string.Equals(candidate.BotId, "passive_idle", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    $"Candidate botId '{candidate.BotId}' is reserved for calibration bot 'passive_idle'.");
+            }
+            foreach (var entry in BotRegistry.AllEntries)
+            {
+                if ((entry.IsFrozenAnchor || entry.IsCalibration || string.Equals(entry.Id, BotRegistry.BaselineBotId, StringComparison.Ordinal)) &&
+                    string.Equals(candidate.BotId, entry.Id, StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException(
+                        $"Candidate botId '{candidate.BotId}' collides with reserved anchor/calibration bot '{entry.Id}'. Assign a unique revision botId.");
+                }
+            }
+            foreach (var otherSlot in roster.Champions.Values)
+            {
+                if (string.Equals(candidate.BotId, otherSlot.BotId, StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException(
+                        $"Candidate botId '{candidate.BotId}' collides with active champion '{otherSlot.BotId}' in slot '{otherSlot.SlotKey}'. Assign a unique revision botId.");
+                }
+            }
+        }
+
+        private static void AddCoreAnchorsFirst(
+            List<string> botIds,
+            Dictionary<string, Func<IBotBrain>> factories,
+            Dictionary<string, (string Arch, string Strat)> metaOverrides,
+            int maxCohortSize)
+        {
+            foreach (string anchorId in new[] { BotRegistry.BaselineBotId, "simple_tuned" })
+            {
+                if (botIds.Count >= maxCohortSize)
+                {
+                    return;
+                }
+                if (!factories.ContainsKey(anchorId) && BotRegistry.TryGetEntry(anchorId, out var entry))
+                {
+                    botIds.Add(entry.Id);
+                    factories[entry.Id] = entry.Create;
+                    metaOverrides[entry.Id] = (entry.ArchitectureId, entry.StrategyId);
+                }
+            }
+        }
+
+        private static void AddAnchorEntriesToCohort(
+            List<string> botIds,
+            Dictionary<string, Func<IBotBrain>> factories,
+            Dictionary<string, (string Arch, string Strat)> metaOverrides,
+            int maxCohortSize)
+        {
+            AddCoreAnchorsFirst(botIds, factories, metaOverrides, maxCohortSize);
+            foreach (var anchor in BotRegistry.FrozenAnchorEntries)
+            {
+                if (botIds.Count >= maxCohortSize)
+                {
+                    break;
+                }
+                if (!factories.ContainsKey(anchor.Id))
+                {
+                    botIds.Add(anchor.Id);
+                    factories[anchor.Id] = anchor.Create;
+                    metaOverrides[anchor.Id] = (anchor.ArchitectureId, anchor.StrategyId);
+                }
+            }
+        }
+
+        private static void AddDiverseRivalChampionsToCohort(
+            LeagueRosterState roster,
+            List<string> botIds,
+            Dictionary<string, Func<IBotBrain>> factories,
+            Dictionary<string, (string Arch, string Strat)> metaOverrides,
+            int maxCohortSize)
+        {
+            if (botIds.Count >= maxCohortSize)
+            {
+                return;
+            }
+
+            // Group rival champions by architecture in deterministic order and interleave round-robin
+            // so capped cohorts always cover utility, goap, and behavior_tree opponents.
+            var byArch = new Dictionary<string, List<ChampionSlot>>(StringComparer.Ordinal);
+            foreach (var slot in roster.Champions.Values)
+            {
+                if (factories.ContainsKey(slot.BotId))
+                {
+                    continue;
+                }
+                if (!byArch.TryGetValue(slot.ArchitectureId, out var list))
+                {
+                    list = new List<ChampionSlot>();
+                    byArch[slot.ArchitectureId] = list;
+                }
+                list.Add(slot);
+            }
+
+            foreach (var list in byArch.Values)
+            {
+                list.Sort(static (a, b) =>
+                {
+                    int eloCmp = b.Elo.CompareTo(a.Elo);
+                    return eloCmp != 0 ? eloCmp : string.CompareOrdinal(a.SlotKey, b.SlotKey);
+                });
+            }
+
+            var archOrder = new List<string>();
+            foreach (string preferred in new[] { BrainArchitectureId.Utility, BrainArchitectureId.Goap, BrainArchitectureId.BehaviorTree })
+            {
+                if (byArch.ContainsKey(preferred))
+                {
+                    archOrder.Add(preferred);
+                }
+            }
+            var extraArchs = new List<string>();
+            foreach (string arch in byArch.Keys)
+            {
+                if (!archOrder.Contains(arch))
+                {
+                    extraArchs.Add(arch);
+                }
+            }
+            extraArchs.Sort(StringComparer.Ordinal);
+            archOrder.AddRange(extraArchs);
+
+            int round = 0;
+            bool addedAny = true;
+            while (botIds.Count < maxCohortSize && addedAny)
+            {
+                addedAny = false;
+                for (int i = 0; i < archOrder.Count && botIds.Count < maxCohortSize; i++)
+                {
+                    var list = byArch[archOrder[i]];
+                    if (round < list.Count)
+                    {
+                        var captured = list[round];
+                        if (!factories.ContainsKey(captured.BotId))
+                        {
+                            botIds.Add(captured.BotId);
+                            factories[captured.BotId] = () => BrainArchitectureRegistry.CreateConfiguredBrain(
+                                captured.BotId, captured.ArchitectureId, captured.StrategyId, captured.ConfigJson);
+                            metaOverrides[captured.BotId] = (captured.ArchitectureId, captured.StrategyId);
+                        }
+                        addedAny = true;
+                    }
+                }
+                round++;
+            }
         }
 
         private T WithFileLock<T>(Func<T> action)

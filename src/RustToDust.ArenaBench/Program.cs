@@ -1,6 +1,8 @@
 using System;
 using System.Globalization;
 using System.IO;
+using System.Threading;
+using RustToDust.ArenaBench.Evolution;
 using RustToDust.ArenaBench.League;
 using RustToDust.ArenaBench.Submission;
 using RustToDust.ArenaBots;
@@ -23,6 +25,12 @@ namespace RustToDust.ArenaBench
                         return RunEvalCandidateCommand(args[1..]);
                     case "submit":
                         return RunSubmitCommand(args[1..]);
+                    case "evolve":
+                        return RunEvolveCommand(args[1..]);
+                    case "championship":
+                        return RunChampionshipCommand(args[1..]);
+                    case "export-presets":
+                        return RunExportPresetsCommand(args[1..]);
                 }
             }
 
@@ -336,6 +344,7 @@ namespace RustToDust.ArenaBench
             }
             catch (Exception ex)
             {
+                new LeagueStore(leagueDir).AppendInvalidHypothesisSafe(candidatePath, ex.Message);
                 Console.Error.WriteLine($"eval-candidate failed: {ex.Message}");
                 return 1;
             }
@@ -716,6 +725,260 @@ namespace RustToDust.ArenaBench
             return true;
         }
 
+        private static int RunEvolveCommand(string[] args)
+        {
+            if (args.Length > 0 && args[0] is "-h" or "--help")
+            {
+                Console.WriteLine("Usage: arenabench evolve [--league-dir <dir>] [--threads <N>] [--iterations <N>] [--batch-size <4>] [--dev-suite <quick|dev>] [--dev-mirrors <2>] [--eval-mirrors <3>] [--min-lift <0.5>] [--slot <slotKey>] [--with-drop] [--seed <int>] [--no-eval]");
+                return 0;
+            }
+
+            string leagueDir = Path.Combine(Environment.CurrentDirectory, "league");
+            int threads = Environment.ProcessorCount;
+            int iterations = 0;
+            int batchSize = 4;
+            var devSuite = BenchmarkSuite.Dev;
+            int devMirrors = 2;
+            int evalMirrors = 3;
+            double minLift = PromotionGate.DefaultMinConservativeLift;
+            string? slotFilter = null;
+            bool withDrop = false;
+            int seed = 1337;
+            bool runEval = true;
+
+            for (int i = 0; i < args.Length; i++)
+            {
+                string arg = args[i];
+                switch (arg)
+                {
+                    case "--league-dir":
+                        if (!TryReadValue(args, ref i, out leagueDir, out string? e1)) { Console.Error.WriteLine($"Error: {e1}"); return 1; }
+                        break;
+                    case "--threads":
+                        if (!TryReadValue(args, ref i, out string tv, out string? e2)) { Console.Error.WriteLine($"Error: {e2}"); return 1; }
+                        if (!int.TryParse(tv, NumberStyles.Integer, CultureInfo.InvariantCulture, out threads) || threads < 1) { Console.Error.WriteLine($"Error: Invalid --threads '{tv}'."); return 1; }
+                        break;
+                    case "--iterations":
+                        if (!TryReadValue(args, ref i, out string iv, out string? e3)) { Console.Error.WriteLine($"Error: {e3}"); return 1; }
+                        if (!int.TryParse(iv, NumberStyles.Integer, CultureInfo.InvariantCulture, out iterations) || iterations < 0) { Console.Error.WriteLine($"Error: Invalid --iterations '{iv}'."); return 1; }
+                        break;
+                    case "--batch-size":
+                        if (!TryReadValue(args, ref i, out string bv, out string? e4)) { Console.Error.WriteLine($"Error: {e4}"); return 1; }
+                        if (!int.TryParse(bv, NumberStyles.Integer, CultureInfo.InvariantCulture, out batchSize) || batchSize < 1 || batchSize > 4) { Console.Error.WriteLine($"Error: Invalid --batch-size '{bv}' (1..4)."); return 1; }
+                        break;
+                    case "--dev-suite":
+                        if (!TryReadValue(args, ref i, out string dsv, out string? e5)) { Console.Error.WriteLine($"Error: {e5}"); return 1; }
+                        if (!TryParseSuite(dsv, out devSuite) || devSuite == BenchmarkSuite.Eval) { Console.Error.WriteLine($"Error: Invalid --dev-suite '{dsv}'. Expected quick|dev."); return 1; }
+                        break;
+                    case "--dev-mirrors":
+                        if (!TryReadValue(args, ref i, out string dmv, out string? e6)) { Console.Error.WriteLine($"Error: {e6}"); return 1; }
+                        if (!int.TryParse(dmv, NumberStyles.Integer, CultureInfo.InvariantCulture, out devMirrors) || devMirrors < 1) { Console.Error.WriteLine($"Error: Invalid --dev-mirrors '{dmv}'."); return 1; }
+                        break;
+                    case "--eval-mirrors":
+                        if (!TryReadValue(args, ref i, out string emv, out string? e7)) { Console.Error.WriteLine($"Error: {e7}"); return 1; }
+                        if (!int.TryParse(emv, NumberStyles.Integer, CultureInfo.InvariantCulture, out evalMirrors) || evalMirrors < 1) { Console.Error.WriteLine($"Error: Invalid --eval-mirrors '{emv}'."); return 1; }
+                        break;
+                    case "--min-lift":
+                        if (!TryReadValue(args, ref i, out string mlv, out string? e8)) { Console.Error.WriteLine($"Error: {e8}"); return 1; }
+                        if (!double.TryParse(mlv, NumberStyles.Float, CultureInfo.InvariantCulture, out minLift) || !double.IsFinite(minLift) || minLift < 0.0) { Console.Error.WriteLine($"Error: Invalid --min-lift '{mlv}'."); return 1; }
+                        break;
+                    case "--slot":
+                        if (!TryReadValue(args, ref i, out slotFilter, out string? e9)) { Console.Error.WriteLine($"Error: {e9}"); return 1; }
+                        break;
+                    case "--with-drop":
+                        withDrop = true;
+                        break;
+                    case "--seed":
+                        if (!TryReadValue(args, ref i, out string sv, out string? e10)) { Console.Error.WriteLine($"Error: {e10}"); return 1; }
+                        if (!int.TryParse(sv, NumberStyles.Integer, CultureInfo.InvariantCulture, out seed)) { Console.Error.WriteLine($"Error: Invalid --seed '{sv}'."); return 1; }
+                        break;
+                    case "--no-eval":
+                        runEval = false;
+                        break;
+                    default:
+                        Console.Error.WriteLine($"Error: Unknown evolve argument '{arg}'.");
+                        return 1;
+                }
+            }
+
+            try
+            {
+                using var cts = new CancellationTokenSource();
+                ConsoleCancelEventHandler handler = (_, e) => { e.Cancel = true; cts.Cancel(); };
+                Console.CancelKeyPress += handler;
+                try
+                {
+                    var store = new LeagueStore(leagueDir);
+                    var engine = new EvolutionEngine(store);
+                    var summaries = engine.RunLoop(new EvolutionOptions
+                    {
+                        LeagueDir = leagueDir,
+                        Threads = threads,
+                        Iterations = iterations,
+                        BatchSize = batchSize,
+                        DevSuite = devSuite,
+                        DevMirrors = devMirrors,
+                        EvalMirrors = evalMirrors,
+                        MinLift = minLift,
+                        SlotFilter = slotFilter,
+                        WithDrop = withDrop,
+                        Seed = seed,
+                        RunEvalPromotion = runEval
+                    }, cts.Token);
+
+                    Console.WriteLine($"# ArenaBench Evolution Complete ({summaries.Count} batch(es))");
+                    foreach (var s in summaries)
+                    {
+                        Console.WriteLine(string.Format(
+                            CultureInfo.InvariantCulture,
+                            "- Batch {0}: `{1}` best=`{2}` devCons={3:F3} vs inc={4:F3} ({5:+0.000;-0.000;0.000}) | eval={6} | promoted={7}",
+                            s.BatchNumber,
+                            s.SlotKey,
+                            s.BestCandidateBotId,
+                            s.BestDevConservativeScore,
+                            s.IncumbentDevConservativeScore,
+                            s.DevLift,
+                            s.AttemptedEvalPromotion,
+                            s.Promoted));
+                    }
+                    return 0;
+                }
+                finally
+                {
+                    Console.CancelKeyPress -= handler;
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"evolve failed: {ex.Message}");
+                return 1;
+            }
+        }
+
+        private static int RunChampionshipCommand(string[] args)
+        {
+            if (args.Length > 0 && args[0] is "-h" or "--help")
+            {
+                Console.WriteLine("Usage: arenabench championship [--league-dir <dir>] [--suite <quick|dev|eval>] [--mirrors <3>] [--threads <N>] [--with-drop] [--out <dir>]");
+                return 0;
+            }
+
+            string leagueDir = Path.Combine(Environment.CurrentDirectory, "league");
+            var suite = BenchmarkSuite.Eval;
+            int mirrors = 3;
+            int threads = Environment.ProcessorCount;
+            bool withDrop = false;
+            string? outDir = null;
+
+            for (int i = 0; i < args.Length; i++)
+            {
+                string arg = args[i];
+                switch (arg)
+                {
+                    case "--league-dir":
+                        if (!TryReadValue(args, ref i, out leagueDir, out string? e1)) { Console.Error.WriteLine($"Error: {e1}"); return 1; }
+                        break;
+                    case "--suite":
+                        if (!TryReadValue(args, ref i, out string sv, out string? e2)) { Console.Error.WriteLine($"Error: {e2}"); return 1; }
+                        if (!TryParseSuite(sv, out suite)) { Console.Error.WriteLine($"Error: Unknown suite '{sv}'."); return 1; }
+                        break;
+                    case "--mirrors":
+                        if (!TryReadValue(args, ref i, out string mv, out string? e3)) { Console.Error.WriteLine($"Error: {e3}"); return 1; }
+                        if (!int.TryParse(mv, NumberStyles.Integer, CultureInfo.InvariantCulture, out mirrors) || mirrors < 1) { Console.Error.WriteLine($"Error: Invalid --mirrors '{mv}'."); return 1; }
+                        break;
+                    case "--threads":
+                        if (!TryReadValue(args, ref i, out string tv, out string? e4)) { Console.Error.WriteLine($"Error: {e4}"); return 1; }
+                        if (!int.TryParse(tv, NumberStyles.Integer, CultureInfo.InvariantCulture, out threads) || threads < 1) { Console.Error.WriteLine($"Error: Invalid --threads '{tv}'."); return 1; }
+                        break;
+                    case "--with-drop":
+                        withDrop = true;
+                        break;
+                    case "--out":
+                        if (!TryReadValue(args, ref i, out outDir, out string? e5)) { Console.Error.WriteLine($"Error: {e5}"); return 1; }
+                        break;
+                    default:
+                        Console.Error.WriteLine($"Error: Unknown championship argument '{arg}'.");
+                        return 1;
+                }
+            }
+
+            try
+            {
+                var report = ChampionshipRunner.Run(new ChampionshipOptions
+                {
+                    LeagueDir = leagueDir,
+                    Suite = suite,
+                    Mirrors = mirrors,
+                    Threads = threads,
+                    WithDrop = withDrop,
+                    OutputDir = outDir
+                });
+
+                Console.WriteLine(ChampionshipRunner.FormatMarkdown(report));
+                Console.WriteLine($"Championship Markdown: `{report.MarkdownPath}`");
+                Console.WriteLine($"Championship JSON: `{report.JsonPath}`");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"championship failed: {ex.Message}");
+                return 1;
+            }
+        }
+
+        private static int RunExportPresetsCommand(string[] args)
+        {
+            if (args.Length > 0 && args[0] is "-h" or "--help")
+            {
+                Console.WriteLine("Usage: arenabench export-presets [--league-dir <dir>] [--out-cs <path>]");
+                return 0;
+            }
+
+            string leagueDir = Path.Combine(Environment.CurrentDirectory, "league");
+            string? outCs = null;
+
+            for (int i = 0; i < args.Length; i++)
+            {
+                string arg = args[i];
+                switch (arg)
+                {
+                    case "--league-dir":
+                        if (!TryReadValue(args, ref i, out leagueDir, out string? e1)) { Console.Error.WriteLine($"Error: {e1}"); return 1; }
+                        break;
+                    case "--out-cs":
+                        if (!TryReadValue(args, ref i, out outCs, out string? e2)) { Console.Error.WriteLine($"Error: {e2}"); return 1; }
+                        break;
+                    default:
+                        Console.Error.WriteLine($"Error: Unknown export-presets argument '{arg}'.");
+                        return 1;
+                }
+            }
+
+            try
+            {
+                string resolvedOut = outCs ?? PresetExporter.TryFindDefaultPromotedPresetsPath()
+                    ?? throw new InvalidOperationException("Could not locate 'src/RustToDust.ArenaBots/Contracts/PromotedPresets.cs'; specify --out-cs <path> explicitly.");
+                var res = PresetExporter.Export(leagueDir, resolvedOut);
+                Console.WriteLine($"Exported {res.SlotCount} promoted champion slot(s) to '{res.OutputPath}':");
+                foreach (var s in res.ExportedSlots)
+                {
+                    Console.WriteLine(string.Format(
+                        CultureInfo.InvariantCulture,
+                        "- {0}: {1} (Elo={2:F1}, Cons={3:F3})",
+                        s.SlotKey,
+                        s.BotId,
+                        s.Elo,
+                        s.ConservativeScore));
+                }
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"export-presets failed: {ex.Message}");
+                return 1;
+            }
+        }
+
         private static void PrintUsage()
         {
             Console.WriteLine("RustToDust.ArenaBench — Headless Multi-Core Bot League & Benchmark Runner");
@@ -723,6 +986,9 @@ namespace RustToDust.ArenaBench
             Console.WriteLine("Subcommands:");
             Console.WriteLine("  league <init|status|roster|history> [--league-dir <dir>] [--overwrite]");
             Console.WriteLine("  eval-candidate --candidate <path.json> [--league-dir <dir>] [--suite <quick|dev|eval>] [--promote] [--min-lift <double>] [--threads <N>]");
+            Console.WriteLine("  evolve [--league-dir <dir>] [--threads <N>] [--iterations <N>] [--batch-size <4>] [--dev-suite <quick|dev>] [--dev-mirrors <2>] [--eval-mirrors <3>] [--min-lift <double>] [--slot <slotKey>] [--with-drop]");
+            Console.WriteLine("  championship [--league-dir <dir>] [--suite <quick|dev|eval>] [--mirrors <3>] [--threads <N>] [--with-drop] [--out <dir>]");
+            Console.WriteLine("  export-presets [--league-dir <dir>] [--out-cs <path>]");
             Console.WriteLine("  submit --track <one_shot|iterative> (--brain-cs <path.cs> | --brain-dll <path.dll>) [--bot-id <id>] [--suite <quick|dev|eval>] [--out <dir>]");
             Console.WriteLine("Root Tournament Options:");
             Console.WriteLine("  --suite <quick|dev|eval>       Seed suite (default: dev)");
