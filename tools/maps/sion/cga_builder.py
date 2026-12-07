@@ -82,6 +82,7 @@ PAL_BRIDGE_ASPHALT = 24
 PAL_DRY_STONE_WALL = 25
 PAL_SANDSTONE_CIVIC = 26
 PAL_SWISS_ACCENT_YELLOW = 27
+PAL_SOLAR_PANEL = 28
 
 PALETTE_PBR_SPECS: dict[int, tuple[str, tuple[float, float, float, float], float, float]] = {
     PAL_PLINTH_STONE: ("plinth_stone", (0.26, 0.24, 0.22, 1.0), 0.02, 0.92),
@@ -112,6 +113,7 @@ PALETTE_PBR_SPECS: dict[int, tuple[str, tuple[float, float, float, float], float
     PAL_DRY_STONE_WALL: ("dry_stone_wall", (0.44, 0.40, 0.34, 1.0), 0.02, 0.94),
     PAL_SANDSTONE_CIVIC: ("sandstone_civic", (0.68, 0.59, 0.46, 1.0), 0.01, 0.84),
     PAL_SWISS_ACCENT_YELLOW: ("swiss_accent_yellow", (0.96, 0.76, 0.14, 1.0), 0.05, 0.55),
+    PAL_SOLAR_PANEL: ("solar_panel", (0.015, 0.025, 0.055, 1.0), 0.12, 0.22),
 }
 
 ZONE_FLAG_GROUND_ANCHORED = 0x01
@@ -1870,6 +1872,7 @@ def _build_flat_roof_macro_parts(
     pal: dict[str, int],
     micro_zone: int,
     b_hash: int,
+    l2_body_fp: Polygon | None = None,
 ) -> tuple[
     tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
     tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
@@ -1914,6 +1917,19 @@ def _build_flat_roof_macro_parts(
     col_parts_list: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = [deck_parts]
     l2_macro_solids: list[tuple[np.ndarray, int]] = []
 
+    l2_safe_poly: Polygon | None = None
+    if l2_body_fp is not None:
+        l2_in_safe = l2_body_fp.buffer(-0.10, join_style="bevel")
+        if isinstance(l2_in_safe, (Polygon, MultiPolygon)) and not l2_in_safe.is_empty:
+            l2_safe_poly = _clean_polygon_2d(l2_in_safe, min_area=1.0)
+
+    def _append_l2_if_inside(tris_arr: np.ndarray, mat_id: int) -> None:
+        if l2_safe_poly is None:
+            return
+        pts_flat = tris_arr.reshape(-1, 3)
+        if bool(np.all(shapely.contains_xy(l2_safe_poly, pts_flat[:, 0], pts_flat[:, 2]))):
+            l2_macro_solids.append((tris_arr, mat_id))
+
     # 1. Perimeter Parapet / Coping Rim
     parapet_y0 = deck_top_y - 0.02
     parapet_y1 = min(max_top_y, deck_top_y + 0.36)
@@ -1948,30 +1964,28 @@ def _build_flat_roof_macro_parts(
                         ao_top=242, ao_bot=160, ao_side=210,
                     ))
 
-        # Simplified compact parapet ring for largest LOD2 halls (>= 2500 m^2)
-        if area >= 2500.0 and parapet_h >= 0.20:
-            fp_l2 = _clean_polygon_2d(fp.simplify(3.8, preserve_topology=True), min_area=10.0)
-            if fp_l2 is not None and len(fp_l2.exterior.coords) <= 8:
-                l2_out = fp_l2.buffer(-0.04, join_style="bevel")
-                l2_in = fp_l2.buffer(-0.56, join_style="bevel")
-                if not l2_out.is_empty and not l2_in.is_empty:
-                    l2_rim = l2_out.difference(l2_in)
-                    l2_geoms = list(l2_rim.geoms) if hasattr(l2_rim, "geoms") else [l2_rim]
-                    l2_valid = [
-                        _clean_polygon_2d(g, min_area=2.0)
-                        for g in l2_geoms
-                        if isinstance(g, Polygon) and g.area >= 2.0 and not g.buffer(-0.16, join_style="bevel").is_empty
-                    ]
-                    l2_valid = [g for g in l2_valid if g is not None]
-                    if l2_valid:
-                        best_rim = max(l2_valid, key=lambda p: p.area)
-                        p_tris, _, _, _ = extrude_2d_poly_prism(
-                            np.array([0.0, parapet_y0, 0.0], dtype=np.float64),
-                            u_xz, v_xz, n_up, _to_uv(best_rim),
-                            0.0, parapet_h,
-                            mat_top=coping_mat, mat_bot=coping_mat, mat_side=coping_mat,
-                        )
-                        l2_macro_solids.append((p_tris, coping_mat))
+        # Simplified compact parapet ring for largest LOD2 halls (>= 2500 m^2), built strictly from l2_body_fp (0 overhang)
+        if area >= 2500.0 and parapet_h >= 0.20 and l2_body_fp is not None and len(l2_body_fp.exterior.coords) <= 10:
+            l2_out = l2_body_fp.buffer(-0.12, join_style="bevel")
+            l2_in = l2_body_fp.buffer(-0.64, join_style="bevel")
+            if not l2_out.is_empty and not l2_in.is_empty:
+                l2_rim = l2_out.difference(l2_in)
+                l2_geoms = list(l2_rim.geoms) if hasattr(l2_rim, "geoms") else [l2_rim]
+                l2_valid = [
+                    _clean_polygon_2d(g, min_area=2.0)
+                    for g in l2_geoms
+                    if isinstance(g, Polygon) and g.area >= 2.0 and not g.buffer(-0.16, join_style="bevel").is_empty
+                ]
+                l2_valid = [g for g in l2_valid if g is not None]
+                if l2_valid:
+                    best_rim = max(l2_valid, key=lambda p: p.area)
+                    p_tris, _, _, _ = extrude_2d_poly_prism(
+                        np.array([0.0, parapet_y0, 0.0], dtype=np.float64),
+                        u_xz, v_xz, n_up, _to_uv(best_rim),
+                        0.0, parapet_h,
+                        mat_top=coping_mat, mat_bot=coping_mat, mat_side=coping_mat,
+                    )
+                    _append_l2_if_inside(p_tris, coping_mat)
 
     # 2. Safe interior placement region (strictly disjoint from parapet and edges)
     fp_safe_raw = fp.buffer(-0.85, join_style="bevel")
@@ -2068,7 +2082,7 @@ def _build_flat_roof_macro_parts(
                     render_parts_list.append(b_parts)
                     col_parts_list.append(b_parts)
                     if area >= 600.0:
-                        l2_macro_solids.append((b_parts[0], PAL_CONCRETE_SLAB))
+                        _append_l2_if_inside(b_parts[0], PAL_CONCRETE_SLAB)
 
         # 2b. Skylight Ridge Monitors (RCGA >= 300 m^2; LOD2 >= 650 m^2 industrial/commercial)
         n_sky = 2 if area >= 900.0 else (1 if area >= 300.0 else 0)
@@ -2092,7 +2106,7 @@ def _build_flat_roof_macro_parts(
                     )
                     render_parts_list.append(s_parts)
                     if sky_placed == 0 and area >= 650.0 and is_ind_comm:
-                        l2_macro_solids.append((s_parts[0], PAL_WINDOW_DARK_GLASS))
+                        _append_l2_if_inside(s_parts[0], PAL_WINDOW_DARK_GLASS)
                     sky_placed += 1
 
         # 2c. Angled 22-deg South-Facing Valais Solar Arrays (80% of >= 300 m^2 industrial/Vissigen/suburban)
@@ -2154,14 +2168,14 @@ def _build_flat_roof_macro_parts(
                                 -sol_len_base * 0.5, sol_len_base * 0.5,
                                 0.0, sol_depth,
                                 -sol_thick, 0.0,
-                                mat_front=PAL_WINDOW_DARK_GLASS,
+                                mat_front=PAL_SOLAR_PANEL,
                                 mat_back=PAL_GALVANIZED_STEEL,
                                 mat_side=PAL_GALVANIZED_STEEL,
                                 ao_front=245, ao_back=185, ao_side=210,
                             )
                             render_parts_list.append(sol_parts)
                             if sol_placed < n_sol_l2:
-                                l2_macro_solids.append((sol_parts[0], PAL_WINDOW_DARK_GLASS))
+                                _append_l2_if_inside(sol_parts[0], PAL_SOLAR_PANEL)
                             sol_placed += 1
 
                 # Fallback random slot search if parallel rows were blocked
@@ -2177,14 +2191,14 @@ def _build_flat_roof_macro_parts(
                         -use_len * 0.5, use_len * 0.5,
                         0.0, sol_depth,
                         -sol_thick, 0.0,
-                        mat_front=PAL_WINDOW_DARK_GLASS,
+                        mat_front=PAL_SOLAR_PANEL,
                         mat_back=PAL_GALVANIZED_STEEL,
                         mat_side=PAL_GALVANIZED_STEEL,
                         ao_front=245, ao_back=185, ao_side=210,
                     )
                     render_parts_list.append(sol_parts)
                     if sol_placed < n_sol_l2:
-                        l2_macro_solids.append((sol_parts[0], PAL_WINDOW_DARK_GLASS))
+                        _append_l2_if_inside(sol_parts[0], PAL_SOLAR_PANEL)
                     sol_placed += 1
 
         # 2d. HVAC Rooftop Chiller / Air-Handling Units (1 on 120..380, 2 on 380..950, 3 on >= 950; LOD2 1 on >= 1200)
@@ -2207,7 +2221,7 @@ def _build_flat_roof_macro_parts(
                 )
                 render_parts_list.append(h_parts)
                 if hvac_placed == 0 and area >= 1200.0:
-                    l2_macro_solids.append((h_parts[0], PAL_GALVANIZED_STEEL))
+                    _append_l2_if_inside(h_parts[0], PAL_GALVANIZED_STEEL)
                 hvac_placed += 1
 
     r_concat = _concat_parts(render_parts_list) if len(render_parts_list) > 1 else render_parts_list[0]
@@ -2694,15 +2708,19 @@ def build_cga_building(
 
     # Build real-footprint + pitched-roof watertight LOD2 solids
     lod2_solids: list[tuple[np.ndarray, int]] = []
+    primary_l2_fp: Polygon | None = None
     if not is_stade_stand:
         lod2_body_h = max(1.0, eave_y - plinth_bot_y - 0.02)
         l2_simp = 0.35 if is_mauer else (2.2 if (micro_zone in (MICRO_FORTRESS, MICRO_CIVIC, MICRO_OLD_TOWN) or u_up in HERO_LANDMARK_UUIDS) else 4.5)
         l2_wings = plinth_fps if micro_zone in (MICRO_FORTRESS, MICRO_CIVIC) else plinth_fps[:1]
-        for pfp in l2_wings:
+        for w_idx_l2, pfp in enumerate(l2_wings):
             eff_w_l2 = 2.0 * pfp.area / max(1.0, pfp.length)
             l2_tol = l2_simp if (not is_mauer and eff_w_l2 >= 2.2) else min(l2_simp, max(0.20, 0.35 * eff_w_l2))
             l2_fp = pfp.simplify(l2_tol, preserve_topology=True)
             l2_fp = _clean_polygon_2d(l2_fp if isinstance(l2_fp, Polygon) else pfp, min_area=1.0) or pfp
+            l2_fp = _bevel_acute_needles(l2_fp, min_angle_deg=20.0, min_tip_width=0.65)
+            if w_idx_l2 == 0:
+                primary_l2_fp = l2_fp
             l2_t, _, _, _ = extrude_2d_poly_prism(
                 np.array([0.0, plinth_bot_y, 0.0]), u_xz, v_xz, n_up, fp_to_uv(l2_fp),
                 0.0, lod2_body_h,
@@ -2713,6 +2731,8 @@ def build_cga_building(
     # Early exit for low/underground single-zone structures
     is_low_flat_slab = (raw_max_y - raw_min_y < 1.3 and not w_rtd and not is_canopy_only)
     if wall_h < 0.9 and not is_stade_stand and (not r_rtd or is_low_flat_slab):
+        if pal["wall"] in (PAL_STONE_TRIM, PAL_WINDOW_DARK_GLASS, PAL_GALVANIZED_STEEL, PAL_SANDSTONE_CIVIC, PAL_SWISS_ACCENT_YELLOW):
+            lod2_solids = [(s_t, PAL_ROOF_INDUSTRIAL) for s_t, _ in lod2_solids]
         c_pts = np.vstack([z.col_tris.reshape(-1, 3) for z in zones])
         lod2_tris_cat = np.concatenate([s[0] for s in lod2_solids], axis=0)
         lod2_mats_cat = np.concatenate([np.full(len(s[0]), s[1], dtype=np.uint8) for s in lod2_solids], axis=0)
@@ -2782,6 +2802,7 @@ def build_cga_building(
         sorciers_hoard_fp=sorciers_hoard_fp,
     )
     flat_roof_l2_solids: list[tuple[np.ndarray, int]] = []
+    raw_eave_y_for_l2 = eave_y
     if is_flat_roof_macro:
         raw_eave_y = eave_y
         recess = 0.22 if wall_h >= 3.0 else 0.14
@@ -2790,7 +2811,8 @@ def build_cga_building(
         max_top_y = min(raw_eave_y + 0.68, raw_max_y + 0.68) if raw_eave_y <= raw_max_y + 0.10 else raw_eave_y + 0.68
         if max_top_y >= deck_top_y + 0.36 and (deck_base_y - plinth_top_y) >= 1.6:
             fr_render, fr_col, flat_roof_l2_solids, fr_c3 = _build_flat_roof_macro_parts(
-                plinth_fp, deck_base_y, deck_top_y, raw_eave_y, max_top_y, pal, micro_zone, b_hash
+                plinth_fp, deck_base_y, deck_top_y, raw_eave_y, max_top_y, pal, micro_zone, b_hash,
+                l2_body_fp=primary_l2_fp,
             )
             roof_items = [(fr_render, fr_col, fr_c3)]
             eave_y = deck_base_y
@@ -3074,15 +3096,48 @@ def build_cga_building(
                 r_sup = plinth_bit
             if is_flat_roof_macro:
                 add_zone(ZONE_ROOF_SEGMENT, pal["roof_class"], ZONE_FLAG_EXTERIOR, r_sup, r_render, r_col)
-                if r_i == 0 and flat_roof_l2_solids:
-                    lod2_solids.extend(flat_roof_l2_solids)
+                if r_i == 0:
+                    if pal["wall"] not in (2, 3, 4, 5, 6, 7, 8, 9) and primary_l2_fp is not None:
+                        l2_cap_fp = _clean_polygon_2d(primary_l2_fp.buffer(-0.02, join_style="bevel"), min_area=0.8) or primary_l2_fp
+                        l2_cap_t, _, _, _ = extrude_2d_poly_prism(
+                            np.array([0.0, raw_eave_y_for_l2 - 0.14, 0.0]), u_xz, v_xz, n_up, fp_to_uv(l2_cap_fp),
+                            0.0, 0.14,
+                            mat_top=PAL_ROOF_INDUSTRIAL, mat_bot=PAL_ROOF_INDUSTRIAL, mat_side=PAL_ROOF_INDUSTRIAL,
+                        )
+                        lod2_solids.append((l2_cap_t, PAL_ROOF_INDUSTRIAL))
+                    if flat_roof_l2_solids:
+                        lod2_solids.extend(flat_roof_l2_solids)
             else:
                 add_zone(ZONE_ROOF_SEGMENT, pal["roof_class"], ZONE_FLAG_EXTERIOR, r_sup, r_render, r_render)
+                emitted_l2_roof = False
                 if r_i < lod2_roof_cap and (hero_zone or len(r_rtd) > 0):
                     r_l2 = r_col[2]
-                    if micro_zone not in (MICRO_FORTRESS, MICRO_CIVIC) and (float(np.max(r_l2[:, :, 1])) - float(np.min(r_l2[:, :, 1])) < 0.55):
-                        continue
-                    lod2_solids.append((r_l2, pal["roof"]))
+                    if not (micro_zone not in (MICRO_FORTRESS, MICRO_CIVIC) and (float(np.max(r_l2[:, :, 1])) - float(np.min(r_l2[:, :, 1])) < 0.55)):
+                        lod2_solids.append((r_l2, pal["roof"]))
+                        emitted_l2_roof = True
+                if not emitted_l2_roof and r_i == 0 and pal["wall"] not in (2, 3, 4, 5, 6, 7, 8, 9) and primary_l2_fp is not None:
+                    l2_cap_fp = _clean_polygon_2d(primary_l2_fp.buffer(-0.02, join_style="bevel"), min_area=0.8) or primary_l2_fp
+                    l2_cap_t, _, _, _ = extrude_2d_poly_prism(
+                        np.array([0.0, raw_eave_y_for_l2 - 0.14, 0.0]), u_xz, v_xz, n_up, fp_to_uv(l2_cap_fp),
+                        0.0, 0.14,
+                        mat_top=PAL_ROOF_INDUSTRIAL, mat_bot=PAL_ROOF_INDUSTRIAL, mat_side=PAL_ROOF_INDUSTRIAL,
+                    )
+                    lod2_solids.append((l2_cap_t, PAL_ROOF_INDUSTRIAL))
+
+        if (
+            not roof_items
+            and not is_mauer
+            and not is_tourbillon_crenellated
+            and pal["wall"] in (PAL_STONE_TRIM, PAL_WINDOW_DARK_GLASS, PAL_GALVANIZED_STEEL, PAL_SANDSTONE_CIVIC, PAL_SWISS_ACCENT_YELLOW)
+            and primary_l2_fp is not None
+        ):
+            l2_cap_fp = _clean_polygon_2d(primary_l2_fp.buffer(-0.02, join_style="bevel"), min_area=0.8) or primary_l2_fp
+            l2_cap_t, _, _, _ = extrude_2d_poly_prism(
+                np.array([0.0, raw_eave_y_for_l2 - 0.14, 0.0]), u_xz, v_xz, n_up, fp_to_uv(l2_cap_fp),
+                0.0, 0.14,
+                mat_top=PAL_ROOF_INDUSTRIAL, mat_bot=PAL_ROOF_INDUSTRIAL, mat_side=PAL_ROOF_INDUSTRIAL,
+            )
+            lod2_solids.append((l2_cap_t, PAL_ROOF_INDUSTRIAL))
 
         # 5b. Multi-Height Upper Wings / Belltowers (Valere, Cathedrale, St-Theodule, Jesuit)
         if hero_bands and len(hero_bands) > 1:
@@ -3154,8 +3209,9 @@ def build_cga_building(
 
                         if wing_bay_ids:
                             built_layers.append((wing_fp, hi_eave))
+                            l2_wing_fp = _bevel_acute_needles(wing_fp, min_angle_deg=20.0, min_tip_width=0.65)
                             l2_wing_t, _, _, _ = extrude_2d_poly_prism(
-                                np.array([0.0, wing_base_y - 0.5, 0.0]), u_xz, v_xz, n_up, fp_to_uv(wing_fp),
+                                np.array([0.0, wing_base_y - 0.5, 0.0]), u_xz, v_xz, n_up, fp_to_uv(l2_wing_fp),
                                 0.0, (hi_eave - wing_base_y) + 0.5,
                                 mat_top=pal["wall"], mat_bot=pal["wall"], mat_side=pal["wall"],
                             )
@@ -4484,6 +4540,7 @@ def _lod2_coarse_palette(pal_id: int) -> int:
         PAL_DRY_STONE_WALL,
         PAL_SANDSTONE_CIVIC,
         PAL_SWISS_ACCENT_YELLOW,
+        PAL_SOLAR_PANEL,
     ):
         return pal_id
     return PAL_CREPIS_SAND
@@ -4986,6 +5043,8 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
     lod2_non_manifold_total = 0
     lod2_deg_total = 0
     lod2_inverted_solids = 0
+    lod2_acute_wall_needles = 0
+    lod2_macro_overhangs = 0
     grounding_violations = 0
     floorslab_overhangs = 0
     floorslab_outside_wallbay = 0
@@ -5155,11 +5214,21 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
                     roof_overshoot_violations += 1
 
     # Verify every city_lod2_*.glb primitive & connected solid component
+    lod2_roof_or_infra_mats = {
+        "roof_terracotta", "roof_lauzes", "roof_industrial",
+        "solar_panel", "cable_stay_steel",
+        "bridge_asphalt", "stadium_turf", "emissive_lamp",
+    }
+    lod2_macro_mats = {"concrete_slab", "galvanized_steel", "window_dark_glass", "solar_panel", "stone_trim", "sandstone_civic"}
+
     for lpath in lod2_files:
         gltf = pygltflib.GLTF2().load_binary(str(lpath))
         blob = gltf.binary_blob()
+        tile_body_solids: list[tuple[Polygon | MultiPolygon, float, float]] = []
+        tile_macro_solids: list[tuple[np.ndarray, float, float, str]] = []
         for mesh in gltf.meshes:
             for prim in mesh.primitives:
+                mat_name = gltf.materials[prim.material].name if prim.material is not None else ""
                 pos_acc = gltf.accessors[prim.attributes.POSITION]
                 pos_bv = gltf.bufferViews[pos_acc.bufferView]
                 pos = np.frombuffer(
@@ -5219,6 +5288,36 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
                     if vol6 <= 1e-4:
                         lod2_inverted_solids += 1
 
+                    s_ymin = float(sub_pos[:, 1].min())
+                    s_ymax = float(sub_pos[:, 1].max())
+                    s_h = s_ymax - s_ymin
+                    if s_h >= 1.2:
+                        cr_s = np.cross(ct[:, 1] - ct[:, 0], ct[:, 2] - ct[:, 0])
+                        ny_s = cr_s[:, 1] / np.maximum(1e-9, np.linalg.norm(cr_s, axis=1))
+                        top_tris_2d = [Polygon(t2) for t2 in ct[ny_s > 0.95][:, :, [0, 2]]]
+                        top_tris_2d = [tp for tp in top_tris_2d if tp.is_valid and tp.area > 1e-4]
+                        if top_tris_2d:
+                            top_u = unary_union(top_tris_2d)
+                            if mat_name not in lod2_roof_or_infra_mats:
+                                lod2_acute_wall_needles += _count_acute_wall_needles(top_u)
+                            tile_body_solids.append((top_u, s_ymin, s_ymax))
+                    elif mat_name in lod2_macro_mats and 0.14 <= s_h <= 0.85:
+                        tile_macro_solids.append((sub_pos.astype(np.float64), s_ymin, s_ymax, mat_name))
+
+        # Verify every elevated flat-roof LOD2 macro solid sits strictly inside its supporting lod2_body solid
+        for m_pts, m_ymin, m_ymax, _m_mat in tile_macro_solids:
+            mx0, mz0 = float(m_pts[:, 0].min()), float(m_pts[:, 2].min())
+            mx1, mz1 = float(m_pts[:, 0].max()), float(m_pts[:, 2].max())
+            m_box = box(mx0, mz0, mx1, mz1)
+            matched_bodies = [
+                bp for bp, _by0, by1 in tile_body_solids
+                if abs(by1 - m_ymin) <= 0.30 and bp.intersects(m_box)
+            ]
+            if matched_bodies:
+                body_u = unary_union(matched_bodies).buffer(0.01, join_style="bevel")
+                if not bool(np.all(shapely.contains_xy(body_u, m_pts[:, 0], m_pts[:, 2]))):
+                    lod2_macro_overhangs += 1
+
     rcga_bytes = sum(p.stat().st_size for p in rcga_files)
     lod2_bytes = sum(p.stat().st_size for p in lod2_files)
     combined_bytes = rcga_bytes + lod2_bytes
@@ -5239,6 +5338,8 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
         "lod2_non_manifold_edges": lod2_non_manifold_total,
         "lod2_degenerate_tris": lod2_deg_total,
         "lod2_inverted_solids": lod2_inverted_solids,
+        "lod2_acute_wall_needles": lod2_acute_wall_needles,
+        "lod2_macro_overhangs": lod2_macro_overhangs,
         "grounding_violations": grounding_violations,
         "floorslab_overhangs": floorslab_overhangs,
         "floorslab_outside_wallbay": floorslab_outside_wallbay,
@@ -5265,9 +5366,17 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
         raise RuntimeError(
             f"RCGA watertight audit FAILED: open={open_edges_total}, non_manifold={non_manifold_total}, deg={degenerate_total}"
         )
-    if lod2_open_total != 0 or lod2_non_manifold_total != 0 or lod2_deg_total != 0 or lod2_inverted_solids != 0:
+    if (
+        lod2_open_total != 0
+        or lod2_non_manifold_total != 0
+        or lod2_deg_total != 0
+        or lod2_inverted_solids != 0
+        or lod2_acute_wall_needles != 0
+        or lod2_macro_overhangs != 0
+    ):
         raise RuntimeError(
-            f"LOD2 GLB watertight audit FAILED: open={lod2_open_total}, nm={lod2_non_manifold_total}, deg={lod2_deg_total}, inv={lod2_inverted_solids}"
+            f"LOD2 GLB audit FAILED: open={lod2_open_total}, nm={lod2_non_manifold_total}, deg={lod2_deg_total}, "
+            f"inv={lod2_inverted_solids}, acute_needles={lod2_acute_wall_needles}, macro_overhangs={lod2_macro_overhangs}"
         )
     if (
         grounding_violations != 0

@@ -51,7 +51,8 @@ public partial class WorldCityRenderer : Node3D
         ["bridge_asphalt"] = 24,
         ["dry_stone_wall"] = 25,
         ["sandstone_civic"] = 26,
-        ["swiss_accent_yellow"] = 27
+        ["swiss_accent_yellow"] = 27,
+        ["solar_panel"] = 28
     };
 
     private sealed class CityTileEntry

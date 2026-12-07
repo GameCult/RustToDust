@@ -112,6 +112,7 @@ void get_palette_pbr(int pal, out vec3 albedo_lin, out float metal, out float ro
 	else if (pal == 25) { albedo_lin = vec3(0.1620, 0.1329, 0.0953); metal = 0.02; rough = 0.92; }
 	else if (pal == 26) { albedo_lin = vec3(0.4233, 0.3050, 0.1779); metal = 0.01; rough = 0.82; }
 	else if (pal == 27) { albedo_lin = vec3(0.9131, 0.5395, 0.0176); metal = 0.05; rough = 0.52; }
+	else if (pal == 28) { albedo_lin = vec3(0.0150, 0.0250, 0.0550); metal = 0.12; rough = 0.22; }
 	else { albedo_lin = vec3(0.5468, 0.5004, 0.4281); metal = 0.00; rough = 0.90; }
 }
 
@@ -222,7 +223,7 @@ void vertex() {
 	v_world_normal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
 	v_uv = UV;
 	int pal_raw = int(clamp(floor(COLOR.g * 255.0 + 0.5), 0.0, 255.0));
-	v_pal_id = clamp(pal_raw & 31, 0, 27);
+	v_pal_id = clamp(pal_raw & 31, 0, 28);
 	v_win_cols = (pal_raw >> 5) & 7;
 	v_edge_ao = clamp(COLOR.b, 0.0, 1.0);
 }
@@ -264,7 +265,7 @@ void fragment() {
 		}
 	}
 
-	bool is_solar_panel = (v_pal_id == 11 && base_wn.y > 0.70);
+	bool is_solar_panel = (v_pal_id == 28);
 	bool is_flat_roof = (base_wn.y > 0.965 && (v_pal_id == 17 || (is_lod2 && v_pal_id >= 2 && v_pal_id <= 9)))
 		|| (base_wn.y > 0.985 && (v_pal_id == 15 || v_pal_id == 16));
 	if (is_solar_panel) {
@@ -637,23 +638,25 @@ void fragment() {
 
 	albedo *= mix(0.68, 1.04, v_edge_ao);
 
-	if (rtd_weather_surface.x + rtd_weather_surface.y > 0.002 && v_pal_id != 11 && v_pal_id != 21) {
+	if (rtd_weather_surface.x + rtd_weather_surface.y > 0.002 && v_pal_id != 11 && v_pal_id != 21 && v_pal_id != 28) {
 		float roof_mask = smoothstep(0.45, 0.85, base_wn.y);
 		if (roof_mask > 0.001) {
 			float snow_alt = smoothstep(rtd_weather_surface.z - 90.0, rtd_weather_surface.z + 140.0, v_world_pos.y);
 			float snow_mask = clamp(rtd_weather_surface.y, 0.0, 1.0) * smoothstep(0.48, 0.88, base_wn.y) * snow_alt;
 			float wet = clamp(rtd_weather_surface.x, 0.0, 1.0) * roof_mask * (1.0 - snow_mask);
 			if (base_wn.y > 0.85) {
-				float pond_n = value_noise(wp.xz * 0.16 + vec2(4.7, 11.2)) * 0.65 + value_noise(wp.xz * 0.48) * 0.35;
-				float puddle = smoothstep(0.56, 0.74, pond_n) * wet * smoothstep(0.92, 0.99, base_wn.y);
+				float pond_macro = value_noise(wp.xz * 0.055 + vec2(13.1, 7.4));
+				float pond_n = pond_macro * 0.45 + value_noise(wp.xz * 0.16 + vec2(4.7, 11.2)) * 0.38 + value_noise(wp.xz * 0.48) * 0.17;
+				float puddle = smoothstep(0.66, 0.80, pond_n) * smoothstep(0.42, 0.68, pond_macro) * wet * smoothstep(0.92, 0.99, base_wn.y);
 				albedo *= mix(1.0, 0.78, wet * 0.80);
-				rough = mix(rough, max(0.60, rough * 0.84), wet);
+				rough = mix(rough, max(0.66, rough * 0.88), wet);
 				if (puddle > 0.01) {
-					surf_world_normal = normalize(mix(surf_world_normal, vec3(0.0, 1.0, 0.0), puddle));
+					surf_world_normal = normalize(mix(surf_world_normal, vec3(0.0, 1.0, 0.0), puddle * 0.45));
 					custom_normal = true;
-					albedo *= mix(1.0, 0.54, puddle);
-					rough = mix(rough, 0.12, puddle);
-					spec = mix(spec, 0.88, puddle);
+					albedo *= mix(1.0, 0.70, puddle);
+					float aer_r = mix(0.24, 0.44, smoothstep(80.0, 260.0, cam_dist));
+					rough = mix(rough, aer_r, puddle);
+					spec = mix(spec, 0.60, puddle);
 				}
 			} else {
 				albedo *= mix(1.0, 0.78, wet);
