@@ -69,7 +69,7 @@ public partial class FortressBreachRenderer : Node3D
 
     private SionCityDestructionState? _boundCity;
     private int _syncedRenderVersion = -1;
-    private int _syncedTerrainBrushCount = -1;
+    private long _syncedTerrainVersion = -1;
     private bool _transientDirty;
     private uint _rngState = 0x51A9F321u;
 
@@ -270,7 +270,7 @@ public partial class FortressBreachRenderer : Node3D
         {
             _boundCity = city;
             _syncedRenderVersion = -1;
-            _syncedTerrainBrushCount = -1;
+            _syncedTerrainVersion = -1;
             _transientStones.Clear();
             _transientDirty = false;
         }
@@ -300,14 +300,14 @@ public partial class FortressBreachRenderer : Node3D
             StepTransientStones(Math.Clamp(dt, 0f, 0.05f), state.Terrain);
         }
 
-        int curBrushCount = state.Terrain.Brushes.Count;
+        long curTerrainVer = hasCells ? ComputeTerrainStructuralChecksum(state.Terrain) : -1;
         bool needStaticRebuild = _syncedRenderVersion != city.RenderVersion ||
-            (hasCells && _syncedTerrainBrushCount != curBrushCount);
+            (hasCells && _syncedTerrainVersion != curTerrainVer);
         if (needStaticRebuild)
         {
             RebuildStaticFromMissingMasks(city, state.Terrain);
             _syncedRenderVersion = city.RenderVersion;
-            _syncedTerrainBrushCount = curBrushCount;
+            _syncedTerrainVersion = curTerrainVer;
         }
 
         if (needStaticRebuild || stepTransient || _transientDirty)
@@ -327,6 +327,7 @@ public partial class FortressBreachRenderer : Node3D
         _transientStones.Clear();
         _transientDirty = false;
         _syncedRenderVersion = -1;
+        _syncedTerrainVersion = -1;
         if (_mortarInstance is not null)
         {
             _mortarInstance.Visible = false;
@@ -805,6 +806,23 @@ public partial class FortressBreachRenderer : Node3D
         x ^= x << 5;
         _rngState = x;
         return (x & 0x00FFFFFFu) / 16777216f;
+    }
+
+    private static long ComputeTerrainStructuralChecksum(TerrainField terrain)
+    {
+        var versions = terrain.StructuralTileVersions;
+        int w = versions.GetLength(0);
+        int h = versions.GetLength(1);
+        ulong hash = 14695981039346656037UL;
+        for (int tx = 0; tx < w; tx++)
+        {
+            for (int tz = 0; tz < h; tz++)
+            {
+                hash ^= (uint)versions[tx, tz];
+                hash *= 1099511628211UL;
+            }
+        }
+        return (long)(hash & 0x7FFFFFFFFFFFFFFFUL);
     }
 
     private static float NextDetFloat(ref uint state)

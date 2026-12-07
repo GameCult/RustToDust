@@ -329,6 +329,10 @@ public partial class WorldCityRenderer : Node3D
                 {
                     t.Instance.Visible = false;
                 }
+                if (t.PatchInstance is not null && t.PatchInstance.Visible)
+                {
+                    t.PatchInstance.Visible = false;
+                }
                 culledCount++;
                 continue;
             }
@@ -370,6 +374,10 @@ public partial class WorldCityRenderer : Node3D
                 if (t.RcgaMesh.GetSurfaceCount() == 0 || t.AllCollapsed)
                 {
                     t.Instance.Visible = false;
+                    if (t.PatchInstance is not null && t.PatchInstance.Visible)
+                    {
+                        t.PatchInstance.Visible = false;
+                    }
                     continue;
                 }
 
@@ -941,7 +949,7 @@ public partial class WorldCityRenderer : Node3D
                                     recipe,
                                     bh.BuildingId,
                                     (byte)z,
-                                    segments,
+                                    zoneData,
                                     segHasDecomp,
                                     zoneColor,
                                     patchPos!,
@@ -992,7 +1000,7 @@ public partial class WorldCityRenderer : Node3D
         WallAssemblyRecipe recipe,
         ushort buildingId,
         byte zoneIndex,
-        WallBaySegment[] segments,
+        SionCityCatalog.FortressWallZoneData zoneData,
         ReadOnlySpan<bool> segHasDecomp,
         Color zoneColor,
         List<Vector3> outPos,
@@ -1001,6 +1009,7 @@ public partial class WorldCityRenderer : Node3D
         List<Color> outCol,
         List<int> outIdx)
     {
+        var segments = zoneData.Segments;
         float cw = recipe.CellWidthM;
         float ch = recipe.CellHeightM;
 
@@ -1056,10 +1065,12 @@ public partial class WorldCityRenderer : Node3D
                         continue;
                     }
 
-                    float uOut0 = MathF.Max(cu * cw, seg.UMin);
-                    float uOut1 = MathF.Min((cu + 1) * cw, seg.UMax);
-                    float uIn0 = MathF.Max(cu * cw, seg.UMinInner);
-                    float uIn1 = MathF.Min((cu + 1) * cw, seg.UMaxInner);
+                    float cellU0 = cu * cw;
+                    float cellU1 = (cu + 1) * cw;
+                    float uOut0 = MathF.Max(cellU0, seg.UMin);
+                    float uOut1 = MathF.Min(cellU1, seg.UMax);
+                    float uIn0 = MathF.Max(cellU0, seg.UMinInner);
+                    float uIn1 = MathF.Min(cellU1, seg.UMaxInner);
                     bool hasOuter = (uOut1 - uOut0) >= 0.02f;
                     bool hasInner = (uIn1 - uIn0) >= 0.02f;
                     if (!hasOuter && !hasInner)
@@ -1067,11 +1078,12 @@ public partial class WorldCityRenderer : Node3D
                         continue;
                     }
 
-                    // Keep cap corners non-degenerate at extreme mitre ends where one leaf clips out before the other.
-                    float capOut0 = hasOuter ? uOut0 : Math.Clamp(uIn0, seg.UMin, seg.UMax);
-                    float capOut1 = hasOuter ? uOut1 : Math.Clamp(uIn1, seg.UMin, seg.UMax);
-                    float capIn0 = hasInner ? uIn0 : Math.Clamp(uOut0, seg.UMinInner, seg.UMaxInner);
-                    float capIn1 = hasInner ? uIn1 : Math.Clamp(uOut1, seg.UMinInner, seg.UMaxInner);
+                    // Keep cap corners non-degenerate at steep mitre ends while clamping strictly within cell cu's [cellU0, cellU1]
+                    // so an intact mitre cell never pokes into a breached neighbor cell's stones.
+                    float capOut0 = hasOuter ? uOut0 : ClampWithinCell(uIn0, seg.UMin, seg.UMax, cellU0, cellU1);
+                    float capOut1 = hasOuter ? uOut1 : ClampWithinCell(uIn1, seg.UMin, seg.UMax, cellU0, cellU1);
+                    float capIn0 = hasInner ? uIn0 : ClampWithinCell(uOut0, seg.UMinInner, seg.UMaxInner, cellU0, cellU1);
+                    float capIn1 = hasInner ? uIn1 : ClampWithinCell(uOut1, seg.UMinInner, seg.UMaxInner, cellU0, cellU1);
 
                     var o00 = ToGd(seg.LocalToWorld(capOut0, y0, 0f));
                     var o10 = ToGd(seg.LocalToWorld(capOut1, y0, 0f));
@@ -1139,7 +1151,57 @@ public partial class WorldCityRenderer : Node3D
                         AddPatchQuad(o01, o11, i11, i01, Vector3.Up, zoneColor, capU0, capU1, 0f, seg.WallThicknessM, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
                     }
                 }
+
+                // Closing solid miter-end cap quads sealing intact neighbor walls (e.g. Valere seg[7])
+                // when an endpoint cell of this decomposed segment breaches its miter corner.
+                if (zoneData.ShouldEmitMiterCapMin(si, segHasDecomp) &&
+                    destruction.TryGetWallCellState(new WallCellKey(buildingId, zoneIndex, (byte)si, uMinCell, cv), out var minEndCell) &&
+                    minEndCell!.MissingCount > 0)
+                {
+                    var oBot = ToGd(seg.LocalToWorld(seg.UMin, y0, 0f));
+                    var iBot = ToGd(seg.LocalToWorld(seg.UMinInner, y0, negThick));
+                    var iTop = ToGd(seg.LocalToWorld(seg.UMinInner, y1, negThick));
+                    var oTop = ToGd(seg.LocalToWorld(seg.UMin, y1, 0f));
+                    var chord = iBot - oBot;
+                    float chordLen = chord.Length();
+                    var nCap = chord.Cross(Vector3.Up);
+                    if (chordLen >= 0.02f && nCap.LengthSquared() > 1e-8f)
+                    {
+                        nCap = nCap.Normalized();
+                        if (nCap.Dot(tU) < 0f) nCap = -nCap;
+                        AddPatchQuad(oBot, iBot, iTop, oTop, nCap, zoneColor, 0f, chordLen, y0, y1, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
+                    }
+                }
+                if (zoneData.ShouldEmitMiterCapMax(si, segHasDecomp) &&
+                    destruction.TryGetWallCellState(new WallCellKey(buildingId, zoneIndex, (byte)si, uMaxCell, cv), out var maxEndCell) &&
+                    maxEndCell!.MissingCount > 0)
+                {
+                    var iBot = ToGd(seg.LocalToWorld(seg.UMaxInner, y0, negThick));
+                    var oBot = ToGd(seg.LocalToWorld(seg.UMax, y0, 0f));
+                    var oTop = ToGd(seg.LocalToWorld(seg.UMax, y1, 0f));
+                    var iTop = ToGd(seg.LocalToWorld(seg.UMaxInner, y1, negThick));
+                    var chord = oBot - iBot;
+                    float chordLen = chord.Length();
+                    var nCap = chord.Cross(Vector3.Up);
+                    if (chordLen >= 0.02f && nCap.LengthSquared() > 1e-8f)
+                    {
+                        nCap = nCap.Normalized();
+                        if (nCap.Dot(-tU) < 0f) nCap = -nCap;
+                        AddPatchQuad(iBot, oBot, oTop, iTop, nCap, zoneColor, 0f, chordLen, y0, y1, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
+                    }
+                }
             }
+        }
+
+        static float ClampWithinCell(float value, float segMin, float segMax, float cellMin, float cellMax)
+        {
+            float lo = MathF.Max(cellMin, segMin);
+            float hi = MathF.Min(cellMax, segMax);
+            if (lo <= hi)
+            {
+                return Math.Clamp(value, lo, hi);
+            }
+            return segMin > cellMax ? cellMax : cellMin;
         }
 
         static Vector3 ToGd(System.Numerics.Vector3 v) => new(v.X, v.Y, v.Z);

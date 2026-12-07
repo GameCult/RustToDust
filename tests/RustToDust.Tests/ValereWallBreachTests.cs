@@ -23,6 +23,23 @@ namespace RustToDust.Tests
             return session;
         }
 
+        private static byte FindClosestSegmentIndex(ReadOnlySpan<WallBaySegment> segs, Vector3 worldPt)
+        {
+            int best = -1;
+            float bestDistSq = float.PositiveInfinity;
+            for (int i = 0; i < segs.Length; i++)
+            {
+                float d2 = segs[i].DistanceSqToPoint(worldPt);
+                if (d2 < bestDistSq)
+                {
+                    bestDistSq = d2;
+                    best = i;
+                }
+            }
+            Assert.True(best >= 0 && bestDistSq < 1.0f, $"Could not find segment near {worldPt} (best={best}, d2={bestDistSq:F3}).");
+            return (byte)best;
+        }
+
         [Fact]
         public void ZeroIdleCost_IntactSionMap_HasZeroDecomposedCellsAndZeroRubbleTalusBrushes()
         {
@@ -432,7 +449,12 @@ namespace RustToDust.Tests
             };
             foreach (var tgt in fourShotTargets)
             {
+                int prevStampCount = stamps.Count;
                 city.ApplyBlastDamage(tgt, splashRadius: 2.8f, rawDamage: 85f, fracs, stamps, breaches, session.State.Terrain);
+                for (int si = prevStampCount; si < stamps.Count; si++)
+                {
+                    session.State.ApplyTerrainStamp(stamps[si], recordInLedger: true);
+                }
             }
             Assert.NotEmpty(city.DecomposedWallCells);
 
@@ -517,12 +539,12 @@ namespace RustToDust.Tests
             session.TileSync.EnsureBuildingTileResidentForWorldPos(session.World, city, ValereHitPoint.X, ValereHitPoint.Z);
 
             var segs = city.Catalog.GetFortressWallSegments(451, 11);
-            Assert.True(segs.Length > 4);
-            ref readonly var seg = ref segs[4];
+            byte eastSegIdx = FindClosestSegmentIndex(segs, ValereHitPoint);
+            ref readonly var seg = ref segs[eastSegIdx];
 
             // Decompose (121, 57) as fully missing while (122, 57) stays intact right neighbor
-            var missingKey = new WallCellKey(451, 11, 4, 121, 57);
-            var intactRightKey = new WallCellKey(451, 11, 4, 122, 57);
+            var missingKey = new WallCellKey(451, 11, eastSegIdx, 121, 57);
+            var intactRightKey = new WallCellKey(451, 11, eastSegIdx, 122, 57);
             Assert.True(seg.OverlapsCell(121, 57, recipe.CellWidthM, recipe.CellHeightM));
             Assert.True(seg.OverlapsCell(122, 57, recipe.CellWidthM, recipe.CellHeightM));
             Assert.False(city.TryGetWallCellState(intactRightKey, out _));
@@ -755,17 +777,18 @@ namespace RustToDust.Tests
             Assert.Equal(0, totalRenderUnmapped);
             Assert.Equal(0, totalColUnmapped);
 
-            // Specifically verify Valere East bastion BID=451 z[11] seg[4] owns horizontal top/bottom caps in BOTH arrays.
+            // Specifically verify Valere East bastion BID=451 z[11] owns horizontal top/bottom caps in BOTH arrays.
             var bldg451 = catalog.Buildings[451];
             Assert.True(catalog.TryGetTileGeometry(bldg451.Tx, bldg451.Tz, out var tile451));
             Assert.True(catalog.TryGetFortressWallZoneData(451, 11, out var zoneData451));
+            byte eastSegIdx = FindClosestSegmentIndex(zoneData451.Segments, ValereHitPoint);
             var bh451 = tile451!.Buildings[bldg451.LocalSlot];
             var sl451 = tile451.Slices[bh451.FirstZoneSliceIndex + 11];
             int seg4RenderHoriz = 0;
             int seg4ColHoriz = 0;
             for (int t = 0; t < sl451.RenderIndexCount / 3; t++)
             {
-                if (zoneData451.RenderTriSegIndex[t] != 4) continue;
+                if (zoneData451.RenderTriSegIndex[t] != eastSegIdx) continue;
                 Vector3 p0 = tile451.DecodePosition(in bh451, in tile451.Vertices[sl451.RenderVertOffset + tile451.Indices[sl451.RenderIndexOffset + t * 3]]);
                 Vector3 p1 = tile451.DecodePosition(in bh451, in tile451.Vertices[sl451.RenderVertOffset + tile451.Indices[sl451.RenderIndexOffset + t * 3 + 1]]);
                 Vector3 p2 = tile451.DecodePosition(in bh451, in tile451.Vertices[sl451.RenderVertOffset + tile451.Indices[sl451.RenderIndexOffset + t * 3 + 2]]);
@@ -774,15 +797,15 @@ namespace RustToDust.Tests
             }
             for (int t = 0; t < sl451.ColIndexCount / 3; t++)
             {
-                if (zoneData451.ColTriSegIndex[t] != 4) continue;
+                if (zoneData451.ColTriSegIndex[t] != eastSegIdx) continue;
                 Vector3 p0 = tile451.DecodePosition(in bh451, in tile451.Vertices[sl451.ColVertOffset + tile451.Indices[sl451.ColIndexOffset + t * 3]]);
                 Vector3 p1 = tile451.DecodePosition(in bh451, in tile451.Vertices[sl451.ColVertOffset + tile451.Indices[sl451.ColIndexOffset + t * 3 + 1]]);
                 Vector3 p2 = tile451.DecodePosition(in bh451, in tile451.Vertices[sl451.ColVertOffset + tile451.Indices[sl451.ColIndexOffset + t * 3 + 2]]);
                 Vector3 cross = Vector3.Cross(p1 - p0, p2 - p0);
                 if (cross.Length() >= 1e-5f && MathF.Abs(Vector3.Normalize(cross).Y) >= 0.30f) seg4ColHoriz++;
             }
-            Assert.True(seg4RenderHoriz >= 4, $"Expected BID=451 z[11] seg[4] to own >= 4 top/bottom cap tris in RenderTriSegIndex, got {seg4RenderHoriz}");
-            Assert.True(seg4ColHoriz >= 4, $"Expected BID=451 z[11] seg[4] to own >= 4 top/bottom cap tris in ColTriSegIndex, got {seg4ColHoriz}");
+            Assert.True(seg4RenderHoriz >= 4, $"Expected BID=451 z[11] east bastion seg[{eastSegIdx}] to own >= 4 top/bottom cap tris in RenderTriSegIndex, got {seg4RenderHoriz}");
+            Assert.True(seg4ColHoriz >= 4, $"Expected BID=451 z[11] east bastion seg[{eastSegIdx}] to own >= 4 top/bottom cap tris in ColTriSegIndex, got {seg4ColHoriz}");
         }
 
         [Fact]
@@ -796,11 +819,11 @@ namespace RustToDust.Tests
             session.TileSync.EnsureBuildingTileResidentForWorldPos(session.World, city, ValereHitPoint.X, ValereHitPoint.Z);
 
             var segs = catalog.GetFortressWallSegments(451, 11);
-            Assert.True(segs.Length > 4);
-            ref readonly var seg = ref segs[4];
+            byte eastSegIdx = FindClosestSegmentIndex(segs, ValereHitPoint);
+            ref readonly var seg = ref segs[eastSegIdx];
             seg.GetCellRange(recipe.CellWidthM, recipe.CellHeightM, out short minCu, out short maxCu, out short minCv, out short maxCv);
 
-            // Collapse any roof/floor slab zones sitting directly above BID=451 z[11] so downward rays through seg[4].YTop
+            // Collapse any roof/floor slab zones sitting directly above BID=451 z[11] so downward rays through seg.YTop
             // isolate z[11]'s own horizontal top-cap triangles cleanly in open air.
             var zones451 = catalog.GetZonesForBuilding(451);
             ulong aboveCapMask = 0UL;
@@ -821,8 +844,8 @@ namespace RustToDust.Tests
 
             // Clear the left-end top cell (minCu, maxCv) and adjacent top cell (minCu + 1, maxCv) completely
             // so the horizontal top-cap at seg.YTop (120.72 m) must be absent (zero phantom -1 cards).
-            var endTopKey = new WallCellKey(451, 11, 4, minCu, maxCv);
-            var midTopKey = new WallCellKey(451, 11, 4, (short)(minCu + 1), maxCv);
+            var endTopKey = new WallCellKey(451, 11, eastSegIdx, minCu, maxCv);
+            var midTopKey = new WallCellKey(451, 11, eastSegIdx, (short)(minCu + 1), maxCv);
             Assert.True(city.ApplyWallCellMissingMask(in endTopKey, ~0UL, WallCellState.HighMaskBits));
             Assert.True(city.ApplyWallCellMissingMask(in midTopKey, ~0UL, WallCellState.HighMaskBits));
 
@@ -1027,7 +1050,12 @@ namespace RustToDust.Tests
             };
             foreach (var tgt in fourShotTargets)
             {
+                int prevStampCount = stamps.Count;
                 city.ApplyBlastDamage(tgt, splashRadius: 2.8f, rawDamage: 85f, fracs, stamps, breaches, session.State.Terrain);
+                for (int si = prevStampCount; si < stamps.Count; si++)
+                {
+                    session.State.ApplyTerrainStamp(stamps[si], recordInLedger: true);
+                }
             }
 
             var talusStamps = stamps.Where(s => s.Kind == (byte)TerrainStampKind.RubbleTalus).ToList();
@@ -1037,22 +1065,276 @@ namespace RustToDust.Tests
             Assert.Empty(scorchStamps);
 
             var segs451 = city.Catalog.GetFortressWallSegments(451, 11);
-            ref readonly var seg4 = ref segs451[4];
+            byte eastSegIdx = FindClosestSegmentIndex(segs451, ValereHitPoint);
+            ref readonly var seg4 = ref segs451[eastSegIdx];
             float expectedYaw = MathF.Atan2(seg4.N_Out.Z, seg4.N_Out.X);
 
-            float totalTalusDepth = 0f;
+            float maxActualDelta = 0f;
             foreach (var ts in talusStamps)
             {
                 Assert.InRange(ts.Radius, 2.8f, 6.4f);
                 Assert.InRange(ts.Depth, 0.15f, 0.90f);
                 Assert.Equal(expectedYaw, ts.Yaw, precision: 4);
-                totalTalusDepth += ts.Depth;
 
                 seg4.WorldToLocal(new Vector3(ts.X, seg4.YBot, ts.Z), out _, out _, out float dOut);
                 Assert.Equal(1.65f, dOut, precision: 2);
+
+                float localDelta = session.State.Terrain.SampleDeltaHeight(ts.X, ts.Z);
+                if (localDelta > maxActualDelta) maxActualDelta = localDelta;
+                Assert.True(localDelta <= 1.10f + 1e-4f, $"Expected local talus height delta <= 1.10m, got {localDelta:F3}m");
             }
-            // Stacked talus height stays <= 1.05 m (inside TerrainField.SampleHeight's 1.10 m cap) so GPU mound never buries hero stones.
-            Assert.InRange(totalTalusDepth, 0.32f, 1.05f + 1e-4f);
+            Assert.InRange(maxActualDelta, 0.32f, 1.10f + 1e-4f);
+        }
+
+        [Fact]
+        public void AllSionFortressZones_RenderAndColTriSegIndexMatchExactly_AndDemolishingBid451Z2Seg2LeavesZeroInvisibleWall()
+        {
+            using var session = CreateSionSession();
+            var city = session.State.SionCity!;
+            var catalog = city.Catalog;
+            var recipe = WallAssemblyRecipe.LoadValereOrThrow();
+
+            int equalTriZones = 0;
+            int totalMismatches = 0;
+            var mismatchSample = new System.Text.StringBuilder();
+
+            for (int bi = 0; bi < catalog.Buildings.Count; bi++)
+            {
+                var bm = catalog.Buildings[bi];
+                if (!catalog.TryGetTileGeometry(bm.Tx, bm.Tz, out var tile) || tile is null)
+                {
+                    continue;
+                }
+                var bh = tile.Buildings[bm.LocalSlot];
+                var zones = catalog.GetZonesForBuilding(bm.BuildingId);
+                for (int zi = 0; zi < zones.Length; zi++)
+                {
+                    if (zones[zi].Kind != CgaZoneKind.WallBay ||
+                        zones[zi].MaterialClass != CgaMaterialClass.FortressStone ||
+                        zones[zi].HasWindowOpenings)
+                    {
+                        continue;
+                    }
+                    if (!catalog.TryGetFortressWallZoneData(bm.BuildingId, zi, out var zd) || zd.Segments.Length == 0)
+                    {
+                        continue;
+                    }
+                    var sl = tile.Slices[bh.FirstZoneSliceIndex + zi];
+                    int rTris = sl.RenderIndexCount / 3;
+                    int cTris = sl.ColIndexCount / 3;
+                    if (rTris != cTris)
+                    {
+                        continue;
+                    }
+                    equalTriZones++;
+                    for (int t = 0; t < rTris; t++)
+                    {
+                        if (zd.RenderTriSegIndex[t] != zd.ColTriSegIndex[t])
+                        {
+                            totalMismatches++;
+                            if (totalMismatches <= 10)
+                            {
+                                mismatchSample.AppendLine($"  BID={bm.BuildingId} z[{zi}] tri[{t}]: render={zd.RenderTriSegIndex[t]} col={zd.ColTriSegIndex[t]}");
+                            }
+                        }
+                    }
+                }
+            }
+
+            Assert.True(equalTriZones >= 500, $"Expected >= 500 Sion fortress zones with rTris==cTris audited, got {equalTriZones}");
+            Assert.True(totalMismatches == 0, $"Expected 0 RenderTriSegIndex vs ColTriSegIndex mismatches across {equalTriZones} zones, got {totalMismatches}:\n{mismatchSample}");
+
+            // Negative probe: demolish BID=451 z[2] seg[2] completely and assert ZERO invisible collision wall remains.
+            Assert.True(catalog.TryGetFortressWallZoneData(451, 2, out var zd2));
+            Assert.True(zd2.Segments.Length > 2);
+            ref readonly var seg2 = ref zd2.Segments[2];
+
+            // Collapse all zones of BID=451 except z[2] so rays strictly test seg[2]
+            var zones451 = catalog.GetZonesForBuilding(451);
+            ulong allMask = zones451.Length == 64 ? ulong.MaxValue : ((1UL << zones451.Length) - 1UL);
+            city.ApplyFractureState(451, allMask & ~(1UL << 2), allMask & ~(1UL << 2));
+
+            seg2.GetCellRange(recipe.CellWidthM, recipe.CellHeightM, out short minCu, out short maxCu, out short minCv, out short maxCv);
+            for (short cv = minCv; cv <= maxCv; cv++)
+            {
+                for (short cu = minCu; cu <= maxCu; cu++)
+                {
+                    if (!seg2.OverlapsCell(cu, cv, recipe.CellWidthM, recipe.CellHeightM)) continue;
+                    var key = new WallCellKey(451, 2, 2, cu, cv);
+                    city.ApplyWallCellMissingMask(in key, ~0UL, WallCellState.HighMaskBits);
+                }
+            }
+
+            float uMid = 0.5f * (MathF.Max(seg2.UMin, seg2.UMinInner) + MathF.Min(seg2.UMax, seg2.UMaxInner));
+            float yMid = MathF.Max(seg2.YTop - 1.0f, 0.5f * (seg2.YBot + seg2.YTop));
+            Vector3 pOut = seg2.LocalToWorld(uMid, yMid, +1.5f);
+            Vector3 pIn = seg2.LocalToWorld(uMid, yMid, -(seg2.WallThicknessM + 1.0f));
+            session.TileSync.EnsureBuildingTileResidentForWorldPos(session.World, city, pOut.X, pOut.Z);
+            session.TileSync.FlushDirtyBuildingTiles(session.World, city, maxTilesPerTick: 16);
+            session.Step();
+
+            Vector3 delta = pIn - pOut;
+            float rayLen = delta.Length();
+            Vector3 dir = delta / rayLen;
+            var boxHit = session.CastWorldRayClosest(pOut, delta);
+            bool boxBlocked = boxHit.Hit && Box3DPhysicsTileSync.IsBuildingTileStableId(boxHit.StableId);
+            bool coreBlocked = city.TryRaycastBuildings(pOut.X, pOut.Y, pOut.Z, dir.X, dir.Y, dir.Z, rayLen, out _);
+
+            Assert.False(boxBlocked, "Expected demolished BID=451 z[2] seg[2] to leave zero invisible Box3D wall.");
+            Assert.False(coreBlocked, "Expected demolished BID=451 z[2] seg[2] to leave zero invisible Core wall.");
+        }
+
+        [Fact]
+        public void BreachedValereMiterCorner_SealsIntactNeighborSeg7_WithCoreVsBox3DRaycastParityWithin1cm()
+        {
+            using var session = CreateSionSession();
+            var city = session.State.SionCity!;
+            var catalog = city.Catalog;
+
+            session.TileSync.EnsureBuildingTileResidentForWorldPos(session.World, city, ValereHitPoint.X, ValereHitPoint.Z);
+
+            Assert.True(catalog.TryGetFortressWallZoneData(451, 11, out var zd));
+            byte eastSegIdx = FindClosestSegmentIndex(zd.Segments, ValereHitPoint);
+            Assert.True(zd.SegCornerNeighborMin[eastSegIdx] >= 0, $"Expected intact neighbor segment meeting Valere east bastion seg[{eastSegIdx}] UMin miter seam, got {zd.SegCornerNeighborMin[eastSegIdx]}");
+
+            // Fire the exact 4-shot Valere breach from --showcase=valere_wall_breach
+            var fracs = new List<BuildingFractureEvent>();
+            var stamps = new List<TerrainStampEvent>();
+            var breaches = new List<WallBreachEvent>();
+            Vector3[] fourShotTargets =
+            {
+                new(183.55f, 115.50f, -257.60f),
+                new(183.62f, 115.20f, -256.20f),
+                new(183.48f, 116.50f, -258.40f),
+                new(183.55f, 114.10f, -257.10f),
+            };
+            foreach (var tgt in fourShotTargets)
+            {
+                city.ApplyBlastDamage(tgt, splashRadius: 2.8f, rawDamage: 85f, fracs, stamps, breaches, session.State.Terrain);
+            }
+            session.TileSync.FlushDirtyBuildingTiles(session.World, city, maxTilesPerTick: 16);
+            session.Step();
+
+            Vector3 camOrigin = new(192.4f, 114.6f, -264.0f);
+            Vector3[] probeTargets =
+            {
+                new(183.33f, 116.50f, -255.30f), // seg[7] miter seam midpoint
+                new(183.33f, 118.20f, -255.30f), // seg[7] upper miter seam
+                new(183.33f, 115.20f, -255.30f), // seg[7] lower miter seam
+                new(182.26f, 116.50f, -254.40f), // seg[7] inner/outer wall
+            };
+
+            foreach (var target in probeTargets)
+            {
+                Vector3 dir = Vector3.Normalize(target - camOrigin);
+                const float maxDist = 25.0f;
+                Vector3 delta = dir * maxDist;
+
+                var boxHit = session.CastWorldRayClosest(camOrigin, delta);
+                bool boxHitBldg = boxHit.Hit && Box3DPhysicsTileSync.IsBuildingTileStableId(boxHit.StableId);
+                float boxDist = boxHit.Fraction * maxDist;
+                bool coreHit = city.TryRaycastBuildings(camOrigin.X, camOrigin.Y, camOrigin.Z, dir.X, dir.Y, dir.Z, maxDist, out float coreDist);
+
+                Assert.True(boxHitBldg, $"Expected Box3D ray toward {target} to hit sealed miter/wall.");
+                Assert.True(coreHit, $"Expected Core ray toward {target} to hit sealed miter/wall.");
+                Assert.True(
+                    MathF.Abs(boxDist - coreDist) < 0.01f,
+                    $"Expected Core vs Box3D hit distance parity < 0.01m toward {target}, got box={boxDist:F4}m core={coreDist:F4}m (diff={MathF.Abs(boxDist - coreDist):F4}m)");
+            }
+        }
+
+        [Fact]
+        public void ColdReloadRubbleCap_FourShotsPlusReloadPlusFifthShot_StaysWithin110cmCeiling()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "rtd-cut18a3-rubblecap-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            string scarPath = Path.Combine(tempDir, "valere_rubble_cap.cultcache");
+
+            try
+            {
+                float talusX = 0f;
+                float talusZ = 0f;
+
+                using (var host1 = new ServerMatchHost(
+                    IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Sion,
+                    autoRestartSec: 0, scarFilePath: scarPath, persistScars: true))
+                {
+                    var state1 = host1.Session.State;
+                    var city1 = state1.SionCity!;
+                    var fracs = new List<BuildingFractureEvent>();
+                    var stamps = new List<TerrainStampEvent>();
+                    var breaches = new List<WallBreachEvent>();
+
+                    Vector3[] fourShotTargets =
+                    {
+                        new(183.55f, 115.50f, -257.60f),
+                        new(183.62f, 115.20f, -256.20f),
+                        new(183.48f, 116.50f, -258.40f),
+                        new(183.55f, 114.10f, -257.10f),
+                    };
+                    foreach (var tgt in fourShotTargets)
+                    {
+                        stamps.Clear();
+                        breaches.Clear();
+                        city1.ApplyBlastDamage(tgt, splashRadius: 2.8f, rawDamage: 85f, fracs, stamps, breaches, state1.Terrain);
+                        foreach (var b in breaches)
+                        {
+                            var (mLo, mHi) = WallCellState.UnpackMissing11Bytes(b.MissingMask11);
+                            state1.ScarLedger.RecordWallCellState(new WallCellKey(b.BuildingId, b.ZoneIndex, b.SegIndex, b.CellU, b.CellV), mLo, mHi);
+                        }
+                        foreach (var s in stamps)
+                        {
+                            state1.ApplyTerrainStamp(s, recordInLedger: true);
+                            if (s.Kind == (byte)TerrainStampKind.RubbleTalus)
+                            {
+                                talusX = s.X;
+                                talusZ = s.Z;
+                            }
+                        }
+                    }
+
+                    Assert.True(talusX != 0f);
+                    // Persist scars via ResetMatch
+                    host1.ResetMatch(43, ArenaMapKind.Sion, startInLobby: false);
+                }
+
+                // Cold reload on host2 (fresh SionCityDestructionState, zero in-memory rubble counters!) + 5th shot
+                using (var host2 = new ServerMatchHost(
+                    IPAddress.Loopback, 0, seed: 44, ArenaMapKind.Sion,
+                    autoRestartSec: 0, scarFilePath: scarPath, persistScars: true))
+                {
+                    var state2 = host2.Session.State;
+                    var city2 = state2.SionCity!;
+                    var fracs = new List<BuildingFractureEvent>();
+                    var stamps = new List<TerrainStampEvent>();
+                    var breaches = new List<WallBreachEvent>();
+
+                    // Fire 5th shot slightly higher on the same bastion to detach additional stones
+                    city2.ApplyBlastDamage(new Vector3(183.52f, 117.40f, -257.40f), splashRadius: 2.8f, rawDamage: 85f, fracs, stamps, breaches, state2.Terrain);
+                    foreach (var s in stamps)
+                    {
+                        state2.ApplyTerrainStamp(s, recordInLedger: true);
+                    }
+
+                    float finalDelta = state2.Terrain.SampleDeltaHeight(talusX, talusZ);
+                    Assert.True(finalDelta <= 1.10f + 1e-4f, $"Expected persisted TerrainField delta <= 1.10m after cold reload + 5th shot, got {finalDelta:F3}m");
+
+                    // Also sum uncapped Rubble brush contributions at (talusX, talusZ) to ensure GPU terrain never buries stones
+                    float rawRubbleSum = 0f;
+                    foreach (var br in state2.Terrain.Brushes)
+                    {
+                        if (br.Kind == TerrainBrushKind.Rubble)
+                        {
+                            rawRubbleSum += TerrainField.EvaluateBrushHeight(in br, talusX, talusZ);
+                        }
+                    }
+                    Assert.True(rawRubbleSum <= 1.10f + 1e-4f, $"Expected uncapped Rubble brush sum <= 1.10m after cold reload + 5th shot, got {rawRubbleSum:F3}m");
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
         }
     }
 }

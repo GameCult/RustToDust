@@ -9,7 +9,6 @@ namespace RustToDust.Core
         public ulong CollapsedMask { get; set; }
         public ulong DamagedMask { get; set; }
         public float[]? ZoneHp { get; set; }
-        public float EmittedRubbleHeight { get; set; }
     }
 
     /// <summary>
@@ -538,14 +537,16 @@ namespace RustToDust.Core
 
                                     if (newlyDetached > 0 && outRubbleStamps is not null)
                                     {
-                                        // Keep stacked RubbleTalus strictly within TerrainField.SampleHeight's 1.10 m cap
-                                        // so CPU SampleHeight and GPU terrain_tile_bake.glsl never diverge and bury talus stones.
+                                        // Derive remaining rubble headroom directly from persisted TerrainField delta
+                                        // so cold reload / ResetMatch never lose track of the 1.05 m talus ceiling.
                                         const float MaxRubbleTalusMeters = 1.05f;
-                                        float remRubble = MathF.Max(0f, MaxRubbleTalusMeters - state.EmittedRubbleHeight);
-                                        if (remRubble >= 0.15f)
+                                        float existingDelta = terrain is not null
+                                            ? MathF.Max(0f, terrain.SampleDeltaHeight(talusX, talusZ))
+                                            : 0f;
+                                        float headroom = MathF.Max(0f, MaxRubbleTalusMeters - existingDelta);
+                                        if (headroom >= 0.15f)
                                         {
-                                            float clampedPeak = MathF.Min(talusPeak, remRubble);
-                                            state.EmittedRubbleHeight += clampedPeak;
+                                            float clampedPeak = MathF.Min(talusPeak, headroom);
                                             ref readonly var hitSeg = ref segs[bestSeg];
                                             outRubbleStamps.Add(new TerrainStampEvent
                                             {
@@ -590,7 +591,7 @@ namespace RustToDust.Core
 
                             if (newlyCollapsed != 0UL && outRubbleStamps is not null)
                             {
-                                EmitRubbleStampsForNewlyCollapsed(in b, zones, newlyCollapsed, nextCollapsed == allMask, state!, outRubbleStamps);
+                                EmitRubbleStampsForNewlyCollapsed(in b, zones, newlyCollapsed, nextCollapsed == allMask, terrain, outRubbleStamps);
                             }
                         }
                     }
@@ -605,15 +606,10 @@ namespace RustToDust.Core
             ReadOnlySpan<CgaZoneMeta> zones,
             ulong newlyCollapsed,
             bool fullyCollapsed,
-            BuildingDamageState state,
+            TerrainField? terrain,
             List<TerrainStampEvent> outRubbleStamps)
         {
             const float MaxRubblePerBuildingMeters = 1.05f;
-            float remainingRubbleBudget = MathF.Max(0f, MaxRubblePerBuildingMeters - state.EmittedRubbleHeight);
-            if (remainingRubbleBudget < 0.12f)
-            {
-                return;
-            }
 
             Vector3 sumPos = Vector3.Zero;
             float totalMass = 0f;
@@ -653,6 +649,15 @@ namespace RustToDust.Core
             }
 
             Vector3 center = sumPos / totalMass;
+            float existingDelta = terrain is not null
+                ? MathF.Max(0f, terrain.SampleDeltaHeight(center.X, center.Z))
+                : 0f;
+            float remainingRubbleBudget = MathF.Max(0f, MaxRubblePerBuildingMeters - existingDelta);
+            if (remainingRubbleBudget < 0.12f)
+            {
+                return;
+            }
+
             float halfSpanX = 0.5f * (maxX - minX);
             float halfSpanZ = 0.5f * (maxZ - minZ);
             float radius = Math.Clamp(MathF.Max(halfSpanX, halfSpanZ) * 0.92f, 3.0f, 15.0f);
@@ -660,7 +665,6 @@ namespace RustToDust.Core
                 ? Math.Clamp(0.65f + MathF.Min(0.45f, (b.RoofY - b.GroundY) * 0.025f), 0.55f, 1.05f)
                 : Math.Clamp(0.45f + groundZoneHits * 0.08f, 0.45f, 0.95f);
             float heightDelta = MathF.Min(rawDelta, remainingRubbleBudget);
-            state.EmittedRubbleHeight += heightDelta;
 
             outRubbleStamps.Add(new TerrainStampEvent
             {
@@ -1196,7 +1200,7 @@ namespace RustToDust.Core
                 var v0 = new Vector3(pOrig.X + pv0.Qx * pScale.X, pOrig.Y + pv0.Qy * pScale.Y, pOrig.Z + pv0.Qz * pScale.Z);
                 var v1 = new Vector3(pOrig.X + pv1.Qx * pScale.X, pOrig.Y + pv1.Qy * pScale.Y, pOrig.Z + pv1.Qz * pScale.Z);
                 var v2 = new Vector3(pOrig.X + pv2.Qx * pScale.X, pOrig.Y + pv2.Qy * pScale.Y, pOrig.Z + pv2.Qz * pScale.Z);
-                if (RayIntersectsTriangle(ox, oy, oz, dx, dy, dz, bestDist, in v0, in v1, in v2, out float triT))
+                if (RayIntersectsTriangleFrontFace(ox, oy, oz, dx, dy, dz, bestDist, in v0, in v1, in v2, out float triT))
                 {
                     if (!findClosest)
                     {
@@ -1293,9 +1297,104 @@ namespace RustToDust.Core
                             }
                         }
                     }
+
+                    // Closing solid miter-end cap quads sealing intact neighbor walls at breached endpoint cells (matches Box3D 1:1)
+                    if (zoneData.ShouldEmitMiterCapMin(si, segHasDecomposed) &&
+                        TryGetWallCellState(new WallCellKey(buildingId, zoneIndex, (byte)si, minCu, cv), out var minEndCell) &&
+                        minEndCell!.MissingCount > 0)
+                    {
+                        Vector3 oBot = seg.LocalToWorld(seg.UMin, cellY0, 0f);
+                        Vector3 iBot = seg.LocalToWorld(seg.UMinInner, cellY0, -seg.WallThicknessM);
+                        Vector3 iTop = seg.LocalToWorld(seg.UMinInner, cellY1, -seg.WallThicknessM);
+                        Vector3 oTop = seg.LocalToWorld(seg.UMin, cellY1, 0f);
+                        if (RayIntersectsQuadFrontFace(ox, oy, oz, dx, dy, dz, bestDist, in oBot, in iBot, in iTop, in oTop, out float capT))
+                        {
+                            if (!findClosest) { fastHitT = capT; return true; }
+                            if (capT < bestDist) { bestDist = capT; hitAny = true; }
+                        }
+                    }
+                    if (zoneData.ShouldEmitMiterCapMax(si, segHasDecomposed) &&
+                        TryGetWallCellState(new WallCellKey(buildingId, zoneIndex, (byte)si, maxCu, cv), out var maxEndCell) &&
+                        maxEndCell!.MissingCount > 0)
+                    {
+                        Vector3 iBot = seg.LocalToWorld(seg.UMaxInner, cellY0, -seg.WallThicknessM);
+                        Vector3 oBot = seg.LocalToWorld(seg.UMax, cellY0, 0f);
+                        Vector3 oTop = seg.LocalToWorld(seg.UMax, cellY1, 0f);
+                        Vector3 iTop = seg.LocalToWorld(seg.UMaxInner, cellY1, -seg.WallThicknessM);
+                        if (RayIntersectsQuadFrontFace(ox, oy, oz, dx, dy, dz, bestDist, in iBot, in oBot, in oTop, in iTop, out float capT))
+                        {
+                            if (!findClosest) { fastHitT = capT; return true; }
+                            if (capT < bestDist) { bestDist = capT; hitAny = true; }
+                        }
+                    }
                 }
             }
 
+            return false;
+        }
+
+        private static bool RayIntersectsQuadFrontFace(
+            float ox, float oy, float oz,
+            float dx, float dy, float dz,
+            float maxDistance,
+            in Vector3 a, in Vector3 b, in Vector3 c, in Vector3 d,
+            out float hitT)
+        {
+            hitT = maxDistance;
+            bool hit = false;
+            if (RayIntersectsTriangleFrontFace(ox, oy, oz, dx, dy, dz, hitT, in a, in b, in c, out float t1))
+            {
+                hitT = t1;
+                hit = true;
+            }
+            if (RayIntersectsTriangleFrontFace(ox, oy, oz, dx, dy, dz, hitT, in a, in c, in d, out float t2))
+            {
+                hitT = t2;
+                hit = true;
+            }
+            return hit;
+        }
+
+        private static bool RayIntersectsTriangleFrontFace(
+            float ox, float oy, float oz,
+            float dx, float dy, float dz,
+            float maxDistance,
+            in Vector3 v0, in Vector3 v1, in Vector3 v2,
+            out float hitT)
+        {
+            hitT = 0f;
+            float e1x = v1.X - v0.X, e1y = v1.Y - v0.Y, e1z = v1.Z - v0.Z;
+            float e2x = v2.X - v0.X, e2y = v2.Y - v0.Y, e2z = v2.Z - v0.Z;
+            float px = dy * e2z - dz * e2y;
+            float py = dz * e2x - dx * e2z;
+            float pz = dx * e2y - dy * e2x;
+            // CCW outward triangle: front-facing ray (dot(d, cross(e1, e2)) < 0) has det > 0.
+            float det = e1x * px + e1y * py + e1z * pz;
+            if (det <= 1e-7f)
+            {
+                return false;
+            }
+            float invDet = 1f / det;
+            float tx = ox - v0.X, ty = oy - v0.Y, tz = oz - v0.Z;
+            float u = (tx * px + ty * py + tz * pz) * invDet;
+            if (u < -1e-5f || u > 1.00001f)
+            {
+                return false;
+            }
+            float qx = ty * e1z - tz * e1y;
+            float qy = tz * e1x - tx * e1z;
+            float qz = tx * e1y - ty * e1x;
+            float v = (dx * qx + dy * qy + dz * qz) * invDet;
+            if (v < -1e-5f || u + v > 1.00001f)
+            {
+                return false;
+            }
+            float t = (e2x * qx + e2y * qy + e2z * qz) * invDet;
+            if (t > 1e-4f && t <= maxDistance)
+            {
+                hitT = t;
+                return true;
+            }
             return false;
         }
 

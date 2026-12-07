@@ -795,21 +795,47 @@ namespace RustToDust.Core
             public static readonly FortressWallZoneData Empty = new(
                 Array.Empty<WallBaySegment>(),
                 Array.Empty<sbyte>(),
+                Array.Empty<sbyte>(),
+                Array.Empty<sbyte>(),
                 Array.Empty<sbyte>());
 
             public FortressWallZoneData(
                 WallBaySegment[] segments,
                 sbyte[] renderTriSegIndex,
-                sbyte[] colTriSegIndex)
+                sbyte[] colTriSegIndex,
+                sbyte[] segCornerNeighborMin,
+                sbyte[] segCornerNeighborMax)
             {
                 Segments = segments;
                 RenderTriSegIndex = renderTriSegIndex;
                 ColTriSegIndex = colTriSegIndex;
+                SegCornerNeighborMin = segCornerNeighborMin;
+                SegCornerNeighborMax = segCornerNeighborMax;
             }
 
             public WallBaySegment[] Segments { get; }
             public sbyte[] RenderTriSegIndex { get; }
             public sbyte[] ColTriSegIndex { get; }
+            /// <summary>
+            /// Per-segment neighbor meeting the UMin seam: &gt;= 0 paired segment index, -1 unmapped intact wall, -2 freestanding open end.
+            /// </summary>
+            public sbyte[] SegCornerNeighborMin { get; }
+            /// <summary>
+            /// Per-segment neighbor meeting the UMax seam: &gt;= 0 paired segment index, -1 unmapped intact wall, -2 freestanding open end.
+            /// </summary>
+            public sbyte[] SegCornerNeighborMax { get; }
+
+            public bool ShouldEmitMiterCapMin(int segIdx, ReadOnlySpan<bool> segHasDecomp)
+            {
+                sbyte nb = SegCornerNeighborMin[segIdx];
+                return nb == -1 || (nb >= 0 && !segHasDecomp[nb]);
+            }
+
+            public bool ShouldEmitMiterCapMax(int segIdx, ReadOnlySpan<bool> segHasDecomp)
+            {
+                sbyte nb = SegCornerNeighborMax[segIdx];
+                return nb == -1 || (nb >= 0 && !segHasDecomp[nb]);
+            }
         }
 
         public ReadOnlySpan<WallBaySegment> GetFortressWallSegments(ushort buildingId, int zoneIndex) =>
@@ -931,10 +957,9 @@ namespace RustToDust.Core
                 return false;
             }
 
-            // Group vertical render triangles into planar wall faces
+            // Group vertical render triangles into planar wall faces using exact geometric normals
+            // (immune to 8-bit OctNormal quantization drift at 300..650 m from world origin).
             var groups = new List<WallPlaneGroup>(16);
-            var triGroupIds = new int[rTriCount];
-            Array.Fill(triGroupIds, -1);
 
             for (int t = 0; t < rTriCount; t++)
             {
@@ -944,27 +969,35 @@ namespace RustToDust.Core
                 ref readonly var pv0 = ref verts[sl.RenderVertOffset + i0];
                 ref readonly var pv1 = ref verts[sl.RenderVertOffset + i1];
                 ref readonly var pv2 = ref verts[sl.RenderVertOffset + i2];
-                Vector3 n0 = RcgaTileGeometry.DecodeOctNormal(pv0.OctNx, pv0.OctNy);
-                if (MathF.Abs(n0.Y) >= 0.25f)
+                Vector3 p0 = tile.DecodePosition(in bh, in pv0);
+                Vector3 p1 = tile.DecodePosition(in bh, in pv1);
+                Vector3 p2 = tile.DecodePosition(in bh, in pv2);
+                Vector3 faceCross = Vector3.Cross(p1 - p0, p2 - p0);
+                float crossLen = faceCross.Length();
+                if (crossLen < 1e-5f)
                 {
                     continue;
                 }
-                float hLen = MathF.Sqrt(n0.X * n0.X + n0.Z * n0.Z);
+                Vector3 faceN = faceCross / crossLen;
+                if (MathF.Abs(faceN.Y) >= 0.25f)
+                {
+                    continue;
+                }
+                float hLen = MathF.Sqrt(faceN.X * faceN.X + faceN.Z * faceN.Z);
                 if (hLen < 1e-4f)
                 {
                     continue;
                 }
-                Vector3 nHoriz = new(n0.X / hLen, 0f, n0.Z / hLen);
-                Vector3 p0 = tile.DecodePosition(in bh, in pv0);
-                Vector3 p1 = tile.DecodePosition(in bh, in pv1);
-                Vector3 p2 = tile.DecodePosition(in bh, in pv2);
-                float dPlane = Vector3.Dot(p0, nHoriz);
+                Vector3 nHoriz = new(faceN.X / hLen, 0f, faceN.Z / hLen);
 
                 int gIdx = -1;
                 for (int gi = 0; gi < groups.Count; gi++)
                 {
                     var g = groups[gi];
-                    if (Vector3.Dot(g.Normal, nHoriz) > 0.990f && MathF.Abs(g.PlaneD - dPlane) < 0.10f)
+                    if (Vector3.Dot(g.Normal, nHoriz) > 0.990f &&
+                        MathF.Abs(Vector3.Dot(p0, g.Normal) - g.PlaneD) < 0.10f &&
+                        MathF.Abs(Vector3.Dot(p1, g.Normal) - g.PlaneD) < 0.10f &&
+                        MathF.Abs(Vector3.Dot(p2, g.Normal) - g.PlaneD) < 0.10f)
                     {
                         gIdx = gi;
                         break;
@@ -972,12 +1005,12 @@ namespace RustToDust.Core
                 }
                 if (gIdx < 0)
                 {
+                    float dPlane = Vector3.Dot((p0 + p1 + p2) * (1f / 3f), nHoriz);
                     Vector3 tu = Vector3.Normalize(Vector3.Cross(Vector3.UnitY, nHoriz));
                     gIdx = groups.Count;
                     groups.Add(new WallPlaneGroup(nHoriz, tu, dPlane));
                 }
 
-                triGroupIds[t] = gIdx;
                 groups[gIdx].AddTri(p0, p1, p2, pv0.MaterialPaletteId == 1 || pv1.MaterialPaletteId == 1 || pv2.MaterialPaletteId == 1);
             }
 
@@ -1018,7 +1051,7 @@ namespace RustToDust.Core
                     continue;
                 }
 
-                // Find opposing inner planar face
+                // Find opposing inner planar face (origin-distance-invariant thickness along ga.Normal)
                 int bestInner = -1;
                 float bestScore = float.PositiveInfinity;
                 float bestThick = 0f;
@@ -1036,7 +1069,7 @@ namespace RustToDust.Core
                     {
                         continue;
                     }
-                    float thick = ga.PlaneD + gb.PlaneD;
+                    float thick = ga.PlaneD - Vector3.Dot(gb.Centroid, ga.Normal);
                     if (thick < 0.22f || thick > 3.50f)
                     {
                         continue;
@@ -1098,28 +1131,19 @@ namespace RustToDust.Core
             }
 
             var segments = segList.ToArray();
+
+            // Assign BOTH RenderTriSegIndex and ColTriSegIndex through the exact same geometric predicate
+            // so visual hiding, Core raycast, and Box3D collision agree on every triangle across Sion.
             var renderTriSegIndex = new sbyte[rTriCount];
             for (int t = 0; t < rTriCount; t++)
             {
-                int gId = triGroupIds[t];
-                sbyte sIdx = gId >= 0 ? outerGroupToSeg[gId] : (sbyte)-1;
-                if (sIdx < 0)
-                {
-                    int i0 = indices[sl.RenderIndexOffset + t * 3];
-                    int i1 = indices[sl.RenderIndexOffset + t * 3 + 1];
-                    int i2 = indices[sl.RenderIndexOffset + t * 3 + 2];
-                    Vector3 p0 = tile.DecodePosition(in bh, in verts[sl.RenderVertOffset + i0]);
-                    Vector3 p1 = tile.DecodePosition(in bh, in verts[sl.RenderVertOffset + i1]);
-                    Vector3 p2 = tile.DecodePosition(in bh, in verts[sl.RenderVertOffset + i2]);
-                    Vector3 faceCross = Vector3.Cross(p1 - p0, p2 - p0);
-                    float crossLen = faceCross.Length();
-                    if (crossLen >= 1e-5f)
-                    {
-                        Vector3 faceN = faceCross / crossLen;
-                        sIdx = FindOwningSegmentForCapTriangle(segments, in p0, in p1, in p2, in faceN);
-                    }
-                }
-                renderTriSegIndex[t] = sIdx;
+                int i0 = indices[sl.RenderIndexOffset + t * 3];
+                int i1 = indices[sl.RenderIndexOffset + t * 3 + 1];
+                int i2 = indices[sl.RenderIndexOffset + t * 3 + 2];
+                Vector3 p0 = tile.DecodePosition(in bh, in verts[sl.RenderVertOffset + i0]);
+                Vector3 p1 = tile.DecodePosition(in bh, in verts[sl.RenderVertOffset + i1]);
+                Vector3 p2 = tile.DecodePosition(in bh, in verts[sl.RenderVertOffset + i2]);
+                renderTriSegIndex[t] = ClassifyZoneTriangleSegment(segments, in p0, in p1, in p2);
             }
 
             var colTriSegIndex = new sbyte[cTriCount];
@@ -1131,51 +1155,149 @@ namespace RustToDust.Core
                 Vector3 p0 = tile.DecodePosition(in bh, in verts[sl.ColVertOffset + i0]);
                 Vector3 p1 = tile.DecodePosition(in bh, in verts[sl.ColVertOffset + i1]);
                 Vector3 p2 = tile.DecodePosition(in bh, in verts[sl.ColVertOffset + i2]);
-                colTriSegIndex[t] = -1;
+                colTriSegIndex[t] = ClassifyZoneTriangleSegment(segments, in p0, in p1, in p2);
+            }
 
-                // Geometric triangle plane check (immune to welded vertex OctNormal averaging on Col meshes).
-                Vector3 triCenter = (p0 + p1 + p2) * (1f / 3f);
-                Vector3 faceCross = Vector3.Cross(p1 - p0, p2 - p0);
-                float crossLen = faceCross.Length();
-                if (crossLen < 1e-5f)
+            // Detect intact neighbor walls meeting each segment's UMin / UMax miter seams so breached endpoint
+            // cells emit matching solid closing miter-end caps across Render, Box3D, and Core raycasts.
+            var segCornerMin = new sbyte[segments.Length];
+            var segCornerMax = new sbyte[segments.Length];
+            Array.Fill(segCornerMin, (sbyte)-2);
+            Array.Fill(segCornerMax, (sbyte)-2);
+
+            for (int si = 0; si < segments.Length; si++)
+            {
+                ref readonly var seg = ref segments[si];
+                float yMid = 0.5f * (seg.YBot + seg.YTop);
+                Vector3 minOut = seg.LocalToWorld(seg.UMin, yMid, 0f);
+                Vector3 minIn = seg.LocalToWorld(seg.UMinInner, yMid, -seg.WallThicknessM);
+                Vector3 maxOut = seg.LocalToWorld(seg.UMax, yMid, 0f);
+                Vector3 maxIn = seg.LocalToWorld(seg.UMaxInner, yMid, -seg.WallThicknessM);
+
+                for (int t = 0; t < rTriCount; t++)
                 {
-                    continue;
-                }
-                Vector3 faceN = faceCross / crossLen;
-                if (MathF.Abs(faceN.Y) < 0.30f)
-                {
-                    for (int si = 0; si < segments.Length; si++)
+                    sbyte owner = renderTriSegIndex[t];
+                    if (owner == si)
                     {
-                        ref readonly var seg = ref segments[si];
-                        float d0 = Vector3.Dot(p0, seg.N_Out);
-                        float d1 = Vector3.Dot(p1, seg.N_Out);
-                        float d2 = Vector3.Dot(p2, seg.N_Out);
-                        float innerD = seg.PlaneD - seg.WallThicknessM;
-                        bool onOuter = MathF.Abs(d0 - seg.PlaneD) < 0.12f && MathF.Abs(d1 - seg.PlaneD) < 0.12f && MathF.Abs(d2 - seg.PlaneD) < 0.12f;
-                        bool onInner = MathF.Abs(d0 - innerD) < 0.12f && MathF.Abs(d1 - innerD) < 0.12f && MathF.Abs(d2 - innerD) < 0.12f;
-                        if (!onOuter && !onInner)
+                        continue;
+                    }
+                    int i0 = indices[sl.RenderIndexOffset + t * 3];
+                    int i1 = indices[sl.RenderIndexOffset + t * 3 + 1];
+                    int i2 = indices[sl.RenderIndexOffset + t * 3 + 2];
+                    Vector3 p0 = tile.DecodePosition(in bh, in verts[sl.RenderVertOffset + i0]);
+                    Vector3 p1 = tile.DecodePosition(in bh, in verts[sl.RenderVertOffset + i1]);
+                    Vector3 p2 = tile.DecodePosition(in bh, in verts[sl.RenderVertOffset + i2]);
+                    Vector3 cross = Vector3.Cross(p1 - p0, p2 - p0);
+                    float len = cross.Length();
+                    if (len < 1e-5f || MathF.Abs(cross.Y / len) >= 0.30f)
+                    {
+                        continue;
+                    }
+                    float minY = MathF.Min(p0.Y, MathF.Min(p1.Y, p2.Y));
+                    float maxY = MathF.Max(p0.Y, MathF.Max(p1.Y, p2.Y));
+                    if (maxY < seg.YBot - 0.15f || minY > seg.YTop + 0.15f)
+                    {
+                        continue;
+                    }
+
+                    if (TouchesSeamEnd(in p0, in p1, in p2, in minOut, in minIn))
+                    {
+                        if (owner >= 0)
                         {
-                            continue;
+                            segCornerMin[si] = owner;
                         }
-                        float tu = Vector3.Dot(triCenter, seg.T_U);
-                        float uLo = onOuter ? seg.UMin : seg.UMinInner;
-                        float uHi = onOuter ? seg.UMax : seg.UMaxInner;
-                        if (tu >= uLo - 0.15f && tu <= uHi + 0.15f &&
-                            triCenter.Y >= seg.YBot - 0.15f && triCenter.Y <= seg.YTop + 0.15f)
+                        else if (segCornerMin[si] == -2)
                         {
-                            colTriSegIndex[t] = (sbyte)si;
-                            break;
+                            segCornerMin[si] = -1;
+                        }
+                    }
+
+                    if (TouchesSeamEnd(in p0, in p1, in p2, in maxOut, in maxIn))
+                    {
+                        if (owner >= 0)
+                        {
+                            segCornerMax[si] = owner;
+                        }
+                        else if (segCornerMax[si] == -2)
+                        {
+                            segCornerMax[si] = -1;
                         }
                     }
                 }
+            }
 
-                if (colTriSegIndex[t] < 0)
+            return new FortressWallZoneData(segments, renderTriSegIndex, colTriSegIndex, segCornerMin, segCornerMax);
+        }
+
+        private static bool TouchesSeamEnd(in Vector3 p0, in Vector3 p1, in Vector3 p2, in Vector3 seamOut, in Vector3 seamIn)
+        {
+            const float TolSq = 0.15f * 0.15f;
+            static bool NearXz(in Vector3 a, in Vector3 b)
+            {
+                float dx = a.X - b.X;
+                float dz = a.Z - b.Z;
+                return dx * dx + dz * dz <= TolSq;
+            }
+            return NearXz(in p0, in seamOut) || NearXz(in p1, in seamOut) || NearXz(in p2, in seamOut) ||
+                   NearXz(in p0, in seamIn) || NearXz(in p1, in seamIn) || NearXz(in p2, in seamIn);
+        }
+
+        private static sbyte ClassifyZoneTriangleSegment(
+            WallBaySegment[] segments,
+            in Vector3 p0,
+            in Vector3 p1,
+            in Vector3 p2)
+        {
+            Vector3 faceCross = Vector3.Cross(p1 - p0, p2 - p0);
+            float crossLen = faceCross.Length();
+            if (crossLen < 1e-5f)
+            {
+                return -1;
+            }
+            Vector3 faceN = faceCross / crossLen;
+            Vector3 triCenter = (p0 + p1 + p2) * (1f / 3f);
+
+            if (MathF.Abs(faceN.Y) < 0.30f)
+            {
+                int bestSeg = -1;
+                float bestPlaneErr = 0.12f;
+                for (int si = 0; si < segments.Length; si++)
                 {
-                    colTriSegIndex[t] = FindOwningSegmentForCapTriangle(segments, in p0, in p1, in p2, in faceN);
+                    ref readonly var seg = ref segments[si];
+                    float nDot = Vector3.Dot(faceN, seg.N_Out);
+                    bool outerFace = nDot > 0.96f;
+                    bool innerFace = nDot < -0.96f;
+                    if (!outerFace && !innerFace)
+                    {
+                        continue;
+                    }
+                    float targetD = outerFace ? seg.PlaneD : (seg.PlaneD - seg.WallThicknessM);
+                    float e0 = MathF.Abs(Vector3.Dot(p0, seg.N_Out) - targetD);
+                    float e1 = MathF.Abs(Vector3.Dot(p1, seg.N_Out) - targetD);
+                    float e2 = MathF.Abs(Vector3.Dot(p2, seg.N_Out) - targetD);
+                    float maxErr = MathF.Max(e0, MathF.Max(e1, e2));
+                    if (maxErr >= 0.12f)
+                    {
+                        continue;
+                    }
+                    float tu = Vector3.Dot(triCenter, seg.T_U);
+                    float uLo = outerFace ? seg.UMin : seg.UMinInner;
+                    float uHi = outerFace ? seg.UMax : seg.UMaxInner;
+                    if (tu >= uLo - 0.15f && tu <= uHi + 0.15f &&
+                        triCenter.Y >= seg.YBot - 0.15f && triCenter.Y <= seg.YTop + 0.15f &&
+                        maxErr < bestPlaneErr)
+                    {
+                        bestPlaneErr = maxErr;
+                        bestSeg = si;
+                    }
+                }
+                if (bestSeg >= 0)
+                {
+                    return (sbyte)bestSeg;
                 }
             }
 
-            return new FortressWallZoneData(segments, renderTriSegIndex, colTriSegIndex);
+            return FindOwningSegmentForCapTriangle(segments, in p0, in p1, in p2, in faceN);
         }
 
         private static sbyte FindOwningSegmentForCapTriangle(
@@ -1528,8 +1650,43 @@ namespace RustToDust.Core
                             }
                         }
                     }
+                    // Emit closing solid miter-end caps on breached endpoint cells where an intact neighbor wall meets the seam
+                    if (zoneData.ShouldEmitMiterCapMin(si, segHasDecomposed) &&
+                        destruction.TryGetWallCellState(new WallCellKey(buildingId, zoneIndex, (byte)si, minCu, cv), out var minEndCell) &&
+                        minEndCell!.MissingCount > 0)
+                    {
+                        Vector3 oBot = seg.LocalToWorld(seg.UMin, cellY0, 0f);
+                        Vector3 iBot = seg.LocalToWorld(seg.UMinInner, cellY0, -seg.WallThicknessM);
+                        Vector3 iTop = seg.LocalToWorld(seg.UMinInner, cellY1, -seg.WallThicknessM);
+                        Vector3 oTop = seg.LocalToWorld(seg.UMin, cellY1, 0f);
+                        EmitCollisionQuadCcw(in oBot, in iBot, in iTop, in oTop, outVerts, outIndices);
+                    }
+                    if (zoneData.ShouldEmitMiterCapMax(si, segHasDecomposed) &&
+                        destruction.TryGetWallCellState(new WallCellKey(buildingId, zoneIndex, (byte)si, maxCu, cv), out var maxEndCell) &&
+                        maxEndCell!.MissingCount > 0)
+                    {
+                        Vector3 iBot = seg.LocalToWorld(seg.UMaxInner, cellY0, -seg.WallThicknessM);
+                        Vector3 oBot = seg.LocalToWorld(seg.UMax, cellY0, 0f);
+                        Vector3 oTop = seg.LocalToWorld(seg.UMax, cellY1, 0f);
+                        Vector3 iTop = seg.LocalToWorld(seg.UMaxInner, cellY1, -seg.WallThicknessM);
+                        EmitCollisionQuadCcw(in iBot, in oBot, in oTop, in iTop, outVerts, outIndices);
+                    }
                 }
             }
+        }
+
+        private static void EmitCollisionQuadCcw(
+            in Vector3 a, in Vector3 b, in Vector3 c, in Vector3 d,
+            List<Vector3> outVerts,
+            List<int> outIndices)
+        {
+            int bv = outVerts.Count;
+            outVerts.Add(a);
+            outVerts.Add(b);
+            outVerts.Add(c);
+            outVerts.Add(d);
+            outIndices.Add(bv); outIndices.Add(bv + 1); outIndices.Add(bv + 2);
+            outIndices.Add(bv); outIndices.Add(bv + 2); outIndices.Add(bv + 3);
         }
 
         private static void EmitCollisionBox(
