@@ -2593,6 +2593,7 @@ public partial class Smoke : Node
         Check(_main.Streets.IsBuilt && _main.Streets.StreetTileCount >= 200,
             $"Expected StreetRenderer built with >= 200 tiles, got built={_main.Streets.IsBuilt} count={_main.Streets.StreetTileCount}");
         Check(_main.Streets.ActiveTileCount > 0, $"Expected > 0 visible street tiles near spawn, got {_main.Streets.ActiveTileCount}");
+        Check(_main.Streets.HasStreetPbr, "Expected StreetRenderer to bind baked 8-layer TerrainPbrLibrary Texture2DArrays");
         Check(_main.Props.IsBuilt && _main.Props.TotalPropCount >= 9000,
             $"Expected WorldPropRenderer built with >= 9000 props, got built={_main.Props.IsBuilt} count={_main.Props.TotalPropCount}");
         Check(_main.WorldCity.IsBuilt, "Expected WorldCityRenderer.IsBuilt == true");
