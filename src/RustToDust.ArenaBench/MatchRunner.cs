@@ -438,8 +438,15 @@ namespace RustToDust.ArenaBench
                 string elimCause = telemetry is not null ? telemetry.EliminationCause[i] : "none";
                 if (!c.Alive && string.Equals(elimCause, "none", StringComparison.Ordinal))
                 {
-                    elimCause = "ring_cutoff";
-                    ringDeaths++;
+                    if (timedOut)
+                    {
+                        elimCause = "timeout";
+                    }
+                    else
+                    {
+                        elimCause = "ring_cutoff";
+                        ringDeaths++;
+                    }
                 }
                 int engHits = telemetry is not null ? telemetry.EngagementHitCount[i] : 0;
                 double meanEngRange = telemetry is not null && engHits > 0

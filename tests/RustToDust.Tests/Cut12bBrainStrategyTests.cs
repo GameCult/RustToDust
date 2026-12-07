@@ -352,6 +352,47 @@ namespace RustToDust.Tests
             Assert.True(avgMs <= 0.25, $"{botId} exceeded 0.25 ms/tick on {mapKind}: {avgMs:F4} ms/tick");
         }
 
+        [Fact]
+        public void BehaviorTreeBrain_CoverBreak_HoldsRetreatWithoutSingleTickOscillation()
+        {
+            using var session = new ArenaSession(seed: 1001, ArenaMapKind.Desert, slot0Human: false, skipInitialDrop: true, recordStepEvents: false);
+            var cfg = new BehaviorTreeStrategyConfig
+            {
+                StrategyId = BotStrategyId.ZoneController,
+                CoverBreakHpRatio = 0.65f,
+                EngageRangeRatio = 0.60f
+            };
+            var recorded = new List<BotDecision>();
+            session.SetBotBrain(0, new RecordingBrain(new BehaviorTreeBrain("bt_cover_test", cfg), recorded));
+
+            // Place enemy directly north (+Z), self facing north at low CoreHp so coverBreak triggers
+            session.SetContenderPose(0, 0f, 0f, yaw: 0f);
+            session.SetContenderPose(1, 0f, 80f, yaw: MathF.PI);
+            for (int i = 2; i < session.State.Contenders.Count; i++)
+            {
+                session.SetContenderPose(i, -650f + i * 8f, -650f);
+            }
+            foreach (var d in session.State.GroundDrops)
+            {
+                d.PickedUp = true;
+            }
+
+            var self = session.State.Contenders[0];
+            float lowHp = self.Grid.MaxCoreHp * 0.30f;
+            self.Grid.ApplyReplicatedDamage(0, 0, 0f, 20f, lowHp, self.Grid.HitSequence + 1);
+            Assert.True(self.Grid.CoreHp / self.Grid.MaxCoreHp < cfg.CoverBreakHpRatio);
+
+            for (int t = 0; t < 10; t++)
+            {
+                session.Step();
+            }
+
+            Assert.Equal(10, recorded.Count);
+            // Under coverBreak (enemy has high CoreHp), bot must hold retreat without firing on ANY of the 10 ticks
+            // (previously BtCooldown returned Failure on ticks 2..10, falling through to combat and firing!).
+            Assert.All(recorded, d => Assert.False(d.Fire));
+        }
+
         private static void AssertDecisionsDiffer(List<BotDecision> a, List<BotDecision> b, string label)
         {
             Assert.Equal(a.Count, b.Count);

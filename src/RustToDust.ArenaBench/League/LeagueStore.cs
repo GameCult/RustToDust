@@ -52,7 +52,7 @@ namespace RustToDust.ArenaBench.League
             int candMatches = candEntry?.Matches ?? 0;
             bool candDq = candEntry?.Disqualified ?? true;
 
-            if (suite != BenchmarkSuite.Eval)
+            if (!string.Equals(candidate.SlotKey, incumbent.SlotKey, StringComparison.Ordinal))
             {
                 return new PromotionVerdict(
                     Promoted: false,
@@ -69,10 +69,11 @@ namespace RustToDust.ArenaBench.League
                     IncumbentElo: incElo,
                     CandidateMatches: candMatches,
                     Disqualified: candDq,
-                    Reason: $"Promotion gate requires held-out Eval suite (32 seeds); received '{suite}'.");
+                    Reason: $"SlotKey mismatch: candidate '{candidate.SlotKey}' cannot challenge incumbent slot '{incumbent.SlotKey}'.");
             }
 
-            if (!strictCpu)
+            if (suite != BenchmarkSuite.Eval ||
+                !string.Equals(evalRun.Metadata.Suite, "eval", StringComparison.OrdinalIgnoreCase))
             {
                 return new PromotionVerdict(
                     Promoted: false,
@@ -89,7 +90,47 @@ namespace RustToDust.ArenaBench.League
                     IncumbentElo: incElo,
                     CandidateMatches: candMatches,
                     Disqualified: candDq,
-                    Reason: "Promotion gate requires StrictCpu=true (<= 0.25 ms/tick budget).");
+                    Reason: $"Promotion gate requires held-out Eval suite (32 seeds); received arg='{suite}', run.Metadata.Suite='{evalRun.Metadata.Suite}'.");
+            }
+
+            if (!string.Equals(evalRun.Metadata.Map, "both", StringComparison.OrdinalIgnoreCase))
+            {
+                return new PromotionVerdict(
+                    Promoted: false,
+                    SlotKey: candidate.SlotKey,
+                    CandidateBotId: candidate.BotId,
+                    IncumbentBotId: incumbent.BotId,
+                    Suite: suite,
+                    StrictCpu: strictCpu,
+                    MinLift: minLift,
+                    CandidateConservativeScore: candCons,
+                    IncumbentConservativeScore: incCons,
+                    ConservativeLift: lift,
+                    CandidateElo: candElo,
+                    IncumbentElo: incElo,
+                    CandidateMatches: candMatches,
+                    Disqualified: candDq,
+                    Reason: $"Promotion gate requires full Eval map mix ('both'); received run.Metadata.Map='{evalRun.Metadata.Map}'.");
+            }
+
+            if (!strictCpu || !evalRun.Metadata.StrictCpu)
+            {
+                return new PromotionVerdict(
+                    Promoted: false,
+                    SlotKey: candidate.SlotKey,
+                    CandidateBotId: candidate.BotId,
+                    IncumbentBotId: incumbent.BotId,
+                    Suite: suite,
+                    StrictCpu: strictCpu && evalRun.Metadata.StrictCpu,
+                    MinLift: minLift,
+                    CandidateConservativeScore: candCons,
+                    IncumbentConservativeScore: incCons,
+                    ConservativeLift: lift,
+                    CandidateElo: candElo,
+                    IncumbentElo: incElo,
+                    CandidateMatches: candMatches,
+                    Disqualified: candDq,
+                    Reason: $"Promotion gate requires StrictCpu=true on both gate and run metadata (arg={strictCpu}, run.Metadata.StrictCpu={evalRun.Metadata.StrictCpu}).");
             }
 
             if (candEntry is null)
@@ -459,6 +500,30 @@ namespace RustToDust.ArenaBench.League
             {
                 throw new InvalidOperationException(
                     $"Candidate botId '{candidate.BotId}' collides with active incumbent '{incumbent.BotId}'. Assign a new revision botId.");
+            }
+
+            // Prevent candidate BotId from hijacking any frozen anchor, calibration bot, or another champion slot
+            if (string.Equals(candidate.BotId, "passive_idle", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    $"Candidate botId '{candidate.BotId}' is reserved for calibration bot 'passive_idle'.");
+            }
+            foreach (var entry in BotRegistry.AllEntries)
+            {
+                if ((entry.IsFrozenAnchor || entry.IsCalibration || string.Equals(entry.Id, BotRegistry.BaselineBotId, StringComparison.Ordinal)) &&
+                    string.Equals(candidate.BotId, entry.Id, StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException(
+                        $"Candidate botId '{candidate.BotId}' collides with reserved anchor/calibration bot '{entry.Id}'. Assign a unique revision botId.");
+                }
+            }
+            foreach (var otherSlot in roster.Champions.Values)
+            {
+                if (string.Equals(candidate.BotId, otherSlot.BotId, StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException(
+                        $"Candidate botId '{candidate.BotId}' collides with active champion '{otherSlot.BotId}' in slot '{otherSlot.SlotKey}'. Assign a unique revision botId.");
+                }
             }
 
             string stamp = DateTime.UtcNow.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);

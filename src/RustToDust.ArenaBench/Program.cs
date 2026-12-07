@@ -277,6 +277,20 @@ namespace RustToDust.ArenaBench
                 return 1;
             }
 
+            if (promote)
+            {
+                if (minMatches < PromotionGate.DefaultMinEvalMatches)
+                {
+                    Console.Error.WriteLine($"Error: --promote requires --min-matches >= {PromotionGate.DefaultMinEvalMatches} (got {minMatches}).");
+                    return 1;
+                }
+                if (map != MapSelection.Both)
+                {
+                    Console.Error.WriteLine($"Error: --promote requires full Eval map mix (--map both); partial map '{map}' is forbidden.");
+                    return 1;
+                }
+            }
+
             try
             {
                 var candidate = LeagueStore.LoadCandidateFile(candidatePath);

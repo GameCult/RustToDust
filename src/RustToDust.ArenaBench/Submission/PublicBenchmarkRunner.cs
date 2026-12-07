@@ -1,17 +1,21 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
+using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using System.Threading;
 using RustToDust.ArenaBench.League;
 using RustToDust.ArenaBots;
 using RustToDust.Core.Bots;
@@ -31,6 +35,10 @@ namespace RustToDust.ArenaBench.Submission
 
     public static class BotSourceAuditor
     {
+        private static readonly Regex UnicodeEscapePattern = new(
+            @"\\u([0-9a-fA-F]{4})|\\U([0-9a-fA-F]{8})",
+            RegexOptions.CultureInvariant);
+
         private static readonly (string Name, Regex Pattern)[] ForbiddenSourceRules =
         {
             ("MatchState", new Regex(@"\bMatchState\b", RegexOptions.CultureInvariant)),
@@ -39,12 +47,13 @@ namespace RustToDust.ArenaBench.Submission
             ("ContenderState", new Regex(@"\bContenderState\b", RegexOptions.CultureInvariant)),
             ("System.Reflection", new Regex(@"System\.Reflection", RegexOptions.CultureInvariant)),
             ("System.Runtime.CompilerServices.Unsafe", new Regex(@"System\.Runtime\.CompilerServices\.Unsafe|\bUnsafe\.", RegexOptions.CultureInvariant)),
-            ("System.IO", new Regex(@"\bSystem\.IO\b|\bFile\.\w+|\bDirectory\.\w+|\bFileStream\b", RegexOptions.CultureInvariant)),
+            ("System.Runtime.Loader", new Regex(@"System\.Runtime\.Loader|\bAssemblyLoadContext\b", RegexOptions.CultureInvariant)),
+            ("System.IO", new Regex(@"\bSystem\.IO\b|\bFile\.\w+|\bDirectory\.\w+|\bFileStream\b|\bStreamReader\b|\bStreamWriter\b|\bFileInfo\b|\bDirectoryInfo\b|\bBinaryReader\b|\bBinaryWriter\b|\bMemoryMappedFile\b", RegexOptions.CultureInvariant)),
             ("System.Net", new Regex(@"\bSystem\.Net\b|\bHttpClient\b|\bWebClient\b|\bSocket\b", RegexOptions.CultureInvariant)),
             ("System.Diagnostics.Process", new Regex(@"System\.Diagnostics\.Process|\bProcess\.Start\b|\bProcessStartInfo\b", RegexOptions.CultureInvariant)),
-            ("Native Interop (DllImport/LibraryImport/Marshal)", new Regex(@"\bDllImport\b|\bLibraryImport\b|\bSystem\.Runtime\.InteropServices\b|\bMarshal\.", RegexOptions.CultureInvariant)),
+            ("Native Interop (DllImport/LibraryImport/UnmanagedCallersOnly/Marshal)", new Regex(@"\bDllImport\b|\bLibraryImport\b|\bUnmanagedCallersOnly\b|\bSystem\.Runtime\.InteropServices\b|\bMarshal\.", RegexOptions.CultureInvariant)),
             ("unsafe code / pointers", new Regex(@"\bunsafe\b|\bfixed\s*\(", RegexOptions.CultureInvariant)),
-            ("AppDomain / AssemblyLoadContext / Environment.Exit", new Regex(@"\bAppDomain\b|\bAssemblyLoadContext\b|\bEnvironment\.Exit\b", RegexOptions.CultureInvariant))
+            ("AppDomain / Environment / Microsoft.Win32", new Regex(@"\bAppDomain\b|\bEnvironment\.\w+|\bMicrosoft\.Win32\b", RegexOptions.CultureInvariant))
         };
 
         private static readonly HashSet<string> ForbiddenAssemblyRefs = new(StringComparer.OrdinalIgnoreCase)
@@ -58,7 +67,14 @@ namespace RustToDust.ArenaBench.Submission
             "System.Net.Http",
             "System.Net.Sockets",
             "System.Net.Primitives",
-            "System.Diagnostics.Process"
+            "System.Net.Requests",
+            "System.Net.WebClient",
+            "System.Diagnostics.Process",
+            "System.IO.FileSystem",
+            "System.IO.FileSystem.Watcher",
+            "System.IO.MemoryMappedFiles",
+            "System.IO.Pipes",
+            "Microsoft.Win32.Registry"
         };
 
         private static readonly string[] ForbiddenTypeRefPrefixes =
@@ -66,17 +82,22 @@ namespace RustToDust.ArenaBench.Submission
             "RustToDust.Core.MatchState",
             "RustToDust.Core.ContenderState",
             "RustToDust.Ymir.",
-            "Ymir.Box3D.",
+            "Ymir.",
+            "RustToDust.Net.",
+            "RustToDust.Server.",
+            "RustToDust.Directory.",
+            "RustToDust.ArenaBench.",
             "System.Reflection.",
             "System.Runtime.CompilerServices.Unsafe",
-            "System.Runtime.InteropServices.DllImport",
-            "System.Runtime.InteropServices.LibraryImport",
-            "System.Runtime.InteropServices.Marshal",
-            "System.IO.File",
-            "System.IO.Directory",
-            "System.IO.FileStream",
+            "System.Runtime.InteropServices.",
+            "System.Runtime.Loader.",
+            "System.IO.",
             "System.Net.",
-            "System.Diagnostics.Process"
+            "System.Diagnostics.Process",
+            "System.Environment",
+            "System.AppDomain",
+            "System.Security.UnverifiableCodeAttribute",
+            "Microsoft.Win32."
         };
 
         private static readonly HashSet<string> AllowedReflectionMetadataAttributes = new(StringComparer.Ordinal)
@@ -91,8 +112,44 @@ namespace RustToDust.ArenaBench.Submission
             "System.Reflection.AssemblyProductAttribute",
             "System.Reflection.AssemblyTitleAttribute",
             "System.Reflection.AssemblyTrademarkAttribute",
-            "System.Reflection.AssemblyVersionAttribute"
+            "System.Reflection.AssemblyVersionAttribute",
+            // Emitted automatically by C# for `in` / `out` / optional parameters (e.g. `in BotObservation`)
+            "System.Runtime.InteropServices.InAttribute",
+            "System.Runtime.InteropServices.OutAttribute",
+            "System.Runtime.InteropServices.OptionalAttribute"
         };
+
+        private static readonly HashSet<string> ForbiddenCustomAttributes = new(StringComparer.Ordinal)
+        {
+            "System.Security.UnverifiableCodeAttribute",
+            "System.Runtime.InteropServices.DllImportAttribute",
+            "System.Runtime.InteropServices.LibraryImportAttribute",
+            "System.Runtime.InteropServices.UnmanagedCallersOnlyAttribute"
+        };
+
+        /// <summary>
+        /// Decodes C# \uXXXX and \UXXXXXXXX identifier escape sequences so obfuscated
+        /// identifiers like System.\u0049O.StreamReader cannot bypass source auditing.
+        /// </summary>
+        public static string NormalizeCSharpUnicodeEscapes(string sourceText)
+        {
+            if (string.IsNullOrEmpty(sourceText) || !sourceText.Contains('\\'))
+            {
+                return sourceText;
+            }
+
+            return UnicodeEscapePattern.Replace(sourceText, static match =>
+            {
+                string hex = match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value;
+                if (int.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int codePoint) &&
+                    codePoint >= 0 && codePoint <= 0x10FFFF &&
+                    (codePoint < 0xD800 || codePoint > 0xDFFF))
+                {
+                    return char.ConvertFromUtf32(codePoint);
+                }
+                return match.Value;
+            });
+        }
 
         public static IReadOnlyList<string> InspectSourceText(string sourceText)
         {
@@ -103,9 +160,10 @@ namespace RustToDust.ArenaBench.Submission
                 return violations;
             }
 
+            string normalized = NormalizeCSharpUnicodeEscapes(sourceText);
             foreach (var (name, pattern) in ForbiddenSourceRules)
             {
-                if (pattern.IsMatch(sourceText))
+                if (pattern.IsMatch(sourceText) || pattern.IsMatch(normalized))
                 {
                     violations.Add($"Forbidden API/symbol detected: {name}");
                 }
@@ -140,6 +198,9 @@ namespace RustToDust.ArenaBench.Submission
             }
 
             var reader = peReader.GetMetadataReader();
+            var sigProvider = new PointerDetectingTypeProvider();
+
+            // 1. Assembly references
             foreach (var handle in reader.AssemblyReferences)
             {
                 var aref = reader.GetAssemblyReference(handle);
@@ -150,12 +211,11 @@ namespace RustToDust.ArenaBench.Submission
                 }
             }
 
+            // 2. Type references (broad namespace & internal engine type blocks)
             foreach (var handle in reader.TypeReferences)
             {
                 var tref = reader.GetTypeReference(handle);
-                string ns = reader.GetString(tref.Namespace);
-                string name = reader.GetString(tref.Name);
-                string fullName = string.IsNullOrEmpty(ns) ? name : $"{ns}.{name}";
+                string fullName = FormatTypeRefName(reader, tref);
                 if (AllowedReflectionMetadataAttributes.Contains(fullName))
                 {
                     continue;
@@ -171,6 +231,95 @@ namespace RustToDust.ArenaBench.Submission
                 }
             }
 
+            // 3. Custom attributes (UnverifiableCode, DllImport, LibraryImport, UnmanagedCallersOnly)
+            foreach (var caHandle in reader.CustomAttributes)
+            {
+                var ca = reader.GetCustomAttribute(caHandle);
+                string attrTypeName = ResolveAttributeTypeName(reader, ca.Constructor);
+                if (!string.IsNullOrEmpty(attrTypeName) && ForbiddenCustomAttributes.Contains(attrTypeName))
+                {
+                    violations.Add($"Forbidden custom attribute: '{attrTypeName}'.");
+                }
+            }
+
+            // 4. Method definitions: P/Invoke flags, MethodImport table, and pointer/fn-pointer signatures
+            foreach (var methodHandle in reader.MethodDefinitions)
+            {
+                var mdef = reader.GetMethodDefinition(methodHandle);
+                string methodName = reader.GetString(mdef.Name);
+                if ((mdef.Attributes & MethodAttributes.PinvokeImpl) != 0)
+                {
+                    violations.Add($"Forbidden P/Invoke method definition: '{methodName}'.");
+                }
+                else
+                {
+                    var import = mdef.GetImport();
+                    if (!import.Name.IsNil)
+                    {
+                        violations.Add($"Forbidden native MethodImport on '{methodName}'.");
+                    }
+                }
+
+                if (MethodSignatureContainsPointer(reader, mdef.Signature, sigProvider))
+                {
+                    violations.Add($"Forbidden pointer/function-pointer signature in method '{methodName}'.");
+                }
+            }
+
+            // 5. Field definitions: pointer/function-pointer field types
+            foreach (var fieldHandle in reader.FieldDefinitions)
+            {
+                var fdef = reader.GetFieldDefinition(fieldHandle);
+                string fieldName = reader.GetString(fdef.Name);
+                try
+                {
+                    if (fdef.DecodeSignature(sigProvider, genericContext: null))
+                    {
+                        violations.Add($"Forbidden pointer/function-pointer type on field '{fieldName}'.");
+                    }
+                }
+                catch (BadImageFormatException)
+                {
+                    violations.Add($"Unverifiable or malformed field signature on '{fieldName}'.");
+                }
+            }
+
+            // 6. Standalone signatures: catches unsafe local pointer variables (int* p) and calli function pointers
+            int standaloneSigCount = reader.GetTableRowCount(TableIndex.StandAloneSig);
+            for (int row = 1; row <= standaloneSigCount; row++)
+            {
+                var sigHandle = MetadataTokens.StandaloneSignatureHandle(row);
+                var ssig = reader.GetStandaloneSignature(sigHandle);
+                var kind = ssig.GetKind();
+                try
+                {
+                    if (kind == StandaloneSignatureKind.LocalVariables)
+                    {
+                        var locals = ssig.DecodeLocalSignature(sigProvider, genericContext: null);
+                        for (int i = 0; i < locals.Length; i++)
+                        {
+                            if (locals[i])
+                            {
+                                violations.Add("Forbidden unsafe pointer/function-pointer local variable detected in IL metadata.");
+                                break;
+                            }
+                        }
+                    }
+                    else if (kind == StandaloneSignatureKind.Method)
+                    {
+                        var msig = ssig.DecodeMethodSignature(sigProvider, genericContext: null);
+                        if (msig.ReturnType || AnyTrue(msig.ParameterTypes))
+                        {
+                            violations.Add("Forbidden pointer/function-pointer standalone method signature (calli) detected.");
+                        }
+                    }
+                }
+                catch (BadImageFormatException)
+                {
+                    violations.Add("Unverifiable or malformed standalone signature detected in assembly.");
+                }
+            }
+
             return violations;
         }
 
@@ -180,6 +329,90 @@ namespace RustToDust.ArenaBench.Submission
             if (violations.Count > 0)
             {
                 throw new BotAuditViolationException(violations);
+            }
+        }
+
+        private static bool MethodSignatureContainsPointer(
+            MetadataReader reader,
+            BlobHandle signatureHandle,
+            PointerDetectingTypeProvider provider)
+        {
+            try
+            {
+                var blob = reader.GetBlobReader(signatureHandle);
+                var decoder = new SignatureDecoder<bool, object?>(provider, reader, genericContext: null);
+                var sig = decoder.DecodeMethodSignature(ref blob);
+                return sig.ReturnType || AnyTrue(sig.ParameterTypes);
+            }
+            catch (BadImageFormatException)
+            {
+                return true;
+            }
+        }
+
+        private static bool AnyTrue(ImmutableArray<bool> items)
+        {
+            for (int i = 0; i < items.Length; i++)
+            {
+                if (items[i]) return true;
+            }
+            return false;
+        }
+
+        private static string FormatTypeRefName(MetadataReader reader, TypeReference tref)
+        {
+            string ns = reader.GetString(tref.Namespace);
+            string name = reader.GetString(tref.Name);
+            return string.IsNullOrEmpty(ns) ? name : $"{ns}.{name}";
+        }
+
+        private static string ResolveAttributeTypeName(MetadataReader reader, EntityHandle ctorHandle)
+        {
+            if (ctorHandle.Kind == HandleKind.MemberReference)
+            {
+                var mref = reader.GetMemberReference((MemberReferenceHandle)ctorHandle);
+                if (mref.Parent.Kind == HandleKind.TypeReference)
+                {
+                    return FormatTypeRefName(reader, reader.GetTypeReference((TypeReferenceHandle)mref.Parent));
+                }
+                if (mref.Parent.Kind == HandleKind.TypeDefinition)
+                {
+                    var tdef = reader.GetTypeDefinition((TypeDefinitionHandle)mref.Parent);
+                    string ns = reader.GetString(tdef.Namespace);
+                    string name = reader.GetString(tdef.Name);
+                    return string.IsNullOrEmpty(ns) ? name : $"{ns}.{name}";
+                }
+            }
+            else if (ctorHandle.Kind == HandleKind.MethodDefinition)
+            {
+                var mdef = reader.GetMethodDefinition((MethodDefinitionHandle)ctorHandle);
+                var tdef = reader.GetTypeDefinition(mdef.GetDeclaringType());
+                string ns = reader.GetString(tdef.Namespace);
+                string name = reader.GetString(tdef.Name);
+                return string.IsNullOrEmpty(ns) ? name : $"{ns}.{name}";
+            }
+            return string.Empty;
+        }
+
+        private sealed class PointerDetectingTypeProvider : ISignatureTypeProvider<bool, object?>
+        {
+            public bool GetArrayType(bool elementType, ArrayShape shape) => elementType;
+            public bool GetByReferenceType(bool elementType) => elementType;
+            public bool GetFunctionPointerType(MethodSignature<bool> signature) => true;
+            public bool GetGenericInstantiation(bool genericType, ImmutableArray<bool> typeArguments) => genericType || AnyTrue(typeArguments);
+            public bool GetGenericMethodParameter(object? genericContext, int index) => false;
+            public bool GetGenericTypeParameter(object? genericContext, int index) => false;
+            public bool GetModifiedType(bool modifier, bool unmodifiedType, bool isRequired) => modifier || unmodifiedType;
+            public bool GetPinnedType(bool elementType) => elementType;
+            public bool GetPointerType(bool elementType) => true;
+            public bool GetPrimitiveType(PrimitiveTypeCode typeCode) => false;
+            public bool GetSZArrayType(bool elementType) => elementType;
+            public bool GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind) => false;
+            public bool GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind) => false;
+            public bool GetTypeFromSpecification(MetadataReader reader, object? genericContext, TypeSpecificationHandle handle, byte rawTypeKind)
+            {
+                var spec = reader.GetTypeSpecification(handle);
+                return spec.DecodeSignature(this, genericContext);
             }
         }
     }
@@ -240,10 +473,11 @@ namespace RustToDust.ArenaBench.Submission
 
             string sourceSha256 = ComputeSha256Hex(sourcePath);
             string? tempBuildDir = null;
-            string dllToLoad;
+            WeakReference? alcWeakRef = null;
 
             try
             {
+                string dllToLoad;
                 if (hasCs)
                 {
                     string sourceText = File.ReadAllText(sourcePath, Encoding.UTF8);
@@ -257,150 +491,189 @@ namespace RustToDust.ArenaBench.Submission
 
                 BotSourceAuditor.AuditAssembly(dllToLoad);
 
-                var loadContext = new IsolatedBotLoadContext(dllToLoad);
-                try
-                {
-                    Assembly asm = loadContext.LoadFromAssemblyPath(dllToLoad);
-                    Type brainType = ResolveSingleBrainType(asm);
-                    IBotBrain probe = (IBotBrain)Activator.CreateInstance(brainType)!;
-                    string resolvedBotId = !string.IsNullOrWhiteSpace(options.BotIdOverride)
-                        ? options.BotIdOverride!
-                        : probe.Id;
-
-                    if (!BotRegistry.IsValidBotId(resolvedBotId))
-                    {
-                        throw new ArgumentException(
-                            $"Submission botId '{resolvedBotId}' is invalid; must match ^[a-z0-9_]+$.");
-                    }
-
-                    // Prevent colliding with frozen anchor IDs
-                    foreach (string anchorId in FrozenAnchorRoster.DefaultAnchorIds)
-                    {
-                        if (string.Equals(resolvedBotId, anchorId, StringComparison.Ordinal))
-                        {
-                            throw new InvalidOperationException(
-                                $"Submission botId '{resolvedBotId}' collides with frozen anchor bot '{anchorId}'. Choose a unique --bot-id.");
-                        }
-                    }
-
-                    var competitors = new List<string>(FrozenAnchorRoster.DefaultAnchorIds.Count + 1) { resolvedBotId };
-                    competitors.AddRange(FrozenAnchorRoster.DefaultAnchorIds);
-
-                    string stamp = DateTime.UtcNow.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
-                    string submissionId = $"sub_{options.Track.ToString().ToLowerInvariant()}_{resolvedBotId}_{stamp}";
-                    string outDir = !string.IsNullOrWhiteSpace(options.OutputDir)
-                        ? Path.GetFullPath(options.OutputDir!)
-                        : Path.Combine(Path.GetTempPath(), "RustToDust", "ArenaBench", "Submissions", submissionId);
-                    Directory.CreateDirectory(outDir);
-
-                    string runJsonPath = Path.Combine(outDir, "benchmark_run.json");
-                    string ndjsonPath = Path.Combine(outDir, "matches.ndjson");
-
-                    var benchOptions = new ArenaBenchOptions
-                    {
-                        Suite = options.Suite,
-                        Mode = options.Mode,
-                        Map = options.Map,
-                        WithDrop = options.WithDrop,
-                        Mirrors = Math.Max(1, options.Mirrors),
-                        MaxSeconds = options.MaxSeconds,
-                        Threads = options.Threads > 0 ? options.Threads : Environment.ProcessorCount,
-                        StrictCpu = true,
-                        CpuBudgetMs = options.CpuBudgetMs,
-                        WriteJsonArtifact = true,
-                        OutputJsonPath = runJsonPath,
-                        TelemetryNdjsonPath = ndjsonPath,
-                        RunId = submissionId
-                    };
-
-                    var metaOverrides = new Dictionary<string, (string Arch, string Strat)>(StringComparer.Ordinal)
-                    {
-                        [resolvedBotId] = ("external_submission", options.Track.ToString().ToLowerInvariant())
-                    };
-
-                    var runResult = ArenaBenchRunner.Run(
-                        benchOptions,
-                        explicitBotIds: competitors,
-                        customBrainFactory: id => string.Equals(id, resolvedBotId, StringComparison.Ordinal)
-                            ? (IBotBrain)Activator.CreateInstance(brainType)!
-                            : BotRegistry.Create(id),
-                        botMetaOverrides: metaOverrides);
-
-                    LeaderboardEntry? subEntry = null;
-                    for (int i = 0; i < runResult.Leaderboard.Count; i++)
-                    {
-                        if (string.Equals(runResult.Leaderboard[i].BotId, resolvedBotId, StringComparison.Ordinal))
-                        {
-                            subEntry = runResult.Leaderboard[i];
-                            break;
-                        }
-                    }
-
-                    if (subEntry is null)
-                    {
-                        throw new InvalidOperationException($"Submission '{resolvedBotId}' missing from leaderboard.");
-                    }
-
-                    string reportJsonPath = Path.Combine(outDir, "submission_report.json");
-                    string cardMdPath = Path.Combine(outDir, "submission_card.md");
-
-                    var report = new BenchmarkSubmissionReport(
-                        SubmissionId: submissionId,
-                        BotId: resolvedBotId,
-                        Track: options.Track,
-                        SourcePath: sourcePath,
-                        SourceKind: hasCs ? "cs" : "dll",
-                        SourceSha256: sourceSha256,
-                        Suite: options.Suite.ToString().ToLowerInvariant(),
-                        TimestampUtc: DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
-                        Elo: subEntry.Elo,
-                        Uncertainty95: subEntry.Uncertainty95,
-                        Mu: subEntry.Mu,
-                        Sigma: subEntry.Sigma,
-                        ConservativeScore: subEntry.ConservativeScore,
-                        Rank: subEntry.Rank,
-                        TotalCompetitors: runResult.Leaderboard.Count,
-                        WinPct: subEntry.WinPct,
-                        Top3Pct: subEntry.Top3Pct,
-                        KillsPerMatch: subEntry.KillsPerMatch,
-                        AvgDamageDealt: subEntry.AvgDamageDealt,
-                        AvgDamageTaken: subEntry.AvgDamageTaken,
-                        AvgHeatStalls: subEntry.AvgHeatStalls,
-                        AvgSalvagePickups: subEntry.AvgSalvagePickups,
-                        RingDeathPct: subEntry.RingDeathPct,
-                        AvgEngagementRangeM: subEntry.AvgEngagementRangeM,
-                        AvgCpuMsPerTick: subEntry.AvgCpuMsPerTick,
-                        MaxTickMs: subEntry.MaxTickMs,
-                        Disqualified: subEntry.Disqualified,
-                        Status: subEntry.Status,
-                        AnchorBots: FrozenAnchorRoster.DefaultAnchorIds,
-                        JsonPath: reportJsonPath,
-                        MarkdownPath: cardMdPath,
-                        TelemetryNdjsonPath: runResult.TelemetryNdjsonPath);
-
-                    File.WriteAllText(reportJsonPath, JsonSerializer.Serialize(report, PrettyJson), Utf8NoBom);
-                    File.WriteAllText(cardMdPath, FormatSubmissionCardMarkdown(report, runResult), Utf8NoBom);
-
-                    return report;
-                }
-                finally
-                {
-                    loadContext.Unload();
-                }
+                var (report, weakRef) = ExecuteInIsolatedContext(
+                    options,
+                    dllToLoad,
+                    sourcePath,
+                    hasCs,
+                    sourceSha256);
+                alcWeakRef = weakRef;
+                return report;
             }
             finally
             {
-                if (!string.IsNullOrEmpty(tempBuildDir) && Directory.Exists(tempBuildDir))
+                if (alcWeakRef is not null)
                 {
-                    try
+                    for (int i = 0; i < 6 && alcWeakRef.IsAlive; i++)
                     {
-                        Directory.Delete(tempBuildDir, recursive: true);
-                    }
-                    catch
-                    {
-                        // Best-effort temp cleanup
+                        GC.Collect();
+                        GC.WaitForPendingFinalizers();
+                        GC.Collect();
                     }
                 }
+
+                if (!string.IsNullOrEmpty(tempBuildDir) && Directory.Exists(tempBuildDir))
+                {
+                    for (int attempt = 0; attempt < 6 && Directory.Exists(tempBuildDir); attempt++)
+                    {
+                        try
+                        {
+                            Directory.Delete(tempBuildDir, recursive: true);
+                            break;
+                        }
+                        catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < 5)
+                        {
+                            GC.Collect();
+                            GC.WaitForPendingFinalizers();
+                            Thread.Sleep(25);
+                        }
+                    }
+                }
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static (BenchmarkSubmissionReport Report, WeakReference AlcWeakRef) ExecuteInIsolatedContext(
+            SubmissionOptions options,
+            string dllToLoad,
+            string sourcePath,
+            bool hasCs,
+            string sourceSha256)
+        {
+            var loadContext = new IsolatedBotLoadContext(dllToLoad);
+            var weakRef = new WeakReference(loadContext, trackResurrection: true);
+            try
+            {
+                Assembly asm;
+                using (var dllBytes = new MemoryStream(File.ReadAllBytes(dllToLoad)))
+                {
+                    asm = loadContext.LoadFromStream(dllBytes);
+                }
+
+                Type brainType = ResolveSingleBrainType(asm);
+                IBotBrain probe = (IBotBrain)Activator.CreateInstance(brainType)!;
+                string resolvedBotId = !string.IsNullOrWhiteSpace(options.BotIdOverride)
+                    ? options.BotIdOverride!
+                    : probe.Id;
+
+                if (!BotRegistry.IsValidBotId(resolvedBotId))
+                {
+                    throw new ArgumentException(
+                        $"Submission botId '{resolvedBotId}' is invalid; must match ^[a-z0-9_]+$.");
+                }
+
+                foreach (string anchorId in FrozenAnchorRoster.DefaultAnchorIds)
+                {
+                    if (string.Equals(resolvedBotId, anchorId, StringComparison.Ordinal))
+                    {
+                        throw new InvalidOperationException(
+                            $"Submission botId '{resolvedBotId}' collides with frozen anchor bot '{anchorId}'. Choose a unique --bot-id.");
+                    }
+                }
+
+                var competitors = new List<string>(FrozenAnchorRoster.DefaultAnchorIds.Count + 1) { resolvedBotId };
+                competitors.AddRange(FrozenAnchorRoster.DefaultAnchorIds);
+
+                string stamp = DateTime.UtcNow.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
+                string submissionId = $"sub_{options.Track.ToString().ToLowerInvariant()}_{resolvedBotId}_{stamp}";
+                string outDir = !string.IsNullOrWhiteSpace(options.OutputDir)
+                    ? Path.GetFullPath(options.OutputDir!)
+                    : Path.Combine(Path.GetTempPath(), "RustToDust", "ArenaBench", "Submissions", submissionId);
+                Directory.CreateDirectory(outDir);
+
+                string runJsonPath = Path.Combine(outDir, "benchmark_run.json");
+                string ndjsonPath = Path.Combine(outDir, "matches.ndjson");
+
+                var benchOptions = new ArenaBenchOptions
+                {
+                    Suite = options.Suite,
+                    Mode = options.Mode,
+                    Map = options.Map,
+                    WithDrop = options.WithDrop,
+                    Mirrors = Math.Max(1, options.Mirrors),
+                    MaxSeconds = options.MaxSeconds,
+                    Threads = options.Threads > 0 ? options.Threads : Environment.ProcessorCount,
+                    StrictCpu = true,
+                    CpuBudgetMs = options.CpuBudgetMs,
+                    WriteJsonArtifact = true,
+                    OutputJsonPath = runJsonPath,
+                    TelemetryNdjsonPath = ndjsonPath,
+                    RunId = submissionId
+                };
+
+                var metaOverrides = new Dictionary<string, (string Arch, string Strat)>(StringComparer.Ordinal)
+                {
+                    [resolvedBotId] = ("external_submission", options.Track.ToString().ToLowerInvariant())
+                };
+
+                var runResult = ArenaBenchRunner.Run(
+                    benchOptions,
+                    explicitBotIds: competitors,
+                    customBrainFactory: id => string.Equals(id, resolvedBotId, StringComparison.Ordinal)
+                        ? (IBotBrain)Activator.CreateInstance(brainType)!
+                        : BotRegistry.Create(id),
+                    botMetaOverrides: metaOverrides);
+
+                LeaderboardEntry? subEntry = null;
+                for (int i = 0; i < runResult.Leaderboard.Count; i++)
+                {
+                    if (string.Equals(runResult.Leaderboard[i].BotId, resolvedBotId, StringComparison.Ordinal))
+                    {
+                        subEntry = runResult.Leaderboard[i];
+                        break;
+                    }
+                }
+
+                if (subEntry is null)
+                {
+                    throw new InvalidOperationException($"Submission '{resolvedBotId}' missing from leaderboard.");
+                }
+
+                string reportJsonPath = Path.Combine(outDir, "submission_report.json");
+                string cardMdPath = Path.Combine(outDir, "submission_card.md");
+
+                var report = new BenchmarkSubmissionReport(
+                    SubmissionId: submissionId,
+                    BotId: resolvedBotId,
+                    Track: options.Track,
+                    SourcePath: sourcePath,
+                    SourceKind: hasCs ? "cs" : "dll",
+                    SourceSha256: sourceSha256,
+                    Suite: options.Suite.ToString().ToLowerInvariant(),
+                    TimestampUtc: DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                    Elo: subEntry.Elo,
+                    Uncertainty95: subEntry.Uncertainty95,
+                    Mu: subEntry.Mu,
+                    Sigma: subEntry.Sigma,
+                    ConservativeScore: subEntry.ConservativeScore,
+                    Rank: subEntry.Rank,
+                    TotalCompetitors: runResult.Leaderboard.Count,
+                    WinPct: subEntry.WinPct,
+                    Top3Pct: subEntry.Top3Pct,
+                    KillsPerMatch: subEntry.KillsPerMatch,
+                    AvgDamageDealt: subEntry.AvgDamageDealt,
+                    AvgDamageTaken: subEntry.AvgDamageTaken,
+                    AvgHeatStalls: subEntry.AvgHeatStalls,
+                    AvgSalvagePickups: subEntry.AvgSalvagePickups,
+                    RingDeathPct: subEntry.RingDeathPct,
+                    AvgEngagementRangeM: subEntry.AvgEngagementRangeM,
+                    AvgCpuMsPerTick: subEntry.AvgCpuMsPerTick,
+                    MaxTickMs: subEntry.MaxTickMs,
+                    Disqualified: subEntry.Disqualified,
+                    Status: subEntry.Status,
+                    AnchorBots: FrozenAnchorRoster.DefaultAnchorIds,
+                    JsonPath: reportJsonPath,
+                    MarkdownPath: cardMdPath,
+                    TelemetryNdjsonPath: runResult.TelemetryNdjsonPath);
+
+                File.WriteAllText(reportJsonPath, JsonSerializer.Serialize(report, PrettyJson), Utf8NoBom);
+                File.WriteAllText(cardMdPath, FormatSubmissionCardMarkdown(report, runResult), Utf8NoBom);
+
+                return (report, weakRef);
+            }
+            finally
+            {
+                loadContext.Unload();
             }
         }
 

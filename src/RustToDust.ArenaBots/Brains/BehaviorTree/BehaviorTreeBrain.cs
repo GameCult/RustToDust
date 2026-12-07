@@ -74,6 +74,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
 
         // Mutable persistent BT state
         public float PeekCommitTimer;
+        public float CoverBreakTimer;
         public float StrafeSign = 1f;
         public float StrafeTimer;
 
@@ -275,6 +276,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
             _root.Reset();
             _bb.ThermalPaused = false;
             _bb.PeekCommitTimer = 0f;
+            _bb.CoverBreakTimer = 0f;
             _bb.StrafeSign = ((slotId ^ matchSeed) & 1) == 0 ? 1f : -1f;
             _bb.StrafeTimer = 2.0f + (slotId % 3) * 0.35f;
         }
@@ -286,6 +288,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
             {
                 _root.Reset();
                 _bb.PeekCommitTimer = 0f;
+                _bb.CoverBreakTimer = 0f;
             }
 
             if (obs.Self.InDropPod)
@@ -406,6 +409,10 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
             if (_bb.PeekCommitTimer > 0f)
             {
                 _bb.PeekCommitTimer = MathF.Max(0f, _bb.PeekCommitTimer - dt);
+            }
+            if (_bb.CoverBreakTimer > 0f)
+            {
+                _bb.CoverBreakTimer = MathF.Max(0f, _bb.CoverBreakTimer - dt);
             }
 
             // Reset per-tick outputs
@@ -612,9 +619,14 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 }));
 
             var coverBreak = new BtSequence(
-                new BtCondition(bb => bb.HasTarget && (bb.SelfCoreHpRatio <= cfg.CoverBreakHpRatio || bb.ThermalPaused) && bb.PeekCommitTimer <= 0f),
-                new BtCooldown(0.4f, new BtAction(bb =>
+                new BtCondition(bb => bb.HasTarget && bb.PeekCommitTimer <= 0f &&
+                    (bb.SelfCoreHpRatio <= cfg.CoverBreakHpRatio || bb.ThermalPaused || bb.CoverBreakTimer > 0f)),
+                new BtAction(bb =>
                 {
+                    if (bb.SelfCoreHpRatio <= cfg.CoverBreakHpRatio || bb.ThermalPaused)
+                    {
+                        bb.CoverBreakTimer = MathF.Max(bb.CoverBreakTimer, 0.45f);
+                    }
                     if (bb.HasCoverPoint)
                     {
                         bb.GoalX = bb.CoverX;
@@ -628,7 +640,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                     }
                     bb.WantFire = !bb.ThermalPaused && bb.Target.CoreHpRatio < 0.20f && CanSnapFire(bb, cfg);
                     return BtStatus.Success;
-                })));
+                }));
 
             var grabUpgradeDrop = new BtSequence(
                 new BtCondition(bb => bb.HasDrop && (!bb.HasTarget || bb.TargetDist > 85f || bb.Drop.Chassis is not null)),

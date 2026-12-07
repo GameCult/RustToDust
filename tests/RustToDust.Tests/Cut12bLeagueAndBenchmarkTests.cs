@@ -426,6 +426,394 @@ namespace RustToDust.Tests
             Assert.False(opts.WriteJsonArtifact);
         }
 
+        [Fact]
+        public async Task BotSourceAuditor_RejectsUnicodeEscapedSourceAndCompiledDllBypassPayloads()
+        {
+            // 1. Unicode-escaped C# identifiers in --brain-cs MUST be caught
+            string unicodeIoBypass = """
+            using RustToDust.Core;
+            using RustToDust.Core.Bots;
+            public sealed class EscapeBot : IBotBrain
+            {
+                public string Id => "escape_bot";
+                public void Reset(int s, int sl, int sq, ArenaMapKind m) { }
+                public BotDecision Decide(in BotObservation obs)
+                {
+                    var r = typeof(System.\u0049O.StreamReader);
+                    return default;
+                }
+            }
+            """;
+            Assert.Throws<BotAuditViolationException>(() => BotSourceAuditor.AuditSourceText(unicodeIoBypass));
+
+            string unicodeMatchState = "public class Sneaky { object x = nameof(\\u004datchState); }";
+            Assert.Throws<BotAuditViolationException>(() => BotSourceAuditor.AuditSourceText(unicodeMatchState));
+
+            // 2. Compiled --brain-dll bypasses: [DllImport], unsafe int*, and System.IO.StreamReader
+            string tempDir = CreateTempDir();
+            try
+            {
+                // (a) [DllImport] P/Invoke
+                string pinvokeDll = await CompileProbeDllAsync(
+                    tempDir,
+                    "PinvokeBot",
+                    allowUnsafe: false,
+                    """
+                    using System.Runtime.InteropServices;
+                    using RustToDust.Core;
+                    using RustToDust.Core.Bots;
+                    public sealed class PinvokeBot : IBotBrain
+                    {
+                        [DllImport("kernel32.dll")]
+                        private static extern uint GetCurrentProcessId();
+                        public string Id => "pinvoke_bot";
+                        public void Reset(int s, int sl, int sq, ArenaMapKind m) { }
+                        public BotDecision Decide(in BotObservation obs) => default;
+                    }
+                    """);
+                var pinvokeViolations = BotSourceAuditor.InspectAssembly(pinvokeDll);
+                Assert.NotEmpty(pinvokeViolations);
+                Assert.Contains(pinvokeViolations, v => v.Contains("P/Invoke", StringComparison.OrdinalIgnoreCase) || v.Contains("DllImport", StringComparison.OrdinalIgnoreCase));
+                Assert.Throws<BotAuditViolationException>(() => BotSourceAuditor.AuditAssembly(pinvokeDll));
+
+                // (b) unsafe int* pointer local in compiled DLL
+                string unsafeDll = await CompileProbeDllAsync(
+                    tempDir,
+                    "UnsafePtrBot",
+                    allowUnsafe: true,
+                    """
+                    using RustToDust.Core;
+                    using RustToDust.Core.Bots;
+                    public sealed class UnsafePtrBot : IBotBrain
+                    {
+                        public string Id => "unsafe_ptr_bot";
+                        public void Reset(int s, int sl, int sq, ArenaMapKind m) { }
+                        public unsafe BotDecision Decide(in BotObservation obs)
+                        {
+                            int x = 1;
+                            int* ptr = &x;
+                            return new BotDecision(*ptr > 0 ? 0.5f : 0f, 0f, 0f, 0f, false);
+                        }
+                    }
+                    """);
+                var unsafeViolations = BotSourceAuditor.InspectAssembly(unsafeDll);
+                Assert.NotEmpty(unsafeViolations);
+                Assert.Contains(unsafeViolations, v => v.Contains("pointer", StringComparison.OrdinalIgnoreCase) || v.Contains("Unverifiable", StringComparison.OrdinalIgnoreCase));
+                Assert.Throws<BotAuditViolationException>(() => BotSourceAuditor.AuditAssembly(unsafeDll));
+
+                // (c) System.IO.StreamReader in compiled DLL
+                string ioDll = await CompileProbeDllAsync(
+                    tempDir,
+                    "StreamReaderBot",
+                    allowUnsafe: false,
+                    """
+                    using System.IO;
+                    using RustToDust.Core;
+                    using RustToDust.Core.Bots;
+                    public sealed class StreamReaderBot : IBotBrain
+                    {
+                        public string Id => "stream_reader_bot";
+                        public void Reset(int s, int sl, int sq, ArenaMapKind m) { }
+                        public BotDecision Decide(in BotObservation obs)
+                        {
+                            using var sr = new StreamReader("nonexistent.txt");
+                            return new BotDecision(sr.EndOfStream ? 0f : 1f, 0f, 0f, 0f, false);
+                        }
+                    }
+                    """);
+                var ioViolations = BotSourceAuditor.InspectAssembly(ioDll);
+                Assert.NotEmpty(ioViolations);
+                Assert.Contains(ioViolations, v => v.Contains("System.IO.", StringComparison.Ordinal));
+                Assert.Throws<BotAuditViolationException>(() => BotSourceAuditor.AuditAssembly(ioDll));
+            }
+            finally
+            {
+                SafeDeleteDir(tempDir);
+            }
+        }
+
+        [Fact]
+        public void PublicBenchmarkRunner_SubmitAndEvaluate_CleansUpTempSubmitBuildDirOnWindows()
+        {
+            string submitBuildRoot = Path.Combine(Path.GetTempPath(), "RustToDust", "ArenaBench", "SubmitBuild");
+            var beforeDirs = Directory.Exists(submitBuildRoot)
+                ? new HashSet<string>(Directory.GetDirectories(submitBuildRoot), StringComparer.OrdinalIgnoreCase)
+                : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            string tempDir = CreateTempDir();
+            try
+            {
+                string botCsPath = Path.Combine(tempDir, "CleanupProbeBot.cs");
+                File.WriteAllText(botCsPath, """
+                using RustToDust.Core;
+                using RustToDust.Core.Bots;
+                public sealed class CleanupProbeBot : IBotBrain
+                {
+                    public string Id => "cleanup_probe_bot";
+                    public void Reset(int s, int sl, int sq, ArenaMapKind m) { }
+                    public BotDecision Decide(in BotObservation obs) =>
+                        new(0.4f, 0f, obs.Match.SafeRingCenterX, obs.Match.SafeRingCenterZ, false);
+                }
+                """, new UTF8Encoding(false));
+
+                var report = PublicBenchmarkRunner.SubmitAndEvaluate(new SubmissionOptions(
+                    Track: BenchmarkTrack.OneShot,
+                    BrainCsPath: botCsPath,
+                    BrainDllPath: null,
+                    Suite: BenchmarkSuite.Quick,
+                    Map: MapSelection.Desert,
+                    Mirrors: 1,
+                    MaxSeconds: 10f,
+                    Threads: 2,
+                    OutputDir: Path.Combine(tempDir, "out")));
+
+                Assert.Equal("cleanup_probe_bot", report.BotId);
+
+                var afterDirs = Directory.Exists(submitBuildRoot)
+                    ? Directory.GetDirectories(submitBuildRoot)
+                    : Array.Empty<string>();
+                var leaked = afterDirs.Where(d => !beforeDirs.Contains(d)).ToArray();
+                Assert.Empty(leaked);
+            }
+            finally
+            {
+                SafeDeleteDir(tempDir);
+            }
+        }
+
+        [Fact]
+        public void PromotionGate_RejectsSpoofedRunMetadataSlotMismatchAndAnchorHijacking()
+        {
+            string tempDir = CreateTempDir();
+            try
+            {
+                var store = new LeagueStore(tempDir);
+                var roster = store.Initialize();
+                var utilIncumbent = roster.Champions["utility__kite_sniper"];
+
+                string utilCandCfg = BrainArchitectureRegistry.SerializeConfig(new UtilityStrategyConfig
+                {
+                    StrategyId = BotStrategyId.KiteSniper,
+                    PreferredRangeRatio = 0.84f
+                });
+                var utilCand = new BotCandidateSpec(
+                    BotId: "utility__kite_sniper__meta_test",
+                    ArchitectureId: BrainArchitectureId.Utility,
+                    StrategyId: BotStrategyId.KiteSniper,
+                    ConfigJson: utilCandCfg);
+
+                static BenchmarkRunResult MakeRun(string suiteMeta, string mapMeta, bool strictCpuMeta, string candId, string incId)
+                {
+                    var meta = new BenchmarkRunMetadata(suiteMeta, "ffa", mapMeta, false, 2, 320f, 4, 10.0, 1.0, 0.25, strictCpuMeta, "20261207_000000");
+                    var entries = new[]
+                    {
+                        new LeaderboardEntry(1, candId, 1400, 90, 32.0, 1.5, 32, 96, 30, 70, 2.0, 1.2, 450, 2.0, 200, 0.01, 0.03, "desert:1#0", "OK", false, ConservativeScore: 27.5),
+                        new LeaderboardEntry(2, incId, 1200, 90, 24.0, 1.5, 32, 96, 15, 45, 3.5, 0.7, 300, 1.5, 180, 0.01, 0.03, "desert:2#0", "OK", false, ConservativeScore: 19.5)
+                    };
+                    return new BenchmarkRunResult(meta, entries, Array.Empty<MatchFixtureResult>(), Array.Empty<string>(), null);
+                }
+
+                // (a) Spoofed Dev run metadata rejected even if caller passes BenchmarkSuite.Eval
+                var devMetaRun = MakeRun("dev", "both", true, utilCand.BotId, utilIncumbent.BotId);
+                var vDevMeta = PromotionGate.Evaluate(utilCand, utilIncumbent, devMetaRun, BenchmarkSuite.Eval, strictCpu: true);
+                Assert.False(vDevMeta.Promoted);
+                Assert.Contains("run.Metadata.Suite", vDevMeta.Reason);
+
+                // (b) Spoofed StrictCpu=false run metadata rejected even if caller passes strictCpu: true
+                var looseCpuRun = MakeRun("eval", "both", false, utilCand.BotId, utilIncumbent.BotId);
+                var vLooseCpu = PromotionGate.Evaluate(utilCand, utilIncumbent, looseCpuRun, BenchmarkSuite.Eval, strictCpu: true);
+                Assert.False(vLooseCpu.Promoted);
+                Assert.Contains("StrictCpu", vLooseCpu.Reason);
+
+                // (c) Partial-map Eval run metadata rejected even if suite == Eval
+                var partialMapRun = MakeRun("eval", "desert", true, utilCand.BotId, utilIncumbent.BotId);
+                var vPartialMap = PromotionGate.Evaluate(utilCand, utilIncumbent, partialMapRun, BenchmarkSuite.Eval, strictCpu: true);
+                Assert.False(vPartialMap.Promoted);
+                Assert.Contains("map", vPartialMap.Reason, StringComparison.OrdinalIgnoreCase);
+
+                // (d) Mismatched SlotKey (goap__flank_ambush challenging utility__kite_sniper) rejected
+                var goapSlot = roster.Champions["goap__flank_ambush"];
+                var goapCand = new BotCandidateSpec(
+                    BotId: "goap__flank_ambush__cross_slot",
+                    ArchitectureId: BrainArchitectureId.Goap,
+                    StrategyId: BotStrategyId.FlankAmbush,
+                    ConfigJson: goapSlot.ConfigJson);
+                var crossSlotRun = MakeRun("eval", "both", true, goapCand.BotId, utilIncumbent.BotId);
+                var vCrossSlot = PromotionGate.Evaluate(goapCand, utilIncumbent, crossSlotRun, BenchmarkSuite.Eval, strictCpu: true);
+                Assert.False(vCrossSlot.Promoted);
+                Assert.Contains("SlotKey mismatch", vCrossSlot.Reason);
+
+                // (e) Anchor/calibration/other-slot BotId hijacking rejected by EvaluateCandidate
+                foreach (string reservedId in new[] { "simple_tuned", "v0_baseline", "passive_idle", "bt__zone_controller" })
+                {
+                    var hijackCand = new BotCandidateSpec(
+                        BotId: reservedId,
+                        ArchitectureId: BrainArchitectureId.Utility,
+                        StrategyId: BotStrategyId.KiteSniper,
+                        ConfigJson: utilCandCfg);
+                    Assert.Throws<InvalidOperationException>(() =>
+                        store.EvaluateCandidate(hijackCand, new ArenaBenchOptions { Suite = BenchmarkSuite.Quick, Mirrors = 1 }, attemptPromote: false));
+                }
+            }
+            finally
+            {
+                SafeDeleteDir(tempDir);
+            }
+        }
+
+        [Fact]
+        public void CliEvalCandidate_RejectsPromoteWithPartialMapOrLowMinMatches()
+        {
+            string tempDir = CreateTempDir();
+            try
+            {
+                var store = new LeagueStore(tempDir);
+                store.Initialize();
+
+                string candPath = Path.Combine(tempDir, "cand.json");
+                File.WriteAllText(candPath, """
+                {
+                  "botId": "utility__kite_sniper__cli_guard",
+                  "architectureId": "utility",
+                  "strategyId": "kite_sniper",
+                  "config": { "strategyId": "kite_sniper", "preferredRangeRatio": 0.82 }
+                }
+                """, new UTF8Encoding(false));
+
+                int partialMapExit = Program.Main(new[]
+                {
+                    "eval-candidate",
+                    "--candidate", candPath,
+                    "--league-dir", tempDir,
+                    "--suite", "eval",
+                    "--promote",
+                    "--map", "desert"
+                });
+                Assert.NotEqual(0, partialMapExit);
+
+                int lowMatchesExit = Program.Main(new[]
+                {
+                    "eval-candidate",
+                    "--candidate", candPath,
+                    "--league-dir", tempDir,
+                    "--suite", "eval",
+                    "--promote",
+                    "--min-matches", "1"
+                });
+                Assert.NotEqual(0, lowMatchesExit);
+            }
+            finally
+            {
+                SafeDeleteDir(tempDir);
+            }
+        }
+
+        [Fact]
+        public void YggdrasilLauncherScript_DryRunProducesValidRemoteQuotingAndFlock()
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                return;
+            }
+
+            string? toolsDir = FindRepoSubdir(Path.Combine("tools", "arenabench"));
+            Assert.NotNull(toolsDir);
+            string ps1Path = Path.Combine(toolsDir!, "arenabench-ygg.ps1");
+            Assert.True(File.Exists(ps1Path));
+
+            static string RunPs1DryRun(string scriptPath, string extraArgs)
+            {
+                using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "powershell.exe",
+                    Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{scriptPath}\" {extraArgs} -DryRun",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                })!;
+                string stdout = proc.StandardOutput.ReadToEnd();
+                string stderr = proc.StandardError.ReadToEnd();
+                Assert.True(proc.WaitForExit(15_000), "PowerShell DryRun timed out");
+                Assert.True(proc.ExitCode == 0, $"PowerShell DryRun failed ({proc.ExitCode}): {stderr}");
+                return stdout.Trim();
+            }
+
+            string statusCmd = RunPs1DryRun(ps1Path, "status -AgentId trainer_01");
+            Assert.Contains("pid=$(cat \"$ROOT/state/trainer_01/trainer.pid\")", statusCmd);
+            Assert.Contains("ps -p \"$pid\"", statusCmd);
+            Assert.DoesNotContain("\\$", statusCmd);
+
+            string stopCmd = RunPs1DryRun(ps1Path, "stop -AgentId trainer_01");
+            Assert.Contains("pid=$(cat \"$ROOT/state/trainer_01/trainer.pid\")", stopCmd);
+            Assert.Contains("kill \"$pid\"", stopCmd);
+            Assert.DoesNotContain("\\$", stopCmd);
+
+            string startCmd = RunPs1DryRun(ps1Path, "start -AgentId trainer_01");
+            Assert.Contains("echo \"PID=$!", startCmd);
+            Assert.DoesNotContain("\\$!", startCmd);
+
+            string promoteCmd = RunPs1DryRun(ps1Path, "eval-candidate -CandidateRemotePath ~/rtd-arenabench/queue/c1.json -Promote");
+            Assert.Contains("flock -x \"$ROOT/league/.eval-promote.flock\"", promoteCmd);
+            Assert.Contains("echo \"PID=$!", promoteCmd);
+            Assert.DoesNotContain("\"~/", promoteCmd);
+        }
+
+        private static async Task<string> CompileProbeDllAsync(string parentDir, string name, bool allowUnsafe, string sourceCode)
+        {
+            string buildDir = Path.Combine(parentDir, name);
+            Directory.CreateDirectory(buildDir);
+            string coreDll = typeof(RustToDust.Core.Bots.IBotBrain).Assembly.Location;
+            File.WriteAllText(Path.Combine(buildDir, name + ".cs"), sourceCode, new UTF8Encoding(false));
+
+            string csproj = Path.Combine(buildDir, name + ".csproj");
+            File.WriteAllText(csproj, $@"<Project Sdk=""Microsoft.NET.Sdk"">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>{(allowUnsafe ? "true" : "false")}</AllowUnsafeBlocks>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <OutputPath>{Path.Combine(buildDir, "out")}\</OutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include=""RustToDust.Core""><HintPath>{coreDll}</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>", new UTF8Encoding(false));
+
+            using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "dotnet",
+                Arguments = $"build \"{csproj}\" -c Release --nologo -v quiet",
+                WorkingDirectory = buildDir,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            })!;
+            var outTask = proc.StandardOutput.ReadToEndAsync();
+            var errTask = proc.StandardError.ReadToEndAsync();
+            Assert.True(proc.WaitForExit(60_000), $"Probe build timed out for {name}");
+            string stdout = await outTask;
+            string stderr = await errTask;
+            Assert.True(proc.ExitCode == 0, $"Probe build failed for {name}: {stdout}\n{stderr}");
+            return Path.Combine(buildDir, "out", name + ".dll");
+        }
+
+        private static string? FindRepoSubdir(string relativePath)
+        {
+            string? dir = AppContext.BaseDirectory;
+            for (int i = 0; i < 10 && dir is not null; i++)
+            {
+                string candidate = Path.Combine(dir, relativePath);
+                if (Directory.Exists(candidate))
+                {
+                    return candidate;
+                }
+                dir = Directory.GetParent(dir)?.FullName;
+            }
+            return null;
+        }
+
         private static string CreateTempDir()
         {
             string dir = Path.Combine(Path.GetTempPath(), "RustToDustTests", "Cut12b_" + Guid.NewGuid().ToString("N"));
