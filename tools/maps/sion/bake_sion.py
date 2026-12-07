@@ -97,11 +97,12 @@ SKIRT_DEPTH_M = 4.0
 MAX_LOD1_TRIS = 275_000
 MAX_TILES_GLB_BYTES = 28_000_000
 MAX_SURFACE_PNG_BYTES = 14_000_000
-MAX_TOTAL_ASSETS_BYTES = 85 * 1024 * 1024  # 85 MiB
+MAX_TOTAL_ASSETS_BYTES = 96 * 1024 * 1024  # 96 MiB (Cut 18b-1 Option B: lossless 8-bit surface + 1.5m LEADR + RGBA8 veg density)
 MAX_RCGA_AND_LOD2_BYTES = 16 * 1024 * 1024  # 16 MiB
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cga_builder  # noqa: E402
+import mine_swisssurface3d  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -2750,6 +2751,8 @@ def bake_cga_city(
     micro_counts: Counter[int] = Counter()
     raw_max_y_by_bid: dict[int, float] = {}
 
+    lidar_constraints = mine_swisssurface3d.ensure_landmark_constraints(cache_dir)
+
     for bldg_id, (_sk, u, attrs, w_faces_enz, r_faces_enz, fl_faces_enz, s_faces_enz) in enumerate(filtered):
         all_enz = np.vstack(w_faces_enz + r_faces_enz + fl_faces_enz)
         objektart = str(attrs.get("OBJEKTART", "") or "Gebaeude Einzelhaus")
@@ -2784,6 +2787,7 @@ def bake_cga_city(
             tx=0,
             tz=0,
             local_slot=0,
+            lidar_constraints=lidar_constraints,
         )
         final_center = 0.5 * (res.bounds_min + res.bounds_max)
         tx = max(0, min(TILE_GRID - 1, int(math.floor((float(final_center[0]) + HALF_EXTENT_M) / TILE_SIZE_M))))
@@ -2911,6 +2915,8 @@ def main() -> None:
     parser.add_argument("--terrain-only", action="store_true", help="Re-bake 0.5m DEM, outer 49km DEM/mask, surface, mask & metadata.json while preserving existing tiles/ & buildings_manifest.json")
     parser.add_argument("--surface-only", action="store_true", help="Re-bake terrain_surface.png, terrain_surface_mask.png & terrain_outer_mask.png from existing heightmap_05m.u16z + swissTLM3D")
     parser.add_argument("--outer-only", action="store_true", help="Bake 49.152km outer DEM (heightmap_outer.u16z), terrain_outer_mask.png & outer* metadata fields only")
+    parser.add_argument("--lidar-only", action="store_true", help="Mine swissSURFACE3D LiDAR into terrain_leadr_inner.u16z, terrain_veg_density.png & cached Cut 18b constraints")
+    parser.add_argument("--lidar-force", action="store_true", help="Recompute cached per-tile LiDAR intermediates during --lidar-only")
     parser.add_argument("--cga-only", action="store_true", help="Re-bake Cut 13b CGA city (buildings_cga.bin, city_*.rcga, city_lod2_*.glb) preserving existing DEM & legacy tiles")
     parser.add_argument("--verify-rcga", action="store_true", help="Mechanically verify buildings_cga.bin + city_*.rcga + city_lod2_*.glb and exit")
     parser.add_argument("--clean-legacy", action="store_true", help="Remove legacy lod1/lod2/col tiles (Cut 13c+)")
@@ -2931,6 +2937,38 @@ def main() -> None:
 
     cE, cN = args.center_e, args.center_n
     e0, n0, e1, n1 = cE - HALF_EXTENT_M, cN - HALF_EXTENT_M, cE + HALF_EXTENT_M, cN + HALF_EXTENT_M
+
+    if args.lidar_only:
+        meta_path = out_dir / "metadata.json"
+        existing_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        base_elev = float(existing_meta["baseElevationM"])
+        hm = load_heightmap_u16z(out_dir / existing_meta.get("heightmapFile", "heightmap_05m.u16z"))
+        # Minify buildings_manifest.json losslessly (-0.50 MiB) if pretty-printed
+        manifest_path = out_dir / "buildings_manifest.json"
+        if manifest_path.exists():
+            raw_m = manifest_path.read_text(encoding="utf-8")
+            compact_m = json.dumps(json.loads(raw_m), separators=(",", ":"), ensure_ascii=False)
+            if len(compact_m.encode("utf-8")) < len(raw_m.encode("utf-8")):
+                manifest_path.write_text(compact_m, encoding="utf-8")
+                print(
+                    f"[Sion Baker] Minified buildings_manifest.json: "
+                    f"{len(raw_m.encode('utf-8')):,} B -> {len(compact_m.encode('utf-8')):,} B"
+                )
+        lidar_meta = mine_swisssurface3d.bake_swisssurface3d(
+            out_dir, cache_dir, hm, cE, cN, base_elev,
+            ring_half_m=HALF_EXTENT_M, force_recompute=args.lidar_force,
+        )
+        existing_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        existing_meta.update(lidar_meta)
+        meta_path.write_text(json.dumps(existing_meta, indent=2), encoding="utf-8")
+        total_assets_bytes = sum(p.stat().st_size for p in out_dir.rglob("*") if p.is_file())
+        print(
+            f"[Sion Baker] LiDAR-only complete | Total assets/maps/sion = "
+            f"{total_assets_bytes / 1048576:.2f} MiB ({total_assets_bytes:,} B / {MAX_TOTAL_ASSETS_BYTES / 1048576:.0f} MiB limit)"
+        )
+        if total_assets_bytes > MAX_TOTAL_ASSETS_BYTES:
+            raise RuntimeError(f"Total asset budget exceeded: {total_assets_bytes} bytes > {MAX_TOTAL_ASSETS_BYTES}")
+        return
 
     if args.surface_only:
         meta_path = out_dir / "metadata.json"
@@ -3379,7 +3417,7 @@ def main() -> None:
         "buildings": manifest_entries,
     }
     manifest_path = out_dir / "buildings_manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    manifest_path.write_text(json.dumps(manifest, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
 
     cga_fingerprint, cga_tiles, cga_raw_roof_b64 = bake_cga_city(all_records, hm, out_dir, tiles_dir, cE, cN, base_elev, e0, n0, e1, n1, cache_dir=cache_dir)
 
@@ -3460,7 +3498,7 @@ def main() -> None:
     print(
         f"[Sion Baker] Summary: {len(manifest_entries)} buildings across {len(non_empty_tiles)} tiles | "
         f"LOD1+LOD2 GLBs = {combined_glb_bytes/1e6:.2f} MB (< 28 MB limit) | "
-        f"Total assets/maps/sion = {total_assets_bytes/1e6:.2f} MB (< 85 MB limit)"
+        f"Total assets/maps/sion = {total_assets_bytes/1048576:.2f} MiB (<= {MAX_TOTAL_ASSETS_BYTES/1048576:.0f} MiB limit)"
     )
     if combined_glb_bytes >= MAX_TILES_GLB_BYTES:
         raise RuntimeError(f"Combined tile GLB budget exceeded: {combined_glb_bytes} bytes >= {MAX_TILES_GLB_BYTES}")

@@ -1093,13 +1093,17 @@ def _sanitize_footprint_polygon(
     fp: Polygon,
     is_mauer: bool,
     plinth_tol: float,
+    preserve_spurs: bool = False,
 ) -> list[Polygon]:
     """
     De-spike and non-pinch simplify a footprint polygon:
       - Mauer gross walls: never erode, enforce >= 0.76m thickness, cap simplify <= 0.12m.
-      - General / Fortress buildings: adaptive bevel morphological opening prunes dead-end
-        razor spurs & necks WITHOUT severing major connected wings (>= 15 m^2) and without
-        chamfering clean 90-deg buildings; followed by width-safe simplify + acute-tip beveling.
+      - Hero landmarks / fortresses (`preserve_spurs=True`): skip morphological opening so real
+        projecting curtain spurs & bastion wings survive, running only width-safe simplify +
+        acute-tip beveling (`_bevel_acute_needles`).
+      - General buildings: adaptive bevel morphological opening prunes dead-end razor spurs &
+        necks WITHOUT severing major connected wings (>= 15 m^2) and without chamfering clean
+        90-deg buildings; followed by width-safe simplify + acute-tip beveling.
     """
     if is_mauer:
         work = fp
@@ -1114,34 +1118,36 @@ def _sanitize_footprint_polygon(
 
     # Topological bridge-preserving dead-end spur prune (r = 0.38 -> prunes freestanding spurs <= 0.76m wide
     # and 1.5..15 m^2 while preserving 100% of 90-deg building corners and every connective bridge >= 2 wings).
+    # Bypassed when preserve_spurs=True so real fortress curtain spurs survive intact.
     work = fp
-    opened_raw = fp.buffer(-0.38, join_style="bevel").buffer(0.38, join_style="bevel")
-    if not opened_raw.is_empty:
-        opened = opened_raw.intersection(fp.buffer(0.02, join_style="bevel"))
-        o_geoms = list(opened.geoms) if hasattr(opened, "geoms") else [opened]
-        majors = [_clean_polygon_2d(g, min_area=1.0) for g in o_geoms if isinstance(g, Polygon)]
-        majors = [g for g in majors if g is not None and g.area >= 15.0]
-        if majors:
-            maj_u = unary_union(majors)
-            diff = fp.difference(maj_u)
-            d_geoms = list(diff.geoms) if hasattr(diff, "geoms") else [diff]
-            pruned_spurs: list[Polygon] = []
-            for dg in d_geoms:
-                if not isinstance(dg, Polygon) or dg.is_empty or dg.area < 1.5 or dg.area >= 24.0:
-                    continue
-                dg_buf = dg.buffer(0.08, join_style="bevel")
-                touched = sum(1 for mw in majors if dg_buf.intersects(mw))
-                if touched <= 1 and (dg.length / max(0.5, dg.area)) > 2.1:
-                    pruned_spurs.append(dg)
-            if pruned_spurs:
-                cut_raw = fp.difference(unary_union(pruned_spurs).buffer(0.01, join_style="bevel"))
-                r_geoms = list(cut_raw.geoms) if hasattr(cut_raw, "geoms") else [cut_raw]
-                r_clean = [_clean_polygon_2d(g, min_area=1.2) for g in r_geoms if isinstance(g, Polygon)]
-                r_clean = [g for g in r_clean if g is not None]
-                if r_clean:
-                    main_r = max(r_clean, key=lambda p: p.area)
-                    if main_r.area >= 0.80 * fp.area:
-                        work = main_r
+    if not preserve_spurs:
+        opened_raw = fp.buffer(-0.38, join_style="bevel").buffer(0.38, join_style="bevel")
+        if not opened_raw.is_empty:
+            opened = opened_raw.intersection(fp.buffer(0.02, join_style="bevel"))
+            o_geoms = list(opened.geoms) if hasattr(opened, "geoms") else [opened]
+            majors = [_clean_polygon_2d(g, min_area=1.0) for g in o_geoms if isinstance(g, Polygon)]
+            majors = [g for g in majors if g is not None and g.area >= 15.0]
+            if majors:
+                maj_u = unary_union(majors)
+                diff = fp.difference(maj_u)
+                d_geoms = list(diff.geoms) if hasattr(diff, "geoms") else [diff]
+                pruned_spurs: list[Polygon] = []
+                for dg in d_geoms:
+                    if not isinstance(dg, Polygon) or dg.is_empty or dg.area < 1.5 or dg.area >= 24.0:
+                        continue
+                    dg_buf = dg.buffer(0.08, join_style="bevel")
+                    touched = sum(1 for mw in majors if dg_buf.intersects(mw))
+                    if touched <= 1 and (dg.length / max(0.5, dg.area)) > 2.1:
+                        pruned_spurs.append(dg)
+                if pruned_spurs:
+                    cut_raw = fp.difference(unary_union(pruned_spurs).buffer(0.01, join_style="bevel"))
+                    r_geoms = list(cut_raw.geoms) if hasattr(cut_raw, "geoms") else [cut_raw]
+                    r_clean = [_clean_polygon_2d(g, min_area=1.2) for g in r_geoms if isinstance(g, Polygon)]
+                    r_clean = [g for g in r_clean if g is not None]
+                    if r_clean:
+                        main_r = max(r_clean, key=lambda p: p.area)
+                        if main_r.area >= 0.80 * fp.area:
+                            work = main_r
 
     eff_width = 2.0 * work.area / max(1.0, work.length)
     safe_tol = plinth_tol if eff_width >= 2.2 else min(plinth_tol, max(0.14, 0.30 * eff_width))
@@ -2081,7 +2087,7 @@ def _build_flat_roof_macro_parts(
                     )
                     render_parts_list.append(b_parts)
                     col_parts_list.append(b_parts)
-                    if area >= 600.0:
+                    if area >= 1400.0:
                         _append_l2_if_inside(b_parts[0], PAL_CONCRETE_SLAB)
 
         # 2b. Skylight Ridge Monitors (RCGA >= 300 m^2; LOD2 >= 650 m^2 industrial/commercial)
@@ -2105,7 +2111,7 @@ def _build_flat_roof_macro_parts(
                         mat_glass=PAL_WINDOW_DARK_GLASS, mat_frame=PAL_GALVANIZED_STEEL,
                     )
                     render_parts_list.append(s_parts)
-                    if sky_placed == 0 and area >= 650.0 and is_ind_comm:
+                    if sky_placed == 0 and area >= 1400.0 and is_ind_comm:
                         _append_l2_if_inside(s_parts[0], PAL_WINDOW_DARK_GLASS)
                     sky_placed += 1
 
@@ -2117,7 +2123,7 @@ def _build_flat_roof_macro_parts(
         )
         if want_solar:
             n_sol = 3 if area >= 1500.0 else (2 if area >= 700.0 else 1)
-            n_sol_l2 = (2 if area >= 2500.0 else 1) if area >= 1100.0 else 0
+            n_sol_l2 = (2 if area >= 2500.0 else 1) if area >= 1600.0 else 0
             # Align solar row length along MRR axis closest to East-West, tilting 22 deg toward South (+Z)
             sol_u2 = u2.copy() if abs(u2[0]) >= abs(v2[0]) else v2.copy()
             if sol_u2[0] < 0.0:
@@ -2220,7 +2226,7 @@ def _build_flat_roof_macro_parts(
                     ao_front=238, ao_back=165, ao_side=200,
                 )
                 render_parts_list.append(h_parts)
-                if hvac_placed == 0 and area >= 1200.0:
+                if hvac_placed == 0 and area >= 1800.0:
                     _append_l2_if_inside(h_parts[0], PAL_GALVANIZED_STEEL)
                 hvac_placed += 1
 
@@ -2499,6 +2505,256 @@ def _build_stade_stand_zones(
 
 
 # ---------------------------------------------------------------------------
+# Cut 18b-1: Valere & Tourbillon LiDAR-Constrained Landmark Helpers
+# ---------------------------------------------------------------------------
+def _extract_valere_ne_spur_polygon(raw_fp0: Polygon, san_fp0: Polygon) -> Polygon | None:
+    """
+    Recover Valere's projecting NE curtain-wall spur (`x=[168..184.5], z=[-266..-258]`)
+    that `_sanitize_footprint_polygon` amputates from `raw_fp0`, clipped strictly clear
+    of the `ValereWallBreachTests` camera-to-miter probe corridor (`>= 1.1 m` margin).
+    """
+    diff = raw_fp0.difference(san_fp0.buffer(0.05, join_style="bevel"))
+    d_geoms = list(diff.geoms) if hasattr(diff, "geoms") else [diff]
+    ne_box = box(166.0, -269.0, 186.0, -254.0)
+    spur_parts: list[Polygon] = []
+    for dg in d_geoms:
+        if isinstance(dg, Polygon) and not dg.is_empty and dg.area >= 2.0:
+            ic = dg.intersection(ne_box)
+            for sub in (list(ic.geoms) if hasattr(ic, "geoms") else [ic]):
+                if isinstance(sub, Polygon) and sub.area >= 2.0:
+                    spur_parts.append(sub)
+    if not spur_parts:
+        return None
+
+    spur = unary_union(spur_parts)
+    # Hard clearance guard for ValereWallBreachTests probe rays:
+    #   camOrigin = (192.4, 114.6, -264.0) -> targets (183.33, *, -255.30) & (182.26, *, -254.40)
+    # Enforce x <= 182.8 whenever z > -259.0 plus a 1.15m ray-corridor capsule exclusion.
+    ray_a = LineString([(192.4, -264.0), (183.33, -255.30)]).buffer(1.15, cap_style="round")
+    ray_b = LineString([(192.4, -264.0), (182.26, -254.40)]).buffer(1.15, cap_style="round")
+    east_clip = box(182.8, -259.0, 200.0, -240.0)
+    # Also keep >= 0.08m clearance from san_fp0 so Zone 0 Plinth stays disjoint from primary_plinth
+    excl = unary_union([ray_a, ray_b, east_clip, san_fp0.buffer(0.08, join_style="bevel")])
+    clipped = spur.difference(excl)
+    c_geoms = list(clipped.geoms) if hasattr(clipped, "geoms") else [clipped]
+    c_polys = [_clean_polygon_2d(g, min_area=2.0) for g in c_geoms if isinstance(g, Polygon)]
+    c_polys = [g for g in c_polys if g is not None]
+    if not c_polys:
+        return None
+    best = max(c_polys, key=lambda p: p.area)
+    # Ensure solid bastion thickness (>= 0.85 m) while respecting exclusion zone
+    if best.buffer(-0.42, join_style="bevel").is_empty:
+        thick = best.buffer(0.32, join_style="bevel").difference(excl)
+        t_clean = _clean_polygon_2d(thick, min_area=2.0) if isinstance(thick, (Polygon, MultiPolygon)) else None
+        if t_clean is not None:
+            best = t_clean
+    best = _clean_polygon_2d(best.simplify(0.25, preserve_topology=True), min_area=2.0) or best
+    best = _bevel_acute_needles(best, min_angle_deg=20.0, min_tip_width=0.65)
+    # Final re-clip against corridor after beveling
+    best2 = _clean_polygon_2d(best.difference(unary_union([ray_a, ray_b, east_clip])), min_area=2.0)
+    if best2 is None:
+        return None
+    return _bevel_acute_needles(best2, min_angle_deg=20.0, min_tip_width=0.65)
+
+
+def _build_valere_lidar_wings_and_spur(
+    valere_ne_spur_fp: Polygon | None,
+    secondary_fps: list[Polygon],
+    plinth_bot_y: float,
+    plinth_top_y: float,
+    plinth_bit: int,
+    pal: dict[str, int],
+    lidar_valere: dict,
+    fp_to_uv_fn,
+    add_zone_fn,
+    zones: list[CgaZoneMesh],
+    lod2_solids: list[tuple[np.ndarray, int]],
+) -> None:
+    """
+    Construct Valere's LiDAR-constrained NE projecting curtain spur (~126.5 m) and
+    secondary South/West bastion wings (~123.2 m / ~131.0 m) using free zone slots
+    after Zones 0..43, strictly preserving Zone 11 & ValereWallBreachTests parity.
+    """
+    u_xz = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+    v_xz = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+    n_up = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+
+    def _emit_wing(wing_fp: Polygon, top_y: float, wall_thick: float, emit_l2_from_bot: bool) -> None:
+        if len(zones) >= MAX_ZONES_PER_BUILDING - 2:
+            return
+        w_clean = _bevel_acute_needles(wing_fp, min_angle_deg=20.0, min_tip_width=0.65)
+        if w_clean.area < 2.0 or top_y <= plinth_top_y + 2.0:
+            return
+        eff_w = 2.0 * w_clean.area / max(1.0, w_clean.length)
+        wall_ids: list[int] = []
+        if eff_w >= 2.2:
+            chains = _partition_ring_into_wall_chains(w_clean, 2, 18.0, subdivide_long=False)
+            for ch in chains:
+                if len(zones) >= MAX_ZONES_PER_BUILDING - 1:
+                    break
+                if len(ch) == 2:
+                    sa = np.array(ch[0], dtype=np.float64)
+                    sb = np.array(ch[1], dtype=np.float64)
+                    blen = float(np.linalg.norm(sb - sa))
+                    rp, cp, hw = _build_wall_bay_geometry(
+                        sa, sb, blen, plinth_top_y, top_y, wall_thick, pal, MICRO_FORTRESS, allow_details=False
+                    )
+                else:
+                    rp = _build_multi_edge_wall_bay_geometry(ch, w_clean, plinth_top_y, top_y, wall_thick, pal)
+                    cp = rp
+                    hw = False
+                zf = ZONE_FLAG_EXTERIOR | (ZONE_FLAG_HAS_WINDOWS if hw else 0)
+                wid = add_zone_fn(ZONE_WALL_BAY, MAT_CLASS_FORTRESS_STONE, zf, plinth_bit, rp, cp)
+                wall_ids.append(wid)
+        else:
+            # Narrow projecting curtain spur (~1.0..2.2 m wide): solid monolithic bastion prism
+            sp_parts = extrude_2d_poly_prism(
+                np.array([0.0, plinth_top_y, 0.0]), u_xz, v_xz, n_up, fp_to_uv_fn(w_clean),
+                0.0, top_y - plinth_top_y,
+                mat_top=pal["wall"], mat_bot=pal["wall"], mat_side=pal["wall"],
+                ao_top=230, ao_bot=185, ao_side=215,
+            )
+            wid = add_zone_fn(ZONE_WALL_BAY, MAT_CLASS_FORTRESS_STONE, ZONE_FLAG_EXTERIOR, plinth_bit, sp_parts, sp_parts)
+            wall_ids.append(wid)
+
+        if wall_ids and len(zones) < MAX_ZONES_PER_BUILDING:
+            rsup = 0
+            for wid in wall_ids:
+                rsup |= (1 << wid)
+            cap_parts = extrude_2d_poly_prism(
+                np.array([0.0, top_y - 0.04, 0.0]), u_xz, v_xz, n_up, fp_to_uv_fn(w_clean),
+                0.0, 0.36,
+                mat_top=pal["roof"], mat_bot=pal["trim"], mat_side=pal["trim"],
+                ao_top=240, ao_bot=175, ao_side=205,
+            )
+            add_zone_fn(ZONE_ROOF_SEGMENT, pal["roof_class"], ZONE_FLAG_EXTERIOR, rsup, cap_parts, cap_parts)
+
+        if wall_ids:
+            l2_y0 = plinth_bot_y if emit_l2_from_bot else (plinth_top_y - 0.5)
+            l2_t, _, _, _ = extrude_2d_poly_prism(
+                np.array([0.0, l2_y0, 0.0]), u_xz, v_xz, n_up, fp_to_uv_fn(w_clean),
+                0.0, (top_y + 0.32) - l2_y0,
+                mat_top=pal["wall"], mat_bot=pal["wall"], mat_side=pal["wall"],
+            )
+            lod2_solids.append((l2_t, pal["wall"]))
+
+    # 1. NE Projecting Curtain Spur (Class 6 p95 ~ 126.6 m)
+    if valere_ne_spur_fp is not None:
+        spur_p95 = float(lidar_valere.get("ne_spur", {}).get("p95", 126.6))
+        spur_top_y = max(124.8, min(127.2, spur_p95))
+        _emit_wing(valere_ne_spur_fp, spur_top_y, wall_thick=0.72, emit_l2_from_bot=True)
+
+    # 2. Secondary South Tower & West Bastion components (previously buried <= 95.3 m Plinth)
+    if secondary_fps:
+        sec_union = unary_union(secondary_fps)
+        west_p95 = float(lidar_valere.get("west_wing", {}).get("p95", 132.96))
+        south_p95 = float(lidar_valere.get("south_tower", {}).get("p95", 123.25))
+        west_top_y = max(126.0, min(132.0, west_p95 - 1.2))
+        south_top_y = max(121.5, min(124.8, south_p95))
+
+        wing_specs = [
+            (box(38.0, -220.0, 95.0, -148.0), west_top_y),
+            (box(95.0, -220.0, 182.0, -148.0), south_top_y),
+        ]
+        for clip_box, target_y in wing_specs:
+            ic = sec_union.intersection(clip_box)
+            geoms = list(ic.geoms) if hasattr(ic, "geoms") else [ic]
+            polys = [_clean_polygon_2d(g, min_area=4.0) for g in geoms if isinstance(g, Polygon)]
+            polys = [p for p in polys if p is not None]
+            polys.sort(key=lambda p: p.area, reverse=True)
+            for wp in polys[:2]:
+                wp_s = _clean_polygon_2d(wp.simplify(0.45, preserve_topology=True), min_area=4.0) or wp
+                _emit_wing(wp_s, target_y, wall_thick=0.68, emit_l2_from_bot=True)
+
+
+def _build_tourbillon_lidar_stepped_ruins(
+    plinth_fp: Polygon,
+    base_eave_y: float,
+    wall_thick: float,
+    all_tier_supports_mask: int,
+    pal: dict[str, int],
+    lidar_tourb: dict,
+    fp_to_uv_fn,
+    add_zone_fn,
+    zones: list[CgaZoneMesh],
+    lod2_solids: list[tuple[np.ndarray, int]],
+) -> None:
+    """
+    Build Tourbillon Keep's LiDAR-constrained stepped ruined citadel silhouette:
+      - Center Keep tier (`x=[308..330.5]`): rises from base_eave_y (~178.5 m) to ~181.2 m + 1.50 m merlons
+      - East Chapel / Watchtower tier (`x=[330..358], z=[-524..-482]`): rises to ~186.0 m + 1.65 m merlons
+    Strictly preserves 0 RoofSegments, <= 32 zones, and matched beveled LOD2 solids.
+    """
+    u_xz = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+    v_xz = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+    n_up = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+
+    center_p95 = float(lidar_tourb.get("center_keep", {}).get("p95", 180.67))
+    east_pk_p95 = float(lidar_tourb.get("east_chapel_peak", {}).get("p95", 186.0))
+    center_top = max(base_eave_y + 2.2, min(182.2, center_p95 + 0.5))
+    east_top = max(center_top + 3.5, min(186.8, max(185.5, east_pk_p95)))
+
+    tiers = [
+        ("center_keep", box(308.0, -535.0, 330.5, -482.0), center_top, 1.50),
+        ("east_chapel", box(330.0, -524.0, 358.0, -482.0), east_top, 1.65),
+    ]
+    for _tname, clip_b, tier_top, merlon_h in tiers:
+        if len(zones) >= MAX_ZONES_PER_BUILDING - 6:
+            break
+        ic = plinth_fp.intersection(clip_b)
+        geoms = list(ic.geoms) if hasattr(ic, "geoms") else [ic]
+        polys = [_clean_polygon_2d(g, min_area=6.0) for g in geoms if isinstance(g, Polygon)]
+        polys = [p for p in polys if p is not None]
+        if not polys:
+            continue
+        tp = max(polys, key=lambda p: p.area)
+        tp = _clean_polygon_2d(tp.simplify(0.45, preserve_topology=True), min_area=6.0) or tp
+        tp = _bevel_acute_needles(tp, min_angle_deg=20.0, min_tip_width=0.65)
+        if tp.area < 6.0 or tier_top <= base_eave_y + 1.0:
+            continue
+
+        chains = _partition_ring_into_wall_chains(tp, 3, 14.0, subdivide_long=False)
+        tier_bay_ids: list[int] = []
+        for ch in chains:
+            if len(zones) >= MAX_ZONES_PER_BUILDING - 4:
+                break
+            if len(ch) == 2:
+                sa = np.array(ch[0], dtype=np.float64)
+                sb = np.array(ch[1], dtype=np.float64)
+                blen = float(np.linalg.norm(sb - sa))
+                rp, cp, _ = _build_wall_bay_geometry(
+                    sa, sb, blen, base_eave_y, tier_top, min(wall_thick, 1.45), pal, MICRO_FORTRESS, allow_details=False
+                )
+            else:
+                rp = _build_multi_edge_wall_bay_geometry(ch, tp, base_eave_y, tier_top, min(wall_thick, 1.45), pal)
+                cp = rp
+            wid = add_zone_fn(
+                ZONE_WALL_BAY, MAT_CLASS_FORTRESS_STONE, ZONE_FLAG_EXTERIOR, all_tier_supports_mask, rp, cp
+            )
+            tier_bay_ids.append(wid)
+
+            # Crown each stepped tier wall with scorched-stone crenellations
+            if len(ch) >= 2 and len(zones) < MAX_ZONES_PER_BUILDING - 2:
+                sa_m = np.array(ch[0], dtype=np.float64)
+                sb_m = np.array(ch[-1], dtype=np.float64)
+                blen_m = float(np.linalg.norm(sb_m - sa_m))
+                m_parts = _build_merlon_row_parts(sa_m, sb_m, blen_m, tier_top, merlon_h, min(wall_thick, 1.45), PAL_SCORCHED_STONE)
+                if m_parts is not None:
+                    add_zone_fn(
+                        ZONE_WALL_BAY, MAT_CLASS_FORTRESS_STONE, ZONE_FLAG_EXTERIOR, 1 << wid, m_parts, m_parts
+                    )
+                    lod2_solids.append((m_parts[0], PAL_SCORCHED_STONE))
+
+        if tier_bay_ids:
+            l2_t, _, _, _ = extrude_2d_poly_prism(
+                np.array([0.0, base_eave_y - 0.5, 0.0]), u_xz, v_xz, n_up, fp_to_uv_fn(tp),
+                0.0, (tier_top - base_eave_y) + 0.5,
+                mat_top=pal["wall"], mat_bot=pal["wall"], mat_side=pal["wall"],
+            )
+            lod2_solids.append((l2_t, pal["wall"]))
+
+
+# ---------------------------------------------------------------------------
 # Main Building Decomposer -> CgaBuildingResult (<= 64 zones, DAG, watertight)
 # ---------------------------------------------------------------------------
 def build_cga_building(
@@ -2516,6 +2772,7 @@ def build_cga_building(
     tx: int,
     tz: int,
     local_slot: int,
+    lidar_constraints: dict | None = None,
 ) -> CgaBuildingResult:
     all_pts = np.vstack(w_rtd + r_rtd + fl_rtd + s_rtd)
     raw_min_y = float(all_pts[:, 1].min())
@@ -2565,9 +2822,18 @@ def build_cga_building(
 
     # Final Plinth polygons: de-spiked & non-pinch simplified (NO razor wall needles!)
     plinth_tol = 0.65 if is_tourbillon_keep else (0.95 if (micro_zone in (MICRO_FORTRESS, MICRO_OLD_TOWN, MICRO_CIVIC) or u_up in HERO_LANDMARK_UUIDS) else 2.20)
+    is_hero_or_fortress = (u_up in HERO_LANDMARK_UUIDS) or (micro_zone == MICRO_FORTRESS)
     plinth_fps: list[Polygon] = []
-    for fp in footprints:
-        sanitized_list = _sanitize_footprint_polygon(fp, is_mauer=is_mauer, plinth_tol=plinth_tol)
+    valere_ne_spur_fp: Polygon | None = None
+    for fp_i, fp in enumerate(footprints):
+        # Preserve Valere main ring (fp_i == 0) sanitation verbatim so Zones 0..13 (Zone 11 breach miter)
+        # remain bit-for-bit intact, while recovering its pruned NE curtain spur separately!
+        keep_spurs = is_hero_or_fortress and not (u_up == UUID_VALERE and fp_i == 0)
+        sanitized_list = _sanitize_footprint_polygon(
+            fp, is_mauer=is_mauer, plinth_tol=plinth_tol, preserve_spurs=keep_spurs
+        )
+        if u_up == UUID_VALERE and fp_i == 0 and sanitized_list:
+            valere_ne_spur_fp = _extract_valere_ne_spur_polygon(fp, sanitized_list[0])
         for pc in sanitized_list:
             if not plinth_fps or all(pc.distance(prev) > 0.25 for prev in plinth_fps):
                 plinth_fps.append(pc)
@@ -2575,7 +2841,8 @@ def build_cga_building(
     plinth_fp = plinth_fps[0]
 
     # Sample terrain height across the FINAL baked Plinth footprint polygons
-    terrain_min_y, terrain_max_y = _sample_terrain_over_polygons(plinth_fps, sample_terrain_fn)
+    all_plinth_ground_fps = plinth_fps + ([valere_ne_spur_fp] if valere_ne_spur_fp is not None else [])
+    terrain_min_y, terrain_max_y = _sample_terrain_over_polygons(all_plinth_ground_fps, sample_terrain_fn)
 
     # Plinth anchors strictly -4.0m below the lowest terrain under the final Plinth polygon
     plinth_bot_y = min(raw_min_y, terrain_min_y) - SKIRT_DEPTH_M
@@ -2588,12 +2855,17 @@ def build_cga_building(
         UUID_JESUIT: [(68.0, 61.5), (81.5, 72.5), (999.0, 88.4)],
     }
     hero_bands = multi_band_specs.get(u_up)
+    lidar_tourb = (lidar_constraints or {}).get("tourbillon", {}) if is_tourbillon_keep else {}
+    lidar_valere = (lidar_constraints or {}).get("valere", {}) if (u_up == UUID_VALERE) else {}
 
     # Wall top (eave_y)
     if hero_bands:
         eave_y = float(hero_bands[0][1])
     elif is_tourbillon_keep:
-        eave_y = 183.5
+        # Cut 18b-1: base curtain follows LiDAR west ruined curtain crest (~178.5 m);
+        # Center Keep (~181.2 m) and East Chapel (~186.0 m) step up above it cleanly.
+        west_p95 = float(lidar_tourb.get("west_curtain", {}).get("p95", 178.5))
+        eave_y = max(177.5, min(179.5, west_p95))
     elif w_rtd:
         w_pts = np.vstack(w_rtd)
         eave_y = float(np.percentile(w_pts[:, 1], 95))
@@ -2609,7 +2881,9 @@ def build_cga_building(
         plinth_top_y = max(terrain_max_y + 0.35, plinth_bot_y + 2.0)
         eave_y = max(raw_max_y - 0.3, plinth_top_y + 11.5)
     elif is_tourbillon_keep:
-        plinth_top_y = min(eave_y - 3.5, max(raw_min_y + 2.0, terrain_max_y + 0.35))
+        # Lower sunken ruin courtyard cap toward real LiDAR Class 2 courtyard floor (~169.5..170.5 m)
+        court_p50 = float(lidar_tourb.get("courtyard_floor", {}).get("p50", 169.5))
+        plinth_top_y = min(170.5, eave_y - 3.5, max(raw_min_y + 2.0, min(terrain_max_y + 0.35, court_p50 + 0.5)))
     elif objektart == "Unterirdisches Gebaeude" or (raw_max_y - raw_min_y < 1.3 and not w_rtd):
         plinth_top_y = max(raw_max_y, terrain_min_y + 0.8, plinth_bot_y + 2.0)
         eave_y = plinth_top_y
@@ -2692,7 +2966,7 @@ def build_cga_building(
             mat_top=pal["slab"], mat_bot=pal["plinth"], mat_side=pal["plinth"],
             ao_top=195, ao_bot=140, ao_side=165,
         )
-        for pfp in plinth_fps
+        for pfp in all_plinth_ground_fps
     ]
     plinth_parts = _concat_parts(plinth_parts_list)
     plinth_idx = add_zone(
@@ -2712,7 +2986,7 @@ def build_cga_building(
     if not is_stade_stand:
         lod2_body_h = max(1.0, eave_y - plinth_bot_y - 0.02)
         l2_simp = 0.35 if is_mauer else (2.2 if (micro_zone in (MICRO_FORTRESS, MICRO_CIVIC, MICRO_OLD_TOWN) or u_up in HERO_LANDMARK_UUIDS) else 4.5)
-        l2_wings = plinth_fps if micro_zone in (MICRO_FORTRESS, MICRO_CIVIC) else plinth_fps[:1]
+        l2_wings = plinth_fps[:1] if (u_up == UUID_VALERE) else (plinth_fps if micro_zone in (MICRO_FORTRESS, MICRO_CIVIC) else plinth_fps[:1])
         for w_idx_l2, pfp in enumerate(l2_wings):
             eff_w_l2 = 2.0 * pfp.area / max(1.0, pfp.length)
             l2_tol = l2_simp if (not is_mauer and eff_w_l2 >= 2.2) else min(l2_simp, max(0.20, 0.35 * eff_w_l2))
@@ -3012,12 +3286,23 @@ def build_cga_building(
                 if len(chain_pts) >= 2:
                     sa = np.array(chain_pts[0], dtype=np.float64)
                     sb = np.array(chain_pts[-1], dtype=np.float64)
+                    # On Tourbillon Keep, reserve eastern sections (x >= 312) for taller stepped Center/East tiers
+                    if is_tourbillon_keep and 0.5 * (sa[0] + sb[0]) >= 312.0:
+                        continue
                     blen = float(np.linalg.norm(sb - sa))
-                    m_parts = _build_merlon_row_parts(sa, sb, blen, eave_y, 1.65, wall_thick, PAL_SCORCHED_STONE)
+                    merlon_h_base = 1.50 if is_tourbillon_keep else 1.65
+                    m_parts = _build_merlon_row_parts(sa, sb, blen, eave_y, merlon_h_base, wall_thick, PAL_SCORCHED_STONE)
                     if m_parts is not None:
                         sup_b = prev_bay_indices[min(b_i, len(prev_bay_indices) - 1)]
                         add_zone(ZONE_WALL_BAY, MAT_CLASS_FORTRESS_STONE, ZONE_FLAG_EXTERIOR, 1 << sup_b, m_parts, m_parts)
                         lod2_solids.append((m_parts[0], PAL_SCORCHED_STONE))
+
+        # 4b-ii. Cut 18b-1: Tourbillon Keep stepped LiDAR ruin silhouette (Center Keep + East Chapel/Watchtower)
+        if is_tourbillon_keep and prev_bay_indices:
+            _build_tourbillon_lidar_stepped_ruins(
+                plinth_fp, eave_y, wall_thick, all_tier_supports_mask, pal, lidar_tourb,
+                fp_to_uv, add_zone, zones, lod2_solids,
+            )
 
         # 4c. Tour des Sorciers upper projecting stone/timber watch-hoarding
         if sorciers_hoard_fp is not None and prev_bay_indices and len(zones) < MAX_ZONES_PER_BUILDING - n_roofs:
@@ -3241,6 +3526,13 @@ def build_cga_building(
                                     add_zone(ZONE_ROOF_SEGMENT, pal["roof_class"], ZONE_FLAG_EXTERIOR, rsup or wing_sup, r_render, r_render)
                                     lod2_solids.append((r_col[2], pal["roof"]))
                 prev_cut = hi_cut
+
+        # 5b-ii. Cut 18b-1: Valere LiDAR NE curtain spur & secondary South/West bastion wings
+        if u_up == UUID_VALERE:
+            _build_valere_lidar_wings_and_spur(
+                valere_ne_spur_fp, plinth_fps[1:], plinth_bot_y, plinth_top_y, plinth_bit,
+                pal, lidar_valere, fp_to_uv, add_zone, zones, lod2_solids,
+            )
 
         # 5c. Hotel de Ville civic clocktower lantern (+7m)
         if u_up == UUID_HOTEL_DE_VILLE and len(zones) <= MAX_ZONES_PER_BUILDING - 2:
@@ -5054,6 +5346,8 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
     roof_overshoot_violations = 0
     acute_wall_needles = 0
     acute_needle_bids: list[int] = []
+    valere_corridor_violations = 0
+    valere_probe_ray_2d = LineString([(192.4, -264.0), (183.33, -255.30)])
     min_wallbay_height = float("inf")
     verified_buildings = 0
     total_render_tris = 0
@@ -5153,6 +5447,16 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
                         min_wallbay_height = wb_h
                     if wb_h < 0.35:
                         wallbay_pancakes += 1
+                    # Cut 18b-1 guard: newly added Valere (BID=451, zi > 13) NE spur walls must clear
+                    # ValereWallBreachTests probe ray (192.4, -264.0) -> (183.33, -255.30) by >= 0.50m
+                    if bid == 451 and zi > 13 and float(c_pos[:, 0].max()) > 170.0 and float(c_pos[:, 2].min()) < -250.0:
+                        tri_p_v = c_pos[ci_arr.reshape(-1, 3)]
+                        for tv in tri_p_v:
+                            if float(tv[:, 1].max()) >= 112.0 and float(tv[:, 1].min()) <= 122.0:
+                                tpoly = Polygon([(float(tv[0, 0]), float(tv[0, 2])), (float(tv[1, 0]), float(tv[1, 2])), (float(tv[2, 0]), float(tv[2, 2]))])
+                                if tpoly.is_valid and tpoly.area > 1e-4 and float(tpoly.distance(valere_probe_ray_2d)) < 0.50:
+                                    valere_corridor_violations += 1
+                                    break
                     if not is_elevated_or_deck:
                         wall_boxes_xz.append((
                             float(c_pos[:, 0].min()), float(c_pos[:, 2].min()),
@@ -5348,6 +5652,7 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
         "wallbay_pancakes": wallbay_pancakes,
         "roof_overshoot_violations": roof_overshoot_violations,
         "acute_wall_needles": acute_wall_needles,
+        "valere_corridor_violations": valere_corridor_violations,
         "min_wallbay_height": round(min_wallbay_height, 4) if min_wallbay_height != float("inf") else 0.0,
         "tile_drift_count": tile_drift_count,
         "slot_overflows": slot_overflows,
@@ -5387,6 +5692,7 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
         or wallbay_pancakes != 0
         or roof_overshoot_violations != 0
         or acute_wall_needles != 0
+        or valere_corridor_violations != 0
         or tile_drift_count != 0
         or slot_overflows != 0
     ):
@@ -5395,7 +5701,7 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
             f"floorslab_outside_wallbay={floorslab_outside_wallbay}, floorslab_containment={floorslab_containment_violations}, "
             f"open_perimeter_gaps={open_perimeter_gaps}, wallbay_pancakes={wallbay_pancakes}, "
             f"roof_overshoot={roof_overshoot_violations}, acute_wall_needles={acute_wall_needles} (bids={acute_needle_bids[:12]}), "
-            f"tile_drift={tile_drift_count}, slot_overflows={slot_overflows}"
+            f"valere_corridor={valere_corridor_violations}, tile_drift={tile_drift_count}, slot_overflows={slot_overflows}"
         )
     if dag_cycles != 0 or ground_unreachable != 0:
         raise RuntimeError(f"Support DAG audit FAILED: cycles={dag_cycles}, unreachable={ground_unreachable}")

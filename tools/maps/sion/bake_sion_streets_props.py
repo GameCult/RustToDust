@@ -5170,6 +5170,7 @@ def main() -> None:
     parser.add_argument("--repo-root", default=str(Path(__file__).resolve().parents[3]))
     parser.add_argument("--cache-dir", default=os.path.join(os.environ.get("TEMP", "/tmp"), "sion-cache"))
     parser.add_argument("--streets-only", action="store_true", help="Bake and verify only streets_sion.rstr without rewriting RDTK/RDPR.")
+    parser.add_argument("--props-only", action="store_true", help="Bake only props_sion.rdpr without rewriting RSTR/RDTK.")
     parser.add_argument("--verify", action="store_true", help="Run full post-bake geometric audit and synthetic negative control test.")
     args = parser.parse_args()
 
@@ -5460,90 +5461,91 @@ def main() -> None:
     pitch_top_y = float(pitch_meta[4]) if pitch_meta is not None else 8.62
     _build_stade_pitch_overlay(tiles, stade_pitch, pitch_top_y)
 
-    # Export RSTR v1
-    rstr_path = out_dir / "streets_sion.rstr"
-    dir_entries = []
-    payload_blobs = bytearray()
-    base_offset = 40 + 256 * 28
-    populated_tiles = 0
-    total_rv = total_ri = total_ct = 0
+    if not args.props_only:
+        # Export RSTR v1
+        rstr_path = out_dir / "streets_sion.rstr"
+        dir_entries = []
+        payload_blobs = bytearray()
+        base_offset = 40 + 256 * 28
+        populated_tiles = 0
+        total_rv = total_ri = total_ct = 0
 
-    for tz in range(TILE_GRID):
-        for tx in range(TILE_GRID):
-            tb = tiles[(tx, tz)]
-            uncomp, rv, ri, cv, ci = tb.pack_tile_payload()
-            if rv == 0 or ri == 0:
-                dir_entries.append((0, 0, 0, 0, 0, 0, 0))
+        for tz in range(TILE_GRID):
+            for tx in range(TILE_GRID):
+                tb = tiles[(tx, tz)]
+                uncomp, rv, ri, cv, ci = tb.pack_tile_payload()
+                if rv == 0 or ri == 0:
+                    dir_entries.append((0, 0, 0, 0, 0, 0, 0))
+                    continue
+                comp = zlib.compress(uncomp, level=9)
+                offset = base_offset + len(payload_blobs)
+                payload_blobs.extend(comp)
+                dir_entries.append((offset, len(comp), len(uncomp), rv, ri, cv, ci))
+                populated_tiles += 1
+                total_rv += rv
+                total_ri += ri
+                total_ct += ci // 3
+
+        rstr_hdr = struct.pack(
+            "<4sIIIIIII8s",
+            b"RSTR", 1, TILE_GRID, populated_tiles, total_rv, total_ri, total_ct, 0, b"\x00" * 8
+        )
+        dir_bytes = b"".join(struct.pack("<7I", *e) for e in dir_entries)
+        rstr_path.write_bytes(rstr_hdr + dir_bytes + bytes(payload_blobs))
+        print(f"[RSTR] {rstr_path.name}: {rstr_path.stat().st_size / 1048576:.2f} MiB ({rstr_path.stat().st_size:,} B) | tiles={populated_tiles}/256 | urbanLen={total_urban_len:,.1f} m | verts={total_rv:,} tris={total_ri // 3:,} colTris={total_ct:,}")
+
+        _verify_rstr_invariants(rstr_path, topo_res, dropped_phantoms, out_dir=out_dir)
+
+        if args.streets_only:
+            return
+
+        # 6. Export RDTK v1 (Hillside & Clavau Stroked DEM-Sampling Track Brushes)
+        rdtk_recs = bytearray()
+        track_count = 0
+        for obj, bel, coords in track_records:
+            ls = LineString(coords).simplify(1.2, preserve_topology=True)
+            sc = np.asarray(ls.coords, dtype=np.float64)
+            # Split long segments <= 16m so capsules tightly follow hillside curvature
+            pts = _resample_polyline(sc, 16.0)
+            if len(pts) < 2:
                 continue
-            comp = zlib.compress(uncomp, level=9)
-            offset = base_offset + len(payload_blobs)
-            payload_blobs.extend(comp)
-            dir_entries.append((offset, len(comp), len(uncomp), rv, ri, cv, ci))
-            populated_tiles += 1
-            total_rv += rv
-            total_ri += ri
-            total_ct += ci // 3
+            is_natur = (bel == 200)
+            if is_natur:
+                half_w = 2.45 if obj in (10, 11) else (1.95 if obj == 15 else 1.55)
+                col_r, col_g, col_b = 0.50, 0.43, 0.34
+                grade_w = 0.90
+                rough = 0.94
+            else:
+                half_w = 1.65 if obj == 15 else 1.35
+                col_r, col_g, col_b = 0.58, 0.55, 0.50
+                grade_w = 0.85
+                rough = 0.88
 
-    rstr_hdr = struct.pack(
-        "<4sIIIIIII8s",
-        b"RSTR", 1, TILE_GRID, populated_tiles, total_rv, total_ri, total_ct, 0, b"\x00" * 8
-    )
-    dir_bytes = b"".join(struct.pack("<7I", *e) for e in dir_entries)
-    rstr_path.write_bytes(rstr_hdr + dir_bytes + bytes(payload_blobs))
-    print(f"[RSTR] {rstr_path.name}: {rstr_path.stat().st_size / 1048576:.2f} MiB ({rstr_path.stat().st_size:,} B) | tiles={populated_tiles}/256 | urbanLen={total_urban_len:,.1f} m | verts={total_rv:,} tris={total_ri // 3:,} colTris={total_ct:,}")
+            for i in range(len(pts) - 1):
+                p0, p1 = pts[i], pts[i + 1]
+                dx = float(p1[0] - p0[0])
+                dz = float(p1[1] - p0[1])
+                seg_l = math.hypot(dx, dz)
+                if seg_l < 0.8:
+                    continue
+                cx = 0.5 * float(p0[0] + p1[0])
+                cz = 0.5 * float(p0[1] + p1[1])
+                if abs(cx) > HALF_EXTENT_M or abs(cz) > HALF_EXTENT_M:
+                    continue
+                rot = math.atan2(dz, dx)
+                half_l = 0.5 * seg_l
+                rdtk_recs.extend(struct.pack(
+                    "<11f",
+                    cx, cz, rot, half_l, half_w, 0.04,
+                    col_r, col_g, col_b, rough, grade_w,
+                ))
+                track_count += 1
 
-    _verify_rstr_invariants(rstr_path, topo_res, dropped_phantoms, out_dir=out_dir)
-
-    if args.streets_only:
-        return
-
-    # 6. Export RDTK v1 (Hillside & Clavau Stroked DEM-Sampling Track Brushes)
-    rdtk_recs = bytearray()
-    track_count = 0
-    for obj, bel, coords in track_records:
-        ls = LineString(coords).simplify(1.2, preserve_topology=True)
-        sc = np.asarray(ls.coords, dtype=np.float64)
-        # Split long segments <= 16m so capsules tightly follow hillside curvature
-        pts = _resample_polyline(sc, 16.0)
-        if len(pts) < 2:
-            continue
-        is_natur = (bel == 200)
-        if is_natur:
-            half_w = 2.45 if obj in (10, 11) else (1.95 if obj == 15 else 1.55)
-            col_r, col_g, col_b = 0.50, 0.43, 0.34
-            grade_w = 0.90
-            rough = 0.94
-        else:
-            half_w = 1.65 if obj == 15 else 1.35
-            col_r, col_g, col_b = 0.58, 0.55, 0.50
-            grade_w = 0.85
-            rough = 0.88
-
-        for i in range(len(pts) - 1):
-            p0, p1 = pts[i], pts[i + 1]
-            dx = float(p1[0] - p0[0])
-            dz = float(p1[1] - p0[1])
-            seg_l = math.hypot(dx, dz)
-            if seg_l < 0.8:
-                continue
-            cx = 0.5 * float(p0[0] + p1[0])
-            cz = 0.5 * float(p0[1] + p1[1])
-            if abs(cx) > HALF_EXTENT_M or abs(cz) > HALF_EXTENT_M:
-                continue
-            rot = math.atan2(dz, dx)
-            half_l = 0.5 * seg_l
-            rdtk_recs.extend(struct.pack(
-                "<11f",
-                cx, cz, rot, half_l, half_w, 0.04,
-                col_r, col_g, col_b, rough, grade_w,
-            ))
-            track_count += 1
-
-    rdtk_checksum = zlib.crc32(rdtk_recs) & 0xFFFFFFFF
-    rdtk_hdr = struct.pack("<4sIIffI", b"RDTK", 1, track_count, 1.85, 0.22, rdtk_checksum)
-    rdtk_path = out_dir / "tracks_sion.rdtk"
-    rdtk_path.write_bytes(rdtk_hdr + bytes(rdtk_recs))
-    print(f"[RDTK] {rdtk_path.name}: {rdtk_path.stat().st_size / 1024:.1f} KiB | trackBrushes={track_count:,} from {len(track_records)} polylines")
+        rdtk_checksum = zlib.crc32(rdtk_recs) & 0xFFFFFFFF
+        rdtk_hdr = struct.pack("<4sIIffI", b"RDTK", 1, track_count, 1.85, 0.22, rdtk_checksum)
+        rdtk_path = out_dir / "tracks_sion.rdtk"
+        rdtk_path.write_bytes(rdtk_hdr + bytes(rdtk_recs))
+        print(f"[RDTK] {rdtk_path.name}: {rdtk_path.stat().st_size / 1024:.1f} KiB | trackBrushes={track_count:,} from {len(track_records)} polylines")
 
     # 7. Export RDPR v1 (Clavau Vine Trellises + Civic Props + 14 Valais/Sion Flags)
     props: list[tuple[int, int, int, int, float, float, float, float, float]] = []
@@ -5633,12 +5635,67 @@ def main() -> None:
         add_prop(PROP_STREET_LANTERN, lx, ly, lz, yaw, scale=1.0)
 
     # 7e. 14 Hero Valais (13-star) & Sion (2-star) Flags
-    def _zone_top_at(fx: float, fz: float, fallback_y: float) -> float:
-        hits = [
-            zmaxy for (zminx, zminy, zminz, zmaxx, zmaxy, zmaxz) in bldg_zones
-            if zminx - 0.35 <= fx <= zmaxx + 0.35 and zminz - 0.35 <= fz <= zmaxz + 0.35
-        ]
-        return max(hits) - 0.08 if hits else fallback_y
+    def _rcga_mesh_top_at(fx: float, fz: float) -> float:
+        """Exact vertical raycast against actual RCGA collision triangles (single authority for building-mounted flags)."""
+        tx_f = max(0, min(TILE_GRID - 1, int(math.floor((fx + HALF_EXTENT_M) / TILE_SIZE_M))))
+        tz_f = max(0, min(TILE_GRID - 1, int(math.floor((fz + HALF_EXTENT_M) / TILE_SIZE_M))))
+        rpath = out_dir / "tiles" / f"city_{tx_f}_{tz_f}.rcga"
+        if not rpath.exists():
+            raise RuntimeError(f"Missing RCGA tile {rpath.name} for hero flag at ({fx:.2f}, {fz:.2f})")
+        rdata = rpath.read_bytes()
+        rpayload = zlib.decompress(rdata[24:])
+        rb_cnt = struct.unpack_from("<I", rdata, 16)[0]
+        ro = 0
+        hdrs = []
+        tot_s = 0
+        for _ in range(rb_cnt):
+            h = struct.unpack_from("<HBB3f3fII", rpayload, ro)
+            ro += 36
+            hdrs.append(h)
+            tot_s += h[1]
+        shs = [struct.unpack_from("<4I", rpayload, ro + i * 16) for i in range(tot_s)]
+        ro += tot_s * 16
+        sp = 0
+        best_y: float | None = None
+        for h in hdrs:
+            zc = h[1]
+            orig = np.array(h[3:6], dtype=np.float64)
+            sc = np.array(h[6:9], dtype=np.float64)
+            for _zi in range(zc):
+                rv_c, ri_c, cv_c, ci_c = shs[sp]
+                sp += 1
+                ro += rv_c * 16 + ri_c * 2
+                cv = np.frombuffer(rpayload, dtype="<i2", count=cv_c * 8, offset=ro).reshape(cv_c, 8)[:, :3]
+                ro += cv_c * 16
+                ci = np.frombuffer(rpayload, dtype="<u2", count=ci_c, offset=ro)
+                ro += ci_c * 2
+                pos = orig[None, :] + cv.astype(np.float64) * sc[None, :]
+                if fx < float(pos[:, 0].min()) - 0.05 or fx > float(pos[:, 0].max()) + 0.05:
+                    continue
+                if fz < float(pos[:, 2].min()) - 0.05 or fz > float(pos[:, 2].max()) + 0.05:
+                    continue
+                tris = pos[ci.reshape(-1, 3)]
+                a, b, c = tris[:, 0], tris[:, 1], tris[:, 2]
+                v0x, v0z = b[:, 0] - a[:, 0], b[:, 2] - a[:, 2]
+                v1x, v1z = c[:, 0] - a[:, 0], c[:, 2] - a[:, 2]
+                denom = v0x * v1z - v0z * v1x
+                valid = np.abs(denom) > 1e-8
+                if not np.any(valid):
+                    continue
+                dx = fx - a[valid, 0]
+                dz = fz - a[valid, 2]
+                inv_d = 1.0 / denom[valid]
+                u = (dx * v1z[valid] - dz * v1x[valid]) * inv_d
+                v = (v0x[valid] * dz - v0z[valid] * dx) * inv_d
+                inside = (u >= -1e-4) & (v >= -1e-4) & (u + v <= 1.0 + 1e-4)
+                if np.any(inside):
+                    ys = a[valid, 1][inside] + u[inside] * (b[valid, 1][inside] - a[valid, 1][inside]) + v[inside] * (c[valid, 1][inside] - a[valid, 1][inside])
+                    hy = float(np.max(ys))
+                    if best_y is None or hy > best_y:
+                        best_y = hy
+        if best_y is None:
+            raise RuntimeError(f"Hero building flag at ({fx:.2f}, {fz:.2f}) missed all RCGA collision triangles in tile ({tx_f}, {tz_f})")
+        return best_y - 0.05
 
     def _find_open_plaza_spot(cx: float, cz: float) -> tuple[float, float, float]:
         for rad in (0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 15.0, 18.0):
@@ -5666,12 +5723,12 @@ def main() -> None:
 
     bldg_flags = [
         (PROP_VALAIS_FLAG_13, gb_sw_x, gb_sw_y, gb_sw_z, -3.0 * math.pi / 4.0, 1.15, 0x80),  # Guérite Brûlefer SW corner!
-        (PROP_VALAIS_FLAG_13, 313.9, _zone_top_at(313.9, -508.5, 185.10), -508.5, 0.40, 1.35, 0),  # Château de Tourbillon keep parapet
-        (PROP_SION_FLAG_2,    323.5, _zone_top_at(323.5, -524.0, 169.50), -524.0, 0.20, 1.25, 0),  # Tourbillon Donjon
-        (PROP_VALAIS_FLAG_13, 113.1, _zone_top_at(113.1, -210.3, 143.70), -210.3, 0.50, 1.30, 0),  # Basilique de Valère rampart
-        (PROP_SION_FLAG_2,    142.0, _zone_top_at(142.0, -224.0, 152.40), -224.0, 0.10, 1.20, 0),  # Valère gate bastion
-        (PROP_SION_FLAG_2,   -161.4, _zone_top_at(-161.4, -319.9, 59.30), -319.9, 1.57, 1.15, 0),  # Hôtel de Ville roof
-        (PROP_VALAIS_FLAG_13, 985.0, _zone_top_at(985.0, -115.0, 20.95), -115.0, 0.55, 1.30, 0),  # Stade de Tourbillon North Stand
+        (PROP_VALAIS_FLAG_13, 349.02, _rcga_mesh_top_at(349.02, -487.97), -487.97, 0.40, 1.35, 0),  # Château de Tourbillon East Watchtower parapet
+        (PROP_SION_FLAG_2,    323.50, _rcga_mesh_top_at(323.50, -524.00), -524.00, 0.20, 1.25, 0),  # Tourbillon Donjon
+        (PROP_VALAIS_FLAG_13, 112.64, _rcga_mesh_top_at(112.64, -207.24), -207.24, 0.50, 1.30, 0),  # Basilique de Valère rampart wall
+        (PROP_SION_FLAG_2,    142.00, _rcga_mesh_top_at(142.00, -224.00), -224.00, 0.10, 1.20, 0),  # Valère gate bastion
+        (PROP_SION_FLAG_2,   -161.40, _rcga_mesh_top_at(-161.40, -319.90), -319.90, 1.57, 1.15, 0),  # Hôtel de Ville clocktower
+        (PROP_VALAIS_FLAG_13, 985.00, _rcga_mesh_top_at(985.00, -115.00), -115.00, 0.55, 1.30, 0),  # Stade de Tourbillon North Stand
     ]
     plaza_targets = [
         (PROP_VALAIS_FLAG_13, -179.0, -270.0, 1.57, 1.10),  # Rue du Grand-Pont North sidewalk
@@ -5712,7 +5769,7 @@ def main() -> None:
     )
 
     total_assets_bytes = sum(p.stat().st_size for p in out_dir.rglob("*") if p.is_file())
-    print(f"[Sion Cut 13e-2] Total assets/maps/sion = {total_assets_bytes / 1048576:.2f} MiB / 85.00 MiB")
+    print(f"[Sion Cut 13e-2] Total assets/maps/sion = {total_assets_bytes / 1048576:.2f} MiB / {MAX_TOTAL_ASSETS_BYTES / 1048576:.2f} MiB")
     if total_assets_bytes > MAX_TOTAL_ASSETS_BYTES:
         raise RuntimeError(f"Asset budget exceeded: {total_assets_bytes} > {MAX_TOTAL_ASSETS_BYTES}")
 
