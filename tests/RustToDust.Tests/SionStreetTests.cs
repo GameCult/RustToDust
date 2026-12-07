@@ -727,5 +727,182 @@ namespace RustToDust.Tests
             Assert.Equal(0, globalCurbIntrude);
             Assert.Equal(0, globalSwIntrude);
         }
+
+        private static float TriangleOverlapAreaXz(Vector2 a0, Vector2 a1, Vector2 a2, Vector2 b0, Vector2 b1, Vector2 b2)
+        {
+            static double Cross2(double ux, double uy, double vx, double vy) => ux * vy - uy * vx;
+
+            double ox = a0.X, oy = a0.Y;
+            double ax0 = 0.0, ay0 = 0.0;
+            double ax1 = a1.X - ox, ay1 = a1.Y - oy;
+            double ax2 = a2.X - ox, ay2 = a2.Y - oy;
+            double bx0 = b0.X - ox, by0 = b0.Y - oy;
+            double bx1 = b1.X - ox, by1 = b1.Y - oy;
+            double bx2 = b2.X - ox, by2 = b2.Y - oy;
+
+            double sa = Cross2(ax1, ay1, ax2, ay2);
+            if (Math.Abs(sa) <= 1e-8) return 0f;
+            if (sa < 0.0) (ax1, ay1, ax2, ay2) = (ax2, ay2, ax1, ay1);
+
+            double sb = Cross2(bx1 - bx0, by1 - by0, bx2 - bx0, by2 - by0);
+            if (Math.Abs(sb) <= 1e-8) return 0f;
+            if (sb < 0.0) (bx1, by1, bx2, by2) = (bx2, by2, bx1, by1);
+
+            Span<double> bufAx = stackalloc double[8];
+            Span<double> bufAy = stackalloc double[8];
+            Span<double> bufBx = stackalloc double[8];
+            Span<double> bufBy = stackalloc double[8];
+            bufAx[0] = bx0; bufAy[0] = by0;
+            bufAx[1] = bx1; bufAy[1] = by1;
+            bufAx[2] = bx2; bufAy[2] = by2;
+            int cnt = 3;
+
+            Span<double> clipX = stackalloc double[3] { ax0, ax1, ax2 };
+            Span<double> clipY = stackalloc double[3] { ay0, ay1, ay2 };
+            for (int e = 0; e < 3; e++)
+            {
+                if (cnt < 3) return 0f;
+                double e0x = clipX[e], e0y = clipY[e];
+                double e1x = clipX[(e + 1) % 3], e1y = clipY[(e + 1) % 3];
+                double edx = e1x - e0x, edy = e1y - e0y;
+                int outCnt = 0;
+                double prevX = bufAx[cnt - 1], prevY = bufAy[cnt - 1];
+                double prevD = Cross2(edx, edy, prevX - e0x, prevY - e0y);
+                for (int i = 0; i < cnt; i++)
+                {
+                    double curX = bufAx[i], curY = bufAy[i];
+                    double curD = Cross2(edx, edy, curX - e0x, curY - e0y);
+                    if (curD >= 0.0)
+                    {
+                        if (prevD < 0.0)
+                        {
+                            double t = prevD / (prevD - curD);
+                            bufBx[outCnt] = prevX + (curX - prevX) * t;
+                            bufBy[outCnt] = prevY + (curY - prevY) * t;
+                            outCnt++;
+                        }
+                        bufBx[outCnt] = curX;
+                        bufBy[outCnt] = curY;
+                        outCnt++;
+                    }
+                    else if (prevD >= 0.0)
+                    {
+                        double t = prevD / (prevD - curD);
+                        bufBx[outCnt] = prevX + (curX - prevX) * t;
+                        bufBy[outCnt] = prevY + (curY - prevY) * t;
+                        outCnt++;
+                    }
+                    prevX = curX;
+                    prevY = curY;
+                    prevD = curD;
+                }
+                for (int i = 0; i < outCnt; i++)
+                {
+                    bufAx[i] = bufBx[i];
+                    bufAy[i] = bufBy[i];
+                }
+                cnt = outCnt;
+            }
+
+            if (cnt < 3) return 0f;
+            double area2 = 0.0;
+            for (int i = 0; i < cnt; i++)
+            {
+                int j = (i + 1) % cnt;
+                area2 += bufAx[i] * bufAy[j] - bufAx[j] * bufAy[i];
+            }
+            return (float)(0.5 * Math.Abs(area2));
+        }
+
+        [Fact]
+        public void SionStreets_GlobalZeroSameLevelDeckOverlapsAndCrosswalkFoldovers()
+        {
+            var sion = SionMapLoader.Load();
+            var streets = sion.Streets;
+            const int grid = SionStreetCatalog.TileGrid;
+            const float half = SionStreetCatalog.ArenaHalfExtent;
+            const float tileSz = SionStreetCatalog.TileSizeMeters;
+            const int cellN = 32;
+            const float cellSz = tileSz / cellN;
+
+            var tris = new List<(Vector2 P0, Vector2 P1, Vector2 P2, float MeanY, bool IsCw, float MinX, float MaxX, float MinZ, float MaxZ, int Cx0, int Cx1, int Cz0, int Cz1)>(100_000);
+            var cellGrid = new List<int>[grid * cellN, grid * cellN];
+
+            for (int tz = 0; tz < grid; tz++)
+            {
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    if (!streets.TryGetTile(tx, tz, out var tile) || tile is null) continue;
+                    for (int i = 0; i + 2 < tile.CwRenderIndices.Length; i += 3)
+                    {
+                        int i0 = tile.CwRenderIndices[i], i1 = tile.CwRenderIndices[i + 1], i2 = tile.CwRenderIndices[i + 2];
+                        var col = tile.ColorsRgba[i0];
+                        var surf = (SionStreetSurfaceClass)(int)MathF.Round(col.X * 255f);
+                        var feat = (SionStreetFeatureMask)(int)MathF.Round(col.Y * 255f);
+                        if ((feat & SionStreetFeatureMask.OuterSkirt) != 0) continue;
+                        if (surf != SionStreetSurfaceClass.Asphalt && surf != SionStreetSurfaceClass.OldTownPaves && surf != SionStreetSurfaceClass.PlazaPaves) continue;
+
+                        Vector3 a = tile.Positions[i0], b = tile.Positions[i1], c = tile.Positions[i2];
+                        float minX = MathF.Min(a.X, MathF.Min(b.X, c.X));
+                        float maxX = MathF.Max(a.X, MathF.Max(b.X, c.X));
+                        float minZ = MathF.Min(a.Z, MathF.Min(b.Z, c.Z));
+                        float maxZ = MathF.Max(a.Z, MathF.Max(b.Z, c.Z));
+                        int cx0 = Math.Clamp((int)MathF.Floor((minX + half) / cellSz), 0, grid * cellN - 1);
+                        int cx1 = Math.Clamp((int)MathF.Floor((maxX + half) / cellSz), 0, grid * cellN - 1);
+                        int cz0 = Math.Clamp((int)MathF.Floor((minZ + half) / cellSz), 0, grid * cellN - 1);
+                        int cz1 = Math.Clamp((int)MathF.Floor((maxZ + half) / cellSz), 0, grid * cellN - 1);
+                        bool isCw = (feat & (SionStreetFeatureMask.CrosswalkEndA | SionStreetFeatureMask.CrosswalkEndB)) != 0;
+                        int idx = tris.Count;
+                        tris.Add((new Vector2(a.X, a.Z), new Vector2(b.X, b.Z), new Vector2(c.X, c.Z), (a.Y + b.Y + c.Y) / 3f, isCw, minX, maxX, minZ, maxZ, cx0, cx1, cz0, cz1));
+                        for (int cz = cz0; cz <= cz1; cz++)
+                        {
+                            for (int cx = cx0; cx <= cx1; cx++)
+                            {
+                                (cellGrid[cx, cz] ??= new List<int>()).Add(idx);
+                            }
+                        }
+                    }
+                }
+            }
+
+            int[] seenStamp = new int[tris.Count];
+            Array.Fill(seenStamp, -1);
+            int crosswalkOverlapPairs = 0;
+            int verticalStepOverlapPairs = 0;
+            int sameLevelZFightPairs = 0;
+
+            for (int i = 0; i < tris.Count; i++)
+            {
+                var ti = tris[i];
+                for (int cz = ti.Cz0; cz <= ti.Cz1; cz++)
+                {
+                    for (int cx = ti.Cx0; cx <= ti.Cx1; cx++)
+                    {
+                        var bucket = cellGrid[cx, cz];
+                        if (bucket is null) continue;
+                        foreach (int j in bucket)
+                        {
+                            if (j <= i || seenStamp[j] == i) continue;
+                            seenStamp[j] = i;
+                            var tj = tris[j];
+                            if (ti.MaxX < tj.MinX || tj.MaxX < ti.MinX || ti.MaxZ < tj.MinZ || tj.MaxZ < ti.MinZ) continue;
+                            float dy = MathF.Abs(ti.MeanY - tj.MeanY);
+                            if (dy >= 3.0f) continue;
+                            float area = TriangleOverlapAreaXz(ti.P0, ti.P1, ti.P2, tj.P0, tj.P1, tj.P2);
+                            if (area > 0.05f)
+                            {
+                                if (ti.IsCw || tj.IsCw) crosswalkOverlapPairs++;
+                                if (dy > 0.10f) verticalStepOverlapPairs++;
+                                else sameLevelZFightPairs++;
+                            }
+                        }
+                    }
+                }
+            }
+
+            Assert.Equal(0, crosswalkOverlapPairs);
+            Assert.Equal(0, verticalStepOverlapPairs);
+            Assert.Equal(0, sameLevelZFightPairs);
+        }
     }
 }
