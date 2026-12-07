@@ -4856,6 +4856,35 @@ public partial class Smoke : Node
         Check(rayMax > rayMin * 1.35f,
             $"Expected broken cloud / godray shaft luminance variation across sky/mist band (min={rayMin:F3}, max={rayMax:F3})");
 
+        bool stormGodrayZero = true;
+        RenderingServer.CallOnRenderThread(Callable.From(() => stormGodrayZero = probeVolFx.VerifyGodrayTexZeroOnRenderThread()));
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check(probeVolFx.LastGodrayPassRan && probeVolFx.IsGodrayTexDirty && !stormGodrayZero,
+            $"Expected non-zero _godrayTexRid in StormBreak, got ran={probeVolFx.LastGodrayPassRan} dirty={probeVolFx.IsGodrayTexDirty} zero={stormGodrayZero}");
+
+        // 3b-rev. Reverse transition StormBreak -> Clear (0.02): Pass C3 skips AND clears stale _godrayTexRid
+        probeVolFx.SetWeather(
+            new Vector3(4f, 0f, 1f),
+            farValleyFogDensity: 0.00018f,
+            farFogHeightFalloff: 0.0075f,
+            farFogBaseY: -8f,
+            farFogStrength: 0.35f,
+            new Color(0.46f, 0.54f, 0.64f),
+            cloudCover: 0.02f,
+            lowCloudCover: 0.0f,
+            highCloudCover: 0.0f,
+            cloudType: 0.4f,
+            precipAbsorption: 0.0f,
+            cloudShadowStrength: 0.88f);
+        probeVolFx.ResetCloudHistory();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        bool clearGodrayZero = false;
+        RenderingServer.CallOnRenderThread(Callable.From(() => clearGodrayZero = probeVolFx.VerifyGodrayTexZeroOnRenderThread()));
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check(!probeVolFx.LastGodrayPassRan && probeVolFx.LastGodrayGpuMs == 0.0 && !probeVolFx.IsGodrayTexDirty && clearGodrayZero,
+            $"Expected StormBreak -> Clear (0.02) to suppress and clear _godrayTexRid, got ran={probeVolFx.LastGodrayPassRan} ms={probeVolFx.LastGodrayGpuMs:F4} dirty={probeVolFx.IsGodrayTexDirty} vramZero={clearGodrayZero}");
+
         // 3c. Cloud ground shadow probe: look straight down at sunlit ground (clear vs dense overcast)
         mountainBlock.Visible = false;
         cam.Position = new Vector3(0f, 320f, 0f);

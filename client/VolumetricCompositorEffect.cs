@@ -139,6 +139,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
     private int _cloudHistReadIdx;
     private Rid _godrayTexRid;
     private Vector2I _godraySize;
+    private bool _godrayTexDirty;
 
     private Projection _prevViewProj;
     private Vector3 _prevCloudCamPos;
@@ -183,6 +184,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
     public int CurrentMaxIter { get; private set; } = 15;
     public bool LastCloudPassRan { get; private set; }
     public bool LastGodrayPassRan { get; private set; }
+    public bool IsGodrayTexDirty => _godrayTexDirty;
 
     public VolumetricCompositorEffect() : this(new Texture3Drd(), new VolumetricEmitterPool())
     {
@@ -613,6 +615,12 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
             rd.CaptureTimestamp("Cut10b_FlowStart");
         }
 
+        if (!godraysEnabled && _godrayTexDirty && _godrayTexRid.IsValid)
+        {
+            rd.TextureClear(_godrayTexRid, new Color(0f, 0f, 0f, 0f), 0, 1, 0, 1);
+            _godrayTexDirty = false;
+        }
+
         // Compute pass list
         long computeList = rd.ComputeListBegin();
 
@@ -731,6 +739,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
                 if (godraysEnabled)
                 {
                     LastGodrayPassRan = true;
+                    _godrayTexDirty = true;
                     rd.ComputeListAddBarrier(computeList);
                     if (captureThisFrame)
                     {
@@ -1321,11 +1330,15 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
                 Mipmaps = 1,
                 ArrayLayers = 1,
                 Samples = RenderingDevice.TextureSamples.Samples1,
-                UsageBits = RenderingDevice.TextureUsageBits.SamplingBit | RenderingDevice.TextureUsageBits.StorageBit
+                UsageBits = RenderingDevice.TextureUsageBits.SamplingBit
+                          | RenderingDevice.TextureUsageBits.StorageBit
+                          | RenderingDevice.TextureUsageBits.CanCopyToBit
+                          | RenderingDevice.TextureUsageBits.CanCopyFromBit
             };
             byte[] zeroGr = new byte[godraySize.X * godraySize.Y * 8];
             _godrayTexRid = rd.TextureCreate(grFmt, new RDTextureView(), new Godot.Collections.Array<byte[]> { zeroGr });
             _godraySize = godraySize;
+            _godrayTexDirty = false;
         }
 
         return recreated;
@@ -1625,6 +1638,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         _cloudHistDepthTexRids[0] = new Rid();
         _cloudHistDepthTexRids[1] = new Rid();
         _godrayTexRid = new Rid();
+        _godrayTexDirty = false;
         _frameUboRid = new Rid();
         _emitterSsboRid = new Rid();
         _impulseSsboRid = new Rid();
@@ -1655,6 +1669,25 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         _cloudReprojPipeRid = new Rid();
         _godrayPipeRid = new Rid();
         _rd = null;
+        return true;
+    }
+
+    internal bool VerifyGodrayTexZeroOnRenderThread()
+    {
+        RenderingDevice? rd = _rd;
+        if (rd is null || !_godrayTexRid.IsValid)
+        {
+            return !_godrayTexDirty;
+        }
+
+        byte[] data = rd.TextureGetData(_godrayTexRid, 0);
+        for (int i = 0; i < data.Length; i++)
+        {
+            if (data[i] != 0)
+            {
+                return false;
+            }
+        }
         return true;
     }
 

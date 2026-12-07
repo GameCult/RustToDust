@@ -192,7 +192,7 @@ float evalCloudDensity(
     vec3 windDriftMeters = vec3(windDirXZ.x, 0.0, windDirXZ.y) * (windSpeed * elapsed * 0.45);
     vec3 shearShift = vec3(windDirXZ.x, 0.0, windDirXZ.y) * (hNorm * windSpeed * 28.0 + hNorm * hNorm * 520.0);
     vec3 curlTurb = evalCloudCurl(p + windDriftMeters * 0.35, elapsed) * mix(75.0, 210.0, hNorm);
-    vec3 pAdv = p + shearShift + windDriftMeters + curlTurb;
+    vec3 pAdv = p - shearShift - windDriftMeters + curlTurb;
 
     vec4 lowN = textureLod(u_cloudShapeTex, pAdv * 0.00017, 0.0);
     float lowFbm = dot(lowN.gba, vec3(0.625, 0.25, 0.125));
