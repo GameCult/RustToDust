@@ -5,9 +5,10 @@ render_mode cull_back, depth_draw_opaque;
 // Moellon_0..5, Boutisse_0..1, and Blocage_0..3.
 // INSTANCE_CUSTOM:
 //   x = blast soot (0..1)
-//   y = role selector (0.0 = Moellon/Boutisse limestone, 1.0 = Blocage rubble core)
+//   y = role selector (0.0 = Moellon/Boutisse/constructive member, 1.0 = Blocage rubble core)
 //   z = blockSeed (0..1)
-//   w = reserved (1.0)
+//   w = materialTintClass (0.00 = Valere FortressStone, 0.25 = OldTown Heritage Limestone/Sandstone/Crepis,
+//                          0.50 = Concrete Slab/Lintel, 0.75 = Timber Shutter, 1.00 = Shattered Window Glass)
 
 uniform sampler2D valere_albedo_tex : source_color, filter_linear_mipmap, repeat_enable;
 uniform sampler2D valere_normal_tex : hint_normal, filter_linear_mipmap, repeat_enable;
@@ -75,17 +76,47 @@ void fragment() {
 	float soot = clamp(v_custom.x, 0.0, 1.0);
 	bool is_blocage = v_custom.y >= 0.5;
 	float block_seed = clamp(v_custom.z, 0.0, 1.0);
+	float mat_class = clamp(v_custom.w, 0.0, 1.0);
 
 	vec3 albedo;
 	float rough;
 	float metal;
+	float spec_out = 0.42;
 
-	if (is_blocage) {
+	if (mat_class >= 0.87) {
+		// Shattered window glass panes (dark glazed reflection + fine edge fractures)
+		float shard_n = noise3d(wp * 8.5);
+		albedo = mix(vec3(0.024, 0.038, 0.058), vec3(0.18, 0.22, 0.26), smoothstep(0.62, 0.90, shard_n) * 0.45);
+		rough = mix(0.12, 0.45, soot);
+		metal = 0.12;
+		spec_out = 0.88;
+	} else if (mat_class >= 0.62) {
+		// OldTown painted timber shutters (Valais pine slats)
+		float slat = 0.5 + 0.5 * sin(wp.y * 85.0);
+		vec3 wood_col = mix(vec3(0.10, 0.22, 0.13), vec3(0.24, 0.16, 0.10), step(0.55, block_seed));
+		albedo = wood_col * mix(0.78, 1.12, slat) * mix(0.86, 1.04, vert_ao);
+		rough = 0.80;
+		metal = 0.01;
+	} else if (mat_class >= 0.37) {
+		// Concrete floor slab chunks / reinforced lintels
+		float agg = noise3d(wp * 11.0);
+		albedo = mix(vec3(0.32, 0.31, 0.30), vec3(0.46, 0.45, 0.43), agg) * mix(0.80, 1.04, vert_ao);
+		rough = clamp(0.86 + (agg - 0.5) * 0.10, 0.78, 0.95);
+		metal = 0.03;
+	} else if (is_blocage) {
 		// Exposed 0.68 m blocage rubble core: angular quarry spalls in pale lime mortar matrix
 		vec3 lime_grout = vec3(0.220, 0.202, 0.174);
 		float grout_mask = smoothstep(0.86, 0.68, vert_ao);
 		albedo = mix(b_alb, lime_grout, grout_mask * 0.55) * mix(0.76, 1.04, vert_ao);
 		rough = clamp(mix(b_orm.g, 0.96, grout_mask * 0.6), 0.80, 0.98);
+		metal = 0.01;
+	} else if (mat_class >= 0.12) {
+		// OldTown Heritage Limestone / Sandstone / Crepis masonry (warm ochre/buff lime plaster + stone quoins)
+		float grain_lo = noise3d(wp * 4.2);
+		float grain_hi = noise3d(wp * 16.0);
+		vec3 sandstone = mix(vec3(0.38, 0.33, 0.26), vec3(0.54, 0.46, 0.35), fract(block_seed * 5.71));
+		albedo = sandstone * mix(0.88, 1.12, grain_lo * 0.6 + grain_hi * 0.4) * mix(0.82, 1.04, vert_ao);
+		rough = clamp(0.85 + (grain_hi - 0.5) * 0.10, 0.76, 0.95);
 		metal = 0.01;
 	} else {
 		// Valais schist/limestone: match dressed wall face 1:1 to valere_albedo_tex while fractured bed/sides blend into quarry limestone
@@ -148,10 +179,10 @@ void fragment() {
 	}
 
 	ALBEDO = albedo;
-	METALLIC = clamp(metal, 0.0, 0.04);
-	ROUGHNESS = clamp(rough, 0.76, 0.98);
-	SPECULAR = 0.42;
-	float dressed_face = is_blocage ? 0.0 : smoothstep(0.45, 0.12, abs(wn.y));
+	METALLIC = clamp(metal, 0.0, 0.25);
+	ROUGHNESS = clamp(rough, 0.10, 0.98);
+	SPECULAR = spec_out;
+	float dressed_face = (is_blocage || mat_class >= 0.12) ? 0.0 : smoothstep(0.45, 0.12, abs(wn.y));
 	AO = mix(clamp(vert_ao * (is_blocage ? b_orm.r : 1.0), 0.25, 1.0), 1.0, dressed_face * 0.90);
 	AO_LIGHT_AFFECT = mix(0.65, 0.20, dressed_face);
 }

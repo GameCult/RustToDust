@@ -12,6 +12,7 @@ using Ymir.Box3D;
 
 namespace RustToDust.Tests
 {
+    [Collection("SionShockSolver")]
     public sealed class ValereWallBreachTests
     {
         private static readonly Vector3 ValereHitPoint = new(183.55f, 115.50f, -257.60f);
@@ -1414,25 +1415,33 @@ namespace RustToDust.Tests
                 Assert.True(MathF.Abs(boxDist - coreDist) < 0.01f, $"Expected Box3D/Core parity < 0.01m at u={uProbe:F2}, got box={boxDist:F4}m core={coreDist:F4}m");
             }
 
-            // Part B: BID=451 z[11] seg[0] multi-cell split miter (UMin=163.21 in cu=81 vs UMinInner=156.32 in cu=78)
+            // Part B: BID=451 z[11] multi-cell split miter (~6.6 m split across cu cells)
             int splitSegIdx = -1;
+            bool splitIsMaxEnd = false;
             for (int si = 0; si < zd.Segments.Length; si++)
             {
                 ref readonly var s = ref zd.Segments[si];
                 if (zd.SegCornerNeighborMin[si] != -2 && MathF.Abs(s.UMin - s.UMinInner) > 2.0f)
                 {
                     splitSegIdx = si;
+                    splitIsMaxEnd = false;
+                    break;
+                }
+                if (zd.SegCornerNeighborMax[si] != -2 && MathF.Abs(s.UMax - s.UMaxInner) > 2.0f)
+                {
+                    splitSegIdx = si;
+                    splitIsMaxEnd = true;
                     break;
                 }
             }
-            Assert.True(splitSegIdx >= 0, "Expected multi-cell split-miter segment (e.g. seg[0]) on BID=451 z[11].");
+            Assert.True(splitSegIdx >= 0, "Expected multi-cell split-miter segment on BID=451 z[11].");
             ref readonly var seg0 = ref zd.Segments[splitSegIdx];
-            short seg0CuOut = (short)MathF.Floor(seg0.UMin / recipe.CellWidthM);
-            short seg0CuIn = (short)MathF.Floor(seg0.UMinInner / recipe.CellWidthM);
+            short seg0CuOut = (short)MathF.Floor(((splitIsMaxEnd ? seg0.UMax - 1e-4f : seg0.UMin)) / recipe.CellWidthM);
+            short seg0CuIn = (short)MathF.Floor(((splitIsMaxEnd ? seg0.UMaxInner - 1e-4f : seg0.UMinInner)) / recipe.CellWidthM);
             Assert.NotEqual(seg0CuOut, seg0CuIn);
 
             // Breach ONLY the outer cell (seg0CuOut, 57), leaving seg0CuIn intact!
-            Assert.True(SionCityCatalog.TryGetBreachedMiterCapSpan(in seg0, isMaxEnd: false, seg0CuOut, recipe.CellWidthM, out Vector2 capA, out Vector2 capB));
+            Assert.True(SionCityCatalog.TryGetBreachedMiterCapSpan(in seg0, isMaxEnd: splitIsMaxEnd, seg0CuOut, recipe.CellWidthM, out Vector2 capA, out Vector2 capB));
             var outerBreachKey = new WallCellKey(451, 11, (byte)splitSegIdx, seg0CuOut, 57);
             Assert.True(city.ApplyWallCellMissingMask(in outerBreachKey, ~0UL, WallCellState.HighMaskBits));
             session.TileSync.FlushDirtyBuildingTiles(session.World, city, maxTilesPerTick: 16);
@@ -1441,9 +1450,10 @@ namespace RustToDust.Tests
             // Cast a ray from inside the breached cell (seg0CuOut, 57) directly toward the midpoint of the closing miter cap
             Vector2 capMid = 0.5f * (capA + capB);
             Vector2 edge = capB - capA;
-            // Inward-to-breach normal of UMin miter cap (faces +T_U / outward into breach)
+            // Inward-to-breach normal of miter cap (faces into the breached segment)
             Vector3 capNormal = Vector3.Normalize(seg0.T_U * (-edge.Y) + seg0.N_Out * edge.X);
-            if (Vector3.Dot(capNormal, seg0.T_U) < 0f) capNormal = -capNormal;
+            Vector3 expectedIntoBreach = splitIsMaxEnd ? -seg0.T_U : seg0.T_U;
+            if (Vector3.Dot(capNormal, expectedIntoBreach) < 0f) capNormal = -capNormal;
             Vector3 capWorld = seg0.LocalToWorld(capMid.X, 115.0f, capMid.Y);
             Vector3 rayFrom = capWorld + capNormal * 0.45f;
             Vector3 rayTo = capWorld - capNormal * 0.20f;

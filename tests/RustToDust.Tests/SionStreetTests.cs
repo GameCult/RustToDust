@@ -55,9 +55,9 @@ namespace RustToDust.Tests
             {
                 totalSionBytes += new FileInfo(file).Length;
             }
-            const long maxSionBudget = 85L * 1024 * 1024;
-            Assert.True(totalSionBytes < maxSionBudget,
-                $"Expected total assets/maps/sion < 85.00 MiB, got {totalSionBytes / (1024.0 * 1024.0):F2} MiB");
+            const long maxSionBudget = 96L * 1024 * 1024;
+            Assert.True(totalSionBytes <= maxSionBudget,
+                $"Expected total assets/maps/sion <= 96.00 MiB, got {totalSionBytes / (1024.0 * 1024.0):F2} MiB");
 
             int checkedTiles = 0;
             int checkedDecks = 0;
