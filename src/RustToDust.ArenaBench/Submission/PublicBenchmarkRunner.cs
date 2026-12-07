@@ -46,61 +46,73 @@ namespace RustToDust.ArenaBench.Submission
             ("Box3DSoaWorld", new Regex(@"\bBox3DSoaWorld\b", RegexOptions.CultureInvariant)),
             ("ContenderState", new Regex(@"\bContenderState\b", RegexOptions.CultureInvariant)),
             ("System.Reflection", new Regex(@"System\.Reflection", RegexOptions.CultureInvariant)),
-            ("System.Runtime.CompilerServices.Unsafe", new Regex(@"System\.Runtime\.CompilerServices\.Unsafe|\bUnsafe\.", RegexOptions.CultureInvariant)),
+            ("Dynamic type/delegate invocation (Type.GetType/Delegate.CreateDelegate/Activator)", new Regex(@"\bType\.GetType\b|\bDelegate\.CreateDelegate\b|\bActivator\b|\bInvokeMember\b|\bGetMethod\s*\(|\bGetField\s*\(|\bGetProperty\s*\(", RegexOptions.CultureInvariant)),
+            ("TypedReference / __makeref / dynamic", new Regex(@"\bTypedReference\b|\bArgIterator\b|\bRuntimeArgumentHandle\b|\b__makeref\b|\b__refvalue\b|\b__reftype\b|\bdynamic\b", RegexOptions.CultureInvariant)),
+            ("System.Runtime.CompilerServices.Unsafe / CallSite", new Regex(@"System\.Runtime\.CompilerServices\.Unsafe|\bUnsafe\.|\bCallSite\b|\bRuntimeHelpers\b", RegexOptions.CultureInvariant)),
             ("System.Runtime.Loader", new Regex(@"System\.Runtime\.Loader|\bAssemblyLoadContext\b", RegexOptions.CultureInvariant)),
             ("System.IO", new Regex(@"\bSystem\.IO\b|\bFile\.\w+|\bDirectory\.\w+|\bFileStream\b|\bStreamReader\b|\bStreamWriter\b|\bFileInfo\b|\bDirectoryInfo\b|\bBinaryReader\b|\bBinaryWriter\b|\bMemoryMappedFile\b", RegexOptions.CultureInvariant)),
             ("System.Net", new Regex(@"\bSystem\.Net\b|\bHttpClient\b|\bWebClient\b|\bSocket\b", RegexOptions.CultureInvariant)),
             ("System.Diagnostics.Process", new Regex(@"System\.Diagnostics\.Process|\bProcess\.Start\b|\bProcessStartInfo\b", RegexOptions.CultureInvariant)),
             ("Native Interop (DllImport/LibraryImport/UnmanagedCallersOnly/Marshal)", new Regex(@"\bDllImport\b|\bLibraryImport\b|\bUnmanagedCallersOnly\b|\bSystem\.Runtime\.InteropServices\b|\bMarshal\.", RegexOptions.CultureInvariant)),
             ("unsafe code / pointers", new Regex(@"\bunsafe\b|\bfixed\s*\(", RegexOptions.CultureInvariant)),
-            ("AppDomain / Environment / Microsoft.Win32", new Regex(@"\bAppDomain\b|\bEnvironment\.\w+|\bMicrosoft\.Win32\b", RegexOptions.CultureInvariant))
+            ("AppDomain / Environment / GC / Threading / Microsoft.Win32", new Regex(@"\bAppDomain\b|\bEnvironment\.\w+|\bGC\.\w+|\bSystem\.Threading\.Thread\b|\bParallel\.\w+|\bMicrosoft\.Win32\b", RegexOptions.CultureInvariant))
         };
 
-        private static readonly HashSet<string> ForbiddenAssemblyRefs = new(StringComparer.OrdinalIgnoreCase)
+        /// <summary>
+        /// Strict allowlist of framework and host assemblies that a submitted bot may reference.
+        /// Any assembly outside this set must exist as a sibling DLL and pass recursive audit,
+        /// or is rejected outright.
+        /// </summary>
+        internal static readonly HashSet<string> AllowedAssemblyReferences = new(StringComparer.OrdinalIgnoreCase)
         {
-            "RustToDust.Ymir",
-            "Ymir.Box3D",
-            "RustToDust.Net",
-            "RustToDust.Server",
-            "RustToDust.Directory",
-            "RustToDust.ArenaBench",
-            "System.Net.Http",
-            "System.Net.Sockets",
-            "System.Net.Primitives",
-            "System.Net.Requests",
-            "System.Net.WebClient",
-            "System.Diagnostics.Process",
-            "System.IO.FileSystem",
-            "System.IO.FileSystem.Watcher",
-            "System.IO.MemoryMappedFiles",
-            "System.IO.Pipes",
-            "Microsoft.Win32.Registry"
+            "System.Runtime",
+            "System.Private.CoreLib",
+            "netstandard",
+            "System.Collections",
+            "System.Collections.Concurrent",
+            "System.Collections.Immutable",
+            "System.Linq",
+            "System.Memory",
+            "System.Numerics",
+            "System.Numerics.Vectors",
+            "System.Text.Json",
+            "System.Text.RegularExpressions",
+            "RustToDust.Core",
+            "RustToDust.ArenaBots"
         };
 
-        private static readonly string[] ForbiddenTypeRefPrefixes =
+        /// <summary>
+        /// Strict allowlist of namespaces permitted for TypeReferences inside a submitted bot assembly.
+        /// </summary>
+        private static readonly HashSet<string> AllowedTypeNamespaces = new(StringComparer.Ordinal)
         {
-            "RustToDust.Core.MatchState",
-            "RustToDust.Core.ContenderState",
-            "RustToDust.Ymir.",
-            "Ymir.",
-            "RustToDust.Net.",
-            "RustToDust.Server.",
-            "RustToDust.Directory.",
-            "RustToDust.ArenaBench.",
-            "System.Reflection.",
-            "System.Runtime.CompilerServices.Unsafe",
-            "System.Runtime.InteropServices.",
-            "System.Runtime.Loader.",
-            "System.IO.",
-            "System.Net.",
-            "System.Diagnostics.Process",
-            "System.Environment",
-            "System.AppDomain",
-            "System.Security.UnverifiableCodeAttribute",
-            "Microsoft.Win32."
+            "System",
+            "System.Buffers",
+            "System.Collections",
+            "System.Collections.Generic",
+            "System.Collections.Concurrent",
+            "System.Collections.Immutable",
+            "System.Diagnostics.CodeAnalysis",
+            "System.Globalization",
+            "System.Linq",
+            "System.Numerics",
+            "System.Runtime.CompilerServices",
+            "System.Runtime.Versioning",
+            "System.Text",
+            "System.Text.Json",
+            "System.Text.Json.Serialization",
+            "System.Text.RegularExpressions",
+            "RustToDust.Core",
+            "RustToDust.Core.Bots",
+            "RustToDust.ArenaBots",
+            "RustToDust.ArenaBots.Common",
+            "RustToDust.ArenaBots.Contracts"
         };
 
-        private static readonly HashSet<string> AllowedReflectionMetadataAttributes = new(StringComparer.Ordinal)
+        /// <summary>
+        /// Exact benign compiler/SDK metadata attribute types permitted outside AllowedTypeNamespaces.
+        /// </summary>
+        private static readonly HashSet<string> AllowedExactMetadataTypes = new(StringComparer.Ordinal)
         {
             "System.Reflection.AssemblyCompanyAttribute",
             "System.Reflection.AssemblyConfigurationAttribute",
@@ -116,7 +128,62 @@ namespace RustToDust.ArenaBench.Submission
             // Emitted automatically by C# for `in` / `out` / optional parameters (e.g. `in BotObservation`)
             "System.Runtime.InteropServices.InAttribute",
             "System.Runtime.InteropServices.OutAttribute",
-            "System.Runtime.InteropServices.OptionalAttribute"
+            "System.Runtime.InteropServices.OptionalAttribute",
+            // Benign compiler-emitted diagnostics attributes
+            "System.Diagnostics.DebuggableAttribute",
+            "System.Diagnostics.DebuggableAttribute+DebuggingModes",
+            "System.Diagnostics.DebuggerHiddenAttribute",
+            "System.Diagnostics.DebuggerBrowsableAttribute",
+            "System.Diagnostics.DebuggerBrowsableState",
+            "System.Diagnostics.DebuggerDisplayAttribute",
+            "System.Diagnostics.DebuggerStepThroughAttribute",
+            "System.Diagnostics.DebuggerNonUserCodeAttribute",
+            "System.Diagnostics.ConditionalAttribute"
+        };
+
+        /// <summary>
+        /// Dangerous types that live inside otherwise-allowed namespaces (System, System.Runtime.CompilerServices, RustToDust.Core).
+        /// </summary>
+        private static readonly HashSet<string> ForbiddenTypesInAllowedNamespaces = new(StringComparer.Ordinal)
+        {
+            "RustToDust.Core.MatchState",
+            "RustToDust.Core.ContenderState",
+            "System.Activator",
+            "System.TypedReference",
+            "System.ArgIterator",
+            "System.RuntimeArgumentHandle",
+            "System.Environment",
+            "System.AppDomain",
+            "System.GC",
+            "System.OperatingSystem",
+            "System.ModuleHandle",
+            "System.Runtime.CompilerServices.Unsafe",
+            "System.Runtime.CompilerServices.RuntimeHelpers",
+            "System.Runtime.CompilerServices.DynamicAttribute",
+            "System.Runtime.CompilerServices.CallSite",
+            "System.Runtime.CompilerServices.CallSite`1",
+            "System.Runtime.CompilerServices.CallSiteBinder"
+        };
+
+        /// <summary>
+        /// Only these safe members may be referenced on System.Type (e.g., typeof(T) and basic equality/name checks).
+        /// Every reflection lookup/invocation member (GetType, GetMethod, GetField, InvokeMember, etc.) is blocked.
+        /// </summary>
+        private static readonly HashSet<string> AllowedSystemTypeMembers = new(StringComparer.Ordinal)
+        {
+            "GetTypeFromHandle",
+            "op_Equality",
+            "op_Inequality",
+            "Equals",
+            "get_Name",
+            "get_FullName"
+        };
+
+        private static readonly HashSet<string> ForbiddenDelegateMembers = new(StringComparer.Ordinal)
+        {
+            "CreateDelegate",
+            "DynamicInvoke",
+            "get_Method"
         };
 
         private static readonly HashSet<string> ForbiddenCustomAttributes = new(StringComparer.Ordinal)
@@ -124,7 +191,8 @@ namespace RustToDust.ArenaBench.Submission
             "System.Security.UnverifiableCodeAttribute",
             "System.Runtime.InteropServices.DllImportAttribute",
             "System.Runtime.InteropServices.LibraryImportAttribute",
-            "System.Runtime.InteropServices.UnmanagedCallersOnlyAttribute"
+            "System.Runtime.InteropServices.UnmanagedCallersOnlyAttribute",
+            "System.Runtime.CompilerServices.DynamicAttribute"
         };
 
         /// <summary>
@@ -183,90 +251,166 @@ namespace RustToDust.ArenaBench.Submission
         public static IReadOnlyList<string> InspectAssembly(string dllPath)
         {
             var violations = new List<string>();
-            if (!File.Exists(dllPath))
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            InspectAssemblyRecursive(dllPath, violations, visited);
+            return violations;
+        }
+
+        public static void AuditAssembly(string dllPath)
+        {
+            var violations = InspectAssembly(dllPath);
+            if (violations.Count > 0)
             {
-                violations.Add($"Assembly not found: '{dllPath}'.");
-                return violations;
+                throw new BotAuditViolationException(violations);
+            }
+        }
+
+        private static void InspectAssemblyRecursive(string dllPath, List<string> violations, HashSet<string> visited)
+        {
+            string fullPath = Path.GetFullPath(dllPath);
+            if (!visited.Add(fullPath))
+            {
+                return;
+            }
+            if (!File.Exists(fullPath))
+            {
+                violations.Add($"Assembly not found: '{fullPath}'.");
+                return;
             }
 
-            using var stream = File.OpenRead(dllPath);
+            string asmLabel = Path.GetFileName(fullPath);
+            using var stream = File.OpenRead(fullPath);
             using var peReader = new PEReader(stream);
             if (!peReader.HasMetadata)
             {
-                violations.Add("File is not a valid managed .NET assembly.");
-                return violations;
+                violations.Add($"[{asmLabel}] File is not a valid managed .NET assembly.");
+                return;
             }
 
             var reader = peReader.GetMetadataReader();
             var sigProvider = new PointerDetectingTypeProvider();
+            string? baseDir = Path.GetDirectoryName(fullPath);
 
-            // 1. Assembly references
+            // 1. Strict AssemblyReference allowlist (with recursive audit for sibling DLLs)
             foreach (var handle in reader.AssemblyReferences)
             {
                 var aref = reader.GetAssemblyReference(handle);
                 string refName = reader.GetString(aref.Name);
-                if (ForbiddenAssemblyRefs.Contains(refName))
-                {
-                    violations.Add($"Forbidden assembly reference: '{refName}'.");
-                }
-            }
-
-            // 2. Type references (broad namespace & internal engine type blocks)
-            foreach (var handle in reader.TypeReferences)
-            {
-                var tref = reader.GetTypeReference(handle);
-                string fullName = FormatTypeRefName(reader, tref);
-                if (AllowedReflectionMetadataAttributes.Contains(fullName))
+                if (AllowedAssemblyReferences.Contains(refName))
                 {
                     continue;
                 }
 
-                for (int i = 0; i < ForbiddenTypeRefPrefixes.Length; i++)
+                string? siblingPath = !string.IsNullOrEmpty(baseDir)
+                    ? Path.Combine(baseDir, refName + ".dll")
+                    : null;
+                if (!string.IsNullOrEmpty(siblingPath) && File.Exists(siblingPath))
                 {
-                    if (fullName.StartsWith(ForbiddenTypeRefPrefixes[i], StringComparison.Ordinal))
+                    InspectAssemblyRecursive(siblingPath, violations, visited);
+                }
+                else
+                {
+                    violations.Add($"[{asmLabel}] Disallowed assembly reference outside allowlist: '{refName}'.");
+                }
+            }
+
+            // 2. Strict TypeReference namespace allowlist + core dangerous-type blocklist
+            foreach (var handle in reader.TypeReferences)
+            {
+                var tref = reader.GetTypeReference(handle);
+                string fullName = FormatTypeRefName(reader, tref);
+                if (AllowedExactMetadataTypes.Contains(fullName))
+                {
+                    continue;
+                }
+
+                if (ForbiddenTypesInAllowedNamespaces.Contains(fullName) ||
+                    IsUnderForbiddenCorePrefix(fullName))
+                {
+                    violations.Add($"[{asmLabel}] Forbidden type reference: '{fullName}'.");
+                    continue;
+                }
+
+                string rootNamespace = GetRootNamespace(reader, tref);
+                if (!AllowedTypeNamespaces.Contains(rootNamespace))
+                {
+                    // Allow nested/top-level types belonging to an audited sibling assembly (whose own types are audited above)
+                    if (!IsFromSiblingAssembly(reader, tref, baseDir))
                     {
-                        violations.Add($"Forbidden type reference: '{fullName}'.");
-                        break;
+                        violations.Add($"[{asmLabel}] Type reference outside allowlisted namespaces: '{fullName}' (namespace '{rootNamespace}').");
                     }
                 }
             }
 
-            // 3. Custom attributes (UnverifiableCode, DllImport, LibraryImport, UnmanagedCallersOnly)
+            // 3. MemberReference audit (blocks Type.GetType/GetMethod/InvokeMember, Delegate.CreateDelegate/DynamicInvoke, etc.)
+            foreach (var handle in reader.MemberReferences)
+            {
+                var mref = reader.GetMemberReference(handle);
+                string memberName = reader.GetString(mref.Name);
+                string? parentTypeName = ResolveParentTypeName(reader, mref.Parent);
+                if (string.IsNullOrEmpty(parentTypeName))
+                {
+                    continue;
+                }
+
+                if (string.Equals(parentTypeName, "System.Type", StringComparison.Ordinal))
+                {
+                    if (!AllowedSystemTypeMembers.Contains(memberName))
+                    {
+                        violations.Add($"[{asmLabel}] Forbidden System.Type reflection member reference: 'System.Type::{memberName}'.");
+                    }
+                }
+                else if (string.Equals(parentTypeName, "System.Delegate", StringComparison.Ordinal) ||
+                         string.Equals(parentTypeName, "System.MulticastDelegate", StringComparison.Ordinal))
+                {
+                    if (ForbiddenDelegateMembers.Contains(memberName))
+                    {
+                        violations.Add($"[{asmLabel}] Forbidden delegate dynamic-binding member reference: '{parentTypeName}::{memberName}'.");
+                    }
+                }
+            }
+
+            // 4. Custom attributes (UnverifiableCode, DllImport, LibraryImport, UnmanagedCallersOnly, DynamicAttribute)
             foreach (var caHandle in reader.CustomAttributes)
             {
                 var ca = reader.GetCustomAttribute(caHandle);
                 string attrTypeName = ResolveAttributeTypeName(reader, ca.Constructor);
                 if (!string.IsNullOrEmpty(attrTypeName) && ForbiddenCustomAttributes.Contains(attrTypeName))
                 {
-                    violations.Add($"Forbidden custom attribute: '{attrTypeName}'.");
+                    violations.Add($"[{asmLabel}] Forbidden custom attribute: '{attrTypeName}'.");
                 }
             }
 
-            // 4. Method definitions: P/Invoke flags, MethodImport table, and pointer/fn-pointer signatures
+            // 5. Method definitions: P/Invoke flags, MethodImport table, and pointer/fn-pointer signatures
             foreach (var methodHandle in reader.MethodDefinitions)
             {
                 var mdef = reader.GetMethodDefinition(methodHandle);
                 string methodName = reader.GetString(mdef.Name);
                 if ((mdef.Attributes & MethodAttributes.PinvokeImpl) != 0)
                 {
-                    violations.Add($"Forbidden P/Invoke method definition: '{methodName}'.");
+                    violations.Add($"[{asmLabel}] Forbidden P/Invoke method definition: '{methodName}'.");
                 }
                 else
                 {
                     var import = mdef.GetImport();
                     if (!import.Name.IsNil)
                     {
-                        violations.Add($"Forbidden native MethodImport on '{methodName}'.");
+                        violations.Add($"[{asmLabel}] Forbidden native MethodImport on '{methodName}'.");
                     }
                 }
 
                 if (MethodSignatureContainsPointer(reader, mdef.Signature, sigProvider))
                 {
-                    violations.Add($"Forbidden pointer/function-pointer signature in method '{methodName}'.");
+                    violations.Add($"[{asmLabel}] Forbidden pointer/function-pointer signature in method '{methodName}'.");
+                }
+
+                if (mdef.RelativeVirtualAddress != 0)
+                {
+                    InspectMethodBodyIl(peReader, mdef.RelativeVirtualAddress, asmLabel, methodName, violations);
                 }
             }
 
-            // 5. Field definitions: pointer/function-pointer field types
+            // 6. Field definitions: pointer/function-pointer field types
             foreach (var fieldHandle in reader.FieldDefinitions)
             {
                 var fdef = reader.GetFieldDefinition(fieldHandle);
@@ -275,16 +419,16 @@ namespace RustToDust.ArenaBench.Submission
                 {
                     if (fdef.DecodeSignature(sigProvider, genericContext: null))
                     {
-                        violations.Add($"Forbidden pointer/function-pointer type on field '{fieldName}'.");
+                        violations.Add($"[{asmLabel}] Forbidden pointer/function-pointer type on field '{fieldName}'.");
                     }
                 }
                 catch (BadImageFormatException)
                 {
-                    violations.Add($"Unverifiable or malformed field signature on '{fieldName}'.");
+                    violations.Add($"[{asmLabel}] Unverifiable or malformed field signature on '{fieldName}'.");
                 }
             }
 
-            // 6. Standalone signatures: catches unsafe local pointer variables (int* p) and calli function pointers
+            // 7. Standalone signatures: catches unsafe local pointer variables (int* p) and calli function pointers
             int standaloneSigCount = reader.GetTableRowCount(TableIndex.StandAloneSig);
             for (int row = 1; row <= standaloneSigCount; row++)
             {
@@ -300,7 +444,7 @@ namespace RustToDust.ArenaBench.Submission
                         {
                             if (locals[i])
                             {
-                                violations.Add("Forbidden unsafe pointer/function-pointer local variable detected in IL metadata.");
+                                violations.Add($"[{asmLabel}] Forbidden unsafe pointer/function-pointer local variable detected in IL metadata.");
                                 break;
                             }
                         }
@@ -310,26 +454,204 @@ namespace RustToDust.ArenaBench.Submission
                         var msig = ssig.DecodeMethodSignature(sigProvider, genericContext: null);
                         if (msig.ReturnType || AnyTrue(msig.ParameterTypes))
                         {
-                            violations.Add("Forbidden pointer/function-pointer standalone method signature (calli) detected.");
+                            violations.Add($"[{asmLabel}] Forbidden pointer/function-pointer standalone method signature (calli) detected.");
                         }
                     }
                 }
                 catch (BadImageFormatException)
                 {
-                    violations.Add("Unverifiable or malformed standalone signature detected in assembly.");
+                    violations.Add($"[{asmLabel}] Unverifiable or malformed standalone signature detected in assembly.");
                 }
             }
-
-            return violations;
         }
 
-        public static void AuditAssembly(string dllPath)
+        private static void InspectMethodBodyIl(
+            PEReader peReader,
+            int rva,
+            string asmLabel,
+            string methodName,
+            List<string> violations)
         {
-            var violations = InspectAssembly(dllPath);
-            if (violations.Count > 0)
+            MethodBodyBlock body;
+            try
             {
-                throw new BotAuditViolationException(violations);
+                body = peReader.GetMethodBody(rva);
             }
+            catch (BadImageFormatException)
+            {
+                violations.Add($"[{asmLabel}] Malformed IL body on method '{methodName}'.");
+                return;
+            }
+
+            BlobReader il = body.GetILReader();
+            while (il.RemainingBytes > 0)
+            {
+                byte op = il.ReadByte();
+                if (op == 0xFE)
+                {
+                    if (il.RemainingBytes == 0)
+                    {
+                        violations.Add($"[{asmLabel}] Truncated 2-byte IL opcode in '{methodName}'.");
+                        return;
+                    }
+                    byte op2 = il.ReadByte();
+                    switch (op2)
+                    {
+                        case 0x00: // arglist
+                            violations.Add($"[{asmLabel}] Forbidden IL opcode 'arglist' in '{methodName}'.");
+                            break;
+                        case 0x0F: // localloc
+                            violations.Add($"[{asmLabel}] Forbidden IL opcode 'localloc' in '{methodName}'.");
+                            break;
+                        case 0x17: // cpblk
+                            violations.Add($"[{asmLabel}] Forbidden IL opcode 'cpblk' in '{methodName}'.");
+                            break;
+                        case 0x18: // initblk
+                            violations.Add($"[{asmLabel}] Forbidden IL opcode 'initblk' in '{methodName}'.");
+                            break;
+                        case 0x1D: // refanytype
+                            violations.Add($"[{asmLabel}] Forbidden IL opcode 'refanytype' (__reftype) in '{methodName}'.");
+                            break;
+                        case 0x01: case 0x02: case 0x03: case 0x04: case 0x05:
+                        case 0x11: case 0x13: case 0x14: case 0x1A: case 0x1E:
+                            // 0-byte operand
+                            break;
+                        case 0x12: // unaligned.
+                        case 0x19: // no.
+                            if (!SkipIlBytes(ref il, 1)) return;
+                            break;
+                        case 0x09: case 0x0A: case 0x0B: case 0x0C: case 0x0D: case 0x0E:
+                            if (!SkipIlBytes(ref il, 2)) return;
+                            break;
+                        case 0x06: case 0x07: case 0x15: case 0x16: case 0x1C:
+                            if (!SkipIlBytes(ref il, 4)) return;
+                            break;
+                        default:
+                            violations.Add($"[{asmLabel}] Unrecognized 2-byte IL opcode 0xFE 0x{op2:X2} in '{methodName}'.");
+                            return;
+                    }
+                    continue;
+                }
+
+                switch (op)
+                {
+                    case 0x27: // jmp
+                        violations.Add($"[{asmLabel}] Forbidden IL opcode 'jmp' in '{methodName}'.");
+                        if (!SkipIlBytes(ref il, 4)) return;
+                        break;
+                    case 0x29: // calli
+                        violations.Add($"[{asmLabel}] Forbidden IL opcode 'calli' in '{methodName}'.");
+                        if (!SkipIlBytes(ref il, 4)) return;
+                        break;
+                    case 0xC2: // refanyval
+                        violations.Add($"[{asmLabel}] Forbidden IL opcode 'refanyval' (__refvalue) in '{methodName}'.");
+                        if (!SkipIlBytes(ref il, 4)) return;
+                        break;
+                    case 0xC6: // mkrefany
+                        violations.Add($"[{asmLabel}] Forbidden IL opcode 'mkrefany' (__makeref) in '{methodName}'.");
+                        if (!SkipIlBytes(ref il, 4)) return;
+                        break;
+                    case 0x45: // switch
+                    {
+                        if (il.RemainingBytes < 4) return;
+                        uint count = il.ReadUInt32();
+                        long skip = (long)count * 4L;
+                        if (skip < 0 || skip > il.RemainingBytes) return;
+                        il.Offset += (int)skip;
+                        break;
+                    }
+                    // 1-byte operands
+                    case 0x0E: case 0x0F: case 0x10: case 0x11: case 0x12: case 0x13:
+                    case 0x1F:
+                    case 0x2B: case 0x2C: case 0x2D: case 0x2E: case 0x2F: case 0x30:
+                    case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: case 0x36: case 0x37:
+                    case 0xDE:
+                        if (!SkipIlBytes(ref il, 1)) return;
+                        break;
+                    // 4-byte operands
+                    case 0x20: case 0x22: case 0x28:
+                    case 0x38: case 0x39: case 0x3A: case 0x3B: case 0x3C: case 0x3D:
+                    case 0x3E: case 0x3F: case 0x40: case 0x41: case 0x42: case 0x43: case 0x44:
+                    case 0x6F: case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75:
+                    case 0x79: case 0x7B: case 0x7C: case 0x7D: case 0x7E: case 0x7F: case 0x80: case 0x81:
+                    case 0x8C: case 0x8D: case 0x8F:
+                    case 0xA3: case 0xA4: case 0xA5:
+                    case 0xD0: case 0xDD:
+                        if (!SkipIlBytes(ref il, 4)) return;
+                        break;
+                    // 8-byte operands
+                    case 0x21: case 0x23:
+                        if (!SkipIlBytes(ref il, 8)) return;
+                        break;
+                    default:
+                        // 0-byte operand standard CIL instruction
+                        break;
+                }
+            }
+        }
+
+        private static bool SkipIlBytes(ref BlobReader il, int count)
+        {
+            if (il.RemainingBytes < count)
+            {
+                return false;
+            }
+            il.Offset += count;
+            return true;
+        }
+
+        private static bool IsUnderForbiddenCorePrefix(string fullName) =>
+            fullName.StartsWith("System.Runtime.CompilerServices.CallSite", StringComparison.Ordinal) ||
+            fullName.StartsWith("System.Runtime.CompilerServices.Unsafe", StringComparison.Ordinal) ||
+            fullName.StartsWith("RustToDust.Core.MatchState", StringComparison.Ordinal) ||
+            fullName.StartsWith("RustToDust.Core.ContenderState", StringComparison.Ordinal);
+
+        private static bool IsFromSiblingAssembly(MetadataReader reader, TypeReference tref, string? baseDir)
+        {
+            if (string.IsNullOrEmpty(baseDir))
+            {
+                return false;
+            }
+            EntityHandle scope = tref.ResolutionScope;
+            while (scope.Kind == HandleKind.TypeReference)
+            {
+                scope = reader.GetTypeReference((TypeReferenceHandle)scope).ResolutionScope;
+            }
+            if (scope.Kind != HandleKind.AssemblyReference)
+            {
+                return false;
+            }
+            string refName = reader.GetString(reader.GetAssemblyReference((AssemblyReferenceHandle)scope).Name);
+            if (AllowedAssemblyReferences.Contains(refName))
+            {
+                return false;
+            }
+            return File.Exists(Path.Combine(baseDir, refName + ".dll"));
+        }
+
+        private static string GetRootNamespace(MetadataReader reader, TypeReference tref)
+        {
+            while (tref.ResolutionScope.Kind == HandleKind.TypeReference)
+            {
+                tref = reader.GetTypeReference((TypeReferenceHandle)tref.ResolutionScope);
+            }
+            return reader.GetString(tref.Namespace);
+        }
+
+        private static string? ResolveParentTypeName(MetadataReader reader, EntityHandle parent)
+        {
+            if (parent.Kind == HandleKind.TypeReference)
+            {
+                return FormatTypeRefName(reader, reader.GetTypeReference((TypeReferenceHandle)parent));
+            }
+            if (parent.Kind == HandleKind.TypeDefinition)
+            {
+                var tdef = reader.GetTypeDefinition((TypeDefinitionHandle)parent);
+                string ns = reader.GetString(tdef.Namespace);
+                string name = reader.GetString(tdef.Name);
+                return string.IsNullOrEmpty(ns) ? name : $"{ns}.{name}";
+            }
+            return null;
         }
 
         private static bool MethodSignatureContainsPointer(
@@ -361,8 +683,13 @@ namespace RustToDust.ArenaBench.Submission
 
         private static string FormatTypeRefName(MetadataReader reader, TypeReference tref)
         {
-            string ns = reader.GetString(tref.Namespace);
             string name = reader.GetString(tref.Name);
+            if (tref.ResolutionScope.Kind == HandleKind.TypeReference)
+            {
+                var parent = reader.GetTypeReference((TypeReferenceHandle)tref.ResolutionScope);
+                return $"{FormatTypeRefName(reader, parent)}+{name}";
+            }
+            string ns = reader.GetString(tref.Namespace);
             return string.IsNullOrEmpty(ns) ? name : $"{ns}.{name}";
         }
 
@@ -371,17 +698,7 @@ namespace RustToDust.ArenaBench.Submission
             if (ctorHandle.Kind == HandleKind.MemberReference)
             {
                 var mref = reader.GetMemberReference((MemberReferenceHandle)ctorHandle);
-                if (mref.Parent.Kind == HandleKind.TypeReference)
-                {
-                    return FormatTypeRefName(reader, reader.GetTypeReference((TypeReferenceHandle)mref.Parent));
-                }
-                if (mref.Parent.Kind == HandleKind.TypeDefinition)
-                {
-                    var tdef = reader.GetTypeDefinition((TypeDefinitionHandle)mref.Parent);
-                    string ns = reader.GetString(tdef.Namespace);
-                    string name = reader.GetString(tdef.Name);
-                    return string.IsNullOrEmpty(ns) ? name : $"{ns}.{name}";
-                }
+                return ResolveParentTypeName(reader, mref.Parent) ?? string.Empty;
             }
             else if (ctorHandle.Kind == HandleKind.MethodDefinition)
             {
@@ -405,7 +722,7 @@ namespace RustToDust.ArenaBench.Submission
             public bool GetModifiedType(bool modifier, bool unmodifiedType, bool isRequired) => modifier || unmodifiedType;
             public bool GetPinnedType(bool elementType) => elementType;
             public bool GetPointerType(bool elementType) => true;
-            public bool GetPrimitiveType(PrimitiveTypeCode typeCode) => false;
+            public bool GetPrimitiveType(PrimitiveTypeCode typeCode) => typeCode == PrimitiveTypeCode.TypedReference;
             public bool GetSZArrayType(bool elementType) => elementType;
             public bool GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind) => false;
             public bool GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind) => false;
@@ -828,21 +1145,61 @@ namespace RustToDust.ArenaBench.Submission
         private sealed class IsolatedBotLoadContext : AssemblyLoadContext
         {
             private readonly AssemblyDependencyResolver _resolver;
+            private readonly string _baseDir;
 
             public IsolatedBotLoadContext(string mainAssemblyPath)
                 : base(isCollectible: true)
             {
                 _resolver = new AssemblyDependencyResolver(mainAssemblyPath);
+                _baseDir = Path.GetDirectoryName(Path.GetFullPath(mainAssemblyPath)) ?? string.Empty;
             }
 
             protected override Assembly? Load(AssemblyName assemblyName)
             {
-                if (string.Equals(assemblyName.Name, "RustToDust.Core", StringComparison.OrdinalIgnoreCase))
+                string? name = assemblyName.Name;
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    return null;
+                }
+
+                if (string.Equals(name, "RustToDust.Core", StringComparison.OrdinalIgnoreCase))
                 {
                     return typeof(IBotBrain).Assembly;
                 }
-                string? path = _resolver.ResolveAssemblyToPath(assemblyName);
-                return path is not null ? LoadFromAssemblyPath(path) : null;
+                if (string.Equals(name, "RustToDust.ArenaBots", StringComparison.OrdinalIgnoreCase))
+                {
+                    return typeof(BotRegistry).Assembly;
+                }
+
+                // Allowlisted BCL assemblies load from default host context
+                if (BotSourceAuditor.AllowedAssemblyReferences.Contains(name))
+                {
+                    return null;
+                }
+
+                // Any non-allowlisted sibling assembly MUST pass full BotSourceAuditor inspection
+                // and load via MemoryStream (zero bare LoadFromAssemblyPath side-loading).
+                string? resolvedPath = _resolver.ResolveAssemblyToPath(assemblyName);
+                if (string.IsNullOrWhiteSpace(resolvedPath) && !string.IsNullOrEmpty(_baseDir))
+                {
+                    string candidate = Path.Combine(_baseDir, name + ".dll");
+                    if (File.Exists(candidate))
+                    {
+                        resolvedPath = candidate;
+                    }
+                }
+
+                if (string.IsNullOrWhiteSpace(resolvedPath) || !File.Exists(resolvedPath))
+                {
+                    throw new BotAuditViolationException(new[]
+                    {
+                        $"Disallowed or missing dependency assembly '{name}' blocked by IsolatedBotLoadContext."
+                    });
+                }
+
+                BotSourceAuditor.AuditAssembly(resolvedPath);
+                using var ms = new MemoryStream(File.ReadAllBytes(resolvedPath));
+                return LoadFromStream(ms);
             }
         }
     }

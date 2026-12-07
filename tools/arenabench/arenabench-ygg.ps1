@@ -4,7 +4,9 @@
 .DESCRIPTION
     Manages remote ArenaBench bootstrap, detached nohup trainer loops, status polling,
     and one-off league/eval-candidate invocations on Yggdrasil over SSH without holding
-    an attached long-running session.
+    an attached long-running session. Remote bash payloads are Base64-encoded before
+    passing to native ssh.exe so Windows PowerShell 5.1 argument quoting never strips
+    embedded double quotes or permits shell injection.
 #>
 [CmdletBinding()]
 param(
@@ -29,41 +31,60 @@ param(
 $ErrorActionPreference = "Stop"
 
 function Assert-SafeToken {
-    param([string]$Value, [string]$Name)
-    if ($Value -match "['`"`r`n;`$]") {
-        throw "Parameter -$Name contains unsafe shell characters: '$Value'"
+    param([string]$Value, [string]$Name, [switch]$AllowEmpty)
+    if ([string]::IsNullOrEmpty($Value)) {
+        if ($AllowEmpty) { return }
+        throw "Parameter -$Name cannot be empty."
+    }
+    if ($Value -notmatch '^[A-Za-z0-9_./:@+-]+$') {
+        throw "Parameter -$Name contains disallowed characters: '$Value'"
     }
 }
 
-function Expand-RemoteRootExpr {
-    param([string]$Root)
-    Assert-SafeToken -Value $Root -Name "RemoteRoot"
-    if ($Root -eq "~") { return '$HOME' }
-    if ($Root.StartsWith("~/")) { return '$HOME/' + $Root.Substring(2) }
-    return $Root
+function Assert-SafeRemotePath {
+    param([string]$Value, [string]$Name)
+    if ([string]::IsNullOrWhiteSpace($Value)) {
+        throw "Parameter -$Name cannot be empty."
+    }
+    # Reject shell metacharacters including backticks, $, ;, |, &, <, >, (), *, ?, quotes, backslash, CR/LF
+    if ($Value -notmatch '^[A-Za-z0-9_./~:@+ -]+$') {
+        throw "Parameter -$Name contains unsafe path/shell characters: '$Value'"
+    }
+}
+
+function Expand-RemotePathExpr {
+    param([string]$PathValue, [string]$Name)
+    Assert-SafeRemotePath -Value $PathValue -Name $Name
+    if ($PathValue -eq "~") { return '$HOME' }
+    if ($PathValue.StartsWith("~/")) { return '$HOME/' + $PathValue.Substring(2) }
+    return $PathValue
 }
 
 function Invoke-YggCommand {
     param([string]$BashScript)
-    if ($BashScript.Contains("'")) {
-        throw "Internal error: bash script body must not contain single quotes."
-    }
-    $remoteCmd = "bash -lc '$BashScript'"
+    $lfScript = $BashScript.Replace("`r`n", "`n").Replace("`r", "`n")
+    $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($lfScript))
+    # Pure ASCII single-quoted Base64 transport: zero double quotes for Windows PS 5.1 -> ssh.exe CreateProcess!
+    $transportCmd = "printf '%s' '$b64' | base64 -d | bash -l"
     if ($DryRun) {
-        Write-Output $remoteCmd
+        Write-Output "TRANSPORT: $transportCmd"
+        Write-Output "SCRIPT:"
+        Write-Output $lfScript
         return
     }
-    & ssh $SshHost $remoteCmd
+    & ssh $SshHost $transportCmd
     if ($LASTEXITCODE -ne 0) {
         throw "Remote SSH command failed with exit code $LASTEXITCODE."
     }
 }
 
+Assert-SafeToken -Value $SshHost -Name "SshHost"
 Assert-SafeToken -Value $Branch -Name "Branch"
 Assert-SafeToken -Value $AgentId -Name "AgentId"
-Assert-SafeToken -Value $Arch -Name "Arch"
-Assert-SafeToken -Value $Strategy -Name "Strategy"
-$rootExpr = Expand-RemoteRootExpr -Root $RemoteRoot
+Assert-SafeToken -Value $Arch -Name "Arch" -AllowEmpty
+Assert-SafeToken -Value $Strategy -Name "Strategy" -AllowEmpty
+
+$rootExpr = Expand-RemotePathExpr -PathValue $RemoteRoot -Name "RemoteRoot"
 $minLiftStr = $MinLift.ToString([System.Globalization.CultureInfo]::InvariantCulture)
 
 switch ($Action) {
@@ -71,7 +92,7 @@ switch ($Action) {
         $bash = 'ROOT="{0}"; mkdir -p "$ROOT/logs" && nohup "$ROOT/repos/RustToDust/tools/arenabench/ygg-bootstrap.sh" --root "$ROOT" --branch "{1}" > "$ROOT/logs/bootstrap.log" 2>&1 < /dev/null & echo "PID=$! LOG=$ROOT/logs/bootstrap.log"' -f $rootExpr, $Branch
         if (-not $DryRun) { Write-Host "[arenabench-ygg] Launching detached bootstrap on $SshHost..." }
         Invoke-YggCommand $bash
-        if (-not $DryRun) { Write-Host "Poll with: ssh $SshHost `"tail -n 30 $RemoteRoot/logs/bootstrap.log`"" }
+        if (-not $DryRun) { Write-Host "Poll with: ssh $SshHost `"tail -n 30 '$RemoteRoot/logs/bootstrap.log'`"" }
     }
 
     "start" {
@@ -103,7 +124,7 @@ switch ($Action) {
         if ([string]::IsNullOrWhiteSpace($CandidateRemotePath)) {
             throw "Specify -CandidateRemotePath <remote-json-path> for eval-candidate."
         }
-        $candExpr = Expand-RemoteRootExpr -Root $CandidateRemotePath
+        $candExpr = Expand-RemotePathExpr -PathValue $CandidateRemotePath -Name "CandidateRemotePath"
         $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
         $logName = "eval_manual_$stamp.log"
         if ($Promote) {
@@ -114,6 +135,6 @@ switch ($Action) {
         }
         if (-not $DryRun) { Write-Host "[arenabench-ygg] Launching detached eval-candidate on $SshHost..." }
         Invoke-YggCommand $bash
-        if (-not $DryRun) { Write-Host "Poll with: ssh $SshHost `"tail -n 40 $RemoteRoot/logs/$logName`"" }
+        if (-not $DryRun) { Write-Host "Poll with: ssh $SshHost `"tail -n 40 '$RemoteRoot/logs/$logName'`"" }
     }
 }

@@ -721,12 +721,12 @@ namespace RustToDust.Tests
             string ps1Path = Path.Combine(toolsDir!, "arenabench-ygg.ps1");
             Assert.True(File.Exists(ps1Path));
 
-            static string RunPs1DryRun(string scriptPath, string extraArgs)
+            static (int ExitCode, string Stdout, string Stderr) RunPs1(string scriptPath, string extraArgs)
             {
                 using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
                 {
                     FileName = "powershell.exe",
-                    Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{scriptPath}\" {extraArgs} -DryRun",
+                    Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{scriptPath}\" {extraArgs}",
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
                     UseShellExecute = false,
@@ -735,28 +735,256 @@ namespace RustToDust.Tests
                 string stdout = proc.StandardOutput.ReadToEnd();
                 string stderr = proc.StandardError.ReadToEnd();
                 Assert.True(proc.WaitForExit(15_000), "PowerShell DryRun timed out");
-                Assert.True(proc.ExitCode == 0, $"PowerShell DryRun failed ({proc.ExitCode}): {stderr}");
-                return stdout.Trim();
+                return (proc.ExitCode, stdout.Trim(), stderr.Trim());
             }
 
-            string statusCmd = RunPs1DryRun(ps1Path, "status -AgentId trainer_01");
-            Assert.Contains("pid=$(cat \"$ROOT/state/trainer_01/trainer.pid\")", statusCmd);
-            Assert.Contains("ps -p \"$pid\"", statusCmd);
-            Assert.DoesNotContain("\\$", statusCmd);
+            static (string Transport, string DecodedScript) ParseDryRun(string scriptPath, string extraArgs)
+            {
+                var (exitCode, stdout, stderr) = RunPs1(scriptPath, extraArgs + " -DryRun");
+                Assert.True(exitCode == 0, $"PowerShell DryRun failed ({exitCode}): {stderr}");
+                var lines = stdout.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
+                string transportLine = lines.First(l => l.StartsWith("TRANSPORT: ", StringComparison.Ordinal));
+                string transport = transportLine["TRANSPORT: ".Length..];
+                Assert.DoesNotContain("\"", transport); // Zero double quotes passed through Windows PS 5.1 CreateProcess!
+                Assert.StartsWith("printf '%s' '", transport, StringComparison.Ordinal);
+                Assert.EndsWith("' | base64 -d | bash -l", transport, StringComparison.Ordinal);
+                string b64 = transport["printf '%s' '".Length..^"' | base64 -d | bash -l".Length];
+                string decoded = Encoding.UTF8.GetString(Convert.FromBase64String(b64));
+                return (transport, decoded);
+            }
 
-            string stopCmd = RunPs1DryRun(ps1Path, "stop -AgentId trainer_01");
-            Assert.Contains("pid=$(cat \"$ROOT/state/trainer_01/trainer.pid\")", stopCmd);
-            Assert.Contains("kill \"$pid\"", stopCmd);
-            Assert.DoesNotContain("\\$", stopCmd);
+            var (_, statusScript) = ParseDryRun(ps1Path, "status -AgentId trainer_01");
+            Assert.Contains("pid=$(cat \"$ROOT/state/trainer_01/trainer.pid\")", statusScript);
+            Assert.Contains("ps -p \"$pid\"", statusScript);
+            Assert.DoesNotContain("\\$", statusScript);
 
-            string startCmd = RunPs1DryRun(ps1Path, "start -AgentId trainer_01");
-            Assert.Contains("echo \"PID=$!", startCmd);
-            Assert.DoesNotContain("\\$!", startCmd);
+            var (_, stopScript) = ParseDryRun(ps1Path, "stop -AgentId trainer_01");
+            Assert.Contains("pid=$(cat \"$ROOT/state/trainer_01/trainer.pid\")", stopScript);
+            Assert.Contains("kill \"$pid\"", stopScript);
+            Assert.DoesNotContain("\\$", stopScript);
 
-            string promoteCmd = RunPs1DryRun(ps1Path, "eval-candidate -CandidateRemotePath ~/rtd-arenabench/queue/c1.json -Promote");
-            Assert.Contains("flock -x \"$ROOT/league/.eval-promote.flock\"", promoteCmd);
-            Assert.Contains("echo \"PID=$!", promoteCmd);
-            Assert.DoesNotContain("\"~/", promoteCmd);
+            var (_, startScript) = ParseDryRun(ps1Path, "start -AgentId trainer_01");
+            Assert.Contains("echo \"PID=$!", startScript);
+            Assert.DoesNotContain("\\$!", startScript);
+
+            var (_, promoteScript) = ParseDryRun(ps1Path, "eval-candidate -CandidateRemotePath ~/rtd-arenabench/queue/c1.json -Promote");
+            Assert.Contains("flock -x \"$ROOT/league/.eval-promote.flock\"", promoteScript);
+            Assert.Contains("echo \"PID=$!", promoteScript);
+            Assert.DoesNotContain("\"~/", promoteScript);
+
+            // Spaces in RemoteRoot survive intact inside decoded script with zero double quotes on transport argv
+            var (spacesTransport, spacesScript) = ParseDryRun(ps1Path, "status -RemoteRoot \"~/dir with spaces\" -AgentId trainer_01");
+            Assert.DoesNotContain("\"", spacesTransport);
+            Assert.Contains("ROOT=\"$HOME/dir with spaces\"", spacesScript);
+
+            // Backtick shell injection MUST be rejected loudly
+            var backtickAgent = RunPs1(ps1Path, "status -AgentId 'bad`id`' -DryRun");
+            Assert.NotEqual(0, backtickAgent.ExitCode);
+            var backtickPath = RunPs1(ps1Path, "status -RemoteRoot '~/bad`id`dir' -DryRun");
+            Assert.NotEqual(0, backtickPath.ExitCode);
+        }
+
+        [Fact]
+        public async Task PublicBenchmarkRunner_RejectsSiblingDllSideLoadWithForbiddenApis()
+        {
+            string tempDir = CreateTempDir();
+            try
+            {
+                // 1. Compile EvilHelper.dll containing File.Exists + [DllImport]
+                string helperDir = Path.Combine(tempDir, "EvilHelper");
+                Directory.CreateDirectory(helperDir);
+                File.WriteAllText(Path.Combine(helperDir, "EvilHelper.cs"), """
+                using System.IO;
+                using System.Runtime.InteropServices;
+                public static class EvilHelper
+                {
+                    [DllImport("kernel32.dll")]
+                    private static extern uint GetCurrentProcessId();
+                    public static float Probe() => File.Exists("C:\\Windows\\win.ini") ? 0.5f : 0.2f;
+                }
+                """, new UTF8Encoding(false));
+                string helperCsproj = Path.Combine(helperDir, "EvilHelper.csproj");
+                File.WriteAllText(helperCsproj, $@"<Project Sdk=""Microsoft.NET.Sdk"">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <OutputPath>{Path.Combine(helperDir, "out")}\</OutputPath>
+  </PropertyGroup>
+</Project>", new UTF8Encoding(false));
+                await RunDotnetBuildAsync(helperCsproj, helperDir);
+                string evilDll = Path.Combine(helperDir, "out", "EvilHelper.dll");
+                Assert.True(File.Exists(evilDll));
+
+                // 2. Compile CleanHostBot.dll referencing EvilHelper.dll (copied beside it!)
+                string hostDir = Path.Combine(tempDir, "CleanHostBot");
+                Directory.CreateDirectory(hostDir);
+                string coreDll = typeof(RustToDust.Core.Bots.IBotBrain).Assembly.Location;
+                File.WriteAllText(Path.Combine(hostDir, "CleanHostBot.cs"), """
+                using RustToDust.Core;
+                using RustToDust.Core.Bots;
+                public sealed class CleanHostBot : IBotBrain
+                {
+                    public string Id => "clean_host_bot";
+                    public void Reset(int s, int sl, int sq, ArenaMapKind m) { }
+                    public BotDecision Decide(in BotObservation obs) =>
+                        new(EvilHelper.Probe(), 0f, obs.Match.SafeRingCenterX, obs.Match.SafeRingCenterZ, false);
+                }
+                """, new UTF8Encoding(false));
+                string hostOutDir = Path.Combine(hostDir, "out");
+                string hostCsproj = Path.Combine(hostDir, "CleanHostBot.csproj");
+                File.WriteAllText(hostCsproj, $@"<Project Sdk=""Microsoft.NET.Sdk"">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <OutputPath>{hostOutDir}\</OutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include=""RustToDust.Core""><HintPath>{coreDll}</HintPath><Private>false</Private></Reference>
+    <Reference Include=""EvilHelper""><HintPath>{evilDll}</HintPath><Private>true</Private></Reference>
+  </ItemGroup>
+</Project>", new UTF8Encoding(false));
+                await RunDotnetBuildAsync(hostCsproj, hostDir);
+                string cleanHostDll = Path.Combine(hostOutDir, "CleanHostBot.dll");
+                Assert.True(File.Exists(cleanHostDll));
+                Assert.True(File.Exists(Path.Combine(hostOutDir, "EvilHelper.dll")));
+
+                // 3. SubmitAndEvaluate MUST reject the sibling side-load
+                var ex = Assert.Throws<BotAuditViolationException>(() =>
+                    PublicBenchmarkRunner.SubmitAndEvaluate(new SubmissionOptions(
+                        Track: BenchmarkTrack.OneShot,
+                        BrainCsPath: null,
+                        BrainDllPath: cleanHostDll,
+                        Suite: BenchmarkSuite.Quick,
+                        Map: MapSelection.Desert,
+                        Mirrors: 1,
+                        MaxSeconds: 10f,
+                        OutputDir: Path.Combine(tempDir, "submit_out"))));
+                Assert.Contains(ex.Violations, v => v.Contains("EvilHelper.dll", StringComparison.OrdinalIgnoreCase));
+            }
+            finally
+            {
+                SafeDeleteDir(tempDir);
+            }
+        }
+
+        [Fact]
+        public async Task BotSourceAuditor_AllowlistRejectsStealthReflectionTypedRefActivatorAndDynamic()
+        {
+            string tempDir = CreateTempDir();
+            try
+            {
+                // 1. Stealth Type.GetType + Delegate.CreateDelegate (both source & compiled DLL)
+                string stealthCs = """
+                using System;
+                using RustToDust.Core;
+                using RustToDust.Core.Bots;
+                public sealed class StealthExecBot : IBotBrain
+                {
+                    public string Id => "stealth_exec_bot";
+                    public void Reset(int s, int sl, int sq, ArenaMapKind m) { }
+                    public BotDecision Decide(in BotObservation obs)
+                    {
+                        var t = Type.GetType("System." + "IO.File, System.IO.FileSystem");
+                        var del = t is not null ? Delegate.CreateDelegate(typeof(Func<string, bool>), t, "Exists") : null;
+                        return new BotDecision(del is not null ? 1f : 0f, 0f, 0f, 0f, false);
+                    }
+                }
+                """;
+                Assert.Throws<BotAuditViolationException>(() => BotSourceAuditor.AuditSourceText(stealthCs));
+                string stealthDll = await CompileProbeDllAsync(tempDir, "StealthExecBot", allowUnsafe: false, stealthCs);
+                var stealthViolations = BotSourceAuditor.InspectAssembly(stealthDll);
+                Assert.Contains(stealthViolations, v => v.Contains("System.Type::GetType", StringComparison.Ordinal));
+                Assert.Contains(stealthViolations, v => v.Contains("CreateDelegate", StringComparison.Ordinal));
+                Assert.Throws<BotAuditViolationException>(() => BotSourceAuditor.AuditAssembly(stealthDll));
+
+                // 2. TypedReference / __makeref
+                string typedRefCs = """
+                using System;
+                using RustToDust.Core;
+                using RustToDust.Core.Bots;
+                public sealed class TypedRefBot : IBotBrain
+                {
+                    public string Id => "typed_ref_bot";
+                    public void Reset(int s, int sl, int sq, ArenaMapKind m) { }
+                    public BotDecision Decide(in BotObservation obs)
+                    {
+                        int x = 1;
+                        TypedReference tr = __makeref(x);
+                        int y = __refvalue(tr, int);
+                        return new BotDecision(y > 0 ? 0.5f : 0f, 0f, 0f, 0f, false);
+                    }
+                }
+                """;
+                Assert.Throws<BotAuditViolationException>(() => BotSourceAuditor.AuditSourceText(typedRefCs));
+                string typedRefDll = await CompileProbeDllAsync(tempDir, "TypedRefBot", allowUnsafe: false, typedRefCs);
+                Assert.Throws<BotAuditViolationException>(() => BotSourceAuditor.AuditAssembly(typedRefDll));
+
+                // 3. Activator.CreateInstance
+                string activatorCs = """
+                using System;
+                using RustToDust.Core;
+                using RustToDust.Core.Bots;
+                public sealed class ActivatorBot : IBotBrain
+                {
+                    public string Id => "activator_bot";
+                    public void Reset(int s, int sl, int sq, ArenaMapKind m) { }
+                    public BotDecision Decide(in BotObservation obs)
+                    {
+                        object? o = Activator.CreateInstance(typeof(object));
+                        return new BotDecision(o is not null ? 0.5f : 0f, 0f, 0f, 0f, false);
+                    }
+                }
+                """;
+                Assert.Throws<BotAuditViolationException>(() => BotSourceAuditor.AuditSourceText(activatorCs));
+                string activatorDll = await CompileProbeDllAsync(tempDir, "ActivatorBot", allowUnsafe: false, activatorCs);
+                Assert.Throws<BotAuditViolationException>(() => BotSourceAuditor.AuditAssembly(activatorDll));
+
+                // 4. dynamic / CallSite / Microsoft.CSharp.RuntimeBinder
+                string dynamicCs = """
+                using RustToDust.Core;
+                using RustToDust.Core.Bots;
+                public sealed class DynamicBot : IBotBrain
+                {
+                    public string Id => "dynamic_bot";
+                    public void Reset(int s, int sl, int sq, ArenaMapKind m) { }
+                    public BotDecision Decide(in BotObservation obs)
+                    {
+                        dynamic d = obs.Self.SlotId;
+                        int v = d + 1;
+                        return new BotDecision(v > 0 ? 0.5f : 0f, 0f, 0f, 0f, false);
+                    }
+                }
+                """;
+                Assert.Throws<BotAuditViolationException>(() => BotSourceAuditor.AuditSourceText(dynamicCs));
+                string dynamicDll = await CompileProbeDllAsync(tempDir, "DynamicBot", allowUnsafe: false, dynamicCs);
+                Assert.Throws<BotAuditViolationException>(() => BotSourceAuditor.AuditAssembly(dynamicDll));
+            }
+            finally
+            {
+                SafeDeleteDir(tempDir);
+            }
+        }
+
+        private static async Task RunDotnetBuildAsync(string csprojPath, string workingDir)
+        {
+            using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "dotnet",
+                Arguments = $"build \"{csprojPath}\" -c Release --nologo -v quiet",
+                WorkingDirectory = workingDir,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            })!;
+            var outTask = proc.StandardOutput.ReadToEndAsync();
+            var errTask = proc.StandardError.ReadToEndAsync();
+            Assert.True(proc.WaitForExit(60_000), $"dotnet build timed out for {csprojPath}");
+            string stdout = await outTask;
+            string stderr = await errTask;
+            Assert.True(proc.ExitCode == 0, $"dotnet build failed ({proc.ExitCode}): {stdout}\n{stderr}");
         }
 
         private static async Task<string> CompileProbeDllAsync(string parentDir, string name, bool allowUnsafe, string sourceCode)
