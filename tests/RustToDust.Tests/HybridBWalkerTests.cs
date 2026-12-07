@@ -22,21 +22,6 @@ namespace RustToDust.Tests
             _output = output;
         }
 
-        private static ChassisSpec MakeExemplarSpec() =>
-            Catalog.Raptor with
-            {
-                Id = "exemplar_frame",
-                Name = "Exemplar Frame",
-                BaseCellArmor = 22f,
-                MassKg = 1150f,
-                BaseThrust = 26000f,
-                BaseTurnRate = 6.2f,
-                MaxSpeed = 40f,
-                HalfWidth = 0.8f,
-                HalfHeight = 1.55f,
-                HalfLength = 0.8f
-            };
-
         [Fact]
         public void HybridB_All7Mechs_WalkTurnSlopes_SmoothLiftoff_ZeroTeleports()
         {
@@ -48,11 +33,10 @@ namespace RustToDust.Tests
                 Catalog.Spectre,
                 Catalog.Kestrel,
                 Catalog.Manticore,
-                Catalog.Bastion,
-                MakeExemplarSpec()
+                Catalog.Bastion
             };
 
-            // 1. Walk, turn, and climb slopes across all 7 mechs + exemplar_frame
+            // 1. Walk, turn, and climb slopes across all 7 mechs
             foreach (var spec in specs)
             {
                 using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, slot0Human: true);
@@ -2054,22 +2038,15 @@ namespace RustToDust.Tests
                     }
                 }
 
-                // 2. Kestrel + Spectre + ExemplarFrame sprinting uphill at steepSite must stay grounded with zero non-blast launches & < 1.65m foot deltas
-                foreach (var sprintSpec in new[] { Catalog.Kestrel, Catalog.Spectre, MakeExemplarSpec() })
+                // 2. Kestrel + Spectre + Raptor sprinting uphill at steepSite must stay grounded with zero non-blast launches & < 1.65m foot deltas
+                foreach (var sprintSpec in new[] { Catalog.Kestrel, Catalog.Spectre, Catalog.Raptor })
                 {
                     float startX = steepSite.X;
                     float startZ = steepSite.Z;
                     float startYaw = steepSite.Yaw;
                     sionSession.SetContenderPose(0, startX, startZ, startYaw);
-                    if (sprintSpec.Id != "exemplar_frame")
-                    {
-                        sionSession.State.SpawnChassisDrop(startX, startZ, sprintSpec);
-                        Assert.True(sionSession.TrySwapNearbyChassis(0));
-                    }
-                    else
-                    {
-                        sionSession.State.Contenders[0].Grid.SwapChassis(sprintSpec);
-                    }
+                    sionSession.State.SpawnChassisDrop(startX, startZ, sprintSpec);
+                    Assert.True(sionSession.TrySwapNearbyChassis(0));
                     sionSession.SetContenderPose(0, startX, startZ, startYaw);
 
                     var contender = sionSession.State.Contenders[0];

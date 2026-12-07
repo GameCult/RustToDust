@@ -204,13 +204,12 @@ public sealed class VehicleAssetCache : IDisposable
     public VehicleTemplate GetOrLoadVehicle(string vehicleId)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        string resolvedId = ResolveModelId(vehicleId);
-        if (_vehicles.TryGetValue(resolvedId, out var cached))
+        if (_vehicles.TryGetValue(vehicleId, out var cached))
         {
             return cached;
         }
 
-        var pkg = Catalog.TryGetPackage(resolvedId)
+        var pkg = Catalog.TryGetPackage(vehicleId)
             ?? throw new KeyNotFoundException($"Unknown vehicle '{vehicleId}' in Catalog.PackagesById.");
 
         string glbPath = Path.Combine(_vehiclesDir, pkg.Id, pkg.ModelAsset);
@@ -223,11 +222,6 @@ public sealed class VehicleAssetCache : IDisposable
         _vehicles[pkg.Id] = template;
         return template;
     }
-
-    public static string ResolveModelId(string chassisId) =>
-        string.Equals(chassisId, "exemplar_frame", StringComparison.OrdinalIgnoreCase)
-            ? "raptor"
-            : chassisId;
 
     public GearTemplate GetOrLoadGear(string gearId)
     {

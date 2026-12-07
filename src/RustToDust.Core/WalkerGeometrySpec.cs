@@ -150,7 +150,6 @@ namespace RustToDust.Core
                     spec = Paladin;
                     return true;
                 case "raptor":
-                case "exemplar_frame":
                     spec = Raptor;
                     return true;
                 case "spectre":

@@ -616,7 +616,8 @@ namespace RustToDust.Tests
             Assert.True(exSnap.IsDigitigrade, "Exemplar walker must have IsDigitigrade=true");
             Assert.True(exSnap.ComRot.LengthSquared() > 0.5f, "Exemplar walker ComRot must be valid normalized quaternion");
             var clientExemplar = client.ViewState.Spectators.Spectators.First(s => s.Id == exemplar.Id);
-            Assert.Equal(SpectatorRing.ExemplarSpec.Id, clientExemplar.Grid.Spec.Id);
+            Assert.Contains(Catalog.AllChassis, c => c.Id == clientExemplar.Grid.Spec.Id);
+            Assert.Equal(Catalog.Raptor.Id, clientExemplar.Grid.Spec.Id);
             Assert.InRange(clientExemplar.Grid.CoreHp, exemplar.Grid.CoreHp - 1f, exemplar.Grid.CoreHp + 1f);
         }
 
