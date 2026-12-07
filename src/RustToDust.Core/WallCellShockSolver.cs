@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Numerics;
 
@@ -141,7 +142,7 @@ public static class WallCellShockSolver
 {
     public const float MinBreachRawDamage = 60f;
     public const int MaxNewCellsPerImpact = 6;
-    private const int MaxBatchCells = 40;
+    private const int InitialBatchCapacity = 16;
     private const int PrimCount = WallAssemblyRecipe.ExpectedPrimitiveCount; // 84
     private const int BondWordsPerCell = 6; // 384 bits >= ~300 bonds
     private const int LinkWordsPerCell = 2; // 128 bits >= ~64 boundary links
@@ -186,389 +187,480 @@ public static class WallCellShockSolver
         short centerCu = (short)MathF.Floor(clampedHitU / recipe.CellWidthM);
         short centerCv = (short)MathF.Floor(clampedHitY / recipe.CellHeightM);
 
-        Span<WallCellKey> batchKeys = stackalloc WallCellKey[MaxBatchCells];
-        var batchStates = new WallCellState[MaxBatchCells];
-        Span<ulong> prevMissingLo = stackalloc ulong[MaxBatchCells];
-        Span<ulong> prevMissingHi = stackalloc ulong[MaxBatchCells];
-        Span<bool> isNewlyAllocated = stackalloc bool[MaxBatchCells];
-        int batchCount = 0;
-        int newCellsAllocated = 0;
-
-        int centerSlot = TryAddCellToBatch(
-            recipe,
-            in seg,
-            buildingId,
-            zoneIndex,
-            cellDict,
-            centerCu,
-            centerCv,
-            allowNew: true,
-            bypassNewCellCap: false,
-            batchKeys,
-            batchStates,
-            prevMissingLo,
-            prevMissingHi,
-            isNewlyAllocated,
-            ref batchCount,
-            ref newCellsAllocated);
-        if (centerSlot < 0)
+        var ws = ShockBatchWorkspace.Rent(InitialBatchCapacity);
+        try
         {
-            return 0;
-        }
+            int newCellsAllocated = 0;
 
-        // Pre-include any already-decomposed 4-connected neighbors + existing decomposed cells in the segment
-        // so connectivity flood and upward gravity cascade couple across all breached cells cleanly.
-        TryAddCellToBatch(recipe, in seg, buildingId, zoneIndex, cellDict, (short)(centerCu - 1), centerCv, allowNew: false, bypassNewCellCap: false, batchKeys, batchStates, prevMissingLo, prevMissingHi, isNewlyAllocated, ref batchCount, ref newCellsAllocated);
-        TryAddCellToBatch(recipe, in seg, buildingId, zoneIndex, cellDict, (short)(centerCu + 1), centerCv, allowNew: false, bypassNewCellCap: false, batchKeys, batchStates, prevMissingLo, prevMissingHi, isNewlyAllocated, ref batchCount, ref newCellsAllocated);
-        TryAddCellToBatch(recipe, in seg, buildingId, zoneIndex, cellDict, centerCu, (short)(centerCv - 1), allowNew: false, bypassNewCellCap: false, batchKeys, batchStates, prevMissingLo, prevMissingHi, isNewlyAllocated, ref batchCount, ref newCellsAllocated);
-        TryAddCellToBatch(recipe, in seg, buildingId, zoneIndex, cellDict, centerCu, (short)(centerCv + 1), allowNew: false, bypassNewCellCap: false, batchKeys, batchStates, prevMissingLo, prevMissingHi, isNewlyAllocated, ref batchCount, ref newCellsAllocated);
-        foreach (var existingKey in cellDict.Keys)
-        {
-            if (existingKey.BuildingId == buildingId &&
-                existingKey.ZoneIndex == zoneIndex &&
-                existingKey.SegIndex == seg.SegIndex)
-            {
-                TryAddCellToBatch(recipe, in seg, buildingId, zoneIndex, cellDict, existingKey.CellU, existingKey.CellV, allowNew: false, bypassNewCellCap: false, batchKeys, batchStates, prevMissingLo, prevMissingHi, isNewlyAllocated, ref batchCount, ref newCellsAllocated);
-            }
-        }
-
-        Span<float> stress = stackalloc float[MaxBatchCells * PrimCount];
-        Span<ulong> brokenBonds = stackalloc ulong[MaxBatchCells * BondWordsPerCell];
-        Span<ulong> brokenLinks = stackalloc ulong[MaxBatchCells * LinkWordsPerCell];
-        Span<int> pqNodes = stackalloc int[MaxBatchCells * PrimCount * 2];
-        Span<bool> inQueue = stackalloc bool[MaxBatchCells * PrimCount];
-        stress.Clear();
-        brokenBonds.Clear();
-        brokenLinks.Clear();
-        inQueue.Clear();
-
-        float blastScale = (rawDamage / 85f) * 0.095f;
-        float effRadius = MathF.Max(1.6f, splashRadius);
-        float wallHeightSpan = MathF.Max(0.5f, seg.YTop - seg.YBot);
-        float wallThick = MathF.Max(0.24f, seg.WallThicknessM);
-        float crossCellThreshold = recipe.MortarBondStrength * 0.032f;
-
-        int pqCount = 0;
-
-        for (int slot = 0; slot < batchCount; slot++)
-        {
-            SeedCellStress(
+            int centerSlot = TryAddCellToBatch(
                 recipe,
                 in seg,
-                slot,
-                batchKeys[slot],
-                batchStates[slot],
-                clampedHitU,
-                clampedHitY,
-                hitD,
-                wallThick,
-                effRadius,
-                blastScale,
-                stress,
-                inQueue,
-                pqNodes,
-                ref pqCount);
-        }
-
-        // Priority-wave BFS across mortar bonds and cross-cell boundary links
-        while (pqCount > 0)
-        {
-            // Pop highest-stress node
-            int bestIdx = 0;
-            float bestStress = stress[pqNodes[0]];
-            for (int i = 1; i < pqCount; i++)
+                buildingId,
+                zoneIndex,
+                cellDict,
+                centerCu,
+                centerCv,
+                allowNew: true,
+                bypassNewCellCap: false,
+                ref ws,
+                ref newCellsAllocated);
+            if (centerSlot < 0)
             {
-                float s = stress[pqNodes[i]];
-                if (s > bestStress)
+                return 0;
+            }
+
+            // Pre-include any already-decomposed cells in the local neighborhood and its connected
+            // component so blast propagation and upward gravity cascade couple without pulling unrelated distant craters.
+            for (int dcv = -2; dcv <= 2; dcv++)
+            {
+                for (int dcu = -2; dcu <= 2; dcu++)
                 {
-                    bestStress = s;
-                    bestIdx = i;
+                    if (dcu == 0 && dcv == 0) continue;
+                    TryAddCellToBatch(
+                        recipe, in seg, buildingId, zoneIndex, cellDict,
+                        (short)(centerCu + dcu), (short)(centerCv + dcv),
+                        allowNew: false, bypassNewCellCap: false, ref ws, ref newCellsAllocated);
                 }
             }
-            int gNode = pqNodes[bestIdx];
-            pqNodes[bestIdx] = pqNodes[--pqCount];
-            inQueue[gNode] = false;
-
-            int slot = gNode / PrimCount;
-            int pid = gNode - slot * PrimCount;
-            var key = batchKeys[slot];
-            var st = batchStates[slot];
-            if (st.IsMissing(pid))
+            for (int scanIdx = 0; scanIdx < ws.Count; scanIdx++)
             {
-                continue;
+                var k = ws.Keys[scanIdx];
+                for (int dy = -1; dy <= 1; dy++)
+                {
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        if (dx == 0 && dy == 0) continue;
+                        TryAddCellToBatch(
+                            recipe, in seg, buildingId, zoneIndex, cellDict,
+                            (short)(k.CellU + dx), (short)(k.CellV + dy),
+                            allowNew: false, bypassNewCellCap: false, ref ws, ref newCellsAllocated);
+                    }
+                }
             }
 
-            float su = stress[gNode];
-            float nodeYMid = key.CellV * recipe.CellHeightM + recipe.Primitives[pid].CenterY;
-            float normH = Math.Clamp((nodeYMid - seg.YBot) / wallHeightSpan, 0f, 1f);
+            float blastScale = (rawDamage / 85f) * 0.095f;
+            float effRadius = MathF.Max(1.6f, splashRadius);
+            float wallHeightSpan = MathF.Max(0.5f, seg.YTop - seg.YBot);
+            float wallThick = MathF.Max(0.24f, seg.WallThicknessM);
+            float crossCellThreshold = recipe.MortarBondStrength * 0.032f;
 
-            int[] bondIds = recipe.BondIndicesByNode[pid];
-            for (int bi = 0; bi < bondIds.Length; bi++)
+            int pqCount = 0;
+
+            for (int slot = 0; slot < ws.Count; slot++)
             {
-                int bId = bondIds[bi];
-                ref readonly var bond = ref recipe.Bonds[bId];
-                int other = bond.NodeA == pid ? bond.NodeB : bond.NodeA;
-                if (st.IsMissing(other))
+                SeedCellStress(
+                    recipe,
+                    in seg,
+                    slot,
+                    ws.Keys[slot],
+                    ws.States[slot],
+                    clampedHitU,
+                    clampedHitY,
+                    hitD,
+                    wallThick,
+                    effRadius,
+                    blastScale,
+                    ws.Stress,
+                    ws.InQueue,
+                    ws.PqNodes,
+                    ref pqCount);
+            }
+
+            // Priority-wave BFS across mortar bonds and cross-cell boundary links
+            while (pqCount > 0)
+            {
+                // Pop highest-stress node
+                int bestIdx = 0;
+                float bestStress = ws.Stress[ws.PqNodes[0]];
+                for (int i = 1; i < pqCount; i++)
+                {
+                    float s = ws.Stress[ws.PqNodes[i]];
+                    if (s > bestStress)
+                    {
+                        bestStress = s;
+                        bestIdx = i;
+                    }
+                }
+                int gNode = ws.PqNodes[bestIdx];
+                ws.PqNodes[bestIdx] = ws.PqNodes[--pqCount];
+                ws.InQueue[gNode] = false;
+
+                int slot = gNode / PrimCount;
+                int pid = gNode - slot * PrimCount;
+                var key = ws.Keys[slot];
+                var st = ws.States[slot];
+                if (st.IsMissing(pid))
                 {
                     continue;
                 }
 
-                float res = recipe.ComputeBondResistance(in bond, normH);
-                if (su > res)
+                float su = ws.Stress[gNode];
+                float nodeYMid = key.CellV * recipe.CellHeightM + recipe.Primitives[pid].CenterY;
+                float normH = Math.Clamp((nodeYMid - seg.YBot) / wallHeightSpan, 0f, 1f);
+
+                int[] bondIds = recipe.BondIndicesByNode[pid];
+                for (int bi = 0; bi < bondIds.Length; bi++)
                 {
-                    int word = bId >> 6;
-                    if (word < BondWordsPerCell)
+                    int bId = bondIds[bi];
+                    ref readonly var bond = ref recipe.Bonds[bId];
+                    int other = bond.NodeA == pid ? bond.NodeB : bond.NodeA;
+                    if (st.IsMissing(other))
                     {
-                        brokenBonds[slot * BondWordsPerCell + word] |= 1UL << (bId & 63);
+                        continue;
                     }
 
-                    float nextS = (su - res * 0.30f) * 0.72f;
-                    int otherG = slot * PrimCount + other;
-                    if (nextS > stress[otherG] && nextS > 0.004f)
+                    float res = recipe.ComputeBondResistance(in bond, normH);
+                    if (su > res)
                     {
-                        stress[otherG] = nextS;
-                        if (!inQueue[otherG] && pqCount < pqNodes.Length)
+                        int word = bId >> 6;
+                        if (word < BondWordsPerCell)
                         {
-                            inQueue[otherG] = true;
-                            pqNodes[pqCount++] = otherG;
+                            ws.BrokenBonds[slot * BondWordsPerCell + word] |= 1UL << (bId & 63);
+                        }
+
+                        float nextS = (su - res * 0.30f) * 0.72f;
+                        int otherG = slot * PrimCount + other;
+                        if (nextS > ws.Stress[otherG] && nextS > 0.004f)
+                        {
+                            ws.Stress[otherG] = nextS;
+                            if (!ws.InQueue[otherG] && pqCount < ws.PqNodes.Length)
+                            {
+                                ws.InQueue[otherG] = true;
+                                ws.PqNodes[pqCount++] = otherG;
+                            }
+                        }
+                    }
+                }
+
+                int[] linkIds = recipe.BoundaryLinkIndicesByNode[pid];
+                for (int li = 0; li < linkIds.Length; li++)
+                {
+                    int lId = linkIds[li];
+                    ref readonly var link = ref recipe.BoundaryLinks[lId];
+                    short nCu = (short)(key.CellU + link.NeighborDx);
+                    short nCv = (short)(key.CellV + link.NeighborDy);
+                    if (!seg.OverlapsCell(nCu, nCv, recipe.CellWidthM, recipe.CellHeightM))
+                    {
+                        continue;
+                    }
+
+                    float res = recipe.ComputeBoundaryBondResistance(in link, normH);
+                    if (su > res)
+                    {
+                        int word = lId >> 6;
+                        if (word < LinkWordsPerCell)
+                        {
+                            ws.BrokenLinks[slot * LinkWordsPerCell + word] |= 1UL << (lId & 63);
+                        }
+
+                        float nextS = (su - res * 0.30f) * 0.68f;
+                        int nSlot = TryAddCellToBatch(
+                            recipe,
+                            in seg,
+                            buildingId,
+                            zoneIndex,
+                            cellDict,
+                            nCu,
+                            nCv,
+                            allowNew: nextS > crossCellThreshold,
+                            bypassNewCellCap: false,
+                            ref ws,
+                            ref newCellsAllocated);
+                        if (nSlot >= 0)
+                        {
+                            // Also mark reverse boundary link on neighbor slot as broken so flood is symmetric
+                            int[] revLinks = recipe.BoundaryLinkIndicesByNode[link.NodeNeighbor];
+                            for (int ri = 0; ri < revLinks.Length; ri++)
+                            {
+                                int rlId = revLinks[ri];
+                                ref readonly var rLink = ref recipe.BoundaryLinks[rlId];
+                                if (rLink.NeighborDx == -link.NeighborDx &&
+                                    rLink.NeighborDy == -link.NeighborDy &&
+                                    rLink.NodeNeighbor == link.NodeLocal)
+                                {
+                                    int rWord = rlId >> 6;
+                                    if (rWord < LinkWordsPerCell)
+                                    {
+                                        ws.BrokenLinks[nSlot * LinkWordsPerCell + rWord] |= 1UL << (rlId & 63);
+                                    }
+                                    break;
+                                }
+                            }
+
+                            if (!ws.States[nSlot].IsMissing(link.NodeNeighbor))
+                            {
+                                int nG = nSlot * PrimCount + link.NodeNeighbor;
+                                if (nextS > ws.Stress[nG] && nextS > 0.004f)
+                                {
+                                    ws.Stress[nG] = nextS;
+                                    if (!ws.InQueue[nG] && pqCount < ws.PqNodes.Length)
+                                    {
+                                        ws.InQueue[nG] = true;
+                                        ws.PqNodes[pqCount++] = nG;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            int[] linkIds = recipe.BoundaryLinkIndicesByNode[pid];
-            for (int li = 0; li < linkIds.Length; li++)
-            {
-                int lId = linkIds[li];
-                ref readonly var link = ref recipe.BoundaryLinks[lId];
-                short nCu = (short)(key.CellU + link.NeighborDx);
-                short nCv = (short)(key.CellV + link.NeighborDy);
-                if (!seg.OverlapsCell(nCu, nCv, recipe.CellWidthM, recipe.CellHeightM))
-                {
-                    continue;
-                }
+            // Fixed-point connectivity flood + upward cross-cell gravity cascade + bearing pruning.
+            // Whenever any cell loses top-course (c7) stones directly beneath an undecomposed upper cell (cu, cv+1),
+            // lazily decompose (cu, cv+1) without blast-cap or batch-size truncation so no intact cell ever hovers over void.
+            seg.GetCellRange(recipe.CellWidthM, recipe.CellHeightM, out _, out _, out short segMinCv, out short segMaxCv);
+            int maxCascadePasses = Math.Max(24, (segMaxCv - segMinCv) + 4);
 
-                float res = recipe.ComputeBoundaryBondResistance(in link, normH);
-                if (su > res)
+            for (int cascadePass = 0; cascadePass < maxCascadePasses; cascadePass++)
+            {
+                RunConnectivityFlood(
+                    recipe,
+                    in seg,
+                    buildingId,
+                    zoneIndex,
+                    terrain,
+                    cellDict,
+                    ws.Keys,
+                    ws.States,
+                    ws.Count,
+                    ws.Stress,
+                    ws.BrokenBonds,
+                    ws.BrokenLinks,
+                    ws.PrunedByGravity,
+                    ws.Anchored,
+                    ws.FloodQueue);
+
+                PruneUnsupportedPrimitives(
+                    recipe,
+                    in seg,
+                    buildingId,
+                    zoneIndex,
+                    terrain,
+                    cellDict,
+                    ws.Keys,
+                    ws.States,
+                    ws.Count,
+                    ws.Anchored,
+                    ws.PrunedByGravity,
+                    ws.DirectSupport);
+
+                bool expandedUpward = false;
+                int snapCount = ws.Count;
+                for (int slot = 0; slot < snapCount; slot++)
                 {
-                    int word = lId >> 6;
-                    if (word < LinkWordsPerCell)
+                    var key = ws.Keys[slot];
+                    var st = ws.States[slot];
+                    short upCv = (short)(key.CellV + 1);
+                    if (!seg.OverlapsCell(key.CellU, upCv, recipe.CellWidthM, recipe.CellHeightM))
                     {
-                        brokenLinks[slot * LinkWordsPerCell + word] |= 1UL << (lId & 63);
+                        continue;
+                    }
+                    if (FindBatchSlot(ws.Keys, ws.Count, key.CellU, upCv) >= 0)
+                    {
+                        continue;
+                    }
+                    if (!HasMissingTopCourseSupport(recipe, in seg, key.CellU, key.CellV, st, ws.Anchored, slot))
+                    {
+                        continue;
                     }
 
-                    float nextS = (su - res * 0.30f) * 0.68f;
-                    int nSlot = TryAddCellToBatch(
+                    int upSlot = TryAddCellToBatch(
                         recipe,
                         in seg,
                         buildingId,
                         zoneIndex,
                         cellDict,
-                        nCu,
-                        nCv,
-                        allowNew: nextS > crossCellThreshold,
-                        bypassNewCellCap: false,
-                        batchKeys,
-                        batchStates,
-                        prevMissingLo,
-                        prevMissingHi,
-                        isNewlyAllocated,
-                        ref batchCount,
+                        key.CellU,
+                        upCv,
+                        allowNew: true,
+                        bypassNewCellCap: true,
+                        ref ws,
                         ref newCellsAllocated);
-                    if (nSlot >= 0)
+                    if (upSlot >= 0)
                     {
-                        // Also mark reverse boundary link on neighbor slot as broken so flood is symmetric
-                        int[] revLinks = recipe.BoundaryLinkIndicesByNode[link.NodeNeighbor];
-                        for (int ri = 0; ri < revLinks.Length; ri++)
+                        expandedUpward = true;
+                        // Couple any already-decomposed horizontal neighbors at the new row
+                        TryAddCellToBatch(recipe, in seg, buildingId, zoneIndex, cellDict, (short)(key.CellU - 1), upCv, allowNew: false, bypassNewCellCap: false, ref ws, ref newCellsAllocated);
+                        TryAddCellToBatch(recipe, in seg, buildingId, zoneIndex, cellDict, (short)(key.CellU + 1), upCv, allowNew: false, bypassNewCellCap: false, ref ws, ref newCellsAllocated);
+                    }
+                }
+
+                if (!expandedUpward)
+                {
+                    break;
+                }
+            }
+
+            float detachedMassKg = 0f;
+            float sumDetU = 0f;
+            int cellsChanged = 0;
+
+            for (int slot = 0; slot < ws.Count; slot++)
+            {
+                var key = ws.Keys[slot];
+                var st = ws.States[slot];
+                ulong newDetLo = 0UL;
+                ulong newDetHi = 0UL;
+
+                for (int pid = 0; pid < PrimCount; pid++)
+                {
+                    if (st.IsMissing(pid))
+                    {
+                        continue;
+                    }
+                    int gIdx = slot * PrimCount + pid;
+                    if (!ws.Anchored[gIdx])
+                    {
+                        st.SetMissing(pid);
+                        if (pid < 64)
                         {
-                            int rlId = revLinks[ri];
-                            ref readonly var rLink = ref recipe.BoundaryLinks[rlId];
-                            if (rLink.NeighborDx == -link.NeighborDx &&
-                                rLink.NeighborDy == -link.NeighborDy &&
-                                rLink.NodeNeighbor == link.NodeLocal)
-                            {
-                                int rWord = rlId >> 6;
-                                if (rWord < LinkWordsPerCell)
-                                {
-                                    brokenLinks[nSlot * LinkWordsPerCell + rWord] |= 1UL << (rlId & 63);
-                                }
-                                break;
-                            }
+                            newDetLo |= 1UL << pid;
                         }
-
-                        if (!batchStates[nSlot].IsMissing(link.NodeNeighbor))
+                        else
                         {
-                            int nG = nSlot * PrimCount + link.NodeNeighbor;
-                            if (nextS > stress[nG] && nextS > 0.004f)
-                            {
-                                stress[nG] = nextS;
-                                if (!inQueue[nG] && pqCount < pqNodes.Length)
-                                {
-                                    inQueue[nG] = true;
-                                    pqNodes[pqCount++] = nG;
-                                }
-                            }
+                            newDetHi |= 1UL << (pid - 64);
                         }
+                        newlyDetachedCount++;
+                        detachedMassKg += recipe.Primitives[pid].MassKg;
+                        sumDetU += key.CellU * recipe.CellWidthM + recipe.Primitives[pid].CenterU;
                     }
                 }
-            }
-        }
 
-        // Fixed-point connectivity flood + upward cross-cell gravity cascade + bearing pruning.
-        // Whenever any cell loses top-course (c7) stones directly beneath an undecomposed upper cell (cu, cv+1),
-        // lazily decompose (cu, cv+1) without horizontal blast-cap truncation so no intact cell ever hovers over void.
-        Span<bool> anchored = stackalloc bool[MaxBatchCells * PrimCount];
-        Span<bool> prunedByGravity = stackalloc bool[MaxBatchCells * PrimCount];
-        Span<int> floodQueue = stackalloc int[MaxBatchCells * PrimCount];
-        Span<bool> directSupport = stackalloc bool[MaxBatchCells * PrimCount];
-        prunedByGravity.Clear();
-
-        for (int cascadePass = 0; cascadePass < 16; cascadePass++)
-        {
-            RunConnectivityFlood(
-                recipe,
-                in seg,
-                buildingId,
-                zoneIndex,
-                terrain,
-                cellDict,
-                batchKeys,
-                batchStates,
-                batchCount,
-                stress,
-                brokenBonds,
-                brokenLinks,
-                prunedByGravity,
-                anchored,
-                floodQueue);
-
-            PruneUnsupportedPrimitives(
-                recipe,
-                in seg,
-                buildingId,
-                zoneIndex,
-                terrain,
-                cellDict,
-                batchKeys,
-                batchStates,
-                batchCount,
-                anchored,
-                prunedByGravity,
-                directSupport);
-
-            bool expandedUpward = false;
-            int snapCount = batchCount;
-            for (int slot = 0; slot < snapCount; slot++)
-            {
-                var key = batchKeys[slot];
-                var st = batchStates[slot];
-                short upCv = (short)(key.CellV + 1);
-                if (!seg.OverlapsCell(key.CellU, upCv, recipe.CellWidthM, recipe.CellHeightM))
+                bool anyDetachedHere = newDetLo != 0UL || newDetHi != 0UL;
+                if (ws.IsNewlyAllocated[slot])
                 {
-                    continue;
-                }
-                if (FindBatchSlot(batchKeys, batchCount, key.CellU, upCv) >= 0)
-                {
-                    continue;
-                }
-                if (!HasMissingTopCourseSupport(recipe, in seg, key.CellU, key.CellV, st, anchored, slot))
-                {
-                    continue;
-                }
-
-                int upSlot = TryAddCellToBatch(
-                    recipe,
-                    in seg,
-                    buildingId,
-                    zoneIndex,
-                    cellDict,
-                    key.CellU,
-                    upCv,
-                    allowNew: true,
-                    bypassNewCellCap: true,
-                    batchKeys,
-                    batchStates,
-                    prevMissingLo,
-                    prevMissingHi,
-                    isNewlyAllocated,
-                    ref batchCount,
-                    ref newCellsAllocated);
-                if (upSlot >= 0)
-                {
-                    expandedUpward = true;
-                }
-            }
-
-            if (!expandedUpward)
-            {
-                break;
-            }
-        }
-
-        float detachedMassKg = 0f;
-        float sumDetU = 0f;
-        int cellsChanged = 0;
-
-        for (int slot = 0; slot < batchCount; slot++)
-        {
-            var key = batchKeys[slot];
-            var st = batchStates[slot];
-            ulong newDetLo = 0UL;
-            ulong newDetHi = 0UL;
-
-            for (int pid = 0; pid < PrimCount; pid++)
-            {
-                if (st.IsMissing(pid))
-                {
-                    continue;
-                }
-                int gIdx = slot * PrimCount + pid;
-                if (!anchored[gIdx])
-                {
-                    st.SetMissing(pid);
-                    if (pid < 64)
+                    // Commit newly decomposed cell if any stones detached OR if it's the direct impact cell
+                    if (anyDetachedHere || slot == centerSlot)
                     {
-                        newDetLo |= 1UL << pid;
+                        cellDict[key] = st;
+                        cellsChanged++;
+                        outUpdatedCells.Add(new WallCellUpdate(key, st.MissingLo, st.MissingHi, newDetLo, newDetHi));
                     }
-                    else
-                    {
-                        newDetHi |= 1UL << (pid - 64);
-                    }
-                    newlyDetachedCount++;
-                    detachedMassKg += recipe.Primitives[pid].MassKg;
-                    sumDetU += key.CellU * recipe.CellWidthM + recipe.Primitives[pid].CenterU;
                 }
-            }
-
-            bool anyDetachedHere = newDetLo != 0UL || newDetHi != 0UL;
-            if (isNewlyAllocated[slot])
-            {
-                // Commit newly decomposed cell if any stones detached OR if it's the direct impact cell
-                if (anyDetachedHere || slot == centerSlot)
+                else if (anyDetachedHere)
                 {
-                    cellDict[key] = st;
                     cellsChanged++;
                     outUpdatedCells.Add(new WallCellUpdate(key, st.MissingLo, st.MissingHi, newDetLo, newDetHi));
                 }
             }
-            else if (anyDetachedHere)
+
+            if (newlyDetachedCount > 0)
             {
-                cellsChanged++;
-                outUpdatedCells.Add(new WallCellUpdate(key, st.MissingLo, st.MissingHi, newDetLo, newDetHi));
+                float meanU = sumDetU / newlyDetachedCount;
+                Vector3 toePos = seg.LocalToWorld(Math.Clamp(meanU, seg.UMin, seg.UMax), seg.YBot, 1.05f);
+                talusWorldX = toePos.X;
+                talusWorldZ = toePos.Z;
+                talusRadius = Math.Clamp(2.2f + MathF.Sqrt(newlyDetachedCount) * 0.35f, 2.5f, 6.2f);
+                talusPeakHeight = Math.Clamp(0.28f + (detachedMassKg / 2600f) * 0.34f, 0.28f, 0.85f);
             }
-        }
 
-        if (newlyDetachedCount > 0)
+            return cellsChanged;
+        }
+        finally
         {
-            float meanU = sumDetU / newlyDetachedCount;
-            Vector3 toePos = seg.LocalToWorld(Math.Clamp(meanU, seg.UMin, seg.UMax), seg.YBot, 1.05f);
-            talusWorldX = toePos.X;
-            talusWorldZ = toePos.Z;
-            talusRadius = Math.Clamp(2.2f + MathF.Sqrt(newlyDetachedCount) * 0.35f, 2.5f, 6.2f);
-            talusPeakHeight = Math.Clamp(0.28f + (detachedMassKg / 2600f) * 0.34f, 0.28f, 0.85f);
+            ws.Dispose();
+        }
+    }
+
+    private ref struct ShockBatchWorkspace
+    {
+        public WallCellKey[] Keys;
+        public WallCellState[] States;
+        public bool[] IsNewlyAllocated;
+        public float[] Stress;
+        public ulong[] BrokenBonds;
+        public ulong[] BrokenLinks;
+        public int[] PqNodes;
+        public bool[] InQueue;
+        public bool[] Anchored;
+        public bool[] PrunedByGravity;
+        public int[] FloodQueue;
+        public bool[] DirectSupport;
+        public int Capacity;
+        public int Count;
+
+        public static ShockBatchWorkspace Rent(int initialCapacity)
+        {
+            var ws = new ShockBatchWorkspace
+            {
+                Keys = ArrayPool<WallCellKey>.Shared.Rent(initialCapacity),
+                States = ArrayPool<WallCellState>.Shared.Rent(initialCapacity),
+                IsNewlyAllocated = ArrayPool<bool>.Shared.Rent(initialCapacity),
+                Stress = ArrayPool<float>.Shared.Rent(initialCapacity * PrimCount),
+                BrokenBonds = ArrayPool<ulong>.Shared.Rent(initialCapacity * BondWordsPerCell),
+                BrokenLinks = ArrayPool<ulong>.Shared.Rent(initialCapacity * LinkWordsPerCell),
+                PqNodes = ArrayPool<int>.Shared.Rent(initialCapacity * PrimCount * 2),
+                InQueue = ArrayPool<bool>.Shared.Rent(initialCapacity * PrimCount),
+                Anchored = ArrayPool<bool>.Shared.Rent(initialCapacity * PrimCount),
+                PrunedByGravity = ArrayPool<bool>.Shared.Rent(initialCapacity * PrimCount),
+                FloodQueue = ArrayPool<int>.Shared.Rent(initialCapacity * PrimCount),
+                DirectSupport = ArrayPool<bool>.Shared.Rent(initialCapacity * PrimCount),
+                Capacity = initialCapacity,
+                Count = 0,
+            };
+            Array.Clear(ws.Stress, 0, initialCapacity * PrimCount);
+            Array.Clear(ws.BrokenBonds, 0, initialCapacity * BondWordsPerCell);
+            Array.Clear(ws.BrokenLinks, 0, initialCapacity * LinkWordsPerCell);
+            Array.Clear(ws.InQueue, 0, initialCapacity * PrimCount);
+            Array.Clear(ws.Anchored, 0, initialCapacity * PrimCount);
+            Array.Clear(ws.PrunedByGravity, 0, initialCapacity * PrimCount);
+            Array.Clear(ws.DirectSupport, 0, initialCapacity * PrimCount);
+            return ws;
         }
 
-        return cellsChanged;
+        public void EnsureCapacity(int minCapacity)
+        {
+            if (minCapacity <= Capacity)
+            {
+                return;
+            }
+            int newCap = Math.Max(minCapacity, Capacity * 2);
+            Keys = GrowArray(Keys, Count, newCap, clearTail: false);
+            States = GrowArray(States, Count, newCap, clearTail: true);
+            IsNewlyAllocated = GrowArray(IsNewlyAllocated, Count, newCap, clearTail: true);
+            Stress = GrowArray(Stress, Count * PrimCount, newCap * PrimCount, clearTail: true);
+            BrokenBonds = GrowArray(BrokenBonds, Count * BondWordsPerCell, newCap * BondWordsPerCell, clearTail: true);
+            BrokenLinks = GrowArray(BrokenLinks, Count * LinkWordsPerCell, newCap * LinkWordsPerCell, clearTail: true);
+            PqNodes = GrowArray(PqNodes, Capacity * PrimCount * 2, newCap * PrimCount * 2, clearTail: false);
+            InQueue = GrowArray(InQueue, Count * PrimCount, newCap * PrimCount, clearTail: true);
+            Anchored = GrowArray(Anchored, Count * PrimCount, newCap * PrimCount, clearTail: true);
+            PrunedByGravity = GrowArray(PrunedByGravity, Count * PrimCount, newCap * PrimCount, clearTail: true);
+            FloodQueue = GrowArray(FloodQueue, Count * PrimCount, newCap * PrimCount, clearTail: false);
+            DirectSupport = GrowArray(DirectSupport, Count * PrimCount, newCap * PrimCount, clearTail: true);
+            Capacity = newCap;
+        }
+
+        private static T[] GrowArray<T>(T[] oldArr, int copyLen, int newLen, bool clearTail)
+        {
+            var next = ArrayPool<T>.Shared.Rent(newLen);
+            int actualCopy = Math.Min(copyLen, oldArr.Length);
+            if (actualCopy > 0)
+            {
+                Array.Copy(oldArr, next, actualCopy);
+            }
+            if (clearTail)
+            {
+                Array.Clear(next, actualCopy, newLen - actualCopy);
+            }
+            ArrayPool<T>.Shared.Return(oldArr, clearArray: typeof(T) == typeof(WallCellState));
+            return next;
+        }
+
+        public void Dispose()
+        {
+            if (Keys is not null) ArrayPool<WallCellKey>.Shared.Return(Keys);
+            if (States is not null) ArrayPool<WallCellState>.Shared.Return(States, clearArray: true);
+            if (IsNewlyAllocated is not null) ArrayPool<bool>.Shared.Return(IsNewlyAllocated);
+            if (Stress is not null) ArrayPool<float>.Shared.Return(Stress);
+            if (BrokenBonds is not null) ArrayPool<ulong>.Shared.Return(BrokenBonds);
+            if (BrokenLinks is not null) ArrayPool<ulong>.Shared.Return(BrokenLinks);
+            if (PqNodes is not null) ArrayPool<int>.Shared.Return(PqNodes);
+            if (InQueue is not null) ArrayPool<bool>.Shared.Return(InQueue);
+            if (Anchored is not null) ArrayPool<bool>.Shared.Return(Anchored);
+            if (PrunedByGravity is not null) ArrayPool<bool>.Shared.Return(PrunedByGravity);
+            if (FloodQueue is not null) ArrayPool<int>.Shared.Return(FloodQueue);
+            if (DirectSupport is not null) ArrayPool<bool>.Shared.Return(DirectSupport);
+        }
     }
 
     private static int TryAddCellToBatch(
@@ -581,12 +673,7 @@ public static class WallCellShockSolver
         short cv,
         bool allowNew,
         bool bypassNewCellCap,
-        Span<WallCellKey> batchKeys,
-        WallCellState[] batchStates,
-        Span<ulong> prevMissingLo,
-        Span<ulong> prevMissingHi,
-        Span<bool> isNewlyAllocated,
-        ref int batchCount,
+        ref ShockBatchWorkspace ws,
         ref int newCellsAllocated)
     {
         if (!seg.OverlapsCell(cu, cv, recipe.CellWidthM, recipe.CellHeightM))
@@ -594,16 +681,12 @@ public static class WallCellShockSolver
             return -1;
         }
         var key = new WallCellKey(buildingId, zoneIndex, seg.SegIndex, cu, cv);
-        for (int i = 0; i < batchCount; i++)
+        for (int i = 0; i < ws.Count; i++)
         {
-            if (batchKeys[i] == key)
+            if (ws.Keys[i] == key)
             {
                 return i;
             }
-        }
-        if (batchCount >= MaxBatchCells)
-        {
-            return -1;
         }
         bool existed = cellDict.TryGetValue(key, out var existing);
         if (!existed)
@@ -620,12 +703,11 @@ public static class WallCellShockSolver
             }
         }
 
-        int idx = batchCount++;
-        batchKeys[idx] = key;
-        batchStates[idx] = existing!;
-        prevMissingLo[idx] = existing!.MissingLo;
-        prevMissingHi[idx] = existing.MissingHi;
-        isNewlyAllocated[idx] = !existed;
+        ws.EnsureCapacity(ws.Count + 1);
+        int idx = ws.Count++;
+        ws.Keys[idx] = key;
+        ws.States[idx] = existing!;
+        ws.IsNewlyAllocated[idx] = !existed;
         return idx;
     }
 
@@ -979,20 +1061,28 @@ public static class WallCellShockSolver
                     topMissing++;
                 }
             }
-            if (topTotal > 0 && topMissing * 2 >= topTotal)
-            {
-                failureReason = $"Intact cell ({key.CellU},{upCv}) floats over decomposed cell ({key.CellU},{key.CellV}) missing {topMissing}/{topTotal} top-course primitives.";
-                return false;
-            }
             if (topMissing > 0)
             {
                 WallCellState.ComputeOutOfBoundsMask(recipe, in seg, key.CellU, upCv, out ulong oobLo, out ulong oobHi);
                 var probeCell = new WallCellState(upKey, oobLo, oobHi);
+                bool allCourse0OnTerrain = true;
                 for (int pid = 0; pid < primCount; pid++)
                 {
                     if (probeCell.IsMissing(pid) || recipe.Primitives[pid].Course != 0)
                     {
                         continue;
+                    }
+                    if (!seg.TryClipPrimitive(recipe, pid, key.CellU, upCv, out float pu0, out float pu1, out float py0, out _, out float pd0, out float pd1))
+                    {
+                        continue;
+                    }
+                    bool onTerrain = terrain is not null &&
+                        py0 <= terrain.SampleHeight(
+                            seg.LocalToWorld(0.5f * (pu0 + pu1), py0, 0.5f * (pd0 + pd1)).X,
+                            seg.LocalToWorld(0.5f * (pu0 + pu1), py0, 0.5f * (pd0 + pd1)).Z) + 0.25f;
+                    if (!onTerrain)
+                    {
+                        allCourse0OnTerrain = false;
                     }
                     if (!IsPrimitiveSupported(
                         recipe,
@@ -1014,6 +1104,11 @@ public static class WallCellShockSolver
                         failureReason = $"Intact cell ({key.CellU},{upCv}) Course-0 primitive pid={pid} ({recipe.Primitives[pid].Role}) lacks support above ({key.CellU},{key.CellV}) (missing {topMissing}/{topTotal} top-course stones).";
                         return false;
                     }
+                }
+                if (topTotal > 0 && topMissing * 2 >= topTotal && !allCourse0OnTerrain)
+                {
+                    failureReason = $"Intact cell ({key.CellU},{upCv}) floats over decomposed cell ({key.CellU},{key.CellV}) missing {topMissing}/{topTotal} top-course primitives.";
+                    return false;
                 }
             }
         }

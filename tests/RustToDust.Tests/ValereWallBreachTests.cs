@@ -564,5 +564,56 @@ namespace RustToDust.Tests
             }
             Assert.Equal(8, testedTeeth);
         }
+
+        [Fact]
+        public void LargeSegmentMultiBreach_Exceeding40CellsOnTallValereWall_CascadesCleanlyWithZeroFloatingIntactCells()
+        {
+            using var session = CreateSionSession();
+            var city = session.State.SionCity!;
+            var recipe = WallAssemblyRecipe.LoadValereOrThrow();
+
+            var segs29 = city.Catalog.GetFortressWallSegments(451, 29);
+            Assert.True(segs29.Length > 1);
+            ref readonly var tallSeg = ref segs29[1];
+
+            var fracs = new List<BuildingFractureEvent>();
+            var stamps = new List<TerrainStampEvent>();
+            var breaches = new List<WallBreachEvent>();
+
+            // Fire multi-shot 105mm breaches across wide & mid-height above-ground spans on BID=451 z[29] seg[1] (16x17, 31.5m tall)
+            // pushing decomposed cell count well past 40 without hitting any fixed batch or cascade pass cap.
+            float uSpan = tallSeg.UMax - tallSeg.UMin;
+            float yLow = tallSeg.YBot + 11.5f;
+            float yMid = tallSeg.YBot + 17.5f;
+            for (int col = 0; col < 5; col++)
+            {
+                float u = tallSeg.UMin + uSpan * (0.20f + col * 0.14f);
+                Vector3 hitA = tallSeg.LocalToWorld(u, yLow, 0f);
+                Vector3 hitB = tallSeg.LocalToWorld(u, yMid, 0f);
+                for (int shot = 0; shot < 2; shot++)
+                {
+                    city.ApplyBlastDamage(hitA, splashRadius: 2.8f, rawDamage: 85f, fracs, stamps, breaches, session.State.Terrain);
+                    city.ApplyBlastDamage(hitB, splashRadius: 2.8f, rawDamage: 85f, fracs, stamps, breaches, session.State.Terrain);
+                }
+            }
+
+            int z29Cells = city.DecomposedWallCells.Count(kv => kv.Key.BuildingId == 451 && kv.Key.ZoneIndex == 29 && kv.Key.SegIndex == 1);
+            Assert.True(z29Cells > 40, $"Expected > 40 decomposed cells on BID=451 z[29] seg[1], got {z29Cells}");
+
+            foreach (var kv in city.DecomposedWallCells)
+            {
+                var segs = city.Catalog.GetFortressWallSegments(kv.Key.BuildingId, kv.Key.ZoneIndex);
+                ref readonly var s = ref segs[kv.Key.SegIndex];
+                Assert.True(
+                    WallCellShockSolver.AuditCellHasNoFloatingPrimitives(
+                        recipe, in s, kv.Key, kv.Value, city.DecomposedWallCells, session.State.Terrain, out string reason),
+                    reason);
+            }
+
+            Assert.True(
+                WallCellShockSolver.AuditSegmentHasNoFloatingIntactCellsOverVoid(
+                    recipe, 451, 29, in tallSeg, city.DecomposedWallCells, session.State.Terrain, out string intactReason),
+                intactReason);
+        }
     }
 }

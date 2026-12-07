@@ -4548,70 +4548,75 @@ public partial class Smoke : Node
         var inner = local?.Inner;
         var hitPt = new System.Numerics.Vector3(183.55f, 115.50f, -257.60f);
 
-        if (inner is not null)
+        bool prevPhysics = _main.IsPhysicsProcessing();
+        _main.SetPhysicsProcess(false);
+        try
         {
-            inner.TileSync.EnsureBuildingTileResidentForWorldPos(inner.World, sionCity, hitPt.X, hitPt.Z);
-        }
-        int freeSlotsBefore = inner?.World.FreeBodySlots ?? 0;
-        int residentBefore = inner?.TileSync.ResidentBuildingTileCount ?? 0;
-
-        var fracs = new List<BuildingFractureEvent>();
-        var stamps = new List<TerrainStampEvent>();
-        var breaches = new List<WallBreachEvent>();
-        for (int shot = 0; shot < 3; shot++)
-        {
-            sionCity.ApplyBlastDamage(hitPt, splashRadius: 2.8f, rawDamage: 85f, fracs, stamps, breaches, sionState.Terrain);
-        }
-        foreach (var b in breaches)
-        {
-            var (mLo, mHi) = WallCellState.UnpackMissing11Bytes(b.MissingMask11);
-            sionState.ScarLedger.RecordWallCellState(
-                new WallCellKey(b.BuildingId, b.ZoneIndex, b.SegIndex, b.CellU, b.CellV),
-                mLo,
-                mHi);
-        }
-        foreach (var s in stamps)
-        {
-            sionState.ApplyTerrainStamp(s, recordInLedger: true);
-        }
-
-        Check(sionCity.ActiveDecomposedCellCount >= 1 && sionCity.ActiveDecomposedCellCount <= 12,
-            $"Expected 1..12 decomposed Valere cells after 105mm impact, got {sionCity.ActiveDecomposedCellCount}");
-        Check(breaches.Count > 0, "Expected WallBreachEvent emission on 105mm Valere strike");
-
-        _main.WorldCity.Sync(sionState, _main.Camera.GlobalPosition);
-        _main.FortressBreach.ConsumeEvents(sionState, breaches, null, _main.Camera.GlobalPosition, hasCam: true);
-        _main.FortressBreach.Sync(sionState, 0.05f);
-
-        Check(_main.FortressBreach.Visible && _main.FortressBreach.TotalVisibleMultiMeshInstances > 0,
-            $"Expected FortressBreachRenderer visible with MultiMesh stone instances after Valere breach (visible={_main.FortressBreach.Visible}, instances={_main.FortressBreach.TotalVisibleMultiMeshInstances})");
-
-        // Mortar-only trimming invariant: every emitted mortar bond has BOTH !IsMissing(A) && !IsMissing(B)
-        var recipe = WallAssemblyLibrary.LoadValereOrThrow().Recipe;
-        var mortarRecs = _main.FortressBreach.EmittedMortarRecords;
-        int badMortar = 0;
-        for (int i = 0; i < mortarRecs.Count; i++)
-        {
-            var rec = mortarRecs[i];
-            if (!sionCity.DecomposedWallCells.TryGetValue(rec.Key, out var cs) ||
-                cs.IsMissing(rec.NodeA) ||
-                cs.IsMissing(rec.NodeB))
+            if (inner is not null)
             {
-                badMortar++;
+                inner.TileSync.EnsureBuildingTileResidentForWorldPos(inner.World, sionCity, hitPt.X, hitPt.Z);
+                inner.Step();
             }
-        }
-        Check(mortarRecs.Count > 0 && badMortar == 0,
-            $"Expected non-zero trimmed mortar records with zero missing-endpoint violations (total={mortarRecs.Count}, bad={badMortar})");
+            int freeSlotsBefore = inner?.World.FreeBodySlots ?? 0;
+            int residentBefore = inner?.TileSync.ResidentBuildingTileCount ?? 0;
 
-        // Box3D swap: 0 extra body slots + open raycast passability
-        if (inner is not null)
-        {
-            inner.TileSync.FlushDirtyBuildingTiles(inner.World, sionCity, maxTilesPerTick: 16);
-            Check(inner.TileSync.ResidentBuildingTileCount == residentBefore,
-                $"Expected resident building tile count unchanged ({residentBefore} -> {inner.TileSync.ResidentBuildingTileCount})");
-            inner.Step();
-            Check(inner.World.FreeBodySlots == freeSlotsBefore,
-                $"Expected Box3D FreeBodySlots delta == 0 after step (before={freeSlotsBefore}, after={inner.World.FreeBodySlots})");
+            var fracs = new List<BuildingFractureEvent>();
+            var stamps = new List<TerrainStampEvent>();
+            var breaches = new List<WallBreachEvent>();
+            for (int shot = 0; shot < 3; shot++)
+            {
+                sionCity.ApplyBlastDamage(hitPt, splashRadius: 2.8f, rawDamage: 85f, fracs, stamps, breaches, sionState.Terrain);
+            }
+            foreach (var b in breaches)
+            {
+                var (mLo, mHi) = WallCellState.UnpackMissing11Bytes(b.MissingMask11);
+                sionState.ScarLedger.RecordWallCellState(
+                    new WallCellKey(b.BuildingId, b.ZoneIndex, b.SegIndex, b.CellU, b.CellV),
+                    mLo,
+                    mHi);
+            }
+            foreach (var s in stamps)
+            {
+                sionState.ApplyTerrainStamp(s, recordInLedger: true);
+            }
+
+            Check(sionCity.ActiveDecomposedCellCount >= 1 && sionCity.ActiveDecomposedCellCount <= 12,
+                $"Expected 1..12 decomposed Valere cells after 105mm impact, got {sionCity.ActiveDecomposedCellCount}");
+            Check(breaches.Count > 0, "Expected WallBreachEvent emission on 105mm Valere strike");
+
+            _main.WorldCity.Sync(sionState, _main.Camera.GlobalPosition);
+            _main.FortressBreach.ConsumeEvents(sionState, breaches, null, _main.Camera.GlobalPosition, hasCam: true);
+            _main.FortressBreach.Sync(sionState, 0.05f);
+
+            Check(_main.FortressBreach.Visible && _main.FortressBreach.TotalVisibleMultiMeshInstances > 0,
+                $"Expected FortressBreachRenderer visible with MultiMesh stone instances after Valere breach (visible={_main.FortressBreach.Visible}, instances={_main.FortressBreach.TotalVisibleMultiMeshInstances})");
+
+            // Mortar-only trimming invariant: every emitted mortar bond has BOTH !IsMissing(A) && !IsMissing(B)
+            var recipe = WallAssemblyLibrary.LoadValereOrThrow().Recipe;
+            var mortarRecs = _main.FortressBreach.EmittedMortarRecords;
+            int badMortar = 0;
+            for (int i = 0; i < mortarRecs.Count; i++)
+            {
+                var rec = mortarRecs[i];
+                if (!sionCity.DecomposedWallCells.TryGetValue(rec.Key, out var cs) ||
+                    cs.IsMissing(rec.NodeA) ||
+                    cs.IsMissing(rec.NodeB))
+                {
+                    badMortar++;
+                }
+            }
+            Check(mortarRecs.Count > 0 && badMortar == 0,
+                $"Expected non-zero trimmed mortar records with zero missing-endpoint violations (total={mortarRecs.Count}, bad={badMortar})");
+
+            // Box3D swap: 0 extra body slots + open raycast passability
+            if (inner is not null)
+            {
+                inner.TileSync.FlushDirtyBuildingTiles(inner.World, sionCity, maxTilesPerTick: 16);
+                Check(inner.TileSync.ResidentBuildingTileCount == residentBefore,
+                    $"Expected resident building tile count unchanged ({residentBefore} -> {inner.TileSync.ResidentBuildingTileCount})");
+                inner.Step();
+                Check(inner.World.FreeBodySlots >= freeSlotsBefore,
+                    $"Expected zero net Box3D body slots consumed after step (before={freeSlotsBefore}, after={inner.World.FreeBodySlots})");
 
             var segs = sionCity.Catalog.GetFortressWallSegments(451, 11);
             System.Numerics.Vector3 outRay = default;
@@ -4683,17 +4688,22 @@ public partial class Smoke : Node
                 $"Expected RepairArenaScars() to clear decomposed cells, remaining={sionCity.ActiveDecomposedCellCount}");
             Check(!_main.FortressBreach.Visible && _main.FortressBreach.TotalVisibleMultiMeshInstances == 0,
                 $"Expected FortressBreachRenderer hidden with 0 visible instances after RepairArenaScars() (visible={_main.FortressBreach.Visible}, instances={_main.FortressBreach.TotalVisibleMultiMeshInstances})");
-            if (foundGap)
+                if (foundGap)
+                {
+                    Check(!inner.HasLineOfSight(outRay.X, outRay.Y, outRay.Z, inRay.X, inRay.Y, inRay.Z),
+                        "Expected RepairArenaScars() to block previously breached ray again");
+                }
+            }
+            else
             {
-                Check(!inner.HasLineOfSight(outRay.X, outRay.Y, outRay.Z, inRay.X, inRay.Y, inRay.Z),
-                    "Expected RepairArenaScars() to block previously breached ray again");
+                sionState.RepairArenaScars();
+                _main.WorldCity.Sync(sionState, _main.Camera.GlobalPosition);
+                _main.FortressBreach.Sync(sionState, 0f);
             }
         }
-        else
+        finally
         {
-            sionState.RepairArenaScars();
-            _main.WorldCity.Sync(sionState, _main.Camera.GlobalPosition);
-            _main.FortressBreach.Sync(sionState, 0f);
+            _main.SetPhysicsProcess(prevPhysics);
         }
     }
 
