@@ -1012,6 +1012,8 @@ public partial class WorldCityRenderer : Node3D
         var segments = zoneData.Segments;
         float cw = recipe.CellWidthM;
         float ch = recipe.CellHeightM;
+        Span<System.Numerics.Vector2> cellPoly = stackalloc System.Numerics.Vector2[8];
+        Span<System.Numerics.Vector2> checkPoly = stackalloc System.Numerics.Vector2[8];
 
         for (int si = 0; si < segments.Length; si++)
         {
@@ -1028,7 +1030,7 @@ public partial class WorldCityRenderer : Node3D
             var tU = new Vector3(seg.T_U.X, seg.T_U.Y, seg.T_U.Z);
             float negThick = -seg.WallThicknessM;
 
-            bool IsCellIntact(in WallBaySegment s, short nCu, short nCv)
+            bool IsCellIntact(in WallBaySegment s, short nCu, short nCv, Span<System.Numerics.Vector2> scratch)
             {
                 if (nCu < uMinCell || nCu > uMaxCell || nCv < vMinCell || nCv > vMaxCell)
                 {
@@ -1040,9 +1042,7 @@ public partial class WorldCityRenderer : Node3D
                 {
                     return false;
                 }
-                float nuOut = MathF.Min((nCu + 1) * cw, s.UMax) - MathF.Max(nCu * cw, s.UMin);
-                float nuIn = MathF.Min((nCu + 1) * cw, s.UMaxInner) - MathF.Max(nCu * cw, s.UMinInner);
-                if (nuOut < 0.02f && nuIn < 0.02f)
+                if (SionCityCatalog.TryGetIntactCellCrossSection(in s, nCu, cw, scratch) < 3)
                 {
                     return false;
                 }
@@ -1060,148 +1060,178 @@ public partial class WorldCityRenderer : Node3D
 
                 for (short cu = uMinCell; cu <= uMaxCell; cu++)
                 {
-                    if (destruction.DecomposedWallCells.ContainsKey(new WallCellKey(buildingId, zoneIndex, (byte)si, cu, cv)))
+                    var cellKey = new WallCellKey(buildingId, zoneIndex, (byte)si, cu, cv);
+                    if (destruction.TryGetWallCellState(in cellKey, out var decompCell))
+                    {
+                        // Closing solid miter-end cap sub-segments for any breached cell overlapping an intact neighbor's seam
+                        if (decompCell!.MissingCount > 0)
+                        {
+                            if (zoneData.ShouldEmitMiterCapMin(si, segHasDecomp) &&
+                                SionCityCatalog.TryGetBreachedMiterCapSpan(in seg, isMaxEnd: false, cu, cw, out var minA, out var minB))
+                            {
+                                var vA0 = ToGd(seg.LocalToWorld(minA.X, y0, minA.Y));
+                                var vB0 = ToGd(seg.LocalToWorld(minB.X, y0, minB.Y));
+                                var vB1 = ToGd(seg.LocalToWorld(minB.X, y1, minB.Y));
+                                var vA1 = ToGd(seg.LocalToWorld(minA.X, y1, minA.Y));
+                                var chord = vB0 - vA0;
+                                float chordLen = chord.Length();
+                                var nCap = chord.Cross(Vector3.Up);
+                                if (chordLen >= 0.02f && nCap.LengthSquared() > 1e-8f)
+                                {
+                                    nCap = nCap.Normalized();
+                                    if (nCap.Dot(tU) < 0f) nCap = -nCap;
+                                    AddPatchQuad(vA0, vB0, vB1, vA1, nCap, zoneColor, 0f, chordLen, y0, y1, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
+                                }
+                            }
+                            if (zoneData.ShouldEmitMiterCapMax(si, segHasDecomp) &&
+                                SionCityCatalog.TryGetBreachedMiterCapSpan(in seg, isMaxEnd: true, cu, cw, out var maxA, out var maxB))
+                            {
+                                var vA0 = ToGd(seg.LocalToWorld(maxA.X, y0, maxA.Y));
+                                var vB0 = ToGd(seg.LocalToWorld(maxB.X, y0, maxB.Y));
+                                var vB1 = ToGd(seg.LocalToWorld(maxB.X, y1, maxB.Y));
+                                var vA1 = ToGd(seg.LocalToWorld(maxA.X, y1, maxA.Y));
+                                var chord = vB0 - vA0;
+                                float chordLen = chord.Length();
+                                var nCap = chord.Cross(Vector3.Up);
+                                if (chordLen >= 0.02f && nCap.LengthSquared() > 1e-8f)
+                                {
+                                    nCap = nCap.Normalized();
+                                    if (nCap.Dot(-tU) < 0f) nCap = -nCap;
+                                    AddPatchQuad(vA0, vB0, vB1, vA1, nCap, zoneColor, 0f, chordLen, y0, y1, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+
+                    // Exact trapezoidal/wedge intact cell prism (100% shared geometry with Box3D & Core raycast)
+                    int polyCount = SionCityCatalog.TryGetIntactCellCrossSection(in seg, cu, cw, cellPoly);
+                    if (polyCount < 3)
                     {
                         continue;
                     }
 
                     float cellU0 = cu * cw;
-                    float cellU1 = (cu + 1) * cw;
-                    float uOut0 = MathF.Max(cellU0, seg.UMin);
-                    float uOut1 = MathF.Min(cellU1, seg.UMax);
-                    float uIn0 = MathF.Max(cellU0, seg.UMinInner);
-                    float uIn1 = MathF.Min(cellU1, seg.UMaxInner);
-                    bool hasOuter = (uOut1 - uOut0) >= 0.02f;
-                    bool hasInner = (uIn1 - uIn0) >= 0.02f;
-                    if (!hasOuter && !hasInner)
+                    float cellU1 = cellU0 + cw;
+                    bool leftIntact = IsCellIntact(in seg, (short)(cu - 1), cv, checkPoly);
+                    bool rightIntact = IsCellIntact(in seg, (short)(cu + 1), cv, checkPoly);
+
+                    for (int ei = 0; ei < polyCount; ei++)
                     {
-                        continue;
-                    }
-
-                    // Keep cap corners non-degenerate at steep mitre ends while clamping strictly within cell cu's [cellU0, cellU1]
-                    // so an intact mitre cell never pokes into a breached neighbor cell's stones.
-                    float capOut0 = hasOuter ? uOut0 : ClampWithinCell(uIn0, seg.UMin, seg.UMax, cellU0, cellU1);
-                    float capOut1 = hasOuter ? uOut1 : ClampWithinCell(uIn1, seg.UMin, seg.UMax, cellU0, cellU1);
-                    float capIn0 = hasInner ? uIn0 : ClampWithinCell(uOut0, seg.UMinInner, seg.UMaxInner, cellU0, cellU1);
-                    float capIn1 = hasInner ? uIn1 : ClampWithinCell(uOut1, seg.UMinInner, seg.UMaxInner, cellU0, cellU1);
-
-                    var o00 = ToGd(seg.LocalToWorld(capOut0, y0, 0f));
-                    var o10 = ToGd(seg.LocalToWorld(capOut1, y0, 0f));
-                    var o11 = ToGd(seg.LocalToWorld(capOut1, y1, 0f));
-                    var o01 = ToGd(seg.LocalToWorld(capOut0, y1, 0f));
-
-                    var i00 = ToGd(seg.LocalToWorld(capIn0, y0, negThick));
-                    var i10 = ToGd(seg.LocalToWorld(capIn1, y0, negThick));
-                    var i11 = ToGd(seg.LocalToWorld(capIn1, y1, negThick));
-                    var i01 = ToGd(seg.LocalToWorld(capIn0, y1, negThick));
-
-                    // Outer intact 2x2 m quad (+N_Out, CW outward)
-                    if (hasOuter)
-                    {
-                        AddPatchQuad(o00, o10, o11, o01, nOut, zoneColor, uOut0, uOut1, y0, y1, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
-                    }
-
-                    // Inner intact 2x2 m quad (-N_Out, CW inward, clamped to mitred inner endpoints)
-                    if (hasInner)
-                    {
-                        AddPatchQuad(i10, i00, i01, i11, nIn, zoneColor, uIn0, uIn1, y0, y1, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
-                    }
-
-                    // Exposed -u Left Cap (only when cu - 1 is breached or outside segment)
-                    if (!IsCellIntact(in seg, (short)(cu - 1), cv))
-                    {
-                        var chord = o00 - i00;
-                        float chordLen = chord.Length();
-                        var nCap = chord.Cross(Vector3.Up);
-                        if (chordLen >= 0.02f && nCap.LengthSquared() > 1e-8f)
+                        var a = cellPoly[ei];
+                        var b = cellPoly[(ei + 1) % polyCount];
+                        // Skip internal vertical faces shared between two adjacent intact cells
+                        if (leftIntact && MathF.Abs(a.X - cellU0) < 1e-4f && MathF.Abs(b.X - cellU0) < 1e-4f)
                         {
-                            nCap = nCap.Normalized();
-                            if (nCap.Dot(-tU) < 0f) nCap = -nCap;
-                            AddPatchQuad(i00, o00, o01, i01, nCap, zoneColor, 0f, chordLen, y0, y1, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
+                            continue;
                         }
-                    }
-
-                    // Exposed +u Right Cap (only when cu + 1 is breached or outside segment)
-                    if (!IsCellIntact(in seg, (short)(cu + 1), cv))
-                    {
-                        var chord = i10 - o10;
-                        float chordLen = chord.Length();
-                        var nCap = chord.Cross(Vector3.Up);
-                        if (chordLen >= 0.02f && nCap.LengthSquared() > 1e-8f)
+                        if (rightIntact && MathF.Abs(a.X - cellU1) < 1e-4f && MathF.Abs(b.X - cellU1) < 1e-4f)
                         {
-                            nCap = nCap.Normalized();
-                            if (nCap.Dot(tU) < 0f) nCap = -nCap;
-                            AddPatchQuad(o10, i10, i11, o11, nCap, zoneColor, 0f, chordLen, y0, y1, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
+                            continue;
                         }
+
+                        var vA0 = ToGd(seg.LocalToWorld(a.X, y0, a.Y));
+                        var vB0 = ToGd(seg.LocalToWorld(b.X, y0, b.Y));
+                        var vB1 = ToGd(seg.LocalToWorld(b.X, y1, b.Y));
+                        var vA1 = ToGd(seg.LocalToWorld(a.X, y1, a.Y));
+                        var chord = vA0 - vB0;
+                        float edgeLen = chord.Length();
+                        if (edgeLen < 0.01f)
+                        {
+                            continue;
+                        }
+
+                        bool isOuter = MathF.Abs(a.Y) < 1e-4f && MathF.Abs(b.Y) < 1e-4f;
+                        bool isInner = MathF.Abs(a.Y - negThick) < 1e-4f && MathF.Abs(b.Y - negThick) < 1e-4f;
+                        Vector3 nSide;
+                        float uvU0, uvU1;
+                        if (isOuter)
+                        {
+                            nSide = nOut;
+                            uvU0 = b.X;
+                            uvU1 = a.X;
+                        }
+                        else if (isInner)
+                        {
+                            nSide = nIn;
+                            uvU0 = b.X;
+                            uvU1 = a.X;
+                        }
+                        else
+                        {
+                            // Outward normal for CCW (u, d) edge A -> B is (dd, -du) in local (T_U, N_Out)
+                            float du = b.X - a.X;
+                            float dd = b.Y - a.Y;
+                            var rawN = tU * dd - nOut * du;
+                            if (rawN.LengthSquared() < 1e-8f)
+                            {
+                                continue;
+                            }
+                            nSide = rawN.Normalized();
+                            uvU0 = 0f;
+                            uvU1 = edgeLen;
+                        }
+
+                        AddPatchQuad(vB0, vA0, vA1, vB1, nSide, zoneColor, uvU0, uvU1, y0, y1, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
                     }
 
                     // Exposed -y Bottom Cap (only when cv - 1 is breached or outside segment)
-                    if (!IsCellIntact(in seg, cu, (short)(cv - 1)))
+                    if (!IsCellIntact(in seg, cu, (short)(cv - 1), checkPoly))
                     {
-                        float capU0 = MathF.Min(capOut0, capIn0);
-                        float capU1 = MathF.Max(capOut1, capIn1);
-                        AddPatchQuad(i00, i10, o10, o00, Vector3.Down, zoneColor, capU0, capU1, 0f, seg.WallThicknessM, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
+                        AddPatchPolyCap(in seg, cellPoly, polyCount, y0, isTop: false, zoneColor, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
                     }
 
                     // Exposed +y Top Cap (only when cv + 1 is breached or outside segment)
-                    if (!IsCellIntact(in seg, cu, (short)(cv + 1)))
+                    if (!IsCellIntact(in seg, cu, (short)(cv + 1), checkPoly))
                     {
-                        float capU0 = MathF.Min(capOut0, capIn0);
-                        float capU1 = MathF.Max(capOut1, capIn1);
-                        AddPatchQuad(o01, o11, i11, i01, Vector3.Up, zoneColor, capU0, capU1, 0f, seg.WallThicknessM, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
-                    }
-                }
-
-                // Closing solid miter-end cap quads sealing intact neighbor walls (e.g. Valere seg[7])
-                // when an endpoint cell of this decomposed segment breaches its miter corner.
-                if (zoneData.ShouldEmitMiterCapMin(si, segHasDecomp) &&
-                    destruction.TryGetWallCellState(new WallCellKey(buildingId, zoneIndex, (byte)si, uMinCell, cv), out var minEndCell) &&
-                    minEndCell!.MissingCount > 0)
-                {
-                    var oBot = ToGd(seg.LocalToWorld(seg.UMin, y0, 0f));
-                    var iBot = ToGd(seg.LocalToWorld(seg.UMinInner, y0, negThick));
-                    var iTop = ToGd(seg.LocalToWorld(seg.UMinInner, y1, negThick));
-                    var oTop = ToGd(seg.LocalToWorld(seg.UMin, y1, 0f));
-                    var chord = iBot - oBot;
-                    float chordLen = chord.Length();
-                    var nCap = chord.Cross(Vector3.Up);
-                    if (chordLen >= 0.02f && nCap.LengthSquared() > 1e-8f)
-                    {
-                        nCap = nCap.Normalized();
-                        if (nCap.Dot(tU) < 0f) nCap = -nCap;
-                        AddPatchQuad(oBot, iBot, iTop, oTop, nCap, zoneColor, 0f, chordLen, y0, y1, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
-                    }
-                }
-                if (zoneData.ShouldEmitMiterCapMax(si, segHasDecomp) &&
-                    destruction.TryGetWallCellState(new WallCellKey(buildingId, zoneIndex, (byte)si, uMaxCell, cv), out var maxEndCell) &&
-                    maxEndCell!.MissingCount > 0)
-                {
-                    var iBot = ToGd(seg.LocalToWorld(seg.UMaxInner, y0, negThick));
-                    var oBot = ToGd(seg.LocalToWorld(seg.UMax, y0, 0f));
-                    var oTop = ToGd(seg.LocalToWorld(seg.UMax, y1, 0f));
-                    var iTop = ToGd(seg.LocalToWorld(seg.UMaxInner, y1, negThick));
-                    var chord = oBot - iBot;
-                    float chordLen = chord.Length();
-                    var nCap = chord.Cross(Vector3.Up);
-                    if (chordLen >= 0.02f && nCap.LengthSquared() > 1e-8f)
-                    {
-                        nCap = nCap.Normalized();
-                        if (nCap.Dot(-tU) < 0f) nCap = -nCap;
-                        AddPatchQuad(iBot, oBot, oTop, iTop, nCap, zoneColor, 0f, chordLen, y0, y1, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
+                        AddPatchPolyCap(in seg, cellPoly, polyCount, y1, isTop: true, zoneColor, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
                     }
                 }
             }
         }
 
-        static float ClampWithinCell(float value, float segMin, float segMax, float cellMin, float cellMax)
+        static void AddPatchPolyCap(
+            in WallBaySegment seg,
+            ReadOnlySpan<System.Numerics.Vector2> polyUD,
+            int count,
+            float y,
+            bool isTop,
+            Color col,
+            float cw,
+            float ch,
+            List<Vector3> outPos,
+            List<Vector3> outNorm,
+            List<Vector2> outUv,
+            List<Color> outCol,
+            List<int> outIdx)
         {
-            float lo = MathF.Max(cellMin, segMin);
-            float hi = MathF.Min(cellMax, segMax);
-            if (lo <= hi)
+            Vector3 n = isTop ? Vector3.Up : Vector3.Down;
+            int b = outPos.Count;
+            for (int i = 0; i < count; i++)
             {
-                return Math.Clamp(value, lo, hi);
+                var p = polyUD[i];
+                outPos.Add(ToGd(seg.LocalToWorld(p.X, y, p.Y)));
+                outNorm.Add(n);
+                outUv.Add(new Vector2(p.X / cw, p.Y / ch));
+                outCol.Add(col);
             }
-            return segMin > cellMax ? cellMax : cellMin;
+            // CCW outward top fan is (0, k+1, k) -> Godot CW front-face is (0, k, k+1)
+            // CCW outward bottom fan is (0, k, k+1) -> Godot CW front-face is (0, k+1, k)
+            for (int k = 1; k + 1 < count; k++)
+            {
+                if (isTop)
+                {
+                    outIdx.Add(b);
+                    outIdx.Add(b + k);
+                    outIdx.Add(b + k + 1);
+                }
+                else
+                {
+                    outIdx.Add(b);
+                    outIdx.Add(b + k + 1);
+                    outIdx.Add(b + k);
+                }
+            }
         }
 
         static Vector3 ToGd(System.Numerics.Vector3 v) => new(v.X, v.Y, v.Z);

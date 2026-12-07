@@ -1564,6 +1564,7 @@ namespace RustToDust.Core
             }
 
             // 2. For each segment with decomposed cells: emit intact 2x2m prisms + surviving bricks/mortar from MissingMask
+            Span<Vector2> intactPoly = stackalloc Vector2[8];
             for (int si = 0; si < segments.Length; si++)
             {
                 if (!segHasDecomposed[si])
@@ -1592,15 +1593,11 @@ namespace RustToDust.Core
                         var key = new WallCellKey(buildingId, zoneIndex, (byte)si, cu, cv);
                         if (!destruction.TryGetWallCellState(key, out var cell))
                         {
-                            // Intact 2x2m prism clipped to segment
-                            float cellU0 = cu * recipe.CellWidthM;
-                            float cellU1 = cellU0 + recipe.CellWidthM;
-                            seg.GetURangeAtDepth(-0.5f * seg.WallThicknessM, out float midLo, out float midHi);
-                            float u0 = MathF.Max(cellU0, midLo);
-                            float u1 = MathF.Min(cellU1, midHi);
-                            if (u1 - u0 >= 0.02f)
+                            // Exact trapezoidal/wedge intact cell prism (100% parity with WorldCityRenderer & Core raycast)
+                            int polyCount = TryGetIntactCellCrossSection(in seg, cu, recipe.CellWidthM, intactPoly);
+                            if (polyCount >= 3)
                             {
-                                EmitCollisionBox(in seg, u0, u1, cellY0, cellY1, -seg.WallThicknessM, 0f, outVerts, outIndices);
+                                EmitCollisionPrismCcw(in seg, intactPoly, polyCount, cellY0, cellY1, outVerts, outIndices);
                             }
                             continue;
                         }
@@ -1649,29 +1646,256 @@ namespace RustToDust.Core
                                 EmitCollisionBox(in seg, mu0, mu1, my0, my1, mcd0, mcd1, outVerts, outIndices);
                             }
                         }
-                    }
-                    // Emit closing solid miter-end caps on breached endpoint cells where an intact neighbor wall meets the seam
-                    if (zoneData.ShouldEmitMiterCapMin(si, segHasDecomposed) &&
-                        destruction.TryGetWallCellState(new WallCellKey(buildingId, zoneIndex, (byte)si, minCu, cv), out var minEndCell) &&
-                        minEndCell!.MissingCount > 0)
-                    {
-                        Vector3 oBot = seg.LocalToWorld(seg.UMin, cellY0, 0f);
-                        Vector3 iBot = seg.LocalToWorld(seg.UMinInner, cellY0, -seg.WallThicknessM);
-                        Vector3 iTop = seg.LocalToWorld(seg.UMinInner, cellY1, -seg.WallThicknessM);
-                        Vector3 oTop = seg.LocalToWorld(seg.UMin, cellY1, 0f);
-                        EmitCollisionQuadCcw(in oBot, in iBot, in iTop, in oTop, outVerts, outIndices);
-                    }
-                    if (zoneData.ShouldEmitMiterCapMax(si, segHasDecomposed) &&
-                        destruction.TryGetWallCellState(new WallCellKey(buildingId, zoneIndex, (byte)si, maxCu, cv), out var maxEndCell) &&
-                        maxEndCell!.MissingCount > 0)
-                    {
-                        Vector3 iBot = seg.LocalToWorld(seg.UMaxInner, cellY0, -seg.WallThicknessM);
-                        Vector3 oBot = seg.LocalToWorld(seg.UMax, cellY0, 0f);
-                        Vector3 oTop = seg.LocalToWorld(seg.UMax, cellY1, 0f);
-                        Vector3 iTop = seg.LocalToWorld(seg.UMaxInner, cellY1, -seg.WallThicknessM);
-                        EmitCollisionQuadCcw(in iBot, in oBot, in oTop, in iTop, outVerts, outIndices);
+
+                        // Closing solid miter-end cap sub-segments for any breached cell overlapping an intact neighbor's seam
+                        if (cell!.MissingCount > 0)
+                        {
+                            if (zoneData.ShouldEmitMiterCapMin(si, segHasDecomposed) &&
+                                TryGetBreachedMiterCapSpan(in seg, isMaxEnd: false, cu, recipe.CellWidthM, out Vector2 minA, out Vector2 minB))
+                            {
+                                Vector3 vA0 = seg.LocalToWorld(minA.X, cellY0, minA.Y);
+                                Vector3 vB0 = seg.LocalToWorld(minB.X, cellY0, minB.Y);
+                                Vector3 vB1 = seg.LocalToWorld(minB.X, cellY1, minB.Y);
+                                Vector3 vA1 = seg.LocalToWorld(minA.X, cellY1, minA.Y);
+                                EmitCollisionQuadCcw(in vA0, in vB0, in vB1, in vA1, outVerts, outIndices);
+                            }
+                            if (zoneData.ShouldEmitMiterCapMax(si, segHasDecomposed) &&
+                                TryGetBreachedMiterCapSpan(in seg, isMaxEnd: true, cu, recipe.CellWidthM, out Vector2 maxA, out Vector2 maxB))
+                            {
+                                Vector3 vA0 = seg.LocalToWorld(maxA.X, cellY0, maxA.Y);
+                                Vector3 vB0 = seg.LocalToWorld(maxB.X, cellY0, maxB.Y);
+                                Vector3 vB1 = seg.LocalToWorld(maxB.X, cellY1, maxB.Y);
+                                Vector3 vA1 = seg.LocalToWorld(maxA.X, cellY1, maxA.Y);
+                                EmitCollisionQuadCcw(in vA0, in vB0, in vB1, in vA1, outVerts, outIndices);
+                            }
+                        }
                     }
                 }
+            }
+        }
+
+        /// <summary>
+        /// Computes the exact 2D convex cross-section of an intact cell <paramref name="cu"/> intersected
+        /// with the mitered trapezoid of <paramref name="seg"/> in local <c>(u, d)</c> coordinates (CCW order).
+        /// Shared by Render (<c>WorldCityRenderer</c>), Box3D (<c>BuildDecomposedZoneCollisionMesh</c>), and Core (<c>RaycastDecomposedZone</c>).
+        /// </summary>
+        public static int TryGetIntactCellCrossSection(
+            in WallBaySegment seg,
+            short cu,
+            float cw,
+            Span<Vector2> outPolyUD)
+        {
+            if (seg.WallThicknessM < 0.02f || seg.UMax <= seg.UMin + 1e-4f || seg.UMaxInner <= seg.UMinInner + 1e-4f)
+            {
+                return 0;
+            }
+
+            float cellU0 = cu * cw;
+            float cellU1 = cellU0 + cw;
+            float negT = -seg.WallThicknessM;
+
+            // Segment trapezoid in (u, d) CCW order: outer-left -> inner-left -> inner-right -> outer-right
+            Span<Vector2> bufA = stackalloc Vector2[8];
+            Span<Vector2> bufB = stackalloc Vector2[8];
+            bufA[0] = new Vector2(seg.UMin, 0f);
+            bufA[1] = new Vector2(seg.UMinInner, negT);
+            bufA[2] = new Vector2(seg.UMaxInner, negT);
+            bufA[3] = new Vector2(seg.UMax, 0f);
+            int n = 4;
+
+            // Clip 1: u >= cellU0
+            int n1 = ClipPolyMinU(bufA, n, cellU0, bufB);
+            if (n1 < 3)
+            {
+                return 0;
+            }
+
+            // Clip 2: u <= cellU1
+            int n2 = ClipPolyMaxU(bufB, n1, cellU1, bufA);
+            if (n2 < 3)
+            {
+                return 0;
+            }
+
+            // Deduplicate near-coincident vertices
+            int outCount = 0;
+            for (int i = 0; i < n2; i++)
+            {
+                Vector2 pt = bufA[i];
+                if (outCount > 0 && Vector2.DistanceSquared(outPolyUD[outCount - 1], pt) < 1e-8f)
+                {
+                    continue;
+                }
+                outPolyUD[outCount++] = pt;
+            }
+            if (outCount >= 2 && Vector2.DistanceSquared(outPolyUD[outCount - 1], outPolyUD[0]) < 1e-8f)
+            {
+                outCount--;
+            }
+            if (outCount < 3)
+            {
+                return 0;
+            }
+
+            // Verify non-degenerate positive area in (u, d)
+            float area2 = 0f;
+            for (int i = 0; i < outCount; i++)
+            {
+                Vector2 a = outPolyUD[i];
+                Vector2 b = outPolyUD[(i + 1) % outCount];
+                area2 += a.X * b.Y - b.X * a.Y;
+            }
+            return area2 >= 2e-4f ? outCount : 0;
+
+            static int ClipPolyMinU(ReadOnlySpan<Vector2> src, int srcCount, float minU, Span<Vector2> dst)
+            {
+                int count = 0;
+                Vector2 prev = src[srcCount - 1];
+                bool prevIn = prev.X >= minU;
+                for (int i = 0; i < srcCount; i++)
+                {
+                    Vector2 cur = src[i];
+                    bool curIn = cur.X >= minU;
+                    if (curIn != prevIn)
+                    {
+                        float t = (minU - prev.X) / (cur.X - prev.X);
+                        dst[count++] = new Vector2(minU, prev.Y + (cur.Y - prev.Y) * t);
+                    }
+                    if (curIn)
+                    {
+                        dst[count++] = cur;
+                    }
+                    prev = cur;
+                    prevIn = curIn;
+                }
+                return count;
+            }
+
+            static int ClipPolyMaxU(ReadOnlySpan<Vector2> src, int srcCount, float maxU, Span<Vector2> dst)
+            {
+                int count = 0;
+                Vector2 prev = src[srcCount - 1];
+                bool prevIn = prev.X <= maxU;
+                for (int i = 0; i < srcCount; i++)
+                {
+                    Vector2 cur = src[i];
+                    bool curIn = cur.X <= maxU;
+                    if (curIn != prevIn)
+                    {
+                        float t = (maxU - prev.X) / (cur.X - prev.X);
+                        dst[count++] = new Vector2(maxU, prev.Y + (cur.Y - prev.Y) * t);
+                    }
+                    if (curIn)
+                    {
+                        dst[count++] = cur;
+                    }
+                    prev = cur;
+                    prevIn = curIn;
+                }
+                return count;
+            }
+        }
+
+        /// <summary>
+        /// Computes the clipped <c>(u, d)</c> sub-segment of a segment's UMin or UMax miter seam that falls inside
+        /// breached cell <paramref name="cu"/>. Handles split-miter corners spanning multiple cells (e.g. <c>cuOuter != cuInner</c>).
+        /// Vertex order <c>(vA0, vB0, vB1, vA1)</c> is CCW outward facing INTO the breached segment.
+        /// </summary>
+        public static bool TryGetBreachedMiterCapSpan(
+            in WallBaySegment seg,
+            bool isMaxEnd,
+            short cu,
+            float cw,
+            out Vector2 ptA_UD,
+            out Vector2 ptB_UD)
+        {
+            float cellU0 = cu * cw;
+            float cellU1 = cellU0 + cw;
+            float negT = -seg.WallThicknessM;
+
+            Vector2 p0 = isMaxEnd ? new Vector2(seg.UMaxInner, negT) : new Vector2(seg.UMin, 0f);
+            Vector2 p1 = isMaxEnd ? new Vector2(seg.UMax, 0f) : new Vector2(seg.UMinInner, negT);
+            float du = p1.X - p0.X;
+
+            if (MathF.Abs(du) < 1e-4f)
+            {
+                short ownerCu = isMaxEnd
+                    ? (short)MathF.Floor((p0.X - 1e-4f) / cw)
+                    : (short)MathF.Floor((p0.X + 1e-4f) / cw);
+                if (cu != ownerCu)
+                {
+                    ptA_UD = default;
+                    ptB_UD = default;
+                    return false;
+                }
+                ptA_UD = p0;
+                ptB_UD = p1;
+                return seg.WallThicknessM >= 0.02f;
+            }
+
+            float sAt0 = (cellU0 - p0.X) / du;
+            float sAt1 = (cellU1 - p0.X) / du;
+            float sLo = MathF.Max(0f, MathF.Min(sAt0, sAt1));
+            float sHi = MathF.Min(1f, MathF.Max(sAt0, sAt1));
+            if (sHi - sLo <= 1e-4f)
+            {
+                ptA_UD = default;
+                ptB_UD = default;
+                return false;
+            }
+
+            ptA_UD = p0 + (p1 - p0) * sLo;
+            ptB_UD = p0 + (p1 - p0) * sHi;
+            return Vector2.DistanceSquared(ptA_UD, ptB_UD) >= 0.02f * 0.02f;
+        }
+
+        private static void EmitCollisionPrismCcw(
+            in WallBaySegment seg,
+            ReadOnlySpan<Vector2> polyUD,
+            int count,
+            float y0,
+            float y1,
+            List<Vector3> outVerts,
+            List<int> outIndices)
+        {
+            int b = outVerts.Count;
+            // Bottom ring: b .. b + count - 1; Top ring: b + count .. b + 2*count - 1
+            for (int i = 0; i < count; i++)
+            {
+                outVerts.Add(seg.LocalToWorld(polyUD[i].X, y0, polyUD[i].Y));
+            }
+            for (int i = 0; i < count; i++)
+            {
+                outVerts.Add(seg.LocalToWorld(polyUD[i].X, y1, polyUD[i].Y));
+            }
+
+            // Side quads: for CCW edge A -> B in (u, d), CCW outward 3D quad is (vB0, vA0, vA1, vB1)
+            for (int i = 0; i < count; i++)
+            {
+                int next = (i + 1) % count;
+                int a0 = b + i;
+                int b0 = b + next;
+                int a1 = b + count + i;
+                int b1 = b + count + next;
+                outIndices.Add(b0); outIndices.Add(a0); outIndices.Add(a1);
+                outIndices.Add(b0); outIndices.Add(a1); outIndices.Add(b1);
+            }
+
+            // Bottom cap (-Y CCW outward): (v0, vk, v{k+1})
+            for (int k = 1; k + 1 < count; k++)
+            {
+                outIndices.Add(b);
+                outIndices.Add(b + k);
+                outIndices.Add(b + k + 1);
+            }
+
+            // Top cap (+Y CCW outward): (v0, v{k+1}, vk)
+            int topBase = b + count;
+            for (int k = 1; k + 1 < count; k++)
+            {
+                outIndices.Add(topBase);
+                outIndices.Add(topBase + k + 1);
+                outIndices.Add(topBase + k);
             }
         }
 
