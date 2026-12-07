@@ -369,11 +369,11 @@ Copy-Item -Path $hbGpuDllPath -Destination (Join-Path $stagedDataDir "rtd_hbgpu.
 Copy-Item -Path $thingFfiDllPath -Destination (Join-Path $StageDir "thing_ffi.dll") -Force
 Copy-Item -Path $thingFfiDllPath -Destination (Join-Path $stagedDataDir "thing_ffi.dll") -Force
 
-$fontLicenseSrc = Join-Path $ClientDir "fonts\MONASPACE_LICENSE.txt"
+$fontLicenseSrc = Join-Path $AssetsSrcDir "fonts\OFL-1.1.txt"
 if (-not (Test-Path $fontLicenseSrc)) {
     throw "Required font license notice missing: '$fontLicenseSrc'."
 }
-Copy-Item -Path $fontLicenseSrc -Destination (Join-Path $StageDir "MONASPACE_LICENSE.txt") -Force
+Copy-Item -Path $fontLicenseSrc -Destination (Join-Path $StageDir "OFL-1.1.txt") -Force
 
 $thirdPartySrc = Join-Path $RepoRoot "THIRD_PARTY_NOTICES.txt"
 if (-not (Test-Path $thirdPartySrc)) {

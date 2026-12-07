@@ -438,7 +438,7 @@ public partial class Smoke : Node
             return;
         }
 
-        // GPU verification on Forward+ Vulkan: render isolated InventoryGridControl (ambient vs live bilinear heat) & panel_chrome.gdshader
+        // GPU verification on Forward+ Vulkan: render isolated InventoryGridControl (ambient vs live bilinear heat)
         var gridVp = new SubViewport
         {
             Size = new Vector2I(240, 240),
@@ -2278,61 +2278,63 @@ public partial class Smoke : Node
     private async Task VerifyCut16dSettingsRadarAndDropsAsync(bool isHeadless)
     {
         var overlay = _main.SettingsOverlay;
-        Check(overlay.GamePane is not null && overlay.GraphicsPane is not null,
-            "Expected SettingsOverlay GamePane and GraphicsPane to be built");
         Check(overlay.ActiveCategory == SettingsOverlay.SettingsCategory.Game,
             $"Expected SettingsOverlay default category Game, got {overlay.ActiveCategory}");
-        Check(overlay.CallsignEdit is { MaxLength: 24, PlaceholderText: "Pilot" },
-            "Expected SettingsOverlay Game CallsignEdit with MaxLength=24 and PlaceholderText='Pilot'");
+        Check(overlay.Callsign == GameSettings.DefaultCallsign,
+            $"Expected SettingsOverlay initial Callsign '{GameSettings.DefaultCallsign}', got '{overlay.Callsign}'");
 
-        // Verify GraphicsPane no longer carries duplicate Kill-Shot Cam row
-        if (overlay.GraphicsPane is not null)
-        {
-            bool foundDupKillCam = false;
-            foreach (Node child in overlay.GraphicsPane.GetChildren())
-            {
-                if (HasLabelContaining(child, "KILL-SHOT CAM"))
-                {
-                    foundDupKillCam = true;
-                    break;
-                }
-            }
-            Check(!foundDupKillCam, "Expected Kill-Shot Cam row to be removed from GRAPHICS pane");
-        }
+        // Verify callsign length clamping (<= 24 chars) and synchronization across Main, MainMenu, SettingsOverlay, and live LocalArenaSession
+        _main.GameSettings.SetCallsign("  Valkyrie_1234567890_EXTRA_OVERFLOW  ", persist: false);
+        Check(_main.Callsign.Length == GameSettings.MaxCallsignLength && overlay.Callsign == _main.Callsign,
+            $"Expected sanitized callsign clamped to {GameSettings.MaxCallsignLength} chars across Main/SettingsOverlay, got '{_main.Callsign}' / '{overlay.Callsign}'");
 
-        // Verify GameSettings callsign synchronization across Main, MainMenu, and live LocalArenaSession
         _main.GameSettings.SetCallsign("  Valkyrie\n01  ", persist: false);
         Check(_main.Callsign == "Valkyrie01", $"Expected Main.Callsign == 'Valkyrie01', got '{_main.Callsign}'");
         Check(_main.MainMenuOverlay.Callsign == "Valkyrie01",
             $"Expected MainMenu.Callsign == 'Valkyrie01', got '{_main.MainMenuOverlay.Callsign}'");
+        Check(overlay.Callsign == "Valkyrie01",
+            $"Expected SettingsOverlay.Callsign == 'Valkyrie01', got '{overlay.Callsign}'");
         Check(_main.Session.LocalContender.Name == "Valkyrie01",
             $"Expected live Session.LocalContender.Name == 'Valkyrie01', got '{_main.Session.LocalContender.Name}'");
 
-        // Regression check: Reset Defaults while GameCallsignEdit has focus must NOT re-commit stale callsign on blur/close
+        // Regression check: Thing 2 SettingsOverlay surface lifecycle, Reset Defaults, category switch & clean close
         overlay.SetSettingsVisible(true);
         overlay.SelectCategory(SettingsOverlay.SettingsCategory.Game);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        if (overlay.CallsignEdit is { } csEdit)
-        {
-            csEdit.Text = "Valkyrie";
-            csEdit.GrabFocus();
-            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-            Check(csEdit.HasFocus(), "Expected GameCallsignEdit to hold focus before ResetDefaults");
-            overlay.TriggerResetDefaultsForTest();
-            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-            overlay.SelectCategory(SettingsOverlay.SettingsCategory.Graphics);
-            overlay.SelectCategory(SettingsOverlay.SettingsCategory.Game);
-            overlay.SetSettingsVisible(false);
-            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-            Check(csEdit.Text == "Pilot",
-                $"Expected GameCallsignEdit.Text == 'Pilot' after ResetDefaults while focused, got '{csEdit.Text}'");
-            Check(_main.GameSettings.Callsign == "Pilot" && _main.Callsign == "Pilot",
-                $"Expected GameSettings.Callsign & Main.Callsign == 'Pilot' after ResetDefaults, got '{_main.GameSettings.Callsign}' / '{_main.Callsign}'");
-        }
-        else
-        {
-            overlay.SetSettingsVisible(false);
-        }
+        Check(_main.ThingUi.IsSurfaceActive(SettingsOverlay.SettingsSurfaceKey),
+            "Expected ThingUiLayer to show rtd:surface:settings while SettingsOverlay is open");
+        Check(overlay.PanelRect.Size.X >= 700f && overlay.PanelRect.Size.Y >= 400f,
+            $"Expected SettingsOverlay Thing panel bounds >= 700x400, got {overlay.PanelRect}");
+
+        overlay.TriggerResetDefaultsForTest();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        overlay.SelectCategory(SettingsOverlay.SettingsCategory.Graphics);
+        overlay.SelectCategory(SettingsOverlay.SettingsCategory.Game);
+        overlay.SetSettingsVisible(false);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check(overlay.Callsign == "Pilot",
+            $"Expected SettingsOverlay.Callsign == 'Pilot' after ResetDefaults, got '{overlay.Callsign}'");
+        Check(_main.GameSettings.Callsign == "Pilot" && _main.Callsign == "Pilot",
+            $"Expected GameSettings.Callsign & Main.Callsign == 'Pilot' after ResetDefaults, got '{_main.GameSettings.Callsign}' / '{_main.Callsign}'");
+
+        // Verify ServerBrowser & LobbyScreen Thing 2 surface activation and clean clear
+        _main.ServerBrowserOverlay.SetBrowserVisible(true, autoRefresh: false);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check(_main.ThingUi.IsSurfaceActive(ServerBrowser.ServerBrowserSurfaceKey),
+            "Expected ThingUiLayer to show rtd:surface:server_browser");
+        _main.ServerBrowserOverlay.SetBrowserVisible(false);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check(!_main.ThingUi.IsSurfaceActive(ServerBrowser.ServerBrowserSurfaceKey),
+            "Expected ServerBrowser surface to clear on close");
+
+        _main.LobbyOverlay.SetLobbyVisible(true);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check(_main.ThingUi.IsSurfaceActive(LobbyScreen.LobbySurfaceKey),
+            "Expected ThingUiLayer to show rtd:surface:lobby");
+        _main.LobbyOverlay.SetLobbyVisible(false);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check(!_main.ThingUi.IsSurfaceActive(LobbyScreen.LobbySurfaceKey),
+            "Expected Lobby surface to clear on close");
 
         _main.Reset(42, ArenaMapKind.Desert, skipInitialDrop: true);
         Check(_main.Failure is null, $"Cut 16d Desert Reset failed: {_main.Failure}");

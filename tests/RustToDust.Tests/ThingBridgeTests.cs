@@ -759,4 +759,317 @@ public sealed class ThingBridgeTests
         Assert.True(afterWs.Ime.Active);
         Assert.Equal(GameSettings.DefaultCallsign, afterWs.Ime.Text);
     }
+
+    [Fact]
+    public void ThingHostLobbyRepeatAndConfigRoundTrip()
+    {
+        string kryptonPath = ResolveKryptonFontPath();
+        byte[] ttfBytes = File.ReadAllBytes(kryptonPath);
+
+        using var host = new ThingHostSession("rtd.test", 15_000u);
+        uint f0 = host.RegisterFont(ttfBytes, 450f, 100f, 0f);
+        uint f1 = host.RegisterFont(ttfBytes, 600f, 100f, 0f);
+        uint f2 = host.RegisterFont(ttfBytes, 700f, 100f, 0f);
+        ImperialThingPalette.ApplyImperialTheme(host, f0, f1, f2);
+
+        const string provider = "rtd.ui";
+        const string lobbySchema = "rtd.lobby.test.v1";
+        const string lobbyKey = "rtd:state:lobby_test";
+        const string slotSchema = "rtd.lobby_slot.test.v1";
+        const string slotPrefix = "rtd:state:lobby_slot_test:";
+
+        host.RegisterSchema(lobbySchema, "map_val", "seed_text", "squad_val", "weather_val", "is_host");
+        host.RegisterSchema(slotSchema, "key", "slot_label", "name");
+
+        var st = new StateRef(provider, lobbySchema, lobbyKey);
+        var slotTemplate = Row("lobby_slot_row", new Node[]
+        {
+            FixedBoundLabel("ls_idx", ItemState, "slot_label", 60.0, "caption"),
+            BoundLabel("ls_name", ItemState, "name", "body_sm")
+        }, gap: 8.0);
+
+        var doc = new SurfaceDocument(
+            provider,
+            "lobby_test",
+            version: 1,
+            title: "Lobby Test",
+            root: Row("lobby_root", new Node[]
+            {
+                Col("lobby_left", new Node[]
+                {
+                    Repeat("lobby_slots", new RecordsSource(provider, slotSchema, slotPrefix), "key", slotTemplate)
+                }, gap: 4.0, width: Px(520.0)),
+                Col("lobby_right", new Node[]
+                {
+                    SelectField("lobby_map", new[] { new SelectOption("sion", "SION"), new SelectOption("desert", "DESERT") }, st, "map_val", "lobby_select_map"),
+                    TextInputField("lobby_seed", "42", StateBindText(st, "seed_text"), "lobby_submit_seed"),
+                    SelectField("lobby_squad", new[] { new SelectOption("1", "FFA (1)"), new SelectOption("3", "TRIO (3)") }, st, "squad_val", "lobby_select_squad"),
+                    ImperialButton("lobby_btn_apply", "APPLY", "lobby_apply", ImperialThingPalette.GoldCol, minHeight: 32.0, enabled: StateBindBool(st, "is_host"))
+                }, gap: 8.0, width: Px(360.0))
+            }, gap: 16.0, width: Pct(100.0), height: Pct(100.0)),
+            commands: new[]
+            {
+                Cmd("lobby_select_map", "lobby_map"),
+                Cmd("lobby_submit_seed", "lobby_seed"),
+                Cmd("lobby_select_squad", "lobby_squad"),
+                Cmd("lobby_apply", "lobby_map", "lobby_seed", "lobby_squad")
+            });
+
+        host.AdmitSurface(doc);
+        host.AdmitStateArray(provider, lobbySchema, lobbyKey, (ref MessagePackWriter w) =>
+        {
+            w.WriteArrayHeader(5);
+            w.Write("sion");
+            w.Write("42");
+            w.Write("3");
+            w.Write("0");
+            w.Write(true);
+        });
+        for (int i = 0; i < 12; i++)
+        {
+            string idxStr = $"{i:00}";
+            host.AdmitStateArray(provider, slotSchema, $"{slotPrefix}{idxStr}", (ref MessagePackWriter w) =>
+            {
+                w.WriteArrayHeader(3);
+                w.Write(idxStr);
+                w.Write($"SLOT {i + 1:00}");
+                w.Write(i == 0 ? "Pilot" : "AI BACKFILL");
+            });
+        }
+
+        host.ShowSurface(provider, doc.RecordKey);
+        host.PushFocus(true);
+
+        ThingFrameResult f = host.Frame(0, 1280f, 720f, 1f);
+        Assert.Empty(f.Diagnostics);
+        Assert.True(f.Glyphs.Length > 40, $"Expected 12 RepeatNode slots + controls glyphs > 40, got {f.Glyphs.Length}");
+
+        // Tab to lobby_map -> lobby_seed, set "9001", tab to lobby_squad -> lobby_btn_apply, press Enter
+        host.PushKey(ThingNative.KeyTab); // -> lobby_map
+        host.PushKey(ThingNative.KeyTab); // -> lobby_seed
+        host.PushKey(ThingNative.KeyChar, 'a', ThingNative.ModCtrl);
+        host.PushText("9001");
+        host.PushKey(ThingNative.KeyTab); // -> lobby_squad
+        host.PushKey(ThingNative.KeyTab); // -> lobby_btn_apply
+        host.PushKey(ThingNative.KeyEnter);
+
+        ThingFrameResult applied = host.Frame(16, 1280f, 720f, 1f);
+        Assert.Single(applied.Outbound);
+        CommandInvocation inv = applied.Outbound[0];
+        Assert.Equal("lobby_apply", inv.Command);
+        Assert.Equal("9001", Assert.IsType<TextValue>(Assert.Single(inv.Captured, c => c.Node == "lobby_seed").Value).Value);
+        Assert.Equal("sion", Assert.IsType<ChoiceValue>(Assert.Single(inv.Captured, c => c.Node == "lobby_map").Value).Value);
+        Assert.Equal("3", Assert.IsType<ChoiceValue>(Assert.Single(inv.Captured, c => c.Node == "lobby_squad").Value).Value);
+        host.AdmitCommandResult(provider, CommandResult.Completed(inv, 1, null, clearDrafts: true, null));
+        ThingFrameResult drained = host.Frame(32, 1280f, 720f, 1f);
+        Assert.Empty(drained.Diagnostics);
+    }
+
+    [Fact]
+    public void ThingHostServerBrowserRepeatSelectionAndPurgeRoundTrip()
+    {
+        string kryptonPath = ResolveKryptonFontPath();
+        byte[] ttfBytes = File.ReadAllBytes(kryptonPath);
+
+        using var host = new ThingHostSession("rtd.test", 15_000u);
+        uint f0 = host.RegisterFont(ttfBytes, 450f, 100f, 0f);
+        uint f1 = host.RegisterFont(ttfBytes, 600f, 100f, 0f);
+        uint f2 = host.RegisterFont(ttfBytes, 700f, 100f, 0f);
+        ImperialThingPalette.ApplyImperialTheme(host, f0, f1, f2);
+
+        const string provider = "rtd.ui";
+        const string stateSchema = "rtd.browser.test.v1";
+        const string stateKey = "rtd:state:browser_test";
+        const string rowSchema = "rtd.browser_row.test.v1";
+        const string rowPrefix = "rtd:state:browser_row_test:";
+
+        host.RegisterSchema(stateSchema, "callsign", "probe_local", "direct_ep", "can_join");
+        host.RegisterSchema(rowSchema, "key", "name", "ping", "is_selected");
+
+        var st = new StateRef(provider, stateSchema, stateKey);
+        var rowTemplate = new ButtonNode(
+            Common("sb_row_btn"),
+            new Node[]
+            {
+                Row("sb_row_inner", new Node[]
+                {
+                    new BoxNode(Common("sb_row_sel", StateBindBool(ItemState, "is_selected")), MakeStyle(position: new PositionAbsolute(), inset: ZeroEdges), new Paint(ImperialThingPalette.BgPressed, new Border(ImperialThingPalette.OliveCol, 2.0), 0.0), new RoleGroup(), Array.Empty<Node>()),
+                    BoundLabel("sb_row_name", ItemState, "name", "body"),
+                    BoundLabel("sb_row_ping", ItemState, "ping", "body_olive")
+                }, gap: 8.0, padding: Pad(8.0, 4.0), minHeight: Px(32.0))
+            },
+            CmdRef("sb_select_row"),
+            AlwaysEnabled);
+
+        var doc = new SurfaceDocument(
+            provider,
+            "browser_test",
+            version: 1,
+            title: "Server Browser Test",
+            root: Col("sb_root", new Node[]
+            {
+                Row("sb_hdr", new Node[]
+                {
+                    TextInputField("sb_callsign", "Pilot", StateBindText(st, "callsign"), "sb_submit_callsign", width: 150.0),
+                    ToggleRow("sb_probe_local", "Probe Localhost", st, "probe_local", "sb_toggle_probe")
+                }, gap: 10.0),
+                ScrollCol("sb_scroll", new Node[]
+                {
+                    Repeat("sb_rows_repeat", new RecordsSource(provider, rowSchema, rowPrefix), "key", rowTemplate)
+                }, minHeight: Px(200.0)),
+                Row("sb_footer", new Node[]
+                {
+                    TextInputField("sb_direct_ep", "127.0.0.1:3076", StateBindText(st, "direct_ep"), "sb_submit_ep", width: 220.0),
+                    ImperialButton("sb_btn_join", "JOIN", "sb_join", ImperialThingPalette.OliveCol, minHeight: 32.0, enabled: StateBindBool(st, "can_join"))
+                }, gap: 10.0)
+            }, gap: 10.0, width: Px(900.0), height: Px(500.0)),
+            commands: new[]
+            {
+                Cmd("sb_submit_callsign", "sb_callsign"),
+                Cmd("sb_toggle_probe", "sb_probe_local"),
+                Cmd("sb_select_row"),
+                Cmd("sb_submit_ep", "sb_direct_ep"),
+                Cmd("sb_join", "sb_callsign")
+            });
+
+        host.AdmitSurface(doc);
+        host.AdmitStateArray(provider, stateSchema, stateKey, (ref MessagePackWriter w) =>
+        {
+            w.WriteArrayHeader(4);
+            w.Write("Pilot");
+            w.Write(true);
+            w.Write("127.0.0.1:3076");
+            w.Write(false);
+        });
+        host.AdmitStateArray(provider, rowSchema, $"{rowPrefix}0000", (ref MessagePackWriter w) =>
+        {
+            w.WriteArrayHeader(4);
+            w.Write("local:127.0.0.1:3076");
+            w.Write("[LOCAL] Sion Arena");
+            w.Write("1 ms");
+            w.Write(false);
+        });
+
+        host.ShowSurface(provider, doc.RecordKey);
+        host.PushFocus(true);
+        ThingFrameResult f0Res = host.Frame(0, 1280f, 720f, 1f);
+        Assert.Empty(f0Res.Diagnostics);
+
+        // Tab past sb_callsign -> sb_probe_local -> first Repeat row button, press Enter -> extracts row key
+        host.PushKey(ThingNative.KeyTab); // sb_callsign
+        host.PushKey(ThingNative.KeyTab); // sb_probe_local
+        host.PushKey(ThingNative.KeyTab); // sb_rows_repeat#.../sb_row_btn
+        host.PushKey(ThingNative.KeyEnter);
+
+        ThingFrameResult rowClicked = host.Frame(16, 1280f, 720f, 1f);
+        Assert.Single(rowClicked.Outbound);
+        CommandInvocation rowInv = rowClicked.Outbound[0];
+        Assert.Equal("sb_select_row", rowInv.Command);
+        Assert.Equal("sb_row_btn", rowInv.Source);
+        string extractedKey = Assert.Single(rowInv.Items);
+        Assert.Equal("local:127.0.0.1:3076", extractedKey);
+
+        host.AdmitCommandResult(provider, CommandResult.Completed(rowInv, 1, null, clearDrafts: false, null));
+        ThingFrameResult drained = host.Frame(32, 1280f, 720f, 1f);
+        Assert.Empty(drained.Diagnostics);
+
+        // Purge row records and pump -> zero diagnostics
+        host.PurgeRecords(provider, rowSchema);
+        ThingFrameResult purged = host.Frame(48, 1280f, 720f, 1f);
+        Assert.Empty(purged.Diagnostics);
+    }
+
+    [Fact]
+    public void ThingHostSettingsEmbedNodeEmitsAnsi104RectWhenControlsTabActive()
+    {
+        string kryptonPath = ResolveKryptonFontPath();
+        byte[] ttfBytes = File.ReadAllBytes(kryptonPath);
+
+        using var host = new ThingHostSession("rtd.test", 15_000u);
+        uint f0 = host.RegisterFont(ttfBytes, 450f, 100f, 0f);
+        uint f1 = host.RegisterFont(ttfBytes, 600f, 100f, 0f);
+        uint f2 = host.RegisterFont(ttfBytes, 700f, 100f, 0f);
+        ImperialThingPalette.ApplyImperialTheme(host, f0, f1, f2);
+
+        const string provider = "rtd.ui";
+        const string schema = "rtd.settings.test.v1";
+        const string stateKey = "rtd:state:settings_test";
+        host.RegisterSchema(schema, "show_game", "not_game", "show_controls", "not_controls", "callsign");
+
+        var st = new StateRef(provider, schema, stateKey);
+        var doc = new SurfaceDocument(
+            provider,
+            "settings_test",
+            version: 1,
+            title: "Settings Test",
+            root: Col("st_scrim", new Node[]
+            {
+                ImperialPanel("st_panel", ImperialThingPalette.OrangeCol, new Node[]
+                {
+                    Row("st_tabs", new Node[]
+                    {
+                        SegmentedButton("st_tab_g", "GAME", "st_tab_game", ImperialThingPalette.CyanCol, StateBindBool(st, "show_game"), StateBindBool(st, "not_game")),
+                        SegmentedButton("st_tab_c", "CONTROLS", "st_tab_controls", ImperialThingPalette.CyanCol, StateBindBool(st, "show_controls"), StateBindBool(st, "not_controls"))
+                    }, gap: 8.0),
+                    Col("st_game_pane", new Node[]
+                    {
+                        TextInputField("settings_callsign", "Pilot", StateBindText(st, "callsign"), "st_submit")
+                    }, visible: StateBindBool(st, "show_game")),
+                    Col("st_ctrl_pane", new Node[]
+                    {
+                        Embed("ctrl_diagram_embed", "rtd.controls_diagram", "ansi104", 900.0, 310.0)
+                    }, width: Px(900.0), visible: StateBindBool(st, "show_controls"))
+                }, gap: 10.0)
+            }, width: Pct(100.0), height: Pct(100.0), alignItems: new ItemAlignCenter(), justifyContent: new ContentAlignCenter()),
+            commands: new[]
+            {
+                Cmd("st_tab_game"),
+                Cmd("st_tab_controls"),
+                Cmd("st_submit", "settings_callsign")
+            });
+
+        host.AdmitSurface(doc);
+        host.AdmitStateArray(provider, schema, stateKey, (ref MessagePackWriter w) =>
+        {
+            w.WriteArrayHeader(5);
+            w.Write(true);
+            w.Write(false);
+            w.Write(false);
+            w.Write(true);
+            w.Write("Pilot");
+        });
+        host.ShowSurface(provider, doc.RecordKey);
+        host.PushFocus(true);
+
+        // When GAME is active and CONTROLS is hidden, no CmdEmbed should be emitted
+        ThingFrameResult gameFrame = host.Frame(0, 1280f, 720f, 1f);
+        Assert.Empty(gameFrame.Diagnostics);
+        Assert.DoesNotContain(gameFrame.Commands, c => c.Kind == ThingNative.CmdEmbed);
+
+        // Switch to CONTROLS tab via button invocation
+        host.PushKey(ThingNative.KeyTab); // -> st_tab_g
+        host.PushKey(ThingNative.KeyTab); // -> st_tab_c
+        host.PushKey(ThingNative.KeyEnter);
+        ThingFrameResult tabInv = host.Frame(16, 1280f, 720f, 1f);
+        Assert.Single(tabInv.Outbound);
+        Assert.Equal("st_tab_controls", tabInv.Outbound[0].Command);
+
+        host.AdmitStateArray(provider, schema, stateKey, (ref MessagePackWriter w) =>
+        {
+            w.WriteArrayHeader(5);
+            w.Write(false);
+            w.Write(true);
+            w.Write(true);
+            w.Write(false);
+            w.Write("Pilot");
+        });
+        host.AdmitCommandResult(provider, CommandResult.Completed(tabInv.Outbound[0], 1, null, clearDrafts: true, null));
+
+        ThingFrameResult ctrlFrame = host.Frame(32, 1280f, 720f, 1f);
+        Assert.Empty(ctrlFrame.Diagnostics);
+        ThingCmd embedCmd = Assert.Single(ctrlFrame.Commands, c => c.Kind == ThingNative.CmdEmbed);
+        Assert.Equal("rtd.controls_diagram", ctrlFrame.ReadSpanUtf8(embedCmd.Off1, embedCmd.Len1));
+        Assert.Equal("ansi104", ctrlFrame.ReadSpanUtf8(embedCmd.Off2, embedCmd.Len2));
+        Assert.True(embedCmd.W >= 899f && embedCmd.H >= 309f, $"Expected Embed rect >= 900x310, got {embedCmd.W}x{embedCmd.H}");
+    }
 }
