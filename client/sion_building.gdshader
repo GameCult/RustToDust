@@ -50,6 +50,17 @@ vec2 hash22(vec2 p) {
 	return fract((p3.xx + p3.yz) * p3.zy);
 }
 
+float value_noise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	vec2 u = f * f * (3.0 - 2.0 * f);
+	float a = hash21(i);
+	float b = hash21(i + vec2(1.0, 0.0));
+	float c = hash21(i + vec2(0.0, 1.0));
+	float d = hash21(i + vec2(1.0, 1.0));
+	return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
 vec3 value_noise_deriv2(vec2 p) {
 	vec2 i = floor(p);
 	vec2 f = fract(p);
@@ -146,7 +157,7 @@ void get_palette_pbr(int pal, out vec3 albedo_lin, out float metal, out float ro
 	else if (pal == 14) { albedo_lin = vec3(0.0561, 0.0230, 0.0078); metal = 0.02; rough = 0.62; }
 	else if (pal == 15) { albedo_lin = vec3(0.1650, 0.0440, 0.0200); metal = 0.02; rough = 0.78; }
 	else if (pal == 16) { albedo_lin = vec3(0.0433, 0.0561, 0.0707); metal = 0.04; rough = 0.74; }
-	else if (pal == 17) { albedo_lin = vec3(0.0760, 0.0932, 0.1122); metal = 0.18; rough = 0.68; }
+	else if (pal == 17) { albedo_lin = vec3(0.082, 0.088, 0.096); metal = 0.03; rough = 0.86; }
 	else if (pal == 18) { albedo_lin = vec3(0.5468, 0.5004, 0.4281); metal = 0.00; rough = 0.90; }
 	else if (pal == 19) { albedo_lin = vec3(0.0395, 0.0300, 0.0242); metal = 0.02; rough = 0.95; }
 	else if (pal == 20) { albedo_lin = vec3(0.2961, 0.3304, 0.3813); metal = 0.76; rough = 0.42; }
@@ -173,6 +184,108 @@ int infer_stratigraphy_from_palette(int pal) {
 	return 1; // Swiss terracotta brick
 }
 
+void apply_flat_roof_surface(
+	vec3 wp,
+	vec3 wn,
+	float cam_dist,
+	int pal_id,
+	bool lod2_flag,
+	inout vec3 albedo,
+	inout float metal,
+	inout float rough,
+	inout float spec,
+	inout vec3 out_world_normal
+) {
+	if (lod2_flag && pal_id >= 2 && pal_id <= 9) {
+		albedo = vec3(0.082, 0.088, 0.096);
+		metal = 0.03;
+		rough = 0.86;
+		spec = 0.36;
+	} else if (pal_id == 15 || pal_id == 16) {
+		albedo = mix(albedo, vec3(0.092, 0.096, 0.100), 0.72);
+		metal = 0.03;
+		rough = 0.86;
+		spec = 0.36;
+	} else {
+		spec = 0.36;
+	}
+
+	// Macro weathering & drainage stains (12-35m scale, active at all distances)
+	float n_macro = value_noise(wp.xz * 0.075);
+	float n_stain = value_noise(wp.xz * 0.24 + vec2(17.3, 9.1));
+	float n_patch = value_noise(wp.xz * 0.035 + vec2(3.7, 29.4));
+	albedo *= mix(0.68, 1.16, n_macro * 0.55 + n_stain * 0.30 + n_patch * 0.15);
+	rough = clamp(0.84 + (n_macro - 0.5) * 0.16 + (n_stain - 0.5) * 0.10, 0.66, 0.96);
+
+	// Bitumen membrane roll seams (1.0m strips + 8.0m cross-laps, fwidth Nyquist AA)
+	float b_orient = step(0.5, hash21(floor(wp.xz * 0.04)));
+	vec2 seam_p = mix(wp.xz, wp.zx, b_orient);
+	float seam_u = seam_p.x;
+	float seam_v = seam_p.y * 0.125;
+	float fw_u = fwidth(seam_u);
+	float fw_v = fwidth(seam_v);
+	float seam_nyq_u = 1.0 - smoothstep(0.28, 0.65, fw_u);
+	float seam_nyq_v = 1.0 - smoothstep(0.28, 0.65, fw_v);
+	float fu = fract(seam_u);
+	float fv = fract(seam_v);
+	float edge_u = min(fu, 1.0 - fu);
+	float edge_v = min(fv, 1.0 - fv);
+	float aa_u = clamp(fw_u * 1.1, 0.008, 0.12);
+	float aa_v = clamp(fw_v * 1.1, 0.008, 0.12);
+	float strip_m = (1.0 - smoothstep(0.025 - aa_u, 0.025 + aa_u, edge_u)) * seam_nyq_u;
+	float cross_m = (1.0 - smoothstep(0.008 - aa_v, 0.008 + aa_v, edge_v)) * seam_nyq_v;
+	float seam_m = clamp(max(strip_m, cross_m), 0.0, 1.0);
+	albedo *= mix(1.0, 0.62, seam_m);
+	rough = mix(rough, 0.48, seam_m);
+
+	// All-distance ballast / macro normal breakup (breaks uniform XY sky Fresnel mirrors)
+	vec3 far_nd1 = value_noise_deriv2(wp.xz * 0.14);
+	vec3 far_nd2 = value_noise_deriv2(wp.xz * 0.42 + vec2(11.3, 5.7));
+	vec2 n_pert = far_nd1.yz * 0.055 + far_nd2.yz * 0.035;
+
+	float roll_fade = 1.0 - smoothstep(180.0, 300.0, cam_dist);
+	if (roll_fade > 0.01) {
+		float roll_slope = (smoothstep(0.0, 0.06, fu) - smoothstep(0.94, 1.0, fu)) * seam_nyq_u * 0.10 * roll_fade;
+		n_pert += mix(vec2(roll_slope, 0.0), vec2(0.0, roll_slope), b_orient);
+	}
+
+	float gravel_fade = 1.0 - smoothstep(90.0, 220.0, cam_dist);
+	if (gravel_fade > 0.01) {
+		vec3 gr_nd1 = value_noise_deriv2(wp.xz * 5.5);
+		vec3 gr_nd2 = value_noise_deriv2(wp.xz * 19.0 + vec2(7.1, 13.4));
+		n_pert += (gr_nd1.yz * 0.09 + gr_nd2.yz * 0.05) * gravel_fade;
+		albedo *= mix(1.0, mix(0.84, 1.14, gr_nd1.x * 0.6 + gr_nd2.x * 0.4), gravel_fade * 0.75);
+		rough = clamp(rough + (gr_nd1.x - 0.5) * 0.12 * gravel_fade, 0.60, 0.96);
+	}
+
+	out_world_normal = normalize(vec3(wn.x - n_pert.x, wn.y, wn.z - n_pert.y));
+}
+
+void apply_solar_panel_surface(
+	vec3 wp,
+	inout vec3 albedo,
+	inout float metal,
+	inout float rough,
+	inout float spec
+) {
+	vec3 cell_col = vec3(0.010, 0.024, 0.058);
+	vec2 grid_p = wp.xz / 0.24;
+	vec2 fw = fwidth(grid_p);
+	float nyq = 1.0 - smoothstep(0.30, 0.70, max(fw.x, fw.y));
+	vec2 gf = fract(grid_p);
+	vec2 edge = min(gf, 1.0 - gf);
+	vec2 aa = clamp(fw * 1.15, vec2(0.012), vec2(0.20));
+	float line_x = 1.0 - smoothstep(0.032 - aa.x, 0.032 + aa.x, edge.x);
+	float line_y = 1.0 - smoothstep(0.032 - aa.y, 0.032 + aa.y, edge.y);
+	float grid_m = clamp(max(line_x, line_y), 0.0, 1.0) * nyq;
+	float panel_var = hash21(floor(wp.xz * 0.45));
+	cell_col *= mix(0.84, 1.18, panel_var);
+	albedo = mix(cell_col, vec3(0.32, 0.36, 0.40), grid_m * 0.72);
+	metal = mix(0.14, 0.55, grid_m);
+	rough = mix(0.12, 0.38, grid_m);
+	spec = mix(0.88, 0.60, grid_m);
+}
+
 void vertex() {
 	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	v_world_normal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
@@ -197,10 +310,13 @@ void fragment() {
 	vec3 cam_d = wp - CAMERA_POSITION_WORLD;
 	float cam_d2 = dot(cam_d, cam_d);
 	float cam_dist = sqrt(cam_d2);
+	vec3 base_wn = normalize(v_world_normal);
+	vec3 surf_world_normal = base_wn;
+	bool custom_normal = false;
 
 	vec2 val_uv = vec2(0.0);
 	if (v_pal_id == 1 && has_valere_tex > 0.5) {
-		vec3 val_wn = normalize(v_world_normal);
+		vec3 val_wn = base_wn;
 		vec3 val_tu = (abs(val_wn.y) > 0.85) ? vec3(1.0, 0.0, 0.0) : normalize(cross(vec3(0.0, 1.0, 0.0), val_wn));
 		val_tu = normalize(val_tu - val_wn * dot(val_tu, val_wn));
 		vec3 val_tv = normalize(cross(val_wn, val_tu));
@@ -213,9 +329,19 @@ void fragment() {
 		if (cam_d2 <= 6400.0) {
 			float n_fade = 1.0 - smoothstep(45.0, 80.0, cam_dist);
 			vec3 n_ts = texture(valere_normal_tex, val_uv).xyz * 2.0 - 1.0;
-			vec3 perturbed_wn = normalize(mix(val_wn, normalize(val_tu * n_ts.x + val_tv * n_ts.y + val_wn * max(0.15, n_ts.z)), n_fade));
-			NORMAL = normalize((VIEW_MATRIX * vec4(perturbed_wn, 0.0)).xyz);
+			surf_world_normal = normalize(mix(val_wn, normalize(val_tu * n_ts.x + val_tv * n_ts.y + val_wn * max(0.15, n_ts.z)), n_fade));
+			custom_normal = true;
 		}
+	}
+
+	bool is_solar_panel = (v_pal_id == 11 && base_wn.y > 0.70);
+	bool is_flat_roof = (base_wn.y > 0.965 && (v_pal_id == 17 || (is_lod2 && v_pal_id >= 2 && v_pal_id <= 9)))
+		|| (base_wn.y > 0.985 && (v_pal_id == 15 || v_pal_id == 16));
+	if (is_solar_panel) {
+		apply_solar_panel_surface(wp, albedo, metal, rough, spec);
+	} else if (is_flat_roof) {
+		apply_flat_roof_surface(wp, base_wn, cam_dist, v_pal_id, is_lod2, albedo, metal, rough, spec, surf_world_normal);
+		custom_normal = true;
 	}
 
 	float dmg = 0.0;
@@ -271,7 +397,9 @@ void fragment() {
 		}
 
 		// 1. Multi-scale outer PBR surface synthesis & analytical relief (identical to sion_building_intact.gdshader when dmg == 0)
-		if (v_pal_id == 0 || v_pal_id == 10 || v_pal_id == 19 || v_pal_id == 26) {
+		if (is_flat_roof || is_solar_panel) {
+			// Handled at all distances by apply_flat_roof_surface / apply_solar_panel_surface
+		} else if (v_pal_id == 0 || v_pal_id == 10 || v_pal_id == 19 || v_pal_id == 26) {
 			float row = floor(wp.y * 2.35);
 			float col_off = mod(row, 2.0) * 0.5;
 			float block_u = fract(wall_u * 0.88 + col_off);
@@ -657,8 +785,8 @@ void fragment() {
 		// Apply view-space analytical normal perturbation cleanly inside mid_detail
 		float detail_fade = near_detail ? (1.0 - smoothstep(32.0, 50.0, cam_dist)) : 0.0;
 		if (detail_fade > 0.01 && (abs(bump_u) + abs(bump_v)) > 1e-4) {
-			vec3 perturbed_wn = normalize(wn - (t_u * bump_u + t_v * bump_v) * 0.42 * detail_fade);
-			NORMAL = normalize((VIEW_MATRIX * vec4(perturbed_wn, 0.0)).xyz);
+			surf_world_normal = normalize(surf_world_normal - (t_u * bump_u + t_v * bump_v) * 0.42 * detail_fade);
+			custom_normal = true;
 		}
 	} else {
 		// Distant LOD1/LOD2 (> 100m): AA UV-driven CGA windows out to Lod1DistanceM (450m) on RcgaMesh,
@@ -752,15 +880,15 @@ void fragment() {
 				metal = mix(metal, 0.06, win_m);
 				spec = mix(spec, 0.75, win_m);
 			}
-		} else if (v_world_normal.y >= 0.35 && (v_pal_id == 15 || v_pal_id == 16 || v_pal_id == 17)) {
-			// Roof parapet / ridge contrast at drone distance
+		} else if (!is_flat_roof && v_world_normal.y >= 0.35 && (v_pal_id == 15 || v_pal_id == 16)) {
+			// Sloped roof parapet / ridge contrast at drone distance
 			float tile_p = dot(wp.xz, vec2(0.7071, 0.7071)) * 1.4;
 			float tile_nyq = 1.0 - smoothstep(0.30, 0.70, fwidth(tile_p));
 			float ridge_shade = mix(0.86, 1.08, clamp(v_world_normal.y, 0.35, 1.0));
 			float course = 0.5 + 0.5 * cos(tile_p * 6.28318);
 			albedo *= ridge_shade * mix(1.0, mix(0.90, 1.08, course), tile_nyq * 0.55);
 		}
-		if (v_pal_id == 11) {
+		if (v_pal_id == 11 && !is_solar_panel) {
 			albedo = vec3(0.036, 0.056, 0.088);
 			rough = 0.14;
 			metal = 0.08;
@@ -784,16 +912,34 @@ void fragment() {
 	albedo *= mix(0.68, 1.04, v_edge_ao);
 
 	if (rtd_weather_surface.x + rtd_weather_surface.y > 0.002 && v_pal_id != 11 && v_pal_id != 21) {
-		float roof_mask = smoothstep(0.45, 0.85, v_world_normal.y);
+		float roof_mask = smoothstep(0.45, 0.85, base_wn.y);
 		if (roof_mask > 0.001) {
 			float snow_alt = smoothstep(rtd_weather_surface.z - 90.0, rtd_weather_surface.z + 140.0, v_world_pos.y);
-			float snow_mask = clamp(rtd_weather_surface.y, 0.0, 1.0) * smoothstep(0.48, 0.88, v_world_normal.y) * snow_alt;
+			float snow_mask = clamp(rtd_weather_surface.y, 0.0, 1.0) * smoothstep(0.48, 0.88, base_wn.y) * snow_alt;
 			float wet = clamp(rtd_weather_surface.x, 0.0, 1.0) * roof_mask * (1.0 - snow_mask);
-			albedo *= mix(1.0, 0.78, wet);
-			rough *= mix(1.0, 0.52, wet);
+			if (base_wn.y > 0.85) {
+				float pond_n = value_noise(wp.xz * 0.16 + vec2(4.7, 11.2)) * 0.65 + value_noise(wp.xz * 0.48) * 0.35;
+				float puddle = smoothstep(0.56, 0.74, pond_n) * wet * smoothstep(0.92, 0.99, base_wn.y);
+				albedo *= mix(1.0, 0.78, wet * 0.80);
+				rough = mix(rough, max(0.60, rough * 0.84), wet);
+				if (puddle > 0.01) {
+					surf_world_normal = normalize(mix(surf_world_normal, vec3(0.0, 1.0, 0.0), puddle));
+					custom_normal = true;
+					albedo *= mix(1.0, 0.54, puddle);
+					rough = mix(rough, 0.12, puddle);
+					spec = mix(spec, 0.88, puddle);
+				}
+			} else {
+				albedo *= mix(1.0, 0.78, wet);
+				rough *= mix(1.0, 0.72, wet);
+			}
 			albedo = mix(albedo, vec3(0.78, 0.82, 0.88), snow_mask * 0.92);
 			rough = mix(rough, 0.78, snow_mask);
 		}
+	}
+
+	if (custom_normal) {
+		NORMAL = normalize((VIEW_MATRIX * vec4(surf_world_normal, 0.0)).xyz);
 	}
 
 	ALBEDO = albedo;
