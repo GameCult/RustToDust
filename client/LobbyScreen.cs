@@ -1,90 +1,242 @@
 using System;
 using System.Globalization;
+using GameCult.Thing.Contract;
 using Godot;
+using MessagePack;
 using RustToDust.Core;
+using RustToDust.ThingBridge;
+using ThingNode = GameCult.Thing.Contract.Node;
+using static RustToDust.ThingBridge.ThingUiBuilder;
 
 namespace RustToDust.Client;
 
 /// <summary>
-/// Authoritative pre-match orbital lobby overlay (<see cref="MatchPhase.Lobby"/>).
-/// Displays the 12 contender slots, ready states, host-only map/seed controls,
-/// live 5-second orbital insertion countdown banner, and launch/leave actions.
+/// Authoritative pre-match orbital lobby overlay (<see cref="MatchPhase.Lobby"/>)
+/// rendered via Thing 2 (<c>thing-ffi</c>) on the shared <see cref="ThingUiLayer"/> <see cref="HbGpuCanvas"/>.
 /// </summary>
-public sealed partial class LobbyScreen : CanvasLayer
+public sealed partial class LobbyScreen : Godot.Node
 {
-    private sealed class SlotRowView
-    {
-        public required PanelContainer Frame;
-        public required Label IndexLabel;
-        public required Label SquadBadge;
-        public required Label NameLabel;
-        public required Label RoleBadge;
-        public required Label ReadyBadge;
-    }
+    public static readonly string LobbySurfaceKey = ThingKeys.SurfaceKey(ThingUiLayer.DefaultProviderId, "lobby");
 
-    private static readonly Color[] SquadColors =
+    private const string LobbyStateSchema = "rtd.lobby.state.v1";
+    private const string LobbyStateKey = "rtd:state:lobby";
+    private const string LobbySlotSchema = "rtd.lobby_slot.state.v1";
+    private const string LobbySlotKeyPrefix = "rtd:state:lobby_slot:";
+
+    private static readonly string[] LobbyStateMembers =
     {
-        Color.FromHtml("#52e3a8"),
-        ImperialChrome.CyanCol,
-        ImperialChrome.GoldCol,
-        ImperialChrome.OrangeCol,
-        ImperialChrome.OliveCol,
-        Color.FromHtml("#d67cff")
+        "mode_badge",
+        "mode_cyan",
+        "mode_orange",
+        "mode_red",
+        "countdown_text",
+        "cd_cyan",
+        "cd_gold",
+        "cd_orange",
+        "cd_red",
+        "roster_summary",
+        "map_val",
+        "map_label",
+        "seed_text",
+        "squad_val",
+        "squad_label",
+        "weather_val",
+        "weather_label",
+        "weather_summary",
+        "authority_note",
+        "is_host",
+        "is_not_host",
+        "switch_squad_text",
+        "can_switch_squad",
+        "ready_text",
+        "can_ready",
+        "ready_on",
+        "ready_off",
+        "launch_text",
+        "show_launch",
+        "net_status"
     };
 
-    private readonly SlotRowView[] _slotViews = new SlotRowView[MatchState.ContenderCount];
+    private static readonly string[] LobbySlotMembers =
+    {
+        "key",
+        "slot_label",
+        "squad_badge",
+        "sq_0",
+        "sq_1",
+        "sq_2",
+        "sq_3",
+        "sq_4",
+        "sq_5",
+        "sq_muted",
+        "name",
+        "name_light",
+        "name_white",
+        "name_muted",
+        "role_badge",
+        "role_gold",
+        "role_cyan",
+        "role_muted",
+        "ready_badge",
+        "ready_olive",
+        "ready_orange",
+        "ready_muted",
+        "is_local",
+        "is_other_human",
+        "is_bot"
+    };
 
-    private Control _root = null!;
-    private ImperialChromePanel _panel = null!;
-    private Label _modeBadge = null!;
-    private PanelContainer _countdownBanner = null!;
-    private Label _countdownLabel = null!;
-    private Label _rosterSummaryLabel = null!;
+    private static readonly Rgba[] SquadPalette =
+    {
+        new(0x52, 0xE3, 0xA8, 0xFF),
+        ImperialThingPalette.CyanCol,
+        ImperialThingPalette.GoldCol,
+        ImperialThingPalette.OrangeCol,
+        ImperialThingPalette.OliveCol,
+        new(0xD6, 0x7C, 0xFF, 0xFF)
+    };
 
-    private OptionButton _mapOption = null!;
-    private LineEdit _seedEdit = null!;
-    private OptionButton _squadOption = null!;
-    private OptionButton _weatherOption = null!;
-    private Label _weatherTelemetryLabel = null!;
-    private Button _applyConfigBtn = null!;
-    private Button _randomSeedBtn = null!;
-    private Label _authorityNoteLabel = null!;
-    private Label _netStatusLabel = null!;
+    private static readonly SelectOption[] MapOptions =
+    {
+        new("sion", "SION (3KM ALPINE)"),
+        new("desert", "DESERT RING")
+    };
 
-    private Button _switchSquadBtn = null!;
-    private Button _readyBtn = null!;
-    private Button _launchBtn = null!;
-    private Button _leaveBtn = null!;
+    private static readonly SelectOption[] SquadOptions =
+    {
+        new("1", "FFA (1)"),
+        new("2", "DUO (2)"),
+        new("3", "TRIO (3)"),
+        new("4", "QUAD (4)")
+    };
 
+    private static readonly SelectOption[] WeatherOptions =
+    {
+        new("0", "LIVE SION (SIO)"),
+        new("1", "CLEAR ALPINE"),
+        new("2", "STORM BREAK"),
+        new("3", "OVERCAST FOG"),
+        new("4", "RAIN STORM"),
+        new("5", "SNOW SQUALL"),
+        new("6", "NIGHT CLEAR")
+    };
+
+    private readonly struct SlotSnapshot : IEquatable<SlotSnapshot>
+    {
+        public readonly string Key;
+        public readonly string SlotLabel;
+        public readonly string SquadBadge;
+        public readonly int SquadColorIdx;
+        public readonly string Name;
+        public readonly int NameStyle;
+        public readonly string RoleBadge;
+        public readonly int RoleStyle;
+        public readonly string ReadyBadge;
+        public readonly int ReadyStyle;
+        public readonly int FrameKind;
+
+        public SlotSnapshot(
+            string key,
+            string slotLabel,
+            string squadBadge,
+            int squadColorIdx,
+            string name,
+            int nameStyle,
+            string roleBadge,
+            int roleStyle,
+            string readyBadge,
+            int readyStyle,
+            int frameKind)
+        {
+            Key = key;
+            SlotLabel = slotLabel;
+            SquadBadge = squadBadge;
+            SquadColorIdx = squadColorIdx;
+            Name = name;
+            NameStyle = nameStyle;
+            RoleBadge = roleBadge;
+            RoleStyle = roleStyle;
+            ReadyBadge = readyBadge;
+            ReadyStyle = readyStyle;
+            FrameKind = frameKind;
+        }
+
+        public bool Equals(SlotSnapshot other) =>
+            Key == other.Key &&
+            SlotLabel == other.SlotLabel &&
+            SquadBadge == other.SquadBadge &&
+            SquadColorIdx == other.SquadColorIdx &&
+            Name == other.Name &&
+            NameStyle == other.NameStyle &&
+            RoleBadge == other.RoleBadge &&
+            RoleStyle == other.RoleStyle &&
+            ReadyBadge == other.ReadyBadge &&
+            ReadyStyle == other.ReadyStyle &&
+            FrameKind == other.FrameKind;
+    }
+
+    private readonly SlotSnapshot[] _lastSlots = new SlotSnapshot[MatchState.ContenderCount];
+    private bool _slotsInitialized;
+
+    private ThingUiLayer? _thingUi;
+    private bool _visible;
     private IClientArenaSession? _activeSession;
+
     private int? _lastSyncedSeed;
     private byte? _lastSyncedMap;
     private byte? _lastSyncedSquadSize;
     private byte? _lastSyncedWeather;
-    private string _weatherSummary = "SION (SIO): --\u00b0C \u2022 --% CLOUD \u2022 -- m/s \u2022 Data: Open-Meteo / MeteoSwiss";
 
-    public LobbyScreen()
-    {
-        Layer = 20;
-    }
+    private string _modeBadge = "SOLO";
+    private int _modeColor; // 0=cyan, 1=orange, 2=red
+    private string _countdownText = "PRE-MATCH STANDBY";
+    private int _countdownColor; // 0=cyan, 1=gold, 2=orange, 3=red
+    private string _rosterSummary = "HUMANS: 1/12  •  READY: 0/1  •  AI BACKFILL: 11";
+    private string _mapVal = "sion";
+    private string _mapLabel = "SION (3KM ALPINE)";
+    private string _seedText = "42";
+    private string _squadVal = "3";
+    private string _squadLabel = "TRIO (3)";
+    private string _weatherVal = "0";
+    private string _weatherLabel = "LIVE SION (SIO)";
+    private string _weatherSummary = "SION (SIO): --\u00b0C \u2022 --% CLOUD \u2022 -- m/s \u2022 Data: Open-Meteo / MeteoSwiss";
+    private string _authorityNote = "HOST AUTHORITY: You control drop zone, seed, squad mode, and forced launch.";
+    private bool _isHost;
+    private string _switchSquadText = "SWITCH SQUAD  [SQ 1]";
+    private bool _canSwitchSquad = true;
+    private string _readyText = "READY UP";
+    private bool _canReady = true;
+    private bool _localReady;
+    private string _launchText = "LAUNCH DROP";
+    private bool _showLaunch;
+    private string _netStatus = string.Empty;
+    private bool _stateDirty = true;
 
     public event Action? LeaveRequested;
 
-    public bool IsTextInputFocused => Visible && _seedEdit is not null && _seedEdit.HasFocus();
+    public bool IsTextInputFocused =>
+        _visible && (_thingUi?.IsSurfaceTextInputFocused(LobbySurfaceKey) ?? false);
 
-    public override void _Ready()
+    public void BindThingUi(ThingUiLayer thingUi)
     {
-        BuildUi();
-        SetLobbyVisible(false);
+        _thingUi = thingUi ?? throw new ArgumentNullException(nameof(thingUi));
+
+        _thingUi.RegisterSchema(LobbyStateSchema, LobbyStateMembers);
+        _thingUi.RegisterSchema(LobbySlotSchema, LobbySlotMembers);
+
+        _thingUi.RegisterSurface(BuildLobbySurface(), HandleLobbyCommand, OnLobbyTextBlurred);
+        EnsureDefaultSlotsInitialized();
+        PushLobbyState(force: true);
+
+        if (_visible)
+        {
+            _thingUi.ShowSurface(ThingUiLayer.DefaultProviderId, LobbySurfaceKey, isModal: true);
+        }
     }
 
     public void SetLobbyVisible(bool visible)
     {
-        Visible = visible;
-        if (_root is not null)
-        {
-            _root.Visible = visible;
-        }
+        _visible = visible;
         if (!visible)
         {
             _activeSession = null;
@@ -92,18 +244,28 @@ public sealed partial class LobbyScreen : CanvasLayer
             _lastSyncedMap = null;
             _lastSyncedSquadSize = null;
             _lastSyncedWeather = null;
-            _seedEdit?.ReleaseFocus();
+            _thingUi?.ClearSurface(LobbySurfaceKey);
+            return;
+        }
+
+        if (_thingUi is not null)
+        {
+            EnsureDefaultSlotsInitialized();
+            PushLobbyState(force: true);
+            _thingUi.ShowSurface(ThingUiLayer.DefaultProviderId, LobbySurfaceKey, isModal: true);
         }
     }
 
     public void SetWeatherTelemetrySummary(string summary)
     {
-        _weatherSummary = string.IsNullOrWhiteSpace(summary)
+        string next = string.IsNullOrWhiteSpace(summary)
             ? "SION (SIO): --\u00b0C \u2022 --% CLOUD \u2022 -- m/s \u2022 Data: Open-Meteo / MeteoSwiss"
             : summary;
-        if (_weatherTelemetryLabel is not null)
+        if (!string.Equals(_weatherSummary, next, StringComparison.Ordinal))
         {
-            _weatherTelemetryLabel.Text = _weatherSummary;
+            _weatherSummary = next;
+            _stateDirty = true;
+            PushLobbyState();
         }
     }
 
@@ -113,7 +275,7 @@ public sealed partial class LobbyScreen : CanvasLayer
         var net = session.ConnectionStatus;
         var lobby = session.LobbyState;
 
-        _modeBadge.Text = net.Mode switch
+        string nextModeBadge = net.Mode switch
         {
             NetworkMode.ListenHost => net.StateLabel,
             NetworkMode.RemoteClient => net.Connected
@@ -121,27 +283,24 @@ public sealed partial class LobbyScreen : CanvasLayer
                 : (net.LastError is not null ? $"DISCONNECTED: {net.LastError}" : "CONNECTING TO LOBBY..."),
             _ => "SOLO"
         };
-        _modeBadge.AddThemeColorOverride("font_color",
-            net.LastError is not null ? ImperialChrome.RedCol : (net.Connected ? ImperialChrome.CyanCol : ImperialChrome.OrangeCol));
+        int nextModeColor = net.LastError is not null ? 2 : (net.Connected ? 0 : 1);
+        SetField(ref _modeBadge, nextModeBadge);
+        SetField(ref _modeColor, nextModeColor);
 
         if (lobby is null)
         {
-            _countdownLabel.Text = net.LastError is not null
+            SetField(ref _countdownText, net.LastError is not null
                 ? $"CONNECTION LOST — {net.LastError}"
-                : "ESTABLISHING RUDP UPLINK TO SERVER LOBBY...";
-            _countdownLabel.AddThemeColorOverride("font_color", net.LastError is not null ? ImperialChrome.RedCol : ImperialChrome.OrangeCol);
-            _rosterSummaryLabel.Text = "Awaiting authoritative lobby roster...";
-            _readyBtn.Disabled = true;
-            _switchSquadBtn.Disabled = true;
-            _launchBtn.Visible = false;
-            _mapOption.Disabled = true;
-            _seedEdit.Editable = false;
-            _squadOption.Disabled = true;
-            _weatherOption.Disabled = true;
-            _applyConfigBtn.Disabled = true;
-            _randomSeedBtn.Disabled = true;
-            _authorityNoteLabel.Text = "Waiting for server snapshot...";
-            _netStatusLabel.Text = net.StateLabel;
+                : "ESTABLISHING RUDP UPLINK TO SERVER LOBBY...");
+            SetField(ref _countdownColor, net.LastError is not null ? 3 : 2);
+            SetField(ref _rosterSummary, "Awaiting authoritative lobby roster...");
+            SetField(ref _canReady, false);
+            SetField(ref _canSwitchSquad, false);
+            SetField(ref _showLaunch, false);
+            SetField(ref _isHost, false);
+            SetField(ref _authorityNote, "Waiting for server snapshot...");
+            SetField(ref _netStatus, net.StateLabel);
+            PushLobbyState();
             return;
         }
 
@@ -154,9 +313,8 @@ public sealed partial class LobbyScreen : CanvasLayer
         int aiCount = 0;
         byte squadSize = (byte)Math.Clamp((int)lobby.SquadSize, 1, 4);
 
-        for (int i = 0; i < _slotViews.Length; i++)
+        for (int i = 0; i < MatchState.ContenderCount; i++)
         {
-            var view = _slotViews[i];
             if (i < lobby.Slots.Count)
             {
                 var slot = lobby.Slots[i];
@@ -164,374 +322,386 @@ public sealed partial class LobbyScreen : CanvasLayer
                 bool isHostSlot = lobby.HostSlotId.HasValue && slot.SlotId == lobby.HostSlotId.Value;
                 if (isLocalSlot) localSquadId = slot.SquadId;
 
-                view.IndexLabel.Text = $"SLOT {slot.SlotId + 1:00}";
-                if (squadSize > 1)
-                {
-                    view.SquadBadge.Text = $"[SQ {slot.SquadId + 1}]";
-                    view.SquadBadge.AddThemeColorOverride("font_color", SquadColors[slot.SquadId % SquadColors.Length]);
-                }
-                else
-                {
-                    view.SquadBadge.Text = "[FFA]";
-                    view.SquadBadge.AddThemeColorOverride("font_color", ImperialChrome.TextMuted);
-                }
+                string slotLabel = $"SLOT {slot.SlotId + 1:00}";
+                string sqBadge = squadSize > 1 ? $"[SQ {slot.SquadId + 1}]" : "[FFA]";
+                int sqColIdx = squadSize > 1 ? (slot.SquadId % SquadPalette.Length) : -1;
+
                 if (slot.IsHuman)
                 {
                     humanCount++;
                     if (slot.IsReady) readyCount++;
                     if (isLocalSlot) localReady = slot.IsReady;
 
-                    view.NameLabel.Text = string.IsNullOrWhiteSpace(slot.Callsign) ? $"Pilot {slot.SlotId + 1}" : slot.Callsign;
-                    view.NameLabel.AddThemeColorOverride("font_color", isLocalSlot ? ImperialChrome.TextLight : Colors.White);
+                    string name = string.IsNullOrWhiteSpace(slot.Callsign) ? $"Pilot {slot.SlotId + 1}" : slot.Callsign;
+                    string role = isHostSlot ? (isLocalSlot ? "[HOST / YOU]" : "[HOST]") : (isLocalSlot ? "[YOU]" : "[PILOT]");
+                    string ready = slot.IsReady ? "[READY]" : "[WAIT]";
 
-                    view.RoleBadge.Text = isHostSlot
-                        ? (isLocalSlot ? "[HOST / YOU]" : "[HOST]")
-                        : (isLocalSlot ? "[YOU]" : "[PILOT]");
-                    view.RoleBadge.AddThemeColorOverride("font_color", isHostSlot ? ImperialChrome.GoldCol : ImperialChrome.CyanCol);
-
-                    view.ReadyBadge.Text = slot.IsReady ? "[READY]" : "[WAIT]";
-                    view.ReadyBadge.AddThemeColorOverride("font_color", slot.IsReady ? ImperialChrome.OliveCol : ImperialChrome.OrangeCol);
-
-                    ApplyRowFrame(view.Frame, isLocalSlot ? ImperialChrome.CyanCol : ImperialChrome.BorderCol, highlighted: isLocalSlot);
+                    UpdateSlot(i, new SlotSnapshot(
+                        key: $"{i:00}",
+                        slotLabel: slotLabel,
+                        squadBadge: sqBadge,
+                        squadColorIdx: sqColIdx,
+                        name: name,
+                        nameStyle: isLocalSlot ? 0 : 1,
+                        roleBadge: role,
+                        roleStyle: isHostSlot ? 0 : 1,
+                        readyBadge: ready,
+                        readyStyle: slot.IsReady ? 0 : 1,
+                        frameKind: isLocalSlot ? 0 : 1));
                 }
                 else
                 {
                     aiCount++;
-                    view.NameLabel.Text = "AI BACKFILL";
-                    view.NameLabel.AddThemeColorOverride("font_color", ImperialChrome.TextMuted);
-                    view.RoleBadge.Text = "[BOT]";
-                    view.RoleBadge.AddThemeColorOverride("font_color", ImperialChrome.TextMuted);
-                    view.ReadyBadge.Text = "[ARMED]";
-                    view.ReadyBadge.AddThemeColorOverride("font_color", ImperialChrome.TextMuted);
-                    ApplyRowFrame(view.Frame, new Color(ImperialChrome.BorderCol.R, ImperialChrome.BorderCol.G, ImperialChrome.BorderCol.B, 0.45f), highlighted: false);
+                    UpdateSlot(i, new SlotSnapshot(
+                        key: $"{i:00}",
+                        slotLabel: slotLabel,
+                        squadBadge: sqBadge,
+                        squadColorIdx: sqColIdx,
+                        name: "AI BACKFILL",
+                        nameStyle: 2,
+                        roleBadge: "[BOT]",
+                        roleStyle: 2,
+                        readyBadge: "[ARMED]",
+                        readyStyle: 2,
+                        frameKind: 2));
                 }
             }
         }
 
-        _rosterSummaryLabel.Text = $"HUMANS: {humanCount}/{MatchState.ContenderCount}   •   READY: {readyCount}/{Math.Max(1, humanCount)}   •   AI BACKFILL: {aiCount}";
+        SetField(ref _rosterSummary, $"HUMANS: {humanCount}/{MatchState.ContenderCount}   •   READY: {readyCount}/{Math.Max(1, humanCount)}   •   AI BACKFILL: {aiCount}");
 
-        // Countdown banner
         if (lobby.CountdownSeconds is float cd)
         {
             int ceilSec = Math.Max(1, (int)MathF.Ceiling(cd));
-            _countdownLabel.Text = $"ORBITAL INSERTION IN {ceilSec}...";
-            _countdownLabel.AddThemeColorOverride("font_color", ceilSec <= 2 ? ImperialChrome.OrangeCol : ImperialChrome.GoldCol);
-            _panel.SetAccentColor(ImperialChrome.GoldCol);
+            SetField(ref _countdownText, $"ORBITAL INSERTION IN {ceilSec}...");
+            SetField(ref _countdownColor, ceilSec <= 2 ? 2 : 1);
         }
         else
         {
             string readyHint = humanCount < lobby.MinHumansToAutoStart
                 ? $"NEED {lobby.MinHumansToAutoStart} HUMANS FOR AUTO-LAUNCH"
                 : "ALL PILOTS READY UP TO BEGIN DROP";
-            _countdownLabel.Text = isHost
+            SetField(ref _countdownText, isHost
                 ? $"PRE-MATCH STANDBY  •  {readyHint}  (OR LAUNCH DROP)"
-                : $"PRE-MATCH STANDBY  •  {readyHint}";
-            _countdownLabel.AddThemeColorOverride("font_color", ImperialChrome.CyanCol);
-            _panel.SetAccentColor(ImperialChrome.CyanCol);
+                : $"PRE-MATCH STANDBY  •  {readyHint}");
+            SetField(ref _countdownColor, 0);
         }
 
-        // Sync Map, Seed & SquadSize without clobbering active typing by host
+        bool seedFocused = _thingUi is not null &&
+            _thingUi.IsSurfaceTextInputFocused(LobbySurfaceKey) &&
+            string.Equals(_thingUi.FocusedInputNodeId, "lobby_seed", StringComparison.Ordinal);
+
         if (_lastSyncedMap != lobby.SelectedMap)
         {
             _lastSyncedMap = lobby.SelectedMap;
-            _mapOption.Select((ArenaMapKind)lobby.SelectedMap == ArenaMapKind.Desert ? 1 : 0);
+            bool isDesert = (ArenaMapKind)lobby.SelectedMap == ArenaMapKind.Desert;
+            SetField(ref _mapVal, isDesert ? "desert" : "sion");
+            SetField(ref _mapLabel, isDesert ? "DESERT RING" : "SION (3KM ALPINE)");
         }
-        if (_lastSyncedSeed != lobby.SelectedSeed && (!_seedEdit.HasFocus() || !isHost))
+        if (_lastSyncedSeed != lobby.SelectedSeed && (!seedFocused || !isHost))
         {
             _lastSyncedSeed = lobby.SelectedSeed;
-            _seedEdit.Text = lobby.SelectedSeed.ToString(CultureInfo.InvariantCulture);
+            SetField(ref _seedText, lobby.SelectedSeed.ToString(CultureInfo.InvariantCulture));
         }
         if (_lastSyncedSquadSize != squadSize)
         {
             _lastSyncedSquadSize = squadSize;
-            _squadOption.Select(squadSize - 1);
+            SetField(ref _squadVal, squadSize.ToString(CultureInfo.InvariantCulture));
+            SetField(ref _squadLabel, squadSize switch { 1 => "FFA (1)", 2 => "DUO (2)", 3 => "TRIO (3)", _ => "QUAD (4)" });
         }
         if (_lastSyncedWeather != lobby.SelectedWeatherMode)
         {
             _lastSyncedWeather = lobby.SelectedWeatherMode;
-            _weatherOption.Select(WeatherModeToOptionIndex((WeatherMode)lobby.SelectedWeatherMode));
+            int idx = WeatherModeToOptionIndex((WeatherMode)lobby.SelectedWeatherMode);
+            SetField(ref _weatherVal, idx.ToString(CultureInfo.InvariantCulture));
+            SetField(ref _weatherLabel, WeatherOptions[idx].Label);
         }
 
-        // Strict host authority gating
-        _mapOption.Disabled = !isHost;
-        _seedEdit.Editable = isHost;
-        _squadOption.Disabled = !isHost;
-        _weatherOption.Disabled = !isHost;
-        _applyConfigBtn.Disabled = !isHost;
-        _randomSeedBtn.Disabled = !isHost;
-        _authorityNoteLabel.Text = isHost
+        SetField(ref _isHost, isHost);
+        SetField(ref _authorityNote, isHost
             ? "HOST AUTHORITY: You control drop zone, seed, squad mode, and forced launch."
-            : "READ-ONLY: Only the match host can edit map, seed, squad mode, or force launch.";
-        _authorityNoteLabel.AddThemeColorOverride("font_color", isHost ? ImperialChrome.GoldCol : ImperialChrome.TextMuted);
+            : "READ-ONLY: Only the match host can edit map, seed, squad mode, or force launch.");
 
-        _switchSquadBtn.Disabled = squadSize <= 1;
-        _switchSquadBtn.Text = squadSize > 1
+        SetField(ref _canSwitchSquad, squadSize > 1);
+        SetField(ref _switchSquadText, squadSize > 1
             ? $"SWITCH SQUAD  [SQ {localSquadId + 1}]"
-            : "SWITCH SQUAD (FFA)";
+            : "SWITCH SQUAD (FFA)");
 
-        _readyBtn.Disabled = false;
-        _readyBtn.Text = localReady ? "READY [ON] — CLICK TO UNREADY" : "READY UP";
-        ImperialChrome.StyleButton(_readyBtn, localReady ? ImperialChrome.OliveCol : ImperialChrome.CyanCol, 14);
+        SetField(ref _canReady, true);
+        SetField(ref _localReady, localReady);
+        SetField(ref _readyText, localReady ? "READY [ON] — CLICK TO UNREADY" : "READY UP");
 
-        _launchBtn.Visible = isHost;
-        _launchBtn.Disabled = !isHost;
-        _launchBtn.Text = lobby.ForceLaunched ? "LAUNCHING NOW..." : "LAUNCH DROP";
+        SetField(ref _showLaunch, isHost);
+        SetField(ref _launchText, lobby.ForceLaunched ? "LAUNCHING NOW..." : "LAUNCH DROP");
+        SetField(ref _netStatus, $"{net.StateLabel}  •  MAP: {((ArenaMapKind)lobby.SelectedMap == ArenaMapKind.Sion ? "SION 3KM" : "DESERT RING")}  •  SEED {lobby.SelectedSeed}");
 
-        _netStatusLabel.Text = $"{net.StateLabel}  •  MAP: {((ArenaMapKind)lobby.SelectedMap == ArenaMapKind.Sion ? "SION 3KM" : "DESERT RING")}  •  SEED {lobby.SelectedSeed}";
+        PushLobbyState();
     }
 
-    private void BuildUi()
+    private void SetField(ref string field, string value)
     {
-        _root = new Control
+        if (!string.Equals(field, value, StringComparison.Ordinal))
         {
-            Name = "LobbyScreenRoot",
-            MouseFilter = Control.MouseFilterEnum.Stop
-        };
-        _root.SetAnchorsPreset(Control.LayoutPreset.FullRect);
-        AddChild(_root);
+            field = value;
+            _stateDirty = true;
+        }
+    }
 
-        var scrim = new ColorRect
+    private void SetField(ref int field, int value)
+    {
+        if (field != value)
         {
-            Color = new Color(0.03f, 0.04f, 0.03f, 0.36f),
-            MouseFilter = Control.MouseFilterEnum.Stop
-        };
-        scrim.SetAnchorsPreset(Control.LayoutPreset.FullRect);
-        _root.AddChild(scrim);
+            field = value;
+            _stateDirty = true;
+        }
+    }
 
-        _panel = ImperialChrome.CreatePanel(ImperialChrome.CyanCol, cornerLen: 18f, borderPx: 2f, bgAlpha: 0.92f, padH: 18, padV: 16);
-        _panel.Name = "LobbyScreenPanel";
-        _panel.AnchorLeft = 0.5f;
-        _panel.AnchorRight = 0.5f;
-        _panel.AnchorTop = 0.5f;
-        _panel.AnchorBottom = 0.5f;
-        _panel.OffsetLeft = -515f;
-        _panel.OffsetRight = 515f;
-        _panel.OffsetTop = -330f;
-        _panel.OffsetBottom = 330f;
-        _root.AddChild(_panel);
-
-        var vbox = new VBoxContainer();
-        vbox.AddThemeConstantOverride("separation", 10);
-        _panel.AddChild(vbox);
-
-        // Header row
-        var headerRow = new HBoxContainer();
-        headerRow.AddThemeConstantOverride("separation", 12);
-        vbox.AddChild(headerRow);
-
-        var titleLbl = ImperialChrome.CreateLabel("PRE-MATCH ORBITAL LOBBY", 20, ImperialChrome.TextLight);
-        titleLbl.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        headerRow.AddChild(titleLbl);
-
-        _modeBadge = ImperialChrome.CreateLabel("HOST :3076", 12, ImperialChrome.CyanCol, HorizontalAlignment.Right);
-        headerRow.AddChild(_modeBadge);
-
-        // Countdown Banner
-        _countdownBanner = new PanelContainer();
-        var cdStyle = new StyleBoxFlat
+    private void SetField(ref bool field, bool value)
+    {
+        if (field != value)
         {
-            BgColor = ImperialChrome.BgInner,
-            BorderColor = ImperialChrome.GoldCol,
-            ContentMarginLeft = 12,
-            ContentMarginRight = 12,
-            ContentMarginTop = 8,
-            ContentMarginBottom = 8
-        };
-        cdStyle.SetBorderWidthAll(1);
-        _countdownBanner.AddThemeStyleboxOverride("panel", cdStyle);
-        vbox.AddChild(_countdownBanner);
+            field = value;
+            _stateDirty = true;
+        }
+    }
 
-        _countdownLabel = ImperialChrome.CreateLabel("PRE-MATCH STANDBY", 15, ImperialChrome.CyanCol, HorizontalAlignment.Center);
-        _countdownBanner.AddChild(_countdownLabel);
-
-        // Body: Two columns (Left Roster | Right Config & Actions)
-        var bodyRow = new HBoxContainer
+    private void EnsureDefaultSlotsInitialized()
+    {
+        if (_slotsInitialized)
         {
-            SizeFlagsVertical = Control.SizeFlags.ExpandFill
-        };
-        bodyRow.AddThemeConstantOverride("separation", 16);
-        vbox.AddChild(bodyRow);
-
-        // Left Column: Roster (Slot 01..12)
-        var leftCol = new VBoxContainer
+            return;
+        }
+        _slotsInitialized = true;
+        for (int i = 0; i < MatchState.ContenderCount; i++)
         {
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-            SizeFlagsStretchRatio = 1.35f
-        };
-        leftCol.AddThemeConstantOverride("separation", 4);
-        bodyRow.AddChild(leftCol);
+            UpdateSlot(i, new SlotSnapshot(
+                key: $"{i:00}",
+                slotLabel: $"SLOT {i + 1:00}",
+                squadBadge: "[SQ 1]",
+                squadColorIdx: 0,
+                name: "AI BACKFILL",
+                nameStyle: 2,
+                roleBadge: "[BOT]",
+                roleStyle: 2,
+                readyBadge: "[ARMED]",
+                readyStyle: 2,
+                frameKind: 2), force: true);
+        }
+    }
 
-        leftCol.AddChild(ImperialChrome.CreateLabel("CONTENDER ROSTER (SLOTS 01 – 12)", 12, ImperialChrome.OrangeCol));
-
-        for (int i = 0; i < _slotViews.Length; i++)
+    private void UpdateSlot(int index, SlotSnapshot snap, bool force = false)
+    {
+        if (!force && _lastSlots[index].Equals(snap))
         {
-            var frame = new PanelContainer();
-            ApplyRowFrame(frame, ImperialChrome.BorderCol, highlighted: false);
-
-            var row = new HBoxContainer();
-            row.AddThemeConstantOverride("separation", 8);
-            frame.AddChild(row);
-
-            var idxLbl = ImperialChrome.CreateLabel($"SLOT {i + 1:00}", 11, ImperialChrome.TextMuted);
-            idxLbl.CustomMinimumSize = new Vector2(60f, 0f);
-            row.AddChild(idxLbl);
-
-            var sqLbl = ImperialChrome.CreateLabel("[SQ 1]", 11, SquadColors[0]);
-            sqLbl.CustomMinimumSize = new Vector2(54f, 0f);
-            row.AddChild(sqLbl);
-
-            var nameLbl = ImperialChrome.CreateLabel("AI BACKFILL", 12, ImperialChrome.TextMuted);
-            nameLbl.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-            nameLbl.ClipText = true;
-            row.AddChild(nameLbl);
-
-            var roleLbl = ImperialChrome.CreateLabel("[BOT]", 11, ImperialChrome.TextMuted);
-            roleLbl.CustomMinimumSize = new Vector2(92f, 0f);
-            roleLbl.HorizontalAlignment = HorizontalAlignment.Right;
-            row.AddChild(roleLbl);
-
-            var readyLbl = ImperialChrome.CreateLabel("[ARMED]", 11, ImperialChrome.TextMuted);
-            readyLbl.CustomMinimumSize = new Vector2(72f, 0f);
-            readyLbl.HorizontalAlignment = HorizontalAlignment.Right;
-            row.AddChild(readyLbl);
-
-            leftCol.AddChild(frame);
-            _slotViews[i] = new SlotRowView
-            {
-                Frame = frame,
-                IndexLabel = idxLbl,
-                SquadBadge = sqLbl,
-                NameLabel = nameLbl,
-                RoleBadge = roleLbl,
-                ReadyBadge = readyLbl
-            };
+            return;
+        }
+        _lastSlots[index] = snap;
+        if (_thingUi is null)
+        {
+            return;
         }
 
-        _rosterSummaryLabel = ImperialChrome.CreateLabel("HUMANS: 1/12  •  READY: 0/1  •  AI BACKFILL: 11", 11, ImperialChrome.OliveCol);
-        leftCol.AddChild(_rosterSummaryLabel);
-
-        // Right Column: Drop Zone Config & Launch Actions
-        var rightCol = new VBoxContainer
+        string recKey = $"{LobbySlotKeyPrefix}{snap.Key}";
+        _thingUi.AdmitStateArray(ThingUiLayer.DefaultProviderId, LobbySlotSchema, recKey, (ref MessagePackWriter w) =>
         {
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-            SizeFlagsStretchRatio = 1.0f
-        };
-        rightCol.AddThemeConstantOverride("separation", 10);
-        bodyRow.AddChild(rightCol);
+            int written = 0;
+            void WB(ref MessagePackWriter wr, bool v) { wr.Write(v); written++; }
+            void WS(ref MessagePackWriter wr, string v) { wr.Write(v); written++; }
 
-        rightCol.AddChild(ImperialChrome.CreateLabel("DROP ZONE CONFIGURATION", 12, ImperialChrome.GoldCol));
-        rightCol.AddChild(ImperialChrome.MakeRule());
-
-        var mapRow = new HBoxContainer();
-        mapRow.AddThemeConstantOverride("separation", 8);
-        rightCol.AddChild(mapRow);
-        var mapLbl = ImperialChrome.CreateLabel("MAP", 12, ImperialChrome.TextMuted);
-        mapLbl.CustomMinimumSize = new Vector2(68f, 0f);
-        mapRow.AddChild(mapLbl);
-        _mapOption = new OptionButton { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
-        _mapOption.AddItem("SION (3KM ALPINE)", 0);
-        _mapOption.AddItem("DESERT RING", 1);
-        ImperialChrome.StyleOptionButton(_mapOption, ImperialChrome.OliveCol, 13);
-        _mapOption.ItemSelected += _ => ApplyConfigFromUi();
-        mapRow.AddChild(_mapOption);
-
-        var seedRow = new HBoxContainer();
-        seedRow.AddThemeConstantOverride("separation", 8);
-        rightCol.AddChild(seedRow);
-        var seedLbl = ImperialChrome.CreateLabel("SEED", 12, ImperialChrome.TextMuted);
-        seedLbl.CustomMinimumSize = new Vector2(68f, 0f);
-        seedRow.AddChild(seedLbl);
-        _seedEdit = new LineEdit
-        {
-            Text = "42",
-            MaxLength = 12,
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
-        };
-        ImperialChrome.StyleLineEdit(_seedEdit, ImperialChrome.GoldCol, 13);
-        _seedEdit.TextSubmitted += _ => ApplyConfigFromUi();
-        seedRow.AddChild(_seedEdit);
-
-        _randomSeedBtn = ImperialChrome.CreateButton("RND", ImperialChrome.BorderCol, 12, 30f);
-        _randomSeedBtn.CustomMinimumSize = new Vector2(54f, 30f);
-        _randomSeedBtn.Pressed += () =>
-        {
-            int nextSeed = Random.Shared.Next(1, 999999);
-            _seedEdit.Text = nextSeed.ToString(CultureInfo.InvariantCulture);
-            ApplyConfigFromUi();
-        };
-        seedRow.AddChild(_randomSeedBtn);
-
-        var squadRow = new HBoxContainer();
-        squadRow.AddThemeConstantOverride("separation", 8);
-        rightCol.AddChild(squadRow);
-        var squadLbl = ImperialChrome.CreateLabel("SQUAD", 12, ImperialChrome.TextMuted);
-        squadLbl.CustomMinimumSize = new Vector2(68f, 0f);
-        squadRow.AddChild(squadLbl);
-        _squadOption = new OptionButton { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
-        _squadOption.AddItem("FFA (1)", 0);
-        _squadOption.AddItem("DUO (2)", 1);
-        _squadOption.AddItem("TRIO (3)", 2);
-        _squadOption.AddItem("QUAD (4)", 3);
-        _squadOption.Select(2);
-        ImperialChrome.StyleOptionButton(_squadOption, ImperialChrome.CyanCol, 13);
-        _squadOption.ItemSelected += _ => ApplyConfigFromUi();
-        squadRow.AddChild(_squadOption);
-
-        var weatherRow = new HBoxContainer();
-        weatherRow.AddThemeConstantOverride("separation", 8);
-        rightCol.AddChild(weatherRow);
-        var weatherLbl = ImperialChrome.CreateLabel("WEATHER", 12, ImperialChrome.TextMuted);
-        weatherLbl.CustomMinimumSize = new Vector2(68f, 0f);
-        weatherRow.AddChild(weatherLbl);
-        _weatherOption = new OptionButton { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
-        _weatherOption.AddItem("LIVE SION (SIO)", 0);
-        _weatherOption.AddItem("CLEAR ALPINE", 1);
-        _weatherOption.AddItem("STORM BREAK", 2);
-        _weatherOption.AddItem("OVERCAST FOG", 3);
-        _weatherOption.AddItem("RAIN STORM", 4);
-        _weatherOption.AddItem("SNOW SQUALL", 5);
-        _weatherOption.AddItem("NIGHT CLEAR", 6);
-        ImperialChrome.StyleOptionButton(_weatherOption, ImperialChrome.CyanCol, 13);
-        _weatherOption.ItemSelected += idx => ApplyWeatherFromUi((int)idx);
-        weatherRow.AddChild(_weatherOption);
-
-        _weatherTelemetryLabel = ImperialChrome.CreateLabel(_weatherSummary, 10, ImperialChrome.CyanCol);
-        _weatherTelemetryLabel.AutowrapMode = TextServer.AutowrapMode.Word;
-        rightCol.AddChild(_weatherTelemetryLabel);
-
-        _applyConfigBtn = ImperialChrome.CreateButton("APPLY MAP, SEED & SQUAD", ImperialChrome.GoldCol, 12, 32f);
-        _applyConfigBtn.Pressed += ApplyConfigFromUi;
-        rightCol.AddChild(_applyConfigBtn);
-
-        _authorityNoteLabel = ImperialChrome.CreateLabel("HOST AUTHORITY", 11, ImperialChrome.TextMuted);
-        _authorityNoteLabel.AutowrapMode = TextServer.AutowrapMode.Word;
-        rightCol.AddChild(_authorityNoteLabel);
-
-        rightCol.AddChild(ImperialChrome.MakeRule());
-
-        var spacer = new Control { SizeFlagsVertical = Control.SizeFlags.ExpandFill };
-        rightCol.AddChild(spacer);
-
-        _switchSquadBtn = ImperialChrome.CreateButton("SWITCH SQUAD  [SQ 1]", SquadColors[0], 13, 36f);
-        _switchSquadBtn.Pressed += OnSwitchSquadPressed;
-        rightCol.AddChild(_switchSquadBtn);
-
-        _readyBtn = ImperialChrome.CreateButton("READY UP", ImperialChrome.CyanCol, 14, 42f);
-        _readyBtn.Pressed += OnReadyPressed;
-        rightCol.AddChild(_readyBtn);
-
-        _launchBtn = ImperialChrome.CreateButton("LAUNCH DROP", ImperialChrome.OliveCol, 14, 42f);
-        _launchBtn.Pressed += OnLaunchPressed;
-        rightCol.AddChild(_launchBtn);
-
-        _leaveBtn = ImperialChrome.CreateButton("LEAVE TO MENU", ImperialChrome.RedCol, 13, 36f);
-        _leaveBtn.Pressed += () => LeaveRequested?.Invoke();
-        rightCol.AddChild(_leaveBtn);
-
-        _netStatusLabel = ImperialChrome.CreateLabel(string.Empty, 11, ImperialChrome.TextMuted);
-        _netStatusLabel.AutowrapMode = TextServer.AutowrapMode.Word;
-        vbox.AddChild(_netStatusLabel);
+            w.WriteArrayHeader(LobbySlotMembers.Length);
+            WS(ref w, snap.Key);
+            WS(ref w, snap.SlotLabel);
+            WS(ref w, snap.SquadBadge);
+            WB(ref w, snap.SquadColorIdx == 0);
+            WB(ref w, snap.SquadColorIdx == 1);
+            WB(ref w, snap.SquadColorIdx == 2);
+            WB(ref w, snap.SquadColorIdx == 3);
+            WB(ref w, snap.SquadColorIdx == 4);
+            WB(ref w, snap.SquadColorIdx == 5);
+            WB(ref w, snap.SquadColorIdx < 0);
+            WS(ref w, snap.Name);
+            WB(ref w, snap.NameStyle == 0);
+            WB(ref w, snap.NameStyle == 1);
+            WB(ref w, snap.NameStyle == 2);
+            WS(ref w, snap.RoleBadge);
+            WB(ref w, snap.RoleStyle == 0);
+            WB(ref w, snap.RoleStyle == 1);
+            WB(ref w, snap.RoleStyle == 2);
+            WS(ref w, snap.ReadyBadge);
+            WB(ref w, snap.ReadyStyle == 0);
+            WB(ref w, snap.ReadyStyle == 1);
+            WB(ref w, snap.ReadyStyle == 2);
+            WB(ref w, snap.FrameKind == 0);
+            WB(ref w, snap.FrameKind == 1);
+            WB(ref w, snap.FrameKind == 2);
+            if (written != LobbySlotMembers.Length)
+            {
+                throw new InvalidOperationException($"LobbySlot state mismatch: wrote {written}, schema {LobbySlotMembers.Length}.");
+            }
+        });
     }
+
+    private void PushLobbyState(bool force = false)
+    {
+        if (_thingUi is null || (!force && !_stateDirty))
+        {
+            return;
+        }
+        _stateDirty = false;
+
+        _thingUi.AdmitStateArray(ThingUiLayer.DefaultProviderId, LobbyStateSchema, LobbyStateKey, (ref MessagePackWriter w) =>
+        {
+            int written = 0;
+            void WB(ref MessagePackWriter wr, bool v) { wr.Write(v); written++; }
+            void WS(ref MessagePackWriter wr, string v) { wr.Write(v); written++; }
+
+            w.WriteArrayHeader(LobbyStateMembers.Length);
+            WS(ref w, _modeBadge);
+            WB(ref w, _modeColor == 0);
+            WB(ref w, _modeColor == 1);
+            WB(ref w, _modeColor == 2);
+            WS(ref w, _countdownText);
+            WB(ref w, _countdownColor == 0);
+            WB(ref w, _countdownColor == 1);
+            WB(ref w, _countdownColor == 2);
+            WB(ref w, _countdownColor == 3);
+            WS(ref w, _rosterSummary);
+            WS(ref w, _mapVal);
+            WS(ref w, _mapLabel);
+            WS(ref w, _seedText);
+            WS(ref w, _squadVal);
+            WS(ref w, _squadLabel);
+            WS(ref w, _weatherVal);
+            WS(ref w, _weatherLabel);
+            WS(ref w, _weatherSummary);
+            WS(ref w, _authorityNote);
+            WB(ref w, _isHost);
+            WB(ref w, !_isHost);
+            WS(ref w, _switchSquadText);
+            WB(ref w, _canSwitchSquad);
+            WS(ref w, _readyText);
+            WB(ref w, _canReady);
+            WB(ref w, _localReady);
+            WB(ref w, !_localReady);
+            WS(ref w, _launchText);
+            WB(ref w, _showLaunch);
+            WS(ref w, _netStatus);
+            if (written != LobbyStateMembers.Length)
+            {
+                throw new InvalidOperationException($"LobbyState mismatch: wrote {written}, schema {LobbyStateMembers.Length}.");
+            }
+        });
+    }
+
+    private void OnLobbyTextBlurred(string nodeId, string text)
+    {
+        if (!string.Equals(nodeId, "lobby_seed", StringComparison.Ordinal))
+        {
+            return;
+        }
+        if (_activeSession is null || _activeSession.LobbyState is not { } lobby ||
+            !lobby.HostSlotId.HasValue || lobby.HostSlotId.Value != _activeSession.LocalContenderId)
+        {
+            return;
+        }
+
+        string raw = text ?? string.Empty;
+        string trimmed = raw.Trim();
+        if (trimmed.Length > 12) trimmed = trimmed[..12];
+        bool stateChanged = !string.Equals(_seedText, trimmed, StringComparison.Ordinal);
+        bool draftDiverged = !string.Equals(raw, trimmed, StringComparison.Ordinal);
+        if (stateChanged)
+        {
+            _seedText = trimmed;
+            _stateDirty = true;
+            PushLobbyState();
+        }
+        if (draftDiverged)
+        {
+            _thingUi?.ResetActiveSurfaceDrafts();
+        }
+    }
+
+    private CommandResult HandleLobbyCommand(CommandInvocation inv)
+    {
+        if (TryGetCapturedText(inv, "lobby_seed", out string? rawSeed))
+        {
+            string trimmed = (rawSeed ?? string.Empty).Trim();
+            if (trimmed.Length > 12) trimmed = trimmed[..12];
+            _seedText = trimmed;
+        }
+
+        switch (inv.Command)
+        {
+            case "lobby_select_map":
+                if (TryGetCapturedChoice(inv, "lobby_map", out string? mapChoice))
+                {
+                    _mapVal = string.Equals(mapChoice, "desert", StringComparison.OrdinalIgnoreCase) ? "desert" : "sion";
+                    _mapLabel = _mapVal == "desert" ? "DESERT RING" : "SION (3KM ALPINE)";
+                }
+                ApplyConfigFromUi();
+                return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
+
+            case "lobby_select_squad":
+                if (TryGetCapturedChoice(inv, "lobby_squad", out string? sqChoice) &&
+                    byte.TryParse(sqChoice, NumberStyles.Integer, CultureInfo.InvariantCulture, out byte sq))
+                {
+                    byte clamped = (byte)Math.Clamp((int)sq, 1, 4);
+                    _squadVal = clamped.ToString(CultureInfo.InvariantCulture);
+                    _squadLabel = clamped switch { 1 => "FFA (1)", 2 => "DUO (2)", 3 => "TRIO (3)", _ => "QUAD (4)" };
+                }
+                ApplyConfigFromUi();
+                return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
+
+            case "lobby_submit_seed":
+            case "lobby_apply":
+                ApplyConfigFromUi();
+                return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
+
+            case "lobby_random_seed":
+                if (IsLocalHost())
+                {
+                    int nextSeed = Random.Shared.Next(1, 999999);
+                    _seedText = nextSeed.ToString(CultureInfo.InvariantCulture);
+                    _stateDirty = true;
+                    PushLobbyState();
+                    ApplyConfigFromUi();
+                }
+                return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
+
+            case "lobby_select_weather":
+                if (TryGetCapturedChoice(inv, "lobby_weather", out string? wChoice) &&
+                    int.TryParse(wChoice, NumberStyles.Integer, CultureInfo.InvariantCulture, out int wIdx))
+                {
+                    ApplyWeatherFromUi(wIdx);
+                }
+                return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
+
+            case "lobby_switch_squad":
+                OnSwitchSquadPressed();
+                return CommandResult.Completed(inv, 1, null, clearDrafts: false, null);
+
+            case "lobby_ready":
+                OnReadyPressed();
+                return CommandResult.Completed(inv, 1, null, clearDrafts: false, null);
+
+            case "lobby_launch":
+                OnLaunchPressed();
+                return CommandResult.Completed(inv, 1, null, clearDrafts: false, null);
+
+            case "lobby_leave":
+                LeaveRequested?.Invoke();
+                return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
+
+            default:
+                return CommandResult.Completed(inv, 1, null, clearDrafts: false, null);
+        }
+    }
+
+    private bool IsLocalHost() =>
+        _activeSession?.LobbyState is { } lobby &&
+        lobby.HostSlotId.HasValue &&
+        lobby.HostSlotId.Value == _activeSession.LocalContenderId;
 
     private void OnReadyPressed()
     {
@@ -580,13 +750,19 @@ public sealed partial class LobbyScreen : CanvasLayer
         if (_activeSession is null || _activeSession.LobbyState is not { } lobby) return;
         if (!lobby.HostSlotId.HasValue || lobby.HostSlotId.Value != _activeSession.LocalContenderId) return;
 
-        var mapKind = _mapOption.Selected == 1 ? ArenaMapKind.Desert : ArenaMapKind.Sion;
-        int seed = int.TryParse(_seedEdit.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed)
+        var mapKind = string.Equals(_mapVal, "desert", StringComparison.OrdinalIgnoreCase)
+            ? ArenaMapKind.Desert
+            : ArenaMapKind.Sion;
+        int seed = int.TryParse(_seedText.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed)
             ? parsed
             : lobby.SelectedSeed;
-        byte squadSize = (byte)Math.Clamp(_squadOption.Selected + 1, 1, 4);
+        byte squadSize = byte.TryParse(_squadVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out byte sq)
+            ? (byte)Math.Clamp((int)sq, 1, 4)
+            : (byte)Math.Clamp((int)lobby.SquadSize, 1, 4);
 
-        _seedEdit.ReleaseFocus();
+        _seedText = seed.ToString(CultureInfo.InvariantCulture);
+        _stateDirty = true;
+        PushLobbyState();
         _activeSession.RequestLobbyConfig(seed, mapKind, squadSize);
     }
 
@@ -596,6 +772,11 @@ public sealed partial class LobbyScreen : CanvasLayer
         if (!lobby.HostSlotId.HasValue || lobby.HostSlotId.Value != _activeSession.LocalContenderId) return;
         WeatherMode mode = OptionIndexToWeatherMode(optionIdx);
         _lastSyncedWeather = (byte)mode;
+        int clampedIdx = WeatherModeToOptionIndex(mode);
+        _weatherVal = clampedIdx.ToString(CultureInfo.InvariantCulture);
+        _weatherLabel = WeatherOptions[clampedIdx].Label;
+        _stateDirty = true;
+        PushLobbyState();
         _activeSession.RequestSetWeatherMode(mode);
     }
 
@@ -623,18 +804,310 @@ public sealed partial class LobbyScreen : CanvasLayer
         _ => WeatherMode.Clear
     };
 
-    private static void ApplyRowFrame(PanelContainer frame, Color borderColor, bool highlighted)
+    private static bool TryGetCapturedText(CommandInvocation inv, string nodeId, out string? value)
     {
-        var style = new StyleBoxFlat
+        for (int i = 0; i < inv.Captured.Length; i++)
         {
-            BgColor = highlighted ? ImperialChrome.BgHover : ImperialChrome.BgInner,
-            BorderColor = borderColor,
-            ContentMarginLeft = 8,
-            ContentMarginRight = 8,
-            ContentMarginTop = 4,
-            ContentMarginBottom = 4
-        };
-        style.SetBorderWidthAll(1);
-        frame.AddThemeStyleboxOverride("panel", style);
+            if (string.Equals(inv.Captured[i].Node, nodeId, StringComparison.Ordinal) &&
+                inv.Captured[i].Value is TextValue tv)
+            {
+                value = tv.Value;
+                return true;
+            }
+        }
+        value = null;
+        return false;
+    }
+
+    private static bool TryGetCapturedChoice(CommandInvocation inv, string nodeId, out string? value)
+    {
+        for (int i = 0; i < inv.Captured.Length; i++)
+        {
+            if (string.Equals(inv.Captured[i].Node, nodeId, StringComparison.Ordinal) &&
+                inv.Captured[i].Value is ChoiceValue cv)
+            {
+                value = cv.Value;
+                return true;
+            }
+        }
+        value = null;
+        return false;
+    }
+
+    public static SurfaceDocument BuildLobbySurface()
+    {
+        var st = new StateRef(ThingUiLayer.DefaultProviderId, LobbyStateSchema, LobbyStateKey);
+
+        var headerRow = Row("lobby_hdr_row", new ThingNode[]
+        {
+            Label("lobby_title", "PRE-MATCH ORBITAL LOBBY", "heading_lg"),
+            BoundLabel("lobby_mode_cyan", st, "mode_badge", "badge_cyan", visible: StateBindBool(st, "mode_cyan")),
+            BoundLabel("lobby_mode_orange", st, "mode_badge", "badge_orange", visible: StateBindBool(st, "mode_orange")),
+            BoundLabel("lobby_mode_red", st, "mode_badge", "badge_red", visible: StateBindBool(st, "mode_red"))
+        }, gap: 12.0, justifyContent: new ContentAlignSpaceBetween());
+
+        var countdownBanner = Col(
+            "lobby_cd_banner",
+            new ThingNode[]
+            {
+                CenteredLabel("lobby_cd_cyan", StateBindText(st, "countdown_text"), "heading_cyan"),
+            },
+            padding: Pad(12.0, 8.0),
+            paint: new Paint(ImperialThingPalette.BgInner, new Border(ImperialThingPalette.GoldCol, 1.0), 0.0));
+        // Swap banner content cleanly per countdown color state
+        var countdownBannerFull = Col(
+            "lobby_cd_wrap",
+            new ThingNode[]
+            {
+                new BoxNode(
+                    Common("lobby_cd_box"),
+                    MakeStyle(direction: new DirectionColumn(), padding: Pad(12.0, 8.0), alignItems: new ItemAlignCenter(), justifyContent: new ContentAlignCenter()),
+                    new Paint(ImperialThingPalette.BgInner, new Border(ImperialThingPalette.GoldCol, 1.0), 0.0),
+                    new RoleGroup(),
+                    new ThingNode[]
+                    {
+                        BoundLabel("lobby_cd_lbl_c", st, "countdown_text", "heading_cyan", visible: StateBindBool(st, "cd_cyan")),
+                        BoundLabel("lobby_cd_lbl_g", st, "countdown_text", "heading_gold", visible: StateBindBool(st, "cd_gold")),
+                        BoundLabel("lobby_cd_lbl_o", st, "countdown_text", "heading_orange", visible: StateBindBool(st, "cd_orange")),
+                        BoundLabel("lobby_cd_lbl_r", st, "countdown_text", "body_red", visible: StateBindBool(st, "cd_red"))
+                    })
+            });
+        _ = countdownBanner;
+
+        var slotTemplate = new BoxNode(
+            Common("lobby_slot_frame"),
+            MakeStyle(
+                direction: new DirectionRow(),
+                gapX: 8.0,
+                padding: Pad(8.0, 4.0),
+                minHeight: Px(28.0),
+                alignItems: new ItemAlignCenter()),
+            new Paint(ImperialThingPalette.BgInner, new Border(ImperialThingPalette.WithAlpha(ImperialThingPalette.BorderCol, 140), 1.0), 0.0),
+            new RoleListItem(),
+            new ThingNode[]
+            {
+                // Highlight border/fill for local human slot
+                new BoxNode(
+                    Common("lobby_slot_local_bg", StateBindBool(ItemState, "is_local")),
+                    MakeStyle(position: new PositionAbsolute(), inset: ZeroEdges),
+                    new Paint(ImperialThingPalette.BgHover, new Border(ImperialThingPalette.CyanCol, 1.0), 0.0),
+                    new RoleGroup(),
+                    Array.Empty<ThingNode>()),
+                new BoxNode(
+                    Common("lobby_slot_human_bg", StateBindBool(ItemState, "is_other_human")),
+                    MakeStyle(position: new PositionAbsolute(), inset: ZeroEdges),
+                    new Paint(ImperialThingPalette.BgInner, new Border(ImperialThingPalette.BorderCol, 1.0), 0.0),
+                    new RoleGroup(),
+                    Array.Empty<ThingNode>()),
+
+                FixedBoundLabel("ls_idx", ItemState, "slot_label", 60.0, "caption"),
+
+                new BoxNode(
+                    Common("ls_sq_box"),
+                    MakeStyle(direction: new DirectionRow(), width: Px(54.0), minWidth: Px(54.0), alignItems: new ItemAlignCenter(), shrink: 0.0),
+                    EmptyPaint,
+                    new RoleGroup(),
+                    new ThingNode[]
+                    {
+                        BoundLabel("ls_sq_0", ItemState, "squad_badge", "caption_olive", visible: StateBindBool(ItemState, "sq_0")),
+                        BoundLabel("ls_sq_1", ItemState, "squad_badge", "caption_cyan", visible: StateBindBool(ItemState, "sq_1")),
+                        BoundLabel("ls_sq_2", ItemState, "squad_badge", "caption_gold", visible: StateBindBool(ItemState, "sq_2")),
+                        BoundLabel("ls_sq_3", ItemState, "squad_badge", "caption_orange", visible: StateBindBool(ItemState, "sq_3")),
+                        BoundLabel("ls_sq_4", ItemState, "squad_badge", "caption_olive", visible: StateBindBool(ItemState, "sq_4")),
+                        BoundLabel("ls_sq_5", ItemState, "squad_badge", "caption_cyan", visible: StateBindBool(ItemState, "sq_5")),
+                        BoundLabel("ls_sq_m", ItemState, "squad_badge", "caption", visible: StateBindBool(ItemState, "sq_muted"))
+                    }),
+
+                new BoxNode(
+                    Common("ls_name_box"),
+                    MakeStyle(direction: new DirectionRow(), grow: 1.0, shrink: 1.0, basis: Px(0.0), alignItems: new ItemAlignCenter()),
+                    EmptyPaint,
+                    new RoleGroup(),
+                    new ThingNode[]
+                    {
+                        BoundLabel("ls_name_l", ItemState, "name", "body_sm", visible: StateBindBool(ItemState, "name_light")),
+                        BoundLabel("ls_name_w", ItemState, "name", "body_white", visible: StateBindBool(ItemState, "name_white")),
+                        BoundLabel("ls_name_m", ItemState, "name", "body_muted", visible: StateBindBool(ItemState, "name_muted"))
+                    }),
+
+                new BoxNode(
+                    Common("ls_role_box"),
+                    MakeStyle(direction: new DirectionRow(), width: Px(92.0), minWidth: Px(92.0), justifyContent: new ContentAlignEnd(), alignItems: new ItemAlignCenter(), shrink: 0.0),
+                    EmptyPaint,
+                    new RoleGroup(),
+                    new ThingNode[]
+                    {
+                        BoundLabel("ls_role_g", ItemState, "role_badge", "caption_gold", visible: StateBindBool(ItemState, "role_gold")),
+                        BoundLabel("ls_role_c", ItemState, "role_badge", "caption_cyan", visible: StateBindBool(ItemState, "role_cyan")),
+                        BoundLabel("ls_role_m", ItemState, "role_badge", "caption", visible: StateBindBool(ItemState, "role_muted"))
+                    }),
+
+                new BoxNode(
+                    Common("ls_rdy_box"),
+                    MakeStyle(direction: new DirectionRow(), width: Px(72.0), minWidth: Px(72.0), justifyContent: new ContentAlignEnd(), alignItems: new ItemAlignCenter(), shrink: 0.0),
+                    EmptyPaint,
+                    new RoleGroup(),
+                    new ThingNode[]
+                    {
+                        BoundLabel("ls_rdy_ol", ItemState, "ready_badge", "caption_olive", visible: StateBindBool(ItemState, "ready_olive")),
+                        BoundLabel("ls_rdy_or", ItemState, "ready_badge", "caption_orange", visible: StateBindBool(ItemState, "ready_orange")),
+                        BoundLabel("ls_rdy_m", ItemState, "ready_badge", "caption", visible: StateBindBool(ItemState, "ready_muted"))
+                    })
+            });
+
+        var leftCol = new BoxNode(
+            Common("lobby_left_col"),
+            MakeStyle(
+                direction: new DirectionColumn(),
+                gapY: 4.0,
+                grow: 1.35,
+                shrink: 1.0,
+                basis: Px(0.0),
+                alignItems: new ItemAlignStretch()),
+            EmptyPaint,
+            new RoleGroup(),
+            new ThingNode[]
+            {
+                Label("lobby_roster_hdr", "CONTENDER ROSTER (SLOTS 01 – 12)", "caption_orange"),
+                Repeat(
+                    "lobby_slots_repeat",
+                    new RecordsSource(ThingUiLayer.DefaultProviderId, LobbySlotSchema, LobbySlotKeyPrefix),
+                    "key",
+                    slotTemplate),
+                BoundLabel("lobby_roster_summary", st, "roster_summary", "caption_olive")
+            });
+
+        var rightCol = new BoxNode(
+            Common("lobby_right_col"),
+            MakeStyle(
+                direction: new DirectionColumn(),
+                gapY: 8.0,
+                grow: 1.0,
+                shrink: 1.0,
+                basis: Px(0.0),
+                alignItems: new ItemAlignStretch()),
+            EmptyPaint,
+            new RoleGroup(),
+            new ThingNode[]
+            {
+                Label("lobby_cfg_hdr", "DROP ZONE CONFIGURATION", "caption_gold"),
+                Divider("lobby_cfg_div1"),
+
+                Row("lobby_map_row", new ThingNode[]
+                {
+                    FixedLabel("lobby_map_lbl", "MAP", 68.0, "body_muted"),
+                    SelectField("lobby_map", MapOptions, st, "map_val", "lobby_select_map"),
+                }, gap: 8.0, visible: StateBindBool(st, "is_host")),
+
+                Row("lobby_map_ro_row", new ThingNode[]
+                {
+                    FixedLabel("lobby_map_ro_lbl", "MAP", 68.0, "body_muted"),
+                    BoundLabel("lobby_map_ro_val", st, "map_label", "body")
+                }, gap: 8.0, visible: StateBindBool(st, "is_not_host")),
+
+                Row("lobby_seed_row", new ThingNode[]
+                {
+                    FixedLabel("lobby_seed_lbl", "SEED", 68.0, "body_muted"),
+                    TextInputField("lobby_seed", "42", StateBindText(st, "seed_text"), "lobby_submit_seed"),
+                    ImperialButton("lobby_btn_rnd", "RND", "lobby_random_seed", ImperialThingPalette.BorderCol, minHeight: 26.0, textStyle: "button_sm", width: 54.0)
+                }, gap: 8.0, visible: StateBindBool(st, "is_host")),
+
+                Row("lobby_seed_ro_row", new ThingNode[]
+                {
+                    FixedLabel("lobby_seed_ro_lbl", "SEED", 68.0, "body_muted"),
+                    BoundLabel("lobby_seed_ro_val", st, "seed_text", "body")
+                }, gap: 8.0, visible: StateBindBool(st, "is_not_host")),
+
+                Row("lobby_squad_row", new ThingNode[]
+                {
+                    FixedLabel("lobby_squad_lbl", "SQUAD", 68.0, "body_muted"),
+                    SelectField("lobby_squad", SquadOptions, st, "squad_val", "lobby_select_squad")
+                }, gap: 8.0, visible: StateBindBool(st, "is_host")),
+
+                Row("lobby_squad_ro_row", new ThingNode[]
+                {
+                    FixedLabel("lobby_squad_ro_lbl", "SQUAD", 68.0, "body_muted"),
+                    BoundLabel("lobby_squad_ro_val", st, "squad_label", "body")
+                }, gap: 8.0, visible: StateBindBool(st, "is_not_host")),
+
+                Row("lobby_weather_row", new ThingNode[]
+                {
+                    FixedLabel("lobby_weather_lbl", "WEATHER", 68.0, "body_muted"),
+                    SelectField("lobby_weather", WeatherOptions, st, "weather_val", "lobby_select_weather")
+                }, gap: 8.0, visible: StateBindBool(st, "is_host")),
+
+                Row("lobby_weather_ro_row", new ThingNode[]
+                {
+                    FixedLabel("lobby_weather_ro_lbl", "WEATHER", 68.0, "body_muted"),
+                    BoundLabel("lobby_weather_ro_val", st, "weather_label", "body")
+                }, gap: 8.0, visible: StateBindBool(st, "is_not_host")),
+
+                BoundLabel("lobby_weather_telem", st, "weather_summary", "caption_cyan_sm", wrap: true),
+
+                ImperialButton("lobby_btn_apply", "APPLY MAP, SEED & SQUAD", "lobby_apply", ImperialThingPalette.GoldCol, minHeight: 32.0, textStyle: "button_sm", enabled: StateBindBool(st, "is_host"), visible: StateBindBool(st, "is_host")),
+
+                BoundLabel("lobby_auth_host", st, "authority_note", "caption_gold", wrap: true, visible: StateBindBool(st, "is_host")),
+                BoundLabel("lobby_auth_client", st, "authority_note", "caption", wrap: true, visible: StateBindBool(st, "is_not_host")),
+
+                Divider("lobby_cfg_div2"),
+                new BoxNode(Common("lobby_spacer"), MakeStyle(grow: 1.0), EmptyPaint, new RoleGroup(), Array.Empty<ThingNode>()),
+
+                ImperialBoundButton("lobby_btn_switch_sq", st, "switch_squad_text", "lobby_switch_squad", SquadPalette[0], minHeight: 36.0, textStyle: "button_sm", enabled: StateBindBool(st, "can_switch_squad")),
+                ImperialBoundButton("lobby_btn_ready_on", st, "ready_text", "lobby_ready", ImperialThingPalette.OliveCol, minHeight: 40.0, textStyle: "button", enabled: StateBindBool(st, "can_ready"), visible: StateBindBool(st, "ready_on")),
+                ImperialBoundButton("lobby_btn_ready_off", st, "ready_text", "lobby_ready", ImperialThingPalette.CyanCol, minHeight: 40.0, textStyle: "button", enabled: StateBindBool(st, "can_ready"), visible: StateBindBool(st, "ready_off")),
+                ImperialBoundButton("lobby_btn_launch", st, "launch_text", "lobby_launch", ImperialThingPalette.OliveCol, minHeight: 40.0, textStyle: "button", enabled: StateBindBool(st, "is_host"), visible: StateBindBool(st, "show_launch")),
+                ImperialButton("lobby_btn_leave", "LEAVE TO MENU", "lobby_leave", ImperialThingPalette.RedCol, minHeight: 36.0, textStyle: "button_sm")
+            });
+
+        var bodyRow = Row("lobby_body_row", new ThingNode[] { leftCol, rightCol }, gap: 16.0, alignItems: new ItemAlignStretch(), grow: 1.0);
+
+        var panel = ImperialPanel(
+            "lobby_panel",
+            ImperialThingPalette.CyanCol,
+            new ThingNode[]
+            {
+                headerRow,
+                countdownBannerFull,
+                bodyRow,
+                BoundLabel("lobby_net_status", st, "net_status", "caption", wrap: true)
+            },
+            gap: 10.0,
+            padH: 18.0,
+            padV: 16.0,
+            bgAlpha: 235,
+            borderWidth: 2.0,
+            cornerLen: 18.0,
+            width: Px(1030.0),
+            height: Px(660.0));
+
+        var scrim = Col(
+            "lobby_scrim",
+            new ThingNode[] { panel },
+            width: Pct(100.0),
+            height: Pct(100.0),
+            alignItems: new ItemAlignCenter(),
+            justifyContent: new ContentAlignCenter(),
+            paint: new Paint(new Rgba(8, 10, 8, 92), null, 0.0),
+            role: new RoleDialog());
+
+        return new SurfaceDocument(
+            ThingUiLayer.DefaultProviderId,
+            "lobby",
+            version: 1,
+            title: "Pre-Match Orbital Lobby",
+            root: scrim,
+            commands: new[]
+            {
+                Cmd("lobby_select_map", "lobby_map"),
+                Cmd("lobby_select_squad", "lobby_squad"),
+                Cmd("lobby_submit_seed", "lobby_seed"),
+                Cmd("lobby_apply", "lobby_map", "lobby_seed", "lobby_squad"),
+                Cmd("lobby_random_seed"),
+                Cmd("lobby_select_weather", "lobby_weather"),
+                Cmd("lobby_switch_squad"),
+                Cmd("lobby_ready"),
+                Cmd("lobby_launch"),
+                Cmd("lobby_leave")
+            });
     }
 }

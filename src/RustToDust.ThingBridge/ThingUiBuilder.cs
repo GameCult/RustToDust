@@ -59,27 +59,46 @@ public static class ImperialThingPalette
             new("title", ToThingRgba(TextLight), boldFontId, 32f, Bold: true),
             new("subtitle", ToThingRgba(TextMuted), mediumFontId, 11f),
             new("heading", ToThingRgba(TextLight), boldFontId, 16f, Bold: true),
+            new("heading_lg", ToThingRgba(TextLight), boldFontId, 20f, Bold: true),
+            new("heading_lg_cyan", ToThingRgba(CyanCol), boldFontId, 20f, Bold: true),
+            new("heading_xl", ToThingRgba(TextLight), boldFontId, 24f, Bold: true),
             new("heading_orange", ToThingRgba(OrangeCol), boldFontId, 16f, Bold: true),
             new("heading_gold", ToThingRgba(GoldCol), boldFontId, 14f, Bold: true),
             new("heading_cyan", ToThingRgba(CyanCol), boldFontId, 13f, Bold: true),
+            new("heading_cyan_md", ToThingRgba(CyanCol), boldFontId, 14f, Bold: true),
             new("body", ToThingRgba(TextLight), regularFontId, 13f),
+            new("body_sm", ToThingRgba(TextLight), regularFontId, 12f),
+            new("body_white", new ThingRgba(0xFF, 0xFF, 0xFF, 0xFF), regularFontId, 12f),
             new("body_muted", ToThingRgba(TextMuted), regularFontId, 12f),
             new("body_cyan", ToThingRgba(CyanCol), regularFontId, 12f),
             new("body_olive", ToThingRgba(OliveCol), regularFontId, 12f),
+            new("body_gold", ToThingRgba(GoldCol), regularFontId, 12f),
             new("body_orange", ToThingRgba(OrangeCol), regularFontId, 12f),
             new("body_red", ToThingRgba(RedCol), regularFontId, 12f),
             new("caption", ToThingRgba(TextMuted), regularFontId, 11f),
+            new("caption_light", ToThingRgba(TextLight), regularFontId, 11f),
+            new("caption_white", new ThingRgba(0xFF, 0xFF, 0xFF, 0xFF), regularFontId, 11f),
             new("caption_gold", ToThingRgba(GoldCol), mediumFontId, 11f),
             new("caption_muted", ToThingRgba(TextMuted), regularFontId, 10f),
             new("caption_cyan", ToThingRgba(CyanCol), regularFontId, 11f),
+            new("caption_cyan_sm", ToThingRgba(CyanCol), regularFontId, 10f),
             new("caption_olive", ToThingRgba(OliveCol), regularFontId, 11f),
             new("caption_orange", ToThingRgba(OrangeCol), regularFontId, 11f),
             new("caption_red", ToThingRgba(RedCol), regularFontId, 11f),
             new("badge", ToThingRgba(OliveCol), boldFontId, 12f, Bold: true),
             new("badge_olive", ToThingRgba(OliveCol), boldFontId, 12f, Bold: true),
             new("badge_cyan", ToThingRgba(CyanCol), boldFontId, 12f, Bold: true),
+            new("badge_gold", ToThingRgba(GoldCol), boldFontId, 12f, Bold: true),
+            new("badge_orange", ToThingRgba(OrangeCol), boldFontId, 12f, Bold: true),
+            new("badge_red", ToThingRgba(RedCol), boldFontId, 12f, Bold: true),
+            new("badge_muted", ToThingRgba(TextMuted), mediumFontId, 11f),
             new("button", ToThingRgba(TextLight), mediumFontId, 14f, Bold: true),
             new("button_sm", ToThingRgba(TextLight), mediumFontId, 12f, Bold: true),
+            new("button_xs", ToThingRgba(TextLight), mediumFontId, 11f, Bold: true),
+            new("button_active", new ThingRgba(0xFF, 0xFF, 0xFF, 0xFF), boldFontId, 12f, Bold: true),
+            new("button_xs_active", new ThingRgba(0xFF, 0xFF, 0xFF, 0xFF), boldFontId, 11f, Bold: true),
+            new("button_muted", ToThingRgba(TextMuted), mediumFontId, 12f, Bold: false),
+            new("button_xs_muted", ToThingRgba(TextMuted), mediumFontId, 11f, Bold: false),
             new("thing.text", ToThingRgba(TextLight), regularFontId, 13f),
             new("thing.text.placeholder", ToThingRgba(WithAlpha(TextMuted, 165)), regularFontId, 13f),
         ];
@@ -103,6 +122,16 @@ public static class ThingUiBuilder
     public static readonly BoolSource AlwaysVisible = new BoolLiteral(true);
     public static readonly BoolSource AlwaysHidden = new BoolLiteral(false);
     public static readonly BoolSource AlwaysEnabled = new BoolLiteral(true);
+    public static readonly StateSource ItemState = new StateSourceItem();
+
+    public static Rgba BlendRgb(Rgba a, Rgba b, double tA, byte alpha = 255)
+    {
+        double tB = 1.0 - tA;
+        byte r = (byte)Math.Clamp((int)Math.Round(a.R * tA + b.R * tB), 0, 255);
+        byte g = (byte)Math.Clamp((int)Math.Round(a.G * tA + b.G * tB), 0, 255);
+        byte bl = (byte)Math.Clamp((int)Math.Round(a.B * tA + b.B * tB), 0, 255);
+        return new Rgba(r, g, bl, alpha);
+    }
 
     public static Dimension Px(double value) => new DimensionPx(value);
     public static Dimension Pct(double percentPoints) => new DimensionPercent(percentPoints);
@@ -120,14 +149,14 @@ public static class ThingUiBuilder
 
     public static MemberPath Member(string name) => new(new MemberStep[] { new MemberName(name) });
 
-    public static Bind BindMember(StateRef stateRef, string memberName, Format? format = null) =>
-        new(stateRef, Member(memberName), format);
+    public static Bind BindMember(StateSource stateSource, string memberName, Format? format = null) =>
+        new(stateSource, Member(memberName), format);
 
-    public static TextSource StateBindText(StateRef stateRef, string memberName, Format? format = null) =>
-        new TextSourceBound(stateRef, Member(memberName), format);
+    public static TextSource StateBindText(StateSource stateSource, string memberName, Format? format = null) =>
+        new TextSourceBound(stateSource, Member(memberName), format);
 
-    public static BoolSource StateBindBool(StateRef stateRef, string memberName) =>
-        new BoolSourceBound(stateRef, Member(memberName), null);
+    public static BoolSource StateBindBool(StateSource stateSource, string memberName) =>
+        new BoolSourceBound(stateSource, Member(memberName), null);
 
     public static CommandRef CmdRef(string commandId) => new CommandIdRef(commandId);
 
@@ -195,9 +224,11 @@ public static class ThingUiBuilder
         ContentAlign? justifyContent = null,
         double grow = 0.0,
         double shrink = 1.0,
+        Dimension? basis = null,
         Paint? paint = null,
         BoolSource? visible = null,
-        Role? role = null)
+        Role? role = null,
+        Overflow? overflow = null)
     {
         return new BoxNode(
             Common(id, visible),
@@ -210,13 +241,65 @@ public static class ThingUiBuilder
                 height: height,
                 minWidth: minWidth,
                 minHeight: minHeight,
+                overflow: overflow,
                 alignItems: alignItems ?? new ItemAlignStretch(),
                 justifyContent: justifyContent ?? new ContentAlignStart(),
                 grow: grow,
-                shrink: shrink),
+                shrink: shrink,
+                basis: basis),
             paint ?? EmptyPaint,
             role ?? new RoleGroup(),
             children);
+    }
+
+    public static BoxNode ScrollCol(
+        string id,
+        IReadOnlyList<Node> children,
+        double gap = 4.0,
+        Edges? padding = null,
+        Dimension? width = null,
+        Dimension? height = null,
+        Dimension? minHeight = null,
+        double grow = 1.0,
+        Paint? paint = null,
+        BoolSource? visible = null)
+    {
+        return Col(
+            id,
+            children,
+            gap: gap,
+            padding: padding,
+            width: width,
+            height: height,
+            minHeight: minHeight,
+            grow: grow,
+            shrink: 1.0,
+            basis: grow > 0.0 ? Px(0.0) : AutoDim,
+            paint: paint,
+            visible: visible,
+            role: new RoleList(),
+            overflow: new OverflowScroll());
+    }
+
+    public static RepeatNode Repeat(
+        string id,
+        CollectionSource collection,
+        string keyMember,
+        Node template,
+        BoolSource? visible = null)
+    {
+        return new RepeatNode(Common(id, visible), collection, Member(keyMember), template);
+    }
+
+    public static EmbedNode Embed(
+        string id,
+        string slotKind,
+        string slotId,
+        double width,
+        double height,
+        BoolSource? visible = null)
+    {
+        return new EmbedNode(Common(id, visible), slotKind, slotId, width, height);
     }
 
     public static BoxNode Row(
@@ -357,14 +440,35 @@ public static class ThingUiBuilder
 
     public static TextNode BoundLabel(
         string id,
-        StateRef stateRef,
+        StateSource stateSource,
         string memberName,
         string styleToken = "body",
         bool wrap = false,
         int? maxLines = null,
         BoolSource? visible = null)
     {
-        return new TextNode(Common(id, visible), StateBindText(stateRef, memberName), styleToken, wrap, maxLines, selectable: false);
+        return new TextNode(Common(id, visible), StateBindText(stateSource, memberName), styleToken, wrap, maxLines, selectable: false);
+    }
+
+    public static BoxNode FixedBoundLabel(
+        string id,
+        StateSource stateSource,
+        string memberName,
+        double widthPx,
+        string styleToken = "body_muted",
+        BoolSource? visible = null)
+    {
+        return new BoxNode(
+            Common($"{id}_box", visible),
+            MakeStyle(
+                direction: new DirectionRow(),
+                width: Px(widthPx),
+                minWidth: Px(widthPx),
+                alignItems: new ItemAlignCenter(),
+                shrink: 0.0),
+            EmptyPaint,
+            new RoleGroup(),
+            new Node[] { BoundLabel(id, stateSource, memberName, styleToken) });
     }
 
     public static BoxNode FixedLabel(string id, string text, double widthPx, string styleToken = "body_muted")
@@ -403,13 +507,68 @@ public static class ThingUiBuilder
         double minHeight = 36.0,
         string textStyle = "button",
         double grow = 0.0,
-        BoolSource? enabled = null)
+        double? width = null,
+        BoolSource? enabled = null,
+        BoolSource? visible = null)
+    {
+        return ImperialButtonCore(
+            id,
+            LiteralText(text),
+            commandId,
+            accentColor,
+            minHeight,
+            textStyle,
+            grow,
+            width,
+            enabled,
+            visible);
+    }
+
+    public static Node ImperialBoundButton(
+        string id,
+        StateSource stateSource,
+        string textMember,
+        string commandId,
+        Rgba accentColor,
+        double minHeight = 36.0,
+        string textStyle = "button",
+        double grow = 0.0,
+        double? width = null,
+        BoolSource? enabled = null,
+        BoolSource? visible = null)
+    {
+        return ImperialButtonCore(
+            id,
+            StateBindText(stateSource, textMember),
+            commandId,
+            accentColor,
+            minHeight,
+            textStyle,
+            grow,
+            width,
+            enabled,
+            visible);
+    }
+
+    private static Node ImperialButtonCore(
+        string id,
+        TextSource labelSource,
+        string commandId,
+        Rgba accentColor,
+        double minHeight,
+        string textStyle,
+        double grow,
+        double? width,
+        BoolSource? enabled,
+        BoolSource? visible)
     {
         var inner = new BoxNode(
             Common($"{id}_inner"),
             MakeStyle(
                 direction: new DirectionRow(),
                 padding: Pad(10.0, 6.0),
+                width: width.HasValue ? Px(width.Value) : AutoDim,
+                minWidth: width.HasValue ? Px(width.Value) : AutoDim,
                 minHeight: Px(minHeight),
                 alignItems: new ItemAlignCenter(),
                 justifyContent: new ContentAlignCenter(),
@@ -419,10 +578,10 @@ public static class ThingUiBuilder
                 new Border(ImperialThingPalette.WithAlpha(accentColor, 170), 1.5),
                 0.0),
             new RoleGroup(),
-            new Node[] { Label($"{id}_lbl", text, textStyle) });
+            new Node[] { new TextNode(Common($"{id}_lbl"), labelSource, textStyle, wrap: false, maxLines: 1, selectable: false) });
 
         var button = new ButtonNode(
-            Common(id, a11yLabel: LiteralText(text)),
+            Common(id, visible, a11yLabel: labelSource),
             new Node[] { inner },
             CmdRef(commandId),
             enabled ?? AlwaysEnabled);
@@ -430,7 +589,82 @@ public static class ThingUiBuilder
         if (grow > 0.0)
         {
             return new BoxNode(
-                Common($"{id}_slot"),
+                Common($"{id}_slot", visible),
+                MakeStyle(
+                    direction: new DirectionColumn(),
+                    alignItems: new ItemAlignStretch(),
+                    grow: grow,
+                    shrink: 1.0,
+                    basis: Px(0.0)),
+                EmptyPaint,
+                new RoleGroup(),
+                new Node[] { button });
+        }
+
+        return button;
+    }
+
+    public static Node SegmentedButton(
+        string id,
+        string text,
+        string commandId,
+        Rgba accentColor,
+        BoolSource isSelected,
+        BoolSource isUnselected,
+        double minHeight = 32.0,
+        string activeTextStyle = "button_active",
+        string inactiveTextStyle = "button_muted",
+        double grow = 1.0,
+        double? width = null,
+        BoolSource? enabled = null,
+        BoolSource? visible = null)
+    {
+        var activeBox = new BoxNode(
+            Common($"{id}_on", isSelected),
+            MakeStyle(
+                direction: new DirectionRow(),
+                padding: Pad(8.0, 5.0),
+                width: width.HasValue ? Px(width.Value) : AutoDim,
+                minWidth: width.HasValue ? Px(width.Value) : AutoDim,
+                minHeight: Px(minHeight),
+                alignItems: new ItemAlignCenter(),
+                justifyContent: new ContentAlignCenter(),
+                grow: 1.0),
+            new Paint(
+                BlendRgb(accentColor, ImperialThingPalette.BgPressed, 0.24),
+                new Border(accentColor, 2.0),
+                0.0),
+            new RoleGroup(),
+            new Node[] { Label($"{id}_lbl_on", text, activeTextStyle) });
+
+        var inactiveBox = new BoxNode(
+            Common($"{id}_off", isUnselected),
+            MakeStyle(
+                direction: new DirectionRow(),
+                padding: Pad(8.0, 5.0),
+                width: width.HasValue ? Px(width.Value) : AutoDim,
+                minWidth: width.HasValue ? Px(width.Value) : AutoDim,
+                minHeight: Px(minHeight),
+                alignItems: new ItemAlignCenter(),
+                justifyContent: new ContentAlignCenter(),
+                grow: 1.0),
+            new Paint(
+                ImperialThingPalette.BgInner,
+                new Border(ImperialThingPalette.BorderCol, 1.0),
+                0.0),
+            new RoleGroup(),
+            new Node[] { Label($"{id}_lbl_off", text, inactiveTextStyle) });
+
+        var button = new ButtonNode(
+            Common(id, visible, a11yLabel: LiteralText(text)),
+            new Node[] { activeBox, inactiveBox },
+            CmdRef(commandId),
+            enabled ?? AlwaysEnabled);
+
+        if (grow > 0.0)
+        {
+            return new BoxNode(
+                Common($"{id}_slot", visible),
                 MakeStyle(
                     direction: new DirectionColumn(),
                     alignItems: new ItemAlignStretch(),
@@ -450,7 +684,8 @@ public static class ThingUiBuilder
         string placeholder,
         TextSource initial,
         string submitCommandId,
-        double minHeight = 28.0)
+        double minHeight = 24.0,
+        double? width = null)
     {
         var input = new TextInputNode(
             Common(inputId),
@@ -464,12 +699,14 @@ public static class ThingUiBuilder
             Common($"{inputId}_wrap"),
             MakeStyle(
                 direction: new DirectionColumn(),
+                width: width.HasValue ? Px(width.Value) : AutoDim,
+                minWidth: width.HasValue ? Px(width.Value) : AutoDim,
                 minHeight: Px(minHeight),
                 alignItems: new ItemAlignStretch(),
                 justifyContent: new ContentAlignCenter(),
-                grow: 1.0,
-                shrink: 1.0,
-                basis: Px(0.0)),
+                grow: width.HasValue ? 0.0 : 1.0,
+                shrink: width.HasValue ? 0.0 : 1.0,
+                basis: width.HasValue ? AutoDim : Px(0.0)),
             new Paint(ImperialThingPalette.BgInner, null, 0.0),
             new RoleGroup(),
             new Node[] { input });
@@ -478,27 +715,30 @@ public static class ThingUiBuilder
     public static BoxNode SelectField(
         string selectId,
         IReadOnlyList<SelectOption> options,
-        StateRef stateRef,
+        StateSource stateSource,
         string valueMember,
         string onChangeCommandId,
-        double minHeight = 28.0)
+        double minHeight = 24.0,
+        double? width = null)
     {
         var select = new SelectNode(
             Common(selectId),
             new LiteralOptions(options),
-            BindMember(stateRef, valueMember),
+            BindMember(stateSource, valueMember),
             CmdRef(onChangeCommandId));
 
         return new BoxNode(
             Common($"{selectId}_wrap"),
             MakeStyle(
                 direction: new DirectionColumn(),
+                width: width.HasValue ? Px(width.Value) : AutoDim,
+                minWidth: width.HasValue ? Px(width.Value) : AutoDim,
                 minHeight: Px(minHeight),
                 alignItems: new ItemAlignStretch(),
                 justifyContent: new ContentAlignCenter(),
-                grow: 1.0,
-                shrink: 1.0,
-                basis: Px(0.0)),
+                grow: width.HasValue ? 0.0 : 1.0,
+                shrink: width.HasValue ? 0.0 : 1.0,
+                basis: width.HasValue ? AutoDim : Px(0.0)),
             new Paint(ImperialThingPalette.BgInner, null, 0.0),
             new RoleGroup(),
             new Node[] { select });

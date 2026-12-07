@@ -27,6 +27,7 @@
     <Compile Include="..\..\client\InputBindings.cs" Link="Client\InputBindings.cs" />
     <Compile Include="..\..\client\Ansi104KeyboardLayout.cs" Link="Client\Ansi104KeyboardLayout.cs" />
     <Compile Include="..\..\client\InputLabelPlacer.cs" Link="Client\InputLabelPlacer.cs" />
+    <Compile Include="..\..\client\SettingsSurfaceBuilder.cs" Link="Client\SettingsSurfaceBuilder.cs" />
     <Compile Include="..\..\client\TerrainQuadtree.cs" Link="Client\TerrainQuadtree.cs" />
     <Compile Include="..\..\client\GroundCoverLayout.cs" Link="Client\GroundCoverLayout.cs" />
     <Compile Include="..\..\client\TerrainPbrCodec.cs" Link="Client\TerrainPbrCodec.cs" />

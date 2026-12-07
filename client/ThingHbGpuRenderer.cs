@@ -16,6 +16,8 @@ public sealed class ThingHbGpuRenderer
 
     private readonly Dictionary<uint, (float Wght, float Wdth, float Slnt)> _fontAxes = new();
     private readonly Stack<(Rect2 Rect, uint MinPacked, uint MaxPacked)> _clipStack = new(16);
+    private float[] _yShiftScratch = Array.Empty<float>();
+    private float[] _clipHScratch = Array.Empty<float>();
 
     public void RegisterFontAxes(uint thingFontId, float wght, float wdth = 100f, float slnt = 0f)
     {
@@ -42,16 +44,21 @@ public sealed class ThingHbGpuRenderer
         ThingPoint[] points = frame.Points;
         int upem = canvas.Fonts.GetMetrics(HbGpuCanvas.DefaultFontId).Upem;
 
+        ComputeSingleLineControlCentering(commands, glyphs, out Span<float> yShifts, out Span<float> clipHOverrides);
+
         for (int i = 0; i < commands.Length; i++)
         {
             ref readonly ThingCmd cmd = ref commands[i];
+            float yShift = yShifts[i];
             var (curClipRect, clipMin, clipMax) = _clipStack.Peek();
 
             switch (cmd.Kind)
             {
                 case ThingNative.CmdClipPush:
                 {
-                    var next = new Rect2(cmd.X, cmd.Y, MathF.Max(0f, cmd.W), MathF.Max(0f, cmd.H));
+                    float clipY = cmd.Y + yShift;
+                    float clipH = clipHOverrides[i] > 0f ? clipHOverrides[i] : MathF.Max(0f, cmd.H);
+                    var next = new Rect2(cmd.X, clipY, MathF.Max(0f, cmd.W), clipH);
                     Rect2 intersected = curClipRect.Intersection(next);
                     HbGpuCommandWriter.PackClipRect(
                         intersected.Position.X,
@@ -80,13 +87,14 @@ public sealed class ThingHbGpuRenderer
                         break;
                     }
                     Color col = ToColor(cmd.Color);
+                    float y = cmd.Y + yShift;
                     if (cmd.RadiusOrSize <= 0.5f)
                     {
-                        canvas.DrawRectFilled(cmd.X, cmd.Y, cmd.W, cmd.H, col, clipMin, clipMax);
+                        canvas.DrawRectFilled(cmd.X, y, cmd.W, cmd.H, col, clipMin, clipMax);
                     }
                     else
                     {
-                        DrawRoundedRectFilled(canvas, cmd.X, cmd.Y, cmd.W, cmd.H, cmd.RadiusOrSize, col, clipMin, clipMax);
+                        DrawRoundedRectFilled(canvas, cmd.X, y, cmd.W, cmd.H, cmd.RadiusOrSize, col, clipMin, clipMax);
                     }
                     break;
                 }
@@ -144,7 +152,7 @@ public sealed class ThingHbGpuRenderer
                             canvas.Writer.DrawBlob(
                                 blob,
                                 cmd.X + g.X,
-                                cmd.Y + g.Y,
+                                cmd.Y + yShift + g.Y,
                                 scale, 0f,
                                 0f, -scale,
                                 0f, 0f,
@@ -213,6 +221,130 @@ public sealed class ThingHbGpuRenderer
         }
 
         canvas.EndFrameAndSubmit();
+    }
+
+    private void ComputeSingleLineControlCentering(
+        ThingCmd[] commands,
+        ThingGlyph[] glyphs,
+        out Span<float> yShifts,
+        out Span<float> clipHOverrides)
+    {
+        int n = commands.Length;
+        if (_yShiftScratch.Length < n)
+        {
+            _yShiftScratch = new float[Math.Max(64, n)];
+            _clipHScratch = new float[Math.Max(64, n)];
+        }
+
+        yShifts = _yShiftScratch.AsSpan(0, n);
+        clipHOverrides = _clipHScratch.AsSpan(0, n);
+        yShifts.Clear();
+        clipHOverrides.Clear();
+
+        for (int i = 0; i < n; i++)
+        {
+            ref readonly ThingCmd rect = ref commands[i];
+            if (rect.Kind != ThingNative.CmdStrokeRect ||
+                rect.StrokeWidth != 1f ||
+                rect.RadiusOrSize != 0f ||
+                rect.H < 20f || rect.H > 32f)
+            {
+                continue;
+            }
+
+            int next = i + 1;
+            int extraStrokes = 0;
+            while (next < n && extraStrokes < 2 &&
+                   commands[next].Kind == ThingNative.CmdStrokeRect &&
+                   commands[next].StrokeWidth == 1f &&
+                   commands[next].RadiusOrSize == 0f &&
+                   MathF.Abs(commands[next].X - rect.X) < 0.1f &&
+                   MathF.Abs(commands[next].Y - rect.Y) < 0.1f &&
+                   MathF.Abs(commands[next].W - rect.W) < 0.1f &&
+                   MathF.Abs(commands[next].H - rect.H) < 0.1f)
+            {
+                next++;
+                extraStrokes++;
+            }
+
+            if (next >= n)
+            {
+                continue;
+            }
+
+            ref readonly ThingCmd probe = ref commands[next];
+            if (probe.Kind == ThingNative.CmdText &&
+                probe.Len1 > 0 &&
+                probe.Off1 + probe.Len1 <= (uint)glyphs.Length &&
+                MathF.Abs(probe.X - (rect.X + 2f)) < 0.5f &&
+                MathF.Abs(probe.Y - (rect.Y + 2f)) < 0.5f)
+            {
+                float baseline = probe.Y + glyphs[probe.Off1].Y;
+                float desired = rect.Y + rect.H * 0.5f + probe.RadiusOrSize * 0.35f;
+                yShifts[next] = Math.Clamp(desired - baseline, -2f, 4.5f);
+                i = next;
+                continue;
+            }
+
+            if (probe.Kind == ThingNative.CmdClipPush &&
+                probe.RadiusOrSize == 0f &&
+                MathF.Abs(probe.X - (rect.X + 2f)) < 0.25f &&
+                MathF.Abs(probe.Y - (rect.Y + 2f)) < 0.25f &&
+                MathF.Abs(probe.W - (rect.W - 4f)) < 0.25f &&
+                MathF.Abs(probe.H - (rect.H - 4f)) < 0.25f)
+            {
+                int depth = 1;
+                int popIdx = -1;
+                float? shift = null;
+                int textLines = 0;
+
+                for (int k = next + 1; k < n; k++)
+                {
+                    ref readonly ThingCmd inner = ref commands[k];
+                    if (inner.Kind == ThingNative.CmdClipPush)
+                    {
+                        depth++;
+                    }
+                    else if (inner.Kind == ThingNative.CmdClipPop)
+                    {
+                        depth--;
+                        if (depth == 0)
+                        {
+                            popIdx = k;
+                            break;
+                        }
+                    }
+                    else if (inner.Kind == ThingNative.CmdText && inner.Len1 > 0 && inner.Off1 + inner.Len1 <= (uint)glyphs.Length)
+                    {
+                        textLines++;
+                        if (!shift.HasValue)
+                        {
+                            float baseline = inner.Y + glyphs[inner.Off1].Y;
+                            float desired = rect.Y + rect.H * 0.5f + inner.RadiusOrSize * 0.35f;
+                            shift = Math.Clamp(desired - baseline, -2f, 4.5f);
+                        }
+                    }
+                    else if (inner.Kind == ThingNative.CmdFillRect && !shift.HasValue && inner.H < rect.H - 4f && inner.W <= 4f)
+                    {
+                        shift = Math.Clamp((rect.H - inner.H) * 0.5f - (inner.Y - rect.Y), -2f, 4.5f);
+                    }
+                }
+
+                if (popIdx > next && textLines <= 1 && shift.HasValue && MathF.Abs(shift.Value) > 0.05f)
+                {
+                    yShifts[next] = -1f;
+                    clipHOverrides[next] = rect.H - 2f;
+                    for (int k = next + 1; k < popIdx; k++)
+                    {
+                        if (commands[k].Kind == ThingNative.CmdText || commands[k].Kind == ThingNative.CmdFillRect)
+                        {
+                            yShifts[k] = shift.Value;
+                        }
+                    }
+                    i = popIdx;
+                }
+            }
+        }
     }
 
     private static Color ToColor(ThingRgba c) =>

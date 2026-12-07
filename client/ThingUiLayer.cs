@@ -11,7 +11,7 @@ namespace RustToDust.Client;
 /// <summary>
 /// Shared Godot <see cref="CanvasLayer"/> owning the single <see cref="ThingHostSession"/>,
 /// overlay <see cref="HbGpuCanvas"/>, input/focus/clipboard bridge, and command dispatch for all
-/// Thing 2 UI surfaces (<c>Layer = 21</c> during Cut 14c-1).
+/// Thing 2 UI surfaces (<c>Layer = 20</c>).
 /// </summary>
 public sealed partial class ThingUiLayer : CanvasLayer
 {
@@ -31,6 +31,8 @@ public sealed partial class ThingUiLayer : CanvasLayer
         public required string SurfaceKey { get; init; }
         public required Func<CommandInvocation, CommandResult> CommandHandler { get; init; }
         public Action<string, string>? TextInputBlurred { get; init; }
+        public Action<string, string, Rect2, HbGpuCanvas, uint, uint>? EmbedHandler { get; init; }
+        public Func<InputEvent, bool>? EmbedPointerInputHandler { get; init; }
     }
 
     private sealed partial class ThingInputControl : Control
@@ -94,20 +96,23 @@ public sealed partial class ThingUiLayer : CanvasLayer
     private string? _pendingSurfaceKey;
     private bool _pendingIsModal = true;
     private bool _pendingDraftReset;
+    private bool _pendingClearFocus;
 
     private bool _wasImeActive;
     private string _lastImeNode = string.Empty;
     private string _lastImeText = string.Empty;
+    private string _lastLoggedDiagSignature = string.Empty;
     private uint _lastCursorShape = ThingNative.CursorDefault;
     private int _pointerButtonsDown;
     private bool _nonModalPointerCaptured;
+    private bool _embedPointerCaptured;
     private Vector2 _lastViewport = new(1280f, 720f);
     private float _lastScale = 1f;
     private bool _disposed;
 
     public ThingUiLayer()
     {
-        Layer = 21;
+        Layer = 20;
         Visible = false;
     }
 
@@ -135,6 +140,8 @@ public sealed partial class ThingUiLayer : CanvasLayer
     public string LiveImeText => IsTextInputFocused ? _lastFrame.Ime.Text : string.Empty;
     public HbGpuCanvas OverlayCanvas => _canvas;
     public ThingFrameResult LastFrame => _lastFrame;
+    public ThingDecodedDiagnostic[] LastFrameDiagnostics => _lastFrame.Diagnostics;
+    public int LastFrameDiagnosticsCount => _lastFrame.Diagnostics.Length;
 
     public bool IsSurfaceActive(string surfaceKey) =>
         string.Equals(ActiveSurfaceKey, surfaceKey, StringComparison.Ordinal);
@@ -190,7 +197,9 @@ public sealed partial class ThingUiLayer : CanvasLayer
     public void RegisterSurface(
         SurfaceDocument doc,
         Func<CommandInvocation, CommandResult> handler,
-        Action<string, string>? onTextInputBlurred = null)
+        Action<string, string>? onTextInputBlurred = null,
+        Action<string, string, Rect2, HbGpuCanvas, uint, uint>? onEmbed = null,
+        Func<InputEvent, bool>? onEmbedPointerInput = null)
     {
         EnsureHostInitialized();
         _surfaces[doc.RecordKey] = new SurfaceRegistration
@@ -199,7 +208,9 @@ public sealed partial class ThingUiLayer : CanvasLayer
             ProviderId = doc.ProviderId,
             SurfaceKey = doc.RecordKey,
             CommandHandler = handler,
-            TextInputBlurred = onTextInputBlurred
+            TextInputBlurred = onTextInputBlurred,
+            EmbedHandler = onEmbed,
+            EmbedPointerInputHandler = onEmbedPointerInput
         };
         _host!.AdmitSurface(doc);
         _dirty = true;
@@ -210,6 +221,40 @@ public sealed partial class ThingUiLayer : CanvasLayer
         EnsureHostInitialized();
         _host!.AdmitStateArray(providerId, schemaId, key, writeArray);
         _dirty = true;
+    }
+
+    public void PurgeRecords(string providerId, string schemaId)
+    {
+        EnsureHostInitialized();
+        _host!.PurgeRecords(providerId, schemaId);
+        _dirty = true;
+    }
+
+    public void MarkDirty()
+    {
+        _dirty = true;
+    }
+
+    public bool TryGetLastEmbedRect(string slotKind, string slotId, out Rect2 rect)
+    {
+        ThingCmd[] cmds = _lastFrame.Commands;
+        for (int i = 0; i < cmds.Length; i++)
+        {
+            ref readonly ThingCmd c = ref cmds[i];
+            if (c.Kind == ThingNative.CmdEmbed)
+            {
+                string kind = _lastFrame.ReadSpanUtf8(c.Off1, c.Len1);
+                string id = _lastFrame.ReadSpanUtf8(c.Off2, c.Len2);
+                if (string.Equals(kind, slotKind, StringComparison.Ordinal) &&
+                    string.Equals(id, slotId, StringComparison.Ordinal))
+                {
+                    rect = new Rect2(c.X, c.Y, c.W, c.H);
+                    return true;
+                }
+            }
+        }
+        rect = default;
+        return false;
     }
 
     public void ShowSurface(string providerId, string surfaceKey, bool isModal = true)
@@ -284,6 +329,7 @@ public sealed partial class ThingUiLayer : CanvasLayer
         _activeSurfaceKey = surfaceKey;
         _activeIsModal = isModal;
         _nonModalPointerCaptured = false;
+        _embedPointerCaptured = false;
         _pointerButtonsDown = 0;
 
         _host!.ShowSurface(providerId, surfaceKey);
@@ -322,11 +368,14 @@ public sealed partial class ThingUiLayer : CanvasLayer
         _activeSurfaceKey = null;
         _activeIsModal = false;
         _pendingDraftReset = false;
+        _pendingClearFocus = false;
         _nonModalPointerCaptured = false;
+        _embedPointerCaptured = false;
         _pointerButtonsDown = 0;
         _wasImeActive = false;
         _lastImeNode = string.Empty;
         _lastImeText = string.Empty;
+        _lastLoggedDiagSignature = string.Empty;
         _lastFrame = ThingFrameResult.Empty;
 
         if (_host is not null && !_host.IsDisposed)
@@ -390,24 +439,40 @@ public sealed partial class ThingUiLayer : CanvasLayer
         _lastImeNode = frame.Ime.Active ? frame.Ime.Node : string.Empty;
         _lastImeText = frame.Ime.Active ? frame.Ime.Text : string.Empty;
         UpdatePanelBoundsCache(reg.SurfaceKey, frame);
+        LogFrameDiagnostics(reg.SurfaceKey, frame);
         SyncCursorShape(frame.CursorShape);
 
         if (_canvas is not null && IsInsideTree())
         {
-            _renderer.Render(frame, _canvas, vpW, vpH);
+            _renderer.Render(frame, _canvas, vpW, vpH, reg.EmbedHandler);
         }
     }
 
     public void ClearFocus()
     {
-        if (_host is null || _host.IsDisposed)
+        if (_host is null || _host.IsDisposed || _activeSurfaceKey is null)
+        {
+            return;
+        }
+        if (_inCommandDispatch)
+        {
+            _pendingClearFocus = true;
+            return;
+        }
+        ExecuteClearFocus();
+    }
+
+    private void ExecuteClearFocus()
+    {
+        _pendingClearFocus = false;
+        if (_host is null || _host.IsDisposed || _activeSurfaceKey is null)
         {
             return;
         }
         FlushActiveTextInputBlur();
-        _host.PushFocus(false);
-        _host.PushFocus(true);
+        _host.ClearFocus();
         _dirty = true;
+        PumpNow();
     }
 
     public Rect2 GetPanelBoundsHint(string surfaceKey, Rect2 fallback = default)
@@ -562,6 +627,12 @@ public sealed partial class ThingUiLayer : CanvasLayer
             }
         }
 
+        if (_pendingClearFocus)
+        {
+            ExecuteClearFocus();
+            return;
+        }
+
         if (_pendingDraftReset && _pointerButtonsDown == 0)
         {
             ExecuteResetActiveSurfaceDrafts();
@@ -570,11 +641,14 @@ public sealed partial class ThingUiLayer : CanvasLayer
 
         _lastFrame = frame;
         UpdatePanelBoundsCache(surfaceBefore, frame);
+        LogFrameDiagnostics(surfaceBefore, frame);
         SyncCursorShape(frame.CursorShape);
 
         if (_canvas is not null && IsInsideTree())
         {
-            _renderer.Render(frame, _canvas, vpW, vpH);
+            Action<string, string, Rect2, HbGpuCanvas, uint, uint>? onEmbed =
+                _surfaces.TryGetValue(surfaceBefore, out var embedReg) ? embedReg.EmbedHandler : null;
+            _renderer.Render(frame, _canvas, vpW, vpH, onEmbed);
         }
     }
 
@@ -593,6 +667,24 @@ public sealed partial class ThingUiLayer : CanvasLayer
         if (_surfaces.TryGetValue(surface, out var reg) && reg.TextInputBlurred is not null)
         {
             reg.TextInputBlurred(node, text);
+        }
+    }
+
+    private void LogFrameDiagnostics(string surfaceKey, ThingFrameResult frame)
+    {
+        ThingDecodedDiagnostic[] diags = frame.Diagnostics;
+        if (diags.Length == 0)
+        {
+            _lastLoggedDiagSignature = string.Empty;
+            return;
+        }
+
+        ref readonly ThingDecodedDiagnostic first = ref diags[0];
+        string sig = $"{surfaceKey}|{diags.Length}|{first.Code}|{first.Node}|{first.Detail}";
+        if (!string.Equals(sig, _lastLoggedDiagSignature, StringComparison.Ordinal))
+        {
+            _lastLoggedDiagSignature = sig;
+            GD.PushError($"ThingUiLayer[{surfaceKey}] diagnostics ({diags.Length}): code={first.Code} node={first.Node ?? "-"} detail={first.Detail}");
         }
     }
 
@@ -683,6 +775,7 @@ public sealed partial class ThingUiLayer : CanvasLayer
         {
             return;
         }
+        _embedPointerCaptured = false;
         _host.PushPointerCancel();
         _dirty = true;
     }
@@ -692,6 +785,36 @@ public sealed partial class ThingUiLayer : CanvasLayer
         if (_host is null || _host.IsDisposed || _activeSurfaceKey is null || !_activeIsModal)
         {
             return false;
+        }
+
+        if (_surfaces.TryGetValue(_activeSurfaceKey, out var activeReg) &&
+            activeReg.EmbedPointerInputHandler is not null &&
+            (@event is InputEventMouseMotion || @event is InputEventMouseButton))
+        {
+            bool allowEmbedRoute = _embedPointerCaptured ||
+                (_pointerButtonsDown == 0 &&
+                 (@event is InputEventMouseMotion || (@event is InputEventMouseButton mbEmb && mbEmb.Pressed)));
+
+            if (allowEmbedRoute && activeReg.EmbedPointerInputHandler(@event))
+            {
+                if (@event is InputEventMouseButton mbConsumed &&
+                    mbConsumed.ButtonIndex is not (MouseButton.WheelUp or MouseButton.WheelDown or MouseButton.WheelLeft or MouseButton.WheelRight))
+                {
+                    _embedPointerCaptured = mbConsumed.Pressed;
+                }
+                if (@event is InputEventMouseMotion motion)
+                {
+                    _host.PushPointerMove(motion.Position.X, motion.Position.Y, MapModifiers(motion));
+                }
+                _dirty = true;
+                PumpNow();
+                return true;
+            }
+
+            if (@event is InputEventMouseButton mbPass && !mbPass.Pressed)
+            {
+                _embedPointerCaptured = false;
+            }
         }
 
         switch (@event)
@@ -716,6 +839,22 @@ public sealed partial class ThingUiLayer : CanvasLayer
         if (_host is null || _host.IsDisposed || _activeSurfaceKey is null)
         {
             return false;
+        }
+
+        if (_surfaces.TryGetValue(_activeSurfaceKey, out var activeReg) &&
+            activeReg.EmbedPointerInputHandler is not null &&
+            (@event is InputEventMouseMotion || @event is InputEventMouseButton))
+        {
+            if (activeReg.EmbedPointerInputHandler(@event))
+            {
+                if (@event is InputEventMouseMotion motion)
+                {
+                    _host.PushPointerMove(motion.Position.X, motion.Position.Y, MapModifiers(motion));
+                }
+                _dirty = true;
+                PumpNow();
+                return true;
+            }
         }
 
         switch (@event)
