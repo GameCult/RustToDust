@@ -321,6 +321,7 @@ public partial class Main : Node3D
         };
         _settingsOverlay.BackRequested += CloseSettings;
         AddChild(_settingsOverlay);
+        _settingsOverlay.BindThingUi(_thingUi);
 
         _serverBrowser = new ServerBrowser { Name = "ServerBrowser" };
         _serverBrowser.JoinRequested += OnBrowserJoinRequested;
@@ -332,10 +333,12 @@ public partial class Main : Node3D
         };
         _serverBrowser.BackRequested += () => SetScreenMode(ClientScreenMode.MainMenu);
         AddChild(_serverBrowser);
+        _serverBrowser.BindThingUi(_thingUi);
 
         _lobbyScreen = new LobbyScreen { Name = "LobbyScreen" };
         _lobbyScreen.LeaveRequested += ReturnToMainMenu;
         AddChild(_lobbyScreen);
+        _lobbyScreen.BindThingUi(_thingUi);
 
         var reticleShader = new Shader
         {
@@ -2271,7 +2274,7 @@ public partial class Main : Node3D
             || _settingsOverlay.IsTextInputFocused
             || _mainMenu.IsTextInputFocused
             || _serverBrowser.IsTextInputFocused
-            || GetViewport()?.GuiGetFocusOwner() is LineEdit;
+            || _lobbyScreen.IsTextInputFocused;
         bool isDiscretePress = @event is InputEventKey { Pressed: true, Echo: false }
             || @event is InputEventMouseButton { Pressed: true };
         if (!isTextEditing && isDiscretePress && GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.FullscreenToggle, @event))
@@ -2335,7 +2338,6 @@ public partial class Main : Node3D
             !_thingUi.IsTextInputFocused &&
             !_hud.IsUiTextInputFocused &&
             !_settingsOverlay.IsTextInputFocused &&
-            GetViewport()?.GuiGetFocusOwner() is not LineEdit &&
             GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.NetworkOverlay, @event))
         {
             if (_killShotCam.NotifyPlayerInput(KillCamInputKind.KeyOrButton, 0f, _realElapsedSeconds))

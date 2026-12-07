@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
+using GameCult.Thing.Contract;
 using Godot;
+using RustToDust.HbGpu;
+using RustToDust.ThingBridge;
 
 namespace RustToDust.Client;
 
@@ -8,21 +11,15 @@ namespace RustToDust.Client;
 /// Aetheria-inspired visual ANSI-104 keyboard + 5-button mouse input configurator.
 /// Supports live key-press highlighting, rainbow HSV action color-coding, collision-free
 /// floating callouts with angled leader lines, category filtering, search, dual click-to-capture
-/// and drag-and-drop rebinding, conflict displacement feedback, and reset-to-defaults.
+/// and drag-and-drop rebinding, conflict displacement feedback, and reset-to-defaults —
+/// rendered directly onto the shared Thing <see cref="HbGpuCanvas"/> inside <see cref="EmbedNode"/>.
 /// </summary>
-public sealed partial class ControlsInputPane : VBoxContainer
+public sealed class ControlsInputPane : IDisposable
 {
+    public const int MaxUnassignedChips = 7;
+
     private readonly InputBindings _bindings;
     private readonly bool _persistChanges;
-
-    private readonly Button[] _catButtons = new Button[5];
-    private LineEdit _searchEdit = null!;
-    private Label _statusBanner = null!;
-    private Button _cancelCaptureBtn = null!;
-    private Button _unbindCaptureBtn = null!;
-    private HBoxContainer _unassignedRow = null!;
-    private Label _unassignedTitle = null!;
-    private Control _diagramControl = null!;
 
     private int _activeCategoryFilter = -1; // -1 = ALL, 0..3 = InputActionCategory
     private string _searchQuery = string.Empty;
@@ -46,30 +43,70 @@ public sealed partial class ControlsInputPane : VBoxContainer
     private float _wheelUpFlash;
     private float _wheelDownFlash;
 
-    // Cached layout metrics for mapping between unit coords and local _diagramControl pixels
+    // Cached layout metrics for mapping between unit coords and screen pixels inside EmbedNode rect
+    private Rect2 _lastDiagramRect;
     private float _unitScale = 24f;
     private Vector2 _originPx = Vector2.Zero;
+
+    private string _statusText = "Click any key or callout badge to rebind (Right-click for Secondary)  •  Drag badge or key to assign";
+    private int _statusColorKind; // 0=muted, 1=cyan, 2=gold, 3=red
+    private bool _disposed;
 
     public ControlsInputPane(InputBindings bindings, bool persistChanges = true)
     {
         _bindings = bindings ?? throw new ArgumentNullException(nameof(bindings));
         _persistChanges = persistChanges;
-        Name = "ControlsInputPane";
-        SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        SizeFlagsVertical = SizeFlags.ExpandFill;
-        AddThemeConstantOverride("separation", 8);
-
-        BuildUi();
         _bindings.Changed += OnBindingsChanged;
         RecomputeLayout();
     }
 
+    public event Action? StateChanged;
+
     public bool IsListeningForCapture => _listeningAction.HasValue;
-    public bool IsSearchFocused => _searchEdit is not null && _searchEdit.HasFocus();
-    public void ReleaseSearchFocus() => _searchEdit?.ReleaseFocus();
+    public int ActiveCategoryFilter => _activeCategoryFilter;
+    public string SearchQuery => _searchQuery;
+    public string StatusText => _statusText;
+    public int StatusColorKind => _statusColorKind;
     public int ActivePlacedLabelCount => _layout?.PlacedLabels.Count ?? 0;
     public int UnassignedActionCount => _layout?.UnassignedActions.Count ?? 0;
-    public Vector2 DiagramSize => _diagramControl?.Size ?? Vector2.Zero;
+    public Vector2 DiagramSize => _lastDiagramRect.Size;
+
+    public string GetUnassignedSummaryText()
+    {
+        if (_layout.UnassignedActions.Count == 0)
+        {
+            return _activeCategoryFilter < 0 && string.IsNullOrEmpty(_searchQuery)
+                ? $"All {InputActionCatalog.All.Count} actions bound  •  Click key/badge or drag-and-drop to rebind"
+                : $"Showing {_layout.PlacedLabels.Count} filtered bound actions";
+        }
+        return $"UNASSIGNED ({_layout.UnassignedActions.Count}):";
+    }
+
+    public bool TryGetUnassignedChip(int index, out string text)
+    {
+        if (_layout is not null && index >= 0 && index < Math.Min(MaxUnassignedChips, _layout.UnassignedActions.Count))
+        {
+            text = _layout.UnassignedActions[index].DisplayText;
+            return true;
+        }
+        text = string.Empty;
+        return false;
+    }
+
+    public string GetOverflowUnassignedText()
+    {
+        int total = _layout?.UnassignedActions.Count ?? 0;
+        return total > MaxUnassignedChips ? $"+{total - MaxUnassignedChips} more" : string.Empty;
+    }
+
+    public void ActivateUnassignedChip(int index)
+    {
+        if (_layout is null || index < 0 || index >= _layout.UnassignedActions.Count)
+        {
+            return;
+        }
+        BeginCapture(_layout.UnassignedActions[index].ActionId, InputBindings.SlotPrimary);
+    }
 
     public bool HasAnyLabelOverlap()
     {
@@ -88,20 +125,16 @@ public sealed partial class ControlsInputPane : VBoxContainer
         return false;
     }
 
-    public override void _ExitTree()
+    public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
         _bindings.Changed -= OnBindingsChanged;
     }
 
-    public override void _Process(double delta)
+    public void Tick(float dt)
     {
-        if (!IsVisibleInTree())
-        {
-            return;
-        }
-
         bool needsRedraw = false;
-        float dt = (float)delta;
         if (_wheelUpFlash > 0f)
         {
             _wheelUpFlash = MathF.Max(0f, _wheelUpFlash - dt);
@@ -112,25 +145,18 @@ public sealed partial class ControlsInputPane : VBoxContainer
             _wheelDownFlash = MathF.Max(0f, _wheelDownFlash - dt);
             needsRedraw = true;
         }
-
         if (needsRedraw)
         {
-            _diagramControl.QueueRedraw();
+            StateChanged?.Invoke();
         }
     }
 
     /// <summary>
-    /// Called from <see cref="SettingsOverlay"/> / <see cref="Main._Input"/> while Settings is open.
+    /// Called from <see cref="SettingsOverlay"/> / <see cref="Main._Input"/> while Controls is open.
     /// Tracks live pressed keys/buttons for diagram highlight, and consumes input when Listening.
     /// </summary>
-    public bool HandleOverlayInput(InputEvent @event)
+    public bool HandleOverlayInput(InputEvent @event, Rect2 cancelBtnRect, Rect2 unbindBtnRect)
     {
-        if (!IsVisibleInTree())
-        {
-            return false;
-        }
-
-        // Update live highlight state regardless of capture mode
         UpdateLivePressHighlight(@event);
 
         if (!_listeningAction.HasValue)
@@ -153,18 +179,7 @@ public sealed partial class ControlsInputPane : VBoxContainer
 
             if (key.Keycode == Key.Delete)
             {
-                var action = _listeningAction.Value;
-                int slot = _listeningSlot;
-                _listeningAction = null;
-                bool unbound = _bindings.Unbind(action, slot, persist: _persistChanges);
-                var desc = InputActionCatalog.Get(action);
-                SetStatus(
-                    unbound
-                        ? $"Unbound {desc.DisplayName} ({SlotLabel(slot)})."
-                        : $"{desc.DisplayName} ({SlotLabel(slot)}) is already unbound.",
-                    ImperialChrome.GoldCol);
-                UpdateCaptureStrip();
-                RecomputeLayout();
+                UnbindActiveCapture();
                 return true;
             }
 
@@ -178,10 +193,9 @@ public sealed partial class ControlsInputPane : VBoxContainer
 
         if (@event is InputEventMouseButton mb && mb.Pressed)
         {
-            // Allow clicking Cancel / Unbind buttons cleanly during capture
             if (mb.ButtonIndex == MouseButton.Left &&
-                (_cancelCaptureBtn.GetGlobalRect().HasPoint(mb.GlobalPosition) ||
-                 _unbindCaptureBtn.GetGlobalRect().HasPoint(mb.GlobalPosition)))
+                ((cancelBtnRect.Size.X > 1f && cancelBtnRect.HasPoint(mb.Position)) ||
+                 (unbindBtnRect.Size.X > 1f && unbindBtnRect.HasPoint(mb.Position))))
             {
                 return false;
             }
@@ -197,149 +211,54 @@ public sealed partial class ControlsInputPane : VBoxContainer
         return false;
     }
 
+    public void UnbindActiveCapture()
+    {
+        if (_listeningAction is not { } action)
+        {
+            return;
+        }
+        int slot = _listeningSlot;
+        _listeningAction = null;
+        bool unbound = _bindings.Unbind(action, slot, persist: _persistChanges);
+        var desc = InputActionCatalog.Get(action);
+        SetStatus(
+            unbound
+                ? $"Unbound {desc.DisplayName} ({SlotLabel(slot)})."
+                : $"{desc.DisplayName} ({SlotLabel(slot)}) is already unbound.",
+            colorKind: 2);
+        RecomputeLayout();
+    }
+
     public void ResetDefaultsWithStatus()
     {
         CancelDrag();
         _listeningAction = null;
         _bindings.ResetAllToDefaults(persist: _persistChanges);
-        SetStatus("All controls reset to Option A defaults.", ImperialChrome.CyanCol);
-        UpdateCaptureStrip();
+        SetStatus("All controls reset to Option A defaults.", colorKind: 1);
         RecomputeLayout();
     }
 
     public void SelectCategoryFilter(int categoryIndex)
     {
         _activeCategoryFilter = categoryIndex;
-        RefreshCategoryButtons();
         RecomputeLayout();
     }
 
     public void SetSearchText(string text)
     {
-        _searchQuery = (text ?? string.Empty).Trim();
-        if (_searchEdit is not null && _searchEdit.Text != text)
+        string next = (text ?? string.Empty).Trim();
+        if (!string.Equals(_searchQuery, next, StringComparison.Ordinal))
         {
-            _searchEdit.Text = text ?? string.Empty;
+            _searchQuery = next;
+            RecomputeLayout();
         }
-        RecomputeLayout();
     }
 
-    private void BuildUi()
+    public void CancelCapture(string message)
     {
-        // Header + Filter Row
-        var topRow = new HBoxContainer();
-        topRow.AddThemeConstantOverride("separation", 6);
-        AddChild(topRow);
-
-        (string Label, int Filter)[] cats =
-        {
-            ("ALL", -1),
-            ("MOVE", (int)InputActionCategory.Movement),
-            ("WEAPONS", (int)InputActionCategory.Weapons),
-            ("TARGET", (int)InputActionCategory.Targeting),
-            ("SYSTEM", (int)InputActionCategory.System)
-        };
-
-        for (int i = 0; i < cats.Length; i++)
-        {
-            int filterVal = cats[i].Filter;
-            var btn = ImperialChrome.CreateButton(cats[i].Label, ImperialChrome.CyanCol, 11, 28f);
-            btn.CustomMinimumSize = new Vector2(74f, 28f);
-            btn.Pressed += () => SelectCategoryFilter(filterVal);
-            topRow.AddChild(btn);
-            _catButtons[i] = btn;
-        }
-
-        topRow.AddChild(new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill });
-
-        _searchEdit = new LineEdit
-        {
-            PlaceholderText = "Search action or key...",
-            CustomMinimumSize = new Vector2(210f, 28f),
-            ClearButtonEnabled = true
-        };
-        ImperialChrome.StyleLineEdit(_searchEdit, ImperialChrome.CyanCol, 12);
-        _searchEdit.TextChanged += txt =>
-        {
-            _searchQuery = (txt ?? string.Empty).Trim();
-            RecomputeLayout();
-        };
-        topRow.AddChild(_searchEdit);
-
-        // Status / Capture strip
-        var statusBar = new HBoxContainer();
-        statusBar.AddThemeConstantOverride("separation", 8);
-        AddChild(statusBar);
-
-        _statusBanner = ImperialChrome.CreateLabel(
-            "Click any key or callout badge to rebind (Right-click for Secondary)  •  Drag badge or key to assign",
-            11,
-            ImperialChrome.TextMuted);
-        _statusBanner.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        _statusBanner.ClipText = true;
-        statusBar.AddChild(_statusBanner);
-
-        _unbindCaptureBtn = ImperialChrome.CreateButton("UNBIND", ImperialChrome.RedCol, 11, 24f);
-        _unbindCaptureBtn.CustomMinimumSize = new Vector2(74f, 24f);
-        _unbindCaptureBtn.Visible = false;
-        _unbindCaptureBtn.Pressed += () =>
-        {
-            if (_listeningAction is { } act)
-            {
-                int slot = _listeningSlot;
-                _listeningAction = null;
-                _bindings.Unbind(act, slot, persist: _persistChanges);
-                SetStatus($"Unbound {InputActionCatalog.Get(act).DisplayName} ({SlotLabel(slot)}).", ImperialChrome.GoldCol);
-                UpdateCaptureStrip();
-                RecomputeLayout();
-            }
-        };
-        statusBar.AddChild(_unbindCaptureBtn);
-
-        _cancelCaptureBtn = ImperialChrome.CreateButton("CANCEL [ESC]", ImperialChrome.OrangeCol, 11, 24f);
-        _cancelCaptureBtn.CustomMinimumSize = new Vector2(106f, 24f);
-        _cancelCaptureBtn.Visible = false;
-        _cancelCaptureBtn.Pressed += () => CancelCapture("Rebind cancelled.");
-        statusBar.AddChild(_cancelCaptureBtn);
-
-        // Interactive ANSI-104 Keyboard + Mouse Diagram Canvas
-        var frame = new PanelContainer
-        {
-            SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            SizeFlagsVertical = SizeFlags.ExpandFill,
-            CustomMinimumSize = new Vector2(740f, 285f)
-        };
-        var frameStyle = new StyleBoxFlat
-        {
-            BgColor = new Color(0.055f, 0.065f, 0.055f, 0.96f),
-            BorderColor = ImperialChrome.BorderCol,
-            ContentMarginLeft = 6,
-            ContentMarginRight = 6,
-            ContentMarginTop = 6,
-            ContentMarginBottom = 6
-        };
-        frameStyle.SetBorderWidthAll(1);
-        frame.AddThemeStyleboxOverride("panel", frameStyle);
-        AddChild(frame);
-
-        _diagramControl = new DiagramCanvas(this)
-        {
-            Name = "KeyboardDiagramCanvas",
-            SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            SizeFlagsVertical = SizeFlags.ExpandFill,
-            MouseFilter = MouseFilterEnum.Stop
-        };
-        frame.AddChild(_diagramControl);
-
-        // Unassigned / tray strip
-        _unassignedRow = new HBoxContainer();
-        _unassignedRow.AddThemeConstantOverride("separation", 6);
-        AddChild(_unassignedRow);
-
-        _unassignedTitle = ImperialChrome.CreateLabel("UNASSIGNED:", 11, ImperialChrome.GoldCol);
-        _unassignedRow.AddChild(_unassignedTitle);
-
-        RefreshCategoryButtons();
+        _listeningAction = null;
+        SetStatus(message, colorKind: 0);
+        StateChanged?.Invoke();
     }
 
     private void OnBindingsChanged(InputBindings _)
@@ -350,8 +269,7 @@ public sealed partial class ControlsInputPane : VBoxContainer
     private void RecomputeLayout()
     {
         _layout = InputLabelPlacer.ComputeLayout(_bindings, MatchesFilter);
-        RebuildUnassignedTray();
-        _diagramControl?.QueueRedraw();
+        StateChanged?.Invoke();
     }
 
     private bool MatchesFilter(InputActionDescriptor desc)
@@ -371,107 +289,20 @@ public sealed partial class ControlsInputPane : VBoxContainer
         return true;
     }
 
-    private void RebuildUnassignedTray()
-    {
-        if (_unassignedRow is null)
-        {
-            return;
-        }
-
-        for (int i = _unassignedRow.GetChildCount() - 1; i >= 1; i--)
-        {
-            var child = _unassignedRow.GetChild(i);
-            _unassignedRow.RemoveChild(child);
-            child.QueueFree();
-        }
-
-        var unassigned = _layout.UnassignedActions;
-        if (unassigned.Count == 0)
-        {
-            _unassignedTitle.Text = "STATUS:";
-            _unassignedTitle.AddThemeColorOverride("font_color", ImperialChrome.OliveCol);
-            string summary = _activeCategoryFilter < 0 && string.IsNullOrEmpty(_searchQuery)
-                ? $"All {InputActionCatalog.All.Count} actions bound  •  Click key/badge or drag-and-drop to rebind"
-                : $"Showing {_layout.PlacedLabels.Count} filtered bound actions";
-            _unassignedRow.AddChild(ImperialChrome.CreateLabel(summary, 11, ImperialChrome.TextMuted));
-            return;
-        }
-
-        _unassignedTitle.Text = $"UNASSIGNED ({unassigned.Count}):";
-        _unassignedTitle.AddThemeColorOverride("font_color", ImperialChrome.GoldCol);
-
-        int shown = Math.Min(unassigned.Count, 7);
-        for (int i = 0; i < shown; i++)
-        {
-            var item = unassigned[i];
-            var accent = new Color(item.AccentColor.R, item.AccentColor.G, item.AccentColor.B, 1f);
-            var chip = ImperialChrome.CreateButton(item.DisplayText, accent, 11, 24f);
-            chip.CustomMinimumSize = new Vector2(0f, 24f);
-            var capturedId = item.ActionId;
-            chip.GuiInput += ev => OnUnassignedChipGuiInput(capturedId, ev);
-            _unassignedRow.AddChild(chip);
-        }
-        if (unassigned.Count > shown)
-        {
-            _unassignedRow.AddChild(ImperialChrome.CreateLabel($"+{unassigned.Count - shown} more", 11, ImperialChrome.TextMuted));
-        }
-    }
-
-    private void OnUnassignedChipGuiInput(InputActionId actionId, InputEvent ev)
-    {
-        if (ev is InputEventMouseButton mb && mb.ButtonIndex == MouseButton.Left && mb.Pressed)
-        {
-            _dragAction = actionId;
-            _dragSlot = InputBindings.SlotPrimary;
-            _dragActive = false;
-            _dragStartPos = _diagramControl.GetLocalMousePosition();
-            _pointerPos = _dragStartPos;
-        }
-        else if (ev is InputEventMouseButton mbUp && mbUp.ButtonIndex == MouseButton.Left && !mbUp.Pressed)
-        {
-            if (_dragAction == actionId && !_dragActive)
-            {
-                _dragAction = null;
-                BeginCapture(actionId, InputBindings.SlotPrimary);
-            }
-            else if (_dragActive)
-            {
-                FinishDragAt(_diagramControl.GetLocalMousePosition());
-            }
-        }
-        else if (ev is InputEventMouseMotion && _dragAction == actionId)
-        {
-            _pointerPos = _diagramControl.GetLocalMousePosition();
-            if (!_dragActive && _pointerPos.DistanceTo(_dragStartPos) > 6f)
-            {
-                _dragActive = true;
-            }
-            UpdateHoverFromLocalPos(_pointerPos);
-            _diagramControl.QueueRedraw();
-        }
-    }
-
     private void BeginCapture(InputActionId actionId, int slot)
     {
         var desc = InputActionCatalog.Get(actionId);
         if (!desc.IsRebindable)
         {
-            SetStatus($"{desc.DisplayName} ({desc.DefaultPrimary.ToShortDisplayString()}) is system-reserved.", ImperialChrome.RedCol);
+            SetStatus($"{desc.DisplayName} ({desc.DefaultPrimary.ToShortDisplayString()}) is system-reserved.", colorKind: 3);
             return;
         }
 
         _listeningAction = actionId;
         _listeningSlot = slot;
-        UpdateCaptureStrip();
-        _diagramControl.QueueRedraw();
-    }
-
-    private void CancelCapture(string message)
-    {
-        _listeningAction = null;
-        SetStatus(message, ImperialChrome.TextMuted);
-        UpdateCaptureStrip();
-        _diagramControl.QueueRedraw();
+        SetStatus(
+            $"LISTENING FOR {desc.DisplayName.ToUpperInvariant()} ({SlotLabel(slot)})  •  PRESS ANY KEY / MOUSE BUTTON  •  DEL UNBIND  •  ESC CANCEL",
+            colorKind: 2);
     }
 
     private void CompleteCapture(InputBindingCode code)
@@ -486,59 +317,16 @@ public sealed partial class ControlsInputPane : VBoxContainer
         _listeningAction = null;
 
         bool applied = _bindings.TryRebind(action, slot, code, out var res, swapOnConflict: false, persist: _persistChanges);
-        Color bannerCol = res.RejectedReserved
-            ? ImperialChrome.RedCol
-            : (res.Displaced.HasValue ? ImperialChrome.GoldCol : ImperialChrome.CyanCol);
-        SetStatus(res.StatusMessage, applied ? bannerCol : ImperialChrome.RedCol);
-        UpdateCaptureStrip();
+        int colorKind = !applied || res.RejectedReserved ? 3 : (res.Displaced.HasValue ? 2 : 1);
+        SetStatus(res.StatusMessage, colorKind);
         RecomputeLayout();
     }
 
-    private void UpdateCaptureStrip()
+    private void SetStatus(string text, int colorKind)
     {
-        if (_listeningAction is { } action)
-        {
-            var desc = InputActionCatalog.Get(action);
-            _statusBanner.Text = $"LISTENING FOR {desc.DisplayName.ToUpperInvariant()} ({SlotLabel(_listeningSlot)})  •  PRESS ANY KEY / MOUSE BUTTON  •  DEL UNBIND  •  ESC CANCEL";
-            _statusBanner.AddThemeColorOverride("font_color", ImperialChrome.GoldCol);
-            _cancelCaptureBtn.Visible = true;
-            _unbindCaptureBtn.Visible = true;
-        }
-        else
-        {
-            _cancelCaptureBtn.Visible = false;
-            _unbindCaptureBtn.Visible = false;
-        }
-    }
-
-    private void SetStatus(string text, Color color)
-    {
-        _statusBanner.Text = text;
-        _statusBanner.AddThemeColorOverride("font_color", color);
-    }
-
-    private void RefreshCategoryButtons()
-    {
-        int[] filters = { -1, 0, 1, 2, 3 };
-        for (int i = 0; i < _catButtons.Length; i++)
-        {
-            bool selected = _activeCategoryFilter == filters[i];
-            var btn = _catButtons[i];
-            btn.AddThemeColorOverride("font_color", selected ? Colors.White : ImperialChrome.TextMuted);
-            var box = new StyleBoxFlat
-            {
-                BgColor = selected ? new Color(0.14f, 0.25f, 0.27f, 1f) : ImperialChrome.BgInner,
-                BorderColor = selected ? ImperialChrome.CyanCol : ImperialChrome.BorderCol,
-                ContentMarginLeft = 6,
-                ContentMarginRight = 6,
-                ContentMarginTop = 3,
-                ContentMarginBottom = 3
-            };
-            box.SetBorderWidthAll(selected ? 2 : 1);
-            btn.AddThemeStyleboxOverride("normal", box);
-            btn.AddThemeStyleboxOverride("hover", box);
-            btn.AddThemeStyleboxOverride("focus", box);
-        }
+        _statusText = text;
+        _statusColorKind = colorKind;
+        StateChanged?.Invoke();
     }
 
     private void UpdateLivePressHighlight(InputEvent @event)
@@ -551,7 +339,7 @@ public sealed partial class ControlsInputPane : VBoxContainer
                 bool changed = key.Pressed ? _livePressedCodes.Add(code) : _livePressedCodes.Remove(code);
                 if (changed)
                 {
-                    _diagramControl.QueueRedraw();
+                    StateChanged?.Invoke();
                 }
             }
         }
@@ -566,7 +354,7 @@ public sealed partial class ControlsInputPane : VBoxContainer
                     {
                         if ((CanonicalMouseWheel)code.Code == CanonicalMouseWheel.Up) _wheelUpFlash = 0.25f;
                         else _wheelDownFlash = 0.25f;
-                        _diagramControl.QueueRedraw();
+                        StateChanged?.Invoke();
                     }
                 }
                 else
@@ -574,34 +362,54 @@ public sealed partial class ControlsInputPane : VBoxContainer
                     bool changed = mb.Pressed ? _livePressedCodes.Add(code) : _livePressedCodes.Remove(code);
                     if (changed)
                     {
-                        _diagramControl.QueueRedraw();
+                        StateChanged?.Invoke();
                     }
                 }
             }
         }
     }
 
-    private void OnDiagramGuiInput(InputEvent @event)
+    public bool HandleDiagramPointerInput(InputEvent @event, Rect2 embedRect)
     {
-        if (_listeningAction.HasValue)
+        if (_listeningAction.HasValue || embedRect.Size.X < 40f || embedRect.Size.Y < 40f)
         {
-            return;
+            return false;
         }
+
+        ComputeUnitTransform(embedRect);
 
         if (@event is InputEventMouseMotion mm)
         {
+            bool inside = embedRect.HasPoint(mm.Position);
+            if (!inside && !_dragActive && _hoveredKey is null && _hoveredLabel is null)
+            {
+                return false;
+            }
             _pointerPos = mm.Position;
             if (_dragAction.HasValue && !_dragActive && _pointerPos.DistanceTo(_dragStartPos) > 6f)
             {
                 _dragActive = true;
             }
-            UpdateHoverFromLocalPos(_pointerPos);
-            _diagramControl.QueueRedraw();
+            UpdateHoverFromPos(_pointerPos);
+            StateChanged?.Invoke();
+            return inside || _dragActive;
         }
-        else if (@event is InputEventMouseButton mb)
+
+        if (@event is InputEventMouseButton mb)
         {
+            if (mb.ButtonIndex is MouseButton.WheelUp or MouseButton.WheelDown or MouseButton.WheelLeft or MouseButton.WheelRight)
+            {
+                return false;
+            }
+
+            bool inside = embedRect.HasPoint(mb.Position);
+            if (!inside && !_dragActive && !(_dragAction.HasValue && !mb.Pressed))
+            {
+                return false;
+            }
+
             _pointerPos = mb.Position;
-            UpdateHoverFromLocalPos(_pointerPos);
+            UpdateHoverFromPos(_pointerPos);
 
             if (mb.ButtonIndex == MouseButton.Left)
             {
@@ -635,19 +443,29 @@ public sealed partial class ControlsInputPane : VBoxContainer
                     else
                     {
                         _dragAction = null;
-                        HandleDiagramClick(mb.Position, InputBindings.SlotPrimary);
+                        if (inside)
+                        {
+                            HandleDiagramClick(mb.Position, InputBindings.SlotPrimary);
+                        }
                     }
                 }
+                StateChanged?.Invoke();
+                return true;
             }
-            else if (mb.ButtonIndex == MouseButton.Right && mb.Pressed)
+
+            if (mb.ButtonIndex == MouseButton.Right && mb.Pressed && inside)
             {
                 CancelDrag();
                 HandleDiagramClick(mb.Position, InputBindings.SlotSecondary);
+                StateChanged?.Invoke();
+                return true;
             }
         }
+
+        return false;
     }
 
-    private void FinishDragAt(Vector2 localPos)
+    private void FinishDragAt(Vector2 screenPos)
     {
         var draggedAction = _dragAction;
         int draggedSlot = _dragSlot;
@@ -658,7 +476,7 @@ public sealed partial class ControlsInputPane : VBoxContainer
             return;
         }
 
-        var targetKey = FindKeyAtPixel(localPos);
+        var targetKey = FindKeyAtPixel(screenPos);
         if (targetKey is not { IsBindable: true } cap || cap.BindingCode.IsEmpty)
         {
             return;
@@ -672,10 +490,8 @@ public sealed partial class ControlsInputPane : VBoxContainer
             swapOnConflict: true,
             persist: _persistChanges);
 
-        Color bannerCol = res.RejectedReserved
-            ? ImperialChrome.RedCol
-            : (res.Displaced.HasValue ? ImperialChrome.GoldCol : ImperialChrome.CyanCol);
-        SetStatus(res.StatusMessage, applied ? bannerCol : ImperialChrome.RedCol);
+        int colorKind = !applied || res.RejectedReserved ? 3 : (res.Displaced.HasValue ? 2 : 1);
+        SetStatus(res.StatusMessage, colorKind);
         RecomputeLayout();
     }
 
@@ -683,18 +499,18 @@ public sealed partial class ControlsInputPane : VBoxContainer
     {
         _dragAction = null;
         _dragActive = false;
-        _diagramControl?.QueueRedraw();
+        StateChanged?.Invoke();
     }
 
-    private void HandleDiagramClick(Vector2 localPos, int slot)
+    private void HandleDiagramClick(Vector2 screenPos, int slot)
     {
-        if (FindLabelAtPixel(localPos) is { } lbl)
+        if (FindLabelAtPixel(screenPos) is { } lbl)
         {
             BeginCapture(lbl.ActionId, slot);
             return;
         }
 
-        if (FindKeyAtPixel(localPos) is { IsBindable: true } cap)
+        if (FindKeyAtPixel(screenPos) is { IsBindable: true } cap)
         {
             if (_layout.PrimaryKeyActions.TryGetValue(cap.KeyId, out var boundAction))
             {
@@ -704,15 +520,15 @@ public sealed partial class ControlsInputPane : VBoxContainer
             {
                 SetStatus(
                     $"{cap.BindingCode.ToShortDisplayString()} is unbound — click an action badge or drag one onto {cap.BindingCode.ToShortDisplayString()}.",
-                    ImperialChrome.TextMuted);
+                    colorKind: 0);
             }
         }
     }
 
-    private void UpdateHoverFromLocalPos(Vector2 localPos)
+    private void UpdateHoverFromPos(Vector2 screenPos)
     {
-        _hoveredLabel = _dragActive ? null : FindLabelAtPixel(localPos);
-        _hoveredKey = _hoveredLabel is null ? FindKeyAtPixel(localPos) : null;
+        _hoveredLabel = _dragActive ? null : FindLabelAtPixel(screenPos);
+        _hoveredKey = _hoveredLabel is null ? FindKeyAtPixel(screenPos) : null;
     }
 
     private PlacedActionLabel? FindLabelAtPixel(Vector2 px)
@@ -745,9 +561,10 @@ public sealed partial class ControlsInputPane : VBoxContainer
         return null;
     }
 
-    private void ComputeUnitTransform()
+    private void ComputeUnitTransform(Rect2 rect)
     {
-        Vector2 size = _diagramControl.Size;
+        _lastDiagramRect = rect;
+        Vector2 size = rect.Size;
         if (size.X < 40f || size.Y < 40f)
         {
             return;
@@ -755,12 +572,12 @@ public sealed partial class ControlsInputPane : VBoxContainer
 
         float spanW = InputLabelPlacer.CanvasMaxX - InputLabelPlacer.CanvasMinX;
         float spanH = InputLabelPlacer.CanvasMaxY - InputLabelPlacer.CanvasMinY;
-        _unitScale = MathF.Min((size.X - 12f) / spanW, (size.Y - 8f) / spanH);
+        _unitScale = MathF.Min((size.X - 24f) / spanW, (size.Y - 20f) / spanH);
 
         float usedW = spanW * _unitScale;
         float usedH = spanH * _unitScale;
-        float leftPx = (size.X - usedW) * 0.5f;
-        float topPx = (size.Y - usedH) * 0.5f;
+        float leftPx = rect.Position.X + (size.X - usedW) * 0.5f;
+        float topPx = rect.Position.Y + (size.Y - usedH) * 0.5f;
 
         _originPx = new Vector2(
             leftPx - InputLabelPlacer.CanvasMinX * _unitScale,
@@ -780,16 +597,32 @@ public sealed partial class ControlsInputPane : VBoxContainer
             MathF.Max(4f, uw * _unitScale - insetPx * 2f),
             MathF.Max(4f, uh * _unitScale - insetPx * 2f));
 
-    private void DrawDiagram()
+    public void RenderEmbed(Rect2 embedRect, HbGpuCanvas canvas, uint clipMin, uint clipMax)
     {
-        if (_layout is null)
+        if (_layout is null || embedRect.Size.X < 40f || embedRect.Size.Y < 40f)
         {
+            _lastDiagramRect = embedRect;
             return;
         }
 
-        ComputeUnitTransform();
-        var font = ThemeDB.FallbackFont;
+        ComputeUnitTransform(embedRect);
         float u = _unitScale;
+
+        Color borderBase = ToColor(ImperialThingPalette.BorderCol);
+        Color bgInner = ToColor(ImperialThingPalette.BgInner);
+        Color bgHover = ToColor(ImperialThingPalette.BgHover);
+        Color textLight = ToColor(ImperialThingPalette.TextLight);
+        Color textMuted = ToColor(ImperialThingPalette.TextMuted);
+        Color cyanCol = ToColor(ImperialThingPalette.CyanCol);
+        Color goldCol = ToColor(ImperialThingPalette.GoldCol);
+
+        // 0. Diagram container backdrop & 1px frame
+        canvas.DrawRectFilled(
+            embedRect.Position.X, embedRect.Position.Y, embedRect.Size.X, embedRect.Size.Y,
+            new Color(0.055f, 0.065f, 0.055f, 0.96f), clipMin, clipMax);
+        canvas.DrawRectOutline(
+            embedRect.Position.X, embedRect.Position.Y, embedRect.Size.X, embedRect.Size.Y,
+            1f, borderBase, clipMin, clipMax);
 
         // 1. Mouse chassis silhouette behind mouse buttons
         var mouseBodyRect = UnitRectToPx(
@@ -798,18 +631,18 @@ public sealed partial class ControlsInputPane : VBoxContainer
             Ansi104KeyboardLayout.MouseBodyWidth + 0.24f,
             Ansi104KeyboardLayout.MouseBodyHeight + 0.24f,
             insetPx: 0f);
-        _diagramControl.DrawRect(mouseBodyRect, new Color(0.09f, 0.11f, 0.09f, 0.90f), filled: true);
-        _diagramControl.DrawRect(mouseBodyRect, ImperialChrome.BorderCol, filled: false, width: 1.5f);
+        canvas.DrawRectFilled(
+            mouseBodyRect.Position.X, mouseBodyRect.Position.Y, mouseBodyRect.Size.X, mouseBodyRect.Size.Y,
+            new Color(0.09f, 0.11f, 0.09f, 0.90f), clipMin, clipMax);
+        canvas.DrawRectOutline(
+            mouseBodyRect.Position.X, mouseBodyRect.Position.Y, mouseBodyRect.Size.X, mouseBodyRect.Size.Y,
+            1.5f, borderBase, clipMin, clipMax);
 
-        float palmLabelY = mouseBodyRect.End.Y - 12f;
-        _diagramControl.DrawString(
-            font,
-            new Vector2(mouseBodyRect.Position.X + 4f, palmLabelY),
-            "MOUSE",
-            HorizontalAlignment.Center,
-            mouseBodyRect.Size.X - 8f,
-            Math.Clamp((int)(u * 0.36f), 8, 12),
-            ImperialChrome.TextMuted);
+        float mouseLabelSize = Math.Clamp(MathF.Floor(u * 0.36f), 8f, 12f);
+        float mouseW = canvas.MeasureTextWidth("MOUSE", mouseLabelSize, wght: 450f);
+        float mouseX = mouseBodyRect.Position.X + (mouseBodyRect.Size.X - mouseW) * 0.5f;
+        canvas.DrawText("MOUSE", mouseX, mouseBodyRect.End.Y - 10f, mouseLabelSize, textMuted, wght: 450f,
+            clipMinPacked: clipMin, clipMaxPacked: clipMax);
 
         // 2. Draw all 104 keys + 5 mouse buttons + 2 scroll wheel pills
         var all = Ansi104KeyboardLayout.AllButtons;
@@ -826,10 +659,7 @@ public sealed partial class ControlsInputPane : VBoxContainer
             bool isHovered = _hoveredKey is { } hk && hk.KeyId == cap.KeyId;
             bool isBound = _layout.KeyAccentColors.TryGetValue(cap.KeyId, out var rgb);
 
-            Color accent = isBound
-                ? new Color(rgb.R, rgb.G, rgb.B, 1f)
-                : ImperialChrome.BorderCol;
-
+            Color accent = isBound ? new Color(rgb.R, rgb.G, rgb.B, 1f) : borderBase;
             Color fillCol;
             Color borderCol;
             Color textCol;
@@ -838,8 +668,8 @@ public sealed partial class ControlsInputPane : VBoxContainer
             if (!cap.IsBindable)
             {
                 fillCol = new Color(0.07f, 0.08f, 0.07f, 0.70f);
-                borderCol = new Color(ImperialChrome.BorderCol.R, ImperialChrome.BorderCol.G, ImperialChrome.BorderCol.B, 0.40f);
-                textCol = new Color(ImperialChrome.TextMuted.R, ImperialChrome.TextMuted.G, ImperialChrome.TextMuted.B, 0.35f);
+                borderCol = new Color(borderBase.R, borderBase.G, borderBase.B, 0.40f);
+                textCol = new Color(textMuted.R, textMuted.G, textMuted.B, 0.35f);
             }
             else if (isPressed)
             {
@@ -850,17 +680,17 @@ public sealed partial class ControlsInputPane : VBoxContainer
             }
             else if (_dragActive && isHovered)
             {
-                fillCol = new Color(ImperialChrome.CyanCol.R, ImperialChrome.CyanCol.G, ImperialChrome.CyanCol.B, 0.32f);
-                borderCol = ImperialChrome.CyanCol;
+                fillCol = new Color(cyanCol.R, cyanCol.G, cyanCol.B, 0.32f);
+                borderCol = cyanCol;
                 textCol = Colors.White;
                 borderW = 2.2f;
             }
             else if (isBound)
             {
                 fillCol = new Color(
-                    accent.R * 0.24f + ImperialChrome.BgInner.R * 0.76f,
-                    accent.G * 0.24f + ImperialChrome.BgInner.G * 0.76f,
-                    accent.B * 0.24f + ImperialChrome.BgInner.B * 0.76f,
+                    accent.R * 0.24f + bgInner.R * 0.76f,
+                    accent.G * 0.24f + bgInner.G * 0.76f,
+                    accent.B * 0.24f + bgInner.B * 0.76f,
                     0.96f);
                 borderCol = isHovered ? Colors.White : accent;
                 textCol = accent;
@@ -868,54 +698,60 @@ public sealed partial class ControlsInputPane : VBoxContainer
             }
             else
             {
-                fillCol = isHovered ? ImperialChrome.BgHover : ImperialChrome.BgInner;
-                borderCol = isHovered ? ImperialChrome.CyanCol : new Color(ImperialChrome.BorderCol.R, ImperialChrome.BorderCol.G, ImperialChrome.BorderCol.B, 0.75f);
-                textCol = isHovered ? ImperialChrome.TextLight : ImperialChrome.TextMuted;
+                fillCol = isHovered ? bgHover : bgInner;
+                borderCol = isHovered ? cyanCol : new Color(borderBase.R, borderBase.G, borderBase.B, 0.75f);
+                textCol = isHovered ? textLight : textMuted;
             }
 
-            _diagramControl.DrawRect(rect, fillCol, filled: true);
-            _diagramControl.DrawRect(rect, borderCol, filled: false, width: borderW);
+            canvas.DrawRectFilled(rect.Position.X, rect.Position.Y, rect.Size.X, rect.Size.Y, fillCol, clipMin, clipMax);
+            canvas.DrawRectOutline(rect.Position.X, rect.Position.Y, rect.Size.X, rect.Size.Y, borderW, borderCol, clipMin, clipMax);
 
             if (!string.IsNullOrEmpty(cap.AltLabel))
             {
-                int altSize = Math.Clamp((int)(u * 0.28f), 7, 10);
-                _diagramControl.DrawString(
-                    font,
-                    new Vector2(rect.Position.X + 3f, rect.Position.Y + altSize + 1f),
+                float altSize = Math.Clamp(MathF.Floor(u * 0.28f), 7f, 10f);
+                canvas.DrawText(
                     cap.AltLabel,
-                    HorizontalAlignment.Left,
-                    rect.Size.X - 4f,
+                    rect.Position.X + 3f,
+                    rect.Position.Y + altSize + 1f,
                     altSize,
-                    new Color(textCol.R, textCol.G, textCol.B, 0.75f));
+                    new Color(textCol.R, textCol.G, textCol.B, 0.75f),
+                    wght: 450f,
+                    clipMinPacked: clipMin,
+                    clipMaxPacked: clipMax);
             }
 
             if (!string.IsNullOrEmpty(cap.MainLabel))
             {
                 float maxCapW = MathF.Max(4f, rect.Size.X - 3f);
-                int mainSize = (cap.Width < 0.95f || cap.MainLabel.Length > 4)
-                    ? Math.Clamp((int)(u * 0.30f), 7, 10)
-                    : Math.Clamp((int)(u * 0.36f), 8, 12);
-                while (mainSize > 6 && font.GetStringSize(cap.MainLabel, HorizontalAlignment.Left, -1f, mainSize).X > maxCapW)
+                float mainSize = (cap.Width < 0.95f || cap.MainLabel.Length > 4)
+                    ? Math.Clamp(MathF.Floor(u * 0.30f), 7f, 10f)
+                    : Math.Clamp(MathF.Floor(u * 0.36f), 8f, 12f);
+
+                float textW = canvas.MeasureTextWidth(cap.MainLabel, mainSize, wght: 450f);
+                while (mainSize > 6f && textW > maxCapW)
                 {
-                    mainSize--;
+                    mainSize -= 1f;
+                    textW = canvas.MeasureTextWidth(cap.MainLabel, mainSize, wght: 450f);
                 }
 
                 float baselineY = string.IsNullOrEmpty(cap.AltLabel)
                     ? rect.Position.Y + rect.Size.Y * 0.5f + mainSize * 0.36f
                     : rect.End.Y - 3f;
-                _diagramControl.DrawString(
-                    font,
-                    new Vector2(rect.Position.X + 1.5f, baselineY),
+                float textX = rect.Position.X + MathF.Max(1.5f, (rect.Size.X - textW) * 0.5f);
+                canvas.DrawText(
                     cap.MainLabel,
-                    HorizontalAlignment.Center,
-                    maxCapW,
+                    textX,
+                    baselineY,
                     mainSize,
-                    textCol);
+                    textCol,
+                    wght: 450f,
+                    clipMinPacked: clipMin,
+                    clipMaxPacked: clipMax);
             }
         }
 
         // 3a. Draw ALL leader lines first so no line ever paints over a callout badge
-        int labelFontSize = Math.Clamp((int)(u * 0.31f), 8, 11);
+        float labelFontSize = Math.Clamp(MathF.Floor(u * 0.31f), 8f, 11f);
         var labels = _layout.PlacedLabels;
         for (int i = 0; i < labels.Count; i++)
         {
@@ -927,9 +763,9 @@ public sealed partial class ControlsInputPane : VBoxContainer
             Vector2 pStart = UnitPointToPx(lbl.LineStartX, lbl.LineStartY);
             Vector2 pEnd = UnitPointToPx(lbl.LineEndX, lbl.LineEndY);
 
-            Color lineCol = listening ? ImperialChrome.GoldCol : new Color(accent.R, accent.G, accent.B, hovered ? 1f : 0.78f);
-            _diagramControl.DrawLine(pStart, pEnd, lineCol, width: hovered || listening ? 2.0f : 1.3f, antialiased: true);
-            _diagramControl.DrawCircle(pStart, 2.3f, lineCol);
+            Color lineCol = listening ? goldCol : new Color(accent.R, accent.G, accent.B, hovered ? 1f : 0.78f);
+            canvas.DrawLineSegment(pStart.X, pStart.Y, pEnd.X, pEnd.Y, hovered || listening ? 2.0f : 1.3f, lineCol, clipMin, clipMax);
+            canvas.DrawCircleFilled(pStart.X, pStart.Y, 2.3f, lineCol, clipMin, clipMax);
         }
 
         // 3b. Draw ALL floating action callout badges on top of leader lines
@@ -944,22 +780,28 @@ public sealed partial class ControlsInputPane : VBoxContainer
             Color boxBg = listening
                 ? new Color(0.28f, 0.21f, 0.06f, 0.98f)
                 : new Color(0.07f, 0.085f, 0.07f, hovered ? 0.99f : 0.96f);
-            Color boxBorder = listening ? ImperialChrome.GoldCol : (hovered ? Colors.White : accent);
+            Color boxBorder = listening ? goldCol : (hovered ? Colors.White : accent);
 
-            _diagramControl.DrawRect(boxRect, boxBg, filled: true);
-            _diagramControl.DrawRect(boxRect, boxBorder, filled: false, width: listening || hovered ? 1.8f : 1.2f);
+            canvas.DrawRectFilled(boxRect.Position.X, boxRect.Position.Y, boxRect.Size.X, boxRect.Size.Y, boxBg, clipMin, clipMax);
+            canvas.DrawRectOutline(boxRect.Position.X, boxRect.Position.Y, boxRect.Size.X, boxRect.Size.Y, listening || hovered ? 1.8f : 1.2f, boxBorder, clipMin, clipMax);
+            canvas.DrawRectFilled(boxRect.Position.X, boxRect.Position.Y, 3f, boxRect.Size.Y, boxBorder, clipMin, clipMax);
 
-            // Left accent pip
-            _diagramControl.DrawRect(new Rect2(boxRect.Position.X, boxRect.Position.Y, 3f, boxRect.Size.Y), boxBorder, filled: true);
-
-            _diagramControl.DrawString(
-                font,
-                new Vector2(boxRect.Position.X + 5f, boxRect.Position.Y + boxRect.Size.Y * 0.5f + labelFontSize * 0.34f),
+            HbGpuCommandWriter.PackClipRect(
+                MathF.Max(embedRect.Position.X, boxRect.Position.X + 4f),
+                MathF.Max(embedRect.Position.Y, boxRect.Position.Y),
+                MathF.Max(1f, boxRect.Size.X - 6f),
+                boxRect.Size.Y,
+                out uint badgeClipMin,
+                out uint badgeClipMax);
+            canvas.DrawText(
                 lbl.DisplayText,
-                HorizontalAlignment.Left,
-                boxRect.Size.X - 7f,
+                boxRect.Position.X + 5f,
+                boxRect.Position.Y + boxRect.Size.Y * 0.5f + labelFontSize * 0.34f,
                 labelFontSize,
-                listening ? Colors.White : accent);
+                listening ? Colors.White : accent,
+                wght: 600f,
+                clipMinPacked: badgeClipMin,
+                clipMaxPacked: badgeClipMax);
         }
 
         // 4. Drag ghost badge under pointer
@@ -968,32 +810,24 @@ public sealed partial class ControlsInputPane : VBoxContainer
             var desc = InputActionCatalog.Get(dragId);
             Vector2 ghostPos = _pointerPos + new Vector2(12f, -14f);
             Rect2 ghostRect = new(ghostPos, new Vector2(118f, 24f));
-            _diagramControl.DrawRect(ghostRect, new Color(0.08f, 0.14f, 0.16f, 0.95f), filled: true);
-            _diagramControl.DrawRect(ghostRect, ImperialChrome.CyanCol, filled: false, width: 1.8f);
-            _diagramControl.DrawString(
-                font,
-                new Vector2(ghostRect.Position.X + 6f, ghostRect.Position.Y + 16f),
+            canvas.DrawRectFilled(ghostRect.Position.X, ghostRect.Position.Y, ghostRect.Size.X, ghostRect.Size.Y,
+                new Color(0.08f, 0.14f, 0.16f, 0.95f), clipMin, clipMax);
+            canvas.DrawRectOutline(ghostRect.Position.X, ghostRect.Position.Y, ghostRect.Size.X, ghostRect.Size.Y,
+                1.8f, cyanCol, clipMin, clipMax);
+            canvas.DrawText(
                 $"{desc.ShortName} -> KEY",
-                HorizontalAlignment.Left,
-                ghostRect.Size.X - 10f,
-                11,
-                Colors.White);
+                ghostRect.Position.X + 6f,
+                ghostRect.Position.Y + 16f,
+                11f,
+                Colors.White,
+                wght: 600f,
+                clipMinPacked: clipMin,
+                clipMaxPacked: clipMax);
         }
     }
+
+    private static Color ToColor(Rgba c) =>
+        new(c.R / 255f, c.G / 255f, c.B / 255f, c.A / 255f);
 
     private static string SlotLabel(int slot) => slot == InputBindings.SlotPrimary ? "PRIMARY" : "SECONDARY";
-
-    private sealed partial class DiagramCanvas : Control
-    {
-        private readonly ControlsInputPane _owner;
-
-        public DiagramCanvas(ControlsInputPane owner)
-        {
-            _owner = owner;
-        }
-
-        public override void _Draw() => _owner.DrawDiagram();
-
-        public override void _GuiInput(InputEvent @event) => _owner.OnDiagramGuiInput(@event);
-    }
 }
