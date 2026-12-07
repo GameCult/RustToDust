@@ -136,6 +136,7 @@ public partial class ArenaRenderer : Node3D
     private FoliageRenderer? _foliage;
     private Node3D _fallingTreesGroup = null!;
     private readonly FallingTreeEntry[] _fallingTrees = new FallingTreeEntry[MaxFallingTrees];
+    private ArrayMesh? _debrisFortressStoneMesh;
     private ArrayMesh? _debrisStoneMesh;
     private ArrayMesh? _debrisBrickMesh;
     private ArrayMesh? _debrisSlateMesh;
@@ -560,12 +561,48 @@ public partial class ArenaRenderer : Node3D
 
     private ArrayMesh ResolveArchitecturalDebrisMesh(CgaMaterialClass matClass) => matClass switch
     {
-        CgaMaterialClass.FortressStone => _debrisStoneMesh ??= BuildArchitecturalChunkMesh(new Color(0.14f, 0.12f, 0.10f), roughness: 0.92f, flatSlab: false),
+        CgaMaterialClass.FortressStone => _debrisFortressStoneMesh ??= BuildValereMoellonDebrisMesh(),
         CgaMaterialClass.Concrete => _debrisStoneMesh ??= BuildArchitecturalChunkMesh(new Color(0.28f, 0.27f, 0.25f), roughness: 0.88f, flatSlab: false),
         CgaMaterialClass.Masonry => _debrisBrickMesh ??= BuildArchitecturalChunkMesh(new Color(0.36f, 0.19f, 0.12f), roughness: 0.86f, flatSlab: false),
         CgaMaterialClass.Steel => _debrisSteelMesh ??= BuildArchitecturalChunkMesh(new Color(0.20f, 0.22f, 0.24f), roughness: 0.52f, flatSlab: true),
         _ => _debrisSlateMesh ??= BuildArchitecturalChunkMesh(new Color(0.08f, 0.10f, 0.12f), roughness: 0.80f, flatSlab: true)
     };
+
+    private static ArrayMesh BuildValereMoellonDebrisMesh()
+    {
+        var moellonSrc = WallAssemblyLibrary.LoadValereOrThrow().ChunkMeshes[0];
+        var src = moellonSrc.SurfaceGetArrays(0);
+        var verts = src[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+        var norms = src[(int)Mesh.ArrayType.Normal].AsVector3Array();
+        var idx = src[(int)Mesh.ArrayType.Index].AsInt32Array();
+        var srcCols = src[(int)Mesh.ArrayType.Color].VariantType != Variant.Type.Nil
+            ? src[(int)Mesh.ArrayType.Color].AsColorArray()
+            : null;
+        var uvs = new Vector2[verts.Length];
+        var uv2s = new Vector2[verts.Length];
+        var cols = new Color[verts.Length];
+        var uv0 = new Vector2(0.142f, 0.132f);
+        var uv1 = new Vector2(0.116f, 14.88f); // band == 7 (matte limestone), roughness == 0.88
+        for (int i = 0; i < verts.Length; i++)
+        {
+            uvs[i] = uv0;
+            uv2s[i] = uv1;
+            float occ = srcCols is not null && i < srcCols.Length ? srcCols[i].R : 0.85f;
+            cols[i] = new Color(occ, 0.5f, 0.3f, 0.5f);
+        }
+
+        var arrays = new Godot.Collections.Array();
+        arrays.Resize((int)Mesh.ArrayType.Max);
+        arrays[(int)Mesh.ArrayType.Vertex] = verts;
+        arrays[(int)Mesh.ArrayType.Normal] = norms;
+        arrays[(int)Mesh.ArrayType.TexUV] = uvs;
+        arrays[(int)Mesh.ArrayType.TexUV2] = uv2s;
+        arrays[(int)Mesh.ArrayType.Color] = cols;
+        arrays[(int)Mesh.ArrayType.Index] = idx;
+        var mesh = new ArrayMesh();
+        mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+        return mesh;
+    }
 
     private static ArrayMesh BuildArchitecturalChunkMesh(Color linearAlbedo, float roughness, bool flatSlab)
     {

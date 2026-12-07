@@ -238,6 +238,9 @@ void fragment() {
 			mat_mud = 0.0;
 		} else if (band == 6) {
 			mat_metal = 0.26;
+		} else if (band == 7) {
+			mat_metal = 0.02;
+			mat_wear = 0.0;
 		} else if (band == 8) {
 			mat_metal = 0.35;
 			mat_wear = 0.0;

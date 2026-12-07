@@ -647,6 +647,25 @@ namespace RustToDust.Core
             return true;
         }
 
+        public bool ApplyWallCellBreach(WallBreachEvent ev, bool recordInLedger = true)
+        {
+            if (SionCity is null)
+            {
+                return false;
+            }
+            var (lo, hi) = WallCellState.UnpackMissing11Bytes(ev.MissingMask11);
+            var key = new WallCellKey(ev.BuildingId, ev.ZoneIndex, ev.SegIndex, ev.CellU, ev.CellV);
+            if (!SionCity.ApplyWallCellMissingMask(key, lo, hi))
+            {
+                return false;
+            }
+            if (recordInLedger)
+            {
+                ScarLedger.RecordWallCellState(in key, lo, hi);
+            }
+            return true;
+        }
+
         public bool ApplyTreeState(ushort treeId, SionTreeState state, bool recordInLedger = true)
         {
             if (SionTrees is null || !SionTrees.SetState(treeId, state))
@@ -675,6 +694,9 @@ namespace RustToDust.Core
                     return;
                 case TerrainStampKind.Rubble:
                     Terrain.StampRubble(stamp.X, stamp.Z, stamp.Radius, stamp.Depth, stamp.Yaw);
+                    break;
+                case TerrainStampKind.RubbleTalus:
+                    Terrain.StampRubbleTalus(stamp.X, stamp.Z, stamp.Radius, stamp.Depth, stamp.Yaw);
                     break;
             }
             if (recordInLedger)

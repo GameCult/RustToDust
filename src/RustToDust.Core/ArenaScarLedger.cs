@@ -23,12 +23,25 @@ namespace RustToDust.Core
     }
 
     [MessagePackObject]
+    public sealed class WallCellScarEntry
+    {
+        [Key(0)] public ushort BldgId { get; set; }
+        [Key(1)] public byte ZoneIndex { get; set; }
+        [Key(2)] public byte SegIndex { get; set; }
+        [Key(3)] public short CellU { get; set; }
+        [Key(4)] public short CellV { get; set; }
+        [Key(5)] public byte[] MissingMask11 { get; set; } = Array.Empty<byte>();
+        [Key(6), CultElementId] public string ElementId { get; set; } = string.Empty;
+    }
+
+    [MessagePackObject]
     public sealed class BuildingScarEntry
     {
         [Key(0)] public ushort BldgId { get; set; }
         [Key(1)] public ulong CollapsedMask { get; set; }
         [Key(2)] public ulong DamagedMask { get; set; }
         [Key(3), CultElementId(nameof(BldgId))] public string ElementId { get; set; } = string.Empty;
+        [Key(4)] public List<WallCellScarEntry>? DecomposedCells { get; set; }
     }
 
     [MessagePackObject]
@@ -140,7 +153,9 @@ namespace RustToDust.Core
 
         public void RecordBuildingState(ushort bldgId, ulong collapsedMask, ulong damagedMask)
         {
-            if (collapsedMask == 0UL && damagedMask == 0UL)
+            _buildings.TryGetValue(bldgId, out var existing);
+            bool hasCells = existing?.DecomposedCells is { Count: > 0 };
+            if (collapsedMask == 0UL && damagedMask == 0UL && !hasCells)
             {
                 if (_buildings.Remove(bldgId))
                 {
@@ -149,7 +164,7 @@ namespace RustToDust.Core
                 }
                 return;
             }
-            if (_buildings.TryGetValue(bldgId, out var existing) &&
+            if (existing is not null &&
                 existing.CollapsedMask == collapsedMask &&
                 existing.DamagedMask == damagedMask)
             {
@@ -159,8 +174,57 @@ namespace RustToDust.Core
             {
                 BldgId = bldgId,
                 CollapsedMask = collapsedMask,
-                DamagedMask = damagedMask
+                DamagedMask = damagedMask,
+                DecomposedCells = existing?.DecomposedCells
             };
+            LedgerRevision++;
+            IsDirty = true;
+        }
+
+        public void RecordWallCellState(in WallCellKey key, ulong missingLo, ulong missingHi)
+        {
+            if (!_buildings.TryGetValue(key.BuildingId, out var entry))
+            {
+                entry = new BuildingScarEntry
+                {
+                    BldgId = key.BuildingId,
+                    DecomposedCells = new List<WallCellScarEntry>(4)
+                };
+                _buildings[key.BuildingId] = entry;
+            }
+            entry.DecomposedCells ??= new List<WallCellScarEntry>(4);
+
+            var cellState = new WallCellState(key, missingLo, missingHi);
+            byte[] packed = cellState.PackMissing11Bytes();
+
+            for (int i = 0; i < entry.DecomposedCells.Count; i++)
+            {
+                var c = entry.DecomposedCells[i];
+                if (c.ZoneIndex == key.ZoneIndex &&
+                    c.SegIndex == key.SegIndex &&
+                    c.CellU == key.CellU &&
+                    c.CellV == key.CellV)
+                {
+                    if (c.MissingMask11.AsSpan().SequenceEqual(packed))
+                    {
+                        return;
+                    }
+                    c.MissingMask11 = packed;
+                    LedgerRevision++;
+                    IsDirty = true;
+                    return;
+                }
+            }
+
+            entry.DecomposedCells.Add(new WallCellScarEntry
+            {
+                BldgId = key.BuildingId,
+                ZoneIndex = key.ZoneIndex,
+                SegIndex = key.SegIndex,
+                CellU = key.CellU,
+                CellV = key.CellV,
+                MissingMask11 = packed
+            });
             LedgerRevision++;
             IsDirty = true;
         }
@@ -219,7 +283,8 @@ namespace RustToDust.Core
                 {
                     BldgId = b.BldgId,
                     CollapsedMask = b.CollapsedMask,
-                    DamagedMask = b.DamagedMask
+                    DamagedMask = b.DamagedMask,
+                    DecomposedCells = CloneCells(b.DecomposedCells)
                 });
             }
             foreach (var tr in _trees.Values)
@@ -266,7 +331,8 @@ namespace RustToDust.Core
                 {
                     BldgId = b.BldgId,
                     CollapsedMask = b.CollapsedMask,
-                    DamagedMask = b.DamagedMask
+                    DamagedMask = b.DamagedMask,
+                    DecomposedCells = CloneCells(b.DecomposedCells)
                 };
             }
             for (int i = 0; i < snapshot.Trees.Count; i++)
@@ -298,8 +364,35 @@ namespace RustToDust.Core
                     case TerrainStampKind.Rubble:
                         terrain.StampRubble(t.X, t.Z, t.Radius, t.Depth, t.Yaw);
                         break;
+                    case TerrainStampKind.RubbleTalus:
+                        terrain.StampRubbleTalus(t.X, t.Z, t.Radius, t.Depth, t.Yaw);
+                        break;
                 }
             }
+        }
+
+        private static List<WallCellScarEntry>? CloneCells(List<WallCellScarEntry>? src)
+        {
+            if (src is null || src.Count == 0)
+            {
+                return null;
+            }
+            var dst = new List<WallCellScarEntry>(src.Count);
+            for (int i = 0; i < src.Count; i++)
+            {
+                var c = src[i];
+                dst.Add(new WallCellScarEntry
+                {
+                    BldgId = c.BldgId,
+                    ZoneIndex = c.ZoneIndex,
+                    SegIndex = c.SegIndex,
+                    CellU = c.CellU,
+                    CellV = c.CellV,
+                    MissingMask11 = c.MissingMask11.Length > 0 ? (byte[])c.MissingMask11.Clone() : Array.Empty<byte>(),
+                    ElementId = c.ElementId
+                });
+            }
+            return dst;
         }
 
         public static byte[] CompressSnapshot(ArenaScarLedgerSnapshot snapshot)

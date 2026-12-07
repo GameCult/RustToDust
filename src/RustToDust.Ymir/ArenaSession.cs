@@ -50,6 +50,7 @@ namespace RustToDust.Ymir
         private readonly List<ISimEvent> _stepEvents = new();
         private readonly List<BuildingFractureEvent> _buildingFractureScratch = new(16);
         private readonly List<TerrainStampEvent> _buildingRubbleScratch = new(16);
+        private readonly List<WallBreachEvent> _wallBreachScratch = new(16);
         private readonly List<TreeStateEvent> _treeEventsScratch = new(16);
         private readonly List<OrdnanceNetEvent> _ordnanceNetScratch = new(64);
         private long _forwardedPodEventId;
@@ -5090,9 +5091,10 @@ namespace RustToDust.Ymir
             {
                 _buildingFractureScratch.Clear();
                 _buildingRubbleScratch.Clear();
-                if (sionCity.ApplyBlastDamage(center, radius, splashDamage, _buildingFractureScratch, _buildingRubbleScratch) > 0)
+                _wallBreachScratch.Clear();
+                if (sionCity.ApplyBlastDamage(center, radius, splashDamage, _buildingFractureScratch, _buildingRubbleScratch, _wallBreachScratch, State.Terrain) > 0)
                 {
-                    EmitBuildingFractureAndRubbleEvents(_buildingFractureScratch, _buildingRubbleScratch);
+                    EmitBuildingFractureAndRubbleEvents(_buildingFractureScratch, _buildingRubbleScratch, _wallBreachScratch);
                 }
             }
             if (State.SionTrees is { } sionTrees && splashDamage > 0f)
@@ -5367,20 +5369,34 @@ namespace RustToDust.Ymir
             {
                 _buildingFractureScratch.Clear();
                 _buildingRubbleScratch.Clear();
-                if (city.ApplyBlastDamage(hitPoint, MathF.Max(1.8f, splashRadius), damage, _buildingFractureScratch, _buildingRubbleScratch) > 0)
+                _wallBreachScratch.Clear();
+                if (city.ApplyBlastDamage(hitPoint, MathF.Max(1.8f, splashRadius), damage, _buildingFractureScratch, _buildingRubbleScratch, _wallBreachScratch, State.Terrain) > 0)
                 {
-                    EmitBuildingFractureAndRubbleEvents(_buildingFractureScratch, _buildingRubbleScratch);
+                    EmitBuildingFractureAndRubbleEvents(_buildingFractureScratch, _buildingRubbleScratch, _wallBreachScratch);
                 }
             }
         }
 
-        private void EmitBuildingFractureAndRubbleEvents(List<BuildingFractureEvent> fractures, List<TerrainStampEvent> rubbleStamps)
+        private void EmitBuildingFractureAndRubbleEvents(
+            List<BuildingFractureEvent> fractures,
+            List<TerrainStampEvent> rubbleStamps,
+            List<WallBreachEvent>? breaches = null)
         {
             for (int i = 0; i < fractures.Count; i++)
             {
                 var ev = fractures[i];
                 State.ScarLedger.RecordBuildingState(ev.BuildingId, ev.CollapsedMask, ev.DamagedMask);
                 _stepEvents.Add(ev);
+            }
+            if (breaches is not null)
+            {
+                for (int i = 0; i < breaches.Count; i++)
+                {
+                    var br = breaches[i];
+                    var (lo, hi) = WallCellState.UnpackMissing11Bytes(br.MissingMask11);
+                    State.ScarLedger.RecordWallCellState(new WallCellKey(br.BuildingId, br.ZoneIndex, br.SegIndex, br.CellU, br.CellV), lo, hi);
+                    _stepEvents.Add(br);
+                }
             }
             for (int i = 0; i < rubbleStamps.Count; i++)
             {

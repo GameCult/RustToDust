@@ -9,7 +9,8 @@ namespace RustToDust.Core
         Crater = 0,
         Scorch = 1,
         Track = 2,
-        Rubble = 3
+        Rubble = 3,
+        RubbleTalus = 4
     }
 
     public enum SlotControlReason : byte
@@ -40,6 +41,7 @@ namespace RustToDust.Core
     [Union(17, typeof(ArenaRepairEvent))]
     [Union(18, typeof(LockedTargetTelemetryEvent))]
     [Union(19, typeof(WeatherUpdatedEvent))]
+    [Union(20, typeof(WallBreachEvent))]
     public interface ISimEvent
     {
     }
@@ -602,5 +604,21 @@ namespace RustToDust.Core
     {
         [Key(0)] public uint ReqSeq { get; set; }
         [Key(1)] public byte WeatherMode { get; set; }
+    }
+
+    [MessagePackObject]
+    public sealed class WallBreachEvent : ISimEvent
+    {
+        [Key(0)] public ushort BuildingId { get; set; }
+        [Key(1)] public byte ZoneIndex { get; set; }
+        [Key(2)] public byte SegIndex { get; set; }
+        [Key(3)] public short CellU { get; set; }
+        [Key(4)] public short CellV { get; set; }
+        [Key(5)] public byte[] MissingMask11 { get; set; } = Array.Empty<byte>();
+        [Key(6)] public byte[] NewlyDetachedMask11 { get; set; } = Array.Empty<byte>();
+        [Key(7)] public float HitX { get; set; }
+        [Key(8)] public float HitY { get; set; }
+        [Key(9)] public float HitZ { get; set; }
+        [Key(10)] public float Impulse { get; set; }
     }
 }

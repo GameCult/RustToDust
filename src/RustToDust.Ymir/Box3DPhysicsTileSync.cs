@@ -323,7 +323,7 @@ namespace RustToDust.Ymir
                 return false;
             }
 
-            city.Catalog.BuildTileCollisionMesh(tx, tz, city.GetCollapsedMask, _scratchBuildingVerts, _scratchBuildingIndices);
+            city.Catalog.BuildTileCollisionMesh(tx, tz, city.GetCollapsedMask, _scratchBuildingVerts, _scratchBuildingIndices, destructionState: city);
             if (_scratchBuildingIndices.Count >= 3)
             {
                 if (world.FreeBodySlots < 4)

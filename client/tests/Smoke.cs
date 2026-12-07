@@ -2508,6 +2508,60 @@ public partial class Smoke : Node
             threwOnMissingWallPbr = true;
         }
         Check(threwOnMissingWallPbr, "Expected WallAssemblyLibrary.LoadFromDirectory to throw on missing material directory");
+        Check(sionState.SionCity is not null && sionState.SionCity.ActiveDecomposedCellCount == 0,
+            $"Expected zero decomposed wall cells on intact Sion, got {sionState.SionCity?.ActiveDecomposedCellCount ?? -1}");
+        Check(!_main.FortressBreach.Visible && _main.FortressBreach.TotalVisibleMultiMeshInstances == 0,
+            $"Expected FortressBreachRenderer hidden with 0 visible instances on intact walls (visible={_main.FortressBreach.Visible}, instances={_main.FortressBreach.TotalVisibleMultiMeshInstances})");
+
+        // Verify height_joint.png G-channel matches assembly_recipe.json outer stone geometry within 1 texel (3.9 mm)
+        {
+            var valAssets = WallAssemblyLibrary.LoadValereOrThrow();
+            var hjImg = valAssets.HeightJointTex.GetImage();
+            Check(hjImg is not null && hjImg.GetWidth() >= 512 && hjImg.GetHeight() >= 512,
+                $"Expected height_joint.png >= 512x512, got {hjImg?.GetWidth() ?? 0}x{hjImg?.GetHeight() ?? 0}");
+            if (hjImg is not null)
+            {
+                int w = hjImg.GetWidth();
+                int h = hjImg.GetHeight();
+                int outerTotal = 0;
+                int outerAligned = 0;
+                for (int pid = 0; pid < valAssets.Recipe.Primitives.Length; pid++)
+                {
+                    var prim = valAssets.Recipe.Primitives[pid];
+                    if (prim.Role != WallPrimitiveRole.OuterMoellon && prim.Role != WallPrimitiveRole.Boutisse)
+                    {
+                        continue;
+                    }
+                    outerTotal++;
+                    float uMid = 0.5f * (prim.UMinM + prim.UMaxM);
+                    float yMid = 0.5f * (prim.YMinM + prim.YMaxM);
+                    float fx = uMid / valAssets.Recipe.CellWidthM;
+                    fx -= MathF.Floor(fx);
+                    float fy = -yMid / valAssets.Recipe.CellHeightM;
+                    fy -= MathF.Floor(fy);
+                    int px = Math.Clamp((int)MathF.Floor(fx * w), 0, w - 1);
+                    int py = Math.Clamp((int)MathF.Floor(fy * h), 0, h - 1);
+                    // Allow +-1 texel tolerance (3.9 mm at 2m / 512px) for chamfered perimeter transitions
+                    bool hitStone = false;
+                    for (int dy = -1; dy <= 1 && !hitStone; dy++)
+                    {
+                        for (int dx = -1; dx <= 1; dx++)
+                        {
+                            int sx = (px + dx + w) % w;
+                            int sy = (py + dy + h) % h;
+                            if (hjImg.GetPixel(sx, sy).G >= 0.45f)
+                            {
+                                hitStone = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (hitStone) outerAligned++;
+                }
+                Check(outerTotal >= 30 && outerAligned >= outerTotal - 2,
+                    $"Expected height_joint.png G-channel stone alignment within 1 texel for outer parement primitives ({outerAligned}/{outerTotal})");
+            }
+        }
         int expectedCgaTiles = sionState.SionMap?.Metadata.CgaTiles?.Count ?? 234;
         Check(_main.WorldCity.BuildingTileCount >= 234 && _main.WorldCity.BuildingTileCount <= 256 &&
               _main.WorldCity.BuildingTileCount == expectedCgaTiles,
@@ -2769,6 +2823,8 @@ public partial class Smoke : Node
 
             sionState.RepairArenaScars();
             _main.WorldCity.Sync(sionState, _main.Camera.GlobalPosition);
+            _main.FortressBreach.Sync(sionState, 0f);
+            RunCut18a2ValereBreachSmokeChecks(sionState);
 
             Check(!sionState.IsSolidBuildingAtXz(180f, 818f, 0f),
                 "Expected Pont de Chandoline mid-Rhone underpass (180, 818) to be unobstructed in XZ");
@@ -5029,6 +5085,175 @@ public partial class Smoke : Node
             }
         }
         return count;
+    }
+
+    private void RunCut18a2ValereBreachSmokeChecks(MatchState sionState)
+    {
+        if (sionState.SionCity is not { } sionCity)
+        {
+            return;
+        }
+        var local = _main.Session as LocalArenaSession;
+        var inner = local?.Inner;
+        var hitPt = new System.Numerics.Vector3(183.55f, 115.50f, -257.60f);
+
+        bool prevPhysics = _main.IsPhysicsProcessing();
+        _main.SetPhysicsProcess(false);
+        try
+        {
+            if (inner is not null)
+            {
+                inner.TileSync.EnsureBuildingTileResidentForWorldPos(inner.World, sionCity, hitPt.X, hitPt.Z);
+                inner.Step();
+            }
+            int freeSlotsBefore = inner?.World.FreeBodySlots ?? 0;
+            int residentBefore = inner?.TileSync.ResidentBuildingTileCount ?? 0;
+
+            var fracs = new List<BuildingFractureEvent>();
+            var stamps = new List<TerrainStampEvent>();
+            var breaches = new List<WallBreachEvent>();
+            for (int shot = 0; shot < 3; shot++)
+            {
+                sionCity.ApplyBlastDamage(hitPt, splashRadius: 2.8f, rawDamage: 85f, fracs, stamps, breaches, sionState.Terrain);
+            }
+            foreach (var b in breaches)
+            {
+                var (mLo, mHi) = WallCellState.UnpackMissing11Bytes(b.MissingMask11);
+                sionState.ScarLedger.RecordWallCellState(
+                    new WallCellKey(b.BuildingId, b.ZoneIndex, b.SegIndex, b.CellU, b.CellV),
+                    mLo,
+                    mHi);
+            }
+            foreach (var s in stamps)
+            {
+                sionState.ApplyTerrainStamp(s, recordInLedger: true);
+            }
+
+            Check(sionCity.ActiveDecomposedCellCount >= 1 && sionCity.ActiveDecomposedCellCount <= 12,
+                $"Expected 1..12 decomposed Valere cells after 105mm impact, got {sionCity.ActiveDecomposedCellCount}");
+            Check(breaches.Count > 0, "Expected WallBreachEvent emission on 105mm Valere strike");
+
+            _main.WorldCity.Sync(sionState, _main.Camera.GlobalPosition);
+            _main.FortressBreach.ConsumeEvents(sionState, breaches, null, _main.Camera.GlobalPosition, hasCam: true);
+            _main.FortressBreach.Sync(sionState, 0.05f);
+
+            Check(_main.FortressBreach.Visible && _main.FortressBreach.TotalVisibleMultiMeshInstances > 0,
+                $"Expected FortressBreachRenderer visible with MultiMesh stone instances after Valere breach (visible={_main.FortressBreach.Visible}, instances={_main.FortressBreach.TotalVisibleMultiMeshInstances})");
+
+            // Mortar-only trimming invariant: every emitted mortar bond has BOTH !IsMissing(A) && !IsMissing(B)
+            var recipe = WallAssemblyLibrary.LoadValereOrThrow().Recipe;
+            var mortarRecs = _main.FortressBreach.EmittedMortarRecords;
+            int badMortar = 0;
+            for (int i = 0; i < mortarRecs.Count; i++)
+            {
+                var rec = mortarRecs[i];
+                if (!sionCity.DecomposedWallCells.TryGetValue(rec.Key, out var cs) ||
+                    cs.IsMissing(rec.NodeA) ||
+                    cs.IsMissing(rec.NodeB))
+                {
+                    badMortar++;
+                }
+            }
+            Check(mortarRecs.Count > 0 && badMortar == 0,
+                $"Expected non-zero trimmed mortar records with zero missing-endpoint violations (total={mortarRecs.Count}, bad={badMortar})");
+
+            // Box3D swap: 0 extra body slots + open raycast passability
+            if (inner is not null)
+            {
+                inner.TileSync.FlushDirtyBuildingTiles(inner.World, sionCity, maxTilesPerTick: 16);
+                Check(inner.TileSync.ResidentBuildingTileCount == residentBefore,
+                    $"Expected resident building tile count unchanged ({residentBefore} -> {inner.TileSync.ResidentBuildingTileCount})");
+                inner.Step();
+                Check(inner.World.FreeBodySlots >= freeSlotsBefore,
+                    $"Expected zero net Box3D body slots consumed after step (before={freeSlotsBefore}, after={inner.World.FreeBodySlots})");
+
+            var segs = sionCity.Catalog.GetFortressWallSegments(451, 11);
+            System.Numerics.Vector3 outRay = default;
+            System.Numerics.Vector3 inRay = default;
+            bool foundGap = false;
+            foreach (var kv in sionCity.DecomposedWallCells)
+            {
+                ref readonly var seg = ref segs[kv.Key.SegIndex];
+                float u0 = MathF.Max(kv.Key.CellU * recipe.CellWidthM, seg.UMin);
+                float u1 = MathF.Min((kv.Key.CellU + 1) * recipe.CellWidthM, seg.UMax);
+                float y0 = MathF.Max(kv.Key.CellV * recipe.CellHeightM, seg.YBot);
+                float y1 = MathF.Min((kv.Key.CellV + 1) * recipe.CellHeightM, seg.YTop);
+                for (int sy = 1; sy <= 9 && !foundGap; sy++)
+                {
+                    float y = y0 + (y1 - y0) * (sy / 10f);
+                    for (int su = 1; su <= 9 && !foundGap; su++)
+                    {
+                        float u = u0 + (u1 - u0) * (su / 10f);
+                        bool blocked = false;
+                        for (int pid = 0; pid < recipe.Primitives.Length; pid++)
+                        {
+                            if (kv.Value.IsMissing(pid)) continue;
+                            if (seg.TryClipPrimitive(recipe, pid, kv.Key.CellU, kv.Key.CellV, out float pu0, out float pu1, out float py0, out float py1, out _, out _) &&
+                                u >= pu0 - 0.05f && u <= pu1 + 0.05f && y >= py0 - 0.05f && y <= py1 + 0.05f)
+                            {
+                                blocked = true;
+                                break;
+                            }
+                        }
+                        if (!blocked)
+                        {
+                            outRay = seg.LocalToWorld(u, y, +2.0f);
+                            inRay = seg.LocalToWorld(u, y, -(seg.WallThicknessM + 1.2f));
+                            foundGap = true;
+                        }
+                    }
+                }
+                if (foundGap) break;
+            }
+            Check(foundGap, "Expected open sightline gap inside breached Valere cell");
+            if (foundGap)
+            {
+                Check(inner.HasLineOfSight(outRay.X, outRay.Y, outRay.Z, inRay.X, inRay.Y, inRay.Z),
+                    "Expected ray across breached Valere cell to pass cleanly through Box3D static collision");
+            }
+
+            // Reload zero-replay parity: snapshot restore invokes 0 ShockSolver passes & produces bit-identical MissingMask
+            var snap = sionState.ScarLedger.ToSnapshot();
+            int solverBeforeReload = WallCellShockSolver.ShockSolverInvocationCount;
+            var freshCity = new SionCityDestructionState(sionCity.Catalog);
+            freshCity.ApplyScarEntries(snap.Buildings);
+            Check(WallCellShockSolver.ShockSolverInvocationCount == solverBeforeReload,
+                $"Expected zero ShockSolver invocations on reload, delta={WallCellShockSolver.ShockSolverInvocationCount - solverBeforeReload}");
+            Check(freshCity.ActiveDecomposedCellCount == sionCity.ActiveDecomposedCellCount,
+                $"Expected restored decomposed cell count {sionCity.ActiveDecomposedCellCount}, got {freshCity.ActiveDecomposedCellCount}");
+            foreach (var kv in sionCity.DecomposedWallCells)
+            {
+                Check(freshCity.DecomposedWallCells.TryGetValue(kv.Key, out var fc) &&
+                      fc.MissingLo == kv.Value.MissingLo &&
+                      fc.MissingHi == kv.Value.MissingHi,
+                    $"Expected bit-identical MissingMask after reload for cell {kv.Key}");
+            }
+
+            // RepairArenaScars restores intact wall & frees breach renderers cleanly
+            inner.RepairArenaScars();
+            _main.WorldCity.Sync(sionState, _main.Camera.GlobalPosition);
+            _main.FortressBreach.Sync(sionState, 0f);
+            Check(sionCity.ActiveDecomposedCellCount == 0,
+                $"Expected RepairArenaScars() to clear decomposed cells, remaining={sionCity.ActiveDecomposedCellCount}");
+            Check(!_main.FortressBreach.Visible && _main.FortressBreach.TotalVisibleMultiMeshInstances == 0,
+                $"Expected FortressBreachRenderer hidden with 0 visible instances after RepairArenaScars() (visible={_main.FortressBreach.Visible}, instances={_main.FortressBreach.TotalVisibleMultiMeshInstances})");
+                if (foundGap)
+                {
+                    Check(!inner.HasLineOfSight(outRay.X, outRay.Y, outRay.Z, inRay.X, inRay.Y, inRay.Z),
+                        "Expected RepairArenaScars() to block previously breached ray again");
+                }
+            }
+            else
+            {
+                sionState.RepairArenaScars();
+                _main.WorldCity.Sync(sionState, _main.Camera.GlobalPosition);
+                _main.FortressBreach.Sync(sionState, 0f);
+            }
+        }
+        finally
+        {
+            _main.SetPhysicsProcess(prevPhysics);
+        }
     }
 
     private void Check(bool condition, string message)
