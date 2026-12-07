@@ -39,7 +39,8 @@ layout(set = 0, binding = 2) uniform sampler3D u_flowField;
 layout(location = 0) out vec3 v_worldPos;
 layout(location = 1) out vec3 v_worldNormal;
 layout(location = 2) out vec2 v_uv;
-layout(location = 3) out vec4 v_meta; // x=tip, y=biomeKind, z=rndSeed, w=terrainSunTerm
+layout(location = 3) out vec4 v_meta; // x=tip, y=biomeKind+atlasVariant, z=rndSeed, w=terrainSunTerm
+layout(location = 4) out vec3 v_worldTangent;
 
 void main() {
     uint instIdx = uint(gl_InstanceIndex);
@@ -49,6 +50,7 @@ void main() {
         v_worldNormal = vec3(0.0, 1.0, 0.0);
         v_uv = vec2(0.0);
         v_meta = vec4(0.0);
+        v_worldTangent = vec3(1.0, 0.0, 0.0);
         return;
     }
 
@@ -67,14 +69,21 @@ void main() {
     bool isCliffScrub = (biomeKind >= 0.5 && biomeKind < 1.5);
     bool isWildScrub = isCliffScrub || (biomeKind >= 1.5 && biomeKind < 2.5) || (biomeKind >= 3.5 && biomeKind < 4.5);
     bool isRock = (biomeKind >= 5.5);
+    bool isTussock = (!isRock && isShrub < 0.5);
+
+    float camDist = length(baseWorld - u_frame.camPosTime.xyz);
     vec3 localP = in_pos * scale;
-    if (isWildScrub) {
+    if (isTussock) {
+        // Subtle width-preservation beyond 45m so arched mid-range tussocks never collapse into subpixel lines
+        float farWiden = 1.0 + 0.30 * smoothstep(45.0, 120.0, camDist);
+        localP.xz *= farWiden;
+    } else if (isWildScrub) {
         // Low hugging cushion silhouette on steep Valais rock shelves & embankments
-        localP.y *= isCliffScrub ? 0.72 : 0.78;
+        localP.y *= isCliffScrub ? 0.78 : 0.84;
     }
-    // Sink root slightly on slopes for grass/shrubs (scree rocks are pre-sunk in cull)
+    // Sink root slightly on slopes for tussocks/shrubs (scree rocks are pre-sunk in cull)
     if (!isRock) {
-        baseWorld.y -= mix(0.03, (isWildScrub ? 0.20 : 0.14) * scale, isShrub);
+        baseWorld.y -= mix(0.03, (isWildScrub ? 0.18 : 0.12) * scale, isShrub);
     }
 
     vec3 rotPos = vec3(
@@ -87,6 +96,10 @@ void main() {
         in_normal.y,
         in_normal.x * sa + in_normal.z * ca
     ));
+    // Analytical card-right tangent (+U) aligned with BuildSharedGeometryBuffers (cross(Up, outDir/perp))
+    vec3 rawTan = cross(vec3(0.0, 1.0, 0.0), rotNorm);
+    float tanLen = length(rawTan);
+    vec3 rotTan = (tanLen > 1e-4) ? (rawTan / tanLen) : vec3(ca, 0.0, sa);
 
     vec3 worldPos = baseWorld + rotPos;
 
@@ -95,7 +108,6 @@ void main() {
     float cardPhase = in_meta.y;
     vec2 bendXz = vec2(0.0);
     if (!isRock) {
-        float camDist = length(baseWorld - u_frame.camPosTime.xyz);
         float windDamp = 1.0 - smoothstep(45.0, 150.0, camDist);
         float t = u_frame.camPosTime.w;
         float windPhase = yaw + cardPhase * 2.4 + dot(baseWorld.xz, vec2(0.21, 0.17));
@@ -121,6 +133,7 @@ void main() {
     v_worldNormal = rotNorm;
     v_uv = in_uv;
     v_meta = vec4(tip, biomeKind, rndSeed, terrainSunTerm);
+    v_worldTangent = rotTan;
 
     gl_Position = u_frame.viewProj * vec4(worldPos, 1.0);
 }

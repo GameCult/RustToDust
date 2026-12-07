@@ -15,13 +15,19 @@ public partial class GroundCoverRenderer : Node3D
 
     private ImageTexture? _bldgExclTex;
     private ImageTexture? _blankExclTex;
+    private ImageTexture? _vegDensityTex;
+    private ImageTexture? _blankVegDensityTex;
+    private bool _hasVegDensityTex;
     private string? _builtForDir;
+    private string? _vegBuiltForDir;
+    private int _qualityTier = 1;
     private GroundCoverCompositorEffect? _boundEffect;
 
     public int MaxInstanceCount => GroundCoverLayout.MaxVisibleInstances;
     public bool IsGpuActive => _boundEffect?.GroundCoverActive ?? false;
     public double LastGpuMs => _boundEffect?.LastTotalGpuMs ?? 0.0;
     public Texture? BuildingExclusionTex => _bldgExclTex ?? _blankExclTex;
+    public int QualityTier => _qualityTier;
 
     public override void _Ready()
     {
@@ -31,6 +37,13 @@ public partial class GroundCoverRenderer : Node3D
     public void BindEffect(GroundCoverCompositorEffect? effect)
     {
         _boundEffect = effect;
+        _boundEffect?.SetQualityTier(_qualityTier);
+    }
+
+    public void ApplyQualityTier(int tier)
+    {
+        _qualityTier = Math.Clamp(tier, 0, 2);
+        _boundEffect?.SetQualityTier(_qualityTier);
     }
 
     public void SetActive(bool active)
@@ -62,6 +75,7 @@ public partial class GroundCoverRenderer : Node3D
         if (isSion && sionMap is not null)
         {
             EnsureBuildingExclusionMask(sionMap);
+            EnsureVegDensityMask(sionMap);
         }
 
         Visible = true;
@@ -154,6 +168,9 @@ public partial class GroundCoverRenderer : Node3D
             snap.BaseMaskTex = isSion ? terrain.SionMaskTex : null;
             snap.OuterMaskTex = isSion ? terrain.SionOuterMaskTex : null;
             snap.BldgExclTex = isSion ? (_bldgExclTex ?? _blankExclTex) : _blankExclTex;
+            snap.VegDensityTex = isSion ? (_vegDensityTex ?? _blankVegDensityTex) : _blankVegDensityTex;
+            snap.HasVegDensity = isSion && _hasVegDensityTex;
+            snap.QualityTier = _qualityTier;
             snap.DeltaHeightTex0 = dTex0;
             snap.DeltaHeightTex1 = dTex1;
             snap.DeltaHeightTex2 = dTex2;
@@ -164,13 +181,49 @@ public partial class GroundCoverRenderer : Node3D
 
     private void EnsureFallbackTextures()
     {
-        if (_blankExclTex is not null)
+        if (_blankExclTex is null)
+        {
+            var blankExcl = Image.CreateEmpty(1, 1, false, Image.Format.R8);
+            blankExcl.SetPixel(0, 0, new Color(0f, 0f, 0f, 1f));
+            _blankExclTex = ImageTexture.CreateFromImage(blankExcl);
+        }
+        if (_blankVegDensityTex is null)
+        {
+            var blankVeg = Image.CreateEmpty(1, 1, false, Image.Format.Rgba8);
+            blankVeg.SetPixel(0, 0, new Color(0f, 0f, 0f, 0f));
+            _blankVegDensityTex = ImageTexture.CreateFromImage(blankVeg);
+        }
+    }
+
+    private void EnsureVegDensityMask(SionMapData sionMap)
+    {
+        if (string.Equals(_vegBuiltForDir, sionMap.DirectoryPath, StringComparison.OrdinalIgnoreCase))
         {
             return;
         }
-        var blankExcl = Image.CreateEmpty(1, 1, false, Image.Format.R8);
-        blankExcl.SetPixel(0, 0, new Color(0f, 0f, 0f, 1f));
-        _blankExclTex = ImageTexture.CreateFromImage(blankExcl);
+        _vegBuiltForDir = sionMap.DirectoryPath;
+        _vegDensityTex = _blankVegDensityTex;
+        _hasVegDensityTex = false;
+
+        if (string.IsNullOrWhiteSpace(sionMap.DirectoryPath))
+        {
+            return;
+        }
+        string vegPath = System.IO.Path.Combine(sionMap.DirectoryPath, "terrain_veg_density.png");
+        if (!System.IO.File.Exists(vegPath))
+        {
+            return;
+        }
+        using var img = new Image();
+        if (img.Load(vegPath) == Error.Ok && img.GetWidth() > 0 && img.GetHeight() > 0)
+        {
+            if (img.GetFormat() != Image.Format.Rgba8)
+            {
+                img.Convert(Image.Format.Rgba8);
+            }
+            _vegDensityTex = ImageTexture.CreateFromImage(img);
+            _hasVegDensityTex = true;
+        }
     }
 
     private void EnsureBuildingExclusionMask(SionMapData sionMap)

@@ -1,7 +1,59 @@
 using System;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace RustToDust.Client;
+
+/// <summary>
+/// Parsed metadata for <c>assets/materials/ground_cover/manifest.json</c>.
+/// Pure C# (no Godot runtime dependency) shared between <c>GroundCoverAtlasLibrary</c> and <c>RustToDust.Tests</c>.
+/// </summary>
+public sealed class GroundCoverAtlasManifest
+{
+    [JsonPropertyName("version")]
+    public int Version { get; init; }
+
+    [JsonPropertyName("sheetWidth")]
+    public int SheetWidth { get; init; }
+
+    [JsonPropertyName("sheetHeight")]
+    public int SheetHeight { get; init; }
+
+    [JsonPropertyName("cols")]
+    public int Cols { get; init; }
+
+    [JsonPropertyName("rows")]
+    public int Rows { get; init; }
+
+    [JsonPropertyName("tileWidth")]
+    public int TileWidth { get; init; }
+
+    [JsonPropertyName("tileHeight")]
+    public int TileHeight { get; init; }
+
+    [JsonPropertyName("layerCount")]
+    public int LayerCount { get; init; }
+
+    [JsonPropertyName("alphaCutoff")]
+    public float AlphaCutoff { get; init; } = 0.44f;
+
+    [JsonPropertyName("files")]
+    public GroundCoverAtlasFiles Files { get; init; } = new();
+}
+
+public sealed class GroundCoverAtlasFiles
+{
+    [JsonPropertyName("albedo")]
+    public string Albedo { get; init; } = "foliage_atlas_albedo.png";
+
+    [JsonPropertyName("normal")]
+    public string Normal { get; init; } = "foliage_atlas_normal.png";
+
+    [JsonPropertyName("ormt")]
+    public string Ormt { get; init; } = "foliage_atlas_ormt.png";
+}
 
 /// <summary>
 /// Pure-C# layout constants, indirect draw command descriptors, and mesh/SSBO partition math
@@ -22,22 +74,22 @@ public static class GroundCoverLayout
     public const int Cmd2MaxInstances = 8_192;      // 8k (Ring 1 close 3D angular scree rocks)
 
     public const int Cmd0VertexOffset = 0;
-    public const int Cmd0VertexCount = 5;
+    public const int Cmd0VertexCount = 40;
     public const int Cmd0FirstIndex = 0;
-    public const int Cmd0IndexCount = 9;
+    public const int Cmd0IndexCount = 90;
 
-    public const int Cmd1VertexOffset = 5;
-    public const int Cmd1VertexCount = 12;
-    public const int Cmd1FirstIndex = 9;
-    public const int Cmd1IndexCount = 18;
+    public const int Cmd1VertexOffset = 40;
+    public const int Cmd1VertexCount = 20;
+    public const int Cmd1FirstIndex = 90;
+    public const int Cmd1IndexCount = 30;
 
-    public const int Cmd2VertexOffset = 17;
+    public const int Cmd2VertexOffset = 60;
     public const int Cmd2VertexCount = 8;
-    public const int Cmd2FirstIndex = 27;
+    public const int Cmd2FirstIndex = 120;
     public const int Cmd2IndexCount = 36;
 
-    public const int TotalVertexCount = Cmd0VertexCount + Cmd1VertexCount + Cmd2VertexCount; // 25
-    public const int TotalIndexCount = Cmd0IndexCount + Cmd1IndexCount + Cmd2IndexCount;    // 63
+    public const int TotalVertexCount = Cmd0VertexCount + Cmd1VertexCount + Cmd2VertexCount; // 68
+    public const int TotalIndexCount = Cmd0IndexCount + Cmd1IndexCount + Cmd2IndexCount;    // 156
 
     public const int VertexStrideBytes = 40;
     public const int InstanceStrideBytes = 32;
@@ -48,8 +100,8 @@ public static class GroundCoverLayout
     public const int CullPushConstantBytes = 48;
     public const int DeltaNeighborhoodCount = 4;
 
-    // Ring grid parameters (meters)
-    public const float Ring1SpacingMeters = 0.70f;
+    // Ring grid parameters (meters) — Ring 1 matched to ~0.75m arched 5-ribbon tussock footprint
+    public const float Ring1SpacingMeters = 0.90f;
     public const float Ring1MaxRadiusMeters = 185.0f;
     public const float Ring2SpacingMeters = 2.20f;
     public const float Ring2MaxRadiusMeters = 600.0f;
@@ -58,6 +110,14 @@ public static class GroundCoverLayout
     public const float Ring3MaxRadiusMeters = 1350.0f;
 
     public const float MaxWindAmplitudeMeters = 0.12f;
+
+    // 8-layer botanical atlas contract (4x2 grid of 256x512 cells inside 1024x1024 PNGs)
+    public const int AtlasLayerCount = 8;
+    public const int AtlasCols = 4;
+    public const int AtlasRows = 2;
+    public const int AtlasTileWidth = 256;
+    public const int AtlasTileHeight = 512;
+    public const float AtlasDefaultAlphaCutoff = 0.44f;
 
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
     public struct IndirectIndexedCommand
@@ -165,6 +225,150 @@ public static class GroundCoverLayout
         int maxOrigin = Math.Max(0, tileGridCount - 2);
         tx0 = Math.Clamp((int)MathF.Floor((camX + arenaHalfExtent) / tileSize - 0.5f), 0, maxOrigin);
         tz0 = Math.Clamp((int)MathF.Floor((camZ + arenaHalfExtent) / tileSize - 0.5f), 0, maxOrigin);
+    }
+
+    /// <summary>
+    /// Returns per-quality-tier GroundCover density keep multiplier and Ring 1/2/3 outer radii
+    /// matching <c>GraphicsSettings.TerrainQuality</c> (<c>0 = Medium</c>, <c>1 = High</c>, <c>2 = Ultra</c>).
+    /// </summary>
+    public static (float DensityKeep, float Ring1MaxM, float Ring2MaxM, float Ring3MaxM) GetTierRingParams(int qualityTier)
+    {
+        return Math.Clamp(qualityTier, 0, 2) switch
+        {
+            0 => (0.65f, 135f, 480f, 1150f),
+            2 => (1.20f, 210f, 720f, 1450f),
+            _ => (1.00f, 185f, 600f, 1350f),
+        };
+    }
+
+    /// <summary>
+    /// Parses and validates <c>assets/materials/ground_cover/manifest.json</c>.
+    /// </summary>
+    public static GroundCoverAtlasManifest ParseAtlasManifestJson(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            throw new InvalidDataException("GroundCover atlas manifest JSON is empty.");
+        }
+
+        var manifest = JsonSerializer.Deserialize<GroundCoverAtlasManifest>(json)
+            ?? throw new InvalidDataException("Failed to deserialize GroundCover atlas manifest JSON.");
+
+        if (manifest.Version != 1)
+        {
+            throw new InvalidDataException($"Unsupported GroundCover atlas manifest version {manifest.Version}; expected 1.");
+        }
+        if (manifest.LayerCount != AtlasLayerCount || manifest.Cols != AtlasCols || manifest.Rows != AtlasRows)
+        {
+            throw new InvalidDataException(
+                $"Invalid GroundCover atlas grid {manifest.Cols}x{manifest.Rows} ({manifest.LayerCount} layers); expected {AtlasCols}x{AtlasRows} ({AtlasLayerCount}).");
+        }
+        if (manifest.TileWidth != AtlasTileWidth || manifest.TileHeight != AtlasTileHeight)
+        {
+            throw new InvalidDataException(
+                $"Invalid GroundCover atlas tile size {manifest.TileWidth}x{manifest.TileHeight}; expected {AtlasTileWidth}x{AtlasTileHeight}.");
+        }
+        if (manifest.SheetWidth != manifest.Cols * manifest.TileWidth || manifest.SheetHeight != manifest.Rows * manifest.TileHeight)
+        {
+            throw new InvalidDataException(
+                $"GroundCover atlas sheet size {manifest.SheetWidth}x{manifest.SheetHeight} does not match grid {manifest.Cols}x{manifest.Rows} of {manifest.TileWidth}x{manifest.TileHeight}.");
+        }
+        return manifest;
+    }
+
+    /// <summary>
+    /// Castano (2010) mipmap alpha-coverage preservation on raw <c>RGBA8</c> mipmap chain bytes:
+    /// scales alpha in mips <c>&gt;= 1</c> so the fraction of texels passing <paramref name="alphaCutoff"/>
+    /// matches mip 0 coverage, preventing grass blades &amp; shrub twigs from thinning out at 25..150 m.
+    /// </summary>
+    public static bool RescaleRgba8MipChainAlphaCoverage(
+        byte[] mipBytes,
+        int baseWidth,
+        int baseHeight,
+        int mipLevels,
+        float alphaCutoff = AtlasDefaultAlphaCutoff)
+    {
+        if (mipLevels <= 1 || baseWidth <= 0 || baseHeight <= 0)
+        {
+            return false;
+        }
+
+        int expectedLen = 0;
+        for (int m = 0; m < mipLevels; m++)
+        {
+            int mw = Math.Max(1, baseWidth >> m);
+            int mh = Math.Max(1, baseHeight >> m);
+            expectedLen += mw * mh * 4;
+        }
+        if (mipBytes.Length != expectedLen)
+        {
+            return false;
+        }
+
+        byte cutoffByte = (byte)Math.Clamp((int)MathF.Round(alphaCutoff * 255f), 1, 254);
+        int mip0Pixels = baseWidth * baseHeight;
+        int mip0Pass = 0;
+        for (int i = 0; i < mip0Pixels; i++)
+        {
+            if (mipBytes[i * 4 + 3] >= cutoffByte)
+            {
+                mip0Pass++;
+            }
+        }
+        float targetCoverage = mip0Pass / (float)Math.Max(1, mip0Pixels);
+        if (targetCoverage <= 0.001f || targetCoverage >= 0.999f)
+        {
+            return false;
+        }
+
+        int offset = mip0Pixels * 4;
+        for (int m = 1; m < mipLevels; m++)
+        {
+            int mw = Math.Max(1, baseWidth >> m);
+            int mh = Math.Max(1, baseHeight >> m);
+            int count = mw * mh;
+
+            float lo = 0.75f;
+            float hi = 4.0f;
+            float bestScale = 1.0f;
+            for (int iter = 0; iter < 10; iter++)
+            {
+                float mid = 0.5f * (lo + hi);
+                int pass = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    float a = mipBytes[offset + i * 4 + 3] * mid;
+                    if (a >= cutoffByte)
+                    {
+                        pass++;
+                    }
+                }
+                float cov = pass / (float)count;
+                bestScale = mid;
+                if (cov < targetCoverage)
+                {
+                    lo = mid;
+                }
+                else
+                {
+                    hi = mid;
+                }
+            }
+
+            if (MathF.Abs(bestScale - 1.0f) > 0.01f)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    int idx = offset + i * 4 + 3;
+                    int scaled = (int)MathF.Round(mipBytes[idx] * bestScale);
+                    mipBytes[idx] = (byte)Math.Clamp(scaled, 0, 255);
+                }
+            }
+
+            offset += count * 4;
+        }
+
+        return true;
     }
 
     public static bool ValidateNonOverlappingLayout()

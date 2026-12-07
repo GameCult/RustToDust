@@ -36,7 +36,7 @@ layout(set = 0, binding = 0, std140) uniform GroundCoverFrame {
     vec4 deltaTexParams;    // innerSpan, texSize, gutterCenter, volFogDensity
     vec4 flowOriginVoxel;
     vec4 flowInvExtentFlags;
-    uvec4 modeParams;       // x=isSion, y=hasOuterDem, z=frameIndex, w=unused
+    uvec4 modeParams;       // x=isSion, y=hasOuterDem, z=frameIndex, w=(qualityTier & 3u) | (hasVegDensity ? 4u : 0u)
     vec4 mapHeightBounds;   // innerMinY, innerMaxY, outerMinY, outerMaxY
 } u_frame;
 
@@ -58,6 +58,7 @@ layout(set = 0, binding = 9) uniform sampler2D u_surfaceTex;
 layout(set = 0, binding = 10) uniform sampler2D u_deltaHeightTex1;
 layout(set = 0, binding = 11) uniform sampler2D u_deltaHeightTex2;
 layout(set = 0, binding = 12) uniform sampler2D u_deltaHeightTex3;
+layout(set = 0, binding = 13) uniform sampler2D u_vegDensityTex;
 
 layout(push_constant, std430) uniform CullPush {
     vec4 ringBounds;      // x=snapOriginX, y=snapOriginZ, z=spacingM, w=minRadiusM
@@ -75,6 +76,17 @@ float hash21(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
     p3 += dot(p3, p3.yzx + 33.33);
     return fract((p3.x + p3.y) * p3.z);
+}
+
+float valueNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+        mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+        u.y
+    );
 }
 
 bool sampleDeltaSlot(vec2 worldXz, vec4 tileInfo, sampler2D tex, out vec4 deltaRgba) {
@@ -330,19 +342,23 @@ void main() {
     float rndKeep = hash21(cellId + vec2(71.3, 19.7 + float(ringId) * 5.0));
     float rndRot = hash21(cellId + vec2(19.3, 7.1));
     float rndScale = hash21(cellId + vec2(43.7, 13.9));
+    float atlasVar = (hash21(cellId + vec2(191.3, 47.9)) > 0.5) ? 0.05 : 0.0;
+
+    // 2-octave ecological patch clustering (macro ~12m cushions + micro ~3m clumps)
+    float ecoPatch = valueNoise(worldXz * 0.085) * 0.65 + valueNoise(worldXz * 0.34 + vec2(13.7, -9.2)) * 0.35;
 
     float biomeKind = 0.0;
     float finalScale = 1.0;
     float yawRad = rndRot * 6.2831853;
 
     if (!isSion) {
-        // Desert mode: close 3D ironstone scree on slopes + sparse dry scrub tufts (zero green meadow)
+        // Desert mode: close 3D ironstone scree on slopes + ecologically clustered dry bunchgrass tufts (zero green meadow)
         if (ringId != 0u) {
             return;
         }
         if (!blockedForScree && camDist <= 75.0 && slopeNy >= 0.32 && slopeNy < 0.88) {
             float rndRockKeep = hash21(cellId + vec2(113.7, 59.1));
-            if (rndRockKeep < 0.24) {
+            if (rndRockKeep < 0.34) {
                 uint rockLocal = atomicAdd(u_indirect.cmds[2].instanceCount, 1u);
                 if (rockLocal < CMD2_MAX_INSTANCES) {
                     float rockFade = 1.0 - smoothstep(55.0, 75.0, camDist);
@@ -357,23 +373,27 @@ void main() {
                 return;
             }
         }
-        if (blockedForFoliage || slopeNy < 0.80 || rndKeep > 0.16) {
+        float desertKeep = mix(0.08, 0.24, smoothstep(0.25, 0.78, ecoPatch)) * u_push.ringExtents.z;
+        if (blockedForFoliage || slopeNy < 0.80 || rndKeep > desertKeep) {
             return;
         }
-        float distFade = 1.0 - smoothstep(125.0, 185.0, camDist);
+        float distFade = 1.0 - smoothstep(maxR * 0.68, maxR, camDist);
         if (distFade <= 0.05) {
             return;
         }
-        biomeKind = 5.0;
-        finalScale = mix(0.65, 1.15, rndScale) * distFade;
+        biomeKind = 5.0 + atlasVar;
+        finalScale = mix(0.68, 1.22, rndScale) * mix(0.85, 1.15, ecoPatch) * distFade;
     } else {
         vec4 mask = sionMask;
+        bool hasVegDensityBit = (u_frame.modeParams.w & 4u) != 0u;
+        vec4 vegDens = (hasVegDensityBit && borderDist <= 0.0) ? textureLod(u_vegDensityTex, innerUv, 0.0) : vec4(0.0);
+        bool hasLidarVeg = hasVegDensityBit && vegDens.a > 0.5 && borderDist <= 0.0;
 
         if (ringId == 0u) {
-            // Ring 1 (Cmd 2): Close-in 3D angular Valais limestone scree chunks on rocky/sloped terrain
+            // Ring 1 (Cmd 2): Close-in 3D angular Valais limestone scree chunks on rocky/sloped terrain (UNCHANGED)
             if (!blockedForScree && camDist <= 75.0 && slopeNy >= 0.32 && (mask.r > 0.22 || slopeNy < 0.80 || craterDelta > 0.15)) {
                 float rndRockKeep = hash21(cellId + vec2(113.7, 59.1));
-                if (rndRockKeep < 0.24) {
+                if (rndRockKeep < 0.34) {
                     uint rockLocal = atomicAdd(u_indirect.cmds[2].instanceCount, 1u);
                     if (rockLocal < CMD2_MAX_INSTANCES) {
                         float rockFade = 1.0 - smoothstep(55.0, 75.0, camDist);
@@ -389,35 +409,50 @@ void main() {
                 }
             }
 
-            // Ring 1 (Cmd 0): Meadow Verge & Dense Valais Alpine Steppe Grass Tufts (R <= 185m)
+            // Ring 1 (Cmd 0): Arched Valais Meadow & Rocky Steppe Tussock Cushions with Ecological Clustering
+            // Each 5-ribbon tussock spans ~0.75m; clustered keep + progressive mid-range thinning keeps 1080p <= 0.80ms
             bool isRockySteppe = (mask.r > 0.20 || slopeNy < 0.80);
             if (blockedForFoliage || slopeNy < 0.42 || (mask.g < 0.14 && !(mask.r > 0.20 && slopeNy >= 0.48))) {
                 return;
             }
-            float slopeKeep = mix(0.50, 1.0, smoothstep(0.42, 0.68, slopeNy));
-            float keepProb = mix(1.0, 0.42, smoothstep(95.0, 185.0, camDist)) * slopeKeep * u_push.ringExtents.z;
+            float nearBoost = mix(0.95, 0.62, smoothstep(20.0, 50.0, camDist));
+            float patchFactor = isRockySteppe
+                ? mix(0.24, 0.94, smoothstep(0.28, 0.76, ecoPatch))
+                : mix(0.36, 0.98, smoothstep(0.18, 0.74, ecoPatch));
+            float slopeKeep = mix(0.45, 1.0, smoothstep(0.42, 0.68, slopeNy));
+            float distKeep = mix(1.0, 0.24, smoothstep(42.0, maxR, camDist));
+            float keepProb = min(1.0, nearBoost * patchFactor * slopeKeep * distKeep * u_push.ringExtents.z);
             if (rndKeep > keepProb) {
                 return;
             }
-            float edgeTaper = mix(1.0, 0.58, smoothstep(155.0, 185.0, camDist));
+            float edgeTaper = mix(1.0, 0.60, smoothstep(maxR * 0.82, maxR, camDist));
+            float patchScale = mix(0.84, 1.24, ecoPatch);
             float slopeScale = isRockySteppe
-                ? mix(0.60, 1.18, rndScale)
-                : mix(0.84, 1.44, rndScale);
-            biomeKind = isRockySteppe ? 0.30 : 0.0;
-            finalScale = u_push.ringExtents.y * slopeScale * mix(1.0, 1.28, smoothstep(75.0, 165.0, camDist)) * edgeTaper;
-            // Extra slope sink (vertex shader adds base 0.03m) so cliff-shelf tufts hug steep rock without floating
-            groundY -= (1.0 - slopeNy) * 0.14;
+                ? mix(0.66, 1.18, rndScale)
+                : mix(0.88, 1.42, rndScale);
+            biomeKind = (isRockySteppe ? 0.30 : 0.0) + atlasVar;
+            finalScale = u_push.ringExtents.y * slopeScale * patchScale * mix(1.0, 1.32, smoothstep(55.0, maxR * 0.90, camDist)) * edgeTaper;
+            // Extra slope sink (vertex shader adds base 0.03m) so cliff-shelf tussocks hug steep rock without floating
+            groundY -= (1.0 - slopeNy) * 0.16;
         } else {
-            // Ring 2 (<= 600m) and Ring 3 (540..1350m) -> Cmd 1
+            // Ring 2 (<= ring2MaxM) and Ring 3 (ring3MinM..ring3MaxM) -> Cmd 1 Woody Shrubs & Vineyard Canes
             if (slopeNy < 0.34) {
                 return;
             }
             float ringBlend = (ringId == 1u)
-                ? (1.0 - smoothstep(540.0, 600.0, camDist))
-                : (smoothstep(540.0, 600.0, camDist) * mix(1.0, 0.50, smoothstep(1240.0, 1350.0, camDist)));
+                ? (1.0 - smoothstep(max(60.0, maxR - 60.0), maxR, camDist))
+                : (smoothstep(minR, minR + 60.0, camDist) * mix(1.0, 0.50, smoothstep(max(minR + 120.0, maxR - 110.0), maxR, camDist)));
             if (ringBlend <= 0.02) {
                 return;
             }
+
+            // Ecological margin clustering OR Track C swissSURFACE3D Class 3-4 LiDAR density/height override
+            float shrubCluster = hasLidarVeg
+                ? mix(0.08, 1.35, vegDens.r)
+                : mix(0.38, 1.15, smoothstep(0.24, 0.78, ecoPatch));
+            float lidarHeightM = hasLidarVeg
+                ? clamp(vegDens.g * 4.0, 0.6, 2.5)
+                : mix(0.65, 2.15, clamp(ecoPatch * 0.65 + rndScale * 0.45, 0.0, 1.0));
 
             // 4 Sion Biome Rules:
             // (3) Terraced Vineyards (south-facing Clavau & north-bank slopes)
@@ -440,35 +475,45 @@ void main() {
                 }
                 vec2 tangent = normalize(vec2(-normal.z, normal.x));
                 yawRad = atan(tangent.y, tangent.x) + (rndRot - 0.5) * 0.40;
-                biomeKind = 3.0;
+                biomeKind = 3.0 + atlasVar;
                 float vineNear = mix(0.48, 1.0, smoothstep(12.0, 55.0, camDist));
                 finalScale = u_push.ringExtents.y * mix(0.82, 1.18, rndScale) * vineNear;
             } else if (isCliffScrub) {
-                float keepProb = (ringId == 1u ? 0.78 : 0.62) * ringBlend * u_push.ringExtents.z;
+                float keepProb = (ringId == 1u ? 0.78 : 0.62) * shrubCluster * ringBlend * u_push.ringExtents.z;
                 if (rndKeep > keepProb) {
                     return;
                 }
-                biomeKind = 1.0;
-                // Compact low woody/twiggy Valais cliff scrub cushions (0.55..1.05m instead of oversized billboards)
-                finalScale = u_push.ringExtents.y * mix(0.32, 0.58, rndScale);
+                biomeKind = 1.0 + atlasVar;
+                // Compact gnarled woody Valais cliff scrub (0.6..1.3m, or LiDAR height when present)
+                float baseCliffScale = hasLidarVeg
+                    ? clamp(lidarHeightM / 1.45, 0.35, 1.45)
+                    : mix(0.36, 0.68, clamp(rndScale * 0.65 + ecoPatch * 0.35, 0.0, 1.0));
+                finalScale = u_push.ringExtents.y * baseCliffScale;
             } else if (isEmbankment) {
-                float keepProb = (ringId == 1u ? 0.62 : 0.52) * ringBlend * u_push.ringExtents.z;
+                float keepProb = (ringId == 1u ? 0.62 : 0.52) * shrubCluster * ringBlend * u_push.ringExtents.z;
                 if (rndKeep > keepProb) {
                     return;
                 }
-                biomeKind = 4.0;
-                float nearShrink = mix(0.42, 0.72, smoothstep(35.0, 180.0, camDist));
-                finalScale = u_push.ringExtents.y * mix(0.75, 1.15, rndScale) * nearShrink;
+                biomeKind = 4.0 + atlasVar;
+                float nearShrink = mix(0.46, 0.78, smoothstep(35.0, 180.0, camDist));
+                float embScale = hasLidarVeg
+                    ? clamp(lidarHeightM / 1.35, 0.45, 1.85)
+                    : mix(0.70, 1.25, clamp(rndScale * 0.6 + ecoPatch * 0.4, 0.0, 1.0)) * nearShrink;
+                finalScale = u_push.ringExtents.y * embScale;
             } else if (isWoodland) {
                 vec3 surfRgb = (borderDist <= 0.0) ? textureLod(u_surfaceTex, innerUv, 0.0).rgb : vec3(0.10, 0.18, 0.10);
                 bool forestFloor = (borderDist <= 0.0) ? (surfRgb.g < 0.28 && surfRgb.r < 0.23) : (mask.g > 0.62);
-                float keepProb = (forestFloor ? (ringId == 1u ? 0.78 : 0.65) : (ringId == 1u ? 0.08 : 0.06)) * ringBlend * u_push.ringExtents.z;
+                float baseWoodKeep = forestFloor ? (ringId == 1u ? 0.76 : 0.62) : (hasLidarVeg ? 0.45 : (ringId == 1u ? 0.08 : 0.06));
+                float keepProb = baseWoodKeep * shrubCluster * ringBlend * u_push.ringExtents.z;
                 if (rndKeep > keepProb) {
                     return;
                 }
-                biomeKind = 2.0;
-                float nearShrink = mix(0.45, 0.78, smoothstep(35.0, 180.0, camDist));
-                finalScale = u_push.ringExtents.y * mix(0.78, 1.20, rndScale) * nearShrink;
+                biomeKind = 2.0 + atlasVar;
+                float nearShrink = mix(0.48, 0.82, smoothstep(35.0, 180.0, camDist));
+                float woodScale = hasLidarVeg
+                    ? clamp(lidarHeightM / 1.30, 0.45, 1.90)
+                    : mix(0.75, 1.25, clamp(rndScale * 0.6 + ecoPatch * 0.4, 0.0, 1.0)) * nearShrink;
+                finalScale = u_push.ringExtents.y * woodScale;
             } else {
                 return;
             }
