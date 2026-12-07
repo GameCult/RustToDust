@@ -157,6 +157,7 @@ public partial class AtmosphereSystem : Node
         RegisterGlobalParamIfMissing("rtd_flow_inv_extent", RenderingServer.GlobalShaderParameterType.Vec3, defaultInvExtent);
         RegisterGlobalParamIfMissing("rtd_weather_surface", RenderingServer.GlobalShaderParameterType.Vec4, new Vector4(0f, 0f, 1650f, 0f));
         RegisterGlobalParamIfMissing("rtd_weather_wind", RenderingServer.GlobalShaderParameterType.Vec4, new Vector4(3.0f, 0f, 1.0f, 3.2f));
+        RegisterGlobalParamIfMissing("rtd_lighting_env", RenderingServer.GlobalShaderParameterType.Vec4, new Vector4(0f, 1f, 0f, 0f));
 
         if (RenderingServer.GetRenderingDevice() is not null)
         {
@@ -471,6 +472,9 @@ public partial class AtmosphereSystem : Node
             RenderingServer.GlobalShaderParameterSet(
                 "rtd_weather_wind",
                 new Vector4(windVel.X, 0f, windVel.Z, _visualWeather.WindSpeedMps));
+            RenderingServer.GlobalShaderParameterSet(
+                "rtd_lighting_env",
+                new Vector4(nightFactor, overcastDim, fogMix, _visualWeather.PrecipitationIntensity));
         }
 
         _foliage?.SetWeatherWind(windVel, _visualWeather.WindSpeedMps);
@@ -620,7 +624,8 @@ public partial class AtmosphereSystem : Node
 
     public static bool AreWeatherGlobalsRegistered =>
         RegisteredGlobals.Contains("rtd_weather_surface") &&
-        RegisteredGlobals.Contains("rtd_weather_wind");
+        RegisteredGlobals.Contains("rtd_weather_wind") &&
+        RegisteredGlobals.Contains("rtd_lighting_env");
 
     private static void RegisterGlobalParamIfMissing(
         StringName name,

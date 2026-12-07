@@ -1,0 +1,255 @@
+{
+  "version": 1,
+  "resolution": 1024,
+  "normalConvention": "opengl_tangent_plus_x_right_plus_y_up",
+  "ormhChannels": [
+    "ao",
+    "roughness",
+    "specular",
+    "height"
+  ],
+  "lsbMask": "alb6_nor6_ormh6_nz4",
+  "totalPngBytes": 39058715,
+  "layers": [
+    {
+      "index": 0,
+      "slug": "00_crepis_plaster",
+      "displayName": "Swiss Crepi Stucco Plaster",
+      "worldScaleM": 3.2,
+      "meanLinearRgb": [
+        0.52,
+        0.48,
+        0.42
+      ],
+      "files": {
+        "albedo": "00_crepis_plaster_albedo.png",
+        "normal": "00_crepis_plaster_normal.png",
+        "ormh": "00_crepis_plaster_ormh.png"
+      },
+      "provenance": {
+        "provider": "PolyHaven",
+        "assetId": "plastered_wall",
+        "license": "CC0 1.0 Universal",
+        "sourceUrl": "https://polyhaven.com/a/plastered_wall",
+        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "mode": "cc0_photogrammetry"
+      }
+    },
+    {
+      "index": 1,
+      "slug": "01_valais_moellons",
+      "displayName": "Valais Dry-Stone & Rubble Moellons",
+      "worldScaleM": 2.6,
+      "meanLinearRgb": [
+        0.17,
+        0.15,
+        0.12
+      ],
+      "files": {
+        "albedo": "01_valais_moellons_albedo.png",
+        "normal": "01_valais_moellons_normal.png",
+        "ormh": "01_valais_moellons_ormh.png"
+      },
+      "provenance": {
+        "provider": "PolyHaven",
+        "assetId": "rustic_stone_wall",
+        "license": "CC0 1.0 Universal",
+        "sourceUrl": "https://polyhaven.com/a/rustic_stone_wall",
+        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "mode": "cc0_photogrammetry"
+      }
+    },
+    {
+      "index": 2,
+      "slug": "02_limestone_ashlar",
+      "displayName": "Dressed Limestone Ashlar & Trim",
+      "worldScaleM": 2.4,
+      "meanLinearRgb": [
+        0.34,
+        0.3,
+        0.24
+      ],
+      "files": {
+        "albedo": "02_limestone_ashlar_albedo.png",
+        "normal": "02_limestone_ashlar_normal.png",
+        "ormh": "02_limestone_ashlar_ormh.png"
+      },
+      "provenance": {
+        "provider": "PolyHaven",
+        "assetId": "stone_wall_02",
+        "license": "CC0 1.0 Universal",
+        "sourceUrl": "https://polyhaven.com/a/stone_wall_02",
+        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "mode": "cc0_photogrammetry"
+      }
+    },
+    {
+      "index": 3,
+      "slug": "03_backstein_brick",
+      "displayName": "Swiss Backstein Terracotta Brick",
+      "worldScaleM": 2.0,
+      "meanLinearRgb": [
+        0.35997,
+        0.14,
+        0.08
+      ],
+      "files": {
+        "albedo": "03_backstein_brick_albedo.png",
+        "normal": "03_backstein_brick_normal.png",
+        "ormh": "03_backstein_brick_ormh.png"
+      },
+      "provenance": {
+        "provider": "PolyHaven",
+        "assetId": "brick_wall_001",
+        "license": "CC0 1.0 Universal",
+        "sourceUrl": "https://polyhaven.com/a/brick_wall_001",
+        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "mode": "cc0_photogrammetry"
+      }
+    },
+    {
+      "index": 4,
+      "slug": "04_board_concrete",
+      "displayName": "Board-Formed Structural Concrete",
+      "worldScaleM": 3.0,
+      "meanLinearRgb": [
+        0.26,
+        0.25,
+        0.25
+      ],
+      "files": {
+        "albedo": "04_board_concrete_albedo.png",
+        "normal": "04_board_concrete_normal.png",
+        "ormh": "04_board_concrete_ormh.png"
+      },
+      "provenance": {
+        "provider": "PolyHaven",
+        "assetId": "concrete_wall_001",
+        "license": "CC0 1.0 Universal",
+        "sourceUrl": "https://polyhaven.com/a/concrete_wall_001",
+        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "mode": "cc0_photogrammetry"
+      }
+    },
+    {
+      "index": 5,
+      "slug": "05_corrugated_metal",
+      "displayName": "Weathered Corrugated Steel Cladding",
+      "worldScaleM": 2.0,
+      "meanLinearRgb": [
+        0.22,
+        0.24,
+        0.27
+      ],
+      "files": {
+        "albedo": "05_corrugated_metal_albedo.png",
+        "normal": "05_corrugated_metal_normal.png",
+        "ormh": "05_corrugated_metal_ormh.png"
+      },
+      "provenance": {
+        "provider": "PolyHaven",
+        "assetId": "corrugated_iron",
+        "license": "CC0 1.0 Universal",
+        "sourceUrl": "https://polyhaven.com/a/corrugated_iron",
+        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "mode": "cc0_photogrammetry"
+      }
+    },
+    {
+      "index": 6,
+      "slug": "06_clay_roof_tiles",
+      "displayName": "Swiss Terracotta Clay Roof Tiles",
+      "worldScaleM": 2.2,
+      "meanLinearRgb": [
+        0.18,
+        0.055,
+        0.025
+      ],
+      "files": {
+        "albedo": "06_clay_roof_tiles_albedo.png",
+        "normal": "06_clay_roof_tiles_normal.png",
+        "ormh": "06_clay_roof_tiles_ormh.png"
+      },
+      "provenance": {
+        "provider": "PolyHaven",
+        "assetId": "clay_roof_tiles",
+        "license": "CC0 1.0 Universal",
+        "sourceUrl": "https://polyhaven.com/a/clay_roof_tiles",
+        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "mode": "cc0_photogrammetry"
+      }
+    },
+    {
+      "index": 7,
+      "slug": "07_slate_roof_lauzes",
+      "displayName": "Valais Alpine Lauzes Slate Roof",
+      "worldScaleM": 2.4,
+      "meanLinearRgb": [
+        0.055,
+        0.068,
+        0.082
+      ],
+      "files": {
+        "albedo": "07_slate_roof_lauzes_albedo.png",
+        "normal": "07_slate_roof_lauzes_normal.png",
+        "ormh": "07_slate_roof_lauzes_ormh.png"
+      },
+      "provenance": {
+        "provider": "PolyHaven",
+        "assetId": "roof_slates_02",
+        "license": "CC0 1.0 Universal",
+        "sourceUrl": "https://polyhaven.com/a/roof_slates_02",
+        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "mode": "cc0_photogrammetry"
+      }
+    },
+    {
+      "index": 8,
+      "slug": "08_bitumen_roof",
+      "displayName": "Bitumen & Ballast Flat Roof Membrane",
+      "worldScaleM": 3.6,
+      "meanLinearRgb": [
+        0.085,
+        0.09,
+        0.098
+      ],
+      "files": {
+        "albedo": "08_bitumen_roof_albedo.png",
+        "normal": "08_bitumen_roof_normal.png",
+        "ormh": "08_bitumen_roof_ormh.png"
+      },
+      "provenance": {
+        "provider": "PolyHaven",
+        "assetId": "asphalt_04",
+        "license": "CC0 1.0 Universal",
+        "sourceUrl": "https://polyhaven.com/a/asphalt_04",
+        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "mode": "cc0_photogrammetry"
+      }
+    },
+    {
+      "index": 9,
+      "slug": "09_weathered_timber",
+      "displayName": "Weathered Timber & Painted Shutters",
+      "worldScaleM": 1.8,
+      "meanLinearRgb": [
+        0.24,
+        0.19,
+        0.14
+      ],
+      "files": {
+        "albedo": "09_weathered_timber_albedo.png",
+        "normal": "09_weathered_timber_normal.png",
+        "ormh": "09_weathered_timber_ormh.png"
+      },
+      "provenance": {
+        "provider": "PolyHaven",
+        "assetId": "weathered_peeling_timber",
+        "license": "CC0 1.0 Universal",
+        "sourceUrl": "https://polyhaven.com/a/weathered_peeling_timber",
+        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "mode": "cc0_photogrammetry"
+      }
+    }
+  ]
+}

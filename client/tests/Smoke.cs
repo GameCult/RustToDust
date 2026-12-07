@@ -2498,6 +2498,7 @@ public partial class Smoke : Node
             $"Expected WorldPropRenderer built with >= 9000 props, got built={_main.Props.IsBuilt} count={_main.Props.TotalPropCount}");
         Check(_main.WorldCity.IsBuilt, "Expected WorldCityRenderer.IsBuilt == true");
         Check(_main.WorldCity.HasValereWallPbr, "Expected WorldCityRenderer to bind baked Valere fortress wall PBR textures");
+        Check(_main.WorldCity.HasBuildingPbr, "Expected WorldCityRenderer to bind baked 10-layer building PBR Texture2DArrays");
         bool threwOnMissingWallPbr = false;
         try
         {

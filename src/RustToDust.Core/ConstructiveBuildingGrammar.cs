@@ -515,17 +515,12 @@ public static class ConstructiveGeometryKernel
             int nCols = profile.ProcWinCols;
             float colW = bayLen / nCols;
             const float StoryH = 3.1f;
-            int nStories = Math.Max(1, (int)MathF.Floor((bayH + 0.35f) / StoryH));
             float refGroundY = float.IsFinite(terrainGroundY) ? terrainGroundY : seg.YBot;
-            for (int sv = 0; sv < nStories; sv++)
+            for (int sv = 0; (bayH - sv * StoryH) >= 1.12f; sv++)
             {
                 float storyY0 = seg.YBot + sv * StoryH;
                 float storyY1 = MathF.Min(seg.YTop, storyY0 + StoryH);
                 float sh = storyY1 - storyY0;
-                if (sh < 1.6f)
-                {
-                    continue;
-                }
                 float hLocalMid = (storyY0 + 0.5f * sh) - refGroundY;
                 if (hLocalMid < 0.78f)
                 {
@@ -537,9 +532,9 @@ public static class ConstructiveGeometryKernel
                 float v0F = isGround ? 0.24f : 0.28f;
                 float v1F = isGround ? 0.84f : 0.78f;
 
-                float wv0 = storyY0 + v0F * sh;
-                float wv1 = MathF.Min(seg.YTop - 0.18f, storyY0 + v1F * sh);
-                if (wv1 - wv0 < 0.55f)
+                float wv0 = storyY0 + v0F * StoryH;
+                float wv1 = MathF.Min(seg.YTop - 0.10f, storyY0 + v1F * StoryH);
+                if (wv1 - wv0 < 0.35f)
                 {
                     continue;
                 }
