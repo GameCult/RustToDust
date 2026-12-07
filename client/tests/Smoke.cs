@@ -2478,6 +2478,17 @@ public partial class Smoke : Node
         Check(_main.Props.IsBuilt && _main.Props.TotalPropCount >= 9000,
             $"Expected WorldPropRenderer built with >= 9000 props, got built={_main.Props.IsBuilt} count={_main.Props.TotalPropCount}");
         Check(_main.WorldCity.IsBuilt, "Expected WorldCityRenderer.IsBuilt == true");
+        Check(_main.WorldCity.HasValereWallPbr, "Expected WorldCityRenderer to bind baked Valere fortress wall PBR textures");
+        bool threwOnMissingWallPbr = false;
+        try
+        {
+            WallAssemblyLibrary.LoadFromDirectory(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "rtd_nonexistent_wall_material"));
+        }
+        catch (System.IO.DirectoryNotFoundException)
+        {
+            threwOnMissingWallPbr = true;
+        }
+        Check(threwOnMissingWallPbr, "Expected WallAssemblyLibrary.LoadFromDirectory to throw on missing material directory");
         int expectedCgaTiles = sionState.SionMap?.Metadata.CgaTiles?.Count ?? 234;
         Check(_main.WorldCity.BuildingTileCount >= 234 && _main.WorldCity.BuildingTileCount <= 256 &&
               _main.WorldCity.BuildingTileCount == expectedCgaTiles,

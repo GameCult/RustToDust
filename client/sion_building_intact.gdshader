@@ -12,6 +12,12 @@ uniform float dem_grid_res = 6145.0;
 uniform float map_size = 3072.0;
 uniform bool is_lod2 = false;
 
+uniform sampler2D valere_albedo_tex : source_color, filter_linear_mipmap, repeat_enable;
+uniform sampler2D valere_normal_tex : hint_normal, filter_linear_mipmap, repeat_enable;
+uniform sampler2D valere_orm_tex : filter_linear_mipmap, repeat_enable;
+uniform sampler2D valere_height_joint_tex : filter_linear_mipmap, repeat_enable;
+uniform float has_valere_tex = 0.0;
+
 varying vec3 v_world_pos;
 varying vec3 v_world_normal;
 varying vec2 v_uv;
@@ -113,12 +119,33 @@ void fragment() {
 	float rough;
 	get_palette_pbr(v_pal_id, albedo, metal, rough);
 	float spec = (v_pal_id == 11) ? 0.92 : 0.42;
+	float surf_ao = 1.0;
 
 	vec3 wp = v_world_pos;
 	vec3 cam_d = wp - CAMERA_POSITION_WORLD;
 	float cam_d2 = dot(cam_d, cam_d);
 	float cam_dist = sqrt(cam_d2);
 	bool is_wall = abs(v_world_normal.y) < 0.35;
+
+	vec2 val_uv = vec2(0.0);
+	if (v_pal_id == 1 && has_valere_tex > 0.5) {
+		vec3 val_wn = normalize(v_world_normal);
+		vec3 val_tu = (abs(val_wn.y) > 0.85) ? vec3(1.0, 0.0, 0.0) : normalize(cross(vec3(0.0, 1.0, 0.0), val_wn));
+		val_tu = normalize(val_tu - val_wn * dot(val_tu, val_wn));
+		vec3 val_tv = normalize(cross(val_wn, val_tu));
+		val_uv = vec2(dot(wp, val_tu), -dot(wp, val_tv)) * 0.5;
+		albedo = texture(valere_albedo_tex, val_uv).rgb;
+		vec3 val_orm = texture(valere_orm_tex, val_uv).rgb;
+		surf_ao = clamp(val_orm.r, 0.14, 1.0);
+		rough = clamp(val_orm.g, 0.55, 0.99);
+		metal = clamp(val_orm.b, 0.0, 0.25);
+		if (cam_d2 <= 6400.0) {
+			float n_fade = 1.0 - smoothstep(45.0, 80.0, cam_dist);
+			vec3 n_ts = texture(valere_normal_tex, val_uv).xyz * 2.0 - 1.0;
+			vec3 perturbed_wn = normalize(mix(val_wn, normalize(val_tu * n_ts.x + val_tv * n_ts.y + val_wn * max(0.15, n_ts.z)), n_fade));
+			NORMAL = normalize((VIEW_MATRIX * vec4(perturbed_wn, 0.0)).xyz);
+		}
+	}
 
 	float bump_u = 0.0;
 	float bump_v = 0.0;
@@ -145,7 +172,7 @@ void fragment() {
 			h_local = max(0.0, wp.y - terrain_y);
 		}
 
-		if (v_pal_id == 0 || v_pal_id == 1 || v_pal_id == 10 || v_pal_id == 19 || v_pal_id == 26) {
+		if (v_pal_id == 0 || v_pal_id == 10 || v_pal_id == 19 || v_pal_id == 26) {
 			float row = floor(wp.y * 2.35);
 			float col_off = mod(row, 2.0) * 0.5;
 			float block_u = fract(wall_u * 0.88 + col_off);
@@ -394,7 +421,7 @@ void fragment() {
 			float y_m = wp.y;
 			float b_seed = hash21(floor(wp.xz * 0.08) + vec2(float(v_pal_id) * 3.17, 1.3));
 
-			if (v_pal_id == 1 || v_pal_id == 19 || v_pal_id == 25 || v_pal_id == 0) {
+			if (v_pal_id == 19 || v_pal_id == 25 || v_pal_id == 0) {
 				// Fortress / stone masonry exemption: coarse ashlar modulation, no apartment grid
 				float s_u = u_m * 0.45 + b_seed * 0.7;
 				float s_y = y_m * 1.10;
@@ -485,6 +512,8 @@ void fragment() {
 	METALLIC = metal;
 	ROUGHNESS = rough;
 	SPECULAR = spec;
+	AO = surf_ao;
+	AO_LIGHT_AFFECT = (v_pal_id == 1) ? 0.55 : 0.0;
 	if (v_pal_id == 21) {
 		EMISSION = vec3(1.85, 1.65, 1.10);
 	}
