@@ -1,9 +1,13 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using GameCult.Thing.Contract;
 using Godot;
 using RustToDust.Core;
 using RustToDust.HbGpu;
+using RustToDust.ThingBridge;
+using ThingNode = GameCult.Thing.Contract.Node;
+using static RustToDust.ThingBridge.ThingUiBuilder;
 
 namespace RustToDust.Client;
 
@@ -86,12 +90,20 @@ public partial class Hud : CanvasLayer
     private InventoryGridControl _schematic = null!;
     private HbGpuCanvas _hbCanvas = null!;
 
-    // Interactive [F9] multiplayer input panel (kept on Godot Controls until Thing 2 Cut 14c)
-    private PanelContainer _netPanel = null!;
-    private Label _netModeBadge = null!;
-    private Label _netPanelStatus = null!;
-    private LineEdit _callsignEdit = null!;
-    private LineEdit _endpointEdit = null!;
+    // [F9] Interactive multiplayer link panel (Thing 2 declarative surface hosted on ThingUiLayer)
+    public static readonly string NetPanelSurfaceKey = ThingKeys.SurfaceKey(ThingUiLayer.DefaultProviderId, "net_panel");
+    private const string NetPanelStateSchema = "rtd.net_panel.state.v1";
+    private const string NetPanelStateKey = "rtd:state:net_panel";
+
+    private ThingUiLayer? _thingUi;
+    private bool _netPanelOpen;
+    private string _netTitleText = "MULTIPLAYER LINK  [F9]";
+    private string _netModeBadgeText = "SOLO";
+    private bool _netModeIsSolo = true;
+    private string _netStatusText = "LOCAL SOLO SESSION";
+    private int _netStatusKind; // 0=muted, 1=cyan, 2=olive, 3=orange, 4=red
+    private string _netCallsign = GameSettings.DefaultCallsign;
+    private string _netEndpoint = "127.0.0.1:3076";
     private string? _uiNetError;
 
     // Layout rects (logical pixels)
@@ -186,14 +198,12 @@ public partial class Hud : CanvasLayer
     private int _lastHintMode = -1;
     private InputBindings? _inputBindings;
     private GameSettings? _gameSettings;
-    private bool _suppressCallsignSignal;
     private string _cachedMoveLabel = "WASD";
     private string _cachedInteractLabel = "E";
     private string _cachedCrateHint = "Press [E] near crates.";
     private string _cachedNetSuffix = "  •  [F9] NET";
     private string _cachedOutcomeNewDrop = "[F5] New Drop";
     private string _cachedOutcomeRedeploy = "[F5] Redeploy";
-    private Label? _netTitleLabel;
 
     private IClientArenaSession? _latestSession;
     private string? _cachedChassisName;
@@ -281,9 +291,11 @@ public partial class Hud : CanvasLayer
         string newMatchKey = bindings.FormatShortLabel(InputActionId.NewMatch);
         _cachedOutcomeNewDrop = $"[{newMatchKey}] New Drop";
         _cachedOutcomeRedeploy = $"[{newMatchKey}] Redeploy";
-        if (_netTitleLabel is not null)
+        string nextTitle = $"MULTIPLAYER LINK  [{netKey}]";
+        if (!string.Equals(_netTitleText, nextTitle, StringComparison.Ordinal))
         {
-            _netTitleLabel.Text = $"MULTIPLAYER LINK  [{netKey}]";
+            _netTitleText = nextTitle;
+            PushNetworkPanelState();
         }
         _lastHintMode = -1;
         _lastPromptKey = int.MinValue;
@@ -295,9 +307,9 @@ public partial class Hud : CanvasLayer
 
     public HbGpuCanvas HbCanvas => _hbCanvas;
     public bool GarageExpanded => _garageExpanded;
-    public bool NetworkPanelOpen => _netPanel.Visible;
+    public bool NetworkPanelOpen => _netPanelOpen;
     public bool IsKillCamActive => _killCamActive;
-    public bool IsUiTextInputFocused => _netPanel.Visible && (_callsignEdit.HasFocus() || _endpointEdit.HasFocus());
+    public bool IsUiTextInputFocused => _netPanelOpen && (_thingUi?.IsSurfaceTextInputFocused(NetPanelSurfaceKey) ?? false);
     public InventoryGridControl Schematic => _schematic;
     internal int ActiveHitArcCount => _incomingArcCount;
     internal bool HasActiveHitMarker => _hitMarkerRemaining > 0f && _hitMarkerKind != HitMarkerKind.None;
@@ -413,47 +425,106 @@ public partial class Hud : CanvasLayer
         _hbCanvas.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
         AddChild(_hbCanvas);
 
-        BuildNetworkPanel();
-
         _lastViewportSize = GetViewportSizeSafe();
         RecomputeLayoutRects(_lastViewportSize, _latestSession);
     }
 
-    public void ToggleNetworkPanel() => SetNetworkPanelOpen(!_netPanel.Visible);
+    public void BindThingUi(ThingUiLayer thingUi)
+    {
+        _thingUi = thingUi ?? throw new ArgumentNullException(nameof(thingUi));
+        _netTitleText = $"MULTIPLAYER LINK  [{(_inputBindings?.FormatShortLabel(InputActionId.NetworkOverlay) ?? "F9")}]";
+
+        _thingUi.RegisterSchema(
+            NetPanelStateSchema,
+            "title",
+            "mode_badge",
+            "is_solo_badge",
+            "is_net_badge",
+            "status_text",
+            "status_muted",
+            "status_cyan",
+            "status_olive",
+            "status_orange",
+            "status_red",
+            "callsign",
+            "endpoint");
+
+        _thingUi.RegisterSurface(BuildNetworkPanelSurface(), HandleNetworkPanelCommand, OnNetworkPanelInputBlurred);
+        PushNetworkPanelState();
+
+        if (_netPanelOpen)
+        {
+            _thingUi.ShowSurface(ThingUiLayer.DefaultProviderId, NetPanelSurfaceKey);
+        }
+    }
+
+    public void ToggleNetworkPanel() => SetNetworkPanelOpen(!_netPanelOpen);
 
     public void SetNetworkPanelOpen(bool open)
     {
-        if (_netPanel.Visible == open) return;
-        _netPanel.Visible = open;
-        if (!open)
+        if (_netPanelOpen == open) return;
+        _netPanelOpen = open;
+        if (open)
         {
-            _callsignEdit.ReleaseFocus();
-            _endpointEdit.ReleaseFocus();
+            if (_latestSession is not null)
+            {
+                SyncNetworkPanelState(_latestSession.ConnectionStatus, forcePush: true);
+            }
+            else
+            {
+                PushNetworkPanelState();
+            }
+            _thingUi?.ShowSurface(ThingUiLayer.DefaultProviderId, NetPanelSurfaceKey);
+            _thingUi?.PumpNow();
+        }
+        else
+        {
+            _thingUi?.ClearSurface(NetPanelSurfaceKey);
         }
         NetworkPanelToggled?.Invoke(open);
     }
 
     public void SetNetworkDefaults(string endpoint, string callsign)
     {
+        bool changed = false;
         if (!string.IsNullOrWhiteSpace(endpoint))
         {
-            _endpointEdit.Text = endpoint.Trim();
+            string trimmed = endpoint.Trim();
+            if (!string.Equals(_netEndpoint, trimmed, StringComparison.Ordinal))
+            {
+                _netEndpoint = trimmed;
+                changed = true;
+            }
         }
-        if (_callsignEdit is not null && !_callsignEdit.HasFocus())
+        bool editingCallsign = _thingUi is not null &&
+            _thingUi.IsSurfaceTextInputFocused(NetPanelSurfaceKey) &&
+            string.Equals(_thingUi.FocusedInputNodeId, "net_callsign", StringComparison.Ordinal);
+        if (!editingCallsign)
         {
             string sanitized = GameSettings.SanitizeCallsign(callsign);
-            if (!string.Equals(_callsignEdit.Text, sanitized, StringComparison.Ordinal))
+            if (!string.Equals(_netCallsign, sanitized, StringComparison.Ordinal))
             {
-                _suppressCallsignSignal = true;
-                _callsignEdit.Text = sanitized;
-                _suppressCallsignSignal = false;
+                _netCallsign = sanitized;
+                changed = true;
             }
+        }
+        if (changed)
+        {
+            PushNetworkPanelState();
         }
     }
 
     public void SetNetworkError(string? err)
     {
-        _uiNetError = string.IsNullOrWhiteSpace(err) ? null : err;
+        string? next = string.IsNullOrWhiteSpace(err) ? null : err;
+        if (!string.Equals(_uiNetError, next, StringComparison.Ordinal))
+        {
+            _uiNetError = next;
+            if (_netPanelOpen && _latestSession is not null)
+            {
+                SyncNetworkPanelState(_latestSession.ConnectionStatus, forcePush: true);
+            }
+        }
     }
 
     public void ToggleGarage()
@@ -495,11 +566,10 @@ public partial class Hud : CanvasLayer
         {
             SetKillCamActive(false);
             _inputBlocked = false;
-            if (_netPanel.Visible)
+            if (_netPanelOpen)
             {
-                _netPanel.Visible = false;
-                _callsignEdit.ReleaseFocus();
-                _endpointEdit.ReleaseFocus();
+                _netPanelOpen = false;
+                _thingUi?.ClearSurface(NetPanelSurfaceKey);
             }
             if (_garageExpanded)
             {
@@ -511,7 +581,7 @@ public partial class Hud : CanvasLayer
 
     public override void _Input(InputEvent @event)
     {
-        if (!Visible || _inputBlocked || _netPanel.Visible || _killCamActive)
+        if (!Visible || _inputBlocked || _netPanelOpen || _killCamActive)
         {
             return;
         }
@@ -852,7 +922,7 @@ public partial class Hud : CanvasLayer
             || (Visible && _chyronRect.HasPoint(screenPos))
             || (Visible && _weaponGroupsRect.HasPoint(screenPos))
             || (Visible && _outcomeVisible && _outcomeRect.HasPoint(screenPos))
-            || (_netPanel.Visible && _netPanel.GetGlobalRect().HasPoint(screenPos));
+            || (_netPanelOpen && GetNetPanelBounds(GetViewportSizeSafe()).HasPoint(screenPos));
     }
 
     public bool HasPanelOverlapOrClip(Vector2 viewportSize)
@@ -869,9 +939,10 @@ public partial class Hud : CanvasLayer
         rects[count++] = _bottomLeftRect;
         rects[count++] = _chyronRect;
         rects[count++] = _weaponGroupsRect;
-        if (_netPanel.Visible)
+        if (_netPanelOpen)
         {
-            rects[count++] = _netPanel.GetGlobalRect();
+            _thingUi?.PumpNow();
+            rects[count++] = GetNetPanelBounds(viewportSize);
         }
 
         var bounds = new Rect2(Vector2.Zero, viewportSize + new Vector2(1f, 1f));
@@ -910,9 +981,9 @@ public partial class Hud : CanvasLayer
 
         OrbitalPod? localPod = FindLocalContenderPod(session, player);
 
-        if (_netPanel.Visible)
+        if (_netPanelOpen)
         {
-            SyncNetworkPanel(net);
+            SyncNetworkPanelState(net, forcePush: false);
         }
 
         UpdatePromptCache(state, player, localPod);
@@ -1082,10 +1153,6 @@ public partial class Hud : CanvasLayer
         if (_killCamActive)
         {
             EmitKillCamBanner(vpSize);
-            if (_netPanel.Visible)
-            {
-                _hbCanvas.DrawPanelFrame(_netPanel.GetGlobalRect(), BgDark, CyanCol, CyanCol, cornerLen: 14f, borderPx: 1.5f, drawBg: true);
-            }
             _hbCanvas.EndFrameAndSubmit();
             return;
         }
@@ -1121,12 +1188,6 @@ public partial class Hud : CanvasLayer
         if (_outcomeVisible)
         {
             EmitOutcomeBanner(session, state, player, net);
-        }
-
-        // 8. Optional [F9] Network panel chrome + cyan brackets (drawn behind transparent _netPanel controls)
-        if (_netPanel.Visible)
-        {
-            _hbCanvas.DrawPanelFrame(_netPanel.GetGlobalRect(), BgDark, CyanCol, CyanCol, cornerLen: 14f, borderPx: 1.5f, drawBg: true);
         }
 
         _hbCanvas.EndFrameAndSubmit();
@@ -4148,209 +4209,272 @@ public partial class Hud : CanvasLayer
     };
 
     // -------------------------------------------------------------------------
-    // [F9] Interactive Multiplayer Link Panel (Godot Controls kept until Cut 14c)
+    // [F9] Interactive Multiplayer Link Panel (Thing 2 declarative surface)
     // -------------------------------------------------------------------------
-    private void BuildNetworkPanel()
+    private Rect2 GetNetPanelBounds(Vector2 viewportSize)
     {
-        var panelStyle = new StyleBoxFlat
-        {
-            BgColor = new Color(0f, 0f, 0f, 0f),
-            BorderColor = new Color(0f, 0f, 0f, 0f),
-            ContentMarginLeft = 10,
-            ContentMarginRight = 10,
-            ContentMarginTop = 8,
-            ContentMarginBottom = 8
-        };
-        panelStyle.SetBorderWidthAll(0);
-
-        _netPanel = new PanelContainer
-        {
-            Name = "NetworkLinkPanel",
-            Visible = false
-        };
-        _netPanel.AddThemeStyleboxOverride("panel", panelStyle);
-        _netPanel.AnchorLeft = 0.5f;
-        _netPanel.AnchorRight = 0.5f;
-        _netPanel.AnchorTop = 0.32f;
-        _netPanel.AnchorBottom = 0.32f;
-        _netPanel.OffsetLeft = -188f;
-        _netPanel.OffsetRight = 188f;
-        _netPanel.OffsetTop = 0f;
-        _netPanel.OffsetBottom = 0f;
-        AddChild(_netPanel);
-
-        var vbox = new VBoxContainer();
-        vbox.AddThemeConstantOverride("separation", 6);
-        _netPanel.AddChild(vbox);
-
-        var headRow = new HBoxContainer();
-        headRow.AddThemeConstantOverride("separation", 8);
-        vbox.AddChild(headRow);
-
-        _netTitleLabel = new Label
-        {
-            Text = $"MULTIPLAYER LINK  [{(_inputBindings?.FormatShortLabel(InputActionId.NetworkOverlay) ?? "F9")}]",
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
-        };
-        _netTitleLabel.AddThemeColorOverride("font_color", CyanCol);
-        _netTitleLabel.AddThemeFontSizeOverride("font_size", 13);
-        headRow.AddChild(_netTitleLabel);
-
-        _netModeBadge = new Label { Text = "SOLO" };
-        _netModeBadge.AddThemeColorOverride("font_color", OliveCol);
-        _netModeBadge.AddThemeFontSizeOverride("font_size", 12);
-        headRow.AddChild(_netModeBadge);
-
-        _netPanelStatus = new Label
-        {
-            Text = "LOCAL SOLO SESSION",
-            AutowrapMode = TextServer.AutowrapMode.Word
-        };
-        _netPanelStatus.AddThemeColorOverride("font_color", TextMuted);
-        _netPanelStatus.AddThemeFontSizeOverride("font_size", 11);
-        vbox.AddChild(_netPanelStatus);
-
-        var nameRow = new HBoxContainer();
-        nameRow.AddThemeConstantOverride("separation", 6);
-        vbox.AddChild(nameRow);
-
-        var nameLbl = new Label { Text = "CALLSIGN", CustomMinimumSize = new Vector2(74f, 0f) };
-        nameLbl.AddThemeColorOverride("font_color", TextMuted);
-        nameLbl.AddThemeFontSizeOverride("font_size", 11);
-        nameRow.AddChild(nameLbl);
-
-        _callsignEdit = new LineEdit
-        {
-            Text = GameSettings.DefaultCallsign,
-            MaxLength = GameSettings.MaxCallsignLength,
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-            PlaceholderText = GameSettings.DefaultCallsign
-        };
-        _callsignEdit.AddThemeFontSizeOverride("font_size", 12);
-        _callsignEdit.TextChanged += txt =>
-        {
-            if (!_suppressCallsignSignal)
-            {
-                CallsignChanged?.Invoke(GameSettings.SanitizeCallsign(txt));
-            }
-        };
-        _callsignEdit.TextSubmitted += txt =>
-        {
-            string sanitized = GameSettings.SanitizeCallsign(txt);
-            _suppressCallsignSignal = true;
-            _callsignEdit.Text = sanitized;
-            _suppressCallsignSignal = false;
-            _callsignEdit.ReleaseFocus();
-            CallsignChanged?.Invoke(sanitized);
-        };
-        _callsignEdit.FocusExited += () =>
-        {
-            string sanitized = GameSettings.SanitizeCallsign(_callsignEdit.Text);
-            if (!string.Equals(_callsignEdit.Text, sanitized, StringComparison.Ordinal))
-            {
-                _suppressCallsignSignal = true;
-                _callsignEdit.Text = sanitized;
-                _suppressCallsignSignal = false;
-            }
-            CallsignChanged?.Invoke(sanitized);
-        };
-        nameRow.AddChild(_callsignEdit);
-
-        var epRow = new HBoxContainer();
-        epRow.AddThemeConstantOverride("separation", 6);
-        vbox.AddChild(epRow);
-
-        var epLbl = new Label { Text = "HOST:PORT", CustomMinimumSize = new Vector2(74f, 0f) };
-        epLbl.AddThemeColorOverride("font_color", TextMuted);
-        epLbl.AddThemeFontSizeOverride("font_size", 11);
-        epRow.AddChild(epLbl);
-
-        _endpointEdit = new LineEdit
-        {
-            Text = "127.0.0.1:3076",
-            MaxLength = 96,
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-            PlaceholderText = "127.0.0.1:3076"
-        };
-        _endpointEdit.AddThemeFontSizeOverride("font_size", 12);
-        epRow.AddChild(_endpointEdit);
-
-        var btnRow = new HBoxContainer();
-        btnRow.AddThemeConstantOverride("separation", 6);
-        vbox.AddChild(btnRow);
-
-        var hostBtn = new Button { Text = "Host", SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, FocusMode = Control.FocusModeEnum.None };
-        hostBtn.AddThemeFontSizeOverride("font_size", 12);
-        hostBtn.Pressed += () =>
-        {
-            _uiNetError = null;
-            int port = ParsePort(_endpointEdit.Text, 3076);
-            HostRequested?.Invoke(port, _callsignEdit.Text);
-        };
-        btnRow.AddChild(hostBtn);
-
-        var joinBtn = new Button { Text = "Join", SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, FocusMode = Control.FocusModeEnum.None };
-        joinBtn.AddThemeFontSizeOverride("font_size", 12);
-        joinBtn.Pressed += () =>
-        {
-            _uiNetError = null;
-            JoinRequested?.Invoke(_endpointEdit.Text, _callsignEdit.Text);
-        };
-        btnRow.AddChild(joinBtn);
-
-        var soloBtn = new Button { Text = "Solo", SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, FocusMode = Control.FocusModeEnum.None };
-        soloBtn.AddThemeFontSizeOverride("font_size", 12);
-        soloBtn.Pressed += () =>
-        {
-            _uiNetError = null;
-            SoloRequested?.Invoke();
-        };
-        btnRow.AddChild(soloBtn);
-
-        var closeBtn = new Button { Text = "Close", FocusMode = Control.FocusModeEnum.None };
-        closeBtn.AddThemeFontSizeOverride("font_size", 12);
-        closeBtn.Pressed += () => SetNetworkPanelOpen(false);
-        btnRow.AddChild(closeBtn);
+        var fallback = new Rect2(
+            MathF.Round((viewportSize.X - 376f) * 0.5f),
+            MathF.Round(viewportSize.Y * 0.32f),
+            376f,
+            196f);
+        return _thingUi?.GetPanelBoundsHint(NetPanelSurfaceKey, fallback) ?? fallback;
     }
 
-    private void SyncNetworkPanel(NetworkStatusSnapshot net)
+    private static SurfaceDocument BuildNetworkPanelSurface()
     {
-        _netModeBadge.Text = net.Mode switch
+        var st = new StateRef(ThingUiLayer.DefaultProviderId, NetPanelStateSchema, NetPanelStateKey);
+
+        var panel = ImperialPanel(
+            "net_panel",
+            ImperialThingPalette.CyanCol,
+            new ThingNode[]
+            {
+                Row("net_hdr_row", new ThingNode[]
+                {
+                    BoundLabel("net_title", st, "title", "heading_cyan"),
+                    BoundLabel("net_badge_solo", st, "mode_badge", "badge_olive", visible: StateBindBool(st, "is_solo_badge")),
+                    BoundLabel("net_badge_net", st, "mode_badge", "badge_cyan", visible: StateBindBool(st, "is_net_badge"))
+                }, gap: 8.0, justifyContent: new ContentAlignSpaceBetween()),
+
+                BoundLabel("net_status_muted", st, "status_text", "caption", wrap: true, visible: StateBindBool(st, "status_muted")),
+                BoundLabel("net_status_cyan", st, "status_text", "caption_cyan", wrap: true, visible: StateBindBool(st, "status_cyan")),
+                BoundLabel("net_status_olive", st, "status_text", "caption_olive", wrap: true, visible: StateBindBool(st, "status_olive")),
+                BoundLabel("net_status_orange", st, "status_text", "caption_orange", wrap: true, visible: StateBindBool(st, "status_orange")),
+                BoundLabel("net_status_red", st, "status_text", "caption_red", wrap: true, visible: StateBindBool(st, "status_red")),
+
+                Row("net_call_row", new ThingNode[]
+                {
+                    FixedLabel("net_call_lbl", "CALLSIGN", 74.0, "caption"),
+                    TextInputField("net_callsign", GameSettings.DefaultCallsign, StateBindText(st, "callsign"), "net_submit_callsign", minHeight: 26.0)
+                }, gap: 6.0),
+
+                Row("net_ep_row", new ThingNode[]
+                {
+                    FixedLabel("net_ep_lbl", "HOST:PORT", 74.0, "caption"),
+                    TextInputField("net_endpoint", "127.0.0.1:3076", StateBindText(st, "endpoint"), "net_submit_endpoint", minHeight: 26.0)
+                }, gap: 6.0),
+
+                Row("net_btn_row", new ThingNode[]
+                {
+                    ImperialButton("net_btn_host", "HOST", "net_host", ImperialThingPalette.CyanCol, minHeight: 28.0, textStyle: "button_sm", grow: 1.0),
+                    ImperialButton("net_btn_join", "JOIN", "net_join", ImperialThingPalette.OliveCol, minHeight: 28.0, textStyle: "button_sm", grow: 1.0),
+                    ImperialButton("net_btn_solo", "SOLO", "net_solo", ImperialThingPalette.GoldCol, minHeight: 28.0, textStyle: "button_sm", grow: 1.0),
+                    ImperialButton("net_btn_close", "CLOSE", "net_close", ImperialThingPalette.BorderCol, minHeight: 28.0, textStyle: "button_sm")
+                }, gap: 6.0)
+            },
+            gap: 8.0,
+            padH: 14.0,
+            padV: 12.0,
+            bgAlpha: 235,
+            borderWidth: 1.5,
+            cornerLen: 14.0,
+            width: Px(376.0));
+
+        // Anchor top of panel at 32% viewport height, horizontally centered (matching legacy AnchorTop=0.32, width=376)
+        var topSpacer = new BoxNode(
+            Common("net_top_spacer"),
+            MakeStyle(height: Pct(32.0), shrink: 0.0),
+            EmptyPaint,
+            new RoleGroup(),
+            Array.Empty<ThingNode>());
+
+        var root = Col(
+            "net_root",
+            new ThingNode[] { topSpacer, panel },
+            width: Pct(100.0),
+            height: Pct(100.0),
+            alignItems: new ItemAlignCenter(),
+            justifyContent: new ContentAlignStart());
+
+        return new SurfaceDocument(
+            ThingUiLayer.DefaultProviderId,
+            "net_panel",
+            version: 1,
+            title: "Multiplayer Link",
+            root: root,
+            commands: new[]
+            {
+                Cmd("net_submit_callsign", "net_callsign"),
+                Cmd("net_submit_endpoint", "net_endpoint"),
+                Cmd("net_host", "net_callsign", "net_endpoint"),
+                Cmd("net_join", "net_callsign", "net_endpoint"),
+                Cmd("net_solo"),
+                Cmd("net_close")
+            });
+    }
+
+    private void OnNetworkPanelInputBlurred(string nodeId, string text)
+    {
+        if (string.Equals(nodeId, "net_callsign", StringComparison.Ordinal))
+        {
+            string sanitized = GameSettings.SanitizeCallsign(text);
+            if (!string.Equals(_netCallsign, sanitized, StringComparison.Ordinal))
+            {
+                _netCallsign = sanitized;
+                PushNetworkPanelState();
+            }
+            CallsignChanged?.Invoke(sanitized);
+        }
+        else if (string.Equals(nodeId, "net_endpoint", StringComparison.Ordinal))
+        {
+            string trimmed = (text ?? string.Empty).Trim();
+            if (trimmed.Length > 96) trimmed = trimmed[..96];
+            if (!string.Equals(_netEndpoint, trimmed, StringComparison.Ordinal))
+            {
+                _netEndpoint = trimmed;
+                PushNetworkPanelState();
+            }
+        }
+    }
+
+    private CommandResult HandleNetworkPanelCommand(CommandInvocation inv)
+    {
+        if (TryGetCapturedText(inv, "net_callsign", out string? rawCall))
+        {
+            string sanitized = GameSettings.SanitizeCallsign(rawCall);
+            bool changed = !string.Equals(_netCallsign, sanitized, StringComparison.Ordinal);
+            _netCallsign = sanitized;
+            if (changed || inv.Command == "net_submit_callsign")
+            {
+                CallsignChanged?.Invoke(sanitized);
+            }
+        }
+
+        if (TryGetCapturedText(inv, "net_endpoint", out string? rawEp))
+        {
+            string trimmed = (rawEp ?? string.Empty).Trim();
+            if (trimmed.Length > 96) trimmed = trimmed[..96];
+            _netEndpoint = trimmed;
+        }
+
+        switch (inv.Command)
+        {
+            case "net_submit_callsign":
+            case "net_submit_endpoint":
+                PushNetworkPanelState();
+                return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
+
+            case "net_host":
+                _uiNetError = null;
+                PushNetworkPanelState();
+                HostRequested?.Invoke(ParsePort(_netEndpoint, 3076), _netCallsign);
+                return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
+
+            case "net_join":
+                _uiNetError = null;
+                PushNetworkPanelState();
+                JoinRequested?.Invoke(_netEndpoint, _netCallsign);
+                return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
+
+            case "net_solo":
+                _uiNetError = null;
+                PushNetworkPanelState();
+                SoloRequested?.Invoke();
+                return CommandResult.Completed(inv, 1, null, clearDrafts: false, null);
+
+            case "net_close":
+                SetNetworkPanelOpen(false);
+                return CommandResult.Completed(inv, 1, null, clearDrafts: false, null);
+
+            default:
+                return CommandResult.Completed(inv, 1, null, clearDrafts: false, null);
+        }
+    }
+
+    private static bool TryGetCapturedText(CommandInvocation inv, string nodeId, out string? value)
+    {
+        for (int i = 0; i < inv.Captured.Length; i++)
+        {
+            if (string.Equals(inv.Captured[i].Node, nodeId, StringComparison.Ordinal) &&
+                inv.Captured[i].Value is TextValue tv)
+            {
+                value = tv.Value;
+                return true;
+            }
+        }
+        value = null;
+        return false;
+    }
+
+    private void SyncNetworkPanelState(NetworkStatusSnapshot net, bool forcePush)
+    {
+        string nextBadge = net.Mode switch
         {
             NetworkMode.ListenHost => "HOST",
             NetworkMode.RemoteClient => "CLIENT",
             _ => "SOLO"
         };
-        _netModeBadge.Modulate = net.Mode == NetworkMode.Solo ? OliveCol : CyanCol;
+        bool nextIsSolo = net.Mode == NetworkMode.Solo;
 
+        string nextStatus;
+        int nextKind;
         string? err = _uiNetError ?? net.LastError;
         if (!string.IsNullOrWhiteSpace(err))
         {
-            _netPanelStatus.Text = $"ERROR: {err}";
-            _netPanelStatus.AddThemeColorOverride("font_color", RedCol);
-            return;
+            nextStatus = $"ERROR: {err}";
+            nextKind = 4; // red
         }
-
-        if (net.Mode == NetworkMode.Solo)
+        else if (net.Mode == NetworkMode.Solo)
         {
-            _netPanelStatus.Text = "OFFLINE SOLO — ZERO NETWORK LATENCY";
-            _netPanelStatus.AddThemeColorOverride("font_color", TextMuted);
+            nextStatus = "OFFLINE SOLO — ZERO NETWORK LATENCY";
+            nextKind = 0; // muted
         }
         else if (net.Mode == NetworkMode.ListenHost)
         {
-            _netPanelStatus.Text = $"{net.StateLabel}  •  {net.ConnectedHumans}/{net.MaxHumans} HUMANS";
-            _netPanelStatus.AddThemeColorOverride("font_color", CyanCol);
+            nextStatus = $"{net.StateLabel}  •  {net.ConnectedHumans}/{net.MaxHumans} HUMANS";
+            nextKind = 1; // cyan
         }
         else if (net.Connected)
         {
-            _netPanelStatus.Text = $"CONNECTED  •  PING {net.PingMs} ms  •  {net.ConnectedHumans}/{net.MaxHumans} HUMANS";
-            _netPanelStatus.AddThemeColorOverride("font_color", OliveCol);
+            nextStatus = $"CONNECTED  •  PING {net.PingMs} ms  •  {net.ConnectedHumans}/{net.MaxHumans} HUMANS";
+            nextKind = 2; // olive
         }
         else
         {
-            _netPanelStatus.Text = $"STATE: {net.StateLabel}...";
-            _netPanelStatus.AddThemeColorOverride("font_color", OrangeCol);
+            nextStatus = $"STATE: {net.StateLabel}...";
+            nextKind = 3; // orange
         }
+
+        if (!forcePush &&
+            string.Equals(_netModeBadgeText, nextBadge, StringComparison.Ordinal) &&
+            _netModeIsSolo == nextIsSolo &&
+            string.Equals(_netStatusText, nextStatus, StringComparison.Ordinal) &&
+            _netStatusKind == nextKind)
+        {
+            return;
+        }
+
+        _netModeBadgeText = nextBadge;
+        _netModeIsSolo = nextIsSolo;
+        _netStatusText = nextStatus;
+        _netStatusKind = nextKind;
+        PushNetworkPanelState();
+    }
+
+    private void PushNetworkPanelState()
+    {
+        if (_thingUi is null)
+        {
+            return;
+        }
+
+        _thingUi.AdmitStateArray(ThingUiLayer.DefaultProviderId, NetPanelStateSchema, NetPanelStateKey, (ref MessagePack.MessagePackWriter w) =>
+        {
+            w.WriteArrayHeader(12);
+            w.Write(_netTitleText);
+            w.Write(_netModeBadgeText);
+            w.Write(_netModeIsSolo);
+            w.Write(!_netModeIsSolo);
+            w.Write(_netStatusText);
+            w.Write(_netStatusKind == 0);
+            w.Write(_netStatusKind == 1);
+            w.Write(_netStatusKind == 2);
+            w.Write(_netStatusKind == 3);
+            w.Write(_netStatusKind == 4);
+            w.Write(_netCallsign);
+            w.Write(_netEndpoint);
+        });
     }
 
     private static int ParsePort(string text, int fallback)

@@ -42,6 +42,7 @@ public partial class Main : Node3D
     private ArenaAudioSystem _audio = null!;
     private GpuWeatherPrecipitation _precip = null!;
     private Camera3D _camera = null!;
+    private ThingUiLayer _thingUi = null!;
     private Hud _hud = null!;
     private AtmosphereSystem _atmosphere = null!;
     private MainMenu _mainMenu = null!;
@@ -160,6 +161,7 @@ public partial class Main : Node3D
     public KillShotCamController KillShotCam => _killShotCam;
     public Camera3D Camera => _camera;
     public Hud Hud => _hud;
+    public ThingUiLayer ThingUi => _thingUi;
     public AtmosphereSystem Atmosphere => _atmosphere;
     public MainMenu MainMenuOverlay => _mainMenu;
     public SettingsOverlay SettingsOverlay => _settingsOverlay;
@@ -254,6 +256,9 @@ public partial class Main : Node3D
         };
         AddChild(_camera);
 
+        _thingUi = new ThingUiLayer { Name = "ThingUiLayer" };
+        AddChild(_thingUi);
+
         _hud = new Hud(() => _session, OnEquipCargo, () => _cameraYaw, ProjectWorldToHud, _inputBindings) { Name = "Hud" };
         _hud.BindGameSettings(_gameSettings);
         _hud.JoinRequested += OnJoinRequested;
@@ -262,6 +267,7 @@ public partial class Main : Node3D
         _hud.CallsignChanged += OnInteractiveCallsignChanged;
         _hud.NetworkPanelToggled += _ => SyncMouseMode();
         AddChild(_hud);
+        _hud.BindThingUi(_thingUi);
 
         _mainMenu = new MainMenu { Name = "MainMenu" };
         _mainMenu.PlaySoloRequested += OnMainMenuPlaySolo;
@@ -279,6 +285,7 @@ public partial class Main : Node3D
         _mainMenu.ReturnToMainMenuRequested += ReturnToMainMenu;
         _mainMenu.SettingsRequested += OpenSettingsFromCurrentScreen;
         AddChild(_mainMenu);
+        _mainMenu.BindThingUi(_thingUi);
 
         _settingsOverlay = new SettingsOverlay { Name = "SettingsOverlay" };
         _settingsOverlay.BindInputBindings(_inputBindings, persistChanges: !IsAutomatedRun);
@@ -2255,7 +2262,8 @@ public partial class Main : Node3D
             return;
         }
 
-        bool isTextEditing = _hud.IsUiTextInputFocused
+        bool isTextEditing = _thingUi.IsTextInputFocused
+            || _hud.IsUiTextInputFocused
             || _settingsOverlay.IsTextInputFocused
             || _mainMenu.IsTextInputFocused
             || _serverBrowser.IsTextInputFocused
@@ -2320,6 +2328,7 @@ public partial class Main : Node3D
         }
 
         if (isDiscretePress &&
+            !_thingUi.IsTextInputFocused &&
             !_hud.IsUiTextInputFocused &&
             !_settingsOverlay.IsTextInputFocused &&
             GetViewport()?.GuiGetFocusOwner() is not LineEdit &&
@@ -2361,7 +2370,7 @@ public partial class Main : Node3D
             return;
         }
 
-        if (_hud.IsUiTextInputFocused)
+        if (_thingUi.IsTextInputFocused || _hud.IsUiTextInputFocused)
         {
             return;
         }
@@ -3150,7 +3159,7 @@ public partial class Main : Node3D
             ? (local.X + MathF.Sin(_cameraYaw) * 120f, local.Y - 40f, local.Z + MathF.Cos(_cameraYaw) * 120f)
             : ComputeCenterScreenAim();
 
-        if (_hud.IsUiTextInputFocused || _settingsOverlay.IsTextInputFocused || local.WaitingForRespawn)
+        if (_thingUi.IsTextInputFocused || _hud.IsUiTextInputFocused || _settingsOverlay.IsTextInputFocused || local.WaitingForRespawn)
         {
             return new PlayerInput(
                 Throttle: 0f,
