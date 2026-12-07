@@ -438,5 +438,77 @@ namespace RustToDust.Tests
             Assert.True(combined <= 16L * 1024L * 1024L,
                 $"Combined city_*.rcga ({rcgaBytes:N0} B) + city_lod2_*.glb ({lod2Bytes:N0} B) = {combined:N0} B exceeds 16 MiB");
         }
+
+        [Fact]
+        public void SionCityCatalog_ValereNeSpurAndTourbillonSteppedRuinsMatchLidarConstraints()
+        {
+            var sion = SionMapLoader.Load();
+            var catalog = sion.CityCatalog!;
+            Assert.NotNull(catalog);
+
+            // 1. Basilique de Valere (BID=451): Zone 11 breach miter intact + NE spur (x >= 180, y >= 124.5) + SW/West wings > 120m
+            var valere = catalog.Buildings[451];
+            Assert.Contains("Val", valere.Name, StringComparison.OrdinalIgnoreCase);
+            var vZones = catalog.GetZonesForBuilding(451);
+            Assert.InRange(vZones.Length, 48, 64);
+
+            // Zone 11 bounds preserved for ValereWallBreachTests
+            ref readonly var z11 = ref vZones[11];
+            Assert.Equal(CgaZoneKind.WallBay, z11.Kind);
+            Assert.InRange(z11.BoundsMin.X, 146.5f, 147.3f);
+            Assert.InRange(z11.BoundsMax.X, 183.4f, 184.0f);
+            Assert.InRange(z11.BoundsMin.Y, 107.8f, 108.5f);
+            Assert.InRange(z11.BoundsMax.Y, 120.4f, 121.0f);
+
+            bool foundNeSpur = false;
+            bool foundWestWing = false;
+            for (int zi = 14; zi < vZones.Length; zi++)
+            {
+                ref readonly var z = ref vZones[zi];
+                if (z.Kind != CgaZoneKind.WallBay) continue;
+                if (z.BoundsMax.X >= 180.0f && z.BoundsMin.Z <= -260.0f && z.BoundsMax.Y >= 124.5f)
+                {
+                    foundNeSpur = true;
+                }
+                if (z.BoundsMin.X <= 65.0f && z.BoundsMax.Z >= -190.0f && z.BoundsMax.Y >= 125.0f)
+                {
+                    foundWestWing = true;
+                }
+            }
+            Assert.True(foundNeSpur, "Expected Valere NE projecting curtain spur (x >= 180, z <= -260, y >= 124.5)");
+            Assert.True(foundWestWing, "Expected Valere restored West bastion wing above plinth (x <= 65, y >= 125)");
+
+            // 2. Chateau de Tourbillon Keep: sunken courtyard plinth + stepped ruin crest (east >= 184.5m > west < 182.5m), 0 RoofSegments
+            var tourb = catalog.Buildings.First(b =>
+                b.MicroZone == CgaMicroZone.Fortress &&
+                0.5f * (b.BoundsMin.X + b.BoundsMax.X) is > 295f and < 335f &&
+                0.5f * (b.BoundsMin.Z + b.BoundsMax.Z) is > -525f and < -490f &&
+                (b.BoundsMax.X - b.BoundsMin.X) >= 50f &&
+                b.BoundsMax.Y > 150f);
+
+            var tZones = catalog.GetZonesForBuilding(tourb.BuildingId);
+            Assert.InRange(tZones.Length, 18, 40);
+            Assert.True(tZones[0].BoundsMax.Y <= 171.5f,
+                $"Expected Tourbillon sunken courtyard plinth <= 171.5m, got {tZones[0].BoundsMax.Y:F2}m");
+
+            float westMaxY = 0f;
+            float eastMaxY = 0f;
+            int roofSegs = 0;
+            for (int zi = 1; zi < tZones.Length; zi++)
+            {
+                ref readonly var z = ref tZones[zi];
+                if (z.Kind == CgaZoneKind.RoofSegment) roofSegs++;
+                if (z.Kind != CgaZoneKind.WallBay) continue;
+                float cx = 0.5f * (z.BoundsMin.X + z.BoundsMax.X);
+                if (cx < 308.0f) westMaxY = MathF.Max(westMaxY, z.BoundsMax.Y);
+                if (cx > 330.0f) eastMaxY = MathF.Max(eastMaxY, z.BoundsMax.Y);
+            }
+            Assert.Equal(0, roofSegs);
+            Assert.True(eastMaxY >= 184.5f, $"Expected Tourbillon east chapel/watchtower crest >= 184.5m, got {eastMaxY:F2}m");
+            Assert.True(westMaxY > 176.0f && westMaxY < 182.5f,
+                $"Expected Tourbillon west ruined curtain parapet in (176.0, 182.5)m, got {westMaxY:F2}m");
+            Assert.True(eastMaxY > westMaxY + 3.0f,
+                $"Expected stepped Tourbillon silhouette (east={eastMaxY:F2}m > west={westMaxY:F2}m + 3m)");
+        }
     }
 }
