@@ -29,6 +29,13 @@ layout(set = 0, binding = 0, std140) uniform VolumetricFrame {
     uvec4 qualityParams;
     mat4 lightViewProj;
     vec4 smokeShadowParams;
+    vec4 weatherWindParams;
+    vec4 weatherFogParams;
+    vec4 cloudParams0;
+    vec4 cloudParams1;
+    uvec4 cloudGridParams;
+    mat4 prevViewProj;
+    vec4 weatherTintParams;
 } u_frame;
 
 layout(set = 0, binding = 1) uniform sampler2D u_depthTex;
@@ -49,6 +56,17 @@ float linearizeReverseZ(float rawDepth) {
     return (zN * zF) / max(1e-5, zN + rawDepth * (zF - zN));
 }
 
+vec3 reconstructViewRay(vec2 fullUv) {
+    vec2 ndcXY = fullUv * 2.0 - 1.0;
+    float tanY = u_frame.camUpTanHalfFov.w;
+    float aspect = u_frame.camRightAspect.w;
+    vec3 viewVec = vec3(ndcXY.x * aspect * tanY, (1.0 - 2.0 * fullUv.y) * tanY, -1.0);
+    return normalize(
+        u_frame.camRightAspect.xyz * viewVec.x
+      + u_frame.camUpTanHalfFov.xyz * viewVec.y
+      + u_frame.camFwdNearFar.xyz);
+}
+
 vec3 reconstructWorldPos(vec2 fullUv, float rawDepth) {
     float linD = linearizeReverseZ(rawDepth);
     vec2 ndcXY = fullUv * 2.0 - 1.0;
@@ -59,6 +77,22 @@ vec3 reconstructWorldPos(vec2 fullUv, float rawDepth) {
         + (u_frame.camRightAspect.xyz * viewVec.x
          + u_frame.camUpTanHalfFov.xyz * viewVec.y
          + u_frame.camFwdNearFar.xyz) * linD;
+}
+
+// Hillaire 2020 closed-form analytical exponential height fog over ray segment [tStart, tScene]
+float evalAnalyticalHeightFog(vec3 ro, vec3 rd, float tScene, float rho0, float falloff, float baseY) {
+    float t0 = min(tScene, 320.0);
+    if (tScene <= t0 + 1.0 || rho0 <= 1e-5) {
+        return 1.0;
+    }
+    float yStart = (ro.y + rd.y * t0) - baseY;
+    float len = tScene - t0;
+    float k = max(1e-4, falloff);
+    float dy = rd.y * len * k;
+    float integ = abs(dy) > 1e-4
+        ? rho0 * exp(-clamp(yStart * k, -16.0, 24.0)) * (1.0 - exp(-clamp(dy, -16.0, 24.0))) / (rd.y * k)
+        : rho0 * exp(-clamp(yStart * k, -16.0, 24.0)) * len;
+    return clamp(exp(-max(0.0, integ)), 0.0, 1.0);
 }
 
 float computeHamburgerCDF(vec4 bRaw, float z0) {
@@ -133,13 +167,36 @@ void main() {
     }
 
     float centerDepth = texelFetch(u_depthTex, px, 0).r;
+    uint emitterCount = uint(max(0.0, u_frame.viewportInfo.w + 0.5));
+    vec2 fullUv = (vec2(px) + 0.5) / vec2(fullRes);
 
-    // Option A: Screen-space depth-normal sun modulation executed BEFORE tile early-out
+    // (a) Analytical Hillaire 2020 far valley height fog (0.32..24.5 km) on non-sky terrain/buildings
+    float farFogT = 1.0;
+    float farFogStrength = clamp(u_frame.weatherFogParams.z, 0.0, 1.0);
+    float farFogDensity = max(0.0, u_frame.weatherWindParams.w);
+    if (centerDepth > 0.0 && farFogDensity > 1e-5 && farFogStrength > 0.002) {
+        vec3 ro = u_frame.camPosTime.xyz;
+        vec3 wp = reconstructWorldPos(fullUv, centerDepth);
+        vec3 delta = wp - ro;
+        float tScene = min(length(delta), 24576.0);
+        if (tScene > 321.0) {
+            vec3 rd = delta / max(1e-4, length(delta));
+            float rawT = evalAnalyticalHeightFog(
+                ro,
+                rd,
+                tScene,
+                farFogDensity,
+                u_frame.weatherFogParams.x,
+                u_frame.weatherFogParams.y);
+            farFogT = mix(1.0, rawT, farFogStrength);
+        }
+    }
+
+    // (b) Option A: Screen-space depth-normal sun modulation executed BEFORE tile early-out
     // so clear sunlit streets/buildings/mechs underneath overhead plumes receive soft shadows.
     float smokeT = 1.0;
     float sunFacing = 1.0;
-    if (centerDepth > 0.0) {
-        vec2 fullUv = (vec2(px) + 0.5) / vec2(fullRes);
+    if (emitterCount > 0u && centerDepth > 0.0) {
         vec3 worldPos = reconstructWorldPos(fullUv, centerDepth);
         smokeT = evalMboitTransmittance(worldPos);
         if (smokeT < 0.998) {
@@ -175,65 +232,71 @@ void main() {
     bool isFullRes = u_frame.qualityParams.z != 0u;
 
     vec4 vol = vec4(0.0, 0.0, 0.0, 1.0);
-    if (isFullRes) {
-        ivec2 tileCoord = px / 16;
-        uint tileIdx = uint(tileCoord.y) * tilesX + uint(tileCoord.x);
-        if (u_tiles.tiles[tileIdx].count != 0u) {
-            vol = texelFetch(u_halfVolTex, min(px, marchRes - ivec2(1)), 0);
-        }
-    } else {
-        vec2 scaleToMarch = vec2(marchRes) / vec2(fullRes);
-        vec2 halfCoord = (vec2(px) + 0.5) * scaleToMarch - 0.5;
-        ivec2 baseHalf = clamp(ivec2(round(halfCoord)), ivec2(0), marchRes - ivec2(1));
-
-        ivec2 tMin = clamp(baseHalf - ivec2(1), ivec2(0), marchRes - ivec2(1)) / 16;
-        ivec2 tMax = clamp(baseHalf + ivec2(1), ivec2(0), marchRes - ivec2(1)) / 16;
-        uint anyCount;
-        if (all(equal(tMin, tMax))) {
-            anyCount = u_tiles.tiles[uint(tMin.y) * tilesX + uint(tMin.x)].count;
+    if (emitterCount > 0u) {
+        if (isFullRes) {
+            ivec2 tileCoord = px / 16;
+            uint tileIdx = uint(tileCoord.y) * tilesX + uint(tileCoord.x);
+            if (u_tiles.tiles[tileIdx].count != 0u) {
+                vol = texelFetch(u_halfVolTex, min(px, marchRes - ivec2(1)), 0);
+            }
         } else {
-            anyCount =
-                u_tiles.tiles[uint(tMin.y) * tilesX + uint(tMin.x)].count +
-                u_tiles.tiles[uint(tMin.y) * tilesX + uint(tMax.x)].count +
-                u_tiles.tiles[uint(tMax.y) * tilesX + uint(tMin.x)].count +
-                u_tiles.tiles[uint(tMax.y) * tilesX + uint(tMax.x)].count;
-        }
+            vec2 scaleToMarch = vec2(marchRes) / vec2(fullRes);
+            vec2 halfCoord = (vec2(px) + 0.5) * scaleToMarch - 0.5;
+            ivec2 baseHalf = clamp(ivec2(round(halfCoord)), ivec2(0), marchRes - ivec2(1));
 
-        if (anyCount != 0u) {
-            float dFull = linearizeReverseZ(centerDepth);
-            vec4 accum = vec4(0.0);
-            float wSum = 0.0;
-            float minMarchDepth = 1e9;
-
-            for (int oy = -1; oy <= 1; ++oy) {
-                for (int ox = -1; ox <= 1; ++ox) {
-                    ivec2 sp = clamp(baseHalf + ivec2(ox, oy), ivec2(0), marchRes - ivec2(1));
-                    ivec2 fullTap = clamp(ivec2(round((vec2(sp) + 0.5) / scaleToMarch - 0.5)), ivec2(0), fullRes - ivec2(1));
-                    float halfD = texelFetch(u_depthTex, fullTap, 0).r;
-                    minMarchDepth = min(minMarchDepth, linearizeReverseZ(halfD));
-                    float dDiff = abs(halfD - centerDepth) / max(centerDepth, 1e-4);
-                    float depthW = exp(-dDiff * 48.0);
-                    float gaussW = (ox == 0 && oy == 0) ? 0.25 : ((abs(ox) + abs(oy) == 1) ? 0.125 : 0.0625);
-                    float w = depthW * gaussW;
-                    accum += texelFetch(u_halfVolTex, sp, 0) * w;
-                    wSum += w;
-                }
+            ivec2 tMin = clamp(baseHalf - ivec2(1), ivec2(0), marchRes - ivec2(1)) / 16;
+            ivec2 tMax = clamp(baseHalf + ivec2(1), ivec2(0), marchRes - ivec2(1)) / 16;
+            uint anyCount;
+            if (all(equal(tMin, tMax))) {
+                anyCount = u_tiles.tiles[uint(tMin.y) * tilesX + uint(tMin.x)].count;
+            } else {
+                anyCount =
+                    u_tiles.tiles[uint(tMin.y) * tilesX + uint(tMin.x)].count +
+                    u_tiles.tiles[uint(tMin.y) * tilesX + uint(tMax.x)].count +
+                    u_tiles.tiles[uint(tMax.y) * tilesX + uint(tMin.x)].count +
+                    u_tiles.tiles[uint(tMax.y) * tilesX + uint(tMax.x)].count;
             }
 
-            // Thin foreground occluder strictly in front of all 3x3 taps: preserve crisp edge
-            if (!(wSum < 1e-3 && dFull < minMarchDepth * 0.92)) {
-                vol = (wSum > 1e-5) ? (accum / wSum) : texelFetch(u_halfVolTex, baseHalf, 0);
+            if (anyCount != 0u) {
+                float dFull = linearizeReverseZ(centerDepth);
+                vec4 accum = vec4(0.0);
+                float wSum = 0.0;
+                float minMarchDepth = 1e9;
+
+                for (int oy = -1; oy <= 1; ++oy) {
+                    for (int ox = -1; ox <= 1; ++ox) {
+                        ivec2 sp = clamp(baseHalf + ivec2(ox, oy), ivec2(0), marchRes - ivec2(1));
+                        ivec2 fullTap = clamp(ivec2(round((vec2(sp) + 0.5) / scaleToMarch - 0.5)), ivec2(0), fullRes - ivec2(1));
+                        float halfD = texelFetch(u_depthTex, fullTap, 0).r;
+                        minMarchDepth = min(minMarchDepth, linearizeReverseZ(halfD));
+                        float dDiff = abs(halfD - centerDepth) / max(centerDepth, 1e-4);
+                        float depthW = exp(-dDiff * 48.0);
+                        float gaussW = (ox == 0 && oy == 0) ? 0.25 : ((abs(ox) + abs(oy) == 1) ? 0.125 : 0.0625);
+                        float w = depthW * gaussW;
+                        accum += texelFetch(u_halfVolTex, sp, 0) * w;
+                        wSum += w;
+                    }
+                }
+
+                // Thin foreground occluder strictly in front of all 3x3 taps: preserve crisp edge
+                if (!(wSum < 1e-3 && dFull < minMarchDepth * 0.92)) {
+                    vol = (wSum > 1e-5) ? (accum / wSum) : texelFetch(u_halfVolTex, baseHalf, 0);
+                }
             }
         }
     }
 
     float shadowDelta = 1.0 - smokeT;
+    bool hasFog = farFogT < 0.998;
     bool hasVol = !(vol.a > 0.999 && dot(vol.rgb, vol.rgb) < 1e-7);
-    if (shadowDelta <= 0.002 && !hasVol) {
+    if (!hasFog && shadowDelta <= 0.002 && !hasVol) {
         return;
     }
 
     vec4 scene = imageLoad(u_colorImg, px);
+    if (hasFog) {
+        scene.rgb = mix(max(u_frame.weatherTintParams.rgb, vec3(0.0)), scene.rgb, farFogT);
+    }
     if (shadowDelta > 0.002) {
         float lum = dot(scene.rgb, vec3(0.2126, 0.7152, 0.0722));
         float hdrProtect = 1.0 - smoothstep(1.5, 4.0, lum);

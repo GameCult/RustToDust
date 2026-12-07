@@ -39,6 +39,7 @@ namespace RustToDust.Core
     [Union(16, typeof(TreeStateEvent))]
     [Union(17, typeof(ArenaRepairEvent))]
     [Union(18, typeof(LockedTargetTelemetryEvent))]
+    [Union(19, typeof(WeatherUpdatedEvent))]
     public interface ISimEvent
     {
     }
@@ -331,6 +332,7 @@ namespace RustToDust.Core
         [Key(16)] public byte SquadSize { get; set; } = 1;
         [Key(17)] public byte[]? ContenderSquadIds { get; set; }
         [Key(18)] public byte[]? PersistentScars { get; set; }
+        [Key(19)] public WeatherState? Weather { get; set; }
     }
 
     [MessagePackObject]
@@ -354,6 +356,8 @@ namespace RustToDust.Core
         [Key(5)] public int SelectedSeed { get; set; }
         [Key(6)] public List<LobbySlotDto> Slots { get; set; } = new();
         [Key(7)] public byte SquadSize { get; set; } = 3;
+        [Key(8)] public byte SelectedWeatherMode { get; set; }
+        [Key(9)] public WeatherState? Weather { get; set; }
     }
 
     [MessagePackObject]
@@ -391,6 +395,7 @@ namespace RustToDust.Core
     [Union(14, typeof(LobbySquadCmdMsg))]
     [Union(15, typeof(RepairArenaCmdMsg))]
     [Union(16, typeof(SetWeaponGroupsCmdMsg))]
+    [Union(17, typeof(SetWeatherModeCmdMsg))]
     public interface ISchemaWireMessage
     {
     }
@@ -398,7 +403,7 @@ namespace RustToDust.Core
     [MessagePackObject]
     public sealed class JoinReqMsg : ISchemaWireMessage
     {
-        public const string CurrentClientVersion = "rtd-6a";
+        public const string CurrentClientVersion = "rtd-7a";
 
         [Key(0)] public string Callsign { get; set; } = string.Empty;
         [Key(1)] public Guid ReconnectToken { get; set; }
@@ -584,5 +589,18 @@ namespace RustToDust.Core
         [Key(8)] public float VelY { get; set; }
         [Key(9)] public float VelZ { get; set; }
         [Key(10)] public float MaxThermalRatio { get; set; }
+    }
+
+    [MessagePackObject]
+    public sealed class WeatherUpdatedEvent : ISimEvent
+    {
+        [Key(0)] public WeatherState Weather { get; set; } = new();
+    }
+
+    [MessagePackObject]
+    public sealed class SetWeatherModeCmdMsg : ISchemaWireMessage
+    {
+        [Key(0)] public uint ReqSeq { get; set; }
+        [Key(1)] public byte WeatherMode { get; set; }
     }
 }

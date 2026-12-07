@@ -20,7 +20,8 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
     public const float FlowVoxelSizeMeters = 3.0f;
     public const int TileSizeHalfRes = 16;
     public const int TileStrideBytes = 112;
-    public const int FrameUboBytes = 352;
+    public const int FrameUboBytes = 512;
+    internal static int NativeFrameUboSizeBytes => Marshal.SizeOf<VolumetricFrameUbo>();
 
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
     private struct VolumetricFrameUbo
@@ -41,6 +42,14 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         public uint MaxSteps, MaxIter, IsFullRes, QualityPad;
         public Vector4 LightVp0, LightVp1, LightVp2, LightVp3;
         public Vector4 SmokeShadowParams;
+        // Cut 17a/17b extension (bytes 352..511, exact 512 B std140)
+        public Vector4 WeatherWindParams;
+        public Vector4 WeatherFogParams;
+        public Vector4 CloudParams0;
+        public Vector4 CloudParams1;
+        public uint CloudGridW, CloudGridH, CloudBayerIndex, CloudFlags;
+        public Vector4 PrevViewProj0, PrevViewProj1, PrevViewProj2, PrevViewProj3;
+        public Vector4 WeatherTintParams;
     }
 
     private readonly Texture3Drd _flowTexRd;
@@ -61,6 +70,19 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
     private float _globalExtinctionScale = 0.28f;
     private VfxResolutionScale _resolutionScale = VfxResolutionScale.Half;
     private VolumetricSamples _volumetricSamples = VolumetricSamples.Medium;
+    private bool _cloudsEnabled = true;
+
+    private Vector3 _weatherWindVel = new(1.25f, 0f, 0.55f);
+    private float _farValleyFogDensity = 0.00018f;
+    private float _farFogHeightFalloff = 0.0075f;
+    private float _farFogBaseY = -8f;
+    private float _farFogStrength = 0.35f;
+    private Color _farFogLightColor = new(0.46f, 0.54f, 0.64f);
+    private float _cloudCover = 0.14f;
+    private float _lowCloudCover = 0.10f;
+    private float _highCloudCover = 0.22f;
+    private float _cloudType = 0.40f;
+    private float _precipAbsorption;
 
     // Render-thread RD state
     private RenderingDevice? _rd;
@@ -147,6 +169,36 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         {
             _resolutionScale = settings.VfxResolution;
             _volumetricSamples = settings.VolumetricSamples;
+            _cloudsEnabled = settings.VolumetricCloudsEnabled;
+        }
+    }
+
+    public void SetWeather(
+        Vector3 windVel,
+        float farValleyFogDensity,
+        float farFogHeightFalloff,
+        float farFogBaseY,
+        float farFogStrength,
+        Color farFogLightColor,
+        float cloudCover = 0.14f,
+        float lowCloudCover = 0.10f,
+        float highCloudCover = 0.22f,
+        float cloudType = 0.40f,
+        float precipAbsorption = 0f)
+    {
+        lock (_atmoLock)
+        {
+            _weatherWindVel = windVel;
+            _farValleyFogDensity = Math.Clamp(farValleyFogDensity, 0f, 0.05f);
+            _farFogHeightFalloff = Math.Clamp(farFogHeightFalloff, 0.0005f, 0.2f);
+            _farFogBaseY = float.IsFinite(farFogBaseY) ? farFogBaseY : -8f;
+            _farFogStrength = Math.Clamp(farFogStrength, 0f, 1f);
+            _farFogLightColor = farFogLightColor;
+            _cloudCover = Math.Clamp(cloudCover, 0f, 1f);
+            _lowCloudCover = Math.Clamp(lowCloudCover, 0f, 1f);
+            _highCloudCover = Math.Clamp(highCloudCover, 0f, 1f);
+            _cloudType = Math.Clamp(cloudType, 0f, 1f);
+            _precipAbsorption = Math.Clamp(precipAbsorption, 0f, 1f);
         }
     }
 
@@ -205,6 +257,11 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         float sunEnergy;
         Color sunCol, ambCol;
         float extScale;
+        Vector3 weatherWindVel;
+        float farFogDensity, farFogFalloff, farFogBaseY, farFogStrength;
+        Color farFogColor;
+        float cloudCover, lowCover, highCover, cloudType, precipAbs;
+        bool cloudsEnabled;
         lock (_atmoLock)
         {
             resScale = _resolutionScale;
@@ -214,6 +271,18 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
             sunCol = _sunColor;
             ambCol = _ambientColor;
             extScale = _globalExtinctionScale;
+            weatherWindVel = _weatherWindVel;
+            farFogDensity = _farValleyFogDensity;
+            farFogFalloff = _farFogHeightFalloff;
+            farFogBaseY = _farFogBaseY;
+            farFogStrength = _farFogStrength;
+            farFogColor = _farFogLightColor;
+            cloudCover = _cloudCover;
+            lowCover = _lowCloudCover;
+            highCover = _highCloudCover;
+            cloudType = _cloudType;
+            precipAbs = _precipAbsorption;
+            cloudsEnabled = _cloudsEnabled;
         }
 
         bool isFullRes = resScale == VfxResolutionScale.Full;
@@ -335,7 +404,20 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
                 SmolderMboit.WorldExtentMeters,
                 SmolderMboit.DepthSpanMeters,
                 SmolderMboit.DefaultShadowStrength,
-                SmolderMboit.DefaultAmbientFloor)
+                SmolderMboit.DefaultAmbientFloor),
+            WeatherWindParams = new Vector4(weatherWindVel.X, weatherWindVel.Y, weatherWindVel.Z, farFogDensity),
+            WeatherFogParams = new Vector4(farFogFalloff, farFogBaseY, farFogStrength, 0f),
+            CloudParams0 = new Vector4(cloudCover, lowCover, highCover, cloudType),
+            CloudParams1 = new Vector4(810f, 3600f, precipAbs, 1f),
+            CloudGridW = 0u,
+            CloudGridH = 0u,
+            CloudBayerIndex = _frameCounter & 15u,
+            CloudFlags = cloudsEnabled ? 1u : 0u,
+            PrevViewProj0 = Vector4.Zero,
+            PrevViewProj1 = Vector4.Zero,
+            PrevViewProj2 = Vector4.Zero,
+            PrevViewProj3 = Vector4.Zero,
+            WeatherTintParams = new Vector4(farFogColor.R, farFogColor.G, farFogColor.B, 44f)
         };
 
         MemoryMarshal.Write(_uboBytes, in ubo);
@@ -379,6 +461,8 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         rd.ComputeListBindComputePipeline(computeList, _flowPipeRid);
         rd.ComputeListBindUniformSet(computeList, flowSet, 0);
         rd.ComputeListDispatch(computeList, 8, 6, 8);
+
+        bool farFogActive = farFogDensity > 1e-5f && farFogStrength > 0.002f;
 
         if (emitterCount > 0)
         {
@@ -432,8 +516,21 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
                 rd.ComputeListBindComputePipeline(computeList, _marchPipeRid);
                 rd.ComputeListBindUniformSet(computeList, marchSet, 0);
                 rd.ComputeListDispatch(computeList, (uint)tilesX, (uint)tilesY, 1);
+            }
+        }
 
-                // Pass 3: volumetric_composite (2x2 bilateral depth upsample -> colorLayer)
+        if (emitterCount > 0 || farFogActive)
+        {
+            for (uint v = 0; v < viewCount; v++)
+            {
+                Rid colorLayer = sceneBuffers.GetColorLayer(v, false);
+                Rid depthLayer = sceneBuffers.GetDepthLayer(v, false);
+                if (!colorLayer.IsValid || !depthLayer.IsValid)
+                {
+                    continue;
+                }
+
+                // Pass 3: volumetric_composite (far valley height fog + MBOIT shadow + 3x3 bilateral upsample -> colorLayer)
                 rd.ComputeListAddBarrier(computeList);
                 if (captureThisFrame && v == 0)
                 {
@@ -509,6 +606,14 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
                 LastMboitGpuMs = (tCull - tMboit) / 1_000_000.0;
                 LastCullGpuMs = (tMarch - tCull) / 1_000_000.0;
                 LastMarchGpuMs = (tComp - tMarch) / 1_000_000.0;
+                LastCompGpuMs = (tEnd - tComp) / 1_000_000.0;
+            }
+            else if (tComp > tFlow && tEnd >= tComp)
+            {
+                LastFlowGpuMs = (tComp - tFlow) / 1_000_000.0;
+                LastMboitGpuMs = 0.0;
+                LastCullGpuMs = 0.0;
+                LastMarchGpuMs = 0.0;
                 LastCompGpuMs = (tEnd - tComp) / 1_000_000.0;
             }
             else

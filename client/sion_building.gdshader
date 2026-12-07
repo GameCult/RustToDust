@@ -27,6 +27,7 @@ uniform sampler2D valere_normal_tex : hint_normal, filter_linear_mipmap, repeat_
 uniform sampler2D valere_orm_tex : filter_linear_mipmap, repeat_enable;
 uniform sampler2D valere_height_joint_tex : filter_linear_mipmap, repeat_enable;
 uniform float has_valere_tex = 0.0;
+global uniform vec4 rtd_weather_surface;
 
 varying vec3 v_world_pos;
 varying vec3 v_world_normal;
@@ -781,6 +782,19 @@ void fragment() {
 
 	// Baked cavity/edge AO
 	albedo *= mix(0.68, 1.04, v_edge_ao);
+
+	if (rtd_weather_surface.x + rtd_weather_surface.y > 0.002 && v_pal_id != 11 && v_pal_id != 21) {
+		float roof_mask = smoothstep(0.45, 0.85, v_world_normal.y);
+		if (roof_mask > 0.001) {
+			float snow_alt = smoothstep(rtd_weather_surface.z - 90.0, rtd_weather_surface.z + 140.0, v_world_pos.y);
+			float snow_mask = clamp(rtd_weather_surface.y, 0.0, 1.0) * smoothstep(0.48, 0.88, v_world_normal.y) * snow_alt;
+			float wet = clamp(rtd_weather_surface.x, 0.0, 1.0) * roof_mask * (1.0 - snow_mask);
+			albedo *= mix(1.0, 0.78, wet);
+			rough *= mix(1.0, 0.52, wet);
+			albedo = mix(albedo, vec3(0.78, 0.82, 0.88), snow_mask * 0.92);
+			rough = mix(rough, 0.78, snow_mask);
+		}
+	}
 
 	ALBEDO = albedo;
 	METALLIC = metal;

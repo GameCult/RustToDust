@@ -68,6 +68,9 @@ public partial class FoliageRenderer : Node3D
     }
 
     private readonly List<TreeArchetype> _archetypes = new(21);
+    private readonly List<ShaderMaterial> _windMaterials = new(63);
+    private Vector3 _lastWindDir = new(0.85f, 0.04f, -0.52f);
+    private float _lastWindSpeed = 1.6f;
     private readonly int[,] _archetypeLookup = new int[10, 3];
     private readonly Dictionary<string, Texture2D> _textureCache = new(StringComparer.OrdinalIgnoreCase);
     private Shader _leavesShader = null!;
@@ -160,6 +163,24 @@ public partial class FoliageRenderer : Node3D
         canonicalHeightM = arch.CanonicalHeightM;
         resolvedVariant = arch.Variant;
         return mesh is not null;
+    }
+
+    public void SetWeatherWind(Vector3 windDir, float windSpeedMps)
+    {
+        Vector3 dir = windDir.LengthSquared() > 1e-5f ? windDir.Normalized() : new Vector3(0.85f, 0.04f, -0.52f);
+        float swaySpeed = Math.Clamp(0.85f + windSpeedMps * 0.22f, 0.7f, 4.8f);
+        if (dir.DistanceSquaredTo(_lastWindDir) < 1e-4f && MathF.Abs(swaySpeed - _lastWindSpeed) < 0.02f)
+        {
+            return;
+        }
+        _lastWindDir = dir;
+        _lastWindSpeed = swaySpeed;
+        for (int i = 0; i < _windMaterials.Count; i++)
+        {
+            ShaderMaterial mat = _windMaterials[i];
+            mat.SetShaderParameter("ambient_wind_dir", dir);
+            mat.SetShaderParameter("ambient_wind_speed", swaySpeed);
+        }
     }
 
     public void Invalidate()
@@ -343,6 +364,9 @@ public partial class FoliageRenderer : Node3D
             var barkMat = new ShaderMaterial { Shader = _barkShader };
             barkMat.SetShaderParameter("albedo", barkTint);
             barkMat.SetShaderParameter("albedo_texture", barkTex);
+            barkMat.SetShaderParameter("ambient_wind_dir", _lastWindDir);
+            barkMat.SetShaderParameter("ambient_wind_speed", _lastWindSpeed);
+            _windMaterials.Add(barkMat);
 
             bool isConifer = speciesId is 0 or 5 or 7 or 8;
             Color backlightCol = isConifer
@@ -354,6 +378,9 @@ public partial class FoliageRenderer : Node3D
             leafMat.SetShaderParameter("albedo_texture", leafTex);
             leafMat.SetShaderParameter("backlight", backlightCol);
             leafMat.SetShaderParameter("leaf_albedo_gain", 2.6f);
+            leafMat.SetShaderParameter("ambient_wind_dir", _lastWindDir);
+            leafMat.SetShaderParameter("ambient_wind_speed", _lastWindSpeed);
+            _windMaterials.Add(leafMat);
 
             ApplyTreeMaterials(meshes.Value.Lod0, barkMat, leafMat);
             ApplyTreeMaterials(meshes.Value.Lod1, barkMat, leafMat);
@@ -393,6 +420,9 @@ public partial class FoliageRenderer : Node3D
             impMat.SetShaderParameter("position_offset", new Vector3(0f, impOffsetY, 0f));
             impMat.SetShaderParameter("backlight", backlightCol);
             impMat.SetShaderParameter("albedo_gain", 2.35f);
+            impMat.SetShaderParameter("ambient_wind_dir", _lastWindDir);
+            impMat.SetShaderParameter("ambient_wind_speed", _lastWindSpeed);
+            _windMaterials.Add(impMat);
 
             var impQuad = new QuadMesh { Size = Vector2.One, Material = impMat };
 

@@ -56,6 +56,7 @@ namespace RustToDust.Net
         private readonly HashSet<CultNetRudpSocketServerPeer> _retiredTransportPeers = new();
         private readonly Dictionary<Guid, (int SlotId, string Callsign)> _reconnectTokens = new();
         private readonly List<ISimEvent> _stepEvents = new();
+        private readonly List<ISimEvent> _pendingGlobalEvents = new();
         private readonly List<ISimEvent> _hostPendingEvents = new();
         private readonly List<TerrainStampEvent> _terrainStampHistory = new();
         private readonly List<int>[,] _tileStampHistory = new List<int>[16, 16];
@@ -89,6 +90,9 @@ namespace RustToDust.Net
         private float _roundCompletedElapsed;
         private int _lastBroadcastCountdownSec = -1;
         private uint _lastScarSaveTick;
+        private WeatherMode _configuredWeatherMode = WeatherMode.Clear;
+        private SionLiveWeatherProvider? _liveWeatherProvider;
+        private bool _ownsLiveWeatherProvider;
         private bool _disposed;
 
         public ServerMatchHost(
@@ -170,7 +174,78 @@ namespace RustToDust.Net
             {
                 _session.SetHumanSlot(hostContenderId.Value, true, "Host");
             }
+            ApplyConfiguredWeatherToSession(emitEvent: false);
             InitLobbyMetadata(_session);
+        }
+
+        public WeatherMode ConfiguredWeatherMode => _configuredWeatherMode;
+
+        public void AttachLiveWeatherProvider(SionLiveWeatherProvider provider, bool takeOwnership = false)
+        {
+            ArgumentNullException.ThrowIfNull(provider);
+            if (_ownsLiveWeatherProvider)
+            {
+                _liveWeatherProvider?.Dispose();
+            }
+            _liveWeatherProvider = provider;
+            _ownsLiveWeatherProvider = takeOwnership;
+            if (_configuredWeatherMode == WeatherMode.LiveSion &&
+                _session.State.MapKind == ArenaMapKind.Sion &&
+                provider.LatestWeather is { } latest)
+            {
+                ApplyAuthoritativeWeather(latest, emitEvent: true);
+            }
+        }
+
+        public bool SetWeatherMode(WeatherMode mode, WeatherState? explicitWeather = null)
+        {
+            if (!Enum.IsDefined(mode))
+            {
+                return false;
+            }
+            _configuredWeatherMode = mode;
+            if (explicitWeather is not null)
+            {
+                ApplyAuthoritativeWeather(explicitWeather, emitEvent: true);
+            }
+            else
+            {
+                ApplyConfiguredWeatherToSession(emitEvent: true);
+            }
+            return true;
+        }
+
+        public void ApplyAuthoritativeWeather(WeatherState weather, bool emitEvent = true)
+        {
+            ArgumentNullException.ThrowIfNull(weather);
+            _session.State.SetWeather(weather);
+            if (_session.State.Lobby is { } lobby)
+            {
+                lobby.SelectedWeatherMode = _configuredWeatherMode;
+                BroadcastLobbySnapshot();
+            }
+            if (emitEvent)
+            {
+                _pendingGlobalEvents.Add(new WeatherUpdatedEvent { Weather = _session.State.Weather.Clone() });
+            }
+        }
+
+        private void ApplyConfiguredWeatherToSession(bool emitEvent)
+        {
+            WeatherState next;
+            if (_session.State.MapKind == ArenaMapKind.Desert && _configuredWeatherMode == WeatherMode.LiveSion)
+            {
+                next = WeatherPresets.ClearDesert;
+            }
+            else if (_configuredWeatherMode == WeatherMode.LiveSion && _liveWeatherProvider?.LatestWeather is { } liveW)
+            {
+                next = liveW;
+            }
+            else
+            {
+                next = WeatherPresets.ForMode(_configuredWeatherMode, _session.State.MapKind);
+            }
+            ApplyAuthoritativeWeather(next, emitEvent: emitEvent);
         }
 
         public int BoundPort { get; }
@@ -322,6 +397,7 @@ namespace RustToDust.Net
             {
                 _session.SetHumanSlot(_hostContenderId.Value, true, _hostCallsign);
             }
+            ApplyConfiguredWeatherToSession(emitEvent: false);
             InitLobbyMetadata(_session);
 
             foreach (var peer in _peersByEndpoint.Values)
@@ -501,6 +577,7 @@ namespace RustToDust.Net
             lobby.SelectedMap = session.State.MapKind;
             lobby.SelectedSeed = session.State.Seed;
             lobby.SquadSize = session.State.SquadSize;
+            lobby.SelectedWeatherMode = _configuredWeatherMode;
             lobby.CountdownSeconds = null;
             lobby.ForceLaunched = false;
             for (int i = 0; i < session.State.Contenders.Count && i < lobby.Slots.Length; i++)
@@ -564,6 +641,8 @@ namespace RustToDust.Net
                 SelectedMap = (byte)lobby.SelectedMap,
                 SelectedSeed = lobby.SelectedSeed,
                 SquadSize = lobby.SquadSize,
+                SelectedWeatherMode = (byte)_configuredWeatherMode,
+                Weather = _session.State.Weather.Clone(),
                 Slots = new List<LobbySlotDto>(lobby.Slots.Length)
             };
             for (int i = 0; i < lobby.Slots.Length; i++)
@@ -707,7 +786,20 @@ namespace RustToDust.Net
             _session.Step();
             _simTick++;
 
+            if (_configuredWeatherMode == WeatherMode.LiveSion &&
+                _session.State.MapKind == ArenaMapKind.Sion &&
+                _liveWeatherProvider is not null &&
+                _liveWeatherProvider.TryTakeUpdatedWeather(out WeatherState liveUpdated))
+            {
+                ApplyAuthoritativeWeather(liveUpdated, emitEvent: true);
+            }
+
             _session.DrainStepEvents(_stepEvents);
+            if (_pendingGlobalEvents.Count > 0)
+            {
+                _stepEvents.AddRange(_pendingGlobalEvents);
+                _pendingGlobalEvents.Clear();
+            }
             if (_hostContenderId.HasValue && _stepEvents.Count > 0)
             {
                 _hostPendingEvents.AddRange(_stepEvents);
@@ -920,6 +1012,19 @@ namespace RustToDust.Net
                     {
                         startPeer.LastHeardUtcMs = nowUtcMs;
                         LaunchFromLobby(startPeer.AssignedContenderId);
+                    }
+                    break;
+                case SetWeatherModeCmdMsg weatherCmd:
+                    if (_peersByEndpoint.TryGetValue(epKey, out var weatherPeer) && weatherPeer.Active && ReferenceEquals(weatherPeer.TransportPeer, transportPeer))
+                    {
+                        weatherPeer.LastHeardUtcMs = nowUtcMs;
+                        bool canSet = _session.State.Phase == MatchPhase.Lobby
+                            ? IsLobbyAuthority(weatherPeer.AssignedContenderId)
+                            : (_allowClientReset || (_hostContenderId.HasValue && _hostContenderId.Value == weatherPeer.AssignedContenderId));
+                        if (canSet && Enum.IsDefined((WeatherMode)weatherCmd.WeatherMode))
+                        {
+                            SetWeatherMode((WeatherMode)weatherCmd.WeatherMode);
+                        }
                     }
                     break;
                 case ClientKeepaliveMsg:
@@ -2054,7 +2159,8 @@ namespace RustToDust.Net
                 ConnectedHumans = ConnectedHumanCount,
                 CurrentWaveIndex = _session.State.OrbitalDrop.CurrentWaveIndex,
                 RespawnCutoffReached = _session.State.OrbitalDrop.RespawnCutoffReached,
-                Lobby = BuildLobbySnapshotDto()
+                Lobby = BuildLobbySnapshotDto(),
+                Weather = _session.State.Weather.Clone()
             };
 
             var activePods = _session.State.OrbitalDrop.ActivePods;
@@ -2449,6 +2555,10 @@ namespace RustToDust.Net
             if (_disposed) return;
             _disposed = true;
             FlushScarLedgerIfDirty();
+            if (_ownsLiveWeatherProvider)
+            {
+                _liveWeatherProvider?.Dispose();
+            }
             _server.PeerDisconnected -= OnTransportPeerDisconnected;
             _server.Dispose();
             _socket.Dispose();

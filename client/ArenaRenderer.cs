@@ -145,6 +145,8 @@ public partial class ArenaRenderer : Node3D
     private uint _cityDebrisRng = 0x7A319D5Bu;
     private MatchState? _builtForState;
     private float _lastSafeRingRadius = -1f;
+    private SpotLight3D _playerHeadlight = null!;
+    private float _nightFactor;
 
     public VehicleAssetCache AssetCache => _assetCache;
     public DebrisSystem Debris => _debris;
@@ -154,6 +156,16 @@ public partial class ArenaRenderer : Node3D
     internal MultiMeshPartPool PartPool => _partPool;
     internal PomDecalPool PomDecals => _pomDecals;
     internal ClientOrdnanceMirror OrdnanceMirror => _ordnanceMirror;
+    internal SpotLight3D PlayerHeadlight => _playerHeadlight;
+
+    public void SetNightFactor(float nightFactor)
+    {
+        _nightFactor = Math.Clamp(nightFactor, 0f, 1f);
+        if (_nightFactor <= 0.5f && _playerHeadlight is not null)
+        {
+            _playerHeadlight.Visible = false;
+        }
+    }
 
     public VehicleVisualInstance? GetContenderVisual(int contenderId) =>
         _contenderVisuals.TryGetValue(contenderId, out var vis) ? vis.Visual : null;
@@ -240,6 +252,20 @@ public partial class ArenaRenderer : Node3D
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
         };
         AddChild(_safeRingMesh);
+
+        _playerHeadlight = new SpotLight3D
+        {
+            Name = "PlayerMechHeadlight",
+            LightColor = new Color(0.88f, 0.94f, 1.0f),
+            LightEnergy = 0f,
+            SpotRange = 85f,
+            SpotAngle = 36f,
+            SpotAttenuation = 1.15f,
+            ShadowEnabled = false,
+            LightVolumetricFogEnergy = 0f,
+            Visible = false
+        };
+        AddChild(_playerHeadlight);
 
         InitPooledVfxAndBeacons();
     }
@@ -963,6 +989,7 @@ public partial class ArenaRenderer : Node3D
     {
         var contenders = session.ViewState.Contenders;
         int localId = session.LocalContenderId;
+        bool updatedLocalHeadlight = false;
 
         for (int i = 0; i < contenders.Count; i++)
         {
@@ -1051,6 +1078,22 @@ public partial class ArenaRenderer : Node3D
             }
             vis.Visual.SyncDamageAndHeat(c.Grid, _debris, vel);
             vis.Visual.SubmitToPool(_partPool);
+
+            if (c.Id == localId && _nightFactor > 0.5f && Visible)
+            {
+                float headH = MathF.Max(1.2f, c.Grid.Spec.HalfHeight * 0.78f);
+                Vector3 fwd = new Basis(q).Z;
+                Vector3 origin = pos + new Vector3(0f, headH, 0f) + fwd * 0.9f;
+                _playerHeadlight.GlobalPosition = origin;
+                _playerHeadlight.LookAt(origin + fwd * 28f + new Vector3(0f, -2.2f, 0f), Vector3.Up);
+                _playerHeadlight.LightEnergy = 14.0f * Math.Clamp((_nightFactor - 0.5f) * 2f, 0f, 1f);
+                _playerHeadlight.Visible = true;
+                updatedLocalHeadlight = true;
+            }
+        }
+        if (!updatedLocalHeadlight && _playerHeadlight is not null)
+        {
+            _playerHeadlight.Visible = false;
         }
     }
 

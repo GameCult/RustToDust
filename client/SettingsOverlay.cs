@@ -1,5 +1,6 @@
 using System;
 using Godot;
+using RustToDust.Core;
 
 namespace RustToDust.Client;
 
@@ -35,16 +36,21 @@ public sealed partial class SettingsOverlay : CanvasLayer
     private readonly Button[] _radarModeButtons = new Button[2];
     private readonly Button[] _dropBracketsButtons = new Button[2];
     private readonly Button[] _killCamButtons = new Button[2];
+    private readonly Button[] _weatherModeButtons = new Button[6];
+    private Label _weatherTelemetryLabel = null!;
 
     private readonly Button[] _vfxResButtons = new Button[3];
     private readonly Button[] _volSampleButtons = new Button[4];
     private readonly Button[] _sdfgiButtons = new Button[3];
+    private readonly Button[] _cloudsButtons = new Button[2];
     private readonly Button[] _displayModeButtons = new Button[2];
 
     private string _callsign = GameSettings.DefaultCallsign;
     private TacticalRadarMode _radarMode = TacticalRadarMode.PlayerRelative;
     private bool _showDropBrackets = true;
     private bool _killShotCamEnabled = true;
+    private WeatherMode _weatherMode = WeatherMode.LiveSion;
+    private string _weatherSummary = "SION (SIO): --\u00b0C \u2022 --% CLOUD \u2022 -- m/s \u2022 Data: Open-Meteo / MeteoSwiss";
     private bool _suppressCallsignSignal;
     private bool _suppressCallsignCommit;
     private Button _resetBtn = null!;
@@ -53,6 +59,7 @@ public sealed partial class SettingsOverlay : CanvasLayer
     private VolumetricSamples _volSamples = VolumetricSamples.Medium;
     private SdfgiQuality _sdfgi = SdfgiQuality.Balanced;
     private bool _borderlessFullscreen = true;
+    private bool _volumetricCloudsEnabled = true;
     private bool _built;
 
     public SettingsOverlay()
@@ -60,8 +67,8 @@ public sealed partial class SettingsOverlay : CanvasLayer
         Layer = 22;
     }
 
-    public event Action<string, TacticalRadarMode, bool, bool>? GameChanged;
-    public event Action<VfxResolutionScale, VolumetricSamples, SdfgiQuality, bool>? GraphicsChanged;
+    public event Action<string, TacticalRadarMode, bool, bool, WeatherMode>? GameChanged;
+    public event Action<VfxResolutionScale, VolumetricSamples, SdfgiQuality, bool, bool>? GraphicsChanged;
     public event Action<SettingsCategory>? ResetDefaultsRequested;
     public event Action? BackRequested;
 
@@ -126,12 +133,14 @@ public sealed partial class SettingsOverlay : CanvasLayer
         string callsign,
         TacticalRadarMode radarMode,
         bool showDropBrackets,
-        bool killShotCamEnabled)
+        bool killShotCamEnabled,
+        WeatherMode weatherMode = WeatherMode.LiveSion)
     {
         _callsign = GameSettings.SanitizeCallsign(callsign);
         _radarMode = Enum.IsDefined(radarMode) ? radarMode : TacticalRadarMode.PlayerRelative;
         _showDropBrackets = showDropBrackets;
         _killShotCamEnabled = killShotCamEnabled;
+        _weatherMode = Enum.IsDefined(weatherMode) ? weatherMode : WeatherMode.LiveSion;
         if (_built)
         {
             if (_callsignEdit is not null && !_callsignEdit.HasFocus() && !string.Equals(_callsignEdit.Text, _callsign, StringComparison.Ordinal))
@@ -144,16 +153,29 @@ public sealed partial class SettingsOverlay : CanvasLayer
         }
     }
 
+    public void SetWeatherTelemetrySummary(string summary)
+    {
+        _weatherSummary = string.IsNullOrWhiteSpace(summary)
+            ? "SION (SIO): --\u00b0C \u2022 --% CLOUD \u2022 -- m/s \u2022 Data: Open-Meteo / MeteoSwiss"
+            : summary;
+        if (_weatherTelemetryLabel is not null)
+        {
+            _weatherTelemetryLabel.Text = _weatherSummary;
+        }
+    }
+
     public void SetGraphicsValues(
         VfxResolutionScale vfxRes,
         VolumetricSamples volSamples,
         SdfgiQuality sdfgi,
-        bool borderlessFullscreen)
+        bool borderlessFullscreen,
+        bool volumetricCloudsEnabled = true)
     {
         _vfxRes = vfxRes;
         _volSamples = volSamples;
         _sdfgi = sdfgi;
         _borderlessFullscreen = borderlessFullscreen;
+        _volumetricCloudsEnabled = volumetricCloudsEnabled;
         if (_built)
         {
             RefreshSelectionVisuals();
@@ -388,6 +410,25 @@ public sealed partial class SettingsOverlay : CanvasLayer
                 ("Off", (Action)(() => OnGameOptionSelected(killShotCamEnabled: false)))
             },
             _killCamButtons);
+
+        // 5. Sion Weather Mode (Ruling 3A)
+        AddSettingRow(
+            _gamePane,
+            "SION WEATHER",
+            "Live mirrors real Sion (Valais) weather & UTC sun/moon clock; presets force fixed tactical weather",
+            new[]
+            {
+                ("Live", (Action)(() => OnGameOptionSelected(weatherMode: WeatherMode.LiveSion))),
+                ("Clear", (Action)(() => OnGameOptionSelected(weatherMode: WeatherMode.Clear))),
+                ("Storm Break", (Action)(() => OnGameOptionSelected(weatherMode: WeatherMode.StormBreak))),
+                ("Fog", (Action)(() => OnGameOptionSelected(weatherMode: WeatherMode.OvercastFog))),
+                ("Rain", (Action)(() => OnGameOptionSelected(weatherMode: WeatherMode.RainStorm))),
+                ("Snow", (Action)(() => OnGameOptionSelected(weatherMode: WeatherMode.SnowSquall)))
+            },
+            _weatherModeButtons);
+
+        _weatherTelemetryLabel = ImperialChrome.CreateLabel(_weatherSummary, 10, ImperialChrome.CyanCol);
+        _gamePane.AddChild(_weatherTelemetryLabel);
     }
 
     private void BuildGraphicsPane(HBoxContainer split)
@@ -444,7 +485,19 @@ public sealed partial class SettingsOverlay : CanvasLayer
             },
             _sdfgiButtons);
 
-        // 4. Display Mode
+        // 4. 3D Volumetric Clouds
+        AddSettingRow(
+            _graphicsPane,
+            "3D CLOUDS",
+            "Planet-curved Nubis volumetric Alpine cloudscape & crepuscular godrays",
+            new[]
+            {
+                ("On", (Action)(() => OnGraphicsOptionSelected(volumetricCloudsEnabled: true))),
+                ("Off", (Action)(() => OnGraphicsOptionSelected(volumetricCloudsEnabled: false)))
+            },
+            _cloudsButtons);
+
+        // 5. Display Mode
         AddSettingRow(
             _graphicsPane,
             "DISPLAY MODE",
@@ -542,10 +595,10 @@ public sealed partial class SettingsOverlay : CanvasLayer
         }
         else
         {
-            _panel.OffsetLeft = -440f;
-            _panel.OffsetRight = 440f;
-            _panel.OffsetTop = -280f;
-            _panel.OffsetBottom = 280f;
+            _panel.OffsetLeft = -460f;
+            _panel.OffsetRight = 460f;
+            _panel.OffsetTop = -315f;
+            _panel.OffsetBottom = 315f;
         }
     }
 
@@ -616,17 +669,20 @@ public sealed partial class SettingsOverlay : CanvasLayer
         string? callsign = null,
         TacticalRadarMode? radarMode = null,
         bool? showDropBrackets = null,
-        bool? killShotCamEnabled = null)
+        bool? killShotCamEnabled = null,
+        WeatherMode? weatherMode = null)
     {
         string nextCallsign = callsign is not null ? GameSettings.SanitizeCallsign(callsign) : _callsign;
         TacticalRadarMode nextRadar = radarMode ?? _radarMode;
         bool nextDropBrackets = showDropBrackets ?? _showDropBrackets;
         bool nextKillCam = killShotCamEnabled ?? _killShotCamEnabled;
+        WeatherMode nextWeather = weatherMode ?? _weatherMode;
 
         if (string.Equals(nextCallsign, _callsign, StringComparison.Ordinal)
             && nextRadar == _radarMode
             && nextDropBrackets == _showDropBrackets
-            && nextKillCam == _killShotCamEnabled)
+            && nextKillCam == _killShotCamEnabled
+            && nextWeather == _weatherMode)
         {
             return;
         }
@@ -635,25 +691,29 @@ public sealed partial class SettingsOverlay : CanvasLayer
         _radarMode = nextRadar;
         _showDropBrackets = nextDropBrackets;
         _killShotCamEnabled = nextKillCam;
+        _weatherMode = nextWeather;
         RefreshSelectionVisuals();
-        GameChanged?.Invoke(_callsign, _radarMode, _showDropBrackets, _killShotCamEnabled);
+        GameChanged?.Invoke(_callsign, _radarMode, _showDropBrackets, _killShotCamEnabled, _weatherMode);
     }
 
     private void OnGraphicsOptionSelected(
         VfxResolutionScale? vfxRes = null,
         VolumetricSamples? volSamples = null,
         SdfgiQuality? sdfgi = null,
-        bool? borderlessFullscreen = null)
+        bool? borderlessFullscreen = null,
+        bool? volumetricCloudsEnabled = null)
     {
         VfxResolutionScale nextRes = vfxRes ?? _vfxRes;
         VolumetricSamples nextSamples = volSamples ?? _volSamples;
         SdfgiQuality nextSdfgi = sdfgi ?? _sdfgi;
         bool nextFullscreen = borderlessFullscreen ?? _borderlessFullscreen;
+        bool nextClouds = volumetricCloudsEnabled ?? _volumetricCloudsEnabled;
 
         if (nextRes == _vfxRes
             && nextSamples == _volSamples
             && nextSdfgi == _sdfgi
-            && nextFullscreen == _borderlessFullscreen)
+            && nextFullscreen == _borderlessFullscreen
+            && nextClouds == _volumetricCloudsEnabled)
         {
             return;
         }
@@ -662,8 +722,9 @@ public sealed partial class SettingsOverlay : CanvasLayer
         _volSamples = nextSamples;
         _sdfgi = nextSdfgi;
         _borderlessFullscreen = nextFullscreen;
+        _volumetricCloudsEnabled = nextClouds;
         RefreshSelectionVisuals();
-        GraphicsChanged?.Invoke(_vfxRes, _volSamples, _sdfgi, _borderlessFullscreen);
+        GraphicsChanged?.Invoke(_vfxRes, _volSamples, _sdfgi, _borderlessFullscreen, _volumetricCloudsEnabled);
     }
 
     private void RefreshSelectionVisuals()
@@ -674,6 +735,12 @@ public sealed partial class SettingsOverlay : CanvasLayer
         StyleSegmentedButton(_dropBracketsButtons[1], !_showDropBrackets, ImperialChrome.OrangeCol);
         StyleSegmentedButton(_killCamButtons[0], _killShotCamEnabled, ImperialChrome.CyanCol);
         StyleSegmentedButton(_killCamButtons[1], !_killShotCamEnabled, ImperialChrome.OrangeCol);
+        StyleSegmentedButton(_weatherModeButtons[0], _weatherMode == WeatherMode.LiveSion, ImperialChrome.CyanCol);
+        StyleSegmentedButton(_weatherModeButtons[1], _weatherMode == WeatherMode.Clear, ImperialChrome.GoldCol);
+        StyleSegmentedButton(_weatherModeButtons[2], _weatherMode == WeatherMode.StormBreak, ImperialChrome.OrangeCol);
+        StyleSegmentedButton(_weatherModeButtons[3], _weatherMode == WeatherMode.OvercastFog, ImperialChrome.OliveCol);
+        StyleSegmentedButton(_weatherModeButtons[4], _weatherMode == WeatherMode.RainStorm, ImperialChrome.CyanCol);
+        StyleSegmentedButton(_weatherModeButtons[5], _weatherMode == WeatherMode.SnowSquall, ImperialChrome.CyanCol);
 
         for (int i = 0; i < _vfxResButtons.Length; i++)
         {
@@ -687,6 +754,8 @@ public sealed partial class SettingsOverlay : CanvasLayer
         {
             StyleSegmentedButton(_sdfgiButtons[i], i == (int)_sdfgi, ImperialChrome.OliveCol);
         }
+        StyleSegmentedButton(_cloudsButtons[0], _volumetricCloudsEnabled, ImperialChrome.CyanCol);
+        StyleSegmentedButton(_cloudsButtons[1], !_volumetricCloudsEnabled, ImperialChrome.OrangeCol);
         StyleSegmentedButton(_displayModeButtons[0], _borderlessFullscreen, ImperialChrome.OrangeCol);
         StyleSegmentedButton(_displayModeButtons[1], !_borderlessFullscreen, ImperialChrome.OrangeCol);
     }

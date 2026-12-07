@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using RustToDust.Client;
+using RustToDust.Core;
 using Xunit;
 
 namespace RustToDust.Tests;
@@ -15,6 +16,7 @@ public sealed class GameSettingsTests
         Assert.True(settings.KillShotCamEnabled);
         Assert.Equal(TacticalRadarMode.PlayerRelative, settings.RadarMode);
         Assert.True(settings.ShowDropBrackets);
+        Assert.Equal(WeatherMode.LiveSion, settings.DefaultWeatherMode);
     }
 
     [Theory]
@@ -86,12 +88,16 @@ public sealed class GameSettingsTests
             reloaded.SetKillShotCamEnabled(true, persist: true);
             Assert.True(GameSettings.Load(path).KillShotCamEnabled);
 
+            reloaded.SetDefaultWeatherMode(WeatherMode.StormBreak, persist: true);
+            Assert.Equal(WeatherMode.StormBreak, GameSettings.Load(path).DefaultWeatherMode);
+
             reloaded.ResetToDefaults(persist: true);
             var afterReset = GameSettings.Load(path);
             Assert.Equal("Pilot", afterReset.Callsign);
             Assert.True(afterReset.KillShotCamEnabled);
             Assert.Equal(TacticalRadarMode.PlayerRelative, afterReset.RadarMode);
             Assert.True(afterReset.ShowDropBrackets);
+            Assert.Equal(WeatherMode.LiveSion, afterReset.DefaultWeatherMode);
         }
         finally
         {

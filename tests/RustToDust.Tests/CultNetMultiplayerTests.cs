@@ -1122,6 +1122,125 @@ namespace RustToDust.Tests
                 $"Expected living 0.30 HP rival to stay Alive on remote client, got Alive={clientRival.Alive}, CoreHp={clientRival.Grid.CoreHp:F3}");
         }
 
+        [Fact]
+        public void WeatherReplication_HostSetWeatherMode_SyncsClientsLateJoinAndPreservesCorePvsCap()
+        {
+            using var host = new ServerMatchHost(
+                IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Sion,
+                maxHumans: 12, autoRestartSec: 0, allowClientReset: false,
+                hostContenderId: 0, startInLobby: true);
+            var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
+
+            using var clientA = new RemoteArenaSession(ep, "ClientA");
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            Assert.True(PumpUntil(host, new[] { clientA }, () => clientA.IsJoined, ref nowMs, 3000));
+            Assert.Equal(WeatherMode.Clear, clientA.ViewState.Weather.Mode);
+
+            // Non-host client cannot override authoritative weather when allowClientReset == false
+            Assert.True(clientA.RequestSetWeatherMode(WeatherMode.SnowSquall));
+            for (int i = 0; i < 8; i++)
+            {
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                clientA.PumpNetwork();
+            }
+            Assert.Equal(WeatherMode.Clear, host.Session.State.Weather.Mode);
+
+            // Host switches weather to RainStorm -> clientA receives WeatherUpdatedEvent + LobbySnapshot
+            Assert.True(host.SetWeatherMode(WeatherMode.RainStorm));
+            Assert.True(PumpUntil(host, new[] { clientA },
+                () => clientA.ViewState.Weather.Mode == WeatherMode.RainStorm &&
+                      MathF.Abs(clientA.ViewState.Weather.GetSensorRangeMultiplier() - 0.72f) < 1e-4f,
+                ref nowMs, 2500));
+
+            // Late-joining clientB receives InitialMatchStateDto.Weather == RainStorm immediately on join
+            using var clientB = new RemoteArenaSession(ep, "ClientB");
+            Assert.True(PumpUntil(host, new[] { clientA, clientB },
+                () => clientB.IsJoined && clientB.ViewState.Weather.Mode == WeatherMode.RainStorm,
+                ref nowMs, 3000));
+            Assert.Equal(WeatherPresets.RainStorm.PrecipitationIntensity, clientB.ViewState.Weather.PrecipitationIntensity, 3);
+            Assert.Equal(0.72f, clientB.ViewState.Weather.GetSensorRangeMultiplier(), 3);
+
+            // CorePvs UDP payload stays strictly <= 1,058 B unchanged
+            var local = host.Session.State.Contenders[0];
+            var contenders = Enumerable.Range(0, 12).Select(i => new NetContenderState
+            {
+                SlotId = (byte)i, Alive = true, IsHuman = true, Pos = new Vector3(i * 4f, 2f, 0f), Rot = Quaternion.Identity
+            }).ToList();
+            byte[] p1 = SnapshotCodec.EncodeCorePvs(
+                1, 42, 84, 1.4f, 10, 100, 450f, MatchPhase.Active, null, 2, 0xFFF,
+                local, new Vector3(0.1f, 0.2f, 0.05f), contenders, Array.Empty<NetWalkerEntry>(), Array.Empty<NetSpectatorState>());
+            byte[] w1 = SnapshotCodec.WrapLatest(p1, 1, 1);
+            Assert.True(w1.Length <= SnapshotCodec.MaxLatestFrameBytes,
+                $"Expected CorePvs frame <= {SnapshotCodec.MaxLatestFrameBytes} B, got {w1.Length} B");
+        }
+
+        [Fact]
+        public void ListenHost_LiveWeatherProviderUpdate_BroadcastsWeatherUpdatedEventToRemoteClient()
+        {
+            using var listenHost = new ListenHostArenaSession(
+                IPAddress.Loopback, 0, seed: 42, mapKind: ArenaMapKind.Sion,
+                maxHumans: 12, startInLobby: false);
+            using var liveProvider = new SionLiveWeatherProvider(enableNetwork: false);
+            listenHost.Host.AttachLiveWeatherProvider(liveProvider, takeOwnership: false);
+            Assert.True(listenHost.RequestSetWeatherMode(WeatherMode.LiveSion));
+
+            var ep = new IPEndPoint(IPAddress.Loopback, listenHost.Host.BoundPort);
+            using var remoteClient = new RemoteArenaSession(ep, "Peer");
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            Assert.True(PumpUntil(listenHost.Host, new[] { remoteClient }, () => remoteClient.IsJoined, ref nowMs, 3000));
+
+            var events = new List<ISimEvent>();
+            remoteClient.DrainSimEvents(events);
+            events.Clear();
+
+            var pushedWeather = new WeatherState
+            {
+                Mode = WeatherMode.LiveSion,
+                Source = WeatherSourceKind.OpenMeteo,
+                CloudCover = 0.88f,
+                LowCloudCover = 0.80f,
+                PrecipitationIntensity = 0.45f,
+                ValleyFogDensity = 0.72f,
+                SurfaceWetness = 0.78f,
+                WindSpeedMps = 7.4f,
+                WindDirectionDeg = 250f,
+                TemperatureC = 6.5f,
+                SolarElevationDeg = 22f,
+                SolarAzimuthDeg = 210f
+            };
+            liveProvider.SeedUpdatedWeatherForTests(pushedWeather);
+
+            bool gotWeatherEvent = false;
+            var deadline = DateTimeOffset.UtcNow.AddMilliseconds(2500);
+            while (DateTimeOffset.UtcNow < deadline)
+            {
+                listenHost.SubmitLocalInput(default, isPhysicsTick: true);
+                remoteClient.PumpNetwork();
+                remoteClient.DrainSimEvents(events);
+                for (int i = 0; i < events.Count; i++)
+                {
+                    if (events[i] is WeatherUpdatedEvent)
+                    {
+                        gotWeatherEvent = true;
+                    }
+                }
+                events.Clear();
+                if (gotWeatherEvent &&
+                    MathF.Abs(remoteClient.ViewState.Weather.ValleyFogDensity - 0.72f) < 0.01f)
+                {
+                    break;
+                }
+                Thread.Sleep(2);
+            }
+
+            Assert.True(gotWeatherEvent, "Expected remote peer to receive WeatherUpdatedEvent from ListenHost live provider");
+            Assert.Equal(WeatherMode.LiveSion, remoteClient.ViewState.Weather.Mode);
+            Assert.Equal(WeatherSourceKind.OpenMeteo, remoteClient.ViewState.Weather.Source);
+            Assert.Equal(0.72f, remoteClient.ViewState.Weather.ValleyFogDensity, 2);
+            Assert.Equal(0.45f, remoteClient.ViewState.Weather.PrecipitationIntensity, 2);
+        }
+
         private static byte[] EncodeRudpLatestDatagram(byte[] frameBytes, uint sequence) =>
             CultNetRudpPacketCodec.Encode(new CultNetRudpPacket
             {

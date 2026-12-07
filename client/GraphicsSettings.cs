@@ -47,6 +47,9 @@ public sealed record GraphicsSettingsData
 
     [JsonPropertyName("borderlessFullscreen")]
     public bool BorderlessFullscreen { get; init; } = true;
+
+    [JsonPropertyName("volumetricCloudsEnabled")]
+    public bool VolumetricCloudsEnabled { get; init; } = true;
 }
 
 /// <summary>
@@ -76,6 +79,7 @@ public sealed class GraphicsSettings
     public VolumetricSamples VolumetricSamples { get; private set; }
     public SdfgiQuality SdfgiQuality { get; private set; }
     public bool BorderlessFullscreen { get; private set; }
+    public bool VolumetricCloudsEnabled { get; private set; } = true;
 
     public string? StoragePath => _storagePath;
 
@@ -86,7 +90,8 @@ public sealed class GraphicsSettings
         VfxResolution = VfxResolution,
         VolumetricSamples = VolumetricSamples,
         SdfgiQuality = SdfgiQuality,
-        BorderlessFullscreen = BorderlessFullscreen
+        BorderlessFullscreen = BorderlessFullscreen,
+        VolumetricCloudsEnabled = VolumetricCloudsEnabled
     };
 
     public static GraphicsSettings Load(string? storagePath)
@@ -139,6 +144,7 @@ public sealed class GraphicsSettings
                 ? parsed.SdfgiQuality
                 : SdfgiQuality.Balanced;
             BorderlessFullscreen = parsed.BorderlessFullscreen;
+            VolumetricCloudsEnabled = parsed.VolumetricCloudsEnabled;
             return true;
         }
         catch
@@ -182,6 +188,23 @@ public sealed class GraphicsSettings
         SdfgiQuality sdfgiQuality,
         bool borderlessFullscreen,
         bool persist = true,
+        bool forcePersist = false) =>
+        Apply(
+            vfxResolution,
+            volumetricSamples,
+            sdfgiQuality,
+            borderlessFullscreen,
+            VolumetricCloudsEnabled,
+            persist: persist,
+            forcePersist: forcePersist);
+
+    public void Apply(
+        VfxResolutionScale vfxResolution,
+        VolumetricSamples volumetricSamples,
+        SdfgiQuality sdfgiQuality,
+        bool borderlessFullscreen,
+        bool volumetricCloudsEnabled,
+        bool persist = true,
         bool forcePersist = false)
     {
         VfxResolutionScale safeRes = Enum.IsDefined(vfxResolution) ? vfxResolution : VfxResolutionScale.Half;
@@ -191,7 +214,8 @@ public sealed class GraphicsSettings
         bool changed = VfxResolution != safeRes
             || VolumetricSamples != safeSamples
             || SdfgiQuality != safeSdfgi
-            || BorderlessFullscreen != borderlessFullscreen;
+            || BorderlessFullscreen != borderlessFullscreen
+            || VolumetricCloudsEnabled != volumetricCloudsEnabled;
 
         if (!changed)
         {
@@ -206,6 +230,7 @@ public sealed class GraphicsSettings
         VolumetricSamples = safeSamples;
         SdfgiQuality = safeSdfgi;
         BorderlessFullscreen = borderlessFullscreen;
+        VolumetricCloudsEnabled = volumetricCloudsEnabled;
 
         if (persist)
         {
@@ -215,16 +240,19 @@ public sealed class GraphicsSettings
     }
 
     public void SetVfxResolution(VfxResolutionScale value, bool persist = true) =>
-        Apply(value, VolumetricSamples, SdfgiQuality, BorderlessFullscreen, persist: persist);
+        Apply(value, VolumetricSamples, SdfgiQuality, BorderlessFullscreen, VolumetricCloudsEnabled, persist: persist);
 
     public void SetVolumetricSamples(VolumetricSamples value, bool persist = true) =>
-        Apply(VfxResolution, value, SdfgiQuality, BorderlessFullscreen, persist: persist);
+        Apply(VfxResolution, value, SdfgiQuality, BorderlessFullscreen, VolumetricCloudsEnabled, persist: persist);
 
     public void SetSdfgiQuality(SdfgiQuality value, bool persist = true) =>
-        Apply(VfxResolution, VolumetricSamples, value, BorderlessFullscreen, persist: persist);
+        Apply(VfxResolution, VolumetricSamples, value, BorderlessFullscreen, VolumetricCloudsEnabled, persist: persist);
 
     public void SetBorderlessFullscreen(bool value, bool persist = true) =>
-        Apply(VfxResolution, VolumetricSamples, SdfgiQuality, value, persist: persist);
+        Apply(VfxResolution, VolumetricSamples, SdfgiQuality, value, VolumetricCloudsEnabled, persist: persist);
+
+    public void SetVolumetricCloudsEnabled(bool value, bool persist = true) =>
+        Apply(VfxResolution, VolumetricSamples, SdfgiQuality, BorderlessFullscreen, value, persist: persist);
 
     public void ResetToDefaults(bool persist = true) =>
         Apply(
@@ -232,6 +260,7 @@ public sealed class GraphicsSettings
             VolumetricSamples.Medium,
             SdfgiQuality.Balanced,
             borderlessFullscreen: true,
+            volumetricCloudsEnabled: true,
             persist: persist,
             forcePersist: persist);
 
@@ -266,5 +295,6 @@ public sealed class GraphicsSettings
         VolumetricSamples = VolumetricSamples.Medium;
         SdfgiQuality = SdfgiQuality.Balanced;
         BorderlessFullscreen = true;
+        VolumetricCloudsEnabled = true;
     }
 }

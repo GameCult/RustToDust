@@ -114,6 +114,8 @@ namespace RustToDust.Net
         public bool RequestLobbyConfig(int seed, ArenaMapKind mapKind, byte squadSize) => _host.ConfigureLobby(0, seed, mapKind, squadSize);
         public bool RequestLobbySquad(byte targetSquadId) => _host.MovePeerToSquad(0, targetSquadId);
         public bool RequestLobbyStart() => _host.LaunchFromLobby(0);
+        public void ApplyAuthoritativeWeather(WeatherState weather) => _host.ApplyAuthoritativeWeather(weather, emitEvent: true);
+        public bool RequestSetWeatherMode(WeatherMode mode) => _host.SetWeatherMode(mode);
 
         public (Vector3 Pos, Quaternion Rot, Vector3 Vel) GetInterpolatedContenderPose(int contenderId, float alpha) =>
             _host.Session.GetInterpolatedContenderPose(contenderId, alpha);

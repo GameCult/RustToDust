@@ -32,6 +32,13 @@ layout(set = 0, binding = 0, std140) uniform VolumetricFrame {
     uvec4 qualityParams;
     mat4 lightViewProj;
     vec4 smokeShadowParams;
+    vec4 weatherWindParams;
+    vec4 weatherFogParams;
+    vec4 cloudParams0;
+    vec4 cloudParams1;
+    uvec4 cloudGridParams;
+    mat4 prevViewProj;
+    vec4 weatherTintParams;
 } u_frame;
 
 layout(set = 0, binding = 1, std430) readonly buffer FlowImpulseBuffer {
@@ -70,11 +77,13 @@ void main() {
     float dt = clamp(u_frame.flowInvExtentDt.w, 0.0, 0.05);
     float elapsed = u_frame.camPosTime.w;
 
-    // Gentle planetary wind that shifts subtly with time so idle smoke plumes breathe
-    vec3 ambientWind = vec3(
-        1.25 + 0.35 * sin(elapsed * 0.23),
-        0.18,
-        0.55 + 0.25 * cos(elapsed * 0.19)
+    // Live weather wind (XZ m/s) + subtle turbulent gust breathing
+    vec3 baseWind = u_frame.weatherWindParams.xyz;
+    float gustAmp = 0.25 + 0.08 * length(baseWind.xz);
+    vec3 ambientWind = baseWind + vec3(
+        gustAmp * sin(elapsed * 0.23),
+        0.14,
+        gustAmp * 0.75 * cos(elapsed * 0.19)
     );
 
     ivec3 prevIdx = g + u_frame.flowDeltaImpulse.xyz;

@@ -305,6 +305,7 @@ public partial class Smoke : Node
         await VerifyCut15bSmolderMboitShadowsAsync(isHeadless);
         await VerifyCut13f3b2GpuGroundCoverAsync(isHeadless);
         await VerifyCut15cKillShotCamAsync(isHeadless);
+        await VerifyCut17aWeatherAndShadersAsync(isHeadless);
     }
 
     private async Task VerifyHudAndShadersAsync(bool isHeadless)
@@ -3738,8 +3739,8 @@ public partial class Smoke : Node
 
     private async Task VerifyCut15bSmolderMboitShadowsAsync(bool isHeadless)
     {
-        Check(VolumetricCompositorEffect.FrameUboBytes == 352,
-            $"Expected VolumetricCompositorEffect.FrameUboBytes == 352, got {VolumetricCompositorEffect.FrameUboBytes}");
+        Check(VolumetricCompositorEffect.FrameUboBytes == 512,
+            $"Expected VolumetricCompositorEffect.FrameUboBytes == 512, got {VolumetricCompositorEffect.FrameUboBytes}");
 
         // Pure-.NET MBOIT solver & projection sanity (runs in both headless and Vulkan)
         var m = SmolderMboit.ComputeQuadraticChordMoments(-0.25f, 0.15f);
@@ -4520,6 +4521,97 @@ public partial class Smoke : Node
             }
         }
         return count;
+    }
+
+    private async Task VerifyCut17aWeatherAndShadersAsync(bool isHeadless)
+    {
+        Check(VolumetricCompositorEffect.FrameUboBytes == 512,
+            $"Expected VolumetricCompositorEffect.FrameUboBytes == 512, got {VolumetricCompositorEffect.FrameUboBytes}");
+        Check(VolumetricCompositorEffect.NativeFrameUboSizeBytes == 512,
+            $"Expected VolumetricFrameUbo Marshal.SizeOf == 512 B, got {VolumetricCompositorEffect.NativeFrameUboSizeBytes}");
+
+        // Ruling 3A: GameSettings defaults to LiveSion; GraphicsSettings defaults to VolumetricCloudsEnabled=true
+        var defGame = new GameSettings();
+        var defGfx = new GraphicsSettings();
+        Check(defGame.DefaultWeatherMode == WeatherMode.LiveSion,
+            $"Expected GameSettings default weather LiveSion, got {defGame.DefaultWeatherMode}");
+        Check(defGfx.VolumetricCloudsEnabled,
+            "Expected GraphicsSettings.VolumetricCloudsEnabled default true");
+
+        // Verify ComputeShaderLoader loads updated Cut 17a GLSL sources cleanly
+        string flowGlsl = ComputeShaderLoader.LoadGlslSource("res://flow_field_step.glsl");
+        string compGlsl = ComputeShaderLoader.LoadGlslSource("res://volumetric_composite.glsl");
+        Check(flowGlsl.Contains("weatherWindParams", StringComparison.Ordinal),
+            "Expected flow_field_step.glsl to bind weatherWindParams");
+        Check(compGlsl.Contains("evalAnalyticalHeightFog", StringComparison.Ordinal),
+            "Expected volumetric_composite.glsl to contain evalAnalyticalHeightFog");
+
+        // Verify surface wetness/snow shaders declare rtd_weather_surface cleanly
+        foreach (string shaderPath in new[]
+        {
+            "res://terrain_surface.gdshader",
+            "res://urban_street.gdshader",
+            "res://sion_building_intact.gdshader",
+            "res://sion_building.gdshader"
+        })
+        {
+            Shader? sh = GD.Load<Shader>(shaderPath);
+            Check(sh is not null && sh.Code.Contains("rtd_weather_surface", StringComparison.Ordinal),
+                $"Expected {shaderPath} to load and declare rtd_weather_surface");
+        }
+
+        _main.Reset(42, ArenaMapKind.Sion, skipInitialDrop: true);
+        Check(_main.Failure is null, $"Cut 17a Sion Reset failed: {_main.Failure}");
+        if (_main.Failure is not null || _main.Session is not LocalArenaSession localSession)
+        {
+            return;
+        }
+
+        _main.SetPhysicsProcess(false);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        // Automated runs stay strictly offline/deterministic
+        Check(localSession.ViewState.Weather.Mode == WeatherMode.Clear,
+            $"Expected automated Smoke Sion session to stay deterministic Clear, got {localSession.ViewState.Weather.Mode}");
+
+        // Ruling 2B: Fog sensor HUD indicator must keep 0 B steady-state GC
+        localSession.ApplyAuthoritativeWeather(WeatherPresets.OvercastFog);
+        _main.Atmosphere.SnapWeather(WeatherPresets.OvercastFog);
+        _main.Hud.Sync(_main.Session);
+        _main.Hud.Sync(_main.Session);
+        long gcBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 16; i++)
+        {
+            _main.Hud.Sync(_main.Session);
+        }
+        long gcDelta = GC.GetAllocatedBytesForCurrentThread() - gcBefore;
+        Check(gcDelta == 0, $"Expected 0 B steady-state Hud.Sync x16 under OvercastFog sensor badge, got {gcDelta} B");
+
+        // Ruling 1B: NightClear drives moon directional light + single local player SpotLight3D headlight
+        localSession.ApplyAuthoritativeWeather(WeatherPresets.NightClear);
+        _main.Atmosphere.SnapWeather(WeatherPresets.NightClear);
+        _main.Arena.SetNightFactor(_main.Atmosphere.NightFactor);
+        _main.Arena.Sync(_main.Session, 3.0f, 1f / 60f, 1f);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        Check(_main.Atmosphere.NightFactor > 0.9f,
+            $"Expected NightClear NightFactor > 0.9, got {_main.Atmosphere.NightFactor:F3}");
+        Check(_main.Atmosphere.Sun.LightEnergy >= 0.15f && _main.Atmosphere.Sun.LightEnergy <= 0.25f,
+            $"Expected moonlight LightEnergy in [0.15, 0.25], got {_main.Atmosphere.Sun.LightEnergy:F3}");
+        Check(_main.Atmosphere.Sun.LightColor.B > _main.Atmosphere.Sun.LightColor.R,
+            $"Expected cool silver-blue moonlight tint B > R, got {_main.Atmosphere.Sun.LightColor}");
+        Check(_main.Arena.PlayerHeadlight.Visible,
+            "Expected local player mech SpotLight3D headlight visible at night (NightFactor > 0.5)");
+
+        // Restore clear daylight and verify headlight turns off cleanly
+        localSession.ApplyAuthoritativeWeather(WeatherPresets.ClearAlpine);
+        _main.Atmosphere.SnapWeather(WeatherPresets.ClearAlpine);
+        _main.Arena.SetNightFactor(_main.Atmosphere.NightFactor);
+        _main.Arena.Sync(_main.Session, 3.1f, 1f / 60f, 1f);
+        Check(!_main.Arena.PlayerHeadlight.Visible,
+            "Expected player mech headlight to turn off in daylight");
+        _main.SetPhysicsProcess(true);
+        GD.Print($"SMOKE INFO: Cut 17a verified (headless={isHeadless}, uboBytes={VolumetricCompositorEffect.NativeFrameUboSizeBytes}, fogHudGc16={gcDelta} B, nightFactor={_main.Atmosphere.NightFactor:F2})");
     }
 
     private void Check(bool condition, string message)

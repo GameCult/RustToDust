@@ -27,6 +27,11 @@ public partial class AtmosphereSystem : Node
     private GroundCoverCompositorEffect? _groundCoverEffect;
     private Compositor? _compositor;
     private VolumetricEmitterPool _emitterPool = new();
+    private FoliageRenderer? _foliage;
+    private ArenaMapKind _currentMapKind = ArenaMapKind.Sion;
+    private WeatherState _targetWeather = WeatherPresets.ClearAlpine;
+    private WeatherState _visualWeather = WeatherPresets.ClearAlpine;
+    private float _elapsedWeatherTime;
     private bool _initialized;
 
     public WorldEnvironment WorldEnvironment => _worldEnv;
@@ -38,6 +43,8 @@ public partial class AtmosphereSystem : Node
     public VolumetricCompositorEffect? VolumetricEffect => _volumetricEffect;
     public GroundCoverCompositorEffect? GroundCoverEffect => _groundCoverEffect;
     public VolumetricEmitterPool EmitterPool => _emitterPool;
+    public WeatherState CurrentVisualWeather => _visualWeather;
+    public float NightFactor { get; private set; }
 
     public override void _Ready()
     {
@@ -148,6 +155,8 @@ public partial class AtmosphereSystem : Node
             1f / (VolumetricCompositorEffect.FlowDimZ * VolumetricCompositorEffect.FlowVoxelSizeMeters));
         RegisterGlobalParamIfMissing("rtd_flow_origin", RenderingServer.GlobalShaderParameterType.Vec3, Vector3.Zero);
         RegisterGlobalParamIfMissing("rtd_flow_inv_extent", RenderingServer.GlobalShaderParameterType.Vec3, defaultInvExtent);
+        RegisterGlobalParamIfMissing("rtd_weather_surface", RenderingServer.GlobalShaderParameterType.Vec4, new Vector4(0f, 0f, 1650f, 0f));
+        RegisterGlobalParamIfMissing("rtd_weather_wind", RenderingServer.GlobalShaderParameterType.Vec4, new Vector4(3.0f, 0f, 1.0f, 3.2f));
 
         if (RenderingServer.GetRenderingDevice() is not null)
         {
@@ -239,9 +248,15 @@ public partial class AtmosphereSystem : Node
         AddChild(_filmGrainLayer);
     }
 
+    public void BindFoliageRenderer(FoliageRenderer foliage)
+    {
+        _foliage = foliage;
+    }
+
     public void ApplyMap(ArenaMapKind mapKind)
     {
         EnsureInitialized();
+        _currentMapKind = mapKind;
 
         AtmosphereLutBaker.BakedAtmosphere baked = AtmosphereLutBaker.GetOrBake(mapKind);
         AtmosphereLutBaker.AtmospherePreset preset = baked.Preset;
@@ -256,51 +271,265 @@ public partial class AtmosphereSystem : Node
         _skyMat.SetShaderParameter("sky_exposure", 1.0f);
         _skyMat.SetShaderParameter("cloud_coverage", mapKind == ArenaMapKind.Sion ? 1.0f : 0.25f);
 
-        _sun.RotationDegrees = new Vector3(preset.SunPitchDeg, preset.SunYawDeg, 0f);
-        _sun.LightColor = baked.SunLightColor;
-        _sun.LightEnergy = baked.SunLightEnergy;
         _sun.DirectionalShadowMaxDistance = preset.ShadowMaxDistance;
 
-        _env.AmbientLightEnergy = preset.AmbientLightEnergy;
-
-        Color haze = baked.HazeColor;
         _env.VolumetricFogLength = preset.FogMaxLengthMeters;
-        _env.VolumetricFogDensity = preset.VolumetricFogDensity;
         _env.VolumetricFogDetailSpread = preset.VolumetricFogDetailSpread;
         _env.VolumetricFogAnisotropy = preset.VolumetricFogAnisotropy;
         _env.VolumetricFogEmissionEnergy = 0f;
-        _env.VolumetricFogAlbedo = haze;
         _env.VolumetricFogEmission = Colors.Black;
 
         _valleyFog.Size = preset.ValleyVolumeSize;
         _valleyFog.Position = preset.ValleyVolumePosition;
-        _valleyFogMat.Density = preset.ValleyVolumeDensity;
         _valleyFogMat.HeightFalloff = preset.ValleyVolumeHeightFalloff;
         _valleyFogMat.EdgeFade = preset.ValleyVolumeEdgeFade;
-        _valleyFogMat.Albedo = haze;
         _valleyFogMat.Emission = Colors.Black;
 
-        _env.FogLightColor = haze;
         _env.FogDepthBegin = preset.DepthFogBegin;
         _env.FogDepthEnd = preset.DepthFogEnd;
         _env.FogDepthCurve = preset.DepthFogCurve;
-        _env.FogDensity = preset.DepthFogDensity;
         _env.FogAerialPerspective = preset.DepthFogAerialPerspective;
         _env.FogSunScatter = preset.DepthFogSunScatter;
+
+        WeatherState defaultWeather = WeatherPresets.ForMode(WeatherMode.Clear, mapKind);
+        SnapWeather(defaultWeather);
+    }
+
+    public void SetTargetWeather(WeatherState next)
+    {
+        ArgumentNullException.ThrowIfNull(next);
+        EnsureInitialized();
+        var sanitized = next.Clone();
+        sanitized.Sanitize();
+        if (_currentMapKind == ArenaMapKind.Desert && sanitized.Mode == WeatherMode.LiveSion)
+        {
+            sanitized = WeatherPresets.ClearDesert;
+        }
+        _targetWeather = sanitized;
+        _visualWeather.Mode = sanitized.Mode;
+        _visualWeather.Source = sanitized.Source;
+        _visualWeather.WmoCode = sanitized.WmoCode;
+        _visualWeather.ObservedAtUnixSeconds = sanitized.ObservedAtUnixSeconds;
+        _visualWeather.SolarElevationDeg = sanitized.SolarElevationDeg;
+        _visualWeather.SolarAzimuthDeg = sanitized.SolarAzimuthDeg;
+    }
+
+    public void SnapWeather(WeatherState next)
+    {
+        ArgumentNullException.ThrowIfNull(next);
+        EnsureInitialized();
+        var sanitized = next.Clone();
+        sanitized.Sanitize();
+        if (_currentMapKind == ArenaMapKind.Desert && sanitized.Mode == WeatherMode.LiveSion)
+        {
+            sanitized = WeatherPresets.ClearDesert;
+        }
+        _targetWeather = sanitized.Clone();
+        _visualWeather = sanitized;
+        ApplyVisualWeatherToScene();
+    }
+
+    public void UpdateWeather(float dt)
+    {
+        if (!_initialized)
+        {
+            return;
+        }
+
+        float clampedDt = float.IsFinite(dt) ? Math.Clamp(dt, 0f, 0.25f) : 0f;
+        float alpha = 1f - MathF.Exp(-clampedDt / 5.0f);
+        _elapsedWeatherTime += clampedDt * (0.25f + _visualWeather.PrecipitationIntensity);
+
+        _visualWeather.Mode = _targetWeather.Mode;
+        _visualWeather.Source = _targetWeather.Source;
+        _visualWeather.WmoCode = _targetWeather.WmoCode;
+        _visualWeather.ObservedAtUnixSeconds = _targetWeather.ObservedAtUnixSeconds;
+        _visualWeather.SolarElevationDeg = Mathf.Lerp(_visualWeather.SolarElevationDeg, _targetWeather.SolarElevationDeg, alpha);
+        _visualWeather.SolarAzimuthDeg = LerpAngleDeg(_visualWeather.SolarAzimuthDeg, _targetWeather.SolarAzimuthDeg, alpha);
+
+        _visualWeather.CloudCover = Mathf.Lerp(_visualWeather.CloudCover, _targetWeather.CloudCover, alpha);
+        _visualWeather.LowCloudCover = Mathf.Lerp(_visualWeather.LowCloudCover, _targetWeather.LowCloudCover, alpha);
+        _visualWeather.HighCloudCover = Mathf.Lerp(_visualWeather.HighCloudCover, _targetWeather.HighCloudCover, alpha);
+        _visualWeather.CloudType = Mathf.Lerp(_visualWeather.CloudType, _targetWeather.CloudType, alpha);
+        _visualWeather.PrecipitationIntensity = Mathf.Lerp(_visualWeather.PrecipitationIntensity, _targetWeather.PrecipitationIntensity, alpha);
+        _visualWeather.RainMix = Mathf.Lerp(_visualWeather.RainMix, _targetWeather.RainMix, alpha);
+        _visualWeather.ValleyFogDensity = Mathf.Lerp(_visualWeather.ValleyFogDensity, _targetWeather.ValleyFogDensity, alpha);
+        _visualWeather.SurfaceWetness = Mathf.Lerp(_visualWeather.SurfaceWetness, _targetWeather.SurfaceWetness, alpha);
+        _visualWeather.SnowCover = Mathf.Lerp(_visualWeather.SnowCover, _targetWeather.SnowCover, alpha);
+        _visualWeather.TemperatureC = Mathf.Lerp(_visualWeather.TemperatureC, _targetWeather.TemperatureC, alpha);
+
+        System.Numerics.Vector3 curWind = _visualWeather.ComputeWindVectorXZ();
+        System.Numerics.Vector3 tgtWind = _targetWeather.ComputeWindVectorXZ();
+        System.Numerics.Vector3 nextWind = System.Numerics.Vector3.Lerp(curWind, tgtWind, alpha);
+        float speed = nextWind.Length();
+        _visualWeather.WindSpeedMps = speed;
+        if (speed > 0.05f)
+        {
+            float rad = MathF.Atan2(-nextWind.X, nextWind.Z);
+            float deg = rad * (180f / MathF.PI);
+            _visualWeather.WindDirectionDeg = deg < 0f ? deg + 360f : deg;
+        }
+        else
+        {
+            _visualWeather.WindDirectionDeg = LerpAngleDeg(_visualWeather.WindDirectionDeg, _targetWeather.WindDirectionDeg, alpha);
+        }
+
+        ApplyVisualWeatherToScene();
+    }
+
+    private void ApplyVisualWeatherToScene()
+    {
+        if (CurrentBaked is not { } baked)
+        {
+            return;
+        }
+        AtmosphereLutBaker.AtmospherePreset preset = baked.Preset;
+
+        bool useDynamicSolar = _currentMapKind == ArenaMapKind.Sion &&
+            (_visualWeather.Mode == WeatherMode.LiveSion ||
+             _visualWeather.Mode == WeatherMode.NightClear ||
+             MathF.Abs(_visualWeather.SolarElevationDeg - 36f) > 0.5f);
+
+        float solarElevDeg = useDynamicSolar ? _visualWeather.SolarElevationDeg : -preset.SunPitchDeg;
+        float solarAzDeg = _visualWeather.SolarAzimuthDeg;
+        float nightFactor = useDynamicSolar ? SmoothStep(2.0f, -2.0f, solarElevDeg) : 0f;
+        NightFactor = nightFactor;
+
+        float cloudSoft = Math.Clamp(_visualWeather.LowCloudCover * 0.75f + _visualWeather.ValleyFogDensity * 0.25f, 0f, 1f);
+        float overcastDim = Mathf.Lerp(1.0f, 0.34f, _visualWeather.LowCloudCover * (0.45f + 0.55f * _visualWeather.PrecipitationIntensity));
+        float twilightDip = useDynamicSolar ? (1.0f - 0.85f * MathF.Exp(-(solarElevDeg * solarElevDeg) / 6.0f)) : 1.0f;
+        float dayElevAtten = useDynamicSolar ? Math.Clamp(SmoothStep(-1.0f, 22.0f, solarElevDeg) * 0.65f + 0.35f, 0.35f, 1.0f) : 1.0f;
+
+        float dayPitchDeg = useDynamicSolar ? -Math.Clamp(solarElevDeg, 3.0f, 82.0f) : preset.SunPitchDeg;
+        float dayYawDeg = useDynamicSolar ? AzimuthToLightYawDeg(solarAzDeg) : preset.SunYawDeg;
+
+        float moonElevDeg = Math.Clamp(-solarElevDeg + 14f, 18f, 34f);
+        float moonAzDeg = (solarAzDeg + 165f) % 360f;
+        float moonPitchDeg = -moonElevDeg;
+        float moonYawDeg = AzimuthToLightYawDeg(moonAzDeg);
+
+        float activePitch = nightFactor >= 0.5f ? moonPitchDeg : dayPitchDeg;
+        float activeYaw = nightFactor >= 0.5f ? moonYawDeg : dayYawDeg;
+        Vector3 activeLightDir = AtmosphereLutBaker.ComputeSunDirection(activePitch, activeYaw);
+
+        Color moonLightColor = new(0.58f, 0.74f, 1.0f);
+        float dayEnergy = baked.SunLightEnergy * overcastDim * twilightDip * dayElevAtten;
+        float moonEnergy = 0.21f * (1.0f - 0.35f * _visualWeather.PrecipitationIntensity);
+        float sunCrossoverFade = useDynamicSolar ? SmoothStep(0.5f, 0.18f, nightFactor) : 1.0f;
+        float moonCrossoverFade = useDynamicSolar ? SmoothStep(0.5f, 0.82f, nightFactor) : 0.0f;
+
+        _sun.RotationDegrees = new Vector3(activePitch, activeYaw, 0f);
+        _sun.LightColor = baked.SunLightColor.Lerp(moonLightColor, nightFactor);
+        _sun.LightEnergy = nightFactor >= 0.5f
+            ? moonEnergy * moonCrossoverFade
+            : dayEnergy * sunCrossoverFade;
+        _sun.ShadowBlur = Mathf.Lerp(1.25f, 2.6f, cloudSoft);
+
+        float skyExp = Mathf.Lerp(1.0f, 0.62f, _visualWeather.LowCloudCover * (0.40f + 0.60f * _visualWeather.PrecipitationIntensity));
+        skyExp *= Mathf.Lerp(1.0f, 0.14f, nightFactor);
+        _skyMat.SetShaderParameter("sun_dir", activeLightDir);
+        _skyMat.SetShaderParameter("sky_exposure", skyExp);
+        _skyMat.SetShaderParameter("sun_disc_intensity", preset.SunDiscIntensity * (1.0f - nightFactor) * (1.0f - _visualWeather.LowCloudCover * 0.7f));
+        _skyMat.SetShaderParameter("mie_aureole_strength", preset.MieAureoleStrength * Mathf.Lerp(1.0f, 0.25f, nightFactor));
+        _skyMat.SetShaderParameter("cloud_coverage",
+            _currentMapKind == ArenaMapKind.Sion
+                ? Math.Clamp(0.25f + _visualWeather.CloudCover * 1.05f, 0f, 1.3f)
+                : Math.Clamp(_visualWeather.CloudCover, 0f, 1.0f));
+
+        if (nightFactor > 0.05f)
+        {
+            _env.AmbientLightSource = Godot.Environment.AmbientSource.Color;
+            _env.AmbientLightColor = new Color(0.14f, 0.20f, 0.34f);
+            _env.AmbientLightEnergy = Mathf.Lerp(preset.AmbientLightEnergy, 0.22f, nightFactor);
+        }
+        else
+        {
+            _env.AmbientLightSource = Godot.Environment.AmbientSource.Disabled;
+            _env.AmbientLightEnergy = preset.AmbientLightEnergy;
+        }
+
+        float fogMix = Math.Clamp((_visualWeather.ValleyFogDensity - 0.12f) / 0.88f, 0f, 1f);
+        Color stormHaze = new(0.36f, 0.42f, 0.49f);
+        Color haze = baked.HazeColor.Lerp(stormHaze, fogMix * 0.75f);
+        if (nightFactor > 0.01f)
+        {
+            haze = haze.Lerp(new Color(0.035f, 0.055f, 0.095f), nightFactor * 0.90f);
+        }
+
+        _env.VolumetricFogDensity = Mathf.Lerp(preset.VolumetricFogDensity, 0.0055f, fogMix);
+        _env.VolumetricFogAlbedo = haze;
+        _valleyFogMat.Density = Mathf.Lerp(preset.ValleyVolumeDensity, 0.018f, fogMix);
+        _valleyFogMat.Albedo = haze;
+        _env.FogLightColor = haze;
+        _env.FogDensity = Mathf.Lerp(preset.DepthFogDensity, Math.Min(0.95f, preset.DepthFogDensity + 0.48f), fogMix);
+
+        System.Numerics.Vector3 windVelNum = _visualWeather.ComputeWindVectorXZ();
+        Vector3 windVel = new(windVelNum.X, 0f, windVelNum.Z);
+        if (AreWeatherGlobalsRegistered && RenderingServer.Singleton is not null)
+        {
+            RenderingServer.GlobalShaderParameterSet(
+                "rtd_weather_surface",
+                new Vector4(_visualWeather.SurfaceWetness, _visualWeather.SnowCover, _visualWeather.GetSnowLineWorldY(), _elapsedWeatherTime));
+            RenderingServer.GlobalShaderParameterSet(
+                "rtd_weather_wind",
+                new Vector4(windVel.X, 0f, windVel.Z, _visualWeather.WindSpeedMps));
+        }
+
+        _foliage?.SetWeatherWind(windVel, _visualWeather.WindSpeedMps);
 
         if (_volumetricEffect is not null)
         {
             Color ambCol = new(
-                MathF.Max(0.10f, haze.R * 0.55f),
-                MathF.Max(0.12f, haze.G * 0.55f),
-                MathF.Max(0.14f, haze.B * 0.58f));
+                MathF.Max(0.05f, haze.R * 0.55f),
+                MathF.Max(0.06f, haze.G * 0.55f),
+                MathF.Max(0.08f, haze.B * 0.58f));
             _volumetricEffect.SetAtmosphere(
-                baked.SunDirection,
-                baked.SunLightEnergy,
-                baked.SunLightColor,
+                activeLightDir,
+                MathF.Max(0.08f, _sun.LightEnergy),
+                _sun.LightColor,
                 ambCol,
-                extinctionScale: mapKind == ArenaMapKind.Sion ? 0.95f : 0.85f);
+                extinctionScale: _currentMapKind == ArenaMapKind.Sion ? 0.95f : 0.85f);
+
+            float farFogDensity = _currentMapKind == ArenaMapKind.Sion
+                ? Mathf.Lerp(0.00018f, 0.0022f, fogMix)
+                : Mathf.Lerp(0f, 0.0012f, fogMix);
+            float farFogStrength = _currentMapKind == ArenaMapKind.Sion
+                ? Math.Clamp(0.28f + fogMix * 0.72f, 0f, 1f)
+                : fogMix * 0.85f;
+            _volumetricEffect.SetWeather(
+                windVel,
+                farFogDensity,
+                farFogHeightFalloff: 0.0075f,
+                farFogBaseY: -8f,
+                farFogStrength,
+                haze,
+                _visualWeather.CloudCover,
+                _visualWeather.LowCloudCover,
+                _visualWeather.HighCloudCover,
+                _visualWeather.CloudType,
+                _visualWeather.PrecipitationIntensity);
         }
+    }
+
+    private static float AzimuthToLightYawDeg(float azDeg)
+    {
+        float rad = azDeg * (MathF.PI / 180f);
+        float dx = MathF.Sin(rad);
+        float dz = -MathF.Cos(rad);
+        return MathF.Atan2(dx, dz) * (180f / MathF.PI);
+    }
+
+    private static float SmoothStep(float edge0, float edge1, float x)
+    {
+        float t = Math.Clamp((x - edge0) / (edge1 - edge0), 0f, 1f);
+        return t * t * (3f - 2f * t);
+    }
+
+    private static float LerpAngleDeg(float a, float b, float t)
+    {
+        float diff = ((b - a + 540f) % 360f) - 180f;
+        float res = (a + diff * t) % 360f;
+        return res < 0f ? res + 360f : res;
     }
 
     public void BindEmitterPool(VolumetricEmitterPool pool)
@@ -387,6 +616,10 @@ public partial class AtmosphereSystem : Node
         RegisteredGlobals.Contains("rtd_flow_field") &&
         RegisteredGlobals.Contains("rtd_flow_origin") &&
         RegisteredGlobals.Contains("rtd_flow_inv_extent");
+
+    public static bool AreWeatherGlobalsRegistered =>
+        RegisteredGlobals.Contains("rtd_weather_surface") &&
+        RegisteredGlobals.Contains("rtd_weather_wind");
 
     private static void RegisterGlobalParamIfMissing(
         StringName name,
