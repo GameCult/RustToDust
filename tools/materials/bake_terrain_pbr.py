@@ -565,11 +565,21 @@ def enforce_exact_wrap_seam(arr: np.ndarray) -> np.ndarray:
     return out
 
 
-def to_u8_quantized(arr: np.ndarray, lsb_mask: int = 0xFF) -> np.ndarray:
-    u8 = np.clip(np.rint(arr * 255.0), 0.0, 255.0).astype(np.uint8)
-    if lsb_mask != 0xFF:
-        u8 = u8 & np.uint8(lsb_mask)
-    return u8
+def to_u8_quantized(arr: np.ndarray, lsb_mask: int = 0xFF, center_128: bool = False) -> np.ndarray:
+    """
+    Quantize [0..1] float array to uint8 using nearest-step rounding (zero truncation bias).
+    When center_128=True (tangent normal XY), 0.5 maps symmetrically to exact neutral 128.
+    """
+    if lsb_mask == 0xFF:
+        return np.clip(np.rint(arr * 255.0), 0.0, 255.0).astype(np.uint8)
+    step = float(256 - lsb_mask)
+    if center_128:
+        scaled = arr * 256.0
+        q = np.rint(scaled / step) * step
+        return np.clip(q, 0.0, 256.0 - step).astype(np.uint8)
+    scaled = arr * 255.0
+    q = np.rint(scaled / step) * step
+    return np.clip(q, 0.0, 255.0).astype(np.uint8)
 
 
 def save_png(u8: np.ndarray, path: Path, mode: str) -> int:
@@ -590,8 +600,8 @@ def verify_layer_outputs(slug: str, alb_u8: np.ndarray, nor_u8: np.ndarray, ormh
         raise AssertionError(f"{slug}_normal: min normal.z={nz_min:.3f} <= 0.25")
     nx_mean = float(nor_u8[:, :, 0].mean()) / 255.0
     ny_mean = float(nor_u8[:, :, 1].mean()) / 255.0
-    if abs(nx_mean - 0.5) > 0.06 or abs(ny_mean - 0.5) > 0.06:
-        raise AssertionError(f"{slug}_normal: tangent mean drifted ({nx_mean:.3f}, {ny_mean:.3f})")
+    if abs(nx_mean - 0.5) > 0.004 or abs(ny_mean - 0.5) > 0.004:
+        raise AssertionError(f"{slug}_normal: tangent mean drifted ({nx_mean:.4f}, {ny_mean:.4f}); expected [0.496, 0.504]")
 
 
 def write_attribution(out_dir: Path, layer_records: List[dict]) -> None:
@@ -692,7 +702,9 @@ def main() -> int:
         total_bytes = 0
         for spec, alb_cal, nor_cal, ormh_cal, _, _ in baked_layers:
             alb_u8 = to_u8_quantized(alb_cal, alb_mask)
-            nor_u8 = to_u8_quantized(nor_cal, nor_mask)
+            nor_u8 = np.empty_like(alb_u8)
+            nor_u8[:, :, 0] = to_u8_quantized(nor_cal[:, :, 0], nor_mask, center_128=True)
+            nor_u8[:, :, 1] = to_u8_quantized(nor_cal[:, :, 1], nor_mask, center_128=True)
             nor_u8[:, :, 2] = np.maximum(to_u8_quantized(nor_cal[:, :, 2], nz_mask), 168)
             ormh_u8 = to_u8_quantized(ormh_cal, ormh_mask)
             verify_layer_outputs(spec.slug, alb_u8, nor_u8, ormh_u8)
