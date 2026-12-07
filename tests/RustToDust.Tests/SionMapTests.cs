@@ -153,10 +153,12 @@ namespace RustToDust.Tests
             Assert.InRange(session.TileSync.ResidentBuildingTileCount, 1, SionCityCatalog.TileCount);
             Assert.InRange(session.TileSync.ResidentTreeTileCount, 1, 45);
             Assert.InRange(session.TileSync.ResidentStreetTileCount, 1, 45);
+            Assert.InRange(session.TileSync.ResidentFloodlightTileCount, 0, SionFloodlightCatalog.ExpectedSionTowerCount);
             Assert.Equal(
                 session.TileSync.ResidentBuildingTileCount +
                 session.TileSync.ResidentTreeTileCount +
-                session.TileSync.ResidentStreetTileCount,
+                session.TileSync.ResidentStreetTileCount +
+                session.TileSync.ResidentFloodlightTileCount,
                 meshCount);
 
             // Verify zero contenders, spectators, or drops spawned inside any solid CGA building

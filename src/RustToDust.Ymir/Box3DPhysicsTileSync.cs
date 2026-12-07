@@ -13,6 +13,7 @@ namespace RustToDust.Ymir
         public const ulong BuildingTileStableIdBase = 11_000;
         public const ulong TreeTileStableIdBase = 12_000;
         public const ulong StreetTileStableIdBase = 13_000;
+        public const ulong FloodlightTileStableIdBase = 14_000;
         public const int MaxTiles = 256;
 
         private ulong _lastEvictionStepCount = ulong.MaxValue;
@@ -52,6 +53,15 @@ namespace RustToDust.Ymir
         private readonly List<int> _scratchStreetSubdivIndices = new(4096);
         private readonly List<(float MinX, float MaxX, float MinZ, float MaxZ)> _scratchStreetScarBounds = new(16);
 
+        private readonly Box3DSoaBodyHandle[] _floodlightHandles = new Box3DSoaBodyHandle[MaxTiles];
+        private readonly bool[] _floodlightResidentFlags = new bool[MaxTiles];
+        private readonly bool[] _floodlightTileActivated = new bool[MaxTiles];
+        private readonly int[] _syncedFloodlightVersions = new int[MaxTiles];
+        private readonly int[] _floodlightLastUsedTick = new int[MaxTiles];
+        private int _floodlightSyncTick;
+        private readonly List<Vector3> _scratchFloodlightVerts = new(96);
+        private readonly List<int> _scratchFloodlightIndices = new(144);
+
         public static bool IsHeightfieldTileStableId(ulong stableId) =>
             stableId >= HeightfieldTileStableIdBase && stableId < HeightfieldTileStableIdBase + MaxTiles;
 
@@ -64,10 +74,16 @@ namespace RustToDust.Ymir
         public static bool IsStreetTileStableId(ulong stableId) =>
             stableId >= StreetTileStableIdBase && stableId < StreetTileStableIdBase + MaxTiles;
 
+        public static bool IsFloodlightStableId(ulong stableId) =>
+            stableId >= FloodlightTileStableIdBase && stableId < FloodlightTileStableIdBase + MaxTiles;
+
+        public static bool IsFloodlightTileStableId(ulong stableId) => IsFloodlightStableId(stableId);
+
         public int ResidentTileCount { get; private set; }
         public int ResidentBuildingTileCount { get; private set; }
         public int ResidentTreeTileCount { get; private set; }
         public int ResidentStreetTileCount { get; private set; }
+        public int ResidentFloodlightTileCount { get; private set; }
 
         public bool TryGetResidentHandle(int tx, int tz, int tileGridCount, out Box3DSoaBodyHandle handle)
         {
@@ -210,6 +226,14 @@ namespace RustToDust.Ymir
             Array.Clear(_streetLastUsedTick);
             _streetSyncTick = 0;
             ResidentStreetTileCount = 0;
+
+            Array.Clear(_floodlightHandles);
+            Array.Clear(_floodlightResidentFlags);
+            Array.Clear(_floodlightTileActivated);
+            Array.Clear(_syncedFloodlightVersions);
+            Array.Clear(_floodlightLastUsedTick);
+            _floodlightSyncTick = 0;
+            ResidentFloodlightTileCount = 0;
         }
 
         public bool EnsureTileResident(Box3DSoaWorld world, TerrainField terrain, int tx, int tz)
@@ -870,6 +894,305 @@ namespace RustToDust.Ymir
             if ((uint)endTx < grid && (uint)endTz < grid)
             {
                 EnsureTreeTileResident(world, trees, endTx, endTz);
+            }
+        }
+
+        public bool EnsureFloodlightTileResident(Box3DSoaWorld world, SionFloodlightDestructionState? floodlights, int tx, int tz)
+        {
+            if (floodlights is null || floodlights.Catalog.Count == 0)
+            {
+                return false;
+            }
+            if ((uint)tx >= (uint)SionFloodlightCatalog.TileGrid || (uint)tz >= (uint)SionFloodlightCatalog.TileGrid)
+            {
+                return false;
+            }
+            if (floodlights.Catalog.GetTileTowerIndices(tx, tz).IsEmpty)
+            {
+                return false;
+            }
+
+            int idx = tz * SionFloodlightCatalog.TileGrid + tx;
+            _floodlightLastUsedTick[idx] = _floodlightSyncTick;
+            int curVer = floodlights.TileColVersions[idx];
+            if (_floodlightTileActivated[idx] && _syncedFloodlightVersions[idx] == curVer)
+            {
+                return false;
+            }
+
+            bool hasMesh = floodlights.BuildTileCollisionMesh(tx, tz, _scratchFloodlightVerts, _scratchFloodlightIndices);
+            if (hasMesh)
+            {
+                if (world.FreeBodySlots < 4)
+                {
+                    TryQueueBoundedEviction(world, tx, tz, keepHeightfieldIdx: -1, keepBuildingIdx: -1, keepTreeIdx: -1, maxEvict: 4);
+                }
+                if (world.FreeBodySlots < 2)
+                {
+                    return false;
+                }
+            }
+
+            if (_floodlightResidentFlags[idx])
+            {
+                world.RemoveBody(_floodlightHandles[idx]);
+                _floodlightHandles[idx] = default;
+                _floodlightResidentFlags[idx] = false;
+                ResidentFloodlightTileCount--;
+            }
+
+            if (hasMesh)
+            {
+                var handle = world.AddStaticMesh(
+                    FloodlightTileStableIdBase + (ulong)idx,
+                    (0f, 0f, 0f),
+                    CollectionsMarshal.AsSpan(_scratchFloodlightVerts),
+                    CollectionsMarshal.AsSpan(_scratchFloodlightIndices),
+                    friction: 0.45f,
+                    restitution: 0.05f);
+                _floodlightHandles[idx] = handle;
+                _floodlightResidentFlags[idx] = true;
+                ResidentFloodlightTileCount++;
+            }
+
+            _floodlightTileActivated[idx] = true;
+            _syncedFloodlightVersions[idx] = curVer;
+            return true;
+        }
+
+        public void SyncNeededFloodlightTiles(
+            Box3DSoaWorld world,
+            SionFloodlightDestructionState? floodlights,
+            ReadOnlySpan<bool> needed,
+            ReadOnlySpan<bool> immediate = default,
+            int maxNewPrefetchPerTick = int.MaxValue)
+        {
+            if (floodlights is null || floodlights.Catalog.Count == 0)
+            {
+                return;
+            }
+
+            const int grid = SionFloodlightCatalog.TileGrid;
+            const int RayTileGraceTicks = 24;
+            _floodlightSyncTick++;
+            for (int tz = 0; tz < grid; tz++)
+            {
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    int idx = tz * grid + tx;
+                    bool keep = needed[idx] || (!immediate.IsEmpty && immediate[idx]);
+                    if (keep)
+                    {
+                        _floodlightLastUsedTick[idx] = _floodlightSyncTick;
+                        continue;
+                    }
+                    if (_floodlightTileActivated[idx] && (_floodlightSyncTick - _floodlightLastUsedTick[idx]) > RayTileGraceTicks)
+                    {
+                        if (_floodlightResidentFlags[idx])
+                        {
+                            world.RemoveBody(_floodlightHandles[idx]);
+                            _floodlightHandles[idx] = default;
+                            _floodlightResidentFlags[idx] = false;
+                            ResidentFloodlightTileCount--;
+                        }
+                        _floodlightTileActivated[idx] = false;
+                        _syncedFloodlightVersions[idx] = 0;
+                    }
+                }
+            }
+
+            if (!immediate.IsEmpty)
+            {
+                for (int tz = 0; tz < grid; tz++)
+                {
+                    for (int tx = 0; tx < grid; tx++)
+                    {
+                        int idx = tz * grid + tx;
+                        if (immediate[idx] && !_floodlightTileActivated[idx])
+                        {
+                            EnsureFloodlightTileResident(world, floodlights, tx, tz);
+                        }
+                    }
+                }
+            }
+
+            int newPrefetch = 0;
+            for (int tz = 0; tz < grid; tz++)
+            {
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    if (newPrefetch >= maxNewPrefetchPerTick)
+                    {
+                        return;
+                    }
+                    int idx = tz * grid + tx;
+                    if (needed[idx] && !_floodlightTileActivated[idx])
+                    {
+                        if (EnsureFloodlightTileResident(world, floodlights, tx, tz))
+                        {
+                            newPrefetch++;
+                        }
+                    }
+                }
+            }
+        }
+
+        public int FlushDirtyFloodlightTiles(Box3DSoaWorld world, SionFloodlightDestructionState? floodlights, int maxTilesPerTick = 4)
+        {
+            if (floodlights is null || floodlights.Catalog.Count == 0 || maxTilesPerTick <= 0)
+            {
+                return 0;
+            }
+
+            int rebuilt = 0;
+            const int grid = SionFloodlightCatalog.TileGrid;
+            for (int tz = 0; tz < grid; tz++)
+            {
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    int idx = tz * grid + tx;
+                    if (floodlights.TileColVersions[idx] != _syncedFloodlightVersions[idx])
+                    {
+                        if (!_floodlightTileActivated[idx])
+                        {
+                            _syncedFloodlightVersions[idx] = floodlights.TileColVersions[idx];
+                            continue;
+                        }
+                        if (world.FreeBodySlots < 8)
+                        {
+                            return rebuilt;
+                        }
+                        if (EnsureFloodlightTileResident(world, floodlights, tx, tz))
+                        {
+                            rebuilt++;
+                            if (rebuilt >= maxTilesPerTick)
+                            {
+                                return rebuilt;
+                            }
+                        }
+                    }
+                }
+            }
+            return rebuilt;
+        }
+
+        public void SyncFloodlightWindow(Box3DSoaWorld world, SionFloodlightDestructionState? floodlights, float centerX, float centerZ, int halfTileRadius = 1)
+        {
+            if (floodlights is null || floodlights.Catalog.Count == 0)
+            {
+                return;
+            }
+
+            const int grid = SionFloodlightCatalog.TileGrid;
+            int cx = Math.Clamp((int)MathF.Floor((centerX + SionFloodlightCatalog.ArenaHalfExtent) / SionFloodlightCatalog.TileSizeMeters), 0, grid - 1);
+            int cz = Math.Clamp((int)MathF.Floor((centerZ + SionFloodlightCatalog.ArenaHalfExtent) / SionFloodlightCatalog.TileSizeMeters), 0, grid - 1);
+            int minTx = Math.Max(0, cx - halfTileRadius);
+            int maxTx = Math.Min(grid - 1, cx + halfTileRadius);
+            int minTz = Math.Max(0, cz - halfTileRadius);
+            int maxTz = Math.Min(grid - 1, cz + halfTileRadius);
+
+            for (int tz = 0; tz < grid; tz++)
+            {
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    int idx = tz * grid + tx;
+                    if (_floodlightTileActivated[idx] && (tx < minTx || tx > maxTx || tz < minTz || tz > maxTz))
+                    {
+                        if (_floodlightResidentFlags[idx])
+                        {
+                            world.RemoveBody(_floodlightHandles[idx]);
+                            _floodlightHandles[idx] = default;
+                            _floodlightResidentFlags[idx] = false;
+                            ResidentFloodlightTileCount--;
+                        }
+                        _floodlightTileActivated[idx] = false;
+                        _syncedFloodlightVersions[idx] = 0;
+                    }
+                }
+            }
+
+            for (int tz = minTz; tz <= maxTz; tz++)
+            {
+                for (int tx = minTx; tx <= maxTx; tx++)
+                {
+                    EnsureFloodlightTileResident(world, floodlights, tx, tz);
+                }
+            }
+        }
+
+        public void EnsureFloodlightTilesAlongRay(
+            Box3DSoaWorld world,
+            SionFloodlightDestructionState? floodlights,
+            float ox, float oz,
+            float dx, float dz,
+            float maxDistance)
+        {
+            if (floodlights is null || floodlights.Catalog.Count == 0 || maxDistance <= 0f)
+            {
+                return;
+            }
+
+            const float half = SionFloodlightCatalog.ArenaHalfExtent;
+            const float tileSize = SionFloodlightCatalog.TileSizeMeters;
+            const int grid = SionFloodlightCatalog.TileGrid;
+
+            float tMin = 0f;
+            float tMax = maxDistance;
+            if (!SlabClip(ox, dx, -half, half, ref tMin, ref tMax)) return;
+            if (!SlabClip(oz, dz, -half, half, ref tMin, ref tMax)) return;
+
+            float sx = ox + dx * tMin;
+            float sz = oz + dz * tMin;
+            int tx = Math.Clamp((int)MathF.Floor((sx + half) / tileSize), 0, grid - 1);
+            int tz = Math.Clamp((int)MathF.Floor((sz + half) / tileSize), 0, grid - 1);
+
+            float ex = ox + dx * tMax;
+            float ez = oz + dz * tMax;
+            int endTx = Math.Clamp((int)MathF.Floor((ex + half) / tileSize), 0, grid - 1);
+            int endTz = Math.Clamp((int)MathF.Floor((ez + half) / tileSize), 0, grid - 1);
+
+            int stepX = dx > 1e-9f ? 1 : (dx < -1e-9f ? -1 : 0);
+            int stepZ = dz > 1e-9f ? 1 : (dz < -1e-9f ? -1 : 0);
+            float tDeltaX = stepX != 0 ? tileSize / MathF.Abs(dx) : float.PositiveInfinity;
+            float tDeltaZ = stepZ != 0 ? tileSize / MathF.Abs(dz) : float.PositiveInfinity;
+
+            float nextBoundaryX = -half + (tx + (stepX > 0 ? 1 : 0)) * tileSize;
+            float nextBoundaryZ = -half + (tz + (stepZ > 0 ? 1 : 0)) * tileSize;
+            float tMaxX = stepX != 0 ? tMin + MathF.Max(0f, (nextBoundaryX - sx) / dx) : float.PositiveInfinity;
+            float tMaxZ = stepZ != 0 ? tMin + MathF.Max(0f, (nextBoundaryZ - sz) / dz) : float.PositiveInfinity;
+
+            const int maxSteps = grid * 2 + 4;
+            for (int iter = 0; iter < maxSteps; iter++)
+            {
+                EnsureFloodlightTileResident(world, floodlights, tx, tz);
+                if (tx == endTx && tz == endTz)
+                {
+                    break;
+                }
+
+                float curT;
+                if (tMaxX <= tMaxZ)
+                {
+                    curT = tMaxX;
+                    tMaxX += tDeltaX;
+                    tx += stepX;
+                }
+                else
+                {
+                    curT = tMaxZ;
+                    tMaxZ += tDeltaZ;
+                    tz += stepZ;
+                }
+
+                if ((uint)tx >= grid || (uint)tz >= grid || curT > tMax)
+                {
+                    break;
+                }
+            }
+
+            if ((uint)endTx < grid && (uint)endTz < grid)
+            {
+                EnsureFloodlightTileResident(world, floodlights, endTx, endTz);
             }
         }
 
@@ -1604,6 +1927,20 @@ namespace RustToDust.Ymir
                             }
                         }
                     }
+                    if (_floodlightResidentFlags[idx] && outsideImmediate)
+                    {
+                        long age = Math.Max(0, _floodlightSyncTick - _floodlightLastUsedTick[idx]);
+                        if (!requireStaleAge || age >= 2)
+                        {
+                            long score = age * 1024L + dist2;
+                            if (score > bestScore)
+                            {
+                                bestScore = score;
+                                bestKind = 4;
+                                bestIdx = idx;
+                            }
+                        }
+                    }
                 }
 
                 if (bestKind < 0)
@@ -1637,7 +1974,7 @@ namespace RustToDust.Ymir
                     _syncedTreeVersions[bestIdx] = 0;
                     ResidentTreeTileCount--;
                 }
-                else
+                else if (bestKind == 3)
                 {
                     world.RemoveBody(_streetHandles[bestIdx]);
                     _streetHandles[bestIdx] = default;
@@ -1645,6 +1982,15 @@ namespace RustToDust.Ymir
                     _streetTileActivated[bestIdx] = false;
                     _syncedStreetStructuralVersions[bestIdx] = 0;
                     ResidentStreetTileCount--;
+                }
+                else
+                {
+                    world.RemoveBody(_floodlightHandles[bestIdx]);
+                    _floodlightHandles[bestIdx] = default;
+                    _floodlightResidentFlags[bestIdx] = false;
+                    _floodlightTileActivated[bestIdx] = false;
+                    _syncedFloodlightVersions[bestIdx] = 0;
+                    ResidentFloodlightTileCount--;
                 }
                 evicted++;
             }

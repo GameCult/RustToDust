@@ -437,6 +437,8 @@ namespace RustToDust.Core
                 {
                     Terrain.InitializeStaticBrushes(SionMap.Tracks.Brushes);
                 }
+                SionFloodlights = new SionFloodlightDestructionState(
+                    SionFloodlightCatalog.CreateSionDefault(Terrain, SionMap.Streets));
                 ScarLedger = new ArenaScarLedger(SionMap.AssetFingerprint);
                 if (initialScars is not null)
                 {
@@ -621,6 +623,7 @@ namespace RustToDust.Core
         public ArenaScarLedger ScarLedger { get; }
         public SionCityDestructionState? SionCity { get; }
         public SionTreeDestructionState? SionTrees { get; }
+        public SionFloodlightDestructionState? SionFloodlights { get; }
         public List<ContenderState> Contenders { get; } = new();
 
         public void ApplyPersistentScars(ArenaScarLedgerSnapshot snapshot)
@@ -629,6 +632,7 @@ namespace RustToDust.Core
             ScarLedger.ApplyToTerrain(Terrain);
             SionCity?.ApplyScarEntries(ScarLedger.Buildings.Values);
             SionTrees?.ApplyScarEntries(ScarLedger.Trees.Values);
+            SionFloodlights?.ApplyScarEntries(ScarLedger.Floodlights.Values);
         }
 
         public bool ApplyBuildingFracture(ushort buildingId, ulong collapsedMask, ulong damagedMask, bool recordInLedger = true)
@@ -679,6 +683,19 @@ namespace RustToDust.Core
             return true;
         }
 
+        public bool ApplyFloodlightState(ushort towerId, FloodlightState state, float collapseYaw = 0f, bool recordInLedger = true)
+        {
+            if (SionFloodlights is null || !SionFloodlights.SetState(towerId, state, collapseYaw))
+            {
+                return false;
+            }
+            if (recordInLedger)
+            {
+                ScarLedger.RecordFloodlightState(towerId, (byte)state, SionFloodlights.GetCollapseYaw(towerId));
+            }
+            return true;
+        }
+
         public void ApplyTerrainStamp(TerrainStampEvent stamp, bool recordInLedger = true)
         {
             switch ((TerrainStampKind)stamp.Kind)
@@ -710,6 +727,7 @@ namespace RustToDust.Core
             Terrain.ClearDynamicScars();
             SionCity?.RepairAll();
             SionTrees?.RepairAll();
+            SionFloodlights?.RepairAll();
             ScarLedger.Clear();
         }
 

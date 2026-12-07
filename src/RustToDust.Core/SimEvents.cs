@@ -42,6 +42,7 @@ namespace RustToDust.Core
     [Union(18, typeof(LockedTargetTelemetryEvent))]
     [Union(19, typeof(WeatherUpdatedEvent))]
     [Union(20, typeof(WallBreachEvent))]
+    [Union(21, typeof(FloodlightStateEvent))]
     public interface ISimEvent
     {
     }
@@ -405,7 +406,7 @@ namespace RustToDust.Core
     [MessagePackObject]
     public sealed class JoinReqMsg : ISchemaWireMessage
     {
-        public const string CurrentClientVersion = "rtd-8a";
+        public const string CurrentClientVersion = "rtd-9a";
 
         [Key(0)] public string Callsign { get; set; } = string.Empty;
         [Key(1)] public Guid ReconnectToken { get; set; }
@@ -621,5 +622,16 @@ namespace RustToDust.Core
         [Key(9)] public float HitZ { get; set; }
         [Key(10)] public float Impulse { get; set; }
         [Key(11)] public byte MemberKind { get; set; }
+    }
+
+    [MessagePackObject]
+    public sealed class FloodlightStateEvent : ISimEvent
+    {
+        [Key(0)] public ushort TowerId { get; set; }
+        [Key(1)] public byte State { get; set; }
+        [Key(2)] public float CollapseYaw { get; set; }
+        [Key(3)] public float HitX { get; set; }
+        [Key(4)] public float HitY { get; set; }
+        [Key(5)] public float HitZ { get; set; }
     }
 }

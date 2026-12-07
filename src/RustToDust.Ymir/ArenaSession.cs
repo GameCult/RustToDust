@@ -52,6 +52,7 @@ namespace RustToDust.Ymir
         private readonly List<TerrainStampEvent> _buildingRubbleScratch = new(16);
         private readonly List<WallBreachEvent> _wallBreachScratch = new(16);
         private readonly List<TreeStateEvent> _treeEventsScratch = new(16);
+        private readonly List<FloodlightStateEvent> _floodlightEventsScratch = new(8);
         private readonly List<OrdnanceNetEvent> _ordnanceNetScratch = new(64);
         private long _forwardedPodEventId;
         private bool _detectionMemoriesDirty;
@@ -186,6 +187,10 @@ namespace RustToDust.Ymir
             if (State.SionTrees is not null)
             {
                 _tileSync.FlushDirtyTreeTiles(_world, State.SionTrees, maxTilesPerTick: 256);
+            }
+            if (State.SionFloodlights is not null)
+            {
+                _tileSync.FlushDirtyFloodlightTiles(_world, State.SionFloodlights, maxTilesPerTick: 256);
             }
             if (State.SionMap is { Streets.PopulatedTileCount: > 0 })
             {
@@ -1023,6 +1028,7 @@ namespace RustToDust.Ymir
                     tileSync.SyncNeededTiles(world, state.Terrain, needed, immediate);
                     tileSync.SyncNeededBuildingTiles(world, state.SionCity, neededBldg, immediateBldg);
                     tileSync.SyncNeededTreeTiles(world, state.SionTrees, needed, immediate);
+                    tileSync.SyncNeededFloodlightTiles(world, state.SionFloodlights, needed, immediate);
                     Span<bool> streetNeeded = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
                     MarkStreetOccupancyTiles(state, streetNeeded);
                     tileSync.SyncNeededStreetTiles(world, sion.Streets, streetNeeded, immediate, terrain: state.Terrain);
@@ -1135,6 +1141,9 @@ namespace RustToDust.Ymir
                         _tileSync.EnsureTreeTileResident(_world, State.SionTrees,
                             Math.Clamp((int)MathF.Floor((c.X + SionTreeCatalog.ArenaHalfExtent) / SionTreeCatalog.TileSizeMeters), 0, SionTreeCatalog.TileGrid - 1),
                             Math.Clamp((int)MathF.Floor((c.Z + SionTreeCatalog.ArenaHalfExtent) / SionTreeCatalog.TileSizeMeters), 0, SionTreeCatalog.TileGrid - 1));
+                        _tileSync.EnsureFloodlightTileResident(_world, State.SionFloodlights,
+                            Math.Clamp((int)MathF.Floor((c.X + SionFloodlightCatalog.ArenaHalfExtent) / SionFloodlightCatalog.TileSizeMeters), 0, SionFloodlightCatalog.TileGrid - 1),
+                            Math.Clamp((int)MathF.Floor((c.Z + SionFloodlightCatalog.ArenaHalfExtent) / SionFloodlightCatalog.TileSizeMeters), 0, SionFloodlightCatalog.TileGrid - 1));
                     }
                     else
                     {
@@ -1337,6 +1346,11 @@ namespace RustToDust.Ymir
             {
                 _tileSync.SyncNeededTreeTiles(_world, State.SionTrees, neededBldg, immediateBldg, maxNewPrefetchPerTick: 1);
                 _tileSync.FlushDirtyTreeTiles(_world, State.SionTrees, maxTilesPerTick: 4);
+            }
+            if (State.SionFloodlights is not null)
+            {
+                _tileSync.SyncNeededFloodlightTiles(_world, State.SionFloodlights, neededBldg, immediateBldg, maxNewPrefetchPerTick: 2);
+                _tileSync.FlushDirtyFloodlightTiles(_world, State.SionFloodlights, maxTilesPerTick: 4);
             }
             if (State.SionMap is { Streets.PopulatedTileCount: > 0 })
             {
@@ -5105,6 +5119,14 @@ namespace RustToDust.Ymir
                     EmitTreeStateEvents(_treeEventsScratch);
                 }
             }
+            if (State.SionFloodlights is { } sionFloodlights && splashDamage > 0f)
+            {
+                _floodlightEventsScratch.Clear();
+                if (sionFloodlights.ApplyImpact(center, radius, splashDamage, _floodlightEventsScratch) > 0)
+                {
+                    EmitFloodlightStateEvents(_floodlightEventsScratch);
+                }
+            }
 
             var view = _world.View;
             for (int i = 0; i < State.Contenders.Count; i++)
@@ -5436,6 +5458,49 @@ namespace RustToDust.Ymir
                     State.ScarLedger.RecordTreeState(ev.TreeId, ev.State);
                 }
                 EmitStepEvent(ev);
+            }
+        }
+
+        void IOrdnanceTargetSink.PrewarmFloodlightRayTiles(Vector3 origin, Vector3 dir, float distance)
+        {
+            if (State.SionFloodlights is { } floodlights)
+            {
+                _tileSync.EnsureFloodlightTilesAlongRay(_world, floodlights, origin.X, origin.Z, dir.X, dir.Z, distance);
+            }
+        }
+
+        void IOrdnanceTargetSink.ApplyFloodlightImpact(ulong targetStableId, Vector3 hitPoint, float splashRadius, float damage)
+        {
+            if (State.SionFloodlights is { } floodlights && Box3DPhysicsTileSync.IsFloodlightStableId(targetStableId))
+            {
+                int tileIdx = (int)(targetStableId - Box3DPhysicsTileSync.FloodlightTileStableIdBase);
+                int tx = tileIdx % SionFloodlightCatalog.TileGrid;
+                int tz = tileIdx / SionFloodlightCatalog.TileGrid;
+                ushort? directId = floodlights.TryFindTowerAtHit(tx, tz, hitPoint, out ushort tid) ? tid : null;
+                _floodlightEventsScratch.Clear();
+                if (floodlights.ApplyImpact(hitPoint, MathF.Max(2.2f, splashRadius), damage, _floodlightEventsScratch, directId) > 0)
+                {
+                    EmitFloodlightStateEvents(_floodlightEventsScratch);
+                }
+            }
+        }
+
+        private void EmitFloodlightStateEvents(List<FloodlightStateEvent> events)
+        {
+            bool anyCollapsed = false;
+            for (int i = 0; i < events.Count; i++)
+            {
+                var ev = events[i];
+                State.ScarLedger.RecordFloodlightState(ev.TowerId, ev.State, ev.CollapseYaw);
+                if (ev.State == (byte)FloodlightState.Collapsed)
+                {
+                    anyCollapsed = true;
+                }
+                EmitStepEvent(ev);
+            }
+            if (anyCollapsed && State.SionFloodlights is { } floodlights)
+            {
+                _tileSync.FlushDirtyFloodlightTiles(_world, floodlights, maxTilesPerTick: 8);
             }
         }
 
