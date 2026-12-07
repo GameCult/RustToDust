@@ -5,6 +5,7 @@ using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using RustToDust.ArenaBench.League;
 
 namespace RustToDust.ArenaBench
 {
@@ -28,7 +29,15 @@ namespace RustToDust.ArenaBench
         double MaxTickMs,
         string WorstSeed,
         string Status,
-        bool Disqualified);
+        bool Disqualified,
+        double ConservativeScore = 0.0,
+        double AvgDamageTaken = 0.0,
+        double AvgHeatStalls = 0.0,
+        double AvgSalvagePickups = 0.0,
+        double RingDeathPct = 0.0,
+        double AvgEngagementRangeM = 0.0,
+        string ArchitectureId = "legacy",
+        string StrategyId = "custom");
 
     public sealed record BenchmarkRunMetadata(
         string Suite,
@@ -49,13 +58,22 @@ namespace RustToDust.ArenaBench
         IReadOnlyList<LeaderboardEntry> Leaderboard,
         IReadOnlyList<MatchFixtureResult> Fixtures,
         IReadOnlyList<string> Warnings,
-        string? JsonArtifactPath);
+        string? JsonArtifactPath,
+        IReadOnlyList<MatchSlotTelemetryRow>? MatchTelemetryRows = null,
+        string? TelemetryNdjsonPath = null);
 
     public static class BenchmarkReportWriter
     {
         private static readonly JsonSerializerOptions JsonOptions = new()
         {
             WriteIndented = true,
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            Converters = { new JsonStringEnumConverter() }
+        };
+
+        private static readonly JsonSerializerOptions CompactJsonOptions = new()
+        {
+            WriteIndented = false,
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
             Converters = { new JsonStringEnumConverter() }
         };
@@ -79,18 +97,19 @@ namespace RustToDust.ArenaBench
             }
 
             sb.AppendLine();
-            sb.AppendLine("| Rank | BotId | Elo (±95%) | Mu | Sigma | Matches | Win% | Top3% | AvgPlace | Kills/M | DmgDealt | Upgrades | SurvSec | CpuMs/Tick | WorstSeed | Status |");
-            sb.AppendLine("|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|");
+            sb.AppendLine("| Rank | BotId | Elo (±95%) | Cons(u-3s) | Mu | Sigma | Matches | Win% | Top3% | AvgPlace | Kills/M | DmgDealt | DmgTaken | Stalls | Pickups | RingD% | EngRange | Upgrades | SurvSec | CpuMs/Tick | WorstSeed | Status |");
+            sb.AppendLine("|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|");
 
             foreach (var e in run.Leaderboard)
             {
                 string eloStr = string.Format(CultureInfo.InvariantCulture, "{0:F1} (±{1:F1})", e.Elo, e.Uncertainty95);
                 sb.AppendLine(string.Format(
                     CultureInfo.InvariantCulture,
-                    "| {0} | {1} | {2} | {3:F2} | {4:F2} | {5} | {6:F1}% | {7:F1}% | {8:F2} | {9:F2} | {10:F1} | {11:F2} | {12:F1} | {13:F4} | {14} | {15} |",
+                    "| {0} | {1} | {2} | {3:F2} | {4:F2} | {5:F2} | {6} | {7:F1}% | {8:F1}% | {9:F2} | {10:F2} | {11:F1} | {12:F1} | {13:F2} | {14:F2} | {15:F1}% | {16:F1} | {17:F2} | {18:F1} | {19:F4} | {20} | {21} |",
                     e.Rank,
                     e.BotId,
                     eloStr,
+                    e.ConservativeScore,
                     e.Mu,
                     e.Sigma,
                     e.Matches,
@@ -99,6 +118,11 @@ namespace RustToDust.ArenaBench
                     e.AvgPlace,
                     e.KillsPerMatch,
                     e.AvgDamageDealt,
+                    e.AvgDamageTaken,
+                    e.AvgHeatStalls,
+                    e.AvgSalvagePickups,
+                    e.RingDeathPct,
+                    e.AvgEngagementRangeM,
                     e.AvgUpgrades,
                     e.AvgSurvivalSec,
                     e.AvgCpuMsPerTick,
@@ -110,6 +134,10 @@ namespace RustToDust.ArenaBench
             {
                 sb.AppendLine();
                 sb.AppendLine($"JSON artifact: `{run.JsonArtifactPath}`");
+            }
+            if (!string.IsNullOrWhiteSpace(run.TelemetryNdjsonPath))
+            {
+                sb.AppendLine($"Telemetry NDJSON: `{run.TelemetryNdjsonPath}`");
             }
 
             return sb.ToString();
@@ -134,6 +162,25 @@ namespace RustToDust.ArenaBench
 
             string json = JsonSerializer.Serialize(payload, JsonOptions);
             File.WriteAllText(fullPath, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            return fullPath;
+        }
+
+        public static string WriteTelemetryNdjson(IReadOnlyList<MatchSlotTelemetryRow> rows, string outputPath)
+        {
+            ArgumentNullException.ThrowIfNull(rows);
+            string fullPath = Path.GetFullPath(outputPath);
+            string? dir = Path.GetDirectoryName(fullPath);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+            using var writer = new StreamWriter(fullPath, append: false, encoding: utf8NoBom);
+            for (int i = 0; i < rows.Count; i++)
+            {
+                writer.WriteLine(JsonSerializer.Serialize(rows[i], CompactJsonOptions));
+            }
             return fullPath;
         }
 
@@ -245,6 +292,12 @@ namespace RustToDust.ArenaBench
                         contenderKills = s.ContenderKills,
                         spectatorKills = s.SpectatorKills,
                         damageDealt = s.DamageDealt,
+                        damageTaken = s.DamageTaken,
+                        heatStalls = s.HeatStalls,
+                        salvagePickups = s.SalvagePickups,
+                        ringDeaths = s.RingDeaths,
+                        eliminationCause = s.EliminationCause,
+                        meanEngagementRangeM = s.MeanEngagementRangeM,
                         upgradesCompleted = s.UpgradesCompleted,
                         survivalSec = s.SurvivalSec
                     });

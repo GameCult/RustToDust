@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Threading.Tasks;
+using RustToDust.ArenaBench.League;
 using RustToDust.ArenaBench.Rating;
 using RustToDust.ArenaBots;
 using RustToDust.Core;
@@ -27,6 +28,8 @@ namespace RustToDust.ArenaBench
         public double CpuBudgetMs { get; init; } = 0.25;
         public string? OutputJsonPath { get; init; }
         public bool WriteJsonArtifact { get; init; } = true;
+        public string? TelemetryNdjsonPath { get; init; }
+        public string? RunId { get; init; }
         public int? InspectSeed { get; init; }
     }
 
@@ -53,7 +56,8 @@ namespace RustToDust.ArenaBench
             ArenaBenchOptions options,
             IReadOnlyList<string>? explicitBotIds = null,
             Func<string, IBotBrain>? customBrainFactory = null,
-            IReadOnlyList<SeedSpec>? explicitSeeds = null)
+            IReadOnlyList<SeedSpec>? explicitSeeds = null,
+            IReadOnlyDictionary<string, (string ArchitectureId, string StrategyId)>? botMetaOverrides = null)
         {
             ArgumentNullException.ThrowIfNull(options);
 
@@ -184,6 +188,15 @@ namespace RustToDust.ArenaBench
 
                     acc.ContenderKills += sr.ContenderKills;
                     acc.DamageDealtSum += sr.DamageDealt;
+                    acc.DamageTakenSum += sr.DamageTaken;
+                    acc.HeatStalls += sr.HeatStalls;
+                    acc.SalvagePickups += sr.SalvagePickups;
+                    acc.RingDeaths += sr.RingDeaths;
+                    if (sr.EngagementHitCount > 0)
+                    {
+                        acc.EngagementRangeWeightedSum += sr.MeanEngagementRangeM * sr.EngagementHitCount;
+                        acc.EngagementHits += sr.EngagementHitCount;
+                    }
                     acc.UpgradesSum += sr.UpgradesCompleted;
                     acc.SurvivalSecSum += sr.SurvivalSec;
                     acc.DecisionTicks += sr.DecisionStopwatchTicks;
@@ -225,16 +238,55 @@ namespace RustToDust.ArenaBench
                 }
             }
 
-            // Sequential OpenSkill update in canonical 0..N-1 order
+            // Resolve architecture/strategy tags per botId
+            var botMeta = new Dictionary<string, (string Arch, string Strat)>(StringComparer.Ordinal);
+            foreach (string id in botIds)
+            {
+                if (botMetaOverrides is not null && botMetaOverrides.TryGetValue(id, out var ov))
+                {
+                    botMeta[id] = ov;
+                }
+                else if (BotRegistry.TryGetEntry(id, out var regEntry))
+                {
+                    botMeta[id] = (regEntry.ArchitectureId, regEntry.StrategyId);
+                }
+                else
+                {
+                    botMeta[id] = ("external", "custom");
+                }
+            }
+
+            // Sequential OpenSkill update in canonical 0..N-1 order with per-match telemetry trajectory snapshots
             var openSkill = new OpenSkillEngine();
             foreach (string id in botIds)
             {
                 openSkill.EnsureBot(id);
             }
 
+            string timestampUtc = DateTime.UtcNow.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
+            string runId = !string.IsNullOrWhiteSpace(options.RunId)
+                ? options.RunId!
+                : $"run_{options.Suite.ToString().ToLowerInvariant()}_{options.Mode.ToString().ToLowerInvariant()}_{timestampUtc}";
+
+            var telemetryRows = new List<MatchSlotTelemetryRow>(results.Length * 12);
+            var preRatings = new Dictionary<string, SkillRating>(botIds.Count, StringComparer.Ordinal);
+
             for (int i = 0; i < results.Length; i++)
             {
-                var perfs = results[i].TeamPerformances;
+                var res = results[i];
+                var fix = res.Fixture;
+
+                preRatings.Clear();
+                for (int s = 0; s < res.SlotResults.Length; s++)
+                {
+                    string bId = res.SlotResults[s].BotId;
+                    if (!preRatings.ContainsKey(bId))
+                    {
+                        preRatings[bId] = openSkill.GetRating(bId);
+                    }
+                }
+
+                var perfs = res.TeamPerformances;
                 if (dqBots.Count == 0)
                 {
                     openSkill.UpdateMatch(perfs);
@@ -259,6 +311,51 @@ namespace RustToDust.ArenaBench
                     }
                     openSkill.UpdateMatch(adjusted);
                 }
+
+                string mapLower = fix.MapKind.ToString().ToLowerInvariant();
+                for (int s = 0; s < res.SlotResults.Length; s++)
+                {
+                    var sr = res.SlotResults[s];
+                    var pre = preRatings.TryGetValue(sr.BotId, out var pr) ? pr : openSkill.GetRating(sr.BotId);
+                    var post = openSkill.GetRating(sr.BotId);
+                    var metaTuple = botMeta.TryGetValue(sr.BotId, out var mt) ? mt : (Arch: "external", Strat: "custom");
+                    double slotCpuMs = sr.DecisionCalls > 0
+                        ? (sr.DecisionStopwatchTicks * tickMsFactor) / sr.DecisionCalls
+                        : 0.0;
+
+                    telemetryRows.Add(new MatchSlotTelemetryRow(
+                        RunId: runId,
+                        FixtureIndex: fix.FixtureIndex,
+                        Map: mapLower,
+                        Seed: fix.Seed,
+                        SquadSize: fix.SquadSize,
+                        WithDrop: fix.WithDrop,
+                        SlotId: sr.SlotId,
+                        SquadId: sr.SquadId,
+                        BotId: sr.BotId,
+                        ArchitectureId: metaTuple.Arch,
+                        StrategyId: metaTuple.Strat,
+                        Place: sr.Place,
+                        Survived: sr.Survived,
+                        ContenderKills: sr.ContenderKills,
+                        SpectatorKills: sr.SpectatorKills,
+                        DamageDealt: sr.DamageDealt,
+                        DamageTaken: sr.DamageTaken,
+                        UpgradesCompleted: sr.UpgradesCompleted,
+                        SurvivalSec: sr.SurvivalSec,
+                        HeatStalls: sr.HeatStalls,
+                        SalvagePickups: sr.SalvagePickups,
+                        RingDeaths: sr.RingDeaths,
+                        EliminationCause: sr.EliminationCause,
+                        MeanEngagementRangeM: sr.MeanEngagementRangeM,
+                        EngagementHitCount: sr.EngagementHitCount,
+                        AvgCpuMsPerTick: slotCpuMs,
+                        MaxDecisionMs: sr.MaxDecisionMs,
+                        PreMu: pre.Mu,
+                        PreSigma: pre.Sigma,
+                        PostMu: post.Mu,
+                        PostSigma: post.Sigma));
+                }
             }
 
             var leaderboard = new List<LeaderboardEntry>(botIds.Count);
@@ -268,6 +365,7 @@ namespace RustToDust.ArenaBench
                 var rating = openSkill.GetRating(id);
                 double elo = openSkill.GetElo(id, BotRegistry.BaselineBotId);
                 double unc95 = openSkill.GetUncertainty95(id);
+                double conservativeScore = openSkill.GetConservativeMu(id);
                 double avgCpuMs = acc.DecisionCalls > 0
                     ? (acc.DecisionTicks * tickMsFactor) / acc.DecisionCalls
                     : 0.0;
@@ -283,6 +381,10 @@ namespace RustToDust.ArenaBench
 
                 int denomTeam = Math.Max(1, acc.TeamMatchesCount);
                 int denomSlot = Math.Max(1, acc.SlotAppearances);
+                double avgEngRange = acc.EngagementHits > 0
+                    ? acc.EngagementRangeWeightedSum / acc.EngagementHits
+                    : 0.0;
+                var metaTuple = botMeta.TryGetValue(id, out var mt) ? mt : (Arch: "external", Strat: "custom");
 
                 leaderboard.Add(new LeaderboardEntry(
                     Rank: 0,
@@ -304,7 +406,15 @@ namespace RustToDust.ArenaBench
                     MaxTickMs: acc.MaxDecisionMs,
                     WorstSeed: acc.FormatWorstSeed(),
                     Status: status,
-                    Disqualified: dq));
+                    Disqualified: dq,
+                    ConservativeScore: conservativeScore,
+                    AvgDamageTaken: acc.DamageTakenSum / denomSlot,
+                    AvgHeatStalls: (double)acc.HeatStalls / denomSlot,
+                    AvgSalvagePickups: (double)acc.SalvagePickups / denomSlot,
+                    RingDeathPct: 100.0 * acc.RingDeaths / denomSlot,
+                    AvgEngagementRangeM: avgEngRange,
+                    ArchitectureId: metaTuple.Arch,
+                    StrategyId: metaTuple.Strat));
             }
 
             leaderboard.Sort(static (a, b) =>
@@ -321,7 +431,6 @@ namespace RustToDust.ArenaBench
                 leaderboard[i] = leaderboard[i] with { Rank = i + 1 };
             }
 
-            string timestampUtc = DateTime.UtcNow.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
             var metadata = new BenchmarkRunMetadata(
                 Suite: options.Suite.ToString().ToLowerInvariant(),
                 Mode: options.Mode.ToString().ToLowerInvariant(),
@@ -337,20 +446,30 @@ namespace RustToDust.ArenaBench
                 TimestampUtc: timestampUtc);
 
             string? jsonPath = null;
-            var preliminary = new BenchmarkRunResult(metadata, leaderboard, results, warnings, null);
+            string? ndjsonPath = null;
+            var preliminary = new BenchmarkRunResult(metadata, leaderboard, results, warnings, null, telemetryRows, null);
             if (options.WriteJsonArtifact)
             {
                 string targetPath = !string.IsNullOrWhiteSpace(options.OutputJsonPath)
-                    ? options.OutputJsonPath
+                    ? options.OutputJsonPath!
                     : Path.Combine(
                         Path.GetTempPath(),
                         "RustToDust",
                         "ArenaBench",
                         $"arenabench_{metadata.Suite}_{metadata.Mode}_{timestampUtc}.json");
                 jsonPath = BenchmarkReportWriter.WriteJsonArtifact(preliminary, targetPath);
+
+                string targetNdjson = !string.IsNullOrWhiteSpace(options.TelemetryNdjsonPath)
+                    ? options.TelemetryNdjsonPath!
+                    : Path.ChangeExtension(jsonPath, ".matches.ndjson");
+                ndjsonPath = BenchmarkReportWriter.WriteTelemetryNdjson(telemetryRows, targetNdjson);
+            }
+            else if (!string.IsNullOrWhiteSpace(options.TelemetryNdjsonPath))
+            {
+                ndjsonPath = BenchmarkReportWriter.WriteTelemetryNdjson(telemetryRows, options.TelemetryNdjsonPath!);
             }
 
-            return preliminary with { JsonArtifactPath = jsonPath };
+            return preliminary with { JsonArtifactPath = jsonPath, TelemetryNdjsonPath = ndjsonPath };
         }
 
         public static InspectMatchReport RunInspect(
@@ -419,6 +538,12 @@ namespace RustToDust.ArenaBench
             public long TeamPlaceSum { get; set; }
             public int ContenderKills { get; set; }
             public double DamageDealtSum { get; set; }
+            public double DamageTakenSum { get; set; }
+            public int HeatStalls { get; set; }
+            public int SalvagePickups { get; set; }
+            public int RingDeaths { get; set; }
+            public double EngagementRangeWeightedSum { get; set; }
+            public int EngagementHits { get; set; }
             public int UpgradesSum { get; set; }
             public double SurvivalSecSum { get; set; }
             public long DecisionTicks { get; set; }
