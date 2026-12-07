@@ -11,9 +11,9 @@ namespace RustToDust.Client;
 /// Unified Power-of-2 CDLOD Quadtree terrain renderer for both Desert (24.576 km root,
 /// +-768 m playable) and Sion (49.152 km root, +-1536 m playable).
 /// Owns both playable arena tiles (with 96-slot 388x388 GPU scar LRU pool) and outer
-/// horizon relief through one unified <c>terrain_surface.gdshader</c> and 4 shared
-/// power-of-2-divisible <see cref="PlaneMesh"/> grids (192, 48, 24, 12) with 2:1
-/// edge-snap and geomorphing via <c>INSTANCE_CUSTOM</c>.
+/// horizon relief through one unified <c>terrain_surface.gdshader</c> and 5 shared
+/// power-of-2-divisible <see cref="PlaneMesh"/> grids (192, 96, 48, 24, 12) with 2:1
+/// edge-snap and geomorphing via <c>INSTANCE_CUSTOM</c> (plus pooled 96m scar sub-leaves).
 /// </summary>
 public partial class TerrainRenderer : Node3D
 {
@@ -67,7 +67,27 @@ public partial class TerrainRenderer : Node3D
         public float TileQuads = 192f;
         public float SentTileQuads = -1f;
         public Vector4 SentNeighborQuads = new(-1f, -1f, -1f, -1f);
+        public float SentMorphStart = -1f;
+        public float SentMorphInvRange = -1f;
         public bool MarkedVisible;
+    }
+
+    private sealed class ScarSubLeaf
+    {
+        public MeshInstance3D MeshInst = null!;
+        public ShaderMaterial Mat = null!;
+        public int MapGeneration = -1;
+        public int BoundSlotIndex = -1;
+        public float SentTileOriginX = float.NaN;
+        public float SentTileOriginZ = float.NaN;
+        public float SentTileSize = -1f;
+        public float SentLeafOriginX = float.NaN;
+        public float SentLeafOriginZ = float.NaN;
+        public float SentLeafSize = -1f;
+        public float SentTileQuads = -1f;
+        public Vector4 SentNeighborQuads = new(-1f, -1f, -1f, -1f);
+        public float SentMorphStart = -1f;
+        public float SentMorphInvRange = -1f;
     }
 
     private sealed class LruSlot
@@ -105,13 +125,16 @@ public partial class TerrainRenderer : Node3D
     private float _mapSize = TerrainField.ArenaSize;
     private float _arenaHalfExtent = TerrainField.ArenaSize * 0.5f;
     private float _rootSizeMeters = DesertRootSizeMeters;
-    private int _maxDepth = 7;
+    private int _maxDepth = 8;
 
     private readonly LruSlot[] _lruPool = new LruSlot[MaxGpuScarTiles];
     private ulong _lruClock;
+    private readonly List<ScarSubLeaf> _scarSubLeafPool = new(36);
+    private int _mapGeneration;
 
-    // 4 power-of-2-divisible shared Unit PlaneMeshes (Size = 1x1, scaled per node)
+    // 5 power-of-2-divisible shared Unit PlaneMeshes (Size = 1x1, scaled per node)
     private PlaneMesh _mesh192 = null!;
+    private PlaneMesh _mesh96 = null!;
     private PlaneMesh _mesh48 = null!;
     private PlaneMesh _mesh24 = null!;
     private PlaneMesh _mesh12 = null!;
@@ -119,10 +142,12 @@ public partial class TerrainRenderer : Node3D
     private ShaderMaterial _sharedNeutralMat = null!;
 
     private MultiMeshInstance3D _mmInst192 = null!;
+    private MultiMeshInstance3D _mmInst96 = null!;
     private MultiMeshInstance3D _mmInst48 = null!;
     private MultiMeshInstance3D _mmInst24 = null!;
     private MultiMeshInstance3D _mmInst12 = null!;
     private readonly List<BatchItem> _batch192 = new(64);
+    private readonly List<BatchItem> _batch96 = new(128);
     private readonly List<BatchItem> _batch48 = new(192);
     private readonly List<BatchItem> _batch24 = new(256);
     private readonly List<BatchItem> _batch12 = new(256);
@@ -202,7 +227,7 @@ public partial class TerrainRenderer : Node3D
     public int ActiveLeafCount { get; private set; }
     public int VisibleLeafCount { get; private set; }
     public string DebugBatchSummary =>
-        $"b192={_batch192.Count} b48={_batch48.Count} b24={_batch24.Count} b12={_batch12.Count} leaves={VisibleLeafCount}/{ActiveLeafCount}";
+        $"b192={_batch192.Count} b96={_batch96.Count} b48={_batch48.Count} b24={_batch24.Count} b12={_batch12.Count} leaves={VisibleLeafCount}/{ActiveLeafCount}";
     public float RootSizeMeters => _rootSizeMeters;
     public bool OuterLoaded => _lastSionMap is not null ? _lastSionMap.HasOuterTerrain : _lastTerrain is not null;
     public Texture? SionDemTex => _sionDemTexRd;
@@ -338,13 +363,15 @@ public partial class TerrainRenderer : Node3D
             ?? throw new InvalidOperationException("Failed to load res://terrain_surface.gdshader");
         _sharedNeutralMat = new ShaderMaterial { Shader = _surfaceShader };
 
-        // 4 shared power-of-2-divisible PlaneMeshes (Size = 1x1, scaled per instance)
+        // 5 shared power-of-2-divisible PlaneMeshes (Size = 1x1, scaled per instance)
         _mesh192 = new PlaneMesh { Size = new Godot.Vector2(1f, 1f), SubdivideWidth = 191, SubdivideDepth = 191 };
+        _mesh96 = new PlaneMesh { Size = new Godot.Vector2(1f, 1f), SubdivideWidth = 95, SubdivideDepth = 95 };
         _mesh48 = new PlaneMesh { Size = new Godot.Vector2(1f, 1f), SubdivideWidth = 47, SubdivideDepth = 47 };
         _mesh24 = new PlaneMesh { Size = new Godot.Vector2(1f, 1f), SubdivideWidth = 23, SubdivideDepth = 23 };
         _mesh12 = new PlaneMesh { Size = new Godot.Vector2(1f, 1f), SubdivideWidth = 11, SubdivideDepth = 11 };
 
         _mmInst192 = CreateQuadtreeBatch("QuadtreeBatch192", _mesh192, GeometryInstance3D.ShadowCastingSetting.Off, GeometryInstance3D.GIModeEnum.Disabled);
+        _mmInst96 = CreateQuadtreeBatch("QuadtreeBatch96", _mesh96, GeometryInstance3D.ShadowCastingSetting.Off, GeometryInstance3D.GIModeEnum.Disabled);
         _mmInst48 = CreateQuadtreeBatch("QuadtreeBatch48", _mesh48, GeometryInstance3D.ShadowCastingSetting.Off, GeometryInstance3D.GIModeEnum.Disabled);
         _mmInst24 = CreateQuadtreeBatch("QuadtreeBatch24", _mesh24, GeometryInstance3D.ShadowCastingSetting.Off, GeometryInstance3D.GIModeEnum.Disabled);
         _mmInst12 = CreateQuadtreeBatch("QuadtreeBatch12", _mesh12, GeometryInstance3D.ShadowCastingSetting.Off, GeometryInstance3D.GIModeEnum.Disabled);
@@ -417,6 +444,15 @@ public partial class TerrainRenderer : Node3D
                         t.SurfaceMesh.Visible = false;
                     }
                 }
+            }
+        }
+        for (int i = 0; i < _scarSubLeafPool.Count; i++)
+        {
+            var sub = _scarSubLeafPool[i];
+            sub.BoundSlotIndex = -1;
+            if (sub.MeshInst is not null && IsInstanceValid(sub.MeshInst))
+            {
+                sub.MeshInst.Visible = false;
             }
         }
         for (int i = 0; i < _lruPool.Length; i++)
@@ -689,6 +725,7 @@ public partial class TerrainRenderer : Node3D
         float oMaxY = _lastSionMap is { HasOuterTerrain: true } ? _outerMaxY : MathF.Max(maxY, 95f);
 
         _batch192.Clear();
+        _batch96.Clear();
         _batch48.Clear();
         _batch24.Clear();
         _batch12.Clear();
@@ -701,6 +738,10 @@ public partial class TerrainRenderer : Node3D
                 _tiles[tx, tz].MarkedVisible = false;
             }
         }
+
+        bool isSion = _lastSionMap is not null;
+        float spanY = MathF.Max(1f, maxY - minY);
+        int usedSubLeaves = 0;
 
         int visibleLeaves = 0;
         for (int i = 0; i < leaves.Count; i++)
@@ -735,34 +776,119 @@ public partial class TerrainRenderer : Node3D
 
             if (leaf.IsInPlayableArena)
             {
-                int tx = Math.Clamp((int)MathF.Floor((leaf.OriginX + _arenaHalfExtent + 1f) / _tileSize), 0, _gridCount - 1);
-                int tz = Math.Clamp((int)MathF.Floor((leaf.OriginZ + _arenaHalfExtent + 1f) / _tileSize), 0, _gridCount - 1);
+                int tx = Math.Clamp((int)MathF.Floor((leaf.OriginX + leaf.Size * 0.5f + _arenaHalfExtent) / _tileSize), 0, _gridCount - 1);
+                int tz = Math.Clamp((int)MathF.Floor((leaf.OriginZ + leaf.Size * 0.5f + _arenaHalfExtent) / _tileSize), 0, _gridCount - 1);
                 var tile = _tiles[tx, tz];
                 tile.TileQuads = leaf.TileQuads;
 
                 if (tile.LruSlotIndex >= 0)
                 {
                     PlaneMesh desiredMesh = GetPlaneMeshForQuads(leaf.TileQuads);
-                    if (!ReferenceEquals(tile.SurfaceMesh.Mesh, desiredMesh))
-                    {
-                        tile.SurfaceMesh.Mesh = desiredMesh;
-                    }
-                    tile.MarkedVisible = true;
-                    if (!tile.SurfaceMesh.Visible)
-                    {
-                        tile.SurfaceMesh.Visible = true;
-                    }
-
-                    if (tile.SentTileQuads != leaf.TileQuads)
-                    {
-                        tile.SurfaceMat.SetShaderParameter("tile_quads", leaf.TileQuads);
-                        tile.SentTileQuads = leaf.TileQuads;
-                    }
                     var nqVec = new Godot.Vector4(leaf.NqLeft, leaf.NqRight, leaf.NqTop, leaf.NqBottom);
-                    if (tile.SentNeighborQuads != nqVec)
+
+                    if (leaf.Size >= _tileSize - 0.1f)
                     {
-                        tile.SurfaceMat.SetShaderParameter("neighbor_quads", nqVec);
-                        tile.SentNeighborQuads = nqVec;
+                        if (!ReferenceEquals(tile.SurfaceMesh.Mesh, desiredMesh))
+                        {
+                            tile.SurfaceMesh.Mesh = desiredMesh;
+                        }
+                        tile.MarkedVisible = true;
+                        if (!tile.SurfaceMesh.Visible)
+                        {
+                            tile.SurfaceMesh.Visible = true;
+                        }
+
+                        if (tile.SentTileQuads != leaf.TileQuads)
+                        {
+                            tile.SurfaceMat.SetShaderParameter("tile_quads", leaf.TileQuads);
+                            tile.SentTileQuads = leaf.TileQuads;
+                        }
+                        if (tile.SentNeighborQuads != nqVec)
+                        {
+                            tile.SurfaceMat.SetShaderParameter("neighbor_quads", nqVec);
+                            tile.SentNeighborQuads = nqVec;
+                        }
+                        if (tile.SentMorphStart != leaf.MorphStart)
+                        {
+                            tile.SurfaceMat.SetShaderParameter("leaf_morph_start", leaf.MorphStart);
+                            tile.SentMorphStart = leaf.MorphStart;
+                        }
+                        if (tile.SentMorphInvRange != leaf.MorphInvRange)
+                        {
+                            tile.SurfaceMat.SetShaderParameter("leaf_morph_inv_range", leaf.MorphInvRange);
+                            tile.SentMorphInvRange = leaf.MorphInvRange;
+                        }
+                    }
+                    else
+                    {
+                        var sub = AcquireScarSubLeaf(usedSubLeaves++, isSion, minY, maxY, spanY);
+                        var slot = _lruPool[tile.LruSlotIndex];
+                        if (sub.BoundSlotIndex != tile.LruSlotIndex)
+                        {
+                            sub.Mat.SetShaderParameter("delta_height_tex", slot.DeltaHeightTex);
+                            sub.Mat.SetShaderParameter("delta_albedo_tex", slot.DeltaAlbedoTex);
+                            sub.BoundSlotIndex = tile.LruSlotIndex;
+                        }
+                        if (sub.SentTileOriginX != tile.OriginX)
+                        {
+                            sub.Mat.SetShaderParameter("tile_origin_x", tile.OriginX);
+                            sub.SentTileOriginX = tile.OriginX;
+                        }
+                        if (sub.SentTileOriginZ != tile.OriginZ)
+                        {
+                            sub.Mat.SetShaderParameter("tile_origin_z", tile.OriginZ);
+                            sub.SentTileOriginZ = tile.OriginZ;
+                        }
+                        if (sub.SentTileSize != _tileSize)
+                        {
+                            sub.Mat.SetShaderParameter("tile_size", _tileSize);
+                            sub.SentTileSize = _tileSize;
+                        }
+                        if (sub.SentLeafOriginX != leaf.OriginX)
+                        {
+                            sub.Mat.SetShaderParameter("leaf_origin_x", leaf.OriginX);
+                            sub.SentLeafOriginX = leaf.OriginX;
+                        }
+                        if (sub.SentLeafOriginZ != leaf.OriginZ)
+                        {
+                            sub.Mat.SetShaderParameter("leaf_origin_z", leaf.OriginZ);
+                            sub.SentLeafOriginZ = leaf.OriginZ;
+                        }
+                        if (sub.SentLeafSize != leaf.Size)
+                        {
+                            sub.Mat.SetShaderParameter("leaf_size", leaf.Size);
+                            sub.SentLeafSize = leaf.Size;
+                        }
+                        if (sub.SentTileQuads != leaf.TileQuads)
+                        {
+                            sub.Mat.SetShaderParameter("tile_quads", leaf.TileQuads);
+                            sub.SentTileQuads = leaf.TileQuads;
+                        }
+                        if (sub.SentNeighborQuads != nqVec)
+                        {
+                            sub.Mat.SetShaderParameter("neighbor_quads", nqVec);
+                            sub.SentNeighborQuads = nqVec;
+                        }
+                        if (sub.SentMorphStart != leaf.MorphStart)
+                        {
+                            sub.Mat.SetShaderParameter("leaf_morph_start", leaf.MorphStart);
+                            sub.SentMorphStart = leaf.MorphStart;
+                        }
+                        if (sub.SentMorphInvRange != leaf.MorphInvRange)
+                        {
+                            sub.Mat.SetShaderParameter("leaf_morph_inv_range", leaf.MorphInvRange);
+                            sub.SentMorphInvRange = leaf.MorphInvRange;
+                        }
+                        if (!ReferenceEquals(sub.MeshInst.Mesh, desiredMesh))
+                        {
+                            sub.MeshInst.Mesh = desiredMesh;
+                        }
+                        sub.MeshInst.Position = new Godot.Vector3(leaf.OriginX + leaf.Size * 0.5f, 0f, leaf.OriginZ + leaf.Size * 0.5f);
+                        sub.MeshInst.Scale = new Godot.Vector3(leaf.Size, 1f, leaf.Size);
+                        if (!sub.MeshInst.Visible)
+                        {
+                            sub.MeshInst.Visible = true;
+                        }
                     }
                     continue;
                 }
@@ -777,12 +903,22 @@ public partial class TerrainRenderer : Node3D
                 Custom = new Color(leaf.MorphStart, leaf.MorphInvRange, leaf.EdgeSnapCode, leaf.TileQuads)
             };
             if (leaf.TileQuads >= 191f) _batch192.Add(item);
+            else if (leaf.TileQuads >= 95f) _batch96.Add(item);
             else if (leaf.TileQuads >= 47f) _batch48.Add(item);
             else if (leaf.TileQuads >= 23f) _batch24.Add(item);
             else _batch12.Add(item);
         }
 
         VisibleLeafCount = visibleLeaves;
+
+        for (int i = usedSubLeaves; i < _scarSubLeafPool.Count; i++)
+        {
+            var sub = _scarSubLeafPool[i];
+            if (sub.MeshInst.Visible)
+            {
+                sub.MeshInst.Visible = false;
+            }
+        }
 
         for (int tz = 0; tz < _gridCount; tz++)
         {
@@ -800,9 +936,62 @@ public partial class TerrainRenderer : Node3D
         float maxBatchY = MathF.Max(maxY + 4f, oMaxY + 12f);
 
         FlushBatch(_mmInst192, _batch192, halfRoot, minBatchY, maxBatchY);
+        FlushBatch(_mmInst96, _batch96, halfRoot, minBatchY, maxBatchY);
         FlushBatch(_mmInst48, _batch48, halfRoot, minBatchY, maxBatchY);
         FlushBatch(_mmInst24, _batch24, halfRoot, minBatchY, maxBatchY);
         FlushBatch(_mmInst12, _batch12, halfRoot, minBatchY, maxBatchY);
+    }
+
+    private ScarSubLeaf AcquireScarSubLeaf(int index, bool isSion, float minY, float maxY, float spanY)
+    {
+        ScarSubLeaf sub;
+        if (index < _scarSubLeafPool.Count)
+        {
+            sub = _scarSubLeafPool[index];
+        }
+        else
+        {
+            var mat = new ShaderMaterial { Shader = _surfaceShader };
+            var mi = new MeshInstance3D
+            {
+                Name = $"ScarSubLeaf_{index}",
+                Mesh = _mesh192,
+                MaterialOverride = mat,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+                GIMode = GeometryInstance3D.GIModeEnum.Disabled,
+                PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
+                Visible = false
+            };
+            AddChild(mi);
+            sub = new ScarSubLeaf
+            {
+                MeshInst = mi,
+                Mat = mat
+            };
+            _scarSubLeafPool.Add(sub);
+        }
+
+        if (sub.MapGeneration != _mapGeneration)
+        {
+            ApplySharedUniforms(sub.Mat, isSion, minY, maxY, useInstanceData: false);
+            sub.MapGeneration = _mapGeneration;
+            sub.BoundSlotIndex = -1;
+            sub.SentTileOriginX = float.NaN;
+            sub.SentTileOriginZ = float.NaN;
+            sub.SentTileSize = -1f;
+            sub.SentLeafOriginX = float.NaN;
+            sub.SentLeafOriginZ = float.NaN;
+            sub.SentLeafSize = -1f;
+            sub.SentTileQuads = -1f;
+            sub.SentNeighborQuads = new Godot.Vector4(-1f, -1f, -1f, -1f);
+            sub.SentMorphStart = -1f;
+            sub.SentMorphInvRange = -1f;
+            sub.MeshInst.CustomAabb = new Aabb(
+                new Godot.Vector3(-0.5f, minY - 4f, -0.5f),
+                new Godot.Vector3(1f, spanY + 8f, 1f));
+        }
+
+        return sub;
     }
 
     private bool IsAabbInFrustum(float minX, float minY, float minZ, float maxX, float maxY, float maxZ)
@@ -882,7 +1071,7 @@ public partial class TerrainRenderer : Node3D
     }
 
     private PlaneMesh GetPlaneMeshForQuads(float quads) =>
-        quads >= 191f ? _mesh192 : (quads >= 47f ? _mesh48 : (quads >= 23f ? _mesh24 : _mesh12));
+        quads >= 191f ? _mesh192 : (quads >= 95f ? _mesh96 : (quads >= 47f ? _mesh48 : (quads >= 23f ? _mesh24 : _mesh12)));
 
     private static void FlushBatch(MultiMeshInstance3D mmi, List<BatchItem> items, float halfRoot, float minY, float maxY)
     {
@@ -1092,7 +1281,8 @@ public partial class TerrainRenderer : Node3D
 
         _arenaHalfExtent = terrain.MapHalfExtent;
         int ratio = Math.Max(1, (int)MathF.Round(_rootSizeMeters / terrain.MapTileSize));
-        _maxDepth = System.Numerics.BitOperations.TrailingZeroCount((uint)ratio);
+        _maxDepth = System.Numerics.BitOperations.TrailingZeroCount((uint)ratio) + 1;
+        _mapGeneration++;
 
         if (needsRebuild)
         {
@@ -1169,6 +1359,15 @@ public partial class TerrainRenderer : Node3D
                 mat.SetShaderParameter("tile_origin_x", tile.OriginX);
                 mat.SetShaderParameter("tile_origin_z", tile.OriginZ);
                 mat.SetShaderParameter("tile_size", _tileSize);
+                mat.SetShaderParameter("leaf_origin_x", tile.OriginX);
+                mat.SetShaderParameter("leaf_origin_z", tile.OriginZ);
+                mat.SetShaderParameter("leaf_size", _tileSize);
+                mat.SetShaderParameter("leaf_morph_start", 0f);
+                mat.SetShaderParameter("leaf_morph_inv_range", 0f);
+                tile.SentTileQuads = -1f;
+                tile.SentNeighborQuads = new Godot.Vector4(-1f, -1f, -1f, -1f);
+                tile.SentMorphStart = -1f;
+                tile.SentMorphInvRange = -1f;
 
                 tile.SurfaceMesh.CustomAabb = new Aabb(
                     new Godot.Vector3(-0.5f, minY - 2f, -0.5f),

@@ -194,9 +194,42 @@ public partial class GroundCoverRenderer : Node3D
         const float marginMeters = 1.0f;
 
         var buildings = catalog.Buildings;
+        float invPxPerMeter = mapSize / ExclTexSize;
         for (int bi = 0; bi < buildings.Count; bi++)
         {
-            var zones = catalog.GetZonesForBuilding(buildings[bi].BuildingId);
+            var bldg = buildings[bi];
+            if (bldg.ArchStyle == CgaArchStyle.Fortress &&
+                catalog.TryGetTileGeometry(bldg.Tx, bldg.Tz, out var tileGeom) &&
+                tileGeom is not null)
+            {
+                // Irregular hilltop fortresses (Valere, Tourbillon) have huge AABBs spanning open cliffs.
+                // Rasterize their actual XZ building triangles and wall edges instead of a coarse rectangle.
+                var unpacked = tileGeom.GetOrBuildUnpackedRenderTile();
+                var tileBldgs = tileGeom.Buildings;
+                for (int tb = 0; tb < tileBldgs.Length; tb++)
+                {
+                    if (tileBldgs[tb].BuildingId != bldg.BuildingId)
+                    {
+                        continue;
+                    }
+                    int vBase = unpacked.BldgVertOffsets[tb];
+                    int iStart = unpacked.BldgIdxOffsets[tb];
+                    int iEnd = iStart + unpacked.BldgIdxCounts[tb];
+                    var pos = unpacked.Positions;
+                    var idx = unpacked.CwBldgRelativeIndices;
+                    for (int ii = iStart; ii + 2 < iEnd; ii += 3)
+                    {
+                        var p0 = pos[vBase + idx[ii]];
+                        var p1 = pos[vBase + idx[ii + 1]];
+                        var p2 = pos[vBase + idx[ii + 2]];
+                        RasterizeExclusionTriXz(maskBytes, p0.X, p0.Z, p1.X, p1.Z, p2.X, p2.Z, halfMap, pxPerMeter, invPxPerMeter);
+                    }
+                    break;
+                }
+                continue;
+            }
+
+            var zones = catalog.GetZonesForBuilding(bldg.BuildingId);
             for (int zi = 0; zi < zones.Length; zi++)
             {
                 ref readonly var zm = ref zones[zi];
@@ -225,5 +258,69 @@ public partial class GroundCoverRenderer : Node3D
 
         var img = Image.CreateFromData(ExclTexSize, ExclTexSize, false, Image.Format.R8, maskBytes);
         _bldgExclTex = ImageTexture.CreateFromImage(img);
+    }
+
+    private static void RasterizeExclusionTriXz(
+        byte[] maskBytes,
+        float x0, float z0,
+        float x1, float z1,
+        float x2, float z2,
+        float halfMap,
+        float pxPerMeter,
+        float invPxPerMeter)
+    {
+        float area2 = (x1 - x0) * (z2 - z0) - (z1 - z0) * (x2 - x0);
+        if (MathF.Abs(area2) < 0.05f)
+        {
+            // Vertical wall triangle: stamp its XZ footprint segment(s)
+            StampExclusionSegmentXz(maskBytes, x0, z0, x1, z1, halfMap, pxPerMeter);
+            StampExclusionSegmentXz(maskBytes, x1, z1, x2, z2, halfMap, pxPerMeter);
+            return;
+        }
+        float invArea = 1f / area2;
+        float minX = MathF.Min(MathF.Min(x0, x1), x2);
+        float maxX = MathF.Max(MathF.Max(x0, x1), x2);
+        float minZ = MathF.Min(MathF.Min(z0, z1), z2);
+        float maxZ = MathF.Max(MathF.Max(z0, z1), z2);
+        int px0 = Math.Clamp((int)MathF.Floor((minX + halfMap) * pxPerMeter), 0, ExclTexSize - 1);
+        int px1 = Math.Clamp((int)MathF.Ceiling((maxX + halfMap) * pxPerMeter), 0, ExclTexSize - 1);
+        int pz0 = Math.Clamp((int)MathF.Floor((minZ + halfMap) * pxPerMeter), 0, ExclTexSize - 1);
+        int pz1 = Math.Clamp((int)MathF.Ceiling((maxZ + halfMap) * pxPerMeter), 0, ExclTexSize - 1);
+        for (int pz = pz0; pz <= pz1; pz++)
+        {
+            float wz = -halfMap + (pz + 0.5f) * invPxPerMeter;
+            int rowOff = pz * ExclTexSize;
+            for (int px = px0; px <= px1; px++)
+            {
+                float wx = -halfMap + (px + 0.5f) * invPxPerMeter;
+                float w0 = ((x1 - wx) * (z2 - wz) - (z1 - wz) * (x2 - wx)) * invArea;
+                float w1 = ((x2 - wx) * (z0 - wz) - (z2 - wz) * (x0 - wx)) * invArea;
+                float w2 = 1f - w0 - w1;
+                if (w0 >= -0.02f && w1 >= -0.02f && w2 >= -0.02f)
+                {
+                    maskBytes[rowOff + px] = 255;
+                }
+            }
+        }
+    }
+
+    private static void StampExclusionSegmentXz(
+        byte[] maskBytes,
+        float ax, float az,
+        float bx, float bz,
+        float halfMap,
+        float pxPerMeter)
+    {
+        float dx = bx - ax;
+        float dz = bz - az;
+        float len = MathF.Sqrt(dx * dx + dz * dz);
+        int steps = Math.Max(1, (int)MathF.Ceiling(len * pxPerMeter * 2f));
+        for (int s = 0; s <= steps; s++)
+        {
+            float t = s / (float)steps;
+            int px = Math.Clamp((int)MathF.Floor((ax + dx * t + halfMap) * pxPerMeter), 0, ExclTexSize - 1);
+            int pz = Math.Clamp((int)MathF.Floor((az + dz * t + halfMap) * pxPerMeter), 0, ExclTexSize - 1);
+            maskBytes[pz * ExclTexSize + px] = 255;
+        }
     }
 }

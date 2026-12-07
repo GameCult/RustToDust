@@ -75,23 +75,44 @@ public sealed class TerrainQuadtree
             float d = DistanceToBoxXz(camX, camZ, leaf.OriginX, leaf.OriginZ, leaf.Size);
             if (leaf.IsInPlayableArena)
             {
-                if (d <= 0.1f)
+                if (leaf.Size <= _tileSize * 0.5f + 0.1f)
+                {
+                    if (d <= 96f)
+                    {
+                        leaf.TileQuads = 192f;
+                        leaf.MorphStart = 68f;
+                        leaf.MorphInvRange = 1f / 28f;
+                    }
+                    else
+                    {
+                        leaf.TileQuads = 96f;
+                        leaf.MorphStart = 0f;
+                        leaf.MorphInvRange = 0f;
+                    }
+                }
+                else if (d <= 195f)
                 {
                     leaf.TileQuads = 192f;
-                    leaf.MorphStart = 0f;
-                    leaf.MorphInvRange = 0f;
+                    leaf.MorphStart = 140f;
+                    leaf.MorphInvRange = 1f / 55f;
                 }
-                else if (d <= 150f)
+                else if (d <= 400f)
+                {
+                    leaf.TileQuads = 96f;
+                    leaf.MorphStart = 290f;
+                    leaf.MorphInvRange = 1f / 110f;
+                }
+                else if (d <= 720f)
                 {
                     leaf.TileQuads = 48f;
-                    leaf.MorphStart = 110f;
-                    leaf.MorphInvRange = 1f / 50f;
+                    leaf.MorphStart = 540f;
+                    leaf.MorphInvRange = 1f / 180f;
                 }
-                else if (d <= 620f)
+                else if (d <= 1150f)
                 {
                     leaf.TileQuads = 24f;
-                    leaf.MorphStart = 480f;
-                    leaf.MorphInvRange = 1f / 140f;
+                    leaf.MorphStart = 880f;
+                    leaf.MorphInvRange = 1f / 270f;
                 }
                 else
                 {
@@ -237,12 +258,12 @@ public sealed class TerrainQuadtree
     private bool ShouldSubdivide(QuadNode node, float camX, float camZ)
     {
         float size = node.Size;
-        if (node.Depth >= _maxDepth || size <= _tileSize + 0.1f)
+        if (node.Depth >= _maxDepth || size <= _tileSize * 0.5f + 0.1f)
         {
             return false;
         }
 
-        // Any node overlapping the playable arena must split until every leaf is strictly inside (192m) or strictly outside
+        // Any node overlapping the playable arena splits down to 192m tiles, and close 192m tiles split to 96m sub-leaves
         bool overlapsPlayable =
             node.OriginX < _arenaHalfExtent - 0.1f &&
             node.OriginX + size > -_arenaHalfExtent + 0.1f &&
@@ -251,7 +272,11 @@ public sealed class TerrainQuadtree
 
         if (overlapsPlayable)
         {
-            return true;
+            if (size > _tileSize + 0.1f)
+            {
+                return true;
+            }
+            return DistanceToBoxXz(camX, camZ, node.OriginX, node.OriginZ, size) <= 96f;
         }
 
         // Strictly outer node: NEVER subdivide down to LOD0 (192m) outside playable arena!
@@ -332,13 +357,13 @@ public sealed class TerrainQuadtree
 
     private void BalanceQuadtree2To1()
     {
-        for (int pass = 0; pass < 4; pass++)
+        for (int pass = 0; pass < 6; pass++)
         {
             _balanceScratch.Clear();
             for (int i = 0; i < _leaves.Count; i++)
             {
                 var n = _leaves[i];
-                if (n.IsInPlayableArena || n.Size <= 384.1f)
+                if (n.Size <= _tileSize + 0.1f)
                 {
                     continue;
                 }

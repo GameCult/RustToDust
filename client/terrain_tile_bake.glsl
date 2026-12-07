@@ -24,6 +24,23 @@ layout(push_constant, std430) uniform TileBakeParams {
     uvec4 counts;             // x=brushStart, y=brushCount, z=texSize(388), w=isSion
 } u_params;
 
+float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+float valueNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+        mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+        u.y
+    );
+}
+
 float sampleBaseDem(float wx, float wz) {
     if (u_params.counts.w == 0u || u_params.demInfo.w <= 1.5) {
         return 0.0;
@@ -59,11 +76,13 @@ void main() {
     float totalDh = 0.0;
     float totalDg = 0.0;
     float totalScorch = 0.0;
+    float rubbleMask = 0.0;
     float trackDhAccum = 0.0;
     float trackGeomWAccum = 0.0;
     float trackMaxGeomW = 0.0;
     float baseH = isSion ? sampleBaseDem(wx, wz) : 0.0;
-    vec3 albedoAcc = u_params.baseColorAndGutter.rgb;
+    vec3 albedoAcc = isSion ? vec3(0.45, 0.43, 0.39) : u_params.baseColorAndGutter.rgb;
+    float albedoWAcc = isSion ? 0.0 : 1.0;
     float deltaBlendAcc = isSion ? 0.0 : 1.0;
 
     for (uint i = brushStart; i < brushEnd; i++) {
@@ -106,10 +125,19 @@ void main() {
             trackGeomWAccum += geomW;
             trackMaxGeomW = max(trackMaxGeomW, geomW);
 
-            float grit = fract(sin(dot(floor(vec2(wx, wz) * 4.0), vec2(12.9898, 78.233))) * 43758.5453);
+            float grit = 0.65 * valueNoise(vec2(wx, wz) * 1.8) + 0.35 * valueNoise(vec2(wx, wz) * 4.6 + vec2(7.3, 13.1));
             vec3 trackCol = mix(b.matColor.rgb * 0.88, b.matColor.rgb * 1.12, grit);
             float trackAlpha = clamp(bedW * 0.90 + bermW * 0.50, 0.0, 0.94);
-            albedoAcc = mix(albedoAcc, trackCol, trackAlpha);
+            if (trackAlpha > 1e-4) {
+                if (albedoWAcc < 1e-4) {
+                    albedoAcc = trackCol;
+                    albedoWAcc = trackAlpha;
+                } else {
+                    float outA = trackAlpha + albedoWAcc * (1.0 - trackAlpha);
+                    albedoAcc = (trackCol * trackAlpha + albedoAcc * albedoWAcc * (1.0 - trackAlpha)) / max(1e-4, outA);
+                    albedoWAcc = outA;
+                }
+            }
             deltaBlendAcc = max(deltaBlendAcc, trackAlpha);
             totalDg += 0.02 * bedW;
             continue;
@@ -177,7 +205,9 @@ void main() {
             float pitT = clamp(1.0 - r / 0.62, 0.0, 1.0);
             float pit = -depth * pitT * pitT * (3.0 - 2.0 * pitT);
             float rimT = sin(3.14159265 * clamp((r - 0.55) / 0.45, 0.0, 1.0));
-            float rim = 0.32 * depth * rimT * rimT;
+            float theta = (r2 > 1e-8) ? atan(v, u) : 0.0;
+            float rimRay = 0.80 + 0.20 * cos(theta * 7.0 + sin(theta * 3.0) * 1.4);
+            float rim = 0.32 * depth * rimT * rimT * rimRay;
             dh = pit + rim;
             dg = 0.04 * (1.0 - r);
             dScorch = 0.78 * clamp(1.0 - r * 0.9, 0.0, 1.0);
@@ -194,31 +224,60 @@ void main() {
             col = bCol;
             alpha = env * treads * 0.62;
         } else if (kind == 6) {
-            // Scorch
+            // Scorch (attenuated over freshly collapsed limestone rubble talus)
             float r = sqrt(r2);
             float mask = clamp(1.0 - r, 0.0, 1.0);
             float mask2 = mask * mask;
             dg = 0.02 * mask2;
-            dScorch = 0.85 * mask2;
+            dScorch = 0.85 * mask2 * (1.0 - 0.72 * rubbleMask);
             col = bCol;
-            alpha = mask2 * 0.88;
+            alpha = mask2 * 0.88 * (1.0 - 0.78 * rubbleMask);
         } else if (kind == 7) {
-            // Rubble
+            // Rubble (multi-frequency angular talus relief parity-locked with TerrainField.cs)
             float env = 1.0 - r2;
             env *= env;
-            float mound = 0.72 + 0.28 * cos(u * 3.14159265 * 2.5);
+            float w1 = 0.5 + 0.5 * cos(wx * 2.35 + wz * 1.65);
+            float w2 = 0.5 + 0.5 * sin(wx * -1.85 + wz * 2.60 + w1 * 1.4);
+            float w3 = 0.5 + 0.5 * cos(wx * 4.10 - wz * 3.30);
+            float rockRelief = clamp(0.42 + 0.30 * w1 + 0.18 * w2 + 0.10 * w3, 0.45, 1.0);
+            float centerCore = 1.0 - smoothstep(0.02, 0.18, r2);
+            float mound = mix(rockRelief, max(rockRelief, 0.78), centerCore);
             dh = heightDelta * env * mound;
             dg = 0.08 * env;
-            dScorch = 0.35 * env;
-            float chunk = fract(sin(dot(floor(vec2(wx, wz) * 1.5), vec2(12.9898, 78.233))) * 43758.5453);
-            col = mix(bCol * 0.80, bCol * 1.15, chunk);
+            vec2 rp1 = vec2(wx * 0.866 - wz * 0.5, wx * 0.5 + wz * 0.866);
+            vec2 rp2 = vec2(wx * 0.60 + wz * 0.80, -wx * 0.80 + wz * 0.60);
+            float chipLo = valueNoise(rp1 * 1.65);
+            float chipHi = valueNoise(rp2 * 3.85 + vec2(11.7, 5.3));
+            float chip = clamp(chipLo * 0.58 + chipHi * 0.42, 0.0, 1.0);
+            float spallContrast = smoothstep(0.24, 0.78, chip);
+            if (isSion) {
+                vec3 coolStone = bCol * 0.62;
+                vec3 paleLime = min(vec3(1.0), bCol * 1.08);
+                col = mix(coolStone, paleLime, spallContrast);
+                float mortar = smoothstep(0.72, 0.92, chipHi) * 0.24;
+                col = mix(col, min(vec3(1.0), bCol * 1.15), mortar);
+            } else {
+                col = mix(bCol * 0.78, bCol * 1.18, spallContrast);
+            }
             alpha = clamp(env * 1.2, 0.0, 0.96);
+            rubbleMask = max(rubbleMask, alpha);
+            totalScorch *= (1.0 - 0.85 * alpha);
+            dScorch = 0.0;
         }
 
         totalDh += dh;
         totalDg += dg;
         totalScorch += dScorch;
-        albedoAcc = mix(albedoAcc, col, alpha);
+        if (alpha > 1e-4) {
+            if (albedoWAcc < 1e-4) {
+                albedoAcc = col;
+                albedoWAcc = alpha;
+            } else {
+                float outA = alpha + albedoWAcc * (1.0 - alpha);
+                albedoAcc = (col * alpha + albedoAcc * albedoWAcc * (1.0 - alpha)) / max(1e-4, outA);
+                albedoWAcc = outA;
+            }
+        }
         deltaBlendAcc = max(deltaBlendAcc, alpha);
     }
 

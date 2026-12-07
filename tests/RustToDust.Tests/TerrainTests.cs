@@ -566,5 +566,70 @@ namespace RustToDust.Tests
                 Assert.Equal(hPosZ, hOutPosZ);
             }
         }
+
+        [Fact]
+        public void Rubble_MultiFrequencyRelief_RespectsCellMaxBoundsAndCenterElevation()
+        {
+            const float sizeM = 1536f;
+            const int res = 385;
+            var flatHeights = new float[res * res];
+            Array.Fill(flatHeights, 20.0f);
+
+            var terrain = TerrainField.LoadHeightmap(sizeM, res, flatHeights, minY: -100f, maxY: 200f);
+            const float cx = 183.55f;
+            const float cz = -257.60f;
+            const float radius = 5.0f;
+            const float peak = 1.5f;
+            const float baseH = 20.0f;
+
+            terrain.StampRubbleTalus(cx, cz, radius, peak, yaw: 0.4f);
+
+            float centerH = terrain.SampleHeight(cx, cz);
+            Assert.True(centerH >= baseH + 0.72f * peak,
+                $"Expected rubble center >= {baseH + 0.72f * peak:F3}, got {centerH:F3}");
+            Assert.True(centerH <= baseH + peak + 1e-4f,
+                $"Expected rubble center <= {baseH + peak:F3}, got {centerH:F3}");
+
+            // Dense 0.25m grid across the brush footprint
+            var ringDeltas = new List<float>();
+            for (float dz = -radius; dz <= radius; dz += 0.25f)
+            {
+                for (float dx = -radius; dx <= radius; dx += 0.25f)
+                {
+                    float wx = cx + dx;
+                    float wz = cz + dz;
+                    float h = terrain.SampleHeight(wx, wz);
+                    Assert.True(h <= baseH + peak + 1e-4f,
+                        $"Rubble height {h:F4} at ({wx:F2},{wz:F2}) exceeded base+peak ({baseH + peak:F4})");
+
+                    float r = MathF.Sqrt(dx * dx + dz * dz) / radius;
+                    if (r >= 0.15f && r <= 0.75f)
+                    {
+                        float env = 1f - r * r;
+                        env *= env;
+                        if (env > 0.05f)
+                        {
+                            // Normalized mound relief factor in [0.45, 1.00]
+                            float normRelief = (h - baseH) / (peak * env);
+                            Assert.InRange(normRelief, 0.44f, 1.001f);
+                            ringDeltas.Add(h - baseH);
+                        }
+                    }
+                }
+            }
+
+            Assert.True(ringDeltas.Count > 100);
+            float mean = 0f;
+            for (int i = 0; i < ringDeltas.Count; i++) mean += ringDeltas[i];
+            mean /= ringDeltas.Count;
+            float sumSq = 0f;
+            for (int i = 0; i < ringDeltas.Count; i++)
+            {
+                float diff = ringDeltas[i] - mean;
+                sumSq += diff * diff;
+            }
+            float stdDev = MathF.Sqrt(sumSq / ringDeltas.Count);
+            Assert.True(stdDev > 0.08f, $"Expected non-uniform multi-frequency rubble relief (stdDev > 0.08), got {stdDev:F4}");
+        }
     }
 }

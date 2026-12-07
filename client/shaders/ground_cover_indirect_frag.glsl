@@ -99,6 +99,7 @@ void main() {
     float camDist = length(camVec);
     vec3 viewDir = camDist > 1e-4 ? (camVec / camDist) : vec3(0.0, 0.0, -1.0);
 
+    bool isRock = (biomeKind >= 5.5);
     bool isShrub = (biomeKind >= 0.5 && biomeKind < 4.5);
     float leafFoliageShade = 1.0;
     if (isShrub) {
@@ -109,7 +110,7 @@ void main() {
         leafFoliageShade = mix(0.76, 1.12, smoothstep(0.42, 0.88, alpha));
     }
 
-    // Section 6.5 Vibrant Cultivated Valais Chlorophyll Palette (linear HDR albedo)
+    // Section 6.5 Vibrant Cultivated Valais Chlorophyll Palette + Valais limestone / Desert ironstone scree
     vec3 baseAlbedo;
     vec3 tipAlbedo;
     if (biomeKind < 0.5) {
@@ -132,10 +133,29 @@ void main() {
         // Biome 4: Highway / riverbank shrub embankments
         baseAlbedo = vec3(0.018, 0.082, 0.012);
         tipAlbedo = mix(vec3(0.058, 0.168, 0.018), vec3(0.088, 0.220, 0.023), rndSeed);
-    } else {
+    } else if (biomeKind < 5.5) {
         // Biome 5: Desert dry scrub (warm golden-ochre, zero green)
         baseAlbedo = vec3(0.22, 0.15, 0.07);
         tipAlbedo = mix(vec3(0.30, 0.22, 0.10), vec3(0.38, 0.28, 0.13), rndSeed);
+    } else if (biomeKind < 6.5) {
+        // Biome 6: Valais angular limestone/schist scree (linear HDR matched to Valere cliff & limestone talus)
+        vec3 coolSchist = vec3(0.145, 0.148, 0.152);
+        vec3 neutralLime = vec3(0.205, 0.192, 0.170);
+        vec3 warmBuff = vec3(0.255, 0.232, 0.196);
+        vec3 stoneCol = (rndSeed < 0.5)
+            ? mix(coolSchist, neutralLime, rndSeed * 2.0)
+            : mix(neutralLime, warmBuff, (rndSeed - 0.5) * 2.0);
+        float grain = valueNoise(v_worldPos.xz * 7.5 + vec2(v_worldPos.y * 4.0, rndSeed * 19.0));
+        stoneCol *= mix(0.86, 1.14, grain);
+        baseAlbedo = stoneCol * 0.82;
+        tipAlbedo = stoneCol * 1.08;
+    } else {
+        // Biome 7: Desert ironstone / sandstone scree
+        vec3 rockCol = mix(vec3(0.22, 0.105, 0.050), vec3(0.35, 0.185, 0.082), rndSeed);
+        float grain = valueNoise(v_worldPos.xz * 7.0 + vec2(v_worldPos.y * 3.5, rndSeed * 13.0));
+        rockCol *= mix(0.85, 1.15, grain);
+        baseAlbedo = rockCol * 0.82;
+        tipAlbedo = rockCol * 1.06;
     }
 
     vec3 albedo = mix(baseAlbedo, tipAlbedo, clamp(tip, 0.0, 1.0)) * leafFoliageShade;
@@ -147,13 +167,28 @@ void main() {
         vec2 worldUv = clamp((v_worldPos.xz + halfArena) / mapSize, vec2(0.0), vec2(1.0));
         vec3 surfSrgb = textureLod(u_surfaceTex, worldUv, 1.0).rgb;
         vec3 surfLin = pow(max(surfSrgb, vec3(0.0)), vec3(2.2));
-        float rootBlend = (1.0 - tip) * 0.22;
+        float rootBlend = (1.0 - tip) * (isRock ? 0.28 : 0.22);
         albedo = mix(albedo, surfLin * 0.92, rootBlend);
     }
 
     vec3 n = normalize(v_worldNormal);
-    if (!gl_FrontFacing) {
+    if (!isRock && !gl_FrontFacing) {
         n = -n;
+    }
+    if (isRock) {
+        vec3 faceCross = cross(dFdx(v_worldPos), dFdy(v_worldPos));
+        float fcLen = length(faceCross);
+        if (fcLen > 1e-6) {
+            vec3 faceN = faceCross / fcLen;
+            if (dot(faceN, n) < 0.0) {
+                faceN = -faceN;
+            }
+            n = normalize(mix(n, faceN, 0.62));
+        }
+        // Solid opaque rock faces never face away from camera on visible outer shell
+        if (dot(n, -viewDir) < 0.0) {
+            n = -n;
+        }
     }
 
     vec3 sunDir = normalize(u_frame.sunDirEnergy.xyz);
@@ -162,21 +197,25 @@ void main() {
     float horizonElev = u_frame.sunColorHorizon.w;
 
     // Ground AO darkening near roots/interior
-    float ao = mix(0.42, 1.0, smoothstep(0.0, 0.78, tip));
+    float ao = mix(isRock ? 0.68 : 0.42, 1.0, smoothstep(0.0, 0.78, tip));
 
-    // Soft wrap diffuse sun + terrain self-shadow
+    // Diffuse sun + terrain self-shadow (faceted stone response on rocks, soft wrap on foliage)
     float wrapNdotL = clamp(dot(n, sunDir) * 0.55 + 0.45, 0.0, 1.0);
-    vec3 directSun = sunColor * sunEnergy * (wrapNdotL * terrainSunTerm);
+    float diffTerm = isRock ? (max(dot(n, sunDir), 0.0) * 0.65 + 0.35 * wrapNdotL) : wrapNdotL;
+    vec3 directSun = sunColor * sunEnergy * (diffTerm * terrainSunTerm);
 
-    // Chlorophyll subsurface translucency when backlit by the sun
-    float backDot = pow(clamp(dot(viewDir, sunDir), 0.0, 1.0), 3.0);
-    vec3 sssTint = (biomeKind < 4.5) ? vec3(0.18, 0.42, 0.04) : vec3(0.32, 0.24, 0.10);
-    vec3 subsurface = sssTint * sunColor * sunEnergy * (backDot * 0.65 + 0.12 * wrapNdotL) * (0.35 + 0.65 * tip) * terrainSunTerm;
+    // Chlorophyll subsurface translucency when backlit by the sun (zero on opaque scree rocks)
+    vec3 subsurface = vec3(0.0);
+    if (!isRock) {
+        float backDot = pow(clamp(dot(viewDir, sunDir), 0.0, 1.0), 3.0);
+        vec3 sssTint = (biomeKind < 4.5) ? vec3(0.18, 0.42, 0.04) : vec3(0.32, 0.24, 0.10);
+        subsurface = sssTint * sunColor * sunEnergy * (backDot * 0.65 + 0.12 * wrapNdotL) * (0.35 + 0.65 * tip) * terrainSunTerm;
+    }
 
-    // SkyView LUT hemisphere IBL
+    // SkyView LUT hemisphere IBL (+ limestone ground-bounce lift on shaded rock facets)
     vec3 skyZenith = sampleSkyViewIbl(vec3(0.0, 1.0, 0.0), sunDir, horizonElev);
     vec3 skyDir = sampleSkyViewIbl(normalize(mix(n, vec3(0.0, 1.0, 0.0), 0.65)), sunDir, horizonElev);
-    vec3 skyIbl = mix(skyZenith, skyDir, 0.55) * 0.42;
+    vec3 skyIbl = mix(skyZenith, skyDir, 0.55) * (isRock ? 0.62 : 0.42);
 
     vec3 radiance = albedo * (directSun + skyIbl * ao) + subsurface * ao;
 

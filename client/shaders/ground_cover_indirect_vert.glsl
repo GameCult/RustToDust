@@ -1,6 +1,6 @@
 #version 450
 
-#define MAX_VISIBLE_INSTANCES 131072u
+#define MAX_VISIBLE_INSTANCES 139264u
 
 struct GroundCoverInstance {
     vec4 posScale;     // xyz = worldPos, w = scale
@@ -64,9 +64,12 @@ void main() {
     float sa = sin(yaw);
 
     float isShrub = (biomeKind >= 0.5 && biomeKind < 4.5) ? 1.0 : 0.0;
+    bool isRock = (biomeKind >= 5.5);
     vec3 localP = in_pos * scale;
-    // Sink root slightly on slopes so crossed cards never hover on cliff ledges
-    baseWorld.y -= mix(0.03, 0.14 * scale, isShrub);
+    // Sink root slightly on slopes for grass/shrubs (scree rocks are pre-sunk in cull)
+    if (!isRock) {
+        baseWorld.y -= mix(0.03, 0.14 * scale, isShrub);
+    }
 
     vec3 rotPos = vec3(
         localP.x * ca - localP.z * sa,
@@ -81,27 +84,30 @@ void main() {
 
     vec3 worldPos = baseWorld + rotPos;
 
-    // TAA-crisp wind sway strictly clamped <= 0.12 m and damped in mid/far rings
+    // TAA-crisp wind sway strictly clamped <= 0.12 m and damped in mid/far rings (zero sway on scree rocks)
     float tip = in_meta.x;
     float cardPhase = in_meta.y;
-    float camDist = length(baseWorld - u_frame.camPosTime.xyz);
-    float windDamp = 1.0 - smoothstep(45.0, 150.0, camDist);
-    float t = u_frame.camPosTime.w;
-    float windPhase = yaw + cardPhase * 2.4 + dot(baseWorld.xz, vec2(0.21, 0.17));
-    float gust = sin(t * 1.9 + windPhase) * 0.055 + sin(t * 4.1 + windPhase * 1.6) * 0.025;
-    vec2 windDir = vec2(0.82, -0.57);
-    vec2 bendXz = windDir * (gust * tip * tip * min(1.5, scale) * windDamp);
+    vec2 bendXz = vec2(0.0);
+    if (!isRock) {
+        float camDist = length(baseWorld - u_frame.camPosTime.xyz);
+        float windDamp = 1.0 - smoothstep(45.0, 150.0, camDist);
+        float t = u_frame.camPosTime.w;
+        float windPhase = yaw + cardPhase * 2.4 + dot(baseWorld.xz, vec2(0.21, 0.17));
+        float gust = sin(t * 1.9 + windPhase) * 0.055 + sin(t * 4.1 + windPhase * 1.6) * 0.025;
+        vec2 windDir = vec2(0.82, -0.57);
+        bendXz = windDir * (gust * tip * tip * min(1.5, scale) * windDamp);
 
-    if (camDist < 180.0) {
-        vec3 flowUv = (baseWorld - u_frame.flowOriginVoxel.xyz) * u_frame.flowInvExtentFlags.xyz;
-        if (all(greaterThan(flowUv, vec3(0.0))) && all(lessThan(flowUv, vec3(1.0)))) {
-            vec4 flowS = textureLod(u_flowField, flowUv, 0.0);
-            bendXz += flowS.xz * (0.03 + flowS.a * 0.08) * tip * tip * windDamp;
+        if (camDist < 180.0) {
+            vec3 flowUv = (baseWorld - u_frame.flowOriginVoxel.xyz) * u_frame.flowInvExtentFlags.xyz;
+            if (all(greaterThan(flowUv, vec3(0.0))) && all(lessThan(flowUv, vec3(1.0)))) {
+                vec4 flowS = textureLod(u_flowField, flowUv, 0.0);
+                bendXz += flowS.xz * (0.03 + flowS.a * 0.08) * tip * tip * windDamp;
+            }
         }
-    }
-    float bendLen = length(bendXz);
-    if (bendLen > 0.12) {
-        bendXz *= (0.12 / bendLen);
+        float bendLen = length(bendXz);
+        if (bendLen > 0.12) {
+            bendXz *= (0.12 / bendLen);
+        }
     }
     worldPos.xz += bendXz;
 

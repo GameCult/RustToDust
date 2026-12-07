@@ -582,9 +582,9 @@ namespace RustToDust.Core
                 HeightDelta: clampedH,
                 Roughness: 0.96f,
                 Metallic: 0.02f,
-                AlbedoR: 0.43f,
-                AlbedoG: 0.40f,
-                AlbedoB: 0.36f,
+                AlbedoR: 0.62f,
+                AlbedoG: 0.59f,
+                AlbedoB: 0.54f,
                 Dynamic: true));
         }
 
@@ -1130,7 +1130,7 @@ namespace RustToDust.Core
                 return 0f;
             }
 
-            return EvaluateBrushKernel(in b, u, r2);
+            return EvaluateBrushKernel(in b, u, v, r2, worldX, worldZ);
         }
 
         public static float EvaluateBrushHeight(in TerrainBrush b, float worldX, float worldZ)
@@ -1150,10 +1150,10 @@ namespace RustToDust.Core
                 return 0f;
             }
 
-            return EvaluateBrushKernel(in b, u, r2);
+            return EvaluateBrushKernel(in b, u, v, r2, worldX, worldZ);
         }
 
-        private static float EvaluateBrushKernel(in TerrainBrush b, float u, float r2)
+        private static float EvaluateBrushKernel(in TerrainBrush b, float u, float v, float r2, float worldX, float worldZ)
         {
             switch (b.Kind)
             {
@@ -1186,14 +1186,23 @@ namespace RustToDust.Core
                     float pitT = Math.Clamp(1f - r / 0.62f, 0f, 1f);
                     float pit = -depth * pitT * pitT * (3f - 2f * pitT);
                     float rimT = MathF.Sin(MathF.PI * Math.Clamp((r - 0.55f) / 0.45f, 0f, 1f));
-                    float rim = (0.32f * depth) * rimT * rimT;
+                    float theta = r2 > 1e-8f ? MathF.Atan2(v, u) : 0f;
+                    float rimRay = 0.80f + 0.20f * MathF.Cos(theta * 7.0f + MathF.Sin(theta * 3.0f) * 1.4f);
+                    float rim = (0.32f * depth) * rimT * rimT * rimRay;
                     return pit + rim;
                 }
                 case TerrainBrushKind.Rubble:
                 {
                     float env = 1f - r2;
                     env *= env;
-                    float mound = 0.72f + 0.28f * MathF.Cos(u * MathF.PI * 2.5f);
+                    float w1 = 0.5f + 0.5f * MathF.Cos(worldX * 2.35f + worldZ * 1.65f);
+                    float w2 = 0.5f + 0.5f * MathF.Sin(worldX * -1.85f + worldZ * 2.60f + w1 * 1.4f);
+                    float w3 = 0.5f + 0.5f * MathF.Cos(worldX * 4.10f - worldZ * 3.30f);
+                    float rockRelief = Math.Clamp(0.42f + 0.30f * w1 + 0.18f * w2 + 0.10f * w3, 0.45f, 1.0f);
+                    float tCore = Math.Clamp((r2 - 0.02f) / (0.18f - 0.02f), 0f, 1f);
+                    float centerCore = 1f - tCore * tCore * (3f - 2f * tCore);
+                    float coreTarget = MathF.Max(rockRelief, 0.78f);
+                    float mound = rockRelief + (coreTarget - rockRelief) * centerCore;
                     return b.HeightDelta * env * mound;
                 }
                 default:

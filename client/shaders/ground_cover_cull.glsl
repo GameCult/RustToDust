@@ -6,6 +6,8 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 #define CMD0_MAX_INSTANCES 49152u
 #define CMD1_FIRST_INSTANCE 49152u
 #define CMD1_MAX_INSTANCES 81920u
+#define CMD2_FIRST_INSTANCE 131072u
+#define CMD2_MAX_INSTANCES 8192u
 
 struct IndirectIndexedCommand {
     uint indexCount;
@@ -39,7 +41,7 @@ layout(set = 0, binding = 0, std140) uniform GroundCoverFrame {
 } u_frame;
 
 layout(set = 0, binding = 1, std430) buffer IndirectCmdBuffer {
-    IndirectIndexedCommand cmds[2];
+    IndirectIndexedCommand cmds[3];
 } u_indirect;
 
 layout(set = 0, binding = 2, std430) writeonly buffer InstanceBuffer {
@@ -185,6 +187,7 @@ void main() {
         if (gl_GlobalInvocationID.x == 0u) {
             u_indirect.cmds[0].instanceCount = 0u;
             u_indirect.cmds[1].instanceCount = 0u;
+            u_indirect.cmds[2].instanceCount = 0u;
         }
         return;
     }
@@ -192,6 +195,7 @@ void main() {
         if (gl_GlobalInvocationID.x == 0u) {
             u_indirect.cmds[0].instanceCount = min(u_indirect.cmds[0].instanceCount, CMD0_MAX_INSTANCES);
             u_indirect.cmds[1].instanceCount = min(u_indirect.cmds[1].instanceCount, CMD1_MAX_INSTANCES);
+            u_indirect.cmds[2].instanceCount = min(u_indirect.cmds[2].instanceCount, CMD2_MAX_INSTANCES);
         }
         return;
     }
@@ -254,11 +258,14 @@ void main() {
     float craterDelta;
     float groundY = resolveSurfaceHeight(worldXz, halfArena, isSion, hasDelta, deltaRgba, craterDelta);
 
-    // Reject shell craters and scorched zones (plus GradedTrack roadbeds on Sion via deltaRgba.a)
+    // Reject shell craters globally; scorch & delta-mask (tracks/rubble) block foliage,
+    // while positive rubble talus mounds (craterDelta > 0.15) still allow Cmd 2 scree rocks.
     if (craterDelta < -0.15) {
         return;
     }
-    if (hasDelta && (deltaRgba.b > 0.15 || (isSion && deltaRgba.a > 0.20))) {
+    bool blockedForFoliage = hasDelta && (deltaRgba.b > 0.15 || (isSion && deltaRgba.a > 0.20));
+    bool blockedForScree = hasDelta && (deltaRgba.b > 0.35 || (isSion && deltaRgba.a > 0.20 && craterDelta < 0.15));
+    if (blockedForFoliage && (ringId != 0u || blockedForScree)) {
         return;
     }
 
@@ -290,11 +297,28 @@ void main() {
     float yawRad = rndRot * 6.2831853;
 
     if (!isSion) {
-        // Desert mode: sparse dry scrub tufts only (zero green meadow)
+        // Desert mode: close 3D ironstone scree on slopes + sparse dry scrub tufts (zero green meadow)
         if (ringId != 0u) {
             return;
         }
-        if (slopeNy < 0.80 || rndKeep > 0.16) {
+        if (!blockedForScree && camDist <= 75.0 && slopeNy >= 0.32 && slopeNy < 0.88) {
+            float rndRockKeep = hash21(cellId + vec2(113.7, 59.1));
+            if (rndRockKeep < 0.24) {
+                uint rockLocal = atomicAdd(u_indirect.cmds[2].instanceCount, 1u);
+                if (rockLocal < CMD2_MAX_INSTANCES) {
+                    float rockFade = 1.0 - smoothstep(55.0, 75.0, camDist);
+                    float rockScale = mix(0.32, 0.92, rndScale) * mix(0.65, 1.0, rockFade);
+                    float rockY = groundY - (0.06 + (1.0 - slopeNy) * 0.42) * rockScale;
+                    float rockSun = smoothstep(-0.18, 0.45, dot(normal, u_frame.sunDirEnergy.xyz));
+                    GroundCoverInstance rockInst;
+                    rockInst.posScale = vec4(worldXz.x, rockY, worldXz.y, rockScale);
+                    rockInst.rotKindColor = vec4(yawRad, 7.0, rndRot, rockSun);
+                    u_instances.instances[CMD2_FIRST_INSTANCE + rockLocal] = rockInst;
+                }
+                return;
+            }
+        }
+        if (blockedForFoliage || slopeNy < 0.80 || rndKeep > 0.16) {
             return;
         }
         float distFade = 1.0 - smoothstep(125.0, 185.0, camDist);
@@ -327,20 +351,43 @@ void main() {
         }
 
         if (ringId == 0u) {
-            // Ring 1 (Cmd 0): Lush Meadow & Verge Grass (R <= 185m)
-            if (slopeNy < 0.70 || mask.g < 0.25) {
+            // Ring 1 (Cmd 2): Close-in 3D angular Valais limestone scree chunks on rocky/sloped terrain
+            if (!blockedForScree && camDist <= 75.0 && slopeNy >= 0.32 && (mask.r > 0.22 || slopeNy < 0.80 || craterDelta > 0.15)) {
+                float rndRockKeep = hash21(cellId + vec2(113.7, 59.1));
+                if (rndRockKeep < 0.24) {
+                    uint rockLocal = atomicAdd(u_indirect.cmds[2].instanceCount, 1u);
+                    if (rockLocal < CMD2_MAX_INSTANCES) {
+                        float rockFade = 1.0 - smoothstep(55.0, 75.0, camDist);
+                        float rockScale = mix(0.30, 0.92, rndScale) * mix(0.65, 1.0, rockFade);
+                        float rockY = groundY - (0.06 + (1.0 - slopeNy) * 0.42) * rockScale;
+                        float rockSun = smoothstep(-0.18, 0.45, dot(normal, u_frame.sunDirEnergy.xyz));
+                        GroundCoverInstance rockInst;
+                        rockInst.posScale = vec4(worldXz.x, rockY, worldXz.y, rockScale);
+                        rockInst.rotKindColor = vec4(yawRad, 6.0, rndRot, rockSun);
+                        u_instances.instances[CMD2_FIRST_INSTANCE + rockLocal] = rockInst;
+                    }
+                    return;
+                }
+            }
+
+            // Ring 1 (Cmd 0): Lush Meadow, Verge & Rocky Crevice Grass (R <= 185m)
+            if (blockedForFoliage || slopeNy < 0.45 || mask.g < 0.18) {
                 return;
             }
-            float keepProb = mix(1.0, 0.42, smoothstep(95.0, 185.0, camDist)) * u_push.ringExtents.z;
+            float slopeKeep = mix(0.22, 1.0, smoothstep(0.45, 0.72, slopeNy));
+            float keepProb = mix(1.0, 0.42, smoothstep(95.0, 185.0, camDist)) * slopeKeep * u_push.ringExtents.z;
             if (rndKeep > keepProb) {
                 return;
             }
             float edgeTaper = mix(1.0, 0.58, smoothstep(155.0, 185.0, camDist));
+            float slopeScale = mix(mix(0.68, 1.05, rndScale), mix(0.84, 1.44, rndScale), smoothstep(0.45, 0.70, slopeNy));
             biomeKind = 0.0;
-            finalScale = u_push.ringExtents.y * mix(0.84, 1.44, rndScale) * mix(1.0, 1.28, smoothstep(75.0, 165.0, camDist)) * edgeTaper;
+            finalScale = u_push.ringExtents.y * slopeScale * mix(1.0, 1.28, smoothstep(75.0, 165.0, camDist)) * edgeTaper;
+            // Extra slope sink (vertex shader adds base 0.03m) so cliff-shelf tufts hug steep rock without floating
+            groundY -= (1.0 - slopeNy) * 0.14;
         } else {
             // Ring 2 (<= 600m) and Ring 3 (540..1350m) -> Cmd 1
-            if (slopeNy < 0.38) {
+            if (slopeNy < 0.34) {
                 return;
             }
             float ringBlend = (ringId == 1u)
@@ -354,7 +401,7 @@ void main() {
             // (3) Terraced Vineyards (south-facing Clavau & north-bank slopes)
             bool isVineyardZone = (mask.g > 0.48 && mask.r < 0.30 && normal.z > 0.07 && groundY >= 12.0 && groundY <= 270.0 && slopeNy >= 0.70 && slopeNy <= 0.985);
             // (1) Rocky Cliff Scrub (Valere / Tourbillon / Mont d'Orge ledges)
-            bool isCliffScrub = (mask.r > 0.32 && slopeNy >= 0.38 && slopeNy <= 0.88);
+            bool isCliffScrub = (mask.r > 0.22 && slopeNy >= 0.34 && slopeNy <= 0.90);
             // (4) Highway & Riverbank Shrub Embankments
             bool isEmbankment = (slopeNy >= 0.55 && slopeNy <= 0.85 && mask.g > 0.45);
             // (2) Woodland Understory

@@ -27,27 +27,33 @@ public sealed class GroundCoverLayoutTests
     }
 
     [Fact]
-    public void IndirectCommandsAndBuffers_HaveZeroOverlap_BetweenCmd0AndCmd1()
+    public void IndirectCommandsAndBuffers_HaveZeroOverlap_BetweenCmd0Cmd1AndCmd2()
     {
         Assert.True(GroundCoverLayout.ValidateNonOverlappingLayout());
-        Assert.Equal(131_072, GroundCoverLayout.MaxVisibleInstances);
+        Assert.Equal(139_264, GroundCoverLayout.MaxVisibleInstances);
+        Assert.Equal(8_192, GroundCoverLayout.Cmd2MaxInstances);
+        Assert.Equal(3, GroundCoverLayout.IndirectCommandCount);
+        Assert.Equal(60, GroundCoverLayout.IndirectBufferBytes);
         Assert.Equal(
             GroundCoverLayout.MaxVisibleInstances,
-            GroundCoverLayout.Cmd0MaxInstances + GroundCoverLayout.Cmd1MaxInstances);
+            GroundCoverLayout.Cmd0MaxInstances + GroundCoverLayout.Cmd1MaxInstances + GroundCoverLayout.Cmd2MaxInstances);
 
         Assert.Equal(0, GroundCoverLayout.Cmd0FirstInstance);
         Assert.Equal(GroundCoverLayout.Cmd0MaxInstances, GroundCoverLayout.Cmd1FirstInstance);
+        Assert.Equal(GroundCoverLayout.Cmd1FirstInstance + GroundCoverLayout.Cmd1MaxInstances, GroundCoverLayout.Cmd2FirstInstance);
         Assert.Equal(416, GroundCoverLayout.FrameUboBytes);
         Assert.Equal(4, GroundCoverLayout.DeltaNeighborhoodCount);
 
         byte[] raw = GroundCoverLayout.BuildInitialIndirectBufferBytes();
         Assert.Equal(GroundCoverLayout.IndirectBufferBytes, raw.Length);
-        Assert.Equal(40, raw.Length);
+        Assert.Equal(60, raw.Length);
 
         var cmd0 = MemoryMarshal.Read<GroundCoverLayout.IndirectIndexedCommand>(
             raw.AsSpan(0, GroundCoverLayout.IndirectCommandStrideBytes));
         var cmd1 = MemoryMarshal.Read<GroundCoverLayout.IndirectIndexedCommand>(
             raw.AsSpan(GroundCoverLayout.IndirectCommandStrideBytes, GroundCoverLayout.IndirectCommandStrideBytes));
+        var cmd2 = MemoryMarshal.Read<GroundCoverLayout.IndirectIndexedCommand>(
+            raw.AsSpan(GroundCoverLayout.IndirectCommandStrideBytes * 2, GroundCoverLayout.IndirectCommandStrideBytes));
 
         Assert.Equal((uint)GroundCoverLayout.Cmd0IndexCount, cmd0.IndexCount);
         Assert.Equal(0u, cmd0.InstanceCount);
@@ -61,10 +67,21 @@ public sealed class GroundCoverLayoutTests
         Assert.Equal(GroundCoverLayout.Cmd1VertexOffset, cmd1.VertexOffset);
         Assert.Equal((uint)GroundCoverLayout.Cmd1FirstInstance, cmd1.FirstInstance);
 
+        Assert.Equal((uint)GroundCoverLayout.Cmd2IndexCount, cmd2.IndexCount);
+        Assert.Equal(0u, cmd2.InstanceCount);
+        Assert.Equal((uint)GroundCoverLayout.Cmd2FirstIndex, cmd2.FirstIndex);
+        Assert.Equal(GroundCoverLayout.Cmd2VertexOffset, cmd2.VertexOffset);
+        Assert.Equal((uint)GroundCoverLayout.Cmd2FirstInstance, cmd2.FirstInstance);
+
         Assert.True(cmd0.FirstIndex + cmd0.IndexCount <= cmd1.FirstIndex);
+        Assert.True(cmd1.FirstIndex + cmd1.IndexCount <= cmd2.FirstIndex);
+        Assert.True(cmd2.FirstIndex + cmd2.IndexCount <= GroundCoverLayout.TotalIndexCount);
         Assert.True(cmd0.VertexOffset + GroundCoverLayout.Cmd0VertexCount <= cmd1.VertexOffset);
+        Assert.True(cmd1.VertexOffset + GroundCoverLayout.Cmd1VertexCount <= cmd2.VertexOffset);
+        Assert.True(cmd2.VertexOffset + GroundCoverLayout.Cmd2VertexCount <= GroundCoverLayout.TotalVertexCount);
         Assert.True(cmd0.FirstInstance + GroundCoverLayout.Cmd0MaxInstances <= cmd1.FirstInstance);
-        Assert.True(cmd1.FirstInstance + GroundCoverLayout.Cmd1MaxInstances <= GroundCoverLayout.MaxVisibleInstances);
+        Assert.True(cmd1.FirstInstance + GroundCoverLayout.Cmd1MaxInstances <= cmd2.FirstInstance);
+        Assert.True(cmd2.FirstInstance + GroundCoverLayout.Cmd2MaxInstances <= GroundCoverLayout.MaxVisibleInstances);
 
         Assert.Equal(0, GroundCoverLayout.FrameUboBytes % 16);
         Assert.Equal(0, GroundCoverLayout.CullPushConstantBytes % 16);
