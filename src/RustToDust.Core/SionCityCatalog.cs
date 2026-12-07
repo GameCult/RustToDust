@@ -1731,6 +1731,8 @@ namespace RustToDust.Core
 
             var topo = catalog.GetConstructiveTopology(buildingId);
             float bldgTerrainY = catalog._buildings[buildingId].GroundY + 4.0f;
+            var zoneMatClass = catalog._zones[catalog._buildings[buildingId].FirstZoneIndex + zoneIndex].MaterialClass;
+            bool hasLimeMortar = ConstructiveMaterialProfile.ForClass(zoneMatClass).HasLimeMortar;
 
             // 2. For each segment with decomposed cells: emit intact prisms + surviving WallCell / FramedWindowUnit geometry
             Span<Vector2> intactPoly = stackalloc Vector2[8];
@@ -1842,21 +1844,24 @@ namespace RustToDust.Core
                             }
                         }
 
-                        // Trimmed chaux mortar boxes strictly for surviving bonded pairs (!IsMissing(a) && !IsMissing(b))
-                        var bonds = recipe.Bonds;
-                        for (int bi = 0; bi < bonds.Length; bi++)
+                        // Trimmed chaux mortar boxes strictly for mortar-bearing walls (FortressStone & Masonry)
+                        if (hasLimeMortar)
                         {
-                            ref readonly var bond = ref bonds[bi];
-                            if (cell!.IsMissing(bond.NodeA) || cell.IsMissing(bond.NodeB))
+                            var bonds = recipe.Bonds;
+                            for (int bi = 0; bi < bonds.Length; bi++)
                             {
-                                continue;
-                            }
-                            recipe.GetAdaptedMortarDepthRange(in bond, seg.WallThicknessM, out float md0, out float md1);
-                            if (seg.TryClipMortarBox(bond.MortarMinLocal, bond.MortarMaxLocal, md0, md1, cu, cv, recipe.CellWidthM, recipe.CellHeightM,
-                                out float mu0, out float mu1, out float my0, out float my1, out float mcd0, out float mcd1) &&
-                                ConstructiveGeometryKernel.TryClipUAgainstActiveQuoins(in seg, quoinMinActive, quoinMaxActive, ref mu0, ref mu1))
-                            {
-                                EmitCollisionBox(in seg, mu0, mu1, my0, my1, mcd0, mcd1, outVerts, outIndices);
+                                ref readonly var bond = ref bonds[bi];
+                                if (cell!.IsMissing(bond.NodeA) || cell.IsMissing(bond.NodeB))
+                                {
+                                    continue;
+                                }
+                                recipe.GetAdaptedMortarDepthRange(in bond, seg.WallThicknessM, out float md0, out float md1);
+                                if (seg.TryClipMortarBox(bond.MortarMinLocal, bond.MortarMaxLocal, md0, md1, cu, cv, recipe.CellWidthM, recipe.CellHeightM,
+                                    out float mu0, out float mu1, out float my0, out float my1, out float mcd0, out float mcd1) &&
+                                    ConstructiveGeometryKernel.TryClipUAgainstActiveQuoins(in seg, quoinMinActive, quoinMaxActive, ref mu0, ref mu1, minWidthM: 0.004f))
+                                {
+                                    EmitCollisionBox(in seg, mu0, mu1, my0, my1, mcd0, mcd1, outVerts, outIndices);
+                                }
                             }
                         }
 

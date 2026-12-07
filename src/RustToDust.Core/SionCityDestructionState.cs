@@ -1888,6 +1888,9 @@ namespace RustToDust.Core
             var rayDir = new Vector3(dx, dy, dz);
             var topo = _catalog.GetConstructiveTopology(buildingId);
             float bldgTerrainY = _catalog.Buildings[buildingId].GroundY + 4.0f;
+            var bldgZones = _catalog.GetZonesForBuilding(buildingId);
+            bool hasLimeMortar = zoneIndex < bldgZones.Length &&
+                ConstructiveMaterialProfile.ForClass(bldgZones[zoneIndex].MaterialClass).HasLimeMortar;
             Span<Vector2> intactPoly = stackalloc Vector2[8];
             Span<ConstructiveLocalBox> winBoxes = stackalloc ConstructiveLocalBox[ConstructiveKitCatalog.FramedWindowPrimitiveCount];
             for (int si = 0; si < segments.Length; si++)
@@ -1998,19 +2001,22 @@ namespace RustToDust.Core
                             }
                         }
 
-                        var bonds = recipe.Bonds;
-                        for (int bi = 0; bi < bonds.Length; bi++)
+                        if (hasLimeMortar)
                         {
-                            ref readonly var bond = ref bonds[bi];
-                            if (cell!.IsMissing(bond.NodeA) || cell.IsMissing(bond.NodeB)) continue;
-                            recipe.GetAdaptedMortarDepthRange(in bond, seg.WallThicknessM, out float md0, out float md1);
-                            if (seg.TryClipMortarBox(bond.MortarMinLocal, bond.MortarMaxLocal, md0, md1, cu, cv, recipe.CellWidthM, recipe.CellHeightM,
-                                out float mu0, out float mu1, out float my0, out float my1, out float mcd0, out float mcd1) &&
-                                ConstructiveGeometryKernel.TryClipUAgainstActiveQuoins(in seg, quoinMinActive, quoinMaxActive, ref mu0, ref mu1) &&
-                                RayIntersectsLocalBox(lu, ly, ld, dlu, dly, dld, bestDist, mu0, mu1, my0, my1, mcd0, mcd1, out float boxT))
+                            var bonds = recipe.Bonds;
+                            for (int bi = 0; bi < bonds.Length; bi++)
                             {
-                                if (!findClosest) { fastHitT = boxT; return true; }
-                                if (boxT < bestDist) { bestDist = boxT; hitAny = true; }
+                                ref readonly var bond = ref bonds[bi];
+                                if (cell!.IsMissing(bond.NodeA) || cell.IsMissing(bond.NodeB)) continue;
+                                recipe.GetAdaptedMortarDepthRange(in bond, seg.WallThicknessM, out float md0, out float md1);
+                                if (seg.TryClipMortarBox(bond.MortarMinLocal, bond.MortarMaxLocal, md0, md1, cu, cv, recipe.CellWidthM, recipe.CellHeightM,
+                                    out float mu0, out float mu1, out float my0, out float my1, out float mcd0, out float mcd1) &&
+                                    ConstructiveGeometryKernel.TryClipUAgainstActiveQuoins(in seg, quoinMinActive, quoinMaxActive, ref mu0, ref mu1, minWidthM: 0.004f) &&
+                                    RayIntersectsLocalBox(lu, ly, ld, dlu, dly, dld, bestDist, mu0, mu1, my0, my1, mcd0, mcd1, out float boxT))
+                                {
+                                    if (!findClosest) { fastHitT = boxT; return true; }
+                                    if (boxT < bestDist) { bestDist = boxT; hitAny = true; }
+                                }
                             }
                         }
 

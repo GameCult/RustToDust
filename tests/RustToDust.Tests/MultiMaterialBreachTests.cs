@@ -707,4 +707,136 @@ public sealed class MultiMaterialBreachTests
             Assert.True(intactOk, intactReason);
         }
     }
+
+    [Fact]
+    public void MortarlessWalls_ConcreteAndSteel_EmitZeroMortarBoxesInCollisionAndRaycast_WhileFortressStoneRetainsMortar()
+    {
+        using var session = CreateSionSession();
+        var city = session.State.SionCity!;
+        var recipe = WallAssemblyRecipe.LoadValereOrThrow();
+
+        static (int BondIdx, short Cu, short Cv, Vector3 RayOut, Vector3 RayIn) FindBondTestSite(
+            WallAssemblyRecipe r, in WallBaySegment s)
+        {
+            s.GetCellRange(r.CellWidthM, r.CellHeightM, out short minCu, out short maxCu, out short minCv, out short maxCv);
+            short cu = (short)((minCu + maxCu) / 2);
+            short cv = (short)((minCv + maxCv) / 2);
+            for (int bi = 0; bi < r.Bonds.Length; bi++)
+            {
+                ref readonly var bond = ref r.Bonds[bi];
+                if (bond.InterfaceKind == WallBondKind.BlocageCore) continue;
+                if (!s.TryClipPrimitive(r, bond.NodeA, cu, cv, out float au0, out float au1, out float ay0, out float ay1, out float ad0, out float ad1) ||
+                    !s.TryClipPrimitive(r, bond.NodeB, cu, cv, out float bu0, out float bu1, out float by0, out float by1, out float bd0, out float bd1))
+                {
+                    continue;
+                }
+                r.GetAdaptedMortarDepthRange(in bond, s.WallThicknessM, out float md0, out float md1);
+                if (!s.TryClipMortarBox(bond.MortarMinLocal, bond.MortarMaxLocal, md0, md1, cu, cv, r.CellWidthM, r.CellHeightM,
+                    out float mu0, out float mu1, out float my0, out float my1, out float mcd0, out float mcd1))
+                {
+                    continue;
+                }
+                float muMid = 0.5f * (mu0 + mu1);
+                float myMid = 0.5f * (my0 + my1);
+                bool insideA = muMid >= au0 - 0.002f && muMid <= au1 + 0.002f && myMid >= ay0 - 0.002f && myMid <= ay1 + 0.002f;
+                bool insideB = muMid >= bu0 - 0.002f && muMid <= bu1 + 0.002f && myMid >= by0 - 0.002f && myMid <= by1 + 0.002f;
+                if (!insideA && !insideB && mcd1 > mcd0 + 0.005f)
+                {
+                    return (bi, cu, cv,
+                        s.LocalToWorld(muMid, myMid, +0.4f),
+                        s.LocalToWorld(muMid, myMid, -(s.WallThicknessM + 0.4f)));
+                }
+            }
+            throw new InvalidOperationException("Expected at least one non-overlapping mortar joint between two bonded blocks.");
+        }
+
+        static (ulong Lo, ulong Hi) MaskAllExcept(int primCount, params int[] keep)
+        {
+            ulong lo = 0UL, hi = 0UL;
+            for (int pid = 0; pid < primCount; pid++)
+            {
+                bool keepPid = false;
+                for (int k = 0; k < keep.Length; k++)
+                {
+                    if (keep[k] == pid) { keepPid = true; break; }
+                }
+                if (keepPid) continue;
+                if (pid < 64) lo |= 1UL << pid;
+                else hi |= 1UL << (pid - 64);
+            }
+            return (lo, hi & WallCellState.HighMaskBits);
+        }
+
+        static int MeasureSinglePairTriDelta(
+            SionCityDestructionState cityState,
+            WallAssemblyRecipe r,
+            in CgaBuildingMeta bldg,
+            byte zIdx,
+            in WallBaySegment seg,
+            out Vector3 rOut,
+            out Vector3 rIn,
+            out string diag)
+        {
+            var (bi, cu, cv, rayOut, rayIn) = FindBondTestSite(r, in seg);
+            rOut = rayOut;
+            rIn = rayIn;
+            ref readonly var bond = ref r.Bonds[bi];
+            var key = new WallCellKey(bldg.BuildingId, zIdx, seg.SegIndex, cu, cv);
+            var verts = new List<Vector3>(2048);
+            var idxs = new List<int>(4096);
+
+            var (lo0, hi0) = MaskAllExcept(r.Primitives.Length);
+            cityState.ApplyWallCellMissingMask(in key, lo0, hi0);
+            cityState.Catalog.BuildTileCollisionMesh(bldg.Tx, bldg.Tz, _ => 0UL, verts, idxs, cityState);
+            int tris0 = idxs.Count / 3;
+
+            var (loA, hiA) = MaskAllExcept(r.Primitives.Length, bond.NodeA);
+            Assert.True(cityState.ApplyWallCellMissingMask(in key, loA, hiA));
+            cityState.Catalog.BuildTileCollisionMesh(bldg.Tx, bldg.Tz, _ => 0UL, verts, idxs, cityState);
+            int trisA = idxs.Count / 3;
+
+            var (loAB, hiAB) = MaskAllExcept(r.Primitives.Length, bond.NodeA, bond.NodeB);
+            Assert.True(cityState.ApplyWallCellMissingMask(in key, loAB, hiAB));
+            cityState.Catalog.BuildTileCollisionMesh(bldg.Tx, bldg.Tz, _ => 0UL, verts, idxs, cityState);
+            int trisAB = idxs.Count / 3;
+
+            bool rayHit = cityState.TryRaycastBuildings(rOut.X, rOut.Y, rOut.Z,
+                Vector3.Normalize(rIn - rOut).X, Vector3.Normalize(rIn - rOut).Y, Vector3.Normalize(rIn - rOut).Z,
+                Vector3.Distance(rOut, rIn), out float rayT);
+            var mat = cityState.Catalog.GetZonesForBuilding(bldg.BuildingId)[zIdx].MaterialClass;
+            diag = $"bldg={bldg.BuildingId} z={zIdx} mat={mat} seg={seg.SegIndex} cu={cu} cv={cv} bi={bi} tris0={tris0} trisA={trisA} trisAB={trisAB} rayHit={rayHit}@{rayT:F3}";
+            return trisAB - trisA;
+        }
+
+        // 1. Concrete (mortarless): adding NodeB emits ONLY 12 tris (NodeB box, 0 mortar boxes) and ray through mortar gap passes
+        Assert.True(TryFindSolidWallBayForMaterial(
+            session, CgaMaterialClass.Concrete, requiredMicroZone: null, excludeOldTownAndFortress: true, minZoneHp: 1200f,
+            out var concBldg, out byte concZone, out var concSeg, out _));
+        int concDelta = MeasureSinglePairTriDelta(city, recipe, in concBldg, concZone, in concSeg, out var concOut, out var concIn, out string concDiag);
+        Assert.True(concDelta == 12, $"Concrete expected 12, got {concDelta}: {concDiag}");
+        Vector3 concDir = Vector3.Normalize(concIn - concOut);
+        Assert.False(city.TryRaycastBuildings(concOut.X, concOut.Y, concOut.Z, concDir.X, concDir.Y, concDir.Z, Vector3.Distance(concOut, concIn), out _),
+            "Expected mortarless Concrete joint gap NOT to collide in Core RaycastDecomposedZone.");
+        city.RepairAll();
+
+        // 2. Steel (mortarless): adding NodeB emits ONLY 12 tris (0 mortar boxes) and ray through mortar gap passes
+        Assert.True(TryFindSolidWallBayForMaterial(
+            session, CgaMaterialClass.Steel, requiredMicroZone: CgaMicroZone.Ronquoz, excludeOldTownAndFortress: true, minZoneHp: 800f,
+            out var steelBldg, out byte steelZone, out var steelSeg, out _));
+        int steelDelta = MeasureSinglePairTriDelta(city, recipe, in steelBldg, steelZone, in steelSeg, out var steelOut, out var steelIn, out string steelDiag);
+        Assert.True(steelDelta == 12, $"Steel expected 12, got {steelDelta}: {steelDiag}");
+        Vector3 steelDir = Vector3.Normalize(steelIn - steelOut);
+        Assert.False(city.TryRaycastBuildings(steelOut.X, steelOut.Y, steelOut.Z, steelDir.X, steelDir.Y, steelDir.Z, Vector3.Distance(steelOut, steelIn), out _),
+            "Expected mortarless Steel joint gap NOT to collide in Core RaycastDecomposedZone.");
+        city.RepairAll();
+
+        // 3. FortressStone (Valere, HasLimeMortar=true): adding NodeB emits >= 24 tris (NodeB + mortar bond box) and ray hits mortar
+        var valereBldg = city.Catalog.Buildings[451];
+        var valereSeg = city.Catalog.GetFortressWallSegments(451, 11)[0];
+        int valereDelta = MeasureSinglePairTriDelta(city, recipe, in valereBldg, 11, in valereSeg, out var valOut, out var valIn, out string valDiag);
+        Assert.True(valereDelta >= 24, $"Expected FortressStone to emit NodeB + mortar bond box (>= 24 tris), got {valereDelta}: {valDiag}");
+        Vector3 valDir = Vector3.Normalize(valIn - valOut);
+        Assert.True(city.TryRaycastBuildings(valOut.X, valOut.Y, valOut.Z, valDir.X, valDir.Y, valDir.Z, Vector3.Distance(valOut, valIn), out _),
+            "Expected FortressStone mortar bond box to collide in Core RaycastDecomposedZone.");
+    }
 }

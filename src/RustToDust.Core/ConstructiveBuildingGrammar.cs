@@ -940,7 +940,8 @@ public static class ConstructiveGeometryKernel
         bool quoinMinActive,
         bool quoinMaxActive,
         ref float u0,
-        ref float u1)
+        ref float u1,
+        float minWidthM = 0.04f)
     {
         if (quoinMinActive)
         {
@@ -987,7 +988,7 @@ public static class ConstructiveGeometryKernel
                 }
             }
         }
-        return (u1 - u0) >= 0.04f;
+        return (u1 - u0) >= minWidthM;
     }
 
     /// <summary>

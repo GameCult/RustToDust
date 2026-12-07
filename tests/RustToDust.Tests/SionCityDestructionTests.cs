@@ -740,14 +740,16 @@ namespace RustToDust.Tests
             {
                 // Cut 18b-2b: SabotSlugCannon breached the impacted cell on bldg=13's overhanging wing, so
                 // Core & Box3D agree at the breach while an adjacent intact overhang ray in (7,9) hits owner tile (8,9).
+                if (checkHit.Hit)
+                {
+                    Assert.Equal(expectedOwnerStableId, checkHit.StableId);
+                }
                 bool coreBlockedAtImpact = !session.HasLineOfSight(outside.X, outside.Y, outside.Z, targetWing.X, targetWing.Y, targetWing.Z);
                 Assert.Equal(coreBlockedAtImpact, checkHit.Hit);
-                if (foundAltShot)
-                {
-                    var altHit = session.CastWorldRayClosest(intactAltOutside, intactAltTarget - intactAltOutside);
-                    Assert.True(altHit.Hit && altHit.StableId == expectedOwnerStableId,
-                        $"Expected intact Box3D ray in (7,9) to hit owner tile (8,9) StableId={expectedOwnerStableId}, got Hit={altHit.Hit} StableId={altHit.StableId}");
-                }
+                Assert.True(foundAltShot, "Expected an intact secondary overhang ray in (7,9) into bldg=13 >= 6m from impact.");
+                var altHit = session.CastWorldRayClosest(intactAltOutside, intactAltTarget - intactAltOutside);
+                Assert.True(altHit.Hit && altHit.StableId == expectedOwnerStableId,
+                    $"Expected intact Box3D ray in (7,9) to hit owner tile (8,9) StableId={expectedOwnerStableId}, got Hit={altHit.Hit} StableId={altHit.StableId}");
             }
             else
             {
