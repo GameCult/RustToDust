@@ -1099,7 +1099,14 @@ public partial class WorldCityRenderer : Node3D
                             {
                                 // Clear intact slab triangles; emit intact quadrants as patch boxes while decomposed quadrants render via FortressBreachRenderer
                                 Array.Clear(entry.LiveIndexBytes, byteOff, byteLen);
-                                Color slabColor = new Color(z / 255f, 8f / 255f, 1f, bh.LocalSlot / 255f);
+                                int slabPal = bldgZones[z].MaterialClass switch
+                                {
+                                    CgaMaterialClass.FortressStone => 1,
+                                    CgaMaterialClass.Steel => 9,
+                                    CgaMaterialClass.TimberOrGlass => 14,
+                                    _ => 8,
+                                };
+                                Color slabColor = new Color(z / 255f, slabPal / 255f, 1f, bh.LocalSlot / 255f);
                                 EmitIntactFloorSlabQuadPatches(
                                     destruction!, bh.BuildingId, (byte)z, in bldgZones[z], slabColor,
                                     patchPos!, patchNorm!, patchUv!, patchCol!, patchIdx!);
@@ -1129,9 +1136,18 @@ public partial class WorldCityRenderer : Node3D
                                         }
                                     }
 
-                                    // Representative primary wall palette color (preserves FortressStone, OldTown crepis, sandstone, etc.)
-                                    Color zoneColor = new Color(z / 255f, 1f / 255f, 1f, bh.LocalSlot / 255f);
-                                    int baseWallPal = 1;
+                                    // Representative primary wall palette color across all CgaMaterialClasses city-wide
+                                    CgaMaterialClass zoneMat = z < bldgZones.Length ? bldgZones[z].MaterialClass : CgaMaterialClass.Masonry;
+                                    int defaultPal = zoneMat switch
+                                    {
+                                        CgaMaterialClass.FortressStone => 1,
+                                        CgaMaterialClass.Concrete => 8,
+                                        CgaMaterialClass.Steel => 9,
+                                        CgaMaterialClass.TimberOrGlass => 14,
+                                        _ => 3,
+                                    };
+                                    Color zoneColor = new Color(z / 255f, defaultPal / 255f, 1f, bh.LocalSlot / 255f);
+                                    int baseWallPal = defaultPal;
                                     bool pickedWallColor = false;
                                     for (int k = 0; k < iCnt; k++)
                                     {
@@ -1139,7 +1155,9 @@ public partial class WorldCityRenderer : Node3D
                                         var vc = unpacked.ColorsRgba[vi];
                                         int rawG = (int)MathF.Round(vc.Y * 255f);
                                         int pal = rawG & 31;
-                                        if (pal == 1 || (pal >= 2 && pal <= 9) || pal == 25 || pal == 26)
+                                        if (pal == 0 || pal == 1 || (pal >= 2 && pal <= 10) ||
+                                            (pal >= 12 && pal <= 14) || pal == 18 || pal == 19 ||
+                                            pal == 20 || pal == 23 || pal == 24 || pal == 25 || pal == 26)
                                         {
                                             baseWallPal = pal;
                                             zoneColor = new Color(vc.X, pal / 255f, MathF.Max(vc.Z, 0.90f), vc.W);
@@ -1150,7 +1168,11 @@ public partial class WorldCityRenderer : Node3D
                                     if (!pickedWallColor && iCnt > 0)
                                     {
                                         var vc0 = unpacked.ColorsRgba[unpacked.CwBldgRelativeIndices[srcICursor]];
-                                        baseWallPal = (int)MathF.Round(vc0.Y * 255f) & 31;
+                                        int pal0 = (int)MathF.Round(vc0.Y * 255f) & 31;
+                                        if (pal0 != 11 && pal0 != 15 && pal0 != 16 && pal0 != 17 && pal0 != 21 && pal0 != 28)
+                                        {
+                                            baseWallPal = pal0;
+                                        }
                                         zoneColor = new Color(vc0.X, baseWallPal / 255f, MathF.Max(vc0.Z, 0.90f), vc0.W);
                                     }
                                     bool hasGeoWinOpenings = z < bldgZones.Length && bldgZones[z].HasWindowOpenings;
