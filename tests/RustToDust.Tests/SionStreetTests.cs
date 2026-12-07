@@ -367,7 +367,7 @@ namespace RustToDust.Tests
                 ("Gare SBB", -415f, -390f, 512f, 536f),
                 ("Route d'Herens (783.8,-824.5)", 770f, 805f, -838f, -810f),
                 ("Route d'Herens (827.6,-800.9)", 815f, 840f, -815f, -785f),
-                ("Tile(14,5) (1280,-429.4)", 1270f, 1295f, -440f, -415f),
+                ("Tile(14,5) (1280,-429.4)", 1273f, 1295f, -435f, -415f),
             })
             {
                 var decks = CollectDecks(x0, x1, z0, z1);
