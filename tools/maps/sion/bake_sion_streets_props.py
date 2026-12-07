@@ -549,25 +549,33 @@ def _emit_quad_oriented(tb: TileStreetBuilder, p00: np.ndarray, p10: np.ndarray,
 
 def _seg_outward_normal(
     p0: np.ndarray, p1: np.ndarray, approx_out_x: float, approx_out_z: float,
-    interior_mid: tuple[float, float] | None = None,
+    ref_pt: tuple[float, float] | None = None,
+    ref_pt2: tuple[float, float] | None = None,
 ) -> tuple[float, float, float, float]:
-    """Return (tx, tz, nx, nz) where (tx, tz) is unit tangent p0->p1 and (nx, nz) is perpendicular outward normal."""
+    """Return (tx, tz, nx, nz) where (tx, tz) is unit tangent p0->p1 and (nx, nz) points to the opposite half-plane from ref_pt."""
     dx = float(p1[0] - p0[0])
     dz = float(p1[2] - p0[2])
     seg_len = math.hypot(dx, dz)
-    ref_x, ref_z = approx_out_x, approx_out_z
-    if interior_mid is not None:
-        vx = 0.5 * (float(p0[0]) + float(p1[0])) - float(interior_mid[0])
-        vz = 0.5 * (float(p0[2]) + float(p1[2])) - float(interior_mid[1])
-        if vx * vx + vz * vz > 1e-10:
-            ref_x, ref_z = vx, vz
     if seg_len <= 1e-8:
-        nl = max(1e-9, math.hypot(ref_x, ref_z))
-        nx, nz = ref_x / nl, ref_z / nl
+        nl = max(1e-9, math.hypot(approx_out_x, approx_out_z))
+        nx, nz = approx_out_x / nl, approx_out_z / nl
         return -nz, nx, nx, nz
     tx, tz = dx / seg_len, dz / seg_len
     nx, nz = -tz, tx
-    if nx * ref_x + nz * ref_z < 0.0:
+    flipped = False
+    if ref_pt is not None:
+        d0 = (float(ref_pt[0]) - float(p0[0])) * nx + (float(ref_pt[1]) - float(p0[2])) * nz
+        if abs(d0) >= 1e-6:
+            if d0 > 0.0:
+                nx, nz = -nx, -nz
+            flipped = True
+        elif ref_pt2 is not None:
+            d1 = (float(ref_pt2[0]) - float(p0[0])) * nx + (float(ref_pt2[1]) - float(p0[2])) * nz
+            if abs(d1) >= 1e-6:
+                if d1 > 0.0:
+                    nx, nz = -nx, -nz
+                flipped = True
+    if not flipped and nx * approx_out_x + nz * approx_out_z < 0.0:
         nx, nz = -nx, -nz
     return tx, tz, nx, nz
 
@@ -630,12 +638,13 @@ def _emit_outer_skirt_seg(
     surf: int, hw_dm: int,
     ao_top: int, ao_bot: int,
     overpass0: bool = False, overpass1: bool = False,
-    interior_mid: tuple[float, float] | None = None,
+    ref_pt: tuple[float, float] | None = None,
+    ref_pt2: tuple[float, float] | None = None,
 ) -> None:
     """Emit outer skirt quad dropping outward along segment normal so bot never crosses or tilts inward."""
     if math.hypot(float(top1[0] - top0[0]), float(top1[2] - top0[2])) < 0.05:
         return
-    _, _, nx, nz = _seg_outward_normal(top0, top1, approx_out_x, approx_out_z, interior_mid=interior_mid)
+    _, _, nx, nz = _seg_outward_normal(top0, top1, approx_out_x, approx_out_z, ref_pt=ref_pt, ref_pt2=ref_pt2)
     bx0, bz0 = float(top0[0]) + nx * bevel, float(top0[2]) + nz * bevel
     bx1, bz1 = float(top1[0]) + nx * bevel, float(top1[2]) + nz * bevel
     if hm is not None and not overpass0:
@@ -1463,7 +1472,8 @@ def _emit_curved_curb_sw(
                             float(sn0_u[0] + sn1_u[0]), float(sn0_u[1] + sn1_u[1]),
                             0.14, su0, su1, v_out, v_out + 0.14, SURF_SIDEWALK_GRANITE, hw_dm,
                             ao_top=215, ao_bot=155,
-                            interior_mid=(0.5 * float(sc0_s[0] + sc1_s[0]), 0.5 * float(sc0_s[2] + sc1_s[2])),
+                            ref_pt=(float(sc0_s[0]), float(sc0_s[2])),
+                            ref_pt2=(float(sc1_s[0]), float(sc1_s[2])),
                         )
             else:
                 in0 = p0 - n0 * 0.5
@@ -1473,7 +1483,8 @@ def _emit_curved_curb_sw(
                     float(n0[0] + n1[0]), float(n0[1] + n1[1]),
                     0.18, u0, u1, ref_hw, ref_hw + 0.18, road_surf, hw_dm,
                     ao_top=205, ao_bot=155,
-                    interior_mid=(0.5 * float(in0[0] + in1[0]), 0.5 * float(in0[1] + in1[1])),
+                    ref_pt=(float(in0[0]), float(in0[1])),
+                    ref_pt2=(float(in1[0]), float(in1[1])),
                 )
 
 
@@ -4205,12 +4216,15 @@ def _emit_variable_miter_strip(
                             sk_u1 = su0 + (su1 - su0) * skt1
                             ssc0 = sc0 + (sc1 - sc0) * skt0
                             ssc1 = sc0 + (sc1 - sc0) * skt1
+                            ref0_sw = ssc0 if is_right else ssc1
+                            ref1_sw = ssc1 if is_right else ssc0
                             _emit_outer_skirt_seg(
                                 tb_s, hm, sso0, sso1, is_right,
                                 sgn * float(sk_nr0_u[0] + sk_nr1_u[0]), sgn * float(sk_nr0_u[1] + sk_nr1_u[1]),
                                 0.14, sk_u0, sk_u1, v_sk_top, v_sk_bot, SURF_SIDEWALK_GRANITE, hw_dm_s,
                                 ao_top=215, ao_bot=155, overpass0=bool(overpass_mask[i]), overpass1=bool(overpass_mask[i + 1]),
-                                interior_mid=(0.5 * float(ssc0[0] + ssc1[0]), 0.5 * float(ssc0[2] + ssc1[2])),
+                                ref_pt=(float(ref0_sw[0]), float(ref0_sw[2])),
+                                ref_pt2=(float(ref1_sw[0]), float(ref1_sw[2])),
                             )
 
                     if edge_bu is None and sw_bu is None:
@@ -4251,13 +4265,17 @@ def _emit_variable_miter_strip(
                 else:
                     v_sk_top = sgn * (0.5 * (sw0_s + sw1_s))
                     v_sk_bot = sgn * (0.5 * (sw0_s + sw1_s) + 0.18)
-                    sp_mid = p0 + (p1 - p0) * (0.5 * (t0 + t1))
+                    sp0_sk = p0 + (p1 - p0) * t0
+                    sp1_sk = p0 + (p1 - p0) * t1
+                    ref0_rd = sp0_sk if is_right else sp1_sk
+                    ref1_rd = sp1_sk if is_right else sp0_sk
                     _emit_outer_skirt_seg(
                         tb_s, hm, sg0, sg1, is_right,
                         sgn * snr_m_x, sgn * snr_m_z,
                         0.18, su0, su1, v_sk_top, v_sk_bot, road_surf, hw_dm_s,
                         ao_top=205, ao_bot=155, overpass0=bool(overpass_mask[i]), overpass1=bool(overpass_mask[i + 1]),
-                        interior_mid=(float(sp_mid[0]), float(sp_mid[1])),
+                        ref_pt=(float(ref0_rd[0]), float(ref0_rd[1])),
+                        ref_pt2=(float(ref1_rd[0]), float(ref1_rd[1])),
                     )
 
     # Emit unified collision deck + curb bevel over exact chord-deviation subsampled stations (vertical <=0.06m, XY <=0.12m)
@@ -4972,16 +4990,17 @@ def _build_rail_strip(
         if emit_collision:
             tb.add_col_quad_up(bl0, br0, br1, bl1)
 
-        rmid = 0.5 * (p0 + p1)
         _emit_outer_skirt_seg(
             tb, hm, bl0, bl1, False, -float(nr0[0] + nr1[0]), -float(nr0[1] + nr1[1]),
             0.35, u0, u1, -w_bal, -(w_bal + 0.35), SURF_RAIL_BALLAST, hw_dm, ao_top=210, ao_bot=165,
-            interior_mid=(float(rmid[0]), float(rmid[1])),
+            ref_pt=(float(tl0[0]), float(tl0[2])),
+            ref_pt2=(float(tl1[0]), float(tl1[2])),
         )
         _emit_outer_skirt_seg(
             tb, hm, br0, br1, True, float(nr0[0] + nr1[0]), float(nr0[1] + nr1[1]),
             0.35, u0, u1, +w_bal, +(w_bal + 0.35), SURF_RAIL_BALLAST, hw_dm, ao_top=210, ao_bot=165,
-            interior_mid=(float(rmid[0]), float(rmid[1])),
+            ref_pt=(float(tr0[0]), float(tr0[2])),
+            ref_pt2=(float(tr1[0]), float(tr1[2])),
         )
 
 
