@@ -304,5 +304,172 @@ namespace RustToDust.Tests
             Assert.True(repairedHit.Hit);
             Assert.InRange(MathF.Abs(repairedHit.Point.Y - preHit.Point.Y), 0f, 0.05f);
         }
+
+        [Fact]
+        public void SionStreets_LocalizedRegionsHaveZeroCurbIntrusionDoubleDecksOrSeamGaps()
+        {
+            var sion = SionMapLoader.Load();
+            var streets = sion.Streets;
+
+            static bool IsDeck(SionStreetSurfaceClass surf) =>
+                surf == SionStreetSurfaceClass.Asphalt ||
+                surf == SionStreetSurfaceClass.OldTownPaves ||
+                surf == SionStreetSurfaceClass.PlazaPaves;
+
+            List<(Vector3 A, Vector3 B, Vector3 C, float MeanY)> CollectDecks(float x0, float x1, float z0, float z1)
+            {
+                var result = new List<(Vector3, Vector3, Vector3, float)>();
+                int tx0 = Math.Clamp((int)MathF.Floor((x0 + SionStreetCatalog.ArenaHalfExtent) / SionStreetCatalog.TileSizeMeters), 0, SionStreetCatalog.TileGrid - 1);
+                int tx1 = Math.Clamp((int)MathF.Floor((x1 + SionStreetCatalog.ArenaHalfExtent) / SionStreetCatalog.TileSizeMeters), 0, SionStreetCatalog.TileGrid - 1);
+                int tz0 = Math.Clamp((int)MathF.Floor((z0 + SionStreetCatalog.ArenaHalfExtent) / SionStreetCatalog.TileSizeMeters), 0, SionStreetCatalog.TileGrid - 1);
+                int tz1 = Math.Clamp((int)MathF.Floor((z1 + SionStreetCatalog.ArenaHalfExtent) / SionStreetCatalog.TileSizeMeters), 0, SionStreetCatalog.TileGrid - 1);
+                for (int tz = tz0; tz <= tz1; tz++)
+                {
+                    for (int tx = tx0; tx <= tx1; tx++)
+                    {
+                        if (!streets.TryGetTile(tx, tz, out var tile) || tile is null) continue;
+                        for (int i = 0; i + 2 < tile.CwRenderIndices.Length; i += 3)
+                        {
+                            int i0 = tile.CwRenderIndices[i], i1 = tile.CwRenderIndices[i + 1], i2 = tile.CwRenderIndices[i + 2];
+                            var c = tile.ColorsRgba[i0];
+                            var surf = (SionStreetSurfaceClass)(int)MathF.Round(c.X * 255f);
+                            var feat = (SionStreetFeatureMask)(int)MathF.Round(c.Y * 255f);
+                            if ((feat & SionStreetFeatureMask.OuterSkirt) != 0 || !IsDeck(surf)) continue;
+                            Vector3 p0 = tile.Positions[i0], p1 = tile.Positions[i1], p2 = tile.Positions[i2];
+                            Vector3 cen = (p0 + p1 + p2) / 3f;
+                            if (cen.X >= x0 - 4f && cen.X <= x1 + 4f && cen.Z >= z0 - 4f && cen.Z <= z1 + 4f)
+                            {
+                                result.Add((p0, p1, p2, cen.Y));
+                            }
+                        }
+                    }
+                }
+                return result;
+            }
+
+            bool PointDeepInDeckUnion(List<(Vector3 A, Vector3 B, Vector3 C, float MeanY)> decks, float px, float py, float pz, float inset)
+            {
+                bool HitAt(float sx, float sz)
+                {
+                    foreach (var d in decks)
+                    {
+                        if (MathF.Abs(d.MeanY - py) < 1.8f && PointInTriangleXz(sx, sz, d.A, d.B, d.C))
+                            return true;
+                    }
+                    return false;
+                }
+                return HitAt(px, pz) && HitAt(px - inset, pz) && HitAt(px + inset, pz) && HitAt(px, pz - inset) && HitAt(px, pz + inset);
+            }
+
+            // 1. Zero curbs/sidewalks >0.15m inside carriageway decks in Gare SBB & Route d'Herens boxes
+            foreach (var (tag, x0, x1, z0, z1) in new[] {
+                ("Gare SBB", -415f, -390f, 512f, 536f),
+                ("Route d'Herens (783.8,-824.5)", 770f, 805f, -838f, -810f),
+                ("Route d'Herens (827.6,-800.9)", 815f, 840f, -815f, -785f),
+                ("Tile(14,5) (1280,-429.4)", 1270f, 1295f, -440f, -415f),
+            })
+            {
+                var decks = CollectDecks(x0, x1, z0, z1);
+                Assert.NotEmpty(decks);
+                int tx0 = Math.Clamp((int)MathF.Floor((x0 + SionStreetCatalog.ArenaHalfExtent) / SionStreetCatalog.TileSizeMeters), 0, SionStreetCatalog.TileGrid - 1);
+                int tx1 = Math.Clamp((int)MathF.Floor((x1 + SionStreetCatalog.ArenaHalfExtent) / SionStreetCatalog.TileSizeMeters), 0, SionStreetCatalog.TileGrid - 1);
+                int tz0 = Math.Clamp((int)MathF.Floor((z0 + SionStreetCatalog.ArenaHalfExtent) / SionStreetCatalog.TileSizeMeters), 0, SionStreetCatalog.TileGrid - 1);
+                int tz1 = Math.Clamp((int)MathF.Floor((z1 + SionStreetCatalog.ArenaHalfExtent) / SionStreetCatalog.TileSizeMeters), 0, SionStreetCatalog.TileGrid - 1);
+                int curbIntrude = 0;
+                for (int tz = tz0; tz <= tz1; tz++)
+                {
+                    for (int tx = tx0; tx <= tx1; tx++)
+                    {
+                        if (!streets.TryGetTile(tx, tz, out var tile) || tile is null) continue;
+                        for (int i = 0; i + 2 < tile.CwRenderIndices.Length; i += 3)
+                        {
+                            int i0 = tile.CwRenderIndices[i], i1 = tile.CwRenderIndices[i + 1], i2 = tile.CwRenderIndices[i + 2];
+                            var c = tile.ColorsRgba[i0];
+                            var surf = (SionStreetSurfaceClass)(int)MathF.Round(c.X * 255f);
+                            var feat = (SionStreetFeatureMask)(int)MathF.Round(c.Y * 255f);
+                            if ((feat & SionStreetFeatureMask.OuterSkirt) != 0) continue;
+                            if (surf != SionStreetSurfaceClass.GraniteCurb && surf != SionStreetSurfaceClass.SidewalkGranite) continue;
+                            Vector3 cen = (tile.Positions[i0] + tile.Positions[i1] + tile.Positions[i2]) / 3f;
+                            if (cen.X < x0 || cen.X > x1 || cen.Z < z0 || cen.Z > z1) continue;
+                            if (PointDeepInDeckUnion(decks, cen.X, cen.Y, cen.Z, 0.15f))
+                                curbIntrude++;
+                        }
+                    }
+                }
+                Assert.Equal(0, curbIntrude);
+            }
+
+            // 2. Zero overlapping same-level road decks with |dy| > 0.10m inside Gare SBB & Tile(14,5) boxes
+            foreach (var (tag, x0, x1, z0, z1) in new[] {
+                ("Gare SBB", -415f, -390f, 512f, 536f),
+                ("Tile(14,5) (1280,-429.4)", 1270f, 1295f, -440f, -415f),
+            })
+            {
+                var decks = CollectDecks(x0, x1, z0, z1);
+                int diffHOvl = 0;
+                foreach (var d in decks)
+                {
+                    float cx = (d.A.X + d.B.X + d.C.X) / 3f;
+                    float cz = (d.A.Z + d.B.Z + d.C.Z) / 3f;
+                    if (cx < x0 || cx > x1 || cz < z0 || cz > z1) continue;
+                    foreach (var other in decks)
+                    {
+                        if (MathF.Abs(other.MeanY - d.MeanY) > 0.10f &&
+                            MathF.Abs(other.MeanY - d.MeanY) < 2.2f &&
+                            PointInTriangleXz(cx, cz, other.A, other.B, other.C))
+                        {
+                            diffHOvl++;
+                        }
+                    }
+                }
+                Assert.Equal(0, diffHOvl);
+            }
+
+            // 3. Tile(8,0) (99.36, -1519.67) and Tile(8,6) (95.51, -346.77) curb-bottom vertices weld <= 0.015m to adjacent deck
+            foreach (var (cx, cz) in new[] { (99.36f, -1519.67f), (95.51f, -346.77f) })
+            {
+                int tx = Math.Clamp((int)MathF.Floor((cx + SionStreetCatalog.ArenaHalfExtent) / SionStreetCatalog.TileSizeMeters), 0, SionStreetCatalog.TileGrid - 1);
+                int tz = Math.Clamp((int)MathF.Floor((cz + SionStreetCatalog.ArenaHalfExtent) / SionStreetCatalog.TileSizeMeters), 0, SionStreetCatalog.TileGrid - 1);
+                Assert.True(streets.TryGetTile(tx, tz, out var tile) && tile is not null);
+                var deckVerts = new List<Vector3>();
+                for (int i = 0; i + 2 < tile!.CwRenderIndices.Length; i += 3)
+                {
+                    int i0 = tile.CwRenderIndices[i], i1 = tile.CwRenderIndices[i + 1], i2 = tile.CwRenderIndices[i + 2];
+                    var c = tile.ColorsRgba[i0];
+                    var surf = (SionStreetSurfaceClass)(int)MathF.Round(c.X * 255f);
+                    var feat = (SionStreetFeatureMask)(int)MathF.Round(c.Y * 255f);
+                    if ((feat & SionStreetFeatureMask.OuterSkirt) != 0 || !IsDeck(surf)) continue;
+                    foreach (int vi in new[] { i0, i1, i2 })
+                    {
+                        Vector3 vp = tile.Positions[vi];
+                        if (MathF.Sqrt((vp.X - cx) * (vp.X - cx) + (vp.Z - cz) * (vp.Z - cz)) < 2.5f)
+                            deckVerts.Add(vp);
+                    }
+                }
+                float maxSeamGap = 0f;
+                for (int i = 0; i + 2 < tile.CwRenderIndices.Length; i += 3)
+                {
+                    int i0 = tile.CwRenderIndices[i], i1 = tile.CwRenderIndices[i + 1], i2 = tile.CwRenderIndices[i + 2];
+                    var c = tile.ColorsRgba[i0];
+                    var surf = (SionStreetSurfaceClass)(int)MathF.Round(c.X * 255f);
+                    var feat = (SionStreetFeatureMask)(int)MathF.Round(c.Y * 255f);
+                    if ((feat & SionStreetFeatureMask.OuterSkirt) != 0 || surf != SionStreetSurfaceClass.GraniteCurb) continue;
+                    Vector3[] tri = { tile.Positions[i0], tile.Positions[i1], tile.Positions[i2] };
+                    Vector3 cen = (tri[0] + tri[1] + tri[2]) / 3f;
+                    if (MathF.Sqrt((cen.X - cx) * (cen.X - cx) + (cen.Z - cz) * (cen.Z - cz)) > 2.0f) continue;
+                    Array.Sort(tri, (a, b) => a.Y.CompareTo(b.Y));
+                    for (int k = 0; k < 2; k++)
+                    {
+                        foreach (var dv in deckVerts)
+                        {
+                            float dxz = MathF.Sqrt((tri[k].X - dv.X) * (tri[k].X - dv.X) + (tri[k].Z - dv.Z) * (tri[k].Z - dv.Z));
+                            if (dxz < 0.015f)
+                                maxSeamGap = MathF.Max(maxSeamGap, MathF.Abs(tri[k].Y - dv.Y));
+                        }
+                    }
+                }
+                Assert.True(maxSeamGap <= 0.015f, $"Curb seam gap near ({cx}, {cz}) exceeded 0.015m: {maxSeamGap:F4}m");
+            }
+        }
     }
 }
