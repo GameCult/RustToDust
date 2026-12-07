@@ -183,14 +183,14 @@ public sealed class BuildingPbrTests
         Assert.Equal(8, count); // 2 complete normalized stories x 4 columns
         const float effStoryH = 5.45f / 2f;
 
-        // Story 0 (ground, hLocalMid = 1.3625m < 3.35m -> v0F=0.24, v1F=0.84 of effStoryH)
-        Assert.InRange(apertures[0].Y0, 10.0f + 0.24f * effStoryH - 0.005f, 10.0f + 0.24f * effStoryH + 0.005f);
-        Assert.InRange(apertures[0].Y1, 10.0f + 0.84f * effStoryH - 0.005f, 10.0f + 0.84f * effStoryH + 0.005f);
+        // Both stories use uniform [0.24..0.76] x [0.26..0.80] proportions (zero h_local=3.35m step/notch)
+        Assert.InRange(apertures[0].Y0, 10.0f + 0.26f * effStoryH - 0.005f, 10.0f + 0.26f * effStoryH + 0.005f);
+        Assert.InRange(apertures[0].Y1, 10.0f + 0.80f * effStoryH - 0.005f, 10.0f + 0.80f * effStoryH + 0.005f);
 
-        // Story 1 (upper, storyY0 = 12.725m, hLocalMid = 4.0875m >= 3.35m -> v0F=0.28, v1F=0.78 of effStoryH, zero top-edge clip)
-        Assert.InRange(apertures[4].Y0, 12.725f + 0.28f * effStoryH - 0.005f, 12.725f + 0.28f * effStoryH + 0.005f);
-        Assert.InRange(apertures[4].Y1, 12.725f + 0.78f * effStoryH - 0.005f, 12.725f + 0.78f * effStoryH + 0.005f);
-        Assert.True((apertures[4].Y1 - apertures[4].Y0) / effStoryH >= 0.49f);
+        // Story 1 (upper, storyY0 = 12.725m, zero top-edge clip)
+        Assert.InRange(apertures[4].Y0, 12.725f + 0.26f * effStoryH - 0.005f, 12.725f + 0.26f * effStoryH + 0.005f);
+        Assert.InRange(apertures[4].Y1, 12.725f + 0.80f * effStoryH - 0.005f, 12.725f + 0.80f * effStoryH + 0.005f);
+        Assert.True((apertures[4].Y1 - apertures[4].Y0) / effStoryH >= 0.53f);
         Assert.True(apertures[4].Y1 <= seg.YTop - 0.10f * effStoryH);
     }
 }

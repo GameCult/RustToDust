@@ -382,15 +382,10 @@ void sample_pbr_anti_tiled(
 		return;
 	}
 
-	float dist_oct = clamp(log2(max(1.0, cam_dist / 26.0)), 0.0, 4.0);
+	float dist_oct = clamp(log2(max(1.0, cam_dist / 26.0)), 0.0, 3.9999);
 	float o_lo = floor(dist_oct);
-	float o_hi = min(4.0, o_lo + 1.0);
-	float o_frac = fract(dist_oct);
-	if (o_lo >= 3.999) {
-		o_lo = 3.0;
-		o_hi = 4.0;
-		o_frac = 0.65;
-	}
+	float o_hi = o_lo + 1.0;
+	float o_frac = dist_oct - o_lo;
 
 	vec2 w_uv = uv_base;
 	if (is_side) {
@@ -403,6 +398,32 @@ void sample_pbr_anti_tiled(
 	float s_hi; float c_hi; float sn_hi; vec2 off_hi;
 	get_pbr_octave_params(int(o_lo + 0.5), s_lo, c_lo, sn_lo, off_lo);
 	get_pbr_octave_params(int(o_hi + 0.5), s_hi, c_hi, sn_hi, off_hi);
+
+	float t = smoothstep(0.0, 1.0, o_frac);
+	float bw = t;
+	if (terrain_quality_tier >= 0.5) {
+		float n_mix = value_noise(uv_base * 0.09 + vec2(11.7, 23.3));
+		bw = clamp(t + (n_mix - 0.5) * 0.55 * (4.0 * t * (1.0 - t)), 0.0, 1.0);
+	}
+
+	if (bw <= 0.001) {
+		vec2 uv_a = rot2d_cs(w_uv / s_lo, c_lo, sn_lo) + off_lo;
+		vec2 ddx_a = rot2d_cs(ddx_base / s_lo, c_lo, sn_lo);
+		vec2 ddy_a = rot2d_cs(ddy_base / s_lo, c_lo, sn_lo);
+		out_alb = textureGrad(pbr_albedo_tex, vec3(uv_a, fl), ddx_a, ddy_a).rgb;
+		out_n_rg = rot2d_cs(textureGrad(pbr_normal_tex, vec3(uv_a, fl), ddx_a, ddy_a).xy * 2.0 - 1.0, c_lo, sn_lo) * 0.5 + 0.5;
+		out_ormh = textureGrad(pbr_ormh_tex, vec3(uv_a, fl), ddx_a, ddy_a);
+		return;
+	}
+	if (bw >= 0.999) {
+		vec2 uv_b = rot2d_cs(w_uv / s_hi, c_hi, sn_hi) + off_hi;
+		vec2 ddx_b = rot2d_cs(ddx_base / s_hi, c_hi, sn_hi);
+		vec2 ddy_b = rot2d_cs(ddy_base / s_hi, c_hi, sn_hi);
+		out_alb = textureGrad(pbr_albedo_tex, vec3(uv_b, fl), ddx_b, ddy_b).rgb;
+		out_n_rg = rot2d_cs(textureGrad(pbr_normal_tex, vec3(uv_b, fl), ddx_b, ddy_b).xy * 2.0 - 1.0, c_hi, sn_hi) * 0.5 + 0.5;
+		out_ormh = textureGrad(pbr_ormh_tex, vec3(uv_b, fl), ddx_b, ddy_b);
+		return;
+	}
 
 	vec2 uv_a = rot2d_cs(w_uv / s_lo, c_lo, sn_lo) + off_lo;
 	vec2 ddx_a = rot2d_cs(ddx_base / s_lo, c_lo, sn_lo);
@@ -419,12 +440,6 @@ void sample_pbr_anti_tiled(
 	vec3 alb_b = textureGrad(pbr_albedo_tex, vec3(uv_b, fl), ddx_b, ddy_b).rgb;
 	vec2 n_b = rot2d_cs(textureGrad(pbr_normal_tex, vec3(uv_b, fl), ddx_b, ddy_b).xy * 2.0 - 1.0, c_hi, sn_hi);
 	vec4 ormh_b = textureGrad(pbr_ormh_tex, vec3(uv_b, fl), ddx_b, ddy_b);
-
-	float bw = o_frac;
-	if (terrain_quality_tier >= 0.5) {
-		float n_mix = value_noise(uv_base * (0.18 / s_lo) + vec2(11.7, 23.3));
-		bw = clamp(mix(o_frac, n_mix, 0.42), 0.15, 0.85);
-	}
 
 	out_alb = mix(alb_a, alb_b, bw);
 	out_n_rg = mix(n_a, n_b, bw) * 0.5 + 0.5;

@@ -504,7 +504,7 @@ public static class ConstructiveGeometryKernel
     /// <summary>
     /// Enumerates all window apertures on a WallBaySegment (both geometric HasWindowOpenings and
     /// procedural shader v_win_cols windows, unified per Fork #2 Option A).
-    /// <paramref name="terrainGroundY"/> aligns ground-floor height check with sion_building.gdshader (h_local &lt; 3.35 m).
+    /// <paramref name="terrainGroundY"/> aligns ground plinth skip with sion_building_common.gdshaderinc (h_local &lt; 0.78 m).
     /// </summary>
     public static int GetWindowAperturesForSegment(
         in WallBaySegment seg,
@@ -560,11 +560,10 @@ public static class ConstructiveGeometryKernel
                 {
                     continue;
                 }
-                bool isGround = hLocalMid < 3.35f;
-                float u0F = isGround ? 0.21f : 0.26f;
-                float u1F = isGround ? 0.79f : 0.74f;
-                float v0F = isGround ? 0.24f : 0.28f;
-                float v1F = isGround ? 0.84f : 0.78f;
+                const float u0F = 0.24f;
+                const float u1F = 0.76f;
+                const float v0F = 0.26f;
+                const float v1F = 0.80f;
 
                 float wv0 = storyY0 + v0F * effStoryH;
                 float wv1 = storyY0 + v1F * effStoryH;

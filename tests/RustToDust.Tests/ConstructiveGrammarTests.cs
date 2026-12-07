@@ -771,7 +771,7 @@ public sealed class ConstructiveGrammarTests
     }
 
     [Fact]
-    public void FramedWindowUnit_GroundFloorThresholdMatchesShaderAndMultiEdgeAlignment()
+    public void FramedWindowUnit_UniformStoryProportionsInvariantToGroundThreshold()
     {
         var seg = new WallBaySegment(
             SegIndex: 0,
@@ -787,24 +787,31 @@ public sealed class ConstructiveGrammarTests
             WallThicknessM: 0.45f);
         var prof = new ConstructiveWallProfile(0f, 0f, 10f, 0f, 0f, 0f, 0.45f, 0, 1, ProcWinCols: 4, ConstructiveStructuralFlags.None);
         Span<WindowApertureSpec> groundSpecs = stackalloc WindowApertureSpec[32];
-        // Terrain ground at Y=10.0m: story 0 midY=11.55 (h_local=1.55 < 3.35 -> ground!), story 1 midY=14.65 (h_local=4.65 >= 3.35 -> upper!)
+        // Terrain ground at Y=10.0m: story 0 midY=11.55 (h_local=1.55 >= 0.78 plinth skip), story 1 midY=14.65
         int nWithGround = ConstructiveGeometryKernel.GetWindowAperturesForSegment(
             in seg, in prof, hasWinOverride: false, default, groundSpecs, terrainGroundY: 10.0f);
         Assert.Equal(12, nWithGround); // 4 cols x 3 stories
+        float colW = 10f / 4f;
+        float effStoryH = 9.3f / 3f;
         float groundStoryW = groundSpecs[0].U1 - groundSpecs[0].U0;
         float upperStoryW = groundSpecs[4].U1 - groundSpecs[4].U0;
-        // Shader sion_building.gdshader:473-474: ground u=[0.21..0.79] (width 0.58 * colStep), upper u=[0.26..0.74] (width 0.48 * colStep)
-        Assert.True(groundStoryW > upperStoryW + 0.10f,
-            $"Expected ground story window ({groundStoryW:F3}m) wider than upper story ({upperStoryW:F3}m) per shader h_local < 3.35");
+        Assert.Equal(0.52f * colW, groundStoryW, precision: 4);
+        Assert.Equal(upperStoryW, groundStoryW, precision: 4);
+        Assert.Equal(0.54f * effStoryH, groundSpecs[0].Y1 - groundSpecs[0].Y0, precision: 4);
+        Assert.Equal(0.54f * effStoryH, groundSpecs[4].Y1 - groundSpecs[4].Y0, precision: 4);
 
-        // Same segment raised as an upper-tier WallBay (terrainGroundY=2.0m -> story 0 h_local=9.55 >= 3.35 -> upper dimensions!)
+        // Same segment raised as an upper-tier WallBay (terrainGroundY=2.0m): strictly identical apertures!
         Span<WindowApertureSpec> upperTierSpecs = stackalloc WindowApertureSpec[32];
         int nUpperTier = ConstructiveGeometryKernel.GetWindowAperturesForSegment(
             in seg, in prof, hasWinOverride: false, default, upperTierSpecs, terrainGroundY: 2.0f);
         Assert.Equal(12, nUpperTier);
-        float upperTierFirstStoryW = upperTierSpecs[0].U1 - upperTierSpecs[0].U0;
-        Assert.True(MathF.Abs(upperTierFirstStoryW - upperStoryW) < 0.01f,
-            $"Expected elevated WallBay story 0 (h_local=9.55 >= 3.35) to use upper-story proportions ({upperStoryW:F3}m), got {upperTierFirstStoryW:F3}m");
+        for (int i = 0; i < 12; i++)
+        {
+            Assert.Equal(groundSpecs[i].U0, upperTierSpecs[i].U0, precision: 4);
+            Assert.Equal(groundSpecs[i].U1, upperTierSpecs[i].U1, precision: 4);
+            Assert.Equal(groundSpecs[i].Y0, upperTierSpecs[i].Y0, precision: 4);
+            Assert.Equal(groundSpecs[i].Y1, upperTierSpecs[i].Y1, precision: 4);
+        }
     }
 
     [Fact]
@@ -1088,5 +1095,88 @@ public sealed class ConstructiveGrammarTests
         Assert.True(procSegsChecked >= 5_000, $"Expected >= 5,000 Sion procedural-window segments, got {procSegsChecked}");
         Assert.True(nonMultipleBaysChecked >= 100, $"Expected >= 100 non-3.1m-multiple 4.0..5.5m bays, got {nonMultipleBaysChecked}");
         Assert.True(totalAperturesChecked >= 10_000, $"Expected >= 10,000 checked procedural apertures, got {totalAperturesChecked}");
+    }
+
+    [Fact]
+    public void Building246AndSlopedSionBays_Uniform024To076And026To080AperturesHaveZero335mStep()
+    {
+        var sion = SionMapLoader.Load();
+        var catalog = sion.CityCatalog!;
+        var bldg246 = catalog.Buildings[246];
+        var zones246 = catalog.GetZonesForBuilding(246);
+        var topo246 = catalog.GetConstructiveTopology(246);
+
+        Span<WindowApertureSpec> apA = stackalloc WindowApertureSpec[64];
+        Span<WindowApertureSpec> apB = stackalloc WindowApertureSpec[64];
+        int checked450Segs = 0;
+
+        for (int zi = 0; zi < zones246.Length; zi++)
+        {
+            if (zones246[zi].Kind != CgaZoneKind.WallBay ||
+                zones246[zi].HasWindowOpenings ||
+                zones246[zi].MaterialClass == CgaMaterialClass.Concrete ||
+                zones246[zi].MaterialClass == CgaMaterialClass.Steel ||
+                zones246[zi].MaterialClass == CgaMaterialClass.FortressStone)
+            {
+                continue;
+            }
+            if (!catalog.TryGetConstructiveZoneData(246, zi, out var zData))
+            {
+                continue;
+            }
+
+            for (int si = 0; si < zData.Segments.Length; si++)
+            {
+                ref readonly var seg = ref zData.Segments[si];
+                var prof = catalog.ConstructiveProfiles[zData.ProfileIndices[si]];
+                bool hasWinOvr = topo246.TryGetWinOverride((byte)zi, (byte)si, out _);
+                float spanU = seg.UMax - seg.UMin;
+                float spanY = seg.YTop - seg.YBot;
+                if (hasWinOvr || prof.ProcWinCols == 0 || spanU < 1.6f || spanY < 1.8f)
+                {
+                    continue;
+                }
+
+                // Sweep terrainGroundY across both sides of the old h_local=3.35m contour (e.g. story mid below vs above 3.35m):
+                // window bounds MUST remain identically [0.24..0.76] x [0.26..0.80] of effStoryH and colW.
+                int nStories = SegmentCellGrid.ComputeProceduralStoryCount(spanY);
+                float effStoryH = spanY / nStories;
+                float colW = spanU / prof.ProcWinCols;
+                if (spanY >= 4.2f && spanY <= 4.64f)
+                {
+                    checked450Segs++;
+                    Assert.Equal(1, nStories);
+                }
+
+                float groundBelowContour = seg.YBot;                  // h_local at top of 4.5m bay > 3.35m
+                float groundFarBelow = seg.YBot - 10.0f;              // h_local everywhere > 3.35m
+                int countA = ConstructiveGeometryKernel.GetWindowAperturesForSegment(
+                    in seg, in prof, hasWinOverride: false, default, apA, terrainGroundY: groundBelowContour);
+                int countB = ConstructiveGeometryKernel.GetWindowAperturesForSegment(
+                    in seg, in prof, hasWinOverride: false, default, apB, terrainGroundY: groundFarBelow);
+
+                Assert.Equal(prof.ProcWinCols * nStories, countA);
+                Assert.Equal(countA, countB);
+
+                for (int i = 0; i < countA; i++)
+                {
+                    int sv = i / prof.ProcWinCols;
+                    int ci = i % prof.ProcWinCols;
+                    float storyY0 = seg.YBot + sv * effStoryH;
+
+                    Assert.Equal(seg.UMin + (ci + 0.24f) * colW, apA[i].U0, precision: 4);
+                    Assert.Equal(seg.UMin + (ci + 0.76f) * colW, apA[i].U1, precision: 4);
+                    Assert.Equal(storyY0 + 0.26f * effStoryH, apA[i].Y0, precision: 4);
+                    Assert.Equal(storyY0 + 0.80f * effStoryH, apA[i].Y1, precision: 4);
+
+                    Assert.Equal(apA[i].U0, apB[i].U0, precision: 4);
+                    Assert.Equal(apA[i].U1, apB[i].U1, precision: 4);
+                    Assert.Equal(apA[i].Y0, apB[i].Y0, precision: 4);
+                    Assert.Equal(apA[i].Y1, apB[i].Y1, precision: 4);
+                }
+            }
+        }
+
+        Assert.True(checked450Segs > 0, $"Expected bldg=246 (MicroZone={bldg246.MicroZone}) to have >= 1 ~4.5m 1-story procedural bay.");
     }
 }
