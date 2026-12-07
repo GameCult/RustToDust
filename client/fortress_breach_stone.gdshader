@@ -103,9 +103,18 @@ void tri_sample_pbr_layer(
 	}
 	float sc = max(0.25, pbr_layer_scales[layer]);
 	float fl = float(layer);
-	vec2 uv_x = vec2(wp.z, -wp.y) / sc;
-	vec2 uv_y = wp.xz / sc;
-	vec2 uv_z = vec2(wp.x, -wp.y) / sc;
+	float sx = wn.x >= 0.0 ? 1.0 : -1.0;
+	float sy = wn.y >= 0.0 ? 1.0 : -1.0;
+	float sz = wn.z >= 0.0 ? 1.0 : -1.0;
+
+	// Right-handed OpenGL tangent frames (cross(T, B) == N, +ny toward +B = image top -V)
+	// matching sion_building_common.gdshaderinc:
+	//   X-face: T = (0, 0, -sx), B = (0, 1, 0)
+	//   Y-face: T = (1, 0, 0),   B = (0, 0, -sy)
+	//   Z-face: T = (sz, 0, 0),  B = (0, 1, 0)
+	vec2 uv_x = vec2(-sx * wp.z, -wp.y) / sc;
+	vec2 uv_y = vec2(wp.x, sy * wp.z) / sc;
+	vec2 uv_z = vec2(sz * wp.x, -wp.y) / sc;
 
 	out_alb = texture(pbr_albedo_tex, vec3(uv_x, fl)).rgb * tri_w.x
 		+ texture(pbr_albedo_tex, vec3(uv_y, fl)).rgb * tri_w.y
@@ -121,11 +130,19 @@ void tri_sample_pbr_layer(
 	float nx_z = sqrt(max(0.08, 1.0 - clamp(dot(nx_rg, nx_rg), 0.0, 0.92)));
 	float ny_z = sqrt(max(0.08, 1.0 - clamp(dot(ny_rg, ny_rg), 0.0, 0.92)));
 	float nz_z = sqrt(max(0.08, 1.0 - clamp(dot(nz_rg, nz_rg), 0.0, 0.92)));
-	out_wn = normalize(
-		vec3(wn.x * nx_z, -nx_rg.y, nx_rg.x) * tri_w.x +
-		vec3(ny_rg.x, wn.y * ny_z, ny_rg.y) * tri_w.y +
-		vec3(nz_rg.x, -nz_rg.y, wn.z * nz_z) * tri_w.z
-	);
+
+	vec3 tx = vec3(0.0, 0.0, -sx);
+	vec3 bx = vec3(0.0, 1.0, 0.0);
+	vec3 ty = vec3(1.0, 0.0, 0.0);
+	vec3 by = vec3(0.0, 0.0, -sy);
+	vec3 tz = vec3(sz, 0.0, 0.0);
+	vec3 bz = vec3(0.0, 1.0, 0.0);
+
+	vec3 delta_x = tx * nx_rg.x + bx * nx_rg.y;
+	vec3 delta_y = ty * ny_rg.x + by * ny_rg.y;
+	vec3 delta_z = tz * nz_rg.x + bz * nz_rg.y;
+	float base_z = nx_z * tri_w.x + ny_z * tri_w.y + nz_z * tri_w.z;
+	out_wn = normalize(wn * base_z + delta_x * tri_w.x + delta_y * tri_w.y + delta_z * tri_w.z);
 }
 
 vec3 anchor_palette_to_pbr(vec3 pal_albedo, vec3 pbr_alb, int layer, float direct_w) {

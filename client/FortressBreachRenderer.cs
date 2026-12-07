@@ -602,7 +602,7 @@ public partial class FortressBreachRenderer : Node3D
                     recipe.GetAdaptedMortarDepthRange(in bond, seg.WallThicknessM, out float md0, out float md1);
                     if (seg.TryClipMortarBox(bond.MortarMinLocal, bond.MortarMaxLocal, md0, md1, key.CellU, key.CellV, recipe.CellWidthM, recipe.CellHeightM,
                         out float mu0, out float mu1, out float my0, out float my1, out float mcd0, out float mcd1) &&
-                        ConstructiveGeometryKernel.TryClipUAgainstActiveQuoins(in seg, quoinMinActive, quoinMaxActive, ref mu0, ref mu1))
+                        ConstructiveGeometryKernel.TryClipUAgainstActiveQuoins(in seg, quoinMinActive, quoinMaxActive, ref mu0, ref mu1, minWidthM: 0.004f))
                     {
                         // Inset mortar face slightly (-0.014 m) behind stone face so mortar sits authentically recessed
                         if (mcd1 > -0.014f)
@@ -922,7 +922,7 @@ public partial class FortressBreachRenderer : Node3D
                     if (matProfile.HasRebarCage && sBoxes[pid].Role == ConstructivePrimRole.SlabPlateUpper)
                     {
                         AddStaticObb(buckets, BucketRebarGrid, in sBoxes[pid], 0.25f, (pid * 0.23f) % 1f,
-                            ConstructiveKitCatalog.RebarShaderTintClass);
+                            ConstructiveKitCatalog.RebarShaderTintClass, horizontalRebar: true);
                         emitted++;
                     }
                     continue;
@@ -1101,16 +1101,33 @@ public partial class FortressBreachRenderer : Node3D
         in ConstructiveObb obb,
         float soot,
         float blockSeed,
-        float matTintClass)
+        float matTintClass,
+        bool horizontalRebar = false)
     {
         var c = obb.Center;
-        var basis = new GdBasis(
-            new GdVector3(obb.AxisU.X * obb.SizeU, obb.AxisU.Y * obb.SizeU, obb.AxisU.Z * obb.SizeU),
-            new GdVector3(obb.AxisV.X * obb.SizeV, obb.AxisV.Y * obb.SizeV, obb.AxisV.Z * obb.SizeV),
-            new GdVector3(obb.AxisW.X * obb.SizeW, obb.AxisW.Y * obb.SizeW, obb.AxisW.Z * obb.SizeW));
-        if (basis.Determinant() < 0f)
+        GdBasis basis;
+        if (horizontalRebar)
         {
-            basis.X = -basis.X;
+            // Map BuildRebarGridMesh local XY onto horizontal slab (AxisU x AxisW), Z onto slab thickness (AxisV)
+            basis = new GdBasis(
+                new GdVector3(obb.AxisU.X * obb.SizeU, obb.AxisU.Y * obb.SizeU, obb.AxisU.Z * obb.SizeU),
+                new GdVector3(obb.AxisW.X * obb.SizeW, obb.AxisW.Y * obb.SizeW, obb.AxisW.Z * obb.SizeW),
+                new GdVector3(obb.AxisV.X * obb.SizeV, obb.AxisV.Y * obb.SizeV, obb.AxisV.Z * obb.SizeV));
+            if (basis.Determinant() < 0f)
+            {
+                basis.Z = -basis.Z;
+            }
+        }
+        else
+        {
+            basis = new GdBasis(
+                new GdVector3(obb.AxisU.X * obb.SizeU, obb.AxisU.Y * obb.SizeU, obb.AxisU.Z * obb.SizeU),
+                new GdVector3(obb.AxisV.X * obb.SizeV, obb.AxisV.Y * obb.SizeV, obb.AxisV.Z * obb.SizeV),
+                new GdVector3(obb.AxisW.X * obb.SizeW, obb.AxisW.Y * obb.SizeW, obb.AxisW.Z * obb.SizeW));
+            if (basis.Determinant() < 0f)
+            {
+                basis.X = -basis.X;
+            }
         }
         buckets[bucketIdx].StaticInstances.Add(new StaticStoneEntry
         {
