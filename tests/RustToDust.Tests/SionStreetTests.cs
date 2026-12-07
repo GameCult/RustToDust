@@ -60,6 +60,7 @@ namespace RustToDust.Tests
 
             int checkedTiles = 0;
             int checkedDecks = 0;
+            int checkedColTris = 0;
             for (int tz = 0; tz < SionStreetCatalog.TileGrid; tz++)
             {
                 for (int tx = 0; tx < SionStreetCatalog.TileGrid; tx++)
@@ -100,15 +101,36 @@ namespace RustToDust.Tests
                             $"Tile ({tx},{tz}) horizontal deck triangle {i / 3} (surf={surf}, feat={feat}) has low/inverted Ny={ny:F3}");
                         checkedDecks++;
                     }
+
+                    // ColIndices is outward CCW looking from +Y for Box3D static collision; 0 inverted triangles allowed.
+                    for (int i = 0; i + 2 < tile.ColIndices.Length; i += 3)
+                    {
+                        int c0 = tile.ColIndices[i];
+                        int c1 = tile.ColIndices[i + 1];
+                        int c2 = tile.ColIndices[i + 2];
+                        Vector3 e1 = tile.ColPositions[c1] - tile.ColPositions[c0];
+                        Vector3 e2 = tile.ColPositions[c2] - tile.ColPositions[c0];
+                        Vector3 cross = Vector3.Cross(e1, e2);
+                        float len = cross.Length();
+                        if (len <= 1e-6f)
+                        {
+                            continue;
+                        }
+                        float ny = cross.Y / len;
+                        Assert.True(ny > 0.0f,
+                            $"Tile ({tx},{tz}) collision triangle {i / 3} has inverted Ny={ny:F3}");
+                        checkedColTris++;
+                    }
                 }
             }
 
             Assert.Equal(streets.PopulatedTileCount, checkedTiles);
             Assert.True(checkedDecks > 100_000);
+            Assert.True(checkedColTris > 100_000);
         }
 
         [Theory]
-        [InlineData("Place de la Planta", -346.7f, -118.1f, true, false)]
+        [InlineData("Place de la Planta", -346.7f, -118.1f, true, true)]
         [InlineData("Rue du Grand-Pont", -178.6f, -225.6f, true, true)]
         [InlineData("Av. de la Gare / Av. de France", -278.2f, 413.6f, true, true)]
         [InlineData("Place du Midi mini-roundabout", -50.6f, 27.4f, true, true)]
