@@ -30,6 +30,7 @@
     <Compile Include="..\..\client\TerrainQuadtree.cs" Link="Client\TerrainQuadtree.cs" />
     <Compile Include="..\..\client\GroundCoverLayout.cs" Link="Client\GroundCoverLayout.cs" />
     <Compile Include="..\..\client\TerrainPbrCodec.cs" Link="Client\TerrainPbrCodec.cs" />
+    <Compile Include="..\..\client\BuildingPbrCodec.cs" Link="Client\BuildingPbrCodec.cs" />
   </ItemGroup>
 
   <ItemGroup>
