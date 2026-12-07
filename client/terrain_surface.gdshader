@@ -42,7 +42,7 @@ uniform float use_instance_data = 0.0;
 global uniform vec4 rtd_weather_surface;
 
 varying vec3 v_world_pos;
-varying vec2 v_delta_macro; // x=has_delta, y=macro_n (3.5m wavelength evaluated per-vertex)
+varying vec2 v_delta_macro; // x=0 no delta, 1 delta on <=96m leaf (vertex normal has dR/dU), 2 delta on >96m leaf; y=macro_n
 varying vec3 v_outer_normal;
 
 float hash21(vec2 p) {
@@ -303,7 +303,8 @@ void vertex() {
 	vec2 leaf_center = cur_leaf_origin + vec2(0.5 * cur_leaf_size);
 	bool is_inner_sion = is_sion > 0.5 && max(abs(leaf_center.x), abs(leaf_center.y)) <= half_arena;
 	float macro_v = (is_inner_sion && cur_leaf_size <= 96.5) ? value_noise(v_world_pos.xz * 0.28) : 0.5;
-	v_delta_macro = vec2(has_delta, macro_v);
+	float delta_code = (has_delta > 0.5) ? ((cur_leaf_size > 96.5) ? 2.0 : 1.0) : 0.0;
+	v_delta_macro = vec2(delta_code, macro_v);
 
 	v_outer_normal = vec3(0.0, 1.0, 0.0);
 	if (is_sion > 0.5) {
@@ -333,9 +334,17 @@ void vertex() {
 			float bR = textureLod(base_dem_tex, dem_uv + vec2(dem_step, 0.0), 0.0).r * dem_scale_span;
 			float bU = textureLod(base_dem_tex, dem_uv + vec2(0.0, dem_step), 0.0).r * dem_scale_span;
 			if (has_delta > 0.5 && cur_leaf_size <= 96.5) {
+				float e_dist = half_arena - max(abs(v_world_pos.x), abs(v_world_pos.z));
+				float taper = smoothstep(0.0, 8.0, e_dist);
+				// On border vertices, sample un-snapped bC+dC so 2:1 edge-snap linear interpolation never spikes the normal
 				float hC = h - dem_min_y;
-				float dR = textureLod(delta_height_tex, to_baked_uv_world(v_world_pos.xz + vec2(inner_step, 0.0)), 0.0).r;
-				float dU = textureLod(delta_height_tex, to_baked_uv_world(v_world_pos.xz + vec2(0.0, inner_step)), 0.0).r;
+				if (use_uv.x < 0.0005 || use_uv.x > 0.9995 || use_uv.y < 0.0005 || use_uv.y > 0.9995) {
+					float bC_e = textureLod(base_dem_tex, dem_uv, 0.0).r * dem_scale_span;
+					float dC_e = textureLod(delta_height_tex, to_baked_uv_world(v_world_pos.xz), 0.0).r * taper;
+					hC = bC_e + dC_e;
+				}
+				float dR = textureLod(delta_height_tex, to_baked_uv_world(v_world_pos.xz + vec2(inner_step, 0.0)), 0.0).r * taper;
+				float dU = textureLod(delta_height_tex, to_baked_uv_world(v_world_pos.xz + vec2(0.0, inner_step)), 0.0).r * taper;
 				v_outer_normal = normalize(vec3(hC - (bR + dR), inner_step, hC - (bU + dU)));
 			} else {
 				float bC = textureLod(base_dem_tex, dem_uv, 0.0).r * dem_scale_span;
@@ -346,7 +355,8 @@ void vertex() {
 }
 
 void fragment() {
-	float has_delta = v_delta_macro.x;
+	float delta_code = v_delta_macro.x;
+	float has_delta = step(0.5, delta_code);
 	float macro_n = v_delta_macro.y;
 	vec3 wp = v_world_pos;
 
@@ -366,11 +376,11 @@ void fragment() {
 		? textureLod(delta_albedo_tex, baked_uv, 0.0).rgb
 		: vec3(0.434, 0.214, 0.078);
 
-	// World-space normal (Sion uses exact 0.5m vertex DEM+delta normal on close sub-leaves, avoiding 3x 72MB DEM taps per fragment)
+	// World-space normal (96m sub-leaves bake exact 0.5m DEM+delta normal in vertex(); only coarser >96m scarred tiles add fragment d_grad)
 	vec3 world_normal;
 	if (is_sion > 0.5) {
 		world_normal = normalize(v_outer_normal);
-		if (has_delta > 0.5 && abs(mat.r) > 0.005 && border_dist <= 0.001 && dist2 > 2304.0 && dist2 < 22500.0) {
+		if (delta_code > 1.5 && abs(mat.r) > 0.005 && border_dist <= 0.001 && dist2 < 22500.0) {
 			float world_step = 0.5;
 			float dC = mat.r;
 			float dR = textureLod(delta_height_tex, to_baked_uv_world(wp.xz + vec2(world_step, 0.0)), 0.0).r;
@@ -443,20 +453,22 @@ void fragment() {
 			float w_grass = cls.g / land_sum;
 			float w_asph = cls.b / land_sum;
 
-			float is_paver = (cls.b >= 0.30 && cls.b < 0.72 && cls.g < 0.15)
-				? clamp(smoothstep(0.28, 0.36, cls.b) * (1.0 - smoothstep(0.68, 0.76, cls.b)) * (1.0 - smoothstep(0.10, 0.18, cls.g)), 0.0, 1.0)
-				: 0.0;
-			float is_asphalt = smoothstep(0.68, 0.78, cls.b);
+			float is_paver = 0.0;
+			float is_asphalt = 0.0;
+			if (cls.b >= 0.30) {
+				is_asphalt = smoothstep(0.68, 0.78, cls.b);
+				if (cls.b < 0.72 && cls.g < 0.15) {
+					is_paver = clamp(smoothstep(0.28, 0.36, cls.b) * (1.0 - smoothstep(0.68, 0.76, cls.b)) * (1.0 - smoothstep(0.10, 0.18, cls.g)), 0.0, 1.0);
+				}
+			}
 
 			float macro_fade = (border_dist <= 0.0) ? (1.0 - smoothstep(55.0, 80.0, cam_dist)) : 0.0;
 			float macro = (macro_n - 0.5) * 0.12 * macro_fade;
 			float base_land_rgh = w_rock * 0.84 + w_grass * 0.82 + w_asph * mix(0.72, 0.79, is_paver);
 			float land_rgh = base_land_rgh;
 
-			// Close-in (< 31m) single-call-site ALU analytic micro-normals (zero extra texture sampler)
-			if (dist2 < 961.0 && water_w < 0.98 && border_dist <= 0.0) {
-				float micro_fade = 1.0 - smoothstep(14.0, 31.0, cam_dist);
-				float flat_fade = 1.0 - smoothstep(10.0, 20.0, cam_dist);
+			// Single-call-site ALU analytic micro-normals: steep Valais cliffs up to 85m, rubble up to 31m, flat turf/pavers/asphalt up to 20m
+			if (dist2 < 7225.0 && water_w < 0.98 && border_dist <= 0.0) {
 				float cliff_rock_w = clamp(
 					max(w_rock, smoothstep(0.20, 0.44, 1.0 - world_normal.y) * (1.0 - is_paver - is_asphalt)),
 					0.0,
@@ -465,13 +477,14 @@ void fragment() {
 
 				int mat_mode = 0;
 				vec2 n_coord = wp.xz * 3.2 + vec2(6.4, 2.9);
-				if (delta_mask > 0.15) {
+				float rock_thresh = (dist2 < 1225.0) ? 0.22 : 0.38;
+				if (delta_mask > 0.15 && dist2 < 961.0) {
 					mat_mode = 1;
 					n_coord = wp.xz * 3.8 + vec2(4.2, 9.7);
-				} else if (cliff_rock_w > 0.20) {
+				} else if (cliff_rock_w > rock_thresh) {
 					mat_mode = 2;
 					n_coord = (wp.xz + vec2(wp.y * 0.70, wp.y * 0.50)) * 3.1 + vec2(7.3, 12.1);
-				} else if (flat_fade > 0.01) {
+				} else if (dist2 < 400.0) {
 					if (is_paver > 0.30) {
 						mat_mode = 3;
 						n_coord = wp.xz * 11.0 + vec2(9.2, 4.1);
@@ -492,20 +505,23 @@ void fragment() {
 
 					vec3 grad_h = vec3(0.0);
 					if (mat_mode == 1) {
-						float dw = smoothstep(0.15, 0.45, delta_mask) * micro_fade;
+						float rubble_fade = 1.0 - smoothstep(14.0, 31.0, cam_dist);
+						float dw = smoothstep(0.15, 0.45, delta_mask) * rubble_fade;
 						grad_h = vec3(nd.y, 0.0, nd.z) * (0.34 * dw);
 						inner_alb = clamp(inner_alb * mix(1.0, mix(0.84, 1.14, nd.x), dw), 0.0, 1.0);
 						land_rgh = mix(land_rgh, mix(0.97, 0.78, nd.x), dw);
 					} else if (mat_mode == 2) {
+						float cliff_fade = 1.0 - smoothstep(45.0, 85.0, cam_dist);
 						float strat_phase = (wp.y * 1.35 + wp.x * 0.18 + wp.z * 0.11) * 3.14159 + nd.x * 1.55;
 						float strat_v = 0.5 + 0.5 * sin(strat_phase);
 						vec3 strat_grad = (0.5 * cos(strat_phase)) * (vec3(0.18, 1.35, 0.11) * 0.45);
-						float rw = smoothstep(0.20, 0.50, cliff_rock_w) * micro_fade;
+						float rw = smoothstep(0.22, 0.52, cliff_rock_w) * cliff_fade;
 						grad_h = (vec3(nd.y, 0.70 * nd.y + 0.50 * nd.z, nd.z) * 0.62 + strat_grad * 0.42) * (0.30 * rw);
 						float rock_tone = clamp(nd.x * 0.68 + strat_v * 0.32, 0.0, 1.0);
 						inner_alb = clamp(inner_alb * mix(1.0, mix(0.76, 1.10, rock_tone), rw), 0.0, 1.0);
 						land_rgh = mix(land_rgh, mix(0.94, 0.78, rock_tone), rw);
 					} else if (mat_mode == 3) {
+						float flat_fade = 1.0 - smoothstep(10.0, 20.0, cam_dist);
 						vec2 p_cell = fract(wp.xz / 0.65);
 						float p_seam = 1.0 - smoothstep(0.0, 0.055, min(min(p_cell.x, 1.0 - p_cell.x), min(p_cell.y, 1.0 - p_cell.y)));
 						float dbx = (p_cell.x < 0.055) ? 1.0 : ((p_cell.x > 0.945) ? -1.0 : 0.0);
@@ -515,11 +531,13 @@ void fragment() {
 						inner_alb = clamp(inner_alb * mix(1.0, mix(0.92, 1.08, nd.x) * mix(1.0, 0.87, p_seam), pw), 0.0, 1.0);
 						land_rgh = mix(land_rgh, mix(0.76, 0.88, p_seam), pw * 0.6);
 					} else if (mat_mode == 4) {
+						float flat_fade = 1.0 - smoothstep(10.0, 20.0, cam_dist);
 						float aw = w_asph * is_asphalt * flat_fade;
 						grad_h = vec3(nd.y, 0.0, nd.z) * (0.06 * aw);
 						inner_alb = clamp(inner_alb * mix(1.0, mix(0.93, 1.07, nd.x), aw), 0.0, 1.0);
 						land_rgh = mix(land_rgh, 0.52, smoothstep(0.60, 0.82, macro_n) * 0.50 * w_asph * is_asphalt);
 					} else {
+						float flat_fade = 1.0 - smoothstep(10.0, 20.0, cam_dist);
 						float gw = w_grass * flat_fade;
 						grad_h = vec3(nd.y, 0.0, nd.z) * (0.14 * gw);
 						inner_alb = clamp(inner_alb * mix(1.0, mix(0.90, 1.10, nd.x), gw * 0.75), 0.0, 1.0);

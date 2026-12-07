@@ -198,19 +198,24 @@ public partial class GroundCoverRenderer : Node3D
         for (int bi = 0; bi < buildings.Count; bi++)
         {
             var bldg = buildings[bi];
+            float bldgW = bldg.BoundsMax.X - bldg.BoundsMin.X;
+            float bldgD = bldg.BoundsMax.Z - bldg.BoundsMin.Z;
             if (bldg.ArchStyle == CgaArchStyle.Fortress &&
+                (bldgW > 24f || bldgD > 24f) &&
                 catalog.TryGetTileGeometry(bldg.Tx, bldg.Tz, out var tileGeom) &&
                 tileGeom is not null)
             {
-                // Irregular hilltop fortresses (Valere, Tourbillon) have huge AABBs spanning open cliffs,
-                // plus enclosed interior courtyards surrounded by curtain walls.
-                // Rasterize actual XZ building triangles into a local grid, seal narrow 3-6m gates via
-                // 1-texel morphological closing, flood-fill exterior from the border, and stamp both
-                // building geometry and strictly enclosed courtyards with zero exterior cliff bloat.
-                int bx0 = Math.Clamp((int)MathF.Floor((bldg.BoundsMin.X + halfMap) * pxPerMeter) - 2, 0, ExclTexSize - 1);
-                int bx1 = Math.Clamp((int)MathF.Ceiling((bldg.BoundsMax.X + halfMap) * pxPerMeter) + 2, 0, ExclTexSize - 1);
-                int bz0 = Math.Clamp((int)MathF.Floor((bldg.BoundsMin.Z + halfMap) * pxPerMeter) - 2, 0, ExclTexSize - 1);
-                int bz1 = Math.Clamp((int)MathF.Ceiling((bldg.BoundsMax.Z + halfMap) * pxPerMeter) + 2, 0, ExclTexSize - 1);
+                // Large irregular hilltop fortresses (Valere, Tourbillon) have huge AABBs spanning open cliffs,
+                // plus enclosed interior courtyards & southern terraces with up to 12m gateways.
+                // Rasterize actual XZ building triangles (including Plinth/FloorSlab/WallBay faces) into a local grid,
+                // apply exact radius-2 (6m/side, bridges 12m gaps) morphological closing (dilate 2 -> exterior BFS -> erode 2),
+                // and union with original solid geometry for 100% interior exclusion with zero exterior cliff bloat.
+                const int closeR = 2;
+                const int padTex = closeR + 1;
+                int bx0 = Math.Clamp((int)MathF.Floor((bldg.BoundsMin.X + halfMap) * pxPerMeter) - padTex, 0, ExclTexSize - 1);
+                int bx1 = Math.Clamp((int)MathF.Ceiling((bldg.BoundsMax.X + halfMap) * pxPerMeter) + padTex, 0, ExclTexSize - 1);
+                int bz0 = Math.Clamp((int)MathF.Floor((bldg.BoundsMin.Z + halfMap) * pxPerMeter) - padTex, 0, ExclTexSize - 1);
+                int bz1 = Math.Clamp((int)MathF.Ceiling((bldg.BoundsMax.Z + halfMap) * pxPerMeter) + padTex, 0, ExclTexSize - 1);
                 int lw = bx1 - bx0 + 1;
                 int lh = bz1 - bz0 + 1;
                 byte[] solid = new byte[lw * lh];
@@ -238,7 +243,40 @@ public partial class GroundCoverRenderer : Node3D
                     break;
                 }
 
-                // 1-texel dilate into `closed` (1 = dilated solid) to seal narrow 3-6m castle gateways
+                // Also stamp compact Plinth / FloorSlab zones (<= 24m) so interior terrace slabs are always solid
+                var fZones = catalog.GetZonesForBuilding(bldg.BuildingId);
+                for (int zi = 0; zi < fZones.Length; zi++)
+                {
+                    ref readonly var zm = ref fZones[zi];
+                    if (zm.IsElevatedSpan || zm.IsOverpassDeck)
+                    {
+                        continue;
+                    }
+                    if (zm.Kind != CgaZoneKind.Plinth && zm.Kind != CgaZoneKind.FloorSlab)
+                    {
+                        continue;
+                    }
+                    float zw = zm.BoundsMax.X - zm.BoundsMin.X;
+                    float zd = zm.BoundsMax.Z - zm.BoundsMin.Z;
+                    if (zw > 28f || zd > 28f)
+                    {
+                        continue;
+                    }
+                    int zx0 = Math.Clamp((int)MathF.Floor((zm.BoundsMin.X + halfMap) * pxPerMeter) - bx0, 0, lw - 1);
+                    int zx1 = Math.Clamp((int)MathF.Ceiling((zm.BoundsMax.X + halfMap) * pxPerMeter) - bx0, 0, lw - 1);
+                    int zz0 = Math.Clamp((int)MathF.Floor((zm.BoundsMin.Z + halfMap) * pxPerMeter) - bz0, 0, lh - 1);
+                    int zz1 = Math.Clamp((int)MathF.Ceiling((zm.BoundsMax.Z + halfMap) * pxPerMeter) - bz0, 0, lh - 1);
+                    for (int lz = zz0; lz <= zz1; lz++)
+                    {
+                        int row = lz * lw;
+                        for (int lx = zx0; lx <= zx1; lx++)
+                        {
+                            solid[row + lx] = 1;
+                        }
+                    }
+                }
+
+                // 2-texel (6m/side) dilate into `closed` (1 = dilated solid) to seal up to 12m fortress terrace gateways
                 byte[] closed = new byte[lw * lh];
                 for (int lz = 0; lz < lh; lz++)
                 {
@@ -249,8 +287,8 @@ public partial class GroundCoverRenderer : Node3D
                         {
                             continue;
                         }
-                        int zLo = Math.Max(0, lz - 1), zHi = Math.Min(lh - 1, lz + 1);
-                        int xLo = Math.Max(0, lx - 1), xHi = Math.Min(lw - 1, lx + 1);
+                        int zLo = Math.Max(0, lz - closeR), zHi = Math.Min(lh - 1, lz + closeR);
+                        int xLo = Math.Max(0, lx - closeR), xHi = Math.Min(lw - 1, lx + closeR);
                         for (int nz = zLo; nz <= zHi; nz++)
                         {
                             int nrow = nz * lw;
@@ -290,7 +328,8 @@ public partial class GroundCoverRenderer : Node3D
                     if (cz + 1 < lh && closed[cur + lw] == 0) { closed[cur + lw] = 2; queue[qTail++] = cur + lw; }
                 }
 
-                // Stamp original solid geometry + enclosed courtyard (0) + 1-texel inner courtyard rim touching (0)
+                // Exact morphological erosion by closeR=2 on (closed != 2), unioned with original `solid`:
+                // fills 100% of enclosed courtyards & sealed terraces right to inner walls with ZERO outward cliff bloat.
                 for (int lz = 0; lz < lh; lz++)
                 {
                     int lRow = lz * lw;
@@ -298,25 +337,31 @@ public partial class GroundCoverRenderer : Node3D
                     for (int lx = 0; lx < lw; lx++)
                     {
                         int li = lRow + lx;
-                        bool exclude = solid[li] != 0 || closed[li] == 0;
-                        if (!exclude && closed[li] == 1)
+                        if (solid[li] != 0)
                         {
-                            int zLo = Math.Max(0, lz - 1), zHi = Math.Min(lh - 1, lz + 1);
-                            int xLo = Math.Max(0, lx - 1), xHi = Math.Min(lw - 1, lx + 1);
-                            for (int nz = zLo; nz <= zHi && !exclude; nz++)
+                            maskBytes[gRow + bx0 + lx] = 255;
+                            continue;
+                        }
+                        if (closed[li] == 2)
+                        {
+                            continue;
+                        }
+                        bool touchesExterior = false;
+                        int zLo = Math.Max(0, lz - closeR), zHi = Math.Min(lh - 1, lz + closeR);
+                        int xLo = Math.Max(0, lx - closeR), xHi = Math.Min(lw - 1, lx + closeR);
+                        for (int nz = zLo; nz <= zHi && !touchesExterior; nz++)
+                        {
+                            int nrow = nz * lw;
+                            for (int nx = xLo; nx <= xHi; nx++)
                             {
-                                int nrow = nz * lw;
-                                for (int nx = xLo; nx <= xHi; nx++)
+                                if (closed[nrow + nx] == 2)
                                 {
-                                    if (closed[nrow + nx] == 0)
-                                    {
-                                        exclude = true;
-                                        break;
-                                    }
+                                    touchesExterior = true;
+                                    break;
                                 }
                             }
                         }
-                        if (exclude)
+                        if (!touchesExterior)
                         {
                             maskBytes[gRow + bx0 + lx] = 255;
                         }

@@ -441,7 +441,8 @@ void main() {
                 vec2 tangent = normalize(vec2(-normal.z, normal.x));
                 yawRad = atan(tangent.y, tangent.x) + (rndRot - 0.5) * 0.40;
                 biomeKind = 3.0;
-                finalScale = u_push.ringExtents.y * mix(0.82, 1.18, rndScale);
+                float vineNear = mix(0.48, 1.0, smoothstep(12.0, 55.0, camDist));
+                finalScale = u_push.ringExtents.y * mix(0.82, 1.18, rndScale) * vineNear;
             } else if (isCliffScrub) {
                 float keepProb = (ringId == 1u ? 0.78 : 0.62) * ringBlend * u_push.ringExtents.z;
                 if (rndKeep > keepProb) {
@@ -456,7 +457,8 @@ void main() {
                     return;
                 }
                 biomeKind = 4.0;
-                finalScale = u_push.ringExtents.y * mix(0.85, 1.35, rndScale);
+                float nearShrink = mix(0.42, 0.72, smoothstep(35.0, 180.0, camDist));
+                finalScale = u_push.ringExtents.y * mix(0.75, 1.15, rndScale) * nearShrink;
             } else if (isWoodland) {
                 vec3 surfRgb = (borderDist <= 0.0) ? textureLod(u_surfaceTex, innerUv, 0.0).rgb : vec3(0.10, 0.18, 0.10);
                 bool forestFloor = (borderDist <= 0.0) ? (surfRgb.g < 0.28 && surfRgb.r < 0.23) : (mask.g > 0.62);
@@ -465,7 +467,8 @@ void main() {
                     return;
                 }
                 biomeKind = 2.0;
-                finalScale = u_push.ringExtents.y * mix(0.92, 1.45, rndScale);
+                float nearShrink = mix(0.45, 0.78, smoothstep(35.0, 180.0, camDist));
+                finalScale = u_push.ringExtents.y * mix(0.78, 1.20, rndScale) * nearShrink;
             } else {
                 return;
             }
