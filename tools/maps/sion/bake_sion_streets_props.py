@@ -3035,13 +3035,19 @@ def _emit_variable_miter_strip(
         for k in range(1, n_pts - 1):
             dist_k = float(s_cum[k] - s_cum[last_k])
             w_chg = abs(hw_v[k] - hw_v[last_k]) > 0.05 or abs(sw_l[k] - sw_l[last_k]) > 0.05 or abs(sw_r[k] - sw_r[last_k]) > 0.05
+            skip_chg = (
+                seg_skip_l_curb[k] != seg_skip_l_curb[k - 1]
+                or seg_skip_l_sw[k] != seg_skip_l_sw[k - 1]
+                or seg_skip_r_curb[k] != seg_skip_r_curb[k - 1]
+                or seg_skip_r_sw[k] != seg_skip_r_sw[k - 1]
+            )
             dx = float(pts[k + 1, 0] - pts[last_k, 0])
             dz = float(pts[k + 1, 1] - pts[last_k, 1])
             clen = max(1e-6, math.hypot(dx, dz))
             lat_dev = abs(dx * float(pts[k, 1] - pts[last_k, 1]) - dz * float(pts[k, 0] - pts[last_k, 0])) / clen
             y_lin = float(y_gut[last_k]) + (float(y_gut[k + 1] - y_gut[last_k]) * float(s_cum[k] - s_cum[last_k]) / max(1e-6, float(s_cum[k + 1] - s_cum[last_k])))
             v_dev = abs(float(y_gut[k]) - y_lin)
-            if dist_k >= 8.5 or w_chg or lat_dev > 0.20 or v_dev > 0.04:
+            if dist_k >= 8.5 or w_chg or skip_chg or lat_dev > 0.20 or v_dev > 0.04:
                 col_idxs.append(k)
                 last_k = k
         col_idxs.append(n_pts - 1)
@@ -3062,31 +3068,35 @@ def _emit_variable_miter_strip(
             gr1 = pt3(p1, nr1, +w1, float(y_gut[i1]))
             tb_c.add_col_quad_up(gl0, gr0, gr1, gl1)
             swl0, swl1 = float(sw_l[i0]), float(sw_l[i1])
-            skip_l_c = any(seg_skip_l_curb[k] for k in range(i0, i1))
-            skip_l_s = any(seg_skip_l_sw[k] for k in range(i0, i1))
-            if not skip_l_c and not skip_l_s and (swl0 > 0.05 or swl1 > 0.05):
+            skip_l_c = all(seg_skip_l_curb[k] for k in range(i0, i1))
+            skip_l_s = all(seg_skip_l_sw[k] for k in range(i0, i1))
+            if (not skip_l_c or not skip_l_s) and (swl0 > 0.05 or swl1 > 0.05):
                 cwl0, cwl1 = w0 + 0.04, w1 + 0.04
                 rmp0 = min(w0 + 0.42, cwl0 + swl0 * 0.55)
                 rmp1 = min(w1 + 0.42, cwl1 + swl1 * 0.55)
                 cl_r0 = pt3(p0, nr0, -rmp0, float(y_sw[i0]))
                 cl_r1 = pt3(p1, nr1, -rmp1, float(y_sw[i1]))
-                sl_out0 = pt3(p0, nr0, -(cwl0 + swl0), float(y_sw[i0]))
-                sl_out1 = pt3(p1, nr1, -(cwl1 + swl1), float(y_sw[i1]))
-                tb_c.add_col_quad_up(cl_r0, gl0, gl1, cl_r1)
-                tb_c.add_col_quad_up(sl_out0, cl_r0, cl_r1, sl_out1)
+                if not skip_l_c:
+                    tb_c.add_col_quad_up(cl_r0, gl0, gl1, cl_r1)
+                if not skip_l_s:
+                    sl_out0 = pt3(p0, nr0, -(cwl0 + swl0), float(y_sw[i0]))
+                    sl_out1 = pt3(p1, nr1, -(cwl1 + swl1), float(y_sw[i1]))
+                    tb_c.add_col_quad_up(sl_out0, cl_r0, cl_r1, sl_out1)
             swr0, swr1 = float(sw_r[i0]), float(sw_r[i1])
-            skip_r_c = any(seg_skip_r_curb[k] for k in range(i0, i1))
-            skip_r_s = any(seg_skip_r_sw[k] for k in range(i0, i1))
-            if not skip_r_c and not skip_r_s and (swr0 > 0.05 or swr1 > 0.05):
+            skip_r_c = all(seg_skip_r_curb[k] for k in range(i0, i1))
+            skip_r_s = all(seg_skip_r_sw[k] for k in range(i0, i1))
+            if (not skip_r_c or not skip_r_s) and (swr0 > 0.05 or swr1 > 0.05):
                 cwr0, cwr1 = w0 + 0.04, w1 + 0.04
                 rmp0 = min(w0 + 0.42, cwr0 + swr0 * 0.55)
                 rmp1 = min(w1 + 0.42, cwr1 + swr1 * 0.55)
                 cr_r0 = pt3(p0, nr0, +rmp0, float(y_sw[i0]))
                 cr_r1 = pt3(p1, nr1, +rmp1, float(y_sw[i1]))
-                sr_out0 = pt3(p0, nr0, +(cwr0 + swr0), float(y_sw[i0]))
-                sr_out1 = pt3(p1, nr1, +(cwr1 + swr1), float(y_sw[i1]))
-                tb_c.add_col_quad_up(gr0, cr_r0, cr_r1, gr1)
-                tb_c.add_col_quad_up(cr_r0, sr_out0, sr_out1, cr_r1)
+                if not skip_r_c:
+                    tb_c.add_col_quad_up(gr0, cr_r0, cr_r1, gr1)
+                if not skip_r_s:
+                    sr_out0 = pt3(p0, nr0, +(cwr0 + swr0), float(y_sw[i0]))
+                    sr_out1 = pt3(p1, nr1, +(cwr1 + swr1), float(y_sw[i1]))
+                    tb_c.add_col_quad_up(cr_r0, sr_out0, sr_out1, cr_r1)
 
     mouth_res: list[tuple[MouthAnchor, np.ndarray, np.ndarray, np.ndarray]] = []
     if anchor_a is not None and anchor_a.is_junc_or_rb:
