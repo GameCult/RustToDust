@@ -96,6 +96,10 @@ public partial class WorldCityRenderer : Node3D
     private ShaderMaterial? _lod2Material;
     private ImageTexture? _neutralDamageTex;
     private ImageTexture? _neutralDemTex;
+    private ImageTexture? _neutralWhiteTex;
+    private ImageTexture? _neutralNormalTex;
+    private ImageTexture? _neutralOrmTex;
+    private WallAssemblyAssets? _valereAssets;
     private Texture? _demTex;
     private float _demMinY;
     private float _demScaleSpan;
@@ -105,6 +109,7 @@ public partial class WorldCityRenderer : Node3D
     private SionCityDestructionState? _boundDestruction;
 
     public bool IsBuilt { get; private set; }
+    public bool HasValereWallPbr => _valereAssets is not null;
     public int BuildingTileCount => _tiles.Count;
     public int ActiveLod1TileCount { get; private set; }
     public int ActiveLod2TileCount { get; private set; }
@@ -196,13 +201,43 @@ public partial class WorldCityRenderer : Node3D
         neutralDemImg.SetPixel(0, 0, new Color(0f, 0f, 0f, 1f));
         _neutralDemTex = ImageTexture.CreateFromImage(neutralDemImg);
 
+        var neutralWhiteImg = Image.CreateEmpty(1, 1, false, Image.Format.Rgba8);
+        neutralWhiteImg.SetPixel(0, 0, new Color(0.4f, 0.38f, 0.35f, 1f));
+        _neutralWhiteTex = ImageTexture.CreateFromImage(neutralWhiteImg);
+
+        var neutralNormImg = Image.CreateEmpty(1, 1, false, Image.Format.Rgba8);
+        neutralNormImg.SetPixel(0, 0, new Color(0.5f, 0.5f, 1f, 1f));
+        _neutralNormalTex = ImageTexture.CreateFromImage(neutralNormImg);
+
+        var neutralOrmImg = Image.CreateEmpty(1, 1, false, Image.Format.Rgba8);
+        neutralOrmImg.SetPixel(0, 0, new Color(1f, 0.86f, 0.02f, 1f));
+        _neutralOrmTex = ImageTexture.CreateFromImage(neutralOrmImg);
+
+        if (!WallAssemblyLibrary.TryLoadValere(out _valereAssets, out string? valereErr) &&
+            !string.IsNullOrEmpty(valereErr))
+        {
+            GD.PushWarning($"WorldCityRenderer: Valere wall PBR unavailable ({valereErr}); using neutral fallback.");
+        }
+
         _intactMaterial = new ShaderMaterial { Shader = _intactShader };
         _intactMaterial.SetShaderParameter("is_lod2", false);
         ApplyDemParams(_intactMaterial);
+        ApplyValereWallParams(_intactMaterial);
 
         _lod2Material = new ShaderMaterial { Shader = _intactShader };
         _lod2Material.SetShaderParameter("is_lod2", true);
         ApplyDemParams(_lod2Material);
+        ApplyValereWallParams(_lod2Material);
+    }
+
+    private void ApplyValereWallParams(ShaderMaterial mat)
+    {
+        bool hasValere = _valereAssets is not null;
+        mat.SetShaderParameter("valere_albedo_tex", hasValere ? _valereAssets!.AlbedoTex : _neutralWhiteTex!);
+        mat.SetShaderParameter("valere_normal_tex", hasValere ? _valereAssets!.NormalTex : _neutralNormalTex!);
+        mat.SetShaderParameter("valere_orm_tex", hasValere ? _valereAssets!.OrmTex : _neutralOrmTex!);
+        mat.SetShaderParameter("valere_height_joint_tex", hasValere ? _valereAssets!.HeightJointTex : _neutralWhiteTex!);
+        mat.SetShaderParameter("has_valere_tex", hasValere ? 1f : 0f);
     }
 
     private void SyncInternal(SionMapData sionMap, SionCityDestructionState? destruction, Vector3 camPos)
@@ -505,6 +540,7 @@ public partial class WorldCityRenderer : Node3D
             t.TileMaterial.SetShaderParameter("has_damage_tex", 1f);
             t.TileMaterial.SetShaderParameter("is_lod2", false);
             ApplyDemParams(t.TileMaterial);
+            ApplyValereWallParams(t.TileMaterial);
         }
 
         t.DamageImg.Fill(new Color(0f, 0f, 0f, 1f));

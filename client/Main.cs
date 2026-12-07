@@ -383,7 +383,12 @@ public partial class Main : Node3D
             _seed = parsedSeed;
         }
 
-        _showcaseShot = System.Environment.GetEnvironmentVariable("RTD_SHOWCASE_SHOT")?.Trim().ToLowerInvariant();
+        string? cliShowcase = GetCliArg("--showcase");
+        string? cliRefPose = GetCliArg("--ref-pose");
+        _showcaseShot = (cliShowcase
+            ?? cliRefPose
+            ?? System.Environment.GetEnvironmentVariable("RTD_SHOWCASE_SHOT")
+            ?? System.Environment.GetEnvironmentVariable("RTD_REF_POSE"))?.Trim().ToLowerInvariant();
         if (!string.IsNullOrEmpty(_showcaseShot))
         {
             _mapKind = _showcaseShot.StartsWith("desert", StringComparison.Ordinal)
@@ -657,7 +662,7 @@ public partial class Main : Node3D
             _showcaseCamPos = new Vector3(camX, camY, camZ);
             _showcaseLookPt = new Vector3(gx + 36f, terrain.SampleHeight(gx, gz) - 12f, gz + 110f);
         }
-        else if (shotName is "oldtown_breach" or "valere_breach")
+        else if (shotName is "oldtown_breach")
         {
             if (state.SionCity is { } sionCity)
             {
@@ -834,6 +839,27 @@ public partial class Main : Node3D
             _showcaseCamPos = new Vector3(camX, camY, camZ);
             _showcaseLookPt = new Vector3(-420f, 62f, -95f);
         }
+        else if (shotName is "valere_wall_intact" or "valere_breach")
+        {
+            // Close-up on BID=451 z[11] exposed East/NE Valere curtain wall (183.55, 115.50, -257.60)
+            _showcaseCamPos = new Vector3(194.3f, 116.0f, -261.4f);
+            _showcaseLookPt = new Vector3(182.8f, 115.0f, -257.2f);
+        }
+        else if (shotName is "valere_daylight" or "basilique_de_valere_daylight")
+        {
+            // Exact EXIF GPS vantage from F:\Projects\sion-reference-photos\landmarks_civic\basilique_de_valere_daylight.jpg
+            const float camX = 251.29f;
+            const float camZ = -235.13f;
+            float camY = terrain.SampleHeight(camX, camZ) + 1.7f;
+            _showcaseCamPos = new Vector3(camX, camY, camZ);
+            _showcaseLookPt = new Vector3(162f, 127f, -234f);
+        }
+        else if (TryResolveReferenceManifestPose(shotName, terrain, out Vector3 refCamPos, out Vector3 refLookPt, out float refFovDeg))
+        {
+            _showcaseCamPos = refCamPos;
+            _showcaseLookPt = refLookPt;
+            _camera.Fov = refFovDeg;
+        }
         else // "clavau_terraces" or default
         {
             // Open green Clavau hillside terraces + dry-stone wall segment + GPU grass groundcover ring
@@ -892,9 +918,88 @@ public partial class Main : Node3D
         }
     }
 
+    private static bool TryResolveReferenceManifestPose(
+        string poseId,
+        TerrainField terrain,
+        out Vector3 camPos,
+        out Vector3 lookPt,
+        out float fovDeg)
+    {
+        camPos = Vector3.Zero;
+        lookPt = Vector3.Zero;
+        fovDeg = 56f;
+        if (string.IsNullOrWhiteSpace(poseId))
+        {
+            return false;
+        }
+
+        string manifestPath = System.Environment.GetEnvironmentVariable("RTD_REF_MANIFEST")
+            ?? @"F:\Projects\sion-reference-photos\manifest.json";
+        if (!System.IO.File.Exists(manifestPath))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var fs = System.IO.File.OpenRead(manifestPath);
+            using var doc = System.Text.Json.JsonDocument.Parse(fs);
+            if (!doc.RootElement.TryGetProperty("items", out var items))
+            {
+                return false;
+            }
+            foreach (var item in items.EnumerateArray())
+            {
+                string fname = item.GetProperty("filename").GetString() ?? string.Empty;
+                string stem = System.IO.Path.GetFileNameWithoutExtension(fname);
+                if (!string.Equals(stem, poseId, StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(fname, poseId, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                float wx = item.GetProperty("rtd_wx").GetSingle();
+                float wz = item.GetProperty("rtd_wz").GetSingle();
+                float wy = terrain.SampleHeight(wx, wz) + 1.7f;
+                camPos = new Vector3(wx, wy, wz);
+
+                if (item.TryGetProperty("heading_deg", out var hProp) &&
+                    hProp.ValueKind == System.Text.Json.JsonValueKind.Number)
+                {
+                    float rad = hProp.GetSingle() * MathF.PI / 180f;
+                    var dir = new Vector3(MathF.Sin(rad), 0f, -MathF.Cos(rad));
+                    lookPt = camPos + dir * 80f;
+                }
+                else
+                {
+                    lookPt = new Vector3(0f, terrain.SampleHeight(0f, 0f) + 5f, 0f);
+                }
+
+                if (item.TryGetProperty("focal_35mm", out var fProp) &&
+                    fProp.ValueKind == System.Text.Json.JsonValueKind.Number)
+                {
+                    float focal = fProp.GetSingle();
+                    if (focal > 8f)
+                    {
+                        fovDeg = Math.Clamp(2f * MathF.Atan(12f / focal) * (180f / MathF.PI), 18f, 75f);
+                    }
+                }
+                return true;
+            }
+        }
+        catch (Exception ex)
+        {
+            GD.PushWarning($"Main: failed parsing reference pose manifest '{manifestPath}': {ex.Message}");
+        }
+        return false;
+    }
+
     private void SaveShowcasePreviewAndQuit()
     {
-        string? previewOut = System.Environment.GetEnvironmentVariable("RTD_PREVIEW_OUT");
+        string? previewOut = GetCliArg("--preview-out");
+        if (string.IsNullOrWhiteSpace(previewOut))
+        {
+            previewOut = System.Environment.GetEnvironmentVariable("RTD_PREVIEW_OUT");
+        }
         if (string.IsNullOrWhiteSpace(previewOut))
         {
             previewOut = System.Environment.GetEnvironmentVariable("RTD_CAPTURE_PREVIEW");

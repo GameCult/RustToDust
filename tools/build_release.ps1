@@ -362,6 +362,7 @@ $gCount = Copy-FilteredTree -SourceDir (Join-Path $AssetsSrcDir "gear") -DestDir
 $dCount = Copy-FilteredTree -SourceDir (Join-Path $AssetsSrcDir "decals") -DestDir (Join-Path $stagedAssetsDir "decals") -IncludeExtensions @(".png")
 $aCount = Copy-FilteredTree -SourceDir (Join-Path $AssetsSrcDir "audio") -DestDir (Join-Path $stagedAssetsDir "audio") -IncludeExtensions @(".wav", ".md")
 $fCount = Copy-FilteredTree -SourceDir (Join-Path $AssetsSrcDir "fonts") -DestDir (Join-Path $stagedAssetsDir "fonts") -IncludeExtensions @(".ttf", ".txt", ".md")
+$matCount = Copy-FilteredTree -SourceDir (Join-Path $AssetsSrcDir "materials") -DestDir (Join-Path $stagedAssetsDir "materials") -IncludeExtensions @(".png", ".glb", ".json")
 $mCount = Copy-FilteredTree -SourceDir (Join-Path $AssetsSrcDir "maps\sion") -DestDir (Join-Path $stagedAssetsDir "maps\sion") -IncludeExtensions @(".json", ".u16z", ".png", ".bin", ".glb", ".rcga", ".rstr", ".rdtk", ".rdpr")
 foreach ($reqFontFile in @("Krypton.ttf", "OFL-1.1.txt", "HARFBUZZ-COPYING.txt")) {
     $reqPath = Join-Path (Join-Path $stagedAssetsDir "fonts") $reqFontFile
@@ -369,7 +370,7 @@ foreach ($reqFontFile in @("Krypton.ttf", "OFL-1.1.txt", "HARFBUZZ-COPYING.txt")
         throw "Required staged font/license file missing: '$reqPath'."
     }
 }
-Write-Host "Staged runtime assets: vehicles=$vCount gear=$gCount decals=$dCount audio=$aCount fonts=$fCount sion=$mCount"
+Write-Host "Staged runtime assets: vehicles=$vCount gear=$gCount decals=$dCount audio=$aCount fonts=$fCount materials=$matCount sion=$mCount"
 
 # Step 4: Create ZIP and SHA256SUMS.txt
 Write-Host "`n[4/5] Packaging $ZipName..."

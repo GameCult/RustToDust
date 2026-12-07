@@ -22,6 +22,12 @@ uniform float dem_grid_res = 6145.0;
 uniform float map_size = 3072.0;
 uniform bool is_lod2 = false;
 
+uniform sampler2D valere_albedo_tex : source_color, filter_linear_mipmap, repeat_enable;
+uniform sampler2D valere_normal_tex : hint_normal, filter_linear_mipmap, repeat_enable;
+uniform sampler2D valere_orm_tex : filter_linear_mipmap, repeat_enable;
+uniform sampler2D valere_height_joint_tex : filter_linear_mipmap, repeat_enable;
+uniform float has_valere_tex = 0.0;
+
 varying vec3 v_world_pos;
 varying vec3 v_world_normal;
 varying vec2 v_uv;
@@ -154,8 +160,8 @@ void get_palette_pbr(int pal, out vec3 albedo_lin, out float metal, out float ro
 }
 
 int infer_stratigraphy_from_palette(int pal) {
-	if (pal == 1 || pal == 19 || pal == 25) {
-		return 3; // Fortress / dry-stone
+	if (pal == 19 || pal == 25) {
+		return 3; // Dry-stone / scorched stone
 	}
 	if (pal == 7 || pal == 8 || pal == 9 || pal == 20 || pal == 23 || pal == 24) {
 		return 2; // Concrete / steel / bridge
@@ -184,11 +190,31 @@ void fragment() {
 	float rough;
 	get_palette_pbr(v_pal_id, albedo, metal, rough);
 	float spec = (v_pal_id == 11) ? 0.92 : 0.42;
+	float surf_ao = 1.0;
 
 	vec3 wp = v_world_pos;
 	vec3 cam_d = wp - CAMERA_POSITION_WORLD;
 	float cam_d2 = dot(cam_d, cam_d);
 	float cam_dist = sqrt(cam_d2);
+
+	vec2 val_uv = vec2(0.0);
+	if (v_pal_id == 1 && has_valere_tex > 0.5) {
+		vec3 val_wn = normalize(v_world_normal);
+		vec3 val_tu = (abs(val_wn.y) > 0.85) ? vec3(1.0, 0.0, 0.0) : normalize(cross(vec3(0.0, 1.0, 0.0), val_wn));
+		vec3 val_tv = normalize(cross(val_wn, val_tu));
+		val_uv = vec2(dot(wp, val_tu), -dot(wp, val_tv)) * 0.5;
+		albedo = texture(valere_albedo_tex, val_uv).rgb;
+		vec3 val_orm = texture(valere_orm_tex, val_uv).rgb;
+		surf_ao = clamp(val_orm.r, 0.14, 1.0);
+		rough = clamp(val_orm.g, 0.55, 0.99);
+		metal = clamp(val_orm.b, 0.0, 0.25);
+		if (cam_d2 <= 6400.0) {
+			float n_fade = 1.0 - smoothstep(45.0, 80.0, cam_dist);
+			vec3 n_ts = texture(valere_normal_tex, val_uv).xyz * 2.0 - 1.0;
+			vec3 perturbed_wn = normalize(mix(val_wn, normalize(val_tu * n_ts.x + val_tv * n_ts.y + val_wn * max(0.15, n_ts.z)), n_fade));
+			NORMAL = normalize((VIEW_MATRIX * vec4(perturbed_wn, 0.0)).xyz);
+		}
+	}
 
 	float dmg = 0.0;
 	int strat_id = infer_stratigraphy_from_palette(v_pal_id);
@@ -243,7 +269,7 @@ void fragment() {
 		}
 
 		// 1. Multi-scale outer PBR surface synthesis & analytical relief (identical to sion_building_intact.gdshader when dmg == 0)
-		if (v_pal_id == 0 || v_pal_id == 1 || v_pal_id == 10 || v_pal_id == 19 || v_pal_id == 26) {
+		if (v_pal_id == 0 || v_pal_id == 10 || v_pal_id == 19 || v_pal_id == 26) {
 			float row = floor(wp.y * 2.35);
 			float col_off = mod(row, 2.0) * 0.5;
 			float block_u = fract(wall_u * 0.88 + col_off);
@@ -493,7 +519,18 @@ void fragment() {
 		}
 
 		// 2. Blast-peeled Valais construction stratigraphy (strictly skipped when dmg < 0.015 or dist > 100m)
-		if (strat_active && v_pal_id != 11 && !is_proc_win) {
+		if (strat_active && v_pal_id == 1) {
+			if (has_valere_tex > 0.5) {
+				vec3 hj = texture(valere_height_joint_tex, val_uv).rgb;
+				float block_stress = clamp(dmg * 1.15 + (hj.b - 0.5) * 0.28 * smoothstep(0.05, 0.35, dmg), 0.0, 1.0);
+				float joint_fissure = (1.0 - hj.g) * smoothstep(0.10, 0.65, dmg);
+				float block_scorch = smoothstep(0.18, 0.88, block_stress);
+				albedo *= mix(1.0, 0.34, block_scorch * 0.78);
+				albedo = mix(albedo, vec3(0.032, 0.029, 0.026), clamp(joint_fissure * 0.75, 0.0, 0.82));
+				rough = clamp(mix(rough, 0.97, clamp(block_scorch * 0.65 + joint_fissure * 0.80, 0.0, 1.0)), 0.55, 0.99);
+				metal *= (1.0 - block_scorch * 0.50);
+			}
+		} else if (strat_active && v_pal_id != 11 && !is_proc_win) {
 			float strat_fade = 1.0 - smoothstep(80.0, 100.0, cam_dist);
 			float mid_mask = smoothstep(0.41, 0.45, peel_field) * strat_fade;
 			float deep_mask = smoothstep(0.72, 0.88, peel_field) * strat_fade;
@@ -591,7 +628,7 @@ void fragment() {
 			vec3 intact_alb = albedo;
 			albedo = mix(intact_alb, under_alb, mid_mask);
 			// Pale chalky exposed plaster edge right along the spall peel lip
-			bool outer_already_stone = (v_pal_id == 0 || v_pal_id == 1 || v_pal_id == 10 || v_pal_id == 19 || v_pal_id == 25 || v_pal_id == 26);
+			bool outer_already_stone = (v_pal_id == 0 || v_pal_id == 10 || v_pal_id == 19 || v_pal_id == 25 || v_pal_id == 26);
 			if (!outer_already_stone) {
 				albedo = mix(albedo, intact_alb * 0.72 + vec3(0.26, 0.25, 0.22), lip_band * 0.78);
 			}
@@ -651,7 +688,7 @@ void fragment() {
 			float y_m = wp.y;
 			float b_seed = hash21(floor(wp.xz * 0.08) + vec2(float(v_pal_id) * 3.17, 1.3));
 
-			if (v_pal_id == 1 || v_pal_id == 19 || v_pal_id == 25 || v_pal_id == 0) {
+			if (v_pal_id == 19 || v_pal_id == 25 || v_pal_id == 0) {
 				// Fortress / stone masonry exemption: coarse ashlar modulation, no apartment grid
 				float s_u = u_m * 0.45 + b_seed * 0.7;
 				float s_y = y_m * 1.10;
@@ -748,6 +785,8 @@ void fragment() {
 	METALLIC = metal;
 	ROUGHNESS = rough;
 	SPECULAR = spec;
+	AO = surf_ao;
+	AO_LIGHT_AFFECT = (v_pal_id == 1) ? 0.55 : 0.0;
 	if (v_pal_id == 21 && dmg < 0.5) {
 		EMISSION = vec3(1.85, 1.65, 1.10);
 	}
