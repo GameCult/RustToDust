@@ -16,7 +16,7 @@ namespace RustToDust.Client;
 /// </summary>
 public sealed class ControlsInputPane : IDisposable
 {
-    public const int MaxUnassignedChips = 7;
+    public const int MaxUnassignedChips = SettingsSurfaceBuilder.MaxUnassignedChips;
 
     private readonly InputBindings _bindings;
     private readonly bool _persistChanges;
@@ -33,6 +33,8 @@ public sealed class ControlsInputPane : IDisposable
     private InputActionId? _dragAction;
     private int _dragSlot;
     private bool _dragActive;
+    private bool _diagramPressActive;
+    private MouseButton? _suppressNextReleaseButton;
     private Vector2 _dragStartPos;
     private Vector2 _pointerPos;
     private KeyCapDef? _hoveredKey;
@@ -191,8 +193,19 @@ public sealed class ControlsInputPane : IDisposable
             return true;
         }
 
-        if (@event is InputEventMouseButton mb && mb.Pressed)
+        if (@event is InputEventMouseButton mb)
         {
+            if (!mb.Pressed)
+            {
+                if (_suppressNextReleaseButton == mb.ButtonIndex)
+                {
+                    _suppressNextReleaseButton = null;
+                    _diagramPressActive = false;
+                    return true;
+                }
+                return false;
+            }
+
             if (mb.ButtonIndex == MouseButton.Left &&
                 ((cancelBtnRect.Size.X > 1f && cancelBtnRect.HasPoint(mb.Position)) ||
                  (unbindBtnRect.Size.X > 1f && unbindBtnRect.HasPoint(mb.Position))))
@@ -203,6 +216,8 @@ public sealed class ControlsInputPane : IDisposable
             var code = GodotInputMapper.ToBindingCode(mb);
             if (!code.IsEmpty)
             {
+                _suppressNextReleaseButton = mb.ButtonIndex;
+                _diagramPressActive = false;
                 CompleteCapture(code);
             }
             return true;
@@ -397,13 +412,22 @@ public sealed class ControlsInputPane : IDisposable
 
         if (@event is InputEventMouseButton mb)
         {
+            if (!mb.Pressed && _suppressNextReleaseButton == mb.ButtonIndex)
+            {
+                _suppressNextReleaseButton = null;
+                _diagramPressActive = false;
+                _dragAction = null;
+                _dragActive = false;
+                return true;
+            }
+
             if (mb.ButtonIndex is MouseButton.WheelUp or MouseButton.WheelDown or MouseButton.WheelLeft or MouseButton.WheelRight)
             {
                 return false;
             }
 
             bool inside = embedRect.HasPoint(mb.Position);
-            if (!inside && !_dragActive && !(_dragAction.HasValue && !mb.Pressed))
+            if (!inside && !_dragActive && !_diagramPressActive)
             {
                 return false;
             }
@@ -415,6 +439,7 @@ public sealed class ControlsInputPane : IDisposable
             {
                 if (mb.Pressed)
                 {
+                    _diagramPressActive = true;
                     _dragStartPos = mb.Position;
                     _dragActive = false;
 
@@ -436,6 +461,11 @@ public sealed class ControlsInputPane : IDisposable
                 }
                 else
                 {
+                    if (!_diagramPressActive && !_dragActive)
+                    {
+                        return false;
+                    }
+                    _diagramPressActive = false;
                     if (_dragActive && _dragAction.HasValue)
                     {
                         FinishDragAt(mb.Position);
@@ -453,12 +483,20 @@ public sealed class ControlsInputPane : IDisposable
                 return true;
             }
 
-            if (mb.ButtonIndex == MouseButton.Right && mb.Pressed && inside)
+            if (mb.ButtonIndex == MouseButton.Right)
             {
-                CancelDrag();
-                HandleDiagramClick(mb.Position, InputBindings.SlotSecondary);
-                StateChanged?.Invoke();
-                return true;
+                if (mb.Pressed && inside)
+                {
+                    _diagramPressActive = false;
+                    CancelDrag();
+                    HandleDiagramClick(mb.Position, InputBindings.SlotSecondary);
+                    StateChanged?.Invoke();
+                    return true;
+                }
+                if (!mb.Pressed && inside)
+                {
+                    return true;
+                }
             }
         }
 

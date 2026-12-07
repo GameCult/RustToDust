@@ -578,6 +578,19 @@ public sealed unsafe class ThingHostSession : IDisposable
         });
     }
 
+    /// <summary>
+    /// Clears focused node state in <c>thing-core</c> by clicking an off-surface point
+    /// (<c>(-1, -1)</c>) followed by pointer cancel so <c>Focus.node</c> becomes <c>None</c>
+    /// and <c>Ime.Active</c> drops to <c>false</c>.
+    /// </summary>
+    public void ClearFocus()
+    {
+        EnsureAlive();
+        PushPointerButton(down: true, x: -1f, y: -1f, button: ThingNative.ButtonPrimary);
+        PushPointerButton(down: false, x: -1f, y: -1f, button: ThingNative.ButtonPrimary);
+        PushPointerCancel();
+    }
+
     public void Confirm(bool accept, long nowMs)
     {
         EnsureAlive();
