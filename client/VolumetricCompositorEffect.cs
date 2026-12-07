@@ -1,16 +1,21 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Godot;
 
 namespace RustToDust.Client;
 
 /// <summary>
-/// 5-pass Forward+ Vulkan compute pipeline (<c>PostSky</c>) owning:
+/// Forward+ Vulkan compute pipeline (<c>PostSky</c>) owning:
 /// Pass 0: <c>flow_field_step.glsl</c> (camera-snapped 3m 64x24x64 RGBA16F ping-pong -> <see cref="Texture3Drd"/>)
-/// Pass 0b: <c>smoke_mboit_splat.glsl</c> (512x512 light-space 4-moment MBOIT shadow splat: R16F b0 + RGBA16F b1..b4)
+/// Pass 0b: <c>smoke_mboit_splat.glsl</c> (512x512 light-space 4-moment MBOIT shadow splat)
 /// Pass 1: <c>volumetric_tile_cull.glsl</c> (16x16 half-res tiles + 128-element Bitonic sort)
 /// Pass 2: <c>volumetric_raymarch.glsl</c> (sorted monotonic sweep-line + Mixwell RDF + Gabor LOD + MBOIT self-shadow)
-/// Pass 3: <c>volumetric_composite.glsl</c> (MBOIT screen-space sun-shadow modulation + 3x3 bilateral upsample pre-tonemap)
+/// Pass C0: <c>shaders/cloud_weather_map.glsl</c> (256x256 advected 32km weather map)
+/// Pass C1: <c>shaders/cloud_raymarch.glsl</c> (4x4 Bayer quarter-res Nubis 3D cloud march)
+/// Pass C2: <c>shaders/cloud_reproject.glsl</c> (half-res temporal reprojection + disocclusion reconstruction)
+/// Pass C3: <c>shaders/cloud_godrays.glsl</c> (quarter-res crepuscular godray shafts; 0ms skipped when clear)
+/// Pass 3: <c>volumetric_composite.glsl</c> (far valley height fog + Option A cloud/smoke shadows + clouds + godrays + combat smoke)
 /// </summary>
 public sealed partial class VolumetricCompositorEffect : CompositorEffect
 {
@@ -23,6 +28,10 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
     public const int FrameUboBytes = 512;
     internal static int NativeFrameUboSizeBytes => Marshal.SizeOf<VolumetricFrameUbo>();
 
+    private const int CloudShapeDim = 128;
+    private const int CloudDetailDim = 32;
+    private const int CloudWeatherDim = 256;
+
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
     private struct VolumetricFrameUbo
     {
@@ -30,7 +39,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         public Vector4 CamPosTime;
         public Vector4 CamRightAspect;
         public Vector4 CamUpTanHalfFov;
-        public Vector4 CamFwdNearFar;
+        public Vector4 CamFwdNearFar; // w = nightFactor [0..1]
         public Vector4 SunDirIntensity;
         public Vector4 SunColorExt;
         public Vector4 AmbientColorFog;
@@ -55,9 +64,10 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
     private readonly Texture3Drd _flowTexRd;
     private VolumetricEmitterPool _emitterPool;
 
-    // Atmosphere parameters updated from game thread via volatile/lock
+    // Atmosphere & weather parameters updated from game thread
     private readonly object _atmoLock = new();
     private readonly object _flowLock = new();
+    private readonly object _rdDisposeLock = new();
     private Vector3 _flowOriginWorld;
     private Vector3 _flowInvExtent = new(
         1f / (FlowDimX * FlowVoxelSizeMeters),
@@ -68,6 +78,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
     private Color _sunColor = Colors.White;
     private Color _ambientColor = new(0.28f, 0.34f, 0.42f);
     private float _globalExtinctionScale = 0.28f;
+    private float _nightFactor;
     private VfxResolutionScale _resolutionScale = VfxResolutionScale.Half;
     private VolumetricSamples _volumetricSamples = VolumetricSamples.Medium;
     private bool _cloudsEnabled = true;
@@ -83,6 +94,13 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
     private float _highCloudCover = 0.22f;
     private float _cloudType = 0.40f;
     private float _precipAbsorption;
+    private float _cloudShadowStrength = 0.85f;
+    private float _cloudDensityScale = 0.14f;
+    private bool _forceCloudHistoryReset = true;
+
+    private byte[]? _pendingSkyViewBytes;
+    private Vector2I _pendingSkyViewSize;
+    private bool _skyViewDirty;
 
     // Render-thread RD state
     private RenderingDevice? _rd;
@@ -94,6 +112,11 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
     private Rid _cullShaderRid, _cullPipeRid;
     private Rid _marchShaderRid, _marchPipeRid;
     private Rid _compShaderRid, _compPipeRid;
+    private Rid _bakeShaderRid, _bakePipeRid;
+    private Rid _weatherShaderRid, _weatherPipeRid;
+    private Rid _cloudMarchShaderRid, _cloudMarchPipeRid;
+    private Rid _cloudReprojShaderRid, _cloudReprojPipeRid;
+    private Rid _godrayShaderRid, _godrayPipeRid;
 
     private readonly Rid[] _flowTexRids = new Rid[2];
     private Rid _smokeB0Rid;
@@ -102,8 +125,29 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
     private Vector3I _prevFlowVoxelOrigin;
     private bool _hasPrevFlowOrigin;
 
+    private Rid _cloudShapeTexRid;
+    private Rid _cloudDetailTexRid;
+    private Rid _cloudWeatherTexRid;
+    private Rid _skyViewTexRid;
+    private Vector2I _skyViewSize;
+    private Rid _cloudQuarterTexRid;
+    private Rid _cloudQuarterDepthTexRid;
+    private readonly Rid[] _cloudHistTexRids = new Rid[2];
+    private readonly Rid[] _cloudHistDepthTexRids = new Rid[2];
+    private Vector2I _cloudSize;
+    private Vector2I _cloudQuarterSize;
+    private int _cloudHistReadIdx;
+    private Rid _godrayTexRid;
+    private Vector2I _godraySize;
+
+    private Projection _prevViewProj;
+    private Vector3 _prevCloudCamPos;
+    private bool _hasPrevViewProj;
+
     private Rid _nearestSamplerRid;
     private Rid _linearSamplerRid;
+    private Rid _repeatLinearSamplerRid;
+    private Rid _skyViewSamplerRid;
     private Rid _frameUboRid;
     private Rid _emitterSsboRid;
     private Rid _impulseSsboRid;
@@ -117,6 +161,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
 
     // Pre-allocated CPU staging buffers (zero per-frame allocations)
     private readonly byte[] _uboBytes = new byte[FrameUboBytes];
+    private readonly byte[] _bakePushBytes = new byte[16];
     private readonly byte[] _emitterUploadBytes = new byte[VolumetricEmitterPool.MaxEmitters * VolumetricEmitterPool.EmitterStrideBytes];
     private readonly byte[] _impulseUploadBytes = new byte[VolumetricEmitterPool.MaxFlowImpulses * VolumetricEmitterPool.ImpulseStrideBytes];
     private readonly byte[] _vortexUploadBytes = new byte[VolumetricEmitterPool.MaxVortexBrushes * VolumetricEmitterPool.VortexStrideBytes];
@@ -128,11 +173,16 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
     public double LastMboitGpuMs { get; private set; }
     public double LastCullGpuMs { get; private set; }
     public double LastMarchGpuMs { get; private set; }
+    public double LastCloudGpuMs { get; private set; }
+    public double LastGodrayGpuMs { get; private set; }
     public double LastCompGpuMs { get; private set; }
-    public double LastTotalGpuMs => LastFlowGpuMs + LastMboitGpuMs + LastCullGpuMs + LastMarchGpuMs + LastCompGpuMs;
+    public double LastTotalGpuMs => LastFlowGpuMs + LastMboitGpuMs + LastCullGpuMs + LastMarchGpuMs + LastCloudGpuMs + LastGodrayGpuMs + LastCompGpuMs;
     public Vector2I LastMarchSize { get; private set; }
+    public Vector2I LastCloudSize { get; private set; }
     public int CurrentMaxSteps { get; private set; } = 10;
     public int CurrentMaxIter { get; private set; } = 15;
+    public bool LastCloudPassRan { get; private set; }
+    public bool LastGodrayPassRan { get; private set; }
 
     public VolumetricCompositorEffect() : this(new Texture3Drd(), new VolumetricEmitterPool())
     {
@@ -162,6 +212,41 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         _emitterPool = pool ?? throw new ArgumentNullException(nameof(pool));
     }
 
+    public void ResetCloudHistory()
+    {
+        lock (_atmoLock)
+        {
+            _forceCloudHistoryReset = true;
+        }
+    }
+
+    public void SetSkyViewImage(Image? skyViewImage)
+    {
+        if (skyViewImage is null || skyViewImage.IsEmpty())
+        {
+            return;
+        }
+        Image src = skyViewImage.GetFormat() == Image.Format.Rgbah
+            ? skyViewImage
+            : skyViewImage.Duplicate() as Image ?? skyViewImage;
+        if (src.GetFormat() != Image.Format.Rgbah)
+        {
+            src.Convert(Image.Format.Rgbah);
+        }
+        byte[] data = src.GetData();
+        Vector2I size = new(src.GetWidth(), src.GetHeight());
+        if (!ReferenceEquals(src, skyViewImage))
+        {
+            src.Dispose();
+        }
+        lock (_atmoLock)
+        {
+            _pendingSkyViewBytes = data;
+            _pendingSkyViewSize = size;
+            _skyViewDirty = true;
+        }
+    }
+
     public void ApplyGraphicsSettings(GraphicsSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
@@ -169,7 +254,11 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         {
             _resolutionScale = settings.VfxResolution;
             _volumetricSamples = settings.VolumetricSamples;
-            _cloudsEnabled = settings.VolumetricCloudsEnabled;
+            if (_cloudsEnabled != settings.VolumetricCloudsEnabled)
+            {
+                _cloudsEnabled = settings.VolumetricCloudsEnabled;
+                _forceCloudHistoryReset = true;
+            }
         }
     }
 
@@ -184,7 +273,8 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         float lowCloudCover = 0.10f,
         float highCloudCover = 0.22f,
         float cloudType = 0.40f,
-        float precipAbsorption = 0f)
+        float precipAbsorption = 0f,
+        float cloudShadowStrength = 0.85f)
     {
         lock (_atmoLock)
         {
@@ -199,10 +289,17 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
             _highCloudCover = Math.Clamp(highCloudCover, 0f, 1f);
             _cloudType = Math.Clamp(cloudType, 0f, 1f);
             _precipAbsorption = Math.Clamp(precipAbsorption, 0f, 1f);
+            _cloudShadowStrength = Math.Clamp(cloudShadowStrength, 0f, 1f);
         }
     }
 
-    public void SetAtmosphere(Vector3 sunDir, float sunEnergy, Color sunColor, Color ambientColor, float extinctionScale = 0.28f)
+    public void SetAtmosphere(
+        Vector3 sunDir,
+        float sunEnergy,
+        Color sunColor,
+        Color ambientColor,
+        float extinctionScale = 0.28f,
+        float nightFactor = 0f)
     {
         lock (_atmoLock)
         {
@@ -211,6 +308,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
             _sunColor = sunColor;
             _ambientColor = ambientColor;
             _globalExtinctionScale = Math.Clamp(extinctionScale, 0.05f, 2.0f);
+            _nightFactor = Math.Clamp(nightFactor, 0f, 1f);
         }
     }
 
@@ -256,12 +354,16 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         Vector3 sunDir;
         float sunEnergy;
         Color sunCol, ambCol;
-        float extScale;
+        float extScale, nightFactor;
         Vector3 weatherWindVel;
         float farFogDensity, farFogFalloff, farFogBaseY, farFogStrength;
         Color farFogColor;
-        float cloudCover, lowCover, highCover, cloudType, precipAbs;
+        float cloudCover, lowCover, highCover, cloudType, precipAbs, cloudShadowStrength, cloudDensityScale;
         bool cloudsEnabled;
+        bool resetHistoryReq;
+        byte[]? skyBytes = null;
+        Vector2I skyBytesSize = Vector2I.Zero;
+
         lock (_atmoLock)
         {
             resScale = _resolutionScale;
@@ -271,6 +373,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
             sunCol = _sunColor;
             ambCol = _ambientColor;
             extScale = _globalExtinctionScale;
+            nightFactor = _nightFactor;
             weatherWindVel = _weatherWindVel;
             farFogDensity = _farValleyFogDensity;
             farFogFalloff = _farFogHeightFalloff;
@@ -282,7 +385,23 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
             highCover = _highCloudCover;
             cloudType = _cloudType;
             precipAbs = _precipAbsorption;
+            cloudShadowStrength = _cloudShadowStrength;
+            cloudDensityScale = _cloudDensityScale;
             cloudsEnabled = _cloudsEnabled;
+            resetHistoryReq = _forceCloudHistoryReset;
+            _forceCloudHistoryReset = false;
+
+            if (_skyViewDirty && _pendingSkyViewBytes is not null)
+            {
+                skyBytes = _pendingSkyViewBytes;
+                skyBytesSize = _pendingSkyViewSize;
+                _skyViewDirty = false;
+            }
+        }
+
+        if (skyBytes is not null && skyBytesSize.X > 0 && skyBytesSize.Y > 0)
+        {
+            EnsureSkyViewTexture(rd, skyBytesSize, skyBytes);
         }
 
         bool isFullRes = resScale == VfxResolutionScale.Full;
@@ -297,17 +416,31 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         int totalTiles = tilesX * tilesY;
         (int maxSteps, int maxIter) = GraphicsSettings.GetVolumetricStepBudget(volSamples);
 
+        Vector2I cloudSize = new(
+            Math.Max(4, fullSize.X / 2),
+            Math.Max(4, fullSize.Y / 2));
+        Vector2I cloudQuarterSize = new(
+            (cloudSize.X + 3) / 4,
+            (cloudSize.Y + 3) / 4);
+        Vector2I godraySize = new(
+            Math.Max(1, (fullSize.X + 3) / 4),
+            Math.Max(1, (fullSize.Y + 3) / 4));
+
         LastMarchSize = marchSize;
+        LastCloudSize = cloudSize;
         CurrentMaxSteps = maxSteps;
         CurrentMaxIter = maxIter;
 
         EnsureHalfResAndTileBuffers(rd, marchSize, totalTiles);
+        bool cloudTexturesRecreated = EnsureCloudAndGodrayBuffers(rd, cloudSize, cloudQuarterSize, godraySize);
 
         uint viewCount = Math.Max(1u, sceneData.GetViewCount());
         const uint view = 0u;
 
         Transform3D camXf = sceneData.GetCamTransform();
         Projection rawProj = sceneData.GetViewProjection(view);
+        Projection viewMat = new(camXf.AffineInverse());
+        Projection curViewProj = BuildVulkanReverseZViewProj(rawProj, viewMat);
 
         // Validate reverse-Z projection convention [1..0]
         Vector4 testNear = rawProj * new Vector4(0f, 0f, -0.05f, 1f);
@@ -330,6 +463,10 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         Vector3 camRight = camXf.Basis.X.Normalized();
         Vector3 camUp = camXf.Basis.Y.Normalized();
         Vector3 camFwd = (-camXf.Basis.Z).Normalized();
+
+        bool camJumped = _hasPrevViewProj && camPos.DistanceSquaredTo(_prevCloudCamPos) > 2500f;
+        bool resetHistory = !_hasPrevViewProj || resetHistoryReq || cloudTexturesRecreated || camJumped;
+        Projection prevVpForUbo = resetHistory ? curViewProj : _prevViewProj;
 
         _emitterPool.CopyRenderSnapshot(
             _emitterUploadBytes,
@@ -367,6 +504,23 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
             out System.Numerics.Vector4 lv2,
             out System.Numerics.Vector4 lv3);
 
+        float precipOrFog = Math.Clamp(MathF.Max(precipAbs, farFogStrength * 0.55f), 0f, 1f);
+        float cloudBaseY = Mathf.Lerp(810f, 560f, precipOrFog);
+        float cloudTopY = cloudBaseY + Mathf.Lerp(1400f, 5700f, SmoothStep(0.15f, 1.0f, cloudType));
+        int cloudMarchSteps = volSamples switch
+        {
+            VolumetricSamples.Low => 30,
+            VolumetricSamples.Medium => 44,
+            VolumetricSamples.High => 56,
+            VolumetricSamples.Ultra => 64,
+            _ => 44
+        };
+
+        bool godraysEnabled = cloudsEnabled && cloudCover >= 0.05f;
+        uint cloudFlags = (cloudsEnabled ? 1u : 0u)
+                        | (resetHistory ? 2u : 0u)
+                        | (godraysEnabled ? 4u : 0u);
+
         _frameCounter++;
         var ubo = new VolumetricFrameUbo
         {
@@ -377,7 +531,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
             CamPosTime = new Vector4(camPos.X, camPos.Y, camPos.Z, elapsedTime),
             CamRightAspect = new Vector4(camRight.X, camRight.Y, camRight.Z, aspect),
             CamUpTanHalfFov = new Vector4(camUp.X, camUp.Y, camUp.Z, tanHalfFovY),
-            CamFwdNearFar = new Vector4(camFwd.X, camFwd.Y, camFwd.Z, 0f),
+            CamFwdNearFar = new Vector4(camFwd.X, camFwd.Y, camFwd.Z, nightFactor),
             SunDirIntensity = new Vector4(sunDir.X, sunDir.Y, sunDir.Z, sunEnergy),
             SunColorExt = new Vector4(sunCol.R, sunCol.G, sunCol.B, extScale),
             AmbientColorFog = new Vector4(ambCol.R, ambCol.G, ambCol.B, zNear),
@@ -406,18 +560,18 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
                 SmolderMboit.DefaultShadowStrength,
                 SmolderMboit.DefaultAmbientFloor),
             WeatherWindParams = new Vector4(weatherWindVel.X, weatherWindVel.Y, weatherWindVel.Z, farFogDensity),
-            WeatherFogParams = new Vector4(farFogFalloff, farFogBaseY, farFogStrength, 0f),
+            WeatherFogParams = new Vector4(farFogFalloff, farFogBaseY, farFogStrength, cloudShadowStrength),
             CloudParams0 = new Vector4(cloudCover, lowCover, highCover, cloudType),
-            CloudParams1 = new Vector4(810f, 3600f, precipAbs, 1f),
-            CloudGridW = 0u,
-            CloudGridH = 0u,
+            CloudParams1 = new Vector4(cloudBaseY, cloudTopY, precipAbs, cloudDensityScale),
+            CloudGridW = (uint)cloudSize.X,
+            CloudGridH = (uint)cloudSize.Y,
             CloudBayerIndex = _frameCounter & 15u,
-            CloudFlags = cloudsEnabled ? 1u : 0u,
-            PrevViewProj0 = Vector4.Zero,
-            PrevViewProj1 = Vector4.Zero,
-            PrevViewProj2 = Vector4.Zero,
-            PrevViewProj3 = Vector4.Zero,
-            WeatherTintParams = new Vector4(farFogColor.R, farFogColor.G, farFogColor.B, 44f)
+            CloudFlags = cloudFlags,
+            PrevViewProj0 = prevVpForUbo.X,
+            PrevViewProj1 = prevVpForUbo.Y,
+            PrevViewProj2 = prevVpForUbo.Z,
+            PrevViewProj3 = prevVpForUbo.W,
+            WeatherTintParams = new Vector4(farFogColor.R, farFogColor.G, farFogColor.B, cloudMarchSteps)
         };
 
         MemoryMarshal.Write(_uboBytes, in ubo);
@@ -443,6 +597,12 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         Rid prevFlowRid = _flowTexRids[_flowReadIdx];
         Rid nextFlowRid = _flowTexRids[writeIdx];
 
+        int cloudWriteIdx = 1 - _cloudHistReadIdx;
+        Rid cloudHistReadRid = _cloudHistTexRids[_cloudHistReadIdx];
+        Rid cloudHistReadDepthRid = _cloudHistDepthTexRids[_cloudHistReadIdx];
+        Rid cloudHistWriteRid = _cloudHistTexRids[cloudWriteIdx];
+        Rid cloudHistWriteDepthRid = _cloudHistDepthTexRids[cloudWriteIdx];
+
         bool captureThisFrame = ProfilingEnabled && (_frameCounter & 7u) == 0u && _frameCounter >= 24u && rd.GetCapturedTimestampsCount() < 180;
         if (ProfilingEnabled)
         {
@@ -453,7 +613,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
             rd.CaptureTimestamp("Cut10b_FlowStart");
         }
 
-        // Compute pass list (Pass 0 always; Passes 1-3 whenever active emitters exist)
+        // Compute pass list
         long computeList = rd.ComputeListBegin();
 
         // Pass 0: flow_field_step (64x24x64 / 8x4x8 = 8x6x8 groups)
@@ -519,7 +679,92 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
             }
         }
 
-        if (emitterCount > 0 || farFogActive)
+        LastCloudPassRan = false;
+        LastGodrayPassRan = false;
+        if (cloudsEnabled)
+        {
+            Rid depthLayer0 = sceneBuffers.GetDepthLayer(0, false);
+            if (depthLayer0.IsValid)
+            {
+                LastCloudPassRan = true;
+                rd.ComputeListAddBarrier(computeList);
+                if (captureThisFrame)
+                {
+                    rd.ComputeListEnd();
+                    rd.CaptureTimestamp("Cut17b_CloudStart");
+                    computeList = rd.ComputeListBegin();
+                }
+
+                // Pass C0: cloud_weather_map (256x256 -> 16x16 groups)
+                Rid weatherSet = GetPassC0UniformSet();
+                rd.ComputeListBindComputePipeline(computeList, _weatherPipeRid);
+                rd.ComputeListBindUniformSet(computeList, weatherSet, 0);
+                rd.ComputeListDispatch(computeList, CloudWeatherDim / 16, CloudWeatherDim / 16, 1);
+
+                // Pass C1: cloud_raymarch (4x4 Bayer quarter-res)
+                rd.ComputeListAddBarrier(computeList);
+                Rid cloudMarchSet = GetPassC1UniformSet(depthLayer0);
+                rd.ComputeListBindComputePipeline(computeList, _cloudMarchPipeRid);
+                rd.ComputeListBindUniformSet(computeList, cloudMarchSet, 0);
+                rd.ComputeListDispatch(
+                    computeList,
+                    (uint)((cloudQuarterSize.X + 7) / 8),
+                    (uint)((cloudQuarterSize.Y + 7) / 8),
+                    1);
+
+                // Pass C2: cloud_reproject (half-res)
+                rd.ComputeListAddBarrier(computeList);
+                Rid cloudReprojSet = GetPassC2UniformSet(
+                    depthLayer0,
+                    cloudHistReadRid,
+                    cloudHistReadDepthRid,
+                    cloudHistWriteRid,
+                    cloudHistWriteDepthRid);
+                rd.ComputeListBindComputePipeline(computeList, _cloudReprojPipeRid);
+                rd.ComputeListBindUniformSet(computeList, cloudReprojSet, 0);
+                rd.ComputeListDispatch(
+                    computeList,
+                    (uint)((cloudSize.X + 15) / 16),
+                    (uint)((cloudSize.Y + 15) / 16),
+                    1);
+
+                if (godraysEnabled)
+                {
+                    LastGodrayPassRan = true;
+                    rd.ComputeListAddBarrier(computeList);
+                    if (captureThisFrame)
+                    {
+                        rd.ComputeListEnd();
+                        rd.CaptureTimestamp("Cut17b_GodrayStart");
+                        computeList = rd.ComputeListBegin();
+                    }
+
+                    // Pass C3: cloud_godrays (quarter full-res)
+                    Rid godraySet = GetPassC3UniformSet(depthLayer0);
+                    rd.ComputeListBindComputePipeline(computeList, _godrayPipeRid);
+                    rd.ComputeListBindUniformSet(computeList, godraySet, 0);
+                    rd.ComputeListDispatch(
+                        computeList,
+                        (uint)((godraySize.X + 15) / 16),
+                        (uint)((godraySize.Y + 15) / 16),
+                        1);
+                }
+
+                _cloudHistReadIdx = cloudWriteIdx;
+            }
+        }
+        else
+        {
+            LastCloudGpuMs = 0.0;
+            LastGodrayGpuMs = 0.0;
+        }
+
+        if (!godraysEnabled)
+        {
+            LastGodrayGpuMs = 0.0;
+        }
+
+        if (emitterCount > 0 || farFogActive || cloudsEnabled)
         {
             for (uint v = 0; v < viewCount; v++)
             {
@@ -530,7 +775,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
                     continue;
                 }
 
-                // Pass 3: volumetric_composite (far valley height fog + MBOIT shadow + 3x3 bilateral upsample -> colorLayer)
+                // Pass 3: volumetric_composite (far valley fog + MBOIT/cloud shadows + clouds + godrays + combat smoke)
                 rd.ComputeListAddBarrier(computeList);
                 if (captureThisFrame && v == 0)
                 {
@@ -539,7 +784,9 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
                     computeList = rd.ComputeListBegin();
                 }
 
-                Rid compSet = GetPass3UniformSet(depthLayer, colorLayer);
+                Rid activeCloudHistRid = _cloudHistTexRids[_cloudHistReadIdx];
+                Rid activeCloudDepthRid = _cloudHistDepthTexRids[_cloudHistReadIdx];
+                Rid compSet = GetPass3UniformSet(depthLayer, colorLayer, activeCloudHistRid, activeCloudDepthRid);
                 rd.ComputeListBindComputePipeline(computeList, _compPipeRid);
                 rd.ComputeListBindUniformSet(computeList, compSet, 0);
                 uint compGroupsX = (uint)((fullSize.X + 15) / 16);
@@ -558,6 +805,10 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         // Advance ping-pong & update global Texture3Drd + flow origin for GPUParticles3D
         _flowReadIdx = writeIdx;
         _flowTexRd.TextureRdRid = nextFlowRid;
+        _prevViewProj = curViewProj;
+        _prevCloudCamPos = camPos;
+        _hasPrevViewProj = true;
+
         lock (_flowLock)
         {
             _flowOriginWorld = flowOriginWorld;
@@ -582,7 +833,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         }
         _lastSampledTimestampFrame = tsFrame;
 
-        ulong tFlow = 0, tMboit = 0, tCull = 0, tMarch = 0, tComp = 0, tEnd = 0;
+        ulong tFlow = 0, tMboit = 0, tCull = 0, tMarch = 0, tCloud = 0, tGodray = 0, tComp = 0, tEnd = 0;
         for (uint i = 0; i < count; i++)
         {
             string name = rd.GetCapturedTimestampName(i);
@@ -592,50 +843,56 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
                 case "Cut10b_MboitStart": tMboit = rd.GetCapturedTimestampGpuTime(i); break;
                 case "Cut10b_CullStart": tCull = rd.GetCapturedTimestampGpuTime(i); break;
                 case "Cut10b_MarchStart": tMarch = rd.GetCapturedTimestampGpuTime(i); break;
+                case "Cut17b_CloudStart": tCloud = rd.GetCapturedTimestampGpuTime(i); break;
+                case "Cut17b_GodrayStart": tGodray = rd.GetCapturedTimestampGpuTime(i); break;
                 case "Cut10b_CompStart": tComp = rd.GetCapturedTimestampGpuTime(i); break;
                 case "Cut10b_End": tEnd = rd.GetCapturedTimestampGpuTime(i); break;
             }
         }
 
-        // Godot 4.7 Vulkan GetCapturedTimestampGpuTime empirically returns nanoseconds (confirmed vs --gpu-profile; GodotSharp.xml's "microseconds" doc is stale)
-        if (tFlow > 0 && tEnd >= tFlow)
+        if (tFlow == 0 || tEnd < tFlow)
         {
-            if (tMboit > tFlow && tCull > tMboit && tMarch > tCull && tComp > tMarch && tEnd >= tComp)
-            {
-                LastFlowGpuMs = (tMboit - tFlow) / 1_000_000.0;
-                LastMboitGpuMs = (tCull - tMboit) / 1_000_000.0;
-                LastCullGpuMs = (tMarch - tCull) / 1_000_000.0;
-                LastMarchGpuMs = (tComp - tMarch) / 1_000_000.0;
-                LastCompGpuMs = (tEnd - tComp) / 1_000_000.0;
-            }
-            else if (tComp > tFlow && tEnd >= tComp)
-            {
-                LastFlowGpuMs = (tComp - tFlow) / 1_000_000.0;
-                LastMboitGpuMs = 0.0;
-                LastCullGpuMs = 0.0;
-                LastMarchGpuMs = 0.0;
-                LastCompGpuMs = (tEnd - tComp) / 1_000_000.0;
-            }
-            else
-            {
-                LastFlowGpuMs = (tEnd - tFlow) / 1_000_000.0;
-                LastMboitGpuMs = 0.0;
-                LastCullGpuMs = 0.0;
-                LastMarchGpuMs = 0.0;
-                LastCompGpuMs = 0.0;
-            }
+            return;
         }
+
+        ulong NextAfter(ulong cur)
+        {
+            ulong best = tEnd;
+            if (tMboit > cur && tMboit < best) best = tMboit;
+            if (tCull > cur && tCull < best) best = tCull;
+            if (tMarch > cur && tMarch < best) best = tMarch;
+            if (tCloud > cur && tCloud < best) best = tCloud;
+            if (tGodray > cur && tGodray < best) best = tGodray;
+            if (tComp > cur && tComp < best) best = tComp;
+            return best;
+        }
+
+        LastFlowGpuMs = (NextAfter(tFlow) - tFlow) / 1_000_000.0;
+        LastMboitGpuMs = tMboit > tFlow ? (NextAfter(tMboit) - tMboit) / 1_000_000.0 : 0.0;
+        LastCullGpuMs = tCull > tFlow ? (NextAfter(tCull) - tCull) / 1_000_000.0 : 0.0;
+        LastMarchGpuMs = tMarch > tFlow ? (NextAfter(tMarch) - tMarch) / 1_000_000.0 : 0.0;
+        LastCloudGpuMs = tCloud > tFlow ? (NextAfter(tCloud) - tCloud) / 1_000_000.0 : 0.0;
+        LastGodrayGpuMs = tGodray > tFlow ? (NextAfter(tGodray) - tGodray) / 1_000_000.0 : 0.0;
+        LastCompGpuMs = tComp > tFlow ? (tEnd - tComp) / 1_000_000.0 : 0.0;
     }
 
     private bool TryInitializeRd(RenderingDevice rd)
     {
-        _rd = rd;
+        lock (_rdDisposeLock)
+        {
+            _rd = rd;
+        }
 
         if (!TryCompileCompute(rd, "res://flow_field_step.glsl", "flow_field_step", out _flowShaderRid, out _flowPipeRid) ||
             !TryCompileCompute(rd, "res://smoke_mboit_splat.glsl", "smoke_mboit_splat", out _mboitShaderRid, out _mboitPipeRid) ||
             !TryCompileCompute(rd, "res://volumetric_tile_cull.glsl", "volumetric_tile_cull", out _cullShaderRid, out _cullPipeRid) ||
             !TryCompileCompute(rd, "res://volumetric_raymarch.glsl", "volumetric_raymarch", out _marchShaderRid, out _marchPipeRid) ||
-            !TryCompileCompute(rd, "res://volumetric_composite.glsl", "volumetric_composite", out _compShaderRid, out _compPipeRid))
+            !TryCompileCompute(rd, "res://volumetric_composite.glsl", "volumetric_composite", out _compShaderRid, out _compPipeRid) ||
+            !TryCompileCompute(rd, "res://shaders/cloud_noise_bake.glsl", "cloud_noise_bake", out _bakeShaderRid, out _bakePipeRid) ||
+            !TryCompileCompute(rd, "res://shaders/cloud_weather_map.glsl", "cloud_weather_map", out _weatherShaderRid, out _weatherPipeRid) ||
+            !TryCompileCompute(rd, "res://shaders/cloud_raymarch.glsl", "cloud_raymarch", out _cloudMarchShaderRid, out _cloudMarchPipeRid) ||
+            !TryCompileCompute(rd, "res://shaders/cloud_reproject.glsl", "cloud_reproject", out _cloudReprojShaderRid, out _cloudReprojPipeRid) ||
+            !TryCompileCompute(rd, "res://shaders/cloud_godrays.glsl", "cloud_godrays", out _godrayShaderRid, out _godrayPipeRid))
         {
             return false;
         }
@@ -659,6 +916,26 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
             RepeatW = RenderingDevice.SamplerRepeatMode.ClampToEdge
         };
         _linearSamplerRid = rd.SamplerCreate(linearState);
+
+        var repeatLinearState = new RDSamplerState
+        {
+            MinFilter = RenderingDevice.SamplerFilter.Linear,
+            MagFilter = RenderingDevice.SamplerFilter.Linear,
+            RepeatU = RenderingDevice.SamplerRepeatMode.Repeat,
+            RepeatV = RenderingDevice.SamplerRepeatMode.Repeat,
+            RepeatW = RenderingDevice.SamplerRepeatMode.Repeat
+        };
+        _repeatLinearSamplerRid = rd.SamplerCreate(repeatLinearState);
+
+        var skyViewState = new RDSamplerState
+        {
+            MinFilter = RenderingDevice.SamplerFilter.Linear,
+            MagFilter = RenderingDevice.SamplerFilter.Linear,
+            RepeatU = RenderingDevice.SamplerRepeatMode.Repeat,
+            RepeatV = RenderingDevice.SamplerRepeatMode.ClampToEdge,
+            RepeatW = RenderingDevice.SamplerRepeatMode.ClampToEdge
+        };
+        _skyViewSamplerRid = rd.SamplerCreate(skyViewState);
 
         var flowFmt = new RDTextureFormat
         {
@@ -709,6 +986,69 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         byte[] zeroMoments = new byte[SmolderMboit.ShadowMapResolution * SmolderMboit.ShadowMapResolution * 8];
         _smokeMomentsRid = rd.TextureCreate(momentsFmt, new RDTextureView(), new Godot.Collections.Array<byte[]> { zeroMoments });
 
+        // Nubis 3D cloud shape (128^3 RGBA8) and detail (32^3 RGBA8) baked once on GPU
+        var shapeFmt = new RDTextureFormat
+        {
+            TextureType = RenderingDevice.TextureType.Type3D,
+            Format = RenderingDevice.DataFormat.R8G8B8A8Unorm,
+            Width = CloudShapeDim,
+            Height = CloudShapeDim,
+            Depth = CloudShapeDim,
+            Mipmaps = 1,
+            ArrayLayers = 1,
+            Samples = RenderingDevice.TextureSamples.Samples1,
+            UsageBits = RenderingDevice.TextureUsageBits.SamplingBit | RenderingDevice.TextureUsageBits.StorageBit
+        };
+        _cloudShapeTexRid = rd.TextureCreate(shapeFmt, new RDTextureView());
+
+        var detailFmt = new RDTextureFormat
+        {
+            TextureType = RenderingDevice.TextureType.Type3D,
+            Format = RenderingDevice.DataFormat.R8G8B8A8Unorm,
+            Width = CloudDetailDim,
+            Height = CloudDetailDim,
+            Depth = CloudDetailDim,
+            Mipmaps = 1,
+            ArrayLayers = 1,
+            Samples = RenderingDevice.TextureSamples.Samples1,
+            UsageBits = RenderingDevice.TextureUsageBits.SamplingBit | RenderingDevice.TextureUsageBits.StorageBit
+        };
+        _cloudDetailTexRid = rd.TextureCreate(detailFmt, new RDTextureView());
+
+        var weatherFmt = new RDTextureFormat
+        {
+            TextureType = RenderingDevice.TextureType.Type2D,
+            Format = RenderingDevice.DataFormat.R8G8B8A8Unorm,
+            Width = CloudWeatherDim,
+            Height = CloudWeatherDim,
+            Depth = 1,
+            Mipmaps = 1,
+            ArrayLayers = 1,
+            Samples = RenderingDevice.TextureSamples.Samples1,
+            UsageBits = RenderingDevice.TextureUsageBits.SamplingBit | RenderingDevice.TextureUsageBits.StorageBit
+        };
+        _cloudWeatherTexRid = rd.TextureCreate(weatherFmt, new RDTextureView());
+
+        // Fallback 4x4 SkyView texture until AtmosphereSystem supplies baked SkyViewImage
+        var fallbackSky = new RDTextureFormat
+        {
+            TextureType = RenderingDevice.TextureType.Type2D,
+            Format = RenderingDevice.DataFormat.R16G16B16A16Sfloat,
+            Width = 4,
+            Height = 4,
+            Depth = 1,
+            Mipmaps = 1,
+            ArrayLayers = 1,
+            Samples = RenderingDevice.TextureSamples.Samples1,
+            UsageBits = RenderingDevice.TextureUsageBits.SamplingBit | RenderingDevice.TextureUsageBits.CanUpdateBit
+        };
+        byte[] defaultSkyBytes = BuildFallbackSkyViewBytes(4, 4);
+        _skyViewTexRid = rd.TextureCreate(fallbackSky, new RDTextureView(), new Godot.Collections.Array<byte[]> { defaultSkyBytes });
+        _skyViewSize = new Vector2I(4, 4);
+
+        // Bake 3D Perlin-Worley shape & Worley detail once on GPU
+        BakeCloudNoiseTextures(rd);
+
         _frameUboRid = rd.UniformBufferCreate(FrameUboBytes, new byte[FrameUboBytes]);
         _emitterSsboRid = rd.StorageBufferCreate(
             (uint)(VolumetricEmitterPool.MaxEmitters * VolumetricEmitterPool.EmitterStrideBytes),
@@ -722,6 +1062,87 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
 
         _rdInitialized = true;
         return true;
+    }
+
+    private void BakeCloudNoiseTextures(RenderingDevice rd)
+    {
+        long bakeList = rd.ComputeListBegin();
+
+        // Mode 0: 128^3 shape
+        var uShape = new RDUniform { UniformType = RenderingDevice.UniformType.Image, Binding = 0 };
+        uShape.AddId(_cloudShapeTexRid);
+        Rid shapeSet = UniformSetCacheRD.GetCache(_bakeShaderRid, 0, new Godot.Collections.Array<RDUniform> { uShape });
+        WriteBakePush(0u, (uint)CloudShapeDim);
+        rd.ComputeListBindComputePipeline(bakeList, _bakePipeRid);
+        rd.ComputeListBindUniformSet(bakeList, shapeSet, 0);
+        rd.ComputeListSetPushConstant(bakeList, _bakePushBytes, 16);
+        rd.ComputeListDispatch(bakeList, CloudShapeDim / 8, CloudShapeDim / 8, CloudShapeDim / 8);
+
+        // Mode 1: 32^3 detail
+        rd.ComputeListAddBarrier(bakeList);
+        var uDetail = new RDUniform { UniformType = RenderingDevice.UniformType.Image, Binding = 0 };
+        uDetail.AddId(_cloudDetailTexRid);
+        Rid detailSet = UniformSetCacheRD.GetCache(_bakeShaderRid, 0, new Godot.Collections.Array<RDUniform> { uDetail });
+        WriteBakePush(1u, (uint)CloudDetailDim);
+        rd.ComputeListBindComputePipeline(bakeList, _bakePipeRid);
+        rd.ComputeListBindUniformSet(bakeList, detailSet, 0);
+        rd.ComputeListSetPushConstant(bakeList, _bakePushBytes, 16);
+        rd.ComputeListDispatch(bakeList, CloudDetailDim / 8, CloudDetailDim / 8, CloudDetailDim / 8);
+
+        rd.ComputeListEnd();
+    }
+
+    private void WriteBakePush(uint mode, uint dim)
+    {
+        BitConverter.TryWriteBytes(_bakePushBytes.AsSpan(0, 4), mode);
+        BitConverter.TryWriteBytes(_bakePushBytes.AsSpan(4, 4), dim);
+        BitConverter.TryWriteBytes(_bakePushBytes.AsSpan(8, 4), 0u);
+        BitConverter.TryWriteBytes(_bakePushBytes.AsSpan(12, 4), 0u);
+    }
+
+    private static byte[] BuildFallbackSkyViewBytes(int w, int h)
+    {
+        byte[] bytes = new byte[w * h * 8];
+        for (int y = 0; y < h; y++)
+        {
+            float t = (float)y / Math.Max(1, h - 1);
+            float r = Mathf.Lerp(0.55f, 0.16f, t);
+            float g = Mathf.Lerp(0.68f, 0.34f, t);
+            float b = Mathf.Lerp(0.84f, 0.68f, t);
+            for (int x = 0; x < w; x++)
+            {
+                int off = (y * w + x) * 8;
+                BitConverter.TryWriteBytes(bytes.AsSpan(off, 2), (Half)r);
+                BitConverter.TryWriteBytes(bytes.AsSpan(off + 2, 2), (Half)g);
+                BitConverter.TryWriteBytes(bytes.AsSpan(off + 4, 2), (Half)b);
+                BitConverter.TryWriteBytes(bytes.AsSpan(off + 6, 2), (Half)1f);
+            }
+        }
+        return bytes;
+    }
+
+    private void EnsureSkyViewTexture(RenderingDevice rd, Vector2I size, byte[] rgba16fBytes)
+    {
+        if (!_skyViewTexRid.IsValid || _skyViewSize != size)
+        {
+            FreeIfValid(rd, ref _skyViewTexRid);
+            var fmt = new RDTextureFormat
+            {
+                TextureType = RenderingDevice.TextureType.Type2D,
+                Format = RenderingDevice.DataFormat.R16G16B16A16Sfloat,
+                Width = (uint)size.X,
+                Height = (uint)size.Y,
+                Depth = 1,
+                Mipmaps = 1,
+                ArrayLayers = 1,
+                Samples = RenderingDevice.TextureSamples.Samples1,
+                UsageBits = RenderingDevice.TextureUsageBits.SamplingBit | RenderingDevice.TextureUsageBits.CanUpdateBit
+            };
+            _skyViewTexRid = rd.TextureCreate(fmt, new RDTextureView(), new Godot.Collections.Array<byte[]> { rgba16fBytes });
+            _skyViewSize = size;
+            return;
+        }
+        rd.TextureUpdate(_skyViewTexRid, 0, rgba16fBytes);
     }
 
     private static bool TryCompileCompute(
@@ -773,10 +1194,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
     {
         if (!_halfVolRid.IsValid || _halfVolSize != halfSize)
         {
-            if (_halfVolRid.IsValid)
-            {
-                rd.FreeRid(_halfVolRid);
-            }
+            FreeIfValid(rd, ref _halfVolRid);
             var fmt = new RDTextureFormat
             {
                 TextureType = RenderingDevice.TextureType.Type2D,
@@ -795,14 +1213,122 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
 
         if (!_tileSsboRid.IsValid || _tileSsboCapacityTiles < totalTiles)
         {
-            if (_tileSsboRid.IsValid)
-            {
-                rd.FreeRid(_tileSsboRid);
-            }
+            FreeIfValid(rd, ref _tileSsboRid);
             _tileSsboCapacityTiles = Math.Max(totalTiles, 2048);
             uint sizeBytes = (uint)(_tileSsboCapacityTiles * TileStrideBytes);
             _tileSsboRid = rd.StorageBufferCreate(sizeBytes, new byte[sizeBytes]);
         }
+    }
+
+    private bool EnsureCloudAndGodrayBuffers(
+        RenderingDevice rd,
+        Vector2I cloudSize,
+        Vector2I quarterSize,
+        Vector2I godraySize)
+    {
+        bool recreated = false;
+        if (!_cloudQuarterTexRid.IsValid || _cloudQuarterSize != quarterSize)
+        {
+            FreeIfValid(rd, ref _cloudQuarterTexRid);
+            FreeIfValid(rd, ref _cloudQuarterDepthTexRid);
+
+            var qColFmt = new RDTextureFormat
+            {
+                TextureType = RenderingDevice.TextureType.Type2D,
+                Format = RenderingDevice.DataFormat.R16G16B16A16Sfloat,
+                Width = (uint)quarterSize.X,
+                Height = (uint)quarterSize.Y,
+                Depth = 1,
+                Mipmaps = 1,
+                ArrayLayers = 1,
+                Samples = RenderingDevice.TextureSamples.Samples1,
+                UsageBits = RenderingDevice.TextureUsageBits.SamplingBit | RenderingDevice.TextureUsageBits.StorageBit
+            };
+            _cloudQuarterTexRid = rd.TextureCreate(qColFmt, new RDTextureView());
+
+            var qDepthFmt = new RDTextureFormat
+            {
+                TextureType = RenderingDevice.TextureType.Type2D,
+                Format = RenderingDevice.DataFormat.R16Sfloat,
+                Width = (uint)quarterSize.X,
+                Height = (uint)quarterSize.Y,
+                Depth = 1,
+                Mipmaps = 1,
+                ArrayLayers = 1,
+                Samples = RenderingDevice.TextureSamples.Samples1,
+                UsageBits = RenderingDevice.TextureUsageBits.SamplingBit | RenderingDevice.TextureUsageBits.StorageBit
+            };
+            _cloudQuarterDepthTexRid = rd.TextureCreate(qDepthFmt, new RDTextureView());
+            _cloudQuarterSize = quarterSize;
+            recreated = true;
+        }
+
+        if (!_cloudHistTexRids[0].IsValid || _cloudSize != cloudSize)
+        {
+            FreeIfValid(rd, ref _cloudHistTexRids[0]);
+            FreeIfValid(rd, ref _cloudHistTexRids[1]);
+            FreeIfValid(rd, ref _cloudHistDepthTexRids[0]);
+            FreeIfValid(rd, ref _cloudHistDepthTexRids[1]);
+
+            var hColFmt = new RDTextureFormat
+            {
+                TextureType = RenderingDevice.TextureType.Type2D,
+                Format = RenderingDevice.DataFormat.R16G16B16A16Sfloat,
+                Width = (uint)cloudSize.X,
+                Height = (uint)cloudSize.Y,
+                Depth = 1,
+                Mipmaps = 1,
+                ArrayLayers = 1,
+                Samples = RenderingDevice.TextureSamples.Samples1,
+                UsageBits = RenderingDevice.TextureUsageBits.SamplingBit | RenderingDevice.TextureUsageBits.StorageBit
+            };
+            byte[] zeroCol = new byte[cloudSize.X * cloudSize.Y * 8];
+            var colInit = new Godot.Collections.Array<byte[]> { zeroCol };
+            _cloudHistTexRids[0] = rd.TextureCreate(hColFmt, new RDTextureView(), colInit);
+            _cloudHistTexRids[1] = rd.TextureCreate(hColFmt, new RDTextureView(), colInit);
+
+            var hDepthFmt = new RDTextureFormat
+            {
+                TextureType = RenderingDevice.TextureType.Type2D,
+                Format = RenderingDevice.DataFormat.R16Sfloat,
+                Width = (uint)cloudSize.X,
+                Height = (uint)cloudSize.Y,
+                Depth = 1,
+                Mipmaps = 1,
+                ArrayLayers = 1,
+                Samples = RenderingDevice.TextureSamples.Samples1,
+                UsageBits = RenderingDevice.TextureUsageBits.SamplingBit | RenderingDevice.TextureUsageBits.StorageBit
+            };
+            byte[] zeroDepth = new byte[cloudSize.X * cloudSize.Y * 2];
+            var depthInit = new Godot.Collections.Array<byte[]> { zeroDepth };
+            _cloudHistDepthTexRids[0] = rd.TextureCreate(hDepthFmt, new RDTextureView(), depthInit);
+            _cloudHistDepthTexRids[1] = rd.TextureCreate(hDepthFmt, new RDTextureView(), depthInit);
+            _cloudSize = cloudSize;
+            _cloudHistReadIdx = 0;
+            recreated = true;
+        }
+
+        if (!_godrayTexRid.IsValid || _godraySize != godraySize)
+        {
+            FreeIfValid(rd, ref _godrayTexRid);
+            var grFmt = new RDTextureFormat
+            {
+                TextureType = RenderingDevice.TextureType.Type2D,
+                Format = RenderingDevice.DataFormat.R16G16B16A16Sfloat,
+                Width = (uint)godraySize.X,
+                Height = (uint)godraySize.Y,
+                Depth = 1,
+                Mipmaps = 1,
+                ArrayLayers = 1,
+                Samples = RenderingDevice.TextureSamples.Samples1,
+                UsageBits = RenderingDevice.TextureUsageBits.SamplingBit | RenderingDevice.TextureUsageBits.StorageBit
+            };
+            byte[] zeroGr = new byte[godraySize.X * godraySize.Y * 8];
+            _godrayTexRid = rd.TextureCreate(grFmt, new RDTextureView(), new Godot.Collections.Array<byte[]> { zeroGr });
+            _godraySize = godraySize;
+        }
+
+        return recreated;
     }
 
     private Rid GetPass0UniformSet(Rid prevFlowRid, Rid nextFlowRid)
@@ -875,7 +1401,88 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         return UniformSetCacheRD.GetCache(_marchShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5, u6, u7, u8 });
     }
 
-    private Rid GetPass3UniformSet(Rid depthLayer, Rid colorLayer)
+    private Rid GetPassC0UniformSet()
+    {
+        var u0 = new RDUniform { UniformType = RenderingDevice.UniformType.UniformBuffer, Binding = 0 };
+        u0.AddId(_frameUboRid);
+        var u1 = new RDUniform { UniformType = RenderingDevice.UniformType.Image, Binding = 1 };
+        u1.AddId(_cloudWeatherTexRid);
+        return UniformSetCacheRD.GetCache(_weatherShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1 });
+    }
+
+    private Rid GetPassC1UniformSet(Rid depthLayer)
+    {
+        var u0 = new RDUniform { UniformType = RenderingDevice.UniformType.UniformBuffer, Binding = 0 };
+        u0.AddId(_frameUboRid);
+        var u1 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 1 };
+        u1.AddId(_nearestSamplerRid);
+        u1.AddId(depthLayer);
+        var u2 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 2 };
+        u2.AddId(_repeatLinearSamplerRid);
+        u2.AddId(_cloudShapeTexRid);
+        var u3 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 3 };
+        u3.AddId(_repeatLinearSamplerRid);
+        u3.AddId(_cloudDetailTexRid);
+        var u4 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 4 };
+        u4.AddId(_repeatLinearSamplerRid);
+        u4.AddId(_cloudWeatherTexRid);
+        var u5 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 5 };
+        u5.AddId(_skyViewSamplerRid);
+        u5.AddId(_skyViewTexRid);
+        var u6 = new RDUniform { UniformType = RenderingDevice.UniformType.Image, Binding = 6 };
+        u6.AddId(_cloudQuarterTexRid);
+        var u7 = new RDUniform { UniformType = RenderingDevice.UniformType.Image, Binding = 7 };
+        u7.AddId(_cloudQuarterDepthTexRid);
+        return UniformSetCacheRD.GetCache(_cloudMarchShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5, u6, u7 });
+    }
+
+    private Rid GetPassC2UniformSet(
+        Rid depthLayer,
+        Rid histReadTex,
+        Rid histReadDepth,
+        Rid histWriteTex,
+        Rid histWriteDepth)
+    {
+        var u0 = new RDUniform { UniformType = RenderingDevice.UniformType.UniformBuffer, Binding = 0 };
+        u0.AddId(_frameUboRid);
+        var u1 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 1 };
+        u1.AddId(_nearestSamplerRid);
+        u1.AddId(depthLayer);
+        var u2 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 2 };
+        u2.AddId(_nearestSamplerRid);
+        u2.AddId(_cloudQuarterTexRid);
+        var u3 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 3 };
+        u3.AddId(_nearestSamplerRid);
+        u3.AddId(_cloudQuarterDepthTexRid);
+        var u4 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 4 };
+        u4.AddId(_linearSamplerRid);
+        u4.AddId(histReadTex);
+        var u5 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 5 };
+        u5.AddId(_nearestSamplerRid);
+        u5.AddId(histReadDepth);
+        var u6 = new RDUniform { UniformType = RenderingDevice.UniformType.Image, Binding = 6 };
+        u6.AddId(histWriteTex);
+        var u7 = new RDUniform { UniformType = RenderingDevice.UniformType.Image, Binding = 7 };
+        u7.AddId(histWriteDepth);
+        return UniformSetCacheRD.GetCache(_cloudReprojShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5, u6, u7 });
+    }
+
+    private Rid GetPassC3UniformSet(Rid depthLayer)
+    {
+        var u0 = new RDUniform { UniformType = RenderingDevice.UniformType.UniformBuffer, Binding = 0 };
+        u0.AddId(_frameUboRid);
+        var u1 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 1 };
+        u1.AddId(_nearestSamplerRid);
+        u1.AddId(depthLayer);
+        var u2 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 2 };
+        u2.AddId(_repeatLinearSamplerRid);
+        u2.AddId(_cloudWeatherTexRid);
+        var u3 = new RDUniform { UniformType = RenderingDevice.UniformType.Image, Binding = 3 };
+        u3.AddId(_godrayTexRid);
+        return UniformSetCacheRD.GetCache(_godrayShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3 });
+    }
+
+    private Rid GetPass3UniformSet(Rid depthLayer, Rid colorLayer, Rid cloudHistRid, Rid cloudHistDepthRid)
     {
         var u0 = new RDUniform { UniformType = RenderingDevice.UniformType.UniformBuffer, Binding = 0 };
         u0.AddId(_frameUboRid);
@@ -895,49 +1502,40 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         var u6 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 6 };
         u6.AddId(_linearSamplerRid);
         u6.AddId(_smokeMomentsRid);
-        return UniformSetCacheRD.GetCache(_compShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5, u6 });
+        var u7 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 7 };
+        u7.AddId(_linearSamplerRid);
+        u7.AddId(cloudHistRid);
+        var u8 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 8 };
+        u8.AddId(_nearestSamplerRid);
+        u8.AddId(cloudHistDepthRid);
+        var u9 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 9 };
+        u9.AddId(_repeatLinearSamplerRid);
+        u9.AddId(_cloudWeatherTexRid);
+        var u10 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 10 };
+        u10.AddId(_linearSamplerRid);
+        u10.AddId(_godrayTexRid);
+        return UniformSetCacheRD.GetCache(_compShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5, u6, u7, u8, u9, u10 });
     }
 
     public void DisposeRdResources()
     {
-        if (!_rdInitialized || _rd is null)
-        {
-            return;
-        }
         _rdInitialized = false;
         Enabled = false;
-
-        if (_flowTexRd is not null)
+        if (_flowTexRd is not null && GodotObject.IsInstanceValid(_flowTexRd))
         {
             _flowTexRd.TextureRdRid = new Rid();
         }
 
-        FreeIfValid(_rd, ref _flowTexRids[0]);
-        FreeIfValid(_rd, ref _flowTexRids[1]);
-        FreeIfValid(_rd, ref _smokeB0Rid);
-        FreeIfValid(_rd, ref _smokeMomentsRid);
-        FreeIfValid(_rd, ref _halfVolRid);
-        FreeIfValid(_rd, ref _frameUboRid);
-        FreeIfValid(_rd, ref _emitterSsboRid);
-        FreeIfValid(_rd, ref _impulseSsboRid);
-        FreeIfValid(_rd, ref _vortexSsboRid);
-        FreeIfValid(_rd, ref _tileSsboRid);
-        FreeIfValid(_rd, ref _nearestSamplerRid);
-        FreeIfValid(_rd, ref _linearSamplerRid);
-
-        // Free shaders (automatically cleans up dependent pipelines in Godot RD)
-        _flowPipeRid = new Rid();
-        _mboitPipeRid = new Rid();
-        _cullPipeRid = new Rid();
-        _marchPipeRid = new Rid();
-        _compPipeRid = new Rid();
-        FreeIfValid(_rd, ref _flowShaderRid);
-        FreeIfValid(_rd, ref _mboitShaderRid);
-        FreeIfValid(_rd, ref _cullShaderRid);
-        FreeIfValid(_rd, ref _marchShaderRid);
-        FreeIfValid(_rd, ref _compShaderRid);
-
-        _rd = null;
+        RenderingDevice? rd;
+        List<Rid> rids;
+        lock (_rdDisposeLock)
+        {
+            if (!TryDrainRdRidsLocked(out rd, out rids))
+            {
+                return;
+            }
+        }
+        FreeDrainedRidsOnRenderThread(rd!, rids);
     }
 
     public override void _Notification(int what)
@@ -946,56 +1544,129 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         {
             return;
         }
-
-        // Only release if still alive and not already cleaned up in AtmosphereSystem._ExitTree
-        if (_flowTexRd is not null)
+        _rdInitialized = false;
+        Enabled = false;
+        if (_flowTexRd is not null && GodotObject.IsInstanceValid(_flowTexRd))
         {
             _flowTexRd.TextureRdRid = new Rid();
         }
-        if (_rdInitialized && _rd is RenderingDevice rd)
+        ScheduleDisposeCapturedRids();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        _rdInitialized = false;
+        if (disposing && _flowTexRd is not null && GodotObject.IsInstanceValid(_flowTexRd))
         {
-            _rdInitialized = false;
-            Enabled = false;
-            Rid[] rids =
+            _flowTexRd.TextureRdRid = new Rid();
+        }
+        ScheduleDisposeCapturedRids();
+        base.Dispose(disposing);
+    }
+
+    private void ScheduleDisposeCapturedRids()
+    {
+        RenderingDevice? rd;
+        List<Rid> rids;
+        lock (_rdDisposeLock)
+        {
+            if (!TryDrainRdRidsLocked(out rd, out rids))
             {
-                _flowTexRids[0], _flowTexRids[1], _smokeB0Rid, _smokeMomentsRid,
-                _halfVolRid, _frameUboRid, _emitterSsboRid, _impulseSsboRid,
-                _vortexSsboRid, _tileSsboRid, _nearestSamplerRid, _linearSamplerRid,
-                _flowShaderRid, _mboitShaderRid, _cullShaderRid, _marchShaderRid, _compShaderRid
-            };
-            _flowTexRids[0] = new Rid();
-            _flowTexRids[1] = new Rid();
-            _smokeB0Rid = new Rid();
-            _smokeMomentsRid = new Rid();
-            _halfVolRid = new Rid();
-            _frameUboRid = new Rid();
-            _emitterSsboRid = new Rid();
-            _impulseSsboRid = new Rid();
-            _vortexSsboRid = new Rid();
-            _tileSsboRid = new Rid();
-            _nearestSamplerRid = new Rid();
-            _linearSamplerRid = new Rid();
-            _flowShaderRid = new Rid();
-            _mboitShaderRid = new Rid();
-            _cullShaderRid = new Rid();
-            _marchShaderRid = new Rid();
-            _compShaderRid = new Rid();
-            _flowPipeRid = new Rid();
-            _mboitPipeRid = new Rid();
-            _cullPipeRid = new Rid();
-            _marchPipeRid = new Rid();
-            _compPipeRid = new Rid();
-            _rd = null;
-            RenderingServer.CallOnRenderThread(Callable.From(() =>
+                return;
+            }
+        }
+
+        if (RenderingServer.Singleton is null)
+        {
+            return;
+        }
+
+        RenderingServer.CallOnRenderThread(Callable.From(() => FreeDrainedRidsOnRenderThread(rd!, rids)));
+    }
+
+    private bool TryDrainRdRidsLocked(out RenderingDevice? rd, out List<Rid> rids)
+    {
+        rd = _rd;
+        if (rd is null)
+        {
+            rids = new List<Rid>(0);
+            return false;
+        }
+
+        rids = new List<Rid>(36)
+        {
+            _flowTexRids[0], _flowTexRids[1],
+            _smokeB0Rid, _smokeMomentsRid,
+            _halfVolRid,
+            _cloudShapeTexRid, _cloudDetailTexRid, _cloudWeatherTexRid, _skyViewTexRid,
+            _cloudQuarterTexRid, _cloudQuarterDepthTexRid,
+            _cloudHistTexRids[0], _cloudHistTexRids[1],
+            _cloudHistDepthTexRids[0], _cloudHistDepthTexRids[1],
+            _godrayTexRid,
+            _frameUboRid, _emitterSsboRid, _impulseSsboRid, _vortexSsboRid, _tileSsboRid,
+            _nearestSamplerRid, _linearSamplerRid, _repeatLinearSamplerRid, _skyViewSamplerRid,
+            _flowShaderRid, _mboitShaderRid, _cullShaderRid, _marchShaderRid, _compShaderRid,
+            _bakeShaderRid, _weatherShaderRid, _cloudMarchShaderRid, _cloudReprojShaderRid, _godrayShaderRid
+        };
+
+        _flowTexRids[0] = new Rid();
+        _flowTexRids[1] = new Rid();
+        _smokeB0Rid = new Rid();
+        _smokeMomentsRid = new Rid();
+        _halfVolRid = new Rid();
+        _cloudShapeTexRid = new Rid();
+        _cloudDetailTexRid = new Rid();
+        _cloudWeatherTexRid = new Rid();
+        _skyViewTexRid = new Rid();
+        _cloudQuarterTexRid = new Rid();
+        _cloudQuarterDepthTexRid = new Rid();
+        _cloudHistTexRids[0] = new Rid();
+        _cloudHistTexRids[1] = new Rid();
+        _cloudHistDepthTexRids[0] = new Rid();
+        _cloudHistDepthTexRids[1] = new Rid();
+        _godrayTexRid = new Rid();
+        _frameUboRid = new Rid();
+        _emitterSsboRid = new Rid();
+        _impulseSsboRid = new Rid();
+        _vortexSsboRid = new Rid();
+        _tileSsboRid = new Rid();
+        _nearestSamplerRid = new Rid();
+        _linearSamplerRid = new Rid();
+        _repeatLinearSamplerRid = new Rid();
+        _skyViewSamplerRid = new Rid();
+        _flowShaderRid = new Rid();
+        _mboitShaderRid = new Rid();
+        _cullShaderRid = new Rid();
+        _marchShaderRid = new Rid();
+        _compShaderRid = new Rid();
+        _bakeShaderRid = new Rid();
+        _weatherShaderRid = new Rid();
+        _cloudMarchShaderRid = new Rid();
+        _cloudReprojShaderRid = new Rid();
+        _godrayShaderRid = new Rid();
+        _flowPipeRid = new Rid();
+        _mboitPipeRid = new Rid();
+        _cullPipeRid = new Rid();
+        _marchPipeRid = new Rid();
+        _compPipeRid = new Rid();
+        _bakePipeRid = new Rid();
+        _weatherPipeRid = new Rid();
+        _cloudMarchPipeRid = new Rid();
+        _cloudReprojPipeRid = new Rid();
+        _godrayPipeRid = new Rid();
+        _rd = null;
+        return true;
+    }
+
+    private static void FreeDrainedRidsOnRenderThread(RenderingDevice rd, List<Rid> rids)
+    {
+        for (int i = 0; i < rids.Count; i++)
+        {
+            Rid rid = rids[i];
+            if (rid.IsValid)
             {
-                foreach (Rid rid in rids)
-                {
-                    if (rid.IsValid)
-                    {
-                        rd.FreeRid(rid);
-                    }
-                }
-            }));
+                rd.FreeRid(rid);
+            }
         }
     }
 
@@ -1006,5 +1677,30 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
             rd.FreeRid(rid);
             rid = new Rid();
         }
+    }
+
+    private static float SmoothStep(float edge0, float edge1, float x)
+    {
+        float t = Math.Clamp((x - edge0) / MathF.Max(1e-5f, edge1 - edge0), 0f, 1f);
+        return t * t * (3f - 2f * t);
+    }
+
+    private static Projection BuildVulkanReverseZViewProj(Projection rawProj, Projection viewMat)
+    {
+        Vector4 testNear = rawProj * new Vector4(0f, 0f, -0.05f, 1f);
+        Projection revProj = (testNear.W != 0f && (testNear.Z / testNear.W) < 0f)
+            ? Projection.CreateDepthCorrection(flipY: false) * rawProj
+            : rawProj;
+
+        Vector4 testTop = revProj * new Vector4(0f, 1f, -2f, 1f);
+        if (MathF.Abs(testTop.W) > 1e-6f && (testTop.Y / testTop.W) > 0f)
+        {
+            revProj.X = new Vector4(revProj.X.X, -revProj.X.Y, revProj.X.Z, revProj.X.W);
+            revProj.Y = new Vector4(revProj.Y.X, -revProj.Y.Y, revProj.Y.Z, revProj.Y.W);
+            revProj.Z = new Vector4(revProj.Z.X, -revProj.Z.Y, revProj.Z.Z, revProj.Z.W);
+            revProj.W = new Vector4(revProj.W.X, -revProj.W.Y, revProj.W.Z, revProj.W.W);
+        }
+
+        return revProj * viewMat;
     }
 }

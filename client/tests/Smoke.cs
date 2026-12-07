@@ -306,6 +306,7 @@ public partial class Smoke : Node
         await VerifyCut13f3b2GpuGroundCoverAsync(isHeadless);
         await VerifyCut15cKillShotCamAsync(isHeadless);
         await VerifyCut17aWeatherAndShadersAsync(isHeadless);
+        await VerifyCut17bCloudsPrecipAudioAsync(isHeadless);
     }
 
     private async Task VerifyHudAndShadersAsync(bool isHeadless)
@@ -4612,6 +4613,376 @@ public partial class Smoke : Node
             "Expected player mech headlight to turn off in daylight");
         _main.SetPhysicsProcess(true);
         GD.Print($"SMOKE INFO: Cut 17a verified (headless={isHeadless}, uboBytes={VolumetricCompositorEffect.NativeFrameUboSizeBytes}, fogHudGc16={gcDelta} B, nightFactor={_main.Atmosphere.NightFactor:F2})");
+    }
+
+    private async Task VerifyCut17bCloudsPrecipAudioAsync(bool isHeadless)
+    {
+        // 1. Deletion invariant & embedded GLSL shader checks
+        Shader skyShader = GD.Load<Shader>("res://sky_atmosphere.gdshader")
+            ?? throw new InvalidOperationException("Failed to load res://sky_atmosphere.gdshader");
+        Check(!skyShader.Code.Contains("fbm4", StringComparison.Ordinal)
+            && !skyShader.Code.Contains("fbm3", StringComparison.Ordinal)
+            && !skyShader.Code.Contains("cloud_coverage", StringComparison.Ordinal),
+            "Expected sky_atmosphere.gdshader to have fbm4/fbm3/cloud_coverage deleted");
+
+        foreach (string cloudGlsl in new[]
+        {
+            "res://shaders/cloud_noise_bake.glsl",
+            "res://shaders/cloud_weather_map.glsl",
+            "res://shaders/cloud_raymarch.glsl",
+            "res://shaders/cloud_reproject.glsl",
+            "res://shaders/cloud_godrays.glsl"
+        })
+        {
+            string src = ComputeShaderLoader.LoadGlslSource(cloudGlsl);
+            Check(!string.IsNullOrWhiteSpace(src), $"Expected embedded/res GLSL '{cloudGlsl}' to load via ComputeShaderLoader");
+        }
+
+        foreach (string precipShader in new[]
+        {
+            "res://shaders/weather_precip_process.gdshader",
+            "res://shaders/weather_precip_draw.gdshader"
+        })
+        {
+            Shader? sh = GD.Load<Shader>(precipShader);
+            Check(sh is not null, $"Expected precipitation shader '{precipShader}' to load");
+        }
+
+        // 2. Procedural weather audio probe (0 3D/UI voice slots consumed)
+        var probeAudio = new ArenaAudioSystem { Name = "SmokeWeatherAudioProbe" };
+        AddChild(probeAudio);
+        probeAudio.EnsureInitialized();
+        probeAudio.ClearAll();
+        for (int i = 0; i < 10; i++)
+        {
+            probeAudio.UpdateWeatherAudio(WeatherPresets.RainStorm, 0.25f);
+        }
+        Check(probeAudio.IsWeatherWindActive && probeAudio.IsWeatherRainActive,
+            $"Expected weather wind & rain loops active under RainStorm (wind={probeAudio.IsWeatherWindActive}, rain={probeAudio.IsWeatherRainActive})");
+        Check(probeAudio.Active3DVoiceCount == 0 && probeAudio.ActiveUiVoiceCount == 0,
+            $"Expected weather loops to consume 0 3D/UI voices, got 3D={probeAudio.Active3DVoiceCount} UI={probeAudio.ActiveUiVoiceCount}");
+        probeAudio.SetTimeScale(0.25f);
+        Check(probeAudio.CurrentPitchMultiplier < 0.60f,
+            $"Expected weather loop pitch scaling during KillShotCam slow-mo, got {probeAudio.CurrentPitchMultiplier:F3}");
+        probeAudio.ClearAll();
+        probeAudio.QueueFree();
+
+        if (isHeadless)
+        {
+            GD.Print("SMOKE INFO: Cut 17b headless GLSL, deletion, and weather audio probes verified");
+            return;
+        }
+
+        // 3. Vulkan GPU probe: Clear 0-dispatch godray skip, StormBreak Frame-1 convergence,
+        //    mountain occlusion, godray shaft variance, cloud ground shadow darkening
+        Vector3 sunDir = new Vector3(0.41f, 0.59f, 0.69f).Normalized();
+        var probePool = new VolumetricEmitterPool();
+        using var probeFlowTex = new Texture3Drd();
+        var probeVolFx = new VolumetricCompositorEffect(probeFlowTex, probePool)
+        {
+            ProfilingEnabled = true
+        };
+        var bakedSion = AtmosphereLutBaker.GetOrBake(ArenaMapKind.Sion);
+        probeVolFx.SetSkyViewImage(bakedSion.SkyViewImage);
+        probeVolFx.ApplyGraphicsSettings(new GraphicsSettings());
+        probeVolFx.SetAtmosphere(
+            sunDir,
+            2.40f,
+            new Color(1.0f, 0.96f, 0.90f),
+            new Color(0.28f, 0.34f, 0.42f),
+            extinctionScale: 0.95f,
+            nightFactor: 0f);
+
+        var probeVp = new SubViewport
+        {
+            Size = new Vector2I(640, 360),
+            OwnWorld3D = true,
+            RenderTargetUpdateMode = SubViewport.UpdateMode.Always
+        };
+        var skyMat = new ShaderMaterial { Shader = skyShader };
+        skyMat.SetShaderParameter("skyview_lut", bakedSion.SkyViewTexture);
+        skyMat.SetShaderParameter("sun_dir", sunDir);
+        skyMat.SetShaderParameter("sun_transmittance", bakedSion.SunTransmittance);
+        skyMat.SetShaderParameter("horizon_elev", bakedSion.HorizonElevationRad);
+        skyMat.SetShaderParameter("sun_disc_intensity", 8.5f);
+        skyMat.SetShaderParameter("mie_aureole_strength", 0.24f);
+        skyMat.SetShaderParameter("sky_exposure", 1.0f);
+
+        var env = new Godot.Environment
+        {
+            BackgroundMode = Godot.Environment.BGMode.Sky,
+            Sky = new Sky { SkyMaterial = skyMat },
+            TonemapMode = Godot.Environment.ToneMapper.Agx,
+            TonemapAgxWhite = 6.0f,
+            TonemapAgxContrast = 1.50f,
+            TonemapExposure = 0.84f
+        };
+        probeVp.AddChild(new WorldEnvironment
+        {
+            Environment = env,
+            Compositor = new Compositor
+            {
+                CompositorEffects = new Godot.Collections.Array<CompositorEffect> { probeVolFx }
+            }
+        });
+        probeVp.AddChild(new DirectionalLight3D
+        {
+            LightEnergy = 2.40f,
+            LightColor = new Color(1.0f, 0.96f, 0.90f),
+            Transform = new Transform3D(Basis.LookingAt(-sunDir, Vector3.Up), new Vector3(0f, 500f, 0f))
+        });
+
+        // Ground plane at Y=0 + 1800m foreground mountain block at Z=-700 (right half only so left half shows open sky)
+        var groundMesh = new MeshInstance3D
+        {
+            Mesh = new PlaneMesh { Size = new Vector2(16000f, 16000f) },
+            MaterialOverride = new StandardMaterial3D { AlbedoColor = new Color(0.38f, 0.37f, 0.35f), Roughness = 0.88f }
+        };
+        probeVp.AddChild(groundMesh);
+
+        var mountainBlock = new MeshInstance3D
+        {
+            Mesh = new BoxMesh { Size = new Vector3(900f, 1800f, 120f) },
+            Position = new Vector3(450f, 900f, 700f),
+            MaterialOverride = new StandardMaterial3D { AlbedoColor = new Color(0.06f, 0.07f, 0.08f), Roughness = 0.95f }
+        };
+        probeVp.AddChild(mountainBlock);
+
+        var cam = new Camera3D
+        {
+            Fov = 58f,
+            Far = 42000f,
+            Current = true,
+            Position = new Vector3(0f, 180f, 0f)
+        };
+        probeVp.AddChild(cam);
+        AddChild(probeVp);
+        cam.LookAt(new Vector3(0f, 360f, 1000f), Vector3.Up);
+
+        // 3a. Clear sky (cloudCover < 0.05) -> 0-dispatch godray skip
+        probeVolFx.SetWeather(
+            new Vector3(4f, 0f, 1f),
+            farValleyFogDensity: 0.00018f,
+            farFogHeightFalloff: 0.0075f,
+            farFogBaseY: -8f,
+            farFogStrength: 0.35f,
+            new Color(0.46f, 0.54f, 0.64f),
+            cloudCover: 0.02f,
+            lowCloudCover: 0.0f,
+            highCloudCover: 0.0f,
+            cloudType: 0.4f,
+            precipAbsorption: 0.0f,
+            cloudShadowStrength: 0.88f);
+        probeVolFx.ResetCloudHistory();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Image clearSkyImg = probeVp.GetTexture().GetImage();
+        Check(!probeVolFx.LastGodrayPassRan && probeVolFx.LastGodrayGpuMs == 0.0,
+            $"Expected 0.00 ms godray dispatch skip when cloudCover=0.02, got ran={probeVolFx.LastGodrayPassRan} ms={probeVolFx.LastGodrayGpuMs:F4}");
+
+        // 3b. StormBreak Frame-1 convergence + mountain occlusion + godrays
+        probeVolFx.SetWeather(
+            new Vector3(9.0f, 0f, 3.0f),
+            farValleyFogDensity: 0.0014f,
+            farFogHeightFalloff: 0.0075f,
+            farFogBaseY: -8f,
+            farFogStrength: 0.72f,
+            new Color(0.42f, 0.48f, 0.56f),
+            cloudCover: WeatherPresets.StormBreak.CloudCover,
+            lowCloudCover: WeatherPresets.StormBreak.LowCloudCover,
+            highCloudCover: WeatherPresets.StormBreak.HighCloudCover,
+            cloudType: WeatherPresets.StormBreak.CloudType,
+            precipAbsorption: WeatherPresets.StormBreak.PrecipitationIntensity,
+            cloudShadowStrength: 0.88f);
+        probeVolFx.ResetCloudHistory();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Image frame1Img = probeVp.GetTexture().GetImage();
+
+        int skyChangedPx = 0;
+        int w = frame1Img.GetWidth();
+        int h = frame1Img.GetHeight();
+        // Top-right quadrant is open sky unobstructed by +X (screen-left) mountain
+        for (int y = 8; y < h / 2 - 20; y++)
+        {
+            for (int x = w / 2 + 20; x < w - 8; x++)
+            {
+                Color a = clearSkyImg.GetPixel(x, y);
+                Color b = frame1Img.GetPixel(x, y);
+                if (MathF.Abs(a.R - b.R) + MathF.Abs(a.G - b.G) + MathF.Abs(a.B - b.B) > 0.05f)
+                {
+                    skyChangedPx++;
+                }
+            }
+        }
+        Check(skyChangedPx > 150 && probeVolFx.LastCloudPassRan && probeVolFx.LastGodrayPassRan,
+            $"Expected immediate Frame-1 StormBreak cloud convergence (>150 sky px changed), got changed={skyChangedPx} cloudRan={probeVolFx.LastCloudPassRan} godrayRan={probeVolFx.LastGodrayPassRan}");
+
+        // Let temporal history settle & profile timestamps run
+        for (int f = 0; f < 26; f++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        Image convergedImg = probeVp.GetTexture().GetImage();
+
+        // Check mountain occlusion on left-center face (Wait: camera looks +Z, so +X is screen-left!)
+        double mtnLumaSum = 0.0;
+        int mtnSamples = 0;
+        for (int y = (int)(h * 0.25f); y < (int)(h * 0.65f); y += 2)
+        {
+            for (int x = (int)(w * 0.12f); x < (int)(w * 0.32f); x += 2)
+            {
+                Color c = convergedImg.GetPixel(x, y);
+                mtnLumaSum += c.R * 0.2126f + c.G * 0.7152f + c.B * 0.0722f;
+                mtnSamples++;
+            }
+        }
+        double mtnMeanLuma = mtnLumaSum / Math.Max(1, mtnSamples);
+        Check(mtnMeanLuma < 0.22,
+            $"Expected 1800m mountain silhouette to occlude clouds without bleed (meanLuma={mtnMeanLuma:F3})");
+
+        // Check godray/cloud sky contrast & shaft variance across open sky/mist band (screen-right)
+        float rayMin = 10f;
+        float rayMax = 0f;
+        for (int y = (int)(h * 0.14f); y <= (int)(h * 0.44f); y += 4)
+        {
+            for (int x = w / 2 + 16; x < w - 16; x += 4)
+            {
+                Color c = convergedImg.GetPixel(x, y);
+                float l = c.R * 0.2126f + c.G * 0.7152f + c.B * 0.0722f;
+                if (l < rayMin) rayMin = l;
+                if (l > rayMax) rayMax = l;
+            }
+        }
+        Check(rayMax > rayMin * 1.35f,
+            $"Expected broken cloud / godray shaft luminance variation across sky/mist band (min={rayMin:F3}, max={rayMax:F3})");
+
+        // 3c. Cloud ground shadow probe: look straight down at sunlit ground (clear vs dense overcast)
+        mountainBlock.Visible = false;
+        cam.Position = new Vector3(0f, 320f, 0f);
+        cam.LookAt(new Vector3(0f, 0f, -120f), Vector3.Up);
+        probeVolFx.SetWeather(
+            Vector3.Zero, 0f, 0.0075f, -8f, 0f, new Color(0.46f, 0.54f, 0.64f),
+            cloudCover: 0.0f, lowCloudCover: 0.0f, highCloudCover: 0.0f, cloudType: 0.4f, precipAbsorption: 0.0f, cloudShadowStrength: 0.0f);
+        probeVolFx.ResetCloudHistory();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Image sunlitGroundImg = probeVp.GetTexture().GetImage();
+
+        probeVolFx.SetWeather(
+            Vector3.Zero, 0f, 0.0075f, -8f, 0f, new Color(0.46f, 0.54f, 0.64f),
+            cloudCover: 0.96f, lowCloudCover: 0.96f, highCloudCover: 0.30f, cloudType: 0.92f, precipAbsorption: 0.85f, cloudShadowStrength: 1.0f);
+        probeVolFx.ResetCloudHistory();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Image shadowedGroundImg = probeVp.GetTexture().GetImage();
+
+        double sunGroundSum = 0.0;
+        double shdGroundSum = 0.0;
+        int gCount = 0;
+        for (int y = h / 2 - 40; y <= h / 2 + 40; y += 2)
+        {
+            for (int x = w / 2 - 60; x <= w / 2 + 60; x += 2)
+            {
+                Color a = sunlitGroundImg.GetPixel(x, y);
+                Color b = shadowedGroundImg.GetPixel(x, y);
+                sunGroundSum += a.R * 0.2126f + a.G * 0.7152f + a.B * 0.0722f;
+                shdGroundSum += b.R * 0.2126f + b.G * 0.7152f + b.B * 0.0722f;
+                gCount++;
+            }
+        }
+        double groundRatio = shdGroundSum / Math.Max(1e-4, sunGroundSum);
+        Check(groundRatio >= 0.36 && groundRatio <= 0.88,
+            $"Expected cloud ground shadow darkening ratio in [0.36, 0.88], got {groundRatio:F3} (sun={sunGroundSum / gCount:F3}, shd={shdGroundSum / gCount:F3})");
+
+        probeVolFx.Enabled = false;
+        probeVp.QueueFree();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        RenderingServer.CallOnRenderThread(Callable.From(probeVolFx.DisposeRdResources));
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        GC.KeepAlive(probeVolFx);
+
+        // 4. GPU Precipitation dry / wet / shelter probe
+        var precipVp = new SubViewport
+        {
+            Size = new Vector2I(320, 180),
+            OwnWorld3D = true,
+            RenderTargetUpdateMode = SubViewport.UpdateMode.Always
+        };
+        var precipEnv = new Godot.Environment
+        {
+            BackgroundMode = Godot.Environment.BGMode.Color,
+            BackgroundColor = new Color(0.01f, 0.01f, 0.02f)
+        };
+        precipVp.AddChild(new WorldEnvironment { Environment = precipEnv });
+        var precipCam = new Camera3D
+        {
+            Fov = 58f,
+            Far = 200f,
+            Current = true,
+            Position = new Vector3(0f, 6f, 0f)
+        };
+        precipVp.AddChild(precipCam);
+        var precip = new GpuWeatherPrecipitation { Name = "SmokePrecipProbe" };
+        precipVp.AddChild(precip);
+        AddChild(precipVp);
+        precipCam.LookAt(new Vector3(0f, 6f, -18f), Vector3.Up);
+
+        precip.UpdateWeather(WeatherPresets.ClearAlpine, precipCam.GlobalPosition, new Vector3(0f, 0f, -1f), null, 0f);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Image dryPrecipImg = precipVp.GetTexture().GetImage();
+        int dryBright = CountBrightPixels(dryPrecipImg, 0.08f);
+        Check(precip.ParticlesNode.AmountRatio == 0.0f && !precip.ParticlesNode.Emitting && dryBright == 0,
+            $"Expected 0 dry precip pixels and AmountRatio=0, got ratio={precip.ParticlesNode.AmountRatio} emitting={precip.ParticlesNode.Emitting} bright={dryBright}");
+
+        for (int f = 0; f < 24; f++)
+        {
+            precip.UpdateWeather(WeatherPresets.RainStorm, precipCam.GlobalPosition, new Vector3(0f, 0f, -1f), null, 0f);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        Image wetPrecipImg = precipVp.GetTexture().GetImage();
+        int wetBright = CountBrightPixels(wetPrecipImg, 0.06f);
+        Check(precip.ParticlesNode.AmountRatio > 0.8f && precip.ParticlesNode.Emitting && wetBright > 15,
+            $"Expected active RainStorm GPU precipitation (>15 bright px), got ratio={precip.ParticlesNode.AmountRatio:F2} bright={wetBright}");
+
+        // Elevated shelter roof at Y=32m covers entire 72x72m grid -> drops below Y=32m must discard cleanly
+        precip.SetShelterOverride((_, _) => 32f);
+        for (int f = 0; f < 4; f++)
+        {
+            precip.UpdateWeather(WeatherPresets.RainStorm, precipCam.GlobalPosition, new Vector3(0f, 0f, -1f), null, 0f);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        Image shelterImg = precipVp.GetTexture().GetImage();
+        int shelterBright = CountBrightPixels(shelterImg, 0.06f);
+        Check(shelterBright == 0,
+            $"Expected overhead shelter roof (Y=28m) to discard all precipitation pixels underneath, got bright={shelterBright}");
+
+        precipVp.QueueFree();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        GD.Print($"SMOKE INFO: Cut 17b Vulkan probes verified (frame1SkyPx={skyChangedPx}, mtnLuma={mtnMeanLuma:F3}, rayRange={rayMin:F3}..{rayMax:F3}, groundShadowRatio={groundRatio:F3}, precipDry/Wet/Shelter={dryBright}/{wetBright}/{shelterBright}, cloudMs={probeVolFx.LastCloudGpuMs:F3}, godrayMs={probeVolFx.LastGodrayGpuMs:F3})");
+    }
+
+    private static int CountBrightPixels(Image img, float threshold)
+    {
+        int count = 0;
+        int w = img.GetWidth();
+        int h = img.GetHeight();
+        for (int y = 0; y < h; y++)
+        {
+            for (int x = 0; x < w; x++)
+            {
+                Color c = img.GetPixel(x, y);
+                if (c.R > threshold || c.G > threshold || c.B > threshold)
+                {
+                    count++;
+                }
+            }
+        }
+        return count;
     }
 
     private void Check(bool condition, string message)

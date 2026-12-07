@@ -269,7 +269,6 @@ public partial class AtmosphereSystem : Node
         _skyMat.SetShaderParameter("sun_disc_intensity", preset.SunDiscIntensity);
         _skyMat.SetShaderParameter("mie_aureole_strength", preset.MieAureoleStrength);
         _skyMat.SetShaderParameter("sky_exposure", 1.0f);
-        _skyMat.SetShaderParameter("cloud_coverage", mapKind == ArenaMapKind.Sion ? 1.0f : 0.25f);
 
         _sun.DirectionalShadowMaxDistance = preset.ShadowMaxDistance;
 
@@ -292,6 +291,8 @@ public partial class AtmosphereSystem : Node
         _env.FogSunScatter = preset.DepthFogSunScatter;
 
         WeatherState defaultWeather = WeatherPresets.ForMode(WeatherMode.Clear, mapKind);
+        _volumetricEffect?.SetSkyViewImage(baked.SkyViewImage);
+        _volumetricEffect?.ResetCloudHistory();
         SnapWeather(defaultWeather);
     }
 
@@ -326,6 +327,7 @@ public partial class AtmosphereSystem : Node
         }
         _targetWeather = sanitized.Clone();
         _visualWeather = sanitized;
+        _volumetricEffect?.ResetCloudHistory();
         ApplyVisualWeatherToScene();
     }
 
@@ -431,10 +433,6 @@ public partial class AtmosphereSystem : Node
         _skyMat.SetShaderParameter("sky_exposure", skyExp);
         _skyMat.SetShaderParameter("sun_disc_intensity", preset.SunDiscIntensity * (1.0f - nightFactor) * (1.0f - _visualWeather.LowCloudCover * 0.7f));
         _skyMat.SetShaderParameter("mie_aureole_strength", preset.MieAureoleStrength * Mathf.Lerp(1.0f, 0.25f, nightFactor));
-        _skyMat.SetShaderParameter("cloud_coverage",
-            _currentMapKind == ArenaMapKind.Sion
-                ? Math.Clamp(0.25f + _visualWeather.CloudCover * 1.05f, 0f, 1.3f)
-                : Math.Clamp(_visualWeather.CloudCover, 0f, 1.0f));
 
         if (nightFactor > 0.05f)
         {
@@ -488,7 +486,8 @@ public partial class AtmosphereSystem : Node
                 MathF.Max(0.08f, _sun.LightEnergy),
                 _sun.LightColor,
                 ambCol,
-                extinctionScale: _currentMapKind == ArenaMapKind.Sion ? 0.95f : 0.85f);
+                extinctionScale: _currentMapKind == ArenaMapKind.Sion ? 0.95f : 0.85f,
+                nightFactor: nightFactor);
 
             float farFogDensity = _currentMapKind == ArenaMapKind.Sion
                 ? Mathf.Lerp(0.00018f, 0.0022f, fogMix)
@@ -496,6 +495,7 @@ public partial class AtmosphereSystem : Node
             float farFogStrength = _currentMapKind == ArenaMapKind.Sion
                 ? Math.Clamp(0.28f + fogMix * 0.72f, 0f, 1f)
                 : fogMix * 0.85f;
+            float cloudShadowStrength = 0.88f * (1.0f - 0.55f * nightFactor);
             _volumetricEffect.SetWeather(
                 windVel,
                 farFogDensity,
@@ -507,7 +507,8 @@ public partial class AtmosphereSystem : Node
                 _visualWeather.LowCloudCover,
                 _visualWeather.HighCloudCover,
                 _visualWeather.CloudType,
-                _visualWeather.PrecipitationIntensity);
+                _visualWeather.PrecipitationIntensity,
+                cloudShadowStrength);
         }
     }
 

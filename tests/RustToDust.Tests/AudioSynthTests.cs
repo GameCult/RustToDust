@@ -330,6 +330,42 @@ public sealed class AudioSynthTests
         Assert.InRange(MathF.Abs(MatchRules.NormalizeAngle(rivalOnA.Yaw - expectedYaw)), 0f, 0.01f);
     }
 
+    [Fact]
+    public void PcmSynth_WeatherWindAndRainLoops_AreSeamlessPeriodicAndDistinct()
+    {
+        PcmClipData wind = PcmSynth.Synthesize(ProceduralCueId.LoopWeatherWind, wetMixMode: true);
+        PcmClipData rain = PcmSynth.Synthesize(ProceduralCueId.LoopWeatherRain, wetMixMode: true);
+
+        Assert.True(wind.IsLoop);
+        Assert.True(rain.IsLoop);
+        Assert.Equal("loop_weather_wind", wind.Key);
+        Assert.Equal("loop_weather_rain", rain.Key);
+        Assert.Equal(PcmSynth.SampleRate, wind.Samples.Length);
+        Assert.Equal(PcmSynth.SampleRate, rain.Samples.Length);
+
+        AssertValidPcmBounds(wind, "loop_weather_wind");
+        AssertValidPcmBounds(rain, "loop_weather_rain");
+
+        Assert.True(MathF.Abs(wind.Samples[^1] - wind.Samples[0]) < 0.02f);
+        Assert.True(MathF.Abs(rain.Samples[^1] - rain.Samples[0]) < 0.02f);
+
+        // Wind has low-frequency energy; rain has much higher high-frequency zero-crossing rate
+        int ZeroCrossings(float[] samples)
+        {
+            int zc = 0;
+            for (int i = 1; i < samples.Length; i++)
+            {
+                if ((samples[i - 1] < 0f && samples[i] >= 0f) || (samples[i - 1] >= 0f && samples[i] < 0f))
+                    zc++;
+            }
+            return zc;
+        }
+
+        int windZc = ZeroCrossings(wind.Samples);
+        int rainZc = ZeroCrossings(rain.Samples);
+        Assert.True(rainZc > windZc * 1.5, $"Expected rain loop ZCR ({rainZc}) > 1.5x wind loop ZCR ({windZc})");
+    }
+
     private static void AssertValidPcmBounds(PcmClipData clip, string label)
     {
         Assert.True(clip.Samples.Length > 0, $"{label} empty");

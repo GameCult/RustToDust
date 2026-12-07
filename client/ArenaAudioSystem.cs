@@ -100,6 +100,12 @@ public partial class ArenaAudioSystem : Node3D
     private readonly LoopSlot[] _loopSlots = new LoopSlot[LoopVoiceCount];
     private readonly OneShotSlot[] _oneShotSlots = new OneShotSlot[OneShotVoiceCount];
     private readonly UiSlot[] _uiSlots = new UiSlot[UiVoiceCount];
+    private AudioStreamPlayer _weatherWindPlayer = null!;
+    private AudioStreamPlayer _weatherRainPlayer = null!;
+    private float _weatherWindDb = -60f;
+    private float _weatherRainDb = -60f;
+    private float _weatherWindBasePitch = 1f;
+    private float _weatherRainBasePitch = 1f;
 
     private readonly Dictionary<(bool IsSpectator, int ShooterId, string WeaponId), float> _shotDedupeExpiry = new();
     private readonly Dictionary<(byte TargetKind, int TargetId), float> _impactDedupeExpiry = new();
@@ -132,6 +138,11 @@ public partial class ArenaAudioSystem : Node3D
     public int StolenVoiceCount { get; private set; }
     public string LastAllocatedClipKey { get; private set; } = string.Empty;
     public float LastAllocatedPitch { get; private set; } = 1f;
+
+    public bool IsWeatherWindActive { get; private set; }
+    public bool IsWeatherRainActive { get; private set; }
+    public float CurrentWeatherWindDb => _weatherWindDb;
+    public float CurrentWeatherRainDb => _weatherRainDb;
 
     public int ActiveLoopVoiceCount
     {
@@ -217,6 +228,22 @@ public partial class ArenaAudioSystem : Node3D
             AddChild(p);
             _uiSlots[i] = new UiSlot { Player = p, ClipKey = string.Empty };
         }
+
+        _weatherWindPlayer = new AudioStreamPlayer
+        {
+            Name = "AudioWeatherWindLoop",
+            Bus = "SFX",
+            VolumeDb = -60f
+        };
+        AddChild(_weatherWindPlayer);
+
+        _weatherRainPlayer = new AudioStreamPlayer
+        {
+            Name = "AudioWeatherRainLoop",
+            Bus = "SFX",
+            VolumeDb = -60f
+        };
+        AddChild(_weatherRainPlayer);
     }
 
     private static AudioStreamPlayer3D Create3DPlayer(string name) => new()
@@ -295,6 +322,18 @@ public partial class ArenaAudioSystem : Node3D
             _uiSlots[i].RemainingSec = 0f;
             _uiSlots[i].ClipKey = string.Empty;
         }
+        if (!_isDummyAudio && _weatherWindPlayer.Playing)
+        {
+            _weatherWindPlayer.Stop();
+        }
+        if (!_isDummyAudio && _weatherRainPlayer.Playing)
+        {
+            _weatherRainPlayer.Stop();
+        }
+        _weatherWindDb = -60f;
+        _weatherRainDb = -60f;
+        IsWeatherWindActive = false;
+        IsWeatherRainActive = false;
 
         _shotDedupeExpiry.Clear();
         _impactDedupeExpiry.Clear();
@@ -332,6 +371,82 @@ public partial class ArenaAudioSystem : Node3D
             if (_oneShotSlots[i].Active && _oneShotSlots[i].Player is not null)
             {
                 _oneShotSlots[i].Player.PitchScale = _oneShotSlots[i].LastPitch * _pitchMultiplier;
+            }
+        }
+        if (_weatherWindPlayer is not null && IsWeatherWindActive)
+        {
+            _weatherWindPlayer.PitchScale = _weatherWindBasePitch * _pitchMultiplier;
+        }
+        if (_weatherRainPlayer is not null && IsWeatherRainActive)
+        {
+            _weatherRainPlayer.PitchScale = _weatherRainBasePitch * _pitchMultiplier;
+        }
+    }
+
+    public void UpdateWeatherAudio(WeatherState? weather, float dt)
+    {
+        EnsureInitialized();
+        float clampedDt = float.IsFinite(dt) ? Math.Clamp(dt, 0f, 0.25f) : 0f;
+        float alpha = clampedDt > 0f ? (1f - MathF.Exp(-clampedDt / 0.65f)) : 1f;
+
+        float windNorm = weather is null ? 0f : Math.Clamp((weather.WindSpeedMps - 2.0f) / 18.0f, 0f, 1f);
+        float rainEffective = weather is null ? 0f : Math.Clamp(weather.PrecipitationIntensity * (1f - 0.65f * weather.RainMix), 0f, 1f);
+
+        float targetWindDb = windNorm > 0.02f ? Mathf.Lerp(-44f, -15f, windNorm) : -60f;
+        float targetRainDb = rainEffective > 0.02f ? Mathf.Lerp(-44f, -12f, MathF.Sqrt(rainEffective)) : -60f;
+
+        _weatherWindDb = Mathf.Lerp(_weatherWindDb, targetWindDb, alpha);
+        _weatherRainDb = Mathf.Lerp(_weatherRainDb, targetRainDb, alpha);
+
+        _weatherWindBasePitch = 0.85f + 0.30f * windNorm;
+        _weatherRainBasePitch = 0.94f + 0.12f * rainEffective;
+
+        bool wantWind = _weatherWindDb > -56f;
+        bool wantRain = _weatherRainDb > -56f;
+
+        UpdateAmbientLoopChannel(
+            _weatherWindPlayer,
+            "loop_weather_wind",
+            wantWind,
+            _weatherWindDb,
+            _weatherWindBasePitch * _pitchMultiplier);
+        UpdateAmbientLoopChannel(
+            _weatherRainPlayer,
+            "loop_weather_rain",
+            wantRain,
+            _weatherRainDb,
+            _weatherRainBasePitch * _pitchMultiplier);
+
+        IsWeatherWindActive = wantWind;
+        IsWeatherRainActive = wantRain;
+    }
+
+    private void UpdateAmbientLoopChannel(
+        AudioStreamPlayer player,
+        string clipKey,
+        bool active,
+        float volumeDb,
+        float pitchScale)
+    {
+        if (active)
+        {
+            if (player.Stream is null && _bank.TryGetStream(clipKey, out var stream))
+            {
+                player.Stream = stream;
+            }
+            player.VolumeDb = Math.Clamp(volumeDb, -60f, -6f);
+            player.PitchScale = Math.Clamp(pitchScale, 0.35f, 1.5f);
+            if (!_isDummyAudio && player.Stream is not null && !player.Playing)
+            {
+                player.Play();
+            }
+        }
+        else
+        {
+            player.VolumeDb = -60f;
+            if (!_isDummyAudio && player.Playing)
+            {
+                player.Stop();
             }
         }
     }

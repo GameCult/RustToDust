@@ -46,6 +46,10 @@ layout(set = 0, binding = 4, std430) readonly buffer TileBuffer {
 } u_tiles;
 layout(set = 0, binding = 5) uniform sampler2D u_smokeShadowB0;
 layout(set = 0, binding = 6) uniform sampler2D u_smokeShadowMoments;
+layout(set = 0, binding = 7) uniform sampler2D u_cloudHistTex;
+layout(set = 0, binding = 8) uniform sampler2D u_cloudHistDepthTex;
+layout(set = 0, binding = 9) uniform sampler2D u_cloudWeatherTex;
+layout(set = 0, binding = 10) uniform sampler2D u_godrayTex;
 
 float linearizeReverseZ(float rawDepth) {
     if (rawDepth <= 0.0) {
@@ -56,11 +60,12 @@ float linearizeReverseZ(float rawDepth) {
     return (zN * zF) / max(1e-5, zN + rawDepth * (zF - zN));
 }
 
-vec3 reconstructViewRay(vec2 fullUv) {
+vec3 computeRayDirWorld(vec2 fullUv, out float invCosView) {
     vec2 ndcXY = fullUv * 2.0 - 1.0;
     float tanY = u_frame.camUpTanHalfFov.w;
     float aspect = u_frame.camRightAspect.w;
     vec3 viewVec = vec3(ndcXY.x * aspect * tanY, (1.0 - 2.0 * fullUv.y) * tanY, -1.0);
+    invCosView = length(viewVec);
     return normalize(
         u_frame.camRightAspect.xyz * viewVec.x
       + u_frame.camUpTanHalfFov.xyz * viewVec.y
@@ -169,15 +174,26 @@ void main() {
     float centerDepth = texelFetch(u_depthTex, px, 0).r;
     uint emitterCount = uint(max(0.0, u_frame.viewportInfo.w + 0.5));
     vec2 fullUv = (vec2(px) + 0.5) / vec2(fullRes);
+    bool cloudsEnabled = (u_frame.cloudGridParams.w & 1u) != 0u;
+    bool godraysEnabled = (u_frame.cloudGridParams.w & 4u) != 0u;
+    float cloudShadowStrength = clamp(u_frame.weatherFogParams.w, 0.0, 1.0);
+
+    float invCosView;
+    computeRayDirWorld(fullUv, invCosView);
+    float dFull = (centerDepth > 0.0) ? (linearizeReverseZ(centerDepth) * invCosView) : 1e9;
 
     // (a) Analytical Hillaire 2020 far valley height fog (0.32..24.5 km) on non-sky terrain/buildings
     float farFogT = 1.0;
     float farFogStrength = clamp(u_frame.weatherFogParams.z, 0.0, 1.0);
     float farFogDensity = max(0.0, u_frame.weatherWindParams.w);
+    vec3 worldPos = vec3(0.0);
+    bool hasWorldPos = false;
+
     if (centerDepth > 0.0 && farFogDensity > 1e-5 && farFogStrength > 0.002) {
         vec3 ro = u_frame.camPosTime.xyz;
-        vec3 wp = reconstructWorldPos(fullUv, centerDepth);
-        vec3 delta = wp - ro;
+        worldPos = reconstructWorldPos(fullUv, centerDepth);
+        hasWorldPos = true;
+        vec3 delta = worldPos - ro;
         float tScene = min(length(delta), 24576.0);
         if (tScene > 321.0) {
             vec3 rd = delta / max(1e-4, length(delta));
@@ -192,14 +208,30 @@ void main() {
         }
     }
 
-    // (b) Option A: Screen-space depth-normal sun modulation executed BEFORE tile early-out
-    // so clear sunlit streets/buildings/mechs underneath overhead plumes receive soft shadows.
+    // (b) Option A: Screen-space depth-normal sun modulation (combat MBOIT smoke + Nubis cloud ground shadows)
     float smokeT = 1.0;
+    float cloudT = 1.0;
+    float combinedShadowT = 1.0;
     float sunFacing = 1.0;
-    if (emitterCount > 0u && centerDepth > 0.0) {
-        vec3 worldPos = reconstructWorldPos(fullUv, centerDepth);
-        smokeT = evalMboitTransmittance(worldPos);
-        if (smokeT < 0.998) {
+    bool checkCloudShadow = cloudsEnabled && cloudShadowStrength > 0.002 && u_frame.cloudParams0.x >= 0.05;
+
+    if (centerDepth > 0.0 && (emitterCount > 0u || checkCloudShadow)) {
+        if (!hasWorldPos) {
+            worldPos = reconstructWorldPos(fullUv, centerDepth);
+            hasWorldPos = true;
+        }
+        if (emitterCount > 0u) {
+            smokeT = evalMboitTransmittance(worldPos);
+        }
+        if (checkCloudShadow) {
+            vec3 sunDir = normalize(u_frame.sunDirIntensity.xyz);
+            vec2 cloudShadowXz = worldPos.xz + sunDir.xz * max(0.0, u_frame.cloudParams1.x - worldPos.y) / max(0.18, sunDir.y);
+            vec2 cw = textureLod(u_cloudWeatherTex, cloudShadowXz * (1.0 / 32768.0), 0.0).rg;
+            cloudT = mix(1.0, 0.36, smoothstep(0.30, 0.82, cw.r) * (0.62 + 0.38 * cw.g) * cloudShadowStrength);
+        }
+
+        combinedShadowT = min(smokeT, cloudT);
+        if (combinedShadowT < 0.998) {
             ivec2 pxR = min(px + ivec2(1, 0), fullRes - ivec2(1));
             ivec2 pxL = max(px - ivec2(1, 0), ivec2(0));
             ivec2 pxD = min(px + ivec2(0, 1), fullRes - ivec2(1));
@@ -227,6 +259,59 @@ void main() {
         }
     }
 
+    // (c) Depth-aware 3D Nubis clouds
+    vec4 cloud = vec4(0.0, 0.0, 0.0, 1.0);
+    bool hasCloud = false;
+    if (cloudsEnabled) {
+        ivec2 cloudSize = ivec2(u_frame.cloudGridParams.xy);
+        cloud = textureLod(u_cloudHistTex, fullUv, 0.0);
+        if (cloud.a < 0.999 || dot(cloud.rgb, cloud.rgb) > 1e-7) {
+            if (centerDepth <= 0.0) {
+                hasCloud = true;
+            } else {
+                vec2 cPx = fullUv * vec2(cloudSize) - 0.5;
+                ivec2 c00 = clamp(ivec2(floor(cPx)), ivec2(0), cloudSize - ivec2(1));
+                ivec2 c10 = min(c00 + ivec2(1, 0), cloudSize - ivec2(1));
+                ivec2 c01 = min(c00 + ivec2(0, 1), cloudSize - ivec2(1));
+                ivec2 c11 = min(c00 + ivec2(1, 1), cloudSize - ivec2(1));
+                float tMaxCloud = max(
+                    max(texelFetch(u_cloudHistDepthTex, c00, 0).r, texelFetch(u_cloudHistDepthTex, c10, 0).r),
+                    max(texelFetch(u_cloudHistDepthTex, c01, 0).r, texelFetch(u_cloudHistDepthTex, c11, 0).r));
+                float gateScale = (dFull < 1000.0) ? 0.96 : 0.99;
+                hasCloud = tMaxCloud < dFull * gateScale;
+            }
+        }
+    }
+
+    // (d) Crepuscular Godrays (3x3 depth-aware bilateral upsample)
+    vec3 godray = vec3(0.0);
+    bool hasGodray = false;
+    if (godraysEnabled) {
+        ivec2 raySize = (fullRes + ivec2(3)) / 4;
+        vec2 scaleToRay = vec2(raySize) / vec2(fullRes);
+        vec2 rayCoord = (vec2(px) + 0.5) * scaleToRay - 0.5;
+        ivec2 baseRay = clamp(ivec2(round(rayCoord)), ivec2(0), raySize - ivec2(1));
+
+        vec3 accumRay = vec3(0.0);
+        float wRaySum = 0.0;
+        for (int oy = -1; oy <= 1; ++oy) {
+            for (int ox = -1; ox <= 1; ++ox) {
+                ivec2 sp = clamp(baseRay + ivec2(ox, oy), ivec2(0), raySize - ivec2(1));
+                ivec2 fullTap = clamp(ivec2(round((vec2(sp) + 0.5) / scaleToRay - 0.5)), ivec2(0), fullRes - ivec2(1));
+                float tapD = texelFetch(u_depthTex, fullTap, 0).r;
+                float dDiff = abs(tapD - centerDepth) / max(centerDepth, 1e-4);
+                float depthW = (centerDepth <= 0.0 && tapD <= 0.0) ? 1.0 : exp(-dDiff * 36.0);
+                float gaussW = (ox == 0 && oy == 0) ? 0.25 : ((abs(ox) + abs(oy) == 1) ? 0.125 : 0.0625);
+                float w = depthW * gaussW;
+                accumRay += texelFetch(u_godrayTex, sp, 0).rgb * w;
+                wRaySum += w;
+            }
+        }
+        godray = wRaySum > 1e-5 ? (accumRay / wRaySum) : texelFetch(u_godrayTex, baseRay, 0).rgb;
+        hasGodray = dot(godray, godray) > 1e-7;
+    }
+
+    // (e) Combat Volumetrics
     ivec2 marchRes = ivec2(u_frame.tileGridParams.xy);
     uint tilesX = u_frame.tileGridParams.z;
     bool isFullRes = u_frame.qualityParams.z != 0u;
@@ -258,7 +343,7 @@ void main() {
             }
 
             if (anyCount != 0u) {
-                float dFull = linearizeReverseZ(centerDepth);
+                float dFullLin = linearizeReverseZ(centerDepth);
                 vec4 accum = vec4(0.0);
                 float wSum = 0.0;
                 float minMarchDepth = 1e9;
@@ -279,33 +364,38 @@ void main() {
                 }
 
                 // Thin foreground occluder strictly in front of all 3x3 taps: preserve crisp edge
-                if (!(wSum < 1e-3 && dFull < minMarchDepth * 0.92)) {
+                if (!(wSum < 1e-3 && dFullLin < minMarchDepth * 0.92)) {
                     vol = (wSum > 1e-5) ? (accum / wSum) : texelFetch(u_halfVolTex, baseHalf, 0);
                 }
             }
         }
     }
 
-    float shadowDelta = 1.0 - smokeT;
+    float shadowDelta = 1.0 - combinedShadowT;
     bool hasFog = farFogT < 0.998;
     bool hasVol = !(vol.a > 0.999 && dot(vol.rgb, vol.rgb) < 1e-7);
-    if (!hasFog && shadowDelta <= 0.002 && !hasVol) {
+    if (!hasFog && shadowDelta <= 0.002 && !hasCloud && !hasGodray && !hasVol) {
         return;
     }
 
     vec4 scene = imageLoad(u_colorImg, px);
-    if (hasFog) {
-        scene.rgb = mix(max(u_frame.weatherTintParams.rgb, vec3(0.0)), scene.rgb, farFogT);
-    }
     if (shadowDelta > 0.002) {
         float lum = dot(scene.rgb, vec3(0.2126, 0.7152, 0.0722));
-        float hdrProtect = 1.0 - smoothstep(1.5, 4.0, lum);
+        float hdrProtect = 1.0 - smoothstep(2.8, 6.0, lum);
         float shadowStrength = clamp(u_frame.smokeShadowParams.z, 0.0, 1.0);
         float ambientFloor = clamp(u_frame.smokeShadowParams.w, 0.05, 1.0);
         float surfaceMul = 1.0 - shadowDelta * shadowStrength * sunFacing * hdrProtect * (1.0 - ambientFloor);
         scene.rgb *= surfaceMul;
     }
-
+    if (hasFog) {
+        scene.rgb = mix(max(u_frame.weatherTintParams.rgb, vec3(0.0)), scene.rgb, farFogT);
+    }
+    if (hasCloud) {
+        scene.rgb = scene.rgb * clamp(cloud.a, 0.0, 1.0) + max(cloud.rgb, vec3(0.0));
+    }
+    if (hasGodray) {
+        scene.rgb += max(godray, vec3(0.0));
+    }
     if (hasVol) {
         scene.rgb = scene.rgb * clamp(vol.a, 0.0, 1.0) + max(vol.rgb, vec3(0.0));
     }
