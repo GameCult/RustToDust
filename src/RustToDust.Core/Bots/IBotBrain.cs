@@ -8,6 +8,9 @@ namespace RustToDust.Core.Bots
     public sealed class BotMetadataAttribute : Attribute
     {
         public bool IsCalibration { get; init; }
+        public string Architecture { get; init; } = string.Empty;
+        public string Strategy { get; init; } = string.Empty;
+        public bool IsFrozenAnchor { get; init; }
     }
 
     public readonly record struct BotSlotTelemetry(

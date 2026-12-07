@@ -4,7 +4,7 @@ using RustToDust.Core.Bots;
 
 namespace RustToDust.ArenaBots.Brains
 {
-    [BotMetadata(IsCalibration = true)]
+    [BotMetadata(IsCalibration = true, Architecture = "calibration", Strategy = "idle", IsFrozenAnchor = true)]
     public sealed class PassiveBotBrain : IBotBrain
     {
         public string Id => "passive_idle";

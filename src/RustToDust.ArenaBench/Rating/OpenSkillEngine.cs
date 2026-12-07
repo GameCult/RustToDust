@@ -105,6 +105,20 @@ namespace RustToDust.ArenaBench.Rating
             return 2.0 * sigma * Config.EloScale;
         }
 
+        public double GetConservativeMu(string botId)
+        {
+            var r = GetRating(botId);
+            return r.Mu - 3.0 * r.Sigma;
+        }
+
+        public double GetConservativeElo(string botId, string anchorBotId = "v0_baseline")
+        {
+            double anchorMu = _ratings.TryGetValue(anchorBotId, out var anchor)
+                ? anchor.Mu
+                : Config.InitialMu;
+            return Config.BaselineElo + (GetConservativeMu(botId) - anchorMu) * Config.EloScale;
+        }
+
         public void UpdateMatch(IReadOnlyList<TeamPerformance> teams)
         {
             ArgumentNullException.ThrowIfNull(teams);

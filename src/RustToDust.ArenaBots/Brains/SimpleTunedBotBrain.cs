@@ -5,6 +5,7 @@ using RustToDust.Core.Bots;
 
 namespace RustToDust.ArenaBots.Brains
 {
+    [BotMetadata(Architecture = "legacy", Strategy = "heuristic_tuned", IsFrozenAnchor = true)]
     public sealed class SimpleTunedBotBrain : IBotBrain
     {
         private string? _lastChassisId;

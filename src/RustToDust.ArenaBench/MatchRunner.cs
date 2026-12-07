@@ -21,7 +21,14 @@ namespace RustToDust.ArenaBench
         long DecisionStopwatchTicks,
         int DecisionCalls,
         double MaxDecisionMs,
-        int EliminationOrder);
+        int EliminationOrder,
+        float DamageTaken = 0f,
+        int HeatStalls = 0,
+        int SalvagePickups = 0,
+        int RingDeaths = 0,
+        string EliminationCause = "none",
+        double MeanEngagementRangeM = 0.0,
+        int EngagementHitCount = 0);
 
     public sealed record MatchFixtureResult(
         MatchFixture Fixture,
@@ -62,7 +69,7 @@ namespace RustToDust.ArenaBench
                 squadSize: fixture.SquadSize,
                 initialScars: null,
                 botBrainFactory: slot => brainFactory(fixture.SlotBotIds[slot]),
-                recordStepEvents: false);
+                recordStepEvents: true);
 
             if (!fixture.WithDrop)
             {
@@ -72,14 +79,21 @@ namespace RustToDust.ArenaBench
                 }
             }
 
+            var telemetry = new StepTelemetryAccumulator(session.State.Contenders.Count);
+            var stepEvents = new List<ISimEvent>(64);
+            session.DrainStepEvents(stepEvents);
+
             int maxTicks = Math.Max(1, (int)MathF.Ceiling(maxSimSeconds / ArenaSession.FixedDt));
             for (int tick = 0; tick < maxTicks && session.State.Phase != MatchPhase.Completed; tick++)
             {
                 session.Step();
+                stepEvents.Clear();
+                session.DrainStepEvents(stepEvents);
+                telemetry.Consume(stepEvents);
             }
 
             bool timedOut = session.State.Phase != MatchPhase.Completed;
-            return BuildFixtureResult(fixture, session, timedOut);
+            return BuildFixtureResult(fixture, session, timedOut, telemetry);
         }
 
         public static InspectMatchReport RunInspect(
@@ -126,7 +140,8 @@ namespace RustToDust.ArenaBench
             var killFeed = new List<InspectTimelineEvent>();
             var elimCauses = new string[state.Contenders.Count];
             var lastFatalHitByTarget = new Dictionary<int, HitImpactEvent>();
-            var stepEvents = new List<ISimEvent>(32);
+            var telemetry = new StepTelemetryAccumulator(state.Contenders.Count);
+            var stepEvents = new List<ISimEvent>(64);
 
             // Drain initial events from constructor
             session.DrainStepEvents(stepEvents);
@@ -137,6 +152,7 @@ namespace RustToDust.ArenaBench
                 session.Step();
                 stepEvents.Clear();
                 session.DrainStepEvents(stepEvents);
+                telemetry.Consume(stepEvents);
 
                 float t = state.Time;
                 for (int e = 0; e < stepEvents.Count; e++)
@@ -232,7 +248,7 @@ namespace RustToDust.ArenaBench
             }
 
             bool timedOut = state.Phase != MatchPhase.Completed;
-            var result = BuildFixtureResult(fixture, session, timedOut);
+            var result = BuildFixtureResult(fixture, session, timedOut, telemetry);
 
             for (int i = 0; i < state.Contenders.Count; i++)
             {
@@ -265,7 +281,8 @@ namespace RustToDust.ArenaBench
         private static MatchFixtureResult BuildFixtureResult(
             MatchFixture fixture,
             ArenaSession session,
-            bool timedOut)
+            bool timedOut,
+            StepTelemetryAccumulator? telemetry = null)
         {
             var state = session.State;
             bool canRespawn = state.OrbitalDrop.CanAnyWaitingContenderRespawn();
@@ -414,6 +431,28 @@ namespace RustToDust.ArenaBench
                     ? squadRanksDict[c.SquadId]
                     : slotRanks[c.Id];
                 float surv = c.EliminatedAtTime ?? state.Time;
+                float dmgTaken = telemetry is not null ? telemetry.DamageTaken[i] : 0f;
+                int heatStalls = telemetry is not null ? telemetry.HeatStalls[i] : 0;
+                int salvagePickups = telemetry is not null ? telemetry.SalvagePickups[i] : 0;
+                int ringDeaths = telemetry is not null ? telemetry.RingDeaths[i] : 0;
+                string elimCause = telemetry is not null ? telemetry.EliminationCause[i] : "none";
+                if (!c.Alive && string.Equals(elimCause, "none", StringComparison.Ordinal))
+                {
+                    if (timedOut)
+                    {
+                        elimCause = "timeout";
+                    }
+                    else
+                    {
+                        elimCause = "ring_cutoff";
+                        ringDeaths++;
+                    }
+                }
+                int engHits = telemetry is not null ? telemetry.EngagementHitCount[i] : 0;
+                double meanEngRange = telemetry is not null && engHits > 0
+                    ? telemetry.EngagementDistSum[i] / engHits
+                    : 0.0;
+
                 slotResults[i] = new SlotMatchResult(
                     SlotId: c.Id,
                     SquadId: c.SquadId,
@@ -428,7 +467,14 @@ namespace RustToDust.ArenaBench
                     DecisionStopwatchTicks: tel.TotalDecisionStopwatchTicks,
                     DecisionCalls: tel.DecisionCalls,
                     MaxDecisionMs: tel.MaxDecisionMs,
-                    EliminationOrder: c.EliminationOrder);
+                    EliminationOrder: c.EliminationOrder,
+                    DamageTaken: dmgTaken,
+                    HeatStalls: heatStalls,
+                    SalvagePickups: salvagePickups,
+                    RingDeaths: ringDeaths,
+                    EliminationCause: elimCause,
+                    MeanEngagementRangeM: meanEngRange,
+                    EngagementHitCount: engHits);
             }
 
             return new MatchFixtureResult(
@@ -531,6 +577,110 @@ namespace RustToDust.ArenaBench
             float NegDistSq,
             float EliminatedAtTime,
             int EliminationOrder);
+
+        private sealed class StepTelemetryAccumulator
+        {
+            private readonly int _count;
+            public readonly float[] DamageTaken;
+            public readonly int[] HeatStalls;
+            public readonly int[] SalvagePickups;
+            public readonly int[] RingDeaths;
+            public readonly string[] EliminationCause;
+            public readonly double[] EngagementDistSum;
+            public readonly int[] EngagementHitCount;
+
+            public StepTelemetryAccumulator(int contenderCount)
+            {
+                _count = contenderCount;
+                DamageTaken = new float[contenderCount];
+                HeatStalls = new int[contenderCount];
+                SalvagePickups = new int[contenderCount];
+                RingDeaths = new int[contenderCount];
+                EliminationCause = new string[contenderCount];
+                EngagementDistSum = new double[contenderCount];
+                EngagementHitCount = new int[contenderCount];
+                for (int i = 0; i < contenderCount; i++)
+                {
+                    EliminationCause[i] = "none";
+                }
+            }
+
+            public void Consume(List<ISimEvent> events)
+            {
+                for (int i = 0; i < events.Count; i++)
+                {
+                    switch (events[i])
+                    {
+                        case HitImpactEvent hit:
+                        {
+                            if (hit.TargetKind == (byte)HitTargetKind.Contender &&
+                                hit.TargetId >= 0 && hit.TargetId < _count)
+                            {
+                                float dmg = MathF.Max(0f, hit.ArmorDamage) + MathF.Max(0f, hit.CoreDamage);
+                                DamageTaken[hit.TargetId] += dmg;
+
+                                if (hit.IsContenderShooter &&
+                                    hit.ShooterId >= 0 && hit.ShooterId < _count &&
+                                    hit.ShooterId != hit.TargetId)
+                                {
+                                    double dx = hit.HitX - hit.SourceX;
+                                    double dy = hit.HitY - hit.SourceY;
+                                    double dz = hit.HitZ - hit.SourceZ;
+                                    double dist = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                                    if (double.IsFinite(dist))
+                                    {
+                                        EngagementDistSum[hit.ShooterId] += dist;
+                                        EngagementHitCount[hit.ShooterId]++;
+                                    }
+                                }
+                            }
+                            break;
+                        }
+
+                        case OverheatAlertEvent heat:
+                            if (heat.IsOverheating && heat.ContenderId >= 0 && heat.ContenderId < _count)
+                            {
+                                HeatStalls[heat.ContenderId]++;
+                            }
+                            break;
+
+                        case DropPickedUpEvent pickup:
+                            if (pickup.ContenderId >= 0 && pickup.ContenderId < _count)
+                            {
+                                SalvagePickups[pickup.ContenderId]++;
+                            }
+                            break;
+
+                        case ContenderEliminatedEvent elim:
+                        {
+                            int vid = elim.VictimId;
+                            if (vid >= 0 && vid < _count)
+                            {
+                                bool permanent = (ContenderLifecycle)elim.VictimLifecycleByte == ContenderLifecycle.Eliminated;
+                                if (permanent)
+                                {
+                                    if (elim.IsSpectatorKiller)
+                                    {
+                                        EliminationCause[vid] = "spectator_ring";
+                                        RingDeaths[vid]++;
+                                    }
+                                    else if (elim.KillerId >= 0 && elim.KillerId < _count)
+                                    {
+                                        EliminationCause[vid] = "contender";
+                                    }
+                                    else
+                                    {
+                                        EliminationCause[vid] = "environment";
+                                        RingDeaths[vid]++;
+                                    }
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
 
         private readonly record struct SquadSortKey(
             byte SquadId,

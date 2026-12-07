@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using RustToDust.ArenaBots.Contracts;
 using RustToDust.Core.Bots;
 
 namespace RustToDust.ArenaBots
@@ -8,7 +9,10 @@ namespace RustToDust.ArenaBots
         string Id,
         bool IsCalibration,
         Type BrainType,
-        Func<IBotBrain> Create);
+        Func<IBotBrain> Create,
+        string ArchitectureId = "legacy",
+        string StrategyId = "custom",
+        bool IsFrozenAnchor = false);
 
     public static class BotRegistry
     {
@@ -34,18 +38,45 @@ namespace RustToDust.ArenaBots
             }
         }
 
-        public static bool TryResolve(string id, out Func<IBotBrain> factory)
+        public static IReadOnlyList<BotRegistryEntry> FrozenAnchorEntries
+        {
+            get
+            {
+                var list = new List<BotRegistryEntry>();
+                foreach (var entry in AllEntries)
+                {
+                    if (!entry.IsCalibration && (entry.IsFrozenAnchor || string.Equals(entry.Id, BaselineBotId, StringComparison.Ordinal)))
+                    {
+                        list.Add(entry);
+                    }
+                }
+                return list;
+            }
+        }
+
+        public static bool TryGetEntry(string id, out BotRegistryEntry entry)
         {
             if (!string.IsNullOrWhiteSpace(id))
             {
-                foreach (var entry in AllEntries)
+                foreach (var item in AllEntries)
                 {
-                    if (string.Equals(entry.Id, id, StringComparison.Ordinal))
+                    if (string.Equals(item.Id, id, StringComparison.Ordinal))
                     {
-                        factory = entry.Create;
+                        entry = item;
                         return true;
                     }
                 }
+            }
+            entry = null!;
+            return false;
+        }
+
+        public static bool TryResolve(string id, out Func<IBotBrain> factory)
+        {
+            if (TryGetEntry(id, out var entry))
+            {
+                factory = entry.Create;
+                return true;
             }
             factory = null!;
             return false;
@@ -103,16 +134,7 @@ namespace RustToDust.ArenaBots
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (string token in tokens)
             {
-                BotRegistryEntry? found = null;
-                foreach (var entry in AllEntries)
-                {
-                    if (string.Equals(entry.Id, token, StringComparison.Ordinal))
-                    {
-                        found = entry;
-                        break;
-                    }
-                }
-                if (found is null)
+                if (!TryGetEntry(token, out var found))
                 {
                     throw new ArgumentException(
                         $"Unknown bot id '{token}'. Available bots: {FormatAvailableIds()}.",
@@ -156,7 +178,8 @@ namespace RustToDust.ArenaBots
         }
 
         public static IReadOnlyList<BotRegistryEntry> BuildValidatedEntries(
-            IEnumerable<(Type Type, Func<IBotBrain> Factory)> sources)
+            IEnumerable<(Type Type, Func<IBotBrain> Factory)> sources,
+            IEnumerable<BotRegistryEntry>? configuredEntries = null)
         {
             var entries = new List<BotRegistryEntry>();
             var byId = new Dictionary<string, Type>(StringComparer.Ordinal);
@@ -178,8 +201,35 @@ namespace RustToDust.ArenaBots
 
                 var meta = Attribute.GetCustomAttribute(type, typeof(BotMetadataAttribute)) as BotMetadataAttribute;
                 bool isCalibration = meta?.IsCalibration ?? false;
+                string arch = !string.IsNullOrWhiteSpace(meta?.Architecture) ? meta!.Architecture : BrainArchitectureId.Legacy;
+                string strat = !string.IsNullOrWhiteSpace(meta?.Strategy)
+                    ? meta!.Strategy
+                    : (string.Equals(id, BaselineBotId, StringComparison.Ordinal) ? "baseline" : "custom");
+                bool isAnchor = (meta?.IsFrozenAnchor ?? false) || string.Equals(id, BaselineBotId, StringComparison.Ordinal);
+
                 byId.Add(id, type);
-                entries.Add(new BotRegistryEntry(id, isCalibration, type, factory));
+                entries.Add(new BotRegistryEntry(id, isCalibration, type, factory, arch, strat, isAnchor));
+            }
+
+            if (configuredEntries is not null)
+            {
+                foreach (var item in configuredEntries)
+                {
+                    IBotBrain probe = item.Create();
+                    string id = probe.Id;
+                    if (!IsValidBotId(id) || !string.Equals(id, item.Id, StringComparison.Ordinal))
+                    {
+                        throw new InvalidOperationException(
+                            $"Configured bot entry '{item.Id}' returned mismatched/invalid Id '{id}'.");
+                    }
+                    if (byId.TryGetValue(id, out var existingType))
+                    {
+                        throw new InvalidOperationException(
+                            $"Duplicate bot Id '{id}' registered by '{existingType.FullName}' and '{item.BrainType.FullName}'.");
+                    }
+                    byId.Add(id, item.BrainType);
+                    entries.Add(item);
+                }
             }
 
             entries.Sort(static (a, b) => string.CompareOrdinal(a.Id, b.Id));
@@ -210,7 +260,7 @@ namespace RustToDust.ArenaBots
                 sources.Add((captured, () => (IBotBrain)Activator.CreateInstance(captured)!));
             }
 
-            return BuildValidatedEntries(sources);
+            return BuildValidatedEntries(sources, StarterPresets.BuildRegistryEntries());
         }
     }
 }
