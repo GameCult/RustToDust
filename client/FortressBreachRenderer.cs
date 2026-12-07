@@ -69,6 +69,7 @@ public partial class FortressBreachRenderer : Node3D
 
     private SionCityDestructionState? _boundCity;
     private int _syncedRenderVersion = -1;
+    private int _syncedTerrainBrushCount = -1;
     private bool _transientDirty;
     private uint _rngState = 0x51A9F321u;
 
@@ -269,6 +270,7 @@ public partial class FortressBreachRenderer : Node3D
         {
             _boundCity = city;
             _syncedRenderVersion = -1;
+            _syncedTerrainBrushCount = -1;
             _transientStones.Clear();
             _transientDirty = false;
         }
@@ -298,11 +300,14 @@ public partial class FortressBreachRenderer : Node3D
             StepTransientStones(Math.Clamp(dt, 0f, 0.05f), state.Terrain);
         }
 
-        bool needStaticRebuild = _syncedRenderVersion != city.RenderVersion;
+        int curBrushCount = state.Terrain.Brushes.Count;
+        bool needStaticRebuild = _syncedRenderVersion != city.RenderVersion ||
+            (hasCells && _syncedTerrainBrushCount != curBrushCount);
         if (needStaticRebuild)
         {
             RebuildStaticFromMissingMasks(city, state.Terrain);
             _syncedRenderVersion = city.RenderVersion;
+            _syncedTerrainBrushCount = curBrushCount;
         }
 
         if (needStaticRebuild || stepTransient || _transientDirty)
@@ -523,7 +528,7 @@ public partial class FortressBreachRenderer : Node3D
 
             // 4. Deterministic settled static talus hero stones (0 physics replay!)
             int missingHere = cell.MissingCount;
-            if (missingHere >= 6)
+            if (missingHere >= 3)
             {
                 uint seed = (uint)(key.BuildingId * 73856093 ^ key.ZoneIndex * 19349663 ^ key.CellU * 83492791 ^ key.CellV * 297121507)
                     ^ (uint)(cell.MissingLo & 0xFFFFFFFFUL)
@@ -531,8 +536,9 @@ public partial class FortressBreachRenderer : Node3D
                     ^ (uint)(cell.MissingHi * 2654435761UL);
                 if (seed == 0u) seed = 0x13579BDFu;
 
-                int heroCount = Math.Clamp(missingHere / 2, 10, 20);
+                int heroCount = Math.Clamp(missingHere * 3 / 4, 14, 38);
                 float cellUMid = Math.Clamp((key.CellU + 0.5f) * recipe.CellWidthM, seg.UMin, seg.UMax);
+                const float slopeStep = 0.35f;
                 for (int hi = 0; hi < heroCount; hi++)
                 {
                     float r0 = NextDetFloat(ref seed);
@@ -540,28 +546,81 @@ public partial class FortressBreachRenderer : Node3D
                     float r2 = NextDetFloat(ref seed);
                     float r3 = NextDetFloat(ref seed);
                     float r4 = NextDetFloat(ref seed);
+                    float r5 = NextDetFloat(ref seed);
+                    float sizeBucket = NextDetFloat(ref seed);
 
-                    float uPos = Math.Clamp(cellUMid + (r0 - 0.5f) * 1.9f, seg.UMin + 0.1f, seg.UMax - 0.1f);
-                    float dPos = 0.10f + (r1 * r1 * 0.55f + r1 * 0.45f) * 1.45f; // banked cleanly along wall toe
+                    // Spread across full downslope talus cone (0.10 .. 4.50 m), widening smoothly outward
+                    float dPos = 0.10f + MathF.Pow(r1, 1.25f) * 4.40f;
+                    float dNorm = (dPos - 0.10f) / 4.40f;
+                    float uSpan = 1.25f + 1.65f * dNorm;
+                    float uMargin = dPos < 0.85f ? 0.05f : -1.55f * dNorm;
+                    float uLoBound = seg.UMin + uMargin;
+                    float uHiBound = seg.UMax - uMargin;
+                    if (uHiBound < uLoBound)
+                    {
+                        float uMid = 0.5f * (seg.UMin + seg.UMax);
+                        uLoBound = uMid;
+                        uHiBound = uMid;
+                    }
+                    float uPos = Math.Clamp(cellUMid + (r0 - 0.5f) * 2f * uSpan, uLoBound, uHiBound);
+
                     System.Numerics.Vector3 toeW = seg.LocalToWorld(uPos, seg.YBot, dPos);
                     float groundY = terrain.SampleHeight(toeW.X, toeW.Z);
+                    float hL = terrain.SampleHeight(toeW.X - slopeStep, toeW.Z);
+                    float hR = terrain.SampleHeight(toeW.X + slopeStep, toeW.Z);
+                    float hD = terrain.SampleHeight(toeW.X, toeW.Z - slopeStep);
+                    float hU = terrain.SampleHeight(toeW.X, toeW.Z + slopeStep);
+                    var slopeN = new GdVector3(hL - hR, 2f * slopeStep, hD - hU).Normalized();
 
-                    bool isBlocage = r2 > 0.52f;
+                    bool isBlocage = r2 > 0.38f;
                     int bucketIdx = isBlocage ? (8 + (hi % 4)) : (hi % 6);
-                    float sx = 0.28f + r3 * 0.30f;
-                    float sy = 0.18f + r4 * 0.16f;
-                    float sz = 0.24f + NextDetFloat(ref seed) * 0.24f;
-                    float yaw = NextDetFloat(ref seed) * MathF.Tau;
-                    float pitch = (NextDetFloat(ref seed) - 0.5f) * 0.65f;
-                    float roll = (NextDetFloat(ref seed) - 0.5f) * 0.65f;
+                    float sx, sy, sz;
+                    if (sizeBucket < 0.45f)
+                    {
+                        // Small angular quarry spalls
+                        sx = 0.15f + r3 * 0.13f;
+                        sy = 0.10f + r4 * 0.09f;
+                        sz = 0.14f + r5 * 0.11f;
+                    }
+                    else if (sizeBucket < 0.85f || dPos >= 3.0f)
+                    {
+                        // Medium moellon stones
+                        sx = 0.28f + r3 * 0.18f;
+                        sy = 0.18f + r4 * 0.12f;
+                        sz = 0.24f + r5 * 0.16f;
+                    }
+                    else
+                    {
+                        // Large hero limestone blocks (concentrated near toe < 3.0 m)
+                        sx = 0.46f + r3 * 0.30f;
+                        sy = 0.26f + r4 * 0.16f;
+                        sz = 0.36f + r5 * 0.24f;
+                    }
 
-                    var rot = GdBasis.FromEuler(new GdVector3(pitch, yaw, roll));
-                    var xf = new GdTransform3D(ScaleLocal(rot, new GdVector3(sx, sy, sz)), new GdVector3(toeW.X, groundY + sy * 0.14f, toeW.Z));
+                    float yaw = NextDetFloat(ref seed) * MathF.Tau;
+                    var yawDir = new GdVector3(MathF.Cos(yaw), 0f, MathF.Sin(yaw));
+                    var bX = yawDir - slopeN * yawDir.Dot(slopeN);
+                    if (bX.LengthSquared() < 1e-6f)
+                    {
+                        bX = new GdVector3(1f, 0f, 0f) - slopeN * slopeN.X;
+                    }
+                    bX = bX.Normalized();
+                    var bZ = bX.Cross(slopeN).Normalized();
+                    var slopeBasis = new GdBasis(bX, slopeN, bZ);
+                    float pitch = (NextDetFloat(ref seed) - 0.5f) * 0.50f;
+                    float roll = (NextDetFloat(ref seed) - 0.5f) * 0.50f;
+                    var rot = slopeBasis * GdBasis.FromEuler(new GdVector3(pitch, 0f, roll));
+
+                    var stonePos = new GdVector3(toeW.X, groundY, toeW.Z) + slopeN * (sy * (0.34f - 0.06f * dNorm));
+                    var xf = new GdTransform3D(
+                        ScaleLocal(rot, new GdVector3(sx, sy, sz)),
+                        stonePos);
+                    float soot = 0.04f + r4 * 0.07f;
                     buckets[bucketIdx].StaticInstances.Add(new StaticStoneEntry
                     {
                         BucketIndex = bucketIdx,
                         Xform = xf,
-                        Custom = new GdColor(0.18f, isBlocage ? 1.0f : 0.0f, r2, 1.0f),
+                        Custom = new GdColor(soot, isBlocage ? 1.0f : 0.0f, r2, 1.0f),
                     });
                     talusCount++;
                 }

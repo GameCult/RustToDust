@@ -1097,14 +1097,31 @@ namespace RustToDust.Core
                 return FortressWallZoneData.Empty;
             }
 
+            var segments = segList.ToArray();
             var renderTriSegIndex = new sbyte[rTriCount];
             for (int t = 0; t < rTriCount; t++)
             {
                 int gId = triGroupIds[t];
-                renderTriSegIndex[t] = gId >= 0 ? outerGroupToSeg[gId] : (sbyte)-1;
+                sbyte sIdx = gId >= 0 ? outerGroupToSeg[gId] : (sbyte)-1;
+                if (sIdx < 0)
+                {
+                    int i0 = indices[sl.RenderIndexOffset + t * 3];
+                    int i1 = indices[sl.RenderIndexOffset + t * 3 + 1];
+                    int i2 = indices[sl.RenderIndexOffset + t * 3 + 2];
+                    Vector3 p0 = tile.DecodePosition(in bh, in verts[sl.RenderVertOffset + i0]);
+                    Vector3 p1 = tile.DecodePosition(in bh, in verts[sl.RenderVertOffset + i1]);
+                    Vector3 p2 = tile.DecodePosition(in bh, in verts[sl.RenderVertOffset + i2]);
+                    Vector3 faceCross = Vector3.Cross(p1 - p0, p2 - p0);
+                    float crossLen = faceCross.Length();
+                    if (crossLen >= 1e-5f)
+                    {
+                        Vector3 faceN = faceCross / crossLen;
+                        sIdx = FindOwningSegmentForCapTriangle(segments, in p0, in p1, in p2, in faceN);
+                    }
+                }
+                renderTriSegIndex[t] = sIdx;
             }
 
-            var segments = segList.ToArray();
             var colTriSegIndex = new sbyte[cTriCount];
             for (int t = 0; t < cTriCount; t++)
             {
@@ -1125,37 +1142,117 @@ namespace RustToDust.Core
                     continue;
                 }
                 Vector3 faceN = faceCross / crossLen;
-                if (MathF.Abs(faceN.Y) >= 0.30f)
+                if (MathF.Abs(faceN.Y) < 0.30f)
                 {
-                    continue;
+                    for (int si = 0; si < segments.Length; si++)
+                    {
+                        ref readonly var seg = ref segments[si];
+                        float d0 = Vector3.Dot(p0, seg.N_Out);
+                        float d1 = Vector3.Dot(p1, seg.N_Out);
+                        float d2 = Vector3.Dot(p2, seg.N_Out);
+                        float innerD = seg.PlaneD - seg.WallThicknessM;
+                        bool onOuter = MathF.Abs(d0 - seg.PlaneD) < 0.12f && MathF.Abs(d1 - seg.PlaneD) < 0.12f && MathF.Abs(d2 - seg.PlaneD) < 0.12f;
+                        bool onInner = MathF.Abs(d0 - innerD) < 0.12f && MathF.Abs(d1 - innerD) < 0.12f && MathF.Abs(d2 - innerD) < 0.12f;
+                        if (!onOuter && !onInner)
+                        {
+                            continue;
+                        }
+                        float tu = Vector3.Dot(triCenter, seg.T_U);
+                        float uLo = onOuter ? seg.UMin : seg.UMinInner;
+                        float uHi = onOuter ? seg.UMax : seg.UMaxInner;
+                        if (tu >= uLo - 0.15f && tu <= uHi + 0.15f &&
+                            triCenter.Y >= seg.YBot - 0.15f && triCenter.Y <= seg.YTop + 0.15f)
+                        {
+                            colTriSegIndex[t] = (sbyte)si;
+                            break;
+                        }
+                    }
                 }
 
-                for (int si = 0; si < segments.Length; si++)
+                if (colTriSegIndex[t] < 0)
                 {
-                    ref readonly var seg = ref segments[si];
-                    float d0 = Vector3.Dot(p0, seg.N_Out);
-                    float d1 = Vector3.Dot(p1, seg.N_Out);
-                    float d2 = Vector3.Dot(p2, seg.N_Out);
-                    float innerD = seg.PlaneD - seg.WallThicknessM;
-                    bool onOuter = MathF.Abs(d0 - seg.PlaneD) < 0.12f && MathF.Abs(d1 - seg.PlaneD) < 0.12f && MathF.Abs(d2 - seg.PlaneD) < 0.12f;
-                    bool onInner = MathF.Abs(d0 - innerD) < 0.12f && MathF.Abs(d1 - innerD) < 0.12f && MathF.Abs(d2 - innerD) < 0.12f;
-                    if (!onOuter && !onInner)
-                    {
-                        continue;
-                    }
-                    float tu = Vector3.Dot(triCenter, seg.T_U);
-                    float uLo = onOuter ? seg.UMin : seg.UMinInner;
-                    float uHi = onOuter ? seg.UMax : seg.UMaxInner;
-                    if (tu >= uLo - 0.15f && tu <= uHi + 0.15f &&
-                        triCenter.Y >= seg.YBot - 0.15f && triCenter.Y <= seg.YTop + 0.15f)
-                    {
-                        colTriSegIndex[t] = (sbyte)si;
-                        break;
-                    }
+                    colTriSegIndex[t] = FindOwningSegmentForCapTriangle(segments, in p0, in p1, in p2, in faceN);
                 }
             }
 
             return new FortressWallZoneData(segments, renderTriSegIndex, colTriSegIndex);
+        }
+
+        private static sbyte FindOwningSegmentForCapTriangle(
+            WallBaySegment[] segments,
+            in Vector3 p0,
+            in Vector3 p1,
+            in Vector3 p2,
+            in Vector3 faceN)
+        {
+            Vector3 triCenter = (p0 + p1 + p2) * (1f / 3f);
+            bool isHorizontal = MathF.Abs(faceN.Y) >= 0.30f;
+
+            int bestSeg = -1;
+            float bestDistSq = 0.04f;
+
+            for (int si = 0; si < segments.Length; si++)
+            {
+                ref readonly var seg = ref segments[si];
+
+                if (isHorizontal)
+                {
+                    float targetY = faceN.Y > 0f ? seg.YTop : seg.YBot;
+                    if (MathF.Abs(triCenter.Y - targetY) > 0.15f)
+                    {
+                        continue;
+                    }
+                    if (!PointWithinSegmentPrismXz(in seg, in triCenter, dPad: 0.14f, uPad: 0.16f))
+                    {
+                        continue;
+                    }
+                    if (!PointWithinSegmentPrismXz(in seg, in p0, dPad: 0.22f, uPad: 0.22f) ||
+                        !PointWithinSegmentPrismXz(in seg, in p1, dPad: 0.22f, uPad: 0.22f) ||
+                        !PointWithinSegmentPrismXz(in seg, in p2, dPad: 0.22f, uPad: 0.22f))
+                    {
+                        continue;
+                    }
+                }
+                else
+                {
+                    if (MathF.Abs(Vector3.Dot(faceN, seg.N_Out)) >= 0.65f)
+                    {
+                        continue;
+                    }
+                    float minY = MathF.Min(p0.Y, MathF.Min(p1.Y, p2.Y));
+                    float maxY = MathF.Max(p0.Y, MathF.Max(p1.Y, p2.Y));
+                    if (minY < seg.YBot - 0.15f || maxY > seg.YTop + 0.15f)
+                    {
+                        continue;
+                    }
+                    if (!PointWithinSegmentPrismXz(in seg, in p0, dPad: 0.14f, uPad: 0.18f) ||
+                        !PointWithinSegmentPrismXz(in seg, in p1, dPad: 0.14f, uPad: 0.18f) ||
+                        !PointWithinSegmentPrismXz(in seg, in p2, dPad: 0.14f, uPad: 0.18f))
+                    {
+                        continue;
+                    }
+                }
+
+                float distSq = seg.DistanceSqToPoint(triCenter);
+                if (distSq <= bestDistSq && (bestSeg < 0 || distSq < bestDistSq))
+                {
+                    bestDistSq = distSq;
+                    bestSeg = si;
+                }
+            }
+
+            return bestSeg >= 0 ? (sbyte)bestSeg : (sbyte)-1;
+        }
+
+        private static bool PointWithinSegmentPrismXz(in WallBaySegment seg, in Vector3 p, float dPad, float uPad)
+        {
+            seg.WorldToLocal(p, out float u, out _, out float d);
+            if (d < -seg.WallThicknessM - dPad || d > dPad)
+            {
+                return false;
+            }
+            seg.GetURangeAtDepth(d, out float uLo, out float uHi);
+            return u >= uLo - uPad && u <= uHi + uPad;
         }
 
         private sealed class WallPlaneGroup

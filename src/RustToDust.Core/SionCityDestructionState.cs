@@ -538,22 +538,25 @@ namespace RustToDust.Core
 
                                     if (newlyDetached > 0 && outRubbleStamps is not null)
                                     {
-                                        outRubbleStamps.Add(new TerrainStampEvent
+                                        // Keep stacked RubbleTalus strictly within TerrainField.SampleHeight's 1.10 m cap
+                                        // so CPU SampleHeight and GPU terrain_tile_bake.glsl never diverge and bury talus stones.
+                                        const float MaxRubbleTalusMeters = 1.05f;
+                                        float remRubble = MathF.Max(0f, MaxRubbleTalusMeters - state.EmittedRubbleHeight);
+                                        if (remRubble >= 0.15f)
                                         {
-                                            Kind = (byte)TerrainStampKind.RubbleTalus,
-                                            X = talusX,
-                                            Z = talusZ,
-                                            Radius = talusRad,
-                                            Depth = talusPeak,
-                                            Yaw = (bId * 0.73f + z * 0.37f) % MathF.Tau
-                                        });
-                                        outRubbleStamps.Add(new TerrainStampEvent
-                                        {
-                                            Kind = (byte)TerrainStampKind.Scorch,
-                                            X = talusX,
-                                            Z = talusZ,
-                                            Radius = Math.Clamp(talusRad * 0.9f, 2.2f, 6.5f)
-                                        });
+                                            float clampedPeak = MathF.Min(talusPeak, remRubble);
+                                            state.EmittedRubbleHeight += clampedPeak;
+                                            ref readonly var hitSeg = ref segs[bestSeg];
+                                            outRubbleStamps.Add(new TerrainStampEvent
+                                            {
+                                                Kind = (byte)TerrainStampKind.RubbleTalus,
+                                                X = talusX,
+                                                Z = talusZ,
+                                                Radius = talusRad,
+                                                Depth = clampedPeak,
+                                                Yaw = MathF.Atan2(hitSeg.N_Out.Z, hitSeg.N_Out.X)
+                                            });
+                                        }
                                     }
                                 }
                             }
@@ -673,7 +676,7 @@ namespace RustToDust.Core
                 Kind = (byte)TerrainStampKind.Scorch,
                 X = center.X,
                 Z = center.Z,
-                Radius = Math.Clamp(radius * 1.15f, 3.5f, 10.0f)
+                Radius = Math.Clamp(radius * 0.42f, 1.5f, 4.0f)
             });
         }
 

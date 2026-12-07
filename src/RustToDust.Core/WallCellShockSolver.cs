@@ -547,11 +547,11 @@ public static class WallCellShockSolver
             if (newlyDetachedCount > 0)
             {
                 float meanU = sumDetU / newlyDetachedCount;
-                Vector3 toePos = seg.LocalToWorld(Math.Clamp(meanU, seg.UMin, seg.UMax), seg.YBot, 1.05f);
+                Vector3 toePos = seg.LocalToWorld(Math.Clamp(meanU, seg.UMin, seg.UMax), seg.YBot, 1.65f);
                 talusWorldX = toePos.X;
                 talusWorldZ = toePos.Z;
-                talusRadius = Math.Clamp(2.2f + MathF.Sqrt(newlyDetachedCount) * 0.35f, 2.5f, 6.2f);
-                talusPeakHeight = Math.Clamp(0.28f + (detachedMassKg / 2600f) * 0.34f, 0.28f, 0.85f);
+                talusRadius = Math.Clamp(2.6f + MathF.Sqrt(newlyDetachedCount) * 0.42f, 2.8f, 6.4f);
+                talusPeakHeight = Math.Clamp(0.32f + (detachedMassKg / 2400f) * 0.36f, 0.32f, 0.90f);
             }
 
             return cellsChanged;

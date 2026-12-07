@@ -615,5 +615,444 @@ namespace RustToDust.Tests
                     recipe, 451, 29, in tallSeg, city.DecomposedWallCells, session.State.Terrain, out string intactReason),
                 intactReason);
         }
+
+        [Fact]
+        public void SegmentCapTriangles_VerticalEndCapsAndHorizontalTopBottomCaps_MapToOwningSegInRenderAndCol()
+        {
+            using var session = CreateSionSession();
+            var city = session.State.SionCity!;
+            var catalog = city.Catalog;
+
+            static bool PointInsideSeg(in WallBaySegment seg, in Vector3 p, float dPad, float uPad)
+            {
+                seg.WorldToLocal(p, out float u, out _, out float d);
+                if (d < -seg.WallThicknessM - dPad || d > dPad) return false;
+                seg.GetURangeAtDepth(d, out float uLo, out float uHi);
+                return u >= uLo - uPad && u <= uHi + uPad;
+            }
+
+            static void AuditMeshCaps(
+                RcgaTileGeometry tile,
+                RcgaBuildingHeader bh,
+                in SionCityCatalog.FortressWallZoneData zoneData,
+                int vertOff, int idxOff, int triCount, sbyte[] triSegIdx,
+                ref int mappedHorizCaps, ref int mappedVertEndCaps, ref int unmappedStrictCapTris)
+            {
+                var verts = tile.Vertices;
+                var indices = tile.Indices;
+
+                for (int t = 0; t < triCount; t++)
+                {
+                    Vector3 p0 = tile.DecodePosition(in bh, in verts[vertOff + indices[idxOff + t * 3]]);
+                    Vector3 p1 = tile.DecodePosition(in bh, in verts[vertOff + indices[idxOff + t * 3 + 1]]);
+                    Vector3 p2 = tile.DecodePosition(in bh, in verts[vertOff + indices[idxOff + t * 3 + 2]]);
+                    Vector3 cross = Vector3.Cross(p1 - p0, p2 - p0);
+                    float len = cross.Length();
+                    if (len < 1e-5f) continue;
+                    Vector3 faceN = cross / len;
+                    Vector3 center = (p0 + p1 + p2) * (1f / 3f);
+                    sbyte owner = triSegIdx[t];
+
+                    if (MathF.Abs(faceN.Y) >= 0.30f)
+                    {
+                        if (owner >= 0)
+                        {
+                            mappedHorizCaps++;
+                        }
+                        else
+                        {
+                            for (int si = 0; si < zoneData.Segments.Length; si++)
+                            {
+                                ref readonly var seg = ref zoneData.Segments[si];
+                                float targetY = faceN.Y > 0f ? seg.YTop : seg.YBot;
+                                if (MathF.Abs(center.Y - targetY) <= 0.12f &&
+                                    PointInsideSeg(in seg, in p0, 0.12f, 0.14f) &&
+                                    PointInsideSeg(in seg, in p1, 0.12f, 0.14f) &&
+                                    PointInsideSeg(in seg, in p2, 0.12f, 0.14f))
+                                {
+                                    unmappedStrictCapTris++;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    else
+                    {
+                        if (owner >= 0)
+                        {
+                            ref readonly var seg = ref zoneData.Segments[owner];
+                            if (MathF.Abs(Vector3.Dot(faceN, seg.N_Out)) < 0.65f)
+                            {
+                                mappedVertEndCaps++;
+                            }
+                        }
+                        else
+                        {
+                            for (int si = 0; si < zoneData.Segments.Length; si++)
+                            {
+                                ref readonly var seg = ref zoneData.Segments[si];
+                                float minY = MathF.Min(p0.Y, MathF.Min(p1.Y, p2.Y));
+                                float maxY = MathF.Max(p0.Y, MathF.Max(p1.Y, p2.Y));
+                                if (MathF.Abs(Vector3.Dot(faceN, seg.N_Out)) < 0.65f &&
+                                    minY >= seg.YBot - 0.12f && maxY <= seg.YTop + 0.12f &&
+                                    PointInsideSeg(in seg, in p0, 0.12f, 0.14f) &&
+                                    PointInsideSeg(in seg, in p1, 0.12f, 0.14f) &&
+                                    PointInsideSeg(in seg, in p2, 0.12f, 0.14f))
+                                {
+                                    unmappedStrictCapTris++;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            int totalRenderHoriz = 0, totalRenderVertEnd = 0, totalRenderUnmapped = 0;
+            int totalColHoriz = 0, totalColVertEnd = 0, totalColUnmapped = 0;
+            int auditedZones = 0;
+
+            // Audit all fortress-stone WallBay zones on Valere (BID=451) and across Sion fortress buildings
+            for (int bi = 0; bi < catalog.Buildings.Count; bi++)
+            {
+                var bm = catalog.Buildings[bi];
+                if (bm.MicroZone != CgaMicroZone.Fortress && bm.BuildingId != 451)
+                {
+                    continue;
+                }
+                if (!catalog.TryGetTileGeometry(bm.Tx, bm.Tz, out var tile) || tile is null)
+                {
+                    continue;
+                }
+                var bh = tile.Buildings[bm.LocalSlot];
+                var zones = catalog.GetZonesForBuilding(bm.BuildingId);
+                for (int zi = 0; zi < zones.Length; zi++)
+                {
+                    if (zones[zi].Kind != CgaZoneKind.WallBay ||
+                        zones[zi].MaterialClass != CgaMaterialClass.FortressStone ||
+                        zones[zi].HasWindowOpenings)
+                    {
+                        continue;
+                    }
+                    if (!catalog.TryGetFortressWallZoneData(bm.BuildingId, zi, out var zd) || zd.Segments.Length == 0)
+                    {
+                        continue;
+                    }
+                    auditedZones++;
+                    var sl = tile.Slices[bh.FirstZoneSliceIndex + zi];
+                    AuditMeshCaps(tile, bh, in zd, sl.RenderVertOffset, sl.RenderIndexOffset, sl.RenderIndexCount / 3, zd.RenderTriSegIndex,
+                        ref totalRenderHoriz, ref totalRenderVertEnd, ref totalRenderUnmapped);
+                    AuditMeshCaps(tile, bh, in zd, sl.ColVertOffset, sl.ColIndexOffset, sl.ColIndexCount / 3, zd.ColTriSegIndex,
+                        ref totalColHoriz, ref totalColVertEnd, ref totalColUnmapped);
+                }
+            }
+
+            Assert.True(auditedZones > 0, "Expected at least one fortress wall zone audited on Sion.");
+            Assert.True(totalRenderHoriz > 0, $"Expected > 0 mapped horizontal top/bottom cap tris in RenderTriSegIndex, got {totalRenderHoriz}");
+            Assert.True(totalColHoriz > 0, $"Expected > 0 mapped horizontal top/bottom cap tris in ColTriSegIndex, got {totalColHoriz}");
+            Assert.True(totalRenderVertEnd > 0, $"Expected > 0 mapped vertical end-cap tris in RenderTriSegIndex, got {totalRenderVertEnd}");
+            Assert.True(totalColVertEnd > 0, $"Expected > 0 mapped vertical end-cap tris in ColTriSegIndex, got {totalColVertEnd}");
+            Assert.Equal(0, totalRenderUnmapped);
+            Assert.Equal(0, totalColUnmapped);
+
+            // Specifically verify Valere East bastion BID=451 z[11] seg[4] owns horizontal top/bottom caps in BOTH arrays.
+            var bldg451 = catalog.Buildings[451];
+            Assert.True(catalog.TryGetTileGeometry(bldg451.Tx, bldg451.Tz, out var tile451));
+            Assert.True(catalog.TryGetFortressWallZoneData(451, 11, out var zoneData451));
+            var bh451 = tile451!.Buildings[bldg451.LocalSlot];
+            var sl451 = tile451.Slices[bh451.FirstZoneSliceIndex + 11];
+            int seg4RenderHoriz = 0;
+            int seg4ColHoriz = 0;
+            for (int t = 0; t < sl451.RenderIndexCount / 3; t++)
+            {
+                if (zoneData451.RenderTriSegIndex[t] != 4) continue;
+                Vector3 p0 = tile451.DecodePosition(in bh451, in tile451.Vertices[sl451.RenderVertOffset + tile451.Indices[sl451.RenderIndexOffset + t * 3]]);
+                Vector3 p1 = tile451.DecodePosition(in bh451, in tile451.Vertices[sl451.RenderVertOffset + tile451.Indices[sl451.RenderIndexOffset + t * 3 + 1]]);
+                Vector3 p2 = tile451.DecodePosition(in bh451, in tile451.Vertices[sl451.RenderVertOffset + tile451.Indices[sl451.RenderIndexOffset + t * 3 + 2]]);
+                Vector3 cross = Vector3.Cross(p1 - p0, p2 - p0);
+                if (cross.Length() >= 1e-5f && MathF.Abs(Vector3.Normalize(cross).Y) >= 0.30f) seg4RenderHoriz++;
+            }
+            for (int t = 0; t < sl451.ColIndexCount / 3; t++)
+            {
+                if (zoneData451.ColTriSegIndex[t] != 4) continue;
+                Vector3 p0 = tile451.DecodePosition(in bh451, in tile451.Vertices[sl451.ColVertOffset + tile451.Indices[sl451.ColIndexOffset + t * 3]]);
+                Vector3 p1 = tile451.DecodePosition(in bh451, in tile451.Vertices[sl451.ColVertOffset + tile451.Indices[sl451.ColIndexOffset + t * 3 + 1]]);
+                Vector3 p2 = tile451.DecodePosition(in bh451, in tile451.Vertices[sl451.ColVertOffset + tile451.Indices[sl451.ColIndexOffset + t * 3 + 2]]);
+                Vector3 cross = Vector3.Cross(p1 - p0, p2 - p0);
+                if (cross.Length() >= 1e-5f && MathF.Abs(Vector3.Normalize(cross).Y) >= 0.30f) seg4ColHoriz++;
+            }
+            Assert.True(seg4RenderHoriz >= 4, $"Expected BID=451 z[11] seg[4] to own >= 4 top/bottom cap tris in RenderTriSegIndex, got {seg4RenderHoriz}");
+            Assert.True(seg4ColHoriz >= 4, $"Expected BID=451 z[11] seg[4] to own >= 4 top/bottom cap tris in ColTriSegIndex, got {seg4ColHoriz}");
+        }
+
+        [Fact]
+        public void CoreVsBox3DRaycastParity_BreachedEndAndTopCells_HaveZeroPhantomCapCardsAndZeroMismatches()
+        {
+            using var session = CreateSionSession();
+            var city = session.State.SionCity!;
+            var catalog = city.Catalog;
+            var recipe = WallAssemblyRecipe.LoadValereOrThrow();
+
+            session.TileSync.EnsureBuildingTileResidentForWorldPos(session.World, city, ValereHitPoint.X, ValereHitPoint.Z);
+
+            var segs = catalog.GetFortressWallSegments(451, 11);
+            Assert.True(segs.Length > 4);
+            ref readonly var seg = ref segs[4];
+            seg.GetCellRange(recipe.CellWidthM, recipe.CellHeightM, out short minCu, out short maxCu, out short minCv, out short maxCv);
+
+            // Collapse any roof/floor slab zones sitting directly above BID=451 z[11] so downward rays through seg[4].YTop
+            // isolate z[11]'s own horizontal top-cap triangles cleanly in open air.
+            var zones451 = catalog.GetZonesForBuilding(451);
+            ulong aboveCapMask = 0UL;
+            for (int zi = 0; zi < zones451.Length; zi++)
+            {
+                if (zi != 11 &&
+                    (zones451[zi].Kind == CgaZoneKind.RoofSegment || zones451[zi].Kind == CgaZoneKind.FloorSlab) &&
+                    zones451[zi].BoundsMax.Y >= seg.YTop - 0.1f &&
+                    zones451[zi].BoundsMin.Y <= seg.YTop + 2.0f)
+                {
+                    aboveCapMask |= 1UL << zi;
+                }
+            }
+            if (aboveCapMask != 0UL)
+            {
+                city.ApplyFractureState(451, aboveCapMask, aboveCapMask);
+            }
+
+            // Clear the left-end top cell (minCu, maxCv) and adjacent top cell (minCu + 1, maxCv) completely
+            // so the horizontal top-cap at seg.YTop (120.72 m) must be absent (zero phantom -1 cards).
+            var endTopKey = new WallCellKey(451, 11, 4, minCu, maxCv);
+            var midTopKey = new WallCellKey(451, 11, 4, (short)(minCu + 1), maxCv);
+            Assert.True(city.ApplyWallCellMissingMask(in endTopKey, ~0UL, WallCellState.HighMaskBits));
+            Assert.True(city.ApplyWallCellMissingMask(in midTopKey, ~0UL, WallCellState.HighMaskBits));
+
+            session.TileSync.FlushDirtyBuildingTiles(session.World, city, maxTilesPerTick: 16);
+            session.Step();
+
+            int mismatches = 0;
+            int totalRays = 0;
+            int voidTopPassCount = 0;
+            var mismatchDiag = new System.Text.StringBuilder();
+
+            float endUStart = MathF.Max(minCu * recipe.CellWidthM, MathF.Max(seg.UMin, seg.UMinInner));
+            float endUEnd = MathF.Min((minCu + 2) * recipe.CellWidthM, MathF.Min(seg.UMax, seg.UMaxInner));
+
+            // 1. Vertical downward rays from open air above seg.YTop through the removed top cap into the breached top cells.
+            var topDiag = new System.Text.StringBuilder();
+            for (int iu = 1; iu <= 5; iu++)
+            {
+                float u = endUStart + (endUEnd - endUStart) * (iu / 6f);
+                // Avoid right-neighbor protruding teeth near (minCu + 2) * cw
+                if (u > (minCu + 2) * recipe.CellWidthM - 0.35f) continue;
+                Vector3 rayStart = seg.LocalToWorld(u, seg.YTop + 0.85f, -0.5f * seg.WallThicknessM);
+                Vector3 rayEnd = seg.LocalToWorld(u, MathF.Max(maxCv * recipe.CellHeightM, seg.YBot) + 0.25f, -0.5f * seg.WallThicknessM);
+                Vector3 delta = rayEnd - rayStart;
+                float rayLen = delta.Length();
+                Vector3 dir = delta / rayLen;
+
+                var boxHit = session.CastWorldRayClosest(rayStart, delta);
+                bool boxBlocked = boxHit.Hit && Box3DPhysicsTileSync.IsBuildingTileStableId(boxHit.StableId);
+                bool coreBlocked = city.TryRaycastBuildings(rayStart.X, rayStart.Y, rayStart.Z, dir.X, dir.Y, dir.Z, rayLen, out float coreT);
+                bool coreLos = session.HasLineOfSight(rayStart.X, rayStart.Y, rayStart.Z, rayEnd.X, rayEnd.Y, rayEnd.Z);
+                topDiag.AppendLine($"  iu={iu} u={u:F2} startY={rayStart.Y:F2} endY={rayEnd.Y:F2} boxHit={boxBlocked}(frac={boxHit.Fraction:F3}) core={coreBlocked}(t={coreT:F3}) los={coreLos}");
+
+                totalRays++;
+                if (boxBlocked != coreBlocked || coreBlocked == coreLos)
+                {
+                    mismatches++;
+                    mismatchDiag.AppendLine($"  top iu={iu} u={u:F2} box={boxBlocked} core={coreBlocked} los={coreLos}");
+                }
+                if (!boxBlocked && !coreBlocked && coreLos) voidTopPassCount++;
+            }
+            Assert.True(voidTopPassCount > 0, $"Expected downward rays through breached top cells to pass cleanly with zero phantom top-cap card.\nseg4 y=[{seg.YBot:F2},{seg.YTop:F2}] minCu={minCu} maxCv={maxCv}\n{topDiag}");
+
+            // 2. Above-ground cross-wall rays spanning breached top cells AND intact lower/right cells of seg[4]
+            float uSafeMin = MathF.Max(seg.UMin, seg.UMinInner) + 0.25f;
+            float uSafeMax = MathF.Min(seg.UMax, seg.UMaxInner) - 0.25f;
+            for (int iv = 0; iv <= 5; iv++)
+            {
+                float y = seg.YBot + 0.35f + (seg.YTop - seg.YBot - 0.70f) * (iv / 5f);
+                for (int iu = 0; iu <= 7; iu++)
+                {
+                    float u = uSafeMin + (uSafeMax - uSafeMin) * (iu / 7f);
+                    // Skip exact cell boundaries where floating-point grazing hits depend on micro-epsilon
+                    float cellFracU = ((u / recipe.CellWidthM) % 1f + 1f) % 1f;
+                    float cellFracY = ((y / recipe.CellHeightM) % 1f + 1f) % 1f;
+                    if (cellFracU < 0.08f || cellFracU > 0.92f || cellFracY < 0.08f || cellFracY > 0.92f) continue;
+
+                    Vector3 outsidePt = seg.LocalToWorld(u, y, +2.0f);
+                    Vector3 insidePt = seg.LocalToWorld(u, y, -(seg.WallThicknessM + 1.2f));
+                    // Skip rays below Valere's steep hillside terrain so terrain does not intercept building parity rays
+                    if (outsidePt.Y <= session.State.Terrain.SampleHeight(outsidePt.X, outsidePt.Z) + 0.5f ||
+                        insidePt.Y <= session.State.Terrain.SampleHeight(insidePt.X, insidePt.Z) + 0.5f)
+                    {
+                        continue;
+                    }
+
+                    Vector3 delta = insidePt - outsidePt;
+                    float rayLen = delta.Length();
+                    Vector3 dir = delta / rayLen;
+
+                    var boxHit = session.CastWorldRayClosest(outsidePt, delta);
+                    bool boxBlocked = boxHit.Hit && Box3DPhysicsTileSync.IsBuildingTileStableId(boxHit.StableId);
+                    bool coreBlocked = city.TryRaycastBuildings(outsidePt.X, outsidePt.Y, outsidePt.Z, dir.X, dir.Y, dir.Z, rayLen, out float coreT);
+                    bool coreLos = session.HasLineOfSight(outsidePt.X, outsidePt.Y, outsidePt.Z, insidePt.X, insidePt.Y, insidePt.Z);
+
+                    totalRays++;
+                    if (boxBlocked != coreBlocked || coreBlocked == coreLos)
+                    {
+                        mismatches++;
+                        mismatchDiag.AppendLine($"  grid iv={iv} iu={iu} u={u:F2} y={y:F2} boxHit={boxHit.Hit}(bldg={boxBlocked},id={boxHit.StableId},f={boxHit.Fraction:F3}) core={coreBlocked}(t={coreT:F2}) los={coreLos}");
+                    }
+                }
+            }
+
+            // 3. Find a real Sion fortress vertical end-cap triangle, decompose its owning cell, and assert
+            //    rays through the removed end-cap plane pass cleanly with zero phantom card & zero Core/Box3D mismatch.
+            bool testedVertEndCap = false;
+            for (int bi = 0; bi < catalog.Buildings.Count && !testedVertEndCap; bi++)
+            {
+                var bm = catalog.Buildings[bi];
+                if (bm.MicroZone != CgaMicroZone.Fortress) continue;
+                if (!catalog.TryGetTileGeometry(bm.Tx, bm.Tz, out var tile) || tile is null) continue;
+                var bh = tile.Buildings[bm.LocalSlot];
+                var zones = catalog.GetZonesForBuilding(bm.BuildingId);
+                for (int zi = 0; zi < zones.Length && !testedVertEndCap; zi++)
+                {
+                    if (zones[zi].Kind != CgaZoneKind.WallBay ||
+                        zones[zi].MaterialClass != CgaMaterialClass.FortressStone ||
+                        zones[zi].HasWindowOpenings) continue;
+                    if (!catalog.TryGetFortressWallZoneData(bm.BuildingId, zi, out var zd) || zd.Segments.Length == 0) continue;
+
+                    var sl = tile.Slices[bh.FirstZoneSliceIndex + zi];
+                    int cTris = sl.ColIndexCount / 3;
+                    for (int t = 0; t < cTris && !testedVertEndCap; t++)
+                    {
+                        sbyte ow = zd.ColTriSegIndex[t];
+                        if (ow < 0) continue;
+                        Vector3 p0 = tile.DecodePosition(in bh, in tile.Vertices[sl.ColVertOffset + tile.Indices[sl.ColIndexOffset + t * 3]]);
+                        Vector3 p1 = tile.DecodePosition(in bh, in tile.Vertices[sl.ColVertOffset + tile.Indices[sl.ColIndexOffset + t * 3 + 1]]);
+                        Vector3 p2 = tile.DecodePosition(in bh, in tile.Vertices[sl.ColVertOffset + tile.Indices[sl.ColIndexOffset + t * 3 + 2]]);
+                        Vector3 cross = Vector3.Cross(p1 - p0, p2 - p0);
+                        float len = cross.Length();
+                        if (len < 0.05f) continue;
+                        Vector3 fn = cross / len;
+                        ref readonly var capSeg = ref zd.Segments[ow];
+                        if (MathF.Abs(fn.Y) >= 0.30f || MathF.Abs(Vector3.Dot(fn, capSeg.N_Out)) >= 0.65f) continue;
+
+                        Vector3 capCenter = (p0 + p1 + p2) * (1f / 3f);
+                        if (capCenter.Y <= session.State.Terrain.SampleHeight(capCenter.X, capCenter.Z) + 0.5f) continue;
+                        capSeg.WorldToLocal(capCenter, out float cuVal, out float cyVal, out _);
+                        short cellU = (short)MathF.Floor(cuVal / recipe.CellWidthM);
+                        short cellV = (short)MathF.Floor(cyVal / recipe.CellHeightM);
+                        if (!capSeg.OverlapsCell(cellU, cellV, recipe.CellWidthM, recipe.CellHeightM)) continue;
+
+                        session.TileSync.EnsureBuildingTileResidentForWorldPos(session.World, city, capCenter.X, capCenter.Z);
+
+                        // Isolate zone zi on bm.BuildingId so adjacent zones cannot mask the end-cap raycast.
+                        ulong allZoneMask = zones.Length == 64 ? ulong.MaxValue : ((1UL << zones.Length) - 1UL);
+                        ulong otherZonesMask = allZoneMask & ~(1UL << zi);
+                        if (otherZonesMask != 0UL)
+                        {
+                            city.ApplyFractureState(bm.BuildingId, otherZonesMask, otherZonesMask);
+                        }
+                        session.TileSync.FlushDirtyBuildingTiles(session.World, city, maxTilesPerTick: 16);
+                        session.Step();
+
+                        // Shoot a short ray right across the vertical end-cap plane (from +0.30m outside to -0.15m inside).
+                        // Before breach, BOTH Box3D and Core must hit the intact vertical end-cap.
+                        Vector3 rA = capCenter + fn * 0.30f;
+                        Vector3 rB = capCenter - fn * 0.15f;
+                        Vector3 rDelta = rB - rA;
+                        float rLen = rDelta.Length();
+                        Vector3 rDir = rDelta / rLen;
+
+                        var preBoxHit = session.CastWorldRayClosest(rA, rDelta);
+                        bool preBoxBlk = preBoxHit.Hit && Box3DPhysicsTileSync.IsBuildingTileStableId(preBoxHit.StableId);
+                        bool preCoreBlk = city.TryRaycastBuildings(rA.X, rA.Y, rA.Z, rDir.X, rDir.Y, rDir.Z, rLen, out _);
+                        if (!preBoxBlk || !preCoreBlk) continue;
+
+                        // Now clear all cells of capSeg so the entire segment (including its vertical end-cap) is removed.
+                        capSeg.GetCellRange(recipe.CellWidthM, recipe.CellHeightM, out short cMinU, out short cMaxU, out short cMinV, out short cMaxV);
+                        for (short cv = cMinV; cv <= cMaxV; cv++)
+                        {
+                            for (short cu = cMinU; cu <= cMaxU; cu++)
+                            {
+                                if (!capSeg.OverlapsCell(cu, cv, recipe.CellWidthM, recipe.CellHeightM)) continue;
+                                var k = new WallCellKey(bm.BuildingId, (byte)zi, (byte)ow, cu, cv);
+                                city.ApplyWallCellMissingMask(in k, ~0UL, WallCellState.HighMaskBits);
+                            }
+                        }
+                        session.TileSync.FlushDirtyBuildingTiles(session.World, city, maxTilesPerTick: 16);
+                        session.Step();
+
+                        var bHit = session.CastWorldRayClosest(rA, rDelta);
+                        bool bBlk = bHit.Hit && Box3DPhysicsTileSync.IsBuildingTileStableId(bHit.StableId);
+                        bool cBlk = city.TryRaycastBuildings(rA.X, rA.Y, rA.Z, rDir.X, rDir.Y, rDir.Z, rLen, out _);
+                        bool cLos = session.HasLineOfSight(rA.X, rA.Y, rA.Z, rB.X, rB.Y, rB.Z);
+
+                        totalRays++;
+                        if (bBlk != cBlk || cBlk == cLos)
+                        {
+                            mismatches++;
+                            mismatchDiag.AppendLine($"  endcap BID={bm.BuildingId} z[{zi}] seg[{ow}] bBlk={bBlk} cBlk={cBlk} cLos={cLos} rA.Y={rA.Y:F2}(terr={session.State.Terrain.SampleHeight(rA.X, rA.Z):F2})");
+                        }
+                        Assert.False(bBlk, $"Expected removed vertical end-cap on BID={bm.BuildingId} z[{zi}] seg[{ow}] to have zero phantom card in Box3D.");
+                        Assert.False(cBlk, $"Expected removed vertical end-cap on BID={bm.BuildingId} z[{zi}] seg[{ow}] to have zero phantom card in Core.");
+                        testedVertEndCap = true;
+                    }
+                }
+            }
+
+            Assert.True(testedVertEndCap, "Expected at least one vertical end-cap raycast parity check on a Sion fortress wall.");
+            Assert.True(totalRays >= 25, $"Expected >= 25 parity rays tested, got {totalRays}");
+            Assert.True(mismatches == 0, $"Expected 0 Core/Box3D parity mismatches, got {mismatches}:\n{mismatchDiag}");
+        }
+
+        [Fact]
+        public void FourShotValereBreach_EmitsZeroScorchOverRubbleTalus_AndUsesWallAlignedOutwardTalus()
+        {
+            using var session = CreateSionSession();
+            var city = session.State.SionCity!;
+            var fracs = new List<BuildingFractureEvent>();
+            var stamps = new List<TerrainStampEvent>();
+            var breaches = new List<WallBreachEvent>();
+
+            Vector3[] fourShotTargets =
+            {
+                new(183.55f, 115.50f, -257.60f),
+                new(183.62f, 115.20f, -256.20f),
+                new(183.48f, 116.50f, -258.40f),
+                new(183.55f, 114.10f, -257.10f),
+            };
+            foreach (var tgt in fourShotTargets)
+            {
+                city.ApplyBlastDamage(tgt, splashRadius: 2.8f, rawDamage: 85f, fracs, stamps, breaches, session.State.Terrain);
+            }
+
+            var talusStamps = stamps.Where(s => s.Kind == (byte)TerrainStampKind.RubbleTalus).ToList();
+            var scorchStamps = stamps.Where(s => s.Kind == (byte)TerrainStampKind.Scorch).ToList();
+
+            Assert.NotEmpty(talusStamps);
+            Assert.Empty(scorchStamps);
+
+            var segs451 = city.Catalog.GetFortressWallSegments(451, 11);
+            ref readonly var seg4 = ref segs451[4];
+            float expectedYaw = MathF.Atan2(seg4.N_Out.Z, seg4.N_Out.X);
+
+            float totalTalusDepth = 0f;
+            foreach (var ts in talusStamps)
+            {
+                Assert.InRange(ts.Radius, 2.8f, 6.4f);
+                Assert.InRange(ts.Depth, 0.15f, 0.90f);
+                Assert.Equal(expectedYaw, ts.Yaw, precision: 4);
+                totalTalusDepth += ts.Depth;
+
+                seg4.WorldToLocal(new Vector3(ts.X, seg4.YBot, ts.Z), out _, out _, out float dOut);
+                Assert.Equal(1.65f, dOut, precision: 2);
+            }
+            // Stacked talus height stays <= 1.05 m (inside TerrainField.SampleHeight's 1.10 m cap) so GPU mound never buries hero stones.
+            Assert.InRange(totalTalusDepth, 0.32f, 1.05f + 1e-4f);
+        }
     }
 }
