@@ -24,6 +24,7 @@ public partial class AtmosphereSystem : Node
     private Texture3Drd? _flowTexRd;
     private ImageTexture3D? _dummyFlowTex;
     private VolumetricCompositorEffect? _volumetricEffect;
+    private GroundCoverCompositorEffect? _groundCoverEffect;
     private Compositor? _compositor;
     private VolumetricEmitterPool _emitterPool = new();
     private bool _initialized;
@@ -35,6 +36,7 @@ public partial class AtmosphereSystem : Node
     public CanvasLayer FilmGrainLayer => _filmGrainLayer;
     public AtmosphereLutBaker.BakedAtmosphere? CurrentBaked { get; private set; }
     public VolumetricCompositorEffect? VolumetricEffect => _volumetricEffect;
+    public GroundCoverCompositorEffect? GroundCoverEffect => _groundCoverEffect;
     public VolumetricEmitterPool EmitterPool => _emitterPool;
 
     public override void _Ready()
@@ -156,9 +158,10 @@ public partial class AtmosphereSystem : Node
             _flowTexRd = new Texture3Drd();
             RegisterGlobalParamIfMissing("rtd_flow_field", RenderingServer.GlobalShaderParameterType.Sampler3D, _flowTexRd);
             _volumetricEffect = new VolumetricCompositorEffect(_flowTexRd, _emitterPool);
+            _groundCoverEffect = new GroundCoverCompositorEffect(_flowTexRd, _volumetricEffect);
             _compositor = new Compositor
             {
-                CompositorEffects = new Godot.Collections.Array<CompositorEffect> { _volumetricEffect }
+                CompositorEffects = new Godot.Collections.Array<CompositorEffect> { _groundCoverEffect, _volumetricEffect }
             };
             _worldEnv.Compositor = _compositor;
         }
@@ -346,6 +349,15 @@ public partial class AtmosphereSystem : Node
             _dummyFlowTex ??= CreateDummyFlowTexture();
             RenderingServer.GlobalShaderParameterSet("rtd_flow_field", _dummyFlowTex);
         }
+        if (_groundCoverEffect is not null)
+        {
+            _groundCoverEffect.Enabled = false;
+            _groundCoverEffect.SetActive(false);
+            if (RenderingServer.GetRenderingDevice() is not null)
+            {
+                RenderingServer.CallOnRenderThread(Callable.From(_groundCoverEffect.DisposeRdResources));
+            }
+        }
         if (_volumetricEffect is not null)
         {
             _volumetricEffect.Enabled = false;
@@ -354,6 +366,10 @@ public partial class AtmosphereSystem : Node
                 RenderingServer.CallOnRenderThread(Callable.From(_volumetricEffect.DisposeRdResources));
                 RenderingServer.ForceSync();
             }
+        }
+        else if (_groundCoverEffect is not null && RenderingServer.GetRenderingDevice() is not null)
+        {
+            RenderingServer.ForceSync();
         }
     }
 

@@ -48,6 +48,12 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
 
     // Atmosphere parameters updated from game thread via volatile/lock
     private readonly object _atmoLock = new();
+    private readonly object _flowLock = new();
+    private Vector3 _flowOriginWorld;
+    private Vector3 _flowInvExtent = new(
+        1f / (FlowDimX * FlowVoxelSizeMeters),
+        1f / (FlowDimY * FlowVoxelSizeMeters),
+        1f / (FlowDimZ * FlowVoxelSizeMeters));
     private Vector3 _sunDir = new Vector3(0.45f, 0.55f, 0.70f).Normalized();
     private float _sunEnergy = 1.25f;
     private Color _sunColor = Colors.White;
@@ -118,6 +124,15 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         AccessResolvedColor = true;
         AccessResolvedDepth = true;
         Enabled = true;
+    }
+
+    public void GetFlowBounds(out Vector3 flowOriginWorld, out Vector3 flowInvExtent)
+    {
+        lock (_flowLock)
+        {
+            flowOriginWorld = _flowOriginWorld;
+            flowInvExtent = _flowInvExtent;
+        }
     }
 
     public void SetEmitterPool(VolumetricEmitterPool pool)
@@ -446,6 +461,11 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
         // Advance ping-pong & update global Texture3Drd + flow origin for GPUParticles3D
         _flowReadIdx = writeIdx;
         _flowTexRd.TextureRdRid = nextFlowRid;
+        lock (_flowLock)
+        {
+            _flowOriginWorld = flowOriginWorld;
+            _flowInvExtent = flowInvExtent;
+        }
         RenderingServer.GlobalShaderParameterSet("rtd_flow_origin", flowOriginWorld);
         RenderingServer.GlobalShaderParameterSet("rtd_flow_inv_extent", flowInvExtent);
     }

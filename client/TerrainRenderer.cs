@@ -208,10 +208,20 @@ public partial class TerrainRenderer : Node3D
     public Texture? SionDemTex => _sionDemTexRd;
     public Texture? SionSurfaceTex => _sionSurfaceTex;
     public Texture? SionMaskTex => _sionMaskTex;
+    public Texture? SionOuterDemTex => _sionOuterDemTexRd;
+    public Texture? SionOuterMaskTex => _sionOuterMaskTex;
+    public Texture? DesertEdgeDemTex => _desertEdgeDemTex;
     public Texture NeutralDeltaHeightTex => _neutralDeltaHeightTex;
     public float SionDemMinY => _sionDemMinY;
     public float SionDemScaleSpan => _sionDemScaleSpan;
     public float SionDemGridRes => _lastSionMap?.Metadata.GridRes ?? 1f;
+    public bool HasSionOuterDem => _hasSionOuterDem;
+    public float OuterDemMinY => _outerDemMinY;
+    public float OuterDemScaleSpan => _outerDemScaleSpan;
+    public int OuterDemGridRes => _outerDemGridRes;
+    public float OuterSizeMeters => _outerSizeMeters;
+    public float OuterMinY => _outerMinY;
+    public float OuterMaxY => _outerMaxY;
     public float MapSizeMeters => _mapSize;
     public float MapMinHeight => _lastTerrain?.MapMinHeight ?? -18f;
     public float MapMaxHeight => _lastTerrain?.MapMaxHeight ?? 52f;
@@ -238,6 +248,9 @@ public partial class TerrainRenderer : Node3D
         }
     }
 
+    public int TileGridCount => _gridCount;
+    public float TileSizeMeters => _tileSize;
+
     public bool TryGetTileDeltaHeight(float worldX, float worldZ, out Texture tex, out float originX, out float originZ, out float tileSize)
     {
         if (_tiles is not null && _lastTerrain is { } terrain)
@@ -246,6 +259,19 @@ public partial class TerrainRenderer : Node3D
             float cx = Math.Clamp(worldX, -half, half);
             float cz = Math.Clamp(worldZ, -half, half);
             terrain.MapWorldToTile(cx, cz, out int tx, out int tz);
+            return TryGetTileDeltaHeightByGrid(tx, tz, out tex, out originX, out originZ, out tileSize);
+        }
+        tex = _neutralDeltaHeightTex;
+        originX = 0f;
+        originZ = 0f;
+        tileSize = _tileSize;
+        return false;
+    }
+
+    public bool TryGetTileDeltaHeightByGrid(int tx, int tz, out Texture tex, out float originX, out float originZ, out float tileSize)
+    {
+        if (_tiles is not null && (uint)tx < (uint)_gridCount && (uint)tz < (uint)_gridCount)
+        {
             var tile = _tiles[tx, tz];
             if (tile.LruSlotIndex >= 0)
             {

@@ -5,146 +5,172 @@ using RustToDust.Core;
 namespace RustToDust.Client;
 
 /// <summary>
-/// World-snapped forward-biased GPU MultiMesh grass-tuft &amp; alpine scrub ring (Cut 13f-2).
-/// Renders ~3.2k 4-blade tufts in 1 draw call biased forward along camera look (up to ~46 m ahead),
-/// strictly masked by terrain_surface_mask.png and a baked 1024x1024 building footprint exclusion map.
+/// Thin scene controller for the GPU-indirect foliage compositor pass (<see cref="GroundCoverCompositorEffect"/>).
+/// Owns the baked 1024x1024 building footprint exclusion texture and pushes terrain, map-mask,
+/// 2x2 delta-tile neighborhood, and <see cref="AtmosphereSystem"/> parameters into the <c>PostOpaque</c> compositor effect.
 /// </summary>
 public partial class GroundCoverRenderer : Node3D
 {
-    private const int HalfGrid = 28;
-    private const int RingGridSide = HalfGrid * 2 + 1; // 57 x 57 = 3,249 instances
-    private const float GridSpacingMeters = 1.15f;
-    private const float ForwardBiasMeters = 14.0f; // 32.2m half-extent shifted +14m forward => ~46.2m reach ahead, ~18.2m behind
     private const int ExclTexSize = 1024;
 
-    private MultiMeshInstance3D? _mmi;
-    private ShaderMaterial? _material;
     private ImageTexture? _bldgExclTex;
-    private ImageTexture? _zeroDemTex;
+    private ImageTexture? _blankExclTex;
     private string? _builtForDir;
+    private GroundCoverCompositorEffect? _boundEffect;
 
-    public int InstanceCount => RingGridSide * RingGridSide;
+    public int MaxInstanceCount => GroundCoverLayout.MaxVisibleInstances;
+    public bool IsGpuActive => _boundEffect?.GroundCoverActive ?? false;
+    public double LastGpuMs => _boundEffect?.LastTotalGpuMs ?? 0.0;
+    public Texture? BuildingExclusionTex => _bldgExclTex ?? _blankExclTex;
 
     public override void _Ready()
     {
-        EnsureResources();
+        EnsureFallbackTextures();
     }
 
-    public void Sync(TerrainRenderer terrain, SionMapData? sionMap, Vector3 camPos, Vector3 camForward = default)
+    public void BindEffect(GroundCoverCompositorEffect? effect)
     {
-        EnsureResources();
-        if (_mmi is null || _material is null)
+        _boundEffect = effect;
+    }
+
+    public void SetActive(bool active)
+    {
+        Visible = active;
+        _boundEffect?.SetActive(active);
+    }
+
+    public void Sync(
+        TerrainRenderer terrain,
+        SionMapData? sionMap,
+        AtmosphereSystem? atmosphere,
+        Vector3 camPos,
+        float elapsedTime)
+    {
+        EnsureFallbackTextures();
+        if (atmosphere?.GroundCoverEffect is { } effect && !ReferenceEquals(_boundEffect, effect))
         {
+            _boundEffect = effect;
+        }
+
+        bool isSion = sionMap is not null;
+        if (isSion && (terrain.SionSurfaceTex is null || terrain.SionMaskTex is null))
+        {
+            SetActive(false);
             return;
         }
 
-        if (sionMap is null ||
-            terrain.SionSurfaceTex is null ||
-            terrain.SionMaskTex is null)
+        if (isSion && sionMap is not null)
         {
-            Visible = false;
-            return;
+            EnsureBuildingExclusionMask(sionMap);
         }
 
         Visible = true;
-        EnsureBuildingExclusionMask(sionMap);
-
-        Vector2 fwdXz = new(camForward.X, camForward.Z);
-        if (fwdXz.LengthSquared() > 1e-4f)
-        {
-            fwdXz = fwdXz.Normalized();
-        }
-        else
-        {
-            fwdXz = new Vector2(0f, -1f);
-        }
-
-        float centerX = camPos.X + fwdXz.X * ForwardBiasMeters;
-        float centerZ = camPos.Z + fwdXz.Y * ForwardBiasMeters;
-        float snapX = MathF.Floor(centerX / GridSpacingMeters) * GridSpacingMeters;
-        float snapZ = MathF.Floor(centerZ / GridSpacingMeters) * GridSpacingMeters;
-        _mmi.GlobalPosition = new Vector3(snapX, 0f, snapZ);
-
-        float minY = terrain.MapMinHeight - 4f;
-        float spanY = MathF.Max(16f, (terrain.MapMaxHeight - terrain.MapMinHeight) + 8f);
-        float aabbHalf = HalfGrid * GridSpacingMeters + 4f;
-        _mmi.CustomAabb = new Aabb(new Vector3(-aabbHalf, minY, -aabbHalf), new Vector3(aabbHalf * 2f, spanY, aabbHalf * 2f));
-        _material.SetShaderParameter("cam_fwd_xz", fwdXz);
-
-        _material.SetShaderParameter("base_dem_tex", terrain.SionDemTex ?? _zeroDemTex!);
-        _material.SetShaderParameter("base_surface_tex", terrain.SionSurfaceTex);
-        _material.SetShaderParameter("base_mask_tex", terrain.SionMaskTex);
-        if (_bldgExclTex is not null)
-        {
-            _material.SetShaderParameter("bldg_excl_tex", _bldgExclTex);
-        }
-        _material.SetShaderParameter("dem_min_y", terrain.SionDemMinY);
-        _material.SetShaderParameter("dem_scale_span", terrain.SionDemScaleSpan);
-        _material.SetShaderParameter("dem_grid_res", terrain.SionDemGridRes);
-        _material.SetShaderParameter("map_size", terrain.MapSizeMeters);
-
-        bool hasDelta = terrain.TryGetTileDeltaHeight(camPos.X, camPos.Z, out Texture deltaTex, out float ox, out float oz, out float tileSize);
-        _material.SetShaderParameter("has_delta_tex", hasDelta ? 1f : 0f);
-        _material.SetShaderParameter("delta_height_tex", deltaTex);
-        _material.SetShaderParameter("tile_origin_x", ox);
-        _material.SetShaderParameter("tile_origin_z", oz);
-        _material.SetShaderParameter("tile_size", tileSize);
-        _material.SetShaderParameter("inner_span", TerrainRenderer.InnerTexelSpan);
-        _material.SetShaderParameter("tex_size", (float)TerrainRenderer.DeltaTexSize);
-        _material.SetShaderParameter("gutter_center", TerrainRenderer.GutterCenterOffset);
-    }
-
-    private void EnsureResources()
-    {
-        if (_mmi is not null)
+        if (_boundEffect is null)
         {
             return;
         }
 
-        Shader shader = GD.Load<Shader>("res://ground_cover.gdshader")
-            ?? throw new InvalidOperationException("Failed to load res://ground_cover.gdshader");
-        _material = new ShaderMaterial { Shader = shader };
+        int gridCount = terrain.TileGridCount;
+        float tileSize = terrain.TileSizeMeters;
+        float halfArena = terrain.MapSizeMeters * 0.5f;
+        GroundCoverLayout.ComputeDeltaNeighborhoodOrigin(
+            camPos.X,
+            camPos.Z,
+            halfArena,
+            tileSize,
+            gridCount,
+            out int tx0,
+            out int tz0);
 
+        bool hasD0 = terrain.TryGetTileDeltaHeightByGrid(tx0, tz0, out Texture dTex0, out float ox0, out float oz0, out float ts0);
+        Texture dTex1 = terrain.NeutralDeltaHeightTex, dTex2 = terrain.NeutralDeltaHeightTex, dTex3 = terrain.NeutralDeltaHeightTex;
+        float ox1 = 0f, oz1 = 0f, ts1 = tileSize;
+        float ox2 = 0f, oz2 = 0f, ts2 = tileSize;
+        float ox3 = 0f, oz3 = 0f, ts3 = tileSize;
+        bool hasD1 = gridCount > 1 && terrain.TryGetTileDeltaHeightByGrid(tx0 + 1, tz0, out dTex1, out ox1, out oz1, out ts1);
+        bool hasD2 = gridCount > 1 && terrain.TryGetTileDeltaHeightByGrid(tx0, tz0 + 1, out dTex2, out ox2, out oz2, out ts2);
+        bool hasD3 = gridCount > 1 && terrain.TryGetTileDeltaHeightByGrid(tx0 + 1, tz0 + 1, out dTex3, out ox3, out oz3, out ts3);
+
+        AtmosphereLutBaker.BakedAtmosphere? baked = atmosphere?.CurrentBaked;
+        AtmosphereLutBaker.AtmospherePreset? preset = baked?.Preset;
+
+        Texture? outerDemTex = isSion ? terrain.SionOuterDemTex : terrain.DesertEdgeDemTex;
+        bool hasOuterOrDesertDem = isSion
+            ? (terrain.HasSionOuterDem && outerDemTex is not null)
+            : (outerDemTex is not null);
+
+        _boundEffect.UpdateSnapshot(snap =>
+        {
+            snap.Active = true;
+            snap.IsSion = isSion;
+            snap.HasOuterDem = hasOuterOrDesertDem;
+            snap.ElapsedTime = elapsedTime;
+
+            if (baked is not null && preset is not null)
+            {
+                snap.SunDir = baked.SunDirection;
+                snap.SunEnergy = baked.SunLightEnergy;
+                snap.SunColor = baked.SunLightColor;
+                snap.HorizonElevRad = baked.HorizonElevationRad;
+                snap.HazeColor = baked.HazeColor;
+                snap.AerialPerspective = preset.DepthFogAerialPerspective;
+                snap.DepthFogBegin = preset.DepthFogBegin;
+                snap.DepthFogEnd = preset.DepthFogEnd;
+                snap.DepthFogCurve = preset.DepthFogCurve;
+                snap.DepthFogDensity = preset.DepthFogDensity;
+                snap.VolFogDensity = preset.VolumetricFogDensity;
+                snap.SkyViewTex = baked.SkyViewTexture;
+            }
+
+            snap.DemMinY = terrain.SionDemMinY;
+            snap.DemScaleSpan = terrain.SionDemScaleSpan;
+            snap.DemGridRes = terrain.SionDemGridRes;
+            snap.MapSizeMeters = terrain.MapSizeMeters;
+
+            snap.OuterDemMinY = isSion ? terrain.OuterDemMinY : 0f;
+            snap.OuterDemScaleSpan = isSion ? terrain.OuterDemScaleSpan : 0f;
+            snap.OuterDemGridRes = isSion ? MathF.Max(1f, terrain.OuterDemGridRes) : 257f;
+            snap.OuterSizeMeters = isSion ? MathF.Max(1f, terrain.OuterSizeMeters) : terrain.MapSizeMeters;
+
+            snap.InnerMinY = terrain.MapMinHeight;
+            snap.InnerMaxY = terrain.MapMaxHeight;
+            snap.OuterMinY = isSion ? terrain.OuterMinY : terrain.MapMinHeight;
+            snap.OuterMaxY = isSion ? terrain.OuterMaxY : terrain.MapMaxHeight;
+
+            snap.DeltaTile0 = new Vector4(ox0, oz0, ts0, hasD0 ? 1f : 0f);
+            snap.DeltaTile1 = new Vector4(ox1, oz1, ts1, hasD1 ? 1f : 0f);
+            snap.DeltaTile2 = new Vector4(ox2, oz2, ts2, hasD2 ? 1f : 0f);
+            snap.DeltaTile3 = new Vector4(ox3, oz3, ts3, hasD3 ? 1f : 0f);
+
+            if (atmosphere?.VolumetricEffect is { } volFx)
+            {
+                volFx.GetFlowBounds(out Vector3 flowOrig, out Vector3 flowInv);
+                snap.FlowOriginWorld = flowOrig;
+                snap.FlowInvExtent = flowInv;
+            }
+
+            snap.BaseDemTex = isSion ? terrain.SionDemTex : null;
+            snap.OuterDemTex = outerDemTex;
+            snap.BaseMaskTex = isSion ? terrain.SionMaskTex : null;
+            snap.OuterMaskTex = isSion ? terrain.SionOuterMaskTex : null;
+            snap.BldgExclTex = isSion ? (_bldgExclTex ?? _blankExclTex) : _blankExclTex;
+            snap.DeltaHeightTex0 = dTex0;
+            snap.DeltaHeightTex1 = dTex1;
+            snap.DeltaHeightTex2 = dTex2;
+            snap.DeltaHeightTex3 = dTex3;
+            snap.SurfaceTex = isSion ? terrain.SionSurfaceTex : null;
+        });
+    }
+
+    private void EnsureFallbackTextures()
+    {
+        if (_blankExclTex is not null)
+        {
+            return;
+        }
         var blankExcl = Image.CreateEmpty(1, 1, false, Image.Format.R8);
         blankExcl.SetPixel(0, 0, new Color(0f, 0f, 0f, 1f));
-        _bldgExclTex = ImageTexture.CreateFromImage(blankExcl);
-        _material.SetShaderParameter("bldg_excl_tex", _bldgExclTex);
-
-        var zeroDem = Image.CreateEmpty(1, 1, false, Image.Format.Rh);
-        zeroDem.SetPixel(0, 0, new Color(0f, 0f, 0f, 1f));
-        _zeroDemTex = ImageTexture.CreateFromImage(zeroDem);
-
-        ArrayMesh tuftMesh = BuildFourBladeTuftMesh();
-        int total = RingGridSide * RingGridSide;
-        var mm = new MultiMesh
-        {
-            TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
-            UseCustomData = false,
-            Mesh = tuftMesh,
-            InstanceCount = total
-        };
-
-        int half = HalfGrid;
-        int idx = 0;
-        for (int iz = 0; iz < RingGridSide; iz++)
-        {
-            float oz = (iz - half) * GridSpacingMeters;
-            for (int ix = 0; ix < RingGridSide; ix++)
-            {
-                float ox = (ix - half) * GridSpacingMeters;
-                mm.SetInstanceTransform(idx++, new Transform3D(Basis.Identity, new Vector3(ox, 0f, oz)));
-            }
-        }
-
-        _mmi = new MultiMeshInstance3D
-        {
-            Name = "AlpineGroundCoverRing",
-            Multimesh = mm,
-            MaterialOverride = _material,
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            GIMode = GeometryInstance3D.GIModeEnum.Disabled
-        };
-        AddChild(_mmi);
+        _blankExclTex = ImageTexture.CreateFromImage(blankExcl);
     }
 
     private void EnsureBuildingExclusionMask(SionMapData sionMap)
@@ -199,74 +225,5 @@ public partial class GroundCoverRenderer : Node3D
 
         var img = Image.CreateFromData(ExclTexSize, ExclTexSize, false, Image.Format.R8, maskBytes);
         _bldgExclTex = ImageTexture.CreateFromImage(img);
-        _material?.SetShaderParameter("bldg_excl_tex", _bldgExclTex);
-    }
-
-    private static ArrayMesh BuildFourBladeTuftMesh()
-    {
-        // 4 crossed tapered grass blades (2 tris/blade = 8 tris/tuft) with upward normals & GI disabled
-        const int bladeCount = 4;
-        var pos = new Vector3[bladeCount * 4];
-        var norm = new Vector3[bladeCount * 4];
-        var col = new Color[bladeCount * 4];
-        var idx = new int[bladeCount * 6];
-
-        float[] angles = { 0.00f, 0.78f, 1.57f, 2.36f };
-        float[] heights = { 0.50f, 0.40f, 0.56f, 0.44f };
-        float[] widths = { 0.105f, 0.095f, 0.110f, 0.098f };
-        float[] leans = { 0.17f, -0.15f, 0.20f, -0.16f };
-        float[] radOff = { 0.00f, 0.20f, -0.21f, 0.24f };
-        float[] tanOff = { 0.00f, -0.18f, 0.19f, 0.21f };
-
-        for (int b = 0; b < bladeCount; b++)
-        {
-            float a = angles[b];
-            float ca = MathF.Cos(a);
-            float sa = MathF.Sin(a);
-            float hw = widths[b] * 0.5f;
-            float h = heights[b];
-            float lean = leans[b];
-
-            Vector3 tx = new(ca, 0f, sa);
-            Vector3 tz = new(-sa, 0f, ca);
-            Vector3 center = new(radOff[b], 0f, tanOff[b]);
-
-            int v0 = b * 4;
-            pos[v0 + 0] = center - tx * hw;
-            pos[v0 + 1] = center + tx * hw;
-            pos[v0 + 2] = center - tx * (hw * 0.35f) + tz * (lean * 0.45f) + new Vector3(0f, h * 0.62f, 0f);
-            pos[v0 + 3] = center + tz * lean + new Vector3(0f, h, 0f);
-
-            Vector3 n0 = (Vector3.Up * 0.86f + tz * (lean >= 0f ? 0.30f : -0.30f)).Normalized();
-            norm[v0 + 0] = n0;
-            norm[v0 + 1] = n0;
-            norm[v0 + 2] = n0;
-            norm[v0 + 3] = Vector3.Up;
-
-            float phase = b / (float)bladeCount;
-            col[v0 + 0] = new Color(0f, phase, 0f, 1f);
-            col[v0 + 1] = new Color(0f, phase, 0f, 1f);
-            col[v0 + 2] = new Color(0.62f, phase, 0f, 1f);
-            col[v0 + 3] = new Color(1f, phase, 0f, 1f);
-
-            int i0 = b * 6;
-            idx[i0 + 0] = v0 + 0;
-            idx[i0 + 1] = v0 + 1;
-            idx[i0 + 2] = v0 + 2;
-            idx[i0 + 3] = v0 + 1;
-            idx[i0 + 4] = v0 + 3;
-            idx[i0 + 5] = v0 + 2;
-        }
-
-        var arrays = new Godot.Collections.Array();
-        arrays.Resize((int)Mesh.ArrayType.Max);
-        arrays[(int)Mesh.ArrayType.Vertex] = pos;
-        arrays[(int)Mesh.ArrayType.Normal] = norm;
-        arrays[(int)Mesh.ArrayType.Color] = col;
-        arrays[(int)Mesh.ArrayType.Index] = idx;
-
-        var mesh = new ArrayMesh();
-        mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
-        return mesh;
     }
 }
