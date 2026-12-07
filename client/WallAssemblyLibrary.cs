@@ -23,6 +23,8 @@ public sealed class WallAssemblyAssets
     public Texture2D BlocageAlbedoTex { get; init; } = null!;
     public Texture2D BlocageNormalTex { get; init; } = null!;
     public Texture2D BlocageOrmTex { get; init; } = null!;
+    public WallAssemblyRecipe Recipe { get; init; } = null!;
+    public ArrayMesh[] ChunkMeshes { get; init; } = null!;
 }
 
 public static class WallAssemblyLibrary
@@ -107,21 +109,21 @@ public static class WallAssemblyLibrary
         }
 
         string recipePath = Path.Combine(materialDir, "assembly_recipe.json");
-        using (var fs = File.OpenRead(recipePath))
+        var recipe = WallAssemblyRecipe.LoadFromFile(recipePath);
+        if (recipe.Primitives.Length == 0)
         {
-            using var doc = JsonDocument.Parse(fs);
-            if (!doc.RootElement.TryGetProperty("primitives", out var prims) || prims.GetArrayLength() == 0)
-            {
-                throw new InvalidDataException($"Wall assembly recipe '{recipePath}' contains no primitives.");
-            }
+            throw new InvalidDataException($"Wall assembly recipe '{recipePath}' contains no primitives.");
         }
+
+        string glbPath = Path.Combine(materialDir, "valere_moellon_chunk.glb");
+        var chunkMeshes = LoadAtomicChunkMeshes(glbPath);
 
         return new WallAssemblyAssets
         {
             MaterialId = materialId,
             DirectoryPath = materialDir,
             RecipeJsonPath = recipePath,
-            ChunksGlbPath = Path.Combine(materialDir, "valere_moellon_chunk.glb"),
+            ChunksGlbPath = glbPath,
             AlbedoTex = LoadMipmappedPng(Path.Combine(materialDir, "albedo.png")),
             NormalTex = LoadMipmappedPng(Path.Combine(materialDir, "normal.png")),
             OrmTex = LoadMipmappedPng(Path.Combine(materialDir, "orm.png")),
@@ -129,7 +131,73 @@ public static class WallAssemblyLibrary
             BlocageAlbedoTex = LoadMipmappedPng(Path.Combine(materialDir, "blocage_albedo.png")),
             BlocageNormalTex = LoadMipmappedPng(Path.Combine(materialDir, "blocage_normal.png")),
             BlocageOrmTex = LoadMipmappedPng(Path.Combine(materialDir, "blocage_orm.png")),
+            Recipe = recipe,
+            ChunkMeshes = chunkMeshes,
         };
+    }
+
+    private static ArrayMesh[] LoadAtomicChunkMeshes(string glbPath)
+    {
+        var doc = new GltfDocument();
+        var state = new GltfState();
+        Error err = doc.AppendFromFile(glbPath, state);
+        if (err != Error.Ok)
+        {
+            throw new InvalidDataException($"Failed to parse GLB '{glbPath}': {err}");
+        }
+
+        Node? root = doc.GenerateScene(state);
+        if (root is null)
+        {
+            throw new InvalidDataException($"GltfDocument.GenerateScene returned null for '{glbPath}'.");
+        }
+
+        var found = new ArrayMesh?[WallAssemblyRecipe.AtomicMeshBucketCount];
+        try
+        {
+            CollectNamedMeshes(root, found);
+        }
+        finally
+        {
+            root.Free();
+        }
+
+        var result = new ArrayMesh[WallAssemblyRecipe.AtomicMeshBucketCount];
+        for (int i = 0; i < result.Length; i++)
+        {
+            result[i] = found[i] ?? throw new InvalidDataException(
+                $"Missing atomic mesh bucket index {i} in '{glbPath}'.");
+        }
+        return result;
+    }
+
+    private static void CollectNamedMeshes(Node node, ArrayMesh?[] dst)
+    {
+        if (node is MeshInstance3D mi && mi.Mesh is not null)
+        {
+            string name = mi.Name.ToString();
+            try
+            {
+                int idx = WallAssemblyRecipe.ParseMeshVariantIndex(name, "valere_moellon_chunk.glb");
+                var am = new ArrayMesh();
+                for (int s = 0; s < mi.Mesh.GetSurfaceCount(); s++)
+                {
+                    am.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, mi.Mesh.SurfaceGetArrays(s));
+                }
+                if (am.GetSurfaceCount() > 0)
+                {
+                    dst[idx] = am;
+                }
+            }
+            catch (InvalidDataException)
+            {
+            }
+        }
+
+        for (int i = 0; i < node.GetChildCount(); i++)
+        {
+            CollectNamedMeshes(node.GetChild(i), dst);
+        }
     }
 
     private static ImageTexture LoadMipmappedPng(string path)

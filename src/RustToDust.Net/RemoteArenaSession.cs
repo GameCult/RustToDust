@@ -1888,6 +1888,14 @@ namespace RustToDust.Net
                             _predTileSync.FlushDirtyBuildingTiles(_predWorld, _viewState.SionCity, maxTilesPerTick: 16);
                         }
                         break;
+                    case WallBreachEvent wallEv:
+                        if (_viewState.ApplyWallCellBreach(wallEv, recordInLedger: true) &&
+                            _predWorld is not null && _viewState.SionCity is not null)
+                        {
+                            ReclaimPredWorldTombstones();
+                            _predTileSync.FlushDirtyBuildingTiles(_predWorld, _viewState.SionCity, maxTilesPerTick: 16);
+                        }
+                        break;
                     case TreeStateEvent treeEv:
                         if (_viewState.ApplyTreeState(treeEv.TreeId, (SionTreeState)treeEv.State, recordInLedger: true) &&
                             _predWorld is not null && _viewState.SionTrees is not null)

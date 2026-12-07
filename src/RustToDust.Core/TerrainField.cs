@@ -567,6 +567,27 @@ namespace RustToDust.Core
                 Dynamic: true));
         }
 
+        public void StampRubbleTalus(float x, float z, float radius, float peakHeight, float yaw = 0f)
+        {
+            float clampedR = Math.Clamp(radius, 1.5f, 18f);
+            float clampedH = Math.Clamp(MathF.Abs(peakHeight), 0.15f, 2.5f);
+            AddBrush(new TerrainBrush(
+                Id: 0,
+                Kind: TerrainBrushKind.Rubble,
+                X: x,
+                Z: z,
+                RotationRad: yaw,
+                RadiusX: clampedR,
+                RadiusZ: clampedR,
+                HeightDelta: clampedH,
+                Roughness: 0.96f,
+                Metallic: 0.02f,
+                AlbedoR: 0.43f,
+                AlbedoG: 0.40f,
+                AlbedoB: 0.36f,
+                Dynamic: true));
+        }
+
         public void StampTrack(float x, float z, float yaw, float width, float length)
         {
             SetDynamicDecal(new TerrainBrush(

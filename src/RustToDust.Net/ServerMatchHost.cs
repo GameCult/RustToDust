@@ -38,6 +38,7 @@ namespace RustToDust.Net
             public readonly HashSet<int> SentTerrainStampIndices = new();
             public readonly int[,] SentTileVersions = new int[16, 16];
             public readonly Dictionary<ushort, (ulong CollapsedMask, ulong DamagedMask)> SentBuildingStates = new();
+            public readonly Dictionary<WallCellKey, (ulong MissingLo, ulong MissingHi)> SentWallCells = new();
             public readonly Dictionary<ushort, byte> SentTreeStates = new();
         }
 
@@ -61,6 +62,8 @@ namespace RustToDust.Net
         private readonly List<int>[,] _tileStampHistory = new List<int>[16, 16];
         private readonly Dictionary<ushort, BuildingFractureEvent> _buildingChangeHistory = new();
         private readonly HashSet<ushort>[,] _tileBuildingChanges = new HashSet<ushort>[16, 16];
+        private readonly Dictionary<WallCellKey, (WallBreachEvent Event, uint UpdatedTick)> _wallCellHistory = new();
+        private readonly HashSet<WallCellKey>[,] _tileWallCells = new HashSet<WallCellKey>[16, 16];
         private readonly Dictionary<ushort, TreeStateEvent> _treeChangeHistory = new();
         private readonly HashSet<ushort>[,] _tileTreeChanges = new HashSet<ushort>[16, 16];
         private readonly string? _configuredScarPath;
@@ -126,6 +129,7 @@ namespace RustToDust.Net
                 {
                     _tileStampHistory[tx, tz] = new List<int>(4);
                     _tileBuildingChanges[tx, tz] = new HashSet<ushort>();
+                    _tileWallCells[tx, tz] = new HashSet<WallCellKey>();
                     _tileTreeChanges[tx, tz] = new HashSet<ushort>();
                 }
             }
@@ -312,6 +316,8 @@ namespace RustToDust.Net
             ClearTileStampHistory();
             _buildingChangeHistory.Clear();
             ClearTileBuildingChanges();
+            _wallCellHistory.Clear();
+            ClearTileWallCells();
             _treeChangeHistory.Clear();
             ClearTileTreeChanges();
             _stepEvents.Clear();
@@ -730,6 +736,13 @@ namespace RustToDust.Net
                     _buildingChangeHistory[be.BuildingId] = be;
                     var bmeta = city.Catalog.Buildings[be.BuildingId];
                     _tileBuildingChanges[bmeta.Tx, bmeta.Tz].Add(be.BuildingId);
+                }
+                else if (_stepEvents[i] is WallBreachEvent wbe && _session.State.SionCity is { } wCity && wbe.BuildingId < wCity.Catalog.Buildings.Count)
+                {
+                    var key = new WallCellKey(wbe.BuildingId, wbe.ZoneIndex, wbe.SegIndex, wbe.CellU, wbe.CellV);
+                    _wallCellHistory[key] = (wbe, _simTick);
+                    var bmeta = wCity.Catalog.Buildings[wbe.BuildingId];
+                    _tileWallCells[bmeta.Tx, bmeta.Tz].Add(key);
                 }
                 else if (_stepEvents[i] is TreeStateEvent te && _session.State.SionTrees is { } trees && te.TreeId < trees.Catalog.Count)
                 {
@@ -1199,13 +1212,27 @@ namespace RustToDust.Net
             peer.SentTerrainStampIndices.Clear();
             Array.Clear(peer.SentTileVersions);
             peer.SentBuildingStates.Clear();
+            peer.SentWallCells.Clear();
             foreach (var kv in _buildingChangeHistory)
             {
                 peer.SentBuildingStates[kv.Key] = (kv.Value.CollapsedMask, kv.Value.DamagedMask);
             }
+            foreach (var kv in _wallCellHistory)
+            {
+                peer.SentWallCells[kv.Key] = WallCellState.UnpackMissing11Bytes(kv.Value.Event.MissingMask11);
+            }
             foreach (var bs in _session.State.ScarLedger.Buildings)
             {
                 peer.SentBuildingStates[bs.Key] = (bs.Value.CollapsedMask, bs.Value.DamagedMask);
+                if (bs.Value.DecomposedCells is { Count: > 0 } cells)
+                {
+                    for (int ci = 0; ci < cells.Count; ci++)
+                    {
+                        var c = cells[ci];
+                        var ck = new WallCellKey(c.BldgId, c.ZoneIndex, c.SegIndex, c.CellU, c.CellV);
+                        peer.SentWallCells[ck] = WallCellState.UnpackMissing11Bytes(c.MissingMask11);
+                    }
+                }
             }
             peer.SentTreeStates.Clear();
             foreach (var kv in _treeChangeHistory)
@@ -1426,6 +1453,9 @@ namespace RustToDust.Net
                         case BuildingFractureEvent:
                             // Delivered via 576m local geometry bubble sync below so distant building collapses stay synced
                             // for _predWorld without leaking remote combat telemetry.
+                            break;
+                        case WallBreachEvent:
+                            // Delivered via 576m local geometry bubble sync below with MissingMask (and transient burst only for live ticks).
                             break;
                         case TreeStateEvent:
                             // Delivered via 576m local geometry bubble sync below so distant tree snaps stay synced
@@ -2187,6 +2217,8 @@ namespace RustToDust.Net
             ClearTileStampHistory();
             _buildingChangeHistory.Clear();
             ClearTileBuildingChanges();
+            _wallCellHistory.Clear();
+            ClearTileWallCells();
             _treeChangeHistory.Clear();
             ClearTileTreeChanges();
             FlushScarLedgerIfDirty();
@@ -2204,6 +2236,7 @@ namespace RustToDust.Net
                 peer.SentTerrainStampIndices.Clear();
                 Array.Clear(peer.SentTileVersions);
                 peer.SentBuildingStates.Clear();
+                peer.SentWallCells.Clear();
                 peer.SentTreeStates.Clear();
                 SendSchemaToPeer(peer, new SimEventBatchMsg
                 {
@@ -2218,7 +2251,7 @@ namespace RustToDust.Net
 
         private void SyncPeerLocalGeometryBubble(ConnectedPeer peer, int obsId, List<ISimEvent> filtered)
         {
-            if ((_terrainStampHistory.Count == 0 && _buildingChangeHistory.Count == 0 && _treeChangeHistory.Count == 0) ||
+            if ((_terrainStampHistory.Count == 0 && _buildingChangeHistory.Count == 0 && _wallCellHistory.Count == 0 && _treeChangeHistory.Count == 0) ||
                 obsId < 0 || obsId >= _session.State.Contenders.Count)
             {
                 return;
@@ -2314,6 +2347,51 @@ namespace RustToDust.Net
                         }
                     }
 
+                    if (_wallCellHistory.Count > 0 && _session.State.SionCity is { } wCity)
+                    {
+                        var cellKeys = _tileWallCells[tx, tz];
+                        foreach (var ck in cellKeys)
+                        {
+                            if (!_wallCellHistory.TryGetValue(ck, out var hist))
+                            {
+                                continue;
+                            }
+                            var (curLo, curHi) = WallCellState.UnpackMissing11Bytes(hist.Event.MissingMask11);
+                            if (peer.SentWallCells.TryGetValue(ck, out var sentMasks) &&
+                                sentMasks.MissingLo == curLo &&
+                                sentMasks.MissingHi == curHi)
+                            {
+                                continue;
+                            }
+                            var bmeta = wCity.Catalog.Buildings[ck.BuildingId];
+                            float bx = 0.5f * (bmeta.BoundsMin.X + bmeta.BoundsMax.X);
+                            float bz = 0.5f * (bmeta.BoundsMin.Z + bmeta.BoundsMax.Z);
+                            float dx = obs.X - bx;
+                            float dz = obs.Z - bz;
+                            if (dx * dx + dz * dz <= bubbleRadiusSq)
+                            {
+                                peer.SentWallCells[ck] = (curLo, curHi);
+                                bool liveWatch = hist.UpdatedTick == _simTick;
+                                filtered.Add(new WallBreachEvent
+                                {
+                                    BuildingId = hist.Event.BuildingId,
+                                    ZoneIndex = hist.Event.ZoneIndex,
+                                    SegIndex = hist.Event.SegIndex,
+                                    CellU = hist.Event.CellU,
+                                    CellV = hist.Event.CellV,
+                                    MissingMask11 = (byte[])hist.Event.MissingMask11.Clone(),
+                                    NewlyDetachedMask11 = liveWatch && hist.Event.NewlyDetachedMask11.Length > 0
+                                        ? (byte[])hist.Event.NewlyDetachedMask11.Clone()
+                                        : Array.Empty<byte>(),
+                                    HitX = hist.Event.HitX,
+                                    HitY = hist.Event.HitY,
+                                    HitZ = hist.Event.HitZ,
+                                    Impulse = liveWatch ? hist.Event.Impulse : 0f
+                                });
+                            }
+                        }
+                    }
+
                     if (_treeChangeHistory.Count > 0 && _session.State.SionTrees is { } trees)
                     {
                         var treeIds = _tileTreeChanges[tx, tz];
@@ -2359,6 +2437,17 @@ namespace RustToDust.Net
                 for (int tx = 0; tx < 16; tx++)
                 {
                     _tileBuildingChanges[tx, tz].Clear();
+                }
+            }
+        }
+
+        private void ClearTileWallCells()
+        {
+            for (int tz = 0; tz < 16; tz++)
+            {
+                for (int tx = 0; tx < 16; tx++)
+                {
+                    _tileWallCells[tx, tz].Clear();
                 }
             }
         }

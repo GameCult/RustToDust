@@ -33,6 +33,7 @@ public partial class Main : Node3D
 
     private TerrainRenderer _terrain = null!;
     private WorldCityRenderer _worldCity = null!;
+    private FortressBreachRenderer _fortressBreach = null!;
     private StreetRenderer _streets = null!;
     private FoliageRenderer _foliage = null!;
     private WorldPropRenderer _props = null!;
@@ -142,6 +143,7 @@ public partial class Main : Node3D
     public ClientScreenMode ScreenMode => _screenMode;
     public TerrainRenderer Terrain => _terrain;
     public WorldCityRenderer WorldCity => _worldCity;
+    public FortressBreachRenderer FortressBreach => _fortressBreach;
     public StreetRenderer Streets => _streets;
     public FoliageRenderer Foliage => _foliage;
     public WorldPropRenderer Props => _props;
@@ -197,6 +199,9 @@ public partial class Main : Node3D
 
         _worldCity = new WorldCityRenderer { Name = "WorldCity" };
         AddChild(_worldCity);
+
+        _fortressBreach = new FortressBreachRenderer { Name = "FortressBreach" };
+        AddChild(_fortressBreach);
 
         _streets = new StreetRenderer { Name = "Streets" };
         AddChild(_streets);
@@ -583,6 +588,7 @@ public partial class Main : Node3D
             if (_mapKind == ArenaMapKind.Sion)
             {
                 _worldCity.Sync(session.ViewState, _camera.GlobalPosition);
+                _fortressBreach.Sync(session.ViewState, 0f);
                 _streets.Sync(session.ViewState, _terrain, _camera.GlobalPosition);
                 _foliage.Sync(session.ViewState, _camera.GlobalPosition);
                 _props.Sync(session.ViewState, _camera.GlobalPosition);
@@ -839,11 +845,67 @@ public partial class Main : Node3D
             _showcaseCamPos = new Vector3(camX, camY, camZ);
             _showcaseLookPt = new Vector3(-420f, 62f, -95f);
         }
-        else if (shotName is "valere_wall_intact" or "valere_breach")
+        else if (shotName is "valere_wall_intact")
         {
             // Close-up on BID=451 z[11] exposed East/NE Valere curtain wall (183.55, 115.50, -257.60)
             _showcaseCamPos = new Vector3(194.3f, 116.0f, -261.4f);
             _showcaseLookPt = new Vector3(182.8f, 115.0f, -257.2f);
+        }
+        else if (shotName is "valere_wall_breach" or "valere_breach")
+        {
+            // Fire live 105mm Recoilless shells at Valere BID=451 z[11] (183.55, 115.50, -257.60) and let rubble settle.
+            var prevPhase = state.Phase;
+            if (state.Phase == MatchPhase.Lobby)
+            {
+                state.Phase = MatchPhase.Active;
+            }
+            var shooterPos = new System.Numerics.Vector3(196.8f, 115.8f, -259.6f);
+            var recoilMod = new MountedModule(Catalog.Recoilless, "hardpoint_right_arm", Catalog.Recoilless.OptimalTemp);
+            var recoilRoot = OrdnanceCatalogMapper.ResolveRoot(Catalog.Recoilless);
+            var impactTargets = new System.Numerics.Vector3[]
+            {
+                new(183.55f, 115.50f, -257.60f),
+                new(183.62f, 115.20f, -256.20f),
+                new(183.48f, 116.50f, -258.40f),
+                new(183.55f, 114.10f, -257.10f),
+            };
+            var stepEvents = new List<ISimEvent>(32);
+            for (int tick = 0; tick < 180; tick++)
+            {
+                if (tick < impactTargets.Length * 10 && tick % 10 == 0)
+                {
+                    var tgt = impactTargets[tick / 10];
+                    var dir = System.Numerics.Vector3.Normalize(tgt - shooterPos);
+                    inner.Ordnance.FireWeapon(new OrdnanceFireRequest(
+                        Module: recoilMod,
+                        ShooterStableId: 1UL,
+                        ShooterContender: null,
+                        ShooterLabel: "ShowcaseRecoilless",
+                        IsSpectatorShooter: false,
+                        ShooterEntityId: -1,
+                        ShooterPos: shooterPos,
+                        MuzzlePos: shooterPos,
+                        AimDir: dir,
+                        AimDist: (tgt - shooterPos).Length(),
+                        SpreadRad: 0f,
+                        TargetEntityStableId: 0UL,
+                        RootDef: recoilRoot,
+                        WeaponKey: Catalog.Recoilless.Procedural?.Key));
+                }
+                inner.Step();
+                stepEvents.Clear();
+                inner.DrainStepEvents(stepEvents);
+                _fortressBreach.ConsumeEvents(state, stepEvents, null, new Vector3(192.4f, 114.6f, -264.0f), hasCam: true);
+                _fortressBreach.Sync(state, 1f / 60f);
+            }
+            for (int settle = 0; settle < 75; settle++)
+            {
+                _fortressBreach.Sync(state, 0.04f);
+            }
+            state.Phase = prevPhase;
+            _showcaseCamPos = new Vector3(192.4f, 114.6f, -264.0f);
+            _showcaseLookPt = new Vector3(182.8f, 114.5f, -256.8f);
+            GD.Print($"SHOWCASE_VALERE_BREACH: cells={state.SionCity?.ActiveDecomposedCellCount ?? 0} staticStones={_fortressBreach.StaticStoneCount} talusHeroStones={_fortressBreach.TalusHeroStoneCount} mortarFaces={_fortressBreach.TrimmedMortarFaceCount} transient={_fortressBreach.TransientStoneCount} terrainBrushes={state.Terrain.Brushes.Count}");
         }
         else if (shotName is "valere_daylight" or "basilique_de_valere_daylight")
         {
@@ -909,6 +971,7 @@ public partial class Main : Node3D
         {
             _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
             _worldCity.Sync(state, _camera.GlobalPosition);
+            _fortressBreach.Sync(state, 0f);
             _foliage.Sync(state, _camera.GlobalPosition);
             _groundCover.Sync(_terrain, state.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
         }
@@ -1121,6 +1184,7 @@ public partial class Main : Node3D
 
         _terrain.Visible = true;
         _worldCity.Visible = true;
+        _fortressBreach.ClearVisuals();
         _streets.Visible = true;
         _props.Visible = true;
         _arena.Visible = false;
@@ -1533,6 +1597,7 @@ public partial class Main : Node3D
         if (_mapKind == ArenaMapKind.Sion && state.SionMap is not null)
         {
             _worldCity.Visible = true;
+        _fortressBreach.ClearVisuals();
             _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
             if (!inLobby)
             {
@@ -1553,6 +1618,7 @@ public partial class Main : Node3D
             }
             _terrain.UpdateTileLod(_camera.GlobalPosition);
             _worldCity.Sync(state, _camera.GlobalPosition);
+            _fortressBreach.Sync(state, 0f);
             _streets.Sync(state, _terrain, _camera.GlobalPosition);
             _foliage.Sync(state, _camera.GlobalPosition);
             _props.Sync(state, _camera.GlobalPosition);
@@ -1561,6 +1627,7 @@ public partial class Main : Node3D
         else
         {
             _worldCity.Visible = false;
+            _fortressBreach.ClearVisuals();
             _streets.Visible = false;
             _foliage.Visible = false;
             _props.Visible = false;
@@ -2302,6 +2369,7 @@ public partial class Main : Node3D
             {
                 _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
                 _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
+                _fortressBreach.Sync(_session.ViewState, 0f);
                 _streets.Sync(_session.ViewState, _terrain, _camera.GlobalPosition);
                 _foliage.Sync(_session.ViewState, _camera.GlobalPosition);
                 _props.Sync(_session.ViewState, _camera.GlobalPosition);
@@ -2309,6 +2377,7 @@ public partial class Main : Node3D
             }
             else
             {
+                _fortressBreach.ClearVisuals();
                 _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
             }
             _lobbyScreen.Sync(_session);
@@ -2356,6 +2425,7 @@ public partial class Main : Node3D
             {
                 _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
                 _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
+                _fortressBreach.Sync(_session.ViewState, (float)delta);
                 _streets.Sync(_session.ViewState, _terrain, _camera.GlobalPosition);
                 _foliage.Sync(_session.ViewState, _camera.GlobalPosition);
                 _props.Sync(_session.ViewState, _camera.GlobalPosition);
@@ -2435,6 +2505,7 @@ public partial class Main : Node3D
             {
                 _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
                 _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
+                _fortressBreach.Sync(_session.ViewState, (float)delta);
                 _streets.Sync(_session.ViewState, _terrain, _camera.GlobalPosition);
                 _foliage.Sync(_session.ViewState, _camera.GlobalPosition);
                 _props.Sync(_session.ViewState, _camera.GlobalPosition);
@@ -2442,6 +2513,7 @@ public partial class Main : Node3D
             }
             else
             {
+                _fortressBreach.ClearVisuals();
                 _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
             }
             if (!_showcaseConfigured)
@@ -2505,6 +2577,7 @@ public partial class Main : Node3D
         _footsteps.StepSession(_session, dt, alpha, _frameFootsteps, ResolveLiveWalkerFootWorld);
 
         _arena.ConsumeEvents(_session, _frameEvents, _frameFootsteps, dt, SampleCurrentMapGroundTint);
+        _fortressBreach.ConsumeEvents(_session.ViewState, _frameEvents, null, _camera.GlobalPosition, hasCam: true);
         _killShotCam.ConsumeEvents(
             _frameEvents,
             _session,
