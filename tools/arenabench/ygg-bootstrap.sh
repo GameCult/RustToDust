@@ -51,6 +51,11 @@ clone_or_update() {
   else
     git -C "${target}" pull --ff-only
   fi
+
+  if [[ -f "${target}/.gitmodules" ]]; then
+    echo "[ygg-bootstrap] Syncing submodules in ${name}..."
+    git -C "${target}" submodule update --init --recursive
+  fi
 }
 
 clone_or_update "CultLib"
