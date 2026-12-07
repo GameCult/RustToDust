@@ -12,6 +12,7 @@ using Ymir.Box3D;
 
 namespace RustToDust.Tests
 {
+    [Collection("SionShockSolver")]
     public sealed class SionCityDestructionTests
     {
         private static (CgaBuildingMeta Bldg, CgaZoneMeta WallZone, Vector3 OutsideA, Vector3 InsideB) FindIsolatedBreachableWallBay(ArenaSession session)
@@ -22,7 +23,7 @@ namespace RustToDust.Tests
 
             foreach (var b in city.Catalog.Buildings)
             {
-                if (b.MicroZone != CgaMicroZone.OldTown && b.MicroZone != CgaMicroZone.Suburban)
+                if (b.MicroZone != CgaMicroZone.Suburban)
                 {
                     continue;
                 }

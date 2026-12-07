@@ -10,7 +10,16 @@ public readonly record struct WallCellKey(
     byte ZoneIndex,
     byte SegIndex,
     short CellU,
-    short CellV);
+    short CellV,
+    byte MemberKind = 0)
+{
+    public ConstructiveMemberKind Kind => (ConstructiveMemberKind)MemberKind;
+
+    public ushort CornerQuoinIndex => (ushort)(SegIndex | (((ushort)CellU) << 8));
+
+    public static WallCellKey CreateCornerQuoin(ushort buildingId, byte zoneA, ushort quoinIndex, short cellV) =>
+        new(buildingId, zoneA, (byte)(quoinIndex & 0xFF), (short)(quoinIndex >> 8), cellV, (byte)ConstructiveMemberKind.CornerQuoinColumn);
+}
 
 public sealed class WallCellState
 {
@@ -141,6 +150,7 @@ public readonly record struct WallCellUpdate(
 public static class WallCellShockSolver
 {
     public const float MinBreachRawDamage = 60f;
+    public const float GlassSmallArmsMinDamage = 14f;
     public const int MaxNewCellsPerImpact = 6;
     private const int InitialBatchCapacity = 16;
     private const int PrimCount = WallAssemblyRecipe.ExpectedPrimitiveCount; // 84
@@ -165,7 +175,9 @@ public static class WallCellShockSolver
         out float talusWorldX,
         out float talusWorldZ,
         out float talusRadius,
-        out float talusPeakHeight)
+        out float talusPeakHeight,
+        Func<short, short, bool>? isWindowSlot = null,
+        bool countInvocation = true)
     {
         newlyDetachedCount = 0;
         talusWorldX = hitPt.X;
@@ -178,8 +190,6 @@ public static class WallCellShockSolver
         {
             return 0;
         }
-
-        System.Threading.Interlocked.Increment(ref _invocationCount);
 
         seg.WorldToLocal(hitPt, out float hitU, out float hitY, out float hitD);
         float clampedHitU = Math.Clamp(hitU, seg.UMin, seg.UMax);
@@ -203,10 +213,44 @@ public static class WallCellShockSolver
                 allowNew: true,
                 bypassNewCellCap: false,
                 ref ws,
-                ref newCellsAllocated);
+                ref newCellsAllocated,
+                isWindowSlot);
+            if (centerSlot < 0 && isWindowSlot is not null)
+            {
+                // Impact landed inside a FramedWindowUnit cell: seed adjacent solid WallCells within blast radius
+                float effR = MathF.Max(1.5f, splashRadius);
+                for (int dcv = -1; dcv <= 1; dcv++)
+                {
+                    for (int dcu = -1; dcu <= 1; dcu++)
+                    {
+                        if (dcu == 0 && dcv == 0) continue;
+                        short ncu = (short)(centerCu + dcu);
+                        short ncv = (short)(centerCv + dcv);
+                        float cellMidU = Math.Clamp((ncu + 0.5f) * recipe.CellWidthM, seg.UMin, seg.UMax);
+                        float cellMidY = Math.Clamp((ncv + 0.5f) * recipe.CellHeightM, seg.YBot, seg.YTop);
+                        Vector3 cellW = seg.LocalToWorld(cellMidU, cellMidY, -0.5f * seg.WallThicknessM);
+                        if (Vector3.DistanceSquared(cellW, hitPt) > (effR + 1.15f) * (effR + 1.15f))
+                        {
+                            continue;
+                        }
+                        int added = TryAddCellToBatch(
+                            recipe, in seg, buildingId, zoneIndex, cellDict, ncu, ncv,
+                            allowNew: true, bypassNewCellCap: false, ref ws, ref newCellsAllocated, isWindowSlot);
+                        if (added >= 0 && centerSlot < 0)
+                        {
+                            centerSlot = added;
+                        }
+                    }
+                }
+            }
             if (centerSlot < 0)
             {
                 return 0;
+            }
+
+            if (countInvocation)
+            {
+                System.Threading.Interlocked.Increment(ref _invocationCount);
             }
 
             // Pre-include any already-decomposed cells in the local neighborhood and its connected
@@ -219,7 +263,7 @@ public static class WallCellShockSolver
                     TryAddCellToBatch(
                         recipe, in seg, buildingId, zoneIndex, cellDict,
                         (short)(centerCu + dcu), (short)(centerCv + dcv),
-                        allowNew: false, bypassNewCellCap: false, ref ws, ref newCellsAllocated);
+                        allowNew: false, bypassNewCellCap: false, ref ws, ref newCellsAllocated, isWindowSlot);
                 }
             }
             for (int scanIdx = 0; scanIdx < ws.Count; scanIdx++)
@@ -233,7 +277,7 @@ public static class WallCellShockSolver
                         TryAddCellToBatch(
                             recipe, in seg, buildingId, zoneIndex, cellDict,
                             (short)(k.CellU + dx), (short)(k.CellV + dy),
-                            allowNew: false, bypassNewCellCap: false, ref ws, ref newCellsAllocated);
+                            allowNew: false, bypassNewCellCap: false, ref ws, ref newCellsAllocated, isWindowSlot);
                     }
                 }
             }
@@ -365,7 +409,8 @@ public static class WallCellShockSolver
                             allowNew: nextS > crossCellThreshold,
                             bypassNewCellCap: false,
                             ref ws,
-                            ref newCellsAllocated);
+                            ref newCellsAllocated,
+                            isWindowSlot);
                         if (nSlot >= 0)
                         {
                             // Also mark reverse boundary link on neighbor slot as broken so flood is symmetric
@@ -475,13 +520,14 @@ public static class WallCellShockSolver
                         allowNew: true,
                         bypassNewCellCap: true,
                         ref ws,
-                        ref newCellsAllocated);
+                        ref newCellsAllocated,
+                        isWindowSlot);
                     if (upSlot >= 0)
                     {
                         expandedUpward = true;
                         // Couple any already-decomposed horizontal neighbors at the new row
-                        TryAddCellToBatch(recipe, in seg, buildingId, zoneIndex, cellDict, (short)(key.CellU - 1), upCv, allowNew: false, bypassNewCellCap: false, ref ws, ref newCellsAllocated);
-                        TryAddCellToBatch(recipe, in seg, buildingId, zoneIndex, cellDict, (short)(key.CellU + 1), upCv, allowNew: false, bypassNewCellCap: false, ref ws, ref newCellsAllocated);
+                        TryAddCellToBatch(recipe, in seg, buildingId, zoneIndex, cellDict, (short)(key.CellU - 1), upCv, allowNew: false, bypassNewCellCap: false, ref ws, ref newCellsAllocated, isWindowSlot);
+                        TryAddCellToBatch(recipe, in seg, buildingId, zoneIndex, cellDict, (short)(key.CellU + 1), upCv, allowNew: false, bypassNewCellCap: false, ref ws, ref newCellsAllocated, isWindowSlot);
                     }
                 }
 
@@ -674,9 +720,16 @@ public static class WallCellShockSolver
         bool allowNew,
         bool bypassNewCellCap,
         ref ShockBatchWorkspace ws,
-        ref int newCellsAllocated)
+        ref int newCellsAllocated,
+        Func<short, short, bool>? isWindowSlot)
     {
         if (!seg.OverlapsCell(cu, cv, recipe.CellWidthM, recipe.CellHeightM))
+        {
+            return -1;
+        }
+        // Single canonical ConstructiveMemberKind per (bid, zi, segIdx, cu, cv): never allocate a duplicate WallCell at a FramedWindowUnit slot
+        if ((isWindowSlot is not null && isWindowSlot(cu, cv)) ||
+            cellDict.ContainsKey(new WallCellKey(buildingId, zoneIndex, seg.SegIndex, cu, cv, (byte)ConstructiveMemberKind.FramedWindowUnit)))
         {
             return -1;
         }
@@ -981,6 +1034,49 @@ public static class WallCellShockSolver
         TerrainField? terrain,
         out string failureReason)
     {
+        if (key.Kind != ConstructiveMemberKind.WallCell)
+        {
+            if (key.Kind == ConstructiveMemberKind.FramedWindowUnit)
+            {
+                bool leftJambTopIntact = !cell.IsMissing(14) || !cell.IsMissing(15) || !cell.IsMissing(16) || !cell.IsMissing(17);
+                bool rightJambTopIntact = !cell.IsMissing(22) || !cell.IsMissing(23) || !cell.IsMissing(24) || !cell.IsMissing(25);
+                bool anyLintel = !cell.IsMissing(26) || !cell.IsMissing(27) || !cell.IsMissing(28) || !cell.IsMissing(29);
+                if (!leftJambTopIntact && !rightJambTopIntact && anyLintel)
+                {
+                    failureReason = $"Floating lintel without jamb bearing in FramedWindowUnit {key}";
+                    return false;
+                }
+            }
+            else if (key.Kind == ConstructiveMemberKind.CornerQuoinColumn)
+            {
+                // Audit internal vertical bearing across all 8 courses (outer + inner stones)
+                for (int c = 1; c < 8; c++)
+                {
+                    ulong belowCourse = (cell.MissingLo >> ((c - 1) * 4)) & 0xFUL;
+                    ulong curCourse = (cell.MissingLo >> (c * 4)) & 0xFUL;
+                    if (belowCourse == 0xFUL && curCourse != 0xFUL)
+                    {
+                        failureReason = $"Floating CornerQuoinColumn course {c} (surviving inner/outer stones over missing course {c - 1}) in {key}";
+                        return false;
+                    }
+                }
+                // Audit cross-cell vertical bearing from cell cv - 1
+                var belowKey = WallCellKey.CreateCornerQuoin(key.BuildingId, key.ZoneIndex, key.CornerQuoinIndex, (short)(key.CellV - 1));
+                if (allCells.TryGetValue(belowKey, out var belowCell))
+                {
+                    ulong belowTopCourse = (belowCell.MissingLo >> 28) & 0xFUL;
+                    ulong curBotCourse = cell.MissingLo & 0xFUL;
+                    if (belowTopCourse == 0xFUL && curBotCourse != 0xFUL)
+                    {
+                        failureReason = $"Floating CornerQuoinColumn course 0 over missing top course of {belowKey} in {key}";
+                        return false;
+                    }
+                }
+            }
+            failureReason = string.Empty;
+            return true;
+        }
+
         int primCount = Math.Min(recipe.Primitives.Length, PrimCount);
         for (int pid = 0; pid < primCount; pid++)
         {
@@ -1569,5 +1665,402 @@ public static class WallCellShockSolver
             return false;
         }
         return !allCells.ContainsKey(new WallCellKey(buildingId, zoneIndex, seg.SegIndex, cu, cv));
+    }
+
+    /// <summary>
+    /// Solves shock across an interlocked 32-primitive CornerQuoinColumn spanning Wing A &lt;-&gt; Wing B.
+    /// Returns true if &gt;= 50% of courses detached (signaling shear transfer to bordering wing cells).
+    /// </summary>
+    public static bool SolveCornerQuoinImpact(
+        in CornerQuoinNode node,
+        Vector3 hitPt,
+        float splashRadius,
+        float rawDamage,
+        Dictionary<WallCellKey, WallCellState> cellDict,
+        List<WallCellUpdate> outUpdatedCells,
+        out int newlyDetachedCount,
+        bool countInvocation = true)
+    {
+        newlyDetachedCount = 0;
+        if (rawDamage < MinBreachRawDamage)
+        {
+            return false;
+        }
+
+        if (countInvocation)
+        {
+            System.Threading.Interlocked.Increment(ref _invocationCount);
+        }
+
+        float cellH = ConstructiveGeometryKernel.CellHeightM;
+        short minCv = (short)MathF.Floor(node.YBot / cellH);
+        short maxCv = (short)MathF.Floor((node.YTop - 1e-4f) / cellH);
+        float effRad = MathF.Max(1.0f, splashRadius * 1.15f);
+        float effRadSq = effRad * effRad;
+        float impulseScale = Math.Clamp(rawDamage / 85f, 0.7f, 2.5f);
+
+        Span<ConstructiveObb> boxes = stackalloc ConstructiveObb[ConstructiveKitCatalog.CornerQuoinPrimitiveCount];
+        bool majorCornerShear = false;
+        bool belowTopCourseDetached = false;
+
+        for (short cv = minCv; cv <= maxCv; cv++)
+        {
+            float cy0 = MathF.Max(cv * cellH, node.YBot);
+            float cy1 = MathF.Min((cv + 1) * cellH, node.YTop);
+            if (cy1 - cy0 < 0.08f)
+            {
+                belowTopCourseDetached = false;
+                continue;
+            }
+            float cyMid = 0.5f * (cy0 + cy1);
+            float dx = hitPt.X - node.CornerOuterXz.X;
+            float dy = hitPt.Y - cyMid;
+            float dz = hitPt.Z - node.CornerOuterXz.Z;
+            bool inBlastRange = dx * dx + dy * dy + dz * dz <= (effRad + 1.2f) * (effRad + 1.2f);
+            if (!inBlastRange && !belowTopCourseDetached)
+            {
+                var checkKey = WallCellKey.CreateCornerQuoin(node.BuildingId, node.ZoneA, node.QuoinIndex, cv);
+                belowTopCourseDetached = cellDict.TryGetValue(checkKey, out var exBelow) && (((exBelow.MissingLo >> 28) & 0xFUL) == 0xFUL);
+                continue;
+            }
+
+            var key = WallCellKey.CreateCornerQuoin(node.BuildingId, node.ZoneA, node.QuoinIndex, cv);
+
+            ConstructiveGeometryKernel.BuildCornerQuoinWorldBoxes(in node, cv, cellH, boxes);
+            cellDict.TryGetValue(key, out var existing);
+            ulong prevLo = existing?.MissingLo ?? 0UL;
+            ulong nextLo = prevLo;
+
+            if (inBlastRange)
+            {
+                for (int pid = 0; pid < ConstructiveKitCatalog.CornerQuoinPrimitiveCount; pid++)
+                {
+                    if (((nextLo >> pid) & 1UL) != 0UL)
+                    {
+                        continue;
+                    }
+                    if (!boxes[pid].IsValid)
+                    {
+                        nextLo |= 1UL << pid;
+                        continue;
+                    }
+                    float distSq = Vector3.DistanceSquared(boxes[pid].Center, hitPt);
+                    if (distSq <= effRadSq)
+                    {
+                        float normDist = MathF.Sqrt(distSq) / effRad;
+                        float stress = (1.15f - normDist) * impulseScale;
+                        if (stress >= 0.42f)
+                        {
+                            nextLo |= 1UL << pid;
+                        }
+                    }
+                }
+            }
+
+            // Cross-cell upward cascade: if cell cv - 1 lost its entire top course (c=7), detach course 0 (and cascade up)
+            if (belowTopCourseDetached)
+            {
+                nextLo |= 0xFUL;
+            }
+
+            // Gravity cascade across all 8 vertical courses: if an entire course (all 4 outer+inner stones) detaches,
+            // detach BOTH outer AND inner stones (0xF) of the course above it so zero floating inner quoin blocks remain.
+            for (int c = 1; c < 8; c++)
+            {
+                ulong belowCourseMask = 0xFUL << ((c - 1) * 4);
+                if ((nextLo & belowCourseMask) == belowCourseMask)
+                {
+                    nextLo |= 0xFUL << (c * 4);
+                }
+            }
+
+            belowTopCourseDetached = ((nextLo >> 28) & 0xFUL) == 0xFUL;
+
+            ulong newlyLo = nextLo & ~prevLo;
+            if (newlyLo != 0UL)
+            {
+                if (existing is null)
+                {
+                    existing = new WallCellState(key, nextLo, 0UL);
+                    cellDict[key] = existing;
+                }
+                else
+                {
+                    existing.MissingLo = nextLo;
+                }
+                int detCount = BitOperations.PopCount(newlyLo);
+                newlyDetachedCount += detCount;
+                outUpdatedCells.Add(new WallCellUpdate(key, nextLo, 0UL, newlyLo, 0UL));
+
+                if (BitOperations.PopCount(nextLo) >= 16)
+                {
+                    majorCornerShear = true;
+                }
+            }
+        }
+
+        return majorCornerShear;
+    }
+
+    /// <summary>
+    /// Solves FramedWindowUnit (48 primitives &lt;= 84 -&gt; 11 B MissingMask11):
+    ///   - Small arms [14f..60f): shatters ONLY glass (38..43) &amp; shutters (44..47), preserving masonry intact.
+    ///   - Ordnance &gt;= 60f: breaches masonry sill/jambs/lintel/spandrel + mandatory jamb-&gt;lintel-&gt;spandrel collapse.
+    /// </summary>
+    public static int SolveFramedWindowImpact(
+        in WallBaySegment seg,
+        in WindowApertureSpec win,
+        in SegmentCellGrid grid,
+        ushort buildingId,
+        byte zoneIndex,
+        short cellU,
+        short cellV,
+        Vector3 hitPt,
+        float splashRadius,
+        float rawDamage,
+        Dictionary<WallCellKey, WallCellState> cellDict,
+        List<WallCellUpdate> outUpdatedCells,
+        out int newlyDetachedCount,
+        bool countInvocation = true)
+    {
+        newlyDetachedCount = 0;
+        if (rawDamage < GlassSmallArmsMinDamage)
+        {
+            return 0;
+        }
+
+        Span<ConstructiveLocalBox> boxes = stackalloc ConstructiveLocalBox[ConstructiveKitCatalog.FramedWindowPrimitiveCount];
+        int primCount = ConstructiveGeometryKernel.BuildFramedWindowLocalBoxes(
+            in seg, in win, in grid, cellU, cellV, boxes);
+
+        var key = new WallCellKey(
+            buildingId,
+            zoneIndex,
+            seg.SegIndex,
+            cellU,
+            cellV,
+            (byte)ConstructiveMemberKind.FramedWindowUnit);
+
+        cellDict.TryGetValue(key, out var existing);
+        ulong prevLo = existing?.MissingLo ?? 0UL;
+        ulong nextLo = prevLo;
+        ulong oobMask = 0UL;
+        for (int i = 0; i < primCount; i++)
+        {
+            if (!boxes[i].IsValid)
+            {
+                oobMask |= 1UL << i;
+            }
+        }
+        nextLo |= oobMask;
+
+        bool masonryShock = rawDamage >= MinBreachRawDamage;
+        float effRad = MathF.Max(masonryShock ? 1.25f : 0.95f, splashRadius * (masonryShock ? 1.15f : 1.0f));
+        float effRadSq = effRad * effRad;
+        float impulseScale = Math.Clamp(rawDamage / 85f, 0.25f, 2.6f);
+
+        bool anyHit = false;
+        for (int i = 0; i < primCount; i++)
+        {
+            if (((nextLo >> i) & 1UL) != 0UL)
+            {
+                continue;
+            }
+            ref readonly var bx = ref boxes[i];
+            bool isGlassOrShutter = bx.Role == ConstructivePrimRole.WindowGlass || bx.Role == ConstructivePrimRole.WindowShutter;
+            if (!masonryShock && !isGlassOrShutter)
+            {
+                continue;
+            }
+
+            Vector3 wc = seg.LocalToWorld(0.5f * (bx.U0 + bx.U1), 0.5f * (bx.Y0 + bx.Y1), 0.5f * (bx.D0 + bx.D1));
+            float distSq = Vector3.DistanceSquared(wc, hitPt);
+            if (distSq > effRadSq)
+            {
+                continue;
+            }
+
+            if (isGlassOrShutter)
+            {
+                // Small arms >= 14f reliably shatters glass panes & splinters shutters within impact radius
+                nextLo |= 1UL << i;
+                anyHit = true;
+            }
+            else
+            {
+                float normDist = MathF.Sqrt(distSq) / effRad;
+                float stress = (1.18f - normDist) * impulseScale;
+                float thresh = bx.Role == ConstructivePrimRole.WindowLintel ? 0.52f : 0.40f;
+                if (stress >= thresh)
+                {
+                    nextLo |= 1UL << i;
+                    anyHit = true;
+                }
+            }
+        }
+
+        if (!anyHit)
+        {
+            return 0;
+        }
+
+        if (countInvocation)
+        {
+            System.Threading.Interlocked.Increment(ref _invocationCount);
+        }
+
+        if (masonryShock)
+        {
+            // Mandatory architectural lintel load-path rule:
+            // If both left and right upper jamb bearings fail (or >= 75% of all jamb stones fail),
+            // detach the entire load-bearing lintel (26..29), upper spandrel (30..37), and glass (38..43).
+            bool leftJambTopIntact =
+                ((nextLo >> 14) & 1UL) == 0UL || ((nextLo >> 15) & 1UL) == 0UL ||
+                ((nextLo >> 16) & 1UL) == 0UL || ((nextLo >> 17) & 1UL) == 0UL;
+            bool rightJambTopIntact =
+                ((nextLo >> 22) & 1UL) == 0UL || ((nextLo >> 23) & 1UL) == 0UL ||
+                ((nextLo >> 24) & 1UL) == 0UL || ((nextLo >> 25) & 1UL) == 0UL;
+            int missingJambCount = BitOperations.PopCount((nextLo >> 10) & 0xFFFFUL);
+
+            if ((!leftJambTopIntact && !rightJambTopIntact) || missingJambCount >= 12)
+            {
+                // Detach lintel (26..29), spandrel (30..37), glass (38..43)
+                nextLo |= (0xFUL << 26) | (0xFFUL << 30) | (0x3FUL << 38);
+            }
+
+            // If all lintel blocks (26..29) are gone, unsupported spandrel above it collapses too
+            if (((nextLo >> 26) & 0xFUL) == 0xFUL)
+            {
+                nextLo |= (0xFFUL << 30);
+            }
+        }
+
+        ulong newlyLo = (nextLo & ~prevLo) & ~oobMask;
+        if (newlyLo == 0UL && existing is not null)
+        {
+            return 0;
+        }
+
+        if (existing is null)
+        {
+            existing = new WallCellState(key, nextLo, 0UL);
+            cellDict[key] = existing;
+        }
+        else
+        {
+            existing.MissingLo = nextLo;
+        }
+
+        newlyDetachedCount = BitOperations.PopCount(newlyLo);
+        outUpdatedCells.Add(new WallCellUpdate(key, nextLo, 0UL, newlyLo, 0UL));
+        return 1;
+    }
+
+    /// <summary>
+    /// Solves FloorSlabQuadrant (36 primitives &lt;= 84 -&gt; 11 B MissingMask11):
+    /// supports direct ordnance punch-through AND perimeter WallBay SupportDAG quadrant collapse.
+    /// </summary>
+    public static int SolveFloorSlabQuadImpact(
+        in CgaZoneMeta slabZone,
+        ushort buildingId,
+        byte zoneIndex,
+        byte quadIndex,
+        Vector3 hitPt,
+        float splashRadius,
+        float rawDamage,
+        bool forcePerimeterCollapse,
+        Dictionary<WallCellKey, WallCellState> cellDict,
+        List<WallCellUpdate> outUpdatedCells,
+        out int newlyDetachedCount,
+        bool countInvocation = true)
+    {
+        newlyDetachedCount = 0;
+        if (!forcePerimeterCollapse && rawDamage < MinBreachRawDamage)
+        {
+            return 0;
+        }
+
+        Span<ConstructiveObb> boxes = stackalloc ConstructiveObb[ConstructiveKitCatalog.FloorSlabQuadPrimitiveCount];
+        int primCount = ConstructiveGeometryKernel.BuildFloorSlabQuadWorldBoxes(in slabZone, quadIndex, boxes);
+        const ulong FullSlabMask = (1UL << ConstructiveKitCatalog.FloorSlabQuadPrimitiveCount) - 1UL;
+
+        var key = new WallCellKey(
+            buildingId,
+            zoneIndex,
+            quadIndex,
+            0,
+            0,
+            (byte)ConstructiveMemberKind.FloorSlabQuadrant);
+
+        cellDict.TryGetValue(key, out var existing);
+        ulong prevLo = existing?.MissingLo ?? 0UL;
+        ulong nextLo = prevLo;
+
+        if (forcePerimeterCollapse)
+        {
+            nextLo = FullSlabMask;
+        }
+        else
+        {
+            float effRad = MathF.Max(1.4f, splashRadius * 1.15f);
+            float effRadSq = effRad * effRad;
+            float impulseScale = Math.Clamp(rawDamage / 85f, 0.7f, 2.6f);
+
+            for (int i = 0; i < primCount; i++)
+            {
+                if (((nextLo >> i) & 1UL) != 0UL || !boxes[i].IsValid)
+                {
+                    continue;
+                }
+                float distSq = Vector3.DistanceSquared(boxes[i].Center, hitPt);
+                if (distSq <= effRadSq)
+                {
+                    float normDist = MathF.Sqrt(distSq) / effRad;
+                    float stress = (1.20f - normDist) * impulseScale;
+                    float thresh = boxes[i].Role == ConstructivePrimRole.SlabJoistRib ? 0.50f : 0.38f;
+                    if (stress >= thresh)
+                    {
+                        nextLo |= 1UL << i;
+                    }
+                }
+            }
+
+            // Overhang pruning: if both X-rib and Z-rib + lower ceiling plate are gone on a sub-panel, punch upper plate too
+            for (int cellIdx = 0; cellIdx < 9; cellIdx++)
+            {
+                bool lowerGone = ((nextLo >> (9 + cellIdx)) & 1UL) != 0UL;
+                bool ribXGone = ((nextLo >> (18 + cellIdx)) & 1UL) != 0UL;
+                bool ribZGone = ((nextLo >> (27 + cellIdx)) & 1UL) != 0UL;
+                if (lowerGone && ribXGone && ribZGone)
+                {
+                    nextLo |= 1UL << cellIdx;
+                }
+            }
+        }
+
+        ulong newlyLo = nextLo & ~prevLo;
+        if (newlyLo == 0UL)
+        {
+            return 0;
+        }
+
+        if (countInvocation)
+        {
+            System.Threading.Interlocked.Increment(ref _invocationCount);
+        }
+
+        if (existing is null)
+        {
+            existing = new WallCellState(key, nextLo, 0UL);
+            cellDict[key] = existing;
+        }
+        else
+        {
+            existing.MissingLo = nextLo;
+        }
+
+        newlyDetachedCount = BitOperations.PopCount(newlyLo);
+        outUpdatedCells.Add(new WallCellUpdate(key, nextLo, 0UL, newlyLo, 0UL));
+        return 1;
     }
 }

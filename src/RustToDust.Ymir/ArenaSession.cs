@@ -5394,7 +5394,7 @@ namespace RustToDust.Ymir
                 {
                     var br = breaches[i];
                     var (lo, hi) = WallCellState.UnpackMissing11Bytes(br.MissingMask11);
-                    State.ScarLedger.RecordWallCellState(new WallCellKey(br.BuildingId, br.ZoneIndex, br.SegIndex, br.CellU, br.CellV), lo, hi);
+                    State.ScarLedger.RecordWallCellState(new WallCellKey(br.BuildingId, br.ZoneIndex, br.SegIndex, br.CellU, br.CellV, br.MemberKind), lo, hi);
                     _stepEvents.Add(br);
                 }
             }

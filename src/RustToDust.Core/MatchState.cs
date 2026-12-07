@@ -654,7 +654,7 @@ namespace RustToDust.Core
                 return false;
             }
             var (lo, hi) = WallCellState.UnpackMissing11Bytes(ev.MissingMask11);
-            var key = new WallCellKey(ev.BuildingId, ev.ZoneIndex, ev.SegIndex, ev.CellU, ev.CellV);
+            var key = new WallCellKey(ev.BuildingId, ev.ZoneIndex, ev.SegIndex, ev.CellU, ev.CellV, ev.MemberKind);
             if (!SionCity.ApplyWallCellMissingMask(key, lo, hi))
             {
                 return false;

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import base64
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import math
 import struct
@@ -121,6 +121,44 @@ ZONE_FLAG_HAS_WINDOWS = 0x02
 ZONE_FLAG_EXTERIOR = 0x04
 ZONE_FLAG_OVERPASS_DECK = 0x08
 ZONE_FLAG_ELEVATED_SPAN = 0x10
+ZONE_FLAG_HAS_SUPERSTRUCTURE = 0x20
+
+RCGB_VERSION = 2
+CONSTRUCTIVE_FLAG_IS_EXTERIOR = 0x01
+CONSTRUCTIVE_FLAG_IS_MULTI_EDGE = 0x02
+CONSTRUCTIVE_FLAG_HAS_CUSTOM_WIN = 0x04
+CONSTRUCTIVE_FLAG_ARCH_ARCADE = 0x08
+CORNER_VERTEX_UNMAPPED_INTACT = 0xFFFE
+CORNER_VERTEX_OPEN = 0xFFFF
+MAX_TOTAL_ASSETS_BYTES = 96 * 1024 * 1024
+
+
+def compute_procedural_window_cols(
+    bay_len: float,
+    bay_h: float,
+    micro_zone: int,
+    arch_style: int,
+    mat_class: int,
+    wall_pal: int,
+    has_geom_windows: bool,
+) -> int:
+    """
+    Deterministic procedural window column count matching WorldCityRenderer.cs (v_win_cols)
+    and ConstructiveBuildingGrammar.ComputeProceduralWindowCols byte-for-byte.
+    """
+    if has_geom_windows:
+        return 0
+    if micro_zone in (MICRO_FORTRESS, MICRO_CLAVAU, MICRO_RONQUOZ):
+        return 0
+    if arch_style in (ARCH_INDUSTRIAL, ARCH_FORTRESS):
+        return 0
+    if mat_class in (MAT_CLASS_CONCRETE, MAT_CLASS_STEEL, MAT_CLASS_FORTRESS_STONE):
+        return 0
+    if not (PAL_CREPIS_OCHRE <= wall_pal <= PAL_CREPIS_SAND):
+        return 0
+    if bay_len < 1.6 or bay_h < 1.8:
+        return 0
+    return max(1, min(7, int(round(bay_len / 2.5))))
 
 # Canonical swisstopo UUIDs for Cut 13e-1 hero landmarks
 UUID_TOURBILLON_KEEP = "{97710136-F35E-4E6E-A11C-51DAF8C71EA5}"
@@ -196,6 +234,36 @@ class CgaZoneMesh:
 
 
 @dataclass
+class ConstructiveSegmentRecord:
+    zone_index: int
+    seg_index: int
+    out_ax: float
+    out_az: float
+    out_bx: float
+    out_bz: float
+    u_min_inner_delta: float
+    u_max_inner_delta: float
+    wall_thick_m: float
+    y_bot: float
+    y_top: float
+    proc_win_cols: int
+    structural_flags: int
+    corner_min_id: int = CORNER_VERTEX_OPEN
+    corner_max_id: int = CORNER_VERTEX_OPEN
+    win_override: tuple[int, int, int, float, float, float, float] | None = None
+    unmapped_min_hint: bool = False
+    unmapped_max_hint: bool = False
+
+
+@dataclass
+class ConstructiveFloorSlabRecord:
+    zone_index: int
+    quad_count: int
+    thickness_m: float
+    quad_bay_masks: tuple[int, int, int, int]
+
+
+@dataclass
 class CgaBuildingResult:
     building_id: int
     egid: int
@@ -216,6 +284,8 @@ class CgaBuildingResult:
     lod2_tris: np.ndarray
     lod2_mats: np.ndarray
     lod2_solids: list[tuple[np.ndarray, int]]
+    constructive_segments: list[ConstructiveSegmentRecord] = field(default_factory=list)
+    constructive_slabs: list[ConstructiveFloorSlabRecord] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -1167,6 +1237,311 @@ def _sanitize_footprint_polygon(
     return [pc]
 
 
+def _extract_segments_from_2d_polys(
+    polys: list[Polygon],
+    plinth_fp: Polygon,
+    y_bot: float,
+    y_top: float,
+    micro_zone: int,
+    arch_style: int,
+    mat_class: int,
+    wall_pal: int,
+    is_multi_edge: bool = True,
+) -> list[ConstructiveSegmentRecord]:
+    """
+    Extract exact float64 planar wall segments directly from extruded 2D wall polygons
+    (zero RCGA quantization drift, preserving exact miter inner deltas & seam adjacency hints).
+    """
+    if y_top - y_bot < 0.4 or not polys:
+        return []
+
+    plinth_cx, plinth_cz = float(plinth_fp.centroid.x), float(plinth_fp.centroid.y)
+    groups: list[dict] = []
+    all_edges: list[tuple[tuple[float, float], tuple[float, float], int]] = []
+
+    for kp in polys:
+        rings = [list(kp.exterior.coords)] + [list(r.coords) for r in kp.interiors]
+        for ring in rings:
+            for i in range(len(ring) - 1):
+                p0 = (float(ring[i][0]), float(ring[i][1]))
+                p1 = (float(ring[i + 1][0]), float(ring[i + 1][1]))
+                dx = p1[0] - p0[0]
+                dz = p1[1] - p0[1]
+                elen = math.hypot(dx, dz)
+                if elen < 0.04:
+                    continue
+                tx, tz = dx / elen, dz / elen
+                nx, nz = tz, -tx
+                tux, tuz = nz, -nx  # == (-tx, -tz)
+                plane_d = nx * p0[0] + nz * p0[1]
+
+                g_idx = -1
+                for gi, g in enumerate(groups):
+                    if (
+                        g["nx"] * nx + g["nz"] * nz > 0.990
+                        and abs(p0[0] * g["nx"] + p0[1] * g["nz"] - g["plane_d"]) < 0.10
+                        and abs(p1[0] * g["nx"] + p1[1] * g["nz"] - g["plane_d"]) < 0.10
+                    ):
+                        g_idx = gi
+                        break
+                if g_idx < 0:
+                    g_idx = len(groups)
+                    groups.append({
+                        "nx": nx,
+                        "nz": nz,
+                        "tux": tux,
+                        "tuz": tuz,
+                        "plane_d": plane_d,
+                        "u_min": float("inf"),
+                        "u_max": float("-inf"),
+                        "verts": [],
+                        "sum_x": 0.0,
+                        "sum_z": 0.0,
+                        "count": 0,
+                    })
+                g = groups[g_idx]
+                for pt in (p0, p1):
+                    g["verts"].append(pt)
+                    g["sum_x"] += pt[0]
+                    g["sum_z"] += pt[1]
+                    g["count"] += 1
+                    u = pt[0] * g["tux"] + pt[1] * g["tuz"]
+                    if u < g["u_min"]:
+                        g["u_min"] = u
+                    if u > g["u_max"]:
+                        g["u_max"] = u
+                all_edges.append((p0, p1, g_idx))
+
+    used_as_inner = [False] * len(groups)
+    group_to_seg = [-1] * len(groups)
+    raw_segs: list[tuple[dict, float, float, float]] = []
+
+    for gi, ga in enumerate(groups):
+        if used_as_inner[gi] or group_to_seg[gi] >= 0:
+            continue
+        span_u = ga["u_max"] - ga["u_min"]
+        if span_u < 1.0:
+            continue
+        mid_x = ga["sum_x"] / ga["count"]
+        mid_z = ga["sum_z"] / ga["count"]
+        out_free = not plinth_fp.contains(shapely.geometry.Point(mid_x + ga["nx"] * 0.25, mid_z + ga["nz"] * 0.25))
+        in_free = not plinth_fp.contains(shapely.geometry.Point(mid_x - ga["nx"] * 0.25, mid_z - ga["nz"] * 0.25))
+        if out_free != in_free:
+            a_is_outer = out_free
+        else:
+            a_is_outer = (mid_x - plinth_cx) * ga["nx"] + (mid_z - plinth_cz) * ga["nz"] >= 0.0
+        if not a_is_outer:
+            continue
+
+        best_inner = -1
+        best_thick = float("inf")
+        best_in_umin = ga["u_min"]
+        best_in_umax = ga["u_max"]
+        for gj, gb in enumerate(groups):
+            if gj == gi or used_as_inner[gj] or group_to_seg[gj] >= 0:
+                continue
+            if ga["nx"] * gb["nx"] + ga["nz"] * gb["nz"] > -0.975:
+                continue
+            gb_mid_x = gb["sum_x"] / gb["count"]
+            gb_mid_z = gb["sum_z"] / gb["count"]
+            thick = ga["plane_d"] - (gb_mid_x * ga["nx"] + gb_mid_z * ga["nz"])
+            if thick < 0.22 or thick > 3.50:
+                continue
+            bu_vals = [pt[0] * ga["tux"] + pt[1] * ga["tuz"] for pt in gb["verts"]]
+            bu_min = min(bu_vals)
+            bu_max = max(bu_vals)
+            u_overlap = min(ga["u_max"], bu_max) - max(ga["u_min"], bu_min)
+            if u_overlap < 0.5:
+                continue
+            if thick < best_thick:
+                best_thick = thick
+                best_inner = gj
+                best_in_umin = bu_min
+                best_in_umax = bu_max
+
+        if best_inner < 0 or span_u < max(1.0, best_thick * 1.15) or len(raw_segs) >= 120:
+            continue
+        seg_idx = len(raw_segs)
+        group_to_seg[gi] = seg_idx
+        group_to_seg[best_inner] = seg_idx
+        used_as_inner[best_inner] = True
+        raw_segs.append((ga, best_thick, best_in_umin, best_in_umax))
+
+    out_records: list[ConstructiveSegmentRecord] = []
+    h = float(y_top - y_bot)
+    s_flags = CONSTRUCTIVE_FLAG_IS_EXTERIOR | (CONSTRUCTIVE_FLAG_IS_MULTI_EDGE if is_multi_edge else 0)
+    for si, (ga, thick, in_umin, in_umax) in enumerate(raw_segs):
+        out_ax = ga["tux"] * ga["u_min"] + ga["nx"] * ga["plane_d"]
+        out_az = ga["tuz"] * ga["u_min"] + ga["nz"] * ga["plane_d"]
+        out_bx = ga["tux"] * ga["u_max"] + ga["nx"] * ga["plane_d"]
+        out_bz = ga["tuz"] * ga["u_max"] + ga["nz"] * ga["plane_d"]
+        min_in_x = ga["tux"] * in_umin + ga["nx"] * (ga["plane_d"] - thick)
+        min_in_z = ga["tuz"] * in_umin + ga["nz"] * (ga["plane_d"] - thick)
+        max_in_x = ga["tux"] * in_umax + ga["nx"] * (ga["plane_d"] - thick)
+        max_in_z = ga["tuz"] * in_umax + ga["nz"] * (ga["plane_d"] - thick)
+
+        # Detect whether an unmapped short stub edge inside the same polygon meets UMin/UMax seam
+        unmapped_min = False
+        unmapped_max = False
+        for p0, p1, g_owner in all_edges:
+            if group_to_seg[g_owner] != -1:
+                continue
+            for pt in (p0, p1):
+                if (
+                    math.hypot(pt[0] - out_ax, pt[1] - out_az) <= 0.16
+                    or math.hypot(pt[0] - min_in_x, pt[1] - min_in_z) <= 0.16
+                ):
+                    unmapped_min = True
+                if (
+                    math.hypot(pt[0] - out_bx, pt[1] - out_bz) <= 0.16
+                    or math.hypot(pt[0] - max_in_x, pt[1] - max_in_z) <= 0.16
+                ):
+                    unmapped_max = True
+
+        span_u = float(ga["u_max"] - ga["u_min"])
+        proc_cols = compute_procedural_window_cols(
+            span_u, h, micro_zone, arch_style, mat_class, wall_pal, has_geom_windows=False
+        )
+        out_records.append(ConstructiveSegmentRecord(
+            zone_index=-1,
+            seg_index=si,
+            out_ax=float(out_ax),
+            out_az=float(out_az),
+            out_bx=float(out_bx),
+            out_bz=float(out_bz),
+            u_min_inner_delta=float(in_umin - ga["u_min"]),
+            u_max_inner_delta=float(in_umax - ga["u_max"]),
+            wall_thick_m=float(thick),
+            y_bot=float(y_bot),
+            y_top=float(y_top),
+            proc_win_cols=proc_cols,
+            structural_flags=s_flags,
+            unmapped_min_hint=unmapped_min,
+            unmapped_max_hint=unmapped_max,
+        ))
+    return out_records
+
+
+def _assign_building_corner_vertex_ids(segments: list[ConstructiveSegmentRecord]) -> None:
+    """
+    Assign building-unique integer corner vertex IDs (0..65533) by clustering segment outer
+    endpoints within 0.18m in XZ across single-edge, multi-edge, and vertically stacked tiers.
+    Endpoints with no paired segment neighbor use CORNER_VERTEX_UNMAPPED_INTACT (0xFFFE) if an
+    unmapped wall stub meets the seam, else CORNER_VERTEX_OPEN (0xFFFF).
+    """
+    if not segments:
+        return
+    clusters: list[list[float]] = []  # [sum_x, sum_z, count]
+    seg_min_cluster: list[int] = []
+    seg_max_cluster: list[int] = []
+    cluster_members: list[list[int]] = []
+
+    def add_pt(x: float, z: float, seg_i: int) -> int:
+        best_c = -1
+        best_d = 0.18
+        for ci, c in enumerate(clusters):
+            cx = c[0] / c[2]
+            cz = c[1] / c[2]
+            d = math.hypot(x - cx, z - cz)
+            if d <= best_d:
+                best_d = d
+                best_c = ci
+        if best_c < 0:
+            best_c = len(clusters)
+            clusters.append([x, z, 1.0])
+            cluster_members.append([seg_i])
+        else:
+            clusters[best_c][0] += x
+            clusters[best_c][1] += z
+            clusters[best_c][2] += 1.0
+            if seg_i not in cluster_members[best_c]:
+                cluster_members[best_c].append(seg_i)
+        return best_c
+
+    for i, seg in enumerate(segments):
+        seg_min_cluster.append(add_pt(seg.out_ax, seg.out_az, i))
+        seg_max_cluster.append(add_pt(seg.out_bx, seg.out_bz, i))
+
+    # A cluster becomes an active shared corner ID if >= 2 segments share it with overlapping Y
+    for i, seg in enumerate(segments):
+        cmin = seg_min_cluster[i]
+        has_peer_min = any(
+            j != i and min(seg.y_top, segments[j].y_top) - max(seg.y_bot, segments[j].y_bot) > 0.25
+            for j in cluster_members[cmin]
+        )
+        if has_peer_min and cmin < CORNER_VERTEX_UNMAPPED_INTACT:
+            seg.corner_min_id = cmin
+        elif seg.unmapped_min_hint:
+            seg.corner_min_id = CORNER_VERTEX_UNMAPPED_INTACT
+        else:
+            seg.corner_min_id = CORNER_VERTEX_OPEN
+
+        cmax = seg_max_cluster[i]
+        has_peer_max = any(
+            j != i and min(seg.y_top, segments[j].y_top) - max(seg.y_bot, segments[j].y_bot) > 0.25
+            for j in cluster_members[cmax]
+        )
+        if has_peer_max and cmax < CORNER_VERTEX_UNMAPPED_INTACT:
+            seg.corner_max_id = cmax
+        elif seg.unmapped_max_hint:
+            seg.corner_max_id = CORNER_VERTEX_UNMAPPED_INTACT
+        else:
+            seg.corner_max_id = CORNER_VERTEX_OPEN
+
+
+def _compute_slab_quad_bay_masks(
+    slab_zone: CgaZoneMesh,
+    tier_bay_indices: list[int],
+    zones: list[CgaZoneMesh],
+) -> tuple[int, int, int, int]:
+    """
+    Compute per-quadrant (NW, NE, SE, SW) supporting WallBay zone bitmasks for a FloorSlab
+    relative to its XZ midpoint, ensuring every non-empty quadrant has a valid perimeter mask.
+    """
+    if not tier_bay_indices:
+        return (0, 0, 0, 0)
+    bmin = slab_zone.bounds_min
+    bmax = slab_zone.bounds_max
+    cx = 0.5 * (float(bmin[0]) + float(bmax[0]))
+    cz = 0.5 * (float(bmin[2]) + float(bmax[2]))
+    pad = 0.45
+    quad_boxes = [
+        (float(bmin[0]) - pad, float(bmin[2]) - pad, cx + pad, cz + pad),  # 0: NW
+        (cx - pad, float(bmin[2]) - pad, float(bmax[0]) + pad, cz + pad),  # 1: NE
+        (cx - pad, cz - pad, float(bmax[0]) + pad, float(bmax[2]) + pad),  # 2: SE
+        (float(bmin[0]) - pad, cz - pad, cx + pad, float(bmax[2]) + pad),  # 3: SW
+    ]
+    quad_centers = [
+        (0.5 * (float(bmin[0]) + cx), 0.5 * (float(bmin[2]) + cz)),
+        (0.5 * (cx + float(bmax[0])), 0.5 * (float(bmin[2]) + cz)),
+        (0.5 * (cx + float(bmax[0])), 0.5 * (cz + float(bmax[2]))),
+        (0.5 * (float(bmin[0]) + cx), 0.5 * (cz + float(bmax[2]))),
+    ]
+    masks = [0, 0, 0, 0]
+    for q in range(4):
+        qx0, qz0, qx1, qz1 = quad_boxes[q]
+        for bz in tier_bay_indices:
+            zb = zones[bz]
+            if (
+                float(zb.bounds_max[0]) >= qx0
+                and float(zb.bounds_min[0]) <= qx1
+                and float(zb.bounds_max[2]) >= qz0
+                and float(zb.bounds_min[2]) <= qz1
+            ):
+                masks[q] |= (1 << bz)
+        if masks[q] == 0:
+            qcx, qcz = quad_centers[q]
+            best_bz = min(
+                tier_bay_indices,
+                key=lambda bz: (
+                    (0.5 * (float(zones[bz].bounds_min[0]) + float(zones[bz].bounds_max[0])) - qcx) ** 2
+                    + (0.5 * (float(zones[bz].bounds_min[2]) + float(zones[bz].bounds_max[2])) - qcz) ** 2
+                ),
+            )
+            masks[q] |= (1 << best_bz)
+    return (masks[0], masks[1], masks[2], masks[3])
+
+
 def _build_multi_edge_wall_bay_geometry(
     chain_pts: list[tuple[float, float]],
     plinth_fp: Polygon,
@@ -1174,6 +1549,7 @@ def _build_multi_edge_wall_bay_geometry(
     y_top: float,
     wall_thick: float,
     pal: dict[str, int],
+    out_kept_polys: list[Polygon] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """
     Extrude a contiguous multi-edge perimeter chain into a closed, watertight 2-manifold WallBay
@@ -1220,6 +1596,8 @@ def _build_multi_edge_wall_bay_geometry(
     h = y_top - y_bot
 
     parts = []
+    if out_kept_polys is not None:
+        out_kept_polys.extend(kept)
     for kp in kept:
         ext = [(x, -z) for x, z in kp.exterior.coords]
         holes = [[(x, -z) for x, z in hole.coords] for hole in kp.interiors]
@@ -1243,6 +1621,7 @@ def _build_wall_bay_geometry(
     pal: dict[str, int],
     micro_zone: int,
     allow_details: bool,
+    out_win_meta: list[tuple[int, int, int, float, float, float, float]] | None = None,
 ) -> tuple[
     tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
     tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
@@ -1332,6 +1711,7 @@ def _build_wall_bay_geometry(
     ))
 
     # Window glass backing + selective stone sills / lintels / Old Town shutters
+    shutter_mask = 0
     for wi_idx, (wu0, wu1, wv0_i, wv1_i) in enumerate(win_boxes):
         parts.append(make_box_prism(
             origin, u_axis, v_axis, n_axis,
@@ -1351,6 +1731,7 @@ def _build_wall_bay_geometry(
         if micro_zone == MICRO_OLD_TOWN and wi_idx == 0 and bay_len >= 4.2 and step_u >= 2.8:
             sh_w = min(0.36, win_w * 0.40)
             if wu0 - sh_w - 0.06 > 0.12 and wu1 + sh_w + 0.06 < bay_len - 0.12:
+                shutter_mask |= (1 << wi_idx)
                 parts.append(make_box_prism(
                     origin, u_axis, v_axis, n_axis,
                     wu0 - sh_w - 0.04, wu0 - 0.03, wv0_i + 0.03, wv1_i - 0.03, -0.02, 0.045,
@@ -1363,6 +1744,18 @@ def _build_wall_bay_geometry(
                     pal["shutter"], pal["shutter"], pal["shutter"],
                     ao_front=220, ao_back=170, ao_side=185,
                 ))
+
+    if out_win_meta is not None and win_boxes:
+        lintel_h = float(min(0.28, max(0.16, h - wv1)))
+        out_win_meta.append((
+            len(win_boxes),
+            shutter_mask,
+            0,
+            float(win_w),
+            float(wv1 - wv0),
+            float(wv0),
+            lintel_h,
+        ))
 
     return _concat_parts(parts), col_parts, True
 
@@ -2569,6 +2962,7 @@ def _build_valere_lidar_wings_and_spur(
     add_zone_fn,
     zones: list[CgaZoneMesh],
     lod2_solids: list[tuple[np.ndarray, int]],
+    out_segments: list[ConstructiveSegmentRecord] | None = None,
 ) -> None:
     """
     Construct Valere's LiDAR-constrained NE projecting curtain spur (~126.5 m) and
@@ -2592,6 +2986,7 @@ def _build_valere_lidar_wings_and_spur(
             for ch in chains:
                 if len(zones) >= MAX_ZONES_PER_BUILDING - 1:
                     break
+                kept_polys: list[Polygon] = []
                 if len(ch) == 2:
                     sa = np.array(ch[0], dtype=np.float64)
                     sb = np.array(ch[1], dtype=np.float64)
@@ -2600,12 +2995,31 @@ def _build_valere_lidar_wings_and_spur(
                         sa, sb, blen, plinth_top_y, top_y, wall_thick, pal, MICRO_FORTRESS, allow_details=False
                     )
                 else:
-                    rp = _build_multi_edge_wall_bay_geometry(ch, w_clean, plinth_top_y, top_y, wall_thick, pal)
+                    rp = _build_multi_edge_wall_bay_geometry(ch, w_clean, plinth_top_y, top_y, wall_thick, pal, out_kept_polys=kept_polys)
                     cp = rp
                     hw = False
                 zf = ZONE_FLAG_EXTERIOR | (ZONE_FLAG_HAS_WINDOWS if hw else 0)
                 wid = add_zone_fn(ZONE_WALL_BAY, MAT_CLASS_FORTRESS_STONE, zf, plinth_bit, rp, cp)
                 wall_ids.append(wid)
+                if out_segments is not None:
+                    if len(ch) == 2:
+                        out_segments.append(ConstructiveSegmentRecord(
+                            zone_index=wid, seg_index=0,
+                            out_ax=float(sb[0]), out_az=float(sb[1]),
+                            out_bx=float(sa[0]), out_bz=float(sa[1]),
+                            u_min_inner_delta=0.0, u_max_inner_delta=0.0,
+                            wall_thick_m=float(wall_thick),
+                            y_bot=float(plinth_top_y), y_top=float(top_y),
+                            proc_win_cols=0, structural_flags=CONSTRUCTIVE_FLAG_IS_EXTERIOR,
+                        ))
+                    else:
+                        segs_m = _extract_segments_from_2d_polys(
+                            kept_polys, w_clean, plinth_top_y, top_y,
+                            MICRO_FORTRESS, ARCH_FORTRESS, MAT_CLASS_FORTRESS_STONE, pal["wall"], is_multi_edge=True,
+                        )
+                        for sm in segs_m:
+                            sm.zone_index = wid
+                            out_segments.append(sm)
         else:
             # Narrow projecting curtain spur (~1.0..2.2 m wide): solid monolithic bastion prism
             sp_parts = extrude_2d_poly_prism(
@@ -2616,6 +3030,14 @@ def _build_valere_lidar_wings_and_spur(
             )
             wid = add_zone_fn(ZONE_WALL_BAY, MAT_CLASS_FORTRESS_STONE, ZONE_FLAG_EXTERIOR, plinth_bit, sp_parts, sp_parts)
             wall_ids.append(wid)
+            if out_segments is not None:
+                segs_sp = _extract_segments_from_2d_polys(
+                    [w_clean], w_clean, plinth_top_y, top_y,
+                    MICRO_FORTRESS, ARCH_FORTRESS, MAT_CLASS_FORTRESS_STONE, pal["wall"], is_multi_edge=True,
+                )
+                for sm in segs_sp:
+                    sm.zone_index = wid
+                    out_segments.append(sm)
 
         if wall_ids and len(zones) < MAX_ZONES_PER_BUILDING:
             rsup = 0
@@ -2678,6 +3100,7 @@ def _build_tourbillon_lidar_stepped_ruins(
     add_zone_fn,
     zones: list[CgaZoneMesh],
     lod2_solids: list[tuple[np.ndarray, int]],
+    out_segments: list[ConstructiveSegmentRecord] | None = None,
 ) -> None:
     """
     Build Tourbillon Keep's LiDAR-constrained stepped ruined citadel silhouette:
@@ -2718,20 +3141,41 @@ def _build_tourbillon_lidar_stepped_ruins(
         for ch in chains:
             if len(zones) >= MAX_ZONES_PER_BUILDING - 4:
                 break
+            kept_t: list[Polygon] = []
+            eff_tw = min(wall_thick, 1.45)
             if len(ch) == 2:
                 sa = np.array(ch[0], dtype=np.float64)
                 sb = np.array(ch[1], dtype=np.float64)
                 blen = float(np.linalg.norm(sb - sa))
                 rp, cp, _ = _build_wall_bay_geometry(
-                    sa, sb, blen, base_eave_y, tier_top, min(wall_thick, 1.45), pal, MICRO_FORTRESS, allow_details=False
+                    sa, sb, blen, base_eave_y, tier_top, eff_tw, pal, MICRO_FORTRESS, allow_details=False
                 )
             else:
-                rp = _build_multi_edge_wall_bay_geometry(ch, tp, base_eave_y, tier_top, min(wall_thick, 1.45), pal)
+                rp = _build_multi_edge_wall_bay_geometry(ch, tp, base_eave_y, tier_top, eff_tw, pal, out_kept_polys=kept_t)
                 cp = rp
             wid = add_zone_fn(
                 ZONE_WALL_BAY, MAT_CLASS_FORTRESS_STONE, ZONE_FLAG_EXTERIOR, all_tier_supports_mask, rp, cp
             )
             tier_bay_ids.append(wid)
+            if out_segments is not None:
+                if len(ch) == 2:
+                    out_segments.append(ConstructiveSegmentRecord(
+                        zone_index=wid, seg_index=0,
+                        out_ax=float(sb[0]), out_az=float(sb[1]),
+                        out_bx=float(sa[0]), out_bz=float(sa[1]),
+                        u_min_inner_delta=0.0, u_max_inner_delta=0.0,
+                        wall_thick_m=float(eff_tw),
+                        y_bot=float(base_eave_y), y_top=float(tier_top),
+                        proc_win_cols=0, structural_flags=CONSTRUCTIVE_FLAG_IS_EXTERIOR,
+                    ))
+                else:
+                    segs_t = _extract_segments_from_2d_polys(
+                        kept_t, tp, base_eave_y, tier_top,
+                        MICRO_FORTRESS, ARCH_FORTRESS, MAT_CLASS_FORTRESS_STONE, pal["wall"], is_multi_edge=True,
+                    )
+                    for sm in segs_t:
+                        sm.zone_index = wid
+                        out_segments.append(sm)
 
             # Crown each stepped tier wall with scorched-stone crenellations
             if len(ch) >= 2 and len(zones) < MAX_ZONES_PER_BUILDING - 2:
@@ -2857,6 +3301,11 @@ def build_cga_building(
     hero_bands = multi_band_specs.get(u_up)
     lidar_tourb = (lidar_constraints or {}).get("tourbillon", {}) if is_tourbillon_keep else {}
     lidar_valere = (lidar_constraints or {}).get("valere", {}) if (u_up == UUID_VALERE) else {}
+    c6_map = (lidar_constraints or {}).get("per_building_c6", {})
+    c6_info = c6_map.get(u_up) or c6_map.get(building_id)
+    has_lidar_superstructure = bool(c6_info is not None and int(c6_info[0]) > 0)
+    constructive_segments: list[ConstructiveSegmentRecord] = []
+    constructive_slabs: list[ConstructiveFloorSlabRecord] = []
 
     # Wall top (eave_y)
     if hero_bands:
@@ -3215,6 +3664,9 @@ def build_cga_building(
             for b_i, chain_pts in enumerate(bay_chains):
                 if len(zones) >= MAX_ZONES_PER_BUILDING - n_roofs - extra_reserve - 1:
                     break
+                kept_multi: list[Polygon] = []
+                win_meta_out: list[tuple[int, int, int, float, float, float, float]] = []
+                is_arcade_bay = False
                 if len(chain_pts) == 2:
                     sa = np.array(chain_pts[0], dtype=np.float64)
                     sb = np.array(chain_pts[1], dtype=np.float64)
@@ -3223,6 +3675,7 @@ def build_cga_building(
                         r_parts, c_parts, has_win = _build_arcade_ground_bay_geometry(
                             sa, sb, blen, y0, bay_y_top, wall_thick, pal
                         )
+                        is_arcade_bay = True
                     else:
                         want_win = (not is_mauer) and (
                             (hero_zone and blen >= 5.2 and t_idx == 0 and (b_i == 0 or (micro_zone in (MICRO_FORTRESS, MICRO_CIVIC) and b_i == 2 and blen >= 6.5)))
@@ -3230,12 +3683,12 @@ def build_cga_building(
                         )
                         r_parts, c_parts, has_win = _build_wall_bay_geometry(
                             sa, sb, blen, y0, bay_y_top, wall_thick, pal, micro_zone,
-                            allow_details=want_win,
+                            allow_details=want_win, out_win_meta=win_meta_out,
                         )
                     bay_mid = 0.5 * (sa + sb)
                 else:
                     r_parts = _build_multi_edge_wall_bay_geometry(
-                        chain_pts, plinth_fp, y0, bay_y_top, wall_thick, pal
+                        chain_pts, plinth_fp, y0, bay_y_top, wall_thick, pal, out_kept_polys=kept_multi
                     )
                     c_parts = r_parts
                     has_win = False
@@ -3251,6 +3704,42 @@ def build_cga_building(
                 bz_idx = add_zone(ZONE_WALL_BAY, pal["wall_class"], z_flags, sup_mask, r_parts, c_parts)
                 cur_bay_indices.append(bz_idx)
                 cur_bay_mids.append(bay_mid)
+
+                if len(chain_pts) == 2:
+                    if blen >= 0.45 and (bay_y_top - y0) >= 0.4:
+                        w_ovr = win_meta_out[0] if win_meta_out else None
+                        p_cols = compute_procedural_window_cols(
+                            blen, bay_y_top - y0, micro_zone, arch_style, pal["wall_class"], pal["wall"], has_win
+                        )
+                        s_fl = CONSTRUCTIVE_FLAG_IS_EXTERIOR
+                        if w_ovr is not None:
+                            s_fl |= CONSTRUCTIVE_FLAG_HAS_CUSTOM_WIN
+                        if is_arcade_bay:
+                            s_fl |= CONSTRUCTIVE_FLAG_ARCH_ARCADE
+                        constructive_segments.append(ConstructiveSegmentRecord(
+                            zone_index=bz_idx,
+                            seg_index=0,
+                            out_ax=float(sb[0]),
+                            out_az=float(sb[1]),
+                            out_bx=float(sa[0]),
+                            out_bz=float(sa[1]),
+                            u_min_inner_delta=0.0,
+                            u_max_inner_delta=0.0,
+                            wall_thick_m=float(wall_thick),
+                            y_bot=float(y0),
+                            y_top=float(bay_y_top),
+                            proc_win_cols=p_cols,
+                            structural_flags=s_fl,
+                            win_override=w_ovr,
+                        ))
+                else:
+                    segs_m = _extract_segments_from_2d_polys(
+                        kept_multi, plinth_fp, y0, bay_y_top,
+                        micro_zone, arch_style, pal["wall_class"], pal["wall"], is_multi_edge=True,
+                    )
+                    for sm in segs_m:
+                        sm.zone_index = bz_idx
+                        constructive_segments.append(sm)
 
             # Horizontal FloorSlab at top of tier t_idx (strictly inset inside plinth_fps, 0 overhang)
             tier_wall_mask = 0
@@ -3269,7 +3758,15 @@ def build_cga_building(
                     for suv in slab_polys_uv
                 ])
                 slab_sup = tier_wall_mask if tier_wall_mask else (plinth_bit | core_bit)
-                slab_idx = add_zone(ZONE_FLOOR_SLAB, MAT_CLASS_CONCRETE, 0, slab_sup, slab_parts, slab_parts)
+                slab_flags = ZONE_FLAG_HAS_SUPERSTRUCTURE if (has_lidar_superstructure and t_idx == n_tiers - 1) else 0
+                slab_idx = add_zone(ZONE_FLOOR_SLAB, MAT_CLASS_CONCRETE, slab_flags, slab_sup, slab_parts, slab_parts)
+                q_masks = _compute_slab_quad_bay_masks(zones[slab_idx], cur_bay_indices, zones)
+                constructive_slabs.append(ConstructiveFloorSlabRecord(
+                    zone_index=slab_idx,
+                    quad_count=4,
+                    thickness_m=float(slab_thick),
+                    quad_bay_masks=q_masks,
+                ))
                 all_tier_supports_mask = tier_wall_mask | core_bit | (1 << slab_idx)
             else:
                 all_tier_supports_mask = tier_wall_mask | core_bit
@@ -3301,7 +3798,7 @@ def build_cga_building(
         if is_tourbillon_keep and prev_bay_indices:
             _build_tourbillon_lidar_stepped_ruins(
                 plinth_fp, eave_y, wall_thick, all_tier_supports_mask, pal, lidar_tourb,
-                fp_to_uv, add_zone, zones, lod2_solids,
+                fp_to_uv, add_zone, zones, lod2_solids, out_segments=constructive_segments,
             )
 
         # 4c. Tour des Sorciers upper projecting stone/timber watch-hoarding
@@ -3379,8 +3876,9 @@ def build_cga_building(
                 r_sup = all_tier_supports_mask
             else:
                 r_sup = plinth_bit
+            roof_flags = ZONE_FLAG_EXTERIOR | (ZONE_FLAG_HAS_SUPERSTRUCTURE if has_lidar_superstructure else 0)
             if is_flat_roof_macro:
-                add_zone(ZONE_ROOF_SEGMENT, pal["roof_class"], ZONE_FLAG_EXTERIOR, r_sup, r_render, r_col)
+                add_zone(ZONE_ROOF_SEGMENT, pal["roof_class"], roof_flags, r_sup, r_render, r_col)
                 if r_i == 0:
                     if pal["wall"] not in (2, 3, 4, 5, 6, 7, 8, 9) and primary_l2_fp is not None:
                         l2_cap_fp = _clean_polygon_2d(primary_l2_fp.buffer(-0.02, join_style="bevel"), min_area=0.8) or primary_l2_fp
@@ -3393,7 +3891,7 @@ def build_cga_building(
                     if flat_roof_l2_solids:
                         lod2_solids.extend(flat_roof_l2_solids)
             else:
-                add_zone(ZONE_ROOF_SEGMENT, pal["roof_class"], ZONE_FLAG_EXTERIOR, r_sup, r_render, r_render)
+                add_zone(ZONE_ROOF_SEGMENT, pal["roof_class"], roof_flags, r_sup, r_render, r_render)
                 emitted_l2_roof = False
                 if r_i < lod2_roof_cap and (hero_zone or len(r_rtd) > 0):
                     r_l2 = r_col[2]
@@ -3473,16 +3971,19 @@ def build_cga_building(
                         for ch in wing_chains:
                             if len(zones) >= MAX_ZONES_PER_BUILDING - 2:
                                 break
+                            kept_w: list[Polygon] = []
+                            win_meta_w: list[tuple[int, int, int, float, float, float, float]] = []
                             if len(ch) == 2:
                                 sa = np.array(ch[0], dtype=np.float64)
                                 sb = np.array(ch[1], dtype=np.float64)
                                 blen = float(np.linalg.norm(sb - sa))
                                 rp, cp, hw = _build_wall_bay_geometry(
-                                    sa, sb, blen, wing_base_y, hi_eave, 0.55, pal, micro_zone, allow_details=(blen >= 4.0)
+                                    sa, sb, blen, wing_base_y, hi_eave, 0.55, pal, micro_zone,
+                                    allow_details=(blen >= 4.0), out_win_meta=win_meta_w,
                                 )
                                 bmid = 0.5 * (sa + sb)
                             else:
-                                rp = _build_multi_edge_wall_bay_geometry(ch, wing_fp, wing_base_y, hi_eave, 0.55, pal)
+                                rp = _build_multi_edge_wall_bay_geometry(ch, wing_fp, wing_base_y, hi_eave, 0.55, pal, out_kept_polys=kept_w)
                                 cp = rp
                                 hw = False
                                 mp = LineString(ch).interpolate(0.5, normalized=True)
@@ -3491,6 +3992,30 @@ def build_cga_building(
                             wid = add_zone(ZONE_WALL_BAY, pal["wall_class"], zf, wing_sup, rp, cp)
                             wing_bay_ids.append(wid)
                             wing_bay_mids.append(bmid)
+                            if len(ch) == 2:
+                                if blen >= 0.45 and (hi_eave - wing_base_y) >= 0.4:
+                                    w_ovr = win_meta_w[0] if win_meta_w else None
+                                    p_cols = compute_procedural_window_cols(
+                                        blen, hi_eave - wing_base_y, micro_zone, arch_style, pal["wall_class"], pal["wall"], hw
+                                    )
+                                    s_fl = CONSTRUCTIVE_FLAG_IS_EXTERIOR | (CONSTRUCTIVE_FLAG_HAS_CUSTOM_WIN if w_ovr is not None else 0)
+                                    constructive_segments.append(ConstructiveSegmentRecord(
+                                        zone_index=wid, seg_index=0,
+                                        out_ax=float(sb[0]), out_az=float(sb[1]),
+                                        out_bx=float(sa[0]), out_bz=float(sa[1]),
+                                        u_min_inner_delta=0.0, u_max_inner_delta=0.0,
+                                        wall_thick_m=0.55,
+                                        y_bot=float(wing_base_y), y_top=float(hi_eave),
+                                        proc_win_cols=p_cols, structural_flags=s_fl, win_override=w_ovr,
+                                    ))
+                            else:
+                                segs_w = _extract_segments_from_2d_polys(
+                                    kept_w, wing_fp, wing_base_y, hi_eave,
+                                    micro_zone, arch_style, pal["wall_class"], pal["wall"], is_multi_edge=True,
+                                )
+                                for sm in segs_w:
+                                    sm.zone_index = wid
+                                    constructive_segments.append(sm)
 
                         if wing_bay_ids:
                             built_layers.append((wing_fp, hi_eave))
@@ -3531,7 +4056,7 @@ def build_cga_building(
         if u_up == UUID_VALERE:
             _build_valere_lidar_wings_and_spur(
                 valere_ne_spur_fp, plinth_fps[1:], plinth_bot_y, plinth_top_y, plinth_bit,
-                pal, lidar_valere, fp_to_uv, add_zone, zones, lod2_solids,
+                pal, lidar_valere, fp_to_uv, add_zone, zones, lod2_solids, out_segments=constructive_segments,
             )
 
         # 5c. Hotel de Ville civic clocktower lantern (+7m)
@@ -3564,6 +4089,8 @@ def build_cga_building(
     lod2_tris_cat = np.concatenate([s[0] for s in lod2_solids], axis=0)
     lod2_mats_cat = np.concatenate([np.full(len(s[0]), s[1], dtype=np.uint8) for s in lod2_solids], axis=0)
 
+    _assign_building_corner_vertex_ids(constructive_segments)
+
     return CgaBuildingResult(
         building_id=building_id,
         egid=egid,
@@ -3584,6 +4111,8 @@ def build_cga_building(
         lod2_tris=lod2_tris_cat,
         lod2_mats=lod2_mats_cat,
         lod2_solids=lod2_solids,
+        constructive_segments=constructive_segments,
+        constructive_slabs=constructive_slabs,
     )
 
 
@@ -5030,20 +5559,35 @@ def export_buildings_cga_bin(
     out_path,
 ) -> tuple[str, int]:
     """
-    Export buildings_cga.bin (RCGB v1, zlib-compressed body after 64-byte header):
+    Export buildings_cga.bin (RCGB v2, zlib-9 compressed body after 64-byte header):
       Header (64 B):
-        magic="RCGB", uint32 ver=1, uint32 buildingCount, uint32 totalZoneCount,
+        magic="RCGB", uint32 ver=2, uint32 buildingCount, uint32 totalZoneCount,
         uint32 tileGrid=16, float32 tileSizeM=192.0, uint8[32] sha256, uint32 flags=1(zlib), uint32 uncompressedBodyBytes
-      Body (zlib-compressed):
+      Body (zlib-9 compressed):
         buildingCount * 64B BuildingRecords
         totalZoneCount * 44B ZoneRecords
         uint32 nameTableBytes + UTF-8 bytes
+        uint32 tileHashCount + tileHashCount * 32B SHA-256
+        uint32 profileCount + profileCount * 34B ConstructiveWallProfile
+        uint32 segRefCount + segRefCount * 16B ConstructiveZoneSegRef
+        uint32 winOverrideCount + winOverrideCount * 24B ConstructiveWinOverride
+        uint32 slabCount + slabCount * 40B ConstructiveFloorSlabMeta
     Returns (asset_fingerprint_hex, file_bytes).
     """
     bldg_buf = bytearray()
     zone_buf = bytearray()
     str_buf = bytearray()
+    profile_buf = bytearray()
+    seg_ref_buf = bytearray()
+    win_ovr_buf = bytearray()
+    slab_buf = bytearray()
     first_zone = 0
+
+    profile_map: dict[tuple, int] = {}
+    profile_count = 0
+    seg_ref_count = 0
+    win_ovr_count = 0
+    slab_count = 0
 
     for b in buildings:
         if b.name:
@@ -5091,6 +5635,90 @@ def export_buildings_cga_bin(
                 float(z.bounds_max[0]), float(z.bounds_max[1]), float(z.bounds_max[2]),
             ))
 
+        bldg_local_win_idx = 0
+        for seg in b.constructive_segments:
+            pkey = (
+                round(seg.out_ax, 4),
+                round(seg.out_az, 4),
+                round(seg.out_bx, 4),
+                round(seg.out_bz, 4),
+                round(seg.u_min_inner_delta, 4),
+                round(seg.u_max_inner_delta, 4),
+                round(seg.wall_thick_m, 4),
+                int(seg.corner_min_id) & 0xFFFF,
+                int(seg.corner_max_id) & 0xFFFF,
+                int(seg.proc_win_cols) & 0xFF,
+                int(seg.structural_flags) & 0xFF,
+            )
+            p_idx = profile_map.get(pkey)
+            if p_idx is None:
+                p_idx = profile_count
+                assert p_idx <= 0xFFFF, f"ConstructiveWallProfile count overflow ({p_idx} > 65535)"
+                profile_map[pkey] = p_idx
+                profile_count += 1
+                profile_buf.extend(struct.pack(
+                    "<7fHHBB",
+                    float(seg.out_ax),
+                    float(seg.out_az),
+                    float(seg.out_bx),
+                    float(seg.out_bz),
+                    float(seg.u_min_inner_delta),
+                    float(seg.u_max_inner_delta),
+                    float(seg.wall_thick_m),
+                    int(seg.corner_min_id) & 0xFFFF,
+                    int(seg.corner_max_id) & 0xFFFF,
+                    int(seg.proc_win_cols) & 0xFF,
+                    int(seg.structural_flags) & 0xFF,
+                ))
+
+            win_local = 0xFF
+            if seg.win_override is not None and bldg_local_win_idx < 0xFF:
+                win_local = bldg_local_win_idx
+                bldg_local_win_idx += 1
+                w_cnt, sh_mask, w_flags, w_w, w_h, sill_y, lintel_h = seg.win_override
+                win_ovr_buf.extend(struct.pack(
+                    "<HBBBBH4f",
+                    int(b.building_id) & 0xFFFF,
+                    int(seg.zone_index) & 0xFF,
+                    int(seg.seg_index) & 0xFF,
+                    int(w_cnt) & 0xFF,
+                    int(sh_mask) & 0xFF,
+                    int(w_flags) & 0xFFFF,
+                    float(w_w),
+                    float(w_h),
+                    float(sill_y),
+                    float(lintel_h),
+                ))
+                win_ovr_count += 1
+
+            seg_ref_buf.extend(struct.pack(
+                "<HBBHBB2f",
+                int(b.building_id) & 0xFFFF,
+                int(seg.zone_index) & 0xFF,
+                int(seg.seg_index) & 0xFF,
+                int(p_idx) & 0xFFFF,
+                int(win_local) & 0xFF,
+                int(seg.structural_flags) & 0xFF,
+                float(seg.y_bot),
+                float(seg.y_top),
+            ))
+            seg_ref_count += 1
+
+        for sl_rec in b.constructive_slabs:
+            q0, q1, q2, q3 = sl_rec.quad_bay_masks
+            slab_buf.extend(struct.pack(
+                "<HBBf4Q",
+                int(b.building_id) & 0xFFFF,
+                int(sl_rec.zone_index) & 0xFF,
+                int(sl_rec.quad_count) & 0xFF,
+                float(sl_rec.thickness_m),
+                int(q0) & 0xFFFFFFFFFFFFFFFF,
+                int(q1) & 0xFFFFFFFFFFFFFFFF,
+                int(q2) & 0xFFFFFFFFFFFFFFFF,
+                int(q3) & 0xFFFFFFFFFFFFFFFF,
+            ))
+            slab_count += 1
+
     tile_hash_blob = bytearray(struct.pack("<I", len(rcga_tile_hashes)))
     for th in rcga_tile_hashes:
         tile_hash_blob.extend(th)
@@ -5100,14 +5728,22 @@ def export_buildings_cga_bin(
         + struct.pack("<I", len(str_buf))
         + bytes(str_buf)
         + bytes(tile_hash_blob)
+        + struct.pack("<I", profile_count)
+        + bytes(profile_buf)
+        + struct.pack("<I", seg_ref_count)
+        + bytes(seg_ref_buf)
+        + struct.pack("<I", win_ovr_count)
+        + bytes(win_ovr_buf)
+        + struct.pack("<I", slab_count)
+        + bytes(slab_buf)
     )
     digest = hashlib.sha256(body).digest()
 
-    comp_body = zlib.compress(body, level=6)
+    comp_body = zlib.compress(body, level=9)
     hdr = struct.pack(
         "<4sIIIIf32sII",
         b"RCGB",
-        1,
+        RCGB_VERSION,
         len(buildings),
         first_zone,
         TILE_GRID,
@@ -5235,8 +5871,8 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
     if len(raw) < 64 or raw[:4] != b"RCGB":
         raise RuntimeError("Invalid RCGB header")
     magic, ver, bldg_cnt, total_zones, tile_grid, tile_size_m, digest, flags, uncomp_len = struct.unpack_from("<4sIIIIf32sII", raw, 0)
-    if ver != 1:
-        raise RuntimeError(f"Unsupported RCGB version {ver}")
+    if ver != RCGB_VERSION:
+        raise RuntimeError(f"Unsupported RCGB version {ver} (expected {RCGB_VERSION})")
     body = zlib.decompress(raw[64:]) if (flags & 1) else raw[64:]
     if len(body) != uncomp_len:
         raise RuntimeError("RCGB uncompressed length mismatch")
@@ -5247,6 +5883,56 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
     zone_recs_end = bldg_recs_end + total_zones * 44
     str_len = struct.unpack_from("<I", body, zone_recs_end)[0]
     str_bytes = body[zone_recs_end + 4 : zone_recs_end + 4 + str_len]
+    c_off = zone_recs_end + 4 + str_len
+    tile_hash_cnt = struct.unpack_from("<I", body, c_off)[0]
+    c_off += 4 + tile_hash_cnt * 32
+
+    # Parse & validate RCGB v2 Constructive Grammar section
+    profile_cnt = struct.unpack_from("<I", body, c_off)[0]
+    c_off += 4
+    constructive_invalid_profiles = 0
+    for _ in range(profile_cnt):
+        ax, az, bx, bz, umin_d, umax_d, w_thick, cmin_id, cmax_id, p_cols, s_fl = struct.unpack_from("<7fHHBB", body, c_off)
+        c_off += 34
+        if (
+            not all(math.isfinite(v) for v in (ax, az, bx, bz, umin_d, umax_d, w_thick))
+            or w_thick < 0.15
+            or math.hypot(bx - ax, bz - az) < 0.4
+        ):
+            constructive_invalid_profiles += 1
+
+    seg_ref_cnt = struct.unpack_from("<I", body, c_off)[0]
+    c_off += 4
+    constructive_invalid_segs = 0
+    for _ in range(seg_ref_cnt):
+        s_bid, s_zi, s_si, s_pidx, s_widx, s_fl, s_yb, s_yt = struct.unpack_from("<HBBHBB2f", body, c_off)
+        c_off += 16
+        if (
+            s_bid >= bldg_cnt
+            or s_pidx >= profile_cnt
+            or not (math.isfinite(s_yb) and math.isfinite(s_yt) and s_yt > s_yb)
+        ):
+            constructive_invalid_segs += 1
+
+    win_ovr_cnt = struct.unpack_from("<I", body, c_off)[0]
+    c_off += 4
+    constructive_invalid_wins = 0
+    for _ in range(win_ovr_cnt):
+        w_bid, w_zi, w_si, w_cnt, w_sh, w_fl, w_w, w_h, w_sill, w_lintel = struct.unpack_from("<HBBBBH4f", body, c_off)
+        c_off += 24
+        if w_bid >= bldg_cnt or w_cnt == 0 or w_w <= 0.1 or w_h <= 0.1:
+            constructive_invalid_wins += 1
+
+    slab_cnt = struct.unpack_from("<I", body, c_off)[0]
+    c_off += 4
+    constructive_invalid_slabs = 0
+    for _ in range(slab_cnt):
+        sl_bid, sl_zi, sl_qc, sl_th, q0, q1, q2, q3 = struct.unpack_from("<HBBf4Q", body, c_off)
+        c_off += 40
+        if sl_bid >= bldg_cnt or sl_th < 0.05 or (q0 | q1 | q2 | q3) == 0:
+            constructive_invalid_slabs += 1
+    if c_off != len(body):
+        raise RuntimeError(f"RCGB v2 trailing byte mismatch: parsed={c_off} != len={len(body)}")
 
     # Parse buildings & zones
     buildings_meta = []
@@ -5626,6 +6312,7 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
     lod2_bytes = sum(p.stat().st_size for p in lod2_files)
     combined_bytes = rcga_bytes + lod2_bytes
     cga_bin_bytes = cga_bin.stat().st_size
+    total_sion_bytes = sum(p.stat().st_size for p in sion_dir.rglob("*") if p.is_file())
 
     stats = {
         "buildings": bldg_cnt,
@@ -5662,6 +6349,11 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
         "lod2_bytes": lod2_bytes,
         "combined_bytes": combined_bytes,
         "cga_bin_bytes": cga_bin_bytes,
+        "total_sion_bytes": total_sion_bytes,
+        "constructive_profiles": profile_cnt,
+        "constructive_seg_refs": seg_ref_cnt,
+        "constructive_win_overrides": win_ovr_cnt,
+        "constructive_slabs": slab_cnt,
         "fingerprint": digest.hex()[:16],
     }
 
@@ -5705,7 +6397,19 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
         )
     if dag_cycles != 0 or ground_unreachable != 0:
         raise RuntimeError(f"Support DAG audit FAILED: cycles={dag_cycles}, unreachable={ground_unreachable}")
+    if (
+        constructive_invalid_profiles != 0
+        or constructive_invalid_segs != 0
+        or constructive_invalid_wins != 0
+        or constructive_invalid_slabs != 0
+    ):
+        raise RuntimeError(
+            f"RCGB v2 constructive grammar audit FAILED: profiles={constructive_invalid_profiles}, "
+            f"segs={constructive_invalid_segs}, wins={constructive_invalid_wins}, slabs={constructive_invalid_slabs}"
+        )
     if combined_bytes > 16 * 1024 * 1024:
         raise RuntimeError(f"Combined city_*.rcga + city_lod2_*.glb exceeds 16 MiB: {combined_bytes:,} bytes")
+    if total_sion_bytes > MAX_TOTAL_ASSETS_BYTES:
+        raise RuntimeError(f"Total assets/maps/sion exceeds 96 MiB: {total_sion_bytes:,} bytes > {MAX_TOTAL_ASSETS_BYTES:,}")
 
     return stats

@@ -1153,7 +1153,7 @@
     }
   ],
   "cgaCatalogFile": "buildings_cga.bin",
-  "cgaAssetFingerprint": "rcga:6cc67cabaf9fd9aa1ce2ec516c5512f655f93abe634b76206cc68ffa7c6c6e6b",
+  "cgaAssetFingerprint": "rcga:3f1384f877a1eaac322b91f3c800b4e075aee75a39e2ad089454b3a55a465163",
   "cgaTileGrid": 16,
   "cgaTileSizeMeters": 192.0,
   "rcgaFormat": {
@@ -7809,5 +7809,6 @@
     "totalTinTriangles": 209030542,
     "leadrBytes": 10559713,
     "vegDensityBytes": 2713122
-  }
+  },
+  "cgaCatalogVersion": 2
 }

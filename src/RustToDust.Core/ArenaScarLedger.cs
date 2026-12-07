@@ -32,6 +32,7 @@ namespace RustToDust.Core
         [Key(4)] public short CellV { get; set; }
         [Key(5)] public byte[] MissingMask11 { get; set; } = Array.Empty<byte>();
         [Key(6), CultElementId] public string ElementId { get; set; } = string.Empty;
+        [Key(7)] public byte MemberKind { get; set; }
     }
 
     [MessagePackObject]
@@ -203,7 +204,8 @@ namespace RustToDust.Core
                 if (c.ZoneIndex == key.ZoneIndex &&
                     c.SegIndex == key.SegIndex &&
                     c.CellU == key.CellU &&
-                    c.CellV == key.CellV)
+                    c.CellV == key.CellV &&
+                    c.MemberKind == key.MemberKind)
                 {
                     if (c.MissingMask11.AsSpan().SequenceEqual(packed))
                     {
@@ -223,7 +225,8 @@ namespace RustToDust.Core
                 SegIndex = key.SegIndex,
                 CellU = key.CellU,
                 CellV = key.CellV,
-                MissingMask11 = packed
+                MissingMask11 = packed,
+                MemberKind = key.MemberKind
             });
             LedgerRevision++;
             IsDirty = true;
@@ -389,7 +392,8 @@ namespace RustToDust.Core
                     CellU = c.CellU,
                     CellV = c.CellV,
                     MissingMask11 = c.MissingMask11.Length > 0 ? (byte[])c.MissingMask11.Clone() : Array.Empty<byte>(),
-                    ElementId = c.ElementId
+                    ElementId = c.ElementId,
+                    MemberKind = c.MemberKind
                 });
             }
             return dst;

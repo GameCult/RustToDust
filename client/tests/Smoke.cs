@@ -5120,7 +5120,7 @@ public partial class Smoke : Node
             {
                 var (mLo, mHi) = WallCellState.UnpackMissing11Bytes(b.MissingMask11);
                 sionState.ScarLedger.RecordWallCellState(
-                    new WallCellKey(b.BuildingId, b.ZoneIndex, b.SegIndex, b.CellU, b.CellV),
+                    new WallCellKey(b.BuildingId, b.ZoneIndex, b.SegIndex, b.CellU, b.CellV, b.MemberKind),
                     mLo,
                     mHi);
             }

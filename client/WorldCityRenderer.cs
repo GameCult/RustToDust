@@ -688,6 +688,7 @@ public partial class WorldCityRenderer : Node3D
         // so both PAL_WINDOW_DARK_GLASS=11 and solid urban WallBays render crisp 4-sided recessed windows without corner clipping.
         var triDu = new float[vertCount];
         var triDv = new float[vertCount];
+        var segUvAssigned = new bool[vertCount];
         for (int bi = 0; bi < tile.Buildings.Length; bi++)
         {
             ref readonly var bh = ref tile.Buildings[bi];
@@ -711,6 +712,11 @@ public partial class WorldCityRenderer : Node3D
                     zones[z].MaterialClass != CgaMaterialClass.Concrete &&
                     zones[z].MaterialClass != CgaMaterialClass.Steel &&
                     zones[z].MaterialClass != CgaMaterialClass.FortressStone;
+                SionCityCatalog.FortressWallZoneData? zData = null;
+                if (checkSolidBay && catalog.TryGetConstructiveZoneData(bh.BuildingId, z, out var zd) && zd.Segments.Length > 0)
+                {
+                    zData = zd;
+                }
 
                 for (int t = 0; t + 2 < sl.RenderIndexCount; t += 3)
                 {
@@ -724,9 +730,9 @@ public partial class WorldCityRenderer : Node3D
                         continue;
                     }
 
-                    int p0 = (int)MathF.Round(colors[v0].G * 255f);
-                    int p1 = (int)MathF.Round(colors[v1].G * 255f);
-                    int p2 = (int)MathF.Round(colors[v2].G * 255f);
+                    int p0 = (int)MathF.Round(colors[v0].G * 255f) & 31;
+                    int p1 = (int)MathF.Round(colors[v1].G * 255f) & 31;
+                    int p2 = (int)MathF.Round(colors[v2].G * 255f) & 31;
                     if (p0 == 11 && p1 == 11 && p2 == 11)
                     {
                         float du = MathF.Max(uvs[v0].X, MathF.Max(uvs[v1].X, uvs[v2].X));
@@ -743,6 +749,39 @@ public partial class WorldCityRenderer : Node3D
                     }
                     else if (checkSolidBay && p0 >= 2 && p0 <= 6 && p1 == p0 && p2 == p0)
                     {
+                        int triIdx = t / 3;
+                        if (zData is not null && triIdx < zData.RenderTriSegIndex.Length)
+                        {
+                            sbyte sIdx = zData.RenderTriSegIndex[triIdx];
+                            if (sIdx >= 0 && sIdx < zData.Segments.Length)
+                            {
+                                ref readonly var seg = ref zData.Segments[sIdx];
+                                var prof = catalog.ConstructiveProfiles[zData.ProfileIndices[sIdx]];
+                                float spanU = seg.UMax - seg.UMin;
+                                float spanY = seg.YTop - seg.YBot;
+                                if (prof.ProcWinCols > 0 && spanU >= 1.6f && spanY >= 1.8f)
+                                {
+                                    float dotN = norms[v0].X * seg.N_Out.X + norms[v0].Z * seg.N_Out.Z;
+                                    if (dotN > 0.70f)
+                                    {
+                                        float encodedG = (p0 + 32 * prof.ProcWinCols) / 255f;
+                                        for (int k = 0; k < 3; k++)
+                                        {
+                                            int vk = k == 0 ? v0 : (k == 1 ? v1 : v2);
+                                            var p = positions[vk];
+                                            float lu = p.X * seg.T_U.X + p.Z * seg.T_U.Z;
+                                            uvs[vk] = new Vector2(
+                                                Math.Clamp((lu - seg.UMin) / spanU, 0f, 1f),
+                                                MathF.Max(0f, p.Y - seg.YBot));
+                                            colors[vk].G = encodedG;
+                                            segUvAssigned[vk] = true;
+                                        }
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+
                         float du = MathF.Max(uvs[v0].X, MathF.Max(uvs[v1].X, uvs[v2].X));
                         float dv = MathF.Max(uvs[v0].Y, MathF.Max(uvs[v1].Y, uvs[v2].Y));
                         if (du >= 1.6f && dv >= 1.8f)
@@ -759,12 +798,16 @@ public partial class WorldCityRenderer : Node3D
 
         for (int v = 0; v < vertCount; v++)
         {
+            if (segUvAssigned[v])
+            {
+                continue;
+            }
             float du = triDu[v];
             if (du <= 0f)
             {
                 continue;
             }
-            int pal = (int)MathF.Round(colors[v].G * 255f);
+            int pal = (int)MathF.Round(colors[v].G * 255f) & 31;
             if (pal == 11 && triDv[v] >= 0.45f)
             {
                 int nCols = Math.Clamp((int)MathF.Round(du / 1.15f), 1, 7);
@@ -904,60 +947,86 @@ public partial class WorldCityRenderer : Node3D
                     {
                         Buffer.BlockCopy(entry.BaseIndexBytes, byteOff, entry.LiveIndexBytes, byteOff, byteLen);
 
-                        if (zoneHasDecomp &&
-                            recipe is not null &&
-                            catalog.TryGetFortressWallZoneData(bh.BuildingId, z, out var zoneData) &&
-                            zoneData.Segments.Length > 0)
+                        if (zoneHasDecomp && recipe is not null)
                         {
-                            var segments = zoneData.Segments;
-                            var segHasDecomp = new bool[segments.Length];
-                            bool anySegDecomp = false;
-                            for (int si = 0; si < segments.Length; si++)
+                            var bldgZones = catalog.GetZonesForBuilding(bh.BuildingId);
+                            if (z < bldgZones.Length && bldgZones[z].Kind == CgaZoneKind.FloorSlab)
                             {
-                                bool sd = destruction!.HasSegmentDecomposedCells(bh.BuildingId, (byte)z, (byte)si);
-                                segHasDecomp[si] = sd;
-                                if (sd) anySegDecomp = true;
+                                // Clear intact slab triangles; emit intact quadrants as patch boxes while decomposed quadrants render via FortressBreachRenderer
+                                Array.Clear(entry.LiveIndexBytes, byteOff, byteLen);
+                                Color slabColor = new Color(z / 255f, 8f / 255f, 1f, bh.LocalSlot / 255f);
+                                EmitIntactFloorSlabQuadPatches(
+                                    destruction!, bh.BuildingId, (byte)z, in bldgZones[z], slabColor,
+                                    patchPos!, patchNorm!, patchUv!, patchCol!, patchIdx!);
                             }
-
-                            if (anySegDecomp)
+                            else if (catalog.TryGetConstructiveZoneData(bh.BuildingId, z, out var zoneData) &&
+                                zoneData.Segments.Length > 0)
                             {
-                                int rTriCount = Math.Min(iCnt / 3, zoneData.RenderTriSegIndex.Length);
-                                for (int t = 0; t < rTriCount; t++)
+                                var segments = zoneData.Segments;
+                                var segHasDecomp = new bool[segments.Length];
+                                bool anySegDecomp = false;
+                                for (int si = 0; si < segments.Length; si++)
                                 {
-                                    int sIdx = zoneData.RenderTriSegIndex[t];
-                                    if (sIdx >= 0 && segHasDecomp[sIdx])
-                                    {
-                                        Array.Clear(entry.LiveIndexBytes, (srcICursor + t * 3) * stride, 3 * stride);
-                                    }
+                                    bool sd = destruction!.HasSegmentDecomposedCells(bh.BuildingId, (byte)z, (byte)si);
+                                    segHasDecomp[si] = sd;
+                                    if (sd) anySegDecomp = true;
                                 }
 
-                                // Representative vertex color (pal=1 FortressStone) for shader damage/AO/slot consistency.
-                                Color zoneColor = new Color(z / 255f, 1f / 255f, 1f, bh.LocalSlot / 255f);
-                                for (int k = 0; k < iCnt; k++)
+                                if (anySegDecomp)
                                 {
-                                    int vi = unpacked.CwBldgRelativeIndices[srcICursor + k];
-                                    var vc = unpacked.ColorsRgba[vi];
-                                    int pal = (int)MathF.Round(vc.Y * 255f);
-                                    if (pal == 1)
+                                    int rTriCount = Math.Min(iCnt / 3, zoneData.RenderTriSegIndex.Length);
+                                    for (int t = 0; t < rTriCount; t++)
                                     {
-                                        zoneColor = new Color(vc.X, vc.Y, vc.Z, vc.W);
-                                        break;
+                                        int sIdx = zoneData.RenderTriSegIndex[t];
+                                        if (sIdx >= 0 && segHasDecomp[sIdx])
+                                        {
+                                            Array.Clear(entry.LiveIndexBytes, (srcICursor + t * 3) * stride, 3 * stride);
+                                        }
                                     }
-                                }
 
-                                EmitIntactSegmentPatchQuads(
-                                    destruction!,
-                                    recipe,
-                                    bh.BuildingId,
-                                    (byte)z,
-                                    zoneData,
-                                    segHasDecomp,
-                                    zoneColor,
-                                    patchPos!,
-                                    patchNorm!,
-                                    patchUv!,
-                                    patchCol!,
-                                    patchIdx!);
+                                    // Representative primary wall palette color (preserves FortressStone, OldTown crepis, sandstone, etc.)
+                                    Color zoneColor = new Color(z / 255f, 1f / 255f, 1f, bh.LocalSlot / 255f);
+                                    int baseWallPal = 1;
+                                    bool pickedWallColor = false;
+                                    for (int k = 0; k < iCnt; k++)
+                                    {
+                                        int vi = unpacked.CwBldgRelativeIndices[srcICursor + k];
+                                        var vc = unpacked.ColorsRgba[vi];
+                                        int rawG = (int)MathF.Round(vc.Y * 255f);
+                                        int pal = rawG & 31;
+                                        if (pal == 1 || (pal >= 2 && pal <= 9) || pal == 25 || pal == 26)
+                                        {
+                                            baseWallPal = pal;
+                                            zoneColor = new Color(vc.X, pal / 255f, MathF.Max(vc.Z, 0.90f), vc.W);
+                                            pickedWallColor = true;
+                                            break;
+                                        }
+                                    }
+                                    if (!pickedWallColor && iCnt > 0)
+                                    {
+                                        var vc0 = unpacked.ColorsRgba[unpacked.CwBldgRelativeIndices[srcICursor]];
+                                        baseWallPal = (int)MathF.Round(vc0.Y * 255f) & 31;
+                                        zoneColor = new Color(vc0.X, baseWallPal / 255f, MathF.Max(vc0.Z, 0.90f), vc0.W);
+                                    }
+                                    bool hasGeoWinOpenings = z < bldgZones.Length && bldgZones[z].HasWindowOpenings;
+
+                                    EmitIntactSegmentPatchQuads(
+                                        catalog,
+                                        destruction!,
+                                        recipe,
+                                        bh.BuildingId,
+                                        (byte)z,
+                                        zoneData,
+                                        segHasDecomp,
+                                        zoneColor,
+                                        baseWallPal,
+                                        hasGeoWinOpenings,
+                                        patchPos!,
+                                        patchNorm!,
+                                        patchUv!,
+                                        patchCol!,
+                                        patchIdx!);
+                                }
                             }
                         }
                     }
@@ -996,7 +1065,62 @@ public partial class WorldCityRenderer : Node3D
         }
     }
 
+    private static void EmitIntactFloorSlabQuadPatches(
+        SionCityDestructionState destruction,
+        ushort buildingId,
+        byte zoneIndex,
+        in CgaZoneMeta slabZone,
+        Color slabColor,
+        List<Vector3> outPos,
+        List<Vector3> outNorm,
+        List<Vector2> outUv,
+        List<Color> outCol,
+        List<int> outIdx)
+    {
+        for (byte q = 0; q < 4; q++)
+        {
+            var qKey = new WallCellKey(buildingId, zoneIndex, q, 0, 0, (byte)ConstructiveMemberKind.FloorSlabQuadrant);
+            if (destruction.TryGetWallCellState(in qKey, out _))
+            {
+                continue;
+            }
+            ConstructiveGeometryKernel.GetFloorSlabQuadBounds(in slabZone, q, out var qMin, out var qMax);
+            float x0 = qMin.X, y0 = qMin.Y, z0 = qMin.Z;
+            float x1 = qMax.X, y1 = qMax.Y, z1 = qMax.Z;
+            if (x1 - x0 < 0.05f || z1 - z0 < 0.05f) continue;
+
+            var p000 = new Vector3(x0, y0, z0);
+            var p100 = new Vector3(x1, y0, z0);
+            var p101 = new Vector3(x1, y0, z1);
+            var p001 = new Vector3(x0, y0, z1);
+            var p010 = new Vector3(x0, y1, z0);
+            var p110 = new Vector3(x1, y1, z0);
+            var p111 = new Vector3(x1, y1, z1);
+            var p011 = new Vector3(x0, y1, z1);
+
+            static void Quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Vector3 n, Color col,
+                List<Vector3> op, List<Vector3> on, List<Vector2> ou, List<Color> oc, List<int> oi)
+            {
+                int idx = op.Count;
+                op.Add(a); op.Add(b); op.Add(c); op.Add(d);
+                on.Add(n); on.Add(n); on.Add(n); on.Add(n);
+                ou.Add(new Vector2(0, 0)); ou.Add(new Vector2(1, 0)); ou.Add(new Vector2(1, 1)); ou.Add(new Vector2(0, 1));
+                oc.Add(col); oc.Add(col); oc.Add(col); oc.Add(col);
+                oi.Add(idx); oi.Add(idx + 2); oi.Add(idx + 1);
+                oi.Add(idx); oi.Add(idx + 3); oi.Add(idx + 2);
+            }
+
+            Quad(p010, p110, p111, p011, Vector3.Up, slabColor, outPos, outNorm, outUv, outCol, outIdx);
+            Quad(p001, p101, p100, p000, Vector3.Down, slabColor, outPos, outNorm, outUv, outCol, outIdx);
+            Quad(p000, p100, p110, p010, Vector3.Forward, slabColor, outPos, outNorm, outUv, outCol, outIdx);
+            Quad(p101, p001, p011, p111, Vector3.Back, slabColor, outPos, outNorm, outUv, outCol, outIdx);
+            Quad(p001, p000, p010, p011, Vector3.Left, slabColor, outPos, outNorm, outUv, outCol, outIdx);
+            Quad(p100, p101, p111, p110, Vector3.Right, slabColor, outPos, outNorm, outUv, outCol, outIdx);
+        }
+    }
+
     private static void EmitIntactSegmentPatchQuads(
+        SionCityCatalog catalog,
         SionCityDestructionState destruction,
         WallAssemblyRecipe recipe,
         ushort buildingId,
@@ -1004,6 +1128,8 @@ public partial class WorldCityRenderer : Node3D
         SionCityCatalog.FortressWallZoneData zoneData,
         ReadOnlySpan<bool> segHasDecomp,
         Color zoneColor,
+        int baseWallPal,
+        bool hasGeoWinOpenings,
         List<Vector3> outPos,
         List<Vector3> outNorm,
         List<Vector2> outUv,
@@ -1011,6 +1137,7 @@ public partial class WorldCityRenderer : Node3D
         List<int> outIdx)
     {
         var segments = zoneData.Segments;
+        var topo = catalog.GetConstructiveTopology(buildingId);
         float cw = recipe.CellWidthM;
         float ch = recipe.CellHeightM;
         Span<System.Numerics.Vector2> cellPoly = stackalloc System.Numerics.Vector2[8];
@@ -1024,50 +1151,89 @@ public partial class WorldCityRenderer : Node3D
             }
 
             ref readonly var seg = ref segments[si];
-            seg.GetCellRange(cw, ch, out short uMinCell, out short uMaxCell, out short vMinCell, out short vMaxCell);
+            var prof = catalog.ConstructiveProfiles[zoneData.ProfileIndices[si]];
+            bool hasWinOvr = topo.TryGetWinOverride(zoneIndex, (byte)si, out _);
+            var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr);
+            grid.GetCellRange(in seg, out short uMinCell, out short uMaxCell, out short vMinCell, out short vMaxCell);
+
+            bool emitProcWinOuter = !hasGeoWinOpenings && prof.ProcWinCols > 0 && baseWallPal >= 2 && baseWallPal <= 6;
+            Color outerFaceColor = emitProcWinOuter
+                ? new Color(zoneColor.R, (baseWallPal + 32 * prof.ProcWinCols) / 255f, MathF.Max(zoneColor.B, 0.90f), zoneColor.A)
+                : zoneColor;
+            float segSpanU = MathF.Max(0.1f, seg.UMax - seg.UMin);
+
+            bool peerMinDecomp = zoneData.AreAllQuoinPeersDecomposedMin(si, destruction, buildingId, zoneIndex);
+            bool peerMaxDecomp = zoneData.AreAllQuoinPeersDecomposedMax(si, destruction, buildingId, zoneIndex);
 
             var nOut = new Vector3(seg.N_Out.X, seg.N_Out.Y, seg.N_Out.Z);
             var nIn = -nOut;
             var tU = new Vector3(seg.T_U.X, seg.T_U.Y, seg.T_U.Z);
             float negThick = -seg.WallThicknessM;
 
-            bool IsCellIntact(in WallBaySegment s, short nCu, short nCv, Span<System.Numerics.Vector2> scratch)
+            bool IsCellIntact(in WallBaySegment s, short nCu, short nCv, Span<System.Numerics.Vector2> scratch, bool qMinAct, bool qMaxAct)
             {
                 if (nCu < uMinCell || nCu > uMaxCell || nCv < vMinCell || nCv > vMaxCell)
                 {
                     return false;
                 }
-                float ny0 = MathF.Max(nCv * ch, s.YBot);
-                float ny1 = MathF.Min((nCv + 1) * ch, s.YTop);
+                grid.GetCellBoundsY(in s, nCv, out float ny0, out float ny1);
                 if (ny1 - ny0 < 0.02f)
                 {
                     return false;
                 }
-                if (SionCityCatalog.TryGetIntactCellCrossSection(in s, nCu, cw, scratch) < 3)
+                grid.GetCellBoundsU(nCu, out float nu0, out float nu1);
+                int nIntChk = ConstructiveGeometryKernel.GetIntactCellUIntervals(in s, nu0, nu1, qMinAct, qMaxAct, out var ci0, out var ci1);
+                bool hasAnyPoly = false;
+                for (int ii = 0; ii < nIntChk; ii++)
+                {
+                    var iv = ii == 0 ? ci0 : ci1;
+                    if (ConstructiveGeometryKernel.TryGetIntactCellCrossSectionForUInterval(in s, iv.X, iv.Y, scratch) >= 3)
+                    {
+                        hasAnyPoly = true;
+                        break;
+                    }
+                }
+                if (!hasAnyPoly)
                 {
                     return false;
                 }
-                return !destruction.DecomposedWallCells.ContainsKey(new WallCellKey(buildingId, zoneIndex, (byte)si, nCu, nCv));
+                return !destruction.DecomposedWallCells.ContainsKey(new WallCellKey(buildingId, zoneIndex, (byte)si, nCu, nCv)) &&
+                       !destruction.DecomposedWallCells.ContainsKey(new WallCellKey(buildingId, zoneIndex, (byte)si, nCu, nCv, (byte)ConstructiveMemberKind.FramedWindowUnit));
             }
 
             for (short cv = vMinCell; cv <= vMaxCell; cv++)
             {
-                float y0 = MathF.Max(cv * ch, seg.YBot);
-                float y1 = MathF.Min((cv + 1) * ch, seg.YTop);
+                grid.GetCellBoundsY(in seg, cv, out float y0, out float y1);
                 if (y1 - y0 < 0.02f)
                 {
                     continue;
                 }
 
+                grid.GetCellBoundsY(in seg, (short)(cv - 1), out float yBelow0, out float yBelow1);
+                grid.GetCellBoundsY(in seg, (short)(cv + 1), out float yAbove0, out float yAbove1);
+                bool quoinMinActive = zoneData.HasAnyActiveQuoinMin(si, destruction, buildingId, y0, y1);
+                bool quoinMaxActive = zoneData.HasAnyActiveQuoinMax(si, destruction, buildingId, y0, y1);
+                bool quoinMinBelow = (yBelow1 - yBelow0 >= 0.02f) && zoneData.HasAnyActiveQuoinMin(si, destruction, buildingId, yBelow0, yBelow1);
+                bool quoinMaxBelow = (yBelow1 - yBelow0 >= 0.02f) && zoneData.HasAnyActiveQuoinMax(si, destruction, buildingId, yBelow0, yBelow1);
+                bool quoinMinAbove = (yAbove1 - yAbove0 >= 0.02f) && zoneData.HasAnyActiveQuoinMin(si, destruction, buildingId, yAbove0, yAbove1);
+                bool quoinMaxAbove = (yAbove1 - yAbove0 >= 0.02f) && zoneData.HasAnyActiveQuoinMax(si, destruction, buildingId, yAbove0, yAbove1);
+
                 for (short cu = uMinCell; cu <= uMaxCell; cu++)
                 {
+                    var winKey = new WallCellKey(buildingId, zoneIndex, (byte)si, cu, cv, (byte)ConstructiveMemberKind.FramedWindowUnit);
+                    if (destruction.TryGetWallCellState(in winKey, out _))
+                    {
+                        continue;
+                    }
+
                     var cellKey = new WallCellKey(buildingId, zoneIndex, (byte)si, cu, cv);
                     if (destruction.TryGetWallCellState(in cellKey, out var decompCell))
                     {
                         // Closing solid miter-end cap sub-segments for any breached cell overlapping an intact neighbor's seam
+                        // (NEVER suppress an intact peer wall's miter cap!)
                         if (decompCell!.MissingCount > 0)
                         {
-                            if (zoneData.ShouldEmitMiterCapMin(si, segHasDecomp) &&
+                            if (zoneData.ShouldEmitMiterCapMin(si, segHasDecomp, peerMinDecomp) &&
                                 SionCityCatalog.TryGetBreachedMiterCapSpan(in seg, isMaxEnd: false, cu, cw, out var minA, out var minB))
                             {
                                 var vA0 = ToGd(seg.LocalToWorld(minA.X, y0, minA.Y));
@@ -1084,7 +1250,7 @@ public partial class WorldCityRenderer : Node3D
                                     AddPatchQuad(vA0, vB0, vB1, vA1, nCap, zoneColor, 0f, chordLen, y0, y1, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
                                 }
                             }
-                            if (zoneData.ShouldEmitMiterCapMax(si, segHasDecomp) &&
+                            if (zoneData.ShouldEmitMiterCapMax(si, segHasDecomp, peerMaxDecomp) &&
                                 SionCityCatalog.TryGetBreachedMiterCapSpan(in seg, isMaxEnd: true, cu, cw, out var maxA, out var maxB))
                             {
                                 var vA0 = ToGd(seg.LocalToWorld(maxA.X, y0, maxA.Y));
@@ -1105,87 +1271,110 @@ public partial class WorldCityRenderer : Node3D
                         continue;
                     }
 
-                    // Exact trapezoidal/wedge intact cell prism (100% shared geometry with Box3D & Core raycast)
-                    int polyCount = SionCityCatalog.TryGetIntactCellCrossSection(in seg, cu, cw, cellPoly);
-                    if (polyCount < 3)
+                    // Exact trapezoidal/wedge intact cell prism(s) (100% shared geometry with Box3D & Core raycast),
+                    // subtracting ONLY active quoin bands [UMin..UMin+0.62] / [UMax-0.62..UMax] so inner miter wedges stay intact.
+                    grid.GetCellBoundsU(cu, out float cellU0, out float cellU1);
+                    int nInt = ConstructiveGeometryKernel.GetIntactCellUIntervals(
+                        in seg, cellU0, cellU1, quoinMinActive, quoinMaxActive, out var int0, out var int1);
+                    if (nInt == 0)
                     {
                         continue;
                     }
 
-                    float cellU0 = cu * cw;
-                    float cellU1 = cellU0 + cw;
-                    bool leftIntact = IsCellIntact(in seg, (short)(cu - 1), cv, checkPoly);
-                    bool rightIntact = IsCellIntact(in seg, (short)(cu + 1), cv, checkPoly);
+                    bool leftIntact = IsCellIntact(in seg, (short)(cu - 1), cv, checkPoly, quoinMinActive, quoinMaxActive);
+                    bool rightIntact = IsCellIntact(in seg, (short)(cu + 1), cv, checkPoly, quoinMinActive, quoinMaxActive);
 
-                    for (int ei = 0; ei < polyCount; ei++)
+                    for (int ii = 0; ii < nInt; ii++)
                     {
-                        var a = cellPoly[ei];
-                        var b = cellPoly[(ei + 1) % polyCount];
-                        // Skip internal vertical faces shared between two adjacent intact cells
-                        if (leftIntact && MathF.Abs(a.X - cellU0) < 1e-4f && MathF.Abs(b.X - cellU0) < 1e-4f)
-                        {
-                            continue;
-                        }
-                        if (rightIntact && MathF.Abs(a.X - cellU1) < 1e-4f && MathF.Abs(b.X - cellU1) < 1e-4f)
+                        var iv = ii == 0 ? int0 : int1;
+                        int polyCount = ConstructiveGeometryKernel.TryGetIntactCellCrossSectionForUInterval(in seg, iv.X, iv.Y, cellPoly);
+                        if (polyCount < 3)
                         {
                             continue;
                         }
 
-                        var vA0 = ToGd(seg.LocalToWorld(a.X, y0, a.Y));
-                        var vB0 = ToGd(seg.LocalToWorld(b.X, y0, b.Y));
-                        var vB1 = ToGd(seg.LocalToWorld(b.X, y1, b.Y));
-                        var vA1 = ToGd(seg.LocalToWorld(a.X, y1, a.Y));
-                        var chord = vA0 - vB0;
-                        float edgeLen = chord.Length();
-                        if (edgeLen < 0.01f)
+                        for (int ei = 0; ei < polyCount; ei++)
                         {
-                            continue;
-                        }
-
-                        bool isOuter = MathF.Abs(a.Y) < 1e-4f && MathF.Abs(b.Y) < 1e-4f;
-                        bool isInner = MathF.Abs(a.Y - negThick) < 1e-4f && MathF.Abs(b.Y - negThick) < 1e-4f;
-                        Vector3 nSide;
-                        float uvU0, uvU1;
-                        if (isOuter)
-                        {
-                            nSide = nOut;
-                            uvU0 = b.X;
-                            uvU1 = a.X;
-                        }
-                        else if (isInner)
-                        {
-                            nSide = nIn;
-                            uvU0 = b.X;
-                            uvU1 = a.X;
-                        }
-                        else
-                        {
-                            // Outward normal for CCW (u, d) edge A -> B is (dd, -du) in local (T_U, N_Out)
-                            float du = b.X - a.X;
-                            float dd = b.Y - a.Y;
-                            var rawN = tU * dd - nOut * du;
-                            if (rawN.LengthSquared() < 1e-8f)
+                            var a = cellPoly[ei];
+                            var b = cellPoly[(ei + 1) % polyCount];
+                            // Skip internal vertical faces shared between two adjacent intact cells (never skip quoin-clipped end caps!)
+                            if (leftIntact && MathF.Abs(a.X - cellU0) < 1e-4f && MathF.Abs(b.X - cellU0) < 1e-4f)
                             {
                                 continue;
                             }
-                            nSide = rawN.Normalized();
-                            uvU0 = 0f;
-                            uvU1 = edgeLen;
+                            if (rightIntact && MathF.Abs(a.X - cellU1) < 1e-4f && MathF.Abs(b.X - cellU1) < 1e-4f)
+                            {
+                                continue;
+                            }
+
+                            var vA0 = ToGd(seg.LocalToWorld(a.X, y0, a.Y));
+                            var vB0 = ToGd(seg.LocalToWorld(b.X, y0, b.Y));
+                            var vB1 = ToGd(seg.LocalToWorld(b.X, y1, b.Y));
+                            var vA1 = ToGd(seg.LocalToWorld(a.X, y1, a.Y));
+                            var chord = vA0 - vB0;
+                            float edgeLen = chord.Length();
+                            if (edgeLen < 0.01f)
+                            {
+                                continue;
+                            }
+
+                            bool isOuter = MathF.Abs(a.Y) < 1e-4f && MathF.Abs(b.Y) < 1e-4f;
+                            bool isInner = MathF.Abs(a.Y - negThick) < 1e-4f && MathF.Abs(b.Y - negThick) < 1e-4f;
+                            if (isOuter && emitProcWinOuter)
+                            {
+                                float uNorm0 = Math.Clamp((b.X - seg.UMin) / segSpanU, 0f, 1f);
+                                float uNorm1 = Math.Clamp((a.X - seg.UMin) / segSpanU, 0f, 1f);
+                                float vLoc0 = MathF.Max(0f, y0 - seg.YBot);
+                                float vLoc1 = MathF.Max(0f, y1 - seg.YBot);
+                                AddPatchQuadRawUv(vB0, vA0, vA1, vB1, nOut, outerFaceColor, uNorm0, uNorm1, vLoc0, vLoc1, outPos, outNorm, outUv, outCol, outIdx);
+                                continue;
+                            }
+
+                            Vector3 nSide;
+                            float uvU0, uvU1;
+                            if (isOuter)
+                            {
+                                nSide = nOut;
+                                uvU0 = b.X;
+                                uvU1 = a.X;
+                            }
+                            else if (isInner)
+                            {
+                                nSide = nIn;
+                                uvU0 = b.X;
+                                uvU1 = a.X;
+                            }
+                            else
+                            {
+                                // Outward normal for CCW (u, d) edge A -> B is (dd, -du) in local (T_U, N_Out)
+                                float du = b.X - a.X;
+                                float dd = b.Y - a.Y;
+                                var rawN = tU * dd - nOut * du;
+                                if (rawN.LengthSquared() < 1e-8f)
+                                {
+                                    continue;
+                                }
+                                nSide = rawN.Normalized();
+                                uvU0 = 0f;
+                                uvU1 = edgeLen;
+                            }
+
+                            AddPatchQuad(vB0, vA0, vA1, vB1, nSide, zoneColor, uvU0, uvU1, y0, y1, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
                         }
 
-                        AddPatchQuad(vB0, vA0, vA1, vB1, nSide, zoneColor, uvU0, uvU1, y0, y1, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
-                    }
+                        // Exposed -y Bottom Cap (only when cv - 1 is breached, outside segment, or quoin-clipped differently)
+                        if (!IsCellIntact(in seg, cu, (short)(cv - 1), checkPoly, quoinMinBelow, quoinMaxBelow) ||
+                            quoinMinBelow != quoinMinActive || quoinMaxBelow != quoinMaxActive)
+                        {
+                            AddPatchPolyCap(in seg, cellPoly, polyCount, y0, isTop: false, zoneColor, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
+                        }
 
-                    // Exposed -y Bottom Cap (only when cv - 1 is breached or outside segment)
-                    if (!IsCellIntact(in seg, cu, (short)(cv - 1), checkPoly))
-                    {
-                        AddPatchPolyCap(in seg, cellPoly, polyCount, y0, isTop: false, zoneColor, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
-                    }
-
-                    // Exposed +y Top Cap (only when cv + 1 is breached or outside segment)
-                    if (!IsCellIntact(in seg, cu, (short)(cv + 1), checkPoly))
-                    {
-                        AddPatchPolyCap(in seg, cellPoly, polyCount, y1, isTop: true, zoneColor, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
+                        // Exposed +y Top Cap (only when cv + 1 is breached, outside segment, or quoin-clipped differently)
+                        if (!IsCellIntact(in seg, cu, (short)(cv + 1), checkPoly, quoinMinAbove, quoinMaxAbove) ||
+                            quoinMinAbove != quoinMinActive || quoinMaxAbove != quoinMaxActive)
+                        {
+                            AddPatchPolyCap(in seg, cellPoly, polyCount, y1, isTop: true, zoneColor, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
+                        }
                     }
                 }
             }
@@ -1241,6 +1430,13 @@ public partial class WorldCityRenderer : Node3D
             Vector3 p00, Vector3 p10, Vector3 p11, Vector3 p01,
             Vector3 n, Color col,
             float u0, float u1, float y0, float y1, float cw, float ch,
+            List<Vector3> outPos, List<Vector3> outNorm, List<Vector2> outUv, List<Color> outCol, List<int> outIdx) =>
+            AddPatchQuadRawUv(p00, p10, p11, p01, n, col, u0 / cw, u1 / cw, -y0 / ch, -y1 / ch, outPos, outNorm, outUv, outCol, outIdx);
+
+        static void AddPatchQuadRawUv(
+            Vector3 p00, Vector3 p10, Vector3 p11, Vector3 p01,
+            Vector3 n, Color col,
+            float uvX0, float uvX1, float uvY0, float uvY1,
             List<Vector3> outPos, List<Vector3> outNorm, List<Vector2> outUv, List<Color> outCol, List<int> outIdx)
         {
             bool tri1Valid = (p11 - p00).Cross(p10 - p00).LengthSquared() > 1e-10f;
@@ -1259,10 +1455,10 @@ public partial class WorldCityRenderer : Node3D
             outNorm.Add(n);
             outNorm.Add(n);
             outNorm.Add(n);
-            outUv.Add(new Vector2(u0 / cw, -y0 / ch));
-            outUv.Add(new Vector2(u1 / cw, -y0 / ch));
-            outUv.Add(new Vector2(u1 / cw, -y1 / ch));
-            outUv.Add(new Vector2(u0 / cw, -y1 / ch));
+            outUv.Add(new Vector2(uvX0, uvY0));
+            outUv.Add(new Vector2(uvX1, uvY0));
+            outUv.Add(new Vector2(uvX1, uvY1));
+            outUv.Add(new Vector2(uvX0, uvY1));
             outCol.Add(col);
             outCol.Add(col);
             outCol.Add(col);

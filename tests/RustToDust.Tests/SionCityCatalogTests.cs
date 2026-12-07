@@ -377,15 +377,34 @@ namespace RustToDust.Tests
             Assert.Throws<InvalidDataException>(() => SionCityCatalog.ParseCatalogBytes(sion.DirectoryPath, badHash));
 
             // Synthetic uncompressed RCGB with ZoneCount = 65 and ZoneCount = 200
+            // Legacy RCGB v1 header MUST be rejected cleanly with InvalidDataException
+            {
+                byte[] v1Body = new byte[64 + 44 + 4];
+                BinaryPrimitives.WriteUInt16LittleEndian(v1Body.AsSpan(0, 2), 0);
+                v1Body[7] = 1;
+                byte[] v1Rcgb = new byte[64 + v1Body.Length];
+                v1Rcgb[0] = (byte)'R'; v1Rcgb[1] = (byte)'C'; v1Rcgb[2] = (byte)'G'; v1Rcgb[3] = (byte)'B';
+                BinaryPrimitives.WriteUInt32LittleEndian(v1Rcgb.AsSpan(4, 4), 1);
+                BinaryPrimitives.WriteUInt32LittleEndian(v1Rcgb.AsSpan(8, 4), 1);
+                BinaryPrimitives.WriteUInt32LittleEndian(v1Rcgb.AsSpan(12, 4), 1);
+                BinaryPrimitives.WriteUInt32LittleEndian(v1Rcgb.AsSpan(16, 4), 16);
+                BinaryPrimitives.WriteSingleLittleEndian(v1Rcgb.AsSpan(20, 4), 192f);
+                SHA256.HashData(v1Body, v1Rcgb.AsSpan(24, 32));
+                BinaryPrimitives.WriteUInt32LittleEndian(v1Rcgb.AsSpan(56, 4), 0);
+                BinaryPrimitives.WriteUInt32LittleEndian(v1Rcgb.AsSpan(60, 4), (uint)v1Body.Length);
+                v1Body.CopyTo(v1Rcgb, 64);
+                Assert.Throws<InvalidDataException>(() => SionCityCatalog.ParseCatalogBytes(sion.DirectoryPath, v1Rcgb));
+            }
+
             foreach (byte badZoneCount in new byte[] { 65, 200 })
             {
-                byte[] body = new byte[64 + 44 + 4];
+                byte[] body = new byte[64 + 44 + 4 + 20];
                 BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(0, 2), 0);
                 body[7] = badZoneCount;
                 BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(8, 4), 0);
                 byte[] badRcgb = new byte[64 + body.Length];
                 badRcgb[0] = (byte)'R'; badRcgb[1] = (byte)'C'; badRcgb[2] = (byte)'G'; badRcgb[3] = (byte)'B';
-                BinaryPrimitives.WriteUInt32LittleEndian(badRcgb.AsSpan(4, 4), 1);
+                BinaryPrimitives.WriteUInt32LittleEndian(badRcgb.AsSpan(4, 4), SionCityCatalog.ExpectedRcgbVersion);
                 BinaryPrimitives.WriteUInt32LittleEndian(badRcgb.AsSpan(8, 4), 1);
                 BinaryPrimitives.WriteUInt32LittleEndian(badRcgb.AsSpan(12, 4), 1);
                 BinaryPrimitives.WriteUInt32LittleEndian(badRcgb.AsSpan(16, 4), 16);

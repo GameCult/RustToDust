@@ -2752,6 +2752,31 @@ def bake_cga_city(
     raw_max_y_by_bid: dict[int, float] = {}
 
     lidar_constraints = mine_swisssurface3d.ensure_landmark_constraints(cache_dir)
+    if cache_dir is not None:
+        c6_npz_path = cache_dir / "swisssurface3d" / "building_class6_constraints.npz"
+        if c6_npz_path.exists():
+            try:
+                c6_npz = np.load(c6_npz_path, allow_pickle=False)
+                per_bldg_c6: dict = {}
+                c6_uuids = c6_npz["uuids"]
+                c6_bids = c6_npz["building_ids"]
+                c6_super = c6_npz["superstructure_cells"]
+                c6_flat = c6_npz["flatness_ratio"]
+                c6_p95 = c6_npz["c6_p95_y"]
+                for i_c6 in range(len(c6_bids)):
+                    rec_c6 = (int(c6_super[i_c6]), float(c6_flat[i_c6]), float(c6_p95[i_c6]))
+                    u_str = str(c6_uuids[i_c6]).strip().upper()
+                    if u_str:
+                        per_bldg_c6[u_str] = rec_c6
+                    bid_str = str(c6_bids[i_c6]).strip()
+                    if bid_str:
+                        per_bldg_c6[bid_str] = rec_c6
+                        if bid_str.isdigit():
+                            per_bldg_c6[int(bid_str)] = rec_c6
+                lidar_constraints["per_building_c6"] = per_bldg_c6
+                print(f"[Sion CGA] Loaded {len(c6_bids):,} LiDAR Class 6 building constraints from {c6_npz_path.name}")
+            except Exception as exc:
+                print(f"[Sion CGA] Warning: failed to read {c6_npz_path}: {exc}")
 
     for bldg_id, (_sk, u, attrs, w_faces_enz, r_faces_enz, fl_faces_enz, s_faces_enz) in enumerate(filtered):
         all_enz = np.vstack(w_faces_enz + r_faces_enz + fl_faces_enz)
@@ -3056,6 +3081,7 @@ def main() -> None:
         all_records = _read_swissbuildings_records(gdb_paths, e0, n0, e1, n1)
         fingerprint, cga_tiles, raw_roof_b64 = bake_cga_city(all_records, hm, out_dir, tiles_dir, cE, cN, base_elev, e0, n0, e1, n1, cache_dir=cache_dir)
         existing_meta["cgaCatalogFile"] = "buildings_cga.bin"
+        existing_meta["cgaCatalogVersion"] = cga_builder.RCGB_VERSION
         existing_meta["cgaAssetFingerprint"] = f"rcga:{fingerprint}"
         existing_meta["cgaRawRoofYB64"] = raw_roof_b64
         existing_meta["cgaTileGrid"] = TILE_GRID

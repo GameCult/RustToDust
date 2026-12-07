@@ -54,6 +54,7 @@ namespace RustToDust.Core
         Exterior = 1 << 2,
         OverpassDeck = 1 << 3,
         ElevatedSpan = 1 << 4,
+        HasSuperstructure = 1 << 5,
     }
 
     public readonly record struct CgaZoneMeta(
@@ -72,6 +73,7 @@ namespace RustToDust.Core
         public bool IsExterior => (Flags & CgaZoneFlags.Exterior) != 0;
         public bool IsOverpassDeck => (Flags & CgaZoneFlags.OverpassDeck) != 0;
         public bool IsElevatedSpan => (Flags & CgaZoneFlags.ElevatedSpan) != 0;
+        public bool HasSuperstructure => (Flags & CgaZoneFlags.HasSuperstructure) != 0;
     }
 
     public readonly record struct CgaBuildingMeta(
@@ -507,11 +509,14 @@ namespace RustToDust.Core
         public const int TileCount = TileGrid * TileGrid;
         public const float TileSizeMeters = 192f;
         public const float UvScale = 1f / 1024f;
+        public const uint ExpectedRcgbVersion = 2u;
 
         private readonly string _sionDirectory;
         private readonly CgaBuildingMeta[] _buildings;
         private readonly CgaZoneMeta[] _zones;
         private readonly int[][] _tileBuildingIndices;
+        private readonly ConstructiveWallProfile[] _constructiveProfiles;
+        private readonly ConstructiveBuildingTopology[] _constructiveTopologies;
         private readonly object _tileLock = new();
         private readonly RcgaTileGeometry?[] _tileCache = new RcgaTileGeometry?[TileCount];
         private readonly object _segLock = new();
@@ -522,18 +527,28 @@ namespace RustToDust.Core
             string assetFingerprint,
             CgaBuildingMeta[] buildings,
             CgaZoneMeta[] zones,
-            int[][] tileBuildingIndices)
+            int[][] tileBuildingIndices,
+            ConstructiveWallProfile[] constructiveProfiles,
+            ConstructiveBuildingTopology[] constructiveTopologies)
         {
             _sionDirectory = sionDirectory;
             AssetFingerprint = assetFingerprint;
             _buildings = buildings;
             _zones = zones;
             _tileBuildingIndices = tileBuildingIndices;
+            _constructiveProfiles = constructiveProfiles;
+            _constructiveTopologies = constructiveTopologies;
         }
 
         public string AssetFingerprint { get; }
         public IReadOnlyList<CgaBuildingMeta> Buildings => _buildings;
         public IReadOnlyList<CgaZoneMeta> Zones => _zones;
+        public IReadOnlyList<ConstructiveWallProfile> ConstructiveProfiles => _constructiveProfiles;
+
+        public ConstructiveBuildingTopology GetConstructiveTopology(ushort buildingId) =>
+            buildingId < _constructiveTopologies.Length
+                ? _constructiveTopologies[buildingId]
+                : ConstructiveBuildingTopology.Empty;
 
         public ReadOnlySpan<CgaZoneMeta> GetZonesForBuilding(ushort buildingId)
         {
@@ -571,9 +586,9 @@ namespace RustToDust.Core
             }
 
             uint version = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(4, 4));
-            if (version != 1)
+            if (version != ExpectedRcgbVersion)
             {
-                throw new InvalidDataException($"Unsupported RCGB version {version} in '{sourceName}'.");
+                throw new InvalidDataException($"Unsupported RCGB version {version} (expected {ExpectedRcgbVersion}) in '{sourceName}'.");
             }
 
             uint bldgCountU = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(8, 4));
@@ -744,7 +759,272 @@ namespace RustToDust.Core
                 tileArrays[i] = tileLists[i].Count == 0 ? Array.Empty<int>() : tileLists[i].ToArray();
             }
 
-            return new SionCityCatalog(sionDirectory, fingerprint, buildings, zones, tileArrays);
+            // Parse RCGB v2 Constructive Grammar section (after tileHashBlob)
+            int cOff = strTableOffset + 4 + strBytesLen;
+            if (cOff + 4 > body.Length)
+            {
+                throw new InvalidDataException($"RCGB v2 truncated before tileHashCount in '{sourceName}'.");
+            }
+            uint tileHashCount = BinaryPrimitives.ReadUInt32LittleEndian(bSpan.Slice(cOff, 4));
+            cOff += 4;
+            long tileHashBytes = (long)tileHashCount * 32L;
+            if (tileHashBytes < 0 || cOff + tileHashBytes + 16L > body.Length)
+            {
+                throw new InvalidDataException($"RCGB v2 truncated in tileHashBlob/grammar header in '{sourceName}'.");
+            }
+            cOff += (int)tileHashBytes;
+
+            uint profileCountU = BinaryPrimitives.ReadUInt32LittleEndian(bSpan.Slice(cOff, 4));
+            cOff += 4;
+            if (profileCountU > 65536u || cOff + (long)profileCountU * 34L > body.Length)
+            {
+                throw new InvalidDataException($"RCGB v2 invalid profileCount={profileCountU} in '{sourceName}'.");
+            }
+            var profiles = new ConstructiveWallProfile[profileCountU];
+            for (int i = 0; i < profiles.Length; i++)
+            {
+                float outAx = BinaryPrimitives.ReadSingleLittleEndian(bSpan.Slice(cOff + 0, 4));
+                float outAz = BinaryPrimitives.ReadSingleLittleEndian(bSpan.Slice(cOff + 4, 4));
+                float outBx = BinaryPrimitives.ReadSingleLittleEndian(bSpan.Slice(cOff + 8, 4));
+                float outBz = BinaryPrimitives.ReadSingleLittleEndian(bSpan.Slice(cOff + 12, 4));
+                float uMinInD = BinaryPrimitives.ReadSingleLittleEndian(bSpan.Slice(cOff + 16, 4));
+                float uMaxInD = BinaryPrimitives.ReadSingleLittleEndian(bSpan.Slice(cOff + 20, 4));
+                float wallThick = BinaryPrimitives.ReadSingleLittleEndian(bSpan.Slice(cOff + 24, 4));
+                ushort cornerMinId = BinaryPrimitives.ReadUInt16LittleEndian(bSpan.Slice(cOff + 28, 2));
+                ushort cornerMaxId = BinaryPrimitives.ReadUInt16LittleEndian(bSpan.Slice(cOff + 30, 2));
+                byte procWinCols = bSpan[cOff + 32];
+                var sFlags = (ConstructiveStructuralFlags)bSpan[cOff + 33];
+                cOff += 34;
+
+                float dx = outBx - outAx;
+                float dz = outBz - outAz;
+                if (!float.IsFinite(outAx) || !float.IsFinite(outAz) ||
+                    !float.IsFinite(outBx) || !float.IsFinite(outBz) ||
+                    !float.IsFinite(uMinInD) || !float.IsFinite(uMaxInD) ||
+                    !float.IsFinite(wallThick) || wallThick < 0.15f ||
+                    dx * dx + dz * dz < 1e-6f)
+                {
+                    throw new InvalidDataException($"RCGB v2 invalid wall profile {i} (thick={wallThick}) in '{sourceName}'.");
+                }
+                profiles[i] = new ConstructiveWallProfile(
+                    outAx, outAz, outBx, outBz, uMinInD, uMaxInD, wallThick,
+                    cornerMinId, cornerMaxId, procWinCols, sFlags);
+            }
+
+            if (cOff + 4 > body.Length)
+            {
+                throw new InvalidDataException($"RCGB v2 truncated before segRefCount in '{sourceName}'.");
+            }
+            uint segRefCountU = BinaryPrimitives.ReadUInt32LittleEndian(bSpan.Slice(cOff, 4));
+            cOff += 4;
+            if (segRefCountU > 2_000_000u || cOff + (long)segRefCountU * 16L > body.Length)
+            {
+                throw new InvalidDataException($"RCGB v2 invalid segRefCount={segRefCountU} in '{sourceName}'.");
+            }
+            var segRefsByBldg = new List<ConstructiveZoneSegRef>?[bldgCount];
+            for (int i = 0; i < (int)segRefCountU; i++)
+            {
+                ushort bid = BinaryPrimitives.ReadUInt16LittleEndian(bSpan.Slice(cOff + 0, 2));
+                byte zIdx = bSpan[cOff + 2];
+                byte sIdx = bSpan[cOff + 3];
+                ushort profIdx = BinaryPrimitives.ReadUInt16LittleEndian(bSpan.Slice(cOff + 4, 2));
+                byte winOvrIdx = bSpan[cOff + 6];
+                var sFlags = (ConstructiveStructuralFlags)bSpan[cOff + 7];
+                float yBot = BinaryPrimitives.ReadSingleLittleEndian(bSpan.Slice(cOff + 8, 4));
+                float yTop = BinaryPrimitives.ReadSingleLittleEndian(bSpan.Slice(cOff + 12, 4));
+                cOff += 16;
+
+                if (bid >= bldgCount || zIdx >= buildings[bid].ZoneCount || profIdx >= profiles.Length ||
+                    !float.IsFinite(yBot) || !float.IsFinite(yTop) || yTop <= yBot)
+                {
+                    throw new InvalidDataException($"RCGB v2 invalid segRef {i} (bid={bid}, z={zIdx}, prof={profIdx}) in '{sourceName}'.");
+                }
+                segRefsByBldg[bid] ??= new List<ConstructiveZoneSegRef>(8);
+                segRefsByBldg[bid]!.Add(new ConstructiveZoneSegRef(bid, zIdx, sIdx, profIdx, winOvrIdx, sFlags, yBot, yTop));
+            }
+
+            if (cOff + 4 > body.Length)
+            {
+                throw new InvalidDataException($"RCGB v2 truncated before winOverrideCount in '{sourceName}'.");
+            }
+            uint winOvrCountU = BinaryPrimitives.ReadUInt32LittleEndian(bSpan.Slice(cOff, 4));
+            cOff += 4;
+            if (winOvrCountU > 500_000u || cOff + (long)winOvrCountU * 24L > body.Length)
+            {
+                throw new InvalidDataException($"RCGB v2 invalid winOverrideCount={winOvrCountU} in '{sourceName}'.");
+            }
+            var winOvrsByBldg = new List<ConstructiveWinOverride>?[bldgCount];
+            for (int i = 0; i < (int)winOvrCountU; i++)
+            {
+                ushort bid = BinaryPrimitives.ReadUInt16LittleEndian(bSpan.Slice(cOff + 0, 2));
+                byte zIdx = bSpan[cOff + 2];
+                byte sIdx = bSpan[cOff + 3];
+                byte winCnt = bSpan[cOff + 4];
+                byte shutterMask = bSpan[cOff + 5];
+                ushort wFlags = BinaryPrimitives.ReadUInt16LittleEndian(bSpan.Slice(cOff + 6, 2));
+                float winW = BinaryPrimitives.ReadSingleLittleEndian(bSpan.Slice(cOff + 8, 4));
+                float winH = BinaryPrimitives.ReadSingleLittleEndian(bSpan.Slice(cOff + 12, 4));
+                float sillRelY = BinaryPrimitives.ReadSingleLittleEndian(bSpan.Slice(cOff + 16, 4));
+                float lintelH = BinaryPrimitives.ReadSingleLittleEndian(bSpan.Slice(cOff + 20, 4));
+                cOff += 24;
+
+                if (bid >= bldgCount || zIdx >= buildings[bid].ZoneCount || winCnt == 0 ||
+                    !float.IsFinite(winW) || !float.IsFinite(winH) ||
+                    !float.IsFinite(sillRelY) || !float.IsFinite(lintelH) ||
+                    winW <= 0.1f || winH <= 0.1f || sillRelY < 0f || lintelH <= 0f)
+                {
+                    throw new InvalidDataException($"RCGB v2 invalid winOverride {i} (bid={bid}) in '{sourceName}'.");
+                }
+                winOvrsByBldg[bid] ??= new List<ConstructiveWinOverride>(2);
+                winOvrsByBldg[bid]!.Add(new ConstructiveWinOverride(bid, zIdx, sIdx, winCnt, shutterMask, wFlags, winW, winH, sillRelY, lintelH));
+            }
+
+            if (cOff + 4 > body.Length)
+            {
+                throw new InvalidDataException($"RCGB v2 truncated before slabCount in '{sourceName}'.");
+            }
+            uint slabCountU = BinaryPrimitives.ReadUInt32LittleEndian(bSpan.Slice(cOff, 4));
+            cOff += 4;
+            if (slabCountU > 500_000u || cOff + (long)slabCountU * 40L > body.Length)
+            {
+                throw new InvalidDataException($"RCGB v2 invalid slabCount={slabCountU} in '{sourceName}'.");
+            }
+            var slabsByBldg = new List<ConstructiveFloorSlabMeta>?[bldgCount];
+            for (int i = 0; i < (int)slabCountU; i++)
+            {
+                ushort bid = BinaryPrimitives.ReadUInt16LittleEndian(bSpan.Slice(cOff + 0, 2));
+                byte zIdx = bSpan[cOff + 2];
+                byte qCnt = bSpan[cOff + 3];
+                float thickM = BinaryPrimitives.ReadSingleLittleEndian(bSpan.Slice(cOff + 4, 4));
+                ulong q0 = BinaryPrimitives.ReadUInt64LittleEndian(bSpan.Slice(cOff + 8, 8));
+                ulong q1 = BinaryPrimitives.ReadUInt64LittleEndian(bSpan.Slice(cOff + 16, 8));
+                ulong q2 = BinaryPrimitives.ReadUInt64LittleEndian(bSpan.Slice(cOff + 24, 8));
+                ulong q3 = BinaryPrimitives.ReadUInt64LittleEndian(bSpan.Slice(cOff + 32, 8));
+                cOff += 40;
+
+                if (bid >= bldgCount || zIdx >= buildings[bid].ZoneCount ||
+                    qCnt < 1 || qCnt > 4 ||
+                    !float.IsFinite(thickM) || thickM < 0.05f)
+                {
+                    throw new InvalidDataException($"RCGB v2 invalid floorSlab {i} (bid={bid}, qCnt={qCnt}, thick={thickM}) in '{sourceName}'.");
+                }
+                slabsByBldg[bid] ??= new List<ConstructiveFloorSlabMeta>(2);
+                slabsByBldg[bid]!.Add(new ConstructiveFloorSlabMeta(bid, zIdx, qCnt, thickM, q0, q1, q2, q3));
+            }
+
+            if (cOff != body.Length)
+            {
+                throw new InvalidDataException($"RCGB v2 body trailing bytes ({cOff} != {body.Length}) in '{sourceName}'.");
+            }
+
+            var topologies = new ConstructiveBuildingTopology[bldgCount];
+            for (int bid = 0; bid < bldgCount; bid++)
+            {
+                var sList = segRefsByBldg[bid];
+                var wList = winOvrsByBldg[bid];
+                var slList = slabsByBldg[bid];
+                if (sList is null && wList is null && slList is null)
+                {
+                    topologies[bid] = ConstructiveBuildingTopology.Empty;
+                    continue;
+                }
+                var segArr = sList is null ? Array.Empty<ConstructiveZoneSegRef>() : sList.ToArray();
+                var winArr = wList is null ? Array.Empty<ConstructiveWinOverride>() : wList.ToArray();
+                var slabArr = slList is null ? Array.Empty<ConstructiveFloorSlabMeta>() : slList.ToArray();
+                var quoins = BuildCornerQuoinNodes((ushort)bid, segArr, profiles);
+                topologies[bid] = new ConstructiveBuildingTopology((ushort)bid, segArr, winArr, slabArr, quoins);
+            }
+
+            return new SionCityCatalog(sionDirectory, fingerprint, buildings, zones, tileArrays, profiles, topologies);
+        }
+
+        private static CornerQuoinNode[] BuildCornerQuoinNodes(
+            ushort buildingId,
+            ConstructiveZoneSegRef[] segRefs,
+            ConstructiveWallProfile[] profiles)
+        {
+            if (segRefs.Length < 2)
+            {
+                return Array.Empty<CornerQuoinNode>();
+            }
+
+            List<CornerQuoinNode>? nodes = null;
+            for (int i = 0; i < segRefs.Length; i++)
+            {
+                ref readonly var srA = ref segRefs[i];
+                ref readonly var prA = ref profiles[srA.ProfileIdx];
+                var segA = ConstructiveGeometryKernel.BuildWallBaySegment(srA.SegIndex, in prA, srA.YBot, srA.YTop);
+
+                for (int endA = 0; endA < 2; endA++)
+                {
+                    ushort cidA = endA == 0 ? prA.CornerMinVertexId : prA.CornerMaxVertexId;
+                    if (cidA >= ConstructiveKitCatalog.CornerVertexUnmappedIntact)
+                    {
+                        continue;
+                    }
+
+                    for (int j = i + 1; j < segRefs.Length; j++)
+                    {
+                        ref readonly var srB = ref segRefs[j];
+                        ref readonly var prB = ref profiles[srB.ProfileIdx];
+                        int endB = -1;
+                        if (prB.CornerMinVertexId == cidA) endB = 0;
+                        else if (prB.CornerMaxVertexId == cidA) endB = 1;
+                        if (endB < 0)
+                        {
+                            continue;
+                        }
+
+                        float yBot = MathF.Max(srA.YBot, srB.YBot);
+                        float yTop = MathF.Min(srA.YTop, srB.YTop);
+                        if (yTop - yBot < 0.25f)
+                        {
+                            continue;
+                        }
+
+                        var segB = ConstructiveGeometryKernel.BuildWallBaySegment(srB.SegIndex, in prB, srB.YBot, srB.YTop);
+                        // Require an architectural corner angle (not a collinear splice)
+                        if (MathF.Abs(Vector3.Dot(segA.N_Out, segB.N_Out)) >= 0.92f)
+                        {
+                            continue;
+                        }
+
+                        nodes ??= new List<CornerQuoinNode>(16);
+                        if (nodes.Count >= ConstructiveKitCatalog.MaxCornerQuoinsPerBuilding)
+                        {
+                            break;
+                        }
+
+                        Vector3 cornerPt = endA == 0
+                            ? new Vector3(prA.OutAx, 0f, prA.OutAz)
+                            : new Vector3(prA.OutBx, 0f, prA.OutBz);
+                        Vector3 wingADir = endA == 0 ? segA.T_U : -segA.T_U;
+                        Vector3 wingBDir = endB == 0 ? segB.T_U : -segB.T_U;
+
+                        nodes.Add(new CornerQuoinNode(
+                            BuildingId: buildingId,
+                            CornerVertexId: cidA,
+                            QuoinIndex: (ushort)nodes.Count,
+                            ZoneA: srA.ZoneIndex,
+                            SegA: srA.SegIndex,
+                            AIsMaxEnd: endA == 1,
+                            ZoneB: srB.ZoneIndex,
+                            SegB: srB.SegIndex,
+                            BIsMaxEnd: endB == 1,
+                            CornerOuterXz: cornerPt,
+                            WingADir: wingADir,
+                            WingAOut: segA.N_Out,
+                            WingBDir: wingBDir,
+                            WingBOut: segB.N_Out,
+                            YBot: yBot,
+                            YTop: yTop,
+                            WingAThickM: prA.WallThickM,
+                            WingBThickM: prB.WallThickM));
+                    }
+                }
+            }
+
+            return nodes is null ? Array.Empty<CornerQuoinNode>() : nodes.ToArray();
         }
 
         public bool TryGetTileGeometry(int tx, int tz, out RcgaTileGeometry? tile)
@@ -794,54 +1074,143 @@ namespace RustToDust.Core
         {
             public static readonly FortressWallZoneData Empty = new(
                 Array.Empty<WallBaySegment>(),
+                Array.Empty<ushort>(),
                 Array.Empty<sbyte>(),
                 Array.Empty<sbyte>(),
                 Array.Empty<sbyte>(),
-                Array.Empty<sbyte>());
+                Array.Empty<sbyte>(),
+                Array.Empty<ushort>(),
+                Array.Empty<ushort>(),
+                Array.Empty<ushort[]>(),
+                Array.Empty<ushort[]>());
 
             public FortressWallZoneData(
                 WallBaySegment[] segments,
+                ushort[] profileIndices,
                 sbyte[] renderTriSegIndex,
                 sbyte[] colTriSegIndex,
                 sbyte[] segCornerNeighborMin,
-                sbyte[] segCornerNeighborMax)
+                sbyte[] segCornerNeighborMax,
+                ushort[] quoinIndexMin,
+                ushort[] quoinIndexMax,
+                ushort[][]? quoinIndicesMin = null,
+                ushort[][]? quoinIndicesMax = null)
             {
                 Segments = segments;
+                ProfileIndices = profileIndices;
                 RenderTriSegIndex = renderTriSegIndex;
                 ColTriSegIndex = colTriSegIndex;
                 SegCornerNeighborMin = segCornerNeighborMin;
                 SegCornerNeighborMax = segCornerNeighborMax;
+                QuoinIndexMin = quoinIndexMin;
+                QuoinIndexMax = quoinIndexMax;
+                QuoinIndicesMin = quoinIndicesMin ?? BuildSingleSlotFallback(quoinIndexMin);
+                QuoinIndicesMax = quoinIndicesMax ?? BuildSingleSlotFallback(quoinIndexMax);
+            }
+
+            private static ushort[][] BuildSingleSlotFallback(ushort[] arr)
+            {
+                var res = new ushort[arr.Length][];
+                for (int i = 0; i < arr.Length; i++)
+                {
+                    res[i] = arr[i] == ConstructiveKitCatalog.QuoinIndexNone ? Array.Empty<ushort>() : new[] { arr[i] };
+                }
+                return res;
             }
 
             public WallBaySegment[] Segments { get; }
+            public ushort[] ProfileIndices { get; }
             public sbyte[] RenderTriSegIndex { get; }
             public sbyte[] ColTriSegIndex { get; }
             /// <summary>
-            /// Per-segment neighbor meeting the UMin seam: &gt;= 0 paired segment index, -1 unmapped intact wall, -2 freestanding open end.
+            /// Per-segment neighbor meeting the UMin seam: &gt;= 0 paired same-zone segment index, -1 adjacent/unmapped intact wall, -2 freestanding open end.
             /// </summary>
             public sbyte[] SegCornerNeighborMin { get; }
             /// <summary>
-            /// Per-segment neighbor meeting the UMax seam: &gt;= 0 paired segment index, -1 unmapped intact wall, -2 freestanding open end.
+            /// Per-segment neighbor meeting the UMax seam: &gt;= 0 paired same-zone segment index, -1 adjacent/unmapped intact wall, -2 freestanding open end.
             /// </summary>
             public sbyte[] SegCornerNeighborMax { get; }
+            /// <summary>Primary CornerQuoinNode index at UMin (0xFFFF = none).</summary>
+            public ushort[] QuoinIndexMin { get; }
+            /// <summary>Primary CornerQuoinNode index at UMax (0xFFFF = none).</summary>
+            public ushort[] QuoinIndexMax { get; }
+            /// <summary>All CornerQuoinNode indices meeting UMin (supports multi-wing T-junctions without overwriting).</summary>
+            public ushort[][] QuoinIndicesMin { get; }
+            /// <summary>All CornerQuoinNode indices meeting UMax (supports multi-wing T-junctions without overwriting).</summary>
+            public ushort[][] QuoinIndicesMax { get; }
 
-            public bool ShouldEmitMiterCapMin(int segIdx, ReadOnlySpan<bool> segHasDecomp)
+            public bool HasAnyActiveQuoinMin(int segIdx, SionCityDestructionState destruction, ushort buildingId, float cellY0, float cellY1) =>
+                HasAnyActiveQuoin(QuoinIndicesMin[segIdx], destruction, buildingId, cellY0, cellY1);
+
+            public bool HasAnyActiveQuoinMax(int segIdx, SionCityDestructionState destruction, ushort buildingId, float cellY0, float cellY1) =>
+                HasAnyActiveQuoin(QuoinIndicesMax[segIdx], destruction, buildingId, cellY0, cellY1);
+
+            private static bool HasAnyActiveQuoin(ushort[] quoins, SionCityDestructionState destruction, ushort buildingId, float cellY0, float cellY1)
             {
+                if (quoins.Length == 0) return false;
+                short minQv = (short)MathF.Floor(cellY0 / ConstructiveGeometryKernel.CellHeightM);
+                short maxQv = (short)MathF.Floor((cellY1 - 1e-4f) / ConstructiveGeometryKernel.CellHeightM);
+                for (int i = 0; i < quoins.Length; i++)
+                {
+                    ushort qi = quoins[i];
+                    for (short qv = minQv; qv <= maxQv; qv++)
+                    {
+                        if (destruction.HasCornerQuoinDecomposedAt(buildingId, qi, qv))
+                        {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+
+            public bool AreAllQuoinPeersDecomposedMin(int segIdx, SionCityDestructionState destruction, ushort buildingId, byte selfZoneIndex) =>
+                AreAllQuoinPeersDecomposed(QuoinIndicesMin[segIdx], destruction, buildingId, selfZoneIndex, (byte)segIdx);
+
+            public bool AreAllQuoinPeersDecomposedMax(int segIdx, SionCityDestructionState destruction, ushort buildingId, byte selfZoneIndex) =>
+                AreAllQuoinPeersDecomposed(QuoinIndicesMax[segIdx], destruction, buildingId, selfZoneIndex, (byte)segIdx);
+
+            private static bool AreAllQuoinPeersDecomposed(ushort[] quoins, SionCityDestructionState destruction, ushort buildingId, byte selfZoneIndex, byte selfSegIndex)
+            {
+                if (quoins.Length == 0) return false;
+                for (int i = 0; i < quoins.Length; i++)
+                {
+                    if (!destruction.IsCornerQuoinPeerWingDecomposed(buildingId, quoins[i], selfZoneIndex, selfSegIndex))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            public bool ShouldEmitMiterCapMin(int segIdx, ReadOnlySpan<bool> segHasDecomp, bool peerWingDecomposed = false)
+            {
+                if (peerWingDecomposed)
+                {
+                    return false;
+                }
                 sbyte nb = SegCornerNeighborMin[segIdx];
                 return nb == -1 || (nb >= 0 && !segHasDecomp[nb]);
             }
 
-            public bool ShouldEmitMiterCapMax(int segIdx, ReadOnlySpan<bool> segHasDecomp)
+            public bool ShouldEmitMiterCapMax(int segIdx, ReadOnlySpan<bool> segHasDecomp, bool peerWingDecomposed = false)
             {
+                if (peerWingDecomposed)
+                {
+                    return false;
+                }
                 sbyte nb = SegCornerNeighborMax[segIdx];
                 return nb == -1 || (nb >= 0 && !segHasDecomp[nb]);
             }
         }
 
         public ReadOnlySpan<WallBaySegment> GetFortressWallSegments(ushort buildingId, int zoneIndex) =>
-            TryGetFortressWallZoneData(buildingId, zoneIndex, out var data) ? data.Segments : ReadOnlySpan<WallBaySegment>.Empty;
+            TryGetConstructiveZoneData(buildingId, zoneIndex, out var data) ? data.Segments : ReadOnlySpan<WallBaySegment>.Empty;
 
-        public bool TryGetFortressWallZoneData(ushort buildingId, int zoneIndex, out FortressWallZoneData data)
+        public bool TryGetFortressWallZoneData(ushort buildingId, int zoneIndex, out FortressWallZoneData data) =>
+            TryGetConstructiveZoneData(buildingId, zoneIndex, out data);
+
+        public bool TryGetConstructiveZoneData(ushort buildingId, int zoneIndex, out FortressWallZoneData data)
         {
             if (buildingId >= _buildings.Length || (uint)zoneIndex >= _buildings[buildingId].ZoneCount)
             {
@@ -850,9 +1219,7 @@ namespace RustToDust.Core
             }
 
             ref readonly var zm = ref _zones[_buildings[buildingId].FirstZoneIndex + zoneIndex];
-            if (zm.Kind != CgaZoneKind.WallBay ||
-                zm.MaterialClass != CgaMaterialClass.FortressStone ||
-                zm.HasWindowOpenings)
+            if (zm.Kind != CgaZoneKind.WallBay)
             {
                 data = FortressWallZoneData.Empty;
                 return false;
@@ -868,7 +1235,7 @@ namespace RustToDust.Core
                 }
             }
 
-            var built = BuildFortressWallZoneData(buildingId, zoneIndex);
+            var built = BuildConstructiveZoneDataFromGrammar(buildingId, zoneIndex);
             lock (_segLock)
             {
                 if (!_fortressSegCache.TryGetValue(cacheKey, out var existing))
@@ -881,365 +1248,186 @@ namespace RustToDust.Core
             }
         }
 
-        private FortressWallZoneData BuildFortressWallZoneData(ushort buildingId, int zoneIndex)
+        private FortressWallZoneData BuildConstructiveZoneDataFromGrammar(ushort buildingId, int zoneIndex)
         {
+            var topo = _constructiveTopologies[buildingId];
+            var segRefs = topo.SegRefs;
+            int segCount = 0;
+            for (int i = 0; i < segRefs.Length; i++)
+            {
+                if (segRefs[i].ZoneIndex == zoneIndex)
+                {
+                    segCount++;
+                }
+            }
+            if (segCount == 0)
+            {
+                return FortressWallZoneData.Empty;
+            }
+
+            var segments = new WallBaySegment[segCount];
+            var profileIndices = new ushort[segCount];
+            var segCornerMin = new sbyte[segCount];
+            var segCornerMax = new sbyte[segCount];
+            var quoinIdxMin = new ushort[segCount];
+            var quoinIdxMax = new ushort[segCount];
+            Array.Fill(segCornerMin, (sbyte)-2);
+            Array.Fill(segCornerMax, (sbyte)-2);
+            Array.Fill(quoinIdxMin, ConstructiveKitCatalog.QuoinIndexNone);
+            Array.Fill(quoinIdxMax, ConstructiveKitCatalog.QuoinIndexNone);
+
+            int writeIdx = 0;
+            for (int i = 0; i < segRefs.Length; i++)
+            {
+                ref readonly var sr = ref segRefs[i];
+                if (sr.ZoneIndex != zoneIndex)
+                {
+                    continue;
+                }
+                ref readonly var prof = ref _constructiveProfiles[sr.ProfileIdx];
+                segments[writeIdx] = ConstructiveGeometryKernel.BuildWallBaySegment((byte)writeIdx, in prof, sr.YBot, sr.YTop);
+                profileIndices[writeIdx] = sr.ProfileIdx;
+                writeIdx++;
+            }
+
+            // Resolve corner adjacency directly from baked RCGB v2 CornerVertexId (zero runtime triangle guessing!)
+            for (int si = 0; si < segCount; si++)
+            {
+                ref readonly var prof = ref _constructiveProfiles[profileIndices[si]];
+                ushort cidMin = prof.CornerMinVertexId;
+                ushort cidMax = prof.CornerMaxVertexId;
+
+                if (cidMin == ConstructiveKitCatalog.CornerVertexUnmappedIntact)
+                {
+                    segCornerMin[si] = -1;
+                }
+                else if (cidMin < ConstructiveKitCatalog.CornerVertexUnmappedIntact)
+                {
+                    sbyte sameZonePeer = -1;
+                    for (int sj = 0; sj < segCount; sj++)
+                    {
+                        if (sj == si) continue;
+                        ref readonly var pOther = ref _constructiveProfiles[profileIndices[sj]];
+                        if (pOther.CornerMinVertexId == cidMin || pOther.CornerMaxVertexId == cidMin)
+                        {
+                            sameZonePeer = (sbyte)sj;
+                            break;
+                        }
+                    }
+                    // Cross-zone corner neighbor stays -1 (intact adjacent wall bay unless quoin is decomposed)
+                    segCornerMin[si] = sameZonePeer;
+                }
+
+                if (cidMax == ConstructiveKitCatalog.CornerVertexUnmappedIntact)
+                {
+                    segCornerMax[si] = -1;
+                }
+                else if (cidMax < ConstructiveKitCatalog.CornerVertexUnmappedIntact)
+                {
+                    sbyte sameZonePeer = -1;
+                    for (int sj = 0; sj < segCount; sj++)
+                    {
+                        if (sj == si) continue;
+                        ref readonly var pOther = ref _constructiveProfiles[profileIndices[sj]];
+                        if (pOther.CornerMinVertexId == cidMax || pOther.CornerMaxVertexId == cidMax)
+                        {
+                            sameZonePeer = (sbyte)sj;
+                            break;
+                        }
+                    }
+                    segCornerMax[si] = sameZonePeer;
+                }
+            }
+
+            // Bind ALL CornerQuoinNode indices onto segment endpoints (supports multi-wing corners without overwriting)
+            var quoinListsMin = new List<ushort>?[segCount];
+            var quoinListsMax = new List<ushort>?[segCount];
+            var quoins = topo.CornerQuoins;
+            static void AddEndQuoin(ushort[] primary, List<ushort>?[] lists, int segIdx, ushort qIdx)
+            {
+                if (primary[segIdx] == ConstructiveKitCatalog.QuoinIndexNone)
+                {
+                    primary[segIdx] = qIdx;
+                }
+                var l = lists[segIdx] ??= new List<ushort>(2);
+                if (!l.Contains(qIdx))
+                {
+                    l.Add(qIdx);
+                }
+            }
+            for (int qi = 0; qi < quoins.Length; qi++)
+            {
+                ref readonly var q = ref quoins[qi];
+                if (q.ZoneA == zoneIndex && q.SegA < segCount)
+                {
+                    if (q.AIsMaxEnd) AddEndQuoin(quoinIdxMax, quoinListsMax, q.SegA, q.QuoinIndex);
+                    else AddEndQuoin(quoinIdxMin, quoinListsMin, q.SegA, q.QuoinIndex);
+                }
+                if (q.ZoneB == zoneIndex && q.SegB < segCount)
+                {
+                    if (q.BIsMaxEnd) AddEndQuoin(quoinIdxMax, quoinListsMax, q.SegB, q.QuoinIndex);
+                    else AddEndQuoin(quoinIdxMin, quoinListsMin, q.SegB, q.QuoinIndex);
+                }
+            }
+            var quoinIndicesMin = new ushort[segCount][];
+            var quoinIndicesMax = new ushort[segCount][];
+            for (int si = 0; si < segCount; si++)
+            {
+                quoinIndicesMin[si] = quoinListsMin[si] is null ? Array.Empty<ushort>() : quoinListsMin[si]!.ToArray();
+                quoinIndicesMax[si] = quoinListsMax[si] is null ? Array.Empty<ushort>() : quoinListsMax[si]!.ToArray();
+            }
+
             ref readonly var b = ref _buildings[buildingId];
             if (!TryGetTileGeometry(b.Tx, b.Tz, out var tile) || tile is null)
             {
-                return FortressWallZoneData.Empty;
+                return new FortressWallZoneData(
+                    segments, profileIndices, Array.Empty<sbyte>(), Array.Empty<sbyte>(),
+                    segCornerMin, segCornerMax, quoinIdxMin, quoinIdxMax, quoinIndicesMin, quoinIndicesMax);
             }
 
             ref readonly var bh = ref tile.Buildings[b.LocalSlot];
             ref readonly var sl = ref tile.Slices[bh.FirstZoneSliceIndex + zoneIndex];
             int rTriCount = sl.RenderIndexCount / 3;
             int cTriCount = sl.ColIndexCount / 3;
-            if (rTriCount <= 0 || cTriCount <= 0)
-            {
-                return FortressWallZoneData.Empty;
-            }
-
             var verts = tile.Vertices;
             var indices = tile.Indices;
 
-            // Confirm zone contains PAL_FORTRESS_STONE (1); skip PAL_DRY_STONE_WALL (25) etc.
-            bool hasPal1 = false;
-            for (int vi = 0; vi < sl.RenderVertCount; vi++)
-            {
-                if (verts[sl.RenderVertOffset + vi].MaterialPaletteId == 1)
-                {
-                    hasPal1 = true;
-                    break;
-                }
-            }
-            if (!hasPal1)
-            {
-                return FortressWallZoneData.Empty;
-            }
-
-            // Collect building plinth top-cap triangles in XZ for exact outside/inside face classification
-            var plinthTrisXz = new List<(Vector2 A, Vector2 B, Vector2 C)>(32);
-            var zones = GetZonesForBuilding(buildingId);
-            for (int zi = 0; zi < zones.Length; zi++)
-            {
-                if (zones[zi].Kind != CgaZoneKind.Plinth)
-                {
-                    continue;
-                }
-                ref readonly var psl = ref tile.Slices[bh.FirstZoneSliceIndex + zi];
-                for (int ii = 0; ii + 2 < psl.ColIndexCount; ii += 3)
-                {
-                    ref readonly var pv0 = ref verts[psl.ColVertOffset + indices[psl.ColIndexOffset + ii]];
-                    ref readonly var pv1 = ref verts[psl.ColVertOffset + indices[psl.ColIndexOffset + ii + 1]];
-                    ref readonly var pv2 = ref verts[psl.ColVertOffset + indices[psl.ColIndexOffset + ii + 2]];
-                    Vector3 n0 = RcgaTileGeometry.DecodeOctNormal(pv0.OctNx, pv0.OctNy);
-                    if (n0.Y < 0.75f)
-                    {
-                        continue;
-                    }
-                    Vector3 p0 = tile.DecodePosition(in bh, in pv0);
-                    Vector3 p1 = tile.DecodePosition(in bh, in pv1);
-                    Vector3 p2 = tile.DecodePosition(in bh, in pv2);
-                    plinthTrisXz.Add((new Vector2(p0.X, p0.Z), new Vector2(p1.X, p1.Z), new Vector2(p2.X, p2.Z)));
-                }
-            }
-
-            bool IsInsidePlinthXz(float x, float z)
-            {
-                var p = new Vector2(x, z);
-                for (int i = 0; i < plinthTrisXz.Count; i++)
-                {
-                    var t = plinthTrisXz[i];
-                    if (PointInTri2D(p, t.A, t.B, t.C))
-                    {
-                        return true;
-                    }
-                }
-                return false;
-            }
-
-            // Group vertical render triangles into planar wall faces using exact geometric normals
-            // (immune to 8-bit OctNormal quantization drift at 300..650 m from world origin).
-            var groups = new List<WallPlaneGroup>(16);
-
-            for (int t = 0; t < rTriCount; t++)
-            {
-                int i0 = indices[sl.RenderIndexOffset + t * 3];
-                int i1 = indices[sl.RenderIndexOffset + t * 3 + 1];
-                int i2 = indices[sl.RenderIndexOffset + t * 3 + 2];
-                ref readonly var pv0 = ref verts[sl.RenderVertOffset + i0];
-                ref readonly var pv1 = ref verts[sl.RenderVertOffset + i1];
-                ref readonly var pv2 = ref verts[sl.RenderVertOffset + i2];
-                Vector3 p0 = tile.DecodePosition(in bh, in pv0);
-                Vector3 p1 = tile.DecodePosition(in bh, in pv1);
-                Vector3 p2 = tile.DecodePosition(in bh, in pv2);
-                Vector3 faceCross = Vector3.Cross(p1 - p0, p2 - p0);
-                float crossLen = faceCross.Length();
-                if (crossLen < 1e-5f)
-                {
-                    continue;
-                }
-                Vector3 faceN = faceCross / crossLen;
-                if (MathF.Abs(faceN.Y) >= 0.25f)
-                {
-                    continue;
-                }
-                float hLen = MathF.Sqrt(faceN.X * faceN.X + faceN.Z * faceN.Z);
-                if (hLen < 1e-4f)
-                {
-                    continue;
-                }
-                Vector3 nHoriz = new(faceN.X / hLen, 0f, faceN.Z / hLen);
-
-                int gIdx = -1;
-                for (int gi = 0; gi < groups.Count; gi++)
-                {
-                    var g = groups[gi];
-                    if (Vector3.Dot(g.Normal, nHoriz) > 0.990f &&
-                        MathF.Abs(Vector3.Dot(p0, g.Normal) - g.PlaneD) < 0.10f &&
-                        MathF.Abs(Vector3.Dot(p1, g.Normal) - g.PlaneD) < 0.10f &&
-                        MathF.Abs(Vector3.Dot(p2, g.Normal) - g.PlaneD) < 0.10f)
-                    {
-                        gIdx = gi;
-                        break;
-                    }
-                }
-                if (gIdx < 0)
-                {
-                    float dPlane = Vector3.Dot((p0 + p1 + p2) * (1f / 3f), nHoriz);
-                    Vector3 tu = Vector3.Normalize(Vector3.Cross(Vector3.UnitY, nHoriz));
-                    gIdx = groups.Count;
-                    groups.Add(new WallPlaneGroup(nHoriz, tu, dPlane));
-                }
-
-                groups[gIdx].AddTri(p0, p1, p2, pv0.MaterialPaletteId == 1 || pv1.MaterialPaletteId == 1 || pv2.MaterialPaletteId == 1);
-            }
-
-            Vector3 bldgCenter = 0.5f * (b.BoundsMin + b.BoundsMax);
-            var segList = new List<WallBaySegment>(8);
-            var outerGroupToSeg = new sbyte[groups.Count];
-            Array.Fill(outerGroupToSeg, (sbyte)-1);
-            var groupUsedAsInner = new bool[groups.Count];
-
-            for (int gi = 0; gi < groups.Count; gi++)
-            {
-                if (groupUsedAsInner[gi] || outerGroupToSeg[gi] >= 0)
-                {
-                    continue;
-                }
-                var ga = groups[gi];
-                if (!ga.HasPal1 || (ga.UMax - ga.UMin) < 1.0f || (ga.YTop - ga.YBot) < 0.8f)
-                {
-                    continue;
-                }
-
-                Vector3 midA = ga.Centroid;
-                bool aIsOuter;
-                if (plinthTrisXz.Count > 0)
-                {
-                    bool outFree = !IsInsidePlinthXz(midA.X + ga.Normal.X * 0.35f, midA.Z + ga.Normal.Z * 0.35f);
-                    bool inFree = !IsInsidePlinthXz(midA.X - ga.Normal.X * 0.35f, midA.Z - ga.Normal.Z * 0.35f);
-                    aIsOuter = outFree != inFree
-                        ? outFree
-                        : Vector3.Dot(midA - bldgCenter, ga.Normal) >= 0f;
-                }
-                else
-                {
-                    aIsOuter = Vector3.Dot(midA - bldgCenter, ga.Normal) >= 0f;
-                }
-                if (!aIsOuter)
-                {
-                    continue;
-                }
-
-                // Find opposing inner planar face (origin-distance-invariant thickness along ga.Normal)
-                int bestInner = -1;
-                float bestScore = float.PositiveInfinity;
-                float bestThick = 0f;
-                float bestInnerUMin = ga.UMin;
-                float bestInnerUMax = ga.UMax;
-
-                for (int gj = 0; gj < groups.Count; gj++)
-                {
-                    if (gj == gi || groupUsedAsInner[gj] || outerGroupToSeg[gj] >= 0)
-                    {
-                        continue;
-                    }
-                    var gb = groups[gj];
-                    if (Vector3.Dot(ga.Normal, gb.Normal) > -0.975f)
-                    {
-                        continue;
-                    }
-                    float thick = ga.PlaneD - Vector3.Dot(gb.Centroid, ga.Normal);
-                    if (thick < 0.22f || thick > 3.50f)
-                    {
-                        continue;
-                    }
-
-                    gb.ProjectOntoU(ga.T_U, out float buMin, out float buMax);
-                    float uOverlap = MathF.Min(ga.UMax, buMax) - MathF.Max(ga.UMin, buMin);
-                    float yOverlap = MathF.Min(ga.YTop, gb.YTop) - MathF.Max(ga.YBot, gb.YBot);
-                    if (uOverlap < 0.5f || yOverlap < 0.5f)
-                    {
-                        continue;
-                    }
-
-                    if (thick < bestScore)
-                    {
-                        bestScore = thick;
-                        bestInner = gj;
-                        bestThick = thick;
-                        bestInnerUMin = buMin;
-                        bestInnerUMax = buMax;
-                    }
-                }
-
-                if (bestInner < 0)
-                {
-                    continue;
-                }
-                if ((ga.UMax - ga.UMin) < MathF.Max(1.0f, bestThick * 1.15f))
-                {
-                    continue;
-                }
-                if (segList.Count >= 120)
-                {
-                    break;
-                }
-
-                byte segIdx = (byte)segList.Count;
-                segList.Add(new WallBaySegment(
-                    SegIndex: segIdx,
-                    T_U: ga.T_U,
-                    N_Out: ga.Normal,
-                    PlaneD: ga.PlaneD,
-                    UMin: ga.UMin,
-                    UMax: ga.UMax,
-                    UMinInner: bestInnerUMin,
-                    UMaxInner: bestInnerUMax,
-                    YBot: ga.YBot,
-                    YTop: ga.YTop,
-                    WallThicknessM: bestThick));
-
-                outerGroupToSeg[gi] = (sbyte)segIdx;
-                outerGroupToSeg[bestInner] = (sbyte)segIdx;
-                groupUsedAsInner[bestInner] = true;
-            }
-
-            if (segList.Count == 0)
-            {
-                return FortressWallZoneData.Empty;
-            }
-
-            var segments = segList.ToArray();
-
-            // Assign BOTH RenderTriSegIndex and ColTriSegIndex through the exact same geometric predicate
-            // so visual hiding, Core raycast, and Box3D collision agree on every triangle across Sion.
             var renderTriSegIndex = new sbyte[rTriCount];
-            for (int t = 0; t < rTriCount; t++)
-            {
-                int i0 = indices[sl.RenderIndexOffset + t * 3];
-                int i1 = indices[sl.RenderIndexOffset + t * 3 + 1];
-                int i2 = indices[sl.RenderIndexOffset + t * 3 + 2];
-                Vector3 p0 = tile.DecodePosition(in bh, in verts[sl.RenderVertOffset + i0]);
-                Vector3 p1 = tile.DecodePosition(in bh, in verts[sl.RenderVertOffset + i1]);
-                Vector3 p2 = tile.DecodePosition(in bh, in verts[sl.RenderVertOffset + i2]);
-                renderTriSegIndex[t] = ClassifyZoneTriangleSegment(segments, in p0, in p1, in p2);
-            }
-
             var colTriSegIndex = new sbyte[cTriCount];
-            for (int t = 0; t < cTriCount; t++)
+            if (segCount == 1)
             {
-                int i0 = indices[sl.ColIndexOffset + t * 3];
-                int i1 = indices[sl.ColIndexOffset + t * 3 + 1];
-                int i2 = indices[sl.ColIndexOffset + t * 3 + 2];
-                Vector3 p0 = tile.DecodePosition(in bh, in verts[sl.ColVertOffset + i0]);
-                Vector3 p1 = tile.DecodePosition(in bh, in verts[sl.ColVertOffset + i1]);
-                Vector3 p2 = tile.DecodePosition(in bh, in verts[sl.ColVertOffset + i2]);
-                colTriSegIndex[t] = ClassifyZoneTriangleSegment(segments, in p0, in p1, in p2);
+                // Single-segment WallBay (including windowed bays): every triangle belongs to segment 0 directly
+                Array.Fill(renderTriSegIndex, (sbyte)0);
+                Array.Fill(colTriSegIndex, (sbyte)0);
             }
-
-            // Detect intact neighbor walls meeting each segment's UMin / UMax miter seams so breached endpoint
-            // cells emit matching solid closing miter-end caps across Render, Box3D, and Core raycasts.
-            var segCornerMin = new sbyte[segments.Length];
-            var segCornerMax = new sbyte[segments.Length];
-            Array.Fill(segCornerMin, (sbyte)-2);
-            Array.Fill(segCornerMax, (sbyte)-2);
-
-            for (int si = 0; si < segments.Length; si++)
+            else
             {
-                ref readonly var seg = ref segments[si];
-                float yMid = 0.5f * (seg.YBot + seg.YTop);
-                Vector3 minOut = seg.LocalToWorld(seg.UMin, yMid, 0f);
-                Vector3 minIn = seg.LocalToWorld(seg.UMinInner, yMid, -seg.WallThicknessM);
-                Vector3 maxOut = seg.LocalToWorld(seg.UMax, yMid, 0f);
-                Vector3 maxIn = seg.LocalToWorld(seg.UMaxInner, yMid, -seg.WallThicknessM);
-
                 for (int t = 0; t < rTriCount; t++)
                 {
-                    sbyte owner = renderTriSegIndex[t];
-                    if (owner == si)
-                    {
-                        continue;
-                    }
                     int i0 = indices[sl.RenderIndexOffset + t * 3];
                     int i1 = indices[sl.RenderIndexOffset + t * 3 + 1];
                     int i2 = indices[sl.RenderIndexOffset + t * 3 + 2];
                     Vector3 p0 = tile.DecodePosition(in bh, in verts[sl.RenderVertOffset + i0]);
                     Vector3 p1 = tile.DecodePosition(in bh, in verts[sl.RenderVertOffset + i1]);
                     Vector3 p2 = tile.DecodePosition(in bh, in verts[sl.RenderVertOffset + i2]);
-                    Vector3 cross = Vector3.Cross(p1 - p0, p2 - p0);
-                    float len = cross.Length();
-                    if (len < 1e-5f || MathF.Abs(cross.Y / len) >= 0.30f)
-                    {
-                        continue;
-                    }
-                    float minY = MathF.Min(p0.Y, MathF.Min(p1.Y, p2.Y));
-                    float maxY = MathF.Max(p0.Y, MathF.Max(p1.Y, p2.Y));
-                    if (maxY < seg.YBot - 0.15f || minY > seg.YTop + 0.15f)
-                    {
-                        continue;
-                    }
+                    renderTriSegIndex[t] = ClassifyZoneTriangleSegment(segments, in p0, in p1, in p2);
+                }
 
-                    if (TouchesSeamEnd(in p0, in p1, in p2, in minOut, in minIn))
-                    {
-                        if (owner >= 0)
-                        {
-                            segCornerMin[si] = owner;
-                        }
-                        else if (segCornerMin[si] == -2)
-                        {
-                            segCornerMin[si] = -1;
-                        }
-                    }
-
-                    if (TouchesSeamEnd(in p0, in p1, in p2, in maxOut, in maxIn))
-                    {
-                        if (owner >= 0)
-                        {
-                            segCornerMax[si] = owner;
-                        }
-                        else if (segCornerMax[si] == -2)
-                        {
-                            segCornerMax[si] = -1;
-                        }
-                    }
+                for (int t = 0; t < cTriCount; t++)
+                {
+                    int i0 = indices[sl.ColIndexOffset + t * 3];
+                    int i1 = indices[sl.ColIndexOffset + t * 3 + 1];
+                    int i2 = indices[sl.ColIndexOffset + t * 3 + 2];
+                    Vector3 p0 = tile.DecodePosition(in bh, in verts[sl.ColVertOffset + i0]);
+                    Vector3 p1 = tile.DecodePosition(in bh, in verts[sl.ColVertOffset + i1]);
+                    Vector3 p2 = tile.DecodePosition(in bh, in verts[sl.ColVertOffset + i2]);
+                    colTriSegIndex[t] = ClassifyZoneTriangleSegment(segments, in p0, in p1, in p2);
                 }
             }
 
-            return new FortressWallZoneData(segments, renderTriSegIndex, colTriSegIndex, segCornerMin, segCornerMax);
-        }
-
-        private static bool TouchesSeamEnd(in Vector3 p0, in Vector3 p1, in Vector3 p2, in Vector3 seamOut, in Vector3 seamIn)
-        {
-            const float TolSq = 0.15f * 0.15f;
-            static bool NearXz(in Vector3 a, in Vector3 b)
-            {
-                float dx = a.X - b.X;
-                float dz = a.Z - b.Z;
-                return dx * dx + dz * dz <= TolSq;
-            }
-            return NearXz(in p0, in seamOut) || NearXz(in p1, in seamOut) || NearXz(in p2, in seamOut) ||
-                   NearXz(in p0, in seamIn) || NearXz(in p1, in seamIn) || NearXz(in p2, in seamIn);
+            return new FortressWallZoneData(
+                segments, profileIndices, renderTriSegIndex, colTriSegIndex,
+                segCornerMin, segCornerMax, quoinIdxMin, quoinIdxMax, quoinIndicesMin, quoinIndicesMax);
         }
 
         private static sbyte ClassifyZoneTriangleSegment(
@@ -1377,79 +1565,6 @@ namespace RustToDust.Core
             return u >= uLo - uPad && u <= uHi + uPad;
         }
 
-        private sealed class WallPlaneGroup
-        {
-            private readonly List<Vector3> _verts = new(8);
-            private Vector3 _sum;
-            private int _count;
-
-            public WallPlaneGroup(Vector3 normal, Vector3 tU, float planeD)
-            {
-                Normal = normal;
-                T_U = tU;
-                PlaneD = planeD;
-                UMin = float.PositiveInfinity;
-                UMax = float.NegativeInfinity;
-                YBot = float.PositiveInfinity;
-                YTop = float.NegativeInfinity;
-            }
-
-            public Vector3 Normal { get; }
-            public Vector3 T_U { get; }
-            public float PlaneD { get; }
-            public float UMin { get; private set; }
-            public float UMax { get; private set; }
-            public float YBot { get; private set; }
-            public float YTop { get; private set; }
-            public bool HasPal1 { get; private set; }
-            public Vector3 Centroid => _count > 0 ? _sum / _count : Vector3.Zero;
-
-            public void AddTri(in Vector3 a, in Vector3 b, in Vector3 c, bool hasPal1)
-            {
-                HasPal1 |= hasPal1;
-                AddVert(a);
-                AddVert(b);
-                AddVert(c);
-            }
-
-            private void AddVert(in Vector3 p)
-            {
-                _verts.Add(p);
-                _sum += p;
-                _count++;
-                float u = Vector3.Dot(p, T_U);
-                if (u < UMin) UMin = u;
-                if (u > UMax) UMax = u;
-                if (p.Y < YBot) YBot = p.Y;
-                if (p.Y > YTop) YTop = p.Y;
-            }
-
-            public void ProjectOntoU(Vector3 tU, out float uMin, out float uMax)
-            {
-                uMin = float.PositiveInfinity;
-                uMax = float.NegativeInfinity;
-                for (int i = 0; i < _verts.Count; i++)
-                {
-                    float u = Vector3.Dot(_verts[i], tU);
-                    if (u < uMin) uMin = u;
-                    if (u > uMax) uMax = u;
-                }
-            }
-        }
-
-        private static bool PointInTri2D(Vector2 p, Vector2 a, Vector2 b, Vector2 c)
-        {
-            float d1 = Sign2D(p, a, b);
-            float d2 = Sign2D(p, b, c);
-            float d3 = Sign2D(p, c, a);
-            bool hasNeg = (d1 < -1e-4f) || (d2 < -1e-4f) || (d3 < -1e-4f);
-            bool hasPos = (d1 > 1e-4f) || (d2 > 1e-4f) || (d3 > 1e-4f);
-            return !(hasNeg && hasPos);
-        }
-
-        private static float Sign2D(Vector2 p1, Vector2 p2, Vector2 p3) =>
-            (p1.X - p3.X) * (p2.Y - p3.Y) - (p2.X - p3.X) * (p1.Y - p3.Y);
-
         public void BuildTileCollisionMesh(
             int tx,
             int tz,
@@ -1489,21 +1604,36 @@ namespace RustToDust.Core
 
                     ref readonly var sl = ref slices[bh.FirstZoneSliceIndex + z];
                     if (bldgHasDecomposed &&
-                        destructionState!.HasZoneDecomposedCells(bh.BuildingId, (byte)z) &&
-                        TryGetFortressWallZoneData(bh.BuildingId, z, out var zoneData))
+                        destructionState!.HasZoneDecomposedCells(bh.BuildingId, (byte)z))
                     {
-                        BuildDecomposedZoneCollisionMesh(
-                            tile,
-                            in bh,
-                            in sl,
-                            bh.BuildingId,
-                            (byte)z,
-                            zoneData,
-                            recipe!,
-                            destructionState,
-                            outVerts,
-                            outIndices);
-                        continue;
+                        ref readonly var zm = ref _zones[_buildings[bh.BuildingId].FirstZoneIndex + z];
+                        if (zm.Kind == CgaZoneKind.FloorSlab)
+                        {
+                            BuildDecomposedFloorSlabCollisionMesh(
+                                bh.BuildingId,
+                                (byte)z,
+                                in zm,
+                                destructionState,
+                                outVerts,
+                                outIndices);
+                            continue;
+                        }
+                        if (TryGetConstructiveZoneData(bh.BuildingId, z, out var zoneData))
+                        {
+                            BuildDecomposedZoneCollisionMesh(
+                                this,
+                                tile,
+                                in bh,
+                                in sl,
+                                bh.BuildingId,
+                                (byte)z,
+                                zoneData,
+                                recipe!,
+                                destructionState,
+                                outVerts,
+                                outIndices);
+                            continue;
+                        }
                     }
 
                     int baseVertex = outVerts.Count;
@@ -1519,7 +1649,43 @@ namespace RustToDust.Core
             }
         }
 
+        private static void BuildDecomposedFloorSlabCollisionMesh(
+            ushort buildingId,
+            byte zoneIndex,
+            in CgaZoneMeta slabZone,
+            SionCityDestructionState destruction,
+            List<Vector3> outVerts,
+            List<int> outIndices)
+        {
+            Span<ConstructiveObb> quadBoxes = stackalloc ConstructiveObb[ConstructiveKitCatalog.FloorSlabQuadPrimitiveCount];
+            for (byte q = 0; q < 4; q++)
+            {
+                var qKey = new WallCellKey(buildingId, zoneIndex, q, 0, 0, (byte)ConstructiveMemberKind.FloorSlabQuadrant);
+                if (!destruction.TryGetWallCellState(in qKey, out var qCell))
+                {
+                    ConstructiveGeometryKernel.GetFloorSlabQuadBounds(in slabZone, q, out Vector3 qMin, out Vector3 qMax);
+                    Vector3 sz = qMax - qMin;
+                    var intactObb = new ConstructiveObb(
+                        0, ConstructivePrimRole.SlabPlateUpper,
+                        qMin, Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ,
+                        sz.X, sz.Y, sz.Z);
+                    ConstructiveGeometryKernel.EmitObbCollisionTriangles(in intactObb, outVerts, outIndices);
+                    continue;
+                }
+
+                int cnt = ConstructiveGeometryKernel.BuildFloorSlabQuadWorldBoxes(in slabZone, q, quadBoxes);
+                for (int pid = 0; pid < cnt; pid++)
+                {
+                    if (!qCell!.IsMissing(pid) && quadBoxes[pid].IsValid)
+                    {
+                        ConstructiveGeometryKernel.EmitObbCollisionTriangles(in quadBoxes[pid], outVerts, outIndices);
+                    }
+                }
+            }
+        }
+
         private static void BuildDecomposedZoneCollisionMesh(
+            SionCityCatalog catalog,
             RcgaTileGeometry tile,
             in RcgaBuildingHeader bh,
             in RcgaZoneSlice sl,
@@ -1563,8 +1729,12 @@ namespace RustToDust.Core
                 outIndices.Add(bv + 2);
             }
 
-            // 2. For each segment with decomposed cells: emit intact 2x2m prisms + surviving bricks/mortar from MissingMask
+            var topo = catalog.GetConstructiveTopology(buildingId);
+            float bldgTerrainY = catalog._buildings[buildingId].GroundY + 4.0f;
+
+            // 2. For each segment with decomposed cells: emit intact prisms + surviving WallCell / FramedWindowUnit geometry
             Span<Vector2> intactPoly = stackalloc Vector2[8];
+            Span<ConstructiveLocalBox> winBoxes = stackalloc ConstructiveLocalBox[ConstructiveKitCatalog.FramedWindowPrimitiveCount];
             for (int si = 0; si < segments.Length; si++)
             {
                 if (!segHasDecomposed[si])
@@ -1572,37 +1742,76 @@ namespace RustToDust.Core
                     continue;
                 }
                 ref readonly var seg = ref segments[si];
-                seg.GetCellRange(recipe.CellWidthM, recipe.CellHeightM, out short minCu, out short maxCu, out short minCv, out short maxCv);
+                ref readonly var prof = ref catalog._constructiveProfiles[zoneData.ProfileIndices[si]];
+                bool hasWinOvr = topo.TryGetWinOverride(zoneIndex, (byte)si, out var winOvr);
+                var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr);
+                bool peerMinDecomp = zoneData.AreAllQuoinPeersDecomposedMin(si, destruction, buildingId, zoneIndex);
+                bool peerMaxDecomp = zoneData.AreAllQuoinPeersDecomposedMax(si, destruction, buildingId, zoneIndex);
+                grid.GetCellRange(in seg, out short minCu, out short maxCu, out short minCv, out short maxCv);
 
                 for (short cv = minCv; cv <= maxCv; cv++)
                 {
-                    float cellY0 = MathF.Max(cv * recipe.CellHeightM, seg.YBot);
-                    float cellY1 = MathF.Min((cv + 1) * recipe.CellHeightM, seg.YTop);
+                    grid.GetCellBoundsY(in seg, cv, out float cellY0, out float cellY1);
                     if (cellY1 - cellY0 < 0.02f)
                     {
                         continue;
                     }
 
+                    bool quoinMinActive = zoneData.HasAnyActiveQuoinMin(si, destruction, buildingId, cellY0, cellY1);
+                    bool quoinMaxActive = zoneData.HasAnyActiveQuoinMax(si, destruction, buildingId, cellY0, cellY1);
+
                     for (short cu = minCu; cu <= maxCu; cu++)
                     {
-                        if (!seg.OverlapsCell(cu, cv, recipe.CellWidthM, recipe.CellHeightM))
+                        if (!grid.OverlapsCell(in seg, cu, cv))
                         {
+                            continue;
+                        }
+
+                        var winKey = new WallCellKey(buildingId, zoneIndex, (byte)si, cu, cv, (byte)ConstructiveMemberKind.FramedWindowUnit);
+                        if (destruction.TryGetWallCellState(in winKey, out var winCell))
+                        {
+                            if (ConstructiveGeometryKernel.TryGetWindowApertureForCell(
+                                in seg, in prof, hasWinOvr, in winOvr, in grid, cu, cv, out var winSpec, bldgTerrainY))
+                            {
+                                int wCnt = ConstructiveGeometryKernel.BuildFramedWindowLocalBoxes(
+                                    in seg, in winSpec, in grid, cu, cv, winBoxes);
+                                for (int pid = 0; pid < wCnt; pid++)
+                                {
+                                    if (!winCell!.IsMissing(pid) && winBoxes[pid].IsValid)
+                                    {
+                                        ref readonly var wb = ref winBoxes[pid];
+                                        float wu0 = wb.U0, wu1 = wb.U1;
+                                        if (ConstructiveGeometryKernel.TryClipUAgainstActiveQuoins(in seg, quoinMinActive, quoinMaxActive, ref wu0, ref wu1))
+                                        {
+                                            EmitCollisionBox(in seg, wu0, wu1, wb.Y0, wb.Y1, wb.D0, wb.D1, outVerts, outIndices);
+                                        }
+                                    }
+                                }
+                            }
                             continue;
                         }
 
                         var key = new WallCellKey(buildingId, zoneIndex, (byte)si, cu, cv);
                         if (!destruction.TryGetWallCellState(key, out var cell))
                         {
-                            // Exact trapezoidal/wedge intact cell prism (100% parity with WorldCityRenderer & Core raycast)
-                            int polyCount = TryGetIntactCellCrossSection(in seg, cu, recipe.CellWidthM, intactPoly);
-                            if (polyCount >= 3)
+                            // Exact trapezoidal/wedge intact cell prism(s) (100% parity with WorldCityRenderer & Core raycast),
+                            // subtracting ONLY active quoin bands [UMin..UMin+0.62] / [UMax-0.62..UMax] so inner miter wedges stay intact.
+                            grid.GetCellBoundsU(cu, out float cellU0, out float cellU1);
+                            int nInt = ConstructiveGeometryKernel.GetIntactCellUIntervals(
+                                in seg, cellU0, cellU1, quoinMinActive, quoinMaxActive, out Vector2 int0, out Vector2 int1);
+                            for (int ii = 0; ii < nInt; ii++)
                             {
-                                EmitCollisionPrismCcw(in seg, intactPoly, polyCount, cellY0, cellY1, outVerts, outIndices);
+                                Vector2 iv = ii == 0 ? int0 : int1;
+                                int polyCount = ConstructiveGeometryKernel.TryGetIntactCellCrossSectionForUInterval(in seg, iv.X, iv.Y, intactPoly);
+                                if (polyCount >= 3)
+                                {
+                                    EmitCollisionPrismCcw(in seg, intactPoly, polyCount, cellY0, cellY1, outVerts, outIndices);
+                                }
                             }
                             continue;
                         }
 
-                        // Decomposed 2x2m cell: surviving primitive boxes (!IsMissing(i))
+                        // Decomposed 2x2m cell: surviving primitive boxes (!IsMissing(i)), clipped against active CornerQuoinColumn
                         int primCount = Math.Min(recipe.Primitives.Length, WallAssemblyRecipe.ExpectedPrimitiveCount);
                         for (int pid = 0; pid < primCount; pid++)
                         {
@@ -1610,7 +1819,8 @@ namespace RustToDust.Core
                             {
                                 continue;
                             }
-                            if (seg.TryClipPrimitive(recipe, pid, cu, cv, out float pu0, out float pu1, out float py0, out float py1, out float pd0, out float pd1))
+                            if (seg.TryClipPrimitive(recipe, pid, cu, cv, out float pu0, out float pu1, out float py0, out float py1, out float pd0, out float pd1) &&
+                                ConstructiveGeometryKernel.TryClipUAgainstActiveQuoins(in seg, quoinMinActive, quoinMaxActive, ref pu0, ref pu1))
                             {
                                 EmitCollisionBox(in seg, pu0, pu1, py0, py1, pd0, pd1, outVerts, outIndices);
                             }
@@ -1619,11 +1829,13 @@ namespace RustToDust.Core
                         // Anchored protruding teeth from intact right-neighbor cell (cu + 1, cv)
                         short rightCu = (short)(cu + 1);
                         if (seg.OverlapsCell(rightCu, cv, recipe.CellWidthM, recipe.CellHeightM) &&
-                            !destruction.TryGetWallCellState(new WallCellKey(buildingId, zoneIndex, (byte)si, rightCu, cv), out _))
+                            !destruction.TryGetWallCellState(new WallCellKey(buildingId, zoneIndex, (byte)si, rightCu, cv), out _) &&
+                            !destruction.TryGetWallCellState(new WallCellKey(buildingId, zoneIndex, (byte)si, rightCu, cv, (byte)ConstructiveMemberKind.FramedWindowUnit), out _))
                         {
                             for (int pid = 0; pid < primCount; pid++)
                             {
-                                if (seg.TryClipRightNeighborTooth(recipe, pid, cu, cv, out float pu0, out float pu1, out float py0, out float py1, out float pd0, out float pd1))
+                                if (seg.TryClipRightNeighborTooth(recipe, pid, cu, cv, out float pu0, out float pu1, out float py0, out float py1, out float pd0, out float pd1) &&
+                                    ConstructiveGeometryKernel.TryClipUAgainstActiveQuoins(in seg, quoinMinActive, quoinMaxActive, ref pu0, ref pu1))
                                 {
                                     EmitCollisionBox(in seg, pu0, pu1, py0, py1, pd0, pd1, outVerts, outIndices);
                                 }
@@ -1641,16 +1853,17 @@ namespace RustToDust.Core
                             }
                             recipe.GetAdaptedMortarDepthRange(in bond, seg.WallThicknessM, out float md0, out float md1);
                             if (seg.TryClipMortarBox(bond.MortarMinLocal, bond.MortarMaxLocal, md0, md1, cu, cv, recipe.CellWidthM, recipe.CellHeightM,
-                                out float mu0, out float mu1, out float my0, out float my1, out float mcd0, out float mcd1))
+                                out float mu0, out float mu1, out float my0, out float my1, out float mcd0, out float mcd1) &&
+                                ConstructiveGeometryKernel.TryClipUAgainstActiveQuoins(in seg, quoinMinActive, quoinMaxActive, ref mu0, ref mu1))
                             {
                                 EmitCollisionBox(in seg, mu0, mu1, my0, my1, mcd0, mcd1, outVerts, outIndices);
                             }
                         }
 
-                        // Closing solid miter-end cap sub-segments for any breached cell overlapping an intact neighbor's seam
+                        // Closing solid miter-end cap sub-segments sealing intact neighbor walls (never suppress an intact peer!)
                         if (cell!.MissingCount > 0)
                         {
-                            if (zoneData.ShouldEmitMiterCapMin(si, segHasDecomposed) &&
+                            if (zoneData.ShouldEmitMiterCapMin(si, segHasDecomposed, peerMinDecomp) &&
                                 TryGetBreachedMiterCapSpan(in seg, isMaxEnd: false, cu, recipe.CellWidthM, out Vector2 minA, out Vector2 minB))
                             {
                                 Vector3 vA0 = seg.LocalToWorld(minA.X, cellY0, minA.Y);
@@ -1659,7 +1872,7 @@ namespace RustToDust.Core
                                 Vector3 vA1 = seg.LocalToWorld(minA.X, cellY1, minA.Y);
                                 EmitCollisionQuadCcw(in vA0, in vB0, in vB1, in vA1, outVerts, outIndices);
                             }
-                            if (zoneData.ShouldEmitMiterCapMax(si, segHasDecomposed) &&
+                            if (zoneData.ShouldEmitMiterCapMax(si, segHasDecomposed, peerMaxDecomp) &&
                                 TryGetBreachedMiterCapSpan(in seg, isMaxEnd: true, cu, recipe.CellWidthM, out Vector2 maxA, out Vector2 maxB))
                             {
                                 Vector3 vA0 = seg.LocalToWorld(maxA.X, cellY0, maxA.Y);
@@ -1672,182 +1885,58 @@ namespace RustToDust.Core
                     }
                 }
             }
+
+            // 3. Emit surviving CornerQuoinColumn boxes for any decomposed quoins owned by this zone
+            var quoins = topo.CornerQuoins;
+            if (quoins.Length > 0)
+            {
+                Span<ConstructiveObb> qBoxes = stackalloc ConstructiveObb[ConstructiveKitCatalog.CornerQuoinPrimitiveCount];
+                for (int qi = 0; qi < quoins.Length; qi++)
+                {
+                    ref readonly var qNode = ref quoins[qi];
+                    if (qNode.ZoneA != zoneIndex)
+                    {
+                        continue;
+                    }
+                    short minQv = (short)MathF.Floor(qNode.YBot / recipe.CellHeightM);
+                    short maxQv = (short)MathF.Floor((qNode.YTop - 1e-4f) / recipe.CellHeightM);
+                    for (short cv = minQv; cv <= maxQv; cv++)
+                    {
+                        var qKey = WallCellKey.CreateCornerQuoin(buildingId, zoneIndex, qNode.QuoinIndex, cv);
+                        if (!destruction.TryGetWallCellState(in qKey, out var qCell))
+                        {
+                            continue;
+                        }
+                        int qCnt = ConstructiveGeometryKernel.BuildCornerQuoinWorldBoxes(in qNode, cv, recipe.CellHeightM, qBoxes);
+                        for (int pid = 0; pid < qCnt; pid++)
+                        {
+                            if (!qCell!.IsMissing(pid) && qBoxes[pid].IsValid)
+                            {
+                                ConstructiveGeometryKernel.EmitObbCollisionTriangles(in qBoxes[pid], outVerts, outIndices);
+                            }
+                        }
+                    }
+                }
+            }
         }
 
-        /// <summary>
-        /// Computes the exact 2D convex cross-section of an intact cell <paramref name="cu"/> intersected
-        /// with the mitered trapezoid of <paramref name="seg"/> in local <c>(u, d)</c> coordinates (CCW order).
-        /// Shared by Render (<c>WorldCityRenderer</c>), Box3D (<c>BuildDecomposedZoneCollisionMesh</c>), and Core (<c>RaycastDecomposedZone</c>).
-        /// </summary>
         public static int TryGetIntactCellCrossSection(
             in WallBaySegment seg,
             short cu,
             float cw,
-            Span<Vector2> outPolyUD)
-        {
-            if (seg.WallThicknessM < 0.02f || seg.UMax <= seg.UMin + 1e-4f || seg.UMaxInner <= seg.UMinInner + 1e-4f)
-            {
-                return 0;
-            }
+            Span<Vector2> outPolyUD,
+            bool quoinMinActive = false,
+            bool quoinMaxActive = false) =>
+            ConstructiveGeometryKernel.TryGetIntactCellCrossSection(in seg, cu, cw, outPolyUD, quoinMinActive, quoinMaxActive);
 
-            float cellU0 = cu * cw;
-            float cellU1 = cellU0 + cw;
-            float negT = -seg.WallThicknessM;
-
-            // Segment trapezoid in (u, d) CCW order: outer-left -> inner-left -> inner-right -> outer-right
-            Span<Vector2> bufA = stackalloc Vector2[8];
-            Span<Vector2> bufB = stackalloc Vector2[8];
-            bufA[0] = new Vector2(seg.UMin, 0f);
-            bufA[1] = new Vector2(seg.UMinInner, negT);
-            bufA[2] = new Vector2(seg.UMaxInner, negT);
-            bufA[3] = new Vector2(seg.UMax, 0f);
-            int n = 4;
-
-            // Clip 1: u >= cellU0
-            int n1 = ClipPolyMinU(bufA, n, cellU0, bufB);
-            if (n1 < 3)
-            {
-                return 0;
-            }
-
-            // Clip 2: u <= cellU1
-            int n2 = ClipPolyMaxU(bufB, n1, cellU1, bufA);
-            if (n2 < 3)
-            {
-                return 0;
-            }
-
-            // Deduplicate near-coincident vertices
-            int outCount = 0;
-            for (int i = 0; i < n2; i++)
-            {
-                Vector2 pt = bufA[i];
-                if (outCount > 0 && Vector2.DistanceSquared(outPolyUD[outCount - 1], pt) < 1e-8f)
-                {
-                    continue;
-                }
-                outPolyUD[outCount++] = pt;
-            }
-            if (outCount >= 2 && Vector2.DistanceSquared(outPolyUD[outCount - 1], outPolyUD[0]) < 1e-8f)
-            {
-                outCount--;
-            }
-            if (outCount < 3)
-            {
-                return 0;
-            }
-
-            // Verify non-degenerate positive area in (u, d)
-            float area2 = 0f;
-            for (int i = 0; i < outCount; i++)
-            {
-                Vector2 a = outPolyUD[i];
-                Vector2 b = outPolyUD[(i + 1) % outCount];
-                area2 += a.X * b.Y - b.X * a.Y;
-            }
-            return area2 >= 2e-4f ? outCount : 0;
-
-            static int ClipPolyMinU(ReadOnlySpan<Vector2> src, int srcCount, float minU, Span<Vector2> dst)
-            {
-                int count = 0;
-                Vector2 prev = src[srcCount - 1];
-                bool prevIn = prev.X >= minU;
-                for (int i = 0; i < srcCount; i++)
-                {
-                    Vector2 cur = src[i];
-                    bool curIn = cur.X >= minU;
-                    if (curIn != prevIn)
-                    {
-                        float t = (minU - prev.X) / (cur.X - prev.X);
-                        dst[count++] = new Vector2(minU, prev.Y + (cur.Y - prev.Y) * t);
-                    }
-                    if (curIn)
-                    {
-                        dst[count++] = cur;
-                    }
-                    prev = cur;
-                    prevIn = curIn;
-                }
-                return count;
-            }
-
-            static int ClipPolyMaxU(ReadOnlySpan<Vector2> src, int srcCount, float maxU, Span<Vector2> dst)
-            {
-                int count = 0;
-                Vector2 prev = src[srcCount - 1];
-                bool prevIn = prev.X <= maxU;
-                for (int i = 0; i < srcCount; i++)
-                {
-                    Vector2 cur = src[i];
-                    bool curIn = cur.X <= maxU;
-                    if (curIn != prevIn)
-                    {
-                        float t = (maxU - prev.X) / (cur.X - prev.X);
-                        dst[count++] = new Vector2(maxU, prev.Y + (cur.Y - prev.Y) * t);
-                    }
-                    if (curIn)
-                    {
-                        dst[count++] = cur;
-                    }
-                    prev = cur;
-                    prevIn = curIn;
-                }
-                return count;
-            }
-        }
-
-        /// <summary>
-        /// Computes the clipped <c>(u, d)</c> sub-segment of a segment's UMin or UMax miter seam that falls inside
-        /// breached cell <paramref name="cu"/>. Handles split-miter corners spanning multiple cells (e.g. <c>cuOuter != cuInner</c>).
-        /// Vertex order <c>(vA0, vB0, vB1, vA1)</c> is CCW outward facing INTO the breached segment.
-        /// </summary>
         public static bool TryGetBreachedMiterCapSpan(
             in WallBaySegment seg,
             bool isMaxEnd,
             short cu,
             float cw,
             out Vector2 ptA_UD,
-            out Vector2 ptB_UD)
-        {
-            float cellU0 = cu * cw;
-            float cellU1 = cellU0 + cw;
-            float negT = -seg.WallThicknessM;
-
-            Vector2 p0 = isMaxEnd ? new Vector2(seg.UMaxInner, negT) : new Vector2(seg.UMin, 0f);
-            Vector2 p1 = isMaxEnd ? new Vector2(seg.UMax, 0f) : new Vector2(seg.UMinInner, negT);
-            float du = p1.X - p0.X;
-
-            if (MathF.Abs(du) < 1e-4f)
-            {
-                short ownerCu = isMaxEnd
-                    ? (short)MathF.Floor((p0.X - 1e-4f) / cw)
-                    : (short)MathF.Floor((p0.X + 1e-4f) / cw);
-                if (cu != ownerCu)
-                {
-                    ptA_UD = default;
-                    ptB_UD = default;
-                    return false;
-                }
-                ptA_UD = p0;
-                ptB_UD = p1;
-                return seg.WallThicknessM >= 0.02f;
-            }
-
-            float sAt0 = (cellU0 - p0.X) / du;
-            float sAt1 = (cellU1 - p0.X) / du;
-            float sLo = MathF.Max(0f, MathF.Min(sAt0, sAt1));
-            float sHi = MathF.Min(1f, MathF.Max(sAt0, sAt1));
-            if (sHi - sLo <= 1e-4f)
-            {
-                ptA_UD = default;
-                ptB_UD = default;
-                return false;
-            }
-
-            ptA_UD = p0 + (p1 - p0) * sLo;
-            ptB_UD = p0 + (p1 - p0) * sHi;
-            return Vector2.DistanceSquared(ptA_UD, ptB_UD) >= 0.02f * 0.02f;
-        }
+            out Vector2 ptB_UD) =>
+            ConstructiveGeometryKernel.TryGetBreachedMiterCapSpan(in seg, isMaxEnd, cu, cw, out ptA_UD, out ptB_UD);
 
         private static void EmitCollisionPrismCcw(
             in WallBaySegment seg,
@@ -1999,6 +2088,49 @@ namespace RustToDust.Core
 
             ulong allMask = n == 64 ? ulong.MaxValue : ((1UL << n) - 1UL);
             return collapsedMask | (allMask & ~supported);
+        }
+
+        /// <summary>
+        /// Evaluates which quadrants (bits 0..3 = NW/NE/SE/SW) of <paramref name="slabZoneIdx"/> have
+        /// lost all perimeter WallBay bearing support (either via CollapsedMask or bayBearingIntegrity &lt; 0.28f).
+        /// </summary>
+        public byte EvaluateSlabQuadrantSupport(
+            ushort buildingId,
+            int slabZoneIdx,
+            ulong collapsedMask,
+            ReadOnlySpan<float> bayBearingIntegrity)
+        {
+            if (buildingId >= _constructiveTopologies.Length)
+            {
+                return 0;
+            }
+            if (!_constructiveTopologies[buildingId].TryGetSlabMeta((byte)slabZoneIdx, out var slabMeta))
+            {
+                return 0;
+            }
+
+            // Build bitmask of bays still providing structural bearing
+            ulong bearingBays = ~collapsedMask;
+            int n = Math.Min(bayBearingIntegrity.Length, 64);
+            for (int z = 0; z < n; z++)
+            {
+                if (bayBearingIntegrity[z] < 0.28f)
+                {
+                    bearingBays &= ~(1UL << z);
+                }
+            }
+
+            byte unsupportedQuadMask = 0;
+            int qCount = Math.Clamp((int)slabMeta.QuadCount, 1, 4);
+            for (int q = 0; q < qCount; q++)
+            {
+                ulong reqMask = slabMeta.GetQuadBayMask(q);
+                if (reqMask != 0UL && (reqMask & bearingBays) == 0UL)
+                {
+                    unsupportedQuadMask |= (byte)(1 << q);
+                }
+            }
+            return unsupportedQuadMask;
         }
 
         public bool ValidateSupportDag(ushort buildingId, out bool hasCycle, out bool allReachGround)
