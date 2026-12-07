@@ -904,5 +904,50 @@ namespace RustToDust.Tests
             Assert.Equal(0, verticalStepOverlapPairs);
             Assert.Equal(0, sameLevelZFightPairs);
         }
+
+        [Fact]
+        public void SionStreets_ZeroDownwardFacingGraniteCurbs()
+        {
+            var sion = SionMapLoader.Load();
+            var streets = sion.Streets;
+            int invCurbDown = 0;
+            float minCurbNy = 1f;
+
+            for (int tz = 0; tz < SionStreetCatalog.TileGrid; tz++)
+            {
+                for (int tx = 0; tx < SionStreetCatalog.TileGrid; tx++)
+                {
+                    if (!streets.TryGetTile(tx, tz, out var tile) || tile is null) continue;
+                    // CwRenderIndices is CW for Godot cull_back (swapped i1/i2 vs outward CCW).
+                    for (int i = 0; i + 2 < tile.CwRenderIndices.Length; i += 3)
+                    {
+                        int i0 = tile.CwRenderIndices[i];
+                        int i1 = tile.CwRenderIndices[i + 2];
+                        int i2 = tile.CwRenderIndices[i + 1];
+
+                        var col = tile.ColorsRgba[i0];
+                        var surf = (SionStreetSurfaceClass)(int)MathF.Round(col.X * 255f);
+                        var feat = (SionStreetFeatureMask)(int)MathF.Round(col.Y * 255f);
+                        if ((feat & SionStreetFeatureMask.OuterSkirt) != 0 || surf != SionStreetSurfaceClass.GraniteCurb)
+                        {
+                            continue;
+                        }
+
+                        Vector3 e1 = tile.Positions[i1] - tile.Positions[i0];
+                        Vector3 e2 = tile.Positions[i2] - tile.Positions[i0];
+                        Vector3 cross = Vector3.Cross(e1, e2);
+                        float len = cross.Length();
+                        if (len <= 1e-6f) continue;
+
+                        float ny = cross.Y / len;
+                        if (ny < minCurbNy) minCurbNy = ny;
+                        if (ny < -0.10f) invCurbDown++;
+                    }
+                }
+            }
+
+            Assert.Equal(0, invCurbDown);
+            Assert.True(minCurbNy >= -0.10f, $"Minimum GraniteCurb normal Y was {minCurbNy:F4}");
+        }
     }
 }
