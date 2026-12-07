@@ -509,6 +509,43 @@ namespace RustToDust.Tests
                 $"Expected Tourbillon west ruined curtain parapet in (176.0, 182.5)m, got {westMaxY:F2}m");
             Assert.True(eastMaxY > westMaxY + 3.0f,
                 $"Expected stepped Tourbillon silhouette (east={eastMaxY:F2}m > west={westMaxY:F2}m + 3m)");
+
+            // 3. Tourbillon Keep Valais hero flag in props_sion.rdpr must sit flush (|deltaY| <= 0.10m) on a solid BID=1370 parapet surface (not floating over sunken courtyard)
+            var tourbFlags = sion.Props.Props
+                .Where(p => p.Kind == SionPropKind.ValaisFlag13Star &&
+                            p.X >= tourb.BoundsMin.X - 1f && p.X <= tourb.BoundsMax.X + 1f &&
+                            p.Z >= tourb.BoundsMin.Z - 1f && p.Z <= tourb.BoundsMax.Z + 1f)
+                .ToList();
+            Assert.Single(tourbFlags);
+            var tf = tourbFlags[0];
+            Assert.True(tf.Y >= 184.5f, $"Expected Tourbillon Keep flag mounted on stepped east parapet (>= 184.5m), got Y={tf.Y:F2}m at ({tf.X:F2}, {tf.Z:F2})");
+
+            // Exact downward vertical raycast against Tourbillon Keep's actual RCGA collision triangles
+            var tVerts = new List<Vector3>();
+            var tIndices = new List<int>();
+            catalog.BuildTileCollisionMesh(tourb.Tx, tourb.Tz, null, tVerts, tIndices);
+            float? bestHitY = null;
+            for (int ti = 0; ti + 2 < tIndices.Count; ti += 3)
+            {
+                Vector3 a = tVerts[tIndices[ti]];
+                Vector3 b = tVerts[tIndices[ti + 1]];
+                Vector3 c = tVerts[tIndices[ti + 2]];
+                float v0x = b.X - a.X, v0z = b.Z - a.Z;
+                float v1x = c.X - a.X, v1z = c.Z - a.Z;
+                float denom = v0x * v1z - v0z * v1x;
+                if (MathF.Abs(denom) < 1e-6f) continue;
+                float dx = tf.X - a.X, dz = tf.Z - a.Z;
+                float u = (dx * v1z - dz * v1x) / denom;
+                float v = (v0x * dz - v0z * dx) / denom;
+                if (u >= -1e-4f && v >= -1e-4f && u + v <= 1f + 1e-4f)
+                {
+                    float hy = a.Y + u * (b.Y - a.Y) + v * (c.Y - a.Y);
+                    if (bestHitY is null || hy > bestHitY.Value) bestHitY = hy;
+                }
+            }
+            Assert.True(bestHitY.HasValue, $"Expected solid Tourbillon Keep RCGA masonry triangle directly beneath flag at ({tf.X:F2}, {tf.Z:F2})");
+            Assert.True(MathF.Abs(tf.Y - bestHitY!.Value) <= 0.10f,
+                $"Tourbillon Keep flag floating/sunk: flagY={tf.Y:F3}m vs meshSurfaceY={bestHitY.Value:F3}m (delta={tf.Y - bestHitY.Value:+0.000;-0.000}m)");
         }
     }
 }

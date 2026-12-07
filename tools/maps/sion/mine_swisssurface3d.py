@@ -800,9 +800,100 @@ def pack_rdld_v1(
         q_m2xy = (e_m1x * e_m1y + cov_clamped).astype(np.float16)
         flags = RDLD_FLAG_FLOAT16
 
+    # Strict post-quantization 2x2 covariance PSD / Cauchy-Schwarz repair in exact float64 arithmetic
+    # on the stored float16 values: guarantees Var_x >= 0, Var_y >= 0, and Var_x*Var_y - Cov_xy^2 >= 0
+    # across 100% of texels (and therefore across every linear hardware mip level by convexity).
+    m1x_64 = q_m1x.astype(np.float64)
+    m1y_64 = q_m1y.astype(np.float64)
+    sq_x64 = m1x_64 * m1x_64
+    sq_y64 = m1y_64 * m1y_64
+    prod_64 = m1x_64 * m1y_64
+
+    for q_arr, sq64 in ((q_m2xx, sq_x64), (q_m2yy, sq_y64)):
+        for _ in range(4):
+            bad = q_arr.astype(np.float64) < sq64
+            if not np.any(bad):
+                break
+            u = q_arr.view(np.uint16)
+            u[bad] = np.minimum(u[bad].astype(np.int32) + 1, 0x7BFF).astype(np.uint16)
+
+    vx_64 = q_m2xx.astype(np.float64) - sq_x64
+    vy_64 = q_m2yy.astype(np.float64) - sq_y64
+    cxy_64 = q_m2xy.astype(np.float64) - prod_64
+    det_64 = vx_64 * vy_64 - cxy_64 * cxy_64
+    bad_cs = det_64 < 0.0
+    if np.any(bad_cs):
+        # Step 1: snap violating q_m2xy strictly inside [prod - sqrt(vx*vy), prod + sqrt(vx*vy)]
+        bi = np.nonzero(bad_cs)
+        p_b = prod_64[bi]
+        mc_b = np.sqrt(np.maximum(0.0, vx_64[bi] * vy_64[bi]))
+        lo_b = p_b - mc_b
+        hi_b = p_b + mc_b
+        cur_b = q_m2xy[bi].astype(np.float64)
+        # First try stepping inward on the piecewise grid to preserve zlib compressibility
+        if piecewise_q:
+            st_b = np.where(np.abs(cur_b) < 0.3, 0.03, np.where(np.abs(cur_b) < 2.0, 0.12, 0.35))
+            cand_hi = (np.floor(hi_b / st_b) * st_b).astype(np.float16)
+            cand_lo = (np.ceil(lo_b / st_b) * st_b).astype(np.float16)
+            in_grid_hi = (cur_b > hi_b) & (cand_hi.astype(np.float64) >= lo_b) & (cand_hi.astype(np.float64) <= hi_b)
+            in_grid_lo = (cur_b < lo_b) & (cand_lo.astype(np.float64) >= lo_b) & (cand_lo.astype(np.float64) <= hi_b)
+            fixed_b = np.where(
+                in_grid_hi, cand_hi,
+                np.where(in_grid_lo, cand_lo, np.clip(cur_b, lo_b, hi_b).astype(np.float16))
+            )
+        else:
+            fixed_b = np.clip(cur_b, lo_b, hi_b).astype(np.float16)
+        q_m2xy[bi] = fixed_b
+
+        # Step 2: iterative exact float16 ULP repair (inward q_m2xy -> upward q_m2xx/q_m2yy if prod itself rounds)
+        prod_f16 = prod_64.astype(np.float16)
+        for _ in range(16):
+            vx_64 = q_m2xx.astype(np.float64) - sq_x64
+            vy_64 = q_m2yy.astype(np.float64) - sq_y64
+            cxy_64 = q_m2xy.astype(np.float64) - prod_64
+            bad_cs = (vx_64 * vy_64 - cxy_64 * cxy_64) < 0.0
+            if not np.any(bad_cs):
+                break
+            bi = np.nonzero(bad_cs)
+            cur_f16 = q_m2xy[bi]
+            tgt_f16 = prod_f16[bi]
+            can_step = cur_f16 != tgt_f16
+            if np.any(can_step):
+                stepped = np.nextafter(cur_f16, tgt_f16)
+                q_m2xy[bi] = np.where(can_step, stepped, cur_f16)
+            # For texels already at nearest float16 to prod (e.g. vx==0 or vy==0), bump diagonal variance 1 f16 ULP
+            stuck_mask = ~can_step
+            if np.any(stuck_mask):
+                si = (bi[0][stuck_mask], bi[1][stuck_mask])
+                ux = q_m2xx.view(np.uint16)
+                uy = q_m2yy.view(np.uint16)
+                ux[si] = np.minimum(ux[si].astype(np.int32) + 1, 0x7BFF).astype(np.uint16)
+                uy[si] = np.minimum(uy[si].astype(np.int32) + 1, 0x7BFF).astype(np.uint16)
+
     buf0 = np.stack([q_m1x, q_m1y], axis=-1).astype("<f2")
     buf1 = np.stack([q_m2xx, q_m2yy, q_m2xy, q_val], axis=-1).astype("<f2")
     assert np.all(np.isfinite(buf0)) and np.all(np.isfinite(buf1)), "Non-finite LEADR moment detected!"
+
+    # Hard full-grid & Mip-1 2x2 PSD verification before emitting bytes
+    vx_f64 = q_m2xx.astype(np.float64) - q_m1x.astype(np.float64) ** 2
+    vy_f64 = q_m2yy.astype(np.float64) - q_m1y.astype(np.float64) ** 2
+    cxy_f64 = q_m2xy.astype(np.float64) - q_m1x.astype(np.float64) * q_m1y.astype(np.float64)
+    det_f64 = vx_f64 * vy_f64 - cxy_f64 * cxy_f64
+    min_det = float(det_f64.min())
+    assert float(vx_f64.min()) >= 0.0 and float(vy_f64.min()) >= 0.0, f"Negative LEADR diagonal variance: ({vx_f64.min()}, {vy_f64.min()})"
+    assert min_det >= -1e-7, f"LEADR Cauchy-Schwarz violated: min det(Cov) = {min_det:.6g}"
+
+    # Verify 2x2 box-averaged Mip 1 PSD explicitly
+    m1x_mip1 = q_m1x.astype(np.float64).reshape(res // 2, 2, res // 2, 2).mean(axis=(1, 3))
+    m1y_mip1 = q_m1y.astype(np.float64).reshape(res // 2, 2, res // 2, 2).mean(axis=(1, 3))
+    m2xx_mip1 = q_m2xx.astype(np.float64).reshape(res // 2, 2, res // 2, 2).mean(axis=(1, 3))
+    m2yy_mip1 = q_m2yy.astype(np.float64).reshape(res // 2, 2, res // 2, 2).mean(axis=(1, 3))
+    m2xy_mip1 = q_m2xy.astype(np.float64).reshape(res // 2, 2, res // 2, 2).mean(axis=(1, 3))
+    vx_m1 = m2xx_mip1 - m1x_mip1 * m1x_mip1
+    vy_m1 = m2yy_mip1 - m1y_mip1 * m1y_mip1
+    cxy_m1 = m2xy_mip1 - m1x_mip1 * m1y_mip1
+    min_det_mip1 = float((vx_m1 * vy_m1 - cxy_m1 * cxy_m1).min())
+    assert min_det_mip1 >= -1e-7, f"LEADR Mip 1 Cauchy-Schwarz violated: min det(Cov) = {min_det_mip1:.6g}"
 
     raw_b0 = buf0.tobytes()
     raw_b1 = buf1.tobytes()
@@ -825,6 +916,8 @@ def pack_rdld_v1(
         "compressedBytes": len(payload),
         "minVarX": float(vx_f.min()),
         "minVarY": float(vy_f.min()),
+        "minDetCov": min_det,
+        "minDetCovMip1": min_det_mip1,
         "validFrac": float(np.mean(valid_m)),
         "stdSxP50": float(np.percentile(std_x, 50)),
         "stdSxP95": float(np.percentile(std_x, 95)),
@@ -1060,7 +1153,7 @@ def bake_swisssurface3d(
     bldg_excl = bldg_mask_manifest | (c6_2d >= 3)
 
     # -----------------------------------------------------------------------
-    # Finalize Stream 1: terrain_leadr_inner.u16z (RDLD v1, 2048x2048, trim2)
+    # Finalize Stream 1: terrain_leadr_inner.u16z (RDLD v1, 2048x2048, flags=5 FLOAT16|PIECEWISE_Q)
     # -----------------------------------------------------------------------
     cell_area = LEADR_CELL_M * LEADR_CELL_M
     has_ground = (w_2d > 1e-4) & (~bldg_excl)
@@ -1098,7 +1191,8 @@ def bake_swisssurface3d(
         f"[LiDAR LEADR] Wrote {leadr_path.name}: {len(leadr_bytes):,} B ({len(leadr_bytes)/1048576:.2f} MiB) | "
         f"valid={leadr_stats['validFrac']*100:.1f}%, std(sx) p50={leadr_stats['stdSxP50']:.3f}, "
         f"p95={leadr_stats['stdSxP95']:.3f}, p99={leadr_stats['stdSxP99']:.3f}, "
-        f"minVar=({leadr_stats['minVarX']:.6f}, {leadr_stats['minVarY']:.6f})",
+        f"minVar=({leadr_stats['minVarX']:.6f}, {leadr_stats['minVarY']:.6f}), "
+        f"minDet=(mip0:{leadr_stats['minDetCov']:.6g}, mip1:{leadr_stats['minDetCovMip1']:.6g})",
         flush=True,
     )
 

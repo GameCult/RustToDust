@@ -3090,38 +3090,6 @@ def main() -> None:
     cE, cN = args.center_e, args.center_n
     e0, n0, e1, n1 = cE - HALF_EXTENT_M, cN - HALF_EXTENT_M, cE + HALF_EXTENT_M, cN + HALF_EXTENT_M
 
-    if args.lidar_only:
-        meta_path = out_dir / "metadata.json"
-        existing_meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        base_elev = float(existing_meta["baseElevationM"])
-        hm = load_heightmap_u16z(out_dir / existing_meta.get("heightmapFile", "heightmap_05m.u16z"))
-        # Minify buildings_manifest.json losslessly (-0.50 MiB) if pretty-printed
-        manifest_path = out_dir / "buildings_manifest.json"
-        if manifest_path.exists():
-            raw_m = manifest_path.read_text(encoding="utf-8")
-            compact_m = json.dumps(json.loads(raw_m), separators=(",", ":"), ensure_ascii=False)
-            if len(compact_m.encode("utf-8")) < len(raw_m.encode("utf-8")):
-                manifest_path.write_text(compact_m, encoding="utf-8")
-                print(
-                    f"[Sion Baker] Minified buildings_manifest.json: "
-                    f"{len(raw_m.encode('utf-8')):,} B -> {len(compact_m.encode('utf-8')):,} B"
-                )
-        lidar_meta = mine_swisssurface3d.bake_swisssurface3d(
-            out_dir, cache_dir, hm, cE, cN, base_elev,
-            ring_half_m=HALF_EXTENT_M, force_recompute=args.lidar_force,
-        )
-        existing_meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        existing_meta.update(lidar_meta)
-        meta_path.write_text(json.dumps(existing_meta, indent=2), encoding="utf-8")
-        total_assets_bytes = sum(p.stat().st_size for p in out_dir.rglob("*") if p.is_file())
-        print(
-            f"[Sion Baker] LiDAR-only complete | Total assets/maps/sion = "
-            f"{total_assets_bytes / 1048576:.2f} MiB ({total_assets_bytes:,} B / {MAX_TOTAL_ASSETS_BYTES / 1048576:.0f} MiB limit)"
-        )
-        if total_assets_bytes > MAX_TOTAL_ASSETS_BYTES:
-            raise RuntimeError(f"Total asset budget exceeded: {total_assets_bytes} bytes > {MAX_TOTAL_ASSETS_BYTES}")
-        return
-
     print(
         f"[Sion Baker] Arena {ARENA_SIZE_M:.0f}m x {ARENA_SIZE_M:.0f}m (terrain {TILE_GRID}x{TILE_GRID} @ {TILE_SIZE_M:.0f}m, "
         f"bldg {BUILDING_TILE_GRID}x{BUILDING_TILE_GRID} @ {BUILDING_TILE_SIZE_M:.0f}m) "
