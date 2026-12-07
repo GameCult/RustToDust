@@ -64,11 +64,16 @@ void main() {
     float sa = sin(yaw);
 
     float isShrub = (biomeKind >= 0.5 && biomeKind < 4.5) ? 1.0 : 0.0;
+    bool isCliffScrub = (biomeKind >= 0.5 && biomeKind < 1.5);
     bool isRock = (biomeKind >= 5.5);
     vec3 localP = in_pos * scale;
+    if (isCliffScrub) {
+        // Low hugging cushion silhouette on steep Valais rock shelves
+        localP.y *= 0.72;
+    }
     // Sink root slightly on slopes for grass/shrubs (scree rocks are pre-sunk in cull)
     if (!isRock) {
-        baseWorld.y -= mix(0.03, 0.14 * scale, isShrub);
+        baseWorld.y -= mix(0.03, (isCliffScrub ? 0.20 : 0.14) * scale, isShrub);
     }
 
     vec3 rotPos = vec3(

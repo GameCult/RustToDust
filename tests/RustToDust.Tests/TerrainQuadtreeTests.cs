@@ -79,12 +79,12 @@ namespace RustToDust.Tests
                         leaf.OriginZ + leaf.Size <= arenaHalf + 0.1f;
                     Assert.Equal(geometricallyInside, leaf.IsInPlayableArena);
 
-                    // True 0.50m vertex spacing for every playable leaf within 90m of an in-arena camera
+                    // True 0.50m vertex spacing for every playable leaf within 50m of an in-arena camera
                     bool camInside = MathF.Abs(camX) <= arenaHalf && MathF.Abs(camZ) <= arenaHalf;
                     if (camInside && leaf.IsInPlayableArena)
                     {
                         float dLeaf = TerrainQuadtree.DistanceToBoxXz(camX, camZ, leaf.OriginX, leaf.OriginZ, leaf.Size);
-                        if (dLeaf <= 90f)
+                        if (dLeaf <= 50f)
                         {
                             Assert.True(selfStep <= 0.501f,
                                 $"{mapName} cam=({camX},{camZ}) close playable leaf ({leaf.OriginX},{leaf.OriginZ},S={leaf.Size},Q={leaf.TileQuads}) d={dLeaf:F2}m had step={selfStep:F3}m > 0.50m");

@@ -59,6 +59,10 @@ public partial class TerrainRenderer : Node3D
         public int Tz;
         public float OriginX;
         public float OriginZ;
+        public float MinY = -20f;
+        public float MaxY = 60f;
+        public readonly float[] SubMinY = new float[4] { -20f, -20f, -20f, -20f };
+        public readonly float[] SubMaxY = new float[4] { 60f, 60f, 60f, 60f };
         public MeshInstance3D SurfaceMesh = null!;
         public ShaderMaterial SurfaceMat = null!;
         public int BakedStructuralVersion = -1;
@@ -747,25 +751,41 @@ public partial class TerrainRenderer : Node3D
         for (int i = 0; i < leaves.Count; i++)
         {
             var leaf = leaves[i];
+            TileNode? playableTile = null;
             float boxMinY;
             float boxMaxY;
             if (leaf.IsInPlayableArena)
             {
-                boxMinY = minY - 4f;
-                boxMaxY = maxY + 4f;
+                int tx = Math.Clamp((int)MathF.Floor((leaf.OriginX + leaf.Size * 0.5f + _arenaHalfExtent) / _tileSize), 0, _gridCount - 1);
+                int tz = Math.Clamp((int)MathF.Floor((leaf.OriginZ + leaf.Size * 0.5f + _arenaHalfExtent) / _tileSize), 0, _gridCount - 1);
+                playableTile = _tiles[tx, tz];
+                if (leaf.Size < _tileSize - 0.1f)
+                {
+                    int qx = (leaf.OriginX + leaf.Size * 0.5f) >= playableTile.OriginX + _tileSize * 0.5f ? 1 : 0;
+                    int qz = (leaf.OriginZ + leaf.Size * 0.5f) >= playableTile.OriginZ + _tileSize * 0.5f ? 2 : 0;
+                    int qi = qx | qz;
+                    boxMinY = playableTile.SubMinY[qi];
+                    boxMaxY = playableTile.SubMaxY[qi];
+                }
+                else
+                {
+                    boxMinY = playableTile.MinY;
+                    boxMaxY = playableTile.MaxY;
+                }
             }
             else
             {
                 GetOuterLeafYBounds(leaf.OriginX, leaf.OriginZ, leaf.Size, oMinY - 12f, oMaxY + 12f, out boxMinY, out boxMaxY);
             }
-            float d = TerrainQuadtree.DistanceToBoxXz(camPos.X, camPos.Z, leaf.OriginX, leaf.OriginZ, leaf.Size);
+
+            const float padXz = 0.5f;
 
             bool vis = true;
-            if (useFrustum && d > 12f)
+            if (useFrustum)
             {
                 vis = IsAabbInFrustum(
-                    leaf.OriginX - 8f, boxMinY, leaf.OriginZ - 8f,
-                    leaf.OriginX + leaf.Size + 8f, boxMaxY, leaf.OriginZ + leaf.Size + 8f);
+                    leaf.OriginX - padXz, boxMinY, leaf.OriginZ - padXz,
+                    leaf.OriginX + leaf.Size + padXz, boxMaxY, leaf.OriginZ + leaf.Size + padXz);
             }
             leaf.Visible = vis;
             if (!vis)
@@ -774,11 +794,9 @@ public partial class TerrainRenderer : Node3D
             }
             visibleLeaves++;
 
-            if (leaf.IsInPlayableArena)
+            if (playableTile is not null)
             {
-                int tx = Math.Clamp((int)MathF.Floor((leaf.OriginX + leaf.Size * 0.5f + _arenaHalfExtent) / _tileSize), 0, _gridCount - 1);
-                int tz = Math.Clamp((int)MathF.Floor((leaf.OriginZ + leaf.Size * 0.5f + _arenaHalfExtent) / _tileSize), 0, _gridCount - 1);
-                var tile = _tiles[tx, tz];
+                var tile = playableTile;
                 tile.TileQuads = leaf.TileQuads;
 
                 if (tile.LruSlotIndex >= 0)
@@ -885,6 +903,14 @@ public partial class TerrainRenderer : Node3D
                         }
                         sub.MeshInst.Position = new Godot.Vector3(leaf.OriginX + leaf.Size * 0.5f, 0f, leaf.OriginZ + leaf.Size * 0.5f);
                         sub.MeshInst.Scale = new Godot.Vector3(leaf.Size, 1f, leaf.Size);
+                        float subSpanY = MathF.Max(1f, boxMaxY - boxMinY);
+                        var subAabb = new Aabb(
+                            new Godot.Vector3(-0.5f, boxMinY, -0.5f),
+                            new Godot.Vector3(1f, subSpanY, 1f));
+                        if (!sub.MeshInst.CustomAabb.IsEqualApprox(subAabb))
+                        {
+                            sub.MeshInst.CustomAabb = subAabb;
+                        }
                         if (!sub.MeshInst.Visible)
                         {
                             sub.MeshInst.Visible = true;
@@ -1347,6 +1373,9 @@ public partial class TerrainRenderer : Node3D
 
         ApplySharedUniforms(_sharedNeutralMat, isSion, minY, maxY, useInstanceData: true);
 
+        Span<float> qMin = stackalloc float[4];
+        Span<float> qMax = stackalloc float[4];
+
         for (int tz = 0; tz < _gridCount; tz++)
         {
             for (int tx = 0; tx < _gridCount; tx++)
@@ -1369,9 +1398,61 @@ public partial class TerrainRenderer : Node3D
                 tile.SentMorphStart = -1f;
                 tile.SentMorphInvRange = -1f;
 
+                float tMin = float.PositiveInfinity;
+                float tMax = float.NegativeInfinity;
+                qMin.Fill(float.PositiveInfinity);
+                qMax.Fill(float.NegativeInfinity);
+                const int samples = 16;
+                const int halfSamples = samples / 2;
+                float stepM = _tileSize / samples;
+                for (int sz = 0; sz <= samples; sz++)
+                {
+                    float wz = tile.OriginZ + sz * stepM;
+                    int z0 = sz <= halfSamples ? 0 : 2;
+                    int z1 = sz >= halfSamples ? 2 : 0;
+                    for (int sx = 0; sx <= samples; sx++)
+                    {
+                        float wx = tile.OriginX + sx * stepM;
+                        float h = terrain.SampleHeight(wx, wz);
+                        if (h < tMin) tMin = h;
+                        if (h > tMax) tMax = h;
+                        int x0 = sx <= halfSamples ? 0 : 1;
+                        int x1 = sx >= halfSamples ? 1 : 0;
+                        int i00 = x0 | z0;
+                        if (h < qMin[i00]) qMin[i00] = h;
+                        if (h > qMax[i00]) qMax[i00] = h;
+                        if (x1 != x0)
+                        {
+                            int i10 = x1 | z0;
+                            if (h < qMin[i10]) qMin[i10] = h;
+                            if (h > qMax[i10]) qMax[i10] = h;
+                        }
+                        if (z1 != z0)
+                        {
+                            int i01 = x0 | z1;
+                            if (h < qMin[i01]) qMin[i01] = h;
+                            if (h > qMax[i01]) qMax[i01] = h;
+                            if (x1 != x0)
+                            {
+                                int i11 = x1 | z1;
+                                if (h < qMin[i11]) qMin[i11] = h;
+                                if (h > qMax[i11]) qMax[i11] = h;
+                            }
+                        }
+                    }
+                }
+                tile.MinY = MathF.Max(minY, (float.IsFinite(tMin) ? tMin : minY) - 6f);
+                tile.MaxY = MathF.Min(maxY, (float.IsFinite(tMax) ? tMax : maxY) + 6f);
+                for (int qi = 0; qi < 4; qi++)
+                {
+                    tile.SubMinY[qi] = MathF.Max(minY, (float.IsFinite(qMin[qi]) ? qMin[qi] : tile.MinY) - 2.5f);
+                    tile.SubMaxY[qi] = MathF.Min(maxY, (float.IsFinite(qMax[qi]) ? qMax[qi] : tile.MaxY) + 2.5f);
+                }
+                float tileSpan = MathF.Max(1f, tile.MaxY - tile.MinY);
+
                 tile.SurfaceMesh.CustomAabb = new Aabb(
-                    new Godot.Vector3(-0.5f, minY - 2f, -0.5f),
-                    new Godot.Vector3(1f, span + 4f, 1f));
+                    new Godot.Vector3(-0.5f, tile.MinY - 2f, -0.5f),
+                    new Godot.Vector3(1f, tileSpan + 4f, 1f));
             }
         }
     }

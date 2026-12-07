@@ -252,7 +252,35 @@ void main() {
         }
     }
 
-    // 2. Sample DEM height, delta craters/tracks & normal
+    // 1b. Early Sion mask/building exclusion BEFORE expensive DEM + 4-tile delta neighborhood reads
+    vec4 sionMask = vec4(0.0);
+    vec2 innerUv = vec2(0.0);
+    if (isSion) {
+        innerUv = clamp((worldXz + halfArena) / mapSize, vec2(0.0), vec2(1.0));
+        if (borderDist <= 0.0) {
+            if (textureLod(u_bldgExclTex, innerUv, 0.0).r >= 0.50) {
+                return;
+            }
+            sionMask = textureLod(u_baseMaskTex, innerUv, 0.0);
+        } else {
+            sionMask = textureLod(u_baseMaskTex, innerUv, 0.0);
+            if (hasOuter) {
+                float outerSize = max(1.0, u_frame.outerDemParams.w);
+                vec2 outerUv = clamp((worldXz + outerSize * 0.5) / outerSize, vec2(0.0), vec2(1.0));
+                vec4 om = textureLod(u_outerMaskTex, outerUv, 0.0);
+                if (om.a < 0.45 || om.a > 0.54) {
+                    return;
+                }
+                float ow = smoothstep(0.0, 32.0, borderDist);
+                sionMask = mix(sionMask, vec4(om.r, om.g, om.b, 0.0), ow);
+            }
+        }
+        if (sionMask.b >= 0.30 || sionMask.a >= 0.08) {
+            return;
+        }
+    }
+
+    // 2. Sample DEM height & delta craters/tracks
     bool hasDelta;
     vec4 deltaRgba;
     float craterDelta;
@@ -269,16 +297,7 @@ void main() {
         return;
     }
 
-    float nStep = (borderDist <= 0.0) ? (isSion ? 0.75 : 2.0) : 6.0;
-    bool unusedHd;
-    vec4 unusedDr;
-    float unusedCd;
-    float hR = resolveSurfaceHeight(worldXz + vec2(nStep, 0.0), halfArena, isSion, unusedHd, unusedDr, unusedCd);
-    float hU = resolveSurfaceHeight(worldXz + vec2(0.0, nStep), halfArena, isSion, unusedHd, unusedDr, unusedCd);
-    vec3 normal = normalize(vec3(groundY - hR, nStep, groundY - hU));
-    float slopeNy = normal.y;
-
-    // 3. Exact 3D sphere frustum test at sampled ground elevation
+    // 3. Exact 3D sphere frustum test at sampled ground elevation BEFORE finite-difference normal taps
     vec3 spherePos = vec3(worldXz.x, groundY + cullR * 0.45, worldXz.y);
     for (int p = 0; p < 6; p++) {
         vec4 pl = u_frame.frustumPlanes[p];
@@ -286,6 +305,26 @@ void main() {
             return;
         }
     }
+
+    float nStep = (borderDist <= 0.0) ? (isSion ? 0.75 : 2.0) : 6.0;
+    float hR;
+    float hU;
+    if (hasDelta && abs(craterDelta) > 0.01) {
+        bool unusedHd;
+        vec4 unusedDr;
+        float unusedCd;
+        hR = resolveSurfaceHeight(worldXz + vec2(nStep, 0.0), halfArena, isSion, unusedHd, unusedDr, unusedCd);
+        hU = resolveSurfaceHeight(worldXz + vec2(0.0, nStep), halfArena, isSion, unusedHd, unusedDr, unusedCd);
+    } else {
+        vec2 pR = worldXz + vec2(nStep, 0.0);
+        vec2 pU = worldXz + vec2(0.0, nStep);
+        float bdR = length(max(abs(pR) - vec2(halfArena), vec2(0.0)));
+        float bdU = length(max(abs(pU) - vec2(halfArena), vec2(0.0)));
+        hR = sampleBaseHeightAt(pR, bdR);
+        hU = sampleBaseHeightAt(pU, bdU);
+    }
+    vec3 normal = normalize(vec3(groundY - hR, nStep, groundY - hU));
+    float slopeNy = normal.y;
 
     float camDist = sqrt(dist2);
     float rndKeep = hash21(cellId + vec2(71.3, 19.7 + float(ringId) * 5.0));
@@ -328,27 +367,7 @@ void main() {
         biomeKind = 5.0;
         finalScale = mix(0.65, 1.15, rndScale) * distFade;
     } else {
-        // Sion masks
-        vec2 innerUv = clamp((worldXz + halfArena) / mapSize, vec2(0.0), vec2(1.0));
-        vec4 mask = textureLod(u_baseMaskTex, innerUv, 0.0);
-        float excl = (borderDist <= 0.0) ? textureLod(u_bldgExclTex, innerUv, 0.0).r : 0.0;
-
-        if (borderDist > 0.0 && hasOuter) {
-            float outerSize = max(1.0, u_frame.outerDemParams.w);
-            vec2 outerUv = clamp((worldXz + outerSize * 0.5) / outerSize, vec2(0.0), vec2(1.0));
-            vec4 om = textureLod(u_outerMaskTex, outerUv, 0.0);
-            if (om.a < 0.45 || om.a > 0.54) {
-                return;
-            }
-            float ow = smoothstep(0.0, 32.0, borderDist);
-            vec4 outerAsMask = vec4(om.r, om.g, om.b, 0.0);
-            mask = mix(mask, outerAsMask, ow);
-        }
-
-        // Strict exclusion off urban paving, water, and buildings
-        if (mask.b >= 0.30 || mask.a >= 0.08 || excl >= 0.50) {
-            return;
-        }
+        vec4 mask = sionMask;
 
         if (ringId == 0u) {
             // Ring 1 (Cmd 2): Close-in 3D angular Valais limestone scree chunks on rocky/sloped terrain
@@ -370,18 +389,21 @@ void main() {
                 }
             }
 
-            // Ring 1 (Cmd 0): Lush Meadow, Verge & Rocky Crevice Grass (R <= 185m)
-            if (blockedForFoliage || slopeNy < 0.45 || mask.g < 0.18) {
+            // Ring 1 (Cmd 0): Meadow Verge & Dense Valais Alpine Steppe Grass Tufts (R <= 185m)
+            bool isRockySteppe = (mask.r > 0.20 || slopeNy < 0.80);
+            if (blockedForFoliage || slopeNy < 0.42 || (mask.g < 0.14 && !(mask.r > 0.20 && slopeNy >= 0.48))) {
                 return;
             }
-            float slopeKeep = mix(0.22, 1.0, smoothstep(0.45, 0.72, slopeNy));
+            float slopeKeep = mix(0.50, 1.0, smoothstep(0.42, 0.68, slopeNy));
             float keepProb = mix(1.0, 0.42, smoothstep(95.0, 185.0, camDist)) * slopeKeep * u_push.ringExtents.z;
             if (rndKeep > keepProb) {
                 return;
             }
             float edgeTaper = mix(1.0, 0.58, smoothstep(155.0, 185.0, camDist));
-            float slopeScale = mix(mix(0.68, 1.05, rndScale), mix(0.84, 1.44, rndScale), smoothstep(0.45, 0.70, slopeNy));
-            biomeKind = 0.0;
+            float slopeScale = isRockySteppe
+                ? mix(0.60, 1.18, rndScale)
+                : mix(0.84, 1.44, rndScale);
+            biomeKind = isRockySteppe ? 0.30 : 0.0;
             finalScale = u_push.ringExtents.y * slopeScale * mix(1.0, 1.28, smoothstep(75.0, 165.0, camDist)) * edgeTaper;
             // Extra slope sink (vertex shader adds base 0.03m) so cliff-shelf tufts hug steep rock without floating
             groundY -= (1.0 - slopeNy) * 0.14;
@@ -421,12 +443,13 @@ void main() {
                 biomeKind = 3.0;
                 finalScale = u_push.ringExtents.y * mix(0.82, 1.18, rndScale);
             } else if (isCliffScrub) {
-                float keepProb = (ringId == 1u ? 0.68 : 0.58) * ringBlend * u_push.ringExtents.z;
+                float keepProb = (ringId == 1u ? 0.78 : 0.62) * ringBlend * u_push.ringExtents.z;
                 if (rndKeep > keepProb) {
                     return;
                 }
                 biomeKind = 1.0;
-                finalScale = u_push.ringExtents.y * mix(0.80, 1.32, rndScale);
+                // Compact low woody/twiggy Valais cliff scrub cushions (0.55..1.05m instead of oversized billboards)
+                finalScale = u_push.ringExtents.y * mix(0.32, 0.58, rndScale);
             } else if (isEmbankment) {
                 float keepProb = (ringId == 1u ? 0.62 : 0.52) * ringBlend * u_push.ringExtents.z;
                 if (rndKeep > keepProb) {
@@ -449,7 +472,7 @@ void main() {
         }
     }
 
-    float terrainSunTerm = smoothstep(-0.18, 0.45, dot(normal, u_frame.sunDirEnergy.xyz));
+    float terrainSunTerm = max(0.14, smoothstep(-0.18, 0.45, dot(normal, u_frame.sunDirEnergy.xyz)));
 
     uint outIdx;
     if (ringId == 0u) {

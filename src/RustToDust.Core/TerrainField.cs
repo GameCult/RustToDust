@@ -811,6 +811,7 @@ namespace RustToDust.Core
                         float trackDhAccum = 0f;
                         float trackGeomWAccum = 0f;
                         float trackMaxGeomW = 0f;
+                        float rubbleDelta = 0f;
                         for (int bi = 0; bi < tileBrushes.Count; bi++)
                         {
                             int bIdx = tileBrushes[bi];
@@ -827,11 +828,23 @@ namespace RustToDust.Core
                                 if (tw > trackMaxGeomW) trackMaxGeomW = tw;
                                 continue;
                             }
-                            h += EvaluateBrushHeightFast(in b, _brushPrecomps[bIdx], wx, wz);
+                            float dh = EvaluateBrushHeightFast(in b, _brushPrecomps[bIdx], wx, wz);
+                            if (b.Kind == TerrainBrushKind.Rubble)
+                            {
+                                rubbleDelta += dh;
+                            }
+                            else
+                            {
+                                h += dh;
+                            }
                         }
                         if (trackGeomWAccum > 1e-5f)
                         {
                             h += (trackDhAccum / trackGeomWAccum) * trackMaxGeomW;
+                        }
+                        if (rubbleDelta > 0f)
+                        {
+                            h += MathF.Min(1.10f, rubbleDelta);
                         }
                     }
 

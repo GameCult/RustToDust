@@ -202,8 +202,19 @@ public partial class GroundCoverRenderer : Node3D
                 catalog.TryGetTileGeometry(bldg.Tx, bldg.Tz, out var tileGeom) &&
                 tileGeom is not null)
             {
-                // Irregular hilltop fortresses (Valere, Tourbillon) have huge AABBs spanning open cliffs.
-                // Rasterize their actual XZ building triangles and wall edges instead of a coarse rectangle.
+                // Irregular hilltop fortresses (Valere, Tourbillon) have huge AABBs spanning open cliffs,
+                // plus enclosed interior courtyards surrounded by curtain walls.
+                // Rasterize actual XZ building triangles into a local grid, seal narrow 3-6m gates via
+                // 1-texel morphological closing, flood-fill exterior from the border, and stamp both
+                // building geometry and strictly enclosed courtyards with zero exterior cliff bloat.
+                int bx0 = Math.Clamp((int)MathF.Floor((bldg.BoundsMin.X + halfMap) * pxPerMeter) - 2, 0, ExclTexSize - 1);
+                int bx1 = Math.Clamp((int)MathF.Ceiling((bldg.BoundsMax.X + halfMap) * pxPerMeter) + 2, 0, ExclTexSize - 1);
+                int bz0 = Math.Clamp((int)MathF.Floor((bldg.BoundsMin.Z + halfMap) * pxPerMeter) - 2, 0, ExclTexSize - 1);
+                int bz1 = Math.Clamp((int)MathF.Ceiling((bldg.BoundsMax.Z + halfMap) * pxPerMeter) + 2, 0, ExclTexSize - 1);
+                int lw = bx1 - bx0 + 1;
+                int lh = bz1 - bz0 + 1;
+                byte[] solid = new byte[lw * lh];
+
                 var unpacked = tileGeom.GetOrBuildUnpackedRenderTile();
                 var tileBldgs = tileGeom.Buildings;
                 for (int tb = 0; tb < tileBldgs.Length; tb++)
@@ -222,9 +233,94 @@ public partial class GroundCoverRenderer : Node3D
                         var p0 = pos[vBase + idx[ii]];
                         var p1 = pos[vBase + idx[ii + 1]];
                         var p2 = pos[vBase + idx[ii + 2]];
-                        RasterizeExclusionTriXz(maskBytes, p0.X, p0.Z, p1.X, p1.Z, p2.X, p2.Z, halfMap, pxPerMeter, invPxPerMeter);
+                        RasterizeLocalExclusionTriXz(solid, bx0, bz0, lw, lh, p0.X, p0.Z, p1.X, p1.Z, p2.X, p2.Z, halfMap, pxPerMeter, invPxPerMeter);
                     }
                     break;
+                }
+
+                // 1-texel dilate into `closed` (1 = dilated solid) to seal narrow 3-6m castle gateways
+                byte[] closed = new byte[lw * lh];
+                for (int lz = 0; lz < lh; lz++)
+                {
+                    int row = lz * lw;
+                    for (int lx = 0; lx < lw; lx++)
+                    {
+                        if (solid[row + lx] == 0)
+                        {
+                            continue;
+                        }
+                        int zLo = Math.Max(0, lz - 1), zHi = Math.Min(lh - 1, lz + 1);
+                        int xLo = Math.Max(0, lx - 1), xHi = Math.Min(lw - 1, lx + 1);
+                        for (int nz = zLo; nz <= zHi; nz++)
+                        {
+                            int nrow = nz * lw;
+                            for (int nx = xLo; nx <= xHi; nx++)
+                            {
+                                closed[nrow + nx] = 1;
+                            }
+                        }
+                    }
+                }
+
+                // 4-connected flood-fill exterior from padded border (2 = exterior reachable)
+                var queue = new int[lw * lh];
+                int qHead = 0, qTail = 0;
+                for (int lx = 0; lx < lw; lx++)
+                {
+                    int top = lx;
+                    if (closed[top] == 0) { closed[top] = 2; queue[qTail++] = top; }
+                    int bot = (lh - 1) * lw + lx;
+                    if (closed[bot] == 0) { closed[bot] = 2; queue[qTail++] = bot; }
+                }
+                for (int lz = 1; lz < lh - 1; lz++)
+                {
+                    int left = lz * lw;
+                    if (closed[left] == 0) { closed[left] = 2; queue[qTail++] = left; }
+                    int right = lz * lw + (lw - 1);
+                    if (closed[right] == 0) { closed[right] = 2; queue[qTail++] = right; }
+                }
+                while (qHead < qTail)
+                {
+                    int cur = queue[qHead++];
+                    int cx = cur % lw;
+                    int cz = cur / lw;
+                    if (cx > 0 && closed[cur - 1] == 0) { closed[cur - 1] = 2; queue[qTail++] = cur - 1; }
+                    if (cx + 1 < lw && closed[cur + 1] == 0) { closed[cur + 1] = 2; queue[qTail++] = cur + 1; }
+                    if (cz > 0 && closed[cur - lw] == 0) { closed[cur - lw] = 2; queue[qTail++] = cur - lw; }
+                    if (cz + 1 < lh && closed[cur + lw] == 0) { closed[cur + lw] = 2; queue[qTail++] = cur + lw; }
+                }
+
+                // Stamp original solid geometry + enclosed courtyard (0) + 1-texel inner courtyard rim touching (0)
+                for (int lz = 0; lz < lh; lz++)
+                {
+                    int lRow = lz * lw;
+                    int gRow = (bz0 + lz) * ExclTexSize;
+                    for (int lx = 0; lx < lw; lx++)
+                    {
+                        int li = lRow + lx;
+                        bool exclude = solid[li] != 0 || closed[li] == 0;
+                        if (!exclude && closed[li] == 1)
+                        {
+                            int zLo = Math.Max(0, lz - 1), zHi = Math.Min(lh - 1, lz + 1);
+                            int xLo = Math.Max(0, lx - 1), xHi = Math.Min(lw - 1, lx + 1);
+                            for (int nz = zLo; nz <= zHi && !exclude; nz++)
+                            {
+                                int nrow = nz * lw;
+                                for (int nx = xLo; nx <= xHi; nx++)
+                                {
+                                    if (closed[nrow + nx] == 0)
+                                    {
+                                        exclude = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if (exclude)
+                        {
+                            maskBytes[gRow + bx0 + lx] = 255;
+                        }
+                    }
                 }
                 continue;
             }
@@ -260,8 +356,10 @@ public partial class GroundCoverRenderer : Node3D
         _bldgExclTex = ImageTexture.CreateFromImage(img);
     }
 
-    private static void RasterizeExclusionTriXz(
-        byte[] maskBytes,
+    private static void RasterizeLocalExclusionTriXz(
+        byte[] localMask,
+        int bx0, int bz0,
+        int lw, int lh,
         float x0, float z0,
         float x1, float z1,
         float x2, float z2,
@@ -272,9 +370,8 @@ public partial class GroundCoverRenderer : Node3D
         float area2 = (x1 - x0) * (z2 - z0) - (z1 - z0) * (x2 - x0);
         if (MathF.Abs(area2) < 0.05f)
         {
-            // Vertical wall triangle: stamp its XZ footprint segment(s)
-            StampExclusionSegmentXz(maskBytes, x0, z0, x1, z1, halfMap, pxPerMeter);
-            StampExclusionSegmentXz(maskBytes, x1, z1, x2, z2, halfMap, pxPerMeter);
+            StampLocalExclusionSegmentXz(localMask, bx0, bz0, lw, lh, x0, z0, x1, z1, halfMap, pxPerMeter);
+            StampLocalExclusionSegmentXz(localMask, bx0, bz0, lw, lh, x1, z1, x2, z2, halfMap, pxPerMeter);
             return;
         }
         float invArea = 1f / area2;
@@ -282,14 +379,14 @@ public partial class GroundCoverRenderer : Node3D
         float maxX = MathF.Max(MathF.Max(x0, x1), x2);
         float minZ = MathF.Min(MathF.Min(z0, z1), z2);
         float maxZ = MathF.Max(MathF.Max(z0, z1), z2);
-        int px0 = Math.Clamp((int)MathF.Floor((minX + halfMap) * pxPerMeter), 0, ExclTexSize - 1);
-        int px1 = Math.Clamp((int)MathF.Ceiling((maxX + halfMap) * pxPerMeter), 0, ExclTexSize - 1);
-        int pz0 = Math.Clamp((int)MathF.Floor((minZ + halfMap) * pxPerMeter), 0, ExclTexSize - 1);
-        int pz1 = Math.Clamp((int)MathF.Ceiling((maxZ + halfMap) * pxPerMeter), 0, ExclTexSize - 1);
+        int px0 = Math.Clamp((int)MathF.Floor((minX + halfMap) * pxPerMeter), bx0, bx0 + lw - 1);
+        int px1 = Math.Clamp((int)MathF.Ceiling((maxX + halfMap) * pxPerMeter), bx0, bx0 + lw - 1);
+        int pz0 = Math.Clamp((int)MathF.Floor((minZ + halfMap) * pxPerMeter), bz0, bz0 + lh - 1);
+        int pz1 = Math.Clamp((int)MathF.Ceiling((maxZ + halfMap) * pxPerMeter), bz0, bz0 + lh - 1);
         for (int pz = pz0; pz <= pz1; pz++)
         {
             float wz = -halfMap + (pz + 0.5f) * invPxPerMeter;
-            int rowOff = pz * ExclTexSize;
+            int rowOff = (pz - bz0) * lw;
             for (int px = px0; px <= px1; px++)
             {
                 float wx = -halfMap + (px + 0.5f) * invPxPerMeter;
@@ -298,14 +395,16 @@ public partial class GroundCoverRenderer : Node3D
                 float w2 = 1f - w0 - w1;
                 if (w0 >= -0.02f && w1 >= -0.02f && w2 >= -0.02f)
                 {
-                    maskBytes[rowOff + px] = 255;
+                    localMask[rowOff + (px - bx0)] = 1;
                 }
             }
         }
     }
 
-    private static void StampExclusionSegmentXz(
-        byte[] maskBytes,
+    private static void StampLocalExclusionSegmentXz(
+        byte[] localMask,
+        int bx0, int bz0,
+        int lw, int lh,
         float ax, float az,
         float bx, float bz,
         float halfMap,
@@ -318,9 +417,12 @@ public partial class GroundCoverRenderer : Node3D
         for (int s = 0; s <= steps; s++)
         {
             float t = s / (float)steps;
-            int px = Math.Clamp((int)MathF.Floor((ax + dx * t + halfMap) * pxPerMeter), 0, ExclTexSize - 1);
-            int pz = Math.Clamp((int)MathF.Floor((az + dz * t + halfMap) * pxPerMeter), 0, ExclTexSize - 1);
-            maskBytes[pz * ExclTexSize + px] = 255;
+            int lx = (int)MathF.Floor((ax + dx * t + halfMap) * pxPerMeter) - bx0;
+            int lz = (int)MathF.Floor((az + dz * t + halfMap) * pxPerMeter) - bz0;
+            if ((uint)lx < (uint)lw && (uint)lz < (uint)lh)
+            {
+                localMask[lz * lw + lx] = 1;
+            }
         }
     }
 }

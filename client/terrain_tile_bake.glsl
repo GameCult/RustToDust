@@ -74,6 +74,7 @@ void main() {
     uint brushEnd = brushStart + u_params.counts.y;
 
     float totalDh = 0.0;
+    float rubbleDh = 0.0;
     float totalDg = 0.0;
     float totalScorch = 0.0;
     float rubbleMask = 0.0;
@@ -265,7 +266,11 @@ void main() {
             dScorch = 0.0;
         }
 
-        totalDh += dh;
+        if (kind == 7) {
+            rubbleDh += dh;
+        } else {
+            totalDh += dh;
+        }
         totalDg += dg;
         totalScorch += dScorch;
         if (alpha > 1e-4) {
@@ -283,6 +288,9 @@ void main() {
 
     if (trackGeomWAccum > 1e-5) {
         totalDh += (trackDhAccum / trackGeomWAccum) * trackMaxGeomW;
+    }
+    if (rubbleDh > 0.0) {
+        totalDh += min(1.10, rubbleDh);
     }
 
     float roughness = clamp(0.88 + totalDg, 0.35, 1.0);

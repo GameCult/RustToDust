@@ -42,7 +42,7 @@ uniform float use_instance_data = 0.0;
 global uniform vec4 rtd_weather_surface;
 
 varying vec3 v_world_pos;
-varying float v_has_delta;
+varying vec2 v_delta_macro; // x=has_delta, y=macro_n (3.5m wavelength evaluated per-vertex)
 varying vec3 v_outer_normal;
 
 float hash21(vec2 p) {
@@ -65,10 +65,8 @@ float value_noise(vec2 p) {
 vec3 value_noise_deriv2(vec2 p) {
 	vec2 i = floor(p);
 	vec2 f = fract(p);
-	vec2 f2 = f * f;
-	vec2 f3 = f2 * f;
-	vec2 u = f3 * (f * (f * 6.0 - 15.0) + 10.0);
-	vec2 du = 30.0 * f2 * (f * (f - 2.0) + 1.0);
+	vec2 u = f * f * (3.0 - 2.0 * f);
+	vec2 du = 6.0 * f * (1.0 - f);
 	float a = hash21(i);
 	float b = hash21(i + vec2(1.0, 0.0));
 	float c = hash21(i + vec2(0.0, 1.0));
@@ -76,16 +74,7 @@ vec3 value_noise_deriv2(vec2 p) {
 	float k1 = b - a;
 	float k2 = c - a;
 	float k3 = a - b - c + d;
-	float val = a + k1 * u.x + k2 * u.y + k3 * u.x * u.y;
-	vec2 grad = du * vec2(k1 + k3 * u.y, k2 + k3 * u.x);
-	return vec3(val, grad);
-}
-
-vec3 ridged_noise_deriv2(vec2 p) {
-	vec3 n = value_noise_deriv2(p);
-	float r = 2.0 * n.x - 1.0;
-	float s = sqrt(r * r + 0.025);
-	return vec3(1.0 - s, (-2.0 * r / s) * n.yz);
+	return vec3(a + k1 * u.x + k2 * u.y + k3 * u.x * u.y, du * vec2(k1 + k3 * u.y, k2 + k3 * u.x));
 }
 
 float fbm3(vec2 p) {
@@ -310,14 +299,16 @@ void vertex() {
 	float h = sample_edge_snapped_height(cur_leaf_origin, cur_leaf_size, leaf_quads, use_uv, nq_vec, has_delta);
 	VERTEX.y += h;
 	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	v_has_delta = has_delta;
+	float half_arena = map_size * 0.5;
+	vec2 leaf_center = cur_leaf_origin + vec2(0.5 * cur_leaf_size);
+	bool is_inner_sion = is_sion > 0.5 && max(abs(leaf_center.x), abs(leaf_center.y)) <= half_arena;
+	float macro_v = (is_inner_sion && cur_leaf_size <= 96.5) ? value_noise(v_world_pos.xz * 0.28) : 0.5;
+	v_delta_macro = vec2(has_delta, macro_v);
 
 	v_outer_normal = vec3(0.0, 1.0, 0.0);
 	if (is_sion > 0.5) {
-		float half_arena = map_size * 0.5;
-		vec2 leaf_center = cur_leaf_origin + vec2(0.5 * cur_leaf_size);
 		float v_bdist = length(max(abs(v_world_pos.xz) - vec2(half_arena), vec2(0.0)));
-		if (has_outer_dem > 0.5 && (v_bdist > 0.0 || max(abs(leaf_center.x), abs(leaf_center.y)) > half_arena)) {
+		if (has_outer_dem > 0.5 && (v_bdist > 0.0 || !is_inner_sion)) {
 			float outer_step = max(16.0, outer_size / max(1.0, outer_dem_grid_res - 1.0));
 			float hC_out = sample_sion_outer_dem(v_world_pos.xz);
 			float hR_out = sample_sion_outer_dem(v_world_pos.xz + vec2(outer_step, 0.0));
@@ -334,21 +325,29 @@ void vertex() {
 			} else {
 				v_outer_normal = n_out;
 			}
-		} else if (length(v_world_pos - CAMERA_POSITION_WORLD) >= 110.0) {
-			float inner_step = 2.0;
+		} else {
+			float inner_step = (cur_leaf_size <= 96.5) ? 0.5 : 1.0;
 			float max_idx = dem_grid_res - 1.0;
 			vec2 dem_uv = ((clamp(v_world_pos.xz, vec2(-half_arena), vec2(half_arena)) + half_arena) / map_size * max_idx + 0.5) / dem_grid_res;
 			float dem_step = (inner_step / map_size * max_idx) / dem_grid_res;
-			float bC = textureLod(base_dem_tex, dem_uv, 0.0).r * dem_scale_span;
 			float bR = textureLod(base_dem_tex, dem_uv + vec2(dem_step, 0.0), 0.0).r * dem_scale_span;
 			float bU = textureLod(base_dem_tex, dem_uv + vec2(0.0, dem_step), 0.0).r * dem_scale_span;
-			v_outer_normal = normalize(vec3(bC - bR, inner_step, bC - bU));
+			if (has_delta > 0.5 && cur_leaf_size <= 96.5) {
+				float hC = h - dem_min_y;
+				float dR = textureLod(delta_height_tex, to_baked_uv_world(v_world_pos.xz + vec2(inner_step, 0.0)), 0.0).r;
+				float dU = textureLod(delta_height_tex, to_baked_uv_world(v_world_pos.xz + vec2(0.0, inner_step)), 0.0).r;
+				v_outer_normal = normalize(vec3(hC - (bR + dR), inner_step, hC - (bU + dU)));
+			} else {
+				float bC = textureLod(base_dem_tex, dem_uv, 0.0).r * dem_scale_span;
+				v_outer_normal = normalize(vec3(bC - bR, inner_step, bC - bU));
+			}
 		}
 	}
 }
 
 void fragment() {
-	float has_delta = v_has_delta;
+	float has_delta = v_delta_macro.x;
+	float macro_n = v_delta_macro.y;
 	vec3 wp = v_world_pos;
 
 	float half_arena = map_size * 0.5;
@@ -359,40 +358,25 @@ void fragment() {
 	float cam_dist = sqrt(dist2);
 
 	vec2 baked_uv = has_delta > 0.5 ? to_baked_uv_world(wp.xz) : vec2(0.5);
-	vec4 mat = has_delta > 0.5 ? texture(delta_height_tex, baked_uv) : vec4(0.0, 0.88, 0.0, 0.0);
+	vec4 mat = has_delta > 0.5 ? textureLod(delta_height_tex, baked_uv, 0.0) : vec4(0.0, 0.88, 0.0, 0.0);
 	float scorch = clamp(mat.b, 0.0, 1.0);
 	float delta_mask = clamp(mat.a, 0.0, 1.0);
 	float crater_w = 1.0 - smoothstep(-0.35, -0.08, mat.r);
 	vec3 delta_alb = (has_delta > 0.5 && (delta_mask > 0.002 || is_sion <= 0.5))
-		? texture(delta_albedo_tex, baked_uv).rgb
+		? textureLod(delta_albedo_tex, baked_uv, 0.0).rgb
 		: vec3(0.434, 0.214, 0.078);
 
-	// World-space finite-difference normal
+	// World-space normal (Sion uses exact 0.5m vertex DEM+delta normal on close sub-leaves, avoiding 3x 72MB DEM taps per fragment)
 	vec3 world_normal;
 	if (is_sion > 0.5) {
-		if (border_dist <= 0.001 || has_outer_dem <= 0.5) {
-			bool has_scar = has_delta > 0.5 && abs(mat.r) > 0.005 && dist2 < 40000.0;
-			if (dist2 < 19600.0 || has_scar) {
-				float world_step = 0.5;
-				float max_idx = dem_grid_res - 1.0;
-				vec2 dem_uv = ((wp.xz + half_arena) / map_size * max_idx + 0.5) / dem_grid_res;
-				float dem_step = (world_step / map_size * max_idx) / dem_grid_res;
-				float bC = textureLod(base_dem_tex, dem_uv, 0.0).r * dem_scale_span;
-				float bR = textureLod(base_dem_tex, dem_uv + vec2(dem_step, 0.0), 0.0).r * dem_scale_span;
-				float bU = textureLod(base_dem_tex, dem_uv + vec2(0.0, dem_step), 0.0).r * dem_scale_span;
-				if (has_scar) {
-					float dC = mat.r;
-					float dR = textureLod(delta_height_tex, to_baked_uv_world(wp.xz + vec2(world_step, 0.0)), 0.0).r;
-					float dU = textureLod(delta_height_tex, to_baked_uv_world(wp.xz + vec2(0.0, world_step)), 0.0).r;
-					world_normal = normalize(vec3((bC + dC) - (bR + dR), world_step, (bC + dC) - (bU + dU)));
-				} else {
-					world_normal = normalize(vec3(bC - bR, world_step, bC - bU));
-				}
-			} else {
-				world_normal = normalize(v_outer_normal);
-			}
-		} else {
-			world_normal = normalize(v_outer_normal);
+		world_normal = normalize(v_outer_normal);
+		if (has_delta > 0.5 && abs(mat.r) > 0.005 && border_dist <= 0.001 && dist2 > 2304.0 && dist2 < 22500.0) {
+			float world_step = 0.5;
+			float dC = mat.r;
+			float dR = textureLod(delta_height_tex, to_baked_uv_world(wp.xz + vec2(world_step, 0.0)), 0.0).r;
+			float dU = textureLod(delta_height_tex, to_baked_uv_world(wp.xz + vec2(0.0, world_step)), 0.0).r;
+			vec3 d_grad = vec3((dR - dC) / world_step, 0.0, (dU - dC) / world_step);
+			world_normal = normalize(world_normal - (d_grad - world_normal * dot(world_normal, d_grad)));
 		}
 	} else {
 		if (border_dist <= 0.001) {
@@ -464,132 +448,94 @@ void fragment() {
 				: 0.0;
 			float is_asphalt = smoothstep(0.68, 0.78, cls.b);
 
-			float macro_n = 0.5;
-			float macro_fade = 0.0;
-			if (dist2 < 14400.0 && border_dist <= 0.0) {
-				macro_n = value_noise(wp.xz * 0.28);
-				macro_fade = 1.0 - smoothstep(95.0, 120.0, cam_dist);
-			}
+			float macro_fade = (border_dist <= 0.0) ? (1.0 - smoothstep(55.0, 80.0, cam_dist)) : 0.0;
 			float macro = (macro_n - 0.5) * 0.12 * macro_fade;
 			float base_land_rgh = w_rock * 0.84 + w_grass * 0.82 + w_asph * mix(0.72, 0.79, is_paver);
 			float land_rgh = base_land_rgh;
 
-			// Close-in (< 65m) analytic micro-normals & triplanar Valais limestone / rubble / turf / paver detail
-			if (dist2 < 4225.0 && water_w < 0.98 && border_dist <= 0.0) {
-				float micro_fade = 1.0 - smoothstep(28.0, 65.0, cam_dist);
-				vec3 grad_h = vec3(0.0);
-
+			// Close-in (< 31m) single-call-site ALU analytic micro-normals (zero extra texture sampler)
+			if (dist2 < 961.0 && water_w < 0.98 && border_dist <= 0.0) {
+				float micro_fade = 1.0 - smoothstep(14.0, 31.0, cam_dist);
+				float flat_fade = 1.0 - smoothstep(10.0, 20.0, cam_dist);
 				float cliff_rock_w = clamp(
 					max(w_rock, smoothstep(0.20, 0.44, 1.0 - world_normal.y) * (1.0 - is_paver - is_asphalt)),
 					0.0,
 					1.0
 				);
-				float rock_surf_w = cliff_rock_w * (1.0 - delta_mask);
-				float turf_w = w_grass * (1.0 - cliff_rock_w) * (1.0 - delta_mask);
 
-				if (rock_surf_w > 0.01) {
-					vec3 aw = abs(world_normal);
-					vec3 tri_w = aw * aw * aw;
-					tri_w /= max(1e-4, tri_w.x + tri_w.y + tri_w.z);
-
-					// Tilted Valais limestone bedding strata
-					vec3 strat_warp = value_noise_deriv2(wp.xz * 0.55);
-					float strat_phase = (wp.y * 1.35 + wp.x * 0.18 + wp.z * 0.11) * 3.14159 + strat_warp.x * 1.65;
-					float strat_v = 0.5 + 0.5 * sin(strat_phase);
-					float strat_dv = 0.5 * cos(strat_phase);
-					vec3 strat_grad = strat_dv * (vec3(0.18, 1.35, 0.11) * 0.55 + vec3(strat_warp.y, 0.0, strat_warp.z) * 0.35);
-
-					// Biplanar/triplanar fractured limestone cracks (skipping flat-ground side projections)
-					vec3 tri_grad = vec3(0.0);
-					float tri_val = 0.0;
-					if (tri_w.x >= 0.02) {
-						vec3 rx1 = ridged_noise_deriv2(wp.zy * 2.6 + vec2(3.1, 1.7));
-						vec3 rx2 = ridged_noise_deriv2(wp.zy * 6.2 + vec2(17.4, 8.9));
-						tri_val += tri_w.x * (rx1.x * 0.62 + rx2.x * 0.38);
-						vec2 gx = rx1.yz * 0.62 + rx2.yz * 0.38;
-						tri_grad += tri_w.x * vec3(0.0, gx.y, gx.x);
+				int mat_mode = 0;
+				vec2 n_coord = wp.xz * 3.2 + vec2(6.4, 2.9);
+				if (delta_mask > 0.15) {
+					mat_mode = 1;
+					n_coord = wp.xz * 3.8 + vec2(4.2, 9.7);
+				} else if (cliff_rock_w > 0.20) {
+					mat_mode = 2;
+					n_coord = (wp.xz + vec2(wp.y * 0.70, wp.y * 0.50)) * 3.1 + vec2(7.3, 12.1);
+				} else if (flat_fade > 0.01) {
+					if (is_paver > 0.30) {
+						mat_mode = 3;
+						n_coord = wp.xz * 11.0 + vec2(9.2, 4.1);
+					} else if (w_asph * is_asphalt > 0.30) {
+						mat_mode = 4;
+						n_coord = wp.xz * 14.0 + vec2(3.7, 14.2);
+					} else if (w_grass > 0.20) {
+						mat_mode = 5;
 					}
-					if (tri_w.y >= 0.02) {
-						vec3 ry1 = ridged_noise_deriv2(wp.xz * 2.6 + vec2(7.3, 12.1));
-						vec3 ry2 = ridged_noise_deriv2(wp.xz * 6.2 + vec2(23.1, 4.2));
-						tri_val += tri_w.y * (ry1.x * 0.62 + ry2.x * 0.38);
-						vec2 gy = ry1.yz * 0.62 + ry2.yz * 0.38;
-						tri_grad += tri_w.y * vec3(gy.x, 0.0, gy.y);
-					}
-					if (tri_w.z >= 0.02) {
-						vec3 rz1 = ridged_noise_deriv2(wp.xy * 2.6 + vec2(11.9, 5.4));
-						vec3 rz2 = ridged_noise_deriv2(wp.xy * 6.2 + vec2(2.7, 19.8));
-						tri_val += tri_w.z * (rz1.x * 0.62 + rz2.x * 0.38);
-						vec2 gz = rz1.yz * 0.62 + rz2.yz * 0.38;
-						tri_grad += tri_w.z * vec3(gz.x, gz.y, 0.0);
-					}
-
-					grad_h += (tri_grad * 0.72 + strat_grad * 0.42) * (0.34 * rock_surf_w * micro_fade);
-					float rock_tone = clamp(tri_val * 0.68 + strat_v * 0.32, 0.0, 1.0);
-					float rock_alb_mul = mix(0.76, 1.10, rock_tone);
-					inner_alb = clamp(inner_alb * mix(1.0, rock_alb_mul, rock_surf_w * micro_fade), 0.0, 1.0);
-					land_rgh = mix(land_rgh, mix(0.94, 0.78, rock_tone), rock_surf_w * micro_fade);
 				}
 
-				if (delta_mask > 0.01) {
-					vec3 rb1 = ridged_noise_deriv2(wp.xz * 2.5 + vec2(4.2, 9.7));
-					vec3 rb2 = ridged_noise_deriv2(wp.xz * 6.5 + vec2(13.8, 3.1));
-					vec2 rb_grad = rb1.yz * 0.56 + rb2.yz * 0.34;
-					float rb_val = rb1.x * 0.56 + rb2.x * 0.34;
-					float grit_fade = 1.0 - smoothstep(16.0, 32.0, cam_dist);
-					if (grit_fade > 0.01) {
-						vec3 rb3 = value_noise_deriv2(wp.xz * 14.0 + vec2(21.5, 11.2));
-						rb_grad += rb3.yz * (0.18 * grit_fade);
-						rb_val += (rb3.x - 0.5) * (0.20 * grit_fade);
+				if (mat_mode > 0) {
+					vec3 nd = value_noise_deriv2(n_coord);
+					if (mat_mode <= 2) {
+						float r = 2.0 * nd.x - 1.0;
+						nd = vec3(1.0 - r * r, (-4.0 * r) * nd.yz);
 					}
-					rb_val = clamp(rb_val, 0.0, 1.0);
-					grad_h += vec3(rb_grad.x, 0.0, rb_grad.y) * (0.42 * delta_mask * micro_fade);
-					inner_alb = clamp(inner_alb * mix(1.0, mix(0.84, 1.14, rb_val), delta_mask * micro_fade), 0.0, 1.0);
-					land_rgh = mix(land_rgh, mix(0.97, 0.78, rb_val), delta_mask * micro_fade);
-				}
 
-				if (turf_w > 0.01) {
-					vec3 tf1 = value_noise_deriv2(wp.xz * 2.0 + vec2(6.4, 2.9));
-					vec3 tf2 = value_noise_deriv2(wp.xz * 5.8 + vec2(15.1, 8.3));
-					vec2 tf_grad = tf1.yz * 0.58 + tf2.yz * 0.42;
-					float tf_val = tf1.x * 0.58 + tf2.x * 0.42;
-					grad_h += vec3(tf_grad.x, 0.0, tf_grad.y) * (0.14 * turf_w * micro_fade);
-					inner_alb = clamp(inner_alb * mix(1.0, mix(0.88, 1.12, tf_val), turf_w * micro_fade * 0.75), 0.0, 1.0);
-					land_rgh = mix(land_rgh, clamp(base_land_rgh + (tf_val - 0.5) * 0.16, 0.70, 0.94), turf_w * micro_fade);
-				}
+					vec3 grad_h = vec3(0.0);
+					if (mat_mode == 1) {
+						float dw = smoothstep(0.15, 0.45, delta_mask) * micro_fade;
+						grad_h = vec3(nd.y, 0.0, nd.z) * (0.34 * dw);
+						inner_alb = clamp(inner_alb * mix(1.0, mix(0.84, 1.14, nd.x), dw), 0.0, 1.0);
+						land_rgh = mix(land_rgh, mix(0.97, 0.78, nd.x), dw);
+					} else if (mat_mode == 2) {
+						float strat_phase = (wp.y * 1.35 + wp.x * 0.18 + wp.z * 0.11) * 3.14159 + nd.x * 1.55;
+						float strat_v = 0.5 + 0.5 * sin(strat_phase);
+						vec3 strat_grad = (0.5 * cos(strat_phase)) * (vec3(0.18, 1.35, 0.11) * 0.45);
+						float rw = smoothstep(0.20, 0.50, cliff_rock_w) * micro_fade;
+						grad_h = (vec3(nd.y, 0.70 * nd.y + 0.50 * nd.z, nd.z) * 0.62 + strat_grad * 0.42) * (0.30 * rw);
+						float rock_tone = clamp(nd.x * 0.68 + strat_v * 0.32, 0.0, 1.0);
+						inner_alb = clamp(inner_alb * mix(1.0, mix(0.76, 1.10, rock_tone), rw), 0.0, 1.0);
+						land_rgh = mix(land_rgh, mix(0.94, 0.78, rock_tone), rw);
+					} else if (mat_mode == 3) {
+						vec2 p_cell = fract(wp.xz / 0.65);
+						float p_seam = 1.0 - smoothstep(0.0, 0.055, min(min(p_cell.x, 1.0 - p_cell.x), min(p_cell.y, 1.0 - p_cell.y)));
+						float dbx = (p_cell.x < 0.055) ? 1.0 : ((p_cell.x > 0.945) ? -1.0 : 0.0);
+						float dbz = (p_cell.y < 0.055) ? 1.0 : ((p_cell.y > 0.945) ? -1.0 : 0.0);
+						float pw = is_paver * flat_fade;
+						grad_h = vec3(dbx * p_seam * 0.35 + nd.y * 0.09, 0.0, dbz * p_seam * 0.35 + nd.z * 0.09) * (0.20 * pw);
+						inner_alb = clamp(inner_alb * mix(1.0, mix(0.92, 1.08, nd.x) * mix(1.0, 0.87, p_seam), pw), 0.0, 1.0);
+						land_rgh = mix(land_rgh, mix(0.76, 0.88, p_seam), pw * 0.6);
+					} else if (mat_mode == 4) {
+						float aw = w_asph * is_asphalt * flat_fade;
+						grad_h = vec3(nd.y, 0.0, nd.z) * (0.06 * aw);
+						inner_alb = clamp(inner_alb * mix(1.0, mix(0.93, 1.07, nd.x), aw), 0.0, 1.0);
+						land_rgh = mix(land_rgh, 0.52, smoothstep(0.60, 0.82, macro_n) * 0.50 * w_asph * is_asphalt);
+					} else {
+						float gw = w_grass * flat_fade;
+						grad_h = vec3(nd.y, 0.0, nd.z) * (0.14 * gw);
+						inner_alb = clamp(inner_alb * mix(1.0, mix(0.90, 1.10, nd.x), gw * 0.75), 0.0, 1.0);
+						land_rgh = mix(land_rgh, clamp(base_land_rgh + (nd.x - 0.5) * 0.14, 0.70, 0.94), gw);
+					}
 
-				if (is_paver > 0.05) {
-					vec2 p_cell = fract(wp.xz / 0.65);
-					float bx = smoothstep(0.0, 0.055, p_cell.x) - smoothstep(0.945, 1.0, p_cell.x);
-					float bz = smoothstep(0.0, 0.055, p_cell.y) - smoothstep(0.945, 1.0, p_cell.y);
-					float p_seam = 1.0 - smoothstep(0.0, 0.055, min(min(p_cell.x, 1.0 - p_cell.x), min(p_cell.y, 1.0 - p_cell.y)));
-					// Analytic inward bevel slope across slab joint edges
-					float dbx = (p_cell.x < 0.055) ? 1.0 : ((p_cell.x > 0.945) ? -1.0 : 0.0);
-					float dbz = (p_cell.y < 0.055) ? 1.0 : ((p_cell.y > 0.945) ? -1.0 : 0.0);
-					vec3 pv_grain = value_noise_deriv2(wp.xz * 11.0 + vec2(9.2, 4.1));
-					vec2 pv_grad = vec2(dbx * (1.0 - bx), dbz * (1.0 - bz)) * 0.35 + pv_grain.yz * 0.09;
-					grad_h += vec3(pv_grad.x, 0.0, pv_grad.y) * (0.20 * is_paver * micro_fade);
-					float pv_alb = mix(0.92, 1.08, pv_grain.x) * mix(1.0, 0.87, p_seam);
-					inner_alb = clamp(inner_alb * mix(1.0, pv_alb, is_paver * micro_fade), 0.0, 1.0);
-					land_rgh = mix(land_rgh, mix(0.76, 0.88, p_seam), is_paver * micro_fade * 0.6);
-				} else if (w_asph * is_asphalt > 0.05) {
-					float asph_w = w_asph * is_asphalt;
-					vec3 ag = value_noise_deriv2(wp.xz * 14.0 + vec2(3.7, 14.2));
-					grad_h += vec3(ag.y, 0.0, ag.z) * (0.06 * asph_w * micro_fade);
-					inner_alb = clamp(inner_alb * mix(1.0, mix(0.93, 1.07, ag.x), asph_w * micro_fade), 0.0, 1.0);
-					float damp_patch = smoothstep(0.60, 0.82, macro_n);
-					land_rgh = mix(land_rgh, 0.52, damp_patch * 0.50 * asph_w);
+					vec3 surf_grad = grad_h - world_normal * dot(world_normal, grad_h);
+					world_normal = normalize(world_normal - surf_grad);
 				}
-
-				vec3 surf_grad = grad_h - world_normal * dot(world_normal, grad_h);
-				world_normal = normalize(world_normal - surf_grad);
 			}
 
 			inner_alb = clamp(inner_alb * (1.0 + macro * 1.4), 0.0, 1.0) * (1.0 - 0.34 * scorch);
 			land_rgh = mix(land_rgh, rough, delta_mask * 0.45);
 			land_rgh = mix(land_rgh, 0.94, clamp(crater_w + scorch * 0.5, 0.0, 1.0));
 
-			view_normal = normalize((VIEW_MATRIX * vec4(world_normal, 0.0)).xyz);
+			view_normal = (VIEW_MATRIX * vec4(world_normal, 0.0)).xyz;
 
 			// Animated downstream SSR Rhone river water inside playable arena
 			if (water_w > 0.01) {
@@ -616,7 +562,7 @@ void fragment() {
 			inner_metal = mix(0.02, 0.04, water_w);
 			inner_water = water_w;
 		} else {
-			view_normal = normalize((VIEW_MATRIX * vec4(world_normal, 0.0)).xyz);
+			view_normal = (VIEW_MATRIX * vec4(world_normal, 0.0)).xyz;
 		}
 
 		if (border_dist > 0.001 && has_outer_dem > 0.5) {
@@ -690,38 +636,25 @@ void fragment() {
 	} else {
 		// Desert
 		vec3 inner_alb = clamp(delta_alb, 0.0, 1.0) * (1.0 - 0.30 * scorch);
-		if (dist2 < 4225.0 && border_dist <= 0.0) {
-			float micro_fade = 1.0 - smoothstep(28.0, 65.0, cam_dist);
+		if (dist2 < 1600.0 && border_dist <= 0.0) {
+			float micro_fade = 1.0 - smoothstep(16.0, 40.0, cam_dist);
 			float steep_w = smoothstep(0.18, 0.42, 1.0 - world_normal.y);
-			float scar_w = clamp(max(crater_w, scorch * 0.85), 0.0, 1.0);
-			float rock_w = clamp(max(steep_w, scar_w), 0.0, 1.0);
-			float sand_w = 1.0 - rock_w;
-			vec3 grad_h = vec3(0.0);
-
-			if (sand_w > 0.01) {
-				// Wind-blown sand ripples aligned with Saharan dune wind axis
+			float rock_w = clamp(max(steep_w, max(crater_w, scorch * 0.85)), 0.0, 1.0);
+			vec3 grad_h;
+			if (rock_w > 0.20) {
+				vec3 rk = value_noise_deriv2((wp.xz + vec2(wp.y * 0.65, wp.y * 0.45)) * 2.8 + vec2(5.1, 11.3));
+				float rr = 2.0 * rk.x - 1.0;
+				rk = vec3(1.0 - rr * rr, (-4.0 * rr) * rk.yz);
+				grad_h = vec3(rk.y, (0.65 * rk.y + 0.45 * rk.z) * steep_w, rk.z) * (0.32 * rock_w * micro_fade);
+				inner_alb = clamp(inner_alb * mix(1.0, mix(0.80, 1.14, rk.x), rock_w * micro_fade), 0.0, 1.0);
+				rough = mix(rough, mix(0.95, 0.78, rk.x), rock_w * micro_fade);
+			} else {
 				vec2 rot_p = vec2(wp.x * 0.84 + wp.z * 0.54, -wp.x * 0.54 + wp.z * 0.84);
-				vec3 rwarp = value_noise_deriv2(rot_p * 0.45);
-				float rphase = rot_p.x * 5.2 + rwarp.x * 2.2;
-				float rcos = cos(rphase);
-				vec2 rgrad_rot = vec2(rcos * 0.65, 0.0) + rwarp.yz * (rcos * 0.25);
-				vec2 rgrad_xz = vec2(rgrad_rot.x * 0.84 - rgrad_rot.y * 0.54, rgrad_rot.x * 0.54 + rgrad_rot.y * 0.84);
-				vec3 sand_grain = value_noise_deriv2(wp.xz * 7.5);
-				grad_h += vec3(rgrad_xz.x + sand_grain.y * 0.14, 0.0, rgrad_xz.y + sand_grain.z * 0.14) * (0.14 * sand_w * micro_fade);
-				float ripple_tone = 0.5 + 0.5 * sin(rphase);
-				inner_alb = clamp(inner_alb * mix(1.0, mix(0.94, 1.06, ripple_tone * 0.65 + sand_grain.x * 0.35), sand_w * micro_fade), 0.0, 1.0);
+				float rphase = rot_p.x * 5.2 + value_noise(rot_p * 0.45) * 2.2;
+				float rcos = cos(rphase) * 0.65;
+				grad_h = vec3(rcos * 0.84, 0.0, rcos * 0.54) * (0.14 * micro_fade);
+				inner_alb = clamp(inner_alb * mix(1.0, mix(0.94, 1.06, 0.5 + 0.5 * sin(rphase)), micro_fade), 0.0, 1.0);
 			}
-			if (rock_w > 0.01) {
-				vec3 rk1 = ridged_noise_deriv2(wp.xz * 2.4 + vec2(5.1, 11.3));
-				vec3 rk2 = ridged_noise_deriv2(wp.xz * 6.0 + vec2(14.7, 2.8));
-				vec2 rk_g = rk1.yz * 0.60 + rk2.yz * 0.40;
-				float rk_v = rk1.x * 0.60 + rk2.x * 0.40;
-				float strat_d = cos(wp.y * 2.2 + rk1.x * 1.4) * 0.45 * steep_w;
-				grad_h += vec3(rk_g.x, strat_d, rk_g.y) * (0.34 * rock_w * micro_fade);
-				inner_alb = clamp(inner_alb * mix(1.0, mix(0.80, 1.14, rk_v), rock_w * micro_fade), 0.0, 1.0);
-				rough = mix(rough, mix(0.95, 0.78, rk_v), rock_w * micro_fade);
-			}
-
 			vec3 surf_grad = grad_h - world_normal * dot(world_normal, grad_h);
 			world_normal = normalize(world_normal - surf_grad);
 		}
