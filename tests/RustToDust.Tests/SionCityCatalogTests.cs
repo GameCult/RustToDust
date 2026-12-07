@@ -157,6 +157,69 @@ namespace RustToDust.Tests
         }
 
         [Fact]
+        public void SionCityCatalog_ValereCliffBuilding935HasWallBaysAndNoGiantFloatingRoofSlabs()
+        {
+            var sion = SionMapLoader.Load();
+            var catalog = sion.CityCatalog!;
+            Assert.NotNull(catalog);
+            Assert.True(catalog.Buildings.Count > 935);
+
+            // Cut 13f-5: BuildingId 935 (sion_2077, Offenes Gebaeude, 29.5 m cliffside structure below Valere)
+            // must carry full WallBay + FloorSlab decomposition instead of a 0-WallBay floating roof slab.
+            var valereCliff = catalog.Buildings[935];
+            Assert.InRange(valereCliff.BoundsMax.X - valereCliff.BoundsMin.X, 80f, 95f);
+            Assert.InRange(valereCliff.BoundsMax.Z - valereCliff.BoundsMin.Z, 40f, 50f);
+            Assert.Equal(CgaMicroZone.Civic, valereCliff.MicroZone);
+
+            var vZones = catalog.GetZonesForBuilding(valereCliff.BuildingId);
+            int vWallBays = 0;
+            int vFloorSlabs = 0;
+            int vRoofs = 0;
+            for (int z = 0; z < vZones.Length; z++)
+            {
+                if (vZones[z].Kind == CgaZoneKind.WallBay) vWallBays++;
+                else if (vZones[z].Kind == CgaZoneKind.FloorSlab) vFloorSlabs++;
+                else if (vZones[z].Kind == CgaZoneKind.RoofSegment) vRoofs++;
+            }
+            Assert.True(vWallBays > 0, $"Expected BuildingId 935 (sion_2077) to have > 0 WallBays, got {vWallBays}");
+            Assert.True(vFloorSlabs > 0, $"Expected BuildingId 935 (sion_2077) to have > 0 FloorSlabs, got {vFloorSlabs}");
+            Assert.True(vRoofs > 0, $"Expected BuildingId 935 (sion_2077) to have > 0 RoofSegments, got {vRoofs}");
+
+            // Map-wide invariant: zero large (>30 m) buildings may have a giant floating roof slab
+            // (>5 m above Plinth or >12 m total height without WallBays unless roof-less underground or <=5 m open canopy).
+            for (int i = 0; i < catalog.Buildings.Count; i++)
+            {
+                var b = catalog.Buildings[i];
+                float maxFootprint = MathF.Max(b.BoundsMax.X - b.BoundsMin.X, b.BoundsMax.Z - b.BoundsMin.Z);
+                if (maxFootprint <= 30.0f)
+                {
+                    continue;
+                }
+
+                var zones = catalog.GetZonesForBuilding(b.BuildingId);
+                int wallBays = 0;
+                int roofSegs = 0;
+                for (int z = 0; z < zones.Length; z++)
+                {
+                    if (zones[z].Kind == CgaZoneKind.WallBay) wallBays++;
+                    else if (zones[z].Kind == CgaZoneKind.RoofSegment) roofSegs++;
+                }
+
+                if (wallBays == 0 && roofSegs > 0)
+                {
+                    float abovePlinth = b.RoofY - zones[0].BoundsMax.Y;
+                    Assert.True(abovePlinth <= 5.0f,
+                        $"Building {b.BuildingId} ({b.Name}) has 0 WallBays, footprint {maxFootprint:F1}m, and RoofSegment {abovePlinth:F2}m above Plinth (RoofY={b.RoofY:F2}, GroundY={b.GroundY:F2})");
+                    if ((b.RoofY - b.GroundY) > 12.0f)
+                    {
+                        Assert.True(abovePlinth <= 5.0f,
+                            $"Building {b.BuildingId} ({b.Name}) has (RoofY - GroundY)={b.RoofY - b.GroundY:F2}m > 12m with 0 WallBays");
+                    }
+                }
+            }
+        }
+
+        [Fact]
         public void SionCityCatalog_RcgaTilesDecodeExactFiniteVerticesAndNormals()
         {
             var sion = SionMapLoader.Load();

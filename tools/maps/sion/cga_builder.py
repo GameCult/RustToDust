@@ -2066,7 +2066,7 @@ def build_cga_building(
 
     wall_h = max(0.0, eave_y - plinth_top_y)
     # Only explicit open canopies / sheds without enclosing walls skip WallBays
-    is_canopy_only = objektart in ("Offenes Gebaeude", "Flugdach")
+    is_canopy_only = objektart in ("Offenes Gebaeude", "Flugdach") and not (bool(w_rtd) and wall_h >= 2.5)
     is_mauer = (objektart == "Mauer gross")
 
     # Build real-footprint + pitched-roof watertight LOD2 solids
