@@ -3069,7 +3069,8 @@ namespace RustToDust.Ymir
                     mod.CurrentPerformance,
                     operational,
                     minPitch,
-                    maxPitch);
+                    maxPitch,
+                    mod.FireGroupMask);
             }
 
             int cargoCount = 0;
