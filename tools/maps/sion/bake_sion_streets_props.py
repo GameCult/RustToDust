@@ -5635,20 +5635,13 @@ def main() -> None:
         add_prop(PROP_STREET_LANTERN, lx, ly, lz, yaw, scale=1.0)
 
     # 7e. 14 Hero Valais (13-star) & Sion (2-star) Flags
-    def _zone_top_at(fx: float, fz: float, fallback_y: float) -> float:
-        hits = [
-            zmaxy for (zminx, zminy, zminz, zmaxx, zmaxy, zmaxz) in bldg_zones
-            if zminx - 0.35 <= fx <= zmaxx + 0.35 and zminz - 0.35 <= fz <= zmaxz + 0.35
-        ]
-        return max(hits) - 0.08 if hits else fallback_y
-
-    def _rcga_mesh_top_at(fx: float, fz: float, fallback_y: float) -> float:
-        """Exact vertical raycast against actual RCGA collision triangles (avoids AABB-over-courtyard ghosts)."""
+    def _rcga_mesh_top_at(fx: float, fz: float) -> float:
+        """Exact vertical raycast against actual RCGA collision triangles (single authority for building-mounted flags)."""
         tx_f = max(0, min(TILE_GRID - 1, int(math.floor((fx + HALF_EXTENT_M) / TILE_SIZE_M))))
         tz_f = max(0, min(TILE_GRID - 1, int(math.floor((fz + HALF_EXTENT_M) / TILE_SIZE_M))))
         rpath = out_dir / "tiles" / f"city_{tx_f}_{tz_f}.rcga"
         if not rpath.exists():
-            return _zone_top_at(fx, fz, fallback_y)
+            raise RuntimeError(f"Missing RCGA tile {rpath.name} for hero flag at ({fx:.2f}, {fz:.2f})")
         rdata = rpath.read_bytes()
         rpayload = zlib.decompress(rdata[24:])
         rb_cnt = struct.unpack_from("<I", rdata, 16)[0]
@@ -5700,7 +5693,9 @@ def main() -> None:
                     hy = float(np.max(ys))
                     if best_y is None or hy > best_y:
                         best_y = hy
-        return (best_y - 0.05) if best_y is not None else _zone_top_at(fx, fz, fallback_y)
+        if best_y is None:
+            raise RuntimeError(f"Hero building flag at ({fx:.2f}, {fz:.2f}) missed all RCGA collision triangles in tile ({tx_f}, {tz_f})")
+        return best_y - 0.05
 
     def _find_open_plaza_spot(cx: float, cz: float) -> tuple[float, float, float]:
         for rad in (0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 15.0, 18.0):
@@ -5728,12 +5723,12 @@ def main() -> None:
 
     bldg_flags = [
         (PROP_VALAIS_FLAG_13, gb_sw_x, gb_sw_y, gb_sw_z, -3.0 * math.pi / 4.0, 1.15, 0x80),  # Guérite Brûlefer SW corner!
-        (PROP_VALAIS_FLAG_13, 349.02, _rcga_mesh_top_at(349.02, -487.97, 185.45), -487.97, 0.40, 1.35, 0),  # Château de Tourbillon East Watchtower parapet
-        (PROP_SION_FLAG_2,    323.5, _zone_top_at(323.5, -524.0, 169.50), -524.0, 0.20, 1.25, 0),  # Tourbillon Donjon
-        (PROP_VALAIS_FLAG_13, 113.1, _zone_top_at(113.1, -210.3, 143.70), -210.3, 0.50, 1.30, 0),  # Basilique de Valère rampart
-        (PROP_SION_FLAG_2,    142.0, _zone_top_at(142.0, -224.0, 152.40), -224.0, 0.10, 1.20, 0),  # Valère gate bastion
-        (PROP_SION_FLAG_2,   -161.4, _zone_top_at(-161.4, -319.9, 59.30), -319.9, 1.57, 1.15, 0),  # Hôtel de Ville roof
-        (PROP_VALAIS_FLAG_13, 985.0, _zone_top_at(985.0, -115.0, 20.95), -115.0, 0.55, 1.30, 0),  # Stade de Tourbillon North Stand
+        (PROP_VALAIS_FLAG_13, 349.02, _rcga_mesh_top_at(349.02, -487.97), -487.97, 0.40, 1.35, 0),  # Château de Tourbillon East Watchtower parapet
+        (PROP_SION_FLAG_2,    323.50, _rcga_mesh_top_at(323.50, -524.00), -524.00, 0.20, 1.25, 0),  # Tourbillon Donjon
+        (PROP_VALAIS_FLAG_13, 112.64, _rcga_mesh_top_at(112.64, -207.24), -207.24, 0.50, 1.30, 0),  # Basilique de Valère rampart wall
+        (PROP_SION_FLAG_2,    142.00, _rcga_mesh_top_at(142.00, -224.00), -224.00, 0.10, 1.20, 0),  # Valère gate bastion
+        (PROP_SION_FLAG_2,   -161.40, _rcga_mesh_top_at(-161.40, -319.90), -319.90, 1.57, 1.15, 0),  # Hôtel de Ville clocktower
+        (PROP_VALAIS_FLAG_13, 985.00, _rcga_mesh_top_at(985.00, -115.00), -115.00, 0.55, 1.30, 0),  # Stade de Tourbillon North Stand
     ]
     plaza_targets = [
         (PROP_VALAIS_FLAG_13, -179.0, -270.0, 1.57, 1.10),  # Rue du Grand-Pont North sidewalk

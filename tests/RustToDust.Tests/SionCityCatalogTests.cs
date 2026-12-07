@@ -510,42 +510,80 @@ namespace RustToDust.Tests
             Assert.True(eastMaxY > westMaxY + 3.0f,
                 $"Expected stepped Tourbillon silhouette (east={eastMaxY:F2}m > west={westMaxY:F2}m + 3m)");
 
-            // 3. Tourbillon Keep Valais hero flag in props_sion.rdpr must sit flush (|deltaY| <= 0.10m) on a solid BID=1370 parapet surface (not floating over sunken courtyard)
-            var tourbFlags = sion.Props.Props
-                .Where(p => p.Kind == SionPropKind.ValaisFlag13Star &&
-                            p.X >= tourb.BoundsMin.X - 1f && p.X <= tourb.BoundsMax.X + 1f &&
-                            p.Z >= tourb.BoundsMin.Z - 1f && p.Z <= tourb.BoundsMax.Z + 1f)
-                .ToList();
-            Assert.Single(tourbFlags);
-            var tf = tourbFlags[0];
-            Assert.True(tf.Y >= 184.5f, $"Expected Tourbillon Keep flag mounted on stepped east parapet (>= 184.5m), got Y={tf.Y:F2}m at ({tf.X:F2}, {tf.Z:F2})");
-
-            // Exact downward vertical raycast against Tourbillon Keep's actual RCGA collision triangles
-            var tVerts = new List<Vector3>();
-            var tIndices = new List<int>();
-            catalog.BuildTileCollisionMesh(tourb.Tx, tourb.Tz, null, tVerts, tIndices);
-            float? bestHitY = null;
-            for (int ti = 0; ti + 2 < tIndices.Count; ti += 3)
+            // 3. ALL 6 RCGA building-mounted hero flags (Tourbillon Keep, Tourbillon Donjon, Valere rampart & gate bastion,
+            //    Hotel de Ville, Stade North Stand) must sit flush (|deltaY| <= 0.15m) on a real RCGA masonry triangle!
+            float? RaycastTileMeshTopY(int tx, int tz, float fx, float fz)
             {
-                Vector3 a = tVerts[tIndices[ti]];
-                Vector3 b = tVerts[tIndices[ti + 1]];
-                Vector3 c = tVerts[tIndices[ti + 2]];
-                float v0x = b.X - a.X, v0z = b.Z - a.Z;
-                float v1x = c.X - a.X, v1z = c.Z - a.Z;
-                float denom = v0x * v1z - v0z * v1x;
-                if (MathF.Abs(denom) < 1e-6f) continue;
-                float dx = tf.X - a.X, dz = tf.Z - a.Z;
-                float u = (dx * v1z - dz * v1x) / denom;
-                float v = (v0x * dz - v0z * dx) / denom;
-                if (u >= -1e-4f && v >= -1e-4f && u + v <= 1f + 1e-4f)
+                var verts = new List<Vector3>();
+                var indices = new List<int>();
+                catalog.BuildTileCollisionMesh(tx, tz, null, verts, indices);
+                float? hit = null;
+                for (int ti = 0; ti + 2 < indices.Count; ti += 3)
                 {
-                    float hy = a.Y + u * (b.Y - a.Y) + v * (c.Y - a.Y);
-                    if (bestHitY is null || hy > bestHitY.Value) bestHitY = hy;
+                    Vector3 a = verts[indices[ti]];
+                    Vector3 b = verts[indices[ti + 1]];
+                    Vector3 c = verts[indices[ti + 2]];
+                    float v0x = b.X - a.X, v0z = b.Z - a.Z;
+                    float v1x = c.X - a.X, v1z = c.Z - a.Z;
+                    float denom = v0x * v1z - v0z * v1x;
+                    if (MathF.Abs(denom) < 1e-6f) continue;
+                    float dx = fx - a.X, dz = fz - a.Z;
+                    float u = (dx * v1z - dz * v1x) / denom;
+                    float v = (v0x * dz - v0z * dx) / denom;
+                    if (u >= -1e-4f && v >= -1e-4f && u + v <= 1f + 1e-4f)
+                    {
+                        float hy = a.Y + u * (b.Y - a.Y) + v * (c.Y - a.Y);
+                        if (hit is null || hy > hit.Value) hit = hy;
+                    }
                 }
+                return hit;
             }
-            Assert.True(bestHitY.HasValue, $"Expected solid Tourbillon Keep RCGA masonry triangle directly beneath flag at ({tf.X:F2}, {tf.Z:F2})");
-            Assert.True(MathF.Abs(tf.Y - bestHitY!.Value) <= 0.10f,
-                $"Tourbillon Keep flag floating/sunk: flagY={tf.Y:F3}m vs meshSurfaceY={bestHitY.Value:F3}m (delta={tf.Y - bestHitY.Value:+0.000;-0.000}m)");
+
+            var terrainForFlags = TerrainField.LoadSharedHeightmap(
+                sion.Metadata.SizeMeters, sion.Metadata.GridRes, sion.Metadata.TileGrid,
+                sion.BaseDem, sion.BaseDemMinY, sion.BaseDemScale,
+                sion.Metadata.MinY, sion.Metadata.MaxY);
+
+            int buildingFlagsChecked = 0;
+            bool foundTourbillonKeepFlag = false;
+            bool foundTourbillonDonjonFlag = false;
+            int valereFlagsFound = 0;
+            bool foundHotelDeVilleFlag = false;
+
+            foreach (var fp in sion.Props.Props)
+            {
+                if (fp.Kind != SionPropKind.ValaisFlag13Star && fp.Kind != SionPropKind.SionFlag2Star)
+                    continue;
+                // Skip angled cornice-mounted Guerite Brulefer flag (vflags=0x80) and ground plaza flags (within 0.25m of DEM)
+                if ((fp.VariantFlags & 0x80) != 0)
+                    continue;
+                float demY = terrainForFlags.SampleHeight(fp.X, fp.Z);
+                if (MathF.Abs(fp.Y - demY) <= 0.25f)
+                    continue;
+
+                buildingFlagsChecked++;
+                int ftx = Math.Clamp((int)MathF.Floor((fp.X + 1536f) / SionCityCatalog.TileSizeMeters), 0, SionCityCatalog.TileGrid - 1);
+                int ftz = Math.Clamp((int)MathF.Floor((fp.Z + 1536f) / SionCityCatalog.TileSizeMeters), 0, SionCityCatalog.TileGrid - 1);
+                float? meshTopY = RaycastTileMeshTopY(ftx, ftz, fp.X, fp.Z);
+                Assert.True(meshTopY.HasValue, $"Building hero flag at ({fp.X:F2}, {fp.Y:F2}, {fp.Z:F2}) missed all RCGA collision triangles in tile ({ftx},{ftz})");
+                Assert.True(MathF.Abs(fp.Y - meshTopY!.Value) <= 0.15f,
+                    $"Building hero flag floating/sunk at ({fp.X:F2}, {fp.Z:F2}): flagY={fp.Y:F3}m vs meshTopY={meshTopY.Value:F3}m (delta={fp.Y - meshTopY.Value:+0.000;-0.000}m)");
+
+                if (fp.X >= tourb.BoundsMin.X - 1f && fp.X <= tourb.BoundsMax.X + 1f && fp.Z >= tourb.BoundsMin.Z - 1f && fp.Z <= tourb.BoundsMax.Z + 1f && fp.Y >= 184.5f)
+                    foundTourbillonKeepFlag = true;
+                else if (MathF.Abs(fp.X - 323.5f) < 2f && MathF.Abs(fp.Z - (-524.0f)) < 2f)
+                    foundTourbillonDonjonFlag = true;
+                else if (fp.X >= valere.BoundsMin.X - 1f && fp.X <= valere.BoundsMax.X + 1f && fp.Z >= valere.BoundsMin.Z - 1f && fp.Z <= valere.BoundsMax.Z + 1f)
+                    valereFlagsFound++;
+                else if (MathF.Abs(fp.X - (-161.4f)) < 2f && MathF.Abs(fp.Z - (-319.9f)) < 2f)
+                    foundHotelDeVilleFlag = true;
+            }
+
+            Assert.Equal(6, buildingFlagsChecked);
+            Assert.True(foundTourbillonKeepFlag, "Expected grounded Tourbillon Keep East Watchtower flag (>= 184.5m)");
+            Assert.True(foundTourbillonDonjonFlag, "Expected grounded Tourbillon Donjon flag");
+            Assert.Equal(2, valereFlagsFound);
+            Assert.True(foundHotelDeVilleFlag, "Expected grounded Hotel de Ville clocktower flag");
         }
     }
 }
