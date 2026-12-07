@@ -89,7 +89,7 @@ $minLiftStr = $MinLift.ToString([System.Globalization.CultureInfo]::InvariantCul
 
 switch ($Action) {
     "bootstrap" {
-        $bash = 'ROOT="{0}"; mkdir -p "$ROOT/logs" && nohup "$ROOT/repos/RustToDust/tools/arenabench/ygg-bootstrap.sh" --root "$ROOT" --branch "{1}" > "$ROOT/logs/bootstrap.log" 2>&1 < /dev/null & echo "PID=$! LOG=$ROOT/logs/bootstrap.log"' -f $rootExpr, $Branch
+        $bash = 'ROOT="{0}"; mkdir -p "$ROOT/logs" "$ROOT/repos" && if [ ! -f "$ROOT/repos/RustToDust/tools/arenabench/ygg-bootstrap.sh" ]; then git clone -b "{1}" https://eureka.gamecult.org/forge/GameCult/RustToDust.git "$ROOT/repos/RustToDust"; fi && nohup bash "$ROOT/repos/RustToDust/tools/arenabench/ygg-bootstrap.sh" --root "$ROOT" --branch "{1}" > "$ROOT/logs/bootstrap.log" 2>&1 < /dev/null & echo "PID=$! LOG=$ROOT/logs/bootstrap.log"' -f $rootExpr, $Branch
         if (-not $DryRun) { Write-Host "[arenabench-ygg] Launching detached bootstrap on $SshHost..." }
         Invoke-YggCommand $bash
         if (-not $DryRun) { Write-Host "Poll with: ssh $SshHost `"tail -n 30 '$RemoteRoot/logs/bootstrap.log'`"" }
@@ -99,7 +99,7 @@ switch ($Action) {
         $extra = ""
         if (-not [string]::IsNullOrWhiteSpace($Arch)) { $extra += " --arch `"$Arch`"" }
         if (-not [string]::IsNullOrWhiteSpace($Strategy)) { $extra += " --strategy `"$Strategy`"" }
-        $bash = 'ROOT="{0}"; mkdir -p "$ROOT/logs" "$ROOT/state/{1}" && nohup "$ROOT/repos/RustToDust/tools/arenabench/ygg-trainer-loop.sh" --agent-id "{1}" --root "$ROOT" --threads {2} --min-lift {3}{4} > "$ROOT/logs/{1}_nohup.log" 2>&1 < /dev/null & echo "PID=$! STATUS=$ROOT/state/{1}/status.json LOG=$ROOT/logs/{1}.log"' -f $rootExpr, $AgentId, $Threads, $minLiftStr, $extra
+        $bash = 'ROOT="{0}"; mkdir -p "$ROOT/logs" "$ROOT/state/{1}" && nohup bash "$ROOT/repos/RustToDust/tools/arenabench/ygg-trainer-loop.sh" --agent-id "{1}" --root "$ROOT" --threads {2} --min-lift {3}{4} > "$ROOT/logs/{1}_nohup.log" 2>&1 < /dev/null & echo "PID=$! STATUS=$ROOT/state/{1}/status.json LOG=$ROOT/logs/{1}.log"' -f $rootExpr, $AgentId, $Threads, $minLiftStr, $extra
         if (-not $DryRun) { Write-Host "[arenabench-ygg] Starting detached trainer '$AgentId' on $SshHost..." }
         Invoke-YggCommand $bash
         if (-not $DryRun) { Write-Host "Poll with: .\tools\arenabench\arenabench-ygg.ps1 status -AgentId $AgentId" }
