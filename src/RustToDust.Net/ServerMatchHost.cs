@@ -13,7 +13,7 @@ namespace RustToDust.Net
 {
     public sealed class ServerMatchHost : IDisposable
     {
-        public const ushort ProtocolVersion = 2;
+        public const ushort ProtocolVersion = 3;
         public const long IdleTimeoutMs = 5000;
 
         private sealed class ConnectedPeer
@@ -831,7 +831,7 @@ namespace RustToDust.Net
                 }
                 else if (_stepEvents[i] is WallBreachEvent wbe && _session.State.SionCity is { } wCity && wbe.BuildingId < wCity.Catalog.Buildings.Count)
                 {
-                    var key = new WallCellKey(wbe.BuildingId, wbe.ZoneIndex, wbe.SegIndex, wbe.CellU, wbe.CellV);
+                    var key = new WallCellKey(wbe.BuildingId, wbe.ZoneIndex, wbe.SegIndex, wbe.CellU, wbe.CellV, wbe.MemberKind);
                     _wallCellHistory[key] = (wbe, _simTick);
                     var bmeta = wCity.Catalog.Buildings[wbe.BuildingId];
                     _tileWallCells[bmeta.Tx, bmeta.Tz].Add(key);
@@ -1337,7 +1337,7 @@ namespace RustToDust.Net
                     for (int ci = 0; ci < cells.Count; ci++)
                     {
                         var c = cells[ci];
-                        var ck = new WallCellKey(c.BldgId, c.ZoneIndex, c.SegIndex, c.CellU, c.CellV);
+                        var ck = new WallCellKey(c.BldgId, c.ZoneIndex, c.SegIndex, c.CellU, c.CellV, c.MemberKind);
                         peer.SentWallCells[ck] = WallCellState.UnpackMissing11Bytes(c.MissingMask11);
                     }
                 }
@@ -2506,7 +2506,8 @@ namespace RustToDust.Net
                                     HitX = hist.Event.HitX,
                                     HitY = hist.Event.HitY,
                                     HitZ = hist.Event.HitZ,
-                                    Impulse = liveWatch ? hist.Event.Impulse : 0f
+                                    Impulse = liveWatch ? hist.Event.Impulse : 0f,
+                                    MemberKind = hist.Event.MemberKind
                                 });
                             }
                         }

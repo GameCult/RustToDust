@@ -1,0 +1,1131 @@
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+
+namespace RustToDust.Core;
+
+public enum ConstructiveMemberKind : byte
+{
+    WallCell = 0,
+    CornerQuoinColumn = 1,
+    FramedWindowUnit = 2,
+    FloorSlabQuadrant = 3,
+}
+
+[Flags]
+public enum ConstructiveStructuralFlags : byte
+{
+    None = 0,
+    IsExterior = 1 << 0,
+    IsMultiEdge = 1 << 1,
+    HasCustomWindowOverride = 1 << 2,
+    ArchArcade = 1 << 3,
+}
+
+public enum ConstructivePrimRole : byte
+{
+    WallStone = 0,
+    CornerQuoinWingA = 1,
+    CornerQuoinWingB = 2,
+    WindowSill = 3,
+    WindowLeftJamb = 4,
+    WindowRightJamb = 5,
+    WindowLintel = 6,
+    WindowSpandrel = 7,
+    WindowGlass = 8,
+    WindowShutter = 9,
+    SlabPlateUpper = 10,
+    SlabPlateLower = 11,
+    SlabJoistRib = 12,
+}
+
+public readonly record struct ConstructiveWallProfile(
+    float OutAx,
+    float OutAz,
+    float OutBx,
+    float OutBz,
+    float UMinInnerDelta,
+    float UMaxInnerDelta,
+    float WallThickM,
+    ushort CornerMinVertexId,
+    ushort CornerMaxVertexId,
+    byte ProcWinCols,
+    ConstructiveStructuralFlags StructuralFlags);
+
+public readonly record struct ConstructiveZoneSegRef(
+    ushort BuildingId,
+    byte ZoneIndex,
+    byte SegIndex,
+    ushort ProfileIdx,
+    byte WinOverrideLocalIdx,
+    ConstructiveStructuralFlags Flags,
+    float YBot,
+    float YTop);
+
+public readonly record struct ConstructiveWinOverride(
+    ushort BuildingId,
+    byte ZoneIndex,
+    byte SegIndex,
+    byte WinCount,
+    byte ShutterMask,
+    ushort Flags,
+    float WinW,
+    float WinH,
+    float SillRelY,
+    float LintelH);
+
+public readonly record struct ConstructiveFloorSlabMeta(
+    ushort BuildingId,
+    byte ZoneIndex,
+    byte QuadCount,
+    float ThicknessM,
+    ulong QuadBayMask0,
+    ulong QuadBayMask1,
+    ulong QuadBayMask2,
+    ulong QuadBayMask3)
+{
+    public ulong GetQuadBayMask(int quadIndex) => quadIndex switch
+    {
+        0 => QuadBayMask0,
+        1 => QuadBayMask1,
+        2 => QuadBayMask2,
+        3 => QuadBayMask3,
+        _ => 0UL,
+    };
+}
+
+public readonly record struct CornerQuoinNode(
+    ushort BuildingId,
+    ushort CornerVertexId,
+    byte QuoinIndex,
+    byte ZoneA,
+    byte SegA,
+    bool AIsMaxEnd,
+    byte ZoneB,
+    byte SegB,
+    bool BIsMaxEnd,
+    Vector3 CornerOuterXz,
+    Vector3 WingADir,
+    Vector3 WingAOut,
+    Vector3 WingBDir,
+    Vector3 WingBOut,
+    float YBot,
+    float YTop,
+    float WingAThickM,
+    float WingBThickM);
+
+public readonly record struct WindowApertureSpec(
+    float U0,
+    float U1,
+    float Y0,
+    float Y1,
+    float SillY0,
+    float LintelY1,
+    bool HasShutterLeft,
+    bool HasShutterRight);
+
+/// <summary>
+/// Single-source oriented primitive box in world space shared identically across
+/// Core raycasts, static Box3D collision meshes, and pooled MultiMesh rendering.
+/// Origin is the (0,0,0) corner; points span Origin + [0..SizeU]*AxisU + [0..SizeV]*AxisV + [0..SizeW]*AxisW.
+/// </summary>
+public readonly record struct ConstructiveObb(
+    byte PrimId,
+    ConstructivePrimRole Role,
+    Vector3 Origin,
+    Vector3 AxisU,
+    Vector3 AxisV,
+    Vector3 AxisW,
+    float SizeU,
+    float SizeV,
+    float SizeW)
+{
+    public Vector3 Center => Origin + AxisU * (0.5f * SizeU) + AxisV * (0.5f * SizeV) + AxisW * (0.5f * SizeW);
+
+    public bool IsValid => SizeU >= 0.02f && SizeV >= 0.02f && SizeW >= 0.02f;
+}
+
+public readonly record struct ConstructiveLocalBox(
+    byte PrimId,
+    ConstructivePrimRole Role,
+    float U0,
+    float U1,
+    float Y0,
+    float Y1,
+    float D0,
+    float D1)
+{
+    public bool IsValid => (U1 - U0) >= 0.02f && (Y1 - Y0) >= 0.02f && (D1 - D0) >= 0.02f;
+}
+
+public sealed class ConstructiveBuildingTopology
+{
+    public static readonly ConstructiveBuildingTopology Empty = new(
+        0,
+        Array.Empty<ConstructiveZoneSegRef>(),
+        Array.Empty<ConstructiveWinOverride>(),
+        Array.Empty<ConstructiveFloorSlabMeta>(),
+        Array.Empty<CornerQuoinNode>());
+
+    public ConstructiveBuildingTopology(
+        ushort buildingId,
+        ConstructiveZoneSegRef[] segRefs,
+        ConstructiveWinOverride[] winOverrides,
+        ConstructiveFloorSlabMeta[] slabs,
+        CornerQuoinNode[] cornerQuoins)
+    {
+        BuildingId = buildingId;
+        SegRefs = segRefs;
+        WinOverrides = winOverrides;
+        Slabs = slabs;
+        CornerQuoins = cornerQuoins;
+    }
+
+    public ushort BuildingId { get; }
+    public ConstructiveZoneSegRef[] SegRefs { get; }
+    public ConstructiveWinOverride[] WinOverrides { get; }
+    public ConstructiveFloorSlabMeta[] Slabs { get; }
+    public CornerQuoinNode[] CornerQuoins { get; }
+
+    public bool TryGetSlabMeta(byte zoneIndex, out ConstructiveFloorSlabMeta meta)
+    {
+        for (int i = 0; i < Slabs.Length; i++)
+        {
+            if (Slabs[i].ZoneIndex == zoneIndex)
+            {
+                meta = Slabs[i];
+                return true;
+            }
+        }
+        meta = default;
+        return false;
+    }
+
+    public bool TryGetWinOverride(byte zoneIndex, byte segIndex, out ConstructiveWinOverride ovr)
+    {
+        for (int i = 0; i < WinOverrides.Length; i++)
+        {
+            if (WinOverrides[i].ZoneIndex == zoneIndex && WinOverrides[i].SegIndex == segIndex)
+            {
+                ovr = WinOverrides[i];
+                return true;
+            }
+        }
+        ovr = default;
+        return false;
+    }
+
+    public bool TryGetQuoinNode(byte quoinIndex, out CornerQuoinNode node)
+    {
+        if (quoinIndex < CornerQuoins.Length)
+        {
+            node = CornerQuoins[quoinIndex];
+            return true;
+        }
+        node = default;
+        return false;
+    }
+}
+
+public static class ConstructiveKitCatalog
+{
+    public const ushort CornerVertexUnmappedIntact = 0xFFFE;
+    public const ushort CornerVertexOpen = 0xFFFF;
+    public const int CornerQuoinPrimitiveCount = 32;
+    public const int FramedWindowPrimitiveCount = 48;
+    public const int FloorSlabQuadPrimitiveCount = 36;
+
+    /// <summary>
+    /// Cut 18b-2a (Fork #1 -> Option A): Live runtime blast decomposition gated to FortressStone
+    /// (Valere, Tourbillon, fortress ramparts) and Sion's 160 OldTown heritage masonry buildings
+    /// (WallBays + CornerQuoins + FramedWindows + FloorSlabs). Cut 18b-2b unlocks city-wide kits here.
+    /// </summary>
+    public static bool IsZoneEnabledForLiveBreach(in CgaBuildingMeta bldg, in CgaZoneMeta zone)
+    {
+        if (zone.Kind == CgaZoneKind.WallBay)
+        {
+            if (zone.MaterialClass == CgaMaterialClass.FortressStone)
+            {
+                return true;
+            }
+            if (bldg.MicroZone == CgaMicroZone.OldTown &&
+                (zone.MaterialClass == CgaMaterialClass.Masonry || zone.MaterialClass == CgaMaterialClass.Concrete))
+            {
+                return true;
+            }
+            return false;
+        }
+        if (zone.Kind == CgaZoneKind.FloorSlab)
+        {
+            return bldg.MicroZone == CgaMicroZone.Fortress || bldg.MicroZone == CgaMicroZone.OldTown;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Encodes shader tint class for fortress_breach_stone.gdshader INSTANCE_CUSTOM.w:
+    /// 0.00 = Valere FortressStone, 0.25 = OldTown Heritage Limestone/Sandstone/Crepis,
+    /// 0.50 = Concrete Slab/Lintel, 0.75 = Timber Shutter, 1.00 = Shattered Window Glass.
+    /// </summary>
+    public static float GetShaderMaterialTintClass(CgaMaterialClass matClass, ConstructivePrimRole role)
+    {
+        return role switch
+        {
+            ConstructivePrimRole.WindowGlass => 1.00f,
+            ConstructivePrimRole.WindowShutter => 0.75f,
+            ConstructivePrimRole.SlabPlateUpper or ConstructivePrimRole.SlabPlateLower or ConstructivePrimRole.SlabJoistRib => 0.50f,
+            ConstructivePrimRole.WindowLintel or ConstructivePrimRole.WindowSill => matClass == CgaMaterialClass.FortressStone ? 0.00f : 0.25f,
+            _ => matClass == CgaMaterialClass.FortressStone ? 0.00f :
+                 matClass == CgaMaterialClass.Concrete ? 0.50f : 0.25f,
+        };
+    }
+
+    public static int GetPrimitiveCountForKind(ConstructiveMemberKind kind) => kind switch
+    {
+        ConstructiveMemberKind.WallCell => WallAssemblyRecipe.ExpectedPrimitiveCount,
+        ConstructiveMemberKind.CornerQuoinColumn => CornerQuoinPrimitiveCount,
+        ConstructiveMemberKind.FramedWindowUnit => FramedWindowPrimitiveCount,
+        ConstructiveMemberKind.FloorSlabQuadrant => FloorSlabQuadPrimitiveCount,
+        _ => WallAssemblyRecipe.ExpectedPrimitiveCount,
+    };
+}
+
+/// <summary>
+/// Single-source geometric kernel shared by Core raycasts, static Box3D tile collision,
+/// and Godot client MultiMesh / patch rendering (< 1 cm parity invariant).
+/// </summary>
+public static class ConstructiveGeometryKernel
+{
+    public const float CellWidthM = 2.0f;
+    public const float CellHeightM = 2.0f;
+
+    public static WallBaySegment BuildWallBaySegment(
+        byte segIndex,
+        in ConstructiveWallProfile profile,
+        float yBot,
+        float yTop)
+    {
+        float dx = profile.OutBx - profile.OutAx;
+        float dz = profile.OutBz - profile.OutAz;
+        float len = MathF.Sqrt(dx * dx + dz * dz);
+        Vector3 tU = len > 1e-5f ? new Vector3(dx / len, 0f, dz / len) : Vector3.UnitX;
+        Vector3 nOut = new(-tU.Z, 0f, tU.X); // Cross(T_U, UnitY)
+        var outA = new Vector3(profile.OutAx, 0f, profile.OutAz);
+        var outB = new Vector3(profile.OutBx, 0f, profile.OutBz);
+        float planeD = Vector3.Dot(outA, nOut);
+        float uMin = Vector3.Dot(outA, tU);
+        float uMax = Vector3.Dot(outB, tU);
+        if (uMax < uMin)
+        {
+            (uMin, uMax) = (uMax, uMin);
+        }
+        float uMinInner = uMin + profile.UMinInnerDelta;
+        float uMaxInner = uMax + profile.UMaxInnerDelta;
+        return new WallBaySegment(
+            SegIndex: segIndex,
+            T_U: tU,
+            N_Out: nOut,
+            PlaneD: planeD,
+            UMin: uMin,
+            UMax: uMax,
+            UMinInner: uMinInner,
+            UMaxInner: uMaxInner,
+            YBot: yBot,
+            YTop: yTop,
+            WallThicknessM: profile.WallThickM);
+    }
+
+    /// <summary>
+    /// Deterministic procedural window column count matching cga_builder.py and WorldCityRenderer.cs (v_win_cols).
+    /// </summary>
+    public static byte ComputeProceduralWindowCols(
+        float bayLen,
+        float bayH,
+        CgaMicroZone microZone,
+        CgaArchStyle archStyle,
+        CgaMaterialClass matClass,
+        int wallPal,
+        bool hasGeomWindows)
+    {
+        if (hasGeomWindows)
+        {
+            return 0;
+        }
+        if (microZone is CgaMicroZone.Fortress or CgaMicroZone.Clavau or CgaMicroZone.Ronquoz)
+        {
+            return 0;
+        }
+        if (archStyle is CgaArchStyle.Industrial or CgaArchStyle.Fortress)
+        {
+            return 0;
+        }
+        if (matClass is CgaMaterialClass.Concrete or CgaMaterialClass.Steel or CgaMaterialClass.FortressStone)
+        {
+            return 0;
+        }
+        if (wallPal < 2 || wallPal > 6)
+        {
+            return 0;
+        }
+        if (bayLen < 1.6f || bayH < 1.8f)
+        {
+            return 0;
+        }
+        return (byte)Math.Clamp((int)MathF.Round(bayLen / 2.5f), 1, 7);
+    }
+
+    /// <summary>
+    /// Enumerates all window apertures on a WallBaySegment (both geometric HasWindowOpenings and
+    /// procedural shader v_win_cols windows, unified per Fork #2 Option A).
+    /// </summary>
+    public static int GetWindowAperturesForSegment(
+        in WallBaySegment seg,
+        in ConstructiveWallProfile profile,
+        bool hasWinOverride,
+        in ConstructiveWinOverride winOverride,
+        Span<WindowApertureSpec> outSpecs)
+    {
+        float bayLen = seg.UMax - seg.UMin;
+        float bayH = seg.YTop - seg.YBot;
+        if (bayLen < 1.2f || bayH < 1.5f || outSpecs.IsEmpty)
+        {
+            return 0;
+        }
+
+        int count = 0;
+        if (hasWinOverride && winOverride.WinCount > 0)
+        {
+            int nWin = winOverride.WinCount;
+            float stepU = (bayLen - 0.8f) / nWin;
+            float wv0 = seg.YBot + winOverride.SillRelY;
+            float wv1 = MathF.Min(seg.YTop - 0.20f, wv0 + winOverride.WinH);
+            float sillY0 = MathF.Max(seg.YBot + 0.04f, wv0 - 0.12f);
+            float lintelY1 = MathF.Min(seg.YTop, wv1 + MathF.Max(0.16f, winOverride.LintelH));
+            for (int wi = 0; wi < nWin && count < outSpecs.Length; wi++)
+            {
+                float uc = seg.UMin + 0.4f + (wi + 0.5f) * stepU;
+                float wu0 = uc - winOverride.WinW * 0.5f;
+                float wu1 = uc + winOverride.WinW * 0.5f;
+                if (wu0 < seg.UMin + 0.25f || wu1 > seg.UMax - 0.25f)
+                {
+                    continue;
+                }
+                bool hasShutter = ((winOverride.ShutterMask >> wi) & 1) != 0;
+                outSpecs[count++] = new WindowApertureSpec(wu0, wu1, wv0, wv1, sillY0, lintelY1, hasShutter, hasShutter);
+            }
+            return count;
+        }
+
+        if (profile.ProcWinCols > 0)
+        {
+            int nCols = profile.ProcWinCols;
+            float colW = bayLen / nCols;
+            const float StoryH = 3.1f;
+            int nStories = Math.Max(1, (int)MathF.Floor((bayH + 0.35f) / StoryH));
+            for (int sv = 0; sv < nStories; sv++)
+            {
+                float storyY0 = seg.YBot + sv * StoryH;
+                float storyY1 = MathF.Min(seg.YTop, storyY0 + StoryH);
+                float sh = storyY1 - storyY0;
+                if (sh < 1.6f)
+                {
+                    continue;
+                }
+                bool isGround = sv == 0;
+                float u0F = isGround ? 0.21f : 0.26f;
+                float u1F = isGround ? 0.79f : 0.74f;
+                float v0F = isGround ? 0.24f : 0.28f;
+                float v1F = isGround ? 0.84f : 0.78f;
+
+                float wv0 = storyY0 + v0F * sh;
+                float wv1 = MathF.Min(seg.YTop - 0.18f, storyY0 + v1F * sh);
+                if (wv1 - wv0 < 0.55f)
+                {
+                    continue;
+                }
+                float sillY0 = MathF.Max(seg.YBot + 0.04f, wv0 - 0.12f);
+                float lintelY1 = MathF.Min(seg.YTop, wv1 + 0.20f);
+                for (int ci = 0; ci < nCols && count < outSpecs.Length; ci++)
+                {
+                    float wu0 = seg.UMin + (ci + u0F) * colW;
+                    float wu1 = seg.UMin + (ci + u1F) * colW;
+                    if (wu1 - wu0 < 0.40f)
+                    {
+                        continue;
+                    }
+                    outSpecs[count++] = new WindowApertureSpec(wu0, wu1, wv0, wv1, sillY0, lintelY1, false, false);
+                }
+            }
+        }
+
+        return count;
+    }
+
+    /// <summary>
+    /// Checks whether a 2m x 2m grid cell (cellU, cellV) on <paramref name="seg"/> overlaps a
+    /// geometric or procedural window aperture, returning the clipped window spec for FramedWindowUnit.
+    /// </summary>
+    public static bool TryGetWindowApertureForCell(
+        in WallBaySegment seg,
+        in ConstructiveWallProfile profile,
+        bool hasWinOverride,
+        in ConstructiveWinOverride winOverride,
+        short cellU,
+        short cellV,
+        float cw,
+        float ch,
+        out WindowApertureSpec cellAperture)
+    {
+        cellAperture = default;
+        if (!hasWinOverride && profile.ProcWinCols == 0)
+        {
+            return false;
+        }
+
+        Span<WindowApertureSpec> specs = stackalloc WindowApertureSpec[32];
+        int n = GetWindowAperturesForSegment(in seg, in profile, hasWinOverride, in winOverride, specs);
+        if (n == 0)
+        {
+            return false;
+        }
+
+        float cu0 = MathF.Max(cellU * cw, MathF.Min(seg.UMin, seg.UMinInner));
+        float cu1 = MathF.Min((cellU + 1) * cw, MathF.Max(seg.UMax, seg.UMaxInner));
+        float cy0 = MathF.Max(cellV * ch, seg.YBot);
+        float cy1 = MathF.Min((cellV + 1) * ch, seg.YTop);
+
+        float bestArea = 0f;
+        int bestIdx = -1;
+        for (int i = 0; i < n; i++)
+        {
+            float ovU = MathF.Min(cu1, specs[i].U1) - MathF.Max(cu0, specs[i].U0);
+            float ovY = MathF.Min(cy1, specs[i].Y1) - MathF.Max(cy0, specs[i].Y0);
+            if (ovU >= 0.25f && ovY >= 0.25f)
+            {
+                float a = ovU * ovY;
+                if (a > bestArea)
+                {
+                    bestArea = a;
+                    bestIdx = i;
+                }
+            }
+        }
+        if (bestIdx < 0)
+        {
+            return false;
+        }
+
+        cellAperture = specs[bestIdx];
+        return true;
+    }
+
+    /// <summary>
+    /// Builds deterministic FramedWindowUnit local primitives (48 slots <= 84 -> 11 B MissingMask11):
+    ///   0..3   Sill blocks
+    ///   4..9   Sub-sill masonry apron
+    ///   10..17 Left jamb (4 vertical courses x outer/inner)
+    ///   18..25 Right jamb (4 vertical courses x outer/inner)
+    ///   26..29 Load-bearing lintel (2 outer + 2 inner spanning [wu0-0.14..wu1+0.14])
+    ///   30..37 Upper spandrel courses above lintel
+    ///   38..43 Glazing panes (2x3 glass panes recessed at [-0.205..-0.155])
+    ///   44..47 Shutters (left/right leaves if HasShutter, else invalid/OOB)
+    /// </summary>
+    public static int BuildFramedWindowLocalBoxes(
+        in WallBaySegment seg,
+        in WindowApertureSpec win,
+        short cellU,
+        short cellV,
+        float cw,
+        float ch,
+        Span<ConstructiveLocalBox> outBoxes)
+    {
+        float negT = -seg.WallThicknessM;
+        float midD = -0.5f * seg.WallThicknessM;
+        float cellU0 = cellU * cw;
+        float cellU1 = cellU0 + cw;
+        float cellY0 = MathF.Max(cellV * ch, seg.YBot);
+        float cellY1 = MathF.Min((cellV + 1) * ch, seg.YTop);
+        seg.GetURangeAtDepth(midD, out float segULo, out float segUHi);
+        float uLo = MathF.Max(cellU0, segULo);
+        float uHi = MathF.Min(cellU1, segUHi);
+
+        if (uHi - uLo < 0.20f || cellY1 - cellY0 < 0.20f)
+        {
+            for (int i = 0; i < ConstructiveKitCatalog.FramedWindowPrimitiveCount; i++)
+            {
+                outBoxes[i] = new ConstructiveLocalBox((byte)i, ConstructivePrimRole.WallStone, 0, 0, 0, 0, 0, 0);
+            }
+            return ConstructiveKitCatalog.FramedWindowPrimitiveCount;
+        }
+
+        // Clamp window aperture inside cell while preserving jamb/sill/lintel margins safely for narrow edge cells
+        float spanU = uHi - uLo;
+        float spanY = cellY1 - cellY0;
+        float jambMarginU = MathF.Min(0.16f, spanU * 0.20f);
+        float minWinW = MathF.Min(0.22f, spanU * 0.36f);
+        float wu0Max = MathF.Max(uLo + jambMarginU, uHi - jambMarginU - minWinW);
+        float wu0 = Math.Clamp(win.U0, uLo + jambMarginU, wu0Max);
+        float wu1Min = MathF.Min(uHi - jambMarginU, wu0 + minWinW);
+        float wu1 = Math.Clamp(win.U1, wu1Min, MathF.Max(wu1Min, uHi - jambMarginU));
+
+        float marginY = MathF.Min(0.14f, spanY * 0.20f);
+        float minWinH = MathF.Min(0.22f, spanY * 0.36f);
+        float wy0Max = MathF.Max(cellY0 + marginY, cellY1 - marginY - minWinH);
+        float wy0 = Math.Clamp(win.Y0, cellY0 + marginY, wy0Max);
+        float wy1Min = MathF.Min(cellY1 - marginY, wy0 + minWinH);
+        float wy1 = Math.Clamp(win.Y1, wy1Min, MathF.Max(wy1Min, cellY1 - marginY));
+
+        float sillY0Max = MathF.Max(cellY0, wy0 - 0.04f);
+        float sillY0 = Math.Clamp(win.SillY0, cellY0, sillY0Max);
+        float lintelY1Min = MathF.Min(cellY1, wy1 + 0.08f);
+        float lintelY1 = Math.Clamp(win.LintelY1, lintelY1Min, cellY1);
+        float lintelU0 = MathF.Max(uLo, wu0 - 0.14f);
+        float lintelU1 = MathF.Min(uHi, wu1 + 0.14f);
+
+        // 0..3: Sill blocks (4 across width)
+        float sillSpan = (MathF.Min(uHi, wu1 + 0.08f) - MathF.Max(uLo, wu0 - 0.08f)) * 0.25f;
+        float sillUStart = MathF.Max(uLo, wu0 - 0.08f);
+        for (int i = 0; i < 4; i++)
+        {
+            outBoxes[i] = new ConstructiveLocalBox(
+                (byte)i, ConstructivePrimRole.WindowSill,
+                sillUStart + i * sillSpan, sillUStart + (i + 1) * sillSpan,
+                sillY0, wy0, negT, 0.04f);
+        }
+
+        // 4..9: Sub-sill apron (3 cols x 2 depth)
+        float apronH = sillY0 - cellY0;
+        float apronW = (uHi - uLo) / 3f;
+        for (int i = 0; i < 6; i++)
+        {
+            int col = i % 3;
+            bool inner = i >= 3;
+            outBoxes[4 + i] = apronH >= 0.04f
+                ? new ConstructiveLocalBox(
+                    (byte)(4 + i), ConstructivePrimRole.WallStone,
+                    uLo + col * apronW, uLo + (col + 1) * apronW,
+                    cellY0, sillY0, inner ? negT : midD, inner ? midD : 0f)
+                : new ConstructiveLocalBox((byte)(4 + i), ConstructivePrimRole.WallStone, 0, 0, 0, 0, 0, 0);
+        }
+
+        // 10..17: Left Jamb (4 vertical courses x 2 depth)
+        float jambH = (wy1 - wy0) * 0.25f;
+        for (int c = 0; c < 4; c++)
+        {
+            float cyA = wy0 + c * jambH;
+            float cyB = cyA + jambH;
+            outBoxes[10 + c * 2] = new ConstructiveLocalBox(
+                (byte)(10 + c * 2), ConstructivePrimRole.WindowLeftJamb,
+                uLo, wu0, cyA, cyB, midD, 0f);
+            outBoxes[10 + c * 2 + 1] = new ConstructiveLocalBox(
+                (byte)(10 + c * 2 + 1), ConstructivePrimRole.WindowLeftJamb,
+                uLo, wu0, cyA, cyB, negT, midD);
+        }
+
+        // 18..25: Right Jamb (4 vertical courses x 2 depth)
+        for (int c = 0; c < 4; c++)
+        {
+            float cyA = wy0 + c * jambH;
+            float cyB = cyA + jambH;
+            outBoxes[18 + c * 2] = new ConstructiveLocalBox(
+                (byte)(18 + c * 2), ConstructivePrimRole.WindowRightJamb,
+                wu1, uHi, cyA, cyB, midD, 0f);
+            outBoxes[18 + c * 2 + 1] = new ConstructiveLocalBox(
+                (byte)(18 + c * 2 + 1), ConstructivePrimRole.WindowRightJamb,
+                wu1, uHi, cyA, cyB, negT, midD);
+        }
+
+        // 26..29: Load-bearing Lintel (2 outer + 2 inner halves)
+        float lintelMidU = 0.5f * (lintelU0 + lintelU1);
+        outBoxes[26] = new ConstructiveLocalBox(26, ConstructivePrimRole.WindowLintel, lintelU0, lintelMidU, wy1, lintelY1, midD, 0.02f);
+        outBoxes[27] = new ConstructiveLocalBox(27, ConstructivePrimRole.WindowLintel, lintelMidU, lintelU1, wy1, lintelY1, midD, 0.02f);
+        outBoxes[28] = new ConstructiveLocalBox(28, ConstructivePrimRole.WindowLintel, lintelU0, lintelMidU, wy1, lintelY1, negT, midD);
+        outBoxes[29] = new ConstructiveLocalBox(29, ConstructivePrimRole.WindowLintel, lintelMidU, lintelU1, wy1, lintelY1, negT, midD);
+
+        // 30..37: Upper Spandrel courses above lintel (4 cols x 2 depth)
+        float spH = cellY1 - lintelY1;
+        float spW = (uHi - uLo) * 0.25f;
+        for (int i = 0; i < 8; i++)
+        {
+            int col = i % 4;
+            bool inner = i >= 4;
+            outBoxes[30 + i] = spH >= 0.04f
+                ? new ConstructiveLocalBox(
+                    (byte)(30 + i), ConstructivePrimRole.WindowSpandrel,
+                    uLo + col * spW, uLo + (col + 1) * spW,
+                    lintelY1, cellY1, inner ? negT : midD, inner ? midD : 0f)
+                : new ConstructiveLocalBox((byte)(30 + i), ConstructivePrimRole.WindowSpandrel, 0, 0, 0, 0, 0, 0);
+        }
+
+        // 38..43: Glazing Panes (2 cols x 3 rows recessed at [-0.205 .. -0.155])
+        float paneW = (wu1 - wu0) * 0.5f;
+        float paneH = (wy1 - wy0) / 3f;
+        float glassD0 = MathF.Max(negT + 0.02f, -0.205f);
+        float glassD1 = MathF.Min(-0.04f, glassD0 + 0.05f);
+        for (int r = 0; r < 3; r++)
+        {
+            for (int c = 0; c < 2; c++)
+            {
+                int idx = 38 + r * 2 + c;
+                outBoxes[idx] = new ConstructiveLocalBox(
+                    (byte)idx, ConstructivePrimRole.WindowGlass,
+                    wu0 + c * paneW, wu0 + (c + 1) * paneW,
+                    wy0 + r * paneH, wy0 + (r + 1) * paneH,
+                    glassD0, glassD1);
+            }
+        }
+
+        // 44..47: Shutters (2 left + 2 right)
+        float shW = MathF.Min(0.36f, (wu1 - wu0) * 0.40f);
+        float shMidY = 0.5f * (wy0 + wy1);
+        bool leftOk = win.HasShutterLeft && wu0 - shW - 0.04f >= uLo;
+        bool rightOk = win.HasShutterRight && wu1 + shW + 0.04f <= uHi;
+        outBoxes[44] = leftOk
+            ? new ConstructiveLocalBox(44, ConstructivePrimRole.WindowShutter, wu0 - shW - 0.03f, wu0 - 0.02f, wy0 + 0.02f, shMidY, -0.02f, 0.045f)
+            : new ConstructiveLocalBox(44, ConstructivePrimRole.WindowShutter, 0, 0, 0, 0, 0, 0);
+        outBoxes[45] = leftOk
+            ? new ConstructiveLocalBox(45, ConstructivePrimRole.WindowShutter, wu0 - shW - 0.03f, wu0 - 0.02f, shMidY, wy1 - 0.02f, -0.02f, 0.045f)
+            : new ConstructiveLocalBox(45, ConstructivePrimRole.WindowShutter, 0, 0, 0, 0, 0, 0);
+        outBoxes[46] = rightOk
+            ? new ConstructiveLocalBox(46, ConstructivePrimRole.WindowShutter, wu1 + 0.02f, wu1 + shW + 0.03f, wy0 + 0.02f, shMidY, -0.02f, 0.045f)
+            : new ConstructiveLocalBox(46, ConstructivePrimRole.WindowShutter, 0, 0, 0, 0, 0, 0);
+        outBoxes[47] = rightOk
+            ? new ConstructiveLocalBox(47, ConstructivePrimRole.WindowShutter, wu1 + 0.02f, wu1 + shW + 0.03f, shMidY, wy1 - 0.02f, -0.02f, 0.045f)
+            : new ConstructiveLocalBox(47, ConstructivePrimRole.WindowShutter, 0, 0, 0, 0, 0, 0);
+
+        return ConstructiveKitCatalog.FramedWindowPrimitiveCount;
+    }
+
+    /// <summary>
+    /// Builds deterministic CornerQuoinColumn OBBs (32 primitives = 8 vertical courses x 4 blocks:
+    /// alternating long/short corner stones interlocking Wing A and Wing B).
+    /// </summary>
+    public static int BuildCornerQuoinWorldBoxes(
+        in CornerQuoinNode node,
+        short cellV,
+        float cellH,
+        Span<ConstructiveObb> outBoxes)
+    {
+        float y0 = MathF.Max(cellV * cellH, node.YBot);
+        float y1 = MathF.Min((cellV + 1) * cellH, node.YTop);
+        if (y1 - y0 < 0.08f)
+        {
+            for (int i = 0; i < ConstructiveKitCatalog.CornerQuoinPrimitiveCount; i++)
+            {
+                outBoxes[i] = default;
+            }
+            return ConstructiveKitCatalog.CornerQuoinPrimitiveCount;
+        }
+
+        float courseH = (y1 - y0) / 8f;
+        Vector3 dirA = node.WingADir; // unit XZ pointing INTO Wing A away from corner
+        Vector3 outA = node.WingAOut; // unit XZ pointing OUTWARD from Wing A
+        Vector3 dirB = node.WingBDir; // unit XZ pointing INTO Wing B away from corner
+        Vector3 outB = node.WingBOut; // unit XZ pointing OUTWARD from Wing B
+        float thickA = Math.Clamp(node.WingAThickM, 0.25f, 1.50f);
+        float thickB = Math.Clamp(node.WingBThickM, 0.25f, 1.50f);
+
+        for (int c = 0; c < 8; c++)
+        {
+            float cy0 = y0 + c * courseH;
+            bool even = (c & 1) == 0;
+            float lenA = even ? 0.62f : 0.36f;
+            float lenB = even ? 0.36f : 0.62f;
+
+            // Wing A outer & inner quoin stones
+            Vector3 origAOut = new Vector3(node.CornerOuterXz.X, cy0, node.CornerOuterXz.Z) - outA * (0.5f * thickA);
+            Vector3 origAIn = origAOut - outA * (0.5f * thickA);
+            outBoxes[c * 4 + 0] = new ConstructiveObb(
+                (byte)(c * 4 + 0), ConstructivePrimRole.CornerQuoinWingA,
+                origAOut, dirA, Vector3.UnitY, outA, lenA, courseH, 0.5f * thickA);
+            outBoxes[c * 4 + 1] = new ConstructiveObb(
+                (byte)(c * 4 + 1), ConstructivePrimRole.CornerQuoinWingA,
+                origAIn, dirA, Vector3.UnitY, outA, lenA * 0.85f, courseH, 0.5f * thickA);
+
+            // Wing B outer & inner quoin stones
+            Vector3 origBOut = new Vector3(node.CornerOuterXz.X, cy0, node.CornerOuterXz.Z) - outB * (0.5f * thickB);
+            Vector3 origBIn = origBOut - outB * (0.5f * thickB);
+            outBoxes[c * 4 + 2] = new ConstructiveObb(
+                (byte)(c * 4 + 2), ConstructivePrimRole.CornerQuoinWingB,
+                origBOut, dirB, Vector3.UnitY, outB, lenB, courseH, 0.5f * thickB);
+            outBoxes[c * 4 + 3] = new ConstructiveObb(
+                (byte)(c * 4 + 3), ConstructivePrimRole.CornerQuoinWingB,
+                origBIn, dirB, Vector3.UnitY, outB, lenB * 0.85f, courseH, 0.5f * thickB);
+        }
+
+        return ConstructiveKitCatalog.CornerQuoinPrimitiveCount;
+    }
+
+    public static void GetFloorSlabQuadBounds(
+        in CgaZoneMeta slabZone,
+        byte quadIndex,
+        out Vector3 qMin,
+        out Vector3 qMax)
+    {
+        Vector3 bmin = slabZone.BoundsMin;
+        Vector3 bmax = slabZone.BoundsMax;
+        float cx = 0.5f * (bmin.X + bmax.X);
+        float cz = 0.5f * (bmin.Z + bmax.Z);
+        switch (quadIndex & 3)
+        {
+            case 0: // NW
+                qMin = new Vector3(bmin.X, bmin.Y, bmin.Z);
+                qMax = new Vector3(cx, bmax.Y, cz);
+                break;
+            case 1: // NE
+                qMin = new Vector3(cx, bmin.Y, bmin.Z);
+                qMax = new Vector3(bmax.X, bmax.Y, cz);
+                break;
+            case 2: // SE
+                qMin = new Vector3(cx, bmin.Y, cz);
+                qMax = new Vector3(bmax.X, bmax.Y, bmax.Z);
+                break;
+            default: // 3: SW
+                qMin = new Vector3(bmin.X, bmin.Y, cz);
+                qMax = new Vector3(cx, bmax.Y, bmax.Z);
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Builds deterministic FloorSlabQuadrant world OBBs (36 primitives <= 84 -> 11 B MissingMask11):
+    ///   0..8   Upper concrete slab plates (3x3 grid)
+    ///   9..17  Lower ceiling spall plates (3x3 grid)
+    ///   18..26 X-running structural joist/rebar ribs (3x3 grid)
+    ///   27..35 Z-running structural joist/rebar ribs (3x3 grid)
+    /// </summary>
+    public static int BuildFloorSlabQuadWorldBoxes(
+        in CgaZoneMeta slabZone,
+        byte quadIndex,
+        Span<ConstructiveObb> outBoxes)
+    {
+        GetFloorSlabQuadBounds(in slabZone, quadIndex, out Vector3 qMin, out Vector3 qMax);
+        float sx = qMax.X - qMin.X;
+        float sy = MathF.Max(0.10f, qMax.Y - qMin.Y);
+        float sz = qMax.Z - qMin.Z;
+        if (sx < 0.15f || sz < 0.15f)
+        {
+            for (int i = 0; i < ConstructiveKitCatalog.FloorSlabQuadPrimitiveCount; i++)
+            {
+                outBoxes[i] = default;
+            }
+            return ConstructiveKitCatalog.FloorSlabQuadPrimitiveCount;
+        }
+
+        float cellX = sx / 3f;
+        float cellZ = sz / 3f;
+        float halfY = 0.5f * sy;
+        float ribH = MathF.Max(0.06f, sy * 0.45f);
+        float ribW = MathF.Min(0.16f, MathF.Min(cellX, cellZ) * 0.22f);
+        float ribY = qMin.Y + 0.5f * (sy - ribH);
+
+        for (int iz = 0; iz < 3; iz++)
+        {
+            for (int ix = 0; ix < 3; ix++)
+            {
+                int idx = iz * 3 + ix;
+                float x0 = qMin.X + ix * cellX;
+                float z0 = qMin.Z + iz * cellZ;
+
+                // 0..8: Upper plate
+                outBoxes[idx] = new ConstructiveObb(
+                    (byte)idx, ConstructivePrimRole.SlabPlateUpper,
+                    new Vector3(x0, qMin.Y + halfY, z0),
+                    Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ,
+                    cellX, halfY, cellZ);
+
+                // 9..17: Lower plate
+                outBoxes[9 + idx] = new ConstructiveObb(
+                    (byte)(9 + idx), ConstructivePrimRole.SlabPlateLower,
+                    new Vector3(x0, qMin.Y, z0),
+                    Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ,
+                    cellX, halfY, cellZ);
+
+                // 18..26: X-joist rib
+                outBoxes[18 + idx] = new ConstructiveObb(
+                    (byte)(18 + idx), ConstructivePrimRole.SlabJoistRib,
+                    new Vector3(x0, ribY, z0 + 0.5f * (cellZ - ribW)),
+                    Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ,
+                    cellX, ribH, ribW);
+
+                // 27..35: Z-joist rib
+                outBoxes[27 + idx] = new ConstructiveObb(
+                    (byte)(27 + idx), ConstructivePrimRole.SlabJoistRib,
+                    new Vector3(x0 + 0.5f * (cellX - ribW), ribY, z0),
+                    Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ,
+                    ribW, ribH, cellZ);
+            }
+        }
+
+        return ConstructiveKitCatalog.FloorSlabQuadPrimitiveCount;
+    }
+
+    public static bool RayIntersectsObb(
+        in ConstructiveObb obb,
+        Vector3 rayOrigin,
+        Vector3 rayDir,
+        float maxDistance,
+        out float hitT)
+    {
+        hitT = 0f;
+        if (!obb.IsValid)
+        {
+            return false;
+        }
+        Vector3 rel = rayOrigin - obb.Origin;
+        float lu = Vector3.Dot(rel, obb.AxisU);
+        float lv = Vector3.Dot(rel, obb.AxisV);
+        float lw = Vector3.Dot(rel, obb.AxisW);
+        float du = Vector3.Dot(rayDir, obb.AxisU);
+        float dv = Vector3.Dot(rayDir, obb.AxisV);
+        float dw = Vector3.Dot(rayDir, obb.AxisW);
+
+        float tMin = 0f;
+        float tMax = maxDistance;
+        if (!SlabClip1D(lu, du, 0f, obb.SizeU, ref tMin, ref tMax) ||
+            !SlabClip1D(lv, dv, 0f, obb.SizeV, ref tMin, ref tMax) ||
+            !SlabClip1D(lw, dw, 0f, obb.SizeW, ref tMin, ref tMax))
+        {
+            return false;
+        }
+        hitT = tMin > 0f ? tMin : tMax;
+        return hitT >= 0f && hitT <= maxDistance;
+    }
+
+    private static bool SlabClip1D(float orig, float dir, float lo, float hi, ref float tMin, ref float tMax)
+    {
+        if (MathF.Abs(dir) < 1e-8f)
+        {
+            return orig >= lo && orig <= hi;
+        }
+        float invD = 1f / dir;
+        float t0 = (lo - orig) * invD;
+        float t1 = (hi - orig) * invD;
+        if (t0 > t1)
+        {
+            (t0, t1) = (t1, t0);
+        }
+        if (t0 > tMin) tMin = t0;
+        if (t1 < tMax) tMax = t1;
+        return tMin <= tMax;
+    }
+
+    public static void EmitObbCollisionTriangles(
+        in ConstructiveObb obb,
+        List<Vector3> outVerts,
+        List<int> outIndices)
+    {
+        if (!obb.IsValid)
+        {
+            return;
+        }
+        Vector3 u = obb.AxisU * obb.SizeU;
+        Vector3 v = obb.AxisV * obb.SizeV;
+        Vector3 w = obb.AxisW * obb.SizeW;
+        // Ensure right-handed outward winding even if AxisU x AxisV points opposite AxisW
+        bool flip = Vector3.Dot(Vector3.Cross(obb.AxisU, obb.AxisV), obb.AxisW) < 0f;
+
+        int b = outVerts.Count;
+        Vector3 p000 = obb.Origin;
+        Vector3 p100 = p000 + u;
+        Vector3 p110 = p100 + v;
+        Vector3 p010 = p000 + v;
+        Vector3 p001 = p000 + w;
+        Vector3 p101 = p100 + w;
+        Vector3 p111 = p110 + w;
+        Vector3 p011 = p010 + w;
+
+        outVerts.Add(p000); // 0
+        outVerts.Add(p100); // 1
+        outVerts.Add(p110); // 2
+        outVerts.Add(p010); // 3
+        outVerts.Add(p001); // 4
+        outVerts.Add(p101); // 5
+        outVerts.Add(p111); // 6
+        outVerts.Add(p011); // 7
+
+        static void AddQuad(List<int> idx, int i0, int i1, int i2, int i3, bool f)
+        {
+            if (!f)
+            {
+                idx.Add(i0); idx.Add(i1); idx.Add(i2);
+                idx.Add(i0); idx.Add(i2); idx.Add(i3);
+            }
+            else
+            {
+                idx.Add(i0); idx.Add(i2); idx.Add(i1);
+                idx.Add(i0); idx.Add(i3); idx.Add(i2);
+            }
+        }
+
+        AddQuad(outIndices, b + 4, b + 5, b + 6, b + 7, flip); // +w
+        AddQuad(outIndices, b + 0, b + 3, b + 2, b + 1, flip); // -w
+        AddQuad(outIndices, b + 0, b + 4, b + 7, b + 3, flip); // -u
+        AddQuad(outIndices, b + 5, b + 1, b + 2, b + 6, flip); // +u
+        AddQuad(outIndices, b + 0, b + 1, b + 5, b + 4, flip); // -v
+        AddQuad(outIndices, b + 7, b + 6, b + 2, b + 3, flip); // +v
+    }
+
+    /// <summary>
+    /// Computes the exact 2D convex cross-section of an intact cell <paramref name="cu"/> intersected
+    /// with the mitered trapezoid of <paramref name="seg"/> in local (u, d) coordinates (CCW order).
+    /// Shared identically by Render, Box3D, and Core raycast.
+    /// </summary>
+    public static int TryGetIntactCellCrossSection(
+        in WallBaySegment seg,
+        short cu,
+        float cw,
+        Span<Vector2> outPolyUD)
+    {
+        if (seg.WallThicknessM < 0.02f || seg.UMax <= seg.UMin + 1e-4f || seg.UMaxInner <= seg.UMinInner + 1e-4f)
+        {
+            return 0;
+        }
+
+        float cellU0 = cu * cw;
+        float cellU1 = cellU0 + cw;
+        float negT = -seg.WallThicknessM;
+
+        Span<Vector2> bufA = stackalloc Vector2[8];
+        Span<Vector2> bufB = stackalloc Vector2[8];
+        bufA[0] = new Vector2(seg.UMin, 0f);
+        bufA[1] = new Vector2(seg.UMinInner, negT);
+        bufA[2] = new Vector2(seg.UMaxInner, negT);
+        bufA[3] = new Vector2(seg.UMax, 0f);
+
+        int n1 = ClipPolyMinU(bufA, 4, cellU0, bufB);
+        if (n1 < 3)
+        {
+            return 0;
+        }
+        int n2 = ClipPolyMaxU(bufB, n1, cellU1, bufA);
+        if (n2 < 3)
+        {
+            return 0;
+        }
+
+        int outCount = 0;
+        for (int i = 0; i < n2; i++)
+        {
+            Vector2 pt = bufA[i];
+            if (outCount > 0 && Vector2.DistanceSquared(outPolyUD[outCount - 1], pt) < 1e-8f)
+            {
+                continue;
+            }
+            outPolyUD[outCount++] = pt;
+        }
+        if (outCount >= 2 && Vector2.DistanceSquared(outPolyUD[outCount - 1], outPolyUD[0]) < 1e-8f)
+        {
+            outCount--;
+        }
+        if (outCount < 3)
+        {
+            return 0;
+        }
+
+        float area2 = 0f;
+        for (int i = 0; i < outCount; i++)
+        {
+            Vector2 a = outPolyUD[i];
+            Vector2 b = outPolyUD[(i + 1) % outCount];
+            area2 += a.X * b.Y - b.X * a.Y;
+        }
+        return area2 >= 2e-4f ? outCount : 0;
+
+        static int ClipPolyMinU(ReadOnlySpan<Vector2> src, int srcCount, float minU, Span<Vector2> dst)
+        {
+            int count = 0;
+            Vector2 prev = src[srcCount - 1];
+            bool prevIn = prev.X >= minU;
+            for (int i = 0; i < srcCount; i++)
+            {
+                Vector2 cur = src[i];
+                bool curIn = cur.X >= minU;
+                if (curIn != prevIn)
+                {
+                    float t = (minU - prev.X) / (cur.X - prev.X);
+                    dst[count++] = new Vector2(minU, prev.Y + (cur.Y - prev.Y) * t);
+                }
+                if (curIn)
+                {
+                    dst[count++] = cur;
+                }
+                prev = cur;
+                prevIn = curIn;
+            }
+            return count;
+        }
+
+        static int ClipPolyMaxU(ReadOnlySpan<Vector2> src, int srcCount, float maxU, Span<Vector2> dst)
+        {
+            int count = 0;
+            Vector2 prev = src[srcCount - 1];
+            bool prevIn = prev.X <= maxU;
+            for (int i = 0; i < srcCount; i++)
+            {
+                Vector2 cur = src[i];
+                bool curIn = cur.X <= maxU;
+                if (curIn != prevIn)
+                {
+                    float t = (maxU - prev.X) / (cur.X - prev.X);
+                    dst[count++] = new Vector2(maxU, prev.Y + (cur.Y - prev.Y) * t);
+                }
+                if (curIn)
+                {
+                    dst[count++] = cur;
+                }
+                prev = cur;
+                prevIn = curIn;
+            }
+            return count;
+        }
+    }
+
+    public static bool TryGetBreachedMiterCapSpan(
+        in WallBaySegment seg,
+        bool isMaxEnd,
+        short cu,
+        float cw,
+        out Vector2 ptA_UD,
+        out Vector2 ptB_UD)
+    {
+        float cellU0 = cu * cw;
+        float cellU1 = cellU0 + cw;
+        float negT = -seg.WallThicknessM;
+
+        Vector2 p0 = isMaxEnd ? new Vector2(seg.UMaxInner, negT) : new Vector2(seg.UMin, 0f);
+        Vector2 p1 = isMaxEnd ? new Vector2(seg.UMax, 0f) : new Vector2(seg.UMinInner, negT);
+        float du = p1.X - p0.X;
+
+        if (MathF.Abs(du) < 1e-4f)
+        {
+            short ownerCu = isMaxEnd
+                ? (short)MathF.Floor((p0.X - 1e-4f) / cw)
+                : (short)MathF.Floor((p0.X + 1e-4f) / cw);
+            if (cu != ownerCu)
+            {
+                ptA_UD = default;
+                ptB_UD = default;
+                return false;
+            }
+            ptA_UD = p0;
+            ptB_UD = p1;
+            return seg.WallThicknessM >= 0.02f;
+        }
+
+        float sAt0 = (cellU0 - p0.X) / du;
+        float sAt1 = (cellU1 - p0.X) / du;
+        float sLo = MathF.Max(0f, MathF.Min(sAt0, sAt1));
+        float sHi = MathF.Min(1f, MathF.Max(sAt0, sAt1));
+        if (sHi - sLo <= 1e-4f)
+        {
+            ptA_UD = default;
+            ptB_UD = default;
+            return false;
+        }
+
+        ptA_UD = p0 + (p1 - p0) * sLo;
+        ptB_UD = p0 + (p1 - p0) * sHi;
+        return Vector2.DistanceSquared(ptA_UD, ptB_UD) >= 0.02f * 0.02f;
+    }
+}

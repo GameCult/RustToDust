@@ -164,7 +164,30 @@ namespace RustToDust.Core
             for (int i = 0; i < list.Count; i++)
             {
                 var k = list[i];
-                if (k.ZoneIndex == zoneIndex && k.SegIndex == segIndex)
+                if (k.ZoneIndex == zoneIndex &&
+                    k.SegIndex == segIndex &&
+                    (k.Kind == ConstructiveMemberKind.WallCell || k.Kind == ConstructiveMemberKind.FramedWindowUnit))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public bool HasCornerQuoinDecomposedAt(ushort buildingId, byte quoinIndex, short cellV)
+        {
+            if (!_cellsByBuilding.TryGetValue(buildingId, out var list))
+            {
+                return false;
+            }
+            for (int i = 0; i < list.Count; i++)
+            {
+                var k = list[i];
+                if (k.Kind == ConstructiveMemberKind.CornerQuoinColumn &&
+                    k.SegIndex == quoinIndex &&
+                    k.CellV == cellV &&
+                    _decomposedCells.TryGetValue(k, out var st) &&
+                    st.MissingCount > 0)
                 {
                     return true;
                 }
@@ -288,6 +311,7 @@ namespace RustToDust.Core
 
             float effRadius = MathF.Max(1.5f, splashRadius);
             float effRadiusSq = effRadius * effRadius;
+            Span<float> bayBearingBuf = stackalloc float[64];
             WorldToCell(hitPt.X - effRadius - 0.5f, hitPt.Z - effRadius - 0.5f, out int minCx, out int minCz);
             WorldToCell(hitPt.X + effRadius + 0.5f, hitPt.Z + effRadius + 0.5f, out int maxCx, out int maxCz);
 
@@ -404,7 +428,12 @@ namespace RustToDust.Core
                             }
                         }
 
-                        if (!hpChanged && directCollapsed == 0UL && nextDamaged == prevDamaged)
+                        bool canSmallArmsShatterWindow =
+                            rawDamage >= WallCellShockSolver.GlassSmallArmsMinDamage &&
+                            rawDamage < WallCellShockSolver.MinBreachRawDamage &&
+                            (b.MicroZone == CgaMicroZone.OldTown || b.MicroZone == CgaMicroZone.Fortress);
+
+                        if (!hpChanged && directCollapsed == 0UL && nextDamaged == prevDamaged && !canSmallArmsShatterWindow)
                         {
                             continue;
                         }
@@ -416,7 +445,7 @@ namespace RustToDust.Core
                             nextCollapsed = _catalog.ComputeUnsupportedCollapsedMask(bId, prevCollapsed | directCollapsed);
                             newlyCollapsed = nextCollapsed & ~prevCollapsed;
                             nextDamaged |= nextCollapsed;
-                            if (state!.ZoneHp is not null && newlyCollapsed != 0UL)
+                            if (state is not null && state.ZoneHp is not null && newlyCollapsed != 0UL)
                             {
                                 for (int z = 0; z < zones.Length; z++)
                                 {
@@ -428,8 +457,11 @@ namespace RustToDust.Core
                             }
                         }
 
-                        state!.CollapsedMask = nextCollapsed;
-                        state.DamagedMask = nextDamaged;
+                        if (state is not null)
+                        {
+                            state.CollapsedMask = nextCollapsed;
+                            state.DamagedMask = nextDamaged;
+                        }
 
                         int tileIdx = b.Tz * SionCityCatalog.TileGrid + b.Tx;
                         if (newlyCollapsed != 0UL)
@@ -441,8 +473,53 @@ namespace RustToDust.Core
 
                         bool maskChanged = nextCollapsed != prevCollapsed || nextDamaged != prevDamaged;
                         bool cellBreachChanged = false;
-                        if (rawDamage >= WallCellShockSolver.MinBreachRawDamage && nextCollapsed != allMask)
+                        if (rawDamage >= WallCellShockSolver.GlassSmallArmsMinDamage && nextCollapsed != allMask)
                         {
+                            bool masonryShockAllowed = rawDamage >= WallCellShockSolver.MinBreachRawDamage;
+                            var topo = _catalog.GetConstructiveTopology(bId);
+                            bool countedSolverThisBldg = false;
+                            List<WallCellKey>? bCellsCache = null;
+
+                            void RecordUpdates(List<WallCellUpdate> updates)
+                            {
+                                if (updates.Count == 0) return;
+                                cellBreachChanged = true;
+                                _tileHasDecomposedCells[tileIdx] = true;
+                                if (bCellsCache is null && !_cellsByBuilding.TryGetValue(bId, out bCellsCache))
+                                {
+                                    bCellsCache = new List<WallCellKey>(8);
+                                    _cellsByBuilding[bId] = bCellsCache;
+                                }
+                                for (int ui = 0; ui < updates.Count; ui++)
+                                {
+                                    var upd = updates[ui];
+                                    if (!bCellsCache.Contains(upd.Key))
+                                    {
+                                        bCellsCache.Add(upd.Key);
+                                    }
+                                    if (outBreaches is not null)
+                                    {
+                                        var missingBytes = new WallCellState(upd.Key, upd.MissingLo, upd.MissingHi).PackMissing11Bytes();
+                                        var newDetBytes = new WallCellState(upd.Key, upd.NewlyDetachedLo, upd.NewlyDetachedHi).PackMissing11Bytes();
+                                        outBreaches.Add(new WallBreachEvent
+                                        {
+                                            BuildingId = upd.Key.BuildingId,
+                                            ZoneIndex = upd.Key.ZoneIndex,
+                                            SegIndex = upd.Key.SegIndex,
+                                            CellU = upd.Key.CellU,
+                                            CellV = upd.Key.CellV,
+                                            MissingMask11 = missingBytes,
+                                            NewlyDetachedMask11 = newDetBytes,
+                                            HitX = hitPt.X,
+                                            HitY = hitPt.Y,
+                                            HitZ = hitPt.Z,
+                                            Impulse = rawDamage,
+                                            MemberKind = upd.Key.MemberKind,
+                                        });
+                                    }
+                                }
+                            }
+
                             for (int z = 0; z < zones.Length; z++)
                             {
                                 if ((nextCollapsed & (1UL << z)) != 0UL)
@@ -450,9 +527,7 @@ namespace RustToDust.Core
                                     continue;
                                 }
                                 ref readonly var zm = ref zones[z];
-                                if (zm.Kind != CgaZoneKind.WallBay ||
-                                    zm.MaterialClass != CgaMaterialClass.FortressStone ||
-                                    zm.HasWindowOpenings)
+                                if (!ConstructiveKitCatalog.IsZoneEnabledForLiveBreach(in b, in zm))
                                 {
                                     continue;
                                 }
@@ -460,11 +535,43 @@ namespace RustToDust.Core
                                 {
                                     continue;
                                 }
-                                var segs = _catalog.GetFortressWallSegments(bId, z);
-                                if (segs.IsEmpty)
+
+                                // FloorSlab direct ordnance punch-through (>= 60f)
+                                if (zm.Kind == CgaZoneKind.FloorSlab)
+                                {
+                                    if (!masonryShockAllowed)
+                                    {
+                                        continue;
+                                    }
+                                    for (byte q = 0; q < 4; q++)
+                                    {
+                                        ConstructiveGeometryKernel.GetFloorSlabQuadBounds(in zm, q, out Vector3 qMin, out Vector3 qMax);
+                                        if (DistanceSqToAabb(hitPt, qMin, qMax) > effRadiusSq)
+                                        {
+                                            continue;
+                                        }
+                                        _shockUpdateScratch.Clear();
+                                        if (WallCellShockSolver.SolveFloorSlabQuadImpact(
+                                            in zm, bId, (byte)z, q, hitPt, effRadius, rawDamage,
+                                            forcePerimeterCollapse: false, _decomposedCells, _shockUpdateScratch,
+                                            out _, countInvocation: !countedSolverThisBldg) > 0)
+                                        {
+                                            countedSolverThisBldg = true;
+                                            RecordUpdates(_shockUpdateScratch);
+                                        }
+                                    }
+                                    continue;
+                                }
+
+                                if (zm.Kind != CgaZoneKind.WallBay)
                                 {
                                     continue;
                                 }
+                                if (!_catalog.TryGetConstructiveZoneData(bId, z, out var zoneData) || zoneData.Segments.Length == 0)
+                                {
+                                    continue;
+                                }
+                                var segs = zoneData.Segments;
                                 int bestSeg = -1;
                                 float bestSegDistSq = (effRadius + 0.5f) * (effRadius + 0.5f);
                                 for (int si = 0; si < segs.Length; si++)
@@ -481,12 +588,63 @@ namespace RustToDust.Core
                                     continue;
                                 }
 
+                                ref readonly var hitSeg = ref segs[bestSeg];
+                                var hitProf = _catalog.ConstructiveProfiles[zoneData.ProfileIndices[bestSeg]];
+                                bool hasWinOvr = topo.TryGetWinOverride((byte)z, (byte)bestSeg, out var winOvr);
+                                bool segHasWindows = hasWinOvr || hitProf.ProcWinCols > 0;
+
+                                // Fork #2 Option A: Small arms [14f..60f) can ONLY shatter window glass/shutters on windowed segments;
+                                // solid masonry (incl. Valere) remains 100% immune with 0 ShockSolver invocations!
+                                if (segHasWindows)
+                                {
+                                    hitSeg.WorldToLocal(hitPt, out float hu, out float hy, out _);
+                                    float cw = ConstructiveGeometryKernel.CellWidthM;
+                                    float ch = ConstructiveGeometryKernel.CellHeightM;
+                                    short centerCu = (short)MathF.Floor(Math.Clamp(hu, hitSeg.UMin, hitSeg.UMax) / cw);
+                                    short centerCv = (short)MathF.Floor(Math.Clamp(hy, hitSeg.YBot, hitSeg.YTop) / ch);
+
+                                    int radCells = masonryShockAllowed ? 1 : 0;
+                                    bool hitAnyWindowCell = false;
+                                    for (int dcv = -radCells; dcv <= radCells; dcv++)
+                                    {
+                                        for (int dcu = -radCells; dcu <= radCells; dcu++)
+                                        {
+                                            short cu = (short)(centerCu + dcu);
+                                            short cv = (short)(centerCv + dcv);
+                                            if (!hitSeg.OverlapsCell(cu, cv, cw, ch)) continue;
+                                            if (!ConstructiveGeometryKernel.TryGetWindowApertureForCell(
+                                                in hitSeg, in hitProf, hasWinOvr, in winOvr, cu, cv, cw, ch, out var winSpec))
+                                            {
+                                                continue;
+                                            }
+                                            _shockUpdateScratch.Clear();
+                                            if (WallCellShockSolver.SolveFramedWindowImpact(
+                                                in hitSeg, in winSpec, bId, (byte)z, cu, cv, hitPt, effRadius, rawDamage,
+                                                _decomposedCells, _shockUpdateScratch, out _, countInvocation: !countedSolverThisBldg) > 0)
+                                            {
+                                                countedSolverThisBldg = true;
+                                                hitAnyWindowCell = true;
+                                                RecordUpdates(_shockUpdateScratch);
+                                            }
+                                        }
+                                    }
+
+                                    if (!masonryShockAllowed || hitAnyWindowCell)
+                                    {
+                                        continue;
+                                    }
+                                }
+                                else if (!masonryShockAllowed)
+                                {
+                                    continue;
+                                }
+
                                 _fortressRecipe ??= WallAssemblyRecipe.LoadValereOrThrow();
                                 int changedCells = WallCellShockSolver.SolveImpact(
                                     _fortressRecipe,
                                     bId,
                                     (byte)z,
-                                    in segs[bestSeg],
+                                    in hitSeg,
                                     hitPt,
                                     effRadius,
                                     rawDamage,
@@ -500,52 +658,17 @@ namespace RustToDust.Core
                                     out float talusPeak);
                                 if (changedCells > 0)
                                 {
-                                    cellBreachChanged = true;
-                                    _tileHasDecomposedCells[tileIdx] = true;
-                                    if (!_cellsByBuilding.TryGetValue(bId, out var bCells))
-                                    {
-                                        bCells = new List<WallCellKey>(8);
-                                        _cellsByBuilding[bId] = bCells;
-                                    }
-                                    for (int ui = 0; ui < _shockUpdateScratch.Count; ui++)
-                                    {
-                                        var upd = _shockUpdateScratch[ui];
-                                        if (!bCells.Contains(upd.Key))
-                                        {
-                                            bCells.Add(upd.Key);
-                                        }
-                                        if (outBreaches is not null)
-                                        {
-                                            var missingBytes = new WallCellState(upd.Key, upd.MissingLo, upd.MissingHi).PackMissing11Bytes();
-                                            var newDetBytes = new WallCellState(upd.Key, upd.NewlyDetachedLo, upd.NewlyDetachedHi).PackMissing11Bytes();
-                                            outBreaches.Add(new WallBreachEvent
-                                            {
-                                                BuildingId = upd.Key.BuildingId,
-                                                ZoneIndex = upd.Key.ZoneIndex,
-                                                SegIndex = upd.Key.SegIndex,
-                                                CellU = upd.Key.CellU,
-                                                CellV = upd.Key.CellV,
-                                                MissingMask11 = missingBytes,
-                                                NewlyDetachedMask11 = newDetBytes,
-                                                HitX = hitPt.X,
-                                                HitY = hitPt.Y,
-                                                HitZ = hitPt.Z,
-                                                Impulse = rawDamage
-                                            });
-                                        }
-                                    }
+                                    countedSolverThisBldg = true;
+                                    RecordUpdates(_shockUpdateScratch);
 
                                     if (newlyDetached > 0 && outRubbleStamps is not null)
                                     {
-                                        // Derive remaining rubble headroom purely from persisted Rubble brushes
-                                        // plus pending same-tick Rubble/RubbleTalus stamps (ignoring negative craters).
                                         const float MaxRubbleTalusMeters = 1.05f;
                                         float existingRubble = EstimateExistingRubbleHeight(terrain, outRubbleStamps, talusX, talusZ);
                                         float headroom = MathF.Max(0f, MaxRubbleTalusMeters - existingRubble);
                                         if (headroom >= 0.15f)
                                         {
                                             float clampedPeak = MathF.Min(talusPeak, headroom);
-                                            ref readonly var hitSeg = ref segs[bestSeg];
                                             outRubbleStamps.Add(new TerrainStampEvent
                                             {
                                                 Kind = (byte)TerrainStampKind.RubbleTalus,
@@ -556,6 +679,173 @@ namespace RustToDust.Core
                                                 Yaw = MathF.Atan2(hitSeg.N_Out.Z, hitSeg.N_Out.X)
                                             });
                                         }
+                                    }
+                                }
+                            }
+
+                            // CornerQuoinColumn shock + cross-bay/cross-zone shear propagation (>= 60f near an architectural corner)
+                            if (masonryShockAllowed && topo.CornerQuoins.Length > 0)
+                            {
+                                float quoinHitRad = MathF.Min(effRadius, 1.85f);
+                                float quoinHitRadSq = quoinHitRad * quoinHitRad;
+                                var quoins = topo.CornerQuoins;
+                                for (int qi = 0; qi < quoins.Length; qi++)
+                                {
+                                    ref readonly var qNode = ref quoins[qi];
+                                    if ((nextCollapsed & (1UL << qNode.ZoneA)) != 0UL && (nextCollapsed & (1UL << qNode.ZoneB)) != 0UL)
+                                    {
+                                        continue;
+                                    }
+                                    if (!ConstructiveKitCatalog.IsZoneEnabledForLiveBreach(in b, in zones[qNode.ZoneA]) &&
+                                        !ConstructiveKitCatalog.IsZoneEnabledForLiveBreach(in b, in zones[qNode.ZoneB]))
+                                    {
+                                        continue;
+                                    }
+                                    if (hitPt.Y < qNode.YBot - quoinHitRad || hitPt.Y > qNode.YTop + quoinHitRad)
+                                    {
+                                        continue;
+                                    }
+                                    float qdx = hitPt.X - qNode.CornerOuterXz.X;
+                                    float qdz = hitPt.Z - qNode.CornerOuterXz.Z;
+                                    if (qdx * qdx + qdz * qdz > quoinHitRadSq)
+                                    {
+                                        continue;
+                                    }
+
+                                    _shockUpdateScratch.Clear();
+                                    bool majorShear = WallCellShockSolver.SolveCornerQuoinImpact(
+                                        in qNode, hitPt, effRadius, rawDamage, _decomposedCells, _shockUpdateScratch,
+                                        out _, countInvocation: !countedSolverThisBldg);
+                                    if (_shockUpdateScratch.Count > 0)
+                                    {
+                                        countedSolverThisBldg = true;
+                                        RecordUpdates(_shockUpdateScratch);
+
+                                        // Cross-bay / cross-zone corner shear weakens both Wing A and Wing B bordering cells
+                                        if (majorShear)
+                                        {
+                                            _fortressRecipe ??= WallAssemblyRecipe.LoadValereOrThrow();
+                                            PropagateCornerShearToWing(
+                                                bId, qNode.ZoneA, qNode.SegA, in b, zones, nextCollapsed,
+                                                new Vector3(qNode.CornerOuterXz.X, Math.Clamp(hitPt.Y, qNode.YBot + 0.25f, qNode.YTop - 0.25f), qNode.CornerOuterXz.Z) + qNode.WingADir * 0.45f,
+                                                effRadius * 0.85f, rawDamage * 0.85f, terrain, RecordUpdates);
+                                            if (qNode.ZoneB != qNode.ZoneA || qNode.SegB != qNode.SegA)
+                                            {
+                                                PropagateCornerShearToWing(
+                                                    bId, qNode.ZoneB, qNode.SegB, in b, zones, nextCollapsed,
+                                                    new Vector3(qNode.CornerOuterXz.X, Math.Clamp(hitPt.Y, qNode.YBot + 0.25f, qNode.YTop - 0.25f), qNode.CornerOuterXz.Z) + qNode.WingBDir * 0.45f,
+                                                    effRadius * 0.85f, rawDamage * 0.85f, terrain, RecordUpdates);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Hierarchical SupportDAG & FloorSlabQuadrant bearing cascade
+                            if (masonryShockAllowed && (cellBreachChanged || newlyCollapsed != 0UL))
+                            {
+                                Span<float> bayBearing = bayBearingBuf.Slice(0, zones.Length);
+                                for (int z = 0; z < zones.Length; z++)
+                                {
+                                    if ((nextCollapsed & (1UL << z)) != 0UL)
+                                    {
+                                        bayBearing[z] = 0f;
+                                    }
+                                    else if (zones[z].Kind == CgaZoneKind.WallBay && HasZoneDecomposedCells(bId, (byte)z))
+                                    {
+                                        bayBearing[z] = ComputeWallBayBearingIntegrity(bId, (byte)z);
+                                        if (bayBearing[z] < 0.28f)
+                                        {
+                                            nextCollapsed |= 1UL << z;
+                                            nextDamaged |= 1UL << z;
+                                            if (state!.ZoneHp is not null && z < state.ZoneHp.Length)
+                                            {
+                                                state.ZoneHp[z] = 0f;
+                                            }
+                                        }
+                                    }
+                                    else
+                                    {
+                                        bayBearing[z] = 1f;
+                                    }
+                                }
+
+                                // Evaluate FloorSlab quadrants whose perimeter bays failed
+                                for (int z = 0; z < zones.Length; z++)
+                                {
+                                    if (zones[z].Kind != CgaZoneKind.FloorSlab ||
+                                        (nextCollapsed & (1UL << z)) != 0UL ||
+                                        !ConstructiveKitCatalog.IsZoneEnabledForLiveBreach(in b, in zones[z]))
+                                    {
+                                        continue;
+                                    }
+                                    byte unsupQuads = _catalog.EvaluateSlabQuadrantSupport(bId, z, nextCollapsed, bayBearing);
+                                    if (unsupQuads == 0)
+                                    {
+                                        continue;
+                                    }
+                                    int collapsedQuads = 0;
+                                    for (byte q = 0; q < 4; q++)
+                                    {
+                                        if (((unsupQuads >> q) & 1) != 0)
+                                        {
+                                            _shockUpdateScratch.Clear();
+                                            if (WallCellShockSolver.SolveFloorSlabQuadImpact(
+                                                in zones[z], bId, (byte)z, q, hitPt, effRadius, rawDamage,
+                                                forcePerimeterCollapse: true, _decomposedCells, _shockUpdateScratch,
+                                                out _, countInvocation: false) > 0)
+                                            {
+                                                RecordUpdates(_shockUpdateScratch);
+                                            }
+                                            collapsedQuads++;
+                                        }
+                                        else if (_decomposedCells.TryGetValue(
+                                            new WallCellKey(bId, (byte)z, q, 0, 0, (byte)ConstructiveMemberKind.FloorSlabQuadrant),
+                                            out var existingQ) && existingQ.MissingCount >= ConstructiveKitCatalog.FloorSlabQuadPrimitiveCount)
+                                        {
+                                            collapsedQuads++;
+                                        }
+                                    }
+                                    if (collapsedQuads >= 4)
+                                    {
+                                        nextCollapsed |= 1UL << z;
+                                        nextDamaged |= 1UL << z;
+                                        if (state!.ZoneHp is not null && z < state.ZoneHp.Length)
+                                        {
+                                            state.ZoneHp[z] = 0f;
+                                        }
+                                    }
+                                }
+
+                                ulong cascaded = _catalog.ComputeUnsupportedCollapsedMask(bId, nextCollapsed);
+                                if (cascaded != nextCollapsed)
+                                {
+                                    ulong extra = cascaded & ~nextCollapsed;
+                                    nextCollapsed = cascaded;
+                                    nextDamaged |= extra;
+                                    if (state!.ZoneHp is not null)
+                                    {
+                                        for (int z = 0; z < zones.Length && z < state.ZoneHp.Length; z++)
+                                        {
+                                            if ((extra & (1UL << z)) != 0UL)
+                                            {
+                                                state.ZoneHp[z] = 0f;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (nextCollapsed != state!.CollapsedMask || nextDamaged != state.DamagedMask)
+                                {
+                                    newlyCollapsed = nextCollapsed & ~prevCollapsed;
+                                    state.CollapsedMask = nextCollapsed;
+                                    state.DamagedMask = nextDamaged;
+                                    maskChanged = true;
+                                    if (newlyCollapsed != 0UL)
+                                    {
+                                        _tileColVersions[tileIdx]++;
+                                        _tileRenderVersions[tileIdx]++;
+                                        _tileHasCollapsed[tileIdx] = true;
                                     }
                                 }
                             }
@@ -853,7 +1143,7 @@ namespace RustToDust.Core
                     {
                         var c = e.DecomposedCells[i];
                         var (lo, hi) = WallCellState.UnpackMissing11Bytes(c.MissingMask11);
-                        ApplyWallCellMissingMask(new WallCellKey(c.BldgId, c.ZoneIndex, c.SegIndex, c.CellU, c.CellV), lo, hi);
+                        ApplyWallCellMissingMask(new WallCellKey(c.BldgId, c.ZoneIndex, c.SegIndex, c.CellU, c.CellV, c.MemberKind), lo, hi);
                     }
                 }
             }
@@ -1128,18 +1418,32 @@ namespace RustToDust.Core
                             continue;
                         }
                         ref readonly var sl = ref slices[bh.FirstZoneSliceIndex + zi];
-                        if (HasZoneDecomposedCells(bId, (byte)zi) &&
-                            _catalog.TryGetFortressWallZoneData(bId, zi, out var zoneData))
+                        if (HasZoneDecomposedCells(bId, (byte)zi))
                         {
-                            _fortressRecipe ??= WallAssemblyRecipe.LoadValereOrThrow();
-                            if (RaycastDecomposedZone(
-                                tile, in bh, in sl, bId, (byte)zi, zoneData, _fortressRecipe,
-                                ox, oy, oz, dx, dy, dz, ref bestDist, findClosest, ref hitAny, out float fastHitT))
+                            ref readonly var zMeta = ref zones[zi];
+                            if (zMeta.Kind == CgaZoneKind.FloorSlab)
                             {
-                                hitDistance = fastHitT;
-                                return true;
+                                if (RaycastDecomposedFloorSlab(
+                                    bId, (byte)zi, in zMeta,
+                                    ox, oy, oz, dx, dy, dz, ref bestDist, findClosest, ref hitAny, out float slabHitT))
+                                {
+                                    hitDistance = slabHitT;
+                                    return true;
+                                }
+                                continue;
                             }
-                            continue;
+                            if (_catalog.TryGetConstructiveZoneData(bId, zi, out var zoneData))
+                            {
+                                _fortressRecipe ??= WallAssemblyRecipe.LoadValereOrThrow();
+                                if (RaycastDecomposedZone(
+                                    tile, in bh, in sl, bId, (byte)zi, zoneData, _fortressRecipe,
+                                    ox, oy, oz, dx, dy, dz, ref bestDist, findClosest, ref hitAny, out float fastHitT))
+                                {
+                                    hitDistance = fastHitT;
+                                    return true;
+                                }
+                                continue;
+                            }
                         }
                         int idxOff = sl.ColIndexOffset;
                         int idxCnt = sl.ColIndexCount;
@@ -1198,6 +1502,153 @@ namespace RustToDust.Core
 
             hitDistance = hitAny ? bestDist : maxDistance;
             return hitAny;
+        }
+
+        private void PropagateCornerShearToWing(
+            ushort buildingId,
+            byte zoneIndex,
+            byte segIndex,
+            in CgaBuildingMeta bldg,
+            ReadOnlySpan<CgaZoneMeta> zones,
+            ulong collapsedMask,
+            Vector3 wingHitPt,
+            float shearRadius,
+            float shearDamage,
+            TerrainField? terrain,
+            Action<List<WallCellUpdate>> recordUpdates)
+        {
+            if (zoneIndex >= zones.Length || (collapsedMask & (1UL << zoneIndex)) != 0UL)
+            {
+                return;
+            }
+            if (!ConstructiveKitCatalog.IsZoneEnabledForLiveBreach(in bldg, in zones[zoneIndex]))
+            {
+                return;
+            }
+            if (!_catalog.TryGetConstructiveZoneData(buildingId, zoneIndex, out var zData) || segIndex >= zData.Segments.Length)
+            {
+                return;
+            }
+            if (shearDamage < WallCellShockSolver.MinBreachRawDamage)
+            {
+                return;
+            }
+            _shockUpdateScratch.Clear();
+            int changed = WallCellShockSolver.SolveImpact(
+                _fortressRecipe!,
+                buildingId,
+                zoneIndex,
+                in zData.Segments[segIndex],
+                wingHitPt,
+                shearRadius,
+                shearDamage,
+                terrain,
+                _decomposedCells,
+                _shockUpdateScratch,
+                out _,
+                out _,
+                out _,
+                out _,
+                out _);
+            if (changed > 0)
+            {
+                recordUpdates(_shockUpdateScratch);
+            }
+        }
+
+        private float ComputeWallBayBearingIntegrity(ushort buildingId, byte zoneIndex)
+        {
+            if (!_catalog.TryGetConstructiveZoneData(buildingId, zoneIndex, out var zData) || zData.Segments.Length == 0)
+            {
+                return 1f;
+            }
+            float cw = ConstructiveGeometryKernel.CellWidthM;
+            float ch = ConstructiveGeometryKernel.CellHeightM;
+            int totalBaseCells = 0;
+            float survivingFractionSum = 0f;
+
+            for (int si = 0; si < zData.Segments.Length; si++)
+            {
+                ref readonly var seg = ref zData.Segments[si];
+                seg.GetCellRange(cw, ch, out short minCu, out short maxCu, out short minCv, out short maxCv);
+                // Measure bearing across the bottom cell course (minCv) of the bay
+                for (short cu = minCu; cu <= maxCu; cu++)
+                {
+                    if (!seg.OverlapsCell(cu, minCv, cw, ch))
+                    {
+                        continue;
+                    }
+                    totalBaseCells++;
+                    var winKey = new WallCellKey(buildingId, zoneIndex, (byte)si, cu, minCv, (byte)ConstructiveMemberKind.FramedWindowUnit);
+                    if (_decomposedCells.TryGetValue(winKey, out var winCell))
+                    {
+                        // Count masonry primitives only (exclude glass 38..43 & shutters 44..47)
+                        int masonryMissing = BitOperations.PopCount(winCell.MissingLo & ((1UL << 38) - 1UL));
+                        survivingFractionSum += Math.Clamp(1f - masonryMissing / 38f, 0f, 1f);
+                        continue;
+                    }
+                    var wallKey = new WallCellKey(buildingId, zoneIndex, (byte)si, cu, minCv);
+                    if (_decomposedCells.TryGetValue(wallKey, out var wallCell))
+                    {
+                        survivingFractionSum += Math.Clamp(1f - wallCell.MissingCount / (float)WallAssemblyRecipe.ExpectedPrimitiveCount, 0f, 1f);
+                    }
+                    else
+                    {
+                        survivingFractionSum += 1f;
+                    }
+                }
+            }
+
+            return totalBaseCells > 0 ? survivingFractionSum / totalBaseCells : 1f;
+        }
+
+        private bool RaycastDecomposedFloorSlab(
+            ushort buildingId,
+            byte zoneIndex,
+            in CgaZoneMeta slabZone,
+            float ox, float oy, float oz,
+            float dx, float dy, float dz,
+            ref float bestDist,
+            bool findClosest,
+            ref bool hitAny,
+            out float fastHitT)
+        {
+            fastHitT = bestDist;
+            var rayOrigin = new Vector3(ox, oy, oz);
+            var rayDir = new Vector3(dx, dy, dz);
+            Span<ConstructiveObb> quadBoxes = stackalloc ConstructiveObb[ConstructiveKitCatalog.FloorSlabQuadPrimitiveCount];
+
+            for (byte q = 0; q < 4; q++)
+            {
+                var qKey = new WallCellKey(buildingId, zoneIndex, q, 0, 0, (byte)ConstructiveMemberKind.FloorSlabQuadrant);
+                if (!TryGetWallCellState(in qKey, out var qCell))
+                {
+                    ConstructiveGeometryKernel.GetFloorSlabQuadBounds(in slabZone, q, out Vector3 qMin, out Vector3 qMax);
+                    Vector3 sz = qMax - qMin;
+                    var intactObb = new ConstructiveObb(
+                        0, ConstructivePrimRole.SlabPlateUpper,
+                        qMin, Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ,
+                        sz.X, sz.Y, sz.Z);
+                    if (ConstructiveGeometryKernel.RayIntersectsObb(in intactObb, rayOrigin, rayDir, bestDist, out float tIntact))
+                    {
+                        if (!findClosest) { fastHitT = tIntact; return true; }
+                        if (tIntact < bestDist) { bestDist = tIntact; hitAny = true; }
+                    }
+                    continue;
+                }
+
+                int cnt = ConstructiveGeometryKernel.BuildFloorSlabQuadWorldBoxes(in slabZone, q, quadBoxes);
+                for (int pid = 0; pid < cnt; pid++)
+                {
+                    if (qCell!.IsMissing(pid) || !quadBoxes[pid].IsValid) continue;
+                    if (ConstructiveGeometryKernel.RayIntersectsObb(in quadBoxes[pid], rayOrigin, rayDir, bestDist, out float tBox))
+                    {
+                        if (!findClosest) { fastHitT = tBox; return true; }
+                        if (tBox < bestDist) { bestDist = tBox; hitAny = true; }
+                    }
+                }
+            }
+            return false;
         }
 
         private bool RaycastDecomposedZone(
@@ -1263,7 +1714,9 @@ namespace RustToDust.Core
 
             var rayOrigin = new Vector3(ox, oy, oz);
             var rayDir = new Vector3(dx, dy, dz);
+            var topo = _catalog.GetConstructiveTopology(buildingId);
             Span<Vector2> intactPoly = stackalloc Vector2[8];
+            Span<ConstructiveLocalBox> winBoxes = stackalloc ConstructiveLocalBox[ConstructiveKitCatalog.FramedWindowPrimitiveCount];
             for (int si = 0; si < segments.Length; si++)
             {
                 if (!segHasDecomposed[si])
@@ -1271,6 +1724,8 @@ namespace RustToDust.Core
                     continue;
                 }
                 ref readonly var seg = ref segments[si];
+                var prof = _catalog.ConstructiveProfiles[zoneData.ProfileIndices[si]];
+                bool hasWinOvr = topo.TryGetWinOverride(zoneIndex, (byte)si, out var winOvr);
                 seg.WorldToLocal(rayOrigin, out float lu, out float ly, out float ld);
                 float dlu = Vector3.Dot(rayDir, seg.T_U);
                 float dly = rayDir.Y;
@@ -1286,6 +1741,29 @@ namespace RustToDust.Core
                     for (short cu = minCu; cu <= maxCu; cu++)
                     {
                         if (!seg.OverlapsCell(cu, cv, recipe.CellWidthM, recipe.CellHeightM)) continue;
+
+                        var winKey = new WallCellKey(buildingId, zoneIndex, (byte)si, cu, cv, (byte)ConstructiveMemberKind.FramedWindowUnit);
+                        if (TryGetWallCellState(in winKey, out var winCell))
+                        {
+                            if (ConstructiveGeometryKernel.TryGetWindowApertureForCell(
+                                in seg, in prof, hasWinOvr, in winOvr, cu, cv, recipe.CellWidthM, recipe.CellHeightM, out var winSpec))
+                            {
+                                int wCnt = ConstructiveGeometryKernel.BuildFramedWindowLocalBoxes(
+                                    in seg, in winSpec, cu, cv, recipe.CellWidthM, recipe.CellHeightM, winBoxes);
+                                for (int pid = 0; pid < wCnt; pid++)
+                                {
+                                    if (winCell!.IsMissing(pid) || !winBoxes[pid].IsValid) continue;
+                                    ref readonly var wb = ref winBoxes[pid];
+                                    if (RayIntersectsLocalBox(lu, ly, ld, dlu, dly, dld, bestDist, wb.U0, wb.U1, wb.Y0, wb.Y1, wb.D0, wb.D1, out float wBoxT))
+                                    {
+                                        if (!findClosest) { fastHitT = wBoxT; return true; }
+                                        if (wBoxT < bestDist) { bestDist = wBoxT; hitAny = true; }
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+
                         var key = new WallCellKey(buildingId, zoneIndex, (byte)si, cu, cv);
                         if (!TryGetWallCellState(in key, out var cell))
                         {
@@ -1314,7 +1792,8 @@ namespace RustToDust.Core
                         // Anchored protruding teeth from intact right-neighbor cell (cu + 1, cv)
                         short rightCu = (short)(cu + 1);
                         if (seg.OverlapsCell(rightCu, cv, recipe.CellWidthM, recipe.CellHeightM) &&
-                            !TryGetWallCellState(new WallCellKey(buildingId, zoneIndex, (byte)si, rightCu, cv), out _))
+                            !TryGetWallCellState(new WallCellKey(buildingId, zoneIndex, (byte)si, rightCu, cv), out _) &&
+                            !TryGetWallCellState(new WallCellKey(buildingId, zoneIndex, (byte)si, rightCu, cv, (byte)ConstructiveMemberKind.FramedWindowUnit), out _))
                         {
                             for (int pid = 0; pid < primCount; pid++)
                             {
@@ -1345,7 +1824,12 @@ namespace RustToDust.Core
                         // Closing solid miter-end cap sub-segments sealing intact neighbor walls at any breached cell overlapping the seam
                         if (cell!.MissingCount > 0)
                         {
-                            if (zoneData.ShouldEmitMiterCapMin(si, segHasDecomposed) &&
+                            bool quoinMinDecomp = zoneData.QuoinIndexMin[si] != 0xFF &&
+                                HasCornerQuoinDecomposedAt(buildingId, zoneData.QuoinIndexMin[si], cv);
+                            bool quoinMaxDecomp = zoneData.QuoinIndexMax[si] != 0xFF &&
+                                HasCornerQuoinDecomposedAt(buildingId, zoneData.QuoinIndexMax[si], cv);
+
+                            if (zoneData.ShouldEmitMiterCapMin(si, segHasDecomposed, quoinMinDecomp) &&
                                 SionCityCatalog.TryGetBreachedMiterCapSpan(in seg, isMaxEnd: false, cu, recipe.CellWidthM, out Vector2 minA, out Vector2 minB))
                             {
                                 Vector3 vA0 = seg.LocalToWorld(minA.X, cellY0, minA.Y);
@@ -1358,7 +1842,7 @@ namespace RustToDust.Core
                                     if (capT < bestDist) { bestDist = capT; hitAny = true; }
                                 }
                             }
-                            if (zoneData.ShouldEmitMiterCapMax(si, segHasDecomposed) &&
+                            if (zoneData.ShouldEmitMiterCapMax(si, segHasDecomposed, quoinMaxDecomp) &&
                                 SionCityCatalog.TryGetBreachedMiterCapSpan(in seg, isMaxEnd: true, cu, recipe.CellWidthM, out Vector2 maxA, out Vector2 maxB))
                             {
                                 Vector3 vA0 = seg.LocalToWorld(maxA.X, cellY0, maxA.Y);
@@ -1370,6 +1854,35 @@ namespace RustToDust.Core
                                     if (!findClosest) { fastHitT = capT; return true; }
                                     if (capT < bestDist) { bestDist = capT; hitAny = true; }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Test surviving CornerQuoinColumn OBBs owned by this zone (matching Box3D BuildDecomposedZoneCollisionMesh)
+            var quoins = topo.CornerQuoins;
+            if (quoins.Length > 0)
+            {
+                Span<ConstructiveObb> qBoxes = stackalloc ConstructiveObb[ConstructiveKitCatalog.CornerQuoinPrimitiveCount];
+                for (int qi = 0; qi < quoins.Length; qi++)
+                {
+                    ref readonly var qNode = ref quoins[qi];
+                    if (qNode.ZoneA != zoneIndex) continue;
+                    short minQv = (short)MathF.Floor(qNode.YBot / recipe.CellHeightM);
+                    short maxQv = (short)MathF.Floor((qNode.YTop - 1e-4f) / recipe.CellHeightM);
+                    for (short cv = minQv; cv <= maxQv; cv++)
+                    {
+                        var qKey = new WallCellKey(buildingId, zoneIndex, qNode.QuoinIndex, 0, cv, (byte)ConstructiveMemberKind.CornerQuoinColumn);
+                        if (!TryGetWallCellState(in qKey, out var qCell)) continue;
+                        int qCnt = ConstructiveGeometryKernel.BuildCornerQuoinWorldBoxes(in qNode, cv, recipe.CellHeightM, qBoxes);
+                        for (int pid = 0; pid < qCnt; pid++)
+                        {
+                            if (qCell!.IsMissing(pid) || !qBoxes[pid].IsValid) continue;
+                            if (ConstructiveGeometryKernel.RayIntersectsObb(in qBoxes[pid], rayOrigin, rayDir, bestDist, out float qT))
+                            {
+                                if (!findClosest) { fastHitT = qT; return true; }
+                                if (qT < bestDist) { bestDist = qT; hitAny = true; }
                             }
                         }
                     }
