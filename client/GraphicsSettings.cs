@@ -27,12 +27,30 @@ public enum SdfgiQuality
     High = 2
 }
 
+public enum TerrainQuality
+{
+    Medium = 0,
+    High = 1,
+    Ultra = 2
+}
+
 public readonly record struct SdfgiSettingsConfig(
     bool Enabled,
     float MinCellSize,
     int Cascades,
     bool HalfResolution,
     int RayCount);
+
+public readonly record struct TerrainQualityConfig(
+    bool VertexDisplacementEnabled,
+    float VertexDispScale,
+    int PomSteps,
+    float DualOctaveMaxDistM,
+    bool BiplanarCliffsEnabled,
+    bool FullLeadrSggxEnabled,
+    float GroundCoverDensityScale,
+    float GroundCoverRing1MaxRadiusM,
+    float GroundCoverRing2MaxRadiusM);
 
 public sealed record GraphicsSettingsData
 {
@@ -50,6 +68,9 @@ public sealed record GraphicsSettingsData
 
     [JsonPropertyName("volumetricCloudsEnabled")]
     public bool VolumetricCloudsEnabled { get; init; } = true;
+
+    [JsonPropertyName("terrainQuality")]
+    public TerrainQuality TerrainQuality { get; init; } = TerrainQuality.High;
 }
 
 /// <summary>
@@ -80,6 +101,7 @@ public sealed class GraphicsSettings
     public SdfgiQuality SdfgiQuality { get; private set; }
     public bool BorderlessFullscreen { get; private set; }
     public bool VolumetricCloudsEnabled { get; private set; } = true;
+    public TerrainQuality TerrainQuality { get; private set; } = TerrainQuality.High;
 
     public string? StoragePath => _storagePath;
 
@@ -91,7 +113,8 @@ public sealed class GraphicsSettings
         VolumetricSamples = VolumetricSamples,
         SdfgiQuality = SdfgiQuality,
         BorderlessFullscreen = BorderlessFullscreen,
-        VolumetricCloudsEnabled = VolumetricCloudsEnabled
+        VolumetricCloudsEnabled = VolumetricCloudsEnabled,
+        TerrainQuality = TerrainQuality
     };
 
     public static GraphicsSettings Load(string? storagePath)
@@ -145,6 +168,9 @@ public sealed class GraphicsSettings
                 : SdfgiQuality.Balanced;
             BorderlessFullscreen = parsed.BorderlessFullscreen;
             VolumetricCloudsEnabled = parsed.VolumetricCloudsEnabled;
+            TerrainQuality = Enum.IsDefined(parsed.TerrainQuality)
+                ? parsed.TerrainQuality
+                : TerrainQuality.High;
             return true;
         }
         catch
@@ -195,6 +221,7 @@ public sealed class GraphicsSettings
             sdfgiQuality,
             borderlessFullscreen,
             VolumetricCloudsEnabled,
+            TerrainQuality,
             persist: persist,
             forcePersist: forcePersist);
 
@@ -205,17 +232,38 @@ public sealed class GraphicsSettings
         bool borderlessFullscreen,
         bool volumetricCloudsEnabled,
         bool persist = true,
+        bool forcePersist = false) =>
+        Apply(
+            vfxResolution,
+            volumetricSamples,
+            sdfgiQuality,
+            borderlessFullscreen,
+            volumetricCloudsEnabled,
+            TerrainQuality,
+            persist: persist,
+            forcePersist: forcePersist);
+
+    public void Apply(
+        VfxResolutionScale vfxResolution,
+        VolumetricSamples volumetricSamples,
+        SdfgiQuality sdfgiQuality,
+        bool borderlessFullscreen,
+        bool volumetricCloudsEnabled,
+        TerrainQuality terrainQuality,
+        bool persist = true,
         bool forcePersist = false)
     {
         VfxResolutionScale safeRes = Enum.IsDefined(vfxResolution) ? vfxResolution : VfxResolutionScale.Half;
         VolumetricSamples safeSamples = Enum.IsDefined(volumetricSamples) ? volumetricSamples : VolumetricSamples.Medium;
         SdfgiQuality safeSdfgi = Enum.IsDefined(sdfgiQuality) ? sdfgiQuality : SdfgiQuality.Balanced;
+        TerrainQuality safeTerrain = Enum.IsDefined(terrainQuality) ? terrainQuality : TerrainQuality.High;
 
         bool changed = VfxResolution != safeRes
             || VolumetricSamples != safeSamples
             || SdfgiQuality != safeSdfgi
             || BorderlessFullscreen != borderlessFullscreen
-            || VolumetricCloudsEnabled != volumetricCloudsEnabled;
+            || VolumetricCloudsEnabled != volumetricCloudsEnabled
+            || TerrainQuality != safeTerrain;
 
         if (!changed)
         {
@@ -231,6 +279,7 @@ public sealed class GraphicsSettings
         SdfgiQuality = safeSdfgi;
         BorderlessFullscreen = borderlessFullscreen;
         VolumetricCloudsEnabled = volumetricCloudsEnabled;
+        TerrainQuality = safeTerrain;
 
         if (persist)
         {
@@ -240,19 +289,22 @@ public sealed class GraphicsSettings
     }
 
     public void SetVfxResolution(VfxResolutionScale value, bool persist = true) =>
-        Apply(value, VolumetricSamples, SdfgiQuality, BorderlessFullscreen, VolumetricCloudsEnabled, persist: persist);
+        Apply(value, VolumetricSamples, SdfgiQuality, BorderlessFullscreen, VolumetricCloudsEnabled, TerrainQuality, persist: persist);
 
     public void SetVolumetricSamples(VolumetricSamples value, bool persist = true) =>
-        Apply(VfxResolution, value, SdfgiQuality, BorderlessFullscreen, VolumetricCloudsEnabled, persist: persist);
+        Apply(VfxResolution, value, SdfgiQuality, BorderlessFullscreen, VolumetricCloudsEnabled, TerrainQuality, persist: persist);
 
     public void SetSdfgiQuality(SdfgiQuality value, bool persist = true) =>
-        Apply(VfxResolution, VolumetricSamples, value, BorderlessFullscreen, VolumetricCloudsEnabled, persist: persist);
+        Apply(VfxResolution, VolumetricSamples, value, BorderlessFullscreen, VolumetricCloudsEnabled, TerrainQuality, persist: persist);
 
     public void SetBorderlessFullscreen(bool value, bool persist = true) =>
-        Apply(VfxResolution, VolumetricSamples, SdfgiQuality, value, VolumetricCloudsEnabled, persist: persist);
+        Apply(VfxResolution, VolumetricSamples, SdfgiQuality, value, VolumetricCloudsEnabled, TerrainQuality, persist: persist);
 
     public void SetVolumetricCloudsEnabled(bool value, bool persist = true) =>
-        Apply(VfxResolution, VolumetricSamples, SdfgiQuality, BorderlessFullscreen, value, persist: persist);
+        Apply(VfxResolution, VolumetricSamples, SdfgiQuality, BorderlessFullscreen, value, TerrainQuality, persist: persist);
+
+    public void SetTerrainQuality(TerrainQuality value, bool persist = true) =>
+        Apply(VfxResolution, VolumetricSamples, SdfgiQuality, BorderlessFullscreen, VolumetricCloudsEnabled, value, persist: persist);
 
     public void ResetToDefaults(bool persist = true) =>
         Apply(
@@ -261,6 +313,7 @@ public sealed class GraphicsSettings
             SdfgiQuality.Balanced,
             borderlessFullscreen: true,
             volumetricCloudsEnabled: true,
+            terrainQuality: TerrainQuality.High,
             persist: persist,
             forcePersist: persist);
 
@@ -289,6 +342,40 @@ public sealed class GraphicsSettings
         _ => new SdfgiSettingsConfig(true, 0.8f, 3, true, 4)
     };
 
+    public static TerrainQualityConfig GetTerrainQualityConfig(TerrainQuality quality) => quality switch
+    {
+        TerrainQuality.Medium => new TerrainQualityConfig(
+            VertexDisplacementEnabled: false,
+            VertexDispScale: 0.0f,
+            PomSteps: 0,
+            DualOctaveMaxDistM: 0f,
+            BiplanarCliffsEnabled: false,
+            FullLeadrSggxEnabled: false,
+            GroundCoverDensityScale: 0.65f,
+            GroundCoverRing1MaxRadiusM: 135f,
+            GroundCoverRing2MaxRadiusM: 480f),
+        TerrainQuality.Ultra => new TerrainQualityConfig(
+            VertexDisplacementEnabled: true,
+            VertexDispScale: 1.4f,
+            PomSteps: 10,
+            DualOctaveMaxDistM: 90f,
+            BiplanarCliffsEnabled: true,
+            FullLeadrSggxEnabled: true,
+            GroundCoverDensityScale: 1.20f,
+            GroundCoverRing1MaxRadiusM: 210f,
+            GroundCoverRing2MaxRadiusM: 720f),
+        _ => new TerrainQualityConfig(
+            VertexDisplacementEnabled: true,
+            VertexDispScale: 1.0f,
+            PomSteps: 4,
+            DualOctaveMaxDistM: 45f,
+            BiplanarCliffsEnabled: true,
+            FullLeadrSggxEnabled: true,
+            GroundCoverDensityScale: 1.00f,
+            GroundCoverRing1MaxRadiusM: 185f,
+            GroundCoverRing2MaxRadiusM: 600f)
+    };
+
     private void ResetFieldsToDefaults()
     {
         VfxResolution = VfxResolutionScale.Half;
@@ -296,5 +383,6 @@ public sealed class GraphicsSettings
         SdfgiQuality = SdfgiQuality.Balanced;
         BorderlessFullscreen = true;
         VolumetricCloudsEnabled = true;
+        TerrainQuality = TerrainQuality.High;
     }
 }

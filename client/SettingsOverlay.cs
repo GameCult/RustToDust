@@ -42,6 +42,7 @@ public sealed partial class SettingsOverlay : CanvasLayer
     private readonly Button[] _vfxResButtons = new Button[3];
     private readonly Button[] _volSampleButtons = new Button[4];
     private readonly Button[] _sdfgiButtons = new Button[3];
+    private readonly Button[] _terrainQualityButtons = new Button[3];
     private readonly Button[] _cloudsButtons = new Button[2];
     private readonly Button[] _displayModeButtons = new Button[2];
 
@@ -60,6 +61,7 @@ public sealed partial class SettingsOverlay : CanvasLayer
     private SdfgiQuality _sdfgi = SdfgiQuality.Balanced;
     private bool _borderlessFullscreen = true;
     private bool _volumetricCloudsEnabled = true;
+    private TerrainQuality _terrainQuality = TerrainQuality.High;
     private bool _built;
 
     public SettingsOverlay()
@@ -68,7 +70,7 @@ public sealed partial class SettingsOverlay : CanvasLayer
     }
 
     public event Action<string, TacticalRadarMode, bool, bool, WeatherMode>? GameChanged;
-    public event Action<VfxResolutionScale, VolumetricSamples, SdfgiQuality, bool, bool>? GraphicsChanged;
+    public event Action<VfxResolutionScale, VolumetricSamples, SdfgiQuality, bool, bool, TerrainQuality>? GraphicsChanged;
     public event Action<SettingsCategory>? ResetDefaultsRequested;
     public event Action? BackRequested;
 
@@ -169,13 +171,15 @@ public sealed partial class SettingsOverlay : CanvasLayer
         VolumetricSamples volSamples,
         SdfgiQuality sdfgi,
         bool borderlessFullscreen,
-        bool volumetricCloudsEnabled = true)
+        bool volumetricCloudsEnabled = true,
+        TerrainQuality terrainQuality = TerrainQuality.High)
     {
         _vfxRes = vfxRes;
         _volSamples = volSamples;
         _sdfgi = sdfgi;
         _borderlessFullscreen = borderlessFullscreen;
         _volumetricCloudsEnabled = volumetricCloudsEnabled;
+        _terrainQuality = Enum.IsDefined(terrainQuality) ? terrainQuality : TerrainQuality.High;
         if (_built)
         {
             RefreshSelectionVisuals();
@@ -440,10 +444,10 @@ public sealed partial class SettingsOverlay : CanvasLayer
             SizeFlagsVertical = Control.SizeFlags.ExpandFill,
             Visible = false
         };
-        ((VBoxContainer)_graphicsPane).AddThemeConstantOverride("separation", 12);
+        ((VBoxContainer)_graphicsPane).AddThemeConstantOverride("separation", 9);
         split.AddChild(_graphicsPane);
 
-        _graphicsPane.AddChild(ImperialChrome.CreateLabel("GRAPHICS  •  VOLUMETRICS, GI & DISPLAY", 14, ImperialChrome.CyanCol));
+        _graphicsPane.AddChild(ImperialChrome.CreateLabel("GRAPHICS  •  VOLUMETRICS, TERRAIN, GI & DISPLAY", 14, ImperialChrome.CyanCol));
 
         // 1. VFX / Fog Resolution
         AddSettingRow(
@@ -485,7 +489,20 @@ public sealed partial class SettingsOverlay : CanvasLayer
             },
             _sdfgiButtons);
 
-        // 4. 3D Volumetric Clouds
+        // 4. Terrain & Foliage Quality
+        AddSettingRow(
+            _graphicsPane,
+            "TERRAIN & FOLIAGE",
+            "PBR displacement, parallax crevices, LEADR/SGGX Alps & Valais ground cover density",
+            new[]
+            {
+                ("Medium", (Action)(() => OnGraphicsOptionSelected(terrainQuality: TerrainQuality.Medium))),
+                ("High", (Action)(() => OnGraphicsOptionSelected(terrainQuality: TerrainQuality.High))),
+                ("Ultra", (Action)(() => OnGraphicsOptionSelected(terrainQuality: TerrainQuality.Ultra)))
+            },
+            _terrainQualityButtons);
+
+        // 5. 3D Volumetric Clouds
         AddSettingRow(
             _graphicsPane,
             "3D CLOUDS",
@@ -497,7 +514,7 @@ public sealed partial class SettingsOverlay : CanvasLayer
             },
             _cloudsButtons);
 
-        // 5. Display Mode
+        // 6. Display Mode
         AddSettingRow(
             _graphicsPane,
             "DISPLAY MODE",
@@ -597,8 +614,8 @@ public sealed partial class SettingsOverlay : CanvasLayer
         {
             _panel.OffsetLeft = -460f;
             _panel.OffsetRight = 460f;
-            _panel.OffsetTop = -315f;
-            _panel.OffsetBottom = 315f;
+            _panel.OffsetTop = -342f;
+            _panel.OffsetBottom = 342f;
         }
     }
 
@@ -701,19 +718,22 @@ public sealed partial class SettingsOverlay : CanvasLayer
         VolumetricSamples? volSamples = null,
         SdfgiQuality? sdfgi = null,
         bool? borderlessFullscreen = null,
-        bool? volumetricCloudsEnabled = null)
+        bool? volumetricCloudsEnabled = null,
+        TerrainQuality? terrainQuality = null)
     {
         VfxResolutionScale nextRes = vfxRes ?? _vfxRes;
         VolumetricSamples nextSamples = volSamples ?? _volSamples;
         SdfgiQuality nextSdfgi = sdfgi ?? _sdfgi;
         bool nextFullscreen = borderlessFullscreen ?? _borderlessFullscreen;
         bool nextClouds = volumetricCloudsEnabled ?? _volumetricCloudsEnabled;
+        TerrainQuality nextTerrain = terrainQuality ?? _terrainQuality;
 
         if (nextRes == _vfxRes
             && nextSamples == _volSamples
             && nextSdfgi == _sdfgi
             && nextFullscreen == _borderlessFullscreen
-            && nextClouds == _volumetricCloudsEnabled)
+            && nextClouds == _volumetricCloudsEnabled
+            && nextTerrain == _terrainQuality)
         {
             return;
         }
@@ -723,8 +743,9 @@ public sealed partial class SettingsOverlay : CanvasLayer
         _sdfgi = nextSdfgi;
         _borderlessFullscreen = nextFullscreen;
         _volumetricCloudsEnabled = nextClouds;
+        _terrainQuality = nextTerrain;
         RefreshSelectionVisuals();
-        GraphicsChanged?.Invoke(_vfxRes, _volSamples, _sdfgi, _borderlessFullscreen, _volumetricCloudsEnabled);
+        GraphicsChanged?.Invoke(_vfxRes, _volSamples, _sdfgi, _borderlessFullscreen, _volumetricCloudsEnabled, _terrainQuality);
     }
 
     private void RefreshSelectionVisuals()
@@ -753,6 +774,10 @@ public sealed partial class SettingsOverlay : CanvasLayer
         for (int i = 0; i < _sdfgiButtons.Length; i++)
         {
             StyleSegmentedButton(_sdfgiButtons[i], i == (int)_sdfgi, ImperialChrome.OliveCol);
+        }
+        for (int i = 0; i < _terrainQualityButtons.Length; i++)
+        {
+            StyleSegmentedButton(_terrainQualityButtons[i], i == (int)_terrainQuality, ImperialChrome.CyanCol);
         }
         StyleSegmentedButton(_cloudsButtons[0], _volumetricCloudsEnabled, ImperialChrome.CyanCol);
         StyleSegmentedButton(_cloudsButtons[1], !_volumetricCloudsEnabled, ImperialChrome.OrangeCol);
