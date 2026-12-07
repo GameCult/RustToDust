@@ -386,6 +386,48 @@ public partial class ParticlePool : Node3D
         _volumetrics?.EmitBuildingCollapseDust(impactPos, radiusM, matClass, isFullCollapse: collapsedZoneCount >= 3);
     }
 
+    public void EmitFloodlightDamageBurst(Vector3 pos, bool isCollapse, Vector3 camPos, bool hasCam)
+    {
+        EnsureInitialized();
+        if (hasCam && pos.DistanceSquaredTo(camPos) > 450f * 450f)
+        {
+            return;
+        }
+
+        // High-voltage blue-white electrical arc sparks + transformer smoke
+        _gpuSparks?.EmitSparkBurst(
+            pos,
+            Vector3.Up,
+            isCollapse ? 56 : 32,
+            new Color(1.85f, 3.25f, 5.40f, 0.96f),
+            isCollapse ? 12.5f : 8.8f,
+            0.030f);
+        _gpuSparks?.EmitDustMotes(
+            pos,
+            Vector3.Up,
+            isCollapse ? 36 : 18,
+            new Color(0.18f, 0.20f, 0.23f, 0.90f),
+            isCollapse ? 7.2f : 4.2f,
+            isCollapse ? 0.085f : 0.055f);
+
+        SpawnFlashLight(
+            pos,
+            new Color(0.72f, 0.88f, 1.0f),
+            isCollapse ? 6.5f : 4.4f,
+            isCollapse ? 26f : 18f,
+            isCollapse ? 0.16f : 0.11f,
+            priority: 7);
+
+        if (isCollapse)
+        {
+            _volumetrics?.EmitBuildingCollapseDust(pos, 5.5f, CgaMaterialClass.Steel, isFullCollapse: false);
+        }
+        else
+        {
+            _volumetrics?.EmitFootstepOrTirePuff(pos, new Color(0.22f, 0.24f, 0.28f, 1f), 1.6f);
+        }
+    }
+
     public void EmitPodReentryStreak(Vector3 podPos, Vector3 podVel, float heatGlow, bool isContender, Vector3 camPos, bool hasCam)
     {
         EnsureInitialized();

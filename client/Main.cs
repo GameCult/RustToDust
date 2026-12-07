@@ -226,6 +226,7 @@ public partial class Main : Node3D
 
         _arena = new ArenaRenderer { Name = "Arena" };
         AddChild(_arena);
+        _arena.ApplyGraphicsSettings(_graphicsSettings);
         _arena.AssetCache.PreloadAll();
         _arena.BindFoliageRenderer(_foliage);
         _atmosphere.BindEmitterPool(_arena.Volumetrics);
@@ -1014,7 +1015,7 @@ public partial class Main : Node3D
             _showcaseLookPt = new Vector3(px + fwdX * 36f, pGroundY + 3.2f, pz + fwdZ * 36f);
             local.ApplyAuthoritativeWeather(WeatherPresets.NightClear);
             _atmosphere.SnapWeather(WeatherPresets.NightClear);
-            _arena.SetNightFactor(_atmosphere.NightFactor);
+            _arena.SetAtmosphereLighting(_atmosphere.NightFactor, _atmosphere.CurrentVisualWeather);
             GD.Print($"SHOWCASE_NIGHT_SION: open={foundOpen} player=({px:F1},{pz:F1}) cam={_showcaseCamPos} insidePlayer={state.IsSolidBuildingAtXz(px, pz, 0f)} insideCam={state.IsSolidBuildingAtXz(camX, camZ, 0f)}");
         }
         else if (TryResolveReferenceManifestPose(shotName, terrain, out Vector3 refCamPos, out Vector3 refLookPt, out float refFovDeg))
@@ -1709,7 +1710,7 @@ public partial class Main : Node3D
         _camera.Far = _mapKind == ArenaMapKind.Sion ? 42000f : 22000f;
         _atmosphere.ApplyMap(_mapKind);
         _atmosphere.SnapWeather(state.Weather);
-        _arena.SetNightFactor(_atmosphere.NightFactor);
+        _arena.SetAtmosphereLighting(_atmosphere.NightFactor, _atmosphere.CurrentVisualWeather);
         _precip.ResetShelterMask();
 
         bool inLobby = _screenMode == ClientScreenMode.Lobby || state.Phase == MatchPhase.Lobby;
@@ -1934,6 +1935,7 @@ public partial class Main : Node3D
         _atmosphere.ApplyGraphicsSettings(settings);
         _terrain?.ApplyGraphicsSettings(settings);
         _groundCover?.ApplyQualityTier((int)settings.TerrainQuality);
+        _arena?.ApplyGraphicsSettings(settings);
         _settingsOverlay?.SetGraphicsValues(
             settings.VfxResolution,
             settings.VolumetricSamples,
@@ -2586,7 +2588,7 @@ public partial class Main : Node3D
             _atmosphere.SetTargetWeather(sessionWeather);
         }
         _atmosphere.UpdateWeather(realDt);
-        _arena.SetNightFactor(_atmosphere.NightFactor);
+        _arena.SetAtmosphereLighting(_atmosphere.NightFactor, _atmosphere.CurrentVisualWeather);
         _audio.UpdateWeatherAudio(_atmosphere.CurrentVisualWeather, realDt);
 
         if (_screenMode == ClientScreenMode.Lobby)

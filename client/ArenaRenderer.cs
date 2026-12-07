@@ -95,6 +95,7 @@ public partial class ArenaRenderer : Node3D
     private ParticlePool _particles = null!;
     private readonly VolumetricEmitterPool _volumetrics = new();
     private GpuSparksSystem _gpuSparks = null!;
+    private FloodlightRenderer _floodlights = null!;
     private MeshInstance3D _safeRingMesh = null!;
     private ImmediateMesh _safeRingImm = null!;
 
@@ -154,6 +155,7 @@ public partial class ArenaRenderer : Node3D
     public ParticlePool Particles => _particles;
     public VolumetricEmitterPool Volumetrics => _volumetrics;
     public GpuSparksSystem GpuSparks => _gpuSparks;
+    public FloodlightRenderer Floodlights => _floodlights;
     internal MultiMeshPartPool PartPool => _partPool;
     internal PomDecalPool PomDecals => _pomDecals;
     internal ClientOrdnanceMirror OrdnanceMirror => _ordnanceMirror;
@@ -166,6 +168,22 @@ public partial class ArenaRenderer : Node3D
         {
             _playerHeadlight.Visible = false;
         }
+        _floodlights?.SetAtmosphereLighting(_nightFactor, weather: null);
+    }
+
+    public void SetAtmosphereLighting(float nightFactor, WeatherState? weather)
+    {
+        _nightFactor = Math.Clamp(nightFactor, 0f, 1f);
+        if (_nightFactor <= 0.5f && _playerHeadlight is not null)
+        {
+            _playerHeadlight.Visible = false;
+        }
+        _floodlights?.SetAtmosphereLighting(_nightFactor, weather);
+    }
+
+    public void ApplyGraphicsSettings(GraphicsSettings settings)
+    {
+        _floodlights?.ApplyGraphicsSettings(settings);
     }
 
     public VehicleVisualInstance? GetContenderVisual(int contenderId) =>
@@ -216,6 +234,7 @@ public partial class ArenaRenderer : Node3D
         _debris = new DebrisSystem { Name = "Debris" };
         _particles = new ParticlePool { Name = "ParticlePool" };
         _gpuSparks = new GpuSparksSystem { Name = "GpuSparks" };
+        _floodlights = new FloodlightRenderer { Name = "Floodlights" };
         _particles.BindTargets(_volumetrics, _gpuSparks);
         AddChild(_staticGroup);
         AddChild(_actorsGroup);
@@ -225,6 +244,7 @@ public partial class ArenaRenderer : Node3D
         AddChild(_debris);
         AddChild(_particles);
         AddChild(_gpuSparks);
+        AddChild(_floodlights);
 
         for (int i = 0; i < _fallingTrees.Length; i++)
         {
@@ -400,6 +420,7 @@ public partial class ArenaRenderer : Node3D
         _debris.SubmitToPool(_partPool);
         _partPool.EndFrame();
         StepFallingTrees(dt, camPos, hasCam);
+        _floodlights.Sync(state, dt, camPos, hasCam);
 
         SyncTracerBeams(state);
     }
@@ -454,6 +475,7 @@ public partial class ArenaRenderer : Node3D
         ConsumeDropPodEvents(session, events, camPos, hasCam);
         ConsumeBuildingFractureEvents(state, events, camPos, hasCam);
         ConsumeTreeEvents(state, events, camPos, hasCam);
+        ConsumeFloodlightEvents(state, events, camPos, hasCam);
         for (int i = 0; i < events.Count; i++)
         {
             if (events[i] is ArenaRepairEvent)
@@ -687,6 +709,29 @@ public partial class ArenaRenderer : Node3D
             {
                 _particles.EmitTreeImpactBurst(canopyPos, placement.HeightM, isChar: true, camPos, hasCam);
             }
+        }
+    }
+
+    private void ConsumeFloodlightEvents(MatchState state, IReadOnlyList<ISimEvent> events, Vector3 camPos, bool hasCam)
+    {
+        if (state.SionFloodlights is null)
+        {
+            return;
+        }
+        var towers = state.SionFloodlights.Catalog;
+        for (int i = 0; i < events.Count; i++)
+        {
+            if (events[i] is not FloodlightStateEvent fe || fe.TowerId >= towers.Count)
+            {
+                continue;
+            }
+            _floodlights.NotifyTowerStateEvent(fe);
+            var placement = towers.Towers[fe.TowerId];
+            bool isCollapse = (FloodlightState)fe.State == FloodlightState.Collapsed;
+            Vector3 burstPos = isCollapse
+                ? new Vector3(placement.X, placement.GroundY + placement.HingeY + 0.4f, placement.Z)
+                : new Vector3(placement.LampHeadWorldPos.X, placement.LampHeadWorldPos.Y, placement.LampHeadWorldPos.Z);
+            _particles.EmitFloodlightDamageBurst(burstPos, isCollapse, camPos, hasCam);
         }
     }
 
