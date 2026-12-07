@@ -29,6 +29,24 @@ public partial class TerrainRenderer : Node3D
     private const int MaxSsboBrushes = 8192;
     private const int GroundTintGridSize = 128;
     private const int DesertEdgeDemRes = 257;
+    private const int LeadrPushConstantBytes = 48;
+    private const int SionFallbackLeadrRes = 1024;
+    private const int SionOuterLeadrRes = 1024;
+    private const int DesertLeadrRes = 512;
+
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    private struct LeadrBakePush
+    {
+        public Vector4 DemInfo; // x=minY, y=scaleSpan (0=>raw float), z=domainSizeM, w=demGridRes
+        public uint DstW;
+        public uint DstH;
+        public uint SrcW;
+        public uint SrcH;
+        public uint Stage;      // 0=BakeBaseFromDem, 1=DownsampleMip
+        public uint SubSamples;
+        public uint IsOuterAlps;
+        public uint Reserved;
+    }
 
     private static readonly Color DesertAlbedoClear = new(0.69f, 0.50f, 0.31f, 1.0f);
     private static readonly Color NeutralAlpineDustTint = new(0.56f, 0.53f, 0.46f, 1.0f);
@@ -166,6 +184,11 @@ public partial class TerrainRenderer : Node3D
     private ImageTexture _whiteSurface1x1Tex = null!;
     private ImageTexture _zeroMask1x1Tex = null!;
     private ImageTexture _neutralOuterMask1x1Tex = null!;
+    private ImageTexture _blankVegDensity1x1Tex = null!;
+    private ImageTexture _neutralLeadrM1Tex = null!;
+    private ImageTexture _neutralLeadrM2Tex = null!;
+    private TerrainPbrAssets _pbrAssets = null!;
+    private TerrainQuality _terrainQuality = TerrainQuality.High;
 
     private Texture2Drd? _sionDemTexRd;
     private Rid _sionDemRid;
@@ -180,8 +203,45 @@ public partial class TerrainRenderer : Node3D
     private ImageTexture? _sionSurfaceTex;
     private ImageTexture? _sionMaskTex;
     private ImageTexture? _sionOuterMaskTex;
+    private ImageTexture? _sionVegDensityTex;
     private ImageTexture? _desertEdgeDemTex;
     private TerrainField? _desertEdgeForTerrain;
+
+    // LEADR slope-moment pyramids (zero-repack Track C RDLD v1 layout: M1=RG16F, M2=RGBA16F)
+    private bool _leadrRdInitialized;
+    private bool _leadrRdFailed;
+    private Rid _leadrShaderRid;
+    private Rid _leadrPipeRid;
+    private Rid _leadrSamplerRid;
+    private Rid _leadrDummyM1Rid;
+    private Rid _leadrDummyM2Rid;
+    private Rid _leadrDummyMaskRid;
+    private readonly byte[] _leadrPushBytes = new byte[LeadrPushConstantBytes];
+
+    private Texture2Drd? _sionLeadrM1TexRd;
+    private Texture2Drd? _sionLeadrM2TexRd;
+    private Rid _sionLeadrM1Rid;
+    private Rid _sionLeadrM2Rid;
+    private bool _hasSionInnerLeadr;
+    private RdldLeadrData? _pendingSionInnerRdld;
+    private bool _pendingSionInnerBakeFromDem;
+
+    private Texture2Drd? _outerLeadrM1TexRd;
+    private Texture2Drd? _outerLeadrM2TexRd;
+    private Rid _outerLeadrM1Rid;
+    private Rid _outerLeadrM2Rid;
+    private byte[]? _pendingOuterMaskBytes;
+    private int _pendingOuterMaskW;
+    private int _pendingOuterMaskH;
+    private bool _hasSionOuterLeadr;
+
+    private Texture2Drd? _desertLeadrM1TexRd;
+    private Texture2Drd? _desertLeadrM2TexRd;
+    private Rid _desertLeadrM1Rid;
+    private Rid _desertLeadrM2Rid;
+    private byte[]? _pendingDesertDemBytes;
+    private float _pendingDesertMapSize;
+    private bool _hasDesertLeadr;
 
     private Color[]? _groundTintGrid;
     private float _groundTintSizeM;
@@ -363,9 +423,24 @@ public partial class TerrainRenderer : Node3D
         outerMask1x1Img.SetPixel(0, 0, new Color(0f, 0f, 0f, 128f / 255f));
         _neutralOuterMask1x1Tex = ImageTexture.CreateFromImage(outerMask1x1Img);
 
+        var blankVegImg = Image.CreateEmpty(1, 1, false, Image.Format.Rgba8);
+        blankVegImg.SetPixel(0, 0, new Color(0f, 0f, 0f, 0f));
+        _blankVegDensity1x1Tex = ImageTexture.CreateFromImage(blankVegImg);
+
+        var neutralM1Img = Image.CreateEmpty(1, 1, false, Image.Format.Rgh);
+        neutralM1Img.SetPixel(0, 0, new Color(0f, 0f, 0f, 0f));
+        _neutralLeadrM1Tex = ImageTexture.CreateFromImage(neutralM1Img);
+
+        var neutralM2Img = Image.CreateEmpty(1, 1, false, Image.Format.Rgbah);
+        neutralM2Img.SetPixel(0, 0, new Color(0f, 0f, 0f, 0f));
+        _neutralLeadrM2Tex = ImageTexture.CreateFromImage(neutralM2Img);
+
+        _pbrAssets = TerrainPbrLibrary.LoadOrFallback();
+
         _surfaceShader = GD.Load<Shader>("res://terrain_surface.gdshader")
             ?? throw new InvalidOperationException("Failed to load res://terrain_surface.gdshader");
         _sharedNeutralMat = new ShaderMaterial { Shader = _surfaceShader };
+        ApplyQualityUniforms(_sharedNeutralMat);
 
         // 5 shared power-of-2-divisible PlaneMeshes (Size = 1x1, scaled per instance)
         _mesh192 = new PlaneMesh { Size = new Godot.Vector2(1f, 1f), SubdivideWidth = 191, SubdivideDepth = 191 };
@@ -1457,11 +1532,68 @@ public partial class TerrainRenderer : Node3D
         }
     }
 
+    public TerrainQuality QualityTier => _terrainQuality;
+    public TerrainPbrAssets? PbrAssets => _pbrAssets;
+    public bool HasSionInnerLeadr => _hasSionInnerLeadr;
+    public bool HasSionOuterLeadr => _hasSionOuterLeadr;
+
+    public void ApplyGraphicsSettings(GraphicsSettings settings)
+    {
+        if (settings is null)
+        {
+            return;
+        }
+        _terrainQuality = settings.TerrainQuality;
+        if (_sharedNeutralMat is not null)
+        {
+            ApplyQualityUniforms(_sharedNeutralMat);
+        }
+        if (_tiles is not null)
+        {
+            for (int tz = 0; tz < _gridCount; tz++)
+            {
+                for (int tx = 0; tx < _gridCount; tx++)
+                {
+                    if (_tiles[tx, tz]?.SurfaceMat is { } mat)
+                    {
+                        ApplyQualityUniforms(mat);
+                    }
+                }
+            }
+        }
+        for (int i = 0; i < _scarSubLeafPool.Count; i++)
+        {
+            if (_scarSubLeafPool[i]?.Mat is { } mat)
+            {
+                ApplyQualityUniforms(mat);
+            }
+        }
+    }
+
+    private void ApplyQualityUniforms(ShaderMaterial mat)
+    {
+        TerrainQualityConfig cfg = GraphicsSettings.GetTerrainQualityConfig(_terrainQuality);
+        mat.SetShaderParameter("terrain_quality_tier", (float)(int)_terrainQuality);
+        mat.SetShaderParameter("terrain_disp_scale", cfg.VertexDisplacementEnabled ? cfg.VertexDispScale : 0.0f);
+        mat.SetShaderParameter("terrain_pom_steps", (float)cfg.PomSteps);
+        mat.SetShaderParameter("terrain_dual_max_dist", cfg.DualOctaveMaxDistM);
+    }
+
     private void ApplySharedUniforms(ShaderMaterial mat, bool isSion, float minY, float maxY, bool useInstanceData)
     {
         mat.SetShaderParameter("base_dem_tex", isSion && _sionDemTexRd is not null ? _sionDemTexRd : _zeroDem1x1Tex);
         mat.SetShaderParameter("base_surface_tex", isSion && _sionSurfaceTex is not null ? _sionSurfaceTex : _whiteSurface1x1Tex);
         mat.SetShaderParameter("base_mask_tex", isSion && _sionMaskTex is not null ? _sionMaskTex : _zeroMask1x1Tex);
+        mat.SetShaderParameter("veg_density_tex", isSion && _sionVegDensityTex is not null ? _sionVegDensityTex : _blankVegDensity1x1Tex);
+
+        if (_pbrAssets is not null)
+        {
+            mat.SetShaderParameter("pbr_albedo_tex", _pbrAssets.AlbedoArray);
+            mat.SetShaderParameter("pbr_normal_tex", _pbrAssets.NormalArray);
+            mat.SetShaderParameter("pbr_ormh_tex", _pbrAssets.OrmhArray);
+            mat.SetShaderParameter("pbr_layer_means", _pbrAssets.LayerMeanLinearRgb);
+            mat.SetShaderParameter("pbr_layer_scales", _pbrAssets.LayerWorldScales);
+        }
 
         if (isSion)
         {
@@ -1474,6 +1606,13 @@ public partial class TerrainRenderer : Node3D
             mat.SetShaderParameter("has_outer_dem", _hasSionOuterDem ? 1f : 0f);
             mat.SetShaderParameter("outer_height_min", _outerMinY);
             mat.SetShaderParameter("outer_height_max", _outerMaxY);
+
+            mat.SetShaderParameter("leadr_m1_tex", _hasSionInnerLeadr && _sionLeadrM1TexRd is not null ? _sionLeadrM1TexRd : _neutralLeadrM1Tex);
+            mat.SetShaderParameter("leadr_m2_tex", _hasSionInnerLeadr && _sionLeadrM2TexRd is not null ? _sionLeadrM2TexRd : _neutralLeadrM2Tex);
+            mat.SetShaderParameter("has_leadr", _hasSionInnerLeadr ? 1f : 0f);
+            mat.SetShaderParameter("outer_leadr_m1_tex", _hasSionOuterLeadr && _outerLeadrM1TexRd is not null ? _outerLeadrM1TexRd : _neutralLeadrM1Tex);
+            mat.SetShaderParameter("outer_leadr_m2_tex", _hasSionOuterLeadr && _outerLeadrM2TexRd is not null ? _outerLeadrM2TexRd : _neutralLeadrM2Tex);
+            mat.SetShaderParameter("has_outer_leadr", _hasSionOuterLeadr ? 1f : 0f);
         }
         else
         {
@@ -1486,6 +1625,13 @@ public partial class TerrainRenderer : Node3D
             mat.SetShaderParameter("has_outer_dem", _desertEdgeDemTex is not null ? 1f : 0f);
             mat.SetShaderParameter("outer_height_min", -35f);
             mat.SetShaderParameter("outer_height_max", 110f);
+
+            mat.SetShaderParameter("leadr_m1_tex", _hasDesertLeadr && _desertLeadrM1TexRd is not null ? _desertLeadrM1TexRd : _neutralLeadrM1Tex);
+            mat.SetShaderParameter("leadr_m2_tex", _hasDesertLeadr && _desertLeadrM2TexRd is not null ? _desertLeadrM2TexRd : _neutralLeadrM2Tex);
+            mat.SetShaderParameter("has_leadr", _hasDesertLeadr ? 1f : 0f);
+            mat.SetShaderParameter("outer_leadr_m1_tex", _neutralLeadrM1Tex);
+            mat.SetShaderParameter("outer_leadr_m2_tex", _neutralLeadrM2Tex);
+            mat.SetShaderParameter("has_outer_leadr", 0f);
         }
 
         if (useInstanceData)
@@ -1505,6 +1651,7 @@ public partial class TerrainRenderer : Node3D
         mat.SetShaderParameter("gutter_center", GutterCenterOffset);
         mat.SetShaderParameter("is_sion", isSion ? 1f : 0f);
         mat.SetShaderParameter("use_instance_data", useInstanceData ? 1f : 0f);
+        ApplyQualityUniforms(mat);
     }
 
     private void EnsureDesertEdgeResources(TerrainField terrain)
@@ -1531,6 +1678,20 @@ public partial class TerrainRenderer : Node3D
         }
         var img = Image.CreateFromData(DesertEdgeDemRes, DesertEdgeDemRes, false, Image.Format.Rf, bytes);
         _desertEdgeDemTex = ImageTexture.CreateFromImage(img);
+
+        if (RenderingServer.GetRenderingDevice() is not null)
+        {
+            _desertLeadrM1TexRd ??= new Texture2Drd();
+            _desertLeadrM2TexRd ??= new Texture2Drd();
+            _pendingDesertDemBytes = bytes;
+            _pendingDesertMapSize = size;
+            _hasDesertLeadr = true;
+            RenderingServer.CallOnRenderThread(Callable.From(BakeDesertLeadrOnRenderThread));
+        }
+        else
+        {
+            _hasDesertLeadr = false;
+        }
     }
 
     private void EnsureSionLayer0Resources(SionMapData sionMap)
@@ -1609,9 +1770,27 @@ public partial class TerrainRenderer : Node3D
                 var oMaskImg = Image.LoadFromFile(sionMap.OuterMaskPath);
                 if (oMaskImg is not null && !oMaskImg.IsEmpty())
                 {
+                    if (oMaskImg.GetFormat() != Image.Format.Rgba8)
+                    {
+                        oMaskImg.Convert(Image.Format.Rgba8);
+                    }
+                    _pendingOuterMaskBytes = oMaskImg.GetData();
+                    _pendingOuterMaskW = oMaskImg.GetWidth();
+                    _pendingOuterMaskH = oMaskImg.GetHeight();
                     oMaskImg.GenerateMipmaps();
                     _sionOuterMaskTex = ImageTexture.CreateFromImage(oMaskImg);
                 }
+            }
+        }
+
+        string vegPath = Path.Combine(sionMap.DirectoryPath, "terrain_veg_density.png");
+        if (File.Exists(vegPath))
+        {
+            var vegImg = Image.LoadFromFile(vegPath);
+            if (vegImg is not null && !vegImg.IsEmpty())
+            {
+                vegImg.GenerateMipmaps();
+                _sionVegDensityTex = ImageTexture.CreateFromImage(vegImg);
             }
         }
 
@@ -1622,17 +1801,52 @@ public partial class TerrainRenderer : Node3D
             Buffer.BlockCopy(sionMap.BaseDem, 0, demBytes, 0, demBytes.Length);
             _pendingSionDemUpload = demBytes;
             _pendingSionDemRes = sionMap.Metadata.GridRes;
+
+            // Load Track C RDLD v1 LiDAR LEADR if present; otherwise fallback to GPU DEM bake
+            _sionLeadrM1TexRd ??= new Texture2Drd();
+            _sionLeadrM2TexRd ??= new Texture2Drd();
+            string rdldPath = Path.Combine(sionMap.DirectoryPath, "terrain_leadr_inner.u16z");
+            string? rdldErr = null;
+            if (File.Exists(rdldPath) && TerrainPbrLibrary.TryLoadRdldV1(rdldPath, out RdldLeadrData? rdld, out rdldErr) && rdld is not null)
+            {
+                _pendingSionInnerRdld = rdld;
+                _pendingSionInnerBakeFromDem = false;
+                _hasSionInnerLeadr = true;
+                GD.Print($"TerrainRenderer: loaded Track C RDLD v1 LiDAR LEADR ({rdld.Resolution}x{rdld.Resolution}, flags={rdld.Flags}) from {rdldPath}");
+            }
+            else
+            {
+                if (File.Exists(rdldPath))
+                {
+                    GD.PrintErr($"TerrainRenderer: failed to decode {rdldPath} ({rdldErr}); falling back to GPU DEM LEADR bake.");
+                }
+                _pendingSionInnerRdld = null;
+                _pendingSionInnerBakeFromDem = true;
+                _hasSionInnerLeadr = true;
+            }
             RenderingServer.CallOnRenderThread(Callable.From(UploadSionDemOnRenderThread));
 
             if (sionMap.HasOuterTerrain && sionMap.OuterDem is { } od)
             {
                 _sionOuterDemTexRd ??= new Texture2Drd();
+                _outerLeadrM1TexRd ??= new Texture2Drd();
+                _outerLeadrM2TexRd ??= new Texture2Drd();
                 byte[] outerBytes = new byte[od.Length * 2];
                 Buffer.BlockCopy(od, 0, outerBytes, 0, outerBytes.Length);
                 _pendingSionOuterDemUpload = outerBytes;
                 _pendingSionOuterDemRes = sionMap.Metadata.OuterGridRes;
+                _hasSionOuterLeadr = true;
                 RenderingServer.CallOnRenderThread(Callable.From(UploadSionOuterDemOnRenderThread));
             }
+            else
+            {
+                _hasSionOuterLeadr = false;
+            }
+        }
+        else
+        {
+            _hasSionInnerLeadr = false;
+            _hasSionOuterLeadr = false;
         }
     }
 
@@ -1866,6 +2080,39 @@ public partial class TerrainRenderer : Node3D
                 }
             }
         }
+
+        RdldLeadrData? rdld = _pendingSionInnerRdld;
+        bool bakeFromDem = _pendingSionInnerBakeFromDem;
+        _pendingSionInnerRdld = null;
+        _pendingSionInnerBakeFromDem = false;
+        if (rdld is not null)
+        {
+            UploadAndDownsampleRdldOnRenderThread(
+                rd,
+                rdld,
+                ref _sionLeadrM1Rid,
+                ref _sionLeadrM2Rid,
+                _sionLeadrM1TexRd,
+                _sionLeadrM2TexRd);
+        }
+        else if (bakeFromDem && _sionDemRid.IsValid)
+        {
+            BakeDemLeadrPyramidOnRenderThread(
+                rd,
+                _sionDemRid,
+                _leadrDummyMaskRid,
+                SionFallbackLeadrRes,
+                _sionDemMinY,
+                _sionDemScaleSpan,
+                _mapSize,
+                _sionDemGridRes,
+                subSamples: 6,
+                isOuterAlps: false,
+                ref _sionLeadrM1Rid,
+                ref _sionLeadrM2Rid,
+                _sionLeadrM1TexRd,
+                _sionLeadrM2TexRd);
+        }
     }
 
     private void UploadSionOuterDemOnRenderThread()
@@ -1873,7 +2120,11 @@ public partial class TerrainRenderer : Node3D
         RenderingDevice? rd = RenderingServer.GetRenderingDevice();
         byte[]? demBytes = _pendingSionOuterDemUpload;
         int res = _pendingSionOuterDemRes;
+        byte[]? maskBytes = _pendingOuterMaskBytes;
+        int maskW = _pendingOuterMaskW;
+        int maskH = _pendingOuterMaskH;
         _pendingSionOuterDemUpload = null;
+        _pendingOuterMaskBytes = null;
         if (rd is null || demBytes is null || res <= 1)
         {
             return;
@@ -1906,6 +2157,449 @@ public partial class TerrainRenderer : Node3D
         if (_sionOuterDemTexRd is not null && _sionOuterDemRid.IsValid)
         {
             _sionOuterDemTexRd.TextureRdRid = _sionOuterDemRid;
+        }
+
+        if (_sionOuterDemRid.IsValid && EnsureLeadrPipelineOnRenderThread(rd))
+        {
+            Rid tempMaskRid = new Rid();
+            if (maskBytes is not null && maskW > 0 && maskH > 0 && maskBytes.Length == maskW * maskH * 4)
+            {
+                var maskFmt = new RDTextureFormat
+                {
+                    TextureType = RenderingDevice.TextureType.Type2D,
+                    Format = RenderingDevice.DataFormat.R8G8B8A8Unorm,
+                    Width = (uint)maskW,
+                    Height = (uint)maskH,
+                    Depth = 1,
+                    Mipmaps = 1,
+                    ArrayLayers = 1,
+                    Samples = RenderingDevice.TextureSamples.Samples1,
+                    UsageBits = RenderingDevice.TextureUsageBits.SamplingBit
+                };
+                tempMaskRid = rd.TextureCreate(maskFmt, new RDTextureView(), new Godot.Collections.Array<byte[]> { maskBytes });
+            }
+
+            BakeDemLeadrPyramidOnRenderThread(
+                rd,
+                _sionOuterDemRid,
+                tempMaskRid.IsValid ? tempMaskRid : _leadrDummyMaskRid,
+                SionOuterLeadrRes,
+                _outerDemMinY,
+                _outerDemScaleSpan,
+                _outerSizeMeters,
+                _outerDemGridRes,
+                subSamples: 4,
+                isOuterAlps: true,
+                ref _outerLeadrM1Rid,
+                ref _outerLeadrM2Rid,
+                _outerLeadrM1TexRd,
+                _outerLeadrM2TexRd);
+
+            if (tempMaskRid.IsValid)
+            {
+                rd.FreeRid(tempMaskRid);
+            }
+        }
+    }
+
+    private void BakeDesertLeadrOnRenderThread()
+    {
+        RenderingDevice? rd = RenderingServer.GetRenderingDevice();
+        byte[]? demBytes = _pendingDesertDemBytes;
+        float mapSize = _pendingDesertMapSize;
+        _pendingDesertDemBytes = null;
+        if (rd is null || demBytes is null || mapSize <= 1f || !EnsureLeadrPipelineOnRenderThread(rd))
+        {
+            return;
+        }
+
+        var demFmt = new RDTextureFormat
+        {
+            TextureType = RenderingDevice.TextureType.Type2D,
+            Format = RenderingDevice.DataFormat.R32Sfloat,
+            Width = DesertEdgeDemRes,
+            Height = DesertEdgeDemRes,
+            Depth = 1,
+            Mipmaps = 1,
+            ArrayLayers = 1,
+            Samples = RenderingDevice.TextureSamples.Samples1,
+            UsageBits = RenderingDevice.TextureUsageBits.SamplingBit
+        };
+        Rid tempDemRid = rd.TextureCreate(demFmt, new RDTextureView(), new Godot.Collections.Array<byte[]> { demBytes });
+        if (!tempDemRid.IsValid)
+        {
+            return;
+        }
+
+        BakeDemLeadrPyramidOnRenderThread(
+            rd,
+            tempDemRid,
+            _leadrDummyMaskRid,
+            DesertLeadrRes,
+            demMinY: 0f,
+            demScaleSpan: 0f,
+            domainSizeM: mapSize,
+            demGridRes: DesertEdgeDemRes,
+            subSamples: 4,
+            isOuterAlps: false,
+            ref _desertLeadrM1Rid,
+            ref _desertLeadrM2Rid,
+            _desertLeadrM1TexRd,
+            _desertLeadrM2TexRd);
+
+        rd.FreeRid(tempDemRid);
+    }
+
+    private bool EnsureLeadrPipelineOnRenderThread(RenderingDevice rd)
+    {
+        if (_leadrRdInitialized)
+        {
+            return true;
+        }
+        if (_leadrRdFailed)
+        {
+            return false;
+        }
+
+        string source = ComputeShaderLoader.LoadGlslSource("res://terrain_leadr_bake.glsl");
+        if (string.IsNullOrWhiteSpace(source))
+        {
+            GD.PrintErr("TerrainRenderer: missing compute shader res://terrain_leadr_bake.glsl");
+            _leadrRdFailed = true;
+            return false;
+        }
+
+        using var rdSrc = new RDShaderSource
+        {
+            Language = RenderingDevice.ShaderLanguage.Glsl,
+            SourceCompute = source
+        };
+        using RDShaderSpirV spirv = rd.ShaderCompileSpirVFromSource(rdSrc, allowCache: true);
+        if (!string.IsNullOrEmpty(spirv.CompileErrorCompute))
+        {
+            GD.PrintErr($"TerrainRenderer: SPIR-V compile error in terrain_leadr_bake.glsl: {spirv.CompileErrorCompute}");
+            _leadrRdFailed = true;
+            return false;
+        }
+
+        _leadrShaderRid = rd.ShaderCreateFromSpirV(spirv, "terrain_leadr_bake");
+        _leadrPipeRid = rd.ComputePipelineCreate(_leadrShaderRid);
+        if (!_leadrShaderRid.IsValid || !_leadrPipeRid.IsValid)
+        {
+            GD.PrintErr("TerrainRenderer: failed to create LEADR compute pipeline");
+            _leadrRdFailed = true;
+            return false;
+        }
+
+        _leadrSamplerRid = rd.SamplerCreate(new RDSamplerState
+        {
+            MagFilter = RenderingDevice.SamplerFilter.Linear,
+            MinFilter = RenderingDevice.SamplerFilter.Linear,
+            RepeatU = RenderingDevice.SamplerRepeatMode.ClampToEdge,
+            RepeatV = RenderingDevice.SamplerRepeatMode.ClampToEdge,
+            RepeatW = RenderingDevice.SamplerRepeatMode.ClampToEdge
+        });
+
+        var dummyM1Fmt = new RDTextureFormat
+        {
+            TextureType = RenderingDevice.TextureType.Type2D,
+            Format = RenderingDevice.DataFormat.R16G16Sfloat,
+            Width = 1,
+            Height = 1,
+            Depth = 1,
+            Mipmaps = 1,
+            ArrayLayers = 1,
+            Samples = RenderingDevice.TextureSamples.Samples1,
+            UsageBits = RenderingDevice.TextureUsageBits.StorageBit | RenderingDevice.TextureUsageBits.SamplingBit
+        };
+        _leadrDummyM1Rid = rd.TextureCreate(dummyM1Fmt, new RDTextureView(), new Godot.Collections.Array<byte[]> { new byte[4] });
+
+        var dummyM2Fmt = new RDTextureFormat
+        {
+            TextureType = RenderingDevice.TextureType.Type2D,
+            Format = RenderingDevice.DataFormat.R16G16B16A16Sfloat,
+            Width = 1,
+            Height = 1,
+            Depth = 1,
+            Mipmaps = 1,
+            ArrayLayers = 1,
+            Samples = RenderingDevice.TextureSamples.Samples1,
+            UsageBits = RenderingDevice.TextureUsageBits.StorageBit | RenderingDevice.TextureUsageBits.SamplingBit
+        };
+        _leadrDummyM2Rid = rd.TextureCreate(dummyM2Fmt, new RDTextureView(), new Godot.Collections.Array<byte[]> { new byte[8] });
+
+        var dummyMaskFmt = new RDTextureFormat
+        {
+            TextureType = RenderingDevice.TextureType.Type2D,
+            Format = RenderingDevice.DataFormat.R8G8B8A8Unorm,
+            Width = 1,
+            Height = 1,
+            Depth = 1,
+            Mipmaps = 1,
+            ArrayLayers = 1,
+            Samples = RenderingDevice.TextureSamples.Samples1,
+            UsageBits = RenderingDevice.TextureUsageBits.SamplingBit
+        };
+        _leadrDummyMaskRid = rd.TextureCreate(dummyMaskFmt, new RDTextureView(), new Godot.Collections.Array<byte[]> { new byte[] { 0, 0, 0, 128 } });
+
+        _leadrRdInitialized = true;
+        return true;
+    }
+
+    private Rid BuildLeadrUniformSet(
+        RenderingDevice rd,
+        Rid dstM1View,
+        Rid dstM2View,
+        Rid srcDemRid,
+        Rid srcMaskRid,
+        Rid srcM1View,
+        Rid srcM2View)
+    {
+        var uniforms = new Godot.Collections.Array<RDUniform>
+        {
+            new RDUniform { UniformType = RenderingDevice.UniformType.Image, Binding = 0, _Ids = new Godot.Collections.Array<Rid> { dstM1View } },
+            new RDUniform { UniformType = RenderingDevice.UniformType.Image, Binding = 1, _Ids = new Godot.Collections.Array<Rid> { dstM2View } },
+            new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 2, _Ids = new Godot.Collections.Array<Rid> { _leadrSamplerRid, srcDemRid } },
+            new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 3, _Ids = new Godot.Collections.Array<Rid> { _leadrSamplerRid, srcMaskRid } },
+            new RDUniform { UniformType = RenderingDevice.UniformType.Image, Binding = 4, _Ids = new Godot.Collections.Array<Rid> { srcM1View } },
+            new RDUniform { UniformType = RenderingDevice.UniformType.Image, Binding = 5, _Ids = new Godot.Collections.Array<Rid> { srcM2View } }
+        };
+        return rd.UniformSetCreate(uniforms, _leadrShaderRid, 0);
+    }
+
+    private static int CalcMipCount(int size)
+    {
+        int mips = 1;
+        while ((size >> mips) >= 1)
+        {
+            mips++;
+        }
+        return mips;
+    }
+
+    private static void AllocateLeadrPair(
+        RenderingDevice rd,
+        int res,
+        int mipCount,
+        ref Rid m1Rid,
+        ref Rid m2Rid,
+        Texture2Drd? m1TexRd,
+        Texture2Drd? m2TexRd)
+    {
+        if (m1TexRd is not null) m1TexRd.TextureRdRid = new Rid();
+        if (m2TexRd is not null) m2TexRd.TextureRdRid = new Rid();
+        if (m1Rid.IsValid) { rd.FreeRid(m1Rid); m1Rid = new Rid(); }
+        if (m2Rid.IsValid) { rd.FreeRid(m2Rid); m2Rid = new Rid(); }
+
+        var m1Fmt = new RDTextureFormat
+        {
+            TextureType = RenderingDevice.TextureType.Type2D,
+            Format = RenderingDevice.DataFormat.R16G16Sfloat,
+            Width = (uint)res,
+            Height = (uint)res,
+            Depth = 1,
+            Mipmaps = (uint)mipCount,
+            ArrayLayers = 1,
+            Samples = RenderingDevice.TextureSamples.Samples1,
+            UsageBits = RenderingDevice.TextureUsageBits.SamplingBit |
+                        RenderingDevice.TextureUsageBits.StorageBit |
+                        RenderingDevice.TextureUsageBits.CanCopyToBit
+        };
+        var m2Fmt = new RDTextureFormat
+        {
+            TextureType = RenderingDevice.TextureType.Type2D,
+            Format = RenderingDevice.DataFormat.R16G16B16A16Sfloat,
+            Width = (uint)res,
+            Height = (uint)res,
+            Depth = 1,
+            Mipmaps = (uint)mipCount,
+            ArrayLayers = 1,
+            Samples = RenderingDevice.TextureSamples.Samples1,
+            UsageBits = RenderingDevice.TextureUsageBits.SamplingBit |
+                        RenderingDevice.TextureUsageBits.StorageBit |
+                        RenderingDevice.TextureUsageBits.CanCopyToBit
+        };
+
+        m1Rid = rd.TextureCreate(m1Fmt, new RDTextureView());
+        m2Rid = rd.TextureCreate(m2Fmt, new RDTextureView());
+    }
+
+    private void UploadAndDownsampleRdldOnRenderThread(
+        RenderingDevice rd,
+        RdldLeadrData rdld,
+        ref Rid m1Rid,
+        ref Rid m2Rid,
+        Texture2Drd? m1TexRd,
+        Texture2Drd? m2TexRd)
+    {
+        if (!EnsureLeadrPipelineOnRenderThread(rd))
+        {
+            return;
+        }
+
+        int res = rdld.Resolution;
+        int mipCount = CalcMipCount(res);
+        AllocateLeadrPair(rd, res, mipCount, ref m1Rid, ref m2Rid, m1TexRd, m2TexRd);
+        if (!m1Rid.IsValid || !m2Rid.IsValid)
+        {
+            return;
+        }
+
+        // Zero-repack upload of Track C mip 0 via 1-mip staging textures -> TextureCopy to mip 0
+        var stageM1Fmt = new RDTextureFormat
+        {
+            TextureType = RenderingDevice.TextureType.Type2D,
+            Format = RenderingDevice.DataFormat.R16G16Sfloat,
+            Width = (uint)res,
+            Height = (uint)res,
+            Depth = 1,
+            Mipmaps = 1,
+            ArrayLayers = 1,
+            Samples = RenderingDevice.TextureSamples.Samples1,
+            UsageBits = RenderingDevice.TextureUsageBits.CanCopyFromBit
+        };
+        var stageM2Fmt = new RDTextureFormat
+        {
+            TextureType = RenderingDevice.TextureType.Type2D,
+            Format = RenderingDevice.DataFormat.R16G16B16A16Sfloat,
+            Width = (uint)res,
+            Height = (uint)res,
+            Depth = 1,
+            Mipmaps = 1,
+            ArrayLayers = 1,
+            Samples = RenderingDevice.TextureSamples.Samples1,
+            UsageBits = RenderingDevice.TextureUsageBits.CanCopyFromBit
+        };
+        Rid stageM1 = rd.TextureCreate(stageM1Fmt, new RDTextureView(), new Godot.Collections.Array<byte[]> { rdld.M1Bytes });
+        Rid stageM2 = rd.TextureCreate(stageM2Fmt, new RDTextureView(), new Godot.Collections.Array<byte[]> { rdld.M2Bytes });
+        rd.TextureCopy(stageM1, m1Rid, Godot.Vector3.Zero, Godot.Vector3.Zero, new Godot.Vector3(res, res, 1), 0, 0, 0, 0);
+        rd.TextureCopy(stageM2, m2Rid, Godot.Vector3.Zero, Godot.Vector3.Zero, new Godot.Vector3(res, res, 1), 0, 0, 0, 0);
+        rd.FreeRid(stageM1);
+        rd.FreeRid(stageM2);
+
+        DownsampleLeadrMipsOnRenderThread(rd, res, mipCount, m1Rid, m2Rid);
+        if (m1TexRd is not null) m1TexRd.TextureRdRid = m1Rid;
+        if (m2TexRd is not null) m2TexRd.TextureRdRid = m2Rid;
+    }
+
+    private void BakeDemLeadrPyramidOnRenderThread(
+        RenderingDevice rd,
+        Rid srcDemRid,
+        Rid srcMaskRid,
+        int res,
+        float demMinY,
+        float demScaleSpan,
+        float domainSizeM,
+        float demGridRes,
+        int subSamples,
+        bool isOuterAlps,
+        ref Rid m1Rid,
+        ref Rid m2Rid,
+        Texture2Drd? m1TexRd,
+        Texture2Drd? m2TexRd)
+    {
+        if (!EnsureLeadrPipelineOnRenderThread(rd) || !srcDemRid.IsValid)
+        {
+            return;
+        }
+
+        int mipCount = CalcMipCount(res);
+        AllocateLeadrPair(rd, res, mipCount, ref m1Rid, ref m2Rid, m1TexRd, m2TexRd);
+        if (!m1Rid.IsValid || !m2Rid.IsValid)
+        {
+            return;
+        }
+
+        Rid m1Mip0 = rd.TextureCreateSharedFromSlice(new RDTextureView(), m1Rid, 0, 0, 1, RenderingDevice.TextureSliceType.Slice2D);
+        Rid m2Mip0 = rd.TextureCreateSharedFromSlice(new RDTextureView(), m2Rid, 0, 0, 1, RenderingDevice.TextureSliceType.Slice2D);
+        Rid stage0Set = BuildLeadrUniformSet(rd, m1Mip0, m2Mip0, srcDemRid, srcMaskRid, _leadrDummyM1Rid, _leadrDummyM2Rid);
+
+        var push = new LeadrBakePush
+        {
+            DemInfo = new Vector4(demMinY, demScaleSpan, domainSizeM, demGridRes),
+            DstW = (uint)res,
+            DstH = (uint)res,
+            SrcW = (uint)res,
+            SrcH = (uint)res,
+            Stage = 0u,
+            SubSamples = (uint)Math.Max(1, subSamples),
+            IsOuterAlps = isOuterAlps ? 1u : 0u,
+            Reserved = 0u
+        };
+        MemoryMarshal.Write(_leadrPushBytes, in push);
+
+        uint groups = (uint)((res + 7) / 8);
+        long cl = rd.ComputeListBegin();
+        rd.ComputeListBindComputePipeline(cl, _leadrPipeRid);
+        rd.ComputeListBindUniformSet(cl, stage0Set, 0);
+        rd.ComputeListSetPushConstant(cl, _leadrPushBytes, LeadrPushConstantBytes);
+        rd.ComputeListDispatch(cl, groups, groups, 1);
+        rd.ComputeListEnd();
+
+        rd.FreeRid(stage0Set);
+        rd.FreeRid(m1Mip0);
+        rd.FreeRid(m2Mip0);
+
+        DownsampleLeadrMipsOnRenderThread(rd, res, mipCount, m1Rid, m2Rid);
+        if (m1TexRd is not null) m1TexRd.TextureRdRid = m1Rid;
+        if (m2TexRd is not null) m2TexRd.TextureRdRid = m2Rid;
+    }
+
+    private void DownsampleLeadrMipsOnRenderThread(RenderingDevice rd, int baseRes, int mipCount, Rid m1Rid, Rid m2Rid)
+    {
+        if (mipCount <= 1)
+        {
+            return;
+        }
+
+        var m1Views = new Rid[mipCount];
+        var m2Views = new Rid[mipCount];
+        var sets = new Rid[mipCount - 1];
+        for (int m = 0; m < mipCount; m++)
+        {
+            m1Views[m] = rd.TextureCreateSharedFromSlice(new RDTextureView(), m1Rid, 0, (uint)m, 1, RenderingDevice.TextureSliceType.Slice2D);
+            m2Views[m] = rd.TextureCreateSharedFromSlice(new RDTextureView(), m2Rid, 0, (uint)m, 1, RenderingDevice.TextureSliceType.Slice2D);
+        }
+
+        Rid dummyDem = _sionDemRid.IsValid ? _sionDemRid : (_fallbackDem1x1Rid.IsValid ? _fallbackDem1x1Rid : _leadrDummyMaskRid);
+        long cl = rd.ComputeListBegin();
+        rd.ComputeListBindComputePipeline(cl, _leadrPipeRid);
+        for (int m = 1; m < mipCount; m++)
+        {
+            int srcSize = Math.Max(1, baseRes >> (m - 1));
+            int dstSize = Math.Max(1, baseRes >> m);
+            sets[m - 1] = BuildLeadrUniformSet(rd, m1Views[m], m2Views[m], dummyDem, _leadrDummyMaskRid, m1Views[m - 1], m2Views[m - 1]);
+
+            var push = new LeadrBakePush
+            {
+                DemInfo = Vector4.Zero,
+                DstW = (uint)dstSize,
+                DstH = (uint)dstSize,
+                SrcW = (uint)srcSize,
+                SrcH = (uint)srcSize,
+                Stage = 1u,
+                SubSamples = 1u,
+                IsOuterAlps = 0u,
+                Reserved = 0u
+            };
+            MemoryMarshal.Write(_leadrPushBytes, in push);
+
+            uint groups = (uint)((dstSize + 7) / 8);
+            rd.ComputeListBindUniformSet(cl, sets[m - 1], 0);
+            rd.ComputeListSetPushConstant(cl, _leadrPushBytes, LeadrPushConstantBytes);
+            rd.ComputeListDispatch(cl, groups, groups, 1);
+            rd.ComputeListAddBarrier(cl);
+        }
+        rd.ComputeListEnd();
+
+        for (int i = 0; i < sets.Length; i++)
+        {
+            if (sets[i].IsValid) rd.FreeRid(sets[i]);
+        }
+        for (int m = 0; m < mipCount; m++)
+        {
+            if (m1Views[m].IsValid) rd.FreeRid(m1Views[m]);
+            if (m2Views[m].IsValid) rd.FreeRid(m2Views[m]);
         }
     }
 
@@ -2217,6 +2911,29 @@ public partial class TerrainRenderer : Node3D
             rd.FreeRid(_bakeShaderRid);
             _bakeShaderRid = new Rid();
         }
+
+        if (_sionLeadrM1TexRd is not null) _sionLeadrM1TexRd.TextureRdRid = new Rid();
+        if (_sionLeadrM2TexRd is not null) _sionLeadrM2TexRd.TextureRdRid = new Rid();
+        if (_sionLeadrM1Rid.IsValid) { rd.FreeRid(_sionLeadrM1Rid); _sionLeadrM1Rid = new Rid(); }
+        if (_sionLeadrM2Rid.IsValid) { rd.FreeRid(_sionLeadrM2Rid); _sionLeadrM2Rid = new Rid(); }
+
+        if (_outerLeadrM1TexRd is not null) _outerLeadrM1TexRd.TextureRdRid = new Rid();
+        if (_outerLeadrM2TexRd is not null) _outerLeadrM2TexRd.TextureRdRid = new Rid();
+        if (_outerLeadrM1Rid.IsValid) { rd.FreeRid(_outerLeadrM1Rid); _outerLeadrM1Rid = new Rid(); }
+        if (_outerLeadrM2Rid.IsValid) { rd.FreeRid(_outerLeadrM2Rid); _outerLeadrM2Rid = new Rid(); }
+
+        if (_desertLeadrM1TexRd is not null) _desertLeadrM1TexRd.TextureRdRid = new Rid();
+        if (_desertLeadrM2TexRd is not null) _desertLeadrM2TexRd.TextureRdRid = new Rid();
+        if (_desertLeadrM1Rid.IsValid) { rd.FreeRid(_desertLeadrM1Rid); _desertLeadrM1Rid = new Rid(); }
+        if (_desertLeadrM2Rid.IsValid) { rd.FreeRid(_desertLeadrM2Rid); _desertLeadrM2Rid = new Rid(); }
+
+        if (_leadrDummyMaskRid.IsValid) { rd.FreeRid(_leadrDummyMaskRid); _leadrDummyMaskRid = new Rid(); }
+        if (_leadrDummyM2Rid.IsValid) { rd.FreeRid(_leadrDummyM2Rid); _leadrDummyM2Rid = new Rid(); }
+        if (_leadrDummyM1Rid.IsValid) { rd.FreeRid(_leadrDummyM1Rid); _leadrDummyM1Rid = new Rid(); }
+        if (_leadrSamplerRid.IsValid) { rd.FreeRid(_leadrSamplerRid); _leadrSamplerRid = new Rid(); }
+        if (_leadrPipeRid.IsValid) { rd.FreeRid(_leadrPipeRid); _leadrPipeRid = new Rid(); }
+        if (_leadrShaderRid.IsValid) { rd.FreeRid(_leadrShaderRid); _leadrShaderRid = new Rid(); }
+        _leadrRdInitialized = false;
         _rdInitialized = false;
     }
 }

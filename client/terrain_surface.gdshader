@@ -8,6 +8,28 @@ uniform sampler2D outer_dem_tex : filter_linear, repeat_disable;
 uniform sampler2D outer_mask_tex : filter_linear_mipmap, repeat_disable;
 uniform sampler2D delta_height_tex : filter_linear, repeat_disable;
 uniform sampler2D delta_albedo_tex : source_color, filter_linear, repeat_disable;
+uniform sampler2D veg_density_tex : filter_linear_mipmap, repeat_disable;
+
+// Cut 19a-1: 8-layer compressed PBR Texture2DArrays (Dxt5 albedo, RgtcRg/BC5 normal, Dxt5 ORMH)
+uniform sampler2DArray pbr_albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2DArray pbr_normal_tex : filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2DArray pbr_ormh_tex : filter_linear_mipmap_anisotropic, repeat_enable;
+uniform vec3 pbr_layer_means[8];
+uniform float pbr_layer_scales[8];
+
+// Cut 19a-1: Track C RDLD v1 zero-repack LEADR moment pyramids (M1=RG16F, M2=RGBA16F)
+uniform sampler2D leadr_m1_tex : filter_linear_mipmap_anisotropic, repeat_disable;
+uniform sampler2D leadr_m2_tex : filter_linear_mipmap_anisotropic, repeat_disable;
+uniform sampler2D outer_leadr_m1_tex : filter_linear_mipmap_anisotropic, repeat_disable;
+uniform sampler2D outer_leadr_m2_tex : filter_linear_mipmap_anisotropic, repeat_disable;
+uniform float has_leadr = 0.0;
+uniform float has_outer_leadr = 0.0;
+
+// Cut 19a-1: GraphicsSettings.TerrainQuality tier uniforms (0=Medium, 1=High, 2=Ultra)
+uniform float terrain_quality_tier = 1.0;
+uniform float terrain_disp_scale = 1.0;
+uniform float terrain_pom_steps = 4.0;
+uniform float terrain_dual_max_dist = 45.0;
 
 uniform float dem_min_y = 0.0;
 uniform float dem_scale_span = 0.0;
@@ -42,7 +64,7 @@ uniform float use_instance_data = 0.0;
 global uniform vec4 rtd_weather_surface;
 
 varying vec3 v_world_pos;
-varying vec2 v_delta_macro; // x=0 no delta, 1 delta on <=96m leaf (vertex normal has dR/dU), 2 delta on >96m leaf; y=macro_n
+varying vec2 v_delta_macro; // x=0 no delta, 1 delta on <=96m leaf, 2 delta on >96m leaf; y=macro_n
 varying vec3 v_outer_normal;
 
 float hash21(vec2 p) {
@@ -60,21 +82,6 @@ float value_noise(vec2 p) {
 	float c = hash21(i + vec2(0.0, 1.0));
 	float d = hash21(i + vec2(1.0, 1.0));
 	return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-
-vec3 value_noise_deriv2(vec2 p) {
-	vec2 i = floor(p);
-	vec2 f = fract(p);
-	vec2 u = f * f * (3.0 - 2.0 * f);
-	vec2 du = 6.0 * f * (1.0 - f);
-	float a = hash21(i);
-	float b = hash21(i + vec2(1.0, 0.0));
-	float c = hash21(i + vec2(0.0, 1.0));
-	float d = hash21(i + vec2(1.0, 1.0));
-	float k1 = b - a;
-	float k2 = c - a;
-	float k3 = a - b - c + d;
-	return vec3(a + k1 * u.x + k2 * u.y + k3 * u.x * u.y, du * vec2(k1 + k3 * u.y, k2 + k3 * u.x));
 }
 
 float fbm3(vec2 p) {
@@ -123,12 +130,10 @@ void eval_desert_outer(vec2 world_xz, out float out_h, out float out_mesa_w) {
 	float warp = (fbm3(world_xz * 0.0014) - 0.5) * 180.0;
 	float ridge_phase = (rot_p.x + warp) * 0.011;
 	float s_wave = sin(ridge_phase);
-	// Asymmetric windward / slip-face profile
 	float dune_ridge = pow(0.5 + 0.5 * s_wave, 1.65) * 14.5 - 3.0;
 	float dune_amp = 0.55 + 0.65 * value_noise(world_xz * 0.00055 + vec2(4.2, 9.1));
 	float trans_ripple = sin((rot_p.y + warp * 0.35) * 0.032) * 1.8;
 
-	// Sporadic distant ironstone mesa plateaus beyond 1050m
 	vec2 cell = floor(world_xz / 920.0);
 	float cell_h = hash21(cell + vec2(17.3, 41.9));
 	vec2 cell_off = (vec2(hash21(cell + 1.7), hash21(cell + 8.3)) - 0.5) * 320.0;
@@ -187,6 +192,62 @@ float sample_world_height(vec2 world_xz, float has_delta) {
 	return clamp(base_edge_h + outer_disp * w, outer_height_min, outer_height_max);
 }
 
+// Crack-free 0.50m vertex displacement evaluated strictly as a function of (world_xz, cam_xz)
+// and faded to 0.0 by 33.0m (before morph_start = 34.0m) and on roads, pavers, water & combat scars.
+float sample_vertex_disp(vec2 world_xz, vec2 cam_xz, float has_delta) {
+	if (terrain_disp_scale <= 0.001) {
+		return 0.0;
+	}
+	float cam_dist_xz = length(world_xz - cam_xz);
+	if (cam_dist_xz >= 33.0) {
+		return 0.0;
+	}
+
+	float half_arena = map_size * 0.5;
+	float edge_dist = half_arena - max(abs(world_xz.x), abs(world_xz.y));
+	if (edge_dist <= 0.0) {
+		return 0.0;
+	}
+
+	float fade = (1.0 - smoothstep(20.0, 33.0, cam_dist_xz)) * smoothstep(0.0, 8.0, edge_dist);
+	if (fade <= 0.001) {
+		return 0.0;
+	}
+
+	if (is_sion > 0.5) {
+		vec2 world_uv = (clamp(world_xz, vec2(-half_arena), vec2(half_arena)) + half_arena) / map_size;
+		vec4 cls = textureLod(base_mask_tex, world_uv, 0.0);
+		// Strictly 0 on urban pavers/asphalt/roads/buildings (cls.b >= 0.22) and water (cls.a >= 0.10)
+		float urban_excl = 1.0 - smoothstep(0.18, 0.28, cls.b);
+		float water_excl = 1.0 - smoothstep(0.08, 0.20, cls.a);
+		float surf_allow = clamp(cls.r * 1.0 + cls.g * 0.42, 0.0, 1.0) * urban_excl * water_excl;
+		if (has_delta > 0.5 && surf_allow > 0.001) {
+			float d_mask = textureLod(delta_height_tex, to_baked_uv_world(world_xz), 0.0).a;
+			surf_allow *= (1.0 - smoothstep(0.04, 0.14, d_mask));
+		}
+		if (surf_allow <= 0.001) {
+			return 0.0;
+		}
+		float h_rock = textureLod(pbr_ormh_tex, vec3(world_xz / max(0.5, pbr_layer_scales[0]), 0.0), 0.0).a;
+		float h_turf = textureLod(pbr_ormh_tex, vec3(world_xz / max(0.5, pbr_layer_scales[1]), 1.0), 0.0).a;
+		float disp_raw = (mix(h_turf, h_rock, clamp(cls.r * 1.4, 0.0, 1.0)) - 0.5) * 0.14 * terrain_disp_scale;
+		return disp_raw * surf_allow * fade;
+	}
+
+	// Desert: subtle wind-ripple micro-relief outside scorched craters
+	float desert_allow = 0.65;
+	if (has_delta > 0.5) {
+		float d_scorch = textureLod(delta_height_tex, to_baked_uv_world(world_xz), 0.0).b;
+		desert_allow *= (1.0 - smoothstep(0.05, 0.22, d_scorch));
+	}
+	float h_sand = textureLod(pbr_ormh_tex, vec3(world_xz / max(0.5, pbr_layer_scales[7]), 7.0), 0.0).a;
+	return (h_sand - 0.5) * 0.09 * terrain_disp_scale * desert_allow * fade;
+}
+
+float sample_world_height_plus_disp(vec2 world_xz, vec2 cam_xz, float has_delta) {
+	return sample_world_height(world_xz, has_delta) + sample_vertex_disp(world_xz, cam_xz, has_delta);
+}
+
 float resolve_edge_nq(float self_quads, int k) {
 	return k > 0 ? max(1.0, self_quads / exp2(float(k))) : self_quads;
 }
@@ -197,6 +258,7 @@ float sample_edge_snapped_height(
 	float leaf_quads,
 	vec2 uv,
 	vec4 nq_vec,
+	vec2 cam_xz,
 	float has_delta
 ) {
 	if (uv.x < 0.0005 && nq_vec.x < leaf_quads - 0.5) {
@@ -206,8 +268,8 @@ float sample_edge_snapped_height(
 		float u0 = i0 / nq;
 		float u1 = min(1.0, (i0 + 1.0) / nq);
 		return mix(
-			sample_world_height(cur_leaf_origin + vec2(0.0, u0) * cur_leaf_size, has_delta),
-			sample_world_height(cur_leaf_origin + vec2(0.0, u1) * cur_leaf_size, has_delta),
+			sample_world_height_plus_disp(cur_leaf_origin + vec2(0.0, u0) * cur_leaf_size, cam_xz, has_delta),
+			sample_world_height_plus_disp(cur_leaf_origin + vec2(0.0, u1) * cur_leaf_size, cam_xz, has_delta),
 			t - i0
 		);
 	}
@@ -218,8 +280,8 @@ float sample_edge_snapped_height(
 		float u0 = i0 / nq;
 		float u1 = min(1.0, (i0 + 1.0) / nq);
 		return mix(
-			sample_world_height(cur_leaf_origin + vec2(1.0, u0) * cur_leaf_size, has_delta),
-			sample_world_height(cur_leaf_origin + vec2(1.0, u1) * cur_leaf_size, has_delta),
+			sample_world_height_plus_disp(cur_leaf_origin + vec2(1.0, u0) * cur_leaf_size, cam_xz, has_delta),
+			sample_world_height_plus_disp(cur_leaf_origin + vec2(1.0, u1) * cur_leaf_size, cam_xz, has_delta),
 			t - i0
 		);
 	}
@@ -230,8 +292,8 @@ float sample_edge_snapped_height(
 		float u0 = i0 / nq;
 		float u1 = min(1.0, (i0 + 1.0) / nq);
 		return mix(
-			sample_world_height(cur_leaf_origin + vec2(u0, 0.0) * cur_leaf_size, has_delta),
-			sample_world_height(cur_leaf_origin + vec2(u1, 0.0) * cur_leaf_size, has_delta),
+			sample_world_height_plus_disp(cur_leaf_origin + vec2(u0, 0.0) * cur_leaf_size, cam_xz, has_delta),
+			sample_world_height_plus_disp(cur_leaf_origin + vec2(u1, 0.0) * cur_leaf_size, cam_xz, has_delta),
 			t - i0
 		);
 	}
@@ -242,12 +304,102 @@ float sample_edge_snapped_height(
 		float u0 = i0 / nq;
 		float u1 = min(1.0, (i0 + 1.0) / nq);
 		return mix(
-			sample_world_height(cur_leaf_origin + vec2(u0, 1.0) * cur_leaf_size, has_delta),
-			sample_world_height(cur_leaf_origin + vec2(u1, 1.0) * cur_leaf_size, has_delta),
+			sample_world_height_plus_disp(cur_leaf_origin + vec2(u0, 1.0) * cur_leaf_size, cam_xz, has_delta),
+			sample_world_height_plus_disp(cur_leaf_origin + vec2(u1, 1.0) * cur_leaf_size, cam_xz, has_delta),
 			t - i0
 		);
 	}
-	return sample_world_height(cur_leaf_origin + uv * cur_leaf_size, has_delta);
+	return sample_world_height_plus_disp(cur_leaf_origin + uv * cur_leaf_size, cam_xz, has_delta);
+}
+
+// Reconstruct world-space normal from OpenGL tangent-space normal (nx, ny) sampled via BC5 RgtcRg
+// Empirical convention verified against baked PolyHaven nor_gl: nx ~ -dh/du, ny ~ +dh/dv.
+vec3 apply_xz_tangent_normal(vec3 wn, vec2 n_rg, float strength) {
+	vec2 xy = (n_rg * 2.0 - 1.0) * strength;
+	float z = sqrt(max(0.06, 1.0 - clamp(dot(xy, xy), 0.0, 0.94)));
+	vec3 t = normalize(vec3(1.0, 0.0, 0.0) - wn * wn.x);
+	vec3 b_neg_v = normalize(cross(wn, t)); // points along -Z on horizontal ground
+	return normalize(t * xy.x + b_neg_v * xy.y + wn * z);
+}
+
+vec3 apply_side_tangent_normal(vec3 wn, vec2 n_rg, float strength) {
+	vec2 xy = (n_rg * 2.0 - 1.0) * strength;
+	float z = sqrt(max(0.06, 1.0 - clamp(dot(xy, xy), 0.0, 0.94)));
+	vec3 u_axis = (abs(wn.x) > abs(wn.z)) ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+	vec3 t = normalize(u_axis - wn * dot(u_axis, wn));
+	vec3 b_up = normalize(vec3(0.0, 1.0, 0.0) - wn * wn.y);
+	return normalize(t * xy.x + b_up * xy.y + wn * z);
+}
+
+void sample_pbr_layer_planar(
+	int layer,
+	vec2 uv_xz,
+	vec2 ddx_xz,
+	vec2 ddy_xz,
+	float dual_w,
+	out vec3 out_alb,
+	out vec2 out_n_rg,
+	out vec4 out_ormh
+) {
+	float fl = float(layer);
+	out_alb = textureGrad(pbr_albedo_tex, vec3(uv_xz, fl), ddx_xz, ddy_xz).rgb;
+	out_n_rg = textureGrad(pbr_normal_tex, vec3(uv_xz, fl), ddx_xz, ddy_xz).xy;
+	out_ormh = textureGrad(pbr_ormh_tex, vec3(uv_xz, fl), ddx_xz, ddy_xz);
+
+	if (dual_w > 0.02) {
+		const mat2 ROT2 = mat2(vec2(0.8, -0.6), vec2(0.6, 0.8));
+		vec2 uv2 = ROT2 * (uv_xz * 0.27) + vec2(0.37, 0.71);
+		vec2 ddx2 = ROT2 * (ddx_xz * 0.27);
+		vec2 ddy2 = ROT2 * (ddy_xz * 0.27);
+		float bw = 0.36 * dual_w;
+		out_alb = mix(out_alb, textureGrad(pbr_albedo_tex, vec3(uv2, fl), ddx2, ddy2).rgb, bw);
+		out_n_rg = mix(out_n_rg, textureGrad(pbr_normal_tex, vec3(uv2, fl), ddx2, ddy2).xy, bw * 0.60);
+	}
+}
+
+void sample_pbr_layer_biplanar(
+	int layer,
+	vec2 uv_xz,
+	vec2 ddx_xz,
+	vec2 ddy_xz,
+	vec2 uv_side,
+	vec2 ddx_side,
+	vec2 ddy_side,
+	float side_w,
+	float dual_w,
+	vec3 wn,
+	out vec3 out_alb,
+	out vec3 out_wn,
+	out vec4 out_ormh
+) {
+	// On steep vertical faces (>92% side), avoid redundant XZ planar taps completely
+	if (side_w > 0.92) {
+		float fl = float(layer);
+		out_alb = textureGrad(pbr_albedo_tex, vec3(uv_side, fl), ddx_side, ddy_side).rgb;
+		vec2 s_n_rg = textureGrad(pbr_normal_tex, vec3(uv_side, fl), ddx_side, ddy_side).xy;
+		out_ormh = textureGrad(pbr_ormh_tex, vec3(uv_side, fl), ddx_side, ddy_side);
+		out_wn = apply_side_tangent_normal(wn, s_n_rg, 1.0);
+		return;
+	}
+
+	vec2 n_rg_top;
+	// Skip planar dual-octave when strongly blended with vertical side tap (already breaks tiling)
+	float eff_dual = dual_w * (1.0 - smoothstep(0.20, 0.55, side_w));
+	sample_pbr_layer_planar(layer, uv_xz, ddx_xz, ddy_xz, eff_dual, out_alb, n_rg_top, out_ormh);
+	vec3 wn_top = apply_xz_tangent_normal(wn, n_rg_top, 1.0);
+
+	if (side_w > 0.08) {
+		float fl = float(layer);
+		vec3 s_alb = textureGrad(pbr_albedo_tex, vec3(uv_side, fl), ddx_side, ddy_side).rgb;
+		vec2 s_n_rg = textureGrad(pbr_normal_tex, vec3(uv_side, fl), ddx_side, ddy_side).xy;
+		vec4 s_ormh = textureGrad(pbr_ormh_tex, vec3(uv_side, fl), ddx_side, ddy_side);
+		vec3 wn_side = apply_side_tangent_normal(wn, s_n_rg, 1.0);
+		out_alb = mix(out_alb, s_alb, side_w);
+		out_ormh = mix(out_ormh, s_ormh, side_w);
+		out_wn = normalize(mix(wn_top, wn_side, side_w));
+	} else {
+		out_wn = wn_top;
+	}
 }
 
 void vertex() {
@@ -284,10 +436,11 @@ void vertex() {
 	}
 
 	vec2 use_uv = UV;
+	vec2 cam_xz = CAMERA_POSITION_WORLD.xz;
 	if (morph_inv_range > 1e-6) {
 		float interior_mask = step(0.001, UV.x) * step(UV.x, 0.999) * step(0.001, UV.y) * step(UV.y, 0.999);
 		vec2 raw_xz = cur_leaf_origin + UV * cur_leaf_size;
-		float cam_dist_xz = length(raw_xz - CAMERA_POSITION_WORLD.xz);
+		float cam_dist_xz = length(raw_xz - cam_xz);
 		float morph_t = clamp((cam_dist_xz - morph_start) * morph_inv_range, 0.0, 1.0) * interior_mask;
 		vec2 grid_idx = floor(UV * leaf_quads + 0.5);
 		vec2 odd_mask = mod(grid_idx, 2.0);
@@ -296,7 +449,7 @@ void vertex() {
 		VERTEX.z = use_uv.y - 0.5;
 	}
 
-	float h = sample_edge_snapped_height(cur_leaf_origin, cur_leaf_size, leaf_quads, use_uv, nq_vec, has_delta);
+	float h = sample_edge_snapped_height(cur_leaf_origin, cur_leaf_size, leaf_quads, use_uv, nq_vec, cam_xz, has_delta);
 	VERTEX.y += h;
 	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	float half_arena = map_size * 0.5;
@@ -306,6 +459,7 @@ void vertex() {
 	float delta_code = (has_delta > 0.5) ? ((cur_leaf_size > 96.5) ? 2.0 : 1.0) : 0.0;
 	v_delta_macro = vec2(delta_code, macro_v);
 
+	// Compute v_outer_normal strictly from DEM + delta_h (without micro displacement)
 	v_outer_normal = vec3(0.0, 1.0, 0.0);
 	if (is_sion > 0.5) {
 		float v_bdist = length(max(abs(v_world_pos.xz) - vec2(half_arena), vec2(0.0)));
@@ -331,23 +485,17 @@ void vertex() {
 			float max_idx = dem_grid_res - 1.0;
 			vec2 dem_uv = ((clamp(v_world_pos.xz, vec2(-half_arena), vec2(half_arena)) + half_arena) / map_size * max_idx + 0.5) / dem_grid_res;
 			float dem_step = (inner_step / map_size * max_idx) / dem_grid_res;
+			float bC = textureLod(base_dem_tex, dem_uv, 0.0).r * dem_scale_span;
 			float bR = textureLod(base_dem_tex, dem_uv + vec2(dem_step, 0.0), 0.0).r * dem_scale_span;
 			float bU = textureLod(base_dem_tex, dem_uv + vec2(0.0, dem_step), 0.0).r * dem_scale_span;
 			if (has_delta > 0.5 && cur_leaf_size <= 96.5) {
 				float e_dist = half_arena - max(abs(v_world_pos.x), abs(v_world_pos.z));
 				float taper = smoothstep(0.0, 8.0, e_dist);
-				// On border vertices, sample un-snapped bC+dC so 2:1 edge-snap linear interpolation never spikes the normal
-				float hC = h - dem_min_y;
-				if (use_uv.x < 0.0005 || use_uv.x > 0.9995 || use_uv.y < 0.0005 || use_uv.y > 0.9995) {
-					float bC_e = textureLod(base_dem_tex, dem_uv, 0.0).r * dem_scale_span;
-					float dC_e = textureLod(delta_height_tex, to_baked_uv_world(v_world_pos.xz), 0.0).r * taper;
-					hC = bC_e + dC_e;
-				}
+				float dC = textureLod(delta_height_tex, to_baked_uv_world(v_world_pos.xz), 0.0).r * taper;
 				float dR = textureLod(delta_height_tex, to_baked_uv_world(v_world_pos.xz + vec2(inner_step, 0.0)), 0.0).r * taper;
 				float dU = textureLod(delta_height_tex, to_baked_uv_world(v_world_pos.xz + vec2(0.0, inner_step)), 0.0).r * taper;
-				v_outer_normal = normalize(vec3(hC - (bR + dR), inner_step, hC - (bU + dU)));
+				v_outer_normal = normalize(vec3((bC + dC) - (bR + dR), inner_step, (bC + dC) - (bU + dU)));
 			} else {
-				float bC = textureLod(base_dem_tex, dem_uv, 0.0).r * dem_scale_span;
 				v_outer_normal = normalize(vec3(bC - bR, inner_step, bC - bU));
 			}
 		}
@@ -360,12 +508,23 @@ void fragment() {
 	float macro_n = v_delta_macro.y;
 	vec3 wp = v_world_pos;
 
+	// Pre-branch screen-space derivatives for divergence-free textureGrad sampling
+	vec2 dpx_xz = dFdx(wp.xz);
+	vec2 dpy_xz = dFdy(wp.xz);
+	vec2 wp_side_zy = vec2(wp.z, -wp.y);
+	vec2 dpx_zy = dFdx(wp_side_zy);
+	vec2 dpy_zy = dFdy(wp_side_zy);
+	vec2 wp_side_xy = vec2(wp.x, -wp.y);
+	vec2 dpx_xy = dFdx(wp_side_xy);
+	vec2 dpy_xy = dFdy(wp_side_xy);
+
 	float half_arena = map_size * 0.5;
 	float border_dist = length(max(abs(wp.xz) - vec2(half_arena), vec2(0.0)));
 
 	vec3 cam_d = CAMERA_POSITION_WORLD - wp;
 	float dist2 = dot(cam_d, cam_d);
 	float cam_dist = sqrt(dist2);
+	vec3 view_dir = cam_d / max(1e-4, cam_dist);
 
 	vec2 baked_uv = has_delta > 0.5 ? to_baked_uv_world(wp.xz) : vec2(0.5);
 	vec4 mat = has_delta > 0.5 ? textureLod(delta_height_tex, baked_uv, 0.0) : vec4(0.0, 0.88, 0.0, 0.0);
@@ -376,7 +535,7 @@ void fragment() {
 		? textureLod(delta_albedo_tex, baked_uv, 0.0).rgb
 		: vec3(0.434, 0.214, 0.078);
 
-	// World-space normal (96m sub-leaves bake exact 0.5m DEM+delta normal in vertex(); only coarser >96m scarred tiles add fragment d_grad)
+	// Base macro world-space normal
 	vec3 world_normal;
 	if (is_sion > 0.5) {
 		world_normal = normalize(v_outer_normal);
@@ -424,20 +583,38 @@ void fragment() {
 		}
 	}
 
+	vec3 base_macro_wn = world_normal;
+	bool tier_high = terrain_quality_tier >= 0.5;
+	float dual_w = (tier_high && terrain_dual_max_dist > 1.0)
+		? (1.0 - smoothstep(terrain_dual_max_dist * 0.65, terrain_dual_max_dist, cam_dist))
+		: 0.0;
+
 	vec3 view_normal;
 	vec3 alb;
 	float rough = clamp(mat.g, 0.35, 1.0);
 	float spec = 0.40;
 	float metal = 0.02;
+	float pbr_ao = 1.0;
+	float leadr_ao = 1.0;
+	float pbr_h_out = 0.5;
+	float veg_canopy_w = 0.0;
+	float dense_forest_out = 0.0;
+	float rock_ao_boost = 0.0;
 	vec3 emissive_add = vec3(0.0);
 	float water_mask = 0.0;
 
 	if (is_sion > 0.5) {
 		vec3 inner_alb = vec3(0.0);
+		vec3 inner_wn = world_normal;
 		float inner_rough = 0.85;
 		float inner_spec = 0.40;
 		float inner_metal = 0.02;
 		float inner_water = 0.0;
+		float inner_ao = 1.0;
+		float inner_leadr_ao = 1.0;
+		float inner_veg_canopy = 0.0;
+		float inner_dense_forest = 0.0;
+		float inner_rock_w = 0.0;
 		float water_w = 0.0;
 
 		if (border_dist < 140.0 || has_outer_dem <= 0.5) {
@@ -445,115 +622,201 @@ void fragment() {
 			vec2 world_uv = (clamped_xz + half_arena) / map_size;
 			vec3 base_col = texture(base_surface_tex, world_uv).rgb;
 			vec4 cls = texture(base_mask_tex, world_uv);
-			inner_alb = mix(base_col, delta_alb, delta_mask);
+			vec4 veg_d = texture(veg_density_tex, world_uv);
 
 			water_w = smoothstep(0.28, 0.68, cls.a);
-			float land_sum = max(0.001, cls.r + cls.g + cls.b);
-			float w_rock = cls.r / land_sum;
-			float w_grass = cls.g / land_sum;
-			float w_asph = cls.b / land_sum;
-
 			float is_paver = 0.0;
 			float is_asphalt = 0.0;
 			if (cls.b >= 0.30) {
 				is_asphalt = smoothstep(0.68, 0.78, cls.b);
 				if (cls.b < 0.72 && cls.g < 0.15) {
-					is_paver = clamp(smoothstep(0.28, 0.36, cls.b) * (1.0 - smoothstep(0.68, 0.76, cls.b)) * (1.0 - smoothstep(0.10, 0.18, cls.g)), 0.0, 1.0);
+					is_paver = clamp(
+						smoothstep(0.28, 0.36, cls.b) *
+						(1.0 - smoothstep(0.68, 0.76, cls.b)) *
+						(1.0 - smoothstep(0.10, 0.18, cls.g)),
+						0.0,
+						1.0
+					);
 				}
+			}
+
+			// Inner LEADR slope-moment evaluation (Track C RDLD v1 LiDAR or DEM fallback)
+			// Live combat scars (delta_mask > 0.08) retain full normal authority over static LEADR.
+			float inner_slope_var = 0.0;
+			if (has_leadr > 0.5 && border_dist <= 140.0) {
+				vec2 m1 = texture(leadr_m1_tex, world_uv).xy;
+				vec4 m2 = texture(leadr_m2_tex, world_uv);
+				float valid_g = clamp(m2.w, 0.0, 1.0);
+				if (valid_g > 0.02) {
+					vec3 n_leadr = normalize(vec3(-m1.x, 1.0, -m1.y));
+					float vx = max(0.0, m2.x - m1.x * m1.x);
+					float vy = max(0.0, m2.y - m1.y * m1.y);
+					inner_slope_var = (vx + vy) * valid_g;
+					float scar_keep = 1.0 - smoothstep(0.06, 0.16, delta_mask);
+					float leadr_n_w = valid_g * scar_keep * (1.0 - water_w) * (1.0 - is_asphalt * 0.85)
+						* smoothstep(18.0, 75.0, cam_dist);
+					inner_wn = normalize(mix(inner_wn, n_leadr, leadr_n_w * 0.85));
+					inner_leadr_ao = 1.0 / (1.0 + 0.72 * sqrt(inner_slope_var) * (1.0 - water_w) * scar_keep);
+				}
+			}
+
+			// Compute 4 active biome weights: x=cliff(0), y=turf(1), z=scree/rubble(2), w=urban(3/4)/shingle(5)
+			float w_rock = clamp(
+				max(cls.r, smoothstep(0.20, 0.44, 1.0 - inner_wn.y) * (1.0 - is_paver - is_asphalt)),
+				0.0,
+				1.0
+			);
+			float w_rubble = clamp(delta_mask * (1.0 - crater_w * 0.35), 0.0, 1.0);
+			float w_shingle = clamp(smoothstep(0.05, 0.42, cls.a) * (1.0 - water_w), 0.0, 1.0);
+			float w_urban = clamp(max(is_asphalt, is_paver), 0.0, 1.0);
+			float w_slot3 = max(w_urban, w_shingle);
+			int layer3 = (w_urban >= w_shingle) ? ((is_asphalt >= is_paver) ? 4 : 3) : 5;
+			float w_turf = clamp(cls.g * (1.0 - w_rock * 0.85) * (1.0 - w_rubble * 0.85) * (1.0 - w_urban * 0.85), 0.0, 1.0);
+
+			vec4 w4 = vec4(w_rock, w_turf, w_rubble, w_slot3);
+			float w_sum = w4.x + w4.y + w4.z + w4.w;
+			if (w_sum < 0.005) {
+				// Fallback to turf/cliff neutral mix on unmasked apron pixels
+				w4 = vec4(0.35, 0.65, 0.0, 0.0);
+			} else {
+				w4 /= w_sum;
+			}
+
+			// Close-up Parallax Occlusion Mapping (High=4 steps <14m, Ultra=10 steps <22m) on high-relief surfaces
+			vec2 pom_uv_offset_m = vec2(0.0);
+			float pom_max_dist = (terrain_quality_tier > 1.5) ? 22.0 : 14.0;
+			float pom_surf_w = w4.x + w4.z + ((layer3 == 3 || layer3 == 5) ? w4.w * 0.8 : 0.0);
+			if (terrain_pom_steps > 0.5 && cam_dist < pom_max_dist && pom_surf_w > 0.35 && water_w < 0.5 && border_dist <= 0.0) {
+				float pom_fade = (1.0 - smoothstep(pom_max_dist * 0.55, pom_max_dist, cam_dist)) * clamp(pom_surf_w, 0.0, 1.0);
+				int pom_layer = (w4.z > w4.x && w4.z > 0.25) ? 2 : ((w4.x >= 0.25) ? 0 : layer3);
+				float pom_scale = max(0.5, pbr_layer_scales[pom_layer]);
+				vec3 t_pom = normalize(vec3(1.0, 0.0, 0.0) - inner_wn * inner_wn.x);
+				vec3 b_pom = normalize(cross(t_pom, inner_wn)); // +Z aligned
+				float v_dot_n = max(0.32, dot(view_dir, inner_wn));
+				vec2 ray_m = vec2(dot(view_dir, t_pom), dot(view_dir, b_pom)) / v_dot_n * (0.032 * pom_fade);
+				int steps = int(clamp(terrain_pom_steps, 1.0, 10.0));
+				float step_h = 1.0 / float(steps);
+				vec2 step_uv = (ray_m / pom_scale) * step_h;
+				vec2 cur_uv = wp.xz / pom_scale;
+				float cur_layer_h = 1.0;
+				float sampled_h = textureLod(pbr_ormh_tex, vec3(cur_uv, float(pom_layer)), 0.0).a;
+				float prev_h = sampled_h;
+				for (int s = 0; s < 10; s++) {
+					if (s >= steps || cur_layer_h <= sampled_h) {
+						break;
+					}
+					prev_h = sampled_h;
+					cur_uv -= step_uv;
+					cur_layer_h -= step_h;
+					sampled_h = textureLod(pbr_ormh_tex, vec3(cur_uv, float(pom_layer)), 0.0).a;
+				}
+				float after_d = sampled_h - cur_layer_h;
+				float before_d = prev_h - (cur_layer_h + step_h);
+				float interp_w = clamp(after_d / max(1e-4, after_d - before_d), 0.0, 1.0);
+				vec2 final_uv = cur_uv + step_uv * interp_w;
+				pom_uv_offset_m = (final_uv * pom_scale) - wp.xz;
+			}
+
+			vec2 sample_xz = wp.xz + pom_uv_offset_m;
+			bool use_zy_side = abs(inner_wn.x) > abs(inner_wn.z);
+			vec2 side_pos = use_zy_side ? wp_side_zy : wp_side_xy;
+			vec2 dpx_s = use_zy_side ? dpx_zy : dpx_xy;
+			vec2 dpy_s = use_zy_side ? dpy_zy : dpy_xy;
+			float side_w = (tier_high && inner_wn.y < 0.88) ? smoothstep(0.88, 0.56, inner_wn.y) : 0.0;
+
+			// Sample active layers (prune < 0.06 & restrict dual-octave to dominant layer >= 0.45 for GTX 1070 60+ FPS)
+			vec3 alb0 = pbr_layer_means[0]; vec3 wn0 = inner_wn; vec4 ormh0 = vec4(1.0, 0.84, 0.42, 0.5);
+			vec3 alb1 = pbr_layer_means[1]; vec3 wn1 = inner_wn; vec4 ormh1 = vec4(1.0, 0.84, 0.34, 0.5);
+			vec3 alb2 = pbr_layer_means[2]; vec3 wn2 = inner_wn; vec4 ormh2 = vec4(1.0, 0.85, 0.40, 0.5);
+			vec3 alb3 = pbr_layer_means[layer3]; vec3 wn3 = inner_wn; vec4 ormh3 = vec4(1.0, 0.76, 0.46, 0.5);
+
+			if (w4.x > 0.06) {
+				float sc = max(0.5, pbr_layer_scales[0]);
+				float d0 = (w4.x >= 0.45) ? dual_w : 0.0;
+				sample_pbr_layer_biplanar(0, sample_xz / sc, dpx_xz / sc, dpy_xz / sc, side_pos / sc, dpx_s / sc, dpy_s / sc, side_w, d0, inner_wn, alb0, wn0, ormh0);
+			}
+			if (w4.y > 0.06) {
+				float sc = max(0.5, pbr_layer_scales[1]);
+				float d1 = (w4.y >= 0.45) ? dual_w : 0.0;
+				vec2 n_rg;
+				sample_pbr_layer_planar(1, sample_xz / sc, dpx_xz / sc, dpy_xz / sc, d1, alb1, n_rg, ormh1);
+				wn1 = apply_xz_tangent_normal(inner_wn, n_rg, 0.95);
+			}
+			if (w4.z > 0.06) {
+				float sc = max(0.5, pbr_layer_scales[2]);
+				float d2 = (w4.z >= 0.45) ? dual_w : 0.0;
+				sample_pbr_layer_biplanar(2, sample_xz / sc, dpx_xz / sc, dpy_xz / sc, side_pos / sc, dpx_s / sc, dpy_s / sc, side_w * 0.85, d2, inner_wn, alb2, wn2, ormh2);
+			}
+			if (w4.w > 0.06) {
+				float sc = max(0.5, pbr_layer_scales[layer3]);
+				float d3 = (w4.w >= 0.45) ? dual_w * (layer3 == 4 ? 0.5 : 1.0) : 0.0;
+				vec2 n_rg;
+				sample_pbr_layer_planar(layer3, sample_xz / sc, dpx_xz / sc, dpy_xz / sc, d3, alb3, n_rg, ormh3);
+				wn3 = apply_xz_tangent_normal(inner_wn, n_rg, (layer3 == 4) ? 0.75 : 1.0);
+			}
+
+			// MaskyMix height-contrast blend across top-4 active layers
+			const float HB_DEPTH = 0.22;
+			vec4 h4 = vec4(ormh0.a, ormh1.a, ormh2.a, ormh3.a);
+			vec4 active_mask = step(vec4(0.06), w4);
+			vec4 h_score = w4 + h4 * active_mask * 0.65;
+			float h_max = max(max(h_score.x, h_score.y), max(h_score.z, h_score.w)) - HB_DEPTH;
+			vec4 hb = max(h_score - vec4(h_max), vec4(0.0)) * w4;
+			hb /= max(1e-5, hb.x + hb.y + hb.z + hb.w);
+
+			vec3 pbr_alb = alb0 * hb.x + alb1 * hb.y + alb2 * hb.z + alb3 * hb.w;
+			vec3 pbr_mean = pbr_layer_means[0] * hb.x + pbr_layer_means[1] * hb.y + pbr_layer_means[2] * hb.z + pbr_layer_means[layer3] * hb.w;
+			vec4 pbr_ormh = ormh0 * hb.x + ormh1 * hb.y + ormh2 * hb.z + ormh3 * hb.w;
+			vec3 pbr_wn = normalize(wn0 * hb.x + wn1 * hb.y + wn2 * hb.z + wn3 * hb.w);
+
+			// Fade high-frequency PBR normal cleanly into LEADR beyond 140m to prevent distant aliasing
+			float pbr_n_fade = 1.0 - smoothstep(95.0, 240.0, cam_dist);
+			inner_wn = normalize(mix(inner_wn, pbr_wn, clamp(pbr_n_fade * (1.0 - water_w), 0.18, 1.0)));
+
+			// Macro aerial base_surface_tex preservation using luminance-anchored detail ratio
+			// (prevents magenta/blue channel blow-up when dividing by dark turf blue channel 0.036)
+			float pbr_lum = dot(pbr_alb, vec3(0.2126, 0.7152, 0.0722));
+			float mean_lum = max(0.035, dot(pbr_mean, vec3(0.2126, 0.7152, 0.0722)));
+			float lum_ratio = clamp(pbr_lum / mean_lum, 0.42, 1.85);
+			vec3 rgb_ratio = clamp(pbr_alb / max(pbr_mean, vec3(0.065)), vec3(0.70), vec3(1.38));
+			vec3 detail_ratio = mix(vec3(lum_ratio), rgb_ratio, 0.22);
+			float urban_direct = (layer3 == 5) ? 0.42 : 0.22;
+			float direct_pbr_w = clamp(hb.x * 0.68 + hb.y * 0.34 + hb.z * 0.68 + hb.w * urban_direct, 0.0, 0.78);
+			inner_alb = mix(base_col * detail_ratio, pbr_alb, direct_pbr_w);
+
+			// Root-mat humic soil tinting in turf height lows + LiDAR woodland duff
+			if (hb.y > 0.15 && is_paver < 0.25 && is_asphalt < 0.25) {
+				float root_w = smoothstep(0.42, 0.10, pbr_ormh.a) * hb.y * 0.65;
+				float duff_w = (veg_d.a > 0.5) ? clamp((veg_d.r * 0.45 + veg_d.b * 0.55) * hb.y * 0.35, 0.0, 0.38) : 0.0;
+				inner_alb = mix(inner_alb, vec3(0.036, 0.030, 0.018), clamp(root_w + duff_w, 0.0, 0.72));
+			}
+
+			// Combat craters, tracks & rubble mounds modulated by Layer 2 scree photogrammetry
+			if (delta_mask > 0.002) {
+				vec3 scree_ratio = clamp(alb2 / max(pbr_layer_means[2], vec3(0.04)), vec3(0.55), vec3(1.55));
+				vec3 scarred_alb = delta_alb * scree_ratio;
+				inner_alb = mix(inner_alb, scarred_alb, delta_mask);
 			}
 
 			float macro_fade = (border_dist <= 0.0) ? (1.0 - smoothstep(55.0, 80.0, cam_dist)) : 0.0;
-			float macro = (macro_n - 0.5) * 0.12 * macro_fade;
-			float base_land_rgh = w_rock * 0.84 + w_grass * 0.82 + w_asph * mix(0.72, 0.79, is_paver);
-			float land_rgh = base_land_rgh;
+			float macro = (macro_n - 0.5) * 0.10 * macro_fade;
+			inner_alb = clamp(inner_alb * (1.0 + macro), 0.0, 1.0) * (1.0 - 0.34 * scorch);
 
-			// Single-call-site ALU analytic micro-normals: steep Valais cliffs up to 85m, rubble up to 31m, flat turf/pavers/asphalt up to 20m
-			if (dist2 < 7225.0 && water_w < 0.98 && border_dist <= 0.0) {
-				float cliff_rock_w = clamp(
-					max(w_rock, smoothstep(0.20, 0.44, 1.0 - world_normal.y) * (1.0 - is_paver - is_asphalt)),
-					0.0,
-					1.0
-				);
-
-				int mat_mode = 0;
-				vec2 n_coord = wp.xz * 3.2 + vec2(6.4, 2.9);
-				float rock_thresh = (dist2 < 1225.0) ? 0.22 : 0.38;
-				if (delta_mask > 0.15 && dist2 < 961.0) {
-					mat_mode = 1;
-					n_coord = wp.xz * 3.8 + vec2(4.2, 9.7);
-				} else if (cliff_rock_w > rock_thresh) {
-					mat_mode = 2;
-					n_coord = (wp.xz + vec2(wp.y * 0.70, wp.y * 0.50)) * 3.1 + vec2(7.3, 12.1);
-				} else if (dist2 < 400.0) {
-					if (is_paver > 0.30) {
-						mat_mode = 3;
-						n_coord = wp.xz * 11.0 + vec2(9.2, 4.1);
-					} else if (w_asph * is_asphalt > 0.30) {
-						mat_mode = 4;
-						n_coord = wp.xz * 14.0 + vec2(3.7, 14.2);
-					} else if (w_grass > 0.20) {
-						mat_mode = 5;
-					}
-				}
-
-				if (mat_mode > 0) {
-					vec3 nd = value_noise_deriv2(n_coord);
-					if (mat_mode <= 2) {
-						float r = 2.0 * nd.x - 1.0;
-						nd = vec3(1.0 - r * r, (-4.0 * r) * nd.yz);
-					}
-
-					vec3 grad_h = vec3(0.0);
-					if (mat_mode == 1) {
-						float rubble_fade = 1.0 - smoothstep(14.0, 31.0, cam_dist);
-						float dw = smoothstep(0.15, 0.45, delta_mask) * rubble_fade;
-						grad_h = vec3(nd.y, 0.0, nd.z) * (0.34 * dw);
-						inner_alb = clamp(inner_alb * mix(1.0, mix(0.84, 1.14, nd.x), dw), 0.0, 1.0);
-						land_rgh = mix(land_rgh, mix(0.97, 0.78, nd.x), dw);
-					} else if (mat_mode == 2) {
-						float cliff_fade = 1.0 - smoothstep(45.0, 85.0, cam_dist);
-						float strat_phase = (wp.y * 1.35 + wp.x * 0.18 + wp.z * 0.11) * 3.14159 + nd.x * 1.55;
-						float strat_v = 0.5 + 0.5 * sin(strat_phase);
-						vec3 strat_grad = (0.5 * cos(strat_phase)) * (vec3(0.18, 1.35, 0.11) * 0.45);
-						float rw = smoothstep(0.22, 0.52, cliff_rock_w) * cliff_fade;
-						grad_h = (vec3(nd.y, 0.70 * nd.y + 0.50 * nd.z, nd.z) * 0.62 + strat_grad * 0.42) * (0.30 * rw);
-						float rock_tone = clamp(nd.x * 0.68 + strat_v * 0.32, 0.0, 1.0);
-						inner_alb = clamp(inner_alb * mix(1.0, mix(0.76, 1.10, rock_tone), rw), 0.0, 1.0);
-						land_rgh = mix(land_rgh, mix(0.94, 0.78, rock_tone), rw);
-					} else if (mat_mode == 3) {
-						float flat_fade = 1.0 - smoothstep(10.0, 20.0, cam_dist);
-						vec2 p_cell = fract(wp.xz / 0.65);
-						float p_seam = 1.0 - smoothstep(0.0, 0.055, min(min(p_cell.x, 1.0 - p_cell.x), min(p_cell.y, 1.0 - p_cell.y)));
-						float dbx = (p_cell.x < 0.055) ? 1.0 : ((p_cell.x > 0.945) ? -1.0 : 0.0);
-						float dbz = (p_cell.y < 0.055) ? 1.0 : ((p_cell.y > 0.945) ? -1.0 : 0.0);
-						float pw = is_paver * flat_fade;
-						grad_h = vec3(dbx * p_seam * 0.35 + nd.y * 0.09, 0.0, dbz * p_seam * 0.35 + nd.z * 0.09) * (0.20 * pw);
-						inner_alb = clamp(inner_alb * mix(1.0, mix(0.92, 1.08, nd.x) * mix(1.0, 0.87, p_seam), pw), 0.0, 1.0);
-						land_rgh = mix(land_rgh, mix(0.76, 0.88, p_seam), pw * 0.6);
-					} else if (mat_mode == 4) {
-						float flat_fade = 1.0 - smoothstep(10.0, 20.0, cam_dist);
-						float aw = w_asph * is_asphalt * flat_fade;
-						grad_h = vec3(nd.y, 0.0, nd.z) * (0.06 * aw);
-						inner_alb = clamp(inner_alb * mix(1.0, mix(0.93, 1.07, nd.x), aw), 0.0, 1.0);
-						land_rgh = mix(land_rgh, 0.52, smoothstep(0.60, 0.82, macro_n) * 0.50 * w_asph * is_asphalt);
-					} else {
-						float flat_fade = 1.0 - smoothstep(10.0, 20.0, cam_dist);
-						float gw = w_grass * flat_fade;
-						grad_h = vec3(nd.y, 0.0, nd.z) * (0.14 * gw);
-						inner_alb = clamp(inner_alb * mix(1.0, mix(0.90, 1.10, nd.x), gw * 0.75), 0.0, 1.0);
-						land_rgh = mix(land_rgh, clamp(base_land_rgh + (nd.x - 0.5) * 0.14, 0.70, 0.94), gw);
-					}
-
-					vec3 surf_grad = grad_h - world_normal * dot(world_normal, grad_h);
-					world_normal = normalize(world_normal - surf_grad);
-				}
+			// LEADR roughness broadening (prevents distant specular sparkle on rough cliffs/scree)
+			float land_rgh = pbr_ormh.g;
+			if (inner_slope_var > 1e-4) {
+				land_rgh = sqrt(clamp(land_rgh * land_rgh + 0.42 * inner_slope_var, 0.01, 0.96));
 			}
-
-			inner_alb = clamp(inner_alb * (1.0 + macro * 1.4), 0.0, 1.0) * (1.0 - 0.34 * scorch);
-			land_rgh = mix(land_rgh, rough, delta_mask * 0.45);
+			land_rgh = mix(land_rgh, rough, delta_mask * 0.40);
 			land_rgh = mix(land_rgh, 0.94, clamp(crater_w + scorch * 0.5, 0.0, 1.0));
 
-			view_normal = (VIEW_MATRIX * vec4(world_normal, 0.0)).xyz;
+			inner_ao = pbr_ormh.r;
+			pbr_h_out = pbr_ormh.a;
+			inner_rock_w = hb.x + hb.z;
+			inner_dense_forest = (veg_d.a > 0.5) ? clamp(veg_d.b * 1.15, 0.0, 1.0) : 0.0;
+			inner_veg_canopy = clamp(hb.y * smoothstep(45.0, 120.0, cam_dist) + inner_dense_forest * 0.45, 0.0, 1.0) * (1.0 - water_w);
+
+			view_normal = (VIEW_MATRIX * vec4(inner_wn, 0.0)).xyz;
 
 			// Animated downstream SSR Rhone river water inside playable arena
 			if (water_w > 0.01) {
@@ -576,7 +839,7 @@ void fragment() {
 			}
 
 			inner_rough = mix(land_rgh, 0.06, water_w);
-			inner_spec = mix(0.40, 0.88, water_w);
+			inner_spec = mix(pbr_ormh.b, 0.88, water_w);
 			inner_metal = mix(0.02, 0.04, water_w);
 			inner_water = water_w;
 		} else {
@@ -588,12 +851,55 @@ void fragment() {
 			vec2 outer_uv = clamp((v_world_pos.xz + outer_size * 0.5) / outer_size, 0.0, 1.0);
 			vec4 om = texture(outer_mask_tex, outer_uv);
 
+			// Outer 49.152 km Alps LEADR macro normal + slope variance
+			vec3 outer_wn = base_macro_wn;
+			float outer_slope_var = 0.0;
+			float outer_leadr_ao = 1.0;
+			if (has_outer_leadr > 0.5) {
+				vec2 om1 = texture(outer_leadr_m1_tex, outer_uv).xy;
+				vec4 om2 = texture(outer_leadr_m2_tex, outer_uv);
+				float ov = clamp(om2.w, 0.0, 1.0);
+				if (ov > 0.05) {
+					vec3 n_oleadr = normalize(vec3(-om1.x, 1.0, -om1.y));
+					float ovx = max(0.0, om2.x - om1.x * om1.x);
+					float ovy = max(0.0, om2.y - om1.y * om1.y);
+					outer_slope_var = (ovx + ovy) * ov;
+					outer_wn = normalize(mix(outer_wn, n_oleadr, 0.82 * ov));
+					outer_leadr_ao = 1.0 / (1.0 + 0.85 * sqrt(outer_slope_var));
+				}
+			}
+
 			float o_water = 1.0 - smoothstep(0.14, 0.46, om.a);
 			float o_snow = smoothstep(0.54, 0.86, om.a);
-			float canopy_n = (cam_dist < 3000.0) ? value_noise(v_world_pos.xz * 0.048) : 0.5;
-			float slope_steep = clamp(1.0 - world_normal.y, 0.0, 1.0);
+			float canopy_n = (cam_dist < 4000.0) ? value_noise(v_world_pos.xz * 0.048) : 0.5;
+			float slope_steep = clamp(1.0 - outer_wn.y, 0.0, 1.0);
 
-			// Vibrant Section 6.5 dark-emerald Alpine pine/spruce woodland canopy vs lush Rhone valley meadow & alpine pasture
+			// Macro PBR cliff/snow relief on 49km Alps (eliminates plastic flat outer walls)
+			float o_pbr_ao = 1.0;
+			float o_pbr_rgh = 0.86;
+			vec3 rock_detail_ratio = vec3(1.0);
+			vec3 snow_detail_ratio = vec3(1.0);
+			if (cam_dist < 18000.0) {
+				float rock_sc = 56.0;
+				vec3 o_r_alb = textureGrad(pbr_albedo_tex, vec3(wp.xz / rock_sc, 0.0), dpx_xz / rock_sc, dpy_xz / rock_sc).rgb;
+				vec2 o_r_n = textureGrad(pbr_normal_tex, vec3(wp.xz / rock_sc, 0.0), dpx_xz / rock_sc, dpy_xz / rock_sc).xy;
+				vec4 o_r_ormh = textureGrad(pbr_ormh_tex, vec3(wp.xz / rock_sc, 0.0), dpx_xz / rock_sc, dpy_xz / rock_sc);
+				float o_rlum = dot(o_r_alb, vec3(0.2126, 0.7152, 0.0722)) / max(0.04, dot(pbr_layer_means[0], vec3(0.2126, 0.7152, 0.0722)));
+				rock_detail_ratio = vec3(clamp(o_rlum, 0.55, 1.55));
+				o_pbr_ao = mix(1.0, o_r_ormh.r, 0.70);
+				o_pbr_rgh = o_r_ormh.g;
+
+				float n_detail_w = (1.0 - smoothstep(2500.0, 14000.0, cam_dist)) * (1.0 - o_water);
+				outer_wn = normalize(mix(outer_wn, apply_xz_tangent_normal(outer_wn, o_r_n, 1.05), n_detail_w * 0.78));
+
+				if (o_snow > 0.05) {
+					float sn_sc = 72.0;
+					vec3 o_s_alb = textureGrad(pbr_albedo_tex, vec3(wp.xz / sn_sc, 6.0), dpx_xz / sn_sc, dpy_xz / sn_sc).rgb;
+					snow_detail_ratio = clamp(o_s_alb / max(pbr_layer_means[6], vec3(0.1)), vec3(0.84), vec3(1.12));
+				}
+			}
+
+			// Alpine pine/spruce woodland canopy vs Rhone valley meadow & alpine pasture
 			float dense_forest = smoothstep(0.62, 0.85, om.g);
 			vec3 conifer_dark = vec3(0.005, 0.026, 0.005);
 			vec3 conifer_mid = vec3(0.009, 0.038, 0.007);
@@ -603,14 +909,11 @@ void fragment() {
 			vec3 pasture_col = mix(valley_pasture, high_pasture, smoothstep(25.0, 180.0, v_world_pos.y));
 			vec3 veg_col = mix(pasture_col, forest_col, dense_forest);
 
-			// Cool grey-blue Valais limestone / gneiss rock (forest polygons shield moderate slopes from rock wash)
+			// Valais limestone/gneiss rock modulated by real PBR cliff detail
 			float strata = 0.5 + 0.5 * sin(v_world_pos.y * 0.19 + canopy_n * 3.8);
-			vec3 rock_col = mix(vec3(0.14, 0.16, 0.19), vec3(0.25, 0.27, 0.29), strata * 0.65 + canopy_n * 0.35);
-
-			// Outer valley settlements, roads, A9 highway
+			vec3 rock_col = mix(vec3(0.14, 0.16, 0.19), vec3(0.25, 0.27, 0.29), strata * 0.65 + canopy_n * 0.35) * rock_detail_ratio;
 			vec3 town_col = mix(vec3(0.09, 0.10, 0.11), vec3(0.17, 0.17, 0.18), canopy_n);
 
-			// Blend vegetation, rock, urban, snow, water
 			vec3 o_alb = mix(pasture_col, veg_col, clamp(om.g * 1.45, 0.0, 1.0));
 			float auto_cliff = smoothstep(0.24, 0.46, slope_steep) * (1.0 - dense_forest * 0.88);
 			float rock_w = clamp(max(om.r * (1.0 - dense_forest * 0.45), auto_cliff), 0.0, 1.0);
@@ -618,29 +921,64 @@ void fragment() {
 			o_alb = mix(o_alb, town_col, clamp(om.b * 0.86, 0.0, 1.0) * (1.0 - rock_w * 0.72) * (1.0 - dense_forest * 0.85));
 
 			// Sharp snow/glacier contrast above ~2100m ASL
-			vec3 snow_col = mix(vec3(0.76, 0.81, 0.88), vec3(0.88, 0.91, 0.96), canopy_n);
-			float snow_hold = smoothstep(0.45, 0.74, world_normal.y);
+			vec3 snow_col = mix(vec3(0.76, 0.81, 0.88), vec3(0.88, 0.91, 0.96), canopy_n) * snow_detail_ratio;
+			float snow_hold = smoothstep(0.45, 0.74, outer_wn.y);
 			float snow_blend = clamp(o_snow * snow_hold, 0.0, 1.0);
 			o_alb = mix(o_alb, snow_col, snow_blend * 0.94);
 
 			vec3 outer_water_col = vec3(0.020, 0.060, 0.074);
 			o_alb = mix(o_alb, outer_water_col, o_water * 0.92);
 
-			float o_rough = mix(mix(0.92, 0.56, snow_blend), 0.08, o_water);
-			float o_spec = mix(0.08, 0.86, o_water);
+			// LEADR-broadened physical outer roughness & specular (replaces hardcoded 0.92/0.08)
+			float o_base_rgh = mix(o_pbr_rgh, 0.56, snow_blend);
+			float o_rough = sqrt(clamp(o_base_rgh * o_base_rgh + 0.55 * outer_slope_var, 0.04, 0.97));
+			o_rough = mix(o_rough, 0.08, o_water);
+			float o_spec = mix(mix(0.36, 0.52, snow_blend), 0.86, o_water);
 
+			float outer_veg_w = clamp(om.g * 1.2, 0.0, 1.0) * (1.0 - rock_w * 0.7) * (1.0 - snow_blend * 0.85) * (1.0 - o_water);
+
+			vec3 outer_vn = normalize((VIEW_MATRIX * vec4(outer_wn, 0.0)).xyz);
+			view_normal = normalize(mix(view_normal, outer_vn, outer_w));
+			world_normal = normalize(mix(inner_wn, outer_wn, outer_w));
 			alb = mix(inner_alb, o_alb, outer_w);
 			rough = mix(inner_rough, o_rough, outer_w);
 			spec = mix(inner_spec, o_spec, outer_w);
 			metal = mix(inner_metal, 0.03, outer_w);
 			water_mask = mix(inner_water, o_water, outer_w);
+			pbr_ao = mix(inner_ao, o_pbr_ao, outer_w);
+			leadr_ao = mix(inner_leadr_ao, outer_leadr_ao, outer_w);
+			veg_canopy_w = mix(inner_veg_canopy, outer_veg_w, outer_w);
+			dense_forest_out = mix(inner_dense_forest, dense_forest, outer_w);
+			rock_ao_boost = mix(inner_rock_w, rock_w, outer_w);
 		} else {
+			world_normal = inner_wn;
 			alb = inner_alb;
 			rough = inner_rough;
 			spec = inner_spec;
 			metal = inner_metal;
 			water_mask = inner_water;
+			pbr_ao = inner_ao;
+			leadr_ao = inner_leadr_ao;
+			veg_canopy_w = inner_veg_canopy;
+			dense_forest_out = inner_dense_forest;
+			rock_ao_boost = inner_rock_w;
 		}
+
+		// Distant SGGX Canopy Micro-Self-Shadowing (Alpine conifer forest & highland pasture)
+		float sggx_ao = 1.0;
+		if (tier_high && veg_canopy_w > 0.01) {
+			vec3 w_ax = normalize(mix(world_normal, vec3(0.0, 1.0, 0.0), 0.72));
+			float sig_par = mix(0.45, 0.88, dense_forest_out);
+			float sig_perp = mix(0.82, 0.54, dense_forest_out);
+			float dv = abs(dot(view_dir, w_ax));
+			float sggx_proj = sqrt(sig_par * sig_par * dv * dv + sig_perp * sig_perp * (1.0 - dv * dv));
+			sggx_ao = mix(0.46, 0.94, 1.0 - pow(dv, 1.25));
+			float sggx_albedo_lift = mix(0.88, 1.12, 1.0 - dv);
+			alb *= mix(1.0, sggx_albedo_lift, veg_canopy_w);
+			rough = mix(rough, clamp(0.70 + 0.22 * (1.0 - sggx_proj), 0.62, 0.95), veg_canopy_w * 0.65);
+			spec = mix(spec, 0.18, dense_forest_out * veg_canopy_w);
+		}
+		pbr_ao = clamp(min(pbr_ao, leadr_ao) * mix(1.0, sggx_ao, veg_canopy_w), 0.22, 1.0);
 
 		// Continuous Alpine Rayleigh depth layering across both inner and outer terrain beyond 1800 m
 		if (has_outer_dem > 0.5 && cam_dist > 1800.0) {
@@ -652,30 +990,59 @@ void fragment() {
 			emissive_add = alpine_blue * (ray_w * 0.62);
 		}
 	} else {
-		// Desert
+		// Desert: unified PBR Layer 7 Sand + Layer 0/2 Ironstone Mesa & Scree + LEADR
 		vec3 inner_alb = clamp(delta_alb, 0.0, 1.0) * (1.0 - 0.30 * scorch);
-		if (dist2 < 1600.0 && border_dist <= 0.0) {
-			float micro_fade = 1.0 - smoothstep(16.0, 40.0, cam_dist);
-			float steep_w = smoothstep(0.18, 0.42, 1.0 - world_normal.y);
-			float rock_w = clamp(max(steep_w, max(crater_w, scorch * 0.85)), 0.0, 1.0);
-			vec3 grad_h;
-			if (rock_w > 0.20) {
-				vec3 rk = value_noise_deriv2((wp.xz + vec2(wp.y * 0.65, wp.y * 0.45)) * 2.8 + vec2(5.1, 11.3));
-				float rr = 2.0 * rk.x - 1.0;
-				rk = vec3(1.0 - rr * rr, (-4.0 * rr) * rk.yz);
-				grad_h = vec3(rk.y, (0.65 * rk.y + 0.45 * rk.z) * steep_w, rk.z) * (0.32 * rock_w * micro_fade);
-				inner_alb = clamp(inner_alb * mix(1.0, mix(0.80, 1.14, rk.x), rock_w * micro_fade), 0.0, 1.0);
-				rough = mix(rough, mix(0.95, 0.78, rk.x), rock_w * micro_fade);
-			} else {
-				vec2 rot_p = vec2(wp.x * 0.84 + wp.z * 0.54, -wp.x * 0.54 + wp.z * 0.84);
-				float rphase = rot_p.x * 5.2 + value_noise(rot_p * 0.45) * 2.2;
-				float rcos = cos(rphase) * 0.65;
-				grad_h = vec3(rcos * 0.84, 0.0, rcos * 0.54) * (0.14 * micro_fade);
-				inner_alb = clamp(inner_alb * mix(1.0, mix(0.94, 1.06, 0.5 + 0.5 * sin(rphase)), micro_fade), 0.0, 1.0);
-			}
-			vec3 surf_grad = grad_h - world_normal * dot(world_normal, grad_h);
-			world_normal = normalize(world_normal - surf_grad);
+		float d_slope_var = 0.0;
+		if (has_leadr > 0.5 && border_dist <= 0.001) {
+			vec2 d_uv = (clamp(wp.xz, vec2(-half_arena), vec2(half_arena)) + half_arena) / map_size;
+			vec2 dm1 = texture(leadr_m1_tex, d_uv).xy;
+			vec4 dm2 = texture(leadr_m2_tex, d_uv);
+			float vx = max(0.0, dm2.x - dm1.x * dm1.x);
+			float vy = max(0.0, dm2.y - dm1.y * dm1.y);
+			d_slope_var = (vx + vy) * clamp(dm2.w, 0.0, 1.0);
+			leadr_ao = 1.0 / (1.0 + 0.65 * sqrt(d_slope_var));
 		}
+
+		float steep_w = smoothstep(0.18, 0.42, 1.0 - world_normal.y);
+		float rock_w = clamp(max(steep_w, max(crater_w, scorch * 0.85)), 0.0, 1.0);
+		float sand_sc = max(0.5, pbr_layer_scales[7]) * 1.65;
+		float rock_sc = max(0.5, pbr_layer_scales[2]);
+		float desert_dual_w = tier_high ? 1.0 : 0.45;
+		vec3 s_alb; vec2 s_n; vec4 s_ormh;
+		sample_pbr_layer_planar(7, wp.xz / sand_sc, dpx_xz / sand_sc, dpy_xz / sand_sc, desert_dual_w, s_alb, s_n, s_ormh);
+		vec3 wn_sand = apply_xz_tangent_normal(world_normal, s_n, 0.85);
+
+		vec3 d_pbr_alb = s_alb;
+		vec3 d_pbr_mean = pbr_layer_means[7];
+		vec4 d_ormh = s_ormh;
+		vec3 d_wn = wn_sand;
+		if (rock_w > 0.02) {
+			bool use_zy_side = abs(world_normal.x) > abs(world_normal.z);
+			vec2 side_pos = use_zy_side ? wp_side_zy : wp_side_xy;
+			vec2 dpx_s = use_zy_side ? dpx_zy : dpx_xy;
+			vec2 dpy_s = use_zy_side ? dpy_zy : dpy_xy;
+			float side_w = (tier_high && world_normal.y < 0.90) ? smoothstep(0.90, 0.56, world_normal.y) : 0.0;
+			vec3 r_alb; vec3 r_wn; vec4 r_ormh;
+			sample_pbr_layer_biplanar(2, wp.xz / rock_sc, dpx_xz / rock_sc, dpy_xz / rock_sc, side_pos / rock_sc, dpx_s / rock_sc, dpy_s / rock_sc, side_w, dual_w, world_normal, r_alb, r_wn, r_ormh);
+			float rw_hb = clamp((rock_w + r_ormh.a * 0.45 - (1.0 - rock_w + s_ormh.a * 0.45) + 0.22) / 0.44, 0.0, 1.0);
+			rw_hb = mix(rock_w, rw_hb, 0.65);
+			d_pbr_alb = mix(s_alb, r_alb, rw_hb);
+			d_pbr_mean = mix(pbr_layer_means[7], pbr_layer_means[2], rw_hb);
+			d_ormh = mix(s_ormh, r_ormh, rw_hb);
+			d_wn = normalize(mix(wn_sand, r_wn, rw_hb));
+		}
+
+		float d_n_fade = 1.0 - smoothstep(32.0, 115.0, cam_dist);
+		world_normal = normalize(mix(world_normal, d_wn, clamp(d_n_fade, 0.08, 1.0)));
+		float d_alb_fade = 1.0 - smoothstep(45.0, 160.0, cam_dist);
+		vec3 d_ratio = mix(vec3(1.0), clamp(d_pbr_alb / max(d_pbr_mean, vec3(0.04)), vec3(0.65), vec3(1.45)), clamp(d_alb_fade, 0.20, 1.0));
+		inner_alb = clamp(inner_alb * d_ratio, 0.0, 1.0);
+		rough = sqrt(clamp(d_ormh.g * d_ormh.g + 0.40 * d_slope_var, 0.04, 0.96));
+		spec = d_ormh.b;
+		pbr_ao = clamp(min(d_ormh.r, leadr_ao), 0.25, 1.0);
+		pbr_h_out = d_ormh.a;
+		rock_ao_boost = rock_w;
+
 		view_normal = normalize((VIEW_MATRIX * vec4(world_normal, 0.0)).xyz);
 
 		if (border_dist > 0.0) {
@@ -685,13 +1052,12 @@ void fragment() {
 			eval_desert_outer(wp.xz, unused_h, mesa_w);
 			float sand_n = fbm3(wp.xz * 0.025);
 			float ripple = value_noise(wp.xz * 0.32);
-			// Linear sRGB->linear match to DesertAlbedoClear (0.69, 0.50, 0.31) and Mesa (0.48, 0.25, 0.17)
-			vec3 sand_lin = mix(vec3(0.395, 0.190, 0.068), vec3(0.475, 0.238, 0.090), sand_n * 0.7 + ripple * 0.3);
-			vec3 mesa_lin = mix(vec3(0.185, 0.048, 0.023), vec3(0.245, 0.072, 0.036), ripple);
+			vec3 sand_lin = mix(vec3(0.395, 0.190, 0.068), vec3(0.475, 0.238, 0.090), sand_n * 0.7 + ripple * 0.3) * d_ratio;
+			vec3 mesa_lin = mix(vec3(0.185, 0.048, 0.023), vec3(0.245, 0.072, 0.036), ripple) * d_ratio;
 			float cliff_band = smoothstep(0.15, 0.42, 1.0 - world_normal.y) * mesa_w;
 			vec3 outer_alb = mix(sand_lin, mesa_lin, clamp(mesa_w * 0.65 + cliff_band * 0.75, 0.0, 1.0));
 			alb = mix(inner_alb, outer_alb, outer_w);
-			rough = mix(0.91, 0.87, mesa_w);
+			rough = mix(rough, mix(0.89, 0.85, mesa_w), outer_w);
 		} else {
 			alb = inner_alb;
 		}
@@ -702,25 +1068,34 @@ void fragment() {
 		float snow_in = clamp(rtd_weather_surface.y, 0.0, 1.0);
 		float alt_snow = smoothstep(rtd_weather_surface.z - 90.0, rtd_weather_surface.z + 140.0, v_world_pos.y);
 		float slope_snow = smoothstep(0.45, 0.82, world_normal.y);
-		float snow_amt = clamp(snow_in * alt_snow * slope_snow * dry_land, 0.0, 1.0);
+		float crevice_fill = mix(0.65, 1.25, 1.0 - pbr_h_out);
+		float snow_amt = clamp(snow_in * alt_snow * slope_snow * dry_land * crevice_fill, 0.0, 1.0);
 
-		float wet = clamp(rtd_weather_surface.x, 0.0, 1.0) * dry_land * (1.0 - snow_amt);
+		float wet_dist_fade = 1.0 - smoothstep(450.0, 1600.0, cam_dist);
+		float wet_canopy_mask = 1.0 - clamp(veg_canopy_w * 0.72 + dense_forest_out * 0.28, 0.0, 0.88);
+		float wet = clamp(rtd_weather_surface.x, 0.0, 1.0) * dry_land * (1.0 - snow_amt) * wet_dist_fade * wet_canopy_mask;
 		if (wet > 0.002) {
 			float flat_mask = smoothstep(0.88, 0.98, world_normal.y);
 			float puddle_n = value_noise(v_world_pos.xz * 0.18 + vec2(3.1, 7.4));
-			float puddle = smoothstep(0.52, 0.78, puddle_n) * flat_mask;
-			alb *= mix(1.0, 0.72, wet * 0.85);
-			rough = mix(rough, mix(0.42, 0.14, puddle), wet);
+			float puddle = smoothstep(0.52, 0.78, puddle_n + (0.5 - pbr_h_out) * 0.25) * flat_mask;
+			alb *= mix(1.0, 0.74, wet * 0.85);
+			rough = mix(rough, mix(0.46, 0.14, puddle), wet);
 			spec = mix(spec, 0.72, wet * puddle);
 		}
 		if (snow_amt > 0.002) {
-			alb = mix(alb, vec3(0.78, 0.82, 0.88), snow_amt * 0.92);
-			rough = mix(rough, 0.78, snow_amt);
+			float sn_sc = max(0.5, pbr_layer_scales[6]);
+			vec3 sn_alb = textureGrad(pbr_albedo_tex, vec3(wp.xz / sn_sc, 6.0), dpx_xz / sn_sc, dpy_xz / sn_sc).rgb;
+			vec4 sn_ormh = textureGrad(pbr_ormh_tex, vec3(wp.xz / sn_sc, 6.0), dpx_xz / sn_sc, dpy_xz / sn_sc);
+			alb = mix(alb, sn_alb, snow_amt * 0.92);
+			rough = mix(rough, sn_ormh.g, snow_amt);
+			spec = mix(spec, sn_ormh.b, snow_amt * 0.65);
 		}
 	}
 
 	NORMAL = view_normal;
 	ALBEDO = alb;
+	AO = pbr_ao;
+	AO_LIGHT_AFFECT = mix(0.28, 0.68, clamp(veg_canopy_w + rock_ao_boost * 0.5, 0.0, 1.0));
 	EMISSION = emissive_add;
 	ROUGHNESS = rough;
 	METALLIC = metal;
