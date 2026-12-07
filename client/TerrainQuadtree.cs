@@ -66,6 +66,7 @@ public sealed class TerrainQuadtree
 
         _leaves.Clear();
         CollectLeaves(_quadRoot);
+        SplitPlayableBuffersAroundHalfMeter(camX, camZ);
         BalanceQuadtree2To1();
 
         // 1. Assign per-leaf mesh quad resolution & geomorph parameters
@@ -75,16 +76,25 @@ public sealed class TerrainQuadtree
             float d = DistanceToBoxXz(camX, camZ, leaf.OriginX, leaf.OriginZ, leaf.Size);
             if (leaf.IsInPlayableArena)
             {
-                if (d <= 0.1f)
+                if (leaf.Size <= _tileSize * 0.5f + 0.1f)
                 {
-                    leaf.TileQuads = 192f;
-                    leaf.MorphStart = 0f;
-                    leaf.MorphInvRange = 0f;
+                    if (d <= 52f)
+                    {
+                        leaf.TileQuads = 192f;
+                        leaf.MorphStart = 34f;
+                        leaf.MorphInvRange = 1f / 18f;
+                    }
+                    else
+                    {
+                        leaf.TileQuads = 48f;
+                        leaf.MorphStart = 0f;
+                        leaf.MorphInvRange = 0f;
+                    }
                 }
                 else if (d <= 150f)
                 {
                     leaf.TileQuads = 48f;
-                    leaf.MorphStart = 110f;
+                    leaf.MorphStart = 100f;
                     leaf.MorphInvRange = 1f / 50f;
                 }
                 else if (d <= 620f)
@@ -138,6 +148,9 @@ public sealed class TerrainQuadtree
                 }
             }
         }
+
+        // 1b. Demand-driven 2:1 playable interior step balancer (promotes ONLY leaves directly bordering a >2x finer playable neighbor)
+        BalancePlayableSteps2To1(camX, camZ);
 
         // 2. Compute 2:1 edge-snap codes across all leaves (both same-size and 2x size transitions)
         for (int i = 0; i < _leaves.Count; i++)
@@ -237,12 +250,12 @@ public sealed class TerrainQuadtree
     private bool ShouldSubdivide(QuadNode node, float camX, float camZ)
     {
         float size = node.Size;
-        if (node.Depth >= _maxDepth || size <= _tileSize + 0.1f)
+        if (node.Depth >= _maxDepth || size <= _tileSize * 0.5f + 0.1f)
         {
             return false;
         }
 
-        // Any node overlapping the playable arena must split until every leaf is strictly inside (192m) or strictly outside
+        // Any node overlapping the playable arena splits down to 192m tiles, and close 192m tiles split to 96m sub-leaves
         bool overlapsPlayable =
             node.OriginX < _arenaHalfExtent - 0.1f &&
             node.OriginX + size > -_arenaHalfExtent + 0.1f &&
@@ -251,7 +264,11 @@ public sealed class TerrainQuadtree
 
         if (overlapsPlayable)
         {
-            return true;
+            if (size > _tileSize + 0.1f)
+            {
+                return true;
+            }
+            return DistanceToBoxXz(camX, camZ, node.OriginX, node.OriginZ, size) <= 52f;
         }
 
         // Strictly outer node: NEVER subdivide down to LOD0 (192m) outside playable arena!
@@ -332,13 +349,13 @@ public sealed class TerrainQuadtree
 
     private void BalanceQuadtree2To1()
     {
-        for (int pass = 0; pass < 4; pass++)
+        for (int pass = 0; pass < 6; pass++)
         {
             _balanceScratch.Clear();
             for (int i = 0; i < _leaves.Count; i++)
             {
                 var n = _leaves[i];
-                if (n.IsInPlayableArena || n.Size <= 384.1f)
+                if (n.Size <= _tileSize + 0.1f)
                 {
                     continue;
                 }
@@ -379,6 +396,116 @@ public sealed class TerrainQuadtree
 
             _leaves.Clear();
             CollectLeaves(_quadRoot);
+        }
+    }
+
+    private void SplitPlayableBuffersAroundHalfMeter(float camX, float camZ)
+    {
+        // Any 192m playable tile directly bordering a close (d <= 52m, 0.50m-step) 96m sub-leaf splits
+        // into 96m sub-leaves so only the touching 96m quarter needs 1.0m (Q96 = 18k tris) instead of
+        // promoting the entire 192m tile to Q192 (73k tris) and cascading Q96 onto its neighbors.
+        _balanceScratch.Clear();
+        for (int i = 0; i < _leaves.Count; i++)
+        {
+            var n = _leaves[i];
+            if (!n.IsInPlayableArena || n.Size <= _tileSize * 0.5f + 0.1f || n.Size > _tileSize + 0.1f)
+            {
+                continue;
+            }
+            if (DistanceToBoxXz(camX, camZ, n.OriginX, n.OriginZ, n.Size) > 152f)
+            {
+                continue;
+            }
+
+            float q1 = n.Size * 0.25f;
+            float q3 = n.Size * 0.75f;
+            if (IsHalfMeterSubLeaf(FindLeafAt(n.OriginX - 1f, n.OriginZ + q1), camX, camZ) ||
+                IsHalfMeterSubLeaf(FindLeafAt(n.OriginX - 1f, n.OriginZ + q3), camX, camZ) ||
+                IsHalfMeterSubLeaf(FindLeafAt(n.OriginX + n.Size + 1f, n.OriginZ + q1), camX, camZ) ||
+                IsHalfMeterSubLeaf(FindLeafAt(n.OriginX + n.Size + 1f, n.OriginZ + q3), camX, camZ) ||
+                IsHalfMeterSubLeaf(FindLeafAt(n.OriginX + q1, n.OriginZ - 1f), camX, camZ) ||
+                IsHalfMeterSubLeaf(FindLeafAt(n.OriginX + q3, n.OriginZ - 1f), camX, camZ) ||
+                IsHalfMeterSubLeaf(FindLeafAt(n.OriginX + q1, n.OriginZ + n.Size + 1f), camX, camZ) ||
+                IsHalfMeterSubLeaf(FindLeafAt(n.OriginX + q3, n.OriginZ + n.Size + 1f), camX, camZ))
+            {
+                _balanceScratch.Add(n);
+            }
+        }
+
+        if (_balanceScratch.Count > 0)
+        {
+            for (int i = 0; i < _balanceScratch.Count; i++)
+            {
+                SplitNode(_balanceScratch[i]);
+            }
+            _leaves.Clear();
+            CollectLeaves(_quadRoot);
+        }
+    }
+
+    private bool IsHalfMeterSubLeaf(QuadNode? nb, float camX, float camZ) =>
+        nb is not null &&
+        nb.IsInPlayableArena &&
+        nb.Size <= _tileSize * 0.5f + 0.1f &&
+        DistanceToBoxXz(camX, camZ, nb.OriginX, nb.OriginZ, nb.Size) <= 52f;
+
+    private void BalancePlayableSteps2To1(float camX, float camZ)
+    {
+        for (int pass = 0; pass < 5; pass++)
+        {
+            bool promotedAny = false;
+            for (int i = 0; i < _leaves.Count; i++)
+            {
+                var leaf = _leaves[i];
+                if (!leaf.IsInPlayableArena || leaf.TileQuads >= 191.5f)
+                {
+                    continue;
+                }
+                if (DistanceToBoxXz(camX, camZ, leaf.OriginX, leaf.OriginZ, leaf.Size) > 750f)
+                {
+                    continue;
+                }
+
+                float q1 = leaf.Size * 0.25f;
+                float q3 = leaf.Size * 0.75f;
+                float selfStep = leaf.Size / leaf.TileQuads;
+                float minNbStep = selfStep;
+
+                UpdateMinPlayableStep(FindLeafAt(leaf.OriginX - 1f, leaf.OriginZ + q1), ref minNbStep);
+                UpdateMinPlayableStep(FindLeafAt(leaf.OriginX - 1f, leaf.OriginZ + q3), ref minNbStep);
+                UpdateMinPlayableStep(FindLeafAt(leaf.OriginX + leaf.Size + 1f, leaf.OriginZ + q1), ref minNbStep);
+                UpdateMinPlayableStep(FindLeafAt(leaf.OriginX + leaf.Size + 1f, leaf.OriginZ + q3), ref minNbStep);
+                UpdateMinPlayableStep(FindLeafAt(leaf.OriginX + q1, leaf.OriginZ - 1f), ref minNbStep);
+                UpdateMinPlayableStep(FindLeafAt(leaf.OriginX + q3, leaf.OriginZ - 1f), ref minNbStep);
+                UpdateMinPlayableStep(FindLeafAt(leaf.OriginX + q1, leaf.OriginZ + leaf.Size + 1f), ref minNbStep);
+                UpdateMinPlayableStep(FindLeafAt(leaf.OriginX + q3, leaf.OriginZ + leaf.Size + 1f), ref minNbStep);
+
+                while (leaf.Size / leaf.TileQuads > minNbStep * 2.001f && leaf.TileQuads < 191.5f)
+                {
+                    leaf.TileQuads = MathF.Min(192f, leaf.TileQuads * 2f);
+                    leaf.MorphStart = 0f;
+                    leaf.MorphInvRange = 0f;
+                    promotedAny = true;
+                }
+            }
+
+            if (!promotedAny)
+            {
+                break;
+            }
+        }
+    }
+
+    private static void UpdateMinPlayableStep(QuadNode? nb, ref float minStep)
+    {
+        if (nb is null || !nb.IsInPlayableArena)
+        {
+            return;
+        }
+        float step = nb.Size / nb.TileQuads;
+        if (step < minStep)
+        {
+            minStep = step;
         }
     }
 

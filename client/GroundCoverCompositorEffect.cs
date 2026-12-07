@@ -443,6 +443,7 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
             rd.DrawListBindIndexArray(dl, _indexArrayRid);
             rd.DrawListDrawIndirect(dl, useIndices: true, _indirectSsboRid, offset: 0u, drawCount: 1u, stride: GroundCoverLayout.IndirectCommandStrideBytes);
             rd.DrawListDrawIndirect(dl, useIndices: true, _indirectSsboRid, offset: GroundCoverLayout.IndirectCommandStrideBytes, drawCount: 1u, stride: GroundCoverLayout.IndirectCommandStrideBytes);
+            rd.DrawListDrawIndirect(dl, useIndices: true, _indirectSsboRid, offset: GroundCoverLayout.IndirectCommandStrideBytes * 2u, drawCount: 1u, stride: GroundCoverLayout.IndirectCommandStrideBytes);
             rd.DrawListEnd();
 
             if (captureThisView)
@@ -765,6 +766,76 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
             indices[iBase + 3] = lv0 + 1;
             indices[iBase + 4] = lv0 + 3;
             indices[iBase + 5] = lv0 + 2;
+        }
+
+        // Cmd 2 (vertices 17..24, local indices 0..7 with vertexOffset=17, indices 27..62):
+        // 8-vertex, 12-triangle angular limestone/ironstone scree wedge with deep buried base (Py in [-0.42, +0.26])
+        Vector3[] rockPos =
+        {
+            new(-0.32f, -0.42f, -0.22f),
+            new(+0.30f, -0.40f, -0.26f),
+            new(+0.34f, -0.42f, +0.24f),
+            new(-0.28f, -0.38f, +0.28f),
+            new(-0.20f, +0.14f, -0.14f),
+            new(+0.18f, +0.22f, -0.16f),
+            new(+0.22f, +0.16f, +0.15f),
+            new(-0.14f, +0.26f, +0.12f)
+        };
+        uint[] rockTris =
+        {
+            // 4 angular sides (8 tris, outward CCW winding)
+            0, 5, 4,  0, 1, 5,
+            1, 6, 5,  1, 2, 6,
+            2, 7, 6,  2, 3, 7,
+            3, 4, 7,  3, 0, 4,
+            // Top ridge (2 tris, +Y outward)
+            4, 6, 7,  4, 5, 6,
+            // Deep base cap (2 tris, -Y outward)
+            0, 2, 1,  0, 3, 2
+        };
+        Vector3 rockCenter = new(0f, -0.10f, 0f);
+        var rockNormals = new Vector3[8];
+        for (int t = 0; t < rockTris.Length; t += 3)
+        {
+            uint ia = rockTris[t + 0];
+            uint ib = rockTris[t + 1];
+            uint ic = rockTris[t + 2];
+            Vector3 fn = (rockPos[ib] - rockPos[ia]).Cross(rockPos[ic] - rockPos[ia]);
+            Vector3 triCenter = (rockPos[ia] + rockPos[ib] + rockPos[ic]) / 3f;
+            if (fn.Dot(triCenter - rockCenter) < 0f)
+            {
+                fn = -fn;
+            }
+            if (fn.LengthSquared() > 1e-8f)
+            {
+                fn = fn.Normalized();
+                rockNormals[ia] += fn;
+                rockNormals[ib] += fn;
+                rockNormals[ic] += fn;
+            }
+        }
+        for (int v = 0; v < 8; v++)
+        {
+            Vector3 p = rockPos[v];
+            Vector3 n = rockNormals[v].LengthSquared() > 1e-6f ? rockNormals[v].Normalized() : Vector3.Up;
+            float tip = Math.Clamp((p.Y + 0.42f) / 0.68f, 0f, 1f);
+            verts[GroundCoverLayout.Cmd2VertexOffset + v] = new GroundCoverVertex
+            {
+                Px = p.X,
+                Py = p.Y,
+                Pz = p.Z,
+                Nx = n.X,
+                Ny = n.Y,
+                Nz = n.Z,
+                U = p.X + 0.5f,
+                V = p.Z + 0.5f,
+                Tip = tip,
+                CardPhase = 0f
+            };
+        }
+        for (int i = 0; i < rockTris.Length; i++)
+        {
+            indices[GroundCoverLayout.Cmd2FirstIndex + i] = rockTris[i];
         }
 
         byte[] vBytes = MemoryMarshal.AsBytes(verts.AsSpan()).ToArray();

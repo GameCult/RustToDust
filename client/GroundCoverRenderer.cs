@@ -194,9 +194,183 @@ public partial class GroundCoverRenderer : Node3D
         const float marginMeters = 1.0f;
 
         var buildings = catalog.Buildings;
+        float invPxPerMeter = mapSize / ExclTexSize;
         for (int bi = 0; bi < buildings.Count; bi++)
         {
-            var zones = catalog.GetZonesForBuilding(buildings[bi].BuildingId);
+            var bldg = buildings[bi];
+            float bldgW = bldg.BoundsMax.X - bldg.BoundsMin.X;
+            float bldgD = bldg.BoundsMax.Z - bldg.BoundsMin.Z;
+            if (bldg.ArchStyle == CgaArchStyle.Fortress &&
+                (bldgW > 24f || bldgD > 24f) &&
+                catalog.TryGetTileGeometry(bldg.Tx, bldg.Tz, out var tileGeom) &&
+                tileGeom is not null)
+            {
+                // Large irregular hilltop fortresses (Valere, Tourbillon) have huge AABBs spanning open cliffs,
+                // plus enclosed interior courtyards & southern terraces with up to 12m gateways.
+                // Rasterize actual XZ building triangles (including Plinth/FloorSlab/WallBay faces) into a local grid,
+                // apply exact radius-2 (6m/side, bridges 12m gaps) morphological closing (dilate 2 -> exterior BFS -> erode 2),
+                // and union with original solid geometry for 100% interior exclusion with zero exterior cliff bloat.
+                const int closeR = 2;
+                const int padTex = closeR + 1;
+                int bx0 = Math.Clamp((int)MathF.Floor((bldg.BoundsMin.X + halfMap) * pxPerMeter) - padTex, 0, ExclTexSize - 1);
+                int bx1 = Math.Clamp((int)MathF.Ceiling((bldg.BoundsMax.X + halfMap) * pxPerMeter) + padTex, 0, ExclTexSize - 1);
+                int bz0 = Math.Clamp((int)MathF.Floor((bldg.BoundsMin.Z + halfMap) * pxPerMeter) - padTex, 0, ExclTexSize - 1);
+                int bz1 = Math.Clamp((int)MathF.Ceiling((bldg.BoundsMax.Z + halfMap) * pxPerMeter) + padTex, 0, ExclTexSize - 1);
+                int lw = bx1 - bx0 + 1;
+                int lh = bz1 - bz0 + 1;
+                byte[] solid = new byte[lw * lh];
+
+                var unpacked = tileGeom.GetOrBuildUnpackedRenderTile();
+                var tileBldgs = tileGeom.Buildings;
+                for (int tb = 0; tb < tileBldgs.Length; tb++)
+                {
+                    if (tileBldgs[tb].BuildingId != bldg.BuildingId)
+                    {
+                        continue;
+                    }
+                    int vBase = unpacked.BldgVertOffsets[tb];
+                    int iStart = unpacked.BldgIdxOffsets[tb];
+                    int iEnd = iStart + unpacked.BldgIdxCounts[tb];
+                    var pos = unpacked.Positions;
+                    var idx = unpacked.CwBldgRelativeIndices;
+                    for (int ii = iStart; ii + 2 < iEnd; ii += 3)
+                    {
+                        var p0 = pos[vBase + idx[ii]];
+                        var p1 = pos[vBase + idx[ii + 1]];
+                        var p2 = pos[vBase + idx[ii + 2]];
+                        RasterizeLocalExclusionTriXz(solid, bx0, bz0, lw, lh, p0.X, p0.Z, p1.X, p1.Z, p2.X, p2.Z, halfMap, pxPerMeter, invPxPerMeter);
+                    }
+                    break;
+                }
+
+                // Also stamp compact Plinth / FloorSlab zones (<= 24m) so interior terrace slabs are always solid
+                var fZones = catalog.GetZonesForBuilding(bldg.BuildingId);
+                for (int zi = 0; zi < fZones.Length; zi++)
+                {
+                    ref readonly var zm = ref fZones[zi];
+                    if (zm.IsElevatedSpan || zm.IsOverpassDeck)
+                    {
+                        continue;
+                    }
+                    if (zm.Kind != CgaZoneKind.Plinth && zm.Kind != CgaZoneKind.FloorSlab)
+                    {
+                        continue;
+                    }
+                    float zw = zm.BoundsMax.X - zm.BoundsMin.X;
+                    float zd = zm.BoundsMax.Z - zm.BoundsMin.Z;
+                    if (zw > 28f || zd > 28f)
+                    {
+                        continue;
+                    }
+                    int zx0 = Math.Clamp((int)MathF.Floor((zm.BoundsMin.X + halfMap) * pxPerMeter) - bx0, 0, lw - 1);
+                    int zx1 = Math.Clamp((int)MathF.Ceiling((zm.BoundsMax.X + halfMap) * pxPerMeter) - bx0, 0, lw - 1);
+                    int zz0 = Math.Clamp((int)MathF.Floor((zm.BoundsMin.Z + halfMap) * pxPerMeter) - bz0, 0, lh - 1);
+                    int zz1 = Math.Clamp((int)MathF.Ceiling((zm.BoundsMax.Z + halfMap) * pxPerMeter) - bz0, 0, lh - 1);
+                    for (int lz = zz0; lz <= zz1; lz++)
+                    {
+                        int row = lz * lw;
+                        for (int lx = zx0; lx <= zx1; lx++)
+                        {
+                            solid[row + lx] = 1;
+                        }
+                    }
+                }
+
+                // 2-texel (6m/side) dilate into `closed` (1 = dilated solid) to seal up to 12m fortress terrace gateways
+                byte[] closed = new byte[lw * lh];
+                for (int lz = 0; lz < lh; lz++)
+                {
+                    int row = lz * lw;
+                    for (int lx = 0; lx < lw; lx++)
+                    {
+                        if (solid[row + lx] == 0)
+                        {
+                            continue;
+                        }
+                        int zLo = Math.Max(0, lz - closeR), zHi = Math.Min(lh - 1, lz + closeR);
+                        int xLo = Math.Max(0, lx - closeR), xHi = Math.Min(lw - 1, lx + closeR);
+                        for (int nz = zLo; nz <= zHi; nz++)
+                        {
+                            int nrow = nz * lw;
+                            for (int nx = xLo; nx <= xHi; nx++)
+                            {
+                                closed[nrow + nx] = 1;
+                            }
+                        }
+                    }
+                }
+
+                // 4-connected flood-fill exterior from padded border (2 = exterior reachable)
+                var queue = new int[lw * lh];
+                int qHead = 0, qTail = 0;
+                for (int lx = 0; lx < lw; lx++)
+                {
+                    int top = lx;
+                    if (closed[top] == 0) { closed[top] = 2; queue[qTail++] = top; }
+                    int bot = (lh - 1) * lw + lx;
+                    if (closed[bot] == 0) { closed[bot] = 2; queue[qTail++] = bot; }
+                }
+                for (int lz = 1; lz < lh - 1; lz++)
+                {
+                    int left = lz * lw;
+                    if (closed[left] == 0) { closed[left] = 2; queue[qTail++] = left; }
+                    int right = lz * lw + (lw - 1);
+                    if (closed[right] == 0) { closed[right] = 2; queue[qTail++] = right; }
+                }
+                while (qHead < qTail)
+                {
+                    int cur = queue[qHead++];
+                    int cx = cur % lw;
+                    int cz = cur / lw;
+                    if (cx > 0 && closed[cur - 1] == 0) { closed[cur - 1] = 2; queue[qTail++] = cur - 1; }
+                    if (cx + 1 < lw && closed[cur + 1] == 0) { closed[cur + 1] = 2; queue[qTail++] = cur + 1; }
+                    if (cz > 0 && closed[cur - lw] == 0) { closed[cur - lw] = 2; queue[qTail++] = cur - lw; }
+                    if (cz + 1 < lh && closed[cur + lw] == 0) { closed[cur + lw] = 2; queue[qTail++] = cur + lw; }
+                }
+
+                // Exact morphological erosion by closeR=2 on (closed != 2), unioned with original `solid`:
+                // fills 100% of enclosed courtyards & sealed terraces right to inner walls with ZERO outward cliff bloat.
+                for (int lz = 0; lz < lh; lz++)
+                {
+                    int lRow = lz * lw;
+                    int gRow = (bz0 + lz) * ExclTexSize;
+                    for (int lx = 0; lx < lw; lx++)
+                    {
+                        int li = lRow + lx;
+                        if (solid[li] != 0)
+                        {
+                            maskBytes[gRow + bx0 + lx] = 255;
+                            continue;
+                        }
+                        if (closed[li] == 2)
+                        {
+                            continue;
+                        }
+                        bool touchesExterior = false;
+                        int zLo = Math.Max(0, lz - closeR), zHi = Math.Min(lh - 1, lz + closeR);
+                        int xLo = Math.Max(0, lx - closeR), xHi = Math.Min(lw - 1, lx + closeR);
+                        for (int nz = zLo; nz <= zHi && !touchesExterior; nz++)
+                        {
+                            int nrow = nz * lw;
+                            for (int nx = xLo; nx <= xHi; nx++)
+                            {
+                                if (closed[nrow + nx] == 2)
+                                {
+                                    touchesExterior = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!touchesExterior)
+                        {
+                            maskBytes[gRow + bx0 + lx] = 255;
+                        }
+                    }
+                }
+                continue;
+            }
+
+            var zones = catalog.GetZonesForBuilding(bldg.BuildingId);
             for (int zi = 0; zi < zones.Length; zi++)
             {
                 ref readonly var zm = ref zones[zi];
@@ -225,5 +399,75 @@ public partial class GroundCoverRenderer : Node3D
 
         var img = Image.CreateFromData(ExclTexSize, ExclTexSize, false, Image.Format.R8, maskBytes);
         _bldgExclTex = ImageTexture.CreateFromImage(img);
+    }
+
+    private static void RasterizeLocalExclusionTriXz(
+        byte[] localMask,
+        int bx0, int bz0,
+        int lw, int lh,
+        float x0, float z0,
+        float x1, float z1,
+        float x2, float z2,
+        float halfMap,
+        float pxPerMeter,
+        float invPxPerMeter)
+    {
+        float area2 = (x1 - x0) * (z2 - z0) - (z1 - z0) * (x2 - x0);
+        if (MathF.Abs(area2) < 0.05f)
+        {
+            StampLocalExclusionSegmentXz(localMask, bx0, bz0, lw, lh, x0, z0, x1, z1, halfMap, pxPerMeter);
+            StampLocalExclusionSegmentXz(localMask, bx0, bz0, lw, lh, x1, z1, x2, z2, halfMap, pxPerMeter);
+            return;
+        }
+        float invArea = 1f / area2;
+        float minX = MathF.Min(MathF.Min(x0, x1), x2);
+        float maxX = MathF.Max(MathF.Max(x0, x1), x2);
+        float minZ = MathF.Min(MathF.Min(z0, z1), z2);
+        float maxZ = MathF.Max(MathF.Max(z0, z1), z2);
+        int px0 = Math.Clamp((int)MathF.Floor((minX + halfMap) * pxPerMeter), bx0, bx0 + lw - 1);
+        int px1 = Math.Clamp((int)MathF.Ceiling((maxX + halfMap) * pxPerMeter), bx0, bx0 + lw - 1);
+        int pz0 = Math.Clamp((int)MathF.Floor((minZ + halfMap) * pxPerMeter), bz0, bz0 + lh - 1);
+        int pz1 = Math.Clamp((int)MathF.Ceiling((maxZ + halfMap) * pxPerMeter), bz0, bz0 + lh - 1);
+        for (int pz = pz0; pz <= pz1; pz++)
+        {
+            float wz = -halfMap + (pz + 0.5f) * invPxPerMeter;
+            int rowOff = (pz - bz0) * lw;
+            for (int px = px0; px <= px1; px++)
+            {
+                float wx = -halfMap + (px + 0.5f) * invPxPerMeter;
+                float w0 = ((x1 - wx) * (z2 - wz) - (z1 - wz) * (x2 - wx)) * invArea;
+                float w1 = ((x2 - wx) * (z0 - wz) - (z2 - wz) * (x0 - wx)) * invArea;
+                float w2 = 1f - w0 - w1;
+                if (w0 >= -0.02f && w1 >= -0.02f && w2 >= -0.02f)
+                {
+                    localMask[rowOff + (px - bx0)] = 1;
+                }
+            }
+        }
+    }
+
+    private static void StampLocalExclusionSegmentXz(
+        byte[] localMask,
+        int bx0, int bz0,
+        int lw, int lh,
+        float ax, float az,
+        float bx, float bz,
+        float halfMap,
+        float pxPerMeter)
+    {
+        float dx = bx - ax;
+        float dz = bz - az;
+        float len = MathF.Sqrt(dx * dx + dz * dz);
+        int steps = Math.Max(1, (int)MathF.Ceiling(len * pxPerMeter * 2f));
+        for (int s = 0; s <= steps; s++)
+        {
+            float t = s / (float)steps;
+            int lx = (int)MathF.Floor((ax + dx * t + halfMap) * pxPerMeter) - bx0;
+            int lz = (int)MathF.Floor((az + dz * t + halfMap) * pxPerMeter) - bz0;
+            if ((uint)lx < (uint)lw && (uint)lz < (uint)lh)
+            {
+                localMask[lz * lw + lx] = 1;
+            }
+        }
     }
 }

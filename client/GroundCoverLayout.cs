@@ -13,11 +13,13 @@ public static class GroundCoverLayout
     public const string IndirectVertexShaderPath = "res://shaders/ground_cover_indirect_vert.glsl";
     public const string IndirectFragmentShaderPath = "res://shaders/ground_cover_indirect_frag.glsl";
 
-    public const int MaxVisibleInstances = 131_072; // 128k
+    public const int MaxVisibleInstances = 139_264; // 136k (48k grass + 80k shrubs + 8k scree rocks)
     public const int Cmd0FirstInstance = 0;
-    public const int Cmd0MaxInstances = 49_152;     // 48k (Ring 1 grass)
+    public const int Cmd0MaxInstances = 49_152;     // 48k (Ring 1 grass/crevice tufts)
     public const int Cmd1FirstInstance = 49_152;
     public const int Cmd1MaxInstances = 81_920;     // 80k (Ring 2 + Ring 3 shrubs/scrub/vineyard)
+    public const int Cmd2FirstInstance = 131_072;
+    public const int Cmd2MaxInstances = 8_192;      // 8k (Ring 1 close 3D angular scree rocks)
 
     public const int Cmd0VertexOffset = 0;
     public const int Cmd0VertexCount = 5;
@@ -29,14 +31,19 @@ public static class GroundCoverLayout
     public const int Cmd1FirstIndex = 9;
     public const int Cmd1IndexCount = 18;
 
-    public const int TotalVertexCount = Cmd0VertexCount + Cmd1VertexCount; // 17
-    public const int TotalIndexCount = Cmd0IndexCount + Cmd1IndexCount;    // 27
+    public const int Cmd2VertexOffset = 17;
+    public const int Cmd2VertexCount = 8;
+    public const int Cmd2FirstIndex = 27;
+    public const int Cmd2IndexCount = 36;
+
+    public const int TotalVertexCount = Cmd0VertexCount + Cmd1VertexCount + Cmd2VertexCount; // 25
+    public const int TotalIndexCount = Cmd0IndexCount + Cmd1IndexCount + Cmd2IndexCount;    // 63
 
     public const int VertexStrideBytes = 40;
     public const int InstanceStrideBytes = 32;
     public const int IndirectCommandStrideBytes = 20;
-    public const int IndirectCommandCount = 2;
-    public const int IndirectBufferBytes = IndirectCommandStrideBytes * IndirectCommandCount; // 40
+    public const int IndirectCommandCount = 3;
+    public const int IndirectBufferBytes = IndirectCommandStrideBytes * IndirectCommandCount; // 60
     public const int FrameUboBytes = 416;
     public const int CullPushConstantBytes = 48;
     public const int DeltaNeighborhoodCount = 4;
@@ -80,13 +87,24 @@ public static class GroundCoverLayout
         FirstInstance = Cmd1FirstInstance
     };
 
+    public static IndirectIndexedCommand CreateCmd2Template() => new()
+    {
+        IndexCount = Cmd2IndexCount,
+        InstanceCount = 0u,
+        FirstIndex = Cmd2FirstIndex,
+        VertexOffset = Cmd2VertexOffset,
+        FirstInstance = Cmd2FirstInstance
+    };
+
     public static byte[] BuildInitialIndirectBufferBytes()
     {
         byte[] bytes = new byte[IndirectBufferBytes];
         IndirectIndexedCommand cmd0 = CreateCmd0Template();
         IndirectIndexedCommand cmd1 = CreateCmd1Template();
+        IndirectIndexedCommand cmd2 = CreateCmd2Template();
         MemoryMarshal.Write(bytes.AsSpan(0, IndirectCommandStrideBytes), in cmd0);
         MemoryMarshal.Write(bytes.AsSpan(IndirectCommandStrideBytes, IndirectCommandStrideBytes), in cmd1);
+        MemoryMarshal.Write(bytes.AsSpan(IndirectCommandStrideBytes * 2, IndirectCommandStrideBytes), in cmd2);
         return bytes;
     }
 
@@ -156,16 +174,22 @@ public static class GroundCoverLayout
             Cmd0MaxInstances,
             Cmd1FirstInstance,
             Cmd1MaxInstances,
+            Cmd2FirstInstance,
+            Cmd2MaxInstances,
             MaxVisibleInstances,
             Cmd0FirstIndex,
             Cmd0IndexCount,
             Cmd1FirstIndex,
             Cmd1IndexCount,
+            Cmd2FirstIndex,
+            Cmd2IndexCount,
             TotalIndexCount,
             Cmd0VertexOffset,
             Cmd0VertexCount,
             Cmd1VertexOffset,
             Cmd1VertexCount,
+            Cmd2VertexOffset,
+            Cmd2VertexCount,
             TotalVertexCount);
     }
 
@@ -174,27 +198,38 @@ public static class GroundCoverLayout
         int cmd0MaxInst,
         int cmd1FirstInst,
         int cmd1MaxInst,
+        int cmd2FirstInst,
+        int cmd2MaxInst,
         int maxVisibleInst,
         int cmd0FirstIdx,
         int cmd0IdxCount,
         int cmd1FirstIdx,
         int cmd1IdxCount,
+        int cmd2FirstIdx,
+        int cmd2IdxCount,
         int totalIdxCount,
         int cmd0VtxOff,
         int cmd0VtxCount,
         int cmd1VtxOff,
         int cmd1VtxCount,
+        int cmd2VtxOff,
+        int cmd2VtxCount,
         int totalVtxCount)
     {
         return cmd0FirstInst >= 0
             && cmd0MaxInst > 0
             && cmd1FirstInst >= 0
             && cmd1MaxInst > 0
+            && cmd2FirstInst >= 0
+            && cmd2MaxInst > 0
             && cmd0FirstInst + cmd0MaxInst <= cmd1FirstInst
-            && cmd1FirstInst + cmd1MaxInst <= maxVisibleInst
+            && cmd1FirstInst + cmd1MaxInst <= cmd2FirstInst
+            && cmd2FirstInst + cmd2MaxInst <= maxVisibleInst
             && cmd0FirstIdx + cmd0IdxCount <= cmd1FirstIdx
-            && cmd1FirstIdx + cmd1IdxCount <= totalIdxCount
+            && cmd1FirstIdx + cmd1IdxCount <= cmd2FirstIdx
+            && cmd2FirstIdx + cmd2IdxCount <= totalIdxCount
             && cmd0VtxOff + cmd0VtxCount <= cmd1VtxOff
-            && cmd1VtxOff + cmd1VtxCount <= totalVtxCount;
+            && cmd1VtxOff + cmd1VtxCount <= cmd2VtxOff
+            && cmd2VtxOff + cmd2VtxCount <= totalVtxCount;
     }
 }

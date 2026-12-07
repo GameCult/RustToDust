@@ -10,10 +10,10 @@ namespace RustToDust.Tests
     {
         public static IEnumerable<object[]> MapConfigurations()
         {
-            // Sion: 49.152 km root, +-1536 m playable, 192 m tile
-            yield return new object[] { "Sion", 49_152f, 1536f, 192f, 8 };
-            // Desert: 24.576 km root, +-768 m playable, 192 m tile
-            yield return new object[] { "Desert", 24_576f, 768f, 192f, 7 };
+            // Sion: 49.152 km root, +-1536 m playable, 192 m tile (96 m sub-leaf floor -> maxDepth 9)
+            yield return new object[] { "Sion", 49_152f, 1536f, 192f, 9 };
+            // Desert: 24.576 km root, +-768 m playable, 192 m tile (96 m sub-leaf floor -> maxDepth 8)
+            yield return new object[] { "Desert", 24_576f, 768f, 192f, 8 };
         }
 
         [Theory]
@@ -29,6 +29,10 @@ namespace RustToDust.Tests
             var camPositions = new List<(float X, float Z)>
             {
                 (0f, 0f),
+                (96f, 96f),
+                (192.4f, -264.0f), // Valere wall breach vantage (0.4m east of X=192 tile seam)
+                (192.0f, -264.0f), // exact tile edge
+                (arenaHalf - 192f + 1f, 0f),
                 (arenaHalf - 192f + 0.05f, 0f),
                 (arenaHalf - 0.05f, arenaHalf - 0.05f),
                 (-arenaHalf + 40f, arenaHalf - 210f),
@@ -66,6 +70,26 @@ namespace RustToDust.Tests
                     float selfStep = leaf.Size / leaf.TileQuads;
                     float q1 = leaf.Size * 0.25f;
                     float q3 = leaf.Size * 0.75f;
+
+                    // Outer leaves (including 2:1-balanced 192m border splits) must NEVER be marked playable
+                    bool geometricallyInside =
+                        leaf.OriginX >= -arenaHalf - 0.1f &&
+                        leaf.OriginX + leaf.Size <= arenaHalf + 0.1f &&
+                        leaf.OriginZ >= -arenaHalf - 0.1f &&
+                        leaf.OriginZ + leaf.Size <= arenaHalf + 0.1f;
+                    Assert.Equal(geometricallyInside, leaf.IsInPlayableArena);
+
+                    // True 0.50m vertex spacing for every playable leaf within 50m of an in-arena camera
+                    bool camInside = MathF.Abs(camX) <= arenaHalf && MathF.Abs(camZ) <= arenaHalf;
+                    if (camInside && leaf.IsInPlayableArena)
+                    {
+                        float dLeaf = TerrainQuadtree.DistanceToBoxXz(camX, camZ, leaf.OriginX, leaf.OriginZ, leaf.Size);
+                        if (dLeaf <= 50f)
+                        {
+                            Assert.True(selfStep <= 0.501f,
+                                $"{mapName} cam=({camX},{camZ}) close playable leaf ({leaf.OriginX},{leaf.OriginZ},S={leaf.Size},Q={leaf.TileQuads}) d={dLeaf:F2}m had step={selfStep:F3}m > 0.50m");
+                        }
+                    }
 
                     var edges = new (int EdgeIdx, float Nq, float P1X, float P1Z, float P2X, float P2Z)[]
                     {
@@ -124,9 +148,39 @@ namespace RustToDust.Tests
                                     $"{mapName} non-power-of-2 step ratio {ratio} on edge {edge.EdgeIdx}");
                             }
                         }
+                        // 3. Zero 4:1 step jumps on playable interior transitions
+                        if (leaf.IsInPlayableArena)
+                        {
+                            foreach (var nb in new[] { nb1!, nb2! })
+                            {
+                                if (nb.IsInPlayableArena)
+                                {
+                                    float nbS = nb.Size / nb.TileQuads;
+                                    float stepRatio = MathF.Max(selfStep, nbS) / MathF.Min(selfStep, nbS);
+                                    Assert.True(stepRatio <= 2.01f,
+                                        $"{mapName} cam=({camX},{camZ}) playable interior edge jump {stepRatio:F2}x > 2:1 between ({leaf.OriginX},{leaf.OriginZ},step={selfStep}) and ({nb.OriginX},{nb.OriginZ},step={nbS})");
+                                }
+                            }
+                        }
                     }
                 }
             }
+        }
+
+        [Fact]
+        public void ValereBreachVantage_ResolvesCliffAtTrueHalfMeterSpacing()
+        {
+            var qt = new TerrainQuadtree();
+            qt.Rebuild(camX: 192.4f, camZ: -264.0f, rootSizeMeters: 49_152f, arenaHalfExtent: 1536f, tileSize: 192f, maxDepth: 9);
+
+            var cliffLeaf = qt.FindLeafAt(183.55f, -257.60f);
+            Assert.NotNull(cliffLeaf);
+            Assert.True(cliffLeaf!.IsInPlayableArena);
+            Assert.Equal(96f, cliffLeaf.Size);
+            Assert.Equal(192f, cliffLeaf.TileQuads);
+            Assert.Equal(96f, cliffLeaf.OriginX);
+            Assert.Equal(-288f, cliffLeaf.OriginZ);
+            Assert.Equal(0.5f, cliffLeaf.Size / cliffLeaf.TileQuads, 1e-4f);
         }
     }
 }
