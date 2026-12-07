@@ -336,7 +336,7 @@ func _hash3(p: Vector3, seed_val: int) -> float:
 	return fposmod(sin(x) * 43758.5453, 1.0)
 
 
-func _build_stone_mesh(seed_val: int, _is_boutisse: bool) -> ArrayMesh:
+func _build_stone_mesh(seed_val: int, is_boutisse: bool) -> ArrayMesh:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_val
 
@@ -353,35 +353,37 @@ func _build_stone_mesh(seed_val: int, _is_boutisse: bool) -> ArrayMesh:
 		1.0 if rng.randf() > 0.5 else -1.0,
 		1.0
 	)
-	var chip_strength := rng.randf_range(0.025, 0.050)
+	var chip_strength := rng.randf_range(0.010, 0.020) if is_boutisse else rng.randf_range(0.018, 0.036)
 
 	var warp_vertex := func(v: Vector3) -> Vector3:
 		var p := v
 		var ax := absf(p.x)
 		var ay := absf(p.y)
 		var az := absf(p.z)
-		# Crisp narrow chamfer around edges (tight 1.5cm perimeter bevel)
-		var edge_x := maxf(0.0, ax - 0.43) / 0.07
-		var edge_y := maxf(0.0, ay - 0.42) / 0.08
-		var edge_z := maxf(0.0, az - 0.40) / 0.10
-		p.x *= (1.0 - 0.028 * clampf(edge_y + edge_z, 0.0, 1.4))
-		p.y *= (1.0 - 0.032 * clampf(edge_x + edge_z, 0.0, 1.4))
-		p.z *= (1.0 - 0.030 * clampf(edge_x + edge_y, 0.0, 1.4))
+		# Crisp narrow chamfer around edges (tight 1.5cm perimeter bevel; subtle on Boutisse so no hex shape)
+		var edge_x := maxf(0.0, ax - 0.44) / 0.06
+		var edge_y := maxf(0.0, ay - 0.43) / 0.07
+		var edge_z := maxf(0.0, az - 0.42) / 0.08
+		var rim_x := 0.016 if is_boutisse else 0.026
+		var rim_y := 0.020 if is_boutisse else 0.030
+		p.x *= (1.0 - rim_x * clampf(edge_y + edge_z, 0.0, 1.3))
+		p.y *= (1.0 - rim_y * clampf(edge_x + edge_z, 0.0, 1.3))
+		p.z *= (1.0 - 0.026 * clampf(edge_x + edge_y, 0.0, 1.3))
 
 		# Planar split-face cleavage on front (+Z) and back (-Z)
 		if p.z > 0.1:
 			var slope := (p.x * plane_nx + p.y * plane_ny) * 0.035
 			var perim := maxf(edge_x, edge_y)
-			var bevel_drop := perim * 0.022
-			p.z = clampf(p.z - 0.012 - bevel_drop + slope, -0.5, 0.5)
+			var bevel_drop := perim * 0.020
+			p.z = clampf(p.z - 0.010 - bevel_drop + slope, -0.5, 0.5)
 		elif p.z < -0.1:
-			p.z = clampf(p.z + 0.015, -0.5, 0.5)
+			p.z = clampf(p.z + 0.012, -0.5, 0.5)
 
 		if signf(v.x) == chip_corner.x and signf(v.y) == chip_corner.y and v.z > 0.25:
-			if ax > 0.38 and ay > 0.38:
+			if ax > 0.40 and ay > 0.40:
 				p.x -= chip_corner.x * chip_strength
 				p.y -= chip_corner.y * chip_strength
-				p.z -= chip_strength * 0.45
+				p.z -= chip_strength * 0.40
 
 		if ax < 0.49 and ay < 0.49:
 			p.x += (_hash3(v * 5.7 + Vector3(1.1, 0.0, 0.0), seed_val) - 0.5) * 0.012
@@ -585,8 +587,9 @@ func _build_cell_recipe() -> Dictionary:
 		"7_1": true,
 	}
 
-	# 1. Outer parement (34 blocks = 29 Moellon + 5 Boutisse)
+	# 1. Outer parement (34 blocks = 29 outer_moellon d in [-0.180, 0.000] + 5 boutisse d in [-0.490, 0.000])
 	var boutisse_count := 0
+	var boutisses: Array = []
 	for c in COURSE_HEIGHTS.size():
 		var ch: float = COURSE_HEIGHTS[c]
 		var y_min := snappedf(y_cursor + MORTAR_THICK * 0.5, 0.0001)
@@ -613,23 +616,24 @@ func _build_cell_recipe() -> Dictionary:
 
 			var key := "%d_%d" % [c, i]
 			var is_boutisse := boutisse_targets.has(key)
-			var d_min := -0.56 if is_boutisse else snappedf(rng.randf_range(-0.215, -0.185), 0.0001)
-			var d_max := 0.0
+			var d_min := -0.490 if is_boutisse else -0.180
+			var d_max := 0.000
 			var variant := ("Boutisse_%d" % (boutisse_count % 2)) if is_boutisse else ("Moellon_%d" % rng.randi_range(0, 5))
 			var role := "boutisse" if is_boutisse else "outer_moellon"
-			if is_boutisse:
-				boutisse_count += 1
-
 			var wraps_u := (u_min < 0.0) or (u_max > CELL_W)
 			var pid := primitives.size()
-			primitives.append(_make_primitive(
+			var prim := _make_primitive(
 				pid, role, variant, c,
 				u_min, u_max, y_min, y_max, d_min, d_max,
 				wraps_u, wraps_u, rng
-			))
+			)
+			primitives.append(prim)
+			if is_boutisse:
+				boutisse_count += 1
+				boutisses.append(prim)
 		y_cursor += ch
 
-	# 2. Inner parement (30 blocks staggered opposite outer leaf)
+	# 2. Inner parement (30 blocks staggered opposite outer leaf, strictly in d in [-0.680, -0.502])
 	y_cursor = 0.0
 	for c in COURSE_HEIGHTS.size():
 		var ch: float = COURSE_HEIGHTS[c]
@@ -656,7 +660,7 @@ func _build_cell_recipe() -> Dictionary:
 			u_cursor += bw + MORTAR_THICK
 
 			var d_min := -WALL_THICK
-			var d_max := snappedf(-WALL_THICK + rng.randf_range(0.185, 0.215), 0.0001)
+			var d_max := -0.502
 			var variant := "Moellon_%d" % rng.randi_range(0, 5)
 			var wraps_u := (u_min < 0.0) or (u_max > CELL_W)
 			var pid := primitives.size()
@@ -667,29 +671,60 @@ func _build_cell_recipe() -> Dictionary:
 			))
 		y_cursor += ch
 
-	# 3. Internal blocage_rubble_core (20 packed quarry-chip clusters in 4 rows x 5 cols)
-	var rows := 4
+	# 3. Internal blocage_rubble_core (20 disjoint clusters in 4 course-pair bands x 5 cols, d in [-0.490, -0.192])
+	# Trimmed cleanly around Boutisses with >= 0.014m mortar clearance so 3D AABB overlap == 0.000mm everywhere.
+	var band_y_bounds: Array[Vector2] = [
+		Vector2(0.0, COURSE_HEIGHTS[0] + COURSE_HEIGHTS[1]),
+		Vector2(COURSE_HEIGHTS[0] + COURSE_HEIGHTS[1], COURSE_HEIGHTS[0] + COURSE_HEIGHTS[1] + COURSE_HEIGHTS[2] + COURSE_HEIGHTS[3]),
+		Vector2(COURSE_HEIGHTS[0] + COURSE_HEIGHTS[1] + COURSE_HEIGHTS[2] + COURSE_HEIGHTS[3], 2.0 - COURSE_HEIGHTS[6] - COURSE_HEIGHTS[7]),
+		Vector2(2.0 - COURSE_HEIGHTS[6] - COURSE_HEIGHTS[7], 2.0),
+	]
+	var core_gap := 0.014
 	var cols := 5
 	var cell_bu := CELL_W / float(cols)
-	var cell_by := CELL_H / float(rows)
-	for ry in rows:
+	for ry in band_y_bounds.size():
+		var by0 := band_y_bounds[ry].x
+		var by1 := band_y_bounds[ry].y
+		var band_mid := 0.5 * (by0 + by1)
 		for cx in cols:
-			var cu := (float(cx) + 0.5) * cell_bu + rng.randf_range(-0.03, 0.03)
-			var cy := (float(ry) + 0.5) * cell_by + rng.randf_range(-0.03, 0.03)
-			var bw := cell_bu - 0.022
-			var bh := cell_by - 0.024
-			var u_min := snappedf(clampf(cu - bw * 0.5, 0.015, CELL_W - 0.015 - bw), 0.0001)
-			var u_max := snappedf(u_min + bw, 0.0001)
-			var y_min := snappedf(clampf(cy - bh * 0.5, 0.015, CELL_H - 0.015 - bh), 0.0001)
-			var y_max := snappedf(y_min + bh, 0.0001)
-			var d_min := snappedf(rng.randf_range(-0.485, -0.455), 0.0001)
-			var d_max := snappedf(rng.randf_range(-0.205, -0.180), 0.0001)
+			var u_min := snappedf(float(cx) * cell_bu + core_gap * 0.5, 0.0001)
+			var u_max := snappedf(float(cx + 1) * cell_bu - core_gap * 0.5, 0.0001)
+			var y_min := snappedf(by0 + core_gap * 0.5, 0.0001)
+			var y_max := snappedf(by1 - core_gap * 0.5, 0.0001)
+
+			for bt: Dictionary in boutisses:
+				var bu0: float = bt["uMinM"] - core_gap
+				var bu1: float = bt["uMaxM"] + core_gap
+				var bty0: float = bt["yMinM"] - core_gap
+				var bty1: float = bt["yMaxM"] + core_gap
+				if u_max <= bu0 or u_min >= bu1 or y_max <= bty0 or y_min >= bty1:
+					continue
+				# Boutisse sits inside either the bottom course or top course of this 2-course band; trim to the clear half!
+				var bt_mid := 0.5 * (float(bt["yMinM"]) + float(bt["yMaxM"]))
+				if bt_mid < band_mid:
+					y_min = snappedf(maxf(y_min, bty1), 0.0001)
+				else:
+					y_max = snappedf(minf(y_max, bty0), 0.0001)
+
+			if y_max - y_min < 0.12:
+				push_error("Blocage cluster (%d, %d) collapsed too small after boutisse clearance: y=[%.4f, %.4f]" % [ry, cx, y_min, y_max])
+				quit(6)
+				return {}
+
+			var d_min := -0.490
+			var d_max := -0.192
 			var pid := primitives.size()
 			primitives.append(_make_primitive(
 				pid, "blocage", "Blocage_%d" % rng.randi_range(0, 3), ry * 2,
 				u_min, u_max, y_min, y_max, d_min, d_max,
 				false, false, rng
 			))
+
+	var max_ov := _measure_max_3d_overlap(primitives)
+	if max_ov > 0.001:
+		push_error("Non-zero 3D primitive AABB overlap detected: %.4f m" % max_ov)
+		quit(6)
+		return {}
 
 	var graph := _build_bond_graph(primitives)
 
@@ -794,6 +829,29 @@ func _build_bond_graph(primitives: Array) -> Dictionary:
 	return {"bonds": bonds, "boundaryLinks": boundary_links}
 
 
+func _measure_max_3d_overlap(primitives: Array) -> float:
+	var max_ov := 0.0
+	var n := primitives.size()
+	var shifts := [
+		Vector2i(0, 0), Vector2i(-1, 0), Vector2i(1, 0), Vector2i(0, -1), Vector2i(0, 1)
+	]
+	for sh: Vector2i in shifts:
+		var du := float(sh.x) * CELL_W
+		var dy := float(sh.y) * CELL_H
+		for i in n:
+			var a: Dictionary = primitives[i]
+			for j in n:
+				if sh == Vector2i(0, 0) and j <= i:
+					continue
+				var b: Dictionary = primitives[j]
+				var ov_u := minf(float(a["uMaxM"]), float(b["uMaxM"]) + du) - maxf(float(a["uMinM"]), float(b["uMinM"]) + du)
+				var ov_y := minf(float(a["yMaxM"]), float(b["yMaxM"]) + dy) - maxf(float(a["yMinM"]), float(b["yMinM"]) + dy)
+				var ov_d := minf(float(a["dMaxM"]), float(b["dMaxM"])) - maxf(float(a["dMinM"]), float(b["dMinM"]))
+				if ov_u > 0.0 and ov_y > 0.0 and ov_d > 0.0:
+					max_ov = maxf(max_ov, minf(ov_u, minf(ov_y, ov_d)))
+	return max_ov
+
+
 func _try_make_bond(a: Dictionary, b: Dictionary, b_du: float, b_dy: float) -> Dictionary:
 	var au0: float = a["uMinM"]
 	var au1: float = a["uMaxM"]
@@ -813,7 +871,7 @@ func _try_make_bond(a: Dictionary, b: Dictionary, b_du: float, b_dy: float) -> D
 	var gap_y := maxf(ay0, by0) - minf(ay1, by1)
 	var gap_d := maxf(ad0, bd0) - minf(ad1, bd1)
 
-	var tol := 0.045
+	var tol := 0.025
 	if gap_u > tol or gap_y > tol or gap_d > tol:
 		return {}
 
@@ -827,13 +885,20 @@ func _try_make_bond(a: Dictionary, b: Dictionary, b_du: float, b_dy: float) -> D
 
 	var role_a: String = a["role"]
 	var role_b: String = b["role"]
-	var involves_boutisse := (role_a == "boutisse") or (role_b == "boutisse")
+	var is_boutisse_tie := (role_a == "boutisse" and (role_b == "inner_moellon" or role_b == "blocage")) \
+		or (role_b == "boutisse" and (role_a == "inner_moellon" or role_a == "blocage"))
 	var involves_blocage := (role_a == "blocage") or (role_b == "blocage")
-	var both_parement := (role_a != "blocage") and (role_b != "blocage")
 
-	if gap_y >= gap_u and gap_y >= gap_d and ov_u > 0.04 and ov_d > 0.04:
+	var m_u0: float
+	var m_u1: float
+	var m_y0: float
+	var m_y1: float
+	var m_d0: float
+	var m_d1: float
+
+	if gap_y >= gap_u and gap_y >= gap_d and ov_u > 0.04 and ov_d > 0.04 and gap_y >= -0.001:
 		area = ov_u * ov_d
-		if involves_boutisse and not both_parement:
+		if is_boutisse_tie:
 			kind = "boutisse_tie"
 			factor = 1.35
 		elif involves_blocage:
@@ -842,9 +907,12 @@ func _try_make_bond(a: Dictionary, b: Dictionary, b_du: float, b_dy: float) -> D
 		else:
 			kind = "bed"
 			factor = 1.00
-	elif gap_u >= gap_y and gap_u >= gap_d and ov_y > 0.04 and ov_d > 0.04:
+		m_u0 = maxf(au0, bu0); m_u1 = minf(au1, bu1)
+		m_y0 = minf(ay1, by1); m_y1 = maxf(ay0, by0)
+		m_d0 = maxf(ad0, bd0); m_d1 = minf(ad1, bd1)
+	elif gap_u >= gap_y and gap_u >= gap_d and ov_y > 0.04 and ov_d > 0.04 and gap_u >= -0.001:
 		area = ov_y * ov_d
-		if involves_boutisse and not both_parement:
+		if is_boutisse_tie:
 			kind = "boutisse_tie"
 			factor = 1.35
 		elif involves_blocage:
@@ -853,9 +921,12 @@ func _try_make_bond(a: Dictionary, b: Dictionary, b_du: float, b_dy: float) -> D
 		else:
 			kind = "head"
 			factor = 0.72
-	elif ov_u > 0.04 and ov_y > 0.04:
+		m_u0 = minf(au1, bu1); m_u1 = maxf(au0, bu0)
+		m_y0 = maxf(ay0, by0); m_y1 = minf(ay1, by1)
+		m_d0 = maxf(ad0, bd0); m_d1 = minf(ad1, bd1)
+	elif ov_u > 0.04 and ov_y > 0.04 and gap_d >= -0.001:
 		area = ov_u * ov_y
-		if involves_boutisse:
+		if is_boutisse_tie:
 			kind = "boutisse_tie"
 			factor = 1.35
 		elif involves_blocage:
@@ -864,16 +935,14 @@ func _try_make_bond(a: Dictionary, b: Dictionary, b_du: float, b_dy: float) -> D
 		else:
 			kind = "bed"
 			factor = 1.00
+		m_u0 = maxf(au0, bu0); m_u1 = minf(au1, bu1)
+		m_y0 = maxf(ay0, by0); m_y1 = minf(ay1, by1)
+		m_d0 = minf(ad1, bd1); m_d1 = maxf(ad0, bd0)
+	else:
+		return {}
 
 	if area < 0.005:
 		return {}
-
-	var m_u0 := maxf(au0, bu0) if ov_u > 0.01 else minf(au1, bu1)
-	var m_u1 := minf(au1, bu1) if ov_u > 0.01 else maxf(au0, bu0)
-	var m_y0 := maxf(ay0, by0) if ov_y > 0.01 else minf(ay1, by1)
-	var m_y1 := minf(ay1, by1) if ov_y > 0.01 else maxf(ay0, by0)
-	var m_d0 := maxf(ad0, bd0) if ov_d > 0.01 else minf(ad1, bd1)
-	var m_d1 := minf(ad1, bd1) if ov_d > 0.01 else maxf(ad0, bd0)
 
 	return {
 		"nodeA": int(a["id"]),

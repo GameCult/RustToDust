@@ -105,6 +105,7 @@ public sealed class WallAssemblyRecipeTests
 
         int outerMoellon = 0, boutisse = 0, innerMoellon = 0, blocage = 0, wrapsUCount = 0;
         var seenIds = new HashSet<int>();
+        var primBounds = new (string Role, float U0, float U1, float Y0, float Y1, float D0, float D1)[84];
         foreach (var p in primitives.EnumerateArray())
         {
             int id = p.GetProperty("id").GetInt32();
@@ -129,6 +130,7 @@ public sealed class WallAssemblyRecipeTests
             Assert.True(mass > 0f, $"Non-positive mass on {id}");
             Assert.Equal(wrapsU, anchored);
             if (wrapsU) wrapsUCount++;
+            primBounds[id] = (role, uMin, uMax, yMin, yMax, dMin, dMax);
 
             switch (role)
             {
@@ -139,7 +141,7 @@ public sealed class WallAssemblyRecipeTests
                 case "boutisse":
                     boutisse++;
                     Assert.StartsWith("Boutisse_", variant, StringComparison.Ordinal);
-                    Assert.True(dMax - dMin >= 0.50f, $"Boutisse {id} depth too shallow: {dMax - dMin}");
+                    Assert.True(dMax - dMin >= 0.485f, $"Boutisse {id} depth too shallow: {dMax - dMin}");
                     break;
                 case "inner_moellon":
                     innerMoellon++;
@@ -161,13 +163,42 @@ public sealed class WallAssemblyRecipeTests
         Assert.Equal(20, blocage);
         Assert.True(wrapsUCount >= 8, $"Expected periodic wrap stones on odd courses, got {wrapsUCount}");
 
+        // Zero-overlap invariant (<= 1.0 mm) across all 84 primitives, intra-cell and periodic ±2.0m neighbors
+        (int Dx, int Dy)[] shifts = { (0, 0), (-1, 0), (1, 0), (0, -1), (0, 1) };
+        float max3dOverlap = 0f;
+        foreach (var sh in shifts)
+        {
+            float du = sh.Dx * 2.0f;
+            float dy = sh.Dy * 2.0f;
+            for (int i = 0; i < 84; i++)
+            {
+                var a = primBounds[i];
+                for (int j = 0; j < 84; j++)
+                {
+                    if (sh.Dx == 0 && sh.Dy == 0 && j <= i) continue;
+                    var b = primBounds[j];
+                    float ovU = MathF.Min(a.U1, b.U1 + du) - MathF.Max(a.U0, b.U0 + du);
+                    float ovY = MathF.Min(a.Y1, b.Y1 + dy) - MathF.Max(a.Y0, b.Y0 + dy);
+                    float ovD = MathF.Min(a.D1, b.D1) - MathF.Max(a.D0, b.D0);
+                    if (ovU > 0f && ovY > 0f && ovD > 0f)
+                    {
+                        float ovMin = MathF.Min(ovU, MathF.Min(ovY, ovD));
+                        max3dOverlap = MathF.Max(max3dOverlap, ovMin);
+                    }
+                }
+            }
+        }
+        Assert.True(max3dOverlap <= 0.001f, $"Expected max 3D primitive overlap <= 1.0mm, got {max3dOverlap * 1000f:F3}mm");
+
         var bonds = root.GetProperty("bonds");
         Assert.True(bonds.GetArrayLength() >= 250, $"Expected >= 250 bond edges, got {bonds.GetArrayLength()}");
         var edgePairs = new HashSet<(int, int)>();
+        int boutisseTieCount = 0;
         foreach (var e in bonds.EnumerateArray())
         {
             int a = e.GetProperty("nodeA").GetInt32();
             int b = e.GetProperty("nodeB").GetInt32();
+            string kind = e.GetProperty("interfaceKind").GetString() ?? "";
             float area = e.GetProperty("contactAreaM2").GetSingle();
             float factor = e.GetProperty("interfaceFactor").GetSingle();
             Assert.InRange(a, 0, 83);
@@ -176,22 +207,68 @@ public sealed class WallAssemblyRecipeTests
             Assert.True(edgePairs.Add((a, b)), $"Duplicate bond edge ({a}, {b})");
             Assert.True(area > 0f, $"Non-positive contactAreaM2 on bond ({a}, {b})");
             Assert.True(factor > 0f, $"Non-positive interfaceFactor on bond ({a}, {b})");
+
+            string ra = primBounds[a].Role;
+            string rb = primBounds[b].Role;
+            bool shouldBeBoutisseTie = (ra == "boutisse" && rb is "inner_moellon" or "blocage")
+                || (rb == "boutisse" && ra is "inner_moellon" or "blocage");
+            if (shouldBeBoutisseTie)
+            {
+                Assert.Equal("boutisse_tie", kind);
+                Assert.Equal(1.35f, factor, precision: 4);
+                boutisseTieCount++;
+            }
+
+            var mMin = e.GetProperty("mortarMinLocal");
+            var mMax = e.GetProperty("mortarMaxLocal");
+            float tU = mMax[0].GetSingle() - mMin[0].GetSingle();
+            float tY = mMax[1].GetSingle() - mMin[1].GetSingle();
+            float tD = mMax[2].GetSingle() - mMin[2].GetSingle();
+            Assert.True(tU >= -1e-4f && tY >= -1e-4f && tD >= -1e-4f, $"Inverted mortar pocket on bond ({a}, {b})");
+            float minThickness = MathF.Min(tU, MathF.Min(tY, tD));
+            Assert.True(minThickness <= 0.0251f, $"Mortar pocket thickness {minThickness:F4}m > 0.025m on bond ({a}, {b})");
         }
+        Assert.True(boutisseTieCount >= 10, $"Expected >= 10 boutisse_tie bonds, got {boutisseTieCount}");
 
         var boundaryLinks = root.GetProperty("boundaryLinks");
         Assert.True(boundaryLinks.GetArrayLength() >= 32, $"Expected >= 32 periodic boundary links, got {boundaryLinks.GetArrayLength()}");
+        var linkSet = new HashSet<(int Dx, int Dy, int Local, int Neighbor, string Kind)>();
         foreach (var l in boundaryLinks.EnumerateArray())
         {
             int dx = l.GetProperty("neighborDx").GetInt32();
             int dy = l.GetProperty("neighborDy").GetInt32();
             int nl = l.GetProperty("nodeLocal").GetInt32();
             int nn = l.GetProperty("nodeNeighbor").GetInt32();
+            string kind = l.GetProperty("interfaceKind").GetString() ?? "";
             float area = l.GetProperty("contactAreaM2").GetSingle();
             Assert.True(Math.Abs(dx) + Math.Abs(dy) == 1, $"Invalid neighbor shift ({dx}, {dy})");
             Assert.InRange(nl, 0, 83);
             Assert.InRange(nn, 0, 83);
             Assert.True(area > 0f);
+            Assert.True(linkSet.Add((dx, dy, nl, nn, kind)), $"Duplicate boundary link ({dx},{dy},{nl}->{nn})");
         }
+        foreach (var lk in linkSet)
+        {
+            Assert.True(linkSet.Contains((-lk.Dx, -lk.Dy, lk.Neighbor, lk.Local, lk.Kind)),
+                $"Missing symmetric reverse boundary link for ({lk.Dx},{lk.Dy},{lk.Local}->{lk.Neighbor},{lk.Kind})");
+        }
+
+        // Verify GLB contains all 12 canonical atomic mesh names
+        byte[] glbBytes = File.ReadAllBytes(Path.Combine(dir, "valere_moellon_chunk.glb"));
+        Assert.True(glbBytes.Length > 20 && BinaryPrimitives.ReadUInt32LittleEndian(glbBytes.AsSpan(0, 4)) == 0x46546C67u);
+        int jsonChunkLen = BinaryPrimitives.ReadInt32LittleEndian(glbBytes.AsSpan(12, 4));
+        using var glbDoc = JsonDocument.Parse(glbBytes.AsMemory(20, jsonChunkLen));
+        var glbNodeNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var node in glbDoc.RootElement.GetProperty("nodes").EnumerateArray())
+        {
+            if (node.TryGetProperty("name", out var nProp) && nProp.GetString() is { } nm)
+            {
+                glbNodeNames.Add(nm);
+            }
+        }
+        for (int i = 0; i < 6; i++) Assert.Contains($"Moellon_{i}", glbNodeNames);
+        for (int i = 0; i < 2; i++) Assert.Contains($"Boutisse_{i}", glbNodeNames);
+        for (int i = 0; i < 4; i++) Assert.Contains($"Blocage_{i}", glbNodeNames);
     }
 
     [Fact]

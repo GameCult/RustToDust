@@ -131,6 +131,7 @@ void fragment() {
 	if (v_pal_id == 1 && has_valere_tex > 0.5) {
 		vec3 val_wn = normalize(v_world_normal);
 		vec3 val_tu = (abs(val_wn.y) > 0.85) ? vec3(1.0, 0.0, 0.0) : normalize(cross(vec3(0.0, 1.0, 0.0), val_wn));
+		val_tu = normalize(val_tu - val_wn * dot(val_tu, val_wn));
 		vec3 val_tv = normalize(cross(val_wn, val_tu));
 		val_uv = vec2(dot(wp, val_tu), -dot(wp, val_tv)) * 0.5;
 		albedo = texture(valere_albedo_tex, val_uv).rgb;

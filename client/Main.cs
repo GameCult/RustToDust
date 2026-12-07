@@ -2326,14 +2326,26 @@ public partial class Main : Node3D
             }
             double toMs = 1000.0 / Stopwatch.Frequency;
             long tc0 = Stopwatch.GetTimestamp();
-            UpdateCamera((float)delta, alpha);
+            if (_showcaseConfigured)
+            {
+                _camera.GlobalPosition = _showcaseCamPos;
+                _camera.LookAt(_showcaseLookPt, Vector3.Up);
+                _hud.Visible = false;
+            }
+            else
+            {
+                UpdateCamera((float)delta, alpha);
+            }
             long tt0 = Stopwatch.GetTimestamp();
             _terrain.UpdateTileLod(_camera.GlobalPosition);
             _terrain.Sync(_session.ViewState.Terrain, _session.ViewState.SionMap);
             long tt1 = Stopwatch.GetTimestamp();
             _arena.Sync(_session, _elapsedSeconds, (float)delta, alpha);
             DrainAndFanSimEvents((float)delta, alpha);
-            StepKillShotCam(realDt, alpha);
+            if (!_showcaseConfigured)
+            {
+                StepKillShotCam(realDt, alpha);
+            }
             long ta1 = Stopwatch.GetTimestamp();
             _perfPendingTerrainMs = (tt1 - tt0) * toMs;
             _perfPendingArenaMs = (ta1 - tt1) * toMs;
@@ -2354,11 +2366,14 @@ public partial class Main : Node3D
                 _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
             }
             long th0 = Stopwatch.GetTimestamp();
-            var localP = _session.LocalContender;
-            float coreRatio = localP.Grid.MaxCoreHp > 0f ? localP.Grid.CoreHp / localP.Grid.MaxCoreHp : 1f;
-            _hud.ConsumeEvents(_frameEvents, _session.LocalContenderId, coreRatio, localP.MaxThermalRatio);
-            _hud.SetKillCamActive(_killShotCam.IsActive);
-            _hud.Sync(_session);
+            if (!_showcaseConfigured)
+            {
+                var localP = _session.LocalContender;
+                float coreRatio = localP.Grid.MaxCoreHp > 0f ? localP.Grid.CoreHp / localP.Grid.MaxCoreHp : 1f;
+                _hud.ConsumeEvents(_frameEvents, _session.LocalContenderId, coreRatio, localP.MaxThermalRatio);
+                _hud.SetKillCamActive(_killShotCam.IsActive);
+                _hud.Sync(_session);
+            }
             long th1 = Stopwatch.GetTimestamp();
             _perfCamMsSum += ((tt0 - tc0) + (th0 - tc1)) * toMs;
             double hudMs = (th1 - th0) * toMs;
