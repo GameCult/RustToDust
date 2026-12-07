@@ -79,6 +79,21 @@ namespace RustToDust.ArenaBench.Submission
             "System.Diagnostics.Process"
         };
 
+        private static readonly HashSet<string> AllowedReflectionMetadataAttributes = new(StringComparer.Ordinal)
+        {
+            "System.Reflection.AssemblyCompanyAttribute",
+            "System.Reflection.AssemblyConfigurationAttribute",
+            "System.Reflection.AssemblyCopyrightAttribute",
+            "System.Reflection.AssemblyDescriptionAttribute",
+            "System.Reflection.AssemblyFileVersionAttribute",
+            "System.Reflection.AssemblyInformationalVersionAttribute",
+            "System.Reflection.AssemblyMetadataAttribute",
+            "System.Reflection.AssemblyProductAttribute",
+            "System.Reflection.AssemblyTitleAttribute",
+            "System.Reflection.AssemblyTrademarkAttribute",
+            "System.Reflection.AssemblyVersionAttribute"
+        };
+
         public static IReadOnlyList<string> InspectSourceText(string sourceText)
         {
             var violations = new List<string>();
@@ -141,6 +156,10 @@ namespace RustToDust.ArenaBench.Submission
                 string ns = reader.GetString(tref.Namespace);
                 string name = reader.GetString(tref.Name);
                 string fullName = string.IsNullOrEmpty(ns) ? name : $"{ns}.{name}";
+                if (AllowedReflectionMetadataAttributes.Contains(fullName))
+                {
+                    continue;
+                }
 
                 for (int i = 0; i < ForbiddenTypeRefPrefixes.Length; i++)
                 {
@@ -469,13 +488,15 @@ namespace RustToDust.ArenaBench.Submission
             };
 
             using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start dotnet build for submission.");
-            string stdout = proc.StandardOutput.ReadToEnd();
-            string stderr = proc.StandardError.ReadToEnd();
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
             if (!proc.WaitForExit(60_000))
             {
                 try { proc.Kill(entireProcessTree: true); } catch { }
                 throw new TimeoutException("External bot compilation timed out after 60s.");
             }
+            string stdout = stdoutTask.GetAwaiter().GetResult();
+            string stderr = stderrTask.GetAwaiter().GetResult();
 
             if (proc.ExitCode != 0)
             {

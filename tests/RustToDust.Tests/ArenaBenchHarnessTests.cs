@@ -115,6 +115,16 @@ namespace RustToDust.Tests
             Assert.Contains(all, e => e.Id == "v0_baseline" && !e.IsCalibration);
             Assert.Contains(all, e => e.Id == "passive_idle" && e.IsCalibration);
             Assert.Contains(all, e => e.Id == "simple_tuned" && !e.IsCalibration);
+            Assert.Contains(all, e => e.Id == "utility__kite_sniper" && e.ArchitectureId == "utility" && e.StrategyId == "kite_sniper");
+            Assert.Contains(all, e => e.Id == "utility__thermal_brawler" && e.ArchitectureId == "utility");
+            Assert.Contains(all, e => e.Id == "utility__zone_controller" && e.ArchitectureId == "utility");
+            Assert.Contains(all, e => e.Id == "goap__salvage_scavenger" && e.ArchitectureId == "goap");
+            Assert.Contains(all, e => e.Id == "goap__flank_ambush" && e.ArchitectureId == "goap");
+            Assert.Contains(all, e => e.Id == "goap__thermal_brawler" && e.ArchitectureId == "goap");
+            Assert.Contains(all, e => e.Id == "bt__kite_sniper" && e.ArchitectureId == "behavior_tree");
+            Assert.Contains(all, e => e.Id == "bt__flank_ambush" && e.ArchitectureId == "behavior_tree");
+            Assert.Contains(all, e => e.Id == "bt__zone_controller" && e.ArchitectureId == "behavior_tree");
+            Assert.True(all.Count >= 12);
 
             var competitive = BotRegistry.CompetitiveEntries;
             Assert.DoesNotContain(competitive, e => e.Id == "passive_idle");
