@@ -53,7 +53,7 @@ namespace RustToDust.Core
 
         public void EmitExemplarWakeup(float timestamp, int contenderId) =>
             Emit(timestamp, BroadcastKind.ExemplarWakeup,
-                $"An ornate exemplar accepts the provocation of Contender {contenderId + 1:00}. The gallery hushes.");
+                $"An exemplar accepts the provocation of Contender {contenderId + 1:00}. The gallery hushes.");
 
         public void EmitPatronClearance(float timestamp, int contenderId) =>
             Emit(timestamp, BroadcastKind.PatronClearance,

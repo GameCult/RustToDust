@@ -16,8 +16,8 @@ royale, aliens, language design). This repo holds no lore.
     localized armor + core destruction, and live cargo-to-hardpoint swapping.
   - 15 Brokkr playable chassis (`jackal`, `mule`, `ferret`, `hornet`, `mammoth`,
     `ironclad`, `anvil`, `condor`, `breaker`, `paladin`, `raptor`, `manticore`,
-    `bastion`, `spectre`, `kestrel`) + `exemplar_frame`, 9 human salvage modules,
-    and 6 Imperial modules (plus procedural weapon variants).
+    `bastion`, `spectre`, `kestrel`), 9 human salvage modules, and 6 Imperial
+    modules (plus procedural weapon variants).
   - Shrinking `SpectatorRing` perimeter (`Tourist`, `Patron`, and `Exemplar`
     tiers with `Neutral` / `Cleared` / `Provoked` stances and Weksa-voiced
     `BroadcastFeed` commentary).
