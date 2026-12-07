@@ -419,6 +419,8 @@ public partial class Smoke : Node
         // Restore live player grid to HUD and verify layout has no overlaps or clipping
         _main.Hud.Sync(_main.Session);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check(_main.ThingUi.LastFrameDiagnosticsCount == 0,
+            $"Expected 0 ThingUi diagnostics on SettingsOverlay Controls, got {_main.ThingUi.LastFrameDiagnosticsCount}");
         Vector2 vpSize = GetViewport().GetVisibleRect().Size;
         Check(!_main.Hud.HasPanelOverlapOrClip(vpSize), $"Compact HUD panels overlapped or clipped at {vpSize}");
         _main.Hud.ToggleGarage();
@@ -429,6 +431,8 @@ public partial class Smoke : Node
         _main.Hud.ToggleNetworkPanel();
         _main.Hud.Sync(_main.Session);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check(_main.ThingUi.LastFrameDiagnosticsCount == 0,
+            $"Expected 0 ThingUi diagnostics for F9 Network panel, got {_main.ThingUi.LastFrameDiagnosticsCount}");
         Check(!_main.Hud.HasPanelOverlapOrClip(vpSize), $"F9 Network HUD panel overlapped or clipped at {vpSize}");
         _main.Hud.ToggleNetworkPanel();
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
@@ -623,6 +627,8 @@ public partial class Smoke : Node
                 $"Expected ControlsInputPane diagram >= 700x240, got {pane.DiagramSize}");
         }
 
+        Check(_main.ThingUi.LastFrameDiagnosticsCount == 0,
+            $"Expected 0 ThingUi diagnostics on SettingsOverlay Controls, got {_main.ThingUi.LastFrameDiagnosticsCount}");
         Vector2 vpSize = GetViewport().GetVisibleRect().Size;
         Rect2 panelRect = overlay.PanelRect;
         Check(panelRect.Position.X >= 0f && panelRect.Position.Y >= 0f
@@ -1972,6 +1978,8 @@ public partial class Smoke : Node
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
 
+        Check(_main.ThingUi.LastFrameDiagnosticsCount == 0,
+            $"Expected 0 ThingUi diagnostics on SettingsOverlay Controls, got {_main.ThingUi.LastFrameDiagnosticsCount}");
         Vector2 vpSize = GetViewport().GetVisibleRect().Size;
         Rect2 blRect = _main.Hud.BottomLeftPanelRect;
         Rect2 chyronRect = _main.Hud.ChyronPanelRect;
@@ -1994,6 +2002,8 @@ public partial class Smoke : Node
         _main.Hud.Sync(_main.Session);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
 
+        Check(_main.ThingUi.LastFrameDiagnosticsCount == 0,
+            $"Expected 0 ThingUi diagnostics on SettingsOverlay Controls, got {_main.ThingUi.LastFrameDiagnosticsCount}");
         Vector2 vpSize = GetViewport().GetVisibleRect().Size;
         Rect2 wgRect = _main.Hud.WeaponGroupsPanelRect;
         Check(_main.Hud.WeaponGroupRowCount == 4, $"Expected 4 weapon rows on Paladin in Weapon Groups panel, got {_main.Hud.WeaponGroupRowCount}");
@@ -2207,6 +2217,8 @@ public partial class Smoke : Node
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         _main.Hud.Sync(_main.Session);
 
+        Check(_main.ThingUi.LastFrameDiagnosticsCount == 0,
+            $"Expected 0 ThingUi diagnostics on SettingsOverlay Controls, got {_main.ThingUi.LastFrameDiagnosticsCount}");
         Vector2 vpSize = GetViewport().GetVisibleRect().Size;
         Check(_main.Hud.IsTargetPanelVisible, "Expected top-center TargetPanel to be visible when target locked");
         Rect2 tpRect = _main.Hud.TargetPanelRect;
@@ -2297,15 +2309,36 @@ public partial class Smoke : Node
         Check(_main.Session.LocalContender.Name == "Valkyrie01",
             $"Expected live Session.LocalContender.Name == 'Valkyrie01', got '{_main.Session.LocalContender.Name}'");
 
-        // Regression check: Thing 2 SettingsOverlay surface lifecycle, Reset Defaults, category switch & clean close
+        // Regression check: Thing 2 SettingsOverlay surface lifecycle (GAME/GRAPHICS/CONTROLS), 0 diagnostics, bounds fit, Reset Defaults & clean close
+        Vector2 vpSize = GetViewport().GetVisibleRect().Size;
         overlay.SetSettingsVisible(true);
         overlay.SelectCategory(SettingsOverlay.SettingsCategory.Game);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         Check(_main.ThingUi.IsSurfaceActive(SettingsOverlay.SettingsSurfaceKey),
             "Expected ThingUiLayer to show rtd:surface:settings while SettingsOverlay is open");
-        Check(overlay.PanelRect.Size.X >= 700f && overlay.PanelRect.Size.Y >= 400f,
-            $"Expected SettingsOverlay Thing panel bounds >= 700x400, got {overlay.PanelRect}");
+        Check(_main.ThingUi.LastFrameDiagnosticsCount == 0,
+            $"Expected 0 ThingUi diagnostics on SettingsOverlay GAME, got {_main.ThingUi.LastFrameDiagnosticsCount}");
+        Rect2 gameRect = overlay.PanelRect;
+        Check(gameRect.Position.X >= 0f && gameRect.Position.Y >= 0f
+            && gameRect.End.X <= vpSize.X + 0.5f && gameRect.End.Y <= vpSize.Y + 0.5f
+            && gameRect.Size.X >= 700f && gameRect.Size.Y >= 400f,
+            $"Expected SettingsOverlay GAME panel bounds {gameRect} to fit within {vpSize}");
 
+        overlay.SelectCategory(SettingsOverlay.SettingsCategory.Graphics);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check(_main.ThingUi.LastFrameDiagnosticsCount == 0,
+            $"Expected 0 ThingUi diagnostics on SettingsOverlay GRAPHICS, got {_main.ThingUi.LastFrameDiagnosticsCount}");
+        Rect2 gfxRect = overlay.PanelRect;
+        Check(gfxRect.Position.X >= 0f && gfxRect.Position.Y >= 0f
+            && gfxRect.End.X <= vpSize.X + 0.5f && gfxRect.End.Y <= vpSize.Y + 0.5f,
+            $"Expected SettingsOverlay GRAPHICS panel bounds {gfxRect} to fit within {vpSize}");
+
+        overlay.SelectCategory(SettingsOverlay.SettingsCategory.Controls);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check(_main.ThingUi.LastFrameDiagnosticsCount == 0,
+            $"Expected 0 ThingUi diagnostics on SettingsOverlay CONTROLS, got {_main.ThingUi.LastFrameDiagnosticsCount}");
+
+        overlay.SelectCategory(SettingsOverlay.SettingsCategory.Game);
         overlay.TriggerResetDefaultsForTest();
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         overlay.SelectCategory(SettingsOverlay.SettingsCategory.Graphics);
@@ -2317,11 +2350,13 @@ public partial class Smoke : Node
         Check(_main.GameSettings.Callsign == "Pilot" && _main.Callsign == "Pilot",
             $"Expected GameSettings.Callsign & Main.Callsign == 'Pilot' after ResetDefaults, got '{_main.GameSettings.Callsign}' / '{_main.Callsign}'");
 
-        // Verify ServerBrowser & LobbyScreen Thing 2 surface activation and clean clear
+        // Verify ServerBrowser & LobbyScreen Thing 2 surface activation, 0 diagnostics, and clean clear
         _main.ServerBrowserOverlay.SetBrowserVisible(true, autoRefresh: false);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         Check(_main.ThingUi.IsSurfaceActive(ServerBrowser.ServerBrowserSurfaceKey),
             "Expected ThingUiLayer to show rtd:surface:server_browser");
+        Check(_main.ThingUi.LastFrameDiagnosticsCount == 0,
+            $"Expected 0 ThingUi diagnostics on ServerBrowser, got {_main.ThingUi.LastFrameDiagnosticsCount}");
         _main.ServerBrowserOverlay.SetBrowserVisible(false);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         Check(!_main.ThingUi.IsSurfaceActive(ServerBrowser.ServerBrowserSurfaceKey),
@@ -2331,10 +2366,20 @@ public partial class Smoke : Node
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         Check(_main.ThingUi.IsSurfaceActive(LobbyScreen.LobbySurfaceKey),
             "Expected ThingUiLayer to show rtd:surface:lobby");
+        Check(_main.ThingUi.LastFrameDiagnosticsCount == 0,
+            $"Expected 0 ThingUi diagnostics on LobbyScreen, got {_main.ThingUi.LastFrameDiagnosticsCount}");
         _main.LobbyOverlay.SetLobbyVisible(false);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         Check(!_main.ThingUi.IsSurfaceActive(LobbyScreen.LobbySurfaceKey),
             "Expected Lobby surface to clear on close");
+
+        // Verify MainMenu surface diagnostics == 0
+        _main.MainMenuOverlay.SetOverlayKind(MainMenu.OverlayKind.MainMenu);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check(_main.ThingUi.LastFrameDiagnosticsCount == 0,
+            $"Expected 0 ThingUi diagnostics on MainMenu, got {_main.ThingUi.LastFrameDiagnosticsCount}");
+        _main.MainMenuOverlay.SetOverlayKind(MainMenu.OverlayKind.Hidden);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
 
         _main.Reset(42, ArenaMapKind.Desert, skipInitialDrop: true);
         Check(_main.Failure is null, $"Cut 16d Desert Reset failed: {_main.Failure}");
@@ -2633,6 +2678,8 @@ public partial class Smoke : Node
             Check(!sionState.IsSolidBuildingAtXz(d.X, d.Z, 0f), $"GroundDrop {d.Id} spawned inside building at ({d.X:F1}, {d.Z:F1})");
         }
 
+        Check(_main.ThingUi.LastFrameDiagnosticsCount == 0,
+            $"Expected 0 ThingUi diagnostics on SettingsOverlay Controls, got {_main.ThingUi.LastFrameDiagnosticsCount}");
         Vector2 vpSize = GetViewport().GetVisibleRect().Size;
         Check(!_main.Hud.HasPanelOverlapOrClip(vpSize), $"Sion HUD panels overlapped or clipped at {vpSize}");
 
@@ -3297,7 +3344,9 @@ public partial class Smoke : Node
             Check(_main.Hud.PromptLabelText.Contains(droneDream.ManufacturerLabel) && _main.Hud.PromptLabelText.Contains('\n'),
                 $"Expected 2-line pickup prompt with manufacturer & summary, got: {_main.Hud.PromptLabelText}");
 
-            Vector2 vpSize = GetViewport().GetVisibleRect().Size;
+            Check(_main.ThingUi.LastFrameDiagnosticsCount == 0,
+            $"Expected 0 ThingUi diagnostics on SettingsOverlay Controls, got {_main.ThingUi.LastFrameDiagnosticsCount}");
+        Vector2 vpSize = GetViewport().GetVisibleRect().Size;
             Check(!_main.Hud.HasPanelOverlapOrClip(vpSize), $"HUD overlapped or clipped with procedural tooltip at {vpSize}");
 
             nearbyDrop.PickedUp = true;

@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using GameCult.Thing.Contract;
 using MessagePack;
 using RustToDust.Client;
+using RustToDust.Core;
 using RustToDust.HbGpu;
 using RustToDust.ThingBridge;
 using Xunit;
@@ -1071,5 +1072,186 @@ public sealed class ThingBridgeTests
         Assert.Equal("rtd.controls_diagram", ctrlFrame.ReadSpanUtf8(embedCmd.Off1, embedCmd.Len1));
         Assert.Equal("ansi104", ctrlFrame.ReadSpanUtf8(embedCmd.Off2, embedCmd.Len2));
         Assert.True(embedCmd.W >= 899f && embedCmd.H >= 309f, $"Expected Embed rect >= 900x310, got {embedCmd.W}x{embedCmd.H}");
+    }
+
+    [Fact]
+    public void ThingHostSettingsReal93MemberSchemaBoundsAndEmbedRoundTrip()
+    {
+        Assert.Equal(93, SettingsSurfaceBuilder.StateMembers.Length);
+
+        string kryptonPath = ResolveKryptonFontPath();
+        byte[] ttfBytes = File.ReadAllBytes(kryptonPath);
+
+        using var host = new ThingHostSession("rtd.test", 15_000u);
+        uint f0 = host.RegisterFont(ttfBytes, 450f, 100f, 0f);
+        uint f1 = host.RegisterFont(ttfBytes, 600f, 100f, 0f);
+        uint f2 = host.RegisterFont(ttfBytes, 700f, 100f, 0f);
+        ImperialThingPalette.ApplyImperialTheme(host, f0, f1, f2);
+
+        host.RegisterSchema(SettingsSurfaceBuilder.StateSchema, SettingsSurfaceBuilder.StateMembers);
+        SurfaceDocument doc = SettingsSurfaceBuilder.BuildSurface(SettingsSurfaceBuilder.DefaultProviderId);
+        host.AdmitSurface(doc);
+
+        SettingsStateSnapshot MakeSnapshot(int cat) => new()
+        {
+            ActiveCategoryIndex = cat,
+            Callsign = "Pilot",
+            RadarMode = TacticalRadarMode.PlayerRelative,
+            ShowDropBrackets = true,
+            KillShotCamEnabled = true,
+            WeatherMode = WeatherMode.LiveSion,
+            WeatherSummary = "SION (SIO): 12°C",
+            VfxRes = VfxResolutionScale.Half,
+            VolSamples = VolumetricSamples.Medium,
+            Sdfgi = SdfgiQuality.Balanced,
+            TerrainQuality = TerrainQuality.High,
+            VolumetricCloudsEnabled = true,
+            BorderlessFullscreen = true,
+            ControlsCategoryFilter = -1,
+            ControlsSearchQuery = string.Empty,
+            ControlsStatusText = "Ready",
+            ControlsStatusColorKind = 0,
+            ControlsListening = false,
+            UnassignedCount = 0,
+            UnassignedTitle = "STATUS:",
+            UnassignedSummary = "All actions bound",
+            OverflowText = string.Empty,
+            GetChip = _ => (false, string.Empty)
+        };
+
+        void AssertPanelFits(ThingFrameResult f, string label)
+        {
+            Assert.Empty(f.Diagnostics);
+            ThingCmd panel = f.Commands.First(c =>
+                c.Kind == ThingNative.CmdFillRect && c.W >= 40f && c.H >= 40f && (c.W < 1276f || c.H < 716f));
+            Assert.True(panel.X >= 0f && panel.Y >= 0f && panel.X + panel.W <= 1280.5f && panel.Y + panel.H <= 720.5f,
+                $"Expected {label} panel ({panel.X},{panel.Y},{panel.W},{panel.H}) to fit within 1280x720");
+        }
+
+        host.ShowSurface(SettingsSurfaceBuilder.DefaultProviderId, doc.RecordKey);
+        host.PushFocus(true);
+
+        // 1. GAME (cat = 0)
+        host.AdmitStateArray(SettingsSurfaceBuilder.DefaultProviderId, SettingsSurfaceBuilder.StateSchema, SettingsSurfaceBuilder.StateKey,
+            (ref MessagePackWriter w) => SettingsSurfaceBuilder.WriteStateArray(ref w, MakeSnapshot(0)));
+        ThingFrameResult gameFrame = host.Frame(0, 1280f, 720f, 1f);
+        AssertPanelFits(gameFrame, "GAME");
+        Assert.DoesNotContain(gameFrame.Commands, c => c.Kind == ThingNative.CmdEmbed);
+
+        // 2. GRAPHICS (cat = 1)
+        host.AdmitStateArray(SettingsSurfaceBuilder.DefaultProviderId, SettingsSurfaceBuilder.StateSchema, SettingsSurfaceBuilder.StateKey,
+            (ref MessagePackWriter w) => SettingsSurfaceBuilder.WriteStateArray(ref w, MakeSnapshot(1)));
+        ThingFrameResult gfxFrame = host.Frame(16, 1280f, 720f, 1f);
+        AssertPanelFits(gfxFrame, "GRAPHICS");
+        Assert.DoesNotContain(gfxFrame.Commands, c => c.Kind == ThingNative.CmdEmbed);
+
+        // 3. CONTROLS (cat = 2) -> emits EmbedNode("rtd.controls_diagram", "ansi104")
+        host.AdmitStateArray(SettingsSurfaceBuilder.DefaultProviderId, SettingsSurfaceBuilder.StateSchema, SettingsSurfaceBuilder.StateKey,
+            (ref MessagePackWriter w) => SettingsSurfaceBuilder.WriteStateArray(ref w, MakeSnapshot(2)));
+        ThingFrameResult ctrlFrame = host.Frame(32, 1280f, 720f, 1f);
+        AssertPanelFits(ctrlFrame, "CONTROLS");
+        ThingCmd embed = Assert.Single(ctrlFrame.Commands, c => c.Kind == ThingNative.CmdEmbed);
+        Assert.Equal(SettingsSurfaceBuilder.ControlsDiagramSlotKind, ctrlFrame.ReadSpanUtf8(embed.Off1, embed.Len1));
+        Assert.Equal(SettingsSurfaceBuilder.ControlsDiagramSlotId, ctrlFrame.ReadSpanUtf8(embed.Off2, embed.Len2));
+        Assert.True(embed.W >= 899f && embed.H >= 309f);
+    }
+
+    [Fact]
+    public void ThingHostClearFocusClearsTextInputFocusAndIme()
+    {
+        string kryptonPath = ResolveKryptonFontPath();
+        byte[] ttfBytes = File.ReadAllBytes(kryptonPath);
+
+        using var host = new ThingHostSession("rtd.test", 15_000u);
+        uint f0 = host.RegisterFont(ttfBytes, 450f, 100f, 0f);
+        ImperialThingPalette.ApplyImperialTheme(host, f0, f0, f0);
+
+        const string provider = "rtd.ui";
+        const string schema = "rtd.clear_focus.test.v1";
+        const string stateKey = "rtd:state:clear_focus_test";
+        host.RegisterSchema(schema, "callsign");
+
+        var st = new StateRef(provider, schema, stateKey);
+        var doc = new SurfaceDocument(
+            provider,
+            "clear_focus_test",
+            version: 1,
+            title: "Clear Focus Test",
+            root: Col("root", new Node[]
+            {
+                TextInputField("settings_callsign", "Pilot", StateBindText(st, "callsign"), "st_submit")
+            }, width: Px(400.0)),
+            commands: new[] { Cmd("st_submit", "settings_callsign") });
+
+        host.AdmitSurface(doc);
+        host.AdmitStateArray(provider, schema, stateKey, (ref MessagePackWriter w) =>
+        {
+            w.WriteArrayHeader(1);
+            w.Write("Pilot");
+        });
+        host.ShowSurface(provider, doc.RecordKey);
+        host.PushFocus(true);
+        host.Frame(0, 1280f, 720f, 1f);
+
+        // Focus TextInput via Tab -> Ime.Active == true
+        host.PushKey(ThingNative.KeyTab);
+        ThingFrameResult focused = host.Frame(16, 1280f, 720f, 1f);
+        Assert.True(focused.Ime.Active);
+        Assert.Equal("settings_callsign", focused.Ime.Node);
+
+        // ClearFocus() must clear Focus.node -> Ime.Active == false on the very next Frame
+        host.ClearFocus();
+        ThingFrameResult cleared = host.Frame(32, 1280f, 720f, 1f);
+        Assert.Empty(cleared.Diagnostics);
+        Assert.False(cleared.Ime.Active);
+    }
+
+    [Fact]
+    public void ThingHostPointerPressReleasedAfterMoveLeavesNoStuckState()
+    {
+        string kryptonPath = ResolveKryptonFontPath();
+        byte[] ttfBytes = File.ReadAllBytes(kryptonPath);
+
+        using var host = new ThingHostSession("rtd.test", 15_000u);
+        uint f0 = host.RegisterFont(ttfBytes, 450f, 100f, 0f);
+        ImperialThingPalette.ApplyImperialTheme(host, f0, f0, f0);
+
+        const string provider = "rtd.ui";
+        var doc = new SurfaceDocument(
+            provider,
+            "pointer_release_test",
+            version: 1,
+            title: "Pointer Release Test",
+            root: Col("root", new Node[]
+            {
+                ImperialButton("btn_a", "ACTION A", "act_a", ImperialThingPalette.CyanCol, minHeight: 36.0),
+                Embed("ctrl_diagram_embed", "rtd.controls_diagram", "ansi104", 400.0, 200.0)
+            }, gap: 10.0, width: Px(420.0)),
+            commands: new[] { Cmd("act_a") });
+
+        host.AdmitSurface(doc);
+        host.ShowSurface(provider, doc.RecordKey);
+        host.PushFocus(true);
+
+        ThingFrameResult f0Res = host.Frame(0, 1280f, 720f, 1f);
+        Assert.Empty(f0Res.Diagnostics);
+        ThingCmd btnRect = f0Res.Commands.First(c => c.Kind == ThingNative.CmdFillRect && c.W >= 100f && c.H <= 40f);
+        ThingCmd embedRect = Assert.Single(f0Res.Commands, c => c.Kind == ThingNative.CmdEmbed);
+
+        // Press inside Thing button, move into embedRect, release -> cleanly completes/cancels without firing inside embed or diagnostics
+        host.PushPointerButton(true, btnRect.X + 10f, btnRect.Y + 10f, ThingNative.ButtonPrimary);
+        host.PushPointerMove(embedRect.X + 20f, embedRect.Y + 20f);
+        host.PushPointerButton(false, embedRect.X + 20f, embedRect.Y + 20f, ThingNative.ButtonPrimary);
+        ThingFrameResult released = host.Frame(16, 1280f, 720f, 1f);
+        Assert.Empty(released.Diagnostics);
+        Assert.Empty(released.Outbound);
+
+        // Subsequent click on button still fires normally (no stuck press)
+        host.PushPointerButton(true, btnRect.X + 10f, btnRect.Y + 10f, ThingNative.ButtonPrimary);
+        host.PushPointerButton(false, btnRect.X + 10f, btnRect.Y + 10f, ThingNative.ButtonPrimary);
+        ThingFrameResult clicked = host.Frame(32, 1280f, 720f, 1f);
+        Assert.Empty(clicked.Diagnostics);
+        CommandInvocation inv = Assert.Single(clicked.Outbound);
+        Assert.Equal("act_a", inv.Command);
     }
 }

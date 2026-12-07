@@ -23,6 +23,69 @@ public sealed partial class LobbyScreen : Godot.Node
     private const string LobbySlotSchema = "rtd.lobby_slot.state.v1";
     private const string LobbySlotKeyPrefix = "rtd:state:lobby_slot:";
 
+    private static readonly string[] LobbyStateMembers =
+    {
+        "mode_badge",
+        "mode_cyan",
+        "mode_orange",
+        "mode_red",
+        "countdown_text",
+        "cd_cyan",
+        "cd_gold",
+        "cd_orange",
+        "cd_red",
+        "roster_summary",
+        "map_val",
+        "map_label",
+        "seed_text",
+        "squad_val",
+        "squad_label",
+        "weather_val",
+        "weather_label",
+        "weather_summary",
+        "authority_note",
+        "is_host",
+        "is_not_host",
+        "switch_squad_text",
+        "can_switch_squad",
+        "ready_text",
+        "can_ready",
+        "ready_on",
+        "ready_off",
+        "launch_text",
+        "show_launch",
+        "net_status"
+    };
+
+    private static readonly string[] LobbySlotMembers =
+    {
+        "key",
+        "slot_label",
+        "squad_badge",
+        "sq_0",
+        "sq_1",
+        "sq_2",
+        "sq_3",
+        "sq_4",
+        "sq_5",
+        "sq_muted",
+        "name",
+        "name_light",
+        "name_white",
+        "name_muted",
+        "role_badge",
+        "role_gold",
+        "role_cyan",
+        "role_muted",
+        "ready_badge",
+        "ready_olive",
+        "ready_orange",
+        "ready_muted",
+        "is_local",
+        "is_other_human",
+        "is_bot"
+    };
+
     private static readonly Rgba[] SquadPalette =
     {
         new(0x52, 0xE3, 0xA8, 0xFF),
@@ -158,66 +221,8 @@ public sealed partial class LobbyScreen : Godot.Node
     {
         _thingUi = thingUi ?? throw new ArgumentNullException(nameof(thingUi));
 
-        _thingUi.RegisterSchema(
-            LobbyStateSchema,
-            "mode_badge",
-            "mode_cyan",
-            "mode_orange",
-            "mode_red",
-            "countdown_text",
-            "cd_cyan",
-            "cd_gold",
-            "cd_orange",
-            "cd_red",
-            "roster_summary",
-            "map_val",
-            "map_label",
-            "seed_text",
-            "squad_val",
-            "squad_label",
-            "weather_val",
-            "weather_label",
-            "weather_summary",
-            "authority_note",
-            "is_host",
-            "is_not_host",
-            "switch_squad_text",
-            "can_switch_squad",
-            "ready_text",
-            "can_ready",
-            "ready_on",
-            "ready_off",
-            "launch_text",
-            "show_launch",
-            "net_status");
-
-        _thingUi.RegisterSchema(
-            LobbySlotSchema,
-            "key",
-            "slot_label",
-            "squad_badge",
-            "sq_0",
-            "sq_1",
-            "sq_2",
-            "sq_3",
-            "sq_4",
-            "sq_5",
-            "sq_muted",
-            "name",
-            "name_light",
-            "name_white",
-            "name_muted",
-            "role_badge",
-            "role_gold",
-            "role_cyan",
-            "role_muted",
-            "ready_badge",
-            "ready_olive",
-            "ready_orange",
-            "ready_muted",
-            "is_local",
-            "is_other_human",
-            "is_bot");
+        _thingUi.RegisterSchema(LobbyStateSchema, LobbyStateMembers);
+        _thingUi.RegisterSchema(LobbySlotSchema, LobbySlotMembers);
 
         _thingUi.RegisterSurface(BuildLobbySurface(), HandleLobbyCommand, OnLobbyTextBlurred);
         EnsureDefaultSlotsInitialized();
@@ -499,32 +504,40 @@ public sealed partial class LobbyScreen : Godot.Node
         string recKey = $"{LobbySlotKeyPrefix}{snap.Key}";
         _thingUi.AdmitStateArray(ThingUiLayer.DefaultProviderId, LobbySlotSchema, recKey, (ref MessagePackWriter w) =>
         {
-            w.WriteArrayHeader(25);
-            w.Write(snap.Key);
-            w.Write(snap.SlotLabel);
-            w.Write(snap.SquadBadge);
-            w.Write(snap.SquadColorIdx == 0);
-            w.Write(snap.SquadColorIdx == 1);
-            w.Write(snap.SquadColorIdx == 2);
-            w.Write(snap.SquadColorIdx == 3);
-            w.Write(snap.SquadColorIdx == 4);
-            w.Write(snap.SquadColorIdx == 5);
-            w.Write(snap.SquadColorIdx < 0);
-            w.Write(snap.Name);
-            w.Write(snap.NameStyle == 0);
-            w.Write(snap.NameStyle == 1);
-            w.Write(snap.NameStyle == 2);
-            w.Write(snap.RoleBadge);
-            w.Write(snap.RoleStyle == 0);
-            w.Write(snap.RoleStyle == 1);
-            w.Write(snap.RoleStyle == 2);
-            w.Write(snap.ReadyBadge);
-            w.Write(snap.ReadyStyle == 0);
-            w.Write(snap.ReadyStyle == 1);
-            w.Write(snap.ReadyStyle == 2);
-            w.Write(snap.FrameKind == 0);
-            w.Write(snap.FrameKind == 1);
-            w.Write(snap.FrameKind == 2);
+            int written = 0;
+            void WB(ref MessagePackWriter wr, bool v) { wr.Write(v); written++; }
+            void WS(ref MessagePackWriter wr, string v) { wr.Write(v); written++; }
+
+            w.WriteArrayHeader(LobbySlotMembers.Length);
+            WS(ref w, snap.Key);
+            WS(ref w, snap.SlotLabel);
+            WS(ref w, snap.SquadBadge);
+            WB(ref w, snap.SquadColorIdx == 0);
+            WB(ref w, snap.SquadColorIdx == 1);
+            WB(ref w, snap.SquadColorIdx == 2);
+            WB(ref w, snap.SquadColorIdx == 3);
+            WB(ref w, snap.SquadColorIdx == 4);
+            WB(ref w, snap.SquadColorIdx == 5);
+            WB(ref w, snap.SquadColorIdx < 0);
+            WS(ref w, snap.Name);
+            WB(ref w, snap.NameStyle == 0);
+            WB(ref w, snap.NameStyle == 1);
+            WB(ref w, snap.NameStyle == 2);
+            WS(ref w, snap.RoleBadge);
+            WB(ref w, snap.RoleStyle == 0);
+            WB(ref w, snap.RoleStyle == 1);
+            WB(ref w, snap.RoleStyle == 2);
+            WS(ref w, snap.ReadyBadge);
+            WB(ref w, snap.ReadyStyle == 0);
+            WB(ref w, snap.ReadyStyle == 1);
+            WB(ref w, snap.ReadyStyle == 2);
+            WB(ref w, snap.FrameKind == 0);
+            WB(ref w, snap.FrameKind == 1);
+            WB(ref w, snap.FrameKind == 2);
+            if (written != LobbySlotMembers.Length)
+            {
+                throw new InvalidOperationException($"LobbySlot state mismatch: wrote {written}, schema {LobbySlotMembers.Length}.");
+            }
         });
     }
 
@@ -538,37 +551,45 @@ public sealed partial class LobbyScreen : Godot.Node
 
         _thingUi.AdmitStateArray(ThingUiLayer.DefaultProviderId, LobbyStateSchema, LobbyStateKey, (ref MessagePackWriter w) =>
         {
-            w.WriteArrayHeader(30);
-            w.Write(_modeBadge);
-            w.Write(_modeColor == 0);
-            w.Write(_modeColor == 1);
-            w.Write(_modeColor == 2);
-            w.Write(_countdownText);
-            w.Write(_countdownColor == 0);
-            w.Write(_countdownColor == 1);
-            w.Write(_countdownColor == 2);
-            w.Write(_countdownColor == 3);
-            w.Write(_rosterSummary);
-            w.Write(_mapVal);
-            w.Write(_mapLabel);
-            w.Write(_seedText);
-            w.Write(_squadVal);
-            w.Write(_squadLabel);
-            w.Write(_weatherVal);
-            w.Write(_weatherLabel);
-            w.Write(_weatherSummary);
-            w.Write(_authorityNote);
-            w.Write(_isHost);
-            w.Write(!_isHost);
-            w.Write(_switchSquadText);
-            w.Write(_canSwitchSquad);
-            w.Write(_readyText);
-            w.Write(_canReady);
-            w.Write(_localReady);
-            w.Write(!_localReady);
-            w.Write(_launchText);
-            w.Write(_showLaunch);
-            w.Write(_netStatus);
+            int written = 0;
+            void WB(ref MessagePackWriter wr, bool v) { wr.Write(v); written++; }
+            void WS(ref MessagePackWriter wr, string v) { wr.Write(v); written++; }
+
+            w.WriteArrayHeader(LobbyStateMembers.Length);
+            WS(ref w, _modeBadge);
+            WB(ref w, _modeColor == 0);
+            WB(ref w, _modeColor == 1);
+            WB(ref w, _modeColor == 2);
+            WS(ref w, _countdownText);
+            WB(ref w, _countdownColor == 0);
+            WB(ref w, _countdownColor == 1);
+            WB(ref w, _countdownColor == 2);
+            WB(ref w, _countdownColor == 3);
+            WS(ref w, _rosterSummary);
+            WS(ref w, _mapVal);
+            WS(ref w, _mapLabel);
+            WS(ref w, _seedText);
+            WS(ref w, _squadVal);
+            WS(ref w, _squadLabel);
+            WS(ref w, _weatherVal);
+            WS(ref w, _weatherLabel);
+            WS(ref w, _weatherSummary);
+            WS(ref w, _authorityNote);
+            WB(ref w, _isHost);
+            WB(ref w, !_isHost);
+            WS(ref w, _switchSquadText);
+            WB(ref w, _canSwitchSquad);
+            WS(ref w, _readyText);
+            WB(ref w, _canReady);
+            WB(ref w, _localReady);
+            WB(ref w, !_localReady);
+            WS(ref w, _launchText);
+            WB(ref w, _showLaunch);
+            WS(ref w, _netStatus);
+            if (written != LobbyStateMembers.Length)
+            {
+                throw new InvalidOperationException($"LobbyState mismatch: wrote {written}, schema {LobbyStateMembers.Length}.");
+            }
         });
     }
 
@@ -584,13 +605,20 @@ public sealed partial class LobbyScreen : Godot.Node
             return;
         }
 
-        string trimmed = (text ?? string.Empty).Trim();
+        string raw = text ?? string.Empty;
+        string trimmed = raw.Trim();
         if (trimmed.Length > 12) trimmed = trimmed[..12];
-        if (!string.Equals(_seedText, trimmed, StringComparison.Ordinal))
+        bool stateChanged = !string.Equals(_seedText, trimmed, StringComparison.Ordinal);
+        bool draftDiverged = !string.Equals(raw, trimmed, StringComparison.Ordinal);
+        if (stateChanged)
         {
             _seedText = trimmed;
             _stateDirty = true;
             PushLobbyState();
+        }
+        if (draftDiverged)
+        {
+            _thingUi?.ResetActiveSurfaceDrafts();
         }
     }
 

@@ -29,6 +29,45 @@ public sealed partial class ServerBrowser : Godot.Node
     private const string BrowserRowSchema = "rtd.browser_row.state.v1";
     private const string BrowserRowKeyPrefix = "rtd:state:browser_row:";
 
+    private static readonly string[] BrowserStateMembers =
+    {
+        "dir_url_label",
+        "dir_status",
+        "dir_status_warn",
+        "dir_status_ok",
+        "callsign",
+        "probe_localhost",
+        "direct_endpoint",
+        "can_join",
+        "footer_error",
+        "show_footer_error"
+    };
+
+    private static readonly string[] BrowserRowMembers =
+    {
+        "key",
+        "name",
+        "map",
+        "players",
+        "phase",
+        "ping",
+        "endpoint",
+        "is_selected",
+        "is_unselected",
+        "name_light",
+        "name_muted",
+        "phase_olive",
+        "phase_gold",
+        "phase_cyan",
+        "phase_red",
+        "phase_muted",
+        "ping_olive",
+        "ping_gold",
+        "ping_orange",
+        "ping_red",
+        "ping_muted"
+    };
+
     private sealed class ServerRowModel
     {
         public required string Key;
@@ -83,42 +122,8 @@ public sealed partial class ServerBrowser : Godot.Node
     {
         _thingUi = thingUi ?? throw new ArgumentNullException(nameof(thingUi));
 
-        _thingUi.RegisterSchema(
-            BrowserStateSchema,
-            "dir_url_label",
-            "dir_status",
-            "dir_status_warn",
-            "dir_status_ok",
-            "callsign",
-            "probe_localhost",
-            "direct_endpoint",
-            "can_join",
-            "footer_error",
-            "show_footer_error");
-
-        _thingUi.RegisterSchema(
-            BrowserRowSchema,
-            "key",
-            "name",
-            "map",
-            "players",
-            "phase",
-            "ping",
-            "endpoint",
-            "is_selected",
-            "is_unselected",
-            "name_light",
-            "name_muted",
-            "phase_olive",
-            "phase_gold",
-            "phase_cyan",
-            "phase_red",
-            "phase_muted",
-            "ping_olive",
-            "ping_gold",
-            "ping_orange",
-            "ping_red",
-            "ping_muted");
+        _thingUi.RegisterSchema(BrowserStateSchema, BrowserStateMembers);
+        _thingUi.RegisterSchema(BrowserRowSchema, BrowserRowMembers);
 
         _thingUi.RegisterSurface(BuildBrowserSurface(), HandleBrowserCommand, OnBrowserTextBlurred);
         PushBrowserState();
@@ -502,28 +507,36 @@ public sealed partial class ServerBrowser : Godot.Node
 
         _thingUi.AdmitStateArray(ThingUiLayer.DefaultProviderId, BrowserRowSchema, row.RecordKey, (ref MessagePackWriter w) =>
         {
-            w.WriteArrayHeader(21);
-            w.Write(row.Key);
-            w.Write(row.Name);
-            w.Write(row.Map);
-            w.Write($"{row.Humans}/{row.MaxHumans}");
-            w.Write(displayPhase);
-            w.Write(pingText);
-            w.Write($"{row.Host}:{row.Port}");
-            w.Write(selected);
-            w.Write(!selected);
-            w.Write(!mutedName);
-            w.Write(mutedName);
-            w.Write(phaseKind == 0);
-            w.Write(phaseKind == 1);
-            w.Write(phaseKind == 2);
-            w.Write(phaseKind == 3);
-            w.Write(phaseKind == 4);
-            w.Write(pingKind == 0);
-            w.Write(pingKind == 1);
-            w.Write(pingKind == 2);
-            w.Write(pingKind == 3);
-            w.Write(pingKind == 4);
+            int written = 0;
+            void WB(ref MessagePackWriter wr, bool v) { wr.Write(v); written++; }
+            void WS(ref MessagePackWriter wr, string v) { wr.Write(v); written++; }
+
+            w.WriteArrayHeader(BrowserRowMembers.Length);
+            WS(ref w, row.Key);
+            WS(ref w, row.Name);
+            WS(ref w, row.Map);
+            WS(ref w, $"{row.Humans}/{row.MaxHumans}");
+            WS(ref w, displayPhase);
+            WS(ref w, pingText);
+            WS(ref w, $"{row.Host}:{row.Port}");
+            WB(ref w, selected);
+            WB(ref w, !selected);
+            WB(ref w, !mutedName);
+            WB(ref w, mutedName);
+            WB(ref w, phaseKind == 0);
+            WB(ref w, phaseKind == 1);
+            WB(ref w, phaseKind == 2);
+            WB(ref w, phaseKind == 3);
+            WB(ref w, phaseKind == 4);
+            WB(ref w, pingKind == 0);
+            WB(ref w, pingKind == 1);
+            WB(ref w, pingKind == 2);
+            WB(ref w, pingKind == 3);
+            WB(ref w, pingKind == 4);
+            if (written != BrowserRowMembers.Length)
+            {
+                throw new InvalidOperationException($"BrowserRow state mismatch: wrote {written}, schema {BrowserRowMembers.Length}.");
+            }
         });
     }
 
@@ -539,17 +552,25 @@ public sealed partial class ServerBrowser : Godot.Node
 
         _thingUi.AdmitStateArray(ThingUiLayer.DefaultProviderId, BrowserStateSchema, BrowserStateKey, (ref MessagePackWriter w) =>
         {
-            w.WriteArrayHeader(10);
-            w.Write(_dirUrlLabel);
-            w.Write(_dirStatus);
-            w.Write(_dirStatusIsWarning);
-            w.Write(!_dirStatusIsWarning);
-            w.Write(_callsign);
-            w.Write(_probeLocalhost);
-            w.Write(_directEndpoint);
-            w.Write(canJoin);
-            w.Write(_footerError);
-            w.Write(hasErr);
+            int written = 0;
+            void WB(ref MessagePackWriter wr, bool v) { wr.Write(v); written++; }
+            void WS(ref MessagePackWriter wr, string v) { wr.Write(v); written++; }
+
+            w.WriteArrayHeader(BrowserStateMembers.Length);
+            WS(ref w, _dirUrlLabel);
+            WS(ref w, _dirStatus);
+            WB(ref w, _dirStatusIsWarning);
+            WB(ref w, !_dirStatusIsWarning);
+            WS(ref w, _callsign);
+            WB(ref w, _probeLocalhost);
+            WS(ref w, _directEndpoint);
+            WB(ref w, canJoin);
+            WS(ref w, _footerError);
+            WB(ref w, hasErr);
+            if (written != BrowserStateMembers.Length)
+            {
+                throw new InvalidOperationException($"BrowserState mismatch: wrote {written}, schema {BrowserStateMembers.Length}.");
+            }
         });
     }
 
