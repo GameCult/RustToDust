@@ -115,6 +115,9 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         public Texture? DeltaHeightTex3;
         public Texture? SurfaceTex;
         public Texture? SkyViewTex;
+        public Texture? VegDensityTex;
+        public bool HasVegDensity;
+        public int QualityTier = 1;
     }
 
     private readonly Texture3Drd? _flowTexRd;
@@ -146,10 +149,15 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
 
     private Rid _linearSamplerRid;
     private Rid _nearestSamplerRid;
+    private Rid _atlasSamplerRid;
     private Rid _fallbackR8Rid;
     private Rid _fallbackRgba8Rid;
+    private Rid _fallbackVegDensityRid;
     private Rid _fallbackR16fRid;
     private Rid _fallbackFlow3dRid;
+    private Rid _foliageAlbedoArrRid;
+    private Rid _foliageNormalArrRid;
+    private Rid _foliageOrmtArrRid;
 
     private uint _frameCounter;
     private readonly byte[] _uboBytes = new byte[GroundCoverLayout.FrameUboBytes];
@@ -194,6 +202,14 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         if (!active)
         {
             GroundCoverActive = false;
+        }
+    }
+
+    public void SetQualityTier(int tier)
+    {
+        lock (_snapshotLock)
+        {
+            _snapshot.QualityTier = Math.Clamp(tier, 0, 2);
         }
     }
 
@@ -287,7 +303,10 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
                 DeltaHeightTex2 = _snapshot.DeltaHeightTex2,
                 DeltaHeightTex3 = _snapshot.DeltaHeightTex3,
                 SurfaceTex = _snapshot.SurfaceTex,
-                SkyViewTex = _snapshot.SkyViewTex
+                SkyViewTex = _snapshot.SkyViewTex,
+                VegDensityTex = _snapshot.VegDensityTex,
+                HasVegDensity = _snapshot.HasVegDensity,
+                QualityTier = _snapshot.QualityTier
             };
         }
 
@@ -310,6 +329,11 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         Rid deltaRd3 = ResolveTextureRd(rd, snap.DeltaHeightTex3, _fallbackR16fRid);
         Rid surfaceRd = ResolveTextureRd(rd, snap.SurfaceTex, _fallbackRgba8Rid);
         Rid skyViewRd = ResolveTextureRd(rd, snap.SkyViewTex, _fallbackR16fRid);
+        Rid vegDensityRd = ResolveTextureRd(rd, snap.VegDensityTex, _fallbackVegDensityRid);
+        bool hasVegDensity = snap.HasVegDensity && vegDensityRd != _fallbackVegDensityRid;
+        int qualityTier = Math.Clamp(snap.QualityTier, 0, 2);
+        (float tierDensity, float ring1MaxM, float ring2MaxM, float ring3MaxM) = GroundCoverLayout.GetTierRingParams(qualityTier);
+        float ring3MinM = MathF.Min(GroundCoverLayout.Ring3MinRadiusMeters, MathF.Max(200f, ring2MaxM - 60f));
 
         Rid flowRd = _fallbackFlow3dRid;
         if (_flowTexRd is not null && GodotObject.IsInstanceValid(_flowTexRd))
@@ -395,7 +419,7 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
                 IsSion = snap.IsSion ? 1u : 0u,
                 HasOuterDem = snap.HasOuterDem ? 1u : 0u,
                 FrameIndex = _frameCounter,
-                ModePad = 0u,
+                ModePad = ((uint)qualityTier & 3u) | (hasVegDensity ? 4u : 0u),
                 MapHeightBounds = new Vector4(snap.InnerMinY, snap.InnerMaxY, snap.OuterMinY, snap.OuterMaxY)
             };
 
@@ -409,7 +433,7 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
             }
 
             // Pass 1: Compute Cull (Reset -> Ring 1 -> Ring 2 -> Ring 3 -> Clamp)
-            Rid cullSet = GetCullUniformSet(baseDemRd, outerDemRd, baseMaskRd, outerMaskRd, bldgExclRd, deltaRd0, deltaRd1, deltaRd2, deltaRd3, surfaceRd);
+            Rid cullSet = GetCullUniformSet(baseDemRd, outerDemRd, baseMaskRd, outerMaskRd, bldgExclRd, deltaRd0, deltaRd1, deltaRd2, deltaRd3, surfaceRd, vegDensityRd);
             long cl = rd.ComputeListBegin();
             rd.ComputeListBindComputePipeline(cl, _cullPipeRid);
             rd.ComputeListBindUniformSet(cl, cullSet, 0);
@@ -417,12 +441,12 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
             DispatchCullStage(rd, cl, stage: 0u, ringId: 0u, snapX: 0f, snapZ: 0f, spacing: 1f, minR: 0f, maxR: 0f, bladeScale: 1f, densityKeep: 1f, cullR: 1f, gridSide: 1u);
             rd.ComputeListAddBarrier(cl);
 
-            DispatchRing(rd, cl, ringId: 0u, camPos, GroundCoverLayout.Ring1SpacingMeters, 0f, GroundCoverLayout.Ring1MaxRadiusMeters, bladeScale: 1.0f, densityKeep: 1.0f, cullR: 1.6f);
+            DispatchRing(rd, cl, ringId: 0u, camPos, GroundCoverLayout.Ring1SpacingMeters, 0f, ring1MaxM, bladeScale: 1.12f, densityKeep: tierDensity, cullR: 1.9f);
 
             if (snap.IsSion)
             {
-                DispatchRing(rd, cl, ringId: 1u, camPos, GroundCoverLayout.Ring2SpacingMeters, 0f, GroundCoverLayout.Ring2MaxRadiusMeters, bladeScale: 1.45f, densityKeep: 1.0f, cullR: 3.2f);
-                DispatchRing(rd, cl, ringId: 2u, camPos, GroundCoverLayout.Ring3SpacingMeters, GroundCoverLayout.Ring3MinRadiusMeters, GroundCoverLayout.Ring3MaxRadiusMeters, bladeScale: 2.85f, densityKeep: 1.0f, cullR: 5.5f);
+                DispatchRing(rd, cl, ringId: 1u, camPos, GroundCoverLayout.Ring2SpacingMeters, 0f, ring2MaxM, bladeScale: 1.45f, densityKeep: tierDensity, cullR: 3.2f);
+                DispatchRing(rd, cl, ringId: 2u, camPos, GroundCoverLayout.Ring3SpacingMeters, ring3MinM, ring3MaxM, bladeScale: 2.85f, densityKeep: tierDensity, cullR: 5.5f);
             }
 
             rd.ComputeListAddBarrier(cl);
@@ -689,11 +713,31 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
             RepeatV = RenderingDevice.SamplerRepeatMode.ClampToEdge,
             RepeatW = RenderingDevice.SamplerRepeatMode.ClampToEdge
         });
+        _atlasSamplerRid = rd.SamplerCreate(new RDSamplerState
+        {
+            MinFilter = RenderingDevice.SamplerFilter.Linear,
+            MagFilter = RenderingDevice.SamplerFilter.Linear,
+            MipFilter = RenderingDevice.SamplerFilter.Linear,
+            RepeatU = RenderingDevice.SamplerRepeatMode.ClampToEdge,
+            RepeatV = RenderingDevice.SamplerRepeatMode.ClampToEdge,
+            RepeatW = RenderingDevice.SamplerRepeatMode.ClampToEdge
+        });
 
         _fallbackR8Rid = CreateFallback2d(rd, RenderingDevice.DataFormat.R8Unorm, new byte[] { 0 });
         _fallbackRgba8Rid = CreateFallback2d(rd, RenderingDevice.DataFormat.R8G8B8A8Unorm, new byte[] { 0, 255, 0, 0 });
+        _fallbackVegDensityRid = CreateFallback2d(rd, RenderingDevice.DataFormat.R8G8B8A8Unorm, new byte[] { 0, 0, 0, 0 });
         _fallbackR16fRid = CreateFallback2d(rd, RenderingDevice.DataFormat.R16G16B16A16Sfloat, new byte[8]);
         _fallbackFlow3dRid = CreateFallback3d(rd);
+
+        GroundCoverAtlasGpuData atlas = GroundCoverAtlasLibrary.LoadOrFallback();
+        _foliageAlbedoArrRid = atlas.CreateAlbedoArray(rd);
+        _foliageNormalArrRid = atlas.CreateNormalArray(rd);
+        _foliageOrmtArrRid = atlas.CreateOrmtArray(rd);
+        if (!_foliageAlbedoArrRid.IsValid || !_foliageNormalArrRid.IsValid || !_foliageOrmtArrRid.IsValid)
+        {
+            GD.PrintErr("GroundCoverCompositorEffect: failed to create 8-layer botanical Texture2DArray RIDs.");
+            return false;
+        }
 
         BuildSharedGeometryBuffers(rd);
 
@@ -715,22 +759,74 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         var verts = new GroundCoverVertex[GroundCoverLayout.TotalVertexCount];
         var indices = new uint[GroundCoverLayout.TotalIndexCount];
 
-        // Cmd 0 (vertices 0..4, indices 0..8): 5-vertex curved tapered grass blade tuft
-        verts[0] = new GroundCoverVertex { Px = -0.075f, Py = 0.00f, Pz = 0.00f, Nx = 0f, Ny = 0.90f, Nz = 0.44f, U = 0.0f, V = 0.0f, Tip = 0.00f, CardPhase = 0.0f };
-        verts[1] = new GroundCoverVertex { Px = +0.075f, Py = 0.00f, Pz = 0.00f, Nx = 0f, Ny = 0.90f, Nz = 0.44f, U = 1.0f, V = 0.0f, Tip = 0.00f, CardPhase = 0.0f };
-        verts[2] = new GroundCoverVertex { Px = -0.048f, Py = 0.28f, Pz = 0.05f, Nx = 0f, Ny = 0.85f, Nz = 0.53f, U = 0.0f, V = 0.55f, Tip = 0.55f, CardPhase = 0.25f };
-        verts[3] = new GroundCoverVertex { Px = +0.048f, Py = 0.28f, Pz = 0.05f, Nx = 0f, Ny = 0.85f, Nz = 0.53f, U = 1.0f, V = 0.55f, Tip = 0.55f, CardPhase = 0.25f };
-        verts[4] = new GroundCoverVertex { Px = 0.000f, Py = 0.56f, Pz = 0.16f, Nx = 0f, Ny = 0.72f, Nz = 0.69f, U = 0.5f, V = 1.0f, Tip = 1.00f, CardPhase = 0.50f };
+        // Cmd 0 (vertices 0..23, indices 0..53): 3 wider overlapping curved 4-row parabolic arched Valais tussock ribbons
+        // Splayed outward at 0, 120, 240 deg with staggered radial tilt and height (r ~ 0.40m, h ~ 0.45m)
+        float[] ribbonAzJitter = { 0.00f, 0.10f, -0.08f };
+        float[] ribbonHeightMul = { 0.96f, 1.09f, 0.93f };
+        float[] ribbonArchMul = { 0.96f, 1.10f, 1.04f };
+        float[] rowT = { 0.00f, 0.33f, 0.67f, 1.00f };
+        float[] rowY = { 0.00f, 0.19f, 0.35f, 0.45f };
+        float[] rowR = { 0.020f, 0.115f, 0.245f, 0.395f };
+        float[] rowHalfW = { 0.32f, 0.37f, 0.40f, 0.38f };
+        float[] rowUpW = { 0.72f, 0.84f, 0.91f, 0.94f };
+        float[] rowOutW = { 0.69f, 0.54f, 0.41f, 0.34f };
 
-        indices[0] = 0; indices[1] = 1; indices[2] = 2;
-        indices[3] = 1; indices[4] = 3; indices[5] = 2;
-        indices[6] = 2; indices[7] = 3; indices[8] = 4;
+        for (int r = 0; r < 3; r++)
+        {
+            float az = r * (2.0f * MathF.PI / 3.0f) + ribbonAzJitter[r];
+            Vector3 outDir = new(MathF.Cos(az), 0f, MathF.Sin(az));
+            // right = Up x outDir -> guarantees cross(Up, rotNorm) aligns strictly with +U right
+            Vector3 right = Vector3.Up.Cross(outDir).Normalized();
+            float hMul = ribbonHeightMul[r];
+            float aMul = ribbonArchMul[r];
+            float phase = r / 3.0f;
+            int vBase = GroundCoverLayout.Cmd0VertexOffset + r * 8;
 
-        // Cmd 1 (vertices 5..16, local indices 0..11 with vertexOffset=5): 3 crossed flared foliage cards (18 indices)
+            for (int row = 0; row < 4; row++)
+            {
+                float t = rowT[row];
+                float vCoord = 1.0f - t; // V=1 at basal crown (bottom of atlas cell), V=0 at tips (top)
+                float hw = rowHalfW[row];
+                Vector3 center = outDir * (rowR[row] * aMul) + new Vector3(0f, rowY[row] * hMul, 0f);
+                Vector3 n = (Vector3.Up * rowUpW[row] + outDir * rowOutW[row]).Normalized();
+
+                Vector3 pL = center - right * hw;
+                Vector3 pR = center + right * hw;
+                verts[vBase + row * 2 + 0] = new GroundCoverVertex
+                {
+                    Px = pL.X, Py = pL.Y, Pz = pL.Z,
+                    Nx = n.X, Ny = n.Y, Nz = n.Z,
+                    U = 0.0f, V = vCoord, Tip = t, CardPhase = phase
+                };
+                verts[vBase + row * 2 + 1] = new GroundCoverVertex
+                {
+                    Px = pR.X, Py = pR.Y, Pz = pR.Z,
+                    Nx = n.X, Ny = n.Y, Nz = n.Z,
+                    U = 1.0f, V = vCoord, Tip = t, CardPhase = phase
+                };
+            }
+
+            int iBase = GroundCoverLayout.Cmd0FirstIndex + r * 18;
+            uint lv = (uint)(r * 8);
+            for (int q = 0; q < 3; q++)
+            {
+                uint b = lv + (uint)(q * 2);
+                int qi = iBase + q * 6;
+                indices[qi + 0] = b + 0;
+                indices[qi + 1] = b + 1;
+                indices[qi + 2] = b + 2;
+                indices[qi + 3] = b + 1;
+                indices[qi + 4] = b + 3;
+                indices[qi + 5] = b + 2;
+            }
+        }
+
+        // Cmd 1 (vertices 24..43, local indices 0..19 with vertexOffset=24, indices 54..83):
+        // 3 upright flared branchlet cards + 2 angled canopy umbrella cards (28 deg pitch) = 20 verts, 30 indices
         float[] cardAngles = { 0.0f, MathF.PI / 3.0f, 2.0f * MathF.PI / 3.0f };
-        float[] cardHalfWidths = { 0.68f, 0.74f, 0.64f };
-        float[] cardHeights = { 1.12f, 1.24f, 1.04f };
-        float[] cardTilts = { 0.14f, -0.16f, 0.12f };
+        float[] cardHalfWidths = { 0.66f, 0.72f, 0.64f };
+        float[] cardHeights = { 1.10f, 1.22f, 1.04f };
+        float[] cardTilts = { 0.15f, -0.17f, 0.13f };
 
         for (int c = 0; c < 3; c++)
         {
@@ -738,25 +834,25 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
             float ca = MathF.Cos(a);
             float sa = MathF.Sin(a);
             Vector3 right = new(ca, 0f, sa);
-            Vector3 perp = new(-sa, 0f, ca);
+            Vector3 perp = new(-sa, 0f, ca); // Up x perp == right
             float hw = cardHalfWidths[c];
             float h = cardHeights[c];
             float tilt = cardTilts[c];
-            float phase = c / 3.0f;
+            float phase = c / 5.0f;
 
-            Vector3 nBot = (Vector3.Up * 0.82f + perp * 0.57f).Normalized();
-            Vector3 nTop = (Vector3.Up * 0.94f + perp * 0.34f).Normalized();
+            Vector3 nBot = (Vector3.Up * 0.78f + perp * 0.62f).Normalized();
+            Vector3 nTop = (Vector3.Up * 0.90f + perp * 0.44f).Normalized();
 
             int vBase = GroundCoverLayout.Cmd1VertexOffset + c * 4;
-            Vector3 p0 = -right * (hw * 0.82f);
-            Vector3 p1 = right * (hw * 0.82f);
+            Vector3 p0 = -right * (hw * 0.80f);
+            Vector3 p1 = right * (hw * 0.80f);
             Vector3 p2 = -right * (hw * 1.08f) + perp * tilt + new Vector3(0f, h, 0f);
             Vector3 p3 = right * (hw * 1.08f) + perp * tilt + new Vector3(0f, h, 0f);
 
-            verts[vBase + 0] = new GroundCoverVertex { Px = p0.X, Py = p0.Y, Pz = p0.Z, Nx = nBot.X, Ny = nBot.Y, Nz = nBot.Z, U = 0f, V = 0f, Tip = 0.05f, CardPhase = phase };
-            verts[vBase + 1] = new GroundCoverVertex { Px = p1.X, Py = p1.Y, Pz = p1.Z, Nx = nBot.X, Ny = nBot.Y, Nz = nBot.Z, U = 1f, V = 0f, Tip = 0.05f, CardPhase = phase };
-            verts[vBase + 2] = new GroundCoverVertex { Px = p2.X, Py = p2.Y, Pz = p2.Z, Nx = nTop.X, Ny = nTop.Y, Nz = nTop.Z, U = 0f, V = 1f, Tip = 1.00f, CardPhase = phase };
-            verts[vBase + 3] = new GroundCoverVertex { Px = p3.X, Py = p3.Y, Pz = p3.Z, Nx = nTop.X, Ny = nTop.Y, Nz = nTop.Z, U = 1f, V = 1f, Tip = 1.00f, CardPhase = phase };
+            verts[vBase + 0] = new GroundCoverVertex { Px = p0.X, Py = p0.Y, Pz = p0.Z, Nx = nBot.X, Ny = nBot.Y, Nz = nBot.Z, U = 0f, V = 1f, Tip = 0.05f, CardPhase = phase };
+            verts[vBase + 1] = new GroundCoverVertex { Px = p1.X, Py = p1.Y, Pz = p1.Z, Nx = nBot.X, Ny = nBot.Y, Nz = nBot.Z, U = 1f, V = 1f, Tip = 0.05f, CardPhase = phase };
+            verts[vBase + 2] = new GroundCoverVertex { Px = p2.X, Py = p2.Y, Pz = p2.Z, Nx = nTop.X, Ny = nTop.Y, Nz = nTop.Z, U = 0f, V = 0f, Tip = 1.00f, CardPhase = phase };
+            verts[vBase + 3] = new GroundCoverVertex { Px = p3.X, Py = p3.Y, Pz = p3.Z, Nx = nTop.X, Ny = nTop.Y, Nz = nTop.Z, U = 1f, V = 0f, Tip = 1.00f, CardPhase = phase };
 
             uint lv0 = (uint)(c * 4);
             int iBase = GroundCoverLayout.Cmd1FirstIndex + c * 6;
@@ -768,7 +864,52 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
             indices[iBase + 5] = lv0 + 2;
         }
 
-        // Cmd 2 (vertices 17..24, local indices 0..7 with vertexOffset=17, indices 27..62):
+        // 2 angled crown umbrella cards (28 deg pitch from horizontal) so elevated/cockpit cameras see solid branching crowns
+        float[] crownAngles = { MathF.PI / 6.0f, 2.0f * MathF.PI / 3.0f + 0.15f };
+        float[] crownCentersY = { 0.68f, 0.78f };
+        float pitchRad = 28.0f * MathF.PI / 180.0f;
+        float cosPitch = MathF.Cos(pitchRad);
+        float sinPitch = MathF.Sin(pitchRad);
+
+        for (int k = 0; k < 2; k++)
+        {
+            int c = 3 + k;
+            float a = crownAngles[k];
+            float ca = MathF.Cos(a);
+            float sa = MathF.Sin(a);
+            Vector3 right = new(ca, 0f, sa);
+            Vector3 perp = new(-sa, 0f, ca);
+            // Card plane tilts 28 deg from horizontal; slopeDir goes from lower-outer to upper-inner crown
+            Vector3 slopeDir = (-perp * cosPitch + Vector3.Up * sinPitch).Normalized();
+            Vector3 nCrown = (Vector3.Up * cosPitch + perp * sinPitch).Normalized();
+            float hw = 0.66f;
+            float halfChord = 0.56f;
+            Vector3 center = new(0f, crownCentersY[k], 0f);
+            float phase = c / 5.0f;
+
+            Vector3 p0 = center - right * hw - slopeDir * halfChord;
+            Vector3 p1 = center + right * hw - slopeDir * halfChord;
+            Vector3 p2 = center - right * hw + slopeDir * halfChord;
+            Vector3 p3 = center + right * hw + slopeDir * halfChord;
+
+            int vBase = GroundCoverLayout.Cmd1VertexOffset + c * 4;
+            // Sample upper leafy crown region (V in [0.02..0.72]) to avoid showing bare ground trunk horizontally
+            verts[vBase + 0] = new GroundCoverVertex { Px = p0.X, Py = p0.Y, Pz = p0.Z, Nx = nCrown.X, Ny = nCrown.Y, Nz = nCrown.Z, U = 0f, V = 0.72f, Tip = 0.52f, CardPhase = phase };
+            verts[vBase + 1] = new GroundCoverVertex { Px = p1.X, Py = p1.Y, Pz = p1.Z, Nx = nCrown.X, Ny = nCrown.Y, Nz = nCrown.Z, U = 1f, V = 0.72f, Tip = 0.52f, CardPhase = phase };
+            verts[vBase + 2] = new GroundCoverVertex { Px = p2.X, Py = p2.Y, Pz = p2.Z, Nx = nCrown.X, Ny = nCrown.Y, Nz = nCrown.Z, U = 0f, V = 0.02f, Tip = 0.96f, CardPhase = phase };
+            verts[vBase + 3] = new GroundCoverVertex { Px = p3.X, Py = p3.Y, Pz = p3.Z, Nx = nCrown.X, Ny = nCrown.Y, Nz = nCrown.Z, U = 1f, V = 0.02f, Tip = 0.96f, CardPhase = phase };
+
+            uint lv0 = (uint)(c * 4);
+            int iBase = GroundCoverLayout.Cmd1FirstIndex + c * 6;
+            indices[iBase + 0] = lv0 + 0;
+            indices[iBase + 1] = lv0 + 1;
+            indices[iBase + 2] = lv0 + 2;
+            indices[iBase + 3] = lv0 + 1;
+            indices[iBase + 4] = lv0 + 3;
+            indices[iBase + 5] = lv0 + 2;
+        }
+
+        // Cmd 2 (vertices 44..51, local indices 0..7 with vertexOffset=44, indices 84..119):
         // 8-vertex, 12-triangle angular limestone/ironstone scree wedge with deep buried base (Py in [-0.42, +0.26])
         Vector3[] rockPos =
         {
@@ -866,7 +1007,8 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         Rid deltaRd1,
         Rid deltaRd2,
         Rid deltaRd3,
-        Rid surfaceRd)
+        Rid surfaceRd,
+        Rid vegDensityRd)
     {
         var u0 = new RDUniform { UniformType = RenderingDevice.UniformType.UniformBuffer, Binding = 0 };
         u0.AddId(_frameUboRid);
@@ -904,11 +1046,14 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         var u12 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 12 };
         u12.AddId(_linearSamplerRid);
         u12.AddId(deltaRd3);
+        var u13 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 13 };
+        u13.AddId(_linearSamplerRid);
+        u13.AddId(vegDensityRd);
 
         return UniformSetCacheRD.GetCache(
             _cullShaderRid,
             0,
-            new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12 });
+            new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12, u13 });
     }
 
     private Rid GetRenderUniformSet(Rid flowRd, Rid skyViewRd, Rid surfaceRd)
@@ -926,8 +1071,17 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         var u4 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 4 };
         u4.AddId(_linearSamplerRid);
         u4.AddId(surfaceRd);
+        var u5 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 5 };
+        u5.AddId(_atlasSamplerRid);
+        u5.AddId(_foliageAlbedoArrRid);
+        var u6 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 6 };
+        u6.AddId(_atlasSamplerRid);
+        u6.AddId(_foliageNormalArrRid);
+        var u7 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 7 };
+        u7.AddId(_atlasSamplerRid);
+        u7.AddId(_foliageOrmtArrRid);
 
-        return UniformSetCacheRD.GetCache(_renderShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4 });
+        return UniformSetCacheRD.GetCache(_renderShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5, u6, u7 });
     }
 
     private static bool TryCompileCompute(
@@ -1164,7 +1318,7 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         _viewFramebuffers.Clear();
         _cachedFbFormat = RenderingDevice.InvalidFormatId;
 
-        otherRids = new List<Rid>(18)
+        otherRids = new List<Rid>(24)
         {
             _renderPipeRid,
             _cullPipeRid,
@@ -1179,10 +1333,15 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
             _instanceSsboRid,
             _linearSamplerRid,
             _nearestSamplerRid,
+            _atlasSamplerRid,
             _fallbackR8Rid,
             _fallbackRgba8Rid,
+            _fallbackVegDensityRid,
             _fallbackR16fRid,
-            _fallbackFlow3dRid
+            _fallbackFlow3dRid,
+            _foliageAlbedoArrRid,
+            _foliageNormalArrRid,
+            _foliageOrmtArrRid
         };
 
         _renderPipeRid = new Rid();
@@ -1198,10 +1357,15 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         _instanceSsboRid = new Rid();
         _linearSamplerRid = new Rid();
         _nearestSamplerRid = new Rid();
+        _atlasSamplerRid = new Rid();
         _fallbackR8Rid = new Rid();
         _fallbackRgba8Rid = new Rid();
+        _fallbackVegDensityRid = new Rid();
         _fallbackR16fRid = new Rid();
         _fallbackFlow3dRid = new Rid();
+        _foliageAlbedoArrRid = new Rid();
+        _foliageNormalArrRid = new Rid();
+        _foliageOrmtArrRid = new Rid();
         _rd = null;
         return true;
     }

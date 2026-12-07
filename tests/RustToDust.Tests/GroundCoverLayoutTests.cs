@@ -42,7 +42,27 @@ public sealed class GroundCoverLayoutTests
         Assert.Equal(GroundCoverLayout.Cmd0MaxInstances, GroundCoverLayout.Cmd1FirstInstance);
         Assert.Equal(GroundCoverLayout.Cmd1FirstInstance + GroundCoverLayout.Cmd1MaxInstances, GroundCoverLayout.Cmd2FirstInstance);
         Assert.Equal(416, GroundCoverLayout.FrameUboBytes);
+        Assert.Equal(32, GroundCoverLayout.InstanceStrideBytes);
         Assert.Equal(4, GroundCoverLayout.DeltaNeighborhoodCount);
+
+        // Cut 19a-2 mesh partitions: Cmd0 3-ribbon wider arched tussock (24v/54i), Cmd1 5-card woody crown (20v/30i), Cmd2 scree rock (8v/36i)
+        Assert.Equal(0, GroundCoverLayout.Cmd0VertexOffset);
+        Assert.Equal(24, GroundCoverLayout.Cmd0VertexCount);
+        Assert.Equal(0, GroundCoverLayout.Cmd0FirstIndex);
+        Assert.Equal(54, GroundCoverLayout.Cmd0IndexCount);
+
+        Assert.Equal(24, GroundCoverLayout.Cmd1VertexOffset);
+        Assert.Equal(20, GroundCoverLayout.Cmd1VertexCount);
+        Assert.Equal(54, GroundCoverLayout.Cmd1FirstIndex);
+        Assert.Equal(30, GroundCoverLayout.Cmd1IndexCount);
+
+        Assert.Equal(44, GroundCoverLayout.Cmd2VertexOffset);
+        Assert.Equal(8, GroundCoverLayout.Cmd2VertexCount);
+        Assert.Equal(84, GroundCoverLayout.Cmd2FirstIndex);
+        Assert.Equal(36, GroundCoverLayout.Cmd2IndexCount);
+
+        Assert.Equal(52, GroundCoverLayout.TotalVertexCount);
+        Assert.Equal(120, GroundCoverLayout.TotalIndexCount);
 
         byte[] raw = GroundCoverLayout.BuildInitialIndirectBufferBytes();
         Assert.Equal(GroundCoverLayout.IndirectBufferBytes, raw.Length);
@@ -170,6 +190,16 @@ public sealed class GroundCoverLayoutTests
         string obsoleteShader = Path.Combine(clientDir, "ground_cover.gdshader");
         Assert.False(File.Exists(obsoleteShader), $"Obsolete shader still exists: {obsoleteShader}");
 
+        // Negative check: obsolete procedural shrub blob cutout must be deleted; 8-layer botanical Texture2DArray must be bound
+        string fragText = File.ReadAllText(Path.Combine(clientDir, "shaders", "ground_cover_indirect_frag.glsl"));
+        Assert.DoesNotContain("evalShrubAlpha", fragText, StringComparison.Ordinal);
+        Assert.Contains("sampler2DArray u_foliageAlbedoArr", fragText, StringComparison.Ordinal);
+        Assert.Contains("sampler2DArray u_foliageNormalArr", fragText, StringComparison.Ordinal);
+        Assert.Contains("sampler2DArray u_foliageOrmtArr", fragText, StringComparison.Ordinal);
+
+        string cullText = File.ReadAllText(Path.Combine(clientDir, "shaders", "ground_cover_cull.glsl"));
+        Assert.Contains("u_vegDensityTex", cullText, StringComparison.Ordinal);
+
         string csprojText = File.ReadAllText(Path.Combine(clientDir, "RustToDust.Client.csproj"));
         Assert.Contains("Include=\"**\\*.glsl\"", csprojText, StringComparison.OrdinalIgnoreCase);
 
@@ -213,5 +243,79 @@ public sealed class GroundCoverLayoutTests
                     $"Expected embedded GLSL resource '{rel}' in {newestDll}, found: [{string.Join(", ", manifestNames)}]");
             }
         }
+    }
+
+    [Fact]
+    public void GetTierRingParams_EnforcesMonotonicQualityTiers_AndClampsOutOfRange()
+    {
+        var med = GroundCoverLayout.GetTierRingParams(0);
+        var high = GroundCoverLayout.GetTierRingParams(1);
+        var ultra = GroundCoverLayout.GetTierRingParams(2);
+
+        Assert.Equal((0.65f, 135f, 480f, 1150f), med);
+        Assert.Equal((1.00f, 185f, 600f, 1350f), high);
+        Assert.Equal((1.20f, 210f, 720f, 1450f), ultra);
+
+        Assert.True(med.DensityKeep < high.DensityKeep && high.DensityKeep <= ultra.DensityKeep);
+        Assert.True(med.Ring1MaxM < high.Ring1MaxM && high.Ring1MaxM <= ultra.Ring1MaxM);
+        Assert.True(med.Ring2MaxM < high.Ring2MaxM && high.Ring2MaxM <= ultra.Ring2MaxM);
+        Assert.True(med.Ring3MaxM < high.Ring3MaxM && high.Ring3MaxM <= ultra.Ring3MaxM);
+
+        // Clamping guard
+        Assert.Equal(med, GroundCoverLayout.GetTierRingParams(-5));
+        Assert.Equal(ultra, GroundCoverLayout.GetTierRingParams(99));
+    }
+
+    [Fact]
+    public void BotanicalAtlasAssets_ExistWithValidManifest_AndRescaleMipAlphaPreservesCoverage()
+    {
+        string repoRoot = FindRepoRoot();
+        string atlasDir = Path.Combine(repoRoot, "assets", "materials", "ground_cover");
+        string manifestPath = Path.Combine(atlasDir, "manifest.json");
+        Assert.True(File.Exists(manifestPath), $"Missing botanical atlas manifest: {manifestPath}");
+
+        GroundCoverAtlasManifest manifest = GroundCoverLayout.ParseAtlasManifestJson(File.ReadAllText(manifestPath));
+        Assert.Equal(1, manifest.Version);
+        Assert.Equal(1024, manifest.SheetWidth);
+        Assert.Equal(1024, manifest.SheetHeight);
+        Assert.Equal(4, manifest.Cols);
+        Assert.Equal(2, manifest.Rows);
+        Assert.Equal(256, manifest.TileWidth);
+        Assert.Equal(512, manifest.TileHeight);
+        Assert.Equal(8, manifest.LayerCount);
+
+        string[] files = { manifest.Files.Albedo, manifest.Files.Normal, manifest.Files.Ormt };
+        long totalBytes = new FileInfo(manifestPath).Length;
+        foreach (string f in files)
+        {
+            string full = Path.Combine(atlasDir, f);
+            Assert.True(File.Exists(full), $"Missing botanical atlas PNG: {full}");
+            totalBytes += new FileInfo(full).Length;
+        }
+        Assert.True(totalBytes <= 4L * 1024 * 1024, $"Botanical atlas exceeds 4 MiB budget: {totalBytes} bytes");
+
+        Assert.Throws<InvalidDataException>(() => GroundCoverLayout.ParseAtlasManifestJson("{\"version\":99}"));
+
+        // Synthetic 4x4 mip 0 (50% opaque vertical blades) + averaged 2x2 mip 1 (all alpha=80 < cutoff 112)
+        // Castano rescaler must lift mip 1 alpha so blades do not vanish at mid-range
+        byte[] mipBytes = new byte[(4 * 4 + 2 * 2 + 1 * 1) * 4];
+        for (int y = 0; y < 4; y++)
+        {
+            for (int x = 0; x < 4; x++)
+            {
+                int idx = (y * 4 + x) * 4;
+                mipBytes[idx + 3] = (x % 2 == 0) ? (byte)220 : (byte)0;
+            }
+        }
+        int mip1Off = 4 * 4 * 4;
+        for (int i = 0; i < 4; i++)
+        {
+            mipBytes[mip1Off + i * 4 + 3] = (byte)(i < 2 ? 96 : 48);
+        }
+        mipBytes[(4 * 4 + 2 * 2) * 4 + 3] = 72;
+
+        bool changed = GroundCoverLayout.RescaleRgba8MipChainAlphaCoverage(mipBytes, 4, 4, 3, 0.44f);
+        Assert.True(changed);
+        Assert.True(mipBytes[mip1Off + 3] >= 112, $"Expected rescaled mip-1 blade texel >= 112, got {mipBytes[mip1Off + 3]}");
     }
 }
