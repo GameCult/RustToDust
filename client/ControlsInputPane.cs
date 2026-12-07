@@ -110,6 +110,26 @@ public sealed class ControlsInputPane : IDisposable
         BeginCapture(_layout.UnassignedActions[index].ActionId, InputBindings.SlotPrimary);
     }
 
+    internal bool TryGetPlacedActionScreenCenter(InputActionId actionId, Rect2 embedRect, out Vector2 center)
+    {
+        if (_layout is null || embedRect.Size.X < 40f || embedRect.Size.Y < 40f)
+        {
+            center = default;
+            return false;
+        }
+        ComputeUnitTransform(embedRect);
+        for (int i = 0; i < _layout.PlacedLabels.Count; i++)
+        {
+            if (_layout.PlacedLabels[i].ActionId == actionId)
+            {
+                center = UnitRectToPx(_layout.PlacedLabels[i].LabelRect).GetCenter();
+                return true;
+            }
+        }
+        center = default;
+        return false;
+    }
+
     public bool HasAnyLabelOverlap()
     {
         if (_layout is null) return false;
@@ -161,6 +181,15 @@ public sealed class ControlsInputPane : IDisposable
     {
         UpdateLivePressHighlight(@event);
 
+        // Consume the matching MouseUp from a mouse-button capture BEFORE checking _listeningAction,
+        // because CompleteCapture clears _listeningAction on MouseDown.
+        if (@event is InputEventMouseButton mbRel && !mbRel.Pressed && _suppressNextReleaseButton == mbRel.ButtonIndex)
+        {
+            _suppressNextReleaseButton = null;
+            _diagramPressActive = false;
+            return true;
+        }
+
         if (!_listeningAction.HasValue)
         {
             return false;
@@ -197,12 +226,6 @@ public sealed class ControlsInputPane : IDisposable
         {
             if (!mb.Pressed)
             {
-                if (_suppressNextReleaseButton == mb.ButtonIndex)
-                {
-                    _suppressNextReleaseButton = null;
-                    _diagramPressActive = false;
-                    return true;
-                }
                 return false;
             }
 
@@ -234,6 +257,7 @@ public sealed class ControlsInputPane : IDisposable
         }
         int slot = _listeningSlot;
         _listeningAction = null;
+        _suppressNextReleaseButton = null;
         bool unbound = _bindings.Unbind(action, slot, persist: _persistChanges);
         var desc = InputActionCatalog.Get(action);
         SetStatus(
@@ -248,6 +272,7 @@ public sealed class ControlsInputPane : IDisposable
     {
         CancelDrag();
         _listeningAction = null;
+        _suppressNextReleaseButton = null;
         _bindings.ResetAllToDefaults(persist: _persistChanges);
         SetStatus("All controls reset to Option A defaults.", colorKind: 1);
         RecomputeLayout();
@@ -272,6 +297,7 @@ public sealed class ControlsInputPane : IDisposable
     public void CancelCapture(string message)
     {
         _listeningAction = null;
+        _suppressNextReleaseButton = null;
         SetStatus(message, colorKind: 0);
         StateChanged?.Invoke();
     }

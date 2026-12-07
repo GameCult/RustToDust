@@ -420,7 +420,7 @@ public partial class Smoke : Node
         _main.Hud.Sync(_main.Session);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         Check(_main.ThingUi.LastFrameDiagnosticsCount == 0,
-            $"Expected 0 ThingUi diagnostics on SettingsOverlay Controls, got {_main.ThingUi.LastFrameDiagnosticsCount}");
+            $"Expected 0 ThingUi diagnostics on HUD live sync, got {_main.ThingUi.LastFrameDiagnosticsCount}");
         Vector2 vpSize = GetViewport().GetVisibleRect().Size;
         Check(!_main.Hud.HasPanelOverlapOrClip(vpSize), $"Compact HUD panels overlapped or clipped at {vpSize}");
         _main.Hud.ToggleGarage();
@@ -634,6 +634,57 @@ public partial class Smoke : Node
         Check(panelRect.Position.X >= 0f && panelRect.Position.Y >= 0f
             && panelRect.End.X <= vpSize.X + 0.5f && panelRect.End.Y <= vpSize.Y + 0.5f,
             $"Expected SettingsOverlay Controls panel {panelRect} to fit within viewport {vpSize}");
+
+        // Verify mouse-button capture consumes matching MouseUp without swallowing the very next diagram click
+        if (pane is not null &&
+            _main.ThingUi.TryGetLastEmbedRect(SettingsSurfaceBuilder.ControlsDiagramSlotKind, SettingsSurfaceBuilder.ControlsDiagramSlotId, out Rect2 controlsEmbedRect))
+        {
+            Check(pane.TryGetPlacedActionScreenCenter(InputActionId.Interact, controlsEmbedRect, out Vector2 interactCenter),
+                "Expected placed Interact callout center inside Controls diagram embed rect");
+
+            var lmbDownInteract = new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true, Position = interactCenter };
+            var lmbUpInteract = new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = false, Position = interactCenter };
+            Check(!overlay.TryHandleOverlayInput(lmbDownInteract),
+                "Expected non-listening LMB press not to be consumed by HandleOverlayInput");
+            Check(pane.HandleDiagramPointerInput(lmbDownInteract, controlsEmbedRect),
+                "Expected diagram LMB press on Interact to start diagram press");
+            Check(!overlay.TryHandleOverlayInput(lmbUpInteract),
+                "Expected initial diagram click LMB release not to be consumed by HandleOverlayInput");
+            Check(pane.HandleDiagramPointerInput(lmbUpInteract, controlsEmbedRect),
+                "Expected diagram LMB release on Interact to enter capture mode");
+            Check(pane.IsListeningForCapture,
+                "Expected ControlsInputPane to enter capture after clicking Interact label");
+
+            Vector2 offBtnPos = new Vector2(10f, 10f);
+            var captureLmbDown = new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true, Position = offBtnPos };
+            var captureLmbUp = new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = false, Position = offBtnPos };
+            Check(overlay.TryHandleOverlayInput(captureLmbDown),
+                "Expected LMB press during capture to be consumed by HandleOverlayInput");
+            Check(!pane.IsListeningForCapture,
+                "Expected LMB capture to finish on MouseDown and clear IsListeningForCapture");
+            Check(overlay.TryHandleOverlayInput(captureLmbUp),
+                "Expected matching LMB release right after CompleteCapture to be consumed by HandleOverlayInput");
+
+            Check(pane.TryGetPlacedActionScreenCenter(InputActionId.ToggleGarage, controlsEmbedRect, out Vector2 garageCenter),
+                "Expected placed ToggleGarage callout center inside Controls diagram embed rect after capture");
+            var lmbDownNext = new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true, Position = garageCenter };
+            var lmbUpNext = new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = false, Position = garageCenter };
+            Check(!overlay.TryHandleOverlayInput(lmbDownNext),
+                "Expected 1st post-capture LMB press not to be swallowed by HandleOverlayInput");
+            Check(pane.HandleDiagramPointerInput(lmbDownNext, controlsEmbedRect),
+                "Expected 1st post-capture LMB press on ToggleGarage to start diagram press");
+            Check(!overlay.TryHandleOverlayInput(lmbUpNext),
+                "Expected 1st post-capture LMB release not to be swallowed by HandleOverlayInput");
+            Check(pane.HandleDiagramPointerInput(lmbUpNext, controlsEmbedRect),
+                "Expected 1st post-capture LMB release on ToggleGarage to enter capture");
+            Check(pane.IsListeningForCapture,
+                "Expected 1st diagram click immediately after LMB capture to enter capture cleanly");
+
+            Check(overlay.TryHandleOverlayInput(new InputEventKey { Keycode = Key.Escape, Pressed = true }),
+                "Expected Escape to cancel Controls capture cleanly");
+            Check(!pane.IsListeningForCapture, "Expected Escape to clear IsListeningForCapture");
+            pane.ResetDefaultsWithStatus();
+        }
 
         if (!isHeadless)
         {
@@ -1979,7 +2030,7 @@ public partial class Smoke : Node
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
 
         Check(_main.ThingUi.LastFrameDiagnosticsCount == 0,
-            $"Expected 0 ThingUi diagnostics on SettingsOverlay Controls, got {_main.ThingUi.LastFrameDiagnosticsCount}");
+            $"Expected 0 ThingUi diagnostics on Max-load Paladin Garage HUD, got {_main.ThingUi.LastFrameDiagnosticsCount}");
         Vector2 vpSize = GetViewport().GetVisibleRect().Size;
         Rect2 blRect = _main.Hud.BottomLeftPanelRect;
         Rect2 chyronRect = _main.Hud.ChyronPanelRect;
@@ -2003,7 +2054,7 @@ public partial class Smoke : Node
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
 
         Check(_main.ThingUi.LastFrameDiagnosticsCount == 0,
-            $"Expected 0 ThingUi diagnostics on SettingsOverlay Controls, got {_main.ThingUi.LastFrameDiagnosticsCount}");
+            $"Expected 0 ThingUi diagnostics on Weapon Groups HUD, got {_main.ThingUi.LastFrameDiagnosticsCount}");
         Vector2 vpSize = GetViewport().GetVisibleRect().Size;
         Rect2 wgRect = _main.Hud.WeaponGroupsPanelRect;
         Check(_main.Hud.WeaponGroupRowCount == 4, $"Expected 4 weapon rows on Paladin in Weapon Groups panel, got {_main.Hud.WeaponGroupRowCount}");
@@ -2218,7 +2269,7 @@ public partial class Smoke : Node
         _main.Hud.Sync(_main.Session);
 
         Check(_main.ThingUi.LastFrameDiagnosticsCount == 0,
-            $"Expected 0 ThingUi diagnostics on SettingsOverlay Controls, got {_main.ThingUi.LastFrameDiagnosticsCount}");
+            $"Expected 0 ThingUi diagnostics on Target Lock HUD, got {_main.ThingUi.LastFrameDiagnosticsCount}");
         Vector2 vpSize = GetViewport().GetVisibleRect().Size;
         Check(_main.Hud.IsTargetPanelVisible, "Expected top-center TargetPanel to be visible when target locked");
         Rect2 tpRect = _main.Hud.TargetPanelRect;
@@ -2679,7 +2730,7 @@ public partial class Smoke : Node
         }
 
         Check(_main.ThingUi.LastFrameDiagnosticsCount == 0,
-            $"Expected 0 ThingUi diagnostics on SettingsOverlay Controls, got {_main.ThingUi.LastFrameDiagnosticsCount}");
+            $"Expected 0 ThingUi diagnostics on Sion HUD, got {_main.ThingUi.LastFrameDiagnosticsCount}");
         Vector2 vpSize = GetViewport().GetVisibleRect().Size;
         Check(!_main.Hud.HasPanelOverlapOrClip(vpSize), $"Sion HUD panels overlapped or clipped at {vpSize}");
 
@@ -3345,8 +3396,8 @@ public partial class Smoke : Node
                 $"Expected 2-line pickup prompt with manufacturer & summary, got: {_main.Hud.PromptLabelText}");
 
             Check(_main.ThingUi.LastFrameDiagnosticsCount == 0,
-            $"Expected 0 ThingUi diagnostics on SettingsOverlay Controls, got {_main.ThingUi.LastFrameDiagnosticsCount}");
-        Vector2 vpSize = GetViewport().GetVisibleRect().Size;
+                $"Expected 0 ThingUi diagnostics on Procedural Tooltip HUD, got {_main.ThingUi.LastFrameDiagnosticsCount}");
+            Vector2 vpSize = GetViewport().GetVisibleRect().Size;
             Check(!_main.Hud.HasPanelOverlapOrClip(vpSize), $"HUD overlapped or clipped with procedural tooltip at {vpSize}");
 
             nearbyDrop.PickedUp = true;
