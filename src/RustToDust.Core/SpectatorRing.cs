@@ -953,34 +953,18 @@ namespace RustToDust.Core
                 }
                 default: // Exemplar
                 {
-                    var grid = new ChassisGrid(ExemplarSpec);
-                    MountRequired(grid, Catalog.GildedLance, "hp.weapon.arm_r");
-                    MountRequired(grid, Catalog.TouringPlasma, "hp.weapon.arm_l");
-                    MountRequired(grid, Catalog.NobleCore, "hp.engine.chest");
-                    MountRequired(grid, Catalog.GoldRadiator, "hp.radiator.sh_l");
-                    MountRequired(grid, Catalog.GoldRadiator, "hp.radiator.sh_r");
+                    var grid = new ChassisGrid(Catalog.Raptor);
+                    MountRequired(grid, Catalog.Autocannon, "hp.weapon.arm_r");
+                    MountRequired(grid, Catalog.DieselCore, "hp.engine.chest");
+                    MountRequired(grid, Catalog.CopperRad, "hp.radiator.sh_l");
                     return new SpectatorState(
                         id, tier, grid, angle, ringOffset,
                         radarSignature: 0.18f,
                         aimSpreadRad: 0.006f,
-                        maxSpeed: 40f,
+                        maxSpeed: Catalog.Raptor.MaxSpeed,
                         preferredRange: 58f);
                 }
             }
         }
-
-        public static readonly ChassisSpec ExemplarSpec = Catalog.Raptor with
-        {
-            Id = "exemplar_frame",
-            Name = "Exemplar Frame",
-            BaseCellArmor = 22f,
-            MassKg = 1150f,
-            BaseThrust = 26000f,
-            BaseTurnRate = 6.2f,
-            MaxSpeed = 40f,
-            HalfWidth = 0.8f,
-            HalfHeight = 1.55f,
-            HalfLength = 0.8f
-        };
     }
 }

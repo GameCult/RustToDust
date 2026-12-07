@@ -146,5 +146,47 @@ namespace RustToDust.Tests
             Assert.Equal(40, feed.Version);
             Assert.Equal("line-39", feed.Latest?.Text);
         }
+
+        [Fact]
+        public void Exemplar_LoadoutIsPlayerReplicableAndUnderEquipped()
+        {
+            var ring = new SpectatorRing(seed: 42);
+            var tourists = ring.Spectators.Where(s => s.Tier == SpectatorTier.Tourist).ToList();
+            var patrons = ring.Spectators.Where(s => s.Tier == SpectatorTier.Patron).ToList();
+            var exemplars = ring.Spectators.Where(s => s.Tier == SpectatorTier.Exemplar).ToList();
+
+            Assert.NotEmpty(tourists);
+            Assert.NotEmpty(patrons);
+            Assert.NotEmpty(exemplars);
+
+            int minTouristModules = tourists.Min(t => t.Grid.Mounted.Count);
+            int minPatronModules = patrons.Min(p => p.Grid.Mounted.Count);
+            int minTouristWeapons = tourists.Min(t => t.Grid.Mounted.Count(m => m.Spec.Kind == HardpointKind.Weapon));
+            int minPatronWeapons = patrons.Min(p => p.Grid.Mounted.Count(m => m.Spec.Kind == HardpointKind.Weapon));
+
+            foreach (var ex in exemplars)
+            {
+                Assert.Contains(Catalog.AllChassis, c => ReferenceEquals(c, ex.Grid.Spec) && c == ex.Grid.Spec);
+                Assert.True(WalkerGeometrySpec.GetForChassis(ex.Grid.Spec.Id).IsDigitigrade,
+                    $"Exemplar chassis '{ex.Grid.Spec.Id}' must be digitigrade.");
+                Assert.True(ex.MaxSpeed <= ex.Grid.Spec.MaxSpeed,
+                    $"Exemplar MaxSpeed {ex.MaxSpeed} must be <= chassis MaxSpeed {ex.Grid.Spec.MaxSpeed}.");
+
+                Assert.NotEmpty(ex.Grid.Mounted);
+                Assert.All(ex.Grid.Mounted, m => Assert.False(m.Spec.IsImperial));
+
+                int weaponCount = ex.Grid.Mounted.Count(m => m.Spec.Kind == HardpointKind.Weapon);
+                Assert.True(ex.Grid.Mounted.Count < minPatronModules && ex.Grid.Mounted.Count < minTouristModules,
+                    $"Exemplar module count {ex.Grid.Mounted.Count} must be leaner than Patron ({minPatronModules}) and Tourist ({minTouristModules}).");
+                Assert.True(weaponCount >= 1 && weaponCount < minPatronWeapons && weaponCount < minTouristWeapons,
+                    $"Exemplar weapon count {weaponCount} must be >= 1 and leaner than Patron ({minPatronWeapons}) and Tourist ({minTouristWeapons}).");
+            }
+        }
+
+        [Fact]
+        public void Catalog_TryGetChassisSpecOrExemplar_RejectsDeletedExemplarFrame()
+        {
+            Assert.False(Catalog.TryGetChassisSpecOrExemplar("exemplar_frame", out _));
+        }
     }
 }

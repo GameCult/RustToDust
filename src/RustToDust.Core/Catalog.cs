@@ -64,13 +64,8 @@ namespace RustToDust.Core
 
         public static bool TryGetChassisSpecOrExemplar(string id, out ChassisSpec spec)
         {
-            if (_chassisById.TryGetValue(id, out spec!))
+            if (!string.IsNullOrEmpty(id) && _chassisById.TryGetValue(id, out spec!))
             {
-                return true;
-            }
-            if (string.Equals(id, "exemplar_frame", StringComparison.OrdinalIgnoreCase))
-            {
-                spec = SpectatorRing.ExemplarSpec;
                 return true;
             }
             spec = null!;

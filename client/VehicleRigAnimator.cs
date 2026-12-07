@@ -594,7 +594,6 @@ public static class VehicleRigAnimator
                     break;
                 }
                 case "raptor":
-                case "exemplar_frame":
                 {
                     string s = i == 0 ? "L" : "R";
                     thighName = $"Leg{s}.Thigh";
