@@ -44,6 +44,8 @@ public sealed partial class LobbyScreen : CanvasLayer
     private OptionButton _mapOption = null!;
     private LineEdit _seedEdit = null!;
     private OptionButton _squadOption = null!;
+    private OptionButton _weatherOption = null!;
+    private Label _weatherTelemetryLabel = null!;
     private Button _applyConfigBtn = null!;
     private Button _randomSeedBtn = null!;
     private Label _authorityNoteLabel = null!;
@@ -58,6 +60,8 @@ public sealed partial class LobbyScreen : CanvasLayer
     private int? _lastSyncedSeed;
     private byte? _lastSyncedMap;
     private byte? _lastSyncedSquadSize;
+    private byte? _lastSyncedWeather;
+    private string _weatherSummary = "SION (SIO): --\u00b0C \u2022 --% CLOUD \u2022 -- m/s \u2022 Data: Open-Meteo / MeteoSwiss";
 
     public LobbyScreen()
     {
@@ -87,7 +91,19 @@ public sealed partial class LobbyScreen : CanvasLayer
             _lastSyncedSeed = null;
             _lastSyncedMap = null;
             _lastSyncedSquadSize = null;
+            _lastSyncedWeather = null;
             _seedEdit?.ReleaseFocus();
+        }
+    }
+
+    public void SetWeatherTelemetrySummary(string summary)
+    {
+        _weatherSummary = string.IsNullOrWhiteSpace(summary)
+            ? "SION (SIO): --\u00b0C \u2022 --% CLOUD \u2022 -- m/s \u2022 Data: Open-Meteo / MeteoSwiss"
+            : summary;
+        if (_weatherTelemetryLabel is not null)
+        {
+            _weatherTelemetryLabel.Text = _weatherSummary;
         }
     }
 
@@ -121,6 +137,7 @@ public sealed partial class LobbyScreen : CanvasLayer
             _mapOption.Disabled = true;
             _seedEdit.Editable = false;
             _squadOption.Disabled = true;
+            _weatherOption.Disabled = true;
             _applyConfigBtn.Disabled = true;
             _randomSeedBtn.Disabled = true;
             _authorityNoteLabel.Text = "Waiting for server snapshot...";
@@ -229,11 +246,17 @@ public sealed partial class LobbyScreen : CanvasLayer
             _lastSyncedSquadSize = squadSize;
             _squadOption.Select(squadSize - 1);
         }
+        if (_lastSyncedWeather != lobby.SelectedWeatherMode)
+        {
+            _lastSyncedWeather = lobby.SelectedWeatherMode;
+            _weatherOption.Select(WeatherModeToOptionIndex((WeatherMode)lobby.SelectedWeatherMode));
+        }
 
         // Strict host authority gating
         _mapOption.Disabled = !isHost;
         _seedEdit.Editable = isHost;
         _squadOption.Disabled = !isHost;
+        _weatherOption.Disabled = !isHost;
         _applyConfigBtn.Disabled = !isHost;
         _randomSeedBtn.Disabled = !isHost;
         _authorityNoteLabel.Text = isHost
@@ -454,6 +477,28 @@ public sealed partial class LobbyScreen : CanvasLayer
         _squadOption.ItemSelected += _ => ApplyConfigFromUi();
         squadRow.AddChild(_squadOption);
 
+        var weatherRow = new HBoxContainer();
+        weatherRow.AddThemeConstantOverride("separation", 8);
+        rightCol.AddChild(weatherRow);
+        var weatherLbl = ImperialChrome.CreateLabel("WEATHER", 12, ImperialChrome.TextMuted);
+        weatherLbl.CustomMinimumSize = new Vector2(68f, 0f);
+        weatherRow.AddChild(weatherLbl);
+        _weatherOption = new OptionButton { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        _weatherOption.AddItem("LIVE SION (SIO)", 0);
+        _weatherOption.AddItem("CLEAR ALPINE", 1);
+        _weatherOption.AddItem("STORM BREAK", 2);
+        _weatherOption.AddItem("OVERCAST FOG", 3);
+        _weatherOption.AddItem("RAIN STORM", 4);
+        _weatherOption.AddItem("SNOW SQUALL", 5);
+        _weatherOption.AddItem("NIGHT CLEAR", 6);
+        ImperialChrome.StyleOptionButton(_weatherOption, ImperialChrome.CyanCol, 13);
+        _weatherOption.ItemSelected += idx => ApplyWeatherFromUi((int)idx);
+        weatherRow.AddChild(_weatherOption);
+
+        _weatherTelemetryLabel = ImperialChrome.CreateLabel(_weatherSummary, 10, ImperialChrome.CyanCol);
+        _weatherTelemetryLabel.AutowrapMode = TextServer.AutowrapMode.Word;
+        rightCol.AddChild(_weatherTelemetryLabel);
+
         _applyConfigBtn = ImperialChrome.CreateButton("APPLY MAP, SEED & SQUAD", ImperialChrome.GoldCol, 12, 32f);
         _applyConfigBtn.Pressed += ApplyConfigFromUi;
         rightCol.AddChild(_applyConfigBtn);
@@ -544,6 +589,39 @@ public sealed partial class LobbyScreen : CanvasLayer
         _seedEdit.ReleaseFocus();
         _activeSession.RequestLobbyConfig(seed, mapKind, squadSize);
     }
+
+    private void ApplyWeatherFromUi(int optionIdx)
+    {
+        if (_activeSession is null || _activeSession.LobbyState is not { } lobby) return;
+        if (!lobby.HostSlotId.HasValue || lobby.HostSlotId.Value != _activeSession.LocalContenderId) return;
+        WeatherMode mode = OptionIndexToWeatherMode(optionIdx);
+        _lastSyncedWeather = (byte)mode;
+        _activeSession.RequestSetWeatherMode(mode);
+    }
+
+    private static int WeatherModeToOptionIndex(WeatherMode mode) => mode switch
+    {
+        WeatherMode.LiveSion => 0,
+        WeatherMode.Clear => 1,
+        WeatherMode.StormBreak => 2,
+        WeatherMode.OvercastFog => 3,
+        WeatherMode.RainStorm => 4,
+        WeatherMode.SnowSquall => 5,
+        WeatherMode.NightClear => 6,
+        _ => 1
+    };
+
+    private static WeatherMode OptionIndexToWeatherMode(int idx) => idx switch
+    {
+        0 => WeatherMode.LiveSion,
+        1 => WeatherMode.Clear,
+        2 => WeatherMode.StormBreak,
+        3 => WeatherMode.OvercastFog,
+        4 => WeatherMode.RainStorm,
+        5 => WeatherMode.SnowSquall,
+        6 => WeatherMode.NightClear,
+        _ => WeatherMode.Clear
+    };
 
     private static void ApplyRowFrame(PanelContainer frame, Color borderColor, bool highlighted)
     {

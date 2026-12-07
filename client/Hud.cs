@@ -1313,6 +1313,19 @@ public partial class Hud : CanvasLayer
         _hbCanvas.DrawText(sw.Span, x, y + 11f, 12.5f, detCol, wght: 500f);
         y += 18f;
 
+        // Weather sensor degradation indicator (Ruling 2B, 0 B GC)
+        float sensorMult = state.Weather.GetSensorRangeMultiplier();
+        if (sensorMult < 0.90f)
+        {
+            sw = new SpanWriter(_scratch);
+            sw.Append("FOG/STORM SENSOR ");
+            sw.AppendInt((int)MathF.Round(sensorMult * 100f));
+            sw.Append("%");
+            Color sensorCol = sensorMult < 0.70f ? OrangeCol : GoldCol;
+            _hbCanvas.DrawText(sw.Span, x, y + 11f, 11.8f, sensorCol, wght: 500f);
+            y += 17f;
+        }
+
         // Drop wave / respawn status
         var wave = session.DropWaveState;
         sw = new SpanWriter(_scratch);

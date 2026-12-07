@@ -431,6 +431,17 @@ namespace RustToDust.Net
             });
         }
 
+        public bool RequestSetWeatherMode(WeatherMode mode)
+        {
+            if (!_joined || !Enum.IsDefined(mode)) return false;
+            SendSchemaMessage(new SetWeatherModeCmdMsg
+            {
+                ReqSeq = _nextCmdSeq++,
+                WeatherMode = (byte)mode
+            });
+            return true;
+        }
+
         public bool SetLobbyReady(bool ready)
         {
             if (!_joined || _viewState.Phase != MatchPhase.Lobby) return false;
@@ -821,6 +832,14 @@ namespace RustToDust.Net
         {
             _lobbyState = snapshot;
             if (snapshot is null) return;
+            if (_viewState.Lobby is not null && Enum.IsDefined((WeatherMode)snapshot.SelectedWeatherMode))
+            {
+                _viewState.Lobby.SelectedWeatherMode = (WeatherMode)snapshot.SelectedWeatherMode;
+            }
+            if (snapshot.Weather is not null)
+            {
+                _viewState.SetWeather(snapshot.Weather);
+            }
             for (int i = 0; i < snapshot.Slots.Count && i < _viewState.Contenders.Count; i++)
             {
                 var slot = snapshot.Slots[i];
@@ -916,6 +935,10 @@ namespace RustToDust.Net
                 },
                 WinnerContenderId = dto.WinnerContenderId
             };
+            if (dto.Weather is not null)
+            {
+                _viewState.SetWeather(dto.Weather);
+            }
             if (dto.ContenderSquadIds is { Length: > 0 } squadIds)
             {
                 int count = Math.Min(squadIds.Length, _viewState.Contenders.Count);
@@ -2021,6 +2044,12 @@ namespace RustToDust.Net
                         break;
                     case LockedTargetTelemetryEvent tel:
                         ApplyLockedTargetTelemetry(LocalContender, tel, batch.SimTick);
+                        break;
+                    case WeatherUpdatedEvent wEv:
+                        if (wEv.Weather is not null)
+                        {
+                            _viewState.SetWeather(wEv.Weather);
+                        }
                         break;
                 }
                 _pendingClientEvents.Add(batch.Events[i]);

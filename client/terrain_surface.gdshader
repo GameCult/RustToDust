@@ -34,6 +34,8 @@ uniform float tile_quads = 192.0;
 uniform vec4 neighbor_quads = vec4(192.0, 192.0, 192.0, 192.0); // (-X, +X, -Z, +Z)
 uniform float use_instance_data = 0.0;
 
+global uniform vec4 rtd_weather_surface;
+
 varying vec3 v_world_pos;
 varying vec4 v_leaf_info; // x=originX, y=originZ, z=leafSize, w=hasDelta(1 or 0)
 varying vec3 v_outer_normal;
@@ -442,12 +444,14 @@ void fragment() {
 	float spec = 0.40;
 	float metal = 0.02;
 	vec3 emissive_add = vec3(0.0);
+	float water_mask = 0.0;
 
 	if (is_sion > 0.5) {
 		vec3 inner_alb = vec3(0.0);
 		float inner_rough = 0.85;
 		float inner_spec = 0.40;
 		float inner_metal = 0.02;
+		float inner_water = 0.0;
 
 		if (border_dist < 140.0 || has_outer_dem <= 0.5) {
 			vec2 clamped_xz = clamp(v_world_pos.xz, vec2(-half_arena), vec2(half_arena));
@@ -525,6 +529,7 @@ void fragment() {
 			inner_rough = mix(land_rgh, 0.06, water_w);
 			inner_spec = mix(0.40, 0.88, water_w);
 			inner_metal = mix(0.02, 0.04, water_w);
+			inner_water = water_w;
 		}
 
 		if (border_dist > 0.001 && has_outer_dem > 0.5) {
@@ -577,11 +582,13 @@ void fragment() {
 			rough = mix(inner_rough, o_rough, outer_w);
 			spec = mix(inner_spec, o_spec, outer_w);
 			metal = mix(inner_metal, 0.03, outer_w);
+			water_mask = mix(inner_water, o_water, outer_w);
 		} else {
 			alb = inner_alb;
 			rough = inner_rough;
 			spec = inner_spec;
 			metal = inner_metal;
+			water_mask = inner_water;
 		}
 
 		// Continuous Alpine Rayleigh depth layering across both inner and outer terrain beyond 1800 m
@@ -613,6 +620,28 @@ void fragment() {
 			rough = mix(0.91, 0.87, mesa_w);
 		} else {
 			alb = inner_alb;
+		}
+	}
+
+	if (rtd_weather_surface.x + rtd_weather_surface.y > 0.002) {
+		float dry_land = 1.0 - clamp(water_mask, 0.0, 1.0);
+		float snow_in = clamp(rtd_weather_surface.y, 0.0, 1.0);
+		float alt_snow = smoothstep(rtd_weather_surface.z - 90.0, rtd_weather_surface.z + 140.0, v_world_pos.y);
+		float slope_snow = smoothstep(0.45, 0.82, world_normal.y);
+		float snow_amt = clamp(snow_in * alt_snow * slope_snow * dry_land, 0.0, 1.0);
+
+		float wet = clamp(rtd_weather_surface.x, 0.0, 1.0) * dry_land * (1.0 - snow_amt);
+		if (wet > 0.002) {
+			float flat_mask = smoothstep(0.88, 0.98, world_normal.y);
+			float puddle_n = value_noise(v_world_pos.xz * 0.18 + vec2(3.1, 7.4));
+			float puddle = smoothstep(0.52, 0.78, puddle_n) * flat_mask;
+			alb *= mix(1.0, 0.72, wet * 0.85);
+			rough = mix(rough, mix(0.42, 0.14, puddle), wet);
+			spec = mix(spec, 0.72, wet * puddle);
+		}
+		if (snow_amt > 0.002) {
+			alb = mix(alb, vec3(0.78, 0.82, 0.88), snow_amt * 0.92);
+			rough = mix(rough, 0.78, snow_amt);
 		}
 	}
 

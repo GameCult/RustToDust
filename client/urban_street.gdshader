@@ -10,6 +10,8 @@ uniform float inner_span = 384.0;
 uniform float tex_size = 388.0;
 uniform float gutter_center = 2.5;
 
+global uniform vec4 rtd_weather_surface;
+
 varying vec3 v_world_pos;
 varying vec2 v_uv;
 varying vec2 v_uv_baked;
@@ -229,8 +231,31 @@ void fragment() {
 			metal *= (1.0 - max(pit_mask, scorch));
 		}
 
+		float spec_val = 0.45;
+		if (rtd_weather_surface.x + rtd_weather_surface.y > 0.002) {
+			float snow_in = clamp(rtd_weather_surface.y, 0.0, 1.0);
+			float snow_surf = (v_surf == 2 || v_surf == 3 || v_surf == 4)
+				? 0.90
+				: ((v_surf == 0) ? (1.0 - smoothstep(0.25, 0.75, abs(v_m / max(1.5, w_road))) * 0.65) * 0.35 : 0.45);
+			float snow_n = value_noise(v_world_pos.xz * 0.35 + vec2(5.2, 1.9));
+			float snow_amt = clamp(snow_in * snow_surf * smoothstep(0.22, 0.72, snow_n + snow_in * 0.45), 0.0, 1.0);
+
+			float wet = clamp(rtd_weather_surface.x, 0.0, 1.0) * (1.0 - snow_amt);
+			float puddle = smoothstep(0.50, 0.80, value_noise(v_world_pos.xz * 0.22));
+			if (wet > 0.002) {
+				alb *= mix(1.0, 0.72, wet);
+				rough = mix(rough, mix(0.36, 0.18, puddle), wet);
+				spec_val = mix(spec_val, 0.78, wet * puddle);
+			}
+			if (snow_amt > 0.002) {
+				alb = mix(alb, vec3(0.78, 0.82, 0.88), snow_amt * 0.90);
+				rough = mix(rough, 0.78, snow_amt);
+			}
+		}
+
 		ALBEDO = clamp(alb * mix(0.75, 1.02, v_ao), 0.0, 1.0);
 		ROUGHNESS = clamp(rough, 0.15, 1.0);
 		METALLIC = clamp(metal, 0.0, 1.0);
+		SPECULAR = spec_val;
 	}
 }

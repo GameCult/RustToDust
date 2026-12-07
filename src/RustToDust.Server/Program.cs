@@ -31,6 +31,8 @@ namespace RustToDust.Server
             string? scarFilePath = Environment.GetEnvironmentVariable("RTD_SCAR_FILE");
             bool persistScars = TryParseBool(Environment.GetEnvironmentVariable("RTD_PERSIST_SCARS"), true);
             bool repairScars = false;
+            bool liveWeather = TryParseBool(Environment.GetEnvironmentVariable("RTD_LIVE_WEATHER"), false);
+            string? weatherStr = Environment.GetEnvironmentVariable("RTD_WEATHER");
 
             for (int i = 0; i < args.Length; i++)
             {
@@ -68,7 +70,13 @@ namespace RustToDust.Server
                 else if (a.StartsWith("--scar-file=", StringComparison.Ordinal)) scarFilePath = a.Substring("--scar-file=".Length);
                 else if (a == "--no-persist-scars") persistScars = false;
                 else if (a == "--repair-scars") repairScars = true;
+                else if (a == "--live-weather") liveWeather = true;
+                else if (a.StartsWith("--live-weather=", StringComparison.Ordinal)) liveWeather = TryParseBool(a.Substring("--live-weather=".Length), true);
+                else if (a == "--weather" && i + 1 < args.Length) weatherStr = args[++i];
+                else if (a.StartsWith("--weather=", StringComparison.Ordinal)) weatherStr = a.Substring("--weather=".Length);
             }
+
+            WeatherMode weatherMode = ParseWeatherMode(weatherStr, liveWeather);
 
             if (!IPAddress.TryParse(bindStr, out var bindIp))
             {
@@ -111,6 +119,13 @@ namespace RustToDust.Server
                     persistScars: persistScars,
                     repairScarsOnStart: repairScars);
                 host.LogMessage += msg => Console.WriteLine(msg);
+                if (weatherMode == WeatherMode.LiveSion)
+                {
+                    var provider = new SionLiveWeatherProvider(enableNetwork: true);
+                    provider.Start();
+                    host.AttachLiveWeatherProvider(provider, takeOwnership: true);
+                }
+                host.SetWeatherMode(weatherMode);
 
                 static DirectoryHeartbeatSnapshot BuildSnapshot(ServerMatchHost h, string hostAddr) =>
                     new(
@@ -232,6 +247,28 @@ namespace RustToDust.Server
             if (s == "1") return true;
             if (s == "0") return false;
             return bool.TryParse(s, out bool v) ? v : fallback;
+        }
+
+        private static WeatherMode ParseWeatherMode(string? raw, bool liveWeatherFlag)
+        {
+            if (liveWeatherFlag && string.IsNullOrWhiteSpace(raw))
+            {
+                return WeatherMode.LiveSion;
+            }
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return WeatherMode.Clear;
+            }
+            return raw.Trim().ToLowerInvariant() switch
+            {
+                "live" or "live_sion" or "livesion" => WeatherMode.LiveSion,
+                "fog" or "overcast" or "overcast_fog" or "overcastfog" => WeatherMode.OvercastFog,
+                "rain" or "storm" or "rain_storm" or "rainstorm" => WeatherMode.RainStorm,
+                "snow" or "squall" or "snow_squall" or "snowsquall" => WeatherMode.SnowSquall,
+                "storm_break" or "stormbreak" or "break" => WeatherMode.StormBreak,
+                "night" or "night_clear" or "nightclear" => WeatherMode.NightClear,
+                _ => WeatherMode.Clear
+            };
         }
     }
 }

@@ -59,6 +59,10 @@ namespace RustToDust.Core
         public const float LockDecayFloor = 0.15f;
         public const float LockBuildConeDeg = 14f;
         public const float ReticleSelectConeDeg = 12f;
+        public const float BaseMaxTargetRangeM = 450f;
+
+        public static float GetEffectiveMaxTargetRangeM(MatchState? state) =>
+            BaseMaxTargetRangeM * (state?.Weather.GetSensorRangeMultiplier() ?? 1f);
 
         public ulong LockedStableId { get; set; }
         public TargetKind Kind { get; set; }
@@ -162,7 +166,8 @@ namespace RustToDust.Core
             {
                 return false;
             }
-            if (!state.Contenders[observerContenderId].Alive)
+            var obs = state.Contenders[observerContenderId];
+            if (!obs.Alive)
             {
                 return false;
             }
@@ -170,6 +175,9 @@ namespace RustToDust.Core
             {
                 return false;
             }
+
+            float maxRange = TargetLockState.GetEffectiveMaxTargetRangeM(state);
+            float maxRangeSq = maxRange * maxRange;
 
             if (kind == TargetKind.Contender)
             {
@@ -183,6 +191,13 @@ namespace RustToDust.Core
                 }
                 var c = state.Contenders[entityId];
                 if (!c.IsGroundedActive)
+                {
+                    return false;
+                }
+                float dx = c.X - obs.X;
+                float dy = c.Y - obs.Y;
+                float dz = c.Z - obs.Z;
+                if (dx * dx + dy * dy + dz * dz > maxRangeSq)
                 {
                     return false;
                 }
@@ -200,6 +215,13 @@ namespace RustToDust.Core
                         continue;
                     }
                     if (!s.Alive || s.Stance == SpectatorStance.Neutral)
+                    {
+                        return false;
+                    }
+                    float dx = s.X - obs.X;
+                    float dy = s.Y - obs.Y;
+                    float dz = s.Z - obs.Z;
+                    if (dx * dx + dy * dy + dz * dz > maxRangeSq)
                     {
                         return false;
                     }
@@ -239,6 +261,8 @@ namespace RustToDust.Core
             }
             Vector3 normDir = aimDir / MathF.Sqrt(dirLenSq);
             float minCos = MathF.Cos(Math.Clamp(maxAngleDeg, 0.5f, 179f) * (MathF.PI / 180f));
+            float maxRange = TargetLockState.GetEffectiveMaxTargetRangeM(state);
+            float maxRangeSq = maxRange * maxRange;
 
             ulong bestId = 0;
             float bestDot = minCos;
@@ -263,6 +287,7 @@ namespace RustToDust.Core
                     tgtAim,
                     TargetStableIds.ForContender(c.Id),
                     minCos,
+                    maxRangeSq,
                     ref bestId,
                     ref bestDot,
                     ref bestDistSq);
@@ -288,6 +313,7 @@ namespace RustToDust.Core
                     tgtAim,
                     TargetStableIds.ForSpectator(s.Id),
                     minCos,
+                    maxRangeSq,
                     ref bestId,
                     ref bestDot,
                     ref bestDistSq);
@@ -317,6 +343,8 @@ namespace RustToDust.Core
 
             ulong bestId = 0;
             float bestDistSq = float.PositiveInfinity;
+            float maxRange = TargetLockState.GetEffectiveMaxTargetRangeM(state);
+            float maxRangeSq = maxRange * maxRange;
 
             for (int i = 0; i < state.Contenders.Count; i++)
             {
@@ -331,7 +359,12 @@ namespace RustToDust.Core
                 }
 
                 float dx = c.X - observerPos.X;
+                float dy = c.Y - observerPos.Y;
                 float dz = c.Z - observerPos.Z;
+                if (dx * dx + dy * dy + dz * dz > maxRangeSq)
+                {
+                    continue;
+                }
                 float d2 = dx * dx + dz * dz;
                 ulong sid = TargetStableIds.ForContender(c.Id);
                 if (d2 < bestDistSq || (d2 == bestDistSq && sid < bestId))
@@ -355,7 +388,12 @@ namespace RustToDust.Core
                 }
 
                 float dx = s.X - observerPos.X;
+                float dy = s.Y - observerPos.Y;
                 float dz = s.Z - observerPos.Z;
+                if (dx * dx + dy * dy + dz * dz > maxRangeSq)
+                {
+                    continue;
+                }
                 float d2 = dx * dx + dz * dz;
                 ulong sid = TargetStableIds.ForSpectator(s.Id);
                 if (d2 < bestDistSq || (d2 == bestDistSq && sid < bestId))
@@ -391,6 +429,8 @@ namespace RustToDust.Core
 
             Span<Candidate> candidates = stackalloc Candidate[72];
             int count = 0;
+            float maxRange = TargetLockState.GetEffectiveMaxTargetRangeM(state);
+            float maxRangeSq = maxRange * maxRange;
 
             for (int i = 0; i < state.Contenders.Count && count < candidates.Length; i++)
             {
@@ -405,7 +445,12 @@ namespace RustToDust.Core
                 }
 
                 float dx = c.X - observerPos.X;
+                float dy = c.Y - observerPos.Y;
                 float dz = c.Z - observerPos.Z;
+                if (dx * dx + dy * dy + dz * dz > maxRangeSq)
+                {
+                    continue;
+                }
                 candidates[count++] = new Candidate
                 {
                     PlanarDistSq = dx * dx + dz * dz,
@@ -427,7 +472,12 @@ namespace RustToDust.Core
                 }
 
                 float dx = s.X - observerPos.X;
+                float dy = s.Y - observerPos.Y;
                 float dz = s.Z - observerPos.Z;
+                if (dx * dx + dy * dy + dz * dz > maxRangeSq)
+                {
+                    continue;
+                }
                 candidates[count++] = new Candidate
                 {
                     PlanarDistSq = dx * dx + dz * dz,
@@ -488,13 +538,14 @@ namespace RustToDust.Core
             Vector3 tgtAim,
             ulong stableId,
             float minCos,
+            float maxRangeSq,
             ref ulong bestId,
             ref float bestDot,
             ref float bestDistSq)
         {
             Vector3 delta = tgtAim - eyePos;
             float d2 = delta.LengthSquared();
-            if (!float.IsFinite(d2))
+            if (!float.IsFinite(d2) || d2 > maxRangeSq)
             {
                 return;
             }

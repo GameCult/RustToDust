@@ -67,6 +67,9 @@ public partial class Main : Node3D
     private int _lastDirSeed;
     private SionMapData? _menuSionData;
     private TerrainField? _menuSionTerrain;
+    private bool _menuBackdropAtmoApplied;
+    private SionLiveWeatherProvider? _liveWeatherProvider;
+    private double _lastSolarClockSyncRealSec = -10.0;
     private int _menuPreviewTargetFrames;
     private int _menuPreviewFrames;
     private string? _menuPreviewOut;
@@ -203,6 +206,7 @@ public partial class Main : Node3D
 
         _foliage = new FoliageRenderer { Name = "Foliage" };
         AddChild(_foliage);
+        _atmosphere.BindFoliageRenderer(_foliage);
 
         _props = new WorldPropRenderer { Name = "WorldProps" };
         AddChild(_props);
@@ -261,16 +265,18 @@ public partial class Main : Node3D
             _gameSettings.Callsign,
             _gameSettings.RadarMode,
             _gameSettings.ShowDropBrackets,
-            _gameSettings.KillShotCamEnabled);
+            _gameSettings.KillShotCamEnabled,
+            _gameSettings.DefaultWeatherMode);
         _settingsOverlay.SetGraphicsValues(
             _graphicsSettings.VfxResolution,
             _graphicsSettings.VolumetricSamples,
             _graphicsSettings.SdfgiQuality,
-            _graphicsSettings.BorderlessFullscreen);
-        _settingsOverlay.GameChanged += (callsign, radarMode, showDropBrackets, killCam) =>
-            _gameSettings.Apply(callsign, killCam, radarMode, showDropBrackets, persist: !IsAutomatedRun);
-        _settingsOverlay.GraphicsChanged += (res, samples, sdfgi, fullscreen) =>
-            _graphicsSettings.Apply(res, samples, sdfgi, fullscreen, persist: !IsAutomatedRun);
+            _graphicsSettings.BorderlessFullscreen,
+            _graphicsSettings.VolumetricCloudsEnabled);
+        _settingsOverlay.GameChanged += (callsign, radarMode, showDropBrackets, killCam, weatherMode) =>
+            _gameSettings.Apply(callsign, killCam, radarMode, showDropBrackets, weatherMode, persist: !IsAutomatedRun);
+        _settingsOverlay.GraphicsChanged += (res, samples, sdfgi, fullscreen, cloudsEnabled) =>
+            _graphicsSettings.Apply(res, samples, sdfgi, fullscreen, cloudsEnabled, persist: !IsAutomatedRun);
         _settingsOverlay.ResetDefaultsRequested += category =>
         {
             if (category == SettingsOverlay.SettingsCategory.Game)
@@ -383,7 +389,7 @@ public partial class Main : Node3D
             _seed = parsedSeed;
         }
 
-        _showcaseShot = System.Environment.GetEnvironmentVariable("RTD_SHOWCASE_SHOT")?.Trim().ToLowerInvariant();
+        _showcaseShot = (GetCliArg("--showcase") ?? System.Environment.GetEnvironmentVariable("RTD_SHOWCASE_SHOT"))?.Trim().ToLowerInvariant();
         if (!string.IsNullOrEmpty(_showcaseShot))
         {
             _mapKind = _showcaseShot.StartsWith("desert", StringComparison.Ordinal)
@@ -409,6 +415,17 @@ public partial class Main : Node3D
         string? hostTarget = cliHost is not null
             ? cliHost
             : (System.Environment.GetEnvironmentVariable("RTD_HOST_PORT") ?? System.Environment.GetEnvironmentVariable("RTD_HOST"));
+
+        if (!IsAutomatedRun &&
+            DisplayServer.GetName() != "headless" &&
+            !string.Equals(System.Environment.GetEnvironmentVariable("RTD_WEATHER_OFFLINE"), "1", StringComparison.Ordinal))
+        {
+            _liveWeatherProvider = new SionLiveWeatherProvider(ResolveLiveWeatherCachePath(), enableNetwork: true);
+            _liveWeatherProvider.Start();
+            string summary = _liveWeatherProvider.CurrentSummaryText;
+            _settingsOverlay.SetWeatherTelemetrySummary(summary);
+            _lobbyScreen.SetWeatherTelemetrySummary(summary);
+        }
 
         if (!string.IsNullOrWhiteSpace(connectTarget))
         {
@@ -490,6 +507,17 @@ public partial class Main : Node3D
             || !string.IsNullOrWhiteSpace(connectTarget)
             || hostTarget is not null
             || cliSolo;
+
+        if (!IsAutomatedRun &&
+            DisplayServer.GetName() != "headless" &&
+            !string.Equals(System.Environment.GetEnvironmentVariable("RTD_WEATHER_OFFLINE"), "1", StringComparison.Ordinal))
+        {
+            _liveWeatherProvider = new SionLiveWeatherProvider(ResolveLiveWeatherCachePath(), enableNetwork: true);
+            _liveWeatherProvider.Start();
+            string summary = _liveWeatherProvider.CurrentSummaryText;
+            _settingsOverlay.SetWeatherTelemetrySummary(summary);
+            _lobbyScreen.SetWeatherTelemetrySummary(summary);
+        }
 
         if (!string.IsNullOrWhiteSpace(connectTarget))
         {
@@ -834,6 +862,32 @@ public partial class Main : Node3D
             _showcaseCamPos = new Vector3(camX, camY, camZ);
             _showcaseLookPt = new Vector3(-420f, 62f, -95f);
         }
+        else if (shotName is "storm_break" or "stormbreak")
+        {
+            // Guerite Brulefer / Mont d'Orge ridge panoramic framing across Sion + Tourbillon + Valere toward sun & broken thunderheads
+            float camX = -320f;
+            float camZ = -260f;
+            float camY = MathF.Max(terrain.SampleHeight(camX, camZ) + 72f, 195f);
+            _showcaseCamPos = new Vector3(camX, camY, camZ);
+            _showcaseLookPt = new Vector3(280f, 128f, 340f);
+            local.ApplyAuthoritativeWeather(WeatherPresets.StormBreak);
+            _atmosphere.SnapWeather(WeatherPresets.StormBreak);
+        }
+        else if (shotName is "night_sion" or "nightsion")
+        {
+            // Open Sion avenue looking over downtown Sion + Valere at moonlit Alpine night with player tactical headlight
+            var player = state.Contenders[0];
+            inner.SetContenderPose(player.Id, 24f, 18f, -0.35f);
+            float pGroundY = terrain.SampleHeight(24f, 18f);
+            float camX = 36f;
+            float camZ = 34f;
+            float camY = MathF.Max(terrain.SampleHeight(camX, camZ) + 7.5f, pGroundY + 7.5f);
+            _showcaseCamPos = new Vector3(camX, camY, camZ);
+            _showcaseLookPt = new Vector3(12f, pGroundY + 12f, -45f);
+            local.ApplyAuthoritativeWeather(WeatherPresets.NightClear);
+            _atmosphere.SnapWeather(WeatherPresets.NightClear);
+            _arena.SetNightFactor(_atmosphere.NightFactor);
+        }
         else // "clavau_terraces" or default
         {
             // Open green Clavau hillside terraces + dry-stone wall segment + GPU grass groundcover ring
@@ -921,6 +975,8 @@ public partial class Main : Node3D
         _killShotCam.Reset();
         Engine.TimeScale = 1.0;
         DisposeSessionAndDirectory();
+        _liveWeatherProvider?.Dispose();
+        _liveWeatherProvider = null;
     }
 
     public void Reset(int seed, ArenaMapKind? mapKind = null, bool skipInitialDrop = false, byte? squadSize = null)
@@ -941,7 +997,10 @@ public partial class Main : Node3D
 
         try
         {
-            _session = new LocalArenaSession(seed, _mapKind, _callsign, skipInitialDrop, squadSize: _squadSize);
+            var localSession = new LocalArenaSession(seed, _mapKind, _callsign, skipInitialDrop, squadSize: _squadSize);
+            WeatherMode initMode = IsAutomatedRun ? WeatherMode.Clear : _gameSettings.DefaultWeatherMode;
+            localSession.ApplyAuthoritativeWeather(ResolveEffectiveWeather(initMode, _mapKind));
+            _session = localSession;
             SetScreenMode(ClientScreenMode.InMatch);
             BindSessionPresentation(resetCamera: true);
         }
@@ -957,6 +1016,7 @@ public partial class Main : Node3D
         DisposeSessionAndDirectory();
         Failure = null;
         _hud.SetNetworkError(null);
+        _menuBackdropAtmoApplied = false;
         EnsureMenuSionBackdrop();
         _mainMenu.SetDefaults(_callsign, _directoryUrl, _mapKind, DefaultNetPort, _squadSize);
         _mainMenu.SetHostPanelOpen(false);
@@ -1022,7 +1082,13 @@ public partial class Main : Node3D
         _dropReticleMesh.Visible = false;
         _camera.Near = 0.55f;
         _camera.Far = 42000f;
-        _atmosphere.ApplyMap(ArenaMapKind.Sion);
+        if (!_menuBackdropAtmoApplied)
+        {
+            _atmosphere.ApplyMap(ArenaMapKind.Sion);
+            WeatherMode menuMode = IsAutomatedRun ? WeatherMode.Clear : _gameSettings.DefaultWeatherMode;
+            _atmosphere.SnapWeather(ResolveEffectiveWeather(menuMode, ArenaMapKind.Sion));
+            _menuBackdropAtmoApplied = true;
+        }
         UpdateLobbyOrMenuOrbitCamera(ArenaMapKind.Sion, _menuSionTerrain);
         _terrain.UpdateTileLod(_camera.GlobalPosition);
         _terrain.Sync(_menuSionTerrain, _menuSionData);
@@ -1134,12 +1200,14 @@ public partial class Main : Node3D
                     _gameSettings.Callsign,
                     _gameSettings.RadarMode,
                     _gameSettings.ShowDropBrackets,
-                    _gameSettings.KillShotCamEnabled);
+                    _gameSettings.KillShotCamEnabled,
+                    _gameSettings.DefaultWeatherMode);
                 _settingsOverlay.SetGraphicsValues(
                     _graphicsSettings.VfxResolution,
                     _graphicsSettings.VolumetricSamples,
                     _graphicsSettings.SdfgiQuality,
-                    _graphicsSettings.BorderlessFullscreen);
+                    _graphicsSettings.BorderlessFullscreen,
+                    _graphicsSettings.VolumetricCloudsEnabled);
                 _settingsOverlay.SetSettingsVisible(true);
                 break;
         }
@@ -1191,6 +1259,12 @@ public partial class Main : Node3D
                 minHumansToStart: 1,
                 squadSize: activeSquadSize);
             hostSession.Host.Session.SetHumanSlot(0, true, nextCallsign);
+            if (_liveWeatherProvider is not null)
+            {
+                hostSession.Host.AttachLiveWeatherProvider(_liveWeatherProvider, takeOwnership: false);
+            }
+            WeatherMode hostWeatherMode = IsAutomatedRun ? WeatherMode.Clear : _gameSettings.DefaultWeatherMode;
+            hostSession.Host.SetWeatherMode(hostWeatherMode, ResolveEffectiveWeather(hostWeatherMode, mapKind));
 
             DisposeSessionAndDirectory();
             _session = hostSession;
@@ -1417,6 +1491,8 @@ public partial class Main : Node3D
         _camera.Near = 0.55f;
         _camera.Far = _mapKind == ArenaMapKind.Sion ? 42000f : 22000f;
         _atmosphere.ApplyMap(_mapKind);
+        _atmosphere.SnapWeather(state.Weather);
+        _arena.SetNightFactor(_atmosphere.NightFactor);
 
         bool inLobby = _screenMode == ClientScreenMode.Lobby || state.Phase == MatchPhase.Lobby;
 
@@ -1586,7 +1662,25 @@ public partial class Main : Node3D
             settings.Callsign,
             settings.RadarMode,
             settings.ShowDropBrackets,
-            settings.KillShotCamEnabled);
+            settings.KillShotCamEnabled,
+            settings.DefaultWeatherMode);
+
+        if (!IsAutomatedRun)
+        {
+            WeatherState nextW = ResolveEffectiveWeather(settings.DefaultWeatherMode, _mapKind);
+            if (_session is LocalArenaSession local)
+            {
+                local.ApplyAuthoritativeWeather(nextW);
+            }
+            else if (_session is ListenHostArenaSession host)
+            {
+                host.Host.SetWeatherMode(settings.DefaultWeatherMode, nextW);
+            }
+            else if (_session is null)
+            {
+                _atmosphere.SetTargetWeather(ResolveEffectiveWeather(settings.DefaultWeatherMode, ArenaMapKind.Sion));
+            }
+        }
 
         if (!settings.KillShotCamEnabled)
         {
@@ -1604,10 +1698,49 @@ public partial class Main : Node3D
             settings.VfxResolution,
             settings.VolumetricSamples,
             settings.SdfgiQuality,
-            settings.BorderlessFullscreen);
+            settings.BorderlessFullscreen,
+            settings.VolumetricCloudsEnabled);
         if (!IsAutomatedRun && DisplayServer.GetName() != "headless")
         {
             ApplyWindowMode(settings.BorderlessFullscreen);
+        }
+    }
+
+    private WeatherState ResolveEffectiveWeather(WeatherMode mode, ArenaMapKind mapKind)
+    {
+        if (mapKind == ArenaMapKind.Desert && mode == WeatherMode.LiveSion)
+        {
+            return WeatherPresets.ClearDesert;
+        }
+        if (mode == WeatherMode.LiveSion)
+        {
+            if (IsAutomatedRun)
+            {
+                return WeatherPresets.ClearAlpine;
+            }
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            WeatherState.ComputeSionSolarAnglesUtc(now, out float el, out float az);
+            WeatherState baseState = _liveWeatherProvider?.LatestWeather is { } live
+                ? live
+                : WeatherPresets.ForMode(WeatherMode.LiveSion, mapKind);
+            baseState.Mode = WeatherMode.LiveSion;
+            baseState.ObservedAtUtc = now;
+            baseState.SolarElevationDeg = el;
+            baseState.SolarAzimuthDeg = az;
+            return baseState;
+        }
+        return WeatherPresets.ForMode(mode, mapKind);
+    }
+
+    private static string? ResolveLiveWeatherCachePath()
+    {
+        try
+        {
+            return ProjectSettings.GlobalizePath("user://sion_weather_cache.json");
+        }
+        catch
+        {
+            return null;
         }
     }
 
@@ -2112,6 +2245,8 @@ public partial class Main : Node3D
         realDt = float.IsFinite(realDt) ? Math.Clamp(realDt, 0f, 0.25f) : 0f;
         _realElapsedSeconds += realDt;
 
+        PollLiveWeatherTelemetry(realDt);
+
         if (_session is null)
         {
             if (Engine.TimeScale != 1.0)
@@ -2120,6 +2255,7 @@ public partial class Main : Node3D
             }
             _elapsedSeconds += (float)delta;
             EnsureMenuSionBackdrop();
+            _atmosphere.UpdateWeather(realDt);
             if (_menuPreviewTargetFrames > 0)
             {
                 _menuPreviewFrames++;
@@ -2180,6 +2316,13 @@ public partial class Main : Node3D
             }
         }
         _wasNetConnected = nowConnected;
+
+        if (_session.ViewState.Weather is { } sessionWeather && !_showcaseConfigured)
+        {
+            _atmosphere.SetTargetWeather(sessionWeather);
+        }
+        _atmosphere.UpdateWeather(realDt);
+        _arena.SetNightFactor(_atmosphere.NightFactor);
 
         if (_screenMode == ClientScreenMode.Lobby)
         {
@@ -2339,6 +2482,68 @@ public partial class Main : Node3D
                 {
                     SaveShowcasePreviewAndQuit();
                 }
+            }
+        }
+    }
+
+    private void PollLiveWeatherTelemetry(float realDt)
+    {
+        if (_liveWeatherProvider is null || IsAutomatedRun)
+        {
+            return;
+        }
+
+        if (_liveWeatherProvider.TryTakeUpdatedWeather(out WeatherState liveUpdated))
+        {
+            string summary = _liveWeatherProvider.CurrentSummaryText;
+            _settingsOverlay.SetWeatherTelemetrySummary(summary);
+            _lobbyScreen.SetWeatherTelemetrySummary(summary);
+
+            if (_gameSettings.DefaultWeatherMode == WeatherMode.LiveSion)
+            {
+                if (_session is LocalArenaSession local && _mapKind == ArenaMapKind.Sion)
+                {
+                    local.ApplyAuthoritativeWeather(liveUpdated);
+                }
+                else if (_session is null)
+                {
+                    _atmosphere.SetTargetWeather(liveUpdated);
+                }
+            }
+        }
+
+        // Ruling 1B: keep live Sion solar clock synced while LiveSion is active interactively
+        if (_realElapsedSeconds - _lastSolarClockSyncRealSec >= 10.0)
+        {
+            _lastSolarClockSyncRealSec = _realElapsedSeconds;
+            if (_session is LocalArenaSession local &&
+                _mapKind == ArenaMapKind.Sion &&
+                local.ViewState.Weather.Mode == WeatherMode.LiveSion &&
+                !_showcaseConfigured)
+            {
+                var updated = local.ViewState.Weather.Clone();
+                DateTimeOffset now = DateTimeOffset.UtcNow;
+                WeatherState.ComputeSionSolarAnglesUtc(now, out float el, out float az);
+                updated.ObservedAtUtc = now;
+                updated.SolarElevationDeg = el;
+                updated.SolarAzimuthDeg = az;
+                local.ApplyAuthoritativeWeather(updated);
+            }
+            else if (_session is ListenHostArenaSession host &&
+                     host.ViewState.Weather.Mode == WeatherMode.LiveSion &&
+                     host.ViewState.MapKind == ArenaMapKind.Sion)
+            {
+                var updated = host.ViewState.Weather.Clone();
+                DateTimeOffset now = DateTimeOffset.UtcNow;
+                WeatherState.ComputeSionSolarAnglesUtc(now, out float el, out float az);
+                updated.ObservedAtUtc = now;
+                updated.SolarElevationDeg = el;
+                updated.SolarAzimuthDeg = az;
+                host.ApplyAuthoritativeWeather(updated);
+            }
+            else if (_session is null && _gameSettings.DefaultWeatherMode == WeatherMode.LiveSion)
+            {
+                _atmosphere.SetTargetWeather(ResolveEffectiveWeather(WeatherMode.LiveSion, ArenaMapKind.Sion));
             }
         }
     }

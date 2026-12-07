@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using RustToDust.Core;
 
 namespace RustToDust.Client;
 
@@ -24,6 +25,9 @@ public sealed record GameSettingsData
 
     [JsonPropertyName("showDropBrackets")]
     public bool ShowDropBrackets { get; init; } = true;
+
+    [JsonPropertyName("defaultWeatherMode")]
+    public WeatherMode DefaultWeatherMode { get; init; } = WeatherMode.LiveSion;
 }
 
 /// <summary>
@@ -55,6 +59,7 @@ public sealed class GameSettings
     public bool KillShotCamEnabled { get; private set; }
     public TacticalRadarMode RadarMode { get; private set; }
     public bool ShowDropBrackets { get; private set; }
+    public WeatherMode DefaultWeatherMode { get; private set; } = WeatherMode.LiveSion;
 
     public string? StoragePath => _storagePath;
 
@@ -101,7 +106,8 @@ public sealed class GameSettings
         Callsign = Callsign,
         KillShotCamEnabled = KillShotCamEnabled,
         RadarMode = RadarMode,
-        ShowDropBrackets = ShowDropBrackets
+        ShowDropBrackets = ShowDropBrackets,
+        DefaultWeatherMode = DefaultWeatherMode
     };
 
     public static GameSettings Load(
@@ -203,6 +209,9 @@ public sealed class GameSettings
                 ? parsed.RadarMode
                 : TacticalRadarMode.PlayerRelative;
             ShowDropBrackets = parsed.ShowDropBrackets;
+            DefaultWeatherMode = Enum.IsDefined(parsed.DefaultWeatherMode)
+                ? parsed.DefaultWeatherMode
+                : WeatherMode.LiveSion;
             return true;
         }
         catch
@@ -246,17 +255,38 @@ public sealed class GameSettings
         TacticalRadarMode radarMode,
         bool showDropBrackets,
         bool persist = true,
+        bool forcePersist = false) =>
+        Apply(
+            callsign,
+            killShotCamEnabled,
+            radarMode,
+            showDropBrackets,
+            DefaultWeatherMode,
+            persist: persist,
+            forcePersist: forcePersist);
+
+    public void Apply(
+        string? callsign,
+        bool killShotCamEnabled,
+        TacticalRadarMode radarMode,
+        bool showDropBrackets,
+        WeatherMode defaultWeatherMode,
+        bool persist = true,
         bool forcePersist = false)
     {
         string safeCallsign = SanitizeCallsign(callsign);
         TacticalRadarMode safeRadar = Enum.IsDefined(radarMode)
             ? radarMode
             : TacticalRadarMode.PlayerRelative;
+        WeatherMode safeWeather = Enum.IsDefined(defaultWeatherMode)
+            ? defaultWeatherMode
+            : WeatherMode.LiveSion;
 
         bool changed = !string.Equals(Callsign, safeCallsign, StringComparison.Ordinal)
             || KillShotCamEnabled != killShotCamEnabled
             || RadarMode != safeRadar
-            || ShowDropBrackets != showDropBrackets;
+            || ShowDropBrackets != showDropBrackets
+            || DefaultWeatherMode != safeWeather;
 
         if (!changed)
         {
@@ -271,6 +301,7 @@ public sealed class GameSettings
         KillShotCamEnabled = killShotCamEnabled;
         RadarMode = safeRadar;
         ShowDropBrackets = showDropBrackets;
+        DefaultWeatherMode = safeWeather;
 
         if (persist)
         {
@@ -280,16 +311,19 @@ public sealed class GameSettings
     }
 
     public void SetCallsign(string? value, bool persist = true) =>
-        Apply(value, KillShotCamEnabled, RadarMode, ShowDropBrackets, persist: persist);
+        Apply(value, KillShotCamEnabled, RadarMode, ShowDropBrackets, DefaultWeatherMode, persist: persist);
 
     public void SetKillShotCamEnabled(bool value, bool persist = true) =>
-        Apply(Callsign, value, RadarMode, ShowDropBrackets, persist: persist);
+        Apply(Callsign, value, RadarMode, ShowDropBrackets, DefaultWeatherMode, persist: persist);
 
     public void SetRadarMode(TacticalRadarMode value, bool persist = true) =>
-        Apply(Callsign, KillShotCamEnabled, value, ShowDropBrackets, persist: persist);
+        Apply(Callsign, KillShotCamEnabled, value, ShowDropBrackets, DefaultWeatherMode, persist: persist);
 
     public void SetShowDropBrackets(bool value, bool persist = true) =>
-        Apply(Callsign, KillShotCamEnabled, RadarMode, value, persist: persist);
+        Apply(Callsign, KillShotCamEnabled, RadarMode, value, DefaultWeatherMode, persist: persist);
+
+    public void SetDefaultWeatherMode(WeatherMode value, bool persist = true) =>
+        Apply(Callsign, KillShotCamEnabled, RadarMode, ShowDropBrackets, value, persist: persist);
 
     public void ResetToDefaults(bool persist = true) =>
         Apply(
@@ -297,6 +331,7 @@ public sealed class GameSettings
             killShotCamEnabled: true,
             TacticalRadarMode.PlayerRelative,
             showDropBrackets: true,
+            WeatherMode.LiveSion,
             persist: persist,
             forcePersist: persist);
 
@@ -306,5 +341,6 @@ public sealed class GameSettings
         KillShotCamEnabled = true;
         RadarMode = TacticalRadarMode.PlayerRelative;
         ShowDropBrackets = true;
+        DefaultWeatherMode = WeatherMode.LiveSion;
     }
 }

@@ -56,6 +56,7 @@ namespace RustToDust.Core
         public ArenaMapKind SelectedMap { get; set; }
         public int SelectedSeed { get; set; }
         public byte SquadSize { get; set; } = 3;
+        public WeatherMode SelectedWeatherMode { get; set; } = WeatherMode.Clear;
         public LobbySlotState[] Slots { get; }
     }
 
@@ -403,6 +404,7 @@ namespace RustToDust.Core
             Seed = seed;
             MapKind = mapKind;
             SquadSize = (byte)Math.Clamp((int)squadSize, 1, 4);
+            Weather = WeatherPresets.ForMode(WeatherMode.Clear, mapKind);
             _pendingSkipInitialDrop = skipInitialDrop;
             Rng = new Random(seed);
             Broadcast = new BroadcastFeed();
@@ -554,6 +556,20 @@ namespace RustToDust.Core
         public ArenaMapKind MapKind { get; }
         public byte SquadSize { get; }
         public SionMapData? SionMap { get; }
+        public WeatherState Weather { get; private set; }
+
+        public void SetWeather(WeatherState next)
+        {
+            ArgumentNullException.ThrowIfNull(next);
+            var sanitized = next.Clone();
+            sanitized.Sanitize();
+            if (MapKind == ArenaMapKind.Desert && sanitized.Mode == WeatherMode.LiveSion)
+            {
+                Weather = WeatherPresets.ClearDesert;
+                return;
+            }
+            Weather = sanitized;
+        }
 
         public bool AreAllies(int contenderA, int contenderB) =>
             SquadSize > 1 &&

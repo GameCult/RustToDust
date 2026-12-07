@@ -54,6 +54,7 @@ namespace RustToDust.Ymir
         private readonly List<OrdnanceNetEvent> _ordnanceNetScratch = new(64);
         private long _forwardedPodEventId;
         private bool _detectionMemoriesDirty;
+        private float _lastDetectionSensorRange = -1f;
         private bool _disposed;
 
         public ArenaSession(
@@ -2862,7 +2863,8 @@ namespace RustToDust.Ymir
 
         private void StepBotBrains()
         {
-            if (_detectionMemoriesDirty)
+            if (_detectionMemoriesDirty ||
+                MathF.Abs(_lastDetectionSensorRange - TargetLockState.GetEffectiveMaxTargetRangeM(State)) > 0.01f)
             {
                 UpdateObserverDetectionMemories(advanceAge: false);
                 _detectionMemoriesDirty = false;
@@ -3202,7 +3204,8 @@ namespace RustToDust.Ymir
             }
 
             int visPodCount = 0;
-            const float maxPodSensorSq = BotWorldQueryAdapter.SensorLimitMeters * BotWorldQueryAdapter.SensorLimitMeters;
+            float effPodSensor = TargetLockState.GetEffectiveMaxTargetRangeM(State);
+            float maxPodSensorSq = effPodSensor * effPodSensor;
             var activePods = State.OrbitalDrop.ActivePods;
             if (activePods.Count > _obsPodsScratch.Length)
             {
@@ -3285,6 +3288,12 @@ namespace RustToDust.Ymir
 
         private void UpdateObserverDetectionMemories(bool advanceAge = true)
         {
+            float sensorMult = State.Weather.GetSensorRangeMultiplier();
+            bool hasWeatherSightLimit = sensorMult < 0.999f;
+            float maxSensorRange = TargetLockState.GetEffectiveMaxTargetRangeM(State);
+            _lastDetectionSensorRange = maxSensorRange;
+            float maxSensorRangeSq = maxSensorRange * maxSensorRange;
+
             // Pass 1: compute directed contender-to-contender LOS once per grounded alive non-ally pair (reused for both VisibleToPlayer and DetectedByCount).
             for (int h = 0; h < State.Contenders.Count; h++)
             {
@@ -3306,6 +3315,18 @@ namespace RustToDust.Ymir
                     {
                         _directContenderLos[obs.Id, c.Id] = false;
                         continue;
+                    }
+
+                    if (hasWeatherSightLimit)
+                    {
+                        float dx = c.X - obs.X;
+                        float dy = c.Y - obs.Y;
+                        float dz = c.Z - obs.Z;
+                        if (dx * dx + dy * dy + dz * dz > maxSensorRangeSq)
+                        {
+                            _directContenderLos[obs.Id, c.Id] = false;
+                            continue;
+                        }
                     }
 
                     _directContenderLos[obs.Id, c.Id] = HasLineOfSight(
@@ -3432,14 +3453,17 @@ namespace RustToDust.Ymir
                     _contenderPvs[obs.Id, i] = !EnableNetworkPvs || obsSees ||
                         (fullPvsObserver && ComputeConservativePvs(obs, pEyeY, c.X, c.Y, c.Z, c.Grid.Spec));
 
-                    if (distSqC <= 240f * 240f && _directContenderLos[c.Id, obs.Id])
+                    float detectedRange = 240f * sensorMult;
+                    if (distSqC <= detectedRange * detectedRange && _directContenderLos[c.Id, obs.Id])
                     {
                         detectedBy++;
                     }
                 }
 
-                const float maxHorizonSq = MatchState.TouristHorizonMaxRange * MatchState.TouristHorizonMaxRange;
-                const float botNeutralSpecRangeSq = 320f * 320f;
+                float maxHorizonRange = MatchState.TouristHorizonMaxRange * sensorMult;
+                float maxHorizonSq = maxHorizonRange * maxHorizonRange;
+                float botNeutralSpecRange = 320f * sensorMult;
+                float botNeutralSpecRangeSq = botNeutralSpecRange * botNeutralSpecRange;
                 for (int i = 0; i < State.Spectators.Spectators.Count; i++)
                 {
                     var s = State.Spectators.Spectators[i];
@@ -3454,8 +3478,10 @@ namespace RustToDust.Ymir
                     }
 
                     float sdx = s.X - obs.X;
+                    float sdy = s.Y - obs.Y;
                     float sdz = s.Z - obs.Z;
                     float sDistSq = sdx * sdx + sdz * sdz;
+                    float sDist3Sq = sDistSq + sdy * sdy;
 
                     if (obsInDropPod)
                     {
@@ -3484,7 +3510,7 @@ namespace RustToDust.Ymir
                         continue;
                     }
 
-                    bool obsSees = HasLineOfSight(
+                    bool obsSees = (!hasWeatherSightLimit || sDist3Sq <= maxSensorRangeSq) && HasLineOfSight(
                         obs.X, pEyeY, obs.Z,
                         s.X, MatchRules.GetTargetAimY(s.Y, s.Grid.Spec), s.Z);
 
@@ -4311,6 +4337,18 @@ namespace RustToDust.Ymir
                 bool liveLos = kind == TargetKind.Contender
                     ? obsState.ContenderContacts.TryGetValue(tgtC!.Id, out var cMem) && cMem.VisibleToPlayer
                     : obsState.SpectatorContacts.TryGetValue(tgtS!.Id, out var sMem) && sMem.VisibleToPlayer;
+                if (liveLos)
+                {
+                    float maxTargetRange = TargetLockState.GetEffectiveMaxTargetRangeM(State);
+                    float maxTargetRangeSq = maxTargetRange * maxTargetRange;
+                    float dxT = (kind == TargetKind.Contender ? tgtC!.X : tgtS!.X) - c.X;
+                    float dyT = (kind == TargetKind.Contender ? tgtC!.Y : tgtS!.Y) - c.Y;
+                    float dzT = (kind == TargetKind.Contender ? tgtC!.Z : tgtS!.Z) - c.Z;
+                    if (dxT * dxT + dyT * dyT + dzT * dzT > maxTargetRangeSq)
+                    {
+                        liveLos = false;
+                    }
+                }
 
                 if (liveLos)
                 {
@@ -5424,7 +5462,10 @@ namespace RustToDust.Ymir
                 _slotId = slotId;
             }
 
-            public float MaxSensorRangeMeters => SensorLimitMeters;
+            private float EffectiveSensorLimit =>
+                SensorLimitMeters * _session.State.Weather.GetSensorRangeMultiplier();
+
+            public float MaxSensorRangeMeters => EffectiveSensorLimit;
 
             private (float X, float Z) ClampHorizontal(float x, float z)
             {
@@ -5434,6 +5475,7 @@ namespace RustToDust.Ymir
                     return (self.X, self.Z);
                 }
 
+                float limit = EffectiveSensorLimit;
                 double dx = (double)x - self.X;
                 double dz = (double)z - self.Z;
                 double maxAbs = Math.Max(Math.Abs(dx), Math.Abs(dz));
@@ -5444,9 +5486,9 @@ namespace RustToDust.Ymir
                 double nx = dx / maxAbs;
                 double nz = dz / maxAbs;
                 double dist = maxAbs * Math.Sqrt(nx * nx + nz * nz);
-                if (dist > SensorLimitMeters)
+                if (dist > limit)
                 {
-                    double scale = SensorLimitMeters / dist;
+                    double scale = limit / dist;
                     return ((float)(self.X + dx * scale), (float)(self.Z + dz * scale));
                 }
                 return (x, z);
@@ -5476,7 +5518,8 @@ namespace RustToDust.Ymir
                 var selfPos = new Vector3(self.X, self.Y, self.Z);
                 var pA = new Vector3(ax, ay, az);
                 var pB = new Vector3(bx, by, bz);
-                float maxSq = SensorLimitMeters * SensorLimitMeters;
+                float limit = EffectiveSensorLimit;
+                float maxSq = limit * limit;
                 if (Vector3.DistanceSquared(selfPos, pA) > maxSq ||
                     Vector3.DistanceSquared(selfPos, pB) > maxSq ||
                     Vector3.DistanceSquared(pA, pB) > maxSq)
@@ -5510,7 +5553,7 @@ namespace RustToDust.Ymir
                 double ry = (double)origin.Y - self.Y;
                 double rz = (double)origin.Z - self.Z;
                 double rSq = rx * rx + ry * ry + rz * rz;
-                const double maxR = SensorLimitMeters;
+                double maxR = EffectiveSensorLimit;
                 if (!double.IsFinite(rSq) || rSq > maxR * maxR)
                 {
                     return false;

@@ -1122,6 +1122,59 @@ namespace RustToDust.Tests
                 $"Expected living 0.30 HP rival to stay Alive on remote client, got Alive={clientRival.Alive}, CoreHp={clientRival.Grid.CoreHp:F3}");
         }
 
+        [Fact]
+        public void WeatherReplication_HostSetWeatherMode_SyncsClientsLateJoinAndPreservesCorePvsCap()
+        {
+            using var host = new ServerMatchHost(
+                IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Sion,
+                maxHumans: 12, autoRestartSec: 0, allowClientReset: false,
+                hostContenderId: 0, startInLobby: true);
+            var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
+
+            using var clientA = new RemoteArenaSession(ep, "ClientA");
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            Assert.True(PumpUntil(host, new[] { clientA }, () => clientA.IsJoined, ref nowMs, 3000));
+            Assert.Equal(WeatherMode.Clear, clientA.ViewState.Weather.Mode);
+
+            // Non-host client cannot override authoritative weather when allowClientReset == false
+            Assert.True(clientA.RequestSetWeatherMode(WeatherMode.SnowSquall));
+            for (int i = 0; i < 8; i++)
+            {
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                clientA.PumpNetwork();
+            }
+            Assert.Equal(WeatherMode.Clear, host.Session.State.Weather.Mode);
+
+            // Host switches weather to RainStorm -> clientA receives WeatherUpdatedEvent + LobbySnapshot
+            Assert.True(host.SetWeatherMode(WeatherMode.RainStorm));
+            Assert.True(PumpUntil(host, new[] { clientA },
+                () => clientA.ViewState.Weather.Mode == WeatherMode.RainStorm &&
+                      MathF.Abs(clientA.ViewState.Weather.GetSensorRangeMultiplier() - 0.72f) < 1e-4f,
+                ref nowMs, 2500));
+
+            // Late-joining clientB receives InitialMatchStateDto.Weather == RainStorm immediately on join
+            using var clientB = new RemoteArenaSession(ep, "ClientB");
+            Assert.True(PumpUntil(host, new[] { clientA, clientB },
+                () => clientB.IsJoined && clientB.ViewState.Weather.Mode == WeatherMode.RainStorm,
+                ref nowMs, 3000));
+            Assert.Equal(WeatherPresets.RainStorm.PrecipitationIntensity, clientB.ViewState.Weather.PrecipitationIntensity, 3);
+            Assert.Equal(0.72f, clientB.ViewState.Weather.GetSensorRangeMultiplier(), 3);
+
+            // CorePvs UDP payload stays strictly <= 1,058 B unchanged
+            var local = host.Session.State.Contenders[0];
+            var contenders = Enumerable.Range(0, 12).Select(i => new NetContenderState
+            {
+                SlotId = (byte)i, Alive = true, IsHuman = true, Pos = new Vector3(i * 4f, 2f, 0f), Rot = Quaternion.Identity
+            }).ToList();
+            byte[] p1 = SnapshotCodec.EncodeCorePvs(
+                1, 42, 84, 1.4f, 10, 100, 450f, MatchPhase.Active, null, 2, 0xFFF,
+                local, new Vector3(0.1f, 0.2f, 0.05f), contenders, Array.Empty<NetWalkerEntry>(), Array.Empty<NetSpectatorState>());
+            byte[] w1 = SnapshotCodec.WrapLatest(p1, 1, 1);
+            Assert.True(w1.Length <= SnapshotCodec.MaxLatestFrameBytes,
+                $"Expected CorePvs frame <= {SnapshotCodec.MaxLatestFrameBytes} B, got {w1.Length} B");
+        }
+
         private static byte[] EncodeRudpLatestDatagram(byte[] frameBytes, uint sequence) =>
             CultNetRudpPacketCodec.Encode(new CultNetRudpPacket
             {

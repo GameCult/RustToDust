@@ -133,6 +133,18 @@ namespace RustToDust.Ymir
             _scarsByMap.Remove(Inner.State.MapKind);
         }
 
+        public void ApplyAuthoritativeWeather(WeatherState weather)
+        {
+            ArgumentNullException.ThrowIfNull(weather);
+            Inner.State.SetWeather(weather);
+        }
+
+        public bool RequestSetWeatherMode(WeatherMode mode)
+        {
+            Inner.State.SetWeather(WeatherPresets.ForMode(mode, Inner.State.MapKind));
+            return true;
+        }
+
         public void RequestNewMatch(int seed, ArenaMapKind mapKind)
         {
             string? name = LocalContender.Name;

@@ -16,6 +16,7 @@ uniform vec3 backlight : source_color = vec3(0.42, 0.58, 0.21);
 uniform float roughness : hint_range(0.0, 1.0) = 0.68;
 uniform float specular : hint_range(0.0, 1.0) = 0.28;
 uniform vec3 ambient_wind_dir = vec3(0.85, 0.04, -0.52);
+uniform float ambient_wind_speed = 1.6;
 
 varying vec2 uv_a;
 varying vec2 uv_b;
@@ -93,7 +94,7 @@ void vertex() {
 	float top_w = clamp(1.0 - UV.y, 0.0, 1.0);
 	vec3 world_pos = (MODEL_MATRIX * vec4(offset + position_offset, 1.0)).xyz;
 	float phase = INSTANCE_CUSTOM.g * 6.2831853 + dot(world_pos.xz, vec2(0.11, 0.17));
-	float sway = sin(TIME * 1.6 + phase) * 0.22 * top_w * top_w;
+	float sway = sin(TIME * ambient_wind_speed + phase) * 0.22 * top_w * top_w;
 	vec3 flow_uv = (world_pos - rtd_flow_origin) * rtd_flow_inv_extent;
 	vec3 edge_fade = smoothstep(vec3(0.0), vec3(0.10), flow_uv) *
 		smoothstep(vec3(1.0), vec3(0.90), flow_uv);
