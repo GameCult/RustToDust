@@ -41,39 +41,6 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
         /// <summary>Whether flank-peek sequence requires verified line of sight before firing.</summary>
         public bool RequireLosForFlankPeek { get; init; } = true;
 
-        public void Validate()
-        {
-            if (string.Equals(StrategyId, BotStrategyId.SalvageScavenger, StringComparison.Ordinal) ||
-                string.Equals(StrategyId, BotStrategyId.ThermalBrawler, StringComparison.Ordinal) ||
-                !BrainArchitectureRegistry.IsCompatible(BrainArchitectureId.BehaviorTree, StrategyId))
-            {
-                throw new IncompatibleStrategyException(
-                    BrainArchitectureId.BehaviorTree,
-                    StrategyId,
-                    "BehaviorTreeBrain does not support salvage_scavenger or thermal_brawler doctrines; use GoapBrain or UtilityBrain.");
-            }
-
-            EnsureRange(RingEscapeMarginM, 12f, 120f, nameof(RingEscapeMarginM));
-            EnsureRange(DodgeThreatRadiusM, 18f, 90f, nameof(DodgeThreatRadiusM));
-            EnsureRange(ThermalPauseRatio, 0.65f, 0.99f, nameof(ThermalPauseRatio));
-            EnsureRange(ThermalResumeRatio, 0.35f, 0.95f, nameof(ThermalResumeRatio));
-            if (ThermalResumeRatio >= ThermalPauseRatio - 0.02f)
-            {
-                throw new ArgumentException("ThermalResumeRatio must be at least 0.02 below ThermalPauseRatio.");
-            }
-            EnsureRange(CoverBreakHpRatio, 0.15f, 0.85f, nameof(CoverBreakHpRatio));
-            EnsureRange(FlankCosThreshold, -0.50f, 0.90f, nameof(FlankCosThreshold));
-            EnsureRange(EngageRangeRatio, 0.25f, 0.95f, nameof(EngageRangeRatio));
-            EnsureRange(PeekCommitSec, 0.4f, 4.5f, nameof(PeekCommitSec));
-            EnsureRange(PatrolSweepRadiusRatio, 0.15f, 0.88f, nameof(PatrolSweepRadiusRatio));
-        }
-
-        private static void EnsureRange(float val, float min, float max, string name)
-        {
-            if (!float.IsFinite(val) || val < min || val > max)
-            {
-                throw new ArgumentException($"Parameter '{name}'={val} must be finite within [{min}, {max}].", name);
-            }
-        }
+        public void Validate() => StrategyConfigSchema.ValidateConfig(this);
     }
 }

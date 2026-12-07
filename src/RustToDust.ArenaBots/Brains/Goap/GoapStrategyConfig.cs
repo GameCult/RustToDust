@@ -50,47 +50,6 @@ namespace RustToDust.ArenaBots.Brains.Goap
         /// <summary>Preferred firing stand-off as fraction of max weapon range [0.20..0.90].</summary>
         public float PreferRangeRatio { get; init; } = 0.56f;
 
-        public void Validate()
-        {
-            if (string.Equals(StrategyId, BotStrategyId.KiteSniper, StringComparison.Ordinal) ||
-                !BrainArchitectureRegistry.IsCompatible(BrainArchitectureId.Goap, StrategyId))
-            {
-                throw new IncompatibleStrategyException(
-                    BrainArchitectureId.Goap,
-                    StrategyId,
-                    "GoapBrain plans discrete state transitions and does not implement continuous kite-sniper spacing; use UtilityBrain or BehaviorTreeBrain.");
-            }
-
-            EnsureRange(ReplanIntervalSec, 0.15f, 2.0f, nameof(ReplanIntervalSec));
-            if (PlanHorizon < 2 || PlanHorizon > 6)
-            {
-                throw new ArgumentException($"PlanHorizon={PlanHorizon} must be within [2, 6].", nameof(PlanHorizon));
-            }
-            EnsureRange(ThermalVentThreshold, 0.60f, 0.98f, nameof(ThermalVentThreshold));
-            if (MinUpgradeChassisScore < 1 || MinUpgradeChassisScore > 12)
-            {
-                throw new ArgumentException($"MinUpgradeChassisScore={MinUpgradeChassisScore} must be within [1, 12].", nameof(MinUpgradeChassisScore));
-            }
-            if (TargetUpgradeCount < 1 || TargetUpgradeCount > 4)
-            {
-                throw new ArgumentException($"TargetUpgradeCount={TargetUpgradeCount} must be within [1, 4].", nameof(TargetUpgradeCount));
-            }
-            EnsureRange(FlankAngleBias, -0.50f, 0.90f, nameof(FlankAngleBias));
-            EnsureRange(RingMarginM, 12f, 120f, nameof(RingMarginM));
-            EnsureRange(ActionCostRingEscape, 0.1f, 10.0f, nameof(ActionCostRingEscape));
-            EnsureRange(ActionCostScavenge, 0.2f, 10.0f, nameof(ActionCostScavenge));
-            EnsureRange(ActionCostFlank, 0.2f, 10.0f, nameof(ActionCostFlank));
-            EnsureRange(ActionCostVentInCover, 0.2f, 10.0f, nameof(ActionCostVentInCover));
-            EnsureRange(ActionCostAssault, 0.2f, 10.0f, nameof(ActionCostAssault));
-            EnsureRange(PreferRangeRatio, 0.20f, 0.90f, nameof(PreferRangeRatio));
-        }
-
-        private static void EnsureRange(float val, float min, float max, string name)
-        {
-            if (!float.IsFinite(val) || val < min || val > max)
-            {
-                throw new ArgumentException($"Parameter '{name}'={val} must be finite within [{min}, {max}].", name);
-            }
-        }
+        public void Validate() => StrategyConfigSchema.ValidateConfig(this);
     }
 }

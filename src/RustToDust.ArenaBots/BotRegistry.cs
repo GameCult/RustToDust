@@ -66,6 +66,23 @@ namespace RustToDust.ArenaBots
                         return true;
                     }
                 }
+
+                const string livePrefix = "live__";
+                if (id.StartsWith(livePrefix, StringComparison.Ordinal) &&
+                    PromotedPresets.TryGetBySlotKey(id[livePrefix.Length..], out var promoted))
+                {
+                    var desc = BrainArchitectureRegistry.GetRequired(promoted.ArchitectureId);
+                    string capturedId = id;
+                    entry = new BotRegistryEntry(
+                        Id: capturedId,
+                        IsCalibration: false,
+                        BrainType: desc.BrainType,
+                        Create: () => BrainArchitectureRegistry.CreateConfiguredBrain(capturedId, promoted.Config),
+                        ArchitectureId: promoted.ArchitectureId,
+                        StrategyId: promoted.StrategyId,
+                        IsFrozenAnchor: false);
+                    return true;
+                }
             }
             entry = null!;
             return false;
