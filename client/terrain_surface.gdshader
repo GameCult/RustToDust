@@ -641,7 +641,7 @@ void fragment() {
 			}
 
 			// Inner LEADR slope-moment evaluation (Track C RDLD v1 LiDAR or DEM fallback)
-			// Live combat scars (delta_mask > 0.08) retain full normal authority over static LEADR.
+			// Live combat scars (delta_mask > 0.08) retain full normal & roughness authority over static LEADR.
 			float inner_slope_var = 0.0;
 			if (has_leadr > 0.5 && border_dist <= 140.0) {
 				vec2 m1 = texture(leadr_m1_tex, world_uv).xy;
@@ -651,12 +651,12 @@ void fragment() {
 					vec3 n_leadr = normalize(vec3(-m1.x, 1.0, -m1.y));
 					float vx = max(0.0, m2.x - m1.x * m1.x);
 					float vy = max(0.0, m2.y - m1.y * m1.y);
-					inner_slope_var = (vx + vy) * valid_g;
 					float scar_keep = 1.0 - smoothstep(0.06, 0.16, delta_mask);
+					inner_slope_var = (vx + vy) * valid_g * scar_keep;
 					float leadr_n_w = valid_g * scar_keep * (1.0 - water_w) * (1.0 - is_asphalt * 0.85)
 						* smoothstep(18.0, 75.0, cam_dist);
 					inner_wn = normalize(mix(inner_wn, n_leadr, leadr_n_w * 0.85));
-					inner_leadr_ao = 1.0 / (1.0 + 0.72 * sqrt(inner_slope_var) * (1.0 - water_w) * scar_keep);
+					inner_leadr_ao = 1.0 / (1.0 + 0.72 * sqrt(inner_slope_var) * (1.0 - water_w));
 				}
 			}
 
@@ -813,8 +813,8 @@ void fragment() {
 			inner_ao = pbr_ormh.r;
 			pbr_h_out = pbr_ormh.a;
 			inner_rock_w = hb.x + hb.z;
-			inner_dense_forest = (veg_d.a > 0.5) ? clamp(veg_d.b * 1.15, 0.0, 1.0) : 0.0;
-			inner_veg_canopy = clamp(hb.y * smoothstep(45.0, 120.0, cam_dist) + inner_dense_forest * 0.45, 0.0, 1.0) * (1.0 - water_w);
+			inner_dense_forest = (veg_d.a > 0.5) ? clamp(veg_d.b * 1.15, 0.0, 1.0) * (1.0 - delta_mask) : 0.0;
+			inner_veg_canopy = clamp(hb.y * smoothstep(45.0, 120.0, cam_dist) + inner_dense_forest * 0.45, 0.0, 1.0) * (1.0 - water_w) * (1.0 - delta_mask);
 
 			view_normal = (VIEW_MATRIX * vec4(inner_wn, 0.0)).xyz;
 
@@ -874,33 +874,92 @@ void fragment() {
 			float canopy_n = (cam_dist < 4000.0) ? value_noise(v_world_pos.xz * 0.048) : 0.5;
 			float slope_steep = clamp(1.0 - outer_wn.y, 0.0, 1.0);
 
-			// Macro PBR cliff/snow relief on 49km Alps (eliminates plastic flat outer walls)
+			// Compute outer biome masks FIRST from DEM + outer LEADR normal so cliff PBR
+			// only applies to exposed rock walls (never pasture, pine forest, or snowfields).
+			float dense_forest = smoothstep(0.62, 0.85, om.g);
+			float auto_cliff = smoothstep(0.24, 0.46, slope_steep) * (1.0 - dense_forest * 0.88);
+			float rock_w = clamp(max(om.r * (1.0 - dense_forest * 0.45), auto_cliff), 0.0, 1.0);
+			float snow_hold = smoothstep(0.45, 0.74, outer_wn.y);
+			float snow_blend = clamp(o_snow * snow_hold, 0.0, 1.0);
+			float exposed_rock_w = rock_w * (1.0 - snow_blend) * (1.0 - o_water);
+
+			// Rotated dual-octave + steep-wall biplanar cliff detail on exposed Alpine rock only (< 10 km)
 			float o_pbr_ao = 1.0;
 			float o_pbr_rgh = 0.86;
 			vec3 rock_detail_ratio = vec3(1.0);
 			vec3 snow_detail_ratio = vec3(1.0);
-			if (cam_dist < 18000.0) {
-				float rock_sc = 56.0;
-				vec3 o_r_alb = textureGrad(pbr_albedo_tex, vec3(wp.xz / rock_sc, 0.0), dpx_xz / rock_sc, dpy_xz / rock_sc).rgb;
-				vec2 o_r_n = textureGrad(pbr_normal_tex, vec3(wp.xz / rock_sc, 0.0), dpx_xz / rock_sc, dpy_xz / rock_sc).xy;
-				vec4 o_r_ormh = textureGrad(pbr_ormh_tex, vec3(wp.xz / rock_sc, 0.0), dpx_xz / rock_sc, dpy_xz / rock_sc);
-				float o_rlum = dot(o_r_alb, vec3(0.2126, 0.7152, 0.0722)) / max(0.04, dot(pbr_layer_means[0], vec3(0.2126, 0.7152, 0.0722)));
-				rock_detail_ratio = vec3(clamp(o_rlum, 0.55, 1.55));
-				o_pbr_ao = mix(1.0, o_r_ormh.r, 0.70);
-				o_pbr_rgh = o_r_ormh.g;
+			const mat2 OUTER_ROT = mat2(vec2(0.7986355, -0.6018150), vec2(0.6018150, 0.7986355)); // ~37 deg
+			if (exposed_rock_w > 0.05 && cam_dist < 10000.0) {
+				float dist_amp = smoothstep(9500.0, 2200.0, cam_dist);
+				float sc_a = 48.0;
+				float sc_b = 126.0;
+				float oct_mix = smoothstep(0.22, 0.78, value_noise(wp.xz * 0.0042 + vec2(7.3, 19.1)));
 
-				float n_detail_w = (1.0 - smoothstep(2500.0, 14000.0, cam_dist)) * (1.0 - o_water);
-				outer_wn = normalize(mix(outer_wn, apply_xz_tangent_normal(outer_wn, o_r_n, 1.05), n_detail_w * 0.78));
+				vec2 uv_a = wp.xz / sc_a;
+				vec2 ddx_a = dpx_xz / sc_a;
+				vec2 ddy_a = dpy_xz / sc_a;
+				vec2 uv_b = OUTER_ROT * (wp.xz / sc_b) + vec2(0.31, 0.67);
+				vec2 ddx_b = OUTER_ROT * (dpx_xz / sc_b);
+				vec2 ddy_b = OUTER_ROT * (dpy_xz / sc_b);
 
-				if (o_snow > 0.05) {
-					float sn_sc = 72.0;
-					vec3 o_s_alb = textureGrad(pbr_albedo_tex, vec3(wp.xz / sn_sc, 6.0), dpx_xz / sn_sc, dpy_xz / sn_sc).rgb;
-					snow_detail_ratio = clamp(o_s_alb / max(pbr_layer_means[6], vec3(0.1)), vec3(0.84), vec3(1.12));
+				vec3 alb_a = textureGrad(pbr_albedo_tex, vec3(uv_a, 0.0), ddx_a, ddy_a).rgb;
+				vec2 n_a = textureGrad(pbr_normal_tex, vec3(uv_a, 0.0), ddx_a, ddy_a).xy;
+				vec4 ormh_a = textureGrad(pbr_ormh_tex, vec3(uv_a, 0.0), ddx_a, ddy_a);
+
+				vec3 alb_b = textureGrad(pbr_albedo_tex, vec3(uv_b, 0.0), ddx_b, ddy_b).rgb;
+				vec2 n_b = textureGrad(pbr_normal_tex, vec3(uv_b, 0.0), ddx_b, ddy_b).xy;
+				vec4 ormh_b = textureGrad(pbr_ormh_tex, vec3(uv_b, 0.0), ddx_b, ddy_b);
+
+				vec3 o_r_alb = mix(alb_a, alb_b, 0.35 + 0.40 * oct_mix);
+				vec4 o_r_ormh = mix(ormh_a, ormh_b, 0.35 + 0.40 * oct_mix);
+				vec3 o_r_wn = apply_xz_tangent_normal(outer_wn, mix(n_a, n_b, 0.35 + 0.40 * oct_mix), 0.90);
+
+				// Steep Alpine walls: blend side-axis rotated projection to eliminate vertical cliff streaking
+				float o_side_w = smoothstep(0.78, 0.46, outer_wn.y);
+				if (o_side_w > 0.02) {
+					bool o_use_zy = abs(outer_wn.x) > abs(outer_wn.z);
+					vec2 o_spos = o_use_zy ? wp_side_zy : wp_side_xy;
+					vec2 o_sdx = o_use_zy ? dpx_zy : dpx_xy;
+					vec2 o_sdy = o_use_zy ? dpy_zy : dpy_xy;
+					float sc_sa = 54.0;
+					float sc_sb = 138.0;
+					vec2 suv_a = o_spos / sc_sa;
+					vec2 suv_b = OUTER_ROT * (o_spos / sc_sb) + vec2(0.19, 0.53);
+					vec3 salb = mix(
+						textureGrad(pbr_albedo_tex, vec3(suv_a, 0.0), o_sdx / sc_sa, o_sdy / sc_sa).rgb,
+						textureGrad(pbr_albedo_tex, vec3(suv_b, 0.0), OUTER_ROT * (o_sdx / sc_sb), OUTER_ROT * (o_sdy / sc_sb)).rgb,
+						0.40 + 0.35 * oct_mix
+					);
+					vec2 sn = mix(
+						textureGrad(pbr_normal_tex, vec3(suv_a, 0.0), o_sdx / sc_sa, o_sdy / sc_sa).xy,
+						textureGrad(pbr_normal_tex, vec3(suv_b, 0.0), OUTER_ROT * (o_sdx / sc_sb), OUTER_ROT * (o_sdy / sc_sb)).xy,
+						0.40 + 0.35 * oct_mix
+					);
+					vec4 sormh = textureGrad(pbr_ormh_tex, vec3(suv_a, 0.0), o_sdx / sc_sa, o_sdy / sc_sa);
+					vec3 s_wn = apply_side_tangent_normal(outer_wn, sn, 0.90);
+					o_r_alb = mix(o_r_alb, salb, o_side_w);
+					o_r_ormh = mix(o_r_ormh, sormh, o_side_w);
+					o_r_wn = normalize(mix(o_r_wn, s_wn, o_side_w));
 				}
+
+				float o_rlum = dot(o_r_alb, vec3(0.2126, 0.7152, 0.0722)) / max(0.04, dot(pbr_layer_means[0], vec3(0.2126, 0.7152, 0.0722)));
+				rock_detail_ratio = mix(vec3(1.0), vec3(clamp(o_rlum, 0.62, 1.42)), dist_amp * exposed_rock_w);
+				o_pbr_ao = mix(1.0, o_r_ormh.r, 0.65 * dist_amp * exposed_rock_w);
+				o_pbr_rgh = mix(0.86, o_r_ormh.g, exposed_rock_w);
+				outer_wn = normalize(mix(outer_wn, o_r_wn, dist_amp * exposed_rock_w * 0.72));
+			}
+
+			if (snow_blend > 0.05 && cam_dist < 6500.0) {
+				float sn_amp = smoothstep(6500.0, 1800.0, cam_dist) * snow_blend;
+				float sn_a = 64.0;
+				float sn_b = 158.0;
+				vec3 s_a = textureGrad(pbr_albedo_tex, vec3(wp.xz / sn_a, 6.0), dpx_xz / sn_a, dpy_xz / sn_a).rgb;
+				vec3 s_b = textureGrad(pbr_albedo_tex, vec3(OUTER_ROT * (wp.xz / sn_b) + vec2(0.41, 0.23), 6.0), OUTER_ROT * (dpx_xz / sn_b), OUTER_ROT * (dpy_xz / sn_b)).rgb;
+				vec3 o_s_alb = mix(s_a, s_b, 0.50);
+				snow_detail_ratio = mix(vec3(1.0), clamp(o_s_alb / max(pbr_layer_means[6], vec3(0.1)), vec3(0.88), vec3(1.10)), sn_amp);
 			}
 
 			// Alpine pine/spruce woodland canopy vs Rhone valley meadow & alpine pasture
-			float dense_forest = smoothstep(0.62, 0.85, om.g);
 			vec3 conifer_dark = vec3(0.005, 0.026, 0.005);
 			vec3 conifer_mid = vec3(0.009, 0.038, 0.007);
 			vec3 forest_col = mix(conifer_dark, conifer_mid, canopy_n);
@@ -909,21 +968,17 @@ void fragment() {
 			vec3 pasture_col = mix(valley_pasture, high_pasture, smoothstep(25.0, 180.0, v_world_pos.y));
 			vec3 veg_col = mix(pasture_col, forest_col, dense_forest);
 
-			// Valais limestone/gneiss rock modulated by real PBR cliff detail
+			// Valais limestone/gneiss rock modulated by anti-tiled PBR cliff detail
 			float strata = 0.5 + 0.5 * sin(v_world_pos.y * 0.19 + canopy_n * 3.8);
 			vec3 rock_col = mix(vec3(0.14, 0.16, 0.19), vec3(0.25, 0.27, 0.29), strata * 0.65 + canopy_n * 0.35) * rock_detail_ratio;
 			vec3 town_col = mix(vec3(0.09, 0.10, 0.11), vec3(0.17, 0.17, 0.18), canopy_n);
 
 			vec3 o_alb = mix(pasture_col, veg_col, clamp(om.g * 1.45, 0.0, 1.0));
-			float auto_cliff = smoothstep(0.24, 0.46, slope_steep) * (1.0 - dense_forest * 0.88);
-			float rock_w = clamp(max(om.r * (1.0 - dense_forest * 0.45), auto_cliff), 0.0, 1.0);
 			o_alb = mix(o_alb, rock_col, rock_w);
 			o_alb = mix(o_alb, town_col, clamp(om.b * 0.86, 0.0, 1.0) * (1.0 - rock_w * 0.72) * (1.0 - dense_forest * 0.85));
 
 			// Sharp snow/glacier contrast above ~2100m ASL
 			vec3 snow_col = mix(vec3(0.76, 0.81, 0.88), vec3(0.88, 0.91, 0.96), canopy_n) * snow_detail_ratio;
-			float snow_hold = smoothstep(0.45, 0.74, outer_wn.y);
-			float snow_blend = clamp(o_snow * snow_hold, 0.0, 1.0);
 			o_alb = mix(o_alb, snow_col, snow_blend * 0.94);
 
 			vec3 outer_water_col = vec3(0.020, 0.060, 0.074);

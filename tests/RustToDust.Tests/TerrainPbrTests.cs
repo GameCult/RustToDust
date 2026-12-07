@@ -35,13 +35,11 @@ public sealed class TerrainPbrTests
         Assert.True(File.Exists(manifestPath), $"Missing {manifestPath}");
         Assert.True(File.Exists(attrPath), $"Missing {attrPath}");
 
-        using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(manifestPath));
-        JsonElement root = doc.RootElement;
-        Assert.Equal(1, root.GetProperty("version").GetInt32());
-        Assert.Equal(1024, root.GetProperty("resolution").GetInt32());
-
-        JsonElement layers = root.GetProperty("layers");
-        Assert.Equal(8, layers.GetArrayLength());
+        string manifestJson = File.ReadAllText(manifestPath);
+        TerrainPbrManifest manifest = TerrainPbrCodec.ParseManifestJson(manifestJson);
+        Assert.Equal(1, manifest.Version);
+        Assert.Equal(1024, manifest.Resolution);
+        Assert.Equal(TerrainPbrCodec.ExpectedLayerCount, manifest.Layers.Count);
 
         string[] expectedSlugs =
         {
@@ -58,33 +56,35 @@ public sealed class TerrainPbrTests
         string attrText = File.ReadAllText(attrPath);
         Assert.Contains("CC0 1.0", attrText, StringComparison.Ordinal);
 
-        for (int i = 0; i < 8; i++)
-        {
-            JsonElement layer = layers[i];
-            Assert.Equal(i, layer.GetProperty("index").GetInt32());
-            Assert.Equal(expectedSlugs[i], layer.GetProperty("slug").GetString());
-            Assert.True(layer.GetProperty("worldScaleM").GetSingle() > 0.5f);
+        using JsonDocument doc = JsonDocument.Parse(manifestJson);
+        JsonElement rawLayers = doc.RootElement.GetProperty("layers");
 
-            JsonElement mean = layer.GetProperty("meanLinearRgb");
-            Assert.Equal(3, mean.GetArrayLength());
+        for (int i = 0; i < TerrainPbrCodec.ExpectedLayerCount; i++)
+        {
+            TerrainPbrLayerManifest layer = manifest.Layers[i];
+            Assert.Equal(i, layer.Index);
+            Assert.Equal(expectedSlugs[i], layer.Slug);
+            Assert.True(layer.WorldScaleM > 0.5f);
+            Assert.Equal(3, layer.MeanLinearRgb.Length);
             for (int c = 0; c < 3; c++)
             {
-                float v = mean[c].GetSingle();
-                Assert.InRange(v, 0.005f, 0.98f);
+                Assert.InRange(layer.MeanLinearRgb[c], 0.005f, 0.98f);
             }
 
-            JsonElement files = layer.GetProperty("files");
-            foreach (string key in new[] { "albedo", "normal", "ormh" })
+            foreach (string fileName in new[] { layer.Files.Albedo, layer.Files.Normal, layer.Files.Ormh })
             {
-                string fileName = files.GetProperty(key).GetString()!;
                 string fullPath = Path.Combine(pbrDir, fileName);
                 Assert.True(File.Exists(fullPath), $"Missing PBR texture '{fullPath}'");
                 Assert.True(new FileInfo(fullPath).Length > 4096, $"PBR texture '{fullPath}' unexpectedly tiny");
             }
 
-            string assetId = layer.GetProperty("provenance").GetProperty("assetId").GetString()!;
+            string assetId = rawLayers[i].GetProperty("provenance").GetProperty("assetId").GetString()!;
             Assert.Contains(assetId, attrText, StringComparison.Ordinal);
         }
+
+        // Verify production manifest parser rejects invalid versions / missing layers
+        Assert.Throws<InvalidDataException>(() => TerrainPbrCodec.ParseManifestJson("""{"version":99,"resolution":1024,"layers":[]}"""));
+        Assert.Throws<InvalidDataException>(() => TerrainPbrCodec.ParseManifestJson("""{"version":1,"resolution":100,"layers":[]}"""));
 
         // Strict disk budget: <= 28 MiB total directory size, zero .uid/.import files
         long totalBytes = 0;
@@ -104,12 +104,16 @@ public sealed class TerrainPbrTests
         string rdldPath = Path.Combine(repoRoot, "assets", "maps", "sion", "terrain_leadr_inner.u16z");
         Assert.True(File.Exists(rdldPath), $"Missing Track C RDLD asset: {rdldPath}");
 
-        byte[] fileBytes = File.ReadAllBytes(rdldPath);
-        Assert.True(TryDecodeRdldV1(fileBytes, out int res, out uint flags, out byte[] m1Bytes, out byte[] m2Bytes, out string? err), err);
-        Assert.Equal(2048, res);
-        Assert.Equal(5u, flags);
-        Assert.Equal(16_777_216, m1Bytes.Length);
-        Assert.Equal(33_554_432, m2Bytes.Length);
+        Assert.True(TerrainPbrCodec.TryLoadRdldV1(rdldPath, out RdldLeadrData? data, out string? err), err);
+        Assert.NotNull(data);
+        Assert.Equal(2048, data!.Resolution);
+        Assert.Equal(5u, data.Flags);
+        Assert.Equal(16_777_216, data.M1Bytes.Length);
+        Assert.Equal(33_554_432, data.M2Bytes.Length);
+
+        int res = data.Resolution;
+        byte[] m1Bytes = data.M1Bytes;
+        byte[] m2Bytes = data.M2Bytes;
 
         // Verify sampled pixels across the 2048x2048 grid have finite float16 moments and PSD covariance
         int checkedCount = 0;
@@ -150,26 +154,27 @@ public sealed class TerrainPbrTests
     public void RdldV1Parser_RejectsMalformedHeadersAndTruncatedPayloads()
     {
         // 1. Too short
-        Assert.False(TryDecodeRdldV1(new byte[12], out _, out _, out _, out _, out _));
+        Assert.False(TerrainPbrCodec.TryParseRdldV1(new byte[12], out _, out _));
 
         // 2. Wrong magic
         byte[] badMagic = BuildMinimalRdld(magic: "NOPE", version: 1, res: 64);
-        Assert.False(TryDecodeRdldV1(badMagic, out _, out _, out _, out _, out _));
+        Assert.False(TerrainPbrCodec.TryParseRdldV1(badMagic, out _, out _));
 
         // 3. Unsupported version
         byte[] badVer = BuildMinimalRdld(magic: "RDLD", version: 2, res: 64);
-        Assert.False(TryDecodeRdldV1(badVer, out _, out _, out _, out _, out _));
+        Assert.False(TerrainPbrCodec.TryParseRdldV1(badVer, out _, out _));
 
         // 4. Truncated zlib payload
         byte[] valid = BuildMinimalRdld(magic: "RDLD", version: 1, res: 64);
         byte[] truncated = valid[..(valid.Length / 2)];
-        Assert.False(TryDecodeRdldV1(truncated, out _, out _, out _, out _, out _));
+        Assert.False(TerrainPbrCodec.TryParseRdldV1(truncated, out _, out _));
 
-        // 5. Valid synthetic RDLD passes cleanly
-        Assert.True(TryDecodeRdldV1(valid, out int res, out _, out byte[] m1, out byte[] m2, out string? err), err);
-        Assert.Equal(64, res);
-        Assert.Equal(64 * 64 * 4, m1.Length);
-        Assert.Equal(64 * 64 * 8, m2.Length);
+        // 5. Valid synthetic RDLD passes cleanly through production TerrainPbrCodec
+        Assert.True(TerrainPbrCodec.TryParseRdldV1(valid, out RdldLeadrData? parsed, out string? err), err);
+        Assert.NotNull(parsed);
+        Assert.Equal(64, parsed!.Resolution);
+        Assert.Equal(64 * 64 * 4, parsed.M1Bytes.Length);
+        Assert.Equal(64 * 64 * 8, parsed.M2Bytes.Length);
     }
 
     [Fact]
@@ -302,75 +307,6 @@ public sealed class TerrainPbrTests
             float coarseQ96Edge = h0 + (h1 - h0) * ((v - u0) * nq);
             Assert.True(MathF.Abs(coarseQ96Edge - snappedQ192) < 1e-5f, $"Crack at fineIdx={fineIdx}: coarse={coarseQ96Edge} vs snapped={snappedQ192}");
         }
-    }
-
-    private static bool TryDecodeRdldV1(
-        ReadOnlySpan<byte> fileBytes,
-        out int res,
-        out uint flags,
-        out byte[] m1Bytes,
-        out byte[] m2Bytes,
-        out string? error)
-    {
-        res = 0;
-        flags = 0;
-        m1Bytes = Array.Empty<byte>();
-        m2Bytes = Array.Empty<byte>();
-        error = null;
-
-        if (fileBytes.Length < 26)
-        {
-            error = "Too short";
-            return false;
-        }
-        if (fileBytes[0] != (byte)'R' || fileBytes[1] != (byte)'D' || fileBytes[2] != (byte)'L' || fileBytes[3] != (byte)'D')
-        {
-            error = "Bad magic";
-            return false;
-        }
-        uint version = BitConverter.ToUInt32(fileBytes.Slice(4, 4));
-        uint r = BitConverter.ToUInt32(fileBytes.Slice(8, 4));
-        flags = BitConverter.ToUInt32(fileBytes.Slice(12, 4));
-        uint covOff = BitConverter.ToUInt32(fileBytes.Slice(16, 4));
-        uint uncomp = BitConverter.ToUInt32(fileBytes.Slice(20, 4));
-
-        if (version != 1u) { error = "Bad version"; return false; }
-        if (r < 64 || r > 4096 || (r & (r - 1)) != 0) { error = "Bad res"; return false; }
-        ulong expM1 = (ulong)r * r * 4UL;
-        ulong expM2 = (ulong)r * r * 8UL;
-        if (covOff != expM1 || uncomp != expM1 + expM2) { error = "Bad offsets"; return false; }
-
-        try
-        {
-            m1Bytes = new byte[(int)expM1];
-            m2Bytes = new byte[(int)expM2];
-            using var ms = new MemoryStream(fileBytes.Slice(24).ToArray(), writable: false);
-            using var zlib = new ZLibStream(ms, CompressionMode.Decompress);
-            if (!ReadFull(zlib, m1Bytes) || !ReadFull(zlib, m2Bytes))
-            {
-                error = "Truncated payload";
-                return false;
-            }
-            res = (int)r;
-            return true;
-        }
-        catch (Exception ex)
-        {
-            error = ex.Message;
-            return false;
-        }
-    }
-
-    private static bool ReadFull(Stream s, byte[] buf)
-    {
-        int off = 0;
-        while (off < buf.Length)
-        {
-            int n = s.Read(buf, off, buf.Length - off);
-            if (n <= 0) return false;
-            off += n;
-        }
-        return true;
     }
 
     private static byte[] BuildMinimalRdld(string magic, uint version, uint res)

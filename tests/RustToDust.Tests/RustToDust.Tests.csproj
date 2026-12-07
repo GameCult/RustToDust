@@ -29,6 +29,7 @@
     <Compile Include="..\..\client\InputLabelPlacer.cs" Link="Client\InputLabelPlacer.cs" />
     <Compile Include="..\..\client\TerrainQuadtree.cs" Link="Client\TerrainQuadtree.cs" />
     <Compile Include="..\..\client\GroundCoverLayout.cs" Link="Client\GroundCoverLayout.cs" />
+    <Compile Include="..\..\client\TerrainPbrCodec.cs" Link="Client\TerrainPbrCodec.cs" />
   </ItemGroup>
 
   <ItemGroup>
