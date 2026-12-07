@@ -759,27 +759,27 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         var verts = new GroundCoverVertex[GroundCoverLayout.TotalVertexCount];
         var indices = new uint[GroundCoverLayout.TotalIndexCount];
 
-        // Cmd 0 (vertices 0..39, indices 0..89): 5 overlapping curved 4-row parabolic arched Valais tussock ribbons
-        // Splayed outward at 0, 72, 144, 216, 288 deg with staggered radial tilt and height (r ~ 0.34m, h ~ 0.44m)
-        float[] ribbonAzJitter = { 0.00f, 0.09f, -0.07f, 0.11f, -0.06f };
-        float[] ribbonHeightMul = { 0.96f, 1.08f, 0.90f, 1.12f, 0.94f };
-        float[] ribbonArchMul = { 0.95f, 1.12f, 0.88f, 1.06f, 1.16f };
+        // Cmd 0 (vertices 0..23, indices 0..53): 3 wider overlapping curved 4-row parabolic arched Valais tussock ribbons
+        // Splayed outward at 0, 120, 240 deg with staggered radial tilt and height (r ~ 0.40m, h ~ 0.45m)
+        float[] ribbonAzJitter = { 0.00f, 0.10f, -0.08f };
+        float[] ribbonHeightMul = { 0.96f, 1.09f, 0.93f };
+        float[] ribbonArchMul = { 0.96f, 1.10f, 1.04f };
         float[] rowT = { 0.00f, 0.33f, 0.67f, 1.00f };
-        float[] rowY = { 0.00f, 0.19f, 0.35f, 0.44f };
-        float[] rowR = { 0.025f, 0.105f, 0.225f, 0.355f };
-        float[] rowHalfW = { 0.25f, 0.30f, 0.33f, 0.31f };
+        float[] rowY = { 0.00f, 0.19f, 0.35f, 0.45f };
+        float[] rowR = { 0.020f, 0.115f, 0.245f, 0.395f };
+        float[] rowHalfW = { 0.32f, 0.37f, 0.40f, 0.38f };
         float[] rowUpW = { 0.72f, 0.84f, 0.91f, 0.94f };
         float[] rowOutW = { 0.69f, 0.54f, 0.41f, 0.34f };
 
-        for (int r = 0; r < 5; r++)
+        for (int r = 0; r < 3; r++)
         {
-            float az = r * (2.0f * MathF.PI / 5.0f) + ribbonAzJitter[r];
+            float az = r * (2.0f * MathF.PI / 3.0f) + ribbonAzJitter[r];
             Vector3 outDir = new(MathF.Cos(az), 0f, MathF.Sin(az));
             // right = Up x outDir -> guarantees cross(Up, rotNorm) aligns strictly with +U right
             Vector3 right = Vector3.Up.Cross(outDir).Normalized();
             float hMul = ribbonHeightMul[r];
             float aMul = ribbonArchMul[r];
-            float phase = r / 5.0f;
+            float phase = r / 3.0f;
             int vBase = GroundCoverLayout.Cmd0VertexOffset + r * 8;
 
             for (int row = 0; row < 4; row++)
@@ -821,7 +821,7 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
             }
         }
 
-        // Cmd 1 (vertices 40..59, local indices 0..19 with vertexOffset=40, indices 90..119):
+        // Cmd 1 (vertices 24..43, local indices 0..19 with vertexOffset=24, indices 54..83):
         // 3 upright flared branchlet cards + 2 angled canopy umbrella cards (28 deg pitch) = 20 verts, 30 indices
         float[] cardAngles = { 0.0f, MathF.PI / 3.0f, 2.0f * MathF.PI / 3.0f };
         float[] cardHalfWidths = { 0.66f, 0.72f, 0.64f };
@@ -909,7 +909,7 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
             indices[iBase + 5] = lv0 + 2;
         }
 
-        // Cmd 2 (vertices 17..24, local indices 0..7 with vertexOffset=17, indices 27..62):
+        // Cmd 2 (vertices 44..51, local indices 0..7 with vertexOffset=44, indices 84..119):
         // 8-vertex, 12-triangle angular limestone/ironstone scree wedge with deep buried base (Py in [-0.42, +0.26])
         Vector3[] rockPos =
         {

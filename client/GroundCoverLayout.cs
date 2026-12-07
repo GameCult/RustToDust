@@ -74,22 +74,22 @@ public static class GroundCoverLayout
     public const int Cmd2MaxInstances = 8_192;      // 8k (Ring 1 close 3D angular scree rocks)
 
     public const int Cmd0VertexOffset = 0;
-    public const int Cmd0VertexCount = 40;
+    public const int Cmd0VertexCount = 24;
     public const int Cmd0FirstIndex = 0;
-    public const int Cmd0IndexCount = 90;
+    public const int Cmd0IndexCount = 54;
 
-    public const int Cmd1VertexOffset = 40;
+    public const int Cmd1VertexOffset = 24;
     public const int Cmd1VertexCount = 20;
-    public const int Cmd1FirstIndex = 90;
+    public const int Cmd1FirstIndex = 54;
     public const int Cmd1IndexCount = 30;
 
-    public const int Cmd2VertexOffset = 60;
+    public const int Cmd2VertexOffset = 44;
     public const int Cmd2VertexCount = 8;
-    public const int Cmd2FirstIndex = 120;
+    public const int Cmd2FirstIndex = 84;
     public const int Cmd2IndexCount = 36;
 
-    public const int TotalVertexCount = Cmd0VertexCount + Cmd1VertexCount + Cmd2VertexCount; // 68
-    public const int TotalIndexCount = Cmd0IndexCount + Cmd1IndexCount + Cmd2IndexCount;    // 156
+    public const int TotalVertexCount = Cmd0VertexCount + Cmd1VertexCount + Cmd2VertexCount; // 52
+    public const int TotalIndexCount = Cmd0IndexCount + Cmd1IndexCount + Cmd2IndexCount;    // 120
 
     public const int VertexStrideBytes = 40;
     public const int InstanceStrideBytes = 32;
@@ -100,8 +100,8 @@ public static class GroundCoverLayout
     public const int CullPushConstantBytes = 48;
     public const int DeltaNeighborhoodCount = 4;
 
-    // Ring grid parameters (meters) — Ring 1 matched to ~0.75m arched 5-ribbon tussock footprint
-    public const float Ring1SpacingMeters = 0.90f;
+    // Ring grid parameters (meters) — Ring 1 matched to ~0.80m wider arched 3-ribbon tussock footprint
+    public const float Ring1SpacingMeters = 1.00f;
     public const float Ring1MaxRadiusMeters = 185.0f;
     public const float Ring2SpacingMeters = 2.20f;
     public const float Ring2MaxRadiusMeters = 600.0f;

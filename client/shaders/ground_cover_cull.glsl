@@ -410,17 +410,17 @@ void main() {
             }
 
             // Ring 1 (Cmd 0): Arched Valais Meadow & Rocky Steppe Tussock Cushions with Ecological Clustering
-            // Each 5-ribbon tussock spans ~0.75m; clustered keep + progressive mid-range thinning keeps 1080p <= 0.80ms
+            // Each 3-ribbon wider tussock spans ~0.80m; clustered keep + progressive mid-range thinning keeps 1080p <= 0.80ms
             bool isRockySteppe = (mask.r > 0.20 || slopeNy < 0.80);
             if (blockedForFoliage || slopeNy < 0.42 || (mask.g < 0.14 && !(mask.r > 0.20 && slopeNy >= 0.48))) {
                 return;
             }
-            float nearBoost = mix(0.95, 0.62, smoothstep(20.0, 50.0, camDist));
+            float nearBoost = mix(0.88, 0.56, smoothstep(18.0, 48.0, camDist));
             float patchFactor = isRockySteppe
                 ? mix(0.24, 0.94, smoothstep(0.28, 0.76, ecoPatch))
                 : mix(0.36, 0.98, smoothstep(0.18, 0.74, ecoPatch));
             float slopeKeep = mix(0.45, 1.0, smoothstep(0.42, 0.68, slopeNy));
-            float distKeep = mix(1.0, 0.24, smoothstep(42.0, maxR, camDist));
+            float distKeep = mix(1.0, 0.20, smoothstep(38.0, maxR, camDist));
             float keepProb = min(1.0, nearBoost * patchFactor * slopeKeep * distKeep * u_push.ringExtents.z);
             if (rndKeep > keepProb) {
                 return;
@@ -454,9 +454,9 @@ void main() {
                 ? clamp(vegDens.g * 4.0, 0.6, 2.5)
                 : mix(0.65, 2.15, clamp(ecoPatch * 0.65 + rndScale * 0.45, 0.0, 1.0));
 
-            // 4 Sion Biome Rules:
-            // (3) Terraced Vineyards (south-facing Clavau & north-bank slopes)
-            bool isVineyardZone = (mask.g > 0.48 && mask.r < 0.30 && normal.z > 0.07 && groundY >= 12.0 && groundY <= 270.0 && slopeNy >= 0.70 && slopeNy <= 0.985);
+            // 4 Sion Biome Rules + Track C LiDAR pasture scrub authority:
+            // (3) Terraced Vineyards restricted strictly to real north-bank Clavau slopes (worldPos.z < -420m, excluding Valere/Tourbillon hills)
+            bool isVineyardZone = (worldXz.y < -420.0 && mask.g > 0.48 && mask.r < 0.30 && normal.z > 0.07 && groundY >= 12.0 && groundY <= 270.0 && slopeNy >= 0.70 && slopeNy <= 0.985);
             // (1) Rocky Cliff Scrub (Valere / Tourbillon / Mont d'Orge ledges)
             bool isCliffScrub = (mask.r > 0.22 && slopeNy >= 0.34 && slopeNy <= 0.90);
             // (4) Highway & Riverbank Shrub Embankments
@@ -469,7 +469,8 @@ void main() {
                 if (rowBand > 0.68) {
                     return;
                 }
-                float keepProb = (ringId == 1u ? 0.72 : 0.64) * ringBlend * u_push.ringExtents.z;
+                float vineCluster = hasLidarVeg ? mix(0.08, 1.35, vegDens.r) : 1.0;
+                float keepProb = (ringId == 1u ? 0.72 : 0.64) * vineCluster * ringBlend * u_push.ringExtents.z;
                 if (rndKeep > keepProb) {
                     return;
                 }
@@ -477,7 +478,10 @@ void main() {
                 yawRad = atan(tangent.y, tangent.x) + (rndRot - 0.5) * 0.40;
                 biomeKind = 3.0 + atlasVar;
                 float vineNear = mix(0.48, 1.0, smoothstep(12.0, 55.0, camDist));
-                finalScale = u_push.ringExtents.y * mix(0.82, 1.18, rndScale) * vineNear;
+                float vineScale = hasLidarVeg
+                    ? clamp(lidarHeightM / 1.35, 0.45, 1.65)
+                    : (mix(0.82, 1.18, rndScale) * vineNear);
+                finalScale = u_push.ringExtents.y * vineScale;
             } else if (isCliffScrub) {
                 float keepProb = (ringId == 1u ? 0.78 : 0.62) * shrubCluster * ringBlend * u_push.ringExtents.z;
                 if (rndKeep > keepProb) {
@@ -514,6 +518,14 @@ void main() {
                     ? clamp(lidarHeightM / 1.30, 0.45, 1.90)
                     : mix(0.75, 1.25, clamp(rndScale * 0.6 + ecoPatch * 0.4, 0.0, 1.0)) * nearShrink;
                 finalScale = u_push.ringExtents.y * woodScale;
+            } else if (hasLidarVeg && vegDens.r > 0.25 && mask.b < 0.30 && (mask.g >= 0.15 || mask.r >= 0.10)) {
+                // Track C swissSURFACE3D Class 3-4 LiDAR shrub authority on dry Valais pasture & rocky slopes
+                float keepProb = (ringId == 1u ? 0.70 : 0.56) * shrubCluster * ringBlend * u_push.ringExtents.z;
+                if (rndKeep > keepProb) {
+                    return;
+                }
+                biomeKind = (mask.r > 0.14 || slopeNy < 0.80) ? (1.0 + atlasVar) : (4.0 + atlasVar);
+                finalScale = u_push.ringExtents.y * clamp(lidarHeightM / 1.35, 0.40, 1.85);
             } else {
                 return;
             }

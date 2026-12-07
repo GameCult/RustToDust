@@ -115,7 +115,7 @@ void main() {
         vec2 windDir = vec2(0.82, -0.57);
         bendXz = windDir * (gust * tip * tip * min(1.5, scale) * windDamp);
 
-        if (camDist < 180.0) {
+        if (tip > 0.05 && camDist < 90.0) {
             vec3 flowUv = (baseWorld - u_frame.flowOriginVoxel.xyz) * u_frame.flowInvExtentFlags.xyz;
             if (all(greaterThan(flowUv, vec3(0.0))) && all(lessThan(flowUv, vec3(1.0)))) {
                 vec4 flowS = textureLod(u_flowField, flowUv, 0.0);

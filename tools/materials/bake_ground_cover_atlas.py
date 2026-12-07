@@ -993,15 +993,30 @@ def paint_clavau_grapevine(seed: int) -> CellCanvas:
         )
 
     # Short gnarled basal vine stock (bottom 35%) + wide horizontal fruiting canes + upright shoots (ORM.b = 0.0 wood!)
+    left_cane = ((cx - 6.0, SS_H * 0.72), (cx - 72.0, SS_H * 0.66), (cx - 148.0, SS_H * 0.62), (cx - 216.0, SS_H * 0.54))
+    right_cane = ((cx + 6.0, SS_H * 0.70), (cx + 74.0, SS_H * 0.64), (cx + 150.0, SS_H * 0.60), (cx + 218.0, SS_H * 0.50))
+
+    def eval_cubic(pts: tuple[tuple[float, float], ...], t: float) -> tuple[float, float]:
+        omt = 1.0 - t
+        x = (omt**3) * pts[0][0] + 3 * (omt**2) * t * pts[1][0] + 3 * omt * (t**2) * pts[2][0] + (t**3) * pts[3][0]
+        y = (omt**3) * pts[0][1] + 3 * (omt**2) * t * pts[1][1] + 3 * omt * (t**2) * pts[2][1] + (t**3) * pts[3][1]
+        return (x, y)
+
+    # Anchor every upright shoot directly onto the horizontal cane curve (+4px embedded) so zero gaps appear
+    l_outer = eval_cubic(left_cane, 0.74)
+    l_inner = eval_cubic(left_cane, 0.38)
+    r_inner = eval_cubic(right_cane, 0.38)
+    r_outer = eval_cubic(right_cane, 0.74)
+
     canes = [
         ((cx, by), (cx - 18.0, SS_H * 0.88), (cx + 16.0, SS_H * 0.76), (cx - 4.0, SS_H * 0.66), 34.0, 16.0),
-        ((cx - 6.0, SS_H * 0.72), (cx - 72.0, SS_H * 0.66), (cx - 148.0, SS_H * 0.62), (cx - 216.0, SS_H * 0.54), 16.0, 6.0),
-        ((cx + 6.0, SS_H * 0.70), (cx + 74.0, SS_H * 0.64), (cx + 150.0, SS_H * 0.60), (cx + 218.0, SS_H * 0.50), 16.0, 6.0),
-        ((cx - 155.0, SS_H * 0.60), (cx - 172.0, SS_H * 0.42), (cx - 188.0, SS_H * 0.26), (cx - 196.0, SS_H * 0.14), 8.5, 3.0),
-        ((cx - 78.0, SS_H * 0.64), (cx - 94.0, SS_H * 0.42), (cx - 106.0, SS_H * 0.24), (cx - 116.0, SS_H * 0.10), 9.0, 3.0),
-        ((cx - 4.0, SS_H * 0.66), (cx - 14.0, SS_H * 0.44), (cx + 14.0, SS_H * 0.24), (cx + 2.0, SS_H * 0.08), 10.0, 3.2),
-        ((cx + 84.0, SS_H * 0.62), (cx + 96.0, SS_H * 0.40), (cx + 112.0, SS_H * 0.22), (cx + 122.0, SS_H * 0.10), 9.0, 3.0),
-        ((cx + 160.0, SS_H * 0.58), (cx + 174.0, SS_H * 0.40), (cx + 188.0, SS_H * 0.24), (cx + 198.0, SS_H * 0.14), 8.5, 3.0),
+        (*left_cane, 16.0, 6.0),
+        (*right_cane, 16.0, 6.0),
+        ((l_outer[0], l_outer[1] + 4.0), (l_outer[0] - 16.0, SS_H * 0.42), (l_outer[0] - 32.0, SS_H * 0.26), (l_outer[0] - 40.0, SS_H * 0.14), 8.5, 3.0),
+        ((l_inner[0], l_inner[1] + 4.0), (l_inner[0] - 14.0, SS_H * 0.42), (l_inner[0] - 26.0, SS_H * 0.24), (l_inner[0] - 34.0, SS_H * 0.10), 9.0, 3.0),
+        ((cx - 4.0, SS_H * 0.67), (cx - 14.0, SS_H * 0.44), (cx + 14.0, SS_H * 0.24), (cx + 2.0, SS_H * 0.08), 10.0, 3.2),
+        ((r_inner[0], r_inner[1] + 4.0), (r_inner[0] + 14.0, SS_H * 0.40), (r_inner[0] + 28.0, SS_H * 0.22), (r_inner[0] + 36.0, SS_H * 0.10), 9.0, 3.0),
+        ((r_outer[0], r_outer[1] + 4.0), (r_outer[0] + 16.0, SS_H * 0.40), (r_outer[0] + 30.0, SS_H * 0.24), (r_outer[0] + 38.0, SS_H * 0.14), 8.5, 3.0),
     ]
     for p0, p1, p2, p3, wb, wt in canes:
         c.draw_cubic_ribbon(

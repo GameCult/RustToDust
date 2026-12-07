@@ -45,24 +45,24 @@ public sealed class GroundCoverLayoutTests
         Assert.Equal(32, GroundCoverLayout.InstanceStrideBytes);
         Assert.Equal(4, GroundCoverLayout.DeltaNeighborhoodCount);
 
-        // Cut 19a-2 mesh partitions: Cmd0 5-ribbon arched tussock (40v/90i), Cmd1 5-card woody crown (20v/30i), Cmd2 scree rock (8v/36i)
+        // Cut 19a-2 mesh partitions: Cmd0 3-ribbon wider arched tussock (24v/54i), Cmd1 5-card woody crown (20v/30i), Cmd2 scree rock (8v/36i)
         Assert.Equal(0, GroundCoverLayout.Cmd0VertexOffset);
-        Assert.Equal(40, GroundCoverLayout.Cmd0VertexCount);
+        Assert.Equal(24, GroundCoverLayout.Cmd0VertexCount);
         Assert.Equal(0, GroundCoverLayout.Cmd0FirstIndex);
-        Assert.Equal(90, GroundCoverLayout.Cmd0IndexCount);
+        Assert.Equal(54, GroundCoverLayout.Cmd0IndexCount);
 
-        Assert.Equal(40, GroundCoverLayout.Cmd1VertexOffset);
+        Assert.Equal(24, GroundCoverLayout.Cmd1VertexOffset);
         Assert.Equal(20, GroundCoverLayout.Cmd1VertexCount);
-        Assert.Equal(90, GroundCoverLayout.Cmd1FirstIndex);
+        Assert.Equal(54, GroundCoverLayout.Cmd1FirstIndex);
         Assert.Equal(30, GroundCoverLayout.Cmd1IndexCount);
 
-        Assert.Equal(60, GroundCoverLayout.Cmd2VertexOffset);
+        Assert.Equal(44, GroundCoverLayout.Cmd2VertexOffset);
         Assert.Equal(8, GroundCoverLayout.Cmd2VertexCount);
-        Assert.Equal(120, GroundCoverLayout.Cmd2FirstIndex);
+        Assert.Equal(84, GroundCoverLayout.Cmd2FirstIndex);
         Assert.Equal(36, GroundCoverLayout.Cmd2IndexCount);
 
-        Assert.Equal(68, GroundCoverLayout.TotalVertexCount);
-        Assert.Equal(156, GroundCoverLayout.TotalIndexCount);
+        Assert.Equal(52, GroundCoverLayout.TotalVertexCount);
+        Assert.Equal(120, GroundCoverLayout.TotalIndexCount);
 
         byte[] raw = GroundCoverLayout.BuildInitialIndirectBufferBytes();
         Assert.Equal(GroundCoverLayout.IndirectBufferBytes, raw.Length);

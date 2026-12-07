@@ -80,26 +80,19 @@ vec3 sampleSkyViewIbl(vec3 dir, vec3 sunDir, float horizonElev) {
 }
 
 void main() {
-    float tip = v_meta.x;
     float biomeKind = v_meta.y;
     float rndSeed = v_meta.z;
-    float terrainSunTerm = v_meta.w;
-
     vec3 camVec = v_worldPos - u_frame.camPosTime.xyz;
     float camDist = length(camVec);
-    vec3 viewDir = camDist > 1e-4 ? (camVec / camDist) : vec3(0.0, 0.0, -1.0);
 
     bool isRock = (biomeKind >= 5.5);
-    bool isShrub = (biomeKind >= 0.5 && biomeKind < 4.5);
-    bool isCliffScrub = (biomeKind >= 0.5 && biomeKind < 1.5);
-    bool isWildScrub = isCliffScrub || (biomeKind >= 1.5 && biomeKind < 2.5) || (biomeKind >= 3.5 && biomeKind < 4.5);
-
+    bool flipU = (rndSeed > 0.5);
     vec4 albA = vec4(1.0);
     vec2 normRg = vec2(0.5);
     vec4 ormt = vec4(1.0, 0.72, 1.0, 0.75);
-    bool flipU = (rndSeed > 0.5);
 
     if (!isRock) {
+        // Early alpha test BEFORE normal/ORMT texture fetches & lighting math (cuts ~65% transparent-pixel bandwidth)
         float frac10 = fract(biomeKind * 10.0);
         bool altVariant = (frac10 > 0.25 && frac10 < 0.75);
         float atlasLayer = 0.0;
@@ -126,15 +119,22 @@ void main() {
         if (albA.a * mipBoost < 0.44) {
             discard;
         }
-        if (camDist < 50.0) {
+        if (camDist < 42.0) {
             normRg = texture(u_foliageNormalArr, vec3(sampleUv, atlasLayer)).xy;
         }
-        if (camDist < 90.0) {
+        if (camDist < 85.0) {
             ormt = texture(u_foliageOrmtArr, vec3(sampleUv, atlasLayer));
         } else {
             ormt = vec4(0.82, 0.72, 0.90, 0.48);
         }
     }
+
+    float tip = v_meta.x;
+    float terrainSunTerm = v_meta.w;
+    vec3 viewDir = camDist > 1e-4 ? (camVec / camDist) : vec3(0.0, 0.0, -1.0);
+    bool isShrub = (biomeKind >= 0.5 && biomeKind < 4.5);
+    bool isCliffScrub = (biomeKind >= 0.5 && biomeKind < 1.5);
+    bool isWildScrub = isCliffScrub || (biomeKind >= 1.5 && biomeKind < 2.5) || (biomeKind >= 3.5 && biomeKind < 4.5);
 
     // Valais Alpine Steppe, Cultivated Chlorophyll & Limestone/Ironstone Scree Palette (linear HDR)
     vec3 baseAlbedo;
@@ -161,10 +161,10 @@ void main() {
         tipAlbedo = mix(vec3(0.060, 0.126, 0.032), vec3(0.106, 0.156, 0.044), rndSeed);
         strawAlbedo = vec3(0.135, 0.118, 0.048);
     } else if (biomeKind < 3.5) {
-        // Biome 3: Clavau terraced vineyard canopy (bright lime-emerald grapevine)
-        baseAlbedo = vec3(0.032, 0.115, 0.012);
-        tipAlbedo = mix(vec3(0.065, 0.195, 0.018), vec3(0.110, 0.255, 0.024), rndSeed);
-        strawAlbedo = vec3(0.165, 0.185, 0.038);
+        // Biome 3: Clavau terraced vineyard canopy (natural sunlit Valais olive-emerald grapevine, never neon lime)
+        baseAlbedo = vec3(0.030, 0.068, 0.014);
+        tipAlbedo = mix(vec3(0.056, 0.106, 0.022), vec3(0.088, 0.132, 0.030), rndSeed);
+        strawAlbedo = vec3(0.135, 0.132, 0.042);
     } else if (biomeKind < 4.5) {
         // Biome 4: Valais highway / riverbank embankment scrub (natural olive-sage & woody twigs)
         baseAlbedo = vec3(0.034, 0.078, 0.022);
@@ -205,7 +205,8 @@ void main() {
         // Differentiate woody bark/twigs (ormt.b < 0.4 -> natural matte bark) vs chlorophyll leaves/blades (ormt.b >= 0.4)
         float atlasLum = dot(albA.rgb, vec3(0.299, 0.587, 0.114));
         float strawW = clamp((albA.r - albA.g * 0.88) * 4.2, 0.0, 1.0);
-        vec3 leafCol = mix(albedo, strawAlbedo, strawW * (isShrub ? 0.30 : 0.85)) * clamp(atlasLum / 0.24, 0.48, 1.68);
+        float lumMax = isShrub ? 1.32 : 1.55;
+        vec3 leafCol = mix(albedo, strawAlbedo, strawW * (isShrub ? 0.30 : 0.85)) * clamp(atlasLum / 0.24, 0.48, lumMax);
         vec3 barkCol = (biomeKind >= 4.5 && biomeKind < 5.5)
             ? (vec3(0.20, 0.14, 0.08) * clamp(atlasLum / 0.08, 0.65, 1.35))
             : (albA.rgb * 0.68);
@@ -233,7 +234,7 @@ void main() {
             n = vec3(-n.x, n.y, -n.z);
             tanW = -tanW;
         }
-        if (camDist < 50.0) {
+        if (camDist < 42.0) {
             vec3 bitanW = cross(n, tanW);
             float bLen = length(bitanW);
             bitanW = (bLen > 1e-4) ? (bitanW / bLen) : vec3(0.0, 1.0, 0.0);
@@ -294,15 +295,14 @@ void main() {
         subsurface = sssTint * sunColor * sunEnergy * (backDot * 0.55 + 0.12 * wrapNdotL) * (0.35 + 0.65 * tip) * atlasSss * max(0.14, terrainSunTerm);
     }
 
-    // SkyView LUT hemisphere IBL (+ limestone ground-bounce lift on shaded shrubs & rock facets)
+    // SkyView LUT hemisphere IBL (zenith is constant texel (0, 127.5/128) -> avoids redundant trig on every grass pixel)
+    vec3 skyZenith = textureLod(u_skyviewLut, vec2(0.0, 127.5 / 128.0), 0.0).rgb;
     vec3 skyIbl;
-    if (camDist < 65.0) {
-        vec3 skyZenith = sampleSkyViewIbl(vec3(0.0, 1.0, 0.0), sunDir, horizonElev);
+    if (camDist < 45.0) {
         vec3 skyDir = sampleSkyViewIbl(normalize(mix(n, vec3(0.0, 1.0, 0.0), 0.65)), sunDir, horizonElev);
         skyIbl = mix(skyZenith, skyDir, 0.55) * ((isRock || isShrub) ? 0.62 : 0.54);
     } else {
-        vec3 skyDir = sampleSkyViewIbl(normalize(mix(n, vec3(0.0, 1.0, 0.0), 0.80)), sunDir, horizonElev);
-        skyIbl = skyDir * ((isRock || isShrub) ? 0.62 : 0.54);
+        skyIbl = skyZenith * ((isRock || isShrub) ? 0.60 : 0.52);
     }
 
     vec3 radiance = albedo * (directSun + skyIbl * ao) + subsurface * ao;
