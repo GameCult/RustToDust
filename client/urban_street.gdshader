@@ -52,13 +52,10 @@ vec3 apply_xz_tangent_normal(vec3 wn, vec2 n_rg, float strength) {
 	return normalize(t * xy.x + b_neg_v * xy.y + wn * z);
 }
 
-vec3 apply_side_tangent_normal(vec3 wn, vec2 n_rg, float strength) {
+vec3 apply_side_tangent_normal(vec3 wn, vec3 side_t, vec3 side_b, vec2 n_rg, float strength) {
 	vec2 xy = (n_rg * 2.0 - 1.0) * strength;
 	float z = sqrt(max(0.06, 1.0 - clamp(dot(xy, xy), 0.0, 0.94)));
-	vec3 u_axis = (abs(wn.x) > abs(wn.z)) ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
-	vec3 t = normalize(u_axis - wn * dot(u_axis, wn));
-	vec3 b_up = normalize(vec3(0.0, 1.0, 0.0) - wn * wn.y);
-	return normalize(t * xy.x + b_up * xy.y + wn * z);
+	return normalize(side_t * xy.x + side_b * xy.y + wn * z);
 }
 
 void sample_street_pbr(
@@ -131,7 +128,10 @@ void fragment() {
 	// Pre-branch screen-space derivatives for divergence-free textureGrad sampling
 	vec2 dpx_xz = dFdx(wp.xz);
 	vec2 dpy_xz = dFdy(wp.xz);
-	vec2 side_uv = vec2(u_m, wp.y);
+	vec3 c_side = cross(vec3(0.0, 1.0, 0.0), wn);
+	vec3 side_t = (dot(c_side, c_side) > 1e-6) ? normalize(c_side) : vec3(1.0, 0.0, 0.0);
+	vec3 side_b = normalize(cross(wn, side_t));
+	vec2 side_uv = vec2(dot(wp, side_t), -wp.y);
 	vec2 dpx_side = dFdx(side_uv);
 	vec2 dpy_side = dFdy(side_uv);
 	float aa_u = max(0.012, fwidth(u_m));
@@ -226,19 +226,13 @@ void fragment() {
 			surf_h = p_ormh.a;
 			world_normal = apply_xz_tangent_normal(wn, p_n_rg, 0.95 * normal_fade);
 		} else if (v_surf == 2) {
-			// Raised Neutral Grey Swiss Tarmac / Concrete Sidewalks (fine 04_asphalt + 00_valais_cliff micro-grain)
+			// Raised Neutral Grey Swiss Tarmac / Concrete Sidewalks (fine 1.8m 04_asphalt micro-grain, 13 Rue des Rochers)
 			vec3 asph_alb;
 			vec2 asph_n_rg;
 			vec4 asph_ormh;
-			sample_street_pbr(4, wp.xz, dpx_xz, dpy_xz, 0.55, asph_alb, asph_n_rg, asph_ormh);
+			sample_street_pbr(4, wp.xz, dpx_xz, dpy_xz, 0.60, asph_alb, asph_n_rg, asph_ormh);
 
-			vec3 rock_alb;
-			vec2 rock_n_rg;
-			vec4 rock_ormh;
-			sample_street_pbr(0, wp.xz, dpx_xz, dpy_xz, 0.65, rock_alb, rock_n_rg, rock_ormh);
-
-			vec3 fine_alb = mix(anchor_pbr_albedo(vec3(0.146, 0.149, 0.155), asph_alb, 4, 0.12),
-								anchor_pbr_albedo(vec3(0.146, 0.149, 0.155), rock_alb, 0, 0.08), 0.24);
+			vec3 fine_alb = anchor_pbr_albedo(vec3(0.146, 0.149, 0.155), asph_alb, 4, 0.12);
 			fine_alb *= mix(0.95, 1.05, macro_h);
 
 			// Crisp 2.0m sidewalk expansion joints along street & 1.8m transverse joint (in meters)
@@ -250,14 +244,13 @@ void fragment() {
 			float slab_tint = mix(0.96, 1.04, hash21(vec2(floor(u_m / 2.0), floor((abs(v_m) - w_road) / 1.8))));
 
 			alb = fine_alb * slab_tint * mix(0.76, 1.0, joint_mask);
-			rough = clamp(mix(asph_ormh.g, rock_ormh.g, 0.25), 0.78, 0.93);
+			rough = clamp(asph_ormh.g, 0.78, 0.93);
 			rough = mix(0.94, rough, joint_mask);
-			spec_val = mix(asph_ormh.b, rock_ormh.b, 0.25);
-			pbr_ao = mix(0.65, mix(asph_ormh.r, rock_ormh.r, 0.25), joint_mask);
-			surf_h = mix(0.20, mix(asph_ormh.a, rock_ormh.a, 0.25), joint_mask);
+			spec_val = asph_ormh.b;
+			pbr_ao = mix(0.65, asph_ormh.r, joint_mask);
+			surf_h = mix(0.20, asph_ormh.a, joint_mask);
 
-			vec2 blend_n = mix(asph_n_rg, rock_n_rg, 0.28);
-			world_normal = apply_xz_tangent_normal(wn, blend_n, 0.65 * normal_fade);
+			world_normal = apply_xz_tangent_normal(wn, asph_n_rg, 0.65 * normal_fade);
 		} else if (v_surf == 3) {
 			// Crisp Pale Dressed Valais Granite Curbstones (layer 0: 00_valais_cliff, biplanar on curb risers)
 			bool use_side = wn.y < 0.65;
@@ -282,7 +275,7 @@ void fragment() {
 			pbr_ao = mix(0.55, g_ormh.r, joint);
 			surf_h = mix(0.15, g_ormh.a, joint);
 			world_normal = use_side
-				? apply_side_tangent_normal(wn, g_n_rg, 0.72 * normal_fade)
+				? apply_side_tangent_normal(wn, side_t, side_b, g_n_rg, 0.72 * normal_fade)
 				: apply_xz_tangent_normal(wn, g_n_rg, 0.72 * normal_fade);
 		} else if (v_surf == 5 || v_surf == 6) {
 			// SBB Crushed Granite Rail Ballast (layer 2: 02_scree_rubble)
