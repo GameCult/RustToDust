@@ -553,6 +553,14 @@ namespace RustToDust.Core
                         float impactY = t.Y + 1.0f;
                         float impactZ = t.Z - fallZ * 2.0f;
 
+                        if (incomingFraction < 1.0f &&
+                            simTimeSeconds >= 0.0 &&
+                            _treeRamCooldownUntil.TryGetValue(t.TreeId, out double cooldownUntil) &&
+                            simTimeSeconds < cooldownUntil)
+                        {
+                            continue;
+                        }
+
                         if (incomingFraction + priorFraction >= 1.0f)
                         {
                             _treeDamage.Remove(t.TreeId);
@@ -580,12 +588,6 @@ namespace RustToDust.Core
                         }
                         else if (incomingFraction >= CrackMomentumFraction)
                         {
-                            if (simTimeSeconds >= 0.0 &&
-                                _treeRamCooldownUntil.TryGetValue(t.TreeId, out double cooldownUntil) &&
-                                simTimeSeconds < cooldownUntil)
-                            {
-                                continue;
-                            }
                             float newDmg = MathF.Min(blastSnap * 0.99f, (priorFraction + incomingFraction) * blastSnap);
                             _treeDamage[t.TreeId] = newDmg;
                             if (simTimeSeconds >= 0.0)

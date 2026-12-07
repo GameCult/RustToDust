@@ -419,7 +419,15 @@ namespace RustToDust.Tests
             Assert.Single(oakEvents);
             Assert.True(oakEvents[0].IsCrackOnly);
 
-            // Second ram after cooldown finishes snapping the cracked oak
+            // Next frame (16.7ms later) during the same continuous pass MUST NOT double-tap or snap the oak
+            var oakResNextFrame = trees.ApplyWalkerTrample(
+                38.5f, 10f, walkerRadius: 1.5f, massKg: 1_400f, velX: 12f, velZ: 0f,
+                simTimeSeconds: 1.0 + 1.0 / 60.0);
+            Assert.Equal(0, oakResNextFrame.SnappedCount);
+            Assert.Equal(0, oakResNextFrame.CrackedCount);
+            Assert.Equal(SionTreeState.Intact, trees.GetState(1));
+
+            // Second deliberate ram after cooldown finishes snapping the cracked oak
             var oakRes2 = trees.ApplyWalkerTrample(
                 38.5f, 10f, walkerRadius: 1.5f, massKg: 1_400f, velX: 12f, velZ: 0f,
                 simTimeSeconds: 2.0);
@@ -817,6 +825,22 @@ namespace RustToDust.Tests
             }
 
             Assert.True(sawCrackOnClient, "Expected remote client to receive live IsCrackOnly TreeStateEvent in PVS");
+
+            // Continue stepping 12 consecutive ticks (~0.20s < 0.45s cooldown) past crack: must NOT double-tap snap!
+            for (int i = 0; i < 12; i++)
+            {
+                host.Session.SetHumanInput(client.LocalContenderId, new PlayerInput(
+                    Throttle: 1f, Steer: 0f,
+                    AimWorldX: target.X, AimWorldZ: target.Z + 20f,
+                    Fire: false, InteractPickup: false, Brake: false));
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                client.BeginRenderFrame(1f / 60f, 0f);
+                client.DrainSimEvents(drained);
+                drained.Clear();
+                System.Threading.Thread.Sleep(3);
+            }
+
             Assert.Equal(SionTreeState.Intact, hostTrees.GetState(target.TreeId));
             Assert.Equal(SionTreeState.Intact, client.ViewState.SionTrees!.GetState(target.TreeId));
             Assert.False(host.Session.State.ScarLedger.Trees.ContainsKey(target.TreeId),
