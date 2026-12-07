@@ -317,13 +317,6 @@ class TileStreetBuilder:
             if len(qpos_all) == 0:
                 return b"", 0, 0, 0, 0
         nlen = np.maximum(1e-9, nlen)
-        curb_flip = ((feat & FEAT_OUTER_SKIRT) == 0) & (surf == SURF_GRANITE_CURB) & (cross[:, 1] < -0.05 * nlen[:, 0])
-        if np.any(curb_flip):
-            qpos_all[curb_flip, 1], qpos_all[curb_flip, 2] = qpos_all[curb_flip, 2].copy(), qpos_all[curb_flip, 1].copy()
-            u_dm[curb_flip, 1], u_dm[curb_flip, 2] = u_dm[curb_flip, 2].copy(), u_dm[curb_flip, 1].copy()
-            v_cm[curb_flip, 1], v_cm[curb_flip, 2] = v_cm[curb_flip, 2].copy(), v_cm[curb_flip, 1].copy()
-            ao[curb_flip, 1], ao[curb_flip, 2] = ao[curb_flip, 2].copy(), ao[curb_flip, 1].copy()
-            cross[curb_flip] = -cross[curb_flip]
         face_norms = cross / nlen
         qnorm_face = cga_builder.encode_oct_normal(face_norms)
 
@@ -539,25 +532,115 @@ def _emit_quad_oriented(tb: TileStreetBuilder, p00: np.ndarray, p10: np.ndarray,
                         u0: float, u1: float, v0: float, v1: float,
                         surf: int, feat: int, hw_dm: int,
                         ao0: int = 220, ao1: int = 220, add_collision: bool = True) -> None:
-    """Emit quad as two triangles, orienting each triangle independently against out_dir (and +Y when out_dir.y > 0)."""
+    """Emit quad as two triangles, orienting each triangle independently against out_dir."""
     tris = (
         (p00, p01, p11, u0, u1, u1, v0, v0, v1, (ao0, ao0, ao1)),
         (p00, p11, p10, u0, u1, u0, v0, v1, v1, (ao0, ao1, ao1)),
     )
-    out_y = float(out_dir[1])
     for a, b, c, ua, ub, uc, va, vb, vc, ao in tris:
         n = np.cross(b - a, c - a)
-        n_len = float(np.linalg.norm(n))
-        if n_len < 1e-8:
+        if float(np.linalg.norm(n)) < 1e-8:
             continue
-        flip = float(np.dot(n, out_dir)) < 0.0
-        ny_signed = (-float(n[1]) if flip else float(n[1])) / n_len
-        if out_y > 0.0 and ny_signed < -0.05:
-            flip = not flip
-        if not flip:
+        if float(np.dot(n, out_dir)) >= 0.0:
             tb.add_tri_ccw(a, b, c, ua, ub, uc, va, vb, vc, surf, feat, hw_dm, ao, add_collision)
         else:
             tb.add_tri_ccw(a, c, b, ua, uc, ub, va, vc, vb, surf, feat, hw_dm, (ao[0], ao[2], ao[1]), add_collision)
+
+
+def _seg_outward_normal(p0: np.ndarray, p1: np.ndarray, approx_out_x: float, approx_out_z: float) -> tuple[float, float, float, float]:
+    """Return (tx, tz, nx, nz) where (tx, tz) is unit tangent p0->p1 and (nx, nz) is perpendicular outward normal."""
+    dx = float(p1[0] - p0[0])
+    dz = float(p1[2] - p0[2])
+    seg_len = math.hypot(dx, dz)
+    if seg_len <= 1e-8:
+        nl = max(1e-9, math.hypot(approx_out_x, approx_out_z))
+        nx, nz = approx_out_x / nl, approx_out_z / nl
+        return -nz, nx, nx, nz
+    tx, tz = dx / seg_len, dz / seg_len
+    nx, nz = -tz, tx
+    if nx * approx_out_x + nz * approx_out_z < 0.0:
+        nx, nz = -nx, -nz
+    return tx, tz, nx, nz
+
+
+def _ensure_curb_outward(
+    g0: np.ndarray, g1: np.ndarray,
+    c0: np.ndarray, c1: np.ndarray,
+    approx_out_x: float, approx_out_z: float,
+    is_right: bool = False,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Keep tapered/pinched curb tops outward of gutter segment g0->g1 so neither triangle tilts downward, returning (c0, c1, in_dir)."""
+    tx, tz, nx, nz = _seg_outward_normal(g0, g1, approx_out_x, approx_out_z)
+    in_dir = np.array([-nx, 0.15, -nz], dtype=np.float64)
+    al = max(1e-9, math.hypot(approx_out_x, approx_out_z))
+    approx_in_dir = np.array([-approx_out_x / al, 0.15, -approx_out_z / al], dtype=np.float64)
+
+    def _has_downward_tri(ca: np.ndarray, cb: np.ndarray, ref_dir: np.ndarray) -> bool:
+        tris = ((ca, cb, g1), (ca, g1, g0)) if is_right else ((g0, g1, cb), (g0, cb, ca))
+        for a, b, c in tris:
+            n = np.cross(b - a, c - a)
+            nl = float(np.linalg.norm(n))
+            if nl < 1e-8:
+                continue
+            ny_o = (-float(n[1]) if float(np.dot(n, ref_dir)) < 0.0 else float(n[1])) / nl
+            if ny_o < -0.02:
+                return True
+        return False
+
+    min_lat = min(
+        float((c0[0] - g0[0]) * nx + (c0[2] - g0[2]) * nz),
+        float((c1[0] - g1[0]) * nx + (c1[2] - g1[2]) * nz),
+    )
+    min_rise = min(abs(float(c0[1] - g0[1])), abs(float(c1[1] - g1[1])))
+    top_edge_len = math.hypot(float(c1[0] - c0[0]), float(c1[2] - c0[2]))
+    needs_fix = _has_downward_tri(c0, c1, approx_in_dir) or (min_rise < 0.03 and min_lat < 0.015) or top_edge_len < 0.02
+    if not needs_fix:
+        return c0, c1, approx_in_dir
+
+    c0 = c0.copy()
+    c1 = c1.copy()
+    for g, c in ((g0, c0), (g1, c1)):
+        lat = float((c[0] - g[0]) * nx + (c[2] - g[2]) * nz)
+        if lat < 0.025:
+            delta = 0.025 - lat
+            c[0] += nx * delta
+            c[2] += nz * delta
+    if float((c1[0] - c0[0]) * tx + (c1[2] - c0[2]) * tz) < 0.0 or _has_downward_tri(c0, c1, in_dir) or (min_rise < 0.03 and min_lat < 0.015):
+        c0[0], c0[2] = g0[0] + nx * 0.04, g0[2] + nz * 0.04
+        c1[0], c1[2] = g1[0] + nx * 0.04, g1[2] + nz * 0.04
+    return c0, c1, in_dir
+
+
+def _emit_outer_skirt_seg(
+    tb: TileStreetBuilder, hm: np.ndarray | None,
+    top0: np.ndarray, top1: np.ndarray,
+    is_right_order: bool,
+    approx_out_x: float, approx_out_z: float,
+    bevel: float,
+    u0: float, u1: float, v_top: float, v_bot: float,
+    surf: int, hw_dm: int,
+    ao_top: int, ao_bot: int,
+    overpass0: bool = False, overpass1: bool = False,
+) -> None:
+    """Emit outer skirt quad dropping outward along segment normal so bot never crosses or tilts inward."""
+    _, _, nx, nz = _seg_outward_normal(top0, top1, approx_out_x, approx_out_z)
+    bx0, bz0 = float(top0[0]) + nx * bevel, float(top0[2]) + nz * bevel
+    bx1, bz1 = float(top1[0]) + nx * bevel, float(top1[2]) + nz * bevel
+    if hm is not None and not overpass0:
+        by0 = min(float(top0[1]) - SKIRT_DROP_M, _sample_hm_scalar(hm, bx0, bz0) - 0.25)
+    else:
+        by0 = float(top0[1]) - SKIRT_DROP_M
+    if hm is not None and not overpass1:
+        by1 = min(float(top1[1]) - SKIRT_DROP_M, _sample_hm_scalar(hm, bx1, bz1) - 0.25)
+    else:
+        by1 = float(top1[1]) - SKIRT_DROP_M
+    bot0 = np.array([bx0, by0, bz0], dtype=np.float64)
+    bot1 = np.array([bx1, by1, bz1], dtype=np.float64)
+    out_dir = np.array([nx, 0.2, nz], dtype=np.float64)
+    if is_right_order:
+        _emit_quad_oriented(tb, top0, bot0, bot1, top1, out_dir, u0, u1, v_top, v_bot, surf, FEAT_OUTER_SKIRT, hw_dm, ao0=ao_top, ao1=ao_bot, add_collision=False)
+    else:
+        _emit_quad_oriented(tb, bot0, top0, top1, bot1, out_dir, u0, u1, v_bot, v_top, surf, FEAT_OUTER_SKIRT, hw_dm, ao0=ao_bot, ao1=ao_top, add_collision=False)
 
 
 def _split_polyline_at_s(pts_xz: np.ndarray, split_s: list[float]) -> np.ndarray:
@@ -1102,6 +1185,7 @@ def _query_deck_blockers(
     all_deck_polys: list[tuple[Polygon, float, float]] | None,
     all_deck_tree: STRtree | None,
     min_area: float = 0.02,
+    dy_tol: float = 1.8,
 ):
     """Return union of same-level deck polygons overlapping poly_2d by > min_area, or None."""
     if all_deck_tree is None or not all_deck_polys or poly_2d.is_empty or poly_2d.area <= 1e-4:
@@ -1109,7 +1193,7 @@ def _query_deck_blockers(
     hits: list[Polygon] = []
     for idx in all_deck_tree.query(poly_2d):
         poly_d, ymin_d, ymax_d = all_deck_polys[int(idx)]
-        if y_mid < ymin_d - 1.8 or y_mid > ymax_d + 1.8:
+        if y_mid < ymin_d - dy_tol or y_mid > ymax_d + dy_tol:
             continue
         if poly_2d.intersects(poly_d) and poly_2d.intersection(poly_d).area > min_area:
             hits.append(poly_d)
@@ -1236,6 +1320,7 @@ def _emit_curved_curb_sw(
                 ys1 = yg1 + r1
                 c0 = np.array([p0[0] + n0[0] * 0.04, ys0, p0[1] + n0[1] * 0.04], dtype=np.float64)
                 c1 = np.array([p1[0] + n1[0] * 0.04, ys1, p1[1] + n1[1] * 0.04], dtype=np.float64)
+                c0, c1, curb_in_dir = _ensure_curb_outward(g0, g1, c0, c1, float(n0[0] + n1[0]), float(n0[1] + n1[1]), is_right=False)
                 curb_cen1 = (g0 + g1 + c1) / 3.0
                 curb_cen2 = (g0 + c1 + c0) / 3.0
                 curb_pts = (
@@ -1272,10 +1357,10 @@ def _emit_curved_curb_sw(
                 if skip_curb:
                     continue
 
-                # Curb face looks inward toward asphalt (-n0)
+                # Curb face looks inward toward asphalt (-seg_n)
                 _emit_quad_oriented(
                     tb, g0, c0, c1, g1,
-                    np.array([-float(n0[0]), 0.15, -float(n0[1])]),
+                    curb_in_dir,
                     u0, u1, ref_hw, ref_hw + 0.04, SURF_GRANITE_CURB, 0, hw_dm,
                     ao0=180, ao1=235, add_collision=False,
                 )
@@ -1347,46 +1432,30 @@ def _emit_curved_curb_sw(
                         tb.add_col_quad_up(g0, s0, s1, g1)
 
                 if not is_island:
-                    sk_pad = sw_bu
+                    sk_pad = (
+                        _query_deck_blockers(q_sw, 0.5 * (ys0 + ys1), all_deck_polys, all_deck_tree, dy_tol=0.45)
+                        if sw_bu is not None
+                        else None
+                    )
                     for st0, st1 in _surviving_edge_subspans((float(s0[0]), float(s0[2])), (float(s1[0]), float(s1[2])), sk_pad, min_len=0.15):
                         ss0 = s0 + (s1 - s0) * st0
                         ss1 = s0 + (s1 - s0) * st1
                         sn0_u = n0 + (n1 - n0) * st0
                         sn1_u = n0 + (n1 - n0) * st1
-                        sn0 = sn0_u / max(1e-9, float(np.hypot(sn0_u[0], sn0_u[1])))
-                        sn1 = sn1_u / max(1e-9, float(np.hypot(sn1_u[0], sn1_u[1])))
-                        sys0 = ys0 + (ys1 - ys0) * st0
-                        sys1 = ys0 + (ys1 - ys0) * st1
                         su0 = u0 + (u1 - u0) * st0
                         su1 = u0 + (u1 - u0) * st1
-                        ox0 = float(ss0[0]) + float(sn0[0]) * 0.14
-                        oz0 = float(ss0[2]) + float(sn0[1]) * 0.14
-                        ox1 = float(ss1[0]) + float(sn1[0]) * 0.14
-                        oz1 = float(ss1[2]) + float(sn1[1]) * 0.14
-                        dem0 = _sample_hm_scalar(hm, ox0, oz0)
-                        dem1 = _sample_hm_scalar(hm, ox1, oz1)
-                        sk0 = np.array([ox0, min(sys0 - SKIRT_DROP_M, dem0 - 0.25), oz0], dtype=np.float64)
-                        sk1 = np.array([ox1, min(sys1 - SKIRT_DROP_M, dem1 - 0.25), oz1], dtype=np.float64)
-                        _emit_quad_oriented(
-                            tb, ss0, sk0, sk1, ss1,
-                            np.array([float(sn0[0]), 0.2, float(sn0[1])]),
-                            su0, su1, v_out, v_out + 0.14, SURF_SIDEWALK_GRANITE, FEAT_OUTER_SKIRT, hw_dm,
-                            ao0=215, ao1=155, add_collision=False,
+                        _emit_outer_skirt_seg(
+                            tb, hm, ss0, ss1, True,
+                            float(sn0_u[0] + sn1_u[0]), float(sn0_u[1] + sn1_u[1]),
+                            0.14, su0, su1, v_out, v_out + 0.14, SURF_SIDEWALK_GRANITE, hw_dm,
+                            ao_top=215, ao_bot=155,
                         )
             else:
-                ox0 = p0[0] + n0[0] * 0.18
-                oz0 = p0[1] + n0[1] * 0.18
-                ox1 = p1[0] + n1[0] * 0.18
-                oz1 = p1[1] + n1[1] * 0.18
-                dem0 = _sample_hm_scalar(hm, float(ox0), float(oz0))
-                dem1 = _sample_hm_scalar(hm, float(ox1), float(oz1))
-                sk0 = np.array([ox0, min(yg0 - SKIRT_DROP_M, dem0 - 0.25), oz0], dtype=np.float64)
-                sk1 = np.array([ox1, min(yg1 - SKIRT_DROP_M, dem1 - 0.25), oz1], dtype=np.float64)
-                _emit_quad_oriented(
-                    tb, g0, sk0, sk1, g1,
-                    np.array([float(n0[0]), 0.2, float(n0[1])]),
-                    u0, u1, ref_hw, ref_hw + 0.18, road_surf, FEAT_OUTER_SKIRT, hw_dm,
-                    ao0=205, ao1=155, add_collision=False,
+                _emit_outer_skirt_seg(
+                    tb, hm, g0, g1, True,
+                    float(n0[0] + n1[0]), float(n0[1] + n1[1]),
+                    0.18, u0, u1, ref_hw, ref_hw + 0.18, road_surf, hw_dm,
+                    ao_top=205, ao_bot=155,
                 )
 
 
@@ -2526,8 +2595,33 @@ def _build_chains_and_emit_topology(
         hw_dm_rb = max(1, min(255, int(round(hw_ring * 10.0))))
 
         for g_rb in rb_geoms:
-            # Fill any sliver holes <= 2.0 m^2 (6/35 mini-roundabouts remain driveable)
-            kept_holes = [h for h in g_rb.interiors if Polygon(h).area > 2.0]
+            # Fill any sliver holes <= 2.0 m^2 and round hairline needle tips (< 0.30 m wide)
+            kept_holes = []
+            for h in g_rb.interiors:
+                hp = Polygon(h)
+                if hp.area <= 2.0:
+                    continue
+                h_pts_chk = np.asarray(h.coords[:-1], dtype=np.float64)
+                has_hairpin = False
+                if len(h_pts_chk) >= 3:
+                    for ki in range(len(h_pts_chk)):
+                        e_prev = h_pts_chk[ki] - h_pts_chk[ki - 1]
+                        e_next = h_pts_chk[(ki + 1) % len(h_pts_chk)] - h_pts_chk[ki]
+                        lp = float(np.hypot(e_prev[0], e_prev[1]))
+                        ln = float(np.hypot(e_next[0], e_next[1]))
+                        if lp > 1e-6 and ln > 1e-6 and (e_prev[0] * e_next[0] + e_prev[1] * e_next[1]) / (lp * ln) < -0.5:
+                            has_hairpin = True
+                            break
+                if not has_hairpin:
+                    kept_holes.append(h)
+                    continue
+                hp_open = hp.buffer(-0.15, quad_segs=2).buffer(0.15, quad_segs=2).simplify(0.10, preserve_topology=True)
+                if hp_open.is_empty:
+                    continue
+                parts = list(hp_open.geoms) if isinstance(hp_open, MultiPolygon) else [hp_open]
+                for part in parts:
+                    if part.area > 2.0:
+                        kept_holes.append(part.exterior)
             g_clean = Polygon(g_rb.exterior, kept_holes)
             if not g_clean.is_valid:
                 g_clean = g_clean.buffer(0)
@@ -4013,6 +4107,7 @@ def _emit_variable_miter_strip(
                 snr_m_x, snr_m_z = float(snr_m[0] / snr_ml), float(snr_m[1] / snr_ml)
 
                 if has_sw and (ssw0 > 0.05 or ssw1 > 0.05):
+                    sc0, sc1, curb_in_dir = _ensure_curb_outward(sg0, sg1, sc0, sc1, sgn * snr_m_x, sgn * snr_m_z, is_right=is_right)
                     skip_curb = False
                     skip_sw = False
                     c_pts = (
@@ -4047,13 +4142,13 @@ def _emit_variable_miter_strip(
                         if is_right:
                             _emit_quad_oriented(
                                 tb_s, sc0, sg0, sg1, sc1,
-                                np.array([-snr_m_x, 0.15, -snr_m_z]),
+                                curb_in_dir,
                                 su0, su1, +0.5 * (scw0 + scw1), +0.5 * (sw0_s + sw1_s), SURF_GRANITE_CURB, 0, hw_dm_s, ao0=235, ao1=180, add_collision=False,
                             )
                         else:
                             _emit_quad_oriented(
                                 tb_s, sg0, sc0, sc1, sg1,
-                                np.array([snr_m_x, 0.15, snr_m_z]),
+                                curb_in_dir,
                                 su0, su1, -0.5 * (sw0_s + sw1_s), -0.5 * (scw0 + scw1), SURF_GRANITE_CURB, 0, hw_dm_s, ao0=180, ao1=235, add_collision=False,
                             )
 
@@ -4075,44 +4170,27 @@ def _emit_variable_miter_strip(
                             else:
                                 _emit_quad_up(tb_s, so0, sc0, sc1, so1, su0, su1, -0.5 * (soff0 + soff1), -0.5 * (scw0 + scw1), SURF_SIDEWALK_GRANITE, 0, hw_dm_s, ao_a=225, ao_b=242, add_collision=False)
 
-                        # Outer skirt along surviving sidewalk outer edge
-                        sk_pad = sw_bu
+                        # Outer skirt along surviving sidewalk outer edge (suppress only against same-grade <=0.45m decks)
+                        sk_pad = (
+                            _query_deck_blockers(q_sw_s, 0.5 * (sys0 + sys1), all_deck_polys, all_deck_tree, dy_tol=0.45)
+                            if sw_bu is not None
+                            else None
+                        )
+                        v_sk_top = sgn * (0.5 * (soff0 + soff1))
+                        v_sk_bot = sgn * (0.5 * (soff0 + soff1) + 0.14)
                         for skt0, skt1 in _surviving_edge_subspans((float(so0[0]), float(so0[2])), (float(so1[0]), float(so1[2])), sk_pad, min_len=0.15):
                             sso0 = so0 + (so1 - so0) * skt0
                             sso1 = so0 + (so1 - so0) * skt1
                             sk_nr0_u = snr0 + (snr1 - snr0) * skt0
                             sk_nr1_u = snr0 + (snr1 - snr0) * skt1
-                            sk_nr0 = sk_nr0_u / max(1e-9, float(np.hypot(sk_nr0_u[0], sk_nr0_u[1])))
-                            sk_nr1 = sk_nr1_u / max(1e-9, float(np.hypot(sk_nr1_u[0], sk_nr1_u[1])))
-                            sk_ys0 = sys0 + (sys1 - sys0) * skt0
-                            sk_ys1 = sys0 + (sys1 - sys0) * skt1
                             sk_u0 = su0 + (su1 - su0) * skt0
                             sk_u1 = su0 + (su1 - su0) * skt1
-                            skx0 = float(sso0[0]) + sgn * float(sk_nr0[0]) * 0.14
-                            skz0 = float(sso0[2]) + sgn * float(sk_nr0[1]) * 0.14
-                            skx1 = float(sso1[0]) + sgn * float(sk_nr1[0]) * 0.14
-                            skz1 = float(sso1[2]) + sgn * float(sk_nr1[1]) * 0.14
-                            if t0 == 0.0 and t1 == 1.0 and skt0 == 0.0 and skt1 == 1.0:
-                                d0_y, d1_y = float(dem_out_arr[i]), float(dem_out_arr[i + 1])
-                            else:
-                                d0_y = _sample_hm_scalar(hm, skx0, skz0)
-                                d1_y = _sample_hm_scalar(hm, skx1, skz1)
-                            sk0_y = sk_ys0 - SKIRT_DROP_M if overpass_mask[i] else min(sk_ys0 - SKIRT_DROP_M, d0_y - 0.25)
-                            sk1_y = sk_ys1 - SKIRT_DROP_M if overpass_mask[i + 1] else min(sk_ys1 - SKIRT_DROP_M, d1_y - 0.25)
-                            sk_p0 = np.array([skx0, sk0_y, skz0], dtype=np.float64)
-                            sk_p1 = np.array([skx1, sk1_y, skz1], dtype=np.float64)
-                            if is_right:
-                                _emit_quad_oriented(
-                                    tb_s, sso0, sk_p0, sk_p1, sso1,
-                                    np.array([sgn * float(sk_nr0[0]), 0.2, sgn * float(sk_nr0[1])]),
-                                    sk_u0, sk_u1, +0.5 * (soff0 + soff1), +(0.5 * (soff0 + soff1) + 0.14), SURF_SIDEWALK_GRANITE, FEAT_OUTER_SKIRT, hw_dm_s, ao0=215, ao1=155, add_collision=False,
-                                )
-                            else:
-                                _emit_quad_oriented(
-                                    tb_s, sk_p0, sso0, sso1, sk_p1,
-                                    np.array([sgn * float(sk_nr0[0]), 0.2, sgn * float(sk_nr0[1])]),
-                                    sk_u0, sk_u1, -(0.5 * (soff0 + soff1) + 0.14), -0.5 * (soff0 + soff1), SURF_SIDEWALK_GRANITE, FEAT_OUTER_SKIRT, hw_dm_s, ao0=155, ao1=215, add_collision=False,
-                                )
+                            _emit_outer_skirt_seg(
+                                tb_s, hm, sso0, sso1, is_right,
+                                sgn * float(sk_nr0_u[0] + sk_nr1_u[0]), sgn * float(sk_nr0_u[1] + sk_nr1_u[1]),
+                                0.14, sk_u0, sk_u1, v_sk_top, v_sk_bot, SURF_SIDEWALK_GRANITE, hw_dm_s,
+                                ao_top=215, ao_bot=155, overpass0=bool(overpass_mask[i]), overpass1=bool(overpass_mask[i + 1]),
+                            )
 
                     if edge_bu is None and sw_bu is None:
                         skip_c_arr[i] = skip_curb
@@ -4150,31 +4228,14 @@ def _emit_variable_miter_strip(
                                     else:
                                         tb_s.add_col_quad_up(so0, sc0, sc1, so1)
                 else:
-                    skx0 = float(sg0[0]) + sgn * float(snr0[0]) * 0.18
-                    skz0 = float(sg0[2]) + sgn * float(snr0[1]) * 0.18
-                    skx1 = float(sg1[0]) + sgn * float(snr1[0]) * 0.18
-                    skz1 = float(sg1[2]) + sgn * float(snr1[1]) * 0.18
-                    if t0 == 0.0 and t1 == 1.0:
-                        d0_y, d1_y = float(dem_out_arr[i]), float(dem_out_arr[i + 1])
-                    else:
-                        d0_y = _sample_hm_scalar(hm, skx0, skz0)
-                        d1_y = _sample_hm_scalar(hm, skx1, skz1)
-                    sk0_y = syg0 - SKIRT_DROP_M if overpass_mask[i] else min(syg0 - SKIRT_DROP_M, d0_y - 0.25)
-                    sk1_y = syg1 - SKIRT_DROP_M if overpass_mask[i + 1] else min(syg1 - SKIRT_DROP_M, d1_y - 0.25)
-                    sk_p0 = np.array([skx0, sk0_y, skz0], dtype=np.float64)
-                    sk_p1 = np.array([skx1, sk1_y, skz1], dtype=np.float64)
-                    if is_right:
-                        _emit_quad_oriented(
-                            tb_s, sg0, sk_p0, sk_p1, sg1,
-                            np.array([snr_m_x, 0.2, snr_m_z]),
-                            su0, su1, +0.5 * (sw0_s + sw1_s), +(0.5 * (sw0_s + sw1_s) + 0.18), road_surf, FEAT_OUTER_SKIRT, hw_dm_s, ao0=205, ao1=155, add_collision=False,
-                        )
-                    else:
-                        _emit_quad_oriented(
-                            tb_s, sk_p0, sg0, sg1, sk_p1,
-                            np.array([-snr_m_x, 0.2, -snr_m_z]),
-                            su0, su1, -(0.5 * (sw0_s + sw1_s) + 0.18), -0.5 * (sw0_s + sw1_s), road_surf, FEAT_OUTER_SKIRT, hw_dm_s, ao0=155, ao1=205, add_collision=False,
-                        )
+                    v_sk_top = sgn * (0.5 * (sw0_s + sw1_s))
+                    v_sk_bot = sgn * (0.5 * (sw0_s + sw1_s) + 0.18)
+                    _emit_outer_skirt_seg(
+                        tb_s, hm, sg0, sg1, is_right,
+                        sgn * snr_m_x, sgn * snr_m_z,
+                        0.18, su0, su1, v_sk_top, v_sk_bot, road_surf, hw_dm_s,
+                        ao_top=205, ao_bot=155, overpass0=bool(overpass_mask[i]), overpass1=bool(overpass_mask[i + 1]),
+                    )
 
     # Emit unified collision deck + curb bevel over exact chord-deviation subsampled stations (vertical <=0.06m, XY <=0.12m)
     if emit_collision:
@@ -4343,9 +4404,11 @@ def _verify_rstr_invariants(
     inverted_deck_tris = 0
     inverted_col_tris = 0
     inverted_curb_tris = 0
+    inverted_skirt_tris = 0
     min_deck_ny = 1.0
     min_col_ny = 1.0
     min_curb_ny = 1.0
+    min_skirt_ny = 1.0
     interior_curb_tris = 0
     chain_curb_intrusion_tris = 0
     chain_sw_intrusion_tris = 0
@@ -4426,6 +4489,10 @@ def _verify_rstr_invariants(
         if np.any(is_curb_face):
             min_curb_ny = min(min_curb_ny, float(np.min(ny[is_curb_face])))
             inverted_curb_tris += int(np.sum(ny[is_curb_face] < -0.10))
+        is_skirt_face = ((feat_tri & FEAT_OUTER_SKIRT) != 0) & valid_n
+        if np.any(is_skirt_face):
+            min_skirt_ny = min(min_skirt_ny, float(np.min(ny[is_skirt_face])))
+            inverted_skirt_tris += int(np.sum(ny[is_skirt_face] < -0.10))
 
         # Check interior curbs / sidewalks & centerline bleed inside junction/roundabout interiors + adjacent chain carriageways
         cen = (p0 + p1 + p2) / 3.0
@@ -4675,9 +4742,11 @@ def _verify_rstr_invariants(
         "inverted_deck_tris": inverted_deck_tris,
         "inverted_col_tris": inverted_col_tris,
         "inverted_curb_tris": inverted_curb_tris,
+        "inverted_skirt_tris": inverted_skirt_tris,
         "min_deck_ny": min_deck_ny,
         "min_col_ny": min_col_ny,
         "min_curb_ny": min_curb_ny,
+        "min_skirt_ny": min_skirt_ny,
         "interior_curb_tris": interior_curb_tris,
         "chain_curb_intrusion_tris": chain_curb_intrusion_tris,
         "chain_sw_intrusion_tris": chain_sw_intrusion_tris,
@@ -4705,7 +4774,7 @@ def _verify_rstr_invariants(
         f"rv={total_rv:,} tris={total_ri//3:,} ct={total_ct:,} | max_rv={max_rv:,} max_cv={max_cv:,} | "
         f"junc={len(junc_polys)} rb={len(rb_polys)} invalid={invalid_polys} | "
         f"inv_deck={inverted_deck_tris} min_ny={min_deck_ny:.3f} inv_col={inverted_col_tris} min_col_ny={min_col_ny:.3f} "
-        f"inv_curb_down={inverted_curb_tris} min_curb_ny={min_curb_ny:.3f} | "
+        f"inv_curb_down={inverted_curb_tris} min_curb_ny={min_curb_ny:.3f} inv_skirt_down={inverted_skirt_tris} min_skirt_ny={min_skirt_ny:.3f} | "
         f"int_curbs={interior_curb_tris} chain_curbs={chain_curb_intrusion_tris} chain_sw={chain_sw_intrusion_tris} "
         f"union_in=({union_curb_in_015},{union_sw_in_015}) col_parity=(uncov={uncovered_urban_tris},dy>0.15={col_mismatch_tris}) cl_bleed={centerline_bleed_tris} | "
         f"deck_overlaps=(gt0.10={deck_overlap_gt010},le0.10={deck_overlap_le010},cw={cw_overlap_pairs},sw_vs_deck={sw_vs_deck_overlaps},max_dy={max_overlap_dy:.3f},max_area={max_overlap_area:.2f}) | "
@@ -4719,6 +4788,7 @@ def _verify_rstr_invariants(
     assert inverted_deck_tris == 0 and min_deck_ny > 0.30, f"inverted deck tris: {inverted_deck_tris}, min_ny={min_deck_ny}"
     assert inverted_col_tris == 0 and min_col_ny > 0.0, f"inverted collision tris: {inverted_col_tris}, min_col_ny={min_col_ny}"
     assert inverted_curb_tris == 0, f"downward-facing GraniteCurb tris (ny < -0.10): {inverted_curb_tris}, min_curb_ny={min_curb_ny:.3f}"
+    assert inverted_skirt_tris == 0, f"downward-facing outer skirt tris (ny < -0.10): {inverted_skirt_tris}, min_skirt_ny={min_skirt_ny:.3f}"
     assert interior_curb_tris == 0, f"interior curbs crossing junction asphalt: {interior_curb_tris}"
     assert chain_curb_intrusion_tris == 0 and chain_sw_intrusion_tris == 0, (
         f"curbs/sidewalks intruding adjacent carriageways: curbs={chain_curb_intrusion_tris}, sw={chain_sw_intrusion_tris}"
@@ -4879,12 +4949,14 @@ def _build_rail_strip(
         if emit_collision:
             tb.add_col_quad_up(bl0, br0, br1, bl1)
 
-        skl0 = pt(p0, nr0, -(w_bal + 0.35), float(y_skirt[i]))
-        skl1 = pt(p1, nr1, -(w_bal + 0.35), float(y_skirt[i + 1]))
-        skr0 = pt(p0, nr0, +(w_bal + 0.35), float(y_skirt[i]))
-        skr1 = pt(p1, nr1, +(w_bal + 0.35), float(y_skirt[i + 1]))
-        _emit_quad_oriented(tb, skl0, bl0, bl1, skl1, np.array([-nr0[0], 0.3, -nr0[1]]), u0, u1, -(w_bal + 0.35), -w_bal, SURF_RAIL_BALLAST, FEAT_OUTER_SKIRT, hw_dm, ao0=165, ao1=210, add_collision=False)
-        _emit_quad_oriented(tb, br0, skr0, skr1, br1, np.array([nr0[0], 0.3, nr0[1]]), u0, u1, +w_bal, +(w_bal + 0.35), SURF_RAIL_BALLAST, FEAT_OUTER_SKIRT, hw_dm, ao0=210, ao1=165, add_collision=False)
+        _emit_outer_skirt_seg(
+            tb, hm, bl0, bl1, False, -float(nr0[0] + nr1[0]), -float(nr0[1] + nr1[1]),
+            0.35, u0, u1, -w_bal, -(w_bal + 0.35), SURF_RAIL_BALLAST, hw_dm, ao_top=210, ao_bot=165,
+        )
+        _emit_outer_skirt_seg(
+            tb, hm, br0, br1, True, float(nr0[0] + nr1[0]), float(nr0[1] + nr1[1]),
+            0.35, u0, u1, +w_bal, +(w_bal + 0.35), SURF_RAIL_BALLAST, hw_dm, ao_top=210, ao_bot=165,
+        )
 
 
 def _build_rail_strip_col_only(
