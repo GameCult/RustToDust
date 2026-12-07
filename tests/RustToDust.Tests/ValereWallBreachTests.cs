@@ -539,14 +539,18 @@ namespace RustToDust.Tests
             session.TileSync.EnsureBuildingTileResidentForWorldPos(session.World, city, ValereHitPoint.X, ValereHitPoint.Z);
 
             var segs = city.Catalog.GetFortressWallSegments(451, 11);
+            Assert.True(segs.Length > 0);
             byte eastSegIdx = FindClosestSegmentIndex(segs, ValereHitPoint);
             ref readonly var seg = ref segs[eastSegIdx];
+            Assert.True(seg.DistanceSqToPoint(ValereHitPoint) < 1.0f, $"Expected a segment in BID=451 z[11] near {ValereHitPoint}");
 
-            // Decompose (121, 57) as fully missing while (122, 57) stays intact right neighbor
-            var missingKey = new WallCellKey(451, 11, eastSegIdx, 121, 57);
-            var intactRightKey = new WallCellKey(451, 11, eastSegIdx, 122, 57);
-            Assert.True(seg.OverlapsCell(121, 57, recipe.CellWidthM, recipe.CellHeightM));
-            Assert.True(seg.OverlapsCell(122, 57, recipe.CellWidthM, recipe.CellHeightM));
+            // Pick a pair of adjacent interior cells (cu, cv) and (cu + 1, cv) on the East bastion segment
+            short midCu = (short)MathF.Floor((0.5f * (seg.UMin + seg.UMax) - 0.5f * recipe.CellWidthM) / recipe.CellWidthM);
+            short midCv = (short)MathF.Floor((seg.YBot + 0.5f * (seg.YTop - seg.YBot)) / recipe.CellHeightM);
+            var missingKey = new WallCellKey(451, 11, eastSegIdx, midCu, midCv);
+            var intactRightKey = new WallCellKey(451, 11, eastSegIdx, (short)(midCu + 1), midCv);
+            Assert.True(seg.OverlapsCell(midCu, midCv, recipe.CellWidthM, recipe.CellHeightM));
+            Assert.True(seg.OverlapsCell((short)(midCu + 1), midCv, recipe.CellWidthM, recipe.CellHeightM));
             Assert.False(city.TryGetWallCellState(intactRightKey, out _));
 
             Assert.True(city.ApplyWallCellMissingMask(in missingKey, ~0UL, WallCellState.HighMaskBits));
@@ -556,7 +560,7 @@ namespace RustToDust.Tests
             int testedTeeth = 0;
             for (int pid = 0; pid < recipe.Primitives.Length; pid++)
             {
-                if (!seg.TryClipRightNeighborTooth(recipe, pid, 121, 57, out float u0, out float u1, out float y0, out float y1, out _, out _))
+                if (!seg.TryClipRightNeighborTooth(recipe, pid, midCu, midCv, out float u0, out float u1, out float y0, out float y1, out _, out _))
                 {
                     continue;
                 }
@@ -594,15 +598,36 @@ namespace RustToDust.Tests
             var city = session.State.SionCity!;
             var recipe = WallAssemblyRecipe.LoadValereOrThrow();
 
-            var segs29 = city.Catalog.GetFortressWallSegments(451, 29);
-            Assert.True(segs29.Length > 1);
-            ref readonly var tallSeg = ref segs29[1];
+            var zones451 = city.Catalog.GetZonesForBuilding(451);
+            byte tallZone = 29;
+            byte tallSegIdx = 0;
+            float bestArea = 0f;
+            for (int zi = 0; zi < zones451.Length; zi++)
+            {
+                if (zones451[zi].Kind != CgaZoneKind.WallBay || zones451[zi].MaterialClass != CgaMaterialClass.FortressStone)
+                    continue;
+                var segsCand = city.Catalog.GetFortressWallSegments(451, (byte)zi);
+                for (int si = 0; si < segsCand.Length; si++)
+                {
+                    float h = segsCand[si].YTop - segsCand[si].YBot;
+                    float w = segsCand[si].UMax - segsCand[si].UMin;
+                    if (h >= 25f && w * h > bestArea)
+                    {
+                        bestArea = w * h;
+                        tallZone = (byte)zi;
+                        tallSegIdx = (byte)si;
+                    }
+                }
+            }
+            Assert.True(bestArea > 200f, $"Expected tall Valere nave wall segment, bestArea={bestArea:F1}");
+            var segsTall = city.Catalog.GetFortressWallSegments(451, tallZone);
+            ref readonly var tallSeg = ref segsTall[tallSegIdx];
 
             var fracs = new List<BuildingFractureEvent>();
             var stamps = new List<TerrainStampEvent>();
             var breaches = new List<WallBreachEvent>();
 
-            // Fire multi-shot 105mm breaches across wide & mid-height above-ground spans on BID=451 z[29] seg[1] (16x17, 31.5m tall)
+            // Fire multi-shot 105mm breaches across wide & mid-height above-ground spans on tall Valere nave wall
             // pushing decomposed cell count well past 40 without hitting any fixed batch or cascade pass cap.
             float uSpan = tallSeg.UMax - tallSeg.UMin;
             float yLow = tallSeg.YBot + 11.5f;
@@ -619,8 +644,8 @@ namespace RustToDust.Tests
                 }
             }
 
-            int z29Cells = city.DecomposedWallCells.Count(kv => kv.Key.BuildingId == 451 && kv.Key.ZoneIndex == 29 && kv.Key.SegIndex == 1);
-            Assert.True(z29Cells > 40, $"Expected > 40 decomposed cells on BID=451 z[29] seg[1], got {z29Cells}");
+            int tallCells = city.DecomposedWallCells.Count(kv => kv.Key.BuildingId == 451 && kv.Key.ZoneIndex == tallZone && kv.Key.SegIndex == tallSegIdx);
+            Assert.True(tallCells > 40, $"Expected > 40 decomposed cells on BID=451 z[{tallZone}] seg[{tallSegIdx}], got {tallCells}");
 
             foreach (var kv in city.DecomposedWallCells)
             {
@@ -634,7 +659,7 @@ namespace RustToDust.Tests
 
             Assert.True(
                 WallCellShockSolver.AuditSegmentHasNoFloatingIntactCellsOverVoid(
-                    recipe, 451, 29, in tallSeg, city.DecomposedWallCells, session.State.Terrain, out string intactReason),
+                    recipe, 451, tallZone, in tallSeg, city.DecomposedWallCells, session.State.Terrain, out string intactReason),
                 intactReason);
         }
 
