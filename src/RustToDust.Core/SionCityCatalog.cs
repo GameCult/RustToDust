@@ -795,21 +795,47 @@ namespace RustToDust.Core
             public static readonly FortressWallZoneData Empty = new(
                 Array.Empty<WallBaySegment>(),
                 Array.Empty<sbyte>(),
+                Array.Empty<sbyte>(),
+                Array.Empty<sbyte>(),
                 Array.Empty<sbyte>());
 
             public FortressWallZoneData(
                 WallBaySegment[] segments,
                 sbyte[] renderTriSegIndex,
-                sbyte[] colTriSegIndex)
+                sbyte[] colTriSegIndex,
+                sbyte[] segCornerNeighborMin,
+                sbyte[] segCornerNeighborMax)
             {
                 Segments = segments;
                 RenderTriSegIndex = renderTriSegIndex;
                 ColTriSegIndex = colTriSegIndex;
+                SegCornerNeighborMin = segCornerNeighborMin;
+                SegCornerNeighborMax = segCornerNeighborMax;
             }
 
             public WallBaySegment[] Segments { get; }
             public sbyte[] RenderTriSegIndex { get; }
             public sbyte[] ColTriSegIndex { get; }
+            /// <summary>
+            /// Per-segment neighbor meeting the UMin seam: &gt;= 0 paired segment index, -1 unmapped intact wall, -2 freestanding open end.
+            /// </summary>
+            public sbyte[] SegCornerNeighborMin { get; }
+            /// <summary>
+            /// Per-segment neighbor meeting the UMax seam: &gt;= 0 paired segment index, -1 unmapped intact wall, -2 freestanding open end.
+            /// </summary>
+            public sbyte[] SegCornerNeighborMax { get; }
+
+            public bool ShouldEmitMiterCapMin(int segIdx, ReadOnlySpan<bool> segHasDecomp)
+            {
+                sbyte nb = SegCornerNeighborMin[segIdx];
+                return nb == -1 || (nb >= 0 && !segHasDecomp[nb]);
+            }
+
+            public bool ShouldEmitMiterCapMax(int segIdx, ReadOnlySpan<bool> segHasDecomp)
+            {
+                sbyte nb = SegCornerNeighborMax[segIdx];
+                return nb == -1 || (nb >= 0 && !segHasDecomp[nb]);
+            }
         }
 
         public ReadOnlySpan<WallBaySegment> GetFortressWallSegments(ushort buildingId, int zoneIndex) =>
@@ -931,10 +957,9 @@ namespace RustToDust.Core
                 return false;
             }
 
-            // Group vertical render triangles into planar wall faces
+            // Group vertical render triangles into planar wall faces using exact geometric normals
+            // (immune to 8-bit OctNormal quantization drift at 300..650 m from world origin).
             var groups = new List<WallPlaneGroup>(16);
-            var triGroupIds = new int[rTriCount];
-            Array.Fill(triGroupIds, -1);
 
             for (int t = 0; t < rTriCount; t++)
             {
@@ -944,27 +969,35 @@ namespace RustToDust.Core
                 ref readonly var pv0 = ref verts[sl.RenderVertOffset + i0];
                 ref readonly var pv1 = ref verts[sl.RenderVertOffset + i1];
                 ref readonly var pv2 = ref verts[sl.RenderVertOffset + i2];
-                Vector3 n0 = RcgaTileGeometry.DecodeOctNormal(pv0.OctNx, pv0.OctNy);
-                if (MathF.Abs(n0.Y) >= 0.25f)
+                Vector3 p0 = tile.DecodePosition(in bh, in pv0);
+                Vector3 p1 = tile.DecodePosition(in bh, in pv1);
+                Vector3 p2 = tile.DecodePosition(in bh, in pv2);
+                Vector3 faceCross = Vector3.Cross(p1 - p0, p2 - p0);
+                float crossLen = faceCross.Length();
+                if (crossLen < 1e-5f)
                 {
                     continue;
                 }
-                float hLen = MathF.Sqrt(n0.X * n0.X + n0.Z * n0.Z);
+                Vector3 faceN = faceCross / crossLen;
+                if (MathF.Abs(faceN.Y) >= 0.25f)
+                {
+                    continue;
+                }
+                float hLen = MathF.Sqrt(faceN.X * faceN.X + faceN.Z * faceN.Z);
                 if (hLen < 1e-4f)
                 {
                     continue;
                 }
-                Vector3 nHoriz = new(n0.X / hLen, 0f, n0.Z / hLen);
-                Vector3 p0 = tile.DecodePosition(in bh, in pv0);
-                Vector3 p1 = tile.DecodePosition(in bh, in pv1);
-                Vector3 p2 = tile.DecodePosition(in bh, in pv2);
-                float dPlane = Vector3.Dot(p0, nHoriz);
+                Vector3 nHoriz = new(faceN.X / hLen, 0f, faceN.Z / hLen);
 
                 int gIdx = -1;
                 for (int gi = 0; gi < groups.Count; gi++)
                 {
                     var g = groups[gi];
-                    if (Vector3.Dot(g.Normal, nHoriz) > 0.990f && MathF.Abs(g.PlaneD - dPlane) < 0.10f)
+                    if (Vector3.Dot(g.Normal, nHoriz) > 0.990f &&
+                        MathF.Abs(Vector3.Dot(p0, g.Normal) - g.PlaneD) < 0.10f &&
+                        MathF.Abs(Vector3.Dot(p1, g.Normal) - g.PlaneD) < 0.10f &&
+                        MathF.Abs(Vector3.Dot(p2, g.Normal) - g.PlaneD) < 0.10f)
                     {
                         gIdx = gi;
                         break;
@@ -972,12 +1005,12 @@ namespace RustToDust.Core
                 }
                 if (gIdx < 0)
                 {
+                    float dPlane = Vector3.Dot((p0 + p1 + p2) * (1f / 3f), nHoriz);
                     Vector3 tu = Vector3.Normalize(Vector3.Cross(Vector3.UnitY, nHoriz));
                     gIdx = groups.Count;
                     groups.Add(new WallPlaneGroup(nHoriz, tu, dPlane));
                 }
 
-                triGroupIds[t] = gIdx;
                 groups[gIdx].AddTri(p0, p1, p2, pv0.MaterialPaletteId == 1 || pv1.MaterialPaletteId == 1 || pv2.MaterialPaletteId == 1);
             }
 
@@ -1018,7 +1051,7 @@ namespace RustToDust.Core
                     continue;
                 }
 
-                // Find opposing inner planar face
+                // Find opposing inner planar face (origin-distance-invariant thickness along ga.Normal)
                 int bestInner = -1;
                 float bestScore = float.PositiveInfinity;
                 float bestThick = 0f;
@@ -1036,7 +1069,7 @@ namespace RustToDust.Core
                     {
                         continue;
                     }
-                    float thick = ga.PlaneD + gb.PlaneD;
+                    float thick = ga.PlaneD - Vector3.Dot(gb.Centroid, ga.Normal);
                     if (thick < 0.22f || thick > 3.50f)
                     {
                         continue;
@@ -1097,14 +1130,22 @@ namespace RustToDust.Core
                 return FortressWallZoneData.Empty;
             }
 
+            var segments = segList.ToArray();
+
+            // Assign BOTH RenderTriSegIndex and ColTriSegIndex through the exact same geometric predicate
+            // so visual hiding, Core raycast, and Box3D collision agree on every triangle across Sion.
             var renderTriSegIndex = new sbyte[rTriCount];
             for (int t = 0; t < rTriCount; t++)
             {
-                int gId = triGroupIds[t];
-                renderTriSegIndex[t] = gId >= 0 ? outerGroupToSeg[gId] : (sbyte)-1;
+                int i0 = indices[sl.RenderIndexOffset + t * 3];
+                int i1 = indices[sl.RenderIndexOffset + t * 3 + 1];
+                int i2 = indices[sl.RenderIndexOffset + t * 3 + 2];
+                Vector3 p0 = tile.DecodePosition(in bh, in verts[sl.RenderVertOffset + i0]);
+                Vector3 p1 = tile.DecodePosition(in bh, in verts[sl.RenderVertOffset + i1]);
+                Vector3 p2 = tile.DecodePosition(in bh, in verts[sl.RenderVertOffset + i2]);
+                renderTriSegIndex[t] = ClassifyZoneTriangleSegment(segments, in p0, in p1, in p2);
             }
 
-            var segments = segList.ToArray();
             var colTriSegIndex = new sbyte[cTriCount];
             for (int t = 0; t < cTriCount; t++)
             {
@@ -1114,48 +1155,226 @@ namespace RustToDust.Core
                 Vector3 p0 = tile.DecodePosition(in bh, in verts[sl.ColVertOffset + i0]);
                 Vector3 p1 = tile.DecodePosition(in bh, in verts[sl.ColVertOffset + i1]);
                 Vector3 p2 = tile.DecodePosition(in bh, in verts[sl.ColVertOffset + i2]);
-                colTriSegIndex[t] = -1;
+                colTriSegIndex[t] = ClassifyZoneTriangleSegment(segments, in p0, in p1, in p2);
+            }
 
-                // Geometric triangle plane check (immune to welded vertex OctNormal averaging on Col meshes).
-                Vector3 triCenter = (p0 + p1 + p2) * (1f / 3f);
-                Vector3 faceCross = Vector3.Cross(p1 - p0, p2 - p0);
-                float crossLen = faceCross.Length();
-                if (crossLen < 1e-5f)
-                {
-                    continue;
-                }
-                Vector3 faceN = faceCross / crossLen;
-                if (MathF.Abs(faceN.Y) >= 0.30f)
-                {
-                    continue;
-                }
+            // Detect intact neighbor walls meeting each segment's UMin / UMax miter seams so breached endpoint
+            // cells emit matching solid closing miter-end caps across Render, Box3D, and Core raycasts.
+            var segCornerMin = new sbyte[segments.Length];
+            var segCornerMax = new sbyte[segments.Length];
+            Array.Fill(segCornerMin, (sbyte)-2);
+            Array.Fill(segCornerMax, (sbyte)-2);
 
-                for (int si = 0; si < segments.Length; si++)
+            for (int si = 0; si < segments.Length; si++)
+            {
+                ref readonly var seg = ref segments[si];
+                float yMid = 0.5f * (seg.YBot + seg.YTop);
+                Vector3 minOut = seg.LocalToWorld(seg.UMin, yMid, 0f);
+                Vector3 minIn = seg.LocalToWorld(seg.UMinInner, yMid, -seg.WallThicknessM);
+                Vector3 maxOut = seg.LocalToWorld(seg.UMax, yMid, 0f);
+                Vector3 maxIn = seg.LocalToWorld(seg.UMaxInner, yMid, -seg.WallThicknessM);
+
+                for (int t = 0; t < rTriCount; t++)
                 {
-                    ref readonly var seg = ref segments[si];
-                    float d0 = Vector3.Dot(p0, seg.N_Out);
-                    float d1 = Vector3.Dot(p1, seg.N_Out);
-                    float d2 = Vector3.Dot(p2, seg.N_Out);
-                    float innerD = seg.PlaneD - seg.WallThicknessM;
-                    bool onOuter = MathF.Abs(d0 - seg.PlaneD) < 0.12f && MathF.Abs(d1 - seg.PlaneD) < 0.12f && MathF.Abs(d2 - seg.PlaneD) < 0.12f;
-                    bool onInner = MathF.Abs(d0 - innerD) < 0.12f && MathF.Abs(d1 - innerD) < 0.12f && MathF.Abs(d2 - innerD) < 0.12f;
-                    if (!onOuter && !onInner)
+                    sbyte owner = renderTriSegIndex[t];
+                    if (owner == si)
                     {
                         continue;
                     }
-                    float tu = Vector3.Dot(triCenter, seg.T_U);
-                    float uLo = onOuter ? seg.UMin : seg.UMinInner;
-                    float uHi = onOuter ? seg.UMax : seg.UMaxInner;
-                    if (tu >= uLo - 0.15f && tu <= uHi + 0.15f &&
-                        triCenter.Y >= seg.YBot - 0.15f && triCenter.Y <= seg.YTop + 0.15f)
+                    int i0 = indices[sl.RenderIndexOffset + t * 3];
+                    int i1 = indices[sl.RenderIndexOffset + t * 3 + 1];
+                    int i2 = indices[sl.RenderIndexOffset + t * 3 + 2];
+                    Vector3 p0 = tile.DecodePosition(in bh, in verts[sl.RenderVertOffset + i0]);
+                    Vector3 p1 = tile.DecodePosition(in bh, in verts[sl.RenderVertOffset + i1]);
+                    Vector3 p2 = tile.DecodePosition(in bh, in verts[sl.RenderVertOffset + i2]);
+                    Vector3 cross = Vector3.Cross(p1 - p0, p2 - p0);
+                    float len = cross.Length();
+                    if (len < 1e-5f || MathF.Abs(cross.Y / len) >= 0.30f)
                     {
-                        colTriSegIndex[t] = (sbyte)si;
-                        break;
+                        continue;
+                    }
+                    float minY = MathF.Min(p0.Y, MathF.Min(p1.Y, p2.Y));
+                    float maxY = MathF.Max(p0.Y, MathF.Max(p1.Y, p2.Y));
+                    if (maxY < seg.YBot - 0.15f || minY > seg.YTop + 0.15f)
+                    {
+                        continue;
+                    }
+
+                    if (TouchesSeamEnd(in p0, in p1, in p2, in minOut, in minIn))
+                    {
+                        if (owner >= 0)
+                        {
+                            segCornerMin[si] = owner;
+                        }
+                        else if (segCornerMin[si] == -2)
+                        {
+                            segCornerMin[si] = -1;
+                        }
+                    }
+
+                    if (TouchesSeamEnd(in p0, in p1, in p2, in maxOut, in maxIn))
+                    {
+                        if (owner >= 0)
+                        {
+                            segCornerMax[si] = owner;
+                        }
+                        else if (segCornerMax[si] == -2)
+                        {
+                            segCornerMax[si] = -1;
+                        }
                     }
                 }
             }
 
-            return new FortressWallZoneData(segments, renderTriSegIndex, colTriSegIndex);
+            return new FortressWallZoneData(segments, renderTriSegIndex, colTriSegIndex, segCornerMin, segCornerMax);
+        }
+
+        private static bool TouchesSeamEnd(in Vector3 p0, in Vector3 p1, in Vector3 p2, in Vector3 seamOut, in Vector3 seamIn)
+        {
+            const float TolSq = 0.15f * 0.15f;
+            static bool NearXz(in Vector3 a, in Vector3 b)
+            {
+                float dx = a.X - b.X;
+                float dz = a.Z - b.Z;
+                return dx * dx + dz * dz <= TolSq;
+            }
+            return NearXz(in p0, in seamOut) || NearXz(in p1, in seamOut) || NearXz(in p2, in seamOut) ||
+                   NearXz(in p0, in seamIn) || NearXz(in p1, in seamIn) || NearXz(in p2, in seamIn);
+        }
+
+        private static sbyte ClassifyZoneTriangleSegment(
+            WallBaySegment[] segments,
+            in Vector3 p0,
+            in Vector3 p1,
+            in Vector3 p2)
+        {
+            Vector3 faceCross = Vector3.Cross(p1 - p0, p2 - p0);
+            float crossLen = faceCross.Length();
+            if (crossLen < 1e-5f)
+            {
+                return -1;
+            }
+            Vector3 faceN = faceCross / crossLen;
+            Vector3 triCenter = (p0 + p1 + p2) * (1f / 3f);
+
+            if (MathF.Abs(faceN.Y) < 0.30f)
+            {
+                int bestSeg = -1;
+                float bestPlaneErr = 0.12f;
+                for (int si = 0; si < segments.Length; si++)
+                {
+                    ref readonly var seg = ref segments[si];
+                    float nDot = Vector3.Dot(faceN, seg.N_Out);
+                    bool outerFace = nDot > 0.96f;
+                    bool innerFace = nDot < -0.96f;
+                    if (!outerFace && !innerFace)
+                    {
+                        continue;
+                    }
+                    float targetD = outerFace ? seg.PlaneD : (seg.PlaneD - seg.WallThicknessM);
+                    float e0 = MathF.Abs(Vector3.Dot(p0, seg.N_Out) - targetD);
+                    float e1 = MathF.Abs(Vector3.Dot(p1, seg.N_Out) - targetD);
+                    float e2 = MathF.Abs(Vector3.Dot(p2, seg.N_Out) - targetD);
+                    float maxErr = MathF.Max(e0, MathF.Max(e1, e2));
+                    if (maxErr >= 0.12f)
+                    {
+                        continue;
+                    }
+                    float tu = Vector3.Dot(triCenter, seg.T_U);
+                    float uLo = outerFace ? seg.UMin : seg.UMinInner;
+                    float uHi = outerFace ? seg.UMax : seg.UMaxInner;
+                    if (tu >= uLo - 0.15f && tu <= uHi + 0.15f &&
+                        triCenter.Y >= seg.YBot - 0.15f && triCenter.Y <= seg.YTop + 0.15f &&
+                        maxErr < bestPlaneErr)
+                    {
+                        bestPlaneErr = maxErr;
+                        bestSeg = si;
+                    }
+                }
+                if (bestSeg >= 0)
+                {
+                    return (sbyte)bestSeg;
+                }
+            }
+
+            return FindOwningSegmentForCapTriangle(segments, in p0, in p1, in p2, in faceN);
+        }
+
+        private static sbyte FindOwningSegmentForCapTriangle(
+            WallBaySegment[] segments,
+            in Vector3 p0,
+            in Vector3 p1,
+            in Vector3 p2,
+            in Vector3 faceN)
+        {
+            Vector3 triCenter = (p0 + p1 + p2) * (1f / 3f);
+            bool isHorizontal = MathF.Abs(faceN.Y) >= 0.30f;
+
+            int bestSeg = -1;
+            float bestDistSq = 0.04f;
+
+            for (int si = 0; si < segments.Length; si++)
+            {
+                ref readonly var seg = ref segments[si];
+
+                if (isHorizontal)
+                {
+                    float targetY = faceN.Y > 0f ? seg.YTop : seg.YBot;
+                    if (MathF.Abs(triCenter.Y - targetY) > 0.15f)
+                    {
+                        continue;
+                    }
+                    if (!PointWithinSegmentPrismXz(in seg, in triCenter, dPad: 0.14f, uPad: 0.16f))
+                    {
+                        continue;
+                    }
+                    if (!PointWithinSegmentPrismXz(in seg, in p0, dPad: 0.22f, uPad: 0.22f) ||
+                        !PointWithinSegmentPrismXz(in seg, in p1, dPad: 0.22f, uPad: 0.22f) ||
+                        !PointWithinSegmentPrismXz(in seg, in p2, dPad: 0.22f, uPad: 0.22f))
+                    {
+                        continue;
+                    }
+                }
+                else
+                {
+                    if (MathF.Abs(Vector3.Dot(faceN, seg.N_Out)) >= 0.65f)
+                    {
+                        continue;
+                    }
+                    float minY = MathF.Min(p0.Y, MathF.Min(p1.Y, p2.Y));
+                    float maxY = MathF.Max(p0.Y, MathF.Max(p1.Y, p2.Y));
+                    if (minY < seg.YBot - 0.15f || maxY > seg.YTop + 0.15f)
+                    {
+                        continue;
+                    }
+                    if (!PointWithinSegmentPrismXz(in seg, in p0, dPad: 0.14f, uPad: 0.18f) ||
+                        !PointWithinSegmentPrismXz(in seg, in p1, dPad: 0.14f, uPad: 0.18f) ||
+                        !PointWithinSegmentPrismXz(in seg, in p2, dPad: 0.14f, uPad: 0.18f))
+                    {
+                        continue;
+                    }
+                }
+
+                float distSq = seg.DistanceSqToPoint(triCenter);
+                if (distSq <= bestDistSq && (bestSeg < 0 || distSq < bestDistSq))
+                {
+                    bestDistSq = distSq;
+                    bestSeg = si;
+                }
+            }
+
+            return bestSeg >= 0 ? (sbyte)bestSeg : (sbyte)-1;
+        }
+
+        private static bool PointWithinSegmentPrismXz(in WallBaySegment seg, in Vector3 p, float dPad, float uPad)
+        {
+            seg.WorldToLocal(p, out float u, out _, out float d);
+            if (d < -seg.WallThicknessM - dPad || d > dPad)
+            {
+                return false;
+            }
+            seg.GetURangeAtDepth(d, out float uLo, out float uHi);
+            return u >= uLo - uPad && u <= uHi + uPad;
         }
 
         private sealed class WallPlaneGroup
@@ -1345,6 +1564,7 @@ namespace RustToDust.Core
             }
 
             // 2. For each segment with decomposed cells: emit intact 2x2m prisms + surviving bricks/mortar from MissingMask
+            Span<Vector2> intactPoly = stackalloc Vector2[8];
             for (int si = 0; si < segments.Length; si++)
             {
                 if (!segHasDecomposed[si])
@@ -1373,15 +1593,11 @@ namespace RustToDust.Core
                         var key = new WallCellKey(buildingId, zoneIndex, (byte)si, cu, cv);
                         if (!destruction.TryGetWallCellState(key, out var cell))
                         {
-                            // Intact 2x2m prism clipped to segment
-                            float cellU0 = cu * recipe.CellWidthM;
-                            float cellU1 = cellU0 + recipe.CellWidthM;
-                            seg.GetURangeAtDepth(-0.5f * seg.WallThicknessM, out float midLo, out float midHi);
-                            float u0 = MathF.Max(cellU0, midLo);
-                            float u1 = MathF.Min(cellU1, midHi);
-                            if (u1 - u0 >= 0.02f)
+                            // Exact trapezoidal/wedge intact cell prism (100% parity with WorldCityRenderer & Core raycast)
+                            int polyCount = TryGetIntactCellCrossSection(in seg, cu, recipe.CellWidthM, intactPoly);
+                            if (polyCount >= 3)
                             {
-                                EmitCollisionBox(in seg, u0, u1, cellY0, cellY1, -seg.WallThicknessM, 0f, outVerts, outIndices);
+                                EmitCollisionPrismCcw(in seg, intactPoly, polyCount, cellY0, cellY1, outVerts, outIndices);
                             }
                             continue;
                         }
@@ -1430,9 +1646,271 @@ namespace RustToDust.Core
                                 EmitCollisionBox(in seg, mu0, mu1, my0, my1, mcd0, mcd1, outVerts, outIndices);
                             }
                         }
+
+                        // Closing solid miter-end cap sub-segments for any breached cell overlapping an intact neighbor's seam
+                        if (cell!.MissingCount > 0)
+                        {
+                            if (zoneData.ShouldEmitMiterCapMin(si, segHasDecomposed) &&
+                                TryGetBreachedMiterCapSpan(in seg, isMaxEnd: false, cu, recipe.CellWidthM, out Vector2 minA, out Vector2 minB))
+                            {
+                                Vector3 vA0 = seg.LocalToWorld(minA.X, cellY0, minA.Y);
+                                Vector3 vB0 = seg.LocalToWorld(minB.X, cellY0, minB.Y);
+                                Vector3 vB1 = seg.LocalToWorld(minB.X, cellY1, minB.Y);
+                                Vector3 vA1 = seg.LocalToWorld(minA.X, cellY1, minA.Y);
+                                EmitCollisionQuadCcw(in vA0, in vB0, in vB1, in vA1, outVerts, outIndices);
+                            }
+                            if (zoneData.ShouldEmitMiterCapMax(si, segHasDecomposed) &&
+                                TryGetBreachedMiterCapSpan(in seg, isMaxEnd: true, cu, recipe.CellWidthM, out Vector2 maxA, out Vector2 maxB))
+                            {
+                                Vector3 vA0 = seg.LocalToWorld(maxA.X, cellY0, maxA.Y);
+                                Vector3 vB0 = seg.LocalToWorld(maxB.X, cellY0, maxB.Y);
+                                Vector3 vB1 = seg.LocalToWorld(maxB.X, cellY1, maxB.Y);
+                                Vector3 vA1 = seg.LocalToWorld(maxA.X, cellY1, maxA.Y);
+                                EmitCollisionQuadCcw(in vA0, in vB0, in vB1, in vA1, outVerts, outIndices);
+                            }
+                        }
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// Computes the exact 2D convex cross-section of an intact cell <paramref name="cu"/> intersected
+        /// with the mitered trapezoid of <paramref name="seg"/> in local <c>(u, d)</c> coordinates (CCW order).
+        /// Shared by Render (<c>WorldCityRenderer</c>), Box3D (<c>BuildDecomposedZoneCollisionMesh</c>), and Core (<c>RaycastDecomposedZone</c>).
+        /// </summary>
+        public static int TryGetIntactCellCrossSection(
+            in WallBaySegment seg,
+            short cu,
+            float cw,
+            Span<Vector2> outPolyUD)
+        {
+            if (seg.WallThicknessM < 0.02f || seg.UMax <= seg.UMin + 1e-4f || seg.UMaxInner <= seg.UMinInner + 1e-4f)
+            {
+                return 0;
+            }
+
+            float cellU0 = cu * cw;
+            float cellU1 = cellU0 + cw;
+            float negT = -seg.WallThicknessM;
+
+            // Segment trapezoid in (u, d) CCW order: outer-left -> inner-left -> inner-right -> outer-right
+            Span<Vector2> bufA = stackalloc Vector2[8];
+            Span<Vector2> bufB = stackalloc Vector2[8];
+            bufA[0] = new Vector2(seg.UMin, 0f);
+            bufA[1] = new Vector2(seg.UMinInner, negT);
+            bufA[2] = new Vector2(seg.UMaxInner, negT);
+            bufA[3] = new Vector2(seg.UMax, 0f);
+            int n = 4;
+
+            // Clip 1: u >= cellU0
+            int n1 = ClipPolyMinU(bufA, n, cellU0, bufB);
+            if (n1 < 3)
+            {
+                return 0;
+            }
+
+            // Clip 2: u <= cellU1
+            int n2 = ClipPolyMaxU(bufB, n1, cellU1, bufA);
+            if (n2 < 3)
+            {
+                return 0;
+            }
+
+            // Deduplicate near-coincident vertices
+            int outCount = 0;
+            for (int i = 0; i < n2; i++)
+            {
+                Vector2 pt = bufA[i];
+                if (outCount > 0 && Vector2.DistanceSquared(outPolyUD[outCount - 1], pt) < 1e-8f)
+                {
+                    continue;
+                }
+                outPolyUD[outCount++] = pt;
+            }
+            if (outCount >= 2 && Vector2.DistanceSquared(outPolyUD[outCount - 1], outPolyUD[0]) < 1e-8f)
+            {
+                outCount--;
+            }
+            if (outCount < 3)
+            {
+                return 0;
+            }
+
+            // Verify non-degenerate positive area in (u, d)
+            float area2 = 0f;
+            for (int i = 0; i < outCount; i++)
+            {
+                Vector2 a = outPolyUD[i];
+                Vector2 b = outPolyUD[(i + 1) % outCount];
+                area2 += a.X * b.Y - b.X * a.Y;
+            }
+            return area2 >= 2e-4f ? outCount : 0;
+
+            static int ClipPolyMinU(ReadOnlySpan<Vector2> src, int srcCount, float minU, Span<Vector2> dst)
+            {
+                int count = 0;
+                Vector2 prev = src[srcCount - 1];
+                bool prevIn = prev.X >= minU;
+                for (int i = 0; i < srcCount; i++)
+                {
+                    Vector2 cur = src[i];
+                    bool curIn = cur.X >= minU;
+                    if (curIn != prevIn)
+                    {
+                        float t = (minU - prev.X) / (cur.X - prev.X);
+                        dst[count++] = new Vector2(minU, prev.Y + (cur.Y - prev.Y) * t);
+                    }
+                    if (curIn)
+                    {
+                        dst[count++] = cur;
+                    }
+                    prev = cur;
+                    prevIn = curIn;
+                }
+                return count;
+            }
+
+            static int ClipPolyMaxU(ReadOnlySpan<Vector2> src, int srcCount, float maxU, Span<Vector2> dst)
+            {
+                int count = 0;
+                Vector2 prev = src[srcCount - 1];
+                bool prevIn = prev.X <= maxU;
+                for (int i = 0; i < srcCount; i++)
+                {
+                    Vector2 cur = src[i];
+                    bool curIn = cur.X <= maxU;
+                    if (curIn != prevIn)
+                    {
+                        float t = (maxU - prev.X) / (cur.X - prev.X);
+                        dst[count++] = new Vector2(maxU, prev.Y + (cur.Y - prev.Y) * t);
+                    }
+                    if (curIn)
+                    {
+                        dst[count++] = cur;
+                    }
+                    prev = cur;
+                    prevIn = curIn;
+                }
+                return count;
+            }
+        }
+
+        /// <summary>
+        /// Computes the clipped <c>(u, d)</c> sub-segment of a segment's UMin or UMax miter seam that falls inside
+        /// breached cell <paramref name="cu"/>. Handles split-miter corners spanning multiple cells (e.g. <c>cuOuter != cuInner</c>).
+        /// Vertex order <c>(vA0, vB0, vB1, vA1)</c> is CCW outward facing INTO the breached segment.
+        /// </summary>
+        public static bool TryGetBreachedMiterCapSpan(
+            in WallBaySegment seg,
+            bool isMaxEnd,
+            short cu,
+            float cw,
+            out Vector2 ptA_UD,
+            out Vector2 ptB_UD)
+        {
+            float cellU0 = cu * cw;
+            float cellU1 = cellU0 + cw;
+            float negT = -seg.WallThicknessM;
+
+            Vector2 p0 = isMaxEnd ? new Vector2(seg.UMaxInner, negT) : new Vector2(seg.UMin, 0f);
+            Vector2 p1 = isMaxEnd ? new Vector2(seg.UMax, 0f) : new Vector2(seg.UMinInner, negT);
+            float du = p1.X - p0.X;
+
+            if (MathF.Abs(du) < 1e-4f)
+            {
+                short ownerCu = isMaxEnd
+                    ? (short)MathF.Floor((p0.X - 1e-4f) / cw)
+                    : (short)MathF.Floor((p0.X + 1e-4f) / cw);
+                if (cu != ownerCu)
+                {
+                    ptA_UD = default;
+                    ptB_UD = default;
+                    return false;
+                }
+                ptA_UD = p0;
+                ptB_UD = p1;
+                return seg.WallThicknessM >= 0.02f;
+            }
+
+            float sAt0 = (cellU0 - p0.X) / du;
+            float sAt1 = (cellU1 - p0.X) / du;
+            float sLo = MathF.Max(0f, MathF.Min(sAt0, sAt1));
+            float sHi = MathF.Min(1f, MathF.Max(sAt0, sAt1));
+            if (sHi - sLo <= 1e-4f)
+            {
+                ptA_UD = default;
+                ptB_UD = default;
+                return false;
+            }
+
+            ptA_UD = p0 + (p1 - p0) * sLo;
+            ptB_UD = p0 + (p1 - p0) * sHi;
+            return Vector2.DistanceSquared(ptA_UD, ptB_UD) >= 0.02f * 0.02f;
+        }
+
+        private static void EmitCollisionPrismCcw(
+            in WallBaySegment seg,
+            ReadOnlySpan<Vector2> polyUD,
+            int count,
+            float y0,
+            float y1,
+            List<Vector3> outVerts,
+            List<int> outIndices)
+        {
+            int b = outVerts.Count;
+            // Bottom ring: b .. b + count - 1; Top ring: b + count .. b + 2*count - 1
+            for (int i = 0; i < count; i++)
+            {
+                outVerts.Add(seg.LocalToWorld(polyUD[i].X, y0, polyUD[i].Y));
+            }
+            for (int i = 0; i < count; i++)
+            {
+                outVerts.Add(seg.LocalToWorld(polyUD[i].X, y1, polyUD[i].Y));
+            }
+
+            // Side quads: for CCW edge A -> B in (u, d), CCW outward 3D quad is (vB0, vA0, vA1, vB1)
+            for (int i = 0; i < count; i++)
+            {
+                int next = (i + 1) % count;
+                int a0 = b + i;
+                int b0 = b + next;
+                int a1 = b + count + i;
+                int b1 = b + count + next;
+                outIndices.Add(b0); outIndices.Add(a0); outIndices.Add(a1);
+                outIndices.Add(b0); outIndices.Add(a1); outIndices.Add(b1);
+            }
+
+            // Bottom cap (-Y CCW outward): (v0, vk, v{k+1})
+            for (int k = 1; k + 1 < count; k++)
+            {
+                outIndices.Add(b);
+                outIndices.Add(b + k);
+                outIndices.Add(b + k + 1);
+            }
+
+            // Top cap (+Y CCW outward): (v0, v{k+1}, vk)
+            int topBase = b + count;
+            for (int k = 1; k + 1 < count; k++)
+            {
+                outIndices.Add(topBase);
+                outIndices.Add(topBase + k + 1);
+                outIndices.Add(topBase + k);
+            }
+        }
+
+        private static void EmitCollisionQuadCcw(
+            in Vector3 a, in Vector3 b, in Vector3 c, in Vector3 d,
+            List<Vector3> outVerts,
+            List<int> outIndices)
+        {
+            int bv = outVerts.Count;
+            outVerts.Add(a);
+            outVerts.Add(b);
+            outVerts.Add(c);
+            outVerts.Add(d);
+            outIndices.Add(bv); outIndices.Add(bv + 1); outIndices.Add(bv + 2);
+            outIndices.Add(bv); outIndices.Add(bv + 2); outIndices.Add(bv + 3);
         }
 
         private static void EmitCollisionBox(
