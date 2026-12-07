@@ -350,16 +350,35 @@ namespace RustToDust.Tests
 
             bool PointDeepInDeckUnion(List<(Vector3 A, Vector3 B, Vector3 C, float MeanY)> decks, float px, float py, float pz, float inset)
             {
+                static bool StrictInTri(float sx, float sz, Vector3 a, Vector3 b, Vector3 c)
+                {
+                    float v0x = c.X - a.X, v0z = c.Z - a.Z;
+                    float v1x = b.X - a.X, v1z = b.Z - a.Z;
+                    float v2x = sx - a.X, v2z = sz - a.Z;
+                    float d00 = v0x * v0x + v0z * v0z, d01 = v0x * v1x + v0z * v1z, d02 = v0x * v2x + v0z * v2z;
+                    float d11 = v1x * v1x + v1z * v1z, d12 = v1x * v2x + v1z * v2z;
+                    float denom = d00 * d11 - d01 * d01;
+                    if (MathF.Abs(denom) < 1e-9f) return false;
+                    float inv = 1f / denom;
+                    float u = (d11 * d02 - d01 * d12) * inv;
+                    float v = (d00 * d12 - d01 * d02) * inv;
+                    return u >= 0f && v >= 0f && (u + v) <= 1f;
+                }
                 bool HitAt(float sx, float sz)
                 {
                     foreach (var d in decks)
                     {
-                        if (MathF.Abs(d.MeanY - py) < 1.8f && PointInTriangleXz(sx, sz, d.A, d.B, d.C))
+                        if (MathF.Abs(d.MeanY - py) < 1.8f && StrictInTri(sx, sz, d.A, d.B, d.C))
                             return true;
                     }
                     return false;
                 }
-                return HitAt(px, pz) && HitAt(px - inset, pz) && HitAt(px + inset, pz) && HitAt(px, pz - inset) && HitAt(px, pz + inset);
+                float diag = inset * 0.70710678f;
+                return HitAt(px, pz)
+                    && HitAt(px - inset, pz) && HitAt(px + inset, pz)
+                    && HitAt(px, pz - inset) && HitAt(px, pz + inset)
+                    && HitAt(px - diag, pz - diag) && HitAt(px + diag, pz - diag)
+                    && HitAt(px - diag, pz + diag) && HitAt(px + diag, pz + diag);
             }
 
             // 1. Zero curbs/sidewalks >0.15m inside carriageway decks in Gare SBB & Route d'Herens boxes
