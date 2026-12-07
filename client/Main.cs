@@ -205,6 +205,7 @@ public partial class Main : Node3D
 
         _worldCity = new WorldCityRenderer { Name = "WorldCity" };
         AddChild(_worldCity);
+        _worldCity.ApplyGraphicsSettings(_graphicsSettings);
 
         _fortressBreach = new FortressBreachRenderer { Name = "FortressBreach" };
         AddChild(_fortressBreach);
@@ -1933,6 +1934,7 @@ public partial class Main : Node3D
     {
         _atmosphere.ApplyGraphicsSettings(settings);
         _terrain?.ApplyGraphicsSettings(settings);
+        _worldCity?.ApplyGraphicsSettings(settings);
         _groundCover?.ApplyQualityTier((int)settings.TerrainQuality);
         _settingsOverlay?.SetGraphicsValues(
             settings.VfxResolution,

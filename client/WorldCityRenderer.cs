@@ -67,11 +67,16 @@ public partial class WorldCityRenderer : Node3D
         public string Lod2Path = string.Empty;
         public MeshInstance3D Instance = null!;
         public MeshInstance3D? PatchInstance;
+        public MeshInstance3D? ArticulationInstance;
         public ArrayMesh? RcgaMesh;
         public ArrayMesh? PatchMesh;
+        public ArrayMesh? ArticulationMesh;
         public ArrayMesh? Lod2Mesh;
         public int BuiltRenderVer = -1;
         public int SyncedDamageVer = -1;
+        public int ArticulationRenderVer = -1;
+        public int ArticulationQualityTier = -1;
+        public bool HasArticulationBuilt;
         public bool HasCollapsedZones;
         public bool AllCollapsed;
         public bool UsingNearMaterial;
@@ -104,6 +109,8 @@ public partial class WorldCityRenderer : Node3D
     private ImageTexture? _neutralNormalTex;
     private ImageTexture? _neutralOrmTex;
     private WallAssemblyAssets? _valereAssets;
+    private BuildingPbrAssets? _buildingPbrAssets;
+    private int _qualityTier = 1; // 0=Medium, 1=High (default GTX 1070), 2=Ultra
     private Texture? _demTex;
     private float _demMinY;
     private float _demScaleSpan;
@@ -114,12 +121,60 @@ public partial class WorldCityRenderer : Node3D
 
     public bool IsBuilt { get; private set; }
     public bool HasValereWallPbr => _valereAssets is not null;
+    public bool HasBuildingPbr => _buildingPbrAssets is not null && !_buildingPbrAssets.IsFallback;
     public int BuildingTileCount => _tiles.Count;
     public int ActiveLod1TileCount { get; private set; }
     public int ActiveLod2TileCount { get; private set; }
+    public int ActiveArticulationTileCount { get; private set; }
     public int CulledTileCount { get; private set; }
     public int TileRebuilds { get; private set; }
     public double LastRebuildMs { get; private set; }
+
+    private float ArticulationDistanceM => _qualityTier switch
+    {
+        0 => 0f,     // Medium: off (shader bevels/sills only)
+        2 => 240f,   // Ultra: 240m + 3D mullions/transoms
+        _ => 140f    // High (GTX 1070 default): 140m sills/lintels/jambs/belts/plinths
+    };
+
+    public void ApplyGraphicsSettings(GraphicsSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        int nextTier = Math.Clamp((int)settings.TerrainQuality, 0, 2);
+        bool tierChanged = nextTier != _qualityTier;
+        _qualityTier = nextTier;
+
+        if (_intactMaterial is not null)
+        {
+            ApplyQualityParams(_intactMaterial);
+        }
+        if (_lod2Material is not null)
+        {
+            ApplyQualityParams(_lod2Material);
+        }
+        for (int i = 0; i < _tiles.Count; i++)
+        {
+            var t = _tiles[i];
+            if (t.TileMaterial is { } mat)
+            {
+                ApplyQualityParams(mat);
+            }
+            if (tierChanged)
+            {
+                if (_qualityTier == 0)
+                {
+                    if (t.ArticulationInstance is not null && t.ArticulationInstance.Visible)
+                    {
+                        t.ArticulationInstance.Visible = false;
+                    }
+                }
+                else
+                {
+                    t.HasArticulationBuilt = false;
+                }
+            }
+        }
+    }
 
     public void Sync(MatchState state, Vector3 camPos)
     {
@@ -223,15 +278,21 @@ public partial class WorldCityRenderer : Node3D
             GD.PushWarning($"WorldCityRenderer: Valere wall PBR unavailable ({valereErr}); using neutral fallback.");
         }
 
+        _buildingPbrAssets = BuildingPbrLibrary.LoadOrFallback();
+
         _intactMaterial = new ShaderMaterial { Shader = _intactShader };
         _intactMaterial.SetShaderParameter("is_lod2", false);
         ApplyDemParams(_intactMaterial);
         ApplyValereWallParams(_intactMaterial);
+        ApplyBuildingPbrParams(_intactMaterial);
+        ApplyQualityParams(_intactMaterial);
 
         _lod2Material = new ShaderMaterial { Shader = _intactShader };
         _lod2Material.SetShaderParameter("is_lod2", true);
         ApplyDemParams(_lod2Material);
         ApplyValereWallParams(_lod2Material);
+        ApplyBuildingPbrParams(_lod2Material);
+        ApplyQualityParams(_lod2Material);
     }
 
     private void ApplyValereWallParams(ShaderMaterial mat)
@@ -242,6 +303,26 @@ public partial class WorldCityRenderer : Node3D
         mat.SetShaderParameter("valere_orm_tex", hasValere ? _valereAssets!.OrmTex : _neutralOrmTex!);
         mat.SetShaderParameter("valere_height_joint_tex", hasValere ? _valereAssets!.HeightJointTex : _neutralWhiteTex!);
         mat.SetShaderParameter("has_valere_tex", hasValere ? 1f : 0f);
+    }
+
+    private void ApplyBuildingPbrParams(ShaderMaterial mat)
+    {
+        if (_buildingPbrAssets is null)
+        {
+            mat.SetShaderParameter("has_pbr_array", 0f);
+            return;
+        }
+        mat.SetShaderParameter("pbr_albedo_tex", _buildingPbrAssets.AlbedoArray);
+        mat.SetShaderParameter("pbr_normal_tex", _buildingPbrAssets.NormalArray);
+        mat.SetShaderParameter("pbr_ormh_tex", _buildingPbrAssets.OrmhArray);
+        mat.SetShaderParameter("pbr_layer_means", _buildingPbrAssets.LayerMeanLinearRgb);
+        mat.SetShaderParameter("pbr_layer_scales", _buildingPbrAssets.LayerWorldScales);
+        mat.SetShaderParameter("has_pbr_array", 1f);
+    }
+
+    private void ApplyQualityParams(ShaderMaterial mat)
+    {
+        mat.SetShaderParameter("building_quality_tier", (float)_qualityTier);
     }
 
     private void SyncInternal(SionMapData sionMap, SionCityDestructionState? destruction, Vector3 camPos)
@@ -267,11 +348,17 @@ public partial class WorldCityRenderer : Node3D
                     t.HasCollapsedZones = false;
                 }
                 t.SyncedDamageVer = -1;
+                t.HasArticulationBuilt = false;
+                t.ArticulationRenderVer = -1;
                 t.UsingNearMaterial = false;
                 t.Instance.MaterialOverride = _intactMaterial;
                 if (t.PatchInstance is not null)
                 {
                     t.PatchInstance.MaterialOverride = _intactMaterial;
+                }
+                if (t.ArticulationInstance is not null)
+                {
+                    t.ArticulationInstance.MaterialOverride = _intactMaterial;
                 }
             }
         }
@@ -279,6 +366,8 @@ public partial class WorldCityRenderer : Node3D
         const float lod1Sq = Lod1DistanceM * Lod1DistanceM;
         const float cullSq = CullDistanceM * CullDistanceM;
         const float shadowSq = ShadowDistanceM * ShadowDistanceM;
+        float artDist = ArticulationDistanceM;
+        float artSq = artDist * artDist;
 
         Vector2 camFwdXz = new(0f, 1f);
         bool useCamCone = false;
@@ -300,6 +389,7 @@ public partial class WorldCityRenderer : Node3D
 
         int lod1Count = 0;
         int lod2Count = 0;
+        int artCount = 0;
         int culledCount = 0;
 
         var catalog = sionMap.CityCatalog!;
@@ -333,6 +423,10 @@ public partial class WorldCityRenderer : Node3D
                 if (t.PatchInstance is not null && t.PatchInstance.Visible)
                 {
                     t.PatchInstance.Visible = false;
+                }
+                if (t.ArticulationInstance is not null && t.ArticulationInstance.Visible)
+                {
+                    t.ArticulationInstance.Visible = false;
                 }
                 culledCount++;
                 continue;
@@ -379,6 +473,10 @@ public partial class WorldCityRenderer : Node3D
                     {
                         t.PatchInstance.Visible = false;
                     }
+                    if (t.ArticulationInstance is not null && t.ArticulationInstance.Visible)
+                    {
+                        t.ArticulationInstance.Visible = false;
+                    }
                     continue;
                 }
 
@@ -412,12 +510,48 @@ public partial class WorldCityRenderer : Node3D
                         t.PatchInstance.MaterialOverride = t.Instance.MaterialOverride;
                     }
                 }
+
+                bool wantArticulation = artDist > 1f && d2 <= artSq && !rearCulled;
+                if (wantArticulation)
+                {
+                    if (!t.HasArticulationBuilt || t.ArticulationRenderVer != curRenderVer || t.ArticulationQualityTier != _qualityTier)
+                    {
+                        BuildTileArticulationMesh(sionMap, catalog, t, destruction, includeMullions: _qualityTier >= 2);
+                        t.HasArticulationBuilt = true;
+                        t.ArticulationRenderVer = curRenderVer;
+                        t.ArticulationQualityTier = _qualityTier;
+                    }
+                    if (t.ArticulationInstance is not null)
+                    {
+                        bool showArt = t.ArticulationMesh is not null && t.ArticulationMesh.GetSurfaceCount() > 0;
+                        if (t.ArticulationInstance.Visible != showArt)
+                        {
+                            t.ArticulationInstance.Visible = showArt;
+                        }
+                        if (showArt)
+                        {
+                            if (!ReferenceEquals(t.ArticulationInstance.MaterialOverride, t.Instance.MaterialOverride))
+                            {
+                                t.ArticulationInstance.MaterialOverride = t.Instance.MaterialOverride;
+                            }
+                            artCount++;
+                        }
+                    }
+                }
+                else if (t.ArticulationInstance is not null && t.ArticulationInstance.Visible)
+                {
+                    t.ArticulationInstance.Visible = false;
+                }
             }
             else
             {
                 if (t.PatchInstance is not null && t.PatchInstance.Visible)
                 {
                     t.PatchInstance.Visible = false;
+                }
+                if (t.ArticulationInstance is not null && t.ArticulationInstance.Visible)
+                {
+                    t.ArticulationInstance.Visible = false;
                 }
                 t.Lod2Mesh ??= LoadMergedLod2Glb(t.Lod2Path);
                 if (t.Lod2Mesh.GetSurfaceCount() == 0)
@@ -454,10 +588,15 @@ public partial class WorldCityRenderer : Node3D
             {
                 t.PatchInstance.CastShadow = desiredShadow;
             }
+            if (t.ArticulationInstance is not null && t.ArticulationInstance.CastShadow != desiredShadow)
+            {
+                t.ArticulationInstance.CastShadow = desiredShadow;
+            }
         }
 
         ActiveLod1TileCount = lod1Count;
         ActiveLod2TileCount = lod2Count;
+        ActiveArticulationTileCount = artCount;
         CulledTileCount = culledCount;
     }
 
@@ -579,6 +718,8 @@ public partial class WorldCityRenderer : Node3D
             t.TileMaterial.SetShaderParameter("is_lod2", false);
             ApplyDemParams(t.TileMaterial);
             ApplyValereWallParams(t.TileMaterial);
+            ApplyBuildingPbrParams(t.TileMaterial);
+            ApplyQualityParams(t.TileMaterial);
         }
 
         t.DamageImg.Fill(new Color(0f, 0f, 0f, 1f));
@@ -611,6 +752,10 @@ public partial class WorldCityRenderer : Node3D
         if (t.PatchInstance is not null)
         {
             t.PatchInstance.MaterialOverride = t.TileMaterial;
+        }
+        if (t.ArticulationInstance is not null)
+        {
+            t.ArticulationInstance.MaterialOverride = t.TileMaterial;
         }
     }
 
@@ -1687,11 +1832,427 @@ public partial class WorldCityRenderer : Node3D
             {
                 t.PatchInstance.QueueFree();
             }
+            if (t.ArticulationInstance is not null && IsInstanceValid(t.ArticulationInstance))
+            {
+                t.ArticulationInstance.QueueFree();
+            }
         }
         _tiles.Clear();
         IsBuilt = false;
         ActiveLod1TileCount = 0;
         ActiveLod2TileCount = 0;
+        ActiveArticulationTileCount = 0;
         CulledTileCount = 0;
+    }
+
+    /// <summary>
+    /// Cut 19b-1: Runtime close-LOD 3D Facade Articulation (projecting stone sills, lintels,
+    /// jamb reveals, story stringcourse belts, plinth water-table caps, and Ultra mullions/transoms).
+    /// Derived 1:1 from <see cref="ConstructiveGeometryKernel.GetWindowAperturesForSegment"/>
+    /// with zero disk bytes, zero Box3D bodies, and strict breach/collapse cell culling.
+    /// </summary>
+    private void BuildTileArticulationMesh(
+        SionMapData sionMap,
+        SionCityCatalog catalog,
+        CityTileEntry entry,
+        SionCityDestructionState? destruction,
+        bool includeMullions)
+    {
+        if (!catalog.TryGetTileGeometry(entry.Tx, entry.Tz, out var tile) || tile is null)
+        {
+            ClearTileArticulationMesh(entry);
+            return;
+        }
+
+        var pos = new List<Vector3>(2048);
+        var norm = new List<Vector3>(2048);
+        var uv = new List<Vector2>(2048);
+        var col = new List<Color>(2048);
+        var idx = new List<int>(4096);
+        Span<WindowApertureSpec> apertures = stackalloc WindowApertureSpec[64];
+
+        for (int bi = 0; bi < tile.Buildings.Length; bi++)
+        {
+            ref readonly var bh = ref tile.Buildings[bi];
+            ushort buildingId = bh.BuildingId;
+            var bm = catalog.Buildings[buildingId];
+            bool urbanArticulatedBldg =
+                bm.MicroZone != CgaMicroZone.Fortress &&
+                bm.MicroZone != CgaMicroZone.Clavau &&
+                bm.MicroZone != CgaMicroZone.Ronquoz &&
+                bm.ArchStyle != CgaArchStyle.Industrial &&
+                bm.ArchStyle != CgaArchStyle.Fortress;
+            if (!urbanArticulatedBldg)
+            {
+                continue;
+            }
+
+            ulong collapsedMask = destruction is not null ? destruction.GetCollapsedMask(buildingId) : 0UL;
+            var zones = catalog.GetZonesForBuilding(buildingId);
+            var topo = catalog.GetConstructiveTopology(buildingId);
+            bool bldgHasDecomp = destruction is not null && destruction.HasBuildingDecomposedCells(buildingId);
+            float slotA = Math.Clamp((int)bh.LocalSlot, 0, 63) / 255f;
+
+            for (int z = 0; z < bh.ZoneCount && z < zones.Length; z++)
+            {
+                if ((collapsedMask & (1UL << z)) != 0UL)
+                {
+                    continue;
+                }
+                ref readonly var zm = ref zones[z];
+                if (zm.Kind != CgaZoneKind.WallBay ||
+                    zm.HasWindowOpenings ||
+                    zm.MaterialClass == CgaMaterialClass.Concrete ||
+                    zm.MaterialClass == CgaMaterialClass.Steel ||
+                    zm.MaterialClass == CgaMaterialClass.FortressStone)
+                {
+                    continue;
+                }
+                if (!catalog.TryGetConstructiveZoneData(buildingId, z, out var zData) || zData.Segments.Length == 0)
+                {
+                    continue;
+                }
+
+                float zoneR = Math.Clamp(z, 0, 63) / 255f;
+                var sillCol = new Color(zoneR, 10f / 255f, 0.92f, slotA);   // PAL_STONE_TRIM = 10
+                var lintelCol = new Color(zoneR, 10f / 255f, 0.90f, slotA); // PAL_STONE_TRIM = 10
+                var jambCol = new Color(zoneR, 10f / 255f, 0.85f, slotA);   // PAL_STONE_TRIM = 10
+                var beltCol = new Color(zoneR, 10f / 255f, 0.88f, slotA);   // PAL_STONE_TRIM = 10
+                var plinthCol = new Color(zoneR, 10f / 255f, 0.82f, slotA); // PAL_STONE_TRIM = 10
+                var mullionCol = new Color(zoneR, 14f / 255f, 0.88f, slotA); // PAL_SHUTTER_BROWN = 14 (weathered wood)
+
+                bool zoneDecomp = bldgHasDecomp && destruction!.HasZoneDecomposedCells(buildingId, (byte)z);
+                for (int si = 0; si < zData.Segments.Length; si++)
+                {
+                    WallBaySegment seg = zData.Segments[si];
+                    float spanU = seg.UMax - seg.UMin;
+                    float spanY = seg.YTop - seg.YBot;
+                    if (spanU < 1.6f || spanY < 1.8f)
+                    {
+                        continue;
+                    }
+
+                    var prof = catalog.ConstructiveProfiles[zData.ProfileIndices[si]];
+                    bool hasWinOvr = topo.TryGetWinOverride((byte)z, (byte)si, out var winOvr);
+                    if (!hasWinOvr && prof.ProcWinCols == 0)
+                    {
+                        continue;
+                    }
+
+                    bool segDecomp = zoneDecomp && destruction!.HasSegmentDecomposedCells(buildingId, (byte)z, (byte)si);
+                    var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr);
+
+                    float midU = 0.5f * (seg.UMin + seg.UMax);
+                    var midWorld = seg.LocalToWorld(midU, seg.YBot, 0f);
+                    float bldgTerrainY = SampleSionBaseDemY(sionMap, midWorld.X, midWorld.Z, seg.YBot);
+
+                    bool IsSpanIntact(float u0, float u1, float y0, float y1)
+                    {
+                        if (!segDecomp)
+                        {
+                            return true;
+                        }
+                        if (u0 < seg.UMin + ConstructiveKitCatalog.CornerQuoinSpanM &&
+                            zData.HasAnyActiveQuoinMin(si, destruction!, buildingId, y0, y1))
+                        {
+                            return false;
+                        }
+                        if (u1 > seg.UMax - ConstructiveKitCatalog.CornerQuoinSpanM &&
+                            zData.HasAnyActiveQuoinMax(si, destruction!, buildingId, y0, y1))
+                        {
+                            return false;
+                        }
+                        short cuMin = grid.UToCell(u0 + 0.01f);
+                        short cuMax = grid.UToCell(u1 - 0.01f);
+                        short cvMin = grid.YToCell(y0 + 0.01f);
+                        short cvMax = grid.YToCell(y1 - 0.01f);
+                        for (short cv = cvMin; cv <= cvMax; cv++)
+                        {
+                            for (short cu = cuMin; cu <= cuMax; cu++)
+                            {
+                                if (IsCellDecomposed(destruction!, buildingId, (byte)z, (byte)si, cu, cv))
+                                {
+                                    return false;
+                                }
+                            }
+                        }
+                        return true;
+                    }
+
+                    // 1. Projecting Window Trim (Sills, Lintels, Jamb Reveals, optional Ultra Mullions/Transoms)
+                    int nWin = ConstructiveGeometryKernel.GetWindowAperturesForSegment(
+                        in seg, in prof, hasWinOvr, in winOvr, apertures, bldgTerrainY);
+                    for (int wi = 0; wi < nWin; wi++)
+                    {
+                        ref readonly var ap = ref apertures[wi];
+                        float wu0 = ap.U0;
+                        float wu1 = ap.U1;
+                        float wv0 = ap.Y0;
+                        float wv1 = ap.Y1;
+                        float sillY0 = ap.SillY0;
+                        float lintelY1 = ap.LintelY1;
+
+                        float trimU0 = MathF.Max(seg.UMin + 0.02f, wu0 - 0.08f);
+                        float trimU1 = MathF.Min(seg.UMax - 0.02f, wu1 + 0.08f);
+                        if (!IsSpanIntact(trimU0, trimU1, sillY0, lintelY1))
+                        {
+                            continue;
+                        }
+
+                        // Projecting sill (skip if right at ground plinth level)
+                        if (wv0 - sillY0 >= 0.04f && (wv0 - bldgTerrainY) >= 0.92f)
+                        {
+                            float sU0 = MathF.Max(seg.UMin + 0.02f, wu0 - 0.07f);
+                            float sU1 = MathF.Min(seg.UMax - 0.02f, wu1 + 0.07f);
+                            AddArticulationBox(in seg, sU0, sU1, sillY0, wv0, -0.015f, 0.095f, sillCol, pos, norm, uv, col, idx);
+                        }
+
+                        // Projecting lintel
+                        if (lintelY1 - wv1 >= 0.04f)
+                        {
+                            AddArticulationBox(in seg, trimU0, trimU1, wv1, lintelY1, -0.015f, 0.075f, lintelCol, pos, norm, uv, col, idx);
+                        }
+
+                        // Left & Right Jamb Reveals
+                        float lj0 = MathF.Max(seg.UMin + 0.02f, wu0 - 0.075f);
+                        if (wu0 - lj0 >= 0.025f)
+                        {
+                            AddArticulationBox(in seg, lj0, wu0, wv0, wv1, -0.015f, 0.055f, jambCol, pos, norm, uv, col, idx);
+                        }
+                        float rj1 = MathF.Min(seg.UMax - 0.02f, wu1 + 0.075f);
+                        if (rj1 - wu1 >= 0.025f)
+                        {
+                            AddArticulationBox(in seg, wu1, rj1, wv0, wv1, -0.015f, 0.055f, jambCol, pos, norm, uv, col, idx);
+                        }
+
+                        // Ultra tier: crisp 3D center mullion & transom crossbars
+                        if (includeMullions && (wu1 - wu0) >= 0.55f && (wv1 - wv0) >= 0.70f)
+                        {
+                            float uMid = 0.5f * (wu0 + wu1);
+                            AddArticulationBox(in seg, uMid - 0.02f, uMid + 0.02f, wv0, wv1, -0.01f, 0.025f, mullionCol, pos, norm, uv, col, idx);
+                            float yTransom = wv0 + 0.66f * (wv1 - wv0);
+                            AddArticulationBox(in seg, wu0, wu1, yTransom - 0.02f, yTransom + 0.02f, -0.01f, 0.025f, mullionCol, pos, norm, uv, col, idx);
+                        }
+                    }
+
+                    // 2. Horizontal Story Stringcourse Belts & Ground Plinth Water-Table Cap (spanU >= 2.0m)
+                    if (spanU >= 2.0f)
+                    {
+                        float beltU0 = seg.UMin + 0.02f;
+                        float beltU1 = seg.UMax - 0.02f;
+
+                        void EmitHorizontalBand(float y0, float y1, float dOut, Color bandCol)
+                        {
+                            if (!segDecomp)
+                            {
+                                AddArticulationBox(in seg, beltU0, beltU1, y0, y1, -0.015f, dOut, bandCol, pos, norm, uv, col, idx);
+                                return;
+                            }
+                            grid.GetCellRange(in seg, out short minCu, out short maxCu, out _, out _);
+                            for (short cu = minCu; cu <= maxCu; cu++)
+                            {
+                                grid.GetCellBoundsU(cu, out float cu0, out float cu1);
+                                float s0 = MathF.Max(beltU0, cu0);
+                                float s1 = MathF.Min(beltU1, cu1);
+                                if (s1 - s0 >= 0.15f && IsSpanIntact(s0, s1, y0, y1))
+                                {
+                                    AddArticulationBox(in seg, s0, s1, y0, y1, -0.015f, dOut, bandCol, pos, norm, uv, col, idx);
+                                }
+                            }
+                        }
+
+                        // Story stringcourse belts at each floor line (sv >= 1, 3.1m intervals)
+                        const float StoryH = SegmentCellGrid.ProceduralStoryHeightM;
+                        int nStories = (int)MathF.Floor((spanY + 0.15f) / StoryH);
+                        for (int sv = 1; sv < nStories; sv++)
+                        {
+                            float sy0 = seg.YBot + sv * StoryH;
+                            float sy1 = sy0 + 0.12f;
+                            if (sy0 > bldgTerrainY + 1.25f && sy1 < seg.YTop - 0.25f)
+                            {
+                                EmitHorizontalBand(sy0, sy1, 0.070f, beltCol);
+                            }
+                        }
+
+                        // Ground plinth water-table cap flush at top of h_local < 0.78m plinth band
+                        // (capped below the lowest window sill/aperture so it never crosses ground-floor glass)
+                        float plY0 = bldgTerrainY + 0.62f;
+                        float plY1 = bldgTerrainY + 0.75f;
+                        for (int wi = 0; wi < nWin; wi++)
+                        {
+                            float apBot = apertures[wi].Y0 - 0.02f;
+                            if (apBot > seg.YBot + 0.25f && apBot < plY1)
+                            {
+                                plY1 = apBot;
+                            }
+                        }
+                        if (plY1 - plY0 >= 0.06f && plY0 >= seg.YBot + 0.04f && plY1 <= seg.YTop - 0.35f)
+                        {
+                            EmitHorizontalBand(plY0, plY1, 0.085f, plinthCol);
+                        }
+                    }
+                }
+            }
+        }
+
+        if (pos.Count == 0 || idx.Count == 0)
+        {
+            ClearTileArticulationMesh(entry);
+            return;
+        }
+
+        entry.ArticulationMesh ??= new ArrayMesh();
+        entry.ArticulationMesh.ClearSurfaces();
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Vertex] = pos.ToArray();
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Normal] = norm.ToArray();
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV] = uv.ToArray();
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Color] = col.ToArray();
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Index] = idx.ToArray();
+        entry.ArticulationMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, _reusableSurfaceArrays);
+        for (int s = 0; s < _reusableSurfaceArrays.Count; s++)
+        {
+            _reusableSurfaceArrays[s] = default;
+        }
+
+        if (entry.ArticulationInstance is null)
+        {
+            entry.ArticulationInstance = new MeshInstance3D
+            {
+                Name = $"CityTileArticulation_{entry.Tx}_{entry.Tz}",
+                Mesh = entry.ArticulationMesh,
+                MaterialOverride = entry.Instance.MaterialOverride,
+                CastShadow = entry.Instance.CastShadow,
+                Visible = true
+            };
+            AddChild(entry.ArticulationInstance);
+        }
+        else
+        {
+            entry.ArticulationInstance.Mesh = entry.ArticulationMesh;
+            entry.ArticulationInstance.MaterialOverride = entry.Instance.MaterialOverride;
+            entry.ArticulationInstance.CastShadow = entry.Instance.CastShadow;
+        }
+    }
+
+    private static void ClearTileArticulationMesh(CityTileEntry entry)
+    {
+        if (entry.ArticulationMesh is not null)
+        {
+            entry.ArticulationMesh.ClearSurfaces();
+        }
+        if (entry.ArticulationInstance is not null)
+        {
+            entry.ArticulationInstance.Visible = false;
+        }
+    }
+
+    private static float SampleSionBaseDemY(SionMapData sionMap, float wx, float wz, float fallbackY)
+    {
+        var dem = sionMap.BaseDem;
+        int res = sionMap.Metadata.GridRes;
+        float size = sionMap.Metadata.SizeMeters;
+        if (dem is null || dem.Length < res * res || res <= 1 || size <= 1f)
+        {
+            return fallbackY;
+        }
+        float half = size * 0.5f;
+        float step = size / (res - 1);
+        float fx = Math.Clamp((wx + half) / step, 0f, res - 1.0001f);
+        float fz = Math.Clamp((wz + half) / step, 0f, res - 1.0001f);
+        int x0 = (int)MathF.Floor(fx);
+        int z0 = (int)MathF.Floor(fz);
+        int x1 = Math.Min(x0 + 1, res - 1);
+        int z1 = Math.Min(z0 + 1, res - 1);
+        float tx = fx - x0;
+        float tz = fz - z0;
+        float minY = sionMap.BaseDemMinY;
+        float scale = sionMap.BaseDemScale;
+        float h00 = minY + dem[z0 * res + x0] * scale;
+        float h10 = minY + dem[z0 * res + x1] * scale;
+        float h01 = minY + dem[z1 * res + x0] * scale;
+        float h11 = minY + dem[z1 * res + x1] * scale;
+        return (h00 * (1f - tx) + h10 * tx) * (1f - tz) + (h01 * (1f - tx) + h11 * tx) * tz;
+    }
+
+    private static bool IsCellDecomposed(
+        SionCityDestructionState destruction,
+        ushort buildingId,
+        byte zoneIndex,
+        byte segIndex,
+        short cu,
+        short cv)
+    {
+        var wallKey = new WallCellKey(buildingId, zoneIndex, segIndex, cu, cv);
+        if (destruction.TryGetWallCellState(in wallKey, out _))
+        {
+            return true;
+        }
+        var winKey = new WallCellKey(buildingId, zoneIndex, segIndex, cu, cv, (byte)ConstructiveMemberKind.FramedWindowUnit);
+        return destruction.TryGetWallCellState(in winKey, out _);
+    }
+
+    /// <summary>
+    /// Emits a 5-face (front, top, bottom, right, left; back hidden in wall) projecting
+    /// architectural trim box in WallBaySegment local coordinates with exact Godot CW front-face winding.
+    /// </summary>
+    private static void AddArticulationBox(
+        in WallBaySegment seg,
+        float u0,
+        float u1,
+        float y0,
+        float y1,
+        float d0,
+        float d1,
+        Color color,
+        List<Vector3> outPos,
+        List<Vector3> outNorm,
+        List<Vector2> outUv,
+        List<Color> outCol,
+        List<int> outIdx)
+    {
+        if (u1 - u0 < 0.01f || y1 - y0 < 0.01f || d1 - d0 < 0.005f)
+        {
+            return;
+        }
+
+        static Vector3 ToGd(System.Numerics.Vector3 v) => new(v.X, v.Y, v.Z);
+        var p000 = ToGd(seg.LocalToWorld(u0, y0, d0));
+        var p100 = ToGd(seg.LocalToWorld(u1, y0, d0));
+        var p110 = ToGd(seg.LocalToWorld(u1, y1, d0));
+        var p010 = ToGd(seg.LocalToWorld(u0, y1, d0));
+        var p001 = ToGd(seg.LocalToWorld(u0, y0, d1));
+        var p101 = ToGd(seg.LocalToWorld(u1, y0, d1));
+        var p111 = ToGd(seg.LocalToWorld(u1, y1, d1));
+        var p011 = ToGd(seg.LocalToWorld(u0, y1, d1));
+
+        var nOut = new Vector3(seg.N_Out.X, seg.N_Out.Y, seg.N_Out.Z);
+        var tU = new Vector3(seg.T_U.X, seg.T_U.Y, seg.T_U.Z);
+        var nUp = Vector3.Up;
+        var nDown = Vector3.Down;
+        var nLeft = -tU;
+
+        static void EmitQuad(
+            Vector3 q0, Vector3 q1, Vector3 q2, Vector3 q3, Vector3 n, Color c,
+            List<Vector3> op, List<Vector3> on, List<Vector2> ou, List<Color> oc, List<int> oi)
+        {
+            int b = op.Count;
+            op.Add(q0); op.Add(q1); op.Add(q2); op.Add(q3);
+            on.Add(n); on.Add(n); on.Add(n); on.Add(n);
+            ou.Add(new Vector2(0f, 0f)); ou.Add(new Vector2(1f, 0f)); ou.Add(new Vector2(1f, 1f)); ou.Add(new Vector2(0f, 1f));
+            oc.Add(c); oc.Add(c); oc.Add(c); oc.Add(c);
+            oi.Add(b); oi.Add(b + 2); oi.Add(b + 1);
+            oi.Add(b); oi.Add(b + 3); oi.Add(b + 2);
+        }
+
+        // Front (+N_Out)
+        EmitQuad(p001, p101, p111, p011, nOut, color, outPos, outNorm, outUv, outCol, outIdx);
+        // Top (+Up)
+        EmitQuad(p011, p111, p110, p010, nUp, color, outPos, outNorm, outUv, outCol, outIdx);
+        // Bottom (-Up)
+        EmitQuad(p000, p100, p101, p001, nDown, color, outPos, outNorm, outUv, outCol, outIdx);
+        // Right (+T_U)
+        EmitQuad(p101, p100, p110, p111, tU, color, outPos, outNorm, outUv, outCol, outIdx);
+        // Left (-T_U)
+        EmitQuad(p000, p001, p011, p010, nLeft, color, outPos, outNorm, outUv, outCol, outIdx);
     }
 }
