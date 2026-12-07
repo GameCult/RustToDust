@@ -39,6 +39,8 @@ public partial class FoliageRenderer : Node3D
         public ArrayMesh SnappedStump = null!;
         public ArrayMesh CharredSkeleton = null!;
         public QuadMesh ImpostorQuad = null!;
+        public ShaderMaterial BarkMaterial = null!;
+        public ShaderMaterial LeafMaterial = null!;
 
         public BucketState BucketLod0 = null!;
         public BucketState? BucketLod1;
@@ -93,6 +95,16 @@ public partial class FoliageRenderer : Node3D
 
     public override void _Ready()
     {
+        InitArchetypeLookup();
+    }
+
+    private void InitArchetypeLookup()
+    {
+        if (_lookupInitialized)
+        {
+            return;
+        }
+        _lookupInitialized = true;
         for (int s = 0; s < 10; s++)
         {
             for (int v = 0; v < 3; v++)
@@ -100,6 +112,54 @@ public partial class FoliageRenderer : Node3D
                 _archetypeLookup[s, v] = -1;
             }
         }
+    }
+
+    private bool _lookupInitialized;
+
+    public bool TryGetToppleVisual(
+        byte species,
+        byte variant,
+        out ArrayMesh mesh,
+        out ShaderMaterial barkMaterial,
+        out ShaderMaterial leafMaterial,
+        out float canonicalHeightM,
+        out int resolvedVariant,
+        string? sionDir = null)
+    {
+        InitArchetypeLookup();
+        if (!_assetsLoaded && !string.IsNullOrWhiteSpace(sionDir))
+        {
+            EnsureAssetsLoaded(sionDir);
+        }
+        if (!_assetsLoaded || _archetypes.Count == 0)
+        {
+            mesh = null!;
+            barkMaterial = null!;
+            leafMaterial = null!;
+            canonicalHeightM = 15f;
+            resolvedVariant = 0;
+            return false;
+        }
+
+        int sp = Math.Clamp((int)species, 0, 9);
+        int vr = Math.Clamp((int)variant, 0, 2);
+        int archIdx = _archetypeLookup[sp, vr];
+        if (archIdx < 0)
+        {
+            archIdx = _archetypeLookup[sp, 0];
+        }
+        if (archIdx < 0)
+        {
+            archIdx = 0;
+        }
+
+        var arch = _archetypes[archIdx];
+        mesh = arch.Lod1;
+        barkMaterial = arch.BarkMaterial;
+        leafMaterial = arch.LeafMaterial;
+        canonicalHeightM = arch.CanonicalHeightM;
+        resolvedVariant = arch.Variant;
+        return mesh is not null;
     }
 
     public void Invalidate()
@@ -228,6 +288,7 @@ public partial class FoliageRenderer : Node3D
 
     private void EnsureAssetsLoaded(string sionDir)
     {
+        InitArchetypeLookup();
         if (_assetsLoadAttempted)
         {
             return;
@@ -349,7 +410,9 @@ public partial class FoliageRenderer : Node3D
                 Lod2 = meshes.Value.Lod2,
                 SnappedStump = meshes.Value.SnappedStump,
                 CharredSkeleton = meshes.Value.CharredSkeleton,
-                ImpostorQuad = impQuad
+                ImpostorQuad = impQuad,
+                BarkMaterial = barkMat,
+                LeafMaterial = leafMat
             };
 
             arch.BucketLod0 = CreateBucket($"{slug}_LOD0", arch.Lod0, castShadows: true, visibilityEndM: Lod0MaxDistanceM + 8f);

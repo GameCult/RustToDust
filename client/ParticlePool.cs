@@ -308,7 +308,7 @@ public partial class ParticlePool : Node3D
         _gpuSparks?.EmitThermalPoolEmber(pos, radius, accentCol);
     }
 
-    public void EmitTreeImpactBurst(Vector3 canopyPos, float treeHeightM, bool isChar, Vector3 camPos, bool hasCam)
+    public void EmitTreeImpactBurst(Vector3 canopyPos, float treeHeightM, bool isChar, Vector3 camPos, bool hasCam, bool isCrackOnly = false)
     {
         EnsureInitialized();
         if (hasCam && canopyPos.DistanceSquaredTo(camPos) > 260f * 260f)
@@ -320,6 +320,17 @@ public partial class ParticlePool : Node3D
         {
             _gpuSparks?.EmitEmberBurst(canopyPos, 24, new Color(4.0f, 1.4f, 0.25f, 0.92f), 3.6f, 0.036f);
             _volumetrics?.EmitDamageSmokePlume(canopyPos, 0.35f);
+        }
+        else if (isCrackOnly)
+        {
+            _gpuSparks?.EmitDustMotes(canopyPos, Vector3.Up, 18, new Color(0.28f, 0.44f, 0.16f, 0.85f), 4.2f, 0.060f);
+            _gpuSparks?.EmitDustMotes(
+                canopyPos - Vector3.Up * (treeHeightM * 0.30f),
+                Vector3.Up,
+                8,
+                new Color(0.54f, 0.40f, 0.24f, 0.80f),
+                3.4f,
+                0.045f);
         }
         else
         {

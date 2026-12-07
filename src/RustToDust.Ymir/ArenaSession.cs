@@ -916,6 +916,7 @@ namespace RustToDust.Ymir
 
                 EnsureActivePhysicsTilesAndFlush();
                 ApplyPhysicsDrives();
+                PreStepVehicleTreeTrampleSweep();
                 _world.Step(FixedDt, subSteps);
                 PostStepWalkers();
                 SyncBodiesFromWorld();
@@ -941,6 +942,7 @@ namespace RustToDust.Ymir
             long t2 = Stopwatch.GetTimestamp();
             EnsureActivePhysicsTilesAndFlush();
             ApplyPhysicsDrives();
+            PreStepVehicleTreeTrampleSweep();
             long t3 = Stopwatch.GetTimestamp();
             _world.Step(FixedDt, subSteps);
             PostStepWalkers();
@@ -1921,6 +1923,98 @@ namespace RustToDust.Ymir
             view.TorqueZ[lane] = torque.Z;
         }
 
+        private void PreStepVehicleTreeTrampleSweep()
+        {
+            if (State.SionTrees is not { } trees || trees.Catalog.Count == 0)
+            {
+                return;
+            }
+
+            bool anySnapped = false;
+
+            for (int i = 0; i < State.Contenders.Count; i++)
+            {
+                var c = State.Contenders[i];
+                if (!c.IsGroundedActive || c.Grid.Spec.IsVtol || c.TouchdownOnRoof ||
+                    !_contenderBodies.TryGetValue(c.Id, out var handle))
+                {
+                    continue;
+                }
+                if (SweepEntityTreeTrample(handle, c.Grid.Spec, trees))
+                {
+                    anySnapped = true;
+                }
+            }
+
+            for (int i = 0; i < State.Spectators.Spectators.Count; i++)
+            {
+                var s = State.Spectators.Spectators[i];
+                if (!s.Alive || s.Grid.Spec.IsVtol ||
+                    _sleepingSpectatorWalkers.Contains(s.Id) ||
+                    !_spectatorBodies.TryGetValue(s.Id, out var handle))
+                {
+                    continue;
+                }
+                if (SweepEntityTreeTrample(handle, s.Grid.Spec, trees))
+                {
+                    anySnapped = true;
+                }
+            }
+
+            if (anySnapped)
+            {
+                if (_world.FreeBodySlots < 16)
+                {
+                    _tileSync.EvictExcessDistantTilesIfLowSlots(_world, minFreeSlots: 32, maxEvict: 4);
+                }
+                _tileSync.FlushDirtyTreeTiles(_world, trees, maxTilesPerTick: 8);
+            }
+        }
+
+        private bool SweepEntityTreeTrample(Box3DSoaBodyHandle handle, ChassisSpec spec, SionTreeDestructionState trees)
+        {
+            var view = _world.View;
+            int lane = handle.Lane;
+            float px = view.PositionX[lane];
+            float py = view.PositionY[lane];
+            float pz = view.PositionZ[lane];
+            float groundY = State.Terrain.SampleHeight(px, pz);
+            if (py - spec.HalfHeight > groundY + 3.5f)
+            {
+                return false;
+            }
+
+            float vx = view.VelocityX[lane];
+            float vz = view.VelocityZ[lane];
+            float wRad;
+            if (spec.IsWalker)
+            {
+                WalkerLocomotion.GetWalkerCapsuleParams(spec, out float capR, out _);
+                wRad = capR + 0.15f;
+            }
+            else
+            {
+                wRad = MathF.Max(spec.HalfWidth, spec.HalfLength);
+            }
+
+            _treeEventsScratch.Clear();
+            var res = trees.ApplyWalkerTrample(
+                px, pz, wRad, spec.MassKg, vx, vz, FixedDt,
+                _treeEventsScratch, State.Time);
+            if (_treeEventsScratch.Count > 0)
+            {
+                EmitTreeStateEvents(_treeEventsScratch);
+            }
+            if (res.SnappedCount > 0)
+            {
+                _world.SetBodyMotion(
+                    handle,
+                    linearVelocity: (vx * res.SpeedRetention, view.VelocityY[lane], vz * res.SpeedRetention));
+                return true;
+            }
+            return false;
+        }
+
         private void ApplyPhysicsDrives()
         {
             var view = _world.View;
@@ -2807,18 +2901,6 @@ namespace RustToDust.Ymir
                         State.Terrain.StampTrack(c.X, c.Z, c.Yaw, c.Grid.Spec.HalfWidth * 1.4f, 2.5f);
                     }
                 }
-                if (State.SionTrees is { } trees &&
-                    c.Grid.Spec.MassKg >= SionTreeDestructionState.HeavyWalkerMinMassKg &&
-                    !c.TouchdownOnRoof &&
-                    c.Y - c.Grid.Spec.HalfHeight <= groundY + 3.5f)
-                {
-                    _treeEventsScratch.Clear();
-                    float wRad = MathF.Max(c.Grid.Spec.HalfWidth, c.Grid.Spec.HalfLength);
-                    if (trees.ApplyWalkerTrample(c.X, c.Z, wRad, c.Grid.Spec.MassKg, _treeEventsScratch) > 0)
-                    {
-                        EmitTreeStateEvents(_treeEventsScratch);
-                    }
-                }
             }
 
             for (int i = 0; i < State.Spectators.Spectators.Count; i++)
@@ -2846,16 +2928,6 @@ namespace RustToDust.Ymir
                 if (_spectatorWalkers.TryGetValue(s.Id, out var ws))
                 {
                     ws.SyncBodyPoseOnly(new Vector3(s.X, s.Y, s.Z), Quaternion.Normalize(q), view.Mass[lane]);
-                }
-                if (State.SionTrees is { } trees &&
-                    s.Grid.Spec.MassKg >= SionTreeDestructionState.HeavyWalkerMinMassKg)
-                {
-                    _treeEventsScratch.Clear();
-                    float wRad = MathF.Max(s.Grid.Spec.HalfWidth, s.Grid.Spec.HalfLength);
-                    if (trees.ApplyWalkerTrample(s.X, s.Z, wRad, s.Grid.Spec.MassKg, _treeEventsScratch) > 0)
-                    {
-                        EmitTreeStateEvents(_treeEventsScratch);
-                    }
                 }
             }
         }
@@ -5305,7 +5377,10 @@ namespace RustToDust.Ymir
             for (int i = 0; i < events.Count; i++)
             {
                 var ev = events[i];
-                State.ScarLedger.RecordTreeState(ev.TreeId, ev.State);
+                if (!ev.IsCrackOnly)
+                {
+                    State.ScarLedger.RecordTreeState(ev.TreeId, ev.State);
+                }
                 EmitStepEvent(ev);
             }
         }

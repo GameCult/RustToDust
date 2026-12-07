@@ -173,19 +173,34 @@ namespace RustToDust.Core
         }
     }
 
+    public readonly record struct WalkerTrampleResult(
+        int SnappedCount,
+        int CrackedCount,
+        float SpeedRetention);
+
     /// <summary>
     /// Authoritative match-lifetime destruction state for Sion trees (2 bits/tree, ~1.6 KiB).
     /// </summary>
     public sealed class SionTreeDestructionState
     {
         public const float MinColliderTrunkRadiusM = 0.20f;
-        public const float WalkerTrampleMaxTrunkRadiusM = 0.30f;
-        public const float HeavyWalkerMinMassKg = 3_200f;
+        public const float MonumentalRamResistanceRadiusM = 0.70f;
+        public const float HeavyWalkerTorqueMassKg = 3_200f;
+        public const float HeavyWalkerTorqueSpeedCredit = 0.25f;
+        public const float HeavyWalkerTorqueMinSpeedMps = 4.00f;
+        public const float SaplingMinRamSpeedMps = 2.50f;
+        public const float MatureMinRamSpeedMps = 4.00f;
+        public const float MatureTreeThresholdRadiusM = 0.28f;
+        public const float SnapMomentumBase = 8_000f;
+        public const float SnapMomentumRadiusCubeCoeff = 185_000f;
+        public const float CrackMomentumFraction = 0.45f;
+        public const double RamCooldownSeconds = 0.45;
 
         private readonly SionTreeCatalog _catalog;
         private readonly byte[] _packedStates;
         private readonly int[] _tileColVersions = new int[SionTreeCatalog.TileCount];
         private readonly Dictionary<ushort, float> _treeDamage = new();
+        private readonly Dictionary<ushort, double> _treeRamCooldownUntil = new();
 
         public SionTreeDestructionState(SionTreeCatalog catalog)
         {
@@ -196,6 +211,20 @@ namespace RustToDust.Core
         public SionTreeCatalog Catalog => _catalog;
         public int RenderVersion { get; private set; }
         public int[] TileColVersions => _tileColVersions;
+
+        public float GetTreeDamage(ushort treeId) =>
+            _treeDamage.TryGetValue(treeId, out float dmg) ? dmg : 0f;
+
+        public static float ComputeWalkerSnapMomentum(float trunkRadiusM)
+        {
+            float r = MathF.Max(0.05f, trunkRadiusM);
+            return SnapMomentumBase + SnapMomentumRadiusCubeCoeff * (r * r * r);
+        }
+
+        private static float ComputeBlastSnapThreshold(float trunkRadiusM) =>
+            trunkRadiusM >= 0.50f
+                ? 85f + trunkRadiusM * 240f
+                : 35f + trunkRadiusM * 180f;
 
         public SionTreeState GetState(ushort treeId)
         {
@@ -266,6 +295,7 @@ namespace RustToDust.Core
             }
 
             _treeDamage.Clear();
+            _treeRamCooldownUntil.Clear();
             if (anyChanged)
             {
                 Array.Clear(_packedStates);
@@ -349,9 +379,7 @@ namespace RustToDust.Core
                         {
                             continue;
                         }
-                        float snapThreshold = t.TrunkRadiusM >= 0.50f
-                            ? 85f + t.TrunkRadiusM * 240f
-                            : 35f + t.TrunkRadiusM * 180f;
+                        float snapThreshold = ComputeBlastSnapThreshold(t.TrunkRadiusM);
                         float totalDmg = _treeDamage.TryGetValue(t.TreeId, out float prevDmg)
                             ? prevDmg + impulse
                             : impulse;
@@ -390,22 +418,48 @@ namespace RustToDust.Core
             return changed;
         }
 
-        public int ApplyWalkerTrample(
+        public WalkerTrampleResult ApplyWalkerTrample(
             float worldX,
             float worldZ,
             float walkerRadius,
             float massKg,
-            List<TreeStateEvent>? outEvents = null)
+            float velX,
+            float velZ,
+            float dt = 0f,
+            List<TreeStateEvent>? outEvents = null,
+            double simTimeSeconds = -1.0)
         {
-            if (_catalog.Count == 0 || massKg < HeavyWalkerMinMassKg)
+            float horizSpeed = MathF.Sqrt(velX * velX + velZ * velZ);
+            if (_catalog.Count == 0 ||
+                !float.IsFinite(massKg) || massKg <= 0f ||
+                !float.IsFinite(horizSpeed) || horizSpeed < SaplingMinRamSpeedMps)
             {
-                return 0;
+                return new WalkerTrampleResult(0, 0, 1f);
             }
 
-            float searchRadius = walkerRadius + WalkerTrampleMaxTrunkRadiusM + 0.40f;
-            GetTileRange(worldX, worldZ, searchRadius, out int minTx, out int maxTx, out int minTz, out int maxTz);
+            float stepDx = dt > 0f && float.IsFinite(dt) ? velX * dt : 0f;
+            float stepDz = dt > 0f && float.IsFinite(dt) ? velZ * dt : 0f;
+            float sweepLenSq = stepDx * stepDx + stepDz * stepDz;
+            float sweepHalfLen = sweepLenSq > 1e-8f ? 0.5f * MathF.Sqrt(sweepLenSq) : 0f;
+            float midX = worldX + 0.5f * stepDx;
+            float midZ = worldZ + 0.5f * stepDz;
+
+            float searchRadius = walkerRadius + MonumentalRamResistanceRadiusM + sweepHalfLen + 0.35f;
+            GetTileRange(midX, midZ, searchRadius, out int minTx, out int maxTx, out int minTz, out int maxTz);
+
+            float rawMomentum = massKg * horizSpeed;
+            float staticTorqueCredit = (massKg >= HeavyWalkerTorqueMassKg && horizSpeed >= HeavyWalkerTorqueMinSpeedMps)
+                ? massKg * HeavyWalkerTorqueSpeedCredit
+                : 0f;
+            float effectiveMomentum = rawMomentum + staticTorqueCredit;
+
+            float velDirX = velX / horizSpeed;
+            float velDirZ = velZ / horizSpeed;
+
             ReadOnlySpan<SionTreePlacement> trees = _catalog.AsSpan();
-            int changed = 0;
+            int snapped = 0;
+            int cracked = 0;
+            float speedRetention = 1f;
 
             for (int tz = minTz; tz <= maxTz; tz++)
             {
@@ -416,36 +470,150 @@ namespace RustToDust.Core
                     {
                         int id = indices[i];
                         ref readonly var t = ref trees[id];
-                        if (t.TrunkRadiusM >= WalkerTrampleMaxTrunkRadiusM || t.IsMonumental)
+                        if (t.IsMonumental || t.TrunkRadiusM >= MonumentalRamResistanceRadiusM)
                         {
                             continue;
                         }
 
-                        if (GetState(t.TreeId) == SionTreeState.Snapped)
+                        float minRamSpeed = t.TrunkRadiusM >= MatureTreeThresholdRadiusM
+                            ? MatureMinRamSpeedMps
+                            : SaplingMinRamSpeedMps;
+                        if (horizSpeed < minRamSpeed)
+                        {
+                            continue;
+                        }
+
+                        SionTreeState curState = GetState(t.TreeId);
+                        if (curState == SionTreeState.Snapped)
                         {
                             continue;
                         }
 
                         float hitR = walkerRadius + t.TrunkRadiusM + 0.25f;
-                        float dx = t.X - worldX;
-                        float dz = t.Z - worldZ;
-                        if (dx * dx + dz * dz <= hitR * hitR && SetState(t.TreeId, SionTreeState.Snapped))
+                        float distSq;
+                        if (sweepLenSq > 1e-8f)
                         {
-                            changed++;
+                            float proj = Math.Clamp(
+                                ((t.X - worldX) * stepDx + (t.Z - worldZ) * stepDz) / sweepLenSq,
+                                0f,
+                                1f);
+                            float cx = worldX + proj * stepDx;
+                            float cz = worldZ + proj * stepDz;
+                            float cdx = t.X - cx;
+                            float cdz = t.Z - cz;
+                            distSq = cdx * cdx + cdz * cdz;
+                        }
+                        else
+                        {
+                            float cdx = t.X - worldX;
+                            float cdz = t.Z - worldZ;
+                            distSq = cdx * cdx + cdz * cdz;
+                        }
+
+                        if (distSq > hitR * hitR)
+                        {
+                            continue;
+                        }
+
+                        float snapMomentum = ComputeWalkerSnapMomentum(t.TrunkRadiusM);
+                        float blastSnap = ComputeBlastSnapThreshold(t.TrunkRadiusM);
+                        float priorFraction = _treeDamage.TryGetValue(t.TreeId, out float prevDmg)
+                            ? Math.Clamp(prevDmg / blastSnap, 0f, 0.99f)
+                            : 0f;
+                        float incomingFraction = effectiveMomentum / snapMomentum;
+
+                        float radX = t.X - worldX;
+                        float radZ = t.Z - worldZ;
+                        float radLen = MathF.Sqrt(radX * radX + radZ * radZ);
+                        if (radLen > 1e-4f)
+                        {
+                            radX /= radLen;
+                            radZ /= radLen;
+                        }
+                        else
+                        {
+                            radX = velDirX;
+                            radZ = velDirZ;
+                        }
+                        float fallX = velDirX * 0.70f + radX * 0.30f;
+                        float fallZ = velDirZ * 0.70f + radZ * 0.30f;
+                        float fallLen = MathF.Sqrt(fallX * fallX + fallZ * fallZ);
+                        if (fallLen > 1e-4f)
+                        {
+                            fallX /= fallLen;
+                            fallZ /= fallLen;
+                        }
+                        else
+                        {
+                            fallX = velDirX;
+                            fallZ = velDirZ;
+                        }
+
+                        float impactX = t.X - fallX * 2.0f;
+                        float impactY = t.Y + 1.0f;
+                        float impactZ = t.Z - fallZ * 2.0f;
+
+                        if (incomingFraction < 1.0f &&
+                            simTimeSeconds >= 0.0 &&
+                            _treeRamCooldownUntil.TryGetValue(t.TreeId, out double cooldownUntil) &&
+                            simTimeSeconds < cooldownUntil)
+                        {
+                            continue;
+                        }
+
+                        if (incomingFraction + priorFraction >= 1.0f)
+                        {
+                            _treeDamage.Remove(t.TreeId);
+                            _treeRamCooldownUntil.Remove(t.TreeId);
+                            if (SetState(t.TreeId, SionTreeState.Snapped))
+                            {
+                                snapped++;
+                                float r3 = t.TrunkRadiusM * t.TrunkRadiusM * t.TrunkRadiusM;
+                                float bite = Math.Clamp(
+                                    0.08f + (r3 / MathF.Max(1f, effectiveMomentum)) * 42_000f,
+                                    0.10f,
+                                    0.25f);
+                                speedRetention *= (1f - bite);
+
+                                outEvents?.Add(new TreeStateEvent
+                                {
+                                    TreeId = t.TreeId,
+                                    State = (byte)SionTreeState.Snapped,
+                                    ImpactX = impactX,
+                                    ImpactY = impactY,
+                                    ImpactZ = impactZ,
+                                    IsCrackOnly = false
+                                });
+                            }
+                        }
+                        else if (incomingFraction >= CrackMomentumFraction)
+                        {
+                            float newDmg = MathF.Min(blastSnap * 0.99f, (priorFraction + incomingFraction) * blastSnap);
+                            _treeDamage[t.TreeId] = newDmg;
+                            if (simTimeSeconds >= 0.0)
+                            {
+                                _treeRamCooldownUntil[t.TreeId] = simTimeSeconds + RamCooldownSeconds;
+                            }
+                            cracked++;
                             outEvents?.Add(new TreeStateEvent
                             {
                                 TreeId = t.TreeId,
-                                State = (byte)SionTreeState.Snapped,
-                                ImpactX = worldX,
-                                ImpactY = t.Y + 1.0f,
-                                ImpactZ = worldZ
+                                State = (byte)curState,
+                                ImpactX = impactX,
+                                ImpactY = impactY,
+                                ImpactZ = impactZ,
+                                IsCrackOnly = true
                             });
                         }
                     }
                 }
             }
 
-            return changed;
+            if (snapped > 0)
+            {
+                speedRetention = Math.Clamp(speedRetention, 0.55f, 0.90f);
+            }
+            return new WalkerTrampleResult(snapped, cracked, speedRetention);
         }
 
         public bool BuildTileTrunkCollisionMesh(int tx, int tz, List<Vector3> outVerts, List<int> outIndices)
