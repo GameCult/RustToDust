@@ -34,6 +34,7 @@ public partial class StreetRenderer : Node3D
     private readonly List<StreetTileEntry> _tiles = new(240);
     private readonly Godot.Collections.Array _reusableArrays = CreateSurfaceTemplate();
     private Shader? _shader;
+    private TerrainPbrAssets? _pbrAssets;
     private string? _builtForDir;
     private Vector3 _lastCamPos = new(float.NaN, float.NaN, float.NaN);
     private Vector2 _lastCamFwdXz = new(0f, 1f);
@@ -41,6 +42,7 @@ public partial class StreetRenderer : Node3D
     private int _lastSyncedDirtyRebakes = -1;
 
     public bool IsBuilt { get; private set; }
+    public bool HasStreetPbr => _pbrAssets is not null && !_pbrAssets.IsFallback;
     public int StreetTileCount => _tiles.Count;
     public int ActiveTileCount { get; private set; }
 
@@ -75,6 +77,7 @@ public partial class StreetRenderer : Node3D
     {
         _shader ??= GD.Load<Shader>("res://urban_street.gdshader")
             ?? throw new InvalidOperationException("Failed to load res://urban_street.gdshader");
+        _pbrAssets ??= TerrainPbrLibrary.LoadOrFallback();
 
         Visible = true;
         if (!IsBuilt || !string.Equals(_builtForDir, sionMap.DirectoryPath, StringComparison.OrdinalIgnoreCase))
@@ -220,6 +223,7 @@ public partial class StreetRenderer : Node3D
                     continue;
                 }
                 var mat = new ShaderMaterial { Shader = _shader };
+                ApplyTerrainPbrParams(mat);
                 var mi = new MeshInstance3D
                 {
                     Name = $"StreetTile_{tx}_{tz}",
@@ -240,6 +244,21 @@ public partial class StreetRenderer : Node3D
 
         _builtForDir = sionMap.DirectoryPath;
         IsBuilt = true;
+    }
+
+    private void ApplyTerrainPbrParams(ShaderMaterial mat)
+    {
+        if (_pbrAssets is null)
+        {
+            mat.SetShaderParameter("has_pbr_array", 0f);
+            return;
+        }
+        mat.SetShaderParameter("pbr_albedo_tex", _pbrAssets.AlbedoArray);
+        mat.SetShaderParameter("pbr_normal_tex", _pbrAssets.NormalArray);
+        mat.SetShaderParameter("pbr_ormh_tex", _pbrAssets.OrmhArray);
+        mat.SetShaderParameter("pbr_layer_means", _pbrAssets.LayerMeanLinearRgb);
+        mat.SetShaderParameter("pbr_layer_scales", _pbrAssets.LayerWorldScales);
+        mat.SetShaderParameter("has_pbr_array", 1f);
     }
 
     private ArrayMesh BuildArrayMesh(UnpackedStreetTile tile)
