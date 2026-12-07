@@ -6,7 +6,9 @@ using System.Net.Sockets;
 using System.Numerics;
 using GameCult.Mesh;
 using GameCult.Networking;
+using RustToDust.ArenaBots.Contracts;
 using RustToDust.Core;
+using RustToDust.Core.Bots;
 using RustToDust.Ymir;
 
 namespace RustToDust.Net
@@ -82,6 +84,8 @@ namespace RustToDust.Net
         private readonly int _minHumansToStart;
         private readonly bool _restartToLobby;
         private readonly byte[] _udpPeekBuf = new byte[65535];
+        private readonly BotDifficultyTier _botTier;
+        private readonly string[] _assignedBotIds = new string[MatchState.ContenderCount];
 
         private ArenaSession _session;
         private byte _squadSize;
@@ -117,8 +121,10 @@ namespace RustToDust.Net
             byte squadSize = 1,
             string? scarFilePath = null,
             bool persistScars = false,
-            bool repairScarsOnStart = false)
+            bool repairScarsOnStart = false,
+            BotDifficultyTier botTier = BotDifficultyTier.Mixed)
         {
+            _botTier = botTier;
             _maxHumans = Math.Clamp(maxHumans, 1, MatchState.ContenderCount);
             _autoRestartSec = autoRestartSec;
             _allowClientReset = allowClientReset;
@@ -177,7 +183,14 @@ namespace RustToDust.Net
                 }
             }
 
-            _session = new ArenaSession(seed, mapKind, slot0Human: hostContenderId == 0, startInLobby: startInLobby, squadSize: _squadSize, initialScars: initialScars);
+            _session = new ArenaSession(
+                seed,
+                mapKind,
+                slot0Human: hostContenderId == 0,
+                startInLobby: startInLobby,
+                squadSize: _squadSize,
+                initialScars: initialScars,
+                botBrainFactory: slot => CreateSlotBrain(seed, slot, _squadSize, _botTier));
             if (hostContenderId.HasValue)
             {
                 _session.SetHumanSlot(hostContenderId.Value, true, "Host");
@@ -256,6 +269,18 @@ namespace RustToDust.Net
             ApplyAuthoritativeWeather(next, emitEvent: emitEvent);
         }
 
+        public BotDifficultyTier BotTier => _botTier;
+        public IReadOnlyList<string> AssignedBotIds => _assignedBotIds;
+
+        private IBotBrain CreateSlotBrain(int seed, int slot, byte squadSize, BotDifficultyTier tier)
+        {
+            IBotBrain brain = LiveBotRoster.CreateBrainForSlot(seed, slot, squadSize, tier);
+            if ((uint)slot < (uint)_assignedBotIds.Length)
+            {
+                _assignedBotIds[slot] = brain.Id;
+            }
+            return brain;
+        }
         public int BoundPort { get; }
         public ArenaSession Session => _session;
         public uint MatchGeneration => _matchGeneration;
@@ -386,7 +411,14 @@ namespace RustToDust.Net
             }
 
             _session.Dispose();
-            _session = new ArenaSession(seed, mapKind, slot0Human: _hostContenderId == 0, startInLobby: startInLobby, squadSize: _squadSize, initialScars: preservedScars);
+            _session = new ArenaSession(
+                seed,
+                mapKind,
+                slot0Human: _hostContenderId == 0,
+                startInLobby: startInLobby,
+                squadSize: _squadSize,
+                initialScars: preservedScars,
+                botBrainFactory: slot => CreateSlotBrain(seed, slot, _squadSize, _botTier));
             _matchGeneration++;
             _simTick = 0;
             _roundCompletedElapsed = 0f;

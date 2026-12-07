@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using RustToDust.ArenaBots.Contracts;
 using RustToDust.Core;
+using RustToDust.Core.Bots;
 
 namespace RustToDust.Ymir
 {
@@ -9,10 +11,25 @@ namespace RustToDust.Ymir
     {
         private readonly List<ISimEvent> _pendingEvents = new();
         private readonly Dictionary<ArenaMapKind, ArenaScarLedgerSnapshot> _scarsByMap = new();
+        private readonly BotDifficultyTier _botTier;
+        private readonly string[] _assignedBotIds = new string[MatchState.ContenderCount];
 
-        public LocalArenaSession(int seed = 42, ArenaMapKind mapKind = ArenaMapKind.Desert, string? callsign = null, bool skipInitialDrop = false, byte squadSize = 1)
+        public LocalArenaSession(
+            int seed = 42,
+            ArenaMapKind mapKind = ArenaMapKind.Desert,
+            string? callsign = null,
+            bool skipInitialDrop = false,
+            byte squadSize = 1,
+            BotDifficultyTier botTier = BotDifficultyTier.Mixed)
         {
-            Inner = new ArenaSession(seed, mapKind, slot0Human: true, skipInitialDrop: skipInitialDrop, squadSize: squadSize)
+            _botTier = botTier;
+            Inner = new ArenaSession(
+                seed,
+                mapKind,
+                slot0Human: true,
+                skipInitialDrop: skipInitialDrop,
+                squadSize: squadSize,
+                botBrainFactory: slot => CreateSlotBrain(seed, slot, squadSize, _botTier))
             {
                 EnableNetworkPvs = false
             };
@@ -20,6 +37,19 @@ namespace RustToDust.Ymir
             {
                 Inner.SetHumanSlot(0, true, callsign);
             }
+        }
+
+        public BotDifficultyTier BotTier => _botTier;
+        public IReadOnlyList<string> AssignedBotIds => _assignedBotIds;
+
+        private IBotBrain CreateSlotBrain(int seed, int slot, byte squadSize, BotDifficultyTier tier)
+        {
+            IBotBrain brain = LiveBotRoster.CreateBrainForSlot(seed, slot, squadSize, tier);
+            if ((uint)slot < (uint)_assignedBotIds.Length)
+            {
+                _assignedBotIds[slot] = brain.Id;
+            }
+            return brain;
         }
 
         public ArenaSession Inner { get; private set; }
@@ -153,7 +183,13 @@ namespace RustToDust.Ymir
             _scarsByMap.TryGetValue(mapKind, out var initialScars);
             _pendingEvents.Clear();
             Inner.Dispose();
-            Inner = new ArenaSession(seed, mapKind, slot0Human: true, squadSize: squadSize, initialScars: initialScars)
+            Inner = new ArenaSession(
+                seed,
+                mapKind,
+                slot0Human: true,
+                squadSize: squadSize,
+                initialScars: initialScars,
+                botBrainFactory: slot => CreateSlotBrain(seed, slot, squadSize, _botTier))
             {
                 EnableNetworkPvs = false
             };

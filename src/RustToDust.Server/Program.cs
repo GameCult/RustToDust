@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Threading;
+using RustToDust.ArenaBots.Contracts;
 using RustToDust.Core;
 using RustToDust.Net;
 using RustToDust.Ymir;
@@ -33,6 +34,7 @@ namespace RustToDust.Server
             bool repairScars = false;
             bool liveWeather = TryParseBool(Environment.GetEnvironmentVariable("RTD_LIVE_WEATHER"), false);
             string? weatherStr = Environment.GetEnvironmentVariable("RTD_WEATHER");
+            string? botTierStr = Environment.GetEnvironmentVariable("RTD_BOT_TIER");
 
             for (int i = 0; i < args.Length; i++)
             {
@@ -74,9 +76,14 @@ namespace RustToDust.Server
                 else if (a.StartsWith("--live-weather=", StringComparison.Ordinal)) liveWeather = TryParseBool(a.Substring("--live-weather=".Length), true);
                 else if (a == "--weather" && i + 1 < args.Length) weatherStr = args[++i];
                 else if (a.StartsWith("--weather=", StringComparison.Ordinal)) weatherStr = a.Substring("--weather=".Length);
+                else if (a == "--bot-tier" && i + 1 < args.Length) botTierStr = args[++i];
+                else if (a.StartsWith("--bot-tier=", StringComparison.Ordinal)) botTierStr = a.Substring("--bot-tier=".Length);
             }
 
             WeatherMode weatherMode = ParseWeatherMode(weatherStr, liveWeather);
+            BotDifficultyTier botTier = LiveBotRoster.TryParseTier(botTierStr, out var parsedTier)
+                ? parsedTier
+                : BotDifficultyTier.Mixed;
 
             if (!IPAddress.TryParse(bindStr, out var bindIp))
             {
@@ -117,7 +124,8 @@ namespace RustToDust.Server
                     squadSize: (byte)squadSize,
                     scarFilePath: scarFilePath,
                     persistScars: persistScars,
-                    repairScarsOnStart: repairScars);
+                    repairScarsOnStart: repairScars,
+                    botTier: botTier);
                 host.LogMessage += msg => Console.WriteLine(msg);
                 if (weatherMode == WeatherMode.LiveSion)
                 {
