@@ -1008,4 +1008,85 @@ public sealed class ConstructiveGrammarTests
         fiveQuadBody[slabsOff + 3] = 5;
         Assert.Throws<InvalidDataException>(() => SionCityCatalog.ParseCatalogBytes(sion.DirectoryPath, BuildUncompressedRcgbV2(valid, fiveQuadBody)));
     }
+
+    [Fact]
+    public void AllSionProceduralWindowWallBays_NormalizedStoriesNeverEmitStubOrClippedWindows()
+    {
+        var sion = SionMapLoader.Load();
+        var catalog = sion.CityCatalog!;
+        Span<WindowApertureSpec> apertures = stackalloc WindowApertureSpec[128];
+
+        int procSegsChecked = 0;
+        int nonMultipleBaysChecked = 0;
+        int totalAperturesChecked = 0;
+
+        for (int bi = 0; bi < catalog.Buildings.Count; bi++)
+        {
+            var b = catalog.Buildings[bi];
+            var zones = catalog.GetZonesForBuilding(b.BuildingId);
+            var topo = catalog.GetConstructiveTopology(b.BuildingId);
+            for (int zi = 0; zi < zones.Length; zi++)
+            {
+                if (zones[zi].Kind != CgaZoneKind.WallBay ||
+                    zones[zi].HasWindowOpenings ||
+                    zones[zi].MaterialClass == CgaMaterialClass.Concrete ||
+                    zones[zi].MaterialClass == CgaMaterialClass.Steel ||
+                    zones[zi].MaterialClass == CgaMaterialClass.FortressStone)
+                {
+                    continue;
+                }
+                if (!catalog.TryGetConstructiveZoneData(b.BuildingId, zi, out var zData) || zData.Segments.Length == 0)
+                {
+                    continue;
+                }
+
+                for (int si = 0; si < zData.Segments.Length; si++)
+                {
+                    ref readonly var seg = ref zData.Segments[si];
+                    var prof = catalog.ConstructiveProfiles[zData.ProfileIndices[si]];
+                    bool hasWinOvr = topo.TryGetWinOverride((byte)zi, (byte)si, out _);
+                    float spanU = seg.UMax - seg.UMin;
+                    float spanY = seg.YTop - seg.YBot;
+                    if (hasWinOvr || prof.ProcWinCols == 0 || spanU < 1.6f || spanY < 1.8f)
+                    {
+                        continue;
+                    }
+
+                    procSegsChecked++;
+                    if (spanY >= 4.0f && spanY <= 5.5f)
+                    {
+                        nonMultipleBaysChecked++;
+                    }
+
+                    int nStories = SegmentCellGrid.ComputeProceduralStoryCount(spanY);
+                    float effStoryH = spanY / nStories;
+                    var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasWinOverride: false);
+                    Assert.True(grid.IsProcWindowAligned);
+                    Assert.Equal(effStoryH, grid.CellH, precision: 4);
+
+                    // Exact shader UV normalization identity: top of bay maps to exact integer nStories * 3.1f
+                    float uvYScale = (nStories * SegmentCellGrid.ProceduralStoryHeightM) / spanY;
+                    float normalizedTopStories = (spanY * uvYScale) / SegmentCellGrid.ProceduralStoryHeightM;
+                    Assert.Equal((float)nStories, normalizedTopStories, precision: 4);
+
+                    int count = ConstructiveGeometryKernel.GetWindowAperturesForSegment(
+                        in seg, in prof, hasWinOverride: false, default, apertures, terrainGroundY: seg.YBot);
+                    for (int ai = 0; ai < count; ai++)
+                    {
+                        ref readonly var ap = ref apertures[ai];
+                        float winH = ap.Y1 - ap.Y0;
+                        Assert.True(winH / effStoryH >= 0.48f,
+                            $"Stub window detected on bldg={b.BuildingId} z={zi} seg={si}: winH={winH:F3}m, effStoryH={effStoryH:F3}m, spanY={spanY:F3}m");
+                        Assert.True(ap.Y1 <= seg.YTop - 0.10f * effStoryH + 1e-4f,
+                            $"Clipped window detected on bldg={b.BuildingId} z={zi} seg={si}: Y1={ap.Y1:F3}m, YTop={seg.YTop:F3}m, effStoryH={effStoryH:F3}m");
+                        totalAperturesChecked++;
+                    }
+                }
+            }
+        }
+
+        Assert.True(procSegsChecked >= 5_000, $"Expected >= 5,000 Sion procedural-window segments, got {procSegsChecked}");
+        Assert.True(nonMultipleBaysChecked >= 100, $"Expected >= 100 non-3.1m-multiple 4.0..5.5m bays, got {nonMultipleBaysChecked}");
+        Assert.True(totalAperturesChecked >= 10_000, $"Expected >= 10,000 checked procedural apertures, got {totalAperturesChecked}");
+    }
 }

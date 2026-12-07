@@ -340,8 +340,10 @@ public static class ConstructiveKitCatalog
 /// <summary>
 /// Single-authority cell grid for a WallBaySegment:
 /// - Procedural-window segments (!hasWinOverride &amp;&amp; ProcWinCols &gt; 0) align 1:1 with sion_building.gdshader
-///   columns (colW = spanU / ProcWinCols anchored at seg.UMin) and stories (StoryH = 3.1 m anchored at seg.YBot)
-///   so breaching a window replaces one exact shader column/story with ZERO sliced neighboring windows.
+///   columns (colW = spanU / ProcWinCols anchored at seg.UMin) and normalized stories
+///   (effStoryH = spanY / ComputeProceduralStoryCount(spanY) anchored at seg.YBot)
+///   so every bay has an integer number of complete stories with ZERO chopped stub rows,
+///   and breaching a window replaces one exact shader column/story with ZERO sliced neighboring windows.
 /// - All other segments (FortressStone, solid masonry, geometric-window overrides) use standard 2.0 m x 2.0 m cells.
 /// </summary>
 public readonly record struct SegmentCellGrid(
@@ -353,6 +355,9 @@ public readonly record struct SegmentCellGrid(
 {
     public const float ProceduralStoryHeightM = 3.1f;
 
+    public static int ComputeProceduralStoryCount(float spanY)
+        => Math.Max(1, (int)MathF.Round(spanY / ProceduralStoryHeightM));
+
     public static SegmentCellGrid Default2m => new(0f, ConstructiveGeometryKernel.CellWidthM, 0f, ConstructiveGeometryKernel.CellHeightM, false);
 
     public static SegmentCellGrid ForSegment(in WallBaySegment seg, in ConstructiveWallProfile profile, bool hasWinOverride)
@@ -361,11 +366,12 @@ public readonly record struct SegmentCellGrid(
         float spanY = seg.YTop - seg.YBot;
         if (!hasWinOverride && profile.ProcWinCols > 0 && spanU >= 1.6f && spanY >= 1.8f)
         {
+            int nStories = ComputeProceduralStoryCount(spanY);
             return new SegmentCellGrid(
                 UOrigin: seg.UMin,
                 CellW: spanU / profile.ProcWinCols,
                 YOrigin: seg.YBot,
-                CellH: ProceduralStoryHeightM,
+                CellH: spanY / nStories,
                 IsProcWindowAligned: true);
         }
         return Default2m;
@@ -543,14 +549,13 @@ public static class ConstructiveGeometryKernel
         {
             int nCols = profile.ProcWinCols;
             float colW = bayLen / nCols;
-            const float StoryH = 3.1f;
+            int nStories = SegmentCellGrid.ComputeProceduralStoryCount(bayH);
+            float effStoryH = bayH / nStories;
             float refGroundY = float.IsFinite(terrainGroundY) ? terrainGroundY : seg.YBot;
-            for (int sv = 0; (bayH - sv * StoryH) >= 1.12f; sv++)
+            for (int sv = 0; sv < nStories; sv++)
             {
-                float storyY0 = seg.YBot + sv * StoryH;
-                float storyY1 = MathF.Min(seg.YTop, storyY0 + StoryH);
-                float sh = storyY1 - storyY0;
-                float hLocalMid = (storyY0 + 0.5f * sh) - refGroundY;
+                float storyY0 = seg.YBot + sv * effStoryH;
+                float hLocalMid = (storyY0 + 0.5f * effStoryH) - refGroundY;
                 if (hLocalMid < 0.78f)
                 {
                     continue;
@@ -561,8 +566,8 @@ public static class ConstructiveGeometryKernel
                 float v0F = isGround ? 0.24f : 0.28f;
                 float v1F = isGround ? 0.84f : 0.78f;
 
-                float wv0 = storyY0 + v0F * StoryH;
-                float wv1 = MathF.Min(seg.YTop - 0.10f, storyY0 + v1F * StoryH);
+                float wv0 = storyY0 + v0F * effStoryH;
+                float wv1 = storyY0 + v1F * effStoryH;
                 if (wv1 - wv0 < 0.35f)
                 {
                     continue;

@@ -154,11 +154,11 @@ public sealed class BuildingPbrTests
     }
 
     [Fact]
-    public void MultiStoryWallBay_545cmHeightEmitsTwoFullStoryApertureRowsMatchingShader()
+    public void MultiStoryWallBay_545cmHeightEmitsTwoNormalizedFullStoryApertureRows()
     {
-        // Regression test for Soul Pass #1 (e.g. OldTown bldg=180 z[5], bayH = 5.45m, 4 window cols):
-        // sion_building_common.gdshaderinc uses fract(uv.y / 3.1), so a 5.45m WallBay renders TWO stories
-        // (sv=0 at [0..3.1m] and sv=1 at [3.1..5.45m]) with full 3.1m vertical proportions, NOT 1 compressed story.
+        // A 5.45m WallBay (e.g. OldTown bldg=180 z[5], 4 window cols) normalizes to
+        // ComputeProceduralStoryCount(5.45) = 2 equal stories of effStoryH = 2.725m each
+        // (zero leftover 3.1m-remainder chopped stub row), matching UV normalization in WorldCityRenderer.
         var profile = new ConstructiveWallProfile(
             OutAx: 0f,
             OutAz: 0f,
@@ -172,20 +172,25 @@ public sealed class BuildingPbrTests
             ProcWinCols: 4,
             StructuralFlags: ConstructiveStructuralFlags.IsExterior);
         var seg = ConstructiveGeometryKernel.BuildWallBaySegment(0, in profile, yBot: 10.0f, yTop: 15.45f);
-        Span<WindowApertureSpec> apertures = stackalloc WindowApertureSpec[32];
+        var grid = SegmentCellGrid.ForSegment(in seg, in profile, hasWinOverride: false);
+        Assert.True(grid.IsProcWindowAligned);
+        Assert.Equal(2.725f, grid.CellH, precision: 4);
 
+        Span<WindowApertureSpec> apertures = stackalloc WindowApertureSpec[32];
         int count = ConstructiveGeometryKernel.GetWindowAperturesForSegment(
             in seg, in profile, hasWinOverride: false, default, apertures, terrainGroundY: 10.0f);
 
-        Assert.Equal(8, count); // 2 stories x 4 columns
+        Assert.Equal(8, count); // 2 complete normalized stories x 4 columns
+        const float effStoryH = 5.45f / 2f;
 
-        // Story 0 (ground, hLocalMid < 3.35m -> v0F=0.24, v1F=0.84 of full 3.1m StoryH)
-        Assert.InRange(apertures[0].Y0, 10.0f + 0.24f * 3.1f - 0.005f, 10.0f + 0.24f * 3.1f + 0.005f);
-        Assert.InRange(apertures[0].Y1, 10.0f + 0.84f * 3.1f - 0.005f, 10.0f + 0.84f * 3.1f + 0.005f);
+        // Story 0 (ground, hLocalMid = 1.3625m < 3.35m -> v0F=0.24, v1F=0.84 of effStoryH)
+        Assert.InRange(apertures[0].Y0, 10.0f + 0.24f * effStoryH - 0.005f, 10.0f + 0.24f * effStoryH + 0.005f);
+        Assert.InRange(apertures[0].Y1, 10.0f + 0.84f * effStoryH - 0.005f, 10.0f + 0.84f * effStoryH + 0.005f);
 
-        // Story 1 (upper, storyY0 = 13.1m -> v0F=0.28 of full 3.1m StoryH = 13.968m, capped cleanly below YTop - 0.10m)
-        Assert.InRange(apertures[4].Y0, 13.1f + 0.28f * 3.1f - 0.005f, 13.1f + 0.28f * 3.1f + 0.005f);
-        Assert.InRange(apertures[4].Y1, 15.34f, 15.36f);
-        Assert.True(apertures[4].Y1 - apertures[4].Y0 >= 1.30f);
+        // Story 1 (upper, storyY0 = 12.725m, hLocalMid = 4.0875m >= 3.35m -> v0F=0.28, v1F=0.78 of effStoryH, zero top-edge clip)
+        Assert.InRange(apertures[4].Y0, 12.725f + 0.28f * effStoryH - 0.005f, 12.725f + 0.28f * effStoryH + 0.005f);
+        Assert.InRange(apertures[4].Y1, 12.725f + 0.78f * effStoryH - 0.005f, 12.725f + 0.78f * effStoryH + 0.005f);
+        Assert.True((apertures[4].Y1 - apertures[4].Y0) / effStoryH >= 0.49f);
+        Assert.True(apertures[4].Y1 <= seg.YTop - 0.10f * effStoryH);
     }
 }
