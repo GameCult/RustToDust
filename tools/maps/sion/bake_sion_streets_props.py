@@ -1247,6 +1247,7 @@ def _emit_curved_curb_sw(
     all_deck_polys: list[tuple[Polygon, float, float]] | None = None,
     all_deck_tree: STRtree | None = None,
     blocker_union=None,
+    owner_poly_prep=None,
 ) -> None:
     """Emit curved granite curb face, wrap-around sidewalk, outer skirt, and collision bevel."""
     m = len(pts_xz)
@@ -1476,15 +1477,31 @@ def _emit_curved_curb_sw(
                             ref_pt2=(float(sc1_s[0]), float(sc1_s[2])),
                         )
             else:
-                in0 = p0 - n0 * 0.5
-                in1 = p1 - n1 * 0.5
+                owner_prep = owner_poly_prep if owner_poly_prep is not None else poly_inner_prep
+                gdx = float(g1[0] - g0[0])
+                gdz = float(g1[2] - g0[2])
+                gl = math.hypot(gdx, gdz)
+                ref_no_sw = None
+                if owner_prep is not None and gl > 1e-6:
+                    cnx, cnz = -gdz / gl, gdx / gl
+                    mx_e, mz_e = 0.5 * float(g0[0] + g1[0]), 0.5 * float(g0[2] + g1[2])
+                    for probe_d in (0.15, 0.35):
+                        in_pos = owner_prep.contains(Point(mx_e + cnx * probe_d, mz_e + cnz * probe_d))
+                        in_neg = owner_prep.contains(Point(mx_e - cnx * probe_d, mz_e - cnz * probe_d))
+                        if in_pos != in_neg:
+                            sgn_in = 1.0 if in_pos else -1.0
+                            ref_no_sw = (mx_e + sgn_in * cnx * 0.5, mz_e + sgn_in * cnz * 0.5)
+                            break
+                if ref_no_sw is None:
+                    in0 = p0 - n0 * 0.5
+                    in1 = p1 - n1 * 0.5
+                    ref_no_sw = (0.5 * float(in0[0] + in1[0]), 0.5 * float(in0[1] + in1[1]))
                 _emit_outer_skirt_seg(
                     tb, hm, g0, g1, True,
                     float(n0[0] + n1[0]), float(n0[1] + n1[1]),
                     0.18, u0, u1, ref_hw, ref_hw + 0.18, road_surf, hw_dm,
                     ao_top=205, ao_bot=155,
-                    ref_pt=(float(in0[0]), float(in0[1])),
-                    ref_pt2=(float(in1[0]), float(in1[1])),
+                    ref_pt=ref_no_sw,
                 )
 
 
@@ -1616,6 +1633,7 @@ def _emit_culdesac_cap(
         chain_cw_deep=chain_cw_deep, chain_cw_deep_tree=chain_cw_deep_tree,
         all_deck_polys=all_deck_polys, all_deck_tree=all_deck_tree,
         blocker_union=blocker_union,
+        owner_poly_prep=prep(fan_poly) if not fan_poly.is_empty else None,
     )
 
 
