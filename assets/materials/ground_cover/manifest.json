@@ -1,0 +1,106 @@
+{
+  "version": 1,
+  "sheetWidth": 1024,
+  "sheetHeight": 1024,
+  "cols": 4,
+  "rows": 2,
+  "tileWidth": 256,
+  "tileHeight": 512,
+  "layerCount": 8,
+  "alphaCutoff": 0.44,
+  "files": {
+    "albedo": "foliage_atlas_albedo.png",
+    "normal": "foliage_atlas_normal.png",
+    "ormt": "foliage_atlas_ormt.png"
+  },
+  "layers": [
+    {
+      "index": 0,
+      "col": 0,
+      "row": 0,
+      "slug": "meadow_tussock_a",
+      "kind": "tussock",
+      "description": "Valais meadow fescue/oatgrass tussock fan A",
+      "alphaCoverageAt044": 0.3669,
+      "woodFraction": 0.0,
+      "minNormalZ": 0.7338
+    },
+    {
+      "index": 1,
+      "col": 1,
+      "row": 0,
+      "slug": "meadow_tussock_b",
+      "kind": "tussock",
+      "description": "Valais meadow broad tussock fan B with dry culms",
+      "alphaCoverageAt044": 0.3834,
+      "woodFraction": 0.0,
+      "minNormalZ": 0.734
+    },
+    {
+      "index": 2,
+      "col": 2,
+      "row": 0,
+      "slug": "steppe_bunchgrass_a",
+      "kind": "tussock",
+      "description": "Valais rocky steppe Festuca bunchgrass A",
+      "alphaCoverageAt044": 0.2224,
+      "woodFraction": 0.0927,
+      "minNormalZ": 0.623
+    },
+    {
+      "index": 3,
+      "col": 3,
+      "row": 0,
+      "slug": "steppe_bunchgrass_b",
+      "kind": "tussock",
+      "description": "Valais rocky steppe dry straw bunchgrass B",
+      "alphaCoverageAt044": 0.2516,
+      "woodFraction": 0.0618,
+      "minNormalZ": 0.6311
+    },
+    {
+      "index": 4,
+      "col": 0,
+      "row": 1,
+      "slug": "woody_cliff_scrub_a",
+      "kind": "shrub",
+      "description": "Valais woody cliff & embankment scrub A (forked twigs + leaf clusters)",
+      "alphaCoverageAt044": 0.3274,
+      "woodFraction": 0.2374,
+      "minNormalZ": 0.6232
+    },
+    {
+      "index": 5,
+      "col": 1,
+      "row": 1,
+      "slug": "woody_cliff_scrub_b",
+      "kind": "shrub",
+      "description": "Valais woody cliff & embankment scrub B (gnarled branchlets)",
+      "alphaCoverageAt044": 0.3426,
+      "woodFraction": 0.2372,
+      "minNormalZ": 0.6062
+    },
+    {
+      "index": 6,
+      "col": 2,
+      "row": 1,
+      "slug": "woodland_fern_hazel",
+      "kind": "shrub",
+      "description": "Woodland understory fern & serrated hazel branchlet",
+      "alphaCoverageAt044": 0.249,
+      "woodFraction": 0.2882,
+      "minNormalZ": 0.6362
+    },
+    {
+      "index": 7,
+      "col": 3,
+      "row": 1,
+      "slug": "clavau_grapevine",
+      "kind": "shrub",
+      "description": "Clavau terraced grapevine woody cane & 5-lobed leaf cluster",
+      "alphaCoverageAt044": 0.2993,
+      "woodFraction": 0.1863,
+      "minNormalZ": 0.6036
+    }
+  ]
+}
