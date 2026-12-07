@@ -416,17 +416,6 @@ public partial class Main : Node3D
             ? cliHost
             : (System.Environment.GetEnvironmentVariable("RTD_HOST_PORT") ?? System.Environment.GetEnvironmentVariable("RTD_HOST"));
 
-        if (!IsAutomatedRun &&
-            DisplayServer.GetName() != "headless" &&
-            !string.Equals(System.Environment.GetEnvironmentVariable("RTD_WEATHER_OFFLINE"), "1", StringComparison.Ordinal))
-        {
-            _liveWeatherProvider = new SionLiveWeatherProvider(ResolveLiveWeatherCachePath(), enableNetwork: true);
-            _liveWeatherProvider.Start();
-            string summary = _liveWeatherProvider.CurrentSummaryText;
-            _settingsOverlay.SetWeatherTelemetrySummary(summary);
-            _lobbyScreen.SetWeatherTelemetrySummary(summary);
-        }
-
         if (!string.IsNullOrWhiteSpace(connectTarget))
         {
             _lastEndpoint = connectTarget.Trim();
@@ -875,18 +864,59 @@ public partial class Main : Node3D
         }
         else if (shotName is "night_sion" or "nightsion")
         {
-            // Open Sion avenue looking over downtown Sion + Valere at moonlit Alpine night with player tactical headlight
+            // Place de la Planta open plaza (-332, -108) facing ENE toward Sion old town + Valere Basilica
+            const float basePx = -332f;
+            const float basePz = -108f;
+            float fwdX = 0.894f;
+            float fwdZ = -0.447f;
+            float rightX = -fwdZ;
+            float rightZ = fwdX;
+            float yaw = MathF.Atan2(fwdX, fwdZ);
+
+            float px = basePx;
+            float pz = basePz;
+            float camX = px - fwdX * 10.5f + rightX * 4.5f;
+            float camZ = pz - fwdZ * 10.5f + rightZ * 4.5f;
+            bool foundOpen = false;
+            for (int r = 0; r <= 60 && !foundOpen; r += 6)
+            {
+                for (int dx = -r; dx <= r && !foundOpen; dx += 6)
+                {
+                    for (int dz = -r; dz <= r && !foundOpen; dz += 6)
+                    {
+                        if (r > 0 && Math.Abs(dx) != r && Math.Abs(dz) != r) continue;
+                        float tryPx = basePx + dx;
+                        float tryPz = basePz + dz;
+                        if (state.IsSolidBuildingAtXz(tryPx, tryPz, 5.5f)) continue;
+                        float beamX = tryPx + fwdX * 22f;
+                        float beamZ = tryPz + fwdZ * 22f;
+                        if (state.IsSolidBuildingAtXz(beamX, beamZ, 3.5f)) continue;
+                        float tryCamX = tryPx - fwdX * 10.5f + rightX * 4.5f;
+                        float tryCamZ = tryPz - fwdZ * 10.5f + rightZ * 4.5f;
+                        float midX = 0.5f * (tryCamX + tryPx);
+                        float midZ = 0.5f * (tryCamZ + tryPz);
+                        if (state.IsSolidBuildingAtXz(tryCamX, tryCamZ, 3.5f) ||
+                            state.IsSolidBuildingAtXz(midX, midZ, 2.5f)) continue;
+
+                        px = tryPx;
+                        pz = tryPz;
+                        camX = tryCamX;
+                        camZ = tryCamZ;
+                        foundOpen = true;
+                    }
+                }
+            }
+
             var player = state.Contenders[0];
-            inner.SetContenderPose(player.Id, 24f, 18f, -0.35f);
-            float pGroundY = terrain.SampleHeight(24f, 18f);
-            float camX = 36f;
-            float camZ = 34f;
-            float camY = MathF.Max(terrain.SampleHeight(camX, camZ) + 7.5f, pGroundY + 7.5f);
+            inner.SetContenderPose(player.Id, px, pz, yaw);
+            float pGroundY = terrain.SampleHeight(px, pz);
+            float camY = MathF.Max(terrain.SampleHeight(camX, camZ) + 3.8f, pGroundY + 4.4f);
             _showcaseCamPos = new Vector3(camX, camY, camZ);
-            _showcaseLookPt = new Vector3(12f, pGroundY + 12f, -45f);
+            _showcaseLookPt = new Vector3(px + fwdX * 36f, pGroundY + 3.2f, pz + fwdZ * 36f);
             local.ApplyAuthoritativeWeather(WeatherPresets.NightClear);
             _atmosphere.SnapWeather(WeatherPresets.NightClear);
             _arena.SetNightFactor(_atmosphere.NightFactor);
+            GD.Print($"SHOWCASE_NIGHT_SION: open={foundOpen} player=({px:F1},{pz:F1}) cam={_showcaseCamPos} insidePlayer={state.IsSolidBuildingAtXz(px, pz, 0f)} insideCam={state.IsSolidBuildingAtXz(camX, camZ, 0f)}");
         }
         else // "clavau_terraces" or default
         {
@@ -2493,9 +2523,16 @@ public partial class Main : Node3D
             return;
         }
 
-        if (_liveWeatherProvider.TryTakeUpdatedWeather(out WeatherState liveUpdated))
+        string summary = _liveWeatherProvider.CurrentSummaryText;
+        _settingsOverlay.SetWeatherTelemetrySummary(summary);
+        _lobbyScreen.SetWeatherTelemetrySummary(summary);
+
+        // When hosting a ListenHost session, ServerMatchHost.StepOnce exclusively consumes
+        // TryTakeUpdatedWeather so it broadcasts WeatherUpdatedEvent to remote clients cleanly.
+        if ((_session is null || _session is LocalArenaSession) &&
+            _liveWeatherProvider.TryTakeUpdatedWeather(out WeatherState liveUpdated))
         {
-            string summary = _liveWeatherProvider.CurrentSummaryText;
+            summary = _liveWeatherProvider.CurrentSummaryText;
             _settingsOverlay.SetWeatherTelemetrySummary(summary);
             _lobbyScreen.SetWeatherTelemetrySummary(summary);
 

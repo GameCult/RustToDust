@@ -204,9 +204,9 @@ public partial class ArenaRenderer : Node3D
             Name = "PlayerMechHeadlight",
             LightColor = new Color(0.88f, 0.94f, 1.0f),
             LightEnergy = 0f,
-            SpotRange = 72f,
-            SpotAngle = 32f,
-            SpotAttenuation = 1.4f,
+            SpotRange = 85f,
+            SpotAngle = 36f,
+            SpotAttenuation = 1.15f,
             ShadowEnabled = false,
             LightVolumetricFogEnergy = 0f,
             Visible = false
@@ -874,8 +874,8 @@ public partial class ArenaRenderer : Node3D
                 Vector3 fwd = new Basis(q).Z;
                 Vector3 origin = pos + new Vector3(0f, headH, 0f) + fwd * 0.9f;
                 _playerHeadlight.GlobalPosition = origin;
-                _playerHeadlight.LookAt(origin + fwd * 26f + new Vector3(0f, -3.2f, 0f), Vector3.Up);
-                _playerHeadlight.LightEnergy = 3.2f * Math.Clamp((_nightFactor - 0.5f) * 2f, 0f, 1f);
+                _playerHeadlight.LookAt(origin + fwd * 28f + new Vector3(0f, -2.2f, 0f), Vector3.Up);
+                _playerHeadlight.LightEnergy = 14.0f * Math.Clamp((_nightFactor - 0.5f) * 2f, 0f, 1f);
                 _playerHeadlight.Visible = true;
                 updatedLocalHeadlight = true;
             }

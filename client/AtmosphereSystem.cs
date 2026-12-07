@@ -415,10 +415,14 @@ public partial class AtmosphereSystem : Node
         Color moonLightColor = new(0.58f, 0.74f, 1.0f);
         float dayEnergy = baked.SunLightEnergy * overcastDim * twilightDip * dayElevAtten;
         float moonEnergy = 0.21f * (1.0f - 0.35f * _visualWeather.PrecipitationIntensity);
+        float sunCrossoverFade = useDynamicSolar ? SmoothStep(0.5f, 0.18f, nightFactor) : 1.0f;
+        float moonCrossoverFade = useDynamicSolar ? SmoothStep(0.5f, 0.82f, nightFactor) : 0.0f;
 
         _sun.RotationDegrees = new Vector3(activePitch, activeYaw, 0f);
         _sun.LightColor = baked.SunLightColor.Lerp(moonLightColor, nightFactor);
-        _sun.LightEnergy = Mathf.Lerp(dayEnergy, moonEnergy, nightFactor);
+        _sun.LightEnergy = nightFactor >= 0.5f
+            ? moonEnergy * moonCrossoverFade
+            : dayEnergy * sunCrossoverFade;
         _sun.ShadowBlur = Mathf.Lerp(1.25f, 2.6f, cloudSoft);
 
         float skyExp = Mathf.Lerp(1.0f, 0.62f, _visualWeather.LowCloudCover * (0.40f + 0.60f * _visualWeather.PrecipitationIntensity));

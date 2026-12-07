@@ -83,6 +83,19 @@ namespace RustToDust.Net
             get { lock (_gate) return _latestWeather?.Clone(); }
         }
 
+        internal void SeedUpdatedWeatherForTests(WeatherState weather)
+        {
+            var copy = weather.Clone();
+            copy.Sanitize();
+            lock (_gate)
+            {
+                _latestWeather = copy;
+                _pendingUpdate = copy.Clone();
+                _hasPendingUpdate = true;
+                _summaryText = FormatSummary(copy);
+            }
+        }
+
         public string CurrentSummaryText
         {
             get { lock (_gate) return _summaryText; }

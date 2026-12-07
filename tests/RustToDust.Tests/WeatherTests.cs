@@ -304,5 +304,97 @@ namespace RustToDust.Tests
             Assert.Equal(WeatherMode.Clear, host.ConfiguredWeatherMode);
             Assert.Equal(WeatherMode.Clear, host.Session.State.Weather.Mode);
         }
+
+        [Fact]
+        public void TargetLock_MidLockWeatherDegradation_DropsLockAfterGracePeriod()
+        {
+            using var local = new LocalArenaSession(seed: 42, mapKind: ArenaMapKind.Desert, skipInitialDrop: true);
+            var session = local.Inner;
+            for (int i = 2; i < session.State.Contenders.Count; i++)
+            {
+                var c = session.State.Contenders[i];
+                c.Grid.ApplyReplicatedDamage(0, 0, 0f, 20f, 0f, c.Grid.HitSequence + 1);
+                c.RespawnsRemaining = 0;
+                c.Lifecycle = ContenderLifecycle.Eliminated;
+            }
+            for (int i = 0; i < session.State.Spectators.Spectators.Count; i++)
+            {
+                var s = session.State.Spectators.Spectators[i];
+                s.Grid.ApplyReplicatedDamage(0, 0, 0f, 20f, 0f, s.Grid.HitSequence + 1);
+            }
+
+            float p0x = 0f, p0z = 0f, p1x = 0f, p1z = 300f;
+            bool foundClearChord = false;
+            for (int deg = 0; deg < 360; deg += 10)
+            {
+                float rad = deg * (MathF.PI / 180f);
+                float ax = -MathF.Cos(rad) * 150f;
+                float az = -MathF.Sin(rad) * 150f;
+                float bx = MathF.Cos(rad) * 150f;
+                float bz = MathF.Sin(rad) * 150f;
+                float ay = session.State.Terrain.SampleHeight(ax, az) + 2.5f;
+                float by = session.State.Terrain.SampleHeight(bx, bz) + 2.5f;
+                if (!session.State.IsNearCoverBox(ax, az, 3f) &&
+                    !session.State.IsNearCoverBox(bx, bz, 3f) &&
+                    session.HasLineOfSight(ax, ay, az, bx, by, bz))
+                {
+                    p0x = ax; p0z = az; p1x = bx; p1z = bz;
+                    foundClearChord = true;
+                    break;
+                }
+            }
+            Assert.True(foundClearChord, "Expected an unobstructed 300m chord across Desert");
+            session.SetContenderPose(0, p0x, p0z, MathF.Atan2(p1x - p0x, p1z - p0z));
+            session.SetContenderPose(1, p1x, p1z, MathF.Atan2(p0x - p1x, p0z - p1z));
+            session.State.SetWeather(WeatherPresets.ClearDesert);
+
+            ulong rivalId = TargetStableIds.ForContender(1);
+            var player = session.State.Contenders[0];
+            var rival = session.State.Contenders[1];
+
+            // Select and hold aim in Clear weather (450m max range >= 300m)
+            session.Step();
+            session.SetHumanInput(0, new PlayerInput(
+                Throttle: 0f,
+                Steer: 0f,
+                AimWorldX: rival.X,
+                AimWorldZ: rival.Z,
+                Fire: false,
+                InteractPickup: false,
+                Brake: false,
+                TargetOp: TargetSelectionOp.SelectNearest));
+            session.Step();
+            Assert.Equal(rivalId, player.TargetLock.LockedStableId);
+            Assert.True(player.TargetLock.HasLiveLos);
+
+            for (int t = 0; t < 45; t++)
+            {
+                session.SetHumanInput(0, new PlayerInput(0f, 0f, rival.X, rival.Z, false, false, false));
+                session.Step();
+            }
+            Assert.Equal(rivalId, player.TargetLock.LockedStableId);
+            Assert.True(player.TargetLock.HasLiveLos);
+            Assert.True(player.TargetLock.LockProgress > 0.5f);
+
+            // Mid-lock weather degradation: SnowSquall drops max sensor range to 225m (< 300m)
+            session.State.SetWeather(WeatherPresets.SnowSquall);
+            for (int t = 0; t < 30; t++) // 0.50s < 1.50s grace
+            {
+                session.SetHumanInput(0, new PlayerInput(0f, 0f, rival.X, rival.Z, false, false, false));
+                session.Step();
+            }
+            Assert.False(player.TargetLock.HasLiveLos, "Target beyond 225m sensor range in SnowSquall should lose live LOS");
+            Assert.Equal(rivalId, player.TargetLock.LockedStableId);
+            Assert.True(player.TargetLock.LosLostGraceRemaining > 0f);
+
+            // Elapse remaining grace period (> 1.50s total lost LOS)
+            for (int t = 0; t < 75; t++)
+            {
+                session.SetHumanInput(0, new PlayerInput(0f, 0f, rival.X, rival.Z, false, false, false));
+                session.Step();
+            }
+            Assert.Equal(0UL, player.TargetLock.LockedStableId);
+            Assert.Equal(TargetKind.None, player.TargetLock.Kind);
+        }
     }
 }

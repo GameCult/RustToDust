@@ -1175,6 +1175,72 @@ namespace RustToDust.Tests
                 $"Expected CorePvs frame <= {SnapshotCodec.MaxLatestFrameBytes} B, got {w1.Length} B");
         }
 
+        [Fact]
+        public void ListenHost_LiveWeatherProviderUpdate_BroadcastsWeatherUpdatedEventToRemoteClient()
+        {
+            using var listenHost = new ListenHostArenaSession(
+                IPAddress.Loopback, 0, seed: 42, mapKind: ArenaMapKind.Sion,
+                maxHumans: 12, startInLobby: false);
+            using var liveProvider = new SionLiveWeatherProvider(enableNetwork: false);
+            listenHost.Host.AttachLiveWeatherProvider(liveProvider, takeOwnership: false);
+            Assert.True(listenHost.RequestSetWeatherMode(WeatherMode.LiveSion));
+
+            var ep = new IPEndPoint(IPAddress.Loopback, listenHost.Host.BoundPort);
+            using var remoteClient = new RemoteArenaSession(ep, "Peer");
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            Assert.True(PumpUntil(listenHost.Host, new[] { remoteClient }, () => remoteClient.IsJoined, ref nowMs, 3000));
+
+            var events = new List<ISimEvent>();
+            remoteClient.DrainSimEvents(events);
+            events.Clear();
+
+            var pushedWeather = new WeatherState
+            {
+                Mode = WeatherMode.LiveSion,
+                Source = WeatherSourceKind.OpenMeteo,
+                CloudCover = 0.88f,
+                LowCloudCover = 0.80f,
+                PrecipitationIntensity = 0.45f,
+                ValleyFogDensity = 0.72f,
+                SurfaceWetness = 0.78f,
+                WindSpeedMps = 7.4f,
+                WindDirectionDeg = 250f,
+                TemperatureC = 6.5f,
+                SolarElevationDeg = 22f,
+                SolarAzimuthDeg = 210f
+            };
+            liveProvider.SeedUpdatedWeatherForTests(pushedWeather);
+
+            bool gotWeatherEvent = false;
+            var deadline = DateTimeOffset.UtcNow.AddMilliseconds(2500);
+            while (DateTimeOffset.UtcNow < deadline)
+            {
+                listenHost.SubmitLocalInput(default, isPhysicsTick: true);
+                remoteClient.PumpNetwork();
+                remoteClient.DrainSimEvents(events);
+                for (int i = 0; i < events.Count; i++)
+                {
+                    if (events[i] is WeatherUpdatedEvent)
+                    {
+                        gotWeatherEvent = true;
+                    }
+                }
+                events.Clear();
+                if (gotWeatherEvent &&
+                    MathF.Abs(remoteClient.ViewState.Weather.ValleyFogDensity - 0.72f) < 0.01f)
+                {
+                    break;
+                }
+                Thread.Sleep(2);
+            }
+
+            Assert.True(gotWeatherEvent, "Expected remote peer to receive WeatherUpdatedEvent from ListenHost live provider");
+            Assert.Equal(WeatherMode.LiveSion, remoteClient.ViewState.Weather.Mode);
+            Assert.Equal(WeatherSourceKind.OpenMeteo, remoteClient.ViewState.Weather.Source);
+            Assert.Equal(0.72f, remoteClient.ViewState.Weather.ValleyFogDensity, 2);
+            Assert.Equal(0.45f, remoteClient.ViewState.Weather.PrecipitationIntensity, 2);
+        }
+
         private static byte[] EncodeRudpLatestDatagram(byte[] frameBytes, uint sequence) =>
             CultNetRudpPacketCodec.Encode(new CultNetRudpPacket
             {
