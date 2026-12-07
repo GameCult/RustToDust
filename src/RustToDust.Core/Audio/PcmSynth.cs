@@ -28,7 +28,9 @@ namespace RustToDust.Core.Audio
         PodRetroBurnLoop,
         PodSlamImpact,
         PodPetalBlow,
-        UiDropWaveKlaxon
+        UiDropWaveKlaxon,
+        LoopWeatherWind,
+        LoopWeatherRain
     }
 
     public sealed record PcmClipData(
@@ -162,7 +164,9 @@ namespace RustToDust.Core.Audio
             (ProceduralCueId.PodRetroBurnLoop, "pod_retro_burn"),
             (ProceduralCueId.PodSlamImpact, "pod_slam"),
             (ProceduralCueId.PodPetalBlow, "pod_petal_pop"),
-            (ProceduralCueId.UiDropWaveKlaxon, "ui_drop_wave")
+            (ProceduralCueId.UiDropWaveKlaxon, "ui_drop_wave"),
+            (ProceduralCueId.LoopWeatherWind, "loop_weather_wind"),
+            (ProceduralCueId.LoopWeatherRain, "loop_weather_rain")
         };
 
         public static IReadOnlyList<(ProceduralCueId Cue, string Key)> CueRegistry => AllCues;
@@ -433,6 +437,16 @@ namespace RustToDust.Core.Audio
                     isLoop = false;
                     buf = GenUiDropWaveKlaxon();
                     break;
+                case ProceduralCueId.LoopWeatherWind:
+                    key = "loop_weather_wind";
+                    isLoop = true;
+                    buf = GenLoopWeatherWind();
+                    break;
+                case ProceduralCueId.LoopWeatherRain:
+                    key = "loop_weather_rain";
+                    isLoop = true;
+                    buf = GenLoopWeatherRain();
+                    break;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(cue), cue, null);
             }
@@ -575,6 +589,42 @@ namespace RustToDust.Core.Audio
                 s[i] = hum * pulse + noise[i] * 0.24f;
             }
             NormalizePeak(s, 0.74f);
+            return s;
+        }
+
+        private static float[] GenLoopWeatherWind()
+        {
+            int n = SampleRate;
+            var s = new float[n];
+            float[] lowBed = GeneratePeriodicFilteredNoise(n, 0x901u, lpAlpha: 0.022f);
+            float[] midAir = GeneratePeriodicFilteredNoise(n, 0x902u, lpAlpha: 0.068f);
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)n;
+                float gust = 0.68f + 0.32f * MathF.Cos(MathF.Tau * 1f * t);
+                float eddy = 0.72f + 0.28f * MathF.Cos(MathF.Tau * 3f * t + 0.7f);
+                float whistle = MathF.Cos(MathF.Tau * 145f * t) * 0.018f * (0.5f + 0.5f * MathF.Cos(MathF.Tau * 2f * t));
+                s[i] = lowBed[i] * 0.78f * gust + midAir[i] * 0.48f * eddy + whistle;
+            }
+            NormalizePeak(s, 0.76f);
+            return s;
+        }
+
+        private static float[] GenLoopWeatherRain()
+        {
+            int n = SampleRate;
+            var s = new float[n];
+            float[] sheetBed = GeneratePeriodicFilteredNoise(n, 0x903u, lpAlpha: 0.042f);
+            float[] brightSpray = GeneratePeriodicFilteredNoise(n, 0x904u, lpAlpha: 0.12f);
+            float[] lowSub = GeneratePeriodicFilteredNoise(n, 0x905u, lpAlpha: 0.020f);
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)n;
+                float patterMod = 0.85f + 0.15f * MathF.Cos(MathF.Tau * 4f * t);
+                float hiss = brightSpray[i] - lowSub[i] * 0.65f;
+                s[i] = (sheetBed[i] * 0.55f + hiss * 0.95f) * patterMod;
+            }
+            NormalizePeak(s, 0.78f);
             return s;
         }
 

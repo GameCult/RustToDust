@@ -39,6 +39,7 @@ public partial class Main : Node3D
     private GroundCoverRenderer _groundCover = null!;
     private ArenaRenderer _arena = null!;
     private ArenaAudioSystem _audio = null!;
+    private GpuWeatherPrecipitation _precip = null!;
     private Camera3D _camera = null!;
     private Hud _hud = null!;
     private AtmosphereSystem _atmosphere = null!;
@@ -151,6 +152,7 @@ public partial class Main : Node3D
     public GroundCoverRenderer GroundCover => _groundCover;
     public ArenaRenderer Arena => _arena;
     public ArenaAudioSystem Audio => _audio;
+    public GpuWeatherPrecipitation Precipitation => _precip;
     public WalkerFootstepTracker Footsteps => _footsteps;
     public CameraJuiceState CameraJuice => _camJuice;
     public KillShotCamController KillShotCam => _killShotCam;
@@ -231,6 +233,9 @@ public partial class Main : Node3D
             }
         }
         AddChild(_audio);
+
+        _precip = new GpuWeatherPrecipitation { Name = "GpuWeatherPrecipitation" };
+        AddChild(_precip);
 
         _camera = new Camera3D
         {
@@ -475,7 +480,7 @@ public partial class Main : Node3D
 
         if (!string.IsNullOrEmpty(_showcaseShot) && _perfTargetFrames == 0)
         {
-            _showcaseTargetFrames = 14;
+            _showcaseTargetFrames = 20;
         }
 
         _hasWindowOverride = GetCliArg("--windowed", allowBareFlag: true) is not null
@@ -1637,6 +1642,7 @@ public partial class Main : Node3D
         _atmosphere.ApplyMap(_mapKind);
         _atmosphere.SnapWeather(state.Weather);
         _arena.SetNightFactor(_atmosphere.NightFactor);
+        _precip.ResetShelterMask();
 
         bool inLobby = _screenMode == ClientScreenMode.Lobby || state.Phase == MatchPhase.Lobby;
 
@@ -2417,6 +2423,13 @@ public partial class Main : Node3D
             _elapsedSeconds += (float)delta;
             EnsureMenuSionBackdrop();
             _atmosphere.UpdateWeather(realDt);
+            _precip.UpdateWeather(
+                _atmosphere.CurrentVisualWeather,
+                _camera.GlobalPosition,
+                -_camera.GlobalTransform.Basis.Z,
+                sionCity: null,
+                _atmosphere.NightFactor);
+            _audio.UpdateWeatherAudio(_atmosphere.CurrentVisualWeather, realDt);
             if (_menuPreviewTargetFrames > 0)
             {
                 _menuPreviewFrames++;
@@ -2484,6 +2497,7 @@ public partial class Main : Node3D
         }
         _atmosphere.UpdateWeather(realDt);
         _arena.SetNightFactor(_atmosphere.NightFactor);
+        _audio.UpdateWeatherAudio(_atmosphere.CurrentVisualWeather, realDt);
 
         if (_screenMode == ClientScreenMode.Lobby)
         {
@@ -2497,6 +2511,12 @@ public partial class Main : Node3D
             UpdateLobbyOrMenuOrbitCamera(_mapKind, _session.ViewState.Terrain);
             _terrain.UpdateTileLod(_camera.GlobalPosition);
             _terrain.Sync(_session.ViewState.Terrain, _session.ViewState.SionMap);
+            _precip.UpdateWeather(
+                _atmosphere.CurrentVisualWeather,
+                _camera.GlobalPosition,
+                -_camera.GlobalTransform.Basis.Z,
+                _session.ViewState.SionCity,
+                _atmosphere.NightFactor);
             if (_mapKind == ArenaMapKind.Sion)
             {
                 _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
@@ -2538,6 +2558,12 @@ public partial class Main : Node3D
             long tt0 = Stopwatch.GetTimestamp();
             _terrain.UpdateTileLod(_camera.GlobalPosition);
             _terrain.Sync(_session.ViewState.Terrain, _session.ViewState.SionMap);
+            _precip.UpdateWeather(
+                _atmosphere.CurrentVisualWeather,
+                _camera.GlobalPosition,
+                -_camera.GlobalTransform.Basis.Z,
+                _session.ViewState.SionCity,
+                _atmosphere.NightFactor);
             long tt1 = Stopwatch.GetTimestamp();
             _arena.Sync(_session, _elapsedSeconds, (float)delta, alpha);
             DrainAndFanSimEvents((float)delta, alpha);
@@ -2551,6 +2577,12 @@ public partial class Main : Node3D
 
             long tc1 = Stopwatch.GetTimestamp();
             _audio.UpdateFrame(_session, _frameEvents, _frameFootsteps, _camera.GlobalPosition, (float)delta, alpha);
+            _precip.UpdateWeather(
+                _atmosphere.CurrentVisualWeather,
+                _camera.GlobalPosition,
+                -_camera.GlobalTransform.Basis.Z,
+                _session.ViewState.SionCity,
+                _atmosphere.NightFactor);
             if (_mapKind == ArenaMapKind.Sion)
             {
                 _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
@@ -2615,6 +2647,12 @@ public partial class Main : Node3D
         {
             _terrain.UpdateTileLod(_camera.GlobalPosition);
             _terrain.Sync(_session.ViewState.Terrain, _session.ViewState.SionMap);
+            _precip.UpdateWeather(
+                _atmosphere.CurrentVisualWeather,
+                _camera.GlobalPosition,
+                -_camera.GlobalTransform.Basis.Z,
+                _session.ViewState.SionCity,
+                _atmosphere.NightFactor);
             _arena.Sync(_session, _elapsedSeconds, (float)delta, alpha);
             DrainAndFanSimEvents((float)delta, alpha);
             if (_showcaseConfigured)
@@ -2629,6 +2667,12 @@ public partial class Main : Node3D
                 UpdateCamera((float)delta, alpha);
             }
             _audio.UpdateFrame(_session, _frameEvents, _frameFootsteps, _camera.GlobalPosition, (float)delta, alpha);
+            _precip.UpdateWeather(
+                _atmosphere.CurrentVisualWeather,
+                _camera.GlobalPosition,
+                -_camera.GlobalTransform.Basis.Z,
+                _session.ViewState.SionCity,
+                _atmosphere.NightFactor);
             _terrain.UpdateTileLod(_camera.GlobalPosition);
             if (_mapKind == ArenaMapKind.Sion)
             {
@@ -2900,7 +2944,7 @@ public partial class Main : Node3D
             Rid vpRid = GetViewport().GetViewportRid();
             double vpGpuMs = RenderingServer.ViewportGetMeasuredRenderTimeGpu(vpRid);
             double vpCpuMs = RenderingServer.ViewportGetMeasuredRenderTimeCpu(vpRid);
-            GD.Print($"Cut10bGpuMs: total={volFx.LastTotalGpuMs:F3} flow={volFx.LastFlowGpuMs:F3} mboit={volFx.LastMboitGpuMs:F3} cull={volFx.LastCullGpuMs:F3} march={volFx.LastMarchGpuMs:F3} comp={volFx.LastCompGpuMs:F3} marchSize={volFx.LastMarchSize.X}x{volFx.LastMarchSize.Y} maxSteps={volFx.CurrentMaxSteps} maxIter={volFx.CurrentMaxIter} vfxRes={_graphicsSettings.VfxResolution} volSamples={_graphicsSettings.VolumetricSamples} sdfgi={_graphicsSettings.SdfgiQuality} viewportGpuMs={vpGpuMs:F2} viewportCpuMs={vpCpuMs:F2}");
+            GD.Print($"Cut10bGpuMs: total={volFx.LastTotalGpuMs:F3} flow={volFx.LastFlowGpuMs:F3} mboit={volFx.LastMboitGpuMs:F3} cull={volFx.LastCullGpuMs:F3} march={volFx.LastMarchGpuMs:F3} clouds={volFx.LastCloudGpuMs:F3} godrays={volFx.LastGodrayGpuMs:F3} comp={volFx.LastCompGpuMs:F3} marchSize={volFx.LastMarchSize.X}x{volFx.LastMarchSize.Y} cloudSize={volFx.LastCloudSize.X}x{volFx.LastCloudSize.Y} maxSteps={volFx.CurrentMaxSteps} maxIter={volFx.CurrentMaxIter} vfxRes={_graphicsSettings.VfxResolution} volSamples={_graphicsSettings.VolumetricSamples} sdfgi={_graphicsSettings.SdfgiQuality} viewportGpuMs={vpGpuMs:F2} viewportCpuMs={vpCpuMs:F2}");
             if (_perfViewportGpuMs.Count > 10)
             {
                 var steadyGpu = new List<double>(_perfViewportGpuMs.Count - 10);
