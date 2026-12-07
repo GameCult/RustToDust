@@ -8,7 +8,8 @@ param(
     [string]$Token = "",
     [string]$GodotExe = "",
     [string]$YmirRoot = "",
-    [string]$CultLibRoot = ""
+    [string]$CultLibRoot = "",
+    [string]$ThingRoot = ""
 )
 
 Set-StrictMode -Version Latest
@@ -25,6 +26,8 @@ $MinReleaseYmirDllBytes = 400000L
 $MaxReleaseYmirDllBytes = 2000000L # Release is ~750-900 KB; Debug (with BOX3D_VALIDATE) is > 4 MB
 $MinReleaseHbGpuDllBytes = 100000L
 $MaxReleaseHbGpuDllBytes = 2621440L # < 2.5 MiB HarfBuzz 15.2.0 hb-gpu DLL budget
+$MinReleaseThingFfiDllBytes = 1000000L
+$MaxReleaseThingFfiDllBytes = 25000000L # Release thing-ffi DLL (~9-11 MiB; Debug is much larger)
 
 function Resolve-RepoPath {
     param([string]$PathValue, [string]$BaseDir)
@@ -222,6 +225,7 @@ $ShaPath = Join-Path $ResolvedOutDir "SHA256SUMS.txt"
 
 $YmirRoot = Resolve-DependencyRoot -Explicit $YmirRoot -EnvName "YMIR_ROOT" -SiblingName "Ymir" -FallbackPath "F:\Projects\Ymir" -RepoRoot $RepoRoot
 $CultLibRoot = Resolve-DependencyRoot -Explicit $CultLibRoot -EnvName "CULTLIB_ROOT" -SiblingName "CultLib" -FallbackPath "F:\Projects\CultLib" -RepoRoot $RepoRoot
+$ThingRoot = Resolve-DependencyRoot -Explicit $ThingRoot -EnvName "THING_ROOT" -SiblingName "Thing" -FallbackPath "F:\Projects\Thing" -RepoRoot $RepoRoot
 $GodotConsole = Resolve-GodotConsoleExe -Explicit $GodotExe
 
 $TemplateDir = Join-Path $env:APPDATA "Godot\export_templates\4.7.2.stable.mono"
@@ -231,6 +235,7 @@ if (-not (Test-Path $TemplateDir)) {
 
 $env:YMIR_ROOT = $YmirRoot
 $env:CULTLIB_ROOT = $CultLibRoot
+$env:THING_ROOT = $ThingRoot
 $env:MSBUILDDISABLENODEREUSE = "1"
 $env:DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER = "1"
 $env:UseSharedCompilation = "false"
@@ -240,6 +245,7 @@ Write-Host "RepoRoot   : $RepoRoot"
 Write-Host "Tag        : $Tag"
 Write-Host "YmirRoot   : $YmirRoot"
 Write-Host "CultLibRoot: $CultLibRoot"
+Write-Host "ThingRoot  : $ThingRoot"
 Write-Host "Godot      : $GodotConsole"
 Write-Host "OutDir     : $ResolvedOutDir"
 
@@ -277,6 +283,23 @@ if ($hbGpuDllLen -lt $MinReleaseHbGpuDllBytes -or $hbGpuDllLen -gt $MaxReleaseHb
     throw "rtd_hbgpu.dll size outside Release range ($MinReleaseHbGpuDllBytes..$MaxReleaseHbGpuDllBytes B): got $hbGpuDllLen bytes at '$hbGpuDllPath'."
 }
 Write-Host "Verified Release rtd_hbgpu.dll ($hbGpuDllLen B)."
+
+Write-Host "`n[1c/5] Building Release thing_ffi.dll..."
+$thingBridgeProj = Join-Path $RepoRoot "src\RustToDust.ThingBridge\RustToDust.ThingBridge.csproj"
+& dotnet build $thingBridgeProj -c Release -p:ThingNativeConfiguration=Release --disable-build-servers -p:UseSharedCompilation=false -nr:false
+if ($LASTEXITCODE -ne 0) {
+    throw "dotnet build RustToDust.ThingBridge failed with exit code $LASTEXITCODE."
+}
+
+$thingFfiDllPath = Join-Path $ThingRoot "target\release\thing_ffi.dll"
+if (-not (Test-Path $thingFfiDllPath)) {
+    throw "Release thing_ffi.dll not found at '$thingFfiDllPath'."
+}
+$thingFfiDllLen = (Get-Item $thingFfiDllPath).Length
+if ($thingFfiDllLen -lt $MinReleaseThingFfiDllBytes -or $thingFfiDllLen -gt $MaxReleaseThingFfiDllBytes) {
+    throw "thing_ffi.dll size outside Release range ($MinReleaseThingFfiDllBytes..$MaxReleaseThingFfiDllBytes B): got $thingFfiDllLen bytes at '$thingFfiDllPath'."
+}
+Write-Host "Verified Release thing_ffi.dll ($thingFfiDllLen B)."
 
 # Step 2: Export Windows Desktop Release via Godot
 Write-Host "`n[2/5] Exporting Windows Desktop Release..."
@@ -337,12 +360,14 @@ if (-not $stagedDataDir) {
 # Remove PDBs if any slipped through
 Get-ChildItem -Path $StageDir -Recurse -Filter "*.pdb" -File | Remove-Item -Force
 
-# Step 3: Stage Release ymir_box3d.dll, rtd_hbgpu.dll, licenses & runtime assets/
+# Step 3: Stage Release ymir_box3d.dll, rtd_hbgpu.dll, thing_ffi.dll, licenses & runtime assets/
 Write-Host "`n[3/5] Staging Release native DLLs, licenses, and runtime assets/..."
 Copy-Item -Path $ymirDllPath -Destination (Join-Path $StageDir "ymir_box3d.dll") -Force
 Copy-Item -Path $ymirDllPath -Destination (Join-Path $stagedDataDir "ymir_box3d.dll") -Force
 Copy-Item -Path $hbGpuDllPath -Destination (Join-Path $StageDir "rtd_hbgpu.dll") -Force
 Copy-Item -Path $hbGpuDllPath -Destination (Join-Path $stagedDataDir "rtd_hbgpu.dll") -Force
+Copy-Item -Path $thingFfiDllPath -Destination (Join-Path $StageDir "thing_ffi.dll") -Force
+Copy-Item -Path $thingFfiDllPath -Destination (Join-Path $stagedDataDir "thing_ffi.dll") -Force
 
 $fontLicenseSrc = Join-Path $ClientDir "fonts\MONASPACE_LICENSE.txt"
 if (-not (Test-Path $fontLicenseSrc)) {
