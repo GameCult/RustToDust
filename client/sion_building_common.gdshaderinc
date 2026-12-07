@@ -646,16 +646,15 @@ void eval_sion_building_fragment(
 					float win_detail_fade = 1.0 - smoothstep(win_max_dist * 0.82, win_max_dist, cam_dist);
 					float col_u = fract(uv.x * float(win_cols));
 					float story_v = fract(uv.y / 3.1);
-					bool is_ground = (h_local < 3.35);
-					float u0 = is_ground ? 0.21 : 0.26;
-					float u1 = is_ground ? 0.79 : 0.74;
-					float v0 = is_ground ? 0.24 : 0.28;
-					float v1 = is_ground ? 0.84 : 0.78;
+					float u0 = 0.24;
+					float u1 = 0.76;
+					float v0 = 0.26;
+					float v1 = 0.80;
 
 					bool in_win = (col_u > u0 && col_u < u1 && story_v > v0 && story_v < v1);
-					bool in_sill = (win_detail_fade > 0.01 && !is_ground && col_u > (u0 - 0.035) && col_u < (u1 + 0.035) && story_v >= (v0 - 0.065) && story_v <= v0);
+					bool in_sill = (win_detail_fade > 0.01 && h_local >= 0.92 && col_u > (u0 - 0.035) && col_u < (u1 + 0.035) && story_v >= (v0 - 0.065) && story_v <= v0);
 					bool in_lintel = (win_detail_fade > 0.01 && col_u > (u0 - 0.035) && col_u < (u1 + 0.035) && story_v >= v1 && story_v <= (v1 + 0.055));
-					in_under_sill = (win_detail_fade > 0.01 && !is_ground && col_u > (u0 - 0.04) && col_u < (u1 + 0.04) && story_v >= (v0 - 0.28) && story_v < (v0 - 0.065));
+					in_under_sill = (win_detail_fade > 0.01 && h_local >= 0.92 && col_u > (u0 - 0.04) && col_u < (u1 + 0.04) && story_v >= (v0 - 0.28) && story_v < (v0 - 0.065));
 
 					if (in_sill || in_lintel) {
 						vec3 sill_alb = vec3(0.36, 0.33, 0.28);
@@ -900,8 +899,8 @@ void eval_sion_building_fragment(
 					float nyq = 1.0 - smoothstep(0.35, 0.72, max(fwidth(u_phase), fwidth(y_phase)));
 					float col_u = fract(u_phase);
 					float story_v = fract(y_phase);
-					float win_u = smoothstep(0.26 - aa_u, 0.26 + aa_u, col_u) * (1.0 - smoothstep(0.74 - aa_u, 0.74 + aa_u, col_u));
-					float win_y = smoothstep(0.28 - aa_y, 0.28 + aa_y, story_v) * (1.0 - smoothstep(0.78 - aa_y, 0.78 + aa_y, story_v));
+					float win_u = smoothstep(0.24 - aa_u, 0.24 + aa_u, col_u) * (1.0 - smoothstep(0.76 - aa_u, 0.76 + aa_u, col_u));
+					float win_y = smoothstep(0.26 - aa_y, 0.26 + aa_y, story_v) * (1.0 - smoothstep(0.80 - aa_y, 0.80 + aa_y, story_v));
 					float win_m = win_u * win_y * nyq * uv_win_fade;
 					albedo = mix(albedo, far_glass, win_m);
 					rough = mix(rough, 0.18, win_m);

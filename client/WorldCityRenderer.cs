@@ -909,6 +909,8 @@ public partial class WorldCityRenderer : Node3D
                                     float dotN = norms[v0].X * seg.N_Out.X + norms[v0].Z * seg.N_Out.Z;
                                     if (dotN > 0.70f)
                                     {
+                                        int nStories = SegmentCellGrid.ComputeProceduralStoryCount(spanY);
+                                        float uvYScale = (nStories * SegmentCellGrid.ProceduralStoryHeightM) / spanY;
                                         float encodedG = (p0 + 32 * prof.ProcWinCols) / 255f;
                                         for (int k = 0; k < 3; k++)
                                         {
@@ -917,7 +919,7 @@ public partial class WorldCityRenderer : Node3D
                                             float lu = p.X * seg.T_U.X + p.Z * seg.T_U.Z;
                                             uvs[vk] = new Vector2(
                                                 Math.Clamp((lu - seg.UMin) / spanU, 0f, 1f),
-                                                MathF.Max(0f, p.Y - seg.YBot));
+                                                MathF.Max(0f, p.Y - seg.YBot) * uvYScale);
                                             colors[vk].G = encodedG;
                                             segUvAssigned[vk] = true;
                                         }
@@ -934,6 +936,9 @@ public partial class WorldCityRenderer : Node3D
                             triDu[v0] = MathF.Max(triDu[v0], du);
                             triDu[v1] = MathF.Max(triDu[v1], du);
                             triDu[v2] = MathF.Max(triDu[v2], du);
+                            triDv[v0] = MathF.Max(triDv[v0], dv);
+                            triDv[v1] = MathF.Max(triDv[v1], dv);
+                            triDv[v2] = MathF.Max(triDv[v2], dv);
                         }
                     }
                 }
@@ -962,7 +967,14 @@ public partial class WorldCityRenderer : Node3D
             else if (pal >= 2 && pal <= 6)
             {
                 int nCols = Math.Clamp((int)MathF.Round(du / 2.5f), 1, 7);
-                uvs[v] = new Vector2(Math.Clamp(uvs[v].X / du, 0f, 1f), uvs[v].Y);
+                float dv = triDv[v];
+                float uvY = uvs[v].Y;
+                if (dv >= 1.8f)
+                {
+                    int nStories = SegmentCellGrid.ComputeProceduralStoryCount(dv);
+                    uvY = MathF.Max(0f, uvs[v].Y / dv) * (nStories * SegmentCellGrid.ProceduralStoryHeightM);
+                }
+                uvs[v] = new Vector2(Math.Clamp(uvs[v].X / du, 0f, 1f), uvY);
                 colors[v].G = (pal + 32 * nCols) / 255f;
             }
         }
@@ -1328,6 +1340,9 @@ public partial class WorldCityRenderer : Node3D
                 ? new Color(zoneColor.R, (baseWallPal + 32 * prof.ProcWinCols) / 255f, MathF.Max(zoneColor.B, 0.90f), zoneColor.A)
                 : zoneColor;
             float segSpanU = MathF.Max(0.1f, seg.UMax - seg.UMin);
+            float segSpanY = MathF.Max(0.1f, seg.YTop - seg.YBot);
+            int segStories = SegmentCellGrid.ComputeProceduralStoryCount(segSpanY);
+            float segUvYScale = (segStories * SegmentCellGrid.ProceduralStoryHeightM) / segSpanY;
 
             bool peerMinDecomp = zoneData.AreAllQuoinPeersDecomposedMin(si, destruction, buildingId, zoneIndex);
             bool peerMaxDecomp = zoneData.AreAllQuoinPeersDecomposedMax(si, destruction, buildingId, zoneIndex);
@@ -1491,8 +1506,8 @@ public partial class WorldCityRenderer : Node3D
                             {
                                 float uNorm0 = Math.Clamp((b.X - seg.UMin) / segSpanU, 0f, 1f);
                                 float uNorm1 = Math.Clamp((a.X - seg.UMin) / segSpanU, 0f, 1f);
-                                float vLoc0 = MathF.Max(0f, y0 - seg.YBot);
-                                float vLoc1 = MathF.Max(0f, y1 - seg.YBot);
+                                float vLoc0 = MathF.Max(0f, y0 - seg.YBot) * segUvYScale;
+                                float vLoc1 = MathF.Max(0f, y1 - seg.YBot) * segUvYScale;
                                 AddPatchQuadRawUv(vB0, vA0, vA1, vB1, nOut, outerFaceColor, uNorm0, uNorm1, vLoc0, vLoc1, outPos, outNorm, outUv, outCol, outIdx);
                                 continue;
                             }
@@ -2090,12 +2105,13 @@ public partial class WorldCityRenderer : Node3D
                             }
                         }
 
-                        // Story stringcourse belts at each floor line (sv >= 1, 3.1m intervals)
+                        // Story stringcourse belts at each floor line (sv >= 1, normalized story height)
                         // aligned 1:1 with ConstructiveGeometryKernel.GetWindowAperturesForSegment & sion_building_common.gdshaderinc
-                        const float StoryH = SegmentCellGrid.ProceduralStoryHeightM;
-                        for (int sv = 1; (spanY - sv * StoryH) >= 1.12f; sv++)
+                        int nStories = SegmentCellGrid.ComputeProceduralStoryCount(spanY);
+                        float effStoryH = spanY / nStories;
+                        for (int sv = 1; sv < nStories; sv++)
                         {
-                            float sy0 = seg.YBot + sv * StoryH;
+                            float sy0 = seg.YBot + sv * effStoryH;
                             float sy1 = sy0 + 0.12f;
                             if (sy0 > bldgTerrainY + 1.25f && sy1 < seg.YTop - 0.25f)
                             {

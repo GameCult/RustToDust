@@ -331,30 +331,133 @@ vec3 apply_side_tangent_normal(vec3 wn, vec2 n_rg, float strength) {
 	return normalize(t * xy.x + b_up * xy.y + wn * z);
 }
 
-void sample_pbr_layer_planar(
+vec2 rot2d_cs(vec2 p, float c, float s) {
+	return vec2(c * p.x - s * p.y, s * p.x + c * p.y);
+}
+
+void get_pbr_octave_params(int k, out float out_scale, out float out_c, out float out_s, out vec2 out_off) {
+	if (k <= 0) {
+		out_scale = 1.0; out_c = 1.0; out_s = 0.0; out_off = vec2(0.0);
+	} else if (k == 1) {
+		out_scale = 2.0; out_c = 0.8746197; out_s = 0.4848096; out_off = vec2(0.37, 0.71);
+	} else if (k == 2) {
+		out_scale = 4.0; out_c = 0.7986355; out_s = -0.6018150; out_off = vec2(0.61, 0.29);
+	} else if (k == 3) {
+		out_scale = 8.0; out_c = 0.6018150; out_s = 0.7986355; out_off = vec2(0.19, 0.83);
+	} else {
+		out_scale = 16.0; out_c = 0.9205049; out_s = -0.3907311; out_off = vec2(0.73, 0.41);
+	}
+}
+
+void sample_pbr_anti_tiled(
 	int layer,
-	vec2 uv_xz,
-	vec2 ddx_xz,
-	vec2 ddy_xz,
-	float dual_w,
+	vec2 uv_base,
+	vec2 ddx_base,
+	vec2 ddy_base,
+	float cam_dist,
+	bool is_side,
+	bool allow_dist_scale,
 	out vec3 out_alb,
 	out vec2 out_n_rg,
 	out vec4 out_ormh
 ) {
 	float fl = float(layer);
-	out_alb = textureGrad(pbr_albedo_tex, vec3(uv_xz, fl), ddx_xz, ddy_xz).rgb;
-	out_n_rg = textureGrad(pbr_normal_tex, vec3(uv_xz, fl), ddx_xz, ddy_xz).xy;
-	out_ormh = textureGrad(pbr_ormh_tex, vec3(uv_xz, fl), ddx_xz, ddy_xz);
-
-	if (dual_w > 0.02) {
-		const mat2 ROT2 = mat2(vec2(0.8, -0.6), vec2(0.6, 0.8));
-		vec2 uv2 = ROT2 * (uv_xz * 0.27) + vec2(0.37, 0.71);
-		vec2 ddx2 = ROT2 * (ddx_xz * 0.27);
-		vec2 ddy2 = ROT2 * (ddy_xz * 0.27);
-		float bw = 0.36 * dual_w;
-		out_alb = mix(out_alb, textureGrad(pbr_albedo_tex, vec3(uv2, fl), ddx2, ddy2).rgb, bw);
-		out_n_rg = mix(out_n_rg, textureGrad(pbr_normal_tex, vec3(uv2, fl), ddx2, ddy2).xy, bw * 0.60);
+	if (!allow_dist_scale) {
+		out_alb = textureGrad(pbr_albedo_tex, vec3(uv_base, fl), ddx_base, ddy_base).rgb;
+		out_n_rg = textureGrad(pbr_normal_tex, vec3(uv_base, fl), ddx_base, ddy_base).xy;
+		out_ormh = textureGrad(pbr_ormh_tex, vec3(uv_base, fl), ddx_base, ddy_base);
+		if (layer == 4 && terrain_quality_tier >= 0.5 && cam_dist < terrain_dual_max_dist) {
+			float dual_fade = 1.0 - smoothstep(terrain_dual_max_dist * 0.65, terrain_dual_max_dist, cam_dist);
+			const float C_A = 0.8;
+			const float S_A = -0.6;
+			vec2 uv2 = rot2d_cs(uv_base * 0.27, C_A, S_A) + vec2(0.37, 0.71);
+			vec2 ddx2 = rot2d_cs(ddx_base * 0.27, C_A, S_A);
+			vec2 ddy2 = rot2d_cs(ddy_base * 0.27, C_A, S_A);
+			float bw = 0.18 * dual_fade;
+			out_alb = mix(out_alb, textureGrad(pbr_albedo_tex, vec3(uv2, fl), ddx2, ddy2).rgb, bw);
+			vec2 xy1 = out_n_rg * 2.0 - 1.0;
+			vec2 xy2 = rot2d_cs(textureGrad(pbr_normal_tex, vec3(uv2, fl), ddx2, ddy2).xy * 2.0 - 1.0, C_A, S_A);
+			out_n_rg = mix(xy1, xy2, bw * 0.60) * 0.5 + 0.5;
+		}
+		return;
 	}
+
+	float dist_oct = clamp(log2(max(1.0, cam_dist / 26.0)), 0.0, 3.9999);
+	float o_lo = floor(dist_oct);
+	float o_hi = o_lo + 1.0;
+	float o_frac = dist_oct - o_lo;
+
+	vec2 w_uv = uv_base;
+	if (is_side) {
+		float dip_warp = (value_noise(uv_base * 0.14 + vec2(3.7, 9.1)) - 0.5) * 1.45
+					   + (value_noise(uv_base * 0.045 + vec2(17.3, 5.2)) - 0.5) * 2.8;
+		w_uv.y += dip_warp;
+	}
+
+	float s_lo; float c_lo; float sn_lo; vec2 off_lo;
+	float s_hi; float c_hi; float sn_hi; vec2 off_hi;
+	get_pbr_octave_params(int(o_lo + 0.5), s_lo, c_lo, sn_lo, off_lo);
+	get_pbr_octave_params(int(o_hi + 0.5), s_hi, c_hi, sn_hi, off_hi);
+
+	float t = smoothstep(0.0, 1.0, o_frac);
+	float bw = t;
+	if (terrain_quality_tier >= 0.5) {
+		float n_mix = value_noise(uv_base * 0.09 + vec2(11.7, 23.3));
+		bw = clamp(t + (n_mix - 0.5) * 0.55 * (4.0 * t * (1.0 - t)), 0.0, 1.0);
+	}
+
+	if (bw <= 0.001) {
+		vec2 uv_a = rot2d_cs(w_uv / s_lo, c_lo, sn_lo) + off_lo;
+		vec2 ddx_a = rot2d_cs(ddx_base / s_lo, c_lo, sn_lo);
+		vec2 ddy_a = rot2d_cs(ddy_base / s_lo, c_lo, sn_lo);
+		out_alb = textureGrad(pbr_albedo_tex, vec3(uv_a, fl), ddx_a, ddy_a).rgb;
+		out_n_rg = rot2d_cs(textureGrad(pbr_normal_tex, vec3(uv_a, fl), ddx_a, ddy_a).xy * 2.0 - 1.0, c_lo, sn_lo) * 0.5 + 0.5;
+		out_ormh = textureGrad(pbr_ormh_tex, vec3(uv_a, fl), ddx_a, ddy_a);
+		return;
+	}
+	if (bw >= 0.999) {
+		vec2 uv_b = rot2d_cs(w_uv / s_hi, c_hi, sn_hi) + off_hi;
+		vec2 ddx_b = rot2d_cs(ddx_base / s_hi, c_hi, sn_hi);
+		vec2 ddy_b = rot2d_cs(ddy_base / s_hi, c_hi, sn_hi);
+		out_alb = textureGrad(pbr_albedo_tex, vec3(uv_b, fl), ddx_b, ddy_b).rgb;
+		out_n_rg = rot2d_cs(textureGrad(pbr_normal_tex, vec3(uv_b, fl), ddx_b, ddy_b).xy * 2.0 - 1.0, c_hi, sn_hi) * 0.5 + 0.5;
+		out_ormh = textureGrad(pbr_ormh_tex, vec3(uv_b, fl), ddx_b, ddy_b);
+		return;
+	}
+
+	vec2 uv_a = rot2d_cs(w_uv / s_lo, c_lo, sn_lo) + off_lo;
+	vec2 ddx_a = rot2d_cs(ddx_base / s_lo, c_lo, sn_lo);
+	vec2 ddy_a = rot2d_cs(ddy_base / s_lo, c_lo, sn_lo);
+
+	vec2 uv_b = rot2d_cs(w_uv / s_hi, c_hi, sn_hi) + off_hi;
+	vec2 ddx_b = rot2d_cs(ddx_base / s_hi, c_hi, sn_hi);
+	vec2 ddy_b = rot2d_cs(ddy_base / s_hi, c_hi, sn_hi);
+
+	vec3 alb_a = textureGrad(pbr_albedo_tex, vec3(uv_a, fl), ddx_a, ddy_a).rgb;
+	vec2 n_a = rot2d_cs(textureGrad(pbr_normal_tex, vec3(uv_a, fl), ddx_a, ddy_a).xy * 2.0 - 1.0, c_lo, sn_lo);
+	vec4 ormh_a = textureGrad(pbr_ormh_tex, vec3(uv_a, fl), ddx_a, ddy_a);
+
+	vec3 alb_b = textureGrad(pbr_albedo_tex, vec3(uv_b, fl), ddx_b, ddy_b).rgb;
+	vec2 n_b = rot2d_cs(textureGrad(pbr_normal_tex, vec3(uv_b, fl), ddx_b, ddy_b).xy * 2.0 - 1.0, c_hi, sn_hi);
+	vec4 ormh_b = textureGrad(pbr_ormh_tex, vec3(uv_b, fl), ddx_b, ddy_b);
+
+	out_alb = mix(alb_a, alb_b, bw);
+	out_n_rg = mix(n_a, n_b, bw) * 0.5 + 0.5;
+	out_ormh = mix(ormh_a, ormh_b, bw);
+}
+
+void sample_pbr_layer_planar(
+	int layer,
+	vec2 uv_xz,
+	vec2 ddx_xz,
+	vec2 ddy_xz,
+	float cam_dist,
+	bool allow_dist_scale,
+	out vec3 out_alb,
+	out vec2 out_n_rg,
+	out vec4 out_ormh
+) {
+	sample_pbr_anti_tiled(layer, uv_xz, ddx_xz, ddy_xz, cam_dist, false, allow_dist_scale, out_alb, out_n_rg, out_ormh);
 }
 
 void sample_pbr_layer_biplanar(
@@ -366,7 +469,8 @@ void sample_pbr_layer_biplanar(
 	vec2 ddx_side,
 	vec2 ddy_side,
 	float side_w,
-	float dual_w,
+	float cam_dist,
+	bool allow_dist_scale,
 	vec3 wn,
 	out vec3 out_alb,
 	out vec3 out_wn,
@@ -374,25 +478,21 @@ void sample_pbr_layer_biplanar(
 ) {
 	// On steep vertical faces (>92% side), avoid redundant XZ planar taps completely
 	if (side_w > 0.92) {
-		float fl = float(layer);
-		out_alb = textureGrad(pbr_albedo_tex, vec3(uv_side, fl), ddx_side, ddy_side).rgb;
-		vec2 s_n_rg = textureGrad(pbr_normal_tex, vec3(uv_side, fl), ddx_side, ddy_side).xy;
-		out_ormh = textureGrad(pbr_ormh_tex, vec3(uv_side, fl), ddx_side, ddy_side);
+		vec2 s_n_rg;
+		sample_pbr_anti_tiled(layer, uv_side, ddx_side, ddy_side, cam_dist, true, allow_dist_scale, out_alb, s_n_rg, out_ormh);
 		out_wn = apply_side_tangent_normal(wn, s_n_rg, 1.0);
 		return;
 	}
 
 	vec2 n_rg_top;
-	// Skip planar dual-octave when strongly blended with vertical side tap (already breaks tiling)
-	float eff_dual = dual_w * (1.0 - smoothstep(0.20, 0.55, side_w));
-	sample_pbr_layer_planar(layer, uv_xz, ddx_xz, ddy_xz, eff_dual, out_alb, n_rg_top, out_ormh);
+	sample_pbr_anti_tiled(layer, uv_xz, ddx_xz, ddy_xz, cam_dist, false, allow_dist_scale, out_alb, n_rg_top, out_ormh);
 	vec3 wn_top = apply_xz_tangent_normal(wn, n_rg_top, 1.0);
 
 	if (side_w > 0.08) {
-		float fl = float(layer);
-		vec3 s_alb = textureGrad(pbr_albedo_tex, vec3(uv_side, fl), ddx_side, ddy_side).rgb;
-		vec2 s_n_rg = textureGrad(pbr_normal_tex, vec3(uv_side, fl), ddx_side, ddy_side).xy;
-		vec4 s_ormh = textureGrad(pbr_ormh_tex, vec3(uv_side, fl), ddx_side, ddy_side);
+		vec3 s_alb;
+		vec2 s_n_rg;
+		vec4 s_ormh;
+		sample_pbr_anti_tiled(layer, uv_side, ddx_side, ddy_side, cam_dist, true, allow_dist_scale, s_alb, s_n_rg, s_ormh);
 		vec3 wn_side = apply_side_tangent_normal(wn, s_n_rg, 1.0);
 		out_alb = mix(out_alb, s_alb, side_w);
 		out_ormh = mix(out_ormh, s_ormh, side_w);
@@ -585,9 +685,6 @@ void fragment() {
 
 	vec3 base_macro_wn = world_normal;
 	bool tier_high = terrain_quality_tier >= 0.5;
-	float dual_w = (tier_high && terrain_dual_max_dist > 1.0)
-		? (1.0 - smoothstep(terrain_dual_max_dist * 0.65, terrain_dual_max_dist, cam_dist))
-		: 0.0;
 
 	vec3 view_normal;
 	vec3 alb;
@@ -732,26 +829,22 @@ void fragment() {
 
 			if (w4.x > 0.06) {
 				float sc = max(0.5, pbr_layer_scales[0]);
-				float d0 = (w4.x >= 0.45) ? dual_w : 0.0;
-				sample_pbr_layer_biplanar(0, sample_xz / sc, dpx_xz / sc, dpy_xz / sc, side_pos / sc, dpx_s / sc, dpy_s / sc, side_w, d0, inner_wn, alb0, wn0, ormh0);
+				sample_pbr_layer_biplanar(0, sample_xz / sc, dpx_xz / sc, dpy_xz / sc, side_pos / sc, dpx_s / sc, dpy_s / sc, side_w, cam_dist, true, inner_wn, alb0, wn0, ormh0);
 			}
 			if (w4.y > 0.06) {
 				float sc = max(0.5, pbr_layer_scales[1]);
-				float d1 = (w4.y >= 0.45) ? dual_w : 0.0;
 				vec2 n_rg;
-				sample_pbr_layer_planar(1, sample_xz / sc, dpx_xz / sc, dpy_xz / sc, d1, alb1, n_rg, ormh1);
+				sample_pbr_layer_planar(1, sample_xz / sc, dpx_xz / sc, dpy_xz / sc, cam_dist, true, alb1, n_rg, ormh1);
 				wn1 = apply_xz_tangent_normal(inner_wn, n_rg, 0.95);
 			}
 			if (w4.z > 0.06) {
 				float sc = max(0.5, pbr_layer_scales[2]);
-				float d2 = (w4.z >= 0.45) ? dual_w : 0.0;
-				sample_pbr_layer_biplanar(2, sample_xz / sc, dpx_xz / sc, dpy_xz / sc, side_pos / sc, dpx_s / sc, dpy_s / sc, side_w * 0.85, d2, inner_wn, alb2, wn2, ormh2);
+				sample_pbr_layer_biplanar(2, sample_xz / sc, dpx_xz / sc, dpy_xz / sc, side_pos / sc, dpx_s / sc, dpy_s / sc, side_w * 0.85, cam_dist, true, inner_wn, alb2, wn2, ormh2);
 			}
 			if (w4.w > 0.06) {
 				float sc = max(0.5, pbr_layer_scales[layer3]);
-				float d3 = (w4.w >= 0.45) ? dual_w * (layer3 == 4 ? 0.5 : 1.0) : 0.0;
 				vec2 n_rg;
-				sample_pbr_layer_planar(layer3, sample_xz / sc, dpx_xz / sc, dpy_xz / sc, d3, alb3, n_rg, ormh3);
+				sample_pbr_layer_planar(layer3, sample_xz / sc, dpx_xz / sc, dpy_xz / sc, cam_dist, layer3 == 5, alb3, n_rg, ormh3);
 				wn3 = apply_xz_tangent_normal(inner_wn, n_rg, (layer3 == 4) ? 0.75 : 1.0);
 			}
 
@@ -781,7 +874,8 @@ void fragment() {
 			vec3 rgb_ratio = clamp(pbr_alb / max(pbr_mean, vec3(0.065)), vec3(0.70), vec3(1.38));
 			vec3 detail_ratio = mix(vec3(lum_ratio), rgb_ratio, 0.22);
 			float urban_direct = (layer3 == 5) ? 0.42 : 0.22;
-			float direct_pbr_w = clamp(hb.x * 0.68 + hb.y * 0.34 + hb.z * 0.68 + hb.w * urban_direct, 0.0, 0.78);
+			float far_ortho_keep = mix(1.0, 0.32, smoothstep(75.0, 280.0, cam_dist));
+			float direct_pbr_w = clamp((hb.x * 0.68 + hb.y * 0.34 + hb.z * 0.68 + hb.w * urban_direct) * far_ortho_keep, 0.0, 0.78);
 			inner_alb = mix(base_col * detail_ratio, pbr_alb, direct_pbr_w);
 
 			// Root-mat humic soil tinting in turf height lows + LiDAR woodland duff
@@ -1062,9 +1156,8 @@ void fragment() {
 		float rock_w = clamp(max(steep_w, max(crater_w, scorch * 0.85)), 0.0, 1.0);
 		float sand_sc = max(0.5, pbr_layer_scales[7]) * 1.65;
 		float rock_sc = max(0.5, pbr_layer_scales[2]);
-		float desert_dual_w = tier_high ? 1.0 : 0.45;
 		vec3 s_alb; vec2 s_n; vec4 s_ormh;
-		sample_pbr_layer_planar(7, wp.xz / sand_sc, dpx_xz / sand_sc, dpy_xz / sand_sc, desert_dual_w, s_alb, s_n, s_ormh);
+		sample_pbr_layer_planar(7, wp.xz / sand_sc, dpx_xz / sand_sc, dpy_xz / sand_sc, cam_dist, true, s_alb, s_n, s_ormh);
 		vec3 wn_sand = apply_xz_tangent_normal(world_normal, s_n, 0.85);
 
 		vec3 d_pbr_alb = s_alb;
@@ -1078,7 +1171,7 @@ void fragment() {
 			vec2 dpy_s = use_zy_side ? dpy_zy : dpy_xy;
 			float side_w = (tier_high && world_normal.y < 0.90) ? smoothstep(0.90, 0.56, world_normal.y) : 0.0;
 			vec3 r_alb; vec3 r_wn; vec4 r_ormh;
-			sample_pbr_layer_biplanar(2, wp.xz / rock_sc, dpx_xz / rock_sc, dpy_xz / rock_sc, side_pos / rock_sc, dpx_s / rock_sc, dpy_s / rock_sc, side_w, dual_w, world_normal, r_alb, r_wn, r_ormh);
+			sample_pbr_layer_biplanar(2, wp.xz / rock_sc, dpx_xz / rock_sc, dpy_xz / rock_sc, side_pos / rock_sc, dpx_s / rock_sc, dpy_s / rock_sc, side_w, cam_dist, true, world_normal, r_alb, r_wn, r_ormh);
 			float rw_hb = clamp((rock_w + r_ormh.a * 0.45 - (1.0 - rock_w + s_ormh.a * 0.45) + 0.22) / 0.44, 0.0, 1.0);
 			rw_hb = mix(rock_w, rw_hb, 0.65);
 			d_pbr_alb = mix(s_alb, r_alb, rw_hb);
