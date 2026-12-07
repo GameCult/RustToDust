@@ -447,7 +447,14 @@ public partial class FortressBreachRenderer : Node3D
                 // Subtle 3 mm proud step on anchored teeth overlapping intact neighbor to eliminate coplanar z-fighting
                 if (prim.AnchoredToIntactNeighbor)
                 {
-                    d1 += 0.003f;
+                    if (prim.Role == WallPrimitiveRole.InnerMoellon)
+                    {
+                        d0 -= 0.003f;
+                    }
+                    else
+                    {
+                        d1 += 0.003f;
+                    }
                 }
 
                 AddStaticStone(buckets, prim.MeshVariantIndex, in seg, u0, u1, y0, y1, d0, d1,
@@ -465,22 +472,19 @@ public partial class FortressBreachRenderer : Node3D
             {
                 for (int pid = 0; pid < primCount; pid++)
                 {
+                    if (!seg.TryClipRightNeighborTooth(recipe, pid, key.CellU, key.CellV, out float u0, out float clippedU1, out float y0, out float y1, out float d0, out float d1))
+                    {
+                        continue;
+                    }
                     ref readonly var prim = ref recipe.Primitives[pid];
-                    if (!prim.AnchoredToIntactNeighbor)
+                    if (prim.Role == WallPrimitiveRole.InnerMoellon)
                     {
-                        continue;
+                        d0 -= 0.003f;
                     }
-                    if (!seg.TryClipPrimitive(recipe, pid, rightCu, key.CellV, out float u0, out float u1, out float y0, out float y1, out float d0, out float d1))
+                    else
                     {
-                        continue;
+                        d1 += 0.003f;
                     }
-                    float cellRightEdge = (key.CellU + 1) * recipe.CellWidthM;
-                    float clippedU1 = MathF.Min(u1, cellRightEdge);
-                    if (clippedU1 - u0 < 0.04f)
-                    {
-                        continue;
-                    }
-                    d1 += 0.003f;
                     AddStaticStone(buckets, prim.MeshVariantIndex, in seg, u0, clippedU1, y0, y1, d0, d1,
                         prim.Role == WallPrimitiveRole.InnerMoellon,
                         prim.Role == WallPrimitiveRole.Blocage,

@@ -1407,18 +1407,9 @@ namespace RustToDust.Core
                         {
                             for (int pid = 0; pid < primCount; pid++)
                             {
-                                if (!recipe.Primitives[pid].AnchoredToIntactNeighbor)
+                                if (seg.TryClipRightNeighborTooth(recipe, pid, cu, cv, out float pu0, out float pu1, out float py0, out float py1, out float pd0, out float pd1))
                                 {
-                                    continue;
-                                }
-                                if (seg.TryClipPrimitive(recipe, pid, rightCu, cv, out float pu0, out float pu1, out float py0, out float py1, out float pd0, out float pd1))
-                                {
-                                    float cellRightEdge = (cu + 1) * recipe.CellWidthM;
-                                    float toothU1 = MathF.Min(pu1, cellRightEdge);
-                                    if (toothU1 - pu0 >= 0.04f)
-                                    {
-                                        EmitCollisionBox(in seg, pu0, toothU1, py0, py1, pd0, pd1, outVerts, outIndices);
-                                    }
+                                    EmitCollisionBox(in seg, pu0, pu1, py0, py1, pd0, pd1, outVerts, outIndices);
                                 }
                             }
                         }

@@ -1012,15 +1012,12 @@ public partial class WorldCityRenderer : Node3D
             }
 
             ref readonly var seg = ref segments[si];
-            int uMinCell = (int)MathF.Floor(seg.UMin / cw + 1e-4f);
-            int uMaxCell = (int)MathF.Floor((seg.UMax - 1e-4f) / cw);
-            int vMinCell = (int)MathF.Floor(seg.YBot / ch + 1e-4f);
-            int vMaxCell = (int)MathF.Floor((seg.YTop - 1e-4f) / ch);
+            seg.GetCellRange(cw, ch, out short uMinCell, out short uMaxCell, out short vMinCell, out short vMaxCell);
 
             var nOut = new Vector3(seg.N_Out.X, seg.N_Out.Y, seg.N_Out.Z);
             var nIn = -nOut;
 
-            for (int cv = vMinCell; cv <= vMaxCell; cv++)
+            for (short cv = vMinCell; cv <= vMaxCell; cv++)
             {
                 float y0 = MathF.Max(cv * ch, seg.YBot);
                 float y1 = MathF.Min((cv + 1) * ch, seg.YTop);
@@ -1029,26 +1026,24 @@ public partial class WorldCityRenderer : Node3D
                     continue;
                 }
 
-                for (int cu = uMinCell; cu <= uMaxCell; cu++)
+                for (short cu = uMinCell; cu <= uMaxCell; cu++)
                 {
-                    if (destruction.DecomposedWallCells.ContainsKey(new WallCellKey(buildingId, zoneIndex, (byte)si, (short)cu, (short)cv)))
-                    {
-                        continue;
-                    }
-
-                    float u0 = MathF.Max(cu * cw, seg.UMin);
-                    float u1 = MathF.Min((cu + 1) * cw, seg.UMax);
-                    if (u1 - u0 < 0.02f)
+                    if (destruction.DecomposedWallCells.ContainsKey(new WallCellKey(buildingId, zoneIndex, (byte)si, cu, cv)))
                     {
                         continue;
                     }
 
                     // Outer intact 2x2 m quad (CW outward)
-                    var o00 = ToGd(seg.LocalToWorld(u0, y0, 0f));
-                    var o10 = ToGd(seg.LocalToWorld(u1, y0, 0f));
-                    var o11 = ToGd(seg.LocalToWorld(u1, y1, 0f));
-                    var o01 = ToGd(seg.LocalToWorld(u0, y1, 0f));
-                    AddPatchQuad(o00, o10, o11, o01, nOut, zoneColor, u0, u1, y0, y1, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
+                    float u0 = MathF.Max(cu * cw, seg.UMin);
+                    float u1 = MathF.Min((cu + 1) * cw, seg.UMax);
+                    if (u1 - u0 >= 0.02f)
+                    {
+                        var o00 = ToGd(seg.LocalToWorld(u0, y0, 0f));
+                        var o10 = ToGd(seg.LocalToWorld(u1, y0, 0f));
+                        var o11 = ToGd(seg.LocalToWorld(u1, y1, 0f));
+                        var o01 = ToGd(seg.LocalToWorld(u0, y1, 0f));
+                        AddPatchQuad(o00, o10, o11, o01, nOut, zoneColor, u0, u1, y0, y1, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
+                    }
 
                     // Inner intact 2x2 m quad (CW inward, clamped to mitred inner endpoints)
                     float ui0 = MathF.Max(cu * cw, seg.UMinInner);

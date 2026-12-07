@@ -141,7 +141,7 @@ public static class WallCellShockSolver
 {
     public const float MinBreachRawDamage = 60f;
     public const int MaxNewCellsPerImpact = 6;
-    private const int MaxBatchCells = 16;
+    private const int MaxBatchCells = 40;
     private const int PrimCount = WallAssemblyRecipe.ExpectedPrimitiveCount; // 84
     private const int BondWordsPerCell = 6; // 384 bits >= ~300 bonds
     private const int LinkWordsPerCell = 2; // 128 bits >= ~64 boundary links
@@ -203,6 +203,7 @@ public static class WallCellShockSolver
             centerCu,
             centerCv,
             allowNew: true,
+            bypassNewCellCap: false,
             batchKeys,
             batchStates,
             prevMissingLo,
@@ -215,11 +216,21 @@ public static class WallCellShockSolver
             return 0;
         }
 
-        // Pre-include any already-decomposed 4-connected neighbors so connectivity flood crosses seams cleanly
-        TryAddCellToBatch(recipe, in seg, buildingId, zoneIndex, cellDict, (short)(centerCu - 1), centerCv, allowNew: false, batchKeys, batchStates, prevMissingLo, prevMissingHi, isNewlyAllocated, ref batchCount, ref newCellsAllocated);
-        TryAddCellToBatch(recipe, in seg, buildingId, zoneIndex, cellDict, (short)(centerCu + 1), centerCv, allowNew: false, batchKeys, batchStates, prevMissingLo, prevMissingHi, isNewlyAllocated, ref batchCount, ref newCellsAllocated);
-        TryAddCellToBatch(recipe, in seg, buildingId, zoneIndex, cellDict, centerCu, (short)(centerCv - 1), allowNew: false, batchKeys, batchStates, prevMissingLo, prevMissingHi, isNewlyAllocated, ref batchCount, ref newCellsAllocated);
-        TryAddCellToBatch(recipe, in seg, buildingId, zoneIndex, cellDict, centerCu, (short)(centerCv + 1), allowNew: false, batchKeys, batchStates, prevMissingLo, prevMissingHi, isNewlyAllocated, ref batchCount, ref newCellsAllocated);
+        // Pre-include any already-decomposed 4-connected neighbors + existing decomposed cells in the segment
+        // so connectivity flood and upward gravity cascade couple across all breached cells cleanly.
+        TryAddCellToBatch(recipe, in seg, buildingId, zoneIndex, cellDict, (short)(centerCu - 1), centerCv, allowNew: false, bypassNewCellCap: false, batchKeys, batchStates, prevMissingLo, prevMissingHi, isNewlyAllocated, ref batchCount, ref newCellsAllocated);
+        TryAddCellToBatch(recipe, in seg, buildingId, zoneIndex, cellDict, (short)(centerCu + 1), centerCv, allowNew: false, bypassNewCellCap: false, batchKeys, batchStates, prevMissingLo, prevMissingHi, isNewlyAllocated, ref batchCount, ref newCellsAllocated);
+        TryAddCellToBatch(recipe, in seg, buildingId, zoneIndex, cellDict, centerCu, (short)(centerCv - 1), allowNew: false, bypassNewCellCap: false, batchKeys, batchStates, prevMissingLo, prevMissingHi, isNewlyAllocated, ref batchCount, ref newCellsAllocated);
+        TryAddCellToBatch(recipe, in seg, buildingId, zoneIndex, cellDict, centerCu, (short)(centerCv + 1), allowNew: false, bypassNewCellCap: false, batchKeys, batchStates, prevMissingLo, prevMissingHi, isNewlyAllocated, ref batchCount, ref newCellsAllocated);
+        foreach (var existingKey in cellDict.Keys)
+        {
+            if (existingKey.BuildingId == buildingId &&
+                existingKey.ZoneIndex == zoneIndex &&
+                existingKey.SegIndex == seg.SegIndex)
+            {
+                TryAddCellToBatch(recipe, in seg, buildingId, zoneIndex, cellDict, existingKey.CellU, existingKey.CellV, allowNew: false, bypassNewCellCap: false, batchKeys, batchStates, prevMissingLo, prevMissingHi, isNewlyAllocated, ref batchCount, ref newCellsAllocated);
+            }
+        }
 
         Span<float> stress = stackalloc float[MaxBatchCells * PrimCount];
         Span<ulong> brokenBonds = stackalloc ulong[MaxBatchCells * BondWordsPerCell];
@@ -356,6 +367,7 @@ public static class WallCellShockSolver
                         nCu,
                         nCv,
                         allowNew: nextS > crossCellThreshold,
+                        bypassNewCellCap: false,
                         batchKeys,
                         batchStates,
                         prevMissingLo,
@@ -402,10 +414,239 @@ public static class WallCellShockSolver
             }
         }
 
-        // O(V+E) connectivity flood from anchored nodes
+        // Fixed-point connectivity flood + upward cross-cell gravity cascade + bearing pruning.
+        // Whenever any cell loses top-course (c7) stones directly beneath an undecomposed upper cell (cu, cv+1),
+        // lazily decompose (cu, cv+1) without horizontal blast-cap truncation so no intact cell ever hovers over void.
         Span<bool> anchored = stackalloc bool[MaxBatchCells * PrimCount];
+        Span<bool> prunedByGravity = stackalloc bool[MaxBatchCells * PrimCount];
         Span<int> floodQueue = stackalloc int[MaxBatchCells * PrimCount];
-        anchored.Clear();
+        Span<bool> directSupport = stackalloc bool[MaxBatchCells * PrimCount];
+        prunedByGravity.Clear();
+
+        for (int cascadePass = 0; cascadePass < 16; cascadePass++)
+        {
+            RunConnectivityFlood(
+                recipe,
+                in seg,
+                buildingId,
+                zoneIndex,
+                terrain,
+                cellDict,
+                batchKeys,
+                batchStates,
+                batchCount,
+                stress,
+                brokenBonds,
+                brokenLinks,
+                prunedByGravity,
+                anchored,
+                floodQueue);
+
+            PruneUnsupportedPrimitives(
+                recipe,
+                in seg,
+                buildingId,
+                zoneIndex,
+                terrain,
+                cellDict,
+                batchKeys,
+                batchStates,
+                batchCount,
+                anchored,
+                prunedByGravity,
+                directSupport);
+
+            bool expandedUpward = false;
+            int snapCount = batchCount;
+            for (int slot = 0; slot < snapCount; slot++)
+            {
+                var key = batchKeys[slot];
+                var st = batchStates[slot];
+                short upCv = (short)(key.CellV + 1);
+                if (!seg.OverlapsCell(key.CellU, upCv, recipe.CellWidthM, recipe.CellHeightM))
+                {
+                    continue;
+                }
+                if (FindBatchSlot(batchKeys, batchCount, key.CellU, upCv) >= 0)
+                {
+                    continue;
+                }
+                if (!HasMissingTopCourseSupport(recipe, in seg, key.CellU, key.CellV, st, anchored, slot))
+                {
+                    continue;
+                }
+
+                int upSlot = TryAddCellToBatch(
+                    recipe,
+                    in seg,
+                    buildingId,
+                    zoneIndex,
+                    cellDict,
+                    key.CellU,
+                    upCv,
+                    allowNew: true,
+                    bypassNewCellCap: true,
+                    batchKeys,
+                    batchStates,
+                    prevMissingLo,
+                    prevMissingHi,
+                    isNewlyAllocated,
+                    ref batchCount,
+                    ref newCellsAllocated);
+                if (upSlot >= 0)
+                {
+                    expandedUpward = true;
+                }
+            }
+
+            if (!expandedUpward)
+            {
+                break;
+            }
+        }
+
+        float detachedMassKg = 0f;
+        float sumDetU = 0f;
+        int cellsChanged = 0;
+
+        for (int slot = 0; slot < batchCount; slot++)
+        {
+            var key = batchKeys[slot];
+            var st = batchStates[slot];
+            ulong newDetLo = 0UL;
+            ulong newDetHi = 0UL;
+
+            for (int pid = 0; pid < PrimCount; pid++)
+            {
+                if (st.IsMissing(pid))
+                {
+                    continue;
+                }
+                int gIdx = slot * PrimCount + pid;
+                if (!anchored[gIdx])
+                {
+                    st.SetMissing(pid);
+                    if (pid < 64)
+                    {
+                        newDetLo |= 1UL << pid;
+                    }
+                    else
+                    {
+                        newDetHi |= 1UL << (pid - 64);
+                    }
+                    newlyDetachedCount++;
+                    detachedMassKg += recipe.Primitives[pid].MassKg;
+                    sumDetU += key.CellU * recipe.CellWidthM + recipe.Primitives[pid].CenterU;
+                }
+            }
+
+            bool anyDetachedHere = newDetLo != 0UL || newDetHi != 0UL;
+            if (isNewlyAllocated[slot])
+            {
+                // Commit newly decomposed cell if any stones detached OR if it's the direct impact cell
+                if (anyDetachedHere || slot == centerSlot)
+                {
+                    cellDict[key] = st;
+                    cellsChanged++;
+                    outUpdatedCells.Add(new WallCellUpdate(key, st.MissingLo, st.MissingHi, newDetLo, newDetHi));
+                }
+            }
+            else if (anyDetachedHere)
+            {
+                cellsChanged++;
+                outUpdatedCells.Add(new WallCellUpdate(key, st.MissingLo, st.MissingHi, newDetLo, newDetHi));
+            }
+        }
+
+        if (newlyDetachedCount > 0)
+        {
+            float meanU = sumDetU / newlyDetachedCount;
+            Vector3 toePos = seg.LocalToWorld(Math.Clamp(meanU, seg.UMin, seg.UMax), seg.YBot, 1.05f);
+            talusWorldX = toePos.X;
+            talusWorldZ = toePos.Z;
+            talusRadius = Math.Clamp(2.2f + MathF.Sqrt(newlyDetachedCount) * 0.35f, 2.5f, 6.2f);
+            talusPeakHeight = Math.Clamp(0.28f + (detachedMassKg / 2600f) * 0.34f, 0.28f, 0.85f);
+        }
+
+        return cellsChanged;
+    }
+
+    private static int TryAddCellToBatch(
+        WallAssemblyRecipe recipe,
+        in WallBaySegment seg,
+        ushort buildingId,
+        byte zoneIndex,
+        Dictionary<WallCellKey, WallCellState> cellDict,
+        short cu,
+        short cv,
+        bool allowNew,
+        bool bypassNewCellCap,
+        Span<WallCellKey> batchKeys,
+        WallCellState[] batchStates,
+        Span<ulong> prevMissingLo,
+        Span<ulong> prevMissingHi,
+        Span<bool> isNewlyAllocated,
+        ref int batchCount,
+        ref int newCellsAllocated)
+    {
+        if (!seg.OverlapsCell(cu, cv, recipe.CellWidthM, recipe.CellHeightM))
+        {
+            return -1;
+        }
+        var key = new WallCellKey(buildingId, zoneIndex, seg.SegIndex, cu, cv);
+        for (int i = 0; i < batchCount; i++)
+        {
+            if (batchKeys[i] == key)
+            {
+                return i;
+            }
+        }
+        if (batchCount >= MaxBatchCells)
+        {
+            return -1;
+        }
+        bool existed = cellDict.TryGetValue(key, out var existing);
+        if (!existed)
+        {
+            if (!allowNew || (!bypassNewCellCap && newCellsAllocated >= MaxNewCellsPerImpact))
+            {
+                return -1;
+            }
+            WallCellState.ComputeOutOfBoundsMask(recipe, in seg, cu, cv, out ulong oobLo, out ulong oobHi);
+            existing = new WallCellState(key, oobLo, oobHi);
+            if (!bypassNewCellCap)
+            {
+                newCellsAllocated++;
+            }
+        }
+
+        int idx = batchCount++;
+        batchKeys[idx] = key;
+        batchStates[idx] = existing!;
+        prevMissingLo[idx] = existing!.MissingLo;
+        prevMissingHi[idx] = existing.MissingHi;
+        isNewlyAllocated[idx] = !existed;
+        return idx;
+    }
+
+    private static void RunConnectivityFlood(
+        WallAssemblyRecipe recipe,
+        in WallBaySegment seg,
+        ushort buildingId,
+        byte zoneIndex,
+        TerrainField? terrain,
+        IReadOnlyDictionary<WallCellKey, WallCellState> cellDict,
+        ReadOnlySpan<WallCellKey> batchKeys,
+        WallCellState[] batchStates,
+        int batchCount,
+        ReadOnlySpan<float> stress,
+        ReadOnlySpan<ulong> brokenBonds,
+        ReadOnlySpan<ulong> brokenLinks,
+        ReadOnlySpan<bool> prunedByGravity,
+        Span<bool> anchored,
+        Span<int> floodQueue)
+    {
+        anchored.Slice(0, batchCount * PrimCount).Clear();
         int floodHead = 0;
         int floodTail = 0;
 
@@ -426,7 +667,7 @@ public static class WallCellShockSolver
 
                 // Direct crater pulverization threshold: core hit blocks lose anchor privilege
                 int gIdx = slot * PrimCount + pid;
-                if (stress[gIdx] >= 0.048f)
+                if (stress[gIdx] >= 0.048f || prunedByGravity[gIdx])
                 {
                     continue;
                 }
@@ -524,7 +765,7 @@ public static class WallCellShockSolver
                     continue;
                 }
                 int otherG = slot * PrimCount + other;
-                if (!anchored[otherG] && stress[otherG] < 0.048f)
+                if (!anchored[otherG] && stress[otherG] < 0.048f && !prunedByGravity[otherG])
                 {
                     anchored[otherG] = true;
                     floodQueue[floodTail++] = otherG;
@@ -547,145 +788,42 @@ public static class WallCellShockSolver
                     continue;
                 }
                 int otherG = nSlot * PrimCount + link.NodeNeighbor;
-                if (!anchored[otherG] && stress[otherG] < 0.048f)
+                if (!anchored[otherG] && stress[otherG] < 0.048f && !prunedByGravity[otherG])
                 {
                     anchored[otherG] = true;
                     floodQueue[floodTail++] = otherG;
                 }
             }
         }
-
-        // Fixed-point gravity/bearing pruning: no floating blocage clumps or single-side cantilevered moellons
-        PruneUnsupportedPrimitives(
-            recipe,
-            in seg,
-            buildingId,
-            zoneIndex,
-            terrain,
-            cellDict,
-            batchKeys,
-            batchStates,
-            batchCount,
-            anchored);
-
-        float detachedMassKg = 0f;
-        float sumDetU = 0f;
-        int cellsChanged = 0;
-
-        for (int slot = 0; slot < batchCount; slot++)
-        {
-            var key = batchKeys[slot];
-            var st = batchStates[slot];
-            ulong newDetLo = 0UL;
-            ulong newDetHi = 0UL;
-
-            for (int pid = 0; pid < PrimCount; pid++)
-            {
-                if (st.IsMissing(pid))
-                {
-                    continue;
-                }
-                int gIdx = slot * PrimCount + pid;
-                if (!anchored[gIdx])
-                {
-                    st.SetMissing(pid);
-                    if (pid < 64)
-                    {
-                        newDetLo |= 1UL << pid;
-                    }
-                    else
-                    {
-                        newDetHi |= 1UL << (pid - 64);
-                    }
-                    newlyDetachedCount++;
-                    detachedMassKg += recipe.Primitives[pid].MassKg;
-                    sumDetU += key.CellU * recipe.CellWidthM + recipe.Primitives[pid].CenterU;
-                }
-            }
-
-            bool anyDetachedHere = newDetLo != 0UL || newDetHi != 0UL;
-            if (isNewlyAllocated[slot])
-            {
-                // Commit newly decomposed cell if any stones detached OR if it's the direct impact cell
-                if (anyDetachedHere || slot == centerSlot)
-                {
-                    cellDict[key] = st;
-                    cellsChanged++;
-                    outUpdatedCells.Add(new WallCellUpdate(key, st.MissingLo, st.MissingHi, newDetLo, newDetHi));
-                }
-            }
-            else if (anyDetachedHere)
-            {
-                cellsChanged++;
-                outUpdatedCells.Add(new WallCellUpdate(key, st.MissingLo, st.MissingHi, newDetLo, newDetHi));
-            }
-        }
-
-        if (newlyDetachedCount > 0)
-        {
-            float meanU = sumDetU / newlyDetachedCount;
-            Vector3 toePos = seg.LocalToWorld(Math.Clamp(meanU, seg.UMin, seg.UMax), seg.YBot, 1.05f);
-            talusWorldX = toePos.X;
-            talusWorldZ = toePos.Z;
-            talusRadius = Math.Clamp(2.2f + MathF.Sqrt(newlyDetachedCount) * 0.35f, 2.5f, 6.2f);
-            talusPeakHeight = Math.Clamp(0.28f + (detachedMassKg / 2600f) * 0.34f, 0.28f, 0.85f);
-        }
-
-        return cellsChanged;
     }
 
-    private static int TryAddCellToBatch(
+    private static bool HasMissingTopCourseSupport(
         WallAssemblyRecipe recipe,
         in WallBaySegment seg,
-        ushort buildingId,
-        byte zoneIndex,
-        Dictionary<WallCellKey, WallCellState> cellDict,
         short cu,
         short cv,
-        bool allowNew,
-        Span<WallCellKey> batchKeys,
-        WallCellState[] batchStates,
-        Span<ulong> prevMissingLo,
-        Span<ulong> prevMissingHi,
-        Span<bool> isNewlyAllocated,
-        ref int batchCount,
-        ref int newCellsAllocated)
+        WallCellState state,
+        ReadOnlySpan<bool> anchored,
+        int slot)
     {
-        if (!seg.OverlapsCell(cu, cv, recipe.CellWidthM, recipe.CellHeightM))
+        int primCount = Math.Min(recipe.Primitives.Length, PrimCount);
+        for (int pid = 0; pid < primCount; pid++)
         {
-            return -1;
-        }
-        var key = new WallCellKey(buildingId, zoneIndex, seg.SegIndex, cu, cv);
-        for (int i = 0; i < batchCount; i++)
-        {
-            if (batchKeys[i] == key)
+            ref readonly var prim = ref recipe.Primitives[pid];
+            if (prim.Course != 7 && prim.YMaxM < recipe.CellHeightM - 0.05f)
             {
-                return i;
+                continue;
+            }
+            if (!seg.TryClipPrimitive(recipe, pid, cu, cv, out _, out _, out _, out _, out _, out _))
+            {
+                continue;
+            }
+            if (state.IsMissing(pid) || !anchored[slot * PrimCount + pid])
+            {
+                return true;
             }
         }
-        if (batchCount >= MaxBatchCells)
-        {
-            return -1;
-        }
-        bool existed = cellDict.TryGetValue(key, out var existing);
-        if (!existed)
-        {
-            if (!allowNew || newCellsAllocated >= MaxNewCellsPerImpact)
-            {
-                return -1;
-            }
-            WallCellState.ComputeOutOfBoundsMask(recipe, in seg, cu, cv, out ulong oobLo, out ulong oobHi);
-            existing = new WallCellState(key, oobLo, oobHi);
-            newCellsAllocated++;
-        }
-
-        int idx = batchCount++;
-        batchKeys[idx] = key;
-        batchStates[idx] = existing!;
-        prevMissingLo[idx] = existing!.MissingLo;
-        prevMissingHi[idx] = existing.MissingHi;
-        isNewlyAllocated[idx] = !existed;
-        return idx;
+        return false;
     }
 
     private static void SeedCellStress(
@@ -781,11 +919,102 @@ public static class WallCellShockSolver
                 batchStates: Array.Empty<WallCellState>(),
                 batchCount: 0,
                 anchored: ReadOnlySpan<bool>.Empty,
+                directSupport: ReadOnlySpan<bool>.Empty,
                 overrideCell: cell,
                 allCells))
             {
                 failureReason = $"Primitive pid={pid} ({recipe.Primitives[pid].Role}) in cell ({key.CellU},{key.CellV}) has no vertical/structural bearing support.";
                 return false;
+            }
+        }
+        failureReason = string.Empty;
+        return true;
+    }
+
+    public static bool AuditSegmentHasNoFloatingIntactCellsOverVoid(
+        WallAssemblyRecipe recipe,
+        ushort buildingId,
+        byte zoneIndex,
+        in WallBaySegment seg,
+        IReadOnlyDictionary<WallCellKey, WallCellState> allCells,
+        TerrainField? terrain,
+        out string failureReason)
+    {
+        int primCount = Math.Min(recipe.Primitives.Length, PrimCount);
+        foreach (var kv in allCells)
+        {
+            var key = kv.Key;
+            if (key.BuildingId != buildingId || key.ZoneIndex != zoneIndex || key.SegIndex != seg.SegIndex)
+            {
+                continue;
+            }
+            var cell = kv.Value;
+            short upCv = (short)(key.CellV + 1);
+            if (!seg.OverlapsCell(key.CellU, upCv, recipe.CellWidthM, recipe.CellHeightM))
+            {
+                continue;
+            }
+            var upKey = new WallCellKey(buildingId, zoneIndex, seg.SegIndex, key.CellU, upCv);
+            if (allCells.ContainsKey(upKey))
+            {
+                continue;
+            }
+
+            int topTotal = 0;
+            int topMissing = 0;
+            for (int pid = 0; pid < primCount; pid++)
+            {
+                ref readonly var prim = ref recipe.Primitives[pid];
+                if (prim.Course != 7 && prim.YMaxM < recipe.CellHeightM - 0.05f)
+                {
+                    continue;
+                }
+                if (!seg.TryClipPrimitive(recipe, pid, key.CellU, key.CellV, out _, out _, out _, out _, out _, out _))
+                {
+                    continue;
+                }
+                topTotal++;
+                if (cell.IsMissing(pid))
+                {
+                    topMissing++;
+                }
+            }
+            if (topTotal > 0 && topMissing * 2 >= topTotal)
+            {
+                failureReason = $"Intact cell ({key.CellU},{upCv}) floats over decomposed cell ({key.CellU},{key.CellV}) missing {topMissing}/{topTotal} top-course primitives.";
+                return false;
+            }
+            if (topMissing > 0)
+            {
+                WallCellState.ComputeOutOfBoundsMask(recipe, in seg, key.CellU, upCv, out ulong oobLo, out ulong oobHi);
+                var probeCell = new WallCellState(upKey, oobLo, oobHi);
+                for (int pid = 0; pid < primCount; pid++)
+                {
+                    if (probeCell.IsMissing(pid) || recipe.Primitives[pid].Course != 0)
+                    {
+                        continue;
+                    }
+                    if (!IsPrimitiveSupported(
+                        recipe,
+                        in seg,
+                        buildingId,
+                        zoneIndex,
+                        key.CellU,
+                        upCv,
+                        pid,
+                        terrain,
+                        batchKeys: ReadOnlySpan<WallCellKey>.Empty,
+                        batchStates: Array.Empty<WallCellState>(),
+                        batchCount: 0,
+                        anchored: ReadOnlySpan<bool>.Empty,
+                        directSupport: ReadOnlySpan<bool>.Empty,
+                        overrideCell: probeCell,
+                        allCells))
+                    {
+                        failureReason = $"Intact cell ({key.CellU},{upCv}) Course-0 primitive pid={pid} ({recipe.Primitives[pid].Role}) lacks support above ({key.CellU},{key.CellV}) (missing {topMissing}/{topTotal} top-course stones).";
+                        return false;
+                    }
+                }
             }
         }
         failureReason = string.Empty;
@@ -802,7 +1031,9 @@ public static class WallCellShockSolver
         ReadOnlySpan<WallCellKey> batchKeys,
         WallCellState[] batchStates,
         int batchCount,
-        Span<bool> anchored)
+        Span<bool> anchored,
+        Span<bool> prunedByGravity,
+        Span<bool> directSupport)
     {
         int primCount = Math.Min(recipe.Primitives.Length, PrimCount);
         bool prunedAny;
@@ -810,6 +1041,38 @@ public static class WallCellShockSolver
         do
         {
             prunedAny = false;
+            // Precompute direct vertical/bearing support (without horizontal arch pins) so horizontal
+            // lateral pinning cannot self-sustain in a floating cycle across 2m-4m empty spans.
+            for (int slot = 0; slot < batchCount; slot++)
+            {
+                var key = batchKeys[slot];
+                var st = batchStates[slot];
+                for (int pid = 0; pid < primCount; pid++)
+                {
+                    int gIdx = slot * PrimCount + pid;
+                    if (!anchored[gIdx] || st.IsMissing(pid))
+                    {
+                        directSupport[gIdx] = false;
+                        continue;
+                    }
+                    directSupport[gIdx] = HasDirectBearingSupport(
+                        recipe,
+                        in seg,
+                        buildingId,
+                        zoneIndex,
+                        key.CellU,
+                        key.CellV,
+                        pid,
+                        terrain,
+                        batchKeys,
+                        batchStates,
+                        batchCount,
+                        anchored,
+                        overrideCell: null,
+                        cellDict);
+                }
+            }
+
             for (int slot = 0; slot < batchCount; slot++)
             {
                 var key = batchKeys[slot];
@@ -834,10 +1097,12 @@ public static class WallCellShockSolver
                         batchStates,
                         batchCount,
                         anchored,
+                        directSupport,
                         overrideCell: null,
                         cellDict))
                     {
                         anchored[gIdx] = false;
+                        prunedByGravity[gIdx] = true;
                         prunedAny = true;
                     }
                 }
@@ -846,7 +1111,7 @@ public static class WallCellShockSolver
         while (prunedAny && ++iter < 64);
     }
 
-    private static bool IsPrimitiveSupported(
+    private static bool HasDirectBearingSupport(
         WallAssemblyRecipe recipe,
         in WallBaySegment seg,
         ushort buildingId,
@@ -864,7 +1129,7 @@ public static class WallCellShockSolver
     {
         if (!seg.TryClipPrimitive(recipe, pid, cu, cv, out float u0, out float u1, out float y0, out float y1, out float d0, out float d1))
         {
-            return true; // out-of-bounds already stripped
+            return true;
         }
 
         ref readonly var prim = ref recipe.Primitives[pid];
@@ -890,21 +1155,23 @@ public static class WallCellShockSolver
         float selfMidY = 0.5f * (y0 + y1);
         float selfMidD = 0.5f * (d0 + d1);
 
+        float outerSplitD = -0.18f * MathF.Min(1f, seg.WallThicknessM / recipe.DefaultWallThicknessM);
         float bedMinU = float.PositiveInfinity;
         float bedMaxU = float.NegativeInfinity;
+        float outerBedMinU = float.PositiveInfinity;
+        float outerBedMaxU = float.NegativeInfinity;
+        float innerBedMinU = float.PositiveInfinity;
+        float innerBedMaxU = float.NegativeInfinity;
+        bool hasInnerTailClampAbove = false;
         bool hasFrontParement = false;
-        bool hasLeftPin = u0 <= seg.UMin + 0.28f;
-        bool hasRightPin = u1 >= seg.UMax - 0.28f;
-        bool hasAnchoredBlocageBehind = false;
-        bool hasAnchoredInnerBehind = false;
 
         int primCount = Math.Min(recipe.Primitives.Length, PrimCount);
 
-        // Scan same cell + immediate vertical/horizontal neighbors: (0,0), (0,-1), (-1,0), (+1,0)
-        for (int pass = 0; pass < 4; pass++)
+        // Pass 0:(0,0), 1:(0,-1), 2:(-1,0), 3:(+1,0), 4:(+1,-1), 5:(0,+1)
+        for (int pass = 0; pass < 6; pass++)
         {
-            short nCu = pass == 2 ? (short)(cu - 1) : pass == 3 ? (short)(cu + 1) : cu;
-            short nCv = pass == 1 ? (short)(cv - 1) : cv;
+            short nCu = pass == 2 ? (short)(cu - 1) : (pass == 3 || pass == 4) ? (short)(cu + 1) : cu;
+            short nCv = (pass == 1 || pass == 4) ? (short)(cv - 1) : pass == 5 ? (short)(cv + 1) : cv;
             if (!seg.OverlapsCell(nCu, nCv, recipe.CellWidthM, recipe.CellHeightM))
             {
                 continue;
@@ -963,9 +1230,8 @@ public static class WallCellShockSolver
                 float overlapD = MathF.Min(d1, od1) - MathF.Max(d0, od0);
                 var otherRole = recipe.Primitives[otherPid].Role;
 
-                // Vertical bearing support from below with real depth overlap & center-of-gravity envelope
                 float reqDepthOverlap = prim.Role == WallPrimitiveRole.Blocage ? 0.01f : 0.04f;
-                if ((pass == 0 || pass == 1) &&
+                if ((pass == 0 || pass == 1 || pass == 3 || pass == 4) &&
                     oMidY < selfMidY - 0.04f &&
                     oy1 >= y0 - 0.06f &&
                     overlapU >= 0.04f &&
@@ -973,9 +1239,24 @@ public static class WallCellShockSolver
                 {
                     bedMinU = MathF.Min(bedMinU, MathF.Max(u0, ou0));
                     bedMaxU = MathF.Max(bedMaxU, MathF.Min(u1, ou1));
+
+                    if (prim.Role == WallPrimitiveRole.Boutisse)
+                    {
+                        float outerOvD = MathF.Min(d1, od1) - MathF.Max(outerSplitD, od0);
+                        if (outerOvD >= 0.04f)
+                        {
+                            outerBedMinU = MathF.Min(outerBedMinU, MathF.Max(u0, ou0));
+                            outerBedMaxU = MathF.Max(outerBedMaxU, MathF.Min(u1, ou1));
+                        }
+                        float innerOvD = MathF.Min(outerSplitD, od1) - MathF.Max(d0, od0);
+                        if (innerOvD >= 0.04f)
+                        {
+                            innerBedMinU = MathF.Min(innerBedMinU, MathF.Max(u0, ou0));
+                            innerBedMaxU = MathF.Max(innerBedMaxU, MathF.Min(u1, ou1));
+                        }
+                    }
                 }
 
-                // Sandwiched behind surviving outer parement (OuterMoellon only to keep DAG cycle-free)
                 if ((pass == 0 || pass == 2 || pass == 3) &&
                     prim.Role == WallPrimitiveRole.Blocage &&
                     otherRole == WallPrimitiveRole.OuterMoellon &&
@@ -986,42 +1267,191 @@ public static class WallCellShockSolver
                     hasFrontParement = true;
                 }
 
-                // Lintel / arch lateral pins
-                if ((pass == 0 || pass == 2) &&
-                    oMidU < selfMidU - 0.04f &&
-                    ou1 >= u0 - 0.06f &&
-                    overlapY >= 0.03f &&
-                    overlapD >= 0.04f)
+                // Boutisse counterweight: inner tail clamped from above by intact cell or independently-straddling masonry
+                if ((pass == 0 || pass == 5) &&
+                    prim.Role == WallPrimitiveRole.Boutisse &&
+                    oMidY > selfMidY + 0.04f &&
+                    oy0 <= y1 + 0.06f &&
+                    overlapU >= 0.04f)
                 {
-                    hasLeftPin = true;
-                }
-                if ((pass == 0 || pass == 3) &&
-                    oMidU > selfMidU + 0.04f &&
-                    ou0 <= u1 + 0.06f &&
-                    overlapY >= 0.03f &&
-                    overlapD >= 0.04f)
-                {
-                    hasRightPin = true;
-                }
-
-                // Boutisse deep core + inner-leaf anchor
-                if (pass == 0 && prim.Role == WallPrimitiveRole.Boutisse && overlapU >= 0.02f && overlapY >= 0.02f)
-                {
-                    if (otherRole == WallPrimitiveRole.Blocage) hasAnchoredBlocageBehind = true;
-                    if (otherRole == WallPrimitiveRole.InnerMoellon) hasAnchoredInnerBehind = true;
+                    float innerAboveOvD = MathF.Min(outerSplitD, od1) - MathF.Max(d0, od0);
+                    if (innerAboveOvD >= 0.04f && (nIntact || oMidU < u0 || oMidU > u1))
+                    {
+                        hasInnerTailClampAbove = true;
+                    }
                 }
             }
         }
 
-        bool hasBedBelow = bedMaxU > bedMinU && selfMidU >= bedMinU - 0.04f && selfMidU <= bedMaxU + 0.04f;
+        const float bedOverhangTol = 0.055f;
+        bool hasBedBelow = bedMaxU > bedMinU && selfMidU >= bedMinU - bedOverhangTol && selfMidU <= bedMaxU + bedOverhangTol;
+        if (prim.Role == WallPrimitiveRole.Boutisse)
+        {
+            bool hasOuterBed = outerBedMaxU > outerBedMinU && selfMidU >= outerBedMinU - bedOverhangTol && selfMidU <= outerBedMaxU + bedOverhangTol;
+            bool hasInnerTailBed = innerBedMaxU > innerBedMinU && selfMidU >= innerBedMinU - bedOverhangTol && selfMidU <= innerBedMaxU + bedOverhangTol;
+            return hasOuterBed || (hasInnerTailBed && hasInnerTailClampAbove);
+        }
 
         return prim.Role switch
         {
             WallPrimitiveRole.Blocage => hasBedBelow || hasFrontParement,
-            WallPrimitiveRole.OuterMoellon or WallPrimitiveRole.InnerMoellon => hasBedBelow || (hasLeftPin && hasRightPin),
-            WallPrimitiveRole.Boutisse => hasBedBelow || (hasLeftPin && hasRightPin) || (hasAnchoredBlocageBehind && hasAnchoredInnerBehind),
+            WallPrimitiveRole.OuterMoellon or WallPrimitiveRole.InnerMoellon => hasBedBelow,
             _ => hasBedBelow
         };
+    }
+
+    private static bool IsPrimitiveSupported(
+        WallAssemblyRecipe recipe,
+        in WallBaySegment seg,
+        ushort buildingId,
+        byte zoneIndex,
+        short cu,
+        short cv,
+        int pid,
+        TerrainField? terrain,
+        ReadOnlySpan<WallCellKey> batchKeys,
+        WallCellState[] batchStates,
+        int batchCount,
+        ReadOnlySpan<bool> anchored,
+        ReadOnlySpan<bool> directSupport,
+        WallCellState? overrideCell,
+        IReadOnlyDictionary<WallCellKey, WallCellState> allCells)
+    {
+        if (!seg.TryClipPrimitive(recipe, pid, cu, cv, out float u0, out float u1, out float y0, out float y1, out float d0, out float d1))
+        {
+            return true; // out-of-bounds already stripped
+        }
+
+        if (HasDirectBearingSupport(
+            recipe,
+            in seg,
+            buildingId,
+            zoneIndex,
+            cu,
+            cv,
+            pid,
+            terrain,
+            batchKeys,
+            batchStates,
+            batchCount,
+            anchored,
+            overrideCell,
+            allCells))
+        {
+            return true;
+        }
+
+        ref readonly var prim = ref recipe.Primitives[pid];
+        if (prim.Role == WallPrimitiveRole.Blocage)
+        {
+            return false;
+        }
+
+        float selfMidU = 0.5f * (u0 + u1);
+        bool hasGroundedLeftPin = u0 <= seg.UMin + 0.28f;
+        bool hasGroundedRightPin = u1 >= seg.UMax - 0.28f;
+        int primCount = Math.Min(recipe.Primitives.Length, PrimCount);
+
+        // Grounded lateral pins (1-stone keystone / lintel only: pinning neighbor must have direct bearing or be intact)
+        for (int pass = 0; pass < 3; pass++)
+        {
+            short nCu = pass == 1 ? (short)(cu - 1) : pass == 2 ? (short)(cu + 1) : cu;
+            if (!seg.OverlapsCell(nCu, cv, recipe.CellWidthM, recipe.CellHeightM))
+            {
+                continue;
+            }
+
+            int nSlot = pass == 0 && overrideCell is not null
+                ? -1
+                : FindBatchSlot(batchKeys, batchCount, nCu, cv);
+            WallCellState? nCell = null;
+            bool nIntact = false;
+            if (pass == 0 && overrideCell is not null)
+            {
+                nCell = overrideCell;
+            }
+            else if (nSlot >= 0)
+            {
+                nCell = batchStates[nSlot];
+            }
+            else if (allCells.TryGetValue(new WallCellKey(buildingId, zoneIndex, seg.SegIndex, nCu, cv), out var dictCell))
+            {
+                nCell = dictCell;
+            }
+            else
+            {
+                nIntact = true;
+            }
+
+            for (int otherPid = 0; otherPid < primCount; otherPid++)
+            {
+                if (pass == 0 && otherPid == pid)
+                {
+                    continue;
+                }
+                if (nSlot >= 0)
+                {
+                    int otherG = nSlot * PrimCount + otherPid;
+                    if (!anchored[otherG] || nCell!.IsMissing(otherPid))
+                    {
+                        continue;
+                    }
+                    if (!directSupport.IsEmpty && !directSupport[otherG])
+                    {
+                        continue;
+                    }
+                }
+                else if (!nIntact)
+                {
+                    if (nCell!.IsMissing(otherPid))
+                    {
+                        continue;
+                    }
+                    if (!HasDirectBearingSupport(
+                        recipe,
+                        in seg,
+                        buildingId,
+                        zoneIndex,
+                        nCu,
+                        cv,
+                        otherPid,
+                        terrain,
+                        batchKeys,
+                        batchStates,
+                        batchCount,
+                        anchored,
+                        pass == 0 ? overrideCell : nCell,
+                        allCells))
+                    {
+                        continue;
+                    }
+                }
+
+                if (!seg.TryClipPrimitive(recipe, otherPid, nCu, cv, out float ou0, out float ou1, out float oy0, out float oy1, out float od0, out float od1))
+                {
+                    continue;
+                }
+
+                float oMidU = 0.5f * (ou0 + ou1);
+                float overlapY = MathF.Min(y1, oy1) - MathF.Max(y0, oy0);
+                float overlapD = MathF.Min(d1, od1) - MathF.Max(d0, od0);
+                if (overlapY < 0.03f || overlapD < 0.04f)
+                {
+                    continue;
+                }
+
+                if ((pass == 0 || pass == 1) && oMidU < selfMidU - 0.04f && ou1 >= u0 - 0.06f)
+                {
+                    hasGroundedLeftPin = true;
+                }
+                if ((pass == 0 || pass == 2) && oMidU > selfMidU + 0.04f && ou0 <= u1 + 0.06f)
+                {
+                    hasGroundedRightPin = true;
+                }
+            }
+        }
+
+        return hasGroundedLeftPin && hasGroundedRightPin;
     }
 
     private static bool IsCellIntact(

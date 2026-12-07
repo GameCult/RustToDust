@@ -573,6 +573,31 @@ public readonly record struct WallBaySegment(
         return (u1 - u0) >= 0.04f && (y1 - y0) >= 0.04f && (d1 - d0) >= 0.04f;
     }
 
+    public bool TryClipRightNeighborTooth(
+        WallAssemblyRecipe recipe,
+        int primId,
+        short decomposedCellU,
+        short cellV,
+        out float u0,
+        out float u1,
+        out float y0,
+        out float y1,
+        out float d0,
+        out float d1)
+    {
+        short rightCu = (short)(decomposedCellU + 1);
+        if (!recipe.Primitives[primId].AnchoredToIntactNeighbor ||
+            !OverlapsCell(rightCu, cellV, recipe.CellWidthM, recipe.CellHeightM) ||
+            !TryClipPrimitive(recipe, primId, rightCu, cellV, out u0, out u1, out y0, out y1, out d0, out d1))
+        {
+            u0 = u1 = y0 = y1 = d0 = d1 = 0f;
+            return false;
+        }
+        float cellRightEdge = rightCu * recipe.CellWidthM;
+        u1 = MathF.Min(u1, cellRightEdge);
+        return (u1 - u0) >= 0.04f;
+    }
+
     public bool TryClipMortarBox(
         Vector3 mortarMinLocal,
         Vector3 mortarMaxLocal,

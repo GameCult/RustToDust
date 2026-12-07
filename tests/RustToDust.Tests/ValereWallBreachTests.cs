@@ -76,7 +76,7 @@ namespace RustToDust.Tests
                 session.State.Terrain);
 
             Assert.Equal(solverCountBefore + 1, WallCellShockSolver.ShockSolverInvocationCount);
-            Assert.InRange(city.ActiveDecomposedCellCount, 1, WallCellShockSolver.MaxNewCellsPerImpact);
+            Assert.InRange(city.ActiveDecomposedCellCount, 1, 18);
             Assert.NotEmpty(breaches);
             Assert.Contains(stamps, s => s.Kind == (byte)TerrainStampKind.RubbleTalus);
 
@@ -102,6 +102,12 @@ namespace RustToDust.Tests
                 bool ok = WallCellShockSolver.AuditCellHasNoFloatingPrimitives(
                     recipe, in s, kv.Key, kv.Value, city.DecomposedWallCells, session.State.Terrain, out string reason);
                 Assert.True(ok, reason);
+            }
+            for (int si = 0; si < segs451.Length; si++)
+            {
+                bool intactOk = WallCellShockSolver.AuditSegmentHasNoFloatingIntactCellsOverVoid(
+                    recipe, 451, 11, in segs451[si], city.DecomposedWallCells, session.State.Terrain, out string intactReason);
+                Assert.True(intactOk, intactReason);
             }
 
             // Verify wall thicknesses > 0.68m (e.g. 1.25m outer/inner/blocage) clip cleanly without inversion
@@ -405,6 +411,158 @@ namespace RustToDust.Tests
             {
                 try { Directory.Delete(tempDir, recursive: true); } catch { }
             }
+        }
+
+        [Fact]
+        public void UpwardCrossCellGravityCascade_FourShotValereAndGeneric6mWall_LeaveZeroFloatingIntactCellsOverVoid()
+        {
+            // 1. Live 4x 105mm Recoilless Valere breach matching --showcase=valere_wall_breach
+            using var session = CreateSionSession();
+            var city = session.State.SionCity!;
+            var recipe = WallAssemblyRecipe.LoadValereOrThrow();
+            var fracs = new List<BuildingFractureEvent>();
+            var stamps = new List<TerrainStampEvent>();
+            var breaches = new List<WallBreachEvent>();
+            Vector3[] fourShotTargets =
+            {
+                new(183.55f, 115.50f, -257.60f),
+                new(183.62f, 115.20f, -256.20f),
+                new(183.48f, 116.50f, -258.40f),
+                new(183.55f, 114.10f, -257.10f),
+            };
+            foreach (var tgt in fourShotTargets)
+            {
+                city.ApplyBlastDamage(tgt, splashRadius: 2.8f, rawDamage: 85f, fracs, stamps, breaches, session.State.Terrain);
+            }
+            Assert.NotEmpty(city.DecomposedWallCells);
+
+            var segs451 = city.Catalog.GetFortressWallSegments(451, 11);
+            foreach (var kv in city.DecomposedWallCells)
+            {
+                Assert.Equal((ushort)451, kv.Key.BuildingId);
+                Assert.Equal((byte)11, kv.Key.ZoneIndex);
+                ref readonly var s = ref segs451[kv.Key.SegIndex];
+                Assert.True(
+                    WallCellShockSolver.AuditCellHasNoFloatingPrimitives(
+                        recipe, in s, kv.Key, kv.Value, city.DecomposedWallCells, session.State.Terrain, out string reason),
+                    reason);
+            }
+            for (int si = 0; si < segs451.Length; si++)
+            {
+                Assert.True(
+                    WallCellShockSolver.AuditSegmentHasNoFloatingIntactCellsOverVoid(
+                        recipe, 451, 11, in segs451[si], city.DecomposedWallCells, session.State.Terrain, out string intactReason),
+                    intactReason);
+            }
+
+            // 2. Generic 6 m tall wall (3 cells high: cv=0,1,2) hit 3x by 105mm at mid-wall y=2.5m (cv=1)
+            var tallSeg = new WallBaySegment(
+                SegIndex: 0,
+                T_U: Vector3.UnitZ,
+                N_Out: Vector3.UnitX,
+                PlaneD: 0f,
+                UMin: 0f,
+                UMax: 10f,
+                UMinInner: 0f,
+                UMaxInner: 10f,
+                YBot: 0f,
+                YTop: 6f,
+                WallThicknessM: 0.68f);
+
+            var cells = new Dictionary<WallCellKey, WallCellState>();
+            var updates = new List<WallCellUpdate>();
+            for (int shot = 0; shot < 3; shot++)
+            {
+                WallCellShockSolver.SolveImpact(
+                    recipe,
+                    999,
+                    0,
+                    in tallSeg,
+                    new Vector3(0f, 2.5f, 5.0f),
+                    splashRadius: 2.8f,
+                    rawDamage: 85f,
+                    terrain: null,
+                    cells,
+                    updates,
+                    out _,
+                    out _,
+                    out _,
+                    out _,
+                    out _);
+            }
+            Assert.NotEmpty(cells);
+            Assert.True(cells.Keys.Any(k => k.CellV == 2),
+                "Expected upward cross-cell gravity cascade to decompose top wall row (cv=2) above mid-wall breach (cv=1).");
+            foreach (var kv in cells)
+            {
+                Assert.True(
+                    WallCellShockSolver.AuditCellHasNoFloatingPrimitives(
+                        recipe, in tallSeg, kv.Key, kv.Value, cells, terrain: null, out string reason),
+                    reason);
+            }
+            Assert.True(
+                WallCellShockSolver.AuditSegmentHasNoFloatingIntactCellsOverVoid(
+                    recipe, 999, 0, in tallSeg, cells, terrain: null, out string tallIntactReason),
+                tallIntactReason);
+        }
+
+        [Fact]
+        public void CoreRaycastAndHasLineOfSight_MatchBox3D_AcrossAll8AnchoredProtrudingTeeth()
+        {
+            using var session = CreateSionSession();
+            var city = session.State.SionCity!;
+            var recipe = WallAssemblyRecipe.LoadValereOrThrow();
+            var bldg451 = city.Catalog.Buildings[451];
+
+            session.TileSync.EnsureBuildingTileResidentForWorldPos(session.World, city, ValereHitPoint.X, ValereHitPoint.Z);
+
+            var segs = city.Catalog.GetFortressWallSegments(451, 11);
+            Assert.True(segs.Length > 4);
+            ref readonly var seg = ref segs[4];
+
+            // Decompose (121, 57) as fully missing while (122, 57) stays intact right neighbor
+            var missingKey = new WallCellKey(451, 11, 4, 121, 57);
+            var intactRightKey = new WallCellKey(451, 11, 4, 122, 57);
+            Assert.True(seg.OverlapsCell(121, 57, recipe.CellWidthM, recipe.CellHeightM));
+            Assert.True(seg.OverlapsCell(122, 57, recipe.CellWidthM, recipe.CellHeightM));
+            Assert.False(city.TryGetWallCellState(intactRightKey, out _));
+
+            Assert.True(city.ApplyWallCellMissingMask(in missingKey, ~0UL, WallCellState.HighMaskBits));
+            session.TileSync.FlushDirtyBuildingTiles(session.World, city, maxTilesPerTick: 16);
+            session.Step();
+
+            int testedTeeth = 0;
+            for (int pid = 0; pid < recipe.Primitives.Length; pid++)
+            {
+                if (!seg.TryClipRightNeighborTooth(recipe, pid, 121, 57, out float u0, out float u1, out float y0, out float y1, out _, out _))
+                {
+                    continue;
+                }
+                testedTeeth++;
+                float uMid = 0.5f * (u0 + u1);
+                float yMid = 0.5f * (y0 + y1);
+                Vector3 outsidePt = seg.LocalToWorld(uMid, yMid, +2.0f);
+                Vector3 insidePt = seg.LocalToWorld(uMid, yMid, -(seg.WallThicknessM + 1.2f));
+                Vector3 delta = insidePt - outsidePt;
+                float rayLen = delta.Length();
+                Vector3 dir = delta / rayLen;
+
+                var boxHit = session.CastWorldRayClosest(outsidePt, delta);
+                bool boxBlocked = boxHit.Hit && Box3DPhysicsTileSync.IsBuildingTileStableId(boxHit.StableId);
+                bool coreRayBlocked = city.TryRaycastBuildings(
+                    outsidePt.X, outsidePt.Y, outsidePt.Z,
+                    dir.X, dir.Y, dir.Z,
+                    rayLen,
+                    out float coreDist);
+                bool coreLos = session.HasLineOfSight(
+                    outsidePt.X, outsidePt.Y, outsidePt.Z,
+                    insidePt.X, insidePt.Y, insidePt.Z);
+
+                Assert.True(boxBlocked, $"Expected Box3D ray to hit protruding tooth pid={pid} ({recipe.Primitives[pid].Role}) at u={uMid:F2}, y={yMid:F2}");
+                Assert.True(coreRayBlocked, $"Expected Core TryRaycastBuildings to hit protruding tooth pid={pid} ({recipe.Primitives[pid].Role}) (coreDist={coreDist:F2})");
+                Assert.False(coreLos, $"Expected Core HasLineOfSight=false across protruding tooth pid={pid} ({recipe.Primitives[pid].Role})");
+            }
+            Assert.Equal(8, testedTeeth);
         }
     }
 }

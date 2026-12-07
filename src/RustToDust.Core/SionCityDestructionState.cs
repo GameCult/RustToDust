@@ -1259,6 +1259,22 @@ namespace RustToDust.Core
                             }
                         }
 
+                        // Anchored protruding teeth from intact right-neighbor cell (cu + 1, cv)
+                        short rightCu = (short)(cu + 1);
+                        if (seg.OverlapsCell(rightCu, cv, recipe.CellWidthM, recipe.CellHeightM) &&
+                            !TryGetWallCellState(new WallCellKey(buildingId, zoneIndex, (byte)si, rightCu, cv), out _))
+                        {
+                            for (int pid = 0; pid < primCount; pid++)
+                            {
+                                if (seg.TryClipRightNeighborTooth(recipe, pid, cu, cv, out float pu0, out float pu1, out float py0, out float py1, out float pd0, out float pd1) &&
+                                    RayIntersectsLocalBox(lu, ly, ld, dlu, dly, dld, bestDist, pu0, pu1, py0, py1, pd0, pd1, out float boxT))
+                                {
+                                    if (!findClosest) { fastHitT = boxT; return true; }
+                                    if (boxT < bestDist) { bestDist = boxT; hitAny = true; }
+                                }
+                            }
+                        }
+
                         var bonds = recipe.Bonds;
                         for (int bi = 0; bi < bonds.Length; bi++)
                         {
