@@ -317,6 +317,7 @@ public partial class Smoke : Node
         await VerifyCut13f3b2GpuGroundCoverAsync(isHeadless);
         await VerifyCut15cKillShotCamAsync(isHeadless);
         await VerifyCut17aWeatherAndShadersAsync(isHeadless);
+        await VerifyCut19b2FloodlightsAsync(isHeadless);
         await VerifyCut17bCloudsPrecipAudioAsync(isHeadless);
     }
 
@@ -4687,6 +4688,89 @@ public partial class Smoke : Node
             "Expected player mech headlight to turn off in daylight");
         _main.SetPhysicsProcess(true);
         GD.Print($"SMOKE INFO: Cut 17a verified (headless={isHeadless}, uboBytes={VolumetricCompositorEffect.NativeFrameUboSizeBytes}, fogHudGc16={gcDelta} B, nightFactor={_main.Atmosphere.NightFactor:F2})");
+    }
+
+    private async Task VerifyCut19b2FloodlightsAsync(bool isHeadless)
+    {
+        if (_main.Session is not LocalArenaSession localSession ||
+            localSession.ViewState.MapKind != ArenaMapKind.Sion ||
+            localSession.ViewState.SionFloodlights is not { } floodlights)
+        {
+            return;
+        }
+
+        Shader? coneShader = GD.Load<Shader>("res://floodlight_beam_cone.gdshader");
+        Check(coneShader is not null && !string.IsNullOrWhiteSpace(coneShader.Code),
+            "Expected res://floodlight_beam_cone.gdshader to load and compile cleanly");
+
+        var renderer = _main.Arena.Floodlights;
+        Check(renderer is not null, "Expected Arena.Floodlights renderer to be initialized");
+
+        _main.SetPhysicsProcess(false);
+        try
+        {
+            // 1. NightClear activates Imperial floodlight towers + pooled SpotLight3D (strictly 0 volumetric fog energy) + analytic cones
+            localSession.ApplyAuthoritativeWeather(WeatherPresets.NightClear);
+            _main.Atmosphere.SnapWeather(WeatherPresets.NightClear);
+            _main.Arena.SetAtmosphereLighting(_main.Atmosphere.NightFactor, _main.Atmosphere.CurrentVisualWeather);
+            _main.Arena.Sync(_main.Session, 4.0f, 1f / 60f, 1f);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+            Check(renderer!.LoadedFromGlb, "Expected FloodlightRenderer to load assets/props/imperial_floodlight_tower.glb");
+            Check(renderer.TowerCount == SionFloodlightCatalog.ExpectedSionTowerCount,
+                $"Expected 20 Sion Imperial floodlights, got {renderer.TowerCount}");
+            Check(renderer.CurrentActivation > 0.9f,
+                $"Expected NightClear floodlight activation > 0.9, got {renderer.CurrentActivation:F3}");
+            Check(renderer.ActiveSpotlightCount > 0,
+                $"Expected active pooled SpotLight3D count > 0 at night, got {renderer.ActiveSpotlightCount}");
+            Check(renderer.AllSpotlightsHaveZeroVolumetricFogEnergy,
+                "HARD INVARIANT: every pooled Floodlight SpotLight3D must keep LightVolumetricFogEnergy == 0f");
+
+            // 2. Shell Tower #0 head -> LampBlackout, then mast -> Collapsed, verify persistence and RepairArenaScars
+            var tower = floodlights.Catalog.Towers[0];
+            ulong tileStableId = Box3DPhysicsTileSync.FloodlightTileStableIdBase + (ulong)tower.TileIndex;
+            ((IOrdnanceTargetSink)localSession.Inner).ApplyFloodlightImpact(
+                tileStableId,
+                new System.Numerics.Vector3(tower.X, tower.GroundY + 16.5f, tower.Z),
+                splashRadius: 2.5f,
+                damage: 28f);
+            Check(floodlights.GetState(tower.TowerId) == FloodlightState.LampBlackout,
+                $"Expected high head impact to transition tower #0 to LampBlackout, got {floodlights.GetState(tower.TowerId)}");
+
+            ((IOrdnanceTargetSink)localSession.Inner).ApplyFloodlightImpact(
+                tileStableId,
+                new System.Numerics.Vector3(tower.X - 1.5f, tower.GroundY + 6.0f, tower.Z),
+                splashRadius: 3.0f,
+                damage: 90f);
+            Check(floodlights.GetState(tower.TowerId) == FloodlightState.Collapsed,
+                $"Expected mast impact to collapse tower #0, got {floodlights.GetState(tower.TowerId)}");
+            Check(localSession.ViewState.ScarLedger.Floodlights.ContainsKey(tower.TowerId),
+                "Expected collapsed floodlight to record persistent scar in ArenaScarLedger");
+
+            _main.Arena.Sync(_main.Session, 4.5f, 0.5f, 1f);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+            localSession.Inner.RepairArenaScars();
+            Check(floodlights.GetState(tower.TowerId) == FloodlightState.Intact,
+                "Expected RepairArenaScars to restore tower #0 to Intact");
+
+            // 3. ClearAlpine daylight deactivates all spotlights and beam cones cleanly (0 GPU work)
+            localSession.ApplyAuthoritativeWeather(WeatherPresets.ClearAlpine);
+            _main.Atmosphere.SnapWeather(WeatherPresets.ClearAlpine);
+            _main.Arena.SetAtmosphereLighting(_main.Atmosphere.NightFactor, _main.Atmosphere.CurrentVisualWeather);
+            _main.Arena.Sync(_main.Session, 5.0f, 1f / 60f, 1f);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+            Check(renderer.CurrentActivation <= 0.01f,
+                $"Expected ClearAlpine floodlight activation <= 0.01, got {renderer.CurrentActivation:F3}");
+            Check(renderer.ActiveSpotlightCount == 0 && renderer.ActiveBeamConeCount == 0,
+                $"Expected 0 active spotlights/cones in bright daylight, got spots={renderer.ActiveSpotlightCount}, cones={renderer.ActiveBeamConeCount}");
+            GD.Print($"SMOKE INFO: Cut 19b-2 floodlights verified (headless={isHeadless}, towers={renderer.TowerCount}, glb={renderer.LoadedFromGlb})");
+        }
+        finally
+        {
+            _main.SetPhysicsProcess(true);
+        }
     }
 
     private async Task VerifyCut17bCloudsPrecipAudioAsync(bool isHeadless)

@@ -147,8 +147,8 @@ public partial class WorldPropRenderer : Node3D
         _lanternMat = new StandardMaterial3D
         {
             VertexColorUseAsAlbedo = true,
-            Roughness = 0.45f,
-            Metallic = 0.35f,
+            Roughness = 0.62f,
+            Metallic = 0.30f,
             CullMode = BaseMaterial3D.CullModeEnum.Back
         };
 
@@ -426,10 +426,11 @@ public partial class WorldPropRenderer : Node3D
     {
         var mb = new MeshBuilder();
         var ironDark = new Color(0.16f, 0.17f, 0.19f);
-        var warmLamp = new Color(1.0f, 0.90f, 0.64f);
+        // Abandoned Sion municipal lanterns are unpowered frosted dirty grey-blue glass (Fork #1 Option A)
+        var deadLamp = new Color(0.22f, 0.25f, 0.28f);
         mb.AddBox(new Vector3(0f, 2.30f, 0f), new Vector3(0.13f, 4.70f, 0.13f), ironDark);
         mb.AddBox(new Vector3(0f, 4.65f, 0.25f), new Vector3(0.10f, 0.10f, 0.60f), ironDark);
-        mb.AddBox(new Vector3(0f, 4.55f, 0.50f), new Vector3(0.28f, 0.24f, 0.28f), warmLamp);
+        mb.AddBox(new Vector3(0f, 4.55f, 0.50f), new Vector3(0.28f, 0.24f, 0.28f), deadLamp);
         return mb.ToArrayMesh();
     }
 

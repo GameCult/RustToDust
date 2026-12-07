@@ -1086,6 +1086,10 @@ namespace RustToDust.Net
             {
                 _predTileSync.SyncTreeWindow(_predWorld, _viewState.SionTrees, local.X, local.Z, halfTileRadius: 1);
             }
+            if (_viewState.SionFloodlights is not null)
+            {
+                _predTileSync.SyncFloodlightWindow(_predWorld, _viewState.SionFloodlights, local.X, local.Z, halfTileRadius: 1);
+            }
             if (_viewState.SionMap is { Streets.PopulatedTileCount: > 0 })
             {
                 _predTileSync.SyncStreetWindow(_predWorld, _viewState.SionMap.Streets, local.X, local.Z, halfTileRadius: 1, _viewState.Terrain);
@@ -1365,6 +1369,10 @@ namespace RustToDust.Net
             {
                 _predTileSync.SyncTreeWindow(_predWorld, _viewState.SionTrees, local.X, local.Z, halfTileRadius: 1);
             }
+            if (_viewState.SionFloodlights is not null)
+            {
+                _predTileSync.SyncFloodlightWindow(_predWorld, _viewState.SionFloodlights, local.X, local.Z, halfTileRadius: 1);
+            }
             if (_viewState.SionMap is { Streets.PopulatedTileCount: > 0 })
             {
                 _predTileSync.SyncStreetWindow(_predWorld, _viewState.SionMap.Streets, local.X, local.Z, halfTileRadius: 1, _viewState.Terrain);
@@ -1485,6 +1493,10 @@ namespace RustToDust.Net
             if (_predWorld is not null && _viewState.SionTrees is not null)
             {
                 _predTileSync.SyncTreeWindow(_predWorld, _viewState.SionTrees, local.X, local.Z, halfTileRadius: 1);
+            }
+            if (_predWorld is not null && _viewState.SionFloodlights is not null)
+            {
+                _predTileSync.SyncFloodlightWindow(_predWorld, _viewState.SionFloodlights, local.X, local.Z, halfTileRadius: 1);
             }
             if (_predWorld is not null && _viewState.SionMap is { Streets.PopulatedTileCount: > 0 })
             {
@@ -1928,6 +1940,14 @@ namespace RustToDust.Net
                             _predTileSync.FlushDirtyTreeTiles(_predWorld, _viewState.SionTrees, maxTilesPerTick: 16);
                         }
                         break;
+                    case FloodlightStateEvent floodEv:
+                        if (_viewState.ApplyFloodlightState(floodEv.TowerId, (FloodlightState)floodEv.State, floodEv.CollapseYaw, recordInLedger: true) &&
+                            _predWorld is not null && _viewState.SionFloodlights is not null)
+                        {
+                            ReclaimPredWorldTombstones();
+                            _predTileSync.FlushDirtyFloodlightTiles(_predWorld, _viewState.SionFloodlights, maxTilesPerTick: 16);
+                        }
+                        break;
                     case ArenaRepairEvent:
                         _viewState.RepairArenaScars();
                         ReclaimPredWorldTombstones();
@@ -1944,6 +1964,11 @@ namespace RustToDust.Net
                         if (_predWorld is not null && _viewState.SionTrees is not null)
                         {
                             _predTileSync.FlushDirtyTreeTiles(_predWorld, _viewState.SionTrees, maxTilesPerTick: 16);
+                        }
+                        ReclaimPredWorldTombstones();
+                        if (_predWorld is not null && _viewState.SionFloodlights is not null)
+                        {
+                            _predTileSync.FlushDirtyFloodlightTiles(_predWorld, _viewState.SionFloodlights, maxTilesPerTick: 16);
                         }
                         if (_predWorld is not null && _viewState.SionMap is { Streets.PopulatedTileCount: > 0 })
                         {

@@ -13,7 +13,7 @@ namespace RustToDust.Net
 {
     public sealed class ServerMatchHost : IDisposable
     {
-        public const ushort ProtocolVersion = 3;
+        public const ushort ProtocolVersion = 4;
         public const long IdleTimeoutMs = 5000;
 
         private sealed class ConnectedPeer
@@ -40,6 +40,7 @@ namespace RustToDust.Net
             public readonly Dictionary<ushort, (ulong CollapsedMask, ulong DamagedMask)> SentBuildingStates = new();
             public readonly Dictionary<WallCellKey, (ulong MissingLo, ulong MissingHi)> SentWallCells = new();
             public readonly Dictionary<ushort, byte> SentTreeStates = new();
+            public readonly Dictionary<ushort, byte> SentFloodlightStates = new();
         }
 
         private struct EntityPvsTracker
@@ -67,6 +68,8 @@ namespace RustToDust.Net
         private readonly HashSet<WallCellKey>[,] _tileWallCells = new HashSet<WallCellKey>[16, 16];
         private readonly Dictionary<ushort, TreeStateEvent> _treeChangeHistory = new();
         private readonly HashSet<ushort>[,] _tileTreeChanges = new HashSet<ushort>[16, 16];
+        private readonly Dictionary<ushort, FloodlightStateEvent> _floodlightChangeHistory = new();
+        private readonly HashSet<ushort>[,] _tileFloodlightChanges = new HashSet<ushort>[16, 16];
         private readonly string? _configuredScarPath;
         private readonly ArenaMapKind _initialMapKind;
         private readonly bool _persistScars;
@@ -135,6 +138,7 @@ namespace RustToDust.Net
                     _tileBuildingChanges[tx, tz] = new HashSet<ushort>();
                     _tileWallCells[tx, tz] = new HashSet<WallCellKey>();
                     _tileTreeChanges[tx, tz] = new HashSet<ushort>();
+                    _tileFloodlightChanges[tx, tz] = new HashSet<ushort>();
                 }
             }
 
@@ -395,6 +399,8 @@ namespace RustToDust.Net
             ClearTileWallCells();
             _treeChangeHistory.Clear();
             ClearTileTreeChanges();
+            _floodlightChangeHistory.Clear();
+            ClearTileFloodlightChanges();
             _stepEvents.Clear();
             _hostPendingEvents.Clear();
             _reconnectTokens.Clear();
@@ -844,6 +850,12 @@ namespace RustToDust.Net
                         var placement = trees.Catalog.Trees[te.TreeId];
                         _tileTreeChanges[placement.Tx, placement.Tz].Add(te.TreeId);
                     }
+                }
+                else if (_stepEvents[i] is FloodlightStateEvent fe && _session.State.SionFloodlights is { } floodlights && fe.TowerId < floodlights.Catalog.Count)
+                {
+                    _floodlightChangeHistory[fe.TowerId] = fe;
+                    var placement = floodlights.Catalog.Towers[fe.TowerId];
+                    _tileFloodlightChanges[placement.Tx, placement.Tz].Add(fe.TowerId);
                 }
             }
 
@@ -1351,6 +1363,15 @@ namespace RustToDust.Net
             {
                 peer.SentTreeStates[ts.Key] = ts.Value.State;
             }
+            peer.SentFloodlightStates.Clear();
+            foreach (var kv in _floodlightChangeHistory)
+            {
+                peer.SentFloodlightStates[kv.Key] = kv.Value.State;
+            }
+            foreach (var fs in _session.State.ScarLedger.Floodlights)
+            {
+                peer.SentFloodlightStates[fs.Key] = fs.Value.State;
+            }
             for (int i = 0; i < _terrainStampHistory.Count; i++)
             {
                 peer.SentTerrainStampIndices.Add(i);
@@ -1579,6 +1600,10 @@ namespace RustToDust.Net
                                     filtered.Add(te);
                                 }
                             }
+                            break;
+                        case FloodlightStateEvent:
+                            // Delivered via 576m local geometry bubble sync below so distant floodlight scars stay synced
+                            // for _predWorld without leaking remote combat telemetry.
                             break;
                         case OverheatAlertEvent oh:
                             if (oh.ContenderId == obsId)
@@ -2221,7 +2246,8 @@ namespace RustToDust.Net
             }
 
             var scarSnap = _session.State.ScarLedger.ToSnapshot();
-            if (scarSnap.Terrain.Count > 0 || scarSnap.Buildings.Count > 0 || scarSnap.Trees.Count > 0)
+            if (scarSnap.Terrain.Count > 0 || scarSnap.Buildings.Count > 0 || scarSnap.Trees.Count > 0 ||
+                (scarSnap.Floodlights is { Count: > 0 }))
             {
                 dto.PersistentScars = ArenaScarLedger.CompressSnapshot(scarSnap);
             }
@@ -2341,6 +2367,8 @@ namespace RustToDust.Net
             ClearTileWallCells();
             _treeChangeHistory.Clear();
             ClearTileTreeChanges();
+            _floodlightChangeHistory.Clear();
+            ClearTileFloodlightChanges();
             FlushScarLedgerIfDirty();
 
             uint rev = _session.State.ScarLedger.LedgerRevision;
@@ -2358,6 +2386,7 @@ namespace RustToDust.Net
                 peer.SentBuildingStates.Clear();
                 peer.SentWallCells.Clear();
                 peer.SentTreeStates.Clear();
+                peer.SentFloodlightStates.Clear();
                 SendSchemaToPeer(peer, new SimEventBatchMsg
                 {
                     BatchSeq = _eventBatchSeq++,
@@ -2371,7 +2400,7 @@ namespace RustToDust.Net
 
         private void SyncPeerLocalGeometryBubble(ConnectedPeer peer, int obsId, List<ISimEvent> filtered)
         {
-            if ((_terrainStampHistory.Count == 0 && _buildingChangeHistory.Count == 0 && _wallCellHistory.Count == 0 && _treeChangeHistory.Count == 0) ||
+            if ((_terrainStampHistory.Count == 0 && _buildingChangeHistory.Count == 0 && _wallCellHistory.Count == 0 && _treeChangeHistory.Count == 0 && _floodlightChangeHistory.Count == 0) ||
                 obsId < 0 || obsId >= _session.State.Contenders.Count)
             {
                 return;
@@ -2536,6 +2565,30 @@ namespace RustToDust.Net
                             }
                         }
                     }
+
+                    if (_floodlightChangeHistory.Count > 0 && _session.State.SionFloodlights is { } floodlights)
+                    {
+                        var towerIds = _tileFloodlightChanges[tx, tz];
+                        foreach (ushort towerId in towerIds)
+                        {
+                            if (!_floodlightChangeHistory.TryGetValue(towerId, out var fe))
+                            {
+                                continue;
+                            }
+                            if (peer.SentFloodlightStates.TryGetValue(towerId, out byte sentState) && sentState == fe.State)
+                            {
+                                continue;
+                            }
+                            var placement = floodlights.Catalog.Towers[towerId];
+                            float dx = obs.X - placement.X;
+                            float dz = obs.Z - placement.Z;
+                            if (dx * dx + dz * dz <= bubbleRadiusSq)
+                            {
+                                peer.SentFloodlightStates[towerId] = fe.State;
+                                filtered.Add(fe);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2580,6 +2633,17 @@ namespace RustToDust.Net
                 for (int tx = 0; tx < 16; tx++)
                 {
                     _tileTreeChanges[tx, tz].Clear();
+                }
+            }
+        }
+
+        private void ClearTileFloodlightChanges()
+        {
+            for (int tz = 0; tz < 16; tz++)
+            {
+                for (int tx = 0; tx < 16; tx++)
+                {
+                    _tileFloodlightChanges[tx, tz].Clear();
                 }
             }
         }

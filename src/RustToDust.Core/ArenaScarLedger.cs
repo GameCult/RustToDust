@@ -53,6 +53,15 @@ namespace RustToDust.Core
         [Key(2), CultElementId(nameof(TreeId))] public string ElementId { get; set; } = string.Empty;
     }
 
+    [MessagePackObject]
+    public sealed class FloodlightScarEntry
+    {
+        [Key(0)] public ushort TowerId { get; set; }
+        [Key(1)] public byte State { get; set; }
+        [Key(2)] public float CollapseYaw { get; set; }
+        [Key(3), CultElementId(nameof(TowerId))] public string ElementId { get; set; } = string.Empty;
+    }
+
     [CultDocument("rtd.arena_scar_ledger", "1"), MessagePackObject]
     public sealed class ArenaScarLedgerSnapshot
     {
@@ -61,6 +70,7 @@ namespace RustToDust.Core
         [Key(2)] public List<BuildingScarEntry> Buildings { get; set; } = new();
         [Key(3)] public List<TreeScarEntry> Trees { get; set; } = new();
         [Key(4)] public uint LedgerRevision { get; set; }
+        [Key(5)] public List<FloodlightScarEntry>? Floodlights { get; set; }
     }
 
     public sealed class ArenaScarLedger
@@ -71,6 +81,7 @@ namespace RustToDust.Core
         private readonly List<TerrainScarEntry> _terrain = new();
         private readonly Dictionary<ushort, BuildingScarEntry> _buildings = new();
         private readonly Dictionary<ushort, TreeScarEntry> _trees = new();
+        private readonly Dictionary<ushort, FloodlightScarEntry> _floodlights = new();
 
         public ArenaScarLedger(string assetFingerprint = "")
         {
@@ -83,6 +94,7 @@ namespace RustToDust.Core
         public IReadOnlyList<TerrainScarEntry> Terrain => _terrain;
         public IReadOnlyDictionary<ushort, BuildingScarEntry> Buildings => _buildings;
         public IReadOnlyDictionary<ushort, TreeScarEntry> Trees => _trees;
+        public IReadOnlyDictionary<ushort, FloodlightScarEntry> Floodlights => _floodlights;
 
         public void RecordTerrainStamp(TerrainStampEvent stamp) =>
             RecordTerrainStamp(stamp.Kind, stamp.X, stamp.Z, stamp.Radius, stamp.Depth, stamp.Yaw);
@@ -247,11 +259,30 @@ namespace RustToDust.Core
             IsDirty = true;
         }
 
+        public void RecordFloodlightState(ushort towerId, byte state, float collapseYaw)
+        {
+            if (_floodlights.TryGetValue(towerId, out var existing) &&
+                existing.State == state &&
+                MathF.Abs(existing.CollapseYaw - collapseYaw) < 1e-4f)
+            {
+                return;
+            }
+            _floodlights[towerId] = new FloodlightScarEntry
+            {
+                TowerId = towerId,
+                State = state,
+                CollapseYaw = collapseYaw
+            };
+            LedgerRevision++;
+            IsDirty = true;
+        }
+
         public void Clear()
         {
             _terrain.Clear();
             _buildings.Clear();
             _trees.Clear();
+            _floodlights.Clear();
             LedgerRevision++;
             IsDirty = true;
         }
@@ -264,7 +295,8 @@ namespace RustToDust.Core
                 LedgerRevision = LedgerRevision,
                 Terrain = new List<TerrainScarEntry>(_terrain.Count),
                 Buildings = new List<BuildingScarEntry>(_buildings.Count),
-                Trees = new List<TreeScarEntry>(_trees.Count)
+                Trees = new List<TreeScarEntry>(_trees.Count),
+                Floodlights = _floodlights.Count > 0 ? new List<FloodlightScarEntry>(_floodlights.Count) : null
             };
             for (int i = 0; i < _terrain.Count; i++)
             {
@@ -298,6 +330,18 @@ namespace RustToDust.Core
                     State = tr.State
                 });
             }
+            if (snap.Floodlights is not null)
+            {
+                foreach (var fl in _floodlights.Values)
+                {
+                    snap.Floodlights.Add(new FloodlightScarEntry
+                    {
+                        TowerId = fl.TowerId,
+                        State = fl.State,
+                        CollapseYaw = fl.CollapseYaw
+                    });
+                }
+            }
             return snap;
         }
 
@@ -306,6 +350,7 @@ namespace RustToDust.Core
             _terrain.Clear();
             _buildings.Clear();
             _trees.Clear();
+            _floodlights.Clear();
 
             if (!string.IsNullOrEmpty(AssetFingerprint) &&
                 !string.Equals(snapshot.AssetFingerprint, AssetFingerprint, StringComparison.Ordinal))
@@ -346,6 +391,19 @@ namespace RustToDust.Core
                     TreeId = tr.TreeId,
                     State = tr.State
                 };
+            }
+            if (snapshot.Floodlights is not null)
+            {
+                for (int i = 0; i < snapshot.Floodlights.Count; i++)
+                {
+                    var fl = snapshot.Floodlights[i];
+                    _floodlights[fl.TowerId] = new FloodlightScarEntry
+                    {
+                        TowerId = fl.TowerId,
+                        State = fl.State,
+                        CollapseYaw = fl.CollapseYaw
+                    };
+                }
             }
             LedgerRevision = snapshot.LedgerRevision;
             IsDirty = false;
