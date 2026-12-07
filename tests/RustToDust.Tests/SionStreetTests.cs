@@ -381,12 +381,18 @@ namespace RustToDust.Tests
                     && HitAt(px - diag, pz + diag) && HitAt(px + diag, pz + diag);
             }
 
-            // 1. Zero curbs/sidewalks >0.15m inside carriageway decks in Gare SBB & Route d'Herens boxes
+            // 1. Zero curbs/sidewalks >0.15m inside carriageway decks in Gare SBB, Route d'Herens, and regression boxes
             foreach (var (tag, x0, x1, z0, z1) in new[] {
                 ("Gare SBB", -415f, -390f, 512f, 536f),
                 ("Route d'Herens (783.8,-824.5)", 770f, 805f, -838f, -810f),
                 ("Route d'Herens (827.6,-800.9)", 815f, 840f, -815f, -785f),
-                ("Tile(14,5) (1280,-429.4)", 1273f, 1295f, -435f, -415f),
+                ("Tile(14,5) (1280,-429.4)", 1270f, 1295f, -440f, -415f),
+                ("Tile(10,11) (466.67,605.64)", 460f, 475f, 600f, 612f),
+                ("Tile(13,5) (1081.35,-543.68)", 1075f, 1092f, -556f, -536f),
+                ("Tile(10,7) (493.5,-145.3)", 485f, 502f, -152f, -138f),
+                ("Tile(10,7) (471.8,-100.4)", 465f, 480f, -108f, -94f),
+                ("Tile(14,9) (1194.75,335.82)", 1188f, 1202f, 328f, 342f),
+                ("Tile(11,10) (708.20,494.65)", 700f, 716f, 488f, 502f),
             })
             {
                 var decks = CollectDecks(x0, x1, z0, z1);
@@ -419,10 +425,14 @@ namespace RustToDust.Tests
                 Assert.Equal(0, curbIntrude);
             }
 
-            // 2. Zero overlapping same-level road decks with |dy| > 0.10m inside Gare SBB & Tile(14,5) boxes
+            // 2. Zero overlapping same-level road decks with |dy| > 0.10m inside Gare SBB, Tile(14,5), and motorway/dual-lane merge boxes
             foreach (var (tag, x0, x1, z0, z1) in new[] {
                 ("Gare SBB", -415f, -390f, 512f, 536f),
                 ("Tile(14,5) (1280,-429.4)", 1270f, 1295f, -440f, -415f),
+                ("Tile(6,13) (-215.44,969.75)", -225f, -205f, 962f, 982f),
+                ("Tile(11,10) (612.06,540.64)", 605f, 622f, 534f, 548f),
+                ("Tile(13,8) (1106.45,20.91)", 1100f, 1118f, 12f, 28f),
+                ("Tile(11,3) (765.09,-817.56)", 755f, 775f, -826f, -808f),
             })
             {
                 var decks = CollectDecks(x0, x1, z0, z1);
@@ -435,7 +445,7 @@ namespace RustToDust.Tests
                     foreach (var other in decks)
                     {
                         if (MathF.Abs(other.MeanY - d.MeanY) > 0.10f &&
-                            MathF.Abs(other.MeanY - d.MeanY) < 2.2f &&
+                            MathF.Abs(other.MeanY - d.MeanY) < 3.0f &&
                             PointInTriangleXz(cx, cz, other.A, other.B, other.C))
                         {
                             diffHOvl++;
@@ -490,6 +500,232 @@ namespace RustToDust.Tests
                 }
                 Assert.True(maxSeamGap <= 0.015f, $"Curb seam gap near ({cx}, {cz}) exceeded 0.015m: {maxSeamGap:F4}m");
             }
+        }
+
+        private static float DistancePointToTriangleXz(float px, float pz, Vector3 a, Vector3 b, Vector3 c)
+        {
+            if (PointInTriangleXz(px, pz, a, b, c))
+            {
+                return 0f;
+            }
+            static float SegDist(float x, float z, float x0, float z0, float x1, float z1)
+            {
+                float dx = x1 - x0, dz = z1 - z0;
+                float l2 = dx * dx + dz * dz;
+                if (l2 <= 1e-12f) return MathF.Sqrt((x - x0) * (x - x0) + (z - z0) * (z - z0));
+                float t = Math.Clamp(((x - x0) * dx + (z - z0) * dz) / l2, 0f, 1f);
+                float qx = x0 + t * dx, qz = z0 + t * dz;
+                return MathF.Sqrt((x - qx) * (x - qx) + (z - qz) * (z - qz));
+            }
+            return MathF.Min(
+                SegDist(px, pz, a.X, a.Z, b.X, b.Z),
+                MathF.Min(SegDist(px, pz, b.X, b.Z, c.X, c.Z), SegDist(px, pz, c.X, c.Z, a.X, a.Z)));
+        }
+
+        [Fact]
+        public void SionStreets_GlobalBox3DCollisionParityAndZeroCurbIntrusionAcrossAllTiles()
+        {
+            var sion = SionMapLoader.Load();
+            var streets = sion.Streets;
+            const int grid = SionStreetCatalog.TileGrid;
+            const float half = SionStreetCatalog.ArenaHalfExtent;
+            const float tileSz = SionStreetCatalog.TileSizeMeters;
+            const int cellN = 32;
+            const float cellSz = tileSz / cellN;
+
+            var colGrids = new List<(Vector3 A, Vector3 B, Vector3 C)>[grid, grid, cellN, cellN];
+            var deckGrids = new List<(Vector3 A, Vector3 B, Vector3 C, float MeanY)>[grid, grid, cellN, cellN];
+
+            for (int tz = 0; tz < grid; tz++)
+            {
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    if (!streets.TryGetTile(tx, tz, out var tile) || tile is null) continue;
+                    float tx0 = -half + tx * tileSz;
+                    float tz0 = -half + tz * tileSz;
+
+                    for (int i = 0; i + 2 < tile.ColIndices.Length; i += 3)
+                    {
+                        Vector3 a = tile.ColPositions[tile.ColIndices[i]];
+                        Vector3 b = tile.ColPositions[tile.ColIndices[i + 1]];
+                        Vector3 c = tile.ColPositions[tile.ColIndices[i + 2]];
+                        int cx0 = Math.Clamp((int)MathF.Floor((MathF.Min(a.X, MathF.Min(b.X, c.X)) - 0.2f - tx0) / cellSz), 0, cellN - 1);
+                        int cx1 = Math.Clamp((int)MathF.Floor((MathF.Max(a.X, MathF.Max(b.X, c.X)) + 0.2f - tx0) / cellSz), 0, cellN - 1);
+                        int cz0 = Math.Clamp((int)MathF.Floor((MathF.Min(a.Z, MathF.Min(b.Z, c.Z)) - 0.2f - tz0) / cellSz), 0, cellN - 1);
+                        int cz1 = Math.Clamp((int)MathF.Floor((MathF.Max(a.Z, MathF.Max(b.Z, c.Z)) + 0.2f - tz0) / cellSz), 0, cellN - 1);
+                        var tri = (a, b, c);
+                        for (int cz = cz0; cz <= cz1; cz++)
+                        {
+                            for (int cx = cx0; cx <= cx1; cx++)
+                            {
+                                (colGrids[tx, tz, cx, cz] ??= new List<(Vector3, Vector3, Vector3)>()).Add(tri);
+                            }
+                        }
+                    }
+
+                    for (int i = 0; i + 2 < tile.CwRenderIndices.Length; i += 3)
+                    {
+                        int i0 = tile.CwRenderIndices[i], i1 = tile.CwRenderIndices[i + 1], i2 = tile.CwRenderIndices[i + 2];
+                        var col = tile.ColorsRgba[i0];
+                        var surf = (SionStreetSurfaceClass)(int)MathF.Round(col.X * 255f);
+                        var feat = (SionStreetFeatureMask)(int)MathF.Round(col.Y * 255f);
+                        if ((feat & SionStreetFeatureMask.OuterSkirt) != 0) continue;
+                        if (surf != SionStreetSurfaceClass.Asphalt && surf != SionStreetSurfaceClass.OldTownPaves && surf != SionStreetSurfaceClass.PlazaPaves) continue;
+                        Vector3 a = tile.Positions[i0], b = tile.Positions[i1], c = tile.Positions[i2];
+                        float my = (a.Y + b.Y + c.Y) / 3f;
+                        int cx0 = Math.Clamp((int)MathF.Floor((MathF.Min(a.X, MathF.Min(b.X, c.X)) - 0.2f - tx0) / cellSz), 0, cellN - 1);
+                        int cx1 = Math.Clamp((int)MathF.Floor((MathF.Max(a.X, MathF.Max(b.X, c.X)) + 0.2f - tx0) / cellSz), 0, cellN - 1);
+                        int cz0 = Math.Clamp((int)MathF.Floor((MathF.Min(a.Z, MathF.Min(b.Z, c.Z)) - 0.2f - tz0) / cellSz), 0, cellN - 1);
+                        int cz1 = Math.Clamp((int)MathF.Floor((MathF.Max(a.Z, MathF.Max(b.Z, c.Z)) + 0.2f - tz0) / cellSz), 0, cellN - 1);
+                        var dtri = (a, b, c, my);
+                        for (int cz = cz0; cz <= cz1; cz++)
+                        {
+                            for (int cx = cx0; cx <= cx1; cx++)
+                            {
+                                (deckGrids[tx, tz, cx, cz] ??= new List<(Vector3, Vector3, Vector3, float)>()).Add(dtri);
+                            }
+                        }
+                    }
+                }
+            }
+
+            int uncoveredUrbanTris = 0;
+            int colParityMismatches = 0;
+            int globalCurbIntrude = 0;
+            int globalSwIntrude = 0;
+            const float inset = 0.15f;
+            const float diag = inset * 0.70710678f;
+
+            static bool StrictInTri(float sx, float sz, Vector3 a, Vector3 b, Vector3 c)
+            {
+                float v0x = c.X - a.X, v0z = c.Z - a.Z;
+                float v1x = b.X - a.X, v1z = b.Z - a.Z;
+                float v2x = sx - a.X, v2z = sz - a.Z;
+                float d00 = v0x * v0x + v0z * v0z, d01 = v0x * v1x + v0z * v1z, d02 = v0x * v2x + v0z * v2z;
+                float d11 = v1x * v1x + v1z * v1z, d12 = v1x * v2x + v1z * v2z;
+                float denom = d00 * d11 - d01 * d01;
+                if (MathF.Abs(denom) < 1e-9f) return false;
+                float inv = 1f / denom;
+                float u = (d11 * d02 - d01 * d12) * inv;
+                float v = (d00 * d12 - d01 * d02) * inv;
+                return u >= 0f && v >= 0f && (u + v) <= 1f;
+            }
+
+            bool DeckHitAt(float sx, float sz, float py)
+            {
+                int ntx = Math.Clamp((int)MathF.Floor((sx + half) / tileSz), 0, grid - 1);
+                int ntz = Math.Clamp((int)MathF.Floor((sz + half) / tileSz), 0, grid - 1);
+                int ncx = Math.Clamp((int)MathF.Floor((sx - (-half + ntx * tileSz)) / cellSz), 0, cellN - 1);
+                int ncz = Math.Clamp((int)MathF.Floor((sz - (-half + ntz * tileSz)) / cellSz), 0, cellN - 1);
+                var list = deckGrids[ntx, ntz, ncx, ncz];
+                if (list is null) return false;
+                foreach (var d in list)
+                {
+                    if (MathF.Abs(d.MeanY - py) < 1.8f && StrictInTri(sx, sz, d.A, d.B, d.C))
+                        return true;
+                }
+                return false;
+            }
+
+            for (int tz = 0; tz < grid; tz++)
+            {
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    if (!streets.TryGetTile(tx, tz, out var tile) || tile is null) continue;
+                    for (int i = 0; i + 2 < tile.CwRenderIndices.Length; i += 3)
+                    {
+                        int i0 = tile.CwRenderIndices[i], i1 = tile.CwRenderIndices[i + 1], i2 = tile.CwRenderIndices[i + 2];
+                        var col = tile.ColorsRgba[i0];
+                        var surf = (SionStreetSurfaceClass)(int)MathF.Round(col.X * 255f);
+                        var feat = (SionStreetFeatureMask)(int)MathF.Round(col.Y * 255f);
+                        if ((feat & SionStreetFeatureMask.OuterSkirt) != 0) continue;
+
+                        Vector3 cen = (tile.Positions[i0] + tile.Positions[i1] + tile.Positions[i2]) / 3f;
+
+                        if (surf == SionStreetSurfaceClass.Asphalt ||
+                            surf == SionStreetSurfaceClass.OldTownPaves ||
+                            surf == SionStreetSurfaceClass.SidewalkGranite ||
+                            surf == SionStreetSurfaceClass.PlazaPaves)
+                        {
+                            float bestDy = float.PositiveInfinity;
+                            float bestDist = float.PositiveInfinity;
+                            for (int dtx = -1; dtx <= 1; dtx++)
+                            {
+                                int ntx = tx + dtx;
+                                if ((uint)ntx >= grid) continue;
+                                float ntx0 = -half + ntx * tileSz;
+                                int cxMin = Math.Clamp((int)MathF.Floor((cen.X - 0.16f - ntx0) / cellSz), 0, cellN - 1);
+                                int cxMax = Math.Clamp((int)MathF.Floor((cen.X + 0.16f - ntx0) / cellSz), 0, cellN - 1);
+                                for (int dtz = -1; dtz <= 1; dtz++)
+                                {
+                                    int ntz = tz + dtz;
+                                    if ((uint)ntz >= grid) continue;
+                                    float ntz0 = -half + ntz * tileSz;
+                                    int czMin = Math.Clamp((int)MathF.Floor((cen.Z - 0.16f - ntz0) / cellSz), 0, cellN - 1);
+                                    int czMax = Math.Clamp((int)MathF.Floor((cen.Z + 0.16f - ntz0) / cellSz), 0, cellN - 1);
+                                    for (int ncz = czMin; ncz <= czMax; ncz++)
+                                    {
+                                        for (int ncx = cxMin; ncx <= cxMax; ncx++)
+                                        {
+                                            var cList = colGrids[ntx, ntz, ncx, ncz];
+                                            if (cList is null) continue;
+                                            foreach (var ct in cList)
+                                            {
+                                                float d = DistancePointToTriangleXz(cen.X, cen.Z, ct.A, ct.B, ct.C);
+                                                if (d < bestDist) bestDist = d;
+                                                if (d <= 1e-3f)
+                                                {
+                                                    float v0x = ct.C.X - ct.A.X, v0z = ct.C.Z - ct.A.Z;
+                                                    float v1x = ct.B.X - ct.A.X, v1z = ct.B.Z - ct.A.Z;
+                                                    float v2x = cen.X - ct.A.X, v2z = cen.Z - ct.A.Z;
+                                                    float d00 = v0x * v0x + v0z * v0z, d01 = v0x * v1x + v0z * v1z, d02 = v0x * v2x + v0z * v2z;
+                                                    float d11 = v1x * v1x + v1z * v1z, d12 = v1x * v2x + v1z * v2z;
+                                                    float denom = d00 * d11 - d01 * d01;
+                                                    if (MathF.Abs(denom) > 1e-9f)
+                                                    {
+                                                        float inv = 1f / denom;
+                                                        float u = (d11 * d02 - d01 * d12) * inv;
+                                                        float v = (d00 * d12 - d01 * d02) * inv;
+                                                        float cy = ct.A.Y + u * (ct.C.Y - ct.A.Y) + v * (ct.B.Y - ct.A.Y);
+                                                        bestDy = MathF.Min(bestDy, MathF.Abs(cy - cen.Y));
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (float.IsPositiveInfinity(bestDy))
+                            {
+                                if (bestDist > 0.15f) uncoveredUrbanTris++;
+                            }
+                            else if (bestDy > 0.15f)
+                            {
+                                colParityMismatches++;
+                            }
+                        }
+
+                        if (surf == SionStreetSurfaceClass.GraniteCurb || surf == SionStreetSurfaceClass.SidewalkGranite)
+                        {
+                            bool deepInDeck = DeckHitAt(cen.X, cen.Z, cen.Y)
+                                && DeckHitAt(cen.X - inset, cen.Z, cen.Y) && DeckHitAt(cen.X + inset, cen.Z, cen.Y)
+                                && DeckHitAt(cen.X, cen.Z - inset, cen.Y) && DeckHitAt(cen.X, cen.Z + inset, cen.Y)
+                                && DeckHitAt(cen.X - diag, cen.Z - diag, cen.Y) && DeckHitAt(cen.X + diag, cen.Z - diag, cen.Y)
+                                && DeckHitAt(cen.X - diag, cen.Z + diag, cen.Y) && DeckHitAt(cen.X + diag, cen.Z + diag, cen.Y);
+                            if (deepInDeck)
+                            {
+                                if (surf == SionStreetSurfaceClass.GraniteCurb) globalCurbIntrude++;
+                                else globalSwIntrude++;
+                            }
+                        }
+                    }
+                }
+            }
+
+            Assert.Equal(0, uncoveredUrbanTris);
+            Assert.Equal(0, colParityMismatches);
+            Assert.Equal(0, globalCurbIntrude);
+            Assert.Equal(0, globalSwIntrude);
         }
     }
 }
