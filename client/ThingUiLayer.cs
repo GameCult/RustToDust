@@ -11,7 +11,7 @@ namespace RustToDust.Client;
 /// <summary>
 /// Shared Godot <see cref="CanvasLayer"/> owning the single <see cref="ThingHostSession"/>,
 /// overlay <see cref="HbGpuCanvas"/>, input/focus/clipboard bridge, and command dispatch for all
-/// Thing 2 UI surfaces (<c>Layer = 21</c> during Cut 14c-1).
+/// Thing 2 UI surfaces (<c>Layer = 20</c>).
 /// </summary>
 public sealed partial class ThingUiLayer : CanvasLayer
 {
@@ -31,6 +31,8 @@ public sealed partial class ThingUiLayer : CanvasLayer
         public required string SurfaceKey { get; init; }
         public required Func<CommandInvocation, CommandResult> CommandHandler { get; init; }
         public Action<string, string>? TextInputBlurred { get; init; }
+        public Action<string, string, Rect2, HbGpuCanvas, uint, uint>? EmbedHandler { get; init; }
+        public Func<InputEvent, bool>? EmbedPointerInputHandler { get; init; }
     }
 
     private sealed partial class ThingInputControl : Control
@@ -107,7 +109,7 @@ public sealed partial class ThingUiLayer : CanvasLayer
 
     public ThingUiLayer()
     {
-        Layer = 21;
+        Layer = 20;
         Visible = false;
     }
 
@@ -190,7 +192,9 @@ public sealed partial class ThingUiLayer : CanvasLayer
     public void RegisterSurface(
         SurfaceDocument doc,
         Func<CommandInvocation, CommandResult> handler,
-        Action<string, string>? onTextInputBlurred = null)
+        Action<string, string>? onTextInputBlurred = null,
+        Action<string, string, Rect2, HbGpuCanvas, uint, uint>? onEmbed = null,
+        Func<InputEvent, bool>? onEmbedPointerInput = null)
     {
         EnsureHostInitialized();
         _surfaces[doc.RecordKey] = new SurfaceRegistration
@@ -199,7 +203,9 @@ public sealed partial class ThingUiLayer : CanvasLayer
             ProviderId = doc.ProviderId,
             SurfaceKey = doc.RecordKey,
             CommandHandler = handler,
-            TextInputBlurred = onTextInputBlurred
+            TextInputBlurred = onTextInputBlurred,
+            EmbedHandler = onEmbed,
+            EmbedPointerInputHandler = onEmbedPointerInput
         };
         _host!.AdmitSurface(doc);
         _dirty = true;
@@ -210,6 +216,40 @@ public sealed partial class ThingUiLayer : CanvasLayer
         EnsureHostInitialized();
         _host!.AdmitStateArray(providerId, schemaId, key, writeArray);
         _dirty = true;
+    }
+
+    public void PurgeRecords(string providerId, string schemaId)
+    {
+        EnsureHostInitialized();
+        _host!.PurgeRecords(providerId, schemaId);
+        _dirty = true;
+    }
+
+    public void MarkDirty()
+    {
+        _dirty = true;
+    }
+
+    public bool TryGetLastEmbedRect(string slotKind, string slotId, out Rect2 rect)
+    {
+        ThingCmd[] cmds = _lastFrame.Commands;
+        for (int i = 0; i < cmds.Length; i++)
+        {
+            ref readonly ThingCmd c = ref cmds[i];
+            if (c.Kind == ThingNative.CmdEmbed)
+            {
+                string kind = _lastFrame.ReadSpanUtf8(c.Off1, c.Len1);
+                string id = _lastFrame.ReadSpanUtf8(c.Off2, c.Len2);
+                if (string.Equals(kind, slotKind, StringComparison.Ordinal) &&
+                    string.Equals(id, slotId, StringComparison.Ordinal))
+                {
+                    rect = new Rect2(c.X, c.Y, c.W, c.H);
+                    return true;
+                }
+            }
+        }
+        rect = default;
+        return false;
     }
 
     public void ShowSurface(string providerId, string surfaceKey, bool isModal = true)
@@ -394,7 +434,7 @@ public sealed partial class ThingUiLayer : CanvasLayer
 
         if (_canvas is not null && IsInsideTree())
         {
-            _renderer.Render(frame, _canvas, vpW, vpH);
+            _renderer.Render(frame, _canvas, vpW, vpH, reg.EmbedHandler);
         }
     }
 
@@ -574,7 +614,9 @@ public sealed partial class ThingUiLayer : CanvasLayer
 
         if (_canvas is not null && IsInsideTree())
         {
-            _renderer.Render(frame, _canvas, vpW, vpH);
+            Action<string, string, Rect2, HbGpuCanvas, uint, uint>? onEmbed =
+                _surfaces.TryGetValue(surfaceBefore, out var embedReg) ? embedReg.EmbedHandler : null;
+            _renderer.Render(frame, _canvas, vpW, vpH, onEmbed);
         }
     }
 
@@ -694,6 +736,22 @@ public sealed partial class ThingUiLayer : CanvasLayer
             return false;
         }
 
+        if (_surfaces.TryGetValue(_activeSurfaceKey, out var activeReg) &&
+            activeReg.EmbedPointerInputHandler is not null &&
+            (@event is InputEventMouseMotion || @event is InputEventMouseButton))
+        {
+            if (activeReg.EmbedPointerInputHandler(@event))
+            {
+                if (@event is InputEventMouseMotion motion)
+                {
+                    _host.PushPointerMove(motion.Position.X, motion.Position.Y, MapModifiers(motion));
+                }
+                _dirty = true;
+                PumpNow();
+                return true;
+            }
+        }
+
         switch (@event)
         {
             case InputEventMouseMotion mm:
@@ -716,6 +774,22 @@ public sealed partial class ThingUiLayer : CanvasLayer
         if (_host is null || _host.IsDisposed || _activeSurfaceKey is null)
         {
             return false;
+        }
+
+        if (_surfaces.TryGetValue(_activeSurfaceKey, out var activeReg) &&
+            activeReg.EmbedPointerInputHandler is not null &&
+            (@event is InputEventMouseMotion || @event is InputEventMouseButton))
+        {
+            if (activeReg.EmbedPointerInputHandler(@event))
+            {
+                if (@event is InputEventMouseMotion motion)
+                {
+                    _host.PushPointerMove(motion.Position.X, motion.Position.Y, MapModifiers(motion));
+                }
+                _dirty = true;
+                PumpNow();
+                return true;
+            }
         }
 
         switch (@event)
