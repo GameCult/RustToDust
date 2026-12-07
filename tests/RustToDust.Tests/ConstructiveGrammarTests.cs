@@ -142,7 +142,7 @@ public sealed class ConstructiveGrammarTests
 
         // Verify surviving CornerQuoinColumn boxes match between Core TryRaycastBuildings and Box3D
         short midCv = (short)MathF.Floor(cornerHit.Y / ConstructiveGeometryKernel.CellHeightM);
-        var qKey = new WallCellKey(chosen.BuildingId, chosen.ZoneA, chosen.QuoinIndex, 0, midCv, (byte)ConstructiveMemberKind.CornerQuoinColumn);
+        var qKey = WallCellKey.CreateCornerQuoin(chosen.BuildingId, chosen.ZoneA, chosen.QuoinIndex, midCv);
         if (city.TryGetWallCellState(in qKey, out var qState))
         {
             Span<ConstructiveObb> qBoxes = stackalloc ConstructiveObb[ConstructiveKitCatalog.CornerQuoinPrimitiveCount];
@@ -206,7 +206,7 @@ public sealed class ConstructiveGrammarTests
                         for (short cu = minCu; cu <= maxCu && !found; cu++)
                         {
                             if (ConstructiveGeometryKernel.TryGetWindowApertureForCell(
-                                in candSeg, in prof, hasOvr, in ovr, cu, cv, 2f, 2f, out var ws))
+                                in candSeg, in prof, hasOvr, in ovr, cu, cv, 2f, 2f, out var ws, b.GroundY + 4.0f))
                             {
                                 bldgId = b.BuildingId;
                                 zoneIdx = (byte)zi;
@@ -415,5 +415,478 @@ public sealed class ConstructiveGrammarTests
         {
             try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
+    }
+
+    [Fact]
+    public void FloorSlabQuadrant_PerimeterCollapseMarksZoneCollapsedAndEmitsBuildingFractureEvent()
+    {
+        using var session = CreateSionSession();
+        var city = session.State.SionCity!;
+        var catalog = city.Catalog;
+
+        ushort bldgId = 0;
+        byte slabZoneIdx = 0;
+        ulong allReqBays = 0UL;
+        bool found = false;
+
+        for (int bi = 0; bi < catalog.Buildings.Count && !found; bi++)
+        {
+            var b = catalog.Buildings[bi];
+            if (b.MicroZone != CgaMicroZone.OldTown) continue;
+            var topo = catalog.GetConstructiveTopology(b.BuildingId);
+            var zones = catalog.GetZonesForBuilding(b.BuildingId);
+            for (int si = 0; si < topo.Slabs.Length; si++)
+            {
+                var sm = topo.Slabs[si];
+                if (sm.ZoneIndex >= zones.Length || zones[sm.ZoneIndex].Kind != CgaZoneKind.FloorSlab) continue;
+                ulong req = sm.QuadBayMask0 | sm.QuadBayMask1 | sm.QuadBayMask2 | sm.QuadBayMask3;
+                if (req == 0UL) continue;
+                // Pick a slab whose perimeter bays are enabled for live breach and small in count (<= 4) for fast test
+                int bayCount = System.Numerics.BitOperations.PopCount(req);
+                if (bayCount >= 1 && bayCount <= 4)
+                {
+                    bldgId = b.BuildingId;
+                    slabZoneIdx = sm.ZoneIndex;
+                    allReqBays = req;
+                    found = true;
+                    break;
+                }
+            }
+        }
+        Assert.True(found, "Expected an OldTown FloorSlab with perimeter WallBay masks.");
+
+        var bZones = catalog.GetZonesForBuilding(bldgId);
+        var fracs = new List<BuildingFractureEvent>();
+        var stamps = new List<TerrainStampEvent>();
+        var breaches = new List<WallBreachEvent>();
+
+        // Demolish all perimeter WallBays supporting the FloorSlab
+        for (int z = 0; z < bZones.Length; z++)
+        {
+            if (((allReqBays >> z) & 1UL) == 0UL) continue;
+            Vector3 bayCenter = 0.5f * (bZones[z].BoundsMin + bZones[z].BoundsMax);
+            for (int shot = 0; shot < 8 && !city.IsZoneCollapsed(bldgId, z); shot++)
+            {
+                city.ApplyBlastDamage(bayCenter, splashRadius: 6.0f, rawDamage: 240f, fracs, stamps, breaches, session.State.Terrain);
+            }
+            Assert.True(city.IsZoneCollapsed(bldgId, z), $"Expected perimeter WallBay {z} to collapse.");
+        }
+
+        Assert.True(city.IsZoneCollapsed(bldgId, slabZoneIdx),
+            $"Expected FloorSlab zone {slabZoneIdx} on building {bldgId} to enter CollapsedMask when all perimeter bays fail.");
+        Assert.Contains(fracs, f => f.BuildingId == bldgId && ((f.NewlyCollapsedMask >> slabZoneIdx) & 1UL) != 0UL);
+    }
+
+    [Fact]
+    public void TryGetActiveRoofAt_PuncturedOrCollapsedFloorSlabQuadrantReturnsOpenSky()
+    {
+        using var session = CreateSionSession();
+        var city = session.State.SionCity!;
+        var catalog = city.Catalog;
+
+        ushort bldgId = 0;
+        byte slabZoneIdx = 0;
+        CgaZoneMeta slabZone = default;
+        bool found = false;
+
+        for (int bi = 0; bi < catalog.Buildings.Count && !found; bi++)
+        {
+            var b = catalog.Buildings[bi];
+            if (b.MicroZone != CgaMicroZone.OldTown) continue;
+            var topo = catalog.GetConstructiveTopology(b.BuildingId);
+            var zones = catalog.GetZonesForBuilding(b.BuildingId);
+            for (int si = 0; si < topo.Slabs.Length; si++)
+            {
+                var sm = topo.Slabs[si];
+                if (sm.ZoneIndex >= zones.Length || zones[sm.ZoneIndex].Kind != CgaZoneKind.FloorSlab) continue;
+                var zm = zones[sm.ZoneIndex];
+                if ((zm.BoundsMax.X - zm.BoundsMin.X) < 5.0f || (zm.BoundsMax.Z - zm.BoundsMin.Z) < 5.0f) continue;
+
+                // Ensure no OTHER adjacent building's AABB overlaps the NW or SE quadrant query points
+                ConstructiveGeometryKernel.GetFloorSlabQuadBounds(in zm, 0, out Vector3 tNwMin, out Vector3 tNwMax);
+                ConstructiveGeometryKernel.GetFloorSlabQuadBounds(in zm, 2, out Vector3 tSeMin, out Vector3 tSeMax);
+                Vector3 tNwC = 0.5f * (tNwMin + tNwMax);
+                Vector3 tSeC = 0.5f * (tSeMin + tSeMax);
+                bool overlappedByOther = false;
+                for (int obi = 0; obi < catalog.Buildings.Count; obi++)
+                {
+                    if (obi == bi) continue;
+                    var ob = catalog.Buildings[obi];
+                    if ((tNwC.X >= ob.BoundsMin.X && tNwC.X <= ob.BoundsMax.X && tNwC.Z >= ob.BoundsMin.Z && tNwC.Z <= ob.BoundsMax.Z) ||
+                        (tSeC.X >= ob.BoundsMin.X && tSeC.X <= ob.BoundsMax.X && tSeC.Z >= ob.BoundsMin.Z && tSeC.Z <= ob.BoundsMax.Z))
+                    {
+                        overlappedByOther = true;
+                        break;
+                    }
+                }
+                if (overlappedByOther) continue;
+
+                bldgId = b.BuildingId;
+                slabZoneIdx = sm.ZoneIndex;
+                slabZone = zm;
+                found = true;
+                break;
+            }
+        }
+        Assert.True(found, "Expected an OldTown FloorSlab >= 5x5 m.");
+
+        // Collapse any zones strictly above the FloorSlab (e.g. pitched roof) so the FloorSlab is the exposed roof
+        var zonesB = catalog.GetZonesForBuilding(bldgId);
+        ulong upperCollapsed = 0UL;
+        for (int zi = 0; zi < zonesB.Length; zi++)
+        {
+            if (zi != slabZoneIdx && zonesB[zi].BoundsMax.Y > slabZone.BoundsMax.Y + 0.05f)
+            {
+                upperCollapsed |= 1UL << zi;
+            }
+        }
+        if (upperCollapsed != 0UL)
+        {
+            city.ApplyFractureState(bldgId, upperCollapsed, upperCollapsed);
+        }
+
+        ConstructiveGeometryKernel.GetFloorSlabQuadBounds(in slabZone, 0, out Vector3 nwMin, out Vector3 nwMax);
+        ConstructiveGeometryKernel.GetFloorSlabQuadBounds(in slabZone, 2, out Vector3 seMin, out Vector3 seMax);
+        Vector3 nwCenter = 0.5f * (nwMin + nwMax);
+        Vector3 seCenter = 0.5f * (seMin + seMax);
+
+        // Intact: both NW and SE quadrants report the slab roof height
+        Assert.True(city.TryGetActiveRoofAt(nwCenter.X, nwCenter.Z, 0f, out _, out float nwRoofBefore));
+        Assert.True(nwRoofBefore >= slabZone.BoundsMax.Y - 0.05f, $"Expected NW intact roof >= {slabZone.BoundsMax.Y:F2}, got {nwRoofBefore:F2}");
+        Assert.True(city.TryGetActiveRoofAt(seCenter.X, seCenter.Z, 0f, out _, out float seRoofBefore));
+        Assert.True(seRoofBefore >= slabZone.BoundsMax.Y - 0.05f, $"Expected SE intact roof >= {slabZone.BoundsMax.Y:F2}, got {seRoofBefore:F2}");
+
+        // Fully collapse ONLY Quadrant 0 (NW) via WallCellMissingMask
+        var nwKey = new WallCellKey(bldgId, slabZoneIdx, 0, 0, 0, (byte)ConstructiveMemberKind.FloorSlabQuadrant);
+        const ulong FullSlabMask = (1UL << ConstructiveKitCatalog.FloorSlabQuadPrimitiveCount) - 1UL;
+        Assert.True(city.ApplyWallCellMissingMask(in nwKey, FullSlabMask, 0UL));
+
+        // Over collapsed NW quadrant: TryGetActiveRoofAt must NOT return the punctured slab height!
+        bool nwHasRoofAfter = city.TryGetActiveRoofAt(nwCenter.X, nwCenter.Z, 0f, out _, out float nwRoofAfter);
+        Assert.True(!nwHasRoofAfter || nwRoofAfter < slabZone.BoundsMin.Y + 0.05f,
+            $"Expected open sky / lower floor over collapsed NW quadrant (slab Y=[{slabZone.BoundsMin.Y:F2}..{slabZone.BoundsMax.Y:F2}]), got hasRoof={nwHasRoofAfter} roofY={nwRoofAfter:F2}");
+
+        // Over intact SE quadrant: TryGetActiveRoofAt must STILL return the intact slab height!
+        Assert.True(city.TryGetActiveRoofAt(seCenter.X, seCenter.Z, 0f, out _, out float seRoofAfter));
+        Assert.True(seRoofAfter >= slabZone.BoundsMax.Y - 0.05f,
+            $"Expected intact SE quadrant to keep roof >= {slabZone.BoundsMax.Y:F2}, got {seRoofAfter:F2}");
+    }
+
+    [Fact]
+    public void CornerQuoinColumn_UncappedCountRightHandedObbInnerCascadeAuditAndSingleAuthorityCorner()
+    {
+        var sion = SionMapLoader.Load();
+        var catalog = sion.CityCatalog!;
+
+        // 1. Valere (BID=451) must NOT be truncated at 64 quoins!
+        var valereTopo = catalog.GetConstructiveTopology(451);
+        Assert.True(valereTopo.CornerQuoins.Length > 64,
+            $"Expected Valere BID=451 to have > 64 derived CornerQuoinNodes (no 64-quoin truncation), got {valereTopo.CornerQuoins.Length}");
+
+        // Verify > 255 quoin index round-trip via WallCellKey.CreateCornerQuoin
+        var hiKey = WallCellKey.CreateCornerQuoin(451, 11, 317, 57);
+        Assert.Equal((ushort)317, hiKey.CornerQuoinIndex);
+        Assert.Equal(ConstructiveMemberKind.CornerQuoinColumn, hiKey.Kind);
+
+        // 2. EVERY CornerQuoinColumn OBB across Valere (both Min-end and Max-end wings) must be strictly right-handed (det > 0)
+        Span<ConstructiveObb> qBoxes = stackalloc ConstructiveObb[ConstructiveKitCatalog.CornerQuoinPrimitiveCount];
+        int checkedBoxes = 0;
+        for (int qi = 0; qi < valereTopo.CornerQuoins.Length; qi++)
+        {
+            ref readonly var qn = ref valereTopo.CornerQuoins[qi];
+            short cv = (short)MathF.Floor((0.5f * (qn.YBot + qn.YTop)) / ConstructiveGeometryKernel.CellHeightM);
+            int cnt = ConstructiveGeometryKernel.BuildCornerQuoinWorldBoxes(in qn, cv, ConstructiveGeometryKernel.CellHeightM, qBoxes);
+            for (int pid = 0; pid < cnt; pid++)
+            {
+                if (!qBoxes[pid].IsValid) continue;
+                Assert.True(qBoxes[pid].IsRightHanded,
+                    $"CornerQuoin {qn.QuoinIndex} pid={pid} produced left-handed OBB (would render inside-out under cull_back)!");
+                checkedBoxes++;
+            }
+        }
+        Assert.True(checkedBoxes >= 1000, $"Expected >= 1000 right-handed quoin OBBs checked, got {checkedBoxes}");
+
+        // 3. Inner + outer quoin cascade & real AuditCellHasNoFloatingPrimitives check
+        var tallQuoin = valereTopo.CornerQuoins.First(q => (q.YTop - q.YBot) >= 4.2f);
+        var cellDict = new Dictionary<WallCellKey, WallCellState>();
+        var updates = new List<WallCellUpdate>();
+        Vector3 lowHit = new(tallQuoin.CornerOuterXz.X, tallQuoin.YBot + 0.55f, tallQuoin.CornerOuterXz.Z);
+        WallCellShockSolver.SolveCornerQuoinImpact(
+            in tallQuoin, lowHit, splashRadius: 2.2f, rawDamage: 160f, cellDict, updates, out _, countInvocation: false);
+        Assert.NotEmpty(updates);
+
+        var recipe = WallAssemblyRecipe.LoadValereOrThrow();
+        var dummySeg = catalog.GetFortressWallSegments(451, tallQuoin.ZoneA)[tallQuoin.SegA];
+        foreach (var kv in cellDict)
+        {
+            Assert.True(WallCellShockSolver.AuditCellHasNoFloatingPrimitives(
+                recipe, in dummySeg, kv.Key, kv.Value, cellDict, terrain: null, out string reason),
+                $"Solved CornerQuoin cell failed floating-primitive audit: {reason}");
+        }
+
+        // Negative test: hand-crafted floating inner quoin block (course 0 all missing, course 1 inner intact) MUST fail audit!
+        short badCv = (short)MathF.Floor(tallQuoin.YBot / ConstructiveGeometryKernel.CellHeightM);
+        var badKey = WallCellKey.CreateCornerQuoin(451, tallQuoin.ZoneA, tallQuoin.QuoinIndex, badCv);
+        var badState = new WallCellState(badKey, 0xFUL, 0UL); // course 0 = 0b1111 missing, course 1..7 intact -> floating!
+        var badDict = new Dictionary<WallCellKey, WallCellState> { [badKey] = badState };
+        Assert.False(WallCellShockSolver.AuditCellHasNoFloatingPrimitives(
+            recipe, in dummySeg, in badKey, badState, badDict, terrain: null, out _),
+            "Expected AuditCellHasNoFloatingPrimitives to reject unsupported floating CornerQuoin course!");
+
+        // 4. Single-authority corner clipping & miter cap preservation for intact peer
+        Span<Vector2> clippedPoly = stackalloc Vector2[8];
+        short firstCu = (short)MathF.Floor(dummySeg.UMin / 2f);
+        int polyCnt = SionCityCatalog.TryGetIntactCellCrossSection(in dummySeg, firstCu, 2f, clippedPoly, quoinMinActive: true, quoinMaxActive: false);
+        for (int i = 0; i < polyCnt; i++)
+        {
+            Assert.True(clippedPoly[i].X >= dummySeg.UMin + ConstructiveKitCatalog.CornerQuoinSpanM - 1e-4f,
+                $"Expected intact cell polygon clipped past CornerQuoinSpanM ({ConstructiveKitCatalog.CornerQuoinSpanM}m), got u={clippedPoly[i].X:F3}");
+        }
+        Assert.True(catalog.TryGetConstructiveZoneData(451, tallQuoin.ZoneA, out var zData));
+        Span<bool> segDecomp = stackalloc bool[zData.Segments.Length];
+        segDecomp[tallQuoin.SegA] = true;
+        // Intact peer (peerWingDecomposed: false) must NOT have its miter cap suppressed if it has a corner neighbor
+        if (zData.SegCornerNeighborMin[tallQuoin.SegA] != -2)
+        {
+            Assert.True(zData.ShouldEmitMiterCapMin(tallQuoin.SegA, segDecomp, peerWingDecomposed: false));
+            Assert.False(zData.ShouldEmitMiterCapMin(tallQuoin.SegA, segDecomp, peerWingDecomposed: true));
+        }
+    }
+
+    [Fact]
+    public void FramedWindowUnit_GroundFloorThresholdMatchesShaderAndMultiEdgeAlignment()
+    {
+        var seg = new WallBaySegment(
+            SegIndex: 0,
+            T_U: Vector3.UnitX,
+            N_Out: Vector3.UnitZ,
+            PlaneD: 0f,
+            UMin: 0f,
+            UMax: 10f,
+            UMinInner: 0f,
+            UMaxInner: 10f,
+            YBot: 10f,
+            YTop: 19.3f,
+            WallThicknessM: 0.45f);
+        var prof = new ConstructiveWallProfile(0f, 0f, 10f, 0f, 0f, 0f, 0.45f, 0, 1, ProcWinCols: 4, ConstructiveStructuralFlags.None);
+        Span<WindowApertureSpec> groundSpecs = stackalloc WindowApertureSpec[32];
+        // Terrain ground at Y=10.0m: story 0 midY=11.55 (h_local=1.55 < 3.35 -> ground!), story 1 midY=14.65 (h_local=4.65 >= 3.35 -> upper!)
+        int nWithGround = ConstructiveGeometryKernel.GetWindowAperturesForSegment(
+            in seg, in prof, hasWinOverride: false, default, groundSpecs, terrainGroundY: 10.0f);
+        Assert.Equal(12, nWithGround); // 4 cols x 3 stories
+        float groundStoryW = groundSpecs[0].U1 - groundSpecs[0].U0;
+        float upperStoryW = groundSpecs[4].U1 - groundSpecs[4].U0;
+        // Shader sion_building.gdshader:473-474: ground u=[0.21..0.79] (width 0.58 * colStep), upper u=[0.26..0.74] (width 0.48 * colStep)
+        Assert.True(groundStoryW > upperStoryW + 0.10f,
+            $"Expected ground story window ({groundStoryW:F3}m) wider than upper story ({upperStoryW:F3}m) per shader h_local < 3.35");
+
+        // Same segment raised as an upper-tier WallBay (terrainGroundY=2.0m -> story 0 h_local=9.55 >= 3.35 -> upper dimensions!)
+        Span<WindowApertureSpec> upperTierSpecs = stackalloc WindowApertureSpec[32];
+        int nUpperTier = ConstructiveGeometryKernel.GetWindowAperturesForSegment(
+            in seg, in prof, hasWinOverride: false, default, upperTierSpecs, terrainGroundY: 2.0f);
+        Assert.Equal(12, nUpperTier);
+        float upperTierFirstStoryW = upperTierSpecs[0].U1 - upperTierSpecs[0].U0;
+        Assert.True(MathF.Abs(upperTierFirstStoryW - upperStoryW) < 0.01f,
+            $"Expected elevated WallBay story 0 (h_local=9.55 >= 3.35) to use upper-story proportions ({upperStoryW:F3}m), got {upperTierFirstStoryW:F3}m");
+    }
+
+    [Fact]
+    public void HeavyBlastNearFramedWindowUnit_BreachesAdjacentSolidWallStampsRubbleAndNeverCreatesDuplicateKeys()
+    {
+        using var session = CreateSionSession();
+        var city = session.State.SionCity!;
+        var catalog = city.Catalog;
+
+        // Find an OldTown windowed WallBay segment that has BOTH a FramedWindowUnit cell AND an adjacent solid WallCell
+        ushort bldgId = 0;
+        byte zoneIdx = 0;
+        byte segIdx = 0;
+        WallBaySegment seg = default;
+        short winCu = 0, winCv = 0;
+        short solidCu = 0, solidCv = 0;
+        bool found = false;
+
+        for (int bi = 0; bi < catalog.Buildings.Count && !found; bi++)
+        {
+            var b = catalog.Buildings[bi];
+            if (b.MicroZone != CgaMicroZone.OldTown) continue;
+            var zones = catalog.GetZonesForBuilding(b.BuildingId);
+            var topo = catalog.GetConstructiveTopology(b.BuildingId);
+            float groundY = b.GroundY + 4.0f;
+            for (int zi = 0; zi < zones.Length && !found; zi++)
+            {
+                if (zones[zi].Kind != CgaZoneKind.WallBay || !ConstructiveKitCatalog.IsZoneEnabledForLiveBreach(in b, in zones[zi]))
+                    continue;
+                if (!catalog.TryGetConstructiveZoneData(b.BuildingId, zi, out var zData))
+                    continue;
+                for (int si = 0; si < zData.Segments.Length && !found; si++)
+                {
+                    var prof = catalog.ConstructiveProfiles[zData.ProfileIndices[si]];
+                    bool hasOvr = topo.TryGetWinOverride((byte)zi, (byte)si, out var ovr);
+                    if (!hasOvr && prof.ProcWinCols == 0) continue;
+                    ref readonly var candSeg = ref zData.Segments[si];
+                    if (candSeg.UMax - candSeg.UMin < 4.5f) continue;
+                    candSeg.GetCellRange(2f, 2f, out short minCu, out short maxCu, out short minCv, out short maxCv);
+                    for (short cv = minCv; cv <= maxCv && !found; cv++)
+                    {
+                        for (short cu = minCu; cu <= maxCu && !found; cu++)
+                        {
+                            if (!candSeg.OverlapsCell(cu, cv, 2f, 2f)) continue;
+                            if (!ConstructiveGeometryKernel.TryGetWindowApertureForCell(
+                                in candSeg, in prof, hasOvr, in ovr, cu, cv, 2f, 2f, out _, groundY))
+                                continue;
+                            // Check left or right neighbor for a non-window solid WallCell
+                            short[] nbs = { (short)(cu + 1), (short)(cu - 1) };
+                            foreach (short ncu in nbs)
+                            {
+                                if (candSeg.OverlapsCell(ncu, cv, 2f, 2f) &&
+                                    !ConstructiveGeometryKernel.TryGetWindowApertureForCell(
+                                        in candSeg, in prof, hasOvr, in ovr, ncu, cv, 2f, 2f, out _, groundY))
+                                {
+                                    bldgId = b.BuildingId;
+                                    zoneIdx = (byte)zi;
+                                    segIdx = (byte)si;
+                                    seg = candSeg;
+                                    winCu = cu;
+                                    winCv = cv;
+                                    solidCu = ncu;
+                                    solidCv = cv;
+                                    found = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Assert.True(found, "Expected an OldTown windowed WallBay segment with an adjacent solid WallCell.");
+
+        // Hit the boundary between the window cell and the adjacent solid WallCell with heavy ordnance (>= 60f)
+        float midU = 0.5f * ((winCu * 2f + 1f) + (solidCu * 2f + 1f));
+        float midY = Math.Clamp(winCv * 2f + 1f, seg.YBot + 0.3f, seg.YTop - 0.3f);
+        Vector3 blastPt = seg.LocalToWorld(midU, midY, 0f);
+
+        var fracs = new List<BuildingFractureEvent>();
+        var stamps = new List<TerrainStampEvent>();
+        var breaches = new List<WallBreachEvent>();
+        city.ApplyBlastDamage(blastPt, splashRadius: 3.2f, rawDamage: 145f, fracs, stamps, breaches, session.State.Terrain);
+
+        var winKey = new WallCellKey(bldgId, zoneIdx, segIdx, winCu, winCv, (byte)ConstructiveMemberKind.FramedWindowUnit);
+        var solidKey = new WallCellKey(bldgId, zoneIdx, segIdx, solidCu, solidCv, (byte)ConstructiveMemberKind.WallCell);
+        Assert.True(city.TryGetWallCellState(in winKey, out var winState) && winState!.MissingCount > 0,
+            "Expected heavy blast to breach the FramedWindowUnit.");
+        Assert.True(city.TryGetWallCellState(in solidKey, out var solidState) && solidState!.MissingCount > 0,
+            "Expected heavy blast near FramedWindowUnit to ALSO breach adjacent solid WallCell (never skipped by hitAnyWindowCell!).");
+        Assert.Contains(stamps, s => s.Kind == (byte)TerrainStampKind.RubbleTalus);
+
+        // Enforce strict single-authority MemberKind invariant: ZERO (bid, zi, si, cu, cv) may have both WallCell & FramedWindowUnit!
+        var seenWallOrWin = new Dictionary<(ushort, byte, byte, short, short), ConstructiveMemberKind>();
+        foreach (var k in city.GetDecomposedCellKeysForBuilding(bldgId))
+        {
+            if (k.Kind != ConstructiveMemberKind.WallCell && k.Kind != ConstructiveMemberKind.FramedWindowUnit) continue;
+            var coord = (k.BuildingId, k.ZoneIndex, k.SegIndex, k.CellU, k.CellV);
+            if (seenWallOrWin.TryGetValue(coord, out var existingKind))
+            {
+                Assert.Fail($"Duplicate MemberKind at {coord}: both {existingKind} and {k.Kind} exist!");
+            }
+            seenWallOrWin[coord] = k.Kind;
+        }
+    }
+
+    [Fact]
+    public void RcgbV2Parser_RejectsNaNZeroLengthProfileInvalidWindowAndBadSlabQuadCount()
+    {
+        var sion = SionMapLoader.Load();
+        string cgaPath = Path.Combine(sion.DirectoryPath, "buildings_cga.bin");
+        byte[] valid = File.ReadAllBytes(cgaPath);
+
+        // 1. Reject legacy RCGB v1 header
+        byte[] v1 = (byte[])valid.Clone();
+        v1[4] = 1; v1[5] = 0; v1[6] = 0; v1[7] = 0;
+        Assert.Throws<InvalidDataException>(() => SionCityCatalog.ParseCatalogBytes(sion.DirectoryPath, v1));
+
+        // Decompress the valid RCGB v2 payload (64 B header: 24..56 SHA-256, 56..60 flags, 60..64 uncompLen)
+        int bldgCount = BitConverter.ToInt32(valid, 8);
+        int totalZoneCount = BitConverter.ToInt32(valid, 12);
+        uint flags = BitConverter.ToUInt32(valid, 56);
+        int uncompLen = BitConverter.ToInt32(valid, 60);
+        byte[] validBody = new byte[uncompLen];
+        if ((flags & 1u) != 0)
+        {
+            using var ms = new MemoryStream(valid, 64, valid.Length - 64, writable: false);
+            using var zs = new System.IO.Compression.ZLibStream(ms, System.IO.Compression.CompressionMode.Decompress);
+            int read = 0;
+            while (read < uncompLen)
+            {
+                int n = zs.Read(validBody, read, uncompLen - read);
+                Assert.True(n > 0);
+                read += n;
+            }
+        }
+        else
+        {
+            Buffer.BlockCopy(valid, 64, validBody, 0, uncompLen);
+        }
+
+        static byte[] BuildUncompressedRcgbV2(byte[] origHdr, byte[] patchedBody)
+        {
+            byte[] outBytes = new byte[64 + patchedBody.Length];
+            Buffer.BlockCopy(origHdr, 0, outBytes, 0, 64);
+            // Clear compression bit (flags &= ~1u) at offset 56, write uncompLen at 60, SHA-256 at 24..56
+            uint f = BitConverter.ToUInt32(outBytes, 56) & ~1u;
+            BitConverter.GetBytes(f).CopyTo(outBytes, 56);
+            BitConverter.GetBytes(patchedBody.Length).CopyTo(outBytes, 60);
+            byte[] sha = System.Security.Cryptography.SHA256.HashData(patchedBody);
+            Buffer.BlockCopy(sha, 0, outBytes, 24, 32);
+            Buffer.BlockCopy(patchedBody, 0, outBytes, 64, patchedBody.Length);
+            return outBytes;
+        }
+
+        // Locate constructive section offsets inside validBody:
+        // buildings = bldgCount * 64 B, zones = totalZoneCount * 44 B, strTable = 4 + strLen, tileHashes = 4 + tileHashCount * 32
+        int strTableOff = bldgCount * 64 + totalZoneCount * 44;
+        int strLen = BitConverter.ToInt32(validBody, strTableOff);
+        int tileHashOff = strTableOff + 4 + strLen;
+        int tileHashCount = BitConverter.ToInt32(validBody, tileHashOff);
+        int cOff = tileHashOff + 4 + tileHashCount * 32;
+        int profCount = BitConverter.ToInt32(validBody, cOff);
+        int profilesOff = cOff + 4;
+        int segRefCountOff = profilesOff + profCount * 34;
+        int segRefCount = BitConverter.ToInt32(validBody, segRefCountOff);
+        int winOvrCountOff = segRefCountOff + 4 + segRefCount * 16;
+        int winOvrCount = BitConverter.ToInt32(validBody, winOvrCountOff);
+        int winOvrOff = winOvrCountOff + 4;
+        int slabCountOff = winOvrOff + winOvrCount * 24;
+        int slabsOff = slabCountOff + 4;
+
+        // Sanity: unmodified uncompressed re-pack parses cleanly
+        var cleanCat = SionCityCatalog.ParseCatalogBytes(sion.DirectoryPath, BuildUncompressedRcgbV2(valid, validBody));
+        Assert.Equal(bldgCount, cleanCat.Buildings.Count);
+
+        // 2. Reject NaN in profile float (OutAx at profilesOff + 0)
+        byte[] nanBody = (byte[])validBody.Clone();
+        BitConverter.GetBytes(float.NaN).CopyTo(nanBody, profilesOff);
+        Assert.Throws<InvalidDataException>(() => SionCityCatalog.ParseCatalogBytes(sion.DirectoryPath, BuildUncompressedRcgbV2(valid, nanBody)));
+
+        // 3. Reject zero-length profile (OutBx == OutAx && OutBz == OutAz)
+        byte[] zeroLenBody = (byte[])validBody.Clone();
+        Buffer.BlockCopy(zeroLenBody, profilesOff + 0, zeroLenBody, profilesOff + 8, 4);
+        Buffer.BlockCopy(zeroLenBody, profilesOff + 4, zeroLenBody, profilesOff + 12, 4);
+        Assert.Throws<InvalidDataException>(() => SionCityCatalog.ParseCatalogBytes(sion.DirectoryPath, BuildUncompressedRcgbV2(valid, zeroLenBody)));
+
+        // 4. Reject invalid WinOverride (LintelH <= 0 at winOvrOff + 20)
+        byte[] badWinBody = (byte[])validBody.Clone();
+        BitConverter.GetBytes(0f).CopyTo(badWinBody, winOvrOff + 20);
+        Assert.Throws<InvalidDataException>(() => SionCityCatalog.ParseCatalogBytes(sion.DirectoryPath, BuildUncompressedRcgbV2(valid, badWinBody)));
+
+        // 5. Reject FloorSlabMeta QuadCount == 0 and QuadCount == 5 (QuadCount byte at slabsOff + 3)
+        byte[] zeroQuadBody = (byte[])validBody.Clone();
+        zeroQuadBody[slabsOff + 3] = 0;
+        Assert.Throws<InvalidDataException>(() => SionCityCatalog.ParseCatalogBytes(sion.DirectoryPath, BuildUncompressedRcgbV2(valid, zeroQuadBody)));
+
+        byte[] fiveQuadBody = (byte[])validBody.Clone();
+        fiveQuadBody[slabsOff + 3] = 5;
+        Assert.Throws<InvalidDataException>(() => SionCityCatalog.ParseCatalogBytes(sion.DirectoryPath, BuildUncompressedRcgbV2(valid, fiveQuadBody)));
     }
 }

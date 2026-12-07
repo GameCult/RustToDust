@@ -441,12 +441,18 @@ public partial class FortressBreachRenderer : Node3D
                 continue;
             }
 
-            var segs = city.Catalog.GetFortressWallSegments(key.BuildingId, key.ZoneIndex);
-            if (key.SegIndex >= segs.Length)
+            if (!city.Catalog.TryGetConstructiveZoneData(key.BuildingId, key.ZoneIndex, out var zoneData) ||
+                key.SegIndex >= zoneData.Segments.Length)
             {
                 continue;
             }
-            ref readonly var seg = ref segs[key.SegIndex];
+            ref readonly var seg = ref zoneData.Segments[key.SegIndex];
+            ushort qIdxMin = zoneData.QuoinIndexMin[key.SegIndex];
+            ushort qIdxMax = zoneData.QuoinIndexMax[key.SegIndex];
+            bool quoinMinActive = qIdxMin != ConstructiveKitCatalog.QuoinIndexNone &&
+                city.HasCornerQuoinDecomposedAt(key.BuildingId, qIdxMin, key.CellV);
+            bool quoinMaxActive = qIdxMax != ConstructiveKitCatalog.QuoinIndexNone &&
+                city.HasCornerQuoinDecomposedAt(key.BuildingId, qIdxMax, key.CellV);
             float wallTint = ConstructiveKitCatalog.GetShaderMaterialTintClass(zoneMat, ConstructivePrimRole.WallStone);
 
             // Precompute per-stone soot from adjacent missing neighbors
@@ -475,7 +481,8 @@ public partial class FortressBreachRenderer : Node3D
                 {
                     continue;
                 }
-                if (!seg.TryClipPrimitive(recipe, pid, key.CellU, key.CellV, out float u0, out float u1, out float y0, out float y1, out float d0, out float d1))
+                if (!seg.TryClipPrimitive(recipe, pid, key.CellU, key.CellV, out float u0, out float u1, out float y0, out float y1, out float d0, out float d1) ||
+                    !ConstructiveGeometryKernel.TryClipUAgainstActiveQuoins(in seg, quoinMinActive, quoinMaxActive, ref u0, ref u1))
                 {
                     continue;
                 }
@@ -510,7 +517,8 @@ public partial class FortressBreachRenderer : Node3D
             {
                 for (int pid = 0; pid < primCount; pid++)
                 {
-                    if (!seg.TryClipRightNeighborTooth(recipe, pid, key.CellU, key.CellV, out float u0, out float clippedU1, out float y0, out float y1, out float d0, out float d1))
+                    if (!seg.TryClipRightNeighborTooth(recipe, pid, key.CellU, key.CellV, out float u0, out float clippedU1, out float y0, out float y1, out float d0, out float d1) ||
+                        !ConstructiveGeometryKernel.TryClipUAgainstActiveQuoins(in seg, quoinMinActive, quoinMaxActive, ref u0, ref clippedU1))
                     {
                         continue;
                     }
@@ -545,7 +553,8 @@ public partial class FortressBreachRenderer : Node3D
                 }
                 recipe.GetAdaptedMortarDepthRange(in bond, seg.WallThicknessM, out float md0, out float md1);
                 if (seg.TryClipMortarBox(bond.MortarMinLocal, bond.MortarMaxLocal, md0, md1, key.CellU, key.CellV, recipe.CellWidthM, recipe.CellHeightM,
-                    out float mu0, out float mu1, out float my0, out float my1, out float mcd0, out float mcd1))
+                    out float mu0, out float mu1, out float my0, out float my1, out float mcd0, out float mcd1) &&
+                    ConstructiveGeometryKernel.TryClipUAgainstActiveQuoins(in seg, quoinMinActive, quoinMaxActive, ref mu0, ref mu1))
                 {
                     // Inset mortar face slightly (-0.014 m) behind stone face so mortar sits authentically recessed
                     if (mcd1 > -0.014f)
@@ -773,7 +782,7 @@ public partial class FortressBreachRenderer : Node3D
 
         if (key.Kind == ConstructiveMemberKind.CornerQuoinColumn)
         {
-            if (!topo.TryGetQuoinNode(key.SegIndex, out var qNode))
+            if (!topo.TryGetQuoinNode(key.CornerQuoinIndex, out var qNode))
             {
                 return 0;
             }
@@ -814,12 +823,19 @@ public partial class FortressBreachRenderer : Node3D
             ref readonly var seg = ref zData.Segments[key.SegIndex];
             var prof = city.Catalog.ConstructiveProfiles[zData.ProfileIndices[key.SegIndex]];
             bool hasWinOvr = topo.TryGetWinOverride(key.ZoneIndex, key.SegIndex, out var winOvr);
+            float bldgTerrainY = city.Catalog.Buildings[key.BuildingId].GroundY + 4.0f;
             if (!ConstructiveGeometryKernel.TryGetWindowApertureForCell(
                 in seg, in prof, hasWinOvr, in winOvr, key.CellU, key.CellV,
-                ConstructiveGeometryKernel.CellWidthM, ConstructiveGeometryKernel.CellHeightM, out var winSpec))
+                ConstructiveGeometryKernel.CellWidthM, ConstructiveGeometryKernel.CellHeightM, out var winSpec, bldgTerrainY))
             {
                 return 0;
             }
+            ushort qIdxMin = zData.QuoinIndexMin[key.SegIndex];
+            ushort qIdxMax = zData.QuoinIndexMax[key.SegIndex];
+            bool quoinMinActive = qIdxMin != ConstructiveKitCatalog.QuoinIndexNone &&
+                city.HasCornerQuoinDecomposedAt(key.BuildingId, qIdxMin, key.CellV);
+            bool quoinMaxActive = qIdxMax != ConstructiveKitCatalog.QuoinIndexNone &&
+                city.HasCornerQuoinDecomposedAt(key.BuildingId, qIdxMax, key.CellV);
             Span<ConstructiveLocalBox> wBoxes = stackalloc ConstructiveLocalBox[ConstructiveKitCatalog.FramedWindowPrimitiveCount];
             int cnt = ConstructiveGeometryKernel.BuildFramedWindowLocalBoxes(
                 in seg, in winSpec, key.CellU, key.CellV,
@@ -828,9 +844,14 @@ public partial class FortressBreachRenderer : Node3D
             {
                 if (cell.IsMissing(pid) || !wBoxes[pid].IsValid) continue;
                 ref readonly var wb = ref wBoxes[pid];
+                float wu0 = wb.U0, wu1 = wb.U1;
+                if (!ConstructiveGeometryKernel.TryClipUAgainstActiveQuoins(in seg, quoinMinActive, quoinMaxActive, ref wu0, ref wu1))
+                {
+                    continue;
+                }
                 int bucket = PickBucketForConstructiveRole(wb.Role, pid);
                 float matTint = ConstructiveKitCatalog.GetShaderMaterialTintClass(zoneMat, wb.Role);
-                AddStaticStone(buckets, bucket, in seg, wb.U0, wb.U1, wb.Y0, wb.Y1, wb.D0, wb.D1,
+                AddStaticStone(buckets, bucket, in seg, wu0, wu1, wb.Y0, wb.Y1, wb.D0, wb.D1,
                     flipInnerFace: false, isBlocage: false, soot: 0.12f, blockSeed: (pid * 0.13f) % 1f, matTintClass: matTint);
                 emitted++;
             }
@@ -851,16 +872,20 @@ public partial class FortressBreachRenderer : Node3D
         int maxBurst = 14;
         int spawned = 0;
 
-        if (kind == ConstructiveMemberKind.CornerQuoinColumn && topo.TryGetQuoinNode(wbe.SegIndex, out var qNode))
+        if (kind == ConstructiveMemberKind.CornerQuoinColumn)
         {
-            Span<ConstructiveObb> qBoxes = stackalloc ConstructiveObb[ConstructiveKitCatalog.CornerQuoinPrimitiveCount];
-            int cnt = ConstructiveGeometryKernel.BuildCornerQuoinWorldBoxes(in qNode, wbe.CellV, ConstructiveGeometryKernel.CellHeightM, qBoxes);
-            for (int pid = 0; pid < cnt && spawned < maxBurst; pid++)
+            ushort quoinIdx = (ushort)(wbe.SegIndex | (((ushort)wbe.CellU) << 8));
+            if (topo.TryGetQuoinNode(quoinIdx, out var qNode))
             {
-                if (((newLo >> pid) & 1UL) == 0UL || !qBoxes[pid].IsValid) continue;
-                SpawnTransientFromObb(in qBoxes[pid], BucketQuoinBlock,
-                    ConstructiveKitCatalog.GetShaderMaterialTintClass(zoneMat, qBoxes[pid].Role), wbe.Impulse);
-                spawned++;
+                Span<ConstructiveObb> qBoxes = stackalloc ConstructiveObb[ConstructiveKitCatalog.CornerQuoinPrimitiveCount];
+                int cnt = ConstructiveGeometryKernel.BuildCornerQuoinWorldBoxes(in qNode, wbe.CellV, ConstructiveGeometryKernel.CellHeightM, qBoxes);
+                for (int pid = 0; pid < cnt && spawned < maxBurst; pid++)
+                {
+                    if (((newLo >> pid) & 1UL) == 0UL || !qBoxes[pid].IsValid) continue;
+                    SpawnTransientFromObb(in qBoxes[pid], BucketQuoinBlock,
+                        ConstructiveKitCatalog.GetShaderMaterialTintClass(zoneMat, qBoxes[pid].Role), wbe.Impulse, dropDownward: false);
+                    spawned++;
+                }
             }
         }
         else if (kind == ConstructiveMemberKind.FloorSlabQuadrant)
@@ -872,7 +897,7 @@ public partial class FortressBreachRenderer : Node3D
             for (int pid = 0; pid < cnt && spawned < maxBurst; pid++)
             {
                 if (((newLo >> pid) & 1UL) == 0UL || !sBoxes[pid].IsValid) continue;
-                SpawnTransientFromObb(in sBoxes[pid], BucketConcreteSlabChunk, 0.50f, wbe.Impulse);
+                SpawnTransientFromObb(in sBoxes[pid], BucketConcreteSlabChunk, 0.50f, wbe.Impulse, dropDownward: true);
                 spawned++;
             }
         }
@@ -883,9 +908,10 @@ public partial class FortressBreachRenderer : Node3D
             ref readonly var seg = ref zData.Segments[wbe.SegIndex];
             var prof = city.Catalog.ConstructiveProfiles[zData.ProfileIndices[wbe.SegIndex]];
             bool hasWinOvr = topo.TryGetWinOverride(wbe.ZoneIndex, wbe.SegIndex, out var winOvr);
+            float bldgTerrainY = city.Catalog.Buildings[wbe.BuildingId].GroundY + 4.0f;
             if (!ConstructiveGeometryKernel.TryGetWindowApertureForCell(
                 in seg, in prof, hasWinOvr, in winOvr, wbe.CellU, wbe.CellV,
-                ConstructiveGeometryKernel.CellWidthM, ConstructiveGeometryKernel.CellHeightM, out var winSpec))
+                ConstructiveGeometryKernel.CellWidthM, ConstructiveGeometryKernel.CellHeightM, out var winSpec, bldgTerrainY))
             {
                 return;
             }
@@ -903,22 +929,29 @@ public partial class FortressBreachRenderer : Node3D
                     seg.T_U, System.Numerics.Vector3.UnitY, seg.N_Out,
                     wb.U1 - wb.U0, wb.Y1 - wb.Y0, wb.D1 - wb.D0);
                 SpawnTransientFromObb(in obb, PickBucketForConstructiveRole(wb.Role, pid),
-                    ConstructiveKitCatalog.GetShaderMaterialTintClass(zoneMat, wb.Role), wbe.Impulse);
+                    ConstructiveKitCatalog.GetShaderMaterialTintClass(zoneMat, wb.Role), wbe.Impulse, dropDownward: false);
                 spawned++;
             }
         }
     }
 
-    private void SpawnTransientFromObb(in ConstructiveObb obb, int bucketIdx, float matTintClass, float impulse)
+    private void SpawnTransientFromObb(in ConstructiveObb obb, int bucketIdx, float matTintClass, float impulse, bool dropDownward = false)
     {
         var c = obb.Center;
         var bx = new GdVector3(obb.AxisU.X, obb.AxisU.Y, obb.AxisU.Z);
         var by = new GdVector3(obb.AxisV.X, obb.AxisV.Y, obb.AxisV.Z);
         var bz = new GdVector3(obb.AxisW.X, obb.AxisW.Y, obb.AxisW.Z);
         var basis = new GdBasis(bx, by, bz);
-        var vel = bz * (2.0f + NextFloat() * 3.0f) * Math.Clamp(impulse / 85f, 0.4f, 1.5f)
-            + bx * ((NextFloat() - 0.5f) * 2.4f)
-            + GdVector3.Up * (0.5f + NextFloat() * 2.0f);
+        if (basis.Determinant() < 0f)
+        {
+            basis.X = -basis.X;
+        }
+        float impScale = Math.Clamp(impulse / 85f, 0.4f, 1.5f);
+        var vel = dropDownward
+            ? new GdVector3((NextFloat() - 0.5f) * 2.2f, -(1.2f + NextFloat() * 2.4f) * impScale, (NextFloat() - 0.5f) * 2.2f)
+            : bz * (2.0f + NextFloat() * 3.0f) * impScale
+                + bx * ((NextFloat() - 0.5f) * 2.4f)
+                + GdVector3.Up * (0.5f + NextFloat() * 2.0f);
         var angVel = new GdVector3(
             (NextFloat() * 2f - 1f) * 6.0f,
             (NextFloat() * 2f - 1f) * 6.0f,
@@ -956,6 +989,10 @@ public partial class FortressBreachRenderer : Node3D
             new GdVector3(obb.AxisU.X * obb.SizeU, obb.AxisU.Y * obb.SizeU, obb.AxisU.Z * obb.SizeU),
             new GdVector3(obb.AxisV.X * obb.SizeV, obb.AxisV.Y * obb.SizeV, obb.AxisV.Z * obb.SizeV),
             new GdVector3(obb.AxisW.X * obb.SizeW, obb.AxisW.Y * obb.SizeW, obb.AxisW.Z * obb.SizeW));
+        if (basis.Determinant() < 0f)
+        {
+            basis.X = -basis.X;
+        }
         buckets[bucketIdx].StaticInstances.Add(new StaticStoneEntry
         {
             BucketIndex = bucketIdx,

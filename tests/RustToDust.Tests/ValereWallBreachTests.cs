@@ -460,11 +460,15 @@ namespace RustToDust.Tests
             Assert.NotEmpty(city.DecomposedWallCells);
 
             var segs451 = city.Catalog.GetFortressWallSegments(451, 11);
+            var topo451 = city.Catalog.GetConstructiveTopology(451);
             foreach (var kv in city.DecomposedWallCells)
             {
                 Assert.Equal((ushort)451, kv.Key.BuildingId);
                 Assert.Equal((byte)11, kv.Key.ZoneIndex);
-                ref readonly var s = ref segs451[kv.Key.SegIndex];
+                int auditSegIdx = kv.Key.Kind == ConstructiveMemberKind.CornerQuoinColumn
+                    ? (topo451.TryGetQuoinNode(kv.Key.CornerQuoinIndex, out var qn) ? qn.SegA : 0)
+                    : kv.Key.SegIndex;
+                ref readonly var s = ref segs451[auditSegIdx];
                 Assert.True(
                     WallCellShockSolver.AuditCellHasNoFloatingPrimitives(
                         recipe, in s, kv.Key, kv.Value, city.DecomposedWallCells, session.State.Terrain, out string reason),

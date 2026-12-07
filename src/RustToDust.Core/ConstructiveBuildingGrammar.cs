@@ -97,7 +97,7 @@ public readonly record struct ConstructiveFloorSlabMeta(
 public readonly record struct CornerQuoinNode(
     ushort BuildingId,
     ushort CornerVertexId,
-    byte QuoinIndex,
+    ushort QuoinIndex,
     byte ZoneA,
     byte SegA,
     bool AIsMaxEnd,
@@ -143,6 +143,8 @@ public readonly record struct ConstructiveObb(
     public Vector3 Center => Origin + AxisU * (0.5f * SizeU) + AxisV * (0.5f * SizeV) + AxisW * (0.5f * SizeW);
 
     public bool IsValid => SizeU >= 0.02f && SizeV >= 0.02f && SizeW >= 0.02f;
+
+    public bool IsRightHanded => Vector3.Dot(Vector3.Cross(AxisU, AxisV), AxisW) > 0f;
 }
 
 public readonly record struct ConstructiveLocalBox(
@@ -215,7 +217,7 @@ public sealed class ConstructiveBuildingTopology
         return false;
     }
 
-    public bool TryGetQuoinNode(byte quoinIndex, out CornerQuoinNode node)
+    public bool TryGetQuoinNode(ushort quoinIndex, out CornerQuoinNode node)
     {
         if (quoinIndex < CornerQuoins.Length)
         {
@@ -231,6 +233,9 @@ public static class ConstructiveKitCatalog
 {
     public const ushort CornerVertexUnmappedIntact = 0xFFFE;
     public const ushort CornerVertexOpen = 0xFFFF;
+    public const ushort QuoinIndexNone = 0xFFFF;
+    public const int MaxCornerQuoinsPerBuilding = 512;
+    public const float CornerQuoinSpanM = 0.62f;
     public const int CornerQuoinPrimitiveCount = 32;
     public const int FramedWindowPrimitiveCount = 48;
     public const int FloorSlabQuadPrimitiveCount = 36;
@@ -377,13 +382,15 @@ public static class ConstructiveGeometryKernel
     /// <summary>
     /// Enumerates all window apertures on a WallBaySegment (both geometric HasWindowOpenings and
     /// procedural shader v_win_cols windows, unified per Fork #2 Option A).
+    /// <paramref name="terrainGroundY"/> aligns ground-floor height check with sion_building.gdshader (h_local &lt; 3.35 m).
     /// </summary>
     public static int GetWindowAperturesForSegment(
         in WallBaySegment seg,
         in ConstructiveWallProfile profile,
         bool hasWinOverride,
         in ConstructiveWinOverride winOverride,
-        Span<WindowApertureSpec> outSpecs)
+        Span<WindowApertureSpec> outSpecs,
+        float terrainGroundY = float.NaN)
     {
         float bayLen = seg.UMax - seg.UMin;
         float bayH = seg.YTop - seg.YBot;
@@ -422,6 +429,7 @@ public static class ConstructiveGeometryKernel
             float colW = bayLen / nCols;
             const float StoryH = 3.1f;
             int nStories = Math.Max(1, (int)MathF.Floor((bayH + 0.35f) / StoryH));
+            float refGroundY = float.IsFinite(terrainGroundY) ? terrainGroundY : seg.YBot;
             for (int sv = 0; sv < nStories; sv++)
             {
                 float storyY0 = seg.YBot + sv * StoryH;
@@ -431,7 +439,12 @@ public static class ConstructiveGeometryKernel
                 {
                     continue;
                 }
-                bool isGround = sv == 0;
+                float hLocalMid = (storyY0 + 0.5f * sh) - refGroundY;
+                if (hLocalMid < 0.78f)
+                {
+                    continue;
+                }
+                bool isGround = hLocalMid < 3.35f;
                 float u0F = isGround ? 0.21f : 0.26f;
                 float u1F = isGround ? 0.79f : 0.74f;
                 float v0F = isGround ? 0.24f : 0.28f;
@@ -474,7 +487,8 @@ public static class ConstructiveGeometryKernel
         short cellV,
         float cw,
         float ch,
-        out WindowApertureSpec cellAperture)
+        out WindowApertureSpec cellAperture,
+        float terrainGroundY = float.NaN)
     {
         cellAperture = default;
         if (!hasWinOverride && profile.ProcWinCols == 0)
@@ -483,7 +497,7 @@ public static class ConstructiveGeometryKernel
         }
 
         Span<WindowApertureSpec> specs = stackalloc WindowApertureSpec[32];
-        int n = GetWindowAperturesForSegment(in seg, in profile, hasWinOverride, in winOverride, specs);
+        int n = GetWindowAperturesForSegment(in seg, in profile, hasWinOverride, in winOverride, specs, terrainGroundY);
         if (n == 0)
         {
             return false;
@@ -724,36 +738,82 @@ public static class ConstructiveGeometryKernel
         Vector3 outB = node.WingBOut; // unit XZ pointing OUTWARD from Wing B
         float thickA = Math.Clamp(node.WingAThickM, 0.25f, 1.50f);
         float thickB = Math.Clamp(node.WingBThickM, 0.25f, 1.50f);
+        bool flipA = Vector3.Dot(Vector3.Cross(dirA, Vector3.UnitY), outA) < 0f;
+        bool flipB = Vector3.Dot(Vector3.Cross(dirB, Vector3.UnitY), outB) < 0f;
+        Vector3 axisUA = flipA ? -dirA : dirA;
+        Vector3 axisUB = flipB ? -dirB : dirB;
+
+        static ConstructiveObb MakeRightHandedWingBox(
+            byte pid,
+            ConstructivePrimRole role,
+            Vector3 cornerBase,
+            Vector3 dirIntoWing,
+            Vector3 axisU,
+            Vector3 outN,
+            bool flipU,
+            float len,
+            float courseH,
+            float depthOffset,
+            float depthSize)
+        {
+            Vector3 origin = cornerBase - outN * depthOffset;
+            if (flipU)
+            {
+                origin += dirIntoWing * len;
+            }
+            return new ConstructiveObb(pid, role, origin, axisU, Vector3.UnitY, outN, len, courseH, depthSize);
+        }
 
         for (int c = 0; c < 8; c++)
         {
             float cy0 = y0 + c * courseH;
             bool even = (c & 1) == 0;
-            float lenA = even ? 0.62f : 0.36f;
-            float lenB = even ? 0.36f : 0.62f;
+            float lenA = even ? ConstructiveKitCatalog.CornerQuoinSpanM : 0.36f;
+            float lenB = even ? 0.36f : ConstructiveKitCatalog.CornerQuoinSpanM;
+            var cornerBase = new Vector3(node.CornerOuterXz.X, cy0, node.CornerOuterXz.Z);
 
-            // Wing A outer & inner quoin stones
-            Vector3 origAOut = new Vector3(node.CornerOuterXz.X, cy0, node.CornerOuterXz.Z) - outA * (0.5f * thickA);
-            Vector3 origAIn = origAOut - outA * (0.5f * thickA);
-            outBoxes[c * 4 + 0] = new ConstructiveObb(
+            // Wing A outer & inner quoin stones (guaranteed right-handed det > 0)
+            outBoxes[c * 4 + 0] = MakeRightHandedWingBox(
                 (byte)(c * 4 + 0), ConstructivePrimRole.CornerQuoinWingA,
-                origAOut, dirA, Vector3.UnitY, outA, lenA, courseH, 0.5f * thickA);
-            outBoxes[c * 4 + 1] = new ConstructiveObb(
+                cornerBase, dirA, axisUA, outA, flipA, lenA, courseH, 0.5f * thickA, 0.5f * thickA);
+            outBoxes[c * 4 + 1] = MakeRightHandedWingBox(
                 (byte)(c * 4 + 1), ConstructivePrimRole.CornerQuoinWingA,
-                origAIn, dirA, Vector3.UnitY, outA, lenA * 0.85f, courseH, 0.5f * thickA);
+                cornerBase, dirA, axisUA, outA, flipA, lenA * 0.85f, courseH, thickA, 0.5f * thickA);
 
-            // Wing B outer & inner quoin stones
-            Vector3 origBOut = new Vector3(node.CornerOuterXz.X, cy0, node.CornerOuterXz.Z) - outB * (0.5f * thickB);
-            Vector3 origBIn = origBOut - outB * (0.5f * thickB);
-            outBoxes[c * 4 + 2] = new ConstructiveObb(
+            // Wing B outer & inner quoin stones (guaranteed right-handed det > 0)
+            outBoxes[c * 4 + 2] = MakeRightHandedWingBox(
                 (byte)(c * 4 + 2), ConstructivePrimRole.CornerQuoinWingB,
-                origBOut, dirB, Vector3.UnitY, outB, lenB, courseH, 0.5f * thickB);
-            outBoxes[c * 4 + 3] = new ConstructiveObb(
+                cornerBase, dirB, axisUB, outB, flipB, lenB, courseH, 0.5f * thickB, 0.5f * thickB);
+            outBoxes[c * 4 + 3] = MakeRightHandedWingBox(
                 (byte)(c * 4 + 3), ConstructivePrimRole.CornerQuoinWingB,
-                origBIn, dirB, Vector3.UnitY, outB, lenB * 0.85f, courseH, 0.5f * thickB);
+                cornerBase, dirB, axisUB, outB, flipB, lenB * 0.85f, courseH, thickB, 0.5f * thickB);
         }
 
         return ConstructiveKitCatalog.CornerQuoinPrimitiveCount;
+    }
+
+    /// <summary>
+    /// Clips a segment-local primitive U interval [u0, u1] against active CornerQuoinColumn spans
+    /// at the segment's UMin / UMax ends to enforce single-authority geometry ownership at corners.
+    /// </summary>
+    public static bool TryClipUAgainstActiveQuoins(
+        in WallBaySegment seg,
+        bool quoinMinActive,
+        bool quoinMaxActive,
+        ref float u0,
+        ref float u1)
+    {
+        if (quoinMinActive)
+        {
+            float minExcl = seg.UMin + ConstructiveKitCatalog.CornerQuoinSpanM;
+            if (u0 < minExcl) u0 = minExcl;
+        }
+        if (quoinMaxActive)
+        {
+            float maxExcl = seg.UMax - ConstructiveKitCatalog.CornerQuoinSpanM;
+            if (u1 > maxExcl) u1 = maxExcl;
+        }
+        return (u1 - u0) >= 0.04f;
     }
 
     public static void GetFloorSlabQuadBounds(
@@ -975,7 +1035,9 @@ public static class ConstructiveGeometryKernel
         in WallBaySegment seg,
         short cu,
         float cw,
-        Span<Vector2> outPolyUD)
+        Span<Vector2> outPolyUD,
+        bool quoinMinActive = false,
+        bool quoinMaxActive = false)
     {
         if (seg.WallThicknessM < 0.02f || seg.UMax <= seg.UMin + 1e-4f || seg.UMaxInner <= seg.UMinInner + 1e-4f)
         {
@@ -984,6 +1046,20 @@ public static class ConstructiveGeometryKernel
 
         float cellU0 = cu * cw;
         float cellU1 = cellU0 + cw;
+        if (quoinMinActive)
+        {
+            float minExcl = seg.UMin + ConstructiveKitCatalog.CornerQuoinSpanM;
+            if (cellU0 < minExcl) cellU0 = minExcl;
+        }
+        if (quoinMaxActive)
+        {
+            float maxExcl = seg.UMax - ConstructiveKitCatalog.CornerQuoinSpanM;
+            if (cellU1 > maxExcl) cellU1 = maxExcl;
+        }
+        if (cellU1 <= cellU0 + 1e-4f)
+        {
+            return 0;
+        }
         float negT = -seg.WallThicknessM;
 
         Span<Vector2> bufA = stackalloc Vector2[8];
