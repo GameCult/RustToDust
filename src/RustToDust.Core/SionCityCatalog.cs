@@ -1080,7 +1080,9 @@ namespace RustToDust.Core
                 Array.Empty<sbyte>(),
                 Array.Empty<sbyte>(),
                 Array.Empty<ushort>(),
-                Array.Empty<ushort>());
+                Array.Empty<ushort>(),
+                Array.Empty<ushort[]>(),
+                Array.Empty<ushort[]>());
 
             public FortressWallZoneData(
                 WallBaySegment[] segments,
@@ -1090,7 +1092,9 @@ namespace RustToDust.Core
                 sbyte[] segCornerNeighborMin,
                 sbyte[] segCornerNeighborMax,
                 ushort[] quoinIndexMin,
-                ushort[] quoinIndexMax)
+                ushort[] quoinIndexMax,
+                ushort[][]? quoinIndicesMin = null,
+                ushort[][]? quoinIndicesMax = null)
             {
                 Segments = segments;
                 ProfileIndices = profileIndices;
@@ -1100,6 +1104,18 @@ namespace RustToDust.Core
                 SegCornerNeighborMax = segCornerNeighborMax;
                 QuoinIndexMin = quoinIndexMin;
                 QuoinIndexMax = quoinIndexMax;
+                QuoinIndicesMin = quoinIndicesMin ?? BuildSingleSlotFallback(quoinIndexMin);
+                QuoinIndicesMax = quoinIndicesMax ?? BuildSingleSlotFallback(quoinIndexMax);
+            }
+
+            private static ushort[][] BuildSingleSlotFallback(ushort[] arr)
+            {
+                var res = new ushort[arr.Length][];
+                for (int i = 0; i < arr.Length; i++)
+                {
+                    res[i] = arr[i] == ConstructiveKitCatalog.QuoinIndexNone ? Array.Empty<ushort>() : new[] { arr[i] };
+                }
+                return res;
             }
 
             public WallBaySegment[] Segments { get; }
@@ -1114,10 +1130,58 @@ namespace RustToDust.Core
             /// Per-segment neighbor meeting the UMax seam: &gt;= 0 paired same-zone segment index, -1 adjacent/unmapped intact wall, -2 freestanding open end.
             /// </summary>
             public sbyte[] SegCornerNeighborMax { get; }
-            /// <summary>Per-segment CornerQuoinNode index at UMin (0xFFFF = none).</summary>
+            /// <summary>Primary CornerQuoinNode index at UMin (0xFFFF = none).</summary>
             public ushort[] QuoinIndexMin { get; }
-            /// <summary>Per-segment CornerQuoinNode index at UMax (0xFFFF = none).</summary>
+            /// <summary>Primary CornerQuoinNode index at UMax (0xFFFF = none).</summary>
             public ushort[] QuoinIndexMax { get; }
+            /// <summary>All CornerQuoinNode indices meeting UMin (supports multi-wing T-junctions without overwriting).</summary>
+            public ushort[][] QuoinIndicesMin { get; }
+            /// <summary>All CornerQuoinNode indices meeting UMax (supports multi-wing T-junctions without overwriting).</summary>
+            public ushort[][] QuoinIndicesMax { get; }
+
+            public bool HasAnyActiveQuoinMin(int segIdx, SionCityDestructionState destruction, ushort buildingId, float cellY0, float cellY1) =>
+                HasAnyActiveQuoin(QuoinIndicesMin[segIdx], destruction, buildingId, cellY0, cellY1);
+
+            public bool HasAnyActiveQuoinMax(int segIdx, SionCityDestructionState destruction, ushort buildingId, float cellY0, float cellY1) =>
+                HasAnyActiveQuoin(QuoinIndicesMax[segIdx], destruction, buildingId, cellY0, cellY1);
+
+            private static bool HasAnyActiveQuoin(ushort[] quoins, SionCityDestructionState destruction, ushort buildingId, float cellY0, float cellY1)
+            {
+                if (quoins.Length == 0) return false;
+                short minQv = (short)MathF.Floor(cellY0 / ConstructiveGeometryKernel.CellHeightM);
+                short maxQv = (short)MathF.Floor((cellY1 - 1e-4f) / ConstructiveGeometryKernel.CellHeightM);
+                for (int i = 0; i < quoins.Length; i++)
+                {
+                    ushort qi = quoins[i];
+                    for (short qv = minQv; qv <= maxQv; qv++)
+                    {
+                        if (destruction.HasCornerQuoinDecomposedAt(buildingId, qi, qv))
+                        {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+
+            public bool AreAllQuoinPeersDecomposedMin(int segIdx, SionCityDestructionState destruction, ushort buildingId, byte selfZoneIndex) =>
+                AreAllQuoinPeersDecomposed(QuoinIndicesMin[segIdx], destruction, buildingId, selfZoneIndex, (byte)segIdx);
+
+            public bool AreAllQuoinPeersDecomposedMax(int segIdx, SionCityDestructionState destruction, ushort buildingId, byte selfZoneIndex) =>
+                AreAllQuoinPeersDecomposed(QuoinIndicesMax[segIdx], destruction, buildingId, selfZoneIndex, (byte)segIdx);
+
+            private static bool AreAllQuoinPeersDecomposed(ushort[] quoins, SionCityDestructionState destruction, ushort buildingId, byte selfZoneIndex, byte selfSegIndex)
+            {
+                if (quoins.Length == 0) return false;
+                for (int i = 0; i < quoins.Length; i++)
+                {
+                    if (!destruction.IsCornerQuoinPeerWingDecomposed(buildingId, quoins[i], selfZoneIndex, selfSegIndex))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            }
 
             public bool ShouldEmitMiterCapMin(int segIdx, ReadOnlySpan<bool> segHasDecomp, bool peerWingDecomposed = false)
             {
@@ -1275,21 +1339,42 @@ namespace RustToDust.Core
                 }
             }
 
-            // Bind CornerQuoinNode indices onto segment endpoints
+            // Bind ALL CornerQuoinNode indices onto segment endpoints (supports multi-wing corners without overwriting)
+            var quoinListsMin = new List<ushort>?[segCount];
+            var quoinListsMax = new List<ushort>?[segCount];
             var quoins = topo.CornerQuoins;
+            static void AddEndQuoin(ushort[] primary, List<ushort>?[] lists, int segIdx, ushort qIdx)
+            {
+                if (primary[segIdx] == ConstructiveKitCatalog.QuoinIndexNone)
+                {
+                    primary[segIdx] = qIdx;
+                }
+                var l = lists[segIdx] ??= new List<ushort>(2);
+                if (!l.Contains(qIdx))
+                {
+                    l.Add(qIdx);
+                }
+            }
             for (int qi = 0; qi < quoins.Length; qi++)
             {
                 ref readonly var q = ref quoins[qi];
                 if (q.ZoneA == zoneIndex && q.SegA < segCount)
                 {
-                    if (q.AIsMaxEnd) quoinIdxMax[q.SegA] = q.QuoinIndex;
-                    else quoinIdxMin[q.SegA] = q.QuoinIndex;
+                    if (q.AIsMaxEnd) AddEndQuoin(quoinIdxMax, quoinListsMax, q.SegA, q.QuoinIndex);
+                    else AddEndQuoin(quoinIdxMin, quoinListsMin, q.SegA, q.QuoinIndex);
                 }
                 if (q.ZoneB == zoneIndex && q.SegB < segCount)
                 {
-                    if (q.BIsMaxEnd) quoinIdxMax[q.SegB] = q.QuoinIndex;
-                    else quoinIdxMin[q.SegB] = q.QuoinIndex;
+                    if (q.BIsMaxEnd) AddEndQuoin(quoinIdxMax, quoinListsMax, q.SegB, q.QuoinIndex);
+                    else AddEndQuoin(quoinIdxMin, quoinListsMin, q.SegB, q.QuoinIndex);
                 }
+            }
+            var quoinIndicesMin = new ushort[segCount][];
+            var quoinIndicesMax = new ushort[segCount][];
+            for (int si = 0; si < segCount; si++)
+            {
+                quoinIndicesMin[si] = quoinListsMin[si] is null ? Array.Empty<ushort>() : quoinListsMin[si]!.ToArray();
+                quoinIndicesMax[si] = quoinListsMax[si] is null ? Array.Empty<ushort>() : quoinListsMax[si]!.ToArray();
             }
 
             ref readonly var b = ref _buildings[buildingId];
@@ -1297,7 +1382,7 @@ namespace RustToDust.Core
             {
                 return new FortressWallZoneData(
                     segments, profileIndices, Array.Empty<sbyte>(), Array.Empty<sbyte>(),
-                    segCornerMin, segCornerMax, quoinIdxMin, quoinIdxMax);
+                    segCornerMin, segCornerMax, quoinIdxMin, quoinIdxMax, quoinIndicesMin, quoinIndicesMax);
             }
 
             ref readonly var bh = ref tile.Buildings[b.LocalSlot];
@@ -1342,7 +1427,7 @@ namespace RustToDust.Core
 
             return new FortressWallZoneData(
                 segments, profileIndices, renderTriSegIndex, colTriSegIndex,
-                segCornerMin, segCornerMax, quoinIdxMin, quoinIdxMax);
+                segCornerMin, segCornerMax, quoinIdxMin, quoinIdxMax, quoinIndicesMin, quoinIndicesMax);
         }
 
         private static sbyte ClassifyZoneTriangleSegment(
@@ -1659,29 +1744,25 @@ namespace RustToDust.Core
                 ref readonly var seg = ref segments[si];
                 ref readonly var prof = ref catalog._constructiveProfiles[zoneData.ProfileIndices[si]];
                 bool hasWinOvr = topo.TryGetWinOverride(zoneIndex, (byte)si, out var winOvr);
-                ushort qIdxMin = zoneData.QuoinIndexMin[si];
-                ushort qIdxMax = zoneData.QuoinIndexMax[si];
-                seg.GetCellRange(recipe.CellWidthM, recipe.CellHeightM, out short minCu, out short maxCu, out short minCv, out short maxCv);
+                var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr);
+                bool peerMinDecomp = zoneData.AreAllQuoinPeersDecomposedMin(si, destruction, buildingId, zoneIndex);
+                bool peerMaxDecomp = zoneData.AreAllQuoinPeersDecomposedMax(si, destruction, buildingId, zoneIndex);
+                grid.GetCellRange(in seg, out short minCu, out short maxCu, out short minCv, out short maxCv);
 
                 for (short cv = minCv; cv <= maxCv; cv++)
                 {
-                    float cellY0 = MathF.Max(cv * recipe.CellHeightM, seg.YBot);
-                    float cellY1 = MathF.Min((cv + 1) * recipe.CellHeightM, seg.YTop);
+                    grid.GetCellBoundsY(in seg, cv, out float cellY0, out float cellY1);
                     if (cellY1 - cellY0 < 0.02f)
                     {
                         continue;
                     }
 
-                    bool quoinMinActive = qIdxMin != ConstructiveKitCatalog.QuoinIndexNone &&
-                        destruction.HasCornerQuoinDecomposedAt(buildingId, qIdxMin, cv);
-                    bool quoinMaxActive = qIdxMax != ConstructiveKitCatalog.QuoinIndexNone &&
-                        destruction.HasCornerQuoinDecomposedAt(buildingId, qIdxMax, cv);
-                    bool peerMinDecomp = quoinMinActive && destruction.IsCornerQuoinPeerWingDecomposed(buildingId, qIdxMin, zoneIndex, (byte)si);
-                    bool peerMaxDecomp = quoinMaxActive && destruction.IsCornerQuoinPeerWingDecomposed(buildingId, qIdxMax, zoneIndex, (byte)si);
+                    bool quoinMinActive = zoneData.HasAnyActiveQuoinMin(si, destruction, buildingId, cellY0, cellY1);
+                    bool quoinMaxActive = zoneData.HasAnyActiveQuoinMax(si, destruction, buildingId, cellY0, cellY1);
 
                     for (short cu = minCu; cu <= maxCu; cu++)
                     {
-                        if (!seg.OverlapsCell(cu, cv, recipe.CellWidthM, recipe.CellHeightM))
+                        if (!grid.OverlapsCell(in seg, cu, cv))
                         {
                             continue;
                         }
@@ -1690,10 +1771,10 @@ namespace RustToDust.Core
                         if (destruction.TryGetWallCellState(in winKey, out var winCell))
                         {
                             if (ConstructiveGeometryKernel.TryGetWindowApertureForCell(
-                                in seg, in prof, hasWinOvr, in winOvr, cu, cv, recipe.CellWidthM, recipe.CellHeightM, out var winSpec, bldgTerrainY))
+                                in seg, in prof, hasWinOvr, in winOvr, in grid, cu, cv, out var winSpec, bldgTerrainY))
                             {
                                 int wCnt = ConstructiveGeometryKernel.BuildFramedWindowLocalBoxes(
-                                    in seg, in winSpec, cu, cv, recipe.CellWidthM, recipe.CellHeightM, winBoxes);
+                                    in seg, in winSpec, in grid, cu, cv, winBoxes);
                                 for (int pid = 0; pid < wCnt; pid++)
                                 {
                                     if (!winCell!.IsMissing(pid) && winBoxes[pid].IsValid)
@@ -1713,12 +1794,19 @@ namespace RustToDust.Core
                         var key = new WallCellKey(buildingId, zoneIndex, (byte)si, cu, cv);
                         if (!destruction.TryGetWallCellState(key, out var cell))
                         {
-                            // Exact trapezoidal/wedge intact cell prism (100% parity with WorldCityRenderer & Core raycast),
-                            // clipped against any active CornerQuoinColumn at this vertical course so the quoin has single authority.
-                            int polyCount = TryGetIntactCellCrossSection(in seg, cu, recipe.CellWidthM, intactPoly, quoinMinActive, quoinMaxActive);
-                            if (polyCount >= 3)
+                            // Exact trapezoidal/wedge intact cell prism(s) (100% parity with WorldCityRenderer & Core raycast),
+                            // subtracting ONLY active quoin bands [UMin..UMin+0.62] / [UMax-0.62..UMax] so inner miter wedges stay intact.
+                            grid.GetCellBoundsU(cu, out float cellU0, out float cellU1);
+                            int nInt = ConstructiveGeometryKernel.GetIntactCellUIntervals(
+                                in seg, cellU0, cellU1, quoinMinActive, quoinMaxActive, out Vector2 int0, out Vector2 int1);
+                            for (int ii = 0; ii < nInt; ii++)
                             {
-                                EmitCollisionPrismCcw(in seg, intactPoly, polyCount, cellY0, cellY1, outVerts, outIndices);
+                                Vector2 iv = ii == 0 ? int0 : int1;
+                                int polyCount = ConstructiveGeometryKernel.TryGetIntactCellCrossSectionForUInterval(in seg, iv.X, iv.Y, intactPoly);
+                                if (polyCount >= 3)
+                                {
+                                    EmitCollisionPrismCcw(in seg, intactPoly, polyCount, cellY0, cellY1, outVerts, outIndices);
+                                }
                             }
                             continue;
                         }

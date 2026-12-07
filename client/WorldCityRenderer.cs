@@ -1137,6 +1137,7 @@ public partial class WorldCityRenderer : Node3D
         List<int> outIdx)
     {
         var segments = zoneData.Segments;
+        var topo = catalog.GetConstructiveTopology(buildingId);
         float cw = recipe.CellWidthM;
         float ch = recipe.CellHeightM;
         Span<System.Numerics.Vector2> cellPoly = stackalloc System.Numerics.Vector2[8];
@@ -1150,21 +1151,19 @@ public partial class WorldCityRenderer : Node3D
             }
 
             ref readonly var seg = ref segments[si];
-            seg.GetCellRange(cw, ch, out short uMinCell, out short uMaxCell, out short vMinCell, out short vMaxCell);
-
             var prof = catalog.ConstructiveProfiles[zoneData.ProfileIndices[si]];
+            bool hasWinOvr = topo.TryGetWinOverride(zoneIndex, (byte)si, out _);
+            var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr);
+            grid.GetCellRange(in seg, out short uMinCell, out short uMaxCell, out short vMinCell, out short vMaxCell);
+
             bool emitProcWinOuter = !hasGeoWinOpenings && prof.ProcWinCols > 0 && baseWallPal >= 2 && baseWallPal <= 6;
             Color outerFaceColor = emitProcWinOuter
                 ? new Color(zoneColor.R, (baseWallPal + 32 * prof.ProcWinCols) / 255f, MathF.Max(zoneColor.B, 0.90f), zoneColor.A)
                 : zoneColor;
             float segSpanU = MathF.Max(0.1f, seg.UMax - seg.UMin);
 
-            ushort qIdxMin = zoneData.QuoinIndexMin[si];
-            ushort qIdxMax = zoneData.QuoinIndexMax[si];
-            bool peerMinDecomp = qIdxMin != ConstructiveKitCatalog.QuoinIndexNone &&
-                destruction.IsCornerQuoinPeerWingDecomposed(buildingId, qIdxMin, zoneIndex, (byte)si);
-            bool peerMaxDecomp = qIdxMax != ConstructiveKitCatalog.QuoinIndexNone &&
-                destruction.IsCornerQuoinPeerWingDecomposed(buildingId, qIdxMax, zoneIndex, (byte)si);
+            bool peerMinDecomp = zoneData.AreAllQuoinPeersDecomposedMin(si, destruction, buildingId, zoneIndex);
+            bool peerMaxDecomp = zoneData.AreAllQuoinPeersDecomposedMax(si, destruction, buildingId, zoneIndex);
 
             var nOut = new Vector3(seg.N_Out.X, seg.N_Out.Y, seg.N_Out.Z);
             var nIn = -nOut;
@@ -1177,13 +1176,24 @@ public partial class WorldCityRenderer : Node3D
                 {
                     return false;
                 }
-                float ny0 = MathF.Max(nCv * ch, s.YBot);
-                float ny1 = MathF.Min((nCv + 1) * ch, s.YTop);
+                grid.GetCellBoundsY(in s, nCv, out float ny0, out float ny1);
                 if (ny1 - ny0 < 0.02f)
                 {
                     return false;
                 }
-                if (SionCityCatalog.TryGetIntactCellCrossSection(in s, nCu, cw, scratch, qMinAct, qMaxAct) < 3)
+                grid.GetCellBoundsU(nCu, out float nu0, out float nu1);
+                int nIntChk = ConstructiveGeometryKernel.GetIntactCellUIntervals(in s, nu0, nu1, qMinAct, qMaxAct, out var ci0, out var ci1);
+                bool hasAnyPoly = false;
+                for (int ii = 0; ii < nIntChk; ii++)
+                {
+                    var iv = ii == 0 ? ci0 : ci1;
+                    if (ConstructiveGeometryKernel.TryGetIntactCellCrossSectionForUInterval(in s, iv.X, iv.Y, scratch) >= 3)
+                    {
+                        hasAnyPoly = true;
+                        break;
+                    }
+                }
+                if (!hasAnyPoly)
                 {
                     return false;
                 }
@@ -1193,25 +1203,20 @@ public partial class WorldCityRenderer : Node3D
 
             for (short cv = vMinCell; cv <= vMaxCell; cv++)
             {
-                float y0 = MathF.Max(cv * ch, seg.YBot);
-                float y1 = MathF.Min((cv + 1) * ch, seg.YTop);
+                grid.GetCellBoundsY(in seg, cv, out float y0, out float y1);
                 if (y1 - y0 < 0.02f)
                 {
                     continue;
                 }
 
-                bool quoinMinActive = qIdxMin != ConstructiveKitCatalog.QuoinIndexNone &&
-                    destruction.HasCornerQuoinDecomposedAt(buildingId, qIdxMin, cv);
-                bool quoinMaxActive = qIdxMax != ConstructiveKitCatalog.QuoinIndexNone &&
-                    destruction.HasCornerQuoinDecomposedAt(buildingId, qIdxMax, cv);
-                bool quoinMinBelow = qIdxMin != ConstructiveKitCatalog.QuoinIndexNone &&
-                    destruction.HasCornerQuoinDecomposedAt(buildingId, qIdxMin, (short)(cv - 1));
-                bool quoinMaxBelow = qIdxMax != ConstructiveKitCatalog.QuoinIndexNone &&
-                    destruction.HasCornerQuoinDecomposedAt(buildingId, qIdxMax, (short)(cv - 1));
-                bool quoinMinAbove = qIdxMin != ConstructiveKitCatalog.QuoinIndexNone &&
-                    destruction.HasCornerQuoinDecomposedAt(buildingId, qIdxMin, (short)(cv + 1));
-                bool quoinMaxAbove = qIdxMax != ConstructiveKitCatalog.QuoinIndexNone &&
-                    destruction.HasCornerQuoinDecomposedAt(buildingId, qIdxMax, (short)(cv + 1));
+                grid.GetCellBoundsY(in seg, (short)(cv - 1), out float yBelow0, out float yBelow1);
+                grid.GetCellBoundsY(in seg, (short)(cv + 1), out float yAbove0, out float yAbove1);
+                bool quoinMinActive = zoneData.HasAnyActiveQuoinMin(si, destruction, buildingId, y0, y1);
+                bool quoinMaxActive = zoneData.HasAnyActiveQuoinMax(si, destruction, buildingId, y0, y1);
+                bool quoinMinBelow = (yBelow1 - yBelow0 >= 0.02f) && zoneData.HasAnyActiveQuoinMin(si, destruction, buildingId, yBelow0, yBelow1);
+                bool quoinMaxBelow = (yBelow1 - yBelow0 >= 0.02f) && zoneData.HasAnyActiveQuoinMax(si, destruction, buildingId, yBelow0, yBelow1);
+                bool quoinMinAbove = (yAbove1 - yAbove0 >= 0.02f) && zoneData.HasAnyActiveQuoinMin(si, destruction, buildingId, yAbove0, yAbove1);
+                bool quoinMaxAbove = (yAbove1 - yAbove0 >= 0.02f) && zoneData.HasAnyActiveQuoinMax(si, destruction, buildingId, yAbove0, yAbove1);
 
                 for (short cu = uMinCell; cu <= uMaxCell; cu++)
                 {
@@ -1266,100 +1271,110 @@ public partial class WorldCityRenderer : Node3D
                         continue;
                     }
 
-                    // Exact trapezoidal/wedge intact cell prism (100% shared geometry with Box3D & Core raycast),
-                    // clipped against active CornerQuoinColumn spans at cv for single-authority corner geometry.
-                    int polyCount = SionCityCatalog.TryGetIntactCellCrossSection(in seg, cu, cw, cellPoly, quoinMinActive, quoinMaxActive);
-                    if (polyCount < 3)
+                    // Exact trapezoidal/wedge intact cell prism(s) (100% shared geometry with Box3D & Core raycast),
+                    // subtracting ONLY active quoin bands [UMin..UMin+0.62] / [UMax-0.62..UMax] so inner miter wedges stay intact.
+                    grid.GetCellBoundsU(cu, out float cellU0, out float cellU1);
+                    int nInt = ConstructiveGeometryKernel.GetIntactCellUIntervals(
+                        in seg, cellU0, cellU1, quoinMinActive, quoinMaxActive, out var int0, out var int1);
+                    if (nInt == 0)
                     {
                         continue;
                     }
 
-                    float cellU0 = cu * cw;
-                    float cellU1 = cellU0 + cw;
                     bool leftIntact = IsCellIntact(in seg, (short)(cu - 1), cv, checkPoly, quoinMinActive, quoinMaxActive);
                     bool rightIntact = IsCellIntact(in seg, (short)(cu + 1), cv, checkPoly, quoinMinActive, quoinMaxActive);
 
-                    for (int ei = 0; ei < polyCount; ei++)
+                    for (int ii = 0; ii < nInt; ii++)
                     {
-                        var a = cellPoly[ei];
-                        var b = cellPoly[(ei + 1) % polyCount];
-                        // Skip internal vertical faces shared between two adjacent intact cells (never skip quoin-clipped end caps!)
-                        if (leftIntact && MathF.Abs(a.X - cellU0) < 1e-4f && MathF.Abs(b.X - cellU0) < 1e-4f)
-                        {
-                            continue;
-                        }
-                        if (rightIntact && MathF.Abs(a.X - cellU1) < 1e-4f && MathF.Abs(b.X - cellU1) < 1e-4f)
+                        var iv = ii == 0 ? int0 : int1;
+                        int polyCount = ConstructiveGeometryKernel.TryGetIntactCellCrossSectionForUInterval(in seg, iv.X, iv.Y, cellPoly);
+                        if (polyCount < 3)
                         {
                             continue;
                         }
 
-                        var vA0 = ToGd(seg.LocalToWorld(a.X, y0, a.Y));
-                        var vB0 = ToGd(seg.LocalToWorld(b.X, y0, b.Y));
-                        var vB1 = ToGd(seg.LocalToWorld(b.X, y1, b.Y));
-                        var vA1 = ToGd(seg.LocalToWorld(a.X, y1, a.Y));
-                        var chord = vA0 - vB0;
-                        float edgeLen = chord.Length();
-                        if (edgeLen < 0.01f)
+                        for (int ei = 0; ei < polyCount; ei++)
                         {
-                            continue;
-                        }
-
-                        bool isOuter = MathF.Abs(a.Y) < 1e-4f && MathF.Abs(b.Y) < 1e-4f;
-                        bool isInner = MathF.Abs(a.Y - negThick) < 1e-4f && MathF.Abs(b.Y - negThick) < 1e-4f;
-                        if (isOuter && emitProcWinOuter)
-                        {
-                            float uNorm0 = Math.Clamp((b.X - seg.UMin) / segSpanU, 0f, 1f);
-                            float uNorm1 = Math.Clamp((a.X - seg.UMin) / segSpanU, 0f, 1f);
-                            float vLoc0 = MathF.Max(0f, y0 - seg.YBot);
-                            float vLoc1 = MathF.Max(0f, y1 - seg.YBot);
-                            AddPatchQuadRawUv(vB0, vA0, vA1, vB1, nOut, outerFaceColor, uNorm0, uNorm1, vLoc0, vLoc1, outPos, outNorm, outUv, outCol, outIdx);
-                            continue;
-                        }
-
-                        Vector3 nSide;
-                        float uvU0, uvU1;
-                        if (isOuter)
-                        {
-                            nSide = nOut;
-                            uvU0 = b.X;
-                            uvU1 = a.X;
-                        }
-                        else if (isInner)
-                        {
-                            nSide = nIn;
-                            uvU0 = b.X;
-                            uvU1 = a.X;
-                        }
-                        else
-                        {
-                            // Outward normal for CCW (u, d) edge A -> B is (dd, -du) in local (T_U, N_Out)
-                            float du = b.X - a.X;
-                            float dd = b.Y - a.Y;
-                            var rawN = tU * dd - nOut * du;
-                            if (rawN.LengthSquared() < 1e-8f)
+                            var a = cellPoly[ei];
+                            var b = cellPoly[(ei + 1) % polyCount];
+                            // Skip internal vertical faces shared between two adjacent intact cells (never skip quoin-clipped end caps!)
+                            if (leftIntact && MathF.Abs(a.X - cellU0) < 1e-4f && MathF.Abs(b.X - cellU0) < 1e-4f)
                             {
                                 continue;
                             }
-                            nSide = rawN.Normalized();
-                            uvU0 = 0f;
-                            uvU1 = edgeLen;
+                            if (rightIntact && MathF.Abs(a.X - cellU1) < 1e-4f && MathF.Abs(b.X - cellU1) < 1e-4f)
+                            {
+                                continue;
+                            }
+
+                            var vA0 = ToGd(seg.LocalToWorld(a.X, y0, a.Y));
+                            var vB0 = ToGd(seg.LocalToWorld(b.X, y0, b.Y));
+                            var vB1 = ToGd(seg.LocalToWorld(b.X, y1, b.Y));
+                            var vA1 = ToGd(seg.LocalToWorld(a.X, y1, a.Y));
+                            var chord = vA0 - vB0;
+                            float edgeLen = chord.Length();
+                            if (edgeLen < 0.01f)
+                            {
+                                continue;
+                            }
+
+                            bool isOuter = MathF.Abs(a.Y) < 1e-4f && MathF.Abs(b.Y) < 1e-4f;
+                            bool isInner = MathF.Abs(a.Y - negThick) < 1e-4f && MathF.Abs(b.Y - negThick) < 1e-4f;
+                            if (isOuter && emitProcWinOuter)
+                            {
+                                float uNorm0 = Math.Clamp((b.X - seg.UMin) / segSpanU, 0f, 1f);
+                                float uNorm1 = Math.Clamp((a.X - seg.UMin) / segSpanU, 0f, 1f);
+                                float vLoc0 = MathF.Max(0f, y0 - seg.YBot);
+                                float vLoc1 = MathF.Max(0f, y1 - seg.YBot);
+                                AddPatchQuadRawUv(vB0, vA0, vA1, vB1, nOut, outerFaceColor, uNorm0, uNorm1, vLoc0, vLoc1, outPos, outNorm, outUv, outCol, outIdx);
+                                continue;
+                            }
+
+                            Vector3 nSide;
+                            float uvU0, uvU1;
+                            if (isOuter)
+                            {
+                                nSide = nOut;
+                                uvU0 = b.X;
+                                uvU1 = a.X;
+                            }
+                            else if (isInner)
+                            {
+                                nSide = nIn;
+                                uvU0 = b.X;
+                                uvU1 = a.X;
+                            }
+                            else
+                            {
+                                // Outward normal for CCW (u, d) edge A -> B is (dd, -du) in local (T_U, N_Out)
+                                float du = b.X - a.X;
+                                float dd = b.Y - a.Y;
+                                var rawN = tU * dd - nOut * du;
+                                if (rawN.LengthSquared() < 1e-8f)
+                                {
+                                    continue;
+                                }
+                                nSide = rawN.Normalized();
+                                uvU0 = 0f;
+                                uvU1 = edgeLen;
+                            }
+
+                            AddPatchQuad(vB0, vA0, vA1, vB1, nSide, zoneColor, uvU0, uvU1, y0, y1, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
                         }
 
-                        AddPatchQuad(vB0, vA0, vA1, vB1, nSide, zoneColor, uvU0, uvU1, y0, y1, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
-                    }
+                        // Exposed -y Bottom Cap (only when cv - 1 is breached, outside segment, or quoin-clipped differently)
+                        if (!IsCellIntact(in seg, cu, (short)(cv - 1), checkPoly, quoinMinBelow, quoinMaxBelow) ||
+                            quoinMinBelow != quoinMinActive || quoinMaxBelow != quoinMaxActive)
+                        {
+                            AddPatchPolyCap(in seg, cellPoly, polyCount, y0, isTop: false, zoneColor, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
+                        }
 
-                    // Exposed -y Bottom Cap (only when cv - 1 is breached, outside segment, or quoin-clipped differently)
-                    if (!IsCellIntact(in seg, cu, (short)(cv - 1), checkPoly, quoinMinBelow, quoinMaxBelow) ||
-                        quoinMinBelow != quoinMinActive || quoinMaxBelow != quoinMaxActive)
-                    {
-                        AddPatchPolyCap(in seg, cellPoly, polyCount, y0, isTop: false, zoneColor, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
-                    }
-
-                    // Exposed +y Top Cap (only when cv + 1 is breached, outside segment, or quoin-clipped differently)
-                    if (!IsCellIntact(in seg, cu, (short)(cv + 1), checkPoly, quoinMinAbove, quoinMaxAbove) ||
-                        quoinMinAbove != quoinMinActive || quoinMaxAbove != quoinMaxActive)
-                    {
-                        AddPatchPolyCap(in seg, cellPoly, polyCount, y1, isTop: true, zoneColor, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
+                        // Exposed +y Top Cap (only when cv + 1 is breached, outside segment, or quoin-clipped differently)
+                        if (!IsCellIntact(in seg, cu, (short)(cv + 1), checkPoly, quoinMinAbove, quoinMaxAbove) ||
+                            quoinMinAbove != quoinMinActive || quoinMaxAbove != quoinMaxActive)
+                        {
+                            AddPatchPolyCap(in seg, cellPoly, polyCount, y1, isTop: true, zoneColor, cw, ch, outPos, outNorm, outUv, outCol, outIdx);
+                        }
                     }
                 }
             }

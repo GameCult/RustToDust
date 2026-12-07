@@ -7,8 +7,9 @@ render_mode cull_back, depth_draw_opaque;
 //   x = blast soot (0..1)
 //   y = role selector (0.0 = Moellon/Boutisse/constructive member, 1.0 = Blocage rubble core)
 //   z = blockSeed (0..1)
-//   w = materialTintClass (0.00 = Valere FortressStone, 0.25 = OldTown Heritage Limestone/Sandstone/Crepis,
-//                          0.50 = Concrete Slab/Lintel, 0.75 = Timber Shutter, 1.00 = Shattered Window Glass)
+//   w = materialTintClass (0.00 = Valere FortressStone, 0.06..0.312 = OldTown facade palette ID 0..28,
+//                          0.35 = OldTown dressed limestone trim/sill/lintel/quoin,
+//                          0.50 = Concrete Slab, 0.75 = Timber Shutter, 1.00 = Shattered Window Glass)
 
 uniform sampler2D valere_albedo_tex : source_color, filter_linear_mipmap, repeat_enable;
 uniform sampler2D valere_normal_tex : hint_normal, filter_linear_mipmap, repeat_enable;
@@ -45,6 +46,23 @@ float noise3d(vec3 p) {
 	float nx01 = mix(n001, n101, u.x);
 	float nx11 = mix(n011, n111, u.x);
 	return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
+}
+
+vec3 get_sion_wall_palette(int pal) {
+	if (pal == 0) return vec3(0.0516, 0.0433, 0.0358);
+	if (pal == 1) return vec3(0.1332, 0.1056, 0.0760);
+	if (pal == 2) return vec3(0.5954, 0.3876, 0.1812);
+	if (pal == 3) return vec3(0.7361, 0.6462, 0.5310);
+	if (pal == 4) return vec3(0.4250, 0.1620, 0.0920);
+	if (pal == 5) return vec3(0.3132, 0.3746, 0.2793);
+	if (pal == 6) return vec3(0.6637, 0.5310, 0.3250);
+	if (pal == 7) return vec3(0.3746, 0.3494, 0.3132);
+	if (pal == 8) return vec3(0.1812, 0.1812, 0.1899);
+	if (pal == 9) return vec3(0.1899, 0.2082, 0.2373);
+	if (pal == 10) return vec3(0.2684, 0.2273, 0.1726);
+	if (pal == 25) return vec3(0.1620, 0.1329, 0.0953);
+	if (pal == 26) return vec3(0.4233, 0.3050, 0.1779);
+	return vec3(0.48, 0.44, 0.38);
 }
 
 void vertex() {
@@ -110,14 +128,27 @@ void fragment() {
 		albedo = mix(b_alb, lime_grout, grout_mask * 0.55) * mix(0.76, 1.04, vert_ao);
 		rough = clamp(mix(b_orm.g, 0.96, grout_mask * 0.6), 0.80, 0.98);
 		metal = 0.01;
-	} else if (mat_class >= 0.12) {
-		// OldTown Heritage Limestone / Sandstone / Crepis masonry (warm ochre/buff lime plaster + stone quoins)
+	} else if (mat_class >= 0.33) {
+		// OldTown architectural stone trim (window sills, lintels, corner quoins — matching sion_building.gdshader)
 		float grain_lo = noise3d(wp * 4.2);
 		float grain_hi = noise3d(wp * 16.0);
-		vec3 sandstone = mix(vec3(0.38, 0.33, 0.26), vec3(0.54, 0.46, 0.35), fract(block_seed * 5.71));
-		albedo = sandstone * mix(0.88, 1.12, grain_lo * 0.6 + grain_hi * 0.4) * mix(0.82, 1.04, vert_ao);
+		vec3 sandstone = mix(vec3(0.42, 0.38, 0.32), vec3(0.52, 0.46, 0.38), fract(block_seed * 5.71));
+		albedo = sandstone * mix(0.88, 1.10, grain_lo * 0.6 + grain_hi * 0.4) * mix(0.84, 1.04, vert_ao);
 		rough = clamp(0.85 + (grain_hi - 0.5) * 0.10, 0.76, 0.95);
 		metal = 0.01;
+	} else if (mat_class >= 0.04) {
+		// OldTown facade plaster/masonry matched 1:1 to exact Sion wall palette ID (Venetian red, ochre, cream, sage)
+		int pal_id = int(round((mat_class - 0.06) / 0.009));
+		vec3 facade_col = get_sion_wall_palette(pal_id);
+		float grain_lo = noise3d(wp * 4.2);
+		float grain_hi = noise3d(wp * 16.0);
+		vec3 crepis = facade_col * mix(0.92, 1.08, grain_lo * 0.65 + grain_hi * 0.35) * mix(0.88, 1.04, vert_ao);
+		vec3 broken_core = mix(vec3(0.32, 0.27, 0.21), vec3(0.44, 0.38, 0.30), fract(block_seed * 5.71))
+			* mix(0.86, 1.12, grain_hi) * mix(0.82, 1.04, vert_ao);
+		float face_w = smoothstep(0.45, 0.12, abs(wn.y));
+		albedo = mix(broken_core, crepis, face_w);
+		rough = clamp(0.86 + (grain_hi - 0.5) * 0.08, 0.78, 0.95);
+		metal = 0.00;
 	} else {
 		// Valais schist/limestone: match dressed wall face 1:1 to valere_albedo_tex while fractured bed/sides blend into quarry limestone
 		vec3 cool_schist = vec3(0.114, 0.116, 0.120);

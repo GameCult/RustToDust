@@ -1810,6 +1810,7 @@ public static class WallCellShockSolver
     public static int SolveFramedWindowImpact(
         in WallBaySegment seg,
         in WindowApertureSpec win,
+        in SegmentCellGrid grid,
         ushort buildingId,
         byte zoneIndex,
         short cellU,
@@ -1830,7 +1831,7 @@ public static class WallCellShockSolver
 
         Span<ConstructiveLocalBox> boxes = stackalloc ConstructiveLocalBox[ConstructiveKitCatalog.FramedWindowPrimitiveCount];
         int primCount = ConstructiveGeometryKernel.BuildFramedWindowLocalBoxes(
-            in seg, in win, cellU, cellV, ConstructiveGeometryKernel.CellWidthM, ConstructiveGeometryKernel.CellHeightM, boxes);
+            in seg, in win, in grid, cellU, cellV, boxes);
 
         var key = new WallCellKey(
             buildingId,

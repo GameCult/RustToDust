@@ -200,13 +200,14 @@ public sealed class ConstructiveGrammarTests
                     if (prof.ProcWinCols == 0) continue;
                     ref readonly var candSeg = ref zData.Segments[si];
                     bool hasOvr = topo.TryGetWinOverride((byte)zi, (byte)si, out var ovr);
-                    candSeg.GetCellRange(2f, 2f, out short minCu, out short maxCu, out short minCv, out short maxCv);
+                    var grid = SegmentCellGrid.ForSegment(in candSeg, in prof, hasOvr);
+                    grid.GetCellRange(in candSeg, out short minCu, out short maxCu, out short minCv, out short maxCv);
                     for (short cv = minCv; cv <= maxCv && !found; cv++)
                     {
                         for (short cu = minCu; cu <= maxCu && !found; cu++)
                         {
                             if (ConstructiveGeometryKernel.TryGetWindowApertureForCell(
-                                in candSeg, in prof, hasOvr, in ovr, cu, cv, 2f, 2f, out var ws, b.GroundY + 4.0f))
+                                in candSeg, in prof, hasOvr, in ovr, in grid, cu, cv, out var ws, b.GroundY + 4.0f))
                             {
                                 bldgId = b.BuildingId;
                                 zoneIdx = (byte)zi;
@@ -224,9 +225,14 @@ public sealed class ConstructiveGrammarTests
         }
         Assert.True(found, "Expected an OldTown masonry WallBay with procedural windows (ProcWinCols > 0).");
 
-        // Compute exact window glass center in world space
+        // Compute exact window glass center in world space using segment's authoritative grid
+        var hitTopo = catalog.GetConstructiveTopology(bldgId);
+        Assert.True(catalog.TryGetConstructiveZoneData(bldgId, zoneIdx, out var hitZData));
+        var hitProf = catalog.ConstructiveProfiles[hitZData.ProfileIndices[segIdx]];
+        bool hitHasOvr = hitTopo.TryGetWinOverride(zoneIdx, segIdx, out _);
+        var hitGrid = SegmentCellGrid.ForSegment(in seg, in hitProf, hitHasOvr);
         Span<ConstructiveLocalBox> wBoxes = stackalloc ConstructiveLocalBox[ConstructiveKitCatalog.FramedWindowPrimitiveCount];
-        ConstructiveGeometryKernel.BuildFramedWindowLocalBoxes(in seg, in winSpec, cellU, cellV, 2f, 2f, wBoxes);
+        ConstructiveGeometryKernel.BuildFramedWindowLocalBoxes(in seg, in winSpec, in hitGrid, cellU, cellV, wBoxes);
         float glassMidU = 0.5f * (wBoxes[38].U0 + wBoxes[43].U1);
         float glassMidY = 0.5f * (wBoxes[38].Y0 + wBoxes[43].Y1);
         Vector3 glassHit = seg.LocalToWorld(glassMidU, glassMidY, -0.18f);
@@ -570,6 +576,115 @@ public sealed class ConstructiveGrammarTests
         Assert.True(city.TryGetActiveRoofAt(seCenter.X, seCenter.Z, 0f, out _, out float seRoofAfter));
         Assert.True(seRoofAfter >= slabZone.BoundsMax.Y - 0.05f,
             $"Expected intact SE quadrant to keep roof >= {slabZone.BoundsMax.Y:F2}, got {seRoofAfter:F2}");
+
+        // Now collapse ALL 4 quadrants AND put the FloorSlab into CollapsedMask:
+        // TryGetActiveRoofAt over the hollow room interior must NOT fall back to surrounding WallBay.BoundsMax.Y!
+        for (byte q = 1; q < 4; q++)
+        {
+            var qk = new WallCellKey(bldgId, slabZoneIdx, q, 0, 0, (byte)ConstructiveMemberKind.FloorSlabQuadrant);
+            city.ApplyWallCellMissingMask(in qk, FullSlabMask, 0UL);
+        }
+        ulong slabCollapsedMask = upperCollapsed | (1UL << slabZoneIdx);
+        city.ApplyFractureState(bldgId, slabCollapsedMask, slabCollapsedMask);
+        Assert.True(city.IsZoneCollapsed(bldgId, slabZoneIdx));
+
+        bool seHasRoofAfterFullCollapse = city.TryGetActiveRoofAt(seCenter.X, seCenter.Z, 0f, out _, out float seRoofAfterFullCollapse);
+        Assert.True(!seHasRoofAfterFullCollapse || seRoofAfterFullCollapse < slabZone.BoundsMin.Y + 0.05f,
+            $"Expected open sky / lower floor over hollow interior after FloorSlab entered CollapsedMask (slab Y=[{slabZone.BoundsMin.Y:F2}..{slabZone.BoundsMax.Y:F2}]), got hasRoof={seHasRoofAfterFullCollapse} roofY={seRoofAfterFullCollapse:F2}");
+    }
+
+    [Fact]
+    public void CornerQuoinColumn_ActiveQuoinPreservesInnerMiterWedgeWithoutAmputation()
+    {
+        // Acute/obtuse miter segment with 2.0 m overhanging inner miter wedge at UMin and 2.5 m at UMax
+        var miterSeg = new WallBaySegment(
+            SegIndex: 0,
+            T_U: Vector3.UnitX,
+            N_Out: Vector3.UnitZ,
+            PlaneD: 0f,
+            UMin: 0f,
+            UMax: 8f,
+            UMinInner: -2.0f,
+            UMaxInner: 10.5f,
+            YBot: 0f,
+            YTop: 4f,
+            WallThicknessM: 0.68f);
+
+        // 1. Cell cu = -1 ([-2.0 .. 0.0]) lies purely inside inner miter wedge: active quoin at UMin must NOT amputate it!
+        int nWedge = ConstructiveGeometryKernel.GetIntactCellUIntervals(
+            in miterSeg, -2.0f, 0.0f, quoinMinActive: true, quoinMaxActive: true, out Vector2 w0, out _);
+        Assert.Equal(1, nWedge);
+        Assert.Equal(-2.0f, w0.X, precision: 4);
+        Assert.Equal(0.0f, w0.Y, precision: 4);
+
+        Span<Vector2> wedgePoly = stackalloc Vector2[8];
+        int wedgePolyCnt = ConstructiveGeometryKernel.TryGetIntactCellCrossSectionForUInterval(in miterSeg, w0.X, w0.Y, wedgePoly);
+        Assert.True(wedgePolyCnt >= 3, "Expected intact inner miter wedge polygon [-2.0..0.0] preserved when UMin quoin is active.");
+
+        // 2. Straddling cell [-1.0 .. 1.0] splits into TWO exact surviving intervals: [-1.0 .. 0.0] AND [0.62 .. 1.0]
+        int nSplit = ConstructiveGeometryKernel.GetIntactCellUIntervals(
+            in miterSeg, -1.0f, 1.0f, quoinMinActive: true, quoinMaxActive: false, out Vector2 s0, out Vector2 s1);
+        Assert.Equal(2, nSplit);
+        Assert.Equal(-1.0f, s0.X, precision: 4);
+        Assert.Equal(0.0f, s0.Y, precision: 4);
+        Assert.Equal(ConstructiveKitCatalog.CornerQuoinSpanM, s1.X, precision: 4);
+        Assert.Equal(1.0f, s1.Y, precision: 4);
+
+        // 3. Primitive box inside inner miter wedge [-1.8 .. -0.2] survives TryClipUAgainstActiveQuoins untouched
+        float pu0 = -1.8f, pu1 = -0.2f;
+        Assert.True(ConstructiveGeometryKernel.TryClipUAgainstActiveQuoins(in miterSeg, quoinMinActive: true, quoinMaxActive: true, ref pu0, ref pu1));
+        Assert.Equal(-1.8f, pu0, precision: 4);
+        Assert.Equal(-0.2f, pu1, precision: 4);
+
+        // 4. Max-end inner miter wedge [8.0 .. 10.5] also preserved when quoinMaxActive == true
+        int nMaxWedge = ConstructiveGeometryKernel.GetIntactCellUIntervals(
+            in miterSeg, 8.0f, 10.0f, quoinMinActive: true, quoinMaxActive: true, out Vector2 mw0, out _);
+        Assert.Equal(1, nMaxWedge);
+        Assert.Equal(8.0f, mw0.X, precision: 4);
+        Assert.Equal(10.0f, mw0.Y, precision: 4);
+    }
+
+    [Fact]
+    public void OldTownProcWindowSegment_ColumnAndStoryAlignedGridNeverSlicesNeighborWindows()
+    {
+        var seg = new WallBaySegment(
+            SegIndex: 0,
+            T_U: Vector3.UnitX,
+            N_Out: Vector3.UnitZ,
+            PlaneD: 0f,
+            UMin: 0f,
+            UMax: 8.0f,
+            UMinInner: 0f,
+            UMaxInner: 8.0f,
+            YBot: 10.0f,
+            YTop: 19.3f,
+            WallThicknessM: 0.45f);
+        var prof = new ConstructiveWallProfile(0f, 0f, 8.0f, 0f, 0f, 0f, 0.45f, 0, 1, ProcWinCols: 3, ConstructiveStructuralFlags.None);
+        var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasWinOverride: false);
+
+        Assert.True(grid.IsProcWindowAligned);
+        Assert.Equal(8.0f / 3.0f, grid.CellW, precision: 4);
+        Assert.Equal(3.1f, grid.CellH, precision: 4);
+
+        // Middle window column (cu=1, cv=1) spans exact shader column [2.6667..5.3333] x story [13.1..16.2]
+        Assert.True(ConstructiveGeometryKernel.TryGetWindowApertureForCell(
+            in seg, in prof, hasWinOverride: false, default, in grid, cellU: 1, cellV: 1, out var spec, terrainGroundY: 10.0f));
+        grid.GetCellBoundsU(1, out float colU0, out float colU1);
+        Assert.True(spec.U0 > colU0 + 0.4f && spec.U1 < colU1 - 0.4f,
+            "Expected procedural window aperture strictly centered inside column 1 without touching column boundaries.");
+
+        Span<ConstructiveLocalBox> boxes = stackalloc ConstructiveLocalBox[ConstructiveKitCatalog.FramedWindowPrimitiveCount];
+        ConstructiveGeometryKernel.BuildFramedWindowLocalBoxes(in seg, in spec, in grid, cellU: 1, cellV: 1, boxes);
+        // Verify zero horizontal slits beside sill/lintel: left jamb c=0 reaches sillY0 and c=3 reaches lintelY1
+        Assert.Equal(boxes[0].Y0, boxes[10].Y0, precision: 4);
+        Assert.Equal(boxes[26].Y1, boxes[16].Y1, precision: 4);
+
+        // Verify Venetian-red OldTown facade palette encoding (pal=4 -> 0.06 + 4*0.009 = 0.096f) vs limestone trim (0.35f)
+        float jambTint = ConstructiveKitCatalog.GetShaderMaterialTintClass(CgaMaterialClass.Masonry, ConstructivePrimRole.WindowLeftJamb, wallPaletteId: 4);
+        int decodedPal = (int)MathF.Round((jambTint - 0.06f) / 0.009f);
+        Assert.Equal(4, decodedPal);
+        float sillTint = ConstructiveKitCatalog.GetShaderMaterialTintClass(CgaMaterialClass.Masonry, ConstructivePrimRole.WindowSill, wallPaletteId: 4);
+        Assert.Equal(0.35f, sillTint, precision: 4);
     }
 
     [Fact]
@@ -633,14 +748,16 @@ public sealed class ConstructiveGrammarTests
             recipe, in dummySeg, in badKey, badState, badDict, terrain: null, out _),
             "Expected AuditCellHasNoFloatingPrimitives to reject unsupported floating CornerQuoin course!");
 
-        // 4. Single-authority corner clipping & miter cap preservation for intact peer
+        // 4. Single-authority corner clipping: exclude ONLY [UMin .. UMin + 0.62m], preserving inner miter wedges <= UMin
         Span<Vector2> clippedPoly = stackalloc Vector2[8];
         short firstCu = (short)MathF.Floor(dummySeg.UMin / 2f);
         int polyCnt = SionCityCatalog.TryGetIntactCellCrossSection(in dummySeg, firstCu, 2f, clippedPoly, quoinMinActive: true, quoinMaxActive: false);
         for (int i = 0; i < polyCnt; i++)
         {
-            Assert.True(clippedPoly[i].X >= dummySeg.UMin + ConstructiveKitCatalog.CornerQuoinSpanM - 1e-4f,
-                $"Expected intact cell polygon clipped past CornerQuoinSpanM ({ConstructiveKitCatalog.CornerQuoinSpanM}m), got u={clippedPoly[i].X:F3}");
+            float u = clippedPoly[i].X;
+            bool outsideQuoinBand = u <= dummySeg.UMin + 1e-4f || u >= dummySeg.UMin + ConstructiveKitCatalog.CornerQuoinSpanM - 1e-4f;
+            Assert.True(outsideQuoinBand,
+                $"Expected intact cell polygon to exclude quoin band ({dummySeg.UMin:F3}..{dummySeg.UMin + ConstructiveKitCatalog.CornerQuoinSpanM:F3}), got u={u:F3}");
         }
         Assert.True(catalog.TryGetConstructiveZoneData(451, tallQuoin.ZoneA, out var zData));
         Span<bool> segDecomp = stackalloc bool[zData.Segments.Length];
@@ -726,6 +843,8 @@ public sealed class ConstructiveGrammarTests
                     if (!hasOvr && prof.ProcWinCols == 0) continue;
                     ref readonly var candSeg = ref zData.Segments[si];
                     if (candSeg.UMax - candSeg.UMin < 4.5f) continue;
+                    // Test mixed window+solid WallCell coexistence on geometric-window (2m grid) OldTown bays
+                    if (!hasOvr) continue;
                     candSeg.GetCellRange(2f, 2f, out short minCu, out short maxCu, out short minCv, out short maxCv);
                     for (short cv = minCv; cv <= maxCv && !found; cv++)
                     {

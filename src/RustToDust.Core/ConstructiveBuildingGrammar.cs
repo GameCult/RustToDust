@@ -269,20 +269,33 @@ public static class ConstructiveKitCatalog
 
     /// <summary>
     /// Encodes shader tint class for fortress_breach_stone.gdshader INSTANCE_CUSTOM.w:
-    /// 0.00 = Valere FortressStone, 0.25 = OldTown Heritage Limestone/Sandstone/Crepis,
-    /// 0.50 = Concrete Slab/Lintel, 0.75 = Timber Shutter, 1.00 = Shattered Window Glass.
+    ///   0.00          = Valere FortressStone (dressed valere_albedo_tex + schist quarry)
+    ///   0.06 .. 0.312 = OldTown facade plaster/masonry matching exact Sion wall palette ID (0..28) via 0.06 + pal * 0.009
+    ///   0.35          = OldTown dressed limestone trim (window sill, lintel, corner quoins)
+    ///   0.50          = Concrete floor slab / reinforced concrete
+    ///   0.75          = Painted timber shutter
+    ///   1.00          = Shattered window glass
     /// </summary>
-    public static float GetShaderMaterialTintClass(CgaMaterialClass matClass, ConstructivePrimRole role)
+    public static float GetShaderMaterialTintClass(CgaMaterialClass matClass, ConstructivePrimRole role, int wallPaletteId = -1)
     {
         return role switch
         {
             ConstructivePrimRole.WindowGlass => 1.00f,
             ConstructivePrimRole.WindowShutter => 0.75f,
             ConstructivePrimRole.SlabPlateUpper or ConstructivePrimRole.SlabPlateLower or ConstructivePrimRole.SlabJoistRib => 0.50f,
-            ConstructivePrimRole.WindowLintel or ConstructivePrimRole.WindowSill => matClass == CgaMaterialClass.FortressStone ? 0.00f : 0.25f,
+            ConstructivePrimRole.WindowLintel or ConstructivePrimRole.WindowSill or
+            ConstructivePrimRole.CornerQuoinWingA or ConstructivePrimRole.CornerQuoinWingB =>
+                matClass == CgaMaterialClass.FortressStone ? 0.00f : 0.35f,
             _ => matClass == CgaMaterialClass.FortressStone ? 0.00f :
-                 matClass == CgaMaterialClass.Concrete ? 0.50f : 0.25f,
+                 (wallPaletteId >= 0 && wallPaletteId <= 28) ? EncodeOldTownFacadePaletteTint(wallPaletteId) :
+                 matClass == CgaMaterialClass.Concrete ? 0.50f : 0.35f,
         };
+    }
+
+    public static float EncodeOldTownFacadePaletteTint(int wallPaletteId)
+    {
+        int pal = Math.Clamp(wallPaletteId, 0, 28);
+        return 0.06f + pal * 0.009f;
     }
 
     public static int GetPrimitiveCountForKind(ConstructiveMemberKind kind) => kind switch
@@ -293,6 +306,80 @@ public static class ConstructiveKitCatalog
         ConstructiveMemberKind.FloorSlabQuadrant => FloorSlabQuadPrimitiveCount,
         _ => WallAssemblyRecipe.ExpectedPrimitiveCount,
     };
+}
+
+/// <summary>
+/// Single-authority cell grid for a WallBaySegment:
+/// - Procedural-window segments (!hasWinOverride &amp;&amp; ProcWinCols &gt; 0) align 1:1 with sion_building.gdshader
+///   columns (colW = spanU / ProcWinCols anchored at seg.UMin) and stories (StoryH = 3.1 m anchored at seg.YBot)
+///   so breaching a window replaces one exact shader column/story with ZERO sliced neighboring windows.
+/// - All other segments (FortressStone, solid masonry, geometric-window overrides) use standard 2.0 m x 2.0 m cells.
+/// </summary>
+public readonly record struct SegmentCellGrid(
+    float UOrigin,
+    float CellW,
+    float YOrigin,
+    float CellH,
+    bool IsProcWindowAligned)
+{
+    public const float ProceduralStoryHeightM = 3.1f;
+
+    public static SegmentCellGrid Default2m => new(0f, ConstructiveGeometryKernel.CellWidthM, 0f, ConstructiveGeometryKernel.CellHeightM, false);
+
+    public static SegmentCellGrid ForSegment(in WallBaySegment seg, in ConstructiveWallProfile profile, bool hasWinOverride)
+    {
+        float spanU = seg.UMax - seg.UMin;
+        float spanY = seg.YTop - seg.YBot;
+        if (!hasWinOverride && profile.ProcWinCols > 0 && spanU >= 1.6f && spanY >= 1.8f)
+        {
+            return new SegmentCellGrid(
+                UOrigin: seg.UMin,
+                CellW: spanU / profile.ProcWinCols,
+                YOrigin: seg.YBot,
+                CellH: ProceduralStoryHeightM,
+                IsProcWindowAligned: true);
+        }
+        return Default2m;
+    }
+
+    public void GetCellBoundsU(short cu, out float u0, out float u1)
+    {
+        u0 = UOrigin + cu * CellW;
+        u1 = u0 + CellW;
+    }
+
+    public void GetCellBoundsY(in WallBaySegment seg, short cv, out float y0, out float y1)
+    {
+        y0 = MathF.Max(YOrigin + cv * CellH, seg.YBot);
+        y1 = MathF.Min(YOrigin + (cv + 1) * CellH, seg.YTop);
+    }
+
+    public short UToCell(float u) => (short)MathF.Floor((u - UOrigin) / CellW);
+
+    public short YToCell(float y) => (short)MathF.Floor((y - YOrigin) / CellH);
+
+    public void GetCellRange(in WallBaySegment seg, out short minCu, out short maxCu, out short minCv, out short maxCv)
+    {
+        float uMinAll = MathF.Min(seg.UMin, seg.UMinInner);
+        float uMaxAll = MathF.Max(seg.UMax, seg.UMaxInner);
+        minCu = (short)MathF.Floor((uMinAll - UOrigin) / CellW);
+        maxCu = (short)MathF.Floor((uMaxAll - UOrigin - 1e-4f) / CellW);
+        minCv = (short)MathF.Floor((seg.YBot - YOrigin) / CellH);
+        maxCv = (short)MathF.Floor((seg.YTop - YOrigin - 1e-4f) / CellH);
+    }
+
+    public bool OverlapsCell(in WallBaySegment seg, short cu, short cv)
+    {
+        GetCellBoundsU(cu, out float cu0, out float cu1);
+        GetCellBoundsY(in seg, cv, out float cy0, out float cy1);
+        if (cy1 - cy0 < 0.02f)
+        {
+            return false;
+        }
+        float uMinAll = MathF.Min(seg.UMin, seg.UMinInner);
+        float uMaxAll = MathF.Max(seg.UMax, seg.UMaxInner);
+        return cu1 > uMinAll + 0.02f && cu0 < uMaxAll - 0.02f;
+    }
 }
 
 /// <summary>
@@ -475,8 +562,9 @@ public static class ConstructiveGeometryKernel
     }
 
     /// <summary>
-    /// Checks whether a 2m x 2m grid cell (cellU, cellV) on <paramref name="seg"/> overlaps a
+    /// Checks whether a grid cell (cellU, cellV) on <paramref name="seg"/> overlaps a
     /// geometric or procedural window aperture, returning the clipped window spec for FramedWindowUnit.
+    /// Automatically uses column/story-aligned bounds for procedural-window segments (ProcWinCols &gt; 0).
     /// </summary>
     public static bool TryGetWindowApertureForCell(
         in WallBaySegment seg,
@@ -490,23 +578,42 @@ public static class ConstructiveGeometryKernel
         out WindowApertureSpec cellAperture,
         float terrainGroundY = float.NaN)
     {
+        var grid = SegmentCellGrid.ForSegment(in seg, in profile, hasWinOverride);
+        if (!grid.IsProcWindowAligned)
+        {
+            grid = new SegmentCellGrid(0f, cw, 0f, ch, false);
+        }
+        return TryGetWindowApertureForCell(in seg, in profile, hasWinOverride, in winOverride, in grid, cellU, cellV, out cellAperture, terrainGroundY);
+    }
+
+    public static bool TryGetWindowApertureForCell(
+        in WallBaySegment seg,
+        in ConstructiveWallProfile profile,
+        bool hasWinOverride,
+        in ConstructiveWinOverride winOverride,
+        in SegmentCellGrid grid,
+        short cellU,
+        short cellV,
+        out WindowApertureSpec cellAperture,
+        float terrainGroundY = float.NaN)
+    {
         cellAperture = default;
         if (!hasWinOverride && profile.ProcWinCols == 0)
         {
             return false;
         }
 
-        Span<WindowApertureSpec> specs = stackalloc WindowApertureSpec[32];
+        Span<WindowApertureSpec> specs = stackalloc WindowApertureSpec[48];
         int n = GetWindowAperturesForSegment(in seg, in profile, hasWinOverride, in winOverride, specs, terrainGroundY);
         if (n == 0)
         {
             return false;
         }
 
-        float cu0 = MathF.Max(cellU * cw, MathF.Min(seg.UMin, seg.UMinInner));
-        float cu1 = MathF.Min((cellU + 1) * cw, MathF.Max(seg.UMax, seg.UMaxInner));
-        float cy0 = MathF.Max(cellV * ch, seg.YBot);
-        float cy1 = MathF.Min((cellV + 1) * ch, seg.YTop);
+        grid.GetCellBoundsU(cellU, out float rawU0, out float rawU1);
+        grid.GetCellBoundsY(in seg, cellV, out float cy0, out float cy1);
+        float cu0 = MathF.Max(rawU0, MathF.Min(seg.UMin, seg.UMinInner));
+        float cu1 = MathF.Min(rawU1, MathF.Max(seg.UMax, seg.UMaxInner));
 
         float bestArea = 0f;
         int bestIdx = -1;
@@ -537,8 +644,8 @@ public static class ConstructiveGeometryKernel
     /// Builds deterministic FramedWindowUnit local primitives (48 slots <= 84 -> 11 B MissingMask11):
     ///   0..3   Sill blocks
     ///   4..9   Sub-sill masonry apron
-    ///   10..17 Left jamb (4 vertical courses x outer/inner)
-    ///   18..25 Right jamb (4 vertical courses x outer/inner)
+    ///   10..17 Left jamb (4 vertical courses x outer/inner, sealing sillY0..lintelY1 with zero side slits)
+    ///   18..25 Right jamb (4 vertical courses x outer/inner, sealing sillY0..lintelY1 with zero side slits)
     ///   26..29 Load-bearing lintel (2 outer + 2 inner spanning [wu0-0.14..wu1+0.14])
     ///   30..37 Upper spandrel courses above lintel
     ///   38..43 Glazing panes (2x3 glass panes recessed at [-0.205..-0.155])
@@ -551,14 +658,21 @@ public static class ConstructiveGeometryKernel
         short cellV,
         float cw,
         float ch,
+        Span<ConstructiveLocalBox> outBoxes) =>
+        BuildFramedWindowLocalBoxes(in seg, in win, new SegmentCellGrid(0f, cw, 0f, ch, false), cellU, cellV, outBoxes);
+
+    public static int BuildFramedWindowLocalBoxes(
+        in WallBaySegment seg,
+        in WindowApertureSpec win,
+        in SegmentCellGrid grid,
+        short cellU,
+        short cellV,
         Span<ConstructiveLocalBox> outBoxes)
     {
         float negT = -seg.WallThicknessM;
         float midD = -0.5f * seg.WallThicknessM;
-        float cellU0 = cellU * cw;
-        float cellU1 = cellU0 + cw;
-        float cellY0 = MathF.Max(cellV * ch, seg.YBot);
-        float cellY1 = MathF.Min((cellV + 1) * ch, seg.YTop);
+        grid.GetCellBoundsU(cellU, out float cellU0, out float cellU1);
+        grid.GetCellBoundsY(in seg, cellV, out float cellY0, out float cellY1);
         seg.GetURangeAtDepth(midD, out float segULo, out float segUHi);
         float uLo = MathF.Max(cellU0, segULo);
         float uHi = MathF.Min(cellU1, segUHi);
@@ -622,12 +736,12 @@ public static class ConstructiveGeometryKernel
                 : new ConstructiveLocalBox((byte)(4 + i), ConstructivePrimRole.WallStone, 0, 0, 0, 0, 0, 0);
         }
 
-        // 10..17: Left Jamb (4 vertical courses x 2 depth)
+        // 10..17: Left Jamb (4 vertical courses x 2 depth; c=0 extends down to sillY0, c=3 extends up to lintelY1 so zero side slits!)
         float jambH = (wy1 - wy0) * 0.25f;
         for (int c = 0; c < 4; c++)
         {
-            float cyA = wy0 + c * jambH;
-            float cyB = cyA + jambH;
+            float cyA = c == 0 ? sillY0 : wy0 + c * jambH;
+            float cyB = c == 3 ? lintelY1 : wy0 + (c + 1) * jambH;
             outBoxes[10 + c * 2] = new ConstructiveLocalBox(
                 (byte)(10 + c * 2), ConstructivePrimRole.WindowLeftJamb,
                 uLo, wu0, cyA, cyB, midD, 0f);
@@ -636,11 +750,11 @@ public static class ConstructiveGeometryKernel
                 uLo, wu0, cyA, cyB, negT, midD);
         }
 
-        // 18..25: Right Jamb (4 vertical courses x 2 depth)
+        // 18..25: Right Jamb (4 vertical courses x 2 depth; c=0 extends down to sillY0, c=3 extends up to lintelY1)
         for (int c = 0; c < 4; c++)
         {
-            float cyA = wy0 + c * jambH;
-            float cyB = cyA + jambH;
+            float cyA = c == 0 ? sillY0 : wy0 + c * jambH;
+            float cyB = c == 3 ? lintelY1 : wy0 + (c + 1) * jambH;
             outBoxes[18 + c * 2] = new ConstructiveLocalBox(
                 (byte)(18 + c * 2), ConstructivePrimRole.WindowRightJamb,
                 wu1, uHi, cyA, cyB, midD, 0f);
@@ -793,8 +907,9 @@ public static class ConstructiveGeometryKernel
     }
 
     /// <summary>
-    /// Clips a segment-local primitive U interval [u0, u1] against active CornerQuoinColumn spans
-    /// at the segment's UMin / UMax ends to enforce single-authority geometry ownership at corners.
+    /// Clips a segment-local primitive U interval [u0, u1] against ONLY the physical CornerQuoinColumn
+    /// exclusion bands [UMin .. UMin + 0.62 m] and [UMax - 0.62 m .. UMax], preserving overhanging
+    /// inner miter wedges (u &lt; UMin or u &gt; UMax) intact without amputation.
     /// </summary>
     public static bool TryClipUAgainstActiveQuoins(
         in WallBaySegment seg,
@@ -805,15 +920,118 @@ public static class ConstructiveGeometryKernel
     {
         if (quoinMinActive)
         {
-            float minExcl = seg.UMin + ConstructiveKitCatalog.CornerQuoinSpanM;
-            if (u0 < minExcl) u0 = minExcl;
+            float qLo = seg.UMin;
+            float qHi = seg.UMin + ConstructiveKitCatalog.CornerQuoinSpanM;
+            if (u1 > qLo && u0 < qHi)
+            {
+                if (u0 < qLo && u1 <= qHi)
+                {
+                    // Keep overhanging inner miter wedge [u0 .. UMin]
+                    u1 = qLo;
+                }
+                else if (u0 >= qLo)
+                {
+                    u0 = MathF.Max(u0, qHi);
+                }
+                else
+                {
+                    // Box spans across the entire quoin band: keep larger surviving side
+                    if ((qLo - u0) >= (u1 - qHi)) u1 = qLo;
+                    else u0 = qHi;
+                }
+            }
         }
         if (quoinMaxActive)
         {
-            float maxExcl = seg.UMax - ConstructiveKitCatalog.CornerQuoinSpanM;
-            if (u1 > maxExcl) u1 = maxExcl;
+            float qLo = seg.UMax - ConstructiveKitCatalog.CornerQuoinSpanM;
+            float qHi = seg.UMax;
+            if (u1 > qLo && u0 < qHi)
+            {
+                if (u1 > qHi && u0 >= qLo)
+                {
+                    // Keep overhanging inner miter wedge [UMax .. u1]
+                    u0 = qHi;
+                }
+                else if (u1 <= qHi)
+                {
+                    u1 = MathF.Min(u1, qLo);
+                }
+                else
+                {
+                    if ((u1 - qHi) >= (qLo - u0)) u0 = qHi;
+                    else u1 = qLo;
+                }
+            }
         }
         return (u1 - u0) >= 0.04f;
+    }
+
+    /// <summary>
+    /// Exact 1D interval subtraction: [cellU0, cellU1] \ (active quoin bands [UMin, UMin+0.62] U [UMax-0.62, UMax]).
+    /// Yields 0, 1, or 2 disjoint surviving U intervals so overhanging inner miter wedges (UMinInner &lt; UMin or
+    /// UMaxInner &gt; UMax) are NEVER amputated when an outer corner quoin decomposes.
+    /// </summary>
+    public static int GetIntactCellUIntervals(
+        in WallBaySegment seg,
+        float cellU0,
+        float cellU1,
+        bool quoinMinActive,
+        bool quoinMaxActive,
+        out Vector2 interval0,
+        out Vector2 interval1)
+    {
+        interval0 = default;
+        interval1 = default;
+        if (cellU1 <= cellU0 + 1e-4f)
+        {
+            return 0;
+        }
+
+        Span<Vector2> cur = stackalloc Vector2[4];
+        Span<Vector2> next = stackalloc Vector2[4];
+        cur[0] = new Vector2(cellU0, cellU1);
+        int count = 1;
+
+        static int SubtractBand(ReadOnlySpan<Vector2> src, int srcCnt, float bLo, float bHi, Span<Vector2> dst)
+        {
+            int n = 0;
+            for (int i = 0; i < srcCnt; i++)
+            {
+                float a = src[i].X;
+                float b = src[i].Y;
+                if (b <= bLo + 1e-4f || a >= bHi - 1e-4f)
+                {
+                    if (n < dst.Length) dst[n++] = new Vector2(a, b);
+                }
+                else
+                {
+                    if (bLo - a > 1e-4f && n < dst.Length)
+                    {
+                        dst[n++] = new Vector2(a, bLo);
+                    }
+                    if (b - bHi > 1e-4f && n < dst.Length)
+                    {
+                        dst[n++] = new Vector2(bHi, b);
+                    }
+                }
+            }
+            return n;
+        }
+
+        if (quoinMinActive)
+        {
+            count = SubtractBand(cur, count, seg.UMin, seg.UMin + ConstructiveKitCatalog.CornerQuoinSpanM, next);
+            next.Slice(0, count).CopyTo(cur);
+        }
+        if (quoinMaxActive && count > 0)
+        {
+            count = SubtractBand(cur, count, seg.UMax - ConstructiveKitCatalog.CornerQuoinSpanM, seg.UMax, next);
+            next.Slice(0, count).CopyTo(cur);
+        }
+
+        if (count >= 1) interval0 = cur[0];
+        if (count >= 2) interval1 = cur[1];
+        return Math.Min(count, 2);
     }
 
     public static void GetFloorSlabQuadBounds(
@@ -1039,24 +1257,32 @@ public static class ConstructiveGeometryKernel
         bool quoinMinActive = false,
         bool quoinMaxActive = false)
     {
-        if (seg.WallThicknessM < 0.02f || seg.UMax <= seg.UMin + 1e-4f || seg.UMaxInner <= seg.UMinInner + 1e-4f)
+        float cellU0 = cu * cw;
+        float cellU1 = cellU0 + cw;
+        int nInt = GetIntactCellUIntervals(in seg, cellU0, cellU1, quoinMinActive, quoinMaxActive, out Vector2 i0, out Vector2 i1);
+        if (nInt == 0)
         {
             return 0;
         }
+        if (nInt == 1)
+        {
+            return TryGetIntactCellCrossSectionForUInterval(in seg, i0.X, i0.Y, outPolyUD);
+        }
+        // Single-polygon legacy callers get the wider piece; multi-piece callers iterate GetIntactCellUIntervals + ForUInterval directly
+        Vector2 pick = (i0.Y - i0.X) >= (i1.Y - i1.X) ? i0 : i1;
+        int cnt = TryGetIntactCellCrossSectionForUInterval(in seg, pick.X, pick.Y, outPolyUD);
+        if (cnt >= 3) return cnt;
+        Vector2 alt = (i0.Y - i0.X) >= (i1.Y - i1.X) ? i1 : i0;
+        return TryGetIntactCellCrossSectionForUInterval(in seg, alt.X, alt.Y, outPolyUD);
+    }
 
-        float cellU0 = cu * cw;
-        float cellU1 = cellU0 + cw;
-        if (quoinMinActive)
-        {
-            float minExcl = seg.UMin + ConstructiveKitCatalog.CornerQuoinSpanM;
-            if (cellU0 < minExcl) cellU0 = minExcl;
-        }
-        if (quoinMaxActive)
-        {
-            float maxExcl = seg.UMax - ConstructiveKitCatalog.CornerQuoinSpanM;
-            if (cellU1 > maxExcl) cellU1 = maxExcl;
-        }
-        if (cellU1 <= cellU0 + 1e-4f)
+    public static int TryGetIntactCellCrossSectionForUInterval(
+        in WallBaySegment seg,
+        float cellU0,
+        float cellU1,
+        Span<Vector2> outPolyUD)
+    {
+        if (seg.WallThicknessM < 0.02f || seg.UMax <= seg.UMin + 1e-4f || seg.UMaxInner <= seg.UMinInner + 1e-4f || cellU1 <= cellU0 + 1e-4f)
         {
             return 0;
         }
