@@ -532,6 +532,7 @@ namespace RustToDust.Core
         [Key(2)] public float ImpactX { get; set; }
         [Key(3)] public float ImpactY { get; set; }
         [Key(4)] public float ImpactZ { get; set; }
+        [Key(5)] public bool IsCrackOnly { get; set; }
     }
 
     [MessagePackObject]

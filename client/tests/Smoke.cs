@@ -2492,6 +2492,46 @@ public partial class Smoke : Node
         int visibleTrees = _main.Foliage.VisibleLod0Count + _main.Foliage.VisibleLod1Count +
                            _main.Foliage.VisibleLod2Count + _main.Foliage.VisibleImpostorCount;
         Check(visibleTrees > 0, $"Expected > 0 visible Sion trees, got {visibleTrees}");
+        Check(_main.Foliage.TryGetToppleVisual((byte)SionTreeSpecies.PinusSylvestris, 2, out var copseToppleMesh, out _, out _, out float copseCanonH, out int copseVar) &&
+              copseVar == 2 && copseCanonH >= 10f && copseToppleMesh.GetSurfaceCount() >= 2,
+            "Expected FoliageRenderer.TryGetToppleVisual to expose multi-surface Variant=2 copse Intact_LOD1 mesh");
+        if (sionState.SionTrees is { } sTrees)
+        {
+            Vector3 cPos = _main.Camera.GlobalPosition;
+            SionTreePlacement? nearCopse = null;
+            for (int ti = 0; ti < sTrees.Catalog.Count; ti++)
+            {
+                var cand = sTrees.Catalog.Trees[ti];
+                float dx = cand.X - cPos.X;
+                float dz = cand.Z - cPos.Z;
+                if (cand.Variant == 2 && dx * dx + dz * dz <= 240f * 240f)
+                {
+                    nearCopse = cand;
+                    break;
+                }
+            }
+            if (nearCopse is { } nc)
+            {
+                _main.Arena.ConsumeEvents(
+                    _main.Session,
+                    new ISimEvent[]
+                    {
+                        new TreeStateEvent
+                        {
+                            TreeId = nc.TreeId,
+                            State = (byte)SionTreeState.Snapped,
+                            ImpactX = nc.X - 3f,
+                            ImpactY = nc.Y + 1f,
+                            ImpactZ = nc.Z
+                        }
+                    },
+                    Array.Empty<FootstepPulse>(),
+                    1f / 60f,
+                    _main.SampleCurrentMapGroundTint);
+                Check(_main.Arena.ActiveFallingTreeCount >= 1,
+                    $"Expected ArenaRenderer.ActiveFallingTreeCount >= 1 after snapped copse TreeStateEvent, got {_main.Arena.ActiveFallingTreeCount}");
+            }
+        }
 
         var cam = _main.GetViewport().GetCamera3D();
         Check(cam is not null && cam.Far >= 24000f && cam.Near >= 0.50f, $"Expected Camera3D.Far >= 24000m and Near >= 0.50m on Sion, got Far={cam?.Far ?? 0f} Near={cam?.Near ?? 0f}");

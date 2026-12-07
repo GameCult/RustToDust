@@ -240,57 +240,240 @@ namespace RustToDust.Tests
         }
 
         [Fact]
-        public void SionTreeDestruction_HeavyWalkerTramplesThinTreesButNotThickOrMonumental()
+        public void SionTreeDestruction_SlowBrushHoldsAndDeflectsWhileChargingBastionSnapsAndClearsCollider()
+        {
+            var sion = SionMapLoader.Load();
+            SionTreePlacement mature035 = default;
+            bool found035 = false;
+            foreach (var t in sion.Trees.Trees)
+            {
+                if (!t.IsMonumental && t.TrunkRadiusM >= 0.34f && t.TrunkRadiusM <= 0.36f)
+                {
+                    mature035 = t;
+                    found035 = true;
+                    break;
+                }
+            }
+            Assert.True(found035, "Expected a mature ~0.35m non-monumental tree in Sion catalog");
+
+            // 1. Slow brush (Bastion at 2.0 m/s against r = 0.35m mature tree) MUST hold and NOT snap immediately
+            var brushTrees = new SionTreeDestructionState(sion.Trees);
+            var brushEvents = new List<TreeStateEvent>();
+            var slowRes = brushTrees.ApplyWalkerTrample(
+                mature035.X - 2.0f, mature035.Z,
+                walkerRadius: 2.4f, massKg: Catalog.Bastion.MassKg,
+                velX: 2.0f, velZ: 0f, dt: 1f / 60f,
+                outEvents: brushEvents, simTimeSeconds: 1.0);
+            Assert.Equal(0, slowRes.SnappedCount);
+            Assert.Equal(1.0f, slowRes.SpeedRetention);
+            Assert.Equal(SionTreeState.Intact, brushTrees.GetState(mature035.TreeId));
+
+            // 2. Charging Bastion (>= 3,500 kg at 9 m/s) against r = 0.35m & r = 0.50m trees snaps in 1 charge
+            // with speed retention in [0.75, 0.90] and clears Snapped tree from BuildTileTrunkCollisionMesh
+            var synthTrees = new SionTreeCatalog(new[]
+            {
+                new SionTreePlacement(0, 8, 8, 10f, 0f, 10f, 0f, 15f, 0.35f, SionTreeSpecies.QuercusPubescens, 0),
+                new SionTreePlacement(1, 8, 8, 60f, 0f, 10f, 0f, 18f, 0.50f, SionTreeSpecies.QuercusPubescens, 0),
+            });
+            var chargeState = new SionTreeDestructionState(synthTrees);
+            var verts = new List<Vector3>();
+            var indices = new List<int>();
+            Assert.True(chargeState.BuildTileTrunkCollisionMesh(8, 8, verts, indices));
+            int preTris = indices.Count;
+
+            var ev035 = new List<TreeStateEvent>();
+            var res035 = chargeState.ApplyWalkerTrample(
+                worldX: 8.5f, worldZ: 10f, walkerRadius: 2.4f, massKg: 3_500f,
+                velX: 9.0f, velZ: 0f, dt: 1f / 60f, outEvents: ev035);
+            Assert.Equal(1, res035.SnappedCount);
+            Assert.InRange(res035.SpeedRetention, 0.75f, 0.90f);
+            Assert.Equal(SionTreeState.Snapped, chargeState.GetState(0));
+            Assert.Single(ev035);
+            Assert.False(ev035[0].IsCrackOnly);
+            Assert.True(ev035[0].ImpactX < 10f, "Expected away-from-mech impact origin on -X side for +X charge");
+
+            var ev050 = new List<TreeStateEvent>();
+            var res050 = chargeState.ApplyWalkerTrample(
+                worldX: 58.5f, worldZ: 10f, walkerRadius: 2.4f, massKg: 3_500f,
+                velX: 9.0f, velZ: 0f, dt: 1f / 60f, outEvents: ev050);
+            Assert.Equal(1, res050.SnappedCount);
+            Assert.InRange(res050.SpeedRetention, 0.75f, 0.90f);
+            Assert.Equal(SionTreeState.Snapped, chargeState.GetState(1));
+
+            // Both trunks snapped -> BuildTileTrunkCollisionMesh clears them completely
+            Assert.False(chargeState.BuildTileTrunkCollisionMesh(8, 8, verts, indices));
+            Assert.Empty(indices);
+            Assert.True(preTris > 0);
+        }
+
+        [Fact]
+        public void SionTreeDestruction_ArenaSessionPreCollisionSweep_ChargingBastionPlowsCleanlyThroughMatureTree()
         {
             using var session = new ArenaSession(seed: 42, mapKind: ArenaMapKind.Sion, slot0Human: true);
             var sion = session.State.SionMap!;
             var trees = session.State.SionTrees!;
 
-            Assert.True(Catalog.Raptor.MassKg < SionTreeDestructionState.HeavyWalkerMinMassKg,
-                $"Expected Raptor ({Catalog.Raptor.MassKg}kg) < HeavyWalkerMinMassKg");
-            Assert.True(Catalog.Bastion.MassKg >= SionTreeDestructionState.HeavyWalkerMinMassKg,
-                $"Expected Bastion ({Catalog.Bastion.MassKg}kg) >= HeavyWalkerMinMassKg");
-
-            SionTreePlacement thin = default;
-            SionTreePlacement thick = default;
-            bool foundThin = false, foundThick = false;
+            // Find an isolated mature tree (r = 0.32..0.42m) on gentle terrain clear of buildings and other solid trees
+            SionTreePlacement target = default;
+            bool found = false;
             foreach (var t in sion.Trees.Trees)
             {
-                if (!foundThin && t.TrunkRadiusM >= 0.12f && t.TrunkRadiusM < SionTreeDestructionState.WalkerTrampleMaxTrunkRadiusM &&
-                    !sion.IsInsideAnyBuildingXz(t.X, t.Z, 4.0f))
+                if (t.IsMonumental || t.TrunkRadiusM < 0.32f || t.TrunkRadiusM > 0.42f) continue;
+                if (sion.IsInsideAnyBuildingXz(t.X, t.Z, 16f)) continue;
+                var (_, ny, _) = session.State.Terrain.SampleNormal(t.X, t.Z);
+                if (ny < 0.96f) continue;
+                var (_, nyStart, _) = session.State.Terrain.SampleNormal(t.X, t.Z - 24f);
+                if (nyStart < 0.96f || sion.IsInsideAnyBuildingXz(t.X, t.Z - 24f, 10f)) continue;
+
+                // Ensure no other solid tree blocks the 24m runway along -Z -> +Z
+                bool pathClear = true;
+                foreach (var other in sion.Trees.Trees)
                 {
-                    thin = t;
-                    foundThin = true;
+                    if (other.TreeId == t.TreeId || other.TrunkRadiusM < SionTreeDestructionState.MinColliderTrunkRadiusM) continue;
+                    if (MathF.Abs(other.X - t.X) < 5.5f && other.Z >= t.Z - 28f && other.Z <= t.Z + 8f)
+                    {
+                        pathClear = false;
+                        break;
+                    }
                 }
-                if (!foundThick && t.TrunkRadiusM >= 0.45f &&
-                    !sion.IsInsideAnyBuildingXz(t.X, t.Z, 4.0f))
-                {
-                    thick = t;
-                    foundThick = true;
-                }
-                if (foundThin && foundThick) break;
+                if (!pathClear) continue;
+                target = t;
+                found = true;
+                break;
             }
-            Assert.True(foundThin && foundThick);
+            Assert.True(found, "Expected an isolated mature tree with clear flat runway");
 
-            // Light walker (Raptor < HeavyWalkerMinMassKg) placed overlapping thin tree must NOT trample it
-            session.SetContenderPose(0, thin.X, thin.Z, 0f);
-            session.State.SpawnChassisDrop(thin.X, thin.Z, Catalog.Raptor);
-            Assert.True(session.TrySwapNearbyChassis(0), "Expected swap to Raptor near thin tree");
-            session.SetContenderPose(0, thin.X, thin.Z, 0f);
-            session.Step();
-            Assert.Equal(SionTreeState.Intact, trees.GetState(thin.TreeId));
+            session.SetContenderPose(0, target.X, target.Z - 24f, 0f);
+            session.State.SpawnChassisDrop(target.X, target.Z - 24f, Catalog.Bastion);
+            Assert.True(session.TrySwapNearbyChassis(0), "Expected swap to Bastion");
+            session.SetContenderPose(0, target.X, target.Z - 24f, 0f);
+            session.TileSync.EnsureTreeTileResident(session.World, trees, target.Tx, target.Tz);
 
-            // Heavy walker (Bastion >= HeavyWalkerMinMassKg) trampling same thin (< 0.30m) tree snaps it cleanly
-            session.State.SpawnChassisDrop(thin.X, thin.Z, Catalog.Bastion);
-            Assert.True(session.TrySwapNearbyChassis(0), "Expected swap to Bastion near thin tree");
-            session.SetContenderPose(0, thin.X, thin.Z, 0f);
-            session.Step();
-            Assert.Equal(SionTreeState.Snapped, trees.GetState(thin.TreeId));
+            var player = session.State.Contenders[0];
+            session.SetHumanInput(0, new PlayerInput(
+                Throttle: 1f, Steer: 0f,
+                AimWorldX: target.X, AimWorldZ: target.Z + 40f,
+                Fire: false, InteractPickup: false, Brake: false));
 
-            // Heavy walker overlapping thick (>= 0.30m) tree must NOT trample it
-            session.SetContenderPose(0, thick.X, thick.Z, 0f);
-            session.Step();
-            Assert.Equal(SionTreeState.Intact, trees.GetState(thick.TreeId));
+            float speedAtSnap = 0f;
+            float speedAfterSnap = 0f;
+            for (int step = 0; step < 300; step++)
+            {
+                bool wasSnapped = trees.GetState(target.TreeId) == SionTreeState.Snapped;
+                float prevSpeed = player.Speed;
+                session.Step();
+                if (!wasSnapped && trees.GetState(target.TreeId) == SionTreeState.Snapped)
+                {
+                    speedAtSnap = prevSpeed;
+                    speedAfterSnap = player.Speed;
+                }
+                if (player.Z > target.Z + 3.5f && trees.GetState(target.TreeId) == SionTreeState.Snapped)
+                {
+                    break;
+                }
+            }
+
+            Assert.Equal(SionTreeState.Snapped, trees.GetState(target.TreeId));
+            Assert.True(speedAtSnap >= 6.0f, $"Expected Bastion charging speed >= 6.0 m/s at snap, got {speedAtSnap:F2}");
+            Assert.True(speedAfterSnap >= speedAtSnap * 0.70f,
+                $"Expected Bastion to retain momentum through snap without dead-stopping (before={speedAtSnap:F2}, after={speedAfterSnap:F2})");
+            Assert.True(player.Z > target.Z + 1.0f,
+                $"Expected Bastion to plow cleanly past snapped tree Z={target.Z:F1}, ended at Z={player.Z:F1}");
+        }
+
+        [Fact]
+        public void SionTreeDestruction_LightScoutSnapsSaplingsAndCracksThickOakToFinishWithSecondRamOrFire()
+        {
+            var synth = new SionTreeCatalog(new[]
+            {
+                new SionTreePlacement(0, 8, 8, 10f, 0f, 10f, 0f, 9f, 0.24f, SionTreeSpecies.BetulaPendula, 0),
+                new SionTreePlacement(1, 8, 8, 40f, 0f, 10f, 0f, 16f, 0.45f, SionTreeSpecies.QuercusPubescens, 0),
+                new SionTreePlacement(2, 8, 8, 70f, 0f, 10f, 0f, 16f, 0.45f, SionTreeSpecies.QuercusPubescens, 0),
+            });
+            var trees = new SionTreeDestructionState(synth);
+
+            // Light scout (1,400 kg at 12 m/s): snaps slender r = 0.24m sapling cleanly
+            var sapRes = trees.ApplyWalkerTrample(8.5f, 10f, walkerRadius: 1.5f, massKg: 1_400f, velX: 12f, velZ: 0f);
+            Assert.Equal(1, sapRes.SnappedCount);
+            Assert.InRange(sapRes.SpeedRetention, 0.75f, 0.90f);
+            Assert.Equal(SionTreeState.Snapped, trees.GetState(0));
+
+            // Light scout (1,400 kg at 12 m/s) against thick r = 0.45m oak: does NOT one-shot, DOES crack _treeDamage
+            var oakEvents = new List<TreeStateEvent>();
+            var oakRes1 = trees.ApplyWalkerTrample(
+                38.5f, 10f, walkerRadius: 1.5f, massKg: 1_400f, velX: 12f, velZ: 0f,
+                outEvents: oakEvents, simTimeSeconds: 1.0);
+            Assert.Equal(0, oakRes1.SnappedCount);
+            Assert.Equal(1, oakRes1.CrackedCount);
+            Assert.Equal(1.0f, oakRes1.SpeedRetention);
+            Assert.Equal(SionTreeState.Intact, trees.GetState(1));
+            Assert.True(trees.GetTreeDamage(1) > 0f, "Expected meaningful momentum to accumulate into _treeDamage");
+            Assert.Single(oakEvents);
+            Assert.True(oakEvents[0].IsCrackOnly);
+
+            // Second ram after cooldown finishes snapping the cracked oak
+            var oakRes2 = trees.ApplyWalkerTrample(
+                38.5f, 10f, walkerRadius: 1.5f, massKg: 1_400f, velX: 12f, velZ: 0f,
+                simTimeSeconds: 2.0);
+            Assert.Equal(1, oakRes2.SnappedCount);
+            Assert.Equal(SionTreeState.Snapped, trees.GetState(1));
+
+            // Also verify stray shell / blast finishes a ram-cracked oak
+            var crackRes = trees.ApplyWalkerTrample(
+                68.5f, 10f, walkerRadius: 1.5f, massKg: 1_400f, velX: 12f, velZ: 0f,
+                simTimeSeconds: 1.0);
+            Assert.Equal(0, crackRes.SnappedCount);
+            Assert.Equal(1, crackRes.CrackedCount);
+            Assert.True(trees.GetTreeDamage(2) > 0f);
+
+            // Single moderate shell (45 damage < 116 snap threshold on its own) finishes the already-cracked oak!
+            trees.ApplyBlast(new Vector3(70f, 1.0f, 10f), splashRadius: 2.5f, blastDamage: 45f);
+            Assert.Equal(SionTreeState.Snapped, trees.GetState(2));
+        }
+
+        [Fact]
+        public void SionTreeDestruction_MonumentalAndHugeTrunksResistChargingBastion()
+        {
+            var sion = SionMapLoader.Load();
+            var catalogTrees = new List<SionTreePlacement>();
+            SionTreePlacement? realSequoia = null;
+            foreach (var t in sion.Trees.Trees)
+            {
+                if (t.IsMonumental)
+                {
+                    realSequoia = t;
+                    break;
+                }
+            }
+            Assert.NotNull(realSequoia);
+
+            // Test real Sion monumental tree + synthetic r = 0.75m heritage oak
+            var synth = new SionTreeCatalog(new[]
+            {
+                realSequoia!.Value with { TreeId = 0, Tx = 8, Tz = 8, X = 10f, Y = 0f, Z = 10f },
+                new SionTreePlacement(1, 8, 8, 40f, 0f, 10f, 0f, 24f, 0.75f, SionTreeSpecies.QuercusPubescens, 0),
+            });
+            var trees = new SionTreeDestructionState(synth);
+            var evs = new List<TreeStateEvent>();
+
+            var resSeq = trees.ApplyWalkerTrample(8.5f, 10f, walkerRadius: 2.6f, massKg: Catalog.Bastion.MassKg, velX: 18f, velZ: 0f, outEvents: evs);
+            var resHuge = trees.ApplyWalkerTrample(38.5f, 10f, walkerRadius: 2.6f, massKg: Catalog.Bastion.MassKg, velX: 18f, velZ: 0f, outEvents: evs);
+
+            Assert.Equal(0, resSeq.SnappedCount);
+            Assert.Equal(0, resSeq.CrackedCount);
+            Assert.Equal(1.0f, resSeq.SpeedRetention);
+            Assert.Equal(0, resHuge.SnappedCount);
+            Assert.Equal(0, resHuge.CrackedCount);
+            Assert.Equal(1.0f, resHuge.SpeedRetention);
+            Assert.Empty(evs);
+            Assert.Equal(SionTreeState.Intact, trees.GetState(0));
+            Assert.Equal(SionTreeState.Intact, trees.GetState(1));
+
+            // Heavy ordnance still destroys them
+            trees.ApplyBlast(new Vector3(10f, 1.0f, 10f), splashRadius: 8f, blastDamage: 400f);
+            trees.ApplyBlast(new Vector3(40f, 1.0f, 10f), splashRadius: 8f, blastDamage: 400f);
+            Assert.Equal(SionTreeState.Snapped, trees.GetState(0));
+            Assert.Equal(SionTreeState.Snapped, trees.GetState(1));
         }
 
         [Fact]

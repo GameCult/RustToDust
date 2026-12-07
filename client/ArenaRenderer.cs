@@ -59,6 +59,29 @@ public partial class ArenaRenderer : Node3D
         public float Lifetime;
     }
 
+    private struct FallingTreeEntry
+    {
+        public MeshInstance3D MeshInstance;
+        public Basis BaseBasis;
+        public Vector3 BasePos;
+        public Vector3 FallAxis;
+        public Vector3 FallDir;
+        public float TreeHeightM;
+        public float TrunkRadiusM;
+        public float Age;
+        public bool Active;
+        public bool ThumpEmitted;
+    }
+
+    private const int MaxFallingTrees = 24;
+    private const float TreeFallDuration = 1.15f;
+    private const float TreeBounceDuration = 0.23f;
+    private const float TreeHoldDuration = 2.00f;
+    private const float TreeSinkDuration = 1.00f;
+    private const float TreeTotalToppleDuration = TreeFallDuration + TreeBounceDuration + TreeHoldDuration + TreeSinkDuration;
+    private static readonly float TreeMaxFallAngleRad = Mathf.DegToRad(86f);
+    private static readonly float TreeBounceAngleRad = Mathf.DegToRad(4.5f);
+
     private const int MaxVfxBeams = 512;
     private const int MaxVfxSpheres = 64;
     private const int MaxVfxRings = 128;
@@ -110,7 +133,9 @@ public partial class ArenaRenderer : Node3D
 
     private ShaderMaterial _safeRingMat = null!;
     private StandardMaterial3D _coverMat = null!;
-    private ArrayMesh? _fallingLogMesh;
+    private FoliageRenderer? _foliage;
+    private Node3D _fallingTreesGroup = null!;
+    private readonly FallingTreeEntry[] _fallingTrees = new FallingTreeEntry[MaxFallingTrees];
     private ArrayMesh? _debrisStoneMesh;
     private ArrayMesh? _debrisBrickMesh;
     private ArrayMesh? _debrisSlateMesh;
@@ -138,6 +163,20 @@ public partial class ArenaRenderer : Node3D
 
     internal int ActiveDropVisualCount => _dropVisuals.Count;
     internal int TransientVfxCount => _transientVfx.Count;
+    internal int ActiveFallingTreeCount
+    {
+        get
+        {
+            int count = 0;
+            for (int i = 0; i < _fallingTrees.Length; i++)
+            {
+                if (_fallingTrees[i].Active) count++;
+            }
+            return count;
+        }
+    }
+
+    public void BindFoliageRenderer(FoliageRenderer foliage) => _foliage = foliage;
 
     internal bool TryGetChassisDropVisual(int dropId, out VehicleVisualInstance? visual, out float baseY)
     {
@@ -158,6 +197,7 @@ public partial class ArenaRenderer : Node3D
 
         _staticGroup = new Node3D { Name = "StaticArena" };
         _actorsGroup = new Node3D { Name = "Actors" };
+        _fallingTreesGroup = new Node3D { Name = "FallingTrees" };
         _partPool = new MultiMeshPartPool { Name = "PartPool" };
         _pomDecals = new PomDecalPool { Name = "PomDecals" };
         _debris = new DebrisSystem { Name = "Debris" };
@@ -166,11 +206,25 @@ public partial class ArenaRenderer : Node3D
         _particles.BindTargets(_volumetrics, _gpuSparks);
         AddChild(_staticGroup);
         AddChild(_actorsGroup);
+        AddChild(_fallingTreesGroup);
         AddChild(_partPool);
         AddChild(_pomDecals);
         AddChild(_debris);
         AddChild(_particles);
         AddChild(_gpuSparks);
+
+        for (int i = 0; i < _fallingTrees.Length; i++)
+        {
+            var mi = new MeshInstance3D
+            {
+                Name = $"FallingTree_{i}",
+                Visible = false,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.On,
+                PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off
+            };
+            _fallingTreesGroup.AddChild(mi);
+            _fallingTrees[i].MeshInstance = mi;
+        }
 
         _coverMat = new StandardMaterial3D { AlbedoColor = CoverRust, Roughness = 0.88f, Metallic = 0.25f };
 
@@ -318,6 +372,7 @@ public partial class ArenaRenderer : Node3D
         _debris.Step(dt, state.Terrain);
         _debris.SubmitToPool(_partPool);
         _partPool.EndFrame();
+        StepFallingTrees(dt, camPos, hasCam);
 
         SyncTracerBeams(state);
     }
@@ -530,6 +585,7 @@ public partial class ArenaRenderer : Node3D
             return;
         }
         var trees = state.SionTrees.Catalog;
+        string? sionDir = state.SionMap?.DirectoryPath;
         for (int i = 0; i < events.Count; i++)
         {
             if (events[i] is not TreeStateEvent te || te.TreeId >= trees.Count)
@@ -538,25 +594,23 @@ public partial class ArenaRenderer : Node3D
             }
             var placement = trees.Trees[te.TreeId];
             Vector3 canopyPos = new(placement.X, placement.Y + placement.HeightM * 0.55f, placement.Z);
+            if (te.IsCrackOnly)
+            {
+                _particles.EmitTreeImpactBurst(canopyPos, placement.HeightM, isChar: false, camPos, hasCam, isCrackOnly: true);
+                continue;
+            }
+
             var st = (SionTreeState)te.State;
             if (st == SionTreeState.Snapped)
             {
-                _fallingLogMesh ??= BuildFallingLogMesh();
-                float trunkLen = Math.Clamp(placement.HeightM * 0.48f, 2.2f, 6.5f);
-                float trunkW = Math.Clamp(placement.TrunkRadiusM * 2.0f, 0.28f, 1.4f);
-                Basis rot = Basis.FromEuler(new Vector3(0.25f, placement.Yaw, 0.18f))
-                    .Scaled(new Vector3(trunkW, trunkLen, trunkW));
-                Transform3D xf = new(rot, new Vector3(placement.X, placement.Y + 2.6f, placement.Z));
-                _debris.SpawnDetachedPart(
-                    _fallingLogMesh,
-                    xf,
-                    new Vector3(te.ImpactX, te.ImpactY, te.ImpactZ),
-                    Vector3.Up * 2.5f,
-                    roleIndex: 2f,
-                    impulseScale: 0.75f,
-                    applyScorch: true,
-                    lifetime: 5.0f);
-                _particles.EmitTreeImpactBurst(canopyPos, placement.HeightM, isChar: false, camPos, hasCam);
+                bool spawnedMesh = TrySpawnFallingTree(in placement, te.ImpactX, te.ImpactZ, sionDir, camPos, hasCam);
+                _particles.EmitTreeImpactBurst(
+                    canopyPos,
+                    placement.HeightM,
+                    isChar: false,
+                    camPos,
+                    hasCam,
+                    isCrackOnly: spawnedMesh);
             }
             else if (st == SionTreeState.Charred)
             {
@@ -565,20 +619,153 @@ public partial class ArenaRenderer : Node3D
         }
     }
 
-    private static ArrayMesh BuildFallingLogMesh()
+    private bool TrySpawnFallingTree(
+        in SionTreePlacement placement,
+        float impactX,
+        float impactZ,
+        string? sionDir,
+        Vector3 camPos,
+        bool hasCam)
     {
-        var cyl = new CylinderMesh
+        Vector3 basePos = new(placement.X, placement.Y, placement.Z);
+        if (hasCam && basePos.DistanceSquaredTo(camPos) > 280f * 280f)
         {
-            TopRadius = 0.36f,
-            BottomRadius = 0.52f,
-            Height = 1.0f,
-            RadialSegments = 6,
-            Rings = 1
-        };
-        var st = new SurfaceTool();
-        st.Begin(Mesh.PrimitiveType.Triangles);
-        st.AppendFrom(cyl, 0, Transform3D.Identity);
-        return st.Commit();
+            return false;
+        }
+
+        if (_foliage is null ||
+            !_foliage.TryGetToppleVisual(
+                (byte)placement.Species,
+                placement.Variant,
+                out ArrayMesh mesh,
+                out _,
+                out _,
+                out float canonicalHeightM,
+                out int resolvedVariant,
+                sionDir))
+        {
+            return false;
+        }
+
+        int slot = -1;
+        float oldestAge = -1f;
+        int oldestSlot = 0;
+        for (int i = 0; i < _fallingTrees.Length; i++)
+        {
+            if (!_fallingTrees[i].Active)
+            {
+                slot = i;
+                break;
+            }
+            if (_fallingTrees[i].Age > oldestAge)
+            {
+                oldestAge = _fallingTrees[i].Age;
+                oldestSlot = i;
+            }
+        }
+        if (slot < 0)
+        {
+            slot = oldestSlot;
+        }
+
+        Vector3 fallDir = new(placement.X - impactX, 0f, placement.Z - impactZ);
+        if (fallDir.LengthSquared() < 1e-5f)
+        {
+            fallDir = new Vector3(MathF.Sin(placement.Yaw), 0f, MathF.Cos(placement.Yaw));
+        }
+        fallDir = fallDir.Normalized();
+        Vector3 fallAxis = Vector3.Up.Cross(fallDir);
+        if (fallAxis.LengthSquared() < 1e-5f)
+        {
+            fallAxis = Vector3.Right;
+        }
+        else
+        {
+            fallAxis = fallAxis.Normalized();
+        }
+
+        float scaleY = Math.Clamp(placement.HeightM / MathF.Max(1f, canonicalHeightM), 0.35f, 2.2f);
+        float scaleXZ = resolvedVariant == 2 ? MathF.Max(scaleY, 0.72f) : scaleY;
+        Basis baseBasis = Basis.FromEuler(new Vector3(0f, placement.Yaw, 0f))
+            .Scaled(new Vector3(scaleXZ, scaleY, scaleXZ));
+
+        ref FallingTreeEntry entry = ref _fallingTrees[slot];
+        entry.BaseBasis = baseBasis;
+        entry.BasePos = basePos;
+        entry.FallAxis = fallAxis;
+        entry.FallDir = fallDir;
+        entry.TreeHeightM = placement.HeightM;
+        entry.TrunkRadiusM = placement.TrunkRadiusM;
+        entry.Age = 0f;
+        entry.Active = true;
+        entry.ThumpEmitted = false;
+        entry.MeshInstance.Mesh = mesh;
+        entry.MeshInstance.Transform = new Transform3D(baseBasis, basePos);
+        entry.MeshInstance.Visible = true;
+        return true;
+    }
+
+    private void StepFallingTrees(float dt, Vector3 camPos, bool hasCam)
+    {
+        float stepDt = float.IsFinite(dt) && dt > 0f ? Math.Clamp(dt, 0f, 0.05f) : 0f;
+        const float bounceEnd = TreeFallDuration + TreeBounceDuration;
+        const float holdEnd = bounceEnd + TreeHoldDuration;
+
+        for (int i = 0; i < _fallingTrees.Length; i++)
+        {
+            ref FallingTreeEntry entry = ref _fallingTrees[i];
+            if (!entry.Active)
+            {
+                continue;
+            }
+
+            if (stepDt > 0f)
+            {
+                entry.Age += stepDt;
+            }
+
+            if (entry.Age >= TreeTotalToppleDuration)
+            {
+                entry.Active = false;
+                entry.MeshInstance.Visible = false;
+                entry.MeshInstance.Mesh = null;
+                continue;
+            }
+
+            if (!entry.ThumpEmitted && entry.Age >= TreeFallDuration)
+            {
+                entry.ThumpEmitted = true;
+                Vector3 canopyImpactPos = entry.BasePos + entry.FallDir * (entry.TreeHeightM * 0.62f) + Vector3.Up * 1.1f;
+                _particles.EmitTreeImpactBurst(canopyImpactPos, entry.TreeHeightM, isChar: false, camPos, hasCam);
+            }
+
+            float theta;
+            float sinkY = 0f;
+            if (entry.Age < TreeFallDuration)
+            {
+                float u = entry.Age / TreeFallDuration;
+                theta = TreeMaxFallAngleRad * (u * u);
+            }
+            else if (entry.Age < bounceEnd)
+            {
+                float bu = (entry.Age - TreeFallDuration) / TreeBounceDuration;
+                theta = TreeMaxFallAngleRad - TreeBounceAngleRad * MathF.Sin(bu * MathF.PI) * (1f - bu);
+            }
+            else if (entry.Age < holdEnd)
+            {
+                theta = TreeMaxFallAngleRad;
+            }
+            else
+            {
+                float su = (entry.Age - holdEnd) / TreeSinkDuration;
+                theta = TreeMaxFallAngleRad;
+                float sinkDepth = Math.Clamp(entry.TrunkRadiusM * 4.5f + 1.4f, 1.8f, 3.8f);
+                sinkY = -su * sinkDepth;
+            }
+
+            Basis fallRot = new(entry.FallAxis, theta);
+            entry.MeshInstance.Transform = new Transform3D(fallRot * entry.BaseBasis, entry.BasePos + new Vector3(0f, sinkY, 0f));
+        }
     }
 
     private VehicleVisualInstance? ResolveEntityVisual(bool isContender, int id) =>
@@ -694,6 +881,17 @@ public partial class ArenaRenderer : Node3D
         _seenActiveDropIds.Clear();
         _staleDropIds.Clear();
         _lastSafeRingRadius = -1f;
+        for (int i = 0; i < _fallingTrees.Length; i++)
+        {
+            _fallingTrees[i].Active = false;
+            _fallingTrees[i].ThumpEmitted = false;
+            _fallingTrees[i].Age = 0f;
+            if (_fallingTrees[i].MeshInstance is { } mi && GodotObject.IsInstanceValid(mi))
+            {
+                mi.Visible = false;
+                mi.Mesh = null;
+            }
+        }
     }
 
     private void UpdateSafeCircleRing(TerrainField terrain, float safeRadius)

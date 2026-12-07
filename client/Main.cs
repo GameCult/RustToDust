@@ -214,6 +214,7 @@ public partial class Main : Node3D
         _arena = new ArenaRenderer { Name = "Arena" };
         AddChild(_arena);
         _arena.AssetCache.PreloadAll();
+        _arena.BindFoliageRenderer(_foliage);
         _atmosphere.BindEmitterPool(_arena.Volumetrics);
 
         _audio = new ArenaAudioSystem { Name = "ArenaAudio" };

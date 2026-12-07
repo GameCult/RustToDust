@@ -733,9 +733,12 @@ namespace RustToDust.Net
                 }
                 else if (_stepEvents[i] is TreeStateEvent te && _session.State.SionTrees is { } trees && te.TreeId < trees.Catalog.Count)
                 {
-                    _treeChangeHistory[te.TreeId] = te;
-                    var placement = trees.Catalog.Trees[te.TreeId];
-                    _tileTreeChanges[placement.Tx, placement.Tz].Add(te.TreeId);
+                    if (!te.IsCrackOnly)
+                    {
+                        _treeChangeHistory[te.TreeId] = te;
+                        var placement = trees.Catalog.Trees[te.TreeId];
+                        _tileTreeChanges[placement.Tx, placement.Tz].Add(te.TreeId);
+                    }
                 }
             }
 
