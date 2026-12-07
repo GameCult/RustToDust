@@ -36,6 +36,7 @@
     <ProjectReference Include="..\..\src\RustToDust.Core\RustToDust.Core.csproj" />
     <ProjectReference Include="..\..\src\RustToDust.Ymir\RustToDust.Ymir.csproj" />
     <ProjectReference Include="..\..\src\RustToDust.HbGpu\RustToDust.HbGpu.csproj" AdditionalProperties="HbGpuNativeConfiguration=$(YmirNativeConfiguration)" />
+    <ProjectReference Include="..\..\src\RustToDust.ThingBridge\RustToDust.ThingBridge.csproj" AdditionalProperties="ThingNativeConfiguration=$(YmirNativeConfiguration)" />
     <ProjectReference Include="..\..\src\RustToDust.Net\RustToDust.Net.csproj" />
     <ProjectReference Include="..\..\src\RustToDust.Directory\RustToDust.Directory.csproj" />
     <ProjectReference Include="..\..\src\RustToDust.ArenaBots\RustToDust.ArenaBots.csproj" />

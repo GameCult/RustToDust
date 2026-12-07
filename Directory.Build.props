@@ -4,6 +4,9 @@
     <YmirRoot Condition="'$(YmirRoot)' == ''">$(MSBuildThisFileDirectory)..\Ymir</YmirRoot>
     <CultLibRoot Condition="'$(CultLibRoot)' == '' and '$(CULTLIB_ROOT)' != ''">$(CULTLIB_ROOT)</CultLibRoot>
     <CultLibRoot Condition="'$(CultLibRoot)' == ''">$(MSBuildThisFileDirectory)..\CultLib</CultLibRoot>
+    <ThingRoot Condition="'$(ThingRoot)' == '' and '$(THING_ROOT)' != ''">$(THING_ROOT)</ThingRoot>
+    <ThingRoot Condition="'$(ThingRoot)' == '' and Exists('$(MSBuildThisFileDirectory)..\Thing\Cargo.toml')">$(MSBuildThisFileDirectory)..\Thing</ThingRoot>
+    <ThingRoot Condition="'$(ThingRoot)' == ''">F:\Projects\Thing</ThingRoot>
     <YmirNativeConfiguration Condition="'$(YmirNativeConfiguration)' == ''">Release</YmirNativeConfiguration>
   </PropertyGroup>
 </Project>
