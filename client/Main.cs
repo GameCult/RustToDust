@@ -222,6 +222,14 @@ public partial class Main : Node3D
         _atmosphere.BindEmitterPool(_arena.Volumetrics);
 
         _audio = new ArenaAudioSystem { Name = "ArenaAudio" };
+        if (IsAutomatedRun && !HasCmdlineFlag("--enable-audio"))
+        {
+            int masterBus = AudioServer.GetBusIndex("Master");
+            if (masterBus >= 0)
+            {
+                AudioServer.SetBusMute(masterBus, true);
+            }
+        }
         AddChild(_audio);
 
         _camera = new Camera3D
@@ -1714,7 +1722,24 @@ public partial class Main : Node3D
         || !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_PERF_FRAMES"))
         || !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_AUTO_EXIT_FRAMES"))
         || !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_MENU_EXIT_FRAMES"))
-        || !string.IsNullOrEmpty(_showcaseShot);
+        || !string.IsNullOrEmpty(_showcaseShot)
+        || !string.IsNullOrEmpty(GetCliArg("--showcase"))
+        || !string.IsNullOrEmpty(GetCliArg("--ref-pose"))
+        || !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_SHOWCASE_SHOT"))
+        || !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_REF_POSE"));
+
+    internal static bool HasCmdlineFlag(string flag)
+    {
+        foreach (string arg in OS.GetCmdlineUserArgs())
+        {
+            if (string.Equals(arg, flag, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        foreach (string arg in OS.GetCmdlineArgs())
+        {
+            if (string.Equals(arg, flag, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
 
     public override void _Notification(int what)
     {

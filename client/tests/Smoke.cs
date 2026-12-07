@@ -23,7 +23,18 @@ public partial class Smoke : Node
     private Main _main = null!;
     private bool _done;
 
-    public override void _Ready() => _ = RunAsync();
+    public override void _Ready()
+    {
+        if (!Main.HasCmdlineFlag("--enable-audio"))
+        {
+            int masterBus = AudioServer.GetBusIndex("Master");
+            if (masterBus >= 0)
+            {
+                AudioServer.SetBusMute(masterBus, true);
+            }
+        }
+        _ = RunAsync();
+    }
 
     public override void _Process(double delta)
     {
@@ -1597,6 +1608,12 @@ public partial class Smoke : Node
         {
             var audio = _main.Audio;
             audio.EnsureInitialized();
+            if (!Main.HasCmdlineFlag("--enable-audio"))
+            {
+                int masterBus = AudioServer.GetBusIndex("Master");
+                Check(masterBus >= 0 && AudioServer.IsBusMute(masterBus),
+                    $"Expected Master audio bus to be muted during automated Smoke run (masterBus={masterBus})");
+            }
             Check(audio.Bank.HavenClipCount == 25, $"Expected 25 curated Haven clips in ProceduralAudioBank, got {audio.Bank.HavenClipCount}");
             Check(audio.Bank.ProceduralClipCount == RustToDust.Core.Audio.PcmSynth.CueRegistry.Count,
                 $"Expected {RustToDust.Core.Audio.PcmSynth.CueRegistry.Count} procedural clips in ProceduralAudioBank, got {audio.Bank.ProceduralClipCount}");
