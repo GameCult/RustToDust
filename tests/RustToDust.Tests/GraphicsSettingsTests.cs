@@ -16,6 +16,7 @@ public sealed class GraphicsSettingsTests
         Assert.Equal(SdfgiQuality.Balanced, settings.SdfgiQuality);
         Assert.True(settings.BorderlessFullscreen);
         Assert.True(settings.VolumetricCloudsEnabled);
+        Assert.Equal(TerrainQuality.High, settings.TerrainQuality);
 
         Assert.Equal(0.50f, GraphicsSettings.GetResolutionScaleFactor(settings.VfxResolution));
         Assert.Equal((10, 15), GraphicsSettings.GetVolumetricStepBudget(settings.VolumetricSamples));
@@ -25,6 +26,17 @@ public sealed class GraphicsSettingsTests
         Assert.Equal(3, sdfgi.Cascades);
         Assert.True(sdfgi.HalfResolution);
         Assert.Equal(4, sdfgi.RayCount);
+
+        var terrainHigh = GraphicsSettings.GetTerrainQualityConfig(settings.TerrainQuality);
+        Assert.True(terrainHigh.VertexDisplacementEnabled);
+        Assert.Equal(1.0f, terrainHigh.VertexDispScale);
+        Assert.Equal(4, terrainHigh.PomSteps);
+        Assert.Equal(45f, terrainHigh.DualOctaveMaxDistM);
+        Assert.True(terrainHigh.BiplanarCliffsEnabled);
+        Assert.True(terrainHigh.FullLeadrSggxEnabled);
+        Assert.Equal(1.0f, terrainHigh.GroundCoverDensityScale);
+        Assert.Equal(185f, terrainHigh.GroundCoverRing1MaxRadiusM);
+        Assert.Equal(600f, terrainHigh.GroundCoverRing2MaxRadiusM);
     }
 
     [Fact]
@@ -61,11 +73,17 @@ public sealed class GraphicsSettingsTests
             Assert.True(repaired.BorderlessFullscreen);
 
             var outOfRange = new GraphicsSettings();
-            Assert.True(outOfRange.LoadFromJson("""{"vfxResolutionScale":99,"volumetricSamples":42,"sdfgiQuality":77,"borderlessFullscreen":false}"""));
+            Assert.True(outOfRange.LoadFromJson("""{"vfxResolutionScale":99,"volumetricSamples":42,"sdfgiQuality":77,"terrainQuality":99,"borderlessFullscreen":false}"""));
             Assert.Equal(VfxResolutionScale.Half, outOfRange.VfxResolution);
             Assert.Equal(VolumetricSamples.Medium, outOfRange.VolumetricSamples);
             Assert.Equal(SdfgiQuality.Balanced, outOfRange.SdfgiQuality);
+            Assert.Equal(TerrainQuality.High, outOfRange.TerrainQuality);
             Assert.False(outOfRange.BorderlessFullscreen);
+
+            // Legacy JSON missing terrainQuality migrates cleanly to TerrainQuality.High
+            var legacy = new GraphicsSettings();
+            Assert.True(legacy.LoadFromJson("""{"vfxResolutionScale":"Half","volumetricSamples":"Medium","sdfgiQuality":"Balanced","borderlessFullscreen":true}"""));
+            Assert.Equal(TerrainQuality.High, legacy.TerrainQuality);
         }
         finally
         {
@@ -94,6 +112,7 @@ public sealed class GraphicsSettingsTests
                 SdfgiQuality.High,
                 borderlessFullscreen: false,
                 volumetricCloudsEnabled: false,
+                terrainQuality: TerrainQuality.Ultra,
                 persist: true);
             Assert.Equal(1, changeEvents);
             Assert.True(File.Exists(path));
@@ -105,6 +124,7 @@ public sealed class GraphicsSettingsTests
                 SdfgiQuality.High,
                 borderlessFullscreen: false,
                 volumetricCloudsEnabled: false,
+                terrainQuality: TerrainQuality.Ultra,
                 persist: true);
             Assert.Equal(1, changeEvents);
 
@@ -114,6 +134,7 @@ public sealed class GraphicsSettingsTests
             Assert.Equal(SdfgiQuality.High, reloaded.SdfgiQuality);
             Assert.False(reloaded.BorderlessFullscreen);
             Assert.False(reloaded.VolumetricCloudsEnabled);
+            Assert.Equal(TerrainQuality.Ultra, reloaded.TerrainQuality);
 
             reloaded.ResetToDefaults(persist: true);
             var afterReset = GraphicsSettings.Load(path);
@@ -122,6 +143,7 @@ public sealed class GraphicsSettingsTests
             Assert.Equal(SdfgiQuality.Balanced, afterReset.SdfgiQuality);
             Assert.True(afterReset.BorderlessFullscreen);
             Assert.True(afterReset.VolumetricCloudsEnabled);
+            Assert.Equal(TerrainQuality.High, afterReset.TerrainQuality);
         }
         finally
         {
@@ -159,5 +181,33 @@ public sealed class GraphicsSettingsTests
         Assert.Equal(4, high.Cascades);
         Assert.False(high.HalfResolution);
         Assert.Equal(8, high.RayCount);
+
+        var tMed = GraphicsSettings.GetTerrainQualityConfig(TerrainQuality.Medium);
+        Assert.False(tMed.VertexDisplacementEnabled);
+        Assert.Equal(0.0f, tMed.VertexDispScale);
+        Assert.Equal(0, tMed.PomSteps);
+        Assert.Equal(0f, tMed.DualOctaveMaxDistM);
+        Assert.False(tMed.BiplanarCliffsEnabled);
+        Assert.False(tMed.FullLeadrSggxEnabled);
+        Assert.Equal(0.65f, tMed.GroundCoverDensityScale);
+        Assert.Equal(135f, tMed.GroundCoverRing1MaxRadiusM);
+        Assert.Equal(480f, tMed.GroundCoverRing2MaxRadiusM);
+
+        var tHigh = GraphicsSettings.GetTerrainQualityConfig(TerrainQuality.High);
+        Assert.True(tHigh.VertexDisplacementEnabled);
+        Assert.Equal(1.0f, tHigh.VertexDispScale);
+        Assert.Equal(4, tHigh.PomSteps);
+        Assert.Equal(45f, tHigh.DualOctaveMaxDistM);
+        Assert.True(tHigh.BiplanarCliffsEnabled);
+        Assert.True(tHigh.FullLeadrSggxEnabled);
+
+        var tUltra = GraphicsSettings.GetTerrainQualityConfig(TerrainQuality.Ultra);
+        Assert.True(tUltra.VertexDisplacementEnabled);
+        Assert.Equal(1.4f, tUltra.VertexDispScale);
+        Assert.Equal(10, tUltra.PomSteps);
+        Assert.Equal(90f, tUltra.DualOctaveMaxDistM);
+        Assert.Equal(1.20f, tUltra.GroundCoverDensityScale);
+        Assert.Equal(210f, tUltra.GroundCoverRing1MaxRadiusM);
+        Assert.Equal(720f, tUltra.GroundCoverRing2MaxRadiusM);
     }
 }

@@ -201,6 +201,7 @@ public partial class Main : Node3D
 
         _terrain = new TerrainRenderer { Name = "Terrain" };
         AddChild(_terrain);
+        _terrain.ApplyGraphicsSettings(_graphicsSettings);
 
         _worldCity = new WorldCityRenderer { Name = "WorldCity" };
         AddChild(_worldCity);
@@ -220,6 +221,7 @@ public partial class Main : Node3D
 
         _groundCover = new GroundCoverRenderer { Name = "GroundCover" };
         _groundCover.BindEffect(_atmosphere.GroundCoverEffect);
+        _groundCover.ApplyQualityTier((int)_graphicsSettings.TerrainQuality);
         AddChild(_groundCover);
 
         _arena = new ArenaRenderer { Name = "Arena" };
@@ -291,11 +293,12 @@ public partial class Main : Node3D
             _graphicsSettings.VolumetricSamples,
             _graphicsSettings.SdfgiQuality,
             _graphicsSettings.BorderlessFullscreen,
-            _graphicsSettings.VolumetricCloudsEnabled);
+            _graphicsSettings.VolumetricCloudsEnabled,
+            _graphicsSettings.TerrainQuality);
         _settingsOverlay.GameChanged += (callsign, radarMode, showDropBrackets, killCam, weatherMode) =>
             _gameSettings.Apply(callsign, killCam, radarMode, showDropBrackets, weatherMode, persist: !IsAutomatedRun);
-        _settingsOverlay.GraphicsChanged += (res, samples, sdfgi, fullscreen, cloudsEnabled) =>
-            _graphicsSettings.Apply(res, samples, sdfgi, fullscreen, cloudsEnabled, persist: !IsAutomatedRun);
+        _settingsOverlay.GraphicsChanged += (res, samples, sdfgi, fullscreen, cloudsEnabled, terrainQuality) =>
+            _graphicsSettings.Apply(res, samples, sdfgi, fullscreen, cloudsEnabled, terrainQuality, persist: !IsAutomatedRun);
         _settingsOverlay.ResetDefaultsRequested += category =>
         {
             if (category == SettingsOverlay.SettingsCategory.Game)
@@ -1420,7 +1423,8 @@ public partial class Main : Node3D
                     _graphicsSettings.VolumetricSamples,
                     _graphicsSettings.SdfgiQuality,
                     _graphicsSettings.BorderlessFullscreen,
-                    _graphicsSettings.VolumetricCloudsEnabled);
+                    _graphicsSettings.VolumetricCloudsEnabled,
+                    _graphicsSettings.TerrainQuality);
                 _settingsOverlay.SetSettingsVisible(true);
                 break;
         }
@@ -1928,12 +1932,15 @@ public partial class Main : Node3D
     private void OnGraphicsSettingsChanged(GraphicsSettings settings)
     {
         _atmosphere.ApplyGraphicsSettings(settings);
+        _terrain?.ApplyGraphicsSettings(settings);
+        _groundCover?.ApplyQualityTier((int)settings.TerrainQuality);
         _settingsOverlay?.SetGraphicsValues(
             settings.VfxResolution,
             settings.VolumetricSamples,
             settings.SdfgiQuality,
             settings.BorderlessFullscreen,
-            settings.VolumetricCloudsEnabled);
+            settings.VolumetricCloudsEnabled,
+            settings.TerrainQuality);
         if (!IsAutomatedRun && DisplayServer.GetName() != "headless")
         {
             ApplyWindowMode(settings.BorderlessFullscreen);
@@ -2062,6 +2069,22 @@ public partial class Main : Node3D
             if (parsed.HasValue)
             {
                 settings.SetSdfgiQuality(parsed.Value, persist: false);
+            }
+        }
+
+        string? terrainEnv = System.Environment.GetEnvironmentVariable("RTD_TERRAIN_QUALITY");
+        if (!string.IsNullOrWhiteSpace(terrainEnv))
+        {
+            TerrainQuality? parsed = terrainEnv.Trim().ToLowerInvariant() switch
+            {
+                "medium" or "med" or "0" => TerrainQuality.Medium,
+                "high" or "1" => TerrainQuality.High,
+                "ultra" or "2" => TerrainQuality.Ultra,
+                _ => null
+            };
+            if (parsed.HasValue)
+            {
+                settings.SetTerrainQuality(parsed.Value, persist: false);
             }
         }
     }
