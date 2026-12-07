@@ -2013,25 +2013,32 @@ public partial class WorldCityRenderer : Node3D
                             AddArticulationBox(in seg, trimU0, trimU1, wv1, lintelY1, -0.015f, 0.075f, lintelCol, pos, norm, uv, col, idx);
                         }
 
-                        // Left & Right Jamb Reveals
-                        float lj0 = MathF.Max(seg.UMin + 0.02f, wu0 - 0.075f);
-                        if (wu0 - lj0 >= 0.025f)
+                        // Left & Right Jamb Reveals + Ultra Mullions (strictly clamped above h_local < 0.78m ground plinth)
+                        float visWv0 = MathF.Max(wv0, bldgTerrainY + 0.78f);
+                        if (wv1 - visWv0 >= 0.20f)
                         {
-                            AddArticulationBox(in seg, lj0, wu0, wv0, wv1, -0.015f, 0.055f, jambCol, pos, norm, uv, col, idx);
-                        }
-                        float rj1 = MathF.Min(seg.UMax - 0.02f, wu1 + 0.075f);
-                        if (rj1 - wu1 >= 0.025f)
-                        {
-                            AddArticulationBox(in seg, wu1, rj1, wv0, wv1, -0.015f, 0.055f, jambCol, pos, norm, uv, col, idx);
-                        }
+                            float lj0 = MathF.Max(seg.UMin + 0.02f, wu0 - 0.075f);
+                            if (wu0 - lj0 >= 0.025f)
+                            {
+                                AddArticulationBox(in seg, lj0, wu0, visWv0, wv1, -0.015f, 0.055f, jambCol, pos, norm, uv, col, idx);
+                            }
+                            float rj1 = MathF.Min(seg.UMax - 0.02f, wu1 + 0.075f);
+                            if (rj1 - wu1 >= 0.025f)
+                            {
+                                AddArticulationBox(in seg, wu1, rj1, visWv0, wv1, -0.015f, 0.055f, jambCol, pos, norm, uv, col, idx);
+                            }
 
-                        // Ultra tier: crisp 3D center mullion & transom crossbars
-                        if (includeMullions && (wu1 - wu0) >= 0.55f && (wv1 - wv0) >= 0.70f)
-                        {
-                            float uMid = 0.5f * (wu0 + wu1);
-                            AddArticulationBox(in seg, uMid - 0.02f, uMid + 0.02f, wv0, wv1, -0.01f, 0.025f, mullionCol, pos, norm, uv, col, idx);
-                            float yTransom = wv0 + 0.66f * (wv1 - wv0);
-                            AddArticulationBox(in seg, wu0, wu1, yTransom - 0.02f, yTransom + 0.02f, -0.01f, 0.025f, mullionCol, pos, norm, uv, col, idx);
+                            // Ultra tier: crisp 3D center mullion & transom crossbars
+                            if (includeMullions && (wu1 - wu0) >= 0.55f && (wv1 - visWv0) >= 0.55f)
+                            {
+                                float uMid = 0.5f * (wu0 + wu1);
+                                AddArticulationBox(in seg, uMid - 0.02f, uMid + 0.02f, visWv0, wv1, -0.01f, 0.025f, mullionCol, pos, norm, uv, col, idx);
+                                float yTransom = wv0 + 0.66f * (wv1 - wv0);
+                                if (yTransom > visWv0 + 0.12f && yTransom < wv1 - 0.08f)
+                                {
+                                    AddArticulationBox(in seg, wu0, wu1, yTransom - 0.02f, yTransom + 0.02f, -0.01f, 0.025f, mullionCol, pos, norm, uv, col, idx);
+                                }
+                            }
                         }
                     }
 
@@ -2062,9 +2069,9 @@ public partial class WorldCityRenderer : Node3D
                         }
 
                         // Story stringcourse belts at each floor line (sv >= 1, 3.1m intervals)
+                        // aligned 1:1 with ConstructiveGeometryKernel.GetWindowAperturesForSegment & sion_building_common.gdshaderinc
                         const float StoryH = SegmentCellGrid.ProceduralStoryHeightM;
-                        int nStories = (int)MathF.Floor((spanY + 0.15f) / StoryH);
-                        for (int sv = 1; sv < nStories; sv++)
+                        for (int sv = 1; (spanY - sv * StoryH) >= 1.12f; sv++)
                         {
                             float sy0 = seg.YBot + sv * StoryH;
                             float sy1 = sy0 + 0.12f;
@@ -2075,17 +2082,8 @@ public partial class WorldCityRenderer : Node3D
                         }
 
                         // Ground plinth water-table cap flush at top of h_local < 0.78m plinth band
-                        // (capped below the lowest window sill/aperture so it never crosses ground-floor glass)
                         float plY0 = bldgTerrainY + 0.62f;
                         float plY1 = bldgTerrainY + 0.75f;
-                        for (int wi = 0; wi < nWin; wi++)
-                        {
-                            float apBot = apertures[wi].Y0 - 0.02f;
-                            if (apBot > seg.YBot + 0.25f && apBot < plY1)
-                            {
-                                plY1 = apBot;
-                            }
-                        }
                         if (plY1 - plY0 >= 0.06f && plY0 >= seg.YBot + 0.04f && plY1 <= seg.YTop - 0.35f)
                         {
                             EmitHorizontalBand(plY0, plY1, 0.085f, plinthCol);

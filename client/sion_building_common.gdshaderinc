@@ -390,11 +390,11 @@ void eval_abandoned_window_pane(
 		surf_col *= mix(1.0, 0.38, night_f) * corner_ao;
 
 		// Half-drawn / skewed Venetian blinds at z = 0.08 (42% of rooms)
-		if (fract(w_seed * 13.7) < 0.42) {
+		if (fract(w_seed * 13.7) < 0.42 && p_hit.z >= 0.08) {
 			vec2 p_blind = room_uv + dir.xy * (0.08 / dir.z);
 			float tilt = (fract(w_seed * 31.3) - 0.5) * 0.05;
 			float blind_drop = 0.30 + 0.52 * fract(w_seed * 7.9);
-			if (p_blind.x > 0.02 && p_blind.x < 0.98 && (p_blind.y + p_blind.x * tilt) > (1.0 - blind_drop)) {
+			if (p_blind.x > 0.02 && p_blind.x < 0.98 && p_blind.y < 0.99 && (p_blind.y + p_blind.x * tilt) > (1.0 - blind_drop)) {
 				float slat_shade = mix(0.55, 1.0, 0.5 + 0.5 * sin(p_blind.y * 85.0));
 				vec3 blind_col = vec3(0.045, 0.046, 0.044) * slat_shade * mix(1.0, 0.42, night_f);
 				surf_col = blind_col;

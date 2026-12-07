@@ -1,7 +1,9 @@
 using System;
 using System.IO;
+using System.Numerics;
 using System.Text.Json;
 using RustToDust.Client;
+using RustToDust.Core;
 using Xunit;
 
 namespace RustToDust.Tests;
@@ -147,5 +149,43 @@ public sealed class BuildingPbrTests
         Assert.DoesNotContain("vec3(1.85, 1.65, 1.10)", common, StringComparison.Ordinal);
         Assert.Contains("vec3(2.2, 2.7, 3.4)", common, StringComparison.Ordinal);
         Assert.Contains("rtd_lighting_env", common, StringComparison.Ordinal);
+        Assert.Contains("p_blind.y < 0.99", common, StringComparison.Ordinal);
+        Assert.Contains("p_hit.z >= 0.08", common, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MultiStoryWallBay_545cmHeightEmitsTwoFullStoryApertureRowsMatchingShader()
+    {
+        // Regression test for Soul Pass #1 (e.g. OldTown bldg=180 z[5], bayH = 5.45m, 4 window cols):
+        // sion_building_common.gdshaderinc uses fract(uv.y / 3.1), so a 5.45m WallBay renders TWO stories
+        // (sv=0 at [0..3.1m] and sv=1 at [3.1..5.45m]) with full 3.1m vertical proportions, NOT 1 compressed story.
+        var profile = new ConstructiveWallProfile(
+            OutAx: 0f,
+            OutAz: 0f,
+            OutBx: 10.0f,
+            OutBz: 0f,
+            UMinInnerDelta: 0f,
+            UMaxInnerDelta: 0f,
+            WallThickM: 0.45f,
+            CornerMinVertexId: ConstructiveKitCatalog.CornerVertexUnmappedIntact,
+            CornerMaxVertexId: ConstructiveKitCatalog.CornerVertexUnmappedIntact,
+            ProcWinCols: 4,
+            StructuralFlags: ConstructiveStructuralFlags.IsExterior);
+        var seg = ConstructiveGeometryKernel.BuildWallBaySegment(0, in profile, yBot: 10.0f, yTop: 15.45f);
+        Span<WindowApertureSpec> apertures = stackalloc WindowApertureSpec[32];
+
+        int count = ConstructiveGeometryKernel.GetWindowAperturesForSegment(
+            in seg, in profile, hasWinOverride: false, default, apertures, terrainGroundY: 10.0f);
+
+        Assert.Equal(8, count); // 2 stories x 4 columns
+
+        // Story 0 (ground, hLocalMid < 3.35m -> v0F=0.24, v1F=0.84 of full 3.1m StoryH)
+        Assert.InRange(apertures[0].Y0, 10.0f + 0.24f * 3.1f - 0.005f, 10.0f + 0.24f * 3.1f + 0.005f);
+        Assert.InRange(apertures[0].Y1, 10.0f + 0.84f * 3.1f - 0.005f, 10.0f + 0.84f * 3.1f + 0.005f);
+
+        // Story 1 (upper, storyY0 = 13.1m -> v0F=0.28 of full 3.1m StoryH = 13.968m, capped cleanly below YTop - 0.10m)
+        Assert.InRange(apertures[4].Y0, 13.1f + 0.28f * 3.1f - 0.005f, 13.1f + 0.28f * 3.1f + 0.005f);
+        Assert.InRange(apertures[4].Y1, 15.34f, 15.36f);
+        Assert.True(apertures[4].Y1 - apertures[4].Y0 >= 1.30f);
     }
 }
