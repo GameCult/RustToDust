@@ -1,0 +1,51 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>RustToDust.ThingBridge</RootNamespace>
+    <AssemblyName>RustToDust.ThingBridge</AssemblyName>
+    <ThingNativeConfiguration Condition="'$(ThingNativeConfiguration)' == '' and '$(YmirNativeConfiguration)' != ''">$(YmirNativeConfiguration)</ThingNativeConfiguration>
+    <ThingNativeConfiguration Condition="'$(ThingNativeConfiguration)' == ''">Release</ThingNativeConfiguration>
+    <BuildThingNative Condition="'$(BuildThingNative)' == ''">true</BuildThingNative>
+    <ThingCargoProfileDir Condition="'$(ThingNativeConfiguration)' == 'Debug'">debug</ThingCargoProfileDir>
+    <ThingCargoProfileDir Condition="'$(ThingCargoProfileDir)' == ''">release</ThingCargoProfileDir>
+    <ThingCargoFlags Condition="'$(ThingNativeConfiguration)' != 'Debug'">--release</ThingCargoFlags>
+    <CargoExe Condition="'$(CargoExe)' == '' and '$(OS)' == 'Windows_NT' and Exists('$(USERPROFILE)\.cargo\bin\cargo.exe')">$(USERPROFILE)\.cargo\bin\cargo.exe</CargoExe>
+    <CargoExe Condition="'$(CargoExe)' == '' and '$(OS)' != 'Windows_NT' and Exists('$(HOME)/.cargo/bin/cargo')">$(HOME)/.cargo/bin/cargo</CargoExe>
+    <CargoExe Condition="'$(CargoExe)' == ''">cargo</CargoExe>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="$(ThingRoot)\packages\GameCult.Thing.Contract\GameCult.Thing.Contract.csproj" GlobalPropertiesToRemove="ThingNativeConfiguration;BuildThingNative" />
+    <ProjectReference Include="$(CultLibRoot)\src\GameCult.Caching\GameCult.Caching.csproj" GlobalPropertiesToRemove="ThingNativeConfiguration;BuildThingNative" />
+    <ProjectReference Include="$(CultLibRoot)\src\GameCult.Caching.MessagePack\GameCult.Caching.MessagePack.csproj" GlobalPropertiesToRemove="ThingNativeConfiguration;BuildThingNative" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="$(ThingRoot)\target\$(ThingCargoProfileDir)\thing_ffi.dll"
+          Link="thing_ffi.dll"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest"
+          Condition="'$(OS)' == 'Windows_NT'" />
+    <None Include="$(ThingRoot)\target\$(ThingCargoProfileDir)\libthing_ffi.so"
+          Link="libthing_ffi.so"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest"
+          Condition="'$(OS)' != 'Windows_NT' and !$([MSBuild]::IsOSPlatform('OSX'))" />
+    <None Include="$(ThingRoot)\target\$(ThingCargoProfileDir)\libthing_ffi.dylib"
+          Link="libthing_ffi.dylib"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest"
+          Condition="$([MSBuild]::IsOSPlatform('OSX'))" />
+  </ItemGroup>
+
+  <Target Name="BuildThingNative"
+          BeforeTargets="Build;PrepareForBuild;GetCopyToOutputDirectoryItems;GetCopyToPublishDirectoryItems"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(BuildThingNative)' != 'false'">
+    <Exec Command="&quot;$(CargoExe)&quot; build --manifest-path &quot;$(ThingRoot)\Cargo.toml&quot; -p thing-ffi $(ThingCargoFlags) --locked" />
+  </Target>
+
+</Project>

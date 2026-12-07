@@ -5,17 +5,19 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Godot;
 using RustToDust.HbGpu;
+using RustToDust.ThingBridge;
 using Ymir.Box3D;
 
 namespace RustToDust.Client;
 
 /// <summary>
-/// Resolves native libraries (ymir_box3d, rtd_hbgpu) for Godot's AssemblyLoadContext.
+/// Resolves native libraries (ymir_box3d, rtd_hbgpu, thing_ffi) for Godot's AssemblyLoadContext.
 /// </summary>
 internal static class NativeLibraries
 {
     private const string YmirLibrary = "ymir_box3d";
     private const string HbGpuLibrary = "rtd_hbgpu";
+    private const string ThingLibrary = "thing_ffi";
 
 #pragma warning disable CA2255 // application code: the resolver must exist before the first DllImport
     [ModuleInitializer]
@@ -23,6 +25,7 @@ internal static class NativeLibraries
     {
         NativeLibrary.SetDllImportResolver(typeof(Box3DSoaWorld).Assembly, Resolve);
         NativeLibrary.SetDllImportResolver(typeof(HbGpuNative).Assembly, Resolve);
+        NativeLibrary.SetDllImportResolver(typeof(ThingNative).Assembly, Resolve);
     }
 
     private static IntPtr Resolve(string name, Assembly assembly, DllImportSearchPath? searchPath)
@@ -31,6 +34,7 @@ internal static class NativeLibraries
         {
             YmirLibrary => YmirLibrary,
             HbGpuLibrary => HbGpuLibrary,
+            ThingLibrary => ThingLibrary,
             _ => null
         };
         if (stem is null)

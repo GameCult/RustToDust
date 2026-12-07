@@ -1,15 +1,20 @@
 using System;
 using System.Globalization;
+using GameCult.Thing.Contract;
 using Godot;
 using RustToDust.Core;
+using RustToDust.ThingBridge;
+using ThingNode = GameCult.Thing.Contract.Node;
+using static RustToDust.ThingBridge.ThingUiBuilder;
 
 namespace RustToDust.Client;
 
 /// <summary>
 /// Industrial Imperial main menu overlay over the live Sion 3D orbit backdrop,
-/// plus the in-match <c>[ESC]</c> pause overlay.
+/// plus the in-match <c>[ESC]</c> pause overlay — rendered via Thing 2 (<c>thing-ffi</c>)
+/// on the shared <see cref="ThingUiLayer"/> <see cref="HbGpuCanvas"/>.
 /// </summary>
-public sealed partial class MainMenu : CanvasLayer
+public sealed partial class MainMenu : Godot.Node
 {
     public enum OverlayKind
     {
@@ -18,32 +23,45 @@ public sealed partial class MainMenu : CanvasLayer
         PauseOverlay
     }
 
-    private Control _mainRoot = null!;
-    private ImperialChromePanel _menuPanel = null!;
-    private ImperialChromePanel _hostPanel = null!;
-    private LineEdit _callsignEdit = null!;
-    private OptionButton _soloSquadOption = null!;
-    private Label _statusLabel = null!;
+    public static readonly string MainMenuSurfaceKey = ThingKeys.SurfaceKey(ThingUiLayer.DefaultProviderId, "main_menu");
+    public static readonly string PauseOverlaySurfaceKey = ThingKeys.SurfaceKey(ThingUiLayer.DefaultProviderId, "pause_overlay");
 
-    private LineEdit _serverNameEdit = null!;
-    private LineEdit _portEdit = null!;
-    private OptionButton _hostMapOption = null!;
-    private OptionButton _hostSquadOption = null!;
-    private CheckBox _listPublicCheck = null!;
-    private Label _directoryHintLabel = null!;
-    private Label _hostErrorLabel = null!;
+    private const string MainMenuStateSchema = "rtd.main_menu.state.v1";
+    private const string MainMenuStateKey = "rtd:state:main_menu";
+    private const string PauseStateSchema = "rtd.pause.state.v1";
+    private const string PauseStateKey = "rtd:state:pause";
 
-    private Control _pauseRoot = null!;
-    private Label _pauseContextLabel = null!;
-
-    private OverlayKind _overlayKind = OverlayKind.Hidden;
-    private string _directoryUrl = string.Empty;
-    private bool _suppressCallsignSignal;
-
-    public MainMenu()
+    private static readonly SelectOption[] SquadOptions =
     {
-        Layer = 20;
-    }
+        new("1", "FFA (1)"),
+        new("2", "DUO (2)"),
+        new("3", "TRIO (3)"),
+        new("4", "QUAD (4)")
+    };
+
+    private static readonly SelectOption[] MapOptions =
+    {
+        new("sion", "SION (3KM ALPINE)"),
+        new("desert", "DESERT RING")
+    };
+
+    private ThingUiLayer? _thingUi;
+    private OverlayKind _overlayKind = OverlayKind.Hidden;
+
+    private string _callsign = GameSettings.DefaultCallsign;
+    private byte _soloSquadSize = 3;
+    private string _statusText = string.Empty;
+    private bool _statusIsError;
+    private bool _hostPanelOpen;
+    private string _serverName = "Rust to Dust";
+    private string _portText = "3076";
+    private ArenaMapKind _hostMap = ArenaMapKind.Sion;
+    private byte _hostSquadSize = 3;
+    private bool _listPublic;
+    private string _directoryUrl = string.Empty;
+    private string _directoryHint = "Directory: https://eureka.gamecult.org/rtd-directory";
+    private string _hostError = string.Empty;
+    private string _pauseContext = "COMBAT ACTIVE";
 
     public event Action<ArenaMapKind, string, byte>? PlaySoloRequested;
     public event Action<string>? ServerBrowserRequested;
@@ -54,463 +72,680 @@ public sealed partial class MainMenu : CanvasLayer
     public event Action? ReturnToMainMenuRequested;
     public event Action? SettingsRequested;
 
-    public bool IsHostPanelOpen => _hostPanel is not null && _hostPanel.Visible;
-    public bool IsTextInputFocused =>
-        Visible && _overlayKind == OverlayKind.MainMenu &&
-        (_callsignEdit.HasFocus() || _serverNameEdit.HasFocus() || _portEdit.HasFocus());
-    public string Callsign => GameSettings.SanitizeCallsign(_callsignEdit?.Text);
+    public bool IsHostPanelOpen => _hostPanelOpen;
 
-    public override void _Ready()
+    public bool IsTextInputFocused =>
+        _overlayKind == OverlayKind.MainMenu &&
+        (_thingUi?.IsSurfaceTextInputFocused(MainMenuSurfaceKey) ?? false);
+
+    public string Callsign
     {
-        BuildMainRoot();
-        BuildPauseRoot();
-        SetOverlayKind(OverlayKind.Hidden);
+        get
+        {
+            if (_thingUi is not null &&
+                _thingUi.IsSurfaceTextInputFocused(MainMenuSurfaceKey) &&
+                string.Equals(_thingUi.FocusedInputNodeId, "mm_callsign", StringComparison.Ordinal))
+            {
+                return GameSettings.SanitizeCallsign(_thingUi.LiveImeText);
+            }
+            return GameSettings.SanitizeCallsign(_callsign);
+        }
+    }
+
+    public byte SelectedSoloSquadSize => _soloSquadSize;
+    public byte SelectedHostSquadSize => _hostSquadSize;
+
+    public void BindThingUi(ThingUiLayer thingUi)
+    {
+        _thingUi = thingUi ?? throw new ArgumentNullException(nameof(thingUi));
+
+        _thingUi.RegisterSchema(
+            MainMenuStateSchema,
+            "callsign",
+            "solo_squad",
+            "status_text",
+            "show_status_info",
+            "show_status_error",
+            "show_host_panel",
+            "server_name",
+            "port",
+            "host_map",
+            "host_squad",
+            "list_public",
+            "directory_hint",
+            "host_error",
+            "show_host_error");
+
+        _thingUi.RegisterSchema(
+            PauseStateSchema,
+            "context");
+
+        _thingUi.RegisterSurface(BuildMainMenuSurface(), HandleMainMenuCommand, OnMainMenuTextBlurred);
+        _thingUi.RegisterSurface(BuildPauseSurface(), HandlePauseCommand);
+
+        PushMainMenuState();
+        PushPauseState();
+
+        if (_overlayKind == OverlayKind.MainMenu)
+        {
+            _thingUi.ShowSurface(ThingUiLayer.DefaultProviderId, MainMenuSurfaceKey, isModal: true);
+        }
+        else if (_overlayKind == OverlayKind.PauseOverlay)
+        {
+            _thingUi.ShowSurface(ThingUiLayer.DefaultProviderId, PauseOverlaySurfaceKey, isModal: true);
+        }
     }
 
     public void SetOverlayKind(OverlayKind kind)
     {
         _overlayKind = kind;
-        Visible = kind != OverlayKind.Hidden;
-        if (_mainRoot is not null)
+        if (_thingUi is null)
         {
-            _mainRoot.Visible = kind == OverlayKind.MainMenu;
+            return;
         }
-        if (_pauseRoot is not null)
+
+        switch (kind)
         {
-            _pauseRoot.Visible = kind == OverlayKind.PauseOverlay;
-        }
-        if (kind != OverlayKind.MainMenu)
-        {
-            ReleaseTextFocus();
+            case OverlayKind.MainMenu:
+                PushMainMenuState();
+                _thingUi.ShowSurface(ThingUiLayer.DefaultProviderId, MainMenuSurfaceKey, isModal: true);
+                break;
+
+            case OverlayKind.PauseOverlay:
+                PushPauseState();
+                _thingUi.ShowSurface(ThingUiLayer.DefaultProviderId, PauseOverlaySurfaceKey, isModal: true);
+                break;
+
+            default:
+                _thingUi.ClearSurface(MainMenuSurfaceKey);
+                _thingUi.ClearSurface(PauseOverlaySurfaceKey);
+                break;
         }
     }
 
     public void SetHostPanelOpen(bool open)
     {
-        if (_hostPanel is null) return;
-        _hostPanel.Visible = open;
+        _hostPanelOpen = open;
         if (open)
         {
-            _hostErrorLabel.Text = string.Empty;
-            _hostErrorLabel.Visible = false;
+            _hostError = string.Empty;
         }
-        else
-        {
-            _serverNameEdit.ReleaseFocus();
-            _portEdit.ReleaseFocus();
-        }
+        PushMainMenuState();
     }
 
     public void SetCallsign(string callsign)
     {
         string sanitized = GameSettings.SanitizeCallsign(callsign);
-        if (_callsignEdit is not null && !_callsignEdit.HasFocus() && !string.Equals(_callsignEdit.Text, sanitized, StringComparison.Ordinal))
+        bool editingCallsign = _thingUi is not null &&
+            _thingUi.IsSurfaceTextInputFocused(MainMenuSurfaceKey) &&
+            string.Equals(_thingUi.FocusedInputNodeId, "mm_callsign", StringComparison.Ordinal);
+        if (!editingCallsign && !string.Equals(_callsign, sanitized, StringComparison.Ordinal))
         {
-            _suppressCallsignSignal = true;
-            _callsignEdit.Text = sanitized;
-            _suppressCallsignSignal = false;
+            _callsign = sanitized;
+            PushMainMenuState();
         }
     }
 
     public void SetDefaults(string callsign, string directoryUrl, ArenaMapKind defaultMap = ArenaMapKind.Sion, int defaultPort = 3076, byte defaultSquadSize = 3)
     {
         _directoryUrl = directoryUrl ?? string.Empty;
-        SetCallsign(callsign);
-        int sqIdx = Math.Clamp((int)defaultSquadSize, 1, 4) - 1;
-        _soloSquadOption?.Select(sqIdx);
-        _hostSquadOption?.Select(sqIdx);
-        if (_portEdit is not null)
-        {
-            _portEdit.Text = defaultPort.ToString(CultureInfo.InvariantCulture);
-        }
-        if (_hostMapOption is not null)
-        {
-            _hostMapOption.Select(defaultMap == ArenaMapKind.Desert ? 1 : 0);
-        }
-        if (_directoryHintLabel is not null)
-        {
-            _directoryHintLabel.Text = string.IsNullOrWhiteSpace(_directoryUrl)
-                ? "Public directory disabled (empty URL)"
-                : $"Directory: {_directoryUrl}";
-        }
+        _callsign = GameSettings.SanitizeCallsign(callsign);
+        byte clampedSquad = (byte)Math.Clamp((int)defaultSquadSize, 1, 4);
+        _soloSquadSize = clampedSquad;
+        _hostSquadSize = clampedSquad;
+        _portText = defaultPort.ToString(CultureInfo.InvariantCulture);
+        _hostMap = defaultMap;
+        _directoryHint = string.IsNullOrWhiteSpace(_directoryUrl)
+            ? "Public directory disabled (empty URL)"
+            : $"Directory: {_directoryUrl}";
+        PushMainMenuState();
     }
-
-    public byte SelectedSoloSquadSize => _soloSquadOption is not null
-        ? (byte)Math.Clamp(_soloSquadOption.Selected + 1, 1, 4)
-        : (byte)3;
-
-    public byte SelectedHostSquadSize => _hostSquadOption is not null
-        ? (byte)Math.Clamp(_hostSquadOption.Selected + 1, 1, 4)
-        : (byte)3;
 
     public void SetStatus(string? message, bool isError = false)
     {
-        if (_statusLabel is null) return;
         if (string.IsNullOrWhiteSpace(message))
         {
-            _statusLabel.Visible = false;
-            _statusLabel.Text = string.Empty;
-            return;
+            _statusText = string.Empty;
+            _statusIsError = false;
         }
-        _statusLabel.Text = message.Trim();
-        _statusLabel.AddThemeColorOverride("font_color", isError ? ImperialChrome.RedCol : ImperialChrome.CyanCol);
-        _statusLabel.Visible = true;
+        else
+        {
+            _statusText = message.Trim();
+            _statusIsError = isError;
+        }
+        PushMainMenuState();
     }
 
     public void SetHostError(string? message)
     {
-        if (_hostErrorLabel is null) return;
-        if (string.IsNullOrWhiteSpace(message))
-        {
-            _hostErrorLabel.Visible = false;
-            _hostErrorLabel.Text = string.Empty;
-            return;
-        }
-        _hostErrorLabel.Text = message.Trim();
-        _hostErrorLabel.Visible = true;
+        _hostError = string.IsNullOrWhiteSpace(message) ? string.Empty : message.Trim();
+        PushMainMenuState();
     }
 
     public void SetPauseContext(string contextLine)
     {
-        if (_pauseContextLabel is not null)
-        {
-            _pauseContextLabel.Text = contextLine;
-        }
+        _pauseContext = string.IsNullOrWhiteSpace(contextLine) ? "COMBAT ACTIVE" : contextLine;
+        PushPauseState();
     }
 
-    private void ReleaseTextFocus()
+    private void PushMainMenuState()
     {
-        _callsignEdit?.ReleaseFocus();
-        _serverNameEdit?.ReleaseFocus();
-        _portEdit?.ReleaseFocus();
-    }
-
-    private void BuildMainRoot()
-    {
-        _mainRoot = new Control
+        if (_thingUi is null)
         {
-            Name = "MainMenuRoot",
-            MouseFilter = Control.MouseFilterEnum.Ignore
-        };
-        _mainRoot.SetAnchorsPreset(Control.LayoutPreset.FullRect);
-        AddChild(_mainRoot);
-
-        _menuPanel = ImperialChrome.CreatePanel(ImperialChrome.OrangeCol, cornerLen: 18f, borderPx: 2f, bgAlpha: 0.91f, padH: 20, padV: 18);
-        _menuPanel.Name = "MainMenuPanel";
-        _menuPanel.AnchorLeft = 0f;
-        _menuPanel.AnchorTop = 0f;
-        _menuPanel.OffsetLeft = 48f;
-        _menuPanel.OffsetTop = 52f;
-        _menuPanel.OffsetRight = 458f;
-        _mainRoot.AddChild(_menuPanel);
-
-        var vbox = new VBoxContainer();
-        vbox.AddThemeConstantOverride("separation", 10);
-        _menuPanel.AddChild(vbox);
-
-        vbox.AddChild(ImperialChrome.CreateLabel("IMPERIAL ORBITAL INSERTION  •  SECTOR 01", 11, ImperialChrome.GoldCol));
-
-        var title = ImperialChrome.CreateLabel("RUST TO DUST", 32, ImperialChrome.TextLight);
-        vbox.AddChild(title);
-
-        vbox.AddChild(ImperialChrome.CreateLabel("SION 3KM ALPINE ARENA  •  BROKKR COMBAT CHASSIS", 11, ImperialChrome.TextMuted));
-        vbox.AddChild(ImperialChrome.MakeRule());
-
-        // Callsign row
-        var callRow = new HBoxContainer();
-        callRow.AddThemeConstantOverride("separation", 10);
-        vbox.AddChild(callRow);
-
-        var callLbl = ImperialChrome.CreateLabel("CALLSIGN", 12, ImperialChrome.TextMuted);
-        callLbl.CustomMinimumSize = new Vector2(82f, 0f);
-        callRow.AddChild(callLbl);
-
-        _callsignEdit = new LineEdit
-        {
-            Text = GameSettings.DefaultCallsign,
-            MaxLength = GameSettings.MaxCallsignLength,
-            PlaceholderText = GameSettings.DefaultCallsign,
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
-        };
-        ImperialChrome.StyleLineEdit(_callsignEdit, ImperialChrome.CyanCol, 13);
-        _callsignEdit.TextChanged += txt =>
-        {
-            if (!_suppressCallsignSignal)
-            {
-                CallsignChanged?.Invoke(GameSettings.SanitizeCallsign(txt));
-            }
-        };
-        _callsignEdit.TextSubmitted += txt =>
-        {
-            string sanitized = GameSettings.SanitizeCallsign(txt);
-            _suppressCallsignSignal = true;
-            _callsignEdit.Text = sanitized;
-            _suppressCallsignSignal = false;
-            _callsignEdit.ReleaseFocus();
-            CallsignChanged?.Invoke(sanitized);
-        };
-        _callsignEdit.FocusExited += () =>
-        {
-            string sanitized = GameSettings.SanitizeCallsign(_callsignEdit.Text);
-            if (!string.Equals(_callsignEdit.Text, sanitized, StringComparison.Ordinal))
-            {
-                _suppressCallsignSignal = true;
-                _callsignEdit.Text = sanitized;
-                _suppressCallsignSignal = false;
-            }
-            CallsignChanged?.Invoke(sanitized);
-        };
-        callRow.AddChild(_callsignEdit);
-
-        var squadRow = new HBoxContainer();
-        squadRow.AddThemeConstantOverride("separation", 10);
-        vbox.AddChild(squadRow);
-
-        var squadLbl = ImperialChrome.CreateLabel("SQUAD MODE", 12, ImperialChrome.TextMuted);
-        squadLbl.CustomMinimumSize = new Vector2(82f, 0f);
-        squadRow.AddChild(squadLbl);
-
-        _soloSquadOption = CreateSquadOptionButton();
-        _soloSquadOption.ItemSelected += idx => _hostSquadOption?.Select((int)idx);
-        squadRow.AddChild(_soloSquadOption);
-
-        vbox.AddChild(ImperialChrome.MakeRule());
-
-        var playSionBtn = ImperialChrome.CreateButton("PLAY SOLO — SION", ImperialChrome.OliveCol, 14, 38f);
-        playSionBtn.Pressed += () => PlaySoloRequested?.Invoke(ArenaMapKind.Sion, Callsign, SelectedSoloSquadSize);
-        vbox.AddChild(playSionBtn);
-
-        var playDesertBtn = ImperialChrome.CreateButton("PLAY SOLO — DESERT", ImperialChrome.OrangeCol, 14, 38f);
-        playDesertBtn.Pressed += () => PlaySoloRequested?.Invoke(ArenaMapKind.Desert, Callsign, SelectedSoloSquadSize);
-        vbox.AddChild(playDesertBtn);
-
-        var browserBtn = ImperialChrome.CreateButton("SERVER BROWSER", ImperialChrome.CyanCol, 14, 38f);
-        browserBtn.Pressed += () => ServerBrowserRequested?.Invoke(Callsign);
-        vbox.AddChild(browserBtn);
-
-        var hostBtn = ImperialChrome.CreateButton("HOST MATCH", ImperialChrome.GoldCol, 14, 38f);
-        hostBtn.Pressed += () => SetHostPanelOpen(!IsHostPanelOpen);
-        vbox.AddChild(hostBtn);
-
-        var settingsBtn = ImperialChrome.CreateButton("SETTINGS", ImperialChrome.CyanCol, 14, 38f);
-        settingsBtn.Pressed += () =>
-        {
-            SetHostPanelOpen(false);
-            SettingsRequested?.Invoke();
-        };
-        vbox.AddChild(settingsBtn);
-
-        vbox.AddChild(ImperialChrome.MakeRule());
-
-        var quitBtn = ImperialChrome.CreateButton("QUIT", ImperialChrome.RedCol, 13, 34f);
-        quitBtn.Pressed += () => QuitRequested?.Invoke();
-        vbox.AddChild(quitBtn);
-
-        _statusLabel = ImperialChrome.CreateLabel(string.Empty, 11, ImperialChrome.CyanCol);
-        _statusLabel.AutowrapMode = TextServer.AutowrapMode.Word;
-        _statusLabel.Visible = false;
-        vbox.AddChild(_statusLabel);
-
-        vbox.AddChild(ImperialChrome.CreateLabel("Data: swisstopo 3km Sion  |  CultNet UDP 3076", 10, ImperialChrome.TextMuted));
-
-        BuildHostPanel();
-    }
-
-    private void BuildHostPanel()
-    {
-        _hostPanel = ImperialChrome.CreatePanel(ImperialChrome.GoldCol, cornerLen: 16f, borderPx: 1.5f, bgAlpha: 0.93f, padH: 18, padV: 16);
-        _hostPanel.Name = "HostConfigPanel";
-        _hostPanel.AnchorLeft = 0f;
-        _hostPanel.AnchorTop = 0f;
-        _hostPanel.OffsetLeft = 480f;
-        _hostPanel.OffsetTop = 132f;
-        _hostPanel.OffsetRight = 900f;
-        _hostPanel.Visible = false;
-        _mainRoot.AddChild(_hostPanel);
-
-        var vbox = new VBoxContainer();
-        vbox.AddThemeConstantOverride("separation", 10);
-        _hostPanel.AddChild(vbox);
-
-        vbox.AddChild(ImperialChrome.CreateLabel("HOST PRE-MATCH LOBBY", 14, ImperialChrome.GoldCol));
-        vbox.AddChild(ImperialChrome.MakeRule());
-
-        var nameRow = new HBoxContainer();
-        nameRow.AddThemeConstantOverride("separation", 8);
-        vbox.AddChild(nameRow);
-        var srvLbl = ImperialChrome.CreateLabel("SERVER NAME", 11, ImperialChrome.TextMuted);
-        srvLbl.CustomMinimumSize = new Vector2(106f, 0f);
-        nameRow.AddChild(srvLbl);
-        _serverNameEdit = new LineEdit
-        {
-            Text = "Rust to Dust",
-            MaxLength = 48,
-            PlaceholderText = "Server Name",
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
-        };
-        ImperialChrome.StyleLineEdit(_serverNameEdit, ImperialChrome.GoldCol, 13);
-        nameRow.AddChild(_serverNameEdit);
-
-        var portRow = new HBoxContainer();
-        portRow.AddThemeConstantOverride("separation", 8);
-        vbox.AddChild(portRow);
-        var portLbl = ImperialChrome.CreateLabel("UDP PORT", 11, ImperialChrome.TextMuted);
-        portLbl.CustomMinimumSize = new Vector2(106f, 0f);
-        portRow.AddChild(portLbl);
-        _portEdit = new LineEdit
-        {
-            Text = "3076",
-            MaxLength = 5,
-            PlaceholderText = "3076",
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
-        };
-        ImperialChrome.StyleLineEdit(_portEdit, ImperialChrome.GoldCol, 13);
-        portRow.AddChild(_portEdit);
-
-        var mapRow = new HBoxContainer();
-        mapRow.AddThemeConstantOverride("separation", 8);
-        vbox.AddChild(mapRow);
-        var mapLbl = ImperialChrome.CreateLabel("DROP ZONE", 11, ImperialChrome.TextMuted);
-        mapLbl.CustomMinimumSize = new Vector2(106f, 0f);
-        mapRow.AddChild(mapLbl);
-        _hostMapOption = new OptionButton
-        {
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
-        };
-        _hostMapOption.AddItem("SION (3KM ALPINE)", 0);
-        _hostMapOption.AddItem("DESERT RING", 1);
-        _hostMapOption.Select(0);
-        ImperialChrome.StyleOptionButton(_hostMapOption, ImperialChrome.OliveCol, 13);
-        mapRow.AddChild(_hostMapOption);
-
-        var hostSqRow = new HBoxContainer();
-        hostSqRow.AddThemeConstantOverride("separation", 8);
-        vbox.AddChild(hostSqRow);
-        var hostSqLbl = ImperialChrome.CreateLabel("SQUAD MODE", 11, ImperialChrome.TextMuted);
-        hostSqLbl.CustomMinimumSize = new Vector2(106f, 0f);
-        hostSqRow.AddChild(hostSqLbl);
-        _hostSquadOption = CreateSquadOptionButton();
-        hostSqRow.AddChild(_hostSquadOption);
-
-        _listPublicCheck = new CheckBox
-        {
-            Text = "List on Public Directory",
-            ButtonPressed = false
-        };
-        ImperialChrome.StyleCheckBox(_listPublicCheck, ImperialChrome.CyanCol, 12);
-        vbox.AddChild(_listPublicCheck);
-
-        _directoryHintLabel = ImperialChrome.CreateLabel("Directory: https://eureka.gamecult.org/rtd-directory", 10, ImperialChrome.TextMuted);
-        _directoryHintLabel.AutowrapMode = TextServer.AutowrapMode.Word;
-        vbox.AddChild(_directoryHintLabel);
-
-        _hostErrorLabel = ImperialChrome.CreateLabel(string.Empty, 11, ImperialChrome.RedCol);
-        _hostErrorLabel.AutowrapMode = TextServer.AutowrapMode.Word;
-        _hostErrorLabel.Visible = false;
-        vbox.AddChild(_hostErrorLabel);
-
-        var btnRow = new HBoxContainer();
-        btnRow.AddThemeConstantOverride("separation", 8);
-        vbox.AddChild(btnRow);
-
-        var launchBtn = ImperialChrome.CreateButton("LAUNCH LOBBY", ImperialChrome.OliveCol, 13, 34f);
-        launchBtn.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        launchBtn.Pressed += OnHostLaunchPressed;
-        btnRow.AddChild(launchBtn);
-
-        var cancelBtn = ImperialChrome.CreateButton("CANCEL", ImperialChrome.BorderCol, 13, 34f);
-        cancelBtn.Pressed += () => SetHostPanelOpen(false);
-        btnRow.AddChild(cancelBtn);
-    }
-
-    private void OnHostLaunchPressed()
-    {
-        if (!int.TryParse(_portEdit.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int port) ||
-            port is < 1 or > 65535)
-        {
-            SetHostError("UDP port must be between 1 and 65535.");
             return;
         }
 
-        string serverName = string.IsNullOrWhiteSpace(_serverNameEdit.Text)
-            ? "Rust to Dust"
-            : _serverNameEdit.Text.Trim();
-        var mapKind = _hostMapOption.Selected == 1 ? ArenaMapKind.Desert : ArenaMapKind.Sion;
-        bool listPublic = _listPublicCheck.ButtonPressed;
+        bool hasStatus = !string.IsNullOrEmpty(_statusText);
+        bool hasHostErr = !string.IsNullOrEmpty(_hostError);
+        string soloSquadStr = _soloSquadSize.ToString(CultureInfo.InvariantCulture);
+        string hostSquadStr = _hostSquadSize.ToString(CultureInfo.InvariantCulture);
+        string hostMapStr = _hostMap == ArenaMapKind.Desert ? "desert" : "sion";
 
-        SetHostError(null);
-        HostLobbyRequested?.Invoke(port, serverName, mapKind, listPublic, Callsign, SelectedHostSquadSize);
+        _thingUi.AdmitStateArray(ThingUiLayer.DefaultProviderId, MainMenuStateSchema, MainMenuStateKey, (ref MessagePack.MessagePackWriter w) =>
+        {
+            w.WriteArrayHeader(14);
+            w.Write(_callsign);
+            w.Write(soloSquadStr);
+            w.Write(_statusText);
+            w.Write(hasStatus && !_statusIsError);
+            w.Write(hasStatus && _statusIsError);
+            w.Write(_hostPanelOpen);
+            w.Write(_serverName);
+            w.Write(_portText);
+            w.Write(hostMapStr);
+            w.Write(hostSquadStr);
+            w.Write(_listPublic);
+            w.Write(_directoryHint);
+            w.Write(_hostError);
+            w.Write(hasHostErr);
+        });
     }
 
-    private static OptionButton CreateSquadOptionButton()
+    private void PushPauseState()
     {
-        var opt = new OptionButton
+        if (_thingUi is null)
         {
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
-        };
-        opt.AddItem("FFA (1)", 0);
-        opt.AddItem("DUO (2)", 1);
-        opt.AddItem("TRIO (3)", 2);
-        opt.AddItem("QUAD (4)", 3);
-        opt.Select(2);
-        ImperialChrome.StyleOptionButton(opt, ImperialChrome.CyanCol, 13);
-        return opt;
+            return;
+        }
+
+        _thingUi.AdmitStateArray(ThingUiLayer.DefaultProviderId, PauseStateSchema, PauseStateKey, (ref MessagePack.MessagePackWriter w) =>
+        {
+            w.WriteArrayHeader(1);
+            w.Write(_pauseContext);
+        });
     }
 
-    private void BuildPauseRoot()
+    private void OnMainMenuTextBlurred(string nodeId, string text)
     {
-        _pauseRoot = new Control
+        string raw = text ?? string.Empty;
+        switch (nodeId)
         {
-            Name = "PauseOverlayRoot",
-            MouseFilter = Control.MouseFilterEnum.Stop
-        };
-        _pauseRoot.SetAnchorsPreset(Control.LayoutPreset.FullRect);
-        AddChild(_pauseRoot);
+            case "mm_callsign":
+            {
+                string sanitized = GameSettings.SanitizeCallsign(raw);
+                bool stateChanged = !string.Equals(_callsign, sanitized, StringComparison.Ordinal);
+                bool draftDiverged = !string.Equals(raw, sanitized, StringComparison.Ordinal);
+                if (stateChanged)
+                {
+                    _callsign = sanitized;
+                    PushMainMenuState();
+                }
+                if (draftDiverged)
+                {
+                    _thingUi?.ResetActiveSurfaceDrafts();
+                }
+                CallsignChanged?.Invoke(sanitized);
+                break;
+            }
+            case "mm_server_name":
+            {
+                string trimmed = string.IsNullOrWhiteSpace(raw) ? "Rust to Dust" : raw.Trim();
+                if (trimmed.Length > 48) trimmed = trimmed[..48];
+                bool stateChanged = !string.Equals(_serverName, trimmed, StringComparison.Ordinal);
+                bool draftDiverged = !string.Equals(raw, trimmed, StringComparison.Ordinal);
+                if (stateChanged)
+                {
+                    _serverName = trimmed;
+                    PushMainMenuState();
+                }
+                if (draftDiverged)
+                {
+                    _thingUi?.ResetActiveSurfaceDrafts();
+                }
+                break;
+            }
+            case "mm_port":
+            {
+                string trimmed = raw.Trim();
+                if (trimmed.Length > 5) trimmed = trimmed[..5];
+                bool stateChanged = !string.Equals(_portText, trimmed, StringComparison.Ordinal);
+                bool draftDiverged = !string.Equals(raw, trimmed, StringComparison.Ordinal);
+                if (stateChanged)
+                {
+                    _portText = trimmed;
+                    PushMainMenuState();
+                }
+                if (draftDiverged)
+                {
+                    _thingUi?.ResetActiveSurfaceDrafts();
+                }
+                break;
+            }
+        }
+    }
 
-        var scrim = new ColorRect
+    private CommandResult HandleMainMenuCommand(CommandInvocation inv)
+    {
+        ApplyCapturedCallsignIfPresent(inv, notifyChanged: inv.Command == "mm_submit_callsign");
+
+        switch (inv.Command)
         {
-            Color = ImperialChrome.ScrimCol,
-            MouseFilter = Control.MouseFilterEnum.Stop
-        };
-        scrim.SetAnchorsPreset(Control.LayoutPreset.FullRect);
-        _pauseRoot.AddChild(scrim);
+            case "mm_submit_callsign":
+                PushMainMenuState();
+                return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
 
-        var panel = ImperialChrome.CreatePanel(ImperialChrome.OrangeCol, cornerLen: 16f, borderPx: 2f, bgAlpha: 0.94f, padH: 20, padV: 18);
-        panel.Name = "PauseOverlayPanel";
-        panel.AnchorLeft = 0.5f;
-        panel.AnchorRight = 0.5f;
-        panel.AnchorTop = 0.5f;
-        panel.AnchorBottom = 0.5f;
-        panel.OffsetLeft = -190f;
-        panel.OffsetRight = 190f;
-        panel.OffsetTop = -156f;
-        panel.OffsetBottom = 156f;
-        _pauseRoot.AddChild(panel);
+            case "mm_select_solo_squad":
+            {
+                if (TryGetCapturedChoice(inv, "mm_solo_squad", out string? choice) &&
+                    byte.TryParse(choice, NumberStyles.Integer, CultureInfo.InvariantCulture, out byte sq))
+                {
+                    byte clamped = (byte)Math.Clamp((int)sq, 1, 4);
+                    _soloSquadSize = clamped;
+                    _hostSquadSize = clamped;
+                    PushMainMenuState();
+                }
+                return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
+            }
 
-        var vbox = new VBoxContainer();
-        vbox.AddThemeConstantOverride("separation", 10);
-        panel.AddChild(vbox);
+            case "mm_play_sion":
+                PlaySoloRequested?.Invoke(ArenaMapKind.Sion, _callsign, _soloSquadSize);
+                return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
 
-        vbox.AddChild(ImperialChrome.CreateLabel("TACTICAL PAUSE  •  [ESC]", 16, ImperialChrome.OrangeCol, HorizontalAlignment.Center));
+            case "mm_play_desert":
+                PlaySoloRequested?.Invoke(ArenaMapKind.Desert, _callsign, _soloSquadSize);
+                return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
 
-        _pauseContextLabel = ImperialChrome.CreateLabel("COMBAT ACTIVE", 11, ImperialChrome.TextMuted, HorizontalAlignment.Center);
-        vbox.AddChild(_pauseContextLabel);
-        vbox.AddChild(ImperialChrome.MakeRule());
+            case "mm_browser":
+                ServerBrowserRequested?.Invoke(_callsign);
+                return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
 
-        var resumeBtn = ImperialChrome.CreateButton("RESUME", ImperialChrome.OliveCol, 14, 36f);
-        resumeBtn.Pressed += () => ResumeRequested?.Invoke();
-        vbox.AddChild(resumeBtn);
+            case "mm_toggle_host":
+                SetHostPanelOpen(!_hostPanelOpen);
+                return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
 
-        var settingsBtn = ImperialChrome.CreateButton("SETTINGS", ImperialChrome.CyanCol, 14, 36f);
-        settingsBtn.Pressed += () => SettingsRequested?.Invoke();
-        vbox.AddChild(settingsBtn);
+            case "mm_settings":
+                SetHostPanelOpen(false);
+                SettingsRequested?.Invoke();
+                return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
 
-        var menuBtn = ImperialChrome.CreateButton("RETURN TO MAIN MENU", ImperialChrome.OrangeCol, 14, 36f);
-        menuBtn.Pressed += () => ReturnToMainMenuRequested?.Invoke();
-        vbox.AddChild(menuBtn);
+            case "mm_quit":
+                QuitRequested?.Invoke();
+                return CommandResult.Completed(inv, 1, null, clearDrafts: false, null);
 
-        var quitBtn = ImperialChrome.CreateButton("QUIT", ImperialChrome.RedCol, 13, 34f);
-        quitBtn.Pressed += () => QuitRequested?.Invoke();
-        vbox.AddChild(quitBtn);
+            case "mm_select_host_map":
+            {
+                if (TryGetCapturedChoice(inv, "mm_host_map", out string? mapChoice))
+                {
+                    _hostMap = string.Equals(mapChoice, "desert", StringComparison.OrdinalIgnoreCase)
+                        ? ArenaMapKind.Desert
+                        : ArenaMapKind.Sion;
+                    PushMainMenuState();
+                }
+                return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
+            }
+
+            case "mm_select_host_squad":
+            {
+                if (TryGetCapturedChoice(inv, "mm_host_squad", out string? sqChoice) &&
+                    byte.TryParse(sqChoice, NumberStyles.Integer, CultureInfo.InvariantCulture, out byte sq))
+                {
+                    _hostSquadSize = (byte)Math.Clamp((int)sq, 1, 4);
+                    PushMainMenuState();
+                }
+                return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
+            }
+
+            case "mm_toggle_list_public":
+            {
+                if (TryGetCapturedBool(inv, "mm_list_public", out bool val))
+                {
+                    _listPublic = val;
+                    PushMainMenuState();
+                }
+                return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
+            }
+
+            case "mm_submit_host_field":
+            {
+                ApplyCapturedHostFields(inv);
+                PushMainMenuState();
+                return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
+            }
+
+            case "mm_launch_host":
+            {
+                ApplyCapturedHostFields(inv);
+                if (!int.TryParse(_portText.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int port) ||
+                    port is < 1 or > 65535)
+                {
+                    SetHostError("UDP port must be between 1 and 65535.");
+                    return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
+                }
+
+                string serverName = string.IsNullOrWhiteSpace(_serverName) ? "Rust to Dust" : _serverName.Trim();
+                SetHostError(null);
+                HostLobbyRequested?.Invoke(port, serverName, _hostMap, _listPublic, _callsign, _hostSquadSize);
+                return CommandResult.Completed(inv, 1, null, clearDrafts: true, null);
+            }
+
+            case "mm_cancel_host":
+                SetHostPanelOpen(false);
+                return CommandResult.Completed(inv, 1, null, clearDrafts: false, null);
+
+            default:
+                return CommandResult.Completed(inv, 1, null, clearDrafts: false, null);
+        }
+    }
+
+    private CommandResult HandlePauseCommand(CommandInvocation inv)
+    {
+        switch (inv.Command)
+        {
+            case "pause_resume":
+                ResumeRequested?.Invoke();
+                break;
+            case "pause_settings":
+                SettingsRequested?.Invoke();
+                break;
+            case "pause_main_menu":
+                ReturnToMainMenuRequested?.Invoke();
+                break;
+            case "pause_quit":
+                QuitRequested?.Invoke();
+                break;
+        }
+        return CommandResult.Completed(inv, 1, null, clearDrafts: false, null);
+    }
+
+    private void ApplyCapturedCallsignIfPresent(CommandInvocation inv, bool notifyChanged)
+    {
+        if (TryGetCapturedText(inv, "mm_callsign", out string? raw))
+        {
+            string sanitized = GameSettings.SanitizeCallsign(raw);
+            bool changed = !string.Equals(_callsign, sanitized, StringComparison.Ordinal);
+            _callsign = sanitized;
+            if (changed)
+            {
+                PushMainMenuState();
+            }
+            if (changed || notifyChanged)
+            {
+                CallsignChanged?.Invoke(sanitized);
+            }
+        }
+    }
+
+    private void ApplyCapturedHostFields(CommandInvocation inv)
+    {
+        if (TryGetCapturedText(inv, "mm_server_name", out string? rawName))
+        {
+            string trimmed = string.IsNullOrWhiteSpace(rawName) ? "Rust to Dust" : rawName.Trim();
+            if (trimmed.Length > 48) trimmed = trimmed[..48];
+            _serverName = trimmed;
+        }
+        if (TryGetCapturedText(inv, "mm_port", out string? rawPort))
+        {
+            string trimmed = (rawPort ?? string.Empty).Trim();
+            if (trimmed.Length > 5) trimmed = trimmed[..5];
+            _portText = trimmed;
+        }
+        if (TryGetCapturedChoice(inv, "mm_host_map", out string? mapChoice))
+        {
+            _hostMap = string.Equals(mapChoice, "desert", StringComparison.OrdinalIgnoreCase)
+                ? ArenaMapKind.Desert
+                : ArenaMapKind.Sion;
+        }
+        if (TryGetCapturedChoice(inv, "mm_host_squad", out string? sqChoice) &&
+            byte.TryParse(sqChoice, NumberStyles.Integer, CultureInfo.InvariantCulture, out byte sq))
+        {
+            _hostSquadSize = (byte)Math.Clamp((int)sq, 1, 4);
+        }
+        if (TryGetCapturedBool(inv, "mm_list_public", out bool listPub))
+        {
+            _listPublic = listPub;
+        }
+    }
+
+    private static bool TryGetCapturedText(CommandInvocation inv, string nodeId, out string? value)
+    {
+        for (int i = 0; i < inv.Captured.Length; i++)
+        {
+            if (string.Equals(inv.Captured[i].Node, nodeId, StringComparison.Ordinal) &&
+                inv.Captured[i].Value is TextValue tv)
+            {
+                value = tv.Value;
+                return true;
+            }
+        }
+        value = null;
+        return false;
+    }
+
+    private static bool TryGetCapturedChoice(CommandInvocation inv, string nodeId, out string? value)
+    {
+        for (int i = 0; i < inv.Captured.Length; i++)
+        {
+            if (string.Equals(inv.Captured[i].Node, nodeId, StringComparison.Ordinal) &&
+                inv.Captured[i].Value is ChoiceValue cv)
+            {
+                value = cv.Value;
+                return true;
+            }
+        }
+        value = null;
+        return false;
+    }
+
+    private static bool TryGetCapturedBool(CommandInvocation inv, string nodeId, out bool value)
+    {
+        for (int i = 0; i < inv.Captured.Length; i++)
+        {
+            if (string.Equals(inv.Captured[i].Node, nodeId, StringComparison.Ordinal) &&
+                inv.Captured[i].Value is BoolValue bv)
+            {
+                value = bv.Value;
+                return true;
+            }
+        }
+        value = false;
+        return false;
+    }
+
+    private static SurfaceDocument BuildMainMenuSurface()
+    {
+        var st = new StateRef(ThingUiLayer.DefaultProviderId, MainMenuStateSchema, MainMenuStateKey);
+
+        var leftPanel = ImperialPanel(
+            "mm_panel",
+            ImperialThingPalette.OrangeCol,
+            new ThingNode[]
+            {
+                Label("mm_sector", "IMPERIAL ORBITAL INSERTION  •  SECTOR 01", "caption_gold"),
+                Label("mm_title", "RUST TO DUST", "title"),
+                Label("mm_sub", "SION 3KM ALPINE ARENA  •  BROKKR COMBAT CHASSIS", "subtitle"),
+                Divider("mm_div1"),
+
+                Row("mm_call_row", new ThingNode[]
+                {
+                    FixedLabel("mm_call_lbl", "CALLSIGN", 82.0, "body_muted"),
+                    TextInputField("mm_callsign", GameSettings.DefaultCallsign, StateBindText(st, "callsign"), "mm_submit_callsign")
+                }, gap: 10.0),
+
+                Row("mm_sq_row", new ThingNode[]
+                {
+                    FixedLabel("mm_sq_lbl", "SQUAD MODE", 82.0, "body_muted"),
+                    SelectField("mm_solo_squad", SquadOptions, st, "solo_squad", "mm_select_solo_squad")
+                }, gap: 10.0),
+
+                Divider("mm_div2"),
+
+                ImperialButton("mm_btn_sion", "PLAY SOLO — SION", "mm_play_sion", ImperialThingPalette.OliveCol, minHeight: 38.0),
+                ImperialButton("mm_btn_desert", "PLAY SOLO — DESERT", "mm_play_desert", ImperialThingPalette.OrangeCol, minHeight: 38.0),
+                ImperialButton("mm_btn_browser", "SERVER BROWSER", "mm_browser", ImperialThingPalette.CyanCol, minHeight: 38.0),
+                ImperialButton("mm_btn_host", "HOST MATCH", "mm_toggle_host", ImperialThingPalette.GoldCol, minHeight: 38.0),
+                ImperialButton("mm_btn_settings", "SETTINGS", "mm_settings", ImperialThingPalette.CyanCol, minHeight: 38.0),
+
+                Divider("mm_div3"),
+
+                ImperialButton("mm_btn_quit", "QUIT", "mm_quit", ImperialThingPalette.RedCol, minHeight: 34.0, textStyle: "button_sm"),
+
+                BoundLabel("mm_status_info", st, "status_text", "caption_cyan", wrap: true, visible: StateBindBool(st, "show_status_info")),
+                BoundLabel("mm_status_err", st, "status_text", "caption_red", wrap: true, visible: StateBindBool(st, "show_status_error")),
+
+                Label("mm_footer", "Data: swisstopo 3km Sion  |  CultNet UDP 3076", "caption_muted")
+            },
+            gap: 10.0,
+            padH: 20.0,
+            padV: 18.0,
+            bgAlpha: 232,
+            borderWidth: 2.0,
+            cornerLen: 18.0,
+            width: Px(410.0));
+
+        var hostPanel = ImperialPanel(
+            "mm_host_panel",
+            ImperialThingPalette.GoldCol,
+            new ThingNode[]
+            {
+                Label("mm_host_hdr", "HOST PRE-MATCH LOBBY", "heading_gold"),
+                Divider("mm_host_div"),
+
+                Row("mm_srv_row", new ThingNode[]
+                {
+                    FixedLabel("mm_srv_lbl", "SERVER NAME", 106.0, "caption"),
+                    TextInputField("mm_server_name", "Server Name", StateBindText(st, "server_name"), "mm_submit_host_field")
+                }, gap: 8.0),
+
+                Row("mm_port_row", new ThingNode[]
+                {
+                    FixedLabel("mm_port_lbl", "UDP PORT", 106.0, "caption"),
+                    TextInputField("mm_port", "3076", StateBindText(st, "port"), "mm_submit_host_field")
+                }, gap: 8.0),
+
+                Row("mm_map_row", new ThingNode[]
+                {
+                    FixedLabel("mm_map_lbl", "DROP ZONE", 106.0, "caption"),
+                    SelectField("mm_host_map", MapOptions, st, "host_map", "mm_select_host_map")
+                }, gap: 8.0),
+
+                Row("mm_hsq_row", new ThingNode[]
+                {
+                    FixedLabel("mm_hsq_lbl", "SQUAD MODE", 106.0, "caption"),
+                    SelectField("mm_host_squad", SquadOptions, st, "host_squad", "mm_select_host_squad")
+                }, gap: 8.0),
+
+                ToggleRow("mm_list_public", "List on Public Directory", st, "list_public", "mm_toggle_list_public", "body"),
+
+                BoundLabel("mm_dir_hint", st, "directory_hint", "caption_muted", wrap: true),
+                BoundLabel("mm_host_err", st, "host_error", "caption_red", wrap: true, visible: StateBindBool(st, "show_host_error")),
+
+                Row("mm_host_btns", new ThingNode[]
+                {
+                    ImperialButton("mm_btn_launch", "LAUNCH LOBBY", "mm_launch_host", ImperialThingPalette.OliveCol, minHeight: 34.0, textStyle: "button_sm", grow: 1.0),
+                    ImperialButton("mm_btn_cancel", "CANCEL", "mm_cancel_host", ImperialThingPalette.BorderCol, minHeight: 34.0, textStyle: "button_sm")
+                }, gap: 8.0)
+            },
+            gap: 10.0,
+            padH: 18.0,
+            padV: 16.0,
+            bgAlpha: 237,
+            borderWidth: 1.5,
+            cornerLen: 16.0,
+            width: Px(420.0),
+            margin: Pad(top: 80.0, right: 0.0, bottom: 0.0, left: 0.0),
+            visible: StateBindBool(st, "show_host_panel"));
+
+        var root = Row(
+            "mm_root",
+            new ThingNode[] { leftPanel, hostPanel },
+            gap: 22.0,
+            padding: Pad(top: 52.0, right: 48.0, bottom: 24.0, left: 48.0),
+            width: Pct(100.0),
+            height: Pct(100.0),
+            alignItems: new ItemAlignStart());
+
+        return new SurfaceDocument(
+            ThingUiLayer.DefaultProviderId,
+            "main_menu",
+            version: 1,
+            title: "Rust to Dust — Main Menu",
+            root: root,
+            commands: new[]
+            {
+                Cmd("mm_submit_callsign", "mm_callsign"),
+                Cmd("mm_select_solo_squad", "mm_solo_squad"),
+                Cmd("mm_play_sion", "mm_callsign"),
+                Cmd("mm_play_desert", "mm_callsign"),
+                Cmd("mm_browser", "mm_callsign"),
+                Cmd("mm_toggle_host", "mm_callsign"),
+                Cmd("mm_settings", "mm_callsign"),
+                Cmd("mm_quit"),
+                Cmd("mm_select_host_map", "mm_host_map"),
+                Cmd("mm_select_host_squad", "mm_host_squad"),
+                Cmd("mm_toggle_list_public", "mm_list_public"),
+                Cmd("mm_submit_host_field", "mm_server_name", "mm_port"),
+                Cmd("mm_launch_host", "mm_callsign", "mm_server_name", "mm_port", "mm_host_map", "mm_host_squad", "mm_list_public"),
+                Cmd("mm_cancel_host")
+            });
+    }
+
+    private static SurfaceDocument BuildPauseSurface()
+    {
+        var st = new StateRef(ThingUiLayer.DefaultProviderId, PauseStateSchema, PauseStateKey);
+
+        var panel = ImperialPanel(
+            "pause_panel",
+            ImperialThingPalette.OrangeCol,
+            new ThingNode[]
+            {
+                CenteredLabel("pause_title", LiteralText("TACTICAL PAUSE  •  [ESC]"), "heading_orange"),
+                CenteredLabel("pause_ctx", StateBindText(st, "context"), "caption"),
+                Divider("pause_div"),
+                ImperialButton("pause_btn_resume", "RESUME", "pause_resume", ImperialThingPalette.OliveCol, minHeight: 36.0),
+                ImperialButton("pause_btn_settings", "SETTINGS", "pause_settings", ImperialThingPalette.CyanCol, minHeight: 36.0),
+                ImperialButton("pause_btn_menu", "RETURN TO MAIN MENU", "pause_main_menu", ImperialThingPalette.OrangeCol, minHeight: 36.0),
+                ImperialButton("pause_btn_quit", "QUIT", "pause_quit", ImperialThingPalette.RedCol, minHeight: 34.0, textStyle: "button_sm")
+            },
+            gap: 10.0,
+            padH: 20.0,
+            padV: 18.0,
+            bgAlpha: 240,
+            borderWidth: 2.0,
+            cornerLen: 16.0,
+            width: Px(380.0));
+
+        var scrim = Col(
+            "pause_scrim",
+            new ThingNode[] { panel },
+            width: Pct(100.0),
+            height: Pct(100.0),
+            alignItems: new ItemAlignCenter(),
+            justifyContent: new ContentAlignCenter(),
+            paint: new Paint(ImperialThingPalette.ScrimCol, null, 0.0),
+            role: new RoleDialog());
+
+        return new SurfaceDocument(
+            ThingUiLayer.DefaultProviderId,
+            "pause_overlay",
+            version: 1,
+            title: "Tactical Pause",
+            root: scrim,
+            commands: new[]
+            {
+                Cmd("pause_resume"),
+                Cmd("pause_settings"),
+                Cmd("pause_main_menu"),
+                Cmd("pause_quit")
+            });
     }
 }
