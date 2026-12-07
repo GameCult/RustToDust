@@ -158,11 +158,26 @@ namespace RustToDust.ArenaBench.Submission
             "System.OperatingSystem",
             "System.ModuleHandle",
             "System.Runtime.CompilerServices.Unsafe",
-            "System.Runtime.CompilerServices.RuntimeHelpers",
             "System.Runtime.CompilerServices.DynamicAttribute",
             "System.Runtime.CompilerServices.CallSite",
             "System.Runtime.CompilerServices.CallSite`1",
             "System.Runtime.CompilerServices.CallSiteBinder"
+        };
+
+        /// <summary>
+        /// Only safe compiler-emitted RuntimeHelpers members (array/span initializers and slicing) are allowed.
+        /// Dangerous members like GetUninitializedObject, RunClassConstructor, PrepareMethod, AllocateUninitializedArray are blocked.
+        /// </summary>
+        private static readonly HashSet<string> AllowedRuntimeHelpersMembers = new(StringComparer.Ordinal)
+        {
+            "InitializeArray",
+            "CreateSpan",
+            "GetSubArray",
+            "IsReferenceOrContainsReferences",
+            "EnsureSufficientExecutionStack",
+            "TryEnsureSufficientExecutionStack",
+            "Equals",
+            "GetHashCode"
         };
 
         /// <summary>
@@ -366,6 +381,13 @@ namespace RustToDust.ArenaBench.Submission
                     if (ForbiddenDelegateMembers.Contains(memberName))
                     {
                         violations.Add($"[{asmLabel}] Forbidden delegate dynamic-binding member reference: '{parentTypeName}::{memberName}'.");
+                    }
+                }
+                else if (string.Equals(parentTypeName, "System.Runtime.CompilerServices.RuntimeHelpers", StringComparison.Ordinal))
+                {
+                    if (!AllowedRuntimeHelpersMembers.Contains(memberName))
+                    {
+                        violations.Add($"[{asmLabel}] Forbidden RuntimeHelpers member reference: 'System.Runtime.CompilerServices.RuntimeHelpers::{memberName}'.");
                     }
                 }
             }

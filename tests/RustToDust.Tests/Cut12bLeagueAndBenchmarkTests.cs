@@ -967,6 +967,101 @@ namespace RustToDust.Tests
             }
         }
 
+        [Fact]
+        public async Task PublicBenchmarkRunner_AllowsIdiomaticBenignCsBotAndBlocksHostileRuntimeHelpers()
+        {
+            string tempDir = CreateTempDir();
+            try
+            {
+                // 1. Idiomatic benign C# bot using static float[] array (emits RuntimeHelpers.InitializeArray),
+                //    LINQ OrderBy().ToArray(), Dictionary<int, float>, and a sealed record MUST pass SubmitAndEvaluate!
+                string benignCsPath = Path.Combine(tempDir, "IdiomaticBenignBot.cs");
+                File.WriteAllText(benignCsPath, """
+                using System;
+                using System.Collections.Generic;
+                using System.Linq;
+                using RustToDust.Core;
+                using RustToDust.Core.Bots;
+
+                public sealed class IdiomaticBenignBot : IBotBrain
+                {
+                    private sealed record ThreatEntry(int SlotId, float DistSq);
+                    private static readonly float[] Offsets = { 0.45f, 0.90f, 1.35f, 1.85f };
+                    private readonly Dictionary<int, float> _seen = new();
+
+                    public string Id => "idiomatic_benign_bot";
+                    public void Reset(int matchSeed, int slotId, int squadId, ArenaMapKind mapKind) => _seen.Clear();
+
+                    public BotDecision Decide(in BotObservation obs)
+                    {
+                        if (obs.Self.InDropPod)
+                        {
+                            return new BotDecision(0f, 0f, obs.Match.SafeRingCenterX, obs.Match.SafeRingCenterZ, false);
+                        }
+
+                        var threats = new List<ThreatEntry>(obs.VisibleContenders.Length);
+                        for (int i = 0; i < obs.VisibleContenders.Length; i++)
+                        {
+                            var f = obs.VisibleContenders[i];
+                            float dx = f.Position.X - obs.Self.Position.X;
+                            float dz = f.Position.Z - obs.Self.Position.Z;
+                            float d2 = dx * dx + dz * dz;
+                            _seen[f.SlotId] = d2;
+                            threats.Add(new ThreatEntry(f.SlotId, d2));
+                        }
+
+                        var ordered = threats.OrderBy(t => t.DistSq).ToArray();
+                        float offset = Offsets[obs.Self.SlotId % Offsets.Length];
+                        float gx = obs.Match.SafeRingCenterX + MathF.Sin(offset) * 10f;
+                        float gz = obs.Match.SafeRingCenterZ + MathF.Cos(offset) * 10f;
+                        float desiredYaw = MathF.Atan2(gx - obs.Self.Position.X, gz - obs.Self.Position.Z);
+                        float err = MatchRules.NormalizeAngle(desiredYaw - obs.Self.Yaw);
+                        return new BotDecision(0.6f, -Math.Clamp(err * 1.5f, -1f, 1f), gx, gz, ordered.Length > 0);
+                    }
+                }
+                """, new UTF8Encoding(false));
+
+                var report = PublicBenchmarkRunner.SubmitAndEvaluate(new SubmissionOptions(
+                    Track: BenchmarkTrack.OneShot,
+                    BrainCsPath: benignCsPath,
+                    BrainDllPath: null,
+                    Suite: BenchmarkSuite.Quick,
+                    Map: MapSelection.Desert,
+                    Mirrors: 1,
+                    MaxSeconds: 10f,
+                    Threads: 2,
+                    OutputDir: Path.Combine(tempDir, "benign_out")));
+                Assert.Equal("idiomatic_benign_bot", report.BotId);
+                Assert.False(report.Disqualified);
+
+                // 2. Hostile bot calling RuntimeHelpers.GetUninitializedObject MUST be rejected in both source & compiled DLL
+                string hostileRhCs = """
+                using System.Runtime.CompilerServices;
+                using RustToDust.Core;
+                using RustToDust.Core.Bots;
+                public sealed class HostileRuntimeHelpersBot : IBotBrain
+                {
+                    public string Id => "hostile_rh_bot";
+                    public void Reset(int s, int sl, int sq, ArenaMapKind m) { }
+                    public BotDecision Decide(in BotObservation obs)
+                    {
+                        var o = RuntimeHelpers.GetUninitializedObject(typeof(object));
+                        return new BotDecision(o is not null ? 0.5f : 0f, 0f, 0f, 0f, false);
+                    }
+                }
+                """;
+                Assert.Throws<BotAuditViolationException>(() => BotSourceAuditor.AuditSourceText(hostileRhCs));
+                string hostileDll = await CompileProbeDllAsync(tempDir, "HostileRuntimeHelpersBot", allowUnsafe: false, hostileRhCs);
+                var violations = BotSourceAuditor.InspectAssembly(hostileDll);
+                Assert.Contains(violations, v => v.Contains("GetUninitializedObject", StringComparison.Ordinal));
+                Assert.Throws<BotAuditViolationException>(() => BotSourceAuditor.AuditAssembly(hostileDll));
+            }
+            finally
+            {
+                SafeDeleteDir(tempDir);
+            }
+        }
+
         private static async Task RunDotnetBuildAsync(string csprojPath, string workingDir)
         {
             using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
