@@ -1005,9 +1005,12 @@ public partial class Hud : CanvasLayer
         return false;
     }
 
-    public void Sync(IClientArenaSession session)
+    private float _syncAlpha = 1f;
+
+    public void Sync(IClientArenaSession session, float alpha = 1f)
     {
         _latestSession = session;
+        _syncAlpha = Math.Clamp(alpha, 0f, 1f);
         var state = session.ViewState;
         if (!ReferenceEquals(_lastCrosshairState, state))
         {
@@ -1587,7 +1590,7 @@ public partial class Hud : CanvasLayer
         float playerZ = 0f;
         if (localId >= 0 && localId < state.Contenders.Count)
         {
-            var (lPos, _, _) = session.GetInterpolatedContenderPose(localId, 1f);
+            var (lPos, _, _) = session.GetInterpolatedContenderPose(localId, _syncAlpha);
             playerX = lPos.X;
             playerZ = lPos.Z;
         }
@@ -1693,10 +1696,17 @@ public partial class Hud : CanvasLayer
         {
             var pod = pods[i];
             if (pod.Phase == OrbitalPodPhase.Popped) continue;
+            float podX = pod.X;
+            float podZ = pod.Z;
+            if (session.TryGetInterpolatedPodPose(pod.PodId, _syncAlpha, out var podPos, out _, out _))
+            {
+                podX = podPos.X;
+                podZ = podPos.Z;
+            }
             var pp = ClampToRadarDisc(
                 center,
                 MathF.Max(4f, radius - 5f),
-                ToRadarPoint(center, scale, pod.X, pod.Z, cameraYaw, playerX, playerZ, radarMode));
+                ToRadarPoint(center, scale, podX, podZ, cameraYaw, playerX, playerZ, radarMode));
             if (pod.PodKind == OrbitalPodKind.Contender)
             {
                 bool isLocalPod = pod.ContenderId == localId;
@@ -1821,7 +1831,7 @@ public partial class Hud : CanvasLayer
             if (state.AreAllies(localId, c.Id))
             {
                 float allyClampR = MathF.Max(4f, radius - 4.6f - 1f);
-                var (aPos, _, _) = session.GetInterpolatedContenderPose(c.Id, 1f);
+                var (aPos, _, _) = session.GetInterpolatedContenderPose(c.Id, _syncAlpha);
                 var p = ClampToRadarDisc(
                     center,
                     allyClampR,
@@ -2849,7 +2859,7 @@ public partial class Hud : CanvasLayer
             return;
         }
 
-        var (localPos, _, _) = session.GetInterpolatedContenderPose(localId, 1f);
+        var (localPos, _, _) = session.GetInterpolatedContenderPose(localId, _syncAlpha);
         Vector2 center = viewSize * 0.5f;
         float halfW = MathF.Max(16f, center.X - BorderPad);
         float halfH = MathF.Max(16f, center.Y - BorderPad);
@@ -2867,7 +2877,7 @@ public partial class Hud : CanvasLayer
                 var c = state.Contenders[i];
                 if (c.Id == localId || !c.Alive || !state.AreAllies(localId, c.Id)) continue;
 
-                var (allyPos, _, _) = session.GetInterpolatedContenderPose(c.Id, 1f);
+                var (allyPos, _, _) = session.GetInterpolatedContenderPose(c.Id, _syncAlpha);
                 float dist = (allyPos - localPos).Length();
                 float headOffset = c.IsInDropPod ? 3.4f : (c.Grid.Spec.HalfHeight + 1.9f);
                 var worldHead = new System.Numerics.Vector3(allyPos.X, allyPos.Y + headOffset, allyPos.Z);
@@ -2933,7 +2943,7 @@ public partial class Hud : CanvasLayer
             if (!session.IsContenderVisible(c.Id)) continue;
             if (!contenderContacts.TryGetValue(c.Id, out var mem) || !mem.VisibleToPlayer) continue;
 
-            var (pos, rot, vel) = session.GetInterpolatedContenderPose(c.Id, 1f);
+            var (pos, rot, vel) = session.GetInterpolatedContenderPose(c.Id, _syncAlpha);
             float dist = (pos - localPos).Length();
             bool targetingLocal = c.AiTargetContenderId == localId;
             ulong cStableId = TargetStableIds.ForContender(c.Id);
@@ -2966,7 +2976,7 @@ public partial class Hud : CanvasLayer
             if (!session.IsSpectatorVisible(s.Id)) continue;
             if (!spectatorContacts.TryGetValue(s.Id, out var mem) || !mem.VisibleToPlayer) continue;
 
-            var (pos, rot, vel) = session.GetInterpolatedSpectatorPose(s.Id, 1f);
+            var (pos, rot, vel) = session.GetInterpolatedSpectatorPose(s.Id, _syncAlpha);
             float dist = (pos - localPos).Length();
             bool lockedOnLocal = s.TargetContenderId == localId;
             ulong sStableId = TargetStableIds.ForSpectator(s.Id);

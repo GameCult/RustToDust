@@ -1166,7 +1166,9 @@ public partial class ArenaAudioSystem : Node3D
             {
                 continue;
             }
-            Vector3 pos = new(pod.X, pod.Y, pod.Z);
+            Vector3 pos = session.TryGetInterpolatedPodPose(pod.PodId, alpha, out var sysPodPos, out _, out _)
+                ? new Vector3(sysPodPos.X, sysPodPos.Y, sysPodPos.Z)
+                : new Vector3(pod.X, pod.Y, pod.Z);
             float distSq = pos.DistanceSquaredTo(listenerPos);
             if (distSq > maxDistSq) continue;
             int candId = 100000 + pod.PodId;

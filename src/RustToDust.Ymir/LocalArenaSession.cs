@@ -209,6 +209,9 @@ namespace RustToDust.Ymir
         public (Vector3 Pos, Quaternion Rot, Vector3 Vel) GetInterpolatedSpectatorPose(int spectatorId, float alpha) =>
             Inner.GetInterpolatedSpectatorPose(spectatorId, alpha);
 
+        public bool TryGetInterpolatedPodPose(int podId, float alpha, out Vector3 pos, out Quaternion rot, out Vector3 vel) =>
+            Inner.TryGetInterpolatedPodPose(podId, alpha, out pos, out rot, out vel);
+
         public bool TrySampleInterpolatedWalkerPose(bool isContender, int id, float alpha, out WalkerVisualSnapshot snap) =>
             Inner.TrySampleInterpolatedWalkerPose(isContender, id, alpha, out snap);
 

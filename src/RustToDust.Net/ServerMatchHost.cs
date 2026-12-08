@@ -1460,7 +1460,13 @@ namespace RustToDust.Net
                     ref var tracker = ref peer.ContenderTrackers[i];
                     if (c.Lifecycle != tracker.LastLifecycle)
                     {
-                        tracker.SnapNext = true;
+                        bool isContinuousTouchdown =
+                            tracker.LastLifecycle == ContenderLifecycle.Deploying &&
+                            c.Lifecycle == ContenderLifecycle.Active;
+                        if (!isContinuousTouchdown)
+                        {
+                            tracker.SnapNext = true;
+                        }
                         tracker.LastLifecycle = c.Lifecycle;
                     }
                     if (inPvs && !tracker.InPvs)

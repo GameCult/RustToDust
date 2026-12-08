@@ -442,5 +442,43 @@ namespace RustToDust.Tests
                 }
             }
         }
+
+        [Fact]
+        public void Cut22_DaytimeFogAndStormBreak_ZeroFloodlightActivation_NightClearAndHeavyRainStormActive()
+        {
+            // Daytime OvercastFog (LowCloudCover=0.92, Precip=0.12) MUST NOT emit bright daytime floodlights
+            Assert.Equal(0f, FloodlightLightingMath.ComputeActivation(nightFactor: 0f, WeatherPresets.OvercastFog));
+
+            // Daytime LiveSion WMO 45 dry fog (LowCloudCover=0.85, Precip=0.0, ValleyFogDensity=0.90) MUST stay 0
+            var dryWmo45Fog = new WeatherState
+            {
+                Mode = WeatherMode.LiveSion,
+                LowCloudCover = 0.85f,
+                PrecipitationIntensity = 0f,
+                ValleyFogDensity = 0.90f
+            };
+            Assert.Equal(0f, FloodlightLightingMath.ComputeActivation(nightFactor: 0f, dryWmo45Fog));
+
+            // Daytime StormBreak (LowCloudCover=0.68, Precip=0.22) MUST stay 0
+            Assert.Equal(0f, FloodlightLightingMath.ComputeActivation(nightFactor: 0f, WeatherPresets.StormBreak));
+
+            // ClearAlpine daytime MUST stay 0 and overcastDim polarity matches AtmosphereSystem (1.0 bright -> 0.34 dark)
+            Assert.Equal(0f, FloodlightLightingMath.ComputeActivation(nightFactor: 0f, WeatherPresets.ClearAlpine));
+            float clearDim = FloodlightLightingMath.ComputeOvercastDim(WeatherPresets.ClearAlpine);
+            float stormDim = FloodlightLightingMath.ComputeOvercastDim(WeatherPresets.RainStorm);
+            Assert.True(clearDim > 0.9f && stormDim < 0.45f && clearDim > stormDim,
+                $"Expected overcastDim polarity 1.0 (clear) -> 0.34 (heavy storm), got clear={clearDim:F3}, storm={stormDim:F3}");
+
+            // NightClear (night_sion showcase) MUST stay at full activation == 1.0
+            Assert.Equal(1f, FloodlightLightingMath.ComputeActivation(nightFactor: 1f, WeatherPresets.NightClear));
+
+            // Deep twilight (nightFactor >= 0.36) MUST be > 0.5
+            Assert.True(FloodlightLightingMath.ComputeActivation(nightFactor: 0.38f, WeatherPresets.ClearAlpine) > 0.5f);
+
+            // Heavy thunderstorm (RainStorm: LowCloudCover=0.95, Precip=0.88) MUST activate floodlights even in daytime
+            float rainStormActivation = FloodlightLightingMath.ComputeActivation(nightFactor: 0f, WeatherPresets.RainStorm);
+            Assert.True(rainStormActivation > 0.8f,
+                $"Expected heavy RainStorm daytime floodlight activation > 0.8, got {rainStormActivation:F3}");
+        }
     }
 }

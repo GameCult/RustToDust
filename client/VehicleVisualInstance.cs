@@ -174,9 +174,7 @@ public sealed class VehicleVisualInstance
         {
             _isStaticLod = useStaticLod;
             ModelRoot.Visible = !useStaticLod;
-            ModelRoot.PhysicsInterpolationMode = useStaticLod
-                ? Node.PhysicsInterpolationModeEnum.Off
-                : Node.PhysicsInterpolationModeEnum.Inherit;
+            ModelRoot.PhysicsInterpolationMode = Node.PhysicsInterpolationModeEnum.Off;
             ModelRoot.ProcessMode = useStaticLod
                 ? Node.ProcessModeEnum.Disabled
                 : Node.ProcessModeEnum.Inherit;
@@ -205,7 +203,11 @@ public sealed class VehicleVisualInstance
             ? WalkerGeometrySpec.GetForChassis(pkg.Id).ModelRideHeight * effectiveScale
             : halfHeight;
 
-        var root = new Node3D { Name = $"Actor_{chassisId}" };
+        var root = new Node3D
+        {
+            Name = $"Actor_{chassisId}",
+            PhysicsInterpolationMode = Node.PhysicsInterpolationModeEnum.Off
+        };
         Vector3 modelScale = new(effectiveScale, effectiveScale, effectiveScale);
         // Align glTF grounded minY=0 to physics chassis bottom (-groundOffset)
         Vector3 modelPos = new(0f, -groundOffset - template.MinY * effectiveScale, 0f);

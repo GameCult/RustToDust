@@ -4,8 +4,8 @@ render_mode unshaded, cull_front, blend_add, depth_draw_never, depth_test_disabl
 uniform sampler2D depth_tex : hint_depth_texture, filter_nearest;
 
 // Passed directly by FloodlightRenderer from AtmosphereSystem / WeatherState
-// (x = nightFactor, y = overcastDim, z = fogMix, w = precipitation)
-uniform vec4 lighting_env = vec4(0.0, 0.0, 0.0, 0.0);
+// (x = nightFactor [0..1], y = skyBrightness/overcastDim [1.0 clear -> 0.34 dark overcast], z = fogMix [0..1], w = precipitation [0..1])
+uniform vec4 lighting_env = vec4(0.0, 1.0, 0.0, 0.0);
 uniform float activation = 0.0;
 uniform float cone_length = 42.0;
 uniform float cone_r0 = 0.85;
@@ -188,12 +188,22 @@ void fragment() {
 	// Forward Mie scattering phase (g = 0.56) + atmospheric fog/precipitation density
 	vec3 rayWorld = normalize(v_rot_world * rd);
 	float phase = clamp(hg_phase(dot(rayWorld, v_beam_world_dir), 0.56), 0.10, 1.35);
+	float night_factor = clamp(lighting_env.x, 0.0, 1.0);
 	float fog_mix = clamp(lighting_env.z, 0.0, 1.0);
 	float precip = clamp(lighting_env.w, 0.0, 1.0);
-	float scatter_density = mix(0.16, 0.55, clamp(fog_mix * 0.8 + precip * 0.6, 0.0, 1.0)) * activation;
+
+	// Extinguish distant cone scatter through intervening valley fog (Beer-Lambert).
+	float cam_sigma = 0.0006 + 0.0085 * fog_mix + 0.0022 * precip;
+	float cam_fog_transmittance = exp(-camDist * cam_sigma);
+
+	// Dim beams against bright daylight sky/fog so twilight/storm transitions never clip solid white.
+	float night_contrast = mix(0.18, 1.0, smoothstep(0.0, 0.75, night_factor));
+	float scatter_boost = mix(1.0, 1.45, night_factor);
+	float scatter_density = mix(0.16, 0.34 * scatter_boost, clamp(fog_mix * 0.75 + precip * 0.6, 0.0, 1.0)) * activation;
 
 	float softDepth = clamp((tScene - tEnter) / 1.35, 0.0, 1.0);
-	float energy = integral * scatter_density * (0.45 + 0.85 * phase) * 0.145 * distFade * softDepth;
+	float energy = integral * scatter_density * (0.45 + 0.85 * phase) * 0.145 * distFade * softDepth * cam_fog_transmittance * night_contrast;
+	energy = energy / (1.0 + 0.35 * energy); // soft rolloff prevents solid white AgX clip
 	if (energy < 0.002) {
 		discard;
 	}

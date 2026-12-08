@@ -123,6 +123,9 @@ namespace RustToDust.Net
         public (Vector3 Pos, Quaternion Rot, Vector3 Vel) GetInterpolatedSpectatorPose(int spectatorId, float alpha) =>
             _host.Session.GetInterpolatedSpectatorPose(spectatorId, alpha);
 
+        public bool TryGetInterpolatedPodPose(int podId, float alpha, out Vector3 pos, out Quaternion rot, out Vector3 vel) =>
+            _host.Session.TryGetInterpolatedPodPose(podId, alpha, out pos, out rot, out vel);
+
         public bool TrySampleInterpolatedWalkerPose(bool isContender, int id, float alpha, out WalkerVisualSnapshot snap) =>
             _host.Session.TrySampleInterpolatedWalkerPose(isContender, id, alpha, out snap);
 
