@@ -92,9 +92,7 @@ public partial class Main : Node3D
     private float _cameraYaw;
     private float _cameraPitch = Mathf.DegToRad(5f);
     private float _cameraZoom = 1.0f;
-    private float _smoothedShoulderY;
-    private string? _lastCamChassisId;
-    private float _orbitalPodCamBlend;
+    private FollowCameraRigState _camRigState;
     private ContenderLifecycle _prevLocalLifecycle = ContenderLifecycle.Active;
     private MeshInstance3D _dropReticleMesh = null!;
     private Vector3 _baseCamPos;
@@ -251,6 +249,7 @@ public partial class Main : Node3D
         _camera = new Camera3D
         {
             Name = "ShoulderCamera",
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
             Current = true,
             Fov = 58f,
             Near = 0.55f,
@@ -370,6 +369,7 @@ public partial class Main : Node3D
         _dropReticleMesh = new MeshInstance3D
         {
             Name = "DropLandingReticle",
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
             Mesh = new TorusMesh { InnerRadius = 2.65f, OuterRadius = 2.95f, Rings = 32, RingSegments = 6 },
             MaterialOverride = reticleMat,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
@@ -1696,15 +1696,14 @@ public partial class Main : Node3D
             if (p.IsInDropPod)
             {
                 _cameraPitch = Mathf.DegToRad(34f);
-                _orbitalPodCamBlend = 1.0f;
+                _camRigState.Reset(_cameraPitch, initialPodBlend: 1.0f);
             }
             else
             {
                 _cameraPitch = _mapKind == ArenaMapKind.Sion ? Mathf.DegToRad(5f) : Mathf.DegToRad(12f);
-                _orbitalPodCamBlend = 0f;
+                _camRigState.Reset(_cameraPitch, initialPodBlend: 0f);
             }
             _cameraZoom = 1.0f;
-            _lastCamChassisId = null;
             _hasBaseCamPose = false;
             _hasLastNormalAim = false;
             _camJuice.Reset();
@@ -2715,7 +2714,7 @@ public partial class Main : Node3D
                 float coreRatio = localP.Grid.MaxCoreHp > 0f ? localP.Grid.CoreHp / localP.Grid.MaxCoreHp : 1f;
                 _hud.ConsumeEvents(_frameEvents, _session.LocalContenderId, coreRatio, localP.MaxThermalRatio);
                 _hud.SetKillCamActive(_killShotCam.IsActive);
-                _hud.Sync(_session);
+                _hud.Sync(_session, alpha);
             }
             long th1 = Stopwatch.GetTimestamp();
             _perfCamMsSum += ((tt0 - tc0) + (th0 - tc1)) * toMs;
@@ -2757,15 +2756,6 @@ public partial class Main : Node3D
         }
         else
         {
-            _terrain.Sync(_session.ViewState.Terrain, _session.ViewState.SionMap);
-            _precip.UpdateWeather(
-                _atmosphere.CurrentVisualWeather,
-                _camera.GlobalPosition,
-                -_camera.GlobalTransform.Basis.Z,
-                _session.ViewState.SionCity,
-                _atmosphere.NightFactor);
-            _arena.Sync(_session, _elapsedSeconds, (float)delta, alpha);
-            DrainAndFanSimEvents((float)delta, alpha);
             if (_showcaseConfigured)
             {
                 _camera.GlobalPosition = _showcaseCamPos;
@@ -2777,14 +2767,17 @@ public partial class Main : Node3D
                 StepKillShotCam(realDt, alpha);
                 UpdateCamera((float)delta, alpha);
             }
-            _audio.UpdateFrame(_session, _frameEvents, _frameFootsteps, _camera.GlobalPosition, (float)delta, alpha);
+            _terrain.UpdateTileLod(_camera.GlobalPosition);
+            _terrain.Sync(_session.ViewState.Terrain, _session.ViewState.SionMap);
             _precip.UpdateWeather(
                 _atmosphere.CurrentVisualWeather,
                 _camera.GlobalPosition,
                 -_camera.GlobalTransform.Basis.Z,
                 _session.ViewState.SionCity,
                 _atmosphere.NightFactor);
-            _terrain.UpdateTileLod(_camera.GlobalPosition);
+            _arena.Sync(_session, _elapsedSeconds, (float)delta, alpha);
+            DrainAndFanSimEvents((float)delta, alpha);
+            _audio.UpdateFrame(_session, _frameEvents, _frameFootsteps, _camera.GlobalPosition, (float)delta, alpha);
             if (_mapKind == ArenaMapKind.Sion)
             {
                 _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
@@ -2806,7 +2799,7 @@ public partial class Main : Node3D
                 float coreRatio = localP.Grid.MaxCoreHp > 0f ? localP.Grid.CoreHp / localP.Grid.MaxCoreHp : 1f;
                 _hud.ConsumeEvents(_frameEvents, _session.LocalContenderId, coreRatio, localP.MaxThermalRatio);
                 _hud.SetKillCamActive(_killShotCam.IsActive);
-                _hud.Sync(_session);
+                _hud.Sync(_session, alpha);
             }
             if (_showcaseTargetFrames > 0)
             {
@@ -2942,7 +2935,8 @@ public partial class Main : Node3D
         if (local.Lifecycle == ContenderLifecycle.Deploying && _prevLocalLifecycle != ContenderLifecycle.Deploying)
         {
             _cameraPitch = Mathf.DegToRad(34f);
-            _orbitalPodCamBlend = 1.0f;
+            _camRigState.CameraPitchRad = _cameraPitch;
+            _camRigState.OrbitalPodCamBlend = 1.0f;
         }
         _prevLocalLifecycle = local.Lifecycle;
 
@@ -3509,131 +3503,80 @@ public partial class Main : Node3D
             float centerY = Session.ViewState.Terrain.SampleHeight(0f, 0f) + 12f;
             lookDir = (new Vector3(0f, centerY, 0f) - camPos).Normalized();
         }
-        else if (p.IsInDropPod)
-        {
-            // Live landing ring reticle directly under the descending pod
-            float surfY = Session.ViewState.Terrain.SampleHeight(posInterp.X, posInterp.Z);
-            var (nx, ny, nz) = Session.ViewState.Terrain.SampleNormal(posInterp.X, posInterp.Z);
-            if (_mapKind == ArenaMapKind.Sion && Session.ViewState.SionMap is { } sm)
-            {
-                if (Session.ViewState.SionCity is { } sc &&
-                    sc.TryGetActiveRoofAt(posInterp.X, posInterp.Z, 1.6f, out _, out float activeRoofY) &&
-                    activeRoofY > surfY && posInterp.Y >= activeRoofY - 1.0f)
-                {
-                    surfY = activeRoofY;
-                    nx = 0f; ny = 1f; nz = 0f;
-                }
-                else if (Session.ViewState.SionCity is null &&
-                         sm.TryGetBuildingAt(posInterp.X, posInterp.Z, 1.6f, out var bldg) &&
-                         bldg.RoofY > surfY && posInterp.Y >= bldg.RoofY - 1.0f)
-                {
-                    surfY = bldg.RoofY;
-                    nx = 0f; ny = 1f; nz = 0f;
-                }
-            }
-            Vector3 surfNorm = new Vector3(nx, ny, nz).Normalized();
-            if (surfNorm.LengthSquared() < 1e-4f) surfNorm = Vector3.Up;
-            Vector3 upRef = MathF.Abs(surfNorm.Y) > 0.92f ? Vector3.Forward : Vector3.Up;
-            Vector3 rRight = upRef.Cross(surfNorm).Normalized();
-            Vector3 rFwd = surfNorm.Cross(rRight).Normalized();
-            float pulse = 1.0f + 0.08f * MathF.Sin(_elapsedSeconds * 7.5f);
-            _dropReticleMesh.Visible = true;
-            _dropReticleMesh.GlobalTransform = new Transform3D(
-                new Basis(rRight, surfNorm, rFwd) * Basis.FromScale(new Vector3(pulse, 1f, pulse)),
-                new Vector3(posInterp.X, surfY + 0.35f, posInterp.Z));
-
-            _orbitalPodCamBlend = 1.0f;
-            float backDist = 28.0f * _cameraZoom;
-            Vector3 pivot = new(posInterp.X, posInterp.Y + 4.0f, posInterp.Z);
-            lookDir = (camFwdHoriz * MathF.Cos(_cameraPitch) - Vector3.Up * MathF.Sin(_cameraPitch)).Normalized();
-
-            float effectiveRight = 1.6f;
-            if (CastStaticCameraRay(pivot, camRight, effectiveRight, out float rightHitDist))
-            {
-                effectiveRight = MathF.Min(effectiveRight, SafeCameraPullbackDist(rightHitDist));
-            }
-            Vector3 shoulderPos = pivot + camRight * effectiveRight;
-
-            float effectiveBack = backDist;
-            if (CastStaticCameraRay(shoulderPos, -lookDir, backDist, out float backHitDist))
-            {
-                effectiveBack = MathF.Min(effectiveBack, SafeCameraPullbackDist(backHitDist));
-            }
-            camPos = shoulderPos - lookDir * effectiveBack;
-            float minTerrainY = Session.ViewState.Terrain.SampleHeight(camPos.X, camPos.Z) + 2.2f;
-            if (camPos.Y < minTerrainY) camPos.Y = minTerrainY;
-            _smoothedShoulderY = pivot.Y;
-        }
         else
         {
-            _dropReticleMesh.Visible = false;
-            if (_orbitalPodCamBlend > 0.001f && dt > 0f && dt < 0.5f)
+            if (p.IsInDropPod)
             {
-                float targetPitch = _mapKind == ArenaMapKind.Sion ? Mathf.DegToRad(8f) : Mathf.DegToRad(12f);
-                _cameraPitch = Mathf.Lerp(_cameraPitch, targetPitch, 1f - MathF.Exp(-dt * 4.0f));
-                _orbitalPodCamBlend *= MathF.Exp(-dt * 4.5f);
-                if (_orbitalPodCamBlend < 0.005f) _orbitalPodCamBlend = 0f;
-            }
-
-            float rightOffset = MathF.Max(1.6f, spec.HalfWidth * 1.15f + 0.8f);
-            float heightOffset = spec.HalfHeight * 1.45f + 1.4f;
-            float boundingR = MathF.Max(spec.HalfWidth, MathF.Max(spec.HalfHeight * 0.72f, spec.HalfLength * 0.90f));
-            float backDist = Math.Clamp(boundingR * 2.15f + 4.2f, 7.2f, 19.5f) * _cameraZoom;
-            if (_orbitalPodCamBlend > 0f)
-            {
-                backDist = Mathf.Lerp(backDist, 22.0f * _cameraZoom, _orbitalPodCamBlend);
-                heightOffset = Mathf.Lerp(heightOffset, heightOffset + 2.2f, _orbitalPodCamBlend);
-            }
-            float targetShoulderY = (posInterp.Y - spec.HalfHeight) + heightOffset;
-
-            if (_lastCamChassisId != spec.Id || dt >= 1f)
-            {
-                _smoothedShoulderY = targetShoulderY;
-                _lastCamChassisId = spec.Id;
+                // Live landing ring reticle directly under the descending pod
+                float surfY = Session.ViewState.Terrain.SampleHeight(posInterp.X, posInterp.Z);
+                var (nx, ny, nz) = Session.ViewState.Terrain.SampleNormal(posInterp.X, posInterp.Z);
+                if (_mapKind == ArenaMapKind.Sion && Session.ViewState.SionMap is { } sm)
+                {
+                    if (Session.ViewState.SionCity is { } sc &&
+                        sc.TryGetActiveRoofAt(posInterp.X, posInterp.Z, 1.6f, out _, out float activeRoofY) &&
+                        activeRoofY > surfY && posInterp.Y >= activeRoofY - 1.0f)
+                    {
+                        surfY = activeRoofY;
+                        nx = 0f; ny = 1f; nz = 0f;
+                    }
+                    else if (Session.ViewState.SionCity is null &&
+                             sm.TryGetBuildingAt(posInterp.X, posInterp.Z, 1.6f, out var bldg) &&
+                             bldg.RoofY > surfY && posInterp.Y >= bldg.RoofY - 1.0f)
+                    {
+                        surfY = bldg.RoofY;
+                        nx = 0f; ny = 1f; nz = 0f;
+                    }
+                }
+                Vector3 surfNorm = new Vector3(nx, ny, nz).Normalized();
+                if (surfNorm.LengthSquared() < 1e-4f) surfNorm = Vector3.Up;
+                Vector3 upRef = MathF.Abs(surfNorm.Y) > 0.92f ? Vector3.Forward : Vector3.Up;
+                Vector3 rRight = upRef.Cross(surfNorm).Normalized();
+                Vector3 rFwd = surfNorm.Cross(rRight).Normalized();
+                float pulse = 1.0f + 0.08f * MathF.Sin(_elapsedSeconds * 7.5f);
+                _dropReticleMesh.Visible = true;
+                _dropReticleMesh.GlobalTransform = new Transform3D(
+                    new Basis(rRight, surfNorm, rFwd) * Basis.FromScale(new Vector3(pulse, 1f, pulse)),
+                    new Vector3(posInterp.X, surfY + 0.35f, posInterp.Z));
             }
             else
             {
-                float yBlend = 1f - MathF.Exp(-dt * 24f);
-                _smoothedShoulderY = Mathf.Lerp(_smoothedShoulderY, targetShoulderY, yBlend);
+                _dropReticleMesh.Visible = false;
             }
 
-            var pivot = new Vector3(posInterp.X, _smoothedShoulderY, posInterp.Z);
-            lookDir = (camFwdHoriz * MathF.Cos(_cameraPitch) - Vector3.Up * MathF.Sin(_cameraPitch)).Normalized();
+            float targetActivePitch = _mapKind == ArenaMapKind.Sion ? Mathf.DegToRad(8f) : Mathf.DegToRad(12f);
+            float fovDeg = CameraJuiceState.BaseFovDeg + _camJuice.FovOffsetDeg + _killShotCam.FovOffsetDeg;
+            _camRigState.CameraPitchRad = _cameraPitch;
+            var rigInput = new FollowCameraInput(
+                ContenderPos: posInterp,
+                IsInDropPod: p.IsInDropPod,
+                ChassisId: spec.Id,
+                HalfWidth: spec.HalfWidth,
+                HalfHeight: spec.HalfHeight,
+                HalfLength: spec.HalfLength,
+                CameraYawRad: _cameraYaw,
+                CameraZoom: _cameraZoom,
+                TargetActivePitchRad: targetActivePitch,
+                FovDeg: fovDeg,
+                Dt: dt);
 
-            // Segment 1: sweep terrain + static Box3D (StableId < ContenderStableIdBase) from pivot along camRight * rightOffset
-            float effectiveRight = rightOffset;
-            if (CastStaticCameraRay(pivot, camRight, rightOffset, out float rightHitDist))
-            {
-                effectiveRight = MathF.Min(effectiveRight, SafeCameraPullbackDist(rightHitDist));
-            }
-            Vector3 shoulderPos = pivot + camRight * effectiveRight;
-
-            // Segment 2: sweep terrain + static Box3D from shoulderPos along -lookDir * backDist
-            float effectiveBack = backDist;
-            if (CastStaticCameraRay(shoulderPos, -lookDir, backDist, out float backHitDist))
-            {
-                effectiveBack = MathF.Min(effectiveBack, SafeCameraPullbackDist(backHitDist));
-            }
-
-            camPos = shoulderPos - lookDir * effectiveBack;
-
-            float minTerrainY = Session.ViewState.Terrain.SampleHeight(camPos.X, camPos.Z) + 1.2f;
-            if (camPos.Y < minTerrainY)
-            {
-                camPos.Y = minTerrainY;
-            }
-
-            // Segment 3: verify direct pivot -> camPos LOS against static terrain/buildings so stepped wings cannot occlude player
-            Vector3 pivotToCam = camPos - pivot;
-            float pivotToCamDist = pivotToCam.Length();
-            if (pivotToCamDist > 0.05f)
-            {
-                Vector3 pivotToCamDir = pivotToCam / pivotToCamDist;
-                if (CastStaticCameraRay(pivot, pivotToCamDir, pivotToCamDist, out float wingHitDist))
+            var rigPose = ClientCameraRigMath.ComputeFollowCameraPose(
+                in rigInput,
+                ref _camRigState,
+                castStaticRay: (orig, dir, maxDist) =>
                 {
-                    camPos = pivot + pivotToCamDir * SafeCameraPullbackDist(wingHitDist);
-                }
-            }
+                    bool hit = CastStaticCameraRay(
+                        new Vector3(orig.X, orig.Y, orig.Z),
+                        new Vector3(dir.X, dir.Y, dir.Z),
+                        maxDist,
+                        out float hitDist);
+                    return (hit, hitDist);
+                },
+                sampleTerrainHeight: Session.ViewState.Terrain.SampleHeight);
+
+            _cameraPitch = _camRigState.CameraPitchRad;
+            camPos = new Vector3(rigPose.Position.X, rigPose.Position.Y, rigPose.Position.Z);
+            lookDir = new Vector3(rigPose.LookDir.X, rigPose.LookDir.Y, rigPose.LookDir.Z);
+            camRight = new Vector3(rigPose.CamRight.X, rigPose.CamRight.Y, rigPose.CamRight.Z);
         }
 
         _baseCamPos = camPos;

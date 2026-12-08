@@ -18,6 +18,7 @@
   <ItemGroup>
     <Compile Include="..\..\client\WalkerFootstepTracker.cs" Link="Client\WalkerFootstepTracker.cs" />
     <Compile Include="..\..\client\CameraJuiceState.cs" Link="Client\CameraJuiceState.cs" />
+    <Compile Include="..\..\client\CameraRigMath.cs" Link="Client\CameraRigMath.cs" />
     <Compile Include="..\..\client\KillShotCamController.cs" Link="Client\KillShotCamController.cs" />
     <Compile Include="..\..\client\GraphicsSettings.cs" Link="Client\GraphicsSettings.cs" />
     <Compile Include="..\..\client\GameSettings.cs" Link="Client\GameSettings.cs" />

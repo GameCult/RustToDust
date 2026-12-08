@@ -126,6 +126,7 @@ public partial class ArenaRenderer : Node3D
     private long _lastPodEventId;
     private float _vfxClock;
     private float _lastSyncElapsed;
+    private float _lastSyncAlpha = 1f;
 
     private readonly Dictionary<int, ActorVisual> _contenderVisuals = new();
     private readonly Dictionary<int, ActorVisual> _spectatorVisuals = new();
@@ -279,6 +280,7 @@ public partial class ArenaRenderer : Node3D
         _playerHeadlight = new SpotLight3D
         {
             Name = "PlayerMechHeadlight",
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
             LightColor = new Color(0.88f, 0.94f, 1.0f),
             LightEnergy = 0f,
             SpotRange = 85f,
@@ -473,7 +475,7 @@ public partial class ArenaRenderer : Node3D
             _particles.EmitFootstepDust(in pulse, gTint, camPos, hasCam);
         }
 
-        EmitContinuousActorParticles(session, hasCam, camPos, sampleGroundTint);
+        EmitContinuousActorParticles(session, _lastSyncAlpha, hasCam, camPos, sampleGroundTint);
         ConsumeDropPodEvents(session, events, camPos, hasCam);
         ConsumeBuildingFractureEvents(state, events, camPos, hasCam);
         ConsumeTreeEvents(state, events, camPos, hasCam);
@@ -1654,6 +1656,7 @@ public partial class ArenaRenderer : Node3D
 
     private void SyncOrbitalPods(IClientArenaSession session, float alpha, bool hasCam, Vector3 camPos)
     {
+        _lastSyncAlpha = Math.Clamp(alpha, 0f, 1f);
         var pods = session.ActivePods;
         if (pods.Count == 0)
         {
@@ -1671,16 +1674,15 @@ public partial class ArenaRenderer : Node3D
                 continue;
             }
 
-            Vector3 pos = new Vector3(
-                Mathf.Lerp(pod.PrevX, pod.X, alpha),
-                Mathf.Lerp(pod.PrevY, pod.Y, alpha),
-                Mathf.Lerp(pod.PrevZ, pod.Z, alpha));
+            if (!session.TryGetInterpolatedPodPose(pod.PodId, alpha, out var sysPos, out var sysRot, out _))
+            {
+                continue;
+            }
 
-            var qPrev = new Quaternion(pod.PrevRotX, pod.PrevRotY, pod.PrevRotZ, pod.PrevRotW).Normalized();
-            var qCurr = new Quaternion(pod.CurrRotX, pod.CurrRotY, pod.CurrRotZ, pod.CurrRotW).Normalized();
-            Quaternion q = qPrev.Slerp(qCurr, alpha);
+            Vector3 pos = new(sysPos.X, sysPos.Y, sysPos.Z);
+            Quaternion q = new(sysRot.X, sysRot.Y, sysRot.Z, sysRot.W);
 
-            Transform3D podXf = BuildPodTransform(pos, q, pod.VelX, pod.VelZ, pod.PodKind);
+            Transform3D podXf = BuildPodTransform(pos, q, pod.PodKind);
             float roleIdx = ResolvePodRoleIndex(pod.PodKind, pod.ContenderId, localId, pod.WaveIndex, pod.Module?.IsImperial == true);
             float heat = pod.Phase == OrbitalPodPhase.RetroBurn
                 ? 0.28f
@@ -1710,22 +1712,9 @@ public partial class ArenaRenderer : Node3D
     private static Transform3D BuildPodTransform(
         Vector3 pos,
         Quaternion baseRot,
-        float velX,
-        float velZ,
         OrbitalPodKind podKind)
     {
         Basis basis = new(baseRot);
-        float horizSpeed = MathF.Sqrt(velX * velX + velZ * velZ);
-        if (horizSpeed > 0.5f)
-        {
-            Vector3 horizDir = new Vector3(velX / horizSpeed, 0f, velZ / horizSpeed);
-            Vector3 tiltAxis = Vector3.Up.Cross(horizDir);
-            if (tiltAxis.LengthSquared() > 1e-4f)
-            {
-                float tiltRad = Math.Clamp(horizSpeed * 0.0085f, 0f, Mathf.DegToRad(14f));
-                basis = new Basis(tiltAxis.Normalized(), tiltRad) * basis;
-            }
-        }
         float scale = podKind == OrbitalPodKind.Contender ? 1.0f : 0.72f;
         if (MathF.Abs(scale - 1.0f) > 1e-3f)
         {
@@ -1797,7 +1786,7 @@ public partial class ArenaRenderer : Node3D
                 ? state.Contenders[dpe.ContenderId].Yaw
                 : (dpe.PodId * 1.17f);
             Quaternion q = Quaternion.FromEuler(new Vector3(0f, yaw, 0f));
-            Transform3D podXf = BuildPodTransform(pos, q, 0f, 0f, (OrbitalPodKind)dpe.PodKind);
+            Transform3D podXf = BuildPodTransform(pos, q, (OrbitalPodKind)dpe.PodKind);
 
             bool isImperial = dpe.WaveIndex > 0
                 || (dpe.ModuleId is not null && Catalog.ModulesById.TryGetValue(dpe.ModuleId, out var ms) && ms.IsImperial);
@@ -2031,6 +2020,7 @@ public partial class ArenaRenderer : Node3D
 
     private void EmitContinuousActorParticles(
         IClientArenaSession session,
+        float alpha,
         bool hasCam,
         Vector3 camPos,
         Func<float, float, Color> sampleGroundTint)
@@ -2155,9 +2145,13 @@ public partial class ArenaRenderer : Node3D
             {
                 continue;
             }
+            if (!session.TryGetInterpolatedPodPose(pod.PodId, alpha, out var sysPos, out _, out var sysVel))
+            {
+                continue;
+            }
             bool isContender = pod.PodKind == OrbitalPodKind.Contender;
             bool isLocal = isContender && pod.ContenderId == localId;
-            Vector3 podPos = new(pod.X, pod.Y, pod.Z);
+            Vector3 podPos = new(sysPos.X, sysPos.Y, sysPos.Z);
             if (pod.Phase == OrbitalPodPhase.RetroBurn)
             {
                 float nextBurn = _podRetroNextTime.GetValueOrDefault(pod.PodId);
@@ -2167,7 +2161,7 @@ public partial class ArenaRenderer : Node3D
                     _particles.EmitPodRetroBurn(
                         podPos,
                         pod.LastAgl,
-                        sampleGroundTint(pod.X, pod.Z),
+                        sampleGroundTint(podPos.X, podPos.Z),
                         isContender,
                         isLocal,
                         camPos,
@@ -2180,7 +2174,7 @@ public partial class ArenaRenderer : Node3D
                 if (_vfxClock >= nextStreak)
                 {
                     _podStreakNextTime[pod.PodId] = _vfxClock + 0.085f;
-                    Vector3 podVel = new(pod.VelX, pod.VelY, pod.VelZ);
+                    Vector3 podVel = new(sysVel.X, sysVel.Y, sysVel.Z);
                     _particles.EmitPodReentryStreak(podPos, podVel, pod.HeatGlow, isContender, camPos, hasCam);
                 }
             }

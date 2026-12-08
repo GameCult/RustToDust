@@ -78,6 +78,14 @@ public sealed class KillShotCamTests
             return (new Vector3(s.X, s.Y, s.Z), Quaternion.Identity, Vector3.Zero);
         }
 
+        public bool TryGetInterpolatedPodPose(int podId, float alpha, out Vector3 pos, out Quaternion rot, out Vector3 vel)
+        {
+            pos = default;
+            rot = Quaternion.Identity;
+            vel = default;
+            return false;
+        }
+
         public bool TrySampleInterpolatedWalkerPose(bool isContender, int id, float alpha, out WalkerVisualSnapshot snap)
         {
             snap = default;

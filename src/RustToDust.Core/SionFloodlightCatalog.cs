@@ -634,4 +634,44 @@ namespace RustToDust.Core
             }
         }
     }
+
+    /// <summary>
+    /// Single-authority floodlight activation &amp; atmospheric lighting math shared by
+    /// <c>FloodlightRenderer</c> and <c>SionFloodlightTests</c>.
+    /// </summary>
+    public static class FloodlightLightingMath
+    {
+        public static float ComputeStormDarkness(WeatherState? weather)
+        {
+            if (weather is null)
+            {
+                return 0f;
+            }
+            float heavyPrecip = Math.Clamp((weather.PrecipitationIntensity - 0.35f) / 0.65f, 0f, 1f);
+            return Math.Clamp(weather.LowCloudCover * heavyPrecip * 0.85f, 0f, 1f);
+        }
+
+        /// <summary>
+        /// Sky brightness multiplier aligned with <c>AtmosphereSystem</c> (<c>1.0</c> clear sky -> <c>0.34</c> heavy overcast).
+        /// </summary>
+        public static float ComputeOvercastDim(WeatherState? weather)
+        {
+            if (weather is null)
+            {
+                return 1.0f;
+            }
+            float factor = Math.Clamp(weather.LowCloudCover * (0.45f + 0.55f * weather.PrecipitationIntensity), 0f, 1f);
+            return 1.0f - 0.66f * factor;
+        }
+
+        public static float ComputeActivation(float nightFactor, float stormDarkness)
+        {
+            float driver = MathF.Max(Math.Clamp(nightFactor, 0f, 1f), Math.Clamp(stormDarkness, 0f, 1f) * 0.72f);
+            float t = Math.Clamp((driver - 0.18f) / (0.48f - 0.18f), 0f, 1f);
+            return t * t * (3f - 2f * t);
+        }
+
+        public static float ComputeActivation(float nightFactor, WeatherState? weather) =>
+            ComputeActivation(nightFactor, ComputeStormDarkness(weather));
+    }
 }

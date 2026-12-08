@@ -630,6 +630,56 @@ namespace RustToDust.Ymir
                 new Vector3(spec.VelX, spec.VelY, spec.VelZ));
         }
 
+        public bool TryGetInterpolatedPodPose(int podId, float alpha, out Vector3 pos, out Quaternion rot, out Vector3 vel)
+        {
+            var pods = State.OrbitalDrop.ActivePods;
+            OrbitalPod? pod = null;
+            for (int i = 0; i < pods.Count; i++)
+            {
+                if (pods[i].PodId == podId && pods[i].Phase != OrbitalPodPhase.Popped)
+                {
+                    pod = pods[i];
+                    break;
+                }
+            }
+            if (pod is null)
+            {
+                pos = default;
+                rot = Quaternion.Identity;
+                vel = default;
+                return false;
+            }
+
+            if (pod.PodKind == OrbitalPodKind.Contender &&
+                pod.ContenderId >= 0 &&
+                pod.ContenderId < State.Contenders.Count)
+            {
+                var c = State.Contenders[pod.ContenderId];
+                var (cPos, cRot, cVel) = GetInterpolatedContenderPose(pod.ContenderId, alpha);
+                pos = new Vector3(cPos.X, cPos.Y - c.Grid.Spec.HalfHeight, cPos.Z);
+                rot = cRot;
+                vel = cVel;
+                return true;
+            }
+
+            float t = Math.Clamp(alpha, 0f, 1f);
+            var prevPos = new Vector3(pod.PrevX, pod.PrevY, pod.PrevZ);
+            var currPos = new Vector3(pod.X, pod.Y, pod.Z);
+            var prevQ = new Quaternion(pod.PrevRotX, pod.PrevRotY, pod.PrevRotZ, pod.PrevRotW);
+            var currQ = new Quaternion(pod.CurrRotX, pod.CurrRotY, pod.CurrRotZ, pod.CurrRotW);
+            prevQ = prevQ.LengthSquared() < 1e-6f ? Quaternion.Identity : Quaternion.Normalize(prevQ);
+            currQ = currQ.LengthSquared() < 1e-6f ? Quaternion.Identity : Quaternion.Normalize(currQ);
+            if (Quaternion.Dot(prevQ, currQ) < 0f)
+            {
+                currQ = -currQ;
+            }
+
+            pos = Vector3.Lerp(prevPos, currPos, t);
+            rot = Quaternion.Slerp(prevQ, currQ, t);
+            vel = new Vector3(pod.VelX, pod.VelY, pod.VelZ);
+            return true;
+        }
+
         public WalkerState? GetWalkerState(bool isContender, int id) =>
             isContender
                 ? (_contenderWalkers.TryGetValue(id, out var cw) ? cw : null)

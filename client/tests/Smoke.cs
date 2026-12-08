@@ -4960,7 +4960,57 @@ public partial class Smoke : Node
             Check(floodlights.GetState(tower.TowerId) == FloodlightState.Intact,
                 "Expected RepairArenaScars to restore tower #0 to Intact");
 
-            // 3. ClearAlpine daylight deactivates all spotlights and beam cones cleanly (0 GPU work)
+            // 3. OvercastFog daytime valley fog deactivates all spotlights and beam cones cleanly (Cut 22: zero chalk-white daytime cones)
+            localSession.ApplyAuthoritativeWeather(WeatherPresets.OvercastFog);
+            _main.Atmosphere.SnapWeather(WeatherPresets.OvercastFog);
+            _main.Arena.SetAtmosphereLighting(_main.Atmosphere.NightFactor, _main.Atmosphere.CurrentVisualWeather);
+            _main.Arena.Sync(_main.Session, 4.8f, 1f / 60f, 1f);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+            Check(renderer.CurrentActivation <= 0.001f,
+                $"Expected OvercastFog daytime floodlight activation == 0, got {renderer.CurrentActivation:F3}");
+            Check(renderer.ActiveSpotlightCount == 0 && renderer.ActiveBeamConeCount == 0,
+                $"Expected 0 active spotlights/cones in daytime OvercastFog, got spots={renderer.ActiveSpotlightCount}, cones={renderer.ActiveBeamConeCount}");
+
+            if (!isHeadless && !string.IsNullOrWhiteSpace(nightPreviewDir))
+            {
+                bool prevProc = _main.IsProcessing();
+                bool prevHud = _main.Hud.Visible;
+                Vector3 prevPos = _main.Camera.GlobalPosition;
+                Basis prevBasis = _main.Camera.GlobalBasis;
+                _main.SetProcess(false);
+                _main.Hud.Visible = false;
+
+                var terr = localSession.ViewState.Terrain;
+                var camPos = new Vector3(-230.5f, terr.SampleHeight(-230.5f, -108.5f) + 5.8f, -108.5f);
+                var lookPt = new Vector3(-188.0f, terr.SampleHeight(-188.0f, -111.5f) + 7.2f, -111.5f);
+                _main.Camera.GlobalPosition = camPos;
+                _main.Camera.LookAt(lookPt, Vector3.Up);
+                _main.Terrain.UpdateTileLod(camPos);
+                _main.Terrain.Sync(terr, localSession.ViewState.SionMap);
+                _main.WorldCity.Sync(localSession.ViewState, camPos);
+                _main.Streets.Sync(localSession.ViewState, _main.Terrain, camPos);
+                _main.Props.Sync(localSession.ViewState, camPos);
+                _main.Arena.Sync(_main.Session, 4.9f, 1f / 60f, 1f);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+                var fogImg = GetViewport().GetTexture()?.GetImage();
+                if (fogImg is not null)
+                {
+                    string fogOutPath = System.IO.Path.Combine(nightPreviewDir, "day_overcast_fog_floodlights.png");
+                    var err = fogImg.SavePng(fogOutPath);
+                    GD.Print($"SMOKE INFO: Saved Cut 22 daytime OvercastFog floodlight preview {fogOutPath} (err={err})");
+                }
+
+                _main.Camera.GlobalPosition = prevPos;
+                _main.Camera.GlobalBasis = prevBasis;
+                _main.Terrain.UpdateTileLod(prevPos);
+                _main.Hud.Visible = prevHud;
+                _main.SetProcess(prevProc);
+            }
+
+            // 4. ClearAlpine daylight deactivates all spotlights and beam cones cleanly (0 GPU work)
             localSession.ApplyAuthoritativeWeather(WeatherPresets.ClearAlpine);
             _main.Atmosphere.SnapWeather(WeatherPresets.ClearAlpine);
             _main.Arena.SetAtmosphereLighting(_main.Atmosphere.NightFactor, _main.Atmosphere.CurrentVisualWeather);
@@ -4971,7 +5021,7 @@ public partial class Smoke : Node
                 $"Expected ClearAlpine floodlight activation <= 0.01, got {renderer.CurrentActivation:F3}");
             Check(renderer.ActiveSpotlightCount == 0 && renderer.ActiveBeamConeCount == 0,
                 $"Expected 0 active spotlights/cones in bright daylight, got spots={renderer.ActiveSpotlightCount}, cones={renderer.ActiveBeamConeCount}");
-            GD.Print($"SMOKE INFO: Cut 19b-2 floodlights verified (headless={isHeadless}, towers={renderer.TowerCount}, glb={renderer.LoadedFromGlb})");
+            GD.Print($"SMOKE INFO: Cut 19b-2 + Cut 22 floodlights verified (headless={isHeadless}, towers={renderer.TowerCount}, glb={renderer.LoadedFromGlb})");
         }
         finally
         {
@@ -5983,6 +6033,7 @@ public partial class Smoke : Node
         public void RequestNewMatch(int seed, ArenaMapKind mapKind) => _inner.RequestNewMatch(seed, mapKind);
         public (System.Numerics.Vector3 Pos, System.Numerics.Quaternion Rot, System.Numerics.Vector3 Vel) GetInterpolatedContenderPose(int contenderId, float alpha) => _inner.GetInterpolatedContenderPose(contenderId, alpha);
         public (System.Numerics.Vector3 Pos, System.Numerics.Quaternion Rot, System.Numerics.Vector3 Vel) GetInterpolatedSpectatorPose(int spectatorId, float alpha) => _inner.GetInterpolatedSpectatorPose(spectatorId, alpha);
+        public bool TryGetInterpolatedPodPose(int podId, float alpha, out System.Numerics.Vector3 pos, out System.Numerics.Quaternion rot, out System.Numerics.Vector3 vel) => _inner.TryGetInterpolatedPodPose(podId, alpha, out pos, out rot, out vel);
         public bool TrySampleInterpolatedWalkerPose(bool isContender, int id, float alpha, out WalkerVisualSnapshot snap) => _inner.TrySampleInterpolatedWalkerPose(isContender, id, alpha, out snap);
         public ClientRayHit CastWorldRayClosest(System.Numerics.Vector3 origin, System.Numerics.Vector3 translation) => _inner.CastWorldRayClosest(origin, translation);
         public void Dispose() { }

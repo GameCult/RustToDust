@@ -85,12 +85,8 @@ public partial class FloodlightRenderer : Node3D
         }
     }
 
-    public static float ComputeActivation(float nightFactor, float stormDarkness)
-    {
-        float driver = MathF.Max(Math.Clamp(nightFactor, 0f, 1f), Math.Clamp(stormDarkness, 0f, 1f) * 0.72f);
-        float t = Math.Clamp((driver - 0.18f) / (0.48f - 0.18f), 0f, 1f);
-        return t * t * (3f - 2f * t);
-    }
+    public static float ComputeActivation(float nightFactor, float stormDarkness) =>
+        FloodlightLightingMath.ComputeActivation(nightFactor, stormDarkness);
 
     public static (int PoolCount, int ShadowCount, float MaxBeamDistM) GetQualityBudget(TerrainQuality quality) =>
         quality switch
@@ -151,6 +147,7 @@ public partial class FloodlightRenderer : Node3D
             var spot = new SpotLight3D
             {
                 Name = $"PooledFloodlightSpot_{i:00}",
+                PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
                 Visible = false,
                 LightColor = FloodlightColor,
                 LightEnergy = 0f,
@@ -187,14 +184,14 @@ public partial class FloodlightRenderer : Node3D
         _nightFactor = Math.Clamp(nightFactor, 0f, 1f);
         if (weather is not null)
         {
-            _overcastDim = Math.Clamp(weather.LowCloudCover * (0.45f + 0.55f * weather.PrecipitationIntensity), 0f, 1f);
+            _overcastDim = FloodlightLightingMath.ComputeOvercastDim(weather);
             _fogMix = Math.Clamp((weather.ValleyFogDensity - 0.12f) / 0.88f, 0f, 1f);
             _precipitation = Math.Clamp(weather.PrecipitationIntensity, 0f, 1f);
-            _stormDarkness = Math.Clamp(weather.LowCloudCover * 0.65f + weather.PrecipitationIntensity * 0.60f, 0f, 1f);
+            _stormDarkness = FloodlightLightingMath.ComputeStormDarkness(weather);
         }
         else
         {
-            _overcastDim = 0f;
+            _overcastDim = 1.0f;
             _fogMix = 0f;
             _precipitation = 0f;
             _stormDarkness = 0f;

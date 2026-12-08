@@ -15,9 +15,11 @@ namespace RustToDust.Net
     public sealed class RemoteArenaSession : IClientArenaSession
     {
         private const int MaxUnackedInputs = 32;
-        private const float InterpDelaySec = 0.050f;
+        private const float InterpDelaySec = 0.085f;
+        private const float MaxTailExtrapolationSec = 0.095f;
         private const float HardSnapThresholdM = 4.0f;
         private const float ErrorDecayTauSec = 0.10f;
+        private const float HalfRttEmaTauSec = 0.50f;
         private const long ClientDisconnectTimeoutMs = 6000;
 
         private readonly record struct BufferedInput(uint Seq, PlayerInput Input, WalkerCheckpoint? PreWalker);
@@ -47,6 +49,9 @@ namespace RustToDust.Net
         private readonly List<PoseSample>[] _spectatorTimeline = new List<PoseSample>[SpectatorRing.DefaultSpectatorCount];
         private readonly Dictionary<int, List<WalkerSample>> _contenderWalkerTimelines = new();
         private readonly Dictionary<int, List<WalkerSample>> _spectatorWalkerTimelines = new();
+        private readonly Dictionary<int, Vector3> _podErrPos = new();
+        private readonly Dictionary<int, Quaternion> _podErrRot = new();
+        private readonly List<int> _podErrKeysScratch = new();
         private readonly Dictionary<int, float> _pingSamples = new();
         private readonly List<ISimEvent> _pendingClientEvents = new();
 
@@ -86,6 +91,9 @@ namespace RustToDust.Net
         private float _latestServerSimTime;
         private float _renderTime;
         private int _pingMs;
+        private float _smoothedHalfRttSec;
+        private float _lastRttUpdateSimTime;
+        private bool _hasSmoothedHalfRtt;
         private int _connectedHumans = 1;
         private long _lastServerPacketUtcMs;
         private long _lastKeepaliveUtcMs;
@@ -237,7 +245,7 @@ namespace RustToDust.Net
             if (_joined && fdt > 0f)
             {
                 _timeSinceLastPhysicsPodStep += fdt;
-                if (_timeSinceLastPhysicsPodStep > 0.08f)
+                if (_timeSinceLastPhysicsPodStep > 0.25f)
                 {
                     _physicsPodSteppingActive = false;
                 }
@@ -254,14 +262,19 @@ namespace RustToDust.Net
 
             if (_joined)
             {
-                _renderTime += fdt;
-                float minRender = _latestServerSimTime - 0.16f;
-                float maxRender = _latestServerSimTime - 0.015f;
-                if (_renderTime < minRender || _renderTime > _latestServerSimTime + 0.05f)
+                float targetRender = Math.Max(0f, _latestServerSimTime - InterpDelaySec);
+                float driftErr = targetRender - _renderTime;
+                float rateScale = Math.Clamp(1f + driftErr * 0.65f, 0.92f, 1.08f);
+                _renderTime += fdt * rateScale;
+
+                float minHardReset = _latestServerSimTime - 0.50f;
+                float maxHardReset = _latestServerSimTime + 0.50f;
+                float maxRender = _latestServerSimTime + MaxTailExtrapolationSec;
+                if (_renderTime < minHardReset || _renderTime > maxHardReset)
                 {
-                    _renderTime = Math.Max(0f, _latestServerSimTime - InterpDelaySec);
+                    _renderTime = targetRender;
                 }
-                else if (_renderTime > maxRender && maxRender > 0f)
+                else if (_renderTime > maxRender)
                 {
                     _renderTime = maxRender;
                 }
@@ -279,6 +292,11 @@ namespace RustToDust.Net
                 if (MathF.Abs(_predErrorRot.W) > 0.999999f)
                 {
                     _predErrorRot = Quaternion.Identity;
+                }
+
+                if (_podErrPos.Count > 0 || _podErrRot.Count > 0)
+                {
+                    DecayNonContenderPodErrors(decay);
                 }
             }
         }
@@ -545,6 +563,57 @@ namespace RustToDust.Net
                     new Vector3(spec.VelX, spec.VelY, spec.VelZ));
             }
             return SampleTimelineSamples(timeline);
+        }
+
+        public bool TryGetInterpolatedPodPose(int podId, float alpha, out Vector3 pos, out Quaternion rot, out Vector3 vel)
+        {
+            var pods = _viewState.OrbitalDrop.ActivePods;
+            OrbitalPod? pod = null;
+            for (int i = 0; i < pods.Count; i++)
+            {
+                if (pods[i].PodId == podId && pods[i].Phase != OrbitalPodPhase.Popped)
+                {
+                    pod = pods[i];
+                    break;
+                }
+            }
+            if (pod is null)
+            {
+                pos = default;
+                rot = Quaternion.Identity;
+                vel = default;
+                return false;
+            }
+
+            // Strict single pose authority: contender drop pods always delegate to GetInterpolatedContenderPose
+            if (pod.PodKind == OrbitalPodKind.Contender &&
+                pod.ContenderId >= 0 &&
+                pod.ContenderId < _viewState.Contenders.Count)
+            {
+                var c = _viewState.Contenders[pod.ContenderId];
+                var (cPos, cRot, cVel) = GetInterpolatedContenderPose(pod.ContenderId, alpha);
+                pos = new Vector3(cPos.X, cPos.Y - c.Grid.Spec.HalfHeight, cPos.Z);
+                rot = cRot;
+                vel = cVel;
+                return true;
+            }
+
+            float t = Math.Clamp(alpha, 0f, 1f);
+            var prevPos = new Vector3(pod.PrevX, pod.PrevY, pod.PrevZ);
+            var currPos = new Vector3(pod.X, pod.Y, pod.Z);
+            var prevQ = NormalizeQuat(new Quaternion(pod.PrevRotX, pod.PrevRotY, pod.PrevRotZ, pod.PrevRotW));
+            var currQ = NormalizeQuat(new Quaternion(pod.CurrRotX, pod.CurrRotY, pod.CurrRotZ, pod.CurrRotW));
+            if (Quaternion.Dot(prevQ, currQ) < 0f) currQ = -currQ;
+
+            Vector3 basePos = Vector3.Lerp(prevPos, currPos, t);
+            Quaternion baseRot = Quaternion.Slerp(prevQ, currQ, t);
+            Vector3 errPos = _podErrPos.GetValueOrDefault(podId);
+            Quaternion errRot = _podErrRot.TryGetValue(podId, out var qErr) ? qErr : Quaternion.Identity;
+
+            pos = basePos + errPos;
+            rot = NormalizeQuat(errRot * baseRot);
+            vel = new Vector3(pod.VelX, pod.VelY, pod.VelZ);
+            return true;
         }
 
         public bool TrySampleInterpolatedWalkerPose(bool isContender, int id, float alpha, out WalkerVisualSnapshot snap)
@@ -970,6 +1039,11 @@ namespace RustToDust.Net
             _podStepAccum = 0f;
             _timeSinceLastPhysicsPodStep = 0f;
             _physicsPodSteppingActive = false;
+            _podErrPos.Clear();
+            _podErrRot.Clear();
+            _smoothedHalfRttSec = 0f;
+            _hasSmoothedHalfRtt = false;
+            _lastRttUpdateSimTime = dto.SimTime;
 
             if (dto.PersistentScars is { Length: > 0 })
             {
@@ -1285,8 +1359,27 @@ namespace RustToDust.Net
                     _viewState.FindClearDropPoint,
                     out _,
                     out _);
-                if (touched || pod.FlightTime > 75f)
+                if (touched)
                 {
+                    if (pod.PodKind == OrbitalPodKind.Contender)
+                    {
+                        // Server CorePvs lifecycle transition owns remote contender pod removal
+                        pod.Phase = OrbitalPodPhase.RetroBurn;
+                        pod.LastAgl = 0f;
+                        pod.VelY = -OrbitalPodPreset.Contender.TargetTouchdownSpeed;
+                    }
+                    else
+                    {
+                        _podErrPos.Remove(pod.PodId);
+                        _podErrRot.Remove(pod.PodId);
+                        _viewState.OrbitalDrop.RemoveActivePodAt(i);
+                        continue;
+                    }
+                }
+                if (pod.FlightTime > 75f)
+                {
+                    _podErrPos.Remove(pod.PodId);
+                    _podErrRot.Remove(pod.PodId);
                     _viewState.OrbitalDrop.RemoveActivePodAt(i);
                 }
             }
@@ -1413,6 +1506,7 @@ namespace RustToDust.Net
             _localDetectedByCount = pkt.DetectedByCount;
             _latestServerSimTime = MathF.Max(_latestServerSimTime, pkt.SimTime);
 
+            float wallHalfRttSec = 0f;
             if (pkt.EchoSendMs != 0)
             {
                 uint nowMs = unchecked((uint)Environment.TickCount64);
@@ -1420,11 +1514,13 @@ namespace RustToDust.Net
                 if (rtt >= 0 && rtt < 5000)
                 {
                     _pingMs = _pingMs == 0 ? rtt : (int)(_pingMs * 0.7f + rtt * 0.3f);
+                    wallHalfRttSec = Math.Clamp(rtt * 0.0005f, 0f, 0.15f);
                 }
             }
 
             var local = LocalContender;
             var prevLocalLifecycle = local.Lifecycle;
+            bool wasLocalAlive = local.Alive;
             local.Lifecycle = pkt.LocalLifecycle;
             int nextWaveIdx = pkt.RespawnCutoffReached
                 ? DropWaveConfig.WaveTimes.Length
@@ -1456,8 +1552,13 @@ namespace RustToDust.Net
             local.Grid.ApplyReplicatedThermal(pkt.LocalCellTempsQuantized, pkt.LocalMountedTemps, pkt.LocalMountedCooldowns);
 
             // Option M Reconciliation for local contender
-            Vector3 prevVisPos = new Vector3(local.X, local.Y, local.Z) + _predErrorPos;
+            Vector3 oldStepDeltaPos = new(local.X - local.PrevX, local.Y - local.PrevY, local.Z - local.PrevZ);
+            Quaternion oldPrevQ = NormalizeQuat(new Quaternion(local.PrevRotX, local.PrevRotY, local.PrevRotZ, local.PrevRotW));
             Quaternion currQ = NormalizeQuat(new Quaternion(local.CurrRotX, local.CurrRotY, local.CurrRotZ, local.CurrRotW));
+            if (Quaternion.Dot(oldPrevQ, currQ) < 0f) oldPrevQ = -oldPrevQ;
+            Quaternion oldInvStepLocalRot = NormalizeQuat(Quaternion.Inverse(currQ) * oldPrevQ);
+
+            Vector3 prevVisPos = new Vector3(local.X, local.Y, local.Z) + _predErrorPos;
             Quaternion prevVisRot = NormalizeQuat(_predErrorRot * currQ);
 
             bool chassisChanged = !string.Equals(_predChassisId, local.Grid.Spec.Id, StringComparison.Ordinal);
@@ -1473,6 +1574,23 @@ namespace RustToDust.Net
             if (removeCount > 0)
             {
                 _unackedInputs.RemoveRange(0, removeCount);
+            }
+
+            // Update heavily EMA-smoothed half-RTT (combines wall-clock echo and acked input queue half-RTT)
+            float queueHalfRttSec = Math.Clamp(_unackedInputs.Count * ArenaSession.FixedDt * 0.5f, 0f, 0.15f);
+            float sampleHalfRttSec = MathF.Max(wallHalfRttSec, queueHalfRttSec);
+            if (!_hasSmoothedHalfRtt)
+            {
+                _smoothedHalfRttSec = sampleHalfRttSec;
+                _hasSmoothedHalfRtt = true;
+                _lastRttUpdateSimTime = pkt.SimTime;
+            }
+            else
+            {
+                float dtRtt = Math.Clamp(pkt.SimTime - _lastRttUpdateSimTime, 0.01f, 0.25f);
+                float ema = 1f - MathF.Exp(-dtRtt / HalfRttEmaTauSec);
+                _smoothedHalfRttSec += (sampleHalfRttSec - _smoothedHalfRttSec) * ema;
+                _lastRttUpdateSimTime = pkt.SimTime;
             }
 
             WalkerCheckpoint? replayBaseWalker = (!chassisChanged && !_pendingChassisSwapSnap && _unackedInputs.Count > 0)
@@ -1513,55 +1631,116 @@ namespace RustToDust.Net
             }
             SpawnLocalPredictionBody(pkt.LocalPos, pkt.LocalRot, pkt.LocalVel, pkt.LocalAngVel);
 
-            if (local.Lifecycle == ContenderLifecycle.Deploying &&
-                FindActivePodForContender(local.Id) is { } localPod)
+            bool isLocalDeploying = local.Lifecycle == ContenderLifecycle.Deploying;
+            if (isLocalDeploying)
             {
+                var localPod = FindActivePodForContender(local.Id);
                 var qPod = NormalizeQuat(pkt.LocalRot);
                 var fwdPod = Vector3.Transform(Vector3.UnitZ, qPod);
-                localPod.X = pkt.LocalPos.X;
-                localPod.Y = pkt.LocalPos.Y - local.Grid.Spec.HalfHeight;
-                localPod.Z = pkt.LocalPos.Z;
-                localPod.VelX = pkt.LocalVel.X;
-                localPod.VelY = pkt.LocalVel.Y;
-                localPod.VelZ = pkt.LocalVel.Z;
-                localPod.CurrRotX = qPod.X;
-                localPod.CurrRotY = qPod.Y;
-                localPod.CurrRotZ = qPod.Z;
-                localPod.CurrRotW = qPod.W;
-                localPod.Yaw = MathF.Atan2(fwdPod.X, fwdPod.Z);
-                localPod.Phase = pkt.LocalPodPhase;
-                var surfSample = QueryLocalDropSurface(localPod.X, localPod.Z, OrbitalPodPreset.Contender.PodFootRadius, localPod.Y + 1.0f);
-                float terrainY = _viewState.Terrain.SampleHeight(localPod.X, localPod.Z);
+                float yawPod = MathF.Atan2(fwdPod.X, fwdPod.Z);
+                float podY = pkt.LocalPos.Y - local.Grid.Spec.HalfHeight;
+                var surfSample = QueryLocalDropSurface(pkt.LocalPos.X, pkt.LocalPos.Z, OrbitalPodPreset.Contender.PodFootRadius, podY + 1.0f);
+                float terrainY = _viewState.Terrain.SampleHeight(pkt.LocalPos.X, pkt.LocalPos.Z);
                 float surfY = surfSample.IsBuildingRoof ? MathF.Max(terrainY, surfSample.SurfaceY) : terrainY;
-                localPod.LastAgl = MathF.Max(0f, localPod.Y - surfY);
-            }
+                float agl = MathF.Max(0f, podY - surfY);
 
-            if (replayBaseWalker is { } baseCp &&
-                _predWalker is { Initialized: true } &&
-                baseCp.GeomLegCount == _predWalker.Geom.LegCount &&
-                MathF.Abs(baseCp.GeomScale - _predWalker.GeomScale) < 1e-4f)
-            {
-                _predWalker.RestoreCheckpoint(in baseCp);
-                _predWalker.SyncBodyPoseOnly(pkt.LocalPos, pkt.LocalRot, local.Grid.Spec.MassKg);
-            }
-
-            // Replay unacked inputs, or sync idle walker state cleanly on server post-blast reconciliation
-            if (_unackedInputs.Count > 0)
-            {
-                for (int i = 0; i < _unackedInputs.Count; i++)
+                if (localPod is null)
                 {
-                    StepLocalPredictionTick(_unackedInputs[i].Input, updatePreviousPose: false);
+                    localPod = _viewState.OrbitalDrop.SynthesizeReplicatedContenderPod(
+                        local.Id,
+                        pkt.LocalPos.X, podY, pkt.LocalPos.Z,
+                        pkt.LocalVel.X, pkt.LocalVel.Y, pkt.LocalVel.Z,
+                        qPod, yawPod, pkt.LocalPodPhase, agl);
                 }
+                else
+                {
+                    localPod.X = pkt.LocalPos.X;
+                    localPod.Y = podY;
+                    localPod.Z = pkt.LocalPos.Z;
+                    localPod.VelX = pkt.LocalVel.X;
+                    localPod.VelY = pkt.LocalVel.Y;
+                    localPod.VelZ = pkt.LocalVel.Z;
+                    localPod.CurrRotX = qPod.X;
+                    localPod.CurrRotY = qPod.Y;
+                    localPod.CurrRotZ = qPod.Z;
+                    localPod.CurrRotW = qPod.W;
+                    localPod.Yaw = yawPod;
+                    localPod.Phase = pkt.LocalPodPhase;
+                    localPod.LastAgl = agl;
+                }
+
+                if (_unackedInputs.Count > 0)
+                {
+                    var latestInput = _unackedInputs[_unackedInputs.Count - 1].Input;
+                    MatchRules.ApplyHumanInput(_viewState, _localContenderId, latestInput with { InteractPickup = false });
+                }
+
+                // Project drop pod forward continuously by EMA-smoothed half-RTT (immune to discrete unacked-queue tick quantization)
+                float savedFlightTime = localPod.FlightTime;
+                float savedBurnElapsed = localPod.BurnElapsed;
+                float savedScorch = localPod.Scorch;
+                float savedHeatGlow = localPod.HeatGlow;
+
+                float projSec = Math.Clamp(_smoothedHalfRttSec, 0f, 0.15f);
+                localPod.AllowFlatRoofLanding = local.IsHuman && _viewState.MapKind == ArenaMapKind.Sion;
+                int wholeTicks = (int)(projSec / ArenaSession.FixedDt);
+                float remSec = projSec - wholeTicks * ArenaSession.FixedDt;
+                for (int t = 0; t < wholeTicks; t++)
+                {
+                    StepProjectedLocalPod(localPod, ArenaSession.FixedDt);
+                }
+                if (remSec > 1e-4f)
+                {
+                    StepProjectedLocalPod(localPod, remSec);
+                }
+
+                localPod.FlightTime = savedFlightTime;
+                localPod.BurnElapsed = savedBurnElapsed;
+                localPod.Scorch = savedScorch;
+                localPod.HeatGlow = savedHeatGlow;
+
+                local.X = localPod.X;
+                local.Y = localPod.Y + local.Grid.Spec.HalfHeight;
+                local.Z = localPod.Z;
+                local.Yaw = localPod.Yaw;
+                local.CurrRotX = localPod.CurrRotX;
+                local.CurrRotY = localPod.CurrRotY;
+                local.CurrRotZ = localPod.CurrRotZ;
+                local.CurrRotW = localPod.CurrRotW;
+                local.VelX = localPod.VelX;
+                local.VelY = localPod.VelY;
+                local.VelZ = localPod.VelZ;
+                local.Speed = MathF.Sqrt(localPod.VelX * localPod.VelX + localPod.VelZ * localPod.VelZ);
             }
-            else if (local.IsGroundedActive && local.Grid.Spec.IsWalker && _predWalker is not null)
+            else
             {
-                _predWalker.SyncIdleReconciledPose(
-                    pkt.LocalPos,
-                    pkt.LocalRot,
-                    pkt.LocalVel,
-                    local.Grid.Spec.MassKg,
-                    _viewState.Terrain,
-                    _predWorld);
+                if (replayBaseWalker is { } baseCp &&
+                    _predWalker is { Initialized: true } &&
+                    baseCp.GeomLegCount == _predWalker.Geom.LegCount &&
+                    MathF.Abs(baseCp.GeomScale - _predWalker.GeomScale) < 1e-4f)
+                {
+                    _predWalker.RestoreCheckpoint(in baseCp);
+                    _predWalker.SyncBodyPoseOnly(pkt.LocalPos, pkt.LocalRot, local.Grid.Spec.MassKg);
+                }
+
+                // Replay unacked inputs, or sync idle walker state cleanly on server post-blast reconciliation
+                if (_unackedInputs.Count > 0)
+                {
+                    for (int i = 0; i < _unackedInputs.Count; i++)
+                    {
+                        StepLocalPredictionTick(_unackedInputs[i].Input, updatePreviousPose: false);
+                    }
+                }
+                else if (local.IsGroundedActive && local.Grid.Spec.IsWalker && _predWalker is not null)
+                {
+                    _predWalker.SyncIdleReconciledPose(
+                        pkt.LocalPos,
+                        pkt.LocalRot,
+                        pkt.LocalVel,
+                        local.Grid.Spec.MassKg,
+                        _viewState.Terrain,
+                        _predWorld);
+                }
             }
 
             Vector3 newPredPos = new(local.X, local.Y, local.Z);
@@ -1571,7 +1750,17 @@ namespace RustToDust.Net
             Quaternion deltaRot = NormalizeQuat(prevVisRot * Quaternion.Inverse(newPredRot));
             if (deltaRot.W < 0f) deltaRot = -deltaRot;
 
-            bool hardSnap = !pkt.LocalAlive || prevLocalLifecycle != local.Lifecycle || (!local.IsGroundedActive && !local.IsInDropPod) || chassisChanged || _pendingChassisSwapSnap || deltaPos.Length() > HardSnapThresholdM;
+            bool isContinuousTouchdown =
+                prevLocalLifecycle == ContenderLifecycle.Deploying &&
+                local.Lifecycle == ContenderLifecycle.Active;
+            bool hardSnap =
+                !pkt.LocalAlive ||
+                !wasLocalAlive ||
+                (!isContinuousTouchdown && prevLocalLifecycle != local.Lifecycle) ||
+                (!local.IsGroundedActive && !local.IsInDropPod) ||
+                chassisChanged ||
+                _pendingChassisSwapSnap ||
+                deltaPos.Length() > HardSnapThresholdM;
             if (hardSnap)
             {
                 _predErrorPos = Vector3.Zero;
@@ -1595,6 +1784,25 @@ namespace RustToDust.Net
             {
                 _predErrorPos = deltaPos;
                 _predErrorRot = deltaRot;
+                // Preserve exact visual continuity across [0, 1] alpha by shifting PrevPos/PrevRot with old step delta
+                local.PrevX = local.X - oldStepDeltaPos.X;
+                local.PrevY = local.Y - oldStepDeltaPos.Y;
+                local.PrevZ = local.Z - oldStepDeltaPos.Z;
+                Quaternion shiftedPrevRot = NormalizeQuat(newPredRot * oldInvStepLocalRot);
+                local.PrevRotX = shiftedPrevRot.X;
+                local.PrevRotY = shiftedPrevRot.Y;
+                local.PrevRotZ = shiftedPrevRot.Z;
+                local.PrevRotW = shiftedPrevRot.W;
+                if (local.IsInDropPod && FindActivePodForContender(local.Id) is { } lp)
+                {
+                    lp.PrevX = local.PrevX;
+                    lp.PrevY = local.PrevY - local.Grid.Spec.HalfHeight;
+                    lp.PrevZ = local.PrevZ;
+                    lp.PrevRotX = shiftedPrevRot.X;
+                    lp.PrevRotY = shiftedPrevRot.Y;
+                    lp.PrevRotZ = shiftedPrevRot.Z;
+                    lp.PrevRotW = shiftedPrevRot.W;
+                }
                 if (_predWalker is { Initialized: true } && hadSavedPrevSnap)
                 {
                     _predWalker.PrevSnap = savedPrevSnap;
@@ -2069,7 +2277,7 @@ namespace RustToDust.Net
                         }
                         break;
                     case DropPodEvent dpe:
-                        _viewState.OrbitalDrop.ApplyReplicatedDropPodEvent(dpe, QueryLocalDropSurface);
+                        ApplyReplicatedDropPodEventSmoothed(dpe);
                         break;
                     case OrdnanceNodeEvent:
                         // Forwarded to _pendingClientEvents; ClientOrdnanceMirror attaches in Cut 7b
@@ -2229,9 +2437,175 @@ namespace RustToDust.Net
                 id => Catalog.TryGetModule(id, out var ms) ? ms : null);
         }
 
+        private void StepProjectedLocalPod(OrbitalPod localPod, float stepDt)
+        {
+            bool touched = OrbitalDropKinematics.StepPod(
+                localPod,
+                stepDt,
+                _viewState.Terrain,
+                QueryLocalDropSurface,
+                _viewState.FindClearDropPoint,
+                out _,
+                out _);
+            if (touched)
+            {
+                localPod.Phase = OrbitalPodPhase.RetroBurn;
+                localPod.LastAgl = 0f;
+                localPod.VelY = -OrbitalPodPreset.Contender.TargetTouchdownSpeed;
+            }
+        }
+
+        private void ApplyReplicatedDropPodEventSmoothed(DropPodEvent dpe)
+        {
+            var kind = (DropPodEventKind)dpe.Kind;
+            var podKind = (OrbitalPodKind)dpe.PodKind;
+            if (kind == DropPodEventKind.PodTouchdownBlowPetals || kind == DropPodEventKind.PodCancelled)
+            {
+                _viewState.OrbitalDrop.ApplyReplicatedDropPodEvent(dpe, QueryLocalDropSurface);
+                _podErrPos.Remove(dpe.PodId);
+                _podErrRot.Remove(dpe.PodId);
+                return;
+            }
+
+            // Single pose authority for contender pods: CorePvs + local prediction own pose;
+            // never let delayed Schema PodLaunched / PodRetroBurnStart events rewind an active contender pod's X/Y/Z/Vel.
+            if (podKind == OrbitalPodKind.Contender &&
+                (kind == DropPodEventKind.PodLaunched || kind == DropPodEventKind.PodRetroBurnStart))
+            {
+                OrbitalPod? existingContenderPod = FindActivePodById(dpe.PodId)
+                    ?? (dpe.ContenderId >= 0 ? FindActivePodForContender(dpe.ContenderId) : null);
+                if (existingContenderPod is not null)
+                {
+                    existingContenderPod.PodId = dpe.PodId;
+                    if (dpe.ContenderId >= 0 && dpe.ContenderId < _viewState.Contenders.Count)
+                    {
+                        _viewState.Contenders[dpe.ContenderId].ActivePodId = dpe.PodId;
+                    }
+                    if (kind == DropPodEventKind.PodRetroBurnStart)
+                    {
+                        existingContenderPod.Phase = OrbitalPodPhase.RetroBurn;
+                    }
+                    return;
+                }
+            }
+
+            if (podKind != OrbitalPodKind.Contender &&
+                (kind == DropPodEventKind.PodLaunched || kind == DropPodEventKind.PodRetroBurnStart))
+            {
+                OrbitalPod? existing = FindActivePodById(dpe.PodId);
+                if (existing is not null)
+                {
+                    Vector3 oldStepDeltaPos = new(existing.X - existing.PrevX, existing.Y - existing.PrevY, existing.Z - existing.PrevZ);
+                    Quaternion oldPrevQ = NormalizeQuat(new Quaternion(existing.PrevRotX, existing.PrevRotY, existing.PrevRotZ, existing.PrevRotW));
+                    Quaternion oldCurrQ = NormalizeQuat(new Quaternion(existing.CurrRotX, existing.CurrRotY, existing.CurrRotZ, existing.CurrRotW));
+                    if (Quaternion.Dot(oldPrevQ, oldCurrQ) < 0f) oldPrevQ = -oldPrevQ;
+                    Quaternion oldInvStepLocalRot = NormalizeQuat(Quaternion.Inverse(oldCurrQ) * oldPrevQ);
+
+                    Vector3 oldErrPos = _podErrPos.GetValueOrDefault(dpe.PodId);
+                    Quaternion oldErrRot = _podErrRot.TryGetValue(dpe.PodId, out var qr) ? qr : Quaternion.Identity;
+                    Vector3 prevVisPos = new Vector3(existing.X, existing.Y, existing.Z) + oldErrPos;
+                    Quaternion prevVisRot = NormalizeQuat(oldErrRot * oldCurrQ);
+
+                    _viewState.OrbitalDrop.ApplyReplicatedDropPodEvent(dpe, QueryLocalDropSurface);
+
+                    Vector3 newPos = new(existing.X, existing.Y, existing.Z);
+                    Quaternion newRot = NormalizeQuat(new Quaternion(existing.CurrRotX, existing.CurrRotY, existing.CurrRotZ, existing.CurrRotW));
+                    Vector3 deltaPos = prevVisPos - newPos;
+                    Quaternion deltaRot = NormalizeQuat(prevVisRot * Quaternion.Inverse(newRot));
+                    if (deltaRot.W < 0f) deltaRot = -deltaRot;
+
+                    if (deltaPos.Length() <= HardSnapThresholdM)
+                    {
+                        _podErrPos[dpe.PodId] = deltaPos;
+                        _podErrRot[dpe.PodId] = deltaRot;
+                        existing.PrevX = existing.X - oldStepDeltaPos.X;
+                        existing.PrevY = existing.Y - oldStepDeltaPos.Y;
+                        existing.PrevZ = existing.Z - oldStepDeltaPos.Z;
+                        Quaternion shiftedPrevRot = NormalizeQuat(newRot * oldInvStepLocalRot);
+                        existing.PrevRotX = shiftedPrevRot.X;
+                        existing.PrevRotY = shiftedPrevRot.Y;
+                        existing.PrevRotZ = shiftedPrevRot.Z;
+                        existing.PrevRotW = shiftedPrevRot.W;
+                    }
+                    else
+                    {
+                        _podErrPos.Remove(dpe.PodId);
+                        _podErrRot.Remove(dpe.PodId);
+                        existing.SnapPreviousPose();
+                    }
+                    return;
+                }
+            }
+
+            _viewState.OrbitalDrop.ApplyReplicatedDropPodEvent(dpe, QueryLocalDropSurface);
+        }
+
+        private OrbitalPod? FindActivePodById(int podId)
+        {
+            var pods = _viewState.OrbitalDrop.ActivePods;
+            for (int i = 0; i < pods.Count; i++)
+            {
+                if (pods[i].PodId == podId)
+                {
+                    return pods[i];
+                }
+            }
+            return null;
+        }
+
+        private void DecayNonContenderPodErrors(float decay)
+        {
+            _podErrKeysScratch.Clear();
+            foreach (var key in _podErrPos.Keys) _podErrKeysScratch.Add(key);
+            for (int i = 0; i < _podErrKeysScratch.Count; i++)
+            {
+                int id = _podErrKeysScratch[i];
+                if (FindActivePodById(id) is null)
+                {
+                    _podErrPos.Remove(id);
+                    _podErrRot.Remove(id);
+                    continue;
+                }
+                Vector3 ep = _podErrPos[id] * decay;
+                if (ep.LengthSquared() < 1e-8f)
+                {
+                    _podErrPos.Remove(id);
+                }
+                else
+                {
+                    _podErrPos[id] = ep;
+                }
+            }
+
+            _podErrKeysScratch.Clear();
+            foreach (var key in _podErrRot.Keys) _podErrKeysScratch.Add(key);
+            for (int i = 0; i < _podErrKeysScratch.Count; i++)
+            {
+                int id = _podErrKeysScratch[i];
+                if (FindActivePodById(id) is null)
+                {
+                    _podErrRot.Remove(id);
+                    continue;
+                }
+                Quaternion er = Quaternion.Slerp(_podErrRot[id], Quaternion.Identity, 1f - decay);
+                if (MathF.Abs(er.W) > 0.999999f)
+                {
+                    _podErrRot.Remove(id);
+                }
+                else
+                {
+                    _podErrRot[id] = er;
+                }
+            }
+        }
+
         private static void PushPoseSample(List<PoseSample> timeline, float simTime, Vector3 pos, Quaternion rot, Vector3 vel)
         {
-            if (timeline.Count >= 16) timeline.RemoveAt(0);
+            if (timeline.Count > 0 && simTime <= timeline[timeline.Count - 1].SimTime + 1e-5f)
+            {
+                return;
+            }
+            if (timeline.Count >= 24) timeline.RemoveAt(0);
             timeline.Add(new PoseSample { SimTime = simTime, Pos = pos, Rot = NormalizeQuat(rot), Vel = vel });
         }
 
@@ -2258,7 +2632,8 @@ namespace RustToDust.Net
             if (_renderTime >= timeline[last].SimTime)
             {
                 var p = timeline[last];
-                return (p.Pos, p.Rot, p.Vel);
+                float extrap = Math.Clamp(_renderTime - p.SimTime, 0f, MaxTailExtrapolationSec);
+                return (p.Pos + p.Vel * extrap, p.Rot, p.Vel);
             }
             for (int i = 0; i < last; i++)
             {
@@ -2266,14 +2641,35 @@ namespace RustToDust.Net
                 var b = timeline[i + 1];
                 if (_renderTime >= a.SimTime && _renderTime <= b.SimTime)
                 {
-                    float span = MathF.Max(1e-5f, b.SimTime - a.SimTime);
+                    float dt = b.SimTime - a.SimTime;
+                    float span = MathF.Max(1e-5f, dt);
                     float u = Math.Clamp((_renderTime - a.SimTime) / span, 0f, 1f);
                     Quaternion qa = a.Rot;
                     Quaternion qb = b.Rot;
                     if (Quaternion.Dot(qa, qb) < 0f) qb = -qb;
+                    Quaternion q = Quaternion.Slerp(qa, qb, u);
+
+                    if (dt > 1e-4f && dt < 0.25f)
+                    {
+                        float u2 = u * u;
+                        float u3 = u2 * u;
+                        float h00 = 2f * u3 - 3f * u2 + 1f;
+                        float h10 = u3 - 2f * u2 + u;
+                        float h01 = -2f * u3 + 3f * u2;
+                        float h11 = u3 - u2;
+                        Vector3 pos = h00 * a.Pos + h10 * (a.Vel * dt) + h01 * b.Pos + h11 * (b.Vel * dt);
+
+                        float dh00 = 6f * u2 - 6f * u;
+                        float dh10 = 3f * u2 - 4f * u + 1f;
+                        float dh01 = -6f * u2 + 6f * u;
+                        float dh11 = 3f * u2 - 2f * u;
+                        Vector3 vel = (dh00 * a.Pos + dh10 * (a.Vel * dt) + dh01 * b.Pos + dh11 * (b.Vel * dt)) / dt;
+                        return (pos, q, vel);
+                    }
+
                     return (
                         Vector3.Lerp(a.Pos, b.Pos, u),
-                        Quaternion.Slerp(qa, qb, u),
+                        q,
                         Vector3.Lerp(a.Vel, b.Vel, u));
                 }
             }
