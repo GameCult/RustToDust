@@ -1181,5 +1181,41 @@ namespace RustToDust.Tests
             Assert.Equal(Vector3.Zero, clientB.CurrentPredictionError);
             _output.WriteLine($"[RespawnPodLaunchedBeforeCorePvs] launchOrigin={launchOrigin}, verified local & remote alpha=0/0.5/1 snap cleanly with 0 cross-map interpolation.");
         }
+
+        [Fact]
+        public void RemoteArenaSession_SyntheticClockBeginRenderFrame_DoesNotFalseTimeoutAgainstWallClock_StillDisconnectsOnRealSilence()
+        {
+            using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 4, autoRestartSec: 0);
+            using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "ClockTester");
+
+            // Synthetic clock intentionally lags wall clock by 12,000 ms (> 6,000 ms ClientDisconnectTimeoutMs)
+            long syntheticMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 12_000L;
+            for (int i = 0; i < 120 && !client.IsJoined; i++)
+            {
+                syntheticMs += 16;
+                host.StepOnce(syntheticMs);
+                client.PumpNetwork(syntheticMs);
+                Thread.Sleep(2);
+            }
+            Assert.True(client.IsJoined, "Client failed to join under synthetic clock.");
+
+            // BeginRenderFrame() calls no-arg PumpNetwork() and MUST reuse the active synthetic clock rather than wall clock
+            for (int i = 0; i < 5; i++)
+            {
+                syntheticMs += 16;
+                host.StepOnce(syntheticMs);
+                client.PumpNetwork(syntheticMs);
+                client.BeginRenderFrame(ArenaSession.FixedDt, 1.0f);
+            }
+            Assert.True(client.IsJoined,
+                $"BeginRenderFrame falsely disconnected against wall-clock offset (LastError={client.ConnectionStatus.LastError})");
+            Assert.Null(client.ConnectionStatus.LastError);
+
+            // Genuine > 6000 ms silence on the active synthetic clock MUST still disconnect cleanly
+            syntheticMs += 6500;
+            client.PumpNetwork(syntheticMs);
+            Assert.False(client.IsJoined, "Expected genuine >6000ms silence on active synthetic clock to disconnect.");
+            Assert.Equal("Connection timed out", client.ConnectionStatus.LastError);
+        }
     }
 }

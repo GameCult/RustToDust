@@ -97,6 +97,7 @@ namespace RustToDust.Net
         private int _connectedHumans = 1;
         private long _lastServerPacketUtcMs;
         private long _lastKeepaliveUtcMs;
+        private long _manualClockUtcMs = -1;
         private LobbySnapshotDto? _lobbyState;
         private float _podStepAccum;
         private float _timeSinceLastPhysicsPodStep;
@@ -732,9 +733,17 @@ namespace RustToDust.Net
         }
 
         public void PumpNetwork() =>
-            PumpNetwork(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            PumpNetworkInternal(_manualClockUtcMs >= 0
+                ? _manualClockUtcMs
+                : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
 
         public void PumpNetwork(long nowUtcMs)
+        {
+            _manualClockUtcMs = nowUtcMs;
+            PumpNetworkInternal(nowUtcMs);
+        }
+
+        private void PumpNetworkInternal(long nowUtcMs)
         {
             if (_disposed) return;
 
@@ -782,7 +791,7 @@ namespace RustToDust.Net
 
                 if (string.Equals(frame.ChannelId, SnapshotCodec.ChannelSchema, StringComparison.Ordinal))
                 {
-                    HandleSchemaFrame(rt.Payload);
+                    HandleSchemaFrame(rt.Payload, nowUtcMs);
                 }
                 else if (string.Equals(frame.ChannelId, SnapshotCodec.ChannelLatest, StringComparison.Ordinal))
                 {
@@ -837,7 +846,7 @@ namespace RustToDust.Net
             }
         }
 
-        private void HandleSchemaFrame(ReadOnlyMemory<byte> payload)
+        private void HandleSchemaFrame(ReadOnlyMemory<byte> payload, long nowUtcMs)
         {
             ISchemaWireMessage msg;
             try
@@ -856,7 +865,8 @@ namespace RustToDust.Net
                     _localContenderId = accepted.AssignedContenderId;
                     _matchGeneration = accepted.MatchGeneration;
                     ApplyInitialMatchState(accepted.InitialState, accepted.AssignedContenderId);
-                    _lastServerPacketUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    _lastServerPacketUtcMs = nowUtcMs;
+                    _lastKeepaliveUtcMs = nowUtcMs;
                     _lastError = null;
                     _joined = true;
                     _everJoined = true;
@@ -1028,7 +1038,9 @@ namespace RustToDust.Net
                     }
                 }
             }
-            _lastKeepaliveUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            _lastKeepaliveUtcMs = _manualClockUtcMs >= 0
+                ? _manualClockUtcMs
+                : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             _viewState.Spectators.SetReplicatedSafeRadius(dto.SafeRadius);
             _viewState.OrbitalDrop.ApplyReplicatedWaveState(
                 dto.CurrentWaveIndex,
