@@ -1002,45 +1002,19 @@ public partial class WorldCityRenderer : Node3D
                                         }
                                     }
 
-                                    // Representative primary wall palette color across all CgaMaterialClasses city-wide
+                                    // Single-authority wall palette & AO resolution (properly offset by BldgVertOffsets[b])
                                     CgaMaterialClass zoneMat = z < bldgZones.Length ? bldgZones[z].MaterialClass : CgaMaterialClass.Masonry;
-                                    int defaultPal = zoneMat switch
-                                    {
-                                        CgaMaterialClass.FortressStone => 1,
-                                        CgaMaterialClass.Concrete => 8,
-                                        CgaMaterialClass.Steel => 9,
-                                        CgaMaterialClass.TimberOrGlass => 14,
-                                        _ => 3,
-                                    };
-                                    Color zoneColor = new Color(z / 255f, defaultPal / 255f, 1f, bh.LocalSlot / 255f);
-                                    int baseWallPal = defaultPal;
-                                    bool pickedWallColor = false;
-                                    for (int k = 0; k < iCnt; k++)
-                                    {
-                                        int vi = unpacked.CwBldgRelativeIndices[srcICursor + k];
-                                        var vc = unpacked.ColorsRgba[vi];
-                                        int rawG = (int)MathF.Round(vc.Y * 255f);
-                                        int pal = rawG & 31;
-                                        if (pal == 0 || pal == 1 || (pal >= 2 && pal <= 10) ||
-                                            (pal >= 12 && pal <= 14) || pal == 18 || pal == 19 ||
-                                            pal == 20 || pal == 23 || pal == 24 || pal == 25 || pal == 26)
-                                        {
-                                            baseWallPal = pal;
-                                            zoneColor = new Color(vc.X, pal / 255f, MathF.Max(vc.Z, 0.90f), vc.W);
-                                            pickedWallColor = true;
-                                            break;
-                                        }
-                                    }
-                                    if (!pickedWallColor && iCnt > 0)
-                                    {
-                                        var vc0 = unpacked.ColorsRgba[unpacked.CwBldgRelativeIndices[srcICursor]];
-                                        int pal0 = (int)MathF.Round(vc0.Y * 255f) & 31;
-                                        if (pal0 != 11 && pal0 != 15 && pal0 != 16 && pal0 != 17 && pal0 != 21 && pal0 != 28)
-                                        {
-                                            baseWallPal = pal0;
-                                        }
-                                        zoneColor = new Color(vc0.X, baseWallPal / 255f, MathF.Max(vc0.Z, 0.90f), vc0.W);
-                                    }
+                                    catalog.ResolveZonePatchAppearance(
+                                        unpacked,
+                                        b,
+                                        in bh,
+                                        z,
+                                        srcICursor,
+                                        iCnt,
+                                        zoneMat,
+                                        out int baseWallPal,
+                                        out var zoneColorRgba);
+                                    Color zoneColor = new Color(zoneColorRgba.X, zoneColorRgba.Y, zoneColorRgba.Z, zoneColorRgba.W);
                                     bool hasGeoWinOpenings = z < bldgZones.Length && bldgZones[z].HasWindowOpenings;
                                     bool allowProcWinZone = z < bldgZones.Length &&
                                         catalog.SupportsZoneProceduralWindows(bh.BuildingId, (byte)z, in bldgZones[z]);

@@ -1739,6 +1739,10 @@ namespace RustToDust.Core
 
         private float ComputeWallBayBearingIntegrity(ushort buildingId, byte zoneIndex, TerrainField? terrain = null)
         {
+            if ((GetCollapsedMask(buildingId) & (1UL << zoneIndex)) != 0UL)
+            {
+                return 0f;
+            }
             if (!_catalog.TryGetConstructiveZoneData(buildingId, zoneIndex, out var zData) || zData.Segments.Length == 0)
             {
                 return 1f;
@@ -1758,15 +1762,64 @@ namespace RustToDust.Core
                 float segVisYBot = _catalog.GetSegmentVisYBot(in seg, terrain);
                 var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr, segVisYBot, allowProcWin);
                 grid.GetCellRange(in seg, out short minCu, out short maxCu, out short minCv, out short maxCv);
-                // Measure bearing across the bottom cell course (minCv) of the bay
+                // Measure bearing across the lowest visible above-grade base course (skipping buried/sub-2cm plinth slivers)
+                short startCv = grid.IsProcWindowAligned ? Math.Max(minCv, (short)0) : minCv;
+                short baseCv = startCv;
+                bool foundBaseCv = false;
+                for (short cv = startCv; cv <= maxCv; cv++)
+                {
+                    grid.GetCellBoundsY(in seg, cv, out float y0, out float y1);
+                    if (y1 - MathF.Max(y0, segVisYBot) < 0.02f)
+                    {
+                        continue;
+                    }
+                    for (short cu = minCu; cu <= maxCu; cu++)
+                    {
+                        if (grid.OverlapsCell(in seg, cu, cv))
+                        {
+                            baseCv = cv;
+                            foundBaseCv = true;
+                            break;
+                        }
+                    }
+                    if (foundBaseCv)
+                    {
+                        break;
+                    }
+                }
+                if (!foundBaseCv)
+                {
+                    // Fallback when plinth clearance (segVisYBot = maxT + 0.75m) sits above a low wall's YTop:
+                    // evaluate the highest exposed course that overlaps the segment.
+                    for (short cv = maxCv; cv >= startCv; cv--)
+                    {
+                        for (short cu = minCu; cu <= maxCu; cu++)
+                        {
+                            if (grid.OverlapsCell(in seg, cu, cv))
+                            {
+                                baseCv = cv;
+                                foundBaseCv = true;
+                                break;
+                            }
+                        }
+                        if (foundBaseCv)
+                        {
+                            break;
+                        }
+                    }
+                }
+                if (!foundBaseCv)
+                {
+                    continue;
+                }
                 for (short cu = minCu; cu <= maxCu; cu++)
                 {
-                    if (!grid.OverlapsCell(in seg, cu, minCv))
+                    if (!grid.OverlapsCell(in seg, cu, baseCv))
                     {
                         continue;
                     }
                     totalBaseCells++;
-                    var winKey = new WallCellKey(buildingId, zoneIndex, (byte)si, cu, minCv, (byte)ConstructiveMemberKind.FramedWindowUnit);
+                    var winKey = new WallCellKey(buildingId, zoneIndex, (byte)si, cu, baseCv, (byte)ConstructiveMemberKind.FramedWindowUnit);
                     if (_decomposedCells.TryGetValue(winKey, out var winCell))
                     {
                         // Count masonry primitives only (exclude glass 38..43 & shutters 44..47)
@@ -1774,7 +1827,7 @@ namespace RustToDust.Core
                         survivingFractionSum += Math.Clamp(1f - masonryMissing / 38f, 0f, 1f);
                         continue;
                     }
-                    var wallKey = new WallCellKey(buildingId, zoneIndex, (byte)si, cu, minCv);
+                    var wallKey = new WallCellKey(buildingId, zoneIndex, (byte)si, cu, baseCv);
                     if (_decomposedCells.TryGetValue(wallKey, out var wallCell))
                     {
                         survivingFractionSum += Math.Clamp(1f - wallCell.MissingCount / (float)WallAssemblyRecipe.ExpectedPrimitiveCount, 0f, 1f);

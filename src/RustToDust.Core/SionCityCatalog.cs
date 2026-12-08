@@ -622,6 +622,89 @@ namespace RustToDust.Core
             return true;
         }
 
+        /// <summary>
+        /// Single-authority patch appearance resolver for decomposed wall bays.
+        /// Uses <see cref="TryResolveZoneWallPaletteId"/> for wall palette selection and
+        /// offsets building-relative indices by <c>unpacked.BldgVertOffsets[tileBldgIndex]</c>
+        /// when reading per-vertex AO so <c>LocalSlot &gt; 0</c> buildings never read Building 0's vertices.
+        /// </summary>
+        public void ResolveZonePatchAppearance(
+            UnpackedRcgaRenderTile unpacked,
+            int tileBldgIndex,
+            in RcgaBuildingHeader bh,
+            int zoneIndex,
+            int zoneIdxOffset,
+            int zoneIdxCount,
+            CgaMaterialClass zoneMat,
+            out int baseWallPal,
+            out Vector4 zoneColorRgba)
+        {
+            int defaultPal = zoneMat switch
+            {
+                CgaMaterialClass.FortressStone => 1,
+                CgaMaterialClass.Concrete => 8,
+                CgaMaterialClass.Steel => 9,
+                CgaMaterialClass.TimberOrGlass => 14,
+                _ => 3,
+            };
+
+            int bVOff = (uint)tileBldgIndex < (uint)unpacked.BldgVertOffsets.Length
+                ? unpacked.BldgVertOffsets[tileBldgIndex]
+                : 0;
+            var cwIdx = unpacked.CwBldgRelativeIndices;
+            var colors = unpacked.ColorsRgba;
+
+            bool hasResolvedPal = TryResolveZoneWallPaletteId(bh.BuildingId, (byte)zoneIndex, out byte resolvedPal);
+            baseWallPal = hasResolvedPal ? resolvedPal : defaultPal;
+
+            float baseAo = 1f;
+            bool pickedAo = false;
+            bool hasFirstVert = false;
+            float firstVertAo = 1f;
+            int firstVertPal = defaultPal;
+
+            int endIdx = Math.Min(zoneIdxOffset + zoneIdxCount, cwIdx.Length);
+            for (int k = zoneIdxOffset; k < endIdx; k++)
+            {
+                int gv = bVOff + cwIdx[k];
+                if ((uint)gv >= (uint)colors.Length)
+                {
+                    continue;
+                }
+                var vc = colors[gv];
+                int pal = (int)MathF.Round(vc.Y * 255f) & 31;
+                if (!hasFirstVert)
+                {
+                    hasFirstVert = true;
+                    firstVertAo = vc.Z;
+                    firstVertPal = pal;
+                }
+                if (pal == baseWallPal)
+                {
+                    baseAo = vc.Z;
+                    pickedAo = true;
+                    break;
+                }
+            }
+
+            if (!hasResolvedPal && hasFirstVert &&
+                firstVertPal != 11 && firstVertPal != 15 && firstVertPal != 16 &&
+                firstVertPal != 17 && firstVertPal != 21 && firstVertPal != 28)
+            {
+                baseWallPal = firstVertPal;
+            }
+            if (!pickedAo && hasFirstVert)
+            {
+                baseAo = firstVertAo;
+            }
+
+            zoneColorRgba = new Vector4(
+                zoneIndex / 255f,
+                baseWallPal / 255f,
+                MathF.Max(baseAo, 0.90f),
+                bh.LocalSlot / 255f);
+        }
+
         public bool SupportsZoneProceduralWindows(ushort buildingId, byte zoneIndex, in CgaZoneMeta zm)
         {
             if (buildingId >= _buildings.Length)

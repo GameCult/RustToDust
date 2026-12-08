@@ -1726,4 +1726,187 @@ public sealed class ConstructiveGrammarTests
         Assert.True(checkedBackOrCapTris > 100, $"Expected > 100 back/side-cap triangles checked, got {checkedBackOrCapTris}");
         Assert.True(checkedUnmappedTris > 0, $"Expected > 0 unmapped sIdx < 0 triangles checked, got {checkedUnmappedTris}");
     }
+
+    [Fact]
+    public void ResolveZonePatchAppearance_LocalSlotPositive_NeverReadsBuildingZero_AndNoPhantomWindowsOnNullZoneData()
+    {
+        var sion = SionMapLoader.Load();
+        var catalog = sion.CityCatalog!;
+
+        static void AssertZonePatch(SionCityCatalog cat, ushort bldgId, int expectedSlot, int zoneIdx, int expectedPal)
+        {
+            var bm = cat.Buildings[bldgId];
+            Assert.Equal(expectedSlot, bm.LocalSlot);
+            Assert.True(cat.TryGetTileGeometry(bm.Tx, bm.Tz, out var tile) && tile is not null);
+            var unpacked = tile!.GetOrBuildUnpackedRenderTile();
+            ref readonly var bh = ref tile.Buildings[bm.LocalSlot];
+            Assert.Equal(bldgId, bh.BuildingId);
+
+            int srcICursor = unpacked.BldgIdxOffsets[bm.LocalSlot];
+            for (int z = 0; z < zoneIdx; z++)
+            {
+                srcICursor += tile.Slices[bh.FirstZoneSliceIndex + z].RenderIndexCount;
+            }
+            int iCnt = tile.Slices[bh.FirstZoneSliceIndex + zoneIdx].RenderIndexCount;
+            Assert.True(iCnt > 0);
+            var bZones = cat.GetZonesForBuilding(bldgId);
+            cat.ResolveZonePatchAppearance(
+                unpacked, bm.LocalSlot, in bh, zoneIdx, srcICursor, iCnt, bZones[zoneIdx].MaterialClass,
+                out int baseWallPal, out var col);
+
+            Assert.Equal(expectedPal, baseWallPal);
+            Assert.Equal(zoneIdx, (int)MathF.Round(col.X * 255f));
+            Assert.Equal(expectedPal, (int)MathF.Round(col.Y * 255f));
+            Assert.InRange(col.Z, 0.90f, 1.0f);
+            Assert.Equal(expectedSlot, (int)MathF.Round(col.W * 255f));
+        }
+
+        // BLDG 615 (LocalSlot=9, z=8, Civic pal=26) and BLDG 1767 (LocalSlot=4, z=4, pal=3)
+        AssertZonePatch(catalog, 615, expectedSlot: 9, zoneIdx: 8, expectedPal: 26);
+        AssertZonePatch(catalog, 1767, expectedSlot: 4, zoneIdx: 4, expectedPal: 3);
+
+        // Sweep every LocalSlot > 0 building on tiles containing BLDG 615 and BLDG 1767
+        var b615 = catalog.Buildings[615];
+        var b1767 = catalog.Buildings[1767];
+        var tilesToCheck = new HashSet<(int tx, int tz)> { (b615.Tx, b615.Tz), (b1767.Tx, b1767.Tz) };
+        int verifiedNonZeroSlotZones = 0;
+        foreach (var (tx, tz) in tilesToCheck)
+        {
+            Assert.True(catalog.TryGetTileGeometry(tx, tz, out var tile) && tile is not null);
+            var unpacked = tile!.GetOrBuildUnpackedRenderTile();
+            for (int b = 1; b < tile.Buildings.Length; b++)
+            {
+                ref readonly var bh = ref tile.Buildings[b];
+                var bZones = catalog.GetZonesForBuilding(bh.BuildingId);
+                int srcICursor = unpacked.BldgIdxOffsets[b];
+                for (int z = 0; z < bh.ZoneCount; z++)
+                {
+                    int iCnt = tile.Slices[bh.FirstZoneSliceIndex + z].RenderIndexCount;
+                    if (iCnt > 0 && z < bZones.Length && catalog.TryResolveZoneWallPaletteId(bh.BuildingId, (byte)z, out byte expectedPal))
+                    {
+                        catalog.ResolveZonePatchAppearance(
+                            unpacked, b, in bh, z, srcICursor, iCnt, bZones[z].MaterialClass,
+                            out int baseWallPal, out var col);
+                        Assert.Equal(expectedPal, baseWallPal);
+                        Assert.Equal(z, (int)MathF.Round(col.X * 255f));
+                        Assert.Equal(expectedPal, (int)MathF.Round(col.Y * 255f));
+                        Assert.Equal(bh.LocalSlot, (int)MathF.Round(col.W * 255f));
+                        verifiedNonZeroSlotZones++;
+                    }
+                    srcICursor += iCnt;
+                }
+            }
+        }
+        Assert.True(verifiedNonZeroSlotZones > 100, $"Expected > 100 non-zero-slot zones verified, got {verifiedNonZeroSlotZones}");
+
+        // BLDG 615 z=38 (Hotel de Ville rooftop clocktower lantern, zData == null WallBay) must receive ZERO procedural windows
+        Assert.False(catalog.TryGetConstructiveZoneData(615, 38, out _));
+        Assert.True(catalog.TryGetTileGeometry(b615.Tx, b615.Tz, out var tile615) && tile615 is not null);
+        var unp615 = tile615!.GetOrBuildUnpackedRenderTile();
+        var idx615 = new int[unp615.CwBldgRelativeIndices.Length];
+        tile615.CopyFilteredRenderIndices(static _ => 0UL, idx615);
+        var uvs615 = unp615.Uvs.ToArray();
+        var col615 = unp615.ColorsRgba.ToArray();
+        ConstructiveGeometryKernel.PackTileProceduralWindowChannels(catalog, tile615, unp615, idx615, uvs615, col615);
+
+        ref readonly var bh615 = ref tile615.Buildings[b615.LocalSlot];
+        int z38Off = unp615.BldgIdxOffsets[b615.LocalSlot];
+        for (int z = 0; z < 38; z++)
+        {
+            z38Off += tile615.Slices[bh615.FirstZoneSliceIndex + z].RenderIndexCount;
+        }
+        int z38Cnt = tile615.Slices[bh615.FirstZoneSliceIndex + 38].RenderIndexCount;
+        Assert.True(z38Cnt > 0);
+        for (int k = 0; k < z38Cnt; k++)
+        {
+            int v = idx615[z38Off + k];
+            int gByte = (int)MathF.Round(col615[v].Y * 255f);
+            int pal = gByte & 31;
+            if (pal != 11)
+            {
+                Assert.Equal(0, gByte >> 5);
+            }
+        }
+    }
+
+    [Fact]
+    public void ComputeWallBayBearingIntegrity_HillsideAndSliverSegments_DropOnVisibleBaseCourseBreach()
+    {
+        using var session = CreateSionSession(seed: 1204);
+        var city = session.State.SionCity!;
+        var catalog = city.Catalog;
+        var terrain = session.State.Terrain;
+        var fracs = new List<BuildingFractureEvent>();
+        var stamps = new List<TerrainStampEvent>();
+        var breaches = new List<WallBreachEvent>();
+
+        // 1. BLDG 935 z=11: contains aligned hillside segments where 0 < segVisYBot - seg.YBot < 0.02m (sub-2cm sliver at minCv = -1).
+        Assert.True(catalog.TryGetConstructiveZoneData(935, 11, out var zd935));
+        var zones935 = catalog.GetZonesForBuilding(935);
+        bool allow935 = catalog.SupportsZoneProceduralWindows(935, 11, in zones935[11]);
+        var topo935 = catalog.GetConstructiveTopology(935);
+        int sliverSegCount = 0;
+        int firstSliverSeg = -1;
+        for (int si = 0; si < zd935.Segments.Length; si++)
+        {
+            ref readonly var seg = ref zd935.Segments[si];
+            float vis = catalog.GetSegmentVisYBot(in seg, terrain);
+            float sliver = vis - seg.YBot;
+            if (sliver > 0f && sliver < 0.02f)
+            {
+                var prof = catalog.ConstructiveProfiles[zd935.ProfileIndices[si]];
+                bool hasOvr = topo935.TryGetWinOverride(11, (byte)si, out _);
+                var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasOvr, vis, allow935);
+                grid.GetCellRange(in seg, out _, out _, out short minCv, out _);
+                if (grid.IsProcWindowAligned && minCv < 0)
+                {
+                    sliverSegCount++;
+                    if (firstSliverSeg < 0) firstSliverSeg = si;
+                }
+            }
+        }
+        Assert.True(sliverSegCount > 0, "Expected BLDG 935 z=11 to have at least one aligned sub-2cm hillside sliver segment.");
+        Assert.Equal(1f, city.GetZoneWallBayBearingIntegrity(935, 11, terrain), precision: 4);
+
+        ref readonly var slSeg = ref zd935.Segments[firstSliverSeg];
+        float slVis = catalog.GetSegmentVisYBot(in slSeg, terrain);
+        var slProf = catalog.ConstructiveProfiles[zd935.ProfileIndices[firstSliverSeg]];
+        var slGrid = SegmentCellGrid.ForSegment(in slSeg, in slProf, topo935.TryGetWinOverride(11, (byte)firstSliverSeg, out _), slVis, allow935);
+        slGrid.GetCellBoundsY(in slSeg, 0, out float slY0, out float slY1);
+        Vector3 hit935 = slSeg.LocalToWorld(0.5f * (slSeg.UMin + slSeg.UMax), 0.5f * (slY0 + slY1), 0.05f);
+        session.TileSync.EnsureBuildingTileResidentForWorldPos(session.World, city, hit935.X, hit935.Z);
+        city.ApplyBlastDamage(hit935, splashRadius: 3.5f, rawDamage: 180f, fracs, stamps, breaches, terrain);
+        int decomp935 = city.DecomposedWallCells.Keys.Count(k => k.BuildingId == 935 && k.ZoneIndex == 11);
+        bool col935 = (city.GetCollapsedMask(935) & (1UL << 11)) != 0UL;
+        float bearing935After = city.GetZoneWallBayBearingIntegrity(935, 11, terrain);
+        Assert.True(decomp935 > 0, $"Expected BLDG 935 z=11 decomposed cells > 0 (col={col935}, maxHp={zones935[11].MaxHp}, mat={zones935[11].MaterialClass}, seg={firstSliverSeg}, allow={allow935}, procCols={slProf.ProcWinCols}, cellH={slGrid.CellH:F2}).");
+        Assert.True(bearing935After < 0.99f, $"Expected BLDG 935 z=11 bearing to drop after breaching visible cv=0 course, got {bearing935After:F3} (decomp={decomp935}, col={col935})");
+
+        // 2. BLDG 2 z=2: hillside segments with segVisYBot > seg.YBot (previously stuck at 1.000 due to minCv = -1).
+        Assert.True(catalog.TryGetConstructiveZoneData(2, 2, out var zd2));
+        Assert.Equal(1f, city.GetZoneWallBayBearingIntegrity(2, 2, terrain), precision: 4);
+        var zones2 = catalog.GetZonesForBuilding(2);
+        bool allow2 = catalog.SupportsZoneProceduralWindows(2, 2, in zones2[2]);
+        var topo2 = catalog.GetConstructiveTopology(2);
+
+        // Apply targeted visible-base-course blasts without insta-collapsing via zone HP, proving bearing drops from real cell breach
+        for (int si = 0; si < zd2.Segments.Length; si++)
+        {
+            ref readonly var seg = ref zd2.Segments[si];
+            float vis = catalog.GetSegmentVisYBot(in seg, terrain);
+            var prof = catalog.ConstructiveProfiles[zd2.ProfileIndices[si]];
+            bool hasOvr = topo2.TryGetWinOverride(2, (byte)si, out _);
+            var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasOvr, vis, allow2);
+            float hitY = MathF.Min(seg.YTop - 0.25f, vis + 0.5f * MathF.Min(grid.CellH, seg.YTop - vis));
+            Vector3 hit2 = seg.LocalToWorld(0.5f * (seg.UMin + seg.UMax), MathF.Max(seg.YBot + 0.25f, hitY), 0.05f);
+            session.TileSync.EnsureBuildingTileResidentForWorldPos(session.World, city, hit2.X, hit2.Z);
+            city.ApplyBlastDamage(hit2, splashRadius: 4.5f, rawDamage: 220f, fracs, stamps, breaches, terrain);
+        }
+
+        int decomp2 = city.DecomposedWallCells.Keys.Count(k => k.BuildingId == 2 && k.ZoneIndex == 2);
+        bool col2 = (city.GetCollapsedMask(2) & (1UL << 2)) != 0UL;
+        float bearing2After = city.GetZoneWallBayBearingIntegrity(2, 2, terrain);
+        Assert.True(decomp2 > 0, $"Expected BLDG 2 z=2 to have decomposed cells (col={col2}, bearing={bearing2After:F3}).");
+        Assert.True(bearing2After < 0.5f, $"Expected BLDG 2 z=2 bearing < 0.50 after visible-course blasts, got {bearing2After:F3} (decomp={decomp2}, col={col2}, maxHp={zones2[2].MaxHp})");
+    }
 }

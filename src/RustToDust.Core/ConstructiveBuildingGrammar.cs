@@ -1710,58 +1710,43 @@ public static class ConstructiveGeometryKernel
                         }
                     }
                     else if (zoneEligible &&
+                        zData is not null &&
                         p1 == p0 && p2 == p0 &&
                         SupportsProceduralWindows((byte)p0, zones[z].MaterialClass))
                     {
-                        if (zData is not null)
+                        int triIdx = t / 3;
+                        if (triIdx < zData.RenderTriSegIndex.Length)
                         {
-                            int triIdx = t / 3;
-                            if (triIdx < zData.RenderTriSegIndex.Length)
+                            sbyte sIdx = zData.RenderTriSegIndex[triIdx];
+                            if (sIdx >= 0 && sIdx < zData.Segments.Length)
                             {
-                                sbyte sIdx = zData.RenderTriSegIndex[triIdx];
-                                if (sIdx >= 0 && sIdx < zData.Segments.Length)
+                                ref readonly var seg = ref zData.Segments[sIdx];
+                                var prof = catalog.ConstructiveProfiles[zData.ProfileIndices[sIdx]];
+                                float spanU = seg.UMax - seg.UMin;
+                                float segVisYBot = catalog.GetSegmentVisYBot(in seg);
+                                float spanY = seg.YTop - segVisYBot;
+                                if (prof.ProcWinCols > 0 && spanU >= 1.6f && spanY >= SegmentCellGrid.MinProceduralWindowBayHeightM)
                                 {
-                                    ref readonly var seg = ref zData.Segments[sIdx];
-                                    var prof = catalog.ConstructiveProfiles[zData.ProfileIndices[sIdx]];
-                                    float spanU = seg.UMax - seg.UMin;
-                                    float segVisYBot = catalog.GetSegmentVisYBot(in seg);
-                                    float spanY = seg.YTop - segVisYBot;
-                                    if (prof.ProcWinCols > 0 && spanU >= 1.6f && spanY >= SegmentCellGrid.MinProceduralWindowBayHeightM)
+                                    float dotN = norms[v0].X * seg.N_Out.X + norms[v0].Z * seg.N_Out.Z;
+                                    if (dotN > 0.70f)
                                     {
-                                        float dotN = norms[v0].X * seg.N_Out.X + norms[v0].Z * seg.N_Out.Z;
-                                        if (dotN > 0.70f)
+                                        int nStories = SegmentCellGrid.ComputeProceduralStoryCount(spanY);
+                                        float uvYScale = (nStories * SegmentCellGrid.ProceduralStoryHeightM) / spanY;
+                                        float encodedG = (p0 + 32) / 255f;
+                                        for (int k = 0; k < 3; k++)
                                         {
-                                            int nStories = SegmentCellGrid.ComputeProceduralStoryCount(spanY);
-                                            float uvYScale = (nStories * SegmentCellGrid.ProceduralStoryHeightM) / spanY;
-                                            float encodedG = (p0 + 32) / 255f;
-                                            for (int k = 0; k < 3; k++)
-                                            {
-                                                int vk = k == 0 ? v0 : (k == 1 ? v1 : v2);
-                                                var p = positions[vk];
-                                                float lu = p.X * seg.T_U.X + p.Z * seg.T_U.Z;
-                                                uvs[vk] = new Vector2(
-                                                    Math.Clamp((lu - seg.UMin) / spanU, 0f, 1f) * prof.ProcWinCols,
-                                                    (p.Y - segVisYBot) * uvYScale);
-                                                colorsRgba[vk].Y = encodedG;
-                                                segUvAssigned[vk] = true;
-                                            }
+                                            int vk = k == 0 ? v0 : (k == 1 ? v1 : v2);
+                                            var p = positions[vk];
+                                            float lu = p.X * seg.T_U.X + p.Z * seg.T_U.Z;
+                                            uvs[vk] = new Vector2(
+                                                Math.Clamp((lu - seg.UMin) / spanU, 0f, 1f) * prof.ProcWinCols,
+                                                (p.Y - segVisYBot) * uvYScale);
+                                            colorsRgba[vk].Y = encodedG;
+                                            segUvAssigned[vk] = true;
                                         }
                                     }
                                 }
                             }
-                            continue;
-                        }
-
-                        float du = MathF.Max(uvs[v0].X, MathF.Max(uvs[v1].X, uvs[v2].X));
-                        float dv = MathF.Max(uvs[v0].Y, MathF.Max(uvs[v1].Y, uvs[v2].Y));
-                        if (du >= 1.6f && dv >= SegmentCellGrid.MinProceduralWindowBayHeightM)
-                        {
-                            triDu[v0] = MathF.Max(triDu[v0], du);
-                            triDu[v1] = MathF.Max(triDu[v1], du);
-                            triDu[v2] = MathF.Max(triDu[v2], du);
-                            triDv[v0] = MathF.Max(triDv[v0], dv);
-                            triDv[v1] = MathF.Max(triDv[v1], dv);
-                            triDv[v2] = MathF.Max(triDv[v2], dv);
                         }
                     }
                 }
@@ -1786,19 +1771,6 @@ public static class ConstructiveGeometryKernel
                 int nCols = Math.Clamp((int)MathF.Round(du / 1.15f), 1, 7);
                 uvs[v] = new Vector2(Math.Clamp(uvs[v].X / du, 0f, 1f), Math.Clamp(uvs[v].Y / triDv[v], 0f, 1f));
                 colorsRgba[v].Y = (pal + 32 * nCols) / 255f;
-            }
-            else if (SupportsProceduralWindows((byte)pal, CgaMaterialClass.Masonry))
-            {
-                int nCols = Math.Max(1, (int)MathF.Round(du / 2.5f));
-                float dv = triDv[v];
-                float uvY = uvs[v].Y;
-                if (dv >= SegmentCellGrid.MinProceduralWindowBayHeightM)
-                {
-                    int nStories = SegmentCellGrid.ComputeProceduralStoryCount(dv);
-                    uvY = MathF.Max(0f, uvs[v].Y / dv) * (nStories * SegmentCellGrid.ProceduralStoryHeightM);
-                }
-                uvs[v] = new Vector2(Math.Clamp(uvs[v].X / du, 0f, 1f) * nCols, uvY);
-                colorsRgba[v].Y = (pal + 32) / 255f;
             }
         }
     }
