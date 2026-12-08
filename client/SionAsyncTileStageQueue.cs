@@ -171,6 +171,7 @@ public sealed class SionAsyncTileStageQueue : IDisposable
             {
                 return false;
             }
+            AbsorbCompletedLocked();
             if (_inFlight.Contains((key, _generation)) || _readyKeys.Contains(key))
             {
                 return false;

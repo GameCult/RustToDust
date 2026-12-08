@@ -46,6 +46,8 @@ namespace RustToDust.Core
         private readonly byte[] _bldgLocalSlot;
         private readonly bool[] _bldgUseZoneBounds;
         private readonly bool[] _bldgDeferPlinthToWalls;
+        private readonly ulong[] _collapsedMasks;
+        private readonly bool[] _bldgHasDecomposed;
         private readonly RcgaTileGeometry?[] _tileCacheFast = new RcgaTileGeometry?[SionCityCatalog.TileCount];
 
         public SionCityDestructionState(SionCityCatalog catalog)
@@ -72,6 +74,8 @@ namespace RustToDust.Core
             _bldgLocalSlot = new byte[bCount];
             _bldgUseZoneBounds = new bool[bCount];
             _bldgDeferPlinthToWalls = new bool[bCount];
+            _collapsedMasks = new ulong[bCount];
+            _bldgHasDecomposed = new bool[bCount];
 
             for (int i = 0; i < bCount; i++)
             {
@@ -136,12 +140,60 @@ namespace RustToDust.Core
             (uint)tz < SionCityCatalog.TileGrid &&
             _tileHasDecomposedCells[tz * SionCityCatalog.TileGrid + tx];
 
+        public static void GetOverlappingTileRange(
+            float centerX,
+            float centerZ,
+            float halfExtentMeters,
+            out int minTx,
+            out int maxTx,
+            out int minTz,
+            out int maxTz)
+        {
+            const int grid = SionCityCatalog.TileGrid;
+            const float tileSize = SionCityCatalog.TileSizeMeters;
+            minTx = Math.Clamp((int)MathF.Floor((centerX - halfExtentMeters + ArenaHalfExtent) / tileSize), 0, grid - 1);
+            maxTx = Math.Clamp((int)MathF.Floor((centerX + halfExtentMeters + ArenaHalfExtent) / tileSize), 0, grid - 1);
+            minTz = Math.Clamp((int)MathF.Floor((centerZ - halfExtentMeters + ArenaHalfExtent) / tileSize), 0, grid - 1);
+            maxTz = Math.Clamp((int)MathF.Floor((centerZ + halfExtentMeters + ArenaHalfExtent) / tileSize), 0, grid - 1);
+        }
+
+        /// <summary>
+        /// Checks whether any tile overlapping <c>[centerX +/- halfExtentMeters, centerZ +/- halfExtentMeters]</c>
+        /// has a newer <see cref="TileRenderVersions"/> entry than <paramref name="prevTileVers"/>
+        /// (length &gt;= <see cref="SionCityCatalog.TileCount"/>), updating the checked entries in place.
+        /// </summary>
+        public bool HasLocalRoofChangeSince(
+            float centerX,
+            float centerZ,
+            float halfExtentMeters,
+            Span<int> prevTileVers)
+        {
+            GetOverlappingTileRange(centerX, centerZ, halfExtentMeters, out int minTx, out int maxTx, out int minTz, out int maxTz);
+            bool changed = false;
+            const int grid = SionCityCatalog.TileGrid;
+            for (int tz = minTz; tz <= maxTz; tz++)
+            {
+                int row = tz * grid;
+                for (int tx = minTx; tx <= maxTx; tx++)
+                {
+                    int idx = row + tx;
+                    int cur = _tileRenderVersions[idx];
+                    if (prevTileVers[idx] != cur)
+                    {
+                        prevTileVers[idx] = cur;
+                        changed = true;
+                    }
+                }
+            }
+            return changed;
+        }
+
         public bool HasBuildingDecomposedCells(ushort buildingId) =>
-            _cellsByBuilding.TryGetValue(buildingId, out var list) && list.Count > 0;
+            buildingId < _bldgHasDecomposed.Length && _bldgHasDecomposed[buildingId];
 
         public bool HasZoneDecomposedCells(ushort buildingId, byte zoneIndex)
         {
-            if (!_cellsByBuilding.TryGetValue(buildingId, out var list))
+            if (!HasBuildingDecomposedCells(buildingId) || !_cellsByBuilding.TryGetValue(buildingId, out var list))
             {
                 return false;
             }
@@ -167,7 +219,7 @@ namespace RustToDust.Core
 
         public bool HasSegmentDecomposedCells(ushort buildingId, byte zoneIndex, byte segIndex)
         {
-            if (!_cellsByBuilding.TryGetValue(buildingId, out var list))
+            if (!HasBuildingDecomposedCells(buildingId) || !_cellsByBuilding.TryGetValue(buildingId, out var list))
             {
                 return false;
             }
@@ -196,6 +248,7 @@ namespace RustToDust.Core
         public bool HasCornerQuoinDecomposedAt(ushort buildingId, ushort quoinIndex, short cellV)
         {
             if (quoinIndex == ConstructiveKitCatalog.QuoinIndexNone ||
+                !HasBuildingDecomposedCells(buildingId) ||
                 !_cellsByBuilding.TryGetValue(buildingId, out var list))
             {
                 return false;
@@ -249,10 +302,10 @@ namespace RustToDust.Core
             _decomposedCells.TryGetValue(key, out cell);
 
         public IReadOnlyList<WallCellKey> GetDecomposedCellKeysForBuilding(ushort buildingId) =>
-            _cellsByBuilding.TryGetValue(buildingId, out var list) ? list : Array.Empty<WallCellKey>();
+            HasBuildingDecomposedCells(buildingId) && _cellsByBuilding.TryGetValue(buildingId, out var list) ? list : Array.Empty<WallCellKey>();
 
         public ulong GetCollapsedMask(ushort buildingId) =>
-            _buildings.TryGetValue(buildingId, out var st) ? st.CollapsedMask : 0UL;
+            buildingId < _collapsedMasks.Length ? _collapsedMasks[buildingId] : 0UL;
 
         public ulong GetDamagedMask(ushort buildingId) =>
             _buildings.TryGetValue(buildingId, out var st) ? st.DamagedMask : 0UL;
@@ -510,6 +563,7 @@ namespace RustToDust.Core
                         {
                             state.CollapsedMask = nextCollapsed;
                             state.DamagedMask = nextDamaged;
+                            _collapsedMasks[bId] = nextCollapsed;
                         }
 
                         int tileIdx = b.Tz * SionCityCatalog.TileGrid + b.Tx;
@@ -534,6 +588,7 @@ namespace RustToDust.Core
                                 if (updates.Count == 0) return;
                                 cellBreachChanged = true;
                                 _tileHasDecomposedCells[tileIdx] = true;
+                                _bldgHasDecomposed[bId] = true;
                                 if (bCellsCache is null && !_cellsByBuilding.TryGetValue(bId, out bCellsCache))
                                 {
                                     bCellsCache = new List<WallCellKey>(8);
@@ -956,6 +1011,7 @@ namespace RustToDust.Core
                                         newlyCollapsed = nextCollapsed & ~prevCollapsed;
                                         state.CollapsedMask = nextCollapsed;
                                         state.DamagedMask = nextDamaged;
+                                        _collapsedMasks[bId] = nextCollapsed;
                                         maskChanged = true;
                                         if (newlyCollapsed != 0UL)
                                         {
@@ -1169,6 +1225,7 @@ namespace RustToDust.Core
             }
             existing.CollapsedMask = nextCollapsed;
             existing.DamagedMask = nextDamaged;
+            _collapsedMasks[buildingId] = nextCollapsed;
 
             if (existing.ZoneHp is not null)
             {
@@ -1219,6 +1276,7 @@ namespace RustToDust.Core
             if (existing is null)
             {
                 _decomposedCells[key] = new WallCellState(key, missingLo, hi);
+                _bldgHasDecomposed[key.BuildingId] = true;
                 if (!_cellsByBuilding.TryGetValue(key.BuildingId, out var list))
                 {
                     list = new List<WallCellKey>(8);
@@ -1303,6 +1361,8 @@ namespace RustToDust.Core
             _buildings.Clear();
             _decomposedCells.Clear();
             _cellsByBuilding.Clear();
+            Array.Clear(_collapsedMasks);
+            Array.Clear(_bldgHasDecomposed);
             Array.Clear(_tileHasCollapsed);
             Array.Clear(_tileHasDecomposedCells);
             if (anyChanged)

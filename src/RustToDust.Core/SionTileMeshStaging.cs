@@ -163,8 +163,8 @@ namespace RustToDust.Core
             var baseIndices = new int[idxCount];
             tile.CopyFilteredRenderIndices(static _ => 0UL, baseIndices);
 
-            var positions = (Vector3[])unpacked.Positions.Clone();
-            var normals = (Vector3[])unpacked.Normals.Clone();
+            var positions = unpacked.Positions;
+            var normals = unpacked.Normals;
             var uvs = (Vector2[])unpacked.Uvs.Clone();
             var colors = (Vector4[])unpacked.ColorsRgba.Clone();
 

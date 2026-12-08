@@ -1,0 +1,423 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Numerics;
+using System.Threading;
+using System.Threading.Tasks;
+using RustToDust.Core;
+using RustToDust.Ymir;
+using Xunit;
+using Ymir.Box3D;
+
+namespace RustToDust.Tests
+{
+    public sealed class SionPhysicsAndDestructionBudgetTests
+    {
+        [Fact]
+        public async Task PredecodedIntactCache_ProducesBitIdenticalMeshAndDeterminism()
+        {
+            using var syncSession = new ArenaSession(
+                seed: 1337,
+                mapKind: ArenaMapKind.Sion,
+                slot0Human: true,
+                skipInitialDrop: true,
+                enableBackgroundCollisionWarm: false);
+
+            using var warmSession = new ArenaSession(
+                seed: 1337,
+                mapKind: ArenaMapKind.Sion,
+                slot0Human: true,
+                skipInitialDrop: true,
+                enableBackgroundCollisionWarm: false);
+
+            var p0 = syncSession.State.Contenders[0];
+            await warmSession.TileSync.WarmIntactCollisionAsync(
+                warmSession.State.SionCity!.Catalog,
+                warmSession.State.SionMap!.Streets,
+                p0.X,
+                p0.Z,
+                maxWorkers: 2);
+
+            Assert.True(warmSession.TileSync.PredecodedBuildingCacheCount > 100,
+                $"Expected predecoded building cache > 100 tiles, got {warmSession.TileSync.PredecodedBuildingCacheCount}");
+            Assert.True(warmSession.TileSync.PredecodedStreetCacheCount > 50,
+                $"Expected predecoded street cache > 50 tiles, got {warmSession.TileSync.PredecodedStreetCacheCount}");
+
+            // Step 120 ticks with identical human input (move + turn + fire) so new tiles stream in during sim
+            for (int tick = 0; tick < 120; tick++)
+            {
+                float aimX = syncSession.State.Contenders[0].X + MathF.Cos(tick * 0.04f) * 80f;
+                float aimZ = syncSession.State.Contenders[0].Z + MathF.Sin(tick * 0.04f) * 80f;
+                var input = new PlayerInput(
+                    Throttle: 1.0f,
+                    Steer: tick < 60 ? 0.15f : -0.25f,
+                    AimWorldX: aimX,
+                    AimWorldZ: aimZ,
+                    Fire: (tick % 10) == 0,
+                    InteractPickup: false,
+                    Brake: false);
+                syncSession.SetHumanInput(0, in input);
+                warmSession.SetHumanInput(0, in input);
+                syncSession.Step();
+                warmSession.Step();
+            }
+
+            // Also explicitly activate an untouched far building & street tile on both worlds to verify cache-hit parity
+            var cityCat = syncSession.State.SionCity!.Catalog;
+            var streets = syncSession.State.SionMap!.Streets;
+            int probeBldgTx = -1, probeBldgTz = -1;
+            int probeStreetTx = -1, probeStreetTz = -1;
+            for (int tz = 1; tz < SionCityCatalog.TileGrid - 1; tz++)
+            {
+                for (int tx = 1; tx < SionCityCatalog.TileGrid - 1; tx++)
+                {
+                    if (probeBldgTx < 0 &&
+                        cityCat.GetBuildingIdsForTile(tx, tz).Count > 0 &&
+                        !syncSession.TileSync.TryGetResidentBuildingHandle(tx, tz, out _))
+                    {
+                        probeBldgTx = tx;
+                        probeBldgTz = tz;
+                    }
+                    if (probeStreetTx < 0 &&
+                        streets.HasTileCollision(tx, tz) &&
+                        !syncSession.TileSync.TryGetResidentBuildingHandle(tx, tz, out _))
+                    {
+                        probeStreetTx = tx;
+                        probeStreetTz = tz;
+                    }
+                    if (probeBldgTx >= 0 && probeStreetTx >= 0) break;
+                }
+                if (probeBldgTx >= 0 && probeStreetTx >= 0) break;
+            }
+            Assert.True(probeBldgTx >= 0, "Expected an unactivated populated Sion building tile");
+            Assert.True(probeStreetTx >= 0, "Expected an unactivated populated Sion street tile");
+
+            bool syncBuiltB = syncSession.TileSync.EnsureBuildingTileResident(syncSession.World, syncSession.State.SionCity, probeBldgTx, probeBldgTz);
+            bool warmBuiltB = warmSession.TileSync.EnsureBuildingTileResident(warmSession.World, warmSession.State.SionCity, probeBldgTx, probeBldgTz);
+            Assert.Equal(syncBuiltB, warmBuiltB);
+
+            bool syncBuiltS = syncSession.TileSync.EnsureStreetTileResident(syncSession.World, syncSession.State.SionMap!.Streets, probeStreetTx, probeStreetTz, syncSession.State.Terrain);
+            bool warmBuiltS = warmSession.TileSync.EnsureStreetTileResident(warmSession.World, warmSession.State.SionMap!.Streets, probeStreetTx, probeStreetTz, warmSession.State.Terrain);
+            Assert.Equal(syncBuiltS, warmBuiltS);
+
+            Assert.Equal(0, syncSession.TileSync.PredecodedBuildingCacheHits);
+            Assert.Equal(0, syncSession.TileSync.PredecodedStreetCacheHits);
+            Assert.True(warmSession.TileSync.PredecodedBuildingCacheHits > 0,
+                $"Expected warm session to hit predecoded building cache, got {warmSession.TileSync.PredecodedBuildingCacheHits}");
+            Assert.True(warmSession.TileSync.PredecodedStreetCacheHits > 0,
+                $"Expected warm session to hit predecoded street cache, got {warmSession.TileSync.PredecodedStreetCacheHits}");
+
+            // Bit-identical residency and contender state
+            Assert.Equal(syncSession.TileSync.ResidentBuildingTileCount, warmSession.TileSync.ResidentBuildingTileCount);
+            Assert.Equal(syncSession.TileSync.ResidentStreetTileCount, warmSession.TileSync.ResidentStreetTileCount);
+            Assert.Equal(syncSession.State.Contenders.Count, warmSession.State.Contenders.Count);
+            for (int i = 0; i < syncSession.State.Contenders.Count; i++)
+            {
+                var a = syncSession.State.Contenders[i];
+                var b = warmSession.State.Contenders[i];
+                Assert.Equal(BitConverter.SingleToInt32Bits(a.X), BitConverter.SingleToInt32Bits(b.X));
+                Assert.Equal(BitConverter.SingleToInt32Bits(a.Y), BitConverter.SingleToInt32Bits(b.Y));
+                Assert.Equal(BitConverter.SingleToInt32Bits(a.Z), BitConverter.SingleToInt32Bits(b.Z));
+                Assert.Equal(BitConverter.SingleToInt32Bits(a.Yaw), BitConverter.SingleToInt32Bits(b.Yaw));
+                Assert.Equal(a.Alive, b.Alive);
+            }
+
+            // 16-ray sweep around contender 0 + probe building tile: bit-identical hit results
+            var origin = new Vector3(syncSession.State.Contenders[0].X, syncSession.State.Contenders[0].Y + 3.0f, syncSession.State.Contenders[0].Z);
+            for (int r = 0; r < 16; r++)
+            {
+                float ang = r * (MathF.Tau / 16f);
+                var delta = new Vector3(MathF.Cos(ang) * 180f, -6f, MathF.Sin(ang) * 180f);
+                Box3DSoaRayHit hitA = syncSession.CastWorldRayClosest(origin, delta);
+                Box3DSoaRayHit hitB = warmSession.CastWorldRayClosest(origin, delta);
+                Assert.Equal(hitA.Hit, hitB.Hit);
+                if (hitA.Hit)
+                {
+                    Assert.Equal(hitA.StableId, hitB.StableId);
+                    Assert.Equal(BitConverter.SingleToInt32Bits(hitA.Fraction), BitConverter.SingleToInt32Bits(hitB.Fraction));
+                    Assert.Equal(BitConverter.SingleToInt32Bits(hitA.Point.X), BitConverter.SingleToInt32Bits(hitB.Point.X));
+                    Assert.Equal(BitConverter.SingleToInt32Bits(hitA.Point.Y), BitConverter.SingleToInt32Bits(hitB.Point.Y));
+                    Assert.Equal(BitConverter.SingleToInt32Bits(hitA.Point.Z), BitConverter.SingleToInt32Bits(hitB.Point.Z));
+                    Assert.Equal(BitConverter.SingleToInt32Bits(hitA.Normal.X), BitConverter.SingleToInt32Bits(hitB.Normal.X));
+                    Assert.Equal(BitConverter.SingleToInt32Bits(hitA.Normal.Y), BitConverter.SingleToInt32Bits(hitB.Normal.Y));
+                    Assert.Equal(BitConverter.SingleToInt32Bits(hitA.Normal.Z), BitConverter.SingleToInt32Bits(hitB.Normal.Z));
+                }
+            }
+        }
+
+        [Fact]
+        public void FlushDirtyBuildingTiles_HonorsBudgetPrioritizesNearestFocusAndTieBreaksDeterministically()
+        {
+            using var session = new ArenaSession(
+                seed: 77,
+                mapKind: ArenaMapKind.Sion,
+                slot0Human: false,
+                skipInitialDrop: true,
+                enableBackgroundCollisionWarm: false);
+
+            var city = session.State.SionCity!;
+            var catalog = city.Catalog;
+            const int grid = SionCityCatalog.TileGrid;
+            const float tileSize = SionCityCatalog.TileSizeMeters;
+            const float half = grid * tileSize * 0.5f;
+
+            // Pick 6 populated building tiles spread across Sion, including 2 adjacent tiles (tx, tz) and (tx+1, tz)
+            // so we can also test exact equidistant tie-break on their shared border.
+            (int Tx, int Tz, ushort BldgId)? pairLow = null;
+            (int Tx, int Tz, ushort BldgId)? pairHigh = null;
+            for (int tz = 5; tz <= 10 && pairLow is null; tz++)
+            {
+                for (int tx = 5; tx <= 9; tx++)
+                {
+                    var idsA = catalog.GetBuildingIdsForTile(tx, tz);
+                    var idsB = catalog.GetBuildingIdsForTile(tx + 1, tz);
+                    if (idsA.Count > 0 && idsB.Count > 0)
+                    {
+                        pairLow = (tx, tz, (ushort)idsA[0]);
+                        pairHigh = (tx + 1, tz, (ushort)idsB[0]);
+                        break;
+                    }
+                }
+            }
+            Assert.NotNull(pairLow);
+            Assert.NotNull(pairHigh);
+
+            var chosen = new List<(int Tx, int Tz, ushort BldgId)> { pairLow!.Value, pairHigh!.Value };
+            var chosenIdx = new HashSet<int>
+            {
+                pairLow.Value.Tz * grid + pairLow.Value.Tx,
+                pairHigh.Value.Tz * grid + pairHigh.Value.Tx
+            };
+            // Add 4 more distant populated tiles
+            for (int tz = 0; tz < grid && chosen.Count < 6; tz++)
+            {
+                for (int tx = 0; tx < grid && chosen.Count < 6; tx++)
+                {
+                    int idx = tz * grid + tx;
+                    if (chosenIdx.Contains(idx)) continue;
+                    var ids = catalog.GetBuildingIdsForTile(tx, tz);
+                    if (ids.Count == 0) continue;
+                    int dTile = Math.Abs(tx - pairLow.Value.Tx) + Math.Abs(tz - pairLow.Value.Tz);
+                    if (dTile >= 3)
+                    {
+                        chosenIdx.Add(idx);
+                        chosen.Add((tx, tz, (ushort)ids[0]));
+                    }
+                }
+            }
+            Assert.Equal(6, chosen.Count);
+
+            // Activate all 6 tiles in physics world first
+            foreach (var t in chosen)
+            {
+                session.TileSync.EnsureBuildingTileResident(session.World, city, t.Tx, t.Tz);
+            }
+            // Capture initial body handles so we can detect which exact tiles rebuilt on each flush!
+            var handlesBefore = new Dictionary<int, Box3DSoaBodyHandle>();
+            foreach (var t in chosen)
+            {
+                Assert.True(session.TileSync.TryGetResidentBuildingHandle(t.Tx, t.Tz, out var h));
+                handlesBefore[t.Tz * grid + t.Tx] = h;
+            }
+
+            // Mark all 6 tiles dirty
+            foreach (var t in chosen)
+            {
+                Assert.True(city.ApplyFractureState(t.BldgId, 1UL, 1UL));
+            }
+
+            // Place focus on the exact shared X border between pairLow (tx, tz) and pairHigh (tx+1, tz)
+            // -> both have distSq == 0f! Deterministic tie-break MUST rebuild pairLow (lower idx) first under budget=1.
+            float borderX = -half + (pairLow.Value.Tx + 1) * tileSize;
+            float centerZ = -half + (pairLow.Value.Tz + 0.5f) * tileSize;
+            ReadOnlySpan<(float X, float Z)> borderFocus = stackalloc (float, float)[] { (borderX, centerZ) };
+
+            int lowIdx = pairLow.Value.Tz * grid + pairLow.Value.Tx;
+            int highIdx = pairHigh.Value.Tz * grid + pairHigh.Value.Tx;
+
+            int rebuiltTick1 = session.TileSync.FlushDirtyBuildingTiles(session.World, city, maxTilesPerTick: 1, borderFocus);
+            Assert.Equal(1, rebuiltTick1);
+            session.TileSync.TryGetResidentBuildingHandle(pairLow.Value.Tx, pairLow.Value.Tz, out var lowAfter1);
+            session.TileSync.TryGetResidentBuildingHandle(pairHigh.Value.Tx, pairHigh.Value.Tz, out var highAfter1);
+            Assert.NotEqual(handlesBefore[lowIdx], lowAfter1);
+            Assert.Equal(handlesBefore[highIdx], highAfter1);
+
+            // Tick 2 with budget=2: must rebuild pairHigh (remaining distSq == 0) + the single closest remaining distant tile
+            int rebuiltTick2 = session.TileSync.FlushDirtyBuildingTiles(session.World, city, maxTilesPerTick: 2, borderFocus);
+            Assert.Equal(2, rebuiltTick2);
+            session.TileSync.TryGetResidentBuildingHandle(pairHigh.Value.Tx, pairHigh.Value.Tz, out var highAfter2);
+            Assert.NotEqual(handlesBefore[highIdx], highAfter2);
+
+            // Verify which 1 of the 4 distant tiles rebuilt on tick 2: must be the strictly closest one
+            var distantOrdered = chosen.Skip(2)
+                .Select(t =>
+                {
+                    float minX = -half + t.Tx * tileSize;
+                    float maxX = minX + tileSize;
+                    float minZ = -half + t.Tz * tileSize;
+                    float maxZ = minZ + tileSize;
+                    float dx = borderX < minX ? (minX - borderX) : (borderX > maxX ? (borderX - maxX) : 0f);
+                    float dz = centerZ < minZ ? (minZ - centerZ) : (centerZ > maxZ ? (centerZ - maxZ) : 0f);
+                    return (t.Tx, t.Tz, Idx: t.Tz * grid + t.Tx, DistSq: dx * dx + dz * dz);
+                })
+                .OrderBy(x => x.DistSq)
+                .ThenBy(x => x.Idx)
+                .ToList();
+
+            session.TileSync.TryGetResidentBuildingHandle(distantOrdered[0].Tx, distantOrdered[0].Tz, out var nearestDistAfter2);
+            session.TileSync.TryGetResidentBuildingHandle(distantOrdered[^1].Tx, distantOrdered[^1].Tz, out var farthestDistAfter2);
+            Assert.NotEqual(handlesBefore[distantOrdered[0].Idx], nearestDistAfter2);
+            Assert.Equal(handlesBefore[distantOrdered[^1].Idx], farthestDistAfter2);
+
+            // Tick 3 (budget=2) and Tick 4 (budget=2): drains remaining 3 tiles cleanly, then 0
+            Assert.Equal(2, session.TileSync.FlushDirtyBuildingTiles(session.World, city, maxTilesPerTick: 2, borderFocus));
+            Assert.Equal(1, session.TileSync.FlushDirtyBuildingTiles(session.World, city, maxTilesPerTick: 2, borderFocus));
+            Assert.Equal(0, session.TileSync.FlushDirtyBuildingTiles(session.World, city, maxTilesPerTick: 2, borderFocus));
+        }
+
+        [Fact]
+        public void SionCityDestructionState_FlatCollapsedAndDecompArraysMatchDictionaries()
+        {
+            SionMapData sion = SionMapLoader.Load();
+            SionCityCatalog catalog = Assert.IsType<SionCityCatalog>(sion.CityCatalog);
+            var state = new SionCityDestructionState(catalog);
+            int bCount = catalog.Buildings.Count;
+            Assert.True(bCount > 100);
+
+            // 1. Clean baseline
+            for (int i = 0; i < bCount; i++)
+            {
+                Assert.Equal(0UL, state.GetCollapsedMask((ushort)i));
+                Assert.False(state.HasBuildingDecomposedCells((ushort)i));
+            }
+
+            // 2. Apply blast damage (both collapse + wall cell decomposition), explicit fracture state, and explicit wall cell mask
+            var oldTownBldg = catalog.Buildings.First(b =>
+                b.MicroZone == CgaMicroZone.OldTown &&
+                b.ZoneCount >= 6 &&
+                MathF.Abs(b.BoundsMin.X) < 350f &&
+                MathF.Abs(b.BoundsMin.Z) < 350f);
+            var hitPt = new Vector3(
+                0.5f * (oldTownBldg.BoundsMin.X + oldTownBldg.BoundsMax.X),
+                oldTownBldg.GroundY + 2.5f,
+                0.5f * (oldTownBldg.BoundsMin.Z + oldTownBldg.BoundsMax.Z));
+            var fracs = new List<BuildingFractureEvent>();
+            var rubbles = new List<TerrainStampEvent>();
+            var breaches = new List<WallBreachEvent>();
+            for (int k = 0; k < 6; k++)
+            {
+                state.ApplyBlastDamage(hitPt, 14f, 650f, fracs, rubbles, terrain: null, outBreaches: breaches);
+            }
+
+            var fractureBldg = catalog.Buildings.First(b =>
+                b.BuildingId != oldTownBldg.BuildingId && b.ZoneCount >= 4);
+            Assert.True(state.ApplyFractureState(fractureBldg.BuildingId, 0b0011UL, 0b0111UL));
+
+            var cellBldg = catalog.Buildings.First(b =>
+                b.BuildingId != oldTownBldg.BuildingId &&
+                b.BuildingId != fractureBldg.BuildingId &&
+                b.ZoneCount >= 2);
+            var syntheticKey = new WallCellKey(cellBldg.BuildingId, 0, 0, 1, 1, (byte)ConstructiveMemberKind.WallCell);
+            Assert.True(state.ApplyWallCellMissingMask(syntheticKey, 0x0FUL, 0UL));
+
+            // 3. Exhaustively verify flat arrays match authoritative dictionaries across ALL buildings
+            var decomposedByBldg = new HashSet<ushort>(state.DecomposedWallCells.Keys.Select(k => k.BuildingId));
+            Assert.True(state.DamagedBuildings.Count >= 2);
+            Assert.True(decomposedByBldg.Contains(cellBldg.BuildingId));
+
+            for (int i = 0; i < bCount; i++)
+            {
+                ushort id = (ushort)i;
+                ulong expectedCollapsed = state.DamagedBuildings.TryGetValue(id, out var st) ? st.CollapsedMask : 0UL;
+                Assert.Equal(expectedCollapsed, state.GetCollapsedMask(id));
+
+                bool expectedDecomp = decomposedByBldg.Contains(id);
+                Assert.Equal(expectedDecomp, state.HasBuildingDecomposedCells(id));
+                Assert.Equal(expectedDecomp, state.GetDecomposedCellKeysForBuilding(id).Count > 0);
+                if (!expectedDecomp)
+                {
+                    Assert.False(state.HasZoneDecomposedCells(id, 0));
+                    Assert.False(state.HasSegmentDecomposedCells(id, 0, 0));
+                }
+            }
+            Assert.True(state.HasZoneDecomposedCells(cellBldg.BuildingId, 0));
+
+            // 4. Verify HasLocalRoofChangeSince ignores distant collapses and detects local ones
+            int[] prevVers = new int[SionCityCatalog.TileCount];
+            state.TileRenderVersions.AsSpan().CopyTo(prevVers);
+            var farBldg = catalog.Buildings.First(b =>
+                b.ZoneCount >= 2 &&
+                state.GetCollapsedMask(b.BuildingId) == 0UL &&
+                MathF.Sqrt(b.BoundsMin.X * b.BoundsMin.X + b.BoundsMin.Z * b.BoundsMin.Z) >= 700f);
+            Assert.True(state.ApplyFractureState(farBldg.BuildingId, 1UL, 1UL));
+            Assert.False(state.HasLocalRoofChangeSince(0f, 0f, 68f, prevVers));
+
+            var nearBldg = catalog.Buildings.First(b =>
+                b.ZoneCount >= 2 &&
+                state.GetCollapsedMask(b.BuildingId) == 0UL &&
+                MathF.Abs(b.BoundsMin.X) <= 50f &&
+                MathF.Abs(b.BoundsMin.Z) <= 50f);
+            Assert.True(state.ApplyFractureState(nearBldg.BuildingId, 1UL, 1UL));
+            Assert.True(state.HasLocalRoofChangeSince(0f, 0f, 68f, prevVers));
+            Assert.False(state.HasLocalRoofChangeSince(0f, 0f, 68f, prevVers));
+
+            // 5. RepairAll clears flat arrays completely
+            state.RepairAll();
+            for (int i = 0; i < bCount; i++)
+            {
+                ushort id = (ushort)i;
+                Assert.Equal(0UL, state.GetCollapsedMask(id));
+                Assert.False(state.HasBuildingDecomposedCells(id));
+            }
+        }
+
+        [Fact]
+        public async Task EnsureFootprintSpatialIndex_ConcurrentColdInitHasZeroRaces()
+        {
+            string sionDir = SionMapLoader.LocateSionDirectory();
+            // Fresh catalog instance with strictly cold (null) _footprintGrid
+            SionCityCatalog coldCatalog = SionCityCatalog.Load(sionDir);
+            Assert.NotNull(coldCatalog);
+
+            var probes = new (float X, float Z)[200];
+            for (int i = 0; i < probes.Length; i++)
+            {
+                float x = -450f + (i % 20) * 45f;
+                float z = -450f + (i / 20) * 90f;
+                probes[i] = (x, z);
+            }
+
+            const int threadCount = 8;
+            using var barrier = new Barrier(threadCount);
+            var results = new bool[threadCount][];
+            var tasks = new Task[threadCount];
+
+            for (int t = 0; t < threadCount; t++)
+            {
+                int slot = t;
+                tasks[t] = Task.Run(() =>
+                {
+                    var local = new bool[probes.Length];
+                    barrier.SignalAndWait();
+                    for (int i = 0; i < probes.Length; i++)
+                    {
+                        local[i] = coldCatalog.IsInsideOrNearBuildingFootprintXz(probes[i].X, probes[i].Z, 2.0f);
+                    }
+                    results[slot] = local;
+                });
+            }
+
+            await Task.WhenAll(tasks);
+
+            // All 8 threads must agree bit-for-bit with each other and with a sequential reference call
+            for (int i = 0; i < probes.Length; i++)
+            {
+                bool expected = coldCatalog.IsInsideOrNearBuildingFootprintXz(probes[i].X, probes[i].Z, 2.0f);
+                for (int t = 0; t < threadCount; t++)
+                {
+                    Assert.Equal(expected, results[t][i]);
+                }
+            }
+        }
+    }
+}

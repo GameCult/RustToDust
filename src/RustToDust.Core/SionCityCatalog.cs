@@ -800,7 +800,7 @@ namespace RustToDust.Core
                 return false;
             }
             EnsureFootprintSpatialIndex();
-            var grid = _footprintGrid!;
+            var grid = Volatile.Read(ref _footprintGrid)!;
             float pad = MathF.Max(0f, padding);
             float padSq = pad * pad;
 
@@ -1011,13 +1011,13 @@ namespace RustToDust.Core
 
         private void EnsureFootprintSpatialIndex()
         {
-            if (_footprintGrid is not null)
+            if (Volatile.Read(ref _footprintGrid) is not null)
             {
                 return;
             }
             lock (_footprintLock)
             {
-                if (_footprintGrid is not null)
+                if (Volatile.Read(ref _footprintGrid) is not null)
                 {
                     return;
                 }
@@ -1067,14 +1067,14 @@ namespace RustToDust.Core
                 _fpGridMinZ = minZ;
                 _fpGridInvCellX = invX;
                 _fpGridInvCellZ = invZ;
-                _buildingFootprints = new BuildingFootprint2D?[_buildings.Length];
-                _footprintGrid = grid;
+                Volatile.Write(ref _buildingFootprints, new BuildingFootprint2D?[_buildings.Length]);
+                Volatile.Write(ref _footprintGrid, grid);
             }
         }
 
         private BuildingFootprint2D GetOrBuildBuildingFootprint(ushort buildingId)
         {
-            var cache = _buildingFootprints!;
+            var cache = Volatile.Read(ref _buildingFootprints)!;
             var existing = Volatile.Read(ref cache[buildingId]);
             if (existing is not null)
             {
