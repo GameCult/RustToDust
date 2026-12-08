@@ -894,7 +894,7 @@ def _choose_building_palette(
     if micro_zone == MICRO_VISSIGEN:
         return {
             "plinth": PAL_CONCRETE_SLAB,
-            "wall": PAL_CONCRETE_AGGREGATE if (b_hash % 3) != 0 else PAL_CONCRETE_SLAB,
+            "wall": PAL_CONCRETE_AGGREGATE,
             "interior": PAL_INTERIOR_PLASTER,
             "slab": PAL_CONCRETE_SLAB,
             "trim": PAL_CONCRETE_SLAB,
@@ -2662,7 +2662,7 @@ def _sample_terrain_over_polygons(
             zs_list.append(z0)
             elen = math.hypot(x1 - x0, z1 - z0)
             if elen > 5.0:
-                n_seg = min(16, int(elen // 4.0) + 1)
+                n_seg = min(64, int(elen // 4.0) + 1)
                 for k in range(1, n_seg):
                     t = k / n_seg
                     xs_list.append(x0 + (x1 - x0) * t)
@@ -3513,7 +3513,7 @@ def build_cga_building(
             if w_idx_l2 == 0:
                 primary_l2_fp = l2_fp
             if split_lod2_plinth:
-                l2_plinth_h = max(1.0, plinth_top_y - plinth_bot_y - 0.02)
+                l2_plinth_h = max(1.0, plinth_top_y - plinth_bot_y)
                 l2_p_t, _, _, _ = extrude_2d_poly_prism(
                     np.array([0.0, plinth_bot_y, 0.0]), u_xz, v_xz, n_up, fp_to_uv(l2_fp),
                     0.0, l2_plinth_h,

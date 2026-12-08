@@ -901,6 +901,17 @@ namespace RustToDust.Tests
             Assert.True(found1738PlinthConcrete, "Expected bid=1738 LOD2 retaining plinth tier assigned to concrete_slab (pal=8)");
             Assert.True(found1738WallCrepis, "Expected bid=1738 LOD2 above-plinth habitable wall tier");
 
+            var windowCapableLod2Mats = new HashSet<string>(crepisMats, StringComparer.Ordinal)
+            {
+                "concrete_aggregate",
+                "stone_trim",
+                "sandstone_civic",
+            };
+            var requiredVissigenSpotBids = new HashSet<int> { 343, 2150, 57, 477 };
+            var verifiedVissigenSpotBids = new HashSet<int>();
+            int checkedVissigenHabitable = 0;
+            int checkedSplitPlinthPairs = 0;
+
             int lod2FilesChecked = 0;
             foreach (string glbPath in Directory.EnumerateFiles(tilesDir, "city_lod2_*.glb"))
             {
@@ -910,8 +921,72 @@ namespace RustToDust.Tests
                 int tileTx = int.Parse(parts[2]);
                 int tileTz = int.Parse(parts[3]);
                 var tileBids = catalog.GetBuildingIdsForTile(tileTx, tileTz);
+                var tileSolids = DecodeGlbSolids(glbPath);
 
-                foreach (var s in DecodeGlbSolids(glbPath))
+                // Verify zero vertical air slits (> 0.002 m) between split concrete_slab plinths and their upper wall solids
+                for (int pi = 0; pi < tileSolids.Count; pi++)
+                {
+                    var p = tileSolids[pi];
+                    if (p.Mat != "concrete_slab") continue;
+                    for (int wi = 0; wi < tileSolids.Count; wi++)
+                    {
+                        if (wi == pi) continue;
+                        var w = tileSolids[wi];
+                        if (w.Mat == "concrete_slab") continue;
+                        if (MathF.Abs(p.X0 - w.X0) <= 0.05f && MathF.Abs(p.X1 - w.X1) <= 0.05f
+                            && MathF.Abs(p.Z0 - w.Z0) <= 0.05f && MathF.Abs(p.Z1 - w.Z1) <= 0.05f
+                            && w.Y0 >= p.Y1 - 0.05f && w.Y0 <= p.Y1 + 0.15f)
+                        {
+                            float gap = MathF.Abs(w.Y0 - p.Y1);
+                            Assert.True(gap <= 0.002f,
+                                $"{Path.GetFileName(glbPath)} has horizontal open slit ({gap:F4}m > 0.002m) between concrete_slab plinth (Y1={p.Y1:F4}) and {w.Mat} wall (Y0={w.Y0:F4})");
+                            checkedSplitPlinthPairs++;
+                        }
+                    }
+                }
+
+                // Verify zero habitable Vissigen buildings lost LOD2 windows to concrete_slab (pal=8)
+                for (int bi = 0; bi < tileBids.Count; bi++)
+                {
+                    int bid = tileBids[bi];
+                    var tb = catalog.Buildings[bid];
+                    if (tb.MicroZone != CgaMicroZone.Vissigen) continue;
+                    var tz = catalog.GetZonesForBuilding(tb.BuildingId);
+                    bool hasWallBay = false;
+                    for (int zi = 1; zi < tz.Length; zi++)
+                    {
+                        if (tz[zi].Kind == CgaZoneKind.WallBay)
+                        {
+                            hasWallBay = true;
+                            break;
+                        }
+                    }
+                    if (!hasWallBay) continue;
+
+                    checkedVissigenHabitable++;
+                    float plinthTop = tz[0].BoundsMax.Y;
+                    bool hasWindowCapableWall = false;
+                    for (int si = 0; si < tileSolids.Count; si++)
+                    {
+                        var s = tileSolids[si];
+                        if (!windowCapableLod2Mats.Contains(s.Mat)) continue;
+                        bool overlaps = s.X0 <= tb.BoundsMax.X + 0.5f && s.X1 >= tb.BoundsMin.X - 0.5f
+                            && s.Z0 <= tb.BoundsMax.Z + 0.5f && s.Z1 >= tb.BoundsMin.Z - 0.5f;
+                        if (overlaps && s.Y1 >= plinthTop + 0.5f)
+                        {
+                            hasWindowCapableWall = true;
+                            break;
+                        }
+                    }
+                    Assert.True(hasWindowCapableWall,
+                        $"Habitable Vissigen building bid={bid} in {Path.GetFileName(glbPath)} has no window-capable LOD2 wall solid (fell back to concrete_slab pal=8)");
+                    if (requiredVissigenSpotBids.Contains(bid))
+                    {
+                        verifiedVissigenSpotBids.Add(bid);
+                    }
+                }
+
+                foreach (var s in tileSolids)
                 {
                     if (!crepisMats.Contains(s.Mat)) continue;
                     float h = s.Y1 - s.Y0;
@@ -942,6 +1017,9 @@ namespace RustToDust.Tests
                 }
             }
             Assert.True(lod2FilesChecked >= 240, $"Expected >= 240 LOD2 GLB tiles verified, got {lod2FilesChecked}");
+            Assert.True(checkedSplitPlinthPairs > 500, $"Expected > 500 split (concrete_slab, wall) LOD2 pairs verified flush, got {checkedSplitPlinthPairs}");
+            Assert.True(checkedVissigenHabitable >= 250, $"Expected >= 250 habitable Vissigen buildings verified, got {checkedVissigenHabitable}");
+            Assert.Equal(requiredVissigenSpotBids.Count, verifiedVissigenSpotBids.Count);
 
             // 4. Verify sion_building_common.gdshaderinc LOD2 gate excludes pal_id == 8 and has zero pow() NaN hazards
             string shaderPath = Path.GetFullPath(Path.Combine(sion.DirectoryPath, "..", "..", "..", "client", "sion_building_common.gdshaderinc"));
