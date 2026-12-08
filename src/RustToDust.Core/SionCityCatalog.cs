@@ -698,9 +698,13 @@ namespace RustToDust.Core
                 baseAo = firstVertAo;
             }
 
+            var facadeStyle = bh.BuildingId < _buildings.Length
+                ? ConstructiveKitCatalog.ClassifyFacadeStyle(_buildings[bh.BuildingId].MicroZone, zoneMat, baseWallPal)
+                : ConstructiveKitCatalog.ClassifyFacadeStyle(CgaMicroZone.OldTown, zoneMat, baseWallPal);
+
             zoneColorRgba = new Vector4(
                 zoneIndex / 255f,
-                baseWallPal / 255f,
+                ConstructiveKitCatalog.PackPaletteColorG(baseWallPal, hasWindows: false, facadeStyle),
                 MathF.Max(baseAo, 0.90f),
                 bh.LocalSlot / 255f);
         }
@@ -718,7 +722,11 @@ namespace RustToDust.Core
             }
             if (zm.Kind != CgaZoneKind.WallBay ||
                 zm.HasWindowOpenings ||
-                zm.MaterialClass is CgaMaterialClass.Concrete or CgaMaterialClass.Steel or CgaMaterialClass.FortressStone)
+                zm.MaterialClass is CgaMaterialClass.Steel or CgaMaterialClass.FortressStone)
+            {
+                return false;
+            }
+            if (zm.MaterialClass == CgaMaterialClass.Concrete && bm.MicroZone != CgaMicroZone.Vissigen)
             {
                 return false;
             }

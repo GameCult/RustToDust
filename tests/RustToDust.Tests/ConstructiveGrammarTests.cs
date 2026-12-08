@@ -1392,8 +1392,9 @@ public sealed class ConstructiveGrammarTests
                 if (dotN0 > 0.70f && MathF.Abs(unpacked.Normals[v0].Y) < 0.35f)
                 {
                     s0OutVerts++;
-                    int winCols0 = ((int)MathF.Round(packedColors[v0].Y * 255f)) >> 5;
-                    Assert.Equal(0, winCols0);
+                    ConstructiveKitCatalog.UnpackPaletteColorG(packedColors[v0].Y, out _, out bool hasWin0, out var style0);
+                    Assert.False(hasWin0);
+                    Assert.Equal(ConstructiveFacadeStyle.SwissCrepis, style0);
                 }
             }
             else if (sIdx == 3)
@@ -1402,8 +1403,9 @@ public sealed class ConstructiveGrammarTests
                 if (dotN3 > 0.70f && MathF.Abs(unpacked.Normals[v0].Y) < 0.35f)
                 {
                     s3OutVerts++;
-                    int winCols3 = ((int)MathF.Round(packedColors[v0].Y * 255f)) >> 5;
-                    Assert.Equal(1, winCols3);
+                    ConstructiveKitCatalog.UnpackPaletteColorG(packedColors[v0].Y, out _, out bool hasWin3, out var style3);
+                    Assert.True(hasWin3);
+                    Assert.Equal(ConstructiveFacadeStyle.SwissCrepis, style3);
                     float expectedUvY = (unpacked.Positions[v0].Y - vis3) * uvYScale3;
                     Assert.Equal(expectedUvY, packedUvs[v0].Y, precision: 3);
                 }
@@ -1503,8 +1505,8 @@ public sealed class ConstructiveGrammarTests
             Assert.True(ConstructiveGeometryKernel.SupportsProceduralWindows(pal, CgaMaterialClass.Masonry));
         }
         Assert.True(ConstructiveGeometryKernel.SupportsProceduralWindows(26, CgaMaterialClass.Masonry));
-        Assert.False(ConstructiveGeometryKernel.SupportsProceduralWindows(7, CgaMaterialClass.Concrete));
-        Assert.False(ConstructiveGeometryKernel.SupportsProceduralWindows(8, CgaMaterialClass.Concrete));
+        Assert.True(ConstructiveGeometryKernel.SupportsProceduralWindows(7, CgaMaterialClass.Concrete));
+        Assert.True(ConstructiveGeometryKernel.SupportsProceduralWindows(8, CgaMaterialClass.Concrete));
         Assert.False(ConstructiveGeometryKernel.SupportsProceduralWindows(9, CgaMaterialClass.Steel));
         Assert.False(ConstructiveGeometryKernel.SupportsProceduralWindows(1, CgaMaterialClass.FortressStone));
 
@@ -1585,11 +1587,13 @@ public sealed class ConstructiveGrammarTests
         city.ApplyBlastDamage(hit615, splashRadius: 1.5f, rawDamage: 20f, fracs, stamps, breaches, session.State.Terrain);
         Assert.Contains(city.DecomposedWallCells.Keys, k => k.BuildingId == 615 && k.ZoneIndex == 8 && k.MemberKind == (byte)ConstructiveMemberKind.FramedWindowUnit);
 
-        // 2. Real Vissigen Concrete pal 7/8 zone with HasWindowOpenings == false and ProcWinCols > 0:
-        //    20f small arms must NOT shatter invisible glass!
+        // 2. Real habitable Vissigen Concrete pal 7/8 zone with HasWindowOpenings == false and ProcWinCols > 0:
+        //    Cut 20b single-authority parity: SupportsZoneProceduralWindows == true, shader packs hasWin=1 & VissigenConcrete (2),
+        //    apertures > 0, and 20f small arms shatter FramedWindowUnit cleanly!
         ushort concBldg = 0;
         byte concZone = 0;
         byte concSeg = 0;
+        byte concPal = 0;
         bool foundConc = false;
         for (int bi = 0; bi < catalog.Buildings.Count && !foundConc; bi++)
         {
@@ -1613,9 +1617,13 @@ public sealed class ConstructiveGrammarTests
                     if (catalog.ConstructiveProfiles[czd.ProfileIndices[si]].ProcWinCols == 0) continue;
                     if (bt.TryGetWinOverride((byte)zi, (byte)si, out _)) continue;
                     if (!catalog.TryResolveZoneWallPaletteId(b.BuildingId, (byte)zi, out byte cPal) || (cPal != 7 && cPal != 8)) continue;
+                    ref readonly var candSeg = ref czd.Segments[si];
+                    float candVis = catalog.GetSegmentVisYBot(in candSeg, session.State.Terrain);
+                    if (candSeg.YTop - candVis < SegmentCellGrid.MinProceduralWindowBayHeightM) continue;
                     concBldg = b.BuildingId;
                     concZone = (byte)zi;
                     concSeg = (byte)si;
+                    concPal = cPal;
                     foundConc = true;
                 }
             }
@@ -1623,23 +1631,102 @@ public sealed class ConstructiveGrammarTests
         Assert.True(foundConc, "Expected a Vissigen Concrete pal 7/8 WallBay with ProcWinCols > 0.");
 
         var concZones = catalog.GetZonesForBuilding(concBldg);
-        Assert.False(catalog.SupportsZoneProceduralWindows(concBldg, concZone, in concZones[concZone]));
+        Assert.True(catalog.SupportsZoneProceduralWindows(concBldg, concZone, in concZones[concZone]));
         Assert.True(catalog.TryGetConstructiveZoneData(concBldg, concZone, out var concZd));
         ref readonly var cSeg = ref concZd.Segments[concSeg];
         var cProf = catalog.ConstructiveProfiles[concZd.ProfileIndices[concSeg]];
         float cVis = catalog.GetSegmentVisYBot(in cSeg, session.State.Terrain);
+        int nConcAp = ConstructiveGeometryKernel.GetWindowAperturesForSegment(
+            in cSeg, in cProf, false, default, ap615, cVis - 0.75f, cVis, allowProceduralWindows: true);
+        Assert.True(nConcAp > 0);
+
+        // Verify PackTileProceduralWindowChannels encodes hasWin=1 & VissigenConcrete(2) on the habitable Vissigen bay
+        var bmConc = catalog.Buildings[concBldg];
+        Assert.True(catalog.TryGetTileGeometry(bmConc.Tx, bmConc.Tz, out var tileConc) && tileConc is not null);
+        var unpConc = tileConc!.GetOrBuildUnpackedRenderTile();
+        var idxConc = new int[unpConc.CwBldgRelativeIndices.Length];
+        tileConc.CopyFilteredRenderIndices(static _ => 0UL, idxConc);
+        var uvsConc = unpConc.Uvs.ToArray();
+        var colConc = unpConc.ColorsRgba.ToArray();
+        ConstructiveGeometryKernel.PackTileProceduralWindowChannels(catalog, tileConc, unpConc, idxConc, uvsConc, colConc);
+        int zConcOff = unpConc.BldgIdxOffsets[bmConc.LocalSlot];
+        for (int z = 0; z < concZone; z++) zConcOff += tileConc.Slices[tileConc.Buildings[bmConc.LocalSlot].FirstZoneSliceIndex + z].RenderIndexCount;
+        int zConcCnt = tileConc.Slices[tileConc.Buildings[bmConc.LocalSlot].FirstZoneSliceIndex + concZone].RenderIndexCount;
+        int encodedConcWinVerts = 0;
+        for (int t = 0; t + 2 < zConcCnt; t += 3)
+        {
+            if (concZd.RenderTriSegIndex[t / 3] != concSeg) continue;
+            int v0 = idxConc[zConcOff + t];
+            float dotN = unpConc.Normals[v0].X * cSeg.N_Out.X + unpConc.Normals[v0].Z * cSeg.N_Out.Z;
+            if (dotN > 0.70f && MathF.Abs(unpConc.Normals[v0].Y) < 0.35f)
+            {
+                ConstructiveKitCatalog.UnpackPaletteColorG(colConc[v0].Y, out int decPal, out bool decWin, out var decStyle);
+                Assert.Equal(concPal, decPal);
+                Assert.True(decWin);
+                Assert.Equal(ConstructiveFacadeStyle.VissigenConcrete, decStyle);
+                encodedConcWinVerts++;
+            }
+        }
+        Assert.True(encodedConcWinVerts > 0);
+
+        Vector3 concWinHit = cSeg.LocalToWorld(0.5f * (ap615[0].U0 + ap615[0].U1), 0.5f * (ap615[0].Y0 + ap615[0].Y1), 0.05f);
+        session.TileSync.EnsureBuildingTileResidentForWorldPos(session.World, city, concWinHit.X, concWinHit.Z);
+        city.ApplyBlastDamage(concWinHit, splashRadius: 1.5f, rawDamage: 20f, fracs, stamps, breaches, session.State.Terrain);
+        Assert.Contains(city.DecomposedWallCells.Keys, k => k.BuildingId == concBldg && k.ZoneIndex == concZone && k.MemberKind == (byte)ConstructiveMemberKind.FramedWindowUnit);
+
+        // 3. Blank Concrete shear/low wall (ProcWinCols == 0): 0 windows, 20f small arms do 0 damage, >= 75f breaches WallCell!
+        ushort blankBldg = 0;
+        byte blankZone = 0;
+        byte blankSeg = 0;
+        bool foundBlank = false;
+        for (int bi = 0; bi < catalog.Buildings.Count && !foundBlank; bi++)
+        {
+            var b = catalog.Buildings[bi];
+            var bz = catalog.GetZonesForBuilding(b.BuildingId);
+            var bt = catalog.GetConstructiveTopology(b.BuildingId);
+            for (int zi = 0; zi < bz.Length && !foundBlank; zi++)
+            {
+                ref readonly var zm = ref bz[zi];
+                if (zm.Kind != CgaZoneKind.WallBay ||
+                    zm.HasWindowOpenings ||
+                    zm.IsElevatedSpan ||
+                    zm.MaxHp < 800f ||
+                    zm.MaterialClass != CgaMaterialClass.Concrete ||
+                    !ConstructiveKitCatalog.IsZoneEnabledForLiveBreach(in b, in zm))
+                {
+                    continue;
+                }
+                if (!catalog.TryGetConstructiveZoneData(b.BuildingId, zi, out var bzd)) continue;
+                for (int si = 0; si < bzd.Segments.Length && !foundBlank; si++)
+                {
+                    if (catalog.ConstructiveProfiles[bzd.ProfileIndices[si]].ProcWinCols != 0) continue;
+                    if (bt.TryGetWinOverride((byte)zi, (byte)si, out _)) continue;
+                    ref readonly var candSeg = ref bzd.Segments[si];
+                    float candVis = catalog.GetSegmentVisYBot(in candSeg, session.State.Terrain);
+                    if (candSeg.UMax - candSeg.UMin < 2.2f || candSeg.YTop - candVis < 2.2f) continue;
+                    blankBldg = b.BuildingId;
+                    blankZone = (byte)zi;
+                    blankSeg = (byte)si;
+                    foundBlank = true;
+                }
+            }
+        }
+        Assert.True(foundBlank, "Expected a blank Concrete WallBay with ProcWinCols == 0.");
+        Assert.True(catalog.TryGetConstructiveZoneData(blankBldg, blankZone, out var blankZd));
+        ref readonly var bSeg = ref blankZd.Segments[blankSeg];
+        var bProf = catalog.ConstructiveProfiles[blankZd.ProfileIndices[blankSeg]];
+        float bVis = catalog.GetSegmentVisYBot(in bSeg, session.State.Terrain);
         Assert.Equal(0, ConstructiveGeometryKernel.GetWindowAperturesForSegment(
-            in cSeg, in cProf, false, default, ap615, cVis - 0.75f, cVis, allowProceduralWindows: false));
+            in bSeg, in bProf, false, default, ap615, bVis - 0.75f, bVis, allowProceduralWindows: true));
 
-        Vector3 concHit = cSeg.LocalToWorld(0.5f * (cSeg.UMin + cSeg.UMax), 0.5f * (cVis + cSeg.YTop), 0.05f);
-        session.TileSync.EnsureBuildingTileResidentForWorldPos(session.World, city, concHit.X, concHit.Z);
-        city.ApplyBlastDamage(concHit, splashRadius: 1.5f, rawDamage: 20f, fracs, stamps, breaches, session.State.Terrain);
-        Assert.DoesNotContain(city.DecomposedWallCells.Keys, k => k.BuildingId == concBldg && k.ZoneIndex == concZone);
+        Vector3 blankHit = bSeg.LocalToWorld(0.5f * (bSeg.UMin + bSeg.UMax), 0.5f * (bVis + bSeg.YTop), 0.05f);
+        session.TileSync.EnsureBuildingTileResidentForWorldPos(session.World, city, blankHit.X, blankHit.Z);
+        city.ApplyBlastDamage(blankHit, splashRadius: 1.5f, rawDamage: 20f, fracs, stamps, breaches, session.State.Terrain);
+        Assert.DoesNotContain(city.DecomposedWallCells.Keys, k => k.BuildingId == blankBldg && k.ZoneIndex == blankZone);
 
-        // Heavy ordnance >= Concrete threshold must still breach Default2m WallCells cleanly (never locked out!)
-        city.ApplyBlastDamage(concHit, splashRadius: 2.2f, rawDamage: 180f, fracs, stamps, breaches, session.State.Terrain);
-        Assert.Contains(city.DecomposedWallCells.Keys, k => k.BuildingId == concBldg && k.ZoneIndex == concZone && k.MemberKind == (byte)ConstructiveMemberKind.WallCell);
-        Assert.DoesNotContain(city.DecomposedWallCells.Keys, k => k.BuildingId == concBldg && k.ZoneIndex == concZone && k.MemberKind == (byte)ConstructiveMemberKind.FramedWindowUnit);
+        city.ApplyBlastDamage(blankHit, splashRadius: 2.2f, rawDamage: 180f, fracs, stamps, breaches, session.State.Terrain);
+        Assert.Contains(city.DecomposedWallCells.Keys, k => k.BuildingId == blankBldg && k.ZoneIndex == blankZone && k.MemberKind == (byte)ConstructiveMemberKind.WallCell);
+        Assert.DoesNotContain(city.DecomposedWallCells.Keys, k => k.BuildingId == blankBldg && k.ZoneIndex == blankZone && k.MemberKind == (byte)ConstructiveMemberKind.FramedWindowUnit);
     }
 
     [Fact]
@@ -1699,9 +1786,9 @@ public sealed class ConstructiveGrammarTests
                             if (sIdx < 0)
                             {
                                 checkedUnmappedTris++;
-                                Assert.Equal(0, ((int)MathF.Round(cols[v0].Y * 255f)) >> 5);
-                                Assert.Equal(0, ((int)MathF.Round(cols[v1].Y * 255f)) >> 5);
-                                Assert.Equal(0, ((int)MathF.Round(cols[v2].Y * 255f)) >> 5);
+                                Assert.Equal(0, (((int)MathF.Round(cols[v0].Y * 255f)) >> 5) & 1);
+                                Assert.Equal(0, (((int)MathF.Round(cols[v1].Y * 255f)) >> 5) & 1);
+                                Assert.Equal(0, (((int)MathF.Round(cols[v2].Y * 255f)) >> 5) & 1);
                             }
                             else
                             {
@@ -1710,9 +1797,9 @@ public sealed class ConstructiveGrammarTests
                                 if (dotN <= 0.70f)
                                 {
                                     checkedBackOrCapTris++;
-                                    Assert.Equal(0, ((int)MathF.Round(cols[v0].Y * 255f)) >> 5);
-                                    Assert.Equal(0, ((int)MathF.Round(cols[v1].Y * 255f)) >> 5);
-                                    Assert.Equal(0, ((int)MathF.Round(cols[v2].Y * 255f)) >> 5);
+                                    Assert.Equal(0, (((int)MathF.Round(cols[v0].Y * 255f)) >> 5) & 1);
+                                    Assert.Equal(0, (((int)MathF.Round(cols[v1].Y * 255f)) >> 5) & 1);
+                                    Assert.Equal(0, (((int)MathF.Round(cols[v2].Y * 255f)) >> 5) & 1);
                                 }
                             }
                         }
@@ -1756,7 +1843,11 @@ public sealed class ConstructiveGrammarTests
 
             Assert.Equal(expectedPal, baseWallPal);
             Assert.Equal(zoneIdx, (int)MathF.Round(col.X * 255f));
-            Assert.Equal(expectedPal, (int)MathF.Round(col.Y * 255f));
+            ConstructiveKitCatalog.UnpackPaletteColorG(col.Y, out int decPal, out bool decHasWin, out var decStyle);
+            var expectedStyle = ConstructiveKitCatalog.ClassifyFacadeStyle(bm.MicroZone, bZones[zoneIdx].MaterialClass, expectedPal);
+            Assert.Equal(expectedPal, decPal);
+            Assert.False(decHasWin);
+            Assert.Equal(expectedStyle, decStyle);
             Assert.InRange(col.Z, 0.90f, 1.0f);
             Assert.Equal(expectedSlot, (int)MathF.Round(col.W * 255f));
         }
@@ -1789,7 +1880,12 @@ public sealed class ConstructiveGrammarTests
                             out int baseWallPal, out var col);
                         Assert.Equal(expectedPal, baseWallPal);
                         Assert.Equal(z, (int)MathF.Round(col.X * 255f));
-                        Assert.Equal(expectedPal, (int)MathF.Round(col.Y * 255f));
+                        ConstructiveKitCatalog.UnpackPaletteColorG(col.Y, out int decPal, out bool decHasWin, out var decStyle);
+                        var expectedStyle = ConstructiveKitCatalog.ClassifyFacadeStyle(
+                            catalog.Buildings[bh.BuildingId].MicroZone, bZones[z].MaterialClass, expectedPal);
+                        Assert.Equal(expectedPal, decPal);
+                        Assert.False(decHasWin);
+                        Assert.Equal(expectedStyle, decStyle);
                         Assert.Equal(bh.LocalSlot, (int)MathF.Round(col.W * 255f));
                         verifiedNonZeroSlotZones++;
                     }
@@ -1824,7 +1920,7 @@ public sealed class ConstructiveGrammarTests
             int pal = gByte & 31;
             if (pal != 11)
             {
-                Assert.Equal(0, gByte >> 5);
+                Assert.Equal(0, (gByte >> 5) & 1);
             }
         }
     }
@@ -1908,5 +2004,145 @@ public sealed class ConstructiveGrammarTests
         float bearing2After = city.GetZoneWallBayBearingIntegrity(2, 2, terrain);
         Assert.True(decomp2 > 0, $"Expected BLDG 2 z=2 to have decomposed cells (col={col2}, bearing={bearing2After:F3}).");
         Assert.True(bearing2After < 0.5f, $"Expected BLDG 2 z=2 bearing < 0.50 after visible-course blasts, got {bearing2After:F3} (decomp={decomp2}, col={col2}, maxHp={zones2[2].MaxHp})");
+    }
+
+    [Fact]
+    public void ColorGBitPacking_AllFourFacadeStyles_UncappedPal11Ribbons_AndPatchParity()
+    {
+        // 1. Exhaustive 8-bit lossless round-trip across pal [0..31] x hasWin {0,1} x facadeStyle {0..3}
+        int maxByte = 0;
+        for (int pal = 0; pal <= 31; pal++)
+        {
+            for (int hw = 0; hw <= 1; hw++)
+            {
+                for (int fs = 0; fs <= 3; fs++)
+                {
+                    var style = (ConstructiveFacadeStyle)fs;
+                    float g = ConstructiveKitCatalog.PackPaletteColorG(pal, hw == 1, style);
+                    Assert.InRange(g, 0f, 1f);
+                    int packedByte = (int)MathF.Round(g * 255f);
+                    Assert.InRange(packedByte, 0, 255);
+                    if (packedByte > maxByte) maxByte = packedByte;
+
+                    ConstructiveKitCatalog.UnpackPaletteColorG(g, out int outPal, out bool outHw, out var outStyle);
+                    Assert.Equal(pal, outPal);
+                    Assert.Equal(hw == 1, outHw);
+                    Assert.Equal(style, outStyle);
+                }
+            }
+        }
+        Assert.Equal(255, maxByte);
+
+        // 2. Real Sion tiles covering ALL 4 ConstructiveFacadeStyles, uncapped pal == 11 glass ribbons,
+        //    Ronquoz IndustrialSteel hasWin == 0 invariant, and ResolveZonePatchAppearance style parity.
+        var sion = SionMapLoader.Load();
+        var catalog = sion.CityCatalog!;
+
+        var sampleTiles = new HashSet<(int tx, int tz)>();
+        bool foundHeritage = false, foundCrepis = false, foundVissigen = false, foundRonquoz = false;
+        for (int bi = 0; bi < catalog.Buildings.Count && !(foundHeritage && foundCrepis && foundVissigen && foundRonquoz); bi++)
+        {
+            var b = catalog.Buildings[bi];
+            if (!foundHeritage && (b.MicroZone == CgaMicroZone.Fortress || b.BuildingId == 615))
+            {
+                sampleTiles.Add((b.Tx, b.Tz));
+                foundHeritage = true;
+            }
+            else if (!foundCrepis && b.MicroZone == CgaMicroZone.OldTown)
+            {
+                sampleTiles.Add((b.Tx, b.Tz));
+                foundCrepis = true;
+            }
+            else if (!foundVissigen && b.MicroZone == CgaMicroZone.Vissigen)
+            {
+                sampleTiles.Add((b.Tx, b.Tz));
+                foundVissigen = true;
+            }
+            else if (!foundRonquoz && b.MicroZone == CgaMicroZone.Ronquoz)
+            {
+                sampleTiles.Add((b.Tx, b.Tz));
+                foundRonquoz = true;
+            }
+        }
+        // Also include a few central tiles known to have wide pal == 11 curtain-wall glass ribbons
+        sampleTiles.Add((7, 7));
+        sampleTiles.Add((8, 7));
+        sampleTiles.Add((7, 8));
+        sampleTiles.Add((6, 7));
+        Assert.True(foundHeritage && foundCrepis && foundVissigen && foundRonquoz);
+
+        var styleCounts = new int[4];
+        int uncappedPal11Verts = 0;
+        int ronquozSteelWallVerts = 0;
+        int patchStyleMatches = 0;
+
+        foreach (var (tx, tz) in sampleTiles)
+        {
+            Assert.True(catalog.TryGetTileGeometry(tx, tz, out var tile) && tile is not null);
+            var unpacked = tile!.GetOrBuildUnpackedRenderTile();
+            var indices = new int[unpacked.CwBldgRelativeIndices.Length];
+            tile.CopyFilteredRenderIndices(static _ => 0UL, indices);
+            var uvs = unpacked.Uvs.ToArray();
+            var cols = unpacked.ColorsRgba.ToArray();
+            ConstructiveGeometryKernel.PackTileProceduralWindowChannels(catalog, tile, unpacked, indices, uvs, cols);
+
+            for (int bi = 0; bi < tile.Buildings.Length; bi++)
+            {
+                ref readonly var bh = ref tile.Buildings[bi];
+                var bm = catalog.Buildings[bh.BuildingId];
+                var zones = catalog.GetZonesForBuilding(bh.BuildingId);
+                int zCursor = unpacked.BldgIdxOffsets[bi];
+
+                for (int z = 0; z < bh.ZoneCount; z++)
+                {
+                    ref readonly var sl = ref tile.Slices[bh.FirstZoneSliceIndex + z];
+                    CgaMaterialClass zMat = z < zones.Length ? zones[z].MaterialClass : CgaMaterialClass.Masonry;
+
+                    if (sl.RenderIndexCount > 0 && z < zones.Length && zones[z].Kind == CgaZoneKind.WallBay && bh.LocalSlot > 0)
+                    {
+                        catalog.ResolveZonePatchAppearance(
+                            unpacked, bi, in bh, z, zCursor, sl.RenderIndexCount, zMat,
+                            out int patchPal, out var patchCol);
+                        ConstructiveKitCatalog.UnpackPaletteColorG(patchCol.Y, out int pPal, out bool pHasWin, out var pStyle);
+                        var expectedPatchStyle = ConstructiveKitCatalog.ClassifyFacadeStyle(bm.MicroZone, zMat, patchPal);
+                        Assert.Equal(patchPal, pPal);
+                        Assert.False(pHasWin);
+                        Assert.Equal(expectedPatchStyle, pStyle);
+                        patchStyleMatches++;
+                    }
+
+                    for (int k = 0; k < sl.RenderIndexCount; k++)
+                    {
+                        int v = indices[zCursor + k];
+                        Assert.InRange(cols[v].Y, 0f, 1f);
+                        ConstructiveKitCatalog.UnpackPaletteColorG(cols[v].Y, out int pal, out bool hasWin, out var style);
+                        if (MathF.Abs(unpacked.Normals[v].Y) < 0.35f)
+                        {
+                            styleCounts[(int)style]++;
+                            if (pal == 11 && hasWin && uvs[v].X > 7.01f)
+                            {
+                                uncappedPal11Verts++;
+                            }
+                            if (bm.MicroZone == CgaMicroZone.Ronquoz && zMat == CgaMaterialClass.Steel && pal != 11)
+                            {
+                                Assert.False(hasWin, $"Ronquoz IndustrialSteel wall vertex must NEVER have hasWin=1 (bldg={bh.BuildingId}, z={z}, pal={pal})");
+                                Assert.Equal(ConstructiveFacadeStyle.IndustrialSteel, style);
+                                ronquozSteelWallVerts++;
+                            }
+                        }
+                    }
+
+                    zCursor += sl.RenderIndexCount;
+                }
+            }
+        }
+
+        Assert.True(styleCounts[(int)ConstructiveFacadeStyle.HeritageOldTown] > 100, "Expected HeritageOldTown wall vertices");
+        Assert.True(styleCounts[(int)ConstructiveFacadeStyle.SwissCrepis] > 100, "Expected SwissCrepis wall vertices");
+        Assert.True(styleCounts[(int)ConstructiveFacadeStyle.VissigenConcrete] > 100, "Expected VissigenConcrete wall vertices");
+        Assert.True(styleCounts[(int)ConstructiveFacadeStyle.IndustrialSteel] > 100, "Expected IndustrialSteel wall vertices");
+        Assert.True(ronquozSteelWallVerts > 100, $"Expected > 100 Ronquoz steel wall verts checked, got {ronquozSteelWallVerts}");
+        Assert.True(uncappedPal11Verts > 0, $"Expected > 0 uncapped pal==11 ribbon verts with uv.x > 7.0, got {uncappedPal11Verts}");
+        Assert.True(patchStyleMatches > 50, $"Expected > 50 LocalSlot>0 patch style parity matches, got {patchStyleMatches}");
     }
 }

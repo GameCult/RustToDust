@@ -340,11 +340,11 @@ public static class ConstructiveKitCatalog
         CgaMaterialClass matClass,
         int wallPaletteId)
     {
-        if (matClass == CgaMaterialClass.Steel || wallPaletteId == 9 || wallPaletteId == 20)
+        if (matClass == CgaMaterialClass.Steel || wallPaletteId is 9 or 20 or 23)
         {
             return ConstructiveFacadeStyle.IndustrialSteel;
         }
-        if (matClass == CgaMaterialClass.Concrete || wallPaletteId == 7 || wallPaletteId == 8)
+        if (matClass == CgaMaterialClass.Concrete || wallPaletteId is 7 or 8)
         {
             return ConstructiveFacadeStyle.VissigenConcrete;
         }
@@ -360,6 +360,34 @@ public static class ConstructiveKitCatalog
         return microZone is CgaMicroZone.OldTown or CgaMicroZone.Suburban or CgaMicroZone.Clavau or CgaMicroZone.Civic
             ? ConstructiveFacadeStyle.SwissCrepis
             : ConstructiveFacadeStyle.HeritageOldTown;
+    }
+
+    /// <summary>
+    /// Single-source COLOR.g 8-bit packer shared across RCGA tile meshes, breached patch quads,
+    /// articulation geometry, LOD2 meshes, and shaders:
+    ///   bits 0..4: pal_id (0..31)
+    ///   bit  5:    has_win (0..1)
+    ///   bits 6..7: facade_style (0..3: HeritageOldTown, SwissCrepis, VissigenConcrete, IndustrialSteel)
+    /// Max packed byte is 31 + 32 + 192 = 255 (exact lossless 8-bit round-trip, zero overflow).
+    /// </summary>
+    public static float PackPaletteColorG(int paletteId, bool hasWindows, ConstructiveFacadeStyle facadeStyle)
+    {
+        int pal = Math.Clamp(paletteId, 0, 31);
+        int bitWin = hasWindows ? 32 : 0;
+        int styleBits = ((int)facadeStyle & 3) << 6;
+        return (pal | bitWin | styleBits) / 255f;
+    }
+
+    public static void UnpackPaletteColorG(
+        float colorG,
+        out int paletteId,
+        out bool hasWindows,
+        out ConstructiveFacadeStyle facadeStyle)
+    {
+        int raw = Math.Clamp((int)MathF.Round(colorG * 255f), 0, 255);
+        paletteId = raw & 31;
+        hasWindows = ((raw >> 5) & 1) != 0;
+        facadeStyle = (ConstructiveFacadeStyle)((raw >> 6) & 3);
     }
 
     public static int GetPrimitiveCountForKind(ConstructiveMemberKind kind) => kind switch
@@ -515,15 +543,17 @@ public static class ConstructiveGeometryKernel
         archStyle != CgaArchStyle.Fortress;
 
     /// <summary>
-    /// Single-authority Cut 20a gate for procedural shader/trim/destructible windows.
-    /// Permits crepis palettes (2..6) and civic sandstone (26) on non-Concrete/non-Steel/non-FortressStone bays;
-    /// Concrete palettes (7/8) have zero procedural windows until Cut 20b.
+    /// Single-authority Cut 20b gate for procedural shader/trim/destructible windows.
+    /// Permits crepis palettes (2..6), civic sandstone (26), and Vissigen Concrete (7/8 where ProcWinCols > 0);
+    /// Steel and FortressStone always have zero procedural windows.
     /// </summary>
     public static bool SupportsProceduralWindows(byte paletteId, CgaMaterialClass matClass) =>
-        matClass != CgaMaterialClass.Concrete &&
-        matClass != CgaMaterialClass.Steel &&
-        matClass != CgaMaterialClass.FortressStone &&
-        ((paletteId >= 2 && paletteId <= 6) || paletteId == 26);
+        matClass switch
+        {
+            CgaMaterialClass.Steel or CgaMaterialClass.FortressStone => false,
+            CgaMaterialClass.Concrete => paletteId is 7 or 8,
+            _ => (paletteId >= 2 && paletteId <= 6) || paletteId == 26,
+        };
 
     /// <summary>
     /// Deterministic uncapped (1..255) procedural window column count matching cga_builder.py byte-for-byte.
@@ -1637,7 +1667,7 @@ public static class ConstructiveGeometryKernel
     }
 
     /// <summary>
-    /// Single-authority RCGA tile vertex UV + COLOR.g (pal + 32 * win_cols_flag) packer shared between
+    /// Single-authority RCGA tile vertex UV + COLOR.g (pal | hasWin&lt;&lt;5 | facadeStyle&lt;&lt;6) packer shared between
     /// WorldCityRenderer and regression tests.
     /// Constructive WallBay zones never fall through to the blind Qu/Qv fallback loop.
     /// </summary>
@@ -1655,25 +1685,21 @@ public static class ConstructiveGeometryKernel
         var triDu = new float[vertCount];
         var triDv = new float[vertCount];
         var segUvAssigned = new bool[vertCount];
+        var vertFacadeStyle = new ConstructiveFacadeStyle[vertCount];
 
         for (int bi = 0; bi < tile.Buildings.Length; bi++)
         {
             ref readonly var bh = ref tile.Buildings[bi];
             var bm = catalog.Buildings[bh.BuildingId];
             var zones = catalog.GetZonesForBuilding(bh.BuildingId);
-            bool urbanWindowBldg = SupportsProceduralWindowsBuilding(bm.MicroZone, bm.ArchStyle);
 
             int zoneTriCursor = unpacked.BldgIdxOffsets[bi];
             for (int z = 0; z < bh.ZoneCount; z++)
             {
                 ref readonly var sl = ref tile.Slices[bh.FirstZoneSliceIndex + z];
-                bool zoneEligible = urbanWindowBldg &&
-                    z < zones.Length &&
-                    zones[z].Kind == CgaZoneKind.WallBay &&
-                    !zones[z].HasWindowOpenings &&
-                    zones[z].MaterialClass != CgaMaterialClass.Concrete &&
-                    zones[z].MaterialClass != CgaMaterialClass.Steel &&
-                    zones[z].MaterialClass != CgaMaterialClass.FortressStone;
+                CgaMaterialClass zoneMat = z < zones.Length ? zones[z].MaterialClass : CgaMaterialClass.Masonry;
+                bool zoneEligible = z < zones.Length &&
+                    catalog.SupportsZoneProceduralWindows(bh.BuildingId, (byte)z, in zones[z]);
                 SionCityCatalog.FortressWallZoneData? zData = null;
                 if (zoneEligible && catalog.TryGetConstructiveZoneData(bh.BuildingId, z, out var zd) && zd.Segments.Length > 0)
                 {
@@ -1685,18 +1711,44 @@ public static class ConstructiveGeometryKernel
                     int v0 = cwIndices[zoneTriCursor + t];
                     int v1 = cwIndices[zoneTriCursor + t + 1];
                     int v2 = cwIndices[zoneTriCursor + t + 2];
-                    if (MathF.Abs(norms[v0].Y) >= 0.35f ||
-                        MathF.Abs(norms[v1].Y) >= 0.35f ||
-                        MathF.Abs(norms[v2].Y) >= 0.35f)
-                    {
-                        continue;
-                    }
 
                     int p0 = (int)MathF.Round(colorsRgba[v0].Y * 255f) & 31;
                     int p1 = (int)MathF.Round(colorsRgba[v1].Y * 255f) & 31;
                     int p2 = (int)MathF.Round(colorsRgba[v2].Y * 255f) & 31;
+
+                    if (MathF.Abs(norms[v0].Y) >= 0.35f ||
+                        MathF.Abs(norms[v1].Y) >= 0.35f ||
+                        MathF.Abs(norms[v2].Y) >= 0.35f)
+                    {
+                        if (!segUvAssigned[v0])
+                        {
+                            colorsRgba[v0].Y = ConstructiveKitCatalog.PackPaletteColorG(
+                                p0, hasWindows: false, ConstructiveKitCatalog.ClassifyFacadeStyle(bm.MicroZone, zoneMat, p0));
+                        }
+                        if (!segUvAssigned[v1])
+                        {
+                            colorsRgba[v1].Y = ConstructiveKitCatalog.PackPaletteColorG(
+                                p1, hasWindows: false, ConstructiveKitCatalog.ClassifyFacadeStyle(bm.MicroZone, zoneMat, p1));
+                        }
+                        if (!segUvAssigned[v2])
+                        {
+                            colorsRgba[v2].Y = ConstructiveKitCatalog.PackPaletteColorG(
+                                p2, hasWindows: false, ConstructiveKitCatalog.ClassifyFacadeStyle(bm.MicroZone, zoneMat, p2));
+                        }
+                        continue;
+                    }
+
                     if (p0 == 11 && p1 == 11 && p2 == 11)
                     {
+                        var style11 = ConstructiveKitCatalog.ClassifyFacadeStyle(bm.MicroZone, zoneMat, 11);
+                        float g11 = ConstructiveKitCatalog.PackPaletteColorG(11, hasWindows: false, style11);
+                        vertFacadeStyle[v0] = style11;
+                        vertFacadeStyle[v1] = style11;
+                        vertFacadeStyle[v2] = style11;
+                        if (!segUvAssigned[v0]) colorsRgba[v0].Y = g11;
+                        if (!segUvAssigned[v1]) colorsRgba[v1].Y = g11;
+                        if (!segUvAssigned[v2]) colorsRgba[v2].Y = g11;
+
                         float du = MathF.Max(uvs[v0].X, MathF.Max(uvs[v1].X, uvs[v2].X));
                         float dv = MathF.Max(uvs[v0].Y, MathF.Max(uvs[v1].Y, uvs[v2].Y));
                         if (du >= 0.35f && dv >= 0.45f)
@@ -1712,8 +1764,10 @@ public static class ConstructiveGeometryKernel
                     else if (zoneEligible &&
                         zData is not null &&
                         p1 == p0 && p2 == p0 &&
-                        SupportsProceduralWindows((byte)p0, zones[z].MaterialClass))
+                        SupportsProceduralWindows((byte)p0, zoneMat))
                     {
+                        var wallStyle = ConstructiveKitCatalog.ClassifyFacadeStyle(bm.MicroZone, zoneMat, p0);
+                        bool assignedWin = false;
                         int triIdx = t / 3;
                         if (triIdx < zData.RenderTriSegIndex.Length)
                         {
@@ -1732,7 +1786,7 @@ public static class ConstructiveGeometryKernel
                                     {
                                         int nStories = SegmentCellGrid.ComputeProceduralStoryCount(spanY);
                                         float uvYScale = (nStories * SegmentCellGrid.ProceduralStoryHeightM) / spanY;
-                                        float encodedG = (p0 + 32) / 255f;
+                                        float encodedG = ConstructiveKitCatalog.PackPaletteColorG(p0, hasWindows: true, wallStyle);
                                         for (int k = 0; k < 3; k++)
                                         {
                                             int vk = k == 0 ? v0 : (k == 1 ? v1 : v2);
@@ -1744,9 +1798,36 @@ public static class ConstructiveGeometryKernel
                                             colorsRgba[vk].Y = encodedG;
                                             segUvAssigned[vk] = true;
                                         }
+                                        assignedWin = true;
                                     }
                                 }
                             }
+                        }
+
+                        if (!assignedWin)
+                        {
+                            float plainG = ConstructiveKitCatalog.PackPaletteColorG(p0, hasWindows: false, wallStyle);
+                            if (!segUvAssigned[v0]) colorsRgba[v0].Y = plainG;
+                            if (!segUvAssigned[v1]) colorsRgba[v1].Y = plainG;
+                            if (!segUvAssigned[v2]) colorsRgba[v2].Y = plainG;
+                        }
+                    }
+                    else
+                    {
+                        if (!segUvAssigned[v0] && p0 != 11)
+                        {
+                            colorsRgba[v0].Y = ConstructiveKitCatalog.PackPaletteColorG(
+                                p0, hasWindows: false, ConstructiveKitCatalog.ClassifyFacadeStyle(bm.MicroZone, zoneMat, p0));
+                        }
+                        if (!segUvAssigned[v1] && p1 != 11)
+                        {
+                            colorsRgba[v1].Y = ConstructiveKitCatalog.PackPaletteColorG(
+                                p1, hasWindows: false, ConstructiveKitCatalog.ClassifyFacadeStyle(bm.MicroZone, zoneMat, p1));
+                        }
+                        if (!segUvAssigned[v2] && p2 != 11)
+                        {
+                            colorsRgba[v2].Y = ConstructiveKitCatalog.PackPaletteColorG(
+                                p2, hasWindows: false, ConstructiveKitCatalog.ClassifyFacadeStyle(bm.MicroZone, zoneMat, p2));
                         }
                     }
                 }
@@ -1768,9 +1849,11 @@ public static class ConstructiveGeometryKernel
             int pal = (int)MathF.Round(colorsRgba[v].Y * 255f) & 31;
             if (pal == 11 && triDv[v] >= 0.45f)
             {
-                int nCols = Math.Clamp((int)MathF.Round(du / 1.15f), 1, 7);
-                uvs[v] = new Vector2(Math.Clamp(uvs[v].X / du, 0f, 1f), Math.Clamp(uvs[v].Y / triDv[v], 0f, 1f));
-                colorsRgba[v].Y = (pal + 32 * nCols) / 255f;
+                int glassCols = Math.Max(1, (int)MathF.Round(du / 1.15f));
+                uvs[v] = new Vector2(
+                    Math.Clamp(uvs[v].X / du, 0f, 1f) * glassCols,
+                    Math.Clamp(uvs[v].Y / triDv[v], 0f, 1f));
+                colorsRgba[v].Y = ConstructiveKitCatalog.PackPaletteColorG(11, hasWindows: true, vertFacadeStyle[v]);
             }
         }
     }
