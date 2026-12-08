@@ -385,7 +385,8 @@ namespace RustToDust.Ymir
                 ModuleId = drop.Module?.Id,
                 RepairKind = (byte)drop.RepairKind,
                 IsContested = drop.IsContested,
-                IsSalvagedWreck = drop.IsSalvagedWreck
+                IsSalvagedWreck = drop.IsSalvagedWreck,
+                ArmorRatioByte = drop.QuantizedArmorRatioByte
             });
         }
 
@@ -5018,7 +5019,7 @@ namespace RustToDust.Ymir
                 shooterContender.ContenderKills++;
             }
 
-            float wreckArmorRatio = MathF.Min(victim.Grid.TotalArmorRatio(), ChassisGrid.SalvagedWreckArmorRatio);
+            float wreckArmorRatio = MathF.Min(victim.Grid.BaseHullArmorRatio(), ChassisGrid.SalvagedWreckArmorRatio);
             State.SpawnChassisDrop(victim.X, victim.Z, victim.Grid.Spec, isContested: false, isSalvagedWreck: true, armorRatio: wreckArmorRatio);
             for (int i = 0; i < victim.Grid.Mounted.Count; i++)
             {

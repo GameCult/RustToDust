@@ -994,7 +994,8 @@ namespace RustToDust.Net
                     Catalog.TryGetModule(gd.ModuleId, out var ms) ? ms : null,
                     (FieldRepairKind)gd.RepairKind,
                     gd.IsContested,
-                    gd.IsSalvagedWreck);
+                    gd.IsSalvagedWreck,
+                    GroundDrop.DequantizeArmorRatio(gd.ArmorRatioByte));
                 d.PickedUp = gd.PickedUp;
             }
 
@@ -1991,7 +1992,8 @@ namespace RustToDust.Net
                             Catalog.TryGetModule(ds.ModuleId, out var ms) ? ms : null,
                             (FieldRepairKind)ds.RepairKind,
                             ds.IsContested,
-                            ds.IsSalvagedWreck);
+                            ds.IsSalvagedWreck,
+                            GroundDrop.DequantizeArmorRatio(ds.ArmorRatioByte));
                         break;
                     case DropPickedUpEvent dp:
                         _viewState.ApplyReplicatedDropPickedUp(dp.DropId);

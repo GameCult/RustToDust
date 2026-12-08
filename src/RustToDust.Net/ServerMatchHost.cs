@@ -1518,7 +1518,8 @@ namespace RustToDust.Net
                             ModuleId = d.Module?.Id,
                             RepairKind = (byte)d.RepairKind,
                             IsContested = d.IsContested,
-                            IsSalvagedWreck = d.IsSalvagedWreck
+                            IsSalvagedWreck = d.IsSalvagedWreck,
+                            ArmorRatioByte = d.QuantizedArmorRatioByte
                         });
                     }
                 }
@@ -2374,7 +2375,8 @@ namespace RustToDust.Net
                     PickedUp = d.PickedUp,
                     RepairKind = (byte)d.RepairKind,
                     IsContested = d.IsContested,
-                    IsSalvagedWreck = d.IsSalvagedWreck
+                    IsSalvagedWreck = d.IsSalvagedWreck,
+                    ArmorRatioByte = d.QuantizedArmorRatioByte
                 });
             }
 

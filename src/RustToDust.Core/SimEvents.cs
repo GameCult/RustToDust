@@ -182,6 +182,7 @@ namespace RustToDust.Core
         [Key(5)] public byte RepairKind { get; set; }
         [Key(6)] public bool IsContested { get; set; }
         [Key(7)] public bool IsSalvagedWreck { get; set; }
+        [Key(8)] public byte ArmorRatioByte { get; set; } = 255;
     }
 
     [MessagePackObject]
@@ -336,6 +337,7 @@ namespace RustToDust.Core
         [Key(6)] public byte RepairKind { get; set; }
         [Key(7)] public bool IsContested { get; set; }
         [Key(8)] public bool IsSalvagedWreck { get; set; }
+        [Key(9)] public byte ArmorRatioByte { get; set; } = 255;
     }
 
     [MessagePackObject]

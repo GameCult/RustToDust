@@ -4,6 +4,7 @@ using System.Linq;
 using System.Net;
 using System.Numerics;
 using System.Threading;
+using MessagePack;
 using RustToDust.ArenaBench;
 using RustToDust.ArenaBench.League;
 using RustToDust.ArenaBots;
@@ -739,6 +740,202 @@ namespace RustToDust.Tests
 
             string md = BenchmarkReportWriter.FormatMarkdown(run);
             Assert.Contains("| Heal | Repairs | Contested |", md);
+        }
+
+        [Fact]
+        public void SwapChassis_ModuleMountAndCargoReEquipPingPong_NeverManufacturesBaseHullArmor()
+        {
+            var state = new MatchState(seed: 1210, mapKind: ArenaMapKind.Desert, skipInitialDrop: true);
+            var c = state.Contenders[0];
+            c.Grid.SwapChassis(Catalog.Paladin, initialArmorRatio: 1.0f);
+
+            // Strip Paladin (A) completely to 0% armor
+            for (int y = 0; y < c.Grid.Spec.Height; y++)
+            {
+                for (int x = 0; x < c.Grid.Spec.Width; x++)
+                {
+                    c.Grid.Armor[x, y] = 0f;
+                }
+            }
+            Assert.Equal(0f, c.Grid.TotalArmorRatio(), precision: 4);
+            Assert.Equal(0f, c.Grid.BaseHullArmorRatio(), precision: 4);
+
+            // Pick up a fresh ground GildedPlate onto stripped A: ablative bonus is allowed while mounted,
+            // but BaseHullArmorRatio() MUST stay 0.0f so it can never bleed into dropped base hull on swap.
+            var plateDrop = state.SpawnModuleDrop(c.X + 0.8f, c.Z, Catalog.GildedPlate);
+            Assert.True(state.TryInteractDropById(0, plateDrop.Id));
+            Assert.Equal(0f, c.Grid.BaseHullArmorRatio(), precision: 4);
+
+            // Spawn a 0% salvaged Mule (B) drop and swap A -> B -> A
+            var muleDrop = state.SpawnChassisDrop(c.X + 1.2f, c.Z, Catalog.Mule, isContested: false, isSalvagedWreck: true, armorRatio: 0f);
+            Assert.True(state.TryInteractDropById(0, muleDrop.Id));
+            Assert.Equal("mule", c.Grid.Spec.Id);
+            var droppedPaladin = state.GroundDrops.Last(d => !d.PickedUp && d.Chassis?.Id == "paladin");
+            Assert.Equal(0f, droppedPaladin.ArmorRatio, precision: 4);
+            Assert.Equal(0f, c.Grid.TotalArmorRatio(), precision: 4);
+
+            Assert.True(state.TryInteractDropById(0, droppedPaladin.Id));
+            Assert.Equal("paladin", c.Grid.Spec.Id);
+            Assert.Equal(0f, c.Grid.TotalArmorRatio(), precision: 4);
+            Assert.Equal(0f, c.Grid.BaseHullArmorRatio(), precision: 4);
+
+            // Ensure GildedPlate is in cargo (or add one to cargo) and re-equip from cargo onto an armor hardpoint on A
+            var armorHp = c.Grid.Spec.Hardpoints.First(hp => hp.Kind == HardpointKind.Armor);
+            c.Grid.Mounted.RemoveAll(m => m.HardpointId == armorHp.Id);
+            int plateCargoIdx = c.Grid.Cargo.FindIndex(m => m.Id == Catalog.GildedPlate.Id);
+            if (plateCargoIdx < 0)
+            {
+                c.Grid.Cargo.Clear();
+                Assert.True(c.Grid.TryAddCargo(Catalog.GildedPlate));
+                plateCargoIdx = 0;
+            }
+            Assert.True(c.Grid.TryEquipFromCargo(plateCargoIdx, armorHp.Id));
+            Assert.Equal(0f, c.Grid.TotalArmorRatio(), precision: 4);
+            Assert.Equal(0f, c.Grid.BaseHullArmorRatio(), precision: 4);
+
+            // Swap A -> B and B -> A again: base hull & total armor on A MUST remain strictly 0.0f
+            var droppedMule = state.GroundDrops.Last(d => !d.PickedUp && d.Chassis?.Id == "mule");
+            Assert.Equal(0f, droppedMule.ArmorRatio, precision: 4);
+            Assert.True(state.TryInteractDropById(0, droppedMule.Id));
+            var droppedPaladin2 = state.GroundDrops.Last(d => !d.PickedUp && d.Chassis?.Id == "paladin");
+            Assert.Equal(0f, droppedPaladin2.ArmorRatio, precision: 4);
+
+            Assert.True(state.TryInteractDropById(0, droppedPaladin2.Id));
+            Assert.Equal("paladin", c.Grid.Spec.Id);
+            Assert.Equal(0f, c.Grid.BaseHullArmorRatio(), precision: 4);
+            Assert.Equal(0f, c.Grid.TotalArmorRatio(), precision: 4);
+        }
+
+        [Fact]
+        public void SwapChassis_HeavyToLightToHeavyAtOneHp_NeverHealsCoreUpward()
+        {
+            var state = new MatchState(seed: 1211, mapKind: ArenaMapKind.Desert, skipInitialDrop: true);
+            var c = state.Contenders[0];
+            var anvil = Catalog.ChassisById["anvil"];
+            var hornet = Catalog.ChassisById["hornet"];
+
+            c.Grid.SwapChassis(anvil, initialArmorRatio: 1.0f);
+            c.Grid.ApplyReplicatedCoreHp(1.0f);
+            Assert.Equal(1.0f, c.Grid.CoreHp, precision: 4);
+
+            // Swap Anvil (1 HP) -> Hornet -> Anvil
+            var hornetDrop = state.SpawnChassisDrop(c.X + 1.0f, c.Z, hornet, isContested: false, isSalvagedWreck: true, armorRatio: 0f);
+            Assert.True(state.TryInteractDropById(0, hornetDrop.Id));
+            Assert.Equal("hornet", c.Grid.Spec.Id);
+            Assert.True(c.Grid.CoreHp > 0f && c.Grid.CoreHp < 1.0f,
+                $"Expected Hornet proportional CoreHp in (0, 1), got {c.Grid.CoreHp:F5}");
+
+            var droppedAnvil = state.GroundDrops.Last(d => !d.PickedUp && d.Chassis?.Id == "anvil");
+            Assert.True(state.TryInteractDropById(0, droppedAnvil.Id));
+            Assert.Equal("anvil", c.Grid.Spec.Id);
+            Assert.True(c.Grid.CoreHp > 0f && c.Grid.CoreHp <= 1.001f,
+                $"Heavy->Light->Heavy at 1 HP leaked CoreHp upward: got {c.Grid.CoreHp:F5}");
+        }
+
+        [Fact]
+        public void WireReplication_ZeroArmorSalvagedWreck_ReplicatesExactArmorRatioAndFitsMtu()
+        {
+            // 1. Verify DropSpawnedEvent & GroundDropDto wire size with ArmorRatioByte fits well within MTU
+            var sampleBatch = new SimEventBatchMsg
+            {
+                Events = new List<ISimEvent>
+                {
+                    new DropSpawnedEvent
+                    {
+                        DropId = 9001,
+                        X = 123.4f,
+                        Z = -56.7f,
+                        ChassisId = "paladin",
+                        IsContested = false,
+                        IsSalvagedWreck = true,
+                        ArmorRatioByte = 0
+                    }
+                }
+            };
+            byte[] batchBytes = MessagePackSerializer.Serialize(sampleBatch);
+            Assert.True(batchBytes.Length <= 1058, $"Expected DropSpawnedEvent batch <= 1058 B MTU, got {batchBytes.Length} B");
+
+            // 2. Full ServerMatchHost -> RemoteArenaSession replication of InitialMatchStateDto + live DropSpawnedEvent
+            using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 43, ArenaMapKind.Desert, autoRestartSec: 0);
+            host.Session.State.OrbitalDrop.DeployAllPodsImmediately(host.Session.QueryDropSurface);
+
+            // Park all contenders away from arena center before spawning pre-join wrecks so bots don't pick them up before JoinReq arrives
+            for (int i = 0; i < host.Session.State.Contenders.Count; i++)
+            {
+                host.Session.SetBotBrain(i, new BaselineBotBrain(disableScavenging: true));
+            }
+
+            // Spawn a 0% armor wreck & 45% wreck BEFORE join (replicates via InitialMatchStateDto.GroundDrops)
+            var preJoinZeroWreck = host.Session.State.SpawnChassisDrop(
+                0f, 0f, Catalog.Paladin, isContested: true, isSalvagedWreck: true, armorRatio: 0f);
+            var preJoinHalfWreck = host.Session.State.SpawnChassisDrop(
+                4f, 0f, Catalog.Mule, isContested: true, isSalvagedWreck: true, armorRatio: 0.45f);
+
+            using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "WreckRatioTester");
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            for (int t = 0; t < 180 && !client.IsJoined; t++)
+            {
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                client.BeginRenderFrame(1f / 60f, 0f);
+                Thread.Sleep(3);
+            }
+            Assert.True(client.IsJoined, "Client failed to connect to ServerMatchHost.");
+
+            int localId = client.LocalContenderId;
+            var hostLocal = host.Session.State.Contenders[localId];
+            for (int i = 0; i < host.Session.State.Contenders.Count; i++)
+            {
+                if (i == localId) continue;
+                host.Session.SetContenderPose(i, -620f + i * 8f, -620f);
+                host.Session.SetBotBrain(i, new BaselineBotBrain(disableScavenging: true));
+            }
+
+            for (int t = 0; t < 15; t++)
+            {
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                client.BeginRenderFrame(1f / 60f, 0f);
+                Thread.Sleep(3);
+            }
+
+            // Verify InitialMatchStateDto replicated exact 0% and ~45% ArmorRatio
+            var repPreZero = client.ViewState.GroundDrops.FirstOrDefault(d => d.Id == preJoinZeroWreck.Id);
+            Assert.NotNull(repPreZero);
+            Assert.Equal(0f, repPreZero!.ArmorRatio, precision: 4);
+            Assert.True(repPreZero.IsSalvagedWreck);
+
+            var repPreHalf = client.ViewState.GroundDrops.FirstOrDefault(d => d.Id == preJoinHalfWreck.Id);
+            Assert.NotNull(repPreHalf);
+            Assert.InRange(repPreHalf!.ArmorRatio, 0.44f, 0.46f);
+
+            // Now perform a live swap on host with a 0%-stripped Paladin so live DropSpawnedEvent replicates
+            hostLocal.Grid.SwapChassis(Catalog.Paladin, initialArmorRatio: 1.0f);
+            for (int y = 0; y < hostLocal.Grid.Spec.Height; y++)
+            {
+                for (int x = 0; x < hostLocal.Grid.Spec.Width; x++)
+                {
+                    hostLocal.Grid.Armor[x, y] = 0f;
+                }
+            }
+            var freshDrop = host.Session.State.SpawnChassisDrop(
+                hostLocal.X + 1.5f, hostLocal.Z, Catalog.Kestrel, isContested: false, isSalvagedWreck: false, armorRatio: 1.0f);
+            Assert.True(host.Session.State.TryInteractDropById(localId, freshDrop.Id));
+            var liveDiscardedPaladin = host.Session.State.GroundDrops.Last(d => !d.PickedUp && d.Chassis?.Id == "paladin");
+            Assert.Equal(0f, liveDiscardedPaladin.ArmorRatio, precision: 4);
+
+            for (int t = 0; t < 40; t++)
+            {
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                client.BeginRenderFrame(1f / 60f, 0f);
+                Thread.Sleep(3);
+            }
+
+            var repLiveZero = client.ViewState.GroundDrops.FirstOrDefault(d => d.Id == liveDiscardedPaladin.Id);
+            Assert.NotNull(repLiveZero);
+            Assert.True(repLiveZero!.IsSalvagedWreck);
+            Assert.Equal(0f, repLiveZero.ArmorRatio, precision: 4);
         }
     }
 }

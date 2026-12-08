@@ -231,6 +231,8 @@ namespace RustToDust.Core
         public bool IsContested { get; }
         public bool IsSalvagedWreck { get; }
         public float ArmorRatio { get; }
+        public byte QuantizedArmorRatioByte => (byte)Math.Clamp(MathF.Round(ArmorRatio * 255f), 0f, 255f);
+        public static float DequantizeArmorRatio(byte armorRatioByte) => armorRatioByte / 255f;
         public bool HasPayload => Chassis is not null || Module is not null || RepairKind != FieldRepairKind.None;
         public bool PickedUp { get; set; }
     }
@@ -973,7 +975,8 @@ namespace RustToDust.Core
             ModuleSpec? module,
             FieldRepairKind repairKind = FieldRepairKind.None,
             bool isContested = false,
-            bool isSalvagedWreck = false)
+            bool isSalvagedWreck = false,
+            float? armorRatio = null)
         {
             for (int i = 0; i < GroundDrops.Count; i++)
             {
@@ -983,7 +986,7 @@ namespace RustToDust.Core
                 }
             }
             if (dropId >= _nextDropId) _nextDropId = dropId + 1;
-            var drop = new GroundDrop(dropId, x, z, chassis, module, repairKind, isContested, isSalvagedWreck);
+            var drop = new GroundDrop(dropId, x, z, chassis, module, repairKind, isContested, isSalvagedWreck, armorRatio);
             GroundDrops.Add(drop);
             return drop;
         }
@@ -1342,7 +1345,7 @@ namespace RustToDust.Core
             }
 
             var oldChassis = contender.Grid.Spec;
-            float preSwapArmorRatio = contender.Grid.TotalArmorRatio();
+            float preSwapBaseHullRatio = contender.Grid.BaseHullArmorRatio();
             var overflow = contender.Grid.SwapChassis(drop.Chassis, drop.ArmorRatio);
             drop.PickedUp = true;
             if (drop.IsContested)
@@ -1351,7 +1354,7 @@ namespace RustToDust.Core
             }
             DropPickedUp?.Invoke(drop.Id, contender.Id);
 
-            float discardedArmorRatio = MathF.Min(preSwapArmorRatio, ChassisGrid.SalvagedWreckArmorRatio);
+            float discardedArmorRatio = MathF.Min(preSwapBaseHullRatio, ChassisGrid.SalvagedWreckArmorRatio);
             SpawnChassisDrop(contender.X - 2.2f, contender.Z - 2.2f, oldChassis, isContested: false, isSalvagedWreck: true, armorRatio: discardedArmorRatio);
             for (int i = 0; i < overflow.Count; i++)
             {
