@@ -523,6 +523,8 @@ namespace RustToDust.Core
         private readonly RcgaTileGeometry?[] _tileCache = new RcgaTileGeometry?[TileCount];
         private readonly object _segLock = new();
         private readonly Dictionary<uint, FortressWallZoneData> _fortressSegCache = new();
+        private readonly object _paletteLock = new();
+        private readonly Dictionary<uint, short> _zoneWallPaletteCache = new();
         private readonly object _baseDemLock = new();
         private bool _baseDemLoadAttempted;
         private ushort[]? _baseDem;
@@ -563,6 +565,85 @@ namespace RustToDust.Core
         {
             ref readonly var b = ref _buildings[buildingId];
             return _zones.AsSpan(b.FirstZoneIndex, b.ZoneCount);
+        }
+
+        public bool TryResolveZoneWallPaletteId(ushort buildingId, byte zoneIndex, out byte paletteId)
+        {
+            paletteId = 0;
+            if (buildingId >= _buildings.Length || zoneIndex >= _buildings[buildingId].ZoneCount)
+            {
+                return false;
+            }
+            uint cacheKey = ((uint)buildingId << 8) | zoneIndex;
+            lock (_paletteLock)
+            {
+                if (_zoneWallPaletteCache.TryGetValue(cacheKey, out short cached))
+                {
+                    if (cached < 0)
+                    {
+                        return false;
+                    }
+                    paletteId = (byte)cached;
+                    return true;
+                }
+            }
+
+            short resolved = -1;
+            ref readonly var b = ref _buildings[buildingId];
+            if (TryGetTileGeometry(b.Tx, b.Tz, out var tile) && tile is not null && b.LocalSlot < tile.Buildings.Length)
+            {
+                ref readonly var bh = ref tile.Buildings[b.LocalSlot];
+                if (zoneIndex < bh.ZoneCount)
+                {
+                    ref readonly var sl = ref tile.Slices[bh.FirstZoneSliceIndex + zoneIndex];
+                    for (int vi = 0; vi < sl.RenderVertCount; vi++)
+                    {
+                        int pal = tile.Vertices[sl.RenderVertOffset + vi].MaterialPaletteId & 31;
+                        if (pal == 0 || pal == 1 || (pal >= 2 && pal <= 10) ||
+                            (pal >= 12 && pal <= 14) || pal == 18 || pal == 19 ||
+                            pal == 20 || pal == 23 || pal == 24 || pal == 25 || pal == 26)
+                        {
+                            resolved = (short)pal;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            lock (_paletteLock)
+            {
+                _zoneWallPaletteCache[cacheKey] = resolved;
+            }
+            if (resolved < 0)
+            {
+                return false;
+            }
+            paletteId = (byte)resolved;
+            return true;
+        }
+
+        public bool SupportsZoneProceduralWindows(ushort buildingId, byte zoneIndex, in CgaZoneMeta zm)
+        {
+            if (buildingId >= _buildings.Length)
+            {
+                return false;
+            }
+            ref readonly var bm = ref _buildings[buildingId];
+            if (!ConstructiveGeometryKernel.SupportsProceduralWindowsBuilding(bm.MicroZone, bm.ArchStyle))
+            {
+                return false;
+            }
+            if (zm.Kind != CgaZoneKind.WallBay ||
+                zm.HasWindowOpenings ||
+                zm.MaterialClass is CgaMaterialClass.Concrete or CgaMaterialClass.Steel or CgaMaterialClass.FortressStone)
+            {
+                return false;
+            }
+            if (TryResolveZoneWallPaletteId(buildingId, zoneIndex, out byte palId))
+            {
+                return ConstructiveGeometryKernel.SupportsProceduralWindows(palId, zm.MaterialClass);
+            }
+            return zm.MaterialClass == CgaMaterialClass.Masonry;
         }
 
         public float GetSegmentTerrainMaxY(in WallBaySegment seg, TerrainField? terrain = null)
@@ -1920,7 +2001,9 @@ namespace RustToDust.Core
             }
 
             var topo = catalog.GetConstructiveTopology(buildingId);
-            var zoneMatClass = catalog._zones[catalog._buildings[buildingId].FirstZoneIndex + zoneIndex].MaterialClass;
+            ref readonly var zoneMeta = ref catalog._zones[catalog._buildings[buildingId].FirstZoneIndex + zoneIndex];
+            var zoneMatClass = zoneMeta.MaterialClass;
+            bool allowProcWin = catalog.SupportsZoneProceduralWindows(buildingId, zoneIndex, in zoneMeta);
             bool hasLimeMortar = ConstructiveMaterialProfile.ForClass(zoneMatClass).HasLimeMortar;
 
             // 2. For each segment with decomposed cells: emit intact prisms + surviving WallCell / FramedWindowUnit geometry
@@ -1937,7 +2020,7 @@ namespace RustToDust.Core
                 bool hasWinOvr = topo.TryGetWinOverride(zoneIndex, (byte)si, out var winOvr);
                 float segVisYBot = catalog.GetSegmentVisYBot(in seg);
                 float segTerrainY = segVisYBot - 0.75f;
-                var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr, segVisYBot);
+                var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr, segVisYBot, allowProcWin);
                 bool peerMinDecomp = zoneData.AreAllQuoinPeersDecomposedMin(si, destruction, buildingId, zoneIndex);
                 bool peerMaxDecomp = zoneData.AreAllQuoinPeersDecomposedMax(si, destruction, buildingId, zoneIndex);
                 grid.GetCellRange(in seg, out short minCu, out short maxCu, out short minCv, out short maxCv);
@@ -1964,7 +2047,7 @@ namespace RustToDust.Core
                         if (destruction.TryGetWallCellState(in winKey, out var winCell))
                         {
                             if (ConstructiveGeometryKernel.TryGetWindowApertureForCell(
-                                in seg, in prof, hasWinOvr, in winOvr, in grid, cu, cv, out var winSpec, segTerrainY, segVisYBot))
+                                in seg, in prof, hasWinOvr, in winOvr, in grid, cu, cv, out var winSpec, segTerrainY, segVisYBot, allowProcWin))
                             {
                                 int wCnt = ConstructiveGeometryKernel.BuildFramedWindowLocalBoxes(
                                     in seg, in winSpec, in grid, cu, cv, winBoxes);

@@ -410,7 +410,8 @@ public sealed class MultiMaterialBreachTests
         catalog.TryGetConstructiveZoneData(bldgId, zoneIdx, out var hitZData);
         var hitProf = catalog.ConstructiveProfiles[hitZData!.ProfileIndices[segIdx]];
         bool hitHasOvr = hitTopo.TryGetWinOverride(zoneIdx, segIdx, out _);
-        var hitGrid = SegmentCellGrid.ForSegment(in seg, in hitProf, hitHasOvr);
+        float hitVisYBot = catalog.GetSegmentVisYBot(in seg, session.State.Terrain);
+        var hitGrid = SegmentCellGrid.ForSegment(in seg, in hitProf, hitHasOvr, hitVisYBot);
         Span<ConstructiveLocalBox> wBoxes = stackalloc ConstructiveLocalBox[ConstructiveKitCatalog.FramedWindowPrimitiveCount];
         ConstructiveGeometryKernel.BuildFramedWindowLocalBoxes(in seg, in winSpec, in hitGrid, cellU, cellV, wBoxes);
         float midU = 0.5f * (wBoxes[0].U0 + wBoxes[0].U1);
