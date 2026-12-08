@@ -1099,7 +1099,7 @@ namespace RustToDust.Net
             {
                 SendSchemaRaw(transportPeer, new JoinRejectedMsg
                 {
-                    Reason = $"Client version mismatch (got '{join.ClientVersion ?? string.Empty}', expected '{JoinReqMsg.CurrentClientVersion}', protocol v{ProtocolVersion})."
+                    Reason = $"Client version mismatch (got '{join.ClientVersion ?? string.Empty}', expected '{JoinReqMsg.CurrentClientVersion}', protocol v{ProtocolVersion}). Download the latest build at https://rtd.gamecult.org"
                 });
                 return;
             }

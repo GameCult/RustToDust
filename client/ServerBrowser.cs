@@ -716,7 +716,7 @@ public sealed partial class ServerBrowser : Godot.Node
             {
                 if (!row.Probing && !row.TimedOut && !row.IsProtocolCompatible)
                 {
-                    SetError($"Server uses protocol v{row.ProtocolVersion}; this client requires v{ServerMatchHost.ProtocolVersion}.");
+                    SetError($"Server uses protocol v{row.ProtocolVersion}; this client requires v{ServerMatchHost.ProtocolVersion}. Download the latest build at https://rtd.gamecult.org");
                     return;
                 }
                 SetError(null);

@@ -611,6 +611,7 @@ namespace RustToDust.Tests
             Assert.NotNull(rejected);
             Assert.Contains("rtd-5c", rejected!.Reason, StringComparison.Ordinal);
             Assert.Contains(JoinReqMsg.CurrentClientVersion, rejected.Reason, StringComparison.Ordinal);
+            Assert.Contains("https://rtd.gamecult.org", rejected.Reason, StringComparison.Ordinal);
             Assert.False(sawAccepted);
             Assert.False(sawEntitySync);
             Assert.False(sawCorePvs);
