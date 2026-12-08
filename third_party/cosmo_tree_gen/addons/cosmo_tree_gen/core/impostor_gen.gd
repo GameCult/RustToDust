@@ -78,6 +78,7 @@ static func _fill_transparent(image: Image, color: Color) -> Image:
 	out.fill(color)
 	out.blit_rect_mask(image, image, Rect2i(Vector2i.ZERO, image.get_size()), Vector2i.ZERO)
 	out.fix_alpha_edges()
+	out.fix_alpha_edges()
 	return out
 
 
@@ -334,7 +335,7 @@ static func _bake_octahedral(tree: CosmoTreeGen) -> QuadMesh:
 	return quad
 
 
-static func bake_octahedral_images(tree: CosmoTreeGen, frames: int = 6, resolution: int = 384) -> Dictionary:
+static func bake_octahedral_images(tree: CosmoTreeGen, frames: int = 6, resolution: int = 576) -> Dictionary:
 	var sources := tree.get_meshes(0)
 	var center := Vector3(0.0, _get_bounds(sources).get_center().y, 0.0)
 	var radius := 0.0

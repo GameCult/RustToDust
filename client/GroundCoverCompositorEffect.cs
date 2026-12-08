@@ -41,6 +41,8 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         public Vector4 FlowInvExtentFlags;
         public uint IsSion, HasOuterDem, FrameIndex, ModePad;
         public Vector4 MapHeightBounds;
+        public Vector4 ValleyFogParams;
+        public Vector4 LiveAtmoParams;
     }
 
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
@@ -79,6 +81,13 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         public float DepthFogCurve = 0.85f;
         public float DepthFogDensity = 0.36f;
         public float VolFogDensity = 0.0008f;
+        public float VolFogLength = 380f;
+        public float ValleyFogDensity = 0.0038f;
+        public float ValleyFogBottomY = -35f;
+        public float ValleyFogTopY = 75f;
+        public float ValleyFogHeightFalloff = 1.65f;
+        public float SkyExposure = 1.0f;
+        public float NightFactor = 0.0f;
 
         public float DemMinY;
         public float DemScaleSpan;
@@ -275,6 +284,13 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
                 DepthFogCurve = _snapshot.DepthFogCurve,
                 DepthFogDensity = _snapshot.DepthFogDensity,
                 VolFogDensity = _snapshot.VolFogDensity,
+                VolFogLength = _snapshot.VolFogLength,
+                ValleyFogDensity = _snapshot.ValleyFogDensity,
+                ValleyFogBottomY = _snapshot.ValleyFogBottomY,
+                ValleyFogTopY = _snapshot.ValleyFogTopY,
+                ValleyFogHeightFalloff = _snapshot.ValleyFogHeightFalloff,
+                SkyExposure = _snapshot.SkyExposure,
+                NightFactor = _snapshot.NightFactor,
                 DemMinY = _snapshot.DemMinY,
                 DemScaleSpan = _snapshot.DemScaleSpan,
                 DemGridRes = _snapshot.DemGridRes,
@@ -420,7 +436,9 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
                 HasOuterDem = snap.HasOuterDem ? 1u : 0u,
                 FrameIndex = _frameCounter,
                 ModePad = ((uint)qualityTier & 3u) | (hasVegDensity ? 4u : 0u),
-                MapHeightBounds = new Vector4(snap.InnerMinY, snap.InnerMaxY, snap.OuterMinY, snap.OuterMaxY)
+                MapHeightBounds = new Vector4(snap.InnerMinY, snap.InnerMaxY, snap.OuterMinY, snap.OuterMaxY),
+                ValleyFogParams = new Vector4(snap.ValleyFogDensity, snap.ValleyFogBottomY, snap.ValleyFogTopY, snap.ValleyFogHeightFalloff),
+                LiveAtmoParams = new Vector4(snap.SkyExposure, snap.VolFogLength, snap.NightFactor, 0f)
             };
 
             MemoryMarshal.Write(_uboBytes, in ubo);

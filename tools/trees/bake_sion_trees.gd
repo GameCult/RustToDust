@@ -13,13 +13,15 @@ const MeshUtils := preload("res://addons/cosmo_tree_gen/core/mesh_utils.gd")
 const ImpostorGen := preload("res://addons/cosmo_tree_gen/core/impostor_gen.gd")
 
 const IMPOSTOR_FRAMES: int = 6
-const IMPOSTOR_RES: int = 384  # 6x6 cells of 64x64 px
+const IMPOSTOR_RES: int = 576  # 6x6 cells of 96x96 px
+const BARK_RES: int = 512
 
 var _repo_root: String
 var _out_dir: String
 var _tex_dir: String
 var _bark_tex: Texture2D
 var _leaf_textures: Dictionary = {}
+var _canonical_impostors: Dictionary = {}
 
 
 func _initialize() -> void:
@@ -78,24 +80,230 @@ func _run_async() -> void:
 
 
 func _copy_shared_textures() -> void:
+	_generate_furrowed_bark_textures()
+
 	var copies := {
-		"res://addons/cosmo_tree_gen/textures/bark.png": "bark.png",
-		"res://addons/cosmo_tree_gen/textures/branchlet_01.png": "branchlet_broadleaf.png",
-		"res://demo/textures/branchlet_05.png": "branchlet_oak.png",
-		"res://addons/cosmo_tree_gen/textures/branchlet_03.png": "branchlet_orchard.png",
-		"res://demo/textures/branchlet_04.png": "branchlet_birch.png",
-		"res://demo/textures/branchlet_06.png": "branchlet_spruce.png",
-		"res://demo/textures/branchlet_07.png": "branchlet_pine.png",
+		"res://addons/cosmo_tree_gen/textures/branchlet_01.png": ["branchlet_broadleaf.png", Vector3(0.42, 0.50, 0.28), 0.78],
+		"res://demo/textures/branchlet_05.png": ["branchlet_oak.png", Vector3(0.43, 0.50, 0.27), 0.64],
+		"res://addons/cosmo_tree_gen/textures/branchlet_03.png": ["branchlet_orchard.png", Vector3(0.42, 0.50, 0.28), 0.78],
+		"res://demo/textures/branchlet_04.png": ["branchlet_birch.png", Vector3(0.44, 0.51, 0.29), 0.78],
+		"res://demo/textures/branchlet_06.png": ["branchlet_spruce.png", Vector3(0.36, 0.45, 0.30), 0.72],
+		"res://demo/textures/branchlet_07.png": ["branchlet_pine.png", Vector3(0.38, 0.46, 0.28), 0.76],
 	}
 	for src_res: String in copies:
+		var cfg: Array = copies[src_res]
+		var dst_name: String = cfg[0]
+		var target_lin: Vector3 = cfg[1]
+		var sat_scale: float = cfg[2]
 		var src_abs := ProjectSettings.globalize_path(src_res)
-		var dst_abs := _tex_dir.path_join(copies[src_res])
+		var dst_abs := _tex_dir.path_join(dst_name)
 		var img := Image.load_from_file(src_abs)
 		if img == null:
 			push_error("Failed to load texture: %s" % src_abs)
 			quit(2)
 			return
+		_normalize_branchlet_image(img, target_lin, sat_scale)
 		img.save_png(dst_abs)
+
+
+func _srgb_to_lin(c: float) -> float:
+	return pow(clampf(c, 0.0, 1.0), 2.2)
+
+
+func _lin_to_srgb(c: float) -> float:
+	return pow(clampf(c, 0.0, 1.0), 1.0 / 2.2)
+
+
+func _normalize_branchlet_image(img: Image, target_lin: Vector3, sat_scale: float) -> void:
+	img.convert(Image.FORMAT_RGBA8)
+	var w := img.get_width()
+	var h := img.get_height()
+	var data := img.get_data()
+
+	# Measure opaque chlorophyll pixel linear mean (excluding woody brown twigs where R > G * 0.96)
+	var sum_r := 0.0
+	var sum_g := 0.0
+	var sum_b := 0.0
+	var count := 0.0
+	for i in range(0, data.size(), 4):
+		var a := data[i + 3]
+		if a < 128:
+			continue
+		var r := _srgb_to_lin(float(data[i]) / 255.0)
+		var g := _srgb_to_lin(float(data[i + 1]) / 255.0)
+		var b := _srgb_to_lin(float(data[i + 2]) / 255.0)
+		if r > g * 0.98 and g < 0.14:
+			continue
+		sum_r += r
+		sum_g += g
+		sum_b += b
+		count += 1.0
+
+	if count < 10.0:
+		img.fix_alpha_edges()
+		return
+
+	var mean_r := maxf(sum_r / count, 0.015)
+	var mean_g := maxf(sum_g / count, 0.015)
+	var mean_b := maxf(sum_b / count, 0.008)
+	var mean_lum := mean_r * 0.2126 + mean_g * 0.7152 + mean_b * 0.0722
+	var target_lum := target_lin.x * 0.2126 + target_lin.y * 0.7152 + target_lin.z * 0.0722
+
+	var gain_r := clampf(target_lin.x / mean_r, 0.35, 6.0)
+	var gain_g := clampf(target_lin.y / mean_g, 0.35, 5.5)
+	var gain_b := clampf(target_lin.z / mean_b, 0.35, 8.0)
+	var lum_gain := clampf(target_lum / maxf(mean_lum, 0.015), 0.45, 5.0)
+
+	for i in range(0, data.size(), 4):
+		var a := data[i + 3]
+		if a == 0:
+			continue
+		var r := _srgb_to_lin(float(data[i]) / 255.0)
+		var g := _srgb_to_lin(float(data[i + 1]) / 255.0)
+		var b := _srgb_to_lin(float(data[i + 2]) / 255.0)
+
+		# Preserve woody stems/twigs as natural dark olive-brown while normalizing leaf blades
+		var is_twig := clampf((r - g * 0.90) * 6.0, 0.0, 1.0) * (1.0 - smoothstep(0.18, 0.35, g))
+		var nr := lerpf(r * gain_r, r * clampf(lum_gain * 0.75, 0.55, 2.2), is_twig)
+		var ng := lerpf(g * gain_g, g * clampf(lum_gain * 0.72, 0.55, 2.0), is_twig)
+		var nb := lerpf(b * gain_b, b * clampf(lum_gain * 0.68, 0.55, 1.8), is_twig)
+
+		# Desaturate excess acid-lime chroma gently toward natural Valais botanical olive
+		var l := nr * 0.2126 + ng * 0.7152 + nb * 0.0722
+		nr = lerpf(l, nr, sat_scale)
+		ng = lerpf(l, ng, sat_scale)
+		nb = lerpf(l, nb, sat_scale)
+
+		# Soft shoulder compression prevents clipped white highlights on bleached spruce needles
+		nr = nr / (1.0 + maxf(nr - 0.55, 0.0) * 0.95)
+		ng = ng / (1.0 + maxf(ng - 0.62, 0.0) * 0.95)
+		nb = nb / (1.0 + maxf(nb - 0.50, 0.0) * 0.95)
+
+		data[i] = clampi(roundi(_lin_to_srgb(nr) * 255.0), 0, 255)
+		data[i + 1] = clampi(roundi(_lin_to_srgb(ng) * 255.0), 0, 255)
+		data[i + 2] = clampi(roundi(_lin_to_srgb(nb) * 255.0), 0, 255)
+
+	img.set_data(w, h, false, Image.FORMAT_RGBA8, data)
+	img.fix_alpha_edges()
+	img.fix_alpha_edges()
+
+
+func _hash_tile(ix: int, iy: int, px: int, py: int, seed_val: int) -> float:
+	var wx := posmod(ix, px)
+	var wy := posmod(iy, py)
+	var n := (wx * 374761393 + wy * 668265263 + seed_val * 1442695041) & 0x7fffffff
+	n = ((n ^ (n >> 13)) * 1274126177) & 0x7fffffff
+	n = n ^ (n >> 16)
+	return float(n & 0x00ffffff) / 16777215.0
+
+
+func _tile_noise(u: float, v: float, px: int, py: int, seed_val: int) -> float:
+	var x := u * float(px)
+	var y := v * float(py)
+	var ix := floori(x)
+	var iy := floori(y)
+	var fx := x - float(ix)
+	var fy := y - float(iy)
+	var sx := fx * fx * (3.0 - 2.0 * fx)
+	var sy := fy * fy * (3.0 - 2.0 * fy)
+	var n00 := _hash_tile(ix, iy, px, py, seed_val)
+	var n10 := _hash_tile(ix + 1, iy, px, py, seed_val)
+	var n01 := _hash_tile(ix, iy + 1, px, py, seed_val)
+	var n11 := _hash_tile(ix + 1, iy + 1, px, py, seed_val)
+	return lerpf(lerpf(n00, n10, sx), lerpf(n01, n11, sx), sy)
+
+
+func _generate_furrowed_bark_textures() -> void:
+	var res := BARK_RES
+	var heights := PackedFloat32Array()
+	heights.resize(res * res)
+
+	var alb_bytes := PackedByteArray()
+	alb_bytes.resize(res * res * 3)
+
+	var inv_res := 1.0 / float(res)
+	for y in res:
+		var v := float(y) * inv_res
+		for x in res:
+			var u := float(x) * inv_res
+			# Gentle horizontal meander along trunk height (long vertical bark fissures, zero wormy rings)
+			var meander := (_tile_noise(u, v, 4, 4, 17) - 0.5) * 0.045 + (_tile_noise(u, v, 8, 8, 31) - 0.5) * 0.018
+			var wu := fposmod(u + meander, 1.0)
+			var wv := v
+
+			# Primary deep vertical V-furrows (elongated 6:1..8:1 vertical bark ribs)
+			var r1 := _tile_noise(wu, wv, 22, 3, 101)
+			var r2 := _tile_noise(fposmod(wu + 0.37, 1.0), fposmod(wv + 0.19, 1.0), 38, 5, 211)
+			var r3 := _tile_noise(fposmod(wu + 0.71, 1.0), fposmod(wv + 0.53, 1.0), 68, 9, 307)
+
+			# Combine into sharp V-crevices between flat-ish rough bark ridge plates
+			var furrow_field := r1 * 0.52 + r2 * 0.32 + r3 * 0.16
+			var primary_plate := smoothstep(0.24, 0.62, furrow_field)
+
+			# Vertical fibrous bark striations & flaky plate splits
+			var fiber_hi := _tile_noise(wu, wv, 112, 16, 409)
+			var flake := _tile_noise(wu, wv, 36, 18, 521)
+			var micro := _tile_noise(u, v, 140, 48, 613)
+
+			# Subtle irregular horizontal bark-plate breaks (short notches only inside ridge crests, never continuous rings)
+			var h_notch := smoothstep(0.18, 0.42, _tile_noise(wu, wv, 24, 28, 719))
+			var plate_detail := primary_plate * lerpf(0.84, 1.0, h_notch)
+
+			var h := clampf(
+				plate_detail * 0.72 + fiber_hi * 0.14 + flake * 0.09 + micro * 0.05,
+				0.0, 1.0
+			)
+			heights[y * res + x] = h
+
+			# Rich natural warm-grey / muted-brown furrowed bark albedo (species barkTint modulates into pine/plane/birch/oak/spruce)
+			var warm_var := _tile_noise(u, v, 10, 4, 823)
+			var crevice_ao := lerpf(0.20, 0.74, smoothstep(0.10, 0.88, h))
+			var ridge_hi := smoothstep(0.62, 0.92, h) * 0.08
+			var base_v := (crevice_ao + ridge_hi) * lerpf(0.90, 1.08, warm_var)
+			var br := clampf(base_v * 1.04, 0.08, 0.84)
+			var bg := clampf(base_v * 0.97, 0.07, 0.80)
+			var bb := clampf(base_v * 0.88, 0.06, 0.74)
+
+			var idx3 := (y * res + x) * 3
+			alb_bytes[idx3] = clampi(roundi(br * 255.0), 0, 255)
+			alb_bytes[idx3 + 1] = clampi(roundi(bg * 255.0), 0, 255)
+			alb_bytes[idx3 + 2] = clampi(roundi(bb * 255.0), 0, 255)
+
+	var alb_img := Image.create_from_data(res, res, false, Image.FORMAT_RGB8, alb_bytes)
+	alb_img.save_png(_tex_dir.path_join("bark.png"))
+
+	# Compute tileable Sobel tangent-space normal map (clean RGB8 — compact & crisp vertical bark relief)
+	var nrm_bytes := PackedByteArray()
+	nrm_bytes.resize(res * res * 3)
+	var bump_strength := 5.2
+	for y in res:
+		var ym := posmod(y - 1, res)
+		var yp := posmod(y + 1, res)
+		for x in res:
+			var xm := posmod(x - 1, res)
+			var xp := posmod(x + 1, res)
+			var h_tl := heights[ym * res + xm]
+			var h_tc := heights[ym * res + x]
+			var h_tr := heights[ym * res + xp]
+			var h_ml := heights[y * res + xm]
+			var h_mr := heights[y * res + xp]
+			var h_bl := heights[yp * res + xm]
+			var h_bc := heights[yp * res + x]
+			var h_br := heights[yp * res + xp]
+
+			var dx := (h_tr + 2.0 * h_mr + h_br) - (h_tl + 2.0 * h_ml + h_bl)
+			var dy := (h_bl + 2.0 * h_bc + h_br) - (h_tl + 2.0 * h_tc + h_tr)
+			# Godot OpenGL tangent-space normal convention (+X right, +Y up = -v, +Z out):
+			# dy = h(bottom) - h(top) = +dh/dv = -dh/dY => n.y = +dy so upward-facing bark ridges catch sunlight from above.
+			var n := Vector3(-dx * bump_strength, dy * bump_strength, 1.0).normalized()
+
+			var idx3 := (y * res + x) * 3
+			nrm_bytes[idx3] = clampi(roundi((n.x * 0.5 + 0.5) * 255.0), 0, 255)
+			nrm_bytes[idx3 + 1] = clampi(roundi((n.y * 0.5 + 0.5) * 255.0), 0, 255)
+			nrm_bytes[idx3 + 2] = clampi(roundi((n.z * 0.5 + 0.5) * 255.0), 0, 255)
+
+	var nrm_img := Image.create_from_data(res, res, false, Image.FORMAT_RGB8, nrm_bytes)
+	nrm_img.save_png(_tex_dir.path_join("bark_furrow_normal.png"))
 
 
 func _load_png_texture(abs_path: String) -> ImageTexture:
@@ -118,7 +326,7 @@ func _make_leaf_mat(tex_key: String, tint: Color, backlight: Color) -> ShaderMat
 	mat.set_shader_parameter("albedo_texture", _leaf_textures[tex_key])
 	mat.set_shader_parameter("alpha_scissor_threshold", 0.45)
 	mat.set_shader_parameter("backlight", backlight)
-	mat.set_shader_parameter("ao_light_affect", 0.55)
+	mat.set_shader_parameter("ao_light_affect", 0.65)
 	return mat
 
 
@@ -186,14 +394,14 @@ func _build_species_specs() -> Array[Dictionary]:
 		f.leaf_start = 0.10
 		f.leaf_angle = 35.0
 		f.leaf_double = true
-		f.leaf_canopy_normals = 0.65
-		f.leaf_inner_ao = 0.40
+		f.leaf_canopy_normals = 0.78
+		f.leaf_inner_ao = 0.24
 		specs.append({
 			"speciesId": 0, "speciesName": "PinusSylvestris", "variant": v,
 			"slug": "pinus_sylvestris_v%d" % v, "seed": 1100 + v * 37,
 			"trunk": t, "levels": [b0, b1], "foliage": f,
-			"leafTex": "pine", "barkTint": Color(0.76, 0.54, 0.40), "leafTint": Color(0.24, 0.56, 0.22),
-			"backlight": Color(0.28, 0.48, 0.22), "stumpH": 2.2 + v * 0.3,
+			"leafTex": "pine", "barkTint": Color(0.72, 0.48, 0.34), "leafTint": Color(0.28, 0.40, 0.24),
+			"backlight": Color(0.24, 0.36, 0.20), "stumpH": 2.2 + v * 0.3,
 		})
 
 	# 1: QuercusPubescens (Downy Oak - Valere / Tourbillon limestone cliffs)
@@ -218,47 +426,47 @@ func _build_species_specs() -> Array[Dictionary]:
 		f.leaf_start = 0.05
 		f.leaf_angle = 38.0
 		f.leaf_double = true
-		f.leaf_canopy_normals = 0.70
-		f.leaf_inner_ao = 0.38
+		f.leaf_canopy_normals = 0.80
+		f.leaf_inner_ao = 0.22
 		specs.append({
 			"speciesId": 1, "speciesName": "QuercusPubescens", "variant": v,
 			"slug": "quercus_pubescens_v%d" % v, "seed": 2200 + v * 41,
 			"trunk": t, "levels": [b0, b1], "foliage": f,
-			"leafTex": "oak", "barkTint": Color(0.56, 0.50, 0.44), "leafTint": Color(0.36, 0.68, 0.22),
-			"backlight": Color(0.46, 0.66, 0.20), "stumpH": 1.9 + v * 0.4,
+			"leafTex": "oak", "barkTint": Color(0.52, 0.47, 0.42), "leafTint": Color(0.37, 0.43, 0.24),
+			"backlight": Color(0.42, 0.48, 0.18), "stumpH": 1.9 + v * 0.4,
 		})
 
-	# 2: PopulusNigra (Black Poplar - Rhone levees & valley floor)
+	# 2: PopulusNigra (Black / Lombardy Poplar - Rhone levees & valley floor)
 	for v in 2:
 		var t := CosmoTrunkParams.new()
 		t.quality = 1
 		t.height = 19.5 if v == 0 else 17.0
 		t.radius_bottom = 0.38 if v == 0 else 0.33
 		t.radius_top = 0.04
-		t.lean = 0.28 if v == 0 else 0.45
-		t.wobble = 0.14
-		t.flare = 0.40
+		t.lean = 0.22 if v == 0 else 0.36
+		t.wobble = 0.12
+		t.flare = 0.42
 		t.sink_depth = 0.35
-		var b0 := _branch_level(11 if v == 0 else 9, 0.24, 0.95, 28.0, 0.32, 0.48, 2, 0.22, 0.85, true, 0.0,
-			_make_curve([Vector2(0.0, 0.65), Vector2(0.5, 1.0), Vector2(1.0, 0.35)]))
-		var b1 := _branch_level(3, 0.25, 0.98, 28.0, 0.38, 0.55, 2, 0.22, 0.50, false, 0.0)
+		var b0 := _branch_level(11 if v == 0 else 9, 0.18, 0.96, 22.0, 0.26, 0.46, 2, 0.20, 0.92, true, 0.0,
+			_make_curve([Vector2(0.0, 0.62), Vector2(0.48, 1.0), Vector2(1.0, 0.30)]))
+		var b1 := _branch_level(3, 0.24, 0.98, 22.0, 0.32, 0.52, 2, 0.18, 0.65, false, 0.0)
 		var f := CosmoFoliageParams.new()
 		f.type = CosmoFoliageParams.Type.LEAVES
-		f.leaf_count = 7
+		f.leaf_count = 8
 		f.leaf_tip = true
-		f.leaf_size = 1.25
+		f.leaf_size = 1.22
 		f.leaf_length_influence = 0.25
 		f.leaf_start = 0.05
-		f.leaf_angle = 32.0
+		f.leaf_angle = 30.0
 		f.leaf_double = true
-		f.leaf_canopy_normals = 0.60
-		f.leaf_inner_ao = 0.42
+		f.leaf_canopy_normals = 0.78
+		f.leaf_inner_ao = 0.24
 		specs.append({
 			"speciesId": 2, "speciesName": "PopulusNigra", "variant": v,
 			"slug": "populus_nigra_v%d" % v, "seed": 3300 + v * 53,
 			"trunk": t, "levels": [b0, b1], "foliage": f,
-			"leafTex": "broadleaf", "barkTint": Color(0.68, 0.65, 0.58), "leafTint": Color(0.39, 0.73, 0.25),
-			"backlight": Color(0.48, 0.68, 0.22), "stumpH": 2.4 + v * 0.3,
+			"leafTex": "broadleaf", "barkTint": Color(0.62, 0.59, 0.54), "leafTint": Color(0.35, 0.45, 0.25),
+			"backlight": Color(0.42, 0.48, 0.18), "stumpH": 2.4 + v * 0.3,
 		})
 
 	# 3: PlatanusAcerifolia (London Plane - urban avenues & parks)
@@ -270,7 +478,7 @@ func _build_species_specs() -> Array[Dictionary]:
 		t.radius_top = 0.06
 		t.lean = 0.35
 		t.wobble = 0.18
-		t.flare = 0.45
+		t.flare = 0.48
 		t.sink_depth = 0.35
 		var b0 := _branch_level(8, 0.30, 0.92, 48.0, 0.44, 0.60, 2, 0.30, 0.40, true, 0.02)
 		var b1 := _branch_level(3, 0.25, 0.96, 44.0, 0.42, 0.58, 2, 0.28, 0.18, false, 0.0)
@@ -283,14 +491,14 @@ func _build_species_specs() -> Array[Dictionary]:
 		f.leaf_start = 0.05
 		f.leaf_angle = 40.0
 		f.leaf_double = true
-		f.leaf_canopy_normals = 0.72
-		f.leaf_inner_ao = 0.42
+		f.leaf_canopy_normals = 0.82
+		f.leaf_inner_ao = 0.22
 		specs.append({
 			"speciesId": 3, "speciesName": "PlatanusAcerifolia", "variant": v,
 			"slug": "platanus_acerifolia_v%d" % v, "seed": 4400 + v * 61,
 			"trunk": t, "levels": [b0, b1], "foliage": f,
-			"leafTex": "broadleaf", "barkTint": Color(0.76, 0.72, 0.62), "leafTint": Color(0.38, 0.72, 0.24),
-			"backlight": Color(0.48, 0.66, 0.20), "stumpH": 2.3 + v * 0.4,
+			"leafTex": "broadleaf", "barkTint": Color(0.74, 0.71, 0.63), "leafTint": Color(0.34, 0.43, 0.24),
+			"backlight": Color(0.42, 0.48, 0.18), "stumpH": 2.3 + v * 0.4,
 		})
 
 	# 4: BetulaPendula (Silver Birch - slender white trunk, weeping crown)
@@ -316,14 +524,14 @@ func _build_species_specs() -> Array[Dictionary]:
 		f.leaf_angle = 45.0
 		f.leaf_gravity = 0.45
 		f.leaf_double = true
-		f.leaf_canopy_normals = 0.55
-		f.leaf_inner_ao = 0.50
+		f.leaf_canopy_normals = 0.74
+		f.leaf_inner_ao = 0.28
 		specs.append({
 			"speciesId": 4, "speciesName": "BetulaPendula", "variant": v,
 			"slug": "betula_pendula_v%d" % v, "seed": 5500 + v * 67,
 			"trunk": t, "levels": [b0, b1], "foliage": f,
-			"leafTex": "birch", "barkTint": Color(0.92, 0.90, 0.86), "leafTint": Color(0.42, 0.75, 0.26),
-			"backlight": Color(0.50, 0.68, 0.24), "stumpH": 1.8 + v * 0.3,
+			"leafTex": "birch", "barkTint": Color(0.84, 0.82, 0.78), "leafTint": Color(0.41, 0.48, 0.24),
+			"backlight": Color(0.42, 0.48, 0.18), "stumpH": 1.8 + v * 0.3,
 		})
 
 	# 5: PiceaAbies (Norway Spruce - ravines / higher slopes)
@@ -348,14 +556,14 @@ func _build_species_specs() -> Array[Dictionary]:
 		f.leaf_start = 0.05
 		f.leaf_angle = 26.0
 		f.leaf_double = true
-		f.leaf_canopy_normals = 0.55
-		f.leaf_inner_ao = 0.42
+		f.leaf_canopy_normals = 0.76
+		f.leaf_inner_ao = 0.20
 		specs.append({
 			"speciesId": 5, "speciesName": "PiceaAbies", "variant": v,
 			"slug": "picea_abies_v%d" % v, "seed": 6600 + v * 71,
 			"trunk": t, "levels": [b0], "foliage": f,
-			"leafTex": "spruce", "barkTint": Color(0.54, 0.42, 0.34), "leafTint": Color(0.22, 0.54, 0.21),
-			"backlight": Color(0.26, 0.46, 0.20), "stumpH": 2.0 + v * 0.4,
+			"leafTex": "spruce", "barkTint": Color(0.48, 0.39, 0.33), "leafTint": Color(0.24, 0.36, 0.24),
+			"backlight": Color(0.24, 0.36, 0.20), "stumpH": 2.0 + v * 0.4,
 		})
 
 	# 6: MalusOrchard (Orchard Apple / Apricot - valley orchards)
@@ -380,14 +588,14 @@ func _build_species_specs() -> Array[Dictionary]:
 		f.leaf_start = 0.08
 		f.leaf_angle = 40.0
 		f.leaf_double = true
-		f.leaf_canopy_normals = 0.72
-		f.leaf_inner_ao = 0.45
+		f.leaf_canopy_normals = 0.80
+		f.leaf_inner_ao = 0.24
 		specs.append({
 			"speciesId": 6, "speciesName": "MalusOrchard", "variant": v,
 			"slug": "malus_orchard_v%d" % v, "seed": 7700 + v * 79,
 			"trunk": t, "levels": [b0, b1], "foliage": f,
-			"leafTex": "orchard", "barkTint": Color(0.62, 0.54, 0.46), "leafTint": Color(0.40, 0.74, 0.24),
-			"backlight": Color(0.48, 0.66, 0.22), "stumpH": 1.6 + v * 0.2,
+			"leafTex": "orchard", "barkTint": Color(0.56, 0.50, 0.44), "leafTint": Color(0.36, 0.44, 0.24),
+			"backlight": Color(0.42, 0.48, 0.18), "stumpH": 1.6 + v * 0.2,
 		})
 
 	# 7: Sequoiadendron (Arbre Remarquable - Planta d'en Haut Giant Sequoia)
@@ -412,14 +620,14 @@ func _build_species_specs() -> Array[Dictionary]:
 	seq_f.leaf_start = 0.08
 	seq_f.leaf_angle = 28.0
 	seq_f.leaf_double = true
-	seq_f.leaf_canopy_normals = 0.60
-	seq_f.leaf_inner_ao = 0.38
+	seq_f.leaf_canopy_normals = 0.78
+	seq_f.leaf_inner_ao = 0.20
 	specs.append({
 		"speciesId": 7, "speciesName": "Sequoiadendron", "variant": 0,
 		"slug": "sequoiadendron_v0", "seed": 8801,
 		"trunk": seq_t, "levels": [seq_b0], "foliage": seq_f,
-		"leafTex": "spruce", "barkTint": Color(0.72, 0.42, 0.30), "leafTint": Color(0.24, 0.56, 0.22),
-		"backlight": Color(0.28, 0.48, 0.22), "stumpH": 2.8,
+		"leafTex": "spruce", "barkTint": Color(0.68, 0.38, 0.27), "leafTint": Color(0.26, 0.38, 0.25),
+		"backlight": Color(0.24, 0.36, 0.20), "stumpH": 2.8,
 	})
 
 	# 8: Cedrus (Arbre Remarquable - Cimetiere Saint-Francois / Pratifori Lebanon Cedar)
@@ -444,14 +652,14 @@ func _build_species_specs() -> Array[Dictionary]:
 	ced_f.leaf_start = 0.08
 	ced_f.leaf_angle = 20.0
 	ced_f.leaf_double = true
-	ced_f.leaf_canopy_normals = 0.68
-	ced_f.leaf_inner_ao = 0.36
+	ced_f.leaf_canopy_normals = 0.80
+	ced_f.leaf_inner_ao = 0.20
 	specs.append({
 		"speciesId": 8, "speciesName": "Cedrus", "variant": 0,
 		"slug": "cedrus_v0", "seed": 8901,
 		"trunk": ced_t, "levels": [ced_b0, ced_b1], "foliage": ced_f,
-		"leafTex": "spruce", "barkTint": Color(0.58, 0.52, 0.46), "leafTint": Color(0.26, 0.58, 0.25),
-		"backlight": Color(0.30, 0.50, 0.24), "stumpH": 2.6,
+		"leafTex": "spruce", "barkTint": Color(0.54, 0.49, 0.44), "leafTint": Color(0.27, 0.39, 0.29),
+		"backlight": Color(0.24, 0.36, 0.20), "stumpH": 2.6,
 	})
 
 	# 9: PlatanusMonumental (Arbre Remarquable - En Ville / Planta Monumental Plane)
@@ -475,14 +683,14 @@ func _build_species_specs() -> Array[Dictionary]:
 	pm_f.leaf_start = 0.05
 	pm_f.leaf_angle = 40.0
 	pm_f.leaf_double = true
-	pm_f.leaf_canopy_normals = 0.74
-	pm_f.leaf_inner_ao = 0.40
+	pm_f.leaf_canopy_normals = 0.84
+	pm_f.leaf_inner_ao = 0.22
 	specs.append({
 		"speciesId": 9, "speciesName": "PlatanusMonumental", "variant": 0,
 		"slug": "platanus_monumental_v0", "seed": 9001,
 		"trunk": pm_t, "levels": [pm_b0, pm_b1], "foliage": pm_f,
-		"leafTex": "broadleaf", "barkTint": Color(0.78, 0.74, 0.64), "leafTint": Color(0.38, 0.72, 0.24),
-		"backlight": Color(0.48, 0.66, 0.20), "stumpH": 2.7,
+		"leafTex": "broadleaf", "barkTint": Color(0.75, 0.72, 0.64), "leafTint": Color(0.34, 0.43, 0.24),
+		"backlight": Color(0.42, 0.48, 0.18), "stumpH": 2.7,
 	})
 
 	# MW5-style Multi-Tree Forest Copses (variant = 2, 3-4 clustered stems spanning 8-12m merged crown, -1.45m slope root sink)
@@ -507,14 +715,14 @@ func _build_species_specs() -> Array[Dictionary]:
 	cp0_f.leaf_start = 0.12
 	cp0_f.leaf_angle = 36.0
 	cp0_f.leaf_double = true
-	cp0_f.leaf_canopy_normals = 0.68
-	cp0_f.leaf_inner_ao = 0.40
+	cp0_f.leaf_canopy_normals = 0.78
+	cp0_f.leaf_inner_ao = 0.24
 	specs.append({
 		"speciesId": 0, "speciesName": "PinusSylvestris", "variant": 2,
 		"slug": "pinus_copse_v2", "seed": 12100,
 		"trunk": cp0_t, "levels": [cp0_b0], "foliage": cp0_f,
-		"leafTex": "pine", "barkTint": Color(0.76, 0.54, 0.40), "leafTint": Color(0.24, 0.56, 0.22),
-		"backlight": Color(0.28, 0.48, 0.22), "stumpH": 2.1,
+		"leafTex": "pine", "barkTint": Color(0.72, 0.48, 0.34), "leafTint": Color(0.28, 0.40, 0.24),
+		"backlight": Color(0.24, 0.36, 0.20), "stumpH": 2.1,
 		"copseStems": [
 			Vector4(0.0, 0.0, 0.0, 1.02),
 			Vector4(1.85, 0.0, 1.05, 0.94),
@@ -543,14 +751,14 @@ func _build_species_specs() -> Array[Dictionary]:
 	cp1_f.leaf_start = 0.08
 	cp1_f.leaf_angle = 40.0
 	cp1_f.leaf_double = true
-	cp1_f.leaf_canopy_normals = 0.72
-	cp1_f.leaf_inner_ao = 0.38
+	cp1_f.leaf_canopy_normals = 0.80
+	cp1_f.leaf_inner_ao = 0.22
 	specs.append({
 		"speciesId": 1, "speciesName": "QuercusPubescens", "variant": 2,
 		"slug": "quercus_copse_v2", "seed": 12200,
 		"trunk": cp1_t, "levels": [cp1_b0], "foliage": cp1_f,
-		"leafTex": "oak", "barkTint": Color(0.56, 0.50, 0.44), "leafTint": Color(0.36, 0.68, 0.22),
-		"backlight": Color(0.46, 0.66, 0.20), "stumpH": 1.9,
+		"leafTex": "oak", "barkTint": Color(0.52, 0.47, 0.42), "leafTint": Color(0.37, 0.43, 0.24),
+		"backlight": Color(0.42, 0.48, 0.18), "stumpH": 1.9,
 		"copseStems": [
 			Vector4(0.0, 0.0, 0.0, 1.02),
 			Vector4(1.70, 0.0, 0.95, 0.92),
@@ -559,35 +767,35 @@ func _build_species_specs() -> Array[Dictionary]:
 		],
 	})
 
-	# 2v2: populus_copse_v2 (3 clustered Black Poplars / riparian curtain, canonicalHeightM ~15m)
+	# 2v2: populus_copse_v2 (3 clustered Black/Lombardy Poplars / riparian curtain, canonicalHeightM ~15m)
 	var cp2_t := CosmoTrunkParams.new()
 	cp2_t.quality = 1
 	cp2_t.height = 11.2
 	cp2_t.radius_bottom = 0.34
 	cp2_t.radius_top = 0.04
-	cp2_t.lean = 0.55
-	cp2_t.wobble = 0.16
-	cp2_t.flare = 0.36
+	cp2_t.lean = 0.45
+	cp2_t.wobble = 0.14
+	cp2_t.flare = 0.38
 	cp2_t.sink_depth = 1.45
-	var cp2_b0 := _branch_level(8, 0.22, 0.95, 34.0, 0.36, 0.48, 1, 0.22, 0.78, true, 0.0,
-		_make_curve([Vector2(0.0, 0.70), Vector2(0.5, 1.0), Vector2(1.0, 0.38)]))
+	var cp2_b0 := _branch_level(9, 0.20, 0.96, 24.0, 0.30, 0.46, 1, 0.20, 0.86, true, 0.0,
+		_make_curve([Vector2(0.0, 0.65), Vector2(0.5, 1.0), Vector2(1.0, 0.32)]))
 	var cp2_f := CosmoFoliageParams.new()
 	cp2_f.type = CosmoFoliageParams.Type.LEAVES
-	cp2_f.leaf_count = 4
+	cp2_f.leaf_count = 5
 	cp2_f.leaf_tip = true
-	cp2_f.leaf_size = 1.95
+	cp2_f.leaf_size = 1.80
 	cp2_f.leaf_length_influence = 0.28
-	cp2_f.leaf_start = 0.08
-	cp2_f.leaf_angle = 34.0
+	cp2_f.leaf_start = 0.06
+	cp2_f.leaf_angle = 32.0
 	cp2_f.leaf_double = true
-	cp2_f.leaf_canopy_normals = 0.64
-	cp2_f.leaf_inner_ao = 0.42
+	cp2_f.leaf_canopy_normals = 0.78
+	cp2_f.leaf_inner_ao = 0.24
 	specs.append({
 		"speciesId": 2, "speciesName": "PopulusNigra", "variant": 2,
 		"slug": "populus_copse_v2", "seed": 12300,
 		"trunk": cp2_t, "levels": [cp2_b0], "foliage": cp2_f,
-		"leafTex": "broadleaf", "barkTint": Color(0.68, 0.65, 0.58), "leafTint": Color(0.39, 0.73, 0.25),
-		"backlight": Color(0.48, 0.68, 0.22), "stumpH": 2.3,
+		"leafTex": "broadleaf", "barkTint": Color(0.62, 0.59, 0.54), "leafTint": Color(0.35, 0.45, 0.25),
+		"backlight": Color(0.42, 0.48, 0.18), "stumpH": 2.3,
 		"copseStems": [
 			Vector4(0.0, 0.0, 0.0, 1.04),
 			Vector4(2.55, 0.0, 1.45, 0.95),
@@ -616,14 +824,14 @@ func _build_species_specs() -> Array[Dictionary]:
 	cp5_f.leaf_start = 0.06
 	cp5_f.leaf_angle = 28.0
 	cp5_f.leaf_double = true
-	cp5_f.leaf_canopy_normals = 0.58
-	cp5_f.leaf_inner_ao = 0.42
+	cp5_f.leaf_canopy_normals = 0.76
+	cp5_f.leaf_inner_ao = 0.20
 	specs.append({
 		"speciesId": 5, "speciesName": "PiceaAbies", "variant": 2,
 		"slug": "picea_copse_v2", "seed": 12400,
 		"trunk": cp5_t, "levels": [cp5_b0], "foliage": cp5_f,
-		"leafTex": "spruce", "barkTint": Color(0.54, 0.42, 0.34), "leafTint": Color(0.22, 0.54, 0.21),
-		"backlight": Color(0.26, 0.46, 0.20), "stumpH": 2.0,
+		"leafTex": "spruce", "barkTint": Color(0.48, 0.39, 0.33), "leafTint": Color(0.24, 0.36, 0.24),
+		"backlight": Color(0.24, 0.36, 0.20), "stumpH": 2.0,
 		"copseStems": [
 			Vector4(0.0, 0.0, 0.0, 1.02),
 			Vector4(1.80, 0.0, 1.00, 0.92),
@@ -649,7 +857,7 @@ func _configure_tree(tree: CosmoTree, spec: Dictionary, generate_lod: bool, crea
 	tree.create_trunk = true
 	tree.create_foliage = create_foliage
 	tree.lod_trunk_share = 0.34
-	tree.texel_density = 64.0
+	tree.texel_density = 256.0
 	tree.trunk_material = _make_bark_mat(spec["barkTint"])
 	tree.foliage_material = _make_leaf_mat(spec["leafTex"], spec["leafTint"], spec["backlight"])
 
@@ -860,6 +1068,11 @@ func _bake_archetype(spec: Dictionary, capture_impostors: bool) -> Dictionary:
 
 	var imp_scale := 0.0
 	var imp_offset_y := 0.0
+	var variant := int(spec["variant"])
+	var species_id := int(spec["speciesId"])
+	var imp_alb_rel := slug + "_impostor_albedo.png"
+	var imp_nrm_rel := slug + "_impostor_normal.png"
+	var reuse_canonical_impostor := (variant == 1 and _canonical_impostors.has(species_id))
 
 	if not is_copse:
 		var intact_tree := CosmoTree.new()
@@ -874,17 +1087,38 @@ func _bake_archetype(spec: Dictionary, capture_impostors: bool) -> Dictionary:
 		_verify_mesh_colors(lod1, slug + "_LOD1")
 		_verify_mesh_colors(lod2, slug + "_LOD2")
 
-		var ob := _compute_octahedral_bounds(lod0)
-		imp_scale = float(ob["scale"])
-		imp_offset_y = float(ob["offsetY"])
-		if capture_impostors:
-			var imp := await ImpostorGen.bake_octahedral_images(intact_tree, IMPOSTOR_FRAMES, IMPOSTOR_RES)
-			var alb_img: Image = imp["albedo"]
-			var nrm_img: Image = imp["normal"]
-			alb_img.save_png(_out_dir.path_join(slug + "_impostor_albedo.png"))
-			nrm_img.save_png(_out_dir.path_join(slug + "_impostor_normal.png"))
-			imp_scale = float(imp["scale"])
-			imp_offset_y = float((imp["position_offset"] as Vector3).y)
+		if reuse_canonical_impostor:
+			var canon: Dictionary = _canonical_impostors[species_id]
+			imp_alb_rel = String(canon["albedo"])
+			imp_nrm_rel = String(canon["normal"])
+			imp_scale = float(canon["scale"])
+			imp_offset_y = float(canon["offsetY"])
+			# Remove stale unrendered variant=1 impostor PNGs so disk & VRAM stay strictly inside budget
+			var stale_alb := _out_dir.path_join(slug + "_impostor_albedo.png")
+			var stale_nrm := _out_dir.path_join(slug + "_impostor_normal.png")
+			if FileAccess.file_exists(stale_alb):
+				DirAccess.remove_absolute(stale_alb)
+			if FileAccess.file_exists(stale_nrm):
+				DirAccess.remove_absolute(stale_nrm)
+		else:
+			var ob := _compute_octahedral_bounds(lod0)
+			imp_scale = float(ob["scale"])
+			imp_offset_y = float(ob["offsetY"])
+			if capture_impostors:
+				var imp := await ImpostorGen.bake_octahedral_images(intact_tree, IMPOSTOR_FRAMES, IMPOSTOR_RES)
+				var alb_img: Image = imp["albedo"]
+				var nrm_img: Image = imp["normal"]
+				alb_img.save_png(_out_dir.path_join(imp_alb_rel))
+				nrm_img.save_png(_out_dir.path_join(imp_nrm_rel))
+				imp_scale = float(imp["scale"])
+				imp_offset_y = float((imp["position_offset"] as Vector3).y)
+			if variant == 0:
+				_canonical_impostors[species_id] = {
+					"albedo": imp_alb_rel,
+					"normal": imp_nrm_rel,
+					"scale": imp_scale,
+					"offsetY": imp_offset_y,
+				}
 
 		intact_tree.queue_free()
 
@@ -1020,12 +1254,13 @@ func _bake_archetype(spec: Dictionary, capture_impostors: bool) -> Dictionary:
 		"glb": slug + ".glb",
 		"leafTexture": "textures/branchlet_%s.png" % spec["leafTex"],
 		"barkTexture": "textures/bark.png",
+		"barkNormalTexture": "textures/bark_furrow_normal.png",
 		"barkTint": [bark_c.r, bark_c.g, bark_c.b],
 		"leafTint": [leaf_c.r, leaf_c.g, leaf_c.b],
 		"canonicalHeightM": snappedf(canon_h, 0.01),
 		"canonicalRadiusM": snappedf(canon_r, 0.001),
-		"impostorAlbedo": slug + "_impostor_albedo.png",
-		"impostorNormal": slug + "_impostor_normal.png",
+		"impostorAlbedo": imp_alb_rel,
+		"impostorNormal": imp_nrm_rel,
 		"impostorFrames": IMPOSTOR_FRAMES,
 		"impostorScale": snappedf(imp_scale, 0.01),
 		"impostorOffsetY": snappedf(imp_offset_y, 0.01),

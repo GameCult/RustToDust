@@ -61,7 +61,7 @@ static func grow_branches(parent: Branch, level: CosmoBranchLevel) -> Array[Bran
 		var side := tangent.cross(helper).normalized().rotated(tangent, azimuth)
 		var tilt := deg_to_rad(level.angle)
 		var dir := tangent * cos(tilt) + side * sin(tilt)
-		var r0 := parent_radius * minf(level.radius, 0.8)
+		var r0 := parent_radius * minf(level.radius, 0.72)
 
 		var branch_step := step
 		if level.length_curve != null and level.length_curve.point_count > 0:
@@ -69,7 +69,9 @@ static func grow_branches(parent: Branch, level: CosmoBranchLevel) -> Array[Bran
 		if branch_step <= 0.0:
 			continue
 
-		var branch := _grow_branch(level, rng, origin, dir, r0, branch_step)
+		# Embed branch base cleanly inside parent trunk radius so angled limb collars never detach/float on curved or LOD trunks
+		var embedded_origin := origin - dir * (parent_radius * 0.35)
+		var branch := _grow_branch(level, rng, embedded_origin, dir, r0, branch_step)
 		branch.branch_seed = branch_seed
 		branch.level = parent.level + 1
 		branches.append(branch)
@@ -84,12 +86,14 @@ static func grow_branches(parent: Branch, level: CosmoBranchLevel) -> Array[Bran
 		if level.length_curve != null and level.length_curve.point_count > 0:
 			terminal_step *= level.length_curve.sample(1.0)
 
+		var tip_dir := parent.tangent_at(1.0)
+		var tip_r := parent.radius_at(1.0)
 		var terminal := _grow_branch(
 			level,
 			rng,
-			parent.tip(),
-			parent.tangent_at(1.0),
-			parent.radius_at(1.0),
+			parent.tip() - tip_dir * (tip_r * 0.35),
+			tip_dir,
+			tip_r,
 			terminal_step
 		)
 		terminal.branch_seed = branch_seed

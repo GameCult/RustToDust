@@ -171,12 +171,14 @@ static func _append_quad(
 
 static func _canopy_direction(p: Vector3, radii: Vector3) -> Vector3:
 	var outward := (p / radii).normalized()
-	return Vector3.UP.lerp(outward, smoothstep(0.0, 0.5, p.length())).normalized()
+	# Gently lift upper-crown hemisphere normals so leaf clusters catch Alpine sunlight as rounded domes
+	var dome := (outward + Vector3.UP * clampf(0.18 + p.y * 0.22, 0.0, 0.42)).normalized()
+	return Vector3.UP.lerp(dome, smoothstep(0.0, 0.45, p.length())).normalized()
 
 
 ## Blends the card normals towards an ellipsoid around all the leaves, so
 ## is lit as one rounded volume (like EZ-Tree "rounded normals", but for the whole thing).
-## Encodes COLOR.rgba: R=AO (0.15..1.0), G=flex, B=limb phase, A=normalized height y/H.
+## Encodes COLOR.rgba: R=AO (0.18..1.0), G=flex, B=limb phase, A=normalized height y/H.
 static func _canopy_shading(
 	vertices: PackedVector3Array,
 	normals: PackedVector3Array,
@@ -190,6 +192,9 @@ static func _canopy_shading(
 	var center := bounds.get_center()
 	var radii := (bounds.size * 0.5).max(Vector3.ONE * 0.01)
 	var inv_h := 1.0 / maxf(tree_height, maxf(bounds.end.y, 0.5))
+	var inv_crown_h := 1.0 / maxf(bounds.size.y, 0.5)
+	var norm_blend := clampf(maxf(params.leaf_canopy_normals, 0.76), 0.72, 0.88)
+	var inner_ao := clampf(minf(params.leaf_inner_ao, 0.26), 0.18, 0.28)
 
 	normals.resize(vertices.size())
 	# 4 vertices per card, see _append_quad
@@ -200,8 +205,10 @@ static func _canopy_shading(
 			card = -card
 		for k in 4:
 			var p := (vertices[q + k] - center) / radii
-			normals[q + k] = card.lerp(_canopy_direction(p, radii), params.leaf_canopy_normals).normalized()
-			var ao := clampf(lerpf(params.leaf_inner_ao, 1.0, minf(p.length(), 1.0)), 0.15, 1.0)
+			normals[q + k] = card.lerp(_canopy_direction(p, radii), norm_blend).normalized()
+			var radial_t := smoothstep(0.06, 0.96, minf(p.length(), 1.0))
+			var crown_v := clampf((vertices[q + k].y - bounds.position.y) * inv_crown_h, 0.0, 1.0)
+			var ao := clampf(lerpf(inner_ao, 1.0, clampf(radial_t * 0.84 + crown_v * 0.16, 0.0, 1.0)), 0.18, 1.0)
 			var c := colors[q + k]
 			var norm_y := clampf(vertices[q + k].y * inv_h, 0.0, 1.0)
 			colors[q + k] = Color(ao, c.g, c.b, norm_y)

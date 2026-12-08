@@ -11,10 +11,10 @@ uniform vec2 impostor_frames = vec2(6.0);
 uniform float scale = 1.0;
 uniform vec3 position_offset = vec3(0.0);
 uniform float alpha_scissor_threshold : hint_range(0.0, 1.0) = 0.45;
-uniform float albedo_gain : hint_range(0.5, 6.0) = 2.35;
-uniform vec3 backlight : source_color = vec3(0.42, 0.58, 0.21);
-uniform float roughness : hint_range(0.0, 1.0) = 0.68;
-uniform float specular : hint_range(0.0, 1.0) = 0.28;
+uniform float albedo_gain : hint_range(0.5, 2.0) = 1.0;
+uniform vec3 backlight : source_color = vec3(0.42, 0.48, 0.18);
+uniform float roughness : hint_range(0.0, 1.0) = 0.64;
+uniform float specular : hint_range(0.0, 1.0) = 0.22;
 uniform vec3 ambient_wind_dir = vec3(0.85, 0.04, -0.52);
 uniform float ambient_wind_speed = 1.6;
 
@@ -146,13 +146,20 @@ void fragment() {
 		+ unpack_normal(tex_b, TANGENT, BINORMAL, normal_b) * weights.y
 		+ unpack_normal(tex_c, TANGENT, BINORMAL, normal_c) * weights.z;
 
-	float crown_ao = mix(0.55, 1.20, v_crown_y);
-	vec3 warmth = mix(vec3(0.76, 1.04, 0.68), vec3(0.92, 1.12, 0.64), fract(v_inst_phase * 7.31));
-	vec3 base_col = clamp(color.rgb * albedo_gain * crown_ao * warmth, vec3(0.0), vec3(0.85));
+	float leaf_alpha = tex_a.a * weights.x + tex_b.a * weights.y + tex_c.a * weights.z;
+	// Impostor albedo already captured mix(1.0, COLOR.r, 0.65) crown AO during bake; apply matching vertical & instance curve
+	float crown_ao = mix(0.60, 1.04, v_crown_y);
+	vec3 cool_olive = vec3(0.86, 0.94, 0.88);
+	vec3 warm_olive = vec3(1.12, 0.98, 0.72);
+	vec3 inst_var = mix(cool_olive, warm_olive, fract(v_inst_phase * 7.31));
+	vec3 base_col = clamp(color.rgb * albedo_gain * crown_ao * inst_var, vec3(0.0), vec3(0.32));
 	vec3 char_col = vec3(dot(color.rgb, vec3(0.25)) * 0.22);
 	ALBEDO = mix(base_col, char_col, clamp(v_charred, 0.0, 1.0));
 	NORMAL = normalize(normal);
-	BACKLIGHT = mix(backlight * mix(0.75, 1.45, v_crown_y), vec3(0.0), v_charred) * (tex_a.a * weights.x + tex_b.a * weights.y + tex_c.a * weights.z);
+	AO = mix(0.58, 1.0, v_crown_y);
+	AO_LIGHT_AFFECT = 0.65;
+	// Strictly ALBEDO-modulated SSS matching tree_leaves.gdshader 1:1 (zero neon brightness pop across LOD2->Impostor)
+	BACKLIGHT = mix(ALBEDO * backlight * mix(0.55, 1.25, v_crown_y), vec3(0.0), clamp(v_charred, 0.0, 1.0)) * leaf_alpha;
 	ROUGHNESS = roughness;
 	SPECULAR = specular;
 	ALPHA = color.a;

@@ -21,6 +21,7 @@ public partial class GroundCoverRenderer : Node3D
     private string? _builtForDir;
     private string? _vegBuiltForDir;
     private int _qualityTier = 1;
+    private bool _userActive = true;
     private GroundCoverCompositorEffect? _boundEffect;
 
     public int MaxInstanceCount => GroundCoverLayout.MaxVisibleInstances;
@@ -48,6 +49,7 @@ public partial class GroundCoverRenderer : Node3D
 
     public void SetActive(bool active)
     {
+        _userActive = active;
         Visible = active;
         _boundEffect?.SetActive(active);
     }
@@ -65,10 +67,18 @@ public partial class GroundCoverRenderer : Node3D
             _boundEffect = effect;
         }
 
+        if (!_userActive)
+        {
+            Visible = false;
+            _boundEffect?.SetActive(false);
+            return;
+        }
+
         bool isSion = sionMap is not null;
         if (isSion && (terrain.SionSurfaceTex is null || terrain.SionMaskTex is null))
         {
-            SetActive(false);
+            Visible = false;
+            _boundEffect?.SetActive(false);
             return;
         }
 
@@ -120,19 +130,27 @@ public partial class GroundCoverRenderer : Node3D
             snap.HasOuterDem = hasOuterOrDesertDem;
             snap.ElapsedTime = elapsedTime;
 
-            if (baked is not null && preset is not null)
+            if (atmosphere is not null && baked is not null && preset is not null)
             {
-                snap.SunDir = baked.SunDirection;
-                snap.SunEnergy = baked.SunLightEnergy;
-                snap.SunColor = baked.SunLightColor;
+                // Single-authority live weather & time-of-day lighting/fog parity with AtmosphereSystem
+                snap.SunDir = atmosphere.LiveSunDirection;
+                snap.SunEnergy = atmosphere.LiveSunEnergy;
+                snap.SunColor = atmosphere.LiveSunColor;
                 snap.HorizonElevRad = baked.HorizonElevationRad;
-                snap.HazeColor = baked.HazeColor;
+                snap.HazeColor = atmosphere.LiveHazeColor;
                 snap.AerialPerspective = preset.DepthFogAerialPerspective;
                 snap.DepthFogBegin = preset.DepthFogBegin;
                 snap.DepthFogEnd = preset.DepthFogEnd;
                 snap.DepthFogCurve = preset.DepthFogCurve;
-                snap.DepthFogDensity = preset.DepthFogDensity;
-                snap.VolFogDensity = preset.VolumetricFogDensity;
+                snap.DepthFogDensity = atmosphere.LiveDepthFogDensity;
+                snap.VolFogDensity = atmosphere.LiveVolumetricFogDensity;
+                snap.VolFogLength = atmosphere.LiveVolumetricFogLength;
+                snap.ValleyFogDensity = atmosphere.LiveValleyFogDensity;
+                snap.ValleyFogBottomY = atmosphere.LiveValleyFogBottomY;
+                snap.ValleyFogTopY = atmosphere.LiveValleyFogTopY;
+                snap.ValleyFogHeightFalloff = atmosphere.LiveValleyFogHeightFalloff;
+                snap.SkyExposure = atmosphere.LiveSkyExposure;
+                snap.NightFactor = atmosphere.NightFactor;
                 snap.SkyViewTex = baked.SkyViewTexture;
             }
 

@@ -38,6 +38,8 @@ layout(set = 0, binding = 0, std140) uniform GroundCoverFrame {
     vec4 flowInvExtentFlags;
     uvec4 modeParams;       // x=isSion, y=hasOuterDem, z=frameIndex, w=(qualityTier & 3u) | (hasVegDensity ? 4u : 0u)
     vec4 mapHeightBounds;   // innerMinY, innerMaxY, outerMinY, outerMaxY
+    vec4 valleyFogParams;   // x=valleyDensity, y=bottomY, z=topY, w=heightFalloff
+    vec4 liveAtmoParams;    // x=skyExposure, y=volFogLength, z=nightFactor, w=pad
 } u_frame;
 
 layout(set = 0, binding = 1, std430) buffer IndirectCmdBuffer {
@@ -227,7 +229,7 @@ void main() {
     uint ringId = u_push.dispatchParams.y;
     vec2 cellId = floor(rawXz / spacing + 0.5);
     vec2 rnd2 = hash22(cellId + vec2(float(ringId) * 37.0, 11.3));
-    vec2 worldXz = rawXz + (rnd2 - 0.5) * (spacing * 0.90);
+    vec2 worldXz = rawXz + (rnd2 - 0.5) * (spacing * 0.98);
 
     vec2 toCell = worldXz - u_frame.camPosTime.xz;
     float dist2 = dot(toCell, toCell);
@@ -344,8 +346,11 @@ void main() {
     float rndScale = hash21(cellId + vec2(43.7, 13.9));
     float atlasVar = (hash21(cellId + vec2(191.3, 47.9)) > 0.5) ? 0.05 : 0.0;
 
-    // 2-octave ecological patch clustering (macro ~12m cushions + micro ~3m clumps)
-    float ecoPatch = valueNoise(worldXz * 0.085) * 0.65 + valueNoise(worldXz * 0.34 + vec2(13.7, -9.2)) * 0.35;
+    // 3-octave domain-warped organic meadow drift clustering (~18m swathes, ~4.5m drifts, ~1.4m tuft clusters)
+    float driftMacro = valueNoise(worldXz * 0.055);
+    float driftMeso  = valueNoise(worldXz * 0.22 + vec2(driftMacro * 1.4, -driftMacro * 1.1));
+    float driftMicro = valueNoise(worldXz * 0.72 + vec2(9.1, -4.3));
+    float ecoPatch   = driftMacro * 0.50 + driftMeso * 0.34 + driftMicro * 0.16;
 
     float biomeKind = 0.0;
     float finalScale = 1.0;
@@ -416,9 +421,12 @@ void main() {
                 return;
             }
             float nearBoost = mix(0.88, 0.56, smoothstep(18.0, 48.0, camDist));
+            float driftWeight = isRockySteppe
+                ? smoothstep(0.32, 0.76, ecoPatch)
+                : smoothstep(0.30, 0.72, ecoPatch);
             float patchFactor = isRockySteppe
-                ? mix(0.24, 0.94, smoothstep(0.28, 0.76, ecoPatch))
-                : mix(0.36, 0.98, smoothstep(0.18, 0.74, ecoPatch));
+                ? mix(0.08, 0.96, driftWeight)
+                : mix(0.05, 1.00, driftWeight);
             float slopeKeep = mix(0.45, 1.0, smoothstep(0.42, 0.68, slopeNy));
             float distKeep = mix(1.0, 0.20, smoothstep(38.0, maxR, camDist));
             float keepProb = min(1.0, nearBoost * patchFactor * slopeKeep * distKeep * u_push.ringExtents.z);
@@ -426,10 +434,10 @@ void main() {
                 return;
             }
             float edgeTaper = mix(1.0, 0.60, smoothstep(maxR * 0.82, maxR, camDist));
-            float patchScale = mix(0.84, 1.24, ecoPatch);
+            float patchScale = mix(0.55, 1.42, driftWeight);
             float slopeScale = isRockySteppe
                 ? mix(0.66, 1.18, rndScale)
-                : mix(0.88, 1.42, rndScale);
+                : mix(0.84, 1.36, rndScale);
             biomeKind = (isRockySteppe ? 0.30 : 0.0) + atlasVar;
             finalScale = u_push.ringExtents.y * slopeScale * patchScale * mix(1.0, 1.32, smoothstep(55.0, maxR * 0.90, camDist)) * edgeTaper;
             // Extra slope sink (vertex shader adds base 0.03m) so cliff-shelf tussocks hug steep rock without floating
@@ -505,9 +513,14 @@ void main() {
                     : mix(0.70, 1.25, clamp(rndScale * 0.6 + ecoPatch * 0.4, 0.0, 1.0)) * nearShrink;
                 finalScale = u_push.ringExtents.y * embScale;
             } else if (isWoodland) {
-                vec3 surfRgb = (borderDist <= 0.0) ? textureLod(u_surfaceTex, innerUv, 0.0).rgb : vec3(0.10, 0.18, 0.10);
-                bool forestFloor = (borderDist <= 0.0) ? (surfRgb.g < 0.28 && surfRgb.r < 0.23) : (mask.g > 0.62);
-                float baseWoodKeep = forestFloor ? (ringId == 1u ? 0.76 : 0.62) : (hasLidarVeg ? 0.45 : (ringId == 1u ? 0.08 : 0.06));
+                // Use genuine LiDAR vegetation density or high woodland mask (NEVER dark ortho tree-shadow pixels, which caused 10x black shrub spikes)
+                float baseWoodKeep;
+                if (hasLidarVeg) {
+                    baseWoodKeep = mix(0.06, (ringId == 1u ? 0.42 : 0.34), smoothstep(0.28, 0.78, vegDens.r));
+                } else {
+                    bool denseWood = (mask.g > 0.68);
+                    baseWoodKeep = denseWood ? (ringId == 1u ? 0.34 : 0.26) : (ringId == 1u ? 0.08 : 0.06);
+                }
                 float keepProb = baseWoodKeep * shrubCluster * ringBlend * u_push.ringExtents.z;
                 if (rndKeep > keepProb) {
                     return;
