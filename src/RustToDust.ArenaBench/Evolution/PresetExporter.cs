@@ -207,7 +207,16 @@ namespace RustToDust.ArenaBench.Evolution
             }
         }
 
-        private static string FmtF(float v) => v.ToString("0.######", CultureInfo.InvariantCulture) + "f";
+        private static string FmtF(float v)
+        {
+            // "G" (Ryu shortest round-trip in .NET 8) guarantees bit-exact float parse fidelity without truncation
+            string s = v.ToString("G", CultureInfo.InvariantCulture);
+            if (!s.Contains('.') && !s.Contains('E') && !s.Contains('e'))
+            {
+                s += ".0";
+            }
+            return s + "f";
+        }
 
         private static string ArchExpr(string archId) => archId switch
         {

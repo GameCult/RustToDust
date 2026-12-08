@@ -447,10 +447,14 @@ namespace RustToDust.ArenaBench.Evolution
             for (int i = 0; i < combined.Count; i++)
             {
                 var e = combined[i];
-                if (!groups.TryGetValue(e.ArchitectureId, out var list))
+                bool isAnchor = string.Equals(e.BotId, AnchorStarterBotId, StringComparison.Ordinal) ||
+                                string.Equals(e.BotId, BotRegistry.BaselineBotId, StringComparison.Ordinal) ||
+                                string.Equals(e.BotId, "simple_tuned", StringComparison.Ordinal);
+                string groupKey = isAnchor ? "anchor" : e.ArchitectureId;
+                if (!groups.TryGetValue(groupKey, out var list))
                 {
                     list = new List<LeaderboardEntry>();
-                    groups[e.ArchitectureId] = list;
+                    groups[groupKey] = list;
                 }
                 list.Add(e);
             }

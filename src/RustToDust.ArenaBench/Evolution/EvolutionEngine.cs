@@ -90,11 +90,17 @@ namespace RustToDust.ArenaBench.Evolution
 
         public EvolutionState LoadOrInitializeState()
         {
+            if (!File.Exists(_store.ChampionsPath))
+            {
+                _store.Initialize();
+            }
+
             return _store.WithLeagueLock(() =>
             {
-                var roster = File.Exists(_store.ChampionsPath)
-                    ? JsonSerializer.Deserialize<LeagueRosterState>(File.ReadAllText(_store.ChampionsPath, Encoding.UTF8), PrettyJson)!
-                    : _store.Initialize();
+                var roster = JsonSerializer.Deserialize<LeagueRosterState>(
+                    File.ReadAllText(_store.ChampionsPath, Encoding.UTF8),
+                    PrettyJson)
+                    ?? throw new InvalidDataException($"Corrupt league roster at '{_store.ChampionsPath}'.");
 
                 if (File.Exists(EvolverStatePath))
                 {

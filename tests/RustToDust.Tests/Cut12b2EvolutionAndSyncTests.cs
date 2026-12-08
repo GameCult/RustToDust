@@ -208,6 +208,31 @@ namespace RustToDust.Tests
         }
 
         [Fact]
+        public async System.Threading.Tasks.Task EvolutionEngine_LoadOrInitializeState_UninitializedDirDoesNotDeadlock()
+        {
+            string uninitDir = CreateTempDir();
+            try
+            {
+                var task = System.Threading.Tasks.Task.Run(() =>
+                {
+                    var engine = new EvolutionEngine(new LeagueStore(uninitDir));
+                    return engine.LoadOrInitializeState();
+                });
+
+                var completed = await System.Threading.Tasks.Task.WhenAny(task, System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(5)));
+                Assert.Same(task, completed);
+                var state = await task;
+                Assert.Equal(9, state.Slots.Count);
+                Assert.True(File.Exists(Path.Combine(uninitDir, "champions.json")));
+                Assert.True(File.Exists(Path.Combine(uninitDir, "evolver_state.json")));
+            }
+            finally
+            {
+                SafeDeleteDir(uninitDir);
+            }
+        }
+
+        [Fact]
         public void EvolutionEngine_BanditColdStartScarsAndLoopStayWithinSchemaBounds()
         {
             string tempDir = CreateTempDir();
@@ -317,9 +342,10 @@ namespace RustToDust.Tests
                 Assert.Equal(12, report.TriosLeaderboard.Count);
                 Assert.Equal(12, report.DesertLeaderboard.Count);
                 Assert.Equal(12, report.SionLeaderboard.Count);
-                Assert.Contains(report.ArchitectureBreakdown, a => a.ArchitectureId == BrainArchitectureId.Utility);
-                Assert.Contains(report.ArchitectureBreakdown, a => a.ArchitectureId == BrainArchitectureId.Goap);
-                Assert.Contains(report.ArchitectureBreakdown, a => a.ArchitectureId == BrainArchitectureId.BehaviorTree);
+                Assert.Contains(report.ArchitectureBreakdown, a => a.ArchitectureId == BrainArchitectureId.Utility && a.BotCount == 3);
+                Assert.Contains(report.ArchitectureBreakdown, a => a.ArchitectureId == BrainArchitectureId.Goap && a.BotCount == 3);
+                Assert.Contains(report.ArchitectureBreakdown, a => a.ArchitectureId == BrainArchitectureId.BehaviorTree && a.BotCount == 3);
+                Assert.Contains(report.ArchitectureBreakdown, a => a.ArchitectureId == "anchor" && a.BotCount == 3);
                 Assert.True(File.Exists(report.MarkdownPath));
                 Assert.True(File.Exists(report.JsonPath));
 
@@ -384,6 +410,32 @@ namespace RustToDust.Tests
                 Assert.Equal(File.ReadAllText(outCsA, Encoding.UTF8), File.ReadAllText(outCsB, Encoding.UTF8));
                 Assert.Contains("goap__flank_ambush_export_test", File.ReadAllText(outCsA, Encoding.UTF8));
                 Assert.Contains("1610", File.ReadAllText(outCsA, Encoding.UTF8));
+
+                // Boundary 7+ digit float near 0.02f thermal hysteresis must preserve exact G9 round-trip (never truncate 0.6700001f -> 0.67f)
+                var utilBoundaryCfg = new UtilityStrategyConfig
+                {
+                    StrategyId = BotStrategyId.KiteSniper,
+                    ThermalHoldRatio = 0.6700001f,
+                    ThermalResumeRatio = 0.65f
+                };
+                utilBoundaryCfg.Validate();
+                var utilBoundarySlot = new ChampionSlot(
+                    SlotKey: "utility__kite_sniper",
+                    ArchitectureId: BrainArchitectureId.Utility,
+                    StrategyId: BotStrategyId.KiteSniper,
+                    BotId: "utility__kite_sniper_boundary",
+                    ConfigJson: BrainArchitectureRegistry.SerializeConfig(utilBoundaryCfg),
+                    PromotedUtc: "2026-12-08T00:00:00Z",
+                    EvalRunId: "eval_boundary",
+                    ConservativeScore: 10.0,
+                    Elo: 1400.0,
+                    Mu: 28.0,
+                    Sigma: 6.0,
+                    History: new List<ChampionHistoryEntry>());
+                string boundarySource = PresetExporter.GeneratePromotedPresetsSource(new[] { (utilBoundarySlot, (IBotStrategyConfig)utilBoundaryCfg) });
+                Assert.Contains("0.6700001f", boundarySource);
+                Assert.DoesNotContain("ThermalHoldRatio = 0.67f", boundarySource);
+                Assert.Contains("0.65f", boundarySource);
             }
             finally
             {
