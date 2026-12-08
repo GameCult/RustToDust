@@ -33,6 +33,8 @@ public partial class AtmosphereSystem : Node
     private WeatherState _visualWeather = WeatherPresets.ClearAlpine;
     private float _elapsedWeatherTime;
     private bool _initialized;
+    private Vector3 _liveSunDir = new Vector3(0.45f, 0.55f, 0.70f).Normalized();
+    private float _liveSkyExposure = 1.0f;
 
     public WorldEnvironment WorldEnvironment => _worldEnv;
     public Godot.Environment Environment => _env;
@@ -45,6 +47,20 @@ public partial class AtmosphereSystem : Node
     public VolumetricEmitterPool EmitterPool => _emitterPool;
     public WeatherState CurrentVisualWeather => _visualWeather;
     public float NightFactor { get; private set; }
+
+    // Live single-authority lighting & fog state consumed by PostOpaque GroundCoverCompositorEffect
+    public Vector3 LiveSunDirection => _liveSunDir;
+    public float LiveSunEnergy => _initialized ? _sun.LightEnergy : (CurrentBaked?.SunLightEnergy ?? 2.5f);
+    public Color LiveSunColor => _initialized ? _sun.LightColor : (CurrentBaked?.SunLightColor ?? Colors.White);
+    public Color LiveHazeColor => _initialized ? _env.FogLightColor : (CurrentBaked?.HazeColor ?? new Color(0.55f, 0.62f, 0.72f));
+    public float LiveDepthFogDensity => _initialized ? _env.FogDensity : (CurrentBaked?.Preset.DepthFogDensity ?? 0.36f);
+    public float LiveVolumetricFogDensity => _initialized ? _env.VolumetricFogDensity : (CurrentBaked?.Preset.VolumetricFogDensity ?? 0.0008f);
+    public float LiveVolumetricFogLength => _initialized ? _env.VolumetricFogLength : (CurrentBaked?.Preset.FogMaxLengthMeters ?? 380f);
+    public float LiveValleyFogDensity => _initialized ? _valleyFogMat.Density : (CurrentBaked?.Preset.ValleyVolumeDensity ?? 0.0038f);
+    public float LiveValleyFogBottomY => _initialized ? (_valleyFog.Position.Y - _valleyFog.Size.Y * 0.5f) : -35f;
+    public float LiveValleyFogTopY => _initialized ? (_valleyFog.Position.Y + _valleyFog.Size.Y * 0.5f) : 75f;
+    public float LiveValleyFogHeightFalloff => _initialized ? _valleyFogMat.HeightFalloff : (CurrentBaked?.Preset.ValleyVolumeHeightFalloff ?? 1.65f);
+    public float LiveSkyExposure => _liveSkyExposure;
 
     public override void _Ready()
     {
@@ -414,6 +430,7 @@ public partial class AtmosphereSystem : Node
         float activePitch = nightFactor >= 0.5f ? moonPitchDeg : dayPitchDeg;
         float activeYaw = nightFactor >= 0.5f ? moonYawDeg : dayYawDeg;
         Vector3 activeLightDir = AtmosphereLutBaker.ComputeSunDirection(activePitch, activeYaw);
+        _liveSunDir = activeLightDir;
 
         Color moonLightColor = new(0.58f, 0.74f, 1.0f);
         float dayEnergy = baked.SunLightEnergy * overcastDim * twilightDip * dayElevAtten;
@@ -430,6 +447,7 @@ public partial class AtmosphereSystem : Node
 
         float skyExp = Mathf.Lerp(1.0f, 0.62f, _visualWeather.LowCloudCover * (0.40f + 0.60f * _visualWeather.PrecipitationIntensity));
         skyExp *= Mathf.Lerp(1.0f, 0.14f, nightFactor);
+        _liveSkyExposure = skyExp;
         _skyMat.SetShaderParameter("sun_dir", activeLightDir);
         _skyMat.SetShaderParameter("sky_exposure", skyExp);
         _skyMat.SetShaderParameter("sun_disc_intensity", preset.SunDiscIntensity * (1.0f - nightFactor) * (1.0f - _visualWeather.LowCloudCover * 0.7f));

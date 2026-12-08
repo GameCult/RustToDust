@@ -24,6 +24,8 @@ layout(set = 0, binding = 0, std140) uniform GroundCoverFrame {
     vec4 flowInvExtentFlags;
     uvec4 modeParams;
     vec4 mapHeightBounds;
+    vec4 valleyFogParams;   // x=valleyDensity, y=bottomY, z=topY, w=heightFalloff
+    vec4 liveAtmoParams;    // x=skyExposure, y=volFogLength, z=nightFactor, w=pad
 } u_frame;
 
 layout(set = 0, binding = 3) uniform sampler2D u_skyviewLut;
@@ -141,10 +143,10 @@ void main() {
     vec3 tipAlbedo;
     vec3 strawAlbedo = vec3(0.20, 0.16, 0.06);
     if (biomeKind < 0.15) {
-        // Biome 0.0: Valley meadow & verge arched tussocks
-        baseAlbedo = vec3(0.032, 0.088, 0.016);
-        tipAlbedo = mix(vec3(0.068, 0.155, 0.026), vec3(0.125, 0.195, 0.036), rndSeed);
-        strawAlbedo = vec3(0.195, 0.165, 0.062);
+        // Biome 0.0: Valley meadow & verge arched tussocks (warm Valais late-summer olive matching terrain turf)
+        baseAlbedo = vec3(0.055, 0.098, 0.024);
+        tipAlbedo = mix(vec3(0.115, 0.165, 0.038), vec3(0.165, 0.160, 0.052), rndSeed);
+        strawAlbedo = vec3(0.210, 0.175, 0.068);
     } else if (biomeKind < 0.5) {
         // Biome 0.3: Valais rocky-slope alpine steppe bunchgrass (muted olive-sage to warm dry straw)
         baseAlbedo = vec3(0.048, 0.068, 0.022);
@@ -213,17 +215,23 @@ void main() {
         albedo = mix(barkCol, leafCol, leafMask);
     }
 
-    // Root-mat terrain ground-contact tinting on Sion (blends basal foliage seamlessly into terrain soil)
+    // Root-mat terrain ground-contact tinting on Sion (blends basal meadow blades seamlessly into terrain turf)
     if (u_frame.modeParams.x != 0u) {
         float mapSize = max(1.0, u_frame.demParams.w);
         float halfArena = mapSize * 0.5;
         vec2 worldUv = clamp((v_worldPos.xz + halfArena) / mapSize, vec2(0.0), vec2(1.0));
         vec3 surfSrgb = textureLod(u_surfaceTex, worldUv, 1.0).rgb;
         vec3 surfLin = pow(max(surfSrgb, vec3(0.0)), vec3(2.2));
-        float rootBlend = isRock
-            ? ((1.0 - tip) * 0.28)
-            : (pow(clamp(1.0 - tip, 0.0, 1.0), 1.5) * 0.42 * mix(0.35, 1.0, leafMask));
-        albedo = mix(albedo, surfLin * 0.86, rootBlend);
+        bool isTurf = (!isRock && biomeKind < 0.50);
+        if (isTurf) {
+            float rootBlend = mix(0.88, 0.18, smoothstep(0.0, 0.65, tip)) * mix(0.45, 1.0, leafMask);
+            albedo = mix(albedo, surfLin * 0.96, rootBlend);
+        } else {
+            float rootBlend = isRock
+                ? ((1.0 - tip) * 0.28)
+                : (pow(clamp(1.0 - tip, 0.0, 1.0), 1.5) * 0.42 * mix(0.35, 1.0, leafMask));
+            albedo = mix(albedo, surfLin * 0.86, rootBlend);
+        }
     }
 
     vec3 n = normalize(v_worldNormal);
@@ -295,31 +303,61 @@ void main() {
         subsurface = sssTint * sunColor * sunEnergy * (backDot * 0.55 + 0.12 * wrapNdotL) * (0.35 + 0.65 * tip) * atlasSss * max(0.14, terrainSunTerm);
     }
 
-    // SkyView LUT hemisphere IBL (zenith is constant texel (0, 127.5/128) -> avoids redundant trig on every grass pixel)
-    vec3 skyZenith = textureLod(u_skyviewLut, vec2(0.0, 127.5 / 128.0), 0.0).rgb;
+    // SkyView LUT hemisphere IBL scaled by live skyExposure (so overcast/fog/night grass matches terrain)
+    float skyExposure = max(0.05, u_frame.liveAtmoParams.x);
+    float nightFactor = clamp(u_frame.liveAtmoParams.z, 0.0, 1.0);
+    vec3 skyZenith = textureLod(u_skyviewLut, vec2(0.0, 127.5 / 128.0), 0.0).rgb * skyExposure;
     vec3 skyIbl;
     if (camDist < 45.0) {
-        vec3 skyDir = sampleSkyViewIbl(normalize(mix(n, vec3(0.0, 1.0, 0.0), 0.65)), sunDir, horizonElev);
+        vec3 skyDir = sampleSkyViewIbl(normalize(mix(n, vec3(0.0, 1.0, 0.0), 0.65)), sunDir, horizonElev) * skyExposure;
         skyIbl = mix(skyZenith, skyDir, 0.55) * ((isRock || isShrub) ? 0.62 : 0.54);
     } else {
         skyIbl = skyZenith * ((isRock || isShrub) ? 0.60 : 0.52);
     }
+    skyIbl += vec3(0.020, 0.030, 0.055) * nightFactor;
 
     vec3 radiance = albedo * (directSun + skyIbl * ao) + subsurface * ao;
 
-    // Match AtmosphereSystem DepthFog + near-field VolumetricFog extinction
+    // Match AtmosphereSystem live DepthFog + VolumetricFog + ValleyMistVolume (Beer-Lambert extinction)
     float fogBegin = u_frame.fogParams.x;
     float fogEnd = max(fogBegin + 1.0, u_frame.fogParams.y);
     float fogCurve = max(0.1, u_frame.fogParams.z);
     float fogDensity = u_frame.fogParams.w;
-    float volFogDensity = u_frame.deltaTexParams.w;
+    float volFogDensity = max(0.0, u_frame.deltaTexParams.w);
+    float volFogLen = max(60.0, u_frame.liveAtmoParams.y);
+
+    // Evaluate live ValleyMistVolume exponential height-falloff sigma along ray endpoints (matches Godot FogMaterial)
+    float valleyDens = max(0.0, u_frame.valleyFogParams.x);
+    float valleyBotY = u_frame.valleyFogParams.y;
+    float valleyTopY = max(valleyBotY + 1.0, u_frame.valleyFogParams.z);
+    float valleyFalloff = max(0.05, u_frame.valleyFogParams.w);
+    float invValleySpan = 1.0 / (valleyTopY - valleyBotY);
+
+    float camY = u_frame.camPosTime.y;
+    float pxY = v_worldPos.y;
+    float hCam = clamp((camY - valleyBotY) * invValleySpan, 0.0, 1.0);
+    float hPx = clamp((pxY - valleyBotY) * invValleySpan, 0.0, 1.0);
+    float edgeCam = smoothstep(0.0, 0.12, hCam) * smoothstep(1.0, 0.88, hCam);
+    float edgePx = smoothstep(0.0, 0.12, hPx) * smoothstep(1.0, 0.88, hPx);
+    float valleySigmaCam = edgeCam * valleyDens * exp(-hCam * 2.2 * valleyFalloff);
+    float valleySigmaPx = edgePx * valleyDens * exp(-hPx * 2.2 * valleyFalloff);
+    float valleySigma = 0.5 * (valleySigmaCam + valleySigmaPx);
+
+    float volDist = min(camDist, volFogLen);
+    float nearVolAlpha = clamp(1.0 - exp(-(volFogDensity + valleySigma) * volDist), 0.0, 0.985);
 
     float depthFogT = clamp((camDist - fogBegin) / (fogEnd - fogBegin), 0.0, 1.0);
-    float depthFogAlpha = clamp(pow(depthFogT, fogCurve) * fogDensity, 0.0, 0.85);
-    float nearVolAlpha = 1.0 - exp(-volFogDensity * min(camDist, 420.0) * 0.45);
-    float totalFog = clamp(max(depthFogAlpha, nearVolAlpha), 0.0, 0.88);
+    float depthFogAlpha = clamp(pow(depthFogT, fogCurve) * fogDensity, 0.0, 0.98);
+    float totalFog = clamp(1.0 - (1.0 - depthFogAlpha) * (1.0 - nearVolAlpha), 0.0, 0.985);
 
-    vec3 hazeCol = u_frame.hazeColorAerial.rgb * (0.45 + 0.55 * clamp(sunEnergy * 0.35, 0.2, 1.0));
+    // Match Godot Forward+ VolumetricFog in-scattering (VolumetricFogSkyAffect=0.10, warm sun HG scatter, zero cyan sky blowout)
+    vec3 hazeLin = pow(max(u_frame.hazeColorAerial.rgb, vec3(0.0)), vec3(2.2));
+    float fogPhase = mix(0.14, 0.28, pow(clamp(dot(viewDir, sunDir) * 0.5 + 0.5, 0.0, 1.0), 2.0));
+    vec3 volFogLight = sunColor * sunEnergy * fogPhase + skyZenith * 0.10 + vec3(0.012, 0.018, 0.032) * nightFactor;
+    vec3 volFogCol = hazeLin * volFogLight;
+    vec3 depthFogCol = hazeLin * (sunColor * sunEnergy * 0.24 + skyZenith * 0.35 + vec3(0.012, 0.018, 0.032) * nightFactor);
+    float depthWeight = (totalFog > 1e-4) ? clamp(depthFogAlpha * (1.0 - nearVolAlpha) / totalFog, 0.0, 1.0) : 0.0;
+    vec3 hazeCol = mix(volFogCol, depthFogCol, depthWeight);
     radiance = mix(radiance, hazeCol, totalFog);
 
     out_color = vec4(max(radiance, vec3(0.0)), 1.0);

@@ -96,7 +96,7 @@ public static class GroundCoverLayout
     public const int IndirectCommandStrideBytes = 20;
     public const int IndirectCommandCount = 3;
     public const int IndirectBufferBytes = IndirectCommandStrideBytes * IndirectCommandCount; // 60
-    public const int FrameUboBytes = 416;
+    public const int FrameUboBytes = 448;
     public const int CullPushConstantBytes = 48;
     public const int DeltaNeighborhoodCount = 4;
 

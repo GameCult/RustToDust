@@ -28,6 +28,8 @@ layout(set = 0, binding = 0, std140) uniform GroundCoverFrame {
     vec4 flowInvExtentFlags;
     uvec4 modeParams;
     vec4 mapHeightBounds;
+    vec4 valleyFogParams;
+    vec4 liveAtmoParams;
 } u_frame;
 
 layout(set = 0, binding = 1, std430) readonly buffer InstanceBuffer {

@@ -41,7 +41,7 @@ public sealed class GroundCoverLayoutTests
         Assert.Equal(0, GroundCoverLayout.Cmd0FirstInstance);
         Assert.Equal(GroundCoverLayout.Cmd0MaxInstances, GroundCoverLayout.Cmd1FirstInstance);
         Assert.Equal(GroundCoverLayout.Cmd1FirstInstance + GroundCoverLayout.Cmd1MaxInstances, GroundCoverLayout.Cmd2FirstInstance);
-        Assert.Equal(416, GroundCoverLayout.FrameUboBytes);
+        Assert.Equal(448, GroundCoverLayout.FrameUboBytes);
         Assert.Equal(32, GroundCoverLayout.InstanceStrideBytes);
         Assert.Equal(4, GroundCoverLayout.DeltaNeighborhoodCount);
 
