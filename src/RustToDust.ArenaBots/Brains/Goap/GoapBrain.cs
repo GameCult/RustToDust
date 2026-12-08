@@ -151,26 +151,43 @@ namespace RustToDust.ArenaBots.Brains.Goap
                     float nextF = nextG + h;
                     int missingCount = BitOperations.PopCount((uint)(goalRequiredTrue & ~nextState));
 
-                    int existingIdx = -1;
+                    int nextDepth = cur.Depth + 1;
+                    bool dominated = false;
+                    int sameDepthIdx = -1;
                     for (int i = 0; i < count; i++)
                     {
                         if (nodes[i].State == nextState)
                         {
-                            existingIdx = i;
-                            break;
+                            if (nodes[i].Depth <= nextDepth && nodes[i].G <= nextG)
+                            {
+                                dominated = true;
+                                break;
+                            }
+                            if (nodes[i].Depth == nextDepth)
+                            {
+                                sameDepthIdx = i;
+                            }
                         }
                     }
 
-                    if (existingIdx >= 0)
+                    if (dominated)
                     {
-                        if (nextG < nodes[existingIdx].G)
+                        continue;
+                    }
+
+                    if (sameDepthIdx >= 0)
+                    {
+                        nodes[sameDepthIdx].G = nextG;
+                        nodes[sameDepthIdx].F = nextF;
+                        nodes[sameDepthIdx].ParentIndex = currentIdx;
+                        nodes[sameDepthIdx].Action = op.Kind;
+                        nodes[sameDepthIdx].Closed = false;
+
+                        if (missingCount < bestPartialMissing ||
+                            (missingCount == bestPartialMissing && nextG < nodes[bestPartialIndex].G))
                         {
-                            nodes[existingIdx].G = nextG;
-                            nodes[existingIdx].F = nextF;
-                            nodes[existingIdx].ParentIndex = currentIdx;
-                            nodes[existingIdx].Action = op.Kind;
-                            nodes[existingIdx].Depth = cur.Depth + 1;
-                            nodes[existingIdx].Closed = false;
+                            bestPartialMissing = missingCount;
+                            bestPartialIndex = sameDepthIdx;
                         }
                     }
                     else if (count < MaxExpandedNodes)
@@ -183,7 +200,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
                             F = nextF,
                             ParentIndex = currentIdx,
                             Action = op.Kind,
-                            Depth = cur.Depth + 1,
+                            Depth = nextDepth,
                             Closed = false
                         };
 
@@ -811,7 +828,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
             {
                 ops[opCount++] = new GoapOperator(
                     GoapActionKind.PeekForLos,
-                    RequiredTrue: GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.HasVisibleEnemy,
+                    RequiredTrue: GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.ThermalReady | GoapFact.HasVisibleEnemy,
                     RequiredFalse: GoapFact.HasFiringLos,
                     AddFacts: GoapFact.HasFiringLos,
                     RemoveFacts: GoapFact.None,
@@ -822,7 +839,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
             {
                 ops[opCount++] = new GoapOperator(
                     GoapActionKind.FlankTarget,
-                    RequiredTrue: GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.HasVisibleEnemy,
+                    RequiredTrue: GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.ThermalReady | GoapFact.HasVisibleEnemy,
                     RequiredFalse: GoapFact.HasFlankPosition,
                     AddFacts: GoapFact.HasFlankPosition,
                     RemoveFacts: GoapFact.None,
@@ -911,7 +928,12 @@ namespace RustToDust.ArenaBots.Brains.Goap
                     {
                         return GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.ThermalReady | GoapFact.HasFiringLos | GoapFact.HasFlankPosition | GoapFact.EnemyNeutralized;
                     }
-                    return GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.EnemyNeutralized;
+                    GoapFact flankGoal = GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.ThermalReady | GoapFact.EnemyNeutralized;
+                    if ((worldState & GoapFact.HasContactLead) != 0)
+                    {
+                        flankGoal |= GoapFact.HasVisibleEnemy;
+                    }
+                    return flankGoal;
 
                 case BotStrategyId.ZoneController:
                     if ((worldState & GoapFact.HasVisibleEnemy) != 0)

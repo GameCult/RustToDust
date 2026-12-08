@@ -1124,6 +1124,145 @@ namespace RustToDust.Tests
             Assert.Equal(GoapActionKind.Assault, plan[1]);
         }
 
+        [Theory]
+        [InlineData(2, false)]
+        [InlineData(2, true)]
+        [InlineData(3, true)]
+        public void GoapBrain_FlankAmbush_ShortHorizonsPlanSearchOrVentInsteadOfHoldZone(int planHorizon, bool overheated)
+        {
+            var cfg = new GoapStrategyConfig
+            {
+                StrategyId = BotStrategyId.FlankAmbush,
+                PlanHorizon = planHorizon,
+                ThermalVentThreshold = 0.88f
+            };
+            var goap = new GoapBrain("test_goap_short_horizon", cfg);
+            goap.Reset(matchSeed: 91, slotId: 0, squadId: 0, ArenaMapKind.Desert);
+
+            var mounted = new[]
+            {
+                new BotMountedSlot("hp.weapon.siege_l", Catalog.Autocannon, 0f, overheated ? 116f : 30f, 1f, true, -15f, 45f, 0x01)
+            };
+
+            var obs = new BotObservation
+            {
+                Self = CreateSelf(chassis: Catalog.Anvil, maxThermalRatio: overheated ? 0.92f : 0.20f),
+                Mounted = mounted,
+                GunfirePings = new[] { new BotGunfirePing(X: 120f, Z: 160f, AgeSeconds: 0.4f) },
+                Match = CreateMatchContext(),
+                World = new StubWorldQuery()
+            };
+
+            goap.Decide(in obs);
+            Assert.NotEqual(GoapActionKind.HoldZone, goap.CurrentPlannedAction);
+            if (!overheated)
+            {
+                Assert.Equal(GoapActionKind.SearchContact, goap.CurrentPlannedAction);
+            }
+            else
+            {
+                Assert.True(
+                    goap.CurrentPlannedAction is GoapActionKind.VentInCover or GoapActionKind.SearchContact,
+                    $"Expected VentInCover or SearchContact when hot at horizon {planHorizon}, got {goap.CurrentPlannedAction}");
+            }
+        }
+
+        [Fact]
+        public void GoapPlanner_RelaxesDiamondPartialPlanAndPreservesDepthBoundedGoal()
+        {
+            // Probe A: Diamond at Depth 2 where expensive path (0.5 + 3.5 = 4.0) reaches S2 first,
+            // then cheaper path (1.5 + 0.5 = 2.0) relaxes S2 and must update bestPartialIndex!
+            var diamondOps = new GoapOperator[]
+            {
+                new(GoapActionKind.AcquireChassis, GoapFact.None, GoapFact.HasUpgradeChassis, GoapFact.HasUpgradeChassis, GoapFact.None, 0.5f),
+                new(GoapActionKind.FlankTarget, GoapFact.HasUpgradeChassis, GoapFact.HasFlankPosition, GoapFact.HasFlankPosition, GoapFact.HasUpgradeChassis, 3.5f),
+                new(GoapActionKind.AcquireModule, GoapFact.None, GoapFact.HasTargetWeapons, GoapFact.HasTargetWeapons, GoapFact.None, 1.5f),
+                new(GoapActionKind.PeekForLos, GoapFact.HasTargetWeapons, GoapFact.HasFlankPosition, GoapFact.HasFlankPosition, GoapFact.HasTargetWeapons, 0.5f)
+            };
+
+            Span<GoapActionKind> partialPlan = stackalloc GoapActionKind[8];
+            int partialLen = GoapPlanner.Plan(
+                startState: GoapFact.None,
+                goalRequiredTrue: GoapFact.HasFlankPosition | GoapFact.EnemyNeutralized, // unreachable goal -> partial fallback
+                diamondOps,
+                maxHorizon: 2,
+                partialPlan);
+
+            Assert.Equal(2, partialLen);
+            Assert.Equal(GoapActionKind.AcquireModule, partialPlan[0]);
+            Assert.Equal(GoapActionKind.PeekForLos, partialPlan[1]);
+
+            // Probe B: Cheaper 3-step dead-end reaches S_mid at Depth=3 (G=0.3) before costlier 2-step prefix (G=2.0, Depth=2);
+            // depth-aware dedup must keep the Depth=2 path alive so Depth=3 goal Assault succeeds within maxHorizon=3!
+            var depthOps = new GoapOperator[]
+            {
+                new(GoapActionKind.AcquireChassis, GoapFact.None, GoapFact.HasUpgradeChassis, GoapFact.HasUpgradeChassis, GoapFact.None, 0.1f),
+                new(GoapActionKind.AcquireModule, GoapFact.HasUpgradeChassis, GoapFact.HasTargetWeapons, GoapFact.HasTargetWeapons, GoapFact.None, 0.1f),
+                new(GoapActionKind.FlankTarget, GoapFact.HasTargetWeapons, GoapFact.HasFlankPosition, GoapFact.HasFlankPosition, GoapFact.HasUpgradeChassis | GoapFact.HasTargetWeapons, 0.1f),
+                new(GoapActionKind.SearchContact, GoapFact.None, GoapFact.HasContactLead, GoapFact.HasContactLead, GoapFact.None, 1.0f),
+                new(GoapActionKind.PeekForLos, GoapFact.HasContactLead, GoapFact.HasFlankPosition, GoapFact.HasFlankPosition, GoapFact.HasContactLead, 1.0f),
+                new(GoapActionKind.Assault, GoapFact.HasFlankPosition, GoapFact.None, GoapFact.EnemyNeutralized, GoapFact.None, 1.0f)
+            };
+
+            Span<GoapActionKind> goalPlan = stackalloc GoapActionKind[8];
+            int goalLen = GoapPlanner.Plan(
+                startState: GoapFact.None,
+                goalRequiredTrue: GoapFact.EnemyNeutralized,
+                depthOps,
+                maxHorizon: 3,
+                goalPlan);
+
+            Assert.Equal(3, goalLen);
+            Assert.Equal(GoapActionKind.SearchContact, goalPlan[0]);
+            Assert.Equal(GoapActionKind.PeekForLos, goalPlan[1]);
+            Assert.Equal(GoapActionKind.Assault, goalPlan[2]);
+        }
+
+        [Theory]
+        [InlineData("goap__flank_ambush")]
+        [InlineData("goap__salvage_scavenger")]
+        [InlineData("goap__thermal_brawler")]
+        public void GoapBrain_OverheatedOccluded_PlansVentInCoverBeforePeekForLos(string botId)
+        {
+            var goap = (GoapBrain)BotRegistry.Create(botId);
+            goap.Reset(matchSeed: 73, slotId: 0, squadId: 0, ArenaMapKind.Sion);
+
+            // Heat Autocannon past stall threshold so ThermalReady == false
+            var mounted = new[]
+            {
+                new BotMountedSlot("hp.weapon.siege_l", Catalog.Autocannon, 0f, 116f, 1f, true, -15f, 45f, 0x01)
+            };
+            var foes = new[]
+            {
+                new BotVisibleContender(
+                    SlotId: 1,
+                    SquadId: 1,
+                    Position: new Vector3(0f, 0f, 100f),
+                    AimPosition: new Vector3(0f, 1.5f, 100f),
+                    Velocity: Vector3.Zero,
+                    Yaw: MathF.PI,
+                    Chassis: Catalog.Hornet,
+                    CoreHpRatio: 1f,
+                    TotalArmorRatio: 1f,
+                    MaxThermalRatio: 0.92f)
+            };
+
+            var obs = new BotObservation
+            {
+                Self = CreateSelf(chassis: Catalog.Anvil, maxThermalRatio: 0.92f),
+                Mounted = mounted,
+                VisibleContenders = foes,
+                Match = CreateMatchContext(ArenaMapKind.Sion),
+                World = new StubWorldQuery
+                {
+                    LosPredicate = (_, _, _, _, _, _) => false
+                }
+            };
+
+            goap.Decide(in obs);
+            Assert.Equal(GoapActionKind.VentInCover, goap.CurrentPlannedAction);
+        }
+
         [Fact]
         public void BotSourceAuditor_PassesAllUpgradedArenaBotsSourceFiles()
         {
