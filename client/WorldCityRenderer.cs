@@ -18,42 +18,14 @@ public partial class WorldCityRenderer : Node3D
     public const float Lod1DistanceM = 450f;
     public const float CullDistanceM = 1550f;
     public const float ShadowDistanceM = 180f;
+    public const float Lod1PreloadDistanceM = Lod1DistanceM + 120f;
+    public const float Lod2PreloadDistanceM = CullDistanceM + 200f;
+    public const float ArticulationPreloadExtraM = 60f;
+    public const int MaxUploadsPerFrame = 2;
+    public const double MaxUploadBudgetMs = 2.0;
     private const float FrustumCullMinDistSq = 135f * 135f;
     private const float FrustumShadowMinDistSq = 64f * 64f;
     private const float FrustumRearConeCosSq = 0.22f * 0.22f;
-
-    private static readonly Dictionary<string, byte> MaterialNameToPaletteId = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["plinth_stone"] = 0,
-        ["fortress_stone"] = 1,
-        ["crepis_ochre"] = 2,
-        ["crepis_cream"] = 3,
-        ["crepis_venetian_red"] = 4,
-        ["crepis_sage"] = 5,
-        ["crepis_sand"] = 6,
-        ["concrete_aggregate"] = 7,
-        ["concrete_slab"] = 8,
-        ["corrugated_steel"] = 9,
-        ["stone_trim"] = 10,
-        ["window_dark_glass"] = 11,
-        ["shutter_green"] = 12,
-        ["shutter_red"] = 13,
-        ["shutter_brown"] = 14,
-        ["roof_terracotta"] = 15,
-        ["roof_lauzes"] = 16,
-        ["roof_industrial"] = 17,
-        ["interior_plaster"] = 18,
-        ["scorched_stone"] = 19,
-        ["galvanized_steel"] = 20,
-        ["emissive_lamp"] = 21,
-        ["stadium_turf"] = 22,
-        ["cable_stay_steel"] = 23,
-        ["bridge_asphalt"] = 24,
-        ["dry_stone_wall"] = 25,
-        ["sandstone_civic"] = 26,
-        ["swiss_accent_yellow"] = 27,
-        ["solar_panel"] = 28
-    };
 
     private sealed class CityTileEntry
     {
@@ -91,7 +63,10 @@ public partial class WorldCityRenderer : Node3D
     }
 
     private readonly List<CityTileEntry> _tiles = new(240);
+    private readonly Dictionary<int, CityTileEntry> _tileByIdx = new(256);
+    private readonly SionAsyncTileStageQueue _stageQueue = new();
     private readonly Godot.Collections.Array _reusableSurfaceArrays = CreateSurfaceArrayTemplate();
+    private long _stagingGeneration = 1;
     private Shader? _shader;
     private Shader? _intactShader;
 
@@ -119,6 +94,7 @@ public partial class WorldCityRenderer : Node3D
     private string? _builtForDir;
     private SionCityDestructionState? _boundDestruction;
 
+    public bool SynchronousStreaming { get; set; }
     public bool IsBuilt { get; private set; }
     public bool HasValereWallPbr => _valereAssets is not null;
     public bool HasBuildingPbr => _buildingPbrAssets is not null && !_buildingPbrAssets.IsFallback;
@@ -129,6 +105,17 @@ public partial class WorldCityRenderer : Node3D
     public int CulledTileCount { get; private set; }
     public int TileRebuilds { get; private set; }
     public double LastRebuildMs { get; private set; }
+    public int StagedUploadCount { get; private set; }
+    public int LastFrameUploadCount { get; private set; }
+    public double LastFrameUploadMs { get; private set; }
+    public double MaxSingleUploadMs { get; private set; }
+    public int PendingStageCount => _stageQueue.PendingCount + _stageQueue.ReadyCount;
+
+    public override void _ExitTree()
+    {
+        _stageQueue.Dispose();
+        base._ExitTree();
+    }
 
     private float ArticulationDistanceM => _qualityTier switch
     {
@@ -151,6 +138,10 @@ public partial class WorldCityRenderer : Node3D
         if (_lod2Material is not null)
         {
             ApplyQualityParams(_lod2Material);
+        }
+        if (tierChanged)
+        {
+            _stagingGeneration = _stageQueue.CancelAndBumpGeneration();
         }
         for (int i = 0; i < _tiles.Count; i++)
         {
@@ -194,6 +185,35 @@ public partial class WorldCityRenderer : Node3D
             return;
         }
         SyncInternal(sionMap, null, null, camPos);
+    }
+
+    public void FlushPendingTilesSync(MatchState state, Vector3 camPos)
+    {
+        if (state.MapKind != ArenaMapKind.Sion || state.SionMap is null || state.SionMap.CityCatalog is null)
+        {
+            Visible = false;
+            return;
+        }
+        FlushPendingTilesSync(state.SionMap, state.SionCity, state.Terrain, camPos);
+    }
+
+    public void FlushPendingTilesSync(SionMapData sionMap, SionCityDestructionState? destruction, TerrainField? terrain, Vector3 camPos)
+    {
+        if (sionMap.CityCatalog is null)
+        {
+            Visible = false;
+            return;
+        }
+        bool prev = SynchronousStreaming;
+        SynchronousStreaming = true;
+        try
+        {
+            SyncInternal(sionMap, destruction, terrain, camPos);
+        }
+        finally
+        {
+            SynchronousStreaming = prev;
+        }
     }
 
     public void SetDemContext(Texture? demTex, float demMinY, float demScaleSpan, float demGridRes, float mapSize)
@@ -338,6 +358,7 @@ public partial class WorldCityRenderer : Node3D
         if (!ReferenceEquals(_boundDestruction, destruction))
         {
             _boundDestruction = destruction;
+            _stagingGeneration = _stageQueue.CancelAndBumpGeneration();
             for (int i = 0; i < _tiles.Count; i++)
             {
                 var t = _tiles[i];
@@ -366,8 +387,37 @@ public partial class WorldCityRenderer : Node3D
         const float lod1Sq = Lod1DistanceM * Lod1DistanceM;
         const float cullSq = CullDistanceM * CullDistanceM;
         const float shadowSq = ShadowDistanceM * ShadowDistanceM;
+        const float lod1PreloadSq = Lod1PreloadDistanceM * Lod1PreloadDistanceM;
+        const float lod2PreloadSq = Lod2PreloadDistanceM * Lod2PreloadDistanceM;
         float artDist = ArticulationDistanceM;
         float artSq = artDist * artDist;
+        float artPreloadDist = artDist > 1f ? artDist + ArticulationPreloadExtraM : 0f;
+        float artPreloadSq = artPreloadDist * artPreloadDist;
+
+        var catalog = sionMap.CityCatalog!;
+        int maxUploads = SynchronousStreaming ? int.MaxValue : MaxUploadsPerFrame;
+        double uploadBudgetMs = SynchronousStreaming ? 0.0 : MaxUploadBudgetMs;
+        int uploadedThisFrame = _stageQueue.DrainBudgetedClosest(
+            maxUploads,
+            uploadBudgetMs,
+            res =>
+            {
+                if (_tileByIdx.TryGetValue(res.TileIdx, out var te))
+                {
+                    return DistanceSqXzToAabb(camPos.X, camPos.Z, te.BoundsMin, te.BoundsMax);
+                }
+                return float.PositiveInfinity;
+            },
+            res => CommitStagedResult(res, catalog, destruction),
+            out double uploadMs,
+            out double maxSingleMs);
+        LastFrameUploadCount = uploadedThisFrame;
+        LastFrameUploadMs = uploadMs;
+        StagedUploadCount += uploadedThisFrame;
+        if (maxSingleMs > MaxSingleUploadMs)
+        {
+            MaxSingleUploadMs = maxSingleMs;
+        }
 
         Vector2 camFwdXz = new(0f, 1f);
         bool useCamCone = false;
@@ -392,11 +442,29 @@ public partial class WorldCityRenderer : Node3D
         int artCount = 0;
         int culledCount = 0;
 
-        var catalog = sionMap.CityCatalog!;
         for (int i = 0; i < _tiles.Count; i++)
         {
             var t = _tiles[i];
             float d2 = DistanceSqXzToAabb(camPos.X, camPos.Z, t.BoundsMin, t.BoundsMax);
+            int curRenderVer = destruction is not null ? destruction.TileRenderVersions[t.TileIdx] : 0;
+
+            if (!SynchronousStreaming)
+            {
+                if (d2 <= lod2PreloadSq && t.Lod2Mesh is null)
+                {
+                    _stageQueue.EnqueueLod2(t.Tx, t.Tz, t.TileIdx, d2, t.Lod2Path);
+                }
+                if (d2 <= lod1PreloadSq && t.RcgaMesh is null)
+                {
+                    _stageQueue.EnqueueRcga(catalog, t.Tx, t.Tz, t.TileIdx, d2);
+                }
+                if (artDist > 1f && d2 <= artPreloadSq && curRenderVer == 0 &&
+                    (!t.HasArticulationBuilt || t.ArticulationQualityTier != _qualityTier))
+                {
+                    _stageQueue.EnqueueIntactArticulation(catalog, t.Tx, t.Tz, t.TileIdx, d2, _qualityTier);
+                }
+            }
+
             bool rearShadowCulled = false;
             bool rearCulled = false;
             if (useCamCone && d2 > FrustumShadowMinDistSq)
@@ -414,7 +482,7 @@ public partial class WorldCityRenderer : Node3D
                     }
                 }
             }
-            if (d2 > cullSq || (rearCulled && (destruction is null || t.BuiltRenderVer == destruction.TileRenderVersions[t.TileIdx])))
+            if (d2 > cullSq || (rearCulled && (destruction is null || t.BuiltRenderVer == curRenderVer)))
             {
                 if (t.Instance.Visible)
                 {
@@ -432,7 +500,6 @@ public partial class WorldCityRenderer : Node3D
                 continue;
             }
 
-            int curRenderVer = destruction is not null ? destruction.TileRenderVersions[t.TileIdx] : 0;
             int curDamageVer = destruction is not null ? destruction.TileDamageVersions[t.TileIdx] : 0;
 
             bool tileHasCollapse = destruction is not null &&
@@ -444,15 +511,68 @@ public partial class WorldCityRenderer : Node3D
             {
                 if (t.RcgaMesh is null)
                 {
-                    long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                    t.RcgaMesh = BuildInitialRcgaTileMesh(catalog, t, destruction, out bool hasCollapsed, out bool allCollapsed);
-                    t.HasCollapsedZones = hasCollapsed;
-                    t.AllCollapsed = allCollapsed;
-                    t.BuiltRenderVer = curRenderVer;
-                    if (curRenderVer > 0)
+                    if (SynchronousStreaming)
                     {
-                        TileRebuilds++;
-                        LastRebuildMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                        var stagedRcga = SionTileMeshStaging.BuildRcgaTile(catalog, t.Tx, t.Tz);
+                        t.RcgaMesh = UploadStagedRcgaTile(catalog, t, stagedRcga, destruction, out bool hasCollapsed, out bool allCollapsed);
+                        t.HasCollapsedZones = hasCollapsed;
+                        t.AllCollapsed = allCollapsed;
+                        t.BuiltRenderVer = curRenderVer;
+                        if (curRenderVer > 0)
+                        {
+                            TileRebuilds++;
+                            LastRebuildMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                        }
+                    }
+                    else
+                    {
+                        _stageQueue.EnqueueRcga(catalog, t.Tx, t.Tz, t.TileIdx, d2 * 0.25f);
+                        if (t.PatchInstance is not null && t.PatchInstance.Visible)
+                        {
+                            t.PatchInstance.Visible = false;
+                        }
+                        if (t.ArticulationInstance is not null && t.ArticulationInstance.Visible)
+                        {
+                            t.ArticulationInstance.Visible = false;
+                        }
+                        if (t.Lod2Mesh is not null && t.Lod2Mesh.GetSurfaceCount() > 0)
+                        {
+                            // Keep LOD2 visible while LOD1 stages off-thread (zero pop-to-void).
+                            if (!ReferenceEquals(t.Instance.Mesh, t.Lod2Mesh))
+                            {
+                                t.Instance.Mesh = t.Lod2Mesh;
+                            }
+                            if (t.UsingNearMaterial || !ReferenceEquals(t.Instance.MaterialOverride, _lod2Material))
+                            {
+                                t.Instance.MaterialOverride = _lod2Material;
+                                t.UsingNearMaterial = false;
+                            }
+                            if (!t.Instance.Visible)
+                            {
+                                t.Instance.Visible = true;
+                            }
+                            var lod2StandInShadow = (d2 <= shadowSq && !rearShadowCulled)
+                                ? GeometryInstance3D.ShadowCastingSetting.On
+                                : GeometryInstance3D.ShadowCastingSetting.Off;
+                            if (t.Instance.CastShadow != lod2StandInShadow)
+                            {
+                                t.Instance.CastShadow = lod2StandInShadow;
+                            }
+                            lod2Count++;
+                            continue;
+                        }
+
+                        if (t.Lod2Mesh is null)
+                        {
+                            _stageQueue.EnqueueLod2(t.Tx, t.Tz, t.TileIdx, d2 * 0.5f, t.Lod2Path);
+                        }
+                        if (t.Instance.Visible)
+                        {
+                            t.Instance.Visible = false;
+                        }
+                        culledCount++;
+                        continue;
                     }
                 }
                 else if (t.BuiltRenderVer != curRenderVer)
@@ -516,14 +636,28 @@ public partial class WorldCityRenderer : Node3D
                 {
                     if (!t.HasArticulationBuilt || t.ArticulationRenderVer != curRenderVer || t.ArticulationQualityTier != _qualityTier)
                     {
-                        BuildTileArticulationMesh(sionMap, catalog, t, destruction, terrain, includeMullions: _qualityTier >= 2);
-                        t.HasArticulationBuilt = true;
-                        t.ArticulationRenderVer = curRenderVer;
-                        t.ArticulationQualityTier = _qualityTier;
+                        if (SynchronousStreaming || curRenderVer > 0)
+                        {
+                            var stagedArt = SionTileMeshStaging.BuildArticulationTile(
+                                catalog, t.Tx, t.Tz, destruction, terrain,
+                                includeMullions: _qualityTier >= 2,
+                                renderVer: curRenderVer,
+                                qualityTier: _qualityTier);
+                            UploadStagedArticulationTile(t, stagedArt);
+                            t.HasArticulationBuilt = true;
+                            t.ArticulationRenderVer = curRenderVer;
+                            t.ArticulationQualityTier = _qualityTier;
+                        }
+                        else
+                        {
+                            _stageQueue.EnqueueIntactArticulation(catalog, t.Tx, t.Tz, t.TileIdx, d2 * 0.5f, _qualityTier);
+                        }
                     }
                     if (t.ArticulationInstance is not null)
                     {
-                        bool showArt = t.ArticulationMesh is not null && t.ArticulationMesh.GetSurfaceCount() > 0;
+                        bool showArt = t.HasArticulationBuilt &&
+                            t.ArticulationMesh is not null &&
+                            t.ArticulationMesh.GetSurfaceCount() > 0;
                         if (t.ArticulationInstance.Visible != showArt)
                         {
                             t.ArticulationInstance.Visible = showArt;
@@ -553,7 +687,24 @@ public partial class WorldCityRenderer : Node3D
                 {
                     t.ArticulationInstance.Visible = false;
                 }
-                t.Lod2Mesh ??= LoadMergedLod2Glb(t.Lod2Path);
+                if (t.Lod2Mesh is null)
+                {
+                    if (SynchronousStreaming)
+                    {
+                        var stagedLod2 = SionLod2GlbDecoder.DecodeFile(t.Lod2Path);
+                        t.Lod2Mesh = UploadStagedLod2Mesh(stagedLod2);
+                    }
+                    else
+                    {
+                        _stageQueue.EnqueueLod2(t.Tx, t.Tz, t.TileIdx, d2 * 0.25f, t.Lod2Path);
+                        if (t.Instance.Visible)
+                        {
+                            t.Instance.Visible = false;
+                        }
+                        culledCount++;
+                        continue;
+                    }
+                }
                 if (t.Lod2Mesh.GetSurfaceCount() == 0)
                 {
                     t.Instance.Visible = false;
@@ -674,18 +825,21 @@ public partial class WorldCityRenderer : Node3D
         };
         AddChild(mi);
 
-        _tiles.Add(new CityTileEntry
+        int tileIdx = tz * SionCityCatalog.TileGrid + tx;
+        var entry = new CityTileEntry
         {
             Tx = tx,
             Tz = tz,
-            TileIdx = tz * SionCityCatalog.TileGrid + tx,
+            TileIdx = tileIdx,
             CenterX = cx,
             CenterZ = cz,
             BoundsMin = bmin,
             BoundsMax = bmax,
             Lod2Path = lod2Path,
             Instance = mi
-        });
+        };
+        _tiles.Add(entry);
+        _tileByIdx[tileIdx] = entry;
     }
 
     private void UpdateTileDamageMaterial(SionCityCatalog catalog, CityTileEntry t, SionCityDestructionState destruction)
@@ -798,9 +952,95 @@ public partial class WorldCityRenderer : Node3D
         return 1;
     }
 
-    private ArrayMesh BuildInitialRcgaTileMesh(
+    private void CommitStagedResult(
+        SionTileStageResult res,
+        SionCityCatalog catalog,
+        SionCityDestructionState? destruction)
+    {
+        if (res.Generation != _stagingGeneration)
+        {
+            return;
+        }
+        if (res.Error is not null)
+        {
+            GD.PushWarning($"WorldCityRenderer: async stage failed for {res.Kind} ({res.Tx},{res.Tz}): {res.Error.Message}");
+            return;
+        }
+        if (!_tileByIdx.TryGetValue(res.TileIdx, out var entry))
+        {
+            return;
+        }
+
+        switch (res.Kind)
+        {
+            case SionTileStageKind.Lod2Glb:
+                if (entry.Lod2Mesh is null && res.Payload is StagedLod2Mesh stagedLod2)
+                {
+                    entry.Lod2Mesh = UploadStagedLod2Mesh(stagedLod2);
+                }
+                break;
+
+            case SionTileStageKind.Lod1Rcga:
+                if (entry.RcgaMesh is null && res.Payload is StagedRcgaTile stagedRcga)
+                {
+                    int curRenderVer = destruction is not null ? destruction.TileRenderVersions[entry.TileIdx] : 0;
+                    long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                    entry.RcgaMesh = UploadStagedRcgaTile(catalog, entry, stagedRcga, destruction, out bool hasCollapsed, out bool allCollapsed);
+                    entry.HasCollapsedZones = hasCollapsed;
+                    entry.AllCollapsed = allCollapsed;
+                    entry.BuiltRenderVer = curRenderVer;
+                    if (curRenderVer > 0)
+                    {
+                        TileRebuilds++;
+                        LastRebuildMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                    }
+                }
+                break;
+
+            case SionTileStageKind.IntactArticulation:
+                if (res.QualityTier == _qualityTier && res.Payload is StagedArticulationTile stagedArt)
+                {
+                    int curRenderVer = destruction is not null ? destruction.TileRenderVersions[entry.TileIdx] : 0;
+                    if (res.RenderVer == curRenderVer &&
+                        (!entry.HasArticulationBuilt || entry.ArticulationQualityTier != _qualityTier || entry.ArticulationRenderVer != curRenderVer))
+                    {
+                        UploadStagedArticulationTile(entry, stagedArt);
+                        entry.HasArticulationBuilt = true;
+                        entry.ArticulationRenderVer = curRenderVer;
+                        entry.ArticulationQualityTier = _qualityTier;
+                    }
+                }
+                break;
+        }
+    }
+
+    private ArrayMesh UploadStagedLod2Mesh(StagedLod2Mesh staged)
+    {
+        var outMesh = new ArrayMesh();
+        if (staged.IsEmpty)
+        {
+            return outMesh;
+        }
+
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Vertex] = MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(staged.Positions).ToArray();
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Normal] = MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(staged.Normals).ToArray();
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV] = MemoryMarshal.Cast<System.Numerics.Vector2, Vector2>(staged.Uvs).ToArray();
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Color] = MemoryMarshal.Cast<System.Numerics.Vector4, Color>(staged.ColorsRgba).ToArray();
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Index] = staged.CwIndices;
+
+        outMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, _reusableSurfaceArrays);
+        outMesh.SurfaceSetMaterial(0, _lod2Material);
+        for (int s = 0; s < _reusableSurfaceArrays.Count; s++)
+        {
+            _reusableSurfaceArrays[s] = default;
+        }
+        return outMesh;
+    }
+
+    private ArrayMesh UploadStagedRcgaTile(
         SionCityCatalog catalog,
         CityTileEntry entry,
+        StagedRcgaTile staged,
         SionCityDestructionState? destruction,
         out bool hasCollapsed,
         out bool allCollapsed)
@@ -808,36 +1048,19 @@ public partial class WorldCityRenderer : Node3D
         hasCollapsed = false;
         allCollapsed = true;
         var outMesh = new ArrayMesh();
-        if (!catalog.TryGetTileGeometry(entry.Tx, entry.Tz, out var tile) || tile is null)
+        if (staged.IsEmpty)
         {
             return outMesh;
         }
 
-        var unpacked = tile.GetOrBuildUnpackedRenderTile();
-        int vertCount = unpacked.Positions.Length;
-        int idxCount = unpacked.CwBldgRelativeIndices.Length;
-        if (vertCount == 0 || idxCount == 0)
-        {
-            return outMesh;
-        }
+        int vertCount = staged.Positions.Length;
+        int idxCount = staged.BaseIndices.Length;
 
-        var baseIndices = new int[idxCount];
-        tile.CopyFilteredRenderIndices(static _ => 0UL, baseIndices);
-
-        var positions = MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(unpacked.Positions).ToArray();
-        var norms = MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(unpacked.Normals).ToArray();
-        var uvs = MemoryMarshal.Cast<System.Numerics.Vector2, Vector2>(unpacked.Uvs).ToArray();
-        var colors = MemoryMarshal.Cast<System.Numerics.Vector4, Color>(unpacked.ColorsRgba).ToArray();
-        ConstructiveGeometryKernel.PackTileProceduralWindowChannels(
-            catalog, tile, unpacked, baseIndices,
-            MemoryMarshal.Cast<Vector2, System.Numerics.Vector2>(uvs),
-            MemoryMarshal.Cast<Color, System.Numerics.Vector4>(colors));
-
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.Vertex] = positions;
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.Normal] = norms;
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV] = uvs;
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.Color] = colors;
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.Index] = baseIndices;
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Vertex] = MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(staged.Positions).ToArray();
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Normal] = MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(staged.Normals).ToArray();
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV] = MemoryMarshal.Cast<System.Numerics.Vector2, Vector2>(staged.Uvs).ToArray();
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Color] = MemoryMarshal.Cast<System.Numerics.Vector4, Color>(staged.ColorsRgba).ToArray();
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Index] = staged.BaseIndices;
 
         outMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, _reusableSurfaceArrays);
         outMesh.SurfaceSetMaterial(0, _intactMaterial);
@@ -857,17 +1080,17 @@ public partial class WorldCityRenderer : Node3D
             var dst16 = MemoryMarshal.Cast<byte, ushort>(baseBytes.AsSpan());
             for (int k = 0; k < idxCount; k++)
             {
-                dst16[k] = (ushort)baseIndices[k];
+                dst16[k] = (ushort)staged.BaseIndices[k];
             }
         }
         else
         {
-            MemoryMarshal.Cast<int, byte>(baseIndices.AsSpan()).CopyTo(baseBytes.AsSpan());
+            MemoryMarshal.Cast<int, byte>(staged.BaseIndices.AsSpan()).CopyTo(baseBytes.AsSpan());
         }
 
         entry.BaseIndexBytes = baseBytes;
         entry.LiveIndexBytes = (byte[])baseBytes.Clone();
-        entry.AppliedCollapsedMasks = new ulong[tile.Buildings.Length];
+        entry.AppliedCollapsedMasks = new ulong[staged.BuildingCount];
         allCollapsed = false;
 
         if (destruction is not null)
@@ -877,6 +1100,47 @@ public partial class WorldCityRenderer : Node3D
         }
 
         return outMesh;
+    }
+
+    private void UploadStagedArticulationTile(CityTileEntry entry, StagedArticulationTile staged)
+    {
+        if (staged.IsEmpty)
+        {
+            ClearTileArticulationMesh(entry);
+            return;
+        }
+
+        entry.ArticulationMesh ??= new ArrayMesh();
+        entry.ArticulationMesh.ClearSurfaces();
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Vertex] = MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(staged.Positions).ToArray();
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Normal] = MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(staged.Normals).ToArray();
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV] = MemoryMarshal.Cast<System.Numerics.Vector2, Vector2>(staged.Uvs).ToArray();
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Color] = MemoryMarshal.Cast<System.Numerics.Vector4, Color>(staged.ColorsRgba).ToArray();
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Index] = staged.Indices;
+        entry.ArticulationMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, _reusableSurfaceArrays);
+        for (int s = 0; s < _reusableSurfaceArrays.Count; s++)
+        {
+            _reusableSurfaceArrays[s] = default;
+        }
+
+        if (entry.ArticulationInstance is null)
+        {
+            entry.ArticulationInstance = new MeshInstance3D
+            {
+                Name = $"CityTileArticulation_{entry.Tx}_{entry.Tz}",
+                Mesh = entry.ArticulationMesh,
+                MaterialOverride = entry.Instance.MaterialOverride,
+                CastShadow = entry.Instance.CastShadow,
+                Visible = false
+            };
+            AddChild(entry.ArticulationInstance);
+        }
+        else
+        {
+            entry.ArticulationInstance.Mesh = entry.ArticulationMesh;
+            entry.ArticulationInstance.MaterialOverride = entry.Instance.MaterialOverride;
+            entry.ArticulationInstance.CastShadow = entry.Instance.CastShadow;
+        }
     }
 
     private void UpdateRcgaTileCollapseIndices(
@@ -1572,145 +1836,6 @@ public partial class WorldCityRenderer : Node3D
         }
     }
 
-    private ArrayMesh LoadMergedLod2Glb(string glbPath)
-    {
-        var outMesh = new ArrayMesh();
-        if (!File.Exists(glbPath))
-        {
-            return outMesh;
-        }
-
-        var doc = new GltfDocument();
-        var state = new GltfState();
-        if (doc.AppendFromFile(glbPath, state) != Error.Ok)
-        {
-            return outMesh;
-        }
-
-        Node? root = doc.GenerateScene(state);
-        if (root is null)
-        {
-            return outMesh;
-        }
-
-        try
-        {
-            var pos = new List<Vector3>(1024);
-            var norm = new List<Vector3>(1024);
-            var uvs = new List<Vector2>(1024);
-            var cols = new List<Color>(1024);
-            var idx = new List<int>(2048);
-
-            CollectLod2Meshes(root, Transform3D.Identity, pos, norm, uvs, cols, idx);
-            if (pos.Count > 0 && idx.Count > 0)
-            {
-                var arrays = new Godot.Collections.Array();
-                arrays.Resize((int)Mesh.ArrayType.Max);
-                arrays[(int)Mesh.ArrayType.Vertex] = pos.ToArray();
-                arrays[(int)Mesh.ArrayType.Normal] = norm.ToArray();
-                arrays[(int)Mesh.ArrayType.TexUV] = uvs.ToArray();
-                arrays[(int)Mesh.ArrayType.Color] = cols.ToArray();
-                arrays[(int)Mesh.ArrayType.Index] = idx.ToArray();
-
-                outMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
-                outMesh.SurfaceSetMaterial(0, _lod2Material);
-            }
-            return outMesh;
-        }
-        finally
-        {
-            root.Free();
-        }
-    }
-
-    private static void CollectLod2Meshes(
-        Node node,
-        Transform3D parentXf,
-        List<Vector3> outPos,
-        List<Vector3> outNorm,
-        List<Vector2> outUv,
-        List<Color> outCol,
-        List<int> outIdx)
-    {
-        Transform3D xf = node is Node3D n3 ? parentXf * n3.Transform : parentXf;
-        if (node is MeshInstance3D mi && mi.Mesh is not null)
-        {
-            Basis normalBasis = xf.Basis.Inverse().Transposed();
-            int surfCount = mi.Mesh.GetSurfaceCount();
-            for (int s = 0; s < surfCount; s++)
-            {
-                var arr = mi.Mesh.SurfaceGetArrays(s);
-                if (arr.Count <= (int)Mesh.ArrayType.Vertex)
-                {
-                    continue;
-                }
-                Vector3[] posArr = arr[(int)Mesh.ArrayType.Vertex].AsVector3Array();
-                if (posArr.Length == 0)
-                {
-                    continue;
-                }
-                Vector3[]? normArr = arr.Count > (int)Mesh.ArrayType.Normal && arr[(int)Mesh.ArrayType.Normal].VariantType == Variant.Type.PackedVector3Array
-                    ? arr[(int)Mesh.ArrayType.Normal].AsVector3Array()
-                    : null;
-                int[]? idxArr = arr.Count > (int)Mesh.ArrayType.Index && arr[(int)Mesh.ArrayType.Index].VariantType == Variant.Type.PackedInt32Array
-                    ? arr[(int)Mesh.ArrayType.Index].AsInt32Array()
-                    : null;
-
-                byte palId = ResolveLod2PaletteId(mi.Mesh.SurfaceGetMaterial(s));
-                var lod2Style = palId switch
-                {
-                    9 or 20 or 23 => ConstructiveFacadeStyle.IndustrialSteel,
-                    7 or 8 => ConstructiveFacadeStyle.VissigenConcrete,
-                    0 or 1 or 10 or 19 or 25 or 26 => ConstructiveFacadeStyle.HeritageOldTown,
-                    _ => ConstructiveFacadeStyle.SwissCrepis,
-                };
-                Color vCol = new(0f, ConstructiveKitCatalog.PackPaletteColorG(palId, hasWindows: false, lod2Style), 0.86f, 0f);
-                int baseV = outPos.Count;
-
-                for (int v = 0; v < posArr.Length; v++)
-                {
-                    outPos.Add(xf * posArr[v]);
-                    Vector3 n = normArr is not null && v < normArr.Length
-                        ? (normalBasis * normArr[v]).Normalized()
-                        : Vector3.Up;
-                    outNorm.Add(n);
-                    outUv.Add(Vector2.Zero);
-                    outCol.Add(vCol);
-                }
-
-                if (idxArr is not null && idxArr.Length > 0)
-                {
-                    for (int k = 0; k < idxArr.Length; k++)
-                    {
-                        outIdx.Add(baseV + idxArr[k]);
-                    }
-                }
-                else
-                {
-                    for (int k = 0; k < posArr.Length; k++)
-                    {
-                        outIdx.Add(baseV + k);
-                    }
-                }
-            }
-        }
-
-        for (int i = 0; i < node.GetChildCount(); i++)
-        {
-            CollectLod2Meshes(node.GetChild(i), xf, outPos, outNorm, outUv, outCol, outIdx);
-        }
-    }
-
-    private static byte ResolveLod2PaletteId(Material? mat)
-    {
-        if (mat is not null && !string.IsNullOrWhiteSpace(mat.ResourceName) &&
-            MaterialNameToPaletteId.TryGetValue(mat.ResourceName, out byte id))
-        {
-            return id;
-        }
-        return 6; // PAL_CREPIS_SAND fallback
-    }
-
     private static float DistanceSqXzToAabb(float x, float z, Vector3 min, Vector3 max)
     {
         float dx = x < min.X ? min.X - x : (x > max.X ? x - max.X : 0f);
@@ -1720,6 +1845,7 @@ public partial class WorldCityRenderer : Node3D
 
     private void ClearBuilt()
     {
+        _stagingGeneration = _stageQueue.CancelAndBumpGeneration();
         for (int i = 0; i < _tiles.Count; i++)
         {
             var t = _tiles[i];
@@ -1737,451 +1863,14 @@ public partial class WorldCityRenderer : Node3D
             }
         }
         _tiles.Clear();
+        _tileByIdx.Clear();
         IsBuilt = false;
         ActiveLod1TileCount = 0;
         ActiveLod2TileCount = 0;
         ActiveArticulationTileCount = 0;
         CulledTileCount = 0;
-    }
-
-    /// <summary>
-    /// Cut 19b-1: Runtime close-LOD 3D Facade Articulation (projecting stone sills, lintels,
-    /// jamb reveals, story stringcourse belts, plinth water-table caps, and Ultra mullions/transoms).
-    /// Derived 1:1 from <see cref="ConstructiveGeometryKernel.GetWindowAperturesForSegment"/>
-    /// with zero disk bytes, zero Box3D bodies, and strict breach/collapse cell culling.
-    /// </summary>
-    private void BuildTileArticulationMesh(
-        SionMapData sionMap,
-        SionCityCatalog catalog,
-        CityTileEntry entry,
-        SionCityDestructionState? destruction,
-        TerrainField? terrain,
-        bool includeMullions)
-    {
-        if (!catalog.TryGetTileGeometry(entry.Tx, entry.Tz, out var tile) || tile is null)
-        {
-            ClearTileArticulationMesh(entry);
-            return;
-        }
-
-        var pos = new List<Vector3>(2048);
-        var norm = new List<Vector3>(2048);
-        var uv = new List<Vector2>(2048);
-        var col = new List<Color>(2048);
-        var idx = new List<int>(4096);
-        var apertures = new WindowApertureSpec[256];
-        Span<BalconySpanSpec> balcSpans = stackalloc BalconySpanSpec[2];
-
-        for (int bi = 0; bi < tile.Buildings.Length; bi++)
-        {
-            ref readonly var bh = ref tile.Buildings[bi];
-            ushort buildingId = bh.BuildingId;
-            var bm = catalog.Buildings[buildingId];
-            if (!ConstructiveGeometryKernel.SupportsProceduralWindowsBuilding(bm.MicroZone, bm.ArchStyle))
-            {
-                continue;
-            }
-
-            ulong collapsedMask = destruction is not null ? destruction.GetCollapsedMask(buildingId) : 0UL;
-            var zones = catalog.GetZonesForBuilding(buildingId);
-            var topo = catalog.GetConstructiveTopology(buildingId);
-            bool bldgHasDecomp = destruction is not null && destruction.HasBuildingDecomposedCells(buildingId);
-            float slotA = Math.Clamp((int)bh.LocalSlot, 0, 63) / 255f;
-
-            // Compute building wall vertical envelope and intact pitched-roof presence once for balcony/eave routing
-            float bldgMinWallY = float.PositiveInfinity;
-            float bldgMaxWallY = float.NegativeInfinity;
-            for (int zi = 0; zi < bh.ZoneCount && zi < zones.Length; zi++)
-            {
-                ref readonly var zc = ref zones[zi];
-                if (zc.Kind == CgaZoneKind.WallBay)
-                {
-                    if (zc.BoundsMin.Y < bldgMinWallY) bldgMinWallY = zc.BoundsMin.Y;
-                    if (zc.BoundsMax.Y > bldgMaxWallY) bldgMaxWallY = zc.BoundsMax.Y;
-                }
-            }
-            bool bldgHasPitchedRoof = ConstructiveGeometryKernel.HasIntactPitchedRoof(zones, bh.ZoneCount, collapsedMask);
-            bool bldgIsMultiStory = float.IsFinite(bldgMinWallY) && float.IsFinite(bldgMaxWallY) && (bldgMaxWallY - bldgMinWallY) >= 5.5f;
-
-            for (int z = 0; z < bh.ZoneCount && z < zones.Length; z++)
-            {
-                if ((collapsedMask & (1UL << z)) != 0UL)
-                {
-                    continue;
-                }
-                ref readonly var zm = ref zones[z];
-                if (!catalog.SupportsZoneProceduralWindows(buildingId, (byte)z, in zm))
-                {
-                    continue;
-                }
-                if (!catalog.TryGetConstructiveZoneData(buildingId, z, out var zData) || zData.Segments.Length == 0)
-                {
-                    continue;
-                }
-
-                byte zonePal = catalog.TryResolveZoneWallPaletteId(buildingId, (byte)z, out byte resolvedPal)
-                    ? resolvedPal
-                    : (zm.MaterialClass == CgaMaterialClass.Concrete ? (byte)7 : (byte)3);
-                var facadeStyle = ConstructiveKitCatalog.ClassifyFacadeStyle(bm.MicroZone, zm.MaterialClass, zonePal);
-                if (facadeStyle == ConstructiveFacadeStyle.IndustrialSteel)
-                {
-                    continue;
-                }
-
-                float zoneR = Math.Clamp(z, 0, 63) / 255f;
-                float heritageStoneG = ConstructiveKitCatalog.PackPaletteColorG(10, false, ConstructiveFacadeStyle.HeritageOldTown);
-                float crepisSillG = ConstructiveKitCatalog.PackPaletteColorG(18, false, ConstructiveFacadeStyle.SwissCrepis);
-                float concSlabG = ConstructiveKitCatalog.PackPaletteColorG(7, false, ConstructiveFacadeStyle.VissigenConcrete);
-                float darkTrimG = ConstructiveKitCatalog.PackPaletteColorG(8, false, ConstructiveFacadeStyle.VissigenConcrete);
-                float railSteelG = ConstructiveKitCatalog.PackPaletteColorG(9, false, ConstructiveFacadeStyle.IndustrialSteel);
-                float woodMullionG = ConstructiveKitCatalog.PackPaletteColorG(14, false, ConstructiveFacadeStyle.HeritageOldTown);
-
-                var sillCol = new Color(zoneR, heritageStoneG, 0.92f, slotA);
-                var lintelCol = new Color(zoneR, heritageStoneG, 0.90f, slotA);
-                var jambCol = new Color(zoneR, heritageStoneG, 0.85f, slotA);
-                var beltCol = new Color(zoneR, heritageStoneG, 0.88f, slotA);
-                var plinthCol = new Color(zoneR, heritageStoneG, 0.82f, slotA);
-                var mullionCol = new Color(zoneR, woodMullionG, 0.88f, slotA);
-
-                var crepisSillCol = new Color(zoneR, crepisSillG, 0.96f, slotA);
-                var crepisPlinthLipCol = new Color(zoneR, concSlabG, 0.86f, slotA);
-                var balconySlabCol = new Color(zoneR, concSlabG, 0.92f, slotA);
-                var balconyRailCol = new Color(zoneR, railSteelG, 0.72f, slotA);
-                var eaveSoffitCol = new Color(zoneR, crepisSillG, 0.88f, slotA);
-                var eaveFasciaCol = new Color(zoneR, darkTrimG, 0.82f, slotA);
-                var modernSillCol = new Color(zoneR, darkTrimG, 0.86f, slotA);
-
-                bool zoneDecomp = bldgHasDecomp && destruction!.HasZoneDecomposedCells(buildingId, (byte)z);
-                for (int si = 0; si < zData.Segments.Length; si++)
-                {
-                    WallBaySegment seg = zData.Segments[si];
-                    float segVisYBot = catalog.GetSegmentVisYBot(in seg, terrain);
-                    float spanU = seg.UMax - seg.UMin;
-                    float spanY = seg.YTop - segVisYBot;
-                    if (spanU < 1.6f || spanY < SegmentCellGrid.MinProceduralWindowBayHeightM)
-                    {
-                        continue;
-                    }
-
-                    var prof = catalog.ConstructiveProfiles[zData.ProfileIndices[si]];
-                    bool hasWinOvr = topo.TryGetWinOverride((byte)z, (byte)si, out var winOvr);
-                    if (!hasWinOvr && prof.ProcWinCols == 0)
-                    {
-                        continue;
-                    }
-
-                    bool segDecomp = zoneDecomp && destruction!.HasSegmentDecomposedCells(buildingId, (byte)z, (byte)si);
-                    var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr, segVisYBot, allowProceduralWindows: true);
-                    float bldgTerrainY = segVisYBot - 0.75f;
-
-                    bool IsSpanIntact(float u0, float u1, float y0, float y1)
-                    {
-                        if (!segDecomp)
-                        {
-                            return true;
-                        }
-                        if (u0 < seg.UMin + ConstructiveKitCatalog.CornerQuoinSpanM &&
-                            zData.HasAnyActiveQuoinMin(si, destruction!, buildingId, y0, y1))
-                        {
-                            return false;
-                        }
-                        if (u1 > seg.UMax - ConstructiveKitCatalog.CornerQuoinSpanM &&
-                            zData.HasAnyActiveQuoinMax(si, destruction!, buildingId, y0, y1))
-                        {
-                            return false;
-                        }
-                        short cuMin = grid.UToCell(u0 + 0.01f);
-                        short cuMax = grid.UToCell(u1 - 0.01f);
-                        short cvMin = grid.YToCell(y0 + 0.01f);
-                        short cvMax = grid.YToCell(y1 - 0.01f);
-                        for (short cv = cvMin; cv <= cvMax; cv++)
-                        {
-                            for (short cu = cuMin; cu <= cuMax; cu++)
-                            {
-                                if (IsCellDecomposed(destruction!, buildingId, (byte)z, (byte)si, cu, cv))
-                                {
-                                    return false;
-                                }
-                            }
-                        }
-                        return true;
-                    }
-
-                    bool IsStructuralSpanIntact(float u0, float u1, float y0, float y1)
-                    {
-                        if (!segDecomp)
-                        {
-                            return true;
-                        }
-                        if (u0 < seg.UMin + ConstructiveKitCatalog.CornerQuoinSpanM &&
-                            zData.HasAnyActiveQuoinMin(si, destruction!, buildingId, y0, y1))
-                        {
-                            return false;
-                        }
-                        if (u1 > seg.UMax - ConstructiveKitCatalog.CornerQuoinSpanM &&
-                            zData.HasAnyActiveQuoinMax(si, destruction!, buildingId, y0, y1))
-                        {
-                            return false;
-                        }
-                        short cuMin = grid.UToCell(u0 + 0.01f);
-                        short cuMax = grid.UToCell(u1 - 0.01f);
-                        short cvMin = grid.YToCell(y0 + 0.01f);
-                        short cvMax = grid.YToCell(y1 - 0.01f);
-                        for (short cv = cvMin; cv <= cvMax; cv++)
-                        {
-                            for (short cu = cuMin; cu <= cuMax; cu++)
-                            {
-                                if (ConstructiveGeometryKernel.IsCellStructurallyBreached(destruction!, buildingId, (byte)z, (byte)si, cu, cv))
-                                {
-                                    return false;
-                                }
-                            }
-                        }
-                        return true;
-                    }
-
-                    void EmitHorizontalBand(float uStart, float uEnd, float y0, float y1, float d0, float d1, Color bandCol, bool structuralOnly = false)
-                    {
-                        if (!segDecomp)
-                        {
-                            AddArticulationBox(in seg, uStart, uEnd, y0, y1, d0, d1, bandCol, pos, norm, uv, col, idx);
-                            return;
-                        }
-                        grid.GetCellRange(in seg, out short minCu, out short maxCu, out _, out _);
-                        for (short cu = minCu; cu <= maxCu; cu++)
-                        {
-                            grid.GetCellBoundsU(cu, out float cu0, out float cu1);
-                            float s0 = MathF.Max(uStart, cu0);
-                            float s1 = MathF.Min(uEnd, cu1);
-                            bool intact = structuralOnly
-                                ? IsStructuralSpanIntact(s0, s1, y0, y1)
-                                : IsSpanIntact(s0, s1, y0, y1);
-                            if (s1 - s0 >= 0.15f && intact)
-                            {
-                                AddArticulationBox(in seg, s0, s1, y0, y1, d0, d1, bandCol, pos, norm, uv, col, idx);
-                            }
-                        }
-                    }
-
-                    int nStories = SegmentCellGrid.ComputeProceduralStoryCount(spanY);
-                    int neededAp = Math.Max(256, prof.ProcWinCols * nStories);
-                    if (apertures.Length < neededAp)
-                    {
-                        apertures = new WindowApertureSpec[neededAp];
-                    }
-
-                    // 1. Projecting Window Trim routed by ConstructiveFacadeStyle
-                    int nWin = ConstructiveGeometryKernel.GetWindowAperturesForSegment(
-                        in seg, in prof, hasWinOvr, in winOvr, apertures, bldgTerrainY, segVisYBot, allowProceduralWindows: true);
-                    for (int wi = 0; wi < nWin; wi++)
-                    {
-                        ref readonly var ap = ref apertures[wi];
-                        float wu0 = ap.U0;
-                        float wu1 = ap.U1;
-                        float wv0 = ap.Y0;
-                        float wv1 = ap.Y1;
-                        float sillY0 = ap.SillY0;
-                        float lintelY1 = ap.LintelY1;
-
-                        float trimU0 = MathF.Max(seg.UMin + 0.02f, wu0 - 0.08f);
-                        float trimU1 = MathF.Min(seg.UMax - 0.02f, wu1 + 0.08f);
-                        if (!IsSpanIntact(trimU0, trimU1, sillY0, lintelY1))
-                        {
-                            continue;
-                        }
-
-                        if (facadeStyle == ConstructiveFacadeStyle.HeritageOldTown)
-                        {
-                            // Heritage Old Town: full stone sills, moulded lintels, jamb reveals, and Ultra mullions
-                            if (wv0 - sillY0 >= 0.04f && (wv0 - bldgTerrainY) >= 0.92f)
-                            {
-                                float sU0 = MathF.Max(seg.UMin + 0.02f, wu0 - 0.07f);
-                                float sU1 = MathF.Min(seg.UMax - 0.02f, wu1 + 0.07f);
-                                AddArticulationBox(in seg, sU0, sU1, sillY0, wv0, -0.015f, 0.095f, sillCol, pos, norm, uv, col, idx);
-                            }
-
-                            if (lintelY1 - wv1 >= 0.04f)
-                            {
-                                AddArticulationBox(in seg, trimU0, trimU1, wv1, lintelY1, -0.015f, 0.075f, lintelCol, pos, norm, uv, col, idx);
-                            }
-
-                            float visWv0 = MathF.Max(wv0, segVisYBot);
-                            if (wv1 - visWv0 >= 0.20f)
-                            {
-                                float lj0 = MathF.Max(seg.UMin + 0.02f, wu0 - 0.075f);
-                                if (wu0 - lj0 >= 0.025f)
-                                {
-                                    AddArticulationBox(in seg, lj0, wu0, visWv0, wv1, -0.015f, 0.055f, jambCol, pos, norm, uv, col, idx);
-                                }
-                                float rj1 = MathF.Min(seg.UMax - 0.02f, wu1 + 0.075f);
-                                if (rj1 - wu1 >= 0.025f)
-                                {
-                                    AddArticulationBox(in seg, wu1, rj1, visWv0, wv1, -0.015f, 0.055f, jambCol, pos, norm, uv, col, idx);
-                                }
-
-                                if (includeMullions && (wu1 - wu0) >= 0.55f && (wv1 - visWv0) >= 0.55f)
-                                {
-                                    float uMid = 0.5f * (wu0 + wu1);
-                                    AddArticulationBox(in seg, uMid - 0.02f, uMid + 0.02f, visWv0, wv1, -0.01f, 0.025f, mullionCol, pos, norm, uv, col, idx);
-                                    float yTransom = wv0 + 0.66f * (wv1 - wv0);
-                                    if (yTransom > visWv0 + 0.12f && yTransom < wv1 - 0.08f)
-                                    {
-                                        AddArticulationBox(in seg, wu0, wu1, yTransom - 0.02f, yTransom + 0.02f, -0.01f, 0.025f, mullionCol, pos, norm, uv, col, idx);
-                                    }
-                                }
-                            }
-                        }
-                        else if (facadeStyle == ConstructiveFacadeStyle.SwissCrepis)
-                        {
-                            // 13 Rue des Rochers SwissCrepis: slim pale limestone sill ONLY (NO heavy stone lintels/jambs!)
-                            float slimSillY0 = MathF.Max(segVisYBot + 0.02f, wv0 - 0.065f);
-                            if (wv0 - slimSillY0 >= 0.03f)
-                            {
-                                float sU0 = MathF.Max(seg.UMin + 0.02f, wu0 - 0.035f);
-                                float sU1 = MathF.Min(seg.UMax - 0.02f, wu1 + 0.035f);
-                                AddArticulationBox(in seg, sU0, sU1, slimSillY0, wv0, -0.012f, 0.065f, crepisSillCol, pos, norm, uv, col, idx);
-                            }
-                        }
-                        else if (facadeStyle == ConstructiveFacadeStyle.VissigenConcrete)
-                        {
-                            // VissigenConcrete: slim dark anodized concrete/metal sill ONLY (NO medieval stone surrounds!)
-                            float slimSillY0 = MathF.Max(segVisYBot + 0.02f, wv0 - 0.055f);
-                            if (wv0 - slimSillY0 >= 0.03f)
-                            {
-                                float sU0 = MathF.Max(seg.UMin + 0.02f, wu0 - 0.025f);
-                                float sU1 = MathF.Min(seg.UMax - 0.02f, wu1 + 0.025f);
-                                AddArticulationBox(in seg, sU0, sU1, slimSillY0, wv0, -0.012f, 0.055f, modernSillCol, pos, norm, uv, col, idx);
-                            }
-                        }
-                    }
-
-                    // 2. Style-specific facade articulation:
-                    //    - HeritageOldTown: horizontal stone stringcourse belts + ground plinth cap
-                    //    - SwissCrepis: cantilevered concrete balcony loggias on upper floors + overhanging roof eaves + subtle plinth lip
-                    if (facadeStyle == ConstructiveFacadeStyle.HeritageOldTown && spanU >= 2.0f)
-                    {
-                        float beltU0 = seg.UMin + 0.02f;
-                        float beltU1 = seg.UMax - 0.02f;
-                        float effStoryH = spanY / nStories;
-                        for (int sv = 1; sv < nStories; sv++)
-                        {
-                            float sy0 = segVisYBot + sv * effStoryH;
-                            float sy1 = sy0 + 0.12f;
-                            if (sy0 > bldgTerrainY + 1.25f && sy1 < seg.YTop - 0.25f)
-                            {
-                                EmitHorizontalBand(beltU0, beltU1, sy0, sy1, -0.015f, 0.070f, beltCol);
-                            }
-                        }
-
-                        // Ground plinth water-table cap cleanly below row-0 windows at segVisYBot
-                        float plY1 = segVisYBot;
-                        float plY0 = segVisYBot - 0.12f;
-                        if (plY0 >= seg.YBot + 0.02f && plY1 <= seg.YTop - 0.35f)
-                        {
-                            EmitHorizontalBand(beltU0, beltU1, plY0, plY1, -0.015f, 0.085f, plinthCol);
-                        }
-                    }
-                    else if (facadeStyle == ConstructiveFacadeStyle.SwissCrepis)
-                    {
-                        // 2a. Clean ground plinth water-table lip strictly below segVisYBot (never overlaps ground windows)
-                        if (spanU >= 2.0f && segVisYBot >= seg.YBot + 0.08f && segVisYBot <= seg.YTop - 0.35f)
-                        {
-                            EmitHorizontalBand(seg.UMin + 0.02f, seg.UMax - 0.02f, segVisYBot - 0.07f, segVisYBot, -0.010f, 0.042f, crepisPlinthLipCol);
-                        }
-
-                        // 2b. Cantilevered concrete balcony loggias with dark vertical metal pickets (13 Rue des Rochers)
-                        int balcCount = ConstructiveGeometryKernel.ComputeSwissCrepisBalconySpans(
-                            catalog, buildingId, in seg, in prof, hasWinOvr, bldgIsMultiStory, bldgMinWallY, segVisYBot, balcSpans, terrain);
-                        for (int bk = 0; bk < balcCount; bk++)
-                        {
-                            ref readonly var bs = ref balcSpans[bk];
-                            float bU0 = bs.U0;
-                            float bU1 = bs.U1;
-                            float slabY0 = bs.SlabY0;
-                            float slabY1 = bs.SlabY1;
-                            float railTopY1 = bs.RailTopY1;
-                            if (!IsStructuralSpanIntact(bU0, bU1, slabY0, railTopY1))
-                            {
-                                continue;
-                            }
-
-                            float balcW = bU1 - bU0;
-                            const float balcDepth = ConstructiveGeometryKernel.BalconyDepthM;
-                            // Cantilevered concrete slab (0.14m thick x 1.05m deep)
-                            AddArticulationBox(in seg, bU0, bU1, slabY0, slabY1, -0.02f, balcDepth, balconySlabCol, pos, norm, uv, col, idx);
-                            // Front top handrail & lower rail bar
-                            AddArticulationBox(in seg, bU0, bU1, railTopY1 - 0.055f, railTopY1, balcDepth - 0.06f, balcDepth, balconyRailCol, pos, norm, uv, col, idx);
-                            AddArticulationBox(in seg, bU0, bU1, slabY1 + 0.05f, slabY1 + 0.09f, balcDepth - 0.05f, balcDepth - 0.01f, balconyRailCol, pos, norm, uv, col, idx);
-                            // Left & right return handrails + bottom bars
-                            AddArticulationBox(in seg, bU0, bU0 + 0.045f, railTopY1 - 0.055f, railTopY1, 0.0f, balcDepth, balconyRailCol, pos, norm, uv, col, idx);
-                            AddArticulationBox(in seg, bU1 - 0.045f, bU1, railTopY1 - 0.055f, railTopY1, 0.0f, balcDepth, balconyRailCol, pos, norm, uv, col, idx);
-                            AddArticulationBox(in seg, bU0, bU0 + 0.040f, slabY1 + 0.05f, slabY1 + 0.09f, 0.0f, balcDepth, balconyRailCol, pos, norm, uv, col, idx);
-                            AddArticulationBox(in seg, bU1 - 0.040f, bU1, slabY1 + 0.05f, slabY1 + 0.09f, 0.0f, balcDepth, balconyRailCol, pos, norm, uv, col, idx);
-                            // Corner posts + side return pickets
-                            AddArticulationBox(in seg, bU0, bU0 + 0.045f, slabY1, railTopY1, balcDepth - 0.055f, balcDepth, balconyRailCol, pos, norm, uv, col, idx);
-                            AddArticulationBox(in seg, bU1 - 0.045f, bU1, slabY1, railTopY1, balcDepth - 0.055f, balcDepth, balconyRailCol, pos, norm, uv, col, idx);
-                            AddArticulationBox(in seg, bU0, bU0 + 0.032f, slabY1 + 0.05f, railTopY1 - 0.05f, 0.48f, 0.52f, balconyRailCol, pos, norm, uv, col, idx);
-                            AddArticulationBox(in seg, bU1 - 0.032f, bU1, slabY1 + 0.05f, railTopY1 - 0.05f, 0.48f, 0.52f, balconyRailCol, pos, norm, uv, col, idx);
-                            // Slender vertical metal front pickets (~0.45m pitch)
-                            int nPickets = Math.Clamp((int)MathF.Round(balcW / 0.45f) - 1, 3, 18);
-                            float picketStep = balcW / (nPickets + 1);
-                            for (int pk = 1; pk <= nPickets; pk++)
-                            {
-                                float pu = bU0 + pk * picketStep;
-                                AddArticulationBox(in seg, pu - 0.016f, pu + 0.016f, slabY1 + 0.05f, railTopY1 - 0.05f, balcDepth - 0.045f, balcDepth - 0.015f, balconyRailCol, pos, norm, uv, col, idx);
-                            }
-                        }
-
-                        // 2c. ~0.55m overhanging roof eaves on top-floor intact pitched-roof SwissCrepis walls (13 Rue des Rochers)
-                        if (ConstructiveGeometryKernel.CanEmitSwissCrepisRoofEave(catalog, buildingId, in seg, bldgHasPitchedRoof, bldgMaxWallY))
-                        {
-                            float eU0 = seg.UMin - 0.08f;
-                            float eU1 = seg.UMax + 0.08f;
-                            EmitHorizontalBand(eU0, eU1, seg.YTop - 0.13f, seg.YTop + 0.04f, -0.02f, 0.55f, eaveSoffitCol, structuralOnly: true);
-                            EmitHorizontalBand(eU0, eU1, seg.YTop - 0.11f, seg.YTop + 0.05f, 0.52f, 0.58f, eaveFasciaCol, structuralOnly: true);
-                        }
-                    }
-                }
-            }
-        }
-
-        if (pos.Count == 0 || idx.Count == 0)
-        {
-            ClearTileArticulationMesh(entry);
-            return;
-        }
-
-        entry.ArticulationMesh ??= new ArrayMesh();
-        entry.ArticulationMesh.ClearSurfaces();
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.Vertex] = pos.ToArray();
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.Normal] = norm.ToArray();
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV] = uv.ToArray();
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.Color] = col.ToArray();
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.Index] = idx.ToArray();
-        entry.ArticulationMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, _reusableSurfaceArrays);
-        for (int s = 0; s < _reusableSurfaceArrays.Count; s++)
-        {
-            _reusableSurfaceArrays[s] = default;
-        }
-
-        if (entry.ArticulationInstance is null)
-        {
-            entry.ArticulationInstance = new MeshInstance3D
-            {
-                Name = $"CityTileArticulation_{entry.Tx}_{entry.Tz}",
-                Mesh = entry.ArticulationMesh,
-                MaterialOverride = entry.Instance.MaterialOverride,
-                CastShadow = entry.Instance.CastShadow,
-                Visible = true
-            };
-            AddChild(entry.ArticulationInstance);
-        }
-        else
-        {
-            entry.ArticulationInstance.Mesh = entry.ArticulationMesh;
-            entry.ArticulationInstance.MaterialOverride = entry.Instance.MaterialOverride;
-            entry.ArticulationInstance.CastShadow = entry.Instance.CastShadow;
-        }
+        LastFrameUploadCount = 0;
+        LastFrameUploadMs = 0.0;
     }
 
     private static void ClearTileArticulationMesh(CityTileEntry entry)
@@ -2194,87 +1883,5 @@ public partial class WorldCityRenderer : Node3D
         {
             entry.ArticulationInstance.Visible = false;
         }
-    }
-
-    private static bool IsCellDecomposed(
-        SionCityDestructionState destruction,
-        ushort buildingId,
-        byte zoneIndex,
-        byte segIndex,
-        short cu,
-        short cv)
-    {
-        var wallKey = new WallCellKey(buildingId, zoneIndex, segIndex, cu, cv);
-        if (destruction.TryGetWallCellState(in wallKey, out _))
-        {
-            return true;
-        }
-        var winKey = new WallCellKey(buildingId, zoneIndex, segIndex, cu, cv, (byte)ConstructiveMemberKind.FramedWindowUnit);
-        return destruction.TryGetWallCellState(in winKey, out _);
-    }
-
-    /// <summary>
-    /// Emits a 5-face (front, top, bottom, right, left; back hidden in wall) projecting
-    /// architectural trim box in WallBaySegment local coordinates with exact Godot CW front-face winding.
-    /// </summary>
-    private static void AddArticulationBox(
-        in WallBaySegment seg,
-        float u0,
-        float u1,
-        float y0,
-        float y1,
-        float d0,
-        float d1,
-        Color color,
-        List<Vector3> outPos,
-        List<Vector3> outNorm,
-        List<Vector2> outUv,
-        List<Color> outCol,
-        List<int> outIdx)
-    {
-        if (u1 - u0 < 0.01f || y1 - y0 < 0.01f || d1 - d0 < 0.005f)
-        {
-            return;
-        }
-
-        static Vector3 ToGd(System.Numerics.Vector3 v) => new(v.X, v.Y, v.Z);
-        var p000 = ToGd(seg.LocalToWorld(u0, y0, d0));
-        var p100 = ToGd(seg.LocalToWorld(u1, y0, d0));
-        var p110 = ToGd(seg.LocalToWorld(u1, y1, d0));
-        var p010 = ToGd(seg.LocalToWorld(u0, y1, d0));
-        var p001 = ToGd(seg.LocalToWorld(u0, y0, d1));
-        var p101 = ToGd(seg.LocalToWorld(u1, y0, d1));
-        var p111 = ToGd(seg.LocalToWorld(u1, y1, d1));
-        var p011 = ToGd(seg.LocalToWorld(u0, y1, d1));
-
-        var nOut = new Vector3(seg.N_Out.X, seg.N_Out.Y, seg.N_Out.Z);
-        var tU = new Vector3(seg.T_U.X, seg.T_U.Y, seg.T_U.Z);
-        var nUp = Vector3.Up;
-        var nDown = Vector3.Down;
-        var nLeft = -tU;
-
-        static void EmitQuad(
-            Vector3 q0, Vector3 q1, Vector3 q2, Vector3 q3, Vector3 n, Color c,
-            List<Vector3> op, List<Vector3> on, List<Vector2> ou, List<Color> oc, List<int> oi)
-        {
-            int b = op.Count;
-            op.Add(q0); op.Add(q1); op.Add(q2); op.Add(q3);
-            on.Add(n); on.Add(n); on.Add(n); on.Add(n);
-            ou.Add(new Vector2(0f, 0f)); ou.Add(new Vector2(1f, 0f)); ou.Add(new Vector2(1f, 1f)); ou.Add(new Vector2(0f, 1f));
-            oc.Add(c); oc.Add(c); oc.Add(c); oc.Add(c);
-            oi.Add(b); oi.Add(b + 2); oi.Add(b + 1);
-            oi.Add(b); oi.Add(b + 3); oi.Add(b + 2);
-        }
-
-        // Front (+N_Out)
-        EmitQuad(p001, p101, p111, p011, nOut, color, outPos, outNorm, outUv, outCol, outIdx);
-        // Top (+Up)
-        EmitQuad(p011, p111, p110, p010, nUp, color, outPos, outNorm, outUv, outCol, outIdx);
-        // Bottom (-Up)
-        EmitQuad(p000, p100, p101, p001, nDown, color, outPos, outNorm, outUv, outCol, outIdx);
-        // Right (+T_U)
-        EmitQuad(p101, p100, p110, p111, tU, color, outPos, outNorm, outUv, outCol, outIdx);
-        // Left (-T_U)
-        EmitQuad(p000, p001, p011, p010, nLeft, color, outPos, outNorm, outUv, outCol, outIdx);
     }
 }

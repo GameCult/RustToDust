@@ -114,23 +114,20 @@ public static class TerrainPbrLibrary
 
         TerrainPbrManifest manifest = ParseManifestJson(File.ReadAllText(manifestPath));
         int res = manifest.Resolution;
+        int layerCount = TerrainPbrAssets.ExpectedLayerCount;
 
-        var albedoImgs = new Godot.Collections.Array<Image>();
-        var normalImgs = new Godot.Collections.Array<Image>();
-        var ormhImgs = new Godot.Collections.Array<Image>();
-        var means = new Vector3[TerrainPbrAssets.ExpectedLayerCount];
-        var scales = new float[TerrainPbrAssets.ExpectedLayerCount];
-        var disps = new float[TerrainPbrAssets.ExpectedLayerCount];
-
-        Image.Format albFmt = Image.Format.Rgba8;
-        Image.Format norFmt = Image.Format.Rgba8;
-        Image.Format ormhFmt = Image.Format.Rgba8;
+        var means = new Vector3[layerCount];
+        var scales = new float[layerCount];
+        var disps = new float[layerCount];
+        var albPaths = new string[layerCount];
+        var norPaths = new string[layerCount];
+        var ormhPaths = new string[layerCount];
 
         // Runtime S3TC/BC5 compression (cvtt) is editor-only in Godot export templates;
-        // exported builds upload mipmapped RGBA8 directly with zero stderr spam.
+        // capture on main thread before dispatching worker group tasks.
         bool canCompressBc = OS.HasFeature("editor");
 
-        for (int i = 0; i < TerrainPbrAssets.ExpectedLayerCount; i++)
+        for (int i = 0; i < layerCount; i++)
         {
             TerrainPbrLayerManifest layer = manifest.Layers[i];
             means[i] = layer.MeanLinearRgb.Length == 3
@@ -138,49 +135,101 @@ public static class TerrainPbrLibrary
                 : DefaultLayerMeans[i];
             scales[i] = layer.WorldScaleM > 0.1f ? layer.WorldScaleM : DefaultLayerScales[i];
             disps[i] = MathF.Max(0f, layer.DispAmplitudeM);
-
-            // 1. Albedo (sRGB -> Dxt5 via S3Tc in editor, RGBA8 in export)
-            Image alb = LoadImageOrThrow(Path.Combine(dir, layer.Files.Albedo), res, res);
-            if (alb.GetFormat() != Image.Format.Rgba8)
-            {
-                alb.Convert(Image.Format.Rgba8);
-            }
-            alb.GenerateMipmaps(renormalize: false);
-            if (canCompressBc)
-            {
-                alb.Compress(Image.CompressMode.S3Tc);
-            }
-            albFmt = alb.GetFormat();
-            albedoImgs.Add(alb);
-
-            // 2. Normal (OpenGL tangent -> RgtcRg / BC5 via S3Tc in editor, RGBA8 in export)
-            Image nor = LoadImageOrThrow(Path.Combine(dir, layer.Files.Normal), res, res);
-            if (nor.GetFormat() != Image.Format.Rgba8)
-            {
-                nor.Convert(Image.Format.Rgba8);
-            }
-            nor.GenerateMipmaps(renormalize: true);
-            if (canCompressBc)
-            {
-                nor.Compress(Image.CompressMode.S3Tc, Image.CompressSource.Normal);
-            }
-            norFmt = nor.GetFormat();
-            normalImgs.Add(nor);
-
-            // 3. ORMH (R=AO, G=Roughness, B=Specular, A=Height -> Dxt5 via S3Tc in editor, RGBA8 in export)
-            Image ormh = LoadImageOrThrow(Path.Combine(dir, layer.Files.Ormh), res, res);
-            if (ormh.GetFormat() != Image.Format.Rgba8)
-            {
-                ormh.Convert(Image.Format.Rgba8);
-            }
-            ormh.GenerateMipmaps(renormalize: false);
-            if (canCompressBc)
-            {
-                ormh.Compress(Image.CompressMode.S3Tc);
-            }
-            ormhFmt = ormh.GetFormat();
-            ormhImgs.Add(ormh);
+            albPaths[i] = Path.Combine(dir, layer.Files.Albedo);
+            norPaths[i] = Path.Combine(dir, layer.Files.Normal);
+            ormhPaths[i] = Path.Combine(dir, layer.Files.Ormh);
         }
+
+        var albDecoded = new Image?[layerCount];
+        var norDecoded = new Image?[layerCount];
+        var ormhDecoded = new Image?[layerCount];
+        var errors = new Exception?[layerCount];
+
+        void ProcessLayer(int i)
+        {
+            Image? alb = null;
+            Image? nor = null;
+            Image? ormh = null;
+            try
+            {
+                alb = LoadImageFromBufferOrThrow(albPaths[i], res, res);
+                if (alb.GetFormat() != Image.Format.Rgba8)
+                {
+                    alb.Convert(Image.Format.Rgba8);
+                }
+                alb.GenerateMipmaps(renormalize: false);
+                if (canCompressBc)
+                {
+                    alb.Compress(Image.CompressMode.S3Tc);
+                }
+
+                nor = LoadImageFromBufferOrThrow(norPaths[i], res, res);
+                if (nor.GetFormat() != Image.Format.Rgba8)
+                {
+                    nor.Convert(Image.Format.Rgba8);
+                }
+                nor.GenerateMipmaps(renormalize: true);
+                if (canCompressBc)
+                {
+                    nor.Compress(Image.CompressMode.S3Tc, Image.CompressSource.Normal);
+                }
+
+                ormh = LoadImageFromBufferOrThrow(ormhPaths[i], res, res);
+                if (ormh.GetFormat() != Image.Format.Rgba8)
+                {
+                    ormh.Convert(Image.Format.Rgba8);
+                }
+                ormh.GenerateMipmaps(renormalize: false);
+                if (canCompressBc)
+                {
+                    ormh.Compress(Image.CompressMode.S3Tc);
+                }
+
+                albDecoded[i] = alb;
+                norDecoded[i] = nor;
+                ormhDecoded[i] = ormh;
+                alb = null;
+                nor = null;
+                ormh = null;
+            }
+            catch (Exception ex)
+            {
+                alb?.Dispose();
+                nor?.Dispose();
+                ormh?.Dispose();
+                errors[i] = ex;
+            }
+        }
+
+        long groupTaskId = WorkerThreadPool.AddGroupTask(Callable.From<int>(ProcessLayer), layerCount);
+        WorkerThreadPool.WaitForGroupTaskCompletion(groupTaskId);
+
+        for (int i = 0; i < layerCount; i++)
+        {
+            if (errors[i] is not null)
+            {
+                for (int k = 0; k < layerCount; k++)
+                {
+                    albDecoded[k]?.Dispose();
+                    norDecoded[k]?.Dispose();
+                    ormhDecoded[k]?.Dispose();
+                }
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(errors[i]!).Throw();
+            }
+        }
+
+        var albedoImgs = new Godot.Collections.Array<Image>();
+        var normalImgs = new Godot.Collections.Array<Image>();
+        var ormhImgs = new Godot.Collections.Array<Image>();
+        for (int i = 0; i < layerCount; i++)
+        {
+            albedoImgs.Add(albDecoded[i]!);
+            normalImgs.Add(norDecoded[i]!);
+            ormhImgs.Add(ormhDecoded[i]!);
+        }
+        Image.Format albFmt = albDecoded[layerCount - 1]!.GetFormat();
+        Image.Format norFmt = norDecoded[layerCount - 1]!.GetFormat();
+        Image.Format ormhFmt = ormhDecoded[layerCount - 1]!.GetFormat();
 
         var albedoArr = new Texture2DArray();
         Error errA = albedoArr.CreateFromImages(albedoImgs);
@@ -224,14 +273,15 @@ public static class TerrainPbrLibrary
     public static bool TryParseRdldV1(ReadOnlySpan<byte> fileBytes, out RdldLeadrData? data, out string? error) =>
         TerrainPbrCodec.TryParseRdldV1(fileBytes, out data, out error);
 
-    private static Image LoadImageOrThrow(string fullPath, int expectedW, int expectedH)
+    private static Image LoadImageFromBufferOrThrow(string fullPath, int expectedW, int expectedH)
     {
         if (!File.Exists(fullPath))
         {
             throw new FileNotFoundException($"Missing terrain PBR texture '{fullPath}'.", fullPath);
         }
+        byte[] pngBytes = File.ReadAllBytes(fullPath);
         var img = new Image();
-        Error err = img.Load(fullPath);
+        Error err = img.LoadPngFromBuffer(pngBytes);
         if (err != Error.Ok)
         {
             img.Dispose();

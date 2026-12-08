@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
+using System.Threading.Tasks;
 using Godot;
 using RustToDust.Core;
 
@@ -363,6 +365,61 @@ public partial class FoliageRenderer : Node3D
         using var doc = JsonDocument.Parse(stream);
         var arr = doc.RootElement.GetProperty("archetypes");
 
+        // Pre-read unique bark/leaf/impostor PNG bytes in parallel before main-thread decode/upload.
+        var pngPathsToRead = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in arr.EnumerateArray())
+        {
+            int sp = item.GetProperty("speciesId").GetInt32();
+            string leafR = item.GetProperty("leafTexture").GetString() ?? "";
+            string barkR = item.GetProperty("barkTexture").GetString() ?? "";
+            string barkNrmR = item.TryGetProperty("barkNormalTexture", out var bnp)
+                ? (bnp.GetString() ?? "textures/bark_furrow_normal.png")
+                : "textures/bark_furrow_normal.png";
+            string impAlbR = item.GetProperty("impostorAlbedo").GetString() ?? "";
+            string impNrmR = item.GetProperty("impostorNormal").GetString() ?? "";
+
+            static void AddIfExists(HashSet<string> set, string path)
+            {
+                if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+                {
+                    set.Add(path);
+                }
+            }
+
+            AddIfExists(pngPathsToRead, Path.Combine(treesDir, barkR));
+            AddIfExists(pngPathsToRead, Path.Combine(treesDir, leafR));
+            AddIfExists(pngPathsToRead, Path.Combine(treesDir, barkNrmR));
+            string impAlbP = Path.Combine(treesDir, impAlbR);
+            string impNrmP = Path.Combine(treesDir, impNrmR);
+            if (File.Exists(impAlbP) && File.Exists(impNrmP))
+            {
+                pngPathsToRead.Add(impAlbP);
+                pngPathsToRead.Add(impNrmP);
+            }
+            else
+            {
+                string v0Prefix = sp switch
+                {
+                    0 => "pinus_sylvestris_v0",
+                    1 => "quercus_pubescens_v0",
+                    2 => "populus_nigra_v0",
+                    5 => "picea_abies_v0",
+                    _ => "pinus_sylvestris_v0",
+                };
+                AddIfExists(pngPathsToRead, Path.Combine(treesDir, v0Prefix + "_impostor_albedo.png"));
+                AddIfExists(pngPathsToRead, Path.Combine(treesDir, v0Prefix + "_impostor_normal.png"));
+            }
+        }
+
+        var preReadPngBytes = new ConcurrentDictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        if (pngPathsToRead.Count > 0)
+        {
+            Parallel.ForEach(pngPathsToRead, path =>
+            {
+                preReadPngBytes[path] = File.ReadAllBytes(path);
+            });
+        }
+
         foreach (var item in arr.EnumerateArray())
         {
             int speciesId = item.GetProperty("speciesId").GetInt32();
@@ -389,10 +446,10 @@ public partial class FoliageRenderer : Node3D
                 continue;
             }
 
-            Texture2D barkTex = LoadTextureCached(Path.Combine(treesDir, barkRel));
-            Texture2D leafTex = LoadTextureCached(Path.Combine(treesDir, leafRel));
+            Texture2D barkTex = LoadTextureCached(Path.Combine(treesDir, barkRel), preReadPngBytes);
+            Texture2D leafTex = LoadTextureCached(Path.Combine(treesDir, leafRel), preReadPngBytes);
             string barkNrmPath = Path.Combine(treesDir, barkNrmRel);
-            Texture2D? barkNrmTex = File.Exists(barkNrmPath) ? LoadTextureCached(barkNrmPath) : null;
+            Texture2D? barkNrmTex = File.Exists(barkNrmPath) ? LoadTextureCached(barkNrmPath, preReadPngBytes) : null;
 
             int speciesBarkMode = speciesId switch
             {
@@ -459,8 +516,8 @@ public partial class FoliageRenderer : Node3D
             }
             if (File.Exists(impAlbPath) && File.Exists(impNrmPath))
             {
-                impMat.SetShaderParameter("albedo_texture", LoadTextureCached(impAlbPath));
-                impMat.SetShaderParameter("normal_texture", LoadTextureCached(impNrmPath));
+                impMat.SetShaderParameter("albedo_texture", LoadTextureCached(impAlbPath, preReadPngBytes));
+                impMat.SetShaderParameter("normal_texture", LoadTextureCached(impNrmPath, preReadPngBytes));
             }
             impMat.SetShaderParameter("impostor_frames", new Vector2(impFrames, impFrames));
             impMat.SetShaderParameter("scale", impScale);
@@ -766,19 +823,34 @@ public partial class FoliageRenderer : Node3D
         return v + 1;
     }
 
-    private Texture2D LoadTextureCached(string absPath)
+    private Texture2D LoadTextureCached(string absPath, ConcurrentDictionary<string, byte[]>? preReadBytes = null)
     {
         if (_textureCache.TryGetValue(absPath, out var tex))
         {
             return tex;
         }
-        var img = Image.LoadFromFile(absPath);
-        if (img is null)
+        Image? img;
+        if (preReadBytes is not null && preReadBytes.TryGetValue(absPath, out byte[]? rawBytes))
         {
-            throw new InvalidOperationException($"FoliageRenderer: failed to load texture '{absPath}'.");
+            img = new Image();
+            Error err = img.LoadPngFromBuffer(rawBytes);
+            if (err != Error.Ok)
+            {
+                img.Dispose();
+                throw new InvalidOperationException($"FoliageRenderer: failed to decode texture '{absPath}': {err}.");
+            }
+        }
+        else
+        {
+            img = Image.LoadFromFile(absPath);
+            if (img is null)
+            {
+                throw new InvalidOperationException($"FoliageRenderer: failed to load texture '{absPath}'.");
+            }
         }
         img.GenerateMipmaps();
         var itex = ImageTexture.CreateFromImage(img);
+        img.Dispose();
         _textureCache[absPath] = itex;
         return itex;
     }

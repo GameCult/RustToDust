@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 using Godot;
 using RustToDust.Core;
 
@@ -71,6 +73,67 @@ public static class GroundCoverAtlasLibrary
 {
     private static readonly object Gate = new();
     private static GroundCoverAtlasGpuData? _cached;
+    private static Task<GroundCoverAtlasGpuData>? _warmTask;
+
+    public static bool IsWarmed => Volatile.Read(ref _cached) is not null;
+
+    /// <summary>
+    /// Starts decoding, alpha-coverage mip rescaling, and optional S3TC/BC5 compression
+    /// on a background worker during <c>Main._Ready()</c> so Frame 1's Vulkan render callback
+    /// hits a warm CPU buffer cache. Caller MUST capture <paramref name="canCompressBc"/> from
+    /// <c>OS.HasFeature("editor")</c> on the main thread before invoking.
+    /// </summary>
+    public static void StartWarmInBackground(bool canCompressBc)
+    {
+        if (Volatile.Read(ref _cached) is not null)
+        {
+            return;
+        }
+
+        string? dir;
+        try
+        {
+            dir = LocateAtlasDirectory();
+        }
+        catch (Exception ex)
+        {
+            GD.PrintErr($"GroundCoverAtlasLibrary: failed to locate botanical atlas ({ex.Message}); using 4x4 fallback array.");
+            var fb = CreateFallbackData();
+            lock (Gate)
+            {
+                _cached ??= fb;
+            }
+            return;
+        }
+
+        lock (Gate)
+        {
+            if (_cached is not null || _warmTask is not null)
+            {
+                return;
+            }
+            _warmTask = Task.Run(() =>
+            {
+                GroundCoverAtlasGpuData loaded;
+                try
+                {
+                    loaded = LoadFromDirectory(dir, canCompressBc);
+                }
+                catch (Exception ex)
+                {
+                    GD.PrintErr($"GroundCoverAtlasLibrary: failed to load botanical atlas ({ex.Message}); using 4x4 fallback array.");
+                    loaded = CreateFallbackData();
+                }
+                lock (Gate)
+                {
+                    _cached ??= loaded;
+                    return _cached;
+                }
+            });
+        }
+    }
+
+    public static GroundCoverAtlasGpuData WaitWarmComplete() => LoadOrFallback();
 
     public static string LocateAtlasDirectory()
     {
@@ -86,10 +149,28 @@ public static class GroundCoverAtlasLibrary
 
     public static GroundCoverAtlasGpuData LoadOrFallback()
     {
+        var existing = Volatile.Read(ref _cached);
+        if (existing is not null)
+        {
+            return existing;
+        }
+
+        Task<GroundCoverAtlasGpuData>? warmTask;
         lock (Gate)
         {
             if (_cached is not null)
             {
+                return _cached;
+            }
+            warmTask = _warmTask;
+        }
+
+        if (warmTask is not null)
+        {
+            GroundCoverAtlasGpuData warmed = warmTask.GetAwaiter().GetResult();
+            lock (Gate)
+            {
+                _cached ??= warmed;
                 return _cached;
             }
         }
@@ -97,8 +178,9 @@ public static class GroundCoverAtlasLibrary
         GroundCoverAtlasGpuData loaded;
         try
         {
+            bool canCompressBc = OS.HasFeature("editor");
             string dir = LocateAtlasDirectory();
-            loaded = LoadFromDirectory(dir);
+            loaded = LoadFromDirectory(dir, canCompressBc);
         }
         catch (Exception ex)
         {
@@ -113,7 +195,10 @@ public static class GroundCoverAtlasLibrary
         }
     }
 
-    public static GroundCoverAtlasGpuData LoadFromDirectory(string dir)
+    public static GroundCoverAtlasGpuData LoadFromDirectory(string dir) =>
+        LoadFromDirectory(dir, OS.HasFeature("editor"));
+
+    public static GroundCoverAtlasGpuData LoadFromDirectory(string dir, bool canCompressBc)
     {
         string manifestPath = Path.Combine(dir, "manifest.json");
         GroundCoverAtlasManifest manifest = File.Exists(manifestPath)
@@ -164,9 +249,6 @@ public static class GroundCoverAtlasLibrary
             {
                 int layer = row * manifest.Cols + col;
                 var rect = new Rect2I(col * manifest.TileWidth, row * manifest.TileHeight, manifest.TileWidth, manifest.TileHeight);
-
-                // Runtime S3TC/BC5 compression (cvtt) is editor-only in Godot export templates.
-                bool canCompressBc = OS.HasFeature("editor");
 
                 // 1. Albedo + Alpha (Castano mip-coverage preserving -> Dxt5 / BC3 sRGB in editor, RGBA8 in export)
                 using Image albTile = albedoSheet.GetRegion(rect);
@@ -229,8 +311,9 @@ public static class GroundCoverAtlasLibrary
         {
             throw new FileNotFoundException($"Missing GroundCover atlas sheet '{fullPath}'.", fullPath);
         }
+        byte[] bytes = File.ReadAllBytes(fullPath);
         var img = new Image();
-        Error err = img.Load(fullPath);
+        Error err = img.LoadPngFromBuffer(bytes);
         if (err != Error.Ok)
         {
             img.Dispose();

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using Godot;
 using RustToDust.Core;
 
@@ -14,6 +15,9 @@ namespace RustToDust.Client;
 public partial class StreetRenderer : Node3D
 {
     public const float RenderDistanceM = 460f;
+    public const float PreloadDistanceM = RenderDistanceM + 120f;
+    public const int MaxUploadsPerFrame = 2;
+    public const double MaxUploadBudgetMs = 1.5;
     private const float FrustumCullMinDistSq = 130f * 130f;
     private const float FrustumRearConeCosSq = 0.22f * 0.22f;
 
@@ -21,6 +25,7 @@ public partial class StreetRenderer : Node3D
     {
         public int Tx;
         public int Tz;
+        public int TileIdx;
         public Vector3 BoundsMin;
         public Vector3 BoundsMax;
         public MeshInstance3D Instance = null!;
@@ -32,7 +37,10 @@ public partial class StreetRenderer : Node3D
     }
 
     private readonly List<StreetTileEntry> _tiles = new(240);
+    private readonly Dictionary<int, StreetTileEntry> _tileByIdx = new(256);
+    private readonly SionAsyncTileStageQueue _stageQueue = new();
     private readonly Godot.Collections.Array _reusableArrays = CreateSurfaceTemplate();
+    private long _stagingGeneration = 1;
     private Shader? _shader;
     private TerrainPbrAssets? _pbrAssets;
     private string? _builtForDir;
@@ -40,11 +48,24 @@ public partial class StreetRenderer : Node3D
     private Vector2 _lastCamFwdXz = new(0f, 1f);
     private bool _lastCamConeActive;
     private int _lastSyncedDirtyRebakes = -1;
+    private bool _hasUnloadedVisibleTile;
 
+    public bool SynchronousStreaming { get; set; }
     public bool IsBuilt { get; private set; }
     public bool HasStreetPbr => _pbrAssets is not null && !_pbrAssets.IsFallback;
     public int StreetTileCount => _tiles.Count;
     public int ActiveTileCount { get; private set; }
+    public int StagedUploadCount { get; private set; }
+    public int LastFrameUploadCount { get; private set; }
+    public double LastFrameUploadMs { get; private set; }
+    public double MaxSingleUploadMs { get; private set; }
+    public int PendingStageCount => _stageQueue.PendingCount + _stageQueue.ReadyCount;
+
+    public override void _ExitTree()
+    {
+        _stageQueue.Dispose();
+        base._ExitTree();
+    }
 
     private static Godot.Collections.Array CreateSurfaceTemplate()
     {
@@ -73,6 +94,36 @@ public partial class StreetRenderer : Node3D
         SyncInternal(sionMap, terrainRenderer, camPos);
     }
 
+    public void FlushVisibleTilesSync(MatchState state, TerrainRenderer terrainRenderer, Vector3 camPos)
+    {
+        if (state.MapKind != ArenaMapKind.Sion || state.SionMap is null || state.SionMap.Streets.PopulatedTileCount == 0)
+        {
+            Visible = false;
+            return;
+        }
+        FlushVisibleTilesSync(state.SionMap, terrainRenderer, camPos);
+    }
+
+    public void FlushVisibleTilesSync(SionMapData sionMap, TerrainRenderer terrainRenderer, Vector3 camPos)
+    {
+        if (sionMap.Streets.PopulatedTileCount == 0)
+        {
+            Visible = false;
+            return;
+        }
+        bool prev = SynchronousStreaming;
+        SynchronousStreaming = true;
+        _lastCamPos = new Vector3(float.NaN, float.NaN, float.NaN);
+        try
+        {
+            SyncInternal(sionMap, terrainRenderer, camPos);
+        }
+        finally
+        {
+            SynchronousStreaming = prev;
+        }
+    }
+
     private void SyncInternal(SionMapData sionMap, TerrainRenderer terrainRenderer, Vector3 camPos)
     {
         _shader ??= GD.Load<Shader>("res://urban_street.gdshader")
@@ -85,9 +136,28 @@ public partial class StreetRenderer : Node3D
             BuildTileEntries(sionMap);
             _lastCamPos = new Vector3(float.NaN, float.NaN, float.NaN);
             _lastSyncedDirtyRebakes = -1;
+            _hasUnloadedVisibleTile = true;
+        }
+
+        int maxUploads = SynchronousStreaming ? int.MaxValue : MaxUploadsPerFrame;
+        double uploadBudgetMs = SynchronousStreaming ? 0.0 : MaxUploadBudgetMs;
+        int uploadedThisFrame = _stageQueue.DrainBudgetedClosest(
+            maxUploads,
+            uploadBudgetMs,
+            res => DistanceSqXzToTile(camPos.X, camPos.Z, res.Tx, res.Tz),
+            CommitStagedStreet,
+            out double uploadMs,
+            out double maxSingleMs);
+        LastFrameUploadCount = uploadedThisFrame;
+        LastFrameUploadMs = uploadMs;
+        StagedUploadCount += uploadedThisFrame;
+        if (maxSingleMs > MaxSingleUploadMs)
+        {
+            MaxSingleUploadMs = maxSingleMs;
         }
 
         const float cullSq = RenderDistanceM * RenderDistanceM;
+        const float preloadSq = PreloadDistanceM * PreloadDistanceM;
         Vector2 camFwdXz = new(0f, 1f);
         bool useCamCone = false;
         var cam = GetViewport()?.GetCamera3D();
@@ -110,7 +180,11 @@ public partial class StreetRenderer : Node3D
         bool moved = !_lastCamPos.IsFinite() || _lastCamPos.DistanceSquaredTo(camPos) >= 1.0f;
         bool coneChanged = useCamCone != _lastCamConeActive;
         bool turned = useCamCone && (_lastCamFwdXz.X * camFwdXz.X + _lastCamFwdXz.Y * camFwdXz.Y) < 0.9994f;
-        if (!moved && !coneChanged && !turned && dirtyRebakes == _lastSyncedDirtyRebakes)
+        if (!moved && !coneChanged && !turned &&
+            dirtyRebakes == _lastSyncedDirtyRebakes &&
+            uploadedThisFrame == 0 &&
+            !_hasUnloadedVisibleTile &&
+            !_stageQueue.HasWork)
         {
             return;
         }
@@ -120,12 +194,18 @@ public partial class StreetRenderer : Node3D
         _lastSyncedDirtyRebakes = dirtyRebakes;
 
         int active = 0;
+        bool anyUnloadedVisible = false;
         const float halfTile = SionStreetCatalog.TileSizeMeters * 0.5f;
 
         for (int i = 0; i < _tiles.Count; i++)
         {
             var t = _tiles[i];
             float d2 = DistanceSqXzToTile(camPos.X, camPos.Z, t.Tx, t.Tz);
+            if (!SynchronousStreaming && d2 <= preloadSq && t.Mesh is null)
+            {
+                _stageQueue.EnqueueStreet(sionMap.Streets, t.Tx, t.Tz, t.TileIdx, d2);
+            }
+
             bool culled = d2 > cullSq;
             if (!culled && useCamCone && d2 > FrustumCullMinDistSq)
             {
@@ -151,18 +231,32 @@ public partial class StreetRenderer : Node3D
 
             if (t.Mesh is null)
             {
-                if (!sionMap.Streets.TryGetTile(t.Tx, t.Tz, out var unpacked) || unpacked is null)
+                if (SynchronousStreaming)
                 {
-                    t.Instance.Visible = false;
+                    var staged = SionTileMeshStaging.BuildStreetTile(sionMap.Streets, t.Tx, t.Tz);
+                    if (staged.IsEmpty)
+                    {
+                        t.Instance.Visible = false;
+                        continue;
+                    }
+                    UploadStagedStreet(t, staged);
+                }
+                else
+                {
+                    _stageQueue.EnqueueStreet(sionMap.Streets, t.Tx, t.Tz, t.TileIdx, d2 * 0.25f);
+                    if (t.Instance.Visible)
+                    {
+                        t.Instance.Visible = false;
+                    }
+                    anyUnloadedVisible = true;
                     continue;
                 }
-                t.Mesh = BuildArrayMesh(unpacked);
-                t.BoundsMin = new Vector3(unpacked.BoundsMin.X, unpacked.BoundsMin.Y, unpacked.BoundsMin.Z);
-                t.BoundsMax = new Vector3(unpacked.BoundsMax.X, unpacked.BoundsMax.Y, unpacked.BoundsMax.Z);
-                t.Instance.Mesh = t.Mesh;
-                t.Instance.CustomAabb = new Aabb(
-                    t.BoundsMin - new Vector3(0.5f, 4.0f, 0.5f),
-                    (t.BoundsMax - t.BoundsMin) + new Vector3(1.0f, 8.0f, 1.0f));
+            }
+
+            if (t.Mesh is null || t.Mesh.GetSurfaceCount() == 0)
+            {
+                t.Instance.Visible = false;
+                continue;
             }
 
             terrainRenderer.TryGetTileDeltaTextures(
@@ -199,11 +293,13 @@ public partial class StreetRenderer : Node3D
             active++;
         }
 
+        _hasUnloadedVisibleTile = anyUnloadedVisible;
         ActiveTileCount = active;
     }
 
     private void BuildTileEntries(SionMapData sionMap)
     {
+        _stagingGeneration = _stageQueue.CancelAndBumpGeneration();
         for (int i = 0; i < _tiles.Count; i++)
         {
             if (IsInstanceValid(_tiles[i].Instance))
@@ -212,6 +308,7 @@ public partial class StreetRenderer : Node3D
             }
         }
         _tiles.Clear();
+        _tileByIdx.Clear();
 
         var streets = sionMap.Streets;
         for (int tz = 0; tz < SionStreetCatalog.TileGrid; tz++)
@@ -222,6 +319,7 @@ public partial class StreetRenderer : Node3D
                 {
                     continue;
                 }
+                int tileIdx = tz * SionStreetCatalog.TileGrid + tx;
                 var mat = new ShaderMaterial { Shader = _shader };
                 ApplyTerrainPbrParams(mat);
                 var mi = new MeshInstance3D
@@ -232,18 +330,74 @@ public partial class StreetRenderer : Node3D
                     Visible = false
                 };
                 AddChild(mi);
-                _tiles.Add(new StreetTileEntry
+                var entry = new StreetTileEntry
                 {
                     Tx = tx,
                     Tz = tz,
+                    TileIdx = tileIdx,
                     Instance = mi,
                     Material = mat
-                });
+                };
+                _tiles.Add(entry);
+                _tileByIdx[tileIdx] = entry;
             }
         }
 
         _builtForDir = sionMap.DirectoryPath;
         IsBuilt = true;
+        LastFrameUploadCount = 0;
+        LastFrameUploadMs = 0.0;
+    }
+
+    private void CommitStagedStreet(SionTileStageResult res)
+    {
+        if (res.Generation != _stagingGeneration || res.Kind != SionTileStageKind.StreetRstr)
+        {
+            return;
+        }
+        if (res.Error is not null)
+        {
+            GD.PushWarning($"StreetRenderer: async stage failed for ({res.Tx},{res.Tz}): {res.Error.Message}");
+            return;
+        }
+        if (!_tileByIdx.TryGetValue(res.TileIdx, out var entry) || entry.Mesh is not null)
+        {
+            return;
+        }
+        if (res.Payload is StagedStreetTile staged)
+        {
+            UploadStagedStreet(entry, staged);
+        }
+    }
+
+    private void UploadStagedStreet(StreetTileEntry entry, StagedStreetTile staged)
+    {
+        if (staged.IsEmpty)
+        {
+            entry.Mesh = new ArrayMesh();
+            return;
+        }
+
+        _reusableArrays[(int)Mesh.ArrayType.Vertex] = MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(staged.Positions).ToArray();
+        _reusableArrays[(int)Mesh.ArrayType.Normal] = MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(staged.Normals).ToArray();
+        _reusableArrays[(int)Mesh.ArrayType.TexUV] = MemoryMarshal.Cast<System.Numerics.Vector2, Vector2>(staged.Uvs).ToArray();
+        _reusableArrays[(int)Mesh.ArrayType.Color] = MemoryMarshal.Cast<System.Numerics.Vector4, Color>(staged.ColorsRgba).ToArray();
+        _reusableArrays[(int)Mesh.ArrayType.Index] = staged.CwIndices;
+
+        var mesh = new ArrayMesh();
+        mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, _reusableArrays);
+        for (int s = 0; s < _reusableArrays.Count; s++)
+        {
+            _reusableArrays[s] = default;
+        }
+
+        entry.Mesh = mesh;
+        entry.BoundsMin = new Vector3(staged.BoundsMin.X, staged.BoundsMin.Y, staged.BoundsMin.Z);
+        entry.BoundsMax = new Vector3(staged.BoundsMax.X, staged.BoundsMax.Y, staged.BoundsMax.Z);
+        entry.Instance.Mesh = mesh;
+        entry.Instance.CustomAabb = new Aabb(
+            entry.BoundsMin - new Vector3(0.5f, 4.0f, 0.5f),
+            (entry.BoundsMax - entry.BoundsMin) + new Vector3(1.0f, 8.0f, 1.0f));
     }
 
     private void ApplyTerrainPbrParams(ShaderMaterial mat)
@@ -259,37 +413,6 @@ public partial class StreetRenderer : Node3D
         mat.SetShaderParameter("pbr_layer_means", _pbrAssets.LayerMeanLinearRgb);
         mat.SetShaderParameter("pbr_layer_scales", _pbrAssets.LayerWorldScales);
         mat.SetShaderParameter("has_pbr_array", 1f);
-    }
-
-    private ArrayMesh BuildArrayMesh(UnpackedStreetTile tile)
-    {
-        int n = tile.Positions.Length;
-        var verts = new Vector3[n];
-        var norms = new Vector3[n];
-        var uvs = new Vector2[n];
-        var cols = new Color[n];
-
-        for (int i = 0; i < n; i++)
-        {
-            var p = tile.Positions[i];
-            var nr = tile.Normals[i];
-            var uv = tile.Uvs[i];
-            var c = tile.ColorsRgba[i];
-            verts[i] = new Vector3(p.X, p.Y, p.Z);
-            norms[i] = new Vector3(nr.X, nr.Y, nr.Z);
-            uvs[i] = new Vector2(uv.X, uv.Y);
-            cols[i] = new Color(c.X, c.Y, c.Z, c.W);
-        }
-
-        _reusableArrays[(int)Mesh.ArrayType.Vertex] = verts;
-        _reusableArrays[(int)Mesh.ArrayType.Normal] = norms;
-        _reusableArrays[(int)Mesh.ArrayType.TexUV] = uvs;
-        _reusableArrays[(int)Mesh.ArrayType.Color] = cols;
-        _reusableArrays[(int)Mesh.ArrayType.Index] = tile.CwRenderIndices;
-
-        var mesh = new ArrayMesh();
-        mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, _reusableArrays);
-        return mesh;
     }
 
     private static float DistanceSqXzToTile(float x, float z, int tx, int tz)

@@ -5,6 +5,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Numerics;
 using System.Text.Json;
+using System.Threading.Tasks;
 
 namespace RustToDust.Core
 {
@@ -445,47 +446,75 @@ namespace RustToDust.Core
 
                 var meta = LoadMetadata(Path.Combine(root, "metadata.json"));
                 string hmFile = string.IsNullOrWhiteSpace(meta.HeightmapFile) ? "heightmap_05m.u16z" : meta.HeightmapFile;
-                ushort[] baseDem = LoadHeightmapU16z(
-                    Path.Combine(root, hmFile),
-                    meta.GridRes,
-                    out float demMinY,
-                    out float demScale);
-                SionBuildingAabb[] buildings = LoadBuildingsManifest(Path.Combine(root, "buildings_manifest.json"));
-                SionCityCatalog? cityCatalog = File.Exists(Path.Combine(root, "buildings_cga.bin"))
-                    ? SionCityCatalog.Load(root)
+                string hmPath = Path.Combine(root, hmFile);
+                string buildingsManifestPath = Path.Combine(root, "buildings_manifest.json");
+                string cgaPath = Path.Combine(root, "buildings_cga.bin");
+                string treesPath = Path.Combine(root, "trees_sion.bin");
+                string streetsPath = Path.Combine(root, "streets_sion.rstr");
+                string tracksPath = Path.Combine(root, "tracks_sion.rdtk");
+                string propsPath = Path.Combine(root, "props_sion.rdpr");
+                string? outerHmPath = (!string.IsNullOrWhiteSpace(meta.OuterHeightmapFile) && meta.OuterGridRes > 1)
+                    ? Path.Combine(root, meta.OuterHeightmapFile)
                     : null;
 
-                string treesPath = Path.Combine(root, "trees_sion.bin");
-                SionTreeCatalog trees = File.Exists(treesPath)
-                    ? SionTreeCatalog.LoadBinary(treesPath)
-                    : SionTreeCatalog.Empty;
-
-                string streetsPath = Path.Combine(root, "streets_sion.rstr");
-                SionStreetCatalog streets = File.Exists(streetsPath)
-                    ? SionStreetCatalog.LoadBinary(streetsPath)
-                    : SionStreetCatalog.Empty;
-
-                string tracksPath = Path.Combine(root, "tracks_sion.rdtk");
-                SionTrackCatalog tracks = File.Exists(tracksPath)
-                    ? SionTrackCatalog.LoadBinary(tracksPath)
-                    : SionTrackCatalog.Empty;
-
-                string propsPath = Path.Combine(root, "props_sion.rdpr");
-                SionPropCatalog props = File.Exists(propsPath)
-                    ? SionPropCatalog.LoadBinary(propsPath)
-                    : SionPropCatalog.Empty;
-
+                ushort[] baseDem = Array.Empty<ushort>();
+                float demMinY = 0f;
+                float demScale = 1f;
+                SionBuildingAabb[] buildings = Array.Empty<SionBuildingAabb>();
+                SionCityCatalog? cityCatalog = null;
+                SionTreeCatalog trees = SionTreeCatalog.Empty;
+                SionStreetCatalog streets = SionStreetCatalog.Empty;
+                SionTrackCatalog tracks = SionTrackCatalog.Empty;
+                SionPropCatalog props = SionPropCatalog.Empty;
                 ushort[]? outerDem = null;
                 float outerDemMinY = 0f;
                 float outerDemScale = 1f;
-                if (!string.IsNullOrWhiteSpace(meta.OuterHeightmapFile) && meta.OuterGridRes > 1)
-                {
-                    string outerHmPath = Path.Combine(root, meta.OuterHeightmapFile);
-                    if (File.Exists(outerHmPath))
+
+                Parallel.Invoke(
+                    () => baseDem = LoadHeightmapU16z(hmPath, meta.GridRes, out demMinY, out demScale),
+                    () => buildings = LoadBuildingsManifest(buildingsManifestPath),
+                    () =>
                     {
-                        outerDem = LoadHeightmapU16z(outerHmPath, meta.OuterGridRes, out outerDemMinY, out outerDemScale);
-                    }
-                }
+                        if (File.Exists(cgaPath))
+                        {
+                            cityCatalog = SionCityCatalog.Load(root);
+                        }
+                    },
+                    () =>
+                    {
+                        if (File.Exists(treesPath))
+                        {
+                            trees = SionTreeCatalog.LoadBinary(treesPath);
+                        }
+                    },
+                    () =>
+                    {
+                        if (File.Exists(streetsPath))
+                        {
+                            streets = SionStreetCatalog.LoadBinary(streetsPath);
+                        }
+                    },
+                    () =>
+                    {
+                        if (File.Exists(tracksPath))
+                        {
+                            tracks = SionTrackCatalog.LoadBinary(tracksPath);
+                        }
+                    },
+                    () =>
+                    {
+                        if (File.Exists(propsPath))
+                        {
+                            props = SionPropCatalog.LoadBinary(propsPath);
+                        }
+                    },
+                    () =>
+                    {
+                        if (outerHmPath is not null && File.Exists(outerHmPath))
+                        {
+                            outerDem = LoadHeightmapU16z(outerHmPath, meta.OuterGridRes, out outerDemMinY, out outerDemScale);
+                        }
+                    });
 
                 string outerMaskName = string.IsNullOrWhiteSpace(meta.OuterMaskTexture)
                     ? "terrain_outer_mask.png"

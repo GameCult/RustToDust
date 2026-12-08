@@ -1,0 +1,448 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Threading.Tasks;
+using RustToDust.Core;
+
+namespace RustToDust.Client;
+
+public enum SionTileStageKind : byte
+{
+    Lod2Glb = 0,
+    Lod1Rcga = 1,
+    IntactArticulation = 2,
+    StreetRstr = 3,
+    Custom = 4,
+}
+
+public readonly record struct SionTileStageKey(SionTileStageKind Kind, int TileIdx);
+
+public readonly record struct SionTileStageResult(
+    long Generation,
+    SionTileStageKind Kind,
+    int Tx,
+    int Tz,
+    int TileIdx,
+    int QualityTier,
+    int RenderVer,
+    float DistanceSq,
+    object? Payload,
+    Exception? Error);
+
+/// <summary>
+/// Pure-C# bounded background staging queue for Sion <c>.glb</c>, <c>.rcga</c>, <c>.rstr</c>,
+/// and intact articulation tile arrays. Workers NEVER touch Godot scene-tree or GPU objects;
+/// main-thread uploaders drain completed payloads ordered by camera distance under a per-frame
+/// count &amp; millisecond budget.
+/// </summary>
+public sealed class SionAsyncTileStageQueue : IDisposable
+{
+    private sealed class PendingRequest
+    {
+        public long Generation;
+        public SionTileStageKind Kind;
+        public int Tx;
+        public int Tz;
+        public int TileIdx;
+        public float DistanceSq;
+        public int QualityTier;
+        public int RenderVer;
+        public SionCityCatalog? CityCatalog;
+        public SionStreetCatalog? StreetCatalog;
+        public string? Lod2Path;
+        public Func<object?>? CustomWork;
+    }
+
+    private readonly object _gate = new();
+    private readonly Dictionary<SionTileStageKey, PendingRequest> _pendingByKey = new();
+    private readonly HashSet<(SionTileStageKey Key, long Generation)> _inFlight = new();
+    private readonly HashSet<SionTileStageKey> _readyKeys = new();
+    private readonly ConcurrentQueue<SionTileStageResult> _completed = new();
+    private readonly List<SionTileStageResult> _readyList = new(64);
+    private readonly int _maxWorkers;
+
+    private long _generation = 1;
+    private int _activeWorkers;
+    private bool _disposed;
+
+    public SionAsyncTileStageQueue(int? maxWorkers = null)
+    {
+        _maxWorkers = maxWorkers.HasValue
+            ? Math.Max(1, maxWorkers.Value)
+            : Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
+    }
+
+    public int MaxWorkers => _maxWorkers;
+
+    public long Generation
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _generation;
+            }
+        }
+    }
+
+    public int PendingCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _pendingByKey.Count + _inFlight.Count;
+            }
+        }
+    }
+
+    public int ReadyCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _readyList.Count + _completed.Count;
+            }
+        }
+    }
+
+    public bool HasWork
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _pendingByKey.Count > 0 || _inFlight.Count > 0 || _readyList.Count > 0 || !_completed.IsEmpty;
+            }
+        }
+    }
+
+    public bool EnqueueLod2(int tx, int tz, int tileIdx, float distanceSq, string lod2Path) =>
+        EnqueueInternal(
+            SionTileStageKind.Lod2Glb, tx, tz, tileIdx, distanceSq,
+            qualityTier: 0, renderVer: 0,
+            cityCatalog: null, streetCatalog: null, lod2Path: lod2Path, customWork: null);
+
+    public bool EnqueueRcga(SionCityCatalog catalog, int tx, int tz, int tileIdx, float distanceSq) =>
+        EnqueueInternal(
+            SionTileStageKind.Lod1Rcga, tx, tz, tileIdx, distanceSq,
+            qualityTier: 0, renderVer: 0,
+            cityCatalog: catalog, streetCatalog: null, lod2Path: null, customWork: null);
+
+    public bool EnqueueIntactArticulation(SionCityCatalog catalog, int tx, int tz, int tileIdx, float distanceSq, int qualityTier) =>
+        EnqueueInternal(
+            SionTileStageKind.IntactArticulation, tx, tz, tileIdx, distanceSq,
+            qualityTier: qualityTier, renderVer: 0,
+            cityCatalog: catalog, streetCatalog: null, lod2Path: null, customWork: null);
+
+    public bool EnqueueStreet(SionStreetCatalog streets, int tx, int tz, int tileIdx, float distanceSq) =>
+        EnqueueInternal(
+            SionTileStageKind.StreetRstr, tx, tz, tileIdx, distanceSq,
+            qualityTier: 0, renderVer: 0,
+            cityCatalog: null, streetCatalog: streets, lod2Path: null, customWork: null);
+
+    public bool EnqueueCustom(int tx, int tz, int tileIdx, float distanceSq, Func<object?> work, int qualityTier = 0, int renderVer = 0) =>
+        EnqueueInternal(
+            SionTileStageKind.Custom, tx, tz, tileIdx, distanceSq,
+            qualityTier: qualityTier, renderVer: renderVer,
+            cityCatalog: null, streetCatalog: null, lod2Path: null, customWork: work);
+
+    private bool EnqueueInternal(
+        SionTileStageKind kind,
+        int tx,
+        int tz,
+        int tileIdx,
+        float distanceSq,
+        int qualityTier,
+        int renderVer,
+        SionCityCatalog? cityCatalog,
+        SionStreetCatalog? streetCatalog,
+        string? lod2Path,
+        Func<object?>? customWork)
+    {
+        var key = new SionTileStageKey(kind, tileIdx);
+        bool spawnWorker = false;
+
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return false;
+            }
+            if (_inFlight.Contains((key, _generation)) || _readyKeys.Contains(key))
+            {
+                return false;
+            }
+            if (_pendingByKey.TryGetValue(key, out var existing))
+            {
+                existing.DistanceSq = distanceSq;
+                existing.QualityTier = qualityTier;
+                existing.RenderVer = renderVer;
+                existing.CityCatalog = cityCatalog;
+                existing.StreetCatalog = streetCatalog;
+                existing.Lod2Path = lod2Path;
+                existing.CustomWork = customWork;
+                return false;
+            }
+
+            _pendingByKey[key] = new PendingRequest
+            {
+                Generation = _generation,
+                Kind = kind,
+                Tx = tx,
+                Tz = tz,
+                TileIdx = tileIdx,
+                DistanceSq = distanceSq,
+                QualityTier = qualityTier,
+                RenderVer = renderVer,
+                CityCatalog = cityCatalog,
+                StreetCatalog = streetCatalog,
+                Lod2Path = lod2Path,
+                CustomWork = customWork
+            };
+
+            if (_activeWorkers < _maxWorkers)
+            {
+                _activeWorkers++;
+                spawnWorker = true;
+            }
+        }
+
+        if (spawnWorker)
+        {
+            _ = Task.Run(WorkerLoop);
+        }
+        return true;
+    }
+
+    public long CancelAndBumpGeneration()
+    {
+        lock (_gate)
+        {
+            _generation++;
+            _pendingByKey.Clear();
+            _readyList.Clear();
+            _readyKeys.Clear();
+            while (_completed.TryDequeue(out _)) { }
+            return _generation;
+        }
+    }
+
+    /// <summary>
+    /// Drains one completed staging item (FIFO) if available and matching the current generation.
+    /// </summary>
+    public bool TryDequeueCompleted(out SionTileStageResult result)
+    {
+        lock (_gate)
+        {
+            AbsorbCompletedLocked();
+            if (_readyList.Count == 0)
+            {
+                result = default;
+                return false;
+            }
+            result = _readyList[0];
+            _readyList.RemoveAt(0);
+            _readyKeys.Remove(new SionTileStageKey(result.Kind, result.TileIdx));
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Drains up to <paramref name="maxUploads"/> completed items (and stops once
+    /// <paramref name="maxBudgetMs"/> has elapsed after at least one item if <paramref name="maxUploads"/> &gt; 0),
+    /// always selecting the ready item closest to the current camera via <paramref name="distanceSqSelector"/>.
+    /// </summary>
+    public int DrainBudgetedClosest(
+        int maxUploads,
+        double maxBudgetMs,
+        Func<SionTileStageResult, float> distanceSqSelector,
+        Action<SionTileStageResult> commitAction,
+        out double elapsedMs,
+        out double maxSingleMs)
+    {
+        elapsedMs = 0.0;
+        maxSingleMs = 0.0;
+        if (maxUploads <= 0)
+        {
+            return 0;
+        }
+
+        long frameT0 = Stopwatch.GetTimestamp();
+        double toMs = 1000.0 / Stopwatch.Frequency;
+        int committed = 0;
+
+        while (committed < maxUploads)
+        {
+            SionTileStageResult next;
+            lock (_gate)
+            {
+                AbsorbCompletedLocked();
+                if (_readyList.Count == 0)
+                {
+                    break;
+                }
+
+                int bestIdx = 0;
+                float bestDist = distanceSqSelector(_readyList[0]);
+                for (int i = 1; i < _readyList.Count; i++)
+                {
+                    float d = distanceSqSelector(_readyList[i]);
+                    if (d < bestDist)
+                    {
+                        bestDist = d;
+                        bestIdx = i;
+                    }
+                }
+
+                next = _readyList[bestIdx];
+                int last = _readyList.Count - 1;
+                if (bestIdx != last)
+                {
+                    _readyList[bestIdx] = _readyList[last];
+                }
+                _readyList.RemoveAt(last);
+                _readyKeys.Remove(new SionTileStageKey(next.Kind, next.TileIdx));
+            }
+
+            long itemT0 = Stopwatch.GetTimestamp();
+            commitAction(next);
+            long itemT1 = Stopwatch.GetTimestamp();
+
+            double itemMs = (itemT1 - itemT0) * toMs;
+            if (itemMs > maxSingleMs)
+            {
+                maxSingleMs = itemMs;
+            }
+            committed++;
+            elapsedMs = (itemT1 - frameT0) * toMs;
+            if (maxBudgetMs > 0.0 && elapsedMs >= maxBudgetMs)
+            {
+                break;
+            }
+        }
+
+        return committed;
+    }
+
+    private void AbsorbCompletedLocked()
+    {
+        while (_completed.TryDequeue(out var item))
+        {
+            if (item.Generation != _generation)
+            {
+                continue;
+            }
+            var key = new SionTileStageKey(item.Kind, item.TileIdx);
+            if (_readyKeys.Add(key))
+            {
+                _readyList.Add(item);
+            }
+        }
+    }
+
+    private void WorkerLoop()
+    {
+        while (true)
+        {
+            PendingRequest? next = null;
+            SionTileStageKey nextKey = default;
+            long reqGen = 0;
+
+            lock (_gate)
+            {
+                if (_disposed || _pendingByKey.Count == 0)
+                {
+                    _activeWorkers--;
+                    return;
+                }
+
+                float bestDist = float.PositiveInfinity;
+                int bestPriority = int.MaxValue;
+                foreach (var kv in _pendingByKey)
+                {
+                    var req = kv.Value;
+                    int prio = req.Kind switch
+                    {
+                        SionTileStageKind.Lod1Rcga => 0,
+                        SionTileStageKind.StreetRstr => 0,
+                        SionTileStageKind.Lod2Glb => 1,
+                        SionTileStageKind.IntactArticulation => 2,
+                        _ => 1,
+                    };
+                    if (next is null ||
+                        req.DistanceSq < bestDist - 1f ||
+                        (MathF.Abs(req.DistanceSq - bestDist) <= 1f && (prio < bestPriority || (prio == bestPriority && req.TileIdx < next.TileIdx))))
+                    {
+                        next = req;
+                        nextKey = kv.Key;
+                        bestDist = req.DistanceSq;
+                        bestPriority = prio;
+                    }
+                }
+
+                _pendingByKey.Remove(nextKey);
+                reqGen = _generation;
+                _inFlight.Add((nextKey, reqGen));
+            }
+
+            object? payload = null;
+            Exception? error = null;
+            try
+            {
+                payload = next!.Kind switch
+                {
+                    SionTileStageKind.Lod2Glb => SionLod2GlbDecoder.DecodeFile(next.Lod2Path ?? string.Empty),
+                    SionTileStageKind.Lod1Rcga => SionTileMeshStaging.BuildRcgaTile(next.CityCatalog!, next.Tx, next.Tz),
+                    SionTileStageKind.IntactArticulation => SionTileMeshStaging.BuildArticulationTile(
+                        next.CityCatalog!, next.Tx, next.Tz,
+                        destruction: null, terrain: null,
+                        includeMullions: next.QualityTier >= 2,
+                        renderVer: next.RenderVer,
+                        qualityTier: next.QualityTier),
+                    SionTileStageKind.StreetRstr => SionTileMeshStaging.BuildStreetTile(next.StreetCatalog!, next.Tx, next.Tz),
+                    SionTileStageKind.Custom => next.CustomWork?.Invoke(),
+                    _ => null
+                };
+            }
+            catch (Exception ex)
+            {
+                error = ex;
+            }
+
+            lock (_gate)
+            {
+                _inFlight.Remove((nextKey, reqGen));
+                if (!_disposed && reqGen == _generation)
+                {
+                    _completed.Enqueue(new SionTileStageResult(
+                        reqGen,
+                        next!.Kind,
+                        next.Tx,
+                        next.Tz,
+                        next.TileIdx,
+                        next.QualityTier,
+                        next.RenderVer,
+                        next.DistanceSq,
+                        payload,
+                        error));
+                }
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            _disposed = true;
+            _generation++;
+            _pendingByKey.Clear();
+            _readyList.Clear();
+            _readyKeys.Clear();
+            while (_completed.TryDequeue(out _)) { }
+        }
+    }
+}

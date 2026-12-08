@@ -74,6 +74,8 @@ public partial class Smoke : Node
     private async Task RunScenarioAsync()
     {
         Check(Engine.PhysicsTicksPerSecond == 60, $"Expected 60 physics ticks/sec, got {Engine.PhysicsTicksPerSecond}");
+        Check(GroundCoverAtlasLibrary.IsWarmed, "Expected GroundCoverAtlasLibrary to be pre-warmed during Main._Ready() before Frame 1");
+        Check(!GroundCoverAtlasLibrary.LoadOrFallback().IsFallback, "Expected pre-warmed GroundCoverAtlasLibrary to load real botanical atlas");
         Check((string)ProjectSettings.GetSetting("physics/3d/physics_engine") == "Dummy", "Godot 3D physics_engine is not Dummy");
         Check(!_main.GetWorld3D().Space.IsValid, "Godot should have no active 3D physics space");
         Check(_main.Terrain.BakedTileCount == 64, $"Expected 64 baked terrain tiles, got {_main.Terrain.BakedTileCount}");
@@ -3080,7 +3082,217 @@ public partial class Smoke : Node
             }
         }
 
+        await VerifyCut24a1AsyncStreamingAndGlbParityAsync(sionState);
+
         GD.Print($"SMOKE INFO: Sion verified (terrainTiles={_main.Terrain.BakedTileCount}, gpuScarSlots={_main.Terrain.ActiveGpuScarSlots}, streetTiles={_main.Streets.ActiveTileCount}/{_main.Streets.StreetTileCount}, props={_main.Props.VisiblePropCount}/{_main.Props.TotalPropCount}, bldgTiles={_main.WorldCity.BuildingTileCount}, lod1={_main.WorldCity.ActiveLod1TileCount}, lod2={_main.WorldCity.ActiveLod2TileCount}, cityRebuilds={_main.WorldCity.TileRebuilds}, trees={_main.Foliage.TotalTreeCount}, visTrees={visibleTrees}, archetypes={_main.Foliage.ArchetypeCount}, disp={disp:F2}m, tint=({inBoundsTint.R:F2},{inBoundsTint.G:F2},{inBoundsTint.B:F2}))");
+    }
+
+    private async Task VerifyCut24a1AsyncStreamingAndGlbParityAsync(MatchState sionState)
+    {
+        if (sionState.SionMap is null)
+        {
+            Check(false, "Cut 24a-1: SionMap missing in VerifySionMapAsync");
+            return;
+        }
+
+        // 1. Verify SionLod2GlbDecoder vs Godot GltfDocument exact parity across 5 representative Sion LOD2 tiles
+        string tilesDir = System.IO.Path.Combine(sionState.SionMap.DirectoryPath, "tiles");
+        var candidateTiles = new List<string>();
+        foreach (string preferred in new[] { "city_lod2_0_0.glb", "city_lod2_7_7.glb", "city_lod2_8_8.glb", "city_lod2_6_8.glb", "city_lod2_5_10.glb" })
+        {
+            if (System.IO.File.Exists(System.IO.Path.Combine(tilesDir, preferred)))
+            {
+                candidateTiles.Add(preferred);
+            }
+        }
+        if (candidateTiles.Count < 5)
+        {
+            foreach (string path in System.IO.Directory.GetFiles(tilesDir, "city_lod2_*.glb"))
+            {
+                string fn = System.IO.Path.GetFileName(path);
+                if (!candidateTiles.Contains(fn))
+                {
+                    candidateTiles.Add(fn);
+                    if (candidateTiles.Count >= 5) break;
+                }
+            }
+        }
+        int parityChecked = 0;
+        foreach (string fname in candidateTiles)
+        {
+            string glbPath = System.IO.Path.Combine(tilesDir, fname);
+            if (!System.IO.File.Exists(glbPath))
+            {
+                continue;
+            }
+
+            StagedLod2Mesh pure = SionLod2GlbDecoder.DecodeFile(glbPath);
+            Check(!pure.IsEmpty, $"Cut 24a-1: pure decoder returned empty for {fname}");
+
+            var doc = new GltfDocument();
+            var gltfState = new GltfState();
+            Error err = doc.AppendFromFile(glbPath, gltfState);
+            Check(err == Error.Ok, $"Cut 24a-1: GltfDocument.AppendFromFile failed on {fname}: {err}");
+            Node? root = doc.GenerateScene(gltfState);
+            Check(root is not null, $"Cut 24a-1: GltfDocument.GenerateScene returned null on {fname}");
+            if (root is null) continue;
+
+            try
+            {
+                var gdPos = new List<Vector3>(pure.Positions.Length);
+                var gdNorm = new List<Vector3>(pure.Normals.Length);
+                var gdIdx = new List<int>(pure.CwIndices.Length);
+                var gdPalCounts = new Dictionary<byte, int>();
+
+                void Collect(Node n, Transform3D pxf)
+                {
+                    Transform3D xf = n is Node3D n3 ? pxf * n3.Transform : pxf;
+                    if (n is MeshInstance3D mi && mi.Mesh is not null)
+                    {
+                        Basis nb = xf.Basis.Inverse().Transposed();
+                        for (int s = 0; s < mi.Mesh.GetSurfaceCount(); s++)
+                        {
+                            var arr = mi.Mesh.SurfaceGetArrays(s);
+                            Vector3[] pArr = arr[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+                            Vector3[] nArr = arr[(int)Mesh.ArrayType.Normal].AsVector3Array();
+                            int[] iArr = arr[(int)Mesh.ArrayType.Index].AsInt32Array();
+                            string? matName = mi.Mesh.SurfaceGetMaterial(s)?.ResourceName;
+                            byte pal = SionLod2GlbDecoder.ResolvePaletteId(matName);
+                            gdPalCounts[pal] = gdPalCounts.TryGetValue(pal, out int c) ? c + pArr.Length : pArr.Length;
+
+                            int baseV = gdPos.Count;
+                            for (int v = 0; v < pArr.Length; v++)
+                            {
+                                gdPos.Add(xf * pArr[v]);
+                                gdNorm.Add((nb * nArr[v]).Normalized());
+                            }
+                            for (int k = 0; k < iArr.Length; k++)
+                            {
+                                gdIdx.Add(baseV + iArr[k]);
+                            }
+                        }
+                    }
+                    for (int c = 0; c < n.GetChildCount(); c++) Collect(n.GetChild(c), xf);
+                }
+
+                Collect(root, Transform3D.Identity);
+                Check(pure.Positions.Length == gdPos.Count,
+                    $"Cut 24a-1 GLB parity ({fname}): vertex count {pure.Positions.Length} != GltfDocument {gdPos.Count}");
+                Check(pure.CwIndices.Length == gdIdx.Count,
+                    $"Cut 24a-1 GLB parity ({fname}): index count {pure.CwIndices.Length} != GltfDocument {gdIdx.Count}");
+
+                float maxPosErr = 0f;
+                float minNormDot = 1f;
+                var purePalCounts = new Dictionary<byte, int>();
+                int vCount = Math.Min(pure.Positions.Length, gdPos.Count);
+                for (int v = 0; v < vCount; v++)
+                {
+                    var pp = pure.Positions[v];
+                    float dp = new Vector3(pp.X, pp.Y, pp.Z).DistanceTo(gdPos[v]);
+                    if (dp > maxPosErr) maxPosErr = dp;
+
+                    var pn = pure.Normals[v];
+                    float nd = new Vector3(pn.X, pn.Y, pn.Z).Dot(gdNorm[v]);
+                    if (nd < minNormDot) minNormDot = nd;
+
+                    ConstructiveKitCatalog.UnpackPaletteColorG(pure.ColorsRgba[v].Y, out int palId, out _, out _);
+                    byte pb = (byte)palId;
+                    purePalCounts[pb] = purePalCounts.TryGetValue(pb, out int c) ? c + 1 : 1;
+                }
+                // Godot 4 GltfDocument compresses ArrayMesh vertex positions to 16-bit AABB quantization
+                // (~192m / 65535 = 0.00293m per axis, <= 0.006m 3D diagonal), whereas SionLod2GlbDecoder
+                // preserves full float32 precision. Verify bounds and per-vertex parity within 16-bit step.
+                Vector3 gdMin = new(float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity);
+                Vector3 gdMax = new(float.NegativeInfinity, float.NegativeInfinity, float.NegativeInfinity);
+                for (int v = 0; v < vCount; v++)
+                {
+                    gdMin = gdMin.Min(gdPos[v]);
+                    gdMax = gdMax.Max(gdPos[v]);
+                }
+                float bMinErr = new Vector3(pure.BoundsMin.X, pure.BoundsMin.Y, pure.BoundsMin.Z).DistanceTo(gdMin);
+                float bMaxErr = new Vector3(pure.BoundsMax.X, pure.BoundsMax.Y, pure.BoundsMax.Z).DistanceTo(gdMax);
+                Check(bMinErr <= 0.006f && bMaxErr <= 0.006f,
+                    $"Cut 24a-1 GLB parity ({fname}): bounds mismatch bMinErr={bMinErr:F6}m bMaxErr={bMaxErr:F6}m");
+                Check(maxPosErr <= 0.006f, $"Cut 24a-1 GLB parity ({fname}): maxPosErr={maxPosErr:F6}m > 0.006m");
+                Check(minNormDot > 0.999f, $"Cut 24a-1 GLB parity ({fname}): minNormDot={minNormDot:F6} <= 0.999");
+
+                int idxMismatch = 0;
+                int iCount = Math.Min(pure.CwIndices.Length, gdIdx.Count);
+                for (int k = 0; k < iCount; k++)
+                {
+                    if (pure.CwIndices[k] != gdIdx[k])
+                    {
+                        idxMismatch++;
+                        break;
+                    }
+                }
+                Check(idxMismatch == 0, $"Cut 24a-1 GLB parity ({fname}): CW index winding mismatch vs GltfDocument");
+                Check(purePalCounts.Count == gdPalCounts.Count &&
+                    purePalCounts.All(kv => gdPalCounts.TryGetValue(kv.Key, out int gc) && gc == kv.Value),
+                    $"Cut 24a-1 GLB parity ({fname}): palette distribution mismatch vs GltfDocument");
+                parityChecked++;
+            }
+            finally
+            {
+                root.Free();
+            }
+        }
+        Check(parityChecked >= 5, $"Cut 24a-1: expected >= 5 LOD2 GLB parity checks, ran {parityChecked}");
+
+        // 2. Verify budgeted async streaming (SynchronousStreaming = false) + FlushPendingTilesSync
+        var asyncCity = new WorldCityRenderer
+        {
+            Name = "SmokeAsyncWorldCity",
+            SynchronousStreaming = false
+        };
+        var asyncStreets = new StreetRenderer
+        {
+            Name = "SmokeAsyncStreets",
+            SynchronousStreaming = false
+        };
+        _main.AddChild(asyncCity);
+        _main.AddChild(asyncStreets);
+        try
+        {
+            asyncCity.SetDemContext(_main.Terrain.SionDemTex, _main.Terrain.SionDemMinY, _main.Terrain.SionDemScaleSpan, _main.Terrain.SionDemGridRes, _main.Terrain.MapSizeMeters);
+            var vantage = new Vector3(0f, 140f, 0f);
+            int maxCityUploadsSeen = 0;
+            int maxStreetUploadsSeen = 0;
+
+            for (int f = 0; f < 24; f++)
+            {
+                asyncCity.Sync(sionState, vantage);
+                asyncStreets.Sync(sionState, _main.Terrain, vantage);
+                Check(asyncCity.LastFrameUploadCount <= WorldCityRenderer.MaxUploadsPerFrame,
+                    $"Cut 24a-1: async WorldCity uploaded {asyncCity.LastFrameUploadCount} > cap {WorldCityRenderer.MaxUploadsPerFrame} on frame {f}");
+                Check(asyncStreets.LastFrameUploadCount <= StreetRenderer.MaxUploadsPerFrame,
+                    $"Cut 24a-1: async StreetRenderer uploaded {asyncStreets.LastFrameUploadCount} > cap {StreetRenderer.MaxUploadsPerFrame} on frame {f}");
+                if (asyncCity.LastFrameUploadCount > maxCityUploadsSeen) maxCityUploadsSeen = asyncCity.LastFrameUploadCount;
+                if (asyncStreets.LastFrameUploadCount > maxStreetUploadsSeen) maxStreetUploadsSeen = asyncStreets.LastFrameUploadCount;
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+
+            int asyncCityUploads = asyncCity.StagedUploadCount;
+            int asyncStreetUploads = asyncStreets.StagedUploadCount;
+            Check(asyncCityUploads >= 6,
+                $"Cut 24a-1: expected async WorldCity to stage & upload >= 6 tiles over 24 frames, got {asyncCityUploads}");
+            Check(asyncStreetUploads >= 4,
+                $"Cut 24a-1: expected async StreetRenderer to stage & upload >= 4 tiles over 24 frames, got {asyncStreetUploads}");
+
+            asyncCity.FlushPendingTilesSync(sionState, vantage);
+            asyncStreets.FlushVisibleTilesSync(sionState, _main.Terrain, vantage);
+            Check(asyncCity.ActiveLod1TileCount + asyncCity.ActiveLod2TileCount >= 20,
+                $"Cut 24a-1: expected FlushPendingTilesSync to populate >= 20 city tiles from aerial vantage, got lod1={asyncCity.ActiveLod1TileCount} lod2={asyncCity.ActiveLod2TileCount}");
+            Check(asyncStreets.ActiveTileCount >= 8,
+                $"Cut 24a-1: expected FlushVisibleTilesSync to populate >= 8 street tiles from aerial vantage, got {asyncStreets.ActiveTileCount}");
+
+            GD.Print($"SMOKE INFO: Cut 24a-1 verified (glbParity={parityChecked}/5, asyncCityUploads={asyncCityUploads} maxPerFrame={maxCityUploadsSeen} maxSingleMs={asyncCity.MaxSingleUploadMs:F2}, asyncStreetUploads={asyncStreetUploads} maxPerFrame={maxStreetUploadsSeen}, flushCity={asyncCity.ActiveLod1TileCount}+{asyncCity.ActiveLod2TileCount}, flushStreets={asyncStreets.ActiveTileCount})");
+        }
+        finally
+        {
+            asyncCity.QueueFree();
+            asyncStreets.QueueFree();
+        }
     }
 
     private void TriggerSmokeBreachPreview(SionCityDestructionState sionCity, MatchState sionState, out Vector3 camPos, out Vector3 lookPt)
