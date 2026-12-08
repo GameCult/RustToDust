@@ -8,12 +8,16 @@ using RustToDust.Core;
 using RustToDust.Net;
 using RustToDust.Ymir;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace RustToDust.Tests;
 
 [Collection("SionShockSolver")]
 public sealed class ConstructiveGrammarTests
 {
+    private readonly ITestOutputHelper _output;
+
+    public ConstructiveGrammarTests(ITestOutputHelper output) => _output = output;
     private static ArenaSession CreateSionSession(int seed = 42)
     {
         var session = new ArenaSession(seed: seed, mapKind: ArenaMapKind.Sion, skipInitialDrop: true);
@@ -2144,5 +2148,351 @@ public sealed class ConstructiveGrammarTests
         Assert.True(ronquozSteelWallVerts > 100, $"Expected > 100 Ronquoz steel wall verts checked, got {ronquozSteelWallVerts}");
         Assert.True(uncappedPal11Verts > 0, $"Expected > 0 uncapped pal==11 ribbon verts with uv.x > 7.0, got {uncappedPal11Verts}");
         Assert.True(patchStyleMatches > 50, $"Expected > 50 LocalSlot>0 patch style parity matches, got {patchStyleMatches}");
+    }
+
+    [Fact]
+    public void SwissCrepisArticulation_ExactFootprintClearance_UphillTerrainClearance_WholeCityAudit()
+    {
+        var sion = SionMapLoader.Load();
+        var catalog = sion.CityCatalog!;
+
+        int emittedBalconies = 0;
+        int emittedEaves = 0;
+        int lowBalconies = 0;
+        int overlappingBalconies = 0;
+        int diagonalNonSelfBlocked = 0;
+        int neighborBlockedChecked = 0;
+        Span<BalconySpanSpec> balcBuf = stackalloc BalconySpanSpec[2];
+
+        for (int bi = 0; bi < catalog.Buildings.Count; bi++)
+        {
+            var bm = catalog.Buildings[bi];
+            ushort buildingId = bm.BuildingId;
+            if (!ConstructiveGeometryKernel.SupportsProceduralWindowsBuilding(bm.MicroZone, bm.ArchStyle))
+            {
+                continue;
+            }
+
+            var zones = catalog.GetZonesForBuilding(buildingId);
+            var topo = catalog.GetConstructiveTopology(buildingId);
+
+            float bldgMinWallY = float.PositiveInfinity;
+            float bldgMaxWallY = float.NegativeInfinity;
+            for (int zi = 0; zi < zones.Length; zi++)
+            {
+                ref readonly var zc = ref zones[zi];
+                if (zc.Kind == CgaZoneKind.WallBay)
+                {
+                    if (zc.BoundsMin.Y < bldgMinWallY) bldgMinWallY = zc.BoundsMin.Y;
+                    if (zc.BoundsMax.Y > bldgMaxWallY) bldgMaxWallY = zc.BoundsMax.Y;
+                }
+            }
+            bool bldgHasPitchedRoof = ConstructiveGeometryKernel.HasIntactPitchedRoof(zones, zones.Length, collapsedMask: 0UL);
+            bool bldgIsMultiStory = float.IsFinite(bldgMinWallY) && float.IsFinite(bldgMaxWallY) && (bldgMaxWallY - bldgMinWallY) >= 5.5f;
+
+            for (int z = 0; z < zones.Length; z++)
+            {
+                ref readonly var zm = ref zones[z];
+                if (!catalog.SupportsZoneProceduralWindows(buildingId, (byte)z, in zm))
+                {
+                    continue;
+                }
+                if (!catalog.TryGetConstructiveZoneData(buildingId, z, out var zData) || zData.Segments.Length == 0)
+                {
+                    continue;
+                }
+
+                byte zonePal = catalog.TryResolveZoneWallPaletteId(buildingId, (byte)z, out byte resolvedPal)
+                    ? resolvedPal
+                    : (zm.MaterialClass == CgaMaterialClass.Concrete ? (byte)7 : (byte)3);
+                var facadeStyle = ConstructiveKitCatalog.ClassifyFacadeStyle(bm.MicroZone, zm.MaterialClass, zonePal);
+                if (facadeStyle != ConstructiveFacadeStyle.SwissCrepis)
+                {
+                    continue;
+                }
+
+                for (int si = 0; si < zData.Segments.Length; si++)
+                {
+                    ref readonly var seg = ref zData.Segments[si];
+                    float segVisYBot = catalog.GetSegmentVisYBot(in seg);
+                    float spanU = seg.UMax - seg.UMin;
+                    float spanY = seg.YTop - segVisYBot;
+                    if (spanU < 1.6f || spanY < SegmentCellGrid.MinProceduralWindowBayHeightM)
+                    {
+                        continue;
+                    }
+
+                    var prof = catalog.ConstructiveProfiles[zData.ProfileIndices[si]];
+                    bool hasWinOvr = topo.TryGetWinOverride((byte)z, (byte)si, out _);
+                    if (!hasWinOvr && prof.ProcWinCols == 0)
+                    {
+                        continue;
+                    }
+
+                    // Verify diagonal building point inside its OWN AABB is NOT falsely self-blocked when outside its polygon
+                    if (diagonalNonSelfBlocked < 25 && MathF.Abs(seg.N_Out.X) > 0.25f && MathF.Abs(seg.N_Out.Z) > 0.25f)
+                    {
+                        Vector3 pOut = seg.LocalToWorld(0.5f * (seg.UMin + seg.UMax), seg.YTop, 0.70f);
+                        bool insideOwnAabb =
+                            pOut.X >= bm.BoundsMin.X && pOut.X <= bm.BoundsMax.X &&
+                            pOut.Z >= bm.BoundsMin.Z && pOut.Z <= bm.BoundsMax.Z;
+                        if (insideOwnAabb && !catalog.IsInsideOrNearBuildingFootprintXz(pOut.X, pOut.Z, 0.12f, buildingId))
+                        {
+                            diagonalNonSelfBlocked++;
+                        }
+                    }
+
+                    // Verify neighbor blocking: a point 0.10m outside this building MUST be blocked when queried by a different excludeBuildingId
+                    if (neighborBlockedChecked < 25)
+                    {
+                        Vector3 pNear = seg.LocalToWorld(0.5f * (seg.UMin + seg.UMax), seg.YTop, 0.10f);
+                        int otherId = (buildingId + 1) % catalog.Buildings.Count;
+                        Assert.True(catalog.IsInsideOrNearBuildingFootprintXz(pNear.X, pNear.Z, 0.20f, otherId));
+                        neighborBlockedChecked++;
+                    }
+
+                    int bCount = ConstructiveGeometryKernel.ComputeSwissCrepisBalconySpans(
+                        catalog, buildingId, in seg, in prof, hasWinOvr, bldgIsMultiStory, bldgMinWallY, segVisYBot, balcBuf);
+                    for (int bk = 0; bk < bCount; bk++)
+                    {
+                        emittedBalconies++;
+                        ref readonly var bs = ref balcBuf[bk];
+                        float localTerrainMaxY = catalog.GetSpanTerrainMaxY(in seg, bs.U0, bs.U1, ConstructiveGeometryKernel.BalconyDepthM);
+                        if (bs.SlabY0 - localTerrainMaxY < ConstructiveGeometryKernel.MinBalconyClearanceAboveTerrainM - 1e-4f)
+                        {
+                            lowBalconies++;
+                        }
+                        Vector3 midOut = seg.LocalToWorld(0.5f * (bs.U0 + bs.U1), bs.SlabY1, ConstructiveGeometryKernel.BalconyDepthM);
+                        if (catalog.IsInsideOrNearBuildingFootprintXz(midOut.X, midOut.Z, 0.05f, buildingId))
+                        {
+                            overlappingBalconies++;
+                        }
+                    }
+
+                    if (ConstructiveGeometryKernel.CanEmitSwissCrepisRoofEave(catalog, buildingId, in seg, bldgHasPitchedRoof, bldgMaxWallY))
+                    {
+                        emittedEaves++;
+                    }
+                }
+            }
+        }
+
+        _output.WriteLine(
+            $"Cut 20b SwissCrepis city-wide audit: balconies={emittedBalconies}, eaves={emittedEaves}, " +
+            $"lowBalconies={lowBalconies}, overlappingBalconies={overlappingBalconies}, " +
+            $"diagonalNonSelfBlocked={diagonalNonSelfBlocked}, neighborBlockedChecked={neighborBlockedChecked}");
+
+        Assert.True(emittedBalconies >= 1500, $"Expected >= 1500 SwissCrepis balconies city-wide after exact footprint fix, got {emittedBalconies}");
+        Assert.True(emittedEaves >= 2000, $"Expected >= 2000 SwissCrepis roof eaves city-wide after exact footprint fix, got {emittedEaves}");
+        Assert.Equal(0, lowBalconies);
+        Assert.Equal(0, overlappingBalconies);
+        Assert.True(diagonalNonSelfBlocked >= 25, $"Expected >= 25 diagonal buildings proven free of AABB self-blocking, got {diagonalNonSelfBlocked}");
+        Assert.True(neighborBlockedChecked >= 25);
+
+        // Explicit hillside check on Soul Pass #1 buildings 851, 935, 1178, 1226: ZERO low balconies < 2.2m above local terrain
+        ushort[] hillsideIds = { 851, 935, 1178, 1226 };
+        foreach (ushort bid in hillsideIds)
+        {
+            var zones = catalog.GetZonesForBuilding(bid);
+            var topo = catalog.GetConstructiveTopology(bid);
+            float minW = float.PositiveInfinity, maxW = float.NegativeInfinity;
+            for (int zi = 0; zi < zones.Length; zi++)
+            {
+                if (zones[zi].Kind == CgaZoneKind.WallBay)
+                {
+                    if (zones[zi].BoundsMin.Y < minW) minW = zones[zi].BoundsMin.Y;
+                    if (zones[zi].BoundsMax.Y > maxW) maxW = zones[zi].BoundsMax.Y;
+                }
+            }
+            bool multi = float.IsFinite(minW) && float.IsFinite(maxW) && (maxW - minW) >= 5.5f;
+            for (int z = 0; z < zones.Length; z++)
+            {
+                if (!catalog.TryGetConstructiveZoneData(bid, z, out var zd)) continue;
+                for (int si = 0; si < zd.Segments.Length; si++)
+                {
+                    ref readonly var seg = ref zd.Segments[si];
+                    var prof = catalog.ConstructiveProfiles[zd.ProfileIndices[si]];
+                    bool hasOvr = topo.TryGetWinOverride((byte)z, (byte)si, out _);
+                    int bc = ConstructiveGeometryKernel.ComputeSwissCrepisBalconySpans(
+                        catalog, bid, in seg, in prof, hasOvr, multi, minW, catalog.GetSegmentVisYBot(in seg), balcBuf);
+                    for (int bk = 0; bk < bc; bk++)
+                    {
+                        float lt = catalog.GetSpanTerrainMaxY(in seg, balcBuf[bk].U0, balcBuf[bk].U1, ConstructiveGeometryKernel.BalconyDepthM);
+                        Assert.True(balcBuf[bk].SlabY0 - lt >= ConstructiveGeometryKernel.MinBalconyClearanceAboveTerrainM - 1e-4f,
+                            $"BLDG {bid} z={z} s={si} emitted low balcony ({balcBuf[bk].SlabY0 - lt:F2}m < 2.2m)");
+                    }
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void SwissCrepisArticulation_DestructionCulling_RoofCollapseAndStructuralVsGlass()
+    {
+        using var session = CreateSionSession(seed: 1205);
+        var city = session.State.SionCity!;
+        var catalog = city.Catalog;
+        var terrain = session.State.Terrain;
+
+        // 1. Pitched roof collapse immediately suppresses overhanging roof eaves
+        ushort eaveBldg = 0;
+        int eaveZone = -1;
+        int eaveSeg = -1;
+        float eaveMaxWallY = 0f;
+        ulong roofZonesMask = 0UL;
+        for (int bi = 0; bi < catalog.Buildings.Count && eaveZone < 0; bi++)
+        {
+            var bm = catalog.Buildings[bi];
+            if (!ConstructiveGeometryKernel.SupportsProceduralWindowsBuilding(bm.MicroZone, bm.ArchStyle)) continue;
+            var zones = catalog.GetZonesForBuilding(bm.BuildingId);
+            if (!ConstructiveGeometryKernel.HasIntactPitchedRoof(zones, zones.Length, 0UL)) continue;
+
+            float maxWallY = float.NegativeInfinity;
+            ulong rMask = 0UL;
+            for (int zi = 0; zi < zones.Length; zi++)
+            {
+                if (zones[zi].Kind == CgaZoneKind.WallBay && zones[zi].BoundsMax.Y > maxWallY) maxWallY = zones[zi].BoundsMax.Y;
+                if (zones[zi].Kind == CgaZoneKind.RoofSegment) rMask |= 1UL << zi;
+            }
+            for (int z = 0; z < zones.Length && eaveZone < 0; z++)
+            {
+                if (!catalog.SupportsZoneProceduralWindows(bm.BuildingId, (byte)z, in zones[z])) continue;
+                if (!catalog.TryResolveZoneWallPaletteId(bm.BuildingId, (byte)z, out byte pal)) continue;
+                if (ConstructiveKitCatalog.ClassifyFacadeStyle(bm.MicroZone, zones[z].MaterialClass, pal) != ConstructiveFacadeStyle.SwissCrepis) continue;
+                if (!catalog.TryGetConstructiveZoneData(bm.BuildingId, z, out var zd)) continue;
+                for (int si = 0; si < zd.Segments.Length; si++)
+                {
+                    if (ConstructiveGeometryKernel.CanEmitSwissCrepisRoofEave(catalog, bm.BuildingId, in zd.Segments[si], true, maxWallY))
+                    {
+                        eaveBldg = bm.BuildingId;
+                        eaveZone = z;
+                        eaveSeg = si;
+                        eaveMaxWallY = maxWallY;
+                        roofZonesMask = rMask;
+                        break;
+                    }
+                }
+            }
+        }
+        Assert.True(eaveZone >= 0, "Expected a pitched-roof SwissCrepis building with overhanging eaves");
+        var eaveZones = catalog.GetZonesForBuilding(eaveBldg);
+        Assert.True(catalog.TryGetConstructiveZoneData(eaveBldg, eaveZone, out var eaveZd));
+        Assert.True(ConstructiveGeometryKernel.HasIntactPitchedRoof(eaveZones, eaveZones.Length, 0UL));
+        Assert.False(ConstructiveGeometryKernel.HasIntactPitchedRoof(eaveZones, eaveZones.Length, roofZonesMask));
+        Assert.False(ConstructiveGeometryKernel.CanEmitSwissCrepisRoofEave(
+            catalog, eaveBldg, in eaveZd.Segments[eaveSeg],
+            ConstructiveGeometryKernel.HasIntactPitchedRoof(eaveZones, eaveZones.Length, roofZonesMask),
+            eaveMaxWallY));
+
+        // 2. Concrete balconies survive 20f small-arms glass shatter, and cull cleanly on heavy ordnance structural breach
+        ushort balcBldg = 0;
+        byte balcZone = 0;
+        byte balcSeg = 0;
+        BalconySpanSpec balcSpan = default;
+        bool foundBalc = false;
+        Span<BalconySpanSpec> balcBuf = stackalloc BalconySpanSpec[2];
+        for (int bi = 0; bi < catalog.Buildings.Count && !foundBalc; bi++)
+        {
+            var bm = catalog.Buildings[bi];
+            if (!ConstructiveGeometryKernel.SupportsProceduralWindowsBuilding(bm.MicroZone, bm.ArchStyle)) continue;
+            var zones = catalog.GetZonesForBuilding(bm.BuildingId);
+            var topo = catalog.GetConstructiveTopology(bm.BuildingId);
+            float minW = float.PositiveInfinity, maxW = float.NegativeInfinity;
+            for (int zi = 0; zi < zones.Length; zi++)
+            {
+                if (zones[zi].Kind == CgaZoneKind.WallBay)
+                {
+                    if (zones[zi].BoundsMin.Y < minW) minW = zones[zi].BoundsMin.Y;
+                    if (zones[zi].BoundsMax.Y > maxW) maxW = zones[zi].BoundsMax.Y;
+                }
+            }
+            bool multi = float.IsFinite(minW) && float.IsFinite(maxW) && (maxW - minW) >= 5.5f;
+            if (!multi) continue;
+
+            for (int z = 0; z < zones.Length && !foundBalc; z++)
+            {
+                ref readonly var zm = ref zones[z];
+                if (zm.MaxHp < 800f || !catalog.SupportsZoneProceduralWindows(bm.BuildingId, (byte)z, in zm)) continue;
+                if (!catalog.TryResolveZoneWallPaletteId(bm.BuildingId, (byte)z, out byte pal)) continue;
+                if (ConstructiveKitCatalog.ClassifyFacadeStyle(bm.MicroZone, zm.MaterialClass, pal) != ConstructiveFacadeStyle.SwissCrepis) continue;
+                if (!catalog.TryGetConstructiveZoneData(bm.BuildingId, z, out var zd)) continue;
+                for (int si = 0; si < zd.Segments.Length && !foundBalc; si++)
+                {
+                    ref readonly var seg = ref zd.Segments[si];
+                    var prof = catalog.ConstructiveProfiles[zd.ProfileIndices[si]];
+                    bool hasOvr = topo.TryGetWinOverride((byte)z, (byte)si, out _);
+                    float vis = catalog.GetSegmentVisYBot(in seg, terrain);
+                    if (seg.YTop - vis < SegmentCellGrid.MinProceduralWindowBayHeightM) continue;
+                    int bc = ConstructiveGeometryKernel.ComputeSwissCrepisBalconySpans(
+                        catalog, bm.BuildingId, in seg, in prof, hasOvr, multi, minW, vis, balcBuf, terrain);
+                    if (bc > 0)
+                    {
+                        balcBldg = bm.BuildingId;
+                        balcZone = (byte)z;
+                        balcSeg = (byte)si;
+                        balcSpan = balcBuf[0];
+                        foundBalc = true;
+                    }
+                }
+            }
+        }
+        Assert.True(foundBalc, "Expected a SwissCrepis upper-floor balcony target");
+
+        Assert.True(catalog.TryGetConstructiveZoneData(balcBldg, balcZone, out var bZd));
+        ref readonly var bSeg = ref bZd.Segments[balcSeg];
+        var bProf = catalog.ConstructiveProfiles[bZd.ProfileIndices[balcSeg]];
+        float bVis = catalog.GetSegmentVisYBot(in bSeg, terrain);
+        var bGrid = SegmentCellGrid.ForSegment(in bSeg, in bProf, hasWinOverride: false, bVis, allowProceduralWindows: true);
+        Span<WindowApertureSpec> aps = stackalloc WindowApertureSpec[64];
+        int nAp = ConstructiveGeometryKernel.GetWindowAperturesForSegment(
+            in bSeg, in bProf, false, default, aps, bVis - 0.75f, bVis, allowProceduralWindows: true);
+        WindowApertureSpec targetAp = default;
+        bool foundAp = false;
+        for (int wi = 0; wi < nAp; wi++)
+        {
+            float midU = 0.5f * (aps[wi].U0 + aps[wi].U1);
+            if (midU >= balcSpan.U0 && midU <= balcSpan.U1)
+            {
+                targetAp = aps[wi];
+                foundAp = true;
+                break;
+            }
+        }
+        Assert.True(foundAp, "Expected a window aperture inside the balcony span");
+
+        bool IsBalconyStructurallyIntact()
+        {
+            short cuMin = bGrid.UToCell(balcSpan.U0 + 0.01f);
+            short cuMax = bGrid.UToCell(balcSpan.U1 - 0.01f);
+            short cvMin = bGrid.YToCell(balcSpan.SlabY0 + 0.01f);
+            short cvMax = bGrid.YToCell(balcSpan.RailTopY1 - 0.01f);
+            for (short cv = cvMin; cv <= cvMax; cv++)
+            {
+                for (short cu = cuMin; cu <= cuMax; cu++)
+                {
+                    if (ConstructiveGeometryKernel.IsCellStructurallyBreached(city, balcBldg, balcZone, balcSeg, cu, cv))
+                    {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        Vector3 glassHit = bSeg.LocalToWorld(0.5f * (targetAp.U0 + targetAp.U1), 0.5f * (targetAp.Y0 + targetAp.Y1), 0.05f);
+        session.TileSync.EnsureBuildingTileResidentForWorldPos(session.World, city, glassHit.X, glassHit.Z);
+        var fracs = new List<BuildingFractureEvent>();
+        var stamps = new List<TerrainStampEvent>();
+        var breaches = new List<WallBreachEvent>();
+
+        // 20f small arms shatters ONLY window glass -> FramedWindowUnit decomposes, concrete balcony MUST remain structurally intact!
+        city.ApplyBlastDamage(glassHit, splashRadius: 1.5f, rawDamage: 20f, fracs, stamps, breaches, terrain);
+        Assert.Contains(city.DecomposedWallCells.Keys, k => k.BuildingId == balcBldg && k.ZoneIndex == balcZone && k.MemberKind == (byte)ConstructiveMemberKind.FramedWindowUnit);
+        Assert.True(IsBalconyStructurallyIntact(), "Single-pane 20f small-arms glass shatter MUST NOT vaporize reinforced concrete balcony!");
+
+        // 180f heavy ordnance structurally breaches masonry -> concrete balcony MUST cull cleanly!
+        city.ApplyBlastDamage(glassHit, splashRadius: 2.2f, rawDamage: 180f, fracs, stamps, breaches, terrain);
+        bool collapsedOrBreached = ((city.GetCollapsedMask(balcBldg) & (1UL << balcZone)) != 0UL) || !IsBalconyStructurallyIntact();
+        Assert.True(collapsedOrBreached, "Heavy ordnance structural breach MUST cull concrete balcony!");
     }
 }

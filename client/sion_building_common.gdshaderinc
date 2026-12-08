@@ -804,39 +804,49 @@ void eval_sion_building_fragment(
 				}
 			}
 
-			// Weathered steel roller loading doors on ground-level exterior bays (h_local < 3.40m)
-			if (edge_ao > 0.72 && h_local < 3.40) {
+			// Weathered steel roller loading doors on ground-level exterior bays (dead-level lintel anchored to bay-center DEM!)
+			if (edge_ao > 0.72 && h_local < 4.40) {
 				float bay_id = floor(wall_u / 14.0);
 				float bay_u = fract(wall_u / 14.0);
 				float bay_r = hash21(vec2(bay_id + float(bldg_slot) * 7.3, float(zone_idx) * 3.1 + 19.0));
 				if (bay_r < 0.42 && bay_u > 0.33 && bay_u < 0.67) {
-					float du = (bay_u - 0.33) / 0.34;
-					float dv = h_local / 3.40;
-					bool in_portal = (du < 0.045 || du > 0.955 || dv > 0.94);
-					if (in_portal) {
-						albedo = vec3(0.075, 0.080, 0.086);
-						rough = 0.56;
-						metal = 0.52;
-						// Subtle worn yellow/black safety bumper markings at lower jambs
-						if (h_local < 0.85 && (du < 0.045 || du > 0.955)) {
-							float stripe = step(0.5, fract((h_local + du * 0.4) * 5.0));
-							albedo = mix(vec3(0.05, 0.05, 0.05), vec3(0.46, 0.34, 0.04), stripe * 0.75);
-							metal = 0.15;
-							rough = 0.70;
-						}
-					} else {
-						float slat_nyq = 1.0 - smoothstep(25.0, 75.0, cam_dist);
-						float slat = 0.5 + 0.5 * sin(h_local * 52.0);
-						float edge_ao_d = mix(0.52, 1.0, smoothstep(0.045, 0.11, min(du, 1.0 - du)) * smoothstep(0.94, 0.84, dv));
-						vec3 door_col = mix(vec3(0.14, 0.15, 0.16), vec3(0.21, 0.22, 0.23), slat * slat_nyq + 0.5 * (1.0 - slat_nyq));
-						// Bottom dust splash
-						door_col = mix(door_col * 0.68, door_col, smoothstep(0.0, 0.55, h_local));
-						albedo = door_col * edge_ao_d;
-						rough = mix(0.48, 0.72, 1.0 - smoothstep(0.0, 0.8, h_local));
-						metal = 0.48;
-						spec = 0.50;
-						if (near_detail && slat_nyq > 0.05) {
-							bump_v += cos(h_local * 52.0) * 0.42 * slat_nyq;
+					float door_h = h_local;
+					if (has_dem_tex > 0.5) {
+						vec2 door_center_xz = wp.xz + t_u.xz * ((0.5 - bay_u) * 14.0);
+						float max_idx_d = dem_grid_res - 1.0;
+						vec2 door_dem_uv = ((door_center_xz + map_size * 0.5) / map_size * max_idx_d + 0.5) / dem_grid_res;
+						float door_base_y = dem_min_y + textureLod(base_dem_tex, clamp(door_dem_uv, vec2(0.0), vec2(1.0)), 0.0).r * dem_scale_span;
+						door_h = wp.y - door_base_y;
+					}
+					if (door_h >= -0.25 && door_h <= 3.40) {
+						float du = (bay_u - 0.33) / 0.34;
+						float dv = clamp(door_h / 3.40, 0.0, 1.0);
+						bool in_portal = (du < 0.045 || du > 0.955 || dv > 0.94);
+						if (in_portal) {
+							albedo = vec3(0.075, 0.080, 0.086);
+							rough = 0.56;
+							metal = 0.52;
+							// Subtle worn yellow/black safety bumper markings at lower jambs
+							if (door_h < 0.85 && (du < 0.045 || du > 0.955)) {
+								float stripe = step(0.5, fract((wp.y + du * 0.4) * 5.0));
+								albedo = mix(vec3(0.05, 0.05, 0.05), vec3(0.46, 0.34, 0.04), stripe * 0.75);
+								metal = 0.15;
+								rough = 0.70;
+							}
+						} else {
+							float slat_nyq = 1.0 - smoothstep(25.0, 75.0, cam_dist);
+							float slat = 0.5 + 0.5 * sin(wp.y * 52.0);
+							float edge_ao_d = mix(0.52, 1.0, smoothstep(0.045, 0.11, min(du, 1.0 - du)) * smoothstep(0.94, 0.84, dv));
+							vec3 door_col = mix(vec3(0.14, 0.15, 0.16), vec3(0.21, 0.22, 0.23), slat * slat_nyq + 0.5 * (1.0 - slat_nyq));
+							// Bottom dust splash
+							door_col = mix(door_col * 0.68, door_col, smoothstep(0.0, 0.55, max(0.0, h_local)));
+							albedo = door_col * edge_ao_d;
+							rough = mix(0.48, 0.72, 1.0 - smoothstep(0.0, 0.8, max(0.0, h_local)));
+							metal = 0.48;
+							spec = 0.50;
+							if (near_detail && slat_nyq > 0.05) {
+								bump_v += cos(wp.y * 52.0) * 0.42 * slat_nyq;
+							}
 						}
 					}
 				}

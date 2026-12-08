@@ -132,6 +132,13 @@ public readonly record struct WindowApertureSpec(
     bool HasShutterLeft,
     bool HasShutterRight);
 
+public readonly record struct BalconySpanSpec(
+    float U0,
+    float U1,
+    float SlabY0,
+    float SlabY1,
+    float RailTopY1);
+
 /// <summary>
 /// Single-source oriented primitive box in world space shared identically across
 /// Core raycasts, static Box3D collision meshes, and pooled MultiMesh rendering.
@@ -1856,5 +1863,213 @@ public static class ConstructiveGeometryKernel
                 colorsRgba[v].Y = ConstructiveKitCatalog.PackPaletteColorG(11, hasWindows: true, vertFacadeStyle[v]);
             }
         }
+    }
+
+    public const float BalconyDepthM = 1.05f;
+    public const float MinBalconyClearanceAboveTerrainM = 2.2f;
+    private const ulong FramedWindowMasonryMask = (1UL << 38) - 1UL;
+
+    /// <summary>
+    /// Returns true iff the building currently has at least one non-collapsed pitched RoofSegment zone.
+    /// Collapsing a building's pitched roof zone(s) immediately suppresses overhanging roof eaves.
+    /// </summary>
+    public static bool HasIntactPitchedRoof(ReadOnlySpan<CgaZoneMeta> zones, int zoneCount, ulong collapsedMask)
+    {
+        int count = Math.Min(zoneCount, zones.Length);
+        for (int zi = 0; zi < count; zi++)
+        {
+            if ((collapsedMask & (1UL << zi)) != 0UL)
+            {
+                continue;
+            }
+            ref readonly var zc = ref zones[zi];
+            if (zc.Kind == CgaZoneKind.RoofSegment && (zc.BoundsMax.Y - zc.BoundsMin.Y) > 0.65f)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Single-authority structural-breach predicate for balconies and overhanging roof eaves:
+    /// - True when a WallCell has missing masonry OR a FramedWindowUnit has lost structural masonry primitives (0..37).
+    /// - False when a FramedWindowUnit only had glass (38..43) or shutters (44..47) shattered by small arms,
+    ///   so reinforced-concrete balconies and eaves never vaporize on single-pane glass shatter.
+    /// </summary>
+    public static bool IsCellStructurallyBreached(
+        SionCityDestructionState destruction,
+        ushort buildingId,
+        byte zoneIndex,
+        byte segIndex,
+        short cu,
+        short cv)
+    {
+        var wallKey = new WallCellKey(buildingId, zoneIndex, segIndex, cu, cv);
+        if (destruction.TryGetWallCellState(in wallKey, out var wallCell) && wallCell!.MissingCount > 0)
+        {
+            return true;
+        }
+        var winKey = new WallCellKey(buildingId, zoneIndex, segIndex, cu, cv, (byte)ConstructiveMemberKind.FramedWindowUnit);
+        if (destruction.TryGetWallCellState(in winKey, out var winCell) &&
+            (winCell!.MissingLo & FramedWindowMasonryMask) != 0UL)
+        {
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Single-authority SwissCrepis cantilevered concrete balcony span planner shared between
+    /// WorldCityRenderer.BuildTileArticulationMesh and regression tests.
+    /// Enforces exact 2D footprint clearance (no self-AABB suppression on diagonal buildings; blocks
+    /// concave self-overlap and neighbor overlaps) and local uphill terrain clearance (&gt;= 2.2 m).
+    /// </summary>
+    public static int ComputeSwissCrepisBalconySpans(
+        SionCityCatalog catalog,
+        ushort buildingId,
+        in WallBaySegment seg,
+        in ConstructiveWallProfile prof,
+        bool hasWinOvr,
+        bool bldgIsMultiStory,
+        float bldgMinWallY,
+        float segVisYBot,
+        Span<BalconySpanSpec> outSpans,
+        TerrainField? terrain = null)
+    {
+        float spanU = seg.UMax - seg.UMin;
+        if (outSpans.IsEmpty ||
+            !bldgIsMultiStory ||
+            hasWinOvr ||
+            prof.ProcWinCols < 4 ||
+            spanU < 6.5f ||
+            seg.YBot < bldgMinWallY + 2.2f)
+        {
+            return 0;
+        }
+
+        // Building + face-direction hash so balconies stack vertically across upper floors on the same street elevation
+        int nxQ = (int)MathF.Round(seg.N_Out.X * 2f);
+        int nzQ = (int)MathF.Round(seg.N_Out.Z * 2f);
+        uint fh = (uint)(buildingId * 2654435761u ^ (uint)(nxQ + 7) * 2246822519u ^ (uint)(nzQ + 13) * 3266489917u);
+        fh ^= fh >> 16;
+        fh *= 2246822519u;
+        fh ^= fh >> 13;
+        if ((fh & 0xFF) >= 122)
+        {
+            return 0;
+        }
+
+        float colW = spanU / prof.ProcWinCols;
+        int balcCount = prof.ProcWinCols >= 8 ? 2 : 1;
+        int written = 0;
+
+        for (int bk = 0; bk < balcCount && written < outSpans.Length; bk++)
+        {
+            float bU0, bU1;
+            if (balcCount == 1)
+            {
+                int cStart = 1;
+                int cEnd = prof.ProcWinCols - 1;
+                bU0 = seg.UMin + cStart * colW + 0.08f;
+                bU1 = seg.UMin + cEnd * colW - 0.08f;
+                const float maxW = 7.6f;
+                if (bU1 - bU0 > maxW)
+                {
+                    float mid = 0.5f * (bU0 + bU1);
+                    bU0 = mid - maxW * 0.5f;
+                    bU1 = mid + maxW * 0.5f;
+                }
+            }
+            else
+            {
+                int clusterCols = Math.Min(3, Math.Max(2, (prof.ProcWinCols - 3) / 2));
+                int cStart = bk == 0 ? 1 : (prof.ProcWinCols - 1 - clusterCols);
+                int cEnd = cStart + clusterCols;
+                bU0 = seg.UMin + cStart * colW + 0.08f;
+                bU1 = seg.UMin + cEnd * colW - 0.08f;
+            }
+
+            if (bU1 - bU0 < 2.2f)
+            {
+                continue;
+            }
+
+            float slabY0 = segVisYBot - 0.05f;
+            float slabY1 = segVisYBot + 0.09f;
+            float railTopY1 = slabY1 + 0.98f;
+            if (railTopY1 > seg.YTop - 0.10f)
+            {
+                continue;
+            }
+
+            // Local uphill terrain clearance: NEVER emit a balcony < 2.2m above local sidewalk grade
+            float localTerrainMaxY = catalog.GetSpanTerrainMaxY(in seg, bU0, bU1, depthOutM: BalconyDepthM, terrain: terrain);
+            if (slabY0 - localTerrainMaxY < MinBalconyClearanceAboveTerrainM)
+            {
+                continue;
+            }
+
+            // Exact 2D footprint clearance across mid-depth (0.55m) and outer edge (1.25m)
+            float uMid = 0.5f * (bU0 + bU1);
+            bool blocked = false;
+            for (int di = 0; di < 2 && !blocked; di++)
+            {
+                float dCheck = di == 0 ? 0.55f : 1.25f;
+                Vector3 pL = seg.LocalToWorld(bU0, slabY1, dCheck);
+                Vector3 pM = seg.LocalToWorld(uMid, slabY1, dCheck);
+                Vector3 pR = seg.LocalToWorld(bU1, slabY1, dCheck);
+                if (catalog.IsInsideOrNearBuildingFootprintXz(pL.X, pL.Z, 0.20f, buildingId) ||
+                    catalog.IsInsideOrNearBuildingFootprintXz(pM.X, pM.Z, 0.20f, buildingId) ||
+                    catalog.IsInsideOrNearBuildingFootprintXz(pR.X, pR.Z, 0.20f, buildingId))
+                {
+                    blocked = true;
+                }
+            }
+            if (blocked)
+            {
+                continue;
+            }
+
+            outSpans[written++] = new BalconySpanSpec(bU0, bU1, slabY0, slabY1, railTopY1);
+        }
+
+        return written;
+    }
+
+    /// <summary>
+    /// Single-authority SwissCrepis overhanging roof eave eligibility check shared between
+    /// WorldCityRenderer.BuildTileArticulationMesh and regression tests.
+    /// Uses exact 2D footprint clearance (no AABB self-suppression) and requires an intact pitched roof.
+    /// </summary>
+    public static bool CanEmitSwissCrepisRoofEave(
+        SionCityCatalog catalog,
+        ushort buildingId,
+        in WallBaySegment seg,
+        bool bldgHasIntactPitchedRoof,
+        float bldgMaxWallY)
+    {
+        float spanU = seg.UMax - seg.UMin;
+        if (!bldgHasIntactPitchedRoof ||
+            !float.IsFinite(bldgMaxWallY) ||
+            seg.YTop < bldgMaxWallY - 0.35f ||
+            spanU < 2.2f)
+        {
+            return false;
+        }
+
+        float inset = MathF.Min(0.45f, spanU * 0.20f);
+        float uL = seg.UMin + inset;
+        float uM = 0.5f * (seg.UMin + seg.UMax);
+        float uR = seg.UMax - inset;
+        const float dCheck = 0.62f;
+        const float pad = 0.12f;
+
+        Vector3 pL = seg.LocalToWorld(uL, seg.YTop, dCheck);
+        Vector3 pM = seg.LocalToWorld(uM, seg.YTop, dCheck);
+        Vector3 pR = seg.LocalToWorld(uR, seg.YTop, dCheck);
+        return !catalog.IsInsideOrNearBuildingFootprintXz(pL.X, pL.Z, pad, buildingId) &&
+               !catalog.IsInsideOrNearBuildingFootprintXz(pM.X, pM.Z, pad, buildingId) &&
+               !catalog.IsInsideOrNearBuildingFootprintXz(pR.X, pR.Z, pad, buildingId);
     }
 }

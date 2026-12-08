@@ -1769,6 +1769,7 @@ public partial class WorldCityRenderer : Node3D
         var col = new List<Color>(2048);
         var idx = new List<int>(4096);
         var apertures = new WindowApertureSpec[256];
+        Span<BalconySpanSpec> balcSpans = stackalloc BalconySpanSpec[2];
 
         for (int bi = 0; bi < tile.Buildings.Length; bi++)
         {
@@ -1786,10 +1787,9 @@ public partial class WorldCityRenderer : Node3D
             bool bldgHasDecomp = destruction is not null && destruction.HasBuildingDecomposedCells(buildingId);
             float slotA = Math.Clamp((int)bh.LocalSlot, 0, 63) / 255f;
 
-            // Compute building wall vertical envelope and pitched-roof presence once for balcony/eave routing
+            // Compute building wall vertical envelope and intact pitched-roof presence once for balcony/eave routing
             float bldgMinWallY = float.PositiveInfinity;
             float bldgMaxWallY = float.NegativeInfinity;
-            bool bldgHasPitchedRoof = false;
             for (int zi = 0; zi < bh.ZoneCount && zi < zones.Length; zi++)
             {
                 ref readonly var zc = ref zones[zi];
@@ -1798,11 +1798,8 @@ public partial class WorldCityRenderer : Node3D
                     if (zc.BoundsMin.Y < bldgMinWallY) bldgMinWallY = zc.BoundsMin.Y;
                     if (zc.BoundsMax.Y > bldgMaxWallY) bldgMaxWallY = zc.BoundsMax.Y;
                 }
-                else if (zc.Kind == CgaZoneKind.RoofSegment && (zc.BoundsMax.Y - zc.BoundsMin.Y) > 0.65f)
-                {
-                    bldgHasPitchedRoof = true;
-                }
             }
+            bool bldgHasPitchedRoof = ConstructiveGeometryKernel.HasIntactPitchedRoof(zones, bh.ZoneCount, collapsedMask);
             bool bldgIsMultiStory = float.IsFinite(bldgMinWallY) && float.IsFinite(bldgMaxWallY) && (bldgMaxWallY - bldgMinWallY) >= 5.5f;
 
             for (int z = 0; z < bh.ZoneCount && z < zones.Length; z++)
@@ -1909,7 +1906,40 @@ public partial class WorldCityRenderer : Node3D
                         return true;
                     }
 
-                    void EmitHorizontalBand(float uStart, float uEnd, float y0, float y1, float d0, float d1, Color bandCol)
+                    bool IsStructuralSpanIntact(float u0, float u1, float y0, float y1)
+                    {
+                        if (!segDecomp)
+                        {
+                            return true;
+                        }
+                        if (u0 < seg.UMin + ConstructiveKitCatalog.CornerQuoinSpanM &&
+                            zData.HasAnyActiveQuoinMin(si, destruction!, buildingId, y0, y1))
+                        {
+                            return false;
+                        }
+                        if (u1 > seg.UMax - ConstructiveKitCatalog.CornerQuoinSpanM &&
+                            zData.HasAnyActiveQuoinMax(si, destruction!, buildingId, y0, y1))
+                        {
+                            return false;
+                        }
+                        short cuMin = grid.UToCell(u0 + 0.01f);
+                        short cuMax = grid.UToCell(u1 - 0.01f);
+                        short cvMin = grid.YToCell(y0 + 0.01f);
+                        short cvMax = grid.YToCell(y1 - 0.01f);
+                        for (short cv = cvMin; cv <= cvMax; cv++)
+                        {
+                            for (short cu = cuMin; cu <= cuMax; cu++)
+                            {
+                                if (ConstructiveGeometryKernel.IsCellStructurallyBreached(destruction!, buildingId, (byte)z, (byte)si, cu, cv))
+                                {
+                                    return false;
+                                }
+                            }
+                        }
+                        return true;
+                    }
+
+                    void EmitHorizontalBand(float uStart, float uEnd, float y0, float y1, float d0, float d1, Color bandCol, bool structuralOnly = false)
                     {
                         if (!segDecomp)
                         {
@@ -1922,7 +1952,10 @@ public partial class WorldCityRenderer : Node3D
                             grid.GetCellBoundsU(cu, out float cu0, out float cu1);
                             float s0 = MathF.Max(uStart, cu0);
                             float s1 = MathF.Min(uEnd, cu1);
-                            if (s1 - s0 >= 0.15f && IsSpanIntact(s0, s1, y0, y1))
+                            bool intact = structuralOnly
+                                ? IsStructuralSpanIntact(s0, s1, y0, y1)
+                                : IsSpanIntact(s0, s1, y0, y1);
+                            if (s1 - s0 >= 0.15f && intact)
                             {
                                 AddArticulationBox(in seg, s0, s1, y0, y1, d0, d1, bandCol, pos, norm, uv, col, idx);
                             }
@@ -2056,111 +2089,55 @@ public partial class WorldCityRenderer : Node3D
                         }
 
                         // 2b. Cantilevered concrete balcony loggias with dark vertical metal pickets (13 Rue des Rochers)
-                        bool isUpperFloor = bldgIsMultiStory && seg.YBot >= bldgMinWallY + 2.2f;
-                        if (isUpperFloor && !hasWinOvr && prof.ProcWinCols >= 4 && spanU >= 6.5f)
+                        int balcCount = ConstructiveGeometryKernel.ComputeSwissCrepisBalconySpans(
+                            catalog, buildingId, in seg, in prof, hasWinOvr, bldgIsMultiStory, bldgMinWallY, segVisYBot, balcSpans);
+                        for (int bk = 0; bk < balcCount; bk++)
                         {
-                            // Building + face-direction hash so balconies stack vertically across upper floors on the same street elevation
-                            int nxQ = (int)MathF.Round(seg.N_Out.X * 2f);
-                            int nzQ = (int)MathF.Round(seg.N_Out.Z * 2f);
-                            uint fh = (uint)(buildingId * 2654435761u ^ (uint)(nxQ + 7) * 2246822519u ^ (uint)(nzQ + 13) * 3266489917u);
-                            fh ^= fh >> 16;
-                            fh *= 2246822519u;
-                            fh ^= fh >> 13;
-                            if ((fh & 0xFF) < 122) // ~48% of eligible multi-story SwissCrepis street elevations
+                            ref readonly var bs = ref balcSpans[bk];
+                            float bU0 = bs.U0;
+                            float bU1 = bs.U1;
+                            float slabY0 = bs.SlabY0;
+                            float slabY1 = bs.SlabY1;
+                            float railTopY1 = bs.RailTopY1;
+                            if (!IsStructuralSpanIntact(bU0, bU1, slabY0, railTopY1))
                             {
-                                float colW = spanU / prof.ProcWinCols;
-                                int balcCount = prof.ProcWinCols >= 8 ? 2 : 1;
-                                for (int bk = 0; bk < balcCount; bk++)
-                                {
-                                    float bU0, bU1;
-                                    if (balcCount == 1)
-                                    {
-                                        int cStart = 1;
-                                        int cEnd = prof.ProcWinCols - 1;
-                                        bU0 = seg.UMin + cStart * colW + 0.08f;
-                                        bU1 = seg.UMin + cEnd * colW - 0.08f;
-                                        float maxW = 7.6f;
-                                        if (bU1 - bU0 > maxW)
-                                        {
-                                            float mid = 0.5f * (bU0 + bU1);
-                                            bU0 = mid - maxW * 0.5f;
-                                            bU1 = mid + maxW * 0.5f;
-                                        }
-                                    }
-                                    else
-                                    {
-                                        int clusterCols = Math.Min(3, Math.Max(2, (prof.ProcWinCols - 3) / 2));
-                                        int cStart = bk == 0 ? 1 : (prof.ProcWinCols - 1 - clusterCols);
-                                        int cEnd = cStart + clusterCols;
-                                        bU0 = seg.UMin + cStart * colW + 0.08f;
-                                        bU1 = seg.UMin + cEnd * colW - 0.08f;
-                                    }
+                                continue;
+                            }
 
-                                    float balcW = bU1 - bU0;
-                                    if (balcW < 2.2f)
-                                    {
-                                        continue;
-                                    }
-
-                                    float slabY0 = segVisYBot - 0.05f;
-                                    float slabY1 = segVisYBot + 0.09f;
-                                    float railTopY1 = slabY1 + 0.98f;
-                                    if (railTopY1 > seg.YTop - 0.10f || !IsSpanIntact(bU0, bU1, slabY0, railTopY1))
-                                    {
-                                        continue;
-                                    }
-
-                                    // Neighbor-building clearance check (never clip across narrow alleys)
-                                    var pLeft = seg.LocalToWorld(bU0, slabY1, 1.35f);
-                                    var pMid = seg.LocalToWorld(0.5f * (bU0 + bU1), slabY1, 1.35f);
-                                    var pRight = seg.LocalToWorld(bU1, slabY1, 1.35f);
-                                    if (sionMap.IsInsideAnyBuildingXz(pLeft.X, pLeft.Z, 0.30f) ||
-                                        sionMap.IsInsideAnyBuildingXz(pMid.X, pMid.Z, 0.30f) ||
-                                        sionMap.IsInsideAnyBuildingXz(pRight.X, pRight.Z, 0.30f))
-                                    {
-                                        continue;
-                                    }
-
-                                    const float balcDepth = 1.05f;
-                                    // Cantilevered concrete slab (0.14m thick x 1.05m deep)
-                                    AddArticulationBox(in seg, bU0, bU1, slabY0, slabY1, -0.02f, balcDepth, balconySlabCol, pos, norm, uv, col, idx);
-                                    // Front top handrail & lower rail bar
-                                    AddArticulationBox(in seg, bU0, bU1, railTopY1 - 0.055f, railTopY1, balcDepth - 0.06f, balcDepth, balconyRailCol, pos, norm, uv, col, idx);
-                                    AddArticulationBox(in seg, bU0, bU1, slabY1 + 0.05f, slabY1 + 0.09f, balcDepth - 0.05f, balcDepth - 0.01f, balconyRailCol, pos, norm, uv, col, idx);
-                                    // Left & right return handrails + bottom bars
-                                    AddArticulationBox(in seg, bU0, bU0 + 0.045f, railTopY1 - 0.055f, railTopY1, 0.0f, balcDepth, balconyRailCol, pos, norm, uv, col, idx);
-                                    AddArticulationBox(in seg, bU1 - 0.045f, bU1, railTopY1 - 0.055f, railTopY1, 0.0f, balcDepth, balconyRailCol, pos, norm, uv, col, idx);
-                                    AddArticulationBox(in seg, bU0, bU0 + 0.040f, slabY1 + 0.05f, slabY1 + 0.09f, 0.0f, balcDepth, balconyRailCol, pos, norm, uv, col, idx);
-                                    AddArticulationBox(in seg, bU1 - 0.040f, bU1, slabY1 + 0.05f, slabY1 + 0.09f, 0.0f, balcDepth, balconyRailCol, pos, norm, uv, col, idx);
-                                    // Corner posts + side return pickets
-                                    AddArticulationBox(in seg, bU0, bU0 + 0.045f, slabY1, railTopY1, balcDepth - 0.055f, balcDepth, balconyRailCol, pos, norm, uv, col, idx);
-                                    AddArticulationBox(in seg, bU1 - 0.045f, bU1, slabY1, railTopY1, balcDepth - 0.055f, balcDepth, balconyRailCol, pos, norm, uv, col, idx);
-                                    AddArticulationBox(in seg, bU0, bU0 + 0.032f, slabY1 + 0.05f, railTopY1 - 0.05f, 0.48f, 0.52f, balconyRailCol, pos, norm, uv, col, idx);
-                                    AddArticulationBox(in seg, bU1 - 0.032f, bU1, slabY1 + 0.05f, railTopY1 - 0.05f, 0.48f, 0.52f, balconyRailCol, pos, norm, uv, col, idx);
-                                    // Slender vertical metal front pickets (~0.45m pitch)
-                                    int nPickets = Math.Clamp((int)MathF.Round(balcW / 0.45f) - 1, 3, 18);
-                                    float picketStep = balcW / (nPickets + 1);
-                                    for (int pk = 1; pk <= nPickets; pk++)
-                                    {
-                                        float pu = bU0 + pk * picketStep;
-                                        AddArticulationBox(in seg, pu - 0.016f, pu + 0.016f, slabY1 + 0.05f, railTopY1 - 0.05f, balcDepth - 0.045f, balcDepth - 0.015f, balconyRailCol, pos, norm, uv, col, idx);
-                                    }
-                                }
+                            float balcW = bU1 - bU0;
+                            const float balcDepth = ConstructiveGeometryKernel.BalconyDepthM;
+                            // Cantilevered concrete slab (0.14m thick x 1.05m deep)
+                            AddArticulationBox(in seg, bU0, bU1, slabY0, slabY1, -0.02f, balcDepth, balconySlabCol, pos, norm, uv, col, idx);
+                            // Front top handrail & lower rail bar
+                            AddArticulationBox(in seg, bU0, bU1, railTopY1 - 0.055f, railTopY1, balcDepth - 0.06f, balcDepth, balconyRailCol, pos, norm, uv, col, idx);
+                            AddArticulationBox(in seg, bU0, bU1, slabY1 + 0.05f, slabY1 + 0.09f, balcDepth - 0.05f, balcDepth - 0.01f, balconyRailCol, pos, norm, uv, col, idx);
+                            // Left & right return handrails + bottom bars
+                            AddArticulationBox(in seg, bU0, bU0 + 0.045f, railTopY1 - 0.055f, railTopY1, 0.0f, balcDepth, balconyRailCol, pos, norm, uv, col, idx);
+                            AddArticulationBox(in seg, bU1 - 0.045f, bU1, railTopY1 - 0.055f, railTopY1, 0.0f, balcDepth, balconyRailCol, pos, norm, uv, col, idx);
+                            AddArticulationBox(in seg, bU0, bU0 + 0.040f, slabY1 + 0.05f, slabY1 + 0.09f, 0.0f, balcDepth, balconyRailCol, pos, norm, uv, col, idx);
+                            AddArticulationBox(in seg, bU1 - 0.040f, bU1, slabY1 + 0.05f, slabY1 + 0.09f, 0.0f, balcDepth, balconyRailCol, pos, norm, uv, col, idx);
+                            // Corner posts + side return pickets
+                            AddArticulationBox(in seg, bU0, bU0 + 0.045f, slabY1, railTopY1, balcDepth - 0.055f, balcDepth, balconyRailCol, pos, norm, uv, col, idx);
+                            AddArticulationBox(in seg, bU1 - 0.045f, bU1, slabY1, railTopY1, balcDepth - 0.055f, balcDepth, balconyRailCol, pos, norm, uv, col, idx);
+                            AddArticulationBox(in seg, bU0, bU0 + 0.032f, slabY1 + 0.05f, railTopY1 - 0.05f, 0.48f, 0.52f, balconyRailCol, pos, norm, uv, col, idx);
+                            AddArticulationBox(in seg, bU1 - 0.032f, bU1, slabY1 + 0.05f, railTopY1 - 0.05f, 0.48f, 0.52f, balconyRailCol, pos, norm, uv, col, idx);
+                            // Slender vertical metal front pickets (~0.45m pitch)
+                            int nPickets = Math.Clamp((int)MathF.Round(balcW / 0.45f) - 1, 3, 18);
+                            float picketStep = balcW / (nPickets + 1);
+                            for (int pk = 1; pk <= nPickets; pk++)
+                            {
+                                float pu = bU0 + pk * picketStep;
+                                AddArticulationBox(in seg, pu - 0.016f, pu + 0.016f, slabY1 + 0.05f, railTopY1 - 0.05f, balcDepth - 0.045f, balcDepth - 0.015f, balconyRailCol, pos, norm, uv, col, idx);
                             }
                         }
 
-                        // 2c. ~0.55m overhanging roof eaves on top-floor pitched-roof SwissCrepis walls (13 Rue des Rochers)
-                        bool isTopStoryWall = float.IsFinite(bldgMaxWallY) && seg.YTop >= bldgMaxWallY - 0.35f;
-                        if (bldgHasPitchedRoof && isTopStoryWall && spanU >= 2.2f)
+                        // 2c. ~0.55m overhanging roof eaves on top-floor intact pitched-roof SwissCrepis walls (13 Rue des Rochers)
+                        if (ConstructiveGeometryKernel.CanEmitSwissCrepisRoofEave(catalog, buildingId, in seg, bldgHasPitchedRoof, bldgMaxWallY))
                         {
-                            var eaveMid = seg.LocalToWorld(0.5f * (seg.UMin + seg.UMax), seg.YTop, 0.68f);
-                            if (!sionMap.IsInsideAnyBuildingXz(eaveMid.X, eaveMid.Z, 0.25f))
-                            {
-                                float eU0 = seg.UMin - 0.08f;
-                                float eU1 = seg.UMax + 0.08f;
-                                EmitHorizontalBand(eU0, eU1, seg.YTop - 0.13f, seg.YTop + 0.04f, -0.02f, 0.55f, eaveSoffitCol);
-                                EmitHorizontalBand(eU0, eU1, seg.YTop - 0.11f, seg.YTop + 0.05f, 0.52f, 0.58f, eaveFasciaCol);
-                            }
+                            float eU0 = seg.UMin - 0.08f;
+                            float eU1 = seg.UMax + 0.08f;
+                            EmitHorizontalBand(eU0, eU1, seg.YTop - 0.13f, seg.YTop + 0.04f, -0.02f, 0.55f, eaveSoffitCol, structuralOnly: true);
+                            EmitHorizontalBand(eU0, eU1, seg.YTop - 0.11f, seg.YTop + 0.05f, 0.52f, 0.58f, eaveFasciaCol, structuralOnly: true);
                         }
                     }
                 }
