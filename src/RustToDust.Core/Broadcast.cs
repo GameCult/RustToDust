@@ -14,7 +14,8 @@ namespace RustToDust.Core
         Overheat,
         Elimination,
         Victory,
-        DropWave
+        DropWave,
+        FieldRepair
     }
 
     public readonly record struct BroadcastLine(float Timestamp, BroadcastKind Kind, string Text);
@@ -83,14 +84,20 @@ namespace RustToDust.Core
             Emit(timestamp, BroadcastKind.Victory,
                 $"Contender {winnerId + 1:00} {(mapKind == ArenaMapKind.Sion ? "outlasts the alpine ring" : "outlasts the dust")} and the gallery's patience. Broadcast closes with reluctant applause.");
 
-        public void EmitDropWave(float timestamp, int waveIndex, int gearCount, int respawnCount, bool respawnsClosed)
+        public void EmitDropWave(float timestamp, int waveIndex, int gearCount, int respawnCount, bool respawnsClosed, int repairCount = 0)
         {
             string line = waveIndex == 0
                 ? $"Orbital insertion underway: {gearCount} Imperial salvage pods and 12 contender drop capsules inbound."
                 : respawnsClosed
-                    ? $"Patron Drop Wave {waveIndex}: {gearCount} high-tier salvage pods inbound. Final-ring cutoff reached — redeployments closed."
-                    : $"Patron Drop Wave {waveIndex}: {gearCount} Imperial salvage pods and {respawnCount} redeployed contender(s) inbound.";
+                    ? $"CONTESTED DROP — Wave {waveIndex}: {gearCount} Heavy/Imperial pods ({repairCount} repair kits) inbound at the center ring. Final-ring cutoff reached — redeployments closed."
+                    : $"CONTESTED DROP — Wave {waveIndex}: {gearCount} Heavy/Imperial pods ({repairCount} repair kits) and {respawnCount} redeployed contender(s) inbound at the center ring!";
             Emit(timestamp, BroadcastKind.DropWave, line);
         }
+
+        public void EmitFieldRepair(float timestamp, int contenderId, FieldRepairKind kind) =>
+            Emit(timestamp, BroadcastKind.FieldRepair,
+                kind == FieldRepairKind.InstantCoreKit
+                    ? $"Contender {contenderId + 1:00} injects an Apex Core Nanokit — armor plates seal and core surges mid-fight."
+                    : $"Contender {contenderId + 1:00} applies a Field Repair Patch — steady hull restoration underway.");
     }
 }

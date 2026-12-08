@@ -45,6 +45,8 @@ public partial class Hud : CanvasLayer
     private static readonly Color ShadowCol = new(0.04f, 0.05f, 0.04f, 0.88f);
     private static readonly Color DropWeaponAmberCol = Color.FromHtml("#f0b840");
     private static readonly Color DropModuleSageCol = Color.FromHtml("#7de0b6");
+    private static readonly Color RepairPatchCol = new(0.24f, 0.88f, 0.56f);
+    private static readonly Color RepairNanokitCol = new(0.32f, 1.00f, 0.82f);
 
     private const float HitArcDuration = 0.65f;
     private const float BorderPad = 36f;
@@ -211,6 +213,10 @@ public partial class Hud : CanvasLayer
     private bool _killCamActive;
     private bool _dirtyEmit;
     private bool _emittedThisFrame;
+    private float _repairToastRemaining;
+    private float _repairShimmerRemaining;
+    private string _repairToastText = string.Empty;
+    private Color _repairToastColor = RepairPatchCol;
 
     public event Action<string, string>? JoinRequested;
     public event Action<int, string>? HostRequested;
@@ -360,6 +366,9 @@ public partial class Hud : CanvasLayer
         _hitMarkerKind = HitMarkerKind.None;
         _hitMarkerRemaining = 0f;
         _hitMarkerDuration = 0f;
+        _repairToastRemaining = 0f;
+        _repairShimmerRemaining = 0f;
+        _repairToastText = string.Empty;
         if (_vignetteRect is not null)
         {
             _vignetteRect.Visible = false;
@@ -828,6 +837,18 @@ public partial class Hud : CanvasLayer
             dirty = true;
         }
 
+        if (_repairToastRemaining > 0f && dt > 0f)
+        {
+            _repairToastRemaining = MathF.Max(0f, _repairToastRemaining - dt);
+            dirty = true;
+        }
+
+        if (_repairShimmerRemaining > 0f && dt > 0f)
+        {
+            _repairShimmerRemaining = MathF.Max(0f, _repairShimmerRemaining - dt);
+            dirty = true;
+        }
+
         return dirty;
     }
 
@@ -860,6 +881,29 @@ public partial class Hud : CanvasLayer
                     if (targetIsVehicle && hit.IsContenderShooter && hit.ShooterId == localContenderId)
                     {
                         TriggerHitMarker(hit.CoreDamage > 0.001f, hit.Killed);
+                    }
+                    break;
+
+                case ContenderRepairEvent rep:
+                    if (rep.ContenderId == localContenderId)
+                    {
+                        var kind = (FieldRepairKind)rep.RepairKind;
+                        if (kind == FieldRepairKind.InstantCoreKit)
+                        {
+                            _repairToastText = "APEX NANOKIT APPLIED • +45% CORE / +60% ARMOR";
+                            _repairToastColor = RepairNanokitCol;
+                            _repairToastRemaining = 2.0f;
+                            _repairShimmerRemaining = 0.40f;
+                            _dirtyEmit = true;
+                        }
+                        else if (kind == FieldRepairKind.SlowPatch && rep.HoTRemainingSec >= 9.4f && rep.CoreDelta <= 0.01f)
+                        {
+                            _repairToastText = "FIELD REPAIR PATCH ACTIVE • 10s RESTORE";
+                            _repairToastColor = RepairPatchCol;
+                            _repairToastRemaining = 1.8f;
+                            _repairShimmerRemaining = 0.35f;
+                            _dirtyEmit = true;
+                        }
                     }
                     break;
             }
@@ -1263,24 +1307,42 @@ public partial class Hud : CanvasLayer
         float maxCore = MathF.Max(1f, player.Grid.MaxCoreHp);
         float coreHp = MathF.Max(0f, player.Grid.CoreHp);
         float hpFrac = Math.Clamp(coreHp / maxCore, 0f, 1f);
+        float hotRem = MathF.Max(0f, player.ActiveHoTRemainingSec);
 
         SpanWriter sw = new(_scratch);
         sw.Append("CORE ");
         sw.AppendFloat(coreHp, "F0");
         sw.Append(" / ");
         sw.AppendFloat(maxCore, "F0");
+        if (hotRem > 0.05f)
+        {
+            sw.Append("  +");
+            sw.AppendFloat(hotRem, "F1");
+            sw.Append("s");
+        }
         ReadOnlySpan<char> hpSpan = sw.Span;
         float hpLabelW = _hbCanvas.MeasureTextWidth(hpSpan, 12.5f, wght: 550f);
         float barW = MathF.Max(80f, rightX - x - hpLabelW - 10f);
 
         _hbCanvas.DrawRectFilled(x, y, barW, 15f, BgInner);
-        _hbCanvas.DrawRectOutline(x, y, barW, 15f, 1.0f, BorderCol);
+        _hbCanvas.DrawRectOutline(x, y, barW, 15f, 1.0f, hotRem > 0.05f ? RepairPatchCol : BorderCol);
+        if (hotRem > 0.05f && hpFrac < 0.999f)
+        {
+            float projectedFrac = Math.Clamp(hpFrac + (MatchState.SlowPatchCoreFraction / MatchState.SlowPatchDurationSec) * hotRem, 0f, 1f);
+            float hotPulse = 0.35f + 0.25f * MathF.Sin(_vignetteTime * 6.5f);
+            _hbCanvas.DrawRectFilled(
+                x + 1f,
+                y + 1f,
+                MathF.Max(1f, (barW - 2f) * projectedFrac),
+                13f,
+                new Color(RepairPatchCol.R, RepairPatchCol.G, RepairPatchCol.B, hotPulse));
+        }
         if (hpFrac > 0.001f)
         {
-            Color fillCol = hpFrac < 0.35f ? RedCol : OliveCol;
+            Color fillCol = hpFrac < 0.35f ? RedCol : (hotRem > 0.05f ? RepairPatchCol : OliveCol);
             _hbCanvas.DrawRectFilled(x + 1f, y + 1f, MathF.Max(1f, (barW - 2f) * hpFrac), 13f, fillCol);
         }
-        _hbCanvas.DrawText(hpSpan, x + barW + 8f, y + 12f, 12.5f, TextLight, wght: 550f);
+        _hbCanvas.DrawText(hpSpan, x + barW + 8f, y + 12f, 12.5f, hotRem > 0.05f ? RepairNanokitCol : TextLight, wght: 550f);
         y += 21f;
 
         // Stats line
@@ -1558,27 +1620,44 @@ public partial class Hud : CanvasLayer
             }
         }
 
-        // ALL Ground drops (Chassis = cyan square 4.5px, Imperial = gold diamond 4.5px, Standard weapon/module = warm amber/olive pip 3.5px)
+        // ALL Ground drops (Chassis = cyan square 4.5px, Repair = emerald square / aqua diamond, Imperial = gold diamond, Standard = amber/olive pip)
         int dropRadarCount = 0;
+        float contestedPulse = 0.55f + 0.45f * MathF.Sin(_vignetteTime * 6.5f);
         for (int i = 0; i < state.GroundDrops.Count; i++)
         {
             var d = state.GroundDrops[i];
-            if (d.PickedUp || (d.Chassis is null && d.Module is null)) continue;
+            if (d.PickedUp || !d.HasPayload) continue;
             var p = ClampToRadarDisc(
                 center,
                 MathF.Max(4f, radius - 4.5f),
                 ToRadarPoint(center, scale, d.X, d.Z, cameraYaw, playerX, playerZ, radarMode));
+            if (d.IsContested)
+            {
+                Color ringCol = new(GoldCol.R, GoldCol.G, GoldCol.B, 0.55f + 0.40f * contestedPulse);
+                _hbCanvas.DrawCircleRing(p.X, p.Y, 6.2f + 1.2f * contestedPulse, 1.3f, ringCol);
+            }
             if (d.Chassis is not null)
             {
                 _hbCanvas.DrawRectFilled(p.X - 2.25f, p.Y - 2.25f, 4.5f, 4.5f, CyanCol);
+            }
+            else if (d.RepairKind == FieldRepairKind.InstantCoreKit)
+            {
+                _hbCanvas.DrawDiamond(p.X, p.Y, 5.2f, RepairNanokitCol);
+                _hbCanvas.DrawCircleFilled(p.X, p.Y, 1.6f, Colors.White);
+            }
+            else if (d.RepairKind == FieldRepairKind.SlowPatch)
+            {
+                _hbCanvas.DrawRectFilled(p.X - 2.4f, p.Y - 2.4f, 4.8f, 4.8f, RepairPatchCol);
+                _hbCanvas.DrawLineSegment(p.X - 1.8f, p.Y, p.X + 1.8f, p.Y, 1.1f, BgDark);
+                _hbCanvas.DrawLineSegment(p.X, p.Y - 1.8f, p.X, p.Y + 1.8f, 1.1f, BgDark);
             }
             else if (d.Module is { IsImperial: true })
             {
                 _hbCanvas.DrawDiamond(p.X, p.Y, 4.5f, GoldCol);
             }
-            else
+            else if (d.Module is not null)
             {
-                Color dropCol = d.Module!.Kind == HardpointKind.Weapon ? DropWeaponAmberCol : OliveCol;
+                Color dropCol = d.Module.Kind == HardpointKind.Weapon ? DropWeaponAmberCol : OliveCol;
                 _hbCanvas.DrawCircleFilled(p.X, p.Y, 3.5f, BgDark);
                 _hbCanvas.DrawCircleFilled(p.X, p.Y, 2.3f, dropCol);
             }
@@ -1882,6 +1961,31 @@ public partial class Hud : CanvasLayer
             Color warnCol = new(RedCol.R, RedCol.G, RedCol.B, pulse);
             _hbCanvas.DrawText(warnTxt, center.X - ww * 0.5f + 1f, center.Y - 61f, 11.5f, ShadowCol, wght: 700f);
             _hbCanvas.DrawText(warnTxt, center.X - ww * 0.5f, center.Y - 62f, 11.5f, warnCol, wght: 700f);
+        }
+
+        if (_repairShimmerRemaining > 0.005f)
+        {
+            float alpha = Math.Clamp(_repairShimmerRemaining / 0.40f, 0f, 1f) * 0.22f;
+            Color edgeCol = new(_repairToastColor.R, _repairToastColor.G, _repairToastColor.B, alpha);
+            const float edgeW = 10f;
+            float vpW = center.X * 2f;
+            float vpH = center.Y * 2f;
+            _hbCanvas.DrawRectFilled(0f, 0f, vpW, edgeW, edgeCol);
+            _hbCanvas.DrawRectFilled(0f, vpH - edgeW, vpW, edgeW, edgeCol);
+            _hbCanvas.DrawRectFilled(0f, edgeW, edgeW, MathF.Max(0f, vpH - edgeW * 2f), edgeCol);
+            _hbCanvas.DrawRectFilled(vpW - edgeW, edgeW, edgeW, MathF.Max(0f, vpH - edgeW * 2f), edgeCol);
+        }
+
+        if (_repairToastRemaining > 0.01f && !string.IsNullOrEmpty(_repairToastText))
+        {
+            float toastAlpha = Math.Clamp(_repairToastRemaining / 0.45f, 0f, 1f);
+            ReadOnlySpan<char> toastSpan = _repairToastText.AsSpan();
+            float tw = _hbCanvas.MeasureTextWidth(toastSpan, 11.5f, wght: 700f);
+            Color tCol = new(_repairToastColor.R, _repairToastColor.G, _repairToastColor.B, toastAlpha);
+            Color tShadow = new(ShadowCol.R, ShadowCol.G, ShadowCol.B, ShadowCol.A * toastAlpha);
+            float ty = center.Y + 62f;
+            _hbCanvas.DrawText(toastSpan, center.X - tw * 0.5f + 1f, ty + 1f, 11.5f, tShadow, wght: 700f);
+            _hbCanvas.DrawText(toastSpan, center.X - tw * 0.5f, ty, 11.5f, tCol, wght: 700f);
         }
 
         if (!player.Alive)
@@ -2845,6 +2949,7 @@ public partial class Hud : CanvasLayer
         }
 
         const float maxDistSq = TacticalRadarMath.DropBracketMaxDistanceMeters * TacticalRadarMath.DropBracketMaxDistanceMeters;
+        const float contestedMaxDistSq = 900f * 900f;
         const float reticleHoverSq = TacticalRadarMath.DropReticleHoverPx * TacticalRadarMath.DropReticleHoverPx;
         const float pickupDistSq = MatchState.PickupRadius * MatchState.PickupRadius;
 
@@ -2853,15 +2958,16 @@ public partial class Hud : CanvasLayer
         for (int i = 0; i < drops.Count; i++)
         {
             var d = drops[i];
-            if (d.PickedUp || (d.Module is null && d.Chassis is null))
+            if (d.PickedUp || !d.HasPayload)
             {
                 continue;
             }
 
+            float limitSq = d.IsContested ? contestedMaxDistSq : maxDistSq;
             float dx = d.X - localPos.X;
             float dz = d.Z - localPos.Z;
             float xzSq = dx * dx + dz * dz;
-            if (xzSq > maxDistSq)
+            if (xzSq > limitSq)
             {
                 continue;
             }
@@ -2872,7 +2978,7 @@ public partial class Hud : CanvasLayer
                 : groundY + 0.65f;
             float dy = anchorY - localPos.Y;
             float distSq = xzSq + dy * dy;
-            if (distSq > maxDistSq)
+            if (distSq > limitSq)
             {
                 continue;
             }
@@ -2947,9 +3053,13 @@ public partial class Hud : CanvasLayer
 
             Color baseCol = d.Chassis is not null
                 ? CyanCol
-                : (d.Module is { IsImperial: true }
-                    ? GoldCol
-                    : (d.Module is { Kind: HardpointKind.Weapon } ? DropWeaponAmberCol : DropModuleSageCol));
+                : d.RepairKind == FieldRepairKind.InstantCoreKit
+                    ? RepairNanokitCol
+                    : d.RepairKind == FieldRepairKind.SlowPatch
+                        ? RepairPatchCol
+                        : (d.Module is { IsImperial: true }
+                            ? GoldCol
+                            : (d.Module is { Kind: HardpointKind.Weapon } ? DropWeaponAmberCol : DropModuleSageCol));
 
             float strokeAlpha = isHovered ? 0.98f : 0.80f;
             float thickness = isHovered ? 2.0f : 1.45f;
@@ -2973,12 +3083,16 @@ public partial class Hud : CanvasLayer
             _hbCanvas.DrawTargetBracketCorner(x0, y1, arm, thickness, 3, strokeCol);
             _hbCanvas.DrawDiamond(sp.X, sp.Y, isHovered ? 3.2f : 2.2f, strokeCol);
 
-            if (!isHovered && distM > TacticalRadarMath.DropLabelDistanceMeters)
+            if (!isHovered && !d.IsContested && distM > TacticalRadarMath.DropLabelDistanceMeters)
             {
                 continue;
             }
 
             SpanWriter sw = new(_dropLabelScratch);
+            if (d.IsContested)
+            {
+                sw.Append("CONTESTED • ");
+            }
             sw.AppendInt(Mathf.RoundToInt(distM));
             sw.Append("m ");
             if (d.Chassis is { } chSpec)
@@ -2988,6 +3102,14 @@ public partial class Hud : CanvasLayer
                     sw.Append("CHASSIS • ");
                 }
                 sw.Append(chSpec.Name);
+            }
+            else if (d.RepairKind == FieldRepairKind.SlowPatch)
+            {
+                sw.Append(isHovered ? "PATCH • FIELD REPAIR (10s HoT)" : "PATCH");
+            }
+            else if (d.RepairKind == FieldRepairKind.InstantCoreKit)
+            {
+                sw.Append(isHovered ? "NANOKIT • INSTANT REPAIR" : "NANOKIT");
             }
             else if (d.Module is { } modSpec)
             {
@@ -3036,21 +3158,40 @@ public partial class Hud : CanvasLayer
                 if (dx * dx + dz * dz <= pickupDistSq)
                 {
                     SpanWriter cueSw = new(_dropLabelScratch);
-                    cueSw.Append("[");
-                    cueSw.Append(_cachedInteractLabel);
-                    cueSw.Append("] ");
-                    if (d.Chassis is not null)
+                    Color cueCol = Colors.White;
+                    if (d.RepairKind != FieldRepairKind.None && !MatchState.CanConsumeFieldRepair(localPlayer.Grid))
                     {
-                        cueSw.Append("SWAP CHASSIS");
-                    }
-                    else if (d.Module is { } mod && localPlayer.Grid.FindFirstEmptyCompatibleHardpoint(mod) is { } hp)
-                    {
-                        cueSw.Append("BOLT -> ");
-                        cueSw.Append(hp.Id);
+                        cueSw.Append("HULL AT 100% — SAVE REPAIR KIT");
+                        cueCol = TextMuted;
                     }
                     else
                     {
-                        cueSw.Append("LOOT SALVAGE");
+                        cueSw.Append("[");
+                        cueSw.Append(_cachedInteractLabel);
+                        cueSw.Append("] ");
+                        if (d.Chassis is not null)
+                        {
+                            cueSw.Append("SWAP CHASSIS");
+                        }
+                        else if (d.RepairKind == FieldRepairKind.InstantCoreKit)
+                        {
+                            cueSw.Append("INJECT NANOKIT");
+                            cueCol = RepairNanokitCol;
+                        }
+                        else if (d.RepairKind == FieldRepairKind.SlowPatch)
+                        {
+                            cueSw.Append("APPLY REPAIR PATCH");
+                            cueCol = RepairPatchCol;
+                        }
+                        else if (d.Module is { } mod && localPlayer.Grid.FindFirstEmptyCompatibleHardpoint(mod) is { } hp)
+                        {
+                            cueSw.Append("BOLT -> ");
+                            cueSw.Append(hp.Id);
+                        }
+                        else
+                        {
+                            cueSw.Append("LOOT SALVAGE");
+                        }
                     }
                     ReadOnlySpan<char> cueSpan = cueSw.Span;
                     float cueW = _hbCanvas.MeasureTextWidth(cueSpan, 10.5f, wght: 700f);
@@ -3060,7 +3201,7 @@ public partial class Hud : CanvasLayer
                     if (!IntersectsStaticHudPanel(cueRect) && cueRect.End.Y <= viewSize.Y - 4f)
                     {
                         _hbCanvas.DrawText(cueSpan, cx + 1f, cy + 1f, 10.5f, ShadowCol, wght: 700f);
-                        _hbCanvas.DrawText(cueSpan, cx, cy, 10.5f, Colors.White, wght: 700f);
+                        _hbCanvas.DrawText(cueSpan, cx, cy, 10.5f, cueCol, wght: 700f);
                     }
                 }
             }
@@ -3754,6 +3895,8 @@ public partial class Hud : CanvasLayer
                 nearest.Id,
                 nearest.Module?.Id ?? string.Empty,
                 nearest.Chassis?.Id ?? string.Empty,
+                (byte)nearest.RepairKind,
+                nearest.RepairKind != FieldRepairKind.None && MatchState.CanConsumeFieldRepair(player.Grid),
                 nearest.Module is { } m ? (player.Grid.FindFirstEmptyCompatibleHardpoint(m)?.Id ?? string.Empty) : string.Empty);
 
         if (promptKey == _lastPromptKey)
@@ -3793,6 +3936,16 @@ public partial class Hud : CanvasLayer
         if (nearest.Chassis is { } ch)
         {
             return $"[{interactKey}] Swap to {ch.Name} ({ch.Plane})";
+        }
+        if (nearest.RepairKind != FieldRepairKind.None)
+        {
+            if (!MatchState.CanConsumeFieldRepair(player.Grid))
+            {
+                return "HULL AT 100% — SAVE REPAIR KIT";
+            }
+            return nearest.RepairKind == FieldRepairKind.InstantCoreKit
+                ? $"[{interactKey}] Inject Apex Nanokit (+45% Core / +60% Armor NOW)"
+                : $"[{interactKey}] Apply Field Repair Patch (+30% Core / +40% Armor over 10s)";
         }
         return string.Empty;
     }

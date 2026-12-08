@@ -22,6 +22,7 @@ namespace RustToDust.ArenaBots.Brains.Utility
             RepositionPeek,
             ScavengeChassis,
             ScavengeModule,
+            ScavengeRepair,
             EngageStandOff,
             EngagePress,
             HuntContact,
@@ -177,7 +178,10 @@ namespace RustToDust.ArenaBots.Brains.Utility
                 out float chassisDropDist,
                 out BotVisibleDrop? bestModuleDrop,
                 out float moduleDropScore,
-                out float moduleDropDist);
+                out float moduleDropDist,
+                out BotVisibleDrop? bestRepairDrop,
+                out float repairDropScore,
+                out float repairDropDist);
 
             bool hasContact = BotTacticalQueries.FindBestContact(in obs, out float contactX, out float contactZ, out float contactDist);
             bool needRegroup = BotTacticalQueries.TryComputeSquadCohesionGoal(in obs, 64f, out float allyGoalX, out float allyGoalZ);
@@ -233,10 +237,13 @@ namespace RustToDust.ArenaBots.Brains.Utility
                 ? ScoreRepositionPeek(targetRes.Distance, maxWeaponRange)
                 : 0f;
             float sScavengeChassis = bestChassisDrop.HasValue && _nav.ScavengeCooldown <= 0f
-                ? ScoreScavengeChassis(chassisDropScore, chassisDropDist, needsGear, foeDist)
+                ? ScoreScavengeChassis(chassisDropScore, chassisDropDist, needsGear, foeDist, bestChassisDrop.Value.IsContested)
                 : 0f;
             float sScavengeModule = bestModuleDrop.HasValue && _nav.ScavengeCooldown <= 0f
-                ? ScoreScavengeModule(moduleDropScore, moduleDropDist, needsGear, foeDist)
+                ? ScoreScavengeModule(moduleDropScore, moduleDropDist, needsGear, foeDist, bestModuleDrop.Value.IsContested)
+                : 0f;
+            float sScavengeRepair = bestRepairDrop.HasValue && _nav.ScavengeCooldown <= 0f
+                ? ScoreScavengeRepair(bestRepairDrop.Value, repairDropScore, repairDropDist, selfDurability, foeDist)
                 : 0f;
             float sEngageStandOff = targetRes.HasTarget
                 ? ScoreEngageStandOff(targetRes.Target, targetRes.Distance, maxWeaponRange, selfDurability, thermalHeadroom)
@@ -257,6 +264,7 @@ namespace RustToDust.ArenaBots.Brains.Utility
                 sRepositionPeek,
                 sScavengeChassis,
                 sScavengeModule,
+                sScavengeRepair,
                 sEngageStandOff,
                 sEngagePress,
                 sHunt,
@@ -322,6 +330,22 @@ namespace RustToDust.ArenaBots.Brains.Utility
                     break;
                 }
 
+                case UtilityAction.ScavengeRepair when bestRepairDrop.HasValue:
+                {
+                    var d = bestRepairDrop.Value;
+                    goalX = d.X;
+                    goalZ = d.Z;
+                    chasedDropId = d.DropId;
+                    slowApproach = true;
+                    if (repairDropDist <= 7.0f)
+                    {
+                        interactPickup = true;
+                        preferredSwapDropId = d.DropId;
+                        _nav.SetScavengeCooldown(1.2f);
+                    }
+                    break;
+                }
+
                 case UtilityAction.EngageStandOff when targetRes.HasTarget:
                 {
                     var foe = targetRes.Target;
@@ -372,7 +396,13 @@ namespace RustToDust.ArenaBots.Brains.Utility
             // Opportunistic instant pickup if passing right over a valuable drop
             if (!interactPickup && _nav.ScavengeCooldown <= 0f)
             {
-                if (bestChassisDrop.HasValue && chassisDropDist <= 6.8f)
+                if (bestRepairDrop.HasValue && repairDropDist <= 6.8f)
+                {
+                    interactPickup = true;
+                    preferredSwapDropId = bestRepairDrop.Value.DropId;
+                    _nav.SetScavengeCooldown(1.2f);
+                }
+                else if (bestChassisDrop.HasValue && chassisDropDist <= 6.8f)
                 {
                     interactPickup = true;
                     preferredSwapDropId = bestChassisDrop.Value.DropId;
@@ -526,21 +556,47 @@ namespace RustToDust.ArenaBots.Brains.Utility
             return 0.86f * rangeFit;
         }
 
-        private float ScoreScavengeChassis(float utility, float dist, bool needsGear, float foeDist)
+        private float ScoreScavengeChassis(float utility, float dist, bool needsGear, float foeDist, bool isContested)
         {
-            float distCurve = Math.Clamp(1f - dist / (needsGear ? 340f : 195f), 0.05f, 1f);
+            float distScale = isContested ? 760f : (needsGear ? 340f : 195f);
+            float distCurve = Math.Clamp(1f - dist / distScale, isContested ? 0.25f : 0.05f, 1f);
             float safetyCurve = Math.Clamp((foeDist - 35f) / 90f, 0.25f, 1f);
-            float needBoost = needsGear ? 1.25f : 0.90f;
+            float needBoost = needsGear ? 1.25f : (isContested ? 1.18f : 0.90f);
             float baseScore = CompensatedScore(Math.Clamp(utility * 0.7f, 0.1f, 1f), distCurve, safetyCurve);
             return baseScore * needBoost * Math.Clamp(_config.ChassisUpgradeWeight * 0.72f, 0.25f, 1.45f);
         }
 
-        private float ScoreScavengeModule(float utility, float dist, bool needsGear, float foeDist)
+        private float ScoreScavengeModule(float utility, float dist, bool needsGear, float foeDist, bool isContested)
         {
-            float distCurve = Math.Clamp(1f - dist / (needsGear ? 280f : 160f), 0.05f, 1f);
+            float distScale = isContested ? 650f : (needsGear ? 280f : 160f);
+            float distCurve = Math.Clamp(1f - dist / distScale, isContested ? 0.20f : 0.05f, 1f);
             float safetyCurve = Math.Clamp((foeDist - 40f) / 100f, 0.2f, 1f);
             float baseScore = CompensatedScore(Math.Clamp(utility * 0.75f, 0.1f, 1f), distCurve, safetyCurve);
-            return baseScore * _config.ScavengeDesire * (needsGear ? 1.15f : 0.85f);
+            return baseScore * _config.ScavengeDesire * (needsGear ? 1.15f : (isContested ? 1.08f : 0.85f));
+        }
+
+        private static float ScoreScavengeRepair(
+            in BotVisibleDrop drop,
+            float utility,
+            float dist,
+            float selfDurability,
+            float foeDist)
+        {
+            float missing = Math.Clamp(1f - selfDurability, 0f, 1f);
+            if (missing < 0.06f)
+            {
+                return 0f;
+            }
+            bool isInstant = drop.RepairKind == FieldRepairKind.InstantCoreKit;
+            float distScale = drop.IsContested ? 560f : (isInstant ? 280f : 220f);
+            float distCurve = Math.Clamp(1f - dist / distScale, 0.12f, 1f);
+            float urgency = Math.Clamp(missing * (isInstant ? 1.95f : 1.45f), 0.12f, 1f);
+            float safetyCurve = (isInstant && dist < 85f)
+                ? 0.92f
+                : Math.Clamp((foeDist - 25f) / 80f, 0.30f, 1f);
+            float baseScore = CompensatedScore(Math.Clamp(utility * 0.45f, 0.15f, 1f), distCurve, urgency, safetyCurve);
+            float boost = (isInstant ? 1.42f : 1.18f) * (drop.IsContested ? 1.12f : 1.0f);
+            return Math.Clamp(baseScore * boost, 0f, 1.18f);
         }
 
         private float ScoreEngageStandOff(
@@ -588,6 +644,7 @@ namespace RustToDust.ArenaBots.Brains.Utility
             float sRepositionPeek,
             float sScavengeChassis,
             float sScavengeModule,
+            float sScavengeRepair,
             float sEngageStandOff,
             float sEngagePress,
             float sHunt,
@@ -604,6 +661,7 @@ namespace RustToDust.ArenaBots.Brains.Utility
             Consider(UtilityAction.RepositionPeek, sRepositionPeek, h, ref best, ref bestScore);
             Consider(UtilityAction.ScavengeChassis, sScavengeChassis, h, ref best, ref bestScore);
             Consider(UtilityAction.ScavengeModule, sScavengeModule, h, ref best, ref bestScore);
+            Consider(UtilityAction.ScavengeRepair, sScavengeRepair, h, ref best, ref bestScore);
             Consider(UtilityAction.EngageStandOff, sEngageStandOff, h, ref best, ref bestScore);
             Consider(UtilityAction.EngagePress, sEngagePress, h, ref best, ref bestScore);
             Consider(UtilityAction.HuntContact, sHunt, h, ref best, ref bestScore);

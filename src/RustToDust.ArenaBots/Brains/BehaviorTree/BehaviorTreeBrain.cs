@@ -29,6 +29,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
         public float SelfYaw;
         public float SelfCoreHpRatio;
         public float SelfArmorRatio;
+        public float SelfDurability;
         public float MaxWeaponRange;
         public float SelectedWeaponRange;
         public float RingMargin;
@@ -78,6 +79,10 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
         public bool HasDrop;
         public BotVisibleDrop Drop;
         public float DropDist;
+
+        public bool HasRepairDrop;
+        public BotVisibleDrop RepairDrop;
+        public float RepairDropDist;
 
         public bool HasContact;
         public float ContactX;
@@ -334,11 +339,20 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
             _root.Tick(_bb);
 
             // Opportunistic instant pickup when right on top of a useful drop
-            if (!_bb.InteractPickup && _bb.HasDrop && _bb.DropDist <= 6.8f && _nav.ScavengeCooldown <= 0f)
+            if (!_bb.InteractPickup && _nav.ScavengeCooldown <= 0f)
             {
-                _bb.InteractPickup = true;
-                _bb.PreferredSwapDropId = _bb.Drop.DropId;
-                _nav.SetScavengeCooldown(1.8f);
+                if (_bb.HasRepairDrop && _bb.RepairDropDist <= 6.8f)
+                {
+                    _bb.InteractPickup = true;
+                    _bb.PreferredSwapDropId = _bb.RepairDrop.DropId;
+                    _nav.SetScavengeCooldown(1.2f);
+                }
+                else if (_bb.HasDrop && _bb.DropDist <= 6.8f)
+                {
+                    _bb.InteractPickup = true;
+                    _bb.PreferredSwapDropId = _bb.Drop.DropId;
+                    _nav.SetScavengeCooldown(1.8f);
+                }
             }
 
             _nav.TrackChasedDrop(_bb.ChasedDropId, obs.Match.Dt);
@@ -416,6 +430,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 obs.Self.Position.Z);
             _bb.SelfCoreHpRatio = obs.Self.MaxCoreHp > 0f ? Math.Clamp(obs.Self.CoreHp / obs.Self.MaxCoreHp, 0f, 1f) : 1f;
             _bb.SelfArmorRatio = obs.Self.TotalArmorRatio;
+            _bb.SelfDurability = 0.60f * _bb.SelfCoreHpRatio + 0.40f * _bb.SelfArmorRatio;
             _bb.MaxWeaponRange = BotBallistics.ComputeEffectiveMaxWeaponRange(obs.Mounted);
             _bb.SelectedWeaponRange = _bb.MaxWeaponRange;
             _bb.RingMargin = BotTacticalQueries.ComputeRingSafetyMargin(in obs);
@@ -651,7 +666,10 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 out float chassisDist,
                 out BotVisibleDrop? bestModule,
                 out float moduleUtil,
-                out float moduleDist);
+                out float moduleDist,
+                out BotVisibleDrop? bestRepair,
+                out _,
+                out float repairDist);
 
             _bb.HasDrop = false;
             float chassisScore = bestChassis.HasValue ? chassisUtil / (chassisDist + 25f) : -1f;
@@ -667,6 +685,17 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 _bb.HasDrop = true;
                 _bb.Drop = bestModule.Value;
                 _bb.DropDist = moduleDist;
+            }
+
+            _bb.HasRepairDrop = bestRepair.HasValue;
+            if (bestRepair.HasValue)
+            {
+                _bb.RepairDrop = bestRepair.Value;
+                _bb.RepairDropDist = repairDist;
+            }
+            else
+            {
+                _bb.RepairDropDist = float.PositiveInfinity;
             }
 
             // Contact lead & squad cohesion
@@ -720,6 +749,25 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                     return BtStatus.Success;
                 }));
 
+            var grabUrgentRepairDrop = new BtSequence(
+                new BtCondition(bb => bb.HasRepairDrop &&
+                    ((bb.RepairDrop.RepairKind == FieldRepairKind.InstantCoreKit && bb.RepairDropDist < 85f && bb.SelfDurability < 0.75f) ||
+                     (bb.SelfDurability < 0.65f && bb.RepairDropDist < 65f))),
+                new BtAction(bb =>
+                {
+                    bb.GoalX = bb.RepairDrop.X;
+                    bb.GoalZ = bb.RepairDrop.Z;
+                    bb.ChasedDropId = bb.RepairDrop.DropId;
+                    bb.SlowApproach = true;
+                    if (bb.RepairDropDist <= 7.0f)
+                    {
+                        bb.InteractPickup = true;
+                        bb.PreferredSwapDropId = bb.RepairDrop.DropId;
+                    }
+                    bb.WantFire = CanSnapFire(bb, cfg);
+                    return BtStatus.Success;
+                }));
+
             var coverBreak = new BtSequence(
                 new BtCondition(bb => bb.HasTarget && bb.PeekCommitTimer <= 0f &&
                     (bb.SelfCoreHpRatio <= cfg.CoverBreakHpRatio || bb.AllWeaponsHot || bb.CoverBreakTimer > 0f)),
@@ -743,8 +791,25 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                     return BtStatus.Success;
                 }));
 
+            var grabRepairDrop = new BtSequence(
+                new BtCondition(bb => bb.HasRepairDrop && (!bb.HasTarget || bb.TargetDist > 75f || bb.SelfDurability < 0.72f)),
+                new BtAction(bb =>
+                {
+                    bb.GoalX = bb.RepairDrop.X;
+                    bb.GoalZ = bb.RepairDrop.Z;
+                    bb.ChasedDropId = bb.RepairDrop.DropId;
+                    bb.SlowApproach = true;
+                    if (bb.RepairDropDist <= 7.0f)
+                    {
+                        bb.InteractPickup = true;
+                        bb.PreferredSwapDropId = bb.RepairDrop.DropId;
+                    }
+                    bb.WantFire = CanSnapFire(bb, cfg);
+                    return BtStatus.Success;
+                }));
+
             var grabUpgradeDrop = new BtSequence(
-                new BtCondition(bb => bb.HasDrop && (!bb.HasTarget || bb.TargetDist > 85f || bb.Drop.Chassis is not null)),
+                new BtCondition(bb => bb.HasDrop && (!bb.HasTarget || bb.TargetDist > 85f || bb.Drop.Chassis is not null || bb.Drop.IsContested)),
                 new BtAction(bb =>
                 {
                     bb.GoalX = bb.Drop.X;
@@ -815,7 +880,9 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
             return new BtSelector(
                 ringEscape,
                 ordnanceDodge,
+                grabUrgentRepairDrop,
                 coverBreak,
+                grabRepairDrop,
                 grabUpgradeDrop,
                 acquireFiringLos,
                 combatSubtree,

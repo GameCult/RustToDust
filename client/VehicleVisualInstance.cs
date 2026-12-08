@@ -483,6 +483,30 @@ public sealed class VehicleVisualInstance
         yOffset = -template.MinY * recipe.VariantScale.Y;
     }
 
+    public static void ResolveRepairDropVisual(
+        VehicleAssetCache cache,
+        FieldRepairKind repairKind,
+        out ArrayMesh mesh,
+        out Vector3 scale,
+        out float yOffset,
+        out float roleIndex)
+    {
+        bool isInstant = repairKind == FieldRepairKind.InstantCoreKit;
+        string glbId = isInstant ? "gold_radiator" : "copper_rad";
+        string variantId = isInstant ? "repair_instant_core_kit" : "repair_slow_patch";
+        Color paintTint = isInstant ? TouristIvory : Color.FromHtml("#263b33");
+        Color accentTint = isInstant ? Color.FromHtml("#58ffe0") : Color.FromHtml("#38d896");
+        Vector3 varScale = isInstant
+            ? new Vector3(1.24f, 1.05f, 1.24f)
+            : new Vector3(1.15f, 0.82f, 1.15f);
+
+        var template = cache.GetOrLoadGear(glbId);
+        mesh = cache.GetOrBuildGearVariantMesh(variantId, glbId, paintTint, accentTint);
+        scale = varScale;
+        yOffset = -template.MinY * varScale.Y;
+        roleIndex = isInstant ? 16f : 15f;
+    }
+
     /// <summary>
     /// Synchronizes exterior gear transform anchors on all hardpoints with <paramref name="grid"/>.
     /// </summary>
@@ -629,7 +653,12 @@ public sealed class VehicleVisualInstance
         for (int i = 0; i < _hardpointList.Count; i++)
         {
             var bh = _hardpointList[i];
-            if (!_shearedHardpoints.Contains(bh.Spec.Id) && !grid.IsHardpointOperational(bh.Spec))
+            bool isOperational = grid.IsHardpointOperational(bh.Spec);
+            if (_shearedHardpoints.Contains(bh.Spec.Id) && isOperational)
+            {
+                _shearedHardpoints.Remove(bh.Spec.Id);
+            }
+            if (!_shearedHardpoints.Contains(bh.Spec.Id) && !isOperational)
             {
                 _shearedHardpoints.Add(bh.Spec.Id);
                 _hasAnyStrippedCell = true;

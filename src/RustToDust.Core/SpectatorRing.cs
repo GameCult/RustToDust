@@ -866,6 +866,20 @@ namespace RustToDust.Core
             return drops;
         }
 
+        public static FieldRepairKind RollRepairSalvage(SpectatorState spec, Random rng)
+        {
+            double roll = rng.NextDouble();
+            return spec.Tier switch
+            {
+                SpectatorTier.Tourist => roll < 0.25
+                    ? FieldRepairKind.InstantCoreKit
+                    : (roll < 0.75 ? FieldRepairKind.SlowPatch : FieldRepairKind.None),
+                SpectatorTier.Patron => roll < 0.35 ? FieldRepairKind.SlowPatch : FieldRepairKind.None,
+                SpectatorTier.Exemplar => roll < 0.50 ? FieldRepairKind.SlowPatch : FieldRepairKind.None,
+                _ => FieldRepairKind.None
+            };
+        }
+
         private void SpawnRing(Random rng, int count)
         {
             int touristCount = (int)MathF.Round(count * 0.45f);

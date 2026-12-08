@@ -167,6 +167,8 @@ namespace RustToDust.Core.Bots
                     : 140f;
                 float scavengeRadiusSq = scavengeRadius * scavengeRadius;
                 int currentUpgradeScore = Catalog.GetChassisUpgradeScore(obs.Self.Chassis);
+                float selfHpRatio = obs.Self.MaxCoreHp > 0f ? obs.Self.CoreHp / obs.Self.MaxCoreHp : 1f;
+                float selfDurability = 0.60f * selfHpRatio + 0.40f * obs.Self.TotalArmorRatio;
 
                 BotVisibleDrop? bestDrop = null;
                 float bestDropScore = float.PositiveInfinity;
@@ -183,6 +185,19 @@ namespace RustToDust.Core.Bots
                     {
                         continue;
                     }
+                    if (drop.RepairKind != FieldRepairKind.None)
+                    {
+                        if (selfDurability >= 0.92f)
+                        {
+                            continue;
+                        }
+                        if (drop.RepairKind == FieldRepairKind.SlowPatch &&
+                            obs.Self.ActiveHoTRemainingSec > 2.5f &&
+                            selfDurability >= 0.65f)
+                        {
+                            continue;
+                        }
+                    }
                     if (obs.Match.MapKind == ArenaMapKind.Sion)
                     {
                         if (obs.World.IsPointBlocked(drop.X, drop.Z, 1.0f))
@@ -191,7 +206,7 @@ namespace RustToDust.Core.Bots
                         }
                         // Funnel inward on Sion: avoid chasing far-out perimeter drops when already outside central district
                         float dropR2 = drop.X * drop.X + drop.Z * drop.Z;
-                        if (distFromCenter > 300f && dropR2 > (distFromCenter + 25f) * (distFromCenter + 25f))
+                        if (!drop.IsContested && distFromCenter > 300f && dropR2 > (distFromCenter + 25f) * (distFromCenter + 25f))
                         {
                             continue;
                         }
@@ -200,13 +215,34 @@ namespace RustToDust.Core.Bots
                     float dx = drop.X - selfX;
                     float dz = drop.Z - selfZ;
                     float d2 = dx * dx + dz * dz;
-                    if (d2 > scavengeRadiusSq)
+                    bool contestedOverride = drop.IsContested && selfDurability >= 0.65f;
+                    if (!contestedOverride && d2 > scavengeRadiusSq)
                     {
                         continue;
                     }
 
                     float dist = MathF.Sqrt(d2);
-                    float score = (inStarter && drop.Chassis is not null) ? dist * 0.45f : dist;
+                    float score;
+                    if (drop.RepairKind == FieldRepairKind.InstantCoreKit)
+                    {
+                        score = dist * 0.38f;
+                    }
+                    else if (drop.RepairKind == FieldRepairKind.SlowPatch)
+                    {
+                        score = dist * 0.65f;
+                    }
+                    else if (inStarter && drop.Chassis is not null)
+                    {
+                        score = dist * 0.45f;
+                    }
+                    else
+                    {
+                        score = dist;
+                    }
+                    if (drop.IsContested)
+                    {
+                        score *= 0.80f;
+                    }
                     if (score < bestDropScore)
                     {
                         bestDropScore = score;
@@ -226,9 +262,13 @@ namespace RustToDust.Core.Bots
                     else
                     {
                         float enemyDist = MathF.Sqrt(bestEnemyDistSq);
-                        if (inStarter && dropVal.Chassis is not null)
+                        float dropDist = MathF.Sqrt(bestDropDistSq);
+                        if (dropVal.RepairKind != FieldRepairKind.None && selfDurability < 0.72f)
                         {
-                            float dropDist = MathF.Sqrt(bestDropDistSq);
+                            pushScavenge = dropDist < 65f || enemyDist > 45f;
+                        }
+                        else if (inStarter && dropVal.Chassis is not null)
+                        {
                             pushScavenge = dropDist < enemyDist * 0.85f || enemyDist > 65f;
                         }
                         else

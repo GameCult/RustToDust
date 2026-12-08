@@ -123,7 +123,7 @@ namespace RustToDust.Tests
             Assert.True(Catalog.Condor.BaseCellArmor < Catalog.Anvil.BaseCellArmor,
                 $"Condor armor ({Catalog.Condor.BaseCellArmor}) must be lighter than Anvil ({Catalog.Anvil.BaseCellArmor})");
 
-            // All 14 non-starter chassis launch in Wave 0 orbital gear pods and touch down into GroundDrops
+            // Wave 0 launches strictly Light/Medium chassis (6 hulls) into GroundDrops; zero Heavy/Assault at t = 0
             var state = new MatchState(seed: 42);
             for (int t = 0; t < 900; t++)
             {
@@ -134,9 +134,25 @@ namespace RustToDust.Tests
                 .Where(d => d.Chassis is not null)
                 .Select(d => d.Chassis!.Id)
                 .ToHashSet(StringComparer.Ordinal);
-            foreach (string id in Expected15Ids.Where(x => x != "jackal"))
+            string[] expectedWave0Ids = { "hornet", "ferret", "kestrel", "mule", "raptor", "spectre" };
+            string[] expectedHeavyWaveIds = { "condor", "manticore", "ironclad", "breaker", "mammoth", "paladin", "bastion", "anvil" };
+            foreach (string id in expectedWave0Ids)
             {
                 Assert.Contains(id, droppedChassisIds);
+            }
+            foreach (string id in expectedHeavyWaveIds)
+            {
+                Assert.DoesNotContain(id, droppedChassisIds);
+            }
+            // Escalating contested Patron Waves 1-3 deliver all remaining 8 Heavy/Assault hulls
+            var wave1To3Chassis = Enumerable.Range(1, 3)
+                .SelectMany(w => OrbitalDropSystem.BuildEscalatingWaveGear(w, 42))
+                .Where(g => g.Chassis is not null)
+                .Select(g => g.Chassis!.Id)
+                .ToHashSet(StringComparer.Ordinal);
+            foreach (string id in expectedHeavyWaveIds)
+            {
+                Assert.Contains(id, wave1To3Chassis);
             }
         }
     }

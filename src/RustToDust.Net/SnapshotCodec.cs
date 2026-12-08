@@ -105,6 +105,7 @@ namespace RustToDust.Net
         public Vector3 LocalAngVel;
         public float LocalCoreHp;
         public float LocalMaxThermalRatio;
+        public float LocalHoTRemainingSec;
         public float LocalTargetHoverAltAgl;
         public ushort AuthoritativeLockedTargetStableId;
         public byte LockProgressByte;
@@ -417,6 +418,7 @@ namespace RustToDust.Net
             BinaryPrimitives.WriteSingleLittleEndian(buf.Slice(offset), localAngVel.Z); offset += 4;
             BinaryPrimitives.WriteSingleLittleEndian(buf.Slice(offset), localContender.Grid.CoreHp); offset += 4;
             buf[offset++] = EncodeRatioByte(localContender.MaxThermalRatio, maxVal: 1.5f);
+            buf[offset++] = (byte)Math.Clamp((int)MathF.Round(MathF.Max(0f, localContender.ActiveHoTRemainingSec) * 10f), 0, 255);
             ushort qHoverAlt = (ushort)Math.Clamp((int)MathF.Round(MathF.Max(0f, localContender.TargetHoverAltAgl) * 100f), 0, ushort.MaxValue);
             BinaryPrimitives.WriteUInt16LittleEndian(buf.Slice(offset), qHoverAlt); offset += 2;
 
@@ -548,7 +550,7 @@ namespace RustToDust.Net
         public static bool TryDecodeCorePvs(ReadOnlySpan<byte> span, out DecodedCorePvsSnapshot res)
         {
             res = null!;
-            if (span.Length < 96 || span[0] != (byte)LatestPacketKind.CorePvs)
+            if (span.Length < 97 || span[0] != (byte)LatestPacketKind.CorePvs)
             {
                 return false;
             }
@@ -609,6 +611,7 @@ namespace RustToDust.Net
             offset += 12;
             decoded.LocalCoreHp = BinaryPrimitives.ReadSingleLittleEndian(span.Slice(offset)); offset += 4;
             decoded.LocalMaxThermalRatio = span[offset++] / 255f * 1.5f;
+            decoded.LocalHoTRemainingSec = span[offset++] * 0.1f;
             decoded.LocalTargetHoverAltAgl = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(offset)) / 100f; offset += 2;
             decoded.AuthoritativeLockedTargetStableId = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(offset)); offset += 2;
             decoded.LockProgressByte = span[offset++];

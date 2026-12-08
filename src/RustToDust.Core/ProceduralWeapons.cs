@@ -199,7 +199,7 @@ namespace RustToDust.Core
             int clampedWave = Math.Clamp(wave, 0, 3);
             ManufacturerId mfg = clampedWave switch
             {
-                0 => (h & 3) == 0 ? ManufacturerId.KorrathiIronworks : ManufacturerId.ScrapFrontier,
+                0 => ManufacturerId.ScrapFrontier,
                 1 => (h % 3) switch
                 {
                     0 => ManufacturerId.ScrapFrontier,

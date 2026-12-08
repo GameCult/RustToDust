@@ -3121,7 +3121,7 @@ public partial class Smoke : Node
         Check(player.Lifecycle == ContenderLifecycle.Deploying && player.IsInDropPod,
             $"Expected player to start Deploying in DropPod, got {player.Lifecycle}");
         Check(!player.IsGroundedActive, "Expected player IsGroundedActive == false while inside DropPod");
-        Check(session.ActivePods.Count >= 50, $"Expected >= 50 Wave 0 active pods (40 gear + 12 contenders), got {session.ActivePods.Count}");
+        Check(session.ActivePods.Count >= 44, $"Expected >= 44 Wave 0 active pods (34 gear + 12 contenders), got {session.ActivePods.Count}");
         var pVisDeploying = _main.Arena.GetContenderVisual(player.Id);
         Check(pVisDeploying is null || !pVisDeploying.Root.Visible, "Expected ground vehicle visual hidden while inside DropPod");
 
@@ -3188,7 +3188,7 @@ public partial class Smoke : Node
             _main.Audio.UpdateFrame(session, evs, Array.Empty<FootstepPulse>(), _main.Camera.GlobalPosition, 1f / 60f, 1f);
             _main.Hud.Sync(session);
 
-            if (!sawGearEarlyTouchdown && session.ViewState.GroundDrops.Count >= 35 && player.IsInDropPod)
+            if (!sawGearEarlyTouchdown && session.ViewState.GroundDrops.Count >= 30 && player.IsInDropPod)
             {
                 sawGearEarlyTouchdown = true;
             }
@@ -3201,7 +3201,7 @@ public partial class Smoke : Node
             }
         }
 
-        Check(sawGearEarlyTouchdown, $"Expected >= 35 Wave 0 gear drops on ground while player still in pod (drops={session.ViewState.GroundDrops.Count}, inPod={player.IsInDropPod})");
+        Check(sawGearEarlyTouchdown, $"Expected >= 30 Wave 0 gear drops on ground while player still in pod (drops={session.ViewState.GroundDrops.Count}, inPod={player.IsInDropPod})");
         Check(sawRetroBurn, "Expected local player pod to enter RetroBurn phase");
         Check(sawWideDropFov, $"Expected wide drop-camera FOV >= 80 deg during Freefall, peak offset={_main.CameraJuice.FovOffsetDeg:F2}");
         Check(touchdownTick > 1000 && touchdownTick < 2000, $"Expected Sion 1620m player pod touchdown in (1000, 2000) ticks, got {touchdownTick}");

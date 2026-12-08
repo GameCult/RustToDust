@@ -495,12 +495,50 @@ namespace RustToDust.ArenaBots.Common
             out float bestModuleUtil,
             out float bestModuleDist)
         {
+            FindBestSafeDrops(
+                in obs,
+                safeLimit,
+                maxSearchDist,
+                chassisUpgradeWeight,
+                loadoutPref,
+                nav,
+                out bestChassis,
+                out bestChassisUtil,
+                out bestChassisDist,
+                out bestModule,
+                out bestModuleUtil,
+                out bestModuleDist,
+                out _,
+                out _,
+                out _);
+        }
+
+        public static void FindBestSafeDrops(
+            in BotObservation obs,
+            float safeLimit,
+            float maxSearchDist,
+            float chassisUpgradeWeight,
+            LoadoutPreference loadoutPref,
+            BotNavigationController nav,
+            out BotVisibleDrop? bestChassis,
+            out float bestChassisUtil,
+            out float bestChassisDist,
+            out BotVisibleDrop? bestModule,
+            out float bestModuleUtil,
+            out float bestModuleDist,
+            out BotVisibleDrop? bestRepair,
+            out float bestRepairUtil,
+            out float bestRepairDist)
+        {
             bestChassis = null;
             bestChassisUtil = 0f;
             bestChassisDist = float.PositiveInfinity;
             bestModule = null;
             bestModuleUtil = 0f;
             bestModuleDist = float.PositiveInfinity;
+            bestRepair = null;
+            bestRepairUtil = 0f;
+            bestRepairDist = float.PositiveInfinity;
 
             if (nav.ScavengeCooldown > 0f || obs.VisibleDrops.Length == 0)
             {
@@ -509,9 +547,12 @@ namespace RustToDust.ArenaBots.Common
 
             float bestChassisScore = 0f;
             float bestModuleScore = 0f;
+            float bestRepairScore = 0f;
             float safeLimitSq = safeLimit * safeLimit;
             float selfX = obs.Self.Position.X;
             float selfZ = obs.Self.Position.Z;
+            float selfHpRatio = obs.Self.MaxCoreHp > 0f ? Math.Clamp(obs.Self.CoreHp / obs.Self.MaxCoreHp, 0f, 1f) : 1f;
+            float selfDurability = 0.60f * selfHpRatio + 0.40f * obs.Self.TotalArmorRatio;
             float ringBuffer = MathF.Max(18f, obs.Match.SafeRingRadius - safeLimit);
 
             float maxSearchDistSq = maxSearchDist * maxSearchDist;
@@ -526,7 +567,8 @@ namespace RustToDust.ArenaBots.Common
                 float dx = drop.X - selfX;
                 float dz = drop.Z - selfZ;
                 float distSq = dx * dx + dz * dz;
-                if (distSq > maxSearchDistSq)
+                bool contestedOverride = drop.IsContested && selfDurability >= 0.65f;
+                if (!contestedOverride && distSq > maxSearchDistSq)
                 {
                     continue;
                 }
@@ -555,9 +597,9 @@ namespace RustToDust.ArenaBots.Common
                 }
 
                 float dist = MathF.Sqrt(distSq);
-                float score = util / (dist + 26f);
                 if (drop.Chassis is not null)
                 {
+                    float score = util / (dist + 26f);
                     if (score > bestChassisScore)
                     {
                         bestChassisScore = score;
@@ -568,12 +610,24 @@ namespace RustToDust.ArenaBots.Common
                 }
                 else if (drop.Module is not null)
                 {
+                    float score = util / (dist + 26f);
                     if (score > bestModuleScore)
                     {
                         bestModuleScore = score;
                         bestModule = drop;
                         bestModuleUtil = util;
                         bestModuleDist = dist;
+                    }
+                }
+                else if (drop.RepairKind != FieldRepairKind.None)
+                {
+                    float score = util / (dist + 22f);
+                    if (score > bestRepairScore)
+                    {
+                        bestRepairScore = score;
+                        bestRepair = drop;
+                        bestRepairUtil = util;
+                        bestRepairDist = dist;
                     }
                 }
             }

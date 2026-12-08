@@ -279,7 +279,8 @@ namespace RustToDust.ArenaBots.Common
 
             // Avoid suicidal drops surrounded closely by enemies at low durability
             float selfHpRatio = obs.Self.MaxCoreHp > 0f ? Math.Clamp(obs.Self.CoreHp / obs.Self.MaxCoreHp, 0f, 1f) : 1f;
-            float selfDurability = 0.65f * selfHpRatio + 0.35f * obs.Self.TotalArmorRatio;
+            float selfDurability = 0.60f * selfHpRatio + 0.40f * obs.Self.TotalArmorRatio;
+            bool isInstantRepair = drop.RepairKind == FieldRepairKind.InstantCoreKit;
             if (selfDurability < 0.42f)
             {
                 int nearbyFoes = 0;
@@ -289,7 +290,7 @@ namespace RustToDust.ArenaBots.Common
                     float fdx = foe.Position.X - drop.X;
                     float fdz = foe.Position.Z - drop.Z;
                     float fdSq = fdx * fdx + fdz * fdz;
-                    if (fdSq <= 28f * 28f && selfDurability < 0.30f && foe.CoreHpRatio > 0.45f)
+                    if (!isInstantRepair && fdSq <= 28f * 28f && selfDurability < 0.30f && foe.CoreHpRatio > 0.45f)
                     {
                         return 0f;
                     }
@@ -304,6 +305,26 @@ namespace RustToDust.ArenaBots.Common
                 }
             }
 
+            float contestedMult = drop.IsContested ? 1.25f : 1.0f;
+
+            if (drop.RepairKind != FieldRepairKind.None)
+            {
+                float missing = 1f - selfDurability;
+                if (missing < 0.06f)
+                {
+                    return 0f;
+                }
+                if (drop.RepairKind == FieldRepairKind.SlowPatch)
+                {
+                    if (obs.Self.ActiveHoTRemainingSec > 2.5f && missing < 0.35f)
+                    {
+                        return 0f;
+                    }
+                    return Math.Clamp(missing * 2.3f, 0.25f, 1.90f) * contestedMult;
+                }
+                return Math.Clamp(missing * 3.2f + (obs.Self.MaxThermalRatio > 0.72f ? 0.35f : 0f), 0.50f, 2.75f) * contestedMult;
+            }
+
             bool isStarterOrUnderarmed = string.Equals(obs.Self.Chassis.Id, "jackal", StringComparison.OrdinalIgnoreCase) ||
                                          CountOperationalWeapons(obs.Mounted) < 2;
 
@@ -316,7 +337,7 @@ namespace RustToDust.ArenaBots.Common
                     return 0f;
                 }
                 float urgencyBoost = isStarterOrUnderarmed ? 1.35f : 1.0f;
-                return Math.Clamp((0.45f + delta * 0.14f) * chassisUpgradeWeight * urgencyBoost, 0.1f, 2.8f);
+                return Math.Clamp((0.45f + delta * 0.14f) * chassisUpgradeWeight * urgencyBoost, 0.1f, 2.8f) * contestedMult;
             }
 
             if (drop.Module is not null)
@@ -342,9 +363,10 @@ namespace RustToDust.ArenaBots.Common
                         bestGain = MathF.Max(bestGain, Math.Clamp(0.35f + diff * 0.008f, 0.2f, 1.1f));
                     }
                 }
-                return isStarterOrUnderarmed && bestGain > 0f
+                float baseGain = isStarterOrUnderarmed && bestGain > 0f
                     ? Math.Clamp(bestGain * 1.25f, 0f, 1.6f)
                     : bestGain;
+                return baseGain * contestedMult;
             }
 
             return 0f;

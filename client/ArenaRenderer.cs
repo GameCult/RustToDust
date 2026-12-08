@@ -28,6 +28,7 @@ public partial class ArenaRenderer : Node3D
         public ArrayMesh? GearMesh;
         public VehicleVisualInstance.ModularWeaponPartBinding[]? ModularParts;
         public float ManufacturerRoleIndex;
+        public float DropRoleIndex = 5f;
         public Vector3 GearScale;
         public float GearYOffset;
         public bool IsModule;
@@ -144,6 +145,7 @@ public partial class ArenaRenderer : Node3D
     private ArrayMesh? _debrisSteelMesh;
     private ArrayMesh? _dropBeaconCapMesh;
     private ArrayMesh? _dropBeaconRingMesh;
+    private ArrayMesh? _dropBeaconColumnMesh;
     private uint _cityDebrisRng = 0x7A319D5Bu;
     private MatchState? _builtForState;
     private float _lastSafeRingRadius = -1f;
@@ -1308,7 +1310,7 @@ public partial class ArenaRenderer : Node3D
         for (int i = 0; i < state.GroundDrops.Count; i++)
         {
             var d = state.GroundDrops[i];
-            if (d.PickedUp || (d.Module is null && d.Chassis is null))
+            if (d.PickedUp || !d.HasPayload)
             {
                 continue;
             }
@@ -1351,6 +1353,7 @@ public partial class ArenaRenderer : Node3D
                         {
                             IsModule = true,
                             GearMesh = gMesh,
+                            DropRoleIndex = 5f,
                             GearScale = gScale * 1.45f,
                             GearYOffset = gYOff * 1.45f + 0.35f,
                             BaseY = baseY,
@@ -1360,6 +1363,29 @@ public partial class ArenaRenderer : Node3D
                             FirstSeenAt = elapsedSeconds
                         };
                     }
+                }
+                else if (d.RepairKind != FieldRepairKind.None)
+                {
+                    VehicleVisualInstance.ResolveRepairDropVisual(
+                        _assetCache,
+                        d.RepairKind,
+                        out ArrayMesh rMesh,
+                        out Vector3 rScale,
+                        out float rYOff,
+                        out float rRole);
+                    entry = new DropVisualEntry
+                    {
+                        IsModule = true,
+                        GearMesh = rMesh,
+                        DropRoleIndex = rRole,
+                        GearScale = rScale * 1.35f,
+                        GearYOffset = rYOff * 1.35f + 0.32f,
+                        BaseY = baseY,
+                        TileX = tx,
+                        TileZ = tz,
+                        TileVersion = state.Terrain.TileVersions[tx, tz],
+                        FirstSeenAt = elapsedSeconds
+                    };
                 }
                 else if (d.Chassis is { } spec)
                 {
@@ -1406,29 +1432,32 @@ public partial class ArenaRenderer : Node3D
             Vector3 beaconPos;
             if (entry.IsModule)
             {
-                if (hasCam && distSq > 240f * 240f)
-                {
-                    continue;
-                }
-
+                float maxMeshDistSq = d.IsContested ? 520f * 520f : 240f * 240f;
                 float bob = MathF.Sin(elapsedSeconds * 2.5f + d.Id) * 0.12f;
-                float yaw = elapsedSeconds * 0.9f + d.Id;
-
-                var gearXf = new Transform3D(
-                    new Basis(Vector3.Up, yaw) * Basis.FromScale(entry.GearScale),
-                    new Vector3(d.X, entry.BaseY + bob + entry.GearYOffset, d.Z));
-                if (entry.ModularParts is { } modParts)
+                if (!hasCam || distSq <= maxMeshDistSq)
                 {
-                    Color custom = new(0f, 0f, entry.ManufacturerRoleIndex, 1f);
-                    for (int p = 0; p < modParts.Length; p++)
+                    float yaw = elapsedSeconds * 0.9f + d.Id;
+                    var gearXf = new Transform3D(
+                        new Basis(Vector3.Up, yaw) * Basis.FromScale(entry.GearScale),
+                        new Vector3(d.X, entry.BaseY + bob + entry.GearYOffset, d.Z));
+                    if (entry.ModularParts is { } modParts)
                     {
-                        Transform3D partXf = gearXf * modParts[p].LocalToGearPivot;
-                        _partPool.Submit(modParts[p].Mesh, in partXf, in custom, wantsShadow: false);
+                        Color custom = new(0f, 0f, entry.ManufacturerRoleIndex, 1f);
+                        for (int p = 0; p < modParts.Length; p++)
+                        {
+                            Transform3D partXf = gearXf * modParts[p].LocalToGearPivot;
+                            _partPool.Submit(modParts[p].Mesh, in partXf, in custom, wantsShadow: false);
+                        }
+                    }
+                    else if (entry.GearMesh is not null)
+                    {
+                        float heatGlow = d.RepairKind == FieldRepairKind.InstantCoreKit ? 0.35f : 0f;
+                        _partPool.Submit(entry.GearMesh, in gearXf, new Color(0f, heatGlow, entry.DropRoleIndex, 1f), wantsShadow: false);
                     }
                 }
-                else if (entry.GearMesh is not null)
+                else if (!d.IsContested)
                 {
-                    _partPool.Submit(entry.GearMesh, in gearXf, new Color(0f, 0f, 5f, 1f), wantsShadow: false);
+                    continue;
                 }
                 beaconPos = new Vector3(d.X, entry.BaseY + bob + entry.GearYOffset + 0.56f, d.Z);
             }
@@ -1450,9 +1479,10 @@ public partial class ArenaRenderer : Node3D
                 continue;
             }
 
-            if (!hasCam || distSq <= 200f * 200f)
+            float maxBeaconDistSq = d.IsContested ? 900f * 900f : 200f * 200f;
+            if (!hasCam || distSq <= maxBeaconDistSq)
             {
-                SubmitDropBeaconCue(d.Id, beaconPos, beaconRole, elapsedSeconds, entry.FirstSeenAt);
+                SubmitDropBeaconCue(d.Id, beaconPos, beaconRole, elapsedSeconds, entry.FirstSeenAt, d.IsContested);
             }
         }
 
@@ -1483,32 +1513,45 @@ public partial class ArenaRenderer : Node3D
         }
     }
 
-    private void SubmitDropBeaconCue(int id, Vector3 capPos, float beaconRole, float elapsedSeconds, float firstSeenAt)
+    private void SubmitDropBeaconCue(int id, Vector3 capPos, float beaconRole, float elapsedSeconds, float firstSeenAt, bool isContested)
     {
         float pulse = 0.5f + 0.5f * MathF.Sin(elapsedSeconds * 4.2f + id * 1.13f);
-        float capScale = 0.88f + 0.22f * pulse;
-        Color capCustom = new(0f, 0.12f + 0.36f * pulse, beaconRole, 1f);
+        float capScale = (0.88f + 0.22f * pulse) * (isContested ? 1.35f : 1.0f);
+        Color capCustom = new(0f, (isContested ? 0.35f : 0.12f) + 0.36f * pulse, beaconRole, 1f);
         var capXf = new Transform3D(Basis.FromScale(Vector3.One * capScale), capPos);
         _partPool.Submit(GetOrBuildDropBeaconCapMesh(), in capXf, in capCustom, wantsShadow: false);
 
-        bool isFresh = (elapsedSeconds - firstSeenAt) <= 25f;
+        bool isFresh = isContested || (elapsedSeconds - firstSeenAt) <= 25f;
         float ringRate = isFresh ? 0.72f : 0.42f;
         float ringPhase = ((elapsedSeconds * ringRate + id * 0.37f) % 1.0f + 1.0f) % 1.0f;
         float thickScale = MathF.Sin(ringPhase * MathF.PI);
         if (thickScale > 0.04f)
         {
-            float radScale = (isFresh ? 0.45f : 0.38f) + (isFresh ? 0.75f : 0.45f) * ringPhase;
+            float contestedMult = isContested ? 1.55f : 1.0f;
+            float radScale = ((isFresh ? 0.45f : 0.38f) + (isFresh ? 0.75f : 0.45f) * ringPhase) * contestedMult;
             float ringY = capPos.Y + 0.08f + ringPhase * (isFresh ? 0.28f : 0.16f);
             var ringXf = new Transform3D(
-                Basis.FromScale(new Vector3(radScale, thickScale, radScale)),
+                Basis.FromScale(new Vector3(radScale, thickScale * (isContested ? 1.25f : 1.0f), radScale)),
                 new Vector3(capPos.X, ringY, capPos.Z));
-            Color ringCustom = new(0f, isFresh ? 0.45f : 0.22f, beaconRole, 1f);
+            Color ringCustom = new(0f, isContested ? 0.65f : (isFresh ? 0.45f : 0.22f), beaconRole, 1f);
             _partPool.Submit(GetOrBuildDropBeaconRingMesh(), in ringXf, in ringCustom, wantsShadow: false);
+        }
+
+        if (isContested)
+        {
+            float colRadius = 0.85f + 0.25f * pulse;
+            var colXf = new Transform3D(
+                Basis.FromScale(new Vector3(colRadius, 1.0f, colRadius)),
+                new Vector3(capPos.X, capPos.Y + 8.0f, capPos.Z));
+            Color colCustom = new(0f, 0.52f + 0.28f * pulse, beaconRole, 1f);
+            _partPool.Submit(GetOrBuildDropBeaconColumnMesh(), in colXf, in colCustom, wantsShadow: false);
         }
     }
 
     private static float ResolveDropBeaconRole(GroundDrop d)
     {
+        if (d.RepairKind == FieldRepairKind.InstantCoreKit) return 16f; // Radiant Aqua-Mint
+        if (d.RepairKind == FieldRepairKind.SlowPatch) return 15f; // Emerald
         if (d.Chassis is not null) return 12f; // Cyan
         if (d.Module is { IsImperial: true }) return 11f; // Gold
         if (d.Module is { Kind: HardpointKind.Weapon }) return 10f; // Warm Amber
@@ -1517,6 +1560,8 @@ public partial class ArenaRenderer : Node3D
 
     private static Color ResolveDropBeaconShimmerColor(GroundDrop d)
     {
+        if (d.RepairKind == FieldRepairKind.InstantCoreKit) return new Color(0.35f, 1.00f, 0.88f);
+        if (d.RepairKind == FieldRepairKind.SlowPatch) return new Color(0.24f, 0.88f, 0.56f);
         if (d.Chassis is not null) return new Color(0.24f, 0.86f, 0.96f);
         if (d.Module is { IsImperial: true }) return new Color(0.95f, 0.76f, 0.22f);
         if (d.Module is { Kind: HardpointKind.Weapon }) return new Color(0.94f, 0.68f, 0.24f);
@@ -1556,6 +1601,24 @@ public partial class ArenaRenderer : Node3D
         };
         _dropBeaconRingMesh = BuildEmissiveBeaconArrayMesh(torus);
         return _dropBeaconRingMesh;
+    }
+
+    private ArrayMesh GetOrBuildDropBeaconColumnMesh()
+    {
+        if (_dropBeaconColumnMesh is not null)
+        {
+            return _dropBeaconColumnMesh;
+        }
+        var cyl = new CylinderMesh
+        {
+            TopRadius = 0.09f,
+            BottomRadius = 0.20f,
+            Height = 16.0f,
+            RadialSegments = 8,
+            Rings = 1
+        };
+        _dropBeaconColumnMesh = BuildEmissiveBeaconArrayMesh(cyl);
+        return _dropBeaconColumnMesh;
     }
 
     private static ArrayMesh BuildEmissiveBeaconArrayMesh(PrimitiveMesh prim)
@@ -2128,7 +2191,7 @@ public partial class ArenaRenderer : Node3D
         for (int i = 0; i < drops.Count; i++)
         {
             var d = drops[i];
-            if (d.PickedUp || (d.Chassis is null && d.Module is null))
+            if (d.PickedUp || !d.HasPayload)
             {
                 continue;
             }
@@ -2136,12 +2199,13 @@ public partial class ArenaRenderer : Node3D
             {
                 continue;
             }
-            if ((_lastSyncElapsed - dEntry.FirstSeenAt) > 25f)
+            if (!d.IsContested && (_lastSyncElapsed - dEntry.FirstSeenAt) > 25f)
             {
                 continue;
             }
             Vector3 dropPos = new(d.X, dEntry.BaseY + (dEntry.IsModule ? dEntry.GearYOffset + 0.56f : d.Chassis!.HalfHeight * 1.44f + 0.14f), d.Z);
-            if (hasCam && dropPos.DistanceSquaredTo(camPos) > 140f * 140f)
+            float maxShimmerSq = d.IsContested ? 360f * 360f : 140f * 140f;
+            if (hasCam && dropPos.DistanceSquaredTo(camPos) > maxShimmerSq)
             {
                 continue;
             }

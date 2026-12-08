@@ -991,7 +991,10 @@ namespace RustToDust.Net
                     gd.X,
                     gd.Z,
                     gd.ChassisId is not null && Catalog.ChassisById.TryGetValue(gd.ChassisId, out var cs) ? cs : null,
-                    Catalog.TryGetModule(gd.ModuleId, out var ms) ? ms : null);
+                    Catalog.TryGetModule(gd.ModuleId, out var ms) ? ms : null,
+                    (FieldRepairKind)gd.RepairKind,
+                    gd.IsContested,
+                    gd.IsSalvagedWreck);
                 d.PickedUp = gd.PickedUp;
             }
 
@@ -1435,6 +1438,7 @@ namespace RustToDust.Net
             local.DisabledWeaponCount = pkt.DisabledWeapons;
             local.AllWeaponsOutOfArc = pkt.AllWeaponsOutOfArc;
             local.MaxThermalRatio = pkt.LocalMaxThermalRatio;
+            local.ActiveHoTRemainingSec = pkt.LocalHoTRemainingSec;
             ApplyReplicatedTargetLockFromCorePvs(local, pkt);
             if (!pkt.LocalAlive && local.Grid.CoreHp > 0f)
             {
@@ -1443,6 +1447,10 @@ namespace RustToDust.Net
             else if (pkt.LocalAlive && local.Grid.CoreHp <= 0f)
             {
                 local.Grid.ApplyReplicatedDamage(0, 0, local.Grid.Armor[0, 0], local.Grid.Temperature[0, 0], pkt.LocalCoreHp, local.Grid.HitSequence);
+            }
+            else if (pkt.LocalAlive && local.Grid.CoreHp > 0f && pkt.LocalCoreHp > local.Grid.CoreHp + 0.05f)
+            {
+                local.Grid.ApplyReplicatedCoreHp(pkt.LocalCoreHp);
             }
             local.Grid.ApplyReplicatedThermal(pkt.LocalCellTempsQuantized, pkt.LocalMountedTemps, pkt.LocalMountedCooldowns);
 
@@ -1980,10 +1988,22 @@ namespace RustToDust.Net
                         _viewState.ApplyReplicatedDropSpawned(
                             ds.DropId, ds.X, ds.Z,
                             ds.ChassisId is not null && Catalog.ChassisById.TryGetValue(ds.ChassisId, out var cs) ? cs : null,
-                            Catalog.TryGetModule(ds.ModuleId, out var ms) ? ms : null);
+                            Catalog.TryGetModule(ds.ModuleId, out var ms) ? ms : null,
+                            (FieldRepairKind)ds.RepairKind,
+                            ds.IsContested,
+                            ds.IsSalvagedWreck);
                         break;
                     case DropPickedUpEvent dp:
                         _viewState.ApplyReplicatedDropPickedUp(dp.DropId);
+                        break;
+                    case ContenderRepairEvent rep:
+                        if (rep.ContenderId >= 0 && rep.ContenderId < _viewState.Contenders.Count)
+                        {
+                            var repaired = _viewState.Contenders[rep.ContenderId];
+                            repaired.Grid.ApplyReplicatedRepair(rep.NewCoreHp, rep.ArmorBytes);
+                            repaired.ActiveHoTRemainingSec = rep.HoTRemainingSec;
+                            repaired.DamageVersion++;
+                        }
                         break;
                     case ContenderLoadoutEvent cl:
                         if (cl.ContenderId >= 0 && cl.ContenderId < _viewState.Contenders.Count)

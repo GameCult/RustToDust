@@ -698,7 +698,7 @@ namespace RustToDust.Tests
             // b) Malformed 120B packet with cellCount=200 must return false cleanly without throwing!
             byte[] bad = new byte[120];
             bad[0] = (byte)LatestPacketKind.CorePvs;
-            bad[95] = 200; // cellCount = 200 > 64 and > remaining bytes
+            bad[96] = 200; // cellCount = 200 > 64 and > remaining bytes (offset 96 after +1B LocalHoTRemainingSecDeci)
             Assert.False(SnapshotCodec.TryDecodeCorePvs(bad, out _));
             bad[0] = (byte)LatestPacketKind.SpectatorOrbitHalf;
             bad[10] = 250;

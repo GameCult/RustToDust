@@ -162,8 +162,8 @@ namespace RustToDust.Tests
             foreach (var map in new[] { ArenaMapKind.Desert, ArenaMapKind.Sion })
             {
                 using var session = new ArenaSession(seed: 42, map, slot0Human: true);
-                Assert.True(session.State.OrbitalDrop.ActivePods.Count >= 52,
-                    $"Expected 12 contender + 40 gear pods at t=0, got {session.State.OrbitalDrop.ActivePods.Count}");
+                Assert.True(session.State.OrbitalDrop.ActivePods.Count >= 46,
+                    $"Expected 12 contender + 34 gear pods at t=0, got {session.State.OrbitalDrop.ActivePods.Count}");
                 Assert.Empty(session.State.GroundDrops);
 
                 float maxGearTouchTime = 0f;
@@ -179,9 +179,9 @@ namespace RustToDust.Tests
                 }
 
                 Assert.Empty(session.State.OrbitalDrop.ActivePods);
-                Assert.True(session.State.GroundDrops.Count >= 40,
-                    $"Expected >= 40 GroundDrops after Wave 0, got {session.State.GroundDrops.Count}");
-                Assert.Equal(40, session.State.PodEvents.Count(e =>
+                Assert.True(session.State.GroundDrops.Count >= 34,
+                    $"Expected >= 34 GroundDrops after Wave 0, got {session.State.GroundDrops.Count}");
+                Assert.Equal(34, session.State.PodEvents.Count(e =>
                     e.Kind == DropPodEventKind.PodTouchdownBlowPetals && e.PodKind != OrbitalPodKind.Contender));
 
                 foreach (var ev in session.State.PodEvents)
@@ -209,7 +209,7 @@ namespace RustToDust.Tests
                 float lead = minContenderTouchTime - maxGearTouchTime;
                 _output.WriteLine($"{map}: maxGearTouch={maxGearTouchTime:F2}s, minContenderTouch={minContenderTouchTime:F2}s, lead={lead:F2}s");
 
-                Assert.Equal(40, gearTouchTimes.Count);
+                Assert.Equal(34, gearTouchTimes.Count);
                 Assert.Equal(12, contenderTouchTimes.Count);
                 Assert.InRange(lead, 2.5f, 4.2f);
             }

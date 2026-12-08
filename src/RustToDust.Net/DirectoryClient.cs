@@ -34,7 +34,7 @@ namespace RustToDust.Net
         int MaxHumans,
         string Phase,
         int Wave,
-        int ProtocolVersion = 4,
+        int ProtocolVersion = 5,
         bool HasPassword = false);
 
     public static class DirectoryBrowserClient
