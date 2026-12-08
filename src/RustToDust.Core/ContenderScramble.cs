@@ -1,0 +1,87 @@
+using System;
+
+namespace RustToDust.Core
+{
+    /// <summary>
+    /// Single-authority policy for physical Low-Gear Mechanical Scramble (Cut 23).
+    /// Shared identically across server ArenaSession, LocalArenaSession, RemoteArenaSession prediction,
+    /// HUD, audio, rig animator, and bots.
+    /// </summary>
+    public static class ContenderScramble
+    {
+        public const float CommandVerticalThreshold = 0.10f;
+        public const float CommandThrottleThreshold = 0.05f;
+        public const float CommandSteerThreshold = 0.10f;
+
+        // Walkers (Biped & Quad)
+        public const float WalkerMaxSlopeNormalY = 0.422618f;      // cos(65 deg)
+        public const float WalkerHardWallNormalY = 0.342020f;      // cos(70 deg)
+        public const float WalkerBaseSpeedMps = 1.85f;
+        public const float WalkerMinSpeedMps = 1.40f;
+        public const float WalkerMaxSpeedMps = 2.20f;
+        public const float WalkerHoistBaseSpeedMps = 1.75f;
+        public const float WalkerHoistMinSpeedMps = 1.30f;
+        public const float WalkerHoistMaxSpeedMps = 2.10f;
+        public const float WalkerHoistPostStepCapVy = 2.35f;
+        public const float WalkerHoistTimeoutSec = 3.50f;
+        public const float WalkerHoistCooldownSec = 0.30f;
+        public const float WalkerMinLedgeReachM = 1.50f;
+        public const float WalkerMaxLedgeReachM = 2.75f;
+        public const float WalkerLedgeReachHalfHeightRatio = 0.52f;
+        public const float WalkerHeatMultiplier = 2.8f;
+
+        // Wheeled & Tracked
+        public const float NormalGroundDriveCliffGuardNy = 0.78f;  // ~38.7 deg
+        public const float GroundDriveMaxSlopeNormalY = 0.529919f; // cos(58 deg)
+        public const float TrackedBaseSpeedMps = 1.75f;
+        public const float WheeledBaseSpeedMps = 1.50f;
+        public const float GroundDriveHeatMultiplier = 3.2f;
+
+        // HUD Option A stall prompt thresholds (UI-only hint, never drives physics)
+        public const float StallPromptDelaySec = 1.20f;
+        public const float StallSpeedThresholdMps = 0.55f;
+        public const float StallThrottleThreshold = 0.70f;
+
+        public static bool IsScrambleCommanded(ChassisSpec spec, float verticalThrottle, float throttle, float steer) =>
+            !spec.IsVtol &&
+            verticalThrottle > CommandVerticalThreshold &&
+            (MathF.Abs(throttle) > CommandThrottleThreshold || MathF.Abs(steer) > CommandSteerThreshold);
+
+        public static float ComputeWalkerMaxLedgeReach(ChassisSpec spec) =>
+            Math.Clamp(WalkerLedgeReachHalfHeightRatio * spec.HalfHeight, WalkerMinLedgeReachM, WalkerMaxLedgeReachM);
+
+        public static float ComputeWalkerScrambleSpeed(float avgIntegrity, float engineThermalPerf)
+        {
+            float integScale = 0.65f + 0.35f * Math.Clamp(avgIntegrity, 0.25f, 1f);
+            float engScale = 0.60f + 0.40f * Math.Clamp(engineThermalPerf, 0f, 1f);
+            return Math.Clamp(WalkerBaseSpeedMps * integScale * engScale, WalkerMinSpeedMps, WalkerMaxSpeedMps);
+        }
+
+        public static float ComputeWalkerHoistSpeed(float avgIntegrity, float engineThermalPerf)
+        {
+            float integScale = 0.65f + 0.35f * Math.Clamp(avgIntegrity, 0.25f, 1f);
+            float engScale = 0.60f + 0.40f * Math.Clamp(engineThermalPerf, 0f, 1f);
+            return Math.Clamp(WalkerHoistBaseSpeedMps * integScale * engScale, WalkerHoistMinSpeedMps, WalkerHoistMaxSpeedMps);
+        }
+
+        public static float ComputeGroundDriveScrambleSpeed(ChassisSpec spec, float drivetrainIntegrity, float engineThermalPerf)
+        {
+            bool isTracked = spec.Mobility == MobilityKind.Tracked;
+            float baseSpd = isTracked ? TrackedBaseSpeedMps : WheeledBaseSpeedMps;
+            float engScale = 0.55f + 0.45f * Math.Clamp(engineThermalPerf, 0f, 1f);
+            float drvScale = Math.Clamp(drivetrainIntegrity, 0.50f, 1f);
+            float maxSpd = isTracked ? 1.85f : 1.65f;
+            return Math.Clamp(baseSpd * engScale * drvScale, 1.0f, maxSpd);
+        }
+
+        public static float ComputeGroundDriveLipReach(ChassisSpec spec) =>
+            spec.Mobility == MobilityKind.Tracked
+                ? Math.Clamp(0.75f * spec.HalfHeight, 0.55f, 1.10f)
+                : Math.Clamp(0.65f * spec.HalfHeight, 0.45f, 0.75f);
+
+        public static float ComputeEngineHeatMultiplier(ChassisSpec spec, bool scrambleActive, float throttleCmd) =>
+            scrambleActive
+                ? (spec.IsWalker ? WalkerHeatMultiplier : GroundDriveHeatMultiplier)
+                : MathF.Abs(throttleCmd);
+    }
+}

@@ -201,6 +201,8 @@ public partial class Hud : CanvasLayer
     private GameSettings? _gameSettings;
     private string _cachedMoveLabel = "WASD";
     private string _cachedInteractLabel = "E";
+    private string _cachedScramblePrompt = "WEDGED? HOLD [SPC] + W TO SCRAMBLE";
+    private float _scrambleStallSec;
     private string _cachedCrateHint = "Press [E] near crates.";
     private string _cachedNetSuffix = "  •  [F9] NET";
     private string _cachedOutcomeNewDrop = "[F5] New Drop";
@@ -296,6 +298,9 @@ public partial class Hud : CanvasLayer
         string newMatchKey = bindings.FormatShortLabel(InputActionId.NewMatch);
         _cachedOutcomeNewDrop = $"[{newMatchKey}] New Drop";
         _cachedOutcomeRedeploy = $"[{newMatchKey}] Redeploy";
+        string scrambleKey = bindings.FormatShortLabel(InputActionId.VtolAscend);
+        string fwdKey = bindings.FormatShortLabel(InputActionId.MoveForward);
+        _cachedScramblePrompt = $"WEDGED? HOLD [{scrambleKey}] + {fwdKey} TO SCRAMBLE";
         string nextTitle = $"MULTIPLAYER LINK  [{netKey}]";
         if (!string.Equals(_netTitleText, nextTitle, StringComparison.Ordinal))
         {
@@ -329,6 +334,8 @@ public partial class Hud : CanvasLayer
     internal bool IsTargetPanelVisible => _targetPanelVisible;
     internal Rect2 LastEngTagRect { get; private set; }
     internal float LastEngRowLeftEndX { get; private set; }
+    internal Rect2 LastScrambleTagRect { get; private set; }
+    internal bool LastScrambleHintEmitted { get; private set; }
     internal float LastStatsLineWidth { get; private set; }
     internal bool LastThermalLockBannerEmitted { get; private set; }
     internal int LastLeadPipCount { get; private set; }
@@ -816,6 +823,32 @@ public partial class Hud : CanvasLayer
     private bool AdvanceTimers(float dt)
     {
         bool dirty = false;
+        if (dt > 0f && _latestSession is not null)
+        {
+            var player = _latestSession.LocalContender;
+            bool stalling = player.IsGroundedActive &&
+                            !player.Grid.Spec.IsVtol &&
+                            !player.IsScrambling &&
+                            MathF.Abs(player.ThrottleCmd) >= ContenderScramble.StallThrottleThreshold &&
+                            player.Speed <= ContenderScramble.StallSpeedThresholdMps;
+            bool wasHint = _scrambleStallSec >= ContenderScramble.StallPromptDelaySec;
+            if (stalling)
+            {
+                _scrambleStallSec = MathF.Min(10f, _scrambleStallSec + dt);
+                if (!wasHint && _scrambleStallSec >= ContenderScramble.StallPromptDelaySec)
+                {
+                    dirty = true;
+                }
+            }
+            else if (_scrambleStallSec > 0f)
+            {
+                _scrambleStallSec = 0f;
+                if (wasHint)
+                {
+                    dirty = true;
+                }
+            }
+        }
         if (_incomingArcCount > 0 && dt > 0f)
         {
             int write = 0;
@@ -1092,9 +1125,22 @@ public partial class Hud : CanvasLayer
         // Top-Left panel
         float tlW = 396f;
         float tlH = 138f + Math.Max(1, _hintLines.Count) * 14f;
-        if (session is not null && session.ConnectionStatus.Mode != NetworkMode.Solo)
+        if (session is not null)
         {
-            tlH += 17f;
+            if (session.ViewState.Weather.GetSensorRangeMultiplier() < 0.90f)
+            {
+                tlH += 17f;
+            }
+            var lp = session.LocalContender;
+            if (!lp.IsInDropPod && !lp.Grid.Spec.IsVtol &&
+                (lp.IsScrambling || _scrambleStallSec >= ContenderScramble.StallPromptDelaySec))
+            {
+                tlH += 17f;
+            }
+            if (session.ConnectionStatus.Mode != NetworkMode.Solo)
+            {
+                tlH += 17f;
+            }
         }
         if (_promptLines.Count > 0)
         {
@@ -1465,6 +1511,31 @@ public partial class Hud : CanvasLayer
             Color sensorCol = sensorMult < 0.70f ? OrangeCol : GoldCol;
             _hbCanvas.DrawText(sw.Span, x, y + 11f, 11.8f, sensorCol, wght: 500f);
             y += 17f;
+        }
+
+        // Low-Gear Mechanical Scramble badge or Option A stall prompt (dedicated row, 0 B GC, zero overlap with ENG SAG/HOT)
+        LastScrambleTagRect = default;
+        LastScrambleHintEmitted = false;
+        if (!player.IsInDropPod && !player.Grid.Spec.IsVtol)
+        {
+            if (player.IsScrambling)
+            {
+                ReadOnlySpan<char> scrambleBadge = "LOW-GEAR SCRAMBLE";
+                bool hotFlash = player.MaxThermalRatio >= 0.80f && ((int)(_vignetteTime * 6f) & 1) == 0;
+                Color sCol = hotFlash ? RedCol : OrangeCol;
+                float swW = _hbCanvas.MeasureTextWidth(scrambleBadge, 11.8f, wght: 700f);
+                _hbCanvas.DrawText(scrambleBadge, x, y + 11f, 11.8f, sCol, wght: 700f);
+                LastScrambleTagRect = new Rect2(x, y, swW, 15f);
+                y += 17f;
+            }
+            else if (_scrambleStallSec >= ContenderScramble.StallPromptDelaySec)
+            {
+                float swW = _hbCanvas.MeasureTextWidth(_cachedScramblePrompt, 11.5f, wght: 650f);
+                _hbCanvas.DrawText(_cachedScramblePrompt, x, y + 11f, 11.5f, GoldCol, wght: 650f);
+                LastScrambleTagRect = new Rect2(x, y, swW, 15f);
+                LastScrambleHintEmitted = true;
+                y += 17f;
+            }
         }
 
         // Drop wave / respawn status
@@ -4059,6 +4130,7 @@ public partial class Hud : CanvasLayer
         string fire = b?.FormatShortLabel(InputActionId.FireGroup1) ?? "LMB";
         string vtolUp = b?.FormatShortLabel(InputActionId.VtolAscend) ?? "SPC";
         string vtolDn = b?.FormatShortLabel(InputActionId.VtolDescend) ?? "C";
+        string fwd = b?.FormatShortLabel(InputActionId.MoveForward) ?? "W";
         string interact = b?.FormatShortLabel(InputActionId.Interact) ?? "E";
         string garage = b?.FormatShortLabel(InputActionId.ToggleGarage) ?? "TAB";
         string map = b?.FormatShortLabel(InputActionId.ToggleMap) ?? "M";
@@ -4068,7 +4140,7 @@ public partial class Hud : CanvasLayer
         {
             0 => $"{move} Steer Pod | Mouse Look | Retro-Burn Auto | {zoom} Zoom",
             1 => $"{move} Fly | {vtolUp}/{vtolDn} Alt | Mouse Aim | {fire} Fire | {interact} Bolt | {garage} Garage | {map} Map | {net} Net",
-            _ => $"{move} Drive | Mouse Aim | {fire} Fire | {interact} Bolt | {garage} Garage | {map} Map | {net} Net | {zoom} Zoom"
+            _ => $"{move} Drive | {vtolUp}+{fwd} Scramble | Mouse Aim | {fire} Fire | {interact} Bolt | {garage} Garage | {map} Map | {net} Net | {zoom} Zoom"
         };
         WrapTextInto(hint, 376f, 10.0f, 350f, _hintLines);
     }

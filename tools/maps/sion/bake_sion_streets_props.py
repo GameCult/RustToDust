@@ -4693,8 +4693,8 @@ def _emit_urban_sidewalk_aprons_and_skirts(
                     if d2 >= R_INF_SQ:
                         continue
                     yk = y0 + (y1 - y0) * t
-                    # Skip multi-level overpass sidewalk edges (> 3.0m above/below ground DEM)
-                    if abs(yk - y_dem) > 3.0:
+                    # Skip multi-level overpass sidewalk edges (> 4.5m above/below ground DEM)
+                    if abs(yk - y_dem) > 4.5:
                         continue
                     dk = math.sqrt(d2)
                     if dk < d_min:
@@ -4717,14 +4717,16 @@ def _emit_urban_sidewalk_aprons_and_skirts(
 
         if w_sum > 0.0:
             y_sw_blend = wy_sum / w_sum
-            u = min(1.0, d_min / R_BLEND)
+            dy_above = max(0.0, y_sw_blend - y_dem)
+            r_blend_eff = max(R_BLEND, min(3.8, dy_above * 1.55)) if dy_above > 1.8 else R_BLEND
+            u = min(1.0, d_min / r_blend_eff)
             ws = u * u * (3.0 - 2.0 * u)
             y_v = (1.0 - ws) * y_sw_blend + ws * y_dem
             if d_min <= 0.15 and abs(y_v - y_at_dmin) > 0.08:
                 res = (0.0, 222, False)
                 global_apron_y_cache[key] = res
                 return res
-            if abs(y_v - y_dem) > 2.2:
+            if (y_v - y_dem) > 4.2 or (y_dem - y_v) > 2.2:
                 res = (0.0, 222, False)
                 global_apron_y_cache[key] = res
                 return res
@@ -4780,7 +4782,8 @@ def _emit_urban_sidewalk_aprons_and_skirts(
                         continue
                     dem_bld = _sample_hm_scalar(hm, float(p_bld.x), float(p_bld.y))
                     dy_b = abs(dem_bld - y_sw_mid)
-                    if dy_b > 2.2 or (dy_b / max(1.0, d_bld)) > 0.45:
+                    pinched_sunken = (y_sw_mid > dem_bld) and (d_bld <= 6.5) and (dy_b <= 4.2)
+                    if not pinched_sunken and (dy_b > 2.2 or (dy_b / max(1.0, d_bld)) > 0.45):
                         continue
                     compat_fps.append(bfp)
                     min_hit_d = min(min_hit_d, d_bld)
@@ -5578,6 +5581,111 @@ def _verify_rstr_invariants(
     return stats
 
 
+def audit_trapped_urban_pockets(
+    rstr_path: Path,
+    hm: np.ndarray,
+    bldg_footprints: list[Polygon],
+) -> tuple[int, int]:
+    """Cut 23 build-time gate: verify 0 street-adjacent urban pockets fail <= 65 deg scramble escape."""
+    from collections import deque
+    from scipy.ndimage import binary_dilation
+
+    step = 2.0
+    half = 1152.0
+    n = int(round(2.0 * half / step)) + 1
+    xs = np.linspace(-half, half, n)
+    zs = np.linspace(-half, half, n)
+    xx, zz = np.meshgrid(xs, zs)
+    in_play = (xx * xx + zz * zz) <= (1150.0 * 1150.0)
+
+    dem_y = bake_sion.sample_heightmap(hm, xx.ravel(), zz.ravel()).reshape(n, n).astype(np.float32)
+    surf_y = dem_y.copy()
+    street_mask = np.zeros((n, n), dtype=bool)
+    raw = rstr_path.read_bytes()
+
+    for ti in range(TILE_GRID * TILE_GRID):
+        off, clen, _ulen, rv, ri, cv, ci = struct.unpack_from("<7I", raw, 40 + ti * 28)
+        if clen == 0 or cv == 0 or ci == 0:
+            continue
+        payload = zlib.decompress(raw[off : off + clen])
+        ox, oy, oz, sx, sy, sz = struct.unpack_from("<6f", payload, 0)
+        col_off = 24 + rv * 16 + ri * 2
+        c_arr = np.frombuffer(payload, dtype=[("qx", "<i2"), ("qy", "<i2"), ("qz", "<i2")], count=cv, offset=col_off)
+        cpos = np.array([ox, oy, oz], dtype=np.float64) + np.stack([c_arr["qx"], c_arr["qy"], c_arr["qz"]], axis=1) * np.array([sx, sy, sz], dtype=np.float64)
+        cidx = np.frombuffer(payload, dtype="<u2", count=ci, offset=col_off + cv * 6).reshape(-1, 3)
+        p0, p1, p2 = cpos[cidx[:, 0]], cpos[cidx[:, 1]], cpos[cidx[:, 2]]
+        cr = np.cross(p1 - p0, p2 - p0)
+        nlen = np.linalg.norm(cr, axis=1)
+        valid = (nlen > 1e-8) & ((cr[:, 1] / np.maximum(1e-8, nlen)) > 0.35)
+        p0, p1, p2 = p0[valid], p1[valid], p2[valid]
+        ix0 = np.clip(np.ceil((np.minimum(p0[:, 0], np.minimum(p1[:, 0], p2[:, 0])) + half) / step).astype(np.int32), 0, n - 1)
+        ix1 = np.clip(np.floor((np.maximum(p0[:, 0], np.maximum(p1[:, 0], p2[:, 0])) + half) / step).astype(np.int32), 0, n - 1)
+        iz0 = np.clip(np.ceil((np.minimum(p0[:, 2], np.minimum(p1[:, 2], p2[:, 2])) + half) / step).astype(np.int32), 0, n - 1)
+        iz1 = np.clip(np.floor((np.maximum(p0[:, 2], np.maximum(p1[:, 2], p2[:, 2])) + half) / step).astype(np.int32), 0, n - 1)
+        for k in range(len(p0)):
+            if ix1[k] < ix0[k] or iz1[k] < iz0[k]:
+                continue
+            ax, ay, az = p0[k]
+            bx, by, bz = p1[k]
+            cx, cy, cz = p2[k]
+            v0x, v0z, v1x, v1z = bx - ax, bz - az, cx - ax, cz - az
+            denom = v0x * v1z - v0z * v1x
+            if abs(denom) < 1e-9:
+                continue
+            inv_d = 1.0 / denom
+            for gzi in range(iz0[k], iz1[k] + 1):
+                dz = zs[gzi] - az
+                for gxi in range(ix0[k], ix1[k] + 1):
+                    dx = xs[gxi] - ax
+                    u = (dx * v1z - dz * v1x) * inv_d
+                    v = (v0x * dz - v0z * dx) * inv_d
+                    if u >= -1e-4 and v >= -1e-4 and (u + v) <= 1.0 + 1e-4:
+                        yv = ay + u * (by - ay) + v * (cy - ay)
+                        if yv - dem_y[gzi, gxi] <= 4.5 and yv > surf_y[gzi, gxi]:
+                            surf_y[gzi, gxi] = yv
+                            street_mask[gzi, gxi] = True
+
+    bldg_mask = np.zeros((n, n), dtype=bool)
+    for poly in bldg_footprints:
+        minx, minz, maxx, maxz = poly.bounds
+        if maxx < -half or minx > half or maxz < -half or minz > half:
+            continue
+        ix0, ix1 = max(0, int(math.floor((minx + half) / step))), min(n - 1, int(math.ceil((maxx + half) / step)))
+        iz0, iz1 = max(0, int(math.floor((minz + half) / step))), min(n - 1, int(math.ceil((maxz + half) / step)))
+        bldg_mask[iz0 : iz1 + 1, ix0 : ix1 + 1] |= shapely.contains_xy(poly, xx[iz0 : iz1 + 1, ix0 : ix1 + 1], zz[iz0 : iz1 + 1, ix0 : ix1 + 1])
+
+    blocked = bldg_mask | (~in_play)
+    sx, sz = int(round((-346.0 + half) / step)), int(round((-118.0 + half) / step))
+
+    def _bfs(mr4: float, mr8: float, reverse: bool) -> np.ndarray:
+        vis = np.zeros((n, n), dtype=bool)
+        vis[sz, sx] = True
+        q = deque([(sz, sx)])
+        nbrs = [(-1, 0, mr4), (1, 0, mr4), (0, -1, mr4), (0, 1, mr4), (-1, -1, mr8), (-1, 1, mr8), (1, -1, mr8), (1, 1, mr8)]
+        while q:
+            cz, cx = q.popleft()
+            yc = float(surf_y[cz, cx])
+            for dz, dx, mr in nbrs:
+                nz, nx = cz + dz, cx + dx
+                if 0 <= nz < n and 0 <= nx < n and not blocked[nz, nx] and not vis[nz, nx]:
+                    yn = float(surf_y[nz, nx])
+                    if (yc - yn <= mr) if reverse else (yn - yc <= mr):
+                        vis[nz, nx] = True
+                        q.append((nz, nx))
+        return vis
+
+    reach = _bfs(2.0, 2.83, reverse=False)
+    esc45 = _bfs(2.0, 2.83, reverse=True)
+    mr65 = math.tan(math.radians(65.0)) * step
+    esc65 = _bfs(mr65, mr65 * math.sqrt(2.0), reverse=True)
+    near_sw = binary_dilation(street_mask, iterations=4) & (~blocked)
+    tier2_cells = int((reach & near_sw & (~esc45)).sum())
+    tier3_cells = int((reach & near_sw & (~esc65)).sum())
+    print(f"[TrapAudit] drop_reachable={int(reach.sum()):,} | urban_tier2_45deg={tier2_cells} | urban_tier3_65deg={tier3_cells}")
+    assert tier3_cells == 0, f"Found {tier3_cells} Tier-3 urban trap cells exceeding 65 deg scramble escape"
+    return tier2_cells, tier3_cells
+
+
 def _run_negative_control_test() -> None:
     """Synthetic test: acute 20-deg T, 90-deg sharp bend, 2.5m staggered 4-way pair, buried underpass."""
     hm = np.zeros((bake_sion.GRID_RES, bake_sion.GRID_RES), dtype=np.float32)
@@ -6218,6 +6326,8 @@ def main() -> None:
         print(f"[RSTR] {rstr_path.name}: {rstr_path.stat().st_size / 1048576:.2f} MiB ({rstr_path.stat().st_size:,} B) | tiles={populated_tiles}/256 | urbanLen={total_urban_len:,.1f} m | verts={total_rv:,} tris={total_ri // 3:,} colTris={total_ct:,}")
 
         _verify_rstr_invariants(rstr_path, topo_res, dropped_phantoms, out_dir=out_dir)
+        if args.verify:
+            audit_trapped_urban_pockets(rstr_path, hm, bldg_footprints)
 
         if args.streets_only:
             return

@@ -18,6 +18,9 @@ namespace RustToDust.Core.Bots
         private float _progressTimer;
         private float _stuckTimer;
         private int _consecutiveStucks;
+        private bool _unstuckScramble;
+        private bool _unstuckSustainedClimb;
+        private float _scrambleElapsedSec;
         private float _unstuckTimer;
         private float _unstuckTurnSign = 1f;
         private float _avoidTurnSign = 1f;
@@ -49,6 +52,9 @@ namespace RustToDust.Core.Bots
             _progressTimer = 0f;
             _stuckTimer = 0f;
             _consecutiveStucks = 0;
+            _unstuckScramble = false;
+            _unstuckSustainedClimb = false;
+            _scrambleElapsedSec = 0f;
             _unstuckTimer = 0f;
             _unstuckTurnSign = (slotId & 1) == 0 ? 1f : -1f;
             _avoidTurnSign = (slotId & 1) == 0 ? 1f : -1f;
@@ -76,7 +82,11 @@ namespace RustToDust.Core.Bots
                 _progressAnchorZ = obs.Self.Position.Z;
                 _progressTimer = 0f;
                 _stuckTimer = 0f;
+                _consecutiveStucks = 0;
                 _unstuckTimer = 0f;
+                _unstuckScramble = false;
+                _unstuckSustainedClimb = false;
+                _scrambleElapsedSec = 0f;
             }
             else if (!string.Equals(_lastChassisId, obs.Self.Chassis.Id, StringComparison.Ordinal))
             {
@@ -454,15 +464,53 @@ namespace RustToDust.Core.Bots
                 if (_unstuckTimer > 0f)
                 {
                     _unstuckTimer = MathF.Max(0f, _unstuckTimer - dt);
-                    if (_unstuckTimer > 0.45f)
+                    if (_unstuckSustainedClimb)
                     {
-                        throttle = -0.90f;
-                        steer = _unstuckTurnSign;
+                        _scrambleElapsedSec += dt;
+                        if (_unstuckTimer > 2.20f)
+                        {
+                            throttle = -0.75f;
+                            steer = _unstuckTurnSign * 0.65f;
+                        }
+                        else
+                        {
+                            throttle = 1.0f;
+                            float fwdX = MathF.Sin(obs.Self.Yaw);
+                            float fwdZ = MathF.Cos(obs.Self.Yaw);
+                            float groundHere = obs.World.SampleTerrainHeight(selfX, selfZ);
+                            float groundAhead = obs.World.SampleTerrainHeight(selfX + fwdX * 2.2f, selfZ + fwdZ * 2.2f);
+                            bool climbingSlope = obs.Self.Velocity.Y > 0.06f || (groundAhead - groundHere) > 0.22f;
+                            steer = climbingSlope
+                                ? Math.Clamp(steer * 0.35f, -0.20f, 0.20f)
+                                : Math.Clamp(steer * 0.50f, -0.35f, 0.35f);
+                            if (climbingSlope && _unstuckTimer < 0.55f && _scrambleElapsedSec < 5.5f)
+                            {
+                                _unstuckTimer = 0.55f;
+                            }
+                        }
+                        if (_unstuckTimer <= 0f)
+                        {
+                            _unstuckScramble = false;
+                            _unstuckSustainedClimb = false;
+                            _scrambleElapsedSec = 0f;
+                        }
                     }
                     else
                     {
-                        throttle = 0.90f;
-                        steer = -_unstuckTurnSign;
+                        if (_unstuckTimer > 0.45f)
+                        {
+                            throttle = -0.90f;
+                            steer = _unstuckTurnSign;
+                        }
+                        else
+                        {
+                            throttle = 0.90f;
+                            steer = -_unstuckTurnSign;
+                        }
+                        if (_unstuckTimer <= 0f)
+                        {
+                            _unstuckScramble = false;
+                        }
                     }
                 }
                 else if (goalDistSq > 10f * 10f)
@@ -501,13 +549,33 @@ namespace RustToDust.Core.Bots
                         _progressAnchorX = selfX;
                         _progressAnchorZ = selfZ;
                         _consecutiveStucks++;
-                        _unstuckTimer = 1.25f;
-                        // Keep wall-following direction consistent on first snag; flip only on repeated snag
+                        float fwdX = MathF.Sin(obs.Self.Yaw);
+                        float fwdZ = MathF.Cos(obs.Self.Yaw);
+                        var (_, nyHere, _) = obs.World.SampleTerrainNormal(selfX, selfZ);
+                        float groundHere = obs.World.SampleTerrainHeight(selfX, selfZ);
+                        float groundAhead = obs.World.SampleTerrainHeight(selfX + fwdX * 3.0f, selfZ + fwdZ * 3.0f);
+                        bool inSteepPit = nyHere < 0.84f || (groundAhead - groundHere) > 0.90f;
+
+                        _unstuckScramble = _consecutiveStucks >= 2;
+                        _unstuckSustainedClimb = _consecutiveStucks >= 2 && inSteepPit;
+                        _scrambleElapsedSec = 0f;
+                        _unstuckTimer = _unstuckSustainedClimb ? 2.50f : 1.25f;
+                        // Keep wall-following direction consistent on first snag; flip on repeated snag.
+                        // Only keep _consecutiveStucks latched while inside a steep pit/crater so flat-street
+                        // building corners retain rapid reverse+detour cycling.
                         if (_consecutiveStucks >= 2)
                         {
-                            _unstuckTurnSign = -_unstuckTurnSign;
-                            _avoidTurnSign = _unstuckTurnSign;
-                            _consecutiveStucks = 0;
+                            if (!inSteepPit)
+                            {
+                                _unstuckTurnSign = -_unstuckTurnSign;
+                                _avoidTurnSign = _unstuckTurnSign;
+                                _consecutiveStucks = 0;
+                            }
+                            else if ((_consecutiveStucks & 1) == 0)
+                            {
+                                _unstuckTurnSign = -_unstuckTurnSign;
+                                _avoidTurnSign = _unstuckTurnSign;
+                            }
                         }
                         // Scan clear corridor with short RaycastStatic only on the stuck-recovery tick (catches trees/meshes)
                         float bestDetour = MatchRules.NormalizeAngle(obs.Self.Yaw + _unstuckTurnSign * 1.35f);
@@ -537,8 +605,8 @@ namespace RustToDust.Core.Bots
                             _ignoredDropId = chasedDropId.Value;
                             _ignoredDropTimer = 15.0f;
                         }
-                        throttle = -0.90f;
-                        steer = _unstuckTurnSign;
+                        throttle = _unstuckSustainedClimb ? -0.75f : -0.90f;
+                        steer = _unstuckSustainedClimb ? _unstuckTurnSign * 0.65f : _unstuckTurnSign;
                     }
                 }
                 else
@@ -557,6 +625,10 @@ namespace RustToDust.Core.Bots
                     ? MathF.Min(obs.Self.Chassis.HoverMaxAltitudeM * 0.6f, 22f)
                     : MathF.Min(obs.Self.Chassis.HoverMaxAltitudeM * 0.45f, 14f + 4f * MathF.Sin(obs.Match.MatchTime * 0.9f + obs.Self.SlotId));
                 verticalThrottle = Math.Clamp((desiredAgl - currentAgl) * 0.25f, -1f, 1f);
+            }
+            else if (_unstuckScramble && _unstuckTimer > 0f && _unstuckTimer <= (_unstuckSustainedClimb ? 2.20f : 0.45f) && throttle > 0.05f)
+            {
+                verticalThrottle = 1.0f;
             }
 
             // Engine thermal pacing: only ease throttle if engine is actually deep in thermal sag

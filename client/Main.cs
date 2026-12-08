@@ -3236,6 +3236,10 @@ public partial class Main : Node3D
         bool brake = !inPod && (isVtol
             ? IsVtolSafeBrakePressed()
             : GodotInputMapper.IsActionPressed(_inputBindings, InputActionId.Brake));
+        if (!inPod && ContenderScramble.IsScrambleCommanded(local.Grid.Spec, verticalThrottle, throttle, steer))
+        {
+            brake = false;
+        }
         bool pointerOnHud = Input.MouseMode != Input.MouseModeEnum.Captured &&
                             (_hud.NetworkPanelOpen || _hud.IsPointerOverInteractiveHud(GetViewport().GetMousePosition()));
         byte fireGroupMask = 0;

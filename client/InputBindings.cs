@@ -389,7 +389,7 @@ public static class InputActionCatalog
             InputBindingCode.FromKey(CanonicalKey.A), InputBindingCode.FromKey(CanonicalKey.Left)),
         new(InputActionId.SteerRight, "Steer Right", "RIGHT", InputActionCategory.Movement, InputConflictScope.Global, true,
             InputBindingCode.FromKey(CanonicalKey.D), InputBindingCode.FromKey(CanonicalKey.Right)),
-        new(InputActionId.VtolAscend, "VTOL Ascend", "VTOL UP", InputActionCategory.Movement, InputConflictScope.VtolAirborne, true,
+        new(InputActionId.VtolAscend, "Climb / VTOL Ascend", "SCRAMBLE / UP", InputActionCategory.Movement, InputConflictScope.VtolAirborne, true,
             InputBindingCode.FromKey(CanonicalKey.Space), InputBindingCode.None),
         new(InputActionId.VtolDescend, "VTOL Descend", "VTOL DN", InputActionCategory.Movement, InputConflictScope.VtolAirborne, true,
             InputBindingCode.FromKey(CanonicalKey.C), InputBindingCode.FromKey(CanonicalKey.Ctrl)),

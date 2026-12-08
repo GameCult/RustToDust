@@ -47,6 +47,12 @@ namespace RustToDust.Ymir
         public bool FirstStepFromIdle;
         public Vector3 StepRestorePos;
         public float StepDeltaY;
+        public bool IsScrambling;
+        public bool IsScrambleClimbing;
+        public float ScrambleTargetTopY;
+        public Vector3 ScrambleDir;
+        public float ScrambleClimbTimer;
+        public float LastScrambleEndedAt;
         public LegArray4<bool> Planted;
         public LegArray4<Vector3> FootSole;
         public LegArray4<Vector3> SwingStartSole;
@@ -105,6 +111,12 @@ namespace RustToDust.Ymir
         public bool FirstStepFromIdle;
         public Vector3 StepRestorePos;
         public float StepDeltaY;
+        public bool IsScrambling;
+        public bool IsScrambleClimbing;
+        public float ScrambleTargetTopY;
+        public Vector3 ScrambleDir;
+        public float ScrambleClimbTimer;
+        public float LastScrambleEndedAt;
 
         public LegArray4<bool> Planted;
         public LegArray4<Vector3> FootSole;
@@ -170,6 +182,12 @@ namespace RustToDust.Ymir
             FirstStepFromIdle = true;
             StepRestorePos = comPos;
             StepDeltaY = 0f;
+            IsScrambling = false;
+            IsScrambleClimbing = false;
+            ScrambleTargetTopY = 0f;
+            ScrambleDir = Vector3.Zero;
+            ScrambleClimbTimer = 0f;
+            LastScrambleEndedAt = -10f;
 
             Quaternion qYaw = WalkerLocomotion.ExtractYawQuaternion(qBody);
             float rideH = Geom.ModelRideHeight * GeomScale;
@@ -323,6 +341,12 @@ namespace RustToDust.Ymir
             FirstStepFromIdle = FirstStepFromIdle,
             StepRestorePos = StepRestorePos,
             StepDeltaY = StepDeltaY,
+            IsScrambling = IsScrambling,
+            IsScrambleClimbing = IsScrambleClimbing,
+            ScrambleTargetTopY = ScrambleTargetTopY,
+            ScrambleDir = ScrambleDir,
+            ScrambleClimbTimer = ScrambleClimbTimer,
+            LastScrambleEndedAt = LastScrambleEndedAt,
             Planted = Planted,
             FootSole = FootSole,
             SwingStartSole = SwingStartSole,
@@ -371,6 +395,12 @@ namespace RustToDust.Ymir
             FirstStepFromIdle = cp.FirstStepFromIdle;
             StepRestorePos = cp.StepRestorePos;
             StepDeltaY = cp.StepDeltaY;
+            IsScrambling = cp.IsScrambling;
+            IsScrambleClimbing = cp.IsScrambleClimbing;
+            ScrambleTargetTopY = cp.ScrambleTargetTopY;
+            ScrambleDir = cp.ScrambleDir;
+            ScrambleClimbTimer = cp.ScrambleClimbTimer;
+            LastScrambleEndedAt = cp.LastScrambleEndedAt;
             Planted = cp.Planted;
             FootSole = cp.FootSole;
             SwingStartSole = cp.SwingStartSole;
@@ -400,7 +430,8 @@ namespace RustToDust.Ymir
             Vector3 vel,
             float mass,
             TerrainField terrain,
-            Box3DSoaWorld? world)
+            Box3DSoaWorld? world,
+            bool isScrambling = false)
         {
             if (!Initialized)
             {
@@ -412,7 +443,35 @@ namespace RustToDust.Ymir
             Quaternion qYaw = WalkerLocomotion.ExtractYawQuaternion(qBody);
             float rideH = Geom.ModelRideHeight * GeomScale;
             var gCenter = WalkerLocomotion.SampleGroundAt(terrain, world, comPos.X, comPos.Z, comPos.Y + 0.8f);
-            bool hasUpwardBlast = PostStepGrounded && vel.Y > PostStepVelY + 0.65f;
+
+            bool wasScrambling = IsScrambling || IsScrambleClimbing;
+            if (isScrambling)
+            {
+                // Authoritative server scramble/hoist: never poison client prediction with InExternalBlastArc or airborne lockout
+                PendingExternalImpulse = false;
+                PreStepHadUpwardImpulse = false;
+                InExternalBlastArc = false;
+                BlastArcMaxVy = 0f;
+                IsScrambling = true;
+                Grounded = true;
+                WasGrounded = true;
+                IsAirborne = false;
+                WasAirborne = false;
+                if (gCenter.Hit)
+                {
+                    GroundNormal = gCenter.Normal;
+                }
+            }
+            else if (wasScrambling)
+            {
+                IsScrambling = false;
+                IsScrambleClimbing = false;
+                ScrambleClimbTimer = 0f;
+                LastScrambleEndedAt = SimTime;
+            }
+
+            bool hoistTailVy = wasScrambling && vel.Y <= ContenderScramble.WalkerHoistPostStepCapVy + 0.25f;
+            bool hasUpwardBlast = !isScrambling && !hoistTailVy && PostStepGrounded && vel.Y > PostStepVelY + 0.65f;
             if (hasUpwardBlast)
             {
                 PendingExternalImpulse = true;
@@ -422,7 +481,7 @@ namespace RustToDust.Ymir
             }
 
             bool aboveGround = (comPos.Y - rideH) > gCenter.SurfaceY + 0.18f;
-            if (hasUpwardBlast || aboveGround || vel.Y > 0.65f)
+            if (!isScrambling && (hasUpwardBlast || aboveGround || vel.Y > 0.65f))
             {
                 Grounded = false;
                 IsAirborne = true;
@@ -433,7 +492,21 @@ namespace RustToDust.Ymir
             if (delta.LengthSquared() > 16f)
             {
                 InitializePose(comPos, qYaw, mass, terrain, world);
-                if (hasUpwardBlast || aboveGround || vel.Y > 0.65f)
+                if (isScrambling)
+                {
+                    IsScrambling = true;
+                    Grounded = true;
+                    WasGrounded = true;
+                    IsAirborne = false;
+                    WasAirborne = false;
+                    PendingExternalImpulse = false;
+                    PreStepHadUpwardImpulse = false;
+                    InExternalBlastArc = false;
+                    BlastArcMaxVy = 0f;
+                    PostStepVelY = vel.Y;
+                    PostStepGrounded = true;
+                }
+                else if (hasUpwardBlast || aboveGround || vel.Y > 0.65f)
                 {
                     Grounded = false;
                     IsAirborne = true;
@@ -715,6 +788,124 @@ namespace RustToDust.Ymir
             return false;
         }
 
+        private static bool ProbeLateralStaticWall(
+            Box3DSoaWorld world,
+            TerrainField terrain,
+            int lane,
+            Vector3 pos,
+            float radius,
+            float halfLength,
+            out Vector3 wallHorizNormal)
+        {
+            wallHorizNormal = Vector3.Zero;
+            float probeDist = radius + 0.28f;
+            const float probeR = 0.08f;
+            float yMid = pos.Y;
+            float yUpper = pos.Y + halfLength * 0.45f;
+            const float diag = 0.70710678f;
+
+            ReadOnlySpan<Vector3> dirs = stackalloc Vector3[8]
+            {
+                new(1f, 0f, 0f),
+                new(-1f, 0f, 0f),
+                new(0f, 0f, 1f),
+                new(0f, 0f, -1f),
+                new(diag, 0f, diag),
+                new(-diag, 0f, diag),
+                new(diag, 0f, -diag),
+                new(-diag, 0f, -diag)
+            };
+
+            Vector3 sumN = Vector3.Zero;
+            int hits = 0;
+            for (int row = 0; row < 2; row++)
+            {
+                float py = row == 0 ? yMid : yUpper;
+                for (int i = 0; i < dirs.Length; i++)
+                {
+                    var d = dirs[i];
+                    var hit = world.CastCapsuleClosest(
+                        (pos.X, py, pos.Z),
+                        probeR,
+                        0f,
+                        (d.X * probeDist, 0f, d.Z * probeDist),
+                        ignoreLane: lane,
+                        Box3DSoaQueryMask.Static);
+                    if (!hit.Hit ||
+                        IsDesertFloorSlab(terrain, hit.StableId) ||
+                        Box3DPhysicsTileSync.IsTreeTileStableId(hit.StableId))
+                    {
+                        continue;
+                    }
+                    if (MathF.Abs(hit.Normal.Y) < 0.45f)
+                    {
+                        Vector3 hn = new(hit.Normal.X, 0f, hit.Normal.Z);
+                        float hLenSq = hn.LengthSquared();
+                        if (hLenSq > 1e-4f)
+                        {
+                            sumN += hn / MathF.Sqrt(hLenSq);
+                            hits++;
+                        }
+                    }
+                }
+            }
+
+            if (hits > 0 && sumN.LengthSquared() > 1e-4f)
+            {
+                wallHorizNormal = Vector3.Normalize(sumN);
+                return true;
+            }
+            return false;
+        }
+
+        private static bool ProbeStaticFloorNear(
+            Box3DSoaWorld world,
+            TerrainField terrain,
+            int lane,
+            Vector3 pos,
+            float radius,
+            float halfLength,
+            float maxClearance,
+            float minNormalY,
+            out Vector3 floorNormal)
+        {
+            floorNormal = Vector3.UnitY;
+            float lift = 0.25f;
+            float span = lift + maxClearance;
+            float castR = MathF.Max(0.25f, radius - 0.16f);
+            var hit = world.CastCapsuleClosest(
+                (pos.X, pos.Y + lift, pos.Z),
+                castR,
+                halfLength,
+                (0f, -span, 0f),
+                ignoreLane: lane,
+                Box3DSoaQueryMask.Static);
+            if (hit.StartedSolid && !hit.Hit &&
+                ProbeLateralStaticWall(world, terrain, lane, pos, radius, halfLength, out Vector3 wallN))
+            {
+                hit = world.CastCapsuleClosest(
+                    (pos.X + wallN.X * 0.14f, pos.Y + lift, pos.Z + wallN.Z * 0.14f),
+                    castR,
+                    halfLength,
+                    (0f, -span, 0f),
+                    ignoreLane: lane,
+                    Box3DSoaQueryMask.Static);
+            }
+            if (!hit.Hit ||
+                IsDesertFloorSlab(terrain, hit.StableId) ||
+                Box3DPhysicsTileSync.IsTreeTileStableId(hit.StableId))
+            {
+                return false;
+            }
+            if (hit.Normal.Y >= minNormalY)
+            {
+                Vector3 n = new(hit.Normal.X, hit.Normal.Y, hit.Normal.Z);
+                floorNormal = n.LengthSquared() > 1e-5f ? Vector3.Normalize(n) : Vector3.UnitY;
+                return true;
+            }
+            return false;
+        }
+
         public static void PreStepWalker(
             WalkerState ws,
             ChassisGrid grid,
@@ -726,7 +917,8 @@ namespace RustToDust.Ymir
             float targetYawVel,
             bool brakeCmd,
             float dt,
-            bool allowStaticWorldSweep = true)
+            bool allowStaticWorldSweep = true,
+            bool scrambleCommanded = false)
         {
             int lane = body.Lane;
             var view = world.View;
@@ -742,7 +934,10 @@ namespace RustToDust.Ymir
 
             ws.SimTime += dt;
             ws.WasGrounded = ws.Grounded;
-            bool externalImpulse = ws.PendingExternalImpulse || (ws.PostStepGrounded && vel.Y > ws.PostStepVelY + 0.65f);
+            bool hoistRangeVy = (scrambleCommanded || ws.IsScrambling || ws.IsScrambleClimbing) &&
+                                vel.Y <= ContenderScramble.WalkerHoistPostStepCapVy + 0.25f;
+            bool externalImpulse = ws.PendingExternalImpulse ||
+                                   (!hoistRangeVy && ws.PostStepGrounded && vel.Y > ws.PostStepVelY + 0.65f);
             ws.PreStepHadUpwardImpulse = externalImpulse;
             if (externalImpulse)
             {
@@ -750,6 +945,8 @@ namespace RustToDust.Ymir
                     ? MathF.Max(ws.BlastArcMaxVy, vel.Y)
                     : vel.Y;
                 ws.InExternalBlastArc = true;
+                ws.IsScrambleClimbing = false;
+                ws.ScrambleClimbTimer = 0f;
             }
             else if (ws.Grounded)
             {
@@ -762,6 +959,8 @@ namespace RustToDust.Ymir
             ws.DidStepUp = false;
 
             GetWalkerCapsuleParams(grid.Spec, out float radius, out float halfLength);
+            float physHalfH = radius + halfLength;
+            float maxScrambleReach = ContenderScramble.ComputeWalkerMaxLedgeReach(grid.Spec);
 
             Span<float> legIntegrities = stackalloc float[4];
             grid.GetLegIntegrities(legIntegrities);
@@ -771,30 +970,187 @@ namespace RustToDust.Ymir
                 avgIntegrity += Math.Clamp(legIntegrities[i], 0.25f, 1f);
             }
             avgIntegrity /= ws.Geom.LegCount;
+            float enginePerf = grid.ComputeEngineThermalPerformance();
 
-            // 1. Dead-beat zero-momentum yaw control
+            float terrYHere = terrain.SampleHeight(pos.X, pos.Z);
+            Vector3 terrNHere = WalkerState.SampleTerrainNormal(terrain, pos.X, pos.Z);
+            float terrCenterY = terrYHere + halfLength + radius * Math.Clamp(1f / MathF.Max(0.45f, terrNHere.Y), 1f, 1.25f);
+            float terrGap = pos.Y - terrCenterY;
+
+            bool hasStaticBraceFloor = false;
+            Vector3 braceFloorNormal = ws.Grounded ? ws.GroundNormal : terrNHere;
+            if (!ws.Grounded && !ws.IsScrambleClimbing && allowStaticWorldSweep && !externalImpulse && !ws.InExternalBlastArc)
+            {
+                if (terrGap > 0.55f)
+                {
+                    hasStaticBraceFloor = ProbeStaticFloorNear(
+                        world, terrain, lane, pos, radius, halfLength,
+                        maxClearance: 0.55f,
+                        minNormalY: ContenderScramble.WalkerMaxSlopeNormalY,
+                        out Vector3 sfNorm);
+                    if (hasStaticBraceFloor)
+                    {
+                        braceFloorNormal = sfNorm;
+                    }
+                }
+            }
+
+            bool isWithinGroundBrace = ws.Grounded ||
+                                       ws.IsScrambleClimbing ||
+                                       (!externalImpulse && !ws.InExternalBlastArc &&
+                                        ((terrGap <= 0.55f && terrNHere.Y >= ContenderScramble.WalkerMaxSlopeNormalY) ||
+                                         hasStaticBraceFloor));
+
+            bool isPinchedNearGround = !externalImpulse && !ws.InExternalBlastArc &&
+                                       (terrGap <= 1.15f ||
+                                        hasStaticBraceFloor ||
+                                        (allowStaticWorldSweep &&
+                                         ProbeStaticFloorNear(world, terrain, lane, pos, radius, halfLength, 1.15f, 0.35f, out _)));
+
+            bool scrambleActive = scrambleCommanded && !externalImpulse && !ws.InExternalBlastArc && isWithinGroundBrace;
+            if (!scrambleActive)
+            {
+                if (ws.IsScrambleClimbing)
+                {
+                    ws.IsScrambleClimbing = false;
+                    ws.ScrambleClimbTimer = 0f;
+                    ws.LastScrambleEndedAt = ws.SimTime;
+                }
+            }
+            ws.IsScrambling = scrambleActive;
+
+            // 1. Dead-beat zero-momentum yaw control (keep V-trench yaw alive when pinched near ground)
             float maxTurnRate = grid.ComputeTurnRate();
-            float clampedYawVel = ws.Grounded ? Math.Clamp(targetYawVel, -maxTurnRate, maxTurnRate) : 0f;
+            bool canYaw = ws.Grounded || ws.IsScrambleClimbing || isPinchedNearGround;
+            float clampedYawVel = canYaw ? Math.Clamp(targetYawVel, -maxTurnRate, maxTurnRate) : 0f;
+
+            // 1b. Active continuous hydraulic ledge hoist (zero-teleport multi-tick Box3D climb)
+            if (scrambleActive && ws.IsScrambleClimbing)
+            {
+                ws.ScrambleClimbTimer += dt;
+                bool hoistTimedOut = ws.ScrambleClimbTimer > ContenderScramble.WalkerHoistTimeoutSec;
+                bool reversedAway = false;
+                Vector3 climbWish = brakeCmd ? Vector3.Zero : desiredHorizVel;
+                if (climbWish.LengthSquared() > 0.05f * 0.05f && ws.ScrambleDir.LengthSquared() > 1e-4f)
+                {
+                    Vector3 wishDir = Vector3.Normalize(new Vector3(climbWish.X, 0f, climbWish.Z));
+                    Vector3 curClimbDir = Vector3.Normalize(new Vector3(ws.ScrambleDir.X, 0f, ws.ScrambleDir.Z));
+                    if (Vector3.Dot(wishDir, curClimbDir) < -0.25f)
+                    {
+                        reversedAway = true;
+                    }
+                }
+                if (hoistTimedOut || reversedAway || ws.ScrambleDir.LengthSquared() < 1e-4f)
+                {
+                    ws.IsScrambleClimbing = false;
+                    ws.ScrambleClimbTimer = 0f;
+                    ws.LastScrambleEndedAt = ws.SimTime;
+                }
+                else
+                {
+                    Vector3 climbDir = Vector3.Normalize(new Vector3(ws.ScrambleDir.X, 0f, ws.ScrambleDir.Z));
+                    float hoistVy = ContenderScramble.ComputeWalkerHoistSpeed(avgIntegrity, enginePerf);
+                    float pullSpeed = ContenderScramble.ComputeWalkerScrambleSpeed(avgIntegrity, enginePerf);
+                    bool inHoistPhase = pos.Y < ws.ScrambleTargetTopY - 0.05f;
+
+                    if (inHoistPhase && allowStaticWorldSweep)
+                    {
+                        float headR = MathF.Max(0.25f, radius - 0.16f);
+                        var headHit = world.CastCapsuleClosest(
+                            (pos.X, pos.Y + 0.04f, pos.Z),
+                            headR,
+                            halfLength,
+                            (0f, 0.24f, 0f),
+                            ignoreLane: lane,
+                            Box3DSoaQueryMask.Static);
+                        if (headHit.Hit &&
+                            !IsDesertFloorSlab(terrain, headHit.StableId) &&
+                            !Box3DPhysicsTileSync.IsTreeTileStableId(headHit.StableId) &&
+                            headHit.Normal.Y < -0.35f)
+                        {
+                            ws.IsScrambleClimbing = false;
+                            ws.ScrambleClimbTimer = 0f;
+                            ws.LastScrambleEndedAt = ws.SimTime;
+                        }
+                    }
+
+                    if (ws.IsScrambleClimbing)
+                    {
+                        Vector3 climbVel;
+                        if (inHoistPhase)
+                        {
+                            climbVel = new Vector3(climbDir.X * 0.45f, hoistVy, climbDir.Z * 0.45f);
+                        }
+                        else
+                        {
+                            float holdVy = pos.Y < ws.ScrambleTargetTopY ? MathF.Min(0.45f, (ws.ScrambleTargetTopY - pos.Y) / MathF.Max(dt, 1f / 60f)) : 0f;
+                            climbVel = new Vector3(climbDir.X * pullSpeed, holdVy, climbDir.Z * pullSpeed);
+                            var underFoot = SampleGroundAt(terrain, world, pos.X, pos.Z, pos.Y + 0.35f, probeRadius: 0.12f);
+                            float underCenterY = underFoot.SurfaceY + physHalfH;
+                            if (underFoot.Hit &&
+                                underFoot.Normal.Y >= WalkerState.MaxWalkableNormalY &&
+                                underCenterY >= ws.ScrambleTargetTopY - 0.24f)
+                            {
+                                ws.IsScrambleClimbing = false;
+                                ws.ScrambleClimbTimer = 0f;
+                                ws.LastScrambleEndedAt = ws.SimTime;
+                            }
+                        }
+
+                        view.ForceX[lane] = 0f;
+                        view.ForceY[lane] = mass * WalkerState.ArenaGravity;
+                        view.ForceZ[lane] = 0f;
+                        view.TorqueX[lane] = 0f;
+                        view.TorqueY[lane] = 0f;
+                        view.TorqueZ[lane] = 0f;
+                        world.SetBodyMotion(
+                            body,
+                            rotation: (qYaw.X, qYaw.Y, qYaw.Z, qYaw.W),
+                            linearVelocity: (climbVel.X, climbVel.Y, climbVel.Z),
+                            angularVelocity: (0f, clampedYawVel, 0f));
+                        return;
+                    }
+                }
+            }
 
             // 2. Bounded-traction horizontal drive (preserves explosion knockback momentum briefly)
             Vector3 vHoriz = new(vel.X, 0f, vel.Z);
-            Vector3 vWish = brakeCmd ? Vector3.Zero : desiredHorizVel;
+            Vector3 rawWish = brakeCmd ? Vector3.Zero : desiredHorizVel;
+            Vector3 vWish = rawWish;
+            float scrambleSpeedCap = ContenderScramble.ComputeWalkerScrambleSpeed(avgIntegrity, enginePerf);
+            if (scrambleActive && vWish.LengthSquared() > scrambleSpeedCap * scrambleSpeedCap)
+            {
+                vWish = Vector3.Normalize(vWish) * scrambleSpeedCap;
+            }
+
+            float activeCliffNy = scrambleActive
+                ? ContenderScramble.WalkerMaxSlopeNormalY
+                : (terrain.IsHeightmapMode ? WalkerState.MaxCliffGuardNormalY : 0.809017f);
+            float activeLocalCliffNy = scrambleActive
+                ? ContenderScramble.WalkerMaxSlopeNormalY
+                : WalkerState.MaxCliffGuardNormalY;
+
+            bool effectiveGrounded = ws.Grounded || (scrambleActive && isWithinGroundBrace);
+            Vector3 activeGroundN = ws.Grounded ? ws.GroundNormal : braceFloorNormal;
+
             bool blockedBySustainedCliff = false;
-            Vector3 sustainedCliffNormal = ws.GroundNormal;
-            if (ws.Grounded && vWish.LengthSquared() > 1e-4f)
+            Vector3 sustainedCliffNormal = activeGroundN;
+            if (effectiveGrounded && vWish.LengthSquared() > 1e-4f)
             {
                 Vector3 wishDir = Vector3.Normalize(vWish);
                 Vector3 n1 = WalkerState.SampleTerrainNormal(terrain, pos.X + wishDir.X * 1.0f, pos.Z + wishDir.Z * 1.0f);
                 Vector3 n2 = WalkerState.SampleTerrainNormal(terrain, pos.X + wishDir.X * 2.5f, pos.Z + wishDir.Z * 2.5f);
-                Vector3 nAvg = ws.GroundNormal + n1 + n2;
-                Vector3 sustainedN = nAvg.LengthSquared() > 1e-5f ? Vector3.Normalize(nAvg) : ws.GroundNormal;
-                float sustainedCliffNy = terrain.IsHeightmapMode
-                    ? WalkerState.MaxCliffGuardNormalY
-                    : 0.809017f; // cos(36 deg): blocks Desert mesa walls while letting <= 35 deg dune crests climb smoothly
-                Vector3 cliffCheckN = !terrain.IsHeightmapMode && ws.GroundNormal.Y < sustainedN.Y
-                    ? ws.GroundNormal
+                Vector3 nAvg = activeGroundN + n1 + n2;
+                Vector3 sustainedN = nAvg.LengthSquared() > 1e-5f ? Vector3.Normalize(nAvg) : activeGroundN;
+                Vector3 cliffCheckN = !terrain.IsHeightmapMode && activeGroundN.Y < sustainedN.Y
+                    ? activeGroundN
                     : sustainedN;
-                if (cliffCheckN.Y < sustainedCliffNy)
+                if (scrambleActive && n1.Y < ContenderScramble.WalkerMaxSlopeNormalY && n2.Y < ContenderScramble.WalkerMaxSlopeNormalY)
+                {
+                    // Guard against > 65 deg / 80 deg cliffs ahead even if currently on flat ground
+                    cliffCheckN = n1.Y < n2.Y ? n1 : n2;
+                }
+                if (cliffCheckN.Y < activeCliffNy)
                 {
                     Vector3 before = vWish;
                     StripUphillVelocity(ref vWish, cliffCheckN);
@@ -806,7 +1162,7 @@ namespace RustToDust.Ymir
                 }
             }
             float maxSpd = MathF.Max(4f, grid.Spec.MaxSpeed) * grid.ComputeEngineSpeedFactor();
-            float tractionAccel = ws.Grounded
+            float tractionAccel = effectiveGrounded
                 ? maxSpd * 4.5f * (brakeCmd ? 1.8f : 1.0f) * avgIntegrity
                 : maxSpd * 0.4f;
             Vector3 dv = vWish - vHoriz;
@@ -817,22 +1173,22 @@ namespace RustToDust.Ymir
                 dv *= maxDv / dvLen;
             }
             vHoriz += dv;
-            if (vWish.LengthSquared() < 1e-4f && vHoriz.LengthSquared() < 0.04f * 0.04f && ws.Grounded)
+            if (vWish.LengthSquared() < 1e-4f && vHoriz.LengthSquared() < 0.04f * 0.04f && effectiveGrounded)
             {
                 vHoriz = Vector3.Zero;
             }
 
             // 3. Steep-slope guard: strip uphill velocity component while allowing cross-slope slide
             float hSpeed = vHoriz.Length();
-            if (ws.Grounded && hSpeed > 1e-3f)
+            if (effectiveGrounded && hSpeed > 1e-3f)
             {
                 if (blockedBySustainedCliff)
                 {
                     StripUphillVelocity(ref vHoriz, sustainedCliffNormal);
                 }
-                if (ws.GroundNormal.Y < WalkerState.MaxCliffGuardNormalY)
+                if (activeGroundN.Y < activeLocalCliffNy)
                 {
-                    StripUphillVelocity(ref vHoriz, ws.GroundNormal);
+                    StripUphillVelocity(ref vHoriz, activeGroundN);
                 }
                 else if (vWish.LengthSquared() > 1e-4f)
                 {
@@ -842,10 +1198,11 @@ namespace RustToDust.Ymir
                     float ax = pos.X + moveDir.X * probeDist;
                     float az = pos.Z + moveDir.Z * probeDist;
                     float terrAhead = terrain.SampleHeight(ax, az);
-                    if (terrAhead - terrHere > WalkerState.MaxStepUpM)
+                    float stepCheckCap = scrambleActive ? maxScrambleReach : WalkerState.MaxStepUpM;
+                    if (terrAhead - terrHere > stepCheckCap)
                     {
                         Vector3 aheadN = WalkerState.SampleTerrainNormal(terrain, ax, az);
-                        if (aheadN.Y < WalkerState.MaxCliffGuardNormalY)
+                        if (aheadN.Y < activeLocalCliffNy)
                         {
                             StripUphillVelocity(ref vHoriz, aheadN);
                         }
@@ -854,10 +1211,59 @@ namespace RustToDust.Ymir
                 hSpeed = vHoriz.Length();
             }
 
-            // 4. Walkable slope tangent tracking vs real ballistic freefall
+            // 4. Walkable slope tangent tracking vs scramble 3D slope-tangent crawl vs ballistic freefall
             bool airborneImpulse = ws.PreStepHadUpwardImpulse;
             float targetVy = vel.Y;
-            if (ws.Grounded && !airborneImpulse && ws.GroundNormal.Y >= WalkerState.MaxCliffGuardNormalY)
+            if (scrambleActive && !airborneImpulse && activeGroundN.Y >= ContenderScramble.WalkerMaxSlopeNormalY)
+            {
+                // Strict 3D unit-tangent velocity bound so 3D speed is always <= scrambleSpeedCap (<= 2.2 m/s) up to 65 deg
+                if (hSpeed > 1e-3f)
+                {
+                    Vector3 moveDir = vHoriz / hSpeed;
+                    float desiredMag = MathF.Min(hSpeed, scrambleSpeedCap);
+                    Vector3 slopeN = activeGroundN;
+                    Vector3 tan3D = moveDir - slopeN * Vector3.Dot(moveDir, slopeN);
+                    tan3D = tan3D.LengthSquared() > 1e-5f ? Vector3.Normalize(tan3D) : moveDir;
+
+                    if (!blockedBySustainedCliff)
+                    {
+                        float probeNear = MathF.Min(radius * 0.70f, 1.5f);
+                        float probeEdge = MathF.Max(probeNear + 0.25f, radius * 1.05f);
+                        for (int pIdx = 0; pIdx < 2; pIdx++)
+                        {
+                            float probeDist = pIdx == 0 ? probeNear : probeEdge;
+                            float ax = pos.X + moveDir.X * probeDist;
+                            float az = pos.Z + moveDir.Z * probeDist;
+                            float terrAhead = terrain.SampleHeight(ax, az);
+                            if (terrAhead > terrYHere + 0.03f)
+                            {
+                                Vector3 aheadN = WalkerState.SampleTerrainNormal(terrain, ax, az);
+                                if (aheadN.Y >= ContenderScramble.WalkerMaxSlopeNormalY)
+                                {
+                                    Vector3 chord = Vector3.Normalize(new Vector3(moveDir.X * probeDist, terrAhead - terrYHere, moveDir.Z * probeDist));
+                                    if (chord.Y > tan3D.Y && chord.Y <= 0.9063f) // <= sin(65 deg)
+                                    {
+                                        tan3D = chord;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Vector3 v3d = tan3D * desiredMag;
+                    vHoriz = new Vector3(v3d.X, 0f, v3d.Z);
+                    targetVy = blockedBySustainedCliff ? MathF.Min(0f, v3d.Y) : Math.Clamp(v3d.Y, -scrambleSpeedCap, scrambleSpeedCap);
+                    hSpeed = vHoriz.Length();
+                }
+                else
+                {
+                    targetVy = 0f;
+                }
+                view.ForceX[lane] = 0f;
+                view.ForceY[lane] = mass * WalkerState.ArenaGravity;
+                view.ForceZ[lane] = 0f;
+            }
+            else if (ws.Grounded && !airborneImpulse && ws.GroundNormal.Y >= WalkerState.MaxCliffGuardNormalY)
             {
                 float slopeVy = -(vHoriz.X * ws.GroundNormal.X + vHoriz.Z * ws.GroundNormal.Z) / ws.GroundNormal.Y;
                 if (!blockedBySustainedCliff && hSpeed > 0.5f)
@@ -907,12 +1313,21 @@ namespace RustToDust.Ymir
                 linearVelocity: (vHoriz.X, targetVy, vHoriz.Z),
                 angularVelocity: (0f, clampedYawVel, 0f));
 
-            // 5. 4-Phase TryStep(0.65 m) with >= 0.035-0.04 m upward skin lift
-            if (allowStaticWorldSweep && ws.Grounded && !airborneImpulse && !blockedBySustainedCliff && hSpeed > 0.05f)
+            // 5. 4-Phase TryStep (0.65 m fast curb step, or continuous hydraulic hoist up to maxScrambleReach during scramble)
+            bool canNormalStep = allowStaticWorldSweep && ws.Grounded && !airborneImpulse && !blockedBySustainedCliff && hSpeed > 0.05f;
+            bool canScrambleHoist = allowStaticWorldSweep && scrambleActive && !airborneImpulse &&
+                                    (ws.SimTime - ws.LastScrambleEndedAt >= ContenderScramble.WalkerHoistCooldownSec) &&
+                                    rawWish.LengthSquared() > 0.05f * 0.05f;
+            if (canNormalStep || canScrambleHoist)
             {
+                Vector3 stepProbeVel = hSpeed > 0.05f ? vHoriz : Vector3.Normalize(rawWish) * scrambleSpeedCap;
                 TryStepUp(
-                    ws, terrain, world, body, lane,
-                    pos, radius, halfLength, vHoriz, clampedYawVel, dt);
+                    ws, terrain, world, body, lane, mass,
+                    pos, qYaw, radius, halfLength, stepProbeVel, clampedYawVel, dt,
+                    scrambleActive: canScrambleHoist,
+                    maxScrambleReach: maxScrambleReach,
+                    avgIntegrity: avgIntegrity,
+                    enginePerf: enginePerf);
             }
         }
 
@@ -938,12 +1353,18 @@ namespace RustToDust.Ymir
             Box3DSoaWorld world,
             Box3DSoaBodyHandle body,
             int lane,
+            float mass,
             Vector3 pos,
+            Quaternion qYaw,
             float radius,
             float halfLength,
             Vector3 vHoriz,
             float yawRate,
-            float dt)
+            float dt,
+            bool scrambleActive = false,
+            float maxScrambleReach = 0f,
+            float avgIntegrity = 1f,
+            float enginePerf = 1f)
         {
             float hSpeed = vHoriz.Length();
             if (hSpeed <= 0.05f)
@@ -961,10 +1382,14 @@ namespace RustToDust.Ymir
                 }
             }
 
-            // Phase 1 (Forward): apply >= 0.045 m skin lift to avoid fraction == 0 floor abort
+            // Phase 1 (Forward): apply >= 0.045 m skin lift to avoid fraction == 0 floor abort;
+            // if grazing a lateral wall triggers StartedSolid, inset away from wall instead of aborting.
             float castR = MathF.Max(0.25f, radius - 0.015f);
+            float insetR = MathF.Max(0.25f, castR - 0.16f);
+            bool hasWallNormal = false;
+            Vector3 wallNormal = Vector3.Zero;
             Vector3 liftOrigin = pos + new Vector3(0f, WalkerState.SkinLiftM, 0f);
-            float sweepDist = hSpeed * dt + 0.14f;
+            float sweepDist = MathF.Max(hSpeed * dt + 0.14f, scrambleActive ? 0.35f : 0.14f);
             var fwdHit = world.CastCapsuleClosest(
                 (liftOrigin.X, liftOrigin.Y, liftOrigin.Z),
                 castR,
@@ -972,6 +1397,18 @@ namespace RustToDust.Ymir
                 (slopeMoveDir.X * sweepDist, slopeMoveDir.Y * sweepDist, slopeMoveDir.Z * sweepDist),
                 ignoreLane: lane,
                 Box3DSoaQueryMask.Static);
+            if (fwdHit.StartedSolid && !fwdHit.Hit)
+            {
+                hasWallNormal = ProbeLateralStaticWall(world, terrain, lane, pos, radius, halfLength, out wallNormal);
+                Vector3 retryOrigin = liftOrigin + (hasWallNormal ? wallNormal * 0.12f : Vector3.Zero);
+                fwdHit = world.CastCapsuleClosest(
+                    (retryOrigin.X, retryOrigin.Y, retryOrigin.Z),
+                    insetR,
+                    halfLength,
+                    (slopeMoveDir.X * sweepDist, slopeMoveDir.Y * sweepDist, slopeMoveDir.Z * sweepDist),
+                    ignoreLane: lane,
+                    Box3DSoaQueryMask.Static);
+            }
 
             bool hasStaticStep = false;
             if (fwdHit.Hit &&
@@ -993,11 +1430,15 @@ namespace RustToDust.Ymir
                 }
             }
 
+            float maxStepCap = scrambleActive
+                ? MathF.Max(WalkerState.MaxStepUpM, maxScrambleReach)
+                : WalkerState.MaxStepUpM;
+
             bool hasTerrainStep = false;
             if (!hasStaticStep)
             {
                 float terrHere = terrain.SampleHeight(pos.X, pos.Z);
-                float checkDist = radius * 0.90f + hSpeed * dt;
+                float checkDist = radius * 0.90f + MathF.Max(hSpeed * dt, scrambleActive ? 0.30f : 0f);
                 float ax = pos.X + moveDir.X * checkDist;
                 float az = pos.Z + moveDir.Z * checkDist;
                 float terrAhead = terrain.SampleHeight(ax, az);
@@ -1006,7 +1447,7 @@ namespace RustToDust.Ymir
                     : 0f;
                 float expectedRise = MathF.Max(0f, slopeTan * checkDist);
                 float stepRise = (terrAhead - terrHere) - expectedRise;
-                if (stepRise > 0.05f && stepRise <= WalkerState.MaxStepUpM + 0.05f)
+                if (stepRise > 0.05f && stepRise <= maxStepCap + 0.08f)
                 {
                     Vector3 aheadN = WalkerState.SampleTerrainNormal(terrain, ax, az);
                     if (aheadN.Y >= WalkerState.MaxWalkableNormalY)
@@ -1021,45 +1462,108 @@ namespace RustToDust.Ymir
                 return;
             }
 
-            // Phase 2 (Up): verify headroom up to MaxStepUpM
+            // Phase 2 (Up): verify headroom up to maxStepCap (inset away from grazing facade if StartedSolid)
             Vector3 upOrigin = pos + new Vector3(0f, 0.015f, 0f);
+            float activeCastR = castR;
+            Vector3 activeLateralOffset = Vector3.Zero;
             var upHit = world.CastCapsuleClosest(
                 (upOrigin.X, upOrigin.Y, upOrigin.Z),
-                castR,
+                activeCastR,
                 halfLength,
-                (0f, WalkerState.MaxStepUpM, 0f),
+                (0f, maxStepCap, 0f),
                 ignoreLane: lane,
                 Box3DSoaQueryMask.Static);
             if (upHit.StartedSolid && !upHit.Hit)
             {
-                return;
+                if (!hasWallNormal)
+                {
+                    hasWallNormal = ProbeLateralStaticWall(world, terrain, lane, pos, radius, halfLength, out wallNormal);
+                }
+                activeCastR = insetR;
+                activeLateralOffset = hasWallNormal ? wallNormal * 0.12f : Vector3.Zero;
+                Vector3 insetUpOrigin = upOrigin + activeLateralOffset;
+                upHit = world.CastCapsuleClosest(
+                    (insetUpOrigin.X, insetUpOrigin.Y, insetUpOrigin.Z),
+                    activeCastR,
+                    halfLength,
+                    (0f, maxStepCap, 0f),
+                    ignoreLane: lane,
+                    Box3DSoaQueryMask.Static);
+                if (upHit.StartedSolid && !upHit.Hit)
+                {
+                    return;
+                }
+                if (upHit.Hit && !IsDesertFloorSlab(terrain, upHit.StableId) && maxStepCap * upHit.Fraction < 0.35f)
+                {
+                    return;
+                }
             }
             float maxUp = (upHit.Hit && !IsDesertFloorSlab(terrain, upHit.StableId))
-                ? MathF.Max(0f, WalkerState.MaxStepUpM * upHit.Fraction - 0.015f)
-                : WalkerState.MaxStepUpM;
+                ? MathF.Max(0f, maxStepCap * upHit.Fraction - 0.015f)
+                : maxStepCap;
             if (maxUp < 0.03f)
             {
                 return;
             }
-            Vector3 topPos = upOrigin + new Vector3(0f, maxUp, 0f);
+            Vector3 topPos = upOrigin + activeLateralOffset + new Vector3(0f, maxUp, 0f);
 
-            // Phase 3 (Across): sweep horizontally at raised elevation
-            float acrossDist = MathF.Max(0.10f, hSpeed * dt + 0.04f);
+            // Phase 3 (Across): sweep horizontally at raised elevation; wall-tangent project if grazing lateral facade
+            float acrossDist = scrambleActive
+                ? MathF.Max(0.35f, MathF.Min(radius * 0.45f, 0.70f))
+                : MathF.Max(0.10f, hSpeed * dt + 0.04f);
             var acrossHit = world.CastCapsuleClosest(
                 (topPos.X, topPos.Y, topPos.Z),
-                castR,
+                activeCastR,
                 halfLength,
                 (moveDir.X * acrossDist, 0f, moveDir.Z * acrossDist),
                 ignoreLane: lane,
                 Box3DSoaQueryMask.Static);
-            if (acrossHit.StartedSolid)
-            {
-                return;
-            }
             bool acrossBlocked = acrossHit.Hit && !IsDesertFloorSlab(terrain, acrossHit.StableId);
-            if (acrossBlocked && acrossHit.Fraction < 0.12f)
+            if (acrossHit.StartedSolid || (acrossBlocked && acrossHit.Fraction < 0.12f))
             {
-                return;
+                Vector3 slideWallN = Vector3.Zero;
+                if (acrossHit.Hit && MathF.Abs(acrossHit.Normal.Y) < 0.45f)
+                {
+                    Vector3 hn = new(acrossHit.Normal.X, 0f, acrossHit.Normal.Z);
+                    if (hn.LengthSquared() > 1e-4f) slideWallN = Vector3.Normalize(hn);
+                }
+                if (slideWallN.LengthSquared() <= 1e-4f)
+                {
+                    if (!hasWallNormal)
+                    {
+                        hasWallNormal = ProbeLateralStaticWall(world, terrain, lane, pos, radius, halfLength, out wallNormal);
+                    }
+                    if (hasWallNormal) slideWallN = wallNormal;
+                }
+                if (slideWallN.LengthSquared() <= 1e-4f)
+                {
+                    return;
+                }
+                Vector3 tan = moveDir - slideWallN * Vector3.Dot(moveDir, slideWallN);
+                float tanLen = tan.Length();
+                if (tanLen < 0.25f)
+                {
+                    return;
+                }
+                moveDir = tan / tanLen;
+                activeCastR = insetR;
+                topPos = upOrigin + slideWallN * 0.12f + new Vector3(0f, maxUp, 0f);
+                acrossHit = world.CastCapsuleClosest(
+                    (topPos.X, topPos.Y, topPos.Z),
+                    activeCastR,
+                    halfLength,
+                    (moveDir.X * acrossDist, 0f, moveDir.Z * acrossDist),
+                    ignoreLane: lane,
+                    Box3DSoaQueryMask.Static);
+                if (acrossHit.StartedSolid)
+                {
+                    return;
+                }
+                acrossBlocked = acrossHit.Hit && !IsDesertFloorSlab(terrain, acrossHit.StableId);
+                if (acrossBlocked && acrossHit.Fraction < 0.12f)
+                {
+                    return;
+                }
             }
             float actualAcross = acrossBlocked
                 ? acrossDist * MathF.Max(0f, acrossHit.Fraction - 0.02f)
@@ -1068,9 +1572,10 @@ namespace RustToDust.Ymir
 
             // Phase 4 (Down): cast onto walkable step top across Box3D static + TerrainField
             float downSpan = maxUp + 0.14f;
+            float downR = activeCastR < castR ? insetR : radius;
             var downHit = world.CastCapsuleClosest(
                 (acrossPos.X, acrossPos.Y, acrossPos.Z),
-                radius,
+                downR,
                 halfLength,
                 (0f, -downSpan, 0f),
                 ignoreLane: lane,
@@ -1086,9 +1591,9 @@ namespace RustToDust.Ymir
                 var lipTop = SampleGroundAt(
                     terrain,
                     world,
-                    downHit.Point.X + moveDir.X * 0.06f,
-                    downHit.Point.Z + moveDir.Z * 0.06f,
-                    acrossPos.Y,
+                    downHit.Point.X + moveDir.X * 0.08f,
+                    downHit.Point.Z + moveDir.Z * 0.08f,
+                    acrossPos.Y + 0.10f,
                     probeRadius: 0.10f);
                 if (downHit.Normal.Y >= WalkerState.MaxWalkableNormalY ||
                     (downHit.Normal.Y >= 0.35f && lipTop.Normal.Y >= WalkerState.MaxWalkableNormalY))
@@ -1099,7 +1604,7 @@ namespace RustToDust.Ymir
 
             bool terrValid = false;
             float terrDownEndY = float.NegativeInfinity;
-            if (TraceTerrainCapsuleDown(terrain, acrossPos, downSpan, radius, halfLength, out float tEndY, out Vector3 tNorm) &&
+            if (TraceTerrainCapsuleDown(terrain, acrossPos, downSpan, downR, halfLength, out float tEndY, out Vector3 tNorm) &&
                 tNorm.Y >= WalkerState.MaxWalkableNormalY)
             {
                 terrValid = true;
@@ -1125,21 +1630,59 @@ namespace RustToDust.Ymir
             }
 
             float stepGain = bestDownY - pos.Y;
-            if (stepGain <= 0.015f || stepGain > WalkerState.MaxStepUpM + 0.03f)
+            if (stepGain <= 0.015f)
             {
                 return;
             }
 
-            // Phase 5 (Commit Pre-Step Lift): lift capsule clear of curb lip while preserving real velocity
-            float liftY = bestDownY + 0.012f;
-            world.SetBodyMotion(
-                body,
-                position: (pos.X, liftY, pos.Z),
-                linearVelocity: (vHoriz.X * 0.95f, 0f, vHoriz.Z * 0.95f),
-                angularVelocity: (0f, yawRate, 0f));
-            ws.DidStepUp = true;
-            ws.StepRestorePos = new Vector3(acrossPos.X, liftY, acrossPos.Z);
-            ws.StepDeltaY = stepGain;
+            // Phase 5A (Normal fast curb step <= 0.65 m; during scramble strictly <= 0.04 m so rises hoist continuously with zero teleport)
+            float fastSnapMax = scrambleActive ? 0.04f : (WalkerState.MaxStepUpM + 0.03f);
+            if (stepGain <= fastSnapMax)
+            {
+                float liftY = bestDownY + 0.012f;
+                world.SetBodyMotion(
+                    body,
+                    position: (pos.X, liftY, pos.Z),
+                    linearVelocity: (vHoriz.X * 0.95f, 0f, vHoriz.Z * 0.95f),
+                    angularVelocity: (0f, yawRate, 0f));
+                ws.DidStepUp = true;
+                ws.StepRestorePos = new Vector3(acrossPos.X, liftY, acrossPos.Z);
+                ws.StepDeltaY = stepGain;
+                return;
+            }
+
+            // Phase 5B (Scramble continuous hydraulic ledge hoist > 0.65 m .. <= maxScrambleReach):
+            // Zero teleport! Only latches when Phase 4 confirmed a walkable landing shelf (ny >= 0.819152f).
+            if (scrambleActive && stepGain <= maxScrambleReach + 0.05f)
+            {
+                var shelfCheck = SampleGroundAt(
+                    terrain,
+                    world,
+                    acrossPos.X + moveDir.X * 0.12f,
+                    acrossPos.Z + moveDir.Z * 0.12f,
+                    topPos.Y + 0.25f,
+                    probeRadius: 0.12f);
+                if (!terrValid && shelfCheck.Normal.Y < WalkerState.MaxWalkableNormalY)
+                {
+                    return;
+                }
+
+                ws.IsScrambleClimbing = true;
+                ws.ScrambleTargetTopY = bestDownY + 0.02f;
+                ws.ScrambleDir = moveDir;
+                ws.ScrambleClimbTimer = 0f;
+
+                float hoistVy = ContenderScramble.ComputeWalkerHoistSpeed(avgIntegrity, enginePerf);
+                var view = world.View;
+                view.ForceX[lane] = 0f;
+                view.ForceY[lane] = mass * WalkerState.ArenaGravity;
+                view.ForceZ[lane] = 0f;
+                world.SetBodyMotion(
+                    body,
+                    rotation: (qYaw.X, qYaw.Y, qYaw.Z, qYaw.W),
+                    linearVelocity: (moveDir.X * 0.45f, hoistVy, moveDir.Z * 0.45f),
+                    angularVelocity: (0f, yawRate, 0f));
+            }
         }
 
         public static void PostStepWalker(
@@ -1184,8 +1727,10 @@ namespace RustToDust.Ymir
                 ws.DidStepUp = false;
             }
 
-            // 2. Reground (step-down <= 0.75 m across curbs/dunes without launching)
-            float groundMinNy = ws.WasGrounded ? 0.642788f : WalkerState.MaxCliffGuardNormalY;
+            // 2. Reground (step-down <= 0.75 m across curbs/dunes without launching; skipped during active scramble hoist)
+            float groundMinNy = ws.IsScrambling
+                ? ContenderScramble.WalkerMaxSlopeNormalY
+                : (ws.WasGrounded ? 0.642788f : WalkerState.MaxCliffGuardNormalY);
             bool downSweepRan = false;
             Box3DSoaShapeCastHit downHit = default;
             Vector3 downCastStart = default;
@@ -1193,7 +1738,7 @@ namespace RustToDust.Ymir
             bool snappedOnStatic = false;
             bool snappedOnTerrain = false;
 
-            if (!steppedThisTick && ws.WasGrounded && !ws.PreStepHadUpwardImpulse)
+            if (!steppedThisTick && !ws.IsScrambling && !ws.IsScrambleClimbing && ws.WasGrounded && !ws.PreStepHadUpwardImpulse)
             {
                 if (allowStaticWorldSweep)
                 {
@@ -1224,6 +1769,27 @@ namespace RustToDust.Ymir
                             downHit = retryDown;
                             castStart = new Vector3(pos.X, pos.Y + regroundHighLift, pos.Z);
                             castSpan = retrySpan;
+                        }
+                        else
+                        {
+                            float shrunkR = MathF.Max(0.25f, radius - 0.18f);
+                            Vector3 wallN = Vector3.Zero;
+                            bool hasWall = ProbeLateralStaticWall(world, terrain, lane, pos, radius, halfLength, out wallN);
+                            Vector3 insetStart = new(pos.X + (hasWall ? wallN.X * 0.12f : 0f), pos.Y + 0.35f, pos.Z + (hasWall ? wallN.Z * 0.12f : 0f));
+                            float insetSpan = 0.35f + WalkerState.MaxStepDownM;
+                            var insetDown = world.CastCapsuleClosest(
+                                (insetStart.X, insetStart.Y, insetStart.Z),
+                                shrunkR,
+                                halfLength,
+                                (0f, -insetSpan, 0f),
+                                ignoreLane: lane,
+                                Box3DSoaQueryMask.Static);
+                            if (insetDown.Hit || !insetDown.StartedSolid)
+                            {
+                                downHit = insetDown;
+                                castStart = insetStart;
+                                castSpan = insetSpan;
+                            }
                         }
                     }
                     downSweepRan = true;
@@ -1393,6 +1959,25 @@ namespace RustToDust.Ymir
                         {
                             catHit = retryHit;
                         }
+                        else
+                        {
+                            float shrunkR = MathF.Max(0.25f, radius - 0.18f);
+                            Vector3 wallN = Vector3.Zero;
+                            bool hasWall = ProbeLateralStaticWall(world, terrain, lane, pos, radius, halfLength, out wallN);
+                            float rx = pos.X + (hasWall ? wallN.X * 0.12f : 0f);
+                            float rz = pos.Z + (hasWall ? wallN.Z * 0.12f : 0f);
+                            var insetHit = world.CastCapsuleClosest(
+                                (rx, pos.Y + 0.35f, rz),
+                                shrunkR,
+                                halfLength,
+                                (0f, -(0.35f + 0.22f), 0f),
+                                ignoreLane: lane,
+                                Box3DSoaQueryMask.Static);
+                            if (insetHit.Hit || !insetHit.StartedSolid)
+                            {
+                                catHit = insetHit;
+                            }
+                        }
                     }
                 }
             }
@@ -1400,13 +1985,15 @@ namespace RustToDust.Ymir
             float gTerrY = terrain.SampleHeight(pos.X, pos.Z);
             Vector3 gTerrN = WalkerState.SampleTerrainNormal(terrain, pos.X, pos.Z);
             bool staticIsHeightfield = catHit.Hit && IsHeightfieldStableId(catHit.StableId) && terrain.IsHeightmapMode;
+            float staticGroundMinNy = ws.IsScrambling ? ContenderScramble.WalkerMaxSlopeNormalY : WalkerState.MaxWalkableNormalY;
+            float hfGroundMinNy = ws.IsScrambling ? ContenderScramble.WalkerMaxSlopeNormalY : WalkerState.MaxCliffGuardNormalY;
             bool staticGround = catHit.Hit &&
                                 !IsDesertFloorSlab(terrain, catHit.StableId) &&
                                 !Box3DPhysicsTileSync.IsTreeTileStableId(catHit.StableId) &&
-                                (catHit.Normal.Y >= WalkerState.MaxWalkableNormalY ||
-                                 (staticIsHeightfield && gTerrN.Y >= WalkerState.MaxCliffGuardNormalY));
+                                (catHit.Normal.Y >= staticGroundMinNy ||
+                                 (staticIsHeightfield && gTerrN.Y >= hfGroundMinNy));
             Vector3 staticNorm = staticGround
-                ? (catHit.Normal.Y >= WalkerState.MaxWalkableNormalY
+                ? (catHit.Normal.Y >= staticGroundMinNy
                     ? Vector3.Normalize(new Vector3(catHit.Normal.X, catHit.Normal.Y, catHit.Normal.Z))
                     : gTerrN)
                 : Vector3.UnitY;
@@ -1428,16 +2015,29 @@ namespace RustToDust.Ymir
                 terrGround = gTerrN.Y >= groundMinNy && pos.Y <= gTerrCenterY + 0.18f;
             }
 
-            bool onGroundContact = steppedThisTick || staticGround || terrGround;
+            bool onGroundContact = steppedThisTick || ws.IsScrambleClimbing || staticGround || terrGround;
             Vector3 slopeN = staticGround ? staticNorm : gTerrN;
-            if (slopeN.Y < 0.45f)
+            float minSlopeCalcNy = ws.IsScrambling ? 0.40f : 0.45f;
+            if (slopeN.Y < minSlopeCalcNy)
             {
                 slopeN = gTerrN;
             }
-            float rawSlopeVy = slopeN.Y >= 0.45f ? -(vel.X * slopeN.X + vel.Z * slopeN.Z) / slopeN.Y : 0f;
-            float maxAllowedSlopeVy = (onGroundContact || ws.WasGrounded)
-                ? Math.Clamp(rawSlopeVy + 0.45f, 0.25f, 9.45f)
-                : 0.25f;
+            float rawSlopeVy = slopeN.Y >= minSlopeCalcNy ? -(vel.X * slopeN.X + vel.Z * slopeN.Z) / slopeN.Y : 0f;
+            float maxAllowedSlopeVy;
+            if (ws.IsScrambleClimbing)
+            {
+                maxAllowedSlopeVy = ContenderScramble.WalkerHoistPostStepCapVy;
+            }
+            else if (ws.IsScrambling && (onGroundContact || ws.WasGrounded))
+            {
+                maxAllowedSlopeVy = Math.Clamp(rawSlopeVy + 0.45f, 0.25f, ContenderScramble.WalkerHoistPostStepCapVy);
+            }
+            else
+            {
+                maxAllowedSlopeVy = (onGroundContact || ws.WasGrounded)
+                    ? Math.Clamp(rawSlopeVy + 0.45f, 0.25f, 9.45f)
+                    : 0.25f;
+            }
 
             if (ws.InExternalBlastArc)
             {

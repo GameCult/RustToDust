@@ -1465,7 +1465,8 @@ namespace RustToDust.Net
                 _viewState.MapKind,
                 _predWalker,
                 ArenaSession.FixedDt,
-                injectEngineHeat: false);
+                injectEngineHeat: false,
+                _viewState.SionMap?.Streets);
             if (_viewState.Terrain.IsHeightmapMode)
             {
                 _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, local.X, local.Z, halfTileRadius: 1);
@@ -1625,6 +1626,7 @@ namespace RustToDust.Net
             local.VelY = pkt.LocalVel.Y;
             local.VelZ = pkt.LocalVel.Z;
             local.TargetHoverAltAgl = pkt.LocalTargetHoverAltAgl;
+            local.IsScrambling = pkt.LocalIsScrambling;
             if (_predWorld is not null && _viewState.Terrain.IsHeightmapMode)
             {
                 _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, local.X, local.Z, halfTileRadius: 1);
@@ -1737,6 +1739,20 @@ namespace RustToDust.Net
                 {
                     _predWalker.RestoreCheckpoint(in baseCp);
                     _predWalker.SyncBodyPoseOnly(pkt.LocalPos, pkt.LocalRot, local.Grid.Spec.MassKg);
+                    if (pkt.LocalIsScrambling)
+                    {
+                        _predWalker.IsScrambling = true;
+                        _predWalker.PendingExternalImpulse = false;
+                        _predWalker.PreStepHadUpwardImpulse = false;
+                        _predWalker.InExternalBlastArc = false;
+                        _predWalker.BlastArcMaxVy = 0f;
+                        _predWalker.Grounded = true;
+                        _predWalker.WasGrounded = true;
+                        _predWalker.IsAirborne = false;
+                        _predWalker.WasAirborne = false;
+                        _predWalker.PostStepVelY = pkt.LocalVel.Y;
+                        _predWalker.PostStepGrounded = true;
+                    }
                 }
 
                 // Replay unacked inputs, or sync idle walker state cleanly on server post-blast reconciliation
@@ -1755,7 +1771,8 @@ namespace RustToDust.Net
                         pkt.LocalVel,
                         local.Grid.Spec.MassKg,
                         _viewState.Terrain,
-                        _predWorld);
+                        _predWorld,
+                        isScrambling: pkt.LocalIsScrambling);
                 }
             }
 
