@@ -3084,6 +3084,7 @@ public partial class Smoke : Node
         }
 
         await VerifyCut24a1AsyncStreamingAndGlbParityAsync(sionState);
+        await VerifyCut24a2DestructionBudgetAndShelterFilterAsync(sionState);
 
         GD.Print($"SMOKE INFO: Sion verified (terrainTiles={_main.Terrain.BakedTileCount}, gpuScarSlots={_main.Terrain.ActiveGpuScarSlots}, streetTiles={_main.Streets.ActiveTileCount}/{_main.Streets.StreetTileCount}, props={_main.Props.VisiblePropCount}/{_main.Props.TotalPropCount}, bldgTiles={_main.WorldCity.BuildingTileCount}, lod1={_main.WorldCity.ActiveLod1TileCount}, lod2={_main.WorldCity.ActiveLod2TileCount}, cityRebuilds={_main.WorldCity.TileRebuilds}, trees={_main.Foliage.TotalTreeCount}, visTrees={visibleTrees}, archetypes={_main.Foliage.ArchetypeCount}, disp={disp:F2}m, tint=({inBoundsTint.R:F2},{inBoundsTint.G:F2},{inBoundsTint.B:F2}))");
     }
@@ -3293,6 +3294,165 @@ public partial class Smoke : Node
         {
             asyncCity.QueueFree();
             asyncStreets.QueueFree();
+        }
+    }
+
+    private async Task VerifyCut24a2DestructionBudgetAndShelterFilterAsync(MatchState sionState)
+    {
+        var sionCity = sionState.SionCity;
+        if (sionState.SionMap is null || sionCity is null)
+        {
+            Check(false, "Cut 24a-2: SionMap/SionCity missing in VerifySionMapAsync");
+            return;
+        }
+
+        var testPrecip = new GpuWeatherPrecipitation { Name = "Cut24a2PrecipProbe" };
+        var liveCity = new WorldCityRenderer { Name = "Cut24a2BudgetCityProbe", SynchronousStreaming = true };
+        AddChild(testPrecip);
+        AddChild(liveCity);
+        try
+        {
+            // 1. Verify GpuWeatherPrecipitation skips shelter sweep on distant (>600m) collapse and refreshes on local (<72m) collapse
+            Vector3 camPos = new(0f, 40f, 0f);
+            Vector3 camFwd = new(0f, 0f, -1f);
+            var rain = new WeatherState { PrecipitationIntensity = 0.8f, RainMix = 0.0f };
+            testPrecip.UpdateWeather(rain, camPos, camFwd, sionCity);
+            int updatesAfterInit = testPrecip.ShelterMaskUpdates;
+            Check(updatesAfterInit == 1, $"Cut 24a-2: expected initial ShelterMaskUpdates == 1, got {updatesAfterInit}");
+
+            float boxX = camPos.X + camFwd.X * 14f;
+            float boxZ = camPos.Z + camFwd.Z * 14f;
+            CgaBuildingMeta farBldg = default;
+            bool foundFar = false;
+            CgaBuildingMeta nearBldg = default;
+            bool foundNear = false;
+            var buildings = sionCity.Catalog.Buildings;
+            for (int i = 0; i < buildings.Count; i++)
+            {
+                var b = buildings[i];
+                if (b.ZoneCount == 0) continue;
+                float cx = 0.5f * (b.BoundsMin.X + b.BoundsMax.X);
+                float cz = 0.5f * (b.BoundsMin.Z + b.BoundsMax.Z);
+                float dist = MathF.Sqrt((cx - boxX) * (cx - boxX) + (cz - boxZ) * (cz - boxZ));
+                if (!foundFar && dist >= 650f)
+                {
+                    farBldg = b;
+                    foundFar = true;
+                }
+                else if (!foundNear && dist <= 64f)
+                {
+                    nearBldg = b;
+                    foundNear = true;
+                }
+                if (foundFar && foundNear) break;
+            }
+            Check(foundFar && foundNear, $"Cut 24a-2: failed to find far ({foundFar}) and near ({foundNear}) Sion buildings for shelter test");
+
+            if (foundFar)
+            {
+                Check(sionCity.ApplyFractureState(farBldg.BuildingId, 1UL, 1UL), "Cut 24a-2: far building fracture expected true");
+                testPrecip.UpdateWeather(rain, camPos, camFwd, sionCity);
+                Check(testPrecip.ShelterMaskUpdates == updatesAfterInit,
+                    $"Cut 24a-2: distant (>650m) collapse triggered unexpected shelter sweep ({testPrecip.ShelterMaskUpdates} != {updatesAfterInit})");
+            }
+            if (foundNear)
+            {
+                Check(sionCity.ApplyFractureState(nearBldg.BuildingId, 1UL, 1UL), "Cut 24a-2: near building fracture expected true");
+                testPrecip.UpdateWeather(rain, camPos, camFwd, sionCity);
+                Check(testPrecip.ShelterMaskUpdates == updatesAfterInit + 1,
+                    $"Cut 24a-2: local (<64m) collapse did not trigger shelter sweep ({testPrecip.ShelterMaskUpdates} != {updatesAfterInit + 1})");
+            }
+
+            sionCity.RepairAll();
+
+            // 2. Verify WorldCityRenderer live-mode destruction budget caps rebuilds at 1 tile/frame across a multi-tile barrage
+            Vector3 budgetCam = new(0f, 60f, 0f);
+            liveCity.FlushPendingTilesSync(sionState, budgetCam);
+            liveCity.SynchronousStreaming = false;
+
+            var distinctTileBldgs = new List<CgaBuildingMeta>(4);
+            var usedTiles = new HashSet<int>();
+            for (int i = 0; i < buildings.Count && distinctTileBldgs.Count < 4; i++)
+            {
+                var b = buildings[i];
+                if (b.ZoneCount == 0) continue;
+                float cx = 0.5f * (b.BoundsMin.X + b.BoundsMax.X);
+                float cz = 0.5f * (b.BoundsMin.Z + b.BoundsMax.Z);
+                if (cx * cx + cz * cz > 360f * 360f) continue;
+                int tIdx = b.Tz * SionCityCatalog.TileGrid + b.Tx;
+                if (usedTiles.Add(tIdx))
+                {
+                    distinctTileBldgs.Add(b);
+                }
+            }
+            Check(distinctTileBldgs.Count == 4, $"Cut 24a-2: expected 4 distinct nearby Sion tiles for barrage budget test, got {distinctTileBldgs.Count}");
+
+            foreach (var b in distinctTileBldgs)
+            {
+                sionCity.ApplyFractureState(b.BuildingId, 1UL, 1UL);
+            }
+
+            int rebuildsBefore = liveCity.TileRebuilds;
+            int maxDestructPerFrame = 0;
+            int maxArtPerFrame = 0;
+            for (int f = 0; f < 4; f++)
+            {
+                liveCity.Sync(sionState, budgetCam);
+                Check(liveCity.LastFrameDestructionRebuilds <= WorldCityRenderer.MaxDestructionRebuildsPerFrame,
+                    $"Cut 24a-2: live WorldCity rebuilt {liveCity.LastFrameDestructionRebuilds} destruction tiles > cap {WorldCityRenderer.MaxDestructionRebuildsPerFrame} on frame {f}");
+                Check(liveCity.LastFrameArticulationRebuilds <= WorldCityRenderer.MaxArticulationRebuildsPerFrame,
+                    $"Cut 24a-2: live WorldCity rebuilt {liveCity.LastFrameArticulationRebuilds} articulation tiles > cap {WorldCityRenderer.MaxArticulationRebuildsPerFrame} on frame {f}");
+                if (liveCity.LastFrameDestructionRebuilds > maxDestructPerFrame) maxDestructPerFrame = liveCity.LastFrameDestructionRebuilds;
+                if (liveCity.LastFrameArticulationRebuilds > maxArtPerFrame) maxArtPerFrame = liveCity.LastFrameArticulationRebuilds;
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+            int totalRebuilt = liveCity.TileRebuilds - rebuildsBefore;
+            Check(totalRebuilt == 4, $"Cut 24a-2: expected all 4 dirty barrage tiles to converge over 4 frames, got {totalRebuilt}");
+
+            // 3. Verify an AllCollapsed close tile NEVER starves articulation rebuilds on a farther damaged tile
+            sionCity.RepairAll();
+            Vector3 starveCam = new(0f, 60f, 0f);
+            liveCity.FlushPendingTilesSync(sionState, starveCam);
+            liveCity.SynchronousStreaming = false;
+
+            // Pick tile A = (7, 7) (adjacent to origin, d2 == 0 at origin corner) and tile B = (8, 7) (also within 140m)
+            int tileATx = 7, tileATz = 7;
+            int tileBTx = 8, tileBTz = 7;
+            var idsA = sionCity.Catalog.GetBuildingIdsForTile(tileATx, tileATz);
+            var idsB = sionCity.Catalog.GetBuildingIdsForTile(tileBTx, tileBTz);
+            Check(idsA.Count > 0 && idsB.Count > 0, "Cut 24a-2: expected populated adjacent tiles (7,7) and (8,7) for starvation check");
+
+            // Place camera slightly inside tile (7,7) so tile A is strictly closer than tile B, both within 140m articulation range
+            starveCam = new Vector3(-20f, 60f, -20f);
+            // Collapse EVERY building in tile A -> tile A becomes AllCollapsed = true
+            for (int i = 0; i < idsA.Count; i++)
+            {
+                ushort bid = (ushort)idsA[i];
+                var bm = sionCity.Catalog.Buildings[bid];
+                ulong allMask = bm.ZoneCount >= 64 ? ulong.MaxValue : ((1UL << bm.ZoneCount) - 1UL);
+                sionCity.ApplyFractureState(bid, allMask, allMask);
+            }
+            // Partially damage 1 building in tile B (NOT AllCollapsed)
+            ushort partialBid = (ushort)idsB[0];
+            sionCity.ApplyFractureState(partialBid, 1UL, 1UL);
+
+            int starveArtRebuilds = 0;
+            for (int f = 0; f < 5; f++)
+            {
+                liveCity.Sync(sionState, starveCam);
+                starveArtRebuilds += liveCity.LastFrameArticulationRebuilds;
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+            Check(starveArtRebuilds >= 1,
+                $"Cut 24a-2: AllCollapsed close tile (7,7) starved articulation rebuild on farther damaged tile (8,7) (artRebuilds={starveArtRebuilds})");
+
+            GD.Print($"SMOKE INFO: Cut 24a-2 verified (shelterInit={updatesAfterInit}, shelterAfterFar={updatesAfterInit}, shelterAfterNear={testPrecip.ShelterMaskUpdates}, barrageRebuilt={totalRebuilt}/4, maxDestructPerFrame={maxDestructPerFrame}, maxArtPerFrame={maxArtPerFrame}, starveArtRebuilds={starveArtRebuilds})");
+        }
+        finally
+        {
+            sionCity.RepairAll();
+            testPrecip.QueueFree();
+            liveCity.QueueFree();
         }
     }
 

@@ -68,7 +68,8 @@ namespace RustToDust.Ymir
             byte squadSize = 1,
             ArenaScarLedgerSnapshot? initialScars = null,
             Func<int, IBotBrain>? botBrainFactory = null,
-            bool recordStepEvents = true)
+            bool recordStepEvents = true,
+            bool enableBackgroundCollisionWarm = true)
         {
             RecordStepEvents = recordStepEvents;
             State = new MatchState(seed, mapKind, skipInitialDrop, startInLobby, squadSize, initialScars);
@@ -120,6 +121,21 @@ namespace RustToDust.Ymir
             SpawnContenderBodies();
             SpawnSpectatorBodies();
             UpdateObserverDetectionMemories();
+            if (enableBackgroundCollisionWarm && State.MapKind == ArenaMapKind.Sion && State.SionCity is not null)
+            {
+                float focusX = 0f;
+                float focusZ = 0f;
+                for (int i = 0; i < State.Contenders.Count; i++)
+                {
+                    if (State.Contenders[i].IsHuman)
+                    {
+                        focusX = State.Contenders[i].X;
+                        focusZ = State.Contenders[i].Z;
+                        break;
+                    }
+                }
+                _tileSync.StartBackgroundCollisionWarm(State.SionCity.Catalog, State.SionMap?.Streets, focusX, focusZ);
+            }
         }
 
         public static bool PerfEnabled;
@@ -1333,7 +1349,7 @@ namespace RustToDust.Ymir
                 Box3DPhysicsTileSync.MarkTileFootprint(terrain, needed, c.X, c.Z, marginMeters: bMargin);
                 if (!neededBuildings.IsEmpty)
                 {
-                    float bldgMargin = c.IsHuman ? 10f : 6f;
+                    float bldgMargin = c.IsHuman ? 192f : 72f;
                     Box3DPhysicsTileSync.MarkTileFootprint(terrain, neededBuildings, c.X, c.Z, marginMeters: bldgMargin);
                     city?.MarkOwnerTilesNear(c.X, c.Z, bldgMargin, neededBuildings);
                 }
@@ -1363,16 +1379,20 @@ namespace RustToDust.Ymir
             for (int i = 0; i < state.OrbitalDrop.ActivePods.Count; i++)
             {
                 var pod = state.OrbitalDrop.ActivePods[i];
-                if (pod.Y - terrain.SampleHeight(pod.X, pod.Z) <= 80f)
+                float podAlt = pod.Y - terrain.SampleHeight(pod.X, pod.Z);
+                if (podAlt <= 220f)
                 {
-                    if (!immediate.IsEmpty)
+                    if (podAlt <= 80f)
                     {
-                        Box3DPhysicsTileSync.MarkTileRegion(terrain, immediate, pod.X, pod.Z, halfTileRadius: 0);
-                    }
-                    if (!immediateBuildings.IsEmpty)
-                    {
-                        Box3DPhysicsTileSync.MarkTileRegion(terrain, immediateBuildings, pod.X, pod.Z, halfTileRadius: 0);
-                        city?.MarkOwnerTilesNear(pod.X, pod.Z, 2.5f, immediateBuildings);
+                        if (!immediate.IsEmpty)
+                        {
+                            Box3DPhysicsTileSync.MarkTileRegion(terrain, immediate, pod.X, pod.Z, halfTileRadius: 0);
+                        }
+                        if (!immediateBuildings.IsEmpty)
+                        {
+                            Box3DPhysicsTileSync.MarkTileRegion(terrain, immediateBuildings, pod.X, pod.Z, halfTileRadius: 0);
+                            city?.MarkOwnerTilesNear(pod.X, pod.Z, 2.5f, immediateBuildings);
+                        }
                     }
                     Box3DPhysicsTileSync.MarkTileRegion(terrain, needed, pod.X, pod.Z, halfTileRadius: 0);
                     if (!neededBuildings.IsEmpty)
@@ -1393,17 +1413,48 @@ namespace RustToDust.Ymir
                 var c = state.Contenders[i];
                 if (c.IsGroundedActive)
                 {
-                    Box3DPhysicsTileSync.MarkTileFootprint(terrain, streetNeeded, c.X, c.Z, marginMeters: 4f);
+                    Box3DPhysicsTileSync.MarkTileFootprint(terrain, streetNeeded, c.X, c.Z, marginMeters: 48f);
                 }
             }
             for (int i = 0; i < state.OrbitalDrop.ActivePods.Count; i++)
             {
                 var pod = state.OrbitalDrop.ActivePods[i];
-                if (pod.Y - terrain.SampleHeight(pod.X, pod.Z) <= 80f)
+                if (pod.Y - terrain.SampleHeight(pod.X, pod.Z) <= 220f)
                 {
                     Box3DPhysicsTileSync.MarkTileRegion(terrain, streetNeeded, pod.X, pod.Z, halfTileRadius: 0);
                 }
             }
+        }
+
+        private static int CollectBuildingFlushFocusPoints(MatchState state, Span<(float X, float Z)> dst)
+        {
+            int count = 0;
+            for (int i = 0; i < state.Contenders.Count && count < dst.Length; i++)
+            {
+                var c = state.Contenders[i];
+                if (c.IsHuman && c.IsGroundedActive)
+                {
+                    dst[count++] = (c.X, c.Z);
+                }
+            }
+            for (int i = 0; i < state.Contenders.Count && count < dst.Length; i++)
+            {
+                var c = state.Contenders[i];
+                if (!c.IsHuman && c.IsGroundedActive)
+                {
+                    dst[count++] = (c.X, c.Z);
+                }
+            }
+            if (count > 0)
+            {
+                return count;
+            }
+            for (int i = 0; i < state.OrbitalDrop.ActivePods.Count && count < dst.Length; i++)
+            {
+                var pod = state.OrbitalDrop.ActivePods[i];
+                dst[count++] = (pod.X, pod.Z);
+            }
+            return count;
         }
 
         private void EnsureActivePhysicsTilesAndFlush()
@@ -1421,17 +1472,19 @@ namespace RustToDust.Ymir
             _tileSync.FlushDirtyHeightfields(_world, State.Terrain, maxTilesPerTick: 4);
             if (State.SionCity is not null)
             {
-                _tileSync.SyncNeededBuildingTiles(_world, State.SionCity, neededBldg, immediateBldg, maxNewPrefetchPerTick: 1);
-                _tileSync.FlushDirtyBuildingTiles(_world, State.SionCity, maxTilesPerTick: 4);
+                Span<(float X, float Z)> focusBuf = stackalloc (float, float)[32];
+                int focusCount = CollectBuildingFlushFocusPoints(State, focusBuf);
+                _tileSync.SyncNeededBuildingTiles(_world, State.SionCity, neededBldg, immediateBldg, maxNewPrefetchPerTick: 2);
+                _tileSync.FlushDirtyBuildingTiles(_world, State.SionCity, maxTilesPerTick: 2, focusBuf.Slice(0, focusCount));
             }
             if (State.SionTrees is not null)
             {
-                _tileSync.SyncNeededTreeTiles(_world, State.SionTrees, neededBldg, immediateBldg, maxNewPrefetchPerTick: 1);
+                _tileSync.SyncNeededTreeTiles(_world, State.SionTrees, needed, immediate, maxNewPrefetchPerTick: 1);
                 _tileSync.FlushDirtyTreeTiles(_world, State.SionTrees, maxTilesPerTick: 4);
             }
             if (State.SionFloodlights is not null)
             {
-                _tileSync.SyncNeededFloodlightTiles(_world, State.SionFloodlights, neededBldg, immediateBldg, maxNewPrefetchPerTick: 2);
+                _tileSync.SyncNeededFloodlightTiles(_world, State.SionFloodlights, needed, immediate, maxNewPrefetchPerTick: 2);
                 _tileSync.FlushDirtyFloodlightTiles(_world, State.SionFloodlights, maxTilesPerTick: 4);
             }
             if (State.SionMap is { Streets.PopulatedTileCount: > 0 })
@@ -1441,9 +1494,9 @@ namespace RustToDust.Ymir
                 _tileSync.SyncNeededStreetTiles(_world, State.SionMap.Streets, streetNeeded, immediate, maxNewPrefetchPerTick: 1, State.Terrain);
                 _tileSync.FlushDirtyStreetTiles(_world, State.SionMap.Streets, State.Terrain, maxTilesPerTick: 4);
             }
-            if (_world.FreeBodySlots < 64)
+            if (_world.FreeBodySlots < 128)
             {
-                _tileSync.EvictExcessDistantTilesIfLowSlots(_world, minFreeSlots: 64, maxEvict: 4);
+                _tileSync.EvictExcessDistantTilesIfLowSlots(_world, minFreeSlots: 128, maxEvict: 4);
             }
         }
 
@@ -3942,7 +3995,9 @@ namespace RustToDust.Ymir
             Ordnance.Step(FixedDt);
             if (State.SionCity is not null)
             {
-                _tileSync.FlushDirtyBuildingTiles(_world, State.SionCity, maxTilesPerTick: 4);
+                Span<(float X, float Z)> focusBuf = stackalloc (float, float)[32];
+                int focusCount = CollectBuildingFlushFocusPoints(State, focusBuf);
+                _tileSync.FlushDirtyBuildingTiles(_world, State.SionCity, maxTilesPerTick: 2, focusBuf.Slice(0, focusCount));
             }
             _ordnanceNetScratch.Clear();
             Ordnance.DrainNetEvents(_ordnanceNetScratch);
@@ -5737,6 +5792,7 @@ namespace RustToDust.Ymir
             State.RepairApplied -= OnContenderRepairApplied;
             State.ContenderPodTouchedDown -= OnContenderPodTouchedDown;
             State.Broadcast.LineEmitted -= OnBroadcastLineEmitted;
+            _tileSync.Dispose();
             _world.Dispose();
         }
 

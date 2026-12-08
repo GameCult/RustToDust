@@ -605,16 +605,18 @@ namespace RustToDust.Tests
             Assert.Equal(9, bldg.Tz);
             Assert.True(bldg.BoundsMin.X < -1.5f, $"Expected bldg=13 to overhang into tile (7,9), BoundsMin.X={bldg.BoundsMin.X}");
 
-            // Ensure owner tile (8,9) is NOT already resident before the shot (move contenders away and age past grace window)
+            // Ensure owner tile (8,9) is NOT already resident before the shot (move contenders well outside
+            // the 192m proactive building ring and reset the resident building window to (-600, -600)).
             for (int i = 0; i < session.State.Contenders.Count; i++)
             {
                 var c = session.State.Contenders[i];
-                if (c.X > -350f && c.X < 450f && c.Z > 0f && c.Z < 650f)
+                if (c.X > -350f && c.X < 450f && c.Z > -64f && c.Z < 650f)
                 {
                     session.SetContenderPose(c.Id, -600f - i * 12f, -600f, 0f);
                 }
             }
-            for (int t = 0; t < 60; t++)
+            session.TileSync.SyncBuildingWindow(session.World, city, -600f, -600f, halfTileRadius: 1);
+            for (int t = 0; t < 5; t++)
             {
                 session.Step();
             }

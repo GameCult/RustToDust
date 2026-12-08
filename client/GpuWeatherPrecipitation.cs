@@ -16,6 +16,8 @@ public partial class GpuWeatherPrecipitation : Node3D
     public const int ShelterGridRes = 32;
     public const float ShelterCellSpacingMeters = 2.25f;
     public const float ShelterGridExtentMeters = ShelterGridRes * ShelterCellSpacingMeters; // 72.0 m
+    public const float ShelterLocalOverhangMarginMeters = 88.0f; // covers max Sion building overhang (79.18 m) + safety margin
+    public const float ShelterLocalCheckRadiusMeters = ShelterGridExtentMeters * 0.5f + ShelterLocalOverhangMarginMeters; // 124.0 m
     public const float NoRoofSentinelY = -10_000f;
 
     private static readonly Vector3 PrecipBoxSize = new(64f, 32f, 64f);
@@ -32,6 +34,8 @@ public partial class GpuWeatherPrecipitation : Node3D
     private bool _hasMaskCenter;
     private Vector2 _lastMaskCenterXZ;
     private int _lastCityRenderVersion = -1;
+    private SionCityDestructionState? _lastCityRef;
+    private readonly int[] _lastCityTileVers = new int[SionCityCatalog.TileCount];
     private Func<float, float, float?>? _shelterOverride;
 
     public GpuParticles3D ParticlesNode => _particles;
@@ -108,6 +112,8 @@ public partial class GpuWeatherPrecipitation : Node3D
     {
         _hasMaskCenter = false;
         _lastCityRenderVersion = -1;
+        _lastCityRef = null;
+        Array.Fill(_lastCityTileVers, -1);
     }
 
     public float SampleShelterCellY(int gx, int gz)
@@ -183,8 +189,22 @@ public partial class GpuWeatherPrecipitation : Node3D
 
         Vector2 boxXZ = new(boxCenter.X, boxCenter.Z);
         int cityVer = sionCity?.RenderVersion ?? 0;
-        bool movedFar = !_hasMaskCenter || boxXZ.DistanceSquaredTo(_lastMaskCenterXZ) >= 4.0f;
-        if (movedFar || cityVer != _lastCityRenderVersion)
+        bool citySwapped = !ReferenceEquals(_lastCityRef, sionCity);
+        bool movedFar = !_hasMaskCenter || citySwapped || boxXZ.DistanceSquaredTo(_lastMaskCenterXZ) >= 4.0f;
+        bool localCityChanged = false;
+        if (!movedFar && cityVer != _lastCityRenderVersion)
+        {
+            if (sionCity is not null)
+            {
+                localCityChanged = sionCity.HasLocalRoofChangeSince(boxXZ.X, boxXZ.Y, ShelterLocalCheckRadiusMeters, _lastCityTileVers);
+            }
+            else
+            {
+                localCityChanged = true;
+            }
+            _lastCityRenderVersion = cityVer;
+        }
+        if (movedFar || localCityChanged)
         {
             UpdateShelterMask(boxXZ, sionCity, cityVer);
         }
@@ -195,6 +215,15 @@ public partial class GpuWeatherPrecipitation : Node3D
         _hasMaskCenter = true;
         _lastMaskCenterXZ = centerXZ;
         _lastCityRenderVersion = cityVer;
+        _lastCityRef = sionCity;
+        if (sionCity is not null)
+        {
+            sionCity.TileRenderVersions.AsSpan().CopyTo(_lastCityTileVers);
+        }
+        else
+        {
+            Array.Fill(_lastCityTileVers, 0);
+        }
 
         float originX = centerXZ.X - ShelterGridExtentMeters * 0.5f;
         float originZ = centerXZ.Y - ShelterGridExtentMeters * 0.5f;

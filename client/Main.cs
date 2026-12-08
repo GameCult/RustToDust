@@ -586,6 +586,8 @@ public partial class Main : Node3D
         {
             SetupShowcaseShot(_session, _showcaseShot);
         }
+        // Join background botanical atlas warm before Frame 1 so GroundCoverCompositorEffect hits CPU cache.
+        GroundCoverAtlasLibrary.WaitWarmComplete();
         _lastRealFrameTick = Stopwatch.GetTimestamp();
         _perfLastFrameTick = _lastRealFrameTick;
         _perfLastDirtyRebakes = _terrain.DirtyRebakes;
@@ -593,8 +595,6 @@ public partial class Main : Node3D
         TerrainRenderer.PerfBakeTileCalls = 0;
         VehicleVisualInstance.PerfDamageHeatMs = 0;
         VehicleVisualInstance.PerfMaterialDupCount = 0;
-        // Join background botanical atlas warm before Frame 1 so GroundCoverCompositorEffect hits CPU cache.
-        GroundCoverAtlasLibrary.WaitWarmComplete();
     }
 
     private void SetupPerfCombatScenario(IClientArenaSession session)
@@ -3042,14 +3042,35 @@ public partial class Main : Node3D
 
         double steadyMs = 0;
         int steadyCount = Math.Max(0, _perfFrameMs.Count - 10);
-        for (int i = 10; i < _perfFrameMs.Count; i++) steadyMs += _perfFrameMs[i];
+        var steadyFrameMs = new List<double>(steadyCount);
+        for (int i = 10; i < _perfFrameMs.Count; i++)
+        {
+            double fm = _perfFrameMs[i];
+            steadyMs += fm;
+            steadyFrameMs.Add(fm);
+        }
+        int steadyPhysCount = Math.Max(0, _perfPhysicsStepMs.Count - 10);
+        var steadyPhysMs = new List<double>(steadyPhysCount);
+        for (int i = 10; i < _perfPhysicsStepMs.Count; i++)
+        {
+            steadyPhysMs.Add(_perfPhysicsStepMs[i]);
+        }
         double steadyAvgMs = steadyCount > 0 ? steadyMs / steadyCount : 0;
         double steadyFps = steadyAvgMs > 0 ? 1000.0 / steadyAvgMs : 0;
+        static double P50(List<double> v) => Percentile(v, 0.50);
 
         GD.Print("=== PERF BENCHMARK SUMMARY ===");
         GD.Print($"Frames={_perfFrameMs.Count} PhysicsTicks={_perfPhysicsTicks} AvgFPS={fps:F2} SteadyFPS(10..{_perfFrameMs.Count - 1})={steadyFps:F2} EngineFPS={Engine.GetFramesPerSecond():F1}");
-        GD.Print($"frameMs: avg={Avg(_perfFrameMs):F2} steadyAvg={steadyAvgMs:F2} p95={P95(_perfFrameMs):F2} p99={P99(_perfFrameMs):F2} max={MaxVal(_perfFrameMs):F2}");
-        GD.Print($"physicsStepMs/frame: avg={Avg(_perfPhysicsStepMs):F2} p95={P95(_perfPhysicsStepMs):F2}");
+        GD.Print($"frameMs(cold 0..{_perfFrameMs.Count - 1}): avg={Avg(_perfFrameMs):F2} p50={P50(_perfFrameMs):F2} p95={P95(_perfFrameMs):F2} p99={P99(_perfFrameMs):F2} max={MaxVal(_perfFrameMs):F2}");
+        if (steadyFrameMs.Count > 0)
+        {
+            GD.Print($"frameMs(steady 10..{_perfFrameMs.Count - 1}): avg={steadyAvgMs:F2} p50={P50(steadyFrameMs):F2} p95={P95(steadyFrameMs):F2} p99={P99(steadyFrameMs):F2} max={MaxVal(steadyFrameMs):F2}");
+        }
+        GD.Print($"physicsStepMs/frame(cold 0..{_perfPhysicsStepMs.Count - 1}): avg={Avg(_perfPhysicsStepMs):F2} p95={P95(_perfPhysicsStepMs):F2} p99={P99(_perfPhysicsStepMs):F2} max={MaxVal(_perfPhysicsStepMs):F2}");
+        if (steadyPhysMs.Count > 0)
+        {
+            GD.Print($"physicsStepMs/frame(steady 10..{_perfPhysicsStepMs.Count - 1}): avg={Avg(steadyPhysMs):F2} p50={P50(steadyPhysMs):F2} p95={P95(steadyPhysMs):F2} p99={P99(steadyPhysMs):F2} max={MaxVal(steadyPhysMs):F2}");
+        }
         GD.Print($"terrainSyncMs/frame: avg={Avg(_perfTerrainSyncMs):F2} p95={P95(_perfTerrainSyncMs):F2} dirtyRebakesTotal={rebakeTotal} dirtyRebakesAvg={rebakeAvg:F2}");
         GD.Print($"arenaSyncMs/frame: avg={Avg(_perfArenaSyncMs):F2} p95={P95(_perfArenaSyncMs):F2}");
         GD.Print($"hudMs/frame: avg={Avg(_perfHudMs):F2} p95={P95(_perfHudMs):F2}");

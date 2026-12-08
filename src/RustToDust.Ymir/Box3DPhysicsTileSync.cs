@@ -1,20 +1,37 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
 using RustToDust.Core;
 using Ymir.Box3D;
 
 namespace RustToDust.Ymir
 {
-    public sealed class Box3DPhysicsTileSync
+    public sealed class Box3DPhysicsTileSync : IDisposable
     {
+        public sealed record PredecodedStaticMesh(Vector3[] Verts, int[] Indices);
+
         public const ulong HeightfieldTileStableIdBase = 10_000;
         public const ulong BuildingTileStableIdBase = 11_000;
         public const ulong TreeTileStableIdBase = 12_000;
         public const ulong StreetTileStableIdBase = 13_000;
         public const ulong FloodlightTileStableIdBase = 14_000;
         public const int MaxTiles = 256;
+        public const int RayTileGraceTicks = 600;
+        private const long MaxPredecodedCacheBytes = 40L * 1024L * 1024L;
+
+        private readonly object _warmLock = new();
+        private readonly ConcurrentDictionary<int, PredecodedStaticMesh> _predecodedBuildings = new();
+        private readonly ConcurrentDictionary<int, PredecodedStaticMesh> _predecodedStreets = new();
+        private SionCityCatalog? _predecodedBuildingCatalog;
+        private SionStreetCatalog? _predecodedStreetCatalog;
+        private long _predecodedCacheBytes;
+        private CancellationTokenSource? _warmCts;
+        private Task? _warmTask;
+        private bool _disposed;
 
         private ulong _lastEvictionStepCount = ulong.MaxValue;
         private readonly Box3DSoaBodyHandle[] _residentHandles = new Box3DSoaBodyHandle[MaxTiles];
@@ -84,6 +101,314 @@ namespace RustToDust.Ymir
         public int ResidentTreeTileCount { get; private set; }
         public int ResidentStreetTileCount { get; private set; }
         public int ResidentFloodlightTileCount { get; private set; }
+        public int PredecodedBuildingCacheCount => _predecodedBuildings.Count;
+        public int PredecodedStreetCacheCount => _predecodedStreets.Count;
+        public int PredecodedBuildingCacheHits { get; private set; }
+        public int PredecodedStreetCacheHits { get; private set; }
+
+        /// <summary>
+        /// Fires a bounded background read-only pre-decode of intact Sion building and street collision
+        /// meshes radially outward from <c>(focusX, focusZ)</c>. Strictly a cache warm with synchronous
+        /// deterministic fallback on cache miss — physics activation and body handles never depend on
+        /// worker timing.
+        /// </summary>
+        public void StartBackgroundCollisionWarm(
+            SionCityCatalog? city,
+            SionStreetCatalog? streets,
+            float focusX,
+            float focusZ,
+            int maxWorkers = 2)
+        {
+            Task task = WarmIntactCollisionAsync(city, streets, focusX, focusZ, CancellationToken.None, maxWorkers);
+            if (!task.IsCompletedSuccessfully)
+            {
+                _ = task.ContinueWith(
+                    static t => _ = t.Exception,
+                    CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+            }
+        }
+
+        public Task WarmIntactCollisionAsync(
+            SionCityCatalog? city,
+            SionStreetCatalog? streets,
+            float focusX,
+            float focusZ,
+            CancellationToken cancellationToken = default,
+            int maxWorkers = 2)
+        {
+            if ((city is null && (streets is null || streets.PopulatedTileCount == 0)) ||
+                cancellationToken.IsCancellationRequested ||
+                Volatile.Read(ref _disposed))
+            {
+                return Task.CompletedTask;
+            }
+
+            CancellationTokenSource cts;
+            CancellationToken ct;
+            lock (_warmLock)
+            {
+                if (_disposed)
+                {
+                    return Task.CompletedTask;
+                }
+                CancelBackgroundWarmLocked();
+
+                bool clearedAny = false;
+                if (!ReferenceEquals(_predecodedBuildingCatalog, city))
+                {
+                    _predecodedBuildings.Clear();
+                    Volatile.Write(ref _predecodedBuildingCatalog, city);
+                    clearedAny = true;
+                }
+                if (!ReferenceEquals(_predecodedStreetCatalog, streets))
+                {
+                    _predecodedStreets.Clear();
+                    Volatile.Write(ref _predecodedStreetCatalog, streets);
+                    clearedAny = true;
+                }
+                if (clearedAny)
+                {
+                    long retained = 0L;
+                    foreach (var kv in _predecodedBuildings)
+                    {
+                        retained += kv.Value.Verts.Length * 12L + kv.Value.Indices.Length * 4L;
+                    }
+                    foreach (var kv in _predecodedStreets)
+                    {
+                        retained += kv.Value.Verts.Length * 12L + kv.Value.Indices.Length * 4L;
+                    }
+                    Interlocked.Exchange(ref _predecodedCacheBytes, retained);
+                }
+
+                cts = cancellationToken.CanBeCanceled
+                    ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
+                    : new CancellationTokenSource();
+                ct = cts.Token;
+                _warmCts = cts;
+            }
+
+            var work = new List<(bool IsStreet, int Tx, int Tz, int Idx, float DistSq)>(MaxTiles * 2);
+            if (city is not null)
+            {
+                const int grid = SionCityCatalog.TileGrid;
+                const float tileSize = SionCityCatalog.TileSizeMeters;
+                const float half = grid * tileSize * 0.5f;
+                for (int tz = 0; tz < grid; tz++)
+                {
+                    float cz = -half + (tz + 0.5f) * tileSize;
+                    float dz = cz - focusZ;
+                    for (int tx = 0; tx < grid; tx++)
+                    {
+                        int idx = tz * grid + tx;
+                        if (city.GetBuildingIdsForTile(tx, tz).Count == 0 || _predecodedBuildings.ContainsKey(idx))
+                        {
+                            continue;
+                        }
+                        float cx = -half + (tx + 0.5f) * tileSize;
+                        float dx = cx - focusX;
+                        work.Add((false, tx, tz, idx, dx * dx + dz * dz));
+                    }
+                }
+            }
+            if (streets is not null && streets.PopulatedTileCount > 0)
+            {
+                const int grid = SionStreetCatalog.TileGrid;
+                const float tileSize = SionStreetCatalog.TileSizeMeters;
+                const float half = SionStreetCatalog.ArenaHalfExtent;
+                for (int tz = 0; tz < grid; tz++)
+                {
+                    float cz = -half + (tz + 0.5f) * tileSize;
+                    float dz = cz - focusZ;
+                    for (int tx = 0; tx < grid; tx++)
+                    {
+                        int idx = tz * grid + tx;
+                        if (!streets.HasTileCollision(tx, tz) || _predecodedStreets.ContainsKey(idx))
+                        {
+                            continue;
+                        }
+                        float cx = -half + (tx + 0.5f) * tileSize;
+                        float dx = cx - focusX;
+                        work.Add((true, tx, tz, idx, dx * dx + dz * dz));
+                    }
+                }
+            }
+
+            if (work.Count == 0 || ct.IsCancellationRequested || Volatile.Read(ref _disposed))
+            {
+                lock (_warmLock)
+                {
+                    if (ReferenceEquals(_warmCts, cts))
+                    {
+                        CancelBackgroundWarmLocked();
+                    }
+                }
+                return Task.CompletedTask;
+            }
+
+            work.Sort(static (a, b) =>
+            {
+                int cmp = a.DistSq.CompareTo(b.DistSq);
+                if (cmp != 0) return cmp;
+                cmp = a.IsStreet.CompareTo(b.IsStreet);
+                if (cmp != 0) return cmp;
+                return a.Idx.CompareTo(b.Idx);
+            });
+
+            int workerCount = Math.Clamp(maxWorkers, 1, Math.Min(2, work.Count));
+            int cursor = -1;
+            var tasks = new Task[workerCount];
+            for (int w = 0; w < workerCount; w++)
+            {
+                tasks[w] = Task.Run(() =>
+                {
+                    var localVerts = new List<Vector3>(4096);
+                    var localIndices = new List<int>(8192);
+                    while (!ct.IsCancellationRequested &&
+                           !Volatile.Read(ref _disposed) &&
+                           Volatile.Read(ref _predecodedCacheBytes) < MaxPredecodedCacheBytes)
+                    {
+                        int wi = Interlocked.Increment(ref cursor);
+                        if (wi >= work.Count)
+                        {
+                            break;
+                        }
+                        var item = work[wi];
+                        try
+                        {
+                            if (!item.IsStreet && city is not null)
+                            {
+                                city.BuildTileCollisionMesh(
+                                    item.Tx,
+                                    item.Tz,
+                                    getCollapsedMask: null,
+                                    localVerts,
+                                    localIndices,
+                                    destructionState: null);
+                                if (!ct.IsCancellationRequested &&
+                                    !Volatile.Read(ref _disposed) &&
+                                    ReferenceEquals(Volatile.Read(ref _predecodedBuildingCatalog), city))
+                                {
+                                    var verts = localVerts.Count > 0 ? localVerts.ToArray() : Array.Empty<Vector3>();
+                                    var indices = localIndices.Count > 0 ? localIndices.ToArray() : Array.Empty<int>();
+                                    if (_predecodedBuildings.TryAdd(item.Idx, new PredecodedStaticMesh(verts, indices)))
+                                    {
+                                        Interlocked.Add(ref _predecodedCacheBytes, verts.Length * 12L + indices.Length * 4L);
+                                    }
+                                }
+                            }
+                            else if (item.IsStreet && streets is not null)
+                            {
+                                bool ok = streets.BuildTileCollisionMesh(item.Tx, item.Tz, localVerts, localIndices);
+                                if (!ct.IsCancellationRequested &&
+                                    !Volatile.Read(ref _disposed) &&
+                                    ReferenceEquals(Volatile.Read(ref _predecodedStreetCatalog), streets))
+                                {
+                                    var verts = ok && localVerts.Count > 0 ? localVerts.ToArray() : Array.Empty<Vector3>();
+                                    var indices = ok && localIndices.Count > 0 ? localIndices.ToArray() : Array.Empty<int>();
+                                    if (_predecodedStreets.TryAdd(item.Idx, new PredecodedStaticMesh(verts, indices)))
+                                    {
+                                        Interlocked.Add(ref _predecodedCacheBytes, verts.Length * 12L + indices.Length * 4L);
+                                    }
+                                }
+                            }
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            break;
+                        }
+                        catch
+                        {
+                            // Cache warm is strictly best-effort; main/sim thread falls back synchronously on miss.
+                        }
+                    }
+                }, CancellationToken.None);
+            }
+
+            var combined = Task.WhenAll(tasks);
+            lock (_warmLock)
+            {
+                if (!_disposed && ReferenceEquals(_warmCts, cts))
+                {
+                    _warmTask = combined;
+                }
+            }
+            return combined;
+        }
+
+        public void CancelBackgroundWarm()
+        {
+            lock (_warmLock)
+            {
+                CancelBackgroundWarmLocked();
+            }
+        }
+
+        public void ClearPredecodedCache()
+        {
+            lock (_warmLock)
+            {
+                CancelBackgroundWarmLocked();
+                ClearPredecodedCacheLocked();
+            }
+        }
+
+        private void ClearPredecodedCacheLocked()
+        {
+            _predecodedBuildings.Clear();
+            _predecodedStreets.Clear();
+            Volatile.Write(ref _predecodedBuildingCatalog, null);
+            Volatile.Write(ref _predecodedStreetCatalog, null);
+            Interlocked.Exchange(ref _predecodedCacheBytes, 0L);
+        }
+
+        private void CancelBackgroundWarmLocked()
+        {
+            if (_warmCts is not null)
+            {
+                try
+                {
+                    _warmCts.Cancel();
+                }
+                catch
+                {
+                }
+                _warmCts.Dispose();
+                _warmCts = null;
+            }
+            _warmTask = null;
+        }
+
+        public void Dispose()
+        {
+            Task? inFlight;
+            lock (_warmLock)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+                Volatile.Write(ref _disposed, true);
+                inFlight = _warmTask;
+                CancelBackgroundWarmLocked();
+                ClearPredecodedCacheLocked();
+            }
+            if (inFlight is not null && !inFlight.IsCompleted)
+            {
+                try
+                {
+                    inFlight.Wait(250);
+                }
+                catch
+                {
+                }
+            }
+            lock (_warmLock)
+            {
+                ClearPredecodedCacheLocked();
+            }
+        }
 
         public bool TryGetResidentHandle(int tx, int tz, int tileGridCount, out Box3DSoaBodyHandle handle)
         {
@@ -195,6 +520,9 @@ namespace RustToDust.Ymir
 
         public void Reset()
         {
+            ClearPredecodedCache();
+            PredecodedBuildingCacheHits = 0;
+            PredecodedStreetCacheHits = 0;
             _lastEvictionStepCount = ulong.MaxValue;
             Array.Clear(_residentHandles);
             Array.Clear(_residentFlags);
@@ -347,8 +675,27 @@ namespace RustToDust.Ymir
                 return false;
             }
 
-            city.Catalog.BuildTileCollisionMesh(tx, tz, city.GetCollapsedMask, _scratchBuildingVerts, _scratchBuildingIndices, destructionState: city);
-            if (_scratchBuildingIndices.Count >= 3)
+            ReadOnlySpan<Vector3> vertsSpan;
+            ReadOnlySpan<int> indicesSpan;
+            bool isIntact = curVer == 0 &&
+                !city.HasCollapsedBuildingsInTile(tx, tz) &&
+                !city.HasDecomposedCellsInTile(tx, tz);
+            if (isIntact &&
+                ReferenceEquals(Volatile.Read(ref _predecodedBuildingCatalog), city.Catalog) &&
+                _predecodedBuildings.TryGetValue(idx, out var predecoded))
+            {
+                PredecodedBuildingCacheHits++;
+                vertsSpan = predecoded.Verts;
+                indicesSpan = predecoded.Indices;
+            }
+            else
+            {
+                city.Catalog.BuildTileCollisionMesh(tx, tz, city.GetCollapsedMask, _scratchBuildingVerts, _scratchBuildingIndices, destructionState: city);
+                vertsSpan = CollectionsMarshal.AsSpan(_scratchBuildingVerts);
+                indicesSpan = CollectionsMarshal.AsSpan(_scratchBuildingIndices);
+            }
+
+            if (indicesSpan.Length >= 3)
             {
                 if (world.FreeBodySlots < 4)
                 {
@@ -368,13 +715,13 @@ namespace RustToDust.Ymir
                 ResidentBuildingTileCount--;
             }
 
-            if (_scratchBuildingIndices.Count >= 3)
+            if (indicesSpan.Length >= 3)
             {
                 var handle = world.AddStaticMesh(
                     BuildingTileStableIdBase + (ulong)idx,
                     (0f, 0f, 0f),
-                    CollectionsMarshal.AsSpan(_scratchBuildingVerts),
-                    CollectionsMarshal.AsSpan(_scratchBuildingIndices),
+                    vertsSpan,
+                    indicesSpan,
                     friction: 0.5f,
                     restitution: 0.05f);
                 _buildingHandles[idx] = handle;
@@ -413,7 +760,6 @@ namespace RustToDust.Ymir
             }
 
             const int grid = SionCityCatalog.TileGrid;
-            const int RayTileGraceTicks = 20;
             _buildingSyncTick++;
             for (int tz = 0; tz < grid; tz++)
             {
@@ -477,7 +823,11 @@ namespace RustToDust.Ymir
             }
         }
 
-        public int FlushDirtyBuildingTiles(Box3DSoaWorld world, SionCityDestructionState? city, int maxTilesPerTick = 4)
+        public int FlushDirtyBuildingTiles(
+            Box3DSoaWorld world,
+            SionCityDestructionState? city,
+            int maxTilesPerTick = 2,
+            ReadOnlySpan<(float X, float Z)> focusPoints = default)
         {
             if (city is null || maxTilesPerTick <= 0)
             {
@@ -486,31 +836,118 @@ namespace RustToDust.Ymir
 
             int rebuilt = 0;
             const int grid = SionCityCatalog.TileGrid;
-            for (int tz = 0; tz < grid; tz++)
+            if (focusPoints.IsEmpty)
             {
-                for (int tx = 0; tx < grid; tx++)
+                for (int tz = 0; tz < grid; tz++)
                 {
-                    int idx = tz * grid + tx;
-                    if (city.TileColVersions[idx] != _syncedBuildingVersions[idx])
+                    for (int tx = 0; tx < grid; tx++)
                     {
-                        if (!_buildingTileActivated[idx])
+                        int idx = tz * grid + tx;
+                        if (city.TileColVersions[idx] != _syncedBuildingVersions[idx])
                         {
-                            _syncedBuildingVersions[idx] = city.TileColVersions[idx];
-                            continue;
-                        }
-                        if (world.FreeBodySlots < 8)
-                        {
-                            return rebuilt;
-                        }
-                        if (EnsureBuildingTileResident(world, city, tx, tz))
-                        {
-                            rebuilt++;
-                            if (rebuilt >= maxTilesPerTick)
+                            if (!_buildingTileActivated[idx])
+                            {
+                                _syncedBuildingVersions[idx] = city.TileColVersions[idx];
+                                continue;
+                            }
+                            if (world.FreeBodySlots < 8)
                             {
                                 return rebuilt;
                             }
+                            if (EnsureBuildingTileResident(world, city, tx, tz))
+                            {
+                                rebuilt++;
+                                if (rebuilt >= maxTilesPerTick)
+                                {
+                                    return rebuilt;
+                                }
+                            }
                         }
                     }
+                }
+                return rebuilt;
+            }
+
+            const float tileSize = SionCityCatalog.TileSizeMeters;
+            const float half = grid * tileSize * 0.5f;
+            Span<int> dirtyIndices = stackalloc int[MaxTiles];
+            Span<float> dirtyDistSq = stackalloc float[MaxTiles];
+            int dirtyCount = 0;
+
+            for (int tz = 0; tz < grid; tz++)
+            {
+                float tileMinZ = -half + tz * tileSize;
+                float tileMaxZ = tileMinZ + tileSize;
+                for (int tx = 0; tx < grid; tx++)
+                {
+                    int idx = tz * grid + tx;
+                    if (city.TileColVersions[idx] == _syncedBuildingVersions[idx])
+                    {
+                        continue;
+                    }
+                    if (!_buildingTileActivated[idx])
+                    {
+                        _syncedBuildingVersions[idx] = city.TileColVersions[idx];
+                        continue;
+                    }
+
+                    float tileMinX = -half + tx * tileSize;
+                    float tileMaxX = tileMinX + tileSize;
+                    float bestD2 = float.PositiveInfinity;
+                    for (int fi = 0; fi < focusPoints.Length; fi++)
+                    {
+                        var fp = focusPoints[fi];
+                        float dx = fp.X < tileMinX ? (tileMinX - fp.X) : (fp.X > tileMaxX ? (fp.X - tileMaxX) : 0f);
+                        float dz = fp.Z < tileMinZ ? (tileMinZ - fp.Z) : (fp.Z > tileMaxZ ? (fp.Z - tileMaxZ) : 0f);
+                        float d2 = dx * dx + dz * dz;
+                        if (d2 < bestD2)
+                        {
+                            bestD2 = d2;
+                        }
+                    }
+
+                    dirtyIndices[dirtyCount] = idx;
+                    dirtyDistSq[dirtyCount] = bestD2;
+                    dirtyCount++;
+                }
+            }
+
+            while (rebuilt < maxTilesPerTick && dirtyCount > 0)
+            {
+                int bestSlot = -1;
+                float bestD2 = float.PositiveInfinity;
+                int bestIdx = int.MaxValue;
+                for (int i = 0; i < dirtyCount; i++)
+                {
+                    float d2 = dirtyDistSq[i];
+                    int idx = dirtyIndices[i];
+                    if (bestSlot < 0 || d2 < bestD2 || (d2 == bestD2 && idx < bestIdx))
+                    {
+                        bestSlot = i;
+                        bestD2 = d2;
+                        bestIdx = idx;
+                    }
+                }
+                if (bestSlot < 0 || !float.IsFinite(bestD2))
+                {
+                    break;
+                }
+
+                // Consume chosen slot by swap-with-tail
+                int last = dirtyCount - 1;
+                dirtyIndices[bestSlot] = dirtyIndices[last];
+                dirtyDistSq[bestSlot] = dirtyDistSq[last];
+                dirtyCount = last;
+
+                if (world.FreeBodySlots < 8)
+                {
+                    return rebuilt;
+                }
+                int tx = bestIdx % grid;
+                int tz = bestIdx / grid;
+                if (EnsureBuildingTileResident(world, city, tx, tz))
+                {
+                    rebuilt++;
                 }
             }
             return rebuilt;
@@ -674,7 +1111,6 @@ namespace RustToDust.Ymir
             }
 
             const int grid = SionTreeCatalog.TileGrid;
-            const int RayTileGraceTicks = 24;
             _treeSyncTick++;
             for (int tz = 0; tz < grid; tz++)
             {
@@ -998,7 +1434,6 @@ namespace RustToDust.Ymir
             }
 
             const int grid = SionFloodlightCatalog.TileGrid;
-            const int RayTileGraceTicks = 24;
             _floodlightSyncTick++;
 
             Span<bool> expandedKeep = stackalloc bool[MaxTiles];
@@ -1270,7 +1705,6 @@ namespace RustToDust.Ymir
             }
 
             const int grid = SionStreetCatalog.TileGrid;
-            const int RayTileGraceTicks = 8;
             _streetSyncTick++;
             for (int tz = 0; tz < grid; tz++)
             {
@@ -1353,24 +1787,56 @@ namespace RustToDust.Ymir
                 return false;
             }
 
-            bool hasMesh = streets.BuildTileCollisionMesh(tx, tz, _scratchStreetVerts, _scratchStreetIndices);
-            if (hasMesh && terrain is not null)
+            ReadOnlySpan<Vector3> vertsSpan;
+            ReadOnlySpan<int> indicesSpan;
+            bool hasMesh;
+            PredecodedStaticMesh? preStreet = null;
+            bool hasPre = ReferenceEquals(Volatile.Read(ref _predecodedStreetCatalog), streets) &&
+                _predecodedStreets.TryGetValue(idx, out preStreet);
+            if (hasPre && (terrain is null || terrain.Brushes.Count == 0))
             {
-                terrain.CopyTileDynamicStructuralBounds(tx, tz, _scratchStreetScarBounds);
-                if (_scratchStreetScarBounds.Count > 0)
+                PredecodedStreetCacheHits++;
+                vertsSpan = preStreet!.Verts;
+                indicesSpan = preStreet.Indices;
+                hasMesh = indicesSpan.Length >= 3;
+            }
+            else
+            {
+                if (hasPre)
                 {
-                    SubdivideStreetTrisNearScars(_scratchStreetVerts, _scratchStreetIndices, _scratchStreetSubdivIndices, _scratchStreetScarBounds);
+                    PredecodedStreetCacheHits++;
+                    _scratchStreetVerts.Clear();
+                    _scratchStreetIndices.Clear();
+                    _scratchStreetVerts.AddRange(preStreet!.Verts);
+                    _scratchStreetIndices.AddRange(preStreet.Indices);
+                    hasMesh = _scratchStreetIndices.Count >= 3;
                 }
-                for (int vi = 0; vi < _scratchStreetVerts.Count; vi++)
+                else
                 {
-                    var v = _scratchStreetVerts[vi];
-                    float dh = terrain.SampleDeltaHeight(v.X, v.Z);
-                    if (MathF.Abs(dh) > 0.005f)
+                    hasMesh = streets.BuildTileCollisionMesh(tx, tz, _scratchStreetVerts, _scratchStreetIndices);
+                }
+
+                if (hasMesh && terrain is not null)
+                {
+                    terrain.CopyTileDynamicStructuralBounds(tx, tz, _scratchStreetScarBounds);
+                    if (_scratchStreetScarBounds.Count > 0)
                     {
-                        _scratchStreetVerts[vi] = new Vector3(v.X, v.Y + dh, v.Z);
+                        SubdivideStreetTrisNearScars(_scratchStreetVerts, _scratchStreetIndices, _scratchStreetSubdivIndices, _scratchStreetScarBounds);
+                    }
+                    for (int vi = 0; vi < _scratchStreetVerts.Count; vi++)
+                    {
+                        var v = _scratchStreetVerts[vi];
+                        float dh = terrain.SampleDeltaHeight(v.X, v.Z);
+                        if (MathF.Abs(dh) > 0.005f)
+                        {
+                            _scratchStreetVerts[vi] = new Vector3(v.X, v.Y + dh, v.Z);
+                        }
                     }
                 }
+                vertsSpan = CollectionsMarshal.AsSpan(_scratchStreetVerts);
+                indicesSpan = CollectionsMarshal.AsSpan(_scratchStreetIndices);
             }
+
             if (hasMesh)
             {
                 if (world.FreeBodySlots < 4)
@@ -1396,8 +1862,8 @@ namespace RustToDust.Ymir
                 var handle = world.AddStaticMesh(
                     StreetTileStableIdBase + (ulong)idx,
                     (0f, 0f, 0f),
-                    CollectionsMarshal.AsSpan(_scratchStreetVerts),
-                    CollectionsMarshal.AsSpan(_scratchStreetIndices),
+                    vertsSpan,
+                    indicesSpan,
                     friction: 0.15f,
                     restitution: 0.0f);
                 _streetHandles[idx] = handle;
@@ -1865,7 +2331,7 @@ namespace RustToDust.Ymir
             }
         }
 
-        public int EvictExcessDistantTilesIfLowSlots(Box3DSoaWorld world, int minFreeSlots = 64, int maxEvict = 4)
+        public int EvictExcessDistantTilesIfLowSlots(Box3DSoaWorld world, int minFreeSlots = 128, int maxEvict = 4)
         {
             if (world.FreeBodySlots >= minFreeSlots || _lastEvictionStepCount == world.StepCount)
             {

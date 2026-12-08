@@ -23,6 +23,8 @@ public partial class WorldCityRenderer : Node3D
     public const float ArticulationPreloadExtraM = 60f;
     public const int MaxUploadsPerFrame = 2;
     public const double MaxUploadBudgetMs = 2.0;
+    public const int MaxDestructionRebuildsPerFrame = 1;
+    public const int MaxArticulationRebuildsPerFrame = 1;
     private const float FrustumCullMinDistSq = 135f * 135f;
     private const float FrustumShadowMinDistSq = 64f * 64f;
     private const float FrustumRearConeCosSq = 0.22f * 0.22f;
@@ -109,6 +111,8 @@ public partial class WorldCityRenderer : Node3D
     public int LastFrameUploadCount { get; private set; }
     public double LastFrameUploadMs { get; private set; }
     public double MaxSingleUploadMs { get; private set; }
+    public int LastFrameDestructionRebuilds { get; private set; }
+    public int LastFrameArticulationRebuilds { get; private set; }
     public int PendingStageCount => _stageQueue.PendingCount + _stageQueue.ReadyCount;
 
     public override void _ExitTree()
@@ -441,6 +445,65 @@ public partial class WorldCityRenderer : Node3D
         int lod2Count = 0;
         int artCount = 0;
         int culledCount = 0;
+        int destructionRebuildsThisFrame = 0;
+        int articulationRebuildsThisFrame = 0;
+
+        // In live (non-synchronous) mode, pre-select the nearest dirty destruction tile and
+        // nearest dirty damaged-articulation tile so heavy combat barrages never hitch a single frame.
+        int allowedDestructionTileIdx = -1;
+        int allowedArticulationTileIdx = -1;
+        if (!SynchronousStreaming && destruction is not null)
+        {
+            float bestDestructD2 = float.PositiveInfinity;
+            float bestArtD2 = float.PositiveInfinity;
+            bool allowArtRebuild = uploadMs < MaxUploadBudgetMs;
+
+            for (int i = 0; i < _tiles.Count; i++)
+            {
+                var t = _tiles[i];
+                if (t.RcgaMesh is null)
+                {
+                    continue;
+                }
+                float d2 = DistanceSqXzToAabb(camPos.X, camPos.Z, t.BoundsMin, t.BoundsMax);
+                if (d2 > cullSq)
+                {
+                    continue;
+                }
+                int curRenderVer = destruction.TileRenderVersions[t.TileIdx];
+                if (t.BuiltRenderVer != curRenderVer)
+                {
+                    if (d2 < bestDestructD2 || (d2 == bestDestructD2 && (allowedDestructionTileIdx < 0 || t.TileIdx < allowedDestructionTileIdx)))
+                    {
+                        bestDestructD2 = d2;
+                        allowedDestructionTileIdx = t.TileIdx;
+                    }
+                }
+                if (allowArtRebuild && artDist > 1f && d2 <= artSq && curRenderVer > 0 &&
+                    !t.AllCollapsed && t.RcgaMesh.GetSurfaceCount() > 0 &&
+                    (!t.HasArticulationBuilt || t.ArticulationRenderVer != curRenderVer || t.ArticulationQualityTier != _qualityTier))
+                {
+                    bool artRearCulled = false;
+                    if (useCamCone && d2 > FrustumCullMinDistSq)
+                    {
+                        float rdx = t.CenterX - camPos.X;
+                        float rdz = t.CenterZ - camPos.Z;
+                        float cDistSq = rdx * rdx + rdz * rdz;
+                        float dot = rdx * camFwdXz.X + rdz * camFwdXz.Y;
+                        if (dot < 0f && dot * dot > cDistSq * FrustumRearConeCosSq)
+                        {
+                            artRearCulled = true;
+                        }
+                    }
+                    if (!artRearCulled &&
+                        (d2 < bestArtD2 || (d2 == bestArtD2 && (allowedArticulationTileIdx < 0 || t.TileIdx < allowedArticulationTileIdx))))
+                    {
+                        bestArtD2 = d2;
+                        allowedArticulationTileIdx = t.TileIdx;
+                    }
+                }
+            }
+        }
 
         for (int i = 0; i < _tiles.Count; i++)
         {
@@ -575,7 +638,8 @@ public partial class WorldCityRenderer : Node3D
                         continue;
                     }
                 }
-                else if (t.BuiltRenderVer != curRenderVer)
+                else if (t.BuiltRenderVer != curRenderVer &&
+                    (SynchronousStreaming || (destructionRebuildsThisFrame < MaxDestructionRebuildsPerFrame && t.TileIdx == allowedDestructionTileIdx)))
                 {
                     long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
                     UpdateRcgaTileCollapseIndices(catalog, t, destruction, out bool hasCollapsed, out bool allCollapsed);
@@ -583,6 +647,7 @@ public partial class WorldCityRenderer : Node3D
                     t.AllCollapsed = allCollapsed;
                     t.BuiltRenderVer = curRenderVer;
                     TileRebuilds++;
+                    destructionRebuildsThisFrame++;
                     LastRebuildMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 }
 
@@ -597,6 +662,13 @@ public partial class WorldCityRenderer : Node3D
                     {
                         t.ArticulationInstance.Visible = false;
                     }
+                    if (t.ArticulationMesh is not null && t.ArticulationMesh.GetSurfaceCount() > 0)
+                    {
+                        t.ArticulationMesh.ClearSurfaces();
+                    }
+                    t.HasArticulationBuilt = true;
+                    t.ArticulationRenderVer = curRenderVer;
+                    t.ArticulationQualityTier = _qualityTier;
                     continue;
                 }
 
@@ -636,7 +708,8 @@ public partial class WorldCityRenderer : Node3D
                 {
                     if (!t.HasArticulationBuilt || t.ArticulationRenderVer != curRenderVer || t.ArticulationQualityTier != _qualityTier)
                     {
-                        if (SynchronousStreaming || curRenderVer > 0)
+                        if (SynchronousStreaming ||
+                            (curRenderVer > 0 && articulationRebuildsThisFrame < MaxArticulationRebuildsPerFrame && t.TileIdx == allowedArticulationTileIdx))
                         {
                             var stagedArt = SionTileMeshStaging.BuildArticulationTile(
                                 catalog, t.Tx, t.Tz, destruction, terrain,
@@ -647,8 +720,9 @@ public partial class WorldCityRenderer : Node3D
                             t.HasArticulationBuilt = true;
                             t.ArticulationRenderVer = curRenderVer;
                             t.ArticulationQualityTier = _qualityTier;
+                            articulationRebuildsThisFrame++;
                         }
-                        else
+                        else if (curRenderVer == 0)
                         {
                             _stageQueue.EnqueueIntactArticulation(catalog, t.Tx, t.Tz, t.TileIdx, d2 * 0.5f, _qualityTier);
                         }
@@ -749,6 +823,8 @@ public partial class WorldCityRenderer : Node3D
         ActiveLod2TileCount = lod2Count;
         ActiveArticulationTileCount = artCount;
         CulledTileCount = culledCount;
+        LastFrameDestructionRebuilds = destructionRebuildsThisFrame;
+        LastFrameArticulationRebuilds = articulationRebuildsThisFrame;
     }
 
     private void BuildTileEntries(SionMapData sionMap)
