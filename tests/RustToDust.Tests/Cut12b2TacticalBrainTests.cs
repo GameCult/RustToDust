@@ -1041,6 +1041,89 @@ namespace RustToDust.Tests
                 new Vector3(0f, 1.5f, 300f)));
         }
 
+        [Theory]
+        [InlineData("goap__flank_ambush")]
+        [InlineData("goap__salvage_scavenger")]
+        [InlineData("goap__thermal_brawler")]
+        public void GoapBrain_SearchContact_AllThreeStrategiesPlanContactOverHoldZone(string botId)
+        {
+            var goap = (GoapBrain)BotRegistry.Create(botId);
+            goap.Reset(matchSeed: 55, slotId: 0, squadId: 0, ArenaMapKind.Desert);
+
+            var mounted = new[]
+            {
+                new BotMountedSlot("hp.weapon.siege_l", Catalog.Mg762, 0f, 30f, 1f, true, -15f, 45f, 0x01),
+                new BotMountedSlot("hp.weapon.siege_r", Catalog.Autocannon, 0f, 30f, 1f, true, -15f, 45f, 0x02)
+            };
+
+            // 1. Gunfire ping contact lead with zero visible contenders
+            var obsPing = new BotObservation
+            {
+                Self = CreateSelf(chassis: Catalog.Anvil),
+                Mounted = mounted,
+                GunfirePings = new[] { new BotGunfirePing(X: 120f, Z: 160f, AgeSeconds: 0.5f) },
+                Match = CreateMatchContext(),
+                World = new StubWorldQuery()
+            };
+            BotDecision decPing = goap.Decide(in obsPing);
+            Assert.Equal(GoapActionKind.SearchContact, goap.CurrentPlannedAction);
+            Assert.False(decPing.Fire);
+
+            // 2. Fresh radar ghost contact lead with zero visible contenders
+            goap.Reset(matchSeed: 56, slotId: 0, squadId: 0, ArenaMapKind.Desert);
+            var obsGhost = new BotObservation
+            {
+                Self = CreateSelf(chassis: Catalog.Anvil),
+                Mounted = mounted,
+                RadarGhosts = new[] { new BotRadarGhost(LastSeenX: -140f, LastSeenZ: 180f, LastSeenAge: 1.5f, FaintHorizonPing: false, EntityId: 7, IsSpectator: false) },
+                Match = CreateMatchContext(),
+                World = new StubWorldQuery()
+            };
+            goap.Decide(in obsGhost);
+            Assert.Equal(GoapActionKind.SearchContact, goap.CurrentPlannedAction);
+        }
+
+        [Fact]
+        public void GoapPlanner_FindsOptimalTwoStepPlanOverExpensiveSingleShortcut()
+        {
+            var ops = new GoapOperator[]
+            {
+                new(
+                    GoapActionKind.AcquireChassis,
+                    RequiredTrue: GoapFact.None,
+                    RequiredFalse: GoapFact.HasUpgradeChassis,
+                    AddFacts: GoapFact.HasUpgradeChassis,
+                    RemoveFacts: GoapFact.None,
+                    Cost: 0.4f),
+                new(
+                    GoapActionKind.Assault,
+                    RequiredTrue: GoapFact.HasUpgradeChassis,
+                    RequiredFalse: GoapFact.None,
+                    AddFacts: GoapFact.EnemyNeutralized,
+                    RemoveFacts: GoapFact.None,
+                    Cost: 0.4f),
+                new(
+                    GoapActionKind.HoldZone,
+                    RequiredTrue: GoapFact.None,
+                    RequiredFalse: GoapFact.None,
+                    AddFacts: GoapFact.HasUpgradeChassis | GoapFact.EnemyNeutralized,
+                    RemoveFacts: GoapFact.None,
+                    Cost: 1.2f)
+            };
+
+            Span<GoapActionKind> plan = stackalloc GoapActionKind[8];
+            int len = GoapPlanner.Plan(
+                startState: GoapFact.None,
+                goalRequiredTrue: GoapFact.HasUpgradeChassis | GoapFact.EnemyNeutralized,
+                ops,
+                maxHorizon: 4,
+                plan);
+
+            Assert.Equal(2, len);
+            Assert.Equal(GoapActionKind.AcquireChassis, plan[0]);
+            Assert.Equal(GoapActionKind.Assault, plan[1]);
+        }
+
         [Fact]
         public void BotSourceAuditor_PassesAllUpgradedArenaBotsSourceFiles()
         {

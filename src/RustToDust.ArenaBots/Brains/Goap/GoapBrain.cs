@@ -94,7 +94,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
 
             int goalIndex = -1;
             int bestPartialIndex = 0;
-            float bestPartialH = Heuristic(startState, goalRequiredTrue);
+            int bestPartialMissing = BitOperations.PopCount((uint)(goalRequiredTrue & ~startState));
 
             while (true)
             {
@@ -149,6 +149,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
                     float nextG = cur.G + op.Cost;
                     float h = Heuristic(nextState, goalRequiredTrue);
                     float nextF = nextG + h;
+                    int missingCount = BitOperations.PopCount((uint)(goalRequiredTrue & ~nextState));
 
                     int existingIdx = -1;
                     for (int i = 0; i < count; i++)
@@ -186,9 +187,10 @@ namespace RustToDust.ArenaBots.Brains.Goap
                             Closed = false
                         };
 
-                        if (h < bestPartialH)
+                        if (missingCount < bestPartialMissing ||
+                            (missingCount == bestPartialMissing && nextG < nodes[bestPartialIndex].G))
                         {
-                            bestPartialH = h;
+                            bestPartialMissing = missingCount;
                             bestPartialIndex = idx;
                         }
                     }
@@ -217,11 +219,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
             return writeLen;
         }
 
-        private static float Heuristic(GoapFact state, GoapFact goal)
-        {
-            uint missing = (uint)(goal & ~state);
-            return BitOperations.PopCount(missing) * 0.95f;
-        }
+        private static float Heuristic(GoapFact state, GoapFact goal) => 0f;
     }
 
     /// <summary>
@@ -809,44 +807,42 @@ namespace RustToDust.ArenaBots.Brains.Goap
                     Cost: _config.ActionCostScavenge * 1.15f);
             }
 
-            if ((worldState & GoapFact.HasVisibleEnemy) != 0)
+            if ((worldState & GoapFact.HasFiringLos) == 0)
             {
-                if ((worldState & GoapFact.HasFiringLos) == 0)
-                {
-                    ops[opCount++] = new GoapOperator(
-                        GoapActionKind.PeekForLos,
-                        RequiredTrue: GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.HasVisibleEnemy,
-                        RequiredFalse: GoapFact.HasFiringLos,
-                        AddFacts: GoapFact.HasFiringLos,
-                        RemoveFacts: GoapFact.None,
-                        Cost: _config.ActionCostFlank * 0.75f);
-                }
-
-                if ((worldState & GoapFact.HasFlankPosition) == 0)
-                {
-                    ops[opCount++] = new GoapOperator(
-                        GoapActionKind.FlankTarget,
-                        RequiredTrue: GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.HasVisibleEnemy,
-                        RequiredFalse: GoapFact.HasFlankPosition,
-                        AddFacts: GoapFact.HasFlankPosition,
-                        RemoveFacts: GoapFact.None,
-                        Cost: _config.ActionCostFlank);
-                }
-
-                GoapFact assaultPrecond = GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.ThermalReady | GoapFact.HasVisibleEnemy | GoapFact.HasFiringLos;
-                if (string.Equals(_config.StrategyId, BotStrategyId.FlankAmbush, StringComparison.Ordinal))
-                {
-                    assaultPrecond |= GoapFact.HasFlankPosition;
-                }
                 ops[opCount++] = new GoapOperator(
-                    GoapActionKind.Assault,
-                    RequiredTrue: assaultPrecond,
-                    RequiredFalse: GoapFact.None,
-                    AddFacts: GoapFact.EnemyNeutralized,
+                    GoapActionKind.PeekForLos,
+                    RequiredTrue: GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.HasVisibleEnemy,
+                    RequiredFalse: GoapFact.HasFiringLos,
+                    AddFacts: GoapFact.HasFiringLos,
                     RemoveFacts: GoapFact.None,
-                    Cost: _config.ActionCostAssault);
+                    Cost: _config.ActionCostFlank * 0.75f);
             }
-            else
+
+            if ((worldState & GoapFact.HasFlankPosition) == 0)
+            {
+                ops[opCount++] = new GoapOperator(
+                    GoapActionKind.FlankTarget,
+                    RequiredTrue: GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.HasVisibleEnemy,
+                    RequiredFalse: GoapFact.HasFlankPosition,
+                    AddFacts: GoapFact.HasFlankPosition,
+                    RemoveFacts: GoapFact.None,
+                    Cost: _config.ActionCostFlank);
+            }
+
+            GoapFact assaultPrecond = GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.ThermalReady | GoapFact.HasVisibleEnemy | GoapFact.HasFiringLos;
+            if (string.Equals(_config.StrategyId, BotStrategyId.FlankAmbush, StringComparison.Ordinal))
+            {
+                assaultPrecond |= GoapFact.HasFlankPosition;
+            }
+            ops[opCount++] = new GoapOperator(
+                GoapActionKind.Assault,
+                RequiredTrue: assaultPrecond,
+                RequiredFalse: GoapFact.None,
+                AddFacts: GoapFact.EnemyNeutralized,
+                RemoveFacts: GoapFact.None,
+                Cost: _config.ActionCostAssault);
+
+            if ((worldState & GoapFact.HasVisibleEnemy) == 0)
             {
                 if ((worldState & GoapFact.HasContactLead) != 0)
                 {
