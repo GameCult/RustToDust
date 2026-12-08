@@ -3408,7 +3408,44 @@ public partial class Smoke : Node
             int totalRebuilt = liveCity.TileRebuilds - rebuildsBefore;
             Check(totalRebuilt == 4, $"Cut 24a-2: expected all 4 dirty barrage tiles to converge over 4 frames, got {totalRebuilt}");
 
-            GD.Print($"SMOKE INFO: Cut 24a-2 verified (shelterInit={updatesAfterInit}, shelterAfterFar={updatesAfterInit}, shelterAfterNear={testPrecip.ShelterMaskUpdates}, barrageRebuilt={totalRebuilt}/4, maxDestructPerFrame={maxDestructPerFrame}, maxArtPerFrame={maxArtPerFrame})");
+            // 3. Verify an AllCollapsed close tile NEVER starves articulation rebuilds on a farther damaged tile
+            sionCity.RepairAll();
+            Vector3 starveCam = new(0f, 60f, 0f);
+            liveCity.FlushPendingTilesSync(sionState, starveCam);
+            liveCity.SynchronousStreaming = false;
+
+            // Pick tile A = (7, 7) (adjacent to origin, d2 == 0 at origin corner) and tile B = (8, 7) (also within 140m)
+            int tileATx = 7, tileATz = 7;
+            int tileBTx = 8, tileBTz = 7;
+            var idsA = sionCity.Catalog.GetBuildingIdsForTile(tileATx, tileATz);
+            var idsB = sionCity.Catalog.GetBuildingIdsForTile(tileBTx, tileBTz);
+            Check(idsA.Count > 0 && idsB.Count > 0, "Cut 24a-2: expected populated adjacent tiles (7,7) and (8,7) for starvation check");
+
+            // Place camera slightly inside tile (7,7) so tile A is strictly closer than tile B, both within 140m articulation range
+            starveCam = new Vector3(-20f, 60f, -20f);
+            // Collapse EVERY building in tile A -> tile A becomes AllCollapsed = true
+            for (int i = 0; i < idsA.Count; i++)
+            {
+                ushort bid = (ushort)idsA[i];
+                var bm = sionCity.Catalog.Buildings[bid];
+                ulong allMask = bm.ZoneCount >= 64 ? ulong.MaxValue : ((1UL << bm.ZoneCount) - 1UL);
+                sionCity.ApplyFractureState(bid, allMask, allMask);
+            }
+            // Partially damage 1 building in tile B (NOT AllCollapsed)
+            ushort partialBid = (ushort)idsB[0];
+            sionCity.ApplyFractureState(partialBid, 1UL, 1UL);
+
+            int starveArtRebuilds = 0;
+            for (int f = 0; f < 5; f++)
+            {
+                liveCity.Sync(sionState, starveCam);
+                starveArtRebuilds += liveCity.LastFrameArticulationRebuilds;
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+            Check(starveArtRebuilds >= 1,
+                $"Cut 24a-2: AllCollapsed close tile (7,7) starved articulation rebuild on farther damaged tile (8,7) (artRebuilds={starveArtRebuilds})");
+
+            GD.Print($"SMOKE INFO: Cut 24a-2 verified (shelterInit={updatesAfterInit}, shelterAfterFar={updatesAfterInit}, shelterAfterNear={testPrecip.ShelterMaskUpdates}, barrageRebuilt={totalRebuilt}/4, maxDestructPerFrame={maxDestructPerFrame}, maxArtPerFrame={maxArtPerFrame}, starveArtRebuilds={starveArtRebuilds})");
         }
         finally
         {

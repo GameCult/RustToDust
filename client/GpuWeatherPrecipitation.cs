@@ -16,6 +16,8 @@ public partial class GpuWeatherPrecipitation : Node3D
     public const int ShelterGridRes = 32;
     public const float ShelterCellSpacingMeters = 2.25f;
     public const float ShelterGridExtentMeters = ShelterGridRes * ShelterCellSpacingMeters; // 72.0 m
+    public const float ShelterLocalOverhangMarginMeters = 88.0f; // covers max Sion building overhang (79.18 m) + safety margin
+    public const float ShelterLocalCheckRadiusMeters = ShelterGridExtentMeters * 0.5f + ShelterLocalOverhangMarginMeters; // 124.0 m
     public const float NoRoofSentinelY = -10_000f;
 
     private static readonly Vector3 PrecipBoxSize = new(64f, 32f, 64f);
@@ -194,8 +196,7 @@ public partial class GpuWeatherPrecipitation : Node3D
         {
             if (sionCity is not null)
             {
-                const float localCheckRadius = ShelterGridExtentMeters * 0.5f + 32f;
-                localCityChanged = sionCity.HasLocalRoofChangeSince(boxXZ.X, boxXZ.Y, localCheckRadius, _lastCityTileVers);
+                localCityChanged = sionCity.HasLocalRoofChangeSince(boxXZ.X, boxXZ.Y, ShelterLocalCheckRadiusMeters, _lastCityTileVers);
             }
             else
             {

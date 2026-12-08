@@ -1387,14 +1387,10 @@ namespace RustToDust.Ymir
                     dst[count++] = (c.X, c.Z);
                 }
             }
-            if (count > 0)
-            {
-                return count;
-            }
             for (int i = 0; i < state.Contenders.Count && count < dst.Length; i++)
             {
                 var c = state.Contenders[i];
-                if (c.IsGroundedActive)
+                if (!c.IsHuman && c.IsGroundedActive)
                 {
                     dst[count++] = (c.X, c.Z);
                 }

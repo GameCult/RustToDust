@@ -3049,6 +3049,12 @@ public partial class Main : Node3D
             steadyMs += fm;
             steadyFrameMs.Add(fm);
         }
+        int steadyPhysCount = Math.Max(0, _perfPhysicsStepMs.Count - 10);
+        var steadyPhysMs = new List<double>(steadyPhysCount);
+        for (int i = 10; i < _perfPhysicsStepMs.Count; i++)
+        {
+            steadyPhysMs.Add(_perfPhysicsStepMs[i]);
+        }
         double steadyAvgMs = steadyCount > 0 ? steadyMs / steadyCount : 0;
         double steadyFps = steadyAvgMs > 0 ? 1000.0 / steadyAvgMs : 0;
         static double P50(List<double> v) => Percentile(v, 0.50);
@@ -3060,7 +3066,11 @@ public partial class Main : Node3D
         {
             GD.Print($"frameMs(steady 10..{_perfFrameMs.Count - 1}): avg={steadyAvgMs:F2} p50={P50(steadyFrameMs):F2} p95={P95(steadyFrameMs):F2} p99={P99(steadyFrameMs):F2} max={MaxVal(steadyFrameMs):F2}");
         }
-        GD.Print($"physicsStepMs/frame: avg={Avg(_perfPhysicsStepMs):F2} p95={P95(_perfPhysicsStepMs):F2} p99={P99(_perfPhysicsStepMs):F2} max={MaxVal(_perfPhysicsStepMs):F2}");
+        GD.Print($"physicsStepMs/frame(cold 0..{_perfPhysicsStepMs.Count - 1}): avg={Avg(_perfPhysicsStepMs):F2} p95={P95(_perfPhysicsStepMs):F2} p99={P99(_perfPhysicsStepMs):F2} max={MaxVal(_perfPhysicsStepMs):F2}");
+        if (steadyPhysMs.Count > 0)
+        {
+            GD.Print($"physicsStepMs/frame(steady 10..{_perfPhysicsStepMs.Count - 1}): avg={Avg(steadyPhysMs):F2} p50={P50(steadyPhysMs):F2} p95={P95(steadyPhysMs):F2} p99={P99(steadyPhysMs):F2} max={MaxVal(steadyPhysMs):F2}");
+        }
         GD.Print($"terrainSyncMs/frame: avg={Avg(_perfTerrainSyncMs):F2} p95={P95(_perfTerrainSyncMs):F2} dirtyRebakesTotal={rebakeTotal} dirtyRebakesAvg={rebakeAvg:F2}");
         GD.Print($"arenaSyncMs/frame: avg={Avg(_perfArenaSyncMs):F2} p95={P95(_perfArenaSyncMs):F2}");
         GD.Print($"hudMs/frame: avg={Avg(_perfHudMs):F2} p95={P95(_perfHudMs):F2}");

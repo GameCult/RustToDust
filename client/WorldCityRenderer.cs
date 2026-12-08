@@ -480,6 +480,7 @@ public partial class WorldCityRenderer : Node3D
                     }
                 }
                 if (allowArtRebuild && artDist > 1f && d2 <= artSq && curRenderVer > 0 &&
+                    !t.AllCollapsed && t.RcgaMesh.GetSurfaceCount() > 0 &&
                     (!t.HasArticulationBuilt || t.ArticulationRenderVer != curRenderVer || t.ArticulationQualityTier != _qualityTier))
                 {
                     bool artRearCulled = false;
@@ -661,6 +662,13 @@ public partial class WorldCityRenderer : Node3D
                     {
                         t.ArticulationInstance.Visible = false;
                     }
+                    if (t.ArticulationMesh is not null && t.ArticulationMesh.GetSurfaceCount() > 0)
+                    {
+                        t.ArticulationMesh.ClearSurfaces();
+                    }
+                    t.HasArticulationBuilt = true;
+                    t.ArticulationRenderVer = curRenderVer;
+                    t.ArticulationQualityTier = _qualityTier;
                     continue;
                 }
 

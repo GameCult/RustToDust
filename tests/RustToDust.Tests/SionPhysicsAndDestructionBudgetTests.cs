@@ -419,5 +419,116 @@ namespace RustToDust.Tests
                 }
             }
         }
+
+        [Fact]
+        public async Task WarmIntactCollisionAsync_ConcurrentDisposeStress_ZeroObjectDisposedOrUnobservedExceptions()
+        {
+            SionMapData sion = SionMapLoader.Load();
+            SionCityCatalog catalog = Assert.IsType<SionCityCatalog>(sion.CityCatalog);
+            SionStreetCatalog streets = sion.Streets;
+
+            int unobservedCount = 0;
+            EventHandler<UnobservedTaskExceptionEventArgs> handler = (_, e) =>
+            {
+                Interlocked.Increment(ref unobservedCount);
+                e.SetObserved();
+            };
+            TaskScheduler.UnobservedTaskException += handler;
+            try
+            {
+                for (int iter = 0; iter < 150; iter++)
+                {
+                    var sync = new Box3DPhysicsTileSync();
+                    using var gate = new ManualResetEventSlim(false);
+                    Exception? warmEx = null;
+                    Exception? disposeEx = null;
+
+                    Task warmCaller = Task.Run(async () =>
+                    {
+                        gate.Wait();
+                        try
+                        {
+                            await sync.WarmIntactCollisionAsync(catalog, streets, 0f, 0f, maxWorkers: 2);
+                        }
+                        catch (Exception ex)
+                        {
+                            warmEx = ex;
+                        }
+                    });
+
+                    Task disposer = Task.Run(() =>
+                    {
+                        gate.Wait();
+                        if ((iter & 1) == 1)
+                        {
+                            Thread.SpinWait((iter % 7) * 64);
+                        }
+                        try
+                        {
+                            sync.Dispose();
+                        }
+                        catch (Exception ex)
+                        {
+                            disposeEx = ex;
+                        }
+                    });
+
+                    gate.Set();
+                    await Task.WhenAll(warmCaller, disposer);
+
+                    Assert.Null(warmEx);
+                    Assert.Null(disposeEx);
+                    Assert.Equal(0, sync.PredecodedBuildingCacheCount);
+                    Assert.Equal(0, sync.PredecodedStreetCacheCount);
+
+                    // Post-dispose call must return immediately without throwing or populating caches
+                    await sync.WarmIntactCollisionAsync(catalog, streets, 0f, 0f, maxWorkers: 2);
+                    Assert.Equal(0, sync.PredecodedBuildingCacheCount);
+                    Assert.Equal(0, sync.PredecodedStreetCacheCount);
+                }
+
+                // Also verify work.Count == 0 path cleans up CTS without leaking or throwing
+                using (var steadySync = new Box3DPhysicsTileSync())
+                {
+                    await steadySync.WarmIntactCollisionAsync(catalog, streets, 0f, 0f, maxWorkers: 2);
+                    await steadySync.WarmIntactCollisionAsync(catalog, streets, 0f, 0f, maxWorkers: 2);
+                    Assert.True(steadySync.PredecodedBuildingCacheCount > 100);
+                }
+
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+                Assert.Equal(0, Volatile.Read(ref unobservedCount));
+            }
+            finally
+            {
+                TaskScheduler.UnobservedTaskException -= handler;
+            }
+        }
+
+        [Fact]
+        public void HasLocalRoofChangeSince_CoversMaxOverhangingBuildingBldg832()
+        {
+            SionMapData sion = SionMapLoader.Load();
+            SionCityCatalog catalog = Assert.IsType<SionCityCatalog>(sion.CityCatalog);
+            var state = new SionCityDestructionState(catalog);
+
+            // bldg=832 is owned by tile (2,9) and overhangs west into tile (1,9) across X=-1152m (sample (-1228.9, 348.3))
+            var bldg = catalog.Buildings[832];
+            Assert.Equal(2, bldg.Tx);
+            Assert.Equal(9, bldg.Tz);
+
+            int[] prevOldRadius = new int[SionCityCatalog.TileCount];
+            int[] prevNewRadius = new int[SionCityCatalog.TileCount];
+            state.TileRenderVersions.AsSpan().CopyTo(prevOldRadius);
+            state.TileRenderVersions.AsSpan().CopyTo(prevNewRadius);
+
+            Assert.True(state.ApplyFractureState(bldg.BuildingId, 1UL, 1UL));
+
+            // Prove old 68m radius (36m + 32m) missed this 79.18m overhang while 124m (36m + 88m) catches it!
+            Assert.False(state.HasLocalRoofChangeSince(-1228.9f, 348.3f, 68f, prevOldRadius));
+            Assert.True(state.HasLocalRoofChangeSince(-1228.9f, 348.3f, 124f, prevNewRadius));
+            Assert.False(state.HasLocalRoofChangeSince(-1228.9f, 348.3f, 124f, prevNewRadius));
+        }
     }
 }

@@ -31,6 +31,7 @@ namespace RustToDust.Ymir
         private long _predecodedCacheBytes;
         private CancellationTokenSource? _warmCts;
         private Task? _warmTask;
+        private bool _disposed;
 
         private ulong _lastEvictionStepCount = ulong.MaxValue;
         private readonly Box3DSoaBodyHandle[] _residentHandles = new Box3DSoaBodyHandle[MaxTiles];
@@ -118,7 +119,15 @@ namespace RustToDust.Ymir
             float focusZ,
             int maxWorkers = 2)
         {
-            _ = WarmIntactCollisionAsync(city, streets, focusX, focusZ, CancellationToken.None, maxWorkers);
+            Task task = WarmIntactCollisionAsync(city, streets, focusX, focusZ, CancellationToken.None, maxWorkers);
+            if (!task.IsCompletedSuccessfully)
+            {
+                _ = task.ContinueWith(
+                    static t => _ = t.Exception,
+                    CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+            }
         }
 
         public Task WarmIntactCollisionAsync(
@@ -129,14 +138,21 @@ namespace RustToDust.Ymir
             CancellationToken cancellationToken = default,
             int maxWorkers = 2)
         {
-            if (city is null && (streets is null || streets.PopulatedTileCount == 0))
+            if ((city is null && (streets is null || streets.PopulatedTileCount == 0)) ||
+                cancellationToken.IsCancellationRequested ||
+                Volatile.Read(ref _disposed))
             {
                 return Task.CompletedTask;
             }
 
             CancellationTokenSource cts;
+            CancellationToken ct;
             lock (_warmLock)
             {
+                if (_disposed)
+                {
+                    return Task.CompletedTask;
+                }
                 CancelBackgroundWarmLocked();
 
                 bool clearedAny = false;
@@ -169,6 +185,7 @@ namespace RustToDust.Ymir
                 cts = cancellationToken.CanBeCanceled
                     ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
                     : new CancellationTokenSource();
+                ct = cts.Token;
                 _warmCts = cts;
             }
 
@@ -218,8 +235,15 @@ namespace RustToDust.Ymir
                 }
             }
 
-            if (work.Count == 0)
+            if (work.Count == 0 || ct.IsCancellationRequested || Volatile.Read(ref _disposed))
             {
+                lock (_warmLock)
+                {
+                    if (ReferenceEquals(_warmCts, cts))
+                    {
+                        CancelBackgroundWarmLocked();
+                    }
+                }
                 return Task.CompletedTask;
             }
 
@@ -234,7 +258,6 @@ namespace RustToDust.Ymir
 
             int workerCount = Math.Clamp(maxWorkers, 1, Math.Min(2, work.Count));
             int cursor = -1;
-            CancellationToken ct = cts.Token;
             var tasks = new Task[workerCount];
             for (int w = 0; w < workerCount; w++)
             {
@@ -242,7 +265,9 @@ namespace RustToDust.Ymir
                 {
                     var localVerts = new List<Vector3>(4096);
                     var localIndices = new List<int>(8192);
-                    while (!ct.IsCancellationRequested && Volatile.Read(ref _predecodedCacheBytes) < MaxPredecodedCacheBytes)
+                    while (!ct.IsCancellationRequested &&
+                           !Volatile.Read(ref _disposed) &&
+                           Volatile.Read(ref _predecodedCacheBytes) < MaxPredecodedCacheBytes)
                     {
                         int wi = Interlocked.Increment(ref cursor);
                         if (wi >= work.Count)
@@ -261,7 +286,9 @@ namespace RustToDust.Ymir
                                     localVerts,
                                     localIndices,
                                     destructionState: null);
-                                if (!ct.IsCancellationRequested && ReferenceEquals(Volatile.Read(ref _predecodedBuildingCatalog), city))
+                                if (!ct.IsCancellationRequested &&
+                                    !Volatile.Read(ref _disposed) &&
+                                    ReferenceEquals(Volatile.Read(ref _predecodedBuildingCatalog), city))
                                 {
                                     var verts = localVerts.Count > 0 ? localVerts.ToArray() : Array.Empty<Vector3>();
                                     var indices = localIndices.Count > 0 ? localIndices.ToArray() : Array.Empty<int>();
@@ -274,7 +301,9 @@ namespace RustToDust.Ymir
                             else if (item.IsStreet && streets is not null)
                             {
                                 bool ok = streets.BuildTileCollisionMesh(item.Tx, item.Tz, localVerts, localIndices);
-                                if (!ct.IsCancellationRequested && ReferenceEquals(Volatile.Read(ref _predecodedStreetCatalog), streets))
+                                if (!ct.IsCancellationRequested &&
+                                    !Volatile.Read(ref _disposed) &&
+                                    ReferenceEquals(Volatile.Read(ref _predecodedStreetCatalog), streets))
                                 {
                                     var verts = ok && localVerts.Count > 0 ? localVerts.ToArray() : Array.Empty<Vector3>();
                                     var indices = ok && localIndices.Count > 0 ? localIndices.ToArray() : Array.Empty<int>();
@@ -300,7 +329,7 @@ namespace RustToDust.Ymir
             var combined = Task.WhenAll(tasks);
             lock (_warmLock)
             {
-                if (ReferenceEquals(_warmCts, cts))
+                if (!_disposed && ReferenceEquals(_warmCts, cts))
                 {
                     _warmTask = combined;
                 }
@@ -321,12 +350,17 @@ namespace RustToDust.Ymir
             lock (_warmLock)
             {
                 CancelBackgroundWarmLocked();
-                _predecodedBuildings.Clear();
-                _predecodedStreets.Clear();
-                Volatile.Write(ref _predecodedBuildingCatalog, null);
-                Volatile.Write(ref _predecodedStreetCatalog, null);
-                Interlocked.Exchange(ref _predecodedCacheBytes, 0L);
+                ClearPredecodedCacheLocked();
             }
+        }
+
+        private void ClearPredecodedCacheLocked()
+        {
+            _predecodedBuildings.Clear();
+            _predecodedStreets.Clear();
+            Volatile.Write(ref _predecodedBuildingCatalog, null);
+            Volatile.Write(ref _predecodedStreetCatalog, null);
+            Interlocked.Exchange(ref _predecodedCacheBytes, 0L);
         }
 
         private void CancelBackgroundWarmLocked()
@@ -348,7 +382,32 @@ namespace RustToDust.Ymir
 
         public void Dispose()
         {
-            CancelBackgroundWarm();
+            Task? inFlight;
+            lock (_warmLock)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+                Volatile.Write(ref _disposed, true);
+                inFlight = _warmTask;
+                CancelBackgroundWarmLocked();
+                ClearPredecodedCacheLocked();
+            }
+            if (inFlight is not null && !inFlight.IsCompleted)
+            {
+                try
+                {
+                    inFlight.Wait(250);
+                }
+                catch
+                {
+                }
+            }
+            lock (_warmLock)
+            {
+                ClearPredecodedCacheLocked();
+            }
         }
 
         public bool TryGetResidentHandle(int tx, int tz, int tileGridCount, out Box3DSoaBodyHandle handle)
