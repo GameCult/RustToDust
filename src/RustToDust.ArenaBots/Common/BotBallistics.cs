@@ -30,8 +30,7 @@ namespace RustToDust.ArenaBots.Common
                     continue;
                 }
 
-                byte slotMask = m.FireGroupMask != 0 ? m.FireGroupMask : WeaponGroupRules.DefaultGroupMask;
-                if ((slotMask & allowedGroupMask) == 0)
+                if (m.FireGroupMask == 0 || (m.FireGroupMask & allowedGroupMask) == 0)
                 {
                     continue;
                 }
@@ -81,30 +80,42 @@ namespace RustToDust.ArenaBots.Common
                 return targetAimPos;
             }
 
-            if (root.Motion is OrdnanceMotion.Ballistic or OrdnanceMotion.RocketBoosted or OrdnanceMotion.HomingMissile)
+            if (root.Motion == OrdnanceMotion.Ballistic)
             {
-                float effSpeed;
-                if (root.Motion == OrdnanceMotion.Ballistic)
+                float speed = MathF.Max(10f, root.InitialSpeed);
+                float g = root.LaunchPitchBiasDeg < 0.5f && root.GravityScale > 0f
+                    ? 20f * root.GravityScale
+                    : 0f;
+
+                float t = SolveFlightTime(shooterEye, targetAimPos, targetVel, speed, maxTime: 1.8f);
+                Vector3 leadTarget = targetAimPos + targetVel * MathF.Min(t, 1.4f);
+
+                for (int iter = 0; iter < 2; iter++)
                 {
-                    effSpeed = MathF.Max(10f, root.InitialSpeed);
+                    float dx = leadTarget.X - shooterEye.X;
+                    float dz = leadTarget.Z - shooterEye.Z;
+                    float horizDist = MathF.Sqrt(dx * dx + dz * dz);
+                    float aimDy = (leadTarget.Y + 0.5f * g * t * t) - shooterEye.Y;
+                    float aimLen = MathF.Sqrt(horizDist * horizDist + aimDy * aimDy);
+                    float vHoriz = aimLen > 1e-3f ? speed * (horizDist / aimLen) : speed;
+                    t = Math.Clamp(horizDist / MathF.Max(1f, vHoriz), 0f, 1.8f);
+                    leadTarget = targetAimPos + targetVel * MathF.Min(t, 1.4f);
                 }
-                else
-                {
-                    effSpeed = root.BurnTime > 0f && root.MaxSpeed > root.InitialSpeed
-                        ? 0.5f * (root.InitialSpeed + root.MaxSpeed)
-                        : MathF.Max(10f, root.MaxSpeed > 0f ? root.MaxSpeed : root.InitialSpeed);
-                }
+
+                Vector3 intercept = leadTarget;
+                intercept.Y += 0.5f * g * t * t;
+                return intercept;
+            }
+
+            if (root.Motion is OrdnanceMotion.RocketBoosted or OrdnanceMotion.HomingMissile)
+            {
+                float effSpeed = root.BurnTime > 0f && root.MaxSpeed > root.InitialSpeed
+                    ? 0.5f * (root.InitialSpeed + root.MaxSpeed)
+                    : MathF.Max(10f, root.MaxSpeed > 0f ? root.MaxSpeed : root.InitialSpeed);
 
                 float t = SolveFlightTime(shooterEye, targetAimPos, targetVel, effSpeed, maxTime: 1.4f);
                 float leadScale = t > 0.7f ? 1f / (1f + 0.5f * (t - 0.7f)) : 1f;
-                Vector3 intercept = targetAimPos + targetVel * (t * leadScale);
-
-                if (root.Motion == OrdnanceMotion.Ballistic && root.LaunchPitchBiasDeg < 0.5f && root.GravityScale > 0f)
-                {
-                    intercept.Y += 0.5f * (20f * root.GravityScale) * t * t;
-                }
-
-                return intercept;
+                return targetAimPos + targetVel * (t * leadScale);
             }
 
             return targetAimPos;
@@ -212,8 +223,7 @@ namespace RustToDust.ArenaBots.Common
                     continue;
                 }
 
-                byte slotMask = m.FireGroupMask != 0 ? m.FireGroupMask : WeaponGroupRules.DefaultGroupMask;
-                if ((slotMask & allowedGroupMask) == 0)
+                if (m.FireGroupMask == 0 || (m.FireGroupMask & allowedGroupMask) == 0)
                 {
                     continue;
                 }

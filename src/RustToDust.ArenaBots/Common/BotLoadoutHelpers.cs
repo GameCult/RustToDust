@@ -63,8 +63,7 @@ namespace RustToDust.ArenaBots.Common
                         continue;
                     }
 
-                    byte slotMask = slot.FireGroupMask != 0 ? slot.FireGroupMask : WeaponGroupRules.DefaultGroupMask;
-                    if ((slotMask & gBit) == 0)
+                    if (slot.FireGroupMask == 0 || (slot.FireGroupMask & gBit) == 0)
                     {
                         continue;
                     }

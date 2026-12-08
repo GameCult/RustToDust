@@ -280,8 +280,8 @@ namespace RustToDust.ArenaBots.Brains.Utility
                     break;
 
                 case UtilityAction.DodgeOrdnance:
-                    goalX = selfX + ordThreat.EscapeX * 36f;
-                    goalZ = selfZ + ordThreat.EscapeZ * 36f;
+                    goalX = selfX + ordThreat.EscapeX * 18f;
+                    goalZ = selfZ + ordThreat.EscapeZ * 18f;
                     break;
 
                 case UtilityAction.CoverVent:

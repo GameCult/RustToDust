@@ -209,15 +209,18 @@ namespace RustToDust.ArenaBots.Common
         {
             bestX = 0f;
             bestZ = 0f;
-            ReadOnlySpan<float> probeDists = stackalloc float[] { 20f, 11f };
+            Vector3 eyePos = new(selfX, MatchRules.GetObserverEyeY(obs.Self.Position.Y, obs.Self.Chassis), selfZ);
+            ReadOnlySpan<float> probeDists = stackalloc float[] { 18f, 11f };
 
             for (int d = 0; d < probeDists.Length; d++)
             {
                 float dist = probeDists[d];
                 for (int i = 0; i < candX.Length; i++)
                 {
-                    float px = selfX + candX[i] * dist;
-                    float pz = selfZ + candZ[i] * dist;
+                    float dirX = candX[i];
+                    float dirZ = candZ[i];
+                    float px = selfX + dirX * dist;
+                    float pz = selfZ + dirZ * dist;
 
                     float rdx = px - obs.Match.SafeRingCenterX;
                     float rdz = pz - obs.Match.SafeRingCenterZ;
@@ -225,17 +228,13 @@ namespace RustToDust.ArenaBots.Common
                     {
                         continue;
                     }
-                    if (obs.World.IsPointBlocked(px, pz, pad))
-                    {
-                        continue;
-                    }
-                    if (obs.World.SampleTerrainNormal(px, pz).Ny < 0.72f)
+                    if (!HasEscapeClearance(in obs, selfX, selfZ, eyePos, dirX, dirZ, dist, pad, minNy: 0.72f))
                     {
                         continue;
                     }
 
-                    bestX = candX[i];
-                    bestZ = candZ[i];
+                    bestX = dirX;
+                    bestZ = dirZ;
                     return true;
                 }
             }
@@ -243,21 +242,63 @@ namespace RustToDust.ArenaBots.Common
             // Fallback near ring edge: pick any unblocked bearing moving inward toward SafeRingCenter
             float toCenterX = obs.Match.SafeRingCenterX - selfX;
             float toCenterZ = obs.Match.SafeRingCenterZ - selfZ;
+            float toCenterLen = MathF.Sqrt(toCenterX * toCenterX + toCenterZ * toCenterZ);
+            float toCenterUnitX = toCenterLen > 1e-3f ? toCenterX / toCenterLen : 0f;
+            float toCenterUnitZ = toCenterLen > 1e-3f ? toCenterZ / toCenterLen : 0f;
+
             for (int i = 0; i < candX.Length; i++)
             {
-                float px = selfX + candX[i] * 12f;
-                float pz = selfZ + candZ[i] * 12f;
-                if (!obs.World.IsPointBlocked(px, pz, pad) &&
-                    obs.World.SampleTerrainNormal(px, pz).Ny >= 0.68f &&
-                    (candX[i] * toCenterX + candZ[i] * toCenterZ) >= -0.25f)
+                float dirX = candX[i];
+                float dirZ = candZ[i];
+                if ((dirX * toCenterUnitX + dirZ * toCenterUnitZ) < -0.25f)
                 {
-                    bestX = candX[i];
-                    bestZ = candZ[i];
+                    continue;
+                }
+                if (HasEscapeClearance(in obs, selfX, selfZ, eyePos, dirX, dirZ, 12f, pad, minNy: 0.68f))
+                {
+                    bestX = dirX;
+                    bestZ = dirZ;
                     return true;
                 }
             }
 
             return false;
+        }
+
+        private static bool HasEscapeClearance(
+            in BotObservation obs,
+            float selfX,
+            float selfZ,
+            Vector3 eyePos,
+            float dirX,
+            float dirZ,
+            float dist,
+            float pad,
+            float minNy)
+        {
+            ReadOnlySpan<float> steps = dist > 12f
+                ? stackalloc float[] { 6f, 12f, dist }
+                : stackalloc float[] { 6f, dist };
+
+            for (int s = 0; s < steps.Length; s++)
+            {
+                float r = steps[s];
+                float px = selfX + dirX * r;
+                float pz = selfZ + dirZ * r;
+                if (obs.World.IsPointBlocked(px, pz, pad) ||
+                    obs.World.SampleTerrainNormal(px, pz).Ny < minNy)
+                {
+                    return false;
+                }
+            }
+
+            Vector3 rayDir = Vector3.Normalize(new Vector3(dirX, 0.14f, dirZ));
+            if (obs.World.RaycastStatic(eyePos, rayDir, dist, out _))
+            {
+                return false;
+            }
+
+            return true;
         }
 
         private static void AddRotatedCandidate(float dx, float dz, float angleRad, Span<float> candX, Span<float> candZ, ref int count)
@@ -660,6 +701,7 @@ namespace RustToDust.ArenaBots.Common
                 return false;
             }
 
+            float segLen = MathF.Sqrt(segLenSq);
             float clearanceSq = clearanceM * clearanceM;
             for (int i = 0; i < obs.Allies.Length; i++)
             {
@@ -671,7 +713,8 @@ namespace RustToDust.ArenaBots.Common
 
                 Vector3 allyCenter = new(ally.Position.X, ally.Position.Y + 1.4f, ally.Position.Z);
                 float t = Vector3.Dot(allyCenter - eyePos, seg) / segLenSq;
-                if (t <= 0.02f || t >= 0.98f)
+                float along = t * segLen;
+                if (along < 0.5f || along > segLen - 1.0f)
                 {
                     continue;
                 }

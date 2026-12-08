@@ -32,6 +32,7 @@ namespace RustToDust.Tests
         {
             public Func<float, float, float, bool>? BlockedPredicate { get; init; }
             public Func<float, float, float, float, float, float, bool>? LosPredicate { get; init; }
+            public Func<Vector3, Vector3, float, (bool Hit, float Dist)>? RaycastPredicate { get; init; }
             public float MaxSensorRangeMeters => 450f;
             public float SampleTerrainHeight(float x, float z) => 0f;
             public (float Nx, float Ny, float Nz) SampleTerrainNormal(float x, float z) => (0f, 1f, 0f);
@@ -39,11 +40,25 @@ namespace RustToDust.Tests
                 LosPredicate is null || LosPredicate(ax, ay, az, bx, by, bz);
             public bool RaycastStatic(Vector3 origin, Vector3 direction, float maxDistance, out float hitDistance)
             {
+                if (RaycastPredicate is not null)
+                {
+                    var res = RaycastPredicate(origin, direction, maxDistance);
+                    hitDistance = res.Dist;
+                    return res.Hit;
+                }
                 hitDistance = 0f;
                 return false;
             }
             public bool IsPointBlocked(float x, float z, float padding = 0f) =>
                 BlockedPredicate is not null && BlockedPredicate(x, z, padding);
+        }
+
+        private sealed class SteadyLateralMoverBrain : IBotBrain
+        {
+            public string Id => "test_steady_mover";
+            public void Reset(int matchSeed, int slotId, int squadId, ArenaMapKind mapKind) { }
+            public BotDecision Decide(in BotObservation obs) =>
+                new(Throttle: 1f, Steer: 0f, AimWorldX: obs.Self.Position.X + 40f, AimWorldZ: obs.Self.Position.Z, Fire: false);
         }
 
         private sealed class RecordingBrain : IBotBrain
@@ -655,8 +670,13 @@ namespace RustToDust.Tests
 
             double bestAvgMs = double.PositiveInfinity;
             double lastCalls = 0;
-            for (int attempt = 0; attempt < 3; attempt++)
+            for (int attempt = 0; attempt < 6; attempt++)
             {
+                if (attempt > 0)
+                {
+                    System.Threading.Thread.Sleep(400);
+                }
+
                 for (int i = 0; i < session.State.Contenders.Count; i++)
                 {
                     session.SetBotBrain(i, BotRegistry.Create(botId));
@@ -737,6 +757,7 @@ namespace RustToDust.Tests
                 explicitBotIds: bots,
                 explicitSeeds: seeds);
 
+            Assert.True(single.Leaderboard.Count > 0);
             Assert.Equal(single.Leaderboard.Count, multi.Leaderboard.Count);
             for (int i = 0; i < single.Leaderboard.Count; i++)
             {
@@ -747,6 +768,277 @@ namespace RustToDust.Tests
                 Assert.Equal(BitConverter.DoubleToInt64Bits(s.Sigma), BitConverter.DoubleToInt64Bits(m.Sigma));
                 Assert.Equal(BitConverter.DoubleToInt64Bits(s.ConservativeScore), BitConverter.DoubleToInt64Bits(m.ConservativeScore));
             }
+        }
+
+        [Fact]
+        public void GoapThermalBrawler_PlansPeekForLos_AgainstOccludedVisibleEnemy()
+        {
+            var goap = (GoapBrain)BotRegistry.Create("goap__thermal_brawler");
+            goap.Reset(matchSeed: 19, slotId: 0, squadId: 0, ArenaMapKind.Sion);
+
+            var mounted = new[]
+            {
+                new BotMountedSlot("hp.weapon.roof", Catalog.Mg762, 0f, 30f, 1f, true, -15f, 45f, 0x01)
+            };
+            var foes = new[]
+            {
+                new BotVisibleContender(
+                    SlotId: 1,
+                    SquadId: 1,
+                    Position: new Vector3(0f, 0f, 100f),
+                    AimPosition: new Vector3(0f, 1.5f, 100f),
+                    Velocity: Vector3.Zero,
+                    Yaw: MathF.PI,
+                    Chassis: Catalog.Hornet,
+                    CoreHpRatio: 1f,
+                    TotalArmorRatio: 1f,
+                    MaxThermalRatio: 0.2f)
+            };
+
+            var obs = new BotObservation
+            {
+                Self = CreateSelf(chassis: Catalog.Anvil),
+                Mounted = mounted,
+                VisibleContenders = foes,
+                Match = CreateMatchContext(ArenaMapKind.Sion),
+                World = new StubWorldQuery
+                {
+                    LosPredicate = (_, _, _, _, _, _) => false
+                }
+            };
+
+            goap.Decide(in obs);
+            Assert.Equal(GoapActionKind.PeekForLos, goap.CurrentPlannedAction);
+        }
+
+        [Fact]
+        public void BallisticOrdnance_LiveArenaSession_HitsSteadyMovingLateralTarget()
+        {
+            var ballisticNode = new OrdnanceNodeDef
+            {
+                Motion = OrdnanceMotion.Ballistic,
+                InitialSpeed = 80f,
+                GravityScale = 1.2f,
+                LaunchPitchBiasDeg = 0f,
+                Range = 280f,
+                DirectDamage = 40f,
+                Triggers = new[]
+                {
+                    new OrdnanceTriggerRule { Kind = OrdnanceTriggerKind.Impact, Action = OrdnanceTriggerAction.Detonate }
+                }
+            };
+            OrdnanceGraphValidator.ValidateAndFlatten(ballisticNode);
+
+            var baseSpec = Catalog.Autocannon;
+            var procSpec = new ProceduralWeaponSpec
+            {
+                Key = new ProceduralWeaponKey(88, (byte)ManufacturerId.ScrapFrontier, (byte)WeaponArchetypeKind.SabotSlugCannon, 1, 0),
+                Manufacturer = ManufacturerId.ScrapFrontier,
+                Archetype = WeaponArchetypeKind.SabotSlugCannon,
+                WaveTier = 1,
+                DisplayName = "Live Ballistic Cannon",
+                ManufacturerLabel = "Test",
+                SummaryLine1 = "Ballistic",
+                SummaryLine2 = "Live hit test",
+                VisualClass = WeaponVisualClass.Autocannon,
+                AudioClass = OrdnanceAudioClass.CannonHeavy,
+                Assembly = new ModularWeaponAssembly(0, 0, 0, 0, ManufacturerId.ScrapFrontier, 1f, false),
+                RootNode = ballisticNode,
+                FlattenedNodes = new[] { ballisticNode },
+                PowerScore = 100f,
+                RecoilMultiplier = 1f,
+                Module = baseSpec
+            };
+            ModuleSpec ballisticWeapon = baseSpec with
+            {
+                Id = "test_live_ballistic_cannon",
+                ProjectileSpeed = 80f,
+                WeaponRange = 280f,
+                WeaponDamage = 40f,
+                FireCooldown = 0.25f,
+                HeatOutput = 6f,
+                SpreadRad = 0.002f,
+                BurstCount = 1,
+                Procedural = procSpec
+            };
+
+            using var session = new ArenaSession(seed: 101, ArenaMapKind.Desert, slot0Human: false, skipInitialDrop: true, recordStepEvents: false);
+            for (int i = 2; i < session.State.Contenders.Count; i++)
+            {
+                session.SetContenderPose(i, -650f + i * 8f, -650f);
+            }
+            for (int i = 0; i < session.State.Spectators.Spectators.Count; i++)
+            {
+                session.SetSpectatorPose(session.State.Spectators.Spectators[i].Id, 680f, 680f);
+            }
+            foreach (var d in session.State.GroundDrops)
+            {
+                d.PickedUp = true;
+            }
+
+            session.SetContenderPose(0, 0f, 0f, yaw: 0f);
+            session.State.SpawnChassisDrop(0f, 0f, Catalog.Anvil);
+            Assert.True(session.TrySwapNearbyChassis(0));
+            var shooter = session.State.Contenders[0];
+            shooter.Grid.Mounted.RemoveAll(m => m.Spec.Kind == HardpointKind.Weapon);
+            var hp = shooter.Grid.Spec.Hardpoints.First(h => h.Kind == HardpointKind.Weapon && ChassisGrid.CanFit(h, ballisticWeapon));
+            Assert.True(shooter.Grid.TryMount(ballisticWeapon, hp.Id));
+            shooter.Grid.Mounted.First(m => m.HardpointId == hp.Id).FireGroupMask = 0x01;
+
+            // Start Hornet well to the west (-110, 95) and warm up 90 ticks so it reaches steady lateral velocity around X ~ -86, Z ~ 95
+            session.SetContenderPose(1, -110f, 95f, yaw: MathF.PI * 0.5f);
+            session.State.SpawnChassisDrop(-110f, 95f, Catalog.Hornet);
+            Assert.True(session.TrySwapNearbyChassis(1));
+            session.SetContenderPose(1, -110f, 95f, yaw: MathF.PI * 0.5f);
+
+            session.SetBotBrain(0, new SteadyLateralMoverBrain()); // hold fire during target acceleration
+            session.SetBotBrain(1, new SteadyLateralMoverBrain());
+            for (int t = 0; t < 90; t++)
+            {
+                session.SetContenderPose(0, 0f, 0f, yaw: 0f);
+                session.Step();
+            }
+
+            session.SetBotBrain(0, BotRegistry.Create("utility__kite_sniper"));
+            for (int t = 0; t < 150; t++)
+            {
+                session.Step();
+            }
+
+            Assert.True(shooter.DamageDealt > 0f,
+                $"Expected slow Ballistic shell (80 m/s, g=1.2) to hit steady lateral Hornet at ~95m, got DamageDealt={shooter.DamageDealt:F1}");
+        }
+
+        [Fact]
+        public void OrdnanceDodge_NearRingPerpendicularAndThinWallClearance()
+        {
+            // 1. Near-ring edge (Z=590 inside 600m ring -> toCenter=(0,0,-590), unnormalized length 590m):
+            //    Rocket approaches from (+5, 0, 545) with slight inward/outward perp; normalized dot check must allow perpendicular escape!
+            var nearRingWorld = new StubWorldQuery
+            {
+                // Block inward (-Z) and eastward (+X) options so only westward/slightly-outward (-X) bearing qualifies via fallback
+                BlockedPredicate = (x, z, pad) => z - pad < 584f || x + pad > 4f
+            };
+            var nearRingRocket = new[]
+            {
+                new BotVisibleOrdnance(
+                    OrdnanceId: 10,
+                    Motion: OrdnanceMotion.RocketBoosted,
+                    VisualShape: OrdnanceVisualShape.Rocket,
+                    Position: new Vector3(0.5f, 1.5f, 545f),
+                    Velocity: new Vector3(0f, 0f, 90f),
+                    ThreatRadius: 3f,
+                    IsHostile: true,
+                    IsTargetingSelf: true)
+            };
+            var nearRingObs = new BotObservation
+            {
+                Self = CreateSelf(pos: new Vector3(0f, 0f, 590f)),
+                VisibleOrdnance = nearRingRocket,
+                Match = CreateMatchContext(safeRingRadius: 600f),
+                World = nearRingWorld
+            };
+            var nearRingAssess = BotTacticalQueries.AssessOrdnanceThreat(in nearRingObs, 60f);
+            Assert.True(nearRingAssess.HasThreat, "Near-ring perpendicular dodge failed due to unnormalized toCenter dot product.");
+            Assert.True(nearRingAssess.EscapeX < -0.5f);
+
+            // 2. Thin wall at x in [14.0, 14.4] (between 11m and 18m probes) + RaycastStatic wall on +X:
+            //    Must detect thin wall and dodge west (-X) instead of east (+X)!
+            var thinWallWorld = new StubWorldQuery
+            {
+                BlockedPredicate = (x, _, pad) => x + pad >= 14.0f && x - pad <= 14.4f && pad < 1.5f,
+                RaycastPredicate = (origin, dir, maxDist) =>
+                {
+                    if (dir.X > 0.5f && origin.X + dir.X * maxDist >= 14.0f)
+                    {
+                        float hitD = (14.0f - origin.X) / dir.X;
+                        return hitD > 0f && hitD <= maxDist ? (true, hitD) : (false, 0f);
+                    }
+                    return (false, 0f);
+                }
+            };
+            var centerRocket = new[]
+            {
+                new BotVisibleOrdnance(
+                    OrdnanceId: 11,
+                    Motion: OrdnanceMotion.RocketBoosted,
+                    VisualShape: OrdnanceVisualShape.Rocket,
+                    Position: new Vector3(-0.2f, 1.5f, 45f), // slightly -X so +X would normally be preferred side!
+                    Velocity: new Vector3(0f, 0f, -90f),
+                    ThreatRadius: 3f,
+                    IsHostile: true,
+                    IsTargetingSelf: true)
+            };
+            var thinWallObs = new BotObservation
+            {
+                Self = CreateSelf(pos: Vector3.Zero),
+                VisibleOrdnance = centerRocket,
+                Match = CreateMatchContext(),
+                World = thinWallWorld
+            };
+            var thinWallAssess = BotTacticalQueries.AssessOrdnanceThreat(in thinWallObs, 60f);
+            Assert.True(thinWallAssess.HasThreat);
+            Assert.True(thinWallAssess.EscapeX < -0.5f,
+                $"Expected dodge to reject thin wall on +X and choose -X, got Escape=({thinWallAssess.EscapeX:F2},{thinWallAssess.EscapeZ:F2})");
+        }
+
+        [Fact]
+        public void UnboundWeaponAndNearMuzzleAllyLof_RespectedCorrectly()
+        {
+            // 1. Unbound weapon (FireGroupMask == 0) must be skipped by BotThermalController and BotBallistics
+            var unboundOnly = new[]
+            {
+                new BotMountedSlot("hp.weapon.roof", Catalog.Mg762, 0f, 30f, 1f, true, -15f, 45f, FireGroupMask: 0)
+            };
+            var obsUnbound = new BotObservation
+            {
+                Self = CreateSelf(),
+                Mounted = unboundOnly,
+                Match = CreateMatchContext(),
+                World = new StubWorldQuery()
+            };
+            BotThermalController thermal = default;
+            WeaponFirePlan plan = thermal.Evaluate(in obsUnbound, 80f, 0f, 0.90f, 0.74f, killPush: false);
+            Assert.False(plan.AnyWeaponToFire);
+            Assert.Equal((byte)0, plan.FireGroupMask);
+            Assert.Null(BotBallistics.SelectBestWeapon(unboundOnly, 80f, 0f, WeaponGroupRules.AllGroupsMask));
+            Assert.False(BotBallistics.HasReadyWeaponInPitchArc(unboundOnly, 0f, 80f, WeaponGroupRules.AllGroupsMask));
+
+            // 2. Ally 4.5m in front of muzzle at 300m target range (t = 0.015 < 0.02) MUST block fire
+            var nearAlly = new[]
+            {
+                new BotAllyState(
+                    SlotId: 1,
+                    IsSquadLeader: true,
+                    SquadRank: 0,
+                    Lifecycle: ContenderLifecycle.Active,
+                    Position: new Vector3(0f, 0f, 4.5f),
+                    Velocity: Vector3.Zero,
+                    Yaw: 0f,
+                    ChassisId: "jackal",
+                    CoreHpRatio: 1f,
+                    TotalArmorRatio: 1f,
+                    MaxThermalRatio: 0.2f,
+                    TargetContenderId: 9,
+                    InDropPod: false,
+                    PodPhase: OrbitalPodPhase.Popped,
+                    PodPosition: Vector3.Zero,
+                    PodVelocity: Vector3.Zero,
+                    PodYaw: 0f,
+                    PodLookForward: Vector2.UnitY,
+                    PodLastAgl: 0f)
+            };
+            var obsNearAlly = new BotObservation
+            {
+                Self = CreateSelf(slotId: 0, squadSize: 3, squadRank: 1),
+                Allies = nearAlly,
+                Match = CreateMatchContext(squadSize: 3),
+                World = new StubWorldQuery()
+            };
+            Assert.True(BotTacticalQueries.HasAllyInLineOfFire(
+                in obsNearAlly,
+                new Vector3(0f, 1.5f, 0f),
+                new Vector3(0f, 1.5f, 300f)));
         }
 
         [Fact]

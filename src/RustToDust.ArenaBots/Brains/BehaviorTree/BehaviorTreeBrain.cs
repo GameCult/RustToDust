@@ -714,8 +714,8 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 new BtCondition(bb => bb.HasDodge),
                 new BtAction(bb =>
                 {
-                    bb.GoalX = bb.SelfPos.X + bb.DodgeX * 36f;
-                    bb.GoalZ = bb.SelfPos.Z + bb.DodgeZ * 36f;
+                    bb.GoalX = bb.SelfPos.X + bb.DodgeX * 18f;
+                    bb.GoalZ = bb.SelfPos.Z + bb.DodgeZ * 18f;
                     bb.WantFire = CanSnapFire(bb, cfg);
                     return BtStatus.Success;
                 }));
