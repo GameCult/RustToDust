@@ -4991,9 +4991,14 @@ public partial class Smoke : Node
                 _main.WorldCity.Sync(localSession.ViewState, camPos);
                 _main.Streets.Sync(localSession.ViewState, _main.Terrain, camPos);
                 _main.Props.Sync(localSession.ViewState, camPos);
-                _main.Arena.Sync(_main.Session, 4.9f, 1f / 60f, 1f);
-                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                // Step atmosphere & render frames so volumetric overcast clouds/fog converge cleanly before capture
+                for (int f = 0; f < 10; f++)
+                {
+                    _main.Atmosphere.UpdateWeather(1f / 60f);
+                    _main.Arena.SetAtmosphereLighting(_main.Atmosphere.NightFactor, _main.Atmosphere.CurrentVisualWeather);
+                    _main.Arena.Sync(_main.Session, 4.9f + f * (1f / 60f), 1f / 60f, 1f);
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                }
 
                 var fogImg = GetViewport().GetTexture()?.GetImage();
                 if (fogImg is not null)

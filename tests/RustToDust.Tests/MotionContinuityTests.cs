@@ -171,6 +171,7 @@ namespace RustToDust.Tests
             }
 
             public int Count => _samples.Count;
+            public Vector2 GetPx(int idx) => _samples[idx].Px;
             public string? GetTag(int idx) => (idx >= 0 && idx < _samples.Count) ? _samples[idx].Tag : null;
 
             public ContinuityMetrics ComputeMetrics()
@@ -469,6 +470,9 @@ namespace RustToDust.Tests
             double dtRender = 1.0 / renderHz;
             double simAccum = 0.0;
             bool touchedDown = false;
+            int touchdownSeriesIdx = -1;
+            bool injectedServerTouchdownShift = false;
+            float touchdownCarriedErr = 0f;
             double postTouchSec = 0.0;
             float maxParityPx = 0f;
             var podSeries = new ScreenSeries();
@@ -490,7 +494,24 @@ namespace RustToDust.Tests
                         Brake: false);
                     client.SubmitLocalInput(in input, isPhysicsTick: true);
                     relay.Pump(nowSimMs);
+                    // Inject a realistic 0.90m lateral server landing clearance shift on the exact tick
+                    // before server touchdown so Deploying -> Active CorePvs carries a ~0.9m discrepancy
+                    // that MUST blend via _predErrorPos instead of hard-snapping.
+                    if (!injectedServerTouchdownShift &&
+                        host.Session.State.Contenders[slot].Lifecycle == ContenderLifecycle.Deploying)
+                    {
+                        var srvPod = host.Session.State.OrbitalDrop.ActivePods.FirstOrDefault(
+                            p => p.PodKind == OrbitalPodKind.Contender && p.ContenderId == slot);
+                        if (srvPod is not null && srvPod.Phase == OrbitalPodPhase.RetroBurn && srvPod.LastAgl < 0.08f)
+                        {
+                            srvPod.X += 0.90f;
+                            host.Session.State.Contenders[slot].X = srvPod.X;
+                            injectedServerTouchdownShift = true;
+                        }
+                    }
+
                     host.StepOnce((long)Math.Round(nowSimMs));
+
                     relay.Pump(nowSimMs);
                     simAccum -= ArenaSession.FixedDt;
                 }
@@ -504,9 +525,15 @@ namespace RustToDust.Tests
                 if (!touchedDown && local.Lifecycle == ContenderLifecycle.Active)
                 {
                     touchedDown = true;
+                    touchdownSeriesIdx = beaconSeries.Count;
                 }
                 if (touchedDown)
                 {
+                    if (postTouchSec <= 0.12)
+                    {
+                        float curErr = client.CurrentPredictionError.Length();
+                        if (curErr > touchdownCarriedErr) touchdownCarriedErr = curErr;
+                    }
                     postTouchSec += dtRender;
                 }
 
@@ -571,21 +598,26 @@ namespace RustToDust.Tests
             }
 
             Assert.True(touchedDown, $"MP {renderHz}Hz local drop pod did not touch down.");
+            Assert.True(injectedServerTouchdownShift, $"MP {renderHz}Hz test failed to inject pre-touchdown server shift.");
             Assert.True(latestRxCount >= 40, $"Expected >= 40 received CorePvs packets under 20 Hz MP, got {latestRxCount}");
+
+            // Measure tight touchdown transition window [td - 3, td + 3] to prove Deploying -> Active blends without hardSnap or 28->22m pop
+            int tdPre = Math.Max(1, touchdownSeriesIdx - 3);
+            int tdPost = Math.Min(beaconSeries.Count - 2, touchdownSeriesIdx + 3);
+            float tdBeaconMaxD2 = ComputeWindowMaxD2(beaconSeries, tdPre, tdPost);
 
             var podM = podSeries.ComputeMetrics();
             var beaconM = beaconSeries.ComputeMetrics();
             _output.WriteLine($"[MP-20Hz {renderHz}Hz LocalDrop] frames={podM.SampleCount} rx={latestRxCount} parityMax={maxParityPx:F3}px " +
+                $"tdCarriedErr={touchdownCarriedErr:F3}m tdBeaconMaxD2={tdBeaconMaxD2:F3}px/f2 " +
                 $"podMaxD2={podM.MaxD2Px:F3}px/f2 podP99D2={podM.P99D2Px:F3}px/f2 " +
                 $"beaconMaxD2={beaconM.MaxD2Px:F3}@{beaconM.MaxD2FrameIdx} beaconP99D2={beaconM.P99D2Px:F3}px/f2");
-            if (beaconM.MaxD2Px > 8.0f)
-            {
-                for (int k = Math.Max(0, beaconM.MaxD2FrameIdx - 3); k <= Math.Min(beaconSeries.Count - 1, beaconM.MaxD2FrameIdx + 3); k++)
-                {
-                    _output.WriteLine($"  beacon[{k}]: {beaconSeries.GetTag(k)}");
-                }
-            }
 
+            Assert.True(touchdownCarriedErr >= 0.45f,
+                $"MP {renderHz}Hz Deploying->Active wiped _predErrorPos (carried={touchdownCarriedErr:F3}m < 0.45m; hardSnap regressed!)");
+            float maxTdBeaconD2 = renderHz >= 144 ? 3.0f : 5.5f;
+            Assert.True(tdBeaconMaxD2 <= maxTdBeaconD2,
+                $"MP {renderHz}Hz touchdown-window beacon max |d2p| {tdBeaconMaxD2:F3} > {maxTdBeaconD2:F1} px/frame^2 (touchdown hardSnap/pop!)");
             Assert.True(maxParityPx <= 0.5f, $"MP {renderHz}Hz local pod mesh vs camera parity {maxParityPx:F3}px > 0.5px");
             Assert.True(podM.MaxD2Px <= 8.0f, $"MP {renderHz}Hz local pod max |d2p| {podM.MaxD2Px:F3} > 8.0 px/frame^2");
             Assert.True(podM.P99D2Px <= 2.0f, $"MP {renderHz}Hz local pod p99 |d2p| {podM.P99D2Px:F3} > 2.0 px/frame^2");
@@ -661,9 +693,16 @@ namespace RustToDust.Tests
             relay.JitterEnabled = true;
             int rxCountA = 0;
             clientA.DebugInboundLatestDropFilter = payload =>
-                payload.Length > 0 &&
-                (LatestPacketKind)payload[0] == LatestPacketKind.CorePvs &&
-                (++rxCountA % 3) == 0; // 33% CorePvs drop -> 20 Hz effective
+            {
+                if (payload.Length == 0 || (LatestPacketKind)payload[0] != LatestPacketKind.CorePvs)
+                {
+                    return false;
+                }
+                int n = ++rxCountA;
+                // 33% CorePvs drop (20 Hz effective) + deterministic 2-consecutive-packet drop burst mid-descent
+                // (100 ms gap under 90+-15 ms RTT jitter, catching any regression of InterpDelaySec back to 0.050s)
+                return (n % 3) == 0 || n == 80 || n == 81 || n == 190 || n == 191;
+            };
 
             float obsGroundY = clientA.ViewState.Terrain.SampleHeight(0f, -180f);
             Vector3 obsCamPos = new(0f, obsGroundY + 12f, -180f);
@@ -675,6 +714,8 @@ namespace RustToDust.Tests
             double dtRender = 1.0 / renderHz;
             double simAccum = 0.0;
             bool bTouchedDown = false;
+            int bTouchdownSeriesIdx = -1;
+            float minPostTouchY = float.MaxValue;
             double postTouchSec = 0.0;
             float maxHudMeshParityPx = 0f;
             int paritySamples = 0;
@@ -706,6 +747,7 @@ namespace RustToDust.Tests
                 if (!bTouchedDown && remoteBState.Lifecycle == ContenderLifecycle.Active)
                 {
                     bTouchedDown = true;
+                    bTouchdownSeriesIdx = remotePodBSeries.Count;
                 }
                 if (bTouchedDown)
                 {
@@ -719,6 +761,10 @@ namespace RustToDust.Tests
                 }
 
                 var (hudBPos, _, hudBVel) = clientA.GetInterpolatedContenderPose(slotB, alpha);
+                if (bTouchedDown && hudBPos.Y < minPostTouchY)
+                {
+                    minPostTouchY = hudBPos.Y;
+                }
                 OrbitalPod? podB = null;
                 for (int i = 0; i < clientA.ActivePods.Count; i++)
                 {
@@ -746,8 +792,9 @@ namespace RustToDust.Tests
 
                 if (ClientCameraRigMath.PerspectiveProject1080p(projectedB, in obsCam, out var bPx, out bool bInFront) && bInFront)
                 {
-                    bool highDescent = !bTouchedDown && hudBVel.Y < -20f;
-                    remotePodBSeries.Add(bPx, highDescent, $"f={frame} y={projectedB.Y:F2} vy={hudBVel.Y:F1} lc={remoteBState.Lifecycle} pod={(podB is not null)} t={clientA.ViewState.Time:F3}");
+                    // Monitor stalls and upward reversals across ALL descending frames (including retro-burn), not only vy < -20
+                    bool isDescending = !bTouchedDown;
+                    remotePodBSeries.Add(bPx, isDescending, $"f={frame} y={projectedB.Y:F2} vy={hudBVel.Y:F1} lc={remoteBState.Lifecycle} pod={(podB is not null)} t={clientA.ViewState.Time:F3}");
                 }
 
                 if (clientA.TryGetInterpolatedPodPose(supplyPodId, alpha, out var supPos, out _, out var supVel) &&
@@ -760,27 +807,33 @@ namespace RustToDust.Tests
             Assert.True(bTouchedDown, $"Remote contender B ({renderHz}Hz) did not complete touchdown.");
             Assert.True(paritySamples >= 40, $"Expected >= 40 HUD-vs-mesh parity frames, got {paritySamples}");
 
+            // Explicit touchdown window [t_td - 0.15s, t_td + 0.25s] catches tracker.SnapNext = true timeline clears!
+            int tdWinStart = Math.Max(1, bTouchdownSeriesIdx - (int)(renderHz * 0.15));
+            int tdWinEnd = Math.Min(remotePodBSeries.Count - 2, bTouchdownSeriesIdx + (int)(renderHz * 0.25));
+            float remoteBTdMaxD2 = ComputeWindowMaxD2(remotePodBSeries, tdWinStart, tdWinEnd);
+
+            var remoteBFinal = clientA.ViewState.Contenders[slotB];
+            float tdGroundY = clientA.ViewState.Terrain.SampleHeight(remoteBFinal.X, remoteBFinal.Z);
+            float minAllowedY = tdGroundY + remoteBFinal.Grid.Spec.HalfHeight - 0.05f;
+
             var bMetrics = remotePodBSeries.ComputeMetrics();
             var supMetrics = supplyPodSeries.ComputeMetrics();
             _output.WriteLine($"[RemotePods {renderHz}Hz] paritySamples={paritySamples} parityMax={maxHudMeshParityPx:F3}px " +
-                $"remoteB(n={bMetrics.SampleCount}, maxD2={bMetrics.MaxD2Px:F3}@{bMetrics.MaxD2FrameIdx}[{remotePodBSeries.GetTag(bMetrics.MaxD2FrameIdx)}], p99D2={bMetrics.P99D2Px:F3}, maxUpRev={bMetrics.MaxUpwardReversalPx:F3}@{bMetrics.MaxUpwardRevFrameIdx}[{remotePodBSeries.GetTag(bMetrics.MaxUpwardRevFrameIdx)}], maxStall={bMetrics.MaxConsecutiveStallFrames}) " +
+                $"remoteB(n={bMetrics.SampleCount}, maxD2={bMetrics.MaxD2Px:F3}@{bMetrics.MaxD2FrameIdx}[{remotePodBSeries.GetTag(bMetrics.MaxD2FrameIdx)}], tdMaxD2={remoteBTdMaxD2:F3}, p99D2={bMetrics.P99D2Px:F3}, maxUpRev={bMetrics.MaxUpwardReversalPx:F3}, maxStall={bMetrics.MaxConsecutiveStallFrames}, minPostY={minPostTouchY:F3} vs floor={minAllowedY:F3}) " +
                 $"supply(n={supMetrics.SampleCount}, maxD2={supMetrics.MaxD2Px:F3}, p99D2={supMetrics.P99D2Px:F3}, maxUpRev={supMetrics.MaxUpwardReversalPx:F3})");
-            if (bMetrics.MaxConsecutiveStallFrames > 1)
-            {
-                for (int k = Math.Max(0, bMetrics.MaxD2FrameIdx - 8); k <= Math.Min(remotePodBSeries.Count - 1, bMetrics.MaxD2FrameIdx + 3); k++)
-                {
-                    _output.WriteLine($"  remoteB[{k}]: {remotePodBSeries.GetTag(k)}");
-                }
-            }
 
+            float maxRemoteBD2 = renderHz >= 144 ? 0.45f : 0.55f;
+            float p99RemoteBD2 = renderHz >= 144 ? 0.15f : 0.25f;
             Assert.True(maxHudMeshParityPx <= 0.5f, $"Remote pod B HUD vs Mesh parity {maxHudMeshParityPx:F3}px > 0.5px");
-            Assert.True(bMetrics.MaxUpwardReversalPx <= 1.5f, $"Remote pod B upward bounce {bMetrics.MaxUpwardReversalPx:F3}px > 1.5px during descent");
+            Assert.True(bMetrics.MaxUpwardReversalPx <= 0.5f, $"Remote pod B upward bounce {bMetrics.MaxUpwardReversalPx:F3}px > 0.5px during descent");
             Assert.True(bMetrics.MaxConsecutiveStallFrames <= 1, $"Remote pod B stalled {bMetrics.MaxConsecutiveStallFrames} frames (timeline starvation!)");
-            Assert.True(bMetrics.MaxD2Px <= 12.0f, $"Remote pod B max |d2p| {bMetrics.MaxD2Px:F3} > 12.0 px/frame^2");
-            Assert.True(bMetrics.P99D2Px <= 2.0f, $"Remote pod B p99 |d2p| {bMetrics.P99D2Px:F3} > 2.0 px/frame^2");
+            Assert.True(bMetrics.MaxD2Px <= maxRemoteBD2, $"Remote pod B max |d2p| {bMetrics.MaxD2Px:F3} > {maxRemoteBD2:F2} px/frame^2");
+            Assert.True(remoteBTdMaxD2 <= 0.40f, $"Remote pod B touchdown-window max |d2p| {remoteBTdMaxD2:F3} > 0.40 px/frame^2 (SnapNext timeline clear regressed!)");
+            Assert.True(bMetrics.P99D2Px <= p99RemoteBD2, $"Remote pod B p99 |d2p| {bMetrics.P99D2Px:F3} > {p99RemoteBD2:F2} px/frame^2");
+            Assert.True(minPostTouchY >= minAllowedY, $"Remote pod B dipped underground after touchdown ({minPostTouchY:F3} < {minAllowedY:F3}; PCHIP clamp regressed!)");
             Assert.True(supMetrics.SampleCount >= 30, $"Expected >= 30 supply pod samples, got {supMetrics.SampleCount}");
-            Assert.True(supMetrics.MaxD2Px <= 8.0f, $"Supply pod max |d2p| {supMetrics.MaxD2Px:F3} > 8.0 px/frame^2");
-            Assert.True(supMetrics.P99D2Px <= 2.0f, $"Supply pod p99 |d2p| {supMetrics.P99D2Px:F3} > 2.0 px/frame^2");
+            Assert.True(supMetrics.MaxD2Px <= 2.5f, $"Supply pod max |d2p| {supMetrics.MaxD2Px:F3} > 2.5 px/frame^2");
+            Assert.True(supMetrics.P99D2Px <= 0.25f, $"Supply pod p99 |d2p| {supMetrics.P99D2Px:F3} > 0.25 px/frame^2");
         }
 
         [Fact]
@@ -1020,6 +1073,113 @@ namespace RustToDust.Tests
             Assert.True(pylonM.P99D2Px <= 1.5f, $"MP 144Hz {spec.Id} local reconciliation pylon p99 |d2p| {pylonM.P99D2Px:F3} > 1.5 px/frame^2");
             Assert.True(remoteM.MaxD2Px <= 6.0f, $"MP 144Hz {spec.Id} remote mech max |d2p| {remoteM.MaxD2Px:F3} > 6.0 px/frame^2");
             Assert.True(remoteM.P99D2Px <= 2.0f, $"MP 144Hz {spec.Id} remote mech p99 |d2p| {remoteM.P99D2Px:F3} > 2.0 px/frame^2");
+        }
+
+        private static float ComputeWindowMaxD2(ScreenSeries series, int startIdx, int endIdx)
+        {
+            float maxD2 = 0f;
+            int lo = Math.Max(1, startIdx);
+            int hi = Math.Min(series.Count - 2, endIdx);
+            for (int i = lo; i <= hi; i++)
+            {
+                Vector2 d2 = series.GetPx(i + 1) - 2f * series.GetPx(i) + series.GetPx(i - 1);
+                float mag = d2.Length();
+                if (mag > maxD2) maxD2 = mag;
+            }
+            return maxD2;
+        }
+
+        [Fact]
+        public void RespawnPodLaunchedBeforeCorePvs_SnapsToLaunchOriginWithoutCrossMapInterpolation()
+        {
+            using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 12, autoRestartSec: 0);
+            using var relay = new JitteredUdpRelay(new IPEndPoint(IPAddress.Loopback, host.BoundPort), seed: 4042);
+            var epA = relay.AddClientEndpoint();
+            var epB = relay.AddClientEndpoint();
+
+            using var clientA = new RemoteArenaSession(epA, "ObserverA");
+            using var clientB = new RemoteArenaSession(epB, "RespawnerB");
+
+            double nowSimMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            Assert.True(PumpUntil(host, relay, new[] { clientA, clientB }, () => clientA.IsJoined && clientB.IsJoined, ref nowSimMs, 320),
+                "Both MP clients failed to join.");
+
+            int slotA = clientA.LocalContenderId;
+            int slotB = clientB.LocalContenderId;
+            ParkOtherContendersAway(host.Session, slotA, slotB);
+
+            // Settle both A and B Active near (-160, -160) so B's old death position is ~240m away from its Wave 1 respawn!
+            host.Session.State.OrbitalDrop.CancelContenderPod(slotA, emitEvent: false);
+            host.Session.State.OrbitalDrop.CancelContenderPod(slotB, emitEvent: false);
+            host.Session.State.Contenders[slotA].Lifecycle = ContenderLifecycle.Active;
+            host.Session.State.Contenders[slotB].Lifecycle = ContenderLifecycle.Active;
+            host.Session.SetContenderPose(slotA, -120f, -120f, 0f);
+            host.Session.SetContenderPose(slotB, -160f, -160f, 0f);
+            Assert.True(PumpUntil(
+                host,
+                relay,
+                new[] { clientA, clientB },
+                () => clientA.IsContenderVisible(slotB) &&
+                      clientB.LocalContender.Lifecycle == ContenderLifecycle.Active &&
+                      Vector2.Distance(new Vector2(clientB.LocalContender.X, clientB.LocalContender.Z), new Vector2(-160f, -160f)) < 5f,
+                ref nowSimMs,
+                160), "Clients did not settle near old position (-160, -160).");
+
+            // Eliminate B at (-160, -160) so it enters WaitingForRespawnWave
+            host.Session.ForceEliminateContender(slotB);
+            Assert.True(PumpUntil(
+                host,
+                relay,
+                new[] { clientA, clientB },
+                () => clientB.LocalContender.Lifecycle == ContenderLifecycle.WaitingForRespawnWave,
+                ref nowSimMs,
+                120), "Client B did not observe WaitingForRespawnWave.");
+
+            // Drop ALL CorePvs packets on BOTH clients so Schema PodLaunched arrives strictly BEFORE CorePvs!
+            clientA.DebugInboundLatestDropFilter = payload =>
+                payload.Length > 0 && (LatestPacketKind)payload[0] == LatestPacketKind.CorePvs;
+            clientB.DebugInboundLatestDropFilter = payload =>
+                payload.Length > 0 && (LatestPacketKind)payload[0] == LatestPacketKind.CorePvs;
+
+            // Launch Wave 1 respawn pod for B far away at (+80, +60) (inside A's 576m PVS, ~325m from old death spot!)
+            var serverB = host.Session.State.Contenders[slotB];
+            var launched = host.Session.State.OrbitalDrop.LaunchContenderPod(
+                serverB,
+                waveIndex: 1,
+                targetX: 80f,
+                targetZ: 60f,
+                yaw: 0f,
+                host.Session.QueryDropSurface,
+                isRespawn: true);
+            int launchedPodId = launched.PodId;
+            Vector3 launchOrigin = new(launched.X, launched.Y, launched.Z);
+
+            // Wait until BOTH clients receive the Schema PodLaunched event while CorePvs is still blocked
+            Assert.True(PumpUntil(
+                host,
+                relay,
+                new[] { clientA, clientB },
+                () => clientB.ActivePods.Any(p => p.PodId == launchedPodId) &&
+                      clientA.ActivePods.Any(p => p.PodId == launchedPodId),
+                ref nowSimMs,
+                120), "Clients did not receive Schema PodLaunched before CorePvs.");
+
+            // Verify NEITHER local respawned clientB NOR remote observer clientA interpolates from old death spot (-160, -160)!
+            float[] alphas = { 0f, 0.5f, 1f };
+            foreach (float a in alphas)
+            {
+                Assert.True(clientB.TryGetInterpolatedPodPose(launchedPodId, a, out var localPos, out _, out _));
+                float localDist = Vector3.Distance(localPos, launchOrigin);
+                Assert.True(localDist < 15f,
+                    $"Local respawn pod at alpha={a:F1} drifted {localDist:F1}m from launch origin {launchOrigin} (got {localPos}; cross-map interpolation from old death spot!)");
+
+                Assert.True(clientA.TryGetInterpolatedPodPose(launchedPodId, a, out var remotePos, out _, out _));
+                float remoteDist = Vector3.Distance(remotePos, launchOrigin);
+                Assert.True(remoteDist < 15f,
+                    $"Remote respawn pod at alpha={a:F1} drifted {remoteDist:F1}m from launch origin {launchOrigin} (got {remotePos}; stale timeline interpolation from old death spot!)");
+            }
+            Assert.Equal(Vector3.Zero, clientB.CurrentPredictionError);
+            _output.WriteLine($"[RespawnPodLaunchedBeforeCorePvs] launchOrigin={launchOrigin}, verified local & remote alpha=0/0.5/1 snap cleanly with 0 cross-map interpolation.");
         }
     }
 }

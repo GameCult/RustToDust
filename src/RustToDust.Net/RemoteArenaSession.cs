@@ -2487,6 +2487,42 @@ namespace RustToDust.Net
                     }
                     return;
                 }
+
+                // Fresh contender pod launched via Schema before CorePvs (e.g. Wave 1/2 respawn):
+                // snap contender pose & clear stale error/timeline so pod never interpolates from old death location.
+                if (kind == DropPodEventKind.PodLaunched &&
+                    dpe.ContenderId >= 0 &&
+                    dpe.ContenderId < _viewState.Contenders.Count)
+                {
+                    _viewState.OrbitalDrop.ApplyReplicatedDropPodEvent(dpe, QueryLocalDropSurface);
+                    var c = _viewState.Contenders[dpe.ContenderId];
+                    c.X = dpe.X;
+                    c.Y = dpe.Y + c.Grid.Spec.HalfHeight;
+                    c.Z = dpe.Z;
+                    c.VelX = dpe.VelX;
+                    c.VelY = dpe.VelY;
+                    c.VelZ = dpe.VelZ;
+                    if (FindActivePodById(dpe.PodId) is { } launchedPod)
+                    {
+                        c.Yaw = launchedPod.Yaw;
+                        c.CurrRotX = launchedPod.CurrRotX;
+                        c.CurrRotY = launchedPod.CurrRotY;
+                        c.CurrRotZ = launchedPod.CurrRotZ;
+                        c.CurrRotW = launchedPod.CurrRotW;
+                    }
+                    c.SnapPreviousPose();
+                    if (dpe.ContenderId == _localContenderId)
+                    {
+                        _predErrorPos = Vector3.Zero;
+                        _predErrorRot = Quaternion.Identity;
+                    }
+                    else
+                    {
+                        _contenderTimeline[dpe.ContenderId].Clear();
+                        _contenderWalkerTimelines.Remove(dpe.ContenderId);
+                    }
+                    return;
+                }
             }
 
             if (podKind != OrbitalPodKind.Contender &&
@@ -2651,19 +2687,21 @@ namespace RustToDust.Net
 
                     if (dt > 1e-4f && dt < 0.25f)
                     {
+                        // Fritsch-Carlson / PCHIP monotone tangent limiting prevents overshoot/underground dip on sudden stops
+                        Vector3 m0 = ClampHermiteTangent(a.Vel, b.Vel, (b.Pos - a.Pos) / dt, out Vector3 m1);
                         float u2 = u * u;
                         float u3 = u2 * u;
                         float h00 = 2f * u3 - 3f * u2 + 1f;
                         float h10 = u3 - 2f * u2 + u;
                         float h01 = -2f * u3 + 3f * u2;
                         float h11 = u3 - u2;
-                        Vector3 pos = h00 * a.Pos + h10 * (a.Vel * dt) + h01 * b.Pos + h11 * (b.Vel * dt);
+                        Vector3 pos = h00 * a.Pos + h10 * (m0 * dt) + h01 * b.Pos + h11 * (m1 * dt);
 
                         float dh00 = 6f * u2 - 6f * u;
                         float dh10 = 3f * u2 - 4f * u + 1f;
                         float dh01 = -6f * u2 + 6f * u;
                         float dh11 = 3f * u2 - 2f * u;
-                        Vector3 vel = (dh00 * a.Pos + dh10 * (a.Vel * dt) + dh01 * b.Pos + dh11 * (b.Vel * dt)) / dt;
+                        Vector3 vel = (dh00 * a.Pos + dh10 * (m0 * dt) + dh01 * b.Pos + dh11 * (m1 * dt)) / dt;
                         return (pos, q, vel);
                     }
 
@@ -2675,6 +2713,37 @@ namespace RustToDust.Net
             }
             var tail = timeline[last];
             return (tail.Pos, tail.Rot, tail.Vel);
+        }
+
+        private static Vector3 ClampHermiteTangent(Vector3 v0, Vector3 v1, Vector3 secant, out Vector3 m1)
+        {
+            float m0x = ClampPchipAxis(v0.X, v1.X, secant.X, out float m1x);
+            float m0y = ClampPchipAxis(v0.Y, v1.Y, secant.Y, out float m1y);
+            float m0z = ClampPchipAxis(v0.Z, v1.Z, secant.Z, out float m1z);
+            m1 = new Vector3(m1x, m1y, m1z);
+            return new Vector3(m0x, m0y, m0z);
+        }
+
+        private static float ClampPchipAxis(float d0, float d1, float sec, out float outD1)
+        {
+            if (MathF.Abs(sec) < 1e-4f)
+            {
+                outD1 = 0f;
+                return 0f;
+            }
+            float m0 = (d0 * sec <= 0f) ? 0f : d0;
+            float m1 = (d1 * sec <= 0f) ? 0f : d1;
+            float alpha = m0 / sec;
+            float beta = m1 / sec;
+            float magSq = alpha * alpha + beta * beta;
+            if (magSq > 9f)
+            {
+                float scale = 3f / MathF.Sqrt(magSq);
+                m0 = scale * alpha * sec;
+                m1 = scale * beta * sec;
+            }
+            outD1 = m1;
+            return m0;
         }
 
         private static bool RayIntersectsObb(

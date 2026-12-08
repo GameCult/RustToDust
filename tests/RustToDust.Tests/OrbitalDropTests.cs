@@ -1132,8 +1132,34 @@ namespace RustToDust.Tests
             Assert.False(host.Session.IsEntityInPeerPvs(localId, true, rivalId), "Rival should start out of observer PVS");
             Assert.False(clientIface.IsContenderVisible(rivalId), "Rival should not be visible on client before entering PVS");
 
-            // Move observer within 20m of rival's pod mid-drop, then step 15 ticks
-            host.Session.SetContenderPose(localId, rivalPod!.X + 18f, rivalPod.Z, 0f);
+            // Move observer within ~18-28m of rival's pod at an unobstructed point with clear LOS, then step 15 ticks
+            float obsX = rivalPod!.X + 18f;
+            float obsZ = rivalPod.Z;
+            bool foundClear = false;
+            float[] radii = { 18f, 24f, 32f };
+            for (int r = 0; r < radii.Length && !foundClear; r++)
+            {
+                for (int a = 0; a < 16; a++)
+                {
+                    float ang = a * (MathF.Tau / 16f);
+                    float cx = rivalPod.X + MathF.Cos(ang) * radii[r];
+                    float cz = rivalPod.Z + MathF.Sin(ang) * radii[r];
+                    if (host.Session.State.IsSolidBuildingAtXz(cx, cz, 2.5f))
+                    {
+                        continue;
+                    }
+                    float cy = host.Session.State.Terrain.SampleHeight(cx, cz) + 2.5f;
+                    if (host.Session.HasLineOfSight(cx, cy, cz, rivalPod.X, rivalPod.Y + 2.0f, rivalPod.Z))
+                    {
+                        obsX = cx;
+                        obsZ = cz;
+                        foundClear = true;
+                        break;
+                    }
+                }
+            }
+            Assert.True(foundClear, "Expected an unobstructed street point with LOS to rival's mid-drop pod");
+            host.Session.SetContenderPose(localId, obsX, obsZ, 0f);
             PumpStep(15);
 
             Assert.True(clientIface.IsContenderVisible(rivalId), "Rival should become visible on client after entering PVS mid-drop");
