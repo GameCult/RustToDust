@@ -4120,6 +4120,7 @@ public partial class Hud : CanvasLayer
         string fire = b?.FormatShortLabel(InputActionId.FireGroup1) ?? "LMB";
         string vtolUp = b?.FormatShortLabel(InputActionId.VtolAscend) ?? "SPC";
         string vtolDn = b?.FormatShortLabel(InputActionId.VtolDescend) ?? "C";
+        string fwd = b?.FormatShortLabel(InputActionId.MoveForward) ?? "W";
         string interact = b?.FormatShortLabel(InputActionId.Interact) ?? "E";
         string garage = b?.FormatShortLabel(InputActionId.ToggleGarage) ?? "TAB";
         string map = b?.FormatShortLabel(InputActionId.ToggleMap) ?? "M";
@@ -4129,7 +4130,7 @@ public partial class Hud : CanvasLayer
         {
             0 => $"{move} Steer Pod | Mouse Look | Retro-Burn Auto | {zoom} Zoom",
             1 => $"{move} Fly | {vtolUp}/{vtolDn} Alt | Mouse Aim | {fire} Fire | {interact} Bolt | {garage} Garage | {map} Map | {net} Net",
-            _ => $"{move} Drive | {vtolUp}+W Scramble | Mouse Aim | {fire} Fire | {interact} Bolt | {garage} Garage | {map} Map | {net} Net | {zoom} Zoom"
+            _ => $"{move} Drive | {vtolUp}+{fwd} Scramble | Mouse Aim | {fire} Fire | {interact} Bolt | {garage} Garage | {map} Map | {net} Net | {zoom} Zoom"
         };
         WrapTextInto(hint, 376f, 10.0f, 350f, _hintLines);
     }

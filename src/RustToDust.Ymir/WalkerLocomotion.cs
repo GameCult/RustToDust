@@ -430,7 +430,8 @@ namespace RustToDust.Ymir
             Vector3 vel,
             float mass,
             TerrainField terrain,
-            Box3DSoaWorld? world)
+            Box3DSoaWorld? world,
+            bool isScrambling = false)
         {
             if (!Initialized)
             {
@@ -442,7 +443,35 @@ namespace RustToDust.Ymir
             Quaternion qYaw = WalkerLocomotion.ExtractYawQuaternion(qBody);
             float rideH = Geom.ModelRideHeight * GeomScale;
             var gCenter = WalkerLocomotion.SampleGroundAt(terrain, world, comPos.X, comPos.Z, comPos.Y + 0.8f);
-            bool hasUpwardBlast = PostStepGrounded && vel.Y > PostStepVelY + 0.65f;
+
+            bool wasScrambling = IsScrambling || IsScrambleClimbing;
+            if (isScrambling)
+            {
+                // Authoritative server scramble/hoist: never poison client prediction with InExternalBlastArc or airborne lockout
+                PendingExternalImpulse = false;
+                PreStepHadUpwardImpulse = false;
+                InExternalBlastArc = false;
+                BlastArcMaxVy = 0f;
+                IsScrambling = true;
+                Grounded = true;
+                WasGrounded = true;
+                IsAirborne = false;
+                WasAirborne = false;
+                if (gCenter.Hit)
+                {
+                    GroundNormal = gCenter.Normal;
+                }
+            }
+            else if (wasScrambling)
+            {
+                IsScrambling = false;
+                IsScrambleClimbing = false;
+                ScrambleClimbTimer = 0f;
+                LastScrambleEndedAt = SimTime;
+            }
+
+            bool hoistTailVy = wasScrambling && vel.Y <= ContenderScramble.WalkerHoistPostStepCapVy + 0.25f;
+            bool hasUpwardBlast = !isScrambling && !hoistTailVy && PostStepGrounded && vel.Y > PostStepVelY + 0.65f;
             if (hasUpwardBlast)
             {
                 PendingExternalImpulse = true;
@@ -452,7 +481,7 @@ namespace RustToDust.Ymir
             }
 
             bool aboveGround = (comPos.Y - rideH) > gCenter.SurfaceY + 0.18f;
-            if (hasUpwardBlast || aboveGround || vel.Y > 0.65f)
+            if (!isScrambling && (hasUpwardBlast || aboveGround || vel.Y > 0.65f))
             {
                 Grounded = false;
                 IsAirborne = true;
@@ -463,7 +492,21 @@ namespace RustToDust.Ymir
             if (delta.LengthSquared() > 16f)
             {
                 InitializePose(comPos, qYaw, mass, terrain, world);
-                if (hasUpwardBlast || aboveGround || vel.Y > 0.65f)
+                if (isScrambling)
+                {
+                    IsScrambling = true;
+                    Grounded = true;
+                    WasGrounded = true;
+                    IsAirborne = false;
+                    WasAirborne = false;
+                    PendingExternalImpulse = false;
+                    PreStepHadUpwardImpulse = false;
+                    InExternalBlastArc = false;
+                    BlastArcMaxVy = 0f;
+                    PostStepVelY = vel.Y;
+                    PostStepGrounded = true;
+                }
+                else if (hasUpwardBlast || aboveGround || vel.Y > 0.65f)
                 {
                     Grounded = false;
                     IsAirborne = true;
@@ -891,7 +934,10 @@ namespace RustToDust.Ymir
 
             ws.SimTime += dt;
             ws.WasGrounded = ws.Grounded;
-            bool externalImpulse = ws.PendingExternalImpulse || (ws.PostStepGrounded && vel.Y > ws.PostStepVelY + 0.65f);
+            bool hoistRangeVy = (scrambleCommanded || ws.IsScrambling || ws.IsScrambleClimbing) &&
+                                vel.Y <= ContenderScramble.WalkerHoistPostStepCapVy + 0.25f;
+            bool externalImpulse = ws.PendingExternalImpulse ||
+                                   (!hoistRangeVy && ws.PostStepGrounded && vel.Y > ws.PostStepVelY + 0.65f);
             ws.PreStepHadUpwardImpulse = externalImpulse;
             if (externalImpulse)
             {
@@ -983,7 +1029,18 @@ namespace RustToDust.Ymir
             {
                 ws.ScrambleClimbTimer += dt;
                 bool hoistTimedOut = ws.ScrambleClimbTimer > ContenderScramble.WalkerHoistTimeoutSec;
-                if (hoistTimedOut || ws.ScrambleDir.LengthSquared() < 1e-4f)
+                bool reversedAway = false;
+                Vector3 climbWish = brakeCmd ? Vector3.Zero : desiredHorizVel;
+                if (climbWish.LengthSquared() > 0.05f * 0.05f && ws.ScrambleDir.LengthSquared() > 1e-4f)
+                {
+                    Vector3 wishDir = Vector3.Normalize(new Vector3(climbWish.X, 0f, climbWish.Z));
+                    Vector3 curClimbDir = Vector3.Normalize(new Vector3(ws.ScrambleDir.X, 0f, ws.ScrambleDir.Z));
+                    if (Vector3.Dot(wishDir, curClimbDir) < -0.25f)
+                    {
+                        reversedAway = true;
+                    }
+                }
+                if (hoistTimedOut || reversedAway || ws.ScrambleDir.LengthSquared() < 1e-4f)
                 {
                     ws.IsScrambleClimbing = false;
                     ws.ScrambleClimbTimer = 0f;

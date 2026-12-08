@@ -2089,7 +2089,7 @@ namespace RustToDust.Ymir
                                   shelfHit.Normal.Y >= 0.78f &&
                                   (shelfHit.Point.Y - footY) > 0.15f &&
                                   (shelfHit.Point.Y - footY) <= lipReach;
-                        if (!shelfOk)
+                        if (!shelfOk && !shelfHit.Hit && !shelfHit.StartedSolid)
                         {
                             float tShelfY = terrain.SampleHeight(shelfX, shelfZ);
                             var (_, sny, _) = terrain.SampleNormal(shelfX, shelfZ);

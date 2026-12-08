@@ -31,6 +31,8 @@ namespace RustToDust.ArenaBots.Common
         private float _progressAnchorZ;
         private int _consecutiveStucks;
         private bool _unstuckScramble;
+        private bool _unstuckSustainedClimb;
+        private float _scrambleElapsedSec;
         private float _detourYaw;
         private float _detourTimer;
         private int _obstScanCooldown;
@@ -61,6 +63,9 @@ namespace RustToDust.ArenaBots.Common
             _progressAnchorX = 0f;
             _progressAnchorZ = 0f;
             _consecutiveStucks = 0;
+            _unstuckScramble = false;
+            _unstuckSustainedClimb = false;
+            _scrambleElapsedSec = 0f;
             _detourYaw = 0f;
             _detourTimer = 0f;
             _obstScanCooldown = slotId % 10;
@@ -91,6 +96,10 @@ namespace RustToDust.ArenaBots.Common
                 _progressAnchorZ = obs.Self.Position.Z;
                 _progressTimer = 0f;
                 _stuckTimer = 0f;
+                _consecutiveStucks = 0;
+                _unstuckScramble = false;
+                _unstuckSustainedClimb = false;
+                _scrambleElapsedSec = 0f;
                 _unstuckTimer = 0f;
                 _detourTimer = 0f;
             }
@@ -250,7 +259,7 @@ namespace RustToDust.ArenaBots.Common
             }
 
             float verticalThrottle = ComputeVtolVerticalThrottle(in obs, hasCombatTarget, vtolBaseAgl);
-            if (!obs.Self.Chassis.IsVtol && _unstuckScramble && _unstuckTimer > 0f && _unstuckTimer <= 0.60f && throttle > 0.05f)
+            if (!obs.Self.Chassis.IsVtol && _unstuckScramble && _unstuckTimer > 0f && _unstuckTimer <= (_unstuckSustainedClimb ? 2.20f : 0.60f) && throttle > 0.05f)
             {
                 verticalThrottle = 1.0f;
             }
@@ -272,15 +281,53 @@ namespace RustToDust.ArenaBots.Common
             if (_unstuckTimer > 0f)
             {
                 _unstuckTimer = MathF.Max(0f, _unstuckTimer - dt);
-                if (_unstuckTimer > 0.60f)
+                if (_unstuckSustainedClimb)
                 {
-                    throttle = -0.95f;
-                    steer = _unstuckTurnSign;
+                    _scrambleElapsedSec += dt;
+                    if (_unstuckTimer > 2.20f)
+                    {
+                        throttle = -0.75f;
+                        steer = _unstuckTurnSign * 0.65f;
+                    }
+                    else
+                    {
+                        throttle = 1.0f;
+                        float fwdX = MathF.Sin(obs.Self.Yaw);
+                        float fwdZ = MathF.Cos(obs.Self.Yaw);
+                        float groundHere = obs.World.SampleTerrainHeight(selfX, selfZ);
+                        float groundAhead = obs.World.SampleTerrainHeight(selfX + fwdX * 2.2f, selfZ + fwdZ * 2.2f);
+                        bool climbingSlope = obs.Self.Velocity.Y > 0.06f || (groundAhead - groundHere) > 0.22f;
+                        steer = climbingSlope
+                            ? Math.Clamp(steer * 0.35f, -0.20f, 0.20f)
+                            : Math.Clamp(steer * 0.50f, -0.35f, 0.35f);
+                        if (climbingSlope && _unstuckTimer < 0.55f && _scrambleElapsedSec < 5.5f)
+                        {
+                            _unstuckTimer = 0.55f;
+                        }
+                    }
+                    if (_unstuckTimer <= 0f)
+                    {
+                        _unstuckScramble = false;
+                        _unstuckSustainedClimb = false;
+                        _scrambleElapsedSec = 0f;
+                    }
                 }
                 else
                 {
-                    throttle = 0.95f;
-                    steer = -_unstuckTurnSign;
+                    if (_unstuckTimer > 0.60f)
+                    {
+                        throttle = -0.95f;
+                        steer = _unstuckTurnSign;
+                    }
+                    else
+                    {
+                        throttle = 0.95f;
+                        steer = -_unstuckTurnSign;
+                    }
+                    if (_unstuckTimer <= 0f)
+                    {
+                        _unstuckScramble = false;
+                    }
                 }
                 return;
             }
@@ -326,13 +373,30 @@ namespace RustToDust.ArenaBots.Common
                 _progressAnchorX = selfX;
                 _progressAnchorZ = selfZ;
                 _consecutiveStucks++;
+                float fwdX = MathF.Sin(obs.Self.Yaw);
+                float fwdZ = MathF.Cos(obs.Self.Yaw);
+                var (_, nyHere, _) = obs.World.SampleTerrainNormal(selfX, selfZ);
+                float groundHere = obs.World.SampleTerrainHeight(selfX, selfZ);
+                float groundAhead = obs.World.SampleTerrainHeight(selfX + fwdX * 3.0f, selfZ + fwdZ * 3.0f);
+                bool inSteepPit = nyHere < 0.84f || (groundAhead - groundHere) > 0.90f;
+
                 _unstuckScramble = _consecutiveStucks >= 2;
-                _unstuckTimer = 1.45f;
+                _unstuckSustainedClimb = _consecutiveStucks >= 2 && inSteepPit;
+                _scrambleElapsedSec = 0f;
+                _unstuckTimer = _unstuckSustainedClimb ? 2.50f : 1.45f;
                 if (_consecutiveStucks >= 3)
                 {
-                    _unstuckTurnSign = -_unstuckTurnSign;
-                    _avoidTurnSign = _unstuckTurnSign;
-                    _consecutiveStucks = 0;
+                    if (!inSteepPit)
+                    {
+                        _unstuckTurnSign = -_unstuckTurnSign;
+                        _avoidTurnSign = _unstuckTurnSign;
+                        _consecutiveStucks = 0;
+                    }
+                    else if ((_consecutiveStucks % 2) == 1)
+                    {
+                        _unstuckTurnSign = -_unstuckTurnSign;
+                        _avoidTurnSign = _unstuckTurnSign;
+                    }
                 }
 
                 float bestDetour = MatchRules.NormalizeAngle(obs.Self.Yaw + _unstuckTurnSign * 1.45f);

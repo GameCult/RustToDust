@@ -1078,6 +1078,7 @@ public partial class ArenaAudioSystem : Node3D
         var local = session.LocalContender;
         if (local.IsInDropPod)
         {
+            _wasLocalScrambling = false;
             var (pPos, _, _) = session.GetInterpolatedContenderPose(localId, alpha);
             Vector3 pos = new(pPos.X, pPos.Y, pPos.Z);
             OrbitalPod? localPod = null;

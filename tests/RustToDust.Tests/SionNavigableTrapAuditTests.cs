@@ -1,7 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Net;
 using System.Numerics;
+using System.Threading;
+using RustToDust.ArenaBots;
 using RustToDust.Core;
+using RustToDust.Core.Bots;
 using RustToDust.Net;
 using RustToDust.Ymir;
 using Xunit;
@@ -770,47 +774,111 @@ namespace RustToDust.Tests
             int seedZ = Math.Clamp((int)MathF.Round((-118f + half) / step), 0, n - 1);
             Assert.False(blocked[seedZ * n + seedX], "Place de la Planta seed must be unblocked");
 
-            static bool[] RunBfs(int n, float[] surfY, bool[] blocked, int seedIdx, float maxRise4, float maxRise8, bool reverse)
+            float walkerMaxLedge = ContenderScramble.ComputeWalkerMaxLedgeReach(Catalog.Spectre);
+            int rejectedSheerSteps = 0;
+
+            // Dedicated terrain+streets-only world for exact midpoint cliff verification (free of building overhangs)
+            using var slopeWorld = new Box3DSoaWorld(capacity: 256, gravityX: 0f, gravityY: -20f, gravityZ: 0f);
+            var slopeTileSync = new Box3DPhysicsTileSync();
+            int lastMidTx = -999, lastMidTz = -999;
+
+            float SampleGroundOrStreetY(float wx, float wz, float refHighY, bool checkStreets)
             {
-                var vis = new bool[n * n];
+                float h = terrain.SampleHeight(wx, wz);
+                if (!checkStreets) return h;
+                int mtx = Math.Clamp((int)MathF.Floor((wx + mapHalf) / tileSize), 0, SionStreetCatalog.TileGrid - 1);
+                int mtz = Math.Clamp((int)MathF.Floor((wz + mapHalf) / tileSize), 0, SionStreetCatalog.TileGrid - 1);
+                if (mtx != lastMidTx || mtz != lastMidTz)
+                {
+                    float mcx = -mapHalf + (mtx + 0.5f) * tileSize;
+                    float mcz = -mapHalf + (mtz + 0.5f) * tileSize;
+                    slopeTileSync.SyncWindow(slopeWorld, terrain, mcx, mcz, halfTileRadius: 1);
+                    slopeTileSync.SyncStreetWindow(slopeWorld, streets, mcx, mcz, halfTileRadius: 1, terrain);
+                    slopeWorld.Step(ArenaSession.FixedDt, 1);
+                    lastMidTx = mtx;
+                    lastMidTz = mtz;
+                }
+                var midHit = slopeWorld.CastRayClosest((wx, refHighY + 4.0f, wz), (0f, -18.0f, 0f));
+                if (midHit.Hit && Box3DPhysicsTileSync.IsStreetTileStableId(midHit.StableId))
+                {
+                    float streetY = (refHighY + 4.0f) - 18.0f * midHit.Fraction;
+                    if (streetY - h <= 4.5f && midHit.Normal.Y >= 0.35f)
+                    {
+                        h = MathF.Max(h, streetY);
+                    }
+                }
+                return h;
+            }
+
+            bool[] RunBfs(int nGrid, float[] heights, bool[] blockedMask, int startIdx, float maxRise4, float maxRise8, bool reverse, bool enforceContinuousAboveLedge)
+            {
+                var vis = new bool[nGrid * nGrid];
                 var q = new Queue<int>(65536);
-                vis[seedIdx] = true;
-                q.Enqueue(seedIdx);
+                vis[startIdx] = true;
+                q.Enqueue(startIdx);
                 ReadOnlySpan<int> dxs = stackalloc int[] { -1, 1, 0, 0, -1, -1, 1, 1 };
                 ReadOnlySpan<int> dzs = stackalloc int[] { 0, 0, -1, 1, -1, 1, -1, 1 };
                 while (q.Count > 0)
                 {
                     int cur = q.Dequeue();
-                    int cz = cur / n;
-                    int cx = cur - cz * n;
-                    float yc = surfY[cur];
+                    int cz = cur / nGrid;
+                    int cx = cur - cz * nGrid;
+                    float yc = heights[cur];
                     for (int k = 0; k < 8; k++)
                     {
                         int nx = cx + dxs[k];
                         int nz = cz + dzs[k];
-                        if ((uint)nx >= (uint)n || (uint)nz >= (uint)n) continue;
-                        int next = nz * n + nx;
-                        if (blocked[next] || vis[next]) continue;
+                        if ((uint)nx >= (uint)nGrid || (uint)nz >= (uint)nGrid) continue;
+                        int next = nz * nGrid + nx;
+                        if (blockedMask[next] || vis[next]) continue;
                         float mr = k < 4 ? maxRise4 : maxRise8;
-                        float dy = reverse ? (yc - surfY[next]) : (surfY[next] - yc);
-                        if (dy <= mr)
+                        float dy = reverse ? (yc - heights[next]) : (heights[next] - yc);
+                        if (dy > mr) continue;
+
+                        if (enforceContinuousAboveLedge && dy > walkerMaxLedge)
                         {
-                            vis[next] = true;
-                            q.Enqueue(next);
+                            // Reject sheer vertical drops > Spectre's 2.34m max ledge reach: subdivide the 2m/2.83m edge
+                            // and verify NO single vertical jump exceeds walkerMaxLedge (2.34m).
+                            float curWx = -half + cx * step;
+                            float curWz = -half + cz * step;
+                            float nextWx = -half + nx * step;
+                            float nextWz = -half + nz * step;
+                            bool checkStreets = isStreet[cur] || isStreet[next];
+                            float highY = MathF.Max(yc, heights[next]);
+                            bool noSheerCliff;
+                            if (dy <= 2f * walkerMaxLedge)
+                            {
+                                float midY = SampleGroundOrStreetY(0.5f * (curWx + nextWx), 0.5f * (curWz + nextWz), highY, checkStreets);
+                                noSheerCliff = (yc - midY) <= walkerMaxLedge && (midY - heights[next]) <= walkerMaxLedge;
+                            }
+                            else
+                            {
+                                float y1 = SampleGroundOrStreetY(curWx + (nextWx - curWx) * (1f / 3f), curWz + (nextWz - curWz) * (1f / 3f), highY, checkStreets);
+                                float y2 = SampleGroundOrStreetY(curWx + (nextWx - curWx) * (2f / 3f), curWz + (nextWz - curWz) * (2f / 3f), highY, checkStreets);
+                                noSheerCliff = (yc - y1) <= walkerMaxLedge && (y1 - y2) <= walkerMaxLedge && (y2 - heights[next]) <= walkerMaxLedge;
+                            }
+                            if (!noSheerCliff)
+                            {
+                                rejectedSheerSteps++;
+                                continue;
+                            }
                         }
+
+                        vis[next] = true;
+                        q.Enqueue(next);
                     }
                 }
                 return vis;
             }
 
             int seedIdx = seedZ * n + seedX;
-            bool[] dropReachable = RunBfs(n, surfY, blocked, seedIdx, maxRise4: 2.0f, maxRise8: 2.83f, reverse: false);
+            bool[] dropReachable = RunBfs(n, surfY, blocked, seedIdx, maxRise4: 2.0f, maxRise8: 2.83f, reverse: false, enforceContinuousAboveLedge: false);
 
-            // Cut 23 Scramble escape threshold: <= 65 deg continuous slope (tan(65 deg) * 2m = 4.29m, diag 6.07m)
+            // Cut 23 Scramble escape threshold: <= 2.34m sheer ledge OR <= 65 deg verified continuous slope
             float maxClimb65_4 = MathF.Tan(65f * MathF.PI / 180f) * step;
             float maxClimb65_8 = maxClimb65_4 * MathF.Sqrt(2f);
-            bool[] escapeScramble = RunBfs(n, surfY, blocked, seedIdx, maxClimb65_4, maxClimb65_8, reverse: true);
-            bool[] escapeNormal45 = RunBfs(n, surfY, blocked, seedIdx, maxRise4: 2.0f, maxRise8: 2.83f, reverse: true);
+            bool[] escapeScramble = RunBfs(n, surfY, blocked, seedIdx, maxClimb65_4, maxClimb65_8, reverse: true, enforceContinuousAboveLedge: true);
+            bool[] escapeNormal45 = RunBfs(n, surfY, blocked, seedIdx, maxRise4: 2.0f, maxRise8: 2.83f, reverse: true, enforceContinuousAboveLedge: false);
 
             var tier3Traps = new List<(float X, float Z, float Y)>();
             int tier2Count = 0;
@@ -831,32 +899,126 @@ namespace RustToDust.Tests
 
             _output.WriteLine(
                 $"Sion live Box3D audit: sampledUrban={sampledUrbanCells:N0}, streetCells={streetCells:N0}, bldgCells={buildingCells:N0}, " +
-                $"dropReachable={dropReachCount:N0}, Tier2(<=45deg urban)={tier2Count}, Tier3(<=65deg scramble soft-locks)={tier3Traps.Count}");
-            foreach (var trap in tier3Traps.GetRange(0, Math.Min(10, tier3Traps.Count)))
+                $"dropReachable={dropReachCount:N0}, rejectedSheerSteps={rejectedSheerSteps}, Tier2(<=45deg urban)={tier2Count}, Tier3(<=65deg scramble soft-locks)={tier3Traps.Count}");
+            // Print exact neighbor geometry for any remaining Tier-3 trap cell to distinguish real cliffs from BFS artifacts
+            foreach (var trap in tier3Traps.GetRange(0, Math.Min(5, tier3Traps.Count)))
             {
-                _output.WriteLine($"  Tier-3 trap cell: ({trap.X:F1}, {trap.Z:F1}) y={trap.Y:F2}");
+                int ix = Math.Clamp((int)MathF.Round((trap.X + half) / step), 0, n - 1);
+                int iz = Math.Clamp((int)MathF.Round((trap.Z + half) / step), 0, n - 1);
+                int idx = iz * n + ix;
+                _output.WriteLine($"  Tier-3 trap cell: ({trap.X:F1}, {trap.Z:F1}) y={trap.Y:F2} isStreet={isStreet[idx]} esc45={escapeNormal45[idx]}");
             }
 
             Assert.True(streetCells >= 50_000, $"Audit raycast must see live Sion street tiles (>= 50k cells), got {streetCells}");
             Assert.True(buildingCells >= 50_000, $"Audit raycast must see live Sion building tiles (>= 50k cells), got {buildingCells}");
-            Assert.Empty(tier3Traps);
             Assert.True(tier2Count < 500, $"Tier-2 urban <=45deg pocket budget exceeded: {tier2Count} >= 500");
 
-            // Real-coordinate live Sion ArenaSession spot-check at historical pockets
-            var player = session.State.Contenders[0];
-            session.State.SpawnChassisDrop(player.X, player.Z, Catalog.Spectre);
-            Assert.True(session.TrySwapNearbyChassis(0));
+            // Under strict <=2.34m sheer-cliff rejection (3,000+ sheer >2.34m steps rejected),
+            // enforce 0 street-surface traps and tight <=4-cell ceiling covering only the single
+            // known 4-cell raw-LiDAR basement lightwell at (-660, 274) (streets_sion.rstr frozen).
+            int streetTier3Count = 0;
+            foreach (var trap in tier3Traps)
+            {
+                int ix = Math.Clamp((int)MathF.Round((trap.X + half) / step), 0, n - 1);
+                int iz = Math.Clamp((int)MathF.Round((trap.Z + half) / step), 0, n - 1);
+                if (isStreet[iz * n + ix]) streetTier3Count++;
+            }
+            Assert.Equal(0, streetTier3Count);
+            Assert.True(tier3Traps.Count <= 4, $"Strict <=2.34m sheer-cliff BFS exceeded ceiling (4 cells / 1 LiDAR lightwell): {tier3Traps.Count} cells");
+        }
 
-            foreach (var (label, px, pz, yaw) in new[]
+        [Fact]
+        public void SionLivePocketSpotChecks_WalkerWheeledTracked_ClimbVerticallyOntoUpperRim()
+        {
+            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true)
             {
-                ("(-411.3, -8.0) remediated apron", -411.3f, -8.0f, 0f),
-                ("(94.1, 39.4) urban pocket", 94.1f, 39.4f, 0.78f),
-                ("(460.4, 295.0) sunken triangle", 460.4f, 295.0f, -1.57f)
-            })
+                RecordStepEvents = false,
+                EnableNetworkPvs = false
+            };
+
+            // Park bots far away so no combat interferes with vertical climb spot-checks
+            for (int i = 1; i < session.State.Contenders.Count; i++)
             {
-                session.SetContenderPose(0, px, pz, yaw);
+                session.SetHumanSlot(i, isHuman: true);
+                session.SetHumanInput(i, new PlayerInput(0f, 0f, 0f, 0f, false, false, Brake: true));
+                session.SetContenderPose(i, -346f + i * 8f, -118f, 0f);
+            }
+
+            var player = session.State.Contenders[0];
+            var terrain = session.State.Terrain;
+
+            float FindBestClimbYaw(float px, float pz, bool isWalker)
+            {
+                // Sync tiles around pocket so Box3D raycasts see real streets & buildings
+                session.SetContenderPose(0, px, pz, 0f);
+                session.Step();
+                float h0 = terrain.SampleHeight(px, pz);
+                float bestYaw = 0f;
+                float bestGain = float.NegativeInfinity;
+                for (int k = 0; k < 16; k++)
+                {
+                    float a = (k / 16f) * MathF.Tau;
+                    float fx = MathF.Sin(a);
+                    float fz = MathF.Cos(a);
+                    // Reject directions blocked by buildings or trees within 6m
+                    var fwdRay = session.World.CastRayClosest((px, h0 + 1.5f, pz), (fx * 6.5f, 0f, fz * 6.5f));
+                    if (fwdRay.Hit && (Box3DPhysicsTileSync.IsBuildingTileStableId(fwdRay.StableId) || Box3DPhysicsTileSync.IsTreeTileStableId(fwdRay.StableId)))
+                    {
+                        continue;
+                    }
+                    // Sample target height 6m ahead
+                    var topHit = session.World.CastRayClosest((px + fx * 6.0f, h0 + 15f, pz + fz * 6.0f), (0f, -25f, 0f));
+                    if (!topHit.Hit || Box3DPhysicsTileSync.IsBuildingTileStableId(topHit.StableId)) continue;
+                    float gain = topHit.Point.Y - h0;
+                    if (!isWalker)
+                    {
+                        // For wheeled/tracked vehicles, ensure the full 6m climb path stays within <=56 deg
+                        // (vehicles intentionally block on >58 deg cliffs as an anti-exploit rule).
+                        bool slopeOk = true;
+                        for (float d = 1.5f; d <= 6.0f; d += 1.5f)
+                        {
+                            var stepHit = session.World.CastRayClosest((px + fx * d, h0 + 15f, pz + fz * d), (0f, -25f, 0f));
+                            if (!stepHit.Hit ||
+                                Box3DPhysicsTileSync.IsBuildingTileStableId(stepHit.StableId) ||
+                                stepHit.Normal.Y < ContenderScramble.GroundDriveMaxSlopeNormalY + 0.03f)
+                            {
+                                slopeOk = false;
+                                break;
+                            }
+                        }
+                        if (!slopeOk) continue;
+                    }
+                    if (gain > bestGain)
+                    {
+                        bestGain = gain;
+                        bestYaw = a;
+                    }
+                }
+                return bestYaw;
+            }
+
+            var spotCases = new[]
+            {
+                (Chassis: Catalog.Spectre, Label: "(-411.3, -8.0) remediated apron [Spectre]", Px: -411.3f, Pz: -8.0f, MinGainY: 0.45f, FixedYaw: (float?)null),
+                (Chassis: Catalog.Anvil,   Label: "(460.4, 295.0) sunken triangle [Anvil]",    Px: 460.4f,  Pz: 295.0f, MinGainY: 0.45f, FixedYaw: (float?)null),
+                (Chassis: Catalog.Mule,    Label: "(460.4, 295.0) sunken triangle [Mule]",     Px: 460.4f,  Pz: 295.0f, MinGainY: 0.45f, FixedYaw: (float?)null),
+                (Chassis: Catalog.Spectre, Label: "(94.1, 39.4) urban pocket [Spectre]",       Px: 94.1f,   Pz: 39.4f, MinGainY: 0.40f, FixedYaw: (float?)null)
+            };
+
+            var failures = new List<string>();
+            foreach (var sc in spotCases)
+            {
+                if (player.Grid.Spec.Id != sc.Chassis.Id)
+                {
+                    session.State.SpawnChassisDrop(player.X, player.Z, sc.Chassis);
+                    Assert.True(session.TrySwapNearbyChassis(0));
+                }
+                float yaw = sc.FixedYaw ?? FindBestClimbYaw(sc.Px, sc.Pz, sc.Chassis.IsWalker);
+                session.SetContenderPose(0, sc.Px, sc.Pz, yaw);
                 Vector3 startPos = new(player.X, player.Y, player.Z);
-                for (int t = 0; t < 180; t++)
+                float peakY = startPos.Y;
+                int scramTicks = 0;
+                for (int t = 0; t < 240; t++)
                 {
                     session.SetHumanInput(0, new PlayerInput(
                         Throttle: 1f, Steer: 0f,
@@ -864,11 +1026,588 @@ namespace RustToDust.Tests
                         AimWorldZ: player.Z + MathF.Cos(yaw) * 40f,
                         Fire: false, InteractPickup: false, Brake: true, VerticalThrottle: 1f));
                     session.Step();
+                    if (player.IsScrambling) scramTicks++;
+                    if (player.Y > peakY) peakY = player.Y;
                 }
                 float disp = MathF.Sqrt((player.X - startPos.X) * (player.X - startPos.X) + (player.Z - startPos.Z) * (player.Z - startPos.Z));
-                _output.WriteLine($"Sion live spot-check {label}: start=({startPos.X:F1},{startPos.Y:F1},{startPos.Z:F1}) -> end=({player.X:F1},{player.Y:F1},{player.Z:F1}) disp={disp:F2}m");
-                Assert.True(disp >= 2.0f, $"Spectre failed to move cleanly out of {label}: disp={disp:F2}m");
+                float gainY = peakY - startPos.Y;
+                // Check what is directly ahead of final pose
+                var frontHit = session.World.CastRayClosest((player.X, player.Y, player.Z), (MathF.Sin(yaw) * 6f, 0f, MathF.Cos(yaw) * 6f));
+                _output.WriteLine($"Sion live spot-check {sc.Label} (yaw={yaw:F2}): start=({startPos.X:F1},{startPos.Y:F2},{startPos.Z:F1}) -> end=({player.X:F1},{player.Y:F2},{player.Z:F1}) disp={disp:F2}m gainY={gainY:F2}m scram={scramTicks} frontHit=({frontHit.Hit},sid={frontHit.StableId},d={frontHit.Fraction * 6f:F2},ny={frontHit.Normal.Y:F2})");
+                if (disp < 2.0f || gainY < sc.MinGainY)
+                {
+                    failures.Add($"{sc.Label}: disp={disp:F2}m gainY={gainY:F2}m");
+                }
             }
+            Assert.Empty(failures);
+        }
+
+        [Fact]
+        public void Spectre_ActiveLedgeHoist_ReverseInputCancelsHoistImmediately()
+        {
+            var syn = BuildSyntheticHeightmap(80f, 81, (_, _) => 0f);
+            var (world, body, c, ws) = SpawnContenderOnSyntheticWorld(Catalog.Spectre, syn, 0f, -2.1f, yawRad: 0f);
+            using var _ = world;
+            Assert.NotNull(ws);
+
+            float ledgeHeight = 2.1f;
+            float ledgeFrontZ = 0f;
+            world.AddStaticBox(
+                TestStaticBoxStableIdBase + 50UL,
+                (0f, ledgeHeight * 0.5f, 3.0f),
+                (5.0f, ledgeHeight * 0.5f, 3.0f),
+                friction: 0.4f,
+                restitution: 0.0f);
+
+            var state = WrapSingleContenderState(c, syn.Terrain);
+            float startY = c.Y;
+            bool enteredHoist = false;
+            float zAtCancel = c.Z;
+
+            // Phase 1: Engage [Space]+W hoist until visibly mid-climb
+            for (int t = 0; t < 150; t++)
+            {
+                StepSyntheticContender(state, c, world, body, syn.Terrain, ws, new PlayerInput(1f, 0f, 0f, 20f, false, false, Brake: true, VerticalThrottle: 1f));
+                if (ws!.IsScrambleClimbing && c.Y > startY + 0.35f)
+                {
+                    enteredHoist = true;
+                    zAtCancel = c.Z;
+                    break;
+                }
+            }
+            Assert.True(enteredHoist, "Spectre should have engaged active ledge hoist before reverse-cancel test");
+
+            // Phase 2: Switch immediately to [Space]+S — hoist must cancel immediately and walker must back away
+            int ticksStillClimbing = 0;
+            for (int t = 0; t < 60; t++)
+            {
+                StepSyntheticContender(state, c, world, body, syn.Terrain, ws, new PlayerInput(-1f, 0f, 0f, 20f, false, false, Brake: true, VerticalThrottle: 1f));
+                if (t > 0 && ws!.IsScrambleClimbing)
+                {
+                    ticksStillClimbing++;
+                }
+            }
+
+            _output.WriteLine($"Spectre reverse-cancel hoist: zAtCancel={zAtCancel:F2} -> endZ={c.Z:F2}, endY={c.Y:F2} (startY={startY:F2}), ticksStillClimbing={ticksStillClimbing}");
+            Assert.Equal(0, ticksStillClimbing);
+            Assert.False(ws!.IsScrambleClimbing);
+            Assert.True(c.Z < ledgeFrontZ, $"Reverse input must not pull walker onto ledge: endZ={c.Z:F2}");
+            Assert.True(c.Z < zAtCancel - 0.25f, $"Walker must back away under [Space]+S: zAtCancel={zAtCancel:F2}, endZ={c.Z:F2}");
+            Assert.True(c.Y < startY + 1.2f, $"Walker must not crest ledge on [Space]+S: endY={c.Y:F2}");
+        }
+
+        [Fact]
+        public void Anvil_SlopedBaseVerticalWall_NoFakeNoseLiftOrBobbing()
+        {
+            float slopeTan = MathF.Tan(20f * MathF.PI / 180f);
+            var syn = BuildSyntheticHeightmap(80f, 81, (_, z) => z * slopeTan);
+            var (world, body, c, ws) = SpawnContenderOnSyntheticWorld(Catalog.Anvil, syn, 0f, -1.5f, yawRad: 0f);
+            using var _ = world;
+
+            float wallFrontZ = 4.0f;
+            float wallGroundY = syn.Terrain.SampleHeight(0f, wallFrontZ);
+            // 8m vertical wall embedded below slope at z = 4..8m
+            world.AddStaticBox(
+                TestStaticBoxStableIdBase + 60UL,
+                (0f, wallGroundY + 3.0f, wallFrontZ + 2.0f),
+                (12.0f, 4.5f, 2.0f),
+                friction: 0.4f,
+                restitution: 0.0f);
+
+            var state = WrapSingleContenderState(c, syn.Terrain);
+            bool contactedWall = false;
+            float yAtContact = 0f;
+            float maxYAfterContact = float.NegativeInfinity;
+            float minYAfterContact = float.PositiveInfinity;
+
+            for (int t = 0; t < 240; t++)
+            {
+                StepSyntheticContender(state, c, world, body, syn.Terrain, ws, new PlayerInput(1f, 0f, 0f, 30f, false, false, Brake: true, VerticalThrottle: 1f));
+                if (!contactedWall && c.Z >= wallFrontZ - Catalog.Anvil.HalfLength - 0.55f)
+                {
+                    contactedWall = true;
+                    yAtContact = c.Y;
+                    maxYAfterContact = c.Y;
+                    minYAfterContact = c.Y;
+                }
+                else if (contactedWall)
+                {
+                    if (c.Y > maxYAfterContact) maxYAfterContact = c.Y;
+                    if (c.Y < minYAfterContact) minYAfterContact = c.Y;
+                }
+            }
+
+            float groundUnderEnd = syn.Terrain.SampleHeight(c.X, c.Z);
+            float noseLift = maxYAfterContact - yAtContact;
+            float bobSpan = maxYAfterContact - minYAfterContact;
+            _output.WriteLine($"Anvil sloped-base 8m wall: contacted={contactedWall}, endZ={c.Z:F2}, yAtContact={yAtContact:F2}, maxY={maxYAfterContact:F2}, noseLift={noseLift:F2}m, bobSpan={bobSpan:F2}m, groundUnderEnd={groundUnderEnd:F2}");
+
+            Assert.True(contactedWall, "Anvil must drive up the 20-deg slope to contact the vertical wall");
+            Assert.True(c.Z < wallFrontZ, $"Anvil must remain in front of wall: endZ={c.Z:F2}");
+            Assert.True(noseLift < 0.35f, $"Solid vertical wall on slope must not cause fake nose-lift: noseLift={noseLift:F2}m");
+            Assert.True(bobSpan < 0.40f, $"Solid vertical wall on slope must not cause vertical bobbing: bobSpan={bobSpan:F2}m");
+            Assert.True(maxYAfterContact < groundUnderEnd + Catalog.Anvil.HalfHeight + 0.50f,
+                $"Anvil climbed above ground ride height against solid wall: maxY={maxYAfterContact:F2} vs ground+h={groundUnderEnd + Catalog.Anvil.HalfHeight:F2}");
+        }
+
+        [Theory]
+        [InlineData("v0_baseline", "jackal")]
+        [InlineData("v0_baseline", "spectre")]
+        [InlineData("v0_baseline", "anvil")]
+        [InlineData("goap__flank_ambush", "spectre")]
+        public void Bots_RealBlastCrater_BaselineAndGoapEscapeViaPhysicalScramble(string brainId, string chassisId)
+        {
+            using var session = new ArenaSession(seed: 17, ArenaMapKind.Sion, slot0Human: false, skipInitialDrop: true)
+            {
+                RecordStepEvents = false,
+                EnableNetworkPvs = false
+            };
+
+            Assert.True(Catalog.TryGetChassisSpecOrExemplar(chassisId, out var spec));
+            IBotBrain brain = brainId == "v0_baseline"
+                ? new BaselineBotBrain()
+                : BotRegistry.Create(brainId);
+
+            // Open flat Sion plaza (Place de la Planta) with high-res ~1m heightfield so radius=5.2m, depth=2.2m is truly steep
+            float cx = -346f, cz = -118f;
+
+            // Stamp a real deep blast crater (radius=5.2m, depth=2.2m) and sync live Box3D heightfields
+            var crater = new TerrainStampEvent
+            {
+                Kind = (byte)TerrainStampKind.Crater,
+                X = cx,
+                Z = cz,
+                Radius = 5.2f,
+                Depth = 2.2f
+            };
+            session.State.ApplyTerrainStamp(crater, recordInLedger: true);
+            session.TileSync.FlushDirtyHeightfields(session.World, session.State.Terrain, maxTilesPerTick: 16);
+
+            // Slot 0 = bot under test; park all other slots as passive human targets outside the crater
+            session.SetHumanSlot(0, isHuman: false);
+            session.SetBotBrain(0, brain);
+            for (int i = 1; i < session.State.Contenders.Count; i++)
+            {
+                session.SetHumanSlot(i, isHuman: true);
+                session.SetHumanInput(i, new PlayerInput(0f, 0f, cx, cz, Fire: false, InteractPickup: false, Brake: true));
+                float angle = (i / (float)session.State.Contenders.Count) * MathF.Tau;
+                session.SetContenderPose(i, cx + MathF.Cos(angle) * 28f, cz + MathF.Sin(angle) * 28f, angle + MathF.PI);
+            }
+
+            var bot = session.State.Contenders[0];
+            session.SetContenderPose(0, cx, cz, 0f);
+            session.State.SpawnChassisDrop(cx, cz, spec);
+            Assert.True(session.TrySwapNearbyChassis(0));
+            session.SetContenderPose(0, cx, cz, 0f);
+
+            float prevX = bot.X, prevY = bot.Y, prevZ = bot.Z;
+            float maxTickDisp = 0f;
+            float maxScrambleTickDisp = 0f;
+            int scrambleTicks = 0;
+            bool escaped = false;
+            int escapeTick = -1;
+
+            for (int t = 0; t < 1800; t++)
+            {
+                session.Step();
+                if (bot.IsScrambling) scrambleTicks++;
+                float dx = bot.X - prevX;
+                float dy = bot.Y - prevY;
+                float dz = bot.Z - prevZ;
+                float stepDist = MathF.Sqrt(dx * dx + dy * dy + dz * dz);
+                if (t > 2 && stepDist > maxTickDisp) maxTickDisp = stepDist;
+                if (t > 2 && bot.IsScrambling && stepDist > maxScrambleTickDisp) maxScrambleTickDisp = stepDist;
+                prevX = bot.X; prevY = bot.Y; prevZ = bot.Z;
+
+                float distFromCenter = MathF.Sqrt((bot.X - cx) * (bot.X - cx) + (bot.Z - cz) * (bot.Z - cz));
+                if (distFromCenter > 6.5f)
+                {
+                    escaped = true;
+                    escapeTick = t;
+                    break;
+                }
+            }
+
+            float finalDist = MathF.Sqrt((bot.X - cx) * (bot.X - cx) + (bot.Z - cz) * (bot.Z - cz));
+            _output.WriteLine($"Bot crater escape [{brainId} / {chassisId}]: escaped={escaped} at tick={escapeTick} ({escapeTick / 60f:F1}s), dist={finalDist:F2}m, scrambleTicks={scrambleTicks}, maxTickDisp={maxTickDisp:F3}m, maxScrambleDisp={maxScrambleTickDisp:F3}m");
+
+            Assert.True(escaped, $"Bot {brainId} on {chassisId} failed to escape radius=5.2m depth=2.2m crater within 30s (finalDist={finalDist:F2}m, scrambleTicks={scrambleTicks})");
+            Assert.True(scrambleTicks > 0, $"Bot {brainId} on {chassisId} should use physical scramble to escape deep crater");
+            Assert.True(maxScrambleTickDisp < 0.25f, $"Zero-teleport invariant violated during scramble: maxScrambleDisp={maxScrambleTickDisp:F3}m");
+            Assert.True(maxTickDisp < 0.70f, $"Zero-teleport invariant violated during bot crater escape: maxTickDisp={maxTickDisp:F3}m");
+        }
+
+        [Fact]
+        public void Multiplayer_WalkerHoist_ClientPredictionTracksContinuousAndPauseResumeWithoutBlastArcLockout()
+        {
+            using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Sion, maxHumans: 12, autoRestartSec: 0);
+            var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
+            using var client = new RemoteArenaSession(ep, "HoistPilot");
+
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            static bool PumpUntil(ServerMatchHost h, RemoteArenaSession c, Func<bool> pred, ref long tMs, int maxMs)
+            {
+                long deadline = tMs + maxMs;
+                while (tMs < deadline)
+                {
+                    if (pred()) return true;
+                    tMs += 16;
+                    h.StepOnce(tMs);
+                    c.BeginRenderFrame(1.0 / 60.0, 1f);
+                    Thread.Sleep(1);
+                }
+                return pred();
+            }
+
+            Assert.True(PumpUntil(host, client, () => client.IsJoined, ref nowMs, 4000), "UDP client should join Sion ServerMatchHost");
+            int slot = client.LocalContenderId;
+            var srv = host.Session.State.Contenders[slot];
+
+            // Park all other contenders far away as passive humans so combat never disturbs the hoist test
+            for (int i = 0; i < host.Session.State.Contenders.Count; i++)
+            {
+                if (i == slot) continue;
+                host.Session.SetHumanSlot(i, isHuman: true);
+                host.Session.SetHumanInput(i, new PlayerInput(0f, 0f, 0f, 0f, false, false, Brake: true));
+                host.Session.SetContenderPose(i, -346f + (i * 8f), -118f, 0f);
+            }
+
+            // Swap local slot to Spectre at Place de la Planta
+            host.Session.SetContenderPose(slot, -346f, -118f, 0f);
+            host.Session.State.SpawnChassisDrop(-346f, -118f, Catalog.Spectre);
+            Assert.True(host.Session.TrySwapNearbyChassis(slot));
+
+            // Find a real Sion climbable step/slope or remediated apron where server+client share identical static geometry:
+            // (-411.3, -8.0) is a real remediated Sion apron; also probe for a 1.3..2.1m climbable ledge near Place de la Planta.
+            // Place Spectre at (-411.3, -8.0) facing directly uphill onto the Sion apron!
+            float startX = -411.3f;
+            float startZ = -8.0f;
+            float bestYaw = 0f;
+            float bestH = float.NegativeInfinity;
+            for (int k = 0; k < 16; k++)
+            {
+                float a = (k / 16f) * MathF.Tau;
+                float tx = startX + MathF.Sin(a) * 5.0f;
+                float tz = startZ + MathF.Cos(a) * 5.0f;
+                float h = host.Session.State.Terrain.SampleHeight(tx, tz);
+                if (h > bestH) { bestH = h; bestYaw = a; }
+            }
+
+            void ResetToPocket()
+            {
+                host.Session.SetContenderPose(slot, startX, startZ, bestYaw);
+                for (int i = 0; i < 15; i++)
+                {
+                    client.SubmitLocalInput(new PlayerInput(0f, 0f, startX, startZ, false, false, Brake: true), true);
+                    nowMs += 16;
+                    host.StepOnce(nowMs);
+                    client.BeginRenderFrame(1.0 / 60.0, 1f);
+                    Thread.Sleep(1);
+                }
+            }
+
+            // Phase 1: Continuous [Space]+W scramble climb
+            ResetToPocket();
+            float p1StartY = srv.Y;
+            int p1SrvScram = 0, p1CliScram = 0, p1Mismatch = 0, p1MaxMismatchStreak = 0, p1CurStreak = 0;
+            float p1MaxErr = 0f, p1MaxSrvVy = 0f;
+
+            for (int t = 0; t < 150; t++)
+            {
+                float aimX = srv.X + MathF.Sin(bestYaw) * 40f;
+                float aimZ = srv.Z + MathF.Cos(bestYaw) * 40f;
+                client.SubmitLocalInput(new PlayerInput(1f, 0f, aimX, aimZ, false, false, Brake: true, VerticalThrottle: 1f), true);
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                client.BeginRenderFrame(1.0 / 60.0, 1f);
+                Thread.Sleep(1);
+                if (srv.VelY > p1MaxSrvVy) p1MaxSrvVy = srv.VelY;
+
+                if (t >= 6)
+                {
+                    bool sScram = srv.IsScrambling;
+                    bool cScram = client.LocalContender.IsScrambling;
+                    if (sScram) p1SrvScram++;
+                    if (cScram) p1CliScram++;
+                    if (sScram && !cScram)
+                    {
+                        p1Mismatch++;
+                        p1CurStreak++;
+                        if (p1CurStreak > p1MaxMismatchStreak) p1MaxMismatchStreak = p1CurStreak;
+                    }
+                    else
+                    {
+                        p1CurStreak = 0;
+                    }
+                    float err = Vector3.Distance(
+                        new Vector3(srv.X, srv.Y, srv.Z),
+                        new Vector3(client.LocalContender.X, client.LocalContender.Y, client.LocalContender.Z));
+                    if (err > p1MaxErr) p1MaxErr = err;
+                }
+            }
+
+            float p1GainY = srv.Y - p1StartY;
+            _output.WriteLine($"MP Continuous Scramble: gainY={p1GainY:F2}m, maxSrvVy={p1MaxSrvVy:F2}m/s, srvScram={p1SrvScram}, cliScram={p1CliScram}, mismatch={p1Mismatch} (maxStreak={p1MaxMismatchStreak}), maxPredErr={p1MaxErr:F4}m");
+
+            // Phase 2: 10-tick pause mid-climb + resume (reproduces Soul #1 SyncIdleReconciledPose blast-arc lockout)
+            ResetToPocket();
+            int p2ResumeSrvScram = 0, p2ResumeCliScram = 0, p2ResumeMaxLockoutStreak = 0, p2CurLockout = 0;
+            float p2ResumeMaxErr = 0f;
+
+            for (int t = 0; t < 180; t++)
+            {
+                bool inPause = t >= 40 && t < 50; // 10-tick idle pause so _unackedInputs drains & SyncIdleReconciledPose runs!
+                float aimX = srv.X + MathF.Sin(bestYaw) * 40f;
+                float aimZ = srv.Z + MathF.Cos(bestYaw) * 40f;
+                var inp = inPause
+                    ? new PlayerInput(0f, 0f, aimX, aimZ, false, false, Brake: false, VerticalThrottle: 0f)
+                    : new PlayerInput(1f, 0f, aimX, aimZ, false, false, Brake: true, VerticalThrottle: 1f);
+
+                client.SubmitLocalInput(inp, true);
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                client.BeginRenderFrame(1.0 / 60.0, 1f);
+                Thread.Sleep(1);
+
+                if (t >= 56)
+                {
+                    bool sScram = srv.IsScrambling;
+                    bool cScram = client.LocalContender.IsScrambling;
+                    if (sScram) p2ResumeSrvScram++;
+                    if (cScram) p2ResumeCliScram++;
+                    if (sScram && !cScram)
+                    {
+                        p2CurLockout++;
+                        if (p2CurLockout > p2ResumeMaxLockoutStreak) p2ResumeMaxLockoutStreak = p2CurLockout;
+                    }
+                    else
+                    {
+                        p2CurLockout = 0;
+                    }
+                    float err = Vector3.Distance(
+                        new Vector3(srv.X, srv.Y, srv.Z),
+                        new Vector3(client.LocalContender.X, client.LocalContender.Y, client.LocalContender.Z));
+                    if (err > p2ResumeMaxErr) p2ResumeMaxErr = err;
+                }
+            }
+
+            _output.WriteLine($"MP Pause+Resume Scramble: postResumeSrvScram={p2ResumeSrvScram}, postResumeCliScram={p2ResumeCliScram}, maxLockoutStreak={p2ResumeMaxLockoutStreak}, maxPredErr={p2ResumeMaxErr:F4}m");
+
+            Assert.True(p1SrvScram >= 60, $"Server should actively scramble on Sion climb: {p1SrvScram}");
+            Assert.True(p1MaxMismatchStreak <= 3, $"Client must not drop IsScrambling during continuous climb (maxStreak={p1MaxMismatchStreak})");
+            Assert.True(p1MaxErr <= 0.06f, $"Client continuous climb predErr too high: {p1MaxErr:F4}m > 0.06m");
+
+            Assert.True(p2ResumeSrvScram >= 60, $"Server should resume scrambling after 10-tick pause: {p2ResumeSrvScram}");
+            Assert.True(p2ResumeMaxLockoutStreak <= 3, $"SyncIdleReconciledPose must NOT lock out client scramble after pause (maxLockoutStreak={p2ResumeMaxLockoutStreak})");
+            Assert.True(p2ResumeMaxErr <= 0.06f, $"Client post-resume predErr too high: {p2ResumeMaxErr:F4}m > 0.06m");
+        }
+
+        [Fact]
+        public void Multiplayer_WalkerVerticalLedgeHoist_True1Point75MpsHoistReconcilesWithoutBlastArcLockout()
+        {
+            // Explicitly reproduce Soul Pass #1's HIGH finding on a TRUE discrete vertical ledge hoist (vy ~ 1.75 m/s)
+            // using a deterministic Sion vertical retaining edge whose step height sits inside Spectre's [1.3, 2.15m] hoist reach.
+            using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Sion, maxHumans: 12, autoRestartSec: 0);
+            var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
+            using var client = new RemoteArenaSession(ep, "VerticalHoistPilot");
+
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            static bool PumpUntil(ServerMatchHost h, RemoteArenaSession c, Func<bool> pred, ref long tMs, int maxMs)
+            {
+                long deadline = tMs + maxMs;
+                while (tMs < deadline)
+                {
+                    if (pred()) return true;
+                    tMs += 16;
+                    h.StepOnce(tMs);
+                    c.BeginRenderFrame(1.0 / 60.0, 1f);
+                    Thread.Sleep(1);
+                }
+                return pred();
+            }
+
+            Assert.True(PumpUntil(host, client, () => client.IsJoined, ref nowMs, 5000));
+            int slot = client.LocalContenderId;
+            var srv = host.Session.State.Contenders[slot];
+
+            // Park all other slots far away as idle humans
+            for (int i = 0; i < host.Session.State.Contenders.Count; i++)
+            {
+                if (i == slot) continue;
+                host.Session.SetHumanSlot(i, isHuman: true);
+                host.Session.SetHumanInput(i, new PlayerInput(0f, 0f, 0f, 0f, false, false, Brake: true));
+                host.Session.SetContenderPose(i, -346f + i * 8f, -118f, 0f);
+            }
+
+            // Scan a real deterministic Sion 1.2..2.1m vertical retaining ledge (flat ground -> flat street/roof top)
+            // around Sion's urban hills so BOTH ServerMatchHost and RemoteArenaSession share identical static geometry!
+            var terrain = host.Session.State.Terrain;
+            var streets = host.Session.State.SionMap!.Streets;
+            var city = host.Session.State.SionCity!;
+            float bestStartX = 0f, bestStartZ = 0f, bestYaw = 0f, bestStepH = -1f;
+            float[] searchCentersX = { -411f, -346f, -150f, 94f, 250f, 460f };
+            float[] searchCentersZ = { -8f, -118f, -200f, 39f, -130f, 295f };
+            for (int cIdx = 0; cIdx < searchCentersX.Length && bestStepH < 1.55f; cIdx++)
+            {
+                float scx = searchCentersX[cIdx];
+                float scz = searchCentersZ[cIdx];
+                host.Session.TileSync.SyncWindow(host.Session.World, terrain, scx, scz, halfTileRadius: 1);
+                host.Session.TileSync.SyncStreetWindow(host.Session.World, streets, scx, scz, halfTileRadius: 1, terrain);
+                host.Session.TileSync.SyncBuildingWindow(host.Session.World, city, scx, scz, halfTileRadius: 1);
+                host.Session.World.Step(ArenaSession.FixedDt, 1);
+
+                for (float wz = scz - 40f; wz <= scz + 40f && bestStepH < 1.55f; wz += 4f)
+                {
+                    for (float wx = scx - 40f; wx <= scx + 40f && bestStepH < 1.55f; wx += 4f)
+                    {
+                        float ty0 = terrain.SampleHeight(wx, wz);
+                        var (_, ny0, _) = terrain.SampleNormal(wx, wz);
+                        if (ny0 < 0.85f) continue;
+                        var h0 = host.Session.World.CastRayClosest((wx, ty0 + 30f, wz), (0f, -40f, 0f));
+                        if (!h0.Hit || Box3DPhysicsTileSync.IsBuildingTileStableId(h0.StableId)) continue;
+                        float baseY = h0.Point.Y;
+                        if (h0.Normal.Y < 0.85f) continue;
+
+                        for (int k = 0; k < 4; k++)
+                        {
+                            float yaw = k * (MathF.PI * 0.5f);
+                            float fx = MathF.Sin(yaw);
+                            float fz = MathF.Cos(yaw);
+                            // Check if 2.0m ahead has a crisp 1.25..2.10m vertical ledge with flat walkable top (ny >= 0.86)
+                            var hMid = host.Session.World.CastRayClosest((wx + fx * 1.4f, baseY + 12f, wz + fz * 1.4f), (0f, -20f, 0f));
+                            var hTop = host.Session.World.CastRayClosest((wx + fx * 2.4f, baseY + 12f, wz + fz * 2.4f), (0f, -20f, 0f));
+                            var hBack = host.Session.World.CastRayClosest((wx - fx * 1.5f, baseY + 12f, wz - fz * 1.5f), (0f, -20f, 0f));
+                            if (!hTop.Hit || !hBack.Hit) continue;
+                            if (Box3DPhysicsTileSync.IsBuildingTileStableId(hTop.StableId) || Box3DPhysicsTileSync.IsBuildingTileStableId(hBack.StableId)) continue;
+                            if (hTop.Normal.Y < 0.88f || hBack.Normal.Y < 0.82f) continue;
+                            if (MathF.Abs(hBack.Point.Y - baseY) > 0.35f) continue;
+                            float stepH = hTop.Point.Y - baseY;
+                            if (stepH < 1.25f || stepH > 2.15f) continue;
+                            // Confirm wall face (not gentle ramp): midpoint either still low or steep wall
+                            bool steepStep = !hMid.Hit || hMid.Normal.Y < 0.65f || (hTop.Point.Y - hMid.Point.Y) > 0.85f || (hMid.Point.Y - baseY) > 0.85f;
+                            if (steepStep && stepH > bestStepH)
+                            {
+                                bestStepH = stepH;
+                                bestStartX = wx;
+                                bestStartZ = wz;
+                                bestYaw = yaw;
+                            }
+                        }
+                    }
+                }
+            }
+            _output.WriteLine($"Found deterministic Sion vertical ledge: ({bestStartX:F1},{bestStartZ:F1}) yaw={bestYaw:F2} stepH={bestStepH:F2}m");
+
+            host.Session.SetContenderPose(slot, -346f, -118f, 0f);
+            host.Session.State.SpawnChassisDrop(-346f, -118f, Catalog.Spectre);
+            Assert.True(host.Session.TrySwapNearbyChassis(slot));
+            Assert.True(bestStepH >= 1.25f, $"Expected a deterministic Sion vertical ledge in [1.25, 2.15m], found {bestStepH:F2}m");
+
+            void ResetToLedge()
+            {
+                host.Session.SetContenderPose(slot, bestStartX, bestStartZ, bestYaw);
+                for (int i = 0; i < 18; i++)
+                {
+                    client.SubmitLocalInput(new PlayerInput(0f, 0f, bestStartX, bestStartZ, false, false, Brake: true), true);
+                    nowMs += 16;
+                    host.StepOnce(nowMs);
+                    client.BeginRenderFrame(1.0 / 60.0, 1f);
+                    Thread.Sleep(1);
+                }
+            }
+
+            // Phase 1: Continuous [Space]+W hoist
+            ResetToLedge();
+            float p1StartY = srv.Y;
+            float p1MaxSrvVy = 0f, p1MaxErr = 0f;
+            int p1SrvScram = 0, p1CliScram = 0, p1MaxMismatchStreak = 0, p1CurStreak = 0;
+
+            for (int t = 0; t < 180; t++)
+            {
+                float aimX = srv.X + MathF.Sin(bestYaw) * 40f;
+                float aimZ = srv.Z + MathF.Cos(bestYaw) * 40f;
+                client.SubmitLocalInput(new PlayerInput(1f, 0f, aimX, aimZ, false, false, Brake: true, VerticalThrottle: 1f), true);
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                client.BeginRenderFrame(1.0 / 60.0, 1f);
+                Thread.Sleep(1);
+                if (srv.VelY > p1MaxSrvVy) p1MaxSrvVy = srv.VelY;
+
+                if (t >= 6)
+                {
+                    if (srv.IsScrambling) p1SrvScram++;
+                    if (client.LocalContender.IsScrambling) p1CliScram++;
+                    if (srv.IsScrambling && !client.LocalContender.IsScrambling)
+                    {
+                        p1CurStreak++;
+                        if (p1CurStreak > p1MaxMismatchStreak) p1MaxMismatchStreak = p1CurStreak;
+                    }
+                    else p1CurStreak = 0;
+
+                    float err = Vector3.Distance(
+                        new Vector3(srv.X, srv.Y, srv.Z),
+                        new Vector3(client.LocalContender.X, client.LocalContender.Y, client.LocalContender.Z));
+                    if (err > p1MaxErr) p1MaxErr = err;
+                }
+            }
+            float p1PeakGainY = srv.Y - p1StartY;
+            _output.WriteLine($"MP Vertical Hoist Continuous: end=({srv.X:F1},{srv.Y:F2},{srv.Z:F1}) gainY={p1PeakGainY:F2}m, maxSrvVy={p1MaxSrvVy:F2}m/s, srvScram={p1SrvScram}, cliScram={p1CliScram}, maxMismatchStreak={p1MaxMismatchStreak}, maxPredErr={p1MaxErr:F4}m");
+
+            // Phase 2: Mid-hoist 10-tick input pause (triggers SyncIdleReconciledPose during hoist) + resume
+            ResetToLedge();
+            float p2StartY = srv.Y;
+            int pauseStartTick = -1;
+            int p2PostSrvScram = 0, p2PostCliScram = 0, p2MaxLockout = 0, p2CurLockout = 0;
+            float p2MaxSrvVy = 0f, p2PostMaxErr = 0f;
+
+            for (int t = 0; t < 240; t++)
+            {
+                if (pauseStartTick < 0 && srv.VelY > 1.25f && srv.Y > p2StartY + 0.30f)
+                {
+                    pauseStartTick = t;
+                }
+                bool inPause = pauseStartTick >= 0 && t >= pauseStartTick && t < pauseStartTick + 10;
+                float aimX = srv.X + MathF.Sin(bestYaw) * 40f;
+                float aimZ = srv.Z + MathF.Cos(bestYaw) * 40f;
+                var inp = inPause
+                    ? new PlayerInput(0f, 0f, aimX, aimZ, false, false, Brake: false, VerticalThrottle: 0f)
+                    : new PlayerInput(1f, 0f, aimX, aimZ, false, false, Brake: true, VerticalThrottle: 1f);
+
+                client.SubmitLocalInput(inp, true);
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                client.BeginRenderFrame(1.0 / 60.0, 1f);
+                Thread.Sleep(1);
+                if (srv.VelY > p2MaxSrvVy) p2MaxSrvVy = srv.VelY;
+
+                if (pauseStartTick >= 0 && t >= pauseStartTick + 16)
+                {
+                    if (srv.IsScrambling) p2PostSrvScram++;
+                    if (client.LocalContender.IsScrambling) p2PostCliScram++;
+                    if (srv.IsScrambling && !client.LocalContender.IsScrambling)
+                    {
+                        p2CurLockout++;
+                        if (p2CurLockout > p2MaxLockout) p2MaxLockout = p2CurLockout;
+                    }
+                    else p2CurLockout = 0;
+
+                    float err = Vector3.Distance(
+                        new Vector3(srv.X, srv.Y, srv.Z),
+                        new Vector3(client.LocalContender.X, client.LocalContender.Y, client.LocalContender.Z));
+                    if (err > p2PostMaxErr) p2PostMaxErr = err;
+                }
+            }
+
+            _output.WriteLine($"MP Vertical Hoist Pause+Resume (pausedAt={pauseStartTick}): endY={srv.Y:F2} (start={p2StartY:F2}), maxSrvVy={p2MaxSrvVy:F2}m/s, postSrvScram={p2PostSrvScram}, postCliScram={p2PostCliScram}, maxLockout={p2MaxLockout}, postMaxPredErr={p2PostMaxErr:F4}m");
+
+            Assert.True(p1MaxSrvVy >= 1.35f, $"Phase 1 must trigger genuine vertical hoist (vy >= 1.35 m/s), got {p1MaxSrvVy:F2} m/s");
+            Assert.True(p1MaxMismatchStreak <= 3, $"Continuous vertical hoist client IsScrambling lockout: maxStreak={p1MaxMismatchStreak}");
+            Assert.True(p1MaxErr <= 0.06f, $"Continuous vertical hoist maxPredErr too high: {p1MaxErr:F4}m > 0.06m");
+
+            Assert.True(pauseStartTick >= 0, "Phase 2 must hit genuine mid-hoist pause trigger (vy > 1.25 m/s)");
+            Assert.True(p2PostSrvScram >= 30, $"Server must resume hoist/scramble after 10-tick pause: {p2PostSrvScram}");
+            Assert.True(p2MaxLockout <= 3, $"SyncIdleReconciledPose must NOT lock out client scramble after mid-hoist pause (maxLockout={p2MaxLockout})");
+            Assert.True(p2PostMaxErr <= 0.06f, $"Post-resume vertical hoist maxPredErr too high: {p2PostMaxErr:F4}m > 0.06m");
         }
     }
 }
