@@ -1116,7 +1116,9 @@ namespace RustToDust.Core
                         dropId: 0,
                         _respawnCutoffReached,
                         gearCount: 0,
-                        respawnCount: 0);
+                        respawnCount: 0,
+                        repairKind: pod.RepairKind,
+                        isContested: pod.IsContested);
                 }
 
                 if (pod.PodKind == OrbitalPodKind.Contender &&

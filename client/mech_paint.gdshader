@@ -241,7 +241,7 @@ void fragment() {
 		} else if (band == 4) {
 			resolve_role_accent(role, mat_base_col, mat_metal, mat_rough, mat_static_emit);
 		} else if (band == 5) {
-			if (role >= 10 && role <= 14) {
+			if (role >= 10 && role <= 16) {
 				resolve_role_glow(role, mat_base_col);
 			}
 			mat_metal = 0.15;

@@ -127,7 +127,10 @@ namespace RustToDust.ArenaBench.League
         double PreMu,
         double PreSigma,
         double PostMu,
-        double PostSigma);
+        double PostSigma,
+        float HealingDone = 0f,
+        int RepairPickups = 0,
+        int ContestedPickups = 0);
 
     public sealed record BenchmarkSubmissionReport(
         string SubmissionId,

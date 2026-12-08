@@ -768,9 +768,15 @@ namespace RustToDust.Core.Bots
             else if (!hasGoal)
             {
                 float bestSq = 180f * 180f;
+                bool fullDurability = (obs.Self.MaxCoreHp <= 0f || obs.Self.CoreHp >= obs.Self.MaxCoreHp - 0.5f)
+                    && obs.Self.TotalArmorRatio >= 0.995f;
                 for (int i = 0; i < obs.VisibleDrops.Length; i++)
                 {
                     ref readonly var d = ref obs.VisibleDrops[i];
+                    if (d.RepairKind != FieldRepairKind.None && fullDurability)
+                    {
+                        continue;
+                    }
                     if (obs.Self.SquadSize > 1 &&
                         (IsTooCloseToSquadmate(in obs, d.X, d.Z, 16.0f, out _, out _) ||
                          IsGroundDropClaimedBySquadmate(in obs, d.X, d.Z)))

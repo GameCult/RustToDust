@@ -319,6 +319,7 @@ public partial class Smoke : Node
         await VerifyCut17aWeatherAndShadersAsync(isHeadless);
         await VerifyCut19b2FloodlightsAsync(isHeadless);
         await VerifyCut17bCloudsPrecipAudioAsync(isHeadless);
+        await VerifyCut12b3aLootEconomyAndRepairHudAsync(isHeadless);
     }
 
     private async Task VerifyHudAndShadersAsync(bool isHeadless)
@@ -5653,6 +5654,180 @@ public partial class Smoke : Node
             _main.FortressBreach.Sync(sionState, 0f);
             Check(sionCity.ActiveDecomposedCellCount == 0 && !_main.FortressBreach.Visible && _main.FortressBreach.TotalVisibleMultiMeshInstances == 0,
                 "Expected RepairArenaScars() after multi-material smoke check to restore clean intact state");
+        }
+        finally
+        {
+            _main.SetPhysicsProcess(prevPhysics);
+        }
+    }
+
+    private async Task VerifyCut12b3aLootEconomyAndRepairHudAsync(bool isHeadless)
+    {
+        bool prevPhysics = _main.IsPhysicsProcessing();
+        try
+        {
+            _main.Reset(701, ArenaMapKind.Desert, skipInitialDrop: true);
+            Check(_main.Failure is null, $"Cut 12b-3a Desert reset failed: {_main.Failure}");
+            if (_main.Failure is not null)
+            {
+                return;
+            }
+
+            _main.SetPhysicsProcess(false);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+            var state = _main.Session.ViewState;
+            var player = _main.Session.LocalContender;
+
+            // 1. Wave 0 Light/Medium chassis + SlowPatch presence (0 Heavy/Assault, 0 InstantCoreKit)
+            var forbiddenWave0 = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "condor", "ironclad", "manticore", "breaker", "mammoth", "paladin", "bastion", "anvil"
+            };
+            int wave0Chassis = 0;
+            int wave0SlowPatch = 0;
+            int wave0InstantKit = 0;
+            int wave0Forbidden = 0;
+            for (int i = 0; i < state.GroundDrops.Count; i++)
+            {
+                var d = state.GroundDrops[i];
+                if (d.Chassis is { } ch)
+                {
+                    wave0Chassis++;
+                    if (forbiddenWave0.Contains(ch.Id))
+                    {
+                        wave0Forbidden++;
+                    }
+                }
+                if (d.RepairKind == FieldRepairKind.SlowPatch)
+                {
+                    wave0SlowPatch++;
+                }
+                else if (d.RepairKind == FieldRepairKind.InstantCoreKit)
+                {
+                    wave0InstantKit++;
+                }
+            }
+
+            Check(wave0Chassis >= 6, $"Cut 12b-3a expected >= 6 Wave 0 Light/Medium chassis drops, got {wave0Chassis}");
+            Check(wave0Forbidden == 0, $"Cut 12b-3a expected 0 Heavy/Assault chassis at Wave 0, got {wave0Forbidden}");
+            Check(wave0SlowPatch >= 4, $"Cut 12b-3a expected >= 4 Wave 0 SlowPatch drops, got {wave0SlowPatch}");
+            Check(wave0InstantKit == 0, $"Cut 12b-3a expected 0 InstantCoreKit drops at Wave 0, got {wave0InstantKit}");
+
+            // 2. Spawn SlowPatch (role 15) + contested InstantCoreKit (role 16) drops and sync renderer + Vulkan shader glow parity
+            state.SpawnRepairDrop(player.X + 4.0f, player.Z + 4.0f, FieldRepairKind.SlowPatch, isContested: false);
+            state.SpawnRepairDrop(player.X - 4.0f, player.Z + 4.0f, FieldRepairKind.InstantCoreKit, isContested: true);
+            _main.Arena.Sync(_main.Session, 1.0f, 1f / 60f, 1f);
+            Check(_main.Arena.ActiveDropVisualCount >= 2,
+                $"Cut 12b-3a expected ActiveDropVisualCount >= 2 after repair drop sync, got {_main.Arena.ActiveDropVisualCount}");
+
+            if (!isHeadless)
+            {
+                var probeVp = new SubViewport
+                {
+                    Size = new Vector2I(64, 64),
+                    OwnWorld3D = true,
+                    TransparentBg = false,
+                    RenderTargetUpdateMode = SubViewport.UpdateMode.Always
+                };
+                var env = new Godot.Environment
+                {
+                    BackgroundMode = Godot.Environment.BGMode.Color,
+                    BackgroundColor = new Color(0f, 0f, 0f, 1f),
+                    TonemapMode = Godot.Environment.ToneMapper.Linear,
+                    TonemapExposure = 0.45f
+                };
+                probeVp.AddChild(new WorldEnvironment { Environment = env });
+                var cam = new Camera3D
+                {
+                    Position = new Vector3(0f, 0f, 4.2f),
+                    Current = true
+                };
+                probeVp.AddChild(cam);
+
+                var pool = new MultiMeshPartPool { Name = "SmokeRepairRoleProbePool" };
+                probeVp.AddChild(pool);
+                AddChild(probeVp);
+                cam.LookAt(Vector3.Zero, Vector3.Up);
+                pool.EnsureInitialized();
+
+                // Build a band=5 emissive box mesh matching ArenaRenderer.BuildEmissiveBeaconArrayMesh
+                var src = new BoxMesh { Size = new Vector3(1.4f, 1.4f, 1.4f) }.GetMeshArrays();
+                var verts = src[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+                var norms = src[(int)Mesh.ArrayType.Normal].AsVector3Array();
+                var idx = src[(int)Mesh.ArrayType.Index].AsInt32Array();
+                var uvs = new Vector2[verts.Length];
+                var uv2s = new Vector2[verts.Length];
+                var cols = new Color[verts.Length];
+                var uv0 = new Vector2(0.85f, 0.85f);
+                var uv1 = new Vector2(0.85f, 5f * 2.0f + 0.25f); // band == 5 emissive role glow
+                var col = new Color(0.9f, 0.5f, 0.5f, 0.8f);
+                for (int i = 0; i < verts.Length; i++)
+                {
+                    uvs[i] = uv0;
+                    uv2s[i] = uv1;
+                    cols[i] = col;
+                }
+                var arr = new Godot.Collections.Array();
+                arr.Resize((int)Mesh.ArrayType.Max);
+                arr[(int)Mesh.ArrayType.Vertex] = verts;
+                arr[(int)Mesh.ArrayType.Normal] = norms;
+                arr[(int)Mesh.ArrayType.TexUV] = uvs;
+                arr[(int)Mesh.ArrayType.TexUV2] = uv2s;
+                arr[(int)Mesh.ArrayType.Color] = cols;
+                arr[(int)Mesh.ArrayType.Index] = idx;
+                var beaconMesh = new ArrayMesh();
+                beaconMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arr);
+
+                pool.BeginFrame(null);
+                var xf15 = new Transform3D(Basis.Identity, new Vector3(-1.05f, 0f, 0f));
+                var xf16 = new Transform3D(Basis.Identity, new Vector3(1.05f, 0f, 0f));
+                var custom15 = new Color(0f, 0f, 15f, 1f);
+                var custom16 = new Color(0f, 0f, 16f, 1f);
+                pool.Submit(beaconMesh, in xf15, in custom15, wantsShadow: false);
+                pool.Submit(beaconMesh, in xf16, in custom16, wantsShadow: false);
+                pool.EndFrame();
+
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+                var img = probeVp.GetTexture().GetImage();
+                Color c15 = img.GetPixel(16, 32);
+                Color c16 = img.GetPixel(48, 32);
+                GD.Print($"SMOKE INFO: Cut 12b-3a repair glow probe role15=({c15.R:F2},{c15.G:F2},{c15.B:F2}) role16=({c16.R:F2},{c16.G:F2},{c16.B:F2})");
+                Check(c15.G > c15.R + 0.15f && c15.G > c15.B + 0.06f,
+                    $"Cut 12b-3a role 15 (SlowPatch) expected emerald glow (not white), got ({c15.R:F2},{c15.G:F2},{c15.B:F2})");
+                Check(c16.G > c16.R + 0.12f && c16.B > c16.R + 0.12f && c16.B > c15.B + 0.05f,
+                    $"Cut 12b-3a role 16 (InstantCoreKit) expected aqua-mint glow distinct from role 15, got ({c16.R:F2},{c16.G:F2},{c16.B:F2})");
+
+                probeVp.QueueFree();
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+
+            // 3. HUD HoT bar rendering + 0 B steady-state managed allocations
+            _main.Hud.Sync(_main.Session);
+            _main.Hud.Sync(_main.Session);
+            int baseQuads = _main.Hud.HbCanvas!.LastQuadCount;
+
+            player.Grid.ApplyReplicatedCoreHp(player.Grid.MaxCoreHp * 0.55f);
+            state.ApplyFieldRepair(player, FieldRepairKind.SlowPatch);
+            Check(player.ActiveHoTRemainingSec > 9.5f,
+                $"Cut 12b-3a expected ActiveHoTRemainingSec > 9.5s after SlowPatch, got {player.ActiveHoTRemainingSec:F2}s");
+
+            _main.Hud.Sync(_main.Session);
+            _main.Hud.Sync(_main.Session);
+            int hotQuads = _main.Hud.HbCanvas!.LastQuadCount;
+            Check(hotQuads > baseQuads,
+                $"Cut 12b-3a expected HUD HoT bar to add quads (base={baseQuads}, hot={hotQuads})");
+
+            long gcBefore = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 16; i++)
+            {
+                _main.Hud.Sync(_main.Session);
+            }
+            long gcDelta = GC.GetAllocatedBytesForCurrentThread() - gcBefore;
+            GD.Print($"SMOKE INFO: Cut 12b-3a HUD HoT bar quads={hotQuads} (base={baseQuads}) steady-state x16 allocs={gcDelta} B");
+            Check(gcDelta == 0, $"Cut 12b-3a expected 0 B managed allocs during active HoT HUD Sync x16, got {gcDelta} B");
         }
         finally
         {

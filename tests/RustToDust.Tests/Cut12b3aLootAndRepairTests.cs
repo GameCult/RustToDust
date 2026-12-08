@@ -4,7 +4,10 @@ using System.Linq;
 using System.Net;
 using System.Numerics;
 using System.Threading;
+using RustToDust.ArenaBench;
+using RustToDust.ArenaBench.League;
 using RustToDust.ArenaBots;
+using RustToDust.ArenaBots.Brains;
 using RustToDust.ArenaBots.Brains.BehaviorTree;
 using RustToDust.ArenaBots.Brains.Goap;
 using RustToDust.ArenaBots.Brains.Utility;
@@ -483,6 +486,259 @@ namespace RustToDust.Tests
                 $"Expected replicated ActiveHoTRemainingSec > 5s, got {client.LocalContender.ActiveHoTRemainingSec:F2}s");
             Assert.True(client.LocalContender.Grid.CoreHp > hostLocal.Grid.MaxCoreHp * 0.45f,
                 "Expected RemoteArenaSession CoreHp to heal upward during SlowPatch HoT.");
+        }
+
+        [Fact]
+        public void SwapChassis_PingPongOnStrippedPaladinGrantsZeroArmor_AndOneHpNeverHealsToFivePercent()
+        {
+            var state = new MatchState(seed: 1201, mapKind: ArenaMapKind.Desert, skipInitialDrop: true);
+            var c = state.Contenders[0];
+            c.Grid.SwapChassis(Catalog.Paladin, initialArmorRatio: 1.0f);
+
+            // Strip Paladin to 0% armor
+            for (int y = 0; y < c.Grid.Spec.Height; y++)
+            {
+                for (int x = 0; x < c.Grid.Spec.Width; x++)
+                {
+                    c.Grid.Armor[x, y] = 0f;
+                }
+            }
+            Assert.Equal(0f, c.Grid.TotalArmorRatio(), precision: 4);
+
+            // Place a salvaged Mule ground drop right beside the contender
+            var muleDrop = state.SpawnChassisDrop(c.X + 1.2f, c.Z, Catalog.Mule, isContested: false, isSalvagedWreck: true);
+
+            // Swap 1: Paladin (0%) -> Mule (45%); discarded Paladin MUST retain 0% armor on the ground
+            Assert.True(state.TryInteractDropById(0, muleDrop.Id));
+            Assert.Equal("mule", c.Grid.Spec.Id);
+            var droppedPaladin = state.GroundDrops.Last(d => !d.PickedUp && d.Chassis?.Id == "paladin");
+            Assert.Equal(0f, droppedPaladin.ArmorRatio, precision: 4);
+
+            // Strip Mule to 0% armor too, then ping-pong back to Paladin and back to Mule twice
+            for (int y = 0; y < c.Grid.Spec.Height; y++)
+            {
+                for (int x = 0; x < c.Grid.Spec.Width; x++)
+                {
+                    c.Grid.Armor[x, y] = 0f;
+                }
+            }
+            Assert.Equal(0f, c.Grid.TotalArmorRatio(), precision: 4);
+
+            Assert.True(state.TryInteractDropById(0, droppedPaladin.Id));
+            Assert.Equal("paladin", c.Grid.Spec.Id);
+            Assert.True(c.Grid.TotalArmorRatio() <= 0.0001f,
+                $"Ping-pong swap #1 back onto stripped Paladin gained free armor: {c.Grid.TotalArmorRatio():F4}");
+
+            var droppedMule = state.GroundDrops.Last(d => !d.PickedUp && d.Chassis?.Id == "mule");
+            Assert.Equal(0f, droppedMule.ArmorRatio, precision: 4);
+            Assert.True(state.TryInteractDropById(0, droppedMule.Id));
+            Assert.Equal("mule", c.Grid.Spec.Id);
+            Assert.True(c.Grid.TotalArmorRatio() <= 0.0001f,
+                $"Ping-pong swap #2 back onto stripped Mule gained free armor: {c.Grid.TotalArmorRatio():F4}");
+
+            // CoreHp 1 HP (~0.002 ratio) must NOT heal upward to 5% on swap
+            var freshPaladin = state.SpawnChassisDrop(c.X + 1.0f, c.Z, Catalog.Paladin, isContested: false, isSalvagedWreck: false);
+            c.Grid.ApplyReplicatedCoreHp(1.0f);
+            float preRatio = c.Grid.CoreHp / c.Grid.MaxCoreHp;
+            Assert.True(preRatio < 0.01f);
+
+            Assert.True(state.TryInteractDropById(0, freshPaladin.Id));
+            float expectedMax = MathF.Max(1.0f, c.Grid.MaxCoreHp * preRatio) + 0.05f;
+            Assert.True(c.Grid.CoreHp <= expectedMax,
+                $"Swapping at 1 HP healed upward to {c.Grid.CoreHp:F2}/{c.Grid.MaxCoreHp:F2} (ratio={c.Grid.CoreHp / c.Grid.MaxCoreHp:F4})");
+            Assert.True(c.Grid.CoreHp < c.Grid.MaxCoreHp * 0.03f,
+                $"Expected swapped 1 HP chassis to stay well below 5% floor, got {c.Grid.CoreHp:F2}/{c.Grid.MaxCoreHp:F2}");
+        }
+
+        [Fact]
+        public void FullHpContender_SkipsCloserRepairKit_AndPicksUpKillPileWeapon()
+        {
+            var state = new MatchState(seed: 1202, mapKind: ArenaMapKind.Desert, skipInitialDrop: true);
+            var c = state.Contenders[0];
+            c.Grid.Cargo.Clear();
+
+            // Place repair kits closer than the weapon on a simulated kill pile
+            var kit = state.SpawnRepairDrop(c.X + 0.6f, c.Z, FieldRepairKind.InstantCoreKit);
+            var patch = state.SpawnRepairDrop(c.X + 1.0f, c.Z, FieldRepairKind.SlowPatch);
+            var weapon = state.SpawnModuleDrop(c.X + 2.4f, c.Z, Catalog.Autocannon);
+
+            Assert.False(MatchState.CanConsumeFieldRepair(c.Grid));
+
+            var nearestActionable = state.FindNearestInteractableDrop(0);
+            Assert.NotNull(nearestActionable);
+            Assert.Equal(weapon.Id, nearestActionable!.Id);
+
+            Assert.True(state.TryInteractNearestDrop(0));
+            Assert.True(weapon.PickedUp);
+            Assert.False(kit.PickedUp);
+            Assert.False(patch.PickedUp);
+
+            // With only repair kits remaining in range at full HP:
+            // default interactable query returns null, while HUD query (includeBlockedRepair: true) still finds the kit to display the save hint.
+            Assert.Null(state.FindNearestInteractableDrop(0, includeBlockedRepair: false));
+            var hudBlockedHint = state.FindNearestInteractableDrop(0, includeBlockedRepair: true);
+            Assert.NotNull(hudBlockedHint);
+            Assert.Equal(kit.Id, hudBlockedHint!.Id);
+        }
+
+        [Fact]
+        public void DropPodSteering_FullHpBotsIgnoreRepairDrops_AcrossAllThreeImplementations()
+        {
+            IBotBrain[] brains =
+            {
+                BotRegistry.Create("utility__thermal_brawler"),
+                new BaselineBotBrain(),
+                new SimpleTunedBotBrain()
+            };
+
+            foreach (var brain in brains)
+            {
+                using var session = new ArenaSession(seed: 1203, mapKind: ArenaMapKind.Desert, slot0Human: false, skipInitialDrop: false);
+                session.SetBotBrain(0, brain);
+
+                var pod0 = session.State.OrbitalDrop.ActivePods.First(p => p.PodKind == OrbitalPodKind.Contender && p.ContenderId == 0);
+                // Put pod0 near arena center so safe-ring override does not fire
+                pod0.X = 0f;
+                pod0.Z = 0f;
+                pod0.VelX = 0f;
+                pod0.VelZ = 0f;
+
+                // Clear all ground drops and place a closer SlowPatch to the west (-22, 0) and a Kestrel chassis to the east (+62, 0)
+                session.State.GroundDrops.Clear();
+                session.State.SpawnRepairDrop(-22f, 0f, FieldRepairKind.SlowPatch, isContested: false);
+                session.State.SpawnChassisDrop(62f, 0f, Catalog.Kestrel, isContested: false, isSalvagedWreck: false);
+
+                float startX = pod0.X;
+                for (int t = 0; t < 45 && session.State.Contenders[0].IsInDropPod; t++)
+                {
+                    session.Step();
+                }
+
+                Assert.True(pod0.X > startX + 1.0f,
+                    $"Full-HP drop-pod brain '{brain.Id}' failed to steer east toward Kestrel (+62); ended at X={pod0.X:F2} (SlowPatch was at -22).");
+            }
+        }
+
+        [Fact]
+        public void SlowPatchRefresh_FlushesPendingPartialWindowDelta_WithoutLosingTelemetry()
+        {
+            var state = new MatchState(seed: 1204, mapKind: ArenaMapKind.Desert, skipInitialDrop: true);
+            var c = state.Contenders[0];
+            c.Grid.ApplyReplicatedCoreHp(c.Grid.MaxCoreHp * 0.40f);
+            for (int y = 0; y < c.Grid.Spec.Height; y++)
+            {
+                for (int x = 0; x < c.Grid.Spec.Width; x++)
+                {
+                    if (c.Grid.Spec.IsActive(x, y))
+                    {
+                        c.Grid.Armor[x, y] = c.Grid.MaxArmor[x, y] * 0.40f;
+                    }
+                }
+            }
+
+            var events = new List<(FieldRepairKind Kind, float RemSec, float CoreDelta, float ArmorDelta)>();
+            state.RepairApplied += (_, kind, rem, coreD, armorD) => events.Add((kind, rem, coreD, armorD));
+
+            state.ApplyFieldRepair(c, FieldRepairKind.SlowPatch);
+            // Step 0.25s (< 0.50s HoT sync interval) so partial-window delta sits in HoTPendingCoreDelta/ArmorDelta
+            for (int i = 0; i < 15; i++)
+            {
+                state.StepFieldRepairs(1f / 60f);
+            }
+            Assert.True(c.HoTPendingCoreDelta > 0.1f);
+            Assert.True(c.HoTPendingArmorDelta > 0.1f);
+            float expectedCore = c.HoTPendingCoreDelta;
+            float expectedArmor = c.HoTPendingArmorDelta;
+
+            state.ApplyFieldRepair(c, FieldRepairKind.SlowPatch);
+            var refreshEvent = events.Last();
+            Assert.Equal(FieldRepairKind.SlowPatch, refreshEvent.Kind);
+            Assert.Equal(MatchState.SlowPatchDurationSec, refreshEvent.RemSec, precision: 3);
+            Assert.Equal(expectedCore, refreshEvent.CoreDelta, precision: 3);
+            Assert.Equal(expectedArmor, refreshEvent.ArmorDelta, precision: 3);
+            Assert.Equal(0f, c.HoTPendingCoreDelta, precision: 4);
+            Assert.Equal(0f, c.HoTPendingArmorDelta, precision: 4);
+        }
+
+        [Fact]
+        public void ContestedWavePod_RetroBurnEventPropagatesIsContestedAndRepairKind()
+        {
+            using var session = new ArenaSession(seed: 1205, mapKind: ArenaMapKind.Desert, skipInitialDrop: true);
+            session.State.Time = 84.95f;
+
+            bool sawContestedRetroBurn = false;
+            bool sawInstantKitRetroBurn = false;
+
+            for (int tick = 0; tick < 900; tick++)
+            {
+                session.Step();
+                foreach (var ev in session.State.PodEvents)
+                {
+                    if (ev.Kind == DropPodEventKind.PodRetroBurnStart && ev.WaveIndex == 1)
+                    {
+                        if (ev.IsContested)
+                        {
+                            sawContestedRetroBurn = true;
+                        }
+                        if (ev.IsContested && ev.RepairKind == FieldRepairKind.InstantCoreKit)
+                        {
+                            sawInstantKitRetroBurn = true;
+                        }
+                    }
+                }
+                if (sawContestedRetroBurn && sawInstantKitRetroBurn)
+                {
+                    break;
+                }
+            }
+
+            Assert.True(sawContestedRetroBurn, "Expected Wave 1 PodRetroBurnStart event to preserve IsContested=true.");
+            Assert.True(sawInstantKitRetroBurn, "Expected Wave 1 InstantCoreKit PodRetroBurnStart event to preserve RepairKind=InstantCoreKit and IsContested=true.");
+        }
+
+        [Fact]
+        public void ArenaBenchRunner_AggregatesHealingRepairAndContestedPickupsIntoLeaderboardAndTelemetry()
+        {
+            var opts = new ArenaBenchOptions
+            {
+                Suite = BenchmarkSuite.Dev,
+                Mode = TournamentMode.Ffa,
+                Map = MapSelection.Desert,
+                WithDrop = false,
+                Mirrors = 1,
+                MaxSeconds = 12f,
+                Threads = 1,
+                WriteJsonArtifact = false
+            };
+
+            var run = ArenaBenchRunner.Run(
+                opts,
+                explicitBotIds: new[] { BotRegistry.BaselineBotId },
+                explicitSeeds: new[] { new SeedSpec(ArenaMapKind.Desert, 1206) });
+
+            Assert.Single(run.Leaderboard);
+            Assert.NotNull(run.MatchTelemetryRows);
+            Assert.Equal(12, run.MatchTelemetryRows!.Count);
+
+            var fixture = run.Fixtures[0];
+            double expectedAvgHeal = fixture.SlotResults.Average(s => (double)s.HealingDone);
+            double expectedAvgRepairs = fixture.SlotResults.Average(s => (double)s.RepairPickups);
+            double expectedAvgContested = fixture.SlotResults.Average(s => (double)s.ContestedPickups);
+
+            var entry = run.Leaderboard[0];
+            Assert.Equal(expectedAvgHeal, entry.AvgHealingDone, precision: 4);
+            Assert.Equal(expectedAvgRepairs, entry.AvgRepairPickups, precision: 4);
+            Assert.Equal(expectedAvgContested, entry.AvgContestedPickups, precision: 4);
+
+            for (int i = 0; i < fixture.SlotResults.Length; i++)
+            {
+                Assert.Equal(fixture.SlotResults[i].HealingDone, run.MatchTelemetryRows[i].HealingDone, precision: 4);
+                Assert.Equal(fixture.SlotResults[i].RepairPickups, run.MatchTelemetryRows[i].RepairPickups);
+                Assert.Equal(fixture.SlotResults[i].ContestedPickups, run.MatchTelemetryRows[i].ContestedPickups);
+            }
+
+            string md = BenchmarkReportWriter.FormatMarkdown(run);
+            Assert.Contains("| Heal | Repairs | Contested |", md);
         }
     }
 }

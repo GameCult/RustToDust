@@ -605,7 +605,7 @@ namespace RustToDust.Core
                 throw new ArgumentNullException(nameof(next));
             }
 
-            float clampedArmorRatio = Math.Clamp(initialArmorRatio, 0.05f, 1f);
+            float clampedArmorRatio = Math.Clamp(initialArmorRatio, 0f, 1f);
             var previousMounted = new List<ModuleSpec>(Mounted.Count);
             for (int i = 0; i < Mounted.Count; i++)
             {
@@ -1193,9 +1193,11 @@ namespace RustToDust.Core
             }
 
             MaxCoreHp = 100f + activeCount * 8f + spec.BaseCellArmor * 2.5f;
-            CoreHp = preserveCoreRatio ? MaxCoreHp * Math.Clamp(previousRatio, 0.05f, 1f) : MaxCoreHp;
+            CoreHp = preserveCoreRatio
+                ? (previousRatio <= 0f ? 0f : Math.Clamp(MaxCoreHp * previousRatio, 1f, MaxCoreHp))
+                : MaxCoreHp;
 
-            float clampedArmorRatio = Math.Clamp(initialArmorRatio, 0.05f, 1f);
+            float clampedArmorRatio = Math.Clamp(initialArmorRatio, 0f, 1f);
             RecalculateArmorAndThermal(grantNewArmorDelta: false);
             for (int y = 0; y < spec.Height; y++)
             {

@@ -206,7 +206,8 @@ namespace RustToDust.Core
             ModuleSpec? module,
             FieldRepairKind repairKind = FieldRepairKind.None,
             bool isContested = false,
-            bool isSalvagedWreck = false)
+            bool isSalvagedWreck = false,
+            float? armorRatio = null)
         {
             Id = id;
             X = x;
@@ -216,6 +217,9 @@ namespace RustToDust.Core
             RepairKind = repairKind;
             IsContested = isContested;
             IsSalvagedWreck = isSalvagedWreck;
+            ArmorRatio = armorRatio.HasValue
+                ? Math.Clamp(armorRatio.Value, 0f, 1f)
+                : (isSalvagedWreck ? ChassisGrid.SalvagedWreckArmorRatio : 1.0f);
         }
 
         public int Id { get; }
@@ -226,6 +230,7 @@ namespace RustToDust.Core
         public FieldRepairKind RepairKind { get; }
         public bool IsContested { get; }
         public bool IsSalvagedWreck { get; }
+        public float ArmorRatio { get; }
         public bool HasPayload => Chassis is not null || Module is not null || RepairKind != FieldRepairKind.None;
         public bool PickedUp { get; set; }
     }
@@ -933,9 +938,15 @@ namespace RustToDust.Core
             return drop;
         }
 
-        public GroundDrop SpawnChassisDrop(float x, float z, ChassisSpec chassis, bool isContested = false, bool isSalvagedWreck = false)
+        public GroundDrop SpawnChassisDrop(
+            float x,
+            float z,
+            ChassisSpec chassis,
+            bool isContested = false,
+            bool isSalvagedWreck = false,
+            float? armorRatio = null)
         {
-            var drop = new GroundDrop(_nextDropId++, x, z, chassis, null, FieldRepairKind.None, isContested, isSalvagedWreck);
+            var drop = new GroundDrop(_nextDropId++, x, z, chassis, null, FieldRepairKind.None, isContested, isSalvagedWreck, armorRatio);
             GroundDrops.Add(drop);
             DropSpawned?.Invoke(drop);
             return drop;
@@ -1092,7 +1103,7 @@ namespace RustToDust.Core
             return true;
         }
 
-        public GroundDrop? FindNearestInteractableDrop(int contenderId)
+        public GroundDrop? FindNearestInteractableDrop(int contenderId, bool includeBlockedRepair = false)
         {
             if (contenderId < 0 || contenderId >= Contenders.Count)
             {
@@ -1105,8 +1116,11 @@ namespace RustToDust.Core
                 return null;
             }
 
+            bool canConsumeRepair = CanConsumeFieldRepair(contender.Grid);
             GroundDrop? nearest = null;
             float bestDistSq = PickupRadius * PickupRadius;
+            GroundDrop? nearestBlockedRepair = null;
+            float bestBlockedDistSq = PickupRadius * PickupRadius;
 
             for (int i = 0; i < GroundDrops.Count; i++)
             {
@@ -1119,6 +1133,16 @@ namespace RustToDust.Core
                 float dx = d.X - contender.X;
                 float dz = d.Z - contender.Z;
                 float d2 = dx * dx + dz * dz;
+                if (d.RepairKind != FieldRepairKind.None && !canConsumeRepair)
+                {
+                    if (includeBlockedRepair && d2 <= bestBlockedDistSq)
+                    {
+                        bestBlockedDistSq = d2;
+                        nearestBlockedRepair = d;
+                    }
+                    continue;
+                }
+
                 if (d2 <= bestDistSq)
                 {
                     bestDistSq = d2;
@@ -1126,7 +1150,7 @@ namespace RustToDust.Core
                 }
             }
 
-            return nearest;
+            return nearest ?? (includeBlockedRepair ? nearestBlockedRepair : null);
         }
 
         public bool TryInteractDropById(int contenderId, int dropId)
@@ -1318,8 +1342,8 @@ namespace RustToDust.Core
             }
 
             var oldChassis = contender.Grid.Spec;
-            float initialArmorRatio = drop.IsSalvagedWreck ? ChassisGrid.SalvagedWreckArmorRatio : 1.0f;
-            var overflow = contender.Grid.SwapChassis(drop.Chassis, initialArmorRatio);
+            float preSwapArmorRatio = contender.Grid.TotalArmorRatio();
+            var overflow = contender.Grid.SwapChassis(drop.Chassis, drop.ArmorRatio);
             drop.PickedUp = true;
             if (drop.IsContested)
             {
@@ -1327,7 +1351,8 @@ namespace RustToDust.Core
             }
             DropPickedUp?.Invoke(drop.Id, contender.Id);
 
-            SpawnChassisDrop(contender.X - 2.2f, contender.Z - 2.2f, oldChassis, isContested: false, isSalvagedWreck: true);
+            float discardedArmorRatio = MathF.Min(preSwapArmorRatio, ChassisGrid.SalvagedWreckArmorRatio);
+            SpawnChassisDrop(contender.X - 2.2f, contender.Z - 2.2f, oldChassis, isContested: false, isSalvagedWreck: true, armorRatio: discardedArmorRatio);
             for (int i = 0; i < overflow.Count; i++)
             {
                 SpawnModuleDrop(contender.X + 1.5f + i * 0.7f, contender.Z - 1.5f, overflow[i]);
@@ -1381,13 +1406,15 @@ namespace RustToDust.Core
 
             if (kind == FieldRepairKind.SlowPatch)
             {
+                float flushedCore = contender.HoTPendingCoreDelta;
+                float flushedArmor = contender.HoTPendingArmorDelta;
                 contender.ActiveHoTRemainingSec = SlowPatchDurationSec;
                 contender.HoTSyncAccumulatorSec = 0f;
                 contender.HoTPendingCoreDelta = 0f;
                 contender.HoTPendingArmorDelta = 0f;
                 contender.DamageVersion++;
                 Broadcast.EmitFieldRepair(Time, contender.Id, FieldRepairKind.SlowPatch);
-                RepairApplied?.Invoke(contender, FieldRepairKind.SlowPatch, contender.ActiveHoTRemainingSec, 0f, 0f);
+                RepairApplied?.Invoke(contender, FieldRepairKind.SlowPatch, contender.ActiveHoTRemainingSec, flushedCore, flushedArmor);
             }
             else if (kind == FieldRepairKind.InstantCoreKit)
             {

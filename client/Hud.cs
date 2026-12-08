@@ -896,7 +896,7 @@ public partial class Hud : CanvasLayer
                             _repairShimmerRemaining = 0.40f;
                             _dirtyEmit = true;
                         }
-                        else if (kind == FieldRepairKind.SlowPatch && rep.HoTRemainingSec >= 9.4f && rep.CoreDelta <= 0.01f)
+                        else if (kind == FieldRepairKind.SlowPatch && rep.HoTRemainingSec >= MatchState.SlowPatchDurationSec - 0.05f)
                         {
                             _repairToastText = "FIELD REPAIR PATCH ACTIVE • 10s RESTORE";
                             _repairToastColor = RepairPatchCol;
@@ -3888,7 +3888,7 @@ public partial class Hud : CanvasLayer
         }
 
         _lastPromptPod = false;
-        GroundDrop? nearest = state.FindNearestInteractableDrop(player.Id);
+        GroundDrop? nearest = state.FindNearestInteractableDrop(player.Id, includeBlockedRepair: true);
         int promptKey = nearest is null
             ? -1
             : HashCode.Combine(

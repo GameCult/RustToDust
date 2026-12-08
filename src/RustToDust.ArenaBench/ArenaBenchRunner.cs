@@ -191,6 +191,9 @@ namespace RustToDust.ArenaBench
                     acc.DamageTakenSum += sr.DamageTaken;
                     acc.HeatStalls += sr.HeatStalls;
                     acc.SalvagePickups += sr.SalvagePickups;
+                    acc.HealingDoneSum += sr.HealingDone;
+                    acc.RepairPickups += sr.RepairPickups;
+                    acc.ContestedPickups += sr.ContestedPickups;
                     acc.RingDeaths += sr.RingDeaths;
                     if (sr.EngagementHitCount > 0)
                     {
@@ -354,7 +357,10 @@ namespace RustToDust.ArenaBench
                         PreMu: pre.Mu,
                         PreSigma: pre.Sigma,
                         PostMu: post.Mu,
-                        PostSigma: post.Sigma));
+                        PostSigma: post.Sigma,
+                        HealingDone: sr.HealingDone,
+                        RepairPickups: sr.RepairPickups,
+                        ContestedPickups: sr.ContestedPickups));
                 }
             }
 
@@ -414,7 +420,10 @@ namespace RustToDust.ArenaBench
                     RingDeathPct: 100.0 * acc.RingDeaths / denomSlot,
                     AvgEngagementRangeM: avgEngRange,
                     ArchitectureId: metaTuple.Arch,
-                    StrategyId: metaTuple.Strat));
+                    StrategyId: metaTuple.Strat,
+                    AvgHealingDone: acc.HealingDoneSum / denomSlot,
+                    AvgRepairPickups: (double)acc.RepairPickups / denomSlot,
+                    AvgContestedPickups: (double)acc.ContestedPickups / denomSlot));
             }
 
             leaderboard.Sort(static (a, b) =>
@@ -541,6 +550,9 @@ namespace RustToDust.ArenaBench
             public double DamageTakenSum { get; set; }
             public int HeatStalls { get; set; }
             public int SalvagePickups { get; set; }
+            public double HealingDoneSum { get; set; }
+            public int RepairPickups { get; set; }
+            public int ContestedPickups { get; set; }
             public int RingDeaths { get; set; }
             public double EngagementRangeWeightedSum { get; set; }
             public int EngagementHits { get; set; }

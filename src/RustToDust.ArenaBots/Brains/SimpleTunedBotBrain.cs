@@ -1201,9 +1201,15 @@ namespace RustToDust.ArenaBots.Brains
                 float bestScore = float.PositiveInfinity;
                 float footRadius = OrbitalPodPreset.GetContender(obs.Match.MapKind).PodFootRadius;
                 float dropRange = obs.Self.SquadSize > 1 ? 85f : 220f;
+                bool fullDurability = (obs.Self.MaxCoreHp <= 0f || obs.Self.CoreHp >= obs.Self.MaxCoreHp - 0.5f)
+                    && obs.Self.TotalArmorRatio >= 0.995f;
                 for (int i = 0; i < obs.VisibleDrops.Length; i++)
                 {
                     ref readonly var d = ref obs.VisibleDrops[i];
+                    if (d.RepairKind != FieldRepairKind.None && fullDurability)
+                    {
+                        continue;
+                    }
                     if (!obs.Self.AllowFlatRoofLanding && obs.World.IsPointBlocked(d.X, d.Z, footRadius))
                     {
                         continue;

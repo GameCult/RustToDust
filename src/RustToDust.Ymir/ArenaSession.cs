@@ -5018,7 +5018,8 @@ namespace RustToDust.Ymir
                 shooterContender.ContenderKills++;
             }
 
-            State.SpawnChassisDrop(victim.X, victim.Z, victim.Grid.Spec, isContested: false, isSalvagedWreck: true);
+            float wreckArmorRatio = MathF.Min(victim.Grid.TotalArmorRatio(), ChassisGrid.SalvagedWreckArmorRatio);
+            State.SpawnChassisDrop(victim.X, victim.Z, victim.Grid.Spec, isContested: false, isSalvagedWreck: true, armorRatio: wreckArmorRatio);
             for (int i = 0; i < victim.Grid.Mounted.Count; i++)
             {
                 State.SpawnModuleDrop(victim.X + (i - 1) * 0.9f, victim.Z + 1.2f, victim.Grid.Mounted[i].Spec);
