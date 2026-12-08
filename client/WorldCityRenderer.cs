@@ -183,7 +183,7 @@ public partial class WorldCityRenderer : Node3D
             Visible = false;
             return;
         }
-        SyncInternal(state.SionMap, state.SionCity, camPos);
+        SyncInternal(state.SionMap, state.SionCity, state.Terrain, camPos);
     }
 
     public void SyncBackdrop(SionMapData sionMap, Vector3 camPos)
@@ -193,7 +193,7 @@ public partial class WorldCityRenderer : Node3D
             Visible = false;
             return;
         }
-        SyncInternal(sionMap, null, camPos);
+        SyncInternal(sionMap, null, null, camPos);
     }
 
     public void SetDemContext(Texture? demTex, float demMinY, float demScaleSpan, float demGridRes, float mapSize)
@@ -325,7 +325,7 @@ public partial class WorldCityRenderer : Node3D
         mat.SetShaderParameter("building_quality_tier", (float)_qualityTier);
     }
 
-    private void SyncInternal(SionMapData sionMap, SionCityDestructionState? destruction, Vector3 camPos)
+    private void SyncInternal(SionMapData sionMap, SionCityDestructionState? destruction, TerrainField? terrain, Vector3 camPos)
     {
         EnsureSharedShaderResources();
         Visible = true;
@@ -516,7 +516,7 @@ public partial class WorldCityRenderer : Node3D
                 {
                     if (!t.HasArticulationBuilt || t.ArticulationRenderVer != curRenderVer || t.ArticulationQualityTier != _qualityTier)
                     {
-                        BuildTileArticulationMesh(sionMap, catalog, t, destruction, includeMullions: _qualityTier >= 2);
+                        BuildTileArticulationMesh(sionMap, catalog, t, destruction, terrain, includeMullions: _qualityTier >= 2);
                         t.HasArticulationBuilt = true;
                         t.ArticulationRenderVer = curRenderVer;
                         t.ArticulationQualityTier = _qualityTier;
@@ -972,7 +972,15 @@ public partial class WorldCityRenderer : Node3D
                                     CgaMaterialClass.TimberOrGlass => 14,
                                     _ => 8,
                                 };
-                                Color slabColor = new Color(z / 255f, slabPal / 255f, 1f, bh.LocalSlot / 255f);
+                                var slabStyle = ConstructiveKitCatalog.ClassifyFacadeStyle(
+                                    catalog.Buildings[bh.BuildingId].MicroZone,
+                                    bldgZones[z].MaterialClass,
+                                    slabPal);
+                                Color slabColor = new Color(
+                                    z / 255f,
+                                    ConstructiveKitCatalog.PackPaletteColorG(slabPal, hasWindows: false, slabStyle),
+                                    1f,
+                                    bh.LocalSlot / 255f);
                                 EmitIntactFloorSlabQuadPatches(
                                     destruction!, bh.BuildingId, (byte)z, in bldgZones[z], slabColor,
                                     patchPos!, patchNorm!, patchUv!, patchCol!, patchIdx!);
@@ -1178,8 +1186,13 @@ public partial class WorldCityRenderer : Node3D
                 segSpanU >= 1.6f &&
                 segSpanY >= SegmentCellGrid.MinProceduralWindowBayHeightM &&
                 ConstructiveGeometryKernel.SupportsProceduralWindows((byte)baseWallPal, zoneMat);
+            ConstructiveKitCatalog.UnpackPaletteColorG(zoneColor.G, out _, out _, out var patchFacadeStyle);
             Color outerFaceColor = emitProcWinOuter
-                ? new Color(zoneColor.R, (baseWallPal + 32) / 255f, MathF.Max(zoneColor.B, 0.90f), zoneColor.A)
+                ? new Color(
+                    zoneColor.R,
+                    ConstructiveKitCatalog.PackPaletteColorG(baseWallPal, hasWindows: true, patchFacadeStyle),
+                    MathF.Max(zoneColor.B, 0.90f),
+                    zoneColor.A)
                 : zoneColor;
             segSpanU = MathF.Max(0.1f, segSpanU);
             float segSpanYClamped = MathF.Max(0.1f, segSpanY);
@@ -1644,7 +1657,14 @@ public partial class WorldCityRenderer : Node3D
                     : null;
 
                 byte palId = ResolveLod2PaletteId(mi.Mesh.SurfaceGetMaterial(s));
-                Color vCol = new(0f, palId / 255f, 0.86f, 0f);
+                var lod2Style = palId switch
+                {
+                    9 or 20 or 23 => ConstructiveFacadeStyle.IndustrialSteel,
+                    7 or 8 => ConstructiveFacadeStyle.VissigenConcrete,
+                    0 or 1 or 10 or 19 or 25 or 26 => ConstructiveFacadeStyle.HeritageOldTown,
+                    _ => ConstructiveFacadeStyle.SwissCrepis,
+                };
+                Color vCol = new(0f, ConstructiveKitCatalog.PackPaletteColorG(palId, hasWindows: false, lod2Style), 0.86f, 0f);
                 int baseV = outPos.Count;
 
                 for (int v = 0; v < posArr.Length; v++)
@@ -1735,6 +1755,7 @@ public partial class WorldCityRenderer : Node3D
         SionCityCatalog catalog,
         CityTileEntry entry,
         SionCityDestructionState? destruction,
+        TerrainField? terrain,
         bool includeMullions)
     {
         if (!catalog.TryGetTileGeometry(entry.Tx, entry.Tz, out var tile) || tile is null)
@@ -1749,6 +1770,7 @@ public partial class WorldCityRenderer : Node3D
         var col = new List<Color>(2048);
         var idx = new List<int>(4096);
         var apertures = new WindowApertureSpec[256];
+        Span<BalconySpanSpec> balcSpans = stackalloc BalconySpanSpec[2];
 
         for (int bi = 0; bi < tile.Buildings.Length; bi++)
         {
@@ -1766,6 +1788,21 @@ public partial class WorldCityRenderer : Node3D
             bool bldgHasDecomp = destruction is not null && destruction.HasBuildingDecomposedCells(buildingId);
             float slotA = Math.Clamp((int)bh.LocalSlot, 0, 63) / 255f;
 
+            // Compute building wall vertical envelope and intact pitched-roof presence once for balcony/eave routing
+            float bldgMinWallY = float.PositiveInfinity;
+            float bldgMaxWallY = float.NegativeInfinity;
+            for (int zi = 0; zi < bh.ZoneCount && zi < zones.Length; zi++)
+            {
+                ref readonly var zc = ref zones[zi];
+                if (zc.Kind == CgaZoneKind.WallBay)
+                {
+                    if (zc.BoundsMin.Y < bldgMinWallY) bldgMinWallY = zc.BoundsMin.Y;
+                    if (zc.BoundsMax.Y > bldgMaxWallY) bldgMaxWallY = zc.BoundsMax.Y;
+                }
+            }
+            bool bldgHasPitchedRoof = ConstructiveGeometryKernel.HasIntactPitchedRoof(zones, bh.ZoneCount, collapsedMask);
+            bool bldgIsMultiStory = float.IsFinite(bldgMinWallY) && float.IsFinite(bldgMaxWallY) && (bldgMaxWallY - bldgMinWallY) >= 5.5f;
+
             for (int z = 0; z < bh.ZoneCount && z < zones.Length; z++)
             {
                 if ((collapsedMask & (1UL << z)) != 0UL)
@@ -1782,19 +1819,43 @@ public partial class WorldCityRenderer : Node3D
                     continue;
                 }
 
+                byte zonePal = catalog.TryResolveZoneWallPaletteId(buildingId, (byte)z, out byte resolvedPal)
+                    ? resolvedPal
+                    : (zm.MaterialClass == CgaMaterialClass.Concrete ? (byte)7 : (byte)3);
+                var facadeStyle = ConstructiveKitCatalog.ClassifyFacadeStyle(bm.MicroZone, zm.MaterialClass, zonePal);
+                if (facadeStyle == ConstructiveFacadeStyle.IndustrialSteel)
+                {
+                    continue;
+                }
+
                 float zoneR = Math.Clamp(z, 0, 63) / 255f;
-                var sillCol = new Color(zoneR, 10f / 255f, 0.92f, slotA);   // PAL_STONE_TRIM = 10
-                var lintelCol = new Color(zoneR, 10f / 255f, 0.90f, slotA); // PAL_STONE_TRIM = 10
-                var jambCol = new Color(zoneR, 10f / 255f, 0.85f, slotA);   // PAL_STONE_TRIM = 10
-                var beltCol = new Color(zoneR, 10f / 255f, 0.88f, slotA);   // PAL_STONE_TRIM = 10
-                var plinthCol = new Color(zoneR, 10f / 255f, 0.82f, slotA); // PAL_STONE_TRIM = 10
-                var mullionCol = new Color(zoneR, 14f / 255f, 0.88f, slotA); // PAL_SHUTTER_BROWN = 14 (weathered wood)
+                float heritageStoneG = ConstructiveKitCatalog.PackPaletteColorG(10, false, ConstructiveFacadeStyle.HeritageOldTown);
+                float crepisSillG = ConstructiveKitCatalog.PackPaletteColorG(18, false, ConstructiveFacadeStyle.SwissCrepis);
+                float concSlabG = ConstructiveKitCatalog.PackPaletteColorG(7, false, ConstructiveFacadeStyle.VissigenConcrete);
+                float darkTrimG = ConstructiveKitCatalog.PackPaletteColorG(8, false, ConstructiveFacadeStyle.VissigenConcrete);
+                float railSteelG = ConstructiveKitCatalog.PackPaletteColorG(9, false, ConstructiveFacadeStyle.IndustrialSteel);
+                float woodMullionG = ConstructiveKitCatalog.PackPaletteColorG(14, false, ConstructiveFacadeStyle.HeritageOldTown);
+
+                var sillCol = new Color(zoneR, heritageStoneG, 0.92f, slotA);
+                var lintelCol = new Color(zoneR, heritageStoneG, 0.90f, slotA);
+                var jambCol = new Color(zoneR, heritageStoneG, 0.85f, slotA);
+                var beltCol = new Color(zoneR, heritageStoneG, 0.88f, slotA);
+                var plinthCol = new Color(zoneR, heritageStoneG, 0.82f, slotA);
+                var mullionCol = new Color(zoneR, woodMullionG, 0.88f, slotA);
+
+                var crepisSillCol = new Color(zoneR, crepisSillG, 0.96f, slotA);
+                var crepisPlinthLipCol = new Color(zoneR, concSlabG, 0.86f, slotA);
+                var balconySlabCol = new Color(zoneR, concSlabG, 0.92f, slotA);
+                var balconyRailCol = new Color(zoneR, railSteelG, 0.72f, slotA);
+                var eaveSoffitCol = new Color(zoneR, crepisSillG, 0.88f, slotA);
+                var eaveFasciaCol = new Color(zoneR, darkTrimG, 0.82f, slotA);
+                var modernSillCol = new Color(zoneR, darkTrimG, 0.86f, slotA);
 
                 bool zoneDecomp = bldgHasDecomp && destruction!.HasZoneDecomposedCells(buildingId, (byte)z);
                 for (int si = 0; si < zData.Segments.Length; si++)
                 {
                     WallBaySegment seg = zData.Segments[si];
-                    float segVisYBot = catalog.GetSegmentVisYBot(in seg);
+                    float segVisYBot = catalog.GetSegmentVisYBot(in seg, terrain);
                     float spanU = seg.UMax - seg.UMin;
                     float spanY = seg.YTop - segVisYBot;
                     if (spanU < 1.6f || spanY < SegmentCellGrid.MinProceduralWindowBayHeightM)
@@ -1846,7 +1907,70 @@ public partial class WorldCityRenderer : Node3D
                         return true;
                     }
 
-                    // 1. Projecting Window Trim (Sills, Lintels, Jamb Reveals, optional Ultra Mullions/Transoms)
+                    bool IsStructuralSpanIntact(float u0, float u1, float y0, float y1)
+                    {
+                        if (!segDecomp)
+                        {
+                            return true;
+                        }
+                        if (u0 < seg.UMin + ConstructiveKitCatalog.CornerQuoinSpanM &&
+                            zData.HasAnyActiveQuoinMin(si, destruction!, buildingId, y0, y1))
+                        {
+                            return false;
+                        }
+                        if (u1 > seg.UMax - ConstructiveKitCatalog.CornerQuoinSpanM &&
+                            zData.HasAnyActiveQuoinMax(si, destruction!, buildingId, y0, y1))
+                        {
+                            return false;
+                        }
+                        short cuMin = grid.UToCell(u0 + 0.01f);
+                        short cuMax = grid.UToCell(u1 - 0.01f);
+                        short cvMin = grid.YToCell(y0 + 0.01f);
+                        short cvMax = grid.YToCell(y1 - 0.01f);
+                        for (short cv = cvMin; cv <= cvMax; cv++)
+                        {
+                            for (short cu = cuMin; cu <= cuMax; cu++)
+                            {
+                                if (ConstructiveGeometryKernel.IsCellStructurallyBreached(destruction!, buildingId, (byte)z, (byte)si, cu, cv))
+                                {
+                                    return false;
+                                }
+                            }
+                        }
+                        return true;
+                    }
+
+                    void EmitHorizontalBand(float uStart, float uEnd, float y0, float y1, float d0, float d1, Color bandCol, bool structuralOnly = false)
+                    {
+                        if (!segDecomp)
+                        {
+                            AddArticulationBox(in seg, uStart, uEnd, y0, y1, d0, d1, bandCol, pos, norm, uv, col, idx);
+                            return;
+                        }
+                        grid.GetCellRange(in seg, out short minCu, out short maxCu, out _, out _);
+                        for (short cu = minCu; cu <= maxCu; cu++)
+                        {
+                            grid.GetCellBoundsU(cu, out float cu0, out float cu1);
+                            float s0 = MathF.Max(uStart, cu0);
+                            float s1 = MathF.Min(uEnd, cu1);
+                            bool intact = structuralOnly
+                                ? IsStructuralSpanIntact(s0, s1, y0, y1)
+                                : IsSpanIntact(s0, s1, y0, y1);
+                            if (s1 - s0 >= 0.15f && intact)
+                            {
+                                AddArticulationBox(in seg, s0, s1, y0, y1, d0, d1, bandCol, pos, norm, uv, col, idx);
+                            }
+                        }
+                    }
+
+                    int nStories = SegmentCellGrid.ComputeProceduralStoryCount(spanY);
+                    int neededAp = Math.Max(256, prof.ProcWinCols * nStories);
+                    if (apertures.Length < neededAp)
+                    {
+                        apertures = new WindowApertureSpec[neededAp];
+                    }
+
+                    // 1. Projecting Window Trim routed by ConstructiveFacadeStyle
                     int nWin = ConstructiveGeometryKernel.GetWindowAperturesForSegment(
                         in seg, in prof, hasWinOvr, in winOvr, apertures, bldgTerrainY, segVisYBot, allowProceduralWindows: true);
                     for (int wi = 0; wi < nWin; wi++)
@@ -1866,78 +1990,78 @@ public partial class WorldCityRenderer : Node3D
                             continue;
                         }
 
-                        // Projecting sill (skip if right at ground plinth level)
-                        if (wv0 - sillY0 >= 0.04f && (wv0 - bldgTerrainY) >= 0.92f)
+                        if (facadeStyle == ConstructiveFacadeStyle.HeritageOldTown)
                         {
-                            float sU0 = MathF.Max(seg.UMin + 0.02f, wu0 - 0.07f);
-                            float sU1 = MathF.Min(seg.UMax - 0.02f, wu1 + 0.07f);
-                            AddArticulationBox(in seg, sU0, sU1, sillY0, wv0, -0.015f, 0.095f, sillCol, pos, norm, uv, col, idx);
-                        }
-
-                        // Projecting lintel
-                        if (lintelY1 - wv1 >= 0.04f)
-                        {
-                            AddArticulationBox(in seg, trimU0, trimU1, wv1, lintelY1, -0.015f, 0.075f, lintelCol, pos, norm, uv, col, idx);
-                        }
-
-                        // Left & Right Jamb Reveals + Ultra Mullions (strictly clamped above h_local < 0.78m ground plinth)
-                        float visWv0 = MathF.Max(wv0, bldgTerrainY + 0.78f);
-                        if (wv1 - visWv0 >= 0.20f)
-                        {
-                            float lj0 = MathF.Max(seg.UMin + 0.02f, wu0 - 0.075f);
-                            if (wu0 - lj0 >= 0.025f)
+                            // Heritage Old Town: full stone sills, moulded lintels, jamb reveals, and Ultra mullions
+                            if (wv0 - sillY0 >= 0.04f && (wv0 - bldgTerrainY) >= 0.92f)
                             {
-                                AddArticulationBox(in seg, lj0, wu0, visWv0, wv1, -0.015f, 0.055f, jambCol, pos, norm, uv, col, idx);
-                            }
-                            float rj1 = MathF.Min(seg.UMax - 0.02f, wu1 + 0.075f);
-                            if (rj1 - wu1 >= 0.025f)
-                            {
-                                AddArticulationBox(in seg, wu1, rj1, visWv0, wv1, -0.015f, 0.055f, jambCol, pos, norm, uv, col, idx);
+                                float sU0 = MathF.Max(seg.UMin + 0.02f, wu0 - 0.07f);
+                                float sU1 = MathF.Min(seg.UMax - 0.02f, wu1 + 0.07f);
+                                AddArticulationBox(in seg, sU0, sU1, sillY0, wv0, -0.015f, 0.095f, sillCol, pos, norm, uv, col, idx);
                             }
 
-                            // Ultra tier: crisp 3D center mullion & transom crossbars
-                            if (includeMullions && (wu1 - wu0) >= 0.55f && (wv1 - visWv0) >= 0.55f)
+                            if (lintelY1 - wv1 >= 0.04f)
                             {
-                                float uMid = 0.5f * (wu0 + wu1);
-                                AddArticulationBox(in seg, uMid - 0.02f, uMid + 0.02f, visWv0, wv1, -0.01f, 0.025f, mullionCol, pos, norm, uv, col, idx);
-                                float yTransom = wv0 + 0.66f * (wv1 - wv0);
-                                if (yTransom > visWv0 + 0.12f && yTransom < wv1 - 0.08f)
+                                AddArticulationBox(in seg, trimU0, trimU1, wv1, lintelY1, -0.015f, 0.075f, lintelCol, pos, norm, uv, col, idx);
+                            }
+
+                            float visWv0 = MathF.Max(wv0, segVisYBot);
+                            if (wv1 - visWv0 >= 0.20f)
+                            {
+                                float lj0 = MathF.Max(seg.UMin + 0.02f, wu0 - 0.075f);
+                                if (wu0 - lj0 >= 0.025f)
                                 {
-                                    AddArticulationBox(in seg, wu0, wu1, yTransom - 0.02f, yTransom + 0.02f, -0.01f, 0.025f, mullionCol, pos, norm, uv, col, idx);
+                                    AddArticulationBox(in seg, lj0, wu0, visWv0, wv1, -0.015f, 0.055f, jambCol, pos, norm, uv, col, idx);
                                 }
+                                float rj1 = MathF.Min(seg.UMax - 0.02f, wu1 + 0.075f);
+                                if (rj1 - wu1 >= 0.025f)
+                                {
+                                    AddArticulationBox(in seg, wu1, rj1, visWv0, wv1, -0.015f, 0.055f, jambCol, pos, norm, uv, col, idx);
+                                }
+
+                                if (includeMullions && (wu1 - wu0) >= 0.55f && (wv1 - visWv0) >= 0.55f)
+                                {
+                                    float uMid = 0.5f * (wu0 + wu1);
+                                    AddArticulationBox(in seg, uMid - 0.02f, uMid + 0.02f, visWv0, wv1, -0.01f, 0.025f, mullionCol, pos, norm, uv, col, idx);
+                                    float yTransom = wv0 + 0.66f * (wv1 - wv0);
+                                    if (yTransom > visWv0 + 0.12f && yTransom < wv1 - 0.08f)
+                                    {
+                                        AddArticulationBox(in seg, wu0, wu1, yTransom - 0.02f, yTransom + 0.02f, -0.01f, 0.025f, mullionCol, pos, norm, uv, col, idx);
+                                    }
+                                }
+                            }
+                        }
+                        else if (facadeStyle == ConstructiveFacadeStyle.SwissCrepis)
+                        {
+                            // 13 Rue des Rochers SwissCrepis: slim pale limestone sill ONLY (NO heavy stone lintels/jambs!)
+                            float slimSillY0 = MathF.Max(segVisYBot + 0.02f, wv0 - 0.065f);
+                            if (wv0 - slimSillY0 >= 0.03f)
+                            {
+                                float sU0 = MathF.Max(seg.UMin + 0.02f, wu0 - 0.035f);
+                                float sU1 = MathF.Min(seg.UMax - 0.02f, wu1 + 0.035f);
+                                AddArticulationBox(in seg, sU0, sU1, slimSillY0, wv0, -0.012f, 0.065f, crepisSillCol, pos, norm, uv, col, idx);
+                            }
+                        }
+                        else if (facadeStyle == ConstructiveFacadeStyle.VissigenConcrete)
+                        {
+                            // VissigenConcrete: slim dark anodized concrete/metal sill ONLY (NO medieval stone surrounds!)
+                            float slimSillY0 = MathF.Max(segVisYBot + 0.02f, wv0 - 0.055f);
+                            if (wv0 - slimSillY0 >= 0.03f)
+                            {
+                                float sU0 = MathF.Max(seg.UMin + 0.02f, wu0 - 0.025f);
+                                float sU1 = MathF.Min(seg.UMax - 0.02f, wu1 + 0.025f);
+                                AddArticulationBox(in seg, sU0, sU1, slimSillY0, wv0, -0.012f, 0.055f, modernSillCol, pos, norm, uv, col, idx);
                             }
                         }
                     }
 
-                    // 2. Horizontal Story Stringcourse Belts & Ground Plinth Water-Table Cap (spanU >= 2.0m)
-                    if (spanU >= 2.0f)
+                    // 2. Style-specific facade articulation:
+                    //    - HeritageOldTown: horizontal stone stringcourse belts + ground plinth cap
+                    //    - SwissCrepis: cantilevered concrete balcony loggias on upper floors + overhanging roof eaves + subtle plinth lip
+                    if (facadeStyle == ConstructiveFacadeStyle.HeritageOldTown && spanU >= 2.0f)
                     {
                         float beltU0 = seg.UMin + 0.02f;
                         float beltU1 = seg.UMax - 0.02f;
-
-                        void EmitHorizontalBand(float y0, float y1, float dOut, Color bandCol)
-                        {
-                            if (!segDecomp)
-                            {
-                                AddArticulationBox(in seg, beltU0, beltU1, y0, y1, -0.015f, dOut, bandCol, pos, norm, uv, col, idx);
-                                return;
-                            }
-                            grid.GetCellRange(in seg, out short minCu, out short maxCu, out _, out _);
-                            for (short cu = minCu; cu <= maxCu; cu++)
-                            {
-                                grid.GetCellBoundsU(cu, out float cu0, out float cu1);
-                                float s0 = MathF.Max(beltU0, cu0);
-                                float s1 = MathF.Min(beltU1, cu1);
-                                if (s1 - s0 >= 0.15f && IsSpanIntact(s0, s1, y0, y1))
-                                {
-                                    AddArticulationBox(in seg, s0, s1, y0, y1, -0.015f, dOut, bandCol, pos, norm, uv, col, idx);
-                                }
-                            }
-                        }
-
-                        // Story stringcourse belts at each floor line (sv >= 1, normalized story height)
-                        // aligned 1:1 with ConstructiveGeometryKernel.GetWindowAperturesForSegment & sion_building_common.gdshaderinc
-                        int nStories = SegmentCellGrid.ComputeProceduralStoryCount(spanY);
                         float effStoryH = spanY / nStories;
                         for (int sv = 1; sv < nStories; sv++)
                         {
@@ -1945,16 +2069,76 @@ public partial class WorldCityRenderer : Node3D
                             float sy1 = sy0 + 0.12f;
                             if (sy0 > bldgTerrainY + 1.25f && sy1 < seg.YTop - 0.25f)
                             {
-                                EmitHorizontalBand(sy0, sy1, 0.070f, beltCol);
+                                EmitHorizontalBand(beltU0, beltU1, sy0, sy1, -0.015f, 0.070f, beltCol);
                             }
                         }
 
-                        // Ground plinth water-table cap flush at top of h_local < 0.78m plinth band
-                        float plY0 = bldgTerrainY + 0.62f;
-                        float plY1 = bldgTerrainY + 0.75f;
-                        if (plY1 - plY0 >= 0.06f && plY0 >= seg.YBot + 0.04f && plY1 <= seg.YTop - 0.35f)
+                        // Ground plinth water-table cap cleanly below row-0 windows at segVisYBot
+                        float plY1 = segVisYBot;
+                        float plY0 = segVisYBot - 0.12f;
+                        if (plY0 >= seg.YBot + 0.02f && plY1 <= seg.YTop - 0.35f)
                         {
-                            EmitHorizontalBand(plY0, plY1, 0.085f, plinthCol);
+                            EmitHorizontalBand(beltU0, beltU1, plY0, plY1, -0.015f, 0.085f, plinthCol);
+                        }
+                    }
+                    else if (facadeStyle == ConstructiveFacadeStyle.SwissCrepis)
+                    {
+                        // 2a. Clean ground plinth water-table lip strictly below segVisYBot (never overlaps ground windows)
+                        if (spanU >= 2.0f && segVisYBot >= seg.YBot + 0.08f && segVisYBot <= seg.YTop - 0.35f)
+                        {
+                            EmitHorizontalBand(seg.UMin + 0.02f, seg.UMax - 0.02f, segVisYBot - 0.07f, segVisYBot, -0.010f, 0.042f, crepisPlinthLipCol);
+                        }
+
+                        // 2b. Cantilevered concrete balcony loggias with dark vertical metal pickets (13 Rue des Rochers)
+                        int balcCount = ConstructiveGeometryKernel.ComputeSwissCrepisBalconySpans(
+                            catalog, buildingId, in seg, in prof, hasWinOvr, bldgIsMultiStory, bldgMinWallY, segVisYBot, balcSpans, terrain);
+                        for (int bk = 0; bk < balcCount; bk++)
+                        {
+                            ref readonly var bs = ref balcSpans[bk];
+                            float bU0 = bs.U0;
+                            float bU1 = bs.U1;
+                            float slabY0 = bs.SlabY0;
+                            float slabY1 = bs.SlabY1;
+                            float railTopY1 = bs.RailTopY1;
+                            if (!IsStructuralSpanIntact(bU0, bU1, slabY0, railTopY1))
+                            {
+                                continue;
+                            }
+
+                            float balcW = bU1 - bU0;
+                            const float balcDepth = ConstructiveGeometryKernel.BalconyDepthM;
+                            // Cantilevered concrete slab (0.14m thick x 1.05m deep)
+                            AddArticulationBox(in seg, bU0, bU1, slabY0, slabY1, -0.02f, balcDepth, balconySlabCol, pos, norm, uv, col, idx);
+                            // Front top handrail & lower rail bar
+                            AddArticulationBox(in seg, bU0, bU1, railTopY1 - 0.055f, railTopY1, balcDepth - 0.06f, balcDepth, balconyRailCol, pos, norm, uv, col, idx);
+                            AddArticulationBox(in seg, bU0, bU1, slabY1 + 0.05f, slabY1 + 0.09f, balcDepth - 0.05f, balcDepth - 0.01f, balconyRailCol, pos, norm, uv, col, idx);
+                            // Left & right return handrails + bottom bars
+                            AddArticulationBox(in seg, bU0, bU0 + 0.045f, railTopY1 - 0.055f, railTopY1, 0.0f, balcDepth, balconyRailCol, pos, norm, uv, col, idx);
+                            AddArticulationBox(in seg, bU1 - 0.045f, bU1, railTopY1 - 0.055f, railTopY1, 0.0f, balcDepth, balconyRailCol, pos, norm, uv, col, idx);
+                            AddArticulationBox(in seg, bU0, bU0 + 0.040f, slabY1 + 0.05f, slabY1 + 0.09f, 0.0f, balcDepth, balconyRailCol, pos, norm, uv, col, idx);
+                            AddArticulationBox(in seg, bU1 - 0.040f, bU1, slabY1 + 0.05f, slabY1 + 0.09f, 0.0f, balcDepth, balconyRailCol, pos, norm, uv, col, idx);
+                            // Corner posts + side return pickets
+                            AddArticulationBox(in seg, bU0, bU0 + 0.045f, slabY1, railTopY1, balcDepth - 0.055f, balcDepth, balconyRailCol, pos, norm, uv, col, idx);
+                            AddArticulationBox(in seg, bU1 - 0.045f, bU1, slabY1, railTopY1, balcDepth - 0.055f, balcDepth, balconyRailCol, pos, norm, uv, col, idx);
+                            AddArticulationBox(in seg, bU0, bU0 + 0.032f, slabY1 + 0.05f, railTopY1 - 0.05f, 0.48f, 0.52f, balconyRailCol, pos, norm, uv, col, idx);
+                            AddArticulationBox(in seg, bU1 - 0.032f, bU1, slabY1 + 0.05f, railTopY1 - 0.05f, 0.48f, 0.52f, balconyRailCol, pos, norm, uv, col, idx);
+                            // Slender vertical metal front pickets (~0.45m pitch)
+                            int nPickets = Math.Clamp((int)MathF.Round(balcW / 0.45f) - 1, 3, 18);
+                            float picketStep = balcW / (nPickets + 1);
+                            for (int pk = 1; pk <= nPickets; pk++)
+                            {
+                                float pu = bU0 + pk * picketStep;
+                                AddArticulationBox(in seg, pu - 0.016f, pu + 0.016f, slabY1 + 0.05f, railTopY1 - 0.05f, balcDepth - 0.045f, balcDepth - 0.015f, balconyRailCol, pos, norm, uv, col, idx);
+                            }
+                        }
+
+                        // 2c. ~0.55m overhanging roof eaves on top-floor intact pitched-roof SwissCrepis walls (13 Rue des Rochers)
+                        if (ConstructiveGeometryKernel.CanEmitSwissCrepisRoofEave(catalog, buildingId, in seg, bldgHasPitchedRoof, bldgMaxWallY))
+                        {
+                            float eU0 = seg.UMin - 0.08f;
+                            float eU1 = seg.UMax + 0.08f;
+                            EmitHorizontalBand(eU0, eU1, seg.YTop - 0.13f, seg.YTop + 0.04f, -0.02f, 0.55f, eaveSoffitCol, structuralOnly: true);
+                            EmitHorizontalBand(eU0, eU1, seg.YTop - 0.11f, seg.YTop + 0.05f, 0.52f, 0.58f, eaveFasciaCol, structuralOnly: true);
                         }
                     }
                 }

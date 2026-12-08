@@ -35,7 +35,8 @@ varying vec3 v_world_normal;
 varying vec2 v_uv;
 varying flat int v_zone_idx;
 varying flat int v_pal_id;
-varying flat int v_win_cols;
+varying flat int v_has_win;
+varying flat int v_facade_style;
 varying flat int v_bldg_slot;
 varying float v_edge_ao;
 
@@ -48,7 +49,8 @@ void vertex() {
 	v_zone_idx = int(clamp(floor(COLOR.r * 255.0 + 0.5), 0.0, 63.0));
 	int pal_raw = int(clamp(floor(COLOR.g * 255.0 + 0.5), 0.0, 255.0));
 	v_pal_id = clamp(pal_raw & 31, 0, 28);
-	v_win_cols = (pal_raw >> 5) & 7;
+	v_has_win = (pal_raw >> 5) & 1;
+	v_facade_style = (pal_raw >> 6) & 3;
 	v_edge_ao = clamp(COLOR.b, 0.0, 1.0);
 	v_bldg_slot = int(clamp(floor(COLOR.a * 255.0 + 0.5), 0.0, 63.0));
 }
@@ -68,7 +70,8 @@ void fragment() {
 		normalize(v_world_normal),
 		v_uv,
 		v_pal_id,
-		v_win_cols,
+		v_has_win,
+		v_facade_style,
 		v_edge_ao,
 		v_zone_idx,
 		v_bldg_slot,

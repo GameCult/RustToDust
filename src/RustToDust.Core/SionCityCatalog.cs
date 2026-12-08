@@ -533,6 +533,22 @@ namespace RustToDust.Core
         private float _baseDemMinY;
         private float _baseDemScale;
 
+        private readonly record struct FootprintEdge2D(float Ax, float Az, float Bx, float Bz);
+        private readonly record struct Rect2D(float MinX, float MaxX, float MinZ, float MaxZ);
+        private sealed record BuildingFootprint2D(
+            FootprintEdge2D[] Edges,
+            bool IsClosed,
+            Rect2D[] InteriorCoreRects,
+            Rect2D[] NeighborFallbackRects);
+        private const int FootprintGridRes = 64;
+        private readonly object _footprintLock = new();
+        private List<ushort>[]? _footprintGrid;
+        private float _fpGridMinX;
+        private float _fpGridMinZ;
+        private float _fpGridInvCellX;
+        private float _fpGridInvCellZ;
+        private BuildingFootprint2D?[]? _buildingFootprints;
+
         private SionCityCatalog(
             string sionDirectory,
             string assetFingerprint,
@@ -698,9 +714,13 @@ namespace RustToDust.Core
                 baseAo = firstVertAo;
             }
 
+            var facadeStyle = bh.BuildingId < _buildings.Length
+                ? ConstructiveKitCatalog.ClassifyFacadeStyle(_buildings[bh.BuildingId].MicroZone, zoneMat, baseWallPal)
+                : ConstructiveKitCatalog.ClassifyFacadeStyle(CgaMicroZone.OldTown, zoneMat, baseWallPal);
+
             zoneColorRgba = new Vector4(
                 zoneIndex / 255f,
-                baseWallPal / 255f,
+                ConstructiveKitCatalog.PackPaletteColorG(baseWallPal, hasWindows: false, facadeStyle),
                 MathF.Max(baseAo, 0.90f),
                 bh.LocalSlot / 255f);
         }
@@ -718,7 +738,11 @@ namespace RustToDust.Core
             }
             if (zm.Kind != CgaZoneKind.WallBay ||
                 zm.HasWindowOpenings ||
-                zm.MaterialClass is CgaMaterialClass.Concrete or CgaMaterialClass.Steel or CgaMaterialClass.FortressStone)
+                zm.MaterialClass is CgaMaterialClass.Steel or CgaMaterialClass.FortressStone)
+            {
+                return false;
+            }
+            if (zm.MaterialClass == CgaMaterialClass.Concrete && bm.MicroZone != CgaMicroZone.Vissigen)
             {
                 return false;
             }
@@ -727,6 +751,536 @@ namespace RustToDust.Core
                 return ConstructiveGeometryKernel.SupportsProceduralWindows(palId, zm.MaterialClass);
             }
             return zm.MaterialClass == CgaMaterialClass.Masonry;
+        }
+
+        public float GetSpanTerrainMaxY(in WallBaySegment seg, float u0, float u1, float depthOutM = 0f, TerrainField? terrain = null)
+        {
+            float spanU = MathF.Max(0f, u1 - u0);
+            int uSteps = Math.Max(5, (int)MathF.Ceiling(spanU / 0.25f));
+            int dSteps = depthOutM > 0.01f ? 4 : 0;
+            float maxT = float.NegativeInfinity;
+            bool any = false;
+            for (int iu = 0; iu <= uSteps; iu++)
+            {
+                float u = u0 + spanU * (iu / (float)uSteps);
+                for (int id = 0; id <= dSteps; id++)
+                {
+                    float d = dSteps > 0 ? depthOutM * (id / (float)dSteps) : 0f;
+                    Vector3 wp = seg.LocalToWorld(u, 0f, d);
+                    float ty;
+                    if (terrain is not null)
+                    {
+                        ty = MathF.Max(terrain.SampleBaseHeight(wp.X, wp.Z), terrain.SampleHeight(wp.X, wp.Z));
+                    }
+                    else if (!TrySampleBaseDemY(wp.X, wp.Z, null, out ty))
+                    {
+                        continue;
+                    }
+                    if (!any || ty > maxT) maxT = ty;
+                    any = true;
+                }
+            }
+            return any ? maxT : seg.YBot - 0.80f;
+        }
+
+        /// <summary>
+        /// Single-authority exact 2D XZ building footprint clearance query (broad-phase spatial grid +
+        /// narrow-phase exact closed-loop winding-number point-in-polygon and edge distance).
+        /// - Never calls winding-number on unclosed edge chains (zero horizontal scanline streaks outside open buildings).
+        /// - Never self-blocks on axis-aligned bounding boxes of diagonal/L/U-shaped buildings.
+        /// - Blocks concave self-intersections, InteriorCore interiors on open chains, and any neighbor within <paramref name="padding"/>.
+        /// </summary>
+        public bool IsInsideOrNearBuildingFootprintXz(
+            float x,
+            float z,
+            float padding,
+            int excludeBuildingId = -1)
+        {
+            if (_buildings.Length == 0)
+            {
+                return false;
+            }
+            EnsureFootprintSpatialIndex();
+            var grid = _footprintGrid!;
+            float pad = MathF.Max(0f, padding);
+            float padSq = pad * pad;
+
+            int minCx = Math.Clamp((int)MathF.Floor((x - pad - _fpGridMinX) * _fpGridInvCellX), 0, FootprintGridRes - 1);
+            int maxCx = Math.Clamp((int)MathF.Floor((x + pad - _fpGridMinX) * _fpGridInvCellX), 0, FootprintGridRes - 1);
+            int minCz = Math.Clamp((int)MathF.Floor((z - pad - _fpGridMinZ) * _fpGridInvCellZ), 0, FootprintGridRes - 1);
+            int maxCz = Math.Clamp((int)MathF.Floor((z + pad - _fpGridMinZ) * _fpGridInvCellZ), 0, FootprintGridRes - 1);
+
+            for (int cz = minCz; cz <= maxCz; cz++)
+            {
+                int rowOff = cz * FootprintGridRes;
+                for (int cx = minCx; cx <= maxCx; cx++)
+                {
+                    var bucket = grid[rowOff + cx];
+                    for (int i = 0; i < bucket.Count; i++)
+                    {
+                        ushort candId = bucket[i];
+                        ref readonly var cb = ref _buildings[candId];
+                        if (x < cb.BoundsMin.X - pad || x > cb.BoundsMax.X + pad ||
+                            z < cb.BoundsMin.Z - pad || z > cb.BoundsMax.Z + pad)
+                        {
+                            continue;
+                        }
+
+                        var fp = GetOrBuildBuildingFootprint(candId);
+                        if (candId == excludeBuildingId)
+                        {
+                            if ((fp.IsClosed && IsPointInsidePolygonWinding(fp.Edges, x, z)) ||
+                                ContainsAnyRect(fp.InteriorCoreRects, x, z, 0f))
+                            {
+                                return true;
+                            }
+                            continue;
+                        }
+
+                        if (fp.IsClosed)
+                        {
+                            if (IsPointInsidePolygonWinding(fp.Edges, x, z))
+                            {
+                                return true;
+                            }
+                            if (pad > 0f && MinDistSqToEdges(fp.Edges, x, z) <= padSq)
+                            {
+                                return true;
+                            }
+                            if (ContainsAnyRect(fp.InteriorCoreRects, x, z, pad))
+                            {
+                                return true;
+                            }
+                        }
+                        else
+                        {
+                            // Unclosed edge chain or non-constructive building: NEVER run winding-number!
+                            if (fp.Edges.Length > 0 && pad > 0f && MinDistSqToEdges(fp.Edges, x, z) <= padSq)
+                            {
+                                return true;
+                            }
+                            if (ContainsAnyRect(fp.NeighborFallbackRects, x, z, pad))
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Exact 2D local-frame segment-vs-rectangle intersection check testing whether an overhang
+        /// spanning [u0, u1] x [dMin, dMax] along <paramref name="seg"/> at elevation [yMin, yMax]
+        /// pierces or comes within <paramref name="clearanceM"/> of any other exterior WallBaySegment
+        /// of the same building (catches reflex L/U wings even on open SegRef chains).
+        /// </summary>
+        public bool OverhangIntersectsSelfWall(
+            ushort buildingId,
+            in WallBaySegment seg,
+            float u0,
+            float u1,
+            float dMin,
+            float dMax,
+            float yMin,
+            float yMax,
+            float clearanceM = 0.05f)
+        {
+            if (buildingId >= _constructiveTopologies.Length)
+            {
+                return false;
+            }
+            var segRefs = _constructiveTopologies[buildingId].SegRefs;
+            if (segRefs.Length == 0)
+            {
+                return false;
+            }
+            float clear = MathF.Max(0f, clearanceM);
+            float rU0 = u0 - clear;
+            float rU1 = u1 + clear;
+            float rD0 = MathF.Max(0.03f, dMin - clear);
+            float rD1 = dMax + clear;
+
+            for (int i = 0; i < segRefs.Length; i++)
+            {
+                ref readonly var sr = ref segRefs[i];
+                if ((sr.Flags & ConstructiveStructuralFlags.IsExterior) == 0 ||
+                    sr.YTop <= yMin || sr.YBot >= yMax)
+                {
+                    continue;
+                }
+                ref readonly var prof = ref _constructiveProfiles[sr.ProfileIdx];
+                float dx = prof.OutBx - prof.OutAx;
+                float dz = prof.OutBz - prof.OutAz;
+                float len = MathF.Sqrt(dx * dx + dz * dz);
+                if (len < 1e-4f)
+                {
+                    continue;
+                }
+                float otUx = dx / len;
+                float otUz = dz / len;
+                float onX = -otUz;
+                float onZ = otUx;
+
+                float uA = prof.OutAx * seg.T_U.X + prof.OutAz * seg.T_U.Z;
+                float dA = (prof.OutAx * seg.N_Out.X + prof.OutAz * seg.N_Out.Z) - seg.PlaneD;
+                float uB = prof.OutBx * seg.T_U.X + prof.OutBz * seg.T_U.Z;
+                float dB = (prof.OutBx * seg.N_Out.X + prof.OutBz * seg.N_Out.Z) - seg.PlaneD;
+
+                // Skip the emitting wall (and co-planar stacked wall tiers on the same outer plane)
+                if (onX * seg.N_Out.X + onZ * seg.N_Out.Z > 0.98f && MathF.Abs(dA) < 0.05f && MathF.Abs(dB) < 0.05f)
+                {
+                    continue;
+                }
+
+                // Compute inner face endpoints of this solid wall trapezoid (catches acute spikes whose inner wall protrudes into +N_Out!)
+                float inAx = prof.OutAx + otUx * prof.UMinInnerDelta - onX * prof.WallThickM;
+                float inAz = prof.OutAz + otUz * prof.UMinInnerDelta - onZ * prof.WallThickM;
+                float inBx = prof.OutBx + otUx * prof.UMaxInnerDelta - onX * prof.WallThickM;
+                float inBz = prof.OutBz + otUz * prof.UMaxInnerDelta - onZ * prof.WallThickM;
+                float uiA = inAx * seg.T_U.X + inAz * seg.T_U.Z;
+                float diA = (inAx * seg.N_Out.X + inAz * seg.N_Out.Z) - seg.PlaneD;
+                float uiB = inBx * seg.T_U.X + inBz * seg.T_U.Z;
+                float diB = (inBx * seg.N_Out.X + inBz * seg.N_Out.Z) - seg.PlaneD;
+
+                if (SegmentIntersectsRect2D(uA, dA, uB, dB, rU0, rD0, rU1, rD1) ||
+                    SegmentIntersectsRect2D(uB, dB, uiB, diB, rU0, rD0, rU1, rD1) ||
+                    SegmentIntersectsRect2D(uiB, diB, uiA, diA, rU0, rD0, rU1, rD1) ||
+                    SegmentIntersectsRect2D(uiA, diA, uA, dA, rU0, rD0, rU1, rD1))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool SegmentIntersectsRect2D(
+            float x0, float y0, float x1, float y1,
+            float rMinX, float rMinY, float rMaxX, float rMaxY)
+        {
+            float dx = x1 - x0;
+            float dy = y1 - y0;
+            float tMin = 0f;
+            float tMax = 1f;
+
+            if (MathF.Abs(dx) < 1e-7f)
+            {
+                if (x0 < rMinX || x0 > rMaxX) return false;
+            }
+            else
+            {
+                float inv = 1f / dx;
+                float t1 = (rMinX - x0) * inv;
+                float t2 = (rMaxX - x0) * inv;
+                if (t1 > t2) (t1, t2) = (t2, t1);
+                if (t1 > tMin) tMin = t1;
+                if (t2 < tMax) tMax = t2;
+                if (tMin > tMax) return false;
+            }
+
+            if (MathF.Abs(dy) < 1e-7f)
+            {
+                if (y0 < rMinY || y0 > rMaxY) return false;
+            }
+            else
+            {
+                float inv = 1f / dy;
+                float t1 = (rMinY - y0) * inv;
+                float t2 = (rMaxY - y0) * inv;
+                if (t1 > t2) (t1, t2) = (t2, t1);
+                if (t1 > tMin) tMin = t1;
+                if (t2 < tMax) tMax = t2;
+                if (tMin > tMax) return false;
+            }
+
+            return true;
+        }
+
+        private static bool ContainsAnyRect(ReadOnlySpan<Rect2D> rects, float x, float z, float pad)
+        {
+            for (int i = 0; i < rects.Length; i++)
+            {
+                ref readonly var r = ref rects[i];
+                if (x >= r.MinX - pad && x <= r.MaxX + pad && z >= r.MinZ - pad && z <= r.MaxZ + pad)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private void EnsureFootprintSpatialIndex()
+        {
+            if (_footprintGrid is not null)
+            {
+                return;
+            }
+            lock (_footprintLock)
+            {
+                if (_footprintGrid is not null)
+                {
+                    return;
+                }
+                float minX = float.PositiveInfinity, maxX = float.NegativeInfinity;
+                float minZ = float.PositiveInfinity, maxZ = float.NegativeInfinity;
+                for (int i = 0; i < _buildings.Length; i++)
+                {
+                    ref readonly var b = ref _buildings[i];
+                    if (b.BoundsMin.X < minX) minX = b.BoundsMin.X;
+                    if (b.BoundsMax.X > maxX) maxX = b.BoundsMax.X;
+                    if (b.BoundsMin.Z < minZ) minZ = b.BoundsMin.Z;
+                    if (b.BoundsMax.Z > maxZ) maxZ = b.BoundsMax.Z;
+                }
+                if (!float.IsFinite(minX))
+                {
+                    minX = -1536f; maxX = 1536f; minZ = -1536f; maxZ = 1536f;
+                }
+                minX -= 4f; maxX += 4f; minZ -= 4f; maxZ += 4f;
+                float invX = FootprintGridRes / MathF.Max(1f, maxX - minX);
+                float invZ = FootprintGridRes / MathF.Max(1f, maxZ - minZ);
+
+                var grid = new List<ushort>[FootprintGridRes * FootprintGridRes];
+                for (int i = 0; i < grid.Length; i++)
+                {
+                    grid[i] = new List<ushort>(4);
+                }
+
+                for (int bi = 0; bi < _buildings.Length; bi++)
+                {
+                    ref readonly var b = ref _buildings[bi];
+                    int x0 = Math.Clamp((int)MathF.Floor((b.BoundsMin.X - minX) * invX), 0, FootprintGridRes - 1);
+                    int x1 = Math.Clamp((int)MathF.Floor((b.BoundsMax.X - minX) * invX), 0, FootprintGridRes - 1);
+                    int z0 = Math.Clamp((int)MathF.Floor((b.BoundsMin.Z - minZ) * invZ), 0, FootprintGridRes - 1);
+                    int z1 = Math.Clamp((int)MathF.Floor((b.BoundsMax.Z - minZ) * invZ), 0, FootprintGridRes - 1);
+                    ushort id = (ushort)bi;
+                    for (int cz = z0; cz <= z1; cz++)
+                    {
+                        int row = cz * FootprintGridRes;
+                        for (int cx = x0; cx <= x1; cx++)
+                        {
+                            grid[row + cx].Add(id);
+                        }
+                    }
+                }
+
+                _fpGridMinX = minX;
+                _fpGridMinZ = minZ;
+                _fpGridInvCellX = invX;
+                _fpGridInvCellZ = invZ;
+                _buildingFootprints = new BuildingFootprint2D?[_buildings.Length];
+                _footprintGrid = grid;
+            }
+        }
+
+        private BuildingFootprint2D GetOrBuildBuildingFootprint(ushort buildingId)
+        {
+            var cache = _buildingFootprints!;
+            var existing = Volatile.Read(ref cache[buildingId]);
+            if (existing is not null)
+            {
+                return existing;
+            }
+
+            var topo = GetConstructiveTopology(buildingId);
+            var segRefs = topo.SegRefs;
+            var list = new List<FootprintEdge2D>(Math.Min(segRefs.Length, 16));
+            if (segRefs.Length > 0)
+            {
+                // Deduplicate stacked floor tiers by 2 cm quantized directed outer endpoints (preserving winding!)
+                var seen = new HashSet<(int, int, int, int)>(segRefs.Length);
+                for (int i = 0; i < segRefs.Length; i++)
+                {
+                    ref readonly var sr = ref segRefs[i];
+                    if ((sr.Flags & ConstructiveStructuralFlags.IsExterior) == 0)
+                    {
+                        continue;
+                    }
+                    ref readonly var prof = ref _constructiveProfiles[sr.ProfileIdx];
+                    float dx = prof.OutBx - prof.OutAx;
+                    float dz = prof.OutBz - prof.OutAz;
+                    if (dx * dx + dz * dz < 1e-4f)
+                    {
+                        continue;
+                    }
+                    var key = (
+                        (int)MathF.Round(prof.OutAx * 50f),
+                        (int)MathF.Round(prof.OutAz * 50f),
+                        (int)MathF.Round(prof.OutBx * 50f),
+                        (int)MathF.Round(prof.OutBz * 50f));
+                    if (seen.Add(key))
+                    {
+                        list.Add(new FootprintEdge2D(prof.OutAx, prof.OutAz, prof.OutBx, prof.OutBz));
+                    }
+                }
+            }
+
+            // Cluster endpoints within 0.12m and verify directed cycle balance (outDeg == inDeg at every vertex)
+            bool isClosed = false;
+            FootprintEdge2D[] edges;
+            if (list.Count >= 3)
+            {
+                var cx = new List<float>(list.Count);
+                var cz = new List<float>(list.Count);
+                var netDeg = new List<int>(list.Count);
+                var edgeStartCluster = new int[list.Count];
+                var edgeEndCluster = new int[list.Count];
+
+                int FindOrAdd(float vx, float vz)
+                {
+                    for (int k = 0; k < cx.Count; k++)
+                    {
+                        float ddx = vx - cx[k];
+                        float ddz = vz - cz[k];
+                        if (ddx * ddx + ddz * ddz <= 0.12f * 0.12f)
+                        {
+                            return k;
+                        }
+                    }
+                    cx.Add(vx);
+                    cz.Add(vz);
+                    netDeg.Add(0);
+                    return cx.Count - 1;
+                }
+
+                for (int i = 0; i < list.Count; i++)
+                {
+                    int a = FindOrAdd(list[i].Ax, list[i].Az);
+                    int b = FindOrAdd(list[i].Bx, list[i].Bz);
+                    edgeStartCluster[i] = a;
+                    edgeEndCluster[i] = b;
+                    if (a != b)
+                    {
+                        netDeg[a]++;
+                        netDeg[b]--;
+                    }
+                }
+
+                isClosed = true;
+                for (int k = 0; k < netDeg.Count; k++)
+                {
+                    if (netDeg[k] != 0)
+                    {
+                        isClosed = false;
+                        break;
+                    }
+                }
+
+                edges = new FootprintEdge2D[list.Count];
+                if (isClosed)
+                {
+                    // Snap endpoints to cluster representatives so scanlines can never slip through <=12cm seams
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        int a = edgeStartCluster[i];
+                        int b = edgeEndCluster[i];
+                        edges[i] = new FootprintEdge2D(cx[a], cz[a], cx[b], cz[b]);
+                    }
+                }
+                else
+                {
+                    list.CopyTo(edges);
+                }
+            }
+            else
+            {
+                edges = list.Count > 0 ? list.ToArray() : Array.Empty<FootprintEdge2D>();
+            }
+
+            var zones = GetZonesForBuilding(buildingId);
+            var cores = new List<Rect2D>(2);
+            var slabs = !isClosed ? new List<Rect2D>(4) : null;
+            for (int zi = 0; zi < zones.Length; zi++)
+            {
+                ref readonly var zm = ref zones[zi];
+                if (zm.Kind == CgaZoneKind.InteriorCore)
+                {
+                    cores.Add(new Rect2D(zm.BoundsMin.X, zm.BoundsMax.X, zm.BoundsMin.Z, zm.BoundsMax.Z));
+                }
+                else if (slabs is not null && zm.Kind is CgaZoneKind.FloorSlab or CgaZoneKind.Plinth)
+                {
+                    slabs.Add(new Rect2D(zm.BoundsMin.X, zm.BoundsMax.X, zm.BoundsMin.Z, zm.BoundsMax.Z));
+                }
+            }
+            Rect2D[] coreRects = cores.Count > 0 ? cores.ToArray() : Array.Empty<Rect2D>();
+            Rect2D[] fallbackRects = Array.Empty<Rect2D>();
+            if (!isClosed)
+            {
+                if (coreRects.Length > 0)
+                {
+                    fallbackRects = coreRects;
+                }
+                else if (slabs is { Count: > 0 })
+                {
+                    fallbackRects = slabs.ToArray();
+                }
+                else
+                {
+                    ref readonly var bm = ref _buildings[buildingId];
+                    fallbackRects = new[] { new Rect2D(bm.BoundsMin.X, bm.BoundsMax.X, bm.BoundsMin.Z, bm.BoundsMax.Z) };
+                }
+            }
+
+            var built = new BuildingFootprint2D(edges, isClosed, coreRects, fallbackRects);
+            Volatile.Write(ref cache[buildingId], built);
+            return built;
+        }
+
+        private static bool IsPointInsidePolygonWinding(ReadOnlySpan<FootprintEdge2D> edges, float px, float pz)
+        {
+            int winding = 0;
+            for (int i = 0; i < edges.Length; i++)
+            {
+                ref readonly var e = ref edges[i];
+                if (e.Az <= pz)
+                {
+                    if (e.Bz > pz)
+                    {
+                        float cross = (e.Bx - e.Ax) * (pz - e.Az) - (px - e.Ax) * (e.Bz - e.Az);
+                        if (cross > 0f) winding++;
+                    }
+                }
+                else
+                {
+                    if (e.Bz <= pz)
+                    {
+                        float cross = (e.Bx - e.Ax) * (pz - e.Az) - (px - e.Ax) * (e.Bz - e.Az);
+                        if (cross < 0f) winding--;
+                    }
+                }
+            }
+            return winding != 0;
+        }
+
+        private static float MinDistSqToEdges(ReadOnlySpan<FootprintEdge2D> edges, float px, float pz)
+        {
+            float best = float.PositiveInfinity;
+            for (int i = 0; i < edges.Length; i++)
+            {
+                ref readonly var e = ref edges[i];
+                float dx = e.Bx - e.Ax;
+                float dz = e.Bz - e.Az;
+                float lenSq = dx * dx + dz * dz;
+                float dSq;
+                if (lenSq < 1e-8f)
+                {
+                    float ex = px - e.Ax;
+                    float ez = pz - e.Az;
+                    dSq = ex * ex + ez * ez;
+                }
+                else
+                {
+                    float t = Math.Clamp(((px - e.Ax) * dx + (pz - e.Az) * dz) / lenSq, 0f, 1f);
+                    float rx = px - (e.Ax + t * dx);
+                    float rz = pz - (e.Az + t * dz);
+                    dSq = rx * rx + rz * rz;
+                }
+                if (dSq < best)
+                {
+                    best = dSq;
+                }
+            }
+            return best;
         }
 
         public float GetSegmentTerrainMaxY(in WallBaySegment seg, TerrainField? terrain = null)
