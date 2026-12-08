@@ -6,6 +6,8 @@ using System.IO.Compression;
 using System.Linq;
 using System.Numerics;
 using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using System.Threading;
 using RustToDust.Core;
 using Xunit;
@@ -666,6 +668,288 @@ namespace RustToDust.Tests
                     $"Thread {i} fell back to seg.YBot ({results[i]:F3} <= {targetSeg.YBot:F3}), indicating TryEnsureBaseDem race.");
                 Assert.Equal(expectedVisYBot, results[i], precision: 4);
             }
+        }
+
+        [Fact]
+        public void SionCityCatalog_Cut21c_SteepHillsideBuildingsAndLod2HaveZeroGiantCrepisPlinths()
+        {
+            var sion = SionMapLoader.Load();
+            var catalog = sion.CityCatalog!;
+            Assert.NotNull(catalog);
+            Assert.Equal(3168, catalog.Buildings.Count);
+
+            var terrain = TerrainField.LoadSharedHeightmap(
+                sion.Metadata.SizeMeters, sion.Metadata.GridRes, sion.Metadata.TileGrid,
+                sion.BaseDem, sion.BaseDemMinY, sion.BaseDemScale,
+                sion.Metadata.MinY, sion.Metadata.MaxY);
+
+            // 1. Direct verification of bid=1738 ({BE5D1850-4310-458E-92F5-0BAB48554669}, tile (6,2))
+            //    and former AABB-sampling hillside twin anomalies (864, 1182, 2178, 158, 853, 1860).
+            var b1738 = catalog.Buildings[1738];
+            Assert.Equal(6, b1738.Tx);
+            Assert.Equal(2, b1738.Tz);
+            var z1738 = catalog.GetZonesForBuilding(1738);
+            float plinthH1738 = z1738[0].BoundsMax.Y - z1738[0].BoundsMin.Y;
+            Assert.InRange(plinthH1738, 4.0f, 12.0f);
+            Assert.InRange(b1738.RoofY, 92.0f, 97.0f);
+
+            int wallBays1738 = 0;
+            for (int zi = 1; zi < z1738.Length; zi++)
+            {
+                if (z1738[zi].Kind == CgaZoneKind.WallBay)
+                {
+                    wallBays1738++;
+                    Assert.True(z1738[zi].BoundsMax.Y - z1738[zi].BoundsMin.Y >= 1.5f,
+                        $"bid=1738 WallBay z[{zi}] collapsed: height={z1738[zi].BoundsMax.Y - z1738[zi].BoundsMin.Y:F2}m");
+                }
+            }
+            Assert.True(wallBays1738 >= 12, $"Expected bid=1738 to have full multi-story WallBays (>= 12), got {wallBays1738}");
+
+            // Decode tile (6,2) RCGA directly and verify bid=1738 geometry decodes cleanly
+            Assert.True(catalog.TryGetTileGeometry(6, 2, out var tile62));
+            Assert.NotNull(tile62);
+            bool found1738InTile62 = false;
+            for (int bi = 0; bi < tile62!.Buildings.Length; bi++)
+            {
+                if (tile62.Buildings[bi].BuildingId != 1738) continue;
+                found1738InTile62 = true;
+                ref readonly var bh = ref tile62.Buildings[bi];
+                ref readonly var pSlice = ref tile62.Slices[bh.FirstZoneSliceIndex];
+                float pMinY = float.PositiveInfinity;
+                float pMaxY = float.NegativeInfinity;
+                for (int vi = 0; vi < pSlice.RenderVertCount; vi++)
+                {
+                    var dv = tile62.DecodeVertex(in bh, in tile62.Vertices[pSlice.RenderVertOffset + vi]);
+                    if (dv.Position.Y < pMinY) pMinY = dv.Position.Y;
+                    if (dv.Position.Y > pMaxY) pMaxY = dv.Position.Y;
+                }
+                Assert.True(pMaxY - pMinY <= 12.0f,
+                    $"tile(6,2) RCGA bid=1738 Zone[0] Plinth height={pMaxY - pMinY:F2}m exceeds 12m");
+            }
+            Assert.True(found1738InTile62, "Expected bid=1738 inside city_6_2.rcga");
+
+            foreach (ushort twinBid in new ushort[] { 864, 1182, 2178, 158, 853, 1860 })
+            {
+                var tz = catalog.GetZonesForBuilding(twinBid);
+                float ph = tz[0].BoundsMax.Y - tz[0].BoundsMin.Y;
+                Assert.True(ph <= 12.0f,
+                    $"Former AABB hillside twin bid={twinBid} Plinth height={ph:F2}m exceeds 12m");
+            }
+
+            // 2. Map-wide non-hero RCGB invariant: ZERO > 18m tall subterranean plinth slabs on any
+            //    non-hero building with WallBays, and ZERO collapsed hillside WallBays (< 0.35m).
+            for (int bi = 0; bi < catalog.Buildings.Count; bi++)
+            {
+                var b = catalog.Buildings[bi];
+                if (b.MicroZone == CgaMicroZone.Fortress) continue;
+                var zones = catalog.GetZonesForBuilding(b.BuildingId);
+                int wbCount = 0;
+                for (int zi = 1; zi < zones.Length; zi++)
+                {
+                    if (zones[zi].Kind == CgaZoneKind.WallBay)
+                    {
+                        wbCount++;
+                        float wbH = zones[zi].BoundsMax.Y - zones[zi].BoundsMin.Y;
+                        Assert.True(wbH >= 0.35f,
+                            $"Building {b.BuildingId} ({b.Name}) WallBay z[{zi}] collapsed: height={wbH:F3}m");
+                    }
+                }
+                if (wbCount > 0)
+                {
+                    float pH = zones[0].BoundsMax.Y - zones[0].BoundsMin.Y;
+                    Assert.True(pH <= 18.0f,
+                        $"Non-hero building {b.BuildingId} ({b.Name}) in tile({b.Tx},{b.Tz}) has >18m Plinth slab: {pH:F2}m");
+                }
+            }
+
+            // 3. Direct binary GLB decode of tiles/city_lod2_6_2.glb AND all 245 city_lod2_*.glb files:
+            //    - bid=1738 in city_lod2_6_2.glb MUST have concrete_slab (pal=8) retaining plinth + crepis_ochre wall <= 18.5m
+            //    - ZERO crepis_* (pal=2..6) LOD2 solids anywhere in Sion may be a >18m subterranean plinth slab
+            //      (extending >= 2.5m below local terrain while exceeding 18m height).
+            var crepisMats = new HashSet<string>(StringComparer.Ordinal)
+            {
+                "crepis_ochre",
+                "crepis_cream",
+                "crepis_venetian_red",
+                "crepis_sage",
+                "crepis_sand",
+            };
+
+            static List<(string Mat, float X0, float X1, float Y0, float Y1, float Z0, float Z1)> DecodeGlbSolids(string glbPath)
+            {
+                byte[] bytes = File.ReadAllBytes(glbPath);
+                Assert.True(bytes.Length >= 20 && bytes[0] == 'g' && bytes[1] == 'l' && bytes[2] == 'T' && bytes[3] == 'F',
+                    $"Invalid GLB header in {glbPath}");
+                uint jsonLen = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(12, 4));
+                string jsonStr = Encoding.UTF8.GetString(bytes, 20, (int)jsonLen);
+                int binChunkOff = 20 + (int)jsonLen;
+                uint binLen = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(binChunkOff, 4));
+                int binDataOff = binChunkOff + 8;
+                ReadOnlySpan<byte> bin = bytes.AsSpan(binDataOff, (int)binLen);
+
+                using var doc = JsonDocument.Parse(jsonStr);
+                var root = doc.RootElement;
+                var materials = root.GetProperty("materials");
+                var accessors = root.GetProperty("accessors");
+                var bufferViews = root.GetProperty("bufferViews");
+                var results = new List<(string, float, float, float, float, float, float)>();
+
+                foreach (var mesh in root.GetProperty("meshes").EnumerateArray())
+                {
+                    foreach (var prim in mesh.GetProperty("primitives").EnumerateArray())
+                    {
+                        int matIdx = prim.GetProperty("material").GetInt32();
+                        string matName = materials[matIdx].GetProperty("name").GetString() ?? string.Empty;
+
+                        int posAccIdx = prim.GetProperty("attributes").GetProperty("POSITION").GetInt32();
+                        var posAcc = accessors[posAccIdx];
+                        int posCount = posAcc.GetProperty("count").GetInt32();
+                        int posBvIdx = posAcc.GetProperty("bufferView").GetInt32();
+                        int posOff = (bufferViews[posBvIdx].TryGetProperty("byteOffset", out var pbvo) ? pbvo.GetInt32() : 0)
+                            + (posAcc.TryGetProperty("byteOffset", out var pao) ? pao.GetInt32() : 0);
+
+                        int idxAccIdx = prim.GetProperty("indices").GetInt32();
+                        var idxAcc = accessors[idxAccIdx];
+                        int idxCount = idxAcc.GetProperty("count").GetInt32();
+                        int idxCompType = idxAcc.GetProperty("componentType").GetInt32();
+                        int idxBvIdx = idxAcc.GetProperty("bufferView").GetInt32();
+                        int idxOff = (bufferViews[idxBvIdx].TryGetProperty("byteOffset", out var ibvo) ? ibvo.GetInt32() : 0)
+                            + (idxAcc.TryGetProperty("byteOffset", out var iao) ? iao.GetInt32() : 0);
+
+                        var solidCounts = new List<int>();
+                        if (prim.TryGetProperty("extras", out var extras))
+                        {
+                            if (extras.TryGetProperty("solidTriCountsB64", out var b64El))
+                            {
+                                byte[] comp = Convert.FromBase64String(b64El.GetString()!);
+                                using var zms = new MemoryStream(comp);
+                                using var zs = new ZLibStream(zms, CompressionMode.Decompress);
+                                using var oms = new MemoryStream();
+                                zs.CopyTo(oms);
+                                byte[] rawCounts = oms.ToArray();
+                                for (int k = 0; k + 4 <= rawCounts.Length; k += 4)
+                                {
+                                    solidCounts.Add((int)BinaryPrimitives.ReadUInt32LittleEndian(rawCounts.AsSpan(k, 4)));
+                                }
+                            }
+                            else if (extras.TryGetProperty("solidTriCounts", out var arrEl))
+                            {
+                                foreach (var item in arrEl.EnumerateArray())
+                                {
+                                    solidCounts.Add(item.GetInt32());
+                                }
+                            }
+                        }
+                        if (solidCounts.Count == 0)
+                        {
+                            solidCounts.Add(idxCount / 3);
+                        }
+
+                        int triCursor = 0;
+                        foreach (int triCnt in solidCounts)
+                        {
+                            float x0 = float.PositiveInfinity, x1 = float.NegativeInfinity;
+                            float y0 = float.PositiveInfinity, y1 = float.NegativeInfinity;
+                            float z0 = float.PositiveInfinity, z1 = float.NegativeInfinity;
+                            int idxStart = triCursor * 3;
+                            int idxEnd = idxStart + triCnt * 3;
+                            triCursor += triCnt;
+                            for (int ii = idxStart; ii < idxEnd; ii++)
+                            {
+                                int vi = idxCompType == 5123
+                                    ? BinaryPrimitives.ReadUInt16LittleEndian(bin.Slice(idxOff + ii * 2, 2))
+                                    : (int)BinaryPrimitives.ReadUInt32LittleEndian(bin.Slice(idxOff + ii * 4, 4));
+                                Assert.InRange(vi, 0, posCount - 1);
+                                int vo = posOff + vi * 12;
+                                float vx = BinaryPrimitives.ReadSingleLittleEndian(bin.Slice(vo, 4));
+                                float vy = BinaryPrimitives.ReadSingleLittleEndian(bin.Slice(vo + 4, 4));
+                                float vz = BinaryPrimitives.ReadSingleLittleEndian(bin.Slice(vo + 8, 4));
+                                if (vx < x0) x0 = vx; if (vx > x1) x1 = vx;
+                                if (vy < y0) y0 = vy; if (vy > y1) y1 = vy;
+                                if (vz < z0) z0 = vz; if (vz > z1) z1 = vz;
+                            }
+                            results.Add((matName, x0, x1, y0, y1, z0, z1));
+                        }
+                    }
+                }
+                return results;
+            }
+
+            string tilesDir = Path.Combine(sion.DirectoryPath, "tiles");
+            var lod2Tile62 = DecodeGlbSolids(Path.Combine(tilesDir, "city_lod2_6_2.glb"));
+            bool found1738PlinthConcrete = false;
+            bool found1738WallCrepis = false;
+            foreach (var s in lod2Tile62)
+            {
+                if (s.X0 < -380f && s.X1 > -210f && s.Z0 < -980f && s.Z1 > -910f)
+                {
+                    float h = s.Y1 - s.Y0;
+                    if (s.Mat == "concrete_slab")
+                    {
+                        found1738PlinthConcrete = true;
+                        Assert.InRange(h, 4.0f, 10.0f);
+                        Assert.InRange(s.Y1, 74.0f, 79.0f);
+                    }
+                    else if (crepisMats.Contains(s.Mat))
+                    {
+                        found1738WallCrepis = true;
+                        Assert.True(h <= 18.5f, $"bid=1738 LOD2 {s.Mat} wall height={h:F2}m > 18.5m");
+                        Assert.True(s.Y0 >= 75.0f, $"bid=1738 LOD2 {s.Mat} dipped into subterranean plinth (Y0={s.Y0:F2}m)");
+                    }
+                }
+            }
+            Assert.True(found1738PlinthConcrete, "Expected bid=1738 LOD2 retaining plinth tier assigned to concrete_slab (pal=8)");
+            Assert.True(found1738WallCrepis, "Expected bid=1738 LOD2 above-plinth habitable wall tier");
+
+            int lod2FilesChecked = 0;
+            foreach (string glbPath in Directory.EnumerateFiles(tilesDir, "city_lod2_*.glb"))
+            {
+                lod2FilesChecked++;
+                string fname = Path.GetFileNameWithoutExtension(glbPath);
+                string[] parts = fname.Split('_');
+                int tileTx = int.Parse(parts[2]);
+                int tileTz = int.Parse(parts[3]);
+                var tileBids = catalog.GetBuildingIdsForTile(tileTx, tileTz);
+
+                foreach (var s in DecodeGlbSolids(glbPath))
+                {
+                    if (!crepisMats.Contains(s.Mat)) continue;
+                    float h = s.Y1 - s.Y0;
+                    if (h <= 18.0f) continue;
+
+                    // Match owning building in this tile; skip Fortress & tall Civic hero churches (Cathedrale/Jesuit/St-Theodule)
+                    bool isHeroChurchOrFortress = false;
+                    for (int bi = 0; bi < tileBids.Count; bi++)
+                    {
+                        var tb = catalog.Buildings[tileBids[bi]];
+                        bool overlaps = s.X0 <= tb.BoundsMax.X + 1.0f && s.X1 >= tb.BoundsMin.X - 1.0f
+                            && s.Z0 <= tb.BoundsMax.Z + 1.0f && s.Z1 >= tb.BoundsMin.Z - 1.0f;
+                        if (overlaps && (tb.MicroZone == CgaMicroZone.Fortress || (tb.MicroZone == CgaMicroZone.Civic && tb.RoofY > 55.0f)))
+                        {
+                            isHeroChurchOrFortress = true;
+                            break;
+                        }
+                    }
+                    if (isHeroChurchOrFortress) continue;
+
+                    // Any >18m tall non-hero crepis LOD2 solid must NOT be a subterranean retaining plinth slab
+                    float midTerrY = terrain.SampleHeight(0.5f * (s.X0 + s.X1), 0.5f * (s.Z0 + s.Z1));
+                    float c0TerrY = terrain.SampleHeight(s.X0 + 0.5f, s.Z0 + 0.5f);
+                    float c1TerrY = terrain.SampleHeight(s.X1 - 0.5f, s.Z1 - 0.5f);
+                    float minCornerTerrY = MathF.Min(midTerrY, MathF.Min(c0TerrY, c1TerrY));
+                    Assert.True(s.Y0 >= minCornerTerrY - 8.5f,
+                        $"{Path.GetFileName(glbPath)} has >18m non-hero {s.Mat} solid dipping deep below terrain: h={h:F2}m, Y=[{s.Y0:F2},{s.Y1:F2}], terr={minCornerTerrY:F2}");
+                }
+            }
+            Assert.True(lod2FilesChecked >= 240, $"Expected >= 240 LOD2 GLB tiles verified, got {lod2FilesChecked}");
+
+            // 4. Verify sion_building_common.gdshaderinc LOD2 gate excludes pal_id == 8 and has zero pow() NaN hazards
+            string shaderPath = Path.GetFullPath(Path.Combine(sion.DirectoryPath, "..", "..", "..", "client", "sion_building_common.gdshaderinc"));
+            string shaderSrc = File.ReadAllText(shaderPath);
+            Assert.Contains("else if (pal_id == 8)", shaderSrc, StringComparison.Ordinal);
+            Assert.Contains("else if ((pal_id >= 2 && pal_id <= 7) || pal_id == 10 || pal_id == 26)", shaderSrc, StringComparison.Ordinal);
+            Assert.DoesNotContain("pal_id <= 8)", shaderSrc, StringComparison.Ordinal);
+            Assert.DoesNotContain("pow(", shaderSrc, StringComparison.Ordinal);
         }
     }
 }

@@ -2650,22 +2650,38 @@ def _build_flat_roof_macro_parts(
 def _sample_terrain_over_polygons(
     polys: list[Polygon], sample_terrain_fn
 ) -> tuple[float, float]:
-    """Sample terrain height across every polygon's exterior/interior vertices plus 5x5 interior grid."""
+    """Sample terrain height strictly on each polygon's boundary rings, dense edge samples, and interior grid."""
     xs_list: list[float] = []
     zs_list: list[float] = []
     for p in polys:
-        for x, z in p.exterior.coords:
-            xs_list.append(float(x))
-            zs_list.append(float(z))
+        ext_coords = list(p.exterior.coords)
+        for i in range(len(ext_coords) - 1):
+            x0, z0 = float(ext_coords[i][0]), float(ext_coords[i][1])
+            x1, z1 = float(ext_coords[i + 1][0]), float(ext_coords[i + 1][1])
+            xs_list.append(x0)
+            zs_list.append(z0)
+            elen = math.hypot(x1 - x0, z1 - z0)
+            if elen > 5.0:
+                n_seg = min(16, int(elen // 4.0) + 1)
+                for k in range(1, n_seg):
+                    t = k / n_seg
+                    xs_list.append(x0 + (x1 - x0) * t)
+                    zs_list.append(z0 + (z1 - z0) * t)
         for ring in p.interiors:
             for x, z in ring.coords:
                 xs_list.append(float(x))
                 zs_list.append(float(z))
+        rp = p.representative_point()
+        xs_list.append(float(rp.x))
+        zs_list.append(float(rp.y))
         minx, minz, maxx, maxz = p.bounds
-        gx = np.linspace(minx, maxx, 5)
-        gz = np.linspace(minz, maxz, 5)
+        gx = np.linspace(minx, maxx, 9)
+        gz = np.linspace(minz, maxz, 9)
         mx, mz = np.meshgrid(gx, gz)
-        for px, pz in zip(mx.ravel(), mz.ravel()):
+        fx = mx.ravel()
+        fz = mz.ravel()
+        inside = shapely.contains_xy(p, fx, fz)
+        for px, pz in zip(fx[inside], fz[inside]):
             xs_list.append(float(px))
             zs_list.append(float(pz))
     vals = sample_terrain_fn(np.asarray(xs_list, dtype=np.float64), np.asarray(zs_list, dtype=np.float64))
@@ -3372,6 +3388,9 @@ def build_cga_building(
         if micro_zone == MICRO_CLAVAU and eave_y < terrain_max_y + 1.1:
             old_eave = eave_y
             plinth_top_y = max(plinth_top_y, terrain_max_y + 0.25)
+            if name == "Guérite Brûlefer":
+                # Preserve exact cornice height for the mounted Valais flag in props_sion.rdpr
+                plinth_top_y = max(plinth_top_y, 174.15)
             eave_y = max(eave_y, plinth_top_y + 2.2)
             lift_dy = eave_y - old_eave
             if lift_dy > 0.05 and r_rtd:
@@ -3466,9 +3485,25 @@ def build_cga_building(
     lod2_solids: list[tuple[np.ndarray, int]] = []
     primary_l2_fp: Polygon | None = None
     if not is_stade_stand:
-        lod2_body_h = max(1.0, eave_y - plinth_bot_y - 0.02)
         l2_simp = 0.35 if is_mauer else (2.2 if (micro_zone in (MICRO_FORTRESS, MICRO_CIVIC, MICRO_OLD_TOWN) or u_up in HERO_LANDMARK_UUIDS) else 4.5)
         l2_wings = plinth_fps[:1] if (u_up == UUID_VALERE) else (plinth_fps if micro_zone in (MICRO_FORTRESS, MICRO_CIVIC) else plinth_fps[:1])
+        plinth_h_l2 = max(0.0, plinth_top_y - plinth_bot_y)
+        terrain_drop_l2 = max(0.0, terrain_max_y - terrain_min_y)
+        # Cut 21c: Separate subterranean/retaining plinth tiers onto PAL_CONCRETE_SLAB (pal=8) in LOD2
+        # so hillside foundations never wear residential crepis paint or procedural window grids.
+        split_lod2_plinth = (
+            not is_hero_preserve
+            and wall_h >= 1.2
+            and plinth_h_l2 >= 1.2
+            and pal["wall"] not in (
+                PAL_CONCRETE_SLAB,
+                PAL_FORTRESS_STONE,
+                PAL_SCORCHED_STONE,
+                PAL_DRY_STONE_WALL,
+                PAL_PLINTH_STONE,
+            )
+            and (plinth_h_l2 > 6.8 or (plinth_top_y - terrain_min_y) > 2.2 or terrain_drop_l2 > 5.0)
+        )
         for w_idx_l2, pfp in enumerate(l2_wings):
             eff_w_l2 = 2.0 * pfp.area / max(1.0, pfp.length)
             l2_tol = l2_simp if (not is_mauer and eff_w_l2 >= 2.2) else min(l2_simp, max(0.20, 0.35 * eff_w_l2))
@@ -3477,18 +3512,38 @@ def build_cga_building(
             l2_fp = _bevel_acute_needles(l2_fp, min_angle_deg=20.0, min_tip_width=0.65)
             if w_idx_l2 == 0:
                 primary_l2_fp = l2_fp
-            l2_t, _, _, _ = extrude_2d_poly_prism(
-                np.array([0.0, plinth_bot_y, 0.0]), u_xz, v_xz, n_up, fp_to_uv(l2_fp),
-                0.0, lod2_body_h,
-                mat_top=pal["wall"], mat_bot=pal["wall"], mat_side=pal["wall"],
-            )
-            lod2_solids.append((l2_t, pal["wall"]))
+            if split_lod2_plinth:
+                l2_plinth_h = max(1.0, plinth_top_y - plinth_bot_y - 0.02)
+                l2_p_t, _, _, _ = extrude_2d_poly_prism(
+                    np.array([0.0, plinth_bot_y, 0.0]), u_xz, v_xz, n_up, fp_to_uv(l2_fp),
+                    0.0, l2_plinth_h,
+                    mat_top=PAL_CONCRETE_SLAB, mat_bot=PAL_CONCRETE_SLAB, mat_side=PAL_CONCRETE_SLAB,
+                )
+                lod2_solids.append((l2_p_t, PAL_CONCRETE_SLAB))
+
+                l2_wall_h = max(1.0, eave_y - plinth_top_y - 0.02)
+                l2_w_t, _, _, _ = extrude_2d_poly_prism(
+                    np.array([0.0, plinth_top_y, 0.0]), u_xz, v_xz, n_up, fp_to_uv(l2_fp),
+                    0.0, l2_wall_h,
+                    mat_top=pal["wall"], mat_bot=pal["wall"], mat_side=pal["wall"],
+                )
+                lod2_solids.append((l2_w_t, pal["wall"]))
+            else:
+                lod2_body_h = max(1.0, eave_y - plinth_bot_y - 0.02)
+                l2_t, _, _, _ = extrude_2d_poly_prism(
+                    np.array([0.0, plinth_bot_y, 0.0]), u_xz, v_xz, n_up, fp_to_uv(l2_fp),
+                    0.0, lod2_body_h,
+                    mat_top=pal["wall"], mat_bot=pal["wall"], mat_side=pal["wall"],
+                )
+                lod2_solids.append((l2_t, pal["wall"]))
 
     # Early exit for low/underground single-zone structures
     is_low_flat_slab = (raw_max_y - raw_min_y < 1.3 and not w_rtd and not is_canopy_only)
     if wall_h < 0.9 and not is_stade_stand and (not r_rtd or is_low_flat_slab):
         if pal["wall"] in (PAL_STONE_TRIM, PAL_WINDOW_DARK_GLASS, PAL_GALVANIZED_STEEL, PAL_SANDSTONE_CIVIC, PAL_SWISS_ACCENT_YELLOW):
             lod2_solids = [(s_t, PAL_ROOF_INDUSTRIAL) for s_t, _ in lod2_solids]
+        elif objektart == "Unterirdisches Gebaeude" or (PAL_CREPIS_OCHRE <= pal["wall"] <= PAL_CREPIS_SAND):
+            lod2_solids = [(s_t, PAL_CONCRETE_SLAB) for s_t, _ in lod2_solids]
         c_pts = np.vstack([z.col_tris.reshape(-1, 3) for z in zones])
         lod2_tris_cat = np.concatenate([s[0] for s in lod2_solids], axis=0)
         lod2_mats_cat = np.concatenate([np.full(len(s[0]), s[1], dtype=np.uint8) for s in lod2_solids], axis=0)
@@ -5024,7 +5079,18 @@ def build_clavau_drystone_walls(
             wall_fp = _clean_polygon_2d(ls_c.buffer(0.28, cap_style="flat", join_style="mitre"), min_area=1.0)
             if wall_fp is None:
                 continue
-            tmin, tmax = _sample_terrain_over_polygons([wall_fp], sample_terrain_fn)
+            # Keep original 5x5 bbox contour-steepness filter for synthetic vineyard terrace walls
+            # so Clavau wall count stays deterministic (3,168 total buildings) while true buildings use interior DEM.
+            w_xs = [float(x) for x, _ in wall_fp.exterior.coords]
+            w_zs = [float(z) for _, z in wall_fp.exterior.coords]
+            w_minx, w_minz, w_maxx, w_maxz = wall_fp.bounds
+            w_gx = np.linspace(w_minx, w_maxx, 5)
+            w_gz = np.linspace(w_minz, w_maxz, 5)
+            w_mx, w_mz = np.meshgrid(w_gx, w_gz)
+            w_xs.extend(float(v) for v in w_mx.ravel())
+            w_zs.extend(float(v) for v in w_mz.ravel())
+            w_vals = sample_terrain_fn(np.asarray(w_xs, dtype=np.float64), np.asarray(w_zs, dtype=np.float64))
+            tmin, tmax = float(np.min(w_vals)), float(np.max(w_vals))
             if tmax - tmin > 3.8:
                 continue  # skip non-contour steep cuts
             kept_chains.append((pts_c, wall_fp, tmin, tmax))
