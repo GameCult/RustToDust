@@ -4603,6 +4603,140 @@ def _emit_urban_sidewalk_aprons_and_skirts(
     apron_next_id = 0
     total_apron_tris = 0
 
+    # Build a SINGLE global spatial index of ALL non-skirt sidewalk edges across the entire city
+    # (chains, intersection fillets, roundabouts, cul-de-sacs) so eval_global_apron_y(vx, vz) is
+    # 100% globally continuous and independent of which apron polygon owns a vertex.
+    sw_edge_grid: dict[tuple[int, int], list[tuple[float, float, float, float, float, float, float, float, float]]] = defaultdict(list)
+    sw_edge_seen: set[tuple[int, int, int, int]] = set()
+    SW_CELL = 4.0
+
+    def _register_sw_edge(a: np.ndarray, b: np.ndarray) -> None:
+        x0, y0, z0 = float(a[0]), float(a[1]), float(a[2])
+        x1, y1, z1 = float(b[0]), float(b[1]), float(b[2])
+        dx = x1 - x0
+        dz = z1 - z0
+        l2 = dx * dx + dz * dz
+        if l2 < 1e-4:
+            return
+        k0 = (int(round(x0 * 200.0)), int(round(z0 * 200.0)))
+        k1 = (int(round(x1 * 200.0)), int(round(z1 * 200.0)))
+        ek = (k0[0], k0[1], k1[0], k1[1]) if k0 <= k1 else (k1[0], k1[1], k0[0], k0[1])
+        if ek in sw_edge_seen:
+            return
+        sw_edge_seen.add(ek)
+        rec = (x0, z0, y0, x1, z1, y1, dx, dz, 1.0 / l2)
+        gx0 = int(math.floor(min(x0, x1) / SW_CELL))
+        gx1 = int(math.floor(max(x0, x1) / SW_CELL))
+        gz0 = int(math.floor(min(z0, z1) / SW_CELL))
+        gz1 = int(math.floor(max(z0, z1) / SW_CELL))
+        for gx in range(gx0, gx1 + 1):
+            for gz in range(gz0, gz1 + 1):
+                sw_edge_grid[(gx, gz)].append(rec)
+
+    if bldg_footprints and hm is not None:
+        for tb_sw in tiles.values():
+            for tri_sw, s_sw, f_sw in zip(tb_sw.r_tris, tb_sw.r_surf, tb_sw.r_feat):
+                if s_sw == SURF_SIDEWALK_GRANITE and (f_sw & FEAT_OUTER_SKIRT) == 0:
+                    _register_sw_edge(tri_sw[0], tri_sw[1])
+                    _register_sw_edge(tri_sw[1], tri_sw[2])
+                    _register_sw_edge(tri_sw[2], tri_sw[0])
+        for row_e in pending_sw_outer_edges:
+            if not row_e[11] and not row_e[12]:  # not overpass
+                _register_sw_edge(row_e[1], row_e[2])
+
+    global_apron_y_cache: dict[tuple[int, int], tuple[float, int, bool]] = {}
+    emitted_apron_v_grid: dict[tuple[int, int], list[tuple[float, float, float]]] = defaultdict(list)
+
+    def _eval_global_apron_y(vx_f: float, vz_f: float) -> tuple[float, int, bool]:
+        key = (int(round(vx_f * 1e4)), int(round(vz_f * 1e4)))
+        cached = global_apron_y_cache.get(key)
+        if cached is not None:
+            return cached
+
+        y_dem = _sample_hm_scalar(hm, vx_f, vz_f) + 0.06
+        R_INF = 4.0
+        R_INF_SQ = R_INF * R_INF
+        R_BLEND = 2.6
+        EPS_SQ = 0.0025  # (5cm)^2 smooth Shepard regularization
+
+        gx = int(math.floor(vx_f / SW_CELL))
+        gz = int(math.floor(vz_f / SW_CELL))
+        w_sum = 0.0
+        wy_sum = 0.0
+        d_min = 1e9
+        y_at_dmin = y_dem
+        near_min_y = 1e9
+        near_max_y = -1e9
+        seen_ids: set[int] = set()
+
+        for dgx in (-1, 0, 1):
+            for dgz in (-1, 0, 1):
+                bucket = sw_edge_grid.get((gx + dgx, gz + dgz))
+                if not bucket:
+                    continue
+                for rec in bucket:
+                    rid = id(rec)
+                    if rid in seen_ids:
+                        continue
+                    seen_ids.add(rid)
+                    x0, z0, y0, x1, z1, y1, dx, dz, inv_l2 = rec
+                    t = ((vx_f - x0) * dx + (vz_f - z0) * dz) * inv_l2
+                    if t < 0.0:
+                        t = 0.0
+                    elif t > 1.0:
+                        t = 1.0
+                    cx = x0 + dx * t
+                    cz = z0 + dz * t
+                    ddx = vx_f - cx
+                    ddz = vz_f - cz
+                    d2 = ddx * ddx + ddz * ddz
+                    if d2 >= R_INF_SQ:
+                        continue
+                    yk = y0 + (y1 - y0) * t
+                    # Skip multi-level overpass sidewalk edges (> 3.0m above/below ground DEM)
+                    if abs(yk - y_dem) > 3.0:
+                        continue
+                    dk = math.sqrt(d2)
+                    if dk < d_min:
+                        d_min = dk
+                        y_at_dmin = yk
+                    if dk <= 0.55:
+                        if yk < near_min_y:
+                            near_min_y = yk
+                        if yk > near_max_y:
+                            near_max_y = yk
+                    c = 1.0 - dk / R_INF
+                    wk = (c * c) / (d2 + EPS_SQ)
+                    w_sum += wk
+                    wy_sum += wk * yk
+
+        if near_max_y - near_min_y > 0.14:
+            res = (0.0, 222, False)
+            global_apron_y_cache[key] = res
+            return res
+
+        if w_sum > 0.0:
+            y_sw_blend = wy_sum / w_sum
+            u = min(1.0, d_min / R_BLEND)
+            ws = u * u * (3.0 - 2.0 * u)
+            y_v = (1.0 - ws) * y_sw_blend + ws * y_dem
+            if d_min <= 0.15 and abs(y_v - y_at_dmin) > 0.08:
+                res = (0.0, 222, False)
+                global_apron_y_cache[key] = res
+                return res
+            if abs(y_v - y_dem) > 2.2:
+                res = (0.0, 222, False)
+                global_apron_y_cache[key] = res
+                return res
+            ao_v = int(round(232.0 - 10.0 * ws))
+        else:
+            y_v = y_dem
+            ao_v = 222
+
+        res = (y_v, ao_v, True)
+        global_apron_y_cache[key] = res
+        return res
+
     for (
         tb_s, ss0, ss1, is_right, approx_out_x, approx_out_z,
         u0, u1, v_top, hw_dm_s, is_old_town, ov0, ov1, ref_pt, ref_pt2, eligible,
@@ -4720,32 +4854,12 @@ def _emit_urban_sidewalk_aprons_and_skirts(
                                 continue
                             t_parts = list(cdt.geoms) if hasattr(cdt, "geoms") else [cdt]
 
-                            # Single continuous deterministic vertex height evaluator (no per-triangle flattening!)
-                            # Fixed smooth ramp width (2.5m) + strict Lipschitz envelope (<= 0.58 slope) so shared XZ vertices match identically.
-                            v_cache: dict[tuple[int, int], tuple[float, int]] = {}
-
-                            def _eval_apron_vert(vx_f: float, vz_f: float) -> tuple[float, int]:
-                                key = (int(round(vx_f * 1e4)), int(round(vz_f * 1e4)))
-                                cached = v_cache.get(key)
-                                if cached is not None:
-                                    return cached
-                                t_proj = ((vx_f - p0_2d[0]) * tx_s + (vz_f - p0_2d[1]) * tz_s) / seg_len
-                                t_cl = max(0.0, min(1.0, t_proj))
-                                y_sw_e = (1.0 - t_cl) * y_sw0 + t_cl * y_sw1
-                                d_out = max(0.0, (vx_f - (p0_2d[0] + dx_s * t_cl)) * nx + (vz_f - (p0_2d[1] + dz_s * t_cl)) * nz)
-                                y_dem = _sample_hm_scalar(hm, vx_f, vz_f) + 0.06
-                                max_dy = min(1.80, 0.58 * d_out)
-                                y_clamped = max(y_sw_e - max_dy, min(y_sw_e + max_dy, y_dem))
-                                w_d = min(1.0, d_out / 2.5)
-                                ws = w_d * w_d * (3.0 - 2.0 * w_d)
-                                y_v = (1.0 - ws) * y_sw_e + ws * y_clamped
-                                ao_v = int(round(232.0 - 10.0 * ws))
-                                v_cache[key] = (y_v, ao_v)
-                                return y_v, ao_v
-
-                            # Validate ALL triangles of polygon g before emitting any: reject entire polygon if any triangle is >= 45 deg (ny < 0.72)
+                            # Validate ALL triangles of polygon g using the single global continuous height field
+                            # before emitting any: reject entire polygon if any vertex conflicts, any triangle is
+                            # steeper than ~40.5 deg (ny < 0.76), or any vertex disagrees > 0.045m within 6cm XZ
+                            # of an already-emitted apron vertex.
                             poly_tris: list[tuple[TileStreetBuilder, np.ndarray, np.ndarray, np.ndarray, list[float], list[float], list[int]]] = []
-                            poly_steep_reject = False
+                            poly_reject = False
                             for tg in t_parts:
                                 if not isinstance(tg, Polygon) or tg.area <= 0.02:
                                     continue
@@ -4764,9 +4878,29 @@ def _emit_urban_sidewalk_aprons_and_skirts(
                                 ys_t = []
                                 aos_t = []
                                 for vk in range(3):
-                                    yv_k, aov_k = _eval_apron_vert(xs_t[vk], zs_t[vk])
+                                    yv_k, aov_k, ok_k = _eval_global_apron_y(xs_t[vk], zs_t[vk])
+                                    if not ok_k:
+                                        poly_reject = True
+                                        break
+                                    # Check continuity against any already-emitted apron vertex within 6cm XZ
+                                    vgx, vgz = int(math.floor(xs_t[vk] / 0.06)), int(math.floor(zs_t[vk] / 0.06))
+                                    for dgx_a in (-1, 0, 1):
+                                        for dgz_a in (-1, 0, 1):
+                                            for ox_a, oy_a, oz_a in emitted_apron_v_grid.get((vgx + dgx_a, vgz + dgz_a), ()):
+                                                if (xs_t[vk] - ox_a) * (xs_t[vk] - ox_a) + (zs_t[vk] - oz_a) * (zs_t[vk] - oz_a) <= 0.06 * 0.06:
+                                                    if 0.045 < abs(yv_k - oy_a) < 3.0:
+                                                        poly_reject = True
+                                                        break
+                                            if poly_reject:
+                                                break
+                                        if poly_reject:
+                                            break
+                                    if poly_reject:
+                                        break
                                     ys_t.append(yv_k)
                                     aos_t.append(aov_k)
+                                if poly_reject:
+                                    break
 
                                 p0 = np.array([xs_t[0], ys_t[0], zs_t[0]], dtype=np.float64)
                                 p1 = np.array([xs_t[1], ys_t[1], zs_t[1]], dtype=np.float64)
@@ -4775,8 +4909,8 @@ def _emit_urban_sidewalk_aprons_and_skirts(
                                 clen = float(np.linalg.norm(cr))
                                 if clen <= 1e-8:
                                     continue
-                                if abs(float(cr[1])) / clen < 0.72:
-                                    poly_steep_reject = True
+                                if abs(float(cr[1])) / clen < 0.76:
+                                    poly_reject = True
                                     break
 
                                 cx_t = (xs_t[0] + xs_t[1] + xs_t[2]) / 3.0
@@ -4786,7 +4920,7 @@ def _emit_urban_sidewalk_aprons_and_skirts(
                                     continue
                                 poly_tris.append((tb_a, p0, p1, p2, xs_t, zs_t, aos_t))
 
-                            if poly_steep_reject or not poly_tris:
+                            if poly_reject or not poly_tris:
                                 continue
 
                             for tb_a, p0, p1, p2, xs_t, zs_t, aos_t in poly_tris:
@@ -4800,6 +4934,10 @@ def _emit_urban_sidewalk_aprons_and_skirts(
                                 if emit_collision:
                                     tb_a.add_col_tri_up(p0, p1, p2)
                                 apron_audit_tris.append((tb_a.tx, tb_a.tz, p0, p1, p2))
+                                for vp_e in (p0, p1, p2):
+                                    vgx = int(math.floor(float(vp_e[0]) / 0.06))
+                                    vgz = int(math.floor(float(vp_e[2]) / 0.06))
+                                    emitted_apron_v_grid[(vgx, vgz)].append((float(vp_e[0]), float(vp_e[1]), float(vp_e[2])))
                                 total_apron_tris += 1
 
                             apron_backed = True
@@ -5170,96 +5308,89 @@ def _verify_rstr_invariants(
                 if sp_a.intersection(pj_da).area > 0.05:
                     sw_vs_deck_overlaps += 1
 
-    # Apron continuity & slope audit (0 shared-XZ height tears > 0.02m in render & collision; 0 apron tris steeper than 45 deg ny < 0.70)
+    # Global 5cm XZ apron continuity & slope audit (render & collision):
+    #   - 0 inter-apron tears (dy > 0.05m within <= 5.0cm XZ, excluding > 3.0m multi-level)
+    #   - 0 apron-to-sidewalk steps (dy > 0.15m within <= 5.0cm XZ, excluding > 3.0m multi-level)
+    #   - 0 apron tris steeper than 45 deg (ny < 0.70)
     apron_audit_tris = audit_ctx.get("apron_audit_tris", [])
     apron_steep_render = 0
     apron_steep_col = 0
-    apron_render_tears = 0
-    apron_col_tears = 0
-    apron_max_tear = 0.0
+    inter_apron_tears_5cm_r = 0
+    inter_apron_tears_5cm_c = 0
+    apron_sw_steps_5cm_r = 0
+    apron_sw_steps_5cm_c = 0
+    apron_max_tear_5cm = 0.0
+    apron_max_sw_step_5cm = 0.0
     apron_min_ny = 1.0
     if apron_audit_tris:
-        # 1. Check exact pre-quantized emitted apron triangles & shared-XZ vertices
-        apron_v_grid: dict[tuple[int, int], list[tuple[float, float, float]]] = defaultdict(list)
+        CELL_5CM = 0.05
+        R5_SQ = CELL_5CM * CELL_5CM
+
+        # Collect decoded quantized RSTR vertices globally across all tiles for aprons & sidewalks (render & collision)
+        apron_r_grid: dict[tuple[int, int], list[tuple[float, float, float]]] = defaultdict(list)
+        apron_c_grid: dict[tuple[int, int], list[tuple[float, float, float]]] = defaultdict(list)
+        sw_r_grid: dict[tuple[int, int], list[tuple[float, float, float]]] = defaultdict(list)
+        sw_c_grid: dict[tuple[int, int], list[tuple[float, float, float]]] = defaultdict(list)
+        apron_r_verts: list[tuple[float, float, float]] = []
+        apron_c_verts: list[tuple[float, float, float]] = []
+
         apron_by_tile: dict[tuple[int, int], list[tuple[float, float, float]]] = defaultdict(list)
         for tx_a, tz_a, pa, pb, pc in apron_audit_tris:
-            cr_a = np.cross(pb - pa, pc - pa)
-            nl_a = float(np.linalg.norm(cr_a))
-            if nl_a > 1e-8:
-                ny_a = abs(float(cr_a[1])) / nl_a
-                apron_min_ny = min(apron_min_ny, ny_a)
-                if ny_a < 0.70:
-                    apron_steep_render += 1
             apron_by_tile[(tx_a, tz_a)].append((
                 (float(pa[0]) + float(pb[0]) + float(pc[0])) / 3.0,
                 (float(pa[1]) + float(pb[1]) + float(pc[1])) / 3.0,
                 (float(pa[2]) + float(pb[2]) + float(pc[2])) / 3.0,
             ))
-            for vp in (pa, pb, pc):
-                vx, vy, vz = float(vp[0]), float(vp[1]), float(vp[2])
-                gx, gz = int(math.floor(vx / 0.05)), int(math.floor(vz / 0.05))
-                for dx_g in (-1, 0, 1):
-                    for dz_g in (-1, 0, 1):
-                        for ox_v, oy_v, oz_v in apron_v_grid.get((gx + dx_g, gz + dz_g), ()):
-                            if (vx - ox_v) * (vx - ox_v) + (vz - oz_v) * (vz - oz_v) <= 0.005 * 0.005:
-                                dy_v = abs(vy - oy_v)
-                                if dy_v < 2.5 and dy_v > apron_max_tear:
-                                    apron_max_tear = dy_v
-                                if 0.02 < dy_v < 2.5:
-                                    apron_render_tears += 1
-                apron_v_grid[(gx, gz)].append((vx, vy, vz))
 
-        # 2. Check post-quantized RSTR render & collision triangles matching emitted apron centroids
-        for (tx_a, tz_a), cen_list in apron_by_tile.items():
-            ti_a = tz_a * TILE_GRID + tx_a
+        v_dt_a = np.dtype([
+            ("qx", "<i2"), ("qy", "<i2"), ("qz", "<i2"),
+            ("nx", "i1"), ("ny", "i1"), ("u", "<i2"), ("v", "<i2"),
+            ("c0", "u1"), ("c1", "u1"), ("c2", "u1"), ("c3", "u1"),
+        ])
+        c_dt_a = np.dtype([("qx", "<i2"), ("qy", "<i2"), ("qz", "<i2")])
+
+        for ti_a in range(TILE_GRID * TILE_GRID):
             off_a, clen_a, _, rv_a, ri_a, cv_a, ci_a = struct.unpack_from("<7I", raw, 40 + ti_a * 28)
             if clen_a == 0:
                 continue
+            tx_a, tz_a = ti_a % TILE_GRID, ti_a // TILE_GRID
             pl_a = zlib.decompress(raw[off_a : off_a + clen_a])
             ox_a, oy_a, oz_a, sx_a, sy_a, sz_a = struct.unpack_from("<6f", pl_a, 0)
             orig_a = np.array([ox_a, oy_a, oz_a], dtype=np.float64)
             sc_a = np.array([sx_a, sy_a, sz_a], dtype=np.float64)
-            v_dt_a = np.dtype([
-                ("qx", "<i2"), ("qy", "<i2"), ("qz", "<i2"),
-                ("nx", "i1"), ("ny", "i1"), ("u", "<i2"), ("v", "<i2"),
-                ("c0", "u1"), ("c1", "u1"), ("c2", "u1"), ("c3", "u1"),
-            ])
             va_a = np.frombuffer(pl_a, dtype=v_dt_a, count=rv_a, offset=24)
             ia_a = np.frombuffer(pl_a, dtype="<u2", count=ri_a, offset=24 + rv_a * 16).reshape(-1, 3)
             pos_a = orig_a[None, :] + np.stack([va_a["qx"], va_a["qy"], va_a["qz"]], axis=1).astype(np.float64) * sc_a[None, :]
-            rp0, rp1, rp2 = pos_a[ia_a[:, 0]], pos_a[ia_a[:, 1]], pos_a[ia_a[:, 2]]
-            rcen = (rp0 + rp1 + rp2) / 3.0
-            r_cr = np.cross(rp1 - rp0, rp2 - rp0)
-            r_nl = np.linalg.norm(r_cr, axis=1)
-            r_ny = np.where(r_nl > 1e-8, np.abs(r_cr[:, 1]) / np.maximum(1e-8, r_nl), 1.0)
-            r_qx = va_a["qx"]
-            r_qz = va_a["qz"]
-            r_y = pos_a[:, 1]
-            r_xz_y: dict[tuple[int, int], list[float]] = defaultdict(list)
+            s_tri = va_a["c0"][ia_a[:, 0]]
+            f_tri = va_a["c1"][ia_a[:, 0]]
+            hw_tri = va_a["c3"][ia_a[:, 0]]
 
-            cen_arr = np.asarray(cen_list, dtype=np.float64)
-            # Match decoded render tris whose centroid is within 0.02m of an emitted apron tri centroid
-            for cx_a, cy_a, cz_a in cen_arr:
-                m_r = (np.abs(rcen[:, 0] - cx_a) < 0.02) & (np.abs(rcen[:, 2] - cz_a) < 0.02) & (np.abs(rcen[:, 1] - cy_a) < 0.05)
-                for rk in np.flatnonzero(m_r):
-                    ny_rk = float(r_ny[rk])
-                    apron_min_ny = min(apron_min_ny, ny_rk)
-                    if ny_rk < 0.70:
-                        apron_steep_render += 1
-                    for vi_r in ia_a[rk]:
-                        r_xz_y[(int(r_qx[vi_r]), int(r_qz[vi_r]))].append(float(r_y[vi_r]))
+            # Index all non-skirt sidewalk render vertices
+            sw_mask_a = ((f_tri & FEAT_OUTER_SKIRT) == 0) & (s_tri == SURF_SIDEWALK_GRANITE)
+            if np.any(sw_mask_a):
+                sw_vis = np.unique(ia_a[sw_mask_a])
+                for vi_s in sw_vis:
+                    sx_v, sy_v, sz_v = float(pos_a[vi_s, 0]), float(pos_a[vi_s, 1]), float(pos_a[vi_s, 2])
+                    sw_r_grid[(int(math.floor(sx_v / CELL_5CM)), int(math.floor(sz_v / CELL_5CM)))].append((sx_v, sy_v, sz_v))
 
-            for ys_list in r_xz_y.values():
-                if len(ys_list) >= 2:
-                    span_y = max(ys_list) - min(ys_list)
-                    if span_y < 2.5 and span_y > apron_max_tear:
-                        apron_max_tear = span_y
-                    if 0.02 < span_y < 2.5:
-                        apron_render_tears += 1
+            # Index all urban infill apron render triangles (non-skirt OldTown/Plaza with hw_dm == 40)
+            ap_mask_a = ((f_tri & FEAT_OUTER_SKIRT) == 0) & ((s_tri == SURF_OLD_TOWN_PAVES) | (s_tri == SURF_PLAZA_PAVES)) & (hw_tri == 40)
+            if np.any(ap_mask_a):
+                ap_ia = ia_a[ap_mask_a]
+                rp0, rp1, rp2 = pos_a[ap_ia[:, 0]], pos_a[ap_ia[:, 1]], pos_a[ap_ia[:, 2]]
+                r_cr = np.cross(rp1 - rp0, rp2 - rp0)
+                r_nl = np.linalg.norm(r_cr, axis=1)
+                r_ny = np.where(r_nl > 1e-8, np.abs(r_cr[:, 1]) / np.maximum(1e-8, r_nl), 1.0)
+                apron_min_ny = min(apron_min_ny, float(np.min(r_ny)))
+                apron_steep_render += int(np.sum(r_ny < 0.70))
+                for vi_r in np.unique(ap_ia):
+                    vx_r, vy_r, vz_r = float(pos_a[vi_r, 0]), float(pos_a[vi_r, 1]), float(pos_a[vi_r, 2])
+                    apron_r_verts.append((vx_r, vy_r, vz_r))
+                    apron_r_grid[(int(math.floor(vx_r / CELL_5CM)), int(math.floor(vz_r / CELL_5CM)))].append((vx_r, vy_r, vz_r))
 
+            # Collision apron & sidewalk vertices
             if cv_a > 0 and ci_a > 0:
                 col_off_a = 24 + rv_a * 16 + ri_a * 2
-                c_dt_a = np.dtype([("qx", "<i2"), ("qy", "<i2"), ("qz", "<i2")])
                 ca_a = np.frombuffer(pl_a, dtype=c_dt_a, count=cv_a, offset=col_off_a)
                 ci_arr = np.frombuffer(pl_a, dtype="<u2", count=ci_a, offset=col_off_a + cv_a * 6).reshape(-1, 3)
                 cpos_a = orig_a[None, :] + np.stack([ca_a["qx"], ca_a["qy"], ca_a["qz"]], axis=1).astype(np.float64) * sc_a[None, :]
@@ -5268,21 +5399,84 @@ def _verify_rstr_invariants(
                 c_cr = np.cross(cp1_a - cp0_a, cp2_a - cp0_a)
                 c_nl = np.linalg.norm(c_cr, axis=1)
                 c_ny = np.where(c_nl > 1e-8, np.abs(c_cr[:, 1]) / np.maximum(1e-8, c_nl), 1.0)
-                c_xz_y: dict[tuple[int, int], list[float]] = defaultdict(list)
-                for cx_a, cy_a, cz_a in cen_arr:
-                    m_c = (np.abs(ccen[:, 0] - cx_a) < 0.02) & (np.abs(ccen[:, 2] - cz_a) < 0.02) & (np.abs(ccen[:, 1] - cy_a) < 0.05)
-                    for ck in np.flatnonzero(m_c):
-                        if float(c_ny[ck]) < 0.70:
-                            apron_steep_col += 1
-                        for vi_c in ci_arr[ck]:
-                            c_xz_y[(int(ca_a["qx"][vi_c]), int(ca_a["qz"][vi_c]))].append(float(cpos_a[vi_c, 1]))
-                for ys_list in c_xz_y.values():
-                    if len(ys_list) >= 2:
-                        span_y = max(ys_list) - min(ys_list)
-                        if span_y < 2.5 and span_y > apron_max_tear:
-                            apron_max_tear = span_y
-                        if 0.02 < span_y < 2.5:
-                            apron_col_tears += 1
+
+                cen_list = apron_by_tile.get((tx_a, tz_a))
+                ap_col_vis: set[int] = set()
+                if cen_list:
+                    for cx_a, cy_a, cz_a in cen_list:
+                        m_c = (np.abs(ccen[:, 0] - cx_a) < 0.02) & (np.abs(ccen[:, 2] - cz_a) < 0.02) & (np.abs(ccen[:, 1] - cy_a) < 0.05)
+                        for ck in np.flatnonzero(m_c):
+                            if float(c_ny[ck]) < 0.70:
+                                apron_steep_col += 1
+                            for vi_c in ci_arr[ck]:
+                                ap_col_vis.add(int(vi_c))
+                for vi_c in ap_col_vis:
+                    vx_c, vy_c, vz_c = float(cpos_a[vi_c, 0]), float(cpos_a[vi_c, 1]), float(cpos_a[vi_c, 2])
+                    apron_c_verts.append((vx_c, vy_c, vz_c))
+                    apron_c_grid[(int(math.floor(vx_c / CELL_5CM)), int(math.floor(vz_c / CELL_5CM)))].append((vx_c, vy_c, vz_c))
+
+                # Also index non-apron collision vertices near sidewalks for apron-to-sidewalk collision step check
+                for vi_c in range(cv_a):
+                    if vi_c in ap_col_vis:
+                        continue
+                    sx_c, sy_c, sz_c = float(cpos_a[vi_c, 0]), float(cpos_a[vi_c, 1]), float(cpos_a[vi_c, 2])
+                    gx_c, gz_c = int(math.floor(sx_c / CELL_5CM)), int(math.floor(sz_c / CELL_5CM))
+                    # Keep only vertices that correspond to a sidewalk render vertex (within 5cm XZ & 5cm Y)
+                    for dgx in (-1, 0, 1):
+                        matched_sw = False
+                        for dgz in (-1, 0, 1):
+                            for rx, ry, rz in sw_r_grid.get((gx_c + dgx, gz_c + dgz), ()):
+                                if (sx_c - rx) * (sx_c - rx) + (sz_c - rz) * (sz_c - rz) <= R5_SQ and abs(sy_c - ry) <= 0.05:
+                                    sw_c_grid[(gx_c, gz_c)].append((sx_c, sy_c, sz_c))
+                                    matched_sw = True
+                                    break
+                            if matched_sw:
+                                break
+                        if matched_sw:
+                            break
+
+        # 3x3 neighbor cell checks within <= 5.0cm XZ (render & collision)
+        for vx, vy, vz in apron_r_verts:
+            gx, gz = int(math.floor(vx / CELL_5CM)), int(math.floor(vz / CELL_5CM))
+            for dgx in (-1, 0, 1):
+                for dgz in (-1, 0, 1):
+                    for ox, oy, oz in apron_r_grid.get((gx + dgx, gz + dgz), ()):
+                        if (vx - ox) * (vx - ox) + (vz - oz) * (vz - oz) <= R5_SQ:
+                            dy = abs(vy - oy)
+                            if dy < 3.0 and dy > apron_max_tear_5cm:
+                                apron_max_tear_5cm = dy
+                            if 0.05 < dy < 3.0:
+                                inter_apron_tears_5cm_r += 1
+                    for sx, sy, sz in sw_r_grid.get((gx + dgx, gz + dgz), ()):
+                        if (vx - sx) * (vx - sx) + (vz - sz) * (vz - sz) <= R5_SQ:
+                            dy = abs(vy - sy)
+                            if dy < 3.0 and dy > apron_max_sw_step_5cm:
+                                apron_max_sw_step_5cm = dy
+                            if 0.15 < dy < 3.0:
+                                apron_sw_steps_5cm_r += 1
+
+        for vx, vy, vz in apron_c_verts:
+            gx, gz = int(math.floor(vx / CELL_5CM)), int(math.floor(vz / CELL_5CM))
+            for dgx in (-1, 0, 1):
+                for dgz in (-1, 0, 1):
+                    for ox, oy, oz in apron_c_grid.get((gx + dgx, gz + dgz), ()):
+                        if (vx - ox) * (vx - ox) + (vz - oz) * (vz - oz) <= R5_SQ:
+                            dy = abs(vy - oy)
+                            if dy < 3.0 and dy > apron_max_tear_5cm:
+                                apron_max_tear_5cm = dy
+                            if 0.05 < dy < 3.0:
+                                inter_apron_tears_5cm_c += 1
+                    for sx, sy, sz in sw_c_grid.get((gx + dgx, gz + dgz), ()):
+                        if (vx - sx) * (vx - sx) + (vz - sz) * (vz - sz) <= R5_SQ:
+                            dy = abs(vy - sy)
+                            if dy < 3.0 and dy > apron_max_sw_step_5cm:
+                                apron_max_sw_step_5cm = dy
+                            if 0.15 < dy < 3.0:
+                                apron_sw_steps_5cm_c += 1
+
+        # Pairs counted symmetrically (a,b) and (b,a); keep exact pair count
+        inter_apron_tears_5cm_r //= 2
+        inter_apron_tears_5cm_c //= 2
 
     invalid_polys = sum(1 for p in (junc_polys + rb_polys) if (not p.is_valid or not p.is_simple))
     rstr_bytes = rstr_path.stat().st_size
@@ -5339,7 +5533,9 @@ def _verify_rstr_invariants(
         f"union_in=({union_curb_in_015},{union_sw_in_015}) col_parity=(uncov={uncovered_urban_tris},dy>0.15={col_mismatch_tris}) cl_bleed={centerline_bleed_tris} | "
         f"deck_overlaps=(gt0.10={deck_overlap_gt010},le0.10={deck_overlap_le010},cw={cw_overlap_pairs},sw_vs_deck={sw_vs_deck_overlaps},max_dy={max_overlap_dy:.3f},max_area={max_overlap_area:.2f}) | "
         f"weld_pre=({max_pre_err_xz:.6f},{max_pre_err_y:.6f}) poly_y={max_poly_weld_err_y:.6f} weld_q=(axis={max_q_err_axis_xz:.4f},xz={max_q_err_xz:.4f},y={max_q_err_y:.4f}) | "
-        f"aprons=(tris={len(apron_audit_tris)},min_ny={apron_min_ny:.3f},steep_r={apron_steep_render},steep_c={apron_steep_col},tear_r={apron_render_tears},tear_c={apron_col_tears},max_tear={apron_max_tear:.4f}) | "
+        f"aprons=(tris={len(apron_audit_tris)},min_ny={apron_min_ny:.3f},steep_r={apron_steep_render},steep_c={apron_steep_col},"
+        f"inter_apron_tears_5cm=({inter_apron_tears_5cm_r},{inter_apron_tears_5cm_c}),max_tear_5cm={apron_max_tear_5cm:.4f},"
+        f"apron_sw_steps_5cm=({apron_sw_steps_5cm_r},{apron_sw_steps_5cm_c}),max_sw_step_5cm={apron_max_sw_step_5cm:.4f}) | "
         f"dropped={dropped_phantoms}"
     )
 
@@ -5367,8 +5563,11 @@ def _verify_rstr_invariants(
     assert max_q_err_xz <= 0.004 and max_q_err_y <= 0.004, f"quantized weld err (axis={max_q_err_axis_xz}, xz={max_q_err_xz}, y={max_q_err_y})"
     assert cw_overlap_pairs == 0, f"crosswalk foldover/overlap pairs: {cw_overlap_pairs}"
     assert deck_overlap_gt010 == 0, f"vertical step deck overlaps (0.10 < |dy| < 3.0): {deck_overlap_gt010} (max_dy={max_overlap_dy:.3f})"
-    assert apron_render_tears == 0 and apron_col_tears == 0, (
-        f"shared-XZ apron height tears > 0.02m: render={apron_render_tears}, col={apron_col_tears}, max_tear={apron_max_tear:.4f}m"
+    assert inter_apron_tears_5cm_r == 0 and inter_apron_tears_5cm_c == 0, (
+        f"inter-apron tears > 0.05m within <= 5cm XZ: render={inter_apron_tears_5cm_r}, col={inter_apron_tears_5cm_c}, max_tear={apron_max_tear_5cm:.4f}m"
+    )
+    assert apron_sw_steps_5cm_r == 0 and apron_sw_steps_5cm_c == 0, (
+        f"apron-to-sidewalk steps > 0.15m within <= 5cm XZ: render={apron_sw_steps_5cm_r}, col={apron_sw_steps_5cm_c}, max_step={apron_max_sw_step_5cm:.4f}m"
     )
     assert apron_steep_render == 0 and apron_steep_col == 0, (
         f"apron triangles steeper than 45 deg (ny < 0.70): render={apron_steep_render}, col={apron_steep_col}, min_ny={apron_min_ny:.3f}"

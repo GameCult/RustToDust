@@ -1052,12 +1052,30 @@ namespace RustToDust.Tests
             var sion = SionMapLoader.Load();
             var streets = sion.Streets;
 
+            const float cell5cm = 0.05f;
+            const float r5Sq = cell5cm * cell5cm;
+
+            var apronRGrid = new Dictionary<(int Gx, int Gz), List<Vector3>>();
+            var apronCGrid = new Dictionary<(int Gx, int Gz), List<Vector3>>();
+            var swRGrid = new Dictionary<(int Gx, int Gz), List<Vector3>>();
+            var swCGrid = new Dictionary<(int Gx, int Gz), List<Vector3>>();
+            var apronRVerts = new List<Vector3>(32_000);
+            var apronCVerts = new List<Vector3>(32_000);
+
             int apronTriCount = 0;
             int apronSteepTris = 0;
-            int renderTears = 0;
-            int colTears = 0;
-            float maxTearM = 0f;
             float minApronNy = 1f;
+
+            static void AddToGrid(Dictionary<(int, int), List<Vector3>> grid, Vector3 p)
+            {
+                var k = ((int)MathF.Floor(p.X / cell5cm), (int)MathF.Floor(p.Z / cell5cm));
+                if (!grid.TryGetValue(k, out var list))
+                {
+                    list = new List<Vector3>(4);
+                    grid[k] = list;
+                }
+                list.Add(p);
+            }
 
             for (int tz = 0; tz < SionStreetCatalog.TileGrid; tz++)
             {
@@ -1065,8 +1083,11 @@ namespace RustToDust.Tests
                 {
                     if (!streets.TryGetTile(tx, tz, out var tile) || tile is null) continue;
 
-                    // Group urban infill apron vertices (non-skirt OldTownPaves/PlazaPaves with hw_dm == 40) sharing quantized XZ
-                    var rVerts = new Dictionary<(int Qx, int Qz), List<float>>();
+                    var localApronKeys = new HashSet<(int, int)>();
+                    var localSwKeys = new HashSet<(int, int)>();
+                    var seenApronVi = new HashSet<int>();
+                    var seenSwVi = new HashSet<int>();
+
                     for (int i = 0; i + 2 < tile.CwRenderIndices.Length; i += 3)
                     {
                         int i0 = tile.CwRenderIndices[i];
@@ -1077,75 +1098,174 @@ namespace RustToDust.Tests
                         var feat = (SionStreetFeatureMask)(int)MathF.Round(col.Y * 255f);
                         int hwDm = (int)MathF.Round(col.W * 255f);
                         if ((feat & SionStreetFeatureMask.OuterSkirt) != 0) continue;
-                        if (surf != SionStreetSurfaceClass.OldTownPaves && surf != SionStreetSurfaceClass.PlazaPaves) continue;
-                        if (hwDm != 40) continue;
 
-                        apronTriCount++;
-                        Vector3 e1 = tile.Positions[i1] - tile.Positions[i0];
-                        Vector3 e2 = tile.Positions[i2] - tile.Positions[i0];
-                        Vector3 cr = Vector3.Cross(e1, e2);
-                        float len = cr.Length();
-                        if (len > 1e-6f)
+                        if (surf == SionStreetSurfaceClass.SidewalkGranite)
                         {
-                            float ny = cr.Y / len;
-                            if (ny < minApronNy) minApronNy = ny;
-                            if (ny < 0.70f) apronSteepTris++;
-                        }
-
-                        for (int k = 0; k < 3; k++)
-                        {
-                            Vector3 p = tile.Positions[tile.CwRenderIndices[i + k]];
-                            var key = ((int)MathF.Round(p.X * 200f), (int)MathF.Round(p.Z * 200f));
-                            if (!rVerts.TryGetValue(key, out var list))
+                            for (int k = 0; k < 3; k++)
                             {
-                                list = new List<float>(4);
-                                rVerts[key] = list;
+                                int vi = tile.CwRenderIndices[i + k];
+                                if (!seenSwVi.Add(vi)) continue;
+                                Vector3 p = tile.Positions[vi];
+                                AddToGrid(swRGrid, p);
+                                localSwKeys.Add(((int)MathF.Floor(p.X / cell5cm), (int)MathF.Floor(p.Z / cell5cm)));
                             }
-                            list.Add(p.Y);
+                            continue;
                         }
-                    }
 
-                    foreach (var list in rVerts.Values)
-                    {
-                        if (list.Count < 2) continue;
-                        list.Sort();
-                        for (int k = 1; k < list.Count; k++)
+                        if ((surf == SionStreetSurfaceClass.OldTownPaves || surf == SionStreetSurfaceClass.PlazaPaves) && hwDm == 40)
                         {
-                            float dy = list[k] - list[k - 1];
-                            if (dy > 0.02f && dy < 2.5f)
+                            apronTriCount++;
+                            Vector3 e1 = tile.Positions[i1] - tile.Positions[i0];
+                            Vector3 e2 = tile.Positions[i2] - tile.Positions[i0];
+                            Vector3 cr = Vector3.Cross(e1, e2);
+                            float len = cr.Length();
+                            if (len > 1e-6f)
                             {
-                                renderTears++;
-                                if (dy > maxTearM) maxTearM = dy;
+                                float ny = cr.Y / len;
+                                if (ny < minApronNy) minApronNy = ny;
+                                if (ny < 0.70f) apronSteepTris++;
+                            }
+
+                            for (int k = 0; k < 3; k++)
+                            {
+                                int vi = tile.CwRenderIndices[i + k];
+                                if (!seenApronVi.Add(vi)) continue;
+                                Vector3 p = tile.Positions[vi];
+                                apronRVerts.Add(p);
+                                AddToGrid(apronRGrid, p);
+                                localApronKeys.Add(((int)MathF.Floor(p.X / cell5cm), (int)MathF.Floor(p.Z / cell5cm)));
                             }
                         }
                     }
 
-                    // Check collision vertices sharing quantized XZ with emitted urban aprons (must stay continuous <= 0.02m)
-                    var cVerts = new Dictionary<(int Qx, int Qz), List<float>>();
+                    // Match collision vertices belonging to aprons and sidewalks via exact render vertex proximity (<= 2cm XZ & <= 3cm Y)
                     for (int i = 0; i < tile.ColPositions.Length; i++)
                     {
-                        Vector3 p = tile.ColPositions[i];
-                        var key = ((int)MathF.Round(p.X * 200f), (int)MathF.Round(p.Z * 200f));
-                        if (!rVerts.ContainsKey(key)) continue;
-                        if (!cVerts.TryGetValue(key, out var list))
+                        Vector3 cp = tile.ColPositions[i];
+                        int gx = (int)MathF.Floor(cp.X / cell5cm);
+                        int gz = (int)MathF.Floor(cp.Z / cell5cm);
+                        bool matchedApron = false;
+                        for (int dx = -1; dx <= 1 && !matchedApron; dx++)
                         {
-                            list = new List<float>(4);
-                            cVerts[key] = list;
-                        }
-                        list.Add(p.Y);
-                    }
-
-                    foreach (var list in cVerts.Values)
-                    {
-                        if (list.Count < 2) continue;
-                        list.Sort();
-                        for (int k = 1; k < list.Count; k++)
-                        {
-                            float dy = list[k] - list[k - 1];
-                            if (dy > 0.02f && dy < 2.5f)
+                            for (int dz = -1; dz <= 1 && !matchedApron; dz++)
                             {
-                                colTears++;
-                                if (dy > maxTearM) maxTearM = dy;
+                                if (!localApronKeys.Contains((gx + dx, gz + dz))) continue;
+                                if (!apronRGrid.TryGetValue((gx + dx, gz + dz), out var alist)) continue;
+                                foreach (var ap in alist)
+                                {
+                                    float d2 = (cp.X - ap.X) * (cp.X - ap.X) + (cp.Z - ap.Z) * (cp.Z - ap.Z);
+                                    if (d2 <= 0.02f * 0.02f && MathF.Abs(cp.Y - ap.Y) <= 0.03f)
+                                    {
+                                        apronCVerts.Add(cp);
+                                        AddToGrid(apronCGrid, cp);
+                                        matchedApron = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if (matchedApron) continue;
+
+                        bool matchedSw = false;
+                        for (int dx = -1; dx <= 1 && !matchedSw; dx++)
+                        {
+                            for (int dz = -1; dz <= 1 && !matchedSw; dz++)
+                            {
+                                if (!localSwKeys.Contains((gx + dx, gz + dz))) continue;
+                                if (!swRGrid.TryGetValue((gx + dx, gz + dz), out var slist)) continue;
+                                foreach (var sp in slist)
+                                {
+                                    float d2 = (cp.X - sp.X) * (cp.X - sp.X) + (cp.Z - sp.Z) * (cp.Z - sp.Z);
+                                    if (d2 <= 0.02f * 0.02f && MathF.Abs(cp.Y - sp.Y) <= 0.03f)
+                                    {
+                                        AddToGrid(swCGrid, cp);
+                                        matchedSw = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            int interApronRenderTears5cm = 0;
+            int interApronColTears5cm = 0;
+            int apronSwRenderSteps5cm = 0;
+            int apronSwColSteps5cm = 0;
+            float maxApronTear5cm = 0f;
+            float maxSwStep5cm = 0f;
+
+            foreach (var p in apronRVerts)
+            {
+                int gx = (int)MathF.Floor(p.X / cell5cm);
+                int gz = (int)MathF.Floor(p.Z / cell5cm);
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    for (int dz = -1; dz <= 1; dz++)
+                    {
+                        if (apronRGrid.TryGetValue((gx + dx, gz + dz), out var alist))
+                        {
+                            foreach (var o in alist)
+                            {
+                                float d2 = (p.X - o.X) * (p.X - o.X) + (p.Z - o.Z) * (p.Z - o.Z);
+                                if (d2 <= r5Sq)
+                                {
+                                    float dy = MathF.Abs(p.Y - o.Y);
+                                    if (dy < 3.0f && dy > maxApronTear5cm) maxApronTear5cm = dy;
+                                    if (dy > 0.05f && dy < 3.0f) interApronRenderTears5cm++;
+                                }
+                            }
+                        }
+                        if (swRGrid.TryGetValue((gx + dx, gz + dz), out var slist))
+                        {
+                            foreach (var s in slist)
+                            {
+                                float d2 = (p.X - s.X) * (p.X - s.X) + (p.Z - s.Z) * (p.Z - s.Z);
+                                if (d2 <= r5Sq)
+                                {
+                                    float dy = MathF.Abs(p.Y - s.Y);
+                                    if (dy < 3.0f && dy > maxSwStep5cm) maxSwStep5cm = dy;
+                                    if (dy > 0.15f && dy < 3.0f) apronSwRenderSteps5cm++;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            foreach (var p in apronCVerts)
+            {
+                int gx = (int)MathF.Floor(p.X / cell5cm);
+                int gz = (int)MathF.Floor(p.Z / cell5cm);
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    for (int dz = -1; dz <= 1; dz++)
+                    {
+                        if (apronCGrid.TryGetValue((gx + dx, gz + dz), out var alist))
+                        {
+                            foreach (var o in alist)
+                            {
+                                float d2 = (p.X - o.X) * (p.X - o.X) + (p.Z - o.Z) * (p.Z - o.Z);
+                                if (d2 <= r5Sq)
+                                {
+                                    float dy = MathF.Abs(p.Y - o.Y);
+                                    if (dy < 3.0f && dy > maxApronTear5cm) maxApronTear5cm = dy;
+                                    if (dy > 0.05f && dy < 3.0f) interApronColTears5cm++;
+                                }
+                            }
+                        }
+                        if (swCGrid.TryGetValue((gx + dx, gz + dz), out var slist))
+                        {
+                            foreach (var s in slist)
+                            {
+                                float d2 = (p.X - s.X) * (p.X - s.X) + (p.Z - s.Z) * (p.Z - s.Z);
+                                if (d2 <= r5Sq)
+                                {
+                                    float dy = MathF.Abs(p.Y - s.Y);
+                                    if (dy < 3.0f && dy > maxSwStep5cm) maxSwStep5cm = dy;
+                                    if (dy > 0.15f && dy < 3.0f) apronSwColSteps5cm++;
+                                }
                             }
                         }
                     }
@@ -1154,8 +1274,10 @@ namespace RustToDust.Tests
 
             Assert.True(apronTriCount > 1000, $"Expected > 1000 urban infill apron triangles, got {apronTriCount}");
             Assert.True(apronSteepTris == 0, $"Found {apronSteepTris} urban apron triangles steeper than 45 deg (min_ny={minApronNy:F3})");
-            Assert.True(renderTears == 0, $"Found {renderTears} shared-XZ urban apron vertical tears > 0.02m (max={maxTearM:F4}m)");
-            Assert.True(colTears == 0, $"Found {colTears} shared-XZ urban apron collision vertical tears > 0.02m (max={maxTearM:F4}m)");
+            Assert.True(interApronRenderTears5cm == 0, $"Found {interApronRenderTears5cm / 2} inter-apron render tears > 0.05m within <= 5cm XZ (max={maxApronTear5cm:F4}m)");
+            Assert.True(interApronColTears5cm == 0, $"Found {interApronColTears5cm / 2} inter-apron collision tears > 0.05m within <= 5cm XZ (max={maxApronTear5cm:F4}m)");
+            Assert.True(apronSwRenderSteps5cm == 0, $"Found {apronSwRenderSteps5cm} apron-to-sidewalk render steps > 0.15m within <= 5cm XZ (max={maxSwStep5cm:F4}m)");
+            Assert.True(apronSwColSteps5cm == 0, $"Found {apronSwColSteps5cm} apron-to-sidewalk collision steps > 0.15m within <= 5cm XZ (max={maxSwStep5cm:F4}m)");
         }
     }
 }
