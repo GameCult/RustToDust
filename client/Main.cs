@@ -975,59 +975,60 @@ public partial class Main : Node3D
         }
         else if (shotName is "night_sion" or "nightsion")
         {
-            // Place de la Planta open plaza (-332, -108) facing ENE toward Sion old town + Valere Basilica
-            const float basePx = -332f;
-            const float basePz = -108f;
-            float fwdX = 0.894f;
-            float fwdZ = -0.447f;
-            float rightX = -fwdZ;
-            float rightZ = fwdX;
-            float yaw = MathF.Atan2(fwdX, fwdZ);
-
-            float px = basePx;
-            float pz = basePz;
-            float camX = px - fwdX * 10.5f + rightX * 4.5f;
-            float camZ = pz - fwdZ * 10.5f + rightZ * 4.5f;
-            bool foundOpen = false;
-            for (int r = 0; r <= 60 && !foundOpen; r += 6)
+            // Old Town Rue de Lausanne / Imperial Floodlight Tower #6 (-208.48, -114.45, aimYaw=1.401)
+            // sweeping across Cut 20b crepi facades, shutters, balconies, canvas stores & Cut 21a pavers
+            // while municipal street lanterns remain dark/dead (abandoned-city vision).
+            const float baseCamX = -230.5f;
+            const float baseCamZ = -108.5f;
+            const float targetX = -188.0f;
+            const float targetZ = -111.5f;
+            float camX = baseCamX;
+            float camZ = baseCamZ;
+            bool foundOpen = !state.IsSolidBuildingAtXz(camX, camZ, 2.5f);
+            if (!foundOpen)
             {
-                for (int dx = -r; dx <= r && !foundOpen; dx += 6)
+                for (int r = 2; r <= 24 && !foundOpen; r += 2)
                 {
-                    for (int dz = -r; dz <= r && !foundOpen; dz += 6)
+                    for (int dx = -r; dx <= r && !foundOpen; dx += 2)
                     {
-                        if (r > 0 && Math.Abs(dx) != r && Math.Abs(dz) != r) continue;
-                        float tryPx = basePx + dx;
-                        float tryPz = basePz + dz;
-                        if (state.IsSolidBuildingAtXz(tryPx, tryPz, 5.5f)) continue;
-                        float beamX = tryPx + fwdX * 22f;
-                        float beamZ = tryPz + fwdZ * 22f;
-                        if (state.IsSolidBuildingAtXz(beamX, beamZ, 3.5f)) continue;
-                        float tryCamX = tryPx - fwdX * 10.5f + rightX * 4.5f;
-                        float tryCamZ = tryPz - fwdZ * 10.5f + rightZ * 4.5f;
-                        float midX = 0.5f * (tryCamX + tryPx);
-                        float midZ = 0.5f * (tryCamZ + tryPz);
-                        if (state.IsSolidBuildingAtXz(tryCamX, tryCamZ, 3.5f) ||
-                            state.IsSolidBuildingAtXz(midX, midZ, 2.5f)) continue;
-
-                        px = tryPx;
-                        pz = tryPz;
-                        camX = tryCamX;
-                        camZ = tryCamZ;
-                        foundOpen = true;
+                        for (int dz = -r; dz <= r && !foundOpen; dz += 2)
+                        {
+                            if (Math.Abs(dx) != r && Math.Abs(dz) != r) continue;
+                            float tx = baseCamX + dx;
+                            float tz = baseCamZ + dz;
+                            if (!state.IsSolidBuildingAtXz(tx, tz, 2.5f))
+                            {
+                                camX = tx;
+                                camZ = tz;
+                                foundOpen = true;
+                            }
+                        }
                     }
                 }
             }
 
+            // Place player mech subtly in the Rue de Lausanne street corridor ahead of Tower #6
+            float px = -215.0f;
+            float pz = -112.5f;
+            if (state.IsSolidBuildingAtXz(px, pz, 2.5f))
+            {
+                px = camX + 6.0f;
+                pz = camZ - 1.0f;
+            }
+            float fwdX = targetX - px;
+            float fwdZ = targetZ - pz;
+            float yaw = MathF.Atan2(fwdX, fwdZ);
+
             var player = state.Contenders[0];
             inner.SetContenderPose(player.Id, px, pz, yaw);
-            float pGroundY = terrain.SampleHeight(px, pz);
-            float camY = MathF.Max(terrain.SampleHeight(camX, camZ) + 3.8f, pGroundY + 4.4f);
-            _showcaseCamPos = new Vector3(camX, camY, camZ);
-            _showcaseLookPt = new Vector3(px + fwdX * 36f, pGroundY + 3.2f, pz + fwdZ * 36f);
+            float camGroundY = terrain.SampleHeight(camX, camZ);
+            float targetGroundY = terrain.SampleHeight(targetX, targetZ);
+            _showcaseCamPos = new Vector3(camX, camGroundY + 5.8f, camZ);
+            _showcaseLookPt = new Vector3(targetX, targetGroundY + 7.2f, targetZ);
             local.ApplyAuthoritativeWeather(WeatherPresets.NightClear);
             _atmosphere.SnapWeather(WeatherPresets.NightClear);
             _arena.SetAtmosphereLighting(_atmosphere.NightFactor, _atmosphere.CurrentVisualWeather);
-            GD.Print($"SHOWCASE_NIGHT_SION: open={foundOpen} player=({px:F1},{pz:F1}) cam={_showcaseCamPos} insidePlayer={state.IsSolidBuildingAtXz(px, pz, 0f)} insideCam={state.IsSolidBuildingAtXz(camX, camZ, 0f)}");
+            GD.Print($"SHOWCASE_NIGHT_SION: open={foundOpen} player=({px:F1},{pz:F1}) cam={_showcaseCamPos} look={_showcaseLookPt} insideCam={state.IsSolidBuildingAtXz(camX, camZ, 0f)}");
         }
         else if (TryResolveReferenceManifestPose(shotName, terrain, out Vector3 refCamPos, out Vector3 refLookPt, out float refFovDeg))
         {
@@ -1080,12 +1081,15 @@ public partial class Main : Node3D
         _camera.LookAt(_showcaseLookPt, Vector3.Up);
         _terrain.UpdateTileLod(_camera.GlobalPosition);
         _terrain.Sync(state.Terrain, state.SionMap);
+        _arena.Sync(local, _elapsedSeconds, 1f / 60f, 1f);
         if (_mapKind == ArenaMapKind.Sion && state.SionMap is not null)
         {
             _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
             _worldCity.Sync(state, _camera.GlobalPosition);
             _fortressBreach.Sync(state, 0f);
+            _streets.Sync(state, _terrain, _camera.GlobalPosition);
             _foliage.Sync(state, _camera.GlobalPosition);
+            _props.Sync(state, _camera.GlobalPosition);
             _groundCover.Sync(_terrain, state.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
         }
         else
@@ -2753,7 +2757,6 @@ public partial class Main : Node3D
         }
         else
         {
-            _terrain.UpdateTileLod(_camera.GlobalPosition);
             _terrain.Sync(_session.ViewState.Terrain, _session.ViewState.SionMap);
             _precip.UpdateWeather(
                 _atmosphere.CurrentVisualWeather,

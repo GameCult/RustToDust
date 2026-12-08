@@ -943,7 +943,8 @@ namespace RustToDust.Tests
             Assert.True(hit.Hit);
             Assert.True(Box3DPhysicsTileSync.IsStreetTileStableId(hit.StableId),
                 $"Expected Rue du Grand-Pont trace to hit StreetTileStableIdBase, got {hit.StableId} (y={hit.Point.Y:F2}, terrY={terrY:F2})");
-            Assert.InRange(hit.Point.Y, terrY + 0.02f, terrY + 0.35f);
+            // Cut 21a trimmed CURB_RISE_M 0.12 -> 0.10m for sleek Swiss granite curbs; sloped Grand-Pont sidewalk stays > 1.5cm above DEM
+            Assert.InRange(hit.Point.Y, terrY + 0.015f, terrY + 0.35f);
         }
 
         [Fact]
@@ -1115,6 +1116,58 @@ namespace RustToDust.Tests
             // Verify real Valais outer peak relief (> 2000m local Y) exists in outer DEM
             float highSample = sion.SampleOuterHeight(0f, -14000f); // Wildhorn / Bernese ridge north of Sion
             Assert.True(highSample > 1200f, $"Expected Bernese ridge > 1200m local Y at (0, -14000), got {highSample:F1}m");
+        }
+
+        [Fact]
+        public void TerrainQuadtree_AnalyticFrustumPlanesCullSynchronouslyAcrossTeleportsAndAspectModes()
+        {
+            Span<(Vector3 N, float D)> planes = stackalloc (Vector3, float)[6];
+            var camPos = new Vector3(0f, 10f, 0f);
+            var right = Vector3.UnitX;
+            var up = Vector3.UnitY;
+            var fwd = -Vector3.UnitZ;
+
+            // 1. KeepHeight perspective at 16:9, FOV=60deg
+            Assert.True(RustToDust.Client.TerrainQuadtree.BuildAnalyticFrustumPlanes(
+                camPos, right, up, fwd,
+                fovDeg: 60f, keepWidth: false, aspectWidthOverHeight: 16f / 9f,
+                nearDist: 0.5f, farDist: 5000f, planes, marginScale: 1.0f));
+
+            // Directly ahead inside frustum
+            Assert.True(RustToDust.Client.TerrainQuadtree.IsAabbInFrustum(planes, -5f, 5f, -55f, 5f, 15f, -45f));
+            // Strictly behind camera -> culled
+            Assert.False(RustToDust.Client.TerrainQuadtree.IsAabbInFrustum(planes, -5f, 5f, 20f, 5f, 15f, 30f));
+            // Past far plane -> culled
+            Assert.False(RustToDust.Client.TerrainQuadtree.IsAabbInFrustum(planes, -5f, 5f, -5200f, 5f, 15f, -5100f));
+            // Far off to the right (z=-50 -> halfWidth = 50 * tan(30) * 16/9 ~ 51.3m; box at x=[70,80] is outside)
+            Assert.False(RustToDust.Client.TerrainQuadtree.IsAabbInFrustum(planes, 70f, 5f, -55f, 80f, 15f, -45f));
+            // Far above top plane (z=-50 -> halfHeight = 50 * tan(30) ~ 28.9m; box at y=[55,65] is outside)
+            Assert.False(RustToDust.Client.TerrainQuadtree.IsAabbInFrustum(planes, -5f, 55f, -55f, 5f, 65f, -45f));
+
+            // 2. KeepWidth mode narrows vertical FOV on widescreen (halfHeight = 50 * tan(30) / (16/9) ~ 16.2m)
+            Assert.True(RustToDust.Client.TerrainQuadtree.BuildAnalyticFrustumPlanes(
+                camPos, right, up, fwd,
+                fovDeg: 60f, keepWidth: true, aspectWidthOverHeight: 16f / 9f,
+                nearDist: 0.5f, farDist: 5000f, planes, marginScale: 1.0f));
+            Assert.False(RustToDust.Client.TerrainQuadtree.IsAabbInFrustum(planes, -5f, 34f, -55f, 5f, 40f, -45f));
+
+            // 3. Reproduce Cut 21a white-hillside regression: immediate look at cathedrale_old_town (-210,82,-165)->(-273,55,-243)
+            // Tile_5_3 spans x=[-576,-384], z=[-960,-768] on the northern hillside behind the cathedral and MUST be visible synchronously!
+            var cPos = new Vector3(-210f, 82f, -165f);
+            var cLook = new Vector3(-273f, 55f, -243f);
+            var cFwd = Vector3.Normalize(cLook - cPos);
+            var cRight = Vector3.Normalize(Vector3.Cross(cFwd, Vector3.UnitY));
+            var cUp = Vector3.Normalize(Vector3.Cross(cRight, cFwd));
+
+            Assert.True(RustToDust.Client.TerrainQuadtree.BuildAnalyticFrustumPlanes(
+                cPos, cRight, cUp, cFwd,
+                fovDeg: 56f, keepWidth: false, aspectWidthOverHeight: 16f / 9f,
+                nearDist: 0.2f, farDist: 55000f, planes, marginScale: 1.03f));
+
+            // Tile_5_3 hillside AABB (x=[-576,-384], z=[-960,-768], y=[30,190])
+            Assert.True(RustToDust.Client.TerrainQuadtree.IsAabbInFrustum(
+                planes, -576f - 8f, 30f - 6f, -960f - 8f, -384f + 8f, 190f + 6f, -768f + 8f),
+                "Expected hillside Tile_5_3 to be synchronously visible inside cathedrale_old_town analytic frustum");
         }
     }
 }

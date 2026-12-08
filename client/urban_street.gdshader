@@ -37,6 +37,17 @@ float hash21(vec2 p) {
 	return fract(p.x * p.y);
 }
 
+float vnoise2(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	vec2 u = f * f * (3.0 - 2.0 * f);
+	float a = hash21(i);
+	float b = hash21(i + vec2(1.0, 0.0));
+	float c = hash21(i + vec2(0.0, 1.0));
+	float d = hash21(i + vec2(1.0, 1.0));
+	return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
 vec2 to_baked_uv(vec2 world_xz) {
 	vec2 tile_uv = clamp((world_xz - vec2(tile_origin_x, tile_origin_z)) / tile_size, vec2(0.0), vec2(1.0));
 	return (tile_uv * inner_span + gutter_center) / tex_size;
@@ -190,22 +201,99 @@ void fragment() {
 		float macro_h = macro_ormh.a;
 
 		if (v_surf == 0) {
-			// Matte Weathered Swiss Asphalt (layer 4: 04_asphalt)
+			// Dry Weathered Mineral-Grey Swiss Asphalt (layer 4: 04_asphalt)
 			vec3 p_alb;
 			vec2 p_n_rg;
 			vec4 p_ormh;
 			sample_street_pbr(4, wp.xz, dpx_xz, dpy_xz, 1.0, p_alb, p_n_rg, p_ormh);
 
-			float tire_wear = smoothstep(0.32, 0.82, abs(v_m / max(1.5, w_road)));
-			vec3 target_asph = vec3(0.058, 0.060, 0.066) * mix(0.92, 1.08, macro_h);
-			target_asph *= mix(1.0, 0.90, tire_wear * 0.45);
-			alb = anchor_pbr_albedo(target_asph, p_alb, 4, 0.62);
+			float curb_d = max(0.0, w_road - abs(v_m));
+			float lane_off = w_road * 0.50;
+			float tl = (abs(v_m) - (lane_off - 0.72)) / 0.34;
+			float tr = (abs(v_m) - (lane_off + 0.72)) / 0.34;
+			float track_l = exp(-(tl * tl));
+			float track_r = exp(-(tr * tr));
+			float tire_wear = clamp(max(track_l, track_r), 0.0, 1.0) * smoothstep(2.2, 3.0, w_road);
 
-			rough = clamp(mix(p_ormh.g, 0.84, 0.30) - tire_wear * 0.04, 0.70, 0.94);
-			spec_val = p_ormh.b;
+			float tc = abs(v_m) / 0.55;
+			float crown_dust = exp(-(tc * tc)) * 0.05;
+			float gutter_dust = (1.0 - smoothstep(0.10, 0.42, curb_d)) * 0.04;
+			vec3 target_asph = vec3(0.108, 0.110, 0.116) * mix(0.92, 1.08, macro_h);
+			target_asph *= (1.0 + crown_dust + gutter_dust) * mix(1.0, 0.85, tire_wear);
+			alb = anchor_pbr_albedo(target_asph, p_alb, 4, 0.46);
+
+			// Crisp 0.26m gutter silt & contact AO band hugging granite curbstones
+			alb *= mix(0.80, 1.0, smoothstep(0.0, 0.26, curb_d));
+
+			rough = clamp(mix(mix(p_ormh.g, 0.88, 0.30), 0.68, tire_wear), 0.58, 0.94);
+			spec_val = mix(p_ormh.b, 0.54, tire_wear * 0.55);
 			pbr_ao = p_ormh.r;
 			surf_h = p_ormh.a;
-			world_normal = apply_xz_tangent_normal(wn, p_n_rg, 0.85 * normal_fade);
+			world_normal = apply_xz_tangent_normal(wn, p_n_rg, 0.82 * normal_fade);
+
+			// Hairline tar crack-seal seams meandering subtly across weathered asphalt patches
+			if ((v_feat & 64) == 0 && cam_dist < 65.0) {
+				float patch_age = smoothstep(0.54, 0.80, vnoise2(wp.xz * 0.055));
+				if (patch_age > 0.01) {
+					float c_n = vnoise2(wp.xz * 0.55 + vec2(3.7, -1.9)) * 0.65 + vnoise2(wp.xz * 1.45) * 0.35;
+					float c_dist = abs(c_n - 0.50);
+					float c_aa = max(0.0022, fwidth(c_n) * 0.85);
+					float crack = (1.0 - smoothstep(0.0022, 0.0022 + c_aa, c_dist)) * patch_age * (1.0 - smoothstep(32.0, 65.0, cam_dist));
+					if (crack > 0.01) {
+						alb *= mix(1.0, 0.58, crack);
+						rough = mix(rough, 0.64, crack);
+						spec_val = mix(spec_val, 0.48, crack);
+					}
+				}
+			}
+
+			// Cast-iron curb storm grates (avaloirs) & circular manhole covers (tampons)
+			if ((v_feat & 64) == 0 && (v_feat & 3) == 0 && w_road >= 2.6 && cam_dist < 95.0) {
+				float detail_fade = 1.0 - smoothstep(14.0, 32.0, cam_dist);
+				float du_grate = abs(fract(u_m / 18.0) - 0.5) * 18.0;
+				float dv_grate = abs(curb_d - 0.28);
+				if (du_grate < 0.26 && dv_grate < 0.22) {
+					float inner_u = 1.0 - smoothstep(0.19 - aa_u, 0.21 + aa_u, du_grate);
+					float inner_v = 1.0 - smoothstep(0.15 - aa_v, 0.17 + aa_v, dv_grate);
+					float inner_mask = inner_u * inner_v;
+					float slot_d = abs(fract(u_m / 0.065) - 0.5);
+					float aa_slot = max(0.04, fwidth(u_m / 0.065) * 0.75);
+					float slot_raw = 1.0 - smoothstep(0.22 - aa_slot, 0.22 + aa_slot, slot_d);
+					float slot_w = inner_mask * mix(0.42, slot_raw, detail_fade);
+					alb = mix(vec3(0.046, 0.048, 0.052), vec3(0.014, 0.015, 0.017), slot_w);
+					metal = mix(0.72, 0.10, slot_w);
+					rough = mix(0.48, 0.96, slot_w);
+					spec_val = mix(0.65, 0.15, slot_w);
+					pbr_ao = mix(0.72, 0.25, slot_w);
+					world_normal = wn;
+				} else {
+					float mh_cell = floor(u_m / 20.0);
+					float mh_h = hash21(vec2(mh_cell, floor(w_road * 2.0) + 13.7));
+					if (mh_h > 0.35) {
+						float u_c = (mh_cell + 0.25 + 0.50 * mh_h) * 20.0;
+						float v_c = (mh_h > 0.68 ? 1.0 : -1.0) * max(0.85, lane_off - 0.55);
+						float r_mh = length(vec2(u_m - u_c, v_m - v_c));
+						if (r_mh < 0.34) {
+							float rim_aa = max(0.008, fwidth(r_mh));
+							float rim_w = smoothstep(0.295 - rim_aa, 0.295 + rim_aa, r_mh);
+							float g1_coord = (wp.x + wp.z) * 16.0;
+							float g2_coord = (wp.x - wp.z) * 16.0;
+							float aa_g1 = max(0.06, fwidth(g1_coord) * 0.75);
+							float aa_g2 = max(0.06, fwidth(g2_coord) * 0.75);
+							float g1 = 1.0 - smoothstep(0.25 - aa_g1, 0.25 + aa_g1, abs(fract(g1_coord) - 0.5));
+							float g2 = 1.0 - smoothstep(0.25 - aa_g2, 0.25 + aa_g2, abs(fract(g2_coord) - 0.5));
+							float grip = mix(0.25, g1 * g2, detail_fade);
+							vec3 lid_alb = vec3(0.054, 0.056, 0.060) * mix(0.92, 1.08, grip);
+							alb = mix(lid_alb, vec3(0.024, 0.025, 0.028), rim_w);
+							metal = mix(0.68, 0.35, rim_w);
+							rough = mix(0.54, 0.78, rim_w);
+							spec_val = mix(0.62, 0.35, rim_w);
+							pbr_ao = mix(0.85, 0.45, rim_w);
+							world_normal = wn;
+						}
+					}
+				}
+			}
 		} else if (v_surf == 1 || v_surf == 4) {
 			// Old Town & Plaza Pavés (layer 3: 03_urban_paver)
 			vec3 p_alb;
@@ -243,7 +331,8 @@ void fragment() {
 			float joint_mask = joint_u * joint_v;
 			float slab_tint = mix(0.96, 1.04, hash21(vec2(floor(u_m / 2.0), floor((abs(v_m) - w_road) / 1.8))));
 
-			alb = fine_alb * slab_tint * mix(0.76, 1.0, joint_mask);
+			float curb_seam = smoothstep(0.0, 0.14, abs(abs(v_m) - w_road));
+			alb = fine_alb * slab_tint * mix(0.76, 1.0, joint_mask) * mix(0.84, 1.0, curb_seam);
 			rough = clamp(asph_ormh.g, 0.78, 0.93);
 			rough = mix(0.94, rough, joint_mask);
 			spec_val = asph_ormh.b;
@@ -267,7 +356,9 @@ void fragment() {
 			float j_dist = min(ju, 1.0 - ju);
 			float joint = smoothstep(0.012, 0.032 + aa_u, j_dist);
 			float curb_tint = mix(0.94, 1.05, hash21(vec2(floor(u_m), 7.0)));
-			vec3 target_granite = vec3(0.295, 0.288, 0.275) * curb_tint;
+			float top_grad = use_side ? 0.90 : 1.04;
+			float chamfer_hi = (!use_side && abs(abs(v_m) - (w_road + 0.02)) < 0.025) ? 1.08 : 1.0;
+			vec3 target_granite = vec3(0.295, 0.288, 0.275) * curb_tint * top_grad * chamfer_hi;
 
 			alb = anchor_pbr_albedo(target_granite, g_alb, 0, 0.14) * mix(0.64, 1.0, joint);
 			rough = clamp(mix(0.94, g_ormh.g, joint), 0.70, 0.94);
@@ -321,6 +412,8 @@ void fragment() {
 			float paint_mask = 0.0;
 			vec3 paint_col = faded_white;
 
+			float dist_from_curb = w_road - abs(v_m);
+
 			if (v_surf == 0) {
 				if ((v_feat & 16) != 0 && (v_feat & 3) == 0) {
 					float dash_d = abs(fract(u_m / 9.0) - 0.19) * 9.0;
@@ -328,8 +421,8 @@ void fragment() {
 					float m_c = (1.0 - smoothstep(0.075 - aa_v, 0.075 + aa_v, abs(v_m))) * m_dash;
 					paint_mask = max(paint_mask, m_c);
 				}
-				if ((v_feat & 32) != 0) {
-					float m_e = 1.0 - smoothstep(0.07 - aa_v, 0.07 + aa_v, abs(abs(v_m) - (w_road - 0.18)));
+				if ((v_feat & 32) != 0 && (v_feat & 4) == 0 && (v_feat & 8) == 0) {
+					float m_e = 1.0 - smoothstep(0.07 - aa_v, 0.07 + aa_v, abs(dist_from_curb - 0.18));
 					paint_mask = max(paint_mask, m_e);
 				}
 			}
@@ -346,21 +439,26 @@ void fragment() {
 				}
 			}
 
-			if ((v_feat & 4) != 0) {
-				float zig_lat = (w_road - 0.85) + 0.42 * (abs(fract(u_m * 0.38) * 2.0 - 1.0) - 0.5);
-				float m_zig = 1.0 - smoothstep(0.13 - aa_v, 0.13 + aa_v, abs(abs(v_m) - zig_lat));
+			// Per-side curb-anchored Swiss bus-stop yellow zigzag (Art. 79 SSV; uniform 0.13m stroke width)
+			if ((v_feat & 4) != 0 && (v_feat & 3) == 0 && dist_from_curb >= 0.08 && dist_from_curb <= 1.35) {
+				float tri_u = abs(fract(u_m / 2.2) * 2.0 - 1.0);
+				float zig_curb = mix(0.22, 0.88, tri_u);
+				// Slope |d(zig_curb)/du| = 0.66 * 2.0 / 2.2 = 0.60 -> perpendicular distance divides by sqrt(1 + 0.60^2) = 1.16619
+				float zig_d = abs(dist_from_curb - zig_curb) * 0.85749;
+				float aa_zig = max(0.014, fwidth(dist_from_curb - zig_curb) * 0.85749);
+				float m_zig = 1.0 - smoothstep(0.065 - aa_zig, 0.065 + aa_zig, zig_d);
 				if (m_zig > 0.01) {
 					paint_mask = max(paint_mask, m_zig);
 					paint_col = mix(paint_col, faded_yellow, m_zig);
 				}
 			}
 
+			// Per-side curb-anchored Swiss muted zone bleue parking bays
 			if ((v_feat & 8) != 0 && (v_feat & 7) == 0) {
-				float bay_inner = w_road - 1.85;
-				if (v_m > bay_inner - 0.10 && v_m < w_road - 0.15) {
-					float m_long = 1.0 - smoothstep(0.075 - aa_v, 0.075 + aa_v, abs(v_m - bay_inner));
+				if (dist_from_curb >= 0.15 && dist_from_curb <= 1.95) {
+					float m_long = 1.0 - smoothstep(0.055 - aa_v, 0.055 + aa_v, abs(dist_from_curb - 1.85));
 					float tick_d = min(fract(u_m / 5.2), 1.0 - fract(u_m / 5.2)) * 5.2;
-					float m_tick = 1.0 - smoothstep(0.09 - aa_u, 0.09 + aa_u, tick_d);
+					float m_tick = 1.0 - smoothstep(0.065 - aa_u, 0.065 + aa_u, tick_d);
 					float m_blue = max(m_long, m_tick);
 					if (m_blue > 0.01) {
 						paint_mask = max(paint_mask, m_blue);

@@ -38,12 +38,13 @@ public partial class WorldPropRenderer : Node3D
         public float Phase;
     }
 
-    private readonly PropBatch[] _batches = new PropBatch[7]; // 0..5 props + 6 flagpoles
+    private readonly PropBatch[] _batches = new PropBatch[8]; // 0..5 props + 6 flagpoles + 7 shelter glass
     private SionPropCatalog? _boundCatalog;
     private PrecomputedProp[] _precomputed = Array.Empty<PrecomputedProp>();
     private Shader? _flagShader;
     private StandardMaterial3D? _opaqueVertexMat;
     private StandardMaterial3D? _lanternMat;
+    private StandardMaterial3D? _glassMat;
     private bool _assetsBuilt;
 
     private Vector3 _lastCamPos = new(float.NaN, float.NaN, float.NaN);
@@ -53,6 +54,10 @@ public partial class WorldPropRenderer : Node3D
     public bool IsBuilt => _assetsBuilt && _boundCatalog is not null;
     public int TotalPropCount => _boundCatalog?.Count ?? 0;
     public int VisiblePropCount { get; private set; }
+    public bool HasTransparentShelterGlass =>
+        _glassMat is not null &&
+        _glassMat.Transparency == BaseMaterial3D.TransparencyEnum.Alpha &&
+        _batches[7]?.MultiMesh?.Mesh is not null;
 
     public void Invalidate()
     {
@@ -151,6 +156,15 @@ public partial class WorldPropRenderer : Node3D
             Metallic = 0.30f,
             CullMode = BaseMaterial3D.CullModeEnum.Back
         };
+        _glassMat = new StandardMaterial3D
+        {
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            AlbedoColor = new Color(0.56f, 0.71f, 0.78f, 0.34f),
+            Roughness = 0.08f,
+            Metallic = 0.06f,
+            MetallicSpecular = 0.85f,
+            CullMode = BaseMaterial3D.CullModeEnum.Disabled
+        };
 
         var valaisMat = new ShaderMaterial { Shader = _flagShader };
         valaisMat.SetShaderParameter("flag_kind", 0);
@@ -165,6 +179,7 @@ public partial class WorldPropRenderer : Node3D
         _batches[4] = CreateBatch("Prop_ValaisFlags13", BuildFlagClothMesh(2.4f, 1.6f, 4.75f), valaisMat, useCustom: true, shadows: false);
         _batches[5] = CreateBatch("Prop_SionFlags2", BuildFlagClothMesh(2.4f, 1.6f, 4.75f), sionMat, useCustom: true, shadows: false);
         _batches[6] = CreateBatch("Prop_Flagpoles", BuildFlagpoleMesh(6.5f), _opaqueVertexMat, useCustom: false, shadows: false);
+        _batches[7] = CreateBatch("Prop_PostAutoShelterGlass", BuildShelterGlassMesh(), _glassMat, useCustom: false, shadows: false);
     }
 
     private PropBatch CreateBatch(string name, ArrayMesh mesh, Material mat, bool useCustom, bool shadows)
@@ -181,6 +196,7 @@ public partial class WorldPropRenderer : Node3D
             Multimesh = mm,
             MaterialOverride = mat,
             CastShadow = shadows ? GeometryInstance3D.ShadowCastingSetting.On : GeometryInstance3D.ShadowCastingSetting.Off,
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
             Visible = false
         };
         AddChild(mmi);
@@ -258,6 +274,10 @@ public partial class WorldPropRenderer : Node3D
             if (p.Kind is SionPropKind.ValaisFlag13Star or SionPropKind.SionFlag2Star)
             {
                 _batches[6].Indices.Add(i);
+            }
+            else if (p.Kind == SionPropKind.PostAutoShelter)
+            {
+                _batches[7].Indices.Add(i);
             }
         }
 
@@ -353,6 +373,26 @@ public partial class WorldPropRenderer : Node3D
             }
         }
 
+        public void AddTaperedPrism(Vector3 baseCenter, float height, float rBot, float rTop, int sides, Color col)
+        {
+            float y0 = baseCenter.Y;
+            float y1 = baseCenter.Y + height;
+            for (int i = 0; i < sides; i++)
+            {
+                float a0 = i * (2f * MathF.PI / sides);
+                float a1 = (i + 1) * (2f * MathF.PI / sides);
+                float c0 = MathF.Cos(a0), s0 = MathF.Sin(a0);
+                float c1 = MathF.Cos(a1), s1 = MathF.Sin(a1);
+                var p0 = new Vector3(baseCenter.X + c0 * rBot, y0, baseCenter.Z + s0 * rBot);
+                var p1 = new Vector3(baseCenter.X + c1 * rBot, y0, baseCenter.Z + s1 * rBot);
+                var p2 = new Vector3(baseCenter.X + c1 * rTop, y1, baseCenter.Z + s1 * rTop);
+                var p3 = new Vector3(baseCenter.X + c0 * rTop, y1, baseCenter.Z + s0 * rTop);
+                float am = 0.5f * (a0 + a1);
+                var n = new Vector3(MathF.Cos(am), (rBot - rTop) / MathF.Max(0.1f, height), MathF.Sin(am)).Normalized();
+                AddQuad(p0, p3, p2, p1, n, col);
+            }
+        }
+
         public ArrayMesh ToArrayMesh()
         {
             var arr = new Godot.Collections.Array();
@@ -407,30 +447,116 @@ public partial class WorldPropRenderer : Node3D
     private static ArrayMesh BuildShelterMesh()
     {
         var mb = new MeshBuilder();
-        var steelDark = new Color(0.22f, 0.24f, 0.27f);
-        var glassTint = new Color(0.55f, 0.68f, 0.76f);
-        var postYellow = new Color(0.96f, 0.76f, 0.14f);
-        var benchWood = new Color(0.45f, 0.30f, 0.18f);
+        var concretePlinth = new Color(0.42f, 0.41f, 0.39f);
+        var bronzeDark = new Color(0.17f, 0.16f, 0.15f);
+        var kickBeige = new Color(0.56f, 0.52f, 0.45f);
+        var roofTan = new Color(0.68f, 0.64f, 0.57f);
+        var postYellow = new Color(0.95f, 0.74f, 0.10f);
+        var totemBlack = new Color(0.11f, 0.12f, 0.14f);
+        var paperLight = new Color(0.82f, 0.81f, 0.77f);
+        var benchWood = new Color(0.46f, 0.30f, 0.17f);
 
-        // Rear steel frame + glass wall + roof + PostAuto yellow fascia + bench
-        mb.AddBox(new Vector3(-1.45f, 1.15f, -0.55f), new Vector3(0.10f, 2.40f, 0.10f), steelDark);
-        mb.AddBox(new Vector3(+1.45f, 1.15f, -0.55f), new Vector3(0.10f, 2.40f, 0.10f), steelDark);
-        mb.AddBox(new Vector3(0f, 1.15f, -0.58f), new Vector3(2.85f, 2.05f, 0.05f), glassTint);
-        mb.AddBox(new Vector3(0f, 2.38f, 0.05f), new Vector3(3.30f, 0.10f, 1.45f), steelDark);
-        mb.AddBox(new Vector3(0f, 2.38f, 0.79f), new Vector3(3.30f, 0.14f, 0.05f), postYellow);
-        mb.AddBox(new Vector3(0f, 0.48f, -0.25f), new Vector3(2.20f, 0.08f, 0.42f), benchWood);
+        // Concrete curb plinth (embedded -0.10m into sidewalk so sloped grades stay grounded)
+        mb.AddBox(new Vector3(0f, -0.01f, -0.02f), new Vector3(3.38f, 0.18f, 1.32f), concretePlinth);
+
+        // Charcoal-bronze outer corner pillars + side-return front mullions + 2 rear intermediate mullions (3 rear bays)
+        mb.AddBox(new Vector3(-1.58f, 1.24f, -0.58f), new Vector3(0.09f, 2.34f, 0.09f), bronzeDark);
+        mb.AddBox(new Vector3(+1.58f, 1.24f, -0.58f), new Vector3(0.09f, 2.34f, 0.09f), bronzeDark);
+        mb.AddBox(new Vector3(-1.58f, 1.24f, +0.34f), new Vector3(0.07f, 2.34f, 0.07f), bronzeDark);
+        mb.AddBox(new Vector3(+1.58f, 1.24f, +0.34f), new Vector3(0.07f, 2.34f, 0.07f), bronzeDark);
+        mb.AddBox(new Vector3(-0.52f, 1.24f, -0.58f), new Vector3(0.06f, 2.30f, 0.06f), bronzeDark);
+        mb.AddBox(new Vector3(+0.52f, 1.24f, -0.58f), new Vector3(0.06f, 2.30f, 0.06f), bronzeDark);
+
+        // Horizontal glazing transoms (top & kick-rail) and lower beige kick-panels (y=0.08..0.46)
+        mb.AddBox(new Vector3(0f, 2.32f, -0.58f), new Vector3(3.20f, 0.07f, 0.07f), bronzeDark);
+        mb.AddBox(new Vector3(0f, 0.46f, -0.58f), new Vector3(3.20f, 0.05f, 0.07f), bronzeDark);
+        mb.AddBox(new Vector3(0f, 0.27f, -0.58f), new Vector3(3.10f, 0.36f, 0.05f), kickBeige);
+        mb.AddBox(new Vector3(-1.58f, 0.27f, -0.12f), new Vector3(0.05f, 0.36f, 0.88f), kickBeige);
+        mb.AddBox(new Vector3(+1.58f, 0.27f, -0.12f), new Vector3(0.05f, 0.36f, 0.88f), kickBeige);
+        mb.AddBox(new Vector3(-1.58f, 0.46f, -0.12f), new Vector3(0.07f, 0.05f, 0.94f), bronzeDark);
+        mb.AddBox(new Vector3(+1.58f, 0.46f, -0.12f), new Vector3(0.07f, 0.05f, 0.94f), bronzeDark);
+
+        // PostAuto timetable vitrine mounted in left rear bay
+        mb.AddBox(new Vector3(-1.05f, 1.36f, -0.53f), new Vector3(0.70f, 0.92f, 0.06f), bronzeDark);
+        mb.AddBox(new Vector3(-1.05f, 1.32f, -0.495f), new Vector3(0.60f, 0.72f, 0.02f), paperLight);
+        mb.AddBox(new Vector3(-1.05f, 1.72f, -0.495f), new Vector3(0.60f, 0.10f, 0.02f), postYellow);
+
+        // Warm timber slatted bench (center-right) + bronze leg supports
+        mb.AddBox(new Vector3(+0.30f, 0.48f, -0.34f), new Vector3(1.92f, 0.045f, 0.11f), benchWood);
+        mb.AddBox(new Vector3(+0.30f, 0.48f, -0.20f), new Vector3(1.92f, 0.045f, 0.11f), benchWood);
+        mb.AddBox(new Vector3(+0.30f, 0.48f, -0.06f), new Vector3(1.92f, 0.045f, 0.11f), benchWood);
+        mb.AddBox(new Vector3(-0.35f, 0.28f, -0.20f), new Vector3(0.06f, 0.38f, 0.36f), bronzeDark);
+        mb.AddBox(new Vector3(+0.95f, 0.28f, -0.20f), new Vector3(0.06f, 0.38f, 0.36f), bronzeDark);
+
+        // Cantilevered bronze canopy fascia + ribbed light-tan underside + Swiss PostAuto yellow front header band
+        mb.AddBox(new Vector3(0f, 2.41f, +0.04f), new Vector3(3.44f, 0.10f, 1.56f), bronzeDark);
+        mb.AddBox(new Vector3(0f, 2.35f, +0.04f), new Vector3(3.26f, 0.03f, 1.40f), roofTan);
+        mb.AddBox(new Vector3(0f, 2.42f, +0.83f), new Vector3(3.40f, 0.11f, 0.035f), postYellow);
+
+        // Standing Swiss PostAuto / Bus Sion stop totem pole + yellow/black bus sign + timetable case
+        mb.AddBox(new Vector3(+1.98f, 1.18f, +0.26f), new Vector3(0.08f, 2.56f, 0.08f), bronzeDark);
+        mb.AddBox(new Vector3(+1.98f, 2.22f, +0.26f), new Vector3(0.42f, 0.48f, 0.05f), totemBlack);
+        mb.AddBox(new Vector3(+1.98f, 2.18f, +0.29f), new Vector3(0.36f, 0.32f, 0.015f), postYellow);
+        mb.AddBox(new Vector3(+1.98f, 2.18f, +0.23f), new Vector3(0.36f, 0.32f, 0.015f), postYellow);
+        mb.AddBox(new Vector3(+1.98f, 1.40f, +0.26f), new Vector3(0.28f, 0.40f, 0.06f), bronzeDark);
+        mb.AddBox(new Vector3(+1.98f, 1.40f, +0.295f), new Vector3(0.22f, 0.32f, 0.012f), paperLight);
+        return mb.ToArrayMesh();
+    }
+
+    private static ArrayMesh BuildShelterGlassMesh()
+    {
+        var mb = new MeshBuilder();
+        var white = Colors.White;
+
+        // 3 clear tempered rear glass panes (between mullions at x=-1.58, -0.52, +0.52, +1.58; y=0.48..2.29)
+        float[] bayX0 = { -1.53f, -0.49f, +0.55f };
+        float[] bayX1 = { -0.55f, +0.49f, +1.53f };
+        for (int b = 0; b < 3; b++)
+        {
+            mb.AddQuad(
+                new Vector3(bayX0[b], 0.48f, -0.58f),
+                new Vector3(bayX0[b], 2.29f, -0.58f),
+                new Vector3(bayX1[b], 2.29f, -0.58f),
+                new Vector3(bayX1[b], 0.48f, -0.58f),
+                Vector3.Back,
+                white);
+        }
+
+        // 2 narrow side-return clear glass panes (x=+/-1.58, z=-0.53..+0.30, y=0.48..2.29)
+        mb.AddQuad(
+            new Vector3(-1.58f, 0.48f, -0.53f),
+            new Vector3(-1.58f, 2.29f, -0.53f),
+            new Vector3(-1.58f, 2.29f, +0.30f),
+            new Vector3(-1.58f, 0.48f, +0.30f),
+            Vector3.Left,
+            white);
+        mb.AddQuad(
+            new Vector3(+1.58f, 0.48f, +0.30f),
+            new Vector3(+1.58f, 2.29f, +0.30f),
+            new Vector3(+1.58f, 2.29f, -0.53f),
+            new Vector3(+1.58f, 0.48f, -0.53f),
+            Vector3.Right,
+            white);
+
         return mb.ToArrayMesh();
     }
 
     private static ArrayMesh BuildLanternMesh()
     {
         var mb = new MeshBuilder();
-        var ironDark = new Color(0.16f, 0.17f, 0.19f);
-        // Abandoned Sion municipal lanterns are unpowered frosted dirty grey-blue glass (Fork #1 Option A)
-        var deadLamp = new Color(0.22f, 0.25f, 0.28f);
-        mb.AddBox(new Vector3(0f, 2.30f, 0f), new Vector3(0.13f, 4.70f, 0.13f), ironDark);
-        mb.AddBox(new Vector3(0f, 4.65f, 0.25f), new Vector3(0.10f, 0.10f, 0.60f), ironDark);
-        mb.AddBox(new Vector3(0f, 4.55f, 0.50f), new Vector3(0.28f, 0.24f, 0.28f), deadLamp);
+        var ironDark = new Color(0.15f, 0.16f, 0.18f);
+        var ironCollar = new Color(0.20f, 0.21f, 0.23f);
+        // Abandoned Sion municipal lanterns remain unpowered frosted dirty grey-blue glass (no artificial night glow)
+        var deadLamp = new Color(0.23f, 0.26f, 0.29f);
+
+        // Tapered octagonal architectural Sion streetlamp mast + base plinth collar
+        mb.AddTaperedPrism(new Vector3(0f, -0.15f, 0f), 0.70f, 0.105f, 0.085f, 8, ironCollar);
+        mb.AddTaperedPrism(new Vector3(0f, 0.55f, 0f), 4.20f, 0.080f, 0.048f, 8, ironDark);
+
+        // Swept cantilever arm + sleek flat modern Swiss luminaire housing + unpowered lens underside
+        mb.AddBox(new Vector3(0f, 4.72f, 0.26f), new Vector3(0.065f, 0.075f, 0.56f), ironDark);
+        mb.AddBox(new Vector3(0f, 4.77f, 0.62f), new Vector3(0.26f, 0.075f, 0.52f), ironDark);
+        mb.AddBox(new Vector3(0f, 4.725f, 0.64f), new Vector3(0.20f, 0.025f, 0.40f), deadLamp);
         return mb.ToArrayMesh();
     }
 

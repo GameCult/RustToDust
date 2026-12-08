@@ -2952,6 +2952,47 @@ public partial class Smoke : Node
                     "Expected AtmosphereSystem CompositorEffects ordered [GroundCoverCompositorEffect (PostOpaque), VolumetricCompositorEffect (PostSky)]");
             }
 
+            // Cut 21a: Verify transparent glass PostAuto shelter batch and Frame-0 synchronous analytic terrain frustum culling
+            Check(_main.Props.HasTransparentShelterGlass,
+                "Expected WorldPropRenderer to expose transparent Alpha PostAutoShelterGlass MultiMesh batch");
+            {
+                bool prevP = _main.IsProcessing();
+                bool prevPP = _main.IsPhysicsProcessing();
+                Vector3 savedCamPos = _main.Camera.GlobalPosition;
+                Basis savedCamBasis = _main.Camera.GlobalBasis;
+                _main.SetProcess(false);
+                _main.SetPhysicsProcess(false);
+
+                // Teleport abruptly across opposite quadrants: Frame-0 UpdateTileLod must match Frame-1 synchronously (0 stale GetFrustum holes)
+                (string Label, Vector3 Pos, Vector3 Look, int MinVis)[] frustumChecks =
+                {
+                    ("tourbillon_valere", new Vector3(40f, 175f, -180f), new Vector3(215f, 145f, -370f), 80),
+                    ("cathedrale_old_town", new Vector3(-210f, 82f, -165f), new Vector3(-273f, 55f, -243f), 120),
+                    ("stade_tourbillon", new Vector3(905f, 36f, -65f), new Vector3(1015f, 14f, -162f), 70),
+                    ("sbb_rails_perrons", new Vector3(-152f, 14.5f, 524f), new Vector3(-285f, 8.0f, 524f), 70),
+                };
+                foreach (var fc in frustumChecks)
+                {
+                    _main.Camera.GlobalPosition = fc.Pos;
+                    _main.Camera.LookAt(fc.Look, Vector3.Up);
+                    _main.Terrain.UpdateTileLod(fc.Pos);
+                    int frame0Vis = _main.Terrain.VisibleLeafCount;
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                    _main.Terrain.UpdateTileLod(fc.Pos);
+                    int frame1Vis = _main.Terrain.VisibleLeafCount;
+                    Check(frame0Vis == frame1Vis,
+                        $"Cut 21a analytic frustum mismatch on {fc.Label}: Frame-0 vis={frame0Vis} != Frame-1 vis={frame1Vis}");
+                    Check(frame0Vis >= fc.MinVis,
+                        $"Cut 21a analytic frustum culled too aggressively on {fc.Label}: vis={frame0Vis} < {fc.MinVis}");
+                }
+
+                _main.Camera.GlobalPosition = savedCamPos;
+                _main.Camera.GlobalBasis = savedCamBasis;
+                _main.Terrain.UpdateTileLod(savedCamPos);
+                _main.SetPhysicsProcess(prevPP);
+                _main.SetProcess(prevP);
+            }
+
             string? cut13e1PreviewDir = System.Environment.GetEnvironmentVariable("RTD_SMOKE_CUT13E1_PREVIEW_DIR");
             if (!string.IsNullOrWhiteSpace(cut13e1PreviewDir) && DisplayServer.GetName() != "headless")
             {
@@ -2994,11 +3035,11 @@ public partial class Smoke : Node
             if (!string.IsNullOrWhiteSpace(cut13e2PreviewDir) && DisplayServer.GetName() != "headless")
             {
                 System.IO.Directory.CreateDirectory(cut13e2PreviewDir);
-                // Stamp a combat crater on Rue du Grand-Pont so urban asphalt deformation is proven visually
-                sionState.Terrain.StampCrater(-177.5f, -278.0f, radius: 3.4f, depth: 1.1f);
+                // Stamp a combat crater on Rue du Grand-Pont carriageway centerline (-183.0, -278.0) so urban asphalt deformation is proven visually
+                sionState.Terrain.StampCrater(-183.0f, -278.0f, radius: 3.4f, depth: 1.1f);
                 (string FileName, Vector3 CamPos, Vector3 LookPt)[] poses2 =
                 {
-                    ("urban_grand_pont_crater.png", new Vector3(-180.0f, 42.5f, -256.0f), new Vector3(-177.5f, 38.0f, -312.0f)),
+                    ("urban_grand_pont_crater.png", new Vector3(-181.0f, 43.2f, -254.0f), new Vector3(-181.5f, 38.0f, -310.0f)),
                     ("clavau_guerite_flag_tracks.png", new Vector3(732.0f, 186.5f, -1208.0f), new Vector3(752.0f, 174.5f, -1238.0f)),
                     ("clavau_guerite_look_sw.png", new Vector3(756.5f, 179.2f, -1242.5f), new Vector3(450.0f, 88.0f, -720.0f)),
                     ("gare_rails_bus_shelter.png", new Vector3(-343.0f, 11.2f, 416.0f), new Vector3(-339.5f, 8.6f, 434.0f)),
@@ -4829,6 +4870,66 @@ public partial class Smoke : Node
                 $"Expected active pooled SpotLight3D count > 0 at night, got {renderer.ActiveSpotlightCount}");
             Check(renderer.AllSpotlightsHaveZeroVolumetricFogEnergy,
                 "HARD INVARIANT: every pooled Floodlight SpotLight3D must keep LightVolumetricFogEnergy == 0f");
+
+            // Cut 21a: Capture Old Town Imperial Floodlight #6 showcase under NightClear when preview dir is requested
+            string? nightPreviewDir = System.Environment.GetEnvironmentVariable("RTD_SMOKE_CUT13E2_PREVIEW_DIR");
+            if (!isHeadless && !string.IsNullOrWhiteSpace(nightPreviewDir))
+            {
+                System.IO.Directory.CreateDirectory(nightPreviewDir);
+                bool prevProc = _main.IsProcessing();
+                bool prevHud = _main.Hud.Visible;
+                Vector3 prevPos = _main.Camera.GlobalPosition;
+                Basis prevBasis = _main.Camera.GlobalBasis;
+                _main.SetProcess(false);
+                _main.Hud.Visible = false;
+
+                var terr = localSession.ViewState.Terrain;
+                var camPos = new Vector3(-230.5f, terr.SampleHeight(-230.5f, -108.5f) + 5.8f, -108.5f);
+                var lookPt = new Vector3(-188.0f, terr.SampleHeight(-188.0f, -111.5f) + 7.2f, -111.5f);
+                _main.Camera.GlobalPosition = camPos;
+                _main.Camera.LookAt(lookPt, Vector3.Up);
+                _main.Terrain.UpdateTileLod(camPos);
+                _main.Terrain.Sync(terr, localSession.ViewState.SionMap);
+                _main.WorldCity.Sync(localSession.ViewState, camPos);
+                _main.Streets.Sync(localSession.ViewState, _main.Terrain, camPos);
+                _main.Props.Sync(localSession.ViewState, camPos);
+                _main.Arena.Sync(_main.Session, 4.1f, 1f / 60f, 1f);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+                var nightImg = GetViewport().GetTexture()?.GetImage();
+                if (nightImg is not null)
+                {
+                    int w = nightImg.GetWidth();
+                    int h = nightImg.GetHeight();
+                    double sumLum = 0.0;
+                    double maxLum = 0.0;
+                    int samples = 0;
+                    for (int y = h / 4; y < (h * 3) / 4; y += 8)
+                    {
+                        for (int x = w / 6; x < (w * 5) / 6; x += 8)
+                        {
+                            Color px = nightImg.GetPixel(x, y);
+                            double lum = 0.2126 * px.R + 0.7152 * px.G + 0.0722 * px.B;
+                            sumLum += lum;
+                            if (lum > maxLum) maxLum = lum;
+                            samples++;
+                        }
+                    }
+                    double meanLum = samples > 0 ? sumLum / samples : 0.0;
+                    string outPath = System.IO.Path.Combine(nightPreviewDir, "night_sion_floodlights.png");
+                    var err = nightImg.SavePng(outPath);
+                    GD.Print($"SMOKE INFO: Saved Cut 21a night floodlight preview {outPath} ({w}x{h}, meanLum={meanLum:F3}, maxLum={maxLum:F3}, err={err})");
+                    Check(maxLum > meanLum + 0.12 && maxLum > 0.22,
+                        $"Expected Old Town floodlight highlight luminance > ambient floor (mean={meanLum:F3}, max={maxLum:F3})");
+                }
+
+                _main.Camera.GlobalPosition = prevPos;
+                _main.Camera.GlobalBasis = prevBasis;
+                _main.Terrain.UpdateTileLod(prevPos);
+                _main.Hud.Visible = prevHud;
+                _main.SetProcess(prevProc);
+            }
 
             // 2. Shell Tower #0 head -> LampBlackout, then mast -> Collapsed, verify persistence and RepairArenaScars
             var tower = floodlights.Catalog.Towers[0];
