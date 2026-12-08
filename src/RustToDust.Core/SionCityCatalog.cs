@@ -199,7 +199,7 @@ namespace RustToDust.Core
 
         public UnpackedRcgaRenderTile GetOrBuildUnpackedRenderTile()
         {
-            var cached = _unpackedRender;
+            var cached = Volatile.Read(ref _unpackedRender);
             if (cached is not null)
             {
                 return cached;
@@ -270,8 +270,7 @@ namespace RustToDust.Core
             }
 
             var built = new UnpackedRcgaRenderTile(pos, norm, uv, col, idx, bVOff, bVCnt, bIOff, bICnt);
-            _unpackedRender = built;
-            return built;
+            return Interlocked.CompareExchange(ref _unpackedRender, built, null) ?? built;
         }
 
         public void CountActiveRenderIndices(

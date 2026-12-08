@@ -32,6 +32,7 @@
     <Compile Include="..\..\client\GroundCoverLayout.cs" Link="Client\GroundCoverLayout.cs" />
     <Compile Include="..\..\client\TerrainPbrCodec.cs" Link="Client\TerrainPbrCodec.cs" />
     <Compile Include="..\..\client\BuildingPbrCodec.cs" Link="Client\BuildingPbrCodec.cs" />
+    <Compile Include="..\..\client\SionAsyncTileStageQueue.cs" Link="Client\SionAsyncTileStageQueue.cs" />
   </ItemGroup>
 
   <ItemGroup>

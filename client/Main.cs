@@ -185,6 +185,7 @@ public partial class Main : Node3D
     public override void _Ready()
     {
         ClientAssets.EnsureAssetsRootRegistered();
+        GroundCoverAtlasLibrary.StartWarmInBackground(OS.HasFeature("editor"));
         GetViewport().UseTaa = true;
         string? gfxPath = ResolveGraphicsSettingsPath();
         _graphicsSettings = GraphicsSettings.Load(gfxPath);
@@ -503,6 +504,12 @@ public partial class Main : Node3D
             _showcaseTargetFrames = 20;
         }
 
+        // Smoke.tscn and --showcase/--ref-pose flush Sion tiles synchronously for deterministic captures;
+        // live play and RTD_PERF_FRAMES without --showcase exercise budgeted async streaming.
+        bool useSyncStreaming = IsAutomatedRun && (_perfTargetFrames == 0 || !string.IsNullOrEmpty(_showcaseShot));
+        _worldCity.SynchronousStreaming = useSyncStreaming;
+        _streets.SynchronousStreaming = useSyncStreaming;
+
         _hasWindowOverride = GetCliArg("--windowed", allowBareFlag: true) is not null
             || GetCliArg("--resolution", allowBareFlag: true) is not null
             || GetCliArg("-w", allowBareFlag: true) is not null;
@@ -586,6 +593,8 @@ public partial class Main : Node3D
         TerrainRenderer.PerfBakeTileCalls = 0;
         VehicleVisualInstance.PerfDamageHeatMs = 0;
         VehicleVisualInstance.PerfMaterialDupCount = 0;
+        // Join background botanical atlas warm before Frame 1 so GroundCoverCompositorEffect hits CPU cache.
+        GroundCoverAtlasLibrary.WaitWarmComplete();
     }
 
     private void SetupPerfCombatScenario(IClientArenaSession session)
@@ -1085,9 +1094,9 @@ public partial class Main : Node3D
         if (_mapKind == ArenaMapKind.Sion && state.SionMap is not null)
         {
             _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
-            _worldCity.Sync(state, _camera.GlobalPosition);
+            _worldCity.FlushPendingTilesSync(state, _camera.GlobalPosition);
             _fortressBreach.Sync(state, 0f);
-            _streets.Sync(state, _terrain, _camera.GlobalPosition);
+            _streets.FlushVisibleTilesSync(state, _terrain, _camera.GlobalPosition);
             _foliage.Sync(state, _camera.GlobalPosition);
             _props.Sync(state, _camera.GlobalPosition);
             _groundCover.Sync(_terrain, state.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
@@ -1758,9 +1767,18 @@ public partial class Main : Node3D
                 UpdateLobbyOrMenuOrbitCamera(_mapKind, state.Terrain);
             }
             _terrain.UpdateTileLod(_camera.GlobalPosition);
-            _worldCity.Sync(state, _camera.GlobalPosition);
-            _fortressBreach.Sync(state, 0f);
-            _streets.Sync(state, _terrain, _camera.GlobalPosition);
+            if (_showcaseConfigured)
+            {
+                _worldCity.FlushPendingTilesSync(state, _camera.GlobalPosition);
+                _fortressBreach.Sync(state, 0f);
+                _streets.FlushVisibleTilesSync(state, _terrain, _camera.GlobalPosition);
+            }
+            else
+            {
+                _worldCity.Sync(state, _camera.GlobalPosition);
+                _fortressBreach.Sync(state, 0f);
+                _streets.Sync(state, _terrain, _camera.GlobalPosition);
+            }
             _foliage.Sync(state, _camera.GlobalPosition);
             _props.Sync(state, _camera.GlobalPosition);
             _groundCover.Sync(_terrain, state.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
@@ -2669,12 +2687,6 @@ public partial class Main : Node3D
             long tt0 = Stopwatch.GetTimestamp();
             _terrain.UpdateTileLod(_camera.GlobalPosition);
             _terrain.Sync(_session.ViewState.Terrain, _session.ViewState.SionMap);
-            _precip.UpdateWeather(
-                _atmosphere.CurrentVisualWeather,
-                _camera.GlobalPosition,
-                -_camera.GlobalTransform.Basis.Z,
-                _session.ViewState.SionCity,
-                _atmosphere.NightFactor);
             long tt1 = Stopwatch.GetTimestamp();
             _arena.Sync(_session, _elapsedSeconds, (float)delta, alpha);
             DrainAndFanSimEvents((float)delta, alpha);
@@ -2758,12 +2770,6 @@ public partial class Main : Node3D
         else
         {
             _terrain.Sync(_session.ViewState.Terrain, _session.ViewState.SionMap);
-            _precip.UpdateWeather(
-                _atmosphere.CurrentVisualWeather,
-                _camera.GlobalPosition,
-                -_camera.GlobalTransform.Basis.Z,
-                _session.ViewState.SionCity,
-                _atmosphere.NightFactor);
             _arena.Sync(_session, _elapsedSeconds, (float)delta, alpha);
             DrainAndFanSimEvents((float)delta, alpha);
             if (_showcaseConfigured)
@@ -3010,13 +3016,21 @@ public partial class Main : Node3D
             foreach (double x in v) s += x;
             return s / v.Count;
         }
-        static double P95(List<double> v)
+        static double Percentile(List<double> v, double p)
         {
             if (v.Count == 0) return 0;
             var sorted = new List<double>(v);
             sorted.Sort();
-            int idx = Math.Clamp((int)Math.Ceiling(sorted.Count * 0.95) - 1, 0, sorted.Count - 1);
+            int idx = Math.Clamp((int)Math.Ceiling(sorted.Count * p) - 1, 0, sorted.Count - 1);
             return sorted[idx];
+        }
+        static double P95(List<double> v) => Percentile(v, 0.95);
+        static double P99(List<double> v) => Percentile(v, 0.99);
+        static double MaxVal(List<double> v)
+        {
+            double m = 0;
+            foreach (double x in v) if (x > m) m = x;
+            return m;
         }
         double totalMs = 0;
         foreach (double x in _perfFrameMs) totalMs += x;
@@ -3034,7 +3048,7 @@ public partial class Main : Node3D
 
         GD.Print("=== PERF BENCHMARK SUMMARY ===");
         GD.Print($"Frames={_perfFrameMs.Count} PhysicsTicks={_perfPhysicsTicks} AvgFPS={fps:F2} SteadyFPS(10..{_perfFrameMs.Count - 1})={steadyFps:F2} EngineFPS={Engine.GetFramesPerSecond():F1}");
-        GD.Print($"frameMs: avg={Avg(_perfFrameMs):F2} steadyAvg={steadyAvgMs:F2} p95={P95(_perfFrameMs):F2}");
+        GD.Print($"frameMs: avg={Avg(_perfFrameMs):F2} steadyAvg={steadyAvgMs:F2} p95={P95(_perfFrameMs):F2} p99={P99(_perfFrameMs):F2} max={MaxVal(_perfFrameMs):F2}");
         GD.Print($"physicsStepMs/frame: avg={Avg(_perfPhysicsStepMs):F2} p95={P95(_perfPhysicsStepMs):F2}");
         GD.Print($"terrainSyncMs/frame: avg={Avg(_perfTerrainSyncMs):F2} p95={P95(_perfTerrainSyncMs):F2} dirtyRebakesTotal={rebakeTotal} dirtyRebakesAvg={rebakeAvg:F2}");
         GD.Print($"arenaSyncMs/frame: avg={Avg(_perfArenaSyncMs):F2} p95={P95(_perfArenaSyncMs):F2}");
@@ -3082,7 +3096,7 @@ public partial class Main : Node3D
         }
         if (_mapKind == ArenaMapKind.Sion)
         {
-            GD.Print($"SionMap: terrainTiles={_terrain.BakedTileCount} gpuScarSlots={_terrain.ActiveGpuScarSlots} ({_terrain.DebugBatchSummary}) bldgTiles={_worldCity.BuildingTileCount} lod1={_worldCity.ActiveLod1TileCount} lod2={_worldCity.ActiveLod2TileCount} culled={_worldCity.CulledTileCount} cityRebuilds={_worldCity.TileRebuilds}");
+            GD.Print($"SionMap: terrainTiles={_terrain.BakedTileCount} gpuScarSlots={_terrain.ActiveGpuScarSlots} ({_terrain.DebugBatchSummary}) bldgTiles={_worldCity.BuildingTileCount} lod1={_worldCity.ActiveLod1TileCount} lod2={_worldCity.ActiveLod2TileCount} culled={_worldCity.CulledTileCount} cityRebuilds={_worldCity.TileRebuilds} cityUploads={_worldCity.StagedUploadCount} cityMaxUploadMs={_worldCity.MaxSingleUploadMs:F2} streetUploads={_streets.StagedUploadCount}");
         }
         foreach (var kv in _arena.AssetCache.Vehicles)
         {
