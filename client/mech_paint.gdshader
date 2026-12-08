@@ -152,6 +152,10 @@ void resolve_role_armor(int role, out vec3 col, out float met, out float rgh) {
 		col = vec3(0.023, 0.028, 0.039); met = 0.50; rgh = 0.38; // VexNineCollective (#2a2f38)
 	} else if (role == 14) {
 		col = vec3(0.013, 0.127, 0.138); met = 0.56; rgh = 0.36; // ThalassanForge (#1e6468)
+	} else if (role == 15) {
+		col = vec3(0.022, 0.068, 0.045); met = 0.30; rgh = 0.44; // SlowPatch Field Repair (#263b33)
+	} else if (role == 16) {
+		col = vec3(0.888, 0.823, 0.687); met = 0.24; rgh = 0.30; // InstantCoreKit Apex Nanokit (#f2ead8)
 	} else {
 		col = vec3(0.076, 0.095, 0.051); met = 0.28; rgh = 0.58; // Player (#4e5740)
 	}
@@ -179,6 +183,10 @@ void resolve_role_accent(int role, out vec3 col, out float met, out float rgh, o
 		col = vec3(0.258, 0.061, 0.658); met = 0.32; rgh = 0.36; emit_e = 0.15; // VexNineCollective violet (#8b46d4)
 	} else if (role == 14) {
 		col = vec3(0.578, 0.168, 0.039); met = 0.86; rgh = 0.30; // ThalassanForge copper-brass (#c87238)
+	} else if (role == 15) {
+		col = vec3(0.039, 0.680, 0.305); met = 0.24; rgh = 0.34; emit_e = 0.55; // SlowPatch emerald (#38d896)
+	} else if (role == 16) {
+		col = vec3(0.098, 1.000, 0.745); met = 0.35; rgh = 0.24; emit_e = 0.85; // InstantCoreKit aqua-mint (#58ffe0)
 	} else {
 		col = vec3(0.694, 0.150, 0.020); met = 0.18; rgh = 0.44; // Player (#d96c27)
 	}
@@ -195,6 +203,10 @@ void resolve_role_glow(int role, inout vec3 col) {
 		col = vec3(0.201, 0.888, 0.030); // VexNineCollective lime-optic (#7cf230)
 	} else if (role == 14) {
 		col = vec3(0.025, 0.479, 1.000); // ThalassanForge electric-blue (#2cb8ff)
+	} else if (role == 15) {
+		col = vec3(0.080, 0.820, 0.380); // SlowPatch emerald glow (#38d896)
+	} else if (role == 16) {
+		col = vec3(0.160, 1.000, 0.800); // InstantCoreKit bright cyan-mint glow (#58ffe0)
 	}
 }
 
@@ -229,7 +241,7 @@ void fragment() {
 		} else if (band == 4) {
 			resolve_role_accent(role, mat_base_col, mat_metal, mat_rough, mat_static_emit);
 		} else if (band == 5) {
-			if (role >= 10 && role <= 14) {
+			if (role >= 10 && role <= 16) {
 				resolve_role_glow(role, mat_base_col);
 			}
 			mat_metal = 0.15;

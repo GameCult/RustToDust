@@ -68,7 +68,8 @@ namespace RustToDust.Tests
                         }
                     }
 
-                    // 3. Step Wave 0 gear drop duration so Wave 0 gear pods touch down into GroundDrops; all 14 non-Jackal chassis exist
+                    // 3. Step Wave 0 gear drop duration so Wave 0 gear pods touch down into GroundDrops:
+                    //    only Light/Medium chassis (6) + Tier-0 modules (20) + SlowPatch (8), zero Heavy/Assault
                     int gearDropTicks = map == ArenaMapKind.Sion ? 1600 : 900;
                     for (int t = 0; t < gearDropTicks; t++)
                     {
@@ -78,13 +79,18 @@ namespace RustToDust.Tests
                         .Where(d => d.Chassis is not null)
                         .Select(d => d.Chassis!.Id)
                         .ToHashSet(StringComparer.OrdinalIgnoreCase);
-                    foreach (var spec in Catalog.AllChassis)
+                    string[] wave0Ids = { "hornet", "ferret", "kestrel", "mule", "raptor", "spectre" };
+                    string[] heavyIds = { "condor", "manticore", "ironclad", "breaker", "mammoth", "paladin", "bastion", "anvil" };
+                    foreach (string id in wave0Ids)
                     {
-                        if (!string.Equals(spec.Id, Catalog.Jackal.Id, StringComparison.OrdinalIgnoreCase))
-                        {
-                            Assert.Contains(spec.Id, droppedChassisIds);
-                        }
+                        Assert.Contains(id, droppedChassisIds);
                     }
+                    foreach (string id in heavyIds)
+                    {
+                        Assert.DoesNotContain(id, droppedChassisIds);
+                    }
+                    Assert.Equal(8, state.GroundDrops.Count(d => d.RepairKind == FieldRepairKind.SlowPatch));
+                    Assert.Equal(0, state.GroundDrops.Count(d => d.RepairKind == FieldRepairKind.InstantCoreKit));
 
                     if (map == ArenaMapKind.Sion)
                     {

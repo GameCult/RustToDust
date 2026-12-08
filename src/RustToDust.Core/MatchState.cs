@@ -180,15 +180,46 @@ namespace RustToDust.Core
         }
     }
 
+    public enum FieldRepairKind : byte
+    {
+        None = 0,
+        SlowPatch = 1,
+        InstantCoreKit = 2
+    }
+
+    public readonly record struct GearDropTarget(
+        float X,
+        float Z,
+        ChassisSpec? Chassis,
+        ModuleSpec? Module,
+        FieldRepairKind RepairKind = FieldRepairKind.None,
+        bool IsContested = false,
+        bool IsSalvagedWreck = false);
+
     public sealed class GroundDrop
     {
-        public GroundDrop(int id, float x, float z, ChassisSpec? chassis, ModuleSpec? module)
+        public GroundDrop(
+            int id,
+            float x,
+            float z,
+            ChassisSpec? chassis,
+            ModuleSpec? module,
+            FieldRepairKind repairKind = FieldRepairKind.None,
+            bool isContested = false,
+            bool isSalvagedWreck = false,
+            float? armorRatio = null)
         {
             Id = id;
             X = x;
             Z = z;
             Chassis = chassis;
             Module = module;
+            RepairKind = repairKind;
+            IsContested = isContested;
+            IsSalvagedWreck = isSalvagedWreck;
+            ArmorRatio = armorRatio.HasValue
+                ? Math.Clamp(armorRatio.Value, 0f, 1f)
+                : (isSalvagedWreck ? ChassisGrid.SalvagedWreckArmorRatio : 1.0f);
         }
 
         public int Id { get; }
@@ -196,6 +227,13 @@ namespace RustToDust.Core
         public float Z { get; }
         public ChassisSpec? Chassis { get; }
         public ModuleSpec? Module { get; }
+        public FieldRepairKind RepairKind { get; }
+        public bool IsContested { get; }
+        public bool IsSalvagedWreck { get; }
+        public float ArmorRatio { get; }
+        public byte QuantizedArmorRatioByte => (byte)Math.Clamp(MathF.Round(ArmorRatio * 255f), 0f, 255f);
+        public static float DequantizeArmorRatio(byte armorRatioByte) => armorRatioByte / 255f;
+        public bool HasPayload => Chassis is not null || Module is not null || RepairKind != FieldRepairKind.None;
         public bool PickedUp { get; set; }
     }
 
@@ -278,6 +316,13 @@ namespace RustToDust.Core
         public int SpectatorKills { get; set; }
         public float DamageDealt { get; set; }
         public int UpgradesCompleted { get; set; }
+        public float ActiveHoTRemainingSec { get; set; }
+        public float HoTSyncAccumulatorSec { get; set; }
+        public float HoTPendingCoreDelta { get; set; }
+        public float HoTPendingArmorDelta { get; set; }
+        public float HealingDone { get; set; }
+        public int RepairPickups { get; set; }
+        public int ContestedPickups { get; set; }
         public float? EliminatedAtTime { get; set; }
         public int EliminationOrder { get; set; }
         public float LastDownedAtTime { get; set; }
@@ -320,6 +365,10 @@ namespace RustToDust.Core
             BrakeCmd = false;
             OverheatWarned = false;
             MaxThermalRatio = 0f;
+            ActiveHoTRemainingSec = 0f;
+            HoTSyncAccumulatorSec = 0f;
+            HoTPendingCoreDelta = 0f;
+            HoTPendingArmorDelta = 0f;
             AllWeaponsOutOfArc = false;
             OutOfArcWeaponCount = 0;
             InArcWeaponCount = 0;
@@ -389,8 +438,25 @@ namespace RustToDust.Core
         private readonly GunfireRecord[] _gunfireRing = new GunfireRecord[MaxGunfireHistory];
         private int _gunfireWriteIndex;
         private int _gunfireCount;
+        public const float SlowPatchDurationSec = 10.0f;
+        public const float SlowPatchCoreFraction = 0.30f;
+        public const float SlowPatchArmorFraction = 0.40f;
+        public const float InstantCoreKitCoreFraction = 0.45f;
+        public const float InstantCoreKitArmorFraction = 0.60f;
+        public const float InstantCoreKitCooldownCelsius = 25.0f;
+
+        public static readonly ChassisSpec[] Wave0ChassisPool =
+        {
+            Catalog.Hornet,
+            Catalog.Ferret,
+            Catalog.Kestrel,
+            Catalog.Mule,
+            Catalog.Raptor,
+            Catalog.Spectre
+        };
+
         private readonly bool _pendingSkipInitialDrop;
-        private readonly List<(float X, float Z, ChassisSpec? Chassis, ModuleSpec? Module)> _pendingLootTargets;
+        private readonly List<GearDropTarget> _pendingLootTargets;
         private readonly List<(int ContenderId, float X, float Z, float Yaw)> _pendingContenderTargets;
 
         public MatchState(
@@ -411,7 +477,7 @@ namespace RustToDust.Core
             OrbitalDrop = new OrbitalDropSystem(this);
             _pendingContenderTargets = new List<(int ContenderId, float X, float Z, float Yaw)>(ContenderCount);
 
-            List<(float X, float Z, ChassisSpec? Chassis, ModuleSpec? Module)> lootTargets;
+            List<GearDropTarget> lootTargets;
             if (mapKind == ArenaMapKind.Sion)
             {
                 SionMap = SionMapLoader.Load();
@@ -499,9 +565,11 @@ namespace RustToDust.Core
                 for (int i = 0; i < lootTargets.Count; i++)
                 {
                     var t = lootTargets[i];
-                    if (t.Chassis is not null) SpawnChassisDrop(t.X, t.Z, t.Chassis);
-                    else if (t.Module is not null) SpawnModuleDrop(t.X, t.Z, t.Module);
+                    if (t.Chassis is not null) SpawnChassisDrop(t.X, t.Z, t.Chassis, t.IsContested, t.IsSalvagedWreck);
+                    else if (t.Module is not null) SpawnModuleDrop(t.X, t.Z, t.Module, t.IsContested);
+                    else if (t.RepairKind != FieldRepairKind.None) SpawnRepairDrop(t.X, t.Z, t.RepairKind, t.IsContested);
                 }
+                OrbitalDrop.MarkWave0CompletedImmediately();
                 Broadcast.EmitMatchStart(0f, mapKind);
             }
             else
@@ -541,9 +609,11 @@ namespace RustToDust.Core
                 for (int i = 0; i < _pendingLootTargets.Count; i++)
                 {
                     var t = _pendingLootTargets[i];
-                    if (t.Chassis is not null) SpawnChassisDrop(t.X, t.Z, t.Chassis);
-                    else if (t.Module is not null) SpawnModuleDrop(t.X, t.Z, t.Module);
+                    if (t.Chassis is not null) SpawnChassisDrop(t.X, t.Z, t.Chassis, t.IsContested, t.IsSalvagedWreck);
+                    else if (t.Module is not null) SpawnModuleDrop(t.X, t.Z, t.Module, t.IsContested);
+                    else if (t.RepairKind != FieldRepairKind.None) SpawnRepairDrop(t.X, t.Z, t.RepairKind, t.IsContested);
                 }
+                OrbitalDrop.MarkWave0CompletedImmediately();
             }
             else
             {
@@ -806,6 +876,7 @@ namespace RustToDust.Core
         public event Action<ContenderState>? LoadoutChanged;
         public event Action<GroundDrop>? DropSpawned;
         public event Action<int, int>? DropPickedUp;
+        public event Action<ContenderState, FieldRepairKind, float, float, float>? RepairApplied;
         public event Action<ContenderState>? ContenderPodTouchedDown;
         public event Action<ContenderState>? ContenderRespawned;
 
@@ -846,23 +917,66 @@ namespace RustToDust.Core
             return obs;
         }
 
-        public GroundDrop SpawnModuleDrop(float x, float z, ModuleSpec module)
+        public GroundDrop? FindDropById(int dropId)
         {
-            var drop = new GroundDrop(_nextDropId++, x, z, null, module);
+            for (int i = 0; i < GroundDrops.Count; i++)
+            {
+                if (GroundDrops[i].Id == dropId)
+                {
+                    return GroundDrops[i];
+                }
+            }
+            return null;
+        }
+
+        public static bool CanConsumeFieldRepair(ChassisGrid grid) =>
+            grid.CoreHp < grid.MaxCoreHp - 0.5f || grid.TotalArmorRatio() < 0.995f;
+
+        public GroundDrop SpawnModuleDrop(float x, float z, ModuleSpec module, bool isContested = false, bool isSalvagedWreck = false)
+        {
+            var drop = new GroundDrop(_nextDropId++, x, z, null, module, FieldRepairKind.None, isContested, isSalvagedWreck);
             GroundDrops.Add(drop);
             DropSpawned?.Invoke(drop);
             return drop;
         }
 
-        public GroundDrop SpawnChassisDrop(float x, float z, ChassisSpec chassis)
+        public GroundDrop SpawnChassisDrop(
+            float x,
+            float z,
+            ChassisSpec chassis,
+            bool isContested = false,
+            bool isSalvagedWreck = false,
+            float? armorRatio = null)
         {
-            var drop = new GroundDrop(_nextDropId++, x, z, chassis, null);
+            var drop = new GroundDrop(_nextDropId++, x, z, chassis, null, FieldRepairKind.None, isContested, isSalvagedWreck, armorRatio);
             GroundDrops.Add(drop);
             DropSpawned?.Invoke(drop);
             return drop;
         }
 
-        public GroundDrop ApplyReplicatedDropSpawned(int dropId, float x, float z, ChassisSpec? chassis, ModuleSpec? module)
+        public GroundDrop SpawnRepairDrop(float x, float z, FieldRepairKind repairKind, bool isContested = false)
+        {
+            if (repairKind == FieldRepairKind.None)
+            {
+                throw new ArgumentOutOfRangeException(nameof(repairKind), "Repair drop requires a valid FieldRepairKind.");
+            }
+
+            var drop = new GroundDrop(_nextDropId++, x, z, null, null, repairKind, isContested, isSalvagedWreck: false);
+            GroundDrops.Add(drop);
+            DropSpawned?.Invoke(drop);
+            return drop;
+        }
+
+        public GroundDrop ApplyReplicatedDropSpawned(
+            int dropId,
+            float x,
+            float z,
+            ChassisSpec? chassis,
+            ModuleSpec? module,
+            FieldRepairKind repairKind = FieldRepairKind.None,
+            bool isContested = false,
+            bool isSalvagedWreck = false,
+            float? armorRatio = null)
         {
             for (int i = 0; i < GroundDrops.Count; i++)
             {
@@ -872,7 +986,7 @@ namespace RustToDust.Core
                 }
             }
             if (dropId >= _nextDropId) _nextDropId = dropId + 1;
-            var drop = new GroundDrop(dropId, x, z, chassis, module);
+            var drop = new GroundDrop(dropId, x, z, chassis, module, repairKind, isContested, isSalvagedWreck, armorRatio);
             GroundDrops.Add(drop);
             return drop;
         }
@@ -992,7 +1106,7 @@ namespace RustToDust.Core
             return true;
         }
 
-        public GroundDrop? FindNearestInteractableDrop(int contenderId)
+        public GroundDrop? FindNearestInteractableDrop(int contenderId, bool includeBlockedRepair = false)
         {
             if (contenderId < 0 || contenderId >= Contenders.Count)
             {
@@ -1005,13 +1119,16 @@ namespace RustToDust.Core
                 return null;
             }
 
+            bool canConsumeRepair = CanConsumeFieldRepair(contender.Grid);
             GroundDrop? nearest = null;
             float bestDistSq = PickupRadius * PickupRadius;
+            GroundDrop? nearestBlockedRepair = null;
+            float bestBlockedDistSq = PickupRadius * PickupRadius;
 
             for (int i = 0; i < GroundDrops.Count; i++)
             {
                 var d = GroundDrops[i];
-                if (d.PickedUp || (d.Module is null && d.Chassis is null))
+                if (d.PickedUp || !d.HasPayload)
                 {
                     continue;
                 }
@@ -1019,6 +1136,16 @@ namespace RustToDust.Core
                 float dx = d.X - contender.X;
                 float dz = d.Z - contender.Z;
                 float d2 = dx * dx + dz * dz;
+                if (d.RepairKind != FieldRepairKind.None && !canConsumeRepair)
+                {
+                    if (includeBlockedRepair && d2 <= bestBlockedDistSq)
+                    {
+                        bestBlockedDistSq = d2;
+                        nearestBlockedRepair = d;
+                    }
+                    continue;
+                }
+
                 if (d2 <= bestDistSq)
                 {
                     bestDistSq = d2;
@@ -1026,7 +1153,7 @@ namespace RustToDust.Core
                 }
             }
 
-            return nearest;
+            return nearest ?? (includeBlockedRepair ? nearestBlockedRepair : null);
         }
 
         public bool TryInteractDropById(int contenderId, int dropId)
@@ -1066,6 +1193,10 @@ namespace RustToDust.Core
                 {
                     return ExecuteChassisDropSwap(contender, d);
                 }
+                if (d.RepairKind != FieldRepairKind.None)
+                {
+                    return ExecuteRepairDropPickup(contenderId, contender, d);
+                }
                 return false;
             }
 
@@ -1088,6 +1219,10 @@ namespace RustToDust.Core
             if (nearest.Chassis is not null)
             {
                 return ExecuteChassisDropSwap(contender, nearest);
+            }
+            if (nearest.RepairKind != FieldRepairKind.None)
+            {
+                return ExecuteRepairDropPickup(contenderId, contender, nearest);
             }
             return false;
         }
@@ -1181,12 +1316,16 @@ namespace RustToDust.Core
                 return false;
             }
 
-            if (!contender.Grid.TryQuickBoltOrCargo(drop.Module, out string? boltedHardpointId))
+            if (!contender.Grid.TryQuickBoltOrCargo(drop.Module, out string? boltedHardpointId, grantNewArmorDelta: !drop.IsSalvagedWreck))
             {
                 return false;
             }
 
             drop.PickedUp = true;
+            if (drop.IsContested)
+            {
+                contender.ContestedPickups++;
+            }
             DropPickedUp?.Invoke(drop.Id, contenderId);
             if (boltedHardpointId is not null)
             {
@@ -1206,14 +1345,20 @@ namespace RustToDust.Core
             }
 
             var oldChassis = contender.Grid.Spec;
-            var overflow = contender.Grid.SwapChassis(drop.Chassis);
+            float preSwapArmorRatio = contender.Grid.TotalArmorRatio();
+            var overflow = contender.Grid.SwapChassis(drop.Chassis, drop.ArmorRatio);
             drop.PickedUp = true;
+            if (drop.IsContested)
+            {
+                contender.ContestedPickups++;
+            }
             DropPickedUp?.Invoke(drop.Id, contender.Id);
 
-            SpawnChassisDrop(contender.X - 2.2f, contender.Z - 2.2f, oldChassis);
+            float discardedArmorRatio = MathF.Min(preSwapArmorRatio, ChassisGrid.SalvagedWreckArmorRatio);
+            SpawnChassisDrop(contender.X - 2.2f, contender.Z - 2.2f, oldChassis, isContested: false, isSalvagedWreck: true, armorRatio: discardedArmorRatio);
             for (int i = 0; i < overflow.Count; i++)
             {
-                SpawnModuleDrop(contender.X + 1.5f + i * 0.7f, contender.Z - 1.5f, overflow[i]);
+                SpawnModuleDrop(contender.X + 1.5f + i * 0.7f, contender.Z - 1.5f, overflow[i], isContested: false, isSalvagedWreck: true);
             }
 
             contender.TargetHoverAltAgl = contender.Grid.Spec.IsVtol ? 10.0f : 3.0f;
@@ -1230,10 +1375,115 @@ namespace RustToDust.Core
                 contender.UpgradesCompleted++;
             }
             contender.LoadoutVersion++;
+            contender.DamageVersion++;
             Broadcast.EmitChassisSwap(Time, contender.Id, contender.Grid.Spec.Name);
             ChassisSwapped?.Invoke(contender);
             LoadoutChanged?.Invoke(contender);
             return true;
+        }
+
+        private bool ExecuteRepairDropPickup(int contenderId, ContenderState contender, GroundDrop drop)
+        {
+            if (drop.RepairKind == FieldRepairKind.None || !CanConsumeFieldRepair(contender.Grid))
+            {
+                return false;
+            }
+
+            drop.PickedUp = true;
+            contender.RepairPickups++;
+            if (drop.IsContested)
+            {
+                contender.ContestedPickups++;
+            }
+            DropPickedUp?.Invoke(drop.Id, contenderId);
+            ApplyFieldRepair(contender, drop.RepairKind);
+            return true;
+        }
+
+        public void ApplyFieldRepair(ContenderState contender, FieldRepairKind kind)
+        {
+            if (!contender.IsGroundedActive || kind == FieldRepairKind.None)
+            {
+                return;
+            }
+
+            if (kind == FieldRepairKind.SlowPatch)
+            {
+                float flushedCore = contender.HoTPendingCoreDelta;
+                float flushedArmor = contender.HoTPendingArmorDelta;
+                contender.ActiveHoTRemainingSec = SlowPatchDurationSec;
+                contender.HoTSyncAccumulatorSec = 0f;
+                contender.HoTPendingCoreDelta = 0f;
+                contender.HoTPendingArmorDelta = 0f;
+                contender.DamageVersion++;
+                Broadcast.EmitFieldRepair(Time, contender.Id, FieldRepairKind.SlowPatch);
+                RepairApplied?.Invoke(contender, FieldRepairKind.SlowPatch, contender.ActiveHoTRemainingSec, flushedCore, flushedArmor);
+            }
+            else if (kind == FieldRepairKind.InstantCoreKit)
+            {
+                var (coreDelta, armorDelta) = contender.Grid.ApplyProportionalRepair(
+                    InstantCoreKitCoreFraction,
+                    InstantCoreKitArmorFraction,
+                    InstantCoreKitCooldownCelsius);
+                contender.HealingDone += coreDelta + armorDelta;
+                contender.DamageVersion++;
+                Broadcast.EmitFieldRepair(Time, contender.Id, FieldRepairKind.InstantCoreKit);
+                RepairApplied?.Invoke(contender, FieldRepairKind.InstantCoreKit, contender.ActiveHoTRemainingSec, coreDelta, armorDelta);
+            }
+        }
+
+        public void StepFieldRepairs(float dt)
+        {
+            if (dt <= 0f)
+            {
+                return;
+            }
+
+            const float coreRatePerSec = SlowPatchCoreFraction / SlowPatchDurationSec;
+            const float armorRatePerSec = SlowPatchArmorFraction / SlowPatchDurationSec;
+
+            for (int i = 0; i < Contenders.Count; i++)
+            {
+                var c = Contenders[i];
+                if (!c.IsGroundedActive)
+                {
+                    if (c.ActiveHoTRemainingSec > 0f && (!c.Alive || c.WaitingForRespawn))
+                    {
+                        c.ActiveHoTRemainingSec = 0f;
+                        c.HoTSyncAccumulatorSec = 0f;
+                        c.HoTPendingCoreDelta = 0f;
+                        c.HoTPendingArmorDelta = 0f;
+                    }
+                    continue;
+                }
+
+                if (c.ActiveHoTRemainingSec <= 0f)
+                {
+                    continue;
+                }
+
+                float stepSec = MathF.Min(dt, c.ActiveHoTRemainingSec);
+                c.ActiveHoTRemainingSec = MathF.Max(0f, c.ActiveHoTRemainingSec - dt);
+
+                var (coreDelta, armorDelta) = c.Grid.ApplyProportionalRepair(
+                    coreRatePerSec * stepSec,
+                    armorRatePerSec * stepSec);
+                c.HealingDone += coreDelta + armorDelta;
+                c.HoTSyncAccumulatorSec += stepSec;
+                c.HoTPendingCoreDelta += coreDelta;
+                c.HoTPendingArmorDelta += armorDelta;
+
+                if (c.HoTSyncAccumulatorSec >= 0.50f || c.ActiveHoTRemainingSec <= 0f)
+                {
+                    float emittedCore = c.HoTPendingCoreDelta;
+                    float emittedArmor = c.HoTPendingArmorDelta;
+                    c.HoTSyncAccumulatorSec = 0f;
+                    c.HoTPendingCoreDelta = 0f;
+                    c.HoTPendingArmorDelta = 0f;
+                    c.DamageVersion++;
+                    RepairApplied?.Invoke(c, FieldRepairKind.SlowPatch, c.ActiveHoTRemainingSec, emittedCore, emittedArmor);
+                }
+            }
         }
 
         private float MinDistSqToPlacedContenders(float x, float z)
@@ -1472,55 +1722,54 @@ namespace RustToDust.Core
             }
         }
 
-        private List<(float X, float Z, ChassisSpec? Chassis, ModuleSpec? Module)> BuildInitialLootTargetsDesert()
+        private ModuleSpec[] BuildWave0ModulePool() => new[]
         {
-            var targets = new List<(float X, float Z, ChassisSpec? Chassis, ModuleSpec? Module)>(40);
-            // 14 deterministic salvageable chassis wrecks covering all non-starter vehicles in the 15-vehicle roster
-            var chassisPool = new List<ChassisSpec>(Catalog.AllChassis.Count);
-            for (int i = 0; i < Catalog.AllChassis.Count; i++)
-            {
-                var c = Catalog.AllChassis[i];
-                if (!string.Equals(c.Id, Catalog.Jackal.Id, StringComparison.OrdinalIgnoreCase))
-                {
-                    chassisPool.Add(c);
-                }
-            }
+            Catalog.Autocannon, Catalog.Flak,
+            Catalog.PointDefenseFlak, Catalog.TurboCore,
+            Catalog.CopperRad, Catalog.WeldedPlate,
+            ProceduralWeaponGenerator.RollForWave(0, (ulong)Seed, 0).Module,
+            ProceduralWeaponGenerator.RollForWave(0, (ulong)Seed, 1).Module,
+            Catalog.Autocannon, Catalog.Flak,
+            Catalog.PointDefenseFlak, Catalog.DieselCore,
+            Catalog.CopperRad, Catalog.WeldedPlate,
+            ProceduralWeaponGenerator.RollForWave(0, (ulong)Seed, 2).Module,
+            ProceduralWeaponGenerator.RollForWave(0, (ulong)Seed, 3).Module,
+            Catalog.Mg762, Catalog.Mg762,
+            Catalog.DieselCore, Catalog.CopperRad
+        };
 
-            for (int i = 0; i < chassisPool.Count; i++)
+        private List<GearDropTarget> BuildInitialLootTargetsDesert()
+        {
+            var targets = new List<GearDropTarget>(34);
+            // 6 Light/Medium early-skirmish chassis (0 Heavy/Assault at t = 0)
+            for (int i = 0; i < Wave0ChassisPool.Length; i++)
             {
-                float angle = (i / (float)chassisPool.Count) * MathF.Tau + 0.35f;
-                float r = i >= chassisPool.Count - 3 ? (55f + (i % 3) * 18f) : (135f + (i % 4) * 85f);
+                float angle = (i / (float)Wave0ChassisPool.Length) * MathF.Tau + 0.35f;
+                float r = 115f + (i % 3) * 110f;
                 var (dx, dz) = FindClearDropPoint(MathF.Cos(angle) * r, MathF.Sin(angle) * r, 3.5f);
-                targets.Add((dx, dz, chassisPool[i], null));
+                targets.Add(new GearDropTarget(dx, dz, Wave0ChassisPool[i], null));
             }
 
-            // 26 ground salvage module drops spread across canyons, passes, and ruins (including 1x1 Wide-Arc PD + 10 deterministic procedural weapons!)
-            ModuleSpec[] salvagePool =
-            {
-                Catalog.Autocannon, Catalog.Flak, Catalog.PointDefenseFlak, Catalog.Recoilless,
-                Catalog.TurboCore, Catalog.CopperRad, Catalog.WeldedPlate, Catalog.Mg762,
-                Catalog.DieselCore, Catalog.PointDefenseFlak,
-                ProceduralWeaponGenerator.RollForWave(0, (ulong)Seed, 0).Module,
-                ProceduralWeaponGenerator.RollForWave(0, (ulong)Seed, 1).Module,
-                ProceduralWeaponGenerator.RollForWave(0, (ulong)Seed, 2).Module,
-                Catalog.TurboCore, Catalog.CopperRad, Catalog.WeldedPlate,
-                ProceduralWeaponGenerator.RollForWave(0, (ulong)Seed, 3).Module,
-                ProceduralWeaponGenerator.RollForWave(0, (ulong)Seed, 4).Module,
-                ProceduralWeaponGenerator.RollForWave(1, (ulong)Seed, 5).Module,
-                ProceduralWeaponGenerator.RollForWave(1, (ulong)Seed, 6).Module,
-                Catalog.TurboCore, Catalog.CopperRad, Catalog.WeldedPlate,
-                ProceduralWeaponGenerator.RollForWave(1, (ulong)Seed, 7).Module,
-                ProceduralWeaponGenerator.RollForWave(1, (ulong)Seed, 8).Module,
-                ProceduralWeaponGenerator.RollForWave(1, (ulong)Seed, 9).Module
-            };
-
+            // 20 Tier-0 modules & Scrap-Frontier Mk-I weapons (0 Recoilless, 0 Mk-II+, 0 Imperial)
+            ModuleSpec[] salvagePool = BuildWave0ModulePool();
             for (int i = 0; i < salvagePool.Length; i++)
             {
                 float angle = (i / (float)salvagePool.Length) * MathF.Tau + 0.19f;
-                float r = 75f + (i % 5) * 95f;
+                float r = 75f + (i % 5) * 85f;
                 var (mx, mz) = FindClearDropPoint(MathF.Cos(angle) * r, MathF.Sin(angle) * r, 2.5f);
-                targets.Add((mx, mz, null, salvagePool[i]));
+                targets.Add(new GearDropTarget(mx, mz, null, salvagePool[i]));
             }
+
+            // 8 Common Field Repair Patches (SlowPatch only — 0 InstantCoreKit at t = 0)
+            const int repairCount = 8;
+            for (int i = 0; i < repairCount; i++)
+            {
+                float angle = (i / (float)repairCount) * MathF.Tau + 0.62f;
+                float r = 95f + (i % 4) * 95f;
+                var (rx, rz) = FindClearDropPoint(MathF.Cos(angle) * r, MathF.Sin(angle) * r, 2.5f);
+                targets.Add(new GearDropTarget(rx, rz, null, null, FieldRepairKind.SlowPatch));
+            }
+
             return targets;
         }
 
@@ -2085,74 +2334,47 @@ namespace RustToDust.Core
             return true;
         }
 
-        private List<(float X, float Z, ChassisSpec? Chassis, ModuleSpec? Module)> BuildInitialLootTargetsSion()
+        private List<GearDropTarget> BuildInitialLootTargetsSion()
         {
-            var targets = new List<(float X, float Z, ChassisSpec? Chassis, ModuleSpec? Module)>(40);
-            var chassisPool = new List<ChassisSpec>(Catalog.AllChassis.Count);
-            for (int i = 0; i < Catalog.AllChassis.Count; i++)
-            {
-                var c = Catalog.AllChassis[i];
-                if (!string.Equals(c.Id, Catalog.Jackal.Id, StringComparison.OrdinalIgnoreCase))
-                {
-                    chassisPool.Add(c);
-                }
-            }
-
+            var targets = new List<GearDropTarget>(34);
             var p = Contenders[0];
             float pYaw = p.Yaw;
-            for (int i = 0; i < chassisPool.Count; i++)
+
+            // 6 Light/Medium early-skirmish chassis (2 near P0, 2 in 110-190m ring sector, 2 outer)
+            for (int i = 0; i < Wave0ChassisPool.Length; i++)
             {
-                float pad = MathF.Max(chassisPool[i].HalfWidth, chassisPool[i].HalfLength) + 3.5f;
+                var spec = Wave0ChassisPool[i];
+                float pad = MathF.Max(spec.HalfWidth, spec.HalfLength) + 3.5f;
                 float candX;
                 float candZ;
-                if (i >= chassisPool.Count - 3)
+                if (i < 2)
                 {
-                    int localIdx = i - (chassisPool.Count - 3);
-                    float localAng = pYaw + (localIdx - 1) * 0.65f;
-                    float localR = 32f + localIdx * 14f;
+                    float localAng = pYaw + (i == 0 ? -0.55f : 0.55f);
+                    float localR = 32f + i * 14f;
                     candX = p.X + MathF.Sin(localAng) * localR;
                     candZ = p.Z + MathF.Cos(localAng) * localR;
                 }
-                else if (i < 3)
+                else if (i < 4)
                 {
-                    // 3 chassis drops within 110-190m of ring sectors on Sion
-                    float angle = (i / 3f) * MathF.Tau + 0.4f;
-                    float r = 120f + i * 32f;
+                    float angle = ((i - 2) / 2f) * MathF.Tau + 0.45f;
+                    float r = 126f + (i - 2) * 38f;
                     candX = MathF.Cos(angle) * r;
                     candZ = MathF.Sin(angle) * r;
                 }
                 else
                 {
-                    int outerIdx = i - 3;
-                    int outerCount = chassisPool.Count - 6;
-                    float angle = (outerIdx / (float)Math.Max(1, outerCount)) * MathF.Tau + 0.35f;
-                    float r = 260f + (outerIdx % 4) * 185f;
+                    int outerIdx = i - 4;
+                    float angle = (outerIdx / 2f) * MathF.Tau + 1.05f;
+                    float r = 285f + outerIdx * 155f;
                     candX = MathF.Cos(angle) * r;
                     candZ = MathF.Sin(angle) * r;
                 }
                 (float dx, float dz) = FindClearSionPoint(candX, candZ, pad, minNy: 0.84f, maxSearchRadius: 240f);
-                targets.Add((dx, dz, chassisPool[i], null));
+                targets.Add(new GearDropTarget(dx, dz, spec, null));
             }
 
-            ModuleSpec[] salvagePool =
-            {
-                Catalog.Autocannon, Catalog.Flak, Catalog.PointDefenseFlak, Catalog.Recoilless,
-                Catalog.TurboCore, Catalog.CopperRad, Catalog.WeldedPlate, Catalog.Mg762,
-                Catalog.DieselCore, Catalog.PointDefenseFlak,
-                ProceduralWeaponGenerator.RollForWave(0, (ulong)Seed, 0).Module,
-                ProceduralWeaponGenerator.RollForWave(0, (ulong)Seed, 1).Module,
-                ProceduralWeaponGenerator.RollForWave(0, (ulong)Seed, 2).Module,
-                Catalog.TurboCore, Catalog.CopperRad, Catalog.WeldedPlate,
-                ProceduralWeaponGenerator.RollForWave(0, (ulong)Seed, 3).Module,
-                ProceduralWeaponGenerator.RollForWave(0, (ulong)Seed, 4).Module,
-                ProceduralWeaponGenerator.RollForWave(1, (ulong)Seed, 5).Module,
-                ProceduralWeaponGenerator.RollForWave(1, (ulong)Seed, 6).Module,
-                Catalog.TurboCore, Catalog.CopperRad, Catalog.WeldedPlate,
-                ProceduralWeaponGenerator.RollForWave(1, (ulong)Seed, 7).Module,
-                ProceduralWeaponGenerator.RollForWave(1, (ulong)Seed, 8).Module,
-                ProceduralWeaponGenerator.RollForWave(1, (ulong)Seed, 9).Module
-            };
-
+            // 20 Tier-0 modules (2 near P0, 4 in 110-190m ring sector, 14 outer)
+            ModuleSpec[] salvagePool = BuildWave0ModulePool();
             for (int i = 0; i < salvagePool.Length; i++)
             {
                 float candX;
@@ -2165,9 +2387,8 @@ namespace RustToDust.Core
                 }
                 else if (i < 6)
                 {
-                    // Reachable crates within 110-190m of ring sectors on Sion
                     float angle = ((i - 2) / 4f) * MathF.Tau + 0.25f;
-                    float r = 115f + (i - 2) * 22f;
+                    float r = 118f + (i - 2) * 20f;
                     candX = MathF.Cos(angle) * r;
                     candZ = MathF.Sin(angle) * r;
                 }
@@ -2176,13 +2397,39 @@ namespace RustToDust.Core
                     int outerIdx = i - 6;
                     int outerCount = salvagePool.Length - 6;
                     float angle = (outerIdx / (float)Math.Max(1, outerCount)) * MathF.Tau + 0.19f;
-                    float r = 240f + (outerIdx % 5) * 155f;
+                    float r = 260f + (outerIdx % 4) * 185f;
                     candX = MathF.Cos(angle) * r;
                     candZ = MathF.Sin(angle) * r;
                 }
                 (float mx, float mz) = FindClearSionPoint(candX, candZ, pad: 2.5f, minNy: 0.84f, maxSearchRadius: 220f);
-                targets.Add((mx, mz, null, salvagePool[i]));
+                targets.Add(new GearDropTarget(mx, mz, null, salvagePool[i]));
             }
+
+            // 8 Common Field Repair Patches (2 in 110-190m ring sector, 6 outer)
+            const int repairCount = 8;
+            for (int i = 0; i < repairCount; i++)
+            {
+                float candX;
+                float candZ;
+                if (i < 2)
+                {
+                    float angle = (i / 2f) * MathF.Tau + 1.05f;
+                    float r = 132f + i * 38f;
+                    candX = MathF.Cos(angle) * r;
+                    candZ = MathF.Sin(angle) * r;
+                }
+                else
+                {
+                    int outerIdx = i - 2;
+                    float angle = (outerIdx / (float)(repairCount - 2)) * MathF.Tau + 0.62f;
+                    float r = 270f + (outerIdx % 3) * 190f;
+                    candX = MathF.Cos(angle) * r;
+                    candZ = MathF.Sin(angle) * r;
+                }
+                (float rx, float rz) = FindClearSionPoint(candX, candZ, pad: 2.5f, minNy: 0.84f, maxSearchRadius: 220f);
+                targets.Add(new GearDropTarget(rx, rz, null, null, FieldRepairKind.SlowPatch));
+            }
+
             return targets;
         }
 

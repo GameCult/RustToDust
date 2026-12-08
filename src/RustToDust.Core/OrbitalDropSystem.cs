@@ -57,7 +57,9 @@ namespace RustToDust.Core
         int DropId,
         bool RespawnsClosed,
         int GearCount,
-        int RespawnCount);
+        int RespawnCount,
+        FieldRepairKind RepairKind = FieldRepairKind.None,
+        bool IsContested = false);
 
     public readonly record struct DropWaveState(
         int CurrentWaveIndex,
@@ -131,6 +133,9 @@ namespace RustToDust.Core
         public int ContenderId { get; set; } = -1;
         public ChassisSpec? Chassis { get; set; }
         public ModuleSpec? Module { get; set; }
+        public FieldRepairKind RepairKind { get; set; }
+        public bool IsContested { get; set; }
+        public bool IsSalvagedWreck { get; set; }
         public bool AllowFlatRoofLanding { get; set; }
 
         public float TargetX { get; set; }
@@ -600,9 +605,18 @@ namespace RustToDust.Core
 
         public long AllocatePodEventId() => _nextPodEventId++;
 
+        public void MarkWave0CompletedImmediately()
+        {
+            _wave0Started = true;
+            _currentWaveIndex = 0;
+            _nextWaveIndex = 1;
+            _respawnCutoffReached = false;
+            _activePods.Clear();
+        }
+
         public void BeginWave0(
             IReadOnlyList<(int ContenderId, float X, float Z, float Yaw)> contenderTargets,
-            IReadOnlyList<(float X, float Z, ChassisSpec? Chassis, ModuleSpec? Module)> gearTargets,
+            IReadOnlyList<GearDropTarget> gearTargets,
             DropSurfaceQuery? surfaceQuery = null)
         {
             _wave0Started = true;
@@ -634,7 +648,7 @@ namespace RustToDust.Core
             for (int i = 0; i < gearTargets.Count; i++)
             {
                 var g = gearTargets[i];
-                LaunchGearPod(waveIndex: 0, g.X, g.Z, g.Chassis, g.Module, surfaceQuery);
+                LaunchGearPod(waveIndex: 0, g.X, g.Z, g.Chassis, g.Module, surfaceQuery, g.RepairKind, g.IsContested, g.IsSalvagedWreck);
             }
 
             for (int i = 0; i < contenderTargets.Count; i++)
@@ -748,7 +762,10 @@ namespace RustToDust.Core
             float targetZ,
             ChassisSpec? chassis,
             ModuleSpec? module,
-            DropSurfaceQuery surfaceQuery)
+            DropSurfaceQuery surfaceQuery,
+            FieldRepairKind repairKind = FieldRepairKind.None,
+            bool isContested = false,
+            bool isSalvagedWreck = false)
         {
             var preset = OrbitalPodPreset.GetGear(_state.MapKind);
             float groundY = ResolveGroundSurfaceY(targetX, targetZ, preset.PodFootRadius, surfaceQuery);
@@ -765,6 +782,9 @@ namespace RustToDust.Core
                 ContenderId = -1,
                 Chassis = chassis,
                 Module = module,
+                RepairKind = repairKind,
+                IsContested = isContested,
+                IsSalvagedWreck = isSalvagedWreck,
                 AllowFlatRoofLanding = false,
                 TargetX = targetX,
                 TargetZ = targetZ,
@@ -799,7 +819,9 @@ namespace RustToDust.Core
                 dropId: 0,
                 _respawnCutoffReached,
                 gearCount: 0,
-                respawnCount: 0);
+                respawnCount: 0,
+                repairKind: repairKind,
+                isContested: isContested);
 
             return pod;
         }
@@ -1094,7 +1116,9 @@ namespace RustToDust.Core
                         dropId: 0,
                         _respawnCutoffReached,
                         gearCount: 0,
-                        respawnCount: 0);
+                        respawnCount: 0,
+                        repairKind: pod.RepairKind,
+                        isContested: pod.IsContested);
                 }
 
                 if (pod.PodKind == OrbitalPodKind.Contender &&
@@ -1212,17 +1236,35 @@ namespace RustToDust.Core
         {
             _currentWaveIndex = waveIndex;
             var gearSpecs = BuildEscalatingWaveGear(waveIndex, _state.Seed);
-            var gearTargets = new List<(float X, float Z, ChassisSpec? Chassis, ModuleSpec? Module)>(gearSpecs.Count);
-            float safeR = MathF.Max(65f, _state.Spectators.SafeRadius * 0.68f);
+            var gearTargets = new List<GearDropTarget>(gearSpecs.Count);
+            float ringRadius = MathF.Max(65f, _state.Spectators.SafeRadius);
+            (float minFrac, float maxFrac) = waveIndex switch
+            {
+                1 => (0.12f, 0.42f),
+                2 => (0.10f, 0.38f),
+                _ => (0.08f, 0.32f)
+            };
 
+            int repairCount = 0;
             for (int i = 0; i < gearSpecs.Count; i++)
             {
+                if (gearSpecs[i].RepairKind != FieldRepairKind.None)
+                {
+                    repairCount++;
+                }
                 float ang = (i / (float)Math.Max(1, gearSpecs.Count)) * MathF.Tau + waveIndex * 0.55f + (float)_state.Rng.NextDouble() * 0.25f;
-                float r = (0.20f + 0.65f * (float)_state.Rng.NextDouble()) * safeR;
+                float r = (minFrac + (maxFrac - minFrac) * (float)_state.Rng.NextDouble()) * ringRadius;
                 float rawX = MathF.Cos(ang) * r;
                 float rawZ = MathF.Sin(ang) * r;
                 var (cx, cz) = _state.FindClearDropPoint(rawX, rawZ, 3.5f);
-                gearTargets.Add((cx, cz, gearSpecs[i].Chassis, gearSpecs[i].Module));
+                gearTargets.Add(new GearDropTarget(
+                    cx,
+                    cz,
+                    gearSpecs[i].Chassis,
+                    gearSpecs[i].Module,
+                    gearSpecs[i].RepairKind,
+                    IsContested: true,
+                    IsSalvagedWreck: false));
             }
 
             bool allowRespawnsThisWave = waveIndex <= DropWaveConfig.MaxRespawnWave &&
@@ -1258,16 +1300,19 @@ namespace RustToDust.Core
                 dropId: 0,
                 respawnsClosed: respawnsClosed,
                 gearCount: gearTargets.Count,
-                respawnCount: respawnQueue.Count);
+                respawnCount: respawnQueue.Count,
+                repairKind: FieldRepairKind.None,
+                isContested: true);
 
-            _state.Broadcast.EmitDropWave(_state.Time, waveIndex, gearTargets.Count, respawnQueue.Count, respawnsClosed);
+            _state.Broadcast.EmitDropWave(_state.Time, waveIndex, gearTargets.Count, respawnQueue.Count, respawnsClosed, repairCount);
 
             for (int i = 0; i < gearTargets.Count; i++)
             {
                 var g = gearTargets[i];
-                LaunchGearPod(waveIndex, g.X, g.Z, g.Chassis, g.Module, surfaceQuery);
+                LaunchGearPod(waveIndex, g.X, g.Z, g.Chassis, g.Module, surfaceQuery, g.RepairKind, g.IsContested, g.IsSalvagedWreck);
             }
 
+            float safeR = MathF.Max(65f, _state.Spectators.SafeRadius * 0.68f);
             for (int i = 0; i < respawnQueue.Count; i++)
             {
                 var c = respawnQueue[i];
@@ -1282,39 +1327,48 @@ namespace RustToDust.Core
             }
         }
 
-        private static List<(ChassisSpec? Chassis, ModuleSpec? Module)> BuildEscalatingWaveGear(int waveIndex, int matchSeed)
+        public static List<(ChassisSpec? Chassis, ModuleSpec? Module, FieldRepairKind RepairKind)> BuildEscalatingWaveGear(int waveIndex, int matchSeed)
         {
-            var list = new List<(ChassisSpec?, ModuleSpec?)>(8);
+            var list = new List<(ChassisSpec?, ModuleSpec?, FieldRepairKind)>(10);
             ulong seed = (ulong)(uint)matchSeed;
             switch (waveIndex)
             {
                 case 1:
-                    list.Add((Catalog.Hornet, null));
-                    list.Add((Catalog.Condor, null));
-                    list.Add((null, ProceduralWeaponGenerator.RollForWave(1, seed, 10).Module));
-                    list.Add((null, ProceduralWeaponGenerator.RollForWave(1, seed, 11).Module));
-                    list.Add((null, Catalog.Flak));
-                    list.Add((null, Catalog.TurboCore));
-                    list.Add((null, Catalog.CopperRad));
-                    list.Add((null, Catalog.TouringPlasma));
+                    // Contested Wave 1 (85s): 3 Heavy/Cruiser hulls + 5 Mk-II/Recoilless/Imperial + 1 InstantCoreKit + 1 SlowPatch (10 pods)
+                    list.Add((Catalog.Condor, null, FieldRepairKind.None));
+                    list.Add((Catalog.Manticore, null, FieldRepairKind.None));
+                    list.Add((Catalog.Ironclad, null, FieldRepairKind.None));
+                    list.Add((null, ProceduralWeaponGenerator.RollForWave(1, seed, 10).Module, FieldRepairKind.None));
+                    list.Add((null, ProceduralWeaponGenerator.RollForWave(1, seed, 11).Module, FieldRepairKind.None));
+                    list.Add((null, Catalog.Recoilless, FieldRepairKind.None));
+                    list.Add((null, Catalog.TurboCore, FieldRepairKind.None));
+                    list.Add((null, Catalog.TouringPlasma, FieldRepairKind.None));
+                    list.Add((null, null, FieldRepairKind.InstantCoreKit));
+                    list.Add((null, null, FieldRepairKind.SlowPatch));
                     break;
                 case 2:
-                    list.Add((Catalog.Paladin, null));
-                    list.Add((Catalog.Manticore, null));
-                    list.Add((null, ProceduralWeaponGenerator.RollForWave(2, seed, 20).Module));
-                    list.Add((null, ProceduralWeaponGenerator.RollForWave(2, seed, 21).Module));
-                    list.Add((null, Catalog.ImperialAegisPd));
-                    list.Add((null, Catalog.NobleCore));
-                    list.Add((null, Catalog.GoldRadiator));
-                    list.Add((null, Catalog.GildedPlate));
+                    // Contested Wave 2 (165s): 3 Heavy Assault hulls + 5 Mk-III/Imperial + 2 InstantCoreKit (10 pods)
+                    list.Add((Catalog.Breaker, null, FieldRepairKind.None));
+                    list.Add((Catalog.Mammoth, null, FieldRepairKind.None));
+                    list.Add((Catalog.Paladin, null, FieldRepairKind.None));
+                    list.Add((null, ProceduralWeaponGenerator.RollForWave(2, seed, 20).Module, FieldRepairKind.None));
+                    list.Add((null, ProceduralWeaponGenerator.RollForWave(2, seed, 21).Module, FieldRepairKind.None));
+                    list.Add((null, Catalog.ImperialAegisPd, FieldRepairKind.None));
+                    list.Add((null, Catalog.GoldRadiator, FieldRepairKind.None));
+                    list.Add((null, Catalog.NobleCore, FieldRepairKind.None));
+                    list.Add((null, null, FieldRepairKind.InstantCoreKit));
+                    list.Add((null, null, FieldRepairKind.InstantCoreKit));
                     break;
                 default:
-                    list.Add((Catalog.Bastion, null));
-                    list.Add((Catalog.Kestrel, null));
-                    list.Add((null, ProceduralWeaponGenerator.RollForWave(3, seed, 30).Module));
-                    list.Add((null, ProceduralWeaponGenerator.RollForWave(3, seed, 31).Module));
-                    list.Add((null, Catalog.ImperialAegisPd));
-                    list.Add((null, Catalog.NobleCore));
+                    // Contested Wave 3 (245s): 2 Siege hulls + 4 Apex/Gilded + 2 InstantCoreKit (8 pods)
+                    list.Add((Catalog.Bastion, null, FieldRepairKind.None));
+                    list.Add((Catalog.Anvil, null, FieldRepairKind.None));
+                    list.Add((null, ProceduralWeaponGenerator.RollForWave(3, seed, 30).Module, FieldRepairKind.None));
+                    list.Add((null, ProceduralWeaponGenerator.RollForWave(3, seed, 31).Module, FieldRepairKind.None));
+                    list.Add((null, Catalog.GildedLance, FieldRepairKind.None));
+                    list.Add((null, Catalog.GildedPlate, FieldRepairKind.None));
+                    list.Add((null, null, FieldRepairKind.InstantCoreKit));
+                    list.Add((null, null, FieldRepairKind.InstantCoreKit));
                     break;
             }
             return list;
@@ -1445,8 +1499,10 @@ namespace RustToDust.Core
             else
             {
                 GroundDrop drop = pod.Chassis is not null
-                    ? _state.SpawnChassisDrop(pod.X, pod.Z, pod.Chassis)
-                    : _state.SpawnModuleDrop(pod.X, pod.Z, pod.Module!);
+                    ? _state.SpawnChassisDrop(pod.X, pod.Z, pod.Chassis, pod.IsContested, pod.IsSalvagedWreck)
+                    : pod.Module is not null
+                        ? _state.SpawnModuleDrop(pod.X, pod.Z, pod.Module, pod.IsContested)
+                        : _state.SpawnRepairDrop(pod.X, pod.Z, pod.RepairKind, pod.IsContested);
                 pod.GroundDropId = drop.Id;
             }
 
@@ -1468,7 +1524,9 @@ namespace RustToDust.Core
                     pod.GroundDropId,
                     _respawnCutoffReached,
                     gearCount: 0,
-                    respawnCount: 0);
+                    respawnCount: 0,
+                    repairKind: pod.RepairKind,
+                    isContested: pod.IsContested);
             }
         }
 
@@ -1575,7 +1633,9 @@ namespace RustToDust.Core
             int dropId,
             bool respawnsClosed,
             int gearCount,
-            int respawnCount)
+            int respawnCount,
+            FieldRepairKind repairKind = FieldRepairKind.None,
+            bool isContested = false)
         {
             var ev = new DropPodLifecycleEvent(
                 AllocatePodEventId(),
@@ -1592,7 +1652,9 @@ namespace RustToDust.Core
                 dropId,
                 respawnsClosed,
                 gearCount,
-                respawnCount);
+                respawnCount,
+                repairKind,
+                isContested);
             _state.PodEvents.Add(ev);
             if (_state.PodEvents.Count > 2048)
             {
@@ -1633,6 +1695,8 @@ namespace RustToDust.Core
                     ContenderId = dto.ContenderId,
                     Chassis = dto.ChassisId is not null && Catalog.ChassisById.TryGetValue(dto.ChassisId, out var cs) ? cs : null,
                     Module = Catalog.TryGetModule(dto.ModuleId, out var ms) ? ms : null,
+                    RepairKind = (FieldRepairKind)dto.RepairKind,
+                    IsContested = dto.IsContested,
                     AllowFlatRoofLanding = allowFlatRoof,
                     TargetX = dto.X,
                     TargetZ = dto.Z,
@@ -1714,6 +1778,8 @@ namespace RustToDust.Core
                             ContenderId = ev.ContenderId,
                             Chassis = ev.ChassisId is not null && Catalog.ChassisById.TryGetValue(ev.ChassisId, out var cs) ? cs : null,
                             Module = Catalog.TryGetModule(ev.ModuleId, out var ms) ? ms : null,
+                            RepairKind = (FieldRepairKind)ev.RepairKind,
+                            IsContested = ev.IsContested,
                             AllowFlatRoofLanding = allowFlatRoof,
                             TargetX = ev.X,
                             TargetZ = ev.Z,
@@ -1831,7 +1897,9 @@ namespace RustToDust.Core
                 ev.DropId,
                 ev.RespawnsClosed,
                 ev.GearCount,
-                ev.RespawnCount));
+                ev.RespawnCount,
+                (FieldRepairKind)ev.RepairKind,
+                ev.IsContested));
             if (_state.PodEvents.Count > 2048)
             {
                 _state.PodEvents.RemoveRange(0, _state.PodEvents.Count - 2048);

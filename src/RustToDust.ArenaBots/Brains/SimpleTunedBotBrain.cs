@@ -160,6 +160,8 @@ namespace RustToDust.ArenaBots.Brains
                     ? (obs.Match.MapKind == ArenaMapKind.Sion ? 330f : 270f)
                     : 145f;
                 int currentScore = Catalog.GetChassisUpgradeScore(obs.Self.Chassis);
+                float selfHpRatio = obs.Self.MaxCoreHp > 0f ? Math.Clamp(obs.Self.CoreHp / obs.Self.MaxCoreHp, 0f, 1f) : 1f;
+                float selfDurability = 0.60f * selfHpRatio + 0.40f * obs.Self.TotalArmorRatio;
                 float bestDropScore = float.PositiveInfinity;
                 float bestDropDistSq = float.PositiveInfinity;
                 BotVisibleDrop? bestDrop = null;
@@ -179,12 +181,25 @@ namespace RustToDust.ArenaBots.Brains
                     {
                         continue;
                     }
+                    if (drop.RepairKind != FieldRepairKind.None)
+                    {
+                        if (selfDurability >= 0.92f)
+                        {
+                            continue;
+                        }
+                        if (drop.RepairKind == FieldRepairKind.SlowPatch &&
+                            obs.Self.ActiveHoTRemainingSec > 2.5f &&
+                            selfDurability >= 0.65f)
+                        {
+                            continue;
+                        }
+                    }
                     if (obs.Match.MapKind == ArenaMapKind.Sion)
                     {
                         float dropCenterDx = drop.X - obs.Match.SafeRingCenterX;
                         float dropCenterDz = drop.Z - obs.Match.SafeRingCenterZ;
                         float dropCenterR2 = dropCenterDx * dropCenterDx + dropCenterDz * dropCenterDz;
-                        if (distFromRingCenter > 280f && dropCenterR2 > (distFromRingCenter + 20f) * (distFromRingCenter + 20f))
+                        if (!drop.IsContested && distFromRingCenter > 280f && dropCenterR2 > (distFromRingCenter + 20f) * (distFromRingCenter + 20f))
                         {
                             continue;
                         }
@@ -203,13 +218,22 @@ namespace RustToDust.ArenaBots.Brains
                     float ddx = drop.X - selfX;
                     float ddz = drop.Z - selfZ;
                     float d2 = ddx * ddx + ddz * ddz;
-                    if (d2 > scavengeRadius * scavengeRadius)
+                    bool contestedOverride = drop.IsContested && selfDurability >= 0.65f;
+                    if (!contestedOverride && d2 > scavengeRadius * scavengeRadius)
                     {
                         continue;
                     }
 
                     float dist = MathF.Sqrt(d2);
-                    float weight = drop.Chassis is not null ? 0.40f : 0.72f;
+                    float weight = drop.RepairKind == FieldRepairKind.InstantCoreKit
+                        ? 0.38f
+                        : drop.RepairKind == FieldRepairKind.SlowPatch
+                            ? 0.62f
+                            : (drop.Chassis is not null ? 0.40f : 0.72f);
+                    if (drop.IsContested)
+                    {
+                        weight *= 0.80f;
+                    }
                     float score = dist * weight;
                     if (score < bestDropScore)
                     {
@@ -223,6 +247,7 @@ namespace RustToDust.ArenaBots.Brains
                 {
                     var dropVal = bestDrop.Value;
                     bool shouldPursue = !bestContender.HasValue ||
+                                        (dropVal.RepairKind != FieldRepairKind.None && selfDurability < 0.72f && (bestDropDistSq < 65f * 65f || targetDist > 45f)) ||
                                         (needsGear && targetDist > 55f) ||
                                         targetDist > 95f;
                     if (shouldPursue)
@@ -1176,9 +1201,15 @@ namespace RustToDust.ArenaBots.Brains
                 float bestScore = float.PositiveInfinity;
                 float footRadius = OrbitalPodPreset.GetContender(obs.Match.MapKind).PodFootRadius;
                 float dropRange = obs.Self.SquadSize > 1 ? 85f : 220f;
+                bool fullDurability = (obs.Self.MaxCoreHp <= 0f || obs.Self.CoreHp >= obs.Self.MaxCoreHp - 0.5f)
+                    && obs.Self.TotalArmorRatio >= 0.995f;
                 for (int i = 0; i < obs.VisibleDrops.Length; i++)
                 {
                     ref readonly var d = ref obs.VisibleDrops[i];
+                    if (d.RepairKind != FieldRepairKind.None && fullDurability)
+                    {
+                        continue;
+                    }
                     if (!obs.Self.AllowFlatRoofLanding && obs.World.IsPointBlocked(d.X, d.Z, footRadius))
                     {
                         continue;

@@ -23,7 +23,9 @@ namespace RustToDust.ArenaBots.Brains.Goap
         InZoneControl = 1u << 9,
         EnemyNeutralized = 1u << 10,
         OrdnanceSafe = 1u << 11,
-        HasFiringLos = 1u << 12
+        HasFiringLos = 1u << 12,
+        HasRepairDropVisible = 1u << 13,
+        HullRepaired = 1u << 14
     }
 
     public enum GoapActionKind : byte
@@ -38,7 +40,8 @@ namespace RustToDust.ArenaBots.Brains.Goap
         SearchContact,
         HoldZone,
         EvadeOrdnance,
-        PeekForLos
+        PeekForLos,
+        AcquireRepair
     }
 
     public readonly record struct GoapOperator(
@@ -378,7 +381,14 @@ namespace RustToDust.ArenaBots.Brains.Goap
                 out float chassisDist,
                 out BotVisibleDrop? bestModuleDrop,
                 out _,
-                out float moduleDist);
+                out float moduleDist,
+                out BotVisibleDrop? bestRepairDrop,
+                out _,
+                out float repairDist);
+
+            float selfHpRatio = obs.Self.MaxCoreHp > 0f ? Math.Clamp(obs.Self.CoreHp / obs.Self.MaxCoreHp, 0f, 1f) : 1f;
+            float selfDurability = 0.60f * selfHpRatio + 0.40f * obs.Self.TotalArmorRatio;
+            bool hasContestedChassis = bestChassisDrop.HasValue && bestChassisDrop.Value.IsContested;
 
             bool hasContact = BotTacticalQueries.FindBestContact(in obs, out float contactX, out float contactZ, out _);
 
@@ -426,10 +436,14 @@ namespace RustToDust.ArenaBots.Brains.Goap
                 flankCos,
                 bestChassisDrop.HasValue && _nav.ScavengeCooldown <= 0f,
                 bestModuleDrop.HasValue && _nav.ScavengeCooldown <= 0f,
+                bestRepairDrop.HasValue && _nav.ScavengeCooldown <= 0f,
+                selfDurability,
+                hasContestedChassis,
                 hasContact);
 
             bool needsUrgentGear = string.Equals(obs.Self.Chassis.Id, "jackal", StringComparison.OrdinalIgnoreCase) ||
-                                   BotLoadoutHelpers.CountOperationalWeapons(obs.Mounted) < 2;
+                                   BotLoadoutHelpers.CountOperationalWeapons(obs.Mounted) < 2 ||
+                                   (hasContestedChassis && selfDurability >= 0.65f);
             bool hasCloseThreat = targetRes.HasTarget && targetRes.Distance < 75f;
 
             // 2. Replan via A* when interval expires, plan exhausted, or critical fact flipped
@@ -440,10 +454,12 @@ namespace RustToDust.ArenaBots.Brains.Goap
                                   GoapFact.ThermalReady |
                                   GoapFact.HasVisibleEnemy |
                                   GoapFact.HasFiringLos |
-                                  GoapFact.HasUpgradeChassis)) != 0;
+                                  GoapFact.HasUpgradeChassis |
+                                  GoapFact.HasRepairDropVisible |
+                                  GoapFact.HullRepaired)) != 0;
             if (_replanTimer <= 0f || _planStepIndex >= _planLength || criticalFlip)
             {
-                Replan(worldState, needsUrgentGear, hasCloseThreat);
+                Replan(worldState, needsUrgentGear, hasCloseThreat, selfDurability, repairDist);
                 _replanTimer = _config.ReplanIntervalSec;
                 _lastWorldState = worldState;
             }
@@ -531,6 +547,19 @@ namespace RustToDust.ArenaBots.Brains.Goap
                     }
                     break;
 
+                case GoapActionKind.AcquireRepair when bestRepairDrop.HasValue:
+                    goalX = bestRepairDrop.Value.X;
+                    goalZ = bestRepairDrop.Value.Z;
+                    chasedDropId = bestRepairDrop.Value.DropId;
+                    slowApproach = true;
+                    if (repairDist <= 7.0f)
+                    {
+                        interactPickup = true;
+                        preferredSwapDropId = bestRepairDrop.Value.DropId;
+                        _nav.SetScavengeCooldown(1.2f);
+                    }
+                    break;
+
                 case GoapActionKind.PeekForLos when targetRes.HasTarget:
                     if (_hasCachedCover && _cachedCoverMode == 2)
                     {
@@ -577,7 +606,13 @@ namespace RustToDust.ArenaBots.Brains.Goap
 
             if (!interactPickup && _nav.ScavengeCooldown <= 0f)
             {
-                if (bestChassisDrop.HasValue && chassisDist <= 6.8f)
+                if (bestRepairDrop.HasValue && repairDist <= 6.8f)
+                {
+                    interactPickup = true;
+                    preferredSwapDropId = bestRepairDrop.Value.DropId;
+                    _nav.SetScavengeCooldown(1.2f);
+                }
+                else if (bestChassisDrop.HasValue && chassisDist <= 6.8f)
                 {
                     interactPickup = true;
                     preferredSwapDropId = bestChassisDrop.Value.DropId;
@@ -701,6 +736,9 @@ namespace RustToDust.ArenaBots.Brains.Goap
             float flankCos,
             bool hasChassisDrop,
             bool hasModuleDrop,
+            bool hasRepairDrop,
+            float selfDurability,
+            bool hasContestedChassis,
             bool hasContact)
         {
             GoapFact facts = GoapFact.None;
@@ -717,7 +755,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
             {
                 facts |= GoapFact.ThermalReady;
             }
-            if (Catalog.GetChassisUpgradeScore(obs.Self.Chassis) >= _config.MinUpgradeChassisScore)
+            if (Catalog.GetChassisUpgradeScore(obs.Self.Chassis) >= _config.MinUpgradeChassisScore && !hasContestedChassis)
             {
                 facts |= GoapFact.HasUpgradeChassis;
             }
@@ -732,6 +770,14 @@ namespace RustToDust.ArenaBots.Brains.Goap
             if (hasModuleDrop)
             {
                 facts |= GoapFact.HasModuleDropVisible;
+            }
+            if (hasRepairDrop)
+            {
+                facts |= GoapFact.HasRepairDropVisible;
+            }
+            if (selfDurability >= 0.85f)
+            {
+                facts |= GoapFact.HullRepaired;
             }
             if (hasVisibleEnemy)
             {
@@ -764,9 +810,9 @@ namespace RustToDust.ArenaBots.Brains.Goap
             return facts;
         }
 
-        private void Replan(GoapFact worldState, bool needsUrgentGear, bool hasCloseThreat)
+        private void Replan(GoapFact worldState, bool needsUrgentGear, bool hasCloseThreat, float selfDurability, float repairDist)
         {
-            Span<GoapOperator> ops = stackalloc GoapOperator[10];
+            Span<GoapOperator> ops = stackalloc GoapOperator[12];
             int opCount = 0;
 
             if ((worldState & GoapFact.InsideSafeRing) == 0)
@@ -822,6 +868,19 @@ namespace RustToDust.ArenaBots.Brains.Goap
                     AddFacts: GoapFact.HasTargetWeapons,
                     RemoveFacts: GoapFact.None,
                     Cost: _config.ActionCostScavenge * 1.15f);
+            }
+
+            if ((worldState & GoapFact.HasRepairDropVisible) != 0 && (worldState & GoapFact.HullRepaired) == 0)
+            {
+                float missing = Math.Clamp(1f - selfDurability, 0.06f, 1f);
+                float repairCost = Math.Clamp(_config.ActionCostScavenge * (1.25f - missing), 0.25f, 1.8f);
+                ops[opCount++] = new GoapOperator(
+                    GoapActionKind.AcquireRepair,
+                    RequiredTrue: GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.HasRepairDropVisible,
+                    RequiredFalse: GoapFact.HullRepaired,
+                    AddFacts: GoapFact.HullRepaired,
+                    RemoveFacts: GoapFact.None,
+                    Cost: repairCost);
             }
 
             if ((worldState & GoapFact.HasFiringLos) == 0)
@@ -881,7 +940,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
                     Cost: _config.ActionCostAssault * 1.4f);
             }
 
-            GoapFact goal = SelectGoal(worldState, needsUrgentGear, hasCloseThreat);
+            GoapFact goal = SelectGoal(worldState, needsUrgentGear, hasCloseThreat, selfDurability, repairDist);
             _planLength = GoapPlanner.Plan(worldState, goal, ops.Slice(0, opCount), _config.PlanHorizon, _plan);
             _planStepIndex = 0;
 
@@ -894,7 +953,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
             }
         }
 
-        private GoapFact SelectGoal(GoapFact worldState, bool needsUrgentGear, bool hasCloseThreat)
+        private GoapFact SelectGoal(GoapFact worldState, bool needsUrgentGear, bool hasCloseThreat, float selfDurability, float repairDist)
         {
             if ((worldState & GoapFact.InsideSafeRing) == 0)
             {
@@ -903,6 +962,13 @@ namespace RustToDust.ArenaBots.Brains.Goap
             if ((worldState & GoapFact.OrdnanceSafe) == 0)
             {
                 return GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe;
+            }
+
+            if ((worldState & GoapFact.HullRepaired) == 0 &&
+                (worldState & GoapFact.HasRepairDropVisible) != 0 &&
+                (selfDurability < 0.72f || !hasCloseThreat || repairDist < 65f))
+            {
+                return GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.HullRepaired;
             }
 
             if (string.Equals(_config.StrategyId, BotStrategyId.SalvageScavenger, StringComparison.Ordinal) ||
@@ -954,6 +1020,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
             GoapActionKind.VentInCover => (facts & GoapFact.ThermalReady) != 0,
             GoapActionKind.AcquireChassis => (facts & GoapFact.HasUpgradeChassis) != 0 || (facts & GoapFact.HasChassisDropVisible) == 0,
             GoapActionKind.AcquireModule => (facts & GoapFact.HasTargetWeapons) != 0 || (facts & GoapFact.HasModuleDropVisible) == 0,
+            GoapActionKind.AcquireRepair => (facts & GoapFact.HullRepaired) != 0 || (facts & GoapFact.HasRepairDropVisible) == 0,
             GoapActionKind.PeekForLos => (facts & GoapFact.HasFiringLos) != 0 || (facts & GoapFact.HasVisibleEnemy) == 0,
             GoapActionKind.FlankTarget => (facts & GoapFact.HasFlankPosition) != 0 || (facts & GoapFact.HasVisibleEnemy) == 0,
             GoapActionKind.SearchContact => (facts & GoapFact.HasVisibleEnemy) != 0 || (facts & GoapFact.HasContactLead) == 0,

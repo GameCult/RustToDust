@@ -89,6 +89,7 @@ namespace RustToDust.Ymir
             State.ContenderRespawned += OnContenderLoadoutChanged;
             State.DropSpawned += OnDropSpawned;
             State.DropPickedUp += OnDropPickedUp;
+            State.RepairApplied += OnContenderRepairApplied;
             State.ContenderPodTouchedDown += OnContenderPodTouchedDown;
             State.Broadcast.LineEmitted += OnBroadcastLineEmitted;
 
@@ -381,17 +382,44 @@ namespace RustToDust.Ymir
                 X = drop.X,
                 Z = drop.Z,
                 ChassisId = drop.Chassis?.Id,
-                ModuleId = drop.Module?.Id
+                ModuleId = drop.Module?.Id,
+                RepairKind = (byte)drop.RepairKind,
+                IsContested = drop.IsContested,
+                IsSalvagedWreck = drop.IsSalvagedWreck,
+                ArmorRatioByte = drop.QuantizedArmorRatioByte
             });
         }
 
         private void OnDropPickedUp(int dropId, int contenderId)
         {
             if (!RecordStepEvents) return;
+            var drop = State.FindDropById(dropId);
             _stepEvents.Add(new DropPickedUpEvent
             {
                 DropId = dropId,
-                ContenderId = contenderId
+                ContenderId = contenderId,
+                RepairKind = (byte)(drop?.RepairKind ?? FieldRepairKind.None),
+                IsContested = drop?.IsContested ?? false
+            });
+        }
+
+        private void OnContenderRepairApplied(
+            ContenderState c,
+            FieldRepairKind kind,
+            float hotRemainingSec,
+            float coreDelta,
+            float armorDelta)
+        {
+            if (!RecordStepEvents) return;
+            _stepEvents.Add(new ContenderRepairEvent
+            {
+                ContenderId = c.Id,
+                RepairKind = (byte)kind,
+                NewCoreHp = c.Grid.CoreHp,
+                ArmorBytes = c.Grid.QuantizeArmorBytes(),
+                HoTRemainingSec = hotRemainingSec,
+                CoreDelta = coreDelta,
+                ArmorDelta = armorDelta
             });
         }
 
@@ -931,6 +959,7 @@ namespace RustToDust.Ymir
                 UpdateObserverDetectionMemories(advanceAge: true);
                 _detectionMemoriesDirty = false;
                 StepTargetLocks(FixedDt);
+                State.StepFieldRepairs(FixedDt);
                 StepThermalAndCooldowns();
                 ProcessWeapons();
                 UpdateIncomingMissileWarnings();
@@ -960,6 +989,7 @@ namespace RustToDust.Ymir
             _detectionMemoriesDirty = false;
             StepTargetLocks(FixedDt);
             long t6 = Stopwatch.GetTimestamp();
+            State.StepFieldRepairs(FixedDt);
             StepThermalAndCooldowns();
             ProcessWeapons();
             UpdateIncomingMissileWarnings();
@@ -1204,7 +1234,9 @@ namespace RustToDust.Ymir
                     DropId = ev.DropId,
                     RespawnsClosed = ev.RespawnsClosed,
                     GearCount = ev.GearCount,
-                    RespawnCount = ev.RespawnCount
+                    RespawnCount = ev.RespawnCount,
+                    RepairKind = (byte)ev.RepairKind,
+                    IsContested = ev.IsContested
                 });
             }
         }
@@ -3052,7 +3084,8 @@ namespace RustToDust.Ymir
                 PodLastAgl: selfPod?.LastAgl ?? 0f,
                 PodTargetX: selfPod?.TargetX ?? self.X,
                 PodTargetZ: selfPod?.TargetZ ?? self.Z,
-                AllowFlatRoofLanding: selfPod?.AllowFlatRoofLanding ?? false);
+                AllowFlatRoofLanding: selfPod?.AllowFlatRoofLanding ?? false,
+                ActiveHoTRemainingSec: self.ActiveHoTRemainingSec);
 
             int mountedCount = 0;
             for (int m = 0; m < self.Grid.Mounted.Count && mountedCount < _obsMountedScratch.Length; m++)
@@ -3218,6 +3251,7 @@ namespace RustToDust.Ymir
             int visDropCount = 0;
             float maxDropRange = self.IsInDropPod ? 260f : 345f;
             float maxDropRangeSq = maxDropRange * maxDropRange;
+            const float contestedDropRangeSq = 1800f * 1800f;
             float selfEyeY = MatchRules.GetObserverEyeY(self.Y, self.Grid.Spec);
             var drops = State.GroundDrops;
             if (drops.Count > _obsDropsScratch.Length)
@@ -3227,20 +3261,33 @@ namespace RustToDust.Ymir
             for (int d = 0; d < drops.Count; d++)
             {
                 var drop = drops[d];
-                if (drop.PickedUp || (drop.Chassis is null && drop.Module is null))
+                if (drop.PickedUp || !drop.HasPayload)
                 {
                     continue;
                 }
                 float dx = drop.X - self.X;
                 float dz = drop.Z - self.Z;
-                if (dx * dx + dz * dz > maxDropRangeSq)
+                float d2 = dx * dx + dz * dz;
+                float groundY;
+                if (drop.IsContested)
                 {
-                    continue;
+                    if (d2 > contestedDropRangeSq)
+                    {
+                        continue;
+                    }
+                    groundY = State.Terrain.SampleHeight(drop.X, drop.Z);
                 }
-                float groundY = State.Terrain.SampleHeight(drop.X, drop.Z);
-                if (!HasLineOfSight(self.X, selfEyeY + 0.5f, self.Z, drop.X, groundY + 1.25f, drop.Z))
+                else
                 {
-                    continue;
+                    if (d2 > maxDropRangeSq)
+                    {
+                        continue;
+                    }
+                    groundY = State.Terrain.SampleHeight(drop.X, drop.Z);
+                    if (!HasLineOfSight(self.X, selfEyeY + 0.5f, self.Z, drop.X, groundY + 1.25f, drop.Z))
+                    {
+                        continue;
+                    }
                 }
                 int upgradeScore = drop.Chassis is not null ? Catalog.GetChassisUpgradeScore(drop.Chassis) : 0;
                 _obsDropsScratch[visDropCount++] = new BotVisibleDrop(
@@ -3250,7 +3297,9 @@ namespace RustToDust.Ymir
                     Z: drop.Z,
                     Chassis: drop.Chassis,
                     Module: drop.Module,
-                    ChassisUpgradeScore: upgradeScore);
+                    ChassisUpgradeScore: upgradeScore,
+                    RepairKind: drop.RepairKind,
+                    IsContested: drop.IsContested);
             }
 
             int visOrdCount = 0;
@@ -3309,7 +3358,14 @@ namespace RustToDust.Ymir
                     float pdx = pod.X - self.X;
                     float pdy = pod.Y - self.Y;
                     float pdz = pod.Z - self.Z;
-                    if (pdx * pdx + pdy * pdy + pdz * pdz > maxPodSensorSq ||
+                    if (pod.IsContested)
+                    {
+                        if (pdx * pdx + pdz * pdz > contestedDropRangeSq)
+                        {
+                            continue;
+                        }
+                    }
+                    else if (pdx * pdx + pdy * pdy + pdz * pdz > maxPodSensorSq ||
                         !IsPointInPeerPvs(self.Id, pod.X, pod.Y + 1.5f, pod.Z))
                     {
                         continue;
@@ -3324,7 +3380,9 @@ namespace RustToDust.Ymir
                     Position: new Vector3(pod.X, pod.Y, pod.Z),
                     Velocity: new Vector3(pod.VelX, pod.VelY, pod.VelZ),
                     Chassis: pod.Chassis,
-                    Module: pod.Module);
+                    Module: pod.Module,
+                    RepairKind: pod.RepairKind,
+                    IsContested: pod.IsContested);
             }
 
             int gunfireCount = State.CopyRecentGunfireWithin(
@@ -4950,16 +5008,31 @@ namespace RustToDust.Ymir
             }
             _contenderWalkers.Remove(victim.Id);
 
+            victim.ActiveHoTRemainingSec = 0f;
+            victim.HoTSyncAccumulatorSec = 0f;
+            victim.HoTPendingCoreDelta = 0f;
+            victim.HoTPendingArmorDelta = 0f;
+
             if (shooterContender is not null)
             {
                 shooterContender.Kills++;
                 shooterContender.ContenderKills++;
             }
 
-            State.SpawnChassisDrop(victim.X, victim.Z, victim.Grid.Spec);
+            float wreckArmorRatio = MathF.Min(victim.Grid.TotalArmorRatio(), ChassisGrid.SalvagedWreckArmorRatio);
+            State.SpawnChassisDrop(victim.X, victim.Z, victim.Grid.Spec, isContested: false, isSalvagedWreck: true, armorRatio: wreckArmorRatio);
             for (int i = 0; i < victim.Grid.Mounted.Count; i++)
             {
-                State.SpawnModuleDrop(victim.X + (i - 1) * 0.9f, victim.Z + 1.2f, victim.Grid.Mounted[i].Spec);
+                State.SpawnModuleDrop(victim.X + (i - 1) * 0.9f, victim.Z + 1.2f, victim.Grid.Mounted[i].Spec, isContested: false, isSalvagedWreck: true);
+            }
+            if (shooterContender is not null && shooterContender.Id != victim.Id)
+            {
+                State.SpawnRepairDrop(victim.X + 1.8f, victim.Z - 1.4f, FieldRepairKind.InstantCoreKit, isContested: false);
+                State.SpawnRepairDrop(victim.X - 1.8f, victim.Z - 1.4f, FieldRepairKind.SlowPatch, isContested: false);
+            }
+            else
+            {
+                State.SpawnRepairDrop(victim.X - 1.8f, victim.Z - 1.4f, FieldRepairKind.SlowPatch, isContested: false);
             }
 
             var craterEv = new TerrainStampEvent { Kind = (byte)TerrainStampKind.Crater, X = victim.X, Z = victim.Z, Radius = 5.2f, Depth = 1.3f };
@@ -5003,6 +5076,11 @@ namespace RustToDust.Ymir
             for (int i = 0; i < drops.Count; i++)
             {
                 State.SpawnModuleDrop(spec.X + (i - 0.5f) * 1.1f, spec.Z, drops[i]);
+            }
+            var repairSalvage = SpectatorRing.RollRepairSalvage(spec, State.Rng);
+            if (repairSalvage != FieldRepairKind.None)
+            {
+                State.SpawnRepairDrop(spec.X, spec.Z + 1.4f, repairSalvage, isContested: false);
             }
 
             var specCraterEv = new TerrainStampEvent { Kind = (byte)TerrainStampKind.Crater, X = spec.X, Z = spec.Z, Radius = 4.5f, Depth = 1.1f };
@@ -5602,6 +5680,7 @@ namespace RustToDust.Ymir
             State.ContenderRespawned -= OnContenderLoadoutChanged;
             State.DropSpawned -= OnDropSpawned;
             State.DropPickedUp -= OnDropPickedUp;
+            State.RepairApplied -= OnContenderRepairApplied;
             State.ContenderPodTouchedDown -= OnContenderPodTouchedDown;
             State.Broadcast.LineEmitted -= OnBroadcastLineEmitted;
             _world.Dispose();

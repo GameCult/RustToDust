@@ -43,6 +43,7 @@ namespace RustToDust.Core
     [Union(19, typeof(WeatherUpdatedEvent))]
     [Union(20, typeof(WallBreachEvent))]
     [Union(21, typeof(FloodlightStateEvent))]
+    [Union(22, typeof(ContenderRepairEvent))]
     public interface ISimEvent
     {
     }
@@ -103,6 +104,8 @@ namespace RustToDust.Core
         [Key(18)] public bool RespawnsClosed { get; set; }
         [Key(19)] public int GearCount { get; set; }
         [Key(20)] public int RespawnCount { get; set; }
+        [Key(21)] public byte RepairKind { get; set; }
+        [Key(22)] public bool IsContested { get; set; }
     }
 
     [MessagePackObject]
@@ -176,6 +179,10 @@ namespace RustToDust.Core
         [Key(2)] public float Z { get; set; }
         [Key(3)] public string? ChassisId { get; set; }
         [Key(4)] public string? ModuleId { get; set; }
+        [Key(5)] public byte RepairKind { get; set; }
+        [Key(6)] public bool IsContested { get; set; }
+        [Key(7)] public bool IsSalvagedWreck { get; set; }
+        [Key(8)] public byte ArmorRatioByte { get; set; } = 255;
     }
 
     [MessagePackObject]
@@ -183,6 +190,20 @@ namespace RustToDust.Core
     {
         [Key(0)] public int DropId { get; set; }
         [Key(1)] public int ContenderId { get; set; }
+        [Key(2)] public byte RepairKind { get; set; }
+        [Key(3)] public bool IsContested { get; set; }
+    }
+
+    [MessagePackObject]
+    public sealed class ContenderRepairEvent : ISimEvent
+    {
+        [Key(0)] public int ContenderId { get; set; }
+        [Key(1)] public byte RepairKind { get; set; }
+        [Key(2)] public float NewCoreHp { get; set; }
+        [Key(3)] public byte[] ArmorBytes { get; set; } = Array.Empty<byte>();
+        [Key(4)] public float HoTRemainingSec { get; set; }
+        [Key(5)] public float CoreDelta { get; set; }
+        [Key(6)] public float ArmorDelta { get; set; }
     }
 
     [MessagePackObject]
@@ -283,6 +304,8 @@ namespace RustToDust.Core
         [Key(11)] public float Yaw { get; set; }
         [Key(12)] public string? ChassisId { get; set; }
         [Key(13)] public string? ModuleId { get; set; }
+        [Key(14)] public byte RepairKind { get; set; }
+        [Key(15)] public bool IsContested { get; set; }
     }
 
     [MessagePackObject]
@@ -311,6 +334,10 @@ namespace RustToDust.Core
         [Key(3)] public string? ChassisId { get; set; }
         [Key(4)] public string? ModuleId { get; set; }
         [Key(5)] public bool PickedUp { get; set; }
+        [Key(6)] public byte RepairKind { get; set; }
+        [Key(7)] public bool IsContested { get; set; }
+        [Key(8)] public bool IsSalvagedWreck { get; set; }
+        [Key(9)] public byte ArmorRatioByte { get; set; } = 255;
     }
 
     [MessagePackObject]
@@ -406,7 +433,7 @@ namespace RustToDust.Core
     [MessagePackObject]
     public sealed class JoinReqMsg : ISchemaWireMessage
     {
-        public const string CurrentClientVersion = "rtd-9a";
+        public const string CurrentClientVersion = "rtd-10a";
 
         [Key(0)] public string Callsign { get; set; } = string.Empty;
         [Key(1)] public Guid ReconnectToken { get; set; }

@@ -257,7 +257,7 @@ namespace RustToDust.Core
             return null;
         }
 
-        public bool TryMount(ModuleSpec mod, string hardpointId, List<ModuleSpec>? displacedOut = null)
+        public bool TryMount(ModuleSpec mod, string hardpointId, List<ModuleSpec>? displacedOut = null, bool grantNewArmorDelta = true)
         {
             var hp = FindHardpoint(hardpointId);
             if (hp is null || !CanFit(hp, mod))
@@ -281,7 +281,7 @@ namespace RustToDust.Core
 
             float avgTemp = GetHardpointAverageTemp(hp);
             Mounted.Add(new MountedModule(mod, hardpointId, avgTemp));
-            RecalculateArmorAndThermal(grantNewArmorDelta: true);
+            RecalculateArmorAndThermal(grantNewArmorDelta);
             return true;
         }
 
@@ -300,7 +300,7 @@ namespace RustToDust.Core
             }
 
             Cargo.RemoveAt(cargoIndex);
-            if (!TryMount(mod, hardpointId, displacedOut))
+            if (!TryMount(mod, hardpointId, displacedOut, grantNewArmorDelta: false))
             {
                 Cargo.Insert(cargoIndex, mod);
                 return false;
@@ -335,10 +335,10 @@ namespace RustToDust.Core
             return null;
         }
 
-        public bool TryQuickBoltOrCargo(ModuleSpec mod, out string? boltedHardpointId)
+        public bool TryQuickBoltOrCargo(ModuleSpec mod, out string? boltedHardpointId, bool grantNewArmorDelta = true)
         {
             var freeHp = FindFirstEmptyCompatibleHardpoint(mod);
-            if (freeHp is not null && TryMount(mod, freeHp.Id))
+            if (freeHp is not null && TryMount(mod, freeHp.Id, grantNewArmorDelta: grantNewArmorDelta))
             {
                 boltedHardpointId = freeHp.Id;
                 if (mod.Kind == HardpointKind.Weapon && GetMountedOn(freeHp.Id) is { } newlyMounted)
@@ -546,13 +546,66 @@ namespace RustToDust.Core
             return new HitResult(cx, cy, absorbed, spill, IsDestroyed);
         }
 
-        public List<ModuleSpec> SwapChassis(ChassisSpec next)
+        public const float SalvagedWreckArmorRatio = 0.45f;
+
+        public (float CoreDelta, float ArmorDelta) ApplyProportionalRepair(
+            float coreFraction,
+            float armorFraction,
+            float cooldownCelsius = 0f)
+        {
+            float clampedCoreFrac = MathF.Max(0f, coreFraction);
+            float clampedArmorFrac = MathF.Max(0f, armorFraction);
+
+            float prevCore = CoreHp;
+            if (clampedCoreFrac > 0f && CoreHp < MaxCoreHp)
+            {
+                CoreHp = MathF.Min(MaxCoreHp, CoreHp + MaxCoreHp * clampedCoreFrac);
+            }
+            float coreDelta = MathF.Max(0f, CoreHp - prevCore);
+
+            float armorDelta = 0f;
+            int w = Spec.Width;
+            int h = Spec.Height;
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    if (!Spec.IsActive(x, y))
+                    {
+                        continue;
+                    }
+
+                    if (clampedArmorFrac > 0f && Armor[x, y] < MaxArmor[x, y])
+                    {
+                        float prev = Armor[x, y];
+                        float next = MathF.Min(MaxArmor[x, y], prev + MaxArmor[x, y] * clampedArmorFrac);
+                        Armor[x, y] = next;
+                        armorDelta += MathF.Max(0f, next - prev);
+                    }
+
+                    if (cooldownCelsius > 0f && Temperature[x, y] > AmbientTemp)
+                    {
+                        Temperature[x, y] = MathF.Max(AmbientTemp, Temperature[x, y] - cooldownCelsius);
+                    }
+                }
+            }
+
+            if (cooldownCelsius > 0f)
+            {
+                UpdateMountedTelemetry();
+            }
+
+            return (coreDelta, armorDelta);
+        }
+
+        public List<ModuleSpec> SwapChassis(ChassisSpec next, float initialArmorRatio = 1f)
         {
             if (next is null)
             {
                 throw new ArgumentNullException(nameof(next));
             }
 
+            float clampedArmorRatio = Math.Clamp(initialArmorRatio, 0f, 1f);
             var previousMounted = new List<ModuleSpec>(Mounted.Count);
             for (int i = 0; i < Mounted.Count; i++)
             {
@@ -573,7 +626,7 @@ namespace RustToDust.Core
             _cellThermalMass = new float[next.Width, next.Height];
             _cellConductivity = new float[next.Width, next.Height];
 
-            InitializeGridState(next, preserveCoreRatio: true, previousRatio: MathF.Max(0.75f, coreRatio));
+            InitializeGridState(next, preserveCoreRatio: true, previousRatio: coreRatio, initialArmorRatio: clampedArmorRatio);
 
             var dropped = new List<ModuleSpec>();
 
@@ -618,7 +671,14 @@ namespace RustToDust.Core
             }
 
             WeaponGroupRules.GenerateWeaponGroups(this);
-            RecalculateArmorAndThermal(grantNewArmorDelta: true);
+            RecalculateArmorAndThermal(grantNewArmorDelta: false);
+            for (int y = 0; y < next.Height; y++)
+            {
+                for (int x = 0; x < next.Width; x++)
+                {
+                    Armor[x, y] = next.IsActive(x, y) ? MaxArmor[x, y] * clampedArmorRatio : 0f;
+                }
+            }
             UpdateMountedTelemetry();
             return dropped;
         }
@@ -892,6 +952,20 @@ namespace RustToDust.Core
             }
         }
 
+        public void ApplyReplicatedRepair(float newCoreHp, ReadOnlySpan<byte> armorBytes)
+        {
+            CoreHp = Math.Clamp(newCoreHp, 0f, MaxCoreHp);
+            if (!armorBytes.IsEmpty)
+            {
+                ApplyReplicatedArmorBytes(armorBytes);
+            }
+        }
+
+        public void ApplyReplicatedCoreHp(float newCoreHp)
+        {
+            CoreHp = Math.Clamp(newCoreHp, 0f, MaxCoreHp);
+        }
+
         public void ApplyReplicatedDamage(int cellX, int cellY, float cellArmor, float cellTemp, float coreHp, int hitSequence)
         {
             if (Spec.IsActive(cellX, cellY))
@@ -1088,7 +1162,7 @@ namespace RustToDust.Core
             return (bestDx, bestDy);
         }
 
-        private void InitializeGridState(ChassisSpec spec, bool preserveCoreRatio, float previousRatio)
+        private void InitializeGridState(ChassisSpec spec, bool preserveCoreRatio, float previousRatio, float initialArmorRatio = 1f)
         {
             int activeCount = 0;
             for (int y = 0; y < spec.Height; y++)
@@ -1119,14 +1193,17 @@ namespace RustToDust.Core
             }
 
             MaxCoreHp = 100f + activeCount * 8f + spec.BaseCellArmor * 2.5f;
-            CoreHp = preserveCoreRatio ? MaxCoreHp * Math.Clamp(previousRatio, 0.05f, 1f) : MaxCoreHp;
+            CoreHp = preserveCoreRatio
+                ? (previousRatio <= 0f ? 0f : Math.Clamp(MaxCoreHp * previousRatio, 1e-3f, MaxCoreHp))
+                : MaxCoreHp;
 
+            float clampedArmorRatio = Math.Clamp(initialArmorRatio, 0f, 1f);
             RecalculateArmorAndThermal(grantNewArmorDelta: false);
             for (int y = 0; y < spec.Height; y++)
             {
                 for (int x = 0; x < spec.Width; x++)
                 {
-                    Armor[x, y] = MaxArmor[x, y];
+                    Armor[x, y] = MaxArmor[x, y] * clampedArmorRatio;
                 }
             }
         }
@@ -1215,25 +1292,33 @@ namespace RustToDust.Core
                 }
             }
 
-            if (grantNewArmorDelta)
+            // Enforce strict per-cell ratio monotonicity unconditionally:
+            // mounting/unmounting/swapping modules can NEVER raise a cell's armor ratio or exceed MaxArmor.
+            for (int y = 0; y < h; y++)
             {
-                for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
                 {
-                    for (int x = 0; x < w; x++)
+                    if (!Spec.IsActive(x, y))
                     {
-                        if (!Spec.IsActive(x, y))
-                        {
-                            continue;
-                        }
-                        float delta = MaxArmor[x, y] - previousMax[x, y];
-                        if (delta > 0f)
-                        {
-                            Armor[x, y] = MathF.Min(MaxArmor[x, y], Armor[x, y] + delta);
-                        }
-                        else
-                        {
-                            Armor[x, y] = MathF.Min(Armor[x, y], MaxArmor[x, y]);
-                        }
+                        continue;
+                    }
+                    float prevMax = previousMax[x, y];
+                    float prevArm = Armor[x, y];
+                    float prevRatio = prevMax > 1e-4f ? Math.Clamp(prevArm / prevMax, 0f, 1f) : 0f;
+                    float nextMax = MaxArmor[x, y];
+                    if (nextMax < prevMax)
+                    {
+                        Armor[x, y] = prevRatio * nextMax;
+                    }
+                    else if (nextMax > prevMax)
+                    {
+                        Armor[x, y] = grantNewArmorDelta
+                            ? prevRatio * nextMax
+                            : MathF.Min(prevArm, nextMax);
+                    }
+                    else
+                    {
+                        Armor[x, y] = MathF.Min(prevArm, nextMax);
                     }
                 }
             }

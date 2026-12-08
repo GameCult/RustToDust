@@ -28,7 +28,10 @@ namespace RustToDust.ArenaBench
         int RingDeaths = 0,
         string EliminationCause = "none",
         double MeanEngagementRangeM = 0.0,
-        int EngagementHitCount = 0);
+        int EngagementHitCount = 0,
+        float HealingDone = 0f,
+        int RepairPickups = 0,
+        int ContestedPickups = 0);
 
     public sealed record MatchFixtureResult(
         MatchFixture Fixture,
@@ -474,7 +477,10 @@ namespace RustToDust.ArenaBench
                     RingDeaths: ringDeaths,
                     EliminationCause: elimCause,
                     MeanEngagementRangeM: meanEngRange,
-                    EngagementHitCount: engHits);
+                    EngagementHitCount: engHits,
+                    HealingDone: telemetry is not null ? MathF.Max(c.HealingDone, telemetry.HealingDone[i]) : c.HealingDone,
+                    RepairPickups: telemetry is not null ? Math.Max(c.RepairPickups, telemetry.RepairPickups[i]) : c.RepairPickups,
+                    ContestedPickups: telemetry is not null ? Math.Max(c.ContestedPickups, telemetry.ContestedPickups[i]) : c.ContestedPickups);
             }
 
             return new MatchFixtureResult(
@@ -584,6 +590,9 @@ namespace RustToDust.ArenaBench
             public readonly float[] DamageTaken;
             public readonly int[] HeatStalls;
             public readonly int[] SalvagePickups;
+            public readonly int[] RepairPickups;
+            public readonly int[] ContestedPickups;
+            public readonly float[] HealingDone;
             public readonly int[] RingDeaths;
             public readonly string[] EliminationCause;
             public readonly double[] EngagementDistSum;
@@ -595,6 +604,9 @@ namespace RustToDust.ArenaBench
                 DamageTaken = new float[contenderCount];
                 HeatStalls = new int[contenderCount];
                 SalvagePickups = new int[contenderCount];
+                RepairPickups = new int[contenderCount];
+                ContestedPickups = new int[contenderCount];
+                HealingDone = new float[contenderCount];
                 RingDeaths = new int[contenderCount];
                 EliminationCause = new string[contenderCount];
                 EngagementDistSum = new double[contenderCount];
@@ -648,6 +660,21 @@ namespace RustToDust.ArenaBench
                             if (pickup.ContenderId >= 0 && pickup.ContenderId < _count)
                             {
                                 SalvagePickups[pickup.ContenderId]++;
+                                if (pickup.RepairKind != (byte)FieldRepairKind.None)
+                                {
+                                    RepairPickups[pickup.ContenderId]++;
+                                }
+                                if (pickup.IsContested)
+                                {
+                                    ContestedPickups[pickup.ContenderId]++;
+                                }
+                            }
+                            break;
+
+                        case ContenderRepairEvent rep:
+                            if (rep.ContenderId >= 0 && rep.ContenderId < _count)
+                            {
+                                HealingDone[rep.ContenderId] += MathF.Max(0f, rep.CoreDelta) + MathF.Max(0f, rep.ArmorDelta);
                             }
                             break;
 

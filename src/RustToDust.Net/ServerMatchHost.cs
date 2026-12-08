@@ -15,7 +15,7 @@ namespace RustToDust.Net
 {
     public sealed class ServerMatchHost : IDisposable
     {
-        public const ushort ProtocolVersion = 4;
+        public const ushort ProtocolVersion = 5;
         public const long IdleTimeoutMs = 5000;
 
         private sealed class ConnectedPeer
@@ -1354,7 +1354,7 @@ namespace RustToDust.Net
             for (int i = 0; i < _session.State.GroundDrops.Count; i++)
             {
                 var d = _session.State.GroundDrops[i];
-                if (!d.PickedUp && _session.IsPointInPeerPvs(peer.AssignedContenderId, d.X, _session.State.Terrain.SampleHeight(d.X, d.Z) + 0.5f, d.Z))
+                if (!d.PickedUp && (d.IsContested || _session.IsPointInPeerPvs(peer.AssignedContenderId, d.X, _session.State.Terrain.SampleHeight(d.X, d.Z) + 0.5f, d.Z)))
                 {
                     peer.SentDropIds.Add(d.Id);
                 }
@@ -1429,6 +1429,10 @@ namespace RustToDust.Net
 
         private bool IsPodVisibleToPeer(int obsId, OrbitalPod pod)
         {
+            if (pod.IsContested)
+            {
+                return true;
+            }
             if (pod.PodKind == OrbitalPodKind.Contender)
             {
                 return pod.ContenderId == obsId ||
@@ -1502,7 +1506,7 @@ namespace RustToDust.Net
                 {
                     var d = _session.State.GroundDrops[i];
                     if (d.PickedUp || peer.SentDropIds.Contains(d.Id)) continue;
-                    if (_session.IsPointInPeerPvs(obsId, d.X, _session.State.Terrain.SampleHeight(d.X, d.Z) + 0.5f, d.Z))
+                    if (d.IsContested || _session.IsPointInPeerPvs(obsId, d.X, _session.State.Terrain.SampleHeight(d.X, d.Z) + 0.5f, d.Z))
                     {
                         peer.SentDropIds.Add(d.Id);
                         filtered.Add(new DropSpawnedEvent
@@ -1511,7 +1515,11 @@ namespace RustToDust.Net
                             X = d.X,
                             Z = d.Z,
                             ChassisId = d.Chassis?.Id,
-                            ModuleId = d.Module?.Id
+                            ModuleId = d.Module?.Id,
+                            RepairKind = (byte)d.RepairKind,
+                            IsContested = d.IsContested,
+                            IsSalvagedWreck = d.IsSalvagedWreck,
+                            ArmorRatioByte = d.QuantizedArmorRatioByte
                         });
                     }
                 }
@@ -1588,7 +1596,7 @@ namespace RustToDust.Net
                             break;
                         }
                         case DropSpawnedEvent ds:
-                            if (_session.IsPointInPeerPvs(obsId, ds.X, _session.State.Terrain.SampleHeight(ds.X, ds.Z) + 0.5f, ds.Z))
+                            if (ds.IsContested || _session.IsPointInPeerPvs(obsId, ds.X, _session.State.Terrain.SampleHeight(ds.X, ds.Z) + 0.5f, ds.Z))
                             {
                                 if (peer.SentDropIds.Add(ds.DropId))
                                 {
@@ -1604,7 +1612,21 @@ namespace RustToDust.Net
                                 peer.SentDropIds.Remove(dp.DropId);
                                 filtered.Add(pickerInPvs
                                     ? dp
-                                    : new DropPickedUpEvent { DropId = dp.DropId, ContenderId = -1 });
+                                    : new DropPickedUpEvent
+                                    {
+                                        DropId = dp.DropId,
+                                        ContenderId = -1,
+                                        RepairKind = dp.RepairKind,
+                                        IsContested = dp.IsContested
+                                    });
+                            }
+                            break;
+                        case ContenderRepairEvent rep:
+                            if (rep.ContenderId >= 0 && rep.ContenderId < peer.ContenderTrackers.Length &&
+                                (rep.ContenderId == obsId || _session.IsEntityInPeerPvs(obsId, true, rep.ContenderId)))
+                            {
+                                peer.ContenderTrackers[rep.ContenderId].AckedDamageVersion = _session.State.Contenders[rep.ContenderId].DamageVersion;
+                                filtered.Add(rep);
                             }
                             break;
                         case TerrainStampEvent:
@@ -1647,6 +1669,7 @@ namespace RustToDust.Net
                         {
                             var kind = (DropPodEventKind)dpe.Kind;
                             bool inPvs = kind == DropPodEventKind.WaveAnnounced ||
+                                           dpe.IsContested ||
                                            (dpe.ContenderId == obsId) ||
                                            (dpe.PodKind == (byte)OrbitalPodKind.Contender && dpe.ContenderId >= 0 &&
                                             _session.IsEntityInPeerPvs(obsId, true, dpe.ContenderId)) ||
@@ -2273,7 +2296,9 @@ namespace RustToDust.Net
                     VelZ = pod.VelZ,
                     Yaw = pod.Yaw,
                     ChassisId = pod.Chassis?.Id,
-                    ModuleId = pod.Module?.Id
+                    ModuleId = pod.Module?.Id,
+                    RepairKind = (byte)pod.RepairKind,
+                    IsContested = pod.IsContested
                 });
             }
 
@@ -2336,7 +2361,7 @@ namespace RustToDust.Net
             for (int i = 0; i < _session.State.GroundDrops.Count; i++)
             {
                 var d = _session.State.GroundDrops[i];
-                if (d.PickedUp || !_session.IsPointInPeerPvs(forContenderId, d.X, _session.State.Terrain.SampleHeight(d.X, d.Z) + 0.5f, d.Z))
+                if (d.PickedUp || (!d.IsContested && !_session.IsPointInPeerPvs(forContenderId, d.X, _session.State.Terrain.SampleHeight(d.X, d.Z) + 0.5f, d.Z)))
                 {
                     continue;
                 }
@@ -2347,7 +2372,11 @@ namespace RustToDust.Net
                     Z = d.Z,
                     ChassisId = d.Chassis?.Id,
                     ModuleId = d.Module?.Id,
-                    PickedUp = d.PickedUp
+                    PickedUp = d.PickedUp,
+                    RepairKind = (byte)d.RepairKind,
+                    IsContested = d.IsContested,
+                    IsSalvagedWreck = d.IsSalvagedWreck,
+                    ArmorRatioByte = d.QuantizedArmorRatioByte
                 });
             }
 

@@ -25,6 +25,8 @@ namespace RustToDust.Core.Audio
         UiOverheatAlarm,
         UiPickupModule,
         UiPickupImperial,
+        UiPickupRepairHot,
+        UiPickupRepairInstant,
         PodRetroBurnLoop,
         PodSlamImpact,
         PodPetalBlow,
@@ -161,6 +163,8 @@ namespace RustToDust.Core.Audio
             (ProceduralCueId.UiOverheatAlarm, "ui_overheat_alarm"),
             (ProceduralCueId.UiPickupModule, "ui_pickup_module"),
             (ProceduralCueId.UiPickupImperial, "ui_pickup_imperial"),
+            (ProceduralCueId.UiPickupRepairHot, "ui_pickup_repair_hot"),
+            (ProceduralCueId.UiPickupRepairInstant, "ui_pickup_repair_instant"),
             (ProceduralCueId.PodRetroBurnLoop, "pod_retro_burn"),
             (ProceduralCueId.PodSlamImpact, "pod_slam"),
             (ProceduralCueId.PodPetalBlow, "pod_petal_pop"),
@@ -416,6 +420,16 @@ namespace RustToDust.Core.Audio
                     key = "ui_pickup_imperial";
                     isLoop = false;
                     buf = GenUiPickupImperial();
+                    break;
+                case ProceduralCueId.UiPickupRepairHot:
+                    key = "ui_pickup_repair_hot";
+                    isLoop = false;
+                    buf = GenUiPickupRepairHot();
+                    break;
+                case ProceduralCueId.UiPickupRepairInstant:
+                    key = "ui_pickup_repair_instant";
+                    isLoop = false;
+                    buf = GenUiPickupRepairInstant();
                     break;
                 case ProceduralCueId.PodRetroBurnLoop:
                     key = "pod_retro_burn";
@@ -850,6 +864,59 @@ namespace RustToDust.Core.Audio
                 s[i] = (c1 * e1 * 0.48f + c2 * e2 * 0.56f) * fadeOut;
             }
             NormalizePeak(s, 0.82f);
+            return s;
+        }
+
+        private static float[] GenUiPickupRepairHot()
+        {
+            int n = (int)(0.34f * SampleRate);
+            var s = new float[n];
+            uint rng = 0x51A7F321u;
+            float lp = 0f;
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float u = i / (float)(n - 1);
+                // Warm rising pneumatic seal hiss + gentle ascending synth chime
+                float white = NextSignedNoise(ref rng);
+                lp += 0.16f * (white - lp);
+                float hiss = (white - lp) * MathF.Sin(MathF.PI * Math.Clamp(t / 0.24f, 0f, 1f)) * 0.32f;
+                float freq1 = 440f + 160f * u;
+                float chime1 = MathF.Sin(MathF.Tau * freq1 * t) * MathF.Min(1f, t / 0.012f) * MathF.Exp(-t * 8.5f);
+                float t2 = t - 0.10f;
+                float chime2 = t2 >= 0f
+                    ? (MathF.Sin(MathF.Tau * 660f * t2) + 0.35f * MathF.Sin(MathF.Tau * 990f * t2)) * MathF.Min(1f, t2 / 0.008f) * MathF.Exp(-t2 * 10f)
+                    : 0f;
+                float fadeOut = u > 0.84f ? (1f - (u - 0.84f) / 0.16f) : 1f;
+                s[i] = (hiss + chime1 * 0.48f + chime2 * 0.56f) * fadeOut;
+            }
+            NormalizePeak(s, 0.80f);
+            return s;
+        }
+
+        private static float[] GenUiPickupRepairInstant()
+        {
+            int n = (int)(0.38f * SampleRate);
+            var s = new float[n];
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float u = i / (float)(n - 1);
+                // Crisp metallic seal + bright ascending nanokit chord surge
+                float seal = MathF.Sin(MathF.Tau * 320f * t) * MathF.Min(1f, t / 0.002f) * MathF.Exp(-t * 36f);
+                float t2 = t - 0.045f;
+                float surge = 0f;
+                if (t2 >= 0f)
+                {
+                    float env = MathF.Min(1f, t2 / 0.006f) * MathF.Exp(-t2 * 7.5f);
+                    surge = (MathF.Sin(MathF.Tau * 523.25f * t2) * 0.45f +
+                             MathF.Sin(MathF.Tau * 659.25f * t2) * 0.35f +
+                             MathF.Sin(MathF.Tau * 1046.5f * t2) * 0.30f) * env;
+                }
+                float fadeOut = u > 0.86f ? (1f - (u - 0.86f) / 0.14f) : 1f;
+                s[i] = (seal * 0.65f + surge * 0.72f) * fadeOut;
+            }
+            NormalizePeak(s, 0.84f);
             return s;
         }
 

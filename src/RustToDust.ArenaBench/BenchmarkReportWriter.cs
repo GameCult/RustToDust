@@ -37,7 +37,10 @@ namespace RustToDust.ArenaBench
         double RingDeathPct = 0.0,
         double AvgEngagementRangeM = 0.0,
         string ArchitectureId = "legacy",
-        string StrategyId = "custom");
+        string StrategyId = "custom",
+        double AvgHealingDone = 0.0,
+        double AvgRepairPickups = 0.0,
+        double AvgContestedPickups = 0.0);
 
     public sealed record BenchmarkRunMetadata(
         string Suite,
@@ -97,15 +100,15 @@ namespace RustToDust.ArenaBench
             }
 
             sb.AppendLine();
-            sb.AppendLine("| Rank | BotId | Elo (±95%) | Cons(u-3s) | Mu | Sigma | Matches | Win% | Top3% | AvgPlace | Kills/M | DmgDealt | DmgTaken | Stalls | Pickups | RingD% | EngRange | Upgrades | SurvSec | CpuMs/Tick | WorstSeed | Status |");
-            sb.AppendLine("|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|");
+            sb.AppendLine("| Rank | BotId | Elo (±95%) | Cons(u-3s) | Mu | Sigma | Matches | Win% | Top3% | AvgPlace | Kills/M | DmgDealt | DmgTaken | Heal | Repairs | Contested | Stalls | Pickups | RingD% | EngRange | Upgrades | SurvSec | CpuMs/Tick | WorstSeed | Status |");
+            sb.AppendLine("|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|");
 
             foreach (var e in run.Leaderboard)
             {
                 string eloStr = string.Format(CultureInfo.InvariantCulture, "{0:F1} (±{1:F1})", e.Elo, e.Uncertainty95);
                 sb.AppendLine(string.Format(
                     CultureInfo.InvariantCulture,
-                    "| {0} | {1} | {2} | {3:F2} | {4:F2} | {5:F2} | {6} | {7:F1}% | {8:F1}% | {9:F2} | {10:F2} | {11:F1} | {12:F1} | {13:F2} | {14:F2} | {15:F1}% | {16:F1} | {17:F2} | {18:F1} | {19:F4} | {20} | {21} |",
+                    "| {0} | {1} | {2} | {3:F2} | {4:F2} | {5:F2} | {6} | {7:F1}% | {8:F1}% | {9:F2} | {10:F2} | {11:F1} | {12:F1} | {13:F1} | {14:F2} | {15:F2} | {16:F2} | {17:F2} | {18:F1}% | {19:F1} | {20:F2} | {21:F1} | {22:F4} | {23} | {24} |",
                     e.Rank,
                     e.BotId,
                     eloStr,
@@ -119,6 +122,9 @@ namespace RustToDust.ArenaBench
                     e.KillsPerMatch,
                     e.AvgDamageDealt,
                     e.AvgDamageTaken,
+                    e.AvgHealingDone,
+                    e.AvgRepairPickups,
+                    e.AvgContestedPickups,
                     e.AvgHeatStalls,
                     e.AvgSalvagePickups,
                     e.RingDeathPct,
@@ -295,6 +301,9 @@ namespace RustToDust.ArenaBench
                         damageTaken = s.DamageTaken,
                         heatStalls = s.HeatStalls,
                         salvagePickups = s.SalvagePickups,
+                        healingDone = s.HealingDone,
+                        repairPickups = s.RepairPickups,
+                        contestedPickups = s.ContestedPickups,
                         ringDeaths = s.RingDeaths,
                         eliminationCause = s.EliminationCause,
                         meanEngagementRangeM = s.MeanEngagementRangeM,

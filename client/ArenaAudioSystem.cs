@@ -621,8 +621,20 @@ public partial class ArenaAudioSystem : Node3D
                 case DropPickedUpEvent pickup:
                     if (pickup.ContenderId == localId)
                     {
-                        bool imperial = IsImperialDrop(state, pickup.DropId);
-                        PlayUi(imperial ? "ui_pickup_imperial" : "ui_pickup_module", volumeDb: -3.0f, pitchScale: 1f);
+                        var repairKind = (FieldRepairKind)pickup.RepairKind;
+                        if (repairKind == FieldRepairKind.InstantCoreKit)
+                        {
+                            PlayUi("ui_pickup_repair_instant", volumeDb: -2.0f, pitchScale: 1f);
+                        }
+                        else if (repairKind == FieldRepairKind.SlowPatch)
+                        {
+                            PlayUi("ui_pickup_repair_hot", volumeDb: -2.5f, pitchScale: 1f);
+                        }
+                        else
+                        {
+                            bool imperial = IsImperialDrop(state, pickup.DropId);
+                            PlayUi(imperial ? "ui_pickup_imperial" : "ui_pickup_module", volumeDb: -3.0f, pitchScale: 1f);
+                        }
                     }
                     break;
 

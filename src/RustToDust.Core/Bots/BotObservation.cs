@@ -43,7 +43,8 @@ namespace RustToDust.Core.Bots
         float PodLastAgl,
         float PodTargetX,
         float PodTargetZ,
-        bool AllowFlatRoofLanding);
+        bool AllowFlatRoofLanding,
+        float ActiveHoTRemainingSec = 0f);
 
     public readonly record struct BotMountedSlot(
         string HardpointId,
@@ -115,7 +116,9 @@ namespace RustToDust.Core.Bots
         float Z,
         ChassisSpec? Chassis,
         ModuleSpec? Module,
-        int ChassisUpgradeScore);
+        int ChassisUpgradeScore,
+        FieldRepairKind RepairKind = FieldRepairKind.None,
+        bool IsContested = false);
 
     public readonly record struct BotVisibleOrdnance(
         int OrdnanceId,
@@ -135,7 +138,9 @@ namespace RustToDust.Core.Bots
         Vector3 Position,
         Vector3 Velocity,
         ChassisSpec? Chassis,
-        ModuleSpec? Module);
+        ModuleSpec? Module,
+        FieldRepairKind RepairKind = FieldRepairKind.None,
+        bool IsContested = false);
 
     public readonly record struct BotGunfirePing(
         float X,
