@@ -126,6 +126,10 @@ public static class TerrainPbrLibrary
         Image.Format norFmt = Image.Format.Rgba8;
         Image.Format ormhFmt = Image.Format.Rgba8;
 
+        // Runtime S3TC/BC5 compression (cvtt) is editor-only in Godot export templates;
+        // exported builds upload mipmapped RGBA8 directly with zero stderr spam.
+        bool canCompressBc = OS.HasFeature("editor");
+
         for (int i = 0; i < TerrainPbrAssets.ExpectedLayerCount; i++)
         {
             TerrainPbrLayerManifest layer = manifest.Layers[i];
@@ -135,36 +139,45 @@ public static class TerrainPbrLibrary
             scales[i] = layer.WorldScaleM > 0.1f ? layer.WorldScaleM : DefaultLayerScales[i];
             disps[i] = MathF.Max(0f, layer.DispAmplitudeM);
 
-            // 1. Albedo (sRGB -> Dxt5 via S3Tc, ~1.77 ms/layer)
+            // 1. Albedo (sRGB -> Dxt5 via S3Tc in editor, RGBA8 in export)
             Image alb = LoadImageOrThrow(Path.Combine(dir, layer.Files.Albedo), res, res);
             if (alb.GetFormat() != Image.Format.Rgba8)
             {
                 alb.Convert(Image.Format.Rgba8);
             }
             alb.GenerateMipmaps(renormalize: false);
-            alb.Compress(Image.CompressMode.S3Tc);
+            if (canCompressBc)
+            {
+                alb.Compress(Image.CompressMode.S3Tc);
+            }
             albFmt = alb.GetFormat();
             albedoImgs.Add(alb);
 
-            // 2. Normal (OpenGL tangent -> RgtcRg / BC5 via S3Tc + CompressSource.Normal, ~1.25 ms/layer)
+            // 2. Normal (OpenGL tangent -> RgtcRg / BC5 via S3Tc in editor, RGBA8 in export)
             Image nor = LoadImageOrThrow(Path.Combine(dir, layer.Files.Normal), res, res);
             if (nor.GetFormat() != Image.Format.Rgba8)
             {
                 nor.Convert(Image.Format.Rgba8);
             }
             nor.GenerateMipmaps(renormalize: true);
-            nor.Compress(Image.CompressMode.S3Tc, Image.CompressSource.Normal);
+            if (canCompressBc)
+            {
+                nor.Compress(Image.CompressMode.S3Tc, Image.CompressSource.Normal);
+            }
             norFmt = nor.GetFormat();
             normalImgs.Add(nor);
 
-            // 3. ORMH (R=AO, G=Roughness, B=Specular, A=Height -> Dxt5 via S3Tc, independent BC4 alpha block!)
+            // 3. ORMH (R=AO, G=Roughness, B=Specular, A=Height -> Dxt5 via S3Tc in editor, RGBA8 in export)
             Image ormh = LoadImageOrThrow(Path.Combine(dir, layer.Files.Ormh), res, res);
             if (ormh.GetFormat() != Image.Format.Rgba8)
             {
                 ormh.Convert(Image.Format.Rgba8);
             }
             ormh.GenerateMipmaps(renormalize: false);
-            ormh.Compress(Image.CompressMode.S3Tc);
+            if (canCompressBc)
+            {
+                ormh.Compress(Image.CompressMode.S3Tc);
+            }
             ormhFmt = ormh.GetFormat();
             ormhImgs.Add(ormh);
         }

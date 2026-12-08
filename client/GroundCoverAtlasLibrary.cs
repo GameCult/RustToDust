@@ -165,7 +165,10 @@ public static class GroundCoverAtlasLibrary
                 int layer = row * manifest.Cols + col;
                 var rect = new Rect2I(col * manifest.TileWidth, row * manifest.TileHeight, manifest.TileWidth, manifest.TileHeight);
 
-                // 1. Albedo + Alpha (Castano mip-coverage preserving -> Dxt5 / BC3 sRGB)
+                // Runtime S3TC/BC5 compression (cvtt) is editor-only in Godot export templates.
+                bool canCompressBc = OS.HasFeature("editor");
+
+                // 1. Albedo + Alpha (Castano mip-coverage preserving -> Dxt5 / BC3 sRGB in editor, RGBA8 in export)
                 using Image albTile = albedoSheet.GetRegion(rect);
                 albTile.GenerateMipmaps(renormalize: false);
                 int tileMips = albTile.GetMipmapCount() + 1;
@@ -174,22 +177,31 @@ public static class GroundCoverAtlasLibrary
                 {
                     albTile.SetData(manifest.TileWidth, manifest.TileHeight, useMipmaps: true, Image.Format.Rgba8, albMipBytes);
                 }
-                albTile.Compress(Image.CompressMode.S3Tc);
+                if (canCompressBc)
+                {
+                    albTile.Compress(Image.CompressMode.S3Tc);
+                }
                 albFmt = MapRdFormat(albTile.GetFormat(), isSrgb: true);
                 albedoLayers[layer] = albTile.GetData();
                 mipLevels = tileMips;
 
-                // 2. Normal (renormalized mips -> RgtcRg / BC5)
+                // 2. Normal (renormalized mips -> RgtcRg / BC5 in editor, RGBA8 in export)
                 using Image normTile = normalSheet.GetRegion(rect);
                 normTile.GenerateMipmaps(renormalize: true);
-                normTile.Compress(Image.CompressMode.S3Tc, Image.CompressSource.Normal);
+                if (canCompressBc)
+                {
+                    normTile.Compress(Image.CompressMode.S3Tc, Image.CompressSource.Normal);
+                }
                 normFmt = MapRdFormat(normTile.GetFormat(), isSrgb: false);
                 normalLayers[layer] = normTile.GetData();
 
-                // 3. ORMT (linear mips -> Dxt5 / BC3 unorm)
+                // 3. ORMT (linear mips -> Dxt5 / BC3 unorm in editor, RGBA8 in export)
                 using Image ormtTile = ormtSheet.GetRegion(rect);
                 ormtTile.GenerateMipmaps(renormalize: false);
-                ormtTile.Compress(Image.CompressMode.S3Tc);
+                if (canCompressBc)
+                {
+                    ormtTile.Compress(Image.CompressMode.S3Tc);
+                }
                 ormtFmt = MapRdFormat(ormtTile.GetFormat(), isSrgb: false);
                 ormtLayers[layer] = ormtTile.GetData();
             }
