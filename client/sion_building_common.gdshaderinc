@@ -1225,7 +1225,8 @@ void eval_sion_building_fragment(
 			float strat_fade = 1.0 - smoothstep(80.0, 100.0, cam_dist);
 			float mid_mask = smoothstep(0.41, 0.45, peel_field) * strat_fade;
 			float deep_mask = smoothstep(0.72, 0.88, peel_field) * strat_fade;
-			float lip_band = exp(-pow((peel_field - 0.43) / 0.032, 2.0)) * strat_fade;
+			float lip_d = (peel_field - 0.43) / 0.032;
+			float lip_band = exp(-(lip_d * lip_d)) * strat_fade;
 
 			float spall_du = 0.0;
 			float spall_dv = 0.0;
@@ -1369,41 +1370,56 @@ void eval_sion_building_fragment(
 				float cl_win = smoothstep(0.72 - aa_cl, 0.72 + aa_cl, cl_y) * (1.0 - smoothstep(0.88 - aa_cl, 0.88 + aa_cl, cl_y)) * cl_nyq;
 				albedo = mix(albedo, far_glass, cl_win * 0.85);
 				rough = mix(rough, 0.28, cl_win);
-			} else if ((pal_id >= 2 && pal_id <= 8) || pal_id == 10 || pal_id == 26) {
+			} else if (pal_id == 8) {
+				// Cut 21c: PAL_CONCRETE_SLAB (retaining plinth / subterranean foundation) NEVER receives procedural residential window grids.
+				if (has_dem_tex > 0.5) {
+					float max_idx = dem_grid_res - 1.0;
+					vec2 dem_uv = ((wp.xz + map_size * 0.5) / map_size * max_idx + 0.5) / dem_grid_res;
+					float terrain_y = dem_min_y + textureLod(base_dem_tex, clamp(dem_uv, vec2(0.0), vec2(1.0)), 0.0).r * dem_scale_span;
+					float h_local = max(0.0, wp.y - terrain_y);
+					float plinth_m = 1.0 - smoothstep(0.65, 1.45, h_local);
+					albedo *= mix(1.0, 0.72, plinth_m);
+					rough = mix(rough, 0.94, plinth_m);
+				}
+			} else if ((pal_id >= 2 && pal_id <= 7) || pal_id == 10 || pal_id == 26) {
 				float plinth_clear = 1.0;
 				if (has_dem_tex > 0.5) {
 					float max_idx = dem_grid_res - 1.0;
 					vec2 dem_uv = ((wp.xz + map_size * 0.5) / map_size * max_idx + 0.5) / dem_grid_res;
 					float terrain_y = dem_min_y + textureLod(base_dem_tex, clamp(dem_uv, vec2(0.0), vec2(1.0)), 0.0).r * dem_scale_span;
 					float h_local = max(0.0, wp.y - terrain_y);
-					float plinth_m = 1.0 - smoothstep(0.65, 1.05, h_local);
+					float plinth_m = 1.0 - smoothstep(0.65, 1.15, h_local);
 					albedo *= mix(1.0, 0.68, plinth_m);
 					rough = mix(rough, 0.92, plinth_m);
-					plinth_clear = smoothstep(0.75, 1.05, h_local);
+					plinth_clear = smoothstep(0.85, 1.30, h_local);
 				}
 
 				float u_phase = u_m / 2.70 + b_seed * 1.37;
 				float y_phase = y_m / 3.15 + b_seed * 0.27;
 				float fw_u = fwidth(u_phase);
 				float fw_y = fwidth(y_phase);
-				float aa_u = clamp(fw_u * 1.1, 0.015, 0.24);
-				float aa_y = clamp(fw_y * 1.1, 0.015, 0.24);
-				float nyq = 1.0 - smoothstep(0.32, 0.72, max(fw_u, fw_y));
+				float fw_max = max(fw_u, fw_y);
+				float aa_u = clamp(fw_u * 1.15, 0.015, 0.28);
+				float aa_y = clamp(fw_y * 1.15, 0.015, 0.28);
+				float nyq = 1.0 - smoothstep(0.28, 0.88, fw_max);
+				float dist_atten = 1.0 - smoothstep(1350.0, 2200.0, cam_dist);
+				float win_atten = nyq * dist_atten * plinth_clear;
 
 				float fu = fract(u_phase);
 				float fy = fract(y_phase);
 				if (facade_style == 0) {
 					float band_w = (1.0 - smoothstep(0.18 - aa_y, 0.18 + aa_y, fy)) * smoothstep(0.0, aa_y, fy);
-					albedo = mix(albedo, albedo + vec3(0.05), band_w * nyq * plinth_clear);
+					albedo = mix(albedo, albedo + vec3(0.05), band_w * win_atten);
 				}
 
 				float win_u = smoothstep(0.22 - aa_u, 0.22 + aa_u, fu) * (1.0 - smoothstep(0.78 - aa_u, 0.78 + aa_u, fu));
 				float win_y = smoothstep(0.34 - aa_y, 0.34 + aa_y, fy) * (1.0 - smoothstep(0.82 - aa_y, 0.82 + aa_y, fy));
-				float win_m = win_u * win_y * nyq * plinth_clear;
+				float win_m = win_u * win_y * win_atten;
 
 				vec3 view_dir_w = normalize(cam_world_pos - wp);
 				float ndotv = clamp(dot(base_wn, view_dir_w), 0.0, 1.0);
-				float fresnel = pow(1.0 - ndotv, 3.0);
+				float one_m_ndv = 1.0 - ndotv;
+				float fresnel = one_m_ndv * one_m_ndv * one_m_ndv;
 				float top_reveal = smoothstep(0.68, 0.82, fy);
 				vec3 glass_col = mix(far_glass, far_glass * 0.55, top_reveal * 0.60);
 				vec3 lod2_sky = mix(vec3(0.14, 0.22, 0.34) * mix(0.5, 1.0, overcast_dim), vec3(0.018, 0.028, 0.048), night_f);
