@@ -2010,7 +2010,11 @@ public static class ConstructiveGeometryKernel
                 continue;
             }
 
-            // Exact 2D footprint clearance across mid-depth (0.55m) and outer edge (1.25m)
+            // Exact 2D footprint clearance across mid-depth (0.55m) and outer edge (1.25m) + self-wall overhang test
+            if (catalog.OverhangIntersectsSelfWall(buildingId, in seg, bU0, bU1, dMin: 0.06f, dMax: BalconyDepthM + 0.05f, slabY0, railTopY1, clearanceM: 0.05f))
+            {
+                continue;
+            }
             float uMid = 0.5f * (bU0 + bU1);
             bool blocked = false;
             for (int di = 0; di < 2 && !blocked; di++)
@@ -2058,18 +2062,36 @@ public static class ConstructiveGeometryKernel
             return false;
         }
 
+        // 1. Exact self-wall overhang intersection check (catches reflex L/U wings across full eave span [UMin-0.08..UMax+0.08])
+        if (catalog.OverhangIntersectsSelfWall(
+            buildingId, in seg,
+            seg.UMin - 0.08f, seg.UMax + 0.08f,
+            dMin: 0.06f, dMax: 0.60f,
+            seg.YTop - 0.80f, seg.YTop + 0.80f,
+            clearanceM: 0.05f))
+        {
+            return false;
+        }
+
+        // 2. Dense U sampling along [uL..uR] at mid-overhang (0.30m) and outer fascia (0.62m)
         float inset = MathF.Min(0.45f, spanU * 0.20f);
         float uL = seg.UMin + inset;
-        float uM = 0.5f * (seg.UMin + seg.UMax);
         float uR = seg.UMax - inset;
-        const float dCheck = 0.62f;
+        float usableSpan = MathF.Max(0f, uR - uL);
+        int uSteps = Math.Max(3, (int)MathF.Ceiling(spanU / 1.0f));
         const float pad = 0.12f;
 
-        Vector3 pL = seg.LocalToWorld(uL, seg.YTop, dCheck);
-        Vector3 pM = seg.LocalToWorld(uM, seg.YTop, dCheck);
-        Vector3 pR = seg.LocalToWorld(uR, seg.YTop, dCheck);
-        return !catalog.IsInsideOrNearBuildingFootprintXz(pL.X, pL.Z, pad, buildingId) &&
-               !catalog.IsInsideOrNearBuildingFootprintXz(pM.X, pM.Z, pad, buildingId) &&
-               !catalog.IsInsideOrNearBuildingFootprintXz(pR.X, pR.Z, pad, buildingId);
+        for (int i = 0; i <= uSteps; i++)
+        {
+            float u = uL + usableSpan * (i / (float)uSteps);
+            Vector3 pMidD = seg.LocalToWorld(u, seg.YTop, 0.30f);
+            Vector3 pOutD = seg.LocalToWorld(u, seg.YTop, 0.62f);
+            if (catalog.IsInsideOrNearBuildingFootprintXz(pMidD.X, pMidD.Z, pad, buildingId) ||
+                catalog.IsInsideOrNearBuildingFootprintXz(pOutD.X, pOutD.Z, pad, buildingId))
+            {
+                return false;
+            }
+        }
+        return true;
     }
 }

@@ -2495,4 +2495,210 @@ public sealed class ConstructiveGrammarTests
         bool collapsedOrBreached = ((city.GetCollapsedMask(balcBldg) & (1UL << balcZone)) != 0UL) || !IsBalconyStructurallyIntact();
         Assert.True(collapsedOrBreached, "Heavy ordnance structural breach MUST cull concrete balcony!");
     }
+
+    [Fact]
+    public void Cut20bFixBatch2_OpenChainGuard_SelfWingEaves_AndDenseTerrainFieldBalconies()
+    {
+        using var session = CreateSionSession(seed: 1206);
+        var catalog = session.State.SionCity!.Catalog;
+        var terrain = session.State.Terrain;
+
+        // 1. Open-chain IsClosed guard: ZERO false negatives at InteriorCore centers (incl. BLDG 2, 37, 38, 149, 163, 241, 250, 422)
+        int coreCentersChecked = 0;
+        int coreFalseNegatives = 0;
+        for (int bi = 0; bi < catalog.Buildings.Count; bi++)
+        {
+            ushort bid = catalog.Buildings[bi].BuildingId;
+            var zones = catalog.GetZonesForBuilding(bid);
+            for (int z = 0; z < zones.Length; z++)
+            {
+                if (zones[z].Kind != CgaZoneKind.InteriorCore) continue;
+                float cx = 0.5f * (zones[z].BoundsMin.X + zones[z].BoundsMax.X);
+                float cz = 0.5f * (zones[z].BoundsMin.Z + zones[z].BoundsMax.Z);
+                coreCentersChecked++;
+                if (!catalog.IsInsideOrNearBuildingFootprintXz(cx, cz, 0f, excludeBuildingId: -1))
+                {
+                    coreFalseNegatives++;
+                    _output.WriteLine($"coreFalseNegative: BLDG {bid} z={z} center=({cx:F2},{cz:F2}) core=[{zones[z].BoundsMin.X:F1}..{zones[z].BoundsMax.X:F1}, {zones[z].BoundsMin.Z:F1}..{zones[z].BoundsMax.Z:F1}]");
+                }
+            }
+        }
+        Assert.True(coreCentersChecked > 100);
+        Assert.Equal(0, coreFalseNegatives);
+
+        ushort[] openCoreCheckIds = { 2, 37, 38, 149, 163, 241, 250, 422 };
+        foreach (ushort bid in openCoreCheckIds)
+        {
+            var zones = catalog.GetZonesForBuilding(bid);
+            for (int z = 0; z < zones.Length; z++)
+            {
+                if (zones[z].Kind != CgaZoneKind.InteriorCore) continue;
+                float cx = 0.5f * (zones[z].BoundsMin.X + zones[z].BoundsMax.X);
+                float cz = 0.5f * (zones[z].BoundsMin.Z + zones[z].BoundsMax.Z);
+                Assert.True(catalog.IsInsideOrNearBuildingFootprintXz(cx, cz, 0f, excludeBuildingId: -1),
+                    $"Expected InteriorCore center of BLDG {bid} z={z} to be inside building footprint");
+            }
+        }
+
+        // Open-chain exterior scanline streak check on BLDG 1151, 1292, 134: points >= 1.5m outside their AABB corners/openings must NOT false-trigger
+        ushort[] openStreakIds = { 1151, 1292, 134 };
+        int streakOutsideChecked = 0;
+        foreach (ushort bid in openStreakIds)
+        {
+            var bm = catalog.Buildings[bid];
+            var zones = catalog.GetZonesForBuilding(bid);
+            var topo = catalog.GetConstructiveTopology(bid);
+            // Probe outward 2.0m along every exterior segment normal; where no neighbor exists, must NOT trigger false scanline self-hit
+            for (int i = 0; i < topo.SegRefs.Length; i++)
+            {
+                ref readonly var sr = ref topo.SegRefs[i];
+                if ((sr.Flags & ConstructiveStructuralFlags.IsExterior) == 0) continue;
+                var prof = catalog.ConstructiveProfiles[sr.ProfileIdx];
+                var seg = ConstructiveGeometryKernel.BuildWallBaySegment(sr.SegIndex, in prof, sr.YBot, sr.YTop);
+                Vector3 pFar = seg.LocalToWorld(0.5f * (seg.UMin + seg.UMax), seg.YTop, 2.0f);
+                // Check self-exclusion does not falsely hit a scanline streak when outside core/wall
+                bool insideCore = false;
+                for (int z = 0; z < zones.Length; z++)
+                {
+                    if (zones[z].Kind == CgaZoneKind.InteriorCore &&
+                        pFar.X >= zones[z].BoundsMin.X && pFar.X <= zones[z].BoundsMax.X &&
+                        pFar.Z >= zones[z].BoundsMin.Z && pFar.Z <= zones[z].BoundsMax.Z)
+                    {
+                        insideCore = true;
+                        break;
+                    }
+                }
+                if (!insideCore && !session.State.SionMap!.IsInsideAnyBuildingXz(pFar.X, pFar.Z, 0.5f))
+                {
+                    Assert.False(catalog.IsInsideOrNearBuildingFootprintXz(pFar.X, pFar.Z, 0.10f, excludeBuildingId: bid),
+                        $"Unexpected scanline false positive outside open BLDG {bid} at ({pFar.X:F2},{pFar.Z:F2})");
+                    streakOutsideChecked++;
+                }
+            }
+        }
+        Assert.True(streakOutsideChecked > 0);
+
+        // 2. Explicit Soul Pass #2 self-wing eave pierces MUST be rejected
+        (ushort BldgId, int ZoneIdx, int SegIdx)[] selfWingEaveCases =
+        {
+            (616, 13, 2),
+            (1482, 24, 3),
+            (1723, 9, 0),
+            (1723, 10, 0),
+        };
+        foreach (var (bid, zi, si) in selfWingEaveCases)
+        {
+            var zones = catalog.GetZonesForBuilding(bid);
+            float maxWallY = float.NegativeInfinity;
+            for (int z = 0; z < zones.Length; z++)
+            {
+                if (zones[z].Kind == CgaZoneKind.WallBay && zones[z].BoundsMax.Y > maxWallY)
+                {
+                    maxWallY = zones[z].BoundsMax.Y;
+                }
+            }
+            Assert.True(catalog.TryGetConstructiveZoneData(bid, zi, out var zd));
+            Assert.True(si < zd.Segments.Length);
+            bool hasRoof = ConstructiveGeometryKernel.HasIntactPitchedRoof(zones, zones.Length, 0UL);
+            Assert.False(ConstructiveGeometryKernel.CanEmitSwissCrepisRoofEave(catalog, bid, in zd.Segments[si], hasRoof, maxWallY),
+                $"Expected self-wing piercing eave on BLDG {bid} z={zi} s={si} to be suppressed!");
+        }
+
+        // 3. Whole-city dense TerrainField (incl. Tracks.Brushes) 0.25m U x 0.26m D balcony audit + self-wing eave audit
+        int liveBalconies = 0;
+        int liveEaves = 0;
+        int denseLowBalconies = 0;
+        int selfPiercingEaves = 0;
+        Span<BalconySpanSpec> balcBuf = stackalloc BalconySpanSpec[2];
+
+        for (int bi = 0; bi < catalog.Buildings.Count; bi++)
+        {
+            var bm = catalog.Buildings[bi];
+            ushort bid = bm.BuildingId;
+            if (!ConstructiveGeometryKernel.SupportsProceduralWindowsBuilding(bm.MicroZone, bm.ArchStyle)) continue;
+
+            var zones = catalog.GetZonesForBuilding(bid);
+            var topo = catalog.GetConstructiveTopology(bid);
+            float minW = float.PositiveInfinity, maxW = float.NegativeInfinity;
+            for (int zi = 0; zi < zones.Length; zi++)
+            {
+                if (zones[zi].Kind == CgaZoneKind.WallBay)
+                {
+                    if (zones[zi].BoundsMin.Y < minW) minW = zones[zi].BoundsMin.Y;
+                    if (zones[zi].BoundsMax.Y > maxW) maxW = zones[zi].BoundsMax.Y;
+                }
+            }
+            bool multi = float.IsFinite(minW) && float.IsFinite(maxW) && (maxW - minW) >= 5.5f;
+            bool hasRoof = ConstructiveGeometryKernel.HasIntactPitchedRoof(zones, zones.Length, 0UL);
+
+            for (int z = 0; z < zones.Length; z++)
+            {
+                ref readonly var zm = ref zones[z];
+                if (!catalog.SupportsZoneProceduralWindows(bid, (byte)z, in zm)) continue;
+                if (!catalog.TryGetConstructiveZoneData(bid, z, out var zd) || zd.Segments.Length == 0) continue;
+
+                byte pal = catalog.TryResolveZoneWallPaletteId(bid, (byte)z, out byte rp) ? rp : (byte)3;
+                if (ConstructiveKitCatalog.ClassifyFacadeStyle(bm.MicroZone, zm.MaterialClass, pal) != ConstructiveFacadeStyle.SwissCrepis)
+                {
+                    continue;
+                }
+
+                for (int si = 0; si < zd.Segments.Length; si++)
+                {
+                    ref readonly var seg = ref zd.Segments[si];
+                    float vis = catalog.GetSegmentVisYBot(in seg, terrain);
+                    if (seg.UMax - seg.UMin < 1.6f || seg.YTop - vis < SegmentCellGrid.MinProceduralWindowBayHeightM) continue;
+                    var prof = catalog.ConstructiveProfiles[zd.ProfileIndices[si]];
+                    bool hasOvr = topo.TryGetWinOverride((byte)z, (byte)si, out _);
+                    if (!hasOvr && prof.ProcWinCols == 0) continue;
+
+                    int bc = ConstructiveGeometryKernel.ComputeSwissCrepisBalconySpans(
+                        catalog, bid, in seg, in prof, hasOvr, multi, minW, vis, balcBuf, terrain);
+                    for (int bk = 0; bk < bc; bk++)
+                    {
+                        liveBalconies++;
+                        ref readonly var bs = ref balcBuf[bk];
+                        // Independent dense 0.25m U x 0.2625m D verification against live TerrainField
+                        float spanU = bs.U1 - bs.U0;
+                        int uN = Math.Max(8, (int)MathF.Ceiling(spanU / 0.25f));
+                        float maxLiveT = float.NegativeInfinity;
+                        for (int iu = 0; iu <= uN; iu++)
+                        {
+                            float u = bs.U0 + spanU * (iu / (float)uN);
+                            for (int id = 0; id <= 4; id++)
+                            {
+                                float d = ConstructiveGeometryKernel.BalconyDepthM * (id * 0.25f);
+                                Vector3 wp = seg.LocalToWorld(u, 0f, d);
+                                float ty = MathF.Max(terrain.SampleBaseHeight(wp.X, wp.Z), terrain.SampleHeight(wp.X, wp.Z));
+                                if (ty > maxLiveT) maxLiveT = ty;
+                            }
+                        }
+                        if (bs.SlabY0 - maxLiveT < ConstructiveGeometryKernel.MinBalconyClearanceAboveTerrainM - 1e-4f)
+                        {
+                            denseLowBalconies++;
+                        }
+                    }
+
+                    if (ConstructiveGeometryKernel.CanEmitSwissCrepisRoofEave(catalog, bid, in seg, hasRoof, maxW))
+                    {
+                        liveEaves++;
+                        if (catalog.OverhangIntersectsSelfWall(bid, in seg, seg.UMin - 0.08f, seg.UMax + 0.08f, 0.06f, 0.60f, seg.YTop - 0.80f, seg.YTop + 0.80f, 0.05f))
+                        {
+                            selfPiercingEaves++;
+                        }
+                    }
+                }
+            }
+        }
+
+        _output.WriteLine(
+            $"Cut 20b Fix Batch #2 live TerrainField audit: balconies={liveBalconies}, eaves={liveEaves}, " +
+            $"denseLowBalconies={denseLowBalconies}, selfPiercingEaves={selfPiercingEaves}, " +
+            $"coreCentersChecked={coreCentersChecked}, coreFalseNegatives={coreFalseNegatives}, streakOutsideChecked={streakOutsideChecked}");
+
+        Assert.True(liveBalconies >= 1500, $"Expected >= 1500 live balconies, got {liveBalconies}");
+        Assert.True(liveEaves >= 2000, $"Expected >= 2000 live eaves, got {liveEaves}");
+        Assert.Equal(0, denseLowBalconies);
+        Assert.Equal(0, selfPiercingEaves);
+    }
 }

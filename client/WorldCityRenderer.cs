@@ -183,7 +183,7 @@ public partial class WorldCityRenderer : Node3D
             Visible = false;
             return;
         }
-        SyncInternal(state.SionMap, state.SionCity, camPos);
+        SyncInternal(state.SionMap, state.SionCity, state.Terrain, camPos);
     }
 
     public void SyncBackdrop(SionMapData sionMap, Vector3 camPos)
@@ -193,7 +193,7 @@ public partial class WorldCityRenderer : Node3D
             Visible = false;
             return;
         }
-        SyncInternal(sionMap, null, camPos);
+        SyncInternal(sionMap, null, null, camPos);
     }
 
     public void SetDemContext(Texture? demTex, float demMinY, float demScaleSpan, float demGridRes, float mapSize)
@@ -325,7 +325,7 @@ public partial class WorldCityRenderer : Node3D
         mat.SetShaderParameter("building_quality_tier", (float)_qualityTier);
     }
 
-    private void SyncInternal(SionMapData sionMap, SionCityDestructionState? destruction, Vector3 camPos)
+    private void SyncInternal(SionMapData sionMap, SionCityDestructionState? destruction, TerrainField? terrain, Vector3 camPos)
     {
         EnsureSharedShaderResources();
         Visible = true;
@@ -516,7 +516,7 @@ public partial class WorldCityRenderer : Node3D
                 {
                     if (!t.HasArticulationBuilt || t.ArticulationRenderVer != curRenderVer || t.ArticulationQualityTier != _qualityTier)
                     {
-                        BuildTileArticulationMesh(sionMap, catalog, t, destruction, includeMullions: _qualityTier >= 2);
+                        BuildTileArticulationMesh(sionMap, catalog, t, destruction, terrain, includeMullions: _qualityTier >= 2);
                         t.HasArticulationBuilt = true;
                         t.ArticulationRenderVer = curRenderVer;
                         t.ArticulationQualityTier = _qualityTier;
@@ -1755,6 +1755,7 @@ public partial class WorldCityRenderer : Node3D
         SionCityCatalog catalog,
         CityTileEntry entry,
         SionCityDestructionState? destruction,
+        TerrainField? terrain,
         bool includeMullions)
     {
         if (!catalog.TryGetTileGeometry(entry.Tx, entry.Tz, out var tile) || tile is null)
@@ -1854,7 +1855,7 @@ public partial class WorldCityRenderer : Node3D
                 for (int si = 0; si < zData.Segments.Length; si++)
                 {
                     WallBaySegment seg = zData.Segments[si];
-                    float segVisYBot = catalog.GetSegmentVisYBot(in seg);
+                    float segVisYBot = catalog.GetSegmentVisYBot(in seg, terrain);
                     float spanU = seg.UMax - seg.UMin;
                     float spanY = seg.YTop - segVisYBot;
                     if (spanU < 1.6f || spanY < SegmentCellGrid.MinProceduralWindowBayHeightM)
@@ -2090,7 +2091,7 @@ public partial class WorldCityRenderer : Node3D
 
                         // 2b. Cantilevered concrete balcony loggias with dark vertical metal pickets (13 Rue des Rochers)
                         int balcCount = ConstructiveGeometryKernel.ComputeSwissCrepisBalconySpans(
-                            catalog, buildingId, in seg, in prof, hasWinOvr, bldgIsMultiStory, bldgMinWallY, segVisYBot, balcSpans);
+                            catalog, buildingId, in seg, in prof, hasWinOvr, bldgIsMultiStory, bldgMinWallY, segVisYBot, balcSpans, terrain);
                         for (int bk = 0; bk < balcCount; bk++)
                         {
                             ref readonly var bs = ref balcSpans[bk];
