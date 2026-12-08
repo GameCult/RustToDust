@@ -176,7 +176,7 @@ public partial class TerrainRenderer : Node3D
 
     // Quadtree builder & frustum scratch (zero per-frame heap allocations)
     private readonly TerrainQuadtree _quadtree = new();
-    private readonly (Godot.Vector3 N, float D)[] _frustumPlanes = new (Godot.Vector3, float)[6];
+    private readonly (System.Numerics.Vector3 N, float D)[] _frustumPlanes = new (System.Numerics.Vector3, float)[6];
 
     private ImageTexture _neutralDeltaHeightTex = null!;
     private ImageTexture _neutralDeltaAlbedoTex = null!;
@@ -779,23 +779,30 @@ public partial class TerrainRenderer : Node3D
         var leaves = _quadtree.Leaves;
         ActiveLeafCount = leaves.Count;
 
-        // Extract 6 camera frustum planes (if active camera exists) and cull off-screen leaves > 12m
+        // Build 6 analytic frustum planes synchronously from live GlobalTransform (never cam.GetFrustum(), which lags 1 frame in Godot 4)
         bool useFrustum = false;
-        var cam = IsInsideTree() ? GetViewport()?.GetCamera3D() : null;
-        if (cam is not null && cam.IsInsideTree())
+        var vp = IsInsideTree() ? GetViewport() : null;
+        var cam = vp?.GetCamera3D();
+        if (cam is not null && cam.IsInsideTree() && cam.Projection == Camera3D.ProjectionType.Perspective)
         {
-            var planes = cam.GetFrustum();
-            if (planes.Count == 6)
-            {
-                Godot.Vector3 insidePt = cam.GlobalPosition - cam.GlobalBasis.Z * 50f;
-                for (int p = 0; p < 6; p++)
-                {
-                    Plane pl = planes[p];
-                    float sign = pl.DistanceTo(insidePt) >= 0f ? 1f : -1f;
-                    _frustumPlanes[p] = (pl.Normal * sign, pl.D * sign);
-                }
-                useFrustum = true;
-            }
+            var xf = cam.GlobalTransform;
+            var basis = xf.Basis;
+            var origin = xf.Origin;
+            var vpSize = vp!.GetVisibleRect().Size;
+            float aspect = (vpSize.X > 1f && vpSize.Y > 1f) ? (vpSize.X / vpSize.Y) : (16f / 9f);
+            float farDist = _hasSionOuterDem ? MathF.Max(cam.Far, 55000f) : MathF.Max(cam.Far, 12000f);
+            useFrustum = TerrainQuadtree.BuildAnalyticFrustumPlanes(
+                new System.Numerics.Vector3(origin.X, origin.Y, origin.Z),
+                new System.Numerics.Vector3(basis.X.X, basis.X.Y, basis.X.Z),
+                new System.Numerics.Vector3(basis.Y.X, basis.Y.Y, basis.Y.Z),
+                new System.Numerics.Vector3(-basis.Z.X, -basis.Z.Y, -basis.Z.Z),
+                cam.Fov,
+                cam.KeepAspect == Camera3D.KeepAspectEnum.Width,
+                aspect,
+                cam.Near,
+                farDist,
+                _frustumPlanes,
+                marginScale: 1.03f);
         }
 
         float minY = _lastTerrain?.MapMinHeight ?? -20f;
@@ -853,7 +860,9 @@ public partial class TerrainRenderer : Node3D
                 GetOuterLeafYBounds(leaf.OriginX, leaf.OriginZ, leaf.Size, oMinY - 12f, oMaxY + 12f, out boxMinY, out boxMaxY);
             }
 
-            const float padXz = 0.5f;
+            float padXz = MathF.Max(4.0f, leaf.Size * 0.04f);
+            boxMinY -= 6f;
+            boxMaxY += 6f;
 
             bool vis = true;
             if (useFrustum)
@@ -1095,21 +1104,8 @@ public partial class TerrainRenderer : Node3D
         return sub;
     }
 
-    private bool IsAabbInFrustum(float minX, float minY, float minZ, float maxX, float maxY, float maxZ)
-    {
-        for (int p = 0; p < 6; p++)
-        {
-            var (n, d) = _frustumPlanes[p];
-            float px = n.X >= 0f ? maxX : minX;
-            float py = n.Y >= 0f ? maxY : minY;
-            float pz = n.Z >= 0f ? maxZ : minZ;
-            if (n.X * px + n.Y * py + n.Z * pz - d < 0f)
-            {
-                return false;
-            }
-        }
-        return true;
-    }
+    private bool IsAabbInFrustum(float minX, float minY, float minZ, float maxX, float maxY, float maxZ) =>
+        TerrainQuadtree.IsAabbInFrustum(_frustumPlanes, minX, minY, minZ, maxX, maxY, maxZ);
 
     private void BuildOuterBoundsGrid(ushort[] outerDem, int gridRes, float minY, float scale)
     {

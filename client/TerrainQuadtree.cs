@@ -527,4 +527,109 @@ public sealed class TerrainQuadtree
         effNq = MathF.Max(1f, selfQuads / (1 << k));
         return k;
     }
+
+    /// <summary>
+    /// Builds 6 inward-pointing unit-normal frustum planes (Near, Far, Left, Right, Bottom, Top)
+    /// analytically from the current camera pose and perspective projection so terrain LOD culling
+    /// never lags behind programmatic camera teleports or rapid turns (unlike Godot's 1-frame-stale
+    /// <c>Camera3D.GetFrustum()</c>). A point P is inside iff <c>Dot(N, P) - D &gt;= 0</c>.
+    /// </summary>
+    public static bool BuildAnalyticFrustumPlanes(
+        Vector3 camPos,
+        Vector3 right,
+        Vector3 up,
+        Vector3 forward,
+        float fovDeg,
+        bool keepWidth,
+        float aspectWidthOverHeight,
+        float nearDist,
+        float farDist,
+        Span<(Vector3 N, float D)> outPlanes,
+        float marginScale = 1.03f)
+    {
+        if (outPlanes.Length < 6 ||
+            !float.IsFinite(fovDeg) || fovDeg <= 1f || fovDeg >= 179f ||
+            !float.IsFinite(aspectWidthOverHeight) || aspectWidthOverHeight <= 0.05f ||
+            !float.IsFinite(nearDist) || !float.IsFinite(farDist))
+        {
+            return false;
+        }
+
+        float fwdLen = forward.Length();
+        float rightLen = right.Length();
+        float upLen = up.Length();
+        if (fwdLen < 1e-5f || rightLen < 1e-5f || upLen < 1e-5f)
+        {
+            return false;
+        }
+
+        Vector3 f = forward / fwdLen;
+        Vector3 r = right / rightLen;
+        Vector3 u = up / upLen;
+
+        float near = MathF.Max(0.01f, nearDist);
+        float far = MathF.Max(near + 1f, farDist);
+        float margin = MathF.Max(1.0f, marginScale);
+        float halfRad = fovDeg * (MathF.PI / 360f);
+        float tanHalf = MathF.Tan(halfRad);
+        float tanHalfX;
+        float tanHalfY;
+        if (keepWidth)
+        {
+            tanHalfX = tanHalf * margin;
+            tanHalfY = (tanHalf / aspectWidthOverHeight) * margin;
+        }
+        else
+        {
+            tanHalfY = tanHalf * margin;
+            tanHalfX = (tanHalf * aspectWidthOverHeight) * margin;
+        }
+
+        // Near: Dot(f, P) >= Dot(f, camPos) + near
+        outPlanes[0] = (f, Vector3.Dot(f, camPos) + near);
+        // Far: Dot(-f, P) >= Dot(-f, camPos) - far
+        Vector3 negF = -f;
+        outPlanes[1] = (negF, Vector3.Dot(negF, camPos) - far);
+
+        // Left: x + z * tanHalfX >= 0 -> N = normalize(r + f * tanHalfX)
+        Vector3 nLeft = Vector3.Normalize(r + f * tanHalfX);
+        outPlanes[2] = (nLeft, Vector3.Dot(nLeft, camPos));
+
+        // Right: -x + z * tanHalfX >= 0 -> N = normalize(-r + f * tanHalfX)
+        Vector3 nRight = Vector3.Normalize(-r + f * tanHalfX);
+        outPlanes[3] = (nRight, Vector3.Dot(nRight, camPos));
+
+        // Bottom: y + z * tanHalfY >= 0 -> N = normalize(u + f * tanHalfY)
+        Vector3 nBottom = Vector3.Normalize(u + f * tanHalfY);
+        outPlanes[4] = (nBottom, Vector3.Dot(nBottom, camPos));
+
+        // Top: -y + z * tanHalfY >= 0 -> N = normalize(-u + f * tanHalfY)
+        Vector3 nTop = Vector3.Normalize(-u + f * tanHalfY);
+        outPlanes[5] = (nTop, Vector3.Dot(nTop, camPos));
+
+        return true;
+    }
+
+    public static bool IsAabbInFrustum(
+        ReadOnlySpan<(Vector3 N, float D)> planes,
+        float minX,
+        float minY,
+        float minZ,
+        float maxX,
+        float maxY,
+        float maxZ)
+    {
+        for (int p = 0; p < 6; p++)
+        {
+            var (n, d) = planes[p];
+            float px = n.X >= 0f ? maxX : minX;
+            float py = n.Y >= 0f ? maxY : minY;
+            float pz = n.Z >= 0f ? maxZ : minZ;
+            if (n.X * px + n.Y * py + n.Z * pz - d < 0f)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
 }

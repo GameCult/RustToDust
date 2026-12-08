@@ -46,9 +46,9 @@ namespace RustToDust.Tests
 
             string rstrPath = Path.Combine(sion.DirectoryPath, "streets_sion.rstr");
             long rstrBytes = new FileInfo(rstrPath).Length;
-            const long maxRstrBytes = (long)(7.35 * 1024 * 1024);
+            const long maxRstrBytes = (long)(8.70 * 1024 * 1024);
             Assert.True(rstrBytes <= maxRstrBytes,
-                $"Expected streets_sion.rstr <= 7.35 MiB ({maxRstrBytes:N0} B), got {rstrBytes:N0} B");
+                $"Expected streets_sion.rstr <= 8.70 MiB ({maxRstrBytes:N0} B), got {rstrBytes:N0} B");
 
             long totalSionBytes = 0;
             foreach (string file in Directory.EnumerateFiles(sion.DirectoryPath, "*", SearchOption.AllDirectories))
@@ -948,6 +948,102 @@ namespace RustToDust.Tests
 
             Assert.Equal(0, invCurbDown);
             Assert.True(minCurbNy >= -0.10f, $"Minimum GraniteCurb normal Y was {minCurbNy:F4}");
+        }
+
+        [Fact]
+        public void SionStreets_BusStopZigzagsArePerSideAndClearOfEdgeLinesAndCrosswalks()
+        {
+            var sion = SionMapLoader.Load();
+            var streets = sion.Streets;
+
+            int busZigzagTris = 0;
+            int zigzagWithEdgeLine = 0;
+            int zigzagWithCrosswalk = 0;
+            int zigzagWithBlueZone = 0;
+            int blueZoneWithEdgeLine = 0;
+            int leftBusTris = 0;
+            int rightBusTris = 0;
+            var busPts = new List<(float X, float Z, int Side)>();
+            int grandPontApronTris = 0;
+
+            for (int tz = 0; tz < SionStreetCatalog.TileGrid; tz++)
+            {
+                for (int tx = 0; tx < SionStreetCatalog.TileGrid; tx++)
+                {
+                    if (!streets.TryGetTile(tx, tz, out var tile) || tile is null) continue;
+                    for (int i = 0; i + 2 < tile.CwRenderIndices.Length; i += 3)
+                    {
+                        int i0 = tile.CwRenderIndices[i];
+                        int i1 = tile.CwRenderIndices[i + 1];
+                        int i2 = tile.CwRenderIndices[i + 2];
+                        var col = tile.ColorsRgba[i0];
+                        var surf = (SionStreetSurfaceClass)(int)MathF.Round(col.X * 255f);
+                        var feat = (SionStreetFeatureMask)(int)MathF.Round(col.Y * 255f);
+                        if ((feat & SionStreetFeatureMask.OuterSkirt) != 0) continue;
+
+                        Vector3 cen = (tile.Positions[i0] + tile.Positions[i1] + tile.Positions[i2]) / 3f;
+
+                        // Check Rue du Grand-Pont urban sidewalk-to-building infill apron east of carriageway (x in [-179, -173], z in [-292, -262])
+                        if ((surf == SionStreetSurfaceClass.OldTownPaves || surf == SionStreetSurfaceClass.PlazaPaves) &&
+                            cen.X >= -179.0f && cen.X <= -173.0f && cen.Z >= -292.0f && cen.Z <= -262.0f)
+                        {
+                            grandPontApronTris++;
+                        }
+
+                        if ((feat & SionStreetFeatureMask.BusZigzag) != 0)
+                        {
+                            busZigzagTris++;
+                            if ((feat & SionStreetFeatureMask.ContinuousEdgeLine) != 0) zigzagWithEdgeLine++;
+                            if ((feat & (SionStreetFeatureMask.CrosswalkEndA | SionStreetFeatureMask.CrosswalkEndB)) != 0) zigzagWithCrosswalk++;
+                            if ((feat & SionStreetFeatureMask.BlueZone) != 0) zigzagWithBlueZone++;
+
+                            float meanV = (tile.Uvs[i0].Y + tile.Uvs[i1].Y + tile.Uvs[i2].Y) / 3f;
+                            int side = meanV < 0f ? -1 : 1;
+                            if (side < 0) leftBusTris++; else rightBusTris++;
+                            busPts.Add((cen.X, cen.Z, side));
+                        }
+
+                        if ((feat & SionStreetFeatureMask.BlueZone) != 0 &&
+                            (feat & SionStreetFeatureMask.ContinuousEdgeLine) != 0)
+                        {
+                            blueZoneWithEdgeLine++;
+                        }
+                    }
+                }
+            }
+
+            Assert.True(busZigzagTris > 20, $"Expected > 20 per-side bus-stop zigzag triangles, got {busZigzagTris}");
+            Assert.Equal(0, zigzagWithEdgeLine);
+            Assert.Equal(0, zigzagWithCrosswalk);
+            Assert.Equal(0, zigzagWithBlueZone);
+            Assert.Equal(0, blueZoneWithEdgeLine);
+            Assert.True(leftBusTris > 0 && rightBusTris > 0,
+                $"Expected both left ({leftBusTris}) and right ({rightBusTris}) single-side bus stops across Sion");
+
+            // Verify per-side attribution: the vast majority of bus-stop triangles must NOT have a mirrored opposite-side zigzag within 5m
+            int pairedOpposite = 0;
+            for (int i = 0; i < busPts.Count; i++)
+            {
+                var a = busPts[i];
+                for (int j = 0; j < busPts.Count; j++)
+                {
+                    var b = busPts[j];
+                    if (a.Side == b.Side) continue;
+                    float dx = a.X - b.X;
+                    float dz = a.Z - b.Z;
+                    if (dx * dx + dz * dz < 5.0f * 5.0f)
+                    {
+                        pairedOpposite++;
+                        break;
+                    }
+                }
+            }
+            float singleSidedRatio = 1f - (pairedOpposite / (float)Math.Max(1, busPts.Count));
+            Assert.True(singleSidedRatio >= 0.70f,
+                $"Expected >= 70% strictly single-sided bus-stop zigzag triangles (no symmetric mirroring), got {singleSidedRatio:P1} ({pairedOpposite}/{busPts.Count} paired)");
+
+            Assert.True(grandPontApronTris > 0,
+                "Expected Rue du Grand-Pont sidewalk-to-building infill apron pavers between sidewalk and corner building plinth");
         }
     }
 }

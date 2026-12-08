@@ -88,10 +88,10 @@ ROAD_SPECS = {
     4:  (1.8, 0.0,  0.001, False, False), # Verbindung
 }
 
-CURB_RISE_M = 0.12
+CURB_RISE_M = 0.10
 CROWN_M = 0.04
 GUTTER_CLEAR_M = 0.05
-SKIRT_DROP_M = 0.34
+SKIRT_DROP_M = 0.18
 
 
 def _sample_hm(hm: np.ndarray, xs: np.ndarray | float, zs: np.ndarray | float) -> np.ndarray:
@@ -359,16 +359,18 @@ class TileStreetBuilder:
                 np.round((ctris - pos_origin[None, None, :]) / pos_scale[None, None, :]),
                 -32767, 32767
             ).astype(np.int16)
-            cp0 = cqpos[:, 0, :].astype(np.float64) * pos_scale[None, :]
-            cp1 = cqpos[:, 1, :].astype(np.float64) * pos_scale[None, :]
-            cp2 = cqpos[:, 2, :].astype(np.float64) * pos_scale[None, :]
+            cp0 = (pos_origin[None, :] + cqpos[:, 0, :].astype(np.float64) * pos_scale[None, :]).astype(np.float32)
+            cp1 = (pos_origin[None, :] + cqpos[:, 1, :].astype(np.float64) * pos_scale[None, :]).astype(np.float32)
+            cp2 = (pos_origin[None, :] + cqpos[:, 2, :].astype(np.float64) * pos_scale[None, :]).astype(np.float32)
             ccross = np.cross(cp1 - cp0, cp2 - cp0)
             flip_m = ccross[:, 1] < 0.0
             if np.any(flip_m):
                 tmp = cqpos[flip_m, 1, :].copy()
                 cqpos[flip_m, 1, :] = cqpos[flip_m, 2, :]
                 cqpos[flip_m, 2, :] = tmp
-            cvalid = np.abs(ccross[:, 1]) > 1e-6
+                ccross[flip_m] = -ccross[flip_m]
+            cnlen = np.linalg.norm(ccross, axis=1)
+            cvalid = (cnlen > 1e-6) & (ccross[:, 1] > 1e-6) & ((ccross[:, 1] / np.maximum(1e-6, cnlen)) > 0.015)
             cqpos = cqpos[cvalid]
             if len(cqpos) > 0:
                 c_dtype = np.dtype([("qx", "<i2"), ("qy", "<i2"), ("qz", "<i2")])
@@ -648,13 +650,13 @@ def _emit_outer_skirt_seg(
     bx0, bz0 = float(top0[0]) + nx * bevel, float(top0[2]) + nz * bevel
     bx1, bz1 = float(top1[0]) + nx * bevel, float(top1[2]) + nz * bevel
     if hm is not None and not overpass0:
-        by0 = min(float(top0[1]) - SKIRT_DROP_M, _sample_hm_scalar(hm, bx0, bz0) - 0.25)
+        by0 = min(float(top0[1]) - SKIRT_DROP_M, _sample_hm_scalar(hm, bx0, bz0) - 0.14)
     else:
-        by0 = float(top0[1]) - SKIRT_DROP_M
+        by0 = float(top0[1]) - 0.34
     if hm is not None and not overpass1:
-        by1 = min(float(top1[1]) - SKIRT_DROP_M, _sample_hm_scalar(hm, bx1, bz1) - 0.25)
+        by1 = min(float(top1[1]) - SKIRT_DROP_M, _sample_hm_scalar(hm, bx1, bz1) - 0.14)
     else:
-        by1 = float(top1[1]) - SKIRT_DROP_M
+        by1 = float(top1[1]) - 0.34
     bot0 = np.array([bx0, by0, bz0], dtype=np.float64)
     bot1 = np.array([bx1, by1, bz1], dtype=np.float64)
     out_dir = np.array([nx, 0.2, nz], dtype=np.float64)
@@ -1248,6 +1250,8 @@ def _emit_curved_curb_sw(
     all_deck_tree: STRtree | None = None,
     blocker_union=None,
     owner_poly_prep=None,
+    emitted_sw_polys: list[tuple[Polygon, float, float]] | None = None,
+    pending_sw_outer_edges: list[tuple] | None = None,
 ) -> None:
     """Emit curved granite curb face, wrap-around sidewalk, outer skirt, and collision bevel."""
     m = len(pts_xz)
@@ -1427,18 +1431,28 @@ def _emit_curved_curb_sw(
                             if not q_sw.is_valid:
                                 q_sw = q_sw.buffer(0)
                             sw_bu = _query_deck_blockers(q_sw, 0.5 * (ys0 + ys1), all_deck_polys, all_deck_tree)
+                        else:
+                            q_sw = Polygon([(float(c0[0]), float(c0[2])), (float(c1[0]), float(c1[2])), (float(s1[0]), float(s1[2])), (float(s0[0]), float(s0[2]))])
+                            if not q_sw.is_valid:
+                                q_sw = q_sw.buffer(0)
                         if sw_bu is not None:
-                            _clip_emit_quad_half(
+                            sw_em = _clip_emit_quad_half(
                                 tb, c0, s0, s1, c1,
                                 u0, u1, ref_hw + 0.04, v_out,
                                 SURF_SIDEWALK_GRANITE, 0, hw_dm, 242, 225, sw_bu, emit_collision,
                             )
+                            if emitted_sw_polys is not None:
+                                ymin_sw, ymax_sw = min(ys0, ys1), max(ys0, ys1)
+                                for gp_sw in sw_em:
+                                    emitted_sw_polys.append((gp_sw, ymin_sw, ymax_sw))
                         else:
                             _emit_quad_up(
                                 tb, c0, s0, s1, c1,
                                 u0, u1, ref_hw + 0.04, v_out,
                                 SURF_SIDEWALK_GRANITE, 0, hw_dm, ao_a=242, ao_b=225, add_collision=False,
                             )
+                            if emitted_sw_polys is not None and not q_sw.is_empty and q_sw.area > 0.01:
+                                emitted_sw_polys.append((q_sw, min(ys0, ys1), max(ys0, ys1)))
 
                 if emit_collision and not skip_sw:
                     if sw_bu is not None:
@@ -1453,7 +1467,7 @@ def _emit_curved_curb_sw(
                     else:
                         tb.add_col_quad_up(g0, s0, s1, g1)
 
-                if not is_island:
+                if not is_island and not skip_sw:
                     sk_pad = (
                         _query_deck_blockers(q_sw, 0.5 * (ys0 + ys1), all_deck_polys, all_deck_tree, dy_tol=0.45)
                         if sw_bu is not None
@@ -1468,14 +1482,27 @@ def _emit_curved_curb_sw(
                         su1 = u0 + (u1 - u0) * st1
                         sc0_s = c0 + (c1 - c0) * st0
                         sc1_s = c0 + (c1 - c0) * st1
-                        _emit_outer_skirt_seg(
-                            tb, hm, ss0, ss1, True,
-                            float(sn0_u[0] + sn1_u[0]), float(sn0_u[1] + sn1_u[1]),
-                            0.14, su0, su1, v_out, v_out + 0.14, SURF_SIDEWALK_GRANITE, hw_dm,
-                            ao_top=215, ao_bot=155,
-                            ref_pt=(float(sc0_s[0]), float(sc0_s[2])),
-                            ref_pt2=(float(sc1_s[0]), float(sc1_s[2])),
-                        )
+                        if pending_sw_outer_edges is not None:
+                            mid_ax = 0.5 * float(ss0[0] + ss1[0])
+                            mid_az = 0.5 * float(ss0[2] + ss1[2])
+                            is_ot = _is_old_town_xz(mid_ax, mid_az, "")
+                            pending_sw_outer_edges.append((
+                                tb, ss0, ss1, True,
+                                float(sn0_u[0] + sn1_u[0]), float(sn0_u[1] + sn1_u[1]),
+                                su0, su1, v_out, hw_dm, is_ot, False, False,
+                                (float(sc0_s[0]), float(sc0_s[2])),
+                                (float(sc1_s[0]), float(sc1_s[2])),
+                                True,
+                            ))
+                        else:
+                            _emit_outer_skirt_seg(
+                                tb, hm, ss0, ss1, True,
+                                float(sn0_u[0] + sn1_u[0]), float(sn0_u[1] + sn1_u[1]),
+                                0.30, su0, su1, v_out, v_out + 0.30, SURF_SIDEWALK_GRANITE, hw_dm,
+                                ao_top=230, ao_bot=215,
+                                ref_pt=(float(sc0_s[0]), float(sc0_s[2])),
+                                ref_pt2=(float(sc1_s[0]), float(sc1_s[2])),
+                            )
             else:
                 owner_prep = owner_poly_prep if owner_poly_prep is not None else poly_inner_prep
                 gdx = float(g1[0] - g0[0])
@@ -1499,8 +1526,8 @@ def _emit_curved_curb_sw(
                 _emit_outer_skirt_seg(
                     tb, hm, g0, g1, True,
                     float(n0[0] + n1[0]), float(n0[1] + n1[1]),
-                    0.18, u0, u1, ref_hw, ref_hw + 0.18, road_surf, hw_dm,
-                    ao_top=205, ao_bot=155,
+                    0.32, u0, u1, ref_hw, ref_hw + 0.32, road_surf, hw_dm,
+                    ao_top=218, ao_bot=205,
                     ref_pt=ref_no_sw,
                 )
 
@@ -1867,6 +1894,8 @@ def _build_chains_and_emit_topology(
     bldg_boxes: list[Polygon],
     bldg_tree: STRtree,
     emit_collision: bool = True,
+    bldg_footprints: list[Polygon] | None = None,
+    rail_lines: list[np.ndarray] | None = None,
 ) -> dict:
     """
     Execute Steps B (Degree-2 Chain Merge & Miter Strips), C (Junction Polygons & Fillets),
@@ -3053,6 +3082,9 @@ def _build_chains_and_emit_topology(
     chain_cw_deep_tree = STRtree([p for p, _, _ in chain_cw_audit]) if chain_cw_audit else None
     all_deck_tree = STRtree([p for p, _, _ in all_deck_polys]) if all_deck_polys else None
 
+    emitted_sw_polys: list[tuple[Polygon, float, float]] = []
+    pending_sw_outer_edges: list[tuple] = []
+
     for f_pts, f_n, f_yg, f_sw, f_rise, hw_dm_c, surf_c, pi_prep in pending_fillet_curbs:
         _emit_curved_curb_sw(
             tiles, hm, f_pts, f_n, f_yg, f_sw, f_rise, hw_dm_c, surf_c,
@@ -3061,6 +3093,8 @@ def _build_chains_and_emit_topology(
             chain_cw_polys=chain_cw_polys, chain_cw_tree=chain_cw_tree,
             chain_cw_deep=chain_cw_audit, chain_cw_deep_tree=chain_cw_deep_tree,
             all_deck_polys=all_deck_polys, all_deck_tree=all_deck_tree,
+            emitted_sw_polys=emitted_sw_polys,
+            pending_sw_outer_edges=pending_sw_outer_edges,
         )
     for ext_c, m_segs, tb_p, hw_dm_c, surf_c, pi_prep, def_sw, ext_bmap in pending_ext_curbs:
         _emit_polygon_exterior_curbs(
@@ -3071,9 +3105,11 @@ def _build_chains_and_emit_topology(
             chain_cw_deep=chain_cw_audit, chain_cw_deep_tree=chain_cw_deep_tree,
             boundary_y_map=ext_bmap,
             all_deck_polys=all_deck_polys, all_deck_tree=all_deck_tree,
+            emitted_sw_polys=emitted_sw_polys,
+            pending_sw_outer_edges=pending_sw_outer_edges,
         )
 
-    # Snap bus stops to trimmed chains (Step B.3)
+    # Snap bus stops to trimmed chains (Step B.3) with per-side zigzag attribution & >= 3.5m junction clearance
     chain_lines: list[LineString] = []
     chain_line_ids: list[int] = []
     for ch in chains:
@@ -3081,7 +3117,7 @@ def _build_chains_and_emit_topology(
             chain_lines.append(LineString(ch["pts"]))
             chain_line_ids.append(ch["cid"])
     chain_tree = STRtree(chain_lines) if chain_lines else None
-    chain_zigzags: dict[int, list[tuple[float, float]]] = defaultdict(list)
+    chain_zigzags: dict[int, list[tuple[float, float, float]]] = defaultdict(list)
     shelter_placements: list[tuple[float, float, float, float]] = []
 
     for bx, bz, _ in bus_stops:
@@ -3103,12 +3139,12 @@ def _build_chains_and_emit_topology(
             cid_c = chain_line_ids[best_pos]
             ch_c = chains[cid_c]
             line = chain_lines[best_pos]
+            line_len = float(line.length)
             proj_s = float(line.project(p))
-            chain_zigzags[cid_c].append((max(0.0, proj_s - 9.0), min(float(line.length), proj_s + 9.0)))
             pt_on = line.interpolate(proj_s)
             eps = 0.5
             p_a = line.interpolate(max(0.0, proj_s - eps))
-            p_b = line.interpolate(min(float(line.length), proj_s + eps))
+            p_b = line.interpolate(min(line_len, proj_s + eps))
             tx = float(p_b.x - p_a.x)
             tz = float(p_b.y - p_a.y)
             tl = max(1e-6, math.hypot(tx, tz))
@@ -3116,6 +3152,19 @@ def _build_chains_and_emit_topology(
             tz /= tl
             nrx, nrz = -tz, tx
             side = 1.0 if ((bx - pt_on.x) * nrx + (bz - pt_on.y) * nrz) >= 0.0 else -1.0
+
+            # Keep bus-stop yellow zigzag >= 3.5m clear of chain ends / junction mouths & crosswalks
+            min_z = 3.5
+            max_z = line_len - 3.5
+            if ch_c.get("cw_a_range") is not None:
+                min_z = max(min_z, float(ch_c["cw_a_range"][1]) + 3.5)
+            if ch_c.get("cw_b_range") is not None:
+                max_z = min(max_z, float(ch_c["cw_b_range"][0]) - 3.5)
+            zs0 = max(min_z, proj_s - 8.5)
+            zs1 = min(max_z, proj_s + 8.5)
+            if zs1 - zs0 >= 4.0:
+                chain_zigzags[cid_c].append((zs0, zs1, side))
+
             hw_c, sw_c, rise_c, tier_c, _ = _eval_chain_props(
                 ch_c["edge_spans"], float(ch_c["s_orig"][0]), None, None, ch_c["raw_len"]
             )
@@ -3170,10 +3219,13 @@ def _build_chains_and_emit_topology(
         total_urban_len += ch["trimmed_len"]
         sc_a = surf_change_mid_spec.get((cid, 0))
         sc_b = surf_change_mid_spec.get((cid, 1))
-        blue_ranges: list[tuple[float, float]] = []
+        blue_ranges: list[tuple[float, float, float]] = []
         rep_obj = ch["edge_spans"][0][2]["obj"]
         if rep_obj in (9, 20) and ch["trimmed_len"] >= 24.0 and (cid % 4 == 1):
-            blue_ranges.append((7.0, min(ch["trimmed_len"] - 7.0, 25.0)))
+            bside = 1.0 if (cid & 1) == 0 else -1.0
+            if any(zside * bside > 0.0 for _, _, zside in chain_zigzags.get(cid, ())):
+                bside = -bside
+            blue_ranges.append((7.0, min(ch["trimmed_len"] - 7.0, 25.0), bside))
 
         chain_mouth_pts, end_elevs, end_sws = _emit_variable_miter_strip(
             tiles, hm, ch,
@@ -3196,6 +3248,8 @@ def _build_chains_and_emit_topology(
             emit_collision=emit_collision,
             committed_grid=committed_grid,
             committed_insert_fn=_committed_insert,
+            emitted_sw_polys=emitted_sw_polys,
+            pending_sw_outer_edges=pending_sw_outer_edges,
         )
         if chain_mouth_pts is not None:
             for ma_ref, gl_p, c_p, gr_p in chain_mouth_pts:
@@ -3267,6 +3321,22 @@ def _build_chains_and_emit_topology(
                                 mailbox_candidates.append((mx, ly, mz, yaw))
                 s_cur += step_l
                 k_side += 1
+
+    # Step E: Emit flush urban sidewalk-to-building infill aprons (Old Town / dense urban blocks)
+    # and softened outer bevel skirts on open sidewalks not backed by an infill apron.
+    apron_tris = _emit_urban_sidewalk_aprons_and_skirts(
+        tiles,
+        hm,
+        pending_sw_outer_edges,
+        all_deck_polys,
+        committed_grid,
+        emitted_sw_polys,
+        bldg_footprints=bldg_footprints,
+        rail_lines=rail_lines,
+        emit_collision=emit_collision,
+    )
+    if bldg_footprints:
+        print(f"[Aprons] emitted {apron_tris:,} urban sidewalk-to-building infill triangles from {len(pending_sw_outer_edges):,} sidewalk edges")
 
     return {
         "total_urban_len": total_urban_len,
@@ -3370,6 +3440,8 @@ def _emit_polygon_exterior_curbs(
     boundary_y_map: dict[tuple[int, int], tuple[float, int]] | None = None,
     all_deck_polys: list[tuple[Polygon, float, float]] | None = None,
     all_deck_tree: STRtree | None = None,
+    emitted_sw_polys: list[tuple[Polygon, float, float]] | None = None,
+    pending_sw_outer_edges: list[tuple] | None = None,
 ) -> None:
     """Walk polygon exterior segments, omit mouth chords and arena borders, and emit curved curb/sidewalk arcs."""
     n_seg = len(ext_closed) - 1
@@ -3470,6 +3542,8 @@ def _emit_polygon_exterior_curbs(
             chain_cw_polys=chain_cw_polys, chain_cw_tree=chain_cw_tree,
             chain_cw_deep=chain_cw_deep, chain_cw_deep_tree=chain_cw_deep_tree,
             all_deck_polys=all_deck_polys, all_deck_tree=all_deck_tree,
+            emitted_sw_polys=emitted_sw_polys,
+            pending_sw_outer_edges=pending_sw_outer_edges,
         )
 
 
@@ -3843,8 +3917,8 @@ def _emit_variable_miter_strip(
     sc_b: dict | None,
     anchor_a: MouthAnchor | None,
     anchor_b: MouthAnchor | None,
-    zigzag_ranges: list[tuple[float, float]],
-    blue_zone_ranges: list[tuple[float, float]],
+    zigzag_ranges: list[tuple[float, float, float]],
+    blue_zone_ranges: list[tuple[float, float, float]],
     all_poly_inners: list[Polygon],
     poly_inner_tree: STRtree | None,
     all_poly_deep: list[Polygon] | None = None,
@@ -3859,6 +3933,8 @@ def _emit_variable_miter_strip(
     emit_collision: bool = True,
     committed_grid: dict | None = None,
     committed_insert_fn=None,
+    emitted_sw_polys: list[tuple[Polygon, float, float]] | None = None,
+    pending_sw_outer_edges: list[tuple] | None = None,
 ) -> tuple[list[tuple[MouthAnchor, np.ndarray, np.ndarray, np.ndarray]] | None, tuple[tuple[float, float], tuple[float, float]], tuple[tuple[float, float], tuple[float, float]]]:
     """Emit variable-width mitered chain strip welded to MouthAnchors with unified collision deck + curb bevels."""
     self_cid = int(ch["cid"])
@@ -3942,15 +4018,25 @@ def _emit_variable_miter_strip(
             seg_feat = (seg_feat | FEAT_CROSSWALK_B) & ~FEAT_DASHED_CENTERLINE
             u0 = cw_b_range[1] - s0
             u1 = cw_b_range[1] - s1
-        for zs0, zs1 in zigzag_ranges:
-            if s1 >= zs0 and s0 <= zs1:
-                seg_feat |= FEAT_BUS_ZIGZAG
-                break
-        if (seg_feat & (FEAT_CROSSWALK_A | FEAT_CROSSWALK_B | FEAT_BUS_ZIGZAG)) == 0:
-            for bs0, bs1 in blue_zone_ranges:
-                if s1 >= bs0 and s0 <= bs1:
-                    seg_feat |= FEAT_BLUE_ZONE
-                    break
+
+        seg_feat_l = seg_feat
+        seg_feat_r = seg_feat
+        s_mid_seg = 0.5 * (s0 + s1)
+        is_cw_seg = (seg_feat & (FEAT_CROSSWALK_A | FEAT_CROSSWALK_B)) != 0
+        if not is_cw_seg and s0 >= 2.8 and s1 <= total_len - 2.8:
+            for zs0, zs1, zside in zigzag_ranges:
+                if zs0 <= s_mid_seg <= zs1:
+                    if zside < 0.0:
+                        seg_feat_l = (seg_feat_l | FEAT_BUS_ZIGZAG) & ~(FEAT_CONTINUOUS_EDGE_LINE | FEAT_BLUE_ZONE)
+                    else:
+                        seg_feat_r = (seg_feat_r | FEAT_BUS_ZIGZAG) & ~(FEAT_CONTINUOUS_EDGE_LINE | FEAT_BLUE_ZONE)
+        if not is_cw_seg:
+            for bs0, bs1, bside in blue_zone_ranges:
+                if bs0 <= s_mid_seg <= bs1:
+                    if bside < 0.0 and (seg_feat_l & FEAT_BUS_ZIGZAG) == 0:
+                        seg_feat_l = (seg_feat_l | FEAT_BLUE_ZONE) & ~FEAT_CONTINUOUS_EDGE_LINE
+                    elif bside > 0.0 and (seg_feat_r & FEAT_BUS_ZIGZAG) == 0:
+                        seg_feat_r = (seg_feat_r | FEAT_BLUE_ZONE) & ~FEAT_CONTINUOUS_EDGE_LINE
 
         p0, p1 = pts[i], pts[i + 1]
         nr0, nr1 = vert_nr[i], vert_nr[i + 1]
@@ -3968,7 +4054,7 @@ def _emit_variable_miter_strip(
         gr0 = pt3(p0, nr0, +wr0, float(y_gut[i]))
         gr1 = pt3(p1, nr1, +wr1, float(y_gut[i + 1]))
 
-        if poly_deep_tree is not None and all_poly_deep and (seg_feat & (FEAT_DASHED_CENTERLINE | FEAT_CONTINUOUS_EDGE_LINE)) != 0:
+        if poly_deep_tree is not None and all_poly_deep and ((seg_feat_l | seg_feat_r) & (FEAT_DASHED_CENTERLINE | FEAT_CONTINUOUS_EDGE_LINE)) != 0:
             dcands = poly_deep_tree.query(Point(mid_x, mid_z).buffer(max(wl0, wl1, wr0, wr1) + 1.0))
             if len(dcands) > 0:
                 chk_pts = (
@@ -3979,7 +4065,8 @@ def _emit_variable_miter_strip(
                     Point(float((c0[0] + gr1[0] + c1[0]) / 3.0), float((c0[2] + gr1[2] + c1[2]) / 3.0)),
                 )
                 if any(all_poly_deep[int(pdi)].contains(cp) for pdi in dcands for cp in chk_pts):
-                    seg_feat &= ~(FEAT_DASHED_CENTERLINE | FEAT_CONTINUOUS_EDGE_LINE)
+                    seg_feat_l &= ~(FEAT_DASHED_CENTERLINE | FEAT_CONTINUOUS_EDGE_LINE)
+                    seg_feat_r &= ~(FEAT_DASHED_CENTERLINE | FEAT_CONTINUOUS_EDGE_LINE)
 
         blocker_union = None
         left_edge_blocked = False
@@ -4019,8 +4106,8 @@ def _emit_variable_miter_strip(
         bu_pad = None
         if blocker_union is not None:
             seg_clipped[i] = True
-            l_em = _clip_emit_quad_half(tb, gl0, c0, c1, gl1, u0, u1, -0.5 * (wl0 + wl1), 0.0, road_surf, seg_feat, hw_dm_l, 205, 248, blocker_union, emit_collision)
-            r_em = _clip_emit_quad_half(tb, c0, gr0, gr1, c1, u0, u1, 0.0, +0.5 * (wr0 + wr1), road_surf, seg_feat, hw_dm_r, 248, 205, blocker_union, emit_collision)
+            l_em = _clip_emit_quad_half(tb, gl0, c0, c1, gl1, u0, u1, -0.5 * (wl0 + wl1), 0.0, road_surf, seg_feat_l, hw_dm_l, 205, 248, blocker_union, emit_collision)
+            r_em = _clip_emit_quad_half(tb, c0, gr0, gr1, c1, u0, u1, 0.0, +0.5 * (wr0 + wr1), road_surf, seg_feat_r, hw_dm_r, 248, 205, blocker_union, emit_collision)
             bu_pad = blocker_union
             if committed_insert_fn is not None:
                 ym_min_s = min(float(y_gut[i]), float(y_gut[i + 1]))
@@ -4028,8 +4115,8 @@ def _emit_variable_miter_strip(
                 for g_em in l_em + r_em:
                     committed_insert_fn(g_em, ym_min_s, ym_max_s, self_cid, i)
         else:
-            _emit_quad_up(tb, gl0, c0, c1, gl1, u0, u1, -0.5 * (wl0 + wl1), 0.0, road_surf, seg_feat, hw_dm_l, ao_a=205, ao_b=248, add_collision=False)
-            _emit_quad_up(tb, c0, gr0, gr1, c1, u0, u1, 0.0, +0.5 * (wr0 + wr1), road_surf, seg_feat, hw_dm_r, ao_a=248, ao_b=205, add_collision=False)
+            _emit_quad_up(tb, gl0, c0, c1, gl1, u0, u1, -0.5 * (wl0 + wl1), 0.0, road_surf, seg_feat_l, hw_dm_l, ao_a=205, ao_b=248, add_collision=False)
+            _emit_quad_up(tb, c0, gr0, gr1, c1, u0, u1, 0.0, +0.5 * (wr0 + wr1), road_surf, seg_feat_r, hw_dm_r, ao_a=248, ao_b=205, add_collision=False)
             if committed_insert_fn is not None:
                 ym_min_s = min(float(y_gut[i]), float(y_gut[i + 1]))
                 ym_max_s = max(float(y_gut[i]), float(y_gut[i + 1])) + 0.08
@@ -4201,30 +4288,39 @@ def _emit_variable_miter_strip(
 
                     sw_bu = None
                     if not skip_sw:
+                        q_sw_s = Polygon([(float(so0[0]), float(so0[2])), (float(sc0[0]), float(sc0[2])), (float(sc1[0]), float(sc1[2])), (float(so1[0]), float(so1[2]))])
+                        if not q_sw_s.is_valid:
+                            q_sw_s = q_sw_s.buffer(0)
                         if all_deck_tree is not None:
-                            q_sw_s = Polygon([(float(so0[0]), float(so0[2])), (float(sc0[0]), float(sc0[2])), (float(sc1[0]), float(sc1[2])), (float(so1[0]), float(so1[2]))])
-                            if not q_sw_s.is_valid:
-                                q_sw_s = q_sw_s.buffer(0)
                             sw_bu = _query_deck_blockers(q_sw_s, 0.5 * (sys0 + sys1), all_deck_polys, all_deck_tree)
                         if sw_bu is not None:
                             if is_right:
-                                _clip_emit_quad_half(tb_s, sc0, so0, so1, sc1, su0, su1, +0.5 * (scw0 + scw1), +0.5 * (soff0 + soff1), SURF_SIDEWALK_GRANITE, 0, hw_dm_s, 242, 225, sw_bu, emit_collision)
+                                sw_em = _clip_emit_quad_half(tb_s, sc0, so0, so1, sc1, su0, su1, +0.5 * (scw0 + scw1), +0.5 * (soff0 + soff1), SURF_SIDEWALK_GRANITE, 0, hw_dm_s, 242, 225, sw_bu, emit_collision)
                             else:
-                                _clip_emit_quad_half(tb_s, so0, sc0, sc1, so1, su0, su1, -0.5 * (soff0 + soff1), -0.5 * (scw0 + scw1), SURF_SIDEWALK_GRANITE, 0, hw_dm_s, 225, 242, sw_bu, emit_collision)
+                                sw_em = _clip_emit_quad_half(tb_s, so0, sc0, sc1, so1, su0, su1, -0.5 * (soff0 + soff1), -0.5 * (scw0 + scw1), SURF_SIDEWALK_GRANITE, 0, hw_dm_s, 225, 242, sw_bu, emit_collision)
+                            if emitted_sw_polys is not None:
+                                ymin_sws, ymax_sws = min(sys0, sys1), max(sys0, sys1)
+                                for gp_sw in sw_em:
+                                    emitted_sw_polys.append((gp_sw, ymin_sws, ymax_sws))
                         else:
                             if is_right:
                                 _emit_quad_up(tb_s, sc0, so0, so1, sc1, su0, su1, +0.5 * (scw0 + scw1), +0.5 * (soff0 + soff1), SURF_SIDEWALK_GRANITE, 0, hw_dm_s, ao_a=242, ao_b=225, add_collision=False)
                             else:
                                 _emit_quad_up(tb_s, so0, sc0, sc1, so1, su0, su1, -0.5 * (soff0 + soff1), -0.5 * (scw0 + scw1), SURF_SIDEWALK_GRANITE, 0, hw_dm_s, ao_a=225, ao_b=242, add_collision=False)
+                            if emitted_sw_polys is not None and not q_sw_s.is_empty and q_sw_s.area > 0.01:
+                                emitted_sw_polys.append((q_sw_s, min(sys0, sys1), max(sys0, sys1)))
 
-                        # Outer skirt along surviving sidewalk outer edge (suppress only against same-grade <=0.45m decks)
+                        # Outer skirt / urban infill apron along surviving sidewalk outer edge
                         sk_pad = (
                             _query_deck_blockers(q_sw_s, 0.5 * (sys0 + sys1), all_deck_polys, all_deck_tree, dy_tol=0.45)
                             if sw_bu is not None
                             else None
                         )
                         v_sk_top = sgn * (0.5 * (soff0 + soff1))
-                        v_sk_bot = sgn * (0.5 * (soff0 + soff1) + 0.14)
+                        v_sk_bot = sgn * (0.5 * (soff0 + soff1) + 0.30)
+                        ch_rep_obj = ch["edge_spans"][0][2]["obj"]
+                        ch_old_town = any(sp[2]["old_town"] for sp in ch["edge_spans"])
+                        apron_elig = ch_old_town or (ch_rep_obj in (8, 20, 9, 12))
                         for skt0, skt1 in _surviving_edge_subspans((float(so0[0]), float(so0[2])), (float(so1[0]), float(so1[2])), sk_pad, min_len=0.15):
                             sso0 = so0 + (so1 - so0) * skt0
                             sso1 = so0 + (so1 - so0) * skt1
@@ -4236,14 +4332,25 @@ def _emit_variable_miter_strip(
                             ssc1 = sc0 + (sc1 - sc0) * skt1
                             ref0_sw = ssc0 if is_right else ssc1
                             ref1_sw = ssc1 if is_right else ssc0
-                            _emit_outer_skirt_seg(
-                                tb_s, hm, sso0, sso1, is_right,
-                                sgn * float(sk_nr0_u[0] + sk_nr1_u[0]), sgn * float(sk_nr0_u[1] + sk_nr1_u[1]),
-                                0.14, sk_u0, sk_u1, v_sk_top, v_sk_bot, SURF_SIDEWALK_GRANITE, hw_dm_s,
-                                ao_top=215, ao_bot=155, overpass0=bool(overpass_mask[i]), overpass1=bool(overpass_mask[i + 1]),
-                                ref_pt=(float(ref0_sw[0]), float(ref0_sw[2])),
-                                ref_pt2=(float(ref1_sw[0]), float(ref1_sw[2])),
-                            )
+                            if pending_sw_outer_edges is not None:
+                                pending_sw_outer_edges.append((
+                                    tb_s, sso0, sso1, is_right,
+                                    sgn * float(sk_nr0_u[0] + sk_nr1_u[0]), sgn * float(sk_nr0_u[1] + sk_nr1_u[1]),
+                                    sk_u0, sk_u1, v_sk_top, hw_dm_s, ch_old_town,
+                                    bool(overpass_mask[i]), bool(overpass_mask[i + 1]),
+                                    (float(ref0_sw[0]), float(ref0_sw[2])),
+                                    (float(ref1_sw[0]), float(ref1_sw[2])),
+                                    apron_elig,
+                                ))
+                            else:
+                                _emit_outer_skirt_seg(
+                                    tb_s, hm, sso0, sso1, is_right,
+                                    sgn * float(sk_nr0_u[0] + sk_nr1_u[0]), sgn * float(sk_nr0_u[1] + sk_nr1_u[1]),
+                                    0.30, sk_u0, sk_u1, v_sk_top, v_sk_bot, SURF_SIDEWALK_GRANITE, hw_dm_s,
+                                    ao_top=230, ao_bot=215, overpass0=bool(overpass_mask[i]), overpass1=bool(overpass_mask[i + 1]),
+                                    ref_pt=(float(ref0_sw[0]), float(ref0_sw[2])),
+                                    ref_pt2=(float(ref1_sw[0]), float(ref1_sw[2])),
+                                )
 
                     if edge_bu is None and sw_bu is None:
                         skip_c_arr[i] = skip_curb
@@ -4282,7 +4389,7 @@ def _emit_variable_miter_strip(
                                         tb_s.add_col_quad_up(so0, sc0, sc1, so1)
                 else:
                     v_sk_top = sgn * (0.5 * (sw0_s + sw1_s))
-                    v_sk_bot = sgn * (0.5 * (sw0_s + sw1_s) + 0.18)
+                    v_sk_bot = sgn * (0.5 * (sw0_s + sw1_s) + 0.32)
                     sp0_sk = p0 + (p1 - p0) * t0
                     sp1_sk = p0 + (p1 - p0) * t1
                     ref0_rd = sp0_sk if is_right else sp1_sk
@@ -4290,8 +4397,8 @@ def _emit_variable_miter_strip(
                     _emit_outer_skirt_seg(
                         tb_s, hm, sg0, sg1, is_right,
                         sgn * snr_m_x, sgn * snr_m_z,
-                        0.18, su0, su1, v_sk_top, v_sk_bot, road_surf, hw_dm_s,
-                        ao_top=205, ao_bot=155, overpass0=bool(overpass_mask[i]), overpass1=bool(overpass_mask[i + 1]),
+                        0.32, su0, su1, v_sk_top, v_sk_bot, road_surf, hw_dm_s,
+                        ao_top=218, ao_bot=205, overpass0=bool(overpass_mask[i]), overpass1=bool(overpass_mask[i + 1]),
                         ref_pt=(float(ref0_rd[0]), float(ref0_rd[1])),
                         ref_pt2=(float(ref1_rd[0]), float(ref1_rd[1])),
                     )
@@ -4436,6 +4543,265 @@ def _emit_variable_miter_strip(
     end_elevs = ((float(y_gut[0]), float(y_crn[0])), (float(y_gut[-1]), float(y_crn[-1])))
     end_sws = ((float(sw_l[0]), float(sw_r[0])), (float(sw_l[-1]), float(sw_r[-1])))
     return mouth_res, end_elevs, end_sws
+
+
+def _emit_urban_sidewalk_aprons_and_skirts(
+    tiles: dict[tuple[int, int], TileStreetBuilder],
+    hm: np.ndarray | None,
+    pending_sw_outer_edges: list[tuple],
+    all_deck_polys: list[tuple[Polygon, float, float]],
+    committed_grid: dict,
+    emitted_sw_polys: list[tuple[Polygon, float, float]],
+    bldg_footprints: list[Polygon] | None = None,
+    rail_lines: list[np.ndarray] | None = None,
+    emit_collision: bool = True,
+) -> int:
+    """
+    Emit flush urban sidewalk-to-building infill aprons (Old Town / dense urban blocks where a
+    building plinth lies within <= 10.5m and |dy| <= 2.2m), and softened flared outer bevel skirts
+    on open sidewalks not backed by an infill apron.
+    """
+    if not pending_sw_outer_edges:
+        return 0
+
+    arena_box = shp_box(-HALF_EXTENT_M + 0.5, -HALF_EXTENT_M + 0.5, HALF_EXTENT_M - 0.5, HALF_EXTENT_M - 0.5)
+    bldg_fp_tree = STRtree(bldg_footprints) if bldg_footprints else None
+    bldg_core_cache: dict[int, Polygon | None] = {}
+
+    excl_polys: list[Polygon] = []
+    excl_bufs: list[float] = []
+    if bldg_footprints:
+        for p_d, _, _ in all_deck_polys:
+            if not p_d.is_empty and p_d.area > 0.01:
+                excl_polys.append(p_d)
+                excl_bufs.append(0.08)
+        seen_cids: set[int] = set()
+        for bucket in committed_grid.values():
+            for iid, poly_o, _, _, _, _ in bucket:
+                if iid in seen_cids:
+                    continue
+                seen_cids.add(iid)
+                if not poly_o.is_empty and poly_o.area > 0.01:
+                    excl_polys.append(poly_o)
+                    excl_bufs.append(0.08)
+        for p_sw, _, _ in emitted_sw_polys:
+            if not p_sw.is_empty and p_sw.area > 0.01:
+                excl_polys.append(p_sw)
+                excl_bufs.append(0.010)
+        if rail_lines:
+            for rpts in rail_lines:
+                if len(rpts) >= 2:
+                    excl_polys.append(LineString(rpts).buffer(2.8, quad_segs=2))
+                    excl_bufs.append(0.0)
+    excl_tree = STRtree(excl_polys) if excl_polys else None
+
+    apron_grid: dict[tuple[int, int], list[tuple[int, Polygon]]] = defaultdict(list)
+    apron_next_id = 0
+    total_apron_tris = 0
+
+    for (
+        tb_s, ss0, ss1, is_right, approx_out_x, approx_out_z,
+        u0, u1, v_top, hw_dm_s, is_old_town, ov0, ov1, ref_pt, ref_pt2, eligible,
+    ) in pending_sw_outer_edges:
+        dx_s = float(ss1[0] - ss0[0])
+        dz_s = float(ss1[2] - ss0[2])
+        seg_len = math.hypot(dx_s, dz_s)
+        if seg_len < 0.08:
+            continue
+
+        apron_backed = False
+        if eligible and not ov0 and not ov1 and bldg_fp_tree is not None and hm is not None:
+            tx_s, tz_s = dx_s / seg_len, dz_s / seg_len
+            _, _, nx, nz = _seg_outward_normal(ss0, ss1, approx_out_x, approx_out_z, ref_pt=ref_pt, ref_pt2=ref_pt2)
+            p0_2d = (float(ss0[0]), float(ss0[2]))
+            p1_2d = (float(ss1[0]), float(ss1[2]))
+            seg_line = LineString([p0_2d, p1_2d])
+            f0_2d = (p0_2d[0] - tx_s * 0.35 + nx * 10.5, p0_2d[1] - tz_s * 0.35 + nz * 10.5)
+            f1_2d = (p1_2d[0] + tx_s * 0.35 + nx * 10.5, p1_2d[1] + tz_s * 0.35 + nz * 10.5)
+            corridor = Polygon([p0_2d, p1_2d, f1_2d, f0_2d])
+            if not corridor.is_valid:
+                corridor = corridor.buffer(0)
+
+            y_sw0, y_sw1 = float(ss0[1]), float(ss1[1])
+            y_sw_mid = 0.5 * (y_sw0 + y_sw1)
+            compat_fps: list[Polygon] = []
+            min_hit_d = 10.5
+            max_hit_d = 0.0
+
+            if not corridor.is_empty and corridor.area > 0.05:
+                for b_idx in bldg_fp_tree.query(corridor):
+                    bfp = bldg_footprints[int(b_idx)]
+                    if not bfp.intersects(corridor):
+                        continue
+                    p_seg, p_bld = nearest_points(seg_line, bfp)
+                    d_bld = float(p_seg.distance(p_bld))
+                    if d_bld > 10.5:
+                        continue
+                    out_proj = (float(p_bld.x) - float(p_seg.x)) * nx + (float(p_bld.y) - float(p_seg.y)) * nz
+                    if out_proj < -0.25:
+                        continue
+                    dem_bld = _sample_hm_scalar(hm, float(p_bld.x), float(p_bld.y))
+                    dy_b = abs(dem_bld - y_sw_mid)
+                    if dy_b > 2.2 or (dy_b / max(1.0, d_bld)) > 0.45:
+                        continue
+                    compat_fps.append(bfp)
+                    min_hit_d = min(min_hit_d, d_bld)
+                    max_hit_d = max(max_hit_d, d_bld)
+
+            if compat_fps:
+                compat_union = compat_fps[0] if len(compat_fps) == 1 else unary_union(compat_fps)
+                ray_hits: list[float] = []
+                for rt in (0.0, 0.5, 1.0):
+                    rx0 = p0_2d[0] + dx_s * rt
+                    rz0 = p0_2d[1] + dz_s * rt
+                    ray = LineString([(rx0, rz0), (rx0 + nx * 10.8, rz0 + nz * 10.8)])
+                    ih = ray.intersection(compat_union)
+                    if not ih.is_empty:
+                        ray_hits.append(float(Point(rx0, rz0).distance(ih)))
+                reach = min(10.8, max(0.85, (max(ray_hits) if ray_hits else min_hit_d) + 0.55))
+
+                q0_out = (p0_2d[0] - tx_s * 0.25 + nx * reach, p0_2d[1] - tz_s * 0.25 + nz * reach)
+                q1_out = (p1_2d[0] + tx_s * 0.25 + nx * reach, p1_2d[1] + tz_s * 0.25 + nz * reach)
+                cand = Polygon([p0_2d, p1_2d, q1_out, q0_out])
+                if not cand.is_valid:
+                    cand = cand.buffer(0)
+                cand = cand.intersection(arena_box)
+
+                if not cand.is_empty and cand.area > 0.12:
+                    sub_list: list[Polygon] = []
+                    for b_idx_raw in bldg_fp_tree.query(cand):
+                        b_idx = int(b_idx_raw)
+                        if b_idx not in bldg_core_cache:
+                            c_fp = bldg_footprints[b_idx].buffer(-0.35, quad_segs=1, join_style="mitre", mitre_limit=2.0)
+                            bldg_core_cache[b_idx] = c_fp if (not c_fp.is_empty and c_fp.area > 0.25) else None
+                        core = bldg_core_cache[b_idx]
+                        if core is not None and core.intersects(cand):
+                            sub_list.append(core)
+                    if excl_tree is not None:
+                        cand_q = cand.buffer(0.10, quad_segs=1, join_style="mitre", mitre_limit=2.0)
+                        for e_idx_raw in excl_tree.query(cand_q):
+                            e_idx = int(e_idx_raw)
+                            ep = excl_polys[e_idx]
+                            if not ep.intersects(cand_q):
+                                continue
+                            eb = excl_bufs[e_idx]
+                            ep_b = ep.buffer(eb, quad_segs=1, join_style="mitre", mitre_limit=2.0) if eb > 0.0 else ep
+                            if ep_b.intersects(cand):
+                                sub_list.append(ep_b)
+                    cb = cand.bounds
+                    gx0, gz0 = int(math.floor(cb[0] / 16.0)), int(math.floor(cb[1] / 16.0))
+                    gx1, gz1 = int(math.floor(cb[2] / 16.0)), int(math.floor(cb[3] / 16.0))
+                    seen_aid: set[int] = set()
+                    for gx in range(gx0, gx1 + 1):
+                        for gz in range(gz0, gz1 + 1):
+                            for aid, ap in apron_grid.get((gx, gz), ()):
+                                if aid in seen_aid:
+                                    continue
+                                seen_aid.add(aid)
+                                if ap.intersects(cand):
+                                    sub_list.append(ap.buffer(0.010, quad_segs=1, join_style="mitre", mitre_limit=2.0))
+
+                    rem = cand.difference(unary_union(sub_list)) if sub_list else cand
+                    if not rem.is_empty and rem.area > 0.10:
+                        apron_surf = SURF_OLD_TOWN_PAVES if is_old_town else SURF_PLAZA_PAVES
+                        parts = list(rem.geoms) if hasattr(rem, "geoms") else [rem]
+                        for g in parts:
+                            if not isinstance(g, Polygon) or g.area <= 0.10:
+                                continue
+                            if g.distance(seg_line) > 0.25:
+                                continue
+                            g = orient(g, sign=1.0)
+                            cdt = shapely.constrained_delaunay_triangles(g)
+                            if cdt.is_empty:
+                                continue
+                            t_parts = list(cdt.geoms) if hasattr(cdt, "geoms") else [cdt]
+                            emitted_any = False
+                            for tg in t_parts:
+                                if not isinstance(tg, Polygon) or tg.area <= 0.02:
+                                    continue
+                                rc = list(tg.exterior.coords)
+                                if len(rc) < 4:
+                                    continue
+                                xs_t = [float(rc[0][0]), float(rc[1][0]), float(rc[2][0])]
+                                zs_t = [float(rc[0][1]), float(rc[1][1]), float(rc[2][1])]
+                                max_e = max(
+                                    math.hypot(xs_t[1] - xs_t[0], zs_t[1] - zs_t[0]),
+                                    math.hypot(xs_t[2] - xs_t[1], zs_t[2] - zs_t[1]),
+                                    math.hypot(xs_t[0] - xs_t[2], zs_t[0] - zs_t[2]),
+                                )
+                                if max_e > 1e-6 and (2.0 * tg.area / max_e) < 0.04:
+                                    continue
+                                ys_t = []
+                                aos_t = []
+                                for vk in range(3):
+                                    vx, vz = xs_t[vk], zs_t[vk]
+                                    t_proj = ((vx - p0_2d[0]) * tx_s + (vz - p0_2d[1]) * tz_s) / seg_len
+                                    t_cl = max(0.0, min(1.0, t_proj))
+                                    y_sw_e = (1.0 - t_cl) * y_sw0 + t_cl * y_sw1
+                                    d_out = max(0.0, (vx - (p0_2d[0] + dx_s * t_cl)) * nx + (vz - (p0_2d[1] + dz_s * t_cl)) * nz)
+                                    if d_out <= 0.12:
+                                        ys_t.append(y_sw_e)
+                                        aos_t.append(232)
+                                    else:
+                                        y_dem = _sample_hm_scalar(hm, vx, vz) + 0.06
+                                        w_d = min(1.0, d_out / max(2.2, reach))
+                                        ws = w_d * w_d * (3.0 - 2.0 * w_d)
+                                        y_tgt = max(y_sw_e - 1.9, min(y_sw_e + 1.9, max(y_dem, y_sw_e - 0.30 * d_out)))
+                                        ys_t.append((1.0 - ws) * y_sw_e + ws * y_tgt)
+                                        aos_t.append(222)
+
+                                p0 = np.array([xs_t[0], ys_t[0], zs_t[0]], dtype=np.float64)
+                                p1 = np.array([xs_t[1], ys_t[1], zs_t[1]], dtype=np.float64)
+                                p2 = np.array([xs_t[2], ys_t[2], zs_t[2]], dtype=np.float64)
+                                cr = np.cross(p1 - p0, p2 - p0)
+                                clen = float(np.linalg.norm(cr))
+                                if clen <= 1e-8:
+                                    continue
+                                if abs(float(cr[1])) / clen < 0.50:
+                                    ym = (ys_t[0] + ys_t[1] + ys_t[2]) / 3.0
+                                    p0[1] = ym + (p0[1] - ym) * 0.35
+                                    p1[1] = ym + (p1[1] - ym) * 0.35
+                                    p2[1] = ym + (p2[1] - ym) * 0.35
+
+                                cx_t = (xs_t[0] + xs_t[1] + xs_t[2]) / 3.0
+                                cz_t = (zs_t[0] + zs_t[1] + zs_t[2]) / 3.0
+                                tb_a = _assign_tile(tiles, cx_t, cz_t)
+                                if tb_a is None:
+                                    continue
+                                _emit_tri_up(
+                                    tb_a, p0, p1, p2,
+                                    xs_t[0] % 500.0, xs_t[1] % 500.0, xs_t[2] % 500.0,
+                                    zs_t[0] % 500.0, zs_t[1] % 500.0, zs_t[2] % 500.0,
+                                    apron_surf, 0, 40, (aos_t[0], aos_t[1], aos_t[2]),
+                                    add_collision=False,
+                                )
+                                if emit_collision:
+                                    tb_a.add_col_tri_up(p0, p1, p2)
+                                total_apron_tris += 1
+                                emitted_any = True
+
+                            if emitted_any:
+                                apron_backed = True
+                                gb = g.bounds
+                                agx0, agz0 = int(math.floor(gb[0] / 16.0)), int(math.floor(gb[1] / 16.0))
+                                agx1, agz1 = int(math.floor(gb[2] / 16.0)), int(math.floor(gb[3] / 16.0))
+                                rec_a = (apron_next_id, g)
+                                apron_next_id += 1
+                                for agx in range(agx0, agx1 + 1):
+                                    for agz in range(agz0, agz1 + 1):
+                                        apron_grid[(agx, agz)].append(rec_a)
+
+        if not apron_backed:
+            v_bot = v_top + (0.30 if v_top >= 0.0 else -0.30)
+            _emit_outer_skirt_seg(
+                tb_s, hm, ss0, ss1, is_right,
+                approx_out_x, approx_out_z,
+                0.30, u0, u1, v_top, v_bot, SURF_SIDEWALK_GRANITE, hw_dm_s,
+                ao_top=230, ao_bot=215, overpass0=ov0, overpass1=ov1,
+                ref_pt=ref_pt, ref_pt2=ref_pt2,
+            )
+
+    return total_apron_tris
 
 
 def _verify_rstr_invariants(
@@ -4865,9 +5231,9 @@ def _verify_rstr_invariants(
     assert max_q_err_xz <= 0.004 and max_q_err_y <= 0.004, f"quantized weld err (axis={max_q_err_axis_xz}, xz={max_q_err_xz}, y={max_q_err_y})"
     assert cw_overlap_pairs == 0, f"crosswalk foldover/overlap pairs: {cw_overlap_pairs}"
     assert deck_overlap_gt010 == 0, f"vertical step deck overlaps (0.10 < |dy| < 3.0): {deck_overlap_gt010} (max_dy={max_overlap_dy:.3f})"
-    assert rstr_bytes <= int(7.35 * 1024 * 1024), f"streets_sion.rstr too large: {rstr_bytes}"
+    assert rstr_bytes <= int(8.70 * 1024 * 1024), f"streets_sion.rstr too large: {rstr_bytes}"
     if out_dir is not None:
-        assert total_assets_bytes < MAX_TOTAL_ASSETS_BYTES, f"total assets exceeded 85 MiB: {total_assets_bytes}"
+        assert total_assets_bytes < MAX_TOTAL_ASSETS_BYTES, f"total assets exceeded budget: {total_assets_bytes}"
     return stats
 
 
@@ -5135,7 +5501,7 @@ def _read_cga_landmarks(cga_bin_path: Path):
     """Return (landmarks, padded_bldg_boxes, raw_bldg_boxes, bldg_zones) from buildings_cga.bin."""
     raw = cga_bin_path.read_bytes()
     magic, ver, bldg_cnt, zone_cnt, tg = struct.unpack_from("<4sIIII", raw, 0)
-    assert magic == b"RCGB" and ver == 1
+    assert magic == b"RCGB" and ver in (1, 2)
     body = zlib.decompress(raw[64:])
     str_off = bldg_cnt * 64 + zone_cnt * 44
     str_len = struct.unpack_from("<I", body, str_off)[0]
@@ -5198,6 +5564,20 @@ def main() -> None:
     landmarks, bldg_boxes, raw_bldg_boxes, bldg_zones = _read_cga_landmarks(out_dir / "buildings_cga.bin")
     bldg_tree = STRtree(bldg_boxes)
     raw_bldg_tree = STRtree(raw_bldg_boxes)
+
+    # 0. Read TLM_GEBAEUDE_FOOTPRINT for exact building plinth faces (used by urban sidewalk-to-building infill aprons)
+    _, _, wkb_fp, _ = pyogrio.raw.read(str(tlm_gdb), layer="TLM_GEBAEUDE_FOOTPRINT", bbox=bbox, columns=["OBJEKTART"])
+    bldg_footprints: list[Polygon] = []
+    for i in range(len(wkb_fp)):
+        g = shp_wkb.loads(wkb_fp[i])
+        for sub in (list(g.geoms) if hasattr(g, "geoms") else [g]):
+            p = shapely.force_2d(shapely.affinity.affine_transform(sub, [1.0, 0.0, 0.0, -1.0, -cE, cN])).buffer(0).intersection(arena_box)
+            if not p.is_empty and p.area >= 6.0:
+                if hasattr(p, "geoms"):
+                    bldg_footprints.extend([gg for gg in p.geoms if isinstance(gg, Polygon) and gg.area >= 6.0])
+                elif isinstance(p, Polygon):
+                    bldg_footprints.append(p)
+    print(f"[Footprints] loaded {len(bldg_footprints):,} TLM_GEBAEUDE_FOOTPRINT polygons for urban infill aprons")
 
     # 1. Read TLM_NUTZUNGSAREAL (Reben vineyards)
     m_na, _, wkb_na, tbl_na = pyogrio.raw.read(str(tlm_gdb), layer="TLM_NUTZUNGSAREAL", bbox=bbox, columns=["OBJEKTART"])
@@ -5446,6 +5826,8 @@ def main() -> None:
     tiles: dict[tuple[int, int], TileStreetBuilder] = {(tx, tz): TileStreetBuilder(tx, tz) for tz in range(TILE_GRID) for tx in range(TILE_GRID)}
     topo_res = _build_chains_and_emit_topology(
         tiles, hm, graph, bus_stops, bldg_boxes, bldg_tree, emit_collision=True,
+        bldg_footprints=bldg_footprints,
+        rail_lines=rail_lines,
     )
     total_urban_len = topo_res["total_urban_len"]
     shelter_placements = topo_res["shelter_placements"]
