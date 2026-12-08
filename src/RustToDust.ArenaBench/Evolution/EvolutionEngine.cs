@@ -79,6 +79,16 @@ namespace RustToDust.ArenaBench.Evolution
             PropertyNameCaseInsensitive = true
         };
 
+        public const double DefaultSigma = 0.18;
+        public const double MinSigma = 0.04;
+        public const double MaxSigma = 0.32;
+        public const int ReheatRejectInterval = 4;
+        public const double ReheatSigmaFloor = 0.24;
+        public const double CollapsedSigmaReheatThreshold = 0.08;
+        public const double PostPromotionSigmaFloor = 0.14;
+        public const double MinSlotShareRatio = 0.60;
+        public const int MaxSlotBatchLag = 6;
+
         private readonly LeagueStore _store;
 
         public EvolutionEngine(LeagueStore store)
@@ -172,7 +182,50 @@ namespace RustToDust.ArenaBench.Evolution
                 }
             }
 
-            // 2. Steady-state UCB1 bandit over Elo upside + empirical promotion yield + exploration.
+            // 2. Fairness / starvation floor: no slot may fall below MinSlotShareRatio of average
+            //    or lag the most-pulled slot by >= MaxSlotBatchLag batches (prevents 0-promotion starvation).
+            if (candidates.Count > 1)
+            {
+                int totalSlotBatches = 0;
+                int minBatches = int.MaxValue;
+                int maxBatches = int.MinValue;
+                string mostStarvedSlot = candidates[0];
+                string oldestUpdatedUtc = string.Empty;
+
+                for (int i = 0; i < candidates.Count; i++)
+                {
+                    string key = candidates[i];
+                    state.Slots.TryGetValue(key, out var slotState);
+                    int batches = slotState?.Evaluations ?? 0;
+                    string updatedUtc = slotState?.LastUpdatedUtc ?? string.Empty;
+
+                    totalSlotBatches += batches;
+                    if (batches > maxBatches)
+                    {
+                        maxBatches = batches;
+                    }
+
+                    if (batches < minBatches ||
+                        (batches == minBatches &&
+                         (string.CompareOrdinal(updatedUtc, oldestUpdatedUtc) < 0 ||
+                          (string.Equals(updatedUtc, oldestUpdatedUtc, StringComparison.Ordinal) &&
+                           string.CompareOrdinal(key, mostStarvedSlot) < 0))))
+                    {
+                        minBatches = batches;
+                        oldestUpdatedUtc = updatedUtc;
+                        mostStarvedSlot = key;
+                    }
+                }
+
+                double avgBatches = totalSlotBatches / (double)candidates.Count;
+                int floorTarget = (int)Math.Floor(avgBatches * MinSlotShareRatio);
+                if (minBatches < floorTarget || (maxBatches - minBatches) >= MaxSlotBatchLag)
+                {
+                    return mostStarvedSlot;
+                }
+            }
+
+            // 3. Steady-state UCB1 bandit over Elo upside + promotion/Dev progress + exploration.
             double minElo = double.PositiveInfinity;
             double maxElo = double.NegativeInfinity;
             for (int i = 0; i < candidates.Count; i++)
@@ -183,7 +236,7 @@ namespace RustToDust.ArenaBench.Evolution
             }
             double eloSpan = Math.Max(100.0, maxElo - minElo);
 
-            const double cUcb = 0.65;
+            const double cUcb = 0.90;
             double logTerm = Math.Log(state.TotalBatches + 2.0);
             string bestSlot = candidates[0];
             double bestScore = double.NegativeInfinity;
@@ -197,18 +250,23 @@ namespace RustToDust.ArenaBench.Evolution
 
                 int batches = slotState?.Evaluations ?? 0;
                 int promotions = Math.Max(slotState?.Promotions ?? 0, champ.History.Count);
+                int devWins = slotState?.DevWins ?? 0;
                 int consecRejects = slotState?.ConsecRejects ?? 0;
 
                 double normEloUpside = maxElo > minElo
                     ? Math.Clamp((maxElo - champ.Elo) / eloSpan, 0.0, 1.0)
                     : 0.5;
-                double yield = 0.45 * (promotions + 0.5) / (batches + 1.0);
+                double promoYield = 0.35 * (promotions + 0.5) / (batches + 1.0);
+                double devYield = 0.20 * (devWins + 0.5) / (batches + 1.0);
                 double ucb = cUcb * Math.Sqrt(logTerm / (batches + 1.0));
-                double cooldownPenalty = consecRejects >= 4
-                    ? 0.15 * Math.Min(4, consecRejects - 3)
+                double repeatDamping = string.Equals(key, state.LastSlotKey, StringComparison.Ordinal) && consecRejects >= 2
+                    ? 0.15
+                    : 0.0;
+                double mildStagnationDamping = consecRejects >= 4
+                    ? 0.04 * Math.Min(3, consecRejects - 3)
                     : 0.0;
 
-                double score = normEloUpside + yield + ucb - cooldownPenalty;
+                double score = 0.55 * normEloUpside + promoYield + devYield + ucb - repeatDamping - mildStagnationDamping;
                 if (score > bestScore + 1e-12 ||
                     (Math.Abs(score - bestScore) <= 1e-12 &&
                      (batches < bestBatches || (batches == bestBatches && string.CompareOrdinal(key, bestSlot) < 0))))
@@ -220,6 +278,73 @@ namespace RustToDust.ArenaBench.Evolution
             }
 
             return bestSlot;
+        }
+
+        public static (double[] NextMean, double[] NextSigma, bool Reheated) ComputeNextDistribution(
+            double[] currentSigma,
+            double[] incumbentGenome,
+            double[] recombinedMean,
+            bool beatIncumbentOnDev,
+            bool promoted,
+            int nextConsecRejects)
+        {
+            ArgumentNullException.ThrowIfNull(currentSigma);
+            ArgumentNullException.ThrowIfNull(incumbentGenome);
+            ArgumentNullException.ThrowIfNull(recombinedMean);
+
+            int dim = incumbentGenome.Length;
+            var nextMean = new double[dim];
+            var nextSigma = new double[dim];
+            double sigmaSum = 0.0;
+            for (int d = 0; d < dim; d++)
+            {
+                double s = d < currentSigma.Length && double.IsFinite(currentSigma[d])
+                    ? currentSigma[d]
+                    : DefaultSigma;
+                nextSigma[d] = Math.Clamp(s, MinSigma, MaxSigma);
+                sigmaSum += nextSigma[d];
+            }
+            double meanSigmaBefore = dim > 0 ? sigmaSum / dim : DefaultSigma;
+
+            if (promoted)
+            {
+                Array.Copy(incumbentGenome, nextMean, dim);
+                for (int d = 0; d < dim; d++)
+                {
+                    nextSigma[d] = Math.Clamp(Math.Max(nextSigma[d], PostPromotionSigmaFloor), MinSigma, MaxSigma);
+                }
+                return (nextMean, nextSigma, Reheated: false);
+            }
+
+            bool shouldReheat = nextConsecRejects >= ReheatRejectInterval &&
+                (nextConsecRejects % ReheatRejectInterval == 0 || meanSigmaBefore < CollapsedSigmaReheatThreshold);
+
+            if (shouldReheat)
+            {
+                for (int d = 0; d < dim; d++)
+                {
+                    double target = d < recombinedMean.Length && double.IsFinite(recombinedMean[d])
+                        ? recombinedMean[d]
+                        : incumbentGenome[d];
+                    double blended = beatIncumbentOnDev
+                        ? 0.50 * incumbentGenome[d] + 0.50 * target
+                        : 0.80 * incumbentGenome[d] + 0.20 * target;
+                    nextMean[d] = Math.Clamp(blended, 0.0, 1.0);
+                    nextSigma[d] = Math.Clamp(Math.Max(nextSigma[d] * 1.65, ReheatSigmaFloor), MinSigma, MaxSigma);
+                }
+                return (nextMean, nextSigma, Reheated: true);
+            }
+
+            double sigmaScale = beatIncumbentOnDev ? 1.08 : 0.90;
+            for (int d = 0; d < dim; d++)
+            {
+                double target = d < recombinedMean.Length && double.IsFinite(recombinedMean[d])
+                    ? recombinedMean[d]
+                    : incumbentGenome[d];
+                nextMean[d] = Math.Clamp(target, 0.0, 1.0);
+                nextSigma[d] = Math.Clamp(nextSigma[d] * sigmaScale, MinSigma, MaxSigma);
+            }
+            return (nextMean, nextSigma, Reheated: false);
         }
 
         public static double[] ComputeScarBiasVector(string architectureId, TelemetryScars scars)
@@ -490,8 +615,7 @@ namespace RustToDust.ArenaBench.Evolution
             double[] incGenome = StrategyConfigSchema.EncodeNormalized(
                 BrainArchitectureRegistry.ParseConfig(incumbent.ArchitectureId, incumbent.StrategyId, incumbent.ConfigJson));
             int dim = incGenome.Length;
-            double[] nextMean = new double[dim];
-            double[] nextSigma = (double[])slotState.DiagSigma.Clone();
+            double[] recombinedMean = new double[dim];
 
             int topK = Math.Max(1, (rankedCands.Count + 1) / 2);
             double weightSum = 0.0;
@@ -506,7 +630,7 @@ namespace RustToDust.ArenaBench.Evolution
                 double[] g = rankedCands[r].Genome;
                 for (int d = 0; d < dim; d++)
                 {
-                    nextMean[d] += w * g[d];
+                    recombinedMean[d] += w * g[d];
                 }
             }
 
@@ -514,27 +638,21 @@ namespace RustToDust.ArenaBench.Evolution
             {
                 for (int d = 0; d < dim; d++)
                 {
-                    nextMean[d] /= weightSum;
+                    recombinedMean[d] /= weightSum;
                     if (!beatIncumbentOnDev)
                     {
-                        nextMean[d] = 0.55 * incGenome[d] + 0.45 * nextMean[d];
+                        recombinedMean[d] = 0.55 * incGenome[d] + 0.45 * recombinedMean[d];
                     }
                     else
                     {
-                        nextMean[d] = 0.20 * slotState.MeanNormalized[d] + 0.80 * nextMean[d];
+                        recombinedMean[d] = 0.20 * slotState.MeanNormalized[d] + 0.80 * recombinedMean[d];
                     }
-                    nextMean[d] = Math.Clamp(nextMean[d], 0.0, 1.0);
+                    recombinedMean[d] = Math.Clamp(recombinedMean[d], 0.0, 1.0);
                 }
             }
             else
             {
-                Array.Copy(incGenome, nextMean, dim);
-            }
-
-            double sigmaScale = beatIncumbentOnDev ? 1.08 : 0.90;
-            for (int d = 0; d < dim; d++)
-            {
-                nextSigma[d] = Math.Clamp(nextSigma[d] * sigmaScale, 0.04, 0.32);
+                Array.Copy(incGenome, recombinedMean, dim);
             }
 
             // Held-out Eval promotion test if Dev wins (or cold-start slot within -1.0 buffer)
@@ -567,25 +685,33 @@ namespace RustToDust.ArenaBench.Evolution
             }
 
             int updatedBatchCount = state.TotalBatches + 1;
+            int nextConsecRejects = promoted ? 0 : slotState.ConsecRejects + 1;
             _store.WithLeagueLock(() =>
             {
                 var latestRoster = JsonSerializer.Deserialize<LeagueRosterState>(
                     File.ReadAllText(_store.ChampionsPath, Encoding.UTF8), PrettyJson)!;
                 var currentChamp = latestRoster.Champions[slotKey];
-                double[] champMean = promoted
+                double[] anchorGenome = promoted
                     ? StrategyConfigSchema.EncodeNormalized(
                         BrainArchitectureRegistry.ParseConfig(currentChamp.ArchitectureId, currentChamp.StrategyId, currentChamp.ConfigJson))
-                    : nextMean;
+                    : incGenome;
+                var (nextMean, nextSigma, _) = ComputeNextDistribution(
+                    slotState.DiagSigma,
+                    anchorGenome,
+                    recombinedMean,
+                    beatIncumbentOnDev,
+                    promoted,
+                    nextConsecRejects);
 
                 string nowUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
                 var updatedSlot = new SlotEvolutionState(
                     SlotKey: slotKey,
                     LastChampionBotId: currentChamp.BotId,
-                    MeanNormalized: champMean,
+                    MeanNormalized: nextMean,
                     DiagSigma: nextSigma,
                     Iteration: slotState.Iteration + 1,
                     NextHypSeq: slotState.NextHypSeq + specs.Count,
-                    ConsecRejects: promoted ? 0 : slotState.ConsecRejects + 1,
+                    ConsecRejects: nextConsecRejects,
                     Evaluations: slotState.Evaluations + 1,
                     Promotions: slotState.Promotions + (promoted ? 1 : 0),
                     DevWins: slotState.DevWins + (beatIncumbentOnDev ? 1 : 0),
@@ -769,7 +895,7 @@ namespace RustToDust.ArenaBench.Evolution
         private static double[] CreateDefaultSigma(int dim)
         {
             var sigma = new double[dim];
-            Array.Fill(sigma, 0.18);
+            Array.Fill(sigma, DefaultSigma);
             return sigma;
         }
 
