@@ -311,6 +311,7 @@ namespace RustToDust.Core
         public byte[] ChainFireCursors { get; } = new byte[WeaponGroupRules.GroupCount];
         public float[] ChainFireCooldowns { get; } = new float[WeaponGroupRules.GroupCount];
         public bool BrakeCmd { get; set; }
+        public bool IsScrambling { get; set; }
         public int? AiTargetContenderId { get; set; }
         public int ContenderKills { get; set; }
         public int SpectatorKills { get; set; }
@@ -363,6 +364,7 @@ namespace RustToDust.Core
             Array.Clear(ChainFireCursors, 0, ChainFireCursors.Length);
             Array.Clear(ChainFireCooldowns, 0, ChainFireCooldowns.Length);
             BrakeCmd = false;
+            IsScrambling = false;
             OverheatWarned = false;
             MaxThermalRatio = 0f;
             ActiveHoTRemainingSec = 0f;

@@ -106,6 +106,7 @@ public partial class ArenaAudioSystem : Node3D
     private float _weatherRainDb = -60f;
     private float _weatherWindBasePitch = 1f;
     private float _weatherRainBasePitch = 1f;
+    private bool _wasLocalScrambling;
 
     private readonly Dictionary<(bool IsSpectator, int ShooterId, string WeaponId), float> _shotDedupeExpiry = new();
     private readonly Dictionary<(byte TargetKind, int TargetId), float> _impactDedupeExpiry = new();
@@ -1105,11 +1106,26 @@ public partial class ArenaAudioSystem : Node3D
             var (pPos, _, pVel) = session.GetInterpolatedContenderPose(localId, alpha);
             Vector3 pos = new(pPos.X, pPos.Y, pPos.Z);
             float speed = MathF.Sqrt(pVel.X * pVel.X + pVel.Z * pVel.Z);
-            ComputeLoopParams(local.Grid.Spec, speed, local.ThrottleCmd, local.VerticalThrottleCmd, out string clipKey, out float volDb, out float pitch);
+            bool localScrambling = local.IsScrambling;
+            if (localScrambling && !_wasLocalScrambling)
+            {
+                PlayOneShot3D(
+                    "mech_quick_bolt",
+                    pos,
+                    listenerPos,
+                    PriorityNearCombat,
+                    volumeDb: -11.0f,
+                    pitchScale: 0.72f,
+                    isLocalSource: true,
+                    sourceEntityId: localId);
+            }
+            _wasLocalScrambling = localScrambling;
+            ComputeLoopParams(local.Grid.Spec, speed, local.ThrottleCmd, local.VerticalThrottleCmd, out string clipKey, out float volDb, out float pitch, isScrambling: localScrambling);
             AssignLoopSlot(0, isContender: true, localId, clipKey, pos, distSq: 0f, volDb, pitch);
         }
         else
         {
+            _wasLocalScrambling = false;
             SilenceLoopSlot(0);
         }
 
@@ -1128,7 +1144,9 @@ public partial class ArenaAudioSystem : Node3D
             if (distSq > maxDistSq) continue;
 
             float speed = MathF.Sqrt(cVel.X * cVel.X + cVel.Z * cVel.Z);
-            ComputeLoopParams(c.Grid.Spec, speed, c.ThrottleCmd, c.VerticalThrottleCmd, out string clipKey, out float volDb, out float pitch);
+            bool remoteScrambling = c.IsScrambling ||
+                                    ContenderScramble.IsScrambleCommanded(c.Grid.Spec, c.VerticalThrottleCmd, c.ThrottleCmd, c.SteerCmd);
+            ComputeLoopParams(c.Grid.Spec, speed, c.ThrottleCmd, c.VerticalThrottleCmd, out string clipKey, out float volDb, out float pitch, isScrambling: remoteScrambling);
             if (volDb <= -50f) continue;
 
             // Apply 12m hysteresis bonus if currently held in slots 1..4
@@ -1208,7 +1226,8 @@ public partial class ArenaAudioSystem : Node3D
         float verticalThrottle,
         out string clipKey,
         out float volumeDb,
-        out float pitchScale)
+        out float pitchScale,
+        bool isScrambling = false)
     {
         float maxSpd = MathF.Max(6f, spec.MaxSpeed);
         float speedRatio = Math.Clamp(speed / maxSpd, 0f, 1.3f);
@@ -1217,9 +1236,18 @@ public partial class ArenaAudioSystem : Node3D
         if (spec.IsWalker)
         {
             clipKey = "loop_mech_servo";
-            // Fade mech hydraulic servo cleanly toward -60 dB when stationary
-            volumeDb = load < 0.04f ? -60f : Math.Clamp(-22f + load * 12f, -45f, -9f);
-            pitchScale = Math.Clamp(0.86f + speedRatio * 0.36f, 0.78f, 1.32f);
+            if (isScrambling)
+            {
+                load = MathF.Max(load, 0.82f);
+                volumeDb = Math.Clamp(-22f + load * 12f + 2.5f, -45f, -6.5f);
+                pitchScale = Math.Clamp(0.74f + speedRatio * 0.25f, 0.68f, 1.05f);
+            }
+            else
+            {
+                // Fade mech hydraulic servo cleanly toward -60 dB when stationary
+                volumeDb = load < 0.04f ? -60f : Math.Clamp(-22f + load * 12f, -45f, -9f);
+                pitchScale = Math.Clamp(0.86f + speedRatio * 0.36f, 0.78f, 1.32f);
+            }
         }
         else if (spec.IsVtol)
         {
@@ -1231,14 +1259,20 @@ public partial class ArenaAudioSystem : Node3D
         else if (spec.Mobility == MobilityKind.Tracked)
         {
             clipKey = "loop_engine_tracked";
-            volumeDb = Math.Clamp(-16f + load * 8.5f, -18f, -6f);
-            pitchScale = Math.Clamp(0.78f + speedRatio * 0.50f, 0.72f, 1.42f);
+            float gearLoad = isScrambling ? MathF.Max(0.86f, MathF.Abs(throttle)) : load;
+            volumeDb = Math.Clamp(-16f + gearLoad * 8.5f + (isScrambling ? 2.0f : 0f), -18f, -4.5f);
+            pitchScale = isScrambling
+                ? Math.Clamp(0.72f + gearLoad * 0.22f + speedRatio * 0.20f, 0.70f, 1.15f)
+                : Math.Clamp(0.78f + speedRatio * 0.50f, 0.72f, 1.42f);
         }
         else
         {
             clipKey = "loop_engine_wheeled";
-            volumeDb = Math.Clamp(-17f + load * 8.5f, -19f, -7f);
-            pitchScale = Math.Clamp(0.80f + speedRatio * 0.56f, 0.74f, 1.48f);
+            float gearLoad = isScrambling ? MathF.Max(0.86f, MathF.Abs(throttle)) : load;
+            volumeDb = Math.Clamp(-17f + gearLoad * 8.5f + (isScrambling ? 2.0f : 0f), -19f, -5.5f);
+            pitchScale = isScrambling
+                ? Math.Clamp(0.74f + gearLoad * 0.24f + speedRatio * 0.22f, 0.72f, 1.18f)
+                : Math.Clamp(0.80f + speedRatio * 0.56f, 0.74f, 1.48f);
         }
     }
 

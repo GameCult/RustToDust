@@ -30,6 +30,7 @@ namespace RustToDust.ArenaBots.Common
         private float _progressAnchorX;
         private float _progressAnchorZ;
         private int _consecutiveStucks;
+        private bool _unstuckScramble;
         private float _detourYaw;
         private float _detourTimer;
         private int _obstScanCooldown;
@@ -249,6 +250,10 @@ namespace RustToDust.ArenaBots.Common
             }
 
             float verticalThrottle = ComputeVtolVerticalThrottle(in obs, hasCombatTarget, vtolBaseAgl);
+            if (!obs.Self.Chassis.IsVtol && _unstuckScramble && _unstuckTimer > 0f && _unstuckTimer <= 0.60f && throttle > 0.05f)
+            {
+                verticalThrottle = 1.0f;
+            }
             return new SteeringOutput(throttle, steer, verticalThrottle, _unstuckTimer > 0f);
         }
 
@@ -321,6 +326,7 @@ namespace RustToDust.ArenaBots.Common
                 _progressAnchorX = selfX;
                 _progressAnchorZ = selfZ;
                 _consecutiveStucks++;
+                _unstuckScramble = _consecutiveStucks >= 2;
                 _unstuckTimer = 1.45f;
                 if (_consecutiveStucks >= 3)
                 {

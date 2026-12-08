@@ -377,20 +377,26 @@ namespace RustToDust.Core
                 c.FireGroupMaskCmd = 0;
                 c.FireCmd = false;
                 c.BrakeCmd = false;
+                c.IsScrambling = false;
                 state.OrbitalDrop.ApplyPlayerSteerInput(c);
                 return;
             }
 
-            c.ThrottleCmd = SanitizeFiniteClamp(throttle, -1f, 1f);
-            c.SteerCmd = SanitizeFiniteClamp(steer, -1f, 1f);
-            c.VerticalThrottleCmd = SanitizeFiniteClamp(verticalThrottle, -1f, 1f);
+            float sanitizedThrottle = SanitizeFiniteClamp(throttle, -1f, 1f);
+            float sanitizedSteer = SanitizeFiniteClamp(steer, -1f, 1f);
+            float sanitizedVert = SanitizeFiniteClamp(verticalThrottle, -1f, 1f);
+            c.ThrottleCmd = sanitizedThrottle;
+            c.SteerCmd = sanitizedSteer;
+            c.VerticalThrottleCmd = sanitizedVert;
             c.AimX = SanitizeAimCoord(aimWorldX, c.AimX, c.X);
             c.AimY = float.IsFinite(aimWorldY) ? Math.Clamp(aimWorldY, -MaxAimWorldCoord, MaxAimWorldCoord) : float.NaN;
             c.AimZ = SanitizeAimCoord(aimWorldZ, c.AimZ, c.Z);
             byte sanitizedMask = WeaponGroupRules.SanitizeCommandMask(fireGroupMask);
             c.FireGroupMaskCmd = sanitizedMask;
             c.FireCmd = sanitizedMask != 0;
-            c.BrakeCmd = brake;
+            bool scrambleCommanded = ContenderScramble.IsScrambleCommanded(
+                c.Grid.Spec, sanitizedVert, sanitizedThrottle, sanitizedSteer);
+            c.BrakeCmd = scrambleCommanded ? false : brake;
         }
 
         public static void ApplyHumanInput(MatchState state, int contenderId, in PlayerInput input)
@@ -409,6 +415,7 @@ namespace RustToDust.Core
                 human.FireGroupMaskCmd = 0;
                 human.FireCmd = false;
                 human.BrakeCmd = true;
+                human.IsScrambling = false;
                 return;
             }
 
@@ -459,6 +466,7 @@ namespace RustToDust.Core
                 bot.FireGroupMaskCmd = 0;
                 bot.FireCmd = false;
                 bot.BrakeCmd = true;
+                bot.IsScrambling = false;
                 return;
             }
 

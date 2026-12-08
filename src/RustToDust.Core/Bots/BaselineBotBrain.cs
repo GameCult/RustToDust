@@ -18,6 +18,7 @@ namespace RustToDust.Core.Bots
         private float _progressTimer;
         private float _stuckTimer;
         private int _consecutiveStucks;
+        private bool _unstuckScramble;
         private float _unstuckTimer;
         private float _unstuckTurnSign = 1f;
         private float _avoidTurnSign = 1f;
@@ -77,6 +78,7 @@ namespace RustToDust.Core.Bots
                 _progressTimer = 0f;
                 _stuckTimer = 0f;
                 _unstuckTimer = 0f;
+                _unstuckScramble = false;
             }
             else if (!string.Equals(_lastChassisId, obs.Self.Chassis.Id, StringComparison.Ordinal))
             {
@@ -501,6 +503,7 @@ namespace RustToDust.Core.Bots
                         _progressAnchorX = selfX;
                         _progressAnchorZ = selfZ;
                         _consecutiveStucks++;
+                        _unstuckScramble = _consecutiveStucks >= 2;
                         _unstuckTimer = 1.25f;
                         // Keep wall-following direction consistent on first snag; flip only on repeated snag
                         if (_consecutiveStucks >= 2)
@@ -557,6 +560,10 @@ namespace RustToDust.Core.Bots
                     ? MathF.Min(obs.Self.Chassis.HoverMaxAltitudeM * 0.6f, 22f)
                     : MathF.Min(obs.Self.Chassis.HoverMaxAltitudeM * 0.45f, 14f + 4f * MathF.Sin(obs.Match.MatchTime * 0.9f + obs.Self.SlotId));
                 verticalThrottle = Math.Clamp((desiredAgl - currentAgl) * 0.25f, -1f, 1f);
+            }
+            else if (_unstuckScramble && _unstuckTimer > 0f && _unstuckTimer <= 0.45f && throttle > 0.05f)
+            {
+                verticalThrottle = 1.0f;
             }
 
             // Engine thermal pacing: only ease throttle if engine is actually deep in thermal sag

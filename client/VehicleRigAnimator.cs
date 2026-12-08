@@ -16,7 +16,8 @@ public readonly record struct VehicleRigDriveInput(
     float VerticalThrottleCmd,
     float EngineThermalPerf,
     float DeltaTime,
-    bool IsGrounded = true);
+    bool IsGrounded = true,
+    bool IsScrambling = false);
 
 /// <summary>
 /// Drives real-time secondary mechanism animations on <see cref="VehicleVisualInstance"/>
@@ -171,7 +172,8 @@ public static class VehicleRigAnimator
             VerticalThrottleCmd: c.VerticalThrottleCmd,
             EngineThermalPerf: c.Grid.ComputeEngineThermalPerformance(),
             DeltaTime: dt,
-            IsGrounded: !c.Grid.Spec.IsVtol);
+            IsGrounded: !c.Grid.Spec.IsVtol,
+            IsScrambling: c.IsScrambling);
     }
 
     public static void Update(
@@ -239,10 +241,16 @@ public static class VehicleRigAnimator
 
         // 2. Mobility-specific drives
         var mobility = visual.Package.Mobility;
+        bool isScrambling = input.IsScrambling ||
+                            (mobility != MobilityKind.Vtol &&
+                             input.IsGrounded &&
+                             vertCmd > ContenderScramble.CommandVerticalThreshold &&
+                             (MathF.Abs(throttleCmd) > ContenderScramble.CommandThrottleThreshold ||
+                              MathF.Abs(steerCmd) > ContenderScramble.CommandSteerThreshold));
         switch (mobility)
         {
             case MobilityKind.Wheeled:
-                UpdateWheeled(visual, st, forwardSpeed, lateralSpeed, steerCmd, dt, blendFast);
+                UpdateWheeled(visual, st, forwardSpeed, lateralSpeed, steerCmd, throttleCmd, isScrambling, dt, blendFast);
                 break;
 
             case MobilityKind.Vtol:
@@ -252,7 +260,7 @@ public static class VehicleRigAnimator
             case MobilityKind.Walker:
                 if (hasWalkerSnap)
                 {
-                    UpdateWalkerFromSnapshot(visual, st, in walkerSnap, relYaw, aimPitchRad, dt, blendMed);
+                    UpdateWalkerFromSnapshot(visual, st, in walkerSnap, relYaw, aimPitchRad, isScrambling, dt, blendMed);
                 }
                 else if (string.Equals(visual.ModelId, "manticore", StringComparison.OrdinalIgnoreCase))
                 {
@@ -261,7 +269,7 @@ public static class VehicleRigAnimator
                 break;
 
             case MobilityKind.Tracked:
-                UpdateTrackedSuspension(visual, st, forwardSpeed, lateralSpeed, dt, blendMed);
+                UpdateTrackedSuspension(visual, st, forwardSpeed, lateralSpeed, throttleCmd, isScrambling, dt, blendMed);
                 break;
         }
 
@@ -316,6 +324,8 @@ public static class VehicleRigAnimator
         float forwardSpeed,
         float lateralSpeed,
         float steerCmd,
+        float throttleCmd,
+        bool isScrambling,
         float dt,
         float blend)
     {
@@ -358,7 +368,8 @@ public static class VehicleRigAnimator
         }
 
         float accel = dt > 1e-4f ? (forwardSpeed - st.PrevForwardSpeed) / dt : 0f;
-        float targetPitch = Math.Clamp(-accel * 0.0022f, -0.05f, 0.05f);
+        float scramblePitch = isScrambling && MathF.Abs(throttleCmd) > 0.05f ? 0.045f * MathF.Sign(throttleCmd) : 0f;
+        float targetPitch = Math.Clamp(-accel * 0.0022f + scramblePitch, -0.075f, 0.075f);
         float targetRoll = Math.Clamp(lateralSpeed * 0.0045f + steerCmd * MathF.Min(1f, MathF.Abs(forwardSpeed) / 14f) * 0.035f, -0.06f, 0.06f);
         st.ChassisPitchRad += (targetPitch - st.ChassisPitchRad) * blend;
         st.ChassisRollRad += (targetRoll - st.ChassisRollRad) * blend;
@@ -375,11 +386,14 @@ public static class VehicleRigAnimator
         RigState st,
         float forwardSpeed,
         float lateralSpeed,
+        float throttleCmd,
+        bool isScrambling,
         float dt,
         float blend)
     {
         float accel = dt > 1e-4f ? (forwardSpeed - st.PrevForwardSpeed) / dt : 0f;
-        float targetPitch = Math.Clamp(-accel * 0.0018f, -0.045f, 0.045f);
+        float scramblePitch = isScrambling && MathF.Abs(throttleCmd) > 0.05f ? 0.045f * MathF.Sign(throttleCmd) : 0f;
+        float targetPitch = Math.Clamp(-accel * 0.0018f + scramblePitch, -0.070f, 0.070f);
         float targetRoll = Math.Clamp(lateralSpeed * 0.003f, -0.045f, 0.045f);
         st.ChassisPitchRad += (targetPitch - st.ChassisPitchRad) * blend;
         st.ChassisRollRad += (targetRoll - st.ChassisRollRad) * blend;
@@ -432,6 +446,7 @@ public static class VehicleRigAnimator
         in WalkerVisualSnapshot snap,
         float relYaw,
         float aimPitchRad,
+        bool isScrambling,
         float dt,
         float blend)
     {
@@ -441,11 +456,15 @@ public static class VehicleRigAnimator
             return;
         }
 
-        float leanPitch = float.IsFinite(snap.LeanPitch) ? snap.LeanPitch : 0f;
+        float leanPitch = (float.IsFinite(snap.LeanPitch) ? snap.LeanPitch : 0f) + (isScrambling ? 0.045f : 0f);
         float leanRoll = float.IsFinite(snap.LeanRoll) ? snap.LeanRoll : 0f;
         var pelvisOffset = float.IsFinite(snap.PelvisOffset.X) && float.IsFinite(snap.PelvisOffset.Y) && float.IsFinite(snap.PelvisOffset.Z)
             ? snap.PelvisOffset
             : System.Numerics.Vector3.Zero;
+        if (isScrambling)
+        {
+            pelvisOffset.Y -= 0.08f * MathF.Max(0.5f, snap.GeomScale);
+        }
 
         var qLean = System.Numerics.Quaternion.CreateFromYawPitchRoll(0f, leanPitch, leanRoll);
         Basis leanBasis = new Basis(new Quaternion(qLean.X, qLean.Y, qLean.Z, qLean.W));

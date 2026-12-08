@@ -1360,7 +1360,8 @@ namespace RustToDust.Net
                 _viewState.MapKind,
                 _predWalker,
                 ArenaSession.FixedDt,
-                injectEngineHeat: false);
+                injectEngineHeat: false,
+                _viewState.SionMap?.Streets);
             if (_viewState.Terrain.IsHeightmapMode)
             {
                 _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, local.X, local.Z, halfTileRadius: 1);
@@ -1495,6 +1496,7 @@ namespace RustToDust.Net
             local.VelY = pkt.LocalVel.Y;
             local.VelZ = pkt.LocalVel.Z;
             local.TargetHoverAltAgl = pkt.LocalTargetHoverAltAgl;
+            local.IsScrambling = pkt.LocalIsScrambling;
             if (_predWorld is not null && _viewState.Terrain.IsHeightmapMode)
             {
                 _predTileSync.SyncWindow(_predWorld, _viewState.Terrain, local.X, local.Z, halfTileRadius: 1);
