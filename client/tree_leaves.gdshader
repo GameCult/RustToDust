@@ -7,10 +7,10 @@ global uniform vec3 rtd_flow_inv_extent;
 
 uniform vec4 albedo : source_color = vec4(1.0);
 uniform sampler2D albedo_texture : source_color, filter_linear_mipmap, repeat_disable;
-uniform float leaf_albedo_gain : hint_range(0.5, 6.0) = 2.6;
+uniform float leaf_albedo_gain : hint_range(0.5, 2.0) = 1.0;
 uniform float alpha_scissor_threshold : hint_range(0.0, 1.0) = 0.45;
-uniform vec3 backlight : source_color = vec3(0.48, 0.68, 0.20);
-uniform float ao_light_affect : hint_range(0.0, 1.0) = 0.55;
+uniform vec3 backlight : source_color = vec3(0.42, 0.48, 0.18);
+uniform float ao_light_affect : hint_range(0.0, 1.0) = 0.75;
 uniform vec3 ambient_wind_dir = vec3(0.85, 0.04, -0.52);
 uniform float ambient_wind_speed = 1.6;
 uniform float gust_scale = 0.045;
@@ -69,15 +69,22 @@ void fragment() {
 	float mip = 0.5 * log2(max(dot(dFdx(texel), dFdx(texel)), dot(dFdy(texel), dFdy(texel))));
 	vec4 tex = textureLod(albedo_texture, UV, clamp(mip, 0.0, log2(min(tex_size.x, tex_size.y)) - 3.0));
 
-	float crown_ao = mix(0.42, 1.25, clamp(v_norm_h, 0.0, 1.0));
-	vec3 warmth = mix(vec3(0.76, 1.04, 0.68), vec3(0.92, 1.12, 0.64), fract(v_inst_phase * 7.31));
-	ALBEDO = clamp(albedo.rgb * tex.rgb * leaf_albedo_gain * crown_ao * warmth, vec3(0.0), vec3(0.85));
+	float outer_crown = clamp(COLOR.r, 0.18, 1.0);
+	float height_ao = mix(0.60, 1.04, clamp(v_norm_h, 0.0, 1.0));
+	float crown_ao = mix(0.38, 1.06, outer_crown * 0.70 + clamp(v_norm_h, 0.0, 1.0) * 0.30) * height_ao;
+	// Late-summer Valais olive-emerald <-> subtle warm sun-gold instance scatter
+	vec3 cool_olive = vec3(0.86, 0.94, 0.88);
+	vec3 warm_olive = vec3(1.12, 0.98, 0.72);
+	vec3 inst_var = mix(cool_olive, warm_olive, fract(v_inst_phase * 7.31));
+	vec3 leaf_col = albedo.rgb * tex.rgb * leaf_albedo_gain * crown_ao * inst_var;
+	ALBEDO = clamp(leaf_col, vec3(0.0), vec3(0.32));
 	ALPHA = albedo.a * tex.a;
 	ALPHA_SCISSOR_THRESHOLD = alpha_scissor_threshold;
 	NORMAL = FRONT_FACING ? NORMAL : -NORMAL;
-	AO = clamp(COLOR.r, 0.15, 1.0);
+	AO = outer_crown;
 	AO_LIGHT_AFFECT = ao_light_affect;
-	BACKLIGHT = backlight * mix(0.75, 1.45, clamp(v_norm_h, 0.0, 1.0));
-	ROUGHNESS = 0.68;
-	SPECULAR = 0.28;
+	// Physically grounded SSS: strictly proportional to ALBEDO & outer sunlit shell (<= 0.25 * ALBEDO, never raw neon!)
+	BACKLIGHT = ALBEDO * backlight * mix(0.55, 1.25, outer_crown) * mix(0.60, 1.12, clamp(v_norm_h, 0.0, 1.0));
+	ROUGHNESS = mix(0.54, 0.74, 1.0 - outer_crown);
+	SPECULAR = 0.22;
 }

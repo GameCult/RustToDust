@@ -848,5 +848,82 @@ namespace RustToDust.Tests
             Assert.False(client.ViewState.ScarLedger.Trees.ContainsKey(target.TreeId),
                 "Expected IsCrackOnly event not to mutate remote client ScarLedger");
         }
+
+        [Fact]
+        public void SionTreeCalibration_ValaisOliveEmeraldPaletteFurrowedBarkAndHighResImpostors()
+        {
+            var sion = SionMapLoader.Load();
+            string treesDir = Path.Combine(sion.DirectoryPath, "trees");
+            string texDir = Path.Combine(treesDir, "textures");
+
+            // 1. Furrowed 512x512 bark albedo + normal map exist with valid PNG dimensions
+            string barkPath = Path.Combine(texDir, "bark.png");
+            string barkNrmPath = Path.Combine(texDir, "bark_furrow_normal.png");
+            Assert.True(File.Exists(barkPath), $"Missing {barkPath}");
+            Assert.True(File.Exists(barkNrmPath), $"Missing {barkNrmPath}");
+            var (barkW, barkH) = ReadPngDimensions(barkPath);
+            var (nrmW, nrmH) = ReadPngDimensions(barkNrmPath);
+            Assert.True(barkW >= 512 && barkH >= 512, $"Expected furrowed bark.png >= 512x512, got {barkW}x{barkH}");
+            Assert.True(nrmW >= 512 && nrmH >= 512, $"Expected bark_furrow_normal.png >= 512x512, got {nrmW}x{nrmH}");
+
+            // 2. Catalog specifies high-res impostors (>= 576x576) and Late-Summer Valais olive-emerald leafTint bounds
+            using var catDoc = JsonDocument.Parse(File.ReadAllText(Path.Combine(treesDir, "trees_catalog.json")));
+            int impRes = catDoc.RootElement.GetProperty("impostorResolution").GetInt32();
+            Assert.True(impRes >= 576, $"Expected impostorResolution >= 576, got {impRes}");
+            Assert.False(catDoc.RootElement.GetProperty("beechPresent").GetBoolean());
+
+            foreach (var arch in catDoc.RootElement.GetProperty("archetypes").EnumerateArray())
+            {
+                string slug = arch.GetProperty("slug").GetString() ?? "";
+                int variant = arch.GetProperty("variant").GetInt32();
+                var leafTint = arch.GetProperty("leafTint");
+                float r = leafTint[0].GetSingle();
+                float g = leafTint[1].GetSingle();
+                float b = leafTint[2].GetSingle();
+
+                // Pin Late-Summer Valais olive-emerald chroma bounds so neon #4cff4c can never regress
+                Assert.InRange(r, 0.16f, 0.45f);
+                Assert.InRange(g, 0.28f, 0.52f);
+                Assert.InRange(b, 0.14f, 0.34f);
+                Assert.True((g - r) <= 0.16f, $"Archetype '{slug}' leafTint=({r:F2},{g:F2},{b:F2}) has neon green excess G-R={g - r:F2}");
+
+                string impAlbPath = Path.Combine(treesDir, arch.GetProperty("impostorAlbedo").GetString() ?? "");
+                string impNrmPath = Path.Combine(treesDir, arch.GetProperty("impostorNormal").GetString() ?? "");
+                if (variant is 0 or 2)
+                {
+                    var (iw, ih) = ReadPngDimensions(impAlbPath);
+                    var (nw, nh) = ReadPngDimensions(impNrmPath);
+                    Assert.True(iw >= 576 && ih >= 576, $"Expected canonical impostor albedo '{slug}' >= 576x576, got {iw}x{ih}");
+                    Assert.True(nw >= 576 && nh >= 576, $"Expected canonical impostor normal '{slug}' >= 576x576, got {nw}x{nh}");
+                }
+            }
+
+            // 3. Guard runtime shaders & FoliageRenderer against gain inflation or unmodulated HDR BACKLIGHT regression
+            string repoRoot = Path.GetFullPath(Path.Combine(sion.DirectoryPath, "..", "..", ".."));
+            string leavesShader = File.ReadAllText(Path.Combine(repoRoot, "client", "tree_leaves.gdshader"));
+            string impShader = File.ReadAllText(Path.Combine(repoRoot, "client", "tree_impostor.gdshader"));
+            string foliageCs = File.ReadAllText(Path.Combine(repoRoot, "client", "FoliageRenderer.cs"));
+            Assert.Contains("BACKLIGHT = ALBEDO * backlight", leavesShader, StringComparison.Ordinal);
+            Assert.Contains("ALBEDO * backlight", impShader, StringComparison.Ordinal);
+            Assert.Contains("\"leaf_albedo_gain\", 1.0f", foliageCs, StringComparison.Ordinal);
+            Assert.Contains("\"albedo_gain\", 1.0f", foliageCs, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"leaf_albedo_gain\", 2.6f", foliageCs, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"albedo_gain\", 2.35f", foliageCs, StringComparison.Ordinal);
+        }
+
+        private static (int Width, int Height) ReadPngDimensions(string pngPath)
+        {
+            using var fs = File.OpenRead(pngPath);
+            Span<byte> hdr = stackalloc byte[24];
+            int read = fs.Read(hdr);
+            Assert.Equal(24, read);
+            Assert.Equal((byte)0x89, hdr[0]);
+            Assert.Equal((byte)'P', hdr[1]);
+            Assert.Equal((byte)'N', hdr[2]);
+            Assert.Equal((byte)'G', hdr[3]);
+            int w = (hdr[16] << 24) | (hdr[17] << 16) | (hdr[18] << 8) | hdr[19];
+            int h = (hdr[20] << 24) | (hdr[21] << 16) | (hdr[22] << 8) | hdr[23];
+            return (w, h);
+        }
     }
 }

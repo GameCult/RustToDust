@@ -41,6 +41,8 @@ public partial class FoliageRenderer : Node3D
         public QuadMesh ImpostorQuad = null!;
         public ShaderMaterial BarkMaterial = null!;
         public ShaderMaterial LeafMaterial = null!;
+        public ShaderMaterial ImpostorMaterial = null!;
+        public Color LeafTint;
 
         public BucketState BucketLod0 = null!;
         public BucketState? BucketLod1;
@@ -189,6 +191,32 @@ public partial class FoliageRenderer : Node3D
         _lastCamPos = new Vector3(float.NaN, float.NaN, float.NaN);
         _lastCamFwdXz = new Vector2(0f, 1f);
         _lastCamConeActive = false;
+    }
+
+    public bool TryGetArchetypeCalibration(
+        int archetypeIndex,
+        out string slug,
+        out Color leafTint,
+        out float leafAlbedoGain,
+        out float impostorAlbedoGain,
+        out bool hasBarkNormal)
+    {
+        if ((uint)archetypeIndex >= (uint)_archetypes.Count)
+        {
+            slug = string.Empty;
+            leafTint = Colors.Black;
+            leafAlbedoGain = 0f;
+            impostorAlbedoGain = 0f;
+            hasBarkNormal = false;
+            return false;
+        }
+        var arch = _archetypes[archetypeIndex];
+        slug = arch.Slug;
+        leafTint = arch.LeafTint;
+        leafAlbedoGain = arch.LeafMaterial.GetShaderParameter("leaf_albedo_gain").AsSingle();
+        impostorAlbedoGain = arch.ImpostorMaterial.GetShaderParameter("albedo_gain").AsSingle();
+        hasBarkNormal = arch.BarkMaterial.GetShaderParameter("normal_texture").AsGodotObject() is Texture2D;
+        return true;
     }
 
     public bool VerifyAllLodsHaveVertexColor(out string error)
@@ -343,6 +371,9 @@ public partial class FoliageRenderer : Node3D
             string glbRel = item.GetProperty("glb").GetString() ?? "";
             string leafRel = item.GetProperty("leafTexture").GetString() ?? "";
             string barkRel = item.GetProperty("barkTexture").GetString() ?? "";
+            string barkNrmRel = item.TryGetProperty("barkNormalTexture", out var bnProp)
+                ? (bnProp.GetString() ?? "textures/bark_furrow_normal.png")
+                : "textures/bark_furrow_normal.png";
             string impAlbRel = item.GetProperty("impostorAlbedo").GetString() ?? "";
             string impNrmRel = item.GetProperty("impostorNormal").GetString() ?? "";
             float canonH = item.GetProperty("canonicalHeightM").GetSingle();
@@ -360,24 +391,40 @@ public partial class FoliageRenderer : Node3D
 
             Texture2D barkTex = LoadTextureCached(Path.Combine(treesDir, barkRel));
             Texture2D leafTex = LoadTextureCached(Path.Combine(treesDir, leafRel));
+            string barkNrmPath = Path.Combine(treesDir, barkNrmRel);
+            Texture2D? barkNrmTex = File.Exists(barkNrmPath) ? LoadTextureCached(barkNrmPath) : null;
+
+            int speciesBarkMode = speciesId switch
+            {
+                0 => 1,      // PinusSylvestris: warm terracotta peeling upper bark
+                3 or 9 => 2, // Platanus: mottled exfoliating plane bark
+                4 => 3,      // BetulaPendula: chalky silver bark + dark lenticels
+                7 => 4,      // Sequoiadendron: deep cinnamon fibrous ridges
+                _ => 0,      // Quercus / Populus / Picea / Malus / Cedrus: deep furrowed bark
+            };
 
             var barkMat = new ShaderMaterial { Shader = _barkShader };
             barkMat.SetShaderParameter("albedo", barkTint);
             barkMat.SetShaderParameter("albedo_texture", barkTex);
+            if (barkNrmTex is not null)
+            {
+                barkMat.SetShaderParameter("normal_texture", barkNrmTex);
+            }
+            barkMat.SetShaderParameter("species_bark_mode", speciesBarkMode);
             barkMat.SetShaderParameter("ambient_wind_dir", _lastWindDir);
             barkMat.SetShaderParameter("ambient_wind_speed", _lastWindSpeed);
             _windMaterials.Add(barkMat);
 
             bool isConifer = speciesId is 0 or 5 or 7 or 8;
             Color backlightCol = isConifer
-                ? new Color(0.28f, 0.48f, 0.22f)
-                : new Color(0.48f, 0.68f, 0.20f);
+                ? new Color(0.24f, 0.36f, 0.20f)
+                : new Color(0.42f, 0.48f, 0.18f);
 
             var leafMat = new ShaderMaterial { Shader = _leavesShader };
             leafMat.SetShaderParameter("albedo", leafTint);
             leafMat.SetShaderParameter("albedo_texture", leafTex);
             leafMat.SetShaderParameter("backlight", backlightCol);
-            leafMat.SetShaderParameter("leaf_albedo_gain", 2.6f);
+            leafMat.SetShaderParameter("leaf_albedo_gain", 1.0f);
             leafMat.SetShaderParameter("ambient_wind_dir", _lastWindDir);
             leafMat.SetShaderParameter("ambient_wind_speed", _lastWindSpeed);
             _windMaterials.Add(leafMat);
@@ -419,7 +466,7 @@ public partial class FoliageRenderer : Node3D
             impMat.SetShaderParameter("scale", impScale);
             impMat.SetShaderParameter("position_offset", new Vector3(0f, impOffsetY, 0f));
             impMat.SetShaderParameter("backlight", backlightCol);
-            impMat.SetShaderParameter("albedo_gain", 2.35f);
+            impMat.SetShaderParameter("albedo_gain", 1.0f);
             impMat.SetShaderParameter("ambient_wind_dir", _lastWindDir);
             impMat.SetShaderParameter("ambient_wind_speed", _lastWindSpeed);
             _windMaterials.Add(impMat);
@@ -442,7 +489,9 @@ public partial class FoliageRenderer : Node3D
                 CharredSkeleton = meshes.Value.CharredSkeleton,
                 ImpostorQuad = impQuad,
                 BarkMaterial = barkMat,
-                LeafMaterial = leafMat
+                LeafMaterial = leafMat,
+                ImpostorMaterial = impMat,
+                LeafTint = leafTint
             };
 
             arch.BucketLod0 = CreateBucket($"{slug}_LOD0", arch.Lod0, castShadows: true, visibilityEndM: Lod0MaxDistanceM + 8f);
