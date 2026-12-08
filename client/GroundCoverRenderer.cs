@@ -21,6 +21,7 @@ public partial class GroundCoverRenderer : Node3D
     private string? _builtForDir;
     private string? _vegBuiltForDir;
     private int _qualityTier = 1;
+    private bool _userActive = true;
     private GroundCoverCompositorEffect? _boundEffect;
 
     public int MaxInstanceCount => GroundCoverLayout.MaxVisibleInstances;
@@ -48,6 +49,7 @@ public partial class GroundCoverRenderer : Node3D
 
     public void SetActive(bool active)
     {
+        _userActive = active;
         Visible = active;
         _boundEffect?.SetActive(active);
     }
@@ -65,10 +67,18 @@ public partial class GroundCoverRenderer : Node3D
             _boundEffect = effect;
         }
 
+        if (!_userActive)
+        {
+            Visible = false;
+            _boundEffect?.SetActive(false);
+            return;
+        }
+
         bool isSion = sionMap is not null;
         if (isSion && (terrain.SionSurfaceTex is null || terrain.SionMaskTex is null))
         {
-            SetActive(false);
+            Visible = false;
+            _boundEffect?.SetActive(false);
             return;
         }
 

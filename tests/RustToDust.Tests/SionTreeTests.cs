@@ -909,6 +909,11 @@ namespace RustToDust.Tests
             Assert.Contains("\"albedo_gain\", 1.0f", foliageCs, StringComparison.Ordinal);
             Assert.DoesNotContain("\"leaf_albedo_gain\", 2.6f", foliageCs, StringComparison.Ordinal);
             Assert.DoesNotContain("\"albedo_gain\", 2.35f", foliageCs, StringComparison.Ordinal);
+
+            // 4. Verify bark_furrow_normal.png uses Godot OpenGL +Y tangent convention (n.y = +dy, never DirectX -dy)
+            string bakeGd = File.ReadAllText(Path.Combine(repoRoot, "tools", "trees", "bake_sion_trees.gd"));
+            Assert.Contains("Vector3(-dx * bump_strength, dy * bump_strength, 1.0)", bakeGd, StringComparison.Ordinal);
+            Assert.DoesNotContain("Vector3(-dx * bump_strength, -dy * bump_strength, 1.0)", bakeGd, StringComparison.Ordinal);
         }
 
         private static (int Width, int Height) ReadPngDimensions(string pngPath)

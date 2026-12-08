@@ -513,9 +513,14 @@ void main() {
                     : mix(0.70, 1.25, clamp(rndScale * 0.6 + ecoPatch * 0.4, 0.0, 1.0)) * nearShrink;
                 finalScale = u_push.ringExtents.y * embScale;
             } else if (isWoodland) {
-                vec3 surfRgb = (borderDist <= 0.0) ? textureLod(u_surfaceTex, innerUv, 0.0).rgb : vec3(0.10, 0.18, 0.10);
-                bool forestFloor = (borderDist <= 0.0) ? (surfRgb.g < 0.28 && surfRgb.r < 0.23) : (mask.g > 0.62);
-                float baseWoodKeep = forestFloor ? (ringId == 1u ? 0.76 : 0.62) : (hasLidarVeg ? 0.45 : (ringId == 1u ? 0.08 : 0.06));
+                // Use genuine LiDAR vegetation density or high woodland mask (NEVER dark ortho tree-shadow pixels, which caused 10x black shrub spikes)
+                float baseWoodKeep;
+                if (hasLidarVeg) {
+                    baseWoodKeep = mix(0.06, (ringId == 1u ? 0.42 : 0.34), smoothstep(0.28, 0.78, vegDens.r));
+                } else {
+                    bool denseWood = (mask.g > 0.68);
+                    baseWoodKeep = denseWood ? (ringId == 1u ? 0.34 : 0.26) : (ringId == 1u ? 0.08 : 0.06);
+                }
                 float keepProb = baseWoodKeep * shrubCluster * ringBlend * u_push.ringExtents.z;
                 if (rndKeep > keepProb) {
                     return;

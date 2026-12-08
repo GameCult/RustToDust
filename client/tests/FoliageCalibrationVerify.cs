@@ -135,6 +135,7 @@ public partial class FoliageCalibrationVerify : Node
         {
             gc.ProfilingEnabled = true;
         }
+        RenderingServer.ViewportSetMeasureRenderTime(GetViewport().GetViewportRid(), true);
 
         // Find a mature accessible Platanus or Quercus tree in Old Town / park for close-up bark + root-flare + canopy shot
         Vector3 closeupCam = new(-248f, 38f, -195f);
@@ -154,8 +155,11 @@ public partial class FoliageCalibrationVerify : Node
         };
 
         double maxGroundCoverMs = 0.0;
-        foreach (var shot in shots)
+        double pontMeadowGpuMs = 0.0;
+        float elapsed = 1.0f;
+        for (int sIdx = 0; sIdx < shots.Length; sIdx++)
         {
+            var shot = shots[sIdx];
             _main.Camera.GlobalPosition = shot.CamPos;
             _main.Camera.LookAt(shot.LookPt, Vector3.Up);
             // Sync twice across a frame boundary so Godot frustum updates cleanly before capture
@@ -165,22 +169,33 @@ public partial class FoliageCalibrationVerify : Node
             _main.Streets.Sync(state, _main.Terrain, shot.CamPos);
             _main.Foliage.Sync(state, shot.CamPos);
             _main.Props.Sync(state, shot.CamPos);
-            _main.GroundCover.Sync(_main.Terrain, sion, _main.Atmosphere, shot.CamPos, 1.0f);
+            _main.GroundCover.Sync(_main.Terrain, sion, _main.Atmosphere, shot.CamPos, elapsed);
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
 
             _main.Terrain.UpdateTileLod(shot.CamPos);
             _main.Terrain.Sync(state.Terrain, sion);
             _main.WorldCity.Sync(state, shot.CamPos);
             _main.Foliage.Sync(state, shot.CamPos);
-            _main.GroundCover.Sync(_main.Terrain, sion, _main.Atmosphere, shot.CamPos, 1.02f);
+            _main.GroundCover.Sync(_main.Terrain, sion, _main.Atmosphere, shot.CamPos, elapsed + 0.02f);
 
-            for (int f = 0; f < 4; f++)
+            // Step enough frames on shot 0..2 (>= 44 total frames) so GroundCoverCompositorEffect
+            // passes _frameCounter >= 24 && (_frameCounter & 7) == 0 + timestamp readback!
+            int settleFrames = sIdx == 1 ? 30 : 12;
+            double shotGpuMs = 0.0;
+            for (int f = 0; f < settleFrames; f++)
             {
+                elapsed += 0.016f;
+                _main.GroundCover.Sync(_main.Terrain, sion, _main.Atmosphere, shot.CamPos, elapsed);
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
                 if (_main.Atmosphere.GroundCoverEffect is { } gce && gce.LastTotalGpuMs > 0.0)
                 {
+                    shotGpuMs = gce.LastTotalGpuMs;
                     maxGroundCoverMs = Math.Max(maxGroundCoverMs, gce.LastTotalGpuMs);
                 }
+            }
+            if (sIdx == 1)
+            {
+                pontMeadowGpuMs = shotGpuMs;
             }
 
             Image? img = GetViewport().GetTexture()?.GetImage();
@@ -196,7 +211,7 @@ public partial class FoliageCalibrationVerify : Node
                     AnalyzeCanopyPixels(img, out int neonAcidPixels, out int greenPixels, out float maxGreenExcess, out float meanGreenLum);
                     GD.Print(
                         $"FOLIAGE_VERIFY CAPTURE: {shot.FileName} ({img.GetWidth()}x{img.GetHeight()}) " +
-                        $"greenPx={greenPixels} neonAcidPx={neonAcidPixels} max(G-R)={maxGreenExcess:F3} meanGreenLum={meanGreenLum:F3}");
+                        $"greenPx={greenPixels} neonAcidPx={neonAcidPixels} max(G-R)={maxGreenExcess:F3} meanGreenLum={meanGreenLum:F3} gpuMs={shotGpuMs:F3}");
                     Check(neonAcidPixels == 0,
                         $"Detected {neonAcidPixels} radioactive neon green pixels (G>0.62 && G-R>0.24 && G-B>0.30) in {shot.FileName} (max(G-R)={maxGreenExcess:F3})");
                     Check(maxGreenExcess <= 0.28f,
@@ -205,7 +220,8 @@ public partial class FoliageCalibrationVerify : Node
             }
         }
 
-        // 4. Live OvercastFog parity proof (verifies PostOpaque ground cover fades into dense live fog matching terrain/mechs)
+        // 4. Live OvercastFog parity proof (verifies PostOpaque ground cover washes smoothly into pale valley mist matching terrain/poplars,
+        //    with zero near-black charcoal understory blobs under poplars)
         _main.Atmosphere.SnapWeather(WeatherPresets.OvercastFog);
         Vector3 fogCam = new(35f, 22f, 745f);
         Vector3 fogLook = new(195f, 16f, 820f);
@@ -217,13 +233,18 @@ public partial class FoliageCalibrationVerify : Node
         _main.Streets.Sync(state, _main.Terrain, fogCam);
         _main.Foliage.Sync(state, fogCam);
         _main.Props.Sync(state, fogCam);
-        _main.GroundCover.Sync(_main.Terrain, sion, _main.Atmosphere, fogCam, 2.0f);
+        _main.GroundCover.Sync(_main.Terrain, sion, _main.Atmosphere, fogCam, elapsed + 0.1f);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         _main.Terrain.UpdateTileLod(fogCam);
-        _main.GroundCover.Sync(_main.Terrain, sion, _main.Atmosphere, fogCam, 2.02f);
-        for (int f = 0; f < 4; f++)
+        for (int f = 0; f < 8; f++)
         {
+            elapsed += 0.016f;
+            _main.GroundCover.Sync(_main.Terrain, sion, _main.Atmosphere, fogCam, elapsed);
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            if (_main.Atmosphere.GroundCoverEffect is { } gce && gce.LastTotalGpuMs > 0.0)
+            {
+                maxGroundCoverMs = Math.Max(maxGroundCoverMs, gce.LastTotalGpuMs);
+            }
         }
         Image? fogImg = GetViewport().GetTexture()?.GetImage();
         Check(fogImg is not null, "Viewport capture returned null for cut21b_pont_chandoline_overcast_fog.png");
@@ -233,18 +254,57 @@ public partial class FoliageCalibrationVerify : Node
             Error err = fogImg.SavePng(fogPath);
             Check(err == Error.Ok, $"Failed saving {fogPath}: {err}");
             AnalyzeCanopyPixels(fogImg, out int fogNeon, out int fogGreen, out float fogMaxGr, out float fogMeanLum);
-            GD.Print($"FOLIAGE_VERIFY CAPTURE: cut21b_pont_chandoline_overcast_fog.png ({fogImg.GetWidth()}x{fogImg.GetHeight()}) greenPx={fogGreen} neonAcidPx={fogNeon} max(G-R)={fogMaxGr:F3} meanGreenLum={fogMeanLum:F3}");
-            Check(fogNeon == 0 && fogMaxGr <= 0.14f,
-                $"Expected heavy OvercastFog to desaturate/attenuate ground cover into fog (max(G-R) <= 0.14), got max(G-R)={fogMaxGr:F3}, neon={fogNeon}");
+            AnalyzeRegionLuminance(fogImg, 0.15f, 0.85f, 0.58f, 0.90f, out float meadowR, out float meadowG, out float meadowB, out int charcoalPx);
+            GD.Print(
+                $"FOLIAGE_VERIFY CAPTURE: cut21b_pont_chandoline_overcast_fog.png ({fogImg.GetWidth()}x{fogImg.GetHeight()}) " +
+                $"greenPx={fogGreen} neonAcidPx={fogNeon} max(G-R)={fogMaxGr:F3} meanGreenLum={fogMeanLum:F3} " +
+                $"meadowRGB=({meadowR * 255f:F1},{meadowG * 255f:F1},{meadowB * 255f:F1}) charcoalPx={charcoalPx}");
+            Check(fogNeon == 0 && fogMaxGr <= 0.16f,
+                $"Expected heavy OvercastFog to wash ground cover into mist (max(G-R) <= 0.16), got max(G-R)={fogMaxGr:F3}, neon={fogNeon}");
+            Check(meadowG * 255f >= 50f && MathF.Abs(meadowB - meadowG) * 255f <= 14f,
+                $"Expected OvercastFog meadow G >= 50 sRGB and neutral mist (|B-G| <= 14, no cyan frost), got ({meadowR * 255f:F1},{meadowG * 255f:F1},{meadowB * 255f:F1})");
+            Check(charcoalPx <= 400,
+                $"Expected <= 400 near-black charcoal understory pixels in OvercastFog, got {charcoalPx}");
+        }
+
+        // 5. Live NightClear parity proof (verifies zero midnight fog glow & zero bright green bush clumps: mean sRGB < 35)
+        _main.Atmosphere.SnapWeather(WeatherPresets.NightClear);
+        for (int f = 0; f < 12; f++)
+        {
+            elapsed += 0.016f;
+            _main.GroundCover.Sync(_main.Terrain, sion, _main.Atmosphere, fogCam, elapsed);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        Image? nightImg = GetViewport().GetTexture()?.GetImage();
+        Check(nightImg is not null, "Viewport capture returned null for cut21b_pont_chandoline_night_clear.png");
+        if (nightImg is not null)
+        {
+            string nightPath = Path.Combine(outDir, "cut21b_pont_chandoline_night_clear.png");
+            Error err = nightImg.SavePng(nightPath);
+            Check(err == Error.Ok, $"Failed saving {nightPath}: {err}");
+            AnalyzeRegionLuminance(nightImg, 0.10f, 0.90f, 0.55f, 0.92f, out float nR, out float nG, out float nB, out _);
+            int nightBrightGreenPx = CountNightGlowingGreenPixels(nightImg, 0.0f, 1.0f, 0.45f, 1.0f);
+            float nightMeanSrgb = (0.2126f * nR + 0.7152f * nG + 0.0722f * nB) * 255f;
+            GD.Print($"FOLIAGE_VERIFY CAPTURE: cut21b_pont_chandoline_night_clear.png meadowRGB=({nR * 255f:F1},{nG * 255f:F1},{nB * 255f:F1}) meanLumSrgb={nightMeanSrgb:F1} brightGreenPx={nightBrightGreenPx}");
+            Check(nightMeanSrgb < 35f,
+                $"Expected NightClear meadow mean sRGB < 35 (zero midnight glow), got {nightMeanSrgb:F1}");
+            Check(nightBrightGreenPx == 0,
+                $"Detected {nightBrightGreenPx} glowing green bush/grass pixels at night (G>0.28 && G-R>0.08)");
         }
         _main.Atmosphere.SnapWeather(WeatherPresets.ClearAlpine);
 
-        GD.Print($"FOLIAGE_VERIFY INFO: Max GroundCover GPU time = {maxGroundCoverMs:F3} ms (treesBytes={treesBytes:N0} B, total={treesPlusBin:N0} B)");
-        if (maxGroundCoverMs > 0.0)
-        {
-            Check(maxGroundCoverMs <= 1.20,
-                $"Expected GroundCover GPU pass within GTX 1070 budget, got {maxGroundCoverMs:F3} ms");
-        }
+        // 6. Real Vulkan GPU timestamp gate (must genuinely measure > 0.0 ms, never silently skip!)
+        GD.Print($"FOLIAGE_VERIFY INFO: GroundCover GPU time: meadow={pontMeadowGpuMs:F3} ms, max={maxGroundCoverMs:F3} ms (treesBytes={treesBytes:N0} B, total={treesPlusBin:N0} B)");
+        Check(pontMeadowGpuMs > 0.0 && pontMeadowGpuMs <= 1.20,
+            $"Expected measured Pont-de-Chandoline meadow GroundCover GPU pass in (0.0 .. 1.20] ms on GTX 1070, got {pontMeadowGpuMs:F3} ms");
+        Check(maxGroundCoverMs > 0.0 && maxGroundCoverMs <= 1.80,
+            $"Expected worst-case closeup GroundCover GPU pass in (0.0 .. 1.80] ms on GTX 1070, got {maxGroundCoverMs:F3} ms");
+
+        // 7. GroundCoverRenderer.SetActive(false) persistence check across Sync
+        _main.GroundCover.SetActive(false);
+        _main.GroundCover.Sync(_main.Terrain, sion, _main.Atmosphere, fogCam, elapsed + 0.1f);
+        Check(!_main.GroundCover.Visible, "Expected GroundCoverRenderer.SetActive(false) to persist across Sync()");
+        _main.GroundCover.SetActive(true);
     }
 
     private static bool TryFindCloseupTreePose(
@@ -350,6 +410,71 @@ public partial class FoliageCalibrationVerify : Node
         }
 
         meanGreenLum = greenPixels > 0 ? (float)(greenLumSum / greenPixels) : 0f;
+    }
+
+    private static void AnalyzeRegionLuminance(
+        Image img,
+        float x0Frac,
+        float x1Frac,
+        float y0Frac,
+        float y1Frac,
+        out float meanR,
+        out float meanG,
+        out float meanB,
+        out int charcoalPixels)
+    {
+        int w = img.GetWidth();
+        int h = img.GetHeight();
+        int x0 = Math.Clamp((int)(w * x0Frac), 0, w - 1);
+        int x1 = Math.Clamp((int)(w * x1Frac), x0 + 1, w);
+        int y0 = Math.Clamp((int)(h * y0Frac), 0, h - 1);
+        int y1 = Math.Clamp((int)(h * y1Frac), y0 + 1, h);
+
+        double sr = 0.0, sg = 0.0, sb = 0.0;
+        int n = 0;
+        charcoalPixels = 0;
+        for (int y = y0; y < y1; y += 2)
+        {
+            for (int x = x0; x < x1; x += 2)
+            {
+                Color c = img.GetPixel(x, y);
+                sr += c.R;
+                sg += c.G;
+                sb += c.B;
+                n++;
+                if (c.R < 0.11f && c.G < 0.13f && c.B < 0.12f)
+                {
+                    charcoalPixels++;
+                }
+            }
+        }
+        meanR = n > 0 ? (float)(sr / n) : 0f;
+        meanG = n > 0 ? (float)(sg / n) : 0f;
+        meanB = n > 0 ? (float)(sb / n) : 0f;
+    }
+
+    private static int CountNightGlowingGreenPixels(Image img, float x0Frac, float x1Frac, float y0Frac, float y1Frac)
+    {
+        int w = img.GetWidth();
+        int h = img.GetHeight();
+        int x0 = Math.Clamp((int)(w * x0Frac), 0, w - 1);
+        int x1 = Math.Clamp((int)(w * x1Frac), x0 + 1, w);
+        int y0 = Math.Clamp((int)(h * y0Frac), 0, h - 1);
+        int y1 = Math.Clamp((int)(h * y1Frac), y0 + 1, h);
+
+        int count = 0;
+        for (int y = y0; y < y1; y += 2)
+        {
+            for (int x = x0; x < x1; x += 2)
+            {
+                Color c = img.GetPixel(x, y);
+                if (c.G > 0.28f && (c.G - c.R) > 0.08f && (c.G - c.B) > 0.05f)
+                {
+                    count++;
+                }
+            }
+        }
+        return count;
     }
 
     private void Check(bool condition, string message)

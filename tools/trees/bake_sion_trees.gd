@@ -293,7 +293,9 @@ func _generate_furrowed_bark_textures() -> void:
 
 			var dx := (h_tr + 2.0 * h_mr + h_br) - (h_tl + 2.0 * h_ml + h_bl)
 			var dy := (h_bl + 2.0 * h_bc + h_br) - (h_tl + 2.0 * h_tc + h_tr)
-			var n := Vector3(-dx * bump_strength, -dy * bump_strength, 1.0).normalized()
+			# Godot OpenGL tangent-space normal convention (+X right, +Y up = -v, +Z out):
+			# dy = h(bottom) - h(top) = +dh/dv = -dh/dY => n.y = +dy so upward-facing bark ridges catch sunlight from above.
+			var n := Vector3(-dx * bump_strength, dy * bump_strength, 1.0).normalized()
 
 			var idx3 := (y * res + x) * 3
 			nrm_bytes[idx3] = clampi(roundi((n.x * 0.5 + 0.5) * 255.0), 0, 255)
