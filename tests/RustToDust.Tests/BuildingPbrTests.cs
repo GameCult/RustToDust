@@ -102,7 +102,7 @@ public sealed class BuildingPbrTests
         Assert.True(totalBytes <= 38L * 1024L * 1024L,
             $"building_pbr directory size {totalBytes / (1024.0 * 1024.0):F2} MiB exceeds 38 MiB cap");
 
-        // Verify assets/maps/sion stayed strictly <= 96.00 MiB
+        // Verify assets/maps/sion stayed strictly <= 106.00 MiB (Cut 20a Option A)
         string sionDir = Path.Combine(repoRoot, "assets", "maps", "sion");
         if (Directory.Exists(sionDir))
         {
@@ -111,8 +111,8 @@ public sealed class BuildingPbrTests
             {
                 sionBytes += new FileInfo(file).Length;
             }
-            Assert.True(sionBytes <= 96L * 1024L * 1024L,
-                $"assets/maps/sion size {sionBytes / (1024.0 * 1024.0):F3} MiB exceeds 96.00 MiB budget");
+            Assert.True(sionBytes <= 106L * 1024L * 1024L,
+                $"assets/maps/sion size {sionBytes / (1024.0 * 1024.0):F3} MiB exceeds 106.00 MiB budget");
         }
     }
 

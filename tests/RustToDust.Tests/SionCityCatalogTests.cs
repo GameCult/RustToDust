@@ -444,7 +444,7 @@ namespace RustToDust.Tests
         }
 
         [Fact]
-        public void SionCityCatalog_CombinedRcgaAndLod2SizeWithin16MiBBudget()
+        public void SionCityCatalog_CombinedRcgaAndLod2SizeWithin24MiBBudget()
         {
             var sion = SionMapLoader.Load();
             string tilesDir = Path.Combine(sion.DirectoryPath, "tiles");
@@ -454,8 +454,8 @@ namespace RustToDust.Tests
 
             Assert.True(rcgaBytes > 0, "Expected city_*.rcga files");
             Assert.True(lod2Bytes > 0, "Expected city_lod2_*.glb files");
-            Assert.True(combined <= 16L * 1024L * 1024L,
-                $"Combined city_*.rcga ({rcgaBytes:N0} B) + city_lod2_*.glb ({lod2Bytes:N0} B) = {combined:N0} B exceeds 16 MiB");
+            Assert.True(combined <= 24L * 1024L * 1024L,
+                $"Combined city_*.rcga ({rcgaBytes:N0} B) + city_lod2_*.glb ({lod2Bytes:N0} B) = {combined:N0} B exceeds 24 MiB");
         }
 
         [Fact]

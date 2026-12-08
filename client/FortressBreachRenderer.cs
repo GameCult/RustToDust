@@ -80,6 +80,7 @@ public partial class FortressBreachRenderer : Node3D
     private readonly Dictionary<uint, int> _zoneWallPaletteCache = new();
 
     private SionCityDestructionState? _boundCity;
+    private TerrainField? _boundTerrain;
     private int _syncedRenderVersion = -1;
     private long _syncedTerrainVersion = -1;
     private bool _transientDirty;
@@ -324,6 +325,7 @@ public partial class FortressBreachRenderer : Node3D
             _transientStones.Clear();
             _transientDirty = false;
         }
+        _boundTerrain = state.Terrain;
 
         bool hasCells = city.ActiveDecomposedCellCount > 0;
         if (!hasCells && _syncedRenderVersion >= 0 && _syncedRenderVersion != city.RenderVersion)
@@ -468,7 +470,7 @@ public partial class FortressBreachRenderer : Node3D
             int wallPal = ResolveZoneWallPaletteId(city, key.BuildingId, key.ZoneIndex);
             if (key.Kind != ConstructiveMemberKind.WallCell)
             {
-                staticCount += EmitConstructiveMemberStatic(city, buckets, in key, cell, zoneMat, wallPal, bZones);
+                staticCount += EmitConstructiveMemberStatic(city, terrain, buckets, in key, cell, zoneMat, wallPal, bZones);
                 continue;
             }
 
@@ -879,6 +881,7 @@ public partial class FortressBreachRenderer : Node3D
 
     private static int EmitConstructiveMemberStatic(
         SionCityDestructionState city,
+        TerrainField? terrain,
         BucketSlot[] buckets,
         in WallCellKey key,
         WallCellState cell,
@@ -945,10 +948,11 @@ public partial class FortressBreachRenderer : Node3D
             ref readonly var seg = ref zData.Segments[key.SegIndex];
             var prof = city.Catalog.ConstructiveProfiles[zData.ProfileIndices[key.SegIndex]];
             bool hasWinOvr = topo.TryGetWinOverride(key.ZoneIndex, key.SegIndex, out var winOvr);
-            var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr);
-            float bldgTerrainY = city.Catalog.Buildings[key.BuildingId].GroundY + 4.0f;
+            float segVisYBot = city.Catalog.GetSegmentVisYBot(in seg, terrain);
+            float segTerrainY = segVisYBot - 0.75f;
+            var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr, segVisYBot);
             if (!ConstructiveGeometryKernel.TryGetWindowApertureForCell(
-                in seg, in prof, hasWinOvr, in winOvr, in grid, key.CellU, key.CellV, out var winSpec, bldgTerrainY))
+                in seg, in prof, hasWinOvr, in winOvr, in grid, key.CellU, key.CellV, out var winSpec, segTerrainY, segVisYBot))
             {
                 return 0;
             }
@@ -1028,10 +1032,11 @@ public partial class FortressBreachRenderer : Node3D
             ref readonly var seg = ref zData.Segments[wbe.SegIndex];
             var prof = city.Catalog.ConstructiveProfiles[zData.ProfileIndices[wbe.SegIndex]];
             bool hasWinOvr = topo.TryGetWinOverride(wbe.ZoneIndex, wbe.SegIndex, out var winOvr);
-            var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr);
-            float bldgTerrainY = city.Catalog.Buildings[wbe.BuildingId].GroundY + 4.0f;
+            float segVisYBot = city.Catalog.GetSegmentVisYBot(in seg, _boundTerrain);
+            float segTerrainY = segVisYBot - 0.75f;
+            var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr, segVisYBot);
             if (!ConstructiveGeometryKernel.TryGetWindowApertureForCell(
-                in seg, in prof, hasWinOvr, in winOvr, in grid, wbe.CellU, wbe.CellV, out var winSpec, bldgTerrainY))
+                in seg, in prof, hasWinOvr, in winOvr, in grid, wbe.CellU, wbe.CellV, out var winSpec, segTerrainY, segVisYBot))
             {
                 return;
             }

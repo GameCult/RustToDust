@@ -97,8 +97,8 @@ SKIRT_DEPTH_M = 4.0
 MAX_LOD1_TRIS = 275_000
 MAX_TILES_GLB_BYTES = 28_000_000
 MAX_SURFACE_PNG_BYTES = 14_000_000
-MAX_TOTAL_ASSETS_BYTES = 96 * 1024 * 1024  # 96 MiB (Cut 18b-1 Option B: lossless 8-bit surface + 1.5m LEADR + RGBA8 veg density)
-MAX_RCGA_AND_LOD2_BYTES = 16 * 1024 * 1024  # 16 MiB
+MAX_TOTAL_ASSETS_BYTES = 106 * 1024 * 1024  # 106 MiB (Cut 20a Option A: 1-story Sion CGA tiers + flush cavity slabs)
+MAX_RCGA_AND_LOD2_BYTES = 24 * 1024 * 1024  # 24 MiB (Cut 20a Option A)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cga_builder  # noqa: E402
@@ -2921,7 +2921,7 @@ def bake_cga_city(
         f"deg={audit['degenerate_tris']}, cycles={audit['support_dag_cycles']}, "
         f"unreachable={audit['ground_unreachable']}, "
         f"rcga={audit['rcga_bytes']/1e6:.2f} MB, lod2={audit['lod2_bytes']/1e6:.2f} MB, "
-        f"combined={audit['combined_bytes']/1048576:.2f} MiB (<= 16 MiB)"
+        f"combined={audit['combined_bytes']/1048576:.2f} MiB (<= {MAX_RCGA_AND_LOD2_BYTES / 1048576:.0f} MiB)"
     )
     raw_roof_arr = np.array([raw_max_y_by_bid.get(i, np.nan) for i in range(len(all_cga_buildings))], dtype="<f4")
     raw_roof_b64 = base64.b64encode(zlib.compress(raw_roof_arr.tobytes(), level=9)).decode("ascii")

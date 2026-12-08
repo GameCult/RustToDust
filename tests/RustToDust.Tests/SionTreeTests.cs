@@ -39,8 +39,8 @@ namespace RustToDust.Tests
             {
                 totalSionBytes += new FileInfo(f).Length;
             }
-            Assert.True(totalSionBytes <= 96L * 1024L * 1024L,
-                $"Expected assets/maps/sion total <= 96 MiB (100,663,296 B), got {totalSionBytes:N0} B");
+            Assert.True(totalSionBytes <= 106L * 1024L * 1024L,
+                $"Expected assets/maps/sion total <= 106 MiB, got {totalSionBytes:N0} B");
 
             string catJson = File.ReadAllText(Path.Combine(treesDir, "trees_catalog.json"));
             using var catDoc = JsonDocument.Parse(catJson);

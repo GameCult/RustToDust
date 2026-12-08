@@ -6,6 +6,7 @@ using System.IO.Compression;
 using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 
 namespace RustToDust.Core
 {
@@ -521,6 +522,13 @@ namespace RustToDust.Core
         private readonly RcgaTileGeometry?[] _tileCache = new RcgaTileGeometry?[TileCount];
         private readonly object _segLock = new();
         private readonly Dictionary<uint, FortressWallZoneData> _fortressSegCache = new();
+        private readonly object _baseDemLock = new();
+        private bool _baseDemLoadAttempted;
+        private ushort[]? _baseDem;
+        private int _baseDemGridRes;
+        private float _baseDemSizeM;
+        private float _baseDemMinY;
+        private float _baseDemScale;
 
         private SionCityCatalog(
             string sionDirectory,
@@ -554,6 +562,184 @@ namespace RustToDust.Core
         {
             ref readonly var b = ref _buildings[buildingId];
             return _zones.AsSpan(b.FirstZoneIndex, b.ZoneCount);
+        }
+
+        public float GetSegmentTerrainMaxY(in WallBaySegment seg, TerrainField? terrain = null)
+        {
+            float spanU = seg.UMax - seg.UMin;
+            float maxT = float.NegativeInfinity;
+            bool any = false;
+            for (int i = 0; i < 5; i++)
+            {
+                float u = seg.UMin + spanU * (i * 0.25f);
+                Vector3 wp = seg.LocalToWorld(u, 0f, 0f);
+                if (TrySampleBaseDemY(wp.X, wp.Z, terrain, out float ty))
+                {
+                    if (!any || ty > maxT)
+                    {
+                        maxT = ty;
+                    }
+                    any = true;
+                }
+            }
+            return any ? maxT : seg.YBot - 0.80f;
+        }
+
+        public float GetSegmentVisYBot(in WallBaySegment seg, TerrainField? terrain = null)
+        {
+            float spanU = seg.UMax - seg.UMin;
+            float maxT = float.NegativeInfinity;
+            bool any = false;
+            for (int i = 0; i < 5; i++)
+            {
+                float u = seg.UMin + spanU * (i * 0.25f);
+                Vector3 wp = seg.LocalToWorld(u, 0f, 0f);
+                if (TrySampleBaseDemY(wp.X, wp.Z, terrain, out float ty))
+                {
+                    if (!any || ty > maxT)
+                    {
+                        maxT = ty;
+                    }
+                    any = true;
+                }
+            }
+            return any ? MathF.Max(seg.YBot, maxT + 0.75f) : seg.YBot;
+        }
+
+        private bool TrySampleBaseDemY(float wx, float wz, TerrainField? terrain, out float y)
+        {
+            if (terrain is not null)
+            {
+                y = terrain.SampleBaseHeight(wx, wz);
+                return true;
+            }
+            if (!TryEnsureBaseDem() || _baseDem is null || _baseDemGridRes <= 1 || _baseDemSizeM <= 1f)
+            {
+                y = 0f;
+                return false;
+            }
+            float half = _baseDemSizeM * 0.5f;
+            float step = _baseDemSizeM / (_baseDemGridRes - 1);
+            float fx = Math.Clamp((wx + half) / step, 0f, _baseDemGridRes - 1.0001f);
+            float fz = Math.Clamp((wz + half) / step, 0f, _baseDemGridRes - 1.0001f);
+            int x0 = (int)MathF.Floor(fx);
+            int z0 = (int)MathF.Floor(fz);
+            int x1 = Math.Min(x0 + 1, _baseDemGridRes - 1);
+            int z1 = Math.Min(z0 + 1, _baseDemGridRes - 1);
+            float tx = fx - x0;
+            float tz = fz - z0;
+            float h00 = _baseDemMinY + _baseDem[z0 * _baseDemGridRes + x0] * _baseDemScale;
+            float h10 = _baseDemMinY + _baseDem[z0 * _baseDemGridRes + x1] * _baseDemScale;
+            float h01 = _baseDemMinY + _baseDem[z1 * _baseDemGridRes + x0] * _baseDemScale;
+            float h11 = _baseDemMinY + _baseDem[z1 * _baseDemGridRes + x1] * _baseDemScale;
+            y = (h00 * (1f - tx) + h10 * tx) * (1f - tz) + (h01 * (1f - tx) + h11 * tx) * tz;
+            return true;
+        }
+
+        private bool TryEnsureBaseDem()
+        {
+            if (_baseDemLoadAttempted)
+            {
+                return _baseDem is not null;
+            }
+            lock (_baseDemLock)
+            {
+                if (_baseDemLoadAttempted)
+                {
+                    return _baseDem is not null;
+                }
+                _baseDemLoadAttempted = true;
+                try
+                {
+                    if (string.IsNullOrWhiteSpace(_sionDirectory))
+                    {
+                        return false;
+                    }
+                    string metaPath = Path.Combine(_sionDirectory, "metadata.json");
+                    string hmFile = "heightmap_05m.u16z";
+                    float sizeM = TileGrid * TileSizeMeters;
+                    int expectedRes = 0;
+                    if (File.Exists(metaPath))
+                    {
+                        using var stream = File.OpenRead(metaPath);
+                        using var doc = JsonDocument.Parse(stream);
+                        var r = doc.RootElement;
+                        if (r.TryGetProperty("heightmapFile", out var hf) && !string.IsNullOrWhiteSpace(hf.GetString()))
+                        {
+                            hmFile = hf.GetString()!;
+                        }
+                        if (r.TryGetProperty("sizeMeters", out var sm))
+                        {
+                            sizeM = sm.GetSingle();
+                        }
+                        if (r.TryGetProperty("gridRes", out var gr))
+                        {
+                            expectedRes = gr.GetInt32();
+                        }
+                    }
+                    string hmPath = Path.Combine(_sionDirectory, hmFile);
+                    if (!File.Exists(hmPath))
+                    {
+                        return false;
+                    }
+                    byte[] fileBytes = File.ReadAllBytes(hmPath);
+                    if (fileBytes.Length < 24)
+                    {
+                        return false;
+                    }
+                    ReadOnlySpan<byte> hdr = fileBytes.AsSpan(0, 24);
+                    if (hdr[0] != (byte)'R' || hdr[1] != (byte)'D' || hdr[2] != (byte)'H' || hdr[3] != (byte)'M')
+                    {
+                        return false;
+                    }
+                    uint ver = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(4, 4));
+                    int gridRes = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(8, 4)));
+                    if (ver != 2 || gridRes <= 1 || (expectedRes > 0 && gridRes != expectedRes))
+                    {
+                        return false;
+                    }
+                    float minY = BinaryPrimitives.ReadSingleLittleEndian(hdr.Slice(12, 4));
+                    float scale = BinaryPrimitives.ReadSingleLittleEndian(hdr.Slice(16, 4));
+                    int rawByteCount = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(20, 4)));
+                    int expectedSamples = gridRes * gridRes;
+                    if (rawByteCount != expectedSamples * 2)
+                    {
+                        return false;
+                    }
+                    byte[] raw = new byte[rawByteCount];
+                    using (var ms = new MemoryStream(fileBytes, 24, fileBytes.Length - 24, writable: false))
+                    using (var z = new ZLibStream(ms, CompressionMode.Decompress))
+                    {
+                        ReadExact(z, raw, hmPath);
+                    }
+                    var heights = new ushort[expectedSamples];
+                    ReadOnlySpan<byte> span = raw;
+                    for (int r = 0; r < gridRes; r++)
+                    {
+                        int rowStart = r * gridRes;
+                        ushort pred = r > 0 ? heights[(r - 1) * gridRes] : (ushort)0;
+                        for (int c = 0; c < gridRes; c++)
+                        {
+                            int idx = rowStart + c;
+                            ushort zz = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(idx * 2, 2));
+                            short d = unchecked((short)((zz >> 1) ^ -(zz & 1)));
+                            ushort val = unchecked((ushort)(pred + d));
+                            heights[idx] = val;
+                            pred = val;
+                        }
+                    }
+                    _baseDemGridRes = gridRes;
+                    _baseDemSizeM = sizeM;
+                    _baseDemMinY = minY;
+                    _baseDemScale = scale;
+                    _baseDem = heights;
+                    return true;
+                }
+                catch
+                {
+                    return false;
+                }
+            }
         }
 
         public IReadOnlyList<int> GetBuildingIdsForTile(int tx, int tz)
@@ -1730,7 +1916,6 @@ namespace RustToDust.Core
             }
 
             var topo = catalog.GetConstructiveTopology(buildingId);
-            float bldgTerrainY = catalog._buildings[buildingId].GroundY + 4.0f;
             var zoneMatClass = catalog._zones[catalog._buildings[buildingId].FirstZoneIndex + zoneIndex].MaterialClass;
             bool hasLimeMortar = ConstructiveMaterialProfile.ForClass(zoneMatClass).HasLimeMortar;
 
@@ -1746,7 +1931,9 @@ namespace RustToDust.Core
                 ref readonly var seg = ref segments[si];
                 ref readonly var prof = ref catalog._constructiveProfiles[zoneData.ProfileIndices[si]];
                 bool hasWinOvr = topo.TryGetWinOverride(zoneIndex, (byte)si, out var winOvr);
-                var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr);
+                float segVisYBot = catalog.GetSegmentVisYBot(in seg);
+                float segTerrainY = segVisYBot - 0.75f;
+                var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr, segVisYBot);
                 bool peerMinDecomp = zoneData.AreAllQuoinPeersDecomposedMin(si, destruction, buildingId, zoneIndex);
                 bool peerMaxDecomp = zoneData.AreAllQuoinPeersDecomposedMax(si, destruction, buildingId, zoneIndex);
                 grid.GetCellRange(in seg, out short minCu, out short maxCu, out short minCv, out short maxCv);
@@ -1773,7 +1960,7 @@ namespace RustToDust.Core
                         if (destruction.TryGetWallCellState(in winKey, out var winCell))
                         {
                             if (ConstructiveGeometryKernel.TryGetWindowApertureForCell(
-                                in seg, in prof, hasWinOvr, in winOvr, in grid, cu, cv, out var winSpec, bldgTerrainY))
+                                in seg, in prof, hasWinOvr, in winOvr, in grid, cu, cv, out var winSpec, segTerrainY, segVisYBot))
                             {
                                 int wCnt = ConstructiveGeometryKernel.BuildFramedWindowLocalBoxes(
                                     in seg, in winSpec, in grid, cu, cv, winBoxes);

@@ -648,8 +648,9 @@ namespace RustToDust.Core
                                 var hitProf = _catalog.ConstructiveProfiles[zoneData.ProfileIndices[bestSeg]];
                                 bool hasWinOvr = topo.TryGetWinOverride((byte)z, (byte)bestSeg, out var winOvr);
                                 bool segHasWindows = hasWinOvr || hitProf.ProcWinCols > 0;
-                                float bldgTerrainY = b.GroundY + 4.0f;
-                                var grid = SegmentCellGrid.ForSegment(in hitSeg, in hitProf, hasWinOvr);
+                                float segVisYBot = _catalog.GetSegmentVisYBot(in hitSeg, terrain);
+                                float segTerrainY = segVisYBot - 0.75f;
+                                var grid = SegmentCellGrid.ForSegment(in hitSeg, in hitProf, hasWinOvr, segVisYBot);
                                 Func<short, short, bool>? isWindowSlot = null;
                                 int windowMasonryDetached = 0;
 
@@ -663,11 +664,12 @@ namespace RustToDust.Core
                                     ConstructiveWallProfile capturedProf = hitProf;
                                     bool capturedHasOvr = hasWinOvr;
                                     var capturedOvr = winOvr;
-                                    float capturedGroundY = bldgTerrainY;
+                                    float capturedGroundY = segTerrainY;
+                                    float capturedVisYBot = segVisYBot;
                                     var capturedGrid = grid;
                                     isWindowSlot = (qCu, qCv) => ConstructiveGeometryKernel.TryGetWindowApertureForCell(
                                         in capturedSeg, in capturedProf, capturedHasOvr, in capturedOvr,
-                                        in capturedGrid, qCu, qCv, out _, capturedGroundY);
+                                        in capturedGrid, qCu, qCv, out _, capturedGroundY, capturedVisYBot);
 
                                     hitSeg.WorldToLocal(hitPt, out float hu, out float hy, out _);
                                     short centerCu = grid.UToCell(Math.Clamp(hu, hitSeg.UMin, hitSeg.UMax));
@@ -687,7 +689,7 @@ namespace RustToDust.Core
                                             short cv = (short)(centerCv + dcv);
                                             if (!grid.OverlapsCell(in hitSeg, cu, cv)) continue;
                                             if (!ConstructiveGeometryKernel.TryGetWindowApertureForCell(
-                                                in hitSeg, in hitProf, hasWinOvr, in winOvr, in grid, cu, cv, out var winSpec, bldgTerrainY))
+                                                in hitSeg, in hitProf, hasWinOvr, in winOvr, in grid, cu, cv, out var winSpec, segTerrainY, segVisYBot))
                                             {
                                                 continue;
                                             }
@@ -1653,8 +1655,9 @@ namespace RustToDust.Core
             var topo = _catalog.GetConstructiveTopology(buildingId);
             bool hasWinOvr = topo.TryGetWinOverride(zoneIndex, segIndex, out var winOvr);
             bool segHasWindows = hasWinOvr || wingProf.ProcWinCols > 0;
-            float bldgTerrainY = bldg.GroundY + 4.0f;
-            var grid = SegmentCellGrid.ForSegment(in wingSeg, in wingProf, hasWinOvr);
+            float segVisYBot = _catalog.GetSegmentVisYBot(in wingSeg, terrain);
+            float segTerrainY = segVisYBot - 0.75f;
+            var grid = SegmentCellGrid.ForSegment(in wingSeg, in wingProf, hasWinOvr, segVisYBot);
             Func<short, short, bool>? isWindowSlot = null;
 
             if (segHasWindows)
@@ -1663,11 +1666,12 @@ namespace RustToDust.Core
                 ConstructiveWallProfile capturedProf = wingProf;
                 bool capturedHasOvr = hasWinOvr;
                 var capturedOvr = winOvr;
-                float capturedGroundY = bldgTerrainY;
+                float capturedGroundY = segTerrainY;
+                float capturedVisYBot = segVisYBot;
                 var capturedGrid = grid;
                 isWindowSlot = (qCu, qCv) => ConstructiveGeometryKernel.TryGetWindowApertureForCell(
                     in capturedSeg, in capturedProf, capturedHasOvr, in capturedOvr,
-                    in capturedGrid, qCu, qCv, out _, capturedGroundY);
+                    in capturedGrid, qCu, qCv, out _, capturedGroundY, capturedVisYBot);
 
                 wingSeg.WorldToLocal(wingHitPt, out float hu, out float hy, out _);
                 short centerCu = grid.UToCell(Math.Clamp(hu, wingSeg.UMin, wingSeg.UMax));
@@ -1680,7 +1684,7 @@ namespace RustToDust.Core
                         short cv = (short)(centerCv + dcv);
                         if (!grid.OverlapsCell(in wingSeg, cu, cv)) continue;
                         if (!ConstructiveGeometryKernel.TryGetWindowApertureForCell(
-                            in wingSeg, in wingProf, hasWinOvr, in winOvr, in grid, cu, cv, out var winSpec, bldgTerrainY))
+                            in wingSeg, in wingProf, hasWinOvr, in winOvr, in grid, cu, cv, out var winSpec, segTerrainY, segVisYBot))
                         {
                             continue;
                         }
@@ -1887,7 +1891,6 @@ namespace RustToDust.Core
             var rayOrigin = new Vector3(ox, oy, oz);
             var rayDir = new Vector3(dx, dy, dz);
             var topo = _catalog.GetConstructiveTopology(buildingId);
-            float bldgTerrainY = _catalog.Buildings[buildingId].GroundY + 4.0f;
             var bldgZones = _catalog.GetZonesForBuilding(buildingId);
             bool hasLimeMortar = zoneIndex < bldgZones.Length &&
                 ConstructiveMaterialProfile.ForClass(bldgZones[zoneIndex].MaterialClass).HasLimeMortar;
@@ -1902,7 +1905,9 @@ namespace RustToDust.Core
                 ref readonly var seg = ref segments[si];
                 var prof = _catalog.ConstructiveProfiles[zoneData.ProfileIndices[si]];
                 bool hasWinOvr = topo.TryGetWinOverride(zoneIndex, (byte)si, out var winOvr);
-                var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr);
+                float segVisYBot = _catalog.GetSegmentVisYBot(in seg);
+                float segTerrainY = segVisYBot - 0.75f;
+                var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr, segVisYBot);
                 bool peerMinDecomp = zoneData.AreAllQuoinPeersDecomposedMin(si, this, buildingId, zoneIndex);
                 bool peerMaxDecomp = zoneData.AreAllQuoinPeersDecomposedMax(si, this, buildingId, zoneIndex);
                 seg.WorldToLocal(rayOrigin, out float lu, out float ly, out float ld);
@@ -1927,7 +1932,7 @@ namespace RustToDust.Core
                         if (TryGetWallCellState(in winKey, out var winCell))
                         {
                             if (ConstructiveGeometryKernel.TryGetWindowApertureForCell(
-                                in seg, in prof, hasWinOvr, in winOvr, in grid, cu, cv, out var winSpec, bldgTerrainY))
+                                in seg, in prof, hasWinOvr, in winOvr, in grid, cu, cv, out var winSpec, segTerrainY, segVisYBot))
                             {
                                 int wCnt = ConstructiveGeometryKernel.BuildFramedWindowLocalBoxes(
                                     in seg, in winSpec, in grid, cu, cv, winBoxes);

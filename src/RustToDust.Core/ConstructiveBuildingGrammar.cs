@@ -12,6 +12,14 @@ public enum ConstructiveMemberKind : byte
     FloorSlabQuadrant = 3,
 }
 
+public enum ConstructiveFacadeStyle : byte
+{
+    HeritageOldTown = 0,
+    SwissCrepis = 1,
+    VissigenConcrete = 2,
+    IndustrialSteel = 3,
+}
+
 [Flags]
 public enum ConstructiveStructuralFlags : byte
 {
@@ -327,6 +335,33 @@ public static class ConstructiveKitCatalog
         return 0.06f + pal * 0.009f;
     }
 
+    public static ConstructiveFacadeStyle ClassifyFacadeStyle(
+        CgaMicroZone microZone,
+        CgaMaterialClass matClass,
+        int wallPaletteId)
+    {
+        if (matClass == CgaMaterialClass.Steel || wallPaletteId == 9 || wallPaletteId == 20)
+        {
+            return ConstructiveFacadeStyle.IndustrialSteel;
+        }
+        if (matClass == CgaMaterialClass.Concrete || wallPaletteId == 7 || wallPaletteId == 8)
+        {
+            return ConstructiveFacadeStyle.VissigenConcrete;
+        }
+        if (matClass == CgaMaterialClass.FortressStone ||
+            wallPaletteId is 0 or 1 or 10 or 19 or 25 or 26)
+        {
+            return ConstructiveFacadeStyle.HeritageOldTown;
+        }
+        if (wallPaletteId is >= 2 and <= 6)
+        {
+            return ConstructiveFacadeStyle.SwissCrepis;
+        }
+        return microZone is CgaMicroZone.OldTown or CgaMicroZone.Suburban or CgaMicroZone.Clavau or CgaMicroZone.Civic
+            ? ConstructiveFacadeStyle.SwissCrepis
+            : ConstructiveFacadeStyle.HeritageOldTown;
+    }
+
     public static int GetPrimitiveCountForKind(ConstructiveMemberKind kind) => kind switch
     {
         ConstructiveMemberKind.WallCell => WallAssemblyRecipe.ExpectedPrimitiveCount,
@@ -360,17 +395,22 @@ public readonly record struct SegmentCellGrid(
 
     public static SegmentCellGrid Default2m => new(0f, ConstructiveGeometryKernel.CellWidthM, 0f, ConstructiveGeometryKernel.CellHeightM, false);
 
-    public static SegmentCellGrid ForSegment(in WallBaySegment seg, in ConstructiveWallProfile profile, bool hasWinOverride)
+    public static SegmentCellGrid ForSegment(
+        in WallBaySegment seg,
+        in ConstructiveWallProfile profile,
+        bool hasWinOverride,
+        float? plinthClearY = null)
     {
+        float visYBot = plinthClearY.HasValue ? MathF.Max(seg.YBot, plinthClearY.Value) : seg.YBot;
         float spanU = seg.UMax - seg.UMin;
-        float spanY = seg.YTop - seg.YBot;
+        float spanY = seg.YTop - visYBot;
         if (!hasWinOverride && profile.ProcWinCols > 0 && spanU >= 1.6f && spanY >= 1.8f)
         {
             int nStories = ComputeProceduralStoryCount(spanY);
             return new SegmentCellGrid(
                 UOrigin: seg.UMin,
                 CellW: spanU / profile.ProcWinCols,
-                YOrigin: seg.YBot,
+                YOrigin: visYBot,
                 CellH: spanY / nStories,
                 IsProcWindowAligned: true);
         }
@@ -463,7 +503,7 @@ public static class ConstructiveGeometryKernel
     }
 
     /// <summary>
-    /// Deterministic procedural window column count matching cga_builder.py and WorldCityRenderer.cs (v_win_cols).
+    /// Deterministic uncapped (1..255) procedural window column count matching cga_builder.py byte-for-byte.
     /// </summary>
     public static byte ComputeProceduralWindowCols(
         float bayLen,
@@ -472,13 +512,14 @@ public static class ConstructiveGeometryKernel
         CgaArchStyle archStyle,
         CgaMaterialClass matClass,
         int wallPal,
-        bool hasGeomWindows)
+        bool hasGeomWindows,
+        float totalWallHeightM = -1f)
     {
         if (hasGeomWindows)
         {
             return 0;
         }
-        if (microZone is CgaMicroZone.Fortress or CgaMicroZone.Clavau or CgaMicroZone.Ronquoz)
+        if (microZone is CgaMicroZone.Fortress or CgaMicroZone.Ronquoz)
         {
             return 0;
         }
@@ -486,11 +527,28 @@ public static class ConstructiveGeometryKernel
         {
             return 0;
         }
-        if (matClass is CgaMaterialClass.Concrete or CgaMaterialClass.Steel or CgaMaterialClass.FortressStone)
+        if (matClass is CgaMaterialClass.Steel or CgaMaterialClass.FortressStone)
         {
             return 0;
         }
-        if (wallPal < 2 || wallPal > 6)
+        if (matClass == CgaMaterialClass.Concrete)
+        {
+            float effWallH = totalWallHeightM < 0f ? bayH : totalWallHeightM;
+            if (microZone != CgaMicroZone.Vissigen ||
+                effWallH < 8.5f ||
+                bayLen < 4.0f ||
+                bayH < 1.8f ||
+                (wallPal != 7 && wallPal != 8))
+            {
+                return 0;
+            }
+            return (byte)Math.Clamp((int)MathF.Round(bayLen / 2.5f), 1, 255);
+        }
+        if (!((wallPal >= 2 && wallPal <= 6) || wallPal == 26))
+        {
+            return 0;
+        }
+        if (microZone == CgaMicroZone.Clavau && bayLen < 2.0f)
         {
             return 0;
         }
@@ -498,13 +556,12 @@ public static class ConstructiveGeometryKernel
         {
             return 0;
         }
-        return (byte)Math.Clamp((int)MathF.Round(bayLen / 2.5f), 1, 7);
+        return (byte)Math.Clamp((int)MathF.Round(bayLen / 2.5f), 1, 255);
     }
 
     /// <summary>
     /// Enumerates all window apertures on a WallBaySegment (both geometric HasWindowOpenings and
-    /// procedural shader v_win_cols windows, unified per Fork #2 Option A).
-    /// <paramref name="terrainGroundY"/> aligns ground plinth skip with sion_building_common.gdshaderinc (h_local &lt; 0.78 m).
+    /// procedural shader windows).
     /// </summary>
     public static int GetWindowAperturesForSegment(
         in WallBaySegment seg,
@@ -512,10 +569,12 @@ public static class ConstructiveGeometryKernel
         bool hasWinOverride,
         in ConstructiveWinOverride winOverride,
         Span<WindowApertureSpec> outSpecs,
-        float terrainGroundY = float.NaN)
+        float terrainGroundY = float.NaN,
+        float? plinthClearY = null)
     {
+        float visYBot = plinthClearY.HasValue ? MathF.Max(seg.YBot, plinthClearY.Value) : seg.YBot;
         float bayLen = seg.UMax - seg.UMin;
-        float bayH = seg.YTop - seg.YBot;
+        float bayH = seg.YTop - visYBot;
         if (bayLen < 1.2f || bayH < 1.5f || outSpecs.IsEmpty)
         {
             return 0;
@@ -551,10 +610,10 @@ public static class ConstructiveGeometryKernel
             float colW = bayLen / nCols;
             int nStories = SegmentCellGrid.ComputeProceduralStoryCount(bayH);
             float effStoryH = bayH / nStories;
-            float refGroundY = float.IsFinite(terrainGroundY) ? terrainGroundY : seg.YBot;
+            float refGroundY = float.IsFinite(terrainGroundY) ? terrainGroundY : visYBot;
             for (int sv = 0; sv < nStories; sv++)
             {
-                float storyY0 = seg.YBot + sv * effStoryH;
+                float storyY0 = visYBot + sv * effStoryH;
                 float hLocalMid = (storyY0 + 0.5f * effStoryH) - refGroundY;
                 if (hLocalMid < 0.78f)
                 {
@@ -591,8 +650,7 @@ public static class ConstructiveGeometryKernel
 
     /// <summary>
     /// Checks whether a grid cell (cellU, cellV) on <paramref name="seg"/> overlaps a
-    /// geometric or procedural window aperture, returning the clipped window spec for FramedWindowUnit.
-    /// Automatically uses column/story-aligned bounds for procedural-window segments (ProcWinCols &gt; 0).
+    /// geometric or procedural window aperture in O(1), returning the window spec for FramedWindowUnit.
     /// </summary>
     public static bool TryGetWindowApertureForCell(
         in WallBaySegment seg,
@@ -604,14 +662,15 @@ public static class ConstructiveGeometryKernel
         float cw,
         float ch,
         out WindowApertureSpec cellAperture,
-        float terrainGroundY = float.NaN)
+        float terrainGroundY = float.NaN,
+        float? plinthClearY = null)
     {
-        var grid = SegmentCellGrid.ForSegment(in seg, in profile, hasWinOverride);
+        var grid = SegmentCellGrid.ForSegment(in seg, in profile, hasWinOverride, plinthClearY);
         if (!grid.IsProcWindowAligned)
         {
             grid = new SegmentCellGrid(0f, cw, 0f, ch, false);
         }
-        return TryGetWindowApertureForCell(in seg, in profile, hasWinOverride, in winOverride, in grid, cellU, cellV, out cellAperture, terrainGroundY);
+        return TryGetWindowApertureForCell(in seg, in profile, hasWinOverride, in winOverride, in grid, cellU, cellV, out cellAperture, terrainGroundY, plinthClearY);
     }
 
     public static bool TryGetWindowApertureForCell(
@@ -623,7 +682,8 @@ public static class ConstructiveGeometryKernel
         short cellU,
         short cellV,
         out WindowApertureSpec cellAperture,
-        float terrainGroundY = float.NaN)
+        float terrainGroundY = float.NaN,
+        float? plinthClearY = null)
     {
         cellAperture = default;
         if (!hasWinOverride && profile.ProcWinCols == 0)
@@ -631,9 +691,10 @@ public static class ConstructiveGeometryKernel
             return false;
         }
 
-        Span<WindowApertureSpec> specs = stackalloc WindowApertureSpec[48];
-        int n = GetWindowAperturesForSegment(in seg, in profile, hasWinOverride, in winOverride, specs, terrainGroundY);
-        if (n == 0)
+        float visYBot = plinthClearY.HasValue ? MathF.Max(seg.YBot, plinthClearY.Value) : seg.YBot;
+        float bayLen = seg.UMax - seg.UMin;
+        float bayH = seg.YTop - visYBot;
+        if (bayLen < 1.2f || bayH < 1.5f)
         {
             return false;
         }
@@ -642,30 +703,115 @@ public static class ConstructiveGeometryKernel
         grid.GetCellBoundsY(in seg, cellV, out float cy0, out float cy1);
         float cu0 = MathF.Max(rawU0, MathF.Min(seg.UMin, seg.UMinInner));
         float cu1 = MathF.Min(rawU1, MathF.Max(seg.UMax, seg.UMaxInner));
-
-        float bestArea = 0f;
-        int bestIdx = -1;
-        for (int i = 0; i < n; i++)
-        {
-            float ovU = MathF.Min(cu1, specs[i].U1) - MathF.Max(cu0, specs[i].U0);
-            float ovY = MathF.Min(cy1, specs[i].Y1) - MathF.Max(cy0, specs[i].Y0);
-            if (ovU >= 0.25f && ovY >= 0.25f)
-            {
-                float a = ovU * ovY;
-                if (a > bestArea)
-                {
-                    bestArea = a;
-                    bestIdx = i;
-                }
-            }
-        }
-        if (bestIdx < 0)
+        if (cu1 - cu0 < 0.25f || cy1 - cy0 < 0.25f)
         {
             return false;
         }
 
-        cellAperture = specs[bestIdx];
-        return true;
+        float bestArea = 0f;
+        bool found = false;
+
+        if (hasWinOverride && winOverride.WinCount > 0)
+        {
+            int nWin = winOverride.WinCount;
+            float stepU = (bayLen - 0.8f) / nWin;
+            float wv0 = seg.YBot + winOverride.SillRelY;
+            float wv1 = MathF.Min(seg.YTop - 0.20f, wv0 + winOverride.WinH);
+            float ovY = MathF.Min(cy1, wv1) - MathF.Max(cy0, wv0);
+            if (ovY < 0.25f)
+            {
+                return false;
+            }
+            float sillY0 = MathF.Max(seg.YBot + 0.04f, wv0 - 0.12f);
+            float lintelY1 = MathF.Min(seg.YTop, wv1 + MathF.Max(0.16f, winOverride.LintelH));
+            for (int wi = 0; wi < nWin; wi++)
+            {
+                float uc = seg.UMin + 0.4f + (wi + 0.5f) * stepU;
+                float wu0 = uc - winOverride.WinW * 0.5f;
+                float wu1 = uc + winOverride.WinW * 0.5f;
+                if (wu0 < seg.UMin + 0.25f || wu1 > seg.UMax - 0.25f)
+                {
+                    continue;
+                }
+                float ovU = MathF.Min(cu1, wu1) - MathF.Max(cu0, wu0);
+                if (ovU >= 0.25f)
+                {
+                    float a = ovU * ovY;
+                    if (a > bestArea)
+                    {
+                        bestArea = a;
+                        bool hasShutter = ((winOverride.ShutterMask >> wi) & 1) != 0;
+                        cellAperture = new WindowApertureSpec(wu0, wu1, wv0, wv1, sillY0, lintelY1, hasShutter, hasShutter);
+                        found = true;
+                    }
+                }
+            }
+            return found;
+        }
+
+        if (profile.ProcWinCols > 0)
+        {
+            int nCols = profile.ProcWinCols;
+            float colW = bayLen / nCols;
+            int nStories = SegmentCellGrid.ComputeProceduralStoryCount(bayH);
+            float effStoryH = bayH / nStories;
+            float refGroundY = float.IsFinite(terrainGroundY) ? terrainGroundY : visYBot;
+
+            const float u0F = 0.24f;
+            const float u1F = 0.76f;
+            const float v0F = 0.26f;
+            const float v1F = 0.80f;
+
+            int ciMin = Math.Clamp((int)MathF.Floor((cu0 - seg.UMin) / colW) - 1, 0, nCols - 1);
+            int ciMax = Math.Clamp((int)MathF.Ceiling((cu1 - seg.UMin) / colW), 0, nCols - 1);
+            int svMin = Math.Clamp((int)MathF.Floor((cy0 - visYBot) / effStoryH) - 1, 0, nStories - 1);
+            int svMax = Math.Clamp((int)MathF.Ceiling((cy1 - visYBot) / effStoryH), 0, nStories - 1);
+
+            for (int sv = svMin; sv <= svMax; sv++)
+            {
+                float storyY0 = visYBot + sv * effStoryH;
+                float hLocalMid = (storyY0 + 0.5f * effStoryH) - refGroundY;
+                if (hLocalMid < 0.78f)
+                {
+                    continue;
+                }
+                float wv0 = storyY0 + v0F * effStoryH;
+                float wv1 = storyY0 + v1F * effStoryH;
+                if (wv1 - wv0 < 0.35f)
+                {
+                    continue;
+                }
+                float ovY = MathF.Min(cy1, wv1) - MathF.Max(cy0, wv0);
+                if (ovY < 0.25f)
+                {
+                    continue;
+                }
+                float sillY0 = MathF.Max(seg.YBot + 0.04f, wv0 - 0.12f);
+                float lintelY1 = MathF.Min(seg.YTop, wv1 + 0.20f);
+                for (int ci = ciMin; ci <= ciMax; ci++)
+                {
+                    float wu0 = seg.UMin + (ci + u0F) * colW;
+                    float wu1 = seg.UMin + (ci + u1F) * colW;
+                    if (wu1 - wu0 < 0.40f)
+                    {
+                        continue;
+                    }
+                    float ovU = MathF.Min(cu1, wu1) - MathF.Max(cu0, wu0);
+                    if (ovU >= 0.25f)
+                    {
+                        float a = ovU * ovY;
+                        if (a > bestArea)
+                        {
+                            bestArea = a;
+                            cellAperture = new WindowApertureSpec(wu0, wu1, wv0, wv1, sillY0, lintelY1, false, false);
+                            found = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        return found;
     }
 
     /// <summary>
