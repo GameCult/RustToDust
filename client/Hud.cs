@@ -912,8 +912,8 @@ public partial class Hud : CanvasLayer
         _lowCoreRatio = localCoreHpRatio < 0.35f
             ? Math.Clamp((0.35f - localCoreHpRatio) / 0.35f, 0f, 1f)
             : 0f;
-        _overheatPulse = localMaxThermalRatio >= 0.85f
-            ? Math.Clamp((localMaxThermalRatio - 0.85f) / 0.25f, 0.35f, 1.0f)
+        _overheatPulse = localMaxThermalRatio >= 0.75f
+            ? Math.Clamp((localMaxThermalRatio - 0.75f) / 0.28f, 0.30f, 1.0f)
             : 0f;
 
         if (_vignetteRect is not null)
@@ -1376,6 +1376,17 @@ public partial class Hud : CanvasLayer
             sw.Append("  |  KILLS "); sw.AppendInt(player.Kills);
         }
         _hbCanvas.DrawText(sw.Span, x, y + 11f, 12f, TextMuted, wght: 400f);
+        if (!player.IsInDropPod)
+        {
+            float engPerf = player.Grid.ComputeEngineThermalPerformance();
+            if (engPerf < 0.70f)
+            {
+                ReadOnlySpan<char> engTag = engPerf <= 0.15f ? "ENG SAG!" : "ENG HOT";
+                Color engCol = engPerf <= 0.15f ? RedCol : OrangeCol;
+                float engW = _hbCanvas.MeasureTextWidth(engTag, 11f, wght: 700f);
+                _hbCanvas.DrawText(engTag, rightX - engW, y + 11f, 11f, engCol, wght: 700f);
+            }
+        }
         y += 18f;
 
         // Safe ring status
@@ -2038,10 +2049,21 @@ public partial class Hud : CanvasLayer
         // Thermal heat-arc indicator around crosshair
         float heatRatio = 0f;
         bool overPlateau = false;
+        bool anyWeaponLocked = false;
+        bool anyModuleOverheat = false;
         var mounted = player.Grid.Mounted;
         for (int i = 0; i < mounted.Count; i++)
         {
             var m = mounted[i];
+            if (m.ThermalLocked)
+            {
+                anyWeaponLocked = true;
+                anyModuleOverheat = true;
+            }
+            if (m.CurrentTemp > m.Spec.OptimalTemp + m.Spec.PlateauWidth * 0.6f)
+            {
+                anyModuleOverheat = true;
+            }
             if (m.Spec.Kind == HardpointKind.Weapon)
             {
                 float r = Math.Clamp(
@@ -2070,13 +2092,43 @@ public partial class Hud : CanvasLayer
             const int heatSteps = 135; // 2-degree increments across 270 deg
             int step = Math.Clamp((int)MathF.Round(heatRatio * heatSteps), 1, heatSteps);
             float sweep = maxSweep * (step / (float)heatSteps);
-            Color heatCol = overPlateau ? RedCol : (heatRatio > 0.65f ? OrangeCol : OliveCol);
+            Color heatCol;
+            float strokeW = 2.5f;
+            if (anyWeaponLocked)
+            {
+                float lockFlash = 0.55f + 0.45f * MathF.Sin(_vignetteTime * 14f);
+                heatCol = new Color(1.0f, 0.14f + 0.14f * lockFlash, 0.12f, 0.68f + 0.32f * lockFlash);
+                strokeW = 3.2f;
+            }
+            else
+            {
+                heatCol = overPlateau ? RedCol : (heatRatio > 0.65f ? OrangeCol : OliveCol);
+            }
             _hbCanvas.DrawArcStrokeStatic(
-                center.X, center.Y, arcRadius, 2.5f,
+                center.X, center.Y, arcRadius, strokeW,
                 startAngle, startAngle + sweep,
                 rotationRadScreen: 0f,
                 new VectorBlobKey(VectorShapeKind.ThermalHeatArc, (ushort)step, 1),
                 heatCol);
+        }
+
+        if (anyWeaponLocked)
+        {
+            float lockPulse = 0.60f + 0.40f * MathF.Sin(_vignetteTime * 13f);
+            ReadOnlySpan<char> lockTxt = "WEAPONS THERMALLY LOCKED — HOLD FIRE";
+            float lw = _hbCanvas.MeasureTextWidth(lockTxt, 11.5f, wght: 700f);
+            Color lockCol = new(RedCol.R, RedCol.G, RedCol.B, lockPulse);
+            _hbCanvas.DrawText(lockTxt, center.X - lw * 0.5f + 1f, center.Y - 45f, 11.5f, ShadowCol, wght: 700f);
+            _hbCanvas.DrawText(lockTxt, center.X - lw * 0.5f, center.Y - 46f, 11.5f, lockCol, wght: 700f);
+        }
+        else if (anyModuleOverheat || player.MaxThermalRatio >= 0.75f)
+        {
+            float warnPulse = 0.65f + 0.35f * MathF.Sin(_vignetteTime * 8.5f);
+            ReadOnlySpan<char> warnTxt = "OVERHEAT WARNING";
+            float ww = _hbCanvas.MeasureTextWidth(warnTxt, 11f, wght: 700f);
+            Color warnCol = new(OrangeCol.R, OrangeCol.G, OrangeCol.B, warnPulse);
+            _hbCanvas.DrawText(warnTxt, center.X - ww * 0.5f + 1f, center.Y - 45f, 11f, ShadowCol, wght: 700f);
+            _hbCanvas.DrawText(warnTxt, center.X - ww * 0.5f, center.Y - 46f, 11f, warnCol, wght: 700f);
         }
 
         // Directional incoming-hit indicator arcs (single cached static arc rotated per angle -> 0 dynamic atlas uploads)
@@ -2357,28 +2409,48 @@ public partial class Hud : CanvasLayer
             }
 
             bool operational = grid.IsHardpointOperational(mod.HardpointId);
-            bool overheated = mod.CurrentPerformance <= 0.05f;
+            bool overheated = mod.ThermalLocked || mod.CurrentPerformance <= 0.05f;
+            bool hotWarn = !overheated && mod.CurrentTemp > mod.Spec.OptimalTemp + mod.Spec.PlateauWidth * 0.5f;
             bool cooling = mod.Cooldown > 0.05f;
 
             Color statusCol = (!operational || overheated)
                 ? RedCol
-                : (cooling ? GoldCol : OliveCol);
+                : (hotWarn ? OrangeCol : (cooling ? GoldCol : OliveCol));
             _hbCanvas.DrawRectFilled(wgX + 10f, rowY + 3f, 3f, 12f, statusCol);
 
             Color nameCol = (!operational || overheated) ? TextMuted : TextLight;
             ReadOnlySpan<char> wName = TruncateWithEllipsis(mod.Spec.Name, 102f, 9.5f, 450f, _scratch);
             _hbCanvas.DrawText(wName, wgX + 16f, rowY + 12.5f, 9.5f, nameCol, wght: 450f);
 
+            // Per-hardpoint heat ramp micro-bar under weapon name
+            float wHeatFrac = Math.Clamp(
+                (mod.CurrentTemp - ChassisGrid.AmbientTemp) / MathF.Max(1f, mod.Spec.MaxTemp - ChassisGrid.AmbientTemp),
+                0f, 1f);
+            if (wHeatFrac > 0.02f)
+            {
+                Color barCol = overheated ? RedCol : (hotWarn ? OrangeCol : (wHeatFrac > 0.55f ? GoldCol : OliveCol));
+                _hbCanvas.DrawRectFilled(wgX + 16f, rowY + 15.5f, 102f * wHeatFrac, 1.8f, barCol);
+            }
+
             // Micro status tag right of name
             if (!operational)
             {
                 _hbCanvas.DrawText("OFF", wgX + 123f, rowY + 12f, 8.5f, RedCol, wght: 650f);
+            }
+            else if (overheated)
+            {
+                float lockAlpha = 0.60f + 0.40f * MathF.Sin(_vignetteTime * 12f);
+                _hbCanvas.DrawText("LOCK", wgX + 122f, rowY + 12f, 8.5f, new Color(RedCol.R, RedCol.G, RedCol.B, lockAlpha), wght: 700f);
             }
             else if (cooling)
             {
                 SpanWriter sw = new(_scratch);
                 sw.AppendFloat(mod.Cooldown, "F1");
                 _hbCanvas.DrawText(sw.Span, wgX + 125f, rowY + 12f, 8.5f, GoldCol, wght: 600f);
+            }
+            else if (hotWarn)
+            {
+                _hbCanvas.DrawText("HOT", wgX + 124f, rowY + 12f, 8.5f, OrangeCol, wght: 650f);
             }
             else if (mod.Spec.IsWideArc)
             {

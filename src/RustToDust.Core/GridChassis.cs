@@ -153,6 +153,7 @@ namespace RustToDust.Core
         public float Cooldown { get; set; }
         public float CurrentTemp { get; set; }
         public float CurrentPerformance { get; set; }
+        public bool ThermalLocked { get; set; }
         public byte FireGroupMask
         {
             get => _fireGroupMask;
@@ -171,7 +172,10 @@ namespace RustToDust.Core
     {
         public const float AmbientTemp = 20f;
         public const float RadiationExponent = 1.6f;
-        public const float RadiationMultiplier = 0.015f;
+        public const float RadiationMultiplier = 0.0040f;
+        public const float ThermalCapacitanceScale = 0.11f;
+        public const float ThermalConductionScale = 0.22f;
+        public const float WeaponLockoutDropCelsius = 25f;
 
         private static readonly (int Dx, int Dy)[] CardinalOffsets =
         {
@@ -358,7 +362,7 @@ namespace RustToDust.Core
             {
                 return;
             }
-            float tm = MathF.Max(1f, _cellThermalMass[x, y]);
+            float tm = MathF.Max(0.5f, _cellThermalMass[x, y]);
             Temperature[x, y] = MathF.Max(AmbientTemp, Temperature[x, y] + heat / tm);
         }
 
@@ -507,7 +511,7 @@ namespace RustToDust.Core
                             continue;
                         }
 
-                        float tm = MathF.Max(1f, _cellThermalMass[x, y]);
+                        float tm = MathF.Max(0.5f, _cellThermalMass[x, y]);
                         float next = Temperature[x, y] + _netHeat[x, y] / tm;
                         Temperature[x, y] = MathF.Max(AmbientTemp, next);
                     }
@@ -826,6 +830,9 @@ namespace RustToDust.Core
             return count > 0 ? Math.Clamp(sum / count, 0f, 1f) : 0.4f;
         }
 
+        public float ComputeEngineSpeedFactor() =>
+            0.55f + 0.45f * ComputeEngineThermalPerformance();
+
         public float ComputeDriveThrust()
         {
             float engineThrust = 0f;
@@ -995,7 +1002,11 @@ namespace RustToDust.Core
                 : 0f;
         }
 
-        public void ApplyReplicatedThermal(ReadOnlySpan<byte> quantizedCellTemps, ReadOnlySpan<float> mountedTemps, ReadOnlySpan<float> mountedCooldowns)
+        public void ApplyReplicatedThermal(
+            ReadOnlySpan<byte> quantizedCellTemps,
+            ReadOnlySpan<float> mountedTemps,
+            ReadOnlySpan<float> mountedCooldowns,
+            ReadOnlySpan<bool> mountedThermalLocked = default)
         {
             int idx = 0;
             for (int y = 0; y < Spec.Height; y++)
@@ -1020,6 +1031,10 @@ namespace RustToDust.Core
                 if (i < mountedCooldowns.Length)
                 {
                     Mounted[i].Cooldown = mountedCooldowns[i];
+                }
+                if (i < mountedThermalLocked.Length)
+                {
+                    Mounted[i].ThermalLocked = mountedThermalLocked[i];
                 }
             }
         }
@@ -1229,8 +1244,8 @@ namespace RustToDust.Core
                     }
 
                     MaxArmor[x, y] = Spec.BaseCellArmor;
-                    _cellThermalMass[x, y] = Spec.BaseCellThermalMass;
-                    _cellConductivity[x, y] = Spec.HullConductivity;
+                    _cellThermalMass[x, y] = Spec.BaseCellThermalMass * ThermalCapacitanceScale;
+                    _cellConductivity[x, y] = Spec.HullConductivity * ThermalConductionScale;
                 }
             }
 
@@ -1271,8 +1286,9 @@ namespace RustToDust.Core
                     continue;
                 }
 
-                float tmShare = mod.Spec.ThermalMass / activeCells;
+                float tmShare = (mod.Spec.ThermalMass * ThermalCapacitanceScale) / activeCells;
                 float armorShare = mod.Spec.ArmorBonus / activeCells;
+                float modConductivity = mod.Spec.Conductivity * ThermalConductionScale;
 
                 for (int dy = 0; dy < hp.Height; dy++)
                 {
@@ -1286,7 +1302,7 @@ namespace RustToDust.Core
                         }
 
                         _cellThermalMass[x, y] += tmShare;
-                        _cellConductivity[x, y] = MathF.Max(_cellConductivity[x, y], mod.Spec.Conductivity);
+                        _cellConductivity[x, y] = MathF.Max(_cellConductivity[x, y], modConductivity);
                         MaxArmor[x, y] += armorShare;
                     }
                 }
@@ -1373,6 +1389,24 @@ namespace RustToDust.Core
                 float avgTemp = GetHardpointAverageTemp(hp);
                 mod.CurrentTemp = avgTemp;
                 mod.CurrentPerformance = mod.Spec.Performance(avgTemp);
+                if (mod.Spec.Kind == HardpointKind.Weapon)
+                {
+                    float releaseTemp = MathF.Max(
+                        mod.Spec.OptimalTemp + mod.Spec.PlateauWidth * 0.5f,
+                        mod.Spec.MaxTemp - WeaponLockoutDropCelsius);
+                    if (mod.CurrentPerformance <= 0.05f)
+                    {
+                        mod.ThermalLocked = true;
+                    }
+                    else if (mod.ThermalLocked && avgTemp <= releaseTemp)
+                    {
+                        mod.ThermalLocked = false;
+                    }
+                }
+                else
+                {
+                    mod.ThermalLocked = false;
+                }
             }
         }
     }

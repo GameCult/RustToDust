@@ -2079,12 +2079,12 @@ public partial class ArenaRenderer : Node3D
                 }
             }
 
-            if (thermalRatio >= 0.85f)
+            if (thermalRatio >= 0.72f)
             {
                 float nextVent = _thermalVentNextTime.GetValueOrDefault(key);
                 if (_vfxClock >= nextVent)
                 {
-                    _thermalVentNextTime[key] = _vfxClock + 0.13f; // ~7.7 Hz
+                    _thermalVentNextTime[key] = _vfxClock + (thermalRatio >= 0.90f ? 0.09f : 0.13f);
                     Vector3 ventPos = ResolveHotAnchorWorld(av?.Visual, c.Grid, pos, c.Grid.Spec.HalfHeight);
                     _particles.EmitThermalVent(ventPos, thermalRatio, camPos, hasCam);
                 }
@@ -2123,12 +2123,12 @@ public partial class ArenaRenderer : Node3D
             float coreHpRatio = s.Grid.MaxCoreHp > 0f ? s.Grid.CoreHp / s.Grid.MaxCoreHp : 1f;
             float thermalRatio = s.Grid.ComputeMaxThermalRatio();
 
-            if (thermalRatio >= 0.85f)
+            if (thermalRatio >= 0.72f)
             {
                 float nextVent = _thermalVentNextTime.GetValueOrDefault(key);
                 if (_vfxClock >= nextVent)
                 {
-                    _thermalVentNextTime[key] = _vfxClock + 0.11f;
+                    _thermalVentNextTime[key] = _vfxClock + (thermalRatio >= 0.90f ? 0.08f : 0.11f);
                     Vector3 ventPos = ResolveHotAnchorWorld(av?.Visual, s.Grid, pos, s.Grid.Spec.HalfHeight);
                     _particles.EmitThermalVent(ventPos, thermalRatio, camPos, hasCam);
                 }

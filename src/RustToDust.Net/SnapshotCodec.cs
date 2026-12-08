@@ -113,6 +113,7 @@ namespace RustToDust.Net
         public byte[] LocalCellTempsQuantized = Array.Empty<byte>();
         public float[] LocalMountedTemps = Array.Empty<float>();
         public float[] LocalMountedCooldowns = Array.Empty<float>();
+        public bool[] LocalMountedThermalLocked = Array.Empty<bool>();
 
         public List<NetContenderState> Contenders = new();
         public List<NetWalkerEntry> Walkers = new();
@@ -455,8 +456,8 @@ namespace RustToDust.Net
                 var m = grid.Mounted[i];
                 int qTemp = (int)MathF.Round((m.CurrentTemp - ChassisGrid.AmbientTemp) * 0.5f);
                 buf[offset++] = (byte)Math.Clamp(qTemp, 0, 255);
-                int qCd = (int)MathF.Round(m.Cooldown * 25f);
-                buf[offset++] = (byte)Math.Clamp(qCd, 0, 255);
+                int qCd = Math.Clamp((int)MathF.Round(m.Cooldown * 25f), 0, 127);
+                buf[offset++] = (byte)(qCd | (m.ThermalLocked ? 0x80 : 0));
             }
 
             // PVS Contenders (each 35 B)
@@ -627,10 +628,13 @@ namespace RustToDust.Net
             if (mountedCount > 16 || offset + mountedCount * 2 >= span.Length) return false;
             decoded.LocalMountedTemps = new float[mountedCount];
             decoded.LocalMountedCooldowns = new float[mountedCount];
+            decoded.LocalMountedThermalLocked = new bool[mountedCount];
             for (int i = 0; i < mountedCount; i++)
             {
                 decoded.LocalMountedTemps[i] = ChassisGrid.AmbientTemp + span[offset++] * 2.0f;
-                decoded.LocalMountedCooldowns[i] = span[offset++] / 25f;
+                byte cdPacked = span[offset++];
+                decoded.LocalMountedCooldowns[i] = (cdPacked & 0x7F) / 25f;
+                decoded.LocalMountedThermalLocked[i] = (cdPacked & 0x80) != 0;
             }
 
             int contenderCount = span[offset++];

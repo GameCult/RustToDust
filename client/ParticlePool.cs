@@ -258,7 +258,7 @@ public partial class ParticlePool : Node3D
         }
 
         _volumetrics?.EmitThermalVentPlume(worldPos, thermalRatio);
-        if (thermalRatio >= 0.94f)
+        if (thermalRatio >= 0.90f)
         {
             _gpuSparks?.EmitSparkBurst(worldPos, Vector3.Up, 20, new Color(4.6f, 2.4f, 0.55f, 0.96f), 6.5f, 0.026f);
         }
