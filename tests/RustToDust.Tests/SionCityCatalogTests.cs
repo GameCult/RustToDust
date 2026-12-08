@@ -6,6 +6,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Numerics;
 using System.Security.Cryptography;
+using System.Threading;
 using RustToDust.Core;
 using Xunit;
 
@@ -444,7 +445,7 @@ namespace RustToDust.Tests
         }
 
         [Fact]
-        public void SionCityCatalog_CombinedRcgaAndLod2SizeWithin16MiBBudget()
+        public void SionCityCatalog_CombinedRcgaAndLod2SizeWithin24MiBBudget()
         {
             var sion = SionMapLoader.Load();
             string tilesDir = Path.Combine(sion.DirectoryPath, "tiles");
@@ -454,8 +455,8 @@ namespace RustToDust.Tests
 
             Assert.True(rcgaBytes > 0, "Expected city_*.rcga files");
             Assert.True(lod2Bytes > 0, "Expected city_lod2_*.glb files");
-            Assert.True(combined <= 16L * 1024L * 1024L,
-                $"Combined city_*.rcga ({rcgaBytes:N0} B) + city_lod2_*.glb ({lod2Bytes:N0} B) = {combined:N0} B exceeds 16 MiB");
+            Assert.True(combined <= 24L * 1024L * 1024L,
+                $"Combined city_*.rcga ({rcgaBytes:N0} B) + city_lod2_*.glb ({lod2Bytes:N0} B) = {combined:N0} B exceeds 24 MiB");
         }
 
         [Fact]
@@ -603,6 +604,68 @@ namespace RustToDust.Tests
             Assert.True(foundTourbillonDonjonFlag, "Expected grounded Tourbillon Donjon flag");
             Assert.Equal(2, valereFlagsFound);
             Assert.True(foundHotelDeVilleFlag, "Expected grounded Hotel de Ville clocktower flag");
+        }
+
+        [Fact]
+        public void SionCityCatalog_ConcurrentTryEnsureBaseDem_EightThreadsObserveConsistentVisYBot()
+        {
+            string sionDir = SionMapLoader.Load().DirectoryPath;
+            var freshCatalog = SionCityCatalog.Load(sionDir);
+
+            // Pick a segment whose uphill terrain makes visYBot strictly > seg.YBot (so a race fallback to seg.YBot fails loudly).
+            WallBaySegment targetSeg = default;
+            bool found = false;
+            float expectedVisYBot = 0f;
+            var probeCatalog = SionCityCatalog.Load(sionDir);
+            for (int bi = 0; bi < probeCatalog.Buildings.Count && !found; bi++)
+            {
+                var b = probeCatalog.Buildings[bi];
+                var zones = probeCatalog.GetZonesForBuilding(b.BuildingId);
+                for (int zi = 0; zi < zones.Length && !found; zi++)
+                {
+                    if (zones[zi].Kind != CgaZoneKind.WallBay) continue;
+                    if (!probeCatalog.TryGetConstructiveZoneData(b.BuildingId, zi, out var zd)) continue;
+                    for (int si = 0; si < zd.Segments.Length; si++)
+                    {
+                        ref readonly var s = ref zd.Segments[si];
+                        float vis = probeCatalog.GetSegmentVisYBot(in s);
+                        if (vis > s.YBot + 0.25f)
+                        {
+                            targetSeg = s;
+                            expectedVisYBot = vis;
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            Assert.True(found, "Expected at least one sloped Sion WallBay segment where DEM-clamped visYBot > seg.YBot + 0.25m.");
+
+            const int threadCount = 8;
+            var barrier = new Barrier(threadCount);
+            float[] results = new float[threadCount];
+            var threads = new Thread[threadCount];
+            for (int i = 0; i < threadCount; i++)
+            {
+                int tid = i;
+                threads[i] = new Thread(() =>
+                {
+                    barrier.SignalAndWait();
+                    results[tid] = freshCatalog.GetSegmentVisYBot(in targetSeg);
+                });
+                threads[i].Start();
+            }
+            for (int i = 0; i < threadCount; i++)
+            {
+                threads[i].Join();
+            }
+
+            for (int i = 0; i < threadCount; i++)
+            {
+                Assert.True(results[i] > targetSeg.YBot + 0.25f,
+                    $"Thread {i} fell back to seg.YBot ({results[i]:F3} <= {targetSeg.YBot:F3}), indicating TryEnsureBaseDem race.");
+                Assert.Equal(expectedVisYBot, results[i], precision: 4);
+            }
         }
     }
 }

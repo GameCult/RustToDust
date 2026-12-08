@@ -85,8 +85,8 @@ public sealed class ConstructiveGrammarTests
 
         long totalSionBytes = Directory.EnumerateFiles(sion.DirectoryPath, "*", SearchOption.AllDirectories)
             .Sum(p => new FileInfo(p).Length);
-        Assert.True(totalSionBytes <= 96L * 1024L * 1024L,
-            $"Total assets/maps/sion {totalSionBytes:N0} B exceeds 96 MiB (100,663,296 B)");
+        Assert.True(totalSionBytes <= 106L * 1024L * 1024L,
+            $"Total assets/maps/sion {totalSionBytes:N0} B exceeds 106 MiB");
     }
 
     [Fact]
@@ -190,7 +190,9 @@ public sealed class ConstructiveGrammarTests
             var topo = catalog.GetConstructiveTopology(b.BuildingId);
             for (int zi = 0; zi < zones.Length && !found; zi++)
             {
-                if (zones[zi].Kind != CgaZoneKind.WallBay || !ConstructiveKitCatalog.IsZoneEnabledForLiveBreach(in b, in zones[zi]))
+                if (zones[zi].Kind != CgaZoneKind.WallBay ||
+                    zones[zi].MaxHp < 750f ||
+                    !ConstructiveKitCatalog.IsZoneEnabledForLiveBreach(in b, in zones[zi]))
                     continue;
                 if (!catalog.TryGetConstructiveZoneData(b.BuildingId, zi, out var zData))
                     continue;
@@ -200,15 +202,24 @@ public sealed class ConstructiveGrammarTests
                     if (prof.ProcWinCols == 0) continue;
                     ref readonly var candSeg = ref zData.Segments[si];
                     bool hasOvr = topo.TryGetWinOverride((byte)zi, (byte)si, out var ovr);
-                    var grid = SegmentCellGrid.ForSegment(in candSeg, in prof, hasOvr);
+                    float segVisYBot = catalog.GetSegmentVisYBot(in candSeg, session.State.Terrain);
+                    var grid = SegmentCellGrid.ForSegment(in candSeg, in prof, hasOvr, segVisYBot);
+                    if (!grid.IsProcWindowAligned) continue;
                     grid.GetCellRange(in candSeg, out short minCu, out short maxCu, out short minCv, out short maxCv);
                     for (short cv = minCv; cv <= maxCv && !found; cv++)
                     {
                         for (short cu = minCu; cu <= maxCu && !found; cu++)
                         {
                             if (ConstructiveGeometryKernel.TryGetWindowApertureForCell(
-                                in candSeg, in prof, hasOvr, in ovr, in grid, cu, cv, out var ws, b.GroundY + 4.0f))
+                                in candSeg, in prof, hasOvr, in ovr, in grid, cu, cv, out var ws, segVisYBot - 0.75f, segVisYBot))
                             {
+                                float wMidU = 0.5f * (ws.U0 + ws.U1);
+                                float wMidY = 0.5f * (ws.Y0 + ws.Y1);
+                                Vector3 wOutChk = candSeg.LocalToWorld(wMidU, wMidY, +1.0f);
+                                if (session.State.Terrain.SampleHeight(wOutChk.X, wOutChk.Z) > wMidY - 0.35f)
+                                {
+                                    continue;
+                                }
                                 bldgId = b.BuildingId;
                                 zoneIdx = (byte)zi;
                                 segIdx = (byte)si;
@@ -230,7 +241,8 @@ public sealed class ConstructiveGrammarTests
         Assert.True(catalog.TryGetConstructiveZoneData(bldgId, zoneIdx, out var hitZData));
         var hitProf = catalog.ConstructiveProfiles[hitZData.ProfileIndices[segIdx]];
         bool hitHasOvr = hitTopo.TryGetWinOverride(zoneIdx, segIdx, out _);
-        var hitGrid = SegmentCellGrid.ForSegment(in seg, in hitProf, hitHasOvr);
+        float hitVisYBot = catalog.GetSegmentVisYBot(in seg, session.State.Terrain);
+        var hitGrid = SegmentCellGrid.ForSegment(in seg, in hitProf, hitHasOvr, hitVisYBot);
         Span<ConstructiveLocalBox> wBoxes = stackalloc ConstructiveLocalBox[ConstructiveKitCatalog.FramedWindowPrimitiveCount];
         ConstructiveGeometryKernel.BuildFramedWindowLocalBoxes(in seg, in winSpec, in hitGrid, cellU, cellV, wBoxes);
         float glassMidU = 0.5f * (wBoxes[38].U0 + wBoxes[43].U1);
@@ -836,10 +848,11 @@ public sealed class ConstructiveGrammarTests
             if (b.MicroZone != CgaMicroZone.OldTown) continue;
             var zones = catalog.GetZonesForBuilding(b.BuildingId);
             var topo = catalog.GetConstructiveTopology(b.BuildingId);
-            float groundY = b.GroundY + 4.0f;
             for (int zi = 0; zi < zones.Length && !found; zi++)
             {
-                if (zones[zi].Kind != CgaZoneKind.WallBay || !ConstructiveKitCatalog.IsZoneEnabledForLiveBreach(in b, in zones[zi]))
+                if (zones[zi].Kind != CgaZoneKind.WallBay ||
+                    zones[zi].MaxHp < 750f ||
+                    !ConstructiveKitCatalog.IsZoneEnabledForLiveBreach(in b, in zones[zi]))
                     continue;
                 if (!catalog.TryGetConstructiveZoneData(b.BuildingId, zi, out var zData))
                     continue;
@@ -852,6 +865,7 @@ public sealed class ConstructiveGrammarTests
                     if (candSeg.UMax - candSeg.UMin < 4.5f) continue;
                     // Test mixed window+solid WallCell coexistence on geometric-window (2m grid) OldTown bays
                     if (!hasOvr) continue;
+                    float segTerrainY = catalog.GetSegmentTerrainMaxY(in candSeg, session.State.Terrain);
                     candSeg.GetCellRange(2f, 2f, out short minCu, out short maxCu, out short minCv, out short maxCv);
                     for (short cv = minCv; cv <= maxCv && !found; cv++)
                     {
@@ -859,7 +873,7 @@ public sealed class ConstructiveGrammarTests
                         {
                             if (!candSeg.OverlapsCell(cu, cv, 2f, 2f)) continue;
                             if (!ConstructiveGeometryKernel.TryGetWindowApertureForCell(
-                                in candSeg, in prof, hasOvr, in ovr, cu, cv, 2f, 2f, out _, groundY))
+                                in candSeg, in prof, hasOvr, in ovr, cu, cv, 2f, 2f, out _, segTerrainY))
                                 continue;
                             // Check left or right neighbor for a non-window solid WallCell
                             short[] nbs = { (short)(cu + 1), (short)(cu - 1) };
@@ -867,7 +881,7 @@ public sealed class ConstructiveGrammarTests
                             {
                                 if (candSeg.OverlapsCell(ncu, cv, 2f, 2f) &&
                                     !ConstructiveGeometryKernel.TryGetWindowApertureForCell(
-                                        in candSeg, in prof, hasOvr, in ovr, ncu, cv, 2f, 2f, out _, groundY))
+                                        in candSeg, in prof, hasOvr, in ovr, ncu, cv, 2f, 2f, out _, segTerrainY))
                                 {
                                     bldgId = b.BuildingId;
                                     zoneIdx = (byte)zi;
@@ -1021,7 +1035,7 @@ public sealed class ConstructiveGrammarTests
     {
         var sion = SionMapLoader.Load();
         var catalog = sion.CityCatalog!;
-        Span<WindowApertureSpec> apertures = stackalloc WindowApertureSpec[128];
+        Span<WindowApertureSpec> apertures = stackalloc WindowApertureSpec[256];
 
         int procSegsChecked = 0;
         int nonMultipleBaysChecked = 0;
@@ -1036,7 +1050,6 @@ public sealed class ConstructiveGrammarTests
             {
                 if (zones[zi].Kind != CgaZoneKind.WallBay ||
                     zones[zi].HasWindowOpenings ||
-                    zones[zi].MaterialClass == CgaMaterialClass.Concrete ||
                     zones[zi].MaterialClass == CgaMaterialClass.Steel ||
                     zones[zi].MaterialClass == CgaMaterialClass.FortressStone)
                 {
@@ -1106,9 +1119,9 @@ public sealed class ConstructiveGrammarTests
         var zones246 = catalog.GetZonesForBuilding(246);
         var topo246 = catalog.GetConstructiveTopology(246);
 
-        Span<WindowApertureSpec> apA = stackalloc WindowApertureSpec[64];
-        Span<WindowApertureSpec> apB = stackalloc WindowApertureSpec[64];
-        int checked450Segs = 0;
+        Span<WindowApertureSpec> apA = stackalloc WindowApertureSpec[128];
+        Span<WindowApertureSpec> apB = stackalloc WindowApertureSpec[128];
+        int checkedOneStorySegs = 0;
 
         for (int zi = 0; zi < zones246.Length; zi++)
         {
@@ -1137,18 +1150,18 @@ public sealed class ConstructiveGrammarTests
                     continue;
                 }
 
-                // Sweep terrainGroundY across both sides of the old h_local=3.35m contour (e.g. story mid below vs above 3.35m):
+                // Under Cut 20a Option A, BLDG 246 decomposes into true 1-story (~2.6-3.4 m) structural tiers;
                 // window bounds MUST remain identically [0.24..0.76] x [0.26..0.80] of effStoryH and colW.
                 int nStories = SegmentCellGrid.ComputeProceduralStoryCount(spanY);
                 float effStoryH = spanY / nStories;
                 float colW = spanU / prof.ProcWinCols;
-                if (spanY >= 4.2f && spanY <= 4.64f)
+                if (spanY >= 2.4f && spanY <= 3.6f)
                 {
-                    checked450Segs++;
+                    checkedOneStorySegs++;
                     Assert.Equal(1, nStories);
                 }
 
-                float groundBelowContour = seg.YBot;                  // h_local at top of 4.5m bay > 3.35m
+                float groundBelowContour = seg.YBot;                  // h_local at top of bay > 0.78m
                 float groundFarBelow = seg.YBot - 10.0f;              // h_local everywhere > 3.35m
                 int countA = ConstructiveGeometryKernel.GetWindowAperturesForSegment(
                     in seg, in prof, hasWinOverride: false, default, apA, terrainGroundY: groundBelowContour);
@@ -1177,6 +1190,723 @@ public sealed class ConstructiveGrammarTests
             }
         }
 
-        Assert.True(checked450Segs > 0, $"Expected bldg=246 (MicroZone={bldg246.MicroZone}) to have >= 1 ~4.5m 1-story procedural bay.");
+        Assert.True(checkedOneStorySegs > 0, $"Expected bldg=246 (MicroZone={bldg246.MicroZone}) to have >= 1 true 1-story procedural bay.");
+    }
+
+    [Fact]
+    public void Building180And590_HaveRealOneStoryTiersAndFloorSlabParity_WithFlushExteriors()
+    {
+        var sion = SionMapLoader.Load();
+        var catalog = sion.CityCatalog!;
+
+        foreach (ushort bid in new ushort[] { 180, 590 })
+        {
+            var zones = catalog.GetZonesForBuilding(bid);
+            int slabCount = 0;
+            var tierHeights = new List<(float YBot, float YTop)>();
+            for (int zi = 0; zi < zones.Length; zi++)
+            {
+                ref readonly var zm = ref zones[zi];
+                if (zm.Kind == CgaZoneKind.FloorSlab)
+                {
+                    slabCount++;
+                }
+                else if (zm.Kind == CgaZoneKind.WallBay)
+                {
+                    float h = zm.BoundsMax.Y - zm.BoundsMin.Y;
+                    Assert.InRange(h, 2.4f, 3.6f);
+                    Assert.Equal(1, SegmentCellGrid.ComputeProceduralStoryCount(h));
+                    if (tierHeights.Count == 0 || MathF.Abs(tierHeights[^1].YBot - zm.BoundsMin.Y) > 0.05f)
+                    {
+                        tierHeights.Add((zm.BoundsMin.Y, zm.BoundsMax.Y));
+                    }
+                }
+            }
+
+            Assert.True(slabCount >= 4, $"Expected bldg={bid} to have >= 4 1-story FloorSlabs, got {slabCount}");
+            Assert.Equal(slabCount, tierHeights.Count);
+            tierHeights.Sort((a, b) => a.YBot.CompareTo(b.YBot));
+            for (int k = 0; k + 1 < tierHeights.Count; k++)
+            {
+                float gap = MathF.Abs(tierHeights[k + 1].YBot - tierHeights[k].YTop);
+                Assert.True(gap <= 0.02f, $"Expected flush exterior WallBays on bldg={bid} between tier {k} and {k + 1}, got gap={gap:F3}m");
+            }
+        }
+    }
+
+    [Fact]
+    public void Building109_UphillPlinthLift_ClearsBaseDemTerrain()
+    {
+        var sion = SionMapLoader.Load();
+        var catalog = sion.CityCatalog!;
+        var zones = catalog.GetZonesForBuilding(109);
+        int checkedSegs = 0;
+
+        for (int zi = 0; zi < zones.Length; zi++)
+        {
+            if (zones[zi].Kind != CgaZoneKind.WallBay) continue;
+            if (!catalog.TryGetConstructiveZoneData(109, zi, out var zData)) continue;
+            for (int si = 0; si < zData.Segments.Length; si++)
+            {
+                ref readonly var seg = ref zData.Segments[si];
+                float maxTerrainY = catalog.GetSegmentTerrainMaxY(in seg);
+                float visYBot = catalog.GetSegmentVisYBot(in seg);
+                Assert.True(seg.YBot >= 12.80f,
+                    $"Expected bldg=109 z[{zi}] seg[{si}] YBot={seg.YBot:F2}m to be lifted >= 12.80m above old 12.03m plinth");
+                Assert.True(visYBot >= maxTerrainY + 0.74f,
+                    $"Expected bldg=109 z[{zi}] seg[{si}] visYBot={visYBot:F2}m to clear uphill terrain {maxTerrainY:F2}m by >= 0.74m");
+                checkedSegs++;
+            }
+        }
+        Assert.True(checkedSegs > 0, "Expected bldg=109 WallBay segments checked");
+    }
+
+    [Fact]
+    public void Building77And935_UncappedProcWinColsExceed7_ZeroCellBufferOverflow()
+    {
+        var sion = SionMapLoader.Load();
+        var catalog = sion.CityCatalog!;
+
+        int maxCols77 = 0;
+        int maxCols935 = 0;
+        int verifiedSegs77 = 0;
+        int verifiedSegs935 = 0;
+        foreach (ushort bid in new ushort[] { 77, 935 })
+        {
+            var zones = catalog.GetZonesForBuilding(bid);
+            var topo = catalog.GetConstructiveTopology(bid);
+            for (int zi = 0; zi < zones.Length; zi++)
+            {
+                if (zones[zi].Kind != CgaZoneKind.WallBay) continue;
+                if (!catalog.TryGetConstructiveZoneData(bid, zi, out var zData)) continue;
+                for (int si = 0; si < zData.Segments.Length; si++)
+                {
+                    var prof = catalog.ConstructiveProfiles[zData.ProfileIndices[si]];
+                    if (prof.ProcWinCols <= 7) continue;
+
+                    if (bid == 77) maxCols77 = Math.Max(maxCols77, prof.ProcWinCols);
+                    if (bid == 935) maxCols935 = Math.Max(maxCols935, prof.ProcWinCols);
+
+                    ref readonly var seg = ref zData.Segments[si];
+                    bool hasWinOvr = topo.TryGetWinOverride((byte)zi, (byte)si, out var winOvr);
+                    if (hasWinOvr) continue;
+
+                    float visYBot = catalog.GetSegmentVisYBot(in seg);
+                    if (seg.YTop - visYBot < 1.8f) continue;
+
+                    var grid = SegmentCellGrid.ForSegment(in seg, in prof, false, visYBot);
+                    Assert.True(grid.IsProcWindowAligned);
+                    for (short cu = 0; cu < prof.ProcWinCols; cu++)
+                    {
+                        Assert.True(ConstructiveGeometryKernel.TryGetWindowApertureForCell(
+                            in seg, in prof, false, in winOvr, in grid, cu, 0, out var spec, visYBot - 0.75f, visYBot),
+                            $"Expected TryGetWindowApertureForCell to succeed on bldg={bid} z[{zi}] seg[{si}] col={cu}/{prof.ProcWinCols}");
+                        Assert.True(spec.U1 - spec.U0 >= 0.40f);
+                    }
+                    if (bid == 77) verifiedSegs77++;
+                    if (bid == 935) verifiedSegs935++;
+                }
+            }
+        }
+
+        Assert.True(maxCols77 >= 30, $"Expected bldg=77 uncapped ProcWinCols >= 30, got {maxCols77}");
+        Assert.True(maxCols935 >= 18, $"Expected bldg=935 uncapped ProcWinCols >= 18, got {maxCols935}");
+        Assert.True(verifiedSegs77 > 0 && verifiedSegs935 > 0, $"Expected visible uncapped segments verified on bldg 77 ({verifiedSegs77}) and 935 ({verifiedSegs935})");
+    }
+
+    [Fact]
+    public void Building2_SlopedTerrain_SegVisYBotUnified_ZeroMismatchedOrGhostedCells()
+    {
+        using var session = CreateSionSession(seed: 1201);
+        var sion = session.State.SionMap!;
+        var city = session.State.SionCity!;
+        var catalog = city.Catalog;
+
+        const ushort bldgId = 2;
+        const byte zoneIdx = 2;
+        var zones = catalog.GetZonesForBuilding(bldgId);
+        var topo = catalog.GetConstructiveTopology(bldgId);
+        Assert.True(catalog.TryGetConstructiveZoneData(bldgId, zoneIdx, out var zData));
+        Assert.True(zData.Segments.Length > 3);
+
+        var bm = catalog.Buildings[bldgId];
+        Assert.True(catalog.TryGetTileGeometry(bm.Tx, bm.Tz, out var tile) && tile is not null);
+        var unpacked = tile!.GetOrBuildUnpackedRenderTile();
+        var indices = new int[unpacked.CwBldgRelativeIndices.Length];
+        tile.CopyFilteredRenderIndices(static _ => 0UL, indices);
+        var packedUvs = unpacked.Uvs.ToArray();
+        var packedColors = unpacked.ColorsRgba.ToArray();
+        ConstructiveGeometryKernel.PackTileProceduralWindowChannels(catalog, tile, unpacked, indices, packedUvs, packedColors);
+
+        // Locate BLDG 2's slice offset in packed tile
+        int bSlot = bm.LocalSlot;
+        ref readonly var bh = ref tile.Buildings[bSlot];
+        Assert.Equal(bldgId, bh.BuildingId);
+        ref readonly var sl = ref tile.Slices[bh.FirstZoneSliceIndex + zoneIdx];
+        int zoneTriCursor = unpacked.BldgIdxOffsets[bSlot];
+        for (int z = 0; z < zoneIdx; z++)
+        {
+            zoneTriCursor += tile.Slices[bh.FirstZoneSliceIndex + z].RenderIndexCount;
+        }
+
+        bool allowProcWin = catalog.SupportsZoneProceduralWindows(bldgId, zoneIdx, in zones[zoneIdx]);
+        Assert.True(allowProcWin);
+
+        // Inspect s=0 (spanVis < 1.8m) and s=3 (spanVis >= 1.8m)
+        ref readonly var seg0 = ref zData.Segments[0];
+        var prof0 = catalog.ConstructiveProfiles[zData.ProfileIndices[0]];
+        bool ovr0 = topo.TryGetWinOverride(zoneIdx, 0, out var winOvr0);
+        float vis0 = catalog.GetSegmentVisYBot(in seg0, session.State.Terrain);
+        float spanVis0 = seg0.YTop - vis0;
+        Assert.InRange(spanVis0, 1.50f, 1.799f);
+        var grid0 = SegmentCellGrid.ForSegment(in seg0, in prof0, ovr0, vis0, allowProcWin);
+        Assert.False(grid0.IsProcWindowAligned);
+
+        ref readonly var seg3 = ref zData.Segments[3];
+        var prof3 = catalog.ConstructiveProfiles[zData.ProfileIndices[3]];
+        bool ovr3 = topo.TryGetWinOverride(zoneIdx, 3, out var winOvr3);
+        float vis3 = catalog.GetSegmentVisYBot(in seg3, session.State.Terrain);
+        float spanVis3 = seg3.YTop - vis3;
+        Assert.True(spanVis3 >= SegmentCellGrid.MinProceduralWindowBayHeightM, $"Expected s=3 spanVis >= 1.8m, got {spanVis3:F3}");
+        var grid3 = SegmentCellGrid.ForSegment(in seg3, in prof3, ovr3, vis3, allowProcWin);
+        Assert.True(grid3.IsProcWindowAligned);
+        Assert.Equal(vis3, grid3.YOrigin, precision: 4);
+
+        // Verify PackTileProceduralWindowChannels matches grid0/grid3 on win_cols and signed uv.y
+        Span<WindowApertureSpec> apBuf = stackalloc WindowApertureSpec[64];
+        Assert.Equal(0, ConstructiveGeometryKernel.GetWindowAperturesForSegment(in seg0, in prof0, ovr0, in winOvr0, apBuf, vis0 - 0.75f, vis0, allowProcWin));
+        int nAp3 = ConstructiveGeometryKernel.GetWindowAperturesForSegment(in seg3, in prof3, ovr3, in winOvr3, apBuf, vis3 - 0.75f, vis3, allowProcWin);
+        Assert.True(nAp3 > 0);
+
+        int s0OutVerts = 0;
+        int s3OutVerts = 0;
+        int nStories3 = SegmentCellGrid.ComputeProceduralStoryCount(spanVis3);
+        float uvYScale3 = (nStories3 * SegmentCellGrid.ProceduralStoryHeightM) / spanVis3;
+        for (int t = 0; t + 2 < sl.RenderIndexCount; t += 3)
+        {
+            sbyte sIdx = zData.RenderTriSegIndex[t / 3];
+            int v0 = indices[zoneTriCursor + t];
+            if (sIdx == 0)
+            {
+                float dotN0 = unpacked.Normals[v0].X * seg0.N_Out.X + unpacked.Normals[v0].Z * seg0.N_Out.Z;
+                if (dotN0 > 0.70f && MathF.Abs(unpacked.Normals[v0].Y) < 0.35f)
+                {
+                    s0OutVerts++;
+                    int winCols0 = ((int)MathF.Round(packedColors[v0].Y * 255f)) >> 5;
+                    Assert.Equal(0, winCols0);
+                }
+            }
+            else if (sIdx == 3)
+            {
+                float dotN3 = unpacked.Normals[v0].X * seg3.N_Out.X + unpacked.Normals[v0].Z * seg3.N_Out.Z;
+                if (dotN3 > 0.70f && MathF.Abs(unpacked.Normals[v0].Y) < 0.35f)
+                {
+                    s3OutVerts++;
+                    int winCols3 = ((int)MathF.Round(packedColors[v0].Y * 255f)) >> 5;
+                    Assert.Equal(1, winCols3);
+                    float expectedUvY = (unpacked.Positions[v0].Y - vis3) * uvYScale3;
+                    Assert.Equal(expectedUvY, packedUvs[v0].Y, precision: 3);
+                }
+            }
+        }
+        Assert.True(s0OutVerts > 0 && s3OutVerts > 0);
+
+        // Blast s=3 visible window aperture and verify every decomposed cell (cu, cv) lies cleanly inside grid3.GetCellRange
+        // AND GetZoneWallBayBearingIntegrity queries the exact same SegmentCellGrid
+        float apMidU = 0.5f * (apBuf[0].U0 + apBuf[0].U1);
+        float apMidY = 0.5f * (apBuf[0].Y0 + apBuf[0].Y1);
+        Vector3 hitPt = seg3.LocalToWorld(apMidU, apMidY, 0.05f);
+        session.TileSync.EnsureBuildingTileResidentForWorldPos(session.World, city, hitPt.X, hitPt.Z);
+        var fracs = new List<BuildingFractureEvent>();
+        var stamps = new List<TerrainStampEvent>();
+        var breaches = new List<WallBreachEvent>();
+        city.ApplyBlastDamage(hitPt, splashRadius: 1.8f, rawDamage: 180f, fracs, stamps, breaches, session.State.Terrain);
+
+        grid3.GetCellRange(in seg3, out short minCu3, out short maxCu3, out short minCv3, out short maxCv3);
+        int s3DecompCount = 0;
+        foreach (var kv in city.DecomposedWallCells)
+        {
+            if (kv.Key.BuildingId == bldgId && kv.Key.ZoneIndex == zoneIdx && kv.Key.SegIndex == 3)
+            {
+                s3DecompCount++;
+                Assert.InRange(kv.Key.CellU, minCu3, maxCu3);
+                Assert.InRange(kv.Key.CellV, minCv3, maxCv3);
+                Assert.True(grid3.OverlapsCell(in seg3, kv.Key.CellU, kv.Key.CellV));
+            }
+        }
+        Assert.True(s3DecompCount > 0);
+        float bearing = city.GetZoneWallBayBearingIntegrity(bldgId, zoneIdx, session.State.Terrain);
+        Assert.InRange(bearing, 0f, 1f);
+    }
+
+    [Fact]
+    public void ProceduralBayHeight150To179_ZeroAperturesAndNoMixedCells()
+    {
+        Assert.Equal(1.8f, SegmentCellGrid.MinProceduralWindowBayHeightM);
+
+        // Synthetic procedural wall bay in [1.50, 1.79]m
+        var prof = new ConstructiveWallProfile(0f, 0f, 10f, 0f, 0.25f, -0.25f, 0.40f, 0xFFFF, 0xFFFF, 4, ConstructiveStructuralFlags.None);
+        var seg = ConstructiveGeometryKernel.BuildWallBaySegment(0, in prof, 10f, 11.70f);
+        var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasWinOverride: false);
+        Assert.False(grid.IsProcWindowAligned);
+
+        ConstructiveWinOverride emptyOvr = default;
+        Span<WindowApertureSpec> ap = stackalloc WindowApertureSpec[32];
+        Assert.Equal(0, ConstructiveGeometryKernel.GetWindowAperturesForSegment(in seg, in prof, false, in emptyOvr, ap));
+        grid.GetCellRange(in seg, out short minCu, out short maxCu, out short minCv, out short maxCv);
+        for (short cv = minCv; cv <= maxCv; cv++)
+        {
+            for (short cu = minCu; cu <= maxCu; cu++)
+            {
+                Assert.False(ConstructiveGeometryKernel.TryGetWindowApertureForCell(in seg, in prof, false, in emptyOvr, in grid, cu, cv, out _));
+            }
+        }
+
+        // Real Sion BLDG 2 z=2 s=0 (spanVis ~ 1.688m): small arms do 0 damage and heavy ordnance NEVER mixes FramedWindowUnit + WallCell
+        using var session = CreateSionSession(seed: 1202);
+        var city = session.State.SionCity!;
+        var catalog = city.Catalog;
+        Assert.True(catalog.TryGetConstructiveZoneData(2, 2, out var zData));
+        ref readonly var seg0 = ref zData.Segments[0];
+        float vis0 = catalog.GetSegmentVisYBot(in seg0, session.State.Terrain);
+        Assert.InRange(seg0.YTop - vis0, 1.50f, 1.799f);
+
+        Vector3 mid0 = seg0.LocalToWorld(0.5f * (seg0.UMin + seg0.UMax), 0.5f * (vis0 + seg0.YTop), 0.05f);
+        session.TileSync.EnsureBuildingTileResidentForWorldPos(session.World, city, mid0.X, mid0.Z);
+        var fracs = new List<BuildingFractureEvent>();
+        var stamps = new List<TerrainStampEvent>();
+        var breaches = new List<WallBreachEvent>();
+
+        city.ApplyBlastDamage(mid0, splashRadius: 1.5f, rawDamage: 20f, fracs, stamps, breaches, session.State.Terrain);
+        Assert.Empty(city.DecomposedWallCells);
+
+        city.ApplyBlastDamage(mid0, splashRadius: 2.2f, rawDamage: 180f, fracs, stamps, breaches, session.State.Terrain);
+        int wallCells = 0;
+        int framedWins = 0;
+        foreach (var kv in city.DecomposedWallCells)
+        {
+            if (kv.Key.BuildingId == 2 && kv.Key.ZoneIndex == 2 && kv.Key.SegIndex == 0)
+            {
+                if (kv.Key.MemberKind == (byte)ConstructiveMemberKind.FramedWindowUnit) framedWins++;
+                else if (kv.Key.MemberKind == (byte)ConstructiveMemberKind.WallCell) wallCells++;
+            }
+        }
+        Assert.Equal(0, framedWins);
+        Assert.True(wallCells > 0);
+    }
+
+    [Fact]
+    public void Palette26CivicAndVissigenConcrete_SingleAuthorityWindowParity()
+    {
+        for (byte pal = 2; pal <= 6; pal++)
+        {
+            Assert.True(ConstructiveGeometryKernel.SupportsProceduralWindows(pal, CgaMaterialClass.Masonry));
+        }
+        Assert.True(ConstructiveGeometryKernel.SupportsProceduralWindows(26, CgaMaterialClass.Masonry));
+        Assert.False(ConstructiveGeometryKernel.SupportsProceduralWindows(7, CgaMaterialClass.Concrete));
+        Assert.False(ConstructiveGeometryKernel.SupportsProceduralWindows(8, CgaMaterialClass.Concrete));
+        Assert.False(ConstructiveGeometryKernel.SupportsProceduralWindows(9, CgaMaterialClass.Steel));
+        Assert.False(ConstructiveGeometryKernel.SupportsProceduralWindows(1, CgaMaterialClass.FortressStone));
+
+        using var session = CreateSionSession(seed: 1203);
+        var city = session.State.SionCity!;
+        var catalog = city.Catalog;
+
+        // 1. BLDG 615 (Civic pal == 26):
+        //    - z=2 has spanVis < 1.8m above uphill DEM so shader & Core both suppress procedural windows;
+        //    - z=8 has spanVis ~ 2.98m >= 1.8m so shader COLOR.g (26+32), apertures, and 20f small-arms shatter all agree!
+        Assert.True(catalog.TryResolveZoneWallPaletteId(615, 2, out byte pal615z2));
+        Assert.Equal(26, pal615z2);
+        Assert.True(catalog.TryResolveZoneWallPaletteId(615, 8, out byte pal615z8));
+        Assert.Equal(26, pal615z8);
+        var zones615 = catalog.GetZonesForBuilding(615);
+        Assert.True(catalog.SupportsZoneProceduralWindows(615, 2, in zones615[2]));
+        Assert.True(catalog.SupportsZoneProceduralWindows(615, 8, in zones615[8]));
+        Assert.True(catalog.TryGetConstructiveZoneData(615, 2, out var zd615z2));
+        Assert.True(catalog.TryGetConstructiveZoneData(615, 8, out var zd615));
+        var bm615 = catalog.Buildings[615];
+        Assert.True(catalog.TryGetTileGeometry(bm615.Tx, bm615.Tz, out var tile615) && tile615 is not null);
+        var unp615 = tile615!.GetOrBuildUnpackedRenderTile();
+        var idx615 = new int[unp615.CwBldgRelativeIndices.Length];
+        tile615.CopyFilteredRenderIndices(static _ => 0UL, idx615);
+        var uvs615 = unp615.Uvs.ToArray();
+        var col615 = unp615.ColorsRgba.ToArray();
+        ConstructiveGeometryKernel.PackTileProceduralWindowChannels(catalog, tile615, unp615, idx615, uvs615, col615);
+
+        int z615OffZ2 = unp615.BldgIdxOffsets[bm615.LocalSlot];
+        for (int z = 0; z < 2; z++) z615OffZ2 += tile615.Slices[tile615.Buildings[bm615.LocalSlot].FirstZoneSliceIndex + z].RenderIndexCount;
+        int sl615Z2Count = tile615.Slices[tile615.Buildings[bm615.LocalSlot].FirstZoneSliceIndex + 2].RenderIndexCount;
+        for (int t = 0; t + 2 < sl615Z2Count; t += 3)
+        {
+            int v0 = idx615[z615OffZ2 + t];
+            Assert.Equal(26, (int)MathF.Round(col615[v0].Y * 255f));
+        }
+
+        int z615Off = unp615.BldgIdxOffsets[bm615.LocalSlot];
+        for (int z = 0; z < 8; z++) z615Off += tile615.Slices[tile615.Buildings[bm615.LocalSlot].FirstZoneSliceIndex + z].RenderIndexCount;
+        int sl615Count = tile615.Slices[tile615.Buildings[bm615.LocalSlot].FirstZoneSliceIndex + 8].RenderIndexCount;
+        int encoded26Verts = 0;
+        for (int t = 0; t + 2 < sl615Count; t += 3)
+        {
+            sbyte sIdx = zd615.RenderTriSegIndex[t / 3];
+            if (sIdx < 0) continue;
+            int v0 = idx615[z615Off + t];
+            ref readonly var s = ref zd615.Segments[sIdx];
+            float dotN = unp615.Normals[v0].X * s.N_Out.X + unp615.Normals[v0].Z * s.N_Out.Z;
+            if (dotN > 0.70f && MathF.Abs(unp615.Normals[v0].Y) < 0.35f)
+            {
+                int gByte = (int)MathF.Round(col615[v0].Y * 255f);
+                Assert.Equal(26 + 32, gByte);
+                encoded26Verts++;
+            }
+        }
+        Assert.True(encoded26Verts > 0);
+
+        Span<WindowApertureSpec> ap615 = stackalloc WindowApertureSpec[64];
+        var topo615 = catalog.GetConstructiveTopology(615);
+        var prof615z2 = catalog.ConstructiveProfiles[zd615z2.ProfileIndices[0]];
+        float vis615z2 = catalog.GetSegmentVisYBot(in zd615z2.Segments[0], session.State.Terrain);
+        Assert.Equal(0, ConstructiveGeometryKernel.GetWindowAperturesForSegment(
+            in zd615z2.Segments[0], in prof615z2, false, default, ap615, vis615z2 - 0.75f, vis615z2, allowProceduralWindows: true));
+
+        bool ovr615 = topo615.TryGetWinOverride(8, 0, out var winOvr615);
+        float vis615 = catalog.GetSegmentVisYBot(in zd615.Segments[0], session.State.Terrain);
+        var prof615 = catalog.ConstructiveProfiles[zd615.ProfileIndices[0]];
+        int nAp615 = ConstructiveGeometryKernel.GetWindowAperturesForSegment(
+            in zd615.Segments[0], in prof615,
+            ovr615, in winOvr615, ap615, vis615 - 0.75f, vis615, allowProceduralWindows: true);
+        Assert.True(nAp615 > 0);
+
+        Vector3 hit615 = zd615.Segments[0].LocalToWorld(0.5f * (ap615[0].U0 + ap615[0].U1), 0.5f * (ap615[0].Y0 + ap615[0].Y1), 0.05f);
+        session.TileSync.EnsureBuildingTileResidentForWorldPos(session.World, city, hit615.X, hit615.Z);
+        var fracs = new List<BuildingFractureEvent>();
+        var stamps = new List<TerrainStampEvent>();
+        var breaches = new List<WallBreachEvent>();
+        city.ApplyBlastDamage(hit615, splashRadius: 1.5f, rawDamage: 20f, fracs, stamps, breaches, session.State.Terrain);
+        Assert.Contains(city.DecomposedWallCells.Keys, k => k.BuildingId == 615 && k.ZoneIndex == 8 && k.MemberKind == (byte)ConstructiveMemberKind.FramedWindowUnit);
+
+        // 2. Real Vissigen Concrete pal 7/8 zone with HasWindowOpenings == false and ProcWinCols > 0:
+        //    20f small arms must NOT shatter invisible glass!
+        ushort concBldg = 0;
+        byte concZone = 0;
+        byte concSeg = 0;
+        bool foundConc = false;
+        for (int bi = 0; bi < catalog.Buildings.Count && !foundConc; bi++)
+        {
+            var b = catalog.Buildings[bi];
+            if (b.MicroZone != CgaMicroZone.Vissigen) continue;
+            var bz = catalog.GetZonesForBuilding(b.BuildingId);
+            var bt = catalog.GetConstructiveTopology(b.BuildingId);
+            for (int zi = 0; zi < bz.Length && !foundConc; zi++)
+            {
+                ref readonly var zm = ref bz[zi];
+                if (zm.Kind != CgaZoneKind.WallBay ||
+                    zm.HasWindowOpenings ||
+                    zm.MaterialClass != CgaMaterialClass.Concrete ||
+                    !ConstructiveKitCatalog.IsZoneEnabledForLiveBreach(in b, in zm))
+                {
+                    continue;
+                }
+                if (!catalog.TryGetConstructiveZoneData(b.BuildingId, zi, out var czd)) continue;
+                for (int si = 0; si < czd.Segments.Length && !foundConc; si++)
+                {
+                    if (catalog.ConstructiveProfiles[czd.ProfileIndices[si]].ProcWinCols == 0) continue;
+                    if (bt.TryGetWinOverride((byte)zi, (byte)si, out _)) continue;
+                    if (!catalog.TryResolveZoneWallPaletteId(b.BuildingId, (byte)zi, out byte cPal) || (cPal != 7 && cPal != 8)) continue;
+                    concBldg = b.BuildingId;
+                    concZone = (byte)zi;
+                    concSeg = (byte)si;
+                    foundConc = true;
+                }
+            }
+        }
+        Assert.True(foundConc, "Expected a Vissigen Concrete pal 7/8 WallBay with ProcWinCols > 0.");
+
+        var concZones = catalog.GetZonesForBuilding(concBldg);
+        Assert.False(catalog.SupportsZoneProceduralWindows(concBldg, concZone, in concZones[concZone]));
+        Assert.True(catalog.TryGetConstructiveZoneData(concBldg, concZone, out var concZd));
+        ref readonly var cSeg = ref concZd.Segments[concSeg];
+        var cProf = catalog.ConstructiveProfiles[concZd.ProfileIndices[concSeg]];
+        float cVis = catalog.GetSegmentVisYBot(in cSeg, session.State.Terrain);
+        Assert.Equal(0, ConstructiveGeometryKernel.GetWindowAperturesForSegment(
+            in cSeg, in cProf, false, default, ap615, cVis - 0.75f, cVis, allowProceduralWindows: false));
+
+        Vector3 concHit = cSeg.LocalToWorld(0.5f * (cSeg.UMin + cSeg.UMax), 0.5f * (cVis + cSeg.YTop), 0.05f);
+        session.TileSync.EnsureBuildingTileResidentForWorldPos(session.World, city, concHit.X, concHit.Z);
+        city.ApplyBlastDamage(concHit, splashRadius: 1.5f, rawDamage: 20f, fracs, stamps, breaches, session.State.Terrain);
+        Assert.DoesNotContain(city.DecomposedWallCells.Keys, k => k.BuildingId == concBldg && k.ZoneIndex == concZone);
+
+        // Heavy ordnance >= Concrete threshold must still breach Default2m WallCells cleanly (never locked out!)
+        city.ApplyBlastDamage(concHit, splashRadius: 2.2f, rawDamage: 180f, fracs, stamps, breaches, session.State.Terrain);
+        Assert.Contains(city.DecomposedWallCells.Keys, k => k.BuildingId == concBldg && k.ZoneIndex == concZone && k.MemberKind == (byte)ConstructiveMemberKind.WallCell);
+        Assert.DoesNotContain(city.DecomposedWallCells.Keys, k => k.BuildingId == concBldg && k.ZoneIndex == concZone && k.MemberKind == (byte)ConstructiveMemberKind.FramedWindowUnit);
+    }
+
+    [Fact]
+    public void PackTileProceduralWindowChannels_ConstructiveZonesNeverPaintBackFacesCapsOrFallback()
+    {
+        var sion = SionMapLoader.Load();
+        var catalog = sion.CityCatalog!;
+
+        // Verify across tiles (7,7), (7,6), and the tile holding BLDG 1689 (multi-segment unmapped wings)
+        var b1689 = catalog.Buildings[1689];
+        var checkTiles = new HashSet<(int tx, int tz)> { (7, 7), (7, 6), (b1689.Tx, b1689.Tz) };
+
+        int checkedConstructiveZones = 0;
+        int checkedBackOrCapTris = 0;
+        int checkedUnmappedTris = 0;
+
+        foreach (var (tx, tz) in checkTiles)
+        {
+            Assert.True(catalog.TryGetTileGeometry(tx, tz, out var tile) && tile is not null);
+            var unpacked = tile!.GetOrBuildUnpackedRenderTile();
+            var indices = new int[unpacked.CwBldgRelativeIndices.Length];
+            tile.CopyFilteredRenderIndices(static _ => 0UL, indices);
+            var uvs = unpacked.Uvs.ToArray();
+            var cols = unpacked.ColorsRgba.ToArray();
+            ConstructiveGeometryKernel.PackTileProceduralWindowChannels(catalog, tile, unpacked, indices, uvs, cols);
+
+            for (int bi = 0; bi < tile.Buildings.Length; bi++)
+            {
+                ref readonly var bh = ref tile.Buildings[bi];
+                var bm = catalog.Buildings[bh.BuildingId];
+                var zones = catalog.GetZonesForBuilding(bh.BuildingId);
+                int zCursor = unpacked.BldgIdxOffsets[bi];
+
+                for (int z = 0; z < bh.ZoneCount; z++)
+                {
+                    ref readonly var sl = ref tile.Slices[bh.FirstZoneSliceIndex + z];
+                    if (z < zones.Length &&
+                        catalog.SupportsZoneProceduralWindows(bh.BuildingId, (byte)z, in zones[z]) &&
+                        catalog.TryGetConstructiveZoneData(bh.BuildingId, z, out var zData) &&
+                        zData.Segments.Length > 0)
+                    {
+                        checkedConstructiveZones++;
+                        for (int t = 0; t + 2 < sl.RenderIndexCount; t += 3)
+                        {
+                            int v0 = indices[zCursor + t];
+                            int v1 = indices[zCursor + t + 1];
+                            int v2 = indices[zCursor + t + 2];
+                            if (MathF.Abs(unpacked.Normals[v0].Y) >= 0.35f ||
+                                MathF.Abs(unpacked.Normals[v1].Y) >= 0.35f ||
+                                MathF.Abs(unpacked.Normals[v2].Y) >= 0.35f)
+                            {
+                                continue;
+                            }
+
+                            int triIdx = t / 3;
+                            sbyte sIdx = triIdx < zData.RenderTriSegIndex.Length ? zData.RenderTriSegIndex[triIdx] : (sbyte)-1;
+                            if (sIdx < 0)
+                            {
+                                checkedUnmappedTris++;
+                                Assert.Equal(0, ((int)MathF.Round(cols[v0].Y * 255f)) >> 5);
+                                Assert.Equal(0, ((int)MathF.Round(cols[v1].Y * 255f)) >> 5);
+                                Assert.Equal(0, ((int)MathF.Round(cols[v2].Y * 255f)) >> 5);
+                            }
+                            else
+                            {
+                                ref readonly var seg = ref zData.Segments[sIdx];
+                                float dotN = unpacked.Normals[v0].X * seg.N_Out.X + unpacked.Normals[v0].Z * seg.N_Out.Z;
+                                if (dotN <= 0.70f)
+                                {
+                                    checkedBackOrCapTris++;
+                                    Assert.Equal(0, ((int)MathF.Round(cols[v0].Y * 255f)) >> 5);
+                                    Assert.Equal(0, ((int)MathF.Round(cols[v1].Y * 255f)) >> 5);
+                                    Assert.Equal(0, ((int)MathF.Round(cols[v2].Y * 255f)) >> 5);
+                                }
+                            }
+                        }
+                    }
+                    zCursor += sl.RenderIndexCount;
+                }
+            }
+        }
+
+        Assert.True(checkedConstructiveZones > 50, $"Expected > 50 constructive zones checked, got {checkedConstructiveZones}");
+        Assert.True(checkedBackOrCapTris > 100, $"Expected > 100 back/side-cap triangles checked, got {checkedBackOrCapTris}");
+        Assert.True(checkedUnmappedTris > 0, $"Expected > 0 unmapped sIdx < 0 triangles checked, got {checkedUnmappedTris}");
+    }
+
+    [Fact]
+    public void ResolveZonePatchAppearance_LocalSlotPositive_NeverReadsBuildingZero_AndNoPhantomWindowsOnNullZoneData()
+    {
+        var sion = SionMapLoader.Load();
+        var catalog = sion.CityCatalog!;
+
+        static void AssertZonePatch(SionCityCatalog cat, ushort bldgId, int expectedSlot, int zoneIdx, int expectedPal)
+        {
+            var bm = cat.Buildings[bldgId];
+            Assert.Equal(expectedSlot, bm.LocalSlot);
+            Assert.True(cat.TryGetTileGeometry(bm.Tx, bm.Tz, out var tile) && tile is not null);
+            var unpacked = tile!.GetOrBuildUnpackedRenderTile();
+            ref readonly var bh = ref tile.Buildings[bm.LocalSlot];
+            Assert.Equal(bldgId, bh.BuildingId);
+
+            int srcICursor = unpacked.BldgIdxOffsets[bm.LocalSlot];
+            for (int z = 0; z < zoneIdx; z++)
+            {
+                srcICursor += tile.Slices[bh.FirstZoneSliceIndex + z].RenderIndexCount;
+            }
+            int iCnt = tile.Slices[bh.FirstZoneSliceIndex + zoneIdx].RenderIndexCount;
+            Assert.True(iCnt > 0);
+            var bZones = cat.GetZonesForBuilding(bldgId);
+            cat.ResolveZonePatchAppearance(
+                unpacked, bm.LocalSlot, in bh, zoneIdx, srcICursor, iCnt, bZones[zoneIdx].MaterialClass,
+                out int baseWallPal, out var col);
+
+            Assert.Equal(expectedPal, baseWallPal);
+            Assert.Equal(zoneIdx, (int)MathF.Round(col.X * 255f));
+            Assert.Equal(expectedPal, (int)MathF.Round(col.Y * 255f));
+            Assert.InRange(col.Z, 0.90f, 1.0f);
+            Assert.Equal(expectedSlot, (int)MathF.Round(col.W * 255f));
+        }
+
+        // BLDG 615 (LocalSlot=9, z=8, Civic pal=26) and BLDG 1767 (LocalSlot=4, z=4, pal=3)
+        AssertZonePatch(catalog, 615, expectedSlot: 9, zoneIdx: 8, expectedPal: 26);
+        AssertZonePatch(catalog, 1767, expectedSlot: 4, zoneIdx: 4, expectedPal: 3);
+
+        // Sweep every LocalSlot > 0 building on tiles containing BLDG 615 and BLDG 1767
+        var b615 = catalog.Buildings[615];
+        var b1767 = catalog.Buildings[1767];
+        var tilesToCheck = new HashSet<(int tx, int tz)> { (b615.Tx, b615.Tz), (b1767.Tx, b1767.Tz) };
+        int verifiedNonZeroSlotZones = 0;
+        foreach (var (tx, tz) in tilesToCheck)
+        {
+            Assert.True(catalog.TryGetTileGeometry(tx, tz, out var tile) && tile is not null);
+            var unpacked = tile!.GetOrBuildUnpackedRenderTile();
+            for (int b = 1; b < tile.Buildings.Length; b++)
+            {
+                ref readonly var bh = ref tile.Buildings[b];
+                var bZones = catalog.GetZonesForBuilding(bh.BuildingId);
+                int srcICursor = unpacked.BldgIdxOffsets[b];
+                for (int z = 0; z < bh.ZoneCount; z++)
+                {
+                    int iCnt = tile.Slices[bh.FirstZoneSliceIndex + z].RenderIndexCount;
+                    if (iCnt > 0 && z < bZones.Length && catalog.TryResolveZoneWallPaletteId(bh.BuildingId, (byte)z, out byte expectedPal))
+                    {
+                        catalog.ResolveZonePatchAppearance(
+                            unpacked, b, in bh, z, srcICursor, iCnt, bZones[z].MaterialClass,
+                            out int baseWallPal, out var col);
+                        Assert.Equal(expectedPal, baseWallPal);
+                        Assert.Equal(z, (int)MathF.Round(col.X * 255f));
+                        Assert.Equal(expectedPal, (int)MathF.Round(col.Y * 255f));
+                        Assert.Equal(bh.LocalSlot, (int)MathF.Round(col.W * 255f));
+                        verifiedNonZeroSlotZones++;
+                    }
+                    srcICursor += iCnt;
+                }
+            }
+        }
+        Assert.True(verifiedNonZeroSlotZones > 100, $"Expected > 100 non-zero-slot zones verified, got {verifiedNonZeroSlotZones}");
+
+        // BLDG 615 z=38 (Hotel de Ville rooftop clocktower lantern, zData == null WallBay) must receive ZERO procedural windows
+        Assert.False(catalog.TryGetConstructiveZoneData(615, 38, out _));
+        Assert.True(catalog.TryGetTileGeometry(b615.Tx, b615.Tz, out var tile615) && tile615 is not null);
+        var unp615 = tile615!.GetOrBuildUnpackedRenderTile();
+        var idx615 = new int[unp615.CwBldgRelativeIndices.Length];
+        tile615.CopyFilteredRenderIndices(static _ => 0UL, idx615);
+        var uvs615 = unp615.Uvs.ToArray();
+        var col615 = unp615.ColorsRgba.ToArray();
+        ConstructiveGeometryKernel.PackTileProceduralWindowChannels(catalog, tile615, unp615, idx615, uvs615, col615);
+
+        ref readonly var bh615 = ref tile615.Buildings[b615.LocalSlot];
+        int z38Off = unp615.BldgIdxOffsets[b615.LocalSlot];
+        for (int z = 0; z < 38; z++)
+        {
+            z38Off += tile615.Slices[bh615.FirstZoneSliceIndex + z].RenderIndexCount;
+        }
+        int z38Cnt = tile615.Slices[bh615.FirstZoneSliceIndex + 38].RenderIndexCount;
+        Assert.True(z38Cnt > 0);
+        for (int k = 0; k < z38Cnt; k++)
+        {
+            int v = idx615[z38Off + k];
+            int gByte = (int)MathF.Round(col615[v].Y * 255f);
+            int pal = gByte & 31;
+            if (pal != 11)
+            {
+                Assert.Equal(0, gByte >> 5);
+            }
+        }
+    }
+
+    [Fact]
+    public void ComputeWallBayBearingIntegrity_HillsideAndSliverSegments_DropOnVisibleBaseCourseBreach()
+    {
+        using var session = CreateSionSession(seed: 1204);
+        var city = session.State.SionCity!;
+        var catalog = city.Catalog;
+        var terrain = session.State.Terrain;
+        var fracs = new List<BuildingFractureEvent>();
+        var stamps = new List<TerrainStampEvent>();
+        var breaches = new List<WallBreachEvent>();
+
+        // 1. BLDG 935 z=11: contains aligned hillside segments where 0 < segVisYBot - seg.YBot < 0.02m (sub-2cm sliver at minCv = -1).
+        Assert.True(catalog.TryGetConstructiveZoneData(935, 11, out var zd935));
+        var zones935 = catalog.GetZonesForBuilding(935);
+        bool allow935 = catalog.SupportsZoneProceduralWindows(935, 11, in zones935[11]);
+        var topo935 = catalog.GetConstructiveTopology(935);
+        int sliverSegCount = 0;
+        int firstSliverSeg = -1;
+        for (int si = 0; si < zd935.Segments.Length; si++)
+        {
+            ref readonly var seg = ref zd935.Segments[si];
+            float vis = catalog.GetSegmentVisYBot(in seg, terrain);
+            float sliver = vis - seg.YBot;
+            if (sliver > 0f && sliver < 0.02f)
+            {
+                var prof = catalog.ConstructiveProfiles[zd935.ProfileIndices[si]];
+                bool hasOvr = topo935.TryGetWinOverride(11, (byte)si, out _);
+                var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasOvr, vis, allow935);
+                grid.GetCellRange(in seg, out _, out _, out short minCv, out _);
+                if (grid.IsProcWindowAligned && minCv < 0)
+                {
+                    sliverSegCount++;
+                    if (firstSliverSeg < 0) firstSliverSeg = si;
+                }
+            }
+        }
+        Assert.True(sliverSegCount > 0, "Expected BLDG 935 z=11 to have at least one aligned sub-2cm hillside sliver segment.");
+        Assert.Equal(1f, city.GetZoneWallBayBearingIntegrity(935, 11, terrain), precision: 4);
+
+        ref readonly var slSeg = ref zd935.Segments[firstSliverSeg];
+        float slVis = catalog.GetSegmentVisYBot(in slSeg, terrain);
+        var slProf = catalog.ConstructiveProfiles[zd935.ProfileIndices[firstSliverSeg]];
+        var slGrid = SegmentCellGrid.ForSegment(in slSeg, in slProf, topo935.TryGetWinOverride(11, (byte)firstSliverSeg, out _), slVis, allow935);
+        slGrid.GetCellBoundsY(in slSeg, 0, out float slY0, out float slY1);
+        Vector3 hit935 = slSeg.LocalToWorld(0.5f * (slSeg.UMin + slSeg.UMax), 0.5f * (slY0 + slY1), 0.05f);
+        session.TileSync.EnsureBuildingTileResidentForWorldPos(session.World, city, hit935.X, hit935.Z);
+        city.ApplyBlastDamage(hit935, splashRadius: 3.5f, rawDamage: 180f, fracs, stamps, breaches, terrain);
+        int decomp935 = city.DecomposedWallCells.Keys.Count(k => k.BuildingId == 935 && k.ZoneIndex == 11);
+        bool col935 = (city.GetCollapsedMask(935) & (1UL << 11)) != 0UL;
+        float bearing935After = city.GetZoneWallBayBearingIntegrity(935, 11, terrain);
+        Assert.True(decomp935 > 0, $"Expected BLDG 935 z=11 decomposed cells > 0 (col={col935}, maxHp={zones935[11].MaxHp}, mat={zones935[11].MaterialClass}, seg={firstSliverSeg}, allow={allow935}, procCols={slProf.ProcWinCols}, cellH={slGrid.CellH:F2}).");
+        Assert.True(bearing935After < 0.99f, $"Expected BLDG 935 z=11 bearing to drop after breaching visible cv=0 course, got {bearing935After:F3} (decomp={decomp935}, col={col935})");
+
+        // 2. BLDG 2 z=2: hillside segments with segVisYBot > seg.YBot (previously stuck at 1.000 due to minCv = -1).
+        Assert.True(catalog.TryGetConstructiveZoneData(2, 2, out var zd2));
+        Assert.Equal(1f, city.GetZoneWallBayBearingIntegrity(2, 2, terrain), precision: 4);
+        var zones2 = catalog.GetZonesForBuilding(2);
+        bool allow2 = catalog.SupportsZoneProceduralWindows(2, 2, in zones2[2]);
+        var topo2 = catalog.GetConstructiveTopology(2);
+
+        // Apply targeted visible-base-course blasts without insta-collapsing via zone HP, proving bearing drops from real cell breach
+        for (int si = 0; si < zd2.Segments.Length; si++)
+        {
+            ref readonly var seg = ref zd2.Segments[si];
+            float vis = catalog.GetSegmentVisYBot(in seg, terrain);
+            var prof = catalog.ConstructiveProfiles[zd2.ProfileIndices[si]];
+            bool hasOvr = topo2.TryGetWinOverride(2, (byte)si, out _);
+            var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasOvr, vis, allow2);
+            float hitY = MathF.Min(seg.YTop - 0.25f, vis + 0.5f * MathF.Min(grid.CellH, seg.YTop - vis));
+            Vector3 hit2 = seg.LocalToWorld(0.5f * (seg.UMin + seg.UMax), MathF.Max(seg.YBot + 0.25f, hitY), 0.05f);
+            session.TileSync.EnsureBuildingTileResidentForWorldPos(session.World, city, hit2.X, hit2.Z);
+            city.ApplyBlastDamage(hit2, splashRadius: 4.5f, rawDamage: 220f, fracs, stamps, breaches, terrain);
+        }
+
+        int decomp2 = city.DecomposedWallCells.Keys.Count(k => k.BuildingId == 2 && k.ZoneIndex == 2);
+        bool col2 = (city.GetCollapsedMask(2) & (1UL << 2)) != 0UL;
+        float bearing2After = city.GetZoneWallBayBearingIntegrity(2, 2, terrain);
+        Assert.True(decomp2 > 0, $"Expected BLDG 2 z=2 to have decomposed cells (col={col2}, bearing={bearing2After:F3}).");
+        Assert.True(bearing2After < 0.5f, $"Expected BLDG 2 z=2 bearing < 0.50 after visible-course blasts, got {bearing2After:F3} (decomp={decomp2}, col={col2}, maxHp={zones2[2].MaxHp})");
     }
 }

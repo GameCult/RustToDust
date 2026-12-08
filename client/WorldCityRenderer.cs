@@ -828,156 +828,10 @@ public partial class WorldCityRenderer : Node3D
         var norms = MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(unpacked.Normals).ToArray();
         var uvs = MemoryMarshal.Cast<System.Numerics.Vector2, Vector2>(unpacked.Uvs).ToArray();
         var colors = MemoryMarshal.Cast<System.Numerics.Vector4, Color>(unpacked.ColorsRgba).ToArray();
-
-        // Pack per-quad (du, dv) normalization & window column counts into COLOR.g (bits 5..7)
-        // so both PAL_WINDOW_DARK_GLASS=11 and solid urban WallBays render crisp 4-sided recessed windows without corner clipping.
-        var triDu = new float[vertCount];
-        var triDv = new float[vertCount];
-        var segUvAssigned = new bool[vertCount];
-        for (int bi = 0; bi < tile.Buildings.Length; bi++)
-        {
-            ref readonly var bh = ref tile.Buildings[bi];
-            var bm = catalog.Buildings[bh.BuildingId];
-            var zones = catalog.GetZonesForBuilding(bh.BuildingId);
-            bool urbanWindowBldg =
-                bm.MicroZone != CgaMicroZone.Fortress &&
-                bm.MicroZone != CgaMicroZone.Clavau &&
-                bm.MicroZone != CgaMicroZone.Ronquoz &&
-                bm.ArchStyle != CgaArchStyle.Industrial &&
-                bm.ArchStyle != CgaArchStyle.Fortress;
-
-            int zoneTriCursor = unpacked.BldgIdxOffsets[bi];
-            for (int z = 0; z < bh.ZoneCount; z++)
-            {
-                ref readonly var sl = ref tile.Slices[bh.FirstZoneSliceIndex + z];
-                bool checkSolidBay = urbanWindowBldg &&
-                    z < zones.Length &&
-                    zones[z].Kind == CgaZoneKind.WallBay &&
-                    !zones[z].HasWindowOpenings &&
-                    zones[z].MaterialClass != CgaMaterialClass.Concrete &&
-                    zones[z].MaterialClass != CgaMaterialClass.Steel &&
-                    zones[z].MaterialClass != CgaMaterialClass.FortressStone;
-                SionCityCatalog.FortressWallZoneData? zData = null;
-                if (checkSolidBay && catalog.TryGetConstructiveZoneData(bh.BuildingId, z, out var zd) && zd.Segments.Length > 0)
-                {
-                    zData = zd;
-                }
-
-                for (int t = 0; t + 2 < sl.RenderIndexCount; t += 3)
-                {
-                    int v0 = baseIndices[zoneTriCursor + t];
-                    int v1 = baseIndices[zoneTriCursor + t + 1];
-                    int v2 = baseIndices[zoneTriCursor + t + 2];
-                    if (MathF.Abs(norms[v0].Y) >= 0.35f ||
-                        MathF.Abs(norms[v1].Y) >= 0.35f ||
-                        MathF.Abs(norms[v2].Y) >= 0.35f)
-                    {
-                        continue;
-                    }
-
-                    int p0 = (int)MathF.Round(colors[v0].G * 255f) & 31;
-                    int p1 = (int)MathF.Round(colors[v1].G * 255f) & 31;
-                    int p2 = (int)MathF.Round(colors[v2].G * 255f) & 31;
-                    if (p0 == 11 && p1 == 11 && p2 == 11)
-                    {
-                        float du = MathF.Max(uvs[v0].X, MathF.Max(uvs[v1].X, uvs[v2].X));
-                        float dv = MathF.Max(uvs[v0].Y, MathF.Max(uvs[v1].Y, uvs[v2].Y));
-                        if (du >= 0.35f && dv >= 0.45f)
-                        {
-                            triDu[v0] = MathF.Max(triDu[v0], du);
-                            triDu[v1] = MathF.Max(triDu[v1], du);
-                            triDu[v2] = MathF.Max(triDu[v2], du);
-                            triDv[v0] = MathF.Max(triDv[v0], dv);
-                            triDv[v1] = MathF.Max(triDv[v1], dv);
-                            triDv[v2] = MathF.Max(triDv[v2], dv);
-                        }
-                    }
-                    else if (checkSolidBay && p0 >= 2 && p0 <= 6 && p1 == p0 && p2 == p0)
-                    {
-                        int triIdx = t / 3;
-                        if (zData is not null && triIdx < zData.RenderTriSegIndex.Length)
-                        {
-                            sbyte sIdx = zData.RenderTriSegIndex[triIdx];
-                            if (sIdx >= 0 && sIdx < zData.Segments.Length)
-                            {
-                                ref readonly var seg = ref zData.Segments[sIdx];
-                                var prof = catalog.ConstructiveProfiles[zData.ProfileIndices[sIdx]];
-                                float spanU = seg.UMax - seg.UMin;
-                                float spanY = seg.YTop - seg.YBot;
-                                if (prof.ProcWinCols > 0 && spanU >= 1.6f && spanY >= 1.8f)
-                                {
-                                    float dotN = norms[v0].X * seg.N_Out.X + norms[v0].Z * seg.N_Out.Z;
-                                    if (dotN > 0.70f)
-                                    {
-                                        int nStories = SegmentCellGrid.ComputeProceduralStoryCount(spanY);
-                                        float uvYScale = (nStories * SegmentCellGrid.ProceduralStoryHeightM) / spanY;
-                                        float encodedG = (p0 + 32 * prof.ProcWinCols) / 255f;
-                                        for (int k = 0; k < 3; k++)
-                                        {
-                                            int vk = k == 0 ? v0 : (k == 1 ? v1 : v2);
-                                            var p = positions[vk];
-                                            float lu = p.X * seg.T_U.X + p.Z * seg.T_U.Z;
-                                            uvs[vk] = new Vector2(
-                                                Math.Clamp((lu - seg.UMin) / spanU, 0f, 1f),
-                                                MathF.Max(0f, p.Y - seg.YBot) * uvYScale);
-                                            colors[vk].G = encodedG;
-                                            segUvAssigned[vk] = true;
-                                        }
-                                        continue;
-                                    }
-                                }
-                            }
-                        }
-
-                        float du = MathF.Max(uvs[v0].X, MathF.Max(uvs[v1].X, uvs[v2].X));
-                        float dv = MathF.Max(uvs[v0].Y, MathF.Max(uvs[v1].Y, uvs[v2].Y));
-                        if (du >= 1.6f && dv >= 1.8f)
-                        {
-                            triDu[v0] = MathF.Max(triDu[v0], du);
-                            triDu[v1] = MathF.Max(triDu[v1], du);
-                            triDu[v2] = MathF.Max(triDu[v2], du);
-                            triDv[v0] = MathF.Max(triDv[v0], dv);
-                            triDv[v1] = MathF.Max(triDv[v1], dv);
-                            triDv[v2] = MathF.Max(triDv[v2], dv);
-                        }
-                    }
-                }
-                zoneTriCursor += sl.RenderIndexCount;
-            }
-        }
-
-        for (int v = 0; v < vertCount; v++)
-        {
-            if (segUvAssigned[v])
-            {
-                continue;
-            }
-            float du = triDu[v];
-            if (du <= 0f)
-            {
-                continue;
-            }
-            int pal = (int)MathF.Round(colors[v].G * 255f) & 31;
-            if (pal == 11 && triDv[v] >= 0.45f)
-            {
-                int nCols = Math.Clamp((int)MathF.Round(du / 1.15f), 1, 7);
-                uvs[v] = new Vector2(Math.Clamp(uvs[v].X / du, 0f, 1f), Math.Clamp(uvs[v].Y / triDv[v], 0f, 1f));
-                colors[v].G = (pal + 32 * nCols) / 255f;
-            }
-            else if (pal >= 2 && pal <= 6)
-            {
-                int nCols = Math.Clamp((int)MathF.Round(du / 2.5f), 1, 7);
-                float dv = triDv[v];
-                float uvY = uvs[v].Y;
-                if (dv >= 1.8f)
-                {
-                    int nStories = SegmentCellGrid.ComputeProceduralStoryCount(dv);
-                    uvY = MathF.Max(0f, uvs[v].Y / dv) * (nStories * SegmentCellGrid.ProceduralStoryHeightM);
-                }
-                uvs[v] = new Vector2(Math.Clamp(uvs[v].X / du, 0f, 1f), uvY);
-                colors[v].G = (pal + 32 * nCols) / 255f;
-            }
-        }
+        ConstructiveGeometryKernel.PackTileProceduralWindowChannels(
+            catalog, tile, unpacked, baseIndices,
+            MemoryMarshal.Cast<Vector2, System.Numerics.Vector2>(uvs),
+            MemoryMarshal.Cast<Color, System.Numerics.Vector4>(colors));
 
         _reusableSurfaceArrays[(int)Mesh.ArrayType.Vertex] = positions;
         _reusableSurfaceArrays[(int)Mesh.ArrayType.Normal] = norms;
@@ -1148,46 +1002,22 @@ public partial class WorldCityRenderer : Node3D
                                         }
                                     }
 
-                                    // Representative primary wall palette color across all CgaMaterialClasses city-wide
+                                    // Single-authority wall palette & AO resolution (properly offset by BldgVertOffsets[b])
                                     CgaMaterialClass zoneMat = z < bldgZones.Length ? bldgZones[z].MaterialClass : CgaMaterialClass.Masonry;
-                                    int defaultPal = zoneMat switch
-                                    {
-                                        CgaMaterialClass.FortressStone => 1,
-                                        CgaMaterialClass.Concrete => 8,
-                                        CgaMaterialClass.Steel => 9,
-                                        CgaMaterialClass.TimberOrGlass => 14,
-                                        _ => 3,
-                                    };
-                                    Color zoneColor = new Color(z / 255f, defaultPal / 255f, 1f, bh.LocalSlot / 255f);
-                                    int baseWallPal = defaultPal;
-                                    bool pickedWallColor = false;
-                                    for (int k = 0; k < iCnt; k++)
-                                    {
-                                        int vi = unpacked.CwBldgRelativeIndices[srcICursor + k];
-                                        var vc = unpacked.ColorsRgba[vi];
-                                        int rawG = (int)MathF.Round(vc.Y * 255f);
-                                        int pal = rawG & 31;
-                                        if (pal == 0 || pal == 1 || (pal >= 2 && pal <= 10) ||
-                                            (pal >= 12 && pal <= 14) || pal == 18 || pal == 19 ||
-                                            pal == 20 || pal == 23 || pal == 24 || pal == 25 || pal == 26)
-                                        {
-                                            baseWallPal = pal;
-                                            zoneColor = new Color(vc.X, pal / 255f, MathF.Max(vc.Z, 0.90f), vc.W);
-                                            pickedWallColor = true;
-                                            break;
-                                        }
-                                    }
-                                    if (!pickedWallColor && iCnt > 0)
-                                    {
-                                        var vc0 = unpacked.ColorsRgba[unpacked.CwBldgRelativeIndices[srcICursor]];
-                                        int pal0 = (int)MathF.Round(vc0.Y * 255f) & 31;
-                                        if (pal0 != 11 && pal0 != 15 && pal0 != 16 && pal0 != 17 && pal0 != 21 && pal0 != 28)
-                                        {
-                                            baseWallPal = pal0;
-                                        }
-                                        zoneColor = new Color(vc0.X, baseWallPal / 255f, MathF.Max(vc0.Z, 0.90f), vc0.W);
-                                    }
+                                    catalog.ResolveZonePatchAppearance(
+                                        unpacked,
+                                        b,
+                                        in bh,
+                                        z,
+                                        srcICursor,
+                                        iCnt,
+                                        zoneMat,
+                                        out int baseWallPal,
+                                        out var zoneColorRgba);
+                                    Color zoneColor = new Color(zoneColorRgba.X, zoneColorRgba.Y, zoneColorRgba.Z, zoneColorRgba.W);
                                     bool hasGeoWinOpenings = z < bldgZones.Length && bldgZones[z].HasWindowOpenings;
+                                    bool allowProcWinZone = z < bldgZones.Length &&
+                                        catalog.SupportsZoneProceduralWindows(bh.BuildingId, (byte)z, in bldgZones[z]);
 
                                     EmitIntactSegmentPatchQuads(
                                         catalog,
@@ -1199,7 +1029,9 @@ public partial class WorldCityRenderer : Node3D
                                         segHasDecomp,
                                         zoneColor,
                                         baseWallPal,
+                                        zoneMat,
                                         hasGeoWinOpenings,
+                                        allowProcWinZone,
                                         patchPos!,
                                         patchNorm!,
                                         patchUv!,
@@ -1308,7 +1140,9 @@ public partial class WorldCityRenderer : Node3D
         ReadOnlySpan<bool> segHasDecomp,
         Color zoneColor,
         int baseWallPal,
+        CgaMaterialClass zoneMat,
         bool hasGeoWinOpenings,
+        bool allowProcWinZone,
         List<Vector3> outPos,
         List<Vector3> outNorm,
         List<Vector2> outUv,
@@ -1332,17 +1166,25 @@ public partial class WorldCityRenderer : Node3D
             ref readonly var seg = ref segments[si];
             var prof = catalog.ConstructiveProfiles[zoneData.ProfileIndices[si]];
             bool hasWinOvr = topo.TryGetWinOverride(zoneIndex, (byte)si, out _);
-            var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr);
+            float segVisYBot = catalog.GetSegmentVisYBot(in seg);
+            var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr, segVisYBot, allowProcWinZone);
             grid.GetCellRange(in seg, out short uMinCell, out short uMaxCell, out short vMinCell, out short vMaxCell);
 
-            bool emitProcWinOuter = !hasGeoWinOpenings && prof.ProcWinCols > 0 && baseWallPal >= 2 && baseWallPal <= 6;
+            float segSpanU = seg.UMax - seg.UMin;
+            float segSpanY = seg.YTop - segVisYBot;
+            bool emitProcWinOuter = allowProcWinZone &&
+                !hasGeoWinOpenings &&
+                prof.ProcWinCols > 0 &&
+                segSpanU >= 1.6f &&
+                segSpanY >= SegmentCellGrid.MinProceduralWindowBayHeightM &&
+                ConstructiveGeometryKernel.SupportsProceduralWindows((byte)baseWallPal, zoneMat);
             Color outerFaceColor = emitProcWinOuter
-                ? new Color(zoneColor.R, (baseWallPal + 32 * prof.ProcWinCols) / 255f, MathF.Max(zoneColor.B, 0.90f), zoneColor.A)
+                ? new Color(zoneColor.R, (baseWallPal + 32) / 255f, MathF.Max(zoneColor.B, 0.90f), zoneColor.A)
                 : zoneColor;
-            float segSpanU = MathF.Max(0.1f, seg.UMax - seg.UMin);
-            float segSpanY = MathF.Max(0.1f, seg.YTop - seg.YBot);
-            int segStories = SegmentCellGrid.ComputeProceduralStoryCount(segSpanY);
-            float segUvYScale = (segStories * SegmentCellGrid.ProceduralStoryHeightM) / segSpanY;
+            segSpanU = MathF.Max(0.1f, segSpanU);
+            float segSpanYClamped = MathF.Max(0.1f, segSpanY);
+            int segStories = SegmentCellGrid.ComputeProceduralStoryCount(segSpanYClamped);
+            float segUvYScale = (segStories * SegmentCellGrid.ProceduralStoryHeightM) / segSpanYClamped;
 
             bool peerMinDecomp = zoneData.AreAllQuoinPeersDecomposedMin(si, destruction, buildingId, zoneIndex);
             bool peerMaxDecomp = zoneData.AreAllQuoinPeersDecomposedMax(si, destruction, buildingId, zoneIndex);
@@ -1504,10 +1346,10 @@ public partial class WorldCityRenderer : Node3D
                             bool isInner = MathF.Abs(a.Y - negThick) < 1e-4f && MathF.Abs(b.Y - negThick) < 1e-4f;
                             if (isOuter && emitProcWinOuter)
                             {
-                                float uNorm0 = Math.Clamp((b.X - seg.UMin) / segSpanU, 0f, 1f);
-                                float uNorm1 = Math.Clamp((a.X - seg.UMin) / segSpanU, 0f, 1f);
-                                float vLoc0 = MathF.Max(0f, y0 - seg.YBot) * segUvYScale;
-                                float vLoc1 = MathF.Max(0f, y1 - seg.YBot) * segUvYScale;
+                                float uNorm0 = Math.Clamp((b.X - seg.UMin) / segSpanU, 0f, 1f) * prof.ProcWinCols;
+                                float uNorm1 = Math.Clamp((a.X - seg.UMin) / segSpanU, 0f, 1f) * prof.ProcWinCols;
+                                float vLoc0 = (y0 - segVisYBot) * segUvYScale;
+                                float vLoc1 = (y1 - segVisYBot) * segUvYScale;
                                 AddPatchQuadRawUv(vB0, vA0, vA1, vB1, nOut, outerFaceColor, uNorm0, uNorm1, vLoc0, vLoc1, outPos, outNorm, outUv, outCol, outIdx);
                                 continue;
                             }
@@ -1906,20 +1748,14 @@ public partial class WorldCityRenderer : Node3D
         var uv = new List<Vector2>(2048);
         var col = new List<Color>(2048);
         var idx = new List<int>(4096);
-        Span<WindowApertureSpec> apertures = stackalloc WindowApertureSpec[64];
+        var apertures = new WindowApertureSpec[256];
 
         for (int bi = 0; bi < tile.Buildings.Length; bi++)
         {
             ref readonly var bh = ref tile.Buildings[bi];
             ushort buildingId = bh.BuildingId;
             var bm = catalog.Buildings[buildingId];
-            bool urbanArticulatedBldg =
-                bm.MicroZone != CgaMicroZone.Fortress &&
-                bm.MicroZone != CgaMicroZone.Clavau &&
-                bm.MicroZone != CgaMicroZone.Ronquoz &&
-                bm.ArchStyle != CgaArchStyle.Industrial &&
-                bm.ArchStyle != CgaArchStyle.Fortress;
-            if (!urbanArticulatedBldg)
+            if (!ConstructiveGeometryKernel.SupportsProceduralWindowsBuilding(bm.MicroZone, bm.ArchStyle))
             {
                 continue;
             }
@@ -1937,11 +1773,7 @@ public partial class WorldCityRenderer : Node3D
                     continue;
                 }
                 ref readonly var zm = ref zones[z];
-                if (zm.Kind != CgaZoneKind.WallBay ||
-                    zm.HasWindowOpenings ||
-                    zm.MaterialClass == CgaMaterialClass.Concrete ||
-                    zm.MaterialClass == CgaMaterialClass.Steel ||
-                    zm.MaterialClass == CgaMaterialClass.FortressStone)
+                if (!catalog.SupportsZoneProceduralWindows(buildingId, (byte)z, in zm))
                 {
                     continue;
                 }
@@ -1962,9 +1794,10 @@ public partial class WorldCityRenderer : Node3D
                 for (int si = 0; si < zData.Segments.Length; si++)
                 {
                     WallBaySegment seg = zData.Segments[si];
+                    float segVisYBot = catalog.GetSegmentVisYBot(in seg);
                     float spanU = seg.UMax - seg.UMin;
-                    float spanY = seg.YTop - seg.YBot;
-                    if (spanU < 1.6f || spanY < 1.8f)
+                    float spanY = seg.YTop - segVisYBot;
+                    if (spanU < 1.6f || spanY < SegmentCellGrid.MinProceduralWindowBayHeightM)
                     {
                         continue;
                     }
@@ -1977,11 +1810,8 @@ public partial class WorldCityRenderer : Node3D
                     }
 
                     bool segDecomp = zoneDecomp && destruction!.HasSegmentDecomposedCells(buildingId, (byte)z, (byte)si);
-                    var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr);
-
-                    float midU = 0.5f * (seg.UMin + seg.UMax);
-                    var midWorld = seg.LocalToWorld(midU, seg.YBot, 0f);
-                    float bldgTerrainY = SampleSionBaseDemY(sionMap, midWorld.X, midWorld.Z, seg.YBot);
+                    var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr, segVisYBot, allowProceduralWindows: true);
+                    float bldgTerrainY = segVisYBot - 0.75f;
 
                     bool IsSpanIntact(float u0, float u1, float y0, float y1)
                     {
@@ -2018,7 +1848,7 @@ public partial class WorldCityRenderer : Node3D
 
                     // 1. Projecting Window Trim (Sills, Lintels, Jamb Reveals, optional Ultra Mullions/Transoms)
                     int nWin = ConstructiveGeometryKernel.GetWindowAperturesForSegment(
-                        in seg, in prof, hasWinOvr, in winOvr, apertures, bldgTerrainY);
+                        in seg, in prof, hasWinOvr, in winOvr, apertures, bldgTerrainY, segVisYBot, allowProceduralWindows: true);
                     for (int wi = 0; wi < nWin; wi++)
                     {
                         ref readonly var ap = ref apertures[wi];
@@ -2111,7 +1941,7 @@ public partial class WorldCityRenderer : Node3D
                         float effStoryH = spanY / nStories;
                         for (int sv = 1; sv < nStories; sv++)
                         {
-                            float sy0 = seg.YBot + sv * effStoryH;
+                            float sy0 = segVisYBot + sv * effStoryH;
                             float sy1 = sy0 + 0.12f;
                             if (sy0 > bldgTerrainY + 1.25f && sy1 < seg.YTop - 0.25f)
                             {
@@ -2180,34 +2010,6 @@ public partial class WorldCityRenderer : Node3D
         {
             entry.ArticulationInstance.Visible = false;
         }
-    }
-
-    private static float SampleSionBaseDemY(SionMapData sionMap, float wx, float wz, float fallbackY)
-    {
-        var dem = sionMap.BaseDem;
-        int res = sionMap.Metadata.GridRes;
-        float size = sionMap.Metadata.SizeMeters;
-        if (dem is null || dem.Length < res * res || res <= 1 || size <= 1f)
-        {
-            return fallbackY;
-        }
-        float half = size * 0.5f;
-        float step = size / (res - 1);
-        float fx = Math.Clamp((wx + half) / step, 0f, res - 1.0001f);
-        float fz = Math.Clamp((wz + half) / step, 0f, res - 1.0001f);
-        int x0 = (int)MathF.Floor(fx);
-        int z0 = (int)MathF.Floor(fz);
-        int x1 = Math.Min(x0 + 1, res - 1);
-        int z1 = Math.Min(z0 + 1, res - 1);
-        float tx = fx - x0;
-        float tz = fz - z0;
-        float minY = sionMap.BaseDemMinY;
-        float scale = sionMap.BaseDemScale;
-        float h00 = minY + dem[z0 * res + x0] * scale;
-        float h10 = minY + dem[z0 * res + x1] * scale;
-        float h01 = minY + dem[z1 * res + x0] * scale;
-        float h11 = minY + dem[z1 * res + x1] * scale;
-        return (h00 * (1f - tx) + h10 * tx) * (1f - tz) + (h01 * (1f - tx) + h11 * tx) * tz;
     }
 
     private static bool IsCellDecomposed(

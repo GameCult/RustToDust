@@ -130,7 +130,8 @@ CONSTRUCTIVE_FLAG_HAS_CUSTOM_WIN = 0x04
 CONSTRUCTIVE_FLAG_ARCH_ARCADE = 0x08
 CORNER_VERTEX_UNMAPPED_INTACT = 0xFFFE
 CORNER_VERTEX_OPEN = 0xFFFF
-MAX_TOTAL_ASSETS_BYTES = 96 * 1024 * 1024
+MAX_TOTAL_ASSETS_BYTES = 106 * 1024 * 1024
+MAX_RCGA_AND_LOD2_BYTES = 24 * 1024 * 1024
 
 
 def compute_procedural_window_cols(
@@ -141,24 +142,38 @@ def compute_procedural_window_cols(
     mat_class: int,
     wall_pal: int,
     has_geom_windows: bool,
+    total_wall_h: float = -1.0,
 ) -> int:
     """
-    Deterministic procedural window column count matching WorldCityRenderer.cs (v_win_cols)
-    and ConstructiveBuildingGrammar.ComputeProceduralWindowCols byte-for-byte.
+    Deterministic uncapped (1..255) procedural window column count matching
+    ConstructiveBuildingGrammar.ComputeProceduralWindowCols byte-for-byte.
     """
     if has_geom_windows:
         return 0
-    if micro_zone in (MICRO_FORTRESS, MICRO_CLAVAU, MICRO_RONQUOZ):
+    if micro_zone in (MICRO_FORTRESS, MICRO_RONQUOZ):
         return 0
     if arch_style in (ARCH_INDUSTRIAL, ARCH_FORTRESS):
         return 0
-    if mat_class in (MAT_CLASS_CONCRETE, MAT_CLASS_STEEL, MAT_CLASS_FORTRESS_STONE):
+    if mat_class in (MAT_CLASS_STEEL, MAT_CLASS_FORTRESS_STONE):
         return 0
-    if not (PAL_CREPIS_OCHRE <= wall_pal <= PAL_CREPIS_SAND):
+    if mat_class == MAT_CLASS_CONCRETE:
+        eff_wall_h = bay_h if total_wall_h < 0.0 else total_wall_h
+        if (
+            micro_zone != MICRO_VISSIGEN
+            or eff_wall_h < 8.5
+            or bay_len < 4.0
+            or bay_h < 1.8
+            or wall_pal not in (PAL_CONCRETE_AGGREGATE, PAL_CONCRETE_SLAB)
+        ):
+            return 0
+        return max(1, min(255, int(round(bay_len / 2.5))))
+    if not (PAL_CREPIS_OCHRE <= wall_pal <= PAL_CREPIS_SAND or wall_pal == PAL_SANDSTONE_CIVIC):
+        return 0
+    if micro_zone == MICRO_CLAVAU and bay_len < 2.0:
         return 0
     if bay_len < 1.6 or bay_h < 1.8:
         return 0
-    return max(1, min(7, int(round(bay_len / 2.5))))
+    return max(1, min(255, int(round(bay_len / 2.5))))
 
 # Canonical swisstopo UUIDs for Cut 13e-1 hero landmarks
 UUID_TOURBILLON_KEEP = "{97710136-F35E-4E6E-A11C-51DAF8C71EA5}"
@@ -1247,6 +1262,7 @@ def _extract_segments_from_2d_polys(
     mat_class: int,
     wall_pal: int,
     is_multi_edge: bool = True,
+    total_wall_h: float = -1.0,
 ) -> list[ConstructiveSegmentRecord]:
     """
     Extract exact float64 planar wall segments directly from extruded 2D wall polygons
@@ -1400,7 +1416,8 @@ def _extract_segments_from_2d_polys(
 
         span_u = float(ga["u_max"] - ga["u_min"])
         proc_cols = compute_procedural_window_cols(
-            span_u, h, micro_zone, arch_style, mat_class, wall_pal, has_geom_windows=False
+            span_u, h, micro_zone, arch_style, mat_class, wall_pal, has_geom_windows=False,
+            total_wall_h=total_wall_h,
         )
         out_records.append(ConstructiveSegmentRecord(
             zone_index=-1,
@@ -1493,6 +1510,7 @@ def _compute_slab_quad_bay_masks(
     slab_zone: CgaZoneMesh,
     tier_bay_indices: list[int],
     zones: list[CgaZoneMesh],
+    pad: float = 0.55,
 ) -> tuple[int, int, int, int]:
     """
     Compute per-quadrant (NW, NE, SE, SW) supporting WallBay zone bitmasks for a FloorSlab
@@ -1504,7 +1522,6 @@ def _compute_slab_quad_bay_masks(
     bmax = slab_zone.bounds_max
     cx = 0.5 * (float(bmin[0]) + float(bmax[0]))
     cz = 0.5 * (float(bmin[2]) + float(bmax[2]))
-    pad = 0.45
     quad_boxes = [
         (float(bmin[0]) - pad, float(bmin[2]) - pad, cx + pad, cz + pad),  # 0: NW
         (cx - pad, float(bmin[2]) - pad, float(bmax[0]) + pad, cz + pad),  # 1: NE
@@ -3324,6 +3341,8 @@ def build_cga_building(
     else:
         eave_y = raw_max_y
 
+    is_hero_preserve = bool(hero_bands) or (micro_zone == MICRO_FORTRESS) or is_mauer
+
     is_stade_stand = (u_up in UUID_STADE_STANDS)
     # Handle underground / ultra-low structures cleanly
     if is_stade_stand:
@@ -3336,8 +3355,20 @@ def build_cga_building(
     elif objektart == "Unterirdisches Gebaeude" or (raw_max_y - raw_min_y < 1.3 and not w_rtd):
         plinth_top_y = max(raw_max_y, terrain_min_y + 0.8, plinth_bot_y + 2.0)
         eave_y = plinth_top_y
-    else:
+    elif is_hero_preserve:
         plinth_top_y = min(eave_y - 1.4, max(raw_min_y + 0.55, min(terrain_max_y + 0.35, raw_min_y + 2.4)))
+        if plinth_top_y <= plinth_bot_y + 1.0:
+            plinth_top_y = plinth_bot_y + 1.5
+        if eave_y < plinth_top_y + 1.2 and w_rtd:
+            eave_y = plinth_top_y + 2.4
+    else:
+        eave_margin = 1.8 if w_rtd else 1.4
+        uphill_plinth = min(terrain_max_y + 0.80, raw_min_y + 3.20)
+        if (eave_y - raw_min_y) >= 5.0:
+            max_plinth_top = eave_y - max(eave_margin, (eave_y - (raw_min_y + 0.80)) * 0.65)
+        else:
+            max_plinth_top = eave_y - eave_margin
+        plinth_top_y = min(max_plinth_top, max(raw_min_y + 0.80, uphill_plinth))
         if micro_zone == MICRO_CLAVAU and eave_y < terrain_max_y + 1.1:
             old_eave = eave_y
             plinth_top_y = max(plinth_top_y, terrain_max_y + 0.25)
@@ -3427,7 +3458,9 @@ def build_cga_building(
 
     wall_h = max(0.0, eave_y - plinth_top_y)
     # Only explicit open canopies / sheds without enclosing walls skip WallBays
-    is_canopy_only = objektart in ("Offenes Gebaeude", "Flugdach") and not (bool(w_rtd) and wall_h >= 2.5)
+    is_canopy_only = objektart in ("Offenes Gebaeude", "Flugdach") and not (
+        bool(w_rtd) and (eave_y - raw_min_y) >= 2.5 and wall_h >= 1.2
+    )
 
     # Build real-footprint + pitched-roof watertight LOD2 solids
     lod2_solids: list[tuple[np.ndarray, int]] = []
@@ -3569,15 +3602,12 @@ def build_cga_building(
             lod2_solids.append((r_col[2], pal["roof"]))
     else:
         # 4. Standard Multi-Story Decomposition (Core + WallBays + FloorSlabs + Roofs)
-        story_h_target = {
-            MICRO_OLD_TOWN: 3.1,
-            MICRO_CLAVAU: 3.0,
-            MICRO_VISSIGEN: 2.9,
-            MICRO_RONQUOZ: 4.0,
-            MICRO_SUBURBAN: 3.0,
-            MICRO_FORTRESS: 3.8,
-            MICRO_CIVIC: 3.2,
-        }[micro_zone]
+        if is_hero_preserve:
+            story_h_target = 3.8 if micro_zone == MICRO_FORTRESS else 3.1
+        elif micro_zone == MICRO_RONQUOZ:
+            story_h_target = 4.0
+        else:
+            story_h_target = 3.1
 
         n_stories = max(1, int(round(wall_h / story_h_target)))
         hero_zone = micro_zone in (MICRO_OLD_TOWN, MICRO_FORTRESS, MICRO_CIVIC)
@@ -3586,11 +3616,15 @@ def build_cga_building(
         # Reserve zone headroom for multi-band upper wings, crenellations, or clocktower lanterns
         extra_reserve = 14 if hero_bands else (8 if is_tourbillon_crenellated else (4 if u_up in (UUID_HOTEL_DE_VILLE, UUID_TOUR_DES_SORCIERS) else 0))
         avail_for_stories = max(6, MAX_ZONES_PER_BUILDING - (2 + n_roofs + extra_reserve))
-        max_tiers = 2 if hero_bands else (4 if wall_h >= 25.0 else (3 if (hero_zone and wall_h >= 12.5) else (2 if ((hero_zone and wall_h >= 6.8) or wall_h >= 10.5) else 1)))
-        n_tiers = min(n_stories, max_tiers, max(1, avail_for_stories // max(4, min(raw_bays_len + 1, 5))))
-        n_tiers = max(1, n_tiers)
-
-        max_bays_per_tier = max(3, min(5 if hero_zone else 4, (avail_for_stories // n_tiers) - 1))
+        if is_hero_preserve:
+            max_tiers = 2 if hero_bands else (4 if wall_h >= 25.0 else (3 if (hero_zone and wall_h >= 12.5) else (2 if ((hero_zone and wall_h >= 6.8) or wall_h >= 10.5) else 1)))
+            n_tiers = min(n_stories, max_tiers, max(1, avail_for_stories // max(4, min(raw_bays_len + 1, 5))))
+            n_tiers = max(1, n_tiers)
+            max_bays_per_tier = max(3, min(5 if hero_zone else 4, (avail_for_stories // n_tiers) - 1))
+        else:
+            # Cut 20a Option A: 1 floor = 1 structural tier (simplify max_bays_per_tier first on tall buildings)
+            n_tiers = max(1, min(n_stories, max(1, avail_for_stories // 4)))
+            max_bays_per_tier = max(3, min(5 if hero_zone else 4, (avail_for_stories // n_tiers) - 1))
 
         perim = float(plinth_fp.exterior.length)
         base_bay_len = 15.0 if hero_zone else (22.0 if (is_mauer or micro_zone == MICRO_RONQUOZ or perim > 70.0) else 20.0)
@@ -3618,26 +3652,30 @@ def build_cga_building(
         core_bit = 1 << core_idx
 
         wall_thick = 2.1 if is_tourbillon_keep else (0.85 if is_mauer else (0.68 if micro_zone == MICRO_FORTRESS else 0.45))
-        slab_inset = min(wall_thick * 0.45, 0.20)
+        slab_inset = min(wall_thick * 0.45, 0.20) if is_hero_preserve else max(wall_thick, 0.25)
         slab_polys_uv: list[Polygon] = []
         if not is_mauer and not is_tourbillon_keep:
             for pfp in (plinth_fp,):
-                sfp = pfp if pfp.interiors else pfp.simplify(2.0 if hero_zone else 3.5, preserve_topology=True)
-                if not isinstance(sfp, Polygon) or sfp.is_empty or sfp.area < 0.8:
-                    sfp = pfp
-                sfp = sfp.buffer(-slab_inset, join_style="bevel")
-                if not isinstance(sfp, (Polygon, MultiPolygon)) or sfp.is_empty:
-                    sfp = pfp.buffer(-0.05, join_style="bevel")
-                sfp = sfp.intersection(pfp)
-                geoms = list(sfp.geoms) if hasattr(sfp, "geoms") else [sfp]
+                cavity = pfp.buffer(-slab_inset, join_style="bevel")
+                if not isinstance(cavity, (Polygon, MultiPolygon)) or cavity.is_empty:
+                    if is_hero_preserve:
+                        cavity = pfp.buffer(-0.05, join_style="bevel")
+                    else:
+                        cavity = None
+                if cavity is None or not isinstance(cavity, (Polygon, MultiPolygon)) or cavity.is_empty:
+                    continue
+                geoms = list(cavity.geoms) if hasattr(cavity, "geoms") else [cavity]
                 valid_geoms = [_clean_polygon_2d(g, min_area=0.6) for g in geoms if isinstance(g, Polygon)]
                 valid_geoms = [g for g in valid_geoms if g is not None]
-                if not valid_geoms:
+                if not valid_geoms and is_hero_preserve:
                     valid_geoms = [pfp]
                 kept_geoms: list[Polygon] = []
                 for vg in valid_geoms:
                     if not vg.interiors:
-                        vg_s = _clean_polygon_2d(vg.simplify(0.35, preserve_topology=True).intersection(pfp), min_area=0.6)
+                        simp_tol = 0.35 if hero_zone else 0.50
+                        vg_s = _clean_polygon_2d(
+                            vg.simplify(simp_tol, preserve_topology=True).intersection(cavity), min_area=0.6
+                        )
                         if vg_s is not None:
                             vg = vg_s
                     if not kept_geoms or all(vg.distance(k) > 0.15 for k in kept_geoms):
@@ -3655,8 +3693,11 @@ def build_cga_building(
         for t_idx in range(n_tiers):
             y0 = plinth_top_y + t_idx * tier_h
             y1 = plinth_top_y + (t_idx + 1) * tier_h
-            bay_y_top = y1 - (slab_thick if (not is_mauer and not is_tourbillon_keep) else 0.0)
-            if bay_y_top <= y0 + 0.6:
+            if is_hero_preserve:
+                bay_y_top = y1 - (slab_thick if (not is_mauer and not is_tourbillon_keep) else 0.0)
+                if bay_y_top <= y0 + 0.6:
+                    bay_y_top = y1
+            else:
                 bay_y_top = y1
 
             cur_bay_indices: list[int] = []
@@ -3679,7 +3720,7 @@ def build_cga_building(
                     else:
                         want_win = (not is_mauer) and (
                             (hero_zone and blen >= 5.2 and t_idx == 0 and (b_i == 0 or (micro_zone in (MICRO_FORTRESS, MICRO_CIVIC) and b_i == 2 and blen >= 6.5)))
-                            or (micro_zone in (MICRO_VISSIGEN, MICRO_CLAVAU, MICRO_SUBURBAN) and blen >= 22.0 and b_i == 0 and t_idx == 0)
+                            or (micro_zone in (MICRO_VISSIGEN, MICRO_CLAVAU, MICRO_SUBURBAN) and blen >= 18.0 and b_i == 0 and t_idx == 0)
                         )
                         r_parts, c_parts, has_win = _build_wall_bay_geometry(
                             sa, sb, blen, y0, bay_y_top, wall_thick, pal, micro_zone,
@@ -3709,7 +3750,8 @@ def build_cga_building(
                     if blen >= 0.45 and (bay_y_top - y0) >= 0.4:
                         w_ovr = win_meta_out[0] if win_meta_out else None
                         p_cols = compute_procedural_window_cols(
-                            blen, bay_y_top - y0, micro_zone, arch_style, pal["wall_class"], pal["wall"], has_win
+                            blen, bay_y_top - y0, micro_zone, arch_style, pal["wall_class"], pal["wall"], has_win,
+                            total_wall_h=wall_h,
                         )
                         s_fl = CONSTRUCTIVE_FLAG_IS_EXTERIOR
                         if w_ovr is not None:
@@ -3736,6 +3778,7 @@ def build_cga_building(
                     segs_m = _extract_segments_from_2d_polys(
                         kept_multi, plinth_fp, y0, bay_y_top,
                         micro_zone, arch_style, pal["wall_class"], pal["wall"], is_multi_edge=True,
+                        total_wall_h=wall_h,
                     )
                     for sm in segs_m:
                         sm.zone_index = bz_idx
@@ -3760,7 +3803,7 @@ def build_cga_building(
                 slab_sup = tier_wall_mask if tier_wall_mask else (plinth_bit | core_bit)
                 slab_flags = ZONE_FLAG_HAS_SUPERSTRUCTURE if (has_lidar_superstructure and t_idx == n_tiers - 1) else 0
                 slab_idx = add_zone(ZONE_FLOOR_SLAB, MAT_CLASS_CONCRETE, slab_flags, slab_sup, slab_parts, slab_parts)
-                q_masks = _compute_slab_quad_bay_masks(zones[slab_idx], cur_bay_indices, zones)
+                q_masks = _compute_slab_quad_bay_masks(zones[slab_idx], cur_bay_indices, zones, pad=max(0.55, slab_inset + 0.12))
                 constructive_slabs.append(ConstructiveFloorSlabRecord(
                     zone_index=slab_idx,
                     quad_count=4,
@@ -3996,7 +4039,8 @@ def build_cga_building(
                                 if blen >= 0.45 and (hi_eave - wing_base_y) >= 0.4:
                                     w_ovr = win_meta_w[0] if win_meta_w else None
                                     p_cols = compute_procedural_window_cols(
-                                        blen, hi_eave - wing_base_y, micro_zone, arch_style, pal["wall_class"], pal["wall"], hw
+                                        blen, hi_eave - wing_base_y, micro_zone, arch_style, pal["wall_class"], pal["wall"], hw,
+                                        total_wall_h=hi_eave - wing_base_y,
                                     )
                                     s_fl = CONSTRUCTIVE_FLAG_IS_EXTERIOR | (CONSTRUCTIVE_FLAG_HAS_CUSTOM_WIN if w_ovr is not None else 0)
                                     constructive_segments.append(ConstructiveSegmentRecord(
@@ -4012,6 +4056,7 @@ def build_cga_building(
                                 segs_w = _extract_segments_from_2d_polys(
                                     kept_w, wing_fp, wing_base_y, hi_eave,
                                     micro_zone, arch_style, pal["wall_class"], pal["wall"], is_multi_edge=True,
+                                    total_wall_h=hi_eave - wing_base_y,
                                 )
                                 for sm in segs_w:
                                     sm.zone_index = wid
@@ -6407,9 +6452,9 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
             f"RCGB v2 constructive grammar audit FAILED: profiles={constructive_invalid_profiles}, "
             f"segs={constructive_invalid_segs}, wins={constructive_invalid_wins}, slabs={constructive_invalid_slabs}"
         )
-    if combined_bytes > 16 * 1024 * 1024:
-        raise RuntimeError(f"Combined city_*.rcga + city_lod2_*.glb exceeds 16 MiB: {combined_bytes:,} bytes")
+    if combined_bytes > MAX_RCGA_AND_LOD2_BYTES:
+        raise RuntimeError(f"Combined city_*.rcga + city_lod2_*.glb exceeds 24 MiB: {combined_bytes:,} bytes > {MAX_RCGA_AND_LOD2_BYTES:,}")
     if total_sion_bytes > MAX_TOTAL_ASSETS_BYTES:
-        raise RuntimeError(f"Total assets/maps/sion exceeds 96 MiB: {total_sion_bytes:,} bytes > {MAX_TOTAL_ASSETS_BYTES:,}")
+        raise RuntimeError(f"Total assets/maps/sion exceeds 106 MiB: {total_sion_bytes:,} bytes > {MAX_TOTAL_ASSETS_BYTES:,}")
 
     return stats

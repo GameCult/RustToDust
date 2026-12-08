@@ -77,9 +77,9 @@ public partial class FortressBreachRenderer : Node3D
     private ArrayMesh? _mortarMesh;
     private readonly List<TransientFallingStone> _transientStones = new(64);
     private readonly List<EmittedMortarRecord> _emittedMortarRecords = new(256);
-    private readonly Dictionary<uint, int> _zoneWallPaletteCache = new();
 
     private SionCityDestructionState? _boundCity;
+    private TerrainField? _boundTerrain;
     private int _syncedRenderVersion = -1;
     private long _syncedTerrainVersion = -1;
     private bool _transientDirty;
@@ -324,6 +324,7 @@ public partial class FortressBreachRenderer : Node3D
             _transientStones.Clear();
             _transientDirty = false;
         }
+        _boundTerrain = state.Terrain;
 
         bool hasCells = city.ActiveDecomposedCellCount > 0;
         if (!hasCells && _syncedRenderVersion >= 0 && _syncedRenderVersion != city.RenderVersion)
@@ -468,7 +469,7 @@ public partial class FortressBreachRenderer : Node3D
             int wallPal = ResolveZoneWallPaletteId(city, key.BuildingId, key.ZoneIndex);
             if (key.Kind != ConstructiveMemberKind.WallCell)
             {
-                staticCount += EmitConstructiveMemberStatic(city, buckets, in key, cell, zoneMat, wallPal, bZones);
+                staticCount += EmitConstructiveMemberStatic(city, terrain, buckets, in key, cell, zoneMat, wallPal, bZones);
                 continue;
             }
 
@@ -842,43 +843,12 @@ public partial class FortressBreachRenderer : Node3D
         _ => PickWallCellBucket(zoneMat, pid % 6),
     };
 
-    private int ResolveZoneWallPaletteId(SionCityDestructionState city, ushort buildingId, byte zoneIndex)
-    {
-        uint cacheKey = ((uint)buildingId << 8) | zoneIndex;
-        if (_zoneWallPaletteCache.TryGetValue(cacheKey, out int cached))
-        {
-            return cached;
-        }
-        int resolved = -1;
-        if (buildingId < city.Catalog.Buildings.Count)
-        {
-            var b = city.Catalog.Buildings[buildingId];
-            if (city.Catalog.TryGetTileGeometry(b.Tx, b.Tz, out var tile) && tile is not null && b.LocalSlot < tile.Buildings.Length)
-            {
-                ref readonly var bh = ref tile.Buildings[b.LocalSlot];
-                if (zoneIndex < bh.ZoneCount)
-                {
-                    ref readonly var sl = ref tile.Slices[bh.FirstZoneSliceIndex + zoneIndex];
-                    for (int vi = 0; vi < sl.RenderVertCount; vi++)
-                    {
-                        int pal = tile.Vertices[sl.RenderVertOffset + vi].MaterialPaletteId & 31;
-                        if (pal == 0 || pal == 1 || (pal >= 2 && pal <= 10) ||
-                            (pal >= 12 && pal <= 14) || pal == 18 || pal == 19 ||
-                            pal == 20 || pal == 23 || pal == 24 || pal == 25 || pal == 26)
-                        {
-                            resolved = pal;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        _zoneWallPaletteCache[cacheKey] = resolved;
-        return resolved;
-    }
+    private static int ResolveZoneWallPaletteId(SionCityDestructionState city, ushort buildingId, byte zoneIndex) =>
+        city.Catalog.TryResolveZoneWallPaletteId(buildingId, zoneIndex, out byte pal) ? pal : -1;
 
     private static int EmitConstructiveMemberStatic(
         SionCityDestructionState city,
+        TerrainField? terrain,
         BucketSlot[] buckets,
         in WallCellKey key,
         WallCellState cell,
@@ -945,10 +915,14 @@ public partial class FortressBreachRenderer : Node3D
             ref readonly var seg = ref zData.Segments[key.SegIndex];
             var prof = city.Catalog.ConstructiveProfiles[zData.ProfileIndices[key.SegIndex]];
             bool hasWinOvr = topo.TryGetWinOverride(key.ZoneIndex, key.SegIndex, out var winOvr);
-            var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr);
-            float bldgTerrainY = city.Catalog.Buildings[key.BuildingId].GroundY + 4.0f;
+            var frameZones = city.Catalog.GetZonesForBuilding(key.BuildingId);
+            bool allowProcWin = key.ZoneIndex < frameZones.Length &&
+                city.Catalog.SupportsZoneProceduralWindows(key.BuildingId, key.ZoneIndex, in frameZones[key.ZoneIndex]);
+            float segVisYBot = city.Catalog.GetSegmentVisYBot(in seg, terrain);
+            float segTerrainY = segVisYBot - 0.75f;
+            var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr, segVisYBot, allowProcWin);
             if (!ConstructiveGeometryKernel.TryGetWindowApertureForCell(
-                in seg, in prof, hasWinOvr, in winOvr, in grid, key.CellU, key.CellV, out var winSpec, bldgTerrainY))
+                in seg, in prof, hasWinOvr, in winOvr, in grid, key.CellU, key.CellV, out var winSpec, segTerrainY, segVisYBot, allowProcWin))
             {
                 return 0;
             }
@@ -1028,10 +1002,14 @@ public partial class FortressBreachRenderer : Node3D
             ref readonly var seg = ref zData.Segments[wbe.SegIndex];
             var prof = city.Catalog.ConstructiveProfiles[zData.ProfileIndices[wbe.SegIndex]];
             bool hasWinOvr = topo.TryGetWinOverride(wbe.ZoneIndex, wbe.SegIndex, out var winOvr);
-            var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr);
-            float bldgTerrainY = city.Catalog.Buildings[wbe.BuildingId].GroundY + 4.0f;
+            var bZones = city.Catalog.GetZonesForBuilding(wbe.BuildingId);
+            bool allowProcWin = wbe.ZoneIndex < bZones.Length &&
+                city.Catalog.SupportsZoneProceduralWindows(wbe.BuildingId, wbe.ZoneIndex, in bZones[wbe.ZoneIndex]);
+            float segVisYBot = city.Catalog.GetSegmentVisYBot(in seg, _boundTerrain);
+            float segTerrainY = segVisYBot - 0.75f;
+            var grid = SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr, segVisYBot, allowProcWin);
             if (!ConstructiveGeometryKernel.TryGetWindowApertureForCell(
-                in seg, in prof, hasWinOvr, in winOvr, in grid, wbe.CellU, wbe.CellV, out var winSpec, bldgTerrainY))
+                in seg, in prof, hasWinOvr, in winOvr, in grid, wbe.CellU, wbe.CellV, out var winSpec, segTerrainY, segVisYBot, allowProcWin))
             {
                 return;
             }

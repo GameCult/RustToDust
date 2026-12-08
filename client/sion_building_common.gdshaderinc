@@ -615,7 +615,7 @@ void eval_sion_building_fragment(
 		}
 
 		// Architectural detailing & Abandoned Dark Interior Mapping on residential/civic bays
-		if (!is_flat_roof && !is_solar_panel && pal_id >= 2 && pal_id <= 6) {
+		if (!is_flat_roof && !is_solar_panel && ((pal_id >= 2 && pal_id <= 6) || pal_id == 26)) {
 			if (near_detail && is_wall) {
 				float story_f = fract(uv.y / 3.1);
 				float d_s = max(0.0, 1.0 - abs(story_f - 0.03) * 35.0);
@@ -625,7 +625,7 @@ void eval_sion_building_fragment(
 			}
 
 			if (is_wall && win_cols > 0 && edge_ao > 0.78) {
-				if (h_local < 0.78) {
+				if (h_local < 0.78 || uv.y < 0.0) {
 					// Ground limestone plinth band with Layer 2 ashlar grain
 					if (has_pbr_array > 0.5) {
 						vec3 pl_alb;
@@ -889,7 +889,7 @@ void eval_sion_building_fragment(
 		// Distant LOD1/LOD2 (> win_max_dist): AA UV-driven CGA windows out to 450m or world-metric LOD2
 		vec3 far_glass = mix(vec3(0.028, 0.044, 0.068) * mix(0.55, 1.0, overcast_dim), vec3(0.006, 0.009, 0.015), night_f);
 		if (!is_lod2 && win_cols > 0) {
-			if ((pal_id >= 2 && pal_id <= 6) && is_wall && edge_ao > 0.78) {
+			if (((pal_id >= 2 && pal_id <= 6) || pal_id == 26) && is_wall && edge_ao > 0.78) {
 				float uv_win_fade = 1.0 - smoothstep(350.0, 450.0, cam_dist);
 				if (uv_win_fade > 0.01) {
 					float u_phase = uv.x * float(win_cols);
@@ -901,7 +901,7 @@ void eval_sion_building_fragment(
 					float story_v = fract(y_phase);
 					float win_u = smoothstep(0.24 - aa_u, 0.24 + aa_u, col_u) * (1.0 - smoothstep(0.76 - aa_u, 0.76 + aa_u, col_u));
 					float win_y = smoothstep(0.26 - aa_y, 0.26 + aa_y, story_v) * (1.0 - smoothstep(0.80 - aa_y, 0.80 + aa_y, story_v));
-					float win_m = win_u * win_y * nyq * uv_win_fade;
+					float win_m = win_u * win_y * nyq * uv_win_fade * step(0.0, y_phase);
 					albedo = mix(albedo, far_glass, win_m);
 					rough = mix(rough, 0.18, win_m);
 					metal = mix(metal, 0.08, win_m);

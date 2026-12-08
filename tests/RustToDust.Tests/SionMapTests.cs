@@ -1084,15 +1084,15 @@ namespace RustToDust.Tests
             Assert.False(File.Exists(Path.Combine(sion.DirectoryPath, "alpine_horizon.bin")));
             Assert.False(File.Exists(Path.Combine(sion.DirectoryPath, "alpine_horizon_albedo.png")));
 
-            // Verify exact 96 MiB disk budget across assets/maps/sion (Cut 18b-1 Option B: lossless 8-bit surface + 1.5m LEADR + RGBA8 veg density)
+            // Verify exact 106 MiB disk budget across assets/maps/sion (Cut 20a Option A: 1-story Sion CGA tiers)
             long totalBytes = 0;
             foreach (string f in Directory.EnumerateFiles(sion.DirectoryPath, "*", SearchOption.AllDirectories))
             {
                 totalBytes += new FileInfo(f).Length;
             }
-            const long maxBudgetBytes = 96L * 1024 * 1024;
+            const long maxBudgetBytes = 106L * 1024 * 1024;
             Assert.True(totalBytes <= maxBudgetBytes,
-                $"Expected assets/maps/sion <= 96 MiB ({maxBudgetBytes:N0} B), got {totalBytes / (1024.0 * 1024.0):F2} MiB");
+                $"Expected assets/maps/sion <= 106 MiB ({maxBudgetBytes:N0} B), got {totalBytes / (1024.0 * 1024.0):F2} MiB");
 
             // Verify +-1536m boundary height continuity <= 0.50m along all 4 arena edges
             var terrain = TerrainField.LoadSharedHeightmap(
