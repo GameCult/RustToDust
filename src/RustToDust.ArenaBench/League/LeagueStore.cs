@@ -718,6 +718,7 @@ namespace RustToDust.ArenaBench.League
 
                 string nowUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
                 LeaderboardEntry? candEntry = FindLeaderboardEntry(evalRun.Leaderboard, candidate.BotId);
+                LeaderboardEntry? incEntry = FindLeaderboardEntry(evalRun.Leaderboard, incumbent.BotId);
 
                 if (v.Promoted && candEntry is not null)
                 {
@@ -760,6 +761,31 @@ namespace RustToDust.ArenaBench.League
                         Sigma: candEntry.Sigma,
                         History: history);
 
+                    WriteRosterAtomicUnsafe(roster with { UpdatedUtc = nowUtc });
+                }
+                else if (suite == BenchmarkSuite.Eval &&
+                    strictCpu &&
+                    evalRun.Metadata.StrictCpu &&
+                    string.Equals(evalRun.Metadata.Suite, "eval", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(evalRun.Metadata.Map, "both", StringComparison.OrdinalIgnoreCase) &&
+                    incEntry is not null &&
+                    !incEntry.Disqualified &&
+                    incEntry.Matches >= minMatches &&
+                    double.IsFinite(incEntry.Elo) &&
+                    double.IsFinite(incEntry.Mu) &&
+                    double.IsFinite(incEntry.Sigma) &&
+                    double.IsFinite(incEntry.ConservativeScore))
+                {
+                    // Record fresh held-out Eval measurement on a defending incumbent without
+                    // altering BotId, ConfigJson, PromotedUtc, or promotion History.
+                    roster.Champions[candidate.SlotKey] = incumbent with
+                    {
+                        EvalRunId = evalRunId,
+                        ConservativeScore = incEntry.ConservativeScore,
+                        Elo = incEntry.Elo,
+                        Mu = incEntry.Mu,
+                        Sigma = incEntry.Sigma
+                    };
                     WriteRosterAtomicUnsafe(roster with { UpdatedUtc = nowUtc });
                 }
 
