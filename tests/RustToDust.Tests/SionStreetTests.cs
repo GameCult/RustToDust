@@ -1045,5 +1045,117 @@ namespace RustToDust.Tests
             Assert.True(grandPontApronTris > 0,
                 "Expected Rue du Grand-Pont sidewalk-to-building infill apron pavers between sidewalk and corner building plinth");
         }
+
+        [Fact]
+        public void SionStreets_UrbanApronAndPaverVerticesHaveZeroSharedXzHeightTears()
+        {
+            var sion = SionMapLoader.Load();
+            var streets = sion.Streets;
+
+            int apronTriCount = 0;
+            int apronSteepTris = 0;
+            int renderTears = 0;
+            int colTears = 0;
+            float maxTearM = 0f;
+            float minApronNy = 1f;
+
+            for (int tz = 0; tz < SionStreetCatalog.TileGrid; tz++)
+            {
+                for (int tx = 0; tx < SionStreetCatalog.TileGrid; tx++)
+                {
+                    if (!streets.TryGetTile(tx, tz, out var tile) || tile is null) continue;
+
+                    // Group urban infill apron vertices (non-skirt OldTownPaves/PlazaPaves with hw_dm == 40) sharing quantized XZ
+                    var rVerts = new Dictionary<(int Qx, int Qz), List<float>>();
+                    for (int i = 0; i + 2 < tile.CwRenderIndices.Length; i += 3)
+                    {
+                        int i0 = tile.CwRenderIndices[i];
+                        int i1 = tile.CwRenderIndices[i + 2];
+                        int i2 = tile.CwRenderIndices[i + 1];
+                        var col = tile.ColorsRgba[i0];
+                        var surf = (SionStreetSurfaceClass)(int)MathF.Round(col.X * 255f);
+                        var feat = (SionStreetFeatureMask)(int)MathF.Round(col.Y * 255f);
+                        int hwDm = (int)MathF.Round(col.W * 255f);
+                        if ((feat & SionStreetFeatureMask.OuterSkirt) != 0) continue;
+                        if (surf != SionStreetSurfaceClass.OldTownPaves && surf != SionStreetSurfaceClass.PlazaPaves) continue;
+                        if (hwDm != 40) continue;
+
+                        apronTriCount++;
+                        Vector3 e1 = tile.Positions[i1] - tile.Positions[i0];
+                        Vector3 e2 = tile.Positions[i2] - tile.Positions[i0];
+                        Vector3 cr = Vector3.Cross(e1, e2);
+                        float len = cr.Length();
+                        if (len > 1e-6f)
+                        {
+                            float ny = cr.Y / len;
+                            if (ny < minApronNy) minApronNy = ny;
+                            if (ny < 0.70f) apronSteepTris++;
+                        }
+
+                        for (int k = 0; k < 3; k++)
+                        {
+                            Vector3 p = tile.Positions[tile.CwRenderIndices[i + k]];
+                            var key = ((int)MathF.Round(p.X * 200f), (int)MathF.Round(p.Z * 200f));
+                            if (!rVerts.TryGetValue(key, out var list))
+                            {
+                                list = new List<float>(4);
+                                rVerts[key] = list;
+                            }
+                            list.Add(p.Y);
+                        }
+                    }
+
+                    foreach (var list in rVerts.Values)
+                    {
+                        if (list.Count < 2) continue;
+                        list.Sort();
+                        for (int k = 1; k < list.Count; k++)
+                        {
+                            float dy = list[k] - list[k - 1];
+                            if (dy > 0.02f && dy < 2.5f)
+                            {
+                                renderTears++;
+                                if (dy > maxTearM) maxTearM = dy;
+                            }
+                        }
+                    }
+
+                    // Check collision vertices sharing quantized XZ with emitted urban aprons (must stay continuous <= 0.02m)
+                    var cVerts = new Dictionary<(int Qx, int Qz), List<float>>();
+                    for (int i = 0; i < tile.ColPositions.Length; i++)
+                    {
+                        Vector3 p = tile.ColPositions[i];
+                        var key = ((int)MathF.Round(p.X * 200f), (int)MathF.Round(p.Z * 200f));
+                        if (!rVerts.ContainsKey(key)) continue;
+                        if (!cVerts.TryGetValue(key, out var list))
+                        {
+                            list = new List<float>(4);
+                            cVerts[key] = list;
+                        }
+                        list.Add(p.Y);
+                    }
+
+                    foreach (var list in cVerts.Values)
+                    {
+                        if (list.Count < 2) continue;
+                        list.Sort();
+                        for (int k = 1; k < list.Count; k++)
+                        {
+                            float dy = list[k] - list[k - 1];
+                            if (dy > 0.02f && dy < 2.5f)
+                            {
+                                colTears++;
+                                if (dy > maxTearM) maxTearM = dy;
+                            }
+                        }
+                    }
+                }
+            }
+
+            Assert.True(apronTriCount > 1000, $"Expected > 1000 urban infill apron triangles, got {apronTriCount}");
+            Assert.True(apronSteepTris == 0, $"Found {apronSteepTris} urban apron triangles steeper than 45 deg (min_ny={minApronNy:F3})");
+            Assert.True(renderTears == 0, $"Found {renderTears} shared-XZ urban apron vertical tears > 0.02m (max={maxTearM:F4}m)");
+            Assert.True(colTears == 0, $"Found {colTears} shared-XZ urban apron collision vertical tears > 0.02m (max={maxTearM:F4}m)");
+        }
     }
 }

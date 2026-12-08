@@ -209,11 +209,14 @@ void fragment() {
 
 			float curb_d = max(0.0, w_road - abs(v_m));
 			float lane_off = w_road * 0.50;
-			float track_l = exp(-pow((abs(v_m) - (lane_off - 0.72)) / 0.34, 2.0));
-			float track_r = exp(-pow((abs(v_m) - (lane_off + 0.72)) / 0.34, 2.0));
+			float tl = (abs(v_m) - (lane_off - 0.72)) / 0.34;
+			float tr = (abs(v_m) - (lane_off + 0.72)) / 0.34;
+			float track_l = exp(-(tl * tl));
+			float track_r = exp(-(tr * tr));
 			float tire_wear = clamp(max(track_l, track_r), 0.0, 1.0) * smoothstep(2.2, 3.0, w_road);
 
-			float crown_dust = exp(-pow(abs(v_m) / 0.55, 2.0)) * 0.05;
+			float tc = abs(v_m) / 0.55;
+			float crown_dust = exp(-(tc * tc)) * 0.05;
 			float gutter_dust = (1.0 - smoothstep(0.10, 0.42, curb_d)) * 0.04;
 			vec3 target_asph = vec3(0.108, 0.110, 0.116) * mix(0.92, 1.08, macro_h);
 			target_asph *= (1.0 + crown_dust + gutter_dust) * mix(1.0, 0.85, tire_wear);
@@ -246,15 +249,22 @@ void fragment() {
 
 			// Cast-iron curb storm grates (avaloirs) & circular manhole covers (tampons)
 			if ((v_feat & 64) == 0 && (v_feat & 3) == 0 && w_road >= 2.6 && cam_dist < 95.0) {
+				float detail_fade = 1.0 - smoothstep(14.0, 32.0, cam_dist);
 				float du_grate = abs(fract(u_m / 18.0) - 0.5) * 18.0;
 				float dv_grate = abs(curb_d - 0.28);
 				if (du_grate < 0.26 && dv_grate < 0.22) {
-					bool is_slot = (du_grate < 0.20 && dv_grate < 0.16 && fract(u_m / 0.065) < 0.44);
-					alb = is_slot ? vec3(0.014, 0.015, 0.017) : vec3(0.046, 0.048, 0.052);
-					metal = is_slot ? 0.10 : 0.72;
-					rough = is_slot ? 0.96 : 0.48;
-					spec_val = is_slot ? 0.15 : 0.65;
-					pbr_ao = is_slot ? 0.25 : 0.72;
+					float inner_u = 1.0 - smoothstep(0.19 - aa_u, 0.21 + aa_u, du_grate);
+					float inner_v = 1.0 - smoothstep(0.15 - aa_v, 0.17 + aa_v, dv_grate);
+					float inner_mask = inner_u * inner_v;
+					float slot_d = abs(fract(u_m / 0.065) - 0.5);
+					float aa_slot = max(0.04, fwidth(u_m / 0.065) * 0.75);
+					float slot_raw = 1.0 - smoothstep(0.22 - aa_slot, 0.22 + aa_slot, slot_d);
+					float slot_w = inner_mask * mix(0.42, slot_raw, detail_fade);
+					alb = mix(vec3(0.046, 0.048, 0.052), vec3(0.014, 0.015, 0.017), slot_w);
+					metal = mix(0.72, 0.10, slot_w);
+					rough = mix(0.48, 0.96, slot_w);
+					spec_val = mix(0.65, 0.15, slot_w);
+					pbr_ao = mix(0.72, 0.25, slot_w);
 					world_normal = wn;
 				} else {
 					float mh_cell = floor(u_m / 20.0);
@@ -264,13 +274,21 @@ void fragment() {
 						float v_c = (mh_h > 0.68 ? 1.0 : -1.0) * max(0.85, lane_off - 0.55);
 						float r_mh = length(vec2(u_m - u_c, v_m - v_c));
 						if (r_mh < 0.34) {
-							bool is_rim = r_mh > 0.295;
-							float grip = step(0.5, fract((wp.x + wp.z) * 16.0)) * step(0.5, fract((wp.x - wp.z) * 16.0));
-							alb = is_rim ? vec3(0.024, 0.025, 0.028) : vec3(0.054, 0.056, 0.060) * mix(0.92, 1.08, grip);
-							metal = is_rim ? 0.35 : 0.68;
-							rough = is_rim ? 0.78 : 0.54;
-							spec_val = is_rim ? 0.35 : 0.62;
-							pbr_ao = is_rim ? 0.45 : 0.85;
+							float rim_aa = max(0.008, fwidth(r_mh));
+							float rim_w = smoothstep(0.295 - rim_aa, 0.295 + rim_aa, r_mh);
+							float g1_coord = (wp.x + wp.z) * 16.0;
+							float g2_coord = (wp.x - wp.z) * 16.0;
+							float aa_g1 = max(0.06, fwidth(g1_coord) * 0.75);
+							float aa_g2 = max(0.06, fwidth(g2_coord) * 0.75);
+							float g1 = 1.0 - smoothstep(0.25 - aa_g1, 0.25 + aa_g1, abs(fract(g1_coord) - 0.5));
+							float g2 = 1.0 - smoothstep(0.25 - aa_g2, 0.25 + aa_g2, abs(fract(g2_coord) - 0.5));
+							float grip = mix(0.25, g1 * g2, detail_fade);
+							vec3 lid_alb = vec3(0.054, 0.056, 0.060) * mix(0.92, 1.08, grip);
+							alb = mix(lid_alb, vec3(0.024, 0.025, 0.028), rim_w);
+							metal = mix(0.68, 0.35, rim_w);
+							rough = mix(0.54, 0.78, rim_w);
+							spec_val = mix(0.62, 0.35, rim_w);
+							pbr_ao = mix(0.85, 0.45, rim_w);
 							world_normal = wn;
 						}
 					}

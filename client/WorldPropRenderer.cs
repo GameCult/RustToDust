@@ -196,6 +196,7 @@ public partial class WorldPropRenderer : Node3D
             Multimesh = mm,
             MaterialOverride = mat,
             CastShadow = shadows ? GeometryInstance3D.ShadowCastingSetting.On : GeometryInstance3D.ShadowCastingSetting.Off,
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
             Visible = false
         };
         AddChild(mmi);
