@@ -21,7 +21,9 @@ namespace RustToDust.ArenaBots.Brains.Goap
         HasFlankPosition = 1u << 7,
         HasContactLead = 1u << 8,
         InZoneControl = 1u << 9,
-        EnemyNeutralized = 1u << 10
+        EnemyNeutralized = 1u << 10,
+        OrdnanceSafe = 1u << 11,
+        HasFiringLos = 1u << 12
     }
 
     public enum GoapActionKind : byte
@@ -34,7 +36,9 @@ namespace RustToDust.ArenaBots.Brains.Goap
         FlankTarget,
         Assault,
         SearchContact,
-        HoldZone
+        HoldZone,
+        EvadeOrdnance,
+        PeekForLos
     }
 
     public readonly record struct GoapOperator(
@@ -90,7 +94,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
 
             int goalIndex = -1;
             int bestPartialIndex = 0;
-            float bestPartialH = Heuristic(startState, goalRequiredTrue);
+            int bestPartialMissing = BitOperations.PopCount((uint)(goalRequiredTrue & ~startState));
 
             while (true)
             {
@@ -145,27 +149,45 @@ namespace RustToDust.ArenaBots.Brains.Goap
                     float nextG = cur.G + op.Cost;
                     float h = Heuristic(nextState, goalRequiredTrue);
                     float nextF = nextG + h;
+                    int missingCount = BitOperations.PopCount((uint)(goalRequiredTrue & ~nextState));
 
-                    int existingIdx = -1;
+                    int nextDepth = cur.Depth + 1;
+                    bool dominated = false;
+                    int sameDepthIdx = -1;
                     for (int i = 0; i < count; i++)
                     {
                         if (nodes[i].State == nextState)
                         {
-                            existingIdx = i;
-                            break;
+                            if (nodes[i].Depth <= nextDepth && nodes[i].G <= nextG)
+                            {
+                                dominated = true;
+                                break;
+                            }
+                            if (nodes[i].Depth == nextDepth)
+                            {
+                                sameDepthIdx = i;
+                            }
                         }
                     }
 
-                    if (existingIdx >= 0)
+                    if (dominated)
                     {
-                        if (nextG < nodes[existingIdx].G)
+                        continue;
+                    }
+
+                    if (sameDepthIdx >= 0)
+                    {
+                        nodes[sameDepthIdx].G = nextG;
+                        nodes[sameDepthIdx].F = nextF;
+                        nodes[sameDepthIdx].ParentIndex = currentIdx;
+                        nodes[sameDepthIdx].Action = op.Kind;
+                        nodes[sameDepthIdx].Closed = false;
+
+                        if (missingCount < bestPartialMissing ||
+                            (missingCount == bestPartialMissing && nextG < nodes[bestPartialIndex].G))
                         {
-                            nodes[existingIdx].G = nextG;
-                            nodes[existingIdx].F = nextF;
-                            nodes[existingIdx].ParentIndex = currentIdx;
-                            nodes[existingIdx].Action = op.Kind;
-                            nodes[existingIdx].Depth = cur.Depth + 1;
-                            nodes[existingIdx].Closed = false;
+                            bestPartialMissing = missingCount;
+                            bestPartialIndex = sameDepthIdx;
                         }
                     }
                     else if (count < MaxExpandedNodes)
@@ -178,13 +200,14 @@ namespace RustToDust.ArenaBots.Brains.Goap
                             F = nextF,
                             ParentIndex = currentIdx,
                             Action = op.Kind,
-                            Depth = cur.Depth + 1,
+                            Depth = nextDepth,
                             Closed = false
                         };
 
-                        if (h < bestPartialH)
+                        if (missingCount < bestPartialMissing ||
+                            (missingCount == bestPartialMissing && nextG < nodes[bestPartialIndex].G))
                         {
-                            bestPartialH = h;
+                            bestPartialMissing = missingCount;
                             bestPartialIndex = idx;
                         }
                     }
@@ -213,16 +236,13 @@ namespace RustToDust.ArenaBots.Brains.Goap
             return writeLen;
         }
 
-        private static float Heuristic(GoapFact state, GoapFact goal)
-        {
-            uint missing = (uint)(goal & ~state);
-            return BitOperations.PopCount(missing) * 0.75f;
-        }
+        private static float Heuristic(GoapFact state, GoapFact goal) => 0f;
     }
 
     /// <summary>
     /// Symbolic Goal-Oriented Action Planning brain executing multi-step A* plans
-    /// (e.g., VentInCover -> AcquireChassis -> FlankTarget -> Assault) over ArenaBots/Common.
+    /// (EvadeOrdnance -> VentInCover -> AcquireChassis -> PeekForLos -> FlankTarget -> Assault)
+    /// over shared ArenaBots/Common primitives.
     /// </summary>
     public sealed class GoapBrain : IBotBrain
     {
@@ -230,6 +250,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
         private readonly GoapStrategyConfig _config;
         private readonly LoadoutPreference _loadoutPref;
         private readonly BotNavigationController _nav = new();
+        private BotThermalController _thermal;
 
         private readonly GoapActionKind[] _plan = new GoapActionKind[8];
         private int _planLength;
@@ -237,7 +258,13 @@ namespace RustToDust.ArenaBots.Brains.Goap
         private float _replanTimer;
         private GoapFact _lastWorldState;
         private float _flankSideSign = 1f;
-        private bool _ventingHeat;
+
+        private float _coverCacheTimer;
+        private int _cachedCoverTargetId = -1;
+        private int _cachedCoverMode;
+        private bool _hasCachedCover;
+        private float _cachedCoverX;
+        private float _cachedCoverZ;
 
         public GoapBrain(string id, GoapStrategyConfig config)
         {
@@ -266,12 +293,16 @@ namespace RustToDust.ArenaBots.Brains.Goap
         public void Reset(int matchSeed, int slotId, int squadId, ArenaMapKind mapKind)
         {
             _nav.Reset(slotId);
+            _thermal.Reset();
             _planLength = 0;
             _planStepIndex = 0;
             _replanTimer = 0f;
             _lastWorldState = GoapFact.None;
             _flankSideSign = ((slotId + matchSeed) & 1) == 0 ? 1f : -1f;
-            _ventingHeat = false;
+            _coverCacheTimer = 0f;
+            _cachedCoverTargetId = -1;
+            _cachedCoverMode = 0;
+            _hasCachedCover = false;
         }
 
         public BotDecision Decide(in BotObservation obs)
@@ -282,6 +313,10 @@ namespace RustToDust.ArenaBots.Brains.Goap
                 _planLength = 0;
                 _planStepIndex = 0;
                 _replanTimer = 0f;
+                _coverCacheTimer = 0f;
+                _cachedCoverTargetId = -1;
+                _cachedCoverMode = 0;
+                _hasCachedCover = false;
             }
 
             if (obs.Self.InDropPod)
@@ -291,18 +326,12 @@ namespace RustToDust.ArenaBots.Brains.Goap
             }
 
             float dt = obs.Match.Dt;
-            var (equipCargoIndex, equipHardpointId) = BotLoadoutHelpers.SelectCargoEquip(in obs, _loadoutPref);
+            if (_coverCacheTimer > 0f)
+            {
+                _coverCacheTimer = MathF.Max(0f, _coverCacheTimer - dt);
+            }
 
-            float thermalHeadroom = BotLoadoutHelpers.ComputeThermalHeadroom(obs.Mounted, obs.Self.MaxThermalRatio);
-            float effectiveHeat = MathF.Max(obs.Self.MaxThermalRatio, 1f - thermalHeadroom * 0.90f);
-            if (effectiveHeat >= _config.ThermalVentThreshold)
-            {
-                _ventingHeat = true;
-            }
-            else if (effectiveHeat <= _config.ThermalVentThreshold - 0.16f)
-            {
-                _ventingHeat = false;
-            }
+            var (equipCargoIndex, equipHardpointId) = BotLoadoutHelpers.SelectCargoEquip(in obs, _loadoutPref);
 
             float selfX = obs.Self.Position.X;
             float selfZ = obs.Self.Position.Z;
@@ -311,47 +340,110 @@ namespace RustToDust.ArenaBots.Brains.Goap
             float safeLimit = MathF.Max(30f, obs.Match.SafeRingRadius - _config.RingMarginM);
             float maxWeaponRange = BotBallistics.ComputeEffectiveMaxWeaponRange(obs.Mounted);
 
-            BotVisibleContender? bestFoe = SelectBestContender(in obs, maxWeaponRange, out float foeDist);
-            BotVisibleSpectator? bestSpec = !bestFoe.HasValue
+            TacticalTargetResult targetRes = BotTacticalQueries.SelectTacticalTarget(in obs, maxWeaponRange, focusFireBonus: 1.30f);
+            BotVisibleSpectator? bestSpec = !targetRes.HasTarget
                 ? BotTacticalQueries.SelectThreatSpectator(in obs, maxWeaponRange)
                 : null;
 
-            FindBestDrops(
+            float resumeRatio = Math.Clamp(_config.ThermalVentThreshold - 0.16f, 0.35f, 0.90f);
+            WeaponFirePlan firePlan;
+            if (targetRes.HasTarget)
+            {
+                bool killPush = targetRes.Target.CoreHpRatio < 0.24f;
+                float rawPitch = MatchRules.ComputeLocalPitchDeg(targetRes.Target.AimPosition - eyePos, obs.Self.Rotation);
+                firePlan = _thermal.Evaluate(in obs, targetRes.Distance, rawPitch, _config.ThermalVentThreshold, resumeRatio, killPush);
+            }
+            else if (bestSpec.HasValue)
+            {
+                float specDist = Vector3.Distance(obs.Self.Position, bestSpec.Value.Position);
+                float rawPitch = MatchRules.ComputeLocalPitchDeg(bestSpec.Value.AimPosition - eyePos, obs.Self.Rotation);
+                firePlan = _thermal.Evaluate(in obs, specDist, rawPitch, _config.ThermalVentThreshold, resumeRatio, killPush: false);
+            }
+            else
+            {
+                firePlan = _thermal.Evaluate(in obs, 0f, float.NaN, _config.ThermalVentThreshold, resumeRatio, killPush: false);
+            }
+
+            OrdnanceThreatAssessment ordThreat = BotTacticalQueries.AssessOrdnanceThreat(in obs, 52f);
+
+            BotTacticalQueries.FindBestSafeDrops(
                 in obs,
                 safeLimit,
+                maxSearchDist: 340f,
+                chassisUpgradeWeight: 1.2f,
+                _loadoutPref,
+                _nav,
                 out BotVisibleDrop? bestChassisDrop,
+                out _,
                 out float chassisDist,
                 out BotVisibleDrop? bestModuleDrop,
+                out _,
                 out float moduleDist);
 
-            bool hasContact = FindContact(in obs, out float contactX, out float contactZ);
+            bool hasContact = BotTacticalQueries.FindBestContact(in obs, out float contactX, out float contactZ, out _);
 
-            float flankCos = 1f;
-            float flankX = selfX;
-            float flankZ = selfZ;
-            if (bestFoe.HasValue)
+            float flankCos = targetRes.HasTarget ? targetRes.FlankCos : 1f;
+
+            bool wantCoverSearch = targetRes.HasTarget && firePlan.AllUsableWeaponsHot;
+            bool wantPeekSearch = targetRes.HasTarget && !firePlan.AllUsableWeaponsHot && !targetRes.HasLineOfSight;
+            if (targetRes.HasTarget && (wantCoverSearch || wantPeekSearch))
             {
-                float standOff = Math.Clamp(maxWeaponRange * _config.PreferRangeRatio, 40f, 180f);
-                (flankX, flankZ, flankCos) = BotTacticalQueries.ComputeFlankApproachPoint(in obs, bestFoe.Value, standOff, _flankSideSign);
+                int desiredMode = wantCoverSearch ? 1 : 2;
+                if (_coverCacheTimer <= 0f || _cachedCoverTargetId != targetRes.Target.SlotId || _cachedCoverMode != desiredMode)
+                {
+                    _cachedCoverTargetId = targetRes.Target.SlotId;
+                    _cachedCoverMode = desiredMode;
+                    _coverCacheTimer = 0.35f;
+                    _hasCachedCover = wantCoverSearch
+                        ? BotTacticalQueries.TryFindUrbanCoverPoint(
+                            in obs,
+                            targetRes.Target.AimPosition,
+                            out _cachedCoverX,
+                            out _cachedCoverZ,
+                            _config.RingMarginM)
+                        : BotTacticalQueries.TryFindUrbanPeekPoint(
+                            in obs,
+                            targetRes.Target.AimPosition,
+                            out _cachedCoverX,
+                            out _cachedCoverZ,
+                            _config.RingMarginM);
+                }
+            }
+            else
+            {
+                _hasCachedCover = false;
+                _cachedCoverMode = 0;
             }
 
             // 1. Build symbolic world state bitmask
             GoapFact worldState = BuildWorldState(
                 in obs,
                 ringMargin,
-                bestFoe.HasValue,
+                !ordThreat.HasThreat,
+                !firePlan.AllUsableWeaponsHot,
+                targetRes.HasTarget,
+                targetRes.HasLineOfSight,
                 flankCos,
                 bestChassisDrop.HasValue && _nav.ScavengeCooldown <= 0f,
                 bestModuleDrop.HasValue && _nav.ScavengeCooldown <= 0f,
                 hasContact);
 
+            bool needsUrgentGear = string.Equals(obs.Self.Chassis.Id, "jackal", StringComparison.OrdinalIgnoreCase) ||
+                                   BotLoadoutHelpers.CountOperationalWeapons(obs.Mounted) < 2;
+            bool hasCloseThreat = targetRes.HasTarget && targetRes.Distance < 75f;
+
             // 2. Replan via A* when interval expires, plan exhausted, or critical fact flipped
             _replanTimer -= dt;
             bool criticalFlip = ((worldState ^ _lastWorldState) &
-                                 (GoapFact.InsideSafeRing | GoapFact.ThermalReady | GoapFact.HasVisibleEnemy | GoapFact.HasUpgradeChassis)) != 0;
+                                 (GoapFact.InsideSafeRing |
+                                  GoapFact.OrdnanceSafe |
+                                  GoapFact.ThermalReady |
+                                  GoapFact.HasVisibleEnemy |
+                                  GoapFact.HasFiringLos |
+                                  GoapFact.HasUpgradeChassis)) != 0;
             if (_replanTimer <= 0f || _planStepIndex >= _planLength || criticalFlip)
             {
-                Replan(worldState);
+                Replan(worldState, needsUrgentGear, hasCloseThreat);
                 _replanTimer = _config.ReplanIntervalSec;
                 _lastWorldState = worldState;
             }
@@ -367,9 +459,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
                 activeAction = _plan[_planStepIndex];
             }
 
-            // 3. Ordnance dodge reflex (layered over locomotion without corrupting symbolic plan)
-            bool hasDodge = BotTacticalQueries.TryComputeOrdnanceDodge(in obs, 52f, out float dodgeX, out float dodgeZ, out _);
-
+            // 3. Execute symbolically planned action
             float goalX = obs.Match.SafeRingCenterX;
             float goalZ = obs.Match.SafeRingCenterZ;
             int? chasedDropId = null;
@@ -378,99 +468,111 @@ namespace RustToDust.ArenaBots.Brains.Goap
             bool slowApproach = false;
             bool suppressFireForVent = false;
 
-            if (hasDodge && activeAction != GoapActionKind.EscapeRing)
+            switch (activeAction)
             {
-                goalX = selfX + dodgeX * 34f;
-                goalZ = selfZ + dodgeZ * 34f;
-            }
-            else
-            {
-                switch (activeAction)
-                {
-                    case GoapActionKind.EscapeRing:
+                case GoapActionKind.EscapeRing:
+                    goalX = obs.Match.SafeRingCenterX;
+                    goalZ = obs.Match.SafeRingCenterZ;
+                    break;
+
+                case GoapActionKind.EvadeOrdnance:
+                    goalX = selfX + ordThreat.EscapeX * 18f;
+                    goalZ = selfZ + ordThreat.EscapeZ * 18f;
+                    break;
+
+                case GoapActionKind.VentInCover:
+                    suppressFireForVent = true;
+                    if (_hasCachedCover && _cachedCoverMode == 1)
+                    {
+                        goalX = _cachedCoverX;
+                        goalZ = _cachedCoverZ;
+                    }
+                    else if (targetRes.HasTarget)
+                    {
+                        float ventRange = Math.Clamp(maxWeaponRange * 1.15f, 75f, 220f);
+                        (goalX, goalZ) = BotTacticalQueries.ComputeTacticalCombatGoal(
+                            in obs,
+                            targetRes.Target,
+                            ventRange,
+                            strafeRadians: 0.70f,
+                            _flankSideSign,
+                            _config.RingMarginM);
+                    }
+                    else
+                    {
                         goalX = obs.Match.SafeRingCenterX;
                         goalZ = obs.Match.SafeRingCenterZ;
-                        break;
-
-                    case GoapActionKind.VentInCover:
-                        suppressFireForVent = true;
-                        if (bestFoe.HasValue &&
-                            BotTacticalQueries.TryFindCoverOrHullDownPoint(
-                                in obs,
-                                bestFoe.Value.AimPosition,
-                                wantBreakLos: true,
-                                sampleRadiusM: 28f,
-                                out float covX,
-                                out float covZ))
-                        {
-                            goalX = covX;
-                            goalZ = covZ;
-                        }
-                        else if (bestFoe.HasValue)
-                        {
-                            float awayYaw = MathF.Atan2(selfX - bestFoe.Value.Position.X, selfZ - bestFoe.Value.Position.Z);
-                            goalX = selfX + MathF.Sin(awayYaw) * 32f;
-                            goalZ = selfZ + MathF.Cos(awayYaw) * 32f;
-                        }
-                        else
-                        {
-                            goalX = obs.Match.SafeRingCenterX;
-                            goalZ = obs.Match.SafeRingCenterZ;
-                        }
-                        break;
-
-                    case GoapActionKind.AcquireChassis when bestChassisDrop.HasValue:
-                        goalX = bestChassisDrop.Value.X;
-                        goalZ = bestChassisDrop.Value.Z;
-                        chasedDropId = bestChassisDrop.Value.DropId;
-                        slowApproach = true;
-                        if (chassisDist <= 7.0f)
-                        {
-                            interactPickup = true;
-                            preferredSwapDropId = bestChassisDrop.Value.DropId;
-                            _nav.SetScavengeCooldown(2.0f);
-                        }
-                        break;
-
-                    case GoapActionKind.AcquireModule when bestModuleDrop.HasValue:
-                        goalX = bestModuleDrop.Value.X;
-                        goalZ = bestModuleDrop.Value.Z;
-                        chasedDropId = bestModuleDrop.Value.DropId;
-                        slowApproach = true;
-                        if (moduleDist <= 7.0f)
-                        {
-                            interactPickup = true;
-                            preferredSwapDropId = bestModuleDrop.Value.DropId;
-                            _nav.SetScavengeCooldown(1.8f);
-                        }
-                        break;
-
-                    case GoapActionKind.FlankTarget when bestFoe.HasValue:
-                        goalX = flankX;
-                        goalZ = flankZ;
-                        break;
-
-                    case GoapActionKind.Assault when bestFoe.HasValue:
-                    {
-                        var foe = bestFoe.Value;
-                        float desiredRange = Math.Clamp(maxWeaponRange * _config.PreferRangeRatio, 38f, 175f);
-                        float toSelfX = selfX - foe.Position.X;
-                        float toSelfZ = selfZ - foe.Position.Z;
-                        float baseAng = MathF.Atan2(toSelfZ, toSelfX) + 0.42f * _flankSideSign;
-                        goalX = foe.Position.X + MathF.Cos(baseAng) * desiredRange;
-                        goalZ = foe.Position.Z + MathF.Sin(baseAng) * desiredRange;
-                        break;
                     }
+                    break;
 
-                    case GoapActionKind.SearchContact when hasContact:
-                        goalX = contactX;
-                        goalZ = contactZ;
-                        break;
+                case GoapActionKind.AcquireChassis when bestChassisDrop.HasValue:
+                    goalX = bestChassisDrop.Value.X;
+                    goalZ = bestChassisDrop.Value.Z;
+                    chasedDropId = bestChassisDrop.Value.DropId;
+                    slowApproach = true;
+                    if (chassisDist <= 7.0f)
+                    {
+                        interactPickup = true;
+                        preferredSwapDropId = bestChassisDrop.Value.DropId;
+                        _nav.SetScavengeCooldown(2.0f);
+                    }
+                    break;
 
-                    default:
-                        ComputeZoneHoldGoal(in obs, safeLimit, out goalX, out goalZ);
-                        break;
+                case GoapActionKind.AcquireModule when bestModuleDrop.HasValue:
+                    goalX = bestModuleDrop.Value.X;
+                    goalZ = bestModuleDrop.Value.Z;
+                    chasedDropId = bestModuleDrop.Value.DropId;
+                    slowApproach = true;
+                    if (moduleDist <= 7.0f)
+                    {
+                        interactPickup = true;
+                        preferredSwapDropId = bestModuleDrop.Value.DropId;
+                        _nav.SetScavengeCooldown(1.8f);
+                    }
+                    break;
+
+                case GoapActionKind.PeekForLos when targetRes.HasTarget:
+                    if (_hasCachedCover && _cachedCoverMode == 2)
+                    {
+                        goalX = _cachedCoverX;
+                        goalZ = _cachedCoverZ;
+                    }
+                    else
+                    {
+                        float standOff = Math.Clamp(maxWeaponRange * _config.PreferRangeRatio, 40f, 180f);
+                        (goalX, goalZ, _) = BotTacticalQueries.ComputeFlankApproachPoint(in obs, targetRes.Target, standOff, _flankSideSign);
+                    }
+                    break;
+
+                case GoapActionKind.FlankTarget when targetRes.HasTarget:
+                {
+                    float standOff = Math.Clamp(maxWeaponRange * _config.PreferRangeRatio, 40f, 180f);
+                    (goalX, goalZ, _) = BotTacticalQueries.ComputeFlankApproachPoint(in obs, targetRes.Target, standOff, _flankSideSign);
+                    break;
                 }
+
+                case GoapActionKind.Assault when targetRes.HasTarget:
+                {
+                    var foe = targetRes.Target;
+                    float desiredRange = Math.Clamp(maxWeaponRange * _config.PreferRangeRatio, 38f, 175f);
+                    (goalX, goalZ) = BotTacticalQueries.ComputeTacticalCombatGoal(
+                        in obs,
+                        in foe,
+                        desiredRange,
+                        strafeRadians: 0.42f,
+                        _flankSideSign,
+                        _config.RingMarginM);
+                    break;
+                }
+
+                case GoapActionKind.SearchContact when hasContact:
+                    goalX = contactX;
+                    goalZ = contactZ;
+                    break;
+
+                default:
+                    ComputeZoneHoldGoal(in obs, safeLimit, out goalX, out goalZ);
+                    break;
             }
 
             if (!interactPickup && _nav.ScavengeCooldown <= 0f)
@@ -495,29 +597,34 @@ namespace RustToDust.ArenaBots.Brains.Goap
             float aimY = eyePos.Y;
             float aimZ = selfZ + MathF.Cos(obs.Self.Yaw) * 40f;
             bool wantFire = false;
+            byte emitFireMask = 0;
             int? diagTargetId = null;
 
-            if (bestFoe.HasValue)
+            if (targetRes.HasTarget)
             {
-                var foe = bestFoe.Value;
+                var foe = targetRes.Target;
                 diagTargetId = foe.SlotId;
                 Vector3 intercept = BotBallistics.ComputeDesiredAimPoint(
                     in obs,
                     foe.AimPosition,
                     foe.Velocity,
-                    foeDist,
+                    targetRes.Distance,
+                    firePlan.FireGroupMask,
                     out _,
-                    out bool hasReadyInArc);
+                    out bool hasReadyInArc,
+                    out float selectedRange);
                 aimX = intercept.X;
                 aimY = intercept.Y;
                 aimZ = intercept.Z;
 
-                bool killPush = foe.CoreHpRatio < 0.24f;
-                bool heatOk = (!suppressFireForVent && !_ventingHeat) || killPush;
-                wantFire = hasReadyInArc &&
-                           heatOk &&
-                           foeDist <= maxWeaponRange * 1.05f &&
-                           obs.World.HasLineOfSight(eyePos.X, eyePos.Y, eyePos.Z, foe.AimPosition.X, foe.AimPosition.Y, foe.AimPosition.Z);
+                bool allyInLof = BotTacticalQueries.HasAllyInLineOfFire(in obs, eyePos, foe.AimPosition);
+                wantFire = !suppressFireForVent &&
+                           firePlan.AnyWeaponToFire &&
+                           hasReadyInArc &&
+                           !allyInLof &&
+                           targetRes.Distance <= selectedRange * 1.06f &&
+                           targetRes.HasLineOfSight;
+                emitFireMask = wantFire ? firePlan.FireGroupMask : (byte)0;
             }
             else if (bestSpec.HasValue)
             {
@@ -528,16 +635,21 @@ namespace RustToDust.ArenaBots.Brains.Goap
                     spec.AimPosition,
                     spec.Velocity,
                     specDist,
+                    firePlan.FireGroupMask,
                     out _,
-                    out bool hasReadyInArc);
+                    out bool hasReadyInArc,
+                    out float selectedRange);
                 aimX = intercept.X;
                 aimY = intercept.Y;
                 aimZ = intercept.Z;
 
-                wantFire = !_ventingHeat &&
+                bool allyInLof = BotTacticalQueries.HasAllyInLineOfFire(in obs, eyePos, spec.AimPosition);
+                wantFire = firePlan.AnyWeaponToFire &&
                            hasReadyInArc &&
-                           specDist <= maxWeaponRange &&
+                           !allyInLof &&
+                           specDist <= selectedRange * 1.02f &&
                            obs.World.HasLineOfSight(eyePos.X, eyePos.Y, eyePos.Z, spec.AimPosition.X, spec.AimPosition.Y, spec.AimPosition.Z);
+                emitFireMask = wantFire ? firePlan.FireGroupMask : (byte)0;
             }
             else
             {
@@ -555,7 +667,7 @@ namespace RustToDust.ArenaBots.Brains.Goap
                 in obs,
                 goalX,
                 goalZ,
-                bestFoe.HasValue,
+                targetRes.HasTarget,
                 aimX,
                 aimZ,
                 chasedDropId,
@@ -575,13 +687,17 @@ namespace RustToDust.ArenaBots.Brains.Goap
                 EquipCargoIndex: equipCargoIndex,
                 EquipHardpointId: equipHardpointId,
                 ExtraSpreadRad: 0f,
-                DiagnosticTargetContenderId: diagTargetId);
+                DiagnosticTargetContenderId: diagTargetId,
+                FireGroupMask: emitFireMask);
         }
 
         private GoapFact BuildWorldState(
             in BotObservation obs,
             float ringMargin,
+            bool ordnanceSafe,
+            bool thermalReady,
             bool hasVisibleEnemy,
+            bool targetHasLos,
             float flankCos,
             bool hasChassisDrop,
             bool hasModuleDrop,
@@ -593,7 +709,11 @@ namespace RustToDust.ArenaBots.Brains.Goap
             {
                 facts |= GoapFact.InsideSafeRing;
             }
-            if (!_ventingHeat)
+            if (ordnanceSafe)
+            {
+                facts |= GoapFact.OrdnanceSafe;
+            }
+            if (thermalReady)
             {
                 facts |= GoapFact.ThermalReady;
             }
@@ -620,6 +740,14 @@ namespace RustToDust.ArenaBots.Brains.Goap
                 {
                     facts |= GoapFact.HasFlankPosition;
                 }
+                if (targetHasLos)
+                {
+                    facts |= GoapFact.HasFiringLos;
+                }
+            }
+            else
+            {
+                facts |= GoapFact.HasFiringLos;
             }
             if (hasContact)
             {
@@ -636,52 +764,89 @@ namespace RustToDust.ArenaBots.Brains.Goap
             return facts;
         }
 
-        private void Replan(GoapFact worldState)
+        private void Replan(GoapFact worldState, bool needsUrgentGear, bool hasCloseThreat)
         {
-            Span<GoapOperator> ops = stackalloc GoapOperator[8];
+            Span<GoapOperator> ops = stackalloc GoapOperator[10];
             int opCount = 0;
 
-            ops[opCount++] = new GoapOperator(
-                GoapActionKind.EscapeRing,
-                RequiredTrue: GoapFact.None,
-                RequiredFalse: GoapFact.InsideSafeRing,
-                AddFacts: GoapFact.InsideSafeRing,
-                RemoveFacts: GoapFact.None,
-                Cost: _config.ActionCostRingEscape);
+            if ((worldState & GoapFact.InsideSafeRing) == 0)
+            {
+                ops[opCount++] = new GoapOperator(
+                    GoapActionKind.EscapeRing,
+                    RequiredTrue: GoapFact.None,
+                    RequiredFalse: GoapFact.InsideSafeRing,
+                    AddFacts: GoapFact.InsideSafeRing,
+                    RemoveFacts: GoapFact.None,
+                    Cost: _config.ActionCostRingEscape);
+            }
 
-            ops[opCount++] = new GoapOperator(
-                GoapActionKind.VentInCover,
-                RequiredTrue: GoapFact.InsideSafeRing,
-                RequiredFalse: GoapFact.ThermalReady,
-                AddFacts: GoapFact.ThermalReady,
-                RemoveFacts: GoapFact.None,
-                Cost: _config.ActionCostVentInCover);
+            if ((worldState & GoapFact.OrdnanceSafe) == 0)
+            {
+                ops[opCount++] = new GoapOperator(
+                    GoapActionKind.EvadeOrdnance,
+                    RequiredTrue: GoapFact.None,
+                    RequiredFalse: GoapFact.OrdnanceSafe,
+                    AddFacts: GoapFact.OrdnanceSafe,
+                    RemoveFacts: GoapFact.None,
+                    Cost: _config.ActionCostRingEscape * 0.85f);
+            }
 
-            ops[opCount++] = new GoapOperator(
-                GoapActionKind.AcquireChassis,
-                RequiredTrue: GoapFact.InsideSafeRing | GoapFact.HasChassisDropVisible,
-                RequiredFalse: GoapFact.HasUpgradeChassis,
-                AddFacts: GoapFact.HasUpgradeChassis,
-                RemoveFacts: GoapFact.None,
-                Cost: _config.ActionCostScavenge);
+            if ((worldState & GoapFact.ThermalReady) == 0)
+            {
+                ops[opCount++] = new GoapOperator(
+                    GoapActionKind.VentInCover,
+                    RequiredTrue: GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe,
+                    RequiredFalse: GoapFact.ThermalReady,
+                    AddFacts: GoapFact.ThermalReady,
+                    RemoveFacts: GoapFact.None,
+                    Cost: _config.ActionCostVentInCover);
+            }
 
-            ops[opCount++] = new GoapOperator(
-                GoapActionKind.AcquireModule,
-                RequiredTrue: GoapFact.InsideSafeRing | GoapFact.HasModuleDropVisible,
-                RequiredFalse: GoapFact.HasTargetWeapons,
-                AddFacts: GoapFact.HasTargetWeapons,
-                RemoveFacts: GoapFact.None,
-                Cost: _config.ActionCostScavenge * 1.15f);
+            if ((worldState & GoapFact.HasChassisDropVisible) != 0 && (worldState & GoapFact.HasUpgradeChassis) == 0)
+            {
+                ops[opCount++] = new GoapOperator(
+                    GoapActionKind.AcquireChassis,
+                    RequiredTrue: GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.HasChassisDropVisible,
+                    RequiredFalse: GoapFact.HasUpgradeChassis,
+                    AddFacts: GoapFact.HasUpgradeChassis,
+                    RemoveFacts: GoapFact.None,
+                    Cost: _config.ActionCostScavenge);
+            }
 
-            ops[opCount++] = new GoapOperator(
-                GoapActionKind.FlankTarget,
-                RequiredTrue: GoapFact.InsideSafeRing | GoapFact.HasVisibleEnemy,
-                RequiredFalse: GoapFact.HasFlankPosition,
-                AddFacts: GoapFact.HasFlankPosition,
-                RemoveFacts: GoapFact.None,
-                Cost: _config.ActionCostFlank);
+            if ((worldState & GoapFact.HasModuleDropVisible) != 0 && (worldState & GoapFact.HasTargetWeapons) == 0)
+            {
+                ops[opCount++] = new GoapOperator(
+                    GoapActionKind.AcquireModule,
+                    RequiredTrue: GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.HasModuleDropVisible,
+                    RequiredFalse: GoapFact.HasTargetWeapons,
+                    AddFacts: GoapFact.HasTargetWeapons,
+                    RemoveFacts: GoapFact.None,
+                    Cost: _config.ActionCostScavenge * 1.15f);
+            }
 
-            GoapFact assaultPrecond = GoapFact.InsideSafeRing | GoapFact.ThermalReady | GoapFact.HasVisibleEnemy;
+            if ((worldState & GoapFact.HasFiringLos) == 0)
+            {
+                ops[opCount++] = new GoapOperator(
+                    GoapActionKind.PeekForLos,
+                    RequiredTrue: GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.ThermalReady | GoapFact.HasVisibleEnemy,
+                    RequiredFalse: GoapFact.HasFiringLos,
+                    AddFacts: GoapFact.HasFiringLos,
+                    RemoveFacts: GoapFact.None,
+                    Cost: _config.ActionCostFlank * 0.75f);
+            }
+
+            if ((worldState & GoapFact.HasFlankPosition) == 0)
+            {
+                ops[opCount++] = new GoapOperator(
+                    GoapActionKind.FlankTarget,
+                    RequiredTrue: GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.ThermalReady | GoapFact.HasVisibleEnemy,
+                    RequiredFalse: GoapFact.HasFlankPosition,
+                    AddFacts: GoapFact.HasFlankPosition,
+                    RemoveFacts: GoapFact.None,
+                    Cost: _config.ActionCostFlank);
+            }
+
+            GoapFact assaultPrecond = GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.ThermalReady | GoapFact.HasVisibleEnemy | GoapFact.HasFiringLos;
             if (string.Equals(_config.StrategyId, BotStrategyId.FlankAmbush, StringComparison.Ordinal))
             {
                 assaultPrecond |= GoapFact.HasFlankPosition;
@@ -694,23 +859,29 @@ namespace RustToDust.ArenaBots.Brains.Goap
                 RemoveFacts: GoapFact.None,
                 Cost: _config.ActionCostAssault);
 
-            ops[opCount++] = new GoapOperator(
-                GoapActionKind.SearchContact,
-                RequiredTrue: GoapFact.InsideSafeRing | GoapFact.HasContactLead,
-                RequiredFalse: GoapFact.HasVisibleEnemy,
-                AddFacts: GoapFact.HasVisibleEnemy,
-                RemoveFacts: GoapFact.None,
-                Cost: _config.ActionCostAssault * 1.1f);
+            if ((worldState & GoapFact.HasVisibleEnemy) == 0)
+            {
+                if ((worldState & GoapFact.HasContactLead) != 0)
+                {
+                    ops[opCount++] = new GoapOperator(
+                        GoapActionKind.SearchContact,
+                        RequiredTrue: GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.HasContactLead,
+                        RequiredFalse: GoapFact.HasVisibleEnemy,
+                        AddFacts: GoapFact.HasVisibleEnemy | GoapFact.HasFiringLos,
+                        RemoveFacts: GoapFact.None,
+                        Cost: _config.ActionCostAssault * 1.1f);
+                }
 
-            ops[opCount++] = new GoapOperator(
-                GoapActionKind.HoldZone,
-                RequiredTrue: GoapFact.InsideSafeRing,
-                RequiredFalse: GoapFact.None,
-                AddFacts: GoapFact.InZoneControl | GoapFact.HasVisibleEnemy,
-                RemoveFacts: GoapFact.None,
-                Cost: _config.ActionCostAssault * 1.4f);
+                ops[opCount++] = new GoapOperator(
+                    GoapActionKind.HoldZone,
+                    RequiredTrue: GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe,
+                    RequiredFalse: GoapFact.HasVisibleEnemy,
+                    AddFacts: GoapFact.InZoneControl | GoapFact.HasVisibleEnemy | GoapFact.HasFiringLos,
+                    RemoveFacts: GoapFact.None,
+                    Cost: _config.ActionCostAssault * 1.4f);
+            }
 
-            GoapFact goal = SelectGoal(worldState);
+            GoapFact goal = SelectGoal(worldState, needsUrgentGear, hasCloseThreat);
             _planLength = GoapPlanner.Plan(worldState, goal, ops.Slice(0, opCount), _config.PlanHorizon, _plan);
             _planStepIndex = 0;
 
@@ -718,173 +889,76 @@ namespace RustToDust.ArenaBots.Brains.Goap
             {
                 _plan[0] = (worldState & GoapFact.InsideSafeRing) == 0
                     ? GoapActionKind.EscapeRing
-                    : GoapActionKind.HoldZone;
+                    : ((worldState & GoapFact.OrdnanceSafe) == 0 ? GoapActionKind.EvadeOrdnance : GoapActionKind.HoldZone);
                 _planLength = 1;
             }
         }
 
-        private GoapFact SelectGoal(GoapFact worldState)
+        private GoapFact SelectGoal(GoapFact worldState, bool needsUrgentGear, bool hasCloseThreat)
         {
             if ((worldState & GoapFact.InsideSafeRing) == 0)
             {
                 return GoapFact.InsideSafeRing;
             }
+            if ((worldState & GoapFact.OrdnanceSafe) == 0)
+            {
+                return GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe;
+            }
+
+            if (string.Equals(_config.StrategyId, BotStrategyId.SalvageScavenger, StringComparison.Ordinal) ||
+                (needsUrgentGear && !hasCloseThreat))
+            {
+                if ((worldState & GoapFact.HasUpgradeChassis) == 0 && (worldState & GoapFact.HasChassisDropVisible) != 0)
+                {
+                    return GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.HasUpgradeChassis;
+                }
+                if ((worldState & GoapFact.HasTargetWeapons) == 0 && (worldState & GoapFact.HasModuleDropVisible) != 0)
+                {
+                    return GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.HasTargetWeapons;
+                }
+            }
 
             switch (_config.StrategyId)
             {
                 case BotStrategyId.SalvageScavenger:
-                    if ((worldState & GoapFact.HasUpgradeChassis) == 0 && (worldState & GoapFact.HasChassisDropVisible) != 0)
-                    {
-                        return GoapFact.InsideSafeRing | GoapFact.HasUpgradeChassis;
-                    }
-                    if ((worldState & GoapFact.HasTargetWeapons) == 0 && (worldState & GoapFact.HasModuleDropVisible) != 0)
-                    {
-                        return GoapFact.InsideSafeRing | GoapFact.HasTargetWeapons;
-                    }
-                    return GoapFact.InsideSafeRing | GoapFact.ThermalReady | GoapFact.EnemyNeutralized;
+                    return GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.ThermalReady | GoapFact.HasFiringLos | GoapFact.EnemyNeutralized;
 
                 case BotStrategyId.FlankAmbush:
                     if ((worldState & GoapFact.HasVisibleEnemy) != 0)
                     {
-                        return GoapFact.InsideSafeRing | GoapFact.ThermalReady | GoapFact.HasFlankPosition | GoapFact.EnemyNeutralized;
+                        return GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.ThermalReady | GoapFact.HasFiringLos | GoapFact.HasFlankPosition | GoapFact.EnemyNeutralized;
                     }
-                    return GoapFact.InsideSafeRing | GoapFact.EnemyNeutralized;
+                    GoapFact flankGoal = GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.ThermalReady | GoapFact.EnemyNeutralized;
+                    if ((worldState & GoapFact.HasContactLead) != 0)
+                    {
+                        flankGoal |= GoapFact.HasVisibleEnemy;
+                    }
+                    return flankGoal;
 
                 case BotStrategyId.ZoneController:
                     if ((worldState & GoapFact.HasVisibleEnemy) != 0)
                     {
-                        return GoapFact.InsideSafeRing | GoapFact.ThermalReady | GoapFact.EnemyNeutralized;
+                        return GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.ThermalReady | GoapFact.HasFiringLos | GoapFact.EnemyNeutralized;
                     }
-                    return GoapFact.InsideSafeRing | GoapFact.InZoneControl;
+                    return GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.InZoneControl;
 
                 default: // ThermalBrawler
-                    return GoapFact.InsideSafeRing | GoapFact.ThermalReady | GoapFact.EnemyNeutralized;
+                    return GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.ThermalReady | GoapFact.HasFiringLos | GoapFact.EnemyNeutralized;
             }
         }
 
         private static bool IsActionSatisfied(GoapActionKind action, GoapFact facts) => action switch
         {
             GoapActionKind.EscapeRing => (facts & GoapFact.InsideSafeRing) != 0,
+            GoapActionKind.EvadeOrdnance => (facts & GoapFact.OrdnanceSafe) != 0,
             GoapActionKind.VentInCover => (facts & GoapFact.ThermalReady) != 0,
             GoapActionKind.AcquireChassis => (facts & GoapFact.HasUpgradeChassis) != 0 || (facts & GoapFact.HasChassisDropVisible) == 0,
             GoapActionKind.AcquireModule => (facts & GoapFact.HasTargetWeapons) != 0 || (facts & GoapFact.HasModuleDropVisible) == 0,
+            GoapActionKind.PeekForLos => (facts & GoapFact.HasFiringLos) != 0 || (facts & GoapFact.HasVisibleEnemy) == 0,
             GoapActionKind.FlankTarget => (facts & GoapFact.HasFlankPosition) != 0 || (facts & GoapFact.HasVisibleEnemy) == 0,
             GoapActionKind.SearchContact => (facts & GoapFact.HasVisibleEnemy) != 0 || (facts & GoapFact.HasContactLead) == 0,
             _ => false
         };
-
-        private static BotVisibleContender? SelectBestContender(in BotObservation obs, float maxWeaponRange, out float selectedDist)
-        {
-            BotVisibleContender? best = null;
-            float bestScore = float.PositiveInfinity;
-            selectedDist = float.PositiveInfinity;
-            float limit = MathF.Max(340f, maxWeaponRange * 1.25f);
-
-            for (int i = 0; i < obs.VisibleContenders.Length; i++)
-            {
-                ref readonly var foe = ref obs.VisibleContenders[i];
-                float dist = Vector3.Distance(obs.Self.Position, foe.Position);
-                if (dist > limit)
-                {
-                    continue;
-                }
-                float hpScale = 0.45f + 0.55f * foe.CoreHpRatio;
-                float score = dist * hpScale;
-                if (score < bestScore)
-                {
-                    bestScore = score;
-                    best = foe;
-                    selectedDist = dist;
-                }
-            }
-            return best;
-        }
-
-        private void FindBestDrops(
-            in BotObservation obs,
-            float safeLimit,
-            out BotVisibleDrop? bestChassis,
-            out float chassisDist,
-            out BotVisibleDrop? bestModule,
-            out float moduleDist)
-        {
-            bestChassis = null;
-            chassisDist = float.PositiveInfinity;
-            bestModule = null;
-            moduleDist = float.PositiveInfinity;
-            float safeLimitSq = safeLimit * safeLimit;
-            float selfX = obs.Self.Position.X;
-            float selfZ = obs.Self.Position.Z;
-
-            for (int i = 0; i < obs.VisibleDrops.Length; i++)
-            {
-                ref readonly var drop = ref obs.VisibleDrops[i];
-                if (_nav.IsDropIgnored(drop.DropId) || obs.World.IsPointBlocked(drop.X, drop.Z, 1.2f))
-                {
-                    continue;
-                }
-                float rdx = drop.X - obs.Match.SafeRingCenterX;
-                float rdz = drop.Z - obs.Match.SafeRingCenterZ;
-                if (rdx * rdx + rdz * rdz > safeLimitSq)
-                {
-                    continue;
-                }
-                float dist = MathF.Sqrt((drop.X - selfX) * (drop.X - selfX) + (drop.Z - selfZ) * (drop.Z - selfZ));
-                if (dist > 340f)
-                {
-                    continue;
-                }
-                float util = BotLoadoutHelpers.EvaluateDropUtility(in obs, in drop, 1.2f, _loadoutPref);
-                if (util <= 0.01f)
-                {
-                    continue;
-                }
-
-                if (drop.Chassis is not null && dist < chassisDist)
-                {
-                    bestChassis = drop;
-                    chassisDist = dist;
-                }
-                else if (drop.Module is not null && dist < moduleDist)
-                {
-                    bestModule = drop;
-                    moduleDist = dist;
-                }
-            }
-        }
-
-        private static bool FindContact(in BotObservation obs, out float x, out float z)
-        {
-            if (obs.GunfirePings.Length > 0)
-            {
-                x = obs.GunfirePings[0].X;
-                z = obs.GunfirePings[0].Z;
-                return true;
-            }
-            float selfX = obs.Self.Position.X;
-            float selfZ = obs.Self.Position.Z;
-            float bestSq = 400f * 400f;
-            x = 0f;
-            z = 0f;
-            bool found = false;
-            for (int i = 0; i < obs.RadarGhosts.Length; i++)
-            {
-                ref readonly var g = ref obs.RadarGhosts[i];
-                if (g.IsSpectator || g.LastSeenAge > 6f)
-                {
-                    continue;
-                }
-                float d2 = (g.LastSeenX - selfX) * (g.LastSeenX - selfX) + (g.LastSeenZ - selfZ) * (g.LastSeenZ - selfZ);
-                if (d2 < bestSq && d2 > 144f)
-                {
-                    bestSq = d2;
-                    x = g.LastSeenX;
-                    z = g.LastSeenZ;
-                    found = true;
-                }
-            }
-            return found;
-        }
 
         private static void ComputeZoneHoldGoal(in BotObservation obs, float safeLimit, out float goalX, out float goalZ)
         {

@@ -173,7 +173,7 @@ namespace RustToDust.ArenaBots.Common
 
             if (!obs.Self.Chassis.IsVtol && goalDistSq > 4f * 4f)
             {
-                if (_detourTimer > 0f && !hasCombatTarget)
+                if (_detourTimer > 0f)
                 {
                     desiredYaw = IsHeadingPassable(obs.World, selfX, selfZ, _detourYaw, pad)
                         ? _detourYaw
@@ -182,30 +182,45 @@ namespace RustToDust.ArenaBots.Common
                 }
                 else
                 {
-                    desiredYaw = SteerAroundStaticObstacles(obs.World, selfX, selfZ, desiredYaw, pad, ref _avoidTurnSign);
-                    if (_obstScanCooldown-- <= 0)
+                    bool directPassable = IsHeadingPassable(obs.World, selfX, selfZ, desiredYaw, pad);
+                    desiredYaw = directPassable
+                        ? desiredYaw
+                        : SteerAroundStaticObstacles(obs.World, selfX, selfZ, desiredYaw, pad, ref _avoidTurnSign);
+
+                    bool immediateCornerProbe = !directPassable;
+                    if (immediateCornerProbe || _obstScanCooldown-- <= 0)
                     {
                         _obstScanCooldown = 12;
-                        if (obs.Self.Speed < 6.0f &&
+                        if ((immediateCornerProbe || obs.Self.Speed < 6.0f) &&
                             obs.World.RaycastStatic(
                                 eyePos,
                                 Vector3.Normalize(new Vector3(MathF.Sin(desiredYaw), 0.14f, MathF.Cos(desiredYaw))),
-                                12f,
+                                14f,
                                 out _))
                         {
-                            float alt = MatchRules.NormalizeAngle(desiredYaw + _avoidTurnSign * 0.95f);
-                            if (IsHeadingPassable(obs.World, selfX, selfZ, alt, pad))
+                            ReadOnlySpan<float> cornerOffsets = stackalloc float[] { 0.85f, -0.85f, 1.35f, -1.35f };
+                            for (int c = 0; c < cornerOffsets.Length; c++)
                             {
-                                desiredYaw = alt;
-                                _detourYaw = alt;
-                                _detourTimer = 1.4f;
+                                float alt = MatchRules.NormalizeAngle(desiredYaw + _avoidTurnSign * cornerOffsets[c]);
+                                if (IsHeadingPassable(obs.World, selfX, selfZ, alt, pad) &&
+                                    !obs.World.RaycastStatic(
+                                        eyePos,
+                                        Vector3.Normalize(new Vector3(MathF.Sin(alt), 0.14f, MathF.Cos(alt))),
+                                        14f,
+                                        out _))
+                                {
+                                    desiredYaw = alt;
+                                    _detourYaw = alt;
+                                    _detourTimer = 1.0f;
+                                    break;
+                                }
                             }
                         }
                     }
                 }
             }
 
-            if (hasCombatTarget && obs.Self.OutOfArcWeaponCount > 0 && _unstuckTimer <= 0f)
+            if (hasCombatTarget && obs.Self.OutOfArcWeaponCount > 0 && _unstuckTimer <= 0f && _detourTimer <= 0f)
             {
                 float targetYaw = MathF.Atan2(aimX - selfX, aimZ - selfZ);
                 if (IsHeadingPassable(obs.World, selfX, selfZ, targetYaw, pad))

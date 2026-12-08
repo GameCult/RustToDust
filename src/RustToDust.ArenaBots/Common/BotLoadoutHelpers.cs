@@ -13,6 +13,157 @@ namespace RustToDust.ArenaBots.Common
         public static readonly LoadoutPreference Balanced = new(1.0f, 1.0f, 1.0f, 1.0f);
     }
 
+    public readonly record struct WeaponFirePlan(
+        byte FireGroupMask,
+        bool AnyWeaponToFire,
+        bool AllUsableWeaponsHot,
+        float AggregateThermalPressure,
+        float MaxUsableWeaponRange);
+
+    /// <summary>
+    /// Per-weapon-group (G1..G6) hysteresis controller matching the Aetheria thermal plateau
+    /// stall threshold (OptimalTemp + PlateauWidth * 0.6). Fires cool secondary weapon groups
+    /// instead of silencing all guns when one primary group approaches stall.
+    /// </summary>
+    public struct BotThermalController
+    {
+        private byte _hotGroupMask;
+
+        public void Reset() => _hotGroupMask = 0;
+
+        public WeaponFirePlan Evaluate(
+            in BotObservation obs,
+            float targetDist,
+            float aimPitchDeg,
+            float holdRatio,
+            float resumeRatio,
+            bool killPush)
+        {
+            float safetyCeiling = obs.Self.MaxThermalRatio >= 1.02f ? obs.Self.MaxThermalRatio * 0.95f : 0f;
+            byte coolMask = 0;
+            int usableGroupCount = 0;
+            int coolUsableGroupCount = 0;
+            float pressureSum = 0f;
+            int pressureCount = 0;
+            float maxUsableRange = 0f;
+            bool checkPitch = float.IsFinite(aimPitchDeg);
+
+            for (int g = 0; g < WeaponGroupRules.GroupCount; g++)
+            {
+                byte gBit = (byte)(1 << g);
+                bool hasWeaponInGroup = false;
+                bool hasUsableInGroup = false;
+                float groupMaxRatio = 0f;
+
+                for (int m = 0; m < obs.Mounted.Length; m++)
+                {
+                    ref readonly var slot = ref obs.Mounted[m];
+                    if (!slot.IsOperational || slot.Spec.Kind != HardpointKind.Weapon || slot.CurrentPerformance <= 0.05f)
+                    {
+                        continue;
+                    }
+
+                    if (slot.FireGroupMask == 0 || (slot.FireGroupMask & gBit) == 0)
+                    {
+                        continue;
+                    }
+
+                    hasWeaponInGroup = true;
+                    float stallThreshold = slot.Spec.OptimalTemp + slot.Spec.PlateauWidth * 0.6f;
+                    float span = MathF.Max(15f, stallThreshold - ChassisGrid.AmbientTemp);
+                    float ratio = Math.Clamp((slot.CurrentTemp - ChassisGrid.AmbientTemp) / span, 0f, 1.5f);
+                    if (safetyCeiling > ratio)
+                    {
+                        ratio = safetyCeiling;
+                    }
+                    if (ratio > groupMaxRatio)
+                    {
+                        groupMaxRatio = ratio;
+                    }
+
+                    bool inRange = targetDist <= slot.Spec.WeaponRange * 1.06f;
+                    bool inArc = !checkPitch || (aimPitchDeg >= slot.MinPitchDeg && aimPitchDeg <= slot.MaxPitchDeg);
+                    if (inRange && inArc)
+                    {
+                        hasUsableInGroup = true;
+                        if (slot.Spec.WeaponRange > maxUsableRange)
+                        {
+                            maxUsableRange = slot.Spec.WeaponRange;
+                        }
+                    }
+                }
+
+                if (!hasWeaponInGroup)
+                {
+                    _hotGroupMask = (byte)(_hotGroupMask & ~gBit);
+                    continue;
+                }
+
+                bool isHot = (_hotGroupMask & gBit) != 0;
+                if (groupMaxRatio >= holdRatio)
+                {
+                    isHot = true;
+                }
+                else if (groupMaxRatio <= resumeRatio)
+                {
+                    isHot = false;
+                }
+
+                if (isHot)
+                {
+                    _hotGroupMask |= gBit;
+                }
+                else
+                {
+                    _hotGroupMask = (byte)(_hotGroupMask & ~gBit);
+                }
+
+                if (hasUsableInGroup)
+                {
+                    usableGroupCount++;
+                    pressureSum += groupMaxRatio;
+                    pressureCount++;
+
+                    bool allowKillPush = killPush && groupMaxRatio < 0.98f;
+                    if (!isHot || allowKillPush)
+                    {
+                        coolMask |= gBit;
+                        coolUsableGroupCount++;
+                    }
+                }
+            }
+
+            if (pressureCount == 0)
+            {
+                for (int m = 0; m < obs.Mounted.Length; m++)
+                {
+                    ref readonly var slot = ref obs.Mounted[m];
+                    if (!slot.IsOperational || slot.Spec.Kind != HardpointKind.Weapon)
+                    {
+                        continue;
+                    }
+                    float stallThreshold = slot.Spec.OptimalTemp + slot.Spec.PlateauWidth * 0.6f;
+                    float span = MathF.Max(15f, stallThreshold - ChassisGrid.AmbientTemp);
+                    float ratio = Math.Clamp((slot.CurrentTemp - ChassisGrid.AmbientTemp) / span, 0f, 1.5f);
+                    pressureSum += ratio;
+                    pressureCount++;
+                }
+            }
+
+            float aggregatePressure = pressureCount > 0
+                ? Math.Clamp(pressureSum / pressureCount, 0f, 1.5f)
+                : obs.Self.MaxThermalRatio;
+            bool allUsableHot = usableGroupCount > 0 && coolUsableGroupCount == 0;
+
+            return new WeaponFirePlan(
+                FireGroupMask: coolMask,
+                AnyWeaponToFire: coolMask != 0,
+                AllUsableWeaponsHot: allUsableHot,
+                AggregateThermalPressure: aggregatePressure,
+                MaxUsableWeaponRange: maxUsableRange > 0f ? maxUsableRange : BotBallistics.ComputeEffectiveMaxWeaponRange(obs.Mounted));
+        }
+    }
+
     public static class BotLoadoutHelpers
     {
         public static (int? CargoIndex, string? HardpointId) SelectCargoEquip(
@@ -102,13 +253,59 @@ namespace RustToDust.ArenaBots.Common
             in BotObservation obs,
             in BotVisibleDrop drop,
             float chassisUpgradeWeight = 1.0f,
-            LoadoutPreference preference = default)
+            LoadoutPreference preference = default,
+            float ringBufferM = 28f)
         {
             if (preference.RangeWeight <= 0f && preference.DamageWeight <= 0f &&
                 preference.CoolingWeight <= 0f && preference.ArmorWeight <= 0f)
             {
                 preference = LoadoutPreference.Balanced;
             }
+
+            float dx = drop.X - obs.Self.Position.X;
+            float dz = drop.Z - obs.Self.Position.Z;
+            float dist = MathF.Sqrt(dx * dx + dz * dz);
+
+            // Ring shrink ETA safety check
+            float maxSpeed = MathF.Max(14f, obs.Self.Chassis.MaxSpeed);
+            float travelTime = dist / maxSpeed;
+            float projectedSafeR = MathF.Max(25f, obs.Match.SafeRingRadius - obs.Match.SafeRingShrinkRateMps * travelTime - ringBufferM);
+            float dropRingDx = drop.X - obs.Match.SafeRingCenterX;
+            float dropRingDz = drop.Z - obs.Match.SafeRingCenterZ;
+            if (dropRingDx * dropRingDx + dropRingDz * dropRingDz > projectedSafeR * projectedSafeR)
+            {
+                return 0f;
+            }
+
+            // Avoid suicidal drops surrounded closely by enemies at low durability
+            float selfHpRatio = obs.Self.MaxCoreHp > 0f ? Math.Clamp(obs.Self.CoreHp / obs.Self.MaxCoreHp, 0f, 1f) : 1f;
+            float selfDurability = 0.65f * selfHpRatio + 0.35f * obs.Self.TotalArmorRatio;
+            if (selfDurability < 0.42f)
+            {
+                int nearbyFoes = 0;
+                for (int i = 0; i < obs.VisibleContenders.Length; i++)
+                {
+                    ref readonly var foe = ref obs.VisibleContenders[i];
+                    float fdx = foe.Position.X - drop.X;
+                    float fdz = foe.Position.Z - drop.Z;
+                    float fdSq = fdx * fdx + fdz * fdz;
+                    if (fdSq <= 28f * 28f && selfDurability < 0.30f && foe.CoreHpRatio > 0.45f)
+                    {
+                        return 0f;
+                    }
+                    if (fdSq <= 52f * 52f)
+                    {
+                        nearbyFoes++;
+                    }
+                }
+                if (nearbyFoes >= 2)
+                {
+                    return 0f;
+                }
+            }
+
+            bool isStarterOrUnderarmed = string.Equals(obs.Self.Chassis.Id, "jackal", StringComparison.OrdinalIgnoreCase) ||
+                                         CountOperationalWeapons(obs.Mounted) < 2;
 
             if (drop.Chassis is not null)
             {
@@ -118,7 +315,8 @@ namespace RustToDust.ArenaBots.Common
                 {
                     return 0f;
                 }
-                return Math.Clamp((0.45f + delta * 0.14f) * chassisUpgradeWeight, 0.1f, 2.5f);
+                float urgencyBoost = isStarterOrUnderarmed ? 1.35f : 1.0f;
+                return Math.Clamp((0.45f + delta * 0.14f) * chassisUpgradeWeight * urgencyBoost, 0.1f, 2.8f);
             }
 
             if (drop.Module is not null)
@@ -144,7 +342,9 @@ namespace RustToDust.ArenaBots.Common
                         bestGain = MathF.Max(bestGain, Math.Clamp(0.35f + diff * 0.008f, 0.2f, 1.1f));
                     }
                 }
-                return bestGain;
+                return isStarterOrUnderarmed && bestGain > 0f
+                    ? Math.Clamp(bestGain * 1.25f, 0f, 1.6f)
+                    : bestGain;
             }
 
             return 0f;

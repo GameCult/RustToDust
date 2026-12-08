@@ -488,6 +488,12 @@ namespace RustToDust.Core
                 state.TryEquipCargo(contenderId, cargoIdx, decision.EquipHardpointId);
             }
 
+            byte fireMask = decision.Fire
+                ? (decision.FireGroupMask != 0
+                    ? WeaponGroupRules.SanitizeCommandMask(decision.FireGroupMask)
+                    : WeaponGroupRules.AllGroupsMask)
+                : (byte)0;
+
             ApplyContenderMotionAndFire(
                 state,
                 bot,
@@ -497,7 +503,7 @@ namespace RustToDust.Core
                 decision.AimWorldX,
                 decision.AimWorldY,
                 decision.AimWorldZ,
-                decision.Fire ? WeaponGroupRules.AllGroupsMask : (byte)0,
+                fireMask,
                 decision.Brake);
 
             if (decision.InteractPickup)

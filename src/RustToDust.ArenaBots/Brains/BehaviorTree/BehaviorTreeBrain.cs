@@ -30,15 +30,22 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
         public float SelfCoreHpRatio;
         public float SelfArmorRatio;
         public float MaxWeaponRange;
+        public float SelectedWeaponRange;
         public float RingMargin;
         public float SafeRingCenterX;
         public float SafeRingCenterZ;
         public float SafeLimit;
         public bool ThermalPaused;
 
+        public byte FireGroupMask;
+        public bool AllWeaponsHot;
+        public float SquadFlankOffsetRad;
+        public bool AllyInLineOfFire;
+
         public bool HasDodge;
         public float DodgeX;
         public float DodgeZ;
+        public float OrdnanceUrgency;
 
         public bool HasTarget;
         public BotVisibleContender Target;
@@ -49,10 +56,18 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
         public float FlankX;
         public float FlankZ;
         public float FlankCos;
+        public float CombatGoalX;
+        public float CombatGoalZ;
 
         public bool HasCoverPoint;
         public float CoverX;
         public float CoverZ;
+        public bool HasPeekPoint;
+        public float PeekX;
+        public float PeekZ;
+        public float CoverCacheTimer;
+        public int CachedCoverTargetId = -1;
+        public int CachedCoverMode;
 
         public bool HasSpectator;
         public BotVisibleSpectator Spectator;
@@ -71,6 +86,9 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
         public bool HasSquadAnchor;
         public float SquadAnchorX;
         public float SquadAnchorZ;
+
+        public float PatrolGoalX;
+        public float PatrolGoalZ;
 
         // Mutable persistent BT state
         public float PeekCommitTimer;
@@ -235,7 +253,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
 
     /// <summary>
     /// Allocation-free compositional Behavior Tree brain constructing strategy-specific
-    /// priority and stealth/kite/zone subtrees from BehaviorTreeStrategyConfig.
+    /// priority, acquireFiringLos peek, and stealth/kite/zone subtrees over ArenaBots/Common.
     /// </summary>
     public sealed class BehaviorTreeBrain : IBotBrain
     {
@@ -245,6 +263,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
         private readonly BotNavigationController _nav = new();
         private readonly BotBlackboard _bb = new();
         private readonly BtNode _root;
+        private BotThermalController _thermal;
 
         public BehaviorTreeBrain(string id, BehaviorTreeStrategyConfig config)
         {
@@ -273,10 +292,18 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
         public void Reset(int matchSeed, int slotId, int squadId, ArenaMapKind mapKind)
         {
             _nav.Reset(slotId);
+            _thermal.Reset();
             _root.Reset();
             _bb.ThermalPaused = false;
+            _bb.AllWeaponsHot = false;
+            _bb.FireGroupMask = 0;
             _bb.PeekCommitTimer = 0f;
             _bb.CoverBreakTimer = 0f;
+            _bb.CoverCacheTimer = 0f;
+            _bb.CachedCoverTargetId = -1;
+            _bb.CachedCoverMode = 0;
+            _bb.HasCoverPoint = false;
+            _bb.HasPeekPoint = false;
             _bb.StrafeSign = ((slotId ^ matchSeed) & 1) == 0 ? 1f : -1f;
             _bb.StrafeTimer = 2.0f + (slotId % 3) * 0.35f;
         }
@@ -289,6 +316,11 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 _root.Reset();
                 _bb.PeekCommitTimer = 0f;
                 _bb.CoverBreakTimer = 0f;
+                _bb.CoverCacheTimer = 0f;
+                _bb.CachedCoverTargetId = -1;
+                _bb.CachedCoverMode = 0;
+                _bb.HasCoverPoint = false;
+                _bb.HasPeekPoint = false;
             }
 
             if (obs.Self.InDropPod)
@@ -365,7 +397,8 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 EquipCargoIndex: equipCargoIndex,
                 EquipHardpointId: equipHardpointId,
                 ExtraSpreadRad: 0f,
-                DiagnosticTargetContenderId: diagTargetId);
+                DiagnosticTargetContenderId: diagTargetId,
+                FireGroupMask: _bb.WantFire ? _bb.FireGroupMask : (byte)0);
         }
 
         private void PopulateBlackboard(in BotObservation obs)
@@ -384,21 +417,12 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
             _bb.SelfCoreHpRatio = obs.Self.MaxCoreHp > 0f ? Math.Clamp(obs.Self.CoreHp / obs.Self.MaxCoreHp, 0f, 1f) : 1f;
             _bb.SelfArmorRatio = obs.Self.TotalArmorRatio;
             _bb.MaxWeaponRange = BotBallistics.ComputeEffectiveMaxWeaponRange(obs.Mounted);
+            _bb.SelectedWeaponRange = _bb.MaxWeaponRange;
             _bb.RingMargin = BotTacticalQueries.ComputeRingSafetyMargin(in obs);
             _bb.SafeRingCenterX = obs.Match.SafeRingCenterX;
             _bb.SafeRingCenterZ = obs.Match.SafeRingCenterZ;
             _bb.SafeLimit = MathF.Max(30f, obs.Match.SafeRingRadius - _config.RingEscapeMarginM);
-
-            float thermalHeadroom = BotLoadoutHelpers.ComputeThermalHeadroom(obs.Mounted, obs.Self.MaxThermalRatio);
-            float effHeat = MathF.Max(obs.Self.MaxThermalRatio, 1f - thermalHeadroom * 0.90f);
-            if (effHeat >= _config.ThermalPauseRatio)
-            {
-                _bb.ThermalPaused = true;
-            }
-            else if (effHeat <= _config.ThermalResumeRatio)
-            {
-                _bb.ThermalPaused = false;
-            }
+            _bb.SquadFlankOffsetRad = BotTacticalQueries.ComputeSquadFlankOffsetRad(in obs);
 
             _bb.StrafeTimer -= dt;
             if (_bb.StrafeTimer <= 0f)
@@ -414,6 +438,10 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
             {
                 _bb.CoverBreakTimer = MathF.Max(0f, _bb.CoverBreakTimer - dt);
             }
+            if (_bb.CoverCacheTimer > 0f)
+            {
+                _bb.CoverCacheTimer = MathF.Max(0f, _bb.CoverCacheTimer - dt);
+            }
 
             // Reset per-tick outputs
             _bb.GoalX = _bb.SafeRingCenterX;
@@ -423,181 +451,255 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
             _bb.ChasedDropId = null;
             _bb.InteractPickup = false;
             _bb.PreferredSwapDropId = null;
+            _bb.AllyInLineOfFire = false;
 
-            _bb.HasDodge = BotTacticalQueries.TryComputeOrdnanceDodge(
-                in obs,
-                _config.DodgeThreatRadiusM,
-                out _bb.DodgeX,
-                out _bb.DodgeZ,
-                out _);
+            OrdnanceThreatAssessment ordThreat = BotTacticalQueries.AssessOrdnanceThreat(in obs, _config.DodgeThreatRadiusM);
+            _bb.HasDodge = ordThreat.HasThreat;
+            _bb.DodgeX = ordThreat.EscapeX;
+            _bb.DodgeZ = ordThreat.EscapeZ;
+            _bb.OrdnanceUrgency = ordThreat.Urgency;
 
-            // Target selection
-            _bb.HasTarget = false;
-            _bb.HasCoverPoint = false;
-            BotVisibleContender? bestFoe = null;
-            float bestScore = float.PositiveInfinity;
-            float bestDist = float.PositiveInfinity;
-            float considerLimit = MathF.Max(340f, _bb.MaxWeaponRange * 1.30f);
+            // Target selection & thermal evaluation via shared Common primitives
+            TacticalTargetResult targetRes = BotTacticalQueries.SelectTacticalTarget(in obs, _bb.MaxWeaponRange, focusFireBonus: 1.30f);
+            _bb.HasTarget = targetRes.HasTarget;
 
-            for (int i = 0; i < obs.VisibleContenders.Length; i++)
+            _bb.HasSpectator = false;
+            BotVisibleSpectator? spec = !targetRes.HasTarget
+                ? BotTacticalQueries.SelectThreatSpectator(in obs, _bb.MaxWeaponRange)
+                : null;
+
+            WeaponFirePlan firePlan;
+            if (targetRes.HasTarget)
             {
-                ref readonly var foe = ref obs.VisibleContenders[i];
-                float dist = Vector3.Distance(_bb.SelfPos, foe.Position);
-                if (dist > considerLimit)
-                {
-                    continue;
-                }
-                float score = dist * (0.45f + 0.55f * foe.CoreHpRatio);
-                if (score < bestScore)
-                {
-                    bestScore = score;
-                    bestFoe = foe;
-                    bestDist = dist;
-                }
+                var foe = targetRes.Target;
+                bool finishPush = foe.CoreHpRatio < 0.22f;
+                float rawPitch = MatchRules.ComputeLocalPitchDeg(foe.AimPosition - _bb.EyePos, obs.Self.Rotation);
+                firePlan = _thermal.Evaluate(in obs, targetRes.Distance, rawPitch, _config.ThermalPauseRatio, _config.ThermalResumeRatio, finishPush);
+            }
+            else if (spec.HasValue)
+            {
+                float specDist = Vector3.Distance(_bb.SelfPos, spec.Value.Position);
+                float rawPitch = MatchRules.ComputeLocalPitchDeg(spec.Value.AimPosition - _bb.EyePos, obs.Self.Rotation);
+                firePlan = _thermal.Evaluate(in obs, specDist, rawPitch, _config.ThermalPauseRatio, _config.ThermalResumeRatio, killPush: false);
+            }
+            else
+            {
+                firePlan = _thermal.Evaluate(in obs, 0f, float.NaN, _config.ThermalPauseRatio, _config.ThermalResumeRatio, killPush: false);
             }
 
-            if (bestFoe.HasValue)
+            _bb.FireGroupMask = firePlan.FireGroupMask;
+            _bb.AllWeaponsHot = firePlan.AllUsableWeaponsHot;
+            _bb.ThermalPaused = firePlan.AllUsableWeaponsHot;
+
+            if (targetRes.HasTarget)
             {
-                var foe = bestFoe.Value;
-                _bb.HasTarget = true;
+                var foe = targetRes.Target;
                 _bb.Target = foe;
-                _bb.TargetDist = bestDist;
+                _bb.TargetDist = targetRes.Distance;
+                _bb.TargetHasLos = targetRes.HasLineOfSight;
                 _bb.TargetIntercept = BotBallistics.ComputeDesiredAimPoint(
                     in obs,
                     foe.AimPosition,
                     foe.Velocity,
-                    bestDist,
+                    targetRes.Distance,
+                    _bb.FireGroupMask,
                     out _,
-                    out _bb.HasReadyInArc);
-                _bb.TargetHasLos = obs.World.HasLineOfSight(
-                    _bb.EyePos.X, _bb.EyePos.Y, _bb.EyePos.Z,
-                    foe.AimPosition.X, foe.AimPosition.Y, foe.AimPosition.Z);
+                    out _bb.HasReadyInArc,
+                    out _bb.SelectedWeaponRange);
+                _bb.AllyInLineOfFire = BotTacticalQueries.HasAllyInLineOfFire(in obs, _bb.EyePos, foe.AimPosition);
 
                 float flankRange = Math.Clamp(_bb.MaxWeaponRange * _config.EngageRangeRatio, 40f, 185f);
-                (_bb.FlankX, _bb.FlankZ, _bb.FlankCos) = BotTacticalQueries.ComputeFlankApproachPoint(
+                _bb.FlankCos = targetRes.FlankCos;
+                if (string.Equals(_config.StrategyId, BotStrategyId.FlankAmbush, StringComparison.Ordinal))
+                {
+                    (_bb.FlankX, _bb.FlankZ, _bb.FlankCos) = BotTacticalQueries.ComputeFlankApproachPoint(
+                        in obs,
+                        foe,
+                        flankRange,
+                        _bb.StrafeSign);
+                }
+                else
+                {
+                    _bb.FlankX = _bb.SelfPos.X;
+                    _bb.FlankZ = _bb.SelfPos.Z;
+                }
+
+                // Precompute obstacle-safe tactical combat goal for active BT strategy
+                float desiredRange;
+                float strafeOffset;
+                if (string.Equals(_config.StrategyId, BotStrategyId.KiteSniper, StringComparison.Ordinal))
+                {
+                    float prefRange = Math.Clamp(_bb.MaxWeaponRange * _config.EngageRangeRatio, 75f, 230f);
+                    desiredRange = _bb.TargetDist < prefRange * 0.78f
+                        ? Math.Clamp(_bb.TargetDist + 42f, 75f, 230f)
+                        : prefRange;
+                    strafeOffset = 0.58f;
+                }
+                else if (string.Equals(_config.StrategyId, BotStrategyId.FlankAmbush, StringComparison.Ordinal))
+                {
+                    desiredRange = flankRange;
+                    strafeOffset = 0.45f;
+                }
+                else
+                {
+                    desiredRange = Math.Clamp(_bb.MaxWeaponRange * _config.EngageRangeRatio, 55f, 195f);
+                    strafeOffset = 0.48f;
+                }
+
+                (_bb.CombatGoalX, _bb.CombatGoalZ) = BotTacticalQueries.ComputeTacticalCombatGoal(
                     in obs,
-                    foe,
-                    flankRange,
-                    _bb.StrafeSign);
+                    in foe,
+                    desiredRange,
+                    strafeOffset,
+                    _bb.StrafeSign,
+                    _config.RingEscapeMarginM,
+                    requireLos: _config.RequireLosForFlankPeek && !_bb.TargetHasLos);
 
-                if (_bb.SelfCoreHpRatio <= _config.CoverBreakHpRatio || _bb.ThermalPaused)
+                if (string.Equals(_config.StrategyId, BotStrategyId.ZoneController, StringComparison.Ordinal))
                 {
-                    _bb.HasCoverPoint = BotTacticalQueries.TryFindCoverOrHullDownPoint(
-                        in obs,
-                        foe.AimPosition,
-                        wantBreakLos: true,
-                        sampleRadiusM: 30f,
-                        out _bb.CoverX,
-                        out _bb.CoverZ);
-                }
-            }
-
-            // Spectator fallback
-            _bb.HasSpectator = false;
-            if (!_bb.HasTarget)
-            {
-                var spec = BotTacticalQueries.SelectThreatSpectator(in obs, _bb.MaxWeaponRange);
-                if (spec.HasValue)
-                {
-                    _bb.HasSpectator = true;
-                    _bb.Spectator = spec.Value;
-                    _bb.SpectatorDist = Vector3.Distance(_bb.SelfPos, spec.Value.Position);
-                    _bb.SpectatorIntercept = BotBallistics.ComputeDesiredAimPoint(
-                        in obs,
-                        spec.Value.AimPosition,
-                        spec.Value.Velocity,
-                        _bb.SpectatorDist,
-                        out _,
-                        out bool inArc);
-                    _bb.SpectatorCanFire = !_bb.ThermalPaused &&
-                                           inArc &&
-                                           _bb.SpectatorDist <= _bb.MaxWeaponRange &&
-                                           obs.World.HasLineOfSight(
-                                               _bb.EyePos.X, _bb.EyePos.Y, _bb.EyePos.Z,
-                                               spec.Value.AimPosition.X, spec.Value.AimPosition.Y, spec.Value.AimPosition.Z);
-                }
-            }
-
-            // Best upgrade drop
-            _bb.HasDrop = false;
-            if (_nav.ScavengeCooldown <= 0f)
-            {
-                float bestDropScore = 0f;
-                float safeLimitSq = _bb.SafeLimit * _bb.SafeLimit;
-                for (int i = 0; i < obs.VisibleDrops.Length; i++)
-                {
-                    ref readonly var drop = ref obs.VisibleDrops[i];
-                    if (_nav.IsDropIgnored(drop.DropId) || obs.World.IsPointBlocked(drop.X, drop.Z, 1.2f))
+                    float blendX = _bb.CombatGoalX * 0.78f + _bb.SafeRingCenterX * 0.22f;
+                    float blendZ = _bb.CombatGoalZ * 0.78f + _bb.SafeRingCenterZ * 0.22f;
+                    float pad = MathF.Max(obs.Self.Chassis.HalfWidth, obs.Self.Chassis.HalfLength) + 1.4f;
+                    if (!obs.World.IsPointBlocked(blendX, blendZ, pad))
                     {
-                        continue;
-                    }
-                    float rdx = drop.X - _bb.SafeRingCenterX;
-                    float rdz = drop.Z - _bb.SafeRingCenterZ;
-                    if (rdx * rdx + rdz * rdz > safeLimitSq)
-                    {
-                        continue;
-                    }
-                    float dist = MathF.Sqrt((drop.X - _bb.SelfPos.X) * (drop.X - _bb.SelfPos.X) + (drop.Z - _bb.SelfPos.Z) * (drop.Z - _bb.SelfPos.Z));
-                    if (dist > 280f)
-                    {
-                        continue;
-                    }
-                    float util = BotLoadoutHelpers.EvaluateDropUtility(in obs, in drop, 1.15f, _loadoutPref);
-                    if (util <= 0.01f)
-                    {
-                        continue;
-                    }
-                    float sc = util / (dist + 25f);
-                    if (sc > bestDropScore)
-                    {
-                        bestDropScore = sc;
-                        _bb.HasDrop = true;
-                        _bb.Drop = drop;
-                        _bb.DropDist = dist;
+                        _bb.CombatGoalX = blendX;
+                        _bb.CombatGoalZ = blendZ;
                     }
                 }
-            }
 
-            // Contact lead
-            _bb.HasContact = false;
-            if (obs.GunfirePings.Length > 0)
-            {
-                _bb.HasContact = true;
-                _bb.ContactX = obs.GunfirePings[0].X;
-                _bb.ContactZ = obs.GunfirePings[0].Z;
+                // Multi-ring Sion urban cover / corner-peek (cached 0.25s)
+                bool needCover = _bb.SelfCoreHpRatio <= _config.CoverBreakHpRatio || _bb.AllWeaponsHot || _bb.CoverBreakTimer > 0f;
+                bool needPeek = !needCover && !_bb.TargetHasLos;
+                if (needCover || needPeek)
+                {
+                    int desiredMode = needCover ? 1 : 2;
+                    if (_bb.CoverCacheTimer <= 0f || _bb.CachedCoverTargetId != foe.SlotId || _bb.CachedCoverMode != desiredMode)
+                    {
+                        _bb.CachedCoverTargetId = foe.SlotId;
+                        _bb.CachedCoverMode = desiredMode;
+                        _bb.CoverCacheTimer = 0.35f;
+                        if (needCover)
+                        {
+                            _bb.HasCoverPoint = BotTacticalQueries.TryFindUrbanCoverPoint(
+                                in obs,
+                                foe.AimPosition,
+                                out _bb.CoverX,
+                                out _bb.CoverZ,
+                                _config.RingEscapeMarginM);
+                            _bb.HasPeekPoint = false;
+                        }
+                        else
+                        {
+                            _bb.HasPeekPoint = BotTacticalQueries.TryFindUrbanPeekPoint(
+                                in obs,
+                                foe.AimPosition,
+                                out _bb.PeekX,
+                                out _bb.PeekZ,
+                                _config.RingEscapeMarginM);
+                            _bb.HasCoverPoint = false;
+                        }
+                    }
+                }
+                else
+                {
+                    _bb.HasCoverPoint = false;
+                    _bb.HasPeekPoint = false;
+                    _bb.CachedCoverMode = 0;
+                }
             }
             else
             {
-                float bestSq = 400f * 400f;
-                for (int g = 0; g < obs.RadarGhosts.Length; g++)
-                {
-                    ref readonly var ghost = ref obs.RadarGhosts[g];
-                    if (ghost.IsSpectator || ghost.LastSeenAge > 6.0f)
-                    {
-                        continue;
-                    }
-                    float d2 = (ghost.LastSeenX - _bb.SelfPos.X) * (ghost.LastSeenX - _bb.SelfPos.X) +
-                               (ghost.LastSeenZ - _bb.SelfPos.Z) * (ghost.LastSeenZ - _bb.SelfPos.Z);
-                    if (d2 < bestSq && d2 > 144f)
-                    {
-                        bestSq = d2;
-                        _bb.HasContact = true;
-                        _bb.ContactX = ghost.LastSeenX;
-                        _bb.ContactZ = ghost.LastSeenZ;
-                    }
-                }
+                _bb.HasCoverPoint = false;
+                _bb.HasPeekPoint = false;
+                _bb.CachedCoverMode = 0;
             }
 
+            if (spec.HasValue)
+            {
+                _bb.HasSpectator = true;
+                _bb.Spectator = spec.Value;
+                _bb.SpectatorDist = Vector3.Distance(_bb.SelfPos, spec.Value.Position);
+                _bb.SpectatorIntercept = BotBallistics.ComputeDesiredAimPoint(
+                    in obs,
+                    spec.Value.AimPosition,
+                    spec.Value.Velocity,
+                    _bb.SpectatorDist,
+                    _bb.FireGroupMask,
+                    out _,
+                    out bool inArc,
+                    out float selectedRange);
+                bool allyInLof = BotTacticalQueries.HasAllyInLineOfFire(in obs, _bb.EyePos, spec.Value.AimPosition);
+                _bb.SpectatorCanFire = _bb.FireGroupMask != 0 &&
+                                       inArc &&
+                                       !allyInLof &&
+                                       _bb.SpectatorDist <= selectedRange * 1.02f &&
+                                       obs.World.HasLineOfSight(
+                                           _bb.EyePos.X, _bb.EyePos.Y, _bb.EyePos.Z,
+                                           spec.Value.AimPosition.X, spec.Value.AimPosition.Y, spec.Value.AimPosition.Z);
+            }
+
+            // Best safe drop
+            BotTacticalQueries.FindBestSafeDrops(
+                in obs,
+                _bb.SafeLimit,
+                maxSearchDist: 280f,
+                chassisUpgradeWeight: 1.15f,
+                _loadoutPref,
+                _nav,
+                out BotVisibleDrop? bestChassis,
+                out float chassisUtil,
+                out float chassisDist,
+                out BotVisibleDrop? bestModule,
+                out float moduleUtil,
+                out float moduleDist);
+
+            _bb.HasDrop = false;
+            float chassisScore = bestChassis.HasValue ? chassisUtil / (chassisDist + 25f) : -1f;
+            float moduleScore = bestModule.HasValue ? moduleUtil / (moduleDist + 25f) : -1f;
+            if (bestChassis.HasValue && chassisScore >= moduleScore)
+            {
+                _bb.HasDrop = true;
+                _bb.Drop = bestChassis.Value;
+                _bb.DropDist = chassisDist;
+            }
+            else if (bestModule.HasValue)
+            {
+                _bb.HasDrop = true;
+                _bb.Drop = bestModule.Value;
+                _bb.DropDist = moduleDist;
+            }
+
+            // Contact lead & squad cohesion
+            _bb.HasContact = BotTacticalQueries.FindBestContact(in obs, out _bb.ContactX, out _bb.ContactZ, out _);
             _bb.HasSquadAnchor = BotTacticalQueries.TryComputeSquadCohesionGoal(
                 in obs,
                 65f,
                 out _bb.SquadAnchorX,
                 out _bb.SquadAnchorZ);
+
+            // Obstacle-safe patrol sweep
+            float maxR = _bb.SafeLimit * _config.PatrolSweepRadiusRatio;
+            float sweep = 0.35f + 0.65f * (0.5f + 0.5f * MathF.Sin(_bb.MatchTime * 0.25f + _bb.SlotId * 1.1f));
+            float r = maxR * sweep;
+            float ang = _bb.SlotId * 1.15f + _bb.MatchTime * 0.28f;
+            _bb.PatrolGoalX = _bb.SafeRingCenterX;
+            _bb.PatrolGoalZ = _bb.SafeRingCenterZ;
+            for (int k = 0; k < 4; k++)
+            {
+                float candAng = ang + k * 0.52f;
+                float px = _bb.SafeRingCenterX + MathF.Cos(candAng) * r;
+                float pz = _bb.SafeRingCenterZ + MathF.Sin(candAng) * r;
+                if (!obs.World.IsPointBlocked(px, pz, 4f))
+                {
+                    _bb.PatrolGoalX = px;
+                    _bb.PatrolGoalZ = pz;
+                    break;
+                }
+            }
         }
 
         private BtNode BuildTree(BehaviorTreeStrategyConfig cfg)
         {
-            // Shared survival preemption subtrees
             var ringEscape = new BtSequence(
                 new BtCondition(bb => bb.RingMargin < cfg.RingEscapeMarginM),
                 new BtAction(bb =>
@@ -612,18 +714,18 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 new BtCondition(bb => bb.HasDodge),
                 new BtAction(bb =>
                 {
-                    bb.GoalX = bb.SelfPos.X + bb.DodgeX * 36f;
-                    bb.GoalZ = bb.SelfPos.Z + bb.DodgeZ * 36f;
+                    bb.GoalX = bb.SelfPos.X + bb.DodgeX * 18f;
+                    bb.GoalZ = bb.SelfPos.Z + bb.DodgeZ * 18f;
                     bb.WantFire = CanSnapFire(bb, cfg);
                     return BtStatus.Success;
                 }));
 
             var coverBreak = new BtSequence(
                 new BtCondition(bb => bb.HasTarget && bb.PeekCommitTimer <= 0f &&
-                    (bb.SelfCoreHpRatio <= cfg.CoverBreakHpRatio || bb.ThermalPaused || bb.CoverBreakTimer > 0f)),
+                    (bb.SelfCoreHpRatio <= cfg.CoverBreakHpRatio || bb.AllWeaponsHot || bb.CoverBreakTimer > 0f)),
                 new BtAction(bb =>
                 {
-                    if (bb.SelfCoreHpRatio <= cfg.CoverBreakHpRatio || bb.ThermalPaused)
+                    if (bb.SelfCoreHpRatio <= cfg.CoverBreakHpRatio || bb.AllWeaponsHot)
                     {
                         bb.CoverBreakTimer = MathF.Max(bb.CoverBreakTimer, 0.45f);
                     }
@@ -634,11 +736,10 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                     }
                     else
                     {
-                        float awayYaw = MathF.Atan2(bb.SelfPos.X - bb.Target.Position.X, bb.SelfPos.Z - bb.Target.Position.Z);
-                        bb.GoalX = bb.SelfPos.X + MathF.Sin(awayYaw) * 35f;
-                        bb.GoalZ = bb.SelfPos.Z + MathF.Cos(awayYaw) * 35f;
+                        bb.GoalX = bb.CombatGoalX;
+                        bb.GoalZ = bb.CombatGoalZ;
                     }
-                    bb.WantFire = !bb.ThermalPaused && bb.Target.CoreHpRatio < 0.20f && CanSnapFire(bb, cfg);
+                    bb.WantFire = !bb.AllWeaponsHot && bb.Target.CoreHpRatio < 0.20f && CanSnapFire(bb, cfg);
                     return BtStatus.Success;
                 }));
 
@@ -656,6 +757,16 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                         bb.PreferredSwapDropId = bb.Drop.DropId;
                     }
                     bb.WantFire = CanSnapFire(bb, cfg);
+                    return BtStatus.Success;
+                }));
+
+            var acquireFiringLos = new BtSequence(
+                new BtCondition(bb => bb.HasTarget && !bb.TargetHasLos && bb.HasPeekPoint),
+                new BtAction(bb =>
+                {
+                    bb.GoalX = bb.PeekX;
+                    bb.GoalZ = bb.PeekZ;
+                    bb.WantFire = false;
                     return BtStatus.Success;
                 }));
 
@@ -696,12 +807,8 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
 
             var patrolSweep = new BtAction(bb =>
             {
-                float maxR = bb.SafeLimit * cfg.PatrolSweepRadiusRatio;
-                float sweep = 0.35f + 0.65f * (0.5f + 0.5f * MathF.Sin(bb.MatchTime * 0.25f + bb.SlotId * 1.1f));
-                float r = maxR * sweep;
-                float ang = bb.SlotId * 1.15f + bb.MatchTime * 0.28f;
-                bb.GoalX = bb.SafeRingCenterX + MathF.Cos(ang) * r;
-                bb.GoalZ = bb.SafeRingCenterZ + MathF.Sin(ang) * r;
+                bb.GoalX = bb.PatrolGoalX;
+                bb.GoalZ = bb.PatrolGoalZ;
                 return BtStatus.Success;
             });
 
@@ -710,6 +817,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 ordnanceDodge,
                 coverBreak,
                 grabUpgradeDrop,
+                acquireFiringLos,
                 combatSubtree,
                 spectatorEngage,
                 huntContact,
@@ -719,8 +827,6 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
 
         private static BtNode BuildFlankAmbushSubtree(BehaviorTreeStrategyConfig cfg)
         {
-            // MemSequence: first maneuver out of enemy forward cone (FlankCos <= FlankCosThreshold),
-            // then commit to a timed PeekCommitSec ambush burst!
             var maneuverToFlank = new BtAction(bb =>
             {
                 if (!bb.HasTarget)
@@ -733,7 +839,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 }
                 bb.GoalX = bb.FlankX;
                 bb.GoalZ = bb.FlankZ;
-                bool fireDuringApproach = !cfg.RequireLosForFlankPeek && CanSnapFire(bb, cfg) && bb.TargetDist < bb.MaxWeaponRange * 0.65f;
+                bool fireDuringApproach = !cfg.RequireLosForFlankPeek && CanSnapFire(bb, cfg) && bb.TargetDist < bb.SelectedWeaponRange * 0.65f;
                 bb.WantFire = fireDuringApproach;
                 return BtStatus.Running;
             });
@@ -748,13 +854,15 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 {
                     bb.PeekCommitTimer = cfg.PeekCommitSec;
                 }
-                float desiredRange = Math.Clamp(bb.MaxWeaponRange * cfg.EngageRangeRatio, 40f, 185f);
-                OrbitPoint(bb, desiredRange, 0.45f);
+                bb.GoalX = bb.CombatGoalX;
+                bb.GoalZ = bb.CombatGoalZ;
                 bool losOk = !cfg.RequireLosForFlankPeek || bb.TargetHasLos;
-                bb.WantFire = !bb.ThermalPaused &&
+                bb.WantFire = bb.FireGroupMask != 0 &&
+                              !bb.AllWeaponsHot &&
                               bb.HasReadyInArc &&
+                              !bb.AllyInLineOfFire &&
                               losOk &&
-                              bb.TargetDist <= bb.MaxWeaponRange * 1.05f;
+                              bb.TargetDist <= bb.SelectedWeaponRange * 1.06f;
                 return bb.PeekCommitTimer > 0.05f ? BtStatus.Running : BtStatus.Success;
             });
 
@@ -769,18 +877,8 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 new BtCondition(bb => bb.HasTarget),
                 new BtAction(bb =>
                 {
-                    float desiredRange = Math.Clamp(bb.MaxWeaponRange * cfg.EngageRangeRatio, 75f, 230f);
-                    if (bb.TargetDist < desiredRange * 0.78f)
-                    {
-                        float awayYaw = MathF.Atan2(bb.SelfPos.X - bb.Target.Position.X, bb.SelfPos.Z - bb.Target.Position.Z);
-                        float kiteYaw = awayYaw + 0.35f * bb.StrafeSign;
-                        bb.GoalX = bb.SelfPos.X + MathF.Sin(kiteYaw) * 40f;
-                        bb.GoalZ = bb.SelfPos.Z + MathF.Cos(kiteYaw) * 40f;
-                    }
-                    else
-                    {
-                        OrbitPoint(bb, desiredRange, 0.58f);
-                    }
+                    bb.GoalX = bb.CombatGoalX;
+                    bb.GoalZ = bb.CombatGoalZ;
                     bb.WantFire = CanSnapFire(bb, cfg);
                     return BtStatus.Success;
                 }));
@@ -792,37 +890,25 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 new BtCondition(bb => bb.HasTarget),
                 new BtAction(bb =>
                 {
-                    // Anchor between safe ring center and engagement range so we never get pushed out of zone
-                    float desiredRange = Math.Clamp(bb.MaxWeaponRange * cfg.EngageRangeRatio, 55f, 195f);
-                    OrbitPoint(bb, desiredRange, 0.48f);
-                    bb.GoalX = bb.GoalX * 0.78f + bb.SafeRingCenterX * 0.22f;
-                    bb.GoalZ = bb.GoalZ * 0.78f + bb.SafeRingCenterZ * 0.22f;
+                    bb.GoalX = bb.CombatGoalX;
+                    bb.GoalZ = bb.CombatGoalZ;
                     bb.WantFire = CanSnapFire(bb, cfg);
                     return BtStatus.Success;
                 }));
         }
 
-        private static void OrbitPoint(BotBlackboard bb, float desiredRange, float strafeOffset)
-        {
-            float toSelfX = bb.SelfPos.X - bb.Target.Position.X;
-            float toSelfZ = bb.SelfPos.Z - bb.Target.Position.Z;
-            float baseAng = MathF.Atan2(toSelfZ, toSelfX) + strafeOffset * bb.StrafeSign;
-            bb.GoalX = bb.Target.Position.X + MathF.Cos(baseAng) * desiredRange;
-            bb.GoalZ = bb.Target.Position.Z + MathF.Sin(baseAng) * desiredRange;
-        }
-
         private static bool CanSnapFire(BotBlackboard bb, BehaviorTreeStrategyConfig cfg)
         {
-            if (!bb.HasTarget)
+            if (!bb.HasTarget || bb.FireGroupMask == 0 || bb.AllyInLineOfFire)
             {
                 return false;
             }
             bool finishPush = bb.Target.CoreHpRatio < 0.22f;
             bool losOk = !cfg.RequireLosForFlankPeek || bb.TargetHasLos;
-            return (!bb.ThermalPaused || finishPush) &&
+            return (!bb.AllWeaponsHot || finishPush) &&
                    bb.HasReadyInArc &&
                    losOk &&
-                   bb.TargetDist <= bb.MaxWeaponRange * 1.05f;
+                   bb.TargetDist <= bb.SelectedWeaponRange * 1.06f;
         }
     }
 }
