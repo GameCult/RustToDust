@@ -932,9 +932,9 @@ namespace RustToDust.Core
         public static bool CanConsumeFieldRepair(ChassisGrid grid) =>
             grid.CoreHp < grid.MaxCoreHp - 0.5f || grid.TotalArmorRatio() < 0.995f;
 
-        public GroundDrop SpawnModuleDrop(float x, float z, ModuleSpec module, bool isContested = false)
+        public GroundDrop SpawnModuleDrop(float x, float z, ModuleSpec module, bool isContested = false, bool isSalvagedWreck = false)
         {
-            var drop = new GroundDrop(_nextDropId++, x, z, null, module, FieldRepairKind.None, isContested, isSalvagedWreck: false);
+            var drop = new GroundDrop(_nextDropId++, x, z, null, module, FieldRepairKind.None, isContested, isSalvagedWreck);
             GroundDrops.Add(drop);
             DropSpawned?.Invoke(drop);
             return drop;
@@ -1316,7 +1316,7 @@ namespace RustToDust.Core
                 return false;
             }
 
-            if (!contender.Grid.TryQuickBoltOrCargo(drop.Module, out string? boltedHardpointId))
+            if (!contender.Grid.TryQuickBoltOrCargo(drop.Module, out string? boltedHardpointId, grantNewArmorDelta: !drop.IsSalvagedWreck))
             {
                 return false;
             }
@@ -1345,7 +1345,7 @@ namespace RustToDust.Core
             }
 
             var oldChassis = contender.Grid.Spec;
-            float preSwapBaseHullRatio = contender.Grid.BaseHullArmorRatio();
+            float preSwapArmorRatio = contender.Grid.TotalArmorRatio();
             var overflow = contender.Grid.SwapChassis(drop.Chassis, drop.ArmorRatio);
             drop.PickedUp = true;
             if (drop.IsContested)
@@ -1354,11 +1354,11 @@ namespace RustToDust.Core
             }
             DropPickedUp?.Invoke(drop.Id, contender.Id);
 
-            float discardedArmorRatio = MathF.Min(preSwapBaseHullRatio, ChassisGrid.SalvagedWreckArmorRatio);
+            float discardedArmorRatio = MathF.Min(preSwapArmorRatio, ChassisGrid.SalvagedWreckArmorRatio);
             SpawnChassisDrop(contender.X - 2.2f, contender.Z - 2.2f, oldChassis, isContested: false, isSalvagedWreck: true, armorRatio: discardedArmorRatio);
             for (int i = 0; i < overflow.Count; i++)
             {
-                SpawnModuleDrop(contender.X + 1.5f + i * 0.7f, contender.Z - 1.5f, overflow[i]);
+                SpawnModuleDrop(contender.X + 1.5f + i * 0.7f, contender.Z - 1.5f, overflow[i], isContested: false, isSalvagedWreck: true);
             }
 
             contender.TargetHoverAltAgl = contender.Grid.Spec.IsVtol ? 10.0f : 3.0f;

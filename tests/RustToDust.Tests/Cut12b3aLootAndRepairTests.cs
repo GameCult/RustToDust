@@ -758,13 +758,11 @@ namespace RustToDust.Tests
                 }
             }
             Assert.Equal(0f, c.Grid.TotalArmorRatio(), precision: 4);
-            Assert.Equal(0f, c.Grid.BaseHullArmorRatio(), precision: 4);
 
-            // Pick up a fresh ground GildedPlate onto stripped A: ablative bonus is allowed while mounted,
-            // but BaseHullArmorRatio() MUST stay 0.0f so it can never bleed into dropped base hull on swap.
+            // Pick up a fresh ground GildedPlate onto stripped A: strict ratio monotonicity keeps 0% cell armor at 0f
             var plateDrop = state.SpawnModuleDrop(c.X + 0.8f, c.Z, Catalog.GildedPlate);
             Assert.True(state.TryInteractDropById(0, plateDrop.Id));
-            Assert.Equal(0f, c.Grid.BaseHullArmorRatio(), precision: 4);
+            Assert.Equal(0f, c.Grid.TotalArmorRatio(), precision: 4);
 
             // Spawn a 0% salvaged Mule (B) drop and swap A -> B -> A
             var muleDrop = state.SpawnChassisDrop(c.X + 1.2f, c.Z, Catalog.Mule, isContested: false, isSalvagedWreck: true, armorRatio: 0f);
@@ -777,7 +775,6 @@ namespace RustToDust.Tests
             Assert.True(state.TryInteractDropById(0, droppedPaladin.Id));
             Assert.Equal("paladin", c.Grid.Spec.Id);
             Assert.Equal(0f, c.Grid.TotalArmorRatio(), precision: 4);
-            Assert.Equal(0f, c.Grid.BaseHullArmorRatio(), precision: 4);
 
             // Ensure GildedPlate is in cargo (or add one to cargo) and re-equip from cargo onto an armor hardpoint on A
             var armorHp = c.Grid.Spec.Hardpoints.First(hp => hp.Kind == HardpointKind.Armor);
@@ -791,9 +788,8 @@ namespace RustToDust.Tests
             }
             Assert.True(c.Grid.TryEquipFromCargo(plateCargoIdx, armorHp.Id));
             Assert.Equal(0f, c.Grid.TotalArmorRatio(), precision: 4);
-            Assert.Equal(0f, c.Grid.BaseHullArmorRatio(), precision: 4);
 
-            // Swap A -> B and B -> A again: base hull & total armor on A MUST remain strictly 0.0f
+            // Swap A -> B and B -> A again: armor on A MUST remain strictly 0.0f
             var droppedMule = state.GroundDrops.Last(d => !d.PickedUp && d.Chassis?.Id == "mule");
             Assert.Equal(0f, droppedMule.ArmorRatio, precision: 4);
             Assert.True(state.TryInteractDropById(0, droppedMule.Id));
@@ -802,8 +798,128 @@ namespace RustToDust.Tests
 
             Assert.True(state.TryInteractDropById(0, droppedPaladin2.Id));
             Assert.Equal("paladin", c.Grid.Spec.Id);
-            Assert.Equal(0f, c.Grid.BaseHullArmorRatio(), precision: 4);
             Assert.Equal(0f, c.Grid.TotalArmorRatio(), precision: 4);
+        }
+
+        [Fact]
+        public void RatioMonotonicity_GildedToWeldedSwapNeverExceedsMaxArmorOrBleedsIntoHull()
+        {
+            var state = new MatchState(seed: 1212, mapKind: ArenaMapKind.Desert, skipInitialDrop: true);
+            var c = state.Contenders[0];
+            var jackal = Catalog.ChassisById["jackal"];
+            c.Grid.SwapChassis(Catalog.Paladin, initialArmorRatio: 1.0f);
+
+            // Strip Paladin to 0% armor and put WeldedPlate in cargo
+            for (int y = 0; y < c.Grid.Spec.Height; y++)
+            {
+                for (int x = 0; x < c.Grid.Spec.Width; x++)
+                {
+                    c.Grid.Armor[x, y] = 0f;
+                }
+            }
+            c.Grid.Cargo.Clear();
+            Assert.True(c.Grid.TryAddCargo(Catalog.WeldedPlate));
+
+            // Pick up fresh ground GildedPlate, then replace it via TryEquipFromCargo(WeldedPlate)
+            var gildedDrop = state.SpawnModuleDrop(c.X + 0.8f, c.Z, Catalog.GildedPlate);
+            Assert.True(state.TryInteractDropById(0, gildedDrop.Id));
+
+            var mountedGilded = c.Grid.Mounted.First(m => m.Spec.Id == Catalog.GildedPlate.Id);
+            int weldedIdx = c.Grid.Cargo.FindIndex(m => m.Id == Catalog.WeldedPlate.Id);
+            Assert.True(weldedIdx >= 0);
+            Assert.True(c.Grid.TryEquipFromCargo(weldedIdx, mountedGilded.HardpointId));
+
+            // Every cell must satisfy Armor[x,y] <= MaxArmor[x,y] unconditionally
+            for (int y = 0; y < c.Grid.Spec.Height; y++)
+            {
+                for (int x = 0; x < c.Grid.Spec.Width; x++)
+                {
+                    Assert.True(c.Grid.Armor[x, y] <= c.Grid.MaxArmor[x, y] + 1e-4f,
+                        $"Cell ({x},{y}) Armor={c.Grid.Armor[x, y]:F2} exceeded MaxArmor={c.Grid.MaxArmor[x, y]:F2}");
+                }
+            }
+
+            // Swap Paladin -> 0% Jackal -> Paladin: final Paladin armor MUST be 0f
+            var jackalDrop = state.SpawnChassisDrop(c.X + 1.1f, c.Z, jackal, isContested: false, isSalvagedWreck: true, armorRatio: 0f);
+            Assert.True(state.TryInteractDropById(0, jackalDrop.Id));
+            var droppedPaladin = state.GroundDrops.Last(d => !d.PickedUp && d.Chassis?.Id == "paladin");
+            Assert.Equal(0f, droppedPaladin.ArmorRatio, precision: 4);
+
+            Assert.True(state.TryInteractDropById(0, droppedPaladin.Id));
+            Assert.Equal("paladin", c.Grid.Spec.Id);
+            Assert.Equal(0f, c.Grid.TotalArmorRatio(), precision: 4);
+        }
+
+        [Fact]
+        public void RatioMonotonicity_OverflowPlateDropPickupNeverManufacturesFreeArmor()
+        {
+            var state = new MatchState(seed: 1213, mapKind: ArenaMapKind.Desert, skipInitialDrop: true);
+            var c = state.Contenders[0];
+            var jackal = Catalog.ChassisById["jackal"];
+            c.Grid.SwapChassis(Catalog.Paladin, initialArmorRatio: 1.0f);
+
+            // Mount GildedPlate on Paladin, fill every armor/cargo slot so swapping to smaller Jackal overflows GildedPlate to ground
+            var armorHp = c.Grid.Spec.Hardpoints.First(hp => hp.Kind == HardpointKind.Armor);
+            Assert.True(c.Grid.TryMount(Catalog.GildedPlate, armorHp.Id));
+            // Strip Paladin completely to 0% armor after mounting
+            for (int y = 0; y < c.Grid.Spec.Height; y++)
+            {
+                for (int x = 0; x < c.Grid.Spec.Width; x++)
+                {
+                    c.Grid.Armor[x, y] = 0f;
+                }
+            }
+            c.Grid.Cargo.Clear();
+            while (c.Grid.Cargo.Count < c.Grid.Spec.CargoCapacity)
+            {
+                Assert.True(c.Grid.TryAddCargo(Catalog.WeldedPlate));
+            }
+
+            // Swap to 0% Jackal -> overflows GildedPlate (or extra plates) to ground tagged IsSalvagedWreck=true
+            var jackalDrop = state.SpawnChassisDrop(c.X + 1.0f, c.Z, jackal, isContested: false, isSalvagedWreck: true, armorRatio: 0f);
+            int dropsBeforeSwap = state.GroundDrops.Count;
+            Assert.True(state.TryInteractDropById(0, jackalDrop.Id));
+
+            var overflowPlateDrops = state.GroundDrops.Skip(dropsBeforeSwap)
+                .Where(d => !d.PickedUp && d.Module is { ArmorBonus: > 0f })
+                .ToList();
+            Assert.NotEmpty(overflowPlateDrops);
+            Assert.All(overflowPlateDrops, d => Assert.True(d.IsSalvagedWreck));
+
+            // Swap back to dropped Paladin and pick up the overflowed ground plate
+            var droppedPaladin = state.GroundDrops.Last(d => !d.PickedUp && d.Chassis?.Id == "paladin");
+            Assert.True(state.TryInteractDropById(0, droppedPaladin.Id));
+            Assert.Equal("paladin", c.Grid.Spec.Id);
+            c.Grid.Mounted.RemoveAll(m => m.HardpointId == armorHp.Id);
+
+            var overflowPlate = overflowPlateDrops[0];
+            Assert.True(state.TryInteractDropById(0, overflowPlate.Id));
+            Assert.Equal(0f, c.Grid.TotalArmorRatio(), precision: 4);
+        }
+
+        [Fact]
+        public void RatioMonotonicity_FullHullCargoPlateEquip_PreservesLegitimateHullArmorOnSwap()
+        {
+            var state = new MatchState(seed: 1214, mapKind: ArenaMapKind.Desert, skipInitialDrop: true);
+            var c = state.Contenders[0];
+            var jackal = Catalog.ChassisById["jackal"];
+            c.Grid.SwapChassis(Catalog.Paladin, initialArmorRatio: 1.0f);
+            Assert.Equal(1.0f, c.Grid.TotalArmorRatio(), precision: 4);
+
+            // Equip GildedPlate from cargo onto 100%-hull Paladin (grantNewArmorDelta: false)
+            var armorHp = c.Grid.Spec.Hardpoints.First(hp => hp.Kind == HardpointKind.Armor);
+            c.Grid.Cargo.Clear();
+            Assert.True(c.Grid.TryAddCargo(Catalog.GildedPlate));
+            Assert.True(c.Grid.TryEquipFromCargo(0, armorHp.Id));
+
+            // Swap to Jackal -> discarded Paladin drop MUST retain legitimate base hull armor (> 0.35f, capped at 0.45f)
+            var jackalDrop = state.SpawnChassisDrop(c.X + 1.0f, c.Z, jackal, isContested: false, isSalvagedWreck: false, armorRatio: 1.0f);
+            Assert.True(state.TryInteractDropById(0, jackalDrop.Id));
+
+            var droppedPaladin = state.GroundDrops.Last(d => !d.PickedUp && d.Chassis?.Id == "paladin");
+            Assert.True(droppedPaladin.ArmorRatio > 0.35f,
+                $"100%-hull Paladin lost legitimate base hull armor after cargo plate equip: dropped ArmorRatio={droppedPaladin.ArmorRatio:F4}");
+            Assert.InRange(droppedPaladin.ArmorRatio, 0.44f, 0.46f);
         }
 
         [Fact]

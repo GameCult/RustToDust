@@ -335,10 +335,10 @@ namespace RustToDust.Core
             return null;
         }
 
-        public bool TryQuickBoltOrCargo(ModuleSpec mod, out string? boltedHardpointId)
+        public bool TryQuickBoltOrCargo(ModuleSpec mod, out string? boltedHardpointId, bool grantNewArmorDelta = true)
         {
             var freeHp = FindFirstEmptyCompatibleHardpoint(mod);
-            if (freeHp is not null && TryMount(mod, freeHp.Id))
+            if (freeHp is not null && TryMount(mod, freeHp.Id, grantNewArmorDelta: grantNewArmorDelta))
             {
                 boltedHardpointId = freeHp.Id;
                 if (mod.Kind == HardpointKind.Weapon && GetMountedOn(freeHp.Id) is { } newlyMounted)
@@ -887,104 +887,6 @@ namespace RustToDust.Core
             return max > 0f ? cur / max : 0f;
         }
 
-        public float BaseHullArmorRatio()
-        {
-            int w = Spec.Width;
-            int h = Spec.Height;
-            int totalCells = w * h;
-            if (totalCells <= 0)
-            {
-                return 0f;
-            }
-
-            Span<float> baseMax = totalCells <= 256 ? stackalloc float[totalCells] : new float[totalCells];
-            Span<float> modBonus = totalCells <= 256 ? stackalloc float[totalCells] : new float[totalCells];
-
-            for (int y = 0; y < h; y++)
-            {
-                for (int x = 0; x < w; x++)
-                {
-                    if (Spec.IsActive(x, y))
-                    {
-                        baseMax[y * w + x] = Spec.BaseCellArmor;
-                    }
-                }
-            }
-
-            for (int i = 0; i < Spec.Hardpoints.Length; i++)
-            {
-                var hp = Spec.Hardpoints[i];
-                if (hp.ArmorBonus == 0f)
-                {
-                    continue;
-                }
-                for (int dy = 0; dy < hp.Height; dy++)
-                {
-                    for (int dx = 0; dx < hp.Width; dx++)
-                    {
-                        int x = hp.X + dx;
-                        int y = hp.Y + dy;
-                        if (Spec.IsActive(x, y))
-                        {
-                            baseMax[y * w + x] += hp.ArmorBonus;
-                        }
-                    }
-                }
-            }
-
-            for (int i = 0; i < Mounted.Count; i++)
-            {
-                var mod = Mounted[i];
-                if (mod.Spec.ArmorBonus <= 0f)
-                {
-                    continue;
-                }
-                var hp = FindHardpoint(mod.HardpointId);
-                if (hp is null)
-                {
-                    continue;
-                }
-                int activeCells = CountActiveCellsInHardpoint(hp);
-                if (activeCells <= 0)
-                {
-                    continue;
-                }
-                float armorShare = mod.Spec.ArmorBonus / activeCells;
-                for (int dy = 0; dy < hp.Height; dy++)
-                {
-                    for (int dx = 0; dx < hp.Width; dx++)
-                    {
-                        int x = hp.X + dx;
-                        int y = hp.Y + dy;
-                        if (Spec.IsActive(x, y))
-                        {
-                            modBonus[y * w + x] += armorShare;
-                        }
-                    }
-                }
-            }
-
-            float cur = 0f;
-            float max = 0f;
-            for (int y = 0; y < h; y++)
-            {
-                for (int x = 0; x < w; x++)
-                {
-                    if (!Spec.IsActive(x, y))
-                    {
-                        continue;
-                    }
-                    int idx = y * w + x;
-                    float bMax = baseMax[idx];
-                    float hullCur = Math.Clamp(Armor[x, y] - modBonus[idx], 0f, bMax);
-                    cur += hullCur;
-                    max += bMax;
-                }
-            }
-
-            return max > 0f ? cur / max : 0f;
-        }
-
         public float ComputeMaxThermalRatio()
         {
             float worst = 0f;
@@ -1390,25 +1292,33 @@ namespace RustToDust.Core
                 }
             }
 
-            if (grantNewArmorDelta)
+            // Enforce strict per-cell ratio monotonicity unconditionally:
+            // mounting/unmounting/swapping modules can NEVER raise a cell's armor ratio or exceed MaxArmor.
+            for (int y = 0; y < h; y++)
             {
-                for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
                 {
-                    for (int x = 0; x < w; x++)
+                    if (!Spec.IsActive(x, y))
                     {
-                        if (!Spec.IsActive(x, y))
-                        {
-                            continue;
-                        }
-                        float delta = MaxArmor[x, y] - previousMax[x, y];
-                        if (delta > 0f)
-                        {
-                            Armor[x, y] = MathF.Min(MaxArmor[x, y], Armor[x, y] + delta);
-                        }
-                        else
-                        {
-                            Armor[x, y] = MathF.Min(Armor[x, y], MaxArmor[x, y]);
-                        }
+                        continue;
+                    }
+                    float prevMax = previousMax[x, y];
+                    float prevArm = Armor[x, y];
+                    float prevRatio = prevMax > 1e-4f ? Math.Clamp(prevArm / prevMax, 0f, 1f) : 0f;
+                    float nextMax = MaxArmor[x, y];
+                    if (nextMax < prevMax)
+                    {
+                        Armor[x, y] = prevRatio * nextMax;
+                    }
+                    else if (nextMax > prevMax)
+                    {
+                        Armor[x, y] = grantNewArmorDelta
+                            ? prevRatio * nextMax
+                            : MathF.Min(prevArm, nextMax);
+                    }
+                    else
+                    {
+                        Armor[x, y] = MathF.Min(prevArm, nextMax);
                     }
                 }
             }
