@@ -1861,7 +1861,7 @@ namespace RustToDust.Ymir
                 var wFwd = Vector3.Transform(Vector3.UnitZ, q);
                 wFwd.Y = 0f;
                 wFwd = wFwd.LengthSquared() < 1e-4f ? Vector3.UnitZ : Vector3.Normalize(wFwd);
-                float wMaxSpeed = MathF.Max(4f, c.Grid.Spec.MaxSpeed) * c.Grid.LegIntegrity;
+                float wMaxSpeed = MathF.Max(4f, c.Grid.Spec.MaxSpeed) * c.Grid.LegIntegrity * c.Grid.ComputeEngineSpeedFactor();
                 Vector3 desiredHorizVel = wFwd * (c.ThrottleCmd * wMaxSpeed);
                 float wTargetYawVel = -c.SteerCmd * c.Grid.ComputeTurnRate();
 
@@ -1911,7 +1911,7 @@ namespace RustToDust.Ymir
             }
 
             float thrust = c.Grid.ComputeDriveThrust();
-            float maxSpeed = MathF.Max(4f, c.Grid.Spec.MaxSpeed);
+            float maxSpeed = MathF.Max(4f, c.Grid.Spec.MaxSpeed) * c.Grid.ComputeEngineSpeedFactor();
             float forwardSpeed = Vector3.Dot(vel, driveForward);
             float lateralSpeed = Vector3.Dot(vel, driveRight);
             float gripScale = groundedCorners > 0 ? (0.4f + 0.6f * (groundedCorners / 4f)) : 0.12f;
@@ -2554,7 +2554,7 @@ namespace RustToDust.Ymir
             }
 
             float thrust = c.Grid.ComputeDriveThrust();
-            float maxSpeed = MathF.Max(6f, spec.MaxSpeed);
+            float maxSpeed = MathF.Max(6f, spec.MaxSpeed) * c.Grid.ComputeEngineSpeedFactor();
             float forwardSpeed = Vector3.Dot(horizVel, forward);
             float lateralSpeed = Vector3.Dot(horizVel, right);
 
@@ -3103,7 +3103,8 @@ namespace RustToDust.Ymir
                     operational,
                     minPitch,
                     maxPitch,
-                    mod.FireGroupMask);
+                    mod.FireGroupMask,
+                    mod.ThermalLocked);
             }
 
             int cargoCount = 0;
@@ -3764,7 +3765,7 @@ namespace RustToDust.Ymir
                     {
                         mod.Cooldown = MathF.Max(0f, mod.Cooldown - FixedDt);
                     }
-                    if (mod.CurrentTemp > mod.Spec.OptimalTemp + mod.Spec.PlateauWidth * 0.6f)
+                    if (mod.ThermalLocked || mod.CurrentTemp > mod.Spec.OptimalTemp + mod.Spec.PlateauWidth * 0.6f)
                     {
                         anyOverheat = true;
                     }
@@ -3989,6 +3990,7 @@ namespace RustToDust.Ymir
                 if (mod.Spec.Kind != HardpointKind.Weapon ||
                     !mod.Spec.IsWideArc ||
                     mod.Cooldown > 0f ||
+                    mod.ThermalLocked ||
                     mod.CurrentPerformance <= 0.05f)
                 {
                     continue;
@@ -4180,6 +4182,7 @@ namespace RustToDust.Ymir
                         if (mod.Spec.Kind != HardpointKind.Weapon ||
                             (mod.FireGroupMask & gBit) == 0 ||
                             mod.Cooldown > 0f ||
+                            mod.ThermalLocked ||
                             mod.CurrentPerformance <= 0.05f ||
                             hp is null ||
                             !shooterGrid.IsHardpointOperational(hp))
@@ -4235,6 +4238,7 @@ namespace RustToDust.Ymir
                 var hp = shooterGrid.FindHardpoint(mod.HardpointId);
                 if (mod.Spec.Kind != HardpointKind.Weapon ||
                     mod.Cooldown > 0f ||
+                    mod.ThermalLocked ||
                     mod.CurrentPerformance <= 0.05f ||
                     hp is null ||
                     !shooterGrid.IsHardpointOperational(hp))

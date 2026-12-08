@@ -27,6 +27,7 @@ namespace RustToDust.Core.Bots
         private float _dropChaseTimer;
         private int? _ignoredDropId;
         private float _ignoredDropTimer;
+        private byte _hotGroupMask;
 
         public BaselineBotBrain(bool disableScavenging = false)
         {
@@ -57,6 +58,7 @@ namespace RustToDust.Core.Bots
             _dropChaseTimer = 0f;
             _ignoredDropId = null;
             _ignoredDropTimer = 0f;
+            _hotGroupMask = 0;
         }
 
         public BotDecision Decide(in BotObservation obs)
@@ -557,6 +559,25 @@ namespace RustToDust.Core.Bots
                 verticalThrottle = Math.Clamp((desiredAgl - currentAgl) * 0.25f, -1f, 1f);
             }
 
+            // Engine thermal pacing: only ease throttle if engine is actually deep in thermal sag
+            if (_unstuckTimer <= 0f && distFromCenter <= safeLimit && obs.Self.Speed > 6f)
+            {
+                bool engineOverheated = false;
+                for (int m = 0; m < obs.Mounted.Length; m++)
+                {
+                    ref readonly var slot = ref obs.Mounted[m];
+                    if (slot.Spec.Kind == HardpointKind.Engine && slot.CurrentPerformance < 0.50f)
+                    {
+                        engineOverheated = true;
+                        break;
+                    }
+                }
+                if (engineOverheated)
+                {
+                    throttle = MathF.Min(throttle, 0.55f);
+                }
+            }
+
             float shooterYawRate = -steer * ComputeTurnRate(obs.Self.Chassis, obs.Self.LegIntegrity, obs.Mounted);
             float aiEyeY = MatchRules.GetObserverEyeY(obs.Self.Position.Y, obs.Self.Chassis);
             float maxFireRange = ComputeMaxWeaponRange(obs.Mounted);
@@ -580,6 +601,24 @@ namespace RustToDust.Core.Bots
                 out bool wantFire,
                 maxFireRange: maxFireRange);
 
+            // Keep weapon groups in their optimal thermal plateau and ease engine throttle while firing hot
+            byte fireGroupMask = 0;
+            if (wantFire && target.HasValue)
+            {
+                float targetDist = MathF.Sqrt(bestEnemyDistSq);
+                bool killPush = target.Value.CoreHpRatio < 0.35f;
+                fireGroupMask = SelectCoolFireGroupMask(obs.Mounted, targetDist, killPush);
+                if (fireGroupMask == 0)
+                {
+                    wantFire = false;
+                }
+                else if (_unstuckTimer <= 0f && obs.Self.MaxThermalRatio >= 0.58f)
+                {
+                    // Ease throttle during sustained hot fire to reduce engine waste heat without stalling movement.
+                    throttle = MathF.Min(throttle, 0.38f);
+                }
+            }
+
             return new BotDecision(
                 Throttle: throttle,
                 Steer: steer,
@@ -594,7 +633,8 @@ namespace RustToDust.Core.Bots
                 EquipCargoIndex: equipCargoIndex,
                 EquipHardpointId: equipHardpointId,
                 ExtraSpreadRad: _aimTracker.DynamicSpreadRad,
-                DiagnosticTargetContenderId: target?.SlotId);
+                DiagnosticTargetContenderId: target?.SlotId,
+                FireGroupMask: fireGroupMask);
         }
 
         private static bool IsHeadingPassable(
@@ -664,18 +704,124 @@ namespace RustToDust.Core.Bots
             return MatchRules.NormalizeAngle(desiredYaw + preferred * 1.45f);
         }
 
+        private byte SelectCoolFireGroupMask(ReadOnlySpan<BotMountedSlot> mounted, float targetDist, bool killPush)
+        {
+            byte coolMask = 0;
+            byte fallbackMask = 0;
+
+            for (int g = 0; g < WeaponGroupRules.GroupCount; g++)
+            {
+                byte gBit = (byte)(1 << g);
+                bool hasReadyInGroup = false;
+                bool hasInRange = false;
+                bool anyLockedInGroup = false;
+                float groupMaxRatio = 0f;
+                float groupMinPerf = 1f;
+
+                for (int m = 0; m < mounted.Length; m++)
+                {
+                    ref readonly var slot = ref mounted[m];
+                    if (!slot.IsOperational || slot.Spec.Kind != HardpointKind.Weapon)
+                    {
+                        continue;
+                    }
+                    if (slot.FireGroupMask == 0 || (slot.FireGroupMask & gBit) == 0)
+                    {
+                        continue;
+                    }
+                    if (slot.ThermalLocked || slot.CurrentPerformance <= 0.05f)
+                    {
+                        anyLockedInGroup = true;
+                        continue;
+                    }
+
+                    hasReadyInGroup = true;
+                    float stallThreshold = slot.Spec.OptimalTemp + slot.Spec.PlateauWidth * 0.6f;
+                    float span = MathF.Max(15f, stallThreshold - ChassisGrid.AmbientTemp);
+                    float ratio = Math.Clamp((slot.CurrentTemp - ChassisGrid.AmbientTemp) / span, 0f, 1.5f);
+                    if (ratio > groupMaxRatio)
+                    {
+                        groupMaxRatio = ratio;
+                    }
+                    if (slot.CurrentPerformance < groupMinPerf)
+                    {
+                        groupMinPerf = slot.CurrentPerformance;
+                    }
+                    if (targetDist <= slot.Spec.WeaponRange * 1.06f)
+                    {
+                        hasInRange = true;
+                    }
+                }
+
+                if (!hasReadyInGroup)
+                {
+                    if (anyLockedInGroup)
+                    {
+                        _hotGroupMask |= gBit;
+                    }
+                    else
+                    {
+                        _hotGroupMask = (byte)(_hotGroupMask & ~gBit);
+                    }
+                    continue;
+                }
+
+                bool isHot = (_hotGroupMask & gBit) != 0;
+                if (anyLockedInGroup || groupMaxRatio >= 1.24f)
+                {
+                    isHot = true;
+                }
+                else if (groupMaxRatio <= 0.90f)
+                {
+                    isHot = false;
+                }
+
+                if (isHot)
+                {
+                    _hotGroupMask |= gBit;
+                }
+                else
+                {
+                    _hotGroupMask = (byte)(_hotGroupMask & ~gBit);
+                }
+
+                if (hasInRange)
+                {
+                    if (!isHot)
+                    {
+                        coolMask |= gBit;
+                    }
+                    else if (killPush && groupMinPerf > 0.30f)
+                    {
+                        fallbackMask |= gBit;
+                    }
+                }
+            }
+
+            return coolMask != 0 ? coolMask : fallbackMask;
+        }
+
         private static float ComputeMaxWeaponRange(ReadOnlySpan<BotMountedSlot> mounted)
         {
-            float best = 165f;
+            float bestReady = 0f;
+            float bestAny = 165f;
             for (int i = 0; i < mounted.Length; i++)
             {
                 ref readonly var m = ref mounted[i];
-                if (m.IsOperational && m.Spec.Kind == HardpointKind.Weapon && m.Spec.WeaponRange > best)
+                if (!m.IsOperational || m.Spec.Kind != HardpointKind.Weapon)
                 {
-                    best = m.Spec.WeaponRange;
+                    continue;
+                }
+                if (m.Spec.WeaponRange > bestAny)
+                {
+                    bestAny = m.Spec.WeaponRange;
+                }
+                if (!m.ThermalLocked && m.CurrentPerformance > 0.05f && m.Spec.WeaponRange > bestReady)
+                {
+                    bestReady = m.Spec.WeaponRange;
                 }
             }
-            return best;
+            return bestReady > 0f ? bestReady : bestAny;
         }
 
         private static BotDecision DecideDropPod(in BotObservation obs)

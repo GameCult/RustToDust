@@ -43,6 +43,7 @@ namespace RustToDust.ArenaBots.Common
             byte coolMask = 0;
             int usableGroupCount = 0;
             int coolUsableGroupCount = 0;
+            bool anyLockedUsable = false;
             float pressureSum = 0f;
             int pressureCount = 0;
             float maxUsableRange = 0f;
@@ -58,13 +59,24 @@ namespace RustToDust.ArenaBots.Common
                 for (int m = 0; m < obs.Mounted.Length; m++)
                 {
                     ref readonly var slot = ref obs.Mounted[m];
-                    if (!slot.IsOperational || slot.Spec.Kind != HardpointKind.Weapon || slot.CurrentPerformance <= 0.05f)
+                    if (!slot.IsOperational || slot.Spec.Kind != HardpointKind.Weapon)
                     {
                         continue;
                     }
 
                     if (slot.FireGroupMask == 0 || (slot.FireGroupMask & gBit) == 0)
                     {
+                        continue;
+                    }
+
+                    if (slot.ThermalLocked || slot.CurrentPerformance <= 0.05f)
+                    {
+                        bool lockedInRange = targetDist <= slot.Spec.WeaponRange * 1.06f;
+                        bool lockedInArc = !checkPitch || (aimPitchDeg >= slot.MinPitchDeg && aimPitchDeg <= slot.MaxPitchDeg);
+                        if (lockedInRange && lockedInArc)
+                        {
+                            anyLockedUsable = true;
+                        }
                         continue;
                     }
 
@@ -153,7 +165,7 @@ namespace RustToDust.ArenaBots.Common
             float aggregatePressure = pressureCount > 0
                 ? Math.Clamp(pressureSum / pressureCount, 0f, 1.5f)
                 : obs.Self.MaxThermalRatio;
-            bool allUsableHot = usableGroupCount > 0 && coolUsableGroupCount == 0;
+            bool allUsableHot = (usableGroupCount > 0 || anyLockedUsable) && coolUsableGroupCount == 0;
 
             return new WeaponFirePlan(
                 FireGroupMask: coolMask,

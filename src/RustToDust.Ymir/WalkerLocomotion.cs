@@ -805,7 +805,7 @@ namespace RustToDust.Ymir
                     }
                 }
             }
-            float maxSpd = MathF.Max(4f, grid.Spec.MaxSpeed);
+            float maxSpd = MathF.Max(4f, grid.Spec.MaxSpeed) * grid.ComputeEngineSpeedFactor();
             float tractionAccel = ws.Grounded
                 ? maxSpd * 4.5f * (brakeCmd ? 1.8f : 1.0f) * avgIntegrity
                 : maxSpd * 0.4f;

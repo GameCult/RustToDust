@@ -1453,7 +1453,11 @@ namespace RustToDust.Net
             {
                 local.Grid.ApplyReplicatedCoreHp(pkt.LocalCoreHp);
             }
-            local.Grid.ApplyReplicatedThermal(pkt.LocalCellTempsQuantized, pkt.LocalMountedTemps, pkt.LocalMountedCooldowns);
+            local.Grid.ApplyReplicatedThermal(
+                pkt.LocalCellTempsQuantized,
+                pkt.LocalMountedTemps,
+                pkt.LocalMountedCooldowns,
+                pkt.LocalMountedThermalLocked);
 
             // Option M Reconciliation for local contender
             Vector3 prevVisPos = new Vector3(local.X, local.Y, local.Z) + _predErrorPos;

@@ -25,7 +25,7 @@ namespace RustToDust.ArenaBots.Common
             for (int i = 0; i < mounted.Length; i++)
             {
                 ref readonly var m = ref mounted[i];
-                if (!m.IsOperational || m.Spec.Kind != HardpointKind.Weapon || m.CurrentPerformance <= 0.05f)
+                if (!m.IsOperational || m.Spec.Kind != HardpointKind.Weapon || m.ThermalLocked || m.CurrentPerformance <= 0.05f)
                 {
                     continue;
                 }
@@ -190,7 +190,7 @@ namespace RustToDust.ArenaBots.Common
             for (int i = 0; i < mounted.Length; i++)
             {
                 ref readonly var m = ref mounted[i];
-                if (m.IsOperational && m.Spec.Kind == HardpointKind.Weapon && m.CurrentPerformance > 0.05f && m.Spec.WeaponRange > best)
+                if (m.IsOperational && m.Spec.Kind == HardpointKind.Weapon && !m.ThermalLocked && m.CurrentPerformance > 0.05f && m.Spec.WeaponRange > best)
                 {
                     best = m.Spec.WeaponRange;
                 }
@@ -218,7 +218,7 @@ namespace RustToDust.ArenaBots.Common
             for (int i = 0; i < mounted.Length; i++)
             {
                 ref readonly var m = ref mounted[i];
-                if (!m.IsOperational || m.Spec.Kind != HardpointKind.Weapon || m.CurrentPerformance <= 0.05f)
+                if (!m.IsOperational || m.Spec.Kind != HardpointKind.Weapon || m.ThermalLocked || m.CurrentPerformance <= 0.05f)
                 {
                     continue;
                 }

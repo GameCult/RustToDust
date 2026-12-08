@@ -229,6 +229,7 @@ public partial class InventoryGridControl : Control
         }
 
         bool dataChanged = DetectHits(grid);
+        bool mountedChanged = false;
         int mountedSig = ComputeMountedSignature(grid);
         if (_lastSelectedCargoIndex != selectedCargoIndex ||
             !string.Equals(_lastSelectedCargoId, selectedCargoId, StringComparison.Ordinal) ||
@@ -238,9 +239,10 @@ public partial class InventoryGridControl : Control
             _lastSelectedCargoId = selectedCargoId;
             _lastMountedSig = mountedSig;
             dataChanged = true;
+            mountedChanged = true;
         }
 
-        bool tempChanged = HasTemperatureChanged(grid);
+        bool tempChanged = mountedChanged || HasTemperatureChanged(grid);
 
         if (dataChanged)
         {
@@ -441,6 +443,7 @@ public partial class InventoryGridControl : Control
             hc.Add(m.HardpointId);
             hc.Add(m.Spec.Id);
             hc.Add(m.CurrentPerformance > 0.05f);
+            hc.Add(m.ThermalLocked);
         }
         return hc.ToHashCode();
     }
@@ -622,22 +625,29 @@ public partial class InventoryGridControl : Control
                 if (!spec.IsActive(x, y)) continue;
 
                 float t = grid.Temperature[x, y];
-                float normTemp = Math.Clamp((t - ChassisGrid.AmbientTemp) / 180f, 0f, 1f);
+                float normTemp = Math.Clamp((t - ChassisGrid.AmbientTemp) / 145f, 0f, 1f);
 
                 float stress = normTemp * 0.25f;
                 var hp = _hardpointLookup[x, y];
                 var mounted = hp is not null ? grid.GetMountedOn(hp.Id) : null;
                 if (mounted is not null)
                 {
-                    float highPlateau = mounted.Spec.OptimalTemp + mounted.Spec.PlateauWidth * 0.5f;
-                    if (t > highPlateau)
+                    if (mounted.ThermalLocked)
                     {
-                        float overSpan = MathF.Max(1f, mounted.Spec.MaxTemp - highPlateau);
-                        stress = 0.5f + 0.5f * Math.Clamp((t - highPlateau) / overSpan, 0f, 1f);
+                        stress = 1f;
                     }
                     else
                     {
-                        stress = 0.5f * Math.Clamp(mounted.CurrentPerformance, 0f, 1f);
+                        float highPlateau = mounted.Spec.OptimalTemp + mounted.Spec.PlateauWidth * 0.5f;
+                        if (t > highPlateau)
+                        {
+                            float overSpan = MathF.Max(1f, mounted.Spec.MaxTemp - highPlateau);
+                            stress = 0.5f + 0.5f * Math.Clamp((t - highPlateau) / overSpan, 0f, 1f);
+                        }
+                        else
+                        {
+                            stress = 0.5f * Math.Clamp(mounted.CurrentPerformance, 0f, 1f);
+                        }
                     }
                 }
 
@@ -819,6 +829,7 @@ public partial class InventoryGridControl : Control
             float hh = hp.Height * cellSize;
 
             bool strippedHp = !grid.IsHardpointOperational(hp);
+            bool lockedHp = mounted is { ThermalLocked: true };
             bool isCompatible = selectedCargo is not null && ChassisGrid.CanFit(hp, selectedCargo);
             bool isHovered = hoveredHp is not null && ReferenceEquals(hp, hoveredHp);
 
@@ -855,6 +866,8 @@ public partial class InventoryGridControl : Control
             }
 
             if (strippedHp) accent = accent.Lerp(redAccent, 0.70f);
+            float lockPulse = lockedHp ? (0.55f + 0.45f * MathF.Sin(timeSec * 12f)) : 0f;
+            if (lockedHp) accent = accent.Lerp(redAccent, 0.65f + 0.35f * lockPulse);
             if (isCompatible) accent = accent.Lerp(new Color(0.96f, 0.82f, 0.30f, 1f), compatPulse);
             if (isHovered) accent = accent.Lerp(Colors.White, 0.35f);
             if (maxPulse > 0.01f) accent = accent.Lerp(flashCol, maxPulse * 0.90f);
@@ -865,8 +878,13 @@ public partial class InventoryGridControl : Control
             float rw = MathF.Max(2f, hw - inset * 2f);
             float rh = MathF.Max(2f, hh - inset * 2f);
 
-            float ruleAlpha = isCompatible ? 0.68f : (isHovered ? 0.60f : 0.34f);
-            canvas.DrawRectOutline(rx, ry, rw, rh, isCompatible ? 1.5f : 1.0f, new Color(accent.R, accent.G, accent.B, ruleAlpha));
+            float ruleAlpha = lockedHp ? (0.65f + 0.35f * lockPulse) : (isCompatible ? 0.68f : (isHovered ? 0.60f : 0.34f));
+            canvas.DrawRectOutline(rx, ry, rw, rh, (lockedHp || isCompatible) ? 1.8f : 1.0f, new Color(accent.R, accent.G, accent.B, ruleAlpha));
+            if (lockedHp && rw > 10f && rh > 10f)
+            {
+                Color lockSlash = new(redAccent.R, redAccent.G, redAccent.B, 0.42f + 0.32f * lockPulse);
+                canvas.DrawLineSegment(rx + 3f, ry + rh - 3f, rx + rw - 3f, ry + 3f, 1.3f, lockSlash);
+            }
 
             float arm = Math.Clamp(MathF.Min(rw, rh) * 0.28f, 4.5f, 12f);
             float bracketThick = (isCompatible || isHovered) ? 2.4f : 1.8f;

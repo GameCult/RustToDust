@@ -55,7 +55,8 @@ namespace RustToDust.Core.Bots
         bool IsOperational,
         float MinPitchDeg,
         float MaxPitchDeg,
-        byte FireGroupMask = WeaponGroupRules.DefaultGroupMask);
+        byte FireGroupMask = WeaponGroupRules.DefaultGroupMask,
+        bool ThermalLocked = false);
 
     public readonly record struct BotAllyState(
         int SlotId,

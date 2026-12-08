@@ -611,7 +611,7 @@ public sealed class VehicleVisualInstance
             float temp = grid.Temperature[x, y];
             float dmgFrac = 1f - Math.Clamp(armor / maxArmor, 0f, 1f);
             float cellScorch = Math.Clamp((dmgFrac - 0.18f) / 0.82f, 0f, 1f);
-            float cellHeat = Math.Clamp((temp - 65f) / 110f, 0f, 1f);
+            float cellHeat = Math.Clamp((temp - 60f) / 100f, 0f, 1f);
             scorchSum += cellScorch;
             if (cellHeat > maxHeat) maxHeat = cellHeat;
 
@@ -709,9 +709,19 @@ public sealed class VehicleVisualInstance
             }
 
             MountedModule? mounted = grid.GetMountedOn(bh.Spec.Id);
-            bh.HeatGlow = mounted is not null
-                ? Math.Clamp((mounted.CurrentTemp - 65f) / 115f, 0f, 1f)
-                : 0f;
+            if (mounted is null)
+            {
+                bh.HeatGlow = 0f;
+            }
+            else if (mounted.Spec.Kind == HardpointKind.Radiator)
+            {
+                bh.HeatGlow = Math.Clamp((mounted.CurrentTemp - 50f) / 85f, 0f, 1f);
+            }
+            else
+            {
+                float baseGlow = Math.Clamp((mounted.CurrentTemp - 65f) / 100f, 0f, 1f);
+                bh.HeatGlow = mounted.ThermalLocked ? MathF.Max(baseGlow, 0.92f) : baseGlow;
+            }
         }
 
         if (t0 != 0)

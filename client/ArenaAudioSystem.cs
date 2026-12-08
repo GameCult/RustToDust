@@ -122,6 +122,7 @@ public partial class ArenaAudioSystem : Node3D
     private float _timeScale = 1.0f;
     private float _pitchMultiplier = 1.0f;
     private float _overheatAlarmCooldown;
+    private bool _wasAnyLocalWeaponLocked;
     private long _voiceSeq = 1;
     private uint _variantCounter;
     private uint _rng = 0x9E3779B9u;
@@ -343,6 +344,7 @@ public partial class ArenaAudioSystem : Node3D
         _recentExplosionPoints.Clear();
         _pendingCraterStamps.Clear();
         _overheatAlarmCooldown = 0f;
+        _wasAnyLocalWeaponLocked = false;
         SetTimeScale(1.0f);
     }
 
@@ -569,9 +571,34 @@ public partial class ArenaAudioSystem : Node3D
         ConsumeSimEvents(session, events, listenerPos);
         ConsumeFootsteps(footsteps, localId, listenerPos);
 
-        if (local.Alive && local.MaxThermalRatio >= 0.85f && _overheatAlarmCooldown <= 0f)
+        bool anyLocalLocked = false;
+        if (local.Alive)
         {
-            PlayUi("ui_overheat_alarm", volumeDb: -4.5f, pitchScale: 1f);
+            var mounted = local.Grid.Mounted;
+            for (int i = 0; i < mounted.Count; i++)
+            {
+                if (mounted[i].ThermalLocked)
+                {
+                    anyLocalLocked = true;
+                    break;
+                }
+            }
+        }
+
+        bool lockoutRisingEdge = anyLocalLocked && !_wasAnyLocalWeaponLocked;
+        _wasAnyLocalWeaponLocked = anyLocalLocked;
+
+        if (local.Alive && lockoutRisingEdge)
+        {
+            PlayUi("ui_overheat_alarm", volumeDb: -2.5f, pitchScale: 1.15f);
+            _overheatAlarmCooldown = OverheatAlarmPeriodSec;
+        }
+        else if (local.Alive && (anyLocalLocked || local.MaxThermalRatio >= 0.75f) && _overheatAlarmCooldown <= 0f)
+        {
+            PlayUi(
+                "ui_overheat_alarm",
+                volumeDb: anyLocalLocked ? -3.0f : -4.5f,
+                pitchScale: anyLocalLocked ? 1.12f : 1.0f);
             _overheatAlarmCooldown = OverheatAlarmPeriodSec;
         }
     }
