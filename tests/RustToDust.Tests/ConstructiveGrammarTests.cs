@@ -204,6 +204,7 @@ public sealed class ConstructiveGrammarTests
                     bool hasOvr = topo.TryGetWinOverride((byte)zi, (byte)si, out var ovr);
                     float segVisYBot = catalog.GetSegmentVisYBot(in candSeg, session.State.Terrain);
                     var grid = SegmentCellGrid.ForSegment(in candSeg, in prof, hasOvr, segVisYBot);
+                    if (!grid.IsProcWindowAligned) continue;
                     grid.GetCellRange(in candSeg, out short minCu, out short maxCu, out short minCv, out short maxCv);
                     for (short cv = minCv; cv <= maxCv && !found; cv++)
                     {
@@ -212,6 +213,13 @@ public sealed class ConstructiveGrammarTests
                             if (ConstructiveGeometryKernel.TryGetWindowApertureForCell(
                                 in candSeg, in prof, hasOvr, in ovr, in grid, cu, cv, out var ws, segVisYBot - 0.75f, segVisYBot))
                             {
+                                float wMidU = 0.5f * (ws.U0 + ws.U1);
+                                float wMidY = 0.5f * (ws.Y0 + ws.Y1);
+                                Vector3 wOutChk = candSeg.LocalToWorld(wMidU, wMidY, +1.0f);
+                                if (session.State.Terrain.SampleHeight(wOutChk.X, wOutChk.Z) > wMidY - 0.35f)
+                                {
+                                    continue;
+                                }
                                 bldgId = b.BuildingId;
                                 zoneIdx = (byte)zi;
                                 segIdx = (byte)si;
@@ -233,7 +241,8 @@ public sealed class ConstructiveGrammarTests
         Assert.True(catalog.TryGetConstructiveZoneData(bldgId, zoneIdx, out var hitZData));
         var hitProf = catalog.ConstructiveProfiles[hitZData.ProfileIndices[segIdx]];
         bool hitHasOvr = hitTopo.TryGetWinOverride(zoneIdx, segIdx, out _);
-        var hitGrid = SegmentCellGrid.ForSegment(in seg, in hitProf, hitHasOvr);
+        float hitVisYBot = catalog.GetSegmentVisYBot(in seg, session.State.Terrain);
+        var hitGrid = SegmentCellGrid.ForSegment(in seg, in hitProf, hitHasOvr, hitVisYBot);
         Span<ConstructiveLocalBox> wBoxes = stackalloc ConstructiveLocalBox[ConstructiveKitCatalog.FramedWindowPrimitiveCount];
         ConstructiveGeometryKernel.BuildFramedWindowLocalBoxes(in seg, in winSpec, in hitGrid, cellU, cellV, wBoxes);
         float glassMidU = 0.5f * (wBoxes[38].U0 + wBoxes[43].U1);
@@ -1241,8 +1250,11 @@ public sealed class ConstructiveGrammarTests
             {
                 ref readonly var seg = ref zData.Segments[si];
                 float maxTerrainY = catalog.GetSegmentTerrainMaxY(in seg);
-                Assert.True(seg.YBot >= maxTerrainY + 0.70f,
-                    $"Expected bldg=109 z[{zi}] seg[{si}] YBot={seg.YBot:F2}m to clear uphill terrain {maxTerrainY:F2}m by >= 0.70m");
+                float visYBot = catalog.GetSegmentVisYBot(in seg);
+                Assert.True(seg.YBot >= 12.80f,
+                    $"Expected bldg=109 z[{zi}] seg[{si}] YBot={seg.YBot:F2}m to be lifted >= 12.80m above old 12.03m plinth");
+                Assert.True(visYBot >= maxTerrainY + 0.74f,
+                    $"Expected bldg=109 z[{zi}] seg[{si}] visYBot={visYBot:F2}m to clear uphill terrain {maxTerrainY:F2}m by >= 0.74m");
                 checkedSegs++;
             }
         }
@@ -1257,6 +1269,8 @@ public sealed class ConstructiveGrammarTests
 
         int maxCols77 = 0;
         int maxCols935 = 0;
+        int verifiedSegs77 = 0;
+        int verifiedSegs935 = 0;
         foreach (ushort bid in new ushort[] { 77, 935 })
         {
             var zones = catalog.GetZonesForBuilding(bid);
@@ -1278,6 +1292,8 @@ public sealed class ConstructiveGrammarTests
                     if (hasWinOvr) continue;
 
                     float visYBot = catalog.GetSegmentVisYBot(in seg);
+                    if (seg.YTop - visYBot < 1.8f) continue;
+
                     var grid = SegmentCellGrid.ForSegment(in seg, in prof, false, visYBot);
                     Assert.True(grid.IsProcWindowAligned);
                     for (short cu = 0; cu < prof.ProcWinCols; cu++)
@@ -1287,11 +1303,14 @@ public sealed class ConstructiveGrammarTests
                             $"Expected TryGetWindowApertureForCell to succeed on bldg={bid} z[{zi}] seg[{si}] col={cu}/{prof.ProcWinCols}");
                         Assert.True(spec.U1 - spec.U0 >= 0.40f);
                     }
+                    if (bid == 77) verifiedSegs77++;
+                    if (bid == 935) verifiedSegs935++;
                 }
             }
         }
 
         Assert.True(maxCols77 >= 30, $"Expected bldg=77 uncapped ProcWinCols >= 30, got {maxCols77}");
         Assert.True(maxCols935 >= 18, $"Expected bldg=935 uncapped ProcWinCols >= 18, got {maxCols935}");
+        Assert.True(verifiedSegs77 > 0 && verifiedSegs935 > 0, $"Expected visible uncapped segments verified on bldg 77 ({verifiedSegs77}) and 935 ({verifiedSegs935})");
     }
 }

@@ -572,10 +572,9 @@ public static class ConstructiveGeometryKernel
         float terrainGroundY = float.NaN,
         float? plinthClearY = null)
     {
-        float visYBot = plinthClearY.HasValue ? MathF.Max(seg.YBot, plinthClearY.Value) : seg.YBot;
         float bayLen = seg.UMax - seg.UMin;
-        float bayH = seg.YTop - visYBot;
-        if (bayLen < 1.2f || bayH < 1.5f || outSpecs.IsEmpty)
+        float fullBayH = seg.YTop - seg.YBot;
+        if (bayLen < 1.2f || fullBayH < 1.5f || outSpecs.IsEmpty)
         {
             return 0;
         }
@@ -604,7 +603,9 @@ public static class ConstructiveGeometryKernel
             return count;
         }
 
-        if (profile.ProcWinCols > 0)
+        float visYBot = plinthClearY.HasValue ? MathF.Max(seg.YBot, plinthClearY.Value) : seg.YBot;
+        float bayH = seg.YTop - visYBot;
+        if (profile.ProcWinCols > 0 && bayH >= 1.5f)
         {
             int nCols = profile.ProcWinCols;
             float colW = bayLen / nCols;
@@ -691,10 +692,9 @@ public static class ConstructiveGeometryKernel
             return false;
         }
 
-        float visYBot = plinthClearY.HasValue ? MathF.Max(seg.YBot, plinthClearY.Value) : seg.YBot;
         float bayLen = seg.UMax - seg.UMin;
-        float bayH = seg.YTop - visYBot;
-        if (bayLen < 1.2f || bayH < 1.5f)
+        float fullBayH = seg.YTop - seg.YBot;
+        if (bayLen < 1.2f || fullBayH < 1.5f)
         {
             return false;
         }
@@ -749,7 +749,9 @@ public static class ConstructiveGeometryKernel
             return found;
         }
 
-        if (profile.ProcWinCols > 0)
+        float visYBot = plinthClearY.HasValue ? MathF.Max(seg.YBot, plinthClearY.Value) : seg.YBot;
+        float bayH = seg.YTop - visYBot;
+        if (profile.ProcWinCols > 0 && bayH >= 1.5f)
         {
             int nCols = profile.ProcWinCols;
             float colW = bayLen / nCols;

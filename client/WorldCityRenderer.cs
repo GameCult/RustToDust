@@ -911,14 +911,14 @@ public partial class WorldCityRenderer : Node3D
                                     {
                                         int nStories = SegmentCellGrid.ComputeProceduralStoryCount(spanY);
                                         float uvYScale = (nStories * SegmentCellGrid.ProceduralStoryHeightM) / spanY;
-                                        float encodedG = (p0 + 32 * prof.ProcWinCols) / 255f;
+                                        float encodedG = (p0 + 32) / 255f;
                                         for (int k = 0; k < 3; k++)
                                         {
                                             int vk = k == 0 ? v0 : (k == 1 ? v1 : v2);
                                             var p = positions[vk];
                                             float lu = p.X * seg.T_U.X + p.Z * seg.T_U.Z;
                                             uvs[vk] = new Vector2(
-                                                Math.Clamp((lu - seg.UMin) / spanU, 0f, 1f),
+                                                Math.Clamp((lu - seg.UMin) / spanU, 0f, 1f) * prof.ProcWinCols,
                                                 MathF.Max(0f, p.Y - seg.YBot) * uvYScale);
                                             colors[vk].G = encodedG;
                                             segUvAssigned[vk] = true;
@@ -966,7 +966,7 @@ public partial class WorldCityRenderer : Node3D
             }
             else if (pal >= 2 && pal <= 6)
             {
-                int nCols = Math.Clamp((int)MathF.Round(du / 2.5f), 1, 7);
+                int nCols = Math.Max(1, (int)MathF.Round(du / 2.5f));
                 float dv = triDv[v];
                 float uvY = uvs[v].Y;
                 if (dv >= 1.8f)
@@ -974,8 +974,8 @@ public partial class WorldCityRenderer : Node3D
                     int nStories = SegmentCellGrid.ComputeProceduralStoryCount(dv);
                     uvY = MathF.Max(0f, uvs[v].Y / dv) * (nStories * SegmentCellGrid.ProceduralStoryHeightM);
                 }
-                uvs[v] = new Vector2(Math.Clamp(uvs[v].X / du, 0f, 1f), uvY);
-                colors[v].G = (pal + 32 * nCols) / 255f;
+                uvs[v] = new Vector2(Math.Clamp(uvs[v].X / du, 0f, 1f) * nCols, uvY);
+                colors[v].G = (pal + 32) / 255f;
             }
         }
 
@@ -1337,7 +1337,7 @@ public partial class WorldCityRenderer : Node3D
 
             bool emitProcWinOuter = !hasGeoWinOpenings && prof.ProcWinCols > 0 && baseWallPal >= 2 && baseWallPal <= 6;
             Color outerFaceColor = emitProcWinOuter
-                ? new Color(zoneColor.R, (baseWallPal + 32 * prof.ProcWinCols) / 255f, MathF.Max(zoneColor.B, 0.90f), zoneColor.A)
+                ? new Color(zoneColor.R, (baseWallPal + 32) / 255f, MathF.Max(zoneColor.B, 0.90f), zoneColor.A)
                 : zoneColor;
             float segSpanU = MathF.Max(0.1f, seg.UMax - seg.UMin);
             float segSpanY = MathF.Max(0.1f, seg.YTop - seg.YBot);
@@ -1504,8 +1504,8 @@ public partial class WorldCityRenderer : Node3D
                             bool isInner = MathF.Abs(a.Y - negThick) < 1e-4f && MathF.Abs(b.Y - negThick) < 1e-4f;
                             if (isOuter && emitProcWinOuter)
                             {
-                                float uNorm0 = Math.Clamp((b.X - seg.UMin) / segSpanU, 0f, 1f);
-                                float uNorm1 = Math.Clamp((a.X - seg.UMin) / segSpanU, 0f, 1f);
+                                float uNorm0 = Math.Clamp((b.X - seg.UMin) / segSpanU, 0f, 1f) * prof.ProcWinCols;
+                                float uNorm1 = Math.Clamp((a.X - seg.UMin) / segSpanU, 0f, 1f) * prof.ProcWinCols;
                                 float vLoc0 = MathF.Max(0f, y0 - seg.YBot) * segUvYScale;
                                 float vLoc1 = MathF.Max(0f, y1 - seg.YBot) * segUvYScale;
                                 AddPatchQuadRawUv(vB0, vA0, vA1, vB1, nOut, outerFaceColor, uNorm0, uNorm1, vLoc0, vLoc1, outPos, outNorm, outUv, outCol, outIdx);

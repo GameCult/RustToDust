@@ -367,14 +367,15 @@ public sealed class MultiMaterialBreachTests
                     if (prof.ProcWinCols == 0) continue;
                     ref readonly var candSeg = ref zData.Segments[si];
                     bool hasOvr = topo.TryGetWinOverride((byte)zi, (byte)si, out var ovr);
-                    var grid = SegmentCellGrid.ForSegment(in candSeg, in prof, hasOvr);
+                    float segVisYBot = catalog.GetSegmentVisYBot(in candSeg, session.State.Terrain);
+                    var grid = SegmentCellGrid.ForSegment(in candSeg, in prof, hasOvr, segVisYBot);
                     grid.GetCellRange(in candSeg, out short minCu, out short maxCu, out short minCv, out short maxCv);
                     for (short cv = minCv; cv <= maxCv && !found; cv++)
                     {
                         for (short cu = minCu; cu <= maxCu && !found; cu++)
                         {
                             if (ConstructiveGeometryKernel.TryGetWindowApertureForCell(
-                                in candSeg, in prof, hasOvr, in ovr, in grid, cu, cv, out var ws, b.GroundY + 4.0f))
+                                in candSeg, in prof, hasOvr, in ovr, in grid, cu, cv, out var ws, segVisYBot - 0.75f, segVisYBot))
                             {
                                 float wMidU = 0.5f * (ws.U0 + ws.U1);
                                 float wMidY = 0.5f * (ws.Y0 + ws.Y1);

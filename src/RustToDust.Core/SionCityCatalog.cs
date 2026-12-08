@@ -7,6 +7,7 @@ using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 
 namespace RustToDust.Core
 {
@@ -638,17 +639,16 @@ namespace RustToDust.Core
 
         private bool TryEnsureBaseDem()
         {
-            if (_baseDemLoadAttempted)
+            if (Volatile.Read(ref _baseDemLoadAttempted))
             {
                 return _baseDem is not null;
             }
             lock (_baseDemLock)
             {
-                if (_baseDemLoadAttempted)
+                if (Volatile.Read(ref _baseDemLoadAttempted))
                 {
                     return _baseDem is not null;
                 }
-                _baseDemLoadAttempted = true;
                 try
                 {
                     if (string.IsNullOrWhiteSpace(_sionDirectory))
@@ -738,6 +738,10 @@ namespace RustToDust.Core
                 catch
                 {
                     return false;
+                }
+                finally
+                {
+                    Volatile.Write(ref _baseDemLoadAttempted, true);
                 }
             }
         }

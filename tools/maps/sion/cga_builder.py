@@ -3363,7 +3363,12 @@ def build_cga_building(
             eave_y = plinth_top_y + 2.4
     else:
         eave_margin = 1.8 if w_rtd else 1.4
-        plinth_top_y = min(eave_y - eave_margin, max(raw_min_y + 0.80, terrain_max_y + 0.80))
+        uphill_plinth = min(terrain_max_y + 0.80, raw_min_y + 3.20)
+        if (eave_y - raw_min_y) >= 5.0:
+            max_plinth_top = eave_y - max(eave_margin, (eave_y - (raw_min_y + 0.80)) * 0.65)
+        else:
+            max_plinth_top = eave_y - eave_margin
+        plinth_top_y = min(max_plinth_top, max(raw_min_y + 0.80, uphill_plinth))
         if micro_zone == MICRO_CLAVAU and eave_y < terrain_max_y + 1.1:
             old_eave = eave_y
             plinth_top_y = max(plinth_top_y, terrain_max_y + 0.25)
@@ -3651,19 +3656,15 @@ def build_cga_building(
         slab_polys_uv: list[Polygon] = []
         if not is_mauer and not is_tourbillon_keep:
             for pfp in (plinth_fp,):
-                sfp = pfp if pfp.interiors else pfp.simplify(2.0 if hero_zone else 3.5, preserve_topology=True)
-                if not isinstance(sfp, Polygon) or sfp.is_empty or sfp.area < 0.8:
-                    sfp = pfp
-                sfp = sfp.buffer(-slab_inset, join_style="bevel")
-                if not isinstance(sfp, (Polygon, MultiPolygon)) or sfp.is_empty:
+                cavity = pfp.buffer(-slab_inset, join_style="bevel")
+                if not isinstance(cavity, (Polygon, MultiPolygon)) or cavity.is_empty:
                     if is_hero_preserve:
-                        sfp = pfp.buffer(-0.05, join_style="bevel")
+                        cavity = pfp.buffer(-0.05, join_style="bevel")
                     else:
-                        sfp = pfp.buffer(-slab_inset, join_style="bevel")
-                if not isinstance(sfp, (Polygon, MultiPolygon)) or sfp.is_empty:
+                        cavity = None
+                if cavity is None or not isinstance(cavity, (Polygon, MultiPolygon)) or cavity.is_empty:
                     continue
-                sfp = sfp.intersection(pfp)
-                geoms = list(sfp.geoms) if hasattr(sfp, "geoms") else [sfp]
+                geoms = list(cavity.geoms) if hasattr(cavity, "geoms") else [cavity]
                 valid_geoms = [_clean_polygon_2d(g, min_area=0.6) for g in geoms if isinstance(g, Polygon)]
                 valid_geoms = [g for g in valid_geoms if g is not None]
                 if not valid_geoms and is_hero_preserve:
@@ -3671,7 +3672,10 @@ def build_cga_building(
                 kept_geoms: list[Polygon] = []
                 for vg in valid_geoms:
                     if not vg.interiors:
-                        vg_s = _clean_polygon_2d(vg.simplify(0.35, preserve_topology=True).intersection(pfp), min_area=0.6)
+                        simp_tol = 0.35 if hero_zone else 0.50
+                        vg_s = _clean_polygon_2d(
+                            vg.simplify(simp_tol, preserve_topology=True).intersection(cavity), min_area=0.6
+                        )
                         if vg_s is not None:
                             vg = vg_s
                     if not kept_geoms or all(vg.distance(k) > 0.15 for k in kept_geoms):
