@@ -2,16 +2,16 @@
 .SYNOPSIS
     Detached operator launcher & status monitor for RustToDust ArenaBench on Yggdrasil.
 .DESCRIPTION
-    Manages remote ArenaBench bootstrap, detached nohup trainer loops, status polling,
-    and one-off league/eval-candidate invocations on Yggdrasil over SSH without holding
-    an attached long-running session. Remote bash payloads are Base64-encoded before
-    passing to native ssh.exe so Windows PowerShell 5.1 argument quoting never strips
-    embedded double quotes or permits shell injection.
+    Manages remote ArenaBench bootstrap, detached nohup trainer/evolution loops, status polling,
+    cross-architecture championships, preset export sync, and one-off league/eval-candidate
+    invocations on Yggdrasil over SSH without holding an attached long-running session.
+    Remote bash payloads are Base64-encoded before passing to native ssh.exe so Windows PowerShell 5.1
+    argument quoting never strips embedded double quotes or permits shell injection.
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet("bootstrap", "start", "status", "stop", "league-status", "eval-candidate")]
+    [ValidateSet("bootstrap", "start", "status", "stop", "league-status", "eval-candidate", "evolve", "championship", "export-presets")]
     [string]$Action,
 
     [string]$SshHost = "yggdrasil",
@@ -20,10 +20,18 @@ param(
     [string]$AgentId = "trainer_01",
     [string]$Arch = "",
     [string]$Strategy = "",
-    [int]$Threads = 8,
+    [string]$Slot = "",
+    [int]$Threads = 12,
+    [int]$Iterations = 0,
+    [int]$BatchSize = 4,
+    [ValidateSet("quick", "dev", "eval")]
+    [string]$Suite = "eval",
+    [int]$Mirrors = 3,
     [double]$MinLift = 0.5,
     [string]$CandidateRemotePath = "",
+    [string]$OutCsRemotePath = "",
     [switch]$Promote,
+    [switch]$WithDrop,
     [int]$TailLines = 40,
     [switch]$DryRun
 )
@@ -83,6 +91,7 @@ Assert-SafeToken -Value $Branch -Name "Branch"
 Assert-SafeToken -Value $AgentId -Name "AgentId"
 Assert-SafeToken -Value $Arch -Name "Arch" -AllowEmpty
 Assert-SafeToken -Value $Strategy -Name "Strategy" -AllowEmpty
+Assert-SafeToken -Value $Slot -Name "Slot" -AllowEmpty
 
 $rootExpr = Expand-RemotePathExpr -PathValue $RemoteRoot -Name "RemoteRoot"
 $minLiftStr = $MinLift.ToString([System.Globalization.CultureInfo]::InvariantCulture)
@@ -99,6 +108,8 @@ switch ($Action) {
         $extra = ""
         if (-not [string]::IsNullOrWhiteSpace($Arch)) { $extra += " --arch `"$Arch`"" }
         if (-not [string]::IsNullOrWhiteSpace($Strategy)) { $extra += " --strategy `"$Strategy`"" }
+        if (-not [string]::IsNullOrWhiteSpace($Slot)) { $extra += " --slot `"$Slot`"" }
+        if ($WithDrop) { $extra += " --with-drop" }
         $bash = 'ROOT="{0}"; mkdir -p "$ROOT/logs" "$ROOT/state/{1}" && nohup bash "$ROOT/repos/RustToDust/tools/arenabench/ygg-trainer-loop.sh" --agent-id "{1}" --root "$ROOT" --threads {2} --min-lift {3}{4} > "$ROOT/logs/{1}_nohup.log" 2>&1 < /dev/null & echo "PID=$! STATUS=$ROOT/state/{1}/status.json LOG=$ROOT/logs/{1}.log"' -f $rootExpr, $AgentId, $Threads, $minLiftStr, $extra
         if (-not $DryRun) { Write-Host "[arenabench-ygg] Starting detached trainer '$AgentId' on $SshHost..." }
         Invoke-YggCommand $bash
@@ -136,5 +147,39 @@ switch ($Action) {
         if (-not $DryRun) { Write-Host "[arenabench-ygg] Launching detached eval-candidate on $SshHost..." }
         Invoke-YggCommand $bash
         if (-not $DryRun) { Write-Host "Poll with: ssh $SshHost `"tail -n 40 '$RemoteRoot/logs/$logName'`"" }
+    }
+
+    "evolve" {
+        $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+        $logName = "evolve_$stamp.log"
+        $extra = ""
+        if (-not [string]::IsNullOrWhiteSpace($Slot)) { $extra += " --slot `"$Slot`"" }
+        if ($WithDrop) { $extra += " --with-drop" }
+        $bash = 'ROOT="{0}"; mkdir -p "$ROOT/logs" "$ROOT/league" && RTD_ASSETS_DIR=/srv/rtd-server/assets nohup flock -x "$ROOT/league/.eval-promote.flock" dotnet "$ROOT/repos/RustToDust/src/RustToDust.ArenaBench/bin/Release/net8.0/RustToDust.ArenaBench.dll" evolve --league-dir "$ROOT/league" --threads {1} --iterations {2} --batch-size {3} --min-lift {4}{5} > "$ROOT/logs/{6}" 2>&1 < /dev/null & echo "PID=$! LOG=$ROOT/logs/{6}"' -f $rootExpr, $Threads, $Iterations, $BatchSize, $minLiftStr, $extra, $logName
+        if (-not $DryRun) { Write-Host "[arenabench-ygg] Launching detached evolve on $SshHost..." }
+        Invoke-YggCommand $bash
+        if (-not $DryRun) { Write-Host "Poll with: ssh $SshHost `"tail -n 40 '$RemoteRoot/logs/$logName'`"" }
+    }
+
+    "championship" {
+        $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+        $logName = "championship_$stamp.log"
+        $extra = ""
+        if ($WithDrop) { $extra = " --with-drop" }
+        $bash = 'ROOT="{0}"; mkdir -p "$ROOT/logs" "$ROOT/league/championships" && RTD_ASSETS_DIR=/srv/rtd-server/assets nohup dotnet "$ROOT/repos/RustToDust/src/RustToDust.ArenaBench/bin/Release/net8.0/RustToDust.ArenaBench.dll" championship --league-dir "$ROOT/league" --suite {1} --mirrors {2} --threads {3} --out "$ROOT/league/championships"{4} > "$ROOT/logs/{5}" 2>&1 < /dev/null & echo "PID=$! LOG=$ROOT/logs/{5}"' -f $rootExpr, $Suite, $Mirrors, $Threads, $extra, $logName
+        if (-not $DryRun) { Write-Host "[arenabench-ygg] Launching detached championship on $SshHost..." }
+        Invoke-YggCommand $bash
+        if (-not $DryRun) { Write-Host "Poll with: ssh $SshHost `"tail -n 40 '$RemoteRoot/logs/$logName'`"" }
+    }
+
+    "export-presets" {
+        if ([string]::IsNullOrWhiteSpace($OutCsRemotePath)) {
+            $outExpr = "$rootExpr/repos/RustToDust/src/RustToDust.ArenaBots/Contracts/PromotedPresets.cs"
+        }
+        else {
+            $outExpr = Expand-RemotePathExpr -PathValue $OutCsRemotePath -Name "OutCsRemotePath"
+        }
+        $bash = 'ROOT="{0}"; RTD_ASSETS_DIR=/srv/rtd-server/assets dotnet "$ROOT/repos/RustToDust/src/RustToDust.ArenaBench/bin/Release/net8.0/RustToDust.ArenaBench.dll" export-presets --league-dir "$ROOT/league" --out-cs "{1}"' -f $rootExpr, $outExpr
+        Invoke-YggCommand $bash
     }
 }

@@ -41,39 +41,6 @@ namespace RustToDust.ArenaBots.Brains.Utility
         /// <summary>Enemy CoreHpRatio threshold triggering aggressive EngagePress consideration [0.10..0.85].</summary>
         public float AggressivePushHpRatio { get; init; } = 0.35f;
 
-        public void Validate()
-        {
-            if (string.Equals(StrategyId, BotStrategyId.FlankAmbush, StringComparison.Ordinal) ||
-                !BrainArchitectureRegistry.IsCompatible(BrainArchitectureId.Utility, StrategyId))
-            {
-                throw new IncompatibleStrategyException(
-                    BrainArchitectureId.Utility,
-                    StrategyId,
-                    "UtilityBrain does not implement stealth flank-ambush state machines; use GoapBrain or BehaviorTreeBrain.");
-            }
-
-            EnsureRange(PreferredRangeRatio, 0.22f, 0.95f, nameof(PreferredRangeRatio));
-            EnsureRange(ThermalHoldRatio, 0.65f, 0.99f, nameof(ThermalHoldRatio));
-            EnsureRange(ThermalResumeRatio, 0.35f, 0.95f, nameof(ThermalResumeRatio));
-            if (ThermalResumeRatio >= ThermalHoldRatio - 0.02f)
-            {
-                throw new ArgumentException("ThermalResumeRatio must be at least 0.02 below ThermalHoldRatio.");
-            }
-            EnsureRange(ScavengeDesire, 0.10f, 2.50f, nameof(ScavengeDesire));
-            EnsureRange(ChassisUpgradeWeight, 0.20f, 3.00f, nameof(ChassisUpgradeWeight));
-            EnsureRange(OrdnanceDodgeWeight, 0.10f, 2.50f, nameof(OrdnanceDodgeWeight));
-            EnsureRange(RingPanicBufferM, 10f, 120f, nameof(RingPanicBufferM));
-            EnsureRange(FocusFireBonus, 1.0f, 2.50f, nameof(FocusFireBonus));
-            EnsureRange(ActionHysteresis, 0.0f, 0.35f, nameof(ActionHysteresis));
-            EnsureRange(AggressivePushHpRatio, 0.10f, 0.85f, nameof(AggressivePushHpRatio));
-        }
-
-        private static void EnsureRange(float val, float min, float max, string name)
-        {
-            if (!float.IsFinite(val) || val < min || val > max)
-            {
-                throw new ArgumentException($"Parameter '{name}'={val} must be finite within [{min}, {max}].", name);
-            }
-        }
+        public void Validate() => StrategyConfigSchema.ValidateConfig(this);
     }
 }

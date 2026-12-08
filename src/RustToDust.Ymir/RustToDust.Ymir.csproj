@@ -9,6 +9,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\RustToDust.Core\RustToDust.Core.csproj" />
+    <ProjectReference Include="..\RustToDust.ArenaBots\RustToDust.ArenaBots.csproj" />
     <ProjectReference Include="$(YmirRoot)/src/Ymir.Box3D/Ymir.Box3D.csproj" AdditionalProperties="YmirNativeConfiguration=$(YmirNativeConfiguration)" />
   </ItemGroup>
 
