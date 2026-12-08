@@ -229,6 +229,7 @@ public partial class InventoryGridControl : Control
         }
 
         bool dataChanged = DetectHits(grid);
+        bool mountedChanged = false;
         int mountedSig = ComputeMountedSignature(grid);
         if (_lastSelectedCargoIndex != selectedCargoIndex ||
             !string.Equals(_lastSelectedCargoId, selectedCargoId, StringComparison.Ordinal) ||
@@ -238,9 +239,10 @@ public partial class InventoryGridControl : Control
             _lastSelectedCargoId = selectedCargoId;
             _lastMountedSig = mountedSig;
             dataChanged = true;
+            mountedChanged = true;
         }
 
-        bool tempChanged = HasTemperatureChanged(grid);
+        bool tempChanged = mountedChanged || HasTemperatureChanged(grid);
 
         if (dataChanged)
         {
@@ -441,6 +443,7 @@ public partial class InventoryGridControl : Control
             hc.Add(m.HardpointId);
             hc.Add(m.Spec.Id);
             hc.Add(m.CurrentPerformance > 0.05f);
+            hc.Add(m.ThermalLocked);
         }
         return hc.ToHashCode();
     }

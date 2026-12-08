@@ -320,6 +320,7 @@ public partial class Smoke : Node
         await VerifyCut19b2FloodlightsAsync(isHeadless);
         await VerifyCut17bCloudsPrecipAudioAsync(isHeadless);
         await VerifyCut12b3aLootEconomyAndRepairHudAsync(isHeadless);
+        await VerifyCut12b3bThermalHudAndLockoutAsync(isHeadless);
     }
 
     private async Task VerifyHudAndShadersAsync(bool isHeadless)
@@ -5929,6 +5930,131 @@ public partial class Smoke : Node
             long gcDelta = GC.GetAllocatedBytesForCurrentThread() - gcBefore;
             GD.Print($"SMOKE INFO: Cut 12b-3a HUD HoT bar quads={hotQuads} (base={baseQuads}) steady-state x16 allocs={gcDelta} B");
             Check(gcDelta == 0, $"Cut 12b-3a expected 0 B managed allocs during active HoT HUD Sync x16, got {gcDelta} B");
+        }
+        finally
+        {
+            _main.SetPhysicsProcess(prevPhysics);
+        }
+    }
+
+    private async Task VerifyCut12b3bThermalHudAndLockoutAsync(bool isHeadless)
+    {
+        bool prevPhysics = _main.IsPhysicsProcessing();
+        try
+        {
+            _main.Reset(702, ArenaMapKind.Desert, skipInitialDrop: true);
+            Check(_main.Failure is null, $"Cut 12b-3b Desert reset failed: {_main.Failure}");
+            if (_main.Failure is not null)
+            {
+                return;
+            }
+
+            _main.SetPhysicsProcess(false);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+            var state = _main.Session.ViewState;
+            var player = _main.Session.LocalContender;
+
+            // 1. Cool baseline HUD Sync
+            _main.Hud.ResetFeedback();
+            _main.Hud.Sync(_main.Session);
+            _main.Hud.Sync(_main.Session);
+            int baseQuads = _main.Hud.HbCanvas!.LastQuadCount;
+            Check(!_main.Hud.LastThermalLockBannerEmitted, "Cut 12b-3b expected no thermal lock banner when cool");
+            Check(_main.Hud.LastEngTagRect.Size.X <= 0.1f, "Cut 12b-3b expected no ENG HOT/SAG tag when cool");
+
+            // 2. Cook weapon into ThermalLocked and engine into 0.55x speed sag
+            MountedModule? weapon = null;
+            MountedModule? engine = null;
+            for (int i = 0; i < player.Grid.Mounted.Count; i++)
+            {
+                var m = player.Grid.Mounted[i];
+                if (weapon is null && m.Spec.Kind == HardpointKind.Weapon) weapon = m;
+                if (engine is null && m.Spec.Kind == HardpointKind.Engine) engine = m;
+            }
+            Check(weapon is not null && engine is not null, "Cut 12b-3b expected starter weapon and engine mounted");
+            if (weapon is null || engine is null)
+            {
+                return;
+            }
+
+            var wHp = player.Grid.FindHardpoint(weapon.HardpointId)!;
+            var eHp = player.Grid.FindHardpoint(engine.HardpointId)!;
+            for (int dy = 0; dy < wHp.Height; dy++)
+                for (int dx = 0; dx < wHp.Width; dx++)
+                    player.Grid.Temperature[wHp.X + dx, wHp.Y + dy] = weapon.Spec.MaxTemp + 10f;
+            for (int dy = 0; dy < eHp.Height; dy++)
+                for (int dx = 0; dx < eHp.Width; dx++)
+                    player.Grid.Temperature[eHp.X + dx, eHp.Y + dy] = engine.Spec.MaxTemp + 15f;
+
+            player.Grid.StepHeat(1f / 60f);
+            player.MaxThermalRatio = player.Grid.ComputeMaxThermalRatio();
+            Check(weapon.ThermalLocked, $"Cut 12b-3b expected weapon ThermalLocked=true after overheat, temp={weapon.CurrentTemp:F1}C");
+            Check(player.Grid.ComputeEngineSpeedFactor() <= 0.56f,
+                $"Cut 12b-3b expected engine speed factor <= 0.56, got {player.Grid.ComputeEngineSpeedFactor():F3}");
+
+            // 3. Vignette + ArenaRenderer thermal VFX + HUD lockout banner & ENG SAG! clearance
+            _main.Hud.ConsumeEvents(Array.Empty<ISimEvent>(), player.Id, 1.0f, player.MaxThermalRatio);
+            Check(_main.Hud.IsVignetteVisible,
+                $"Cut 12b-3b expected thermal vignette visible at ratio={player.MaxThermalRatio:F2}");
+
+            _main.Arena.Sync(_main.Session, 1.0f, 1f / 60f, 1f);
+            _main.Hud.Sync(_main.Session);
+            _main.Hud.Sync(_main.Session);
+            int hotQuads = _main.Hud.HbCanvas!.LastQuadCount;
+            float groundGap = _main.Hud.LastEngTagRect.Position.X - _main.Hud.LastEngRowLeftEndX;
+            Check(_main.Hud.LastThermalLockBannerEmitted, "Cut 12b-3b expected WEAPONS THERMALLY LOCKED banner emitted");
+            Check(_main.Hud.LastEngTagRect.Size.X > 10f, "Cut 12b-3b expected ENG SAG! tag emitted on ground chassis");
+            Check(groundGap >= 12f,
+                $"Cut 12b-3b expected >= 12px clearance before ENG SAG! on ground chassis, got {groundGap:F1}px");
+            Check(_main.Hud.LastEngTagRect.End.X <= _main.Hud.TopLeftPanelRect.End.X - 8f,
+                $"Cut 12b-3b expected ENG SAG! inside TopLeftPanelRect, endX={_main.Hud.LastEngTagRect.End.X:F1} vs panelEndX={_main.Hud.TopLeftPanelRect.End.X:F1}");
+            Check(hotQuads > baseQuads,
+                $"Cut 12b-3b expected thermal lockout + ENG SAG! to add HUD quads (base={baseQuads}, hot={hotQuads})");
+
+            // 4. Steady-state 0 B managed allocations under active ThermalLocked + ENG SAG!
+            long gcBefore = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 16; i++)
+            {
+                _main.Hud.Sync(_main.Session);
+            }
+            long gcDelta = GC.GetAllocatedBytesForCurrentThread() - gcBefore;
+            Check(gcDelta == 0, $"Cut 12b-3b expected 0 B managed allocs during active thermal lockout Hud.Sync x16, got {gcDelta} B");
+
+            // 5. VTOL worst-case stats line + ENG SAG! non-overlap verification (Hornet @ 42 m/s, 14.5m AGL, 10 kills)
+            player.Grid.SwapChassis(Catalog.Hornet, initialArmorRatio: 1f);
+            player.Speed = 42.0f;
+            player.Kills = 10;
+            MountedModule? vtolEng = null;
+            for (int i = 0; i < player.Grid.Mounted.Count; i++)
+            {
+                if (player.Grid.Mounted[i].Spec.Kind == HardpointKind.Engine)
+                {
+                    vtolEng = player.Grid.Mounted[i];
+                    break;
+                }
+            }
+            if (vtolEng is not null)
+            {
+                var veHp = player.Grid.FindHardpoint(vtolEng.HardpointId)!;
+                for (int dy = 0; dy < veHp.Height; dy++)
+                    for (int dx = 0; dx < veHp.Width; dx++)
+                        player.Grid.Temperature[veHp.X + dx, veHp.Y + dy] = vtolEng.Spec.MaxTemp + 15f;
+                player.Grid.StepHeat(1f / 60f);
+                player.MaxThermalRatio = player.Grid.ComputeMaxThermalRatio();
+            }
+
+            _main.Hud.Sync(_main.Session);
+            float vtolGap = _main.Hud.LastEngTagRect.Position.X - _main.Hud.LastEngRowLeftEndX;
+            float topLeftInnerW = _main.Hud.TopLeftPanelRect.Size.X - 20f;
+            Check(_main.Hud.LastEngTagRect.Size.X > 10f, "Cut 12b-3b expected ENG SAG! tag emitted on VTOL chassis");
+            Check(vtolGap >= 12f,
+                $"Cut 12b-3b expected >= 12px clearance before ENG SAG! on VTOL chassis, got {vtolGap:F1}px");
+            Check(_main.Hud.LastStatsLineWidth <= topLeftInnerW,
+                $"Cut 12b-3b expected VTOL stats line ({_main.Hud.LastStatsLineWidth:F1}px) to fit inside TopLeft inner width ({topLeftInnerW:F1}px)");
+
+            GD.Print($"SMOKE INFO: Cut 12b-3b thermal HUD verified (headless={isHeadless}, quads={hotQuads} base={baseQuads}, groundGap={groundGap:F1}px, vtolGap={vtolGap:F1}px, vtolStatsW={_main.Hud.LastStatsLineWidth:F1}/{topLeftInnerW:F1}px, gc16={gcDelta} B)");
+            _main.Hud.ResetFeedback();
         }
         finally
         {

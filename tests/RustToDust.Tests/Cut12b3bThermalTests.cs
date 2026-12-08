@@ -654,5 +654,169 @@ namespace RustToDust.Tests
             Assert.True(avgHeatStalls >= 0.25,
                 $"Expected meaningful avgHeatStalls >= 0.25/slot across live combat, got {avgHeatStalls:F2}");
         }
+
+        [Fact]
+        public void Anvil_NineMountedModules_CorePvsMirrorsIndex8WeaponLockoutAndEngineSagParity()
+        {
+            Assert.Equal(5, ServerMatchHost.ProtocolVersion);
+            Assert.Equal(9, Catalog.Anvil.Hardpoints.Length);
+
+            static ModuleSpec DefaultModuleFor(HardpointKind kind) => kind switch
+            {
+                HardpointKind.Weapon => Catalog.Mg762,
+                HardpointKind.Engine => Catalog.DieselCore,
+                HardpointKind.Radiator => Catalog.CopperRad,
+                HardpointKind.Armor => Catalog.WeldedPlate,
+                _ => throw new InvalidOperationException($"Unexpected hardpoint kind {kind}")
+            };
+
+            static void MountAllNineWithLastKind(ChassisGrid grid, HardpointKind lastKind)
+            {
+                grid.SwapChassis(Catalog.Anvil, initialArmorRatio: 1f);
+                grid.Mounted.Clear();
+                grid.Cargo.Clear();
+
+                HardpointSpec? deferred = null;
+                foreach (var hp in Catalog.Anvil.Hardpoints)
+                {
+                    if (deferred is null && hp.Kind == lastKind)
+                    {
+                        deferred = hp;
+                        continue;
+                    }
+                    Assert.True(grid.TryMount(DefaultModuleFor(hp.Kind), hp.Id), $"Failed to mount {hp.Id}");
+                }
+                Assert.NotNull(deferred);
+                Assert.True(grid.TryMount(DefaultModuleFor(deferred!.Kind), deferred.Id), $"Failed to mount index-8 {deferred.Id}");
+                Assert.Equal(9, grid.Mounted.Count);
+                Assert.Equal(lastKind, grid.Mounted[8].Spec.Kind);
+            }
+
+            // Subcase A: 9-module Anvil with Weapon at index 8 -> full loopback ServerMatchHost + RemoteArenaSession
+            using (var host = new ServerMatchHost(IPAddress.Loopback, port: 0, seed: 42, mapKind: ArenaMapKind.Desert))
+            using (var remote = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "AnvilIndex8Client"))
+            {
+                IClientArenaSession remoteIface = remote;
+                long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                for (int t = 0; t < 40 && !remote.IsJoined; t++)
+                {
+                    host.StepOnce(nowMs + t * 16);
+                    remoteIface.BeginRenderFrame(1.0 / 60.0, 1.0f);
+                    Thread.Sleep(2);
+                }
+                Assert.True(remote.IsJoined);
+
+                var serverLocal = host.Session.State.Contenders[remote.LocalContenderId];
+                MountAllNineWithLastKind(serverLocal.Grid, HardpointKind.Weapon);
+                serverLocal.LoadoutVersion++;
+
+                // Replicate loadout to remote first via EntitySync / Loadout event
+                var mountedDto = serverLocal.Grid.Mounted
+                    .Select(m => (m.Spec.Id, m.HardpointId, m.FireGroupMask))
+                    .ToList();
+                remote.LocalContender.Grid.ApplyReplicatedLoadout(
+                    Catalog.Anvil,
+                    serverLocal.Grid.CoreHp,
+                    serverLocal.Grid.MaxCoreHp,
+                    serverLocal.Grid.QuantizeArmorBytes(),
+                    mountedDto,
+                    cargoIds: null,
+                    id => Catalog.AllModules.FirstOrDefault(m => string.Equals(m.Id, id, StringComparison.Ordinal)));
+                Assert.Equal(9, remote.LocalContender.Grid.Mounted.Count);
+
+                // Cook weapon at index 8 past MaxTemp
+                var idx8Weapon = serverLocal.Grid.Mounted[8];
+                var hp8 = serverLocal.Grid.FindHardpoint(idx8Weapon.HardpointId)!;
+                for (int dy = 0; dy < hp8.Height; dy++)
+                {
+                    for (int dx = 0; dx < hp8.Width; dx++)
+                    {
+                        serverLocal.Grid.Temperature[hp8.X + dx, hp8.Y + dy] = idx8Weapon.Spec.MaxTemp + 12f;
+                    }
+                }
+                serverLocal.Grid.StepHeat(0.001f);
+                Assert.True(idx8Weapon.ThermalLocked);
+
+                // Verify direct CorePvs encoding includes all 9 modules and stays well within MTU
+                byte[] pktBytes = SnapshotCodec.EncodeCorePvs(
+                    matchGeneration: 1, snapshotSeq: 20, simTick: 200, simTime: 3f, ackedInputSeq: 1,
+                    echoSendMs: 0, safeRadius: 400f, phase: MatchPhase.Active, winnerContenderId: null,
+                    detectedByCount: 0, contenderPvsMask: 0, localContender: serverLocal, localAngVel: Vector3.Zero,
+                    pvsContenders: Array.Empty<NetContenderState>(), pvsWalkers: Array.Empty<NetWalkerEntry>(),
+                    combatSpectators: Array.Empty<NetSpectatorState>(), out _);
+                Assert.True(pktBytes.Length <= SnapshotCodec.MaxLatestPayloadBytes,
+                    $"9-module Anvil CorePvs exceeded MTU: {pktBytes.Length} > {SnapshotCodec.MaxLatestPayloadBytes}");
+                Assert.True(SnapshotCodec.TryDecodeCorePvs(pktBytes, out var decoded));
+                Assert.Equal(9, decoded.LocalMountedTemps.Length);
+                Assert.Equal(9, decoded.LocalMountedThermalLocked.Length);
+                Assert.True(decoded.LocalMountedTemps[8] >= idx8Weapon.Spec.MaxTemp);
+                Assert.True(decoded.LocalMountedThermalLocked[8]);
+
+                bool remoteMirroredIdx8Lock = false;
+                for (int t = 0; t < 30; t++)
+                {
+                    for (int dy = 0; dy < hp8.Height; dy++)
+                    {
+                        for (int dx = 0; dx < hp8.Width; dx++)
+                        {
+                            serverLocal.Grid.Temperature[hp8.X + dx, hp8.Y + dy] = idx8Weapon.Spec.MaxTemp + 12f;
+                        }
+                    }
+                    serverLocal.Grid.StepHeat(0.001f);
+                    host.StepOnce(nowMs + 1000 + t * 16);
+                    remoteIface.BeginRenderFrame(1.0 / 60.0, 1.0f);
+                    if (remote.LocalContender.Grid.Mounted.Count == 9 &&
+                        remote.LocalContender.Grid.Mounted[8].ThermalLocked &&
+                        remote.LocalContender.Grid.Mounted[8].CurrentTemp >= idx8Weapon.Spec.MaxTemp)
+                    {
+                        remoteMirroredIdx8Lock = true;
+                        break;
+                    }
+                    Thread.Sleep(2);
+                }
+                Assert.True(remoteMirroredIdx8Lock, "Expected RemoteArenaSession to mirror index-8 Anvil weapon ThermalLocked & Temp");
+
+                // Subcase B: 9-module Anvil with Engine at index 8 -> verify ComputeEngineSpeedFactor() parity!
+                MountAllNineWithLastKind(serverLocal.Grid, HardpointKind.Engine);
+                var mountedEngineDto = serverLocal.Grid.Mounted
+                    .Select(m => (m.Spec.Id, m.HardpointId, m.FireGroupMask))
+                    .ToList();
+                remote.LocalContender.Grid.ApplyReplicatedLoadout(
+                    Catalog.Anvil,
+                    serverLocal.Grid.CoreHp,
+                    serverLocal.Grid.MaxCoreHp,
+                    serverLocal.Grid.QuantizeArmorBytes(),
+                    mountedEngineDto,
+                    cargoIds: null,
+                    id => Catalog.AllModules.FirstOrDefault(m => string.Equals(m.Id, id, StringComparison.Ordinal)));
+
+                var idx8Engine = serverLocal.Grid.Mounted[8];
+                var engHp8 = serverLocal.Grid.FindHardpoint(idx8Engine.HardpointId)!;
+                bool remoteMirroredEngineSag = false;
+                for (int t = 0; t < 30; t++)
+                {
+                    for (int dy = 0; dy < engHp8.Height; dy++)
+                    {
+                        for (int dx = 0; dx < engHp8.Width; dx++)
+                        {
+                            serverLocal.Grid.Temperature[engHp8.X + dx, engHp8.Y + dy] = idx8Engine.Spec.MaxTemp + 15f;
+                        }
+                    }
+                    serverLocal.Grid.StepHeat(0.001f);
+                    host.StepOnce(nowMs + 2000 + t * 16);
+                    remoteIface.BeginRenderFrame(1.0 / 60.0, 1.0f);
+                    float serverSag = serverLocal.Grid.ComputeEngineSpeedFactor();
+                    float clientSag = remote.LocalContender.Grid.ComputeEngineSpeedFactor();
+                    if (serverSag <= 0.56f && MathF.Abs(serverSag - clientSag) <= 0.02f)
+                    {
+                        remoteMirroredEngineSag = true;
+                        break;
+                    }
+                    Thread.Sleep(2);
+                }
+                Assert.True(remoteMirroredEngineSag,
+                    $"Expected index-8 Anvil engine sag parity: server={serverLocal.Grid.ComputeEngineSpeedFactor():F3}, client={remote.LocalContender.Grid.ComputeEngineSpeedFactor():F3}");
+            }
+        }
     }
 }

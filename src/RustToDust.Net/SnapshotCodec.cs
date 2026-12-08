@@ -449,7 +449,7 @@ namespace RustToDust.Net
             }
             buf[cellCountPos] = (byte)cellCount;
 
-            int mountedCount = Math.Min(8, grid.Mounted.Count);
+            int mountedCount = Math.Min(16, grid.Mounted.Count);
             buf[offset++] = (byte)mountedCount;
             for (int i = 0; i < mountedCount; i++)
             {

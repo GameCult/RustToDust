@@ -320,12 +320,17 @@ public partial class Hud : CanvasLayer
     internal bool HasActiveHitMarker => _hitMarkerRemaining > 0f && _hitMarkerKind != HitMarkerKind.None;
     internal HitMarkerKind ActiveHitMarkerKind => HasActiveHitMarker ? _hitMarkerKind : HitMarkerKind.None;
     internal bool IsVignetteVisible => _vignetteRect is not null && _vignetteRect.Visible;
+    internal Rect2 TopLeftPanelRect => _topLeftRect;
     internal Rect2 BottomLeftPanelRect => _bottomLeftRect;
     internal Rect2 ChyronPanelRect => _chyronRect;
     internal Rect2 WeaponGroupsPanelRect => _weaponGroupsRect;
     internal int WeaponGroupRowCount => _wgRowCount;
     internal Rect2 TargetPanelRect => _targetPanelRect;
     internal bool IsTargetPanelVisible => _targetPanelVisible;
+    internal Rect2 LastEngTagRect { get; private set; }
+    internal float LastEngRowLeftEndX { get; private set; }
+    internal float LastStatsLineWidth { get; private set; }
+    internal bool LastThermalLockBannerEmitted { get; private set; }
     internal int LastLeadPipCount { get; private set; }
     internal int LastDropBracketCount { get; private set; }
     internal int LastDropRadarCount { get; private set; }
@@ -1364,10 +1369,10 @@ public partial class Hud : CanvasLayer
         else if (player.Grid.Spec.IsVtol)
         {
             float agl = MathF.Max(0f, player.Y - player.Grid.Spec.HalfHeight - state.Terrain.SampleHeight(player.X, player.Z));
-            sw.Append("SPD "); sw.AppendFloat(player.Speed, "F1"); sw.Append(" m/s  |  ALT ");
-            sw.AppendFloat(agl, "F1"); sw.Append("m  |  ALIVE ");
-            sw.AppendInt(aliveCount); sw.Append(" / "); sw.AppendInt(state.Contenders.Count);
-            sw.Append("  |  KILLS "); sw.AppendInt(player.Kills);
+            sw.Append("SPD "); sw.AppendFloat(player.Speed, "F1"); sw.Append(" m/s | ALT ");
+            sw.AppendFloat(agl, "F1"); sw.Append("m | ALIVE ");
+            sw.AppendInt(aliveCount); sw.Append("/"); sw.AppendInt(state.Contenders.Count);
+            sw.Append(" | KILLS "); sw.AppendInt(player.Kills);
         }
         else
         {
@@ -1375,18 +1380,8 @@ public partial class Hud : CanvasLayer
             sw.AppendInt(aliveCount); sw.Append(" / "); sw.AppendInt(state.Contenders.Count);
             sw.Append("  |  KILLS "); sw.AppendInt(player.Kills);
         }
+        LastStatsLineWidth = _hbCanvas.MeasureTextWidth(sw.Span, 12f, wght: 400f);
         _hbCanvas.DrawText(sw.Span, x, y + 11f, 12f, TextMuted, wght: 400f);
-        if (!player.IsInDropPod)
-        {
-            float engPerf = player.Grid.ComputeEngineThermalPerformance();
-            if (engPerf < 0.70f)
-            {
-                ReadOnlySpan<char> engTag = engPerf <= 0.15f ? "ENG SAG!" : "ENG HOT";
-                Color engCol = engPerf <= 0.15f ? RedCol : OrangeCol;
-                float engW = _hbCanvas.MeasureTextWidth(engTag, 11f, wght: 700f);
-                _hbCanvas.DrawText(engTag, rightX - engW, y + 11f, 11f, engCol, wght: 700f);
-            }
-        }
         y += 18f;
 
         // Safe ring status
@@ -1437,7 +1432,23 @@ public partial class Hud : CanvasLayer
             sw.Append("CONCEALED (TERRAIN)");
             detCol = OliveCol;
         }
+        float detW = _hbCanvas.MeasureTextWidth(sw.Span, 12.5f, wght: 500f);
         _hbCanvas.DrawText(sw.Span, x, y + 11f, 12.5f, detCol, wght: 500f);
+        LastEngRowLeftEndX = x + detW;
+        LastEngTagRect = default;
+        if (!player.IsInDropPod)
+        {
+            float engPerf = player.Grid.ComputeEngineThermalPerformance();
+            if (engPerf < 0.70f)
+            {
+                ReadOnlySpan<char> engTag = engPerf <= 0.15f ? "ENG SAG!" : "ENG HOT";
+                Color engCol = engPerf <= 0.15f ? RedCol : OrangeCol;
+                float engW = _hbCanvas.MeasureTextWidth(engTag, 11f, wght: 700f);
+                float tagX = rightX - engW;
+                _hbCanvas.DrawText(engTag, tagX, y + 11f, 11f, engCol, wght: 700f);
+                LastEngTagRect = new Rect2(tagX, y, engW, 14f);
+            }
+        }
         y += 18f;
 
         // Weather sensor degradation indicator (Ruling 2B, 0 B GC)
@@ -2112,6 +2123,7 @@ public partial class Hud : CanvasLayer
                 heatCol);
         }
 
+        LastThermalLockBannerEmitted = anyWeaponLocked;
         if (anyWeaponLocked)
         {
             float lockPulse = 0.60f + 0.40f * MathF.Sin(_vignetteTime * 13f);
