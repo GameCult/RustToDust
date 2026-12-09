@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Threading;
 
 namespace RustToDust.Core
 {
@@ -133,7 +134,21 @@ namespace RustToDust.Core
         public int[] TileColVersions => _tileColVersions;
         public int[] TileRenderVersions => _tileRenderVersions;
         public int[] TileDamageVersions => _tileDamageVersions;
+        public int ColVersion { get; private set; } = 1;
         public int RenderVersion { get; private set; }
+
+        private WallAssemblyRecipe GetOrLoadFortressRecipe()
+        {
+            var recipe = Volatile.Read(ref _fortressRecipe);
+            if (recipe is not null)
+            {
+                return recipe;
+            }
+
+            var loaded = WallAssemblyRecipe.LoadValereOrThrow();
+            Interlocked.CompareExchange(ref _fortressRecipe, loaded, null);
+            return Volatile.Read(ref _fortressRecipe)!;
+        }
 
         public bool HasDecomposedCellsInTile(int tx, int tz) =>
             (uint)tx < SionCityCatalog.TileGrid &&
@@ -570,6 +585,7 @@ namespace RustToDust.Core
                         if (newlyCollapsed != 0UL)
                         {
                             _tileColVersions[tileIdx]++;
+                            ColVersion++;
                             _tileRenderVersions[tileIdx]++;
                             _tileHasCollapsed[tileIdx] = true;
                         }
@@ -779,9 +795,9 @@ namespace RustToDust.Core
                                 float talusX = 0f, talusZ = 0f, talusRad = 0f, talusPeak = 0f;
                                 if (!grid.IsProcWindowAligned)
                                 {
-                                    _fortressRecipe ??= WallAssemblyRecipe.LoadValereOrThrow();
+                                    var fortressRecipe = GetOrLoadFortressRecipe();
                                     int changedCells = WallCellShockSolver.SolveImpact(
-                                        _fortressRecipe,
+                                        fortressRecipe,
                                         bId,
                                         (byte)z,
                                         in hitSeg,
@@ -886,7 +902,7 @@ namespace RustToDust.Core
                                         // Cross-bay / cross-zone corner shear weakens both Wing A and Wing B bordering cells
                                         if (majorShear)
                                         {
-                                            _fortressRecipe ??= WallAssemblyRecipe.LoadValereOrThrow();
+                                            _ = GetOrLoadFortressRecipe();
                                             PropagateCornerShearToWing(
                                                 bId, qNode.ZoneA, qNode.SegA, in b, zones, nextCollapsed,
                                                 new Vector3(qNode.CornerOuterXz.X, Math.Clamp(hitPt.Y, qNode.YBot + 0.25f, qNode.YTop - 0.25f), qNode.CornerOuterXz.Z) + qNode.WingADir * 0.45f,
@@ -1016,6 +1032,7 @@ namespace RustToDust.Core
                                         if (newlyCollapsed != 0UL)
                                         {
                                             _tileColVersions[tileIdx]++;
+                                            ColVersion++;
                                             _tileRenderVersions[tileIdx]++;
                                             _tileHasCollapsed[tileIdx] = true;
                                         }
@@ -1027,6 +1044,7 @@ namespace RustToDust.Core
                         if (cellBreachChanged)
                         {
                             _tileColVersions[tileIdx]++;
+                            ColVersion++;
                             _tileRenderVersions[tileIdx]++;
                         }
                         if (maskChanged || damageVisualChanged || cellBreachChanged)
@@ -1248,6 +1266,7 @@ namespace RustToDust.Core
             if (nextCollapsed != prevCollapsed)
             {
                 _tileColVersions[tileIdx]++;
+                ColVersion++;
                 _tileRenderVersions[tileIdx]++;
                 if (nextCollapsed != 0UL)
                 {
@@ -1294,6 +1313,7 @@ namespace RustToDust.Core
             int tileIdx = b.Tz * SionCityCatalog.TileGrid + b.Tx;
             _tileHasDecomposedCells[tileIdx] = true;
             _tileColVersions[tileIdx]++;
+            ColVersion++;
             _tileRenderVersions[tileIdx]++;
             _tileDamageVersions[tileIdx]++;
             RenderVersion++;
@@ -1339,6 +1359,7 @@ namespace RustToDust.Core
                 if (kv.Value.CollapsedMask != 0UL)
                 {
                     _tileColVersions[tileIdx]++;
+                    ColVersion++;
                     _tileRenderVersions[tileIdx]++;
                 }
                 if (kv.Value.DamagedMask != 0UL || kv.Value.CollapsedMask != 0UL || HasAnyZoneDamage(kv.Key))
@@ -1353,6 +1374,7 @@ namespace RustToDust.Core
                 var b = _catalog.Buildings[bid];
                 int tileIdx = b.Tz * SionCityCatalog.TileGrid + b.Tx;
                 _tileColVersions[tileIdx]++;
+                ColVersion++;
                 _tileRenderVersions[tileIdx]++;
                 _tileDamageVersions[tileIdx]++;
                 anyChanged = true;
@@ -1567,14 +1589,15 @@ namespace RustToDust.Core
                     int tx = _bldgTx[bId];
                     int tz = _bldgTz[bId];
                     int tIdx = tz * SionCityCatalog.TileGrid + tx;
-                    var tile = _tileCacheFast[tIdx];
+                    var tile = Volatile.Read(ref _tileCacheFast[tIdx]);
                     if (tile is null)
                     {
                         if (!_catalog.TryGetTileGeometry(tx, tz, out tile) || tile is null)
                         {
                             continue;
                         }
-                        _tileCacheFast[tIdx] = tile;
+                        Interlocked.CompareExchange(ref _tileCacheFast[tIdx], tile, null);
+                        tile = Volatile.Read(ref _tileCacheFast[tIdx])!;
                     }
                     ref readonly var bh = ref tile.Buildings[_bldgLocalSlot[bId]];
                     ulong collapsed = GetCollapsedMask(bId);
@@ -1611,9 +1634,9 @@ namespace RustToDust.Core
                             }
                             if (_catalog.TryGetConstructiveZoneData(bId, zi, out var zoneData))
                             {
-                                _fortressRecipe ??= WallAssemblyRecipe.LoadValereOrThrow();
+                                var fortressRecipe = GetOrLoadFortressRecipe();
                                 if (RaycastDecomposedZone(
-                                    tile, in bh, in sl, bId, (byte)zi, zoneData, _fortressRecipe,
+                                    tile, in bh, in sl, bId, (byte)zi, zoneData, fortressRecipe,
                                     ox, oy, oz, dx, dy, dz, ref bestDist, findClosest, ref hitAny, out float fastHitT))
                                 {
                                     hitDistance = fastHitT;
@@ -1769,8 +1792,9 @@ namespace RustToDust.Core
             }
 
             _shockUpdateScratch.Clear();
+            var wingRecipe = GetOrLoadFortressRecipe();
             int changed = WallCellShockSolver.SolveImpact(
-                _fortressRecipe!,
+                wingRecipe,
                 buildingId,
                 zoneIndex,
                 in wingSeg,

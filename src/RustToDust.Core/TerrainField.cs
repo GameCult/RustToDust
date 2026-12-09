@@ -125,6 +125,7 @@ namespace RustToDust.Core
         private float AccelCellSize => MapSize / AccelGridCount;
         public IReadOnlyList<TerrainBrush> Brushes => _brushes;
         public int CombatScarCount { get; private set; }
+        public int StructuralVersion { get; private set; } = 1;
         public int[,] StructuralTileVersions { get; }
         public int[,] VisualTileVersions { get; }
         public int[,] TileVersions => VisualTileVersions;
@@ -886,6 +887,7 @@ namespace RustToDust.Core
             }
 
             bool anyDynamic = false;
+            bool anyStructural = false;
             var staticBrushes = new List<TerrainBrush>(_brushes.Count);
             for (int i = 0; i < _brushes.Count; i++)
             {
@@ -902,6 +904,7 @@ namespace RustToDust.Core
                             if (isStructural)
                             {
                                 StructuralTileVersions[tx, tz]++;
+                                anyStructural = true;
                             }
                             _scarredTileHeights[tx, tz] = null;
                         }
@@ -916,6 +919,10 @@ namespace RustToDust.Core
             if (!anyDynamic)
             {
                 return;
+            }
+            if (anyStructural)
+            {
+                StructuralVersion++;
             }
 
             _brushes.Clear();
@@ -1404,6 +1411,7 @@ namespace RustToDust.Core
         private void RegisterBrushInTiles(int index, in TerrainBrush brush, bool incrementTileVersion)
         {
             bool isStructural = brush.Kind != TerrainBrushKind.Track && brush.Kind != TerrainBrushKind.Scorch;
+            bool bumpedStructural = false;
             GetBrushTileBounds(in brush, out int minTx, out int maxTx, out int minTz, out int maxTz);
             for (int tz = minTz; tz <= maxTz; tz++)
             {
@@ -1416,10 +1424,15 @@ namespace RustToDust.Core
                         if (isStructural)
                         {
                             StructuralTileVersions[tx, tz]++;
+                            bumpedStructural = true;
                             _scarredTileHeights[tx, tz] = null;
                         }
                     }
                 }
+            }
+            if (bumpedStructural)
+            {
+                StructuralVersion++;
             }
 
             if (brush.Kind != TerrainBrushKind.Scorch)
@@ -1444,6 +1457,7 @@ namespace RustToDust.Core
         private void UnregisterBrushFromTiles(int index, in TerrainBrush brush)
         {
             bool isStructural = brush.Kind != TerrainBrushKind.Track && brush.Kind != TerrainBrushKind.Scorch;
+            bool bumpedStructural = false;
             GetBrushTileBounds(in brush, out int minTx, out int maxTx, out int minTz, out int maxTz);
             for (int tz = minTz; tz <= maxTz; tz++)
             {
@@ -1454,9 +1468,14 @@ namespace RustToDust.Core
                     if (isStructural)
                     {
                         StructuralTileVersions[tx, tz]++;
+                        bumpedStructural = true;
                         _scarredTileHeights[tx, tz] = null;
                     }
                 }
+            }
+            if (bumpedStructural)
+            {
+                StructuralVersion++;
             }
 
             if (brush.Kind != TerrainBrushKind.Scorch)
