@@ -4,6 +4,10 @@ The game side of **Rust to Dust**, a Weksa setting. Earth is absorbed by a
 galaxy-spanning empire through culture, not conquest, and its battle royale is an
 imperial broadcast where crude human war machines fight for an audience.
 
+- **Website & Live Lobby Status:** [rtd.gamecult.org](https://rtd.gamecult.org/) (`rtd.gamecult.org:3076`)
+- **Play / Download (Win64, Free, MIT):** [gamecult.itch.io/rtd](https://gamecult.itch.io/rtd) · [GitHub Releases](https://github.com/GameCult/RustToDust/releases)
+- **Feedback & Community Chat (`#rtd:gamecult.org`):** [Join `#rtd` via Bifrost Invite](https://bifrost.gamecult.org/invite#C5GiKezvjgP45DBjZe75Oax9cT4oU1shEH9sGALBerU)
+
 The lore lives in Weksa: `settings/rust-to-dust/` in
 [GameCult/Weksa](https://github.com/GameCult/Weksa) (setting, story, battle
 royale, aliens, language design). This repo holds no lore.
