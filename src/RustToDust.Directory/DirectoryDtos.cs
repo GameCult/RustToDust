@@ -15,7 +15,7 @@ namespace RustToDust.DirectoryService
         public int MaxHumans { get; set; } = 12;
         public string Phase { get; set; } = "Active";
         public int Wave { get; set; }
-        public int ProtocolVersion { get; set; } = 5;
+        public int ProtocolVersion { get; set; } = 6;
         public bool HasPassword { get; set; }
     }
 

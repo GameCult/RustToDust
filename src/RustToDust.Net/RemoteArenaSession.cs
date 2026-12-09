@@ -44,6 +44,23 @@ namespace RustToDust.Net
             public WalkerVisualSnapshot Snap;
         }
 
+        private struct RemoteDroneSlot
+        {
+            public bool Valid;
+            public Vector3 AuthPos;
+            public Vector3 AuthVel;
+            public Vector3 VisualErrPos;
+            public float AuthYaw;
+            public float AuthPitch;
+            public float AuthTime;
+            public CameraDroneLifecycle Lifecycle;
+            public CameraDroneIntensity Intensity;
+            public byte HealthQuarter;
+            public bool SpotlightOn;
+            public bool LocallySuppressedByDestroy;
+            public uint DestroySuppressedSeq;
+        }
+
         private readonly Socket _socket;
         private readonly CultNetRudpSocketTransportConnection _conn;
         private readonly string _callsign;
@@ -60,6 +77,11 @@ namespace RustToDust.Net
         private readonly List<int> _podErrKeysScratch = new();
         private readonly Dictionary<int, float> _pingSamples = new();
         private readonly List<ISimEvent> _pendingClientEvents = new();
+        private readonly RemoteDroneSlot[] _remoteDrones = new RemoteDroneSlot[CameraDroneSwarm.MaxCapacity];
+        private readonly List<NetCameraDroneRecord> _initialDroneScratch = new(CameraDroneSwarm.DefaultDroneCount);
+        private int _remoteDroneCount;
+        private uint _lastDroneSwarmSeq;
+        private float _droneClockSec;
 
         private MatchState _viewState;
         private Box3DSoaWorld? _predWorld;
@@ -125,7 +147,7 @@ namespace RustToDust.Net
             for (int i = 0; i < _contenderTimeline.Length; i++) _contenderTimeline[i] = new List<PoseSample>(16);
             for (int i = 0; i < _spectatorTimeline.Length; i++) _spectatorTimeline[i] = new List<PoseSample>(16);
 
-            _viewState = new MatchState(42, ArenaMapKind.Desert, skipInitialDrop: true);
+            _viewState = new MatchState(42, ArenaMapKind.Desert, skipInitialDrop: true, enableCameraDrones: false);
             for (int i = 0; i < _contenderVisible.Length; i++) _contenderVisible[i] = i == 0;
 
             _socket = new Socket(serverEndPoint.AddressFamily, SocketType.Dgram, ProtocolType.Udp)
@@ -318,6 +340,32 @@ namespace RustToDust.Net
                 if (_podErrPos.Count > 0 || _podErrRot.Count > 0)
                 {
                     DecayNonContenderPodErrors(decay);
+                }
+
+                if (_joined && _remoteDroneCount > 0)
+                {
+                    _droneClockSec += fdt;
+                    float droneErr = _latestServerSimTime - _droneClockSec;
+                    if (MathF.Abs(droneErr) > 0.35f)
+                    {
+                        _droneClockSec = _latestServerSimTime;
+                    }
+                    else
+                    {
+                        _droneClockSec += droneErr * Math.Clamp(fdt * 3.0f, 0f, 0.25f);
+                    }
+
+                    for (int i = 0; i < _remoteDroneCount; i++)
+                    {
+                        if (_remoteDrones[i].Valid && _remoteDrones[i].VisualErrPos.LengthSquared() > 1e-8f)
+                        {
+                            _remoteDrones[i].VisualErrPos *= decay;
+                            if (_remoteDrones[i].VisualErrPos.LengthSquared() < 1e-8f)
+                            {
+                                _remoteDrones[i].VisualErrPos = Vector3.Zero;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -694,6 +742,47 @@ namespace RustToDust.Net
             return true;
         }
 
+        public int CameraDroneCapacity => _remoteDroneCount;
+
+        public int SampleInterpolatedCameraDrones(float alpha, Span<CameraDroneRenderSample> dest)
+        {
+            if (_remoteDroneCount <= 0 || dest.IsEmpty)
+            {
+                return 0;
+            }
+
+            float queryTime = MathF.Max(_droneClockSec, _latestServerSimTime);
+            int written = 0;
+            int limit = Math.Min(_remoteDroneCount, dest.Length);
+            for (int i = 0; i < _remoteDroneCount && written < limit; i++)
+            {
+                ref readonly var slot = ref _remoteDrones[i];
+                if (!slot.Valid || slot.LocallySuppressedByDestroy || slot.Lifecycle == CameraDroneLifecycle.DestroyedPause)
+                {
+                    continue;
+                }
+
+                Vector3 pos = ComputeRemoteDronePos(in slot, queryTime);
+                dest[written++] = new CameraDroneRenderSample(
+                    DroneId: (ushort)i,
+                    Pos: pos,
+                    Vel: slot.AuthVel,
+                    Yaw: slot.AuthYaw,
+                    Pitch: slot.AuthPitch,
+                    Lifecycle: slot.Lifecycle,
+                    Intensity: slot.Intensity,
+                    HealthQuarter: slot.HealthQuarter,
+                    SpotlightOn: slot.SpotlightOn);
+            }
+            return written;
+        }
+
+        private static Vector3 ComputeRemoteDronePos(in RemoteDroneSlot slot, float queryTime)
+        {
+            float dt = Math.Clamp(queryTime - slot.AuthTime, 0f, 1.5f);
+            return slot.AuthPos + slot.AuthVel * dt + slot.VisualErrPos;
+        }
+
         public ClientRayHit CastWorldRayClosest(Vector3 origin, Vector3 translation)
         {
             float bestFrac = 1.00001f;
@@ -749,6 +838,45 @@ namespace RustToDust.Net
                     {
                         bestFrac = frac;
                         best = new ClientRayHit(true, 3000UL + (ulong)s.Id, origin + translation * frac, normal, frac);
+                    }
+                }
+
+                if (_remoteDroneCount > 0)
+                {
+                    float queryTime = MathF.Max(_droneClockSec, _latestServerSimTime);
+                    const float rSq = CameraDroneSwarm.HitRadius * CameraDroneSwarm.HitRadius;
+                    float bestDist = len * bestFrac;
+                    for (int i = 0; i < _remoteDroneCount; i++)
+                    {
+                        ref readonly var slot = ref _remoteDrones[i];
+                        if (!slot.Valid || slot.LocallySuppressedByDestroy || slot.Lifecycle == CameraDroneLifecycle.DestroyedPause)
+                        {
+                            continue;
+                        }
+                        Vector3 center = ComputeRemoteDronePos(in slot, queryTime);
+                        Vector3 oc = center - origin;
+                        float proj = Vector3.Dot(oc, dir);
+                        if (proj < -CameraDroneSwarm.HitRadius || proj > bestDist + CameraDroneSwarm.HitRadius)
+                        {
+                            continue;
+                        }
+                        float dSq = oc.LengthSquared() - proj * proj;
+                        if (dSq > rSq)
+                        {
+                            continue;
+                        }
+                        float halfChord = MathF.Sqrt(MathF.Max(0f, rSq - dSq));
+                        float tHit = MathF.Max(0f, proj - halfChord);
+                        if (tHit < bestDist)
+                        {
+                            bestDist = tHit;
+                            float frac = Math.Clamp(tHit / len, 0f, 1f);
+                            bestFrac = frac;
+                            Vector3 hitPt = origin + dir * tHit;
+                            Vector3 n = hitPt - center;
+                            Vector3 norm = n.LengthSquared() > 1e-6f ? Vector3.Normalize(n) : -dir;
+                            best = new ClientRayHit(true, TargetStableIds.ForCameraDrone(i), hitPt, norm, frac);
+                        }
                     }
                 }
             }
@@ -996,6 +1124,12 @@ namespace RustToDust.Net
                         _lastRadarSeq = radar.SnapshotSeq;
                         ApplyRadarContacts(radar);
                         break;
+                    case LatestPacketKind.DroneSwarmState:
+                        if (!SnapshotCodec.TryDecodeDroneSwarmState(span, out var swarmPkt)) return;
+                        if (swarmPkt.MatchGeneration != _matchGeneration || swarmPkt.SnapshotSeq < _lastDroneSwarmSeq) return;
+                        _lastDroneSwarmSeq = swarmPkt.SnapshotSeq;
+                        ApplyDroneSwarmState(swarmPkt);
+                        break;
                 }
             }
             catch
@@ -1013,6 +1147,10 @@ namespace RustToDust.Net
             _sameFrameTelemetryTick = 0;
             _lastOrbitSeq = 0;
             _lastRadarSeq = 0;
+            _lastDroneSwarmSeq = 0;
+            _droneClockSec = dto.SimTime;
+            _remoteDroneCount = 0;
+            Array.Clear(_remoteDrones);
             _interactSeq = 0;
             _prevInteractPressed = false;
             _targetOpSeq = 0;
@@ -1027,7 +1165,7 @@ namespace RustToDust.Net
             Array.Clear(_lastCombatSpecSeenSeq);
 
             byte initSquadSize = (byte)Math.Clamp((int)dto.SquadSize, 1, 4);
-            _viewState = new MatchState(dto.Seed, (ArenaMapKind)dto.MapKind, skipInitialDrop: true, squadSize: initSquadSize)
+            _viewState = new MatchState(dto.Seed, (ArenaMapKind)dto.MapKind, skipInitialDrop: true, squadSize: initSquadSize, enableCameraDrones: false)
             {
                 Time = dto.SimTime,
                 Phase = dto.Phase switch
@@ -1179,6 +1317,33 @@ namespace RustToDust.Net
 
             RebuildPredictionWorld();
             _viewState.OrbitalDrop.ApplyReplicatedActivePods(dto.ActivePods, QueryLocalDropSurface);
+
+            if (dto.InitialDroneSwarmBlob is { Length: > 0 } droneBlob)
+            {
+                ushort count = SnapshotCodec.DecodeInitialDroneSwarmBlob(droneBlob, _initialDroneScratch);
+                _remoteDroneCount = Math.Min((int)count, CameraDroneSwarm.MaxCapacity);
+                for (int i = 0; i < _initialDroneScratch.Count; i++)
+                {
+                    var rec = _initialDroneScratch[i];
+                    if (rec.DroneId >= CameraDroneSwarm.MaxCapacity) continue;
+                    _remoteDrones[rec.DroneId] = new RemoteDroneSlot
+                    {
+                        Valid = true,
+                        AuthPos = rec.Pos,
+                        AuthVel = rec.Vel,
+                        VisualErrPos = Vector3.Zero,
+                        AuthYaw = rec.Yaw,
+                        AuthPitch = rec.Pitch,
+                        AuthTime = dto.SimTime,
+                        Lifecycle = rec.Lifecycle,
+                        Intensity = rec.Intensity,
+                        HealthQuarter = rec.HealthQuarter,
+                        SpotlightOn = rec.SpotlightOn,
+                        LocallySuppressedByDestroy = false,
+                        DestroySuppressedSeq = 0
+                    };
+                }
+            }
         }
 
         private void RebuildPredictionWorld()
@@ -1542,6 +1707,10 @@ namespace RustToDust.Net
             _viewState.Spectators.SetReplicatedSafeRadius(pkt.SafeRadius);
             _localDetectedByCount = pkt.DetectedByCount;
             _latestServerSimTime = MathF.Max(_latestServerSimTime, pkt.SimTime);
+            if (pkt.SimTime > _droneClockSec + 0.05f || pkt.SimTime < _droneClockSec - 0.5f)
+            {
+                _droneClockSec = pkt.SimTime;
+            }
 
             float wallHalfRttSec = 0f;
             if (pkt.EchoSendMs != 0)
@@ -2487,12 +2656,82 @@ namespace RustToDust.Net
                             _viewState.SetWeather(wEv.Weather);
                         }
                         break;
+                    case DroneDestroyedEvent dde:
+                        if (dde.DroneId < CameraDroneSwarm.MaxCapacity)
+                        {
+                            ref var slot = ref _remoteDrones[dde.DroneId];
+                            slot.Lifecycle = CameraDroneLifecycle.DestroyedPause;
+                            slot.SpotlightOn = false;
+                            slot.LocallySuppressedByDestroy = true;
+                            slot.DestroySuppressedSeq = _lastDroneSwarmSeq;
+                            slot.VisualErrPos = Vector3.Zero;
+                        }
+                        break;
                 }
                 _pendingClientEvents.Add(batch.Events[i]);
             }
             if (_pendingClientEvents.Count > 4096)
             {
                 _pendingClientEvents.RemoveRange(0, _pendingClientEvents.Count - 4096);
+            }
+        }
+
+        private void ApplyDroneSwarmState(DecodedDroneSwarmSnapshot pkt)
+        {
+            _viewState.Spectators.SetReplicatedClearanceAggroByte(_localContenderId, pkt.LocalClearanceAggroByte);
+            if (pkt.TotalActiveCount > 0)
+            {
+                _remoteDroneCount = Math.Min((int)pkt.TotalActiveCount, CameraDroneSwarm.MaxCapacity);
+            }
+
+            float nowT = MathF.Max(_droneClockSec, _latestServerSimTime);
+            _droneClockSec = nowT;
+
+            for (int i = 0; i < pkt.Drones.Count; i++)
+            {
+                var r = pkt.Drones[i];
+                if (r.DroneId >= CameraDroneSwarm.MaxCapacity) continue;
+
+                ref var slot = ref _remoteDrones[r.DroneId];
+                if (slot.LocallySuppressedByDestroy)
+                {
+                    if (r.Lifecycle == CameraDroneLifecycle.Reentry ||
+                        (r.Lifecycle != CameraDroneLifecycle.DestroyedPause && pkt.SnapshotSeq > slot.DestroySuppressedSeq + 1))
+                    {
+                        slot.LocallySuppressedByDestroy = false;
+                    }
+                    else
+                    {
+                        continue;
+                    }
+                }
+
+                bool hardSnap = !slot.Valid ||
+                    r.Lifecycle == CameraDroneLifecycle.Reentry ||
+                    slot.Lifecycle == CameraDroneLifecycle.DestroyedPause ||
+                    r.Lifecycle == CameraDroneLifecycle.DestroyedPause;
+
+                if (!hardSnap)
+                {
+                    Vector3 curPos = ComputeRemoteDronePos(in slot, nowT);
+                    Vector3 err = curPos - r.Pos;
+                    slot.VisualErrPos = err.LengthSquared() <= 36f ? err : Vector3.Zero;
+                }
+                else
+                {
+                    slot.VisualErrPos = Vector3.Zero;
+                }
+
+                slot.Valid = true;
+                slot.AuthPos = r.Pos;
+                slot.AuthVel = r.Vel;
+                slot.AuthYaw = r.Yaw;
+                slot.AuthPitch = r.Pitch;
+                slot.AuthTime = nowT;
+                slot.Lifecycle = r.Lifecycle;
+                slot.Intensity = r.Intensity;
+                slot.HealthQuarter = r.HealthQuarter;
+                slot.SpotlightOn = r.SpotlightOn;
             }
         }
 

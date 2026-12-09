@@ -14,6 +14,7 @@ namespace RustToDust.Net
         CorePvs = 1,
         SpectatorOrbitHalf = 2,
         RadarContacts = 3,
+        DroneSwarmState = 4,
         ClientInput = 16
     }
 
@@ -138,6 +139,29 @@ namespace RustToDust.Net
         public List<NetRadarContact> Spectators = new();
     }
 
+    public struct NetCameraDroneRecord
+    {
+        public ushort DroneId;
+        public Vector3 Pos;
+        public Vector3 Vel;
+        public float Yaw;
+        public float Pitch;
+        public CameraDroneLifecycle Lifecycle;
+        public CameraDroneIntensity Intensity;
+        public byte HealthQuarter;
+        public bool SpotlightOn;
+    }
+
+    public sealed class DecodedDroneSwarmSnapshot
+    {
+        public uint MatchGeneration;
+        public uint SnapshotSeq;
+        public byte PageFlags; // 0 = NearLive, 1..4 = FarChunkIndex 0..3
+        public byte LocalClearanceAggroByte;
+        public ushort TotalActiveCount;
+        public List<NetCameraDroneRecord> Drones = new();
+    }
+
     public readonly record struct ServerPingSummary(
         ulong ClientNonce,
         ushort ProtocolVersion,
@@ -171,6 +195,9 @@ namespace RustToDust.Net
         public const int CultMeshLatestOverheadBytes = 52;
         public const int MaxLatestFrameBytes = MaxLatestDatagramBytes - CultNetRudpLatestOverheadBytes; // 1110 bytes
         public const int MaxLatestPayloadBytes = MaxLatestFrameBytes - CultMeshLatestOverheadBytes; // 1058 bytes
+        public const int DroneSwarmHeaderBytes = 14;
+        public const int DroneSwarmRecordBytes = 14;
+        public const int MaxDroneSwarmRecordsPerPacket = (MaxLatestPayloadBytes - DroneSwarmHeaderBytes) / DroneSwarmRecordBytes; // 74 records
         private const float MaxWirePelvisOffsetM = 1.27f;
         private const float MaxWireLeanRad = 15f * (MathF.PI / 180f);
 
@@ -931,6 +958,162 @@ namespace RustToDust.Net
                 LastSeenAge = ageSteps >= 255 ? float.PositiveInfinity : ageSteps * 0.025f,
                 LastSeenX = BinaryPrimitives.ReadSingleLittleEndian(src.Slice(3)),
                 LastSeenZ = BinaryPrimitives.ReadSingleLittleEndian(src.Slice(7))
+            };
+        }
+
+        public static byte[] EncodeDroneSwarmState(
+            uint matchGeneration,
+            uint snapshotSeq,
+            byte pageFlags,
+            byte localClearanceAggroByte,
+            CameraDroneSwarm swarm,
+            ReadOnlySpan<ushort> droneIds)
+        {
+            int count = Math.Min(droneIds.Length, MaxDroneSwarmRecordsPerPacket);
+            byte[] buf = new byte[DroneSwarmHeaderBytes + count * DroneSwarmRecordBytes];
+            var span = buf.AsSpan();
+            span[0] = (byte)LatestPacketKind.DroneSwarmState;
+            BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(1, 4), matchGeneration);
+            BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(5, 4), snapshotSeq);
+            span[9] = pageFlags;
+            span[10] = localClearanceAggroByte;
+            BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(11, 2), (ushort)swarm.Count);
+            span[13] = (byte)count;
+
+            int offset = DroneSwarmHeaderBytes;
+            for (int i = 0; i < count; i++)
+            {
+                WriteCompactCameraDrone(span.Slice(offset, DroneSwarmRecordBytes), swarm, droneIds[i]);
+                offset += DroneSwarmRecordBytes;
+            }
+            return buf;
+        }
+
+        public static bool TryDecodeDroneSwarmState(ReadOnlySpan<byte> payload, out DecodedDroneSwarmSnapshot result)
+        {
+            if (payload.Length < DroneSwarmHeaderBytes || payload[0] != (byte)LatestPacketKind.DroneSwarmState)
+            {
+                result = null!;
+                return false;
+            }
+
+            byte entryCount = payload[13];
+            int expectedBytes = DroneSwarmHeaderBytes + entryCount * DroneSwarmRecordBytes;
+            if (entryCount > MaxDroneSwarmRecordsPerPacket || payload.Length != expectedBytes)
+            {
+                result = null!;
+                return false;
+            }
+
+            var res = new DecodedDroneSwarmSnapshot
+            {
+                MatchGeneration = BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(1, 4)),
+                SnapshotSeq = BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(5, 4)),
+                PageFlags = payload[9],
+                LocalClearanceAggroByte = payload[10],
+                TotalActiveCount = BinaryPrimitives.ReadUInt16LittleEndian(payload.Slice(11, 2)),
+                Drones = new List<NetCameraDroneRecord>(entryCount)
+            };
+
+            int offset = DroneSwarmHeaderBytes;
+            for (int i = 0; i < entryCount; i++)
+            {
+                res.Drones.Add(ReadCompactCameraDrone(payload.Slice(offset, DroneSwarmRecordBytes)));
+                offset += DroneSwarmRecordBytes;
+            }
+
+            result = res;
+            return true;
+        }
+
+        public static byte[] EncodeInitialDroneSwarmBlob(CameraDroneSwarm swarm)
+        {
+            int count = swarm.Count;
+            byte[] buf = new byte[2 + count * DroneSwarmRecordBytes];
+            var span = buf.AsSpan();
+            BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(0, 2), (ushort)count);
+            int offset = 2;
+            for (int i = 0; i < count; i++)
+            {
+                WriteCompactCameraDrone(span.Slice(offset, DroneSwarmRecordBytes), swarm, (ushort)i);
+                offset += DroneSwarmRecordBytes;
+            }
+            return buf;
+        }
+
+        public static ushort DecodeInitialDroneSwarmBlob(ReadOnlySpan<byte> blob, List<NetCameraDroneRecord> dest)
+        {
+            dest.Clear();
+            if (blob.Length < 2)
+            {
+                return 0;
+            }
+            ushort count = BinaryPrimitives.ReadUInt16LittleEndian(blob.Slice(0, 2));
+            int available = (blob.Length - 2) / DroneSwarmRecordBytes;
+            int readCount = Math.Min(count, Math.Min(available, CameraDroneSwarm.MaxCapacity));
+            int offset = 2;
+            for (int i = 0; i < readCount; i++)
+            {
+                dest.Add(ReadCompactCameraDrone(blob.Slice(offset, DroneSwarmRecordBytes)));
+                offset += DroneSwarmRecordBytes;
+            }
+            return (ushort)readCount;
+        }
+
+        private static void WriteCompactCameraDrone(Span<byte> dst, CameraDroneSwarm swarm, ushort droneId)
+        {
+            int i = droneId;
+            BinaryPrimitives.WriteUInt16LittleEndian(dst.Slice(0, 2), droneId);
+            short qx = (short)Math.Clamp((int)MathF.Round(Math.Clamp(swarm.PosX[i] / 2048f, -1f, 1f) * 32767f), -32767, 32767);
+            ushort qy = (ushort)Math.Clamp((int)MathF.Round(Math.Clamp((swarm.PosY[i] + 64f) / 1024f, 0f, 1f) * 65535f), 0, 65535);
+            short qz = (short)Math.Clamp((int)MathF.Round(Math.Clamp(swarm.PosZ[i] / 2048f, -1f, 1f) * 32767f), -32767, 32767);
+            BinaryPrimitives.WriteInt16LittleEndian(dst.Slice(2, 2), qx);
+            BinaryPrimitives.WriteUInt16LittleEndian(dst.Slice(4, 2), qy);
+            BinaryPrimitives.WriteInt16LittleEndian(dst.Slice(6, 2), qz);
+
+            float velScale = (CameraDroneLifecycle)swarm.Lifecycle[i] == CameraDroneLifecycle.Reentry ? 1.0f : 0.35f;
+            float invVelScale = 1f / velScale;
+            dst[8] = (byte)(sbyte)Math.Clamp((int)MathF.Round(swarm.VelX[i] * invVelScale), -127, 127);
+            dst[9] = (byte)(sbyte)Math.Clamp((int)MathF.Round(swarm.VelY[i] * invVelScale), -127, 127);
+            dst[10] = (byte)(sbyte)Math.Clamp((int)MathF.Round(swarm.VelZ[i] * invVelScale), -127, 127);
+
+            float normYaw = MatchRules.NormalizeAngle(swarm.Yaw[i]);
+            dst[11] = (byte)Math.Clamp((int)MathF.Round(((normYaw + MathF.PI) / MathF.Tau) * 255f), 0, 255);
+            dst[12] = (byte)(sbyte)Math.Clamp((int)MathF.Round(Math.Clamp(swarm.Pitch[i] / (MathF.PI * 0.5f), -1f, 1f) * 127f), -127, 127);
+
+            byte flags = (byte)(
+                (swarm.Lifecycle[i] & 0x03) |
+                ((swarm.Intensity[i] & 0x03) << 2) |
+                ((swarm.GetHealthQuarter(i) & 0x03) << 4) |
+                (swarm.SpotlightOn[i] != 0 ? 64 : 0));
+            dst[13] = flags;
+        }
+
+        private static NetCameraDroneRecord ReadCompactCameraDrone(ReadOnlySpan<byte> src)
+        {
+            ushort droneId = BinaryPrimitives.ReadUInt16LittleEndian(src.Slice(0, 2));
+            float x = BinaryPrimitives.ReadInt16LittleEndian(src.Slice(2, 2)) / 32767f * 2048f;
+            float y = BinaryPrimitives.ReadUInt16LittleEndian(src.Slice(4, 2)) / 65535f * 1024f - 64f;
+            float z = BinaryPrimitives.ReadInt16LittleEndian(src.Slice(6, 2)) / 32767f * 2048f;
+            byte flags = src[13];
+            var lifecycle = (CameraDroneLifecycle)(flags & 0x03);
+            float velScale = lifecycle == CameraDroneLifecycle.Reentry ? 1.0f : 0.35f;
+            float vx = (sbyte)src[8] * velScale;
+            float vy = (sbyte)src[9] * velScale;
+            float vz = (sbyte)src[10] * velScale;
+            float yaw = (src[11] / 255f) * MathF.Tau - MathF.PI;
+            float pitch = ((sbyte)src[12] / 127f) * (MathF.PI * 0.5f);
+            return new NetCameraDroneRecord
+            {
+                DroneId = droneId,
+                Pos = new Vector3(x, y, z),
+                Vel = new Vector3(vx, vy, vz),
+                Yaw = yaw,
+                Pitch = pitch,
+                Lifecycle = lifecycle,
+                Intensity = (CameraDroneIntensity)((flags >> 2) & 0x03),
+                HealthQuarter = (byte)((flags >> 4) & 0x03),
+                SpotlightOn = (flags & 64) != 0
             };
         }
 

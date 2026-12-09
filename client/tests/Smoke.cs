@@ -6776,6 +6776,8 @@ public partial class Smoke : Node
         public (System.Numerics.Vector3 Pos, System.Numerics.Quaternion Rot, System.Numerics.Vector3 Vel) GetInterpolatedSpectatorPose(int spectatorId, float alpha) => _inner.GetInterpolatedSpectatorPose(spectatorId, alpha);
         public bool TryGetInterpolatedPodPose(int podId, float alpha, out System.Numerics.Vector3 pos, out System.Numerics.Quaternion rot, out System.Numerics.Vector3 vel) => _inner.TryGetInterpolatedPodPose(podId, alpha, out pos, out rot, out vel);
         public bool TrySampleInterpolatedWalkerPose(bool isContender, int id, float alpha, out WalkerVisualSnapshot snap) => _inner.TrySampleInterpolatedWalkerPose(isContender, id, alpha, out snap);
+        public int CameraDroneCapacity => _inner.CameraDroneCapacity;
+        public int SampleInterpolatedCameraDrones(float alpha, Span<CameraDroneRenderSample> dest) => _inner.SampleInterpolatedCameraDrones(alpha, dest);
         public ClientRayHit CastWorldRayClosest(System.Numerics.Vector3 origin, System.Numerics.Vector3 translation) => _inner.CastWorldRayClosest(origin, translation);
         public void Dispose() { }
     }

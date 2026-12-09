@@ -15,8 +15,11 @@ namespace RustToDust.Net
 {
     public sealed class ServerMatchHost : IDisposable
     {
-        public const ushort ProtocolVersion = 5;
+        public const ushort ProtocolVersion = 6;
         public const long IdleTimeoutMs = 5000;
+        public const int DroneNearLiveCount = 36;
+        public const int DroneFarChunkCount = 4;
+        public const int DroneFarMaxChunkSize = 51;
 
         private sealed class ConnectedPeer
         {
@@ -43,6 +46,11 @@ namespace RustToDust.Net
             public readonly Dictionary<WallCellKey, (ulong MissingLo, ulong MissingHi)> SentWallCells = new();
             public readonly Dictionary<ushort, byte> SentTreeStates = new();
             public readonly Dictionary<ushort, byte> SentFloodlightStates = new();
+            public readonly ushort[] DroneSortIds = new ushort[CameraDroneSwarm.MaxCapacity];
+            public readonly float[] DroneSortKeys = new float[CameraDroneSwarm.MaxCapacity];
+            public readonly ushort[] DroneFarIds = new ushort[CameraDroneSwarm.MaxCapacity];
+            public readonly bool[] DroneInNearSet = new bool[CameraDroneSwarm.MaxCapacity];
+            public byte DroneFarChunkCursor;
         }
 
         private struct EntityPvsTracker
@@ -93,6 +101,7 @@ namespace RustToDust.Net
         private uint _matchGeneration = 1;
         private uint _simTick;
         private uint _snapshotSeq;
+        private uint _droneSnapshotSeq;
         private ulong _eventBatchSeq = 1;
         private long _schemaOutSeq = 1;
         private long _latestOutSeq = 1;
@@ -423,6 +432,7 @@ namespace RustToDust.Net
                 spectatorBrainFactory: s => LiveBotRoster.CreateBrainForSpectator(seed, s.Tier, s.Id));
             _matchGeneration++;
             _simTick = 0;
+            _droneSnapshotSeq = 0;
             _roundCompletedElapsed = 0f;
             _lastBroadcastCountdownSec = -1;
             _terrainStampHistory.Clear();
@@ -1327,6 +1337,8 @@ namespace RustToDust.Net
 
         private void InitPeerTrackers(ConnectedPeer peer)
         {
+            Array.Clear(peer.DroneInNearSet);
+            peer.DroneFarChunkCursor = 0;
             for (int i = 0; i < _session.State.Contenders.Count; i++)
             {
                 var c = _session.State.Contenders[i];
@@ -1667,6 +1679,11 @@ namespace RustToDust.Net
                             // Delivered via 576m local geometry bubble sync below so distant floodlight scars stay synced
                             // for _predWorld without leaking remote combat telemetry.
                             break;
+                        case DroneDestroyedEvent:
+                            // Global skyward broadcast event (NOT PVS-filtered!) so all peers see distant drone shoot-downs
+                            // and incandescent orbital replacement plunges.
+                            filtered.Add(ev);
+                            break;
                         case OverheatAlertEvent oh:
                             if (oh.ContenderId == obsId)
                             {
@@ -1980,9 +1997,13 @@ namespace RustToDust.Net
 
             bool sendCore = (_simTick % 2) == 0;   // 30 Hz
             bool sendRadar = (_simTick % 6) == 0;  // 10 Hz
-            if (!sendCore && !sendRadar) return;
+            bool hasDrones = _session.State.CameraDrones is { Count: > 0 };
+            bool sendDroneNear = hasDrones && (_simTick % 12) == 0; // 5 Hz (36 closest + active Reentry)
+            bool sendDroneFar = hasDrones && (_simTick % 20) == 6;  // 3 Hz (4 chunks of 51 far drones = 1.33 s full refresh)
+            if (!sendCore && !sendRadar && !sendDroneNear && !sendDroneFar) return;
 
             if (sendCore) _snapshotSeq++;
+            if (sendDroneNear || sendDroneFar) _droneSnapshotSeq++;
 
             foreach (var peer in _peersByEndpoint.Values)
             {
@@ -1999,7 +2020,93 @@ namespace RustToDust.Net
                 {
                     SendRadar(peer, obsId);
                 }
+
+                if (sendDroneNear)
+                {
+                    SendDroneSwarmNear(peer, local);
+                }
+
+                if (sendDroneFar)
+                {
+                    SendDroneSwarmFar(peer, local);
+                }
             }
+        }
+
+        private void SendDroneSwarmNear(ConnectedPeer peer, ContenderState local)
+        {
+            if (_session.State.CameraDrones is not { Count: > 0 } drones) return;
+            int count = drones.Count;
+            var ids = peer.DroneSortIds;
+            var keys = peer.DroneSortKeys;
+
+            for (int i = 0; i < count; i++)
+            {
+                ids[i] = (ushort)i;
+                float dx = drones.PosX[i] - local.X;
+                float dz = drones.PosZ[i] - local.Z;
+                float distSq = dx * dx + dz * dz;
+                bool isReentry = (CameraDroneLifecycle)drones.Lifecycle[i] == CameraDroneLifecycle.Reentry;
+                keys[i] = isReentry ? distSq * 0.02f : distSq;
+            }
+
+            Array.Sort(keys, ids, 0, count);
+
+            int nearCount = Math.Min(DroneNearLiveCount, count);
+            Array.Clear(peer.DroneInNearSet, 0, count);
+            for (int i = 0; i < nearCount; i++)
+            {
+                peer.DroneInNearSet[ids[i]] = true;
+            }
+
+            byte aggroByte = _session.State.Spectators.GetContenderClearanceAggroByte(local.Id);
+            byte[] payload = SnapshotCodec.EncodeDroneSwarmState(
+                _matchGeneration,
+                _droneSnapshotSeq,
+                pageFlags: 0,
+                aggroByte,
+                drones,
+                ids.AsSpan(0, nearCount));
+            SendLatestToPeer(peer, payload);
+        }
+
+        private void SendDroneSwarmFar(ConnectedPeer peer, ContenderState local)
+        {
+            if (_session.State.CameraDrones is not { Count: > 0 } drones) return;
+            int count = drones.Count;
+            var farIds = peer.DroneFarIds;
+            int farCount = 0;
+            for (int i = 0; i < count; i++)
+            {
+                if (!peer.DroneInNearSet[i])
+                {
+                    farIds[farCount++] = (ushort)i;
+                }
+            }
+
+            if (farCount == 0) return;
+
+            byte chunkIdx = peer.DroneFarChunkCursor;
+            peer.DroneFarChunkCursor = (byte)((chunkIdx + 1) % DroneFarChunkCount);
+
+            int start = chunkIdx * DroneFarMaxChunkSize;
+            if (start >= farCount)
+            {
+                start = 0;
+                chunkIdx = 0;
+            }
+            int chunkLen = Math.Min(DroneFarMaxChunkSize, farCount - start);
+            if (chunkLen <= 0) return;
+
+            byte aggroByte = _session.State.Spectators.GetContenderClearanceAggroByte(local.Id);
+            byte[] payload = SnapshotCodec.EncodeDroneSwarmState(
+                _matchGeneration,
+                _droneSnapshotSeq,
+                pageFlags: (byte)(1 + chunkIdx),
+                aggroByte,
+                drones,
+                farIds.AsSpan(start, chunkLen));
+            SendLatestToPeer(peer, payload);
         }
 
         private void SendCoreAndOrbit(ConnectedPeer peer, ContenderState local)
@@ -2386,6 +2493,11 @@ namespace RustToDust.Net
                     IsSalvagedWreck = d.IsSalvagedWreck,
                     ArmorRatioByte = d.QuantizedArmorRatioByte
                 });
+            }
+
+            if (_session.State.CameraDrones is { Count: > 0 } cameraDrones)
+            {
+                dto.InitialDroneSwarmBlob = SnapshotCodec.EncodeInitialDroneSwarmBlob(cameraDrones);
             }
 
             return dto;

@@ -143,6 +143,11 @@ namespace RustToDust.Net
         public bool TrySampleInterpolatedWalkerPose(bool isContender, int id, float alpha, out WalkerVisualSnapshot snap) =>
             _host.Session.TrySampleInterpolatedWalkerPose(isContender, id, alpha, out snap);
 
+        public int CameraDroneCapacity => _host.Session.State.CameraDrones?.Count ?? 0;
+
+        public int SampleInterpolatedCameraDrones(float alpha, Span<CameraDroneRenderSample> dest) =>
+            _host.Session.State.CameraDrones?.SampleRenderStates(alpha, dest) ?? 0;
+
         public ClientRayHit CastWorldRayClosest(Vector3 origin, Vector3 translation)
         {
             var hit = _host.Session.CastWorldRayClosest(origin, translation);
