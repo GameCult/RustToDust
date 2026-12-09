@@ -116,7 +116,7 @@ namespace RustToDust.ArenaBench
             {
                 for (int i = 0; i < fixtures.Count; i++)
                 {
-                    results[i] = MatchRunner.RunFixture(fixtures[i], brainFactory, options.MaxSeconds);
+                    results[i] = MatchRunner.RunFixture(fixtures[i], brainFactory, options.MaxSeconds, enableParallelAi: true);
                     int done = System.Threading.Interlocked.Increment(ref completed);
                     if (totalFixtures > 1 && (done % reportStep == 0 || done == totalFixtures))
                     {
@@ -132,7 +132,7 @@ namespace RustToDust.ArenaBench
                     new ParallelOptions { MaxDegreeOfParallelism = threads },
                     i =>
                     {
-                        results[i] = MatchRunner.RunFixture(fixtures[i], brainFactory, options.MaxSeconds);
+                        results[i] = MatchRunner.RunFixture(fixtures[i], brainFactory, options.MaxSeconds, enableParallelAi: false);
                         int done = System.Threading.Interlocked.Increment(ref completed);
                         if (totalFixtures > 1 && (done % reportStep == 0 || done == totalFixtures))
                         {

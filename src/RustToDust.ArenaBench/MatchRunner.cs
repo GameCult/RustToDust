@@ -58,7 +58,8 @@ namespace RustToDust.ArenaBench
         public static MatchFixtureResult RunFixture(
             MatchFixture fixture,
             Func<string, IBotBrain> brainFactory,
-            float maxSimSeconds = 240f)
+            float maxSimSeconds = 240f,
+            bool enableParallelAi = true)
         {
             ArgumentNullException.ThrowIfNull(fixture);
             ArgumentNullException.ThrowIfNull(brainFactory);
@@ -72,7 +73,8 @@ namespace RustToDust.ArenaBench
                 squadSize: fixture.SquadSize,
                 initialScars: null,
                 botBrainFactory: slot => brainFactory(fixture.SlotBotIds[slot]),
-                recordStepEvents: true);
+                recordStepEvents: true,
+                enableParallelAi: enableParallelAi);
 
             if (!fixture.WithDrop)
             {

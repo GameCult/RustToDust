@@ -436,6 +436,8 @@ namespace RustToDust.Core
         public static float DequantizeArmorRatio(byte armorRatioByte) => armorRatioByte / 255f;
         public bool HasPayload => Chassis is not null || Module is not null || RepairKind != FieldRepairKind.None;
         public bool PickedUp { get; set; }
+        public float CachedGroundY { get; set; }
+        public int CachedGroundTerrainVersion { get; set; }
     }
 
     public sealed class ContenderState
