@@ -7381,6 +7381,19 @@ public partial class Smoke : Node
                 }
             }
 
+            // Cut 28b polish check: Escape closes mm_customize_panel on MainMenu and leaving MainMenu resets IsCustomizePanelOpen
+            var prevScreenMode = _main.ScreenMode;
+            _main.SetScreenMode(ClientScreenMode.MainMenu);
+            _main.MainMenuOverlay.SetCustomizePanelOpen(true);
+            Check(_main.MainMenuOverlay.IsCustomizePanelOpen, "Cut 28b expected IsCustomizePanelOpen == true before Escape");
+            _main._UnhandledInput(new InputEventKey { Keycode = Key.Escape, Pressed = true, Echo = false });
+            Check(!_main.MainMenuOverlay.IsCustomizePanelOpen, "Cut 28b expected Escape to close mm_customize_panel on MainMenu");
+
+            _main.MainMenuOverlay.SetCustomizePanelOpen(true);
+            Check(_main.MainMenuOverlay.IsCustomizePanelOpen, "Cut 28b expected IsCustomizePanelOpen == true before leaving MainMenu");
+            _main.SetScreenMode(prevScreenMode);
+            Check(!_main.MainMenuOverlay.IsCustomizePanelOpen, "Cut 28b expected leaving MainMenu to reset IsCustomizePanelOpen == false");
+
             // Close drawer and verify preview rig deactivates to 0 submitted instances
             _main.MainMenuOverlay.SetCustomizePanelOpen(false);
             _main.CosmeticPreview.Deactivate();

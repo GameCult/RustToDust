@@ -52,6 +52,7 @@ public partial class Main : Node3D
     private LobbyScreen _lobbyScreen = null!;
     private GraphicsSettings _graphicsSettings = new();
     private GameSettings _gameSettings = new();
+    private CosmeticEntitlementStore _cosmeticEntitlementStore = new();
     private InputBindings _inputBindings = new();
     private IClientArenaSession? _session;
     private MatchState? _boundViewState;
@@ -167,6 +168,7 @@ public partial class Main : Node3D
     public SettingsOverlay SettingsOverlay => _settingsOverlay;
     public GraphicsSettings GraphicsSettings => _graphicsSettings;
     public GameSettings GameSettings => _gameSettings;
+    public CosmeticEntitlementStore CosmeticEntitlementStore => _cosmeticEntitlementStore;
     public string Callsign => _callsign;
     public InputBindings InputBindings => _inputBindings;
     public ServerBrowser ServerBrowserOverlay => _serverBrowser;
@@ -193,6 +195,7 @@ public partial class Main : Node3D
         _graphicsSettings.Changed += OnGraphicsSettingsChanged;
         _gameSettings = GameSettings.Load(ResolveGameSettingsPath(), gfxPath, persistMigrated: !IsAutomatedRun);
         _gameSettings.Changed += OnGameSettingsChanged;
+        _cosmeticEntitlementStore = new CosmeticEntitlementStore(IsAutomatedRun ? null : ResolveCosmeticAuthPath());
         _callsign = _gameSettings.Callsign;
         _lastSyncedGameCallsign = _gameSettings.Callsign;
         _inputBindings = InputBindings.Load(ResolveInputBindingsPath());
@@ -1376,7 +1379,7 @@ public partial class Main : Node3D
         _camera.LookAt(new Vector3(0f, targetY, 0f), Vector3.Up);
     }
 
-    private void SetScreenMode(ClientScreenMode mode)
+    internal void SetScreenMode(ClientScreenMode mode)
     {
         _screenMode = mode;
         if (mode != ClientScreenMode.InMatch)
@@ -1388,6 +1391,7 @@ public partial class Main : Node3D
         }
         if (mode != ClientScreenMode.MainMenu)
         {
+            _mainMenu.SetCustomizePanelOpen(false);
             _cosmeticPreview?.Deactivate();
         }
         switch (mode)
@@ -1520,12 +1524,9 @@ public partial class Main : Node3D
                 startInLobby: startInLobby,
                 serverName: cleanServerName,
                 minHumansToStart: 1,
-                squadSize: activeSquadSize);
+                squadSize: activeSquadSize,
+                hostCosmetics: _gameSettings.Cosmetics);
             hostSession.Host.Session.SetHumanSlot(0, true, nextCallsign);
-            if (hostSession.Host.Session.State.Contenders.Count > 0)
-            {
-                hostSession.Host.Session.State.Contenders[0].Cosmetics = _gameSettings.Cosmetics;
-            }
             if (_liveWeatherProvider is not null)
             {
                 hostSession.Host.AttachLiveWeatherProvider(_liveWeatherProvider, takeOwnership: false);
@@ -1578,7 +1579,11 @@ public partial class Main : Node3D
         try
         {
             IPEndPoint ep = ResolveEndPoint(endpointText, DefaultNetPort);
-            var remote = new RemoteArenaSession(ep, nextCallsign);
+            var remote = new RemoteArenaSession(
+                ep,
+                nextCallsign,
+                requestedCosmetics: _gameSettings.Cosmetics,
+                authCredentials: _cosmeticEntitlementStore.LoadCredentials(createIfMissing: !IsAutomatedRun));
             remote.PumpNetwork();
 
             DisposeSessionAndDirectory();
@@ -1655,6 +1660,7 @@ public partial class Main : Node3D
 
     private void OnMainMenuPlaySolo(ArenaMapKind mapKind, string callsign, byte squadSize)
     {
+        _mainMenu.SetCustomizePanelOpen(false);
         string nextCallsign = CommitCallsignForSessionLaunch(callsign, GameSettings.DefaultCallsign);
         _squadSize = (byte)Math.Clamp((int)squadSize, 1, 4);
         SyncCallsignState(nextCallsign);
@@ -1964,10 +1970,9 @@ public partial class Main : Node3D
         {
             localForCosmetics.SetLocalCosmetics(settings.Cosmetics);
         }
-        else if (_session is ListenHostArenaSession hostForCosmetics &&
-                 hostForCosmetics.Host.Session.State.Contenders.Count > 0)
+        else if (_session is ListenHostArenaSession hostForCosmetics)
         {
-            hostForCosmetics.Host.Session.State.Contenders[0].Cosmetics = settings.Cosmetics;
+            hostForCosmetics.Host.SetHostCosmetics(settings.Cosmetics);
         }
         if (_cosmeticPreview is not null &&
             _mainMenu is not null &&
@@ -2073,6 +2078,18 @@ public partial class Main : Node3D
         try
         {
             return ProjectSettings.GlobalizePath("user://" + GameSettings.DefaultFileName);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string? ResolveCosmeticAuthPath()
+    {
+        try
+        {
+            return ProjectSettings.GlobalizePath("user://" + CosmeticEntitlementStore.DefaultFileName);
         }
         catch
         {
@@ -2361,9 +2378,16 @@ public partial class Main : Node3D
 
         if (_screenMode == ClientScreenMode.MainMenu)
         {
-            if (@event is InputEventKey mk && mk.Pressed && !mk.Echo && mk.Keycode == Key.Escape && _mainMenu.IsHostPanelOpen)
+            if (@event is InputEventKey mk && mk.Pressed && !mk.Echo && mk.Keycode == Key.Escape)
             {
-                _mainMenu.SetHostPanelOpen(false);
+                if (_mainMenu.IsHostPanelOpen)
+                {
+                    _mainMenu.SetHostPanelOpen(false);
+                }
+                else if (_mainMenu.IsCustomizePanelOpen)
+                {
+                    _mainMenu.SetCustomizePanelOpen(false);
+                }
             }
             return;
         }
