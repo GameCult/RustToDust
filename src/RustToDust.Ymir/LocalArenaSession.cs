@@ -231,6 +231,11 @@ namespace RustToDust.Ymir
         public bool TrySampleInterpolatedWalkerPose(bool isContender, int id, float alpha, out WalkerVisualSnapshot snap) =>
             Inner.TrySampleInterpolatedWalkerPose(isContender, id, alpha, out snap);
 
+        public int CameraDroneCapacity => Inner.State.CameraDrones?.Count ?? 0;
+
+        public int SampleInterpolatedCameraDrones(float alpha, Span<CameraDroneRenderSample> dest) =>
+            Inner.State.CameraDrones?.SampleRenderStates(alpha, dest) ?? 0;
+
         public ClientRayHit CastWorldRayClosest(Vector3 origin, Vector3 translation)
         {
             var hit = Inner.CastWorldRayClosest(origin, translation);

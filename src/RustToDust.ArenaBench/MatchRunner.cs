@@ -76,7 +76,8 @@ namespace RustToDust.ArenaBench
                 botBrainFactory: slot => brainFactory(fixture.SlotBotIds[slot]),
                 recordStepEvents: true,
                 enableParallelAi: enableParallelAi,
-                spectatorBrainFactory: s => LiveBotRoster.CreateBrainForSpectator(fixture.Seed, s.Tier, s.Id));
+                spectatorBrainFactory: s => LiveBotRoster.CreateBrainForSpectator(fixture.Seed, s.Tier, s.Id),
+                enableCameraDrones: false);
 
             if (!fixture.WithDrop)
             {
@@ -121,7 +122,8 @@ namespace RustToDust.ArenaBench
                 initialScars: null,
                 botBrainFactory: slot => brainFactory(fixture.SlotBotIds[slot]),
                 recordStepEvents: true,
-                spectatorBrainFactory: s => LiveBotRoster.CreateBrainForSpectator(fixture.Seed, s.Tier, s.Id));
+                spectatorBrainFactory: s => LiveBotRoster.CreateBrainForSpectator(fixture.Seed, s.Tier, s.Id),
+                enableCameraDrones: false);
 
             if (!fixture.WithDrop)
             {

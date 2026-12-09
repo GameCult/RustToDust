@@ -98,6 +98,7 @@ namespace RustToDust.Ymir
         private readonly List<WallBreachEvent> _wallBreachScratch = new(16);
         private readonly List<TreeStateEvent> _treeEventsScratch = new(16);
         private readonly List<FloodlightStateEvent> _floodlightEventsScratch = new(8);
+        private readonly List<DroneDestroyedNotice> _droneDestroyedScratch = new(8);
         private readonly List<OrdnanceNetEvent> _ordnanceNetScratch = new(64);
         private long _forwardedPodEventId;
         private bool _detectionMemoriesDirty;
@@ -116,13 +117,15 @@ namespace RustToDust.Ymir
             bool recordStepEvents = true,
             bool enableBackgroundCollisionWarm = true,
             bool enableParallelAi = true,
-            Func<SpectatorState, IBotBrain>? spectatorBrainFactory = null)
+            Func<SpectatorState, IBotBrain>? spectatorBrainFactory = null,
+            bool enableCameraDrones = true,
+            int cameraDroneCount = CameraDroneSwarm.DefaultDroneCount)
         {
             RecordStepEvents = recordStepEvents;
             _enableParallelAi = enableParallelAi;
             _sessionSeed = seed;
             _spectatorBrainFactory = spectatorBrainFactory ?? (s => LiveBotRoster.CreateBrainForSpectator(seed, s.Tier, s.Id));
-            State = new MatchState(seed, mapKind, skipInitialDrop, startInLobby, squadSize, initialScars);
+            State = new MatchState(seed, mapKind, skipInitialDrop, startInLobby, squadSize, initialScars, enableCameraDrones, cameraDroneCount);
             Ordnance = new OrdnanceRuntime(this);
             int initialSpecCount = State.Spectators.Spectators.Count;
             _spectatorPvs = new bool[MatchState.ContenderCount, initialSpecCount];
@@ -231,6 +234,7 @@ namespace RustToDust.Ymir
         public static double PerfBodySyncMs;
         public static double PerfDetectMs;
         public static double PerfWeaponsMs;
+        public static double PerfDronesMs;
 
         public MatchState State { get; }
         public OrdnanceRuntime Ordnance { get; }
@@ -318,7 +322,8 @@ namespace RustToDust.Ymir
         }
 
         public static bool IsStaticWorldStableId(ulong stableId) =>
-            stableId < ContenderStableIdBase || stableId >= Box3DPhysicsTileSync.HeightfieldTileStableIdBase;
+            !TargetStableIds.IsCameraDrone(stableId) &&
+            (stableId < ContenderStableIdBase || stableId >= Box3DPhysicsTileSync.HeightfieldTileStableIdBase);
 
         public static bool IsStaticBuildingOrCoverStableId(ulong stableId) =>
             (stableId >= StaticMeshStableIdBase && stableId < ContenderStableIdBase) ||
@@ -330,7 +335,28 @@ namespace RustToDust.Ymir
 
         public Box3DSoaRayHit CastWorldRayClosest(Vector3 origin, Vector3 translation)
         {
-            return _world.CastRayClosest((origin.X, origin.Y, origin.Z), (translation.X, translation.Y, translation.Z));
+            var hit = _world.CastRayClosest((origin.X, origin.Y, origin.Z), (translation.X, translation.Y, translation.Z));
+            if (State.CameraDrones is { Count: > 0 } drones)
+            {
+                float len = translation.Length();
+                if (len > 1e-5f)
+                {
+                    float maxDist = hit.Hit ? len * hit.Fraction : len;
+                    Vector3 dir = translation / len;
+                    if (drones.TryRaycastClosest(origin, dir, maxDist, out ushort droneId, out float hitDist, out Vector3 hitPt, out Vector3 hitNorm))
+                    {
+                        float frac = Math.Clamp(hitDist / len, 0f, 1f);
+                        return new Box3DSoaRayHit(
+                            Hit: true,
+                            Lane: -1,
+                            StableId: TargetStableIds.ForCameraDrone(droneId),
+                            Point: (hitPt.X, hitPt.Y, hitPt.Z),
+                            Normal: (hitNorm.X, hitNorm.Y, hitNorm.Z),
+                            Fraction: frac);
+                    }
+                }
+            }
+            return hit;
         }
 
         public Box3DSoaShapeCastHit CastStaticWorldRayClosest(Vector3 origin, Vector3 translation)
@@ -1081,6 +1107,7 @@ namespace RustToDust.Ymir
         private void SnapshotPreviousPoses()
         {
             State.OrbitalDrop.SnapshotPreviousPoses();
+            State.CameraDrones?.SnapshotPreviousPoses();
             for (int i = 0; i < State.Contenders.Count; i++)
             {
                 State.Contenders[i].SnapPreviousPose();
@@ -1168,6 +1195,7 @@ namespace RustToDust.Ymir
                 StepThermalAndCooldowns();
                 ProcessWeapons();
                 UpdateIncomingMissileWarnings();
+                State.CameraDrones?.Step(FixedDt, State, State.Terrain.MapHalfExtent);
                 FlushPodEventsToStepEvents();
                 MatchRules.UpdateMatchOutcome(State);
                 return;
@@ -1199,6 +1227,8 @@ namespace RustToDust.Ymir
             ProcessWeapons();
             UpdateIncomingMissileWarnings();
             long t7 = Stopwatch.GetTimestamp();
+            State.CameraDrones?.Step(FixedDt, State, State.Terrain.MapHalfExtent);
+            long t8 = Stopwatch.GetTimestamp();
             FlushPodEventsToStepEvents();
             MatchRules.UpdateMatchOutcome(State);
 
@@ -1209,6 +1239,7 @@ namespace RustToDust.Ymir
             PerfBodySyncMs += (t5 - t4) * toMs;
             PerfDetectMs += (t6 - t5) * toMs;
             PerfWeaponsMs += (t7 - t6) * toMs;
+            PerfDronesMs += (t8 - t7) * toMs;
         }
 
         public bool StartFromLobby(uint matchGeneration = 1)
@@ -6911,6 +6942,26 @@ namespace RustToDust.Ymir
                     EmitFloodlightStateEvents(_floodlightEventsScratch);
                 }
             }
+            if (State.CameraDrones is { Count: > 0 } drones && splashDamage > 0f)
+            {
+                _droneDestroyedScratch.Clear();
+                float droneSplashRadius = MathF.Max(radius * 1.35f, 3.2f);
+                int killerId = !isSpectatorShooter && shooterContender is not null ? shooterContender.Id : -1;
+                float reentryX = shooterContender is not null ? shooterContender.X : center.X;
+                float reentryZ = shooterContender is not null ? shooterContender.Z : center.Z;
+                if (drones.ApplyBlastSplash(
+                        center,
+                        droneSplashRadius,
+                        splashDamage,
+                        killerId,
+                        reentryX,
+                        reentryZ,
+                        ignoreStableId,
+                        _droneDestroyedScratch) > 0)
+                {
+                    HandleDestroyedCameraDrones(_droneDestroyedScratch);
+                }
+            }
 
             var view = _world.View;
             for (int i = 0; i < State.Contenders.Count; i++)
@@ -7266,6 +7317,110 @@ namespace RustToDust.Ymir
                 {
                     EmitFloodlightStateEvents(_floodlightEventsScratch);
                 }
+            }
+        }
+
+        bool IOrdnanceTargetSink.TryHitAirborneTarget(
+            Vector3 origin,
+            Vector3 dir,
+            float maxDist,
+            ulong shooterStableId,
+            out ulong targetStableId,
+            out float hitDist,
+            out Vector3 hitPoint,
+            out Vector3 hitNormal)
+        {
+            if (State.CameraDrones is { Count: > 0 } drones &&
+                drones.TryRaycastClosest(origin, dir, maxDist, out ushort droneId, out hitDist, out hitPoint, out hitNormal))
+            {
+                targetStableId = TargetStableIds.ForCameraDrone(droneId);
+                return true;
+            }
+
+            targetStableId = 0UL;
+            hitDist = maxDist;
+            hitPoint = default;
+            hitNormal = Vector3.UnitY;
+            return false;
+        }
+
+        void IOrdnanceTargetSink.ApplyAirborneTargetImpact(
+            ulong targetStableId,
+            Vector3 hitPoint,
+            Vector3 shotDir,
+            float damage,
+            ContenderState? shooterContender,
+            bool isSpectatorShooter,
+            int shooterEntityId)
+        {
+            if (State.CameraDrones is not { Count: > 0 } drones ||
+                !TargetStableIds.TryDecodeCameraDroneId(targetStableId, out ushort droneId))
+            {
+                return;
+            }
+
+            _droneDestroyedScratch.Clear();
+            int killerId = !isSpectatorShooter && shooterContender is not null ? shooterContender.Id : -1;
+            float reentryX = shooterContender is not null ? shooterContender.X : hitPoint.X;
+            float reentryZ = shooterContender is not null ? shooterContender.Z : hitPoint.Z;
+            if (drones.ApplyDamage(
+                    droneId,
+                    damage,
+                    shotDir,
+                    killerId,
+                    reentryX,
+                    reentryZ,
+                    CameraDroneKillKind.Direct,
+                    _droneDestroyedScratch))
+            {
+                HandleDestroyedCameraDrones(_droneDestroyedScratch);
+            }
+        }
+
+        private void HandleDestroyedCameraDrones(List<DroneDestroyedNotice> notices)
+        {
+            for (int i = 0; i < notices.Count; i++)
+            {
+                var n = notices[i];
+                if (n.KillerContenderId >= 0 && n.KillerContenderId < State.Contenders.Count)
+                {
+                    var killer = State.Contenders[n.KillerContenderId];
+                    killer.BroadcastAttention = MathF.Min(
+                        CameraDroneSwarm.BroadcastAttentionMax,
+                        killer.BroadcastAttention + CameraDroneSwarm.BroadcastAttentionSwatGain);
+                    killer.DroneSwatsThisMatch++;
+
+                    State.Spectators.OnCameraDroneDestroyed(
+                        killer.Id,
+                        n.X,
+                        n.Y,
+                        n.Z,
+                        out _,
+                        out bool crossedThreshold);
+
+                    if (crossedThreshold ||
+                        killer.DroneSwatsThisMatch >= 3 ||
+                        (State.Time - killer.LastDroneSwatBroadcastTime) >= 12.0f)
+                    {
+                        killer.LastDroneSwatBroadcastTime = State.Time;
+                        State.Broadcast.EmitCameraDroneSwat(State.Time, killer.Id, killer.DroneSwatsThisMatch, crossedThreshold);
+                    }
+                }
+
+                EmitStepEvent(new DroneDestroyedEvent
+                {
+                    DroneId = n.DroneId,
+                    KillerContenderId = n.KillerContenderId,
+                    KillKind = (byte)n.KillKind,
+                    X = n.X,
+                    Y = n.Y,
+                    Z = n.Z,
+                    ImpulseX = n.ImpulseX,
+                    ImpulseY = n.ImpulseY,
+                    ImpulseZ = n.ImpulseZ,
+                    ReentryTargetX = n.ReentryTargetX,
+                    ReentryTargetZ = n.ReentryTargetZ
+                });
             }
         }
 

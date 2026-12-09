@@ -109,6 +109,23 @@ namespace RustToDust.Ymir
         void ApplyTreeImpact(ulong targetStableId, Vector3 hitPoint, float splashRadius, float damage);
         void PrewarmFloodlightRayTiles(Vector3 origin, Vector3 dir, float distance);
         void ApplyFloodlightImpact(ulong targetStableId, Vector3 hitPoint, float splashRadius, float damage);
+        bool TryHitAirborneTarget(
+            Vector3 origin,
+            Vector3 dir,
+            float maxDist,
+            ulong shooterStableId,
+            out ulong targetStableId,
+            out float hitDist,
+            out Vector3 hitPoint,
+            out Vector3 hitNormal);
+        void ApplyAirborneTargetImpact(
+            ulong targetStableId,
+            Vector3 hitPoint,
+            Vector3 shotDir,
+            float damage,
+            ContenderState? shooterContender,
+            bool isSpectatorShooter,
+            int shooterEntityId);
     }
 
     public struct LiveOrdnanceInstance
@@ -927,6 +944,46 @@ namespace RustToDust.Ymir
                     MathF.Min(segLen, boxDist),
                     out float tx, out float ty, out float tz, out float terrainDist);
 
+                float solidDist = (hitTerrain && (!hitBox || terrainDist <= boxDist))
+                    ? terrainDist
+                    : (hitBox ? MathF.Min(segLen, boxDist) : segLen);
+
+                if (_sink.TryHitAirborneTarget(
+                        segStart,
+                        dir,
+                        solidDist,
+                        inst.ShooterStableId,
+                        out ulong airStableId,
+                        out float airDist,
+                        out Vector3 airHitPt,
+                        out Vector3 airNormal) &&
+                    airDist < solidDist)
+                {
+                    ContenderState? shooterContender = !inst.IsSpectatorShooter &&
+                        inst.ShooterContenderId >= 0 &&
+                        inst.ShooterContenderId < _sink.State.Contenders.Count
+                        ? _sink.State.Contenders[inst.ShooterContenderId]
+                        : null;
+                    _sink.ApplyAirborneTargetImpact(
+                        airStableId,
+                        airHitPt,
+                        dir,
+                        MathF.Max(inst.Def.DirectDamage, inst.Def.SplashDamage) * inst.DamageScale,
+                        shooterContender,
+                        inst.IsSpectatorShooter,
+                        inst.ShooterContenderId);
+                    inst.Pos = airHitPt;
+                    HandleProjectileImpact(
+                        slotIndex,
+                        HitTargetKind.StaticCover,
+                        (int)airStableId,
+                        airStableId,
+                        airHitPt,
+                        airNormal,
+                        dir);
+                    return !inst.Active;
+                }
+
                 if (hitTerrain && (!hitBox || terrainDist <= boxDist))
                 {
                     var hitPt = new Vector3(tx, ty, tz);
@@ -1459,8 +1516,23 @@ namespace RustToDust.Ymir
                             skipCheckDist,
                             out float sTx, out float sTy, out float sTz, out float sTDist))
                     {
-                        if (!TryHitInterceptableOrdnance(castOrigin, dir, sTDist, shooterStableId, out int ordSlotPre, out float ordDistPre, out Vector3 ordHitPre) ||
-                            ordDistPre >= sTDist)
+                        bool hitOrdPre = TryHitInterceptableOrdnance(castOrigin, dir, sTDist, shooterStableId, out int ordSlotPre, out float ordDistPre, out Vector3 ordHitPre) &&
+                            ordDistPre < sTDist;
+                        bool hitAirPre = _sink.TryHitAirborneTarget(castOrigin, dir, hitOrdPre ? ordDistPre : sTDist, shooterStableId, out ulong airPreId, out float airPreDist, out Vector3 airPrePt, out Vector3 airPreNormal) &&
+                            airPreDist < (hitOrdPre ? ordDistPre : sTDist);
+
+                        if (hitAirPre)
+                        {
+                            _sink.ApplyAirborneTargetImpact(airPreId, airPrePt, dir, def.DirectDamage * currDmgScale, shooterContender, isSpectatorShooter, shooterEntityId);
+                            _sink.EmitNonActorHit(HitTargetKind.StaticCover, (int)airPreId, airPrePt, airPreNormal, shooterPos, def.VisualClass, weaponId, isAirburst: true, isSpectatorShooter, shooterEntityId);
+                            if (def.SplashDamage > 0f && def.SplashRadius > 0.1f)
+                            {
+                                _sink.ApplySplashDamage(airPrePt, def.SplashRadius, def.SplashDamage * currDmgScale, def.HeatTransfer * currDmgScale, def.VisualClass, weaponId, shooterContender, shooterLabel, isSpectatorShooter, shooterEntityId, ignoreStableId: airPreId);
+                            }
+                            _sink.EmitTracer(muzzle, airPrePt, def.ColorRgba, def.TracerTtl, def.VisualClass, weaponId, isSpectatorShooter, shooterEntityId);
+                            return;
+                        }
+                        if (!hitOrdPre)
                         {
                             hitTerrain = true;
                             terrainHitX = sTx;
@@ -1493,32 +1565,62 @@ namespace RustToDust.Ymir
                     out float stx, out float sty, out float stz, out float terrainSegDist);
                 float solidSegDist = (hitTerrainSeg && terrainSegDist <= boxSegDist) ? terrainSegDist : boxSegDist;
 
-                // Also check interceptable airborne ordnance strictly before any solid terrain/Box3D hit
-                if (TryHitInterceptableOrdnance(castOrigin, dir, solidSegDist, shooterStableId, out int ordSlot, out float ordDist, out Vector3 ordHitPt))
+                // Check interceptable airborne ordnance and camera drones strictly before any solid terrain/Box3D hit
+                bool hitOrd = TryHitInterceptableOrdnance(castOrigin, dir, solidSegDist, shooterStableId, out int ordSlot, out float ordDist, out Vector3 ordHitPt) &&
+                    ordDist < solidSegDist;
+                float airLimit = hitOrd ? ordDist : solidSegDist;
+                if (_sink.TryHitAirborneTarget(castOrigin, dir, airLimit, shooterStableId, out ulong airStableId, out float airDist, out Vector3 airHitPt, out Vector3 airNormal) &&
+                    airDist < airLimit)
                 {
-                    if (ordDist < solidSegDist)
+                    _sink.ApplyAirborneTargetImpact(
+                        airStableId,
+                        airHitPt,
+                        dir,
+                        def.DirectDamage * currDmgScale,
+                        shooterContender,
+                        isSpectatorShooter,
+                        shooterEntityId);
+                    _sink.EmitNonActorHit(
+                        HitTargetKind.StaticCover,
+                        (int)airStableId,
+                        airHitPt,
+                        airNormal,
+                        shooterPos,
+                        def.VisualClass,
+                        weaponId,
+                        isAirburst: true,
+                        isSpectatorShooter,
+                        shooterEntityId);
+                    if (def.SplashDamage > 0f && def.SplashRadius > 0.1f)
                     {
-                        ref var targetOrd = ref _pool[ordSlot];
-                        targetOrd.Hp -= def.DirectDamage * currDmgScale;
-                        if (targetOrd.Hp <= 0f)
-                        {
-                            EmitNetEvent(in targetOrd, OrdnanceEventKind.Intercepted);
-                            FreeSlot(ordSlot);
-                        }
-                        _sink.EmitNonActorHit(
-                            HitTargetKind.StaticCover,
-                            -1,
-                            ordHitPt,
-                            -dir,
-                            shooterPos,
-                            def.VisualClass,
-                            weaponId,
-                            isAirburst: true,
-                            isSpectatorShooter,
-                            shooterEntityId);
-                        _sink.EmitTracer(muzzle, ordHitPt, def.ColorRgba, def.TracerTtl, def.VisualClass, weaponId, isSpectatorShooter, shooterEntityId);
-                        return;
+                        _sink.ApplySplashDamage(airHitPt, def.SplashRadius, def.SplashDamage * currDmgScale, def.HeatTransfer * currDmgScale, def.VisualClass, weaponId, shooterContender, shooterLabel, isSpectatorShooter, shooterEntityId, ignoreStableId: airStableId);
                     }
+                    _sink.EmitTracer(muzzle, airHitPt, def.ColorRgba, def.TracerTtl, def.VisualClass, weaponId, isSpectatorShooter, shooterEntityId);
+                    return;
+                }
+
+                if (hitOrd)
+                {
+                    ref var targetOrd = ref _pool[ordSlot];
+                    targetOrd.Hp -= def.DirectDamage * currDmgScale;
+                    if (targetOrd.Hp <= 0f)
+                    {
+                        EmitNetEvent(in targetOrd, OrdnanceEventKind.Intercepted);
+                        FreeSlot(ordSlot);
+                    }
+                    _sink.EmitNonActorHit(
+                        HitTargetKind.StaticCover,
+                        -1,
+                        ordHitPt,
+                        -dir,
+                        shooterPos,
+                        def.VisualClass,
+                        weaponId,
+                        isAirburst: true,
+                        isSpectatorShooter,
+                        shooterEntityId);
+                    _sink.EmitTracer(muzzle, ordHitPt, def.ColorRgba, def.TracerTtl, def.VisualClass, weaponId, isSpectatorShooter, shooterEntityId);
+                    return;
                 }
 
                 if (hitTerrainSeg && (!rayHit.Hit || terrainSegDist <= boxSegDist))
@@ -1688,6 +1790,10 @@ namespace RustToDust.Ymir
                         isAirburst: true,
                         isSpectatorShooter,
                         shooterEntityId);
+                    if (def.SplashDamage > 0f && def.SplashRadius > 0.1f)
+                    {
+                        _sink.ApplySplashDamage(airPt, def.SplashRadius, def.SplashDamage * currDmgScale, def.HeatTransfer * currDmgScale, def.VisualClass, weaponId, shooterContender, shooterLabel, isSpectatorShooter, shooterEntityId, ignoreStableId: 0UL);
+                    }
                 }
             }
 
