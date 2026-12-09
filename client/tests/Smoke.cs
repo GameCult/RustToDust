@@ -323,6 +323,7 @@ public partial class Smoke : Node
         await VerifyCut17bCloudsPrecipAudioAsync(isHeadless);
         await VerifyCut12b3aLootEconomyAndRepairHudAsync(isHeadless);
         await VerifyCut12b3bThermalHudAndLockoutAsync(isHeadless);
+        await VerifyCut24b2MultiMeshBulkUploadAsync(isHeadless);
     }
 
     private async Task VerifyHudAndShadersAsync(bool isHeadless)
@@ -6487,6 +6488,243 @@ public partial class Smoke : Node
         {
             _main.SetPhysicsProcess(prevPhysics);
         }
+    }
+
+    private async Task VerifyCut24b2MultiMeshBulkUploadAsync(bool isHeadless)
+    {
+        static Transform3D MakeVariedTransform(int i)
+        {
+            float a = 0.37f * (i + 1);
+            float b = -0.53f * (i + 2);
+            float c = 0.29f * (i + 3);
+            Basis rot = Basis.FromEuler(new Vector3(a, b, c));
+            Basis shearScale = new Basis(
+                new Vector3(1.15f + 0.07f * i, 0.23f - 0.04f * i, -0.17f + 0.03f * i),
+                new Vector3(-0.19f + 0.02f * i, 0.85f + 0.09f * i, 0.31f - 0.05f * i),
+                new Vector3(0.41f - 0.03f * i, -0.27f + 0.06f * i, 1.33f + 0.05f * i));
+            Vector3 origin = new Vector3(-42.5f + i * 7.25f, 3.125f + i * 1.75f, 118.75f - i * 9.5f);
+            return new Transform3D(rot * shearScale, origin);
+        }
+
+        static Color MakeVariedColor(int i) => new(
+            0.125f * i + 0.07f,
+            (i % 5) * 0.35f - 0.15f,
+            i * 1.5f + 0.25f,
+            0.05f + 0.045f * i);
+
+        static float MaxTransformDiff(in Transform3D expected, in Transform3D actual)
+        {
+            float max = 0f;
+            max = MathF.Max(max, MathF.Abs(expected.Basis.Row0.X - actual.Basis.Row0.X));
+            max = MathF.Max(max, MathF.Abs(expected.Basis.Row0.Y - actual.Basis.Row0.Y));
+            max = MathF.Max(max, MathF.Abs(expected.Basis.Row0.Z - actual.Basis.Row0.Z));
+            max = MathF.Max(max, MathF.Abs(expected.Basis.Row1.X - actual.Basis.Row1.X));
+            max = MathF.Max(max, MathF.Abs(expected.Basis.Row1.Y - actual.Basis.Row1.Y));
+            max = MathF.Max(max, MathF.Abs(expected.Basis.Row1.Z - actual.Basis.Row1.Z));
+            max = MathF.Max(max, MathF.Abs(expected.Basis.Row2.X - actual.Basis.Row2.X));
+            max = MathF.Max(max, MathF.Abs(expected.Basis.Row2.Y - actual.Basis.Row2.Y));
+            max = MathF.Max(max, MathF.Abs(expected.Basis.Row2.Z - actual.Basis.Row2.Z));
+            max = MathF.Max(max, MathF.Abs(expected.Origin.X - actual.Origin.X));
+            max = MathF.Max(max, MathF.Abs(expected.Origin.Y - actual.Origin.Y));
+            max = MathF.Max(max, MathF.Abs(expected.Origin.Z - actual.Origin.Z));
+            return max;
+        }
+
+        static float MaxColorDiff(in Color expected, in Color actual)
+        {
+            float max = MathF.Abs(expected.R - actual.R);
+            max = MathF.Max(max, MathF.Abs(expected.G - actual.G));
+            max = MathF.Max(max, MathF.Abs(expected.B - actual.B));
+            max = MathF.Max(max, MathF.Abs(expected.A - actual.A));
+            return max;
+        }
+
+        // 1. Direct MultiMeshBufferHelper contract test (initial allocation + capacity growth + empty guard)
+        var mm = new MultiMesh
+        {
+            TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
+            UseCustomData = true,
+            UseColors = false,
+            Mesh = new BoxMesh { Size = Vector3.One },
+            InstanceCount = 8,
+            VisibleInstanceCount = 0
+        };
+
+        float[]? staging = null;
+        MultiMeshBufferHelper.Commit16(mm, ref staging, 0);
+        Check(mm.VisibleInstanceCount == 0 && staging is null,
+            $"Cut 24b-2 expected empty Commit16(0) to keep VisibleInstanceCount=0 and avoid allocating staging, got vis={mm.VisibleInstanceCount} stagingNull={staging is null}");
+
+        const int initialActive = 5;
+        float[] buf1 = MultiMeshBufferHelper.EnsureStagingBuffer16(mm, ref staging);
+        Check(staging is not null && ReferenceEquals(buf1, staging) && staging.Length == mm.InstanceCount * 16,
+            $"Cut 24b-2 expected initial staging length {mm.InstanceCount * 16}, got {staging?.Length ?? -1}");
+
+        var xforms1 = new Transform3D[initialActive];
+        var colors1 = new Color[initialActive];
+        for (int i = 0; i < initialActive; i++)
+        {
+            xforms1[i] = MakeVariedTransform(i);
+            colors1[i] = MakeVariedColor(i);
+            MultiMeshBufferHelper.WriteInstance16(buf1, i, in xforms1[i], in colors1[i]);
+        }
+        MultiMeshBufferHelper.Commit16(mm, ref staging, initialActive);
+        Check(mm.VisibleInstanceCount == initialActive,
+            $"Cut 24b-2 expected VisibleInstanceCount={initialActive} after initial Commit16, got {mm.VisibleInstanceCount}");
+
+        float maxInitialXfErr = 0f;
+        float maxInitialColErr = 0f;
+        if (!isHeadless)
+        {
+            for (int i = 0; i < initialActive; i++)
+            {
+                Transform3D gotXf = mm.GetInstanceTransform(i);
+                Color gotCol = mm.GetInstanceCustomData(i);
+                maxInitialXfErr = MathF.Max(maxInitialXfErr, MaxTransformDiff(in xforms1[i], in gotXf));
+                maxInitialColErr = MathF.Max(maxInitialColErr, MaxColorDiff(in colors1[i], in gotCol));
+            }
+            Check(maxInitialXfErr <= 1e-5f,
+                $"Cut 24b-2 initial MultiMesh round-trip Transform3D error {maxInitialXfErr:E3} > 1e-5");
+            Check(maxInitialColErr <= 1e-5f,
+                $"Cut 24b-2 initial MultiMesh round-trip CustomData error {maxInitialColErr:E3} > 1e-5");
+        }
+
+        // Capacity growth: 8 -> 24, upload 19 varied non-orthogonal transforms + colors
+        const int grownCap = 24;
+        const int grownActive = 19;
+        mm.InstanceCount = grownCap;
+        float[] buf2 = MultiMeshBufferHelper.EnsureStagingBuffer16(mm, ref staging);
+        Check(staging is not null && ReferenceEquals(buf2, staging) && !ReferenceEquals(buf2, buf1) && staging.Length == mm.InstanceCount * 16,
+            $"Cut 24b-2 expected resized staging length {grownCap * 16} after capacity growth, got {staging?.Length ?? -1}");
+
+        var xforms2 = new Transform3D[grownActive];
+        var colors2 = new Color[grownActive];
+        for (int i = 0; i < grownActive; i++)
+        {
+            xforms2[i] = MakeVariedTransform(i + 10);
+            colors2[i] = MakeVariedColor(i + 10);
+            MultiMeshBufferHelper.WriteInstance16(buf2, i, in xforms2[i], in colors2[i]);
+        }
+        MultiMeshBufferHelper.Commit16(mm, ref staging, grownActive);
+        Check(mm.VisibleInstanceCount == grownActive && staging!.Length == mm.InstanceCount * 16,
+            $"Cut 24b-2 expected VisibleInstanceCount={grownActive} and staging={mm.InstanceCount * 16} after growth, got vis={mm.VisibleInstanceCount} len={staging?.Length ?? -1}");
+
+        float maxGrownXfErr = 0f;
+        float maxGrownColErr = 0f;
+        if (!isHeadless)
+        {
+            for (int i = 0; i < grownActive; i++)
+            {
+                Transform3D gotXf = mm.GetInstanceTransform(i);
+                Color gotCol = mm.GetInstanceCustomData(i);
+                maxGrownXfErr = MathF.Max(maxGrownXfErr, MaxTransformDiff(in xforms2[i], in gotXf));
+                maxGrownColErr = MathF.Max(maxGrownColErr, MaxColorDiff(in colors2[i], in gotCol));
+            }
+            Check(maxGrownXfErr <= 1e-5f,
+                $"Cut 24b-2 post-growth MultiMesh round-trip Transform3D error {maxGrownXfErr:E3} > 1e-5");
+            Check(maxGrownColErr <= 1e-5f,
+                $"Cut 24b-2 post-growth MultiMesh round-trip CustomData error {maxGrownColErr:E3} > 1e-5");
+        }
+
+        MultiMeshBufferHelper.Commit16(mm, ref staging, 0);
+        Check(mm.VisibleInstanceCount == 0,
+            $"Cut 24b-2 expected VisibleInstanceCount=0 after clearing Commit16(0), got {mm.VisibleInstanceCount}");
+
+        // 2. Live MultiMeshPartPool bucket growth (16 -> 40) + round-trip parity verification
+        var pool = new MultiMeshPartPool { Name = "SmokeCut24b2PartPool" };
+        AddChild(pool);
+        var triMesh = new ArrayMesh();
+        var arrays = new Godot.Collections.Array();
+        arrays.Resize((int)Mesh.ArrayType.Max);
+        arrays[(int)Mesh.ArrayType.Vertex] = new[] { Vector3.Zero, Vector3.Right, Vector3.Up };
+        triMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+
+        const int poolCount = 20;
+        var poolXforms = new Transform3D[poolCount];
+        var poolColors = new Color[poolCount];
+        pool.BeginFrame(null);
+        for (int i = 0; i < poolCount; i++)
+        {
+            poolXforms[i] = MakeVariedTransform(i + 40);
+            poolColors[i] = MakeVariedColor(i + 40);
+            pool.Submit(triMesh, in poolXforms[i], in poolColors[i], wantsShadow: (i & 1) == 0);
+        }
+        pool.EndFrame();
+
+        Check(pool.ActiveBucketCount == 1 && pool.TotalSubmittedInstances == poolCount,
+            $"Cut 24b-2 expected MultiMeshPartPool 1 active bucket / {poolCount} instances, got buckets={pool.ActiveBucketCount} total={pool.TotalSubmittedInstances}");
+        var poolMmi = pool.GetChildCount() > 0 ? pool.GetChild(0) as MultiMeshInstance3D : null;
+        Check(poolMmi?.Multimesh is not null, "Cut 24b-2 expected MultiMeshPartPool child MultiMeshInstance3D");
+        float maxPoolXfErr = 0f;
+        float maxPoolColErr = 0f;
+        if (poolMmi?.Multimesh is { } poolMm)
+        {
+            Check(poolMm.InstanceCount == poolCount * 2 && poolMm.VisibleInstanceCount == poolCount,
+                $"Cut 24b-2 expected MultiMeshPartPool InstanceCount={poolCount * 2} Visible={poolCount}, got cap={poolMm.InstanceCount} vis={poolMm.VisibleInstanceCount}");
+            if (!isHeadless)
+            {
+                for (int i = 0; i < poolCount; i++)
+                {
+                    maxPoolXfErr = MathF.Max(maxPoolXfErr, MaxTransformDiff(in poolXforms[i], poolMm.GetInstanceTransform(i)));
+                    maxPoolColErr = MathF.Max(maxPoolColErr, MaxColorDiff(in poolColors[i], poolMm.GetInstanceCustomData(i)));
+                }
+                Check(maxPoolXfErr <= 1e-5f && maxPoolColErr <= 1e-5f,
+                    $"Cut 24b-2 MultiMeshPartPool round-trip error xf={maxPoolXfErr:E3} col={maxPoolColErr:E3} > 1e-5");
+            }
+
+            pool.BeginFrame(null);
+            pool.EndFrame();
+            Check(poolMm.VisibleInstanceCount == 0 && pool.ActiveBucketCount == 0,
+                $"Cut 24b-2 expected MultiMeshPartPool empty frame VisibleInstanceCount=0, got vis={poolMm.VisibleInstanceCount} active={pool.ActiveBucketCount}");
+        }
+
+        // 3. VehicleVisualInstance.SubmitToPool safety after armor detachment + hardpoint shear + Root.QueueFree
+        var rigVis = VehicleVisualInstance.Create(_main.Arena.AssetCache, "anvil", VehicleVisualRole.Player);
+        AddChild(rigVis.Root);
+        var rigGrid = Catalog.CreateWithDefaultLoadout(Catalog.Anvil);
+        rigVis.SyncMountedGear(rigGrid);
+        var rigDebris = new DebrisSystem { Name = "SmokeCut24b2RigDebris" };
+        AddChild(rigDebris);
+        for (int y = 0; y < rigGrid.Spec.Height; y++)
+        {
+            for (int x = 0; x < rigGrid.Spec.Width; x++)
+            {
+                if (rigGrid.Spec.IsActive(x, y))
+                {
+                    rigGrid.Armor[x, y] = 0f;
+                }
+            }
+        }
+        rigVis.SyncDamageAndHeat(rigGrid, rigDebris, Vector3.Zero);
+        pool.BeginFrame(null);
+        rigVis.SubmitToPool(pool);
+        pool.EndFrame();
+        Check(pool.TotalSubmittedInstances > 0,
+            $"Cut 24b-2 expected stripped VehicleVisualInstance static hull parts to submit cleanly, got {pool.TotalSubmittedInstances}");
+
+        rigVis.Root.QueueFree();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        bool postFreeThrew = false;
+        try
+        {
+            pool.BeginFrame(null);
+            rigVis.SubmitToPool(pool);
+            pool.EndFrame();
+        }
+        catch (Exception ex)
+        {
+            postFreeThrew = true;
+            Check(false, $"Cut 24b-2 VehicleVisualInstance.SubmitToPool threw after Root.QueueFree(): {ex}");
+        }
+        Check(!postFreeThrew && pool.TotalSubmittedInstances == 0,
+            $"Cut 24b-2 expected post-QueueFree SubmitToPool to no-op safely, threw={postFreeThrew} submitted={pool.TotalSubmittedInstances}");
+
+        rigDebris.QueueFree();
+        pool.QueueFree();
+
+        GD.Print($"SMOKE INFO: Cut 24b-2 MultiMesh bulk upload verified (headless={isHeadless}, initErr={maxInitialXfErr:E2}/{maxInitialColErr:E2}, grownErr={maxGrownXfErr:E2}/{maxGrownColErr:E2}, poolErr={maxPoolXfErr:E2}/{maxPoolColErr:E2})");
     }
 
     private void Check(bool condition, string message)
