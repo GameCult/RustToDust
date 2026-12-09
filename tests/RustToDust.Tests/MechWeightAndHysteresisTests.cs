@@ -955,8 +955,64 @@ namespace RustToDust.Tests
 
                 float exposure = exposeEnd > exposeStart ? exposeEnd - exposeStart : -1f;
                 _output.WriteLine($"[4m Peek Space+S] {spec.Id,-10} exposure={exposure:F3}s (min={minExpose:F2}s)");
-                Assert.True(exposure >= minExpose || exposeEnd < 0f,
-                    $"{spec.Id}: [Space]+S 4m peek collapsed exposure to {exposure:F3}s < {minExpose:F2}s");
+                Assert.True(exposeEnd > exposeStart && exposure >= minExpose,
+                    $"{spec.Id}: [Space]+S 4m peek failed to return or collapsed exposure to {exposure:F3}s < {minExpose:F2}s");
+            }
+
+            // D. 1-tick [Space]+Steer (Throttle=0, Steer=0.5, VerticalThrottle=1.0) loophole at low braking speed MUST NOT wipe dwell
+            foreach (var spec in new[] { Catalog.Spectre, Catalog.Paladin, Catalog.Jackal, Catalog.Anvil })
+            {
+                float RunReversal(bool injectSpaceSteerTick, out int dwellTicks)
+                {
+                    using var session = CreateIsolatedSession(spec);
+                    var c = session.State.Contenders[0];
+                    var ws = spec.IsWalker ? session.GetWalkerState(true, c.Id) : null;
+                    for (int t = 0; t < 180; t++)
+                    {
+                        PinEngineWarm(c.Grid);
+                        session.SetHumanInput(0, new PlayerInput(1f, 0f, c.X, c.Z + 100f, false, false, false, 0f));
+                        session.Step();
+                    }
+
+                    float vSteady = MathF.Max(1f, c.VelZ);
+                    bool injected = false;
+                    dwellTicks = 0;
+                    for (int t = 0; t < 360; t++)
+                    {
+                        PinEngineWarm(c.Grid);
+                        bool fireLoophole = injectSpaceSteerTick && !injected && c.Speed <= 2.2f && c.Speed >= 0.10f;
+                        if (fireLoophole)
+                        {
+                            injected = true;
+                            session.SetHumanInput(0, new PlayerInput(0f, 0.5f, c.X, c.Z + 100f, false, false, Brake: false, VerticalThrottle: 1f));
+                        }
+                        else
+                        {
+                            session.SetHumanInput(0, new PlayerInput(-1f, 0f, c.X, c.Z + 100f, false, false, Brake: false, VerticalThrottle: 0f));
+                        }
+                        session.Step();
+
+                        float hold = ws is not null ? ws.ReversalHoldTimer : c.DriveReversalHoldTimer;
+                        if (hold > 0f) dwellTicks++;
+
+                        if (c.VelZ <= -0.50f * vSteady)
+                        {
+                            return (t + 1) * ArenaSession.FixedDt;
+                        }
+                    }
+                    return -1f;
+                }
+
+                float normalT50 = RunReversal(false, out int normalDwell);
+                float exploitT50 = RunReversal(true, out int exploitDwell);
+                _output.WriteLine(
+                    $"[Space+Steer Loophole] {spec.Id,-10} normal={normalT50:F3}s (dwell={normalDwell}) " +
+                    $"exploit={exploitT50:F3}s (dwell={exploitDwell}) delta={(exploitT50 - normalT50):+0.000;-0.000}s");
+                Assert.True(normalT50 > 0f && exploitT50 > 0f, $"{spec.Id}: failed to reach -50% reverse speed");
+                Assert.True(exploitDwell >= Math.Max(8, normalDwell - 2),
+                    $"{spec.Id}: 1-tick [Space]+Steer wiped dwell ({exploitDwell} vs normal {normalDwell})");
+                Assert.True(exploitT50 >= normalT50 - ArenaSession.FixedDt,
+                    $"{spec.Id}: 1-tick [Space]+Steer undercut reversal ({exploitT50:F3}s vs normal {normalT50:F3}s)");
             }
         }
 
@@ -1195,94 +1251,35 @@ namespace RustToDust.Tests
         public void SustainedReverse_AndCurvedQuadPeeks_KeepFootSlipUnder8cm_AndArachnidRadialClearance()
         {
             var failures = new List<string>();
+            var allSpecs = new[] { Catalog.Kestrel, Catalog.Spectre, Catalog.Paladin, Catalog.Manticore, Catalog.Breaker, Catalog.Bastion };
 
-            // A. Sustained reverse after 4m forward across bipeds & quads
-            var revSpecs = new[] { Catalog.Kestrel, Catalog.Spectre, Catalog.Paladin, Catalog.Manticore, Catalog.Breaker, Catalog.Bastion };
-            foreach (var spec in revSpecs)
-            {
-                using var session = CreateIsolatedSession(spec);
-                var c = session.State.Contenders[0];
-                var ws = session.GetWalkerState(true, c.Id)!;
-                float startZ = c.Z;
-                bool reversing = false;
-                float minArachnidPlantedRad = float.PositiveInfinity;
-
-                float prevSlip = 0f;
-                int slipTick = -1;
-                float slipVelZ = 0f;
-                float slipPhase = 0f;
-                float slipSwingT = 0f;
-                for (int t = 0; t < 300; t++)
-                {
-                    PinEngineWarm(c.Grid);
-                    if (!reversing && (c.Z - startZ) >= 4.0f) reversing = true;
-                    session.SetHumanInput(0, new PlayerInput(reversing ? -1f : 1f, 0f, c.X, c.Z + 100f, false, false, false));
-                    session.Step();
-                    if (ws.MaxFootSlipM > prevSlip)
-                    {
-                        prevSlip = ws.MaxFootSlipM;
-                        slipTick = t;
-                        slipVelZ = c.VelZ;
-                        slipPhase = ws.SwingPhase;
-                        slipSwingT = ws.SwingTime;
-                    }
-
-                    if (ws.Geom.IsArachnidUp)
-                    {
-                        var qYaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, c.Yaw);
-                        Vector3 comPos = new(c.X, c.Y, c.Z);
-                        Vector3 pelvisShift = Vector3.Transform(ws.PelvisOffset, qYaw);
-                        for (int i = 0; i < ws.Geom.LegCount; i++)
-                        {
-                            if (!ws.Planted[i]) continue;
-                            Vector3 hipW = comPos + pelvisShift + Vector3.Transform(ws.Geom.Legs[i].HipInCom * ws.GeomScale, qYaw);
-                            float rad = MathF.Sqrt((ws.FootSole[i].X - hipW.X) * (ws.FootSole[i].X - hipW.X) + (ws.FootSole[i].Z - hipW.Z) * (ws.FootSole[i].Z - hipW.Z));
-                            float radNorm = rad / ws.GeomScale;
-                            if (radNorm < minArachnidPlantedRad) minArachnidPlantedRad = radNorm;
-                        }
-                    }
-                }
-
-                _output.WriteLine(
-                    $"[Sustained Rev] {spec.Id,-10} endVelZ={c.VelZ:F2}m/s maxFootSlip={ws.MaxFootSlipM:F4}m " +
-                    $"(t={slipTick} vz={slipVelZ:F1} ph={slipPhase:F2} swT={slipSwingT:F3}s)" +
-                    (ws.Geom.IsArachnidUp ? $" minPlantedRad={minArachnidPlantedRad:F3}*scale" : ""));
-                if (ws.MaxFootSlipM >= 0.08f)
-                    failures.Add($"{spec.Id}: sustained reverse MaxFootSlipM={ws.MaxFootSlipM:F4}m >= 0.08m (t={slipTick} vz={slipVelZ:F1} ph={slipPhase:F2} swT={slipSwingT:F3}s)");
-                if (ws.Geom.IsArachnidUp && minArachnidPlantedRad < 0.45f)
-                    failures.Add($"{spec.Id}: planted arachnid radial clearance collapsed to {minArachnidPlantedRad:F3}*scale < 0.45*scale");
-            }
-
-            // B. Curved 4m corner peeks (Steer = 0.5) on bipeds & quads
-            var curvedSpecs = new[] { Catalog.Spectre, Catalog.Paladin, Catalog.Manticore, Catalog.Breaker };
-            foreach (var spec in curvedSpecs)
+            void RunWalkerFootCheck(
+                string label,
+                ChassisSpec spec,
+                Func<int, ContenderState, float, float, PlayerInput> inputFn,
+                int ticks = 300)
             {
                 using var session = CreateIsolatedSession(spec);
                 var c = session.State.Contenders[0];
                 var ws = session.GetWalkerState(true, c.Id)!;
                 float startX = c.X, startZ = c.Z;
-                bool reversing = false;
                 float minArachnidPlantedRad = float.PositiveInfinity;
-                float prevSlip = 0f;
-                int slipTick = -1;
-                float slipSpd = 0f;
-                float slipPhase = 0f;
-                float slipSwingT = 0f;
+                int zeroPlantedTicks = 0;
 
-                for (int t = 0; t < 300; t++)
+                for (int t = 0; t < ticks; t++)
                 {
                     PinEngineWarm(c.Grid);
-                    float dist = MathF.Sqrt((c.X - startX) * (c.X - startX) + (c.Z - startZ) * (c.Z - startZ));
-                    if (!reversing && dist >= 4.0f) reversing = true;
-                    session.SetHumanInput(0, new PlayerInput(reversing ? -1f : 1f, 0.5f, c.X, c.Z + 100f, false, false, false));
+                    session.SetHumanInput(0, inputFn(t, c, startX, startZ));
                     session.Step();
-                    if (ws.MaxFootSlipM > prevSlip)
+
+                    if (ws.Grounded && !ws.IsAirborne)
                     {
-                        prevSlip = ws.MaxFootSlipM;
-                        slipTick = t;
-                        slipSpd = c.Speed;
-                        slipPhase = ws.SwingPhase;
-                        slipSwingT = ws.SwingTime;
+                        int plantedCount = 0;
+                        for (int i = 0; i < ws.Geom.LegCount; i++)
+                        {
+                            if (ws.Planted[i]) plantedCount++;
+                        }
+                        if (plantedCount == 0) zeroPlantedTicks++;
                     }
 
                     if (ws.Geom.IsArachnidUp)
@@ -1302,13 +1299,46 @@ namespace RustToDust.Tests
                 }
 
                 _output.WriteLine(
-                    $"[Curved 4m Peek] {spec.Id,-10} maxFootSlip={ws.MaxFootSlipM:F4}m " +
-                    $"(t={slipTick} spd={slipSpd:F1} ph={slipPhase:F2} swT={slipSwingT:F3}s)" +
+                    $"[{label,-13}] {spec.Id,-10} endSpd={c.Speed:F1}m/s maxFootSlip={ws.MaxFootSlipM:F4}m zeroPlanted={zeroPlantedTicks}" +
                     (ws.Geom.IsArachnidUp ? $" minPlantedRad={minArachnidPlantedRad:F3}*scale" : ""));
+                if (zeroPlantedTicks > 0)
+                    failures.Add($"{spec.Id} [{label}]: grounded walker floated with 0 planted legs for {zeroPlantedTicks} ticks");
                 if (ws.MaxFootSlipM >= 0.08f)
-                    failures.Add($"{spec.Id}: curved Steer=0.5 peek MaxFootSlipM={ws.MaxFootSlipM:F4}m >= 0.08m (t={slipTick} spd={slipSpd:F1} ph={slipPhase:F2} swT={slipSwingT:F3}s)");
+                    failures.Add($"{spec.Id} [{label}]: MaxFootSlipM={ws.MaxFootSlipM:F4}m >= 0.08m");
                 if (ws.Geom.IsArachnidUp && minArachnidPlantedRad < 0.45f)
-                    failures.Add($"{spec.Id}: curved peek planted arachnid radial clearance collapsed to {minArachnidPlantedRad:F3}*scale < 0.45*scale");
+                    failures.Add($"{spec.Id} [{label}]: planted arachnid radial clearance collapsed to {minArachnidPlantedRad:F3}*scale < 0.45*scale");
+            }
+
+            foreach (var spec in allSpecs)
+            {
+                // A. Sustained forward cruise
+                RunWalkerFootCheck("FwdCruise", spec,
+                    (_, c, _, _) => new PlayerInput(1f, 0f, c.X, c.Z + 100f, false, false, false),
+                    ticks: 240);
+
+                // B. 4m forward then sustained full reverse
+                bool revLatched = false;
+                RunWalkerFootCheck("SustainedRev", spec,
+                    (_, c, _, sz) =>
+                    {
+                        if (!revLatched && (c.Z - sz) >= 4.0f) revLatched = true;
+                        return new PlayerInput(revLatched ? -1f : 1f, 0f, c.X, c.Z + 100f, false, false, false);
+                    });
+
+                // C. Curved 4m corner peek (Steer = 0.5)
+                bool curvedRev = false;
+                RunWalkerFootCheck("CurvedPeek0.5", spec,
+                    (_, c, sx, sz) =>
+                    {
+                        float dist = MathF.Sqrt((c.X - sx) * (c.X - sx) + (c.Z - sz) * (c.Z - sz));
+                        if (!curvedRev && dist >= 4.0f) curvedRev = true;
+                        return new PlayerInput(curvedRev ? -1f : 1f, 0.5f, c.X, c.Z + 100f, false, false, false);
+                    });
+
+                // D. Reverse + Turn (Steer = 0.6)
+                RunWalkerFootCheck("Rev+Turn0.6", spec,
+                    (_, c, _, _) => new PlayerInput(-1f, 0.6f, c.X, c.Z + 100f, false, false, false),
+                    ticks: 240);
             }
 
             Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));

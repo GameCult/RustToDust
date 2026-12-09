@@ -2142,11 +2142,42 @@ namespace RustToDust.Ymir
             }
 
             float extraPitchTorque = 0f;
+            float fullClutchDwell = Math.Clamp(0.14f + 0.045f * (mass / 1000f), 0.16f, 0.36f);
             if (scrambleActive)
             {
-                c.DriveGearSign = 0;
                 c.DriveReversalHoldTimer = 0f;
-                c.DriveIdleSettleTimer = 0f;
+                if (onSteepBank)
+                {
+                    // Genuine steep-bank crater/ditch scramble resets flat-ground gear hysteresis
+                    c.DriveGearSign = 0;
+                    c.DriveIdleSettleTimer = 0f;
+                }
+                else if (rawWantSign == 0)
+                {
+                    // Flat-ground [Space]+Steer with Throttle==0 must NOT clear DriveGearSign early;
+                    // settle normally at rest so reversing next tick still pays full remaining clutch dwell.
+                    if (c.DriveGearSign != 0 && MathF.Abs(forwardSpeed) < 0.60f)
+                    {
+                        c.DriveIdleSettleTimer += dt;
+                        if (c.DriveIdleSettleTimer >= fullClutchDwell)
+                        {
+                            c.DriveGearSign = 0;
+                            c.DriveIdleSettleTimer = 0f;
+                        }
+                    }
+                    else
+                    {
+                        c.DriveIdleSettleTimer = 0f;
+                    }
+                }
+                else
+                {
+                    c.DriveIdleSettleTimer = 0f;
+                    if (c.DriveGearSign == 0 && forwardSpeed * rawWantSign > 0.75f)
+                    {
+                        c.DriveGearSign = rawWantSign;
+                    }
+                }
                 if (!blockedBySteepCliff && MathF.Abs(c.ThrottleCmd) > 0.05f)
                 {
                     float enginePerf = c.Grid.ComputeEngineThermalPerformance();
@@ -2266,7 +2297,6 @@ namespace RustToDust.Ymir
             else
             {
                 // Cut 25: Wheeled & Tracked drivetrain braking-to-neutral clutch hysteresis
-                float fullClutchDwell = Math.Clamp(0.14f + 0.045f * (mass / 1000f), 0.16f, 0.36f);
                 sbyte wantSign = rawWantSign;
                 if (c.DriveReversalHoldTimer > 0f)
                 {
