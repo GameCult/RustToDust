@@ -46,6 +46,7 @@ public partial class Main : Node3D
     private Hud _hud = null!;
     private AtmosphereSystem _atmosphere = null!;
     private MainMenu _mainMenu = null!;
+    private CosmeticPreviewRig _cosmeticPreview = null!;
     private SettingsOverlay _settingsOverlay = null!;
     private ServerBrowser _serverBrowser = null!;
     private LobbyScreen _lobbyScreen = null!;
@@ -162,6 +163,7 @@ public partial class Main : Node3D
     public ThingUiLayer ThingUi => _thingUi;
     public AtmosphereSystem Atmosphere => _atmosphere;
     public MainMenu MainMenuOverlay => _mainMenu;
+    public CosmeticPreviewRig CosmeticPreview => _cosmeticPreview;
     public SettingsOverlay SettingsOverlay => _settingsOverlay;
     public GraphicsSettings GraphicsSettings => _graphicsSettings;
     public GameSettings GameSettings => _gameSettings;
@@ -276,6 +278,7 @@ public partial class Main : Node3D
         _mainMenu.ServerBrowserRequested += OnMainMenuServerBrowser;
         _mainMenu.HostLobbyRequested += OnMainMenuHostLobby;
         _mainMenu.CallsignChanged += OnInteractiveCallsignChanged;
+        _mainMenu.CosmeticsChanged += OnInteractiveCosmeticsChanged;
         _mainMenu.QuitRequested += () => GetTree().Quit(0);
         _mainMenu.ResumeRequested += () =>
         {
@@ -288,6 +291,11 @@ public partial class Main : Node3D
         _mainMenu.SettingsRequested += OpenSettingsFromCurrentScreen;
         AddChild(_mainMenu);
         _mainMenu.BindThingUi(_thingUi);
+        _mainMenu.SetCosmetics(_gameSettings.Cosmetics);
+
+        _cosmeticPreview = new CosmeticPreviewRig { Name = "CosmeticPreviewRig" };
+        AddChild(_cosmeticPreview);
+        _cosmeticPreview.BindAssetCache(_arena.AssetCache);
 
         _settingsOverlay = new SettingsOverlay { Name = "SettingsOverlay" };
         _settingsOverlay.BindInputBindings(_inputBindings, persistChanges: !IsAutomatedRun);
@@ -1237,7 +1245,13 @@ public partial class Main : Node3D
 
         try
         {
-            var localSession = new LocalArenaSession(seed, _mapKind, _callsign, skipInitialDrop, squadSize: _squadSize);
+            var localSession = new LocalArenaSession(
+                seed,
+                _mapKind,
+                _callsign,
+                skipInitialDrop,
+                squadSize: _squadSize,
+                localCosmetics: _gameSettings.Cosmetics);
             WeatherMode initMode = IsAutomatedRun ? WeatherMode.Clear : _gameSettings.DefaultWeatherMode;
             localSession.ApplyAuthoritativeWeather(ResolveEffectiveWeather(initMode, _mapKind));
             _session = localSession;
@@ -1259,7 +1273,10 @@ public partial class Main : Node3D
         _menuBackdropAtmoApplied = false;
         EnsureMenuSionBackdrop();
         _mainMenu.SetDefaults(_callsign, _directoryUrl, _mapKind, DefaultNetPort, _squadSize);
+        _mainMenu.SetCosmetics(_gameSettings.Cosmetics);
         _mainMenu.SetHostPanelOpen(false);
+        _mainMenu.SetCustomizePanelOpen(false);
+        _cosmeticPreview?.Deactivate();
         SetScreenMode(ClientScreenMode.MainMenu);
     }
 
@@ -1368,6 +1385,10 @@ public partial class Main : Node3D
             Engine.TimeScale = 1.0;
             _audio.SetTimeScale(1.0f);
             _hud.SetKillCamActive(false);
+        }
+        if (mode != ClientScreenMode.MainMenu)
+        {
+            _cosmeticPreview?.Deactivate();
         }
         switch (mode)
         {
@@ -1501,6 +1522,10 @@ public partial class Main : Node3D
                 minHumansToStart: 1,
                 squadSize: activeSquadSize);
             hostSession.Host.Session.SetHumanSlot(0, true, nextCallsign);
+            if (hostSession.Host.Session.State.Contenders.Count > 0)
+            {
+                hostSession.Host.Session.State.Contenders[0].Cosmetics = _gameSettings.Cosmetics;
+            }
             if (_liveWeatherProvider is not null)
             {
                 hostSession.Host.AttachLiveWeatherProvider(_liveWeatherProvider, takeOwnership: false);
@@ -1533,7 +1558,7 @@ public partial class Main : Node3D
             Failure = ex.Message;
             if (fallbackToLocalOnFailure && _session is null)
             {
-                _session = new LocalArenaSession(_seed, _mapKind, _callsign, squadSize: _squadSize);
+                _session = new LocalArenaSession(_seed, _mapKind, _callsign, squadSize: _squadSize, localCosmetics: _gameSettings.Cosmetics);
                 SetScreenMode(ClientScreenMode.InMatch);
                 BindSessionPresentation(resetCamera: false);
             }
@@ -1568,7 +1593,7 @@ public partial class Main : Node3D
             Failure = ex.Message;
             if (!fromBrowser && _session is null && _screenMode == ClientScreenMode.InMatch)
             {
-                _session = new LocalArenaSession(_seed, _mapKind, _callsign, squadSize: _squadSize);
+                _session = new LocalArenaSession(_seed, _mapKind, _callsign, squadSize: _squadSize, localCosmetics: _gameSettings.Cosmetics);
                 SetScreenMode(ClientScreenMode.InMatch);
                 BindSessionPresentation(resetCamera: false);
             }
@@ -1891,6 +1916,11 @@ public partial class Main : Node3D
         SyncCallsignState(sanitized);
     }
 
+    private void OnInteractiveCosmeticsChanged(CosmeticLoadout loadout)
+    {
+        _gameSettings.SetCosmetics(loadout, persist: !IsAutomatedRun);
+    }
+
     private string CommitCallsignForSessionLaunch(string callsign, string fallback)
     {
         string sanitized = string.IsNullOrWhiteSpace(callsign)
@@ -1927,6 +1957,24 @@ public partial class Main : Node3D
             _lastSyncedGameCallsign = settings.Callsign;
             _hasCallsignOverride = false;
             SyncCallsignState(settings.Callsign);
+        }
+
+        _mainMenu?.SetCosmetics(settings.Cosmetics);
+        if (_session is LocalArenaSession localForCosmetics)
+        {
+            localForCosmetics.SetLocalCosmetics(settings.Cosmetics);
+        }
+        else if (_session is ListenHostArenaSession hostForCosmetics &&
+                 hostForCosmetics.Host.Session.State.Contenders.Count > 0)
+        {
+            hostForCosmetics.Host.Session.State.Contenders[0].Cosmetics = settings.Cosmetics;
+        }
+        if (_cosmeticPreview is not null &&
+            _mainMenu is not null &&
+            _screenMode == ClientScreenMode.MainMenu &&
+            _mainMenu.IsCustomizePanelOpen)
+        {
+            _cosmeticPreview.SetPreviewState(_mainMenu.PreviewChassisId, settings.Cosmetics);
         }
 
         _settingsOverlay?.SetGameValues(
@@ -2548,6 +2596,14 @@ public partial class Main : Node3D
             }
             _elapsedSeconds += (float)delta;
             EnsureMenuSionBackdrop();
+            if (_screenMode == ClientScreenMode.MainMenu && _mainMenu.IsCustomizePanelOpen)
+            {
+                _cosmeticPreview.UpdatePreview(_camera, (float)delta, _mainMenu.PreviewChassisId, _gameSettings.Cosmetics);
+            }
+            else
+            {
+                _cosmeticPreview.Deactivate();
+            }
             _atmosphere.UpdateWeather(realDt);
             _precip.UpdateWeather(
                 _atmosphere.CurrentVisualWeather,

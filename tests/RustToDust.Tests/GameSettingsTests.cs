@@ -17,6 +17,7 @@ public sealed class GameSettingsTests
         Assert.Equal(TacticalRadarMode.PlayerRelative, settings.RadarMode);
         Assert.True(settings.ShowDropBrackets);
         Assert.Equal(WeatherMode.LiveSion, settings.DefaultWeatherMode);
+        Assert.Equal(CosmeticLoadout.Default, settings.Cosmetics);
     }
 
     [Theory]
@@ -91,6 +92,16 @@ public sealed class GameSettingsTests
             reloaded.SetDefaultWeatherMode(WeatherMode.StormBreak, persist: true);
             Assert.Equal(WeatherMode.StormBreak, GameSettings.Load(path).DefaultWeatherMode);
 
+            var equippedCosmetics = new CosmeticLoadout
+            {
+                LiveryId = "livery.valere_brass",
+                DorsalBoltOnId = "bolton.imperial_halo",
+                ShoulderBoltOnId = "bolton.pauldron_vanes",
+                PodAccentId = "pod.imperial_gold"
+            };
+            reloaded.SetCosmetics(equippedCosmetics, persist: true);
+            Assert.Equal(equippedCosmetics, GameSettings.Load(path).Cosmetics);
+
             reloaded.ResetToDefaults(persist: true);
             var afterReset = GameSettings.Load(path);
             Assert.Equal("Pilot", afterReset.Callsign);
@@ -98,6 +109,7 @@ public sealed class GameSettingsTests
             Assert.Equal(TacticalRadarMode.PlayerRelative, afterReset.RadarMode);
             Assert.True(afterReset.ShowDropBrackets);
             Assert.Equal(WeatherMode.LiveSion, afterReset.DefaultWeatherMode);
+            Assert.Equal(CosmeticLoadout.Default, afterReset.Cosmetics);
         }
         finally
         {
@@ -166,5 +178,20 @@ public sealed class GameSettingsTests
         Assert.False(outOfRange.KillShotCamEnabled);
         Assert.Equal(TacticalRadarMode.PlayerRelative, outOfRange.RadarMode);
         Assert.False(outOfRange.ShowDropBrackets);
+        Assert.Equal(CosmeticLoadout.Default, outOfRange.Cosmetics);
+
+        // Legacy JSON missing "cosmetics" field deserializes cleanly to CosmeticLoadout.Default
+        var legacyNoCosmetics = new GameSettings();
+        Assert.True(legacyNoCosmetics.LoadFromJson("""{"callsign":"LegacyAce","killShotCamEnabled":true,"radarMode":"NorthUp","showDropBrackets":true}"""));
+        Assert.Equal("LegacyAce", legacyNoCosmetics.Callsign);
+        Assert.Equal(CosmeticLoadout.Default, legacyNoCosmetics.Cosmetics);
+
+        // Forged/unknown cosmetics IDs are sanitized cleanly on load
+        var forgedCosmetics = new GameSettings();
+        Assert.True(forgedCosmetics.LoadFromJson("""{"callsign":"Ace","cosmetics":{"liveryId":"bogus","dorsalBoltOnId":"bolton.imperial_halo","shoulderBoltOnId":"livery.valere_brass","podAccentId":"pod.match_livery"}}"""));
+        Assert.Equal(string.Empty, forgedCosmetics.Cosmetics.LiveryId);
+        Assert.Equal("bolton.imperial_halo", forgedCosmetics.Cosmetics.DorsalBoltOnId);
+        Assert.Equal(string.Empty, forgedCosmetics.Cosmetics.ShoulderBoltOnId);
+        Assert.Equal("pod.match_livery", forgedCosmetics.Cosmetics.PodAccentId);
     }
 }

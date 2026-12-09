@@ -325,6 +325,7 @@ public partial class Smoke : Node
         await VerifyCut12b3aLootEconomyAndRepairHudAsync(isHeadless);
         await VerifyCut12b3bThermalHudAndLockoutAsync(isHeadless);
         await VerifyCut24b2MultiMeshBulkUploadAsync(isHeadless);
+        await VerifyCut28aCosmeticsAsync(isHeadless);
     }
 
     private async Task VerifyHudAndShadersAsync(bool isHeadless)
@@ -6978,6 +6979,429 @@ public partial class Smoke : Node
         }
         finally
         {
+            _main.SetPhysicsProcess(true);
+        }
+    }
+
+    private async Task VerifyCut28aCosmeticsAsync(bool isHeadless)
+    {
+        // 1. LUT Parity & Custom Rows Check
+        Image lut = CosmeticPaletteLut.GetSharedImage();
+        Check(lut.GetWidth() == CosmeticPaletteLut.LutWidth &&
+              lut.GetHeight() == CosmeticPaletteLut.LutHeight &&
+              lut.GetFormat() == Image.Format.Rgbaf,
+            $"Cut 28a expected 4x256 Rgbaf paint_palette_lut, got {lut.GetWidth()}x{lut.GetHeight()} {lut.GetFormat()}");
+
+        static bool ColorNear(Color a, Color b, float eps = 1e-4f) =>
+            MathF.Abs(a.R - b.R) <= eps &&
+            MathF.Abs(a.G - b.G) <= eps &&
+            MathF.Abs(a.B - b.B) <= eps &&
+            MathF.Abs(a.A - b.A) <= eps;
+
+        // Verify legacy rows 0..5 & 10..16 exact parity + fallback row 255 == row 0
+        var expectedLegacy = new (int Row, Color Armor, Color Accent, Color Glow, Color Pbr)[]
+        {
+            (0,  new(0.076f, 0.095f, 0.051f, 1f), new(0.694f, 0.150f, 0.020f, 0.00f), new(0f, 0f, 0f, 0f),                new(0.28f, 0.58f, 0.18f, 0.44f)),
+            (1,  new(0.109f, 0.074f, 0.054f, 1f), new(0.468f, 0.068f, 0.032f, 0.00f), new(0f, 0f, 0f, 0f),                new(0.26f, 0.58f, 0.20f, 0.46f)),
+            (2,  new(0.791f, 0.479f, 0.039f, 1f), new(0.896f, 0.823f, 0.687f, 0.00f), new(0f, 0f, 0f, 0f),                new(0.72f, 0.30f, 0.16f, 0.38f)),
+            (3,  new(0.026f, 0.195f, 0.188f, 1f), new(0.392f, 0.147f, 0.037f, 0.00f), new(0f, 0f, 0f, 0f),                new(0.32f, 0.50f, 0.65f, 0.36f)),
+            (4,  new(0.011f, 0.011f, 0.016f, 1f), new(0.584f, 0.023f, 0.023f, 0.65f), new(0f, 0f, 0f, 0f),                new(0.45f, 0.42f, 0.25f, 0.36f)),
+            (5,  new(0.089f, 0.105f, 0.107f, 1f), new(0.058f, 0.694f, 0.807f, 0.45f), new(0f, 0f, 0f, 0f),                new(0.55f, 0.48f, 0.22f, 0.34f)),
+            (10, new(0.076f, 0.095f, 0.051f, 1f), new(0.258f, 0.068f, 0.024f, 0.00f), new(1.000f, 0.402f, 0.033f, 1f),    new(0.30f, 0.58f, 0.34f, 0.52f)),
+            (11, new(0.017f, 0.019f, 0.022f, 1f), new(0.753f, 0.048f, 0.010f, 0.00f), new(0.888f, 0.552f, 0.016f, 1f),    new(0.72f, 0.40f, 0.22f, 0.42f)),
+            (12, new(0.888f, 0.823f, 0.687f, 1f), new(0.791f, 0.479f, 0.039f, 0.00f), new(0.039f, 0.807f, 1.000f, 1f),    new(0.18f, 0.34f, 0.88f, 0.26f)),
+            (13, new(0.023f, 0.028f, 0.039f, 1f), new(0.258f, 0.061f, 0.658f, 0.15f), new(0.201f, 0.888f, 0.030f, 1f),    new(0.50f, 0.38f, 0.32f, 0.36f)),
+            (14, new(0.013f, 0.127f, 0.138f, 1f), new(0.578f, 0.168f, 0.039f, 0.00f), new(0.025f, 0.479f, 1.000f, 1f),    new(0.56f, 0.36f, 0.86f, 0.30f)),
+            (15, new(0.022f, 0.068f, 0.045f, 1f), new(0.039f, 0.680f, 0.305f, 0.55f), new(0.080f, 0.820f, 0.380f, 1f),    new(0.30f, 0.44f, 0.24f, 0.34f)),
+            (16, new(0.888f, 0.823f, 0.687f, 1f), new(0.098f, 1.000f, 0.745f, 0.85f), new(0.160f, 1.000f, 0.800f, 1f),    new(0.24f, 0.30f, 0.35f, 0.24f)),
+            (255, new(0.076f, 0.095f, 0.051f, 1f), new(0.694f, 0.150f, 0.020f, 0.00f), new(0f, 0f, 0f, 0f),               new(0.28f, 0.58f, 0.18f, 0.44f)),
+        };
+        foreach (var exp in expectedLegacy)
+        {
+            Check(ColorNear(lut.GetPixel(0, exp.Row), exp.Armor), $"Cut 28a LUT row {exp.Row} col 0 armor mismatch");
+            Check(ColorNear(lut.GetPixel(1, exp.Row), exp.Accent), $"Cut 28a LUT row {exp.Row} col 1 accent mismatch");
+            Check(ColorNear(lut.GetPixel(2, exp.Row), exp.Glow), $"Cut 28a LUT row {exp.Row} col 2 glow mismatch");
+            Check(ColorNear(lut.GetPixel(3, exp.Row), exp.Pbr), $"Cut 28a LUT row {exp.Row} col 3 PBR mismatch");
+        }
+
+        // Verify all CosmeticCatalog custom LUT rows (20..27 liveries + 30..33 pod accents)
+        int customRowsChecked = 0;
+        for (int i = 0; i < CosmeticCatalog.All.Count; i++)
+        {
+            CosmeticDef def = CosmeticCatalog.All[i];
+            if (def.LutRow < CosmeticCatalog.MinCustomLutRow || def.Palette is not { } p)
+            {
+                continue;
+            }
+            customRowsChecked++;
+            CosmeticColorRgb aLin = p.ArmorLinear;
+            CosmeticColorRgb acLin = p.AccentLinear;
+            CosmeticColorRgb gLin = p.GlowLinear;
+            Check(ColorNear(lut.GetPixel(0, def.LutRow), new Color(aLin.R, aLin.G, aLin.B, 1f)),
+                $"Cut 28a LUT row {def.LutRow} ({def.Id}) armor mismatch");
+            Check(ColorNear(lut.GetPixel(1, def.LutRow), new Color(acLin.R, acLin.G, acLin.B, p.AccentEmit)),
+                $"Cut 28a LUT row {def.LutRow} ({def.Id}) accent mismatch");
+            Check(ColorNear(lut.GetPixel(2, def.LutRow), new Color(gLin.R, gLin.G, gLin.B, p.OverrideGlow ? 1f : 0f)),
+                $"Cut 28a LUT row {def.LutRow} ({def.Id}) glow mismatch");
+            Check(ColorNear(lut.GetPixel(3, def.LutRow), new Color(p.ArmorMetallic, p.ArmorRoughness, p.AccentMetallic, p.AccentRoughness)),
+                $"Cut 28a LUT row {def.LutRow} ({def.Id}) PBR mismatch");
+        }
+        Check(customRowsChecked == 12, $"Cut 28a expected 12 custom LUT rows (8 liveries + 4 explicit pods), got {customRowsChecked}");
+
+        // 2. All-15-Chassis Protected Pivot, Positive Determinant, Hardpoint Clearance & MultiMesh Submission Check
+        var probeCosmetics = new CosmeticLoadout
+        {
+            LiveryId = "livery.valere_brass",
+            DorsalBoltOnId = "bolton.imperial_halo",
+            ShoulderBoltOnId = "bolton.pauldron_vanes",
+            PodAccentId = "pod.imperial_gold"
+        };
+
+        var probePool = new MultiMeshPartPool { Name = "Cut28aProbePool" };
+        AddChild(probePool);
+        probePool.EnsureInitialized();
+
+        float globalMinWeaponDist = float.PositiveInfinity;
+        int checkedChassisCount = 0;
+        for (int i = 0; i < Catalog.AllChassis.Count; i++)
+        {
+            ChassisSpec spec = Catalog.AllChassis[i];
+            checkedChassisCount++;
+            Check(CosmeticBoltOnLibrary.TryGetProfile(spec.Id, out _),
+                $"Cut 28a missing CosmeticBoltOnLibrary anchor profile for chassis '{spec.Id}'");
+
+            VehicleVisualInstance stockVis = VehicleVisualInstance.Create(
+                _main.Arena.AssetCache, spec.Id, VehicleVisualRole.Player, visualScale: 1f, targetHalfHeight: spec.HalfHeight, cosmetics: CosmeticLoadout.Default);
+            VehicleVisualInstance cosVis = VehicleVisualInstance.Create(
+                _main.Arena.AssetCache, spec.Id, VehicleVisualRole.Player, visualScale: 1f, targetHalfHeight: spec.HalfHeight, cosmetics: probeCosmetics);
+
+            Check(MathF.Abs(stockVis.RoleIndex - 0f) < 1e-4f && stockVis.AttachedBoltOnCount == 0,
+                $"Cut 28a stock '{spec.Id}' expected RoleIndex=0 & 0 bolt-ons, got role={stockVis.RoleIndex} boltOns={stockVis.AttachedBoltOnCount}");
+            Check(MathF.Abs(cosVis.RoleIndex - 21f) < 1e-4f && cosVis.AttachedBoltOnCount == 3,
+                $"Cut 28a equipped '{spec.Id}' expected RoleIndex=21 & 3 bolt-ons, got role={cosVis.RoleIndex} boltOns={cosVis.AttachedBoltOnCount}");
+
+            for (int b = 0; b < cosVis.AttachedBoltOns.Count; b++)
+            {
+                var bo = cosVis.AttachedBoltOns[b];
+                float localDet = bo.LocalTransform.Basis.Determinant();
+                Check(localDet > 0f && float.IsFinite(localDet),
+                    $"Cut 28a '{spec.Id}' bolt-on {bo.CosmeticId} local basis determinant must be > 0 (no negative scale), got {localDet:F4}");
+
+                Transform3D boModelXf = cosVis.ComputeModelTransform(bo.Pivot) * bo.LocalTransform;
+                float modelDet = boModelXf.Basis.Determinant();
+                Check(modelDet > 0f && float.IsFinite(modelDet),
+                    $"Cut 28a '{spec.Id}' bolt-on {bo.CosmeticId} model basis determinant must be > 0, got {modelDet:F4}");
+                Check(float.IsFinite(boModelXf.Origin.X) && float.IsFinite(boModelXf.Origin.Y) && float.IsFinite(boModelXf.Origin.Z),
+                    $"Cut 28a '{spec.Id}' bolt-on {bo.CosmeticId} produced non-finite model origin");
+
+                // Ensure bolt-on pivot sits clear of all weapon hardpoints
+                for (int h = 0; h < spec.Hardpoints.Length; h++)
+                {
+                    HardpointSpec hp = spec.Hardpoints[h];
+                    if (hp.Kind != HardpointKind.Weapon)
+                    {
+                        continue;
+                    }
+                    Node3D? hpNode = cosVis.GetHardpointAnchorNode(hp.Id);
+                    if (hpNode is null)
+                    {
+                        continue;
+                    }
+                    Vector3 hpPos = cosVis.ComputeModelTransform(hpNode).Origin;
+                    float dist = boModelXf.Origin.DistanceTo(hpPos);
+                    if (dist < globalMinWeaponDist)
+                    {
+                        globalMinWeaponDist = dist;
+                    }
+                    Check(dist >= 0.35f,
+                        $"Cut 28a '{spec.Id}' bolt-on '{bo.CosmeticId}' ({bo.Slot}) too close to weapon hardpoint '{hp.Id}': {dist:F3}m < 0.35m (bo={boModelXf.Origin}, hp={hpPos})");
+                }
+            }
+
+            // Verify MultiMeshPartPool submission count increments by exactly +3 bolt-on instances
+            probePool.BeginFrame(cam: null);
+            stockVis.SubmitToPool(probePool);
+            int stockCount = probePool.TotalSubmittedInstances;
+            probePool.BeginFrame(cam: null);
+            cosVis.SubmitToPool(probePool);
+            int cosCount = probePool.TotalSubmittedInstances;
+            probePool.ClearAll();
+
+            Check(cosCount == stockCount + 3,
+                $"Cut 28a '{spec.Id}' expected MultiMeshPartPool submission delta +3, got stock={stockCount} cos={cosCount}");
+
+            stockVis.Root.QueueFree();
+            cosVis.Root.QueueFree();
+        }
+        probePool.QueueFree();
+        Check(checkedChassisCount == 15, $"Cut 28a expected 15 chassis verified, got {checkedChassisCount}");
+
+        // Verify all 7 bolt-on meshes build cleanly with 1 surface each
+        int boltOnMeshesChecked = 0;
+        for (int i = 0; i < CosmeticCatalog.All.Count; i++)
+        {
+            CosmeticDef def = CosmeticCatalog.All[i];
+            if (def.Category != CosmeticCategory.HullBoltOn) continue;
+            ArrayMesh? mesh = CosmeticBoltOnLibrary.GetOrBuildMesh(def.Id);
+            Check(mesh is not null && mesh.GetSurfaceCount() == 1,
+                $"Cut 28a bolt-on '{def.Id}' expected single-surface ArrayMesh");
+            boltOnMeshesChecked++;
+        }
+        Check(boltOnMeshesChecked == 7, $"Cut 28a expected 7 bolt-on meshes, got {boltOnMeshesChecked}");
+
+        // 3. Drop-Pod Role Resolution Check
+        Check(MathF.Abs(ArenaRenderer.ResolvePodRoleIndex(OrbitalPodKind.Contender, 0, 0, 0, false, CosmeticLoadout.Default) - 0f) < 1e-4f,
+            "Cut 28a expected stock local pod role == 0");
+        Check(MathF.Abs(ArenaRenderer.ResolvePodRoleIndex(OrbitalPodKind.Contender, 1, 0, 0, false, CosmeticLoadout.Default) - 1f) < 1e-4f,
+            "Cut 28a expected stock rival pod role == 1");
+        Check(MathF.Abs(ArenaRenderer.ResolvePodRoleIndex(OrbitalPodKind.Contender, 0, 0, 0, false, probeCosmetics) - 30f) < 1e-4f,
+            "Cut 28a expected pod.imperial_gold role == 30");
+        var matchPodCosmetics = probeCosmetics with { PodAccentId = CosmeticCatalog.PodMatchLiveryId };
+        Check(MathF.Abs(ArenaRenderer.ResolvePodRoleIndex(OrbitalPodKind.Contender, 0, 0, 0, false, matchPodCosmetics) - 21f) < 1e-4f,
+            "Cut 28a expected pod.match_livery + valere_brass role == 21");
+
+        // 4. Live Sion SwapChassis / SalvageDrop / Cosmetics Check + Live Sion Screenshot
+        string? shotDir = System.Environment.GetEnvironmentVariable("RTD_SMOKE_CUT28A_SHOT_DIR");
+        if (!string.IsNullOrWhiteSpace(shotDir))
+        {
+            System.IO.Directory.CreateDirectory(shotDir);
+        }
+
+        CosmeticLoadout prevSavedCosmetics = _main.GameSettings.Cosmetics;
+        bool prevProc = _main.IsProcessing();
+        bool prevHud = _main.Hud.Visible;
+        bool prevArena = _main.Arena.Visible;
+        Vector3 prevCamPos = _main.Camera.GlobalPosition;
+        Basis prevCamBasis = _main.Camera.GlobalBasis;
+        float prevCamFov = _main.Camera.Fov;
+
+        _main.SetPhysicsProcess(false);
+        try
+        {
+            _main.Reset(seed: 2801, mapKind: ArenaMapKind.Sion, skipInitialDrop: true, squadSize: 1);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+            var localSession = _main.Session as LocalArenaSession;
+            Check(localSession is not null, "Cut 28a expected LocalArenaSession on Sion");
+            if (localSession is not null)
+            {
+                localSession.ApplyAuthoritativeWeather(WeatherPresets.ClearAlpine);
+                _main.Atmosphere.SnapWeather(WeatherPresets.ClearAlpine);
+                _main.Arena.SetAtmosphereLighting(_main.Atmosphere.NightFactor, _main.Atmosphere.CurrentVisualWeather);
+
+                // Equip full cosmetics via GameSettings (persist: false) -> propagates to LocalArenaSession
+                _main.GameSettings.SetCosmetics(probeCosmetics, persist: false);
+                _main.Arena.Sync(_main.Session, 1.0f, 1f / 60f, 1f);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+                ContenderState player = localSession.LocalContender;
+                Check(Equals(player.Cosmetics, probeCosmetics), "Cut 28a GameSettings.SetCosmetics did not propagate to LocalContender");
+                VehicleVisualInstance? playerVisBefore = _main.Arena.GetContenderVisual(player.Id);
+                Check(playerVisBefore is not null && MathF.Abs(playerVisBefore.RoleIndex - 21f) < 1e-4f && playerVisBefore.AttachedBoltOnCount == 3,
+                    $"Cut 28a live player visual expected role=21 & 3 bolt-ons before swap, got role={playerVisBefore?.RoleIndex} boltOns={playerVisBefore?.AttachedBoltOnCount}");
+
+                // Live chassis swap to Paladin -> cosmetics survive, discarded wreck reverts to SalvageDrop (role=5, 0 bolt-ons)
+                string preSwapChassisId = player.Grid.Spec.Id;
+                ChassisSpec swapTarget = string.Equals(preSwapChassisId, Catalog.Paladin.Id, StringComparison.Ordinal)
+                    ? Catalog.Breaker
+                    : Catalog.Paladin;
+                int dropsBefore = localSession.ViewState.GroundDrops.Count;
+                GroundDrop swapDrop = localSession.ViewState.SpawnChassisDrop(player.X + 0.5f, player.Z + 0.5f, swapTarget, isContested: false);
+                bool swapped = localSession.ViewState.TryInteractDropById(player.Id, swapDrop.Id);
+                Check(swapped && player.Grid.Spec.Id == swapTarget.Id,
+                    $"Cut 28a expected live chassis swap to '{swapTarget.Id}', got swapped={swapped} chassis={player.Grid.Spec.Id}");
+                Check(Equals(player.Cosmetics, probeCosmetics), "Cut 28a SwapChassis did not preserve player.Cosmetics");
+
+                // Keep Sion's guaranteed open spawn ground (building-free) and pick an unobstructed front-3/4 camera angle
+                float px = player.X;
+                float pz = player.Z;
+                float py = localSession.ViewState.Terrain.SampleHeight(px, pz) + MatchRules.GetRideHeight(player.Grid.Spec) + 0.05f;
+                player.Y = py;
+                player.Yaw = 0.52f;
+                var qPlayer = System.Numerics.Quaternion.CreateFromAxisAngle(System.Numerics.Vector3.UnitY, player.Yaw);
+                player.CurrRotX = qPlayer.X;
+                player.CurrRotY = qPlayer.Y;
+                player.CurrRotZ = qPlayer.Z;
+                player.CurrRotW = qPlayer.W;
+                player.SnapPreviousPose();
+
+                _main.Arena.Sync(_main.Session, 1.1f, 1f / 60f, 1f);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+                VehicleVisualInstance? playerVisAfter = _main.Arena.GetContenderVisual(player.Id);
+                Check(playerVisAfter is not null &&
+                      playerVisAfter.ChassisId == swapTarget.Id &&
+                      MathF.Abs(playerVisAfter.RoleIndex - 21f) < 1e-4f &&
+                      playerVisAfter.AttachedBoltOnCount == 3,
+                    $"Cut 28a live player visual after SwapChassis expected '{swapTarget.Id}' role=21 & 3 bolt-ons, got '{playerVisAfter?.ChassisId}' role={playerVisAfter?.RoleIndex} boltOns={playerVisAfter?.AttachedBoltOnCount}");
+
+                // Verify discarded salvaged wreck visual is plain SalvageDrop (role=5, 0 bolt-ons)
+                GroundDrop? wreckDrop = null;
+                for (int d = dropsBefore; d < localSession.ViewState.GroundDrops.Count; d++)
+                {
+                    GroundDrop cand = localSession.ViewState.GroundDrops[d];
+                    if (!cand.PickedUp && cand.IsSalvagedWreck && cand.Chassis is { } ch && ch.Id == preSwapChassisId)
+                    {
+                        wreckDrop = cand;
+                        break;
+                    }
+                }
+                Check(wreckDrop is not null, "Cut 28a expected salvaged wreck GroundDrop after SwapChassis");
+                if (wreckDrop is not null)
+                {
+                    bool hasWreckVis = _main.Arena.TryGetChassisDropVisual(wreckDrop.Id, out VehicleVisualInstance? wreckVis, out _);
+                    Check(hasWreckVis && wreckVis is not null && MathF.Abs(wreckVis.RoleIndex - 5f) < 1e-4f && wreckVis.AttachedBoltOnCount == 0,
+                        $"Cut 28a salvaged wreck visual expected role=5 & 0 bolt-ons, got has={hasWreckVis} role={wreckVis?.RoleIndex} boltOns={wreckVis?.AttachedBoltOnCount}");
+                }
+
+                // Capture Screenshot #2: Live Sion player mech with custom livery + visible dorsal/shoulder bolt-ons
+                if (!isHeadless && !string.IsNullOrWhiteSpace(shotDir))
+                {
+                    _main.SetProcess(false);
+                    _main.Hud.Visible = false;
+                    Vector3 mechCenter = new(px, py + player.Grid.Spec.HalfHeight * 0.20f, pz);
+                    Vector3 lookTarget = mechCenter + new Vector3(0f, 1.3f, 0f);
+                    // Choose a clear unobstructed camera azimuth around the open spawn
+                    Vector3 bestCamPos = lookTarget + new Vector3(13.5f, 6.2f, 14.5f);
+                    for (int a = 0; a < 8; a++)
+                    {
+                        float az = player.Yaw + 0.55f + a * (MathF.Tau / 8f);
+                        Vector3 candOffset = new(MathF.Sin(az) * 19.5f, 6.4f, MathF.Cos(az) * 19.5f);
+                        var ray = localSession.CastStaticWorldRayClosest(
+                            new System.Numerics.Vector3(lookTarget.X, lookTarget.Y, lookTarget.Z),
+                            new System.Numerics.Vector3(candOffset.X, candOffset.Y, candOffset.Z));
+                        if (!ray.Hit)
+                        {
+                            bestCamPos = lookTarget + candOffset;
+                            // Turn mech slightly toward the unobstructed camera for heroic 3/4 view
+                            player.Yaw = az - 0.55f;
+                            var qFace = System.Numerics.Quaternion.CreateFromAxisAngle(System.Numerics.Vector3.UnitY, player.Yaw);
+                            player.CurrRotX = qFace.X;
+                            player.CurrRotY = qFace.Y;
+                            player.CurrRotZ = qFace.Z;
+                            player.CurrRotW = qFace.W;
+                            player.SnapPreviousPose();
+                            break;
+                        }
+                    }
+                    Vector3 camPos = bestCamPos;
+                    _main.Camera.Fov = 46f;
+                    _main.Camera.GlobalPosition = camPos;
+                    _main.Camera.LookAt(lookTarget, Vector3.Up);
+                    _main.Terrain.UpdateTileLod(camPos);
+                    _main.Terrain.Sync(localSession.ViewState.Terrain, localSession.ViewState.SionMap);
+                    _main.WorldCity.Sync(localSession.ViewState, camPos);
+                    _main.Streets.Sync(localSession.ViewState, _main.Terrain, camPos);
+                    _main.Props.Sync(localSession.ViewState, camPos);
+
+                    for (int f = 0; f < 6; f++)
+                    {
+                        _main.Arena.Sync(_main.Session, 1.2f + f * (1f / 60f), 1f / 60f, 1f);
+                        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                    }
+
+                    var liveImg = GetViewport().GetTexture()?.GetImage();
+                    if (liveImg is not null)
+                    {
+                        string livePath = System.IO.Path.Combine(shotDir, "cosmetics_live_sion.png");
+                        var err = liveImg.SavePng(livePath);
+                        GD.Print($"SMOKE INFO: Saved Cut 28a live Sion cosmetics screenshot {livePath} ({liveImg.GetWidth()}x{liveImg.GetHeight()}, err={err})");
+                    }
+                }
+            }
+
+            // 5. MainMenu CUSTOMIZE RIG Drawer + Mutual Exclusivity + 3D Turntable + Hangar Screenshot
+            _main.SetProcess(false);
+            _main.Arena.Visible = false;
+            _main.Hud.Visible = false;
+            _main.Hud.SetMatchHudActive(false);
+
+            var hangarCosmetics = new CosmeticLoadout
+            {
+                LiveryId = "livery.obsidian_crimson",
+                DorsalBoltOnId = "bolton.imperial_halo",
+                ShoulderBoltOnId = "bolton.pauldron_vanes",
+                PodAccentId = "pod.imperial_gold"
+            };
+            _main.GameSettings.SetCosmetics(hangarCosmetics, persist: false);
+            _main.MainMenuOverlay.SetCosmetics(hangarCosmetics);
+            _main.MainMenuOverlay.SetOverlayKind(MainMenu.OverlayKind.MainMenu);
+
+            // Verify mutual exclusivity between mm_host_panel and mm_customize_panel
+            _main.MainMenuOverlay.SetHostPanelOpen(true);
+            Check(_main.MainMenuOverlay.IsHostPanelOpen && !_main.MainMenuOverlay.IsCustomizePanelOpen,
+                "Cut 28a expected SetHostPanelOpen(true) to close customize panel");
+            _main.MainMenuOverlay.SetCustomizePanelOpen(true);
+            Check(_main.MainMenuOverlay.IsCustomizePanelOpen && !_main.MainMenuOverlay.IsHostPanelOpen,
+                "Cut 28a expected SetCustomizePanelOpen(true) to close host panel");
+
+            // Exercise chassis & loadout switching in preview rig
+            _main.MainMenuOverlay.SetPreviewChassis(Catalog.Breaker.Id);
+            _main.CosmeticPreview.UpdatePreview(_main.Camera, 1f / 60f, _main.MainMenuOverlay.PreviewChassisId, hangarCosmetics);
+            Check(_main.CosmeticPreview.ActiveChassisId == Catalog.Breaker.Id && _main.CosmeticPreview.PartPool.TotalSubmittedInstances > 0,
+                $"Cut 28a preview rig failed to switch to breaker (active={_main.CosmeticPreview.ActiveChassisId}, submitted={_main.CosmeticPreview.PartPool.TotalSubmittedInstances})");
+
+            _main.MainMenuOverlay.SetPreviewChassis(Catalog.Paladin.Id);
+            _main.CosmeticPreview.SetTurntableYaw(0.55f);
+
+            // Position camera cleanly over Sion backdrop for crisp MainMenu hangar framing
+            if (localSession is not null)
+            {
+                Vector3 menuCamPos = new(320f, localSession.ViewState.Terrain.SampleHeight(320f, 260f) + 125f, 260f);
+                _main.Camera.Fov = 58f;
+                _main.Camera.GlobalPosition = menuCamPos;
+                _main.Camera.LookAt(new Vector3(0f, localSession.ViewState.Terrain.SampleHeight(0f, 0f) + 45f, 0f), Vector3.Up);
+                _main.Terrain.UpdateTileLod(menuCamPos);
+                _main.Terrain.Sync(localSession.ViewState.Terrain, localSession.ViewState.SionMap);
+                _main.WorldCity.Sync(localSession.ViewState, menuCamPos);
+                _main.Streets.Sync(localSession.ViewState, _main.Terrain, menuCamPos);
+                _main.Props.Sync(localSession.ViewState, menuCamPos);
+            }
+
+            for (int f = 0; f < 6; f++)
+            {
+                _main.CosmeticPreview.UpdatePreview(_main.Camera, 1f / 60f, _main.MainMenuOverlay.PreviewChassisId, hangarCosmetics);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+
+            Check(_main.ThingUi.LastFrameDiagnosticsCount == 0,
+                $"Cut 28a MainMenu CUSTOMIZE RIG expected 0 ThingUi diagnostics, got {_main.ThingUi.LastFrameDiagnosticsCount}");
+            Check(_main.CosmeticPreview.Visible && _main.CosmeticPreview.PartPool.TotalSubmittedInstances > 0,
+                $"Cut 28a CosmeticPreviewRig expected visible & submitted > 0, got visible={_main.CosmeticPreview.Visible} submitted={_main.CosmeticPreview.PartPool.TotalSubmittedInstances}");
+
+            // Capture Screenshot #1: MainMenu CUSTOMIZE RIG drawer + rotating 3D mech turntable + drop pod
+            if (!isHeadless && !string.IsNullOrWhiteSpace(shotDir))
+            {
+                var hangarImg = GetViewport().GetTexture()?.GetImage();
+                if (hangarImg is not null)
+                {
+                    string hangarPath = System.IO.Path.Combine(shotDir, "cosmetics_hangar_preview.png");
+                    var err = hangarImg.SavePng(hangarPath);
+                    GD.Print($"SMOKE INFO: Saved Cut 28a hangar preview screenshot {hangarPath} ({hangarImg.GetWidth()}x{hangarImg.GetHeight()}, submitted={_main.CosmeticPreview.PartPool.TotalSubmittedInstances}, err={err})");
+                }
+            }
+
+            // Close drawer and verify preview rig deactivates to 0 submitted instances
+            _main.MainMenuOverlay.SetCustomizePanelOpen(false);
+            _main.CosmeticPreview.Deactivate();
+            Check(!_main.CosmeticPreview.Visible && _main.CosmeticPreview.PartPool.TotalSubmittedInstances == 0,
+                $"Cut 28a expected CosmeticPreviewRig to clear on close, got visible={_main.CosmeticPreview.Visible} submitted={_main.CosmeticPreview.PartPool.TotalSubmittedInstances}");
+
+            GD.Print($"SMOKE INFO: Cut 28a cosmetics verified (chassis={checkedChassisCount}, customLutRows={customRowsChecked}, boltOnMeshes={boltOnMeshesChecked}, minWeaponDist={globalMinWeaponDist:F3}m, thingDiag={_main.ThingUi.LastFrameDiagnosticsCount})");
+        }
+        finally
+        {
+            _main.CosmeticPreview.Deactivate();
+            _main.MainMenuOverlay.SetCustomizePanelOpen(false);
+            _main.MainMenuOverlay.SetOverlayKind(MainMenu.OverlayKind.Hidden);
+            _main.GameSettings.SetCosmetics(prevSavedCosmetics, persist: false);
+            _main.Camera.Fov = prevCamFov;
+            _main.Camera.GlobalPosition = prevCamPos;
+            _main.Camera.GlobalBasis = prevCamBasis;
+            _main.Arena.Visible = prevArena;
+            _main.Hud.Visible = prevHud;
+            _main.Hud.SetMatchHudActive(prevHud);
+            _main.SetProcess(prevProc);
             _main.SetPhysicsProcess(true);
         }
     }
