@@ -18,8 +18,8 @@ namespace RustToDust.Net
         public const ushort ProtocolVersion = 6;
         public const long IdleTimeoutMs = 5000;
         public const int DroneNearLiveCount = 36;
-        public const int DroneFarChunkCount = 4;
-        public const int DroneFarMaxChunkSize = 51;
+        public const int DroneFarMinChunkCount = 4;
+        public const int DroneFarMaxChunkSize = 57; // 14 + 57 * 14 = 812 B <= 1058 B MTU; at 240 drones -> 4 chunks x 51 (728 B), at 320 drones -> 5 chunks x 57 (812 B)
 
         private sealed class ConnectedPeer
         {
@@ -1679,10 +1679,12 @@ namespace RustToDust.Net
                             // Delivered via 576m local geometry bubble sync below so distant floodlight scars stay synced
                             // for _predWorld without leaking remote combat telemetry.
                             break;
-                        case DroneDestroyedEvent:
+                        case DroneDestroyedEvent dde:
                             // Global skyward broadcast event (NOT PVS-filtered!) so all peers see distant drone shoot-downs
-                            // and incandescent orbital replacement plunges.
-                            filtered.Add(ev);
+                            // and incandescent orbital replacement plunges. Stamp current _droneSnapshotSeq so remote clients
+                            // reject any stale/out-of-order DroneSwarmState packets with seq <= ServerDroneSeq.
+                            dde.ServerDroneSeq = _droneSnapshotSeq;
+                            filtered.Add(dde);
                             break;
                         case OverheatAlertEvent oh:
                             if (oh.ContenderId == obsId)
@@ -2086,16 +2088,18 @@ namespace RustToDust.Net
 
             if (farCount == 0) return;
 
-            byte chunkIdx = peer.DroneFarChunkCursor;
-            peer.DroneFarChunkCursor = (byte)((chunkIdx + 1) % DroneFarChunkCount);
+            int chunkCount = ComputeDroneFarChunkCount(farCount);
+            int chunkSize = ComputeDroneFarChunkSize(farCount, chunkCount);
+            byte chunkIdx = (byte)(peer.DroneFarChunkCursor % chunkCount);
+            peer.DroneFarChunkCursor = (byte)((chunkIdx + 1) % chunkCount);
 
-            int start = chunkIdx * DroneFarMaxChunkSize;
+            int start = chunkIdx * chunkSize;
             if (start >= farCount)
             {
                 start = 0;
                 chunkIdx = 0;
             }
-            int chunkLen = Math.Min(DroneFarMaxChunkSize, farCount - start);
+            int chunkLen = Math.Min(chunkSize, farCount - start);
             if (chunkLen <= 0) return;
 
             byte aggroByte = _session.State.Spectators.GetContenderClearanceAggroByte(local.Id);
@@ -2108,6 +2112,16 @@ namespace RustToDust.Net
                 farIds.AsSpan(start, chunkLen));
             SendLatestToPeer(peer, payload);
         }
+
+        public static int ComputeDroneFarChunkCount(int farCount) =>
+            farCount <= 0
+                ? 0
+                : Math.Max(DroneFarMinChunkCount, (farCount + DroneFarMaxChunkSize - 1) / DroneFarMaxChunkSize);
+
+        public static int ComputeDroneFarChunkSize(int farCount, int chunkCount) =>
+            farCount <= 0 || chunkCount <= 0
+                ? 0
+                : (farCount + chunkCount - 1) / chunkCount;
 
         private void SendCoreAndOrbit(ConnectedPeer peer, ContenderState local)
         {

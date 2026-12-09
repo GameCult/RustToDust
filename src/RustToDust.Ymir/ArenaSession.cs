@@ -7399,7 +7399,6 @@ namespace RustToDust.Ymir
                         out bool crossedThreshold);
 
                     if (crossedThreshold ||
-                        killer.DroneSwatsThisMatch >= 3 ||
                         (State.Time - killer.LastDroneSwatBroadcastTime) >= 12.0f)
                     {
                         killer.LastDroneSwatBroadcastTime = State.Time;
@@ -7407,6 +7406,7 @@ namespace RustToDust.Ymir
                     }
                 }
 
+                // Public skyward wreck telemetry ONLY — never expose occluded shooter coordinates on global events!
                 EmitStepEvent(new DroneDestroyedEvent
                 {
                     DroneId = n.DroneId,
@@ -7417,9 +7417,7 @@ namespace RustToDust.Ymir
                     Z = n.Z,
                     ImpulseX = n.ImpulseX,
                     ImpulseY = n.ImpulseY,
-                    ImpulseZ = n.ImpulseZ,
-                    ReentryTargetX = n.ReentryTargetX,
-                    ReentryTargetZ = n.ReentryTargetZ
+                    ImpulseZ = n.ImpulseZ
                 });
             }
         }

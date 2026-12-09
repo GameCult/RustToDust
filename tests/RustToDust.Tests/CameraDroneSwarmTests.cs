@@ -512,8 +512,13 @@ namespace RustToDust.Tests
 
             // 3. Exact 14B header + 14B record wire sizes, MTU <= 728B, and 4.77 KB/s/peer bandwidth proof
             var swarm = stateWith.CameraDrones!;
+            int farCount240 = swarm.Count - ServerMatchHost.DroneNearLiveCount;
+            int chunkCount240 = ServerMatchHost.ComputeDroneFarChunkCount(farCount240);
+            int chunkSize240 = ServerMatchHost.ComputeDroneFarChunkSize(farCount240, chunkCount240);
+            Assert.Equal(4, chunkCount240);
+            Assert.Equal(51, chunkSize240);
             ushort[] nearIds = Enumerable.Range(0, ServerMatchHost.DroneNearLiveCount).Select(i => (ushort)i).ToArray();
-            ushort[] farIds = Enumerable.Range(ServerMatchHost.DroneNearLiveCount, ServerMatchHost.DroneFarMaxChunkSize).Select(i => (ushort)i).ToArray();
+            ushort[] farIds = Enumerable.Range(ServerMatchHost.DroneNearLiveCount, chunkSize240).Select(i => (ushort)i).ToArray();
 
             byte[] nearPkt = SnapshotCodec.EncodeDroneSwarmState(1, 10, pageFlags: 0, localClearanceAggroByte: 170, swarm, nearIds);
             byte[] farPkt = SnapshotCodec.EncodeDroneSwarmState(1, 11, pageFlags: 1, localClearanceAggroByte: 170, swarm, farIds);
@@ -691,6 +696,415 @@ namespace RustToDust.Tests
                 _output.WriteLine($"CameraDroneSwarm 320-drone mean CPU: {mean320Ms:F4} ms/tick (budget < 0.35 ms/tick)");
                 Assert.True(mean320Ms < 0.35, $"Expected 320-drone step < 0.35 ms/tick, got {mean320Ms:F4} ms/tick.");
             }
+        }
+
+        [Fact]
+        public void SoulProbe1_DroneDestroyedEvent_NeverLeaksOccludedShooterCoordinates()
+        {
+            // Structural wire-schema check: ReentryTargetX/Z must NOT exist on global DroneDestroyedEvent
+            Assert.Null(typeof(DroneDestroyedEvent).GetProperty("ReentryTargetX"));
+            Assert.Null(typeof(DroneDestroyedEvent).GetProperty("ReentryTargetZ"));
+
+            using var host = new ServerMatchHost(IPAddress.Loopback, port: 0, seed: 42, mapKind: ArenaMapKind.Desert, autoRestartSec: 0);
+            using var clientA = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "OccludedShooter");
+            using var clientB = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "DistantPeer");
+
+            long simMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            for (int t = 0; t < 80 && (!clientA.IsJoined || !clientB.IsJoined); t++)
+            {
+                simMs += 16;
+                host.StepOnce(simMs);
+                clientA.PumpNetwork(simMs);
+                clientB.PumpNetwork(simMs);
+                clientA.BeginRenderFrame(1.0 / 60.0, 1.0f);
+                clientB.BeginRenderFrame(1.0 / 60.0, 1.0f);
+            }
+            Assert.True(clientA.IsJoined && clientB.IsJoined);
+
+            int slotA = clientA.LocalContenderId;
+            int slotB = clientB.LocalContenderId;
+            var shooter = host.Session.State.Contenders[slotA];
+            var distant = host.Session.State.Contenders[slotB];
+            var idleInput = new PlayerInput(0f, 0f, 0f, 0f, Fire: false, InteractPickup: false, Brake: true);
+            for (int t = 0; t < 1200 && (!shooter.IsGroundedActive || !distant.IsGroundedActive); t++)
+            {
+                simMs += 16;
+                if (t % 12 == 0)
+                {
+                    clientA.SubmitLocalInput(idleInput, isPhysicsTick: true);
+                    clientB.SubmitLocalInput(idleInput, isPhysicsTick: true);
+                }
+                host.StepOnce(simMs);
+                if (t % 4 == 0)
+                {
+                    clientA.PumpNetwork(simMs);
+                    clientB.PumpNetwork(simMs);
+                    clientA.BeginRenderFrame(1.0 / 60.0, 1.0f);
+                    clientB.BeginRenderFrame(1.0 / 60.0, 1.0f);
+                }
+            }
+            Assert.True(shooter.IsGroundedActive && distant.IsGroundedActive);
+
+            // Shooter sits at (-180, -140), drone hovers offset in sky at (-120, y+22, -95), DistantPeer far away at (+440, +380)
+            host.Session.SetContenderPose(slotA, -180f, -140f, yaw: 0f);
+            host.Session.SetContenderPose(slotB, 440f, 380f, yaw: MathF.PI);
+            float shooterAtKillX = shooter.X;
+            float shooterAtKillZ = shooter.Z;
+            ushort droneId = 19;
+            Vector3 skyDronePos = new(-120f, host.Session.State.Terrain.SampleHeight(-120f, -95f) + 22f, -95f);
+            host.Session.State.CameraDrones!.SetDronePoseForTest(droneId, skyDronePos, Vector3.Zero);
+
+            var evB = new List<ISimEvent>();
+            clientB.DrainSimEvents(evB);
+            evB.Clear();
+
+            ((IOrdnanceTargetSink)host.Session).ApplyAirborneTargetImpact(
+                TargetStableIds.ForCameraDrone(droneId),
+                skyDronePos,
+                Vector3.UnitY,
+                damage: 50f,
+                shooterContender: shooter,
+                isSpectatorShooter: false,
+                shooterEntityId: slotA);
+
+            DroneDestroyedEvent? receivedB = null;
+            for (int t = 0; t < 16 && receivedB is null; t++)
+            {
+                simMs += 16;
+                host.StepOnce(simMs);
+                clientB.PumpNetwork(simMs);
+                clientB.BeginRenderFrame(1.0 / 60.0, 1.0f);
+                clientB.DrainSimEvents(evB);
+                receivedB = evB.OfType<DroneDestroyedEvent>().FirstOrDefault(e => e.DroneId == droneId);
+            }
+
+            Assert.NotNull(receivedB);
+            Assert.Equal(skyDronePos.X, receivedB!.X, precision: 2);
+            Assert.Equal(skyDronePos.Y, receivedB.Y, precision: 2);
+            Assert.Equal(skyDronePos.Z, receivedB.Z, precision: 2);
+            // Event coords are strictly the sky drone wreck coords, NOT shooter's (-180, -140)
+            Assert.True(MathF.Abs(receivedB.X - shooterAtKillX) > 40f);
+            Assert.True(MathF.Abs(receivedB.Z - shooterAtKillZ) > 30f);
+            // Server internally still schedules reentry homing toward shooter's sector
+            Assert.Equal(shooterAtKillX, host.Session.State.CameraDrones.AnchorX[droneId], precision: 2);
+            Assert.Equal(shooterAtKillZ, host.Session.State.CameraDrones.AnchorZ[droneId], precision: 2);
+        }
+
+        [Fact]
+        public void SoulProbe2_OutOfOrderAndDuplicateDroneSwarmState_NeverResurrectsDestroyedDrone()
+        {
+            using var host = new ServerMatchHost(IPAddress.Loopback, port: 0, seed: 61, mapKind: ArenaMapKind.Desert, autoRestartSec: 0);
+            using var client = new RemoteArenaSession(new IPEndPoint(IPAddress.Loopback, host.BoundPort), "ReorderClient");
+
+            long simMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            for (int t = 0; t < 80 && !client.IsJoined; t++)
+            {
+                simMs += 16;
+                host.StepOnce(simMs);
+                client.PumpNetwork(simMs);
+                client.BeginRenderFrame(1.0 / 60.0, 1.0f);
+            }
+            Assert.True(client.IsJoined);
+
+            int slot = client.LocalContenderId;
+            var local = host.Session.State.Contenders[slot];
+            ushort droneId = 12;
+            Vector3 dronePos = new(local.X, 40f, local.Z + 25f);
+            host.Session.State.CameraDrones!.SetDronePoseForTest(droneId, dronePos, Vector3.Zero, CameraDroneLifecycle.Tracking);
+
+            // Let 1 NearLive DroneSwarmState arrive normally, then capture the NEXT pre-destroy NearLive packet and hold it back
+            // to simulate an out-of-order delayed UDP datagram!
+            byte[]? deliveredPreDestroy = null;
+            byte[]? delayedOutOfOrder = null;
+            int dronePktsSeen = 0;
+            client.DebugInboundLatestDropFilter = payload =>
+            {
+                if (payload.Length > 0 && (LatestPacketKind)payload[0] == LatestPacketKind.DroneSwarmState &&
+                    SnapshotCodec.TryDecodeDroneSwarmState(payload, out var dec) &&
+                    dec.Drones.Any(d => d.DroneId == droneId && d.Lifecycle == CameraDroneLifecycle.Tracking))
+                {
+                    dronePktsSeen++;
+                    if (dronePktsSeen == 1)
+                    {
+                        deliveredPreDestroy = payload;
+                        return false; // allow first packet through
+                    }
+                    if (dronePktsSeen == 2)
+                    {
+                        delayedOutOfOrder = payload;
+                        return true; // hold back out-of-order packet until AFTER DroneDestroyedEvent!
+                    }
+                }
+                return false;
+            };
+
+            for (int t = 0; t < 36 && delayedOutOfOrder is null; t++)
+            {
+                host.Session.State.CameraDrones.SetDronePoseForTest(droneId, dronePos, Vector3.Zero, CameraDroneLifecycle.Tracking);
+                simMs += 16;
+                host.StepOnce(simMs);
+                client.PumpNetwork(simMs);
+                client.BeginRenderFrame(1.0 / 60.0, 1.0f);
+            }
+            Assert.NotNull(deliveredPreDestroy);
+            Assert.NotNull(delayedOutOfOrder);
+
+            // Now destroy droneId on server while pausing further DroneSwarmState delivery
+            client.DebugInboundLatestDropFilter = payload =>
+                payload.Length > 0 && (LatestPacketKind)payload[0] == LatestPacketKind.DroneSwarmState;
+
+            var evs = new List<ISimEvent>();
+            client.DrainSimEvents(evs);
+            evs.Clear();
+
+            ((IOrdnanceTargetSink)host.Session).ApplyAirborneTargetImpact(
+                TargetStableIds.ForCameraDrone(droneId),
+                dronePos,
+                Vector3.UnitY,
+                damage: 50f,
+                shooterContender: local,
+                isSpectatorShooter: false,
+                shooterEntityId: slot);
+
+            DroneDestroyedEvent? dde = null;
+            for (int t = 0; t < 12 && dde is null; t++)
+            {
+                simMs += 16;
+                host.StepOnce(simMs);
+                client.PumpNetwork(simMs);
+                client.BeginRenderFrame(1.0 / 60.0, 1.0f);
+                client.DrainSimEvents(evs);
+                dde = evs.OfType<DroneDestroyedEvent>().FirstOrDefault(e => e.DroneId == droneId);
+            }
+            Assert.NotNull(dde);
+            Assert.True(dde!.ServerDroneSeq >= 2u, $"Expected ServerDroneSeq stamped on DroneDestroyedEvent, got {dde.ServerDroneSeq}.");
+
+            var sampleBuf = new CameraDroneRenderSample[CameraDroneSwarm.MaxCapacity];
+            bool IsDroneVisible()
+            {
+                int n = client.SampleInterpolatedCameraDrones(1f, sampleBuf);
+                for (int i = 0; i < n; i++)
+                {
+                    if (sampleBuf[i].DroneId == droneId) return true;
+                }
+                return false;
+            }
+
+            Assert.False(IsDroneVisible(), "DroneDestroyedEvent must immediately suppress the victim drone.");
+
+            // 1. Inject delayed out-of-order Tracking packet (seq == ServerDroneSeq > _lastDroneSwarmSeq!)
+            client.DebugInjectInboundLatestPayload(delayedOutOfOrder!);
+            Assert.False(IsDroneVisible(), "Out-of-order pre-destroy Tracking packet (seq <= ServerDroneSeq) MUST NOT ghost-resurrect destroyed drone!");
+
+            // 2. Inject duplicate of the already-processed packet (seq == _lastDroneSwarmSeq)
+            client.DebugInjectInboundLatestPayload(delayedOutOfOrder!);
+            Assert.False(IsDroneVisible(), "Duplicate SnapshotSeq packet MUST NOT ghost-resurrect destroyed drone!");
+
+            // 3. Inject older stale packet (seq < _lastDroneSwarmSeq)
+            client.DebugInjectInboundLatestPayload(deliveredPreDestroy!);
+            Assert.False(IsDroneVisible(), "Older stale SnapshotSeq packet MUST NOT ghost-resurrect destroyed drone!");
+
+            // 4. Resume live DroneSwarmState and step past DestroyedPause -> fresh Reentry (seq > ServerDroneSeq) cleanly un-suppresses!
+            client.DebugInboundLatestDropFilter = null;
+            bool reenteredVisible = false;
+            for (int t = 0; t < 50 && !reenteredVisible; t++)
+            {
+                simMs += 16;
+                host.StepOnce(simMs);
+                client.PumpNetwork(simMs);
+                client.BeginRenderFrame(1.0 / 60.0, 1.0f);
+                int n = client.SampleInterpolatedCameraDrones(1f, sampleBuf);
+                for (int i = 0; i < n; i++)
+                {
+                    if (sampleBuf[i].DroneId == droneId && sampleBuf[i].Lifecycle == CameraDroneLifecycle.Reentry)
+                    {
+                        reenteredVisible = true;
+                        break;
+                    }
+                }
+            }
+            Assert.True(reenteredVisible, "Post-destroy Reentry packet (seq > ServerDroneSeq) must un-suppress the replacement drone.");
+        }
+
+        [Fact]
+        public void SoulProbe3_RapidDroneKills_Respect12SecondBroadcastCooldown()
+        {
+            using var session = new ArenaSession(seed: 73, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true, enableCameraDrones: true);
+            var shooter = session.State.Contenders[0];
+            var sink = (IOrdnanceTargetSink)session;
+            var drones = session.State.CameraDrones!;
+
+            int CountSwatBroadcasts() => session.State.Broadcast.Lines.Count(l => l.Kind == BroadcastKind.CameraDroneSwat);
+            Assert.Equal(0, CountSwatBroadcasts());
+
+            // 5 rapid drone kills in < 0.5 s (5 ticks):
+            // #1 emits initial callout (aggro=8), #2 throttled (aggro=16), #3 emits threshold crossing (aggro=24 >= 20),
+            // #4 & #5 MUST be throttled by the 12 s cooldown!
+            for (int k = 0; k < 5; k++)
+            {
+                ushort id = (ushort)(10 + k);
+                Vector3 pos = new(drones.PosX[id], drones.PosY[id], drones.PosZ[id]);
+                sink.ApplyAirborneTargetImpact(TargetStableIds.ForCameraDrone(id), pos, Vector3.UnitY, 50f, shooter, isSpectatorShooter: false, shooterEntityId: 0);
+                session.Step();
+            }
+
+            Assert.Equal(5, shooter.DroneSwatsThisMatch);
+            int afterBurst = CountSwatBroadcasts();
+            Assert.True(afterBurst <= 2, $"Expected <= 2 CameraDroneSwat lines during 5-kill burst (<0.5s), got {afterBurst}.");
+            Assert.Equal(2, afterBurst);
+
+            // Advance 12.5 seconds (750 ticks) so 12 s cooldown genuinely expires, then kill a 6th drone -> emits line #3
+            session.State.Time += 12.5f;
+            ushort id6 = 20;
+            Vector3 pos6 = new(drones.PosX[id6], drones.PosY[id6], drones.PosZ[id6]);
+            sink.ApplyAirborneTargetImpact(TargetStableIds.ForCameraDrone(id6), pos6, Vector3.UnitY, 50f, shooter, isSpectatorShooter: false, shooterEntityId: 0);
+            Assert.Equal(3, CountSwatBroadcasts());
+        }
+
+        [Fact]
+        public void SoulProbe4_MaxCapacity320FarPagination_CoversAll320DronesInsideMtu()
+        {
+            var state = new MatchState(seed: 42, ArenaMapKind.Desert, skipInitialDrop: true, enableCameraDrones: true, cameraDroneCount: CameraDroneSwarm.MaxCapacity);
+            var swarm = state.CameraDrones!;
+            Assert.Equal(320, swarm.Count);
+
+            int nearCount = ServerMatchHost.DroneNearLiveCount;
+            int farCount = swarm.Count - nearCount; // 284
+            int chunkCount = ServerMatchHost.ComputeDroneFarChunkCount(farCount);
+            int chunkSize = ServerMatchHost.ComputeDroneFarChunkSize(farCount, chunkCount);
+            Assert.Equal(5, chunkCount);
+            Assert.Equal(57, chunkSize);
+
+            var coveredIds = new HashSet<ushort>();
+            ushort[] nearIds = Enumerable.Range(0, nearCount).Select(i => (ushort)i).ToArray();
+            byte[] nearPkt = SnapshotCodec.EncodeDroneSwarmState(1, 1, pageFlags: 0, localClearanceAggroByte: 0, swarm, nearIds);
+            Assert.True(nearPkt.Length <= SnapshotCodec.MaxLatestPayloadBytes);
+            Assert.True(SnapshotCodec.TryDecodeDroneSwarmState(nearPkt, out var decNear));
+            foreach (var r in decNear.Drones) coveredIds.Add(r.DroneId);
+
+            ushort[] farIds = Enumerable.Range(nearCount, farCount).Select(i => (ushort)i).ToArray();
+            for (int c = 0; c < chunkCount; c++)
+            {
+                int start = c * chunkSize;
+                int len = Math.Min(chunkSize, farCount - start);
+                byte[] farPkt = SnapshotCodec.EncodeDroneSwarmState(1, (uint)(2 + c), pageFlags: (byte)(1 + c), localClearanceAggroByte: 0, swarm, farIds.AsSpan(start, len));
+                Assert.True(farPkt.Length <= 812 && farPkt.Length <= SnapshotCodec.MaxLatestPayloadBytes,
+                    $"Far chunk {c} exceeded 812B/MTU cap ({farPkt.Length}B).");
+                Assert.True(SnapshotCodec.TryDecodeDroneSwarmState(farPkt, out var decFar));
+                Assert.Equal((byte)(1 + c), decFar.PageFlags);
+                Assert.Equal((ushort)320, decFar.TotalActiveCount);
+                foreach (var r in decFar.Drones) coveredIds.Add(r.DroneId);
+            }
+
+            Assert.Equal(320, coveredIds.Count);
+            for (ushort id = 0; id < 320; id++)
+            {
+                Assert.Contains(id, coveredIds);
+            }
+        }
+
+        [Fact]
+        public void SoulProbe4D_DynamicProjectileDirectHit_DoesNotDoubleSplashSurvivingDrone_AndTagsAirburst()
+        {
+            using var session = new ArenaSession(seed: 109, mapKind: ArenaMapKind.Desert, slot0Human: true, skipInitialDrop: true, enableCameraDrones: true);
+            var shooter = session.State.Contenders[0];
+            session.SetContenderPose(0, 0f, 0f, yaw: 0f);
+
+            var drones = session.State.CameraDrones!;
+            ushort directId = 20;
+            ushort neighborId = 21;
+            Vector3 directPos = new(0f, shooter.Y + 14f, 24f);
+            Vector3 neighborPos = directPos + new Vector3(2.2f, 0f, 0f);
+            drones.SetDronePoseForTest(directId, directPos, Vector3.Zero);
+            drones.SetDronePoseForTest(neighborId, neighborPos, Vector3.Zero);
+
+            // Dynamic ballistic shell: DirectDamage = 12, SplashDamage = 10, SplashRadius = 6, IsAirburst = false
+            // Against 18 HP drone: direct hit MUST leave 6 HP (NOT 18 - 12 - 10 <= 0 double-splash!),
+            // while neighbor 2.2 m away DOES take splash damage, and emitted HitImpactEvent tags IsAirburst = true!
+            var shellDef = new OrdnanceNodeDef
+            {
+                Motion = OrdnanceMotion.Ballistic,
+                InitialSpeed = 240f,
+                GravityScale = 0f,
+                Range = 180f,
+                MaxLifetime = 1.5f,
+                DirectDamage = 12f,
+                SplashDamage = 10f,
+                SplashRadius = 6.0f,
+                IsAirburst = false,
+                VisualClass = WeaponVisualClass.Explosive,
+                AudioClass = OrdnanceAudioClass.CannonHeavy,
+                ColorRgba = 0xFF8833FFu,
+                TracerTtl = 0.1f,
+                Triggers = new[] { new OrdnanceTriggerRule { Kind = OrdnanceTriggerKind.Impact, Action = OrdnanceTriggerAction.Detonate } }
+            };
+            var dummyMod = new MountedModule(Catalog.Recoilless, "hp.weapon.main", Catalog.Recoilless.OptimalTemp);
+            Vector3 muzzle = new(0f, shooter.Y + 2f, 2f);
+            Vector3 dir = Vector3.Normalize(directPos - muzzle);
+
+            var evs = new List<ISimEvent>();
+            session.DrainStepEvents(evs);
+            evs.Clear();
+
+            session.Ordnance.FireWeapon(new OrdnanceFireRequest(
+                Module: dummyMod,
+                ShooterStableId: TargetStableIds.ForContender(0),
+                ShooterContender: shooter,
+                ShooterLabel: shooter.Name,
+                IsSpectatorShooter: false,
+                ShooterEntityId: 0,
+                ShooterPos: new Vector3(shooter.X, shooter.Y, shooter.Z),
+                MuzzlePos: muzzle,
+                AimDir: dir,
+                AimDist: Vector3.Distance(muzzle, directPos),
+                SpreadRad: 0f,
+                TargetEntityStableId: 0UL,
+                RootDef: shellDef,
+                WeaponKey: null));
+
+            HitImpactEvent? directImpactEv = null;
+            for (int t = 0; t < 15 && directImpactEv is null; t++)
+            {
+                // Keep drones pinned in place without resetting Hp
+                drones.PosX[directId] = directPos.X; drones.PosY[directId] = directPos.Y; drones.PosZ[directId] = directPos.Z;
+                drones.PosX[neighborId] = neighborPos.X; drones.PosY[neighborId] = neighborPos.Y; drones.PosZ[neighborId] = neighborPos.Z;
+                drones.RebuildSpatialHash();
+
+                session.Step();
+                session.DrainStepEvents(evs);
+                directImpactEv = evs.OfType<HitImpactEvent>().FirstOrDefault(h => h.TargetId == (int)TargetStableIds.ForCameraDrone(directId));
+            }
+
+            Assert.NotNull(directImpactEv);
+            Assert.True(directImpactEv!.IsAirburst, "Ballistic camera-drone impact must tag IsAirburst=true so PomDecalPool never stamps mid-air wall decals.");
+            Assert.DoesNotContain(evs.OfType<DroneDestroyedEvent>(), d => d.DroneId == directId);
+            Assert.NotEqual((byte)CameraDroneLifecycle.DestroyedPause, drones.Lifecycle[directId]);
+            Assert.Equal(6.0f, drones.Hp[directId], precision: 2);
+            Assert.True(drones.Hp[neighborId] < CameraDroneSwarm.MaxHp,
+                $"Expected neighbor drone 2.2m away to take splash damage, Hp={drones.Hp[neighborId]:F2}.");
+        }
+
+        [Fact]
+        public void SoulProbe6_StaticWorldStableIdExcludesCameraDrones_AndWidenedPass2PersistsOutsideRing()
+        {
+            // Mutation B2 guard: CameraDroneBase range must NEVER classify as StaticWorld
+            Assert.False(ArenaSession.IsStaticWorldStableId(TargetStableIds.CameraDroneBase));
+            Assert.False(ArenaSession.IsStaticWorldStableId(TargetStableIds.ForCameraDrone(CameraDroneSwarm.MaxCapacity - 1)));
+            Assert.True(ArenaSession.IsStaticWorldStableId(Box3DPhysicsTileSync.HeightfieldTileStableIdBase));
+
+            // LOW #6 hygiene: widened 1600 m Pass-2 radius persists whenever ClearanceAggro >= 20f even if outsideDist > 0f
+            var ring = new SpectatorRing(seed: 412);
+            // Push all spectators far (> 320 m) from sky incident coordinate (0, 20, 0) while contender steps 5 m outside SafeRadius!
+            // With old (outsideDist <= 0f) guard, Pass-2 shrunk to 240 m and failed to clear any spectator when occluded.
+            ring.OnCameraDroneDestroyed(0, droneX: 0f, droneY: 20f, droneZ: 0f, out _, out _);
+            ring.OnCameraDroneDestroyed(0, droneX: 0f, droneY: 20f, droneZ: 0f, out _, out _);
+            ring.OnCameraDroneDestroyed(0, droneX: 0f, droneY: 20f, droneZ: 0f, out float aggro, out _);
+            Assert.True(aggro >= SpectatorRing.ClearanceAggroThreshold);
+
+            var outsideOccluded = new[] { new RingContact(0, ring.SafeRadius + 5f, 0f, Alive: true, Y: 2f) };
+            ring.UpdateClearance(outsideOccluded, dt: 1f / 60f, static (_, _) => false);
+            Assert.True(ring.CountClearedFor(0) >= 1,
+                "Expected widened Pass-2 radius to clear spectator when ClearanceAggro >= 20f even while outsideDist > 0f.");
         }
     }
 }

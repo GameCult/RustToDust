@@ -175,6 +175,7 @@ namespace RustToDust.Net
         }
 
         public Func<byte[], bool>? DebugInboundLatestDropFilter { get; set; }
+        public void DebugInjectInboundLatestPayload(ReadOnlySpan<byte> payload) => HandleLatestFrame(payload);
         public Guid ReconnectToken => _reconnectToken;
         public bool IsJoined => _joined;
         public uint LastSnapshotSeq => _lastSnapshotSeq;
@@ -1126,7 +1127,7 @@ namespace RustToDust.Net
                         break;
                     case LatestPacketKind.DroneSwarmState:
                         if (!SnapshotCodec.TryDecodeDroneSwarmState(span, out var swarmPkt)) return;
-                        if (swarmPkt.MatchGeneration != _matchGeneration || swarmPkt.SnapshotSeq < _lastDroneSwarmSeq) return;
+                        if (swarmPkt.MatchGeneration != _matchGeneration || swarmPkt.SnapshotSeq <= _lastDroneSwarmSeq) return;
                         _lastDroneSwarmSeq = swarmPkt.SnapshotSeq;
                         ApplyDroneSwarmState(swarmPkt);
                         break;
@@ -2663,7 +2664,7 @@ namespace RustToDust.Net
                             slot.Lifecycle = CameraDroneLifecycle.DestroyedPause;
                             slot.SpotlightOn = false;
                             slot.LocallySuppressedByDestroy = true;
-                            slot.DestroySuppressedSeq = _lastDroneSwarmSeq;
+                            slot.DestroySuppressedSeq = Math.Max(dde.ServerDroneSeq, _lastDroneSwarmSeq);
                             slot.VisualErrPos = Vector3.Zero;
                         }
                         break;
@@ -2695,15 +2696,12 @@ namespace RustToDust.Net
                 ref var slot = ref _remoteDrones[r.DroneId];
                 if (slot.LocallySuppressedByDestroy)
                 {
-                    if (r.Lifecycle == CameraDroneLifecycle.Reentry ||
-                        (r.Lifecycle != CameraDroneLifecycle.DestroyedPause && pkt.SnapshotSeq > slot.DestroySuppressedSeq + 1))
-                    {
-                        slot.LocallySuppressedByDestroy = false;
-                    }
-                    else
+                    if (pkt.SnapshotSeq <= slot.DestroySuppressedSeq ||
+                        r.Lifecycle == CameraDroneLifecycle.DestroyedPause)
                     {
                         continue;
                     }
+                    slot.LocallySuppressedByDestroy = false;
                 }
 
                 bool hardSnap = !slot.Valid ||

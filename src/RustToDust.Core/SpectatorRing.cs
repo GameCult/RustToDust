@@ -526,7 +526,7 @@ namespace RustToDust.Core
                     _awarenessByContender[contender.Id].HasKnownPos)
                 {
                     ref readonly var aw = ref _awarenessByContender[contender.Id];
-                    float maxPass2RadiusSq = (outsideDist <= 0f && aw.ClearanceAggro >= ClearanceAggroThreshold)
+                    float maxPass2RadiusSq = aw.ClearanceAggro >= ClearanceAggroThreshold
                         ? 1600f * 1600f
                         : 240f * 240f;
                     while (currentCleared < allowedCleared)

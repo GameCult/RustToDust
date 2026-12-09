@@ -964,11 +964,12 @@ namespace RustToDust.Ymir
                         inst.ShooterContenderId < _sink.State.Contenders.Count
                         ? _sink.State.Contenders[inst.ShooterContenderId]
                         : null;
+                    float directDmg = inst.Def.DirectDamage > 0f ? inst.Def.DirectDamage : inst.Def.SplashDamage;
                     _sink.ApplyAirborneTargetImpact(
                         airStableId,
                         airHitPt,
                         dir,
-                        MathF.Max(inst.Def.DirectDamage, inst.Def.SplashDamage) * inst.DamageScale,
+                        directDmg * inst.DamageScale,
                         shooterContender,
                         inst.IsSpectatorShooter,
                         inst.ShooterContenderId);
@@ -1346,10 +1347,10 @@ namespace RustToDust.Ymir
                 ? (int)(inst.ShooterStableId - 3000UL)
                 : inst.ShooterContenderId;
 
-            ulong directActorId = 0;
+            ulong directIgnoreId = 0;
             if (targetKind is HitTargetKind.Contender or HitTargetKind.Spectator && targetStableId != 0)
             {
-                directActorId = targetStableId;
+                directIgnoreId = targetStableId;
                 ApplyActorDirectHit(in inst, targetStableId, hitPoint, shotDir);
             }
             else if (targetKind == HitTargetKind.Terrain)
@@ -1373,7 +1374,12 @@ namespace RustToDust.Ymir
             }
             else
             {
-                if (targetKind == HitTargetKind.StaticCover)
+                bool isCameraDrone = TargetStableIds.IsCameraDrone(targetStableId);
+                if (isCameraDrone)
+                {
+                    directIgnoreId = targetStableId;
+                }
+                else if (targetKind == HitTargetKind.StaticCover)
                 {
                     if (Box3DPhysicsTileSync.IsBuildingTileStableId(targetStableId))
                     {
@@ -1396,7 +1402,7 @@ namespace RustToDust.Ymir
                     inst.ShooterOriginPos,
                     def.VisualClass,
                     inst.WeaponId,
-                    def.IsAirburst,
+                    def.IsAirburst || isCameraDrone,
                     inst.IsSpectatorShooter,
                     shooterEntityId);
             }
@@ -1423,7 +1429,7 @@ namespace RustToDust.Ymir
                     inst.ShooterLabel,
                     inst.IsSpectatorShooter,
                     shooterEntityId,
-                    ignoreStableId: directActorId);
+                    ignoreStableId: directIgnoreId);
             }
 
             EmitNetEvent(in inst, OrdnanceEventKind.Detonated);

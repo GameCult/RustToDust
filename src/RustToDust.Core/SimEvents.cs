@@ -676,7 +676,6 @@ namespace RustToDust.Core
         [Key(6)] public float ImpulseX { get; set; }
         [Key(7)] public float ImpulseY { get; set; }
         [Key(8)] public float ImpulseZ { get; set; }
-        [Key(9)] public float ReentryTargetX { get; set; }
-        [Key(10)] public float ReentryTargetZ { get; set; }
+        [Key(9)] public uint ServerDroneSeq { get; set; }
     }
 }
