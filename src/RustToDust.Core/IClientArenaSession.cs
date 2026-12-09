@@ -41,8 +41,8 @@ namespace RustToDust.Core
         ContenderState LocalContender { get; }
         ClientMatchOutcome LocalOutcome { get; }
         int LocalDetectedByCount { get; }
-        IReadOnlyDictionary<int, PlayerContactMemory> LocalContenderContacts { get; }
-        IReadOnlyDictionary<int, PlayerContactMemory> LocalSpectatorContacts { get; }
+        bool TryGetLocalContenderContact(int contenderId, out PlayerContactMemory mem);
+        bool TryGetLocalSpectatorContact(int spectatorId, out PlayerContactMemory mem);
         NetworkStatusSnapshot ConnectionStatus { get; }
         IReadOnlyList<OrbitalPod> ActivePods { get; }
         DropWaveState DropWaveState { get; }

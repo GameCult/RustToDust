@@ -69,13 +69,27 @@ namespace RustToDust.Ymir
                         : ClientMatchOutcome.Defeat);
 
         public int LocalDetectedByCount =>
-            Inner.State.ObserverStates.TryGetValue(LocalContenderId, out var obs) ? obs.DetectedByCount : 0;
+            Inner.State.TryGetObserverState(LocalContenderId, out var obs) && obs is not null ? obs.DetectedByCount : 0;
 
-        public IReadOnlyDictionary<int, PlayerContactMemory> LocalContenderContacts =>
-            Inner.State.ObserverStates.TryGetValue(LocalContenderId, out var obs) ? obs.ContenderContacts : Inner.State.EmptyContacts;
+        public bool TryGetLocalContenderContact(int contenderId, out PlayerContactMemory mem)
+        {
+            if (Inner.State.TryGetObserverState(LocalContenderId, out var obs) && obs is not null)
+            {
+                return obs.TryGetContenderContact(contenderId, out mem);
+            }
+            mem = PlayerContactMemory.Empty;
+            return false;
+        }
 
-        public IReadOnlyDictionary<int, PlayerContactMemory> LocalSpectatorContacts =>
-            Inner.State.ObserverStates.TryGetValue(LocalContenderId, out var obs) ? obs.SpectatorContacts : Inner.State.EmptyContacts;
+        public bool TryGetLocalSpectatorContact(int spectatorId, out PlayerContactMemory mem)
+        {
+            if (Inner.State.TryGetObserverState(LocalContenderId, out var obs) && obs is not null)
+            {
+                return obs.TryGetSpectatorContact(spectatorId, out mem);
+            }
+            mem = PlayerContactMemory.Empty;
+            return false;
+        }
 
         public NetworkStatusSnapshot ConnectionStatus =>
             new(NetworkMode.Solo, Connected: true, PingMs: 0, ConnectedHumans: 1, MaxHumans: 1, StateLabel: "SOLO");

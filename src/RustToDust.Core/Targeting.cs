@@ -201,7 +201,7 @@ namespace RustToDust.Core
                 {
                     return false;
                 }
-                return detection.ContenderContacts.TryGetValue(c.Id, out var mem) && mem.VisibleToPlayer;
+                return detection.TryGetContenderContact(c.Id, out var mem) && mem.VisibleToPlayer;
             }
 
             if (kind == TargetKind.Spectator)
@@ -225,7 +225,7 @@ namespace RustToDust.Core
                     {
                         return false;
                     }
-                    return detection.SpectatorContacts.TryGetValue(s.Id, out var smem) && smem.VisibleToPlayer;
+                    return detection.TryGetSpectatorContact(s.Id, out var smem) && smem.VisibleToPlayer;
                 }
                 return false;
             }
@@ -275,7 +275,7 @@ namespace RustToDust.Core
                 {
                     continue;
                 }
-                if (!detection.ContenderContacts.TryGetValue(c.Id, out var mem) || !mem.VisibleToPlayer)
+                if (!detection.TryGetContenderContact(c.Id, out var mem) || !mem.VisibleToPlayer)
                 {
                     continue;
                 }
@@ -301,7 +301,7 @@ namespace RustToDust.Core
                 {
                     continue;
                 }
-                if (!detection.SpectatorContacts.TryGetValue(s.Id, out var smem) || !smem.VisibleToPlayer)
+                if (!detection.TryGetSpectatorContact(s.Id, out var smem) || !smem.VisibleToPlayer)
                 {
                     continue;
                 }
@@ -353,7 +353,7 @@ namespace RustToDust.Core
                 {
                     continue;
                 }
-                if (!detection.ContenderContacts.TryGetValue(c.Id, out var mem) || !mem.VisibleToPlayer)
+                if (!detection.TryGetContenderContact(c.Id, out var mem) || !mem.VisibleToPlayer)
                 {
                     continue;
                 }
@@ -382,7 +382,7 @@ namespace RustToDust.Core
                 {
                     continue;
                 }
-                if (!detection.SpectatorContacts.TryGetValue(s.Id, out var smem) || !smem.VisibleToPlayer)
+                if (!detection.TryGetSpectatorContact(s.Id, out var smem) || !smem.VisibleToPlayer)
                 {
                     continue;
                 }
@@ -439,7 +439,7 @@ namespace RustToDust.Core
                 {
                     continue;
                 }
-                if (!detection.ContenderContacts.TryGetValue(c.Id, out var mem) || !mem.VisibleToPlayer)
+                if (!detection.TryGetContenderContact(c.Id, out var mem) || !mem.VisibleToPlayer)
                 {
                     continue;
                 }
@@ -466,7 +466,7 @@ namespace RustToDust.Core
                 {
                     continue;
                 }
-                if (!detection.SpectatorContacts.TryGetValue(s.Id, out var smem) || !smem.VisibleToPlayer)
+                if (!detection.TryGetSpectatorContact(s.Id, out var smem) || !smem.VisibleToPlayer)
                 {
                     continue;
                 }

@@ -6518,8 +6518,8 @@ public partial class Smoke : Node
         public ContenderState LocalContender => _inner.LocalContender;
         public ClientMatchOutcome LocalOutcome => _inner.LocalOutcome;
         public int LocalDetectedByCount => _inner.LocalDetectedByCount;
-        public IReadOnlyDictionary<int, PlayerContactMemory> LocalContenderContacts => _inner.LocalContenderContacts;
-        public IReadOnlyDictionary<int, PlayerContactMemory> LocalSpectatorContacts => _inner.LocalSpectatorContacts;
+        public bool TryGetLocalContenderContact(int contenderId, out PlayerContactMemory mem) => _inner.TryGetLocalContenderContact(contenderId, out mem);
+        public bool TryGetLocalSpectatorContact(int spectatorId, out PlayerContactMemory mem) => _inner.TryGetLocalSpectatorContact(spectatorId, out mem);
         public NetworkStatusSnapshot ConnectionStatus => _inner.ConnectionStatus;
         public IReadOnlyList<OrbitalPod> ActivePods => _inner.ActivePods;
         public DropWaveState DropWaveState => _inner.DropWaveState;

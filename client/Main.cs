@@ -3292,22 +3292,28 @@ public partial class Main : Node3D
             return 0;
         }
 
-        _reticleDetectionScratch.ContenderContacts.Clear();
-        foreach (var kv in _session.LocalContenderContacts)
+        _reticleDetectionScratch.ClearContenderContacts();
+        var contenders = _session.ViewState.Contenders;
+        for (int i = 0; i < contenders.Count; i++)
         {
-            if (kv.Value.VisibleToPlayer && _session.IsContenderVisible(kv.Key))
+            int cId = contenders[i].Id;
+            if (_session.IsContenderVisible(cId) &&
+                _session.TryGetLocalContenderContact(cId, out var cMem) &&
+                cMem.VisibleToPlayer)
             {
-                var mem = _reticleDetectionScratch.GetOrCreateContenderContact(kv.Key);
-                mem.VisibleToPlayer = true;
+                _reticleDetectionScratch.GetOrCreateContenderContactRef(cId).VisibleToPlayer = true;
             }
         }
-        _reticleDetectionScratch.SpectatorContacts.Clear();
-        foreach (var kv in _session.LocalSpectatorContacts)
+        _reticleDetectionScratch.ClearSpectatorContacts();
+        var specs = _session.ViewState.Spectators.Spectators;
+        for (int i = 0; i < specs.Count; i++)
         {
-            if (kv.Value.VisibleToPlayer && _session.IsSpectatorVisible(kv.Key))
+            int sId = specs[i].Id;
+            if (_session.IsSpectatorVisible(sId) &&
+                _session.TryGetLocalSpectatorContact(sId, out var sMem) &&
+                sMem.VisibleToPlayer)
             {
-                var mem = _reticleDetectionScratch.GetOrCreateSpectatorContact(kv.Key);
-                mem.VisibleToPlayer = true;
+                _reticleDetectionScratch.GetOrCreateSpectatorContactRef(sId).VisibleToPlayer = true;
             }
         }
 

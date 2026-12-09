@@ -143,40 +143,241 @@ namespace RustToDust.Core
         float HalfZ,
         bool IsBoundary);
 
-    public sealed class PlayerContactMemory
+    public struct PlayerContactMemory
     {
-        public bool VisibleToPlayer { get; set; }
-        public float LastSeenAge { get; set; } = float.PositiveInfinity;
-        public float LastSeenX { get; set; }
-        public float LastSeenZ { get; set; }
-        public bool HasEverBeenSeen { get; set; }
-        public bool FaintHorizonPing { get; set; }
+        public bool VisibleToPlayer;
+        public float LastSeenAge;
+        public float LastSeenX;
+        public float LastSeenZ;
+        public bool HasEverBeenSeen;
+        public bool FaintHorizonPing;
+
+        public PlayerContactMemory()
+        {
+            LastSeenAge = float.PositiveInfinity;
+        }
+
+        public static PlayerContactMemory Empty => new()
+        {
+            LastSeenAge = float.PositiveInfinity
+        };
     }
 
     public sealed class ObserverDetectionState
     {
-        public Dictionary<int, PlayerContactMemory> ContenderContacts { get; } = new();
-        public Dictionary<int, PlayerContactMemory> SpectatorContacts { get; } = new();
-        public int DetectedByCount { get; set; }
+        private readonly PlayerContactMemory[] _contenderContacts = new PlayerContactMemory[MatchState.ContenderCount];
+        private readonly bool[] _contenderPresent = new bool[MatchState.ContenderCount];
+        private PlayerContactMemory[] _spectatorContacts;
+        private bool[] _spectatorPresent;
 
-        public PlayerContactMemory GetOrCreateContenderContact(int contenderId)
+        public ObserverDetectionState(int spectatorCapacity = SpectatorRing.DefaultSpectatorCount)
         {
-            if (!ContenderContacts.TryGetValue(contenderId, out var mem))
-            {
-                mem = new PlayerContactMemory();
-                ContenderContacts[contenderId] = mem;
-            }
-            return mem;
+            int cap = Math.Max(SpectatorRing.DefaultSpectatorCount, spectatorCapacity);
+            _spectatorContacts = new PlayerContactMemory[cap];
+            _spectatorPresent = new bool[cap];
+            Array.Fill(_contenderContacts, PlayerContactMemory.Empty);
+            Array.Fill(_spectatorContacts, PlayerContactMemory.Empty);
         }
 
-        public PlayerContactMemory GetOrCreateSpectatorContact(int spectatorId)
+        public int DetectedByCount { get; set; }
+        public int ContenderCapacity => _contenderContacts.Length;
+        public int SpectatorCapacity => _spectatorContacts.Length;
+
+        public static int SpectatorIndexFromId(int spectatorId) =>
+            spectatorId >= 1000 ? spectatorId - 1000 : spectatorId;
+
+        public void EnsureSpectatorCapacity(int minCount)
         {
-            if (!SpectatorContacts.TryGetValue(spectatorId, out var mem))
+            if (minCount <= _spectatorContacts.Length)
             {
-                mem = new PlayerContactMemory();
-                SpectatorContacts[spectatorId] = mem;
+                return;
             }
-            return mem;
+            int oldLen = _spectatorContacts.Length;
+            int nextLen = Math.Max(minCount, oldLen * 2);
+            Array.Resize(ref _spectatorContacts, nextLen);
+            Array.Resize(ref _spectatorPresent, nextLen);
+            for (int i = oldLen; i < nextLen; i++)
+            {
+                _spectatorContacts[i] = PlayerContactMemory.Empty;
+            }
+        }
+
+        public ref PlayerContactMemory GetOrCreateContenderContactRef(int contenderId)
+        {
+            if ((uint)contenderId >= (uint)_contenderContacts.Length)
+            {
+                throw new ArgumentOutOfRangeException(nameof(contenderId));
+            }
+            if (!_contenderPresent[contenderId])
+            {
+                _contenderPresent[contenderId] = true;
+                _contenderContacts[contenderId] = PlayerContactMemory.Empty;
+            }
+            return ref _contenderContacts[contenderId];
+        }
+
+        public ref PlayerContactMemory GetOrCreateSpectatorContactRef(int spectatorId)
+        {
+            int idx = SpectatorIndexFromId(spectatorId);
+            if (idx < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(spectatorId));
+            }
+            if (idx >= _spectatorContacts.Length)
+            {
+                EnsureSpectatorCapacity(idx + 1);
+            }
+            if (!_spectatorPresent[idx])
+            {
+                _spectatorPresent[idx] = true;
+                _spectatorContacts[idx] = PlayerContactMemory.Empty;
+            }
+            return ref _spectatorContacts[idx];
+        }
+
+        public bool TryGetContenderContact(int contenderId, out PlayerContactMemory mem)
+        {
+            if ((uint)contenderId < (uint)_contenderContacts.Length && _contenderPresent[contenderId])
+            {
+                mem = _contenderContacts[contenderId];
+                return true;
+            }
+            mem = PlayerContactMemory.Empty;
+            return false;
+        }
+
+        public bool TryGetSpectatorContact(int spectatorId, out PlayerContactMemory mem)
+        {
+            int idx = SpectatorIndexFromId(spectatorId);
+            if ((uint)idx < (uint)_spectatorContacts.Length && _spectatorPresent[idx])
+            {
+                mem = _spectatorContacts[idx];
+                return true;
+            }
+            mem = PlayerContactMemory.Empty;
+            return false;
+        }
+
+        public bool TryGetSpectatorContactByIndex(int spectatorIndex, out PlayerContactMemory mem)
+        {
+            if ((uint)spectatorIndex < (uint)_spectatorContacts.Length && _spectatorPresent[spectatorIndex])
+            {
+                mem = _spectatorContacts[spectatorIndex];
+                return true;
+            }
+            mem = PlayerContactMemory.Empty;
+            return false;
+        }
+
+        public void SetContenderContact(int contenderId, in PlayerContactMemory mem)
+        {
+            if ((uint)contenderId >= (uint)_contenderContacts.Length)
+            {
+                return;
+            }
+            _contenderPresent[contenderId] = true;
+            _contenderContacts[contenderId] = mem;
+        }
+
+        public void SetSpectatorContact(int spectatorId, in PlayerContactMemory mem)
+        {
+            int idx = SpectatorIndexFromId(spectatorId);
+            if (idx < 0)
+            {
+                return;
+            }
+            if (idx >= _spectatorContacts.Length)
+            {
+                EnsureSpectatorCapacity(idx + 1);
+            }
+            _spectatorPresent[idx] = true;
+            _spectatorContacts[idx] = mem;
+        }
+
+        public void RemoveContenderContact(int contenderId)
+        {
+            if ((uint)contenderId < (uint)_contenderContacts.Length)
+            {
+                _contenderPresent[contenderId] = false;
+                _contenderContacts[contenderId] = PlayerContactMemory.Empty;
+            }
+        }
+
+        public void RemoveSpectatorContact(int spectatorId)
+        {
+            int idx = SpectatorIndexFromId(spectatorId);
+            if ((uint)idx < (uint)_spectatorContacts.Length)
+            {
+                _spectatorPresent[idx] = false;
+                _spectatorContacts[idx] = PlayerContactMemory.Empty;
+            }
+        }
+
+        public void ClearContenderContacts()
+        {
+            Array.Clear(_contenderPresent);
+            Array.Fill(_contenderContacts, PlayerContactMemory.Empty);
+        }
+
+        public void ClearSpectatorContacts()
+        {
+            Array.Clear(_spectatorPresent);
+            Array.Fill(_spectatorContacts, PlayerContactMemory.Empty);
+        }
+
+        public void ClearVisibilityFlags()
+        {
+            for (int i = 0; i < _contenderPresent.Length; i++)
+            {
+                if (_contenderPresent[i])
+                {
+                    _contenderContacts[i].VisibleToPlayer = false;
+                    _contenderContacts[i].FaintHorizonPing = false;
+                }
+            }
+            for (int i = 0; i < _spectatorPresent.Length; i++)
+            {
+                if (_spectatorPresent[i])
+                {
+                    _spectatorContacts[i].VisibleToPlayer = false;
+                    _spectatorContacts[i].FaintHorizonPing = false;
+                }
+            }
+        }
+
+        public void ResetAllContactsToUnseen()
+        {
+            for (int i = 0; i < _contenderPresent.Length; i++)
+            {
+                if (_contenderPresent[i])
+                {
+                    _contenderContacts[i].VisibleToPlayer = false;
+                    _contenderContacts[i].FaintHorizonPing = false;
+                    _contenderContacts[i].HasEverBeenSeen = false;
+                    _contenderContacts[i].LastSeenAge = float.PositiveInfinity;
+                }
+            }
+            for (int i = 0; i < _spectatorPresent.Length; i++)
+            {
+                if (_spectatorPresent[i])
+                {
+                    _spectatorContacts[i].VisibleToPlayer = false;
+                    _spectatorContacts[i].FaintHorizonPing = false;
+                    _spectatorContacts[i].HasEverBeenSeen = false;
+                    _spectatorContacts[i].LastSeenAge = float.PositiveInfinity;
+                }
+            }
+        }
+
+        public void ResetContenderContactToUnseen(int contenderId)
+        {
+            if ((uint)contenderId < (uint)_contenderPresent.Length && _contenderPresent[contenderId])
+            {
+                _contenderContacts[contenderId].VisibleToPlayer = false;
+                _contenderContacts[contenderId].FaintHorizonPing = false;
+                _contenderContacts[contenderId].HasEverBeenSeen = false;
+                _contenderContacts[contenderId].LastSeenAge = float.PositiveInfinity;
+            }
         }
     }
 
@@ -554,6 +755,11 @@ namespace RustToDust.Core
             }
 
             _pendingLootTargets = lootTargets;
+            int specCap = Math.Max(SpectatorRing.DefaultSpectatorCount, Spectators.Spectators.Count);
+            for (int i = 0; i < ContenderCount; i++)
+            {
+                _observerStates[i] = new ObserverDetectionState(specCap);
+            }
 
             if (startInLobby)
             {
@@ -823,8 +1029,7 @@ namespace RustToDust.Core
         public IReadOnlyList<ArenaBoxSpec> ArenaCoverBoxes { get; }
         public IReadOnlyList<ArenaBoxSpec> ArenaBoundaryBoxes { get; }
 
-        public Dictionary<int, ObserverDetectionState> ObserverStates { get; } = new();
-        public IReadOnlyDictionary<int, PlayerContactMemory> EmptyContacts { get; } = new Dictionary<int, PlayerContactMemory>();
+        private readonly ObserverDetectionState[] _observerStates = new ObserverDetectionState[ContenderCount];
 
         public void RecordGunfire(float x, float z)
         {
@@ -906,23 +1111,27 @@ namespace RustToDust.Core
             _ => WeaponVisualClass.KineticLight
         };
 
-        public static bool IsContactOnRadar(PlayerContactMemory? mem)
+        public static bool IsContactOnRadar(in PlayerContactMemory mem) =>
+            mem.VisibleToPlayer || mem.FaintHorizonPing || (mem.HasEverBeenSeen && mem.LastSeenAge <= ContactGhostDuration);
+
+        public bool TryGetObserverState(int observerId, out ObserverDetectionState? obs)
         {
-            if (mem is null)
+            if ((uint)observerId < (uint)_observerStates.Length)
             {
-                return false;
+                obs = _observerStates[observerId];
+                return obs is not null;
             }
-            return mem.VisibleToPlayer || mem.FaintHorizonPing || (mem.HasEverBeenSeen && mem.LastSeenAge <= ContactGhostDuration);
+            obs = null;
+            return false;
         }
 
         public ObserverDetectionState GetOrCreateObserverState(int observerId)
         {
-            if (!ObserverStates.TryGetValue(observerId, out var obs))
+            if ((uint)observerId >= (uint)_observerStates.Length)
             {
-                obs = new ObserverDetectionState();
-                ObserverStates[observerId] = obs;
+                throw new ArgumentOutOfRangeException(nameof(observerId));
             }
-            return obs;
+            return _observerStates[observerId] ??= new ObserverDetectionState(Spectators.Spectators.Count);
         }
 
         public GroundDrop? FindDropById(int dropId)

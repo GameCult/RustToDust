@@ -2130,7 +2130,7 @@ namespace RustToDust.Net
                 localAngVel = new Vector3(v.AngularVelocityX[bHandle.Lane], v.AngularVelocityY[bHandle.Lane], v.AngularVelocityZ[bHandle.Lane]);
             }
 
-            byte detectedBy = _session.State.ObserverStates.TryGetValue(obsId, out var obsState)
+            byte detectedBy = _session.State.TryGetObserverState(obsId, out var obsState) && obsState is not null
                 ? (byte)Math.Clamp(obsState.DetectedByCount, 0, 255)
                 : (byte)0;
 
@@ -2197,42 +2197,42 @@ namespace RustToDust.Net
 
         private void SendRadar(ConnectedPeer peer, int obsId)
         {
-            if (!_session.State.ObserverStates.TryGetValue(obsId, out var obsState))
+            if (!_session.State.TryGetObserverState(obsId, out var obsState) || obsState is null)
             {
                 return;
             }
 
             var cList = new List<NetRadarContact>(12);
-            foreach (var kv in obsState.ContenderContacts)
+            int contenderCount = _session.State.Contenders.Count;
+            for (int cId = 0; cId < contenderCount; cId++)
             {
-                if (!MatchState.IsContactOnRadar(kv.Value)) continue;
+                if (!obsState.TryGetContenderContact(cId, out var mem) || !MatchState.IsContactOnRadar(in mem)) continue;
                 cList.Add(new NetRadarContact
                 {
-                    EntityId = (byte)kv.Key,
-                    Visible = kv.Value.VisibleToPlayer,
-                    FaintHorizon = kv.Value.FaintHorizonPing,
-                    HasEverBeenSeen = kv.Value.HasEverBeenSeen,
-                    LastSeenAge = kv.Value.LastSeenAge,
-                    LastSeenX = kv.Value.LastSeenX,
-                    LastSeenZ = kv.Value.LastSeenZ
+                    EntityId = (byte)cId,
+                    Visible = mem.VisibleToPlayer,
+                    FaintHorizon = mem.FaintHorizonPing,
+                    HasEverBeenSeen = mem.HasEverBeenSeen,
+                    LastSeenAge = mem.LastSeenAge,
+                    LastSeenX = mem.LastSeenX,
+                    LastSeenZ = mem.LastSeenZ
                 });
             }
 
             var sList = new List<NetRadarContact>(32);
-            foreach (var kv in obsState.SpectatorContacts)
+            int specCount = _session.State.Spectators.Spectators.Count;
+            for (int specIdx = 0; specIdx < specCount; specIdx++)
             {
-                if (!MatchState.IsContactOnRadar(kv.Value)) continue;
-                int specIdx = kv.Key >= 1000 ? kv.Key - 1000 : kv.Key;
-                if (specIdx < 0 || specIdx >= _session.State.Spectators.Spectators.Count) continue;
+                if (!obsState.TryGetSpectatorContactByIndex(specIdx, out var mem) || !MatchState.IsContactOnRadar(in mem)) continue;
                 sList.Add(new NetRadarContact
                 {
                     EntityId = (byte)specIdx,
-                    Visible = kv.Value.VisibleToPlayer,
-                    FaintHorizon = kv.Value.FaintHorizonPing,
-                    HasEverBeenSeen = kv.Value.HasEverBeenSeen,
-                    LastSeenAge = kv.Value.LastSeenAge,
-                    LastSeenX = kv.Value.LastSeenX,
-                    LastSeenZ = kv.Value.LastSeenZ
+                    Visible = mem.VisibleToPlayer,
+                    FaintHorizon = mem.FaintHorizonPing,
+                    HasEverBeenSeen = mem.HasEverBeenSeen,
+                    LastSeenAge = mem.LastSeenAge,
+                    LastSeenX = mem.LastSeenX,
+                    LastSeenZ = mem.LastSeenZ
                 });
             }
 

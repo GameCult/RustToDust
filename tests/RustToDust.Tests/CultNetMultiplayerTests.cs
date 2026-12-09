@@ -189,8 +189,8 @@ namespace RustToDust.Tests
             var box = host.Session.State.ArenaCoverBoxes.First(b => b.HalfY >= 2.3f);
             host.Session.SetContenderPose(slotA, box.X, box.Z - box.HalfZ - 40f, 0f);
             host.Session.SetContenderPose(slotB, box.X, box.Z + box.HalfZ + 40f, 0f);
-            if (host.Session.State.ObserverStates.TryGetValue(slotA, out var obsA)) obsA.ContenderContacts.Remove(slotB);
-            if (host.Session.State.ObserverStates.TryGetValue(slotB, out var obsB)) obsB.ContenderContacts.Remove(slotA);
+            if (host.Session.State.TryGetObserverState(slotA, out var obsA) && obsA is not null) obsA.RemoveContenderContact(slotB);
+            if (host.Session.State.TryGetObserverState(slotB, out var obsB) && obsB is not null) obsB.RemoveContenderContact(slotA);
 
             // Step 10 ticks so server recomputes PVS & snapshots while B also tries moving behind cover
             float preBClientX = clientA.ViewState.Contenders[slotB].X;
@@ -208,7 +208,7 @@ namespace RustToDust.Tests
 
             Assert.False(host.Session.IsEntityInPeerPvs(slotA, true, slotB), "Occluded rival > 65m must NOT be in Peer A PVS");
             Assert.False(clientA.IsContenderVisible(slotB), "Client A must mark occluded rival invisible");
-            Assert.False(clientA.LocalContenderContacts.TryGetValue(slotB, out var memB) && MatchState.IsContactOnRadar(memB));
+            Assert.False(clientA.TryGetLocalContenderContact(slotB, out var memB) && MatchState.IsContactOnRadar(in memB));
             Assert.True(MathF.Abs(host.Session.State.Contenders[slotB].Z - preBServerZ) > 0.25f, "Server B actually moved behind cover");
             Assert.Equal(preBClientX, clientA.ViewState.Contenders[slotB].X);
             Assert.Equal(preBClientZ, clientA.ViewState.Contenders[slotB].Z);
@@ -430,7 +430,7 @@ namespace RustToDust.Tests
             // Re-pin & test live events while occluded behind building
             host.Session.SetContenderPose(slotA, building.CenterX, z1, 0f);
             host.Session.SetContenderPose(realSlotB, building.CenterX, z2, MathF.PI);
-            if (host.Session.State.ObserverStates.TryGetValue(slotA, out var obsA)) obsA.ContenderContacts.Remove(realSlotB);
+            if (host.Session.State.TryGetObserverState(slotA, out var obsA) && obsA is not null) obsA.RemoveContenderContact(realSlotB);
 
             int dropsBefore = clientARejoin.ViewState.GroundDrops.Count(d => !d.PickedUp && Vector2.Distance(new Vector2(d.X, d.Z), new Vector2(building.CenterX, z2)) < 12f);
             host.Session.State.SpawnChassisDrop(building.CenterX, z2 + 3f, Catalog.Paladin);

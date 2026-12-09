@@ -146,7 +146,7 @@ namespace RustToDust.Tests
             SwapToChassis(session, farRival, Catalog.Jackal, tempFarX, tempFarZ);
 
             var obs0 = session.State.GetOrCreateObserverState(0);
-            obs0.ContenderContacts[nearRival.Id] = new PlayerContactMemory();
+            obs0.SetContenderContact(nearRival.Id, PlayerContactMemory.Empty);
             for (int tick = 0; tick < 8; tick++)
             {
                 session.SetContenderPose(player.Id, bldg.CenterX, z1);
@@ -158,10 +158,10 @@ namespace RustToDust.Tests
                 session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
                 session.Step();
 
-                var mem = obs0.ContenderContacts[nearRival.Id];
+                Assert.True(obs0.TryGetContenderContact(nearRival.Id, out var mem));
                 Assert.False(mem.VisibleToPlayer, $"Occluded <350m Sion contender leaked VisibleToPlayer on tick {tick}");
                 Assert.False(mem.HasEverBeenSeen, $"Occluded <350m Sion contender leaked HasEverBeenSeen on tick {tick}");
-                Assert.False(MatchState.IsContactOnRadar(mem), $"Occluded <350m Sion contender leaked onto radar on tick {tick}");
+                Assert.False(MatchState.IsContactOnRadar(in mem), $"Occluded <350m Sion contender leaked onto radar on tick {tick}");
             }
 
             // 2. > 350m occluded across Valere hill (113, -360) vs (113, 80) => ~440m
@@ -172,7 +172,7 @@ namespace RustToDust.Tests
 
             session.SetContenderPose(player.Id, northX, northZ);
             session.SetContenderPose(farRival.Id, southX, southZ);
-            obs0.ContenderContacts[farRival.Id] = new PlayerContactMemory();
+            obs0.SetContenderContact(farRival.Id, PlayerContactMemory.Empty);
 
             for (int tick = 0; tick < 8; tick++)
             {
@@ -185,10 +185,10 @@ namespace RustToDust.Tests
                 session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
                 session.Step();
 
-                var mem = obs0.ContenderContacts[farRival.Id];
+                Assert.True(obs0.TryGetContenderContact(farRival.Id, out var mem));
                 Assert.False(mem.VisibleToPlayer, $"Occluded >350m Sion contender leaked VisibleToPlayer on tick {tick}");
                 Assert.False(mem.HasEverBeenSeen, $"Occluded >350m Sion contender leaked HasEverBeenSeen on tick {tick}");
-                Assert.False(MatchState.IsContactOnRadar(mem), $"Occluded >350m Sion contender leaked onto radar on tick {tick}");
+                Assert.False(MatchState.IsContactOnRadar(in mem), $"Occluded >350m Sion contender leaked onto radar on tick {tick}");
             }
         }
 
@@ -230,7 +230,7 @@ namespace RustToDust.Tests
                     $"Expected clear elevated LOS to contender {c.Id}");
 
                 var obs0 = session.State.GetOrCreateObserverState(0);
-                obs0.ContenderContacts[c.Id] = new PlayerContactMemory();
+                obs0.SetContenderContact(c.Id, PlayerContactMemory.Empty);
                 tested.Add(c);
             }
 
@@ -240,9 +240,9 @@ namespace RustToDust.Tests
             var obs0After = session.State.GetOrCreateObserverState(0);
             foreach (var c in tested)
             {
-                var mem = obs0After.ContenderContacts[c.Id];
+                Assert.True(obs0After.TryGetContenderContact(c.Id, out var mem));
                 Assert.True(mem.VisibleToPlayer, $"Contender {c.Id} >350m with open LOS missed tick-0 detection (staggering leak)");
-                Assert.True(MatchState.IsContactOnRadar(mem));
+                Assert.True(MatchState.IsContactOnRadar(in mem));
             }
         }
 
@@ -263,7 +263,7 @@ namespace RustToDust.Tests
             SwapToChassis(session, player, Catalog.Jackal, northX, northZ);
             session.SetSpectatorPose(exemplar.Id, southX, southZ);
             var obs0 = session.State.GetOrCreateObserverState(0);
-            obs0.SpectatorContacts[exemplar.Id] = new PlayerContactMemory();
+            obs0.SetSpectatorContact(exemplar.Id, PlayerContactMemory.Empty);
 
             for (int tick = 0; tick < 10; tick++)
             {
@@ -276,10 +276,10 @@ namespace RustToDust.Tests
                 session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
                 session.Step();
 
-                var mem = obs0.SpectatorContacts[exemplar.Id];
+                Assert.True(obs0.TryGetSpectatorContact(exemplar.Id, out var mem));
                 Assert.False(mem.VisibleToPlayer, $"Occluded Sion Exemplar leaked VisibleToPlayer on tick {tick}");
                 Assert.False(mem.FaintHorizonPing, $"Occluded Sion Exemplar leaked FaintHorizonPing on tick {tick}");
-                Assert.False(MatchState.IsContactOnRadar(mem), $"Occluded Sion Exemplar leaked onto radar on tick {tick}");
+                Assert.False(MatchState.IsContactOnRadar(in mem), $"Occluded Sion Exemplar leaked onto radar on tick {tick}");
             }
 
             // Part 2: Zero tick-0 open-LOS blindspots across 8 consecutive spectator indices AND no >950m hard cull
@@ -317,7 +317,7 @@ namespace RustToDust.Tests
                     s.X, MatchRules.GetTargetAimY(s.Y, s.Grid.Spec.HalfHeight), s.Z),
                     $"Expected open elevated LOS to spectator {s.Id} at dist={actualDist:F1}m");
 
-                obs0.SpectatorContacts[s.Id] = new PlayerContactMemory();
+                obs0.SetSpectatorContact(s.Id, PlayerContactMemory.Empty);
                 openSpecs.Add(s);
             }
 
@@ -327,11 +327,11 @@ namespace RustToDust.Tests
 
             foreach (var s in openSpecs)
             {
-                var mem = obs0.SpectatorContacts[s.Id];
+                Assert.True(obs0.TryGetSpectatorContact(s.Id, out var mem));
                 float d = MathF.Sqrt((s.X - player.X) * (s.X - player.X) + (s.Z - player.Z) * (s.Z - player.Z));
                 Assert.True(mem.VisibleToPlayer,
                     $"Open-LOS Sion spectator {s.Id} at {d:F1}m missed tick-0 detection (blindspot or >950m hard cull)");
-                Assert.True(MatchState.IsContactOnRadar(mem));
+                Assert.True(MatchState.IsContactOnRadar(in mem));
             }
         }
 

@@ -94,12 +94,13 @@ namespace RustToDust.Tests
             session.SetHumanInput(5, new PlayerInput(0f, 0f, h5.X, h5.Z, false, false, true));
             session.Step();
 
-            var obs0 = session.State.ObserverStates[0];
-            var obs5 = session.State.ObserverStates[5];
+            var obs0 = session.State.GetOrCreateObserverState(0);
+            var obs5 = session.State.GetOrCreateObserverState(5);
 
-            Assert.True(obs0.ContenderContacts[rival.Id].VisibleToPlayer);
-            Assert.False(obs5.ContenderContacts[rival.Id].VisibleToPlayer);
-            Assert.False(MatchState.IsContactOnRadar(obs5.ContenderContacts[rival.Id]));
+            Assert.True(obs0.TryGetContenderContact(rival.Id, out var obs0Mem) && obs0Mem.VisibleToPlayer);
+            Assert.True(obs5.TryGetContenderContact(rival.Id, out var obs5Mem));
+            Assert.False(obs5Mem.VisibleToPlayer);
+            Assert.False(MatchState.IsContactOnRadar(in obs5Mem));
             Assert.Equal(0, obs5.DetectedByCount);
         }
 

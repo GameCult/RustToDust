@@ -53,13 +53,27 @@ namespace RustToDust.Net
                         : ClientMatchOutcome.Defeat);
 
         public int LocalDetectedByCount =>
-            _host.Session.State.ObserverStates.TryGetValue(0, out var obs) ? obs.DetectedByCount : 0;
+            _host.Session.State.TryGetObserverState(0, out var obs) && obs is not null ? obs.DetectedByCount : 0;
 
-        public IReadOnlyDictionary<int, PlayerContactMemory> LocalContenderContacts =>
-            _host.Session.State.ObserverStates.TryGetValue(0, out var obs) ? obs.ContenderContacts : _host.Session.State.EmptyContacts;
+        public bool TryGetLocalContenderContact(int contenderId, out PlayerContactMemory mem)
+        {
+            if (_host.Session.State.TryGetObserverState(0, out var obs) && obs is not null)
+            {
+                return obs.TryGetContenderContact(contenderId, out mem);
+            }
+            mem = PlayerContactMemory.Empty;
+            return false;
+        }
 
-        public IReadOnlyDictionary<int, PlayerContactMemory> LocalSpectatorContacts =>
-            _host.Session.State.ObserverStates.TryGetValue(0, out var obs) ? obs.SpectatorContacts : _host.Session.State.EmptyContacts;
+        public bool TryGetLocalSpectatorContact(int spectatorId, out PlayerContactMemory mem)
+        {
+            if (_host.Session.State.TryGetObserverState(0, out var obs) && obs is not null)
+            {
+                return obs.TryGetSpectatorContact(spectatorId, out mem);
+            }
+            mem = PlayerContactMemory.Empty;
+            return false;
+        }
 
         public NetworkStatusSnapshot ConnectionStatus =>
             new(

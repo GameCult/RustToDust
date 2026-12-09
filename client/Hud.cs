@@ -1802,18 +1802,15 @@ public partial class Hud : CanvasLayer
         }
 
         // Spectator Wall (LOS / Tourist horizon rule / 5s ghost memory)
-        var contenderContacts = session.LocalContenderContacts;
-        var spectatorContacts = session.LocalSpectatorContacts;
         var specs = state.Spectators.Spectators;
         for (int i = 0; i < specs.Count; i++)
         {
             var s = specs[i];
             if (!s.Alive) continue;
 
-            spectatorContacts.TryGetValue(s.Id, out var mem);
-            if (!MatchState.IsContactOnRadar(mem)) continue;
+            if (!session.TryGetLocalSpectatorContact(s.Id, out var mem) || !MatchState.IsContactOnRadar(in mem)) continue;
 
-            bool live = mem!.VisibleToPlayer;
+            bool live = mem.VisibleToPlayer;
             bool hasLivePos = session.IsSpectatorVisible(s.Id) && (live || mem.FaintHorizonPing);
             if (!hasLivePos && !mem.HasEverBeenSeen) continue;
 
@@ -1840,7 +1837,7 @@ public partial class Hud : CanvasLayer
                 {
                     var tgt = state.Contenders[tid];
                     bool targetVisible = tgt.Id == localId ||
-                        (session.IsContenderVisible(tgt.Id) && contenderContacts.TryGetValue(tgt.Id, out var tgtMem) && tgtMem.VisibleToPlayer);
+                        (session.IsContenderVisible(tgt.Id) && session.TryGetLocalContenderContact(tgt.Id, out var tgtMem) && tgtMem.VisibleToPlayer);
                     if (targetVisible)
                     {
                         float tgtClampR = MathF.Max(4f, radius - (tgt.Id == localId ? 7.5f : 4.3f));
@@ -1911,10 +1908,9 @@ public partial class Hud : CanvasLayer
                 continue;
             }
 
-            contenderContacts.TryGetValue(c.Id, out var mem);
-            if (!MatchState.IsContactOnRadar(mem)) continue;
+            if (!session.TryGetLocalContenderContact(c.Id, out var mem) || !MatchState.IsContactOnRadar(in mem)) continue;
 
-            if (mem!.VisibleToPlayer)
+            if (mem.VisibleToPlayer)
             {
                 float rivalClampR = MathF.Max(4f, radius - 3.3f - 1f);
                 float rx = session.IsContenderVisible(c.Id) ? c.X : mem.LastSeenX;
@@ -2999,8 +2995,6 @@ public partial class Hud : CanvasLayer
         }
 
         // 2. Visible enemy contenders (strictly obeying fog-of-war / LOS)
-        var contenderContacts = session.LocalContenderContacts;
-        var spectatorContacts = session.LocalSpectatorContacts;
         _offscreenHostiles.Clear();
         ulong playerLockedStableId = localPlayer.TargetLock.LockedStableId;
         float playerLockProgress = localPlayer.TargetLock.LockProgress;
@@ -3012,7 +3006,7 @@ public partial class Hud : CanvasLayer
             var c = state.Contenders[i];
             if (c.Id == localId || !c.Alive || state.AreAllies(localId, c.Id)) continue;
             if (!session.IsContenderVisible(c.Id)) continue;
-            if (!contenderContacts.TryGetValue(c.Id, out var mem) || !mem.VisibleToPlayer) continue;
+            if (!session.TryGetLocalContenderContact(c.Id, out var mem) || !mem.VisibleToPlayer) continue;
 
             var (pos, rot, vel) = session.GetInterpolatedContenderPose(c.Id, _syncAlpha);
             float dist = (pos - localPos).Length();
@@ -3045,7 +3039,7 @@ public partial class Hud : CanvasLayer
             var s = specs[i];
             if (!s.Alive || s.Stance == SpectatorStance.Neutral) continue;
             if (!session.IsSpectatorVisible(s.Id)) continue;
-            if (!spectatorContacts.TryGetValue(s.Id, out var mem) || !mem.VisibleToPlayer) continue;
+            if (!session.TryGetLocalSpectatorContact(s.Id, out var mem) || !mem.VisibleToPlayer) continue;
 
             var (pos, rot, vel) = session.GetInterpolatedSpectatorPose(s.Id, _syncAlpha);
             float dist = (pos - localPos).Length();

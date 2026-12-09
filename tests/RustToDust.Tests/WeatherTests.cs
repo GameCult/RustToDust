@@ -215,7 +215,7 @@ namespace RustToDust.Tests
             enemy.X = 0f; enemy.Z = 310f; enemy.Y = 2f; // 310m away: in Clear (450m), out in OvercastFog (252m)
 
             var det = state.GetOrCreateObserverState(obs.Id);
-            det.GetOrCreateContenderContact(enemy.Id).VisibleToPlayer = true;
+            det.GetOrCreateContenderContactRef(enemy.Id).VisibleToPlayer = true;
 
             state.SetWeather(WeatherPresets.ClearAlpine);
             ulong enemySid = TargetStableIds.ForContender(enemy.Id);
@@ -279,14 +279,15 @@ namespace RustToDust.Tests
 
             session.State.SetWeather(WeatherPresets.ClearDesert);
             session.Step();
-            Assert.True(session.State.ObserverStates[0].ContenderContacts[1].VisibleToPlayer, "Clear weather should see rival at 300m");
+            Assert.True(session.State.GetOrCreateObserverState(0).TryGetContenderContact(1, out var clearMem) && clearMem.VisibleToPlayer, "Clear weather should see rival at 300m");
             Assert.Equal(450f, botProbe.LastObservedMaxSensorRange, 1);
             Assert.True(botProbe.LastLosProbeResult, "Bot LOS probe at 300m should pass in Clear weather");
             Assert.True(botProbe.LastVisibleContenderCount >= 1);
 
             session.State.SetWeather(WeatherPresets.SnowSquall); // 450 * 0.50 = 225m
             session.Step();
-            Assert.False(session.State.ObserverStates[0].ContenderContacts[1].VisibleToPlayer, "SnowSquall (225m sensor) must hide rival at 300m");
+            Assert.True(session.State.GetOrCreateObserverState(0).TryGetContenderContact(1, out var squallMem));
+            Assert.False(squallMem.VisibleToPlayer, "SnowSquall (225m sensor) must hide rival at 300m");
             Assert.Equal(225f, botProbe.LastObservedMaxSensorRange, 1);
             Assert.False(botProbe.LastLosProbeResult, "Bot LOS probe at 300m must be clamped out in SnowSquall");
             Assert.Equal(0, botProbe.LastVisibleContenderCount);

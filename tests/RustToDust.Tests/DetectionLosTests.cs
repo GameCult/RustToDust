@@ -108,7 +108,7 @@ namespace RustToDust.Tests
 
             // Reset memory so exemplar has never been seen yet, then hide it on the far side of the mesa
             var obs0 = session.State.GetOrCreateObserverState(0);
-            obs0.SpectatorContacts[exemplar.Id] = new PlayerContactMemory();
+            obs0.SetSpectatorContact(exemplar.Id, PlayerContactMemory.Empty);
             session.SetContenderPose(player.Id, mesa.X - mesa.RadiusX - 18f, mesa.Z);
             session.SetSpectatorPose(exemplar.Id, mesa.X + mesa.RadiusX + 18f, mesa.Z);
 
@@ -118,14 +118,14 @@ namespace RustToDust.Tests
             session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
             session.Step();
 
-            var exMem = obs0.SpectatorContacts[exemplar.Id];
+            Assert.True(obs0.TryGetSpectatorContact(exemplar.Id, out var exMem));
             Assert.False(exMem.VisibleToPlayer);
             Assert.False(exMem.FaintHorizonPing);
-            Assert.False(MatchState.IsContactOnRadar(exMem), "Hidden low-signature Exemplar must vanish off player radar");
+            Assert.False(MatchState.IsContactOnRadar(in exMem), "Hidden low-signature Exemplar must vanish off player radar");
 
-            var rivalMem = obs0.ContenderContacts[visibleRival.Id];
+            Assert.True(obs0.TryGetContenderContact(visibleRival.Id, out var rivalMem));
             Assert.True(rivalMem.VisibleToPlayer, "In-LOS contact must be live-visible to player");
-            Assert.True(MatchState.IsContactOnRadar(rivalMem));
+            Assert.True(MatchState.IsContactOnRadar(in rivalMem));
         }
 
         [Fact]
@@ -550,7 +550,7 @@ namespace RustToDust.Tests
                 session.Step();
 
                 var obs0 = session.State.GetOrCreateObserverState(0);
-                Assert.True(obs0.ContenderContacts[rival.Id].VisibleToPlayer);
+                Assert.True(obs0.TryGetContenderContact(rival.Id, out var rMem) && rMem.VisibleToPlayer);
                 Assert.Equal(0, obs0.DetectedByCount);
             }
         }
@@ -598,7 +598,7 @@ namespace RustToDust.Tests
 
             session.Step();
             var obs0 = session.State.GetOrCreateObserverState(0);
-            Assert.True(obs0.SpectatorContacts.TryGetValue(spec.Id, out var memBefore) && memBefore.VisibleToPlayer,
+            Assert.True(obs0.TryGetSpectatorContact(spec.Id, out var memBefore) && memBefore.VisibleToPlayer,
                 "Expected living observer in open LOS to mark provoked spectator VisibleToPlayer=true");
 
             // Kill observer and step once; stale SpectatorContacts must clear VisibleToPlayer
@@ -606,7 +606,8 @@ namespace RustToDust.Tests
             Assert.False(player.Alive);
 
             session.Step();
-            Assert.False(obs0.SpectatorContacts[spec.Id].VisibleToPlayer,
+            Assert.True(obs0.TryGetSpectatorContact(spec.Id, out var memAfter));
+            Assert.False(memAfter.VisibleToPlayer,
                 "Expected dead observer to clear SpectatorContacts.VisibleToPlayer");
         }
     }

@@ -134,11 +134,11 @@ namespace RustToDust.Tests
             provokedSpec.Stance = SpectatorStance.Provoked;
 
             var det = state.GetOrCreateObserverState(obs.Id);
-            det.GetOrCreateContenderContact(visNear.Id).VisibleToPlayer = true;
-            det.GetOrCreateContenderContact(occluded.Id).VisibleToPlayer = false;
-            det.GetOrCreateContenderContact(visFar.Id).VisibleToPlayer = true;
-            det.GetOrCreateSpectatorContact(neutralSpec.Id).VisibleToPlayer = true;
-            det.GetOrCreateSpectatorContact(provokedSpec.Id).VisibleToPlayer = true;
+            det.GetOrCreateContenderContactRef(visNear.Id).VisibleToPlayer = true;
+            det.GetOrCreateContenderContactRef(occluded.Id).VisibleToPlayer = false;
+            det.GetOrCreateContenderContactRef(visFar.Id).VisibleToPlayer = true;
+            det.GetOrCreateSpectatorContactRef(neutralSpec.Id).VisibleToPlayer = true;
+            det.GetOrCreateSpectatorContactRef(provokedSpec.Id).VisibleToPlayer = true;
 
             // Nearest skips occluded 8m contender and neutral 15m spectator -> picks 30m visible contender
             ulong nearest = TargetSelector.SelectNearest(state, obs.Id, det, new Vector3(obs.X, obs.Y, obs.Z));
@@ -193,7 +193,8 @@ namespace RustToDust.Tests
 
             // Step once with no target op to establish LOS = false
             local.SubmitLocalInput(new PlayerInput(0f, 0f, wallAim.X, wallAim.Z, Fire: false, InteractPickup: false, Brake: true, AimWorldY: wallAim.Y), true);
-            Assert.False(session.State.ObserverStates[player.Id].ContenderContacts[enemy.Id].VisibleToPlayer);
+            Assert.True(session.State.GetOrCreateObserverState(player.Id).TryGetContenderContact(enemy.Id, out var enemyMem));
+            Assert.False(enemyMem.VisibleToPlayer);
 
             // 1. Forged ExplicitTargetStableId pointing at occluded enemy 8m behind wall MUST be rejected!
             ushort forgedId = (ushort)TargetStableIds.ForContender(enemy.Id);

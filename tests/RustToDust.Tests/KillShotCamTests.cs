@@ -13,8 +13,7 @@ public sealed class KillShotCamTests
     private sealed class FakeClientSession : IClientArenaSession
     {
         private readonly HashSet<int> _visibleContenders = new();
-        private readonly Dictionary<int, PlayerContactMemory> _cContacts = new();
-        private readonly Dictionary<int, PlayerContactMemory> _sContacts = new();
+        private readonly ObserverDetectionState _localContacts = new();
 
         public FakeClientSession(NetworkMode mode = NetworkMode.Solo, byte squadSize = 1)
         {
@@ -41,8 +40,8 @@ public sealed class KillShotCamTests
         public ContenderState LocalContender => ViewState.Contenders[0];
         public ClientMatchOutcome LocalOutcome => ClientMatchOutcome.Active;
         public int LocalDetectedByCount => 0;
-        public IReadOnlyDictionary<int, PlayerContactMemory> LocalContenderContacts => _cContacts;
-        public IReadOnlyDictionary<int, PlayerContactMemory> LocalSpectatorContacts => _sContacts;
+        public bool TryGetLocalContenderContact(int contenderId, out PlayerContactMemory mem) => _localContacts.TryGetContenderContact(contenderId, out mem);
+        public bool TryGetLocalSpectatorContact(int spectatorId, out PlayerContactMemory mem) => _localContacts.TryGetSpectatorContact(spectatorId, out mem);
         public NetworkStatusSnapshot ConnectionStatus { get; set; }
         public IReadOnlyList<OrbitalPod> ActivePods => Array.Empty<OrbitalPod>();
         public DropWaveState DropWaveState => default;

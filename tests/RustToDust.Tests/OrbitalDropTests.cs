@@ -1466,7 +1466,7 @@ namespace RustToDust.Tests
             // Allied persistent PVS + zero false DetectedBy from allies
             Assert.True(session.IsEntityInPeerPvs(0, true, 1));
             Assert.True(session.IsEntityInPeerPvs(0, true, 2));
-            Assert.Equal(0, state.ObserverStates[0].DetectedByCount);
+            Assert.Equal(0, state.GetOrCreateObserverState(0).DetectedByCount);
 
             // Step Wave 0 drop while player glides gently forward; track formation and touchdown separation
             for (int t = 0; t < 2200; t++)

@@ -177,11 +177,25 @@ namespace RustToDust.Net
 
         public int LocalDetectedByCount => _localDetectedByCount;
 
-        public IReadOnlyDictionary<int, PlayerContactMemory> LocalContenderContacts =>
-            _viewState.ObserverStates.TryGetValue(_localContenderId, out var obs) ? obs.ContenderContacts : _viewState.EmptyContacts;
+        public bool TryGetLocalContenderContact(int contenderId, out PlayerContactMemory mem)
+        {
+            if (_viewState.TryGetObserverState(_localContenderId, out var obs) && obs is not null)
+            {
+                return obs.TryGetContenderContact(contenderId, out mem);
+            }
+            mem = PlayerContactMemory.Empty;
+            return false;
+        }
 
-        public IReadOnlyDictionary<int, PlayerContactMemory> LocalSpectatorContacts =>
-            _viewState.ObserverStates.TryGetValue(_localContenderId, out var obs) ? obs.SpectatorContacts : _viewState.EmptyContacts;
+        public bool TryGetLocalSpectatorContact(int spectatorId, out PlayerContactMemory mem)
+        {
+            if (_viewState.TryGetObserverState(_localContenderId, out var obs) && obs is not null)
+            {
+                return obs.TryGetSpectatorContact(spectatorId, out mem);
+            }
+            mem = PlayerContactMemory.Empty;
+            return false;
+        }
 
         public NetworkStatusSnapshot ConnectionStatus =>
             new(
@@ -2208,11 +2222,11 @@ namespace RustToDust.Net
         private void ApplyRadarContacts(DecodedRadarContactsSnapshot radar)
         {
             var obs = _viewState.GetOrCreateObserverState(_localContenderId);
-            obs.ContenderContacts.Clear();
+            obs.ClearContenderContacts();
             for (int i = 0; i < radar.Contenders.Count; i++)
             {
                 var rc = radar.Contenders[i];
-                obs.ContenderContacts[rc.EntityId] = new PlayerContactMemory
+                var mem = new PlayerContactMemory
                 {
                     VisibleToPlayer = rc.Visible,
                     FaintHorizonPing = rc.FaintHorizon,
@@ -2221,15 +2235,16 @@ namespace RustToDust.Net
                     LastSeenX = rc.LastSeenX,
                     LastSeenZ = rc.LastSeenZ
                 };
+                obs.SetContenderContact(rc.EntityId, in mem);
             }
 
-            obs.SpectatorContacts.Clear();
+            obs.ClearSpectatorContacts();
             for (int i = 0; i < radar.Spectators.Count; i++)
             {
                 var rs = radar.Spectators[i];
                 if (rs.EntityId >= _viewState.Spectators.Spectators.Count) continue;
                 int sId = _viewState.Spectators.Spectators[rs.EntityId].Id;
-                obs.SpectatorContacts[sId] = new PlayerContactMemory
+                var mem = new PlayerContactMemory
                 {
                     VisibleToPlayer = rs.Visible,
                     FaintHorizonPing = rs.FaintHorizon,
@@ -2238,6 +2253,7 @@ namespace RustToDust.Net
                     LastSeenX = rs.LastSeenX,
                     LastSeenZ = rs.LastSeenZ
                 };
+                obs.SetSpectatorContact(sId, in mem);
             }
         }
 

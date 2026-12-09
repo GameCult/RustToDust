@@ -1200,32 +1200,16 @@ namespace RustToDust.Ymir
                 _contenderBodies.Remove(c.Id);
             }
             _contenderWalkers.Remove(c.Id);
-            if (State.ObserverStates.TryGetValue(c.Id, out var ownObs))
+            if (State.TryGetObserverState(c.Id, out var ownObs) && ownObs is not null)
             {
                 ownObs.DetectedByCount = 0;
-                foreach (var mem in ownObs.ContenderContacts.Values)
-                {
-                    mem.VisibleToPlayer = false;
-                    mem.FaintHorizonPing = false;
-                    mem.HasEverBeenSeen = false;
-                    mem.LastSeenAge = float.PositiveInfinity;
-                }
-                foreach (var mem in ownObs.SpectatorContacts.Values)
-                {
-                    mem.VisibleToPlayer = false;
-                    mem.FaintHorizonPing = false;
-                    mem.HasEverBeenSeen = false;
-                    mem.LastSeenAge = float.PositiveInfinity;
-                }
+                ownObs.ResetAllContactsToUnseen();
             }
-            foreach (var otherObs in State.ObserverStates.Values)
+            for (int o = 0; o < State.Contenders.Count; o++)
             {
-                if (otherObs.ContenderContacts.TryGetValue(c.Id, out var cMem))
+                if (State.TryGetObserverState(State.Contenders[o].Id, out var otherObs) && otherObs is not null)
                 {
-                    cMem.VisibleToPlayer = false;
-                    cMem.FaintHorizonPing = false;
-                    cMem.HasEverBeenSeen = false;
-                    cMem.LastSeenAge = float.PositiveInfinity;
+                    otherObs.ResetContenderContactToUnseen(c.Id);
                 }
             }
             if (c.IsGroundedActive)
@@ -3730,7 +3714,7 @@ namespace RustToDust.Ymir
                 {
                     continue;
                 }
-                if (!memState.ContenderContacts.TryGetValue(c.Id, out var mem))
+                if (!memState.TryGetContenderContact(c.Id, out var mem))
                 {
                     continue;
                 }
@@ -3750,7 +3734,7 @@ namespace RustToDust.Ymir
                         TotalArmorRatio: c.Grid.TotalArmorRatio(),
                         MaxThermalRatio: c.MaxThermalRatio);
                 }
-                else if (c.Alive && !mem.VisibleToPlayer && MatchState.IsContactOnRadar(mem) && ghostCount < _obsGhostsScratch.Length)
+                else if (c.Alive && !mem.VisibleToPlayer && MatchState.IsContactOnRadar(in mem) && ghostCount < _obsGhostsScratch.Length)
                 {
                     _obsGhostsScratch[ghostCount++] = new BotRadarGhost(
                         LastSeenX: mem.LastSeenX,
@@ -3771,7 +3755,7 @@ namespace RustToDust.Ymir
                 {
                     continue;
                 }
-                if (!memState.SpectatorContacts.TryGetValue(s.Id, out var smem))
+                if (!memState.TryGetSpectatorContact(s.Id, out var smem))
                 {
                     continue;
                 }
@@ -3790,7 +3774,7 @@ namespace RustToDust.Ymir
                         TotalArmorRatio: s.Grid.TotalArmorRatio(),
                         IsTargetingSelf: s.Stance != SpectatorStance.Neutral && s.TargetContenderId == self.Id);
                 }
-                else if (!smem.VisibleToPlayer && MatchState.IsContactOnRadar(smem) && ghostCount < _obsGhostsScratch.Length)
+                else if (!smem.VisibleToPlayer && MatchState.IsContactOnRadar(in smem) && ghostCount < _obsGhostsScratch.Length)
                 {
                     _obsGhostsScratch[ghostCount++] = new BotRadarGhost(
                         LastSeenX: smem.LastSeenX,
@@ -4060,21 +4044,12 @@ namespace RustToDust.Ymir
                     for (int i = 0; i < State.Contenders.Count; i++)
                     {
                         _contenderPvs[obs.Id, i] = i == obs.Id;
-                        if (memState.ContenderContacts.TryGetValue(State.Contenders[i].Id, out var mem))
-                        {
-                            mem.VisibleToPlayer = false;
-                            mem.FaintHorizonPing = false;
-                        }
                     }
                     for (int i = 0; i < State.Spectators.Spectators.Count; i++)
                     {
                         _spectatorPvs[obs.Id, i] = false;
-                        if (memState.SpectatorContacts.TryGetValue(State.Spectators.Spectators[i].Id, out var smem))
-                        {
-                            smem.VisibleToPlayer = false;
-                            smem.FaintHorizonPing = false;
-                        }
                     }
+                    memState.ClearVisibilityFlags();
                     continue;
                 }
 
@@ -4092,7 +4067,7 @@ namespace RustToDust.Ymir
                         continue;
                     }
 
-                    var mem = memState.GetOrCreateContenderContact(c.Id);
+                    ref var mem = ref memState.GetOrCreateContenderContactRef(c.Id);
                     if (State.AreAllies(obs.Id, c.Id))
                     {
                         bool allyAlive = c.Alive || c.IsInDropPod;
@@ -4181,7 +4156,7 @@ namespace RustToDust.Ymir
                 for (int i = 0; i < State.Spectators.Spectators.Count; i++)
                 {
                     var s = State.Spectators.Spectators[i];
-                    var mem = memState.GetOrCreateSpectatorContact(s.Id);
+                    ref var mem = ref memState.GetOrCreateSpectatorContactRef(s.Id);
                     if (!s.Alive)
                     {
                         mem.VisibleToPlayer = false;
@@ -5062,8 +5037,8 @@ namespace RustToDust.Ymir
                 c.TargetLock.EntityId = entId;
 
                 bool liveLos = kind == TargetKind.Contender
-                    ? obsState.ContenderContacts.TryGetValue(tgtC!.Id, out var cMem) && cMem.VisibleToPlayer
-                    : obsState.SpectatorContacts.TryGetValue(tgtS!.Id, out var sMem) && sMem.VisibleToPlayer;
+                    ? obsState.TryGetContenderContact(tgtC!.Id, out var cMem) && cMem.VisibleToPlayer
+                    : obsState.TryGetSpectatorContact(tgtS!.Id, out var sMem) && sMem.VisibleToPlayer;
                 if (liveLos)
                 {
                     float maxTargetRange = TargetLockState.GetEffectiveMaxTargetRangeM(State);
@@ -5305,7 +5280,7 @@ namespace RustToDust.Ymir
             }
 
             ObserverDetectionState? obsState = shooterContender is not null
-                ? (State.ObserverStates.TryGetValue(shooterContender.Id, out var obs) ? obs : null)
+                ? (State.TryGetObserverState(shooterContender.Id, out var obs) ? obs : null)
                 : null;
 
             const float maxLockRadiusSq = 10f * 10f;
@@ -5330,7 +5305,7 @@ namespace RustToDust.Ymir
                     {
                         continue;
                     }
-                    if (obsState is null || !obsState.ContenderContacts.TryGetValue(c.Id, out var mem) || !mem.VisibleToPlayer)
+                    if (obsState is null || !obsState.TryGetContenderContact(c.Id, out var mem) || !mem.VisibleToPlayer)
                     {
                         continue;
                     }
@@ -5365,7 +5340,7 @@ namespace RustToDust.Ymir
                 }
                 if (shooterContender is not null)
                 {
-                    if (obsState is null || !obsState.SpectatorContacts.TryGetValue(s.Id, out var smem) || !smem.VisibleToPlayer)
+                    if (obsState is null || !obsState.TryGetSpectatorContact(s.Id, out var smem) || !smem.VisibleToPlayer)
                     {
                         continue;
                     }
