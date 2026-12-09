@@ -334,9 +334,19 @@ try {
         }
     }
 
-    & $GodotConsole --headless --audio-driver Dummy --path $ClientDir --quit --export-release "Windows Desktop" $exportExePath
-    if ($LASTEXITCODE -ne 0) {
-        throw "Godot --export-release failed with exit code $LASTEXITCODE."
+    $exportExit = 0
+    for ($attempt = 1; $attempt -le 2; $attempt++) {
+        & $GodotConsole --headless --audio-driver Dummy --path $ClientDir --quit --export-release "Windows Desktop" $exportExePath
+        $exportExit = $LASTEXITCODE
+        if ($exportExit -eq 0) {
+            break
+        }
+        if ($attempt -eq 1 -and $exportExit -eq -1073741819) {
+            Write-Warning "Godot --export-release hit teardown crash (-1073741819) on attempt 1; retrying cleanly once..."
+            Get-ChildItem -Path $StageDir -Force | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+            continue
+        }
+        throw "Godot --export-release failed with exit code $exportExit."
     }
 }
 finally {
