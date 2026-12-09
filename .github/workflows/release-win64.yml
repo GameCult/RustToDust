@@ -80,10 +80,8 @@ jobs:
         id: godot-cache
         uses: actions/cache@v4
         with:
-          path: |
-            ${{ runner.temp }}\godot-${{ env.GODOT_VERSION }}
-            ${{ env.APPDATA }}\Godot\export_templates\${{ env.GODOT_TEMPLATE_DIR_NAME }}
-          key: godot-mono-win64-${{ env.GODOT_VERSION }}-v1
+          path: ${{ runner.temp }}\godot-${{ env.GODOT_VERSION }}
+          key: godot-mono-win64-${{ env.GODOT_VERSION }}-v2
 
       - name: Download Godot 4.7.2-stable Mono & export templates
         if: steps.godot-cache.outputs.cache-hit != 'true'
@@ -92,8 +90,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $ver = $env:GODOT_VERSION
           $godotRoot = Join-Path $env:RUNNER_TEMP "godot-$ver"
-          $tplDest = Join-Path $env:APPDATA "Godot\export_templates\$($env:GODOT_TEMPLATE_DIR_NAME)"
-          New-Item -ItemType Directory -Force -Path $godotRoot, $tplDest | Out-Null
+          $tplCache = Join-Path $godotRoot "export_templates\$($env:GODOT_TEMPLATE_DIR_NAME)"
+          New-Item -ItemType Directory -Force -Path $godotRoot, $tplCache | Out-Null
 
           $baseUrl = "https://github.com/godotengine/godot/releases/download/$ver"
           $editorZip = Join-Path $env:RUNNER_TEMP "Godot_v${ver}_mono_win64.zip"
@@ -111,8 +109,24 @@ jobs:
           [System.IO.Compression.ZipFile]::ExtractToDirectory($editorZip, $godotRoot)
           $tplExtract = Join-Path $env:RUNNER_TEMP "godot-tpl-extract"
           [System.IO.Compression.ZipFile]::ExtractToDirectory($tplZip, $tplExtract)
-          Copy-Item -Path (Join-Path $tplExtract "templates\*") -Destination $tplDest -Recurse -Force
+          Copy-Item -Path (Join-Path $tplExtract "templates\*") -Destination $tplCache -Recurse -Force
           Remove-Item -Recurse -Force $editorZip, $tplZip, $tplExtract
+
+      - name: Link Godot export templates into APPDATA
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = $env:GODOT_VERSION
+          $tplCache = Join-Path $env:RUNNER_TEMP "godot-$ver\export_templates\$($env:GODOT_TEMPLATE_DIR_NAME)"
+          if (-not (Test-Path (Join-Path $tplCache "windows_release_x86_64.exe"))) {
+            throw "Cached Godot export templates missing under '$tplCache'"
+          }
+          $tplParent = Join-Path $env:APPDATA "Godot\export_templates"
+          $tplDest = Join-Path $tplParent $env:GODOT_TEMPLATE_DIR_NAME
+          New-Item -ItemType Directory -Force -Path $tplParent | Out-Null
+          if (Test-Path $tplDest) { Remove-Item -Recurse -Force $tplDest }
+          New-Item -ItemType Junction -Path $tplDest -Target $tplCache | Out-Null
+          Write-Host "Linked $tplDest -> $tplCache"
 
       - name: Resolve release tag metadata
         id: meta
