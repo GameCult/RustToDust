@@ -520,6 +520,7 @@ namespace RustToDust.Ymir
             if (yaw.HasValue) c.Yaw = yaw.Value;
             c.DriveGearSign = 0;
             c.DriveReversalHoldTimer = 0f;
+            c.DriveIdleSettleTimer = 0f;
 
             if (_contenderBodies.TryGetValue(contenderId, out var oldHandle))
             {
@@ -1960,6 +1961,7 @@ namespace RustToDust.Ymir
                 c.IsScrambling = false;
                 c.DriveGearSign = 0;
                 c.DriveReversalHoldTimer = 0f;
+                c.DriveIdleSettleTimer = 0f;
                 ApplyVtolFlightDrive(c, lane, mass, pos, q, vel, angVel, view, terrain, dt, injectEngineHeat);
                 return;
             }
@@ -1988,10 +1990,12 @@ namespace RustToDust.Ymir
                 {
                     c.DriveGearSign = 0;
                     c.DriveReversalHoldTimer = walker.ReversalHoldTimer;
+                    c.DriveIdleSettleTimer = 0f;
                 }
                 else
                 {
                     c.DriveReversalHoldTimer = 0f;
+                    c.DriveIdleSettleTimer = walker.IdleSettleTimer;
                     c.DriveGearSign = walker.CommittedDriveDir.LengthSquared() < 0.25f
                         ? (sbyte)0
                         : (Vector3.Dot(walker.CommittedDriveDir, wFwd) >= 0f ? (sbyte)1 : (sbyte)-1);
@@ -2012,6 +2016,22 @@ namespace RustToDust.Ymir
                 return;
             }
 
+            float horizSpdNow = MathF.Sqrt(vel.X * vel.X + vel.Z * vel.Z);
+            sbyte rawWantSign = MathF.Abs(c.ThrottleCmd) > 0.05f ? (sbyte)(c.ThrottleCmd > 0f ? 1 : -1) : (sbyte)0;
+            bool opposingGear = c.DriveGearSign != 0 && rawWantSign == -c.DriveGearSign;
+            Vector3 probeFwd = Vector3.Transform(Vector3.UnitZ, q);
+            probeFwd.Y = 0f;
+            if (probeFwd.LengthSquared() > 1e-4f) probeFwd = Vector3.Normalize(probeFwd);
+            else probeFwd = Vector3.UnitZ;
+            float probeOff = MathF.Min(2.4f, c.Grid.Spec.HalfLength);
+            var (_, nyC, _) = terrain.SampleNormal(pos.X, pos.Z);
+            var (_, nyF, _) = terrain.SampleNormal(pos.X + probeFwd.X * probeOff, pos.Z + probeFwd.Z * probeOff);
+            var (_, nyB, _) = terrain.SampleNormal(pos.X - probeFwd.X * probeOff, pos.Z - probeFwd.Z * probeOff);
+            bool onSteepBank = nyC < 0.85f || nyF < 0.85f || nyB < 0.85f;
+            bool lowSpeedForScramble = (c.IsScrambling && horizSpdNow <= 3.25f) ||
+                                       (horizSpdNow <= 2.50f && (!opposingGear || onSteepBank));
+            bool scramblePermitted = scrambleCmd && lowSpeedForScramble && c.DriveReversalHoldTimer <= 0f;
+
             ComputeTerrainSupport(
                 pos, q, vel, angVel, mass, c.Grid.Spec, terrain, mapKind, dt,
                 out Vector3 supportForce,
@@ -2020,11 +2040,11 @@ namespace RustToDust.Ymir
                 out int groundedCorners,
                 world,
                 streets,
-                scrambleCommanded: scrambleCmd,
+                scrambleCommanded: scramblePermitted,
                 selfLane: lane,
                 out bool bellyContact);
 
-            bool scrambleActive = scrambleCmd && c.IsGroundedActive && (groundedCorners > 0 || bellyContact);
+            bool scrambleActive = scramblePermitted && c.IsGroundedActive && (groundedCorners > 0 || bellyContact);
             c.IsScrambling = scrambleActive;
 
             var forward = Vector3.Transform(Vector3.UnitZ, q);
@@ -2126,6 +2146,7 @@ namespace RustToDust.Ymir
             {
                 c.DriveGearSign = 0;
                 c.DriveReversalHoldTimer = 0f;
+                c.DriveIdleSettleTimer = 0f;
                 if (!blockedBySteepCliff && MathF.Abs(c.ThrottleCmd) > 0.05f)
                 {
                     float enginePerf = c.Grid.ComputeEngineThermalPerformance();
@@ -2245,10 +2266,12 @@ namespace RustToDust.Ymir
             else
             {
                 // Cut 25: Wheeled & Tracked drivetrain braking-to-neutral clutch hysteresis
-                sbyte wantSign = MathF.Abs(c.ThrottleCmd) > 0.05f ? (sbyte)(c.ThrottleCmd > 0f ? 1 : -1) : (sbyte)0;
+                float fullClutchDwell = Math.Clamp(0.14f + 0.045f * (mass / 1000f), 0.16f, 0.36f);
+                sbyte wantSign = rawWantSign;
                 if (c.DriveReversalHoldTimer > 0f)
                 {
                     c.DriveReversalHoldTimer = MathF.Max(0f, c.DriveReversalHoldTimer - dt);
+                    c.DriveIdleSettleTimer = 0f;
                     force -= new Vector3(vel.X, 0f, vel.Z) * (mass * 12f * gripScale);
                 }
                 else if (c.DriveGearSign != 0 && wantSign == -c.DriveGearSign && groundedCorners > 0)
@@ -2256,15 +2279,25 @@ namespace RustToDust.Ymir
                     float vAlongGear = forwardSpeed * c.DriveGearSign;
                     if (vAlongGear > 0.60f)
                     {
+                        c.DriveIdleSettleTimer = 0f;
                         float maxStopForce = vAlongGear * mass / dt;
                         float brakeForce = MathF.Min((thrust * 1.25f + mass * 7.5f) * gripScale, maxStopForce);
                         force -= effectiveDriveFwd * (c.DriveGearSign * brakeForce);
                     }
                     else
                     {
-                        c.DriveReversalHoldTimer = Math.Clamp(0.14f + 0.045f * (mass / 1000f), 0.16f, 0.36f);
+                        float remDwell = MathF.Max(0f, fullClutchDwell - c.DriveIdleSettleTimer);
+                        c.DriveIdleSettleTimer = 0f;
                         c.DriveGearSign = 0;
-                        force -= new Vector3(vel.X, 0f, vel.Z) * (mass * 12f * gripScale);
+                        if (remDwell > 1e-3f)
+                        {
+                            c.DriveReversalHoldTimer = remDwell;
+                            force -= new Vector3(vel.X, 0f, vel.Z) * (mass * 12f * gripScale);
+                        }
+                        else
+                        {
+                            force += effectiveDriveFwd * (c.ThrottleCmd * thrust - (thrust / maxSpeed) * forwardSpeed) * gripScale;
+                        }
                     }
                 }
                 else
@@ -2273,20 +2306,42 @@ namespace RustToDust.Ymir
                     {
                         if (c.DriveGearSign == 0)
                         {
-                            if (forwardSpeed * wantSign > 2.50f)
+                            c.DriveIdleSettleTimer = 0f;
+                            if (forwardSpeed * wantSign > 0.75f)
                             {
                                 c.DriveGearSign = wantSign;
                             }
                         }
-                        else if (c.DriveGearSign == wantSign && forwardSpeed * wantSign < 0.60f)
+                        else if (c.DriveGearSign == wantSign)
                         {
-                            // Stalled or bounced off a wall/crater bank: rolling momentum along the gear is already dissipated
-                            c.DriveGearSign = 0;
+                            if (forwardSpeed * wantSign < 0.60f)
+                            {
+                                // Stalled against a wall/crater bank: settle for full clutch dwell before clearing gear
+                                c.DriveIdleSettleTimer += dt;
+                                if (c.DriveIdleSettleTimer >= fullClutchDwell)
+                                {
+                                    c.DriveGearSign = 0;
+                                    c.DriveIdleSettleTimer = 0f;
+                                }
+                            }
+                            else
+                            {
+                                c.DriveIdleSettleTimer = 0f;
+                            }
                         }
                     }
-                    else if (MathF.Abs(forwardSpeed) < 0.60f)
+                    else if (c.DriveGearSign != 0 && MathF.Abs(forwardSpeed) < 0.60f)
                     {
-                        c.DriveGearSign = 0;
+                        c.DriveIdleSettleTimer += dt;
+                        if (c.DriveIdleSettleTimer >= fullClutchDwell)
+                        {
+                            c.DriveGearSign = 0;
+                            c.DriveIdleSettleTimer = 0f;
+                        }
+                    }
+                    else
+                    {
+                        c.DriveIdleSettleTimer = 0f;
                     }
 
                     force += effectiveDriveFwd * (c.ThrottleCmd * thrust - (thrust / maxSpeed) * forwardSpeed) * gripScale;
@@ -2320,7 +2375,14 @@ namespace RustToDust.Ymir
             {
                 torque += right * extraPitchTorque;
             }
-            torque.Y = ComputeMassScaledYawTorque(mass, turnRate, c.SteerCmd, angVel.Y, view.Size0[lane], view.Size2[lane]);
+            torque.Y = ComputeMassScaledYawTorque(
+                mass,
+                scrambleActive ? turnRate * 0.75f : turnRate,
+                c.SteerCmd,
+                angVel.Y,
+                view.Size0[lane],
+                view.Size2[lane],
+                lowGearTorqueBoost: scrambleActive ? 1.75f : 1.0f);
 
             view.ForceX[lane] = force.X;
             view.ForceY[lane] = force.Y;
@@ -2336,15 +2398,18 @@ namespace RustToDust.Ymir
             float steerCmd,
             float curAngVelY,
             float halfExtentX,
-            float halfExtentZ)
+            float halfExtentZ,
+            float lowGearTorqueBoost = 1.0f)
         {
             float iy = mass * (halfExtentX * halfExtentX + halfExtentZ * halfExtentZ) / 3f;
             float targetYawVel = -steerCmd * turnRate;
             float yawMassFactor = Math.Clamp(MathF.Pow(1400f / MathF.Max(600f, mass), 0.42f), 0.42f, 1.35f);
             bool isZeroSteer = MathF.Abs(targetYawVel) < 1e-3f;
             bool isReversing = !isZeroSteer && curAngVelY * targetYawVel < -0.05f;
-            float maxYawAccel = Math.Clamp(turnRate * (4.1f * yawMassFactor), 5.5f, 26.0f);
-            float gain = isZeroSteer ? 26.0f : 16.0f;
+            float maxYawAccel = Math.Clamp(turnRate * (4.1f * yawMassFactor), 5.5f, 26.0f) * lowGearTorqueBoost;
+            float gain = isZeroSteer
+                ? 26.0f * Math.Clamp(yawMassFactor, 1.0f, 1.25f)
+                : (isReversing ? 16.0f : 13.5f) * yawMassFactor * lowGearTorqueBoost;
             float maxAlpha = isZeroSteer ? maxYawAccel * 1.45f : (isReversing ? maxYawAccel * 1.15f : maxYawAccel);
             float desiredAlpha = (targetYawVel - curAngVelY) * gain;
             return iy * Math.Clamp(desiredAlpha, -maxAlpha, maxAlpha);

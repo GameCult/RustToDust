@@ -314,6 +314,7 @@ namespace RustToDust.Core
         public bool IsScrambling { get; set; }
         public sbyte DriveGearSign { get; set; }
         public float DriveReversalHoldTimer { get; set; }
+        public float DriveIdleSettleTimer { get; set; }
         public int? AiTargetContenderId { get; set; }
         public int ContenderKills { get; set; }
         public int SpectatorKills { get; set; }
@@ -369,6 +370,7 @@ namespace RustToDust.Core
             IsScrambling = false;
             DriveGearSign = 0;
             DriveReversalHoldTimer = 0f;
+            DriveIdleSettleTimer = 0f;
             OverheatWarned = false;
             MaxThermalRatio = 0f;
             ActiveHoTRemainingSec = 0f;
