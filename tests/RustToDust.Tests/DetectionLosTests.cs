@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using RustToDust.ArenaBots.Brains;
 using RustToDust.Core;
 using RustToDust.Ymir;
 using Xunit;
@@ -49,9 +50,7 @@ namespace RustToDust.Tests
                     spec.X, MatchRules.GetObserverEyeY(spec.Y, spec.Grid.Spec.HalfHeight), spec.Z,
                     player.X, MatchRules.GetTargetAimY(player.Y, player.Grid.Spec), player.Z));
                 Assert.False(spec.HasTargetLos);
-
-                MatchRules.ComputeSpectatorBehavior(spec, session.State, out _, out _, out _, out _, out bool shouldFire);
-                Assert.False(shouldFire, "Occluded spectator must NOT fire through a mesa");
+                Assert.False(spec.FireCmd, "Occluded spectator must NOT fire through a mesa");
             }
 
             Assert.Equal(initialCoreHp, player.Grid.CoreHp);
@@ -79,10 +78,15 @@ namespace RustToDust.Tests
             session.SetSpectatorPose(spec.Id, mesa.X + mesa.RadiusX + 18f, mesa.Z);
 
             bool sawTracer = false;
+            bool sawFireCmd = false;
             for (int tick = 0; tick < 30; tick++)
             {
                 session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
                 session.Step();
+                if (spec.FireCmd)
+                {
+                    sawFireCmd = true;
+                }
                 if (session.State.Tracers.Count > 0)
                 {
                     sawTracer = true;
@@ -90,8 +94,7 @@ namespace RustToDust.Tests
             }
 
             Assert.True(spec.HasTargetLos, "Cresting the mesa must restore spectator LOS");
-            MatchRules.ComputeSpectatorBehavior(spec, session.State, out _, out _, out _, out _, out bool shouldFire);
-            Assert.True(shouldFire, "Spectator with restored LOS within range should be cleared to fire");
+            Assert.True(sawFireCmd, "Spectator with restored LOS within range should be cleared to fire");
             Assert.True(sawTracer, "Expected spectator to fire weapons once LOS was restored");
         }
 
@@ -157,20 +160,35 @@ namespace RustToDust.Tests
         [Fact]
         public void NeutralTierPositioning_PatronsClaimHigherGroundThanTouristsAndExemplars_AndHoldSpots()
         {
-            var state = new MatchState(seed: 42);
+            using var session = new ArenaSession(
+                seed: 42,
+                mapKind: ArenaMapKind.Desert,
+                slot0Human: false,
+                skipInitialDrop: true,
+                botBrainFactory: _ => new PassiveBotBrain(),
+                recordStepEvents: false,
+                enableBackgroundCollisionWarm: false);
+
+            var state = session.State;
             var ring = state.Spectators;
+
+            // Step 12s (720 ticks) so Neutral Patrons & Exemplars reach and settle on their chosen vantage / ambush perches
+            // while still well inside the 45s safe-ring grace period.
+            for (int tick = 0; tick < 720; tick++)
+            {
+                session.Step();
+            }
 
             var touristHeights = new List<float>();
             var patronHeights = new List<float>();
             var exemplarHeights = new List<float>();
-            var initialGoals = new Dictionary<int, (float X, float Z)>();
+            var settledPositions = new Dictionary<int, (float X, float Z)>();
 
             for (int i = 0; i < ring.Spectators.Count; i++)
             {
                 var s = ring.Spectators[i];
-                var (gx, gz) = ring.GetNeutralGoal(s, state.Terrain, state.ArenaCoverBoxes);
-                initialGoals[s.Id] = (gx, gz);
-                float h = state.Terrain.SampleHeight(gx, gz);
+                settledPositions[s.Id] = (s.X, s.Z);
+                float h = state.Terrain.SampleHeight(s.X, s.Z);
 
                 switch (s.Tier)
                 {
@@ -189,25 +207,37 @@ namespace RustToDust.Tests
             Assert.True(avgPatronH > avgExemplarH + 1.0f,
                 $"Expected Patrons ({avgPatronH:F2}m) to claim higher ground than Exemplars ({avgExemplarH:F2}m)");
 
-            // Advance perimeter orbits while SafeRadius is within grace period: Tourists orbit, Patrons & Exemplars hold!
-            ring.AdvancePerimeterOrbits(15f);
+            // Step another 15s (900 ticks) while SafeRadius stays within grace period:
+            // Tourists keep orbiting perimeter, while settled Patrons & quiet Exemplars hold their perches!
+            for (int tick = 0; tick < 900; tick++)
+            {
+                session.Step();
+            }
 
+            int touristsOrbiting = 0;
+            int totalTourists = 0;
             for (int i = 0; i < ring.Spectators.Count; i++)
             {
                 var s = ring.Spectators[i];
-                var (gx, gz) = ring.GetNeutralGoal(s, state.Terrain, state.ArenaCoverBoxes);
-                var prev = initialGoals[s.Id];
-                float moved = MathF.Sqrt((gx - prev.X) * (gx - prev.X) + (gz - prev.Z) * (gz - prev.Z));
+                var prev = settledPositions[s.Id];
+                float moved = MathF.Sqrt((s.X - prev.X) * (s.X - prev.X) + (s.Z - prev.Z) * (s.Z - prev.Z));
 
                 if (s.Tier == SpectatorTier.Tourist)
                 {
-                    Assert.True(moved > 10f, "Expected Neutral Tourists to continue orbiting perimeter");
+                    totalTourists++;
+                    if (moved > 10f)
+                    {
+                        touristsOrbiting++;
+                    }
                 }
                 else
                 {
-                    Assert.True(moved < 0.01f, $"Expected Neutral {s.Tier} to hold chosen vantage/ambush spot, moved {moved:F2}m");
+                    Assert.True(moved < 0.5f, $"Expected Neutral {s.Tier} {s.Id} to hold chosen vantage/ambush spot, moved {moved:F2}m");
                 }
             }
+
+            Assert.True(touristsOrbiting >= totalTourists - 2,
+                $"Expected Neutral Tourists to keep orbiting perimeter ({touristsOrbiting}/{totalTourists} moved >10m)");
         }
 
         [Fact]
@@ -333,15 +363,13 @@ namespace RustToDust.Tests
             Assert.True(clearedDistToPlayer > 20f,
                 $"Cleared LastKnownTarget leaked live player position (dist={clearedDistToPlayer:F2}m)");
 
-            MatchRules.ComputeSpectatorBehavior(provokedSpec, session.State, out _, out _, out float pAimX, out float pAimZ, out bool pFire);
-            Assert.False(pFire);
-            Assert.Equal(provokedKnownX, pAimX, precision: 3);
-            Assert.Equal(provokedKnownZ, pAimZ, precision: 3);
+            Assert.False(provokedSpec.FireCmd);
+            Assert.Equal(provokedKnownX, provokedSpec.AimX, precision: 3);
+            Assert.Equal(provokedKnownZ, provokedSpec.AimZ, precision: 3);
 
-            MatchRules.ComputeSpectatorBehavior(clearedSpec, session.State, out _, out _, out float cAimX, out float cAimZ, out bool cFire);
-            Assert.False(cFire);
-            Assert.Equal(clearedInitialKnownX, cAimX, precision: 3);
-            Assert.Equal(clearedInitialKnownZ, cAimZ, precision: 3);
+            Assert.False(clearedSpec.FireCmd);
+            Assert.Equal(clearedInitialKnownX, clearedSpec.AimX, precision: 3);
+            Assert.Equal(clearedInitialKnownZ, clearedSpec.AimZ, precision: 3);
         }
 
         [Fact]

@@ -1,0 +1,1030 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Numerics;
+using System.Reflection;
+using RustToDust.ArenaBench.Submission;
+using RustToDust.ArenaBots;
+using RustToDust.ArenaBots.Brains;
+using RustToDust.ArenaBots.Brains.Spectators;
+using RustToDust.ArenaBots.Common;
+using RustToDust.ArenaBots.Contracts;
+using RustToDust.Core;
+using RustToDust.Core.Bots;
+using RustToDust.Net;
+using RustToDust.Ymir;
+using Xunit;
+using Xunit.Abstractions;
+
+namespace RustToDust.Tests
+{
+    [Collection("SionShockSolver")]
+    public sealed class SpectatorAmbushBrainTests
+    {
+        private readonly ITestOutputHelper _output;
+
+        public SpectatorAmbushBrainTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
+
+        private sealed class SyntheticWorldQuery : IBotWorldQuery
+        {
+            public Func<float, float, float>? HeightFunc { get; init; }
+            public Func<float, float, (float Nx, float Ny, float Nz)>? NormalFunc { get; init; }
+            public Func<float, float, float, bool>? BlockedFunc { get; init; }
+            public Func<float, float, float, float, float, float, bool>? LosFunc { get; init; }
+            public float MaxSensorRangeMeters => 450f;
+
+            public float SampleTerrainHeight(float x, float z) => HeightFunc is not null ? HeightFunc(x, z) : 0f;
+            public (float Nx, float Ny, float Nz) SampleTerrainNormal(float x, float z) =>
+                NormalFunc is not null ? NormalFunc(x, z) : (0f, 1f, 0f);
+            public bool HasLineOfSight(float ax, float ay, float az, float bx, float by, float bz) =>
+                LosFunc is null || LosFunc(ax, ay, az, bx, by, bz);
+            public bool RaycastStatic(Vector3 origin, Vector3 direction, float maxDistance, out float hitDistance)
+            {
+                hitDistance = 0f;
+                return false;
+            }
+            public bool IsPointBlocked(float x, float z, float padding = 0f) =>
+                BlockedFunc is not null && BlockedFunc(x, z, padding);
+        }
+
+        private sealed class AmbushProbeBrain : IBotBrain
+        {
+            private readonly IBotBrain _inner;
+            private readonly Vector3 _interestPos;
+            private readonly float _preferredRange;
+            public bool Probed { get; private set; }
+            public bool FoundSpot { get; private set; }
+            public StealthAmbushSpot Spot { get; private set; }
+            public IBotWorldQuery? CapturedWorld { get; private set; }
+
+            public AmbushProbeBrain(IBotBrain inner, Vector3 interestPos, float preferredRange)
+            {
+                _inner = inner;
+                _interestPos = interestPos;
+                _preferredRange = preferredRange;
+            }
+
+            public string Id => _inner.Id;
+            public void Reset(int matchSeed, int slotId, int squadId, ArenaMapKind mapKind) =>
+                _inner.Reset(matchSeed, slotId, squadId, mapKind);
+
+            public BotDecision Decide(in BotObservation obs)
+            {
+                if (!Probed)
+                {
+                    Probed = true;
+                    CapturedWorld = obs.World;
+                    FoundSpot = BotTacticalQueries.TryFindStealthAmbushSpot(
+                        in obs, _interestPos, _preferredRange, out var spot);
+                    Spot = spot;
+                }
+                return _inner.Decide(in obs);
+            }
+        }
+
+        private sealed class ApproachRecordingBrain : IBotBrain
+        {
+            private readonly IBotBrain _inner;
+            private readonly float _goalX;
+            private readonly float _goalZ;
+            public int SampledSteps { get; private set; }
+            public int OccludedSteps { get; private set; }
+
+            public ApproachRecordingBrain(IBotBrain inner, float goalX, float goalZ)
+            {
+                _inner = inner;
+                _goalX = goalX;
+                _goalZ = goalZ;
+            }
+
+            public string Id => _inner.Id;
+            public void Reset(int matchSeed, int slotId, int squadId, ArenaMapKind mapKind) =>
+                _inner.Reset(matchSeed, slotId, squadId, mapKind);
+
+            public BotDecision Decide(in BotObservation obs)
+            {
+                var (_, _, exposed) = BotTacticalQueries.SelectOccludedApproachWaypoint(in obs, _goalX, _goalZ, lookaheadM: 30f);
+                SampledSteps++;
+                if (!exposed)
+                {
+                    OccludedSteps++;
+                }
+                return _inner.Decide(in obs);
+            }
+        }
+
+        private static string FindRepoRoot()
+        {
+            string dir = AppContext.BaseDirectory;
+            for (int i = 0; i < 10; i++)
+            {
+                if (File.Exists(Path.Combine(dir, "RustToDust.slnx")))
+                {
+                    return dir;
+                }
+                string? parent = Directory.GetParent(dir)?.FullName;
+                if (string.IsNullOrEmpty(parent) || parent == dir)
+                {
+                    break;
+                }
+                dir = parent;
+            }
+            throw new DirectoryNotFoundException("Could not locate RustToDust.slnx repo root.");
+        }
+
+        [Fact]
+        public void Exemplar_SelectsCornerAmbushWithConcealedHoldAndOpenPeekLane_OnSion()
+        {
+            using var probeSession = new ArenaSession(
+                seed: 42,
+                mapKind: ArenaMapKind.Sion,
+                slot0Human: false,
+                skipInitialDrop: true,
+                botBrainFactory: _ => new PassiveBotBrain(),
+                recordStepEvents: false,
+                enableBackgroundCollisionWarm: false);
+
+            var city = probeSession.State.SionCity;
+            Assert.NotNull(city);
+
+            // Locate a downtown Sion plaza/intersection with navigable avenues & adjacent standing buildings
+            Vector3 interestPos = default;
+            Vector3 exemplarStart = default;
+            Vector3 exposedStreetPoint = default;
+            bool foundSetup = false;
+
+            for (int gx = -200; gx <= 200 && !foundSetup; gx += 25)
+            {
+                for (int gz = -200; gz <= 200 && !foundSetup; gz += 25)
+                {
+                    float gH = probeSession.State.Terrain.SampleHeight(gx, gz);
+                    if (gH > 32f || city!.IsSolidBuildingAtXz(gx, gz, 8f) || probeSession.State.Terrain.SampleNormal(gx, gz).Ny < 0.94f)
+                    {
+                        continue;
+                    }
+                    // Require a mix of open streets AND standing buildings nearby (real downtown intersection, not a sealed block or empty field)
+                    int nearbyBldgs = 0;
+                    int nearbyOpenStreets = 0;
+                    for (int a = 0; a < 12; a++)
+                    {
+                        float ang = a * (MathF.Tau / 12f);
+                        float bx = gx + MathF.Cos(ang) * 48f;
+                        float bz = gz + MathF.Sin(ang) * 48f;
+                        if (city.IsSolidBuildingAtXz(bx, bz, 1f)) nearbyBldgs++;
+                        else if (!city.IsSolidBuildingAtXz(bx, bz, 2.6f)) nearbyOpenStreets++;
+                    }
+                    if (nearbyBldgs < 3 || nearbyOpenStreets < 3)
+                    {
+                        continue;
+                    }
+
+                    // Find an unblocked open-street point ~28m away with direct open LOS (for negative mutation check)
+                    bool hasExposed = false;
+                    float intY = gH + 2.4f;
+                    for (int a = 0; a < 12; a++)
+                    {
+                        float ang = a * (MathF.Tau / 12f);
+                        float ex = gx + MathF.Cos(ang) * 28f;
+                        float ez = gz + MathF.Sin(ang) * 28f;
+                        if (city.IsSolidBuildingAtXz(ex, ez, 8f))
+                        {
+                            continue;
+                        }
+                        float ey = probeSession.State.Terrain.SampleHeight(ex, ez) + 3.2f;
+                        if (probeSession.HasLineOfSight(ex, ey, ez, gx, intY, gz))
+                        {
+                            exposedStreetPoint = new Vector3(ex, ey, ez);
+                            hasExposed = true;
+                            break;
+                        }
+                    }
+                    if (!hasExposed)
+                    {
+                        continue;
+                    }
+
+                    // Find an unblocked Exemplar spawn ~135m away on the downtown floor across urban blocks
+                    for (int a = 0; a < 12; a++)
+                    {
+                        float ang = a * (MathF.Tau / 12f);
+                        float sx = gx + MathF.Cos(ang) * 135f;
+                        float sz = gz + MathF.Sin(ang) * 135f;
+                        float sH = probeSession.State.Terrain.SampleHeight(sx, sz);
+                        if (MathF.Abs(sH - gH) > 8f ||
+                            city.IsSolidBuildingAtXz(sx, sz, 4f) ||
+                            probeSession.State.Terrain.SampleNormal(sx, sz).Ny < 0.90f)
+                        {
+                            continue;
+                        }
+                        float sy = sH + 3.2f;
+                        if (!probeSession.HasLineOfSight(sx, sy, sz, gx, intY, gz))
+                        {
+                            interestPos = new Vector3(gx, intY, gz);
+                            exemplarStart = new Vector3(sx, sH, sz);
+                            foundSetup = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            Assert.True(foundSetup, "Expected to locate a valid Sion urban plaza + building-corner setup");
+
+            AmbushProbeBrain? capturedProbe = null;
+            int probedSpecId = -1;
+            using var session = new ArenaSession(
+                seed: 42,
+                mapKind: ArenaMapKind.Sion,
+                slot0Human: false,
+                skipInitialDrop: true,
+                botBrainFactory: _ => new PassiveBotBrain(),
+                recordStepEvents: false,
+                enableBackgroundCollisionWarm: false,
+                spectatorBrainFactory: s =>
+                {
+                    var inner = LiveBotRoster.CreateBrainForSpectator(42, s.Tier, s.Id);
+                    if (s.Tier == SpectatorTier.Exemplar && capturedProbe is null)
+                    {
+                        probedSpecId = s.Id;
+                        capturedProbe = new AmbushProbeBrain(inner, interestPos, preferredRange: 64f);
+                        return capturedProbe;
+                    }
+                    return inner;
+                });
+
+            Assert.NotNull(capturedProbe);
+            session.SetSpectatorPose(probedSpecId, exemplarStart.X, exemplarStart.Z);
+
+            // Step until the probed Exemplar receives its initial evaluation tick (<= 20 ticks under 4/tick cap)
+            for (int t = 0; t < 25 && !capturedProbe!.Probed; t++)
+            {
+                session.Step();
+            }
+
+            Assert.True(capturedProbe!.Probed, "Expected probed Exemplar brain to be evaluated");
+            Assert.True(capturedProbe.FoundSpot, $"Expected TryFindStealthAmbushSpot to find a valid Sion corner ambush spot (interest={interestPos}, start={exemplarStart})");
+            Assert.NotNull(capturedProbe.CapturedWorld);
+
+            var spot = capturedProbe.Spot;
+            var spec = session.State.Spectators.Spectators.First(s => s.Id == probedSpecId);
+            float pad = MathF.Max(spec.Grid.Spec.HalfWidth, spec.Grid.Spec.HalfLength) + 0.75f;
+            float eyeOff = Math.Clamp(
+                MatchRules.GetObserverEyeY(spec.Y, spec.Grid.Spec) - session.State.Terrain.SampleHeight(spec.X, spec.Z),
+                1.6f, 6.0f);
+
+            // 1. Hold point is navigable & unblocked
+            Assert.False(capturedProbe.CapturedWorld!.IsPointBlocked(spot.HoldX, spot.HoldZ, pad));
+
+            // 2. Hold point has real urban building-corner cover adjacency (lateral ±6m or forward 7m wall per Spec 5.2 Case A)
+            float toIntX = interestPos.X - spot.HoldX;
+            float toIntZ = interestPos.Z - spot.HoldZ;
+            float toIntLen = MathF.Sqrt(toIntX * toIntX + toIntZ * toIntZ);
+            Assert.True(toIntLen > 10f);
+            float dirX = toIntX / toIntLen;
+            float dirZ = toIntZ / toIntLen;
+            bool holdHasCornerCover =
+                BotTacticalQueries.HasLateralCoverAdjacency(capturedProbe.CapturedWorld, spot.HoldX, spot.HoldZ, dirX, dirZ, 6f) ||
+                capturedProbe.CapturedWorld.IsPointBlocked(spot.HoldX + dirX * 7f, spot.HoldZ + dirZ * 7f, 0.8f);
+            Assert.True(holdHasCornerCover, "Expected Sion Exemplar hold spot to sit adjacent to building corner cover");
+
+            // 3. Hold point is ACTUALLY CONCEALED (!HasLineOfSight) from interestPos
+            float holdEyeY = session.State.Terrain.SampleHeight(spot.HoldX, spot.HoldZ) + eyeOff;
+            Assert.False(
+                session.HasLineOfSight(spot.HoldX, holdEyeY, spot.HoldZ, interestPos.X, interestPos.Y, interestPos.Z),
+                "Exemplar ambush Hold spot must break LOS to the watched plaza/target");
+
+            // 4. Peek step is within <= 9m and has a REAL OPEN FIRING LANE (HasLineOfSight)
+            float peekStepDist = MathF.Sqrt(
+                (spot.PeekX - spot.HoldX) * (spot.PeekX - spot.HoldX) +
+                (spot.PeekZ - spot.HoldZ) * (spot.PeekZ - spot.HoldZ));
+            Assert.True(peekStepDist <= 9.0f, $"Peek step distance {peekStepDist:F2}m exceeded 9m");
+
+            float peekEyeY = session.State.Terrain.SampleHeight(spot.PeekX, spot.PeekZ) + eyeOff;
+            Assert.True(
+                session.HasLineOfSight(spot.PeekX, peekEyeY, spot.PeekZ, interestPos.X, interestPos.Y, interestPos.Z),
+                "Exemplar ambush Peek step must open a real firing lane onto the target");
+
+            // Negative Mutation Check: naive open-street point FAILS BOTH concealment and corner-cover assertions
+            float expToIntX = interestPos.X - exposedStreetPoint.X;
+            float expToIntZ = interestPos.Z - exposedStreetPoint.Z;
+            float expLen = MathF.Sqrt(expToIntX * expToIntX + expToIntZ * expToIntZ);
+            float expDirX = expToIntX / expLen;
+            float expDirZ = expToIntZ / expLen;
+            bool exposedHasCover =
+                BotTacticalQueries.HasLateralCoverAdjacency(capturedProbe.CapturedWorld, exposedStreetPoint.X, exposedStreetPoint.Z, expDirX, expDirZ, 6f) ||
+                capturedProbe.CapturedWorld.IsPointBlocked(exposedStreetPoint.X + expDirX * 7f, exposedStreetPoint.Z + expDirZ * 7f, 0.8f);
+            bool exposedHasLos = session.HasLineOfSight(
+                exposedStreetPoint.X, exposedStreetPoint.Y, exposedStreetPoint.Z, interestPos.X, interestPos.Y, interestPos.Z);
+            Assert.True(exposedHasLos, "Sanity: open-street control point must be exposed to target");
+            Assert.False(exposedHasCover, "Sanity: open-street control point must lack corner cover");
+        }
+
+        [Fact]
+        public void Exemplar_ApproachRoutePrefersOccludedAlleyOverExposedBoulevard()
+        {
+            // Part A: Deterministic boulevard-vs-alley layout proving >80% occluded waypoints & alley selection
+            // Central boulevard: x in [-10, 10], completely exposed to two watching contenders at (0, 140) and (0, 160).
+            // Building row separates boulevard from parallel east alley: x in [10, 22] blocked for z in [15, 130].
+            // East alley: x in [22, 36] open, flanked by building wall on west (x=22) and east (x=36..44 blocked).
+            static bool IsUrbanBlock(float x, float z, float pad)
+            {
+                if (z >= 15f - pad && z <= 130f + pad)
+                {
+                    if (x >= 10f - pad && x <= 20f + pad) return true; // inner wall separating boulevard & alley
+                    if (x >= 35f - pad && x <= 45f + pad) return true; // outer alley wall
+                }
+                return false;
+            }
+
+            static bool HasBoulevardLos(float ax, float ay, float az, float bx, float by, float bz)
+            {
+                _ = ay;
+                _ = by;
+                // Sample segment against the building row x in [10, 20], z in [15, 130]
+                for (int s = 1; s < 16; s++)
+                {
+                    float t = s / 16f;
+                    float mx = ax + (bx - ax) * t;
+                    float mz = az + (bz - az) * t;
+                    if (mx >= 10f && mx <= 20f && mz >= 15f && mz <= 130f)
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            var world = new SyntheticWorldQuery
+            {
+                BlockedFunc = IsUrbanBlock,
+                LosFunc = HasBoulevardLos
+            };
+
+            var watchers = new[]
+            {
+                new BotVisibleContender(0, 0, new Vector3(0f, 1.5f, 140f), new Vector3(0f, 2.5f, 140f), Vector3.Zero, MathF.PI, Catalog.Jackal, 1f, 1f, 0.1f),
+                new BotVisibleContender(1, 1, new Vector3(0f, 1.5f, 160f), new Vector3(0f, 2.5f, 160f), Vector3.Zero, MathF.PI, Catalog.Jackal, 1f, 1f, 0.1f)
+            };
+
+            float curX = 25f;
+            float curZ = 5f;
+            const float goalX = 27f;
+            const float goalZ = 125f;
+
+            int steps = 0;
+            int occludedSteps = 0;
+            int stayedInAlleySteps = 0;
+            for (int step = 0; step < 20; step++)
+            {
+                if (MathF.Abs(goalZ - curZ) < 6f)
+                {
+                    break;
+                }
+                var self = CreateSpectatorSelf(1000, new Vector3(curX, 2f, curZ), 0f, Catalog.Raptor);
+                var obs = new BotObservation
+                {
+                    Self = self,
+                    VisibleContenders = watchers,
+                    Match = CreateMatchContext(ArenaMapKind.Sion, 560f),
+                    World = world,
+                    Spectator = new BotSpectatorContext(
+                        SpectatorTier.Exemplar, SpectatorStance.Neutral, null, false, 0f, 0f, 0f, float.PositiveInfinity, 560f, 0f, 30f, true)
+                };
+
+                var (wx, wz, exposed) = BotTacticalQueries.SelectOccludedApproachWaypoint(in obs, goalX, goalZ, lookaheadM: 22f);
+                steps++;
+                if (!exposed && !HasBoulevardLos(wx, 3f, wz, 0f, 2.5f, 140f))
+                {
+                    occludedSteps++;
+                }
+                if (wx >= 20f)
+                {
+                    stayedInAlleySteps++;
+                }
+
+                // Advance along chosen waypoint
+                float dx = wx - curX;
+                float dz = wz - curZ;
+                float len = MathF.Sqrt(dx * dx + dz * dz);
+                if (len > 0.5f)
+                {
+                    float move = MathF.Min(12f, len);
+                    curX += (dx / len) * move;
+                    curZ += (dz / len) * move;
+                }
+            }
+
+            Assert.True(steps >= 8, $"Expected >= 8 approach steps, got {steps}");
+            Assert.True(occludedSteps >= (int)MathF.Ceiling(steps * 0.80f),
+                $"Expected >80% occluded approach waypoints, got {occludedSteps}/{steps}");
+            Assert.True(stayedInAlleySteps >= (int)MathF.Ceiling(steps * 0.80f),
+                $"Expected Exemplar to stay in building-flanked alley rather than exposed boulevard ({stayedInAlleySteps}/{steps})");
+            Assert.True(curZ >= 100f, $"Expected Exemplar to reach ambush sector, ended at z={curZ:F1}");
+
+            // Part B: Live Sion ArenaSession 120-tick movement with Option A gunfire magnet stays non-hostile and navigates cleanly
+            ApproachRecordingBrain? recBrain = null;
+            int trackedId = -1;
+            using var session = new ArenaSession(
+                seed: 42,
+                mapKind: ArenaMapKind.Sion,
+                slot0Human: false,
+                skipInitialDrop: true,
+                botBrainFactory: _ => new PassiveBotBrain(),
+                recordStepEvents: false,
+                enableBackgroundCollisionWarm: false,
+                spectatorBrainFactory: s =>
+                {
+                    var inner = LiveBotRoster.CreateBrainForSpectator(42, s.Tier, s.Id);
+                    if (s.Tier == SpectatorTier.Exemplar && recBrain is null)
+                    {
+                        trackedId = s.Id;
+                        recBrain = new ApproachRecordingBrain(inner, 0f, 0f);
+                        return recBrain;
+                    }
+                    return inner;
+                });
+
+            var spec = session.State.Spectators.Spectators.First(s => s.Id == trackedId);
+            // Emit gunfire inside the Option A stalking band to trigger proactive Neutral Exemplar stalking
+            float pingX = spec.X * 0.72f;
+            float pingZ = spec.Z * 0.72f;
+            session.State.RecordGunfire(pingX, pingZ);
+
+            for (int t = 0; t < 120; t++)
+            {
+                if (t % 30 == 0)
+                {
+                    session.State.RecordGunfire(pingX, pingZ);
+                }
+                session.Step();
+                Assert.False(spec.FireCmd, "Neutral Exemplar must NEVER fire while stalking gunfire");
+            }
+
+            Assert.NotNull(recBrain);
+            Assert.True(recBrain!.SampledSteps > 0);
+        }
+
+        [Fact]
+        public void ProvokedExemplar_PeeksDodgesOrdnanceAndUsesCut25ChassisScrambleAndWeaponGroups()
+        {
+            using var session = new ArenaSession(
+                seed: 42,
+                mapKind: ArenaMapKind.Desert,
+                slot0Human: true,
+                skipInitialDrop: true,
+                botBrainFactory: _ => new PassiveBotBrain(),
+                recordStepEvents: false,
+                enableBackgroundCollisionWarm: false);
+
+            // 1. Verify WeaponGroupRules.GenerateWeaponGroups ran on all three spectator tiers
+            var tourist = session.State.Spectators.Spectators.First(s => s.Tier == SpectatorTier.Tourist);
+            var patron = session.State.Spectators.Spectators.First(s => s.Tier == SpectatorTier.Patron);
+            var exemplar = session.State.Spectators.Spectators.First(s => s.Tier == SpectatorTier.Exemplar);
+
+            Assert.Equal(3, tourist.Grid.Mounted.Where(m => m.Spec.Kind == HardpointKind.Weapon).Select(m => m.FireGroupMask).Distinct().Count());
+            Assert.Equal(2, patron.Grid.Mounted.Where(m => m.Spec.Kind == HardpointKind.Weapon).Select(m => m.FireGroupMask).Distinct().Count());
+            Assert.All(exemplar.Grid.Mounted.Where(m => m.Spec.Kind == HardpointKind.Weapon), m => Assert.NotEqual(0, m.FireGroupMask));
+
+            // 2. Provoke Exemplar in open LOS -> valid non-zero FireGroupMaskCmd + tracers
+            var player = session.State.Contenders[0];
+            session.SetContenderPose(player.Id, 0f, 0f);
+            session.SetSpectatorPose(exemplar.Id, 0f, 55f, MathF.PI);
+            session.State.Spectators.OnSpectatorDamaged(exemplar, player.Id);
+
+            bool sawFireMask = false;
+            bool sawTracer = false;
+            for (int t = 0; t < 45; t++)
+            {
+                session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
+                session.Step();
+                if (exemplar.HasTargetLos && exemplar.FireCmd && exemplar.FireGroupMaskCmd != 0)
+                {
+                    sawFireMask = true;
+                }
+                if (session.State.Tracers.Count > 0)
+                {
+                    sawTracer = true;
+                }
+            }
+            Assert.True(sawFireMask, "Provoked Exemplar with LOS must issue non-zero FireGroupMaskCmd");
+            Assert.True(sawTracer, "Provoked Exemplar must fire weapon tracers");
+
+            // 3. Spawn hostile incoming explosive ordnance directly onto Exemplar's coordinate -> verify lateral dodge response
+            var shellDef = OrdnanceCatalogMapper.ResolveRoot(Catalog.Recoilless);
+            var dummyMod = new MountedModule(Catalog.Recoilless, "hp.test", ChassisGrid.AmbientTemp);
+            float preX = exemplar.X;
+            float preZ = exemplar.Z;
+            Vector3 shooterPos = new(preX, exemplar.Y + 10f, preZ - 32f);
+            Vector3 toSpec = Vector3.Normalize(new Vector3(preX - shooterPos.X, exemplar.Y - shooterPos.Y, preZ - shooterPos.Z));
+            session.Ordnance.FireWeapon(new OrdnanceFireRequest(
+                Module: dummyMod,
+                ShooterStableId: ArenaSession.ContenderStableIdBase + (ulong)player.Id,
+                ShooterContender: player,
+                ShooterLabel: player.Name,
+                IsSpectatorShooter: false,
+                ShooterEntityId: player.Id,
+                ShooterPos: shooterPos,
+                MuzzlePos: shooterPos,
+                AimDir: toSpec,
+                AimDist: 34f,
+                SpreadRad: 0f,
+                TargetEntityStableId: ArenaSession.SpectatorStableIdBase + (ulong)exemplar.Id,
+                RootDef: shellDef,
+                WeaponKey: null));
+
+            float maxLateralSpeed = 0f;
+            for (int t = 0; t < 30; t++)
+            {
+                session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
+                session.Step();
+                float latSpd = MathF.Sqrt(exemplar.VelX * exemplar.VelX + exemplar.VelZ * exemplar.VelZ);
+                if (latSpd > maxLateralSpeed)
+                {
+                    maxLateralSpeed = latSpd;
+                }
+            }
+            Assert.True(maxLateralSpeed > 2.5f, $"Expected Provoked Exemplar to dodge hostile ordnance laterally (maxSpeed={maxLateralSpeed:F2} m/s)");
+
+            // 4. Steep ditch (Ny < 0.72) -> verify Cut 23/25 IsScrambling activation under StepChassisPhysicsDrive
+            float steepX = 0f;
+            float steepZ = 0f;
+            bool foundSteep = false;
+            for (int x = -500; x <= 500 && !foundSteep; x += 8)
+            {
+                for (int z = -500; z <= 500 && !foundSteep; z += 8)
+                {
+                    float ny = session.State.Terrain.SampleNormal(x, z).Ny;
+                    if (ny >= 0.56f && ny < 0.72f)
+                    {
+                        steepX = x;
+                        steepZ = z;
+                        foundSteep = true;
+                    }
+                }
+            }
+            Assert.True(foundSteep, "Expected to locate a steep Desert ditch slope (Ny < 0.72)");
+
+            session.SetContenderPose(player.Id, steepX + 60f, steepZ);
+            session.SetSpectatorPose(exemplar.Id, steepX, steepZ, MathF.PI * 0.5f);
+            session.State.Spectators.OnSpectatorDamaged(exemplar, player.Id);
+
+            bool sawScramble = false;
+            for (int t = 0; t < 180 && !sawScramble; t++)
+            {
+                session.SetHumanInput(0, new PlayerInput(0f, 0f, player.X, player.Z, false, false, true));
+                session.Step();
+                if (exemplar.IsScrambling)
+                {
+                    sawScramble = true;
+                }
+            }
+            Assert.True(sawScramble, "Expected Provoked Exemplar on steep ditch (Ny < 0.72) to activate Cut 25 StepChassisPhysicsDrive scramble");
+        }
+
+        [Fact]
+        public void Tourist_OrbitsCleanlyAroundSionBuildings_FiresPdWhenProvoked_NeverWhenNeutral_AndThermalThrottles()
+        {
+            // Part A: 360 ticks on Sion - Neutral Tourists orbit around buildings without penetration, never fire, never crouch-brake
+            using (var sionSession = new ArenaSession(
+                seed: 42,
+                mapKind: ArenaMapKind.Sion,
+                slot0Human: false,
+                skipInitialDrop: true,
+                botBrainFactory: _ => new PassiveBotBrain(),
+                recordStepEvents: false,
+                enableBackgroundCollisionWarm: false))
+            {
+                var tourists = sionSession.State.Spectators.Spectators.Where(s => s.Tier == SpectatorTier.Tourist).ToList();
+                var startPos = tourists.ToDictionary(t => t.Id, t => (t.X, t.Z));
+
+                for (int tick = 0; tick < 360; tick++)
+                {
+                    sionSession.Step();
+                    for (int i = 0; i < tourists.Count; i++)
+                    {
+                        var t = tourists[i];
+                        Assert.False(t.FireCmd, "Neutral Tourist must never fire");
+                        Assert.False(t.BrakeCmd, "Neutral Tourist must parade, never stealth crouch-brake");
+                        Assert.False(sionSession.State.SionCity!.IsSolidBuildingAtXz(t.X, t.Z, 0.35f),
+                            $"Tourist {t.Id} penetrated solid Sion building at tick {tick}");
+                    }
+                }
+
+                int movedTourists = tourists.Count(t =>
+                {
+                    var p = startPos[t.Id];
+                    return MathF.Sqrt((t.X - p.X) * (t.X - p.X) + (t.Z - p.Z) * (t.Z - p.Z)) > 8f;
+                });
+                Assert.True(movedTourists >= tourists.Count / 2,
+                    $"Expected Neutral Tourists to actively orbit Sion perimeter ({movedTourists}/{tourists.Count} moved >8m)");
+            }
+
+            // Part B: ImperialAegisPd strictly silent while Neutral, auto-fires at hostile high-AGL VTOL when Provoked,
+            // and sustained combat cycles weapons without thermal lockout!
+            using var desertSession = new ArenaSession(
+                seed: 42,
+                mapKind: ArenaMapKind.Desert,
+                slot0Human: true,
+                skipInitialDrop: true,
+                botBrainFactory: _ => new PassiveBotBrain(),
+                recordStepEvents: false,
+                enableBackgroundCollisionWarm: false);
+
+            var player = desertSession.State.Contenders[0];
+            var tourist = desertSession.State.Spectators.Spectators.First(s => s.Tier == SpectatorTier.Tourist);
+            var pdMod = tourist.Grid.Mounted.First(m => m.Spec.Id == Catalog.ImperialAegisPd.Id);
+
+            // Swap player into a Hornet VTOL and hover high (>8m AGL) within 85m of the Neutral Tourist
+            desertSession.SetContenderPose(player.Id, 0f, 0f);
+            desertSession.State.SpawnChassisDrop(0f, 0f, Catalog.Hornet);
+            Assert.True(desertSession.State.TrySwapNearbyChassis(player.Id));
+            desertSession.SetSpectatorPose(tourist.Id, 0f, 70f, MathF.PI);
+
+            // Push all other spectators far away so only this Tourist can interact
+            foreach (var other in desertSession.State.Spectators.Spectators)
+            {
+                if (other.Id != tourist.Id)
+                {
+                    desertSession.SetSpectatorPose(other.Id, -720f + (other.Id % 8) * 14f, -720f + ((other.Id - 1000) / 8) * 14f);
+                }
+            }
+
+            // Climb VTOL to >8m AGL while Tourist is strictly Neutral
+            for (int tick = 0; tick < 60; tick++)
+            {
+                desertSession.SetHumanInput(0, new PlayerInput(0f, 0f, tourist.X, tourist.Z, false, false, false, VerticalThrottle: 1.0f));
+                desertSession.Step();
+                Assert.Equal(SpectatorStance.Neutral, tourist.Stance);
+                Assert.False(tourist.FireCmd, "Neutral Tourist must never fire");
+                Assert.Equal(0f, pdMod.Cooldown);
+                Assert.Empty(desertSession.State.Tracers);
+            }
+
+            // Now provoke the Tourist: ImperialAegisPd MUST auto-fire against the hostile airborne VTOL
+            desertSession.State.Spectators.OnSpectatorDamaged(tourist, player.Id);
+            bool sawPdFire = false;
+            float peakThermalRatio = 0f;
+            bool anyThermalLocked = false;
+            for (int tick = 0; tick < 180; tick++)
+            {
+                desertSession.SetHumanInput(0, new PlayerInput(0f, 0f, tourist.X, tourist.Z, false, false, false, VerticalThrottle: 0.6f));
+                desertSession.Step();
+                if (pdMod.Cooldown > 0f)
+                {
+                    sawPdFire = true;
+                }
+                if (tourist.MaxThermalRatio > peakThermalRatio)
+                {
+                    peakThermalRatio = tourist.MaxThermalRatio;
+                }
+                for (int m = 0; m < tourist.Grid.Mounted.Count; m++)
+                {
+                    if (tourist.Grid.Mounted[m].ThermalLocked)
+                    {
+                        anyThermalLocked = true;
+                    }
+                }
+            }
+
+            Assert.True(sawPdFire, "Provoked Tourist must auto-fire ImperialAegisPd against hostile airborne VTOL");
+            Assert.False(anyThermalLocked, $"Tourist early thermal throttling must prevent cooking weapons to thermal lock (peak ratio={peakThermalRatio:F2})");
+        }
+
+        [Fact]
+        public void Patron_RejectsBlindHighCraterWithoutSightline_ClaimsRealOverwatchAndSleepsAtZeroAiCost()
+        {
+            // Part A: Synthetic blind-crater mutation check
+            // Enclosed crater at angle 0.0 (r = 578m): height = 24m, Ny = 0.96, unblocked, BUT zero interior LOS!
+            // Open ridge at angle +0.08 (r = 578m): height = 14m, Ny = 0.96, unblocked, AND clear interior LOS!
+            float safeR = 560f;
+            float craterX = MathF.Cos(0f) * (safeR + 18f);
+            float craterZ = MathF.Sin(0f) * (safeR + 18f);
+            float ridgeX = MathF.Cos(0.08f) * (safeR + 18f);
+            float ridgeZ = MathF.Sin(0.08f) * (safeR + 18f);
+
+            var synthWorld = new SyntheticWorldQuery
+            {
+                HeightFunc = (x, z) =>
+                {
+                    float dCrater = MathF.Sqrt((x - craterX) * (x - craterX) + (z - craterZ) * (z - craterZ));
+                    if (dCrater < 12f) return 24f;
+                    float dRidge = MathF.Sqrt((x - ridgeX) * (x - ridgeX) + (z - ridgeZ) * (z - ridgeZ));
+                    if (dRidge < 12f) return 14f;
+                    return 2f;
+                },
+                NormalFunc = (_, _) => (0f, 0.96f, 0f),
+                BlockedFunc = (_, _, _) => false,
+                LosFunc = (ax, _, az, _, _, _) =>
+                {
+                    // Blind crater has walls blocking all interior sightlines; ridge has clean sightlines!
+                    float dCrater = MathF.Sqrt((ax - craterX) * (ax - craterX) + (az - craterZ) * (az - craterZ));
+                    if (dCrater < 14f) return false;
+                    float dRidge = MathF.Sqrt((ax - ridgeX) * (ax - ridgeX) + (az - ridgeZ) * (az - ridgeZ));
+                    return dRidge < 14f;
+                }
+            };
+
+            var self = CreateSpectatorSelf(1005, new Vector3(craterX, 24f + 2f, craterZ), 0f, Catalog.Raptor);
+            var obs = new BotObservation
+            {
+                Self = self,
+                Match = CreateMatchContext(ArenaMapKind.Desert, safeR),
+                World = synthWorld,
+                Spectator = new BotSpectatorContext(
+                    SpectatorTier.Patron, SpectatorStance.Neutral, null, false, 0f, 0f, 0f, float.PositiveInfinity, craterX, craterZ, 18f, true)
+            };
+
+            Assert.True(BotTacticalQueries.TryFindOverwatchPerch(in obs, sectorAngle: 0f, out float perchX, out float perchZ));
+            float distToRidge = MathF.Sqrt((perchX - ridgeX) * (perchX - ridgeX) + (perchZ - ridgeZ) * (perchZ - ridgeZ));
+            float distToCrater = MathF.Sqrt((perchX - craterX) * (perchX - craterX) + (perchZ - craterZ) * (perchZ - craterZ));
+            Assert.True(distToRidge < 5f && distToCrater > 20f,
+                $"Expected Patron to reject +24m blind crater and select +14m real sightline overlook (distRidge={distToRidge:F1}m, distCrater={distToCrater:F1}m)");
+
+            // Part B: Live ArenaSession zero-cost sleep (0 AI decides, StepHeat skipped) & exact 1-tick wakeup
+            using var session = new ArenaSession(
+                seed: 42,
+                mapKind: ArenaMapKind.Desert,
+                slot0Human: false,
+                skipInitialDrop: true,
+                botBrainFactory: _ => new PassiveBotBrain(),
+                recordStepEvents: false,
+                enableBackgroundCollisionWarm: false);
+
+            // Step until at least one Neutral Patron settles into sleep
+            SpectatorState? sleepingPatron = null;
+            for (int t = 0; t < 600 && sleepingPatron is null; t++)
+            {
+                session.Step();
+                foreach (var s in session.State.Spectators.Spectators)
+                {
+                    if (s.Tier == SpectatorTier.Patron && session.IsSpectatorSleeping(s.Id))
+                    {
+                        sleepingPatron = s;
+                        break;
+                    }
+                }
+            }
+
+            Assert.NotNull(sleepingPatron);
+            long callsBeforeSleepWindow = session.GetSpectatorDecisionCalls(sleepingPatron!.Id);
+
+            // Step 180 more Neutral ticks: sleeping Patron MUST consume 0 AI decide calls and 0 StepHeat steps
+            for (int t = 0; t < 180; t++)
+            {
+                session.Step();
+                Assert.True(session.IsSpectatorSleeping(sleepingPatron.Id), $"Sleeping Patron woke unexpectedly at tick {t}");
+            }
+
+            long callsAfterSleepWindow = session.GetSpectatorDecisionCalls(sleepingPatron.Id);
+            Assert.Equal(callsBeforeSleepWindow, callsAfterSleepWindow);
+            Assert.Equal(0, session.LastTickSpectatorHeatSteps);
+
+            // Provoke the sleeping Patron and verify exact 1-tick wakeup into active AI decision!
+            session.State.Spectators.OnSpectatorDamaged(sleepingPatron, attackerContenderId: 0);
+            session.Step();
+
+            Assert.False(session.IsSpectatorSleeping(sleepingPatron.Id), "Provoked Patron must wake in 1 tick");
+            Assert.Equal(callsAfterSleepWindow + 1, session.GetSpectatorDecisionCalls(sleepingPatron.Id));
+            Assert.True(session.LastTickSpectatorHeatSteps >= 1, "Awakened Patron must resume thermal stepping");
+        }
+
+        [Fact]
+        public void BotRegistry_And_BotSourceAuditor_Compliance()
+        {
+            // 1. BotRegistry must NEVER expose SpectatorBrain in CompetitiveEntries / AllEntries
+            Assert.Null(typeof(SpectatorBrain).GetConstructor(Type.EmptyTypes));
+            Assert.DoesNotContain(BotRegistry.AllEntries, e => e.BrainType == typeof(SpectatorBrain) || e.Id.StartsWith("spectator.", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(BotRegistry.CompetitiveEntries, e => e.BrainType == typeof(SpectatorBrain) || e.Id.StartsWith("spectator.", StringComparison.OrdinalIgnoreCase));
+
+            // 2. RustToDust.Core must NOT reference RustToDust.ArenaBots
+            var coreRefs = typeof(MatchState).Assembly.GetReferencedAssemblies();
+            Assert.DoesNotContain(coreRefs, r => string.Equals(r.Name, "RustToDust.ArenaBots", StringComparison.OrdinalIgnoreCase));
+
+            // 3. Wire ProtocolVersion lock
+            Assert.Equal((ushort)5, ServerMatchHost.ProtocolVersion);
+
+            // 4. Every source file in RustToDust.ArenaBots must pass BotSourceAuditor with 0 violations
+            string repoRoot = FindRepoRoot();
+            string arenaBotsDir = Path.Combine(repoRoot, "src", "RustToDust.ArenaBots");
+            string[] csFiles = Directory.GetFiles(arenaBotsDir, "*.cs", SearchOption.AllDirectories);
+            Assert.Contains(csFiles, f => f.EndsWith("SpectatorBrain.cs", StringComparison.OrdinalIgnoreCase));
+
+            foreach (string file in csFiles)
+            {
+                string rel = Path.GetRelativePath(arenaBotsDir, file);
+                if (rel.StartsWith("obj" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                    rel.StartsWith("bin" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                // BotRegistry.cs is the host discovery registry (uses Activator.CreateInstance), not a bot brain
+                if (string.Equals(Path.GetFileName(file), "BotRegistry.cs", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                string src = File.ReadAllText(file);
+                var violations = BotSourceAuditor.InspectSourceText(src);
+                Assert.True(violations.Count == 0,
+                    $"BotSourceAuditor flagged {Path.GetFileName(file)}: {string.Join("; ", violations)}");
+            }
+        }
+
+        [Theory]
+        [InlineData(ArenaMapKind.Desert)]
+        [InlineData(ArenaMapKind.Sion)]
+        public void StepBotBrains_16SimultaneousAwakeSpectators_RespectsBudgetAndDeterminism(ArenaMapKind mapKind)
+        {
+            const int seed = 42;
+            const byte squadSize = 1;
+            using var session = new ArenaSession(
+                seed: seed,
+                mapKind: mapKind,
+                slot0Human: false,
+                skipInitialDrop: true,
+                squadSize: squadSize,
+                botBrainFactory: slot => LiveBotRoster.CreateBrainForSlot(seed, slot, squadSize, BotDifficultyTier.Mixed),
+                recordStepEvents: false,
+                enableBackgroundCollisionWarm: false,
+                enableParallelAi: true);
+
+            // Simultaneously provoke 16 spectators (mix of Tourists, Patrons, Exemplars), leaving 40 Neutral
+            var specs = session.State.Spectators.Spectators;
+            int provokedCount = 0;
+            for (int i = 0; i < specs.Count && provokedCount < 16; i += 3)
+            {
+                session.State.Spectators.OnSpectatorDamaged(specs[i], attackerContenderId: provokedCount % session.State.Contenders.Count);
+                provokedCount++;
+            }
+            Assert.Equal(16, provokedCount);
+
+            // Warm-up 15 ticks (JIT + initial tile cache population)
+            for (int w = 0; w < 15; w++)
+            {
+                session.Step();
+                Assert.True(session.LastTickSpectatorHeavyReplans <= 4,
+                    $"Exceeded MaxSpectatorHeavyReplansPerTick=4 on warmup tick {w}: {session.LastTickSpectatorHeavyReplans}");
+            }
+
+            double sumMs = 0.0;
+            double maxMs = 0.0;
+            const int measuredTicks = 180;
+            for (int t = 0; t < measuredTicks; t++)
+            {
+                session.Step();
+                double ms = session.LastStepBotBrainsMs;
+                sumMs += ms;
+                if (ms > maxMs) maxMs = ms;
+                Assert.True(session.LastTickSpectatorHeavyReplans <= 4,
+                    $"Exceeded MaxSpectatorHeavyReplansPerTick=4 on tick {t}: {session.LastTickSpectatorHeavyReplans}");
+            }
+
+            double meanMs = sumMs / measuredTicks;
+            _output.WriteLine($"[{mapKind}] 12 contenders + 16 awake spectators + 40 neutral: StepBotBrains mean={meanMs:F3} ms/tick, max={maxMs:F3} ms/tick");
+            Assert.True(meanMs <= 1.5,
+                $"[{mapKind}] StepBotBrains mean wall time {meanMs:F3} ms/tick exceeded 1.5 ms/tick budget (max={maxMs:F3} ms)");
+        }
+
+        [Theory]
+        [InlineData(ArenaMapKind.Desert)]
+        [InlineData(ArenaMapKind.Sion)]
+        public void ParallelVsSequential_16AwakeSpectators_StrictBitwiseParity(ArenaMapKind mapKind)
+        {
+            const int seed = 77;
+            const byte squadSize = 3;
+            Func<int, IBotBrain> makeBots() =>
+                slot => LiveBotRoster.CreateBrainForSlot(seed, slot, squadSize, BotDifficultyTier.Mixed);
+
+            using var seq = new ArenaSession(
+                seed: seed,
+                mapKind: mapKind,
+                slot0Human: false,
+                skipInitialDrop: true,
+                squadSize: squadSize,
+                botBrainFactory: makeBots(),
+                recordStepEvents: false,
+                enableBackgroundCollisionWarm: false,
+                enableParallelAi: false);
+
+            using var par = new ArenaSession(
+                seed: seed,
+                mapKind: mapKind,
+                slot0Human: false,
+                skipInitialDrop: true,
+                squadSize: squadSize,
+                botBrainFactory: makeBots(),
+                recordStepEvents: false,
+                enableBackgroundCollisionWarm: false,
+                enableParallelAi: true);
+
+            // Simultaneously provoke the exact same 16 spectators in both sessions
+            for (int i = 0, p = 0; i < seq.State.Spectators.Spectators.Count && p < 16; i += 3, p++)
+            {
+                int targetId = p % seq.State.Contenders.Count;
+                seq.State.Spectators.OnSpectatorDamaged(seq.State.Spectators.Spectators[i], targetId);
+                par.State.Spectators.OnSpectatorDamaged(par.State.Spectators.Spectators[i], targetId);
+            }
+
+            static int FBits(float v) => BitConverter.SingleToInt32Bits(v);
+
+            for (int tick = 0; tick < 180; tick++)
+            {
+                seq.Step();
+                par.Step();
+
+                Assert.Equal(seq.TotalSpectatorDecisionCalls, par.TotalSpectatorDecisionCalls);
+                Assert.Equal(seq.LastTickSpectatorHeavyReplans, par.LastTickSpectatorHeavyReplans);
+
+                for (int i = 0; i < seq.State.Spectators.Spectators.Count; i++)
+                {
+                    var sa = seq.State.Spectators.Spectators[i];
+                    var sb = par.State.Spectators.Spectators[i];
+                    Assert.Equal(sa.Stance, sb.Stance);
+                    Assert.Equal(sa.TargetContenderId, sb.TargetContenderId);
+                    Assert.Equal(sa.FireCmd, sb.FireCmd);
+                    Assert.Equal(sa.FireGroupMaskCmd, sb.FireGroupMaskCmd);
+                    Assert.Equal(FBits(sa.X), FBits(sb.X));
+                    Assert.Equal(FBits(sa.Y), FBits(sb.Y));
+                    Assert.Equal(FBits(sa.Z), FBits(sb.Z));
+                    Assert.Equal(FBits(sa.AimX), FBits(sb.AimX));
+                    Assert.Equal(FBits(sa.AimZ), FBits(sb.AimZ));
+                    Assert.Equal(FBits(sa.Grid.CoreHp), FBits(sb.Grid.CoreHp));
+                    Assert.Equal(FBits(sa.MaxThermalRatio), FBits(sb.MaxThermalRatio));
+                }
+
+                for (int i = 0; i < seq.State.Contenders.Count; i++)
+                {
+                    var ca = seq.State.Contenders[i];
+                    var cb = par.State.Contenders[i];
+                    Assert.Equal(FBits(ca.X), FBits(cb.X));
+                    Assert.Equal(FBits(ca.Y), FBits(cb.Y));
+                    Assert.Equal(FBits(ca.Z), FBits(cb.Z));
+                    Assert.Equal(FBits(ca.Grid.CoreHp), FBits(cb.Grid.CoreHp));
+                }
+            }
+        }
+
+        private static BotSelfState CreateSpectatorSelf(int id, Vector3 pos, float yaw, ChassisSpec chassis) =>
+            new(
+                SlotId: id,
+                SquadId: 250,
+                SquadSize: 8,
+                SquadRank: id % 8,
+                Lifecycle: ContenderLifecycle.Active,
+                RespawnsRemaining: 0,
+                Kills: 0,
+                Position: pos,
+                Velocity: Vector3.Zero,
+                Rotation: Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw),
+                Yaw: yaw,
+                Speed: 0f,
+                Chassis: chassis,
+                CoreHp: 220f,
+                MaxCoreHp: 220f,
+                TotalArmorRatio: 1f,
+                MaxThermalRatio: 0f,
+                LegIntegrity: 1f,
+                LoadoutVersion: 1,
+                DamageVersion: 1,
+                AimX: 0f,
+                AimY: pos.Y,
+                AimZ: 0f,
+                DetectedByCount: 0,
+                AllWeaponsOutOfArc: false,
+                InArcWeaponCount: 1,
+                OutOfArcWeaponCount: 0,
+                DisabledWeaponCount: 0,
+                TargetHoverAltAgl: 0f,
+                InDropPod: false,
+                PodPhase: OrbitalPodPhase.Popped,
+                PodWaveIndex: 0,
+                PodPosition: Vector3.Zero,
+                PodVelocity: Vector3.Zero,
+                PodYaw: yaw,
+                PodLookForward: new Vector2(MathF.Sin(yaw), MathF.Cos(yaw)),
+                PodLastAgl: 0f,
+                PodTargetX: pos.X,
+                PodTargetZ: pos.Z,
+                AllowFlatRoofLanding: false);
+
+        private static BotMatchContext CreateMatchContext(ArenaMapKind mapKind, float safeRingRadius) =>
+            new(
+                MatchTime: 10f,
+                Dt: ArenaSession.FixedDt,
+                MaxSimTime: 0f,
+                MapKind: mapKind,
+                ArenaHalfExtent: TerrainField.HalfExtent,
+                SquadSize: 8,
+                SafeRingCenterX: 0f,
+                SafeRingCenterZ: 0f,
+                SafeRingRadius: safeRingRadius,
+                SafeRingStartRadius: SpectatorRing.InitialRadius,
+                SafeRingEndRadius: SpectatorRing.MinRadius,
+                SafeRingShrinkRateMps: 0f,
+                GraceRemainingSec: 35f,
+                DropWave: default);
+    }
+}
