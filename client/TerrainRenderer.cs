@@ -173,6 +173,11 @@ public partial class TerrainRenderer : Node3D
     private readonly List<BatchItem> _batch48 = new(192);
     private readonly List<BatchItem> _batch24 = new(256);
     private readonly List<BatchItem> _batch12 = new(256);
+    private float[]? _staging192;
+    private float[]? _staging96;
+    private float[]? _staging48;
+    private float[]? _staging24;
+    private float[]? _staging12;
 
     // Quadtree builder & frustum scratch (zero per-frame heap allocations)
     private readonly TerrainQuadtree _quadtree = new();
@@ -1045,11 +1050,11 @@ public partial class TerrainRenderer : Node3D
         float minBatchY = MathF.Min(minY - 4f, oMinY - 12f);
         float maxBatchY = MathF.Max(maxY + 4f, oMaxY + 12f);
 
-        FlushBatch(_mmInst192, _batch192, halfRoot, minBatchY, maxBatchY);
-        FlushBatch(_mmInst96, _batch96, halfRoot, minBatchY, maxBatchY);
-        FlushBatch(_mmInst48, _batch48, halfRoot, minBatchY, maxBatchY);
-        FlushBatch(_mmInst24, _batch24, halfRoot, minBatchY, maxBatchY);
-        FlushBatch(_mmInst12, _batch12, halfRoot, minBatchY, maxBatchY);
+        FlushBatch(_mmInst192, _batch192, ref _staging192, halfRoot, minBatchY, maxBatchY);
+        FlushBatch(_mmInst96, _batch96, ref _staging96, halfRoot, minBatchY, maxBatchY);
+        FlushBatch(_mmInst48, _batch48, ref _staging48, halfRoot, minBatchY, maxBatchY);
+        FlushBatch(_mmInst24, _batch24, ref _staging24, halfRoot, minBatchY, maxBatchY);
+        FlushBatch(_mmInst12, _batch12, ref _staging12, halfRoot, minBatchY, maxBatchY);
     }
 
     private ScarSubLeaf AcquireScarSubLeaf(int index, bool isSion, float minY, float maxY, float spanY)
@@ -1170,13 +1175,13 @@ public partial class TerrainRenderer : Node3D
     private PlaneMesh GetPlaneMeshForQuads(float quads) =>
         quads >= 191f ? _mesh192 : (quads >= 95f ? _mesh96 : (quads >= 47f ? _mesh48 : (quads >= 23f ? _mesh24 : _mesh12)));
 
-    private static void FlushBatch(MultiMeshInstance3D mmi, List<BatchItem> items, float halfRoot, float minY, float maxY)
+    private static void FlushBatch(MultiMeshInstance3D mmi, List<BatchItem> items, ref float[]? staging, float halfRoot, float minY, float maxY)
     {
         var mm = mmi.Multimesh;
         int count = items.Count;
         if (count == 0)
         {
-            mm.VisibleInstanceCount = 0;
+            MultiMeshBufferHelper.Commit16(mm, ref staging, 0);
             mmi.Visible = false;
             return;
         }
@@ -1185,12 +1190,13 @@ public partial class TerrainRenderer : Node3D
             int nextCap = Math.Max(32, (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)count));
             mm.InstanceCount = nextCap;
         }
-        mm.VisibleInstanceCount = count;
+        float[] buf = MultiMeshBufferHelper.EnsureStagingBuffer16(mm, ref staging);
         for (int i = 0; i < count; i++)
         {
-            mm.SetInstanceTransform(i, items[i].Xform);
-            mm.SetInstanceCustomData(i, items[i].Custom);
+            BatchItem item = items[i];
+            MultiMeshBufferHelper.WriteInstance16(buf, i, in item.Xform, in item.Custom);
         }
+        MultiMeshBufferHelper.Commit16(mm, ref staging, count);
         float spanY = MathF.Max(10f, maxY - minY);
         Aabb targetAabb = new(
             new Godot.Vector3(-halfRoot, minY, -halfRoot),

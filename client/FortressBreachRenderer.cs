@@ -51,6 +51,7 @@ public partial class FortressBreachRenderer : Node3D
         public required MultiMesh MultiMesh;
         public required MultiMeshInstance3D Node;
         public readonly List<StaticStoneEntry> StaticInstances = new(32);
+        public float[]? StagingBuffer;
         public int DynamicOffset;
         public int ActiveCount;
     }
@@ -769,7 +770,7 @@ public partial class FortressBreachRenderer : Node3D
             int total = b.ActiveCount;
             if (total == 0)
             {
-                b.MultiMesh.VisibleInstanceCount = 0;
+                MultiMeshBufferHelper.Commit16(b.MultiMesh, ref b.StagingBuffer, 0);
                 b.Node.Visible = false;
                 continue;
             }
@@ -777,11 +778,11 @@ public partial class FortressBreachRenderer : Node3D
             {
                 b.MultiMesh.InstanceCount = Math.Max(32, total * 2);
             }
+            float[] staging = MultiMeshBufferHelper.EnsureStagingBuffer16(b.MultiMesh, ref b.StagingBuffer);
             for (int i = 0; i < b.StaticInstances.Count; i++)
             {
                 var st = b.StaticInstances[i];
-                b.MultiMesh.SetInstanceTransform(i, st.Xform);
-                b.MultiMesh.SetInstanceCustomData(i, st.Custom);
+                MultiMeshBufferHelper.WriteInstance16(staging, i, in st.Xform, in st.Custom);
             }
         }
 
@@ -797,8 +798,7 @@ public partial class FortressBreachRenderer : Node3D
             if ((uint)bi >= (uint)buckets.Length) continue;
             int idx = dynCursors[bi]++;
             var xf = new GdTransform3D(ScaleLocal(ts.Rotation, ts.Scale), ts.Position);
-            buckets[bi].MultiMesh.SetInstanceTransform(idx, xf);
-            buckets[bi].MultiMesh.SetInstanceCustomData(idx, ts.Custom);
+            MultiMeshBufferHelper.WriteInstance16(buckets[bi].StagingBuffer!, idx, in xf, in ts.Custom);
         }
 
         for (int bi = 0; bi < buckets.Length; bi++)
@@ -806,7 +806,7 @@ public partial class FortressBreachRenderer : Node3D
             var b = buckets[bi];
             if (b.ActiveCount > 0)
             {
-                b.MultiMesh.VisibleInstanceCount = b.ActiveCount;
+                MultiMeshBufferHelper.Commit16(b.MultiMesh, ref b.StagingBuffer, b.ActiveCount);
                 b.Node.Visible = true;
             }
         }

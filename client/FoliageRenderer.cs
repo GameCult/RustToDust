@@ -60,6 +60,7 @@ public partial class FoliageRenderer : Node3D
         public MultiMesh MultiMesh = null!;
         public MultiMeshInstance3D Instance = null!;
         public readonly List<int> Indices = new(128);
+        public float[]? StagingBuffer;
     }
 
     private struct PrecomputedTree
@@ -765,7 +766,7 @@ public partial class FoliageRenderer : Node3D
         int count = bucket.Indices.Count;
         if (count == 0)
         {
-            bucket.MultiMesh.VisibleInstanceCount = 0;
+            MultiMeshBufferHelper.Commit16(bucket.MultiMesh, ref bucket.StagingBuffer, 0);
             bucket.Instance.Visible = false;
             return 0;
         }
@@ -775,8 +776,7 @@ public partial class FoliageRenderer : Node3D
             int cap = Math.Max(16, (int)BitOperationsRoundUp((uint)count));
             bucket.MultiMesh.InstanceCount = cap;
         }
-        bucket.MultiMesh.VisibleInstanceCount = count;
-        bucket.Instance.Visible = true;
+        float[] staging = MultiMeshBufferHelper.EnsureStagingBuffer16(bucket.MultiMesh, ref bucket.StagingBuffer);
 
         float minX = float.PositiveInfinity, minY = float.PositiveInfinity, minZ = float.PositiveInfinity;
         float maxX = float.NegativeInfinity, maxY = float.NegativeInfinity, maxZ = float.NegativeInfinity;
@@ -785,7 +785,7 @@ public partial class FoliageRenderer : Node3D
         {
             int treeIdx = bucket.Indices[k];
             ref readonly var pt = ref _precomputed[treeIdx];
-            bucket.MultiMesh.SetInstanceTransform(k, useCanonXform ? pt.WorldXformCanon : pt.WorldXform);
+            Transform3D xf = useCanonXform ? pt.WorldXformCanon : pt.WorldXform;
 
             Vector3 p = pt.Position;
             if (p.X < minX) minX = p.X;
@@ -800,8 +800,11 @@ public partial class FoliageRenderer : Node3D
                 : 0f;
             Color c = pt.CustomDataBase;
             c.R = isChar;
-            bucket.MultiMesh.SetInstanceCustomData(k, c);
+            MultiMeshBufferHelper.WriteInstance16(staging, k, in xf, in c);
         }
+
+        MultiMeshBufferHelper.Commit16(bucket.MultiMesh, ref bucket.StagingBuffer, count);
+        bucket.Instance.Visible = true;
 
         var tightAabb = new Aabb(
             new Vector3(minX - 18f, minY - 2f, minZ - 18f),

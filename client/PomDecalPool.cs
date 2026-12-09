@@ -46,6 +46,7 @@ public partial class PomDecalPool : Node3D
 
     private MultiMesh _multiMesh = null!;
     private MultiMeshInstance3D _instanceNode = null!;
+    private float[]? _stagingBuffer;
     private ShaderMaterial _material = null!;
     private ImageTexture _albedoTex = null!;
     private ImageTexture _normalTex = null!;
@@ -77,6 +78,7 @@ public partial class PomDecalPool : Node3D
         _multiMesh = new MultiMesh
         {
             TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
+            UseColors = false,
             UseCustomData = true,
             Mesh = new QuadMesh { Size = Vector2.One },
             InstanceCount = MaxDecals,
@@ -399,6 +401,7 @@ public partial class PomDecalPool : Node3D
     private void UpdateAndCommit(float dt)
     {
         float stepDt = float.IsFinite(dt) && dt > 0f ? Math.Clamp(dt, 0f, 0.05f) : 0f;
+        float[] staging = MultiMeshBufferHelper.EnsureStagingBuffer16(_multiMesh, ref _stagingBuffer);
         int visibleIdx = 0;
 
         for (int i = 0; i < MaxDecals; i++)
@@ -461,13 +464,13 @@ public partial class PomDecalPool : Node3D
             }
 
             float heatGlow = s.InitialHeat * MathF.Max(0f, 1f - s.Age / HeatCoolDuration);
-            _multiMesh.SetInstanceTransform(visibleIdx, xf);
-            _multiMesh.SetInstanceCustomData(visibleIdx, new Color(s.TileIndex, heatGlow, opacity, s.DepthScale));
+            Color custom = new(s.TileIndex, heatGlow, opacity, s.DepthScale);
+            MultiMeshBufferHelper.WriteInstance16(staging, visibleIdx, in xf, in custom);
             visibleIdx++;
         }
 
         ActiveCount = visibleIdx;
-        _multiMesh.VisibleInstanceCount = visibleIdx;
+        MultiMeshBufferHelper.Commit16(_multiMesh, ref _stagingBuffer, visibleIdx);
         _instanceNode.Visible = visibleIdx > 0;
     }
 

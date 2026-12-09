@@ -27,6 +27,7 @@ public partial class MultiMeshPartPool : Node3D
         public required MultiMesh MultiMesh;
         public required MultiMeshInstance3D Node;
         public readonly List<PendingInstance> Pending = new(16);
+        public float[]? StagingBuffer;
     }
 
     private readonly Dictionary<ulong, PoolBucket> _buckets = new();
@@ -133,7 +134,7 @@ public partial class MultiMeshPartPool : Node3D
             int count = bucket.Pending.Count;
             if (count == 0)
             {
-                bucket.MultiMesh.VisibleInstanceCount = 0;
+                MultiMeshBufferHelper.Commit16(bucket.MultiMesh, ref bucket.StagingBuffer, 0);
                 bucket.Node.Visible = false;
                 continue;
             }
@@ -144,6 +145,8 @@ public partial class MultiMeshPartPool : Node3D
                 bucket.MultiMesh.InstanceCount = Math.Max(16, count * 2);
             }
 
+            float[] staging = MultiMeshBufferHelper.EnsureStagingBuffer16(bucket.MultiMesh, ref bucket.StagingBuffer);
+
             Vector3 aabbMin = new(float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity);
             Vector3 aabbMax = new(float.NegativeInfinity, float.NegativeInfinity, float.NegativeInfinity);
             bool anyShadow = false;
@@ -151,8 +154,9 @@ public partial class MultiMeshPartPool : Node3D
             for (int k = 0; k < count; k++)
             {
                 PendingInstance inst = bucket.Pending[k];
-                bucket.MultiMesh.SetInstanceTransform(k, inst.Xform);
-                bucket.MultiMesh.SetInstanceCustomData(k, inst.Custom);
+                Transform3D xf = inst.Xform;
+                Color custom = inst.Custom;
+                MultiMeshBufferHelper.WriteInstance16(staging, k, in xf, in custom);
                 if (inst.WantsShadow)
                 {
                     anyShadow = true;
@@ -165,7 +169,7 @@ public partial class MultiMeshPartPool : Node3D
                 aabbMax = new Vector3(MathF.Max(aabbMax.X, hi.X), MathF.Max(aabbMax.Y, hi.Y), MathF.Max(aabbMax.Z, hi.Z));
             }
 
-            bucket.MultiMesh.VisibleInstanceCount = count;
+            MultiMeshBufferHelper.Commit16(bucket.MultiMesh, ref bucket.StagingBuffer, count);
             bucket.Node.CustomAabb = new Aabb(aabbMin, aabbMax - aabbMin);
             bucket.Node.CastShadow = anyShadow
                 ? GeometryInstance3D.ShadowCastingSetting.On
@@ -203,6 +207,7 @@ public partial class MultiMeshPartPool : Node3D
         var mm = new MultiMesh
         {
             TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
+            UseColors = false,
             UseCustomData = true,
             Mesh = mesh,
             InstanceCount = 16,
