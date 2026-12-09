@@ -536,239 +536,51 @@ namespace RustToDust.Core
             }
         }
 
-        public static void ComputeSpectatorBehavior(
-            SpectatorState spec,
-            MatchState state,
-            out float goalX,
-            out float goalZ,
-            out float aimX,
-            out float aimZ,
-            out bool shouldFire,
-            float dt = 1f / 60f)
+        public static void ApplySpectatorDecision(MatchState state, SpectatorState spec, in Bots.BotDecision decision)
         {
-            float specEyeY = GetObserverEyeY(spec.Y, spec.Grid.Spec);
-            if (spec.Stance == SpectatorStance.Neutral || !spec.TargetContenderId.HasValue)
+            _ = state;
+            if (!spec.Alive)
             {
-                (goalX, goalZ) = state.Spectators.GetNeutralGoal(spec, state.Terrain, state.ArenaCoverBoxes, state.SionMap, state.SionCity);
-                AimTrackerHelper.StepTrackedAim(
-                    ref spec.AimTracker,
-                    spec.Grid,
-                    new Vector3(spec.X, specEyeY, spec.Z),
-                    spec.Yaw,
-                    0f,
-                    0f,
-                    target: null,
-                    dt,
-                    out float idleAimX,
-                    out float idleAimY,
-                    out float idleAimZ,
-                    out _);
-                spec.AimX = idleAimX;
-                spec.AimY = idleAimY;
-                spec.AimZ = idleAimZ;
-                spec.DynamicAimSpreadRad = spec.AimTracker.DynamicSpreadRad;
-                spec.FireCmd = false;
-                aimX = 0f;
-                aimZ = 0f;
-                shouldFire = false;
+                spec.ResetCommands();
                 return;
             }
 
-            ContenderState? target = null;
-            int targetId = spec.TargetContenderId.Value;
-            if (targetId >= 0 && targetId < state.Contenders.Count)
-            {
-                target = state.Contenders[targetId];
-            }
+            float sanitizedThrottle = SanitizeFiniteClamp(decision.Throttle, -1f, 1f);
+            float sanitizedSteer = SanitizeFiniteClamp(decision.Steer, -1f, 1f);
+            float sanitizedVert = SanitizeFiniteClamp(decision.VerticalThrottle, -1f, 1f);
+            spec.ThrottleCmd = sanitizedThrottle;
+            spec.SteerCmd = sanitizedSteer;
+            spec.VerticalThrottleCmd = sanitizedVert;
+            spec.AimX = SanitizeAimCoord(decision.AimWorldX, spec.AimX, spec.X);
+            spec.AimY = float.IsFinite(decision.AimWorldY) ? Math.Clamp(decision.AimWorldY, -MaxAimWorldCoord, MaxAimWorldCoord) : float.NaN;
+            spec.AimZ = SanitizeAimCoord(decision.AimWorldZ, spec.AimZ, spec.Z);
 
-            if (target is null || !target.Alive)
+            bool scrambleCommanded = ContenderScramble.IsScrambleCommanded(
+                spec.Grid.Spec, sanitizedVert, sanitizedThrottle, sanitizedSteer);
+            spec.BrakeCmd = scrambleCommanded ? false : decision.Brake;
+
+            // Unconditional safety invariant: Neutral spectators may never fire weapons.
+            if (spec.Stance == SpectatorStance.Neutral)
             {
-                (goalX, goalZ) = state.Spectators.GetNeutralGoal(spec, state.Terrain, state.ArenaCoverBoxes, state.SionMap, state.SionCity);
-                AimTrackerHelper.StepTrackedAim(
-                    ref spec.AimTracker,
-                    spec.Grid,
-                    new Vector3(spec.X, specEyeY, spec.Z),
-                    spec.Yaw,
-                    0f,
-                    0f,
-                    target: null,
-                    dt,
-                    out float idleAimX,
-                    out float idleAimY,
-                    out float idleAimZ,
-                    out _);
-                spec.AimX = idleAimX;
-                spec.AimY = idleAimY;
-                spec.AimZ = idleAimZ;
-                spec.DynamicAimSpreadRad = spec.AimTracker.DynamicSpreadRad;
                 spec.FireCmd = false;
-                aimX = 0f;
-                aimZ = 0f;
-                shouldFire = false;
-                return;
-            }
-
-            // Occluded behind terrain/cover: never shoot through rock! Never fall back to live target.X/Z while occluded.
-            if (!spec.HasTargetLos)
-            {
-                shouldFire = false;
-                bool hasMemory = spec.TimeSinceLastSeen < SpectatorRing.TargetMemoryDuration;
-                float focusX = spec.LastKnownTargetX;
-                float focusZ = spec.LastKnownTargetZ;
-                AimTrackerHelper.StepTrackedAim(
-                    ref spec.AimTracker,
-                    spec.Grid,
-                    new Vector3(spec.X, specEyeY, spec.Z),
-                    spec.Yaw,
-                    0f,
-                    0f,
-                    target: null,
-                    dt,
-                    out _,
-                    out float occAimY,
-                    out _,
-                    out _);
-                spec.DynamicAimSpreadRad = spec.AimTracker.DynamicSpreadRad;
-                spec.FireCmd = false;
-                aimX = focusX;
-                aimZ = focusZ;
-                spec.AimX = aimX;
-                spec.AimY = occAimY;
-                spec.AimZ = aimZ;
-
-                if (!hasMemory)
-                {
-                    var (anchorX, anchorZ) = state.Spectators.GetNeutralGoal(spec, state.Terrain, state.ArenaCoverBoxes, state.SionMap, state.SionCity);
-                    float toFocusX = focusX - spec.X;
-                    float toFocusZ = focusZ - spec.Z;
-                    float toFocusLen = MathF.Sqrt(toFocusX * toFocusX + toFocusZ * toFocusZ);
-                    bool hasValidFocus = (focusX != 0f || focusZ != 0f) && toFocusLen > 12f && toFocusLen < 240f;
-                    float centerX = hasValidFocus ? focusX : anchorX;
-                    float centerZ = hasValidFocus ? focusZ : anchorZ;
-
-                    float bestX = centerX;
-                    float bestZ = centerZ;
-                    float bestH = state.Terrain.SampleHeight(bestX, bestZ);
-                    float maxBound = state.Terrain.MapHalfExtent - 18f;
-                    for (int k = 0; k < 4; k++)
-                    {
-                        float ang = spec.Id * 0.7f + k * (MathF.PI * 0.5f);
-                        float cx = Math.Clamp(centerX + MathF.Cos(ang) * 26f, -maxBound, maxBound);
-                        float cz = Math.Clamp(centerZ + MathF.Sin(ang) * 26f, -maxBound, maxBound);
-                        if (state.IsSolidBuildingAtXz(cx, cz, 3.5f))
-                        {
-                            continue;
-                        }
-                        float h = state.Terrain.SampleHeight(cx, cz);
-                        if (h > bestH)
-                        {
-                            bestH = h;
-                            bestX = cx;
-                            bestZ = cz;
-                        }
-                    }
-
-                    goalX = bestX;
-                    goalZ = bestZ;
-                    return;
-                }
-
-                float fdx = focusX - spec.X;
-                float fdz = focusZ - spec.Z;
-                float fLen = MathF.Sqrt(fdx * fdx + fdz * fdz);
-                if (fLen < 1f)
-                {
-                    (goalX, goalZ) = state.Spectators.GetNeutralGoal(spec, state.Terrain, state.ArenaCoverBoxes, state.SionMap, state.SionCity);
-                    return;
-                }
-
-                float dirX = fdx / fLen;
-                float dirZ = fdz / fLen;
-                float perpX = -dirZ;
-                float perpZ = dirX;
-                float sideSign = (spec.Id & 1) == 0 ? 1f : -1f;
-
-                // Evaluate flanking steps (left flank, right flank, crest-climb toward last-known position)
-                float step = MathF.Min(42f, fLen * 0.65f);
-                float cand1X = spec.X + (dirX * 0.65f + perpX * 0.76f * sideSign) * step;
-                float cand1Z = spec.Z + (dirZ * 0.65f + perpZ * 0.76f * sideSign) * step;
-                float cand2X = spec.X + (dirX * 0.65f - perpX * 0.76f * sideSign) * step;
-                float cand2Z = spec.Z + (dirZ * 0.65f - perpZ * 0.76f * sideSign) * step;
-
-                float h1 = state.Terrain.SampleHeight(cand1X, cand1Z);
-                float h2 = state.Terrain.SampleHeight(cand2X, cand2Z);
-
-                // Prefer the flanking shoulder that gets higher ground (sightline over ridge) unless it is a steep cliff
-                if (h1 >= h2)
-                {
-                    goalX = cand1X;
-                    goalZ = cand1Z;
-                }
-                else
-                {
-                    goalX = cand2X;
-                    goalZ = cand2Z;
-                }
-                return;
-            }
-
-            float dx = target.X - spec.X;
-            float dz = target.Z - spec.Z;
-            float dist = MathF.Sqrt(dx * dx + dz * dz);
-
-            if (dist > spec.PreferredRange)
-            {
-                goalX = target.X;
-                goalZ = target.Z;
+                spec.FireGroupMaskCmd = 0;
+                spec.AimTracker.HasTarget = false;
+                spec.AimTracker.TargetId = -1;
             }
             else
             {
-                float angle = MathF.Atan2(spec.Z - target.Z, spec.X - target.X) + (spec.Tier == SpectatorTier.Exemplar ? 0.9f : 0.4f);
-                goalX = target.X + MathF.Cos(angle) * (spec.PreferredRange * 0.85f);
-                goalZ = target.Z + MathF.Sin(angle) * (spec.PreferredRange * 0.85f);
+                byte fireMask = decision.Fire
+                    ? (decision.FireGroupMask != 0
+                        ? WeaponGroupRules.SanitizeCommandMask(decision.FireGroupMask)
+                        : WeaponGroupRules.AllGroupsMask)
+                    : (byte)0;
+                spec.FireGroupMaskCmd = fireMask;
+                spec.FireCmd = fireMask != 0;
+                spec.AimTracker.HasTarget = decision.DiagnosticTargetContenderId.HasValue;
+                spec.AimTracker.TargetId = decision.DiagnosticTargetContenderId ?? -1;
             }
 
-            float specSpeed = MathF.Sqrt(spec.VelX * spec.VelX + spec.VelZ * spec.VelZ);
-            float desiredYaw = dist > 1e-3f ? MathF.Atan2(dx, dz) : spec.Yaw;
-            float yawErr = NormalizeAngle(desiredYaw - spec.Yaw);
-            float yawRate = Math.Clamp(yawErr * 3f, -5f, 5f);
-
-            AimTrackerHelper.StepTrackedAim(
-                ref spec.AimTracker,
-                spec.Grid,
-                new Vector3(spec.X, specEyeY, spec.Z),
-                spec.Yaw,
-                specSpeed,
-                yawRate,
-                target,
-                dt,
-                out aimX,
-                out float aimY,
-                out aimZ,
-                out shouldFire,
-                maxFireRange: 255f);
-
-            spec.AimX = aimX;
-            spec.AimY = aimY;
-            spec.AimZ = aimZ;
-            spec.DynamicAimSpreadRad = spec.AimTracker.DynamicSpreadRad;
-
-            // Tourists self-throttle when their Imperial weapons run hot
-            if (shouldFire && spec.Tier == SpectatorTier.Tourist)
-            {
-                for (int i = 0; i < spec.Grid.Mounted.Count; i++)
-                {
-                    var m = spec.Grid.Mounted[i];
-                    if (m.Spec.Kind == HardpointKind.Weapon &&
-                        m.CurrentTemp > m.Spec.OptimalTemp + m.Spec.PlateauWidth * 0.45f)
-                    {
-                        shouldFire = false;
-                        break;
-                    }
-                }
-            }
-
-            spec.FireCmd = shouldFire;
+            spec.DynamicAimSpreadRad = SanitizeFiniteClamp(decision.ExtraSpreadRad, 0f, MathF.PI);
         }
 
         public static void AdvanceTracers(MatchState state, float dt)

@@ -164,6 +164,20 @@ namespace RustToDust.Core.Bots
         float GraceRemainingSec,
         DropWaveState DropWave);
 
+    public readonly record struct BotSpectatorContext(
+        SpectatorTier Tier,
+        SpectatorStance Stance,
+        int? AssignedTargetContenderId,
+        bool HasTargetLos,
+        float LastKnownTargetX,
+        float LastKnownTargetY,
+        float LastKnownTargetZ,
+        float TimeSinceLastSeen,
+        float PerimeterSlotX,
+        float PerimeterSlotZ,
+        float RingOffset,
+        bool AllowHeavyReplan = true);
+
     public readonly ref struct BotObservation
     {
         public BotSelfState Self { get; init; }
@@ -179,5 +193,6 @@ namespace RustToDust.Core.Bots
         public ReadOnlySpan<BotGunfirePing> GunfirePings { get; init; }
         public BotMatchContext Match { get; init; }
         public IBotWorldQuery World { get; init; }
+        public BotSpectatorContext? Spectator { get; init; }
     }
 }

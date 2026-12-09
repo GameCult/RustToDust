@@ -94,9 +94,37 @@ namespace RustToDust.Core
         public float AimX { get; set; }
         public float AimY { get; set; }
         public float AimZ { get; set; }
+        public float ThrottleCmd { get; set; }
+        public float SteerCmd { get; set; }
+        public float VerticalThrottleCmd { get; set; }
+        public bool BrakeCmd { get; set; }
         public bool FireCmd { get; set; }
+        public byte FireGroupMaskCmd { get; set; }
+        public float MaxThermalRatio { get; set; }
+        public bool IsScrambling { get; set; }
+        public sbyte DriveGearSign { get; set; }
+        public float DriveReversalHoldTimer { get; set; }
+        public float DriveIdleSettleTimer { get; set; }
+        public bool AllWeaponsOutOfArc { get; set; }
+        public int OutOfArcWeaponCount { get; set; }
+        public int InArcWeaponCount { get; set; }
+        public int DisabledWeaponCount { get; set; }
 
         public bool Alive => !Grid.IsDestroyed;
+
+        public void ResetCommands()
+        {
+            ThrottleCmd = 0f;
+            SteerCmd = 0f;
+            VerticalThrottleCmd = 0f;
+            BrakeCmd = true;
+            FireCmd = false;
+            FireGroupMaskCmd = 0;
+            IsScrambling = false;
+            DriveGearSign = 0;
+            DriveReversalHoldTimer = 0f;
+            DriveIdleSettleTimer = 0f;
+        }
 
         public void SnapPreviousPose()
         {
@@ -117,6 +145,7 @@ namespace RustToDust.Core
             AimY = Y;
             AimZ = Z + MathF.Cos(yaw) * 25f;
             FireCmd = false;
+            FireGroupMaskCmd = 0;
         }
     }
 
@@ -629,147 +658,6 @@ namespace RustToDust.Core
             return (MathF.Cos(spec.RingAngle) * r, MathF.Sin(spec.RingAngle) * r);
         }
 
-        public (float X, float Z) GetNeutralGoal(
-            SpectatorState spec,
-            TerrainField? terrain,
-            IReadOnlyList<ArenaBoxSpec>? coverBoxes,
-            SionMapData? sionMap = null,
-            SionCityDestructionState? sionCity = null)
-        {
-            if (spec.Tier == SpectatorTier.Tourist && sionMap is null && sionCity is null)
-            {
-                return GetPerimeterSlot(spec);
-            }
-            if (terrain is null)
-            {
-                return GetPerimeterSlot(spec);
-            }
-
-            bool IsBlocked(float bx, float bz, float bpad) =>
-                sionCity is not null
-                    ? sionCity.IsSolidBuildingAtXz(bx, bz, bpad)
-                    : (sionMap is not null && sionMap.IsInsideAnyBuildingXz(bx, bz, bpad));
-
-            if (spec.Tier == SpectatorTier.Tourist)
-            {
-                // On Sion, keep Tourist perimeter slots clear of standing buildings as the ring moves
-                var (px, pz) = GetPerimeterSlot(spec);
-                float maxB = ArenaHalfExtent - 18f;
-                px = Math.Clamp(px, -maxB, maxB);
-                pz = Math.Clamp(pz, -maxB, maxB);
-                if (!IsBlocked(px, pz, 4.0f))
-                {
-                    return (px, pz);
-                }
-                for (int rStep = 0; rStep <= 10; rStep++)
-                {
-                    float rr = SafeRadius + spec.RingOffset + rStep * 12f;
-                    for (int aSign = -1; aSign <= 1; aSign += 2)
-                    {
-                        float ang = spec.RingAngle + aSign * (rStep + 1) * 0.03f;
-                        float cx = Math.Clamp(MathF.Cos(ang) * rr, -maxB, maxB);
-                        float cz = Math.Clamp(MathF.Sin(ang) * rr, -maxB, maxB);
-                        if (!IsBlocked(cx, cz, 4.0f))
-                        {
-                            return (cx, cz);
-                        }
-                    }
-                }
-                return !IsBlocked(spec.X, spec.Z, 2.0f) ? (spec.X, spec.Z) : (px, pz);
-            }
-
-            if (spec.HasNeutralAnchor && MathF.Abs(SafeRadius - spec.NeutralAnchorSafeRadius) < 8f)
-            {
-                return (spec.NeutralAnchorX, spec.NeutralAnchorZ);
-            }
-
-            float bestX = MathF.Cos(spec.RingAngle) * (SafeRadius + spec.RingOffset);
-            float bestZ = MathF.Sin(spec.RingAngle) * (SafeRadius + spec.RingOffset);
-            float bestScore = float.NegativeInfinity;
-            float maxBound = ArenaHalfExtent - 18f;
-
-            for (int ai = -3; ai <= 3; ai++)
-            {
-                float angle = spec.RingAngle + ai * 0.075f;
-                float cosA = MathF.Cos(angle);
-                float sinA = MathF.Sin(angle);
-
-                for (int ri = 0; ri < 3; ri++)
-                {
-                    float r = SafeRadius + 18f + ri * 26f;
-                    float cx = Math.Clamp(cosA * r, -maxBound, maxBound);
-                    float cz = Math.Clamp(sinA * r, -maxBound, maxBound);
-
-                    if (sionMap is not null || sionCity is not null)
-                    {
-                        if (IsBlocked(cx, cz, 3.8f))
-                        {
-                            continue;
-                        }
-                        if (terrain.SampleNormal(cx, cz).Ny < 0.78f)
-                        {
-                            continue;
-                        }
-                    }
-
-                    float distLen = MathF.Sqrt(cx * cx + cz * cz);
-                    float inX = distLen > 1f ? -cx / distLen : 0f;
-                    float inZ = distLen > 1f ? -cz / distLen : -1f;
-
-                    float hHere = terrain.SampleHeight(cx, cz);
-                    float hInward = terrain.SampleHeight(cx + inX * 26f, cz + inZ * 26f);
-
-                    float score;
-                    if (spec.Tier == SpectatorTier.Patron)
-                    {
-                        // Patrons claim elevated vantage points overlooking the arena interior
-                        score = hHere * 2.0f + MathF.Max(0f, hHere - hInward) * 1.1f;
-                    }
-                    else
-                    {
-                        // Exemplars seek reverse-slope / low-profile / cover-adjacent ambush spots
-                        float reverseSlope = MathF.Max(0f, hInward - hHere) * 3.0f;
-                        float lowProfile = -hHere * 0.8f;
-                        float coverBonus = 0f;
-                        if (coverBoxes is not null)
-                        {
-                            for (int b = 0; b < coverBoxes.Count; b++)
-                            {
-                                var box = coverBoxes[b];
-                                float bx = box.X - cx;
-                                float bz = box.Z - cz;
-                                float bDist2 = bx * bx + bz * bz;
-                                if (bDist2 < 28f * 28f && bDist2 > 4f * 4f)
-                                {
-                                    // Prefer cover standing between the exemplar and the interior
-                                    float forwardDot = bx * inX + bz * inZ;
-                                    if (forwardDot > 2f)
-                                    {
-                                        coverBonus = 14f;
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                        score = reverseSlope + lowProfile + coverBonus;
-                    }
-
-                    if (score > bestScore)
-                    {
-                        bestScore = score;
-                        bestX = cx;
-                        bestZ = cz;
-                    }
-                }
-            }
-
-            spec.NeutralAnchorX = bestX;
-            spec.NeutralAnchorZ = bestZ;
-            spec.NeutralAnchorSafeRadius = SafeRadius;
-            spec.HasNeutralAnchor = true;
-            return (bestX, bestZ);
-        }
-
         public int CountClearedFor(int contenderId)
         {
             int count = 0;
@@ -937,6 +825,7 @@ namespace RustToDust.Core
                     MountRequired(grid, Catalog.NobleCore, "hp.engine.chest");
                     MountRequired(grid, Catalog.GoldRadiator, "hp.radiator.back_l");
                     MountRequired(grid, Catalog.GildedPlate, "hp.armor.torso");
+                    WeaponGroupRules.GenerateWeaponGroups(grid);
                     return new SpectatorState(
                         id, tier, grid, angle, ringOffset,
                         radarSignature: 1.0f,
@@ -951,6 +840,7 @@ namespace RustToDust.Core
                     MountRequired(grid, Catalog.Flak, "hp.weapon.arm_r");
                     MountRequired(grid, Catalog.TurboCore, "hp.engine.chest");
                     MountRequired(grid, Catalog.CopperRad, "hp.radiator.sh_l");
+                    WeaponGroupRules.GenerateWeaponGroups(grid);
                     return new SpectatorState(
                         id, tier, grid, angle, ringOffset,
                         radarSignature: 0.6f,
@@ -964,6 +854,7 @@ namespace RustToDust.Core
                     MountRequired(grid, Catalog.Autocannon, "hp.weapon.arm_r");
                     MountRequired(grid, Catalog.DieselCore, "hp.engine.chest");
                     MountRequired(grid, Catalog.CopperRad, "hp.radiator.sh_l");
+                    WeaponGroupRules.GenerateWeaponGroups(grid);
                     return new SpectatorState(
                         id, tier, grid, angle, ringOffset,
                         radarSignature: 0.18f,
