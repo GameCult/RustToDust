@@ -157,6 +157,14 @@ namespace RustToDust.Core
         public const float ShrinkDuration = 360f;
         public const int DefaultSpectatorCount = 56;
         public const float TargetMemoryDuration = 4.0f;
+        public const float ClearanceAggroThreshold = 20.0f;
+        public const float MaxClearanceAggro = 120.0f;
+        public const float ClearanceDisplayScale = ClearanceAggroThreshold * 1.5f;
+        public const float CameraDroneKillAggroGain = 8.0f;
+        public const float BoundaryAggroGainPerSec = 1.6f;
+        public const float BoundaryAggroDistGainPerSec = 0.08f;
+        public const float ClearanceAggroDecayPerSec = 0.65f;
+        public const float ClearanceAggroHoldSec = 2.0f;
 
         private struct ContenderAwareness
         {
@@ -165,6 +173,8 @@ namespace RustToDust.Core
             public float LastKnownY;
             public float LastKnownZ;
             public float TimeSinceSeen;
+            public float ClearanceAggro;
+            public float AggroHoldTimer;
         }
 
         private readonly List<SpectatorState> _spectators = new();
@@ -196,6 +206,61 @@ namespace RustToDust.Core
         public IReadOnlyList<SpectatorState> Spectators => _spectators;
 
         public void SetReplicatedSafeRadius(float radius) => SafeRadius = radius;
+
+        public float GetContenderClearanceAggro(int contenderId) =>
+            (uint)contenderId < (uint)_awarenessByContender.Length
+                ? _awarenessByContender[contenderId].ClearanceAggro
+                : 0f;
+
+        public float GetContenderClearanceRatio(int contenderId) =>
+            Math.Clamp(GetContenderClearanceAggro(contenderId) / ClearanceDisplayScale, 0f, 1f);
+
+        public byte GetContenderClearanceAggroByte(int contenderId) =>
+            (byte)Math.Clamp((int)MathF.Round(GetContenderClearanceRatio(contenderId) * 255f), 0, 255);
+
+        public void SetReplicatedClearanceRatio(int contenderId, float ratio)
+        {
+            if ((uint)contenderId < (uint)_awarenessByContender.Length)
+            {
+                _awarenessByContender[contenderId].ClearanceAggro = Math.Clamp(ratio, 0f, 1f) * ClearanceDisplayScale;
+            }
+        }
+
+        public void SetReplicatedClearanceAggroByte(int contenderId, byte aggroByte) =>
+            SetReplicatedClearanceRatio(contenderId, aggroByte / 255f);
+
+        public void OnCameraDroneDestroyed(
+            int attackerContenderId,
+            float droneX,
+            float droneY,
+            float droneZ,
+            out float newAggro,
+            out bool crossedThreshold)
+        {
+            if ((uint)attackerContenderId >= (uint)_awarenessByContender.Length)
+            {
+                newAggro = 0f;
+                crossedThreshold = false;
+                return;
+            }
+
+            ref var aw = ref _awarenessByContender[attackerContenderId];
+            float prev = aw.ClearanceAggro;
+            aw.ClearanceAggro = MathF.Min(MaxClearanceAggro, prev + CameraDroneKillAggroGain);
+            aw.AggroHoldTimer = ClearanceAggroHoldSec;
+            newAggro = aw.ClearanceAggro;
+            crossedThreshold = prev < ClearanceAggroThreshold && newAggro >= ClearanceAggroThreshold;
+
+            if (newAggro >= ClearanceAggroThreshold && (!aw.HasKnownPos || aw.TimeSinceSeen >= TargetMemoryDuration))
+            {
+                // Public sky incident coordinate ONLY — NEVER occluded shooter mech coordinates!
+                aw.HasKnownPos = true;
+                aw.LastKnownX = droneX;
+                aw.LastKnownY = droneY;
+                aw.LastKnownZ = droneZ;
+                aw.TimeSinceSeen = 0f;
+            }
+        }
 
         public void UpdateSafeRadius(float matchTime)
         {
@@ -240,7 +305,7 @@ namespace RustToDust.Core
                 return res;
             }
 
-            // Step 1: Update per-contender ring awareness ONLY from spectators with live LOS.
+            // Step 1: Update single-owner ClearanceAggro and live-LOS ring awareness.
             for (int c = 0; c < contenders.Length; c++)
             {
                 var contender = contenders[c];
@@ -249,7 +314,39 @@ namespace RustToDust.Core
                     continue;
                 }
                 ref var aw = ref _awarenessByContender[contender.Id];
-                if (!contender.Alive || ComputeOutsideDist(contender) <= 0f)
+                if (!contender.Alive)
+                {
+                    aw.HasKnownPos = false;
+                    aw.TimeSinceSeen = TargetMemoryDuration + 1f;
+                    aw.ClearanceAggro = 0f;
+                    aw.AggroHoldTimer = 0f;
+                    continue;
+                }
+
+                float outsideDist = ComputeOutsideDist(contender);
+                if (dt > 0f)
+                {
+                    if (outsideDist > 0f)
+                    {
+                        aw.ClearanceAggro = MathF.Min(
+                            MaxClearanceAggro,
+                            aw.ClearanceAggro + (BoundaryAggroGainPerSec + outsideDist * BoundaryAggroDistGainPerSec) * dt);
+                        aw.AggroHoldTimer = ClearanceAggroHoldSec;
+                    }
+                    else if (aw.ClearanceAggro > 0f)
+                    {
+                        if (aw.AggroHoldTimer > 0f)
+                        {
+                            aw.AggroHoldTimer = MathF.Max(0f, aw.AggroHoldTimer - dt);
+                        }
+                        else
+                        {
+                            aw.ClearanceAggro = MathF.Max(0f, aw.ClearanceAggro - ClearanceAggroDecayPerSec * dt);
+                        }
+                    }
+                }
+
+                if (ComputeClearancePressure(contender) <= 0f)
                 {
                     aw.HasKnownPos = false;
                     aw.TimeSinceSeen = TargetMemoryDuration + 1f;
@@ -303,7 +400,7 @@ namespace RustToDust.Core
                 {
                     if (!spec.TargetContenderId.HasValue ||
                         !TryFindAliveContact(contenders, spec.TargetContenderId.Value, out var contact, out int cIdx) ||
-                        ComputeOutsideDist(contact) <= 0f)
+                        ComputeClearancePressure(contact) <= 0f)
                     {
                         ResetToNeutral(spec);
                     }
@@ -320,7 +417,7 @@ namespace RustToDust.Core
                 }
             }
 
-            // Step 3: Balance Cleared assignments per outside contender without reading occluded coords.
+            // Step 3: Balance Cleared assignments per pressured contender without reading occluded coords.
             for (int c = 0; c < contenders.Length; c++)
             {
                 var contender = contenders[c];
@@ -330,12 +427,13 @@ namespace RustToDust.Core
                 }
 
                 float outsideDist = ComputeOutsideDist(contender);
-                if (outsideDist <= 0f)
+                float pressure = ComputeClearancePressure(contender);
+                if (pressure <= 0f)
                 {
                     continue;
                 }
 
-                int allowedCleared = Math.Min(8, 1 + (int)(outsideDist / 12f));
+                int allowedCleared = Math.Min(8, 1 + (int)(pressure / 12f));
                 int currentCleared = CountClearedFor(contender.Id);
 
                 // Drop excess if outsideDist shrank (prefer dropping stale no-LOS watchers first).
@@ -428,7 +526,9 @@ namespace RustToDust.Core
                     _awarenessByContender[contender.Id].HasKnownPos)
                 {
                     ref readonly var aw = ref _awarenessByContender[contender.Id];
-                    const float maxPass2RadiusSq = 240f * 240f;
+                    float maxPass2RadiusSq = (outsideDist <= 0f && aw.ClearanceAggro >= ClearanceAggroThreshold)
+                        ? 1600f * 1600f
+                        : 240f * 240f;
                     while (currentCleared < allowedCleared)
                     {
                         int bestIdx = -1;
@@ -531,6 +631,21 @@ namespace RustToDust.Core
         {
             float distFromCenter = MathF.Sqrt(contact.X * contact.X + contact.Z * contact.Z);
             return MathF.Max(0f, distFromCenter - SafeRadius);
+        }
+
+        private float ComputeClearancePressure(in RingContact contact)
+        {
+            float outsideDist = ComputeOutsideDist(in contact);
+            float aggroExcess = 0f;
+            if ((uint)contact.Id < (uint)_awarenessByContender.Length)
+            {
+                float aggro = _awarenessByContender[contact.Id].ClearanceAggro;
+                if (aggro >= ClearanceAggroThreshold)
+                {
+                    aggroExcess = 0.01f + (aggro - ClearanceAggroThreshold);
+                }
+            }
+            return outsideDist + aggroExcess;
         }
 
         private static void ResetToNeutral(SpectatorState spec)

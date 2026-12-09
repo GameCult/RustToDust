@@ -522,6 +522,9 @@ namespace RustToDust.Core
         public int ContenderKills { get; set; }
         public int SpectatorKills { get; set; }
         public float DamageDealt { get; set; }
+        public float BroadcastAttention { get; set; }
+        public float LastDroneSwatBroadcastTime { get; set; } = -1000f;
+        public int DroneSwatsThisMatch { get; set; }
         public int UpgradesCompleted { get; set; }
         public float ActiveHoTRemainingSec { get; set; }
         public float HoTSyncAccumulatorSec { get; set; }
@@ -576,6 +579,7 @@ namespace RustToDust.Core
             DriveIdleSettleTimer = 0f;
             OverheatWarned = false;
             MaxThermalRatio = 0f;
+            BroadcastAttention = 0f;
             ActiveHoTRemainingSec = 0f;
             HoTSyncAccumulatorSec = 0f;
             HoTPendingCoreDelta = 0f;
@@ -676,7 +680,9 @@ namespace RustToDust.Core
             bool skipInitialDrop = false,
             bool startInLobby = false,
             byte squadSize = 1,
-            ArenaScarLedgerSnapshot? initialScars = null)
+            ArenaScarLedgerSnapshot? initialScars = null,
+            bool enableCameraDrones = true,
+            int cameraDroneCount = CameraDroneSwarm.DefaultDroneCount)
         {
             Seed = seed;
             MapKind = mapKind;
@@ -761,6 +767,11 @@ namespace RustToDust.Core
             for (int i = 0; i < ContenderCount; i++)
             {
                 _observerStates[i] = new ObserverDetectionState(specCap);
+            }
+
+            if (enableCameraDrones && cameraDroneCount > 0)
+            {
+                CameraDrones = new CameraDroneSwarm(seed + 777, this, cameraDroneCount);
             }
 
             if (startInLobby)
@@ -1022,6 +1033,7 @@ namespace RustToDust.Core
                 ? SionCity.IsSolidBuildingAtXz(x, z, padding)
                 : (SionMap is not null && SionMap.IsInsideAnyBuildingXz(x, z, padding));
         public SpectatorRing Spectators { get; }
+        public CameraDroneSwarm? CameraDrones { get; }
         public List<GroundDrop> GroundDrops { get; } = new();
         public List<TracerEvent> Tracers { get; } = new();
         public List<HitFeedbackEvent> HitEvents { get; } = new();

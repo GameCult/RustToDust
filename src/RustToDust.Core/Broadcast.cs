@@ -15,7 +15,8 @@ namespace RustToDust.Core
         Elimination,
         Victory,
         DropWave,
-        FieldRepair
+        FieldRepair,
+        CameraDroneSwat
     }
 
     public readonly record struct BroadcastLine(float Timestamp, BroadcastKind Kind, string Text);
@@ -99,5 +100,15 @@ namespace RustToDust.Core
                 kind == FieldRepairKind.InstantCoreKit
                     ? $"Contender {contenderId + 1:00} injects an Apex Core Nanokit — armor plates seal and core surges mid-fight."
                     : $"Contender {contenderId + 1:00} applies a Field Repair Patch — steady hull restoration underway.");
+
+        public void EmitCameraDroneSwat(float timestamp, int contenderId, int swatCount, bool crossedClearance)
+        {
+            string line = crossedClearance
+                ? $"Contender {contenderId + 1:00} downs Imperial broadcast optics ({swatCount} lenses shattered) — gallery clearance authorized over their sector!"
+                : swatCount >= 3
+                    ? $"Contender {contenderId + 1:00} continues swatting Imperial camera drones ({swatCount} downed). Replacement orbital feeds diving."
+                    : $"Contender {contenderId + 1:00} shoots down an Imperial Broadcast camera drone — orbital replacement inbound to that sector.";
+            Emit(timestamp, BroadcastKind.CameraDroneSwat, line);
+        }
     }
 }

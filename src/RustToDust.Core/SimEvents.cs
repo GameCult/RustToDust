@@ -44,6 +44,7 @@ namespace RustToDust.Core
     [Union(20, typeof(WallBreachEvent))]
     [Union(21, typeof(FloodlightStateEvent))]
     [Union(22, typeof(ContenderRepairEvent))]
+    [Union(23, typeof(DroneDestroyedEvent))]
     public interface ISimEvent
     {
     }
@@ -363,6 +364,7 @@ namespace RustToDust.Core
         [Key(17)] public byte[]? ContenderSquadIds { get; set; }
         [Key(18)] public byte[]? PersistentScars { get; set; }
         [Key(19)] public WeatherState? Weather { get; set; }
+        [Key(20)] public byte[]? InitialDroneSwarmBlob { get; set; }
     }
 
     [MessagePackObject]
@@ -433,7 +435,7 @@ namespace RustToDust.Core
     [MessagePackObject]
     public sealed class JoinReqMsg : ISchemaWireMessage
     {
-        public const string CurrentClientVersion = "rtd-10a";
+        public const string CurrentClientVersion = "rtd-11a";
 
         [Key(0)] public string Callsign { get; set; } = string.Empty;
         [Key(1)] public Guid ReconnectToken { get; set; }
@@ -660,5 +662,21 @@ namespace RustToDust.Core
         [Key(3)] public float HitX { get; set; }
         [Key(4)] public float HitY { get; set; }
         [Key(5)] public float HitZ { get; set; }
+    }
+
+    [MessagePackObject]
+    public sealed class DroneDestroyedEvent : ISimEvent
+    {
+        [Key(0)] public ushort DroneId { get; set; }
+        [Key(1)] public int KillerContenderId { get; set; } = -1;
+        [Key(2)] public byte KillKind { get; set; }
+        [Key(3)] public float X { get; set; }
+        [Key(4)] public float Y { get; set; }
+        [Key(5)] public float Z { get; set; }
+        [Key(6)] public float ImpulseX { get; set; }
+        [Key(7)] public float ImpulseY { get; set; }
+        [Key(8)] public float ImpulseZ { get; set; }
+        [Key(9)] public float ReentryTargetX { get; set; }
+        [Key(10)] public float ReentryTargetZ { get; set; }
     }
 }

@@ -25,9 +25,25 @@ namespace RustToDust.Core
     {
         public const ulong ContenderBase = 1000UL;
         public const ulong SpectatorBase = 3000UL;
+        public const ulong CameraDroneBase = 20_000UL;
 
         public static ulong ForContender(int contenderId) => ContenderBase + (ulong)contenderId;
         public static ulong ForSpectator(int spectatorId) => SpectatorBase + (ulong)spectatorId;
+        public static ulong ForCameraDrone(int droneId) => CameraDroneBase + (ulong)droneId;
+
+        public static bool IsCameraDrone(ulong stableId) =>
+            stableId >= CameraDroneBase && stableId < CameraDroneBase + CameraDroneSwarm.MaxCapacity;
+
+        public static bool TryDecodeCameraDroneId(ulong stableId, out ushort droneId)
+        {
+            if (IsCameraDrone(stableId))
+            {
+                droneId = (ushort)(stableId - CameraDroneBase);
+                return true;
+            }
+            droneId = 0;
+            return false;
+        }
 
         public static bool TryDecode(ulong stableId, out TargetKind kind, out int entityId)
         {

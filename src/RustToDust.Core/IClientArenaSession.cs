@@ -82,6 +82,8 @@ namespace RustToDust.Core
         (Vector3 Pos, Quaternion Rot, Vector3 Vel) GetInterpolatedSpectatorPose(int spectatorId, float alpha);
         bool TryGetInterpolatedPodPose(int podId, float alpha, out Vector3 pos, out Quaternion rot, out Vector3 vel);
         bool TrySampleInterpolatedWalkerPose(bool isContender, int id, float alpha, out WalkerVisualSnapshot snap);
+        int CameraDroneCapacity => 0;
+        int SampleInterpolatedCameraDrones(float alpha, Span<CameraDroneRenderSample> dest) => 0;
         ClientRayHit CastWorldRayClosest(Vector3 origin, Vector3 translation);
         ClientRayHit CastStaticWorldRayClosest(Vector3 origin, Vector3 translation) => CastWorldRayClosest(origin, translation);
     }
