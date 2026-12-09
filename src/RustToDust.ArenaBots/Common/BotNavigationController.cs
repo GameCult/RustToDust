@@ -84,9 +84,12 @@ namespace RustToDust.ArenaBots.Common
         public bool BeginTick(in BotObservation obs)
         {
             float dt = obs.Match.Dt;
+            float dtScale = MathF.Max(1f, dt / (1f / 60f));
+            float maxMoveJump = 3.0f * dtScale;
+            float maxYawJump = MathF.Min(MathF.PI * 0.85f, 0.35f * dtScale);
             bool poseJump = _poseInitialized &&
-                (Vector3.DistanceSquared(obs.Self.Position, _lastPos) > 3.0f * 3.0f ||
-                 MathF.Abs(MatchRules.NormalizeAngle(obs.Self.Yaw - _lastYaw)) > 0.35f);
+                (Vector3.DistanceSquared(obs.Self.Position, _lastPos) > maxMoveJump * maxMoveJump ||
+                 MathF.Abs(MatchRules.NormalizeAngle(obs.Self.Yaw - _lastYaw)) > maxYawJump);
 
             if (!_poseInitialized || obs.Self.InDropPod || poseJump)
             {

@@ -80,9 +80,11 @@ namespace RustToDust.Ymir
         private bool[] _specEvalThisTick;
         private bool[] _specAllowHeavyReplan;
         private bool[] _specWantsHeavyReplan;
+        private bool[] _specPendingRingReplan;
         private bool[] _specAiSleeping;
         private SpectatorStance[] _specPrevStance;
         private float[] _specSleepSafeRadius;
+        private int[] _specLastEvalTick;
         private long[] _specDecisionCalls;
         private int[] _activeSpecIndices;
         private int _specDecisionTick;
@@ -149,9 +151,11 @@ namespace RustToDust.Ymir
             _specEvalThisTick = new bool[initialSpecCount];
             _specAllowHeavyReplan = new bool[initialSpecCount];
             _specWantsHeavyReplan = new bool[initialSpecCount];
+            _specPendingRingReplan = new bool[initialSpecCount];
             _specAiSleeping = new bool[initialSpecCount];
             _specPrevStance = new SpectatorStance[initialSpecCount];
             _specSleepSafeRadius = new float[initialSpecCount];
+            _specLastEvalTick = new int[initialSpecCount];
             _specDecisionCalls = new long[initialSpecCount];
             _activeSpecIndices = new int[initialSpecCount];
             for (int i = 0; i < initialSpecCount; i++)
@@ -681,8 +685,12 @@ namespace RustToDust.Ymir
             {
                 _specAiSleeping[index] = false;
                 _specHasCachedDecision[index] = false;
+                _specPendingRingReplan[index] = false;
+                _specLastEvalTick[index] = 0;
+                _specSleepSafeRadius[index] = State.Spectators.SafeRadius;
                 _specBrains[index].Reset(_sessionSeed, spec.Id, 250, State.MapKind);
             }
+            spec.HasNeutralAnchor = false;
             if (spec.Alive)
             {
                 SpawnSpectatorBody(index, spec);
@@ -2771,8 +2779,10 @@ namespace RustToDust.Ymir
                     _spectatorWalkers[s.Id] = ws;
                 }
 
+                bool pendingRingReplan = (uint)i < (uint)_specPendingRingReplan.Length && _specPendingRingReplan[i];
                 bool brainHoldingPerch = s.Stance == SpectatorStance.Neutral &&
                     s.Tier != SpectatorTier.Tourist &&
+                    !pendingRingReplan &&
                     s.BrakeCmd &&
                     MathF.Abs(s.ThrottleCmd) < 0.05f &&
                     MathF.Abs(s.SteerCmd) < 0.05f &&
@@ -2782,7 +2792,7 @@ namespace RustToDust.Ymir
                 bool settledBody = brainHoldingPerch &&
                     vel.LengthSquared() < 0.04f &&
                     angVel.LengthSquared() < 0.04f &&
-                    up.Y > 0.90f &&
+                    up.Y > 0.72f &&
                     (!s.Grid.Spec.IsWalker || (ws is not null && ws.Grounded && !ws.DidStepUp && !ws.PreStepHadUpwardImpulse));
 
                 if (settledBody)
@@ -3630,9 +3640,11 @@ namespace RustToDust.Ymir
             Array.Resize(ref _specEvalThisTick, specCount);
             Array.Resize(ref _specAllowHeavyReplan, specCount);
             Array.Resize(ref _specWantsHeavyReplan, specCount);
+            Array.Resize(ref _specPendingRingReplan, specCount);
             Array.Resize(ref _specAiSleeping, specCount);
             Array.Resize(ref _specPrevStance, specCount);
             Array.Resize(ref _specSleepSafeRadius, specCount);
+            Array.Resize(ref _specLastEvalTick, specCount);
             Array.Resize(ref _specDecisionCalls, specCount);
             Array.Resize(ref _activeSpecIndices, specCount);
             for (int i = oldLen; i < specCount; i++)
@@ -3752,6 +3764,8 @@ namespace RustToDust.Ymir
                 {
                     _specAiSleeping[i] = false;
                     _specHasCachedDecision[i] = false;
+                    _specPendingRingReplan[i] = false;
+                    _specLastEvalTick[i] = 0;
                     continue;
                 }
 
@@ -3760,6 +3774,8 @@ namespace RustToDust.Ymir
                 {
                     _specPrevStance[i] = s.Stance;
                     _specAiSleeping[i] = false;
+                    _specPendingRingReplan[i] = false;
+                    _specLastEvalTick[i] = 0;
                     _sleepingSpectatorWalkers.Remove(s.Id);
                 }
 
@@ -3793,13 +3809,19 @@ namespace RustToDust.Ymir
                 }
                 else if (s.Tier == SpectatorTier.Patron)
                 {
-                    bool ringShifted = MathF.Abs(safeRadius - _specSleepSafeRadius[i]) >= 10f ||
+                    bool ringShifted = _specPendingRingReplan[i] ||
+                                       MathF.Abs(safeRadius - _specSleepSafeRadius[i]) >= 10f ||
                                        (s.HasNeutralAnchor && MathF.Abs(safeRadius - s.NeutralAnchorSafeRadius) >= 10f);
+                    if (ringShifted)
+                    {
+                        _specPendingRingReplan[i] = true;
+                    }
                     if (_specAiSleeping[i])
                     {
                         if (ringShifted)
                         {
                             _specAiSleeping[i] = false;
+                            _specLastEvalTick[i] = 0;
                             _sleepingSpectatorWalkers.Remove(s.Id);
                         }
                         else
@@ -3821,8 +3843,13 @@ namespace RustToDust.Ymir
                 }
                 else // Neutral Exemplar (Ruling #17 Fork 1 Option A)
                 {
-                    bool ringShifted = MathF.Abs(safeRadius - _specSleepSafeRadius[i]) >= 10f ||
+                    bool ringShifted = _specPendingRingReplan[i] ||
+                                       MathF.Abs(safeRadius - _specSleepSafeRadius[i]) >= 10f ||
                                        (s.HasNeutralAnchor && MathF.Abs(safeRadius - s.NeutralAnchorSafeRadius) >= 10f);
+                    if (ringShifted)
+                    {
+                        _specPendingRingReplan[i] = true;
+                    }
                     bool is1HzPlanTick = !_specHasCachedDecision[i] || ringShifted || ((_specDecisionTick + i * 5) % 60 == 0);
                     if (_specAiSleeping[i])
                     {
@@ -3830,6 +3857,12 @@ namespace RustToDust.Ymir
                         {
                             continue;
                         }
+                        if (ringShifted)
+                        {
+                            _specAiSleeping[i] = false;
+                            _sleepingSpectatorWalkers.Remove(s.Id);
+                        }
+                        _specLastEvalTick[i] = 0;
                         _specEvalThisTick[i] = true;
                         _specWantsHeavyReplan[i] = true;
                     }
@@ -3842,15 +3875,30 @@ namespace RustToDust.Ymir
                 }
             }
 
-            // Deterministic round-robin grant of up to MaxSpectatorHeavyReplansPerTick (priority: awake before neutral)
+            // Deterministic round-robin grant of up to MaxSpectatorHeavyReplansPerTick.
+            // Reserve at least 1 heavy token/tick for Neutral spectators whenever any Neutral wants a heavy replan
+            // so >=4 awake spectators can never starve Neutral Patrons or Option A Exemplars.
+            int neutralWantsHeavy = 0;
+            for (int i = 0; i < specCount; i++)
+            {
+                if (_specWantsHeavyReplan[i] && specs[i].Stance == SpectatorStance.Neutral)
+                {
+                    neutralWantsHeavy++;
+                }
+            }
+
             int grantedHeavy = 0;
             if (specCount > 0)
             {
+                int awakeCap = neutralWantsHeavy > 0
+                    ? MaxSpectatorHeavyReplansPerTick - 1
+                    : MaxSpectatorHeavyReplansPerTick;
                 int start = _specReplanCursor % specCount;
                 for (int pass = 0; pass < 2 && grantedHeavy < MaxSpectatorHeavyReplansPerTick; pass++)
                 {
                     bool wantAwake = pass == 0;
-                    for (int k = 0; k < specCount && grantedHeavy < MaxSpectatorHeavyReplansPerTick; k++)
+                    int passLimit = wantAwake ? awakeCap : MaxSpectatorHeavyReplansPerTick;
+                    for (int k = 0; k < specCount && grantedHeavy < passLimit; k++)
                     {
                         int idx = (start + k) % specCount;
                         if (!_specWantsHeavyReplan[idx])
@@ -3870,12 +3918,12 @@ namespace RustToDust.Ymir
             }
             _specLastTickHeavyReplans = grantedHeavy;
 
-            // Defer initial one-shot Neutral Patron/Exemplar perch eval until it receives a heavy replan token
+            // Defer initial one-shot or pending ring-shrink Neutral Patron/Exemplar eval until it receives a heavy replan token
             int activeSpecCount = 0;
             for (int i = 0; i < specCount; i++)
             {
                 if (_specEvalThisTick[i] &&
-                    !_specHasCachedDecision[i] &&
+                    (!_specHasCachedDecision[i] || _specPendingRingReplan[i]) &&
                     specs[i].Stance == SpectatorStance.Neutral &&
                     specs[i].Tier != SpectatorTier.Tourist &&
                     !_specAllowHeavyReplan[i])
@@ -3960,6 +4008,12 @@ namespace RustToDust.Ymir
                 {
                     _specDecisionCalls[i]++;
                     _specTotalDecisionCalls++;
+                    if (_specAllowHeavyReplan[i] &&
+                        s.Stance == SpectatorStance.Neutral &&
+                        s.Tier != SpectatorTier.Tourist)
+                    {
+                        s.HasNeutralAnchor = false;
+                    }
                 }
                 if (_specHasCachedDecision[i])
                 {
@@ -3981,18 +4035,30 @@ namespace RustToDust.Ymir
             {
                 return;
             }
+            int lastTick = _specLastEvalTick[specIndex];
+            int ticksSinceLastEval = lastTick > 0 ? Math.Max(1, _specDecisionTick - lastTick) : 1;
+            float elapsedDt = MathF.Max(FixedDt, ticksSinceLastEval * FixedDt);
+            bool allowHeavy = _specAllowHeavyReplan[specIndex];
+
             var brain = _specBrains[specIndex];
-            BotObservation obs = BuildSpectatorObservation(specIndex, spec, _specObsScratch[specIndex], _specAllowHeavyReplan[specIndex]);
+            BotObservation obs = BuildSpectatorObservation(specIndex, spec, _specObsScratch[specIndex], allowHeavy, elapsedDt);
             BotDecision decision = brain.Decide(in obs);
             _specCachedDecisions[specIndex] = decision;
             _specHasCachedDecision[specIndex] = true;
+            _specLastEvalTick[specIndex] = _specDecisionTick;
+            if (allowHeavy)
+            {
+                _specPendingRingReplan[specIndex] = false;
+                _specSleepSafeRadius[specIndex] = State.Spectators.SafeRadius;
+            }
         }
 
         private BotObservation BuildSpectatorObservation(
             int specIndex,
             SpectatorState spec,
             BotObservationScratch scratch,
-            bool allowHeavyReplan)
+            bool allowHeavyReplan,
+            float elapsedDt)
         {
             var specPos = new Vector3(spec.X, spec.Y, spec.Z);
             var specQuat = new Quaternion(spec.CurrRotX, spec.CurrRotY, spec.CurrRotZ, spec.CurrRotW);
@@ -4085,19 +4151,25 @@ namespace RustToDust.Ymir
                 AllowFlatRoofLanding: false,
                 ActiveHoTRemainingSec: 0f);
 
-            // Spectator allies (up to 8 nearest awake spectators within 160m for friendly-fire & doorway deconfliction)
+            // Spectator allies: up to 8 nearest awake spectators within 160m for combat deconfliction,
+            // or up to 4 nearest alive spectators within 28m for Neutral Tourists so orbiting parades steer clear of parked perches.
             int allyCount = 0;
-            if (spec.Stance != SpectatorStance.Neutral)
+            bool includeNeutralTouristNeighbors = spec.Stance == SpectatorStance.Neutral && spec.Tier == SpectatorTier.Tourist;
+            if (spec.Stance != SpectatorStance.Neutral || includeNeutralTouristNeighbors)
             {
-                const float maxAllySq = 160f * 160f;
-                const int maxAllies = 8;
-                Span<int> topIdx = stackalloc int[maxAllies];
-                Span<float> topDistSq = stackalloc float[maxAllies];
+                float maxAllySq = includeNeutralTouristNeighbors ? 28f * 28f : 160f * 160f;
+                int maxAllies = includeNeutralTouristNeighbors ? 4 : 8;
+                Span<int> topIdx = stackalloc int[8];
+                Span<float> topDistSq = stackalloc float[8];
                 var allSpecs = State.Spectators.Spectators;
                 for (int j = 0; j < allSpecs.Count; j++)
                 {
                     var other = allSpecs[j];
-                    if (other.Id == spec.Id || !other.Alive || other.Stance == SpectatorStance.Neutral)
+                    if (other.Id == spec.Id || !other.Alive)
+                    {
+                        continue;
+                    }
+                    if (!includeNeutralTouristNeighbors && other.Stance == SpectatorStance.Neutral)
                     {
                         continue;
                     }
@@ -4355,6 +4427,11 @@ namespace RustToDust.Ymir
                     {
                         continue;
                     }
+                    if (!pod.IsContested &&
+                        !HasLineOfSight(spec.X, specEyeY, spec.Z, pod.X, pod.Y + 1.5f, pod.Z))
+                    {
+                        continue;
+                    }
                     scratch.Pods[visPodCount++] = new BotVisiblePod(
                         PodId: pod.PodId,
                         PodKind: pod.PodKind,
@@ -4385,7 +4462,7 @@ namespace RustToDust.Ymir
 
             var matchCtx = new BotMatchContext(
                 MatchTime: State.Time,
-                Dt: FixedDt,
+                Dt: elapsedDt,
                 MaxSimTime: 0f,
                 MapKind: State.MapKind,
                 ArenaHalfExtent: State.Terrain.MapHalfExtent,

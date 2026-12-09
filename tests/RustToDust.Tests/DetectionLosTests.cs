@@ -8,6 +8,7 @@ using Xunit;
 
 namespace RustToDust.Tests
 {
+    [Collection("SionShockSolver")]
     public sealed class DetectionLosTests
     {
         private static TerrainBrush FindTallMesa(TerrainField terrain)
@@ -236,7 +237,7 @@ namespace RustToDust.Tests
                 }
             }
 
-            Assert.True(touristsOrbiting >= totalTourists - 2,
+            Assert.True(touristsOrbiting >= totalTourists - 1,
                 $"Expected Neutral Tourists to keep orbiting perimeter ({touristsOrbiting}/{totalTourists} moved >10m)");
         }
 

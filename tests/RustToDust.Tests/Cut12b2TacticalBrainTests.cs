@@ -19,6 +19,7 @@ using Xunit.Abstractions;
 
 namespace RustToDust.Tests
 {
+    [Collection("SionShockSolver")]
     public sealed class Cut12b2TacticalBrainTests
     {
         private readonly ITestOutputHelper _output;

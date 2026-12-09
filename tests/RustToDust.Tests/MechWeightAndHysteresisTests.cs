@@ -13,6 +13,7 @@ using Ymir.Box3D;
 
 namespace RustToDust.Tests
 {
+    [Collection("SionShockSolver")]
     public sealed class MechWeightAndHysteresisTests
     {
         private readonly ITestOutputHelper _output;

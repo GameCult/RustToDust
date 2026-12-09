@@ -19,6 +19,11 @@ using Xunit.Abstractions;
 
 namespace RustToDust.Tests
 {
+    [CollectionDefinition("SionShockSolver", DisableParallelization = true)]
+    public sealed class SionShockSolverCollection
+    {
+    }
+
     [Collection("SionShockSolver")]
     public sealed class SpectatorAmbushBrainTests
     {
@@ -49,6 +54,34 @@ namespace RustToDust.Tests
             }
             public bool IsPointBlocked(float x, float z, float padding = 0f) =>
                 BlockedFunc is not null && BlockedFunc(x, z, padding);
+        }
+
+        private sealed class MaliciousFireBrain : IBotBrain
+        {
+            private readonly float _aimX;
+            private readonly float _aimY;
+            private readonly float _aimZ;
+
+            public MaliciousFireBrain(float aimX, float aimY, float aimZ)
+            {
+                _aimX = aimX;
+                _aimY = aimY;
+                _aimZ = aimZ;
+            }
+
+            public string Id => "test.malicious_fire";
+            public void Reset(int matchSeed, int slotId, int squadId, ArenaMapKind mapKind) { }
+
+            public BotDecision Decide(in BotObservation obs) =>
+                new(
+                    Throttle: 0f,
+                    Steer: 0f,
+                    AimWorldX: _aimX,
+                    AimWorldZ: _aimZ,
+                    Fire: true,
+                    Brake: false,
+                    AimWorldY: _aimY,
+                    FireGroupMask: 0x3F);
         }
 
         private sealed class AmbushProbeBrain : IBotBrain
@@ -965,6 +998,233 @@ namespace RustToDust.Tests
                     Assert.Equal(FBits(ca.Grid.CoreHp), FBits(cb.Grid.CoreHp));
                 }
             }
+        }
+
+        [Fact]
+        public void NeutralPatrons_RingShrink_AllWakeReplanAndRelocateWithoutSleepDeadlock()
+        {
+            using var session = new ArenaSession(
+                seed: 42,
+                mapKind: ArenaMapKind.Desert,
+                slot0Human: false,
+                skipInitialDrop: true,
+                botBrainFactory: _ => new PassiveBotBrain(),
+                recordStepEvents: false,
+                enableBackgroundCollisionWarm: false);
+
+            var specs = session.State.Spectators.Spectators;
+            var patrons = specs.Where(s => s.Tier == SpectatorTier.Patron).ToList();
+            Assert.True(patrons.Count >= 18, $"Expected >=18 Patrons, got {patrons.Count}");
+
+            // Step 12s (720 ticks) inside grace period so Neutral Patrons claim perches and enter AI/physics sleep
+            for (int tick = 0; tick < 720; tick++)
+            {
+                session.Step();
+            }
+
+            var settledPatrons = patrons.Where(p => session.IsSpectatorSleeping(p.Id)).ToList();
+            Assert.True(settledPatrons.Count >= patrons.Count - 2,
+                $"Expected nearly all Patrons to enter sleep before shrink ({settledPatrons.Count}/{patrons.Count})");
+
+            var preShrinkPos = settledPatrons.ToDictionary(p => p.Id, p => (p.X, p.Z));
+            var preShrinkCalls = settledPatrons.ToDictionary(p => p.Id, p => session.GetSpectatorDecisionCalls(p.Id));
+            var preShrinkAnchorRadius = settledPatrons.ToDictionary(p => p.Id, p => p.NeutralAnchorSafeRadius);
+            float preShrinkSafeRadius = session.State.Spectators.SafeRadius;
+
+            // Simultaneously provoke 4 Tourists so >=4 awake spectators also request heavy replans,
+            // proving neutral heavy-token reservation prevents awake-spectator starvation!
+            var provokedTourists = specs.Where(s => s.Tier == SpectatorTier.Tourist).Take(4).ToList();
+            for (int i = 0; i < provokedTourists.Count; i++)
+            {
+                session.State.Spectators.OnSpectatorDamaged(provokedTourists[i], attackerContenderId: i % session.State.Contenders.Count);
+            }
+
+            // Advance past grace period so SafeRadius shrinks by >= 25m (> 10m wake threshold)
+            session.State.Time = SpectatorRing.GraceDuration + 25f;
+            session.State.Spectators.UpdateSafeRadius(session.State.Time);
+            float postShrinkSafeRadius = session.State.Spectators.SafeRadius;
+            Assert.True(preShrinkSafeRadius - postShrinkSafeRadius >= 25f,
+                $"Expected >=25m SafeRadius shrink, got {preShrinkSafeRadius:F1}m -> {postShrinkSafeRadius:F1}m");
+
+            // Step 8s (480 ticks) and verify zero Patrons get deadlocked at their old spot
+            for (int tick = 0; tick < 480; tick++)
+            {
+                session.Step();
+                Assert.True(session.LastTickSpectatorHeavyReplans <= 4,
+                    $"Exceeded MaxSpectatorHeavyReplansPerTick=4 on tick {tick}: {session.LastTickSpectatorHeavyReplans}");
+            }
+
+            int wokeAndReplanned = 0;
+            int relocatedInward = 0;
+            int strandedSleepingAtOldSpot = 0;
+            for (int i = 0; i < settledPatrons.Count; i++)
+            {
+                var p = settledPatrons[i];
+                var old = preShrinkPos[p.Id];
+                float moved = MathF.Sqrt((p.X - old.X) * (p.X - old.X) + (p.Z - old.Z) * (p.Z - old.Z));
+                float oldR = MathF.Sqrt(old.X * old.X + old.Z * old.Z);
+                float newR = MathF.Sqrt(p.X * p.X + p.Z * p.Z);
+
+                if (session.GetSpectatorDecisionCalls(p.Id) > preShrinkCalls[p.Id])
+                {
+                    wokeAndReplanned++;
+                }
+                if (moved >= 5f || newR < oldR - 5f)
+                {
+                    relocatedInward++;
+                }
+                if (session.IsSpectatorSleeping(p.Id) &&
+                    moved < 1.5f &&
+                    MathF.Abs(p.NeutralAnchorSafeRadius - preShrinkAnchorRadius[p.Id]) >= 10f)
+                {
+                    strandedSleepingAtOldSpot++;
+                }
+            }
+
+            _output.WriteLine(
+                $"Ring shrink {preShrinkSafeRadius:F1}m -> {postShrinkSafeRadius:F1}m: " +
+                $"woke={wokeAndReplanned}/{settledPatrons.Count}, relocated={relocatedInward}/{settledPatrons.Count}, " +
+                $"stranded={strandedSleepingAtOldSpot}");
+
+            Assert.Equal(settledPatrons.Count, wokeAndReplanned);
+            Assert.Equal(0, strandedSleepingAtOldSpot);
+            Assert.True(relocatedInward >= (int)MathF.Ceiling(settledPatrons.Count * 0.90f),
+                $"Expected >=90% of settled Patrons to relocate after ring shrink ({relocatedInward}/{settledPatrons.Count})");
+        }
+
+        [Fact]
+        public void NeutralSpectator_MaliciousFireBrain_AndHoveringVtol_ZeroShotsZeroPdZeroTracers()
+        {
+            using var session = new ArenaSession(
+                seed: 42,
+                mapKind: ArenaMapKind.Desert,
+                slot0Human: true,
+                skipInitialDrop: true,
+                botBrainFactory: _ => new PassiveBotBrain(),
+                recordStepEvents: false,
+                enableBackgroundCollisionWarm: false,
+                spectatorBrainFactory: s => new MaliciousFireBrain(0f, 18f, 0f));
+
+            var player = session.State.Contenders[0];
+            var tourist = session.State.Spectators.Spectators.First(s => s.Tier == SpectatorTier.Tourist);
+
+            // Swap player into a Hornet VTOL and position Neutral Tourist 55m away in clear LOS
+            session.SetContenderPose(player.Id, 0f, 0f);
+            session.State.SpawnChassisDrop(0f, 0f, Catalog.Hornet);
+            Assert.True(session.State.TrySwapNearbyChassis(player.Id));
+            session.SetSpectatorPose(tourist.Id, 0f, 55f, MathF.PI);
+
+            foreach (var other in session.State.Spectators.Spectators)
+            {
+                if (other.Id != tourist.Id)
+                {
+                    session.SetSpectatorPose(other.Id, -720f + (other.Id % 8) * 14f, -720f + ((other.Id - 1000) / 8) * 14f);
+                }
+            }
+
+            float initialCoreHp = player.Grid.CoreHp;
+            float initialArmor = player.Grid.TotalArmorRatio();
+
+            for (int tick = 0; tick < 60; tick++)
+            {
+                session.SetHumanInput(0, new PlayerInput(0f, 0f, tourist.X, tourist.Z, false, false, false, VerticalThrottle: 1.0f));
+                session.Step();
+
+                Assert.Equal(SpectatorStance.Neutral, tourist.Stance);
+                Assert.False(tourist.FireCmd, $"Neutral spectator must clamp FireCmd=false on tick {tick} even with MaliciousFireBrain");
+                Assert.Equal((byte)0, tourist.FireGroupMaskCmd);
+                Assert.Empty(session.State.Tracers);
+
+                for (int m = 0; m < tourist.Grid.Mounted.Count; m++)
+                {
+                    var mod = tourist.Grid.Mounted[m];
+                    if (mod.Spec.Kind == HardpointKind.Weapon || mod.Spec.Id == Catalog.ImperialAegisPd.Id)
+                    {
+                        Assert.Equal(0f, mod.Cooldown);
+                    }
+                }
+            }
+
+            Assert.Equal(initialCoreHp, player.Grid.CoreHp);
+            Assert.Equal(initialArmor, player.Grid.TotalArmorRatio());
+        }
+
+        [Fact]
+        public void NeutralExemplar_AlreadyWellPositioned_ReplansWhenFallbackOrExposed()
+        {
+            // Synthetic world with a cover wall at x in [-10..10], z in [228..244] between gunfire at (0, 175)
+            // and the Exemplar at (0, 260). Hold behind the wall is concealed from (0, 175) with an open corner peek lane.
+            bool IsWall(float x, float z, float pad) =>
+                x >= -10f - pad && x <= 10f + pad && z >= 228f - pad && z <= 244f + pad;
+
+            bool RayHitsWall(float ax, float az, float bx, float bz)
+            {
+                for (int s = 1; s < 32; s++)
+                {
+                    float t = s / 32f;
+                    if (IsWall(ax + (bx - ax) * t, az + (bz - az) * t, 0f))
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            // Phase 1: Initial world has NO cover wall -> Exemplar must settle into unverified fallback hold near (0, 260)
+            bool wallActive = false;
+            var world = new SyntheticWorldQuery
+            {
+                HeightFunc = (_, _) => 0f,
+                NormalFunc = (_, _) => (0f, 1f, 0f),
+                BlockedFunc = (x, z, pad) => wallActive && IsWall(x, z, pad),
+                LosFunc = (ax, _, az, bx, _, bz) => !(wallActive && RayHitsWall(ax, az, bx, bz))
+            };
+
+            var brain = new SpectatorBrain(SpectatorTier.Exemplar, seed: 19);
+            brain.Reset(matchSeed: 19, slotId: 1045, squadId: 250, ArenaMapKind.Desert);
+
+            var self = CreateSpectatorSelf(1045, new Vector3(0f, 2f, 260f), MathF.PI, Catalog.Raptor);
+            var ctx = new BotSpectatorContext(
+                Tier: SpectatorTier.Exemplar,
+                Stance: SpectatorStance.Neutral,
+                AssignedTargetContenderId: null,
+                HasTargetLos: false,
+                LastKnownTargetX: 0f,
+                LastKnownTargetY: 0f,
+                LastKnownTargetZ: 0f,
+                TimeSinceLastSeen: 99f,
+                PerimeterSlotX: 0f,
+                PerimeterSlotZ: 260f,
+                RingOffset: 20f,
+                AllowHeavyReplan: true);
+
+            // Tick 1: No wall -> fallback hold (unverified)
+            var obs1 = new BotObservation
+            {
+                Self = self,
+                Match = CreateMatchContext(ArenaMapKind.Desert, 240f) with { MatchTime = 10f },
+                World = world,
+                Spectator = ctx
+            };
+            var dec1 = brain.Decide(in obs1);
+            Assert.False(dec1.Fire);
+
+            // Tick 2 (1.5s later): New gunfire ping 85m away (<= 115m!) at (0, 175) and real cover wall exists nearby.
+            // Because previous hold was an unverified fallback AND exposed to (0, 175), brain MUST replan & move!
+            wallActive = true;
+            ReadOnlySpan<BotGunfirePing> gunfire = stackalloc BotGunfirePing[] { new(0f, 175f, 0.2f) };
+            var obs2 = new BotObservation
+            {
+                Self = self,
+                GunfirePings = gunfire,
+                Match = CreateMatchContext(ArenaMapKind.Desert, 240f) with { MatchTime = 11.5f },
+                World = world,
+                Spectator = ctx
+            };
+            var dec2 = brain.Decide(in obs2);
+            Assert.False(dec2.Fire);
+            Assert.False(dec2.Brake, "Neutral Exemplar on unverified/exposed fallback hold must replan toward concealed ambush cover for nearby gunfire");
+            Assert.True(dec2.Throttle > 0.1f, $"Expected Exemplar to move toward newly planned concealed ambush spot (Throttle={dec2.Throttle:F2})");
         }
 
         private static BotSelfState CreateSpectatorSelf(int id, Vector3 pos, float yaw, ChassisSpec chassis) =>

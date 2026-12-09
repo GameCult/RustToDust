@@ -7,6 +7,7 @@ using Xunit;
 
 namespace RustToDust.Tests
 {
+    [Collection("SionShockSolver")]
     public sealed class SionDetectionLosTests
     {
         private static (float X, float Z) FindClearBuildingAdjacentSpot(SionMapData sion, float targetX, float targetZ, float pad = 3.5f)

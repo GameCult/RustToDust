@@ -26,6 +26,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
         private float _perchTransitTime;
 
         private bool _hasAmbushSpot;
+        private bool _ambushSpotVerified;
         private StealthAmbushSpot _ambushSpot;
         private Vector3 _ambushInterestPos;
         private bool _hasAmbushInterest;
@@ -67,6 +68,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
             _perchSafeRadius = -1f;
             _perchTransitTime = 0f;
             _hasAmbushSpot = false;
+            _ambushSpotVerified = false;
             _ambushSpot = default;
             _ambushInterestPos = Vector3.Zero;
             _hasAmbushInterest = false;
@@ -107,6 +109,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                 {
                     _hasPerch = false;
                     _hasAmbushSpot = false;
+                    _ambushSpotVerified = false;
                     _hasAmbushInterest = false;
                     _hasCombatGoal = false;
                     _ambushReplanTimer = 0f;
@@ -179,6 +182,35 @@ namespace RustToDust.ArenaBots.Brains.Spectators
 
             float centerX = obs.Match.SafeRingCenterX;
             float centerZ = obs.Match.SafeRingCenterZ;
+
+            // Polite parade berth: steer laterally around parked Patrons/Exemplars or other spectators on the ring
+            float pushX = 0f;
+            float pushZ = 0f;
+            for (int a = 0; a < obs.Allies.Length; a++)
+            {
+                ref readonly var ally = ref obs.Allies[a];
+                float adx = obs.Self.Position.X - ally.Position.X;
+                float adz = obs.Self.Position.Z - ally.Position.Z;
+                float d2 = adx * adx + adz * adz;
+                if (d2 > 1e-4f && d2 < 18f * 18f)
+                {
+                    float d = MathF.Sqrt(d2);
+                    float weight = (18f - d) / 18f;
+                    pushX += (adx / d) * weight * 18f;
+                    pushZ += (adz / d) * weight * 18f;
+                }
+            }
+            if (pushX != 0f || pushZ != 0f)
+            {
+                float nx = Math.Clamp(gx + pushX, -maxBound, maxBound);
+                float nz = Math.Clamp(gz + pushZ, -maxBound, maxBound);
+                if (!obs.World.IsPointBlocked(nx, nz, pad))
+                {
+                    gx = nx;
+                    gz = nz;
+                }
+            }
+
             float centerY = obs.World.SampleTerrainHeight(centerX, centerZ) + 2.5f;
 
             var steering = _nav.SteerTowardGoal(
@@ -234,7 +266,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
             float dz = _perchZ - obs.Self.Position.Z;
             float distSq = dx * dx + dz * dz;
 
-            if (distSq <= 2.4f * 2.4f || _perchTransitTime >= 11.0f || (_perchTransitTime >= 8.0f && _nav.IsRecovering))
+            if (distSq <= 2.4f * 2.4f || _perchTransitTime >= 9.5f || (_perchTransitTime >= 6.5f && _nav.IsRecovering))
             {
                 if (distSq > 2.4f * 2.4f)
                 {
@@ -245,7 +277,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                 _perchTransitTime = 0f;
                 float desiredYaw = MathF.Atan2(centerX - obs.Self.Position.X, centerZ - obs.Self.Position.Z);
                 float yawErr = MatchRules.NormalizeAngle(desiredYaw - obs.Self.Yaw);
-                if (MathF.Abs(yawErr) <= 0.14f)
+                if (MathF.Abs(yawErr) <= 0.22f)
                 {
                     return new BotDecision(
                         Throttle: 0f,
@@ -259,7 +291,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                         FireGroupMask: 0);
                 }
 
-                float turnSteer = -Math.Clamp(yawErr * 1.8f, -0.75f, 0.75f);
+                float turnSteer = -Math.Clamp(yawErr * 1.1f, -0.55f, 0.55f);
                 return new BotDecision(
                     Throttle: 0f,
                     Steer: turnSteer,
@@ -272,7 +304,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                     FireGroupMask: 0);
             }
 
-            _perchTransitTime += MathF.Max(obs.Match.Dt, 0.1f);
+            _perchTransitTime += MathF.Max(1f / 120f, obs.Match.Dt);
             var steering = _nav.SteerTowardGoal(
                 in obs,
                 _perchX,
@@ -310,13 +342,36 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                 bool interestMoved = !_hasAmbushInterest ||
                                      Vector3.DistanceSquared(interestPos, _ambushInterestPos) > 45f * 45f;
 
-                // If already concealed near a hot perimeter choke close to the interest, avoid unnecessary repositioning
-                bool alreadyWellPositioned = _hasAmbushSpot && !ringShifted &&
-                    Vector3.DistanceSquared(
-                        new Vector3(_ambushSpot.HoldX, 0f, _ambushSpot.HoldZ),
-                        new Vector3(interestPos.X, 0f, interestPos.Z)) <= 115f * 115f;
+                // Only treat the current ambush perch as already well-positioned if it came from a
+                // verified TryFindStealthAmbushSpot plan, is close to the new interest, remains
+                // genuinely concealed at Hold, and preserves a clear firing lane from Peek.
+                bool alreadyWellPositioned = false;
+                if (_hasAmbushSpot && _ambushSpotVerified && !ringShifted && foundHotInterest && interestMoved)
+                {
+                    float hdx = _ambushSpot.HoldX - interestPos.X;
+                    float hdz = _ambushSpot.HoldZ - interestPos.Z;
+                    if (hdx * hdx + hdz * hdz <= 115f * 115f)
+                    {
+                        float eyeOffset = MatchRules.GetObserverEyeY(0f, obs.Self.Chassis);
+                        float holdEyeY = obs.World.SampleTerrainHeight(_ambushSpot.HoldX, _ambushSpot.HoldZ) + eyeOffset;
+                        float peekEyeY = obs.World.SampleTerrainHeight(_ambushSpot.PeekX, _ambushSpot.PeekZ) + eyeOffset;
+                        bool holdConcealed = !obs.World.HasLineOfSight(
+                            _ambushSpot.HoldX, holdEyeY, _ambushSpot.HoldZ,
+                            interestPos.X, interestPos.Y, interestPos.Z);
+                        bool peekHasLane = obs.World.HasLineOfSight(
+                            _ambushSpot.PeekX, peekEyeY, _ambushSpot.PeekZ,
+                            interestPos.X, interestPos.Y, interestPos.Z);
+                        alreadyWellPositioned = holdConcealed && peekHasLane;
+                        if (alreadyWellPositioned)
+                        {
+                            _ambushSpot = _ambushSpot with { LaneAimX = interestPos.X, LaneAimZ = interestPos.Z };
+                            _ambushInterestPos = interestPos;
+                            _hasAmbushInterest = true;
+                        }
+                    }
+                }
 
-                if (!_hasAmbushSpot || ringShifted || (foundHotInterest && interestMoved && !alreadyWellPositioned))
+                if (!_hasAmbushSpot || ringShifted || (foundHotInterest && (interestMoved || !_ambushSpotVerified) && !alreadyWellPositioned))
                 {
                     if (BotTacticalQueries.TryFindStealthAmbushSpot(
                         in obs,
@@ -326,6 +381,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                     {
                         _ambushSpot = spot;
                         _hasAmbushSpot = true;
+                        _ambushSpotVerified = true;
                         _perchX = spot.HoldX;
                         _perchZ = spot.HoldZ;
                         _perchSafeRadius = obs.Match.SafeRingRadius;
@@ -339,6 +395,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                         _ambushSpot = new StealthAmbushSpot(
                             _perchX, _perchZ, _perchX, _perchZ, interestPos.X, interestPos.Z, 0f);
                         _hasAmbushSpot = true;
+                        _ambushSpotVerified = false;
                         _perchSafeRadius = obs.Match.SafeRingRadius;
                         _ambushInterestPos = interestPos;
                         _hasAmbushInterest = true;
@@ -358,18 +415,19 @@ namespace RustToDust.ArenaBots.Brains.Spectators
             float dz = goalZ - selfZ;
             float distSq = dx * dx + dz * dz;
 
-            if (distSq <= 2.4f * 2.4f || _perchTransitTime >= 11.0f || (_perchTransitTime >= 8.0f && _nav.IsRecovering))
+            if (distSq <= 2.4f * 2.4f || _perchTransitTime >= 9.5f || (_perchTransitTime >= 6.5f && _nav.IsRecovering))
             {
                 if (distSq > 2.4f * 2.4f)
                 {
                     _perchX = selfX;
                     _perchZ = selfZ;
                     _ambushSpot = _ambushSpot with { HoldX = selfX, HoldZ = selfZ };
+                    _ambushSpotVerified = false;
                 }
                 _perchTransitTime = 0f;
                 float desiredYaw = MathF.Atan2(laneAimX - selfX, laneAimZ - selfZ);
                 float yawErr = MatchRules.NormalizeAngle(desiredYaw - obs.Self.Yaw);
-                if (MathF.Abs(yawErr) <= 0.16f)
+                if (MathF.Abs(yawErr) <= 0.22f)
                 {
                     return new BotDecision(
                         Throttle: 0f,
@@ -385,7 +443,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
 
                 return new BotDecision(
                     Throttle: 0f,
-                    Steer: -Math.Clamp(yawErr * 1.8f, -0.75f, 0.75f),
+                    Steer: -Math.Clamp(yawErr * 1.1f, -0.55f, 0.55f),
                     AimWorldX: laneAimX,
                     AimWorldZ: laneAimZ,
                     Fire: false,
@@ -395,7 +453,7 @@ namespace RustToDust.ArenaBots.Brains.Spectators
                     FireGroupMask: 0);
             }
 
-            _perchTransitTime += MathF.Max(obs.Match.Dt, 0.1f);
+            _perchTransitTime += MathF.Max(1f / 120f, obs.Match.Dt);
             float wpX = goalX;
             float wpZ = goalZ;
             if (distSq > 10f * 10f)

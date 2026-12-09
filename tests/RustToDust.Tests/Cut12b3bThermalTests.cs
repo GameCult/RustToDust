@@ -16,6 +16,7 @@ using Xunit.Abstractions;
 
 namespace RustToDust.Tests
 {
+    [Collection("SionShockSolver")]
     public sealed class Cut12b3bThermalTests
     {
         private readonly ITestOutputHelper _output;
