@@ -33,7 +33,7 @@ namespace RustToDust.Ymir
         private readonly PlayerInput[] _humanInputs = new PlayerInput[MatchState.ContenderCount];
         private readonly bool[] _pendingInteract = new bool[MatchState.ContenderCount];
         private readonly bool[,] _contenderPvs = new bool[MatchState.ContenderCount, MatchState.ContenderCount];
-        private readonly bool[,] _spectatorPvs;
+        private bool[,] _spectatorPvs;
         private readonly bool[,] _directContenderLos = new bool[MatchState.ContenderCount, MatchState.ContenderCount];
         private sealed class BotObservationScratch
         {
@@ -4171,7 +4171,21 @@ namespace RustToDust.Ymir
             int contenderCount = State.Contenders.Count;
             int specCount = State.Spectators.Spectators.Count;
 
-            // Sequential pre-size of every observer's spectator contact arrays before parallel Pass 2
+            // Sequential pre-size of every observer's spectator contact arrays and PVS table before parallel Pass 2
+            if (specCount > _spectatorPvs.GetLength(1))
+            {
+                var resized = new bool[MatchState.ContenderCount, specCount];
+                int oldRows = _spectatorPvs.GetLength(0);
+                int oldCols = _spectatorPvs.GetLength(1);
+                for (int r = 0; r < oldRows; r++)
+                {
+                    for (int c = 0; c < oldCols; c++)
+                    {
+                        resized[r, c] = _spectatorPvs[r, c];
+                    }
+                }
+                _spectatorPvs = resized;
+            }
             for (int h = 0; h < contenderCount; h++)
             {
                 State.GetOrCreateObserverState(State.Contenders[h].Id).EnsureSpectatorCapacity(specCount);

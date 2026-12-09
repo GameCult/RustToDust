@@ -282,13 +282,66 @@ namespace RustToDust.Tests
             session.Step();
             Assert.Contains(drop.Id, probe.LastVisibleDropIds);
 
-            // Also verify PoseEpoch invalidation when teleporting to the EXACT same XZ coordinates after chassis height swap
-            // (eye stays within 0.5m moveThresholdSq if only PoseEpoch is checked, verifying PoseEpoch itself forces recomputation)
+            // Mutation-killing PoseEpoch invalidation check:
+            // Position bot just inside the cover box's +X shadow lip, prime cache with Visible = false,
+            // then hop <= 0.40m (strictly inside the 0.50m / 0.25f^2 movement hysteresis threshold!) via SetContenderPose
+            // across the grazing edge so true HasLineOfSight flips false -> true while WorldGeoVersion is unchanged.
+            // If `cached.PoseEpoch == poseEpoch` is mutated to `true`, the cache stays falsely valid and this MUST FAIL.
+            session.State.Contenders[0].Grid.SwapChassis(Catalog.Jackal);
+            float lipDropX = box.X;
+            float lipDropZ = box.Z + box.HalfZ + 8f;
+            float lipBotZ = box.Z - box.HalfZ - 4f;
+            var lipDrop = session.State.SpawnModuleDrop(lipDropX, lipDropZ, Catalog.Autocannon, isContested: false);
+            float lipDropY = session.State.Terrain.SampleHeight(lipDropX, lipDropZ) + 1.25f;
+
+            // Binary-search the exact +X edge of the cover box shadow at z = lipBotZ
+            float xLow = box.X;
+            float xHigh = box.X + box.HalfX + 12f;
+            var jackalSpec = session.State.Contenders[0].Grid.Spec;
+            for (int iter = 0; iter < 24; iter++)
+            {
+                float xMid = 0.5f * (xLow + xHigh);
+                float midEyeY = MatchRules.GetObserverEyeY(
+                    session.State.Terrain.SampleHeight(xMid, lipBotZ) + jackalSpec.HalfHeight,
+                    jackalSpec) + 0.5f;
+                if (session.HasLineOfSight(xMid, midEyeY, lipBotZ, lipDropX, lipDropY, lipDropZ))
+                {
+                    xHigh = xMid;
+                }
+                else
+                {
+                    xLow = xMid;
+                }
+            }
+
+            float xOccluded = xLow - 0.14f;
+            float xVisible = xHigh + 0.14f;
+            session.SetContenderPose(0, xOccluded, lipBotZ, 0f);
+            session.Step();
+            var bot0 = session.State.Contenders[0];
+            Vector3 oldEye = new(
+                bot0.X,
+                MatchRules.GetObserverEyeY(bot0.Y, bot0.Grid.Spec) + 0.5f,
+                bot0.Z);
+            Assert.False(session.HasLineOfSight(oldEye.X, oldEye.Y, oldEye.Z, lipDropX, lipDropY, lipDropZ),
+                "Expected bot at xOccluded to be physically occluded by cover box lip");
+            Assert.DoesNotContain(lipDrop.Id, probe.LastVisibleDropIds);
+
             int terrainVerBefore = session.State.Terrain.StructuralVersion;
-            session.SetContenderPose(0, openX, openZ, 0f);
+            session.SetContenderPose(0, xVisible, lipBotZ, 0f);
+            Vector3 newEye = new(
+                bot0.X,
+                MatchRules.GetObserverEyeY(bot0.Y, bot0.Grid.Spec) + 0.5f,
+                bot0.Z);
+            float eyeMoveSq = Vector3.DistanceSquared(oldEye, newEye);
+            Assert.True(eyeMoveSq <= 0.25f,
+                $"Expected sub-hysteresis PoseEpoch hop (<= 0.25 m^2), got {eyeMoveSq:F4} m^2");
+            Assert.True(session.HasLineOfSight(newEye.X, newEye.Y, newEye.Z, lipDropX, lipDropY, lipDropZ),
+                "Expected bot at xVisible to have clear LOS past cover box lip");
+
             session.Step();
             Assert.Equal(terrainVerBefore, session.State.Terrain.StructuralVersion);
-            Assert.Contains(drop.Id, probe.LastVisibleDropIds);
+            Assert.Contains(lipDrop.Id, probe.LastVisibleDropIds);
         }
 
         [Fact]
@@ -739,6 +792,209 @@ namespace RustToDust.Tests
                 Assert.Equal(FBits(runA.Events[i].Pos.Z), FBits(runB.Events[i].Pos.Z));
             }
             Assert.Equal(runA.FinalSlots, runB.FinalSlots);
+        }
+
+        [Fact]
+        public void OrdnanceRuntime_PoolFullEviction320Spawns_BitmaskZeroDrift()
+        {
+            using var session = new ArenaSession(
+                seed: 91,
+                mapKind: ArenaMapKind.Desert,
+                slot0Human: true,
+                skipInitialDrop: true,
+                enableParallelAi: true);
+
+            var mineWeapon = ProceduralWeaponGenerator.CreateDreamWeapon(WeaponArchetypeKind.SmartSpiderMineTrap);
+            var mineMod = new MountedModule(mineWeapon.Module, "hp.weapon.main", mineWeapon.Module.OptimalTemp);
+            var mineRoot = OrdnanceCatalogMapper.ResolveRoot(mineWeapon.Module);
+
+            var clusterWeapon = ProceduralWeaponGenerator.CreateDreamWeapon(WeaponArchetypeKind.ClusterSiegeMortar);
+            var clusterMod = new MountedModule(clusterWeapon.Module, "hp.weapon.main", clusterWeapon.Module.OptimalTemp);
+            var clusterRoot = OrdnanceCatalogMapper.ResolveRoot(clusterWeapon.Module);
+
+            var directWeapon = ProceduralWeaponGenerator.CreateDreamWeapon(WeaponArchetypeKind.RotaryAutocannon);
+            var directMod = new MountedModule(directWeapon.Module, "hp.weapon.main", directWeapon.Module.OptimalTemp);
+            var directRoot = OrdnanceCatalogMapper.ResolveRoot(directWeapon.Module);
+
+            var shooter = session.State.Contenders[0];
+            var baseOrigin = new Vector3(0f, session.State.Terrain.SampleHeight(0f, 0f) + 18f, 0f);
+
+            static void AssertMaskExact(OrdnanceRuntime ord)
+            {
+                ord.GetActiveMasks(out ulong m0, out ulong m1, out ulong m2, out ulong m3);
+                int pop = BitOperations.PopCount(m0) + BitOperations.PopCount(m1) + BitOperations.PopCount(m2) + BitOperations.PopCount(m3);
+                Assert.Equal(ord.ActiveCount, pop);
+                var span = ord.PoolSpan;
+                for (int slot = 0; slot < OrdnanceRuntime.PoolCapacity; slot++)
+                {
+                    ulong w = (slot >> 6) switch { 0 => m0, 1 => m1, 2 => m2, _ => m3 };
+                    bool bit = ((w >> (slot & 63)) & 1UL) != 0UL;
+                    Assert.Equal(span[slot].Active, bit);
+                }
+            }
+
+            // Fire 320 salvos (> 256 PoolCapacity) to force repeated EvictLowestPrioritySlot across all 4 mask words
+            for (int i = 0; i < 320; i++)
+            {
+                int kind = i % 3;
+                var mod = kind == 0 ? mineMod : (kind == 1 ? clusterMod : directMod);
+                var root = kind == 0 ? mineRoot : (kind == 1 ? clusterRoot : directRoot);
+                var key = kind == 0 ? mineWeapon.Key : (kind == 1 ? clusterWeapon.Key : directWeapon.Key);
+                float ang = i * 0.031f;
+                var dir = Vector3.Normalize(new Vector3(MathF.Cos(ang), kind == 1 ? 0.42f : 0.08f, MathF.Sin(ang)));
+                session.Ordnance.FireWeapon(new OrdnanceFireRequest(
+                    Module: mod,
+                    ShooterStableId: ArenaSession.ContenderStableIdBase,
+                    ShooterContender: shooter,
+                    ShooterLabel: "EvictStress",
+                    IsSpectatorShooter: false,
+                    ShooterEntityId: 0,
+                    ShooterPos: baseOrigin,
+                    MuzzlePos: baseOrigin + dir * 2f,
+                    AimDir: dir,
+                    AimDist: 140f,
+                    SpreadRad: 0f,
+                    TargetEntityStableId: 0UL,
+                    RootDef: root,
+                    WeaponKey: key));
+            }
+
+            Assert.Equal(OrdnanceRuntime.PoolCapacity, session.Ordnance.ActiveCount);
+            AssertMaskExact(session.Ordnance);
+
+            var events = new List<OrdnanceNetEvent>();
+            session.Ordnance.DrainNetEvents(events);
+            Assert.Contains(events, e => e.Kind == OrdnanceEventKind.Expired);
+
+            // Step 180 ticks while firing extra salvos mid-flight so splits + evictions + retirements interleave cleanly
+            for (int tick = 0; tick < 180; tick++)
+            {
+                if (tick % 15 == 0)
+                {
+                    float ang = tick * 0.17f;
+                    var dir = Vector3.Normalize(new Vector3(MathF.Cos(ang), 0.35f, MathF.Sin(ang)));
+                    session.Ordnance.FireWeapon(new OrdnanceFireRequest(
+                        Module: clusterMod,
+                        ShooterStableId: ArenaSession.ContenderStableIdBase,
+                        ShooterContender: shooter,
+                        ShooterLabel: "EvictStressMid",
+                        IsSpectatorShooter: false,
+                        ShooterEntityId: 0,
+                        ShooterPos: baseOrigin,
+                        MuzzlePos: baseOrigin + dir * 2f,
+                        AimDir: dir,
+                        AimDist: 140f,
+                        SpreadRad: 0f,
+                        TargetEntityStableId: 0UL,
+                        RootDef: clusterRoot,
+                        WeaponKey: clusterWeapon.Key));
+                }
+
+                session.Ordnance.Step(ArenaSession.FixedDt);
+                AssertMaskExact(session.Ordnance);
+                events.Clear();
+                session.Ordnance.DrainNetEvents(events);
+            }
+        }
+
+        [Fact]
+        public void ObserverDetectionAndArenaSession_SpectatorsOver56_CapacityGrowthAndParallelParity()
+        {
+            // 1. Direct ObserverDetectionState growth check past DefaultSpectatorCount (56 -> 80)
+            var det = new ObserverDetectionState();
+            det.GetOrCreateSpectatorContactRef(1000).VisibleToPlayer = true;
+            det.GetOrCreateSpectatorContactRef(1000).LastSeenX = 123.5f;
+            det.EnsureSpectatorCapacity(80);
+            Assert.True(det.SpectatorCapacity >= 80);
+            Assert.True(det.TryGetSpectatorContact(1000, out var preserved));
+            Assert.True(preserved.VisibleToPlayer);
+            Assert.Equal(123.5f, preserved.LastSeenX);
+            Assert.False(det.TryGetSpectatorContact(1079, out var unseen79));
+            Assert.True(float.IsPositiveInfinity(unseen79.LastSeenAge));
+
+            ref var high = ref det.GetOrCreateSpectatorContactRef(1079);
+            high.VisibleToPlayer = true;
+            high.LastSeenZ = -42.25f;
+            Assert.True(det.TryGetSpectatorContact(1079, out var read79));
+            Assert.True(read79.VisibleToPlayer);
+            Assert.Equal(-42.25f, read79.LastSeenZ);
+
+            // 2. Full ArenaSession parallel-vs-sequential parity when Spectators grows dynamically to 80 (> 56)
+            static void AppendExtraSpectators(ArenaSession session, int targetCount)
+            {
+                var listField = typeof(SpectatorRing).GetField(
+                    "_spectators",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+                var list = (List<SpectatorState>)listField.GetValue(session.State.Spectators)!;
+                while (list.Count < targetCount)
+                {
+                    int idx = list.Count;
+                    float ang = (idx / (float)targetCount) * MathF.Tau;
+                    float r = 460f;
+                    float x = MathF.Cos(ang) * r;
+                    float z = MathF.Sin(ang) * r;
+                    var grid = new ChassisGrid(Catalog.Jackal);
+                    var extra = new SpectatorState(
+                        id: 1000 + idx,
+                        tier: SpectatorTier.Tourist,
+                        grid: grid,
+                        ringAngle: ang,
+                        ringOffset: 10f,
+                        radarSignature: 1.0f,
+                        aimSpreadRad: 0.08f,
+                        maxSpeed: 12f,
+                        preferredRange: 180f)
+                    {
+                        X = x,
+                        Z = z,
+                        Yaw = ang + MathF.PI
+                    };
+                    extra.Y = session.State.Terrain.SampleHeight(x, z) + grid.Spec.HalfHeight;
+                    extra.SnapPreviousPose();
+                    list.Add(extra);
+                }
+            }
+
+            const int seed = 42;
+            const byte squadSize = 3;
+            Func<int, IBotBrain> makeFactory() =>
+                slot => LiveBotRoster.CreateBrainForSlot(seed, slot, squadSize, BotDifficultyTier.Mixed);
+
+            using var seq = new ArenaSession(
+                seed: seed,
+                mapKind: ArenaMapKind.Desert,
+                slot0Human: false,
+                skipInitialDrop: true,
+                squadSize: squadSize,
+                botBrainFactory: makeFactory(),
+                recordStepEvents: false,
+                enableParallelAi: false);
+
+            using var par = new ArenaSession(
+                seed: seed,
+                mapKind: ArenaMapKind.Desert,
+                slot0Human: false,
+                skipInitialDrop: true,
+                squadSize: squadSize,
+                botBrainFactory: makeFactory(),
+                recordStepEvents: false,
+                enableParallelAi: true);
+
+            AppendExtraSpectators(seq, 80);
+            AppendExtraSpectators(par, 80);
+            Assert.Equal(80, seq.State.Spectators.Spectators.Count);
+            Assert.Equal(80, par.State.Spectators.Spectators.Count);
+
+            for (int tick = 1; tick <= 20; tick++)
+            {
+                seq.Step();
+                par.Step();
+                AssertBitwiseSessionParity(seq, par, tick);
+            }
+
+            // Confirm observer state and _spectatorPvs resized cleanly for index 79 (Id 1079)
+            Assert.True(par.State.GetOrCreateObserverState(0).SpectatorCapacity >= 80);
+            Assert.True(par.State.GetOrCreateObserverState(0).TryGetSpectatorContact(1079, out _));
         }
     }
 }
